@@ -11250,7 +11250,6 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
             for (unsigned first=0;first<draw_count/3;) {
                 std::array<WorldSnapshotProjection::Primitive,field_batch_max> shapes;
                 const auto size=std::min<unsigned>(shapes.size(),draw_count/3-first);
-                FieldMetadata metadata{};
                 scene_snapshot_batch::Rect area{};
                 std::uint64_t total=0;
                 unsigned frontiers=0;
@@ -11258,39 +11257,63 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
                     auto &shape=shapes[i]=projected->primitive(bounds,state,geometry,first+i);
                     const auto box=shape.footprint.bounds;
                     if (i && box.area() && !WorldSnapshotProjection::disjoint(shapes[i-1],shape,geometry)) ++frontiers;
-                    auto *row=metadata.data()+8+8*i;
-                    row[0]=box.x;row[1]=box.y;row[2]=box.w;row[3]=box.h;
-                    if (total<=available) row[4]=static_cast<std::uint32_t>(field_samples_in_use+total);
                     total+=box.area();area=scene_snapshot_batch::unite(area,box);
                 }
-                // Three dependent copies/raster pairs cost more than one
-                // gather and fold. Bound scratch bytes and the fold's scan.
-                if (frontiers>=2 && total<=available && area.area()*size<=total*8) {
+                // At high raster scales even a single projected bound can
+                // exceed the scratch page. Partition destination pixels: each
+                // tile still sees the complete authored triangle sequence.
+                // Bound recorder work when an interleaved Screen wave owns
+                // most of the page. The regular path visits each frontier.
+                const auto tile_pixels=available/size;
+                const auto tile_width=std::min<std::uint64_t>(area.w,tile_pixels);
+                const auto tile_height=tile_width ? std::min<std::uint64_t>(area.h,tile_pixels/tile_width) : 0;
+                const auto tile_count=total<=available ? 1u : !tile_height ? UINT64_MAX :
+                    ((area.w+tile_width-1)/tile_width)*((area.h+tile_height-1)/tile_height);
+                if (frontiers>=2 && tile_count<=2*frontiers && area.area()*size<=total*8) {
                     if (!flush() || !world_pass.close()) throw std::runtime_error("Cannot close World feedback frontier");
                     if (!recorded) acquire_raw_depth();
                     recorded=true;
-                    metadata[0]=size;metadata[1]=first;metadata[2]=raster.color_format==PSMCT32;
-                    metadata[4]=area.x;metadata[5]=area.y;metadata[6]=area.w;metadata[7]=area.h;
-                    fold.metadata=source_field_metadata_groups().bind(metadata);
-                    if (!fold.metadata || !fold.bind_live(color,depth.integer,LV.dummy_tex))
-                        throw std::runtime_error("Cannot bind World feedback fold");
                     if (!gather_material) {
                         gather_material.reset(bind_material(key));
                         auto gather=paint;gather.material=gather_material.get();
                         world_pass.audit_object(node,depth,pc,&gather,draw_count,instances,"map_gather_fold");
                     }
-                    auto gather=paint;gather.material=gather_material.get();
-                    at1VkEncoderClearBuffer(encoder,g_gpu.field_samples,field_samples_in_use*sizeof(std::uint32_t),total*sizeof(std::uint32_t));
-                    record_world_feedback_gather(encoder,target.w,target.h,fold.metadata,gather,first*3,size*3);
-                    std::array<At1VkRenderPassColorAttachment,2> colors{
-                        AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT,AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT};
-                    auto z=AT1_VK_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
-                    auto desc=attachments.pass(colors,z);
-                    desc.renderArea[0]=area.x;desc.renderArea[1]=area.y;desc.renderArea[2]=area.w;desc.renderArea[3]=area.h;
-                    record_field_resolve(encoder,desc,fold.metadata.group,fold.metadata.offset,fold.live_inputs,false,
-                        color,depth.integer,area);
-                    world_pass.pass_count+=2;world_pass.effect_draws+=2;++world_pass.draw_count;
-                    fold.reset();
+                    const auto record_tile=[&](scene_snapshot_batch::Rect tile) {
+                        FieldMetadata metadata{};
+                        metadata[0]=size;metadata[1]=first;metadata[2]=raster.color_format==PSMCT32;
+                        metadata[4]=tile.x;metadata[5]=tile.y;metadata[6]=tile.w;metadata[7]=tile.h;
+                        std::uint64_t samples=0;
+                        for (unsigned i=0;i<size;++i) {
+                            const auto box=scene_snapshot_batch::intersection(tile,shapes[i].footprint.bounds);
+                            auto *row=metadata.data()+8+8*i;
+                            row[0]=box.x;row[1]=box.y;row[2]=box.w;row[3]=box.h;
+                            row[4]=static_cast<std::uint32_t>(field_samples_in_use+samples);
+                            samples+=box.area();
+                        }
+                        if (!samples) return;
+                        fold.metadata=source_field_metadata_groups().bind(metadata);
+                        if (!fold.metadata || !fold.bind_live(color,depth.integer,LV.dummy_tex))
+                            throw std::runtime_error("Cannot bind World feedback fold");
+                        auto gather=paint;gather.material=gather_material.get();
+                        gather.scissor={tile.x,tile.y,tile.w,tile.h};
+                        at1VkEncoderClearBuffer(encoder,g_gpu.field_samples,field_samples_in_use*sizeof(std::uint32_t),samples*sizeof(std::uint32_t));
+                        record_world_feedback_gather(encoder,target.w,target.h,fold.metadata,gather,first*3,size*3);
+                        std::array<At1VkRenderPassColorAttachment,2> colors{
+                            AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT,AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT};
+                        auto z=AT1_VK_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
+                        auto desc=attachments.pass(colors,z);
+                        desc.renderArea[0]=tile.x;desc.renderArea[1]=tile.y;desc.renderArea[2]=tile.w;desc.renderArea[3]=tile.h;
+                        record_field_resolve(encoder,desc,fold.metadata.group,fold.metadata.offset,fold.live_inputs,false,
+                            color,depth.integer,tile);
+                        world_pass.pass_count+=2;world_pass.effect_draws+=2;++world_pass.draw_count;
+                        fold.reset();
+                    };
+                    if (total<=available) record_tile(area);
+                    else {
+                        const auto w=static_cast<unsigned>(tile_width),h=static_cast<unsigned>(tile_height);
+                        for (unsigned y=0;y<area.h;y+=h) for (unsigned x=0;x<area.w;x+=w)
+                            record_tile({area.x+x,area.y+y,std::min(w,area.w-x),std::min(h,area.h-y)});
+                    }
                 } else for (unsigned i=0;i<size;++i)
                     if (!append((first+i)*3,std::move(shapes[i]))) throw std::runtime_error("Cannot close World snapshot batch");
                 first+=size;
