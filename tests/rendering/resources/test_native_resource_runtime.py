@@ -19,7 +19,8 @@ def native_runtime(tmp_path_factory):
         pytest.skip('set AT1_LINUX_VULKAN_ROOT to the pinned Linux Vulkan SDK')
     return build_native_renderer(Path(__file__).resolve().parents[3],
                                  tmp_path_factory.mktemp('native-resource-runtime'),
-                                 'native_resource_runtime_vulkan.cpp', Path(sdk))
+                                 'native_resource_runtime_vulkan.cpp', Path(sdk),
+                                 ['-Wl,--wrap=at1VkEncoderBeginRenderPass'])
 
 
 @pytest.mark.parametrize('scale', (1, 2))

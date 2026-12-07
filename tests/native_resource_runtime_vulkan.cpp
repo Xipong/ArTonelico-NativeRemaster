@@ -2,10 +2,18 @@
 #include "render/gpu/gpu.cpp"
 #include "rendering/resources/retail_screen_draw_wire.hpp"
 #include <array>
+#include <atomic>
 #include <cstdio>
 #include <fstream>
 #include <stdexcept>
 #include <string_view>
+
+static std::atomic<unsigned> render_passes{};
+extern "C" At1VkRenderPass __real_at1VkEncoderBeginRenderPass(At1VkEncoder,const At1VkRenderPassDescriptor *);
+extern "C" At1VkRenderPass __wrap_at1VkEncoderBeginRenderPass(At1VkEncoder encoder,const At1VkRenderPassDescriptor *desc) {
+    ++render_passes;
+    return __real_at1VkEncoderBeginRenderPass(encoder,desc);
+}
 
 namespace {
 using namespace ps2::renderer;
@@ -163,6 +171,30 @@ void offscreen_surface() {
     rectangle(got,ink,64,24);
     rectangle(got,std::vector<U>(32*16,color),16,48,32,16);
     equal(got[23*width+16],sentinel,"offscreen composition touched an unrelated display pixel");
+    // A full group in the battle swirl samples one external RGB5551 capture.
+    // Its 360 wedges share the target and read no previous destination pixels.
+    auto triangle=composite;
+    triangle.count=3;triangle.blend=true;triangle.topology=source::WorldTopology::triangles;
+    triangle.vertices[2]=triangle.vertices[1];
+    for(auto &v:triangle.vertices){v.u=v.v=8;}
+    constexpr U side=180,x=160,y=100;
+    triangle.vertices[0].x=(x+side/2)*16;triangle.vertices[0].y=(y+side/2)*16;
+    const auto edge=[&](auto &vertex,U i) {
+        const auto offset=(i%90)*side/90;
+        const U xs[]{offset,side,side-offset,0},ys[]{0,offset,side,side-offset};
+        vertex.x=(x+xs[(i/90)%4])*16;vertex.y=(y+ys[(i/90)%4])*16;
+    };
+    const auto initial_passes=render_passes.load();
+    for(U i=0;i<360;++i) {
+        edge(triangle.vertices[1],i);edge(triangle.vertices[2],i+1);
+        ps2::renderer::render_screen(triangle);
+    }
+    got=pixels();
+    const auto passes=render_passes.load()-initial_passes;
+    rectangle(got,std::vector<U>(side*side,color),x,y,side,side);
+    equal(got[(y-1)*width+x],sentinel,"capture fan wrote beyond its edge");
+    std::printf("capture fan: 360 triangles in %u render passes\n",passes);
+    need(passes>0 && passes<20,"independent capture triangles opened separate render passes");
     ps2::state::Writer saved;surface_state(saved);
     restore_display(nullptr);
     ps2::state::Reader input(saved.out.data(),saved.out.size());surface_state(input);

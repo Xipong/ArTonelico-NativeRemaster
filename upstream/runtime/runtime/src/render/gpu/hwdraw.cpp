@@ -14731,15 +14731,19 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
             // to its explicit color or depth resource.
             std::array<const LOp*,max_group_ops> ordered{&op};
             unsigned op_count=1,run_count=op.run_count;
-            const auto ordinary=[](const LOp &o) {
-                return !o.src && !o.destination_snapshot;
+            const auto shares_source=[&](const LOp &draw) {
+                if (draw.destination_snapshot || draw.src!=op.src) return false;
+                // The first draw resolved this external color before opening the
+                // pass. Consecutive readers leave it untouched while writing g.
+                return !draw.src || (!draw.src_frozen && draw.src->color!=g.color &&
+                    draw.src->color_resource!=g.color_resource);
             };
             if (LV.cursor<snapshot_group_end) {
                 // The Copy case already hoisted these proven snapshots.
                 for (;LV.cursor<snapshot_group_end;LV.cursor+=2)
                     ordered[op_count++]=&LV.ops[LV.cursor+1];
                 run_count=op_count; // one run per admitted pair
-            } else if (!op.motion_seed && !op.motion_reset_color && !op.motion_reset_z && ordinary(op) &&
+            } else if (!op.motion_seed && !op.motion_reset_color && !op.motion_reset_z && shares_source(op) &&
                        op.surface_layout.valid()) {
                 // Compute target pages lazily; untextured/replacement runs do
                 // not need a page walk at all.
@@ -14748,7 +14752,7 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                     if (next.kind!=LOp::Draw || next.after!=op.after || next.g!=op.g ||
                         next.clear || next.clear_color || next.clear_depth || next.initialize_replaced_color ||
                         next.motion_seed || next.motion_reset_color || next.motion_reset_z ||
-                        !ordinary(next) ||
+                        !shares_source(next) ||
                         !same_planes(next.surface_layout,op.surface_layout) || run_count>=max_group_ops || next.run_count>max_group_ops-run_count)
                         break;
                     if (next.motion_marked && !op.motion_marked &&
@@ -15034,11 +15038,11 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                 // groups already protect texture reads against earlier writes.
                 auto vertices=r.vertices;
                 const bool join_draws=live_exact_depth || frozen_sprites ||
-                    (ordinary(*item.op) && !r.look.gs_source_over && !r.look.native_compose);
+                    (shares_source(*item.op) && !r.look.gs_source_over && !r.look.native_compose);
                 while (group && join_draws && i+1<run_count) {
                     const auto &next=items[i+1];
                     const auto &s=*next.run;
-                    if ((!live_exact_depth && !frozen_sprites && item.op!=next.op && !ordinary(*next.op)) || next.group!=group ||
+                    if ((!live_exact_depth && !frozen_sprites && item.op!=next.op && !shares_source(*next.op)) || next.group!=group ||
                         !(s.look==r.look) ||
                         s.first_vertex!=r.first_vertex+vertices || std::memcmp(s.scissor,r.scissor,sizeof r.scissor)) break;
                     item.depth_write_bound=std::max(item.depth_write_bound,next.depth_write_bound);
