@@ -189,6 +189,8 @@ const PROGRAMS: &[(&str, &[Entry])] = &[
                         (0,10,"STORAGE_BUFFER"), (0,11,"STORAGE_BUFFER"), (1,0,"STORAGE_BUFFER"), (1,1,"UNIFORM_BUFFER")] },
         Entry { name: "generate_world_indirect", stage: "Compute", file: "world_indirect.comp",
             bindings: &[(0,12,"STORAGE_BUFFER"), (1,3,"STORAGE_BUFFER"), (1,4,"STORAGE_BUFFER"), (1,5,"STORAGE_BUFFER")] },
+        Entry { name: "compact_world_indirect", stage: "Compute", file: "world_indirect_compact.comp",
+            bindings: &[(0,12,"STORAGE_BUFFER"), (1,3,"STORAGE_BUFFER")] },
         Entry { name: "vs", stage: "Vertex", file: "screen.vert",
             bindings: &[(0,2,"UNIFORM_BUFFER")] },
         Entry { name: "vs_depth", stage: "Vertex", file: "screen_depth.vert",

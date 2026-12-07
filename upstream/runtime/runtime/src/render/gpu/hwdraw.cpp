@@ -701,7 +701,7 @@ struct Gpu {
     bool map_ordered_local{};
     At1VkDescriptorSetLayout world_indirect_input{},world_indirect_output{};
     At1VkPipelineLayout world_indirect_pl{},world_indirect_compute_pl{};
-    At1VkComputePipeline world_indirect_compute{};
+    At1VkComputePipeline world_indirect_compute{},world_indirect_compact{};
     At1VkBuffer world_indirect_commands{};
     At1VkDescriptorSet world_indirect_output_group{};
     bool world_indirect{},world_indirect_count{};
@@ -4852,10 +4852,13 @@ static bool init_scene(Context &ctx) {
         compute.compute.module=g_gpu.raster_utility_module;
         compute.compute.entryPoint=sv("generate_world_indirect");
         g_gpu.world_indirect_compute=at1VkDeviceCreateComputePipeline(ctx.device,&compute);
+        compute.label=sv("native world GPU command compaction");
+        compute.compute.entryPoint=sv("compact_world_indirect");
+        g_gpu.world_indirect_compact=at1VkDeviceCreateComputePipeline(ctx.device,&compute);
         g_gpu.world_indirect_commands=make_buffer(ctx,world_indirect_storage_bytes,
             At1VkBufferUsage_Storage|At1VkBufferUsage_Indirect|At1VkBufferUsage_Vertex|
             At1VkBufferUsage_CopySrc);
-        if (!g_gpu.world_indirect_compute || !g_gpu.world_indirect_commands) return false;
+        if (!g_gpu.world_indirect_compute || !g_gpu.world_indirect_compact || !g_gpu.world_indirect_commands) return false;
         auto entry=AT1_VK_DESCRIPTOR_SET_ENTRY_INIT;
         entry.binding=12;entry.buffer=g_gpu.world_indirect_commands;entry.size=world_indirect_storage_bytes;
         auto group=AT1_VK_DESCRIPTOR_SET_DESCRIPTOR_INIT;
@@ -9748,6 +9751,7 @@ class SceneRenderPass {
     struct PendingBlock {
         At1VkBuffer pose{},camera{};
         unsigned first{},last{},candidates{},buckets{};
+        bool needs_culling{};
         bool accepts(const WorldPaint &paint) const {
             return candidates<world_indirect_limit && pose==paint.pose_page && camera==paint.camera_page;
         }
@@ -9850,7 +9854,7 @@ class SceneRenderPass {
         unsigned candidates{},buckets{};
         At1VkDescriptorSet input{};
         std::uint32_t offset{};
-        bool owns_spill{};
+        bool owns_spill{},needs_culling{};
         ~PreparedIndirect() {
             if (owns_spill) memlog::del_group(input);
             else if (input) at1VkDescriptorSetRelease(input);
@@ -9861,7 +9865,9 @@ class SceneRenderPass {
         const auto &input_page=pending_blocks_[index];
         using Words=std::array<std::uint32_t,4>;
         const auto count=input_page.candidates;
-        const unsigned ranges_begin=identity ? count : 5*count;
+        // An always-admitted block has no bounds or scissor inputs to upload.
+        const unsigned candidate_words=identity ? 1u : input_page.needs_culling ? 5u : 2u;
+        const unsigned ranges_begin=candidate_words*count;
         const Words header{input_page.buckets,index,ranges_begin,count};
         const auto bytes=sizeof(header)+(ranges_begin+(identity ? 0 : input_page.buckets))*sizeof(Words);
         const auto slice=upload_indirect(encoder,bytes,[&](std::byte *out) {
@@ -9876,9 +9882,11 @@ class SceneRenderPass {
                 const Words instance{paint.material_offsets[0]/4,paint.camera_offset/4,paint.setup_words,paint.instance};
                 std::memcpy(instances+i*sizeof(instance),&instance,sizeof(instance));
                 if (!identity) {
-                    const WorldVisibilityInput input{paint.mesh_bounds[0],paint.mesh_bounds[1],paint.scissor,
-                        {paint.count,paint.first,0,unsigned(paint.cull)}};
-                    std::memcpy(visibility+i*sizeof(input),&input,sizeof(input));
+                    const Words geometry{paint.count,paint.first,0,unsigned(paint.cull)};
+                    if (input_page.needs_culling) {
+                        const WorldVisibilityInput input{paint.mesh_bounds[0],paint.mesh_bounds[1],paint.scissor,geometry};
+                        std::memcpy(visibility+i*sizeof(input),&input,sizeof(input));
+                    } else std::memcpy(visibility+i*sizeof(geometry),&geometry,sizeof(geometry));
                     if (item.capacity) {
                         const Words range{i,item.capacity,item.draw_capacity,0};
                         std::memcpy(ranges+item.bucket*sizeof(range),&range,sizeof(range));
@@ -9909,6 +9917,7 @@ class SceneRenderPass {
         if (reusable) at1VkDescriptorSetAddRef(input);
         else prepared.owns_spill=true;
         prepared.candidates=input_page.candidates;prepared.buckets=input_page.buckets;
+        prepared.needs_culling=input_page.needs_culling;
         prepared.input=input;prepared.offset=static_cast<std::uint32_t>(slice.offset);
         return true;
     }
@@ -9951,7 +9960,7 @@ class SceneRenderPass {
             for (unsigned i=0;i<blocks;++i) {
                 const auto &batch=prepared[i];
                 auto &dispatch=dispatches[i];
-                dispatch.pipeline=g_gpu.world_indirect_compute;
+                dispatch.pipeline=batch.needs_culling ? g_gpu.world_indirect_compute : g_gpu.world_indirect_compact;
                 dispatch.sets[0]={g_gpu.world_indirect_output_group,0,nullptr};
                 dispatch.sets[1]={batch.input,1,&batch.offset};
                 dispatch.workgroups[0]=(batch.buckets+63)/64;
@@ -10045,7 +10054,10 @@ class SceneRenderPass {
             else input_page.first=at;
             input_page.last=at;
             item.block=block;
-            if (run.cull) fixed_roster_=false;
+            if (run.cull) {
+                input_page.needs_culling=true;
+                fixed_roster_=false;
+            }
             item.candidate=input_page.candidates++;
             if (at && pending_.back().paint.indirect &&
                 pending_.back().block==block && pending_.back().paint.same_bucket(run)) {
@@ -15285,7 +15297,7 @@ void scene_shutdown(bool descriptor_caches_alive) noexcept {
     release(g_gpu.field_ordered,memlog::del_rpipe);
     release(g_gpu.map_ordered_pipeline,memlog::del_rpipe);
     release(g_gpu.map_ordered_stock,memlog::del_rpipe);
-    for (auto *pipeline:{&g_gpu.world_indirect_compute,&g_gpu.world_uv_pipeline,
+    for (auto *pipeline:{&g_gpu.world_indirect_compute,&g_gpu.world_indirect_compact,&g_gpu.world_uv_pipeline,
                         &g_gpu.scene_canvas,&g_gpu.canvas_capture,&g_gpu.canvas_replay})
         release(*pipeline,at1VkComputePipelineRelease);
     release(g_gpu.world_indirect_output_group,memlog::del_group);
