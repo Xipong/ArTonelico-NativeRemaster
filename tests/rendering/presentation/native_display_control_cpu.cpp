@@ -64,6 +64,7 @@ std::vector<scene_source::WorldDraw> actor_draws;
 struct RoomSample {unsigned segment_member;std::uint64_t instance,tex0,camera;float fog;std::uint32_t fog_color;};
 std::vector<RoomSample> room_draws;
 std::vector<std::array<std::uint64_t,3>> retained_draws;
+std::vector<std::shared_ptr<const scene_source::VisualWorldState>> retained_cameras;
 bool observe_retained{};
 MaterialState raster;
 scene_source::PaletteSource selected;
@@ -107,7 +108,10 @@ void draw_world_geometry(const MaterialState &state,scene_source::WorldDraw draw
         assert(camera && room->visibility && room->visibility->placement(room->member).instance==draw.instance);
         room_draws.push_back({room->member,draw.instance,draw.tex0.value(),camera->sample,room->fog,std::uint32_t(g_state.fogcol)});
     }
-    if(observe_retained && camera)retained_draws.push_back({draw.instance,camera->sample,frame.value()});
+    if(observe_retained && camera) {
+        retained_draws.push_back({draw.instance,camera->sample,frame.value()});
+        retained_cameras.push_back(draw.placement_visual);
+    }
     raster=state;drawn=draw;sampled_surface=texture_surface;
     if(camera) {
         drawn.source.camera=*camera;
@@ -845,6 +849,15 @@ void retained_versions(bool replace_camera) {
     // Only the 513th distinct version in this domain must wait. The other
     // domain reuses its live binding, and the FIFO has 1024 free slots.
     assert(next.wait_for(std::chrono::milliseconds(25))==std::future_status::timeout);
+    if(replace_camera) {
+        // Both markers for camera 1 retire. The fake GPU holds their original
+        // snapshot for interpolation while the next camera acquires its credit.
+        assert(ps2::renderer::render_pending(false,{},0)==Rendered::busy);
+        assert(ps2::renderer::render_pending(false,{},0)==Rendered::busy);
+        assert(gpu::retained_cameras.size()==2 && gpu::retained_cameras.front() &&
+               gpu::retained_cameras.front()==gpu::retained_cameras.back());
+        assert(next.wait_for(std::chrono::seconds(2))==std::future_status::ready);
+    }
     while(ps2::renderer::render_pending(false,{},0)==Rendered::busy) {}
     assert(next.get());
     while(ps2::renderer::render_pending(false,{},0)==Rendered::busy) {}
