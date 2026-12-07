@@ -584,6 +584,12 @@ void resident_models() {
     check(resident_draws.size()==1&&resident_draws[0].material_only&&
           !resident_draws[0].geometry&&!resident_draws[0].program&&
           scene_source::valid(resident_draws[0]),"empty section lost its source material");
+    // A singleton Shape owns the same typed mesh, clip and parameter
+    // bindings as a larger ModelBatch, including a material-only section.
+    at1_geometry::world_submit.store(nullptr);
+    resident_draws.clear();
+    c.r[4].w[0]=shape_node;c.r[5].w[0]=3;resident_callback::run(c);
+    check(resident_draws.size()==1 && resident_draws[0].material_only,"singleton required a generic World ticket");
     retained_parameters();
     conditional_uv_history();
     retained_model_hierarchy();

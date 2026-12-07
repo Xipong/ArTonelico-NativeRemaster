@@ -2072,10 +2072,9 @@ inline std::array<scene_source::Vector,4> model_appearance(unsigned common) {
 
 inline void draw(Cpu &c,unsigned state) {
     begin_binding(state);
-    const auto submit=at1_geometry::world_submit.load(std::memory_order_acquire);
     const auto submit_group=at1_geometry::world_batch_submit.load(std::memory_order_acquire);
     const auto submit_roster=at1_geometry::world_retained_submit.load(std::memory_order_acquire);
-    if(!submit)throw std::runtime_error("HiP persistent scene consumer is unavailable");
+    if(!submit_group)throw std::runtime_error("HiP persistent scene consumer is unavailable");
     const auto matrices=common_camera(binding.common);
     const auto &view_projection=matrices.combined;
     const auto camera=model_camera(binding.common,matrices);
@@ -2115,7 +2114,7 @@ inline void draw(Cpu &c,unsigned state) {
         at1_geometry::WorldModelBatch group{};
         const auto flush_group=[&] {
             if(!group.size())return;
-            if(!submit_group || !submit_group(c,0,std::move(group)))throw std::runtime_error("HiP authored scene group submission failed");
+            if(!submit_group(c,0,std::move(group)))throw std::runtime_error("HiP authored scene group submission failed");
             group={};
         };
         // A section only replaces its authored coefficients. Remaining slots
@@ -2160,7 +2159,7 @@ inline void draw(Cpu &c,unsigned state) {
                         prior->animation==transforms->animation && prior->animation_joint==index &&
                         !std::memcmp(&prior->model,&model,sizeof(model)))))continue;
                 }
-                if(grouped && !roster) {
+                if(!roster) {
                     const auto &block=part->draw_block(unsigned(m));
                     if(!group.uses(block)) {
                         flush_group();
@@ -2180,9 +2179,7 @@ inline void draw(Cpu &c,unsigned state) {
                     item.source.camera=camera;item.prim=primitive;
                     item.program=std::move(program);
                 } else item.material_only=true;
-                if(roster) {
-                    roster->replace(m,std::make_shared<const scene_source::WorldDraw>(std::move(item)));
-                } else if(!submit(c,0,item))throw std::runtime_error("HiP authored source submission failed");
+                roster->replace(m,std::make_shared<const scene_source::WorldDraw>(std::move(item)));
             }
         }
         animation.commit();
