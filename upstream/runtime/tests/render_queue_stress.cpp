@@ -33,6 +33,7 @@ int run(std::size_t capacity, std::uint32_t messages, std::uint32_t seed) {
     std::thread consumer([&] {
         std::mt19937 rng(seed * 7 + 1);
         std::uint32_t expect = 0;
+        bool expect_seal = true, expect_clock = true;
         while (expect < messages) {
             Header h;
             const std::uint8_t *payload = nullptr;
@@ -47,6 +48,21 @@ int run(std::size_t capacity, std::uint32_t messages, std::uint32_t seed) {
                 }
                 continue;
             }
+            // Each clock and picture belongs to the exact preceding work
+            // prefix, including when either thread has lapped the storage.
+            if (expect % 137 == 0 && expect_seal) {
+                if (h.type != kPresent || h.arg0 != expect || !ring.front_picture()) std::abort();
+                ring.pop();
+                expect_seal = false;
+                continue;
+            }
+            if (expect % 137 == 0 && expect_clock) {
+                if (h.type != kVblank || h.arg0 != expect) std::abort();
+                ring.pop();
+                expect_clock = false;
+                continue;
+            }
+            expect_clock = expect_seal = true;
             const std::uint32_t n = h.arg0, bytes = h.bytes;
             const unsigned expected_bytes = n % 3 == 2 ? Message::max_payload : n % 3 == 1 ? 16 : 0;
             bool ok = bytes == expected_bytes && n == expect && h.type == static_cast<std::uint32_t>(kWorldScene) + (n % 3) && h.arg1 == (n ^ 0x5A5A5A5Au);
@@ -70,6 +86,10 @@ int run(std::size_t capacity, std::uint32_t messages, std::uint32_t seed) {
     std::array<std::uint8_t, 16> ticket;
     std::array<std::uint8_t, Message::max_payload> picture;
     for (std::uint32_t n = 0; n < messages; ++n) {
+        if (n % 137 == 0) {
+            ring.seal(std::make_unique<Ring::Picture>(n, 0));
+            ring.publish_vblank(n);
+        }
         if (rng() % 64 == 0) ring.hold();
         const auto type = static_cast<Type>(kWorldScene + n % 3);
         const auto stamp = n ^ 0x5A5A5A5Au;

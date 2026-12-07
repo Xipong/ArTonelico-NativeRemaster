@@ -656,6 +656,11 @@ struct QueuedPicture {
     session_timing::SourceReceipt timing;
     bool received{};
 };
+struct SealedPicture final : queue::Ring::Picture {
+    SealedPicture(QueuedPicture &&picture, std::uint32_t flags)
+        : Picture(picture.source.token, flags), value(std::move(picture)) {}
+    QueuedPicture value;
+};
 struct QueuedNumbers {
     authored_scene::transport::Stamp stamp;
     at1::battle_numbers::Draw draw;
@@ -674,7 +679,7 @@ struct QueuedMaterial {
     scene_source::WorldMaterial material;
 };
 // Each FIFO slot owns at most one operand. A blocked source retains its slot across retries.
-using FifoPayload=std::variant<std::monostate,QueuedPicture,QueuedNumbers,QueuedPrimitive,QueuedSampledPrimitive,QueuedMaterial>;
+using FifoPayload=std::variant<std::monostate,QueuedNumbers,QueuedPrimitive,QueuedSampledPrimitive,QueuedMaterial>;
 static_assert(sizeof(FifoPayload)<=sizeof(std::optional<QueuedPicture>));
 std::vector<FifoPayload> g_fifo_payloads;
 
@@ -690,10 +695,9 @@ std::uint64_t reserve_fifo_payload(queue::Message message,T &&value) {
 }
 
 template<class T>
-void post_fifo_payload(queue::Message message,T &&value,bool boundary) {
+void post_fifo_payload(queue::Message message,T &&value) {
     const auto receipt=reserve_fifo_payload(message,std::forward<T>(value));
-    if (boundary) queue::render().flush();
-    else queue::render().finish_deferred(receipt);
+    queue::render().finish_deferred(receipt);
 }
 
 // A scalar setter owns no resource. Until its FIFO slot is published the
@@ -715,7 +719,7 @@ void submit_screen_operand(T &&value,bool replace_prefix) {
         ring.finish_deferred(pending_material_receipt);
         pending_material_receipt=0;
     } else {
-        post_fifo_payload({queue::kScreenPrimitive,0,0},std::forward<T>(value),false);
+        post_fifo_payload({queue::kScreenPrimitive,0,0},std::forward<T>(value));
     }
 }
 
@@ -1203,7 +1207,7 @@ bool render_battle_numbers(const at1::battle_numbers::Draw &draw) {
 bool submit_battle_numbers(const at1::battle_numbers::Draw &draw) {
     if(!queue::active())return render_battle_numbers(draw);
     if(queue::role()!=queue::Role::Emulation)return false;
-    post_fifo_payload({queue::kNativeUi,0,1},QueuedNumbers{native_ui_stamp(),draw},false);
+    post_fifo_payload({queue::kNativeUi,0,1},QueuedNumbers{native_ui_stamp(),draw});
     return true;
 }
 bool render_native_ui(const at1::native_ui::Canvas &canvas) {
@@ -1756,7 +1760,7 @@ void vblank(bool start) {
     if (start) {
         const auto frame=frame_count();
         motion_ingress::ee.turn(motion_ingress::range(),frame,"ee");
-        if (queue::active()) queue::render().post_boundary({queue::kVblank, static_cast<std::uint32_t>(frame), 0});
+        if (queue::active()) queue::render().publish_vblank(static_cast<std::uint32_t>(frame));
         else {
             motion_ingress::render.turn(motion_ingress::range(),frame,"render");
             g_render_frame=frame_count();
@@ -1940,7 +1944,8 @@ void post_present() {
     {
         const tail_trace::Scope enqueue("ee-present-enqueue", frame);
         const hitch_history::Scope publish("source-enqueue", "ee", frame, source.token, queued_aspect);
-        post_fifo_payload({queue::kPresent,source.token,queued_aspect | (movie ? 4u : 0u)},std::move(picture),true);
+        const auto flags = queued_aspect | (movie ? 4u : 0u);
+        queue::render().seal(std::make_unique<SealedPicture>(std::move(picture), flags));
     }
     session_timing::session.published(source.token, source.epoch);
     hitch_history::observe(hitch_history::Counter::source_publish, source.token);
@@ -2048,11 +2053,11 @@ Rendered render_pending(bool surface,const std::function<void(const DisplayPictu
             break;
         case queue::kPresent: {
             tail_trace::source_frame = h.arg0;
-            const tail_trace::Scope seal("render-seal",h.arg0);
-            auto &slot=g_fifo_payloads.at(queue::render().front_slot());
-            auto &picture=std::get<QueuedPicture>(slot);
-            if(h.bytes || picture.source.token!=h.arg0)
+            const tail_trace::Scope seal_trace("render-seal",h.arg0);
+            auto *seal = static_cast<SealedPicture *>(queue::render().front_picture());
+            if (!seal || h.bytes || seal->value.source.token != h.arg0)
                 throw std::runtime_error("native source marker lost its owner");
+            auto &picture = seal->value;
             const scene_trace::Scope source_scope(picture.source.token,picture.source.epoch);
             if(!picture.received) {
                 scene_trace::graphics(scene_trace::Stage::source_received,
@@ -2078,7 +2083,6 @@ Rendered render_pending(bool surface,const std::function<void(const DisplayPictu
                 native_pointer_presented(native_pointer_source(picture.source.epoch,picture.source.token),false);
             }
             const auto scanout=picture.scanout;
-            slot.emplace<std::monostate>();
             last_source_frame=h.arg0;
             queue::render().pop();
             if(on_present)on_present(scanout);

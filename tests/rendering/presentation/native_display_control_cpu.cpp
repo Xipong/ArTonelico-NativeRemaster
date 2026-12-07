@@ -72,7 +72,12 @@ bool init(Mode mode,const SurfaceTarget *) {g_current_mode=mode;return true;}
 void wait_idle() {}
 bool capture_source_pending() {return false;}
 void flush() {std::abort();}
-SourceProgress flush_until(std::chrono::steady_clock::time_point) {std::abort();}
+std::vector<std::uint64_t> flush_frames;
+SourceProgress flush_progress = SourceProgress::complete;
+SourceProgress flush_until(std::chrono::steady_clock::time_point) {
+    flush_frames.push_back(renderer::input_source_frame() - 1);
+    return flush_progress;
+}
 bool draw_authored_scene(const at1::effect_author::Group &) {std::abort();}
 void publish_display(const ::at1::display_resources::Turn &turn){published=turn;++publications;}
 void publish_surface(const ::at1::surface_resources::Turn &turn){surface=turn;}
@@ -477,6 +482,44 @@ void blank_sources() {
     assert(queue::render().empty());
 }
 
+void saturated_source_edges() {
+    auto &ring = queue::render();
+    ring.start(4);
+    const auto epoch = reset_source_timeline(fixture_frame);
+    for (unsigned turn = 1; turn <= 9; ++turn, ++fixture_frame) {
+        // Keep every command slot occupied until both the source and VBlank
+        // return to the EE. The GPU must still see these retirements first.
+        queue::role() = queue::Role::Emulation;
+        ring.hold();
+        for (std::uint64_t i = 0; i < ring.capacity(); ++i)
+            ring.post({queue::kImageRetire, 0, 0, i});
+        assert(!ring.try_post({queue::kReset, 0, 0}));
+        ps2::renderer::post_present();
+        ps2::renderer::vblank(true);
+        assert(ps2::renderer::render_pending(true, {}, 1000) == Rendered::presented);
+        assert(gpu::retirements.size() == turn * ring.capacity());
+        assert(pointer_receipts.back() == std::make_pair(native_pointer_source(epoch, fixture_frame), false));
+        assert(gpu::flush_frames.size() == (turn - 1) * 2);
+        gpu::flush_progress = gpu::SourceProgress::waiting_gpu;
+        assert(ps2::renderer::render_pending(true, {}, 1000) == Rendered::waiting_gpu);
+        gpu::flush_progress = gpu::SourceProgress::complete;
+        assert(ps2::renderer::render_pending(true, {}, 1000) == Rendered::idle);
+        assert(gpu::flush_frames.back() == fixture_frame && ring.empty());
+    }
+    // An idle clock has no intermediate draw observer. Sampling an edge that
+    // already began a GPU flush pins that edge, including across a time rewind.
+    queue::role() = queue::Role::Emulation;
+    for (unsigned frame = 100; frame < 2000; ++frame) ring.publish_vblank(frame);
+    gpu::flush_progress = gpu::SourceProgress::waiting_gpu;
+    assert(ps2::renderer::render_pending(true, {}, 1000) == Rendered::waiting_gpu);
+    assert(gpu::flush_frames.back() == 1999);
+    ring.publish_vblank(0);
+    gpu::flush_progress = gpu::SourceProgress::complete;
+    assert(ps2::renderer::render_pending(true, {}, 1000) == Rendered::idle);
+    assert(gpu::flush_frames[gpu::flush_frames.size()-2] == 1999 && gpu::flush_frames.back() == 0);
+    assert(ring.empty());
+}
+
 void display_control() {
     display::Owner owner;owner.initialize(display_owner,scene_source::world_epoch.load(),spec,scanout);
     const auto first=owner.turn(0,{true,0x80112233,0},true);
@@ -728,6 +771,7 @@ int main(int argc,char **argv) {
     if (std::string_view(argv[1])=="queue") {check_queued_battle_draws();return 0;}
     if (std::string_view(argv[1])=="numbers") {check_battle_number_materials();return 0;}
     if (std::string_view(argv[1])=="screen") {check_screen_source();return 0;}
+    if (std::string_view(argv[1])=="edges") {saturated_source_edges();return 0;}
     if (std::string_view(argv[1])=="blank") {blank_sources();return 0;}
     display_control();offscreen();materials();actor_placements();saved_state();source_frames(argv[1]);
     std::puts("native display: immutable scanout IDs, EE pacing, material inheritance, source-only selection and native resource restore passed");
