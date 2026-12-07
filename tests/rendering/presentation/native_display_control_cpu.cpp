@@ -1,6 +1,7 @@
 #include "at1_display_resources.hpp"
 #include "at1_native_capture_source.hpp"
 #include "at1_scene_epoch.hpp"
+#include "at1_screen_source.hpp"
 #include "at1_battle_numbers.hpp"
 #include "at1_geometry.hpp"
 #include "at1_widescreen.hpp"
@@ -882,6 +883,13 @@ void retained_versions(bool replace_camera) {
         assert(submit(ee,0,batches[i%512],camera,i+2000));
     }
     assert(ring.producer_position()-start==1024);
+    // Both HiP domains have 512 occupied versions. A screen run uses neither.
+    screen_source::TriangleRun fan;
+    fan.draw.count=3;
+    fan.draw.topology=scene_source::WorldTopology::triangles;
+    fan.vertices.resize(3);
+    fan.grid.reserve(1000); // spare storage on an inactive arm
+    assert(screen_source::submit_run.load()(ee,std::move(fan)));
     auto next_batch=replace_camera ? batches.front() : std::make_shared<const Batch>(batches.front()->draws());
     if(replace_camera)++camera.sample;
     std::weak_ptr<const Batch> last=batches.back();

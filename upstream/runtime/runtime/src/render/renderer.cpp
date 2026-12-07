@@ -131,6 +131,10 @@ struct RoomSelection {
     std::shared_ptr<const at1_geometry::WorldRoomRoster> textures;
 };
 using RoomSection=std::pair<unsigned,unsigned>;
+template<class T> struct WorldVersion;
+struct QueuedRoomSelection : RoomSelection {
+    std::shared_ptr<const WorldVersion<scene_source::VisualWorldState>> view_ticket;
+};
 struct SourceRoomSelection {
     std::uint64_t scene{};
     std::weak_ptr<const at1_geometry::WorldRoomDirectory> directory;
@@ -306,9 +310,18 @@ public:
 };
 using WorldPayload=std::variant<WorldDrawSubmission,
     FieldPlacementRun,ActorPlacementRun,RoomPlacementRun,screen_source::Draw,
-    screen_source::TriangleRun,scene_source::WorldMaterial,RoomSelection>;
+    screen_source::TriangleRun,scene_source::WorldMaterial,QueuedRoomSelection>;
 struct WorldWork : WorldResourceCredit, WorldPayload {
     using WorldPayload::WorldPayload;
+    bool reserves_model_inputs() const noexcept {
+        // The 512 slots in g_world_draws already bound every queued screen
+        // operand, offscreen surface lease and room directory/texture binding.
+        // Only arbitrary WorldDraws/placement rosters can also own HiP inputs.
+        return !std::holds_alternative<screen_source::Draw>(*this) &&
+            !std::holds_alternative<screen_source::TriangleRun>(*this) &&
+            !std::holds_alternative<scene_source::WorldMaterial>(*this) &&
+            !std::holds_alternative<QueuedRoomSelection>(*this);
+    }
 };
 template<class T>
 struct WorldVersion final : private WorldResourceCredit {
@@ -449,7 +462,8 @@ bool submit_world_work(authored_scene::transport::WorkStream<Capacity,Work> &str
     if (!deferred && g_field_placements.ring) finish_field_placements();
     // Immutable resource preparations and completed draws share source order.
     const auto stamp=world_stamp(kind);
-    if constexpr(std::is_same_v<Work,WorldWork>)owned.acquire(WorldResourceCredit::opaque);
+    if constexpr(std::is_same_v<Work,WorldWork>)
+        if(owned.reserves_model_inputs())owned.acquire(WorldResourceCredit::opaque);
     for (;;) {
         const auto status=stream.try_publish(stamp,std::move(owned),[=](const auto &ticket) noexcept {
             try {
@@ -981,7 +995,9 @@ bool submit_world_room(Cpu &,const std::shared_ptr<const at1_geometry::WorldRoom
         if(g_source_room.textures[section].lock()!=roster)textures=roster;
     }
     if(new_directory || g_source_room.camera.lock()!=camera || g_source_room.visual.lock()!=visual || textures) {
-        if(!submit_world_work(g_world_draws,0,WorldWork{RoomSelection{directory,camera,visual,room,textures}}))
+        QueuedRoomSelection selection{{directory,camera,visual,room,textures},
+            publish_world_version(visual,WorldResourceCredit::camera)};
+        if(!submit_world_work(g_world_draws,0,WorldWork{std::move(selection)}))
             return false;
         g_source_room.scene=stamp.scene;
         g_source_room.directory=directory;
@@ -1014,7 +1030,7 @@ bool submit_screen_resource(T owned) {
     const auto stamp=world_stamp(0);
     auto &ring=queue::render();
     WorldWork work{std::move(owned)};
-    if(auto *prefix=pending_material(stamp);prefix && work.try_acquire(WorldResourceCredit::opaque)) {
+    if(auto *prefix=pending_material(stamp)) {
         WorldWork *stored{};
         const auto status=g_world_draws.try_publish(stamp,std::move(work),[&](const auto &ticket) noexcept {
             return ring.replace_deferred(pending_material_receipt,{queue::kWorldScene,0,0,ticket});
@@ -1196,6 +1212,17 @@ bool submit_screen_run(Cpu &,screen_source::TriangleRun run) {
     if(!gpu_on())return false;
     if(!queue::active())return render_screen(run);
     if(!valid_screen_run(run))return false;
+    // Each validated topology has a finite source footprint. A caller may
+    // have reused an over-reserved vector, including an empty inactive one.
+    // Keep only the allocation its topology can use in the 512-slot stream.
+    const auto compact=[](auto &rows,std::size_t limit) {
+        if(rows.capacity()>limit)std::decay_t<decltype(rows)>(rows).swap(rows);
+    };
+    constexpr auto limit=screen_source::TriangleRun::max_triangles;
+    const bool indexed=run.topology==screen_source::TriangleRun::Topology::indexed;
+    compact(run.vertices,run.vertices.empty() ? 0 : indexed ? 256 : limit+2);
+    compact(run.grid,run.grid.empty() ? 0 : limit+2);
+    compact(run.indices,indexed ? limit : 0);
     return submit_screen_resource(std::move(run));
 }
 
@@ -1320,7 +1347,7 @@ Delivery consume_world_geometry(const queue::Header &header,const std::uint8_t *
                 if(const auto *screen=std::get_if<screen_source::Draw>(&work.group))draw_screen(*screen,raster);
                 else if(const auto *run=std::get_if<screen_source::TriangleRun>(&work.group))
                     return consume_screen_run(*run,next,deadline,raster);
-                else if(const auto *selection=std::get_if<RoomSelection>(&work.group))g_render_room.bind(*selection);
+                else if(const auto *selection=std::get_if<QueuedRoomSelection>(&work.group))g_render_room.bind(*selection);
                 else apply_world_material(std::get<scene_source::WorldMaterial>(work.group));
             }
             return Delivery::delivered;
