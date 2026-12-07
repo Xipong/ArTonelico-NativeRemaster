@@ -12,14 +12,24 @@ constexpr unsigned owner=0x1b00000,env=0x1b10000,output=0x1800000,stack=0x1f0000
 constexpr unsigned vertices=0x1b20000,weights=0x1b30000,uvs=0x1b40000,indices=0x1b50000,records=0x1b60000;
 unsigned image_index=25,checks{},samples{},suspensions{};
 bool native_mode{},accept=true,yield_each{},suspend_each{},round_trip{};
-unsigned callback_return{}, strip_publications{};
+unsigned callback_return{}, strip_publications{},indexed_publications{},indexed_vertices{},individual_publications{};
 std::vector<screen_source::Draw> draws;
 struct Call {unsigned pc,a,b;bool operator==(const Call&) const=default;};
 std::vector<Call> calls;
 void check(bool v,const char *why) {++checks;if(!v)throw std::runtime_error(why);}
-bool publish(Cpu&,const screen_source::Draw &draw) {if(!accept)return false;draws.push_back(draw);return true;}
-bool publish_strip(Cpu&,screen_source::TriangleRun run) {
+bool publish(Cpu&,const screen_source::Draw &draw) {if(!accept)return false;++individual_publications;draws.push_back(draw);return true;}
+bool publish_run(Cpu&,screen_source::TriangleRun run) {
     if(!accept)return false;
+    if(run.topology==screen_source::TriangleRun::Topology::indexed) {
+        ++indexed_publications;
+        indexed_vertices+=static_cast<unsigned>(run.vertices.size());
+        for(const auto &face:run.indices) {
+            auto draw=run.draw;
+            for(unsigned i=0;i<3;++i)draw.vertices[i]=run.vertices.at(face[i]);
+            draws.push_back(draw);
+        }
+        return true;
+    }
     check(run.topology==screen_source::TriangleRun::Topology::strip,"grid lost strip topology");
     check(run.vertices.size()>=4 && run.vertices.size()<=screen_source::TriangleRun::max_triangles+2,
           "grid exceeded transport section");
@@ -109,7 +119,8 @@ void setup(bool native,unsigned variation=0,bool palette=false) {
     st16(d+16,palette?1:0);st32(d+4,0);st16(d+304,palette?7:3);st16(d+306,3);
     st64(d+32,0x123u|(1ull<<14)|((palette?0x13ull:0ull)<<20)|(8ull<<26)|(8ull<<30)|(1ull<<34));
     if(native && image_index-2u>=3u)native_image_fixture::seed(d);
-    screen_source::submit.store(publish);screen_source::submit_run.store(publish_strip);strip_publications=0;
+    screen_source::submit.store(publish);screen_source::submit_run.store(publish_run);
+    strip_publications=indexed_publications=indexed_vertices=individual_publications=0;
 }
 Cpu registers(unsigned frame,unsigned saved) {
     Cpu c{};
@@ -323,6 +334,83 @@ void sorted_cases() {
     auto raw=sorted_setup(false,7);run(raw,2);auto expected=sorted_expected(ld32(env));
     auto c=sorted_setup(true,7);yield_each=round_trip=true;run(c,2);
     same(expected);unchanged_output();++samples;
+    // The retail writer can hold 73 faces before it calls its graphics
+    // capacity callback. Observe all 156 source nodes at their retail safe
+    // points and drain that counter between nodes while retaining packet bytes.
+    const auto full_list=[](bool native) {
+        auto c=sorted_setup(native,3);
+        for(unsigned i=0;i<156;++i) {
+            st32(records+16*i,i+1<156 ? records+16*(i+1) : 0);
+            st32(records+16*i+4,1);
+            st32(records+16*i+8,(155-i));
+        }
+        return c;
+    };
+    const auto retail_nodes=[](Cpu &cpu,unsigned nodes) {
+        int spent=0;
+        yield_each=true;
+        for(unsigned i=0;i<nodes;++i) {
+            st32(env+48,0);cpu.budget=-1;invoke(cpu,2);
+            spent+=-1-cpu.budget;
+            if(i+1<nodes) {
+                check(cpu.pc==(0x1df8ecu|kUnwind),"retail sorted checkpoint");
+                cpu.pc&=~kUnwind;
+            }
+        }
+        check(cpu.pc==returned,"retail sorted list did not finish");
+        return spent;
+    };
+    raw=full_list(false);retail_nodes(raw,156);
+    expected=sorted_expected(ld32(env));
+    c=full_list(true);run(c,2);
+    same(expected);
+    check(expected.size()==156 && indexed_publications==1 && indexed_vertices==81 && !individual_publications,
+          "sorted section duplicated publication or projected point");
+    check(ld16(owner+0x100+24)==4,"sorted list advanced tick incorrectly");
+
+    // Exercise mixed 54/4-cycle visible/sentinel visits, including equality
+    // at zero. Capture the next flag, link and budget at the retail safe point.
+    for(int budget:{-1,0,53,54,55,107,108,109,111,112,113,165,166}) {
+        const auto stop=[&](bool native) {
+            auto cpu=sorted_setup(native,7);
+            yield_each=true;cpu.budget=budget;invoke(cpu,2);
+            return cpu;
+        };
+        raw=stop(false);expected=sorted_expected(ld32(env));
+        c=stop(true);
+        same(expected);
+        check(c.pc==raw.pc && c.r[15].d[0]==raw.r[15].d[0] && c.r[17].d[0]==raw.r[17].d[0] &&
+              c.budget==raw.budget,"sorted safe point or source register changed");
+        if(expected.size()==1)check(individual_publications==1 && !indexed_publications,
+                                   "one sorted triangle unnecessarily allocated a section");
+    }
+    // 12EC28 links 1024 zero-flag bucket heads; 1DF818 prepends
+    // twelve-byte face nodes to those chains. Spread faces across the
+    // whole depth range, including both extremes.
+    const auto sparse=[](bool native) {
+        auto c=sorted_setup(native,7);
+        for(unsigned i=0;i<1024;++i) {
+            st32(records+8*i,i+1<1024 ? records+8*(i+1) : 0);
+            st32(records+8*i+4,0);
+        }
+        for(unsigned i=0;i<156;++i) {
+            const auto bucket=records+8*(i*1023/155),face=records+8192+12*i;
+            st32(face,ld32(bucket));st32(face+4,1);st32(face+8,155-i);
+            st32(bucket,face);
+        }
+        c.r[15].d[0]=0;
+        return c;
+    };
+    raw=sparse(false);const auto spent=retail_nodes(raw,1180);
+    expected=sorted_expected(ld32(env));
+    c=sparse(true);const auto budget=c.budget;run(c,2);same(expected);
+    check(expected.size()==156 && c.budget==budget-spent && indexed_publications==1 &&
+          indexed_vertices==81 && !individual_publications,"sparse sorted buckets changed order, timing or ownership");
+    c=sorted_setup(true,7);
+    st32(records+4,0);st32(records+20,0);st32(records+52,0);c.r[15].d[0]=0;
+    run(c,2);
+    check(draws.empty() && !indexed_publications && !individual_publications,"empty buckets produced geometry");
+    ++samples;
 }
 void capture_cases() {
     using namespace ::at1;

@@ -107,6 +107,15 @@ void rectangle(std::span<const U> actual,std::span<const U> expected,U x,U y=0,U
 }
 #include "rendering/materials/native_pabe_pixels.inc"
 
+std::vector<U> effect_target_rgba() {
+    flush();wait_idle();
+    const auto read=hw::scene_read_color(surfaces->colors[1].value);
+    std::vector<U> rgba;
+    need(read && read_native_surface_pixels(read.color,read.width,read.height,At1VkTextureAspect_All,rgba),
+         "effect target read failed");
+    return rgba;
+}
+
 void effect_grid_pixels() {
     namespace screen=ps2::screen_source;
     screen::TriangleRun run;
@@ -130,14 +139,6 @@ void effect_grid_pixels() {
         ps2::renderer::render_screen(material);
         need(ps2::renderer::source_texture(0).image==run.draw.texture.image,"grid prefix lost image");
     };
-    const auto read_target=[&] {
-        flush();wait_idle();
-        auto read=hw::scene_read_color(surfaces->colors[1].value);
-        std::vector<U> rgba;
-        need(read && read_native_surface_pixels(read.color,read.width,read.height,At1VkTextureAspect_All,rgba),
-             "grid target read failed");
-        return rgba;
-    };
     begin();
     for(unsigned i=0;i+2<run.vertices.size();++i)if(!run.suppressed[i]) {
         auto triangle=run.draw;
@@ -146,12 +147,51 @@ void effect_grid_pixels() {
         triangle.vertices[2]=run.vertices[i+2];
         ps2::renderer::render_screen(triangle);
     }
-    const auto reference=read_target();
+    const auto reference=effect_target_rgba();
     begin();
     need(ps2::renderer::render_screen(run),"grid strip was rejected");
-    const auto pixels=read_target();
+    const auto pixels=effect_target_rgba();
     const auto changed=std::count_if(pixels.begin(),pixels.end(),[](U p){return p!=sentinel;});
     need(changed>8000 && pixels==reference,"grid strip changed retail triangle coverage or material");
+}
+void sorted_effect_pixels() {
+    namespace screen=ps2::screen_source;
+    screen::TriangleRun run;
+    run.topology=screen::TriangleRun::Topology::indexed;
+    run.draw.topology=source::WorldTopology::triangles;
+    run.draw.count=3;run.draw.smooth=true;run.draw.blend=true;run.draw.fixed_uv=false;
+    run.vertices={
+        {.x=100*16,.y=220*16,.z=0x100,.rgba=0x581030e0},
+        {.x= 32*16,.y= 82*16,.z=0x270,.rgba=0x4400e020},
+        {.x=260*16,.y= 68*16,.z=0x180,.rgba=0x384000f0},
+        {.x=252*16,.y=180*16,.z=0x220,.rgba=0x64d03030},
+        {.x= 48*16,.y= 40*16,.z=0x120,.rgba=0x50e04800},
+        {.x=148*16,.y= 28*16,.z=0x240,.rgba=0x40b0e060},
+        {.x=156*16,.y=244*16,.z=0x200,.rgba=0x682050e0}
+    };
+    run.indices={{4,2,0},{6,1,3},{0,5,3},{2,6,4}};
+    const auto begin=[] {
+        reset();
+        // The sorted effect inherits source-alpha blending from its caller.
+        ps2::renderer::g_state.ctx[0].alpha=0x44;
+        ++g_setup_generation;
+    };
+    const auto draw_triangle=[&](const auto &indices) {
+        auto triangle=run.draw;
+        for(unsigned i=0;i<3;++i)triangle.vertices[i]=run.vertices[indices[i]];
+        ps2::renderer::render_screen(triangle);
+    };
+    begin();
+    for(const auto &triangle:run.indices)draw_triangle(triangle);
+    const auto reference=effect_target_rgba();
+    begin();
+    for(auto it=run.indices.rbegin();it!=run.indices.rend();++it)draw_triangle(*it);
+    const auto reversed=effect_target_rgba();
+    need(std::ranges::count_if(reference,[](U p){return p!=sentinel;})>8000 &&
+         reference!=reversed,"sorted effect fixture must visibly distinguish draw order");
+    begin();
+    need(ps2::renderer::render_screen(run),"sorted triangle list rejected");
+    need(effect_target_rgba()==reference,"sorted effect changed retail triangle order, colors or coverage");
 }
 void offscreen_surface() {
     reset();
@@ -424,7 +464,8 @@ int main(int argc,char **argv) {
     try {
         need(argc>=2,"missing test case");need(init(Mode::primary),"headless native GPU initialization failed");
         const std::string_view name=argv[1];
-        if(name=="effect-grid")effect_grid_pixels();else if(name=="offscreen")offscreen_surface();else if(name=="formats")formats();else if(name=="palettes")palettes();
+        if(name=="sorted-effect")sorted_effect_pixels();
+        else if(name=="effect-grid")effect_grid_pixels();else if(name=="offscreen")offscreen_surface();else if(name=="formats")formats();else if(name=="palettes")palettes();
         else if(name=="lifetime")lifetime();else if(name=="palette-lifetime")palette_lifetime();
         else if(name=="surfaces")surface_materials();
         else if(name=="pabe")pabe_material_pixels();

@@ -91,10 +91,7 @@ def instrument_unit(name,text,elf):
         text=text.replace(old,changed,1)
     else:
         text=replace(text,0x1df8ec,0x1df9cc,
-            'L_001DF8EC:\n    c.budget-=2;\n'
-            '    if(c.r[15].d[0]==0){set32(c.r[17],ld32(c.r[17].w[0]));goto L_001DF9CC;}\n'
-            '    ps2::mesh_source::sorted_triangle(c);c.budget-=50;\n'
-            '    set32(c.r[17],ld32(c.r[17].w[0]));goto L_001DF9CC;\n')
+            'L_001DF8EC:\n    ps2::mesh_source::sorted_section(c);goto L_001DF9CC;\n')
     for first,_,_ in SPANS[name]:
         text=once(text,f'L_{first:08X}:\n',f'L_{first:08X}:\n    ps2::mesh_source::authenticate();\n')
     return '#include "at1_mesh_source.hpp"\n'+text

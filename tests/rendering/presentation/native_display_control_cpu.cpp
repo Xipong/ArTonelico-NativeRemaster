@@ -33,6 +33,7 @@
 namespace ps2 {
 Options g_options{};
 alignas(16) std::uint8_t g_ram[kRamSize]{},g_spr[kScratchpadSize]{};
+std::uint16_t slow_ld16(std::uint32_t) {std::abort();}
 std::uint32_t slow_ld32(std::uint32_t) {std::abort();}
 
 std::uint64_t fixture_frame=1;
@@ -714,6 +715,7 @@ void check_battle_number_materials();
 void check_queued_battle_draws();
 void check_queued_screen_fan();
 void check_inline_screen_and_numbers();
+void check_inline_screen_atlas();
 int main(int argc,char **argv) {
     assert(argc==2);
     ps2::renderer::init();
@@ -721,6 +723,7 @@ int main(int argc,char **argv) {
     if (std::string_view(argv[1])=="masked") {masked_material(false);masked_material(true);return 0;}
     if (std::string_view(argv[1])=="images") {queued_images();return 0;}
     if (std::string_view(argv[1])=="inline") {check_inline_screen_and_numbers();return 0;}
+    if (std::string_view(argv[1])=="atlas") {check_inline_screen_atlas();return 0;}
     if (std::string_view(argv[1])=="fan") {check_queued_screen_fan();return 0;}
     if (std::string_view(argv[1])=="queue") {check_queued_battle_draws();return 0;}
     if (std::string_view(argv[1])=="numbers") {check_battle_number_materials();return 0;}

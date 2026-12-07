@@ -1,4 +1,6 @@
 #include "at1_screen_source.hpp"
+#include "at1_ui_screen.hpp"
+#include "at1_caption_image.hpp"
 #include "at1_tim2_transfer.hpp"
 #include "at1_surface_resources.hpp"
 #include "at1_qmap_atlas.hpp"
@@ -21,6 +23,7 @@ struct Rendered {
     std::vector<Vertex> vertices;
     bool canvas{};
     scene_source::ImageSource image;
+    std::uint32_t setup_generation{};
 };
 std::vector<Rendered> rendered;
 extern scene_source::PaletteSource selected;
@@ -33,7 +36,7 @@ bool allow_canvas=true;
 bool fail_draw=false;
 void draw(const State &material,const Vertex *vertices,int count,const at1::hud_source::TextureSource &image,std::uint32_t) {
     if(fail_draw)throw std::runtime_error("test refusal");
-    rendered.push_back({material,{vertices,vertices+count},false,image.image});
+    rendered.push_back({material,{vertices,vertices+count},false,image.image,g_setup_generation});
 }
 bool draw_native_ui(const at1::native_ui::CanvasTarget &,const at1::native_ui::Canvas &canvas,const char **reason) {
     if(!allow_canvas){if(reason)*reason="missing native target";return false;}
@@ -221,6 +224,30 @@ void check_queued_screen_fan() {
     for(unsigned i=0;i<expected.size();++i)for(unsigned j=0;j<3;++j)
         assert(gpu::rendered[i].vertices[j].x==expected[i][j]);
 
+    queue::role()=queue::Role::Emulation;
+    queue::render().hold();
+    gpu::rendered.clear();
+    screen_source::TriangleRun indexed;
+    indexed.topology=screen_source::TriangleRun::Topology::indexed;
+    indexed.draw=strip.draw;
+    indexed.draw.smooth=true;indexed.draw.blend=true;indexed.draw.fixed_uv=false;
+    indexed.vertices={{11,0,1,0x80776655},{22,0,2,0x40332211},{33,0,3,0x20442211}};
+    indexed.indices={{2,0,1},{1,0,1},{0,2,2}};
+    auto invalid=indexed;
+    invalid.indices.back()[2]=3;
+    assert(!submit(cpu,invalid));
+    assert(submit(cpu,indexed));
+    indexed.vertices[0].x=99;
+    assert(screen_source::submit.load()(cpu,material));
+    queue::render().flush();
+    const std::array<std::array<unsigned,3>,3> points{{{33,11,22},{22,11,22},{11,33,33}}};
+    for(unsigned i=0;i<points.size();++i) {
+        assert(ps2::renderer::render_pending(false,{},0)==Rendered::busy);
+        assert(gpu::rendered.size()==i+1);
+        for(unsigned j=0;j<3;++j)assert(gpu::rendered[i].vertices[j].x==points[i][j]);
+    }
+    assert(ps2::renderer::render_pending(false,{},1000)==Rendered::idle && queue::render().empty());
+
 }
 
 void check_queued_battle_draws() {
@@ -402,4 +429,54 @@ void check_inline_screen_and_numbers() {
     producer.join();
     assert(gpu::rendered.size()==901+wraps && ring.empty());
     for(unsigned i=0;i<wraps;++i)assert(gpu::rendered[901+i].vertices[0].x==i);
+}
+
+void check_inline_screen_atlas() {
+    using namespace ps2;
+    using namespace ps2::renderer;
+    Cpu cpu{};
+    queue::render().start(2048);
+    screen_source::Draw source;
+    source.count=2;source.textured=true;source.context=1;
+    source.texture={0x91400000,{0xadeae0+43*320,0,0},{},0};
+    source.vertices[0]={0,0,17,0x80808080,8,184*16+8};
+    source.vertices[1]={24*16,24*16,17,0x80808080,23*16+24,207*16+24};
+    g_state.ctx[1].tex1=0x200;g_state.ctx[1].clamp=0x15;
+    auto corner=source;
+    constexpr unsigned sprite=0x410dd0;
+    store_ram(sprite,std::uint16_t{43});
+    at1_ui_screen::dialogue_frame_corner(sprite,corner);
+    assert(corner.linear_cell);
+    auto caption=source;
+    const at1_caption_image::Image image{16,16,1,std::vector<std::uint8_t>(16*16*4,0x80)};
+    assert(at1_caption_image::paint(cpu,image,{at1_tim2_transfer::kNativeSourceBit|3,0,0},{8,8,136,136},caption));
+    const auto replacement=caption.paint->texture;
+    const auto submit=screen_source::submit.load();
+    for(unsigned i=0;i<900;++i) {
+        auto &draw=i%2 ? caption : corner;
+        draw.vertices[0].x=i;
+        assert(submit(cpu,draw));
+        if(i%2) assert(submit(cpu,source));
+    }
+    assert(gpu::rendered.empty());
+    while(!queue::render().empty())ps2::renderer::render_pending(false,{},10);
+    assert(gpu::rendered.size()==1350);
+    for(unsigned i=0;i<450;++i) {
+        const auto &cell=gpu::rendered[3*i];
+        const auto &paint=gpu::rendered[3*i+1];
+        const auto &plain=gpu::rendered[3*i+2];
+        assert(cell.vertices[0].x==2*i && cell.vertices[0].u==0 && cell.vertices[0].v==184*16);
+        assert(cell.vertices[1].u==24*16 && cell.vertices[1].v==208*16);
+        assert(cell.material.ctx[1].tex1==0x60 && cell.material.ctx[1].clamp==
+               (0xaull | (23ull<<14) | (184ull<<24) | (207ull<<34)));
+        assert(cell.image==source.texture.image && paint.vertices[0].x==2*i+1);
+        assert(paint.vertices[0].v==8 && paint.vertices[1].v==136 && paint.image==replacement.image &&
+               paint.material.ctx[1].tex0==replacement.tex0 && paint.material.ctx[1].clamp==5);
+        assert(plain.image==source.texture.image && plain.vertices[0].v==source.vertices[0].v);
+        assert(plain.material.ctx[1].tex1==0x200 && plain.material.ctx[1].clamp==0x15 &&
+               plain.material.ctx[1].tex0==source.texture.tex0);
+        assert(cell.setup_generation!=paint.setup_generation && paint.setup_generation!=plain.setup_generation);
+        if(i) assert(gpu::rendered[3*i-1].setup_generation!=cell.setup_generation);
+    }
+    assert(source_texture(1)==source.texture);
 }

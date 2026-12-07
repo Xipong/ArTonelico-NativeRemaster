@@ -46,21 +46,25 @@ struct Primitive {
     std::array<std::uint16_t,2> sample_u{}; // half-open texel span in the original UV period
     std::uint64_t frame{};
 };
-struct Draw : Primitive {
+struct SamplingOverrides {
+    std::optional<ImagePaint> paint;
+    std::optional<std::array<std::uint16_t,4>> linear_cell; // inclusive atlas bounds for a native screen quad
+};
+struct Draw : Primitive, SamplingOverrides {
     std::shared_ptr<const void> surface_lease;
     std::optional<::at1::hud_source::Pair> hud;
     std::optional<::at1::native_ui::Canvas> canvas;
-    std::optional<ImagePaint> paint;
-    std::optional<std::array<std::uint16_t,4>> linear_cell; // inclusive atlas bounds for a native screen quad
     ::at1::display_resources::RasterBand raster_band;
 };
-// One immutable, ordered section of a source fan or strip. The provoking
+// One immutable, ordered section of source triangles. The provoking
 // vertex and per-triangle ADC suppression belong to the source ordering.
 struct TriangleRun {
     static constexpr unsigned max_triangles=360;
     Draw draw;
     std::vector<Vertex> vertices;
-    enum class Topology {fan,strip};
+    using Indices=std::array<std::uint8_t,3>;
+    std::vector<Indices> indices;
+    enum class Topology {fan,strip,indexed};
     Topology topology{Topology::fan};
     std::bitset<max_triangles> suppressed;
 };

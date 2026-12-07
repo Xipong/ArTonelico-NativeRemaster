@@ -23,7 +23,7 @@ def native_runtime(tmp_path_factory):
 
 
 @pytest.mark.parametrize('scale', (1, 2))
-@pytest.mark.parametrize('case', ('formats', 'palettes', 'lifetime', 'palette-lifetime', 'surfaces', 'checkpoint', 'required-owner', 'pabe', 'offscreen', 'effect-grid'))
+@pytest.mark.parametrize('case', ('formats', 'palettes', 'lifetime', 'palette-lifetime', 'surfaces', 'checkpoint', 'required-owner', 'pabe', 'offscreen', 'effect-grid', 'sorted-effect'))
 def test_native_resource_pixels(native_runtime, tmp_path, scale, case):
     runtime = tmp_path / 'runtime'
     runtime.mkdir(mode=0o700)

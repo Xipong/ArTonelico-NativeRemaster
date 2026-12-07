@@ -142,19 +142,75 @@ inline void grid_section(Cpu &c,bool columns) {
     set32(c.r[11],end);
     c.budget-=int((end-first)*cost);
 }
-inline void sorted_triangle(Cpu &c) {
+// The source sorts 156 face records over 81 projected points. Bucket
+// sentinels cost guest time and have no geometry.
+inline screen_source::TriangleRun::Indices sorted_indices(const Cpu &c) {
     const auto node=address(c.r[17].w[0],12),number=ld32(node+8);
     if(number>=156)throw std::runtime_error("Invalid sorted effect triangle");
     const auto source=address(c.r[23].w[0]+number*6,6);
+    screen_source::TriangleRun::Indices indices;
+    for(unsigned i=0;i<indices.size();++i) {
+        const auto index=ld16(source+2*i);
+        if(index>=81)throw std::runtime_error("Invalid effect triangle point");
+        indices[i]=static_cast<std::uint8_t>(index);
+    }
+    return indices;
+}
+
+inline screen_source::Vertex sorted_vertex(const Cpu &c,unsigned index) {
+    const auto xy=address(c.r[19].w[0]+16*index,16);
+    Reg128 color;ld128(address(c.r[20].w[0]+16*index,16),color);
+    return {ld32(xy)&65535u,ld32(xy+4)&65535u,ld32(xy+8),rgba(color)};
+}
+
+inline void sorted_section(Cpu &c) {
+    // 12EC28 links 1024 eight-byte bucket heads. 1DF818 inserts at
+    // most 156 twelve-byte faces into that chain.
+    constexpr unsigned buckets=1024,max_faces=156;
+    std::array<screen_source::TriangleRun::Indices,max_faces> faces;
+    unsigned count=0;
+    for(unsigned nodes=1;;++nodes) {
+        c.budget-=2;
+        if(c.r[15].d[0]) {
+            faces[count++]=sorted_indices(c);
+            c.budget-=50;
+        }
+        set32(c.r[17],ld32(c.r[17].w[0]));
+        // The original loop tail charges two cycles, reads the next flag,
+        // then checks for preemption. Leave this last tail to the AOT body.
+        if(!c.r[17].d[0] || c.budget<2 || count==max_faces || nodes==buckets+max_faces)break;
+        c.budget-=2;
+        set32(c.r[15],ld32(c.r[17].w[0]+4));
+    }
+    if(!count)return;
     screen_source::Draw draw;draw.topology=scene_source::WorldTopology::triangles;
     draw.count=3;draw.smooth=true;draw.blend=true;draw.fixed_uv=false;
-    for(unsigned i=0;i<3;++i) {
-        const auto index=std::int16_t(ld16(source+2*i));
-        if(index<0 || index>=81)throw std::runtime_error("Invalid effect triangle point");
-        const auto xy=address(c.r[19].w[0]+16*unsigned(index),16);
-        Reg128 color;ld128(address(c.r[20].w[0]+16*unsigned(index),16),color);
-        auto &v=draw.vertices[i];v.x=ld32(xy)&65535;v.y=ld32(xy+4)&65535;v.z=ld32(xy+8);v.rgba=rgba(color);
+    if(count==1) {
+        for(unsigned i=0;i<3;++i)draw.vertices[i]=sorted_vertex(c,faces[0][i]);
+        publish(c,draw);
+        return;
     }
-    publish(c,draw);
+    screen_source::TriangleRun run;
+    run.topology=screen_source::TriangleRun::Topology::indexed;
+    run.draw=std::move(draw);
+    run.vertices.reserve(std::min(81u,3*count));
+    run.indices.reserve(count);
+    std::array<std::uint8_t,81> remap;
+    remap.fill(0xff);
+    for(unsigned i=0;i<count;++i) {
+        auto face=faces[i];
+        for(auto &source:face) {
+            auto &slot=remap[source];
+            if(slot==0xff) {
+                slot=static_cast<std::uint8_t>(run.vertices.size());
+                run.vertices.push_back(sorted_vertex(c,source));
+            }
+            source=slot;
+        }
+        run.indices.push_back(face);
+    }
+    authenticate();run.draw.frame=::at1::hud_source::source_frame();
+    const auto submit=screen_source::submit_run.load(std::memory_order_acquire);
+    if(!submit || !submit(c,std::move(run)))throw std::runtime_error("Sorted effect triangles were not accepted");
 }
 } // namespace ps2::mesh_source

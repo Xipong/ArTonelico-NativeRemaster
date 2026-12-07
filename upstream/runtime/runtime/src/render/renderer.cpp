@@ -642,9 +642,12 @@ struct QueuedPrimitive {
     authored_scene::transport::Stamp stamp;
     screen_source::Primitive primitive;
 };
-static_assert(std::is_trivially_copyable_v<QueuedPrimitive> && sizeof(QueuedPrimitive)<=sizeof(QueuedPicture));
+struct QueuedSampledPrimitive : QueuedPrimitive {
+    screen_source::SamplingOverrides sampling;
+};
+static_assert(std::is_trivially_copyable_v<QueuedSampledPrimitive> && sizeof(QueuedSampledPrimitive)<=sizeof(QueuedPicture));
 // Each FIFO slot owns at most one operand. A blocked source retains its slot across retries.
-using FifoPayload=std::variant<std::monostate,QueuedPicture,QueuedNumbers,QueuedPrimitive>;
+using FifoPayload=std::variant<std::monostate,QueuedPicture,QueuedNumbers,QueuedPrimitive,QueuedSampledPrimitive>;
 static_assert(sizeof(FifoPayload)<=sizeof(std::optional<QueuedPicture>));
 std::vector<FifoPayload> g_fifo_payloads;
 
@@ -672,10 +675,14 @@ bool submit_screen(Cpu &,const screen_source::Draw &source) {
         g_pending_material.finish();
         return true;
     }
-    if (!source.surface_lease && !source.texture.surface && !source.hud && !source.canvas &&
-        !source.paint && !source.raster_band && !source.linear_cell) {
+    if (!source.surface_lease && !source.texture.surface && !source.hud && !source.canvas && !source.raster_band) {
         finish_field_placements();
-        post_fifo_payload({queue::kScreenPrimitive,0,0},QueuedPrimitive{world_stamp(0),source},false);
+        const queue::Message marker{queue::kScreenPrimitive,0,0};
+        const auto stamp=world_stamp(0);
+        if (source.linear_cell || source.paint)
+            post_fifo_payload(marker,QueuedSampledPrimitive{{stamp,source},source},false);
+        else
+            post_fifo_payload(marker,QueuedPrimitive{stamp,source},false);
         return true;
     }
     return submit_world_work(g_world_draws,0,WorldWork{source});
@@ -765,9 +772,18 @@ Delivery consume_screen_run(const screen_source::TriangleRun &,std::size_t &next
 
 bool valid_screen_run(const screen_source::TriangleRun &run) {
     auto &draw=run.draw;
-    if(run.vertices.size()<2 || run.vertices.size()>screen_source::TriangleRun::max_triangles+2 ||
-       draw.topology!=scene_source::WorldTopology::triangles || draw.material_only || draw.hud || draw.canvas ||
+    if(draw.topology!=scene_source::WorldTopology::triangles || draw.material_only || draw.hud || draw.canvas ||
        draw.paint || draw.linear_cell || draw.raster_band || !valid_screen(draw))return false;
+    if(run.topology==screen_source::TriangleRun::Topology::indexed) {
+        if(run.indices.empty() || run.indices.size()>screen_source::TriangleRun::max_triangles ||
+           run.vertices.size()>256 || run.suppressed.any() ||
+           !std::ranges::all_of(run.vertices,valid_screen_vertex))return false;
+        return std::ranges::all_of(run.indices,[&](const auto &face) {
+            return std::ranges::all_of(face,[&](auto i){return i<run.vertices.size();});
+        });
+    }
+    if(!run.indices.empty() || run.vertices.size()<2 ||
+       run.vertices.size()>screen_source::TriangleRun::max_triangles+2)return false;
     const auto n=run.vertices.size();
     for(std::size_t i=0;i<n;++i) {
         if(valid_screen_vertex(run.vertices[i]))continue;
@@ -1215,9 +1231,19 @@ Vertex screen_vertex(const screen_source::Vertex &v) {
 Delivery consume_screen_run(const screen_source::TriangleRun &run,std::size_t &next,
                             SourceDeadline deadline,bool raster) {
     if(!next)apply_screen_material(run.draw);
-    if(!raster || run.vertices.size()==2)return Delivery::delivered;
+    if(!raster)return Delivery::delivered;
     const at1::hud_source::Scope hud(nullptr);
     const auto state=screen_draw_state(run.draw);
+    if(run.topology==screen_source::TriangleRun::Topology::indexed) {
+        return draw_members(run.indices.size(),next,deadline,[&](auto i) {
+            const auto &face=run.indices[i];
+            const std::array vertices{screen_vertex(run.vertices[face[0]]),screen_vertex(run.vertices[face[1]]),
+                                      screen_vertex(run.vertices[face[2]])};
+            gpu::draw(state,vertices.data(),3,run.draw.texture);
+            ++g_primitives;
+        });
+    }
+    if(run.vertices.size()==2)return Delivery::delivered;
     const bool strip=run.topology==screen_source::TriangleRun::Topology::strip;
     auto first=screen_vertex(run.vertices[strip ? next : 0]);
     auto second=screen_vertex(run.vertices[next+1]);
@@ -1334,12 +1360,14 @@ void draw_screen_vertices(const screen_source::Draw &draw,std::span<const screen
 void consume_screen_primitive(const queue::Header &header) {
     auto &ring=queue::render();
     auto &slot=g_fifo_payloads.at(ring.front_slot());
-    const auto &work=std::get<QueuedPrimitive>(slot);
+    const auto *sampled=std::get_if<QueuedSampledPrimitive>(&slot);
+    const auto &work=sampled ? static_cast<const QueuedPrimitive &>(*sampled) : std::get<QueuedPrimitive>(slot);
     if (header.bytes || header.arg0) throw std::logic_error("invalid native screen primitive marker");
     const auto stamp=world_stamp(0);
     if (work.stamp.scene==stamp.scene) {
         screen_source::Draw draw;
         static_cast<screen_source::Primitive &>(draw)=work.primitive;
+        if(sampled)static_cast<screen_source::SamplingOverrides &>(draw)=sampled->sampling;
         // Two consecutive plain draws with the same selection and no
         // authored setters leave exactly the same material for the next draw.
         struct Selection {
@@ -1351,7 +1379,9 @@ void consume_screen_primitive(const queue::Header &header) {
             authored_scene::transport::Stamp stamp{};
         };
         static Selection previous;
-        const bool plain=draw.material.empty();
+        // Atlas cells and replacement images override sampler state for this
+        // draw. Rebuild the GPU setup on both sides of such an override.
+        const bool plain=!sampled && draw.material.empty();
         if (!plain || previous.next!=ring.front_sequence() || previous.generation!=g_setup_generation ||
             previous.context!=draw.context || previous.textured!=draw.textured ||
             previous.texture!=draw.texture || previous.stamp!=work.stamp)
