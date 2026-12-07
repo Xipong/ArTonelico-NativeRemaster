@@ -51,6 +51,9 @@ class TextureOverrides(unittest.TestCase):
     def test_native_image_ownership_preserves_layer_selection_and_old_revisions(self):
         self.run_case('native-owned')
 
+    def test_native_working_set_survives_new_sources_and_aliases(self):
+        self.run_case('native-working-set')
+
     def test_native_snapshots_own_pixels_palette_and_dds_crop(self):
         self.run_case('native-snapshots')
 
