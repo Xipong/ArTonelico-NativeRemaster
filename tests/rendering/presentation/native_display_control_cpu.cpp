@@ -787,6 +787,13 @@ void model_batch_contract() {
                draw.instance==9+i && draw.frame==9);
         if(!draw.material_only)assert(draw.source.camera==camera && draw.prim==(16u|block->rows[i].primitive));
     }
+    using Retained=at1_geometry::WorldBatchLease;
+    const auto row=std::make_shared<const scene_source::WorldDraw>(batch[0]);
+    assert(rejects([&]{Retained oversized(Retained::Draws(Block::capacity+1,row));}));
+    Retained::Draws reserved(1,row);
+    reserved.reserve(Block::capacity+100);
+    Retained compact(std::move(reserved));
+    assert(compact.draws().capacity()<=Block::capacity && compact.parameter_rows()==1 && !compact.has_animation());
     const auto submit=at1_geometry::world_batch_submit.load();
     batch.camera.generation=0;
     assert(!submit(ee,0,std::move(batch)));

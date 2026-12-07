@@ -908,10 +908,14 @@ bool submit_world_batch(Cpu &,unsigned,at1_geometry::WorldModelBatch &&draws) {
     auto visual=draws.has_geometry() ? field_camera::visual_snapshot(draws.camera) : nullptr;
     // A material-only record has the default, zero-time camera. Its detached
     // cut has no update channel and is identical for every such record.
-    static const auto material_camera=std::make_shared<const scene_source::VisualWorldState>(
-        scene_source::VisualWorldState{{},{},{},std::make_shared<const visual_state::CameraCurve>(
-            scene_source::Camera{},scene_source::Camera{},true)});
-    auto material_visual=draws.has_material_only() ? material_camera : nullptr;
+    std::shared_ptr<const scene_source::VisualWorldState> material_visual;
+    if(draws.has_material_only()) {
+        static const auto material_camera=std::make_shared<const scene_source::VisualWorldState>(
+            scene_source::VisualWorldState{{},{},{},std::make_shared<const visual_state::CameraCurve>(
+                scene_source::Camera{},scene_source::Camera{},true)});
+        material_visual=material_camera;
+    }
+    if(!draws.has_geometry())draws.animation.reset();
     WorldBatchSubmission work{std::move(draws),visual_time(),std::move(visual),std::move(material_visual)};
     if(!queue::active()) {
         if(tail_trace::range().first)draw_trace::begin_source(last_draw_seal+1);

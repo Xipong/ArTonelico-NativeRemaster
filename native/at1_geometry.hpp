@@ -32,19 +32,29 @@ using WorldSubmit=bool (*)(Cpu &,unsigned,const scene_source::WorldDraw &);
 inline std::atomic<WorldSubmit> world_submit{};
 // The decoded Shape owns mesh topology. One live node contributes its pose,
 // camera, animation and the material/program changes at exact mesh ordinals.
+inline constexpr unsigned world_model_block_rows=256;
+// ModelRoster and the dynamic Shape writer both split large parts at this
+// boundary. Keep only the block's actual storage when a builder overreserved.
+template<class Row>
+std::vector<Row> seal_model_block(std::vector<Row> rows) {
+    if(rows.empty() || rows.size()>world_model_block_rows)throw std::invalid_argument("invalid HiP block extent");
+    if(rows.capacity()>world_model_block_rows)
+        return {std::make_move_iterator(rows.begin()),std::make_move_iterator(rows.end())};
+    return rows;
+}
 struct WorldModelMeshes {
     struct Mesh {
         std::uint64_t resource;
         std::shared_ptr<const scene_source::WorldGeometry> geometry;
         unsigned primitive;
     };
-    static constexpr unsigned capacity=256;
+    static constexpr unsigned capacity=world_model_block_rows;
     const unsigned first;
     const std::uint64_t lifetime;
     const std::vector<Mesh> rows;
     WorldModelMeshes(unsigned start,std::uint64_t version,std::vector<Mesh> input)
-        : first(start),lifetime(version),rows(std::move(input)) {
-        if(!lifetime || rows.empty() || rows.size()>capacity ||
+        : first(start),lifetime(version),rows(seal_model_block(std::move(input))) {
+        if(!lifetime ||
            first>std::numeric_limits<unsigned>::max()-rows.size() ||
            !std::ranges::all_of(rows,[](const Mesh &mesh) {
                return mesh.resource && (!mesh.geometry || scene_source::valid_lease(*mesh.geometry));
@@ -98,7 +108,7 @@ public:
             // final reservation to the authenticated 256-row block extent.
             if(spans_.size()==spans_.capacity() && spans_.capacity()>WorldModelMeshes::capacity/2)
                 spans_.reserve(WorldModelMeshes::capacity);
-            spans_.push_back({local,count_+1,program,material});
+            spans_.push_back({local,count_+1,mesh.geometry ? program : nullptr,material});
         }
         ++count_;
         if(mesh.geometry)geometry_=true;
@@ -134,11 +144,10 @@ inline std::atomic<WorldBatchSubmit> world_batch_submit{};
 class WorldBatchLease {
 public:
     using Draws=std::vector<std::shared_ptr<const scene_source::WorldDraw>>;
-    explicit WorldBatchLease(Draws draws) : draws_(std::move(draws)) {
-        if(draws_.empty())throw std::invalid_argument("empty retained World batch");
+    explicit WorldBatchLease(Draws draws) : draws_(seal_model_block(std::move(draws))) {
         for(const auto &draw:draws_) {
             if(!draw || !scene_source::valid(*draw))throw std::invalid_argument("invalid retained World batch");
-            if((draw->program || draw->material) && parameter_rows_<WorldModelMeshes::capacity)++parameter_rows_;
+            if(draw->program || draw->material)++parameter_rows_;
             if(draw->animation)has_animation_=true;
         }
     }
