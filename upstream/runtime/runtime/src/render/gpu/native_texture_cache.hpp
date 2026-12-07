@@ -27,17 +27,7 @@
 
 namespace ps2::renderer::gpu::hw {
 
-inline std::pair<unsigned,unsigned> source_texture_extent(const std::uint32_t *s) {
-    const auto dimension=[](unsigned exponent,unsigned mode,std::uint32_t region) {
-        auto size=1u<<std::min(exponent,11u);
-        if(mode>=2u) {
-            const auto lo=region&1023u,hi=(region>>16)&1023u;
-            size=std::max(size,(mode==3u ? (lo|hi) : std::max(lo,hi))+1u);
-        }
-        return size;
-    };
-    return {dimension(s[15]&255u,(s[7]>>24)&3u,s[18]),dimension(s[15]>>8,(s[7]>>26)&3u,s[19])};
-}
+using native_image::source_texture_extent;
 
 inline bool replacement_requires_exact_alpha(const std::uint32_t *setup) {
     const auto raster=pc_material::decode(setup);

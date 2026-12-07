@@ -747,14 +747,9 @@ struct Range {
 
 namespace owned_image=hw::native_image;
 owned_image::Registry g_native_images;
-// Descriptor one outlives its last band sprite. Generic image consumers and
-// checkpoints require the original publication, including edits after capture.
-// Retain just its immutable tile mapping, independent of display/GPU lifetime.
-struct PendingBandImage {
-    std::shared_ptr<const ::at1::display_resources::CapturePixels> tiles;
-    unsigned top{},width{},padding{};
-};
-PendingBandImage g_band_image;
+// One ordered descriptor version. Submitted draws retain the sampled GPU
+// generation independently of subsequent IMAGE and retirement operations.
+::at1::display_resources::BandImage g_band_image;
 void materialize_band_image();
 bool is_band_image(const scene_source::ImageSource &key) {
     return key==scene_source::ImageSource{::at1::backdrop::descriptor,0,0};
@@ -3029,8 +3024,20 @@ static bool draw_impl(const State &st, const Vertex *v, int count, const at1::hu
     }
     const std::uint32_t *setup = cache.setup;
     const std::uint32_t flags = cache.flags;
-    auto source_image=band ? SpriteImageMaterial{} : scene_sprite_image(image,setup,cache.mip);
-    source_image.sample_u=sample_u;source_image.raster_band=band;
+    auto sampled=band;
+    // The guest chart produces ordinary level-zero PSMCT24 texels. Other
+    // image interpretations and replacement lookups need the exact bytes.
+    if(!sampled && g_band_image.band && is_band_image(image.image) && !image.surface && !image.palette &&
+       prim==6 && count==2 && !sample_u && !cache.mip_top && setup[14]==PSMCT24 &&
+       (flags&(2u|16u))==(2u|16u) && !hd_material_tracking()) {
+        const auto [width,height]=owned_image::source_texture_extent(setup);
+        if(width>=::at1::backdrop::width+2*g_band_image.band.padding && width<=g_band_image.width &&
+           height==::at1::backdrop::band_height)
+            sampled=g_band_image.band;
+    }
+    sampled.tiles.reset();
+    auto source_image=sampled ? SpriteImageMaterial{} : scene_sprite_image(image,setup,cache.mip);
+    source_image.sample_u=sample_u;source_image.raster_band=std::move(sampled);
     const bool fst = flags & 16u, iip = flags & 1u;
     const int ofx = static_cast<int>(c.xyoffset & 0xFFFFu), ofy = static_cast<int>((c.xyoffset >> 32) & 0xFFFFu);
     const int scax0 = static_cast<int>(setup[10] & 0xFFFFu), scax1 = static_cast<int>(setup[10] >> 16);
@@ -3210,14 +3217,19 @@ static bool draw_impl(const State &st, const Vertex *v, int count, const at1::hu
 void draw(const State &st, const Vertex *v, int count, const at1::hud_source::TextureSource &image, std::uint32_t sample_u) {
     draw_impl(st,v,count,image,sample_u);
 }
+void publish_band_image(const ::at1::display_resources::BandImage &image) {
+    if(!image.valid())throw std::logic_error("Invalid captured backdrop IMAGE");
+    g_band_image=image;
+}
 void draw_raster_band(const State &state,const Vertex *vertices,
                       const ::at1::display_resources::RasterBand &band) {
-    auto sampled=band;
-    if(sampled.tiles) {
+    if(band.tiles) {
+        auto logical=band;
+        logical.grid=::at1::display_resources::RasterGrid::guest;
         const auto tex0=state.ctx[(state.prim>>9)&1u].tex0;
-        g_band_image={std::move(sampled.tiles),sampled.top,1u<<unsigned((tex0>>26)&15u),sampled.padding};
+        publish_band_image({std::move(logical),::at1::backdrop::texture_width(tex0)});
     }
-    draw_impl(state,vertices,2,{},0,sampled);
+    draw_impl(state,vertices,2,{},0,band);
 }
 
 std::optional<scene_source::RoomViewport> room_viewport(const Context &context) {
@@ -3389,7 +3401,7 @@ void retire_images(std::span<const std::uint64_t> objects) {
 bool select_palette(const scene_source::PaletteSource &source) {
     if(!source)return false;
     const auto &key=source.image;
-    if(g_band_image.tiles && is_band_image(key))materialize_band_image();
+    if(g_band_image.band.tiles && is_band_image(key))materialize_band_image();
     const auto image=g_native_images.find({key.object,key.part,key.bank});
     if(!image)return false;
     return bool(native_palette_view(image,source));
@@ -3397,7 +3409,7 @@ bool select_palette(const scene_source::PaletteSource &source) {
 
 void image_state(ps2::state::Stream &state,at1_tim2_transfer::Publications *receipts,
                  bool (*legacy)(const at1_tim2_transfer::Upload &)) {
-    if(state.saving() && g_band_image.tiles)materialize_band_image();
+    if(state.saving() && g_band_image.band.tiles)materialize_band_image();
     auto images=state.saving() ? g_native_images.snapshot() : std::vector<owned_image::SavedImage>{};
     // renderer::state transfers checkpoint ownership while the EE is stopped.
     // A resident image may already have been invalidated for later guest draws.
@@ -4552,6 +4564,7 @@ static void shutdown_native(bool process_exit) noexcept {
     g_window_payload_pool.clear();
     g_display_resources.reset();
     g_surface_readbacks={};
+    g_band_image={};
     g_capture_readback.reset();
     g_layered_ink={};
     reset_batch();

@@ -241,11 +241,31 @@ void native_surface_capture_pixels() {
                 need(gpu::display(band_display,out,image_w,image_h),"cannot read tinted backdrop band");
             }
             need(uploaded==retained,"guest-grid captured band differs from ordinary GS texture sampling");
+            // A scheduler boundary can separate the IMAGE and its sprite.
+            // A matching descriptor samples the GPU version without asking
+            // the CPU for pixels, even when no draw consumed the publication.
+            struct CountReads final : display::CapturePixels {
+                std::shared_ptr<const display::CapturePixels> original;
+                mutable unsigned reads{};
+                std::span<const std::uint8_t> read() const override {
+                    ++reads;return original->read();
+                }
+            };
+            auto counted=std::make_shared<CountReads>();
+            counted->original=all.storage;
+            gpu::publish_image({{band_object,0,0},view_width,32,PSMCT24,poison});
+            gpu::publish_band_image({{all.raster,source_top,padding,display::RasterGrid::guest,counted},view_width});
+            gpu::upload_surface_pixels(band_display.native_color,logical_w,logical_h,reset,true,{});
+            const auto independent=gpu::make_sprite({1728.25,1826.5,639.5,37.25,.5+padding,.5,640.,32.},0x80408072u);
+            gpu::draw(band_state,independent.data(),2,{band_context.tex0,{band_object,0,0},{}},0);
+            need(gpu::display(band_display,retained,image_w,image_h) && retained==uploaded && !counted->reads,
+                 "standalone band publication lost GPU ownership or its source bytes");
             if(linear) {
                 // Frame restores discard the producer capture. Saving needs
                 // only the last published band in its original image format.
                 ps2::state::Writer saved;
                 gpu::image_state(saved);
+                need(counted->reads==1,"checkpoint missed the independently published IMAGE");
                 gpu::publish_image({{band_object,0,0},view_width,32,PSMCT24,poison});
                 ps2::state::Reader restored(saved.out.data(),saved.out.size());
                 gpu::image_state(restored);

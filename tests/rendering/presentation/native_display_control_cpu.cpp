@@ -195,6 +195,7 @@ SourceProgress capture_span_until(const ::at1::display_resources::CaptureSpan &s
     return SourceProgress::complete;
 }
 unsigned band_draws{};
+void publish_band_image(const ::at1::display_resources::BandImage &band) {assert(band.valid());}
 void draw_raster_band(const State &,const Vertex *,const ::at1::display_resources::RasterBand &band) {
     assert(band.valid());
     ++band_draws;

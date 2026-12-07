@@ -36,10 +36,10 @@ void reset_native_images() {
 void materialize_band_image() {
     using namespace ::at1::backdrop;
     const auto &band=g_band_image;
-    const auto bytes=band.tiles->read(); // already populated by the guest's ordered capture
-    if(bytes.size()!=rgb_bytes || band.top+band_height>height || band.width<width+2*band.padding)
+    const auto bytes=band.band.tiles->read(); // already populated by the guest's ordered capture
+    if(bytes.size()!=rgb_bytes || band.band.top+band_height>height || band.width<width+2*band.band.padding)
         throw std::logic_error("Invalid retained backdrop tile range");
-    auto pixels=linear_image(bytes.data()+band.top*width*pixel_bytes,band_height,band.width,band.padding);
+    auto pixels=linear_image(bytes.data()+band.band.top*width*pixel_bytes,band_height,band.width,band.band.padding);
     publish_image({{descriptor,0,0},band.width,band_height,PSMCT24,pixels});
 }
 
@@ -75,23 +75,18 @@ owned_image::TextureLease bind_native_image(const std::uint32_t *s,const std::ui
     const auto refuse=[]() -> owned_image::TextureLease {
         throw std::logic_error("source image has no complete native texture view");
     };
-    const auto dimension=[](unsigned power,unsigned mode,unsigned bounds) {
-        auto value=1u<<std::min(power,11u);
-        if(mode>=2)value=std::max(value,1+ (mode==3 ? (bounds&1023u)|((bounds>>16)&1023u) :
-            std::max(bounds&1023u,(bounds>>16)&1023u)));
-        return value;
-    };
+    const auto [width,height]=owned_image::source_texture_extent(s);
     const auto psm=s[14];
     const bool four=psm==PSMT4 || psm==PSMT4HL || psm==PSMT4HH;
     const bool indexed=four || psm==PSMT8 || psm==PSMT8H;
     const auto colors=four ? 16u : 256u;
     TextureSelection selection{source,indexed ? palette_source : scene_source::PaletteSource{}, {},
-        dimension(s[15]&255u,(s[7]>>24)&3u,s[18]),dimension(s[15]>>8,(s[7]>>26)&3u,s[19]),
+        width,height,
         psm,indexed ? s[16] : 0u,mip ? 1+mip_top_of(mip) : 1,s[20],bool(s[0]&32768u)};
     const auto extra_levels=selection.levels-1;
     if(extra_levels>selection.mips.size() || extra_levels>mip_sources.size())return refuse();
     std::copy_n(mip_sources.begin(),extra_levels,selection.mips.begin());
-    if(g_band_image.tiles && (is_band_image(selection.image) || is_band_image(selection.palette.image) ||
+    if(g_band_image.band.tiles && (is_band_image(selection.image) || is_band_image(selection.palette.image) ||
        std::ranges::any_of(selection.mips,is_band_image)))
         materialize_band_image();
     auto &entry=g_texture_selections.at(selection);

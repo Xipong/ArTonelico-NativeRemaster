@@ -28,6 +28,8 @@ struct SurfaceImage {
 };
 using SurfaceSubmit=bool (*)(Cpu &,const SurfaceImage &);
 inline std::atomic<SurfaceSubmit> surface_submit{};
+using BandSubmit=bool (*)(const ::at1::display_resources::BandImage &);
+inline std::atomic<BandSubmit> band_submit{};
 
 // A changed bank or a write between capture spans still produces guest tiles,
 // but those mixed versions cannot name a single raster for the menu fade.
@@ -325,21 +327,21 @@ inline void publish_band(Cpu &c,unsigned band,bool old,bool immediate_draw=false
     const auto resources=at1_display_source::owner.current();
     constexpr unsigned records=0xc3ee40;
     const auto record=records+band*96;
-    // A depth-limit dispatch can expose a checkpoint between publication and
-    // 111844. Publish normal guest bytes if that sprite is not the immediate
-    // authenticated reader of descriptor one.
-    if(immediate_draw && ld32(record+80)==1u) {
-        auto raster=!old && backdrop_capture.menu_density && view_width==band_view_width && surrounds_ui(sp) ?
-            captured_backdrop(resources,base) : nullptr;
-        const auto grid=raster ? RasterGrid::physical : RasterGrid::guest;
-        auto tiles=backdrop_capture.tiles;
-        if(!raster)raster=captured_band(resources,base,band,old,&tiles);
-        if(raster) {
-            prepared_band={{raster,band*band_height,side,grid,std::move(tiles)},sp,record};
-            at1_tim2_transfer::publications().objects[descriptor].image=true;
+    const bool adjacent=immediate_draw && ld32(record+80)==1u;
+    auto raster=adjacent && !old && backdrop_capture.menu_density && view_width==band_view_width && surrounds_ui(sp) ?
+        captured_backdrop(resources,base) : nullptr;
+    const auto grid=raster ? RasterGrid::physical : RasterGrid::guest;
+    auto tiles=backdrop_capture.tiles;
+    if(!raster)raster=captured_band(resources,base,band,old,&tiles);
+    if(raster) {
+        ::at1::display_resources::RasterBand source{raster,band*band_height,side,grid,std::move(tiles)};
+        if(adjacent)prepared_band={std::move(source),sp,record};
+        else {
+            const auto submit=band_submit.load(std::memory_order_acquire);
+            if(!submit || !submit({std::move(source),view_width}))
+                throw std::runtime_error("Native backdrop captured IMAGE publication failed");
         }
-    }
-    if(prepared_band.source) {
+        at1_tim2_transfer::publications().objects[descriptor].image=true;
         c.r[2].d[0]=0;
         return;
     }

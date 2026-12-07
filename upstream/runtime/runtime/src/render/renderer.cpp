@@ -498,7 +498,7 @@ struct ImageUploadWork {
 using SurfaceUploadWork=at1_backdrop_source::SurfaceImage;
 using WorldPreparation=std::variant<std::shared_ptr<scene_source::WorldUvValue>,
                                     ImageUploadWork,::at1::display_resources::Turn,SurfaceUploadWork,
-                                    ::at1::surface_resources::Turn>;
+                                    ::at1::surface_resources::Turn,::at1::display_resources::BandImage>;
 // A field transition can prepare hundreds of resources while the preceding
 // frame is rendering. Give those preparations their own space and allow two
 // source bursts of draws. Both streams deliver through the same ordered bus;
@@ -1228,6 +1228,12 @@ void retire_source_images(Cpu &,std::uint64_t object) {
     }
 }
 
+bool submit_band_image(const ::at1::display_resources::BandImage &image) {
+    if(!gpu_on() || !image.valid())return false;
+    if(!queue::active()) {gpu::publish_band_image(image);return true;}
+    return submit_preparation(image);
+}
+
 bool submit_surface_image(Cpu &,const at1_backdrop_source::SurfaceImage &source) {
     if(!gpu_on() || !source.valid())return false;
     if(!queue::active()) {
@@ -1446,7 +1452,9 @@ Delivery consume_world_geometry(const queue::Header &header,const std::uint8_t *
                 apply_native_display(*value);
             else if(const auto *surface=std::get_if<SurfaceUploadWork>(&work.group))
                 gpu::upload_surface_pixels(surface->target.value,surface->width,surface->height,surface->pixels,surface->surround,surface->raster,surface->grid);
-            else apply_native_surface(std::get<::at1::surface_resources::Turn>(work.group));
+            else if(const auto *turn=std::get_if<::at1::surface_resources::Turn>(&work.group))
+                apply_native_surface(*turn);
+            else gpu::publish_band_image(std::get<::at1::display_resources::BandImage>(work.group));
             return Delivery::delivered;
         },StampScope::source);
     if (status==Delivery::unknown_ticket)
@@ -2186,6 +2194,7 @@ static void init_for_window([[maybe_unused]] const WindowTarget *target) {
     at1_tim2_transfer::submit.store(submit_source_image,std::memory_order_release);
     at1_fmv::native::submit_pixels.store(submit_movie_pixels,std::memory_order_release);
     at1_tim2_transfer::retire.store(retire_source_images,std::memory_order_release);
+    at1_backdrop_source::band_submit.store(submit_band_image,std::memory_order_release);
     at1_backdrop_source::surface_submit.store(submit_surface_image,std::memory_order_release);
     ::at1::display_resources::consumer.store(submit_native_display,std::memory_order_release);
     ::at1::surface_resources::consumer.store(submit_native_surface,std::memory_order_release);

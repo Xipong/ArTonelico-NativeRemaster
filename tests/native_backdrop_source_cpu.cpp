@@ -237,7 +237,24 @@ int main(int argc,char **argv) try {
         const auto next=source::surface_pixels.read(at);
         check(next!=first && next->front()==(prior^1u) && first->front()==prior,"backdrop write or retained pixels");
     }
-    if(native && retained_bands)check(typed_draws==27,"an edited or moved backdrop band took the wrong path");
+    if(native && retained_bands) {
+        check(typed_draws==27,"an edited or moved backdrop band took the wrong path");
+        static std::vector<at1::display_resources::BandImage> ordered;
+        source::band_submit.store(+[](const at1::display_resources::BandImage &image) {
+            check(image.valid(),"invalid ordered captured IMAGE");
+            ordered.push_back(image);
+            return true;
+        });
+        auto author=c;author.r[18].w[0]=layout::display;
+        source::publish_band(author,0,false,false); // checkpoint before 111844
+        const auto record=globals+32+96;
+        st32(record+80,2);
+        source::publish_band(author,1,true,true); // sprite selects another descriptor
+        st32(record+80,1);
+        check(ordered.size()==2 && ordered[0].band.raster==source::backdrop_capture.raster &&
+              ordered[1].band.raster==source::previous_capture.raster && ordered[1].band.top==32 &&
+              !source::prepared_band.source,"standalone IMAGE depended on an adjacent sprite");
+    }
     event(6);bytes({g_ram+globals,32+14*96});word(yields);
     std::printf("PASS backdrop outputs=%u draws=%u hash=%016llx\n",publications,draws,static_cast<unsigned long long>(digest));
 } catch(const std::exception &e) {std::fprintf(stderr,"FAIL %s\n",e.what());return 1;}

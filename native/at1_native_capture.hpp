@@ -28,6 +28,18 @@ struct RasterBand {
     bool operator==(const RasterBand &) const = default;
 };
 
+// An IMAGE publication has its own place in source order, even if its next
+// sprite yields or selects another descriptor. The descriptor exposes the
+// logical image to all consumers, including checkpoint and palette readers.
+struct BandImage {
+    RasterBand band;
+    unsigned width{};
+    bool valid() const noexcept {
+        return band.valid() && band.tiles && band.grid==RasterGrid::guest &&
+            (width==backdrop::band_view_width || (width==2048u && !band.padding));
+    }
+};
+
 // A GPU receipt can travel with its mapped pixels. Consumers that only
 // retain the raster never need to join that receipt.
 struct CapturePixels {

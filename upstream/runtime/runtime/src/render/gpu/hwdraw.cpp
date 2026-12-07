@@ -6789,7 +6789,10 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
         const auto &owned_image = material.image;
         const auto surface_source = !owned_image ? material.surface : 0;
         const auto &band=material.raster_band;
-        if(band && (!band.valid() || !*band.raster || band.raster->color==SC.gen->color ||
+        // The logical band is decoded to its own attachment before this
+        // draw. A physical-grid draw samples the capture texture directly.
+        if(band && (!band.valid() || !*band.raster ||
+           (band.grid==::at1::display_resources::RasterGrid::physical && band.raster->color==SC.gen->color) ||
            band.raster->logical_w!=::at1::backdrop::width || band.raster->logical_h!=::at1::backdrop::height ||
            owned_image || surface_source || material.replacement ||
            s[SceneRasterState::texture_psm]!=1 || (s[0]&(2u|16u))!=(2u|16u) || (r[1]&255u)!=1))
