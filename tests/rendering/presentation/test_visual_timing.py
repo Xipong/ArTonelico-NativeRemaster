@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import shlex
 import subprocess
+import sys
 
 import pytest
 
@@ -185,3 +186,32 @@ def test_journal_rejects_inconsistent_source_evidence(tmp_path, success, source,
                     f'source_ready_ns={ready}\n[visual-timing] end records=1 overflow=0\n')
     with pytest.raises(ValueError, match='source receipt'):
         timing.load(path)
+
+
+def test_present_report_preserves_reuse_and_rejects_gaps_on_request(tmp_path):
+    path = tmp_path / 'native.log'
+    report_path = tmp_path / 'result.json'
+    journal = '[visual-timing] begin version=1\n'
+    for i, index in enumerate((2, 4, 5), 1):
+        journal += (f'[visual-sample] output={i} source={i+9} epoch=1 game_ns={i*10} content=2 '
+                    f'submit={index} begin_ns={i*100} submitted_ns={i*100+10} returned_ns={i*100+20} success=1\n')
+    journal += '[visual-timing] end records=3 overflow=0\n'
+    submits = ('[visual-gpu-submit] output=1 submit=2 game_ns=10 epoch=1 scene_reused=1\n'
+               '[visual-gpu-submit] output=2 submit=4 game_ns=20 epoch=1 scene_reused=0\n'
+               '[visual-gpu-submit] output=3 submit=5 game_ns=30 epoch=2 scene_reused=0\n')
+    queue = ''.join(f'[at1-gpu-queue] submit={i} elapsed_ns=1000000\n' for i in (1, 2, 4, 5))
+    path.write_text(submits+queue+journal)
+    rows, gpu = timing.load(path)
+    report = timing.gpu_work_per_present(rows, gpu)
+    assert report['presents_by_scene_receipt'] == {'reused': 1, 'not_reused': 1, 'unknown': 1}
+    assert report['incomplete_intervals'] == 1 and not report['complete_coverage']
+    cmd = [
+        sys.executable, str(ROOT / 'tools/compare_visual_timing.py'),
+        '--before', str(path), '--after', str(path), '--output', str(report_path),
+        '--range', '11:12', '--require-complete-gpu-work',
+    ]
+    failed = subprocess.run(cmd, capture_output=True, text=True)
+    assert failed.returncode == 2 and 'Incomplete GPU work coverage' in failed.stderr
+    assert report_path.is_file()
+    path.write_text(submits+queue+'[at1-gpu-queue] submit=3 elapsed_ns=1000000\n'+journal)
+    subprocess.run(cmd, check=True, capture_output=True, text=True)

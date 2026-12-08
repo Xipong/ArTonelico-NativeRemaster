@@ -177,3 +177,10 @@ largest complete interval. Missing timestamps increment `incomplete_intervals`.
 For a frame budget require complete coverage. Compare the Present gap separately
 to see host and presentation stalls. Queue work after the last successful
 Present belongs to the whole-run total.
+
+Use `compare_visual_timing.py --require-complete-gpu-work` for a budget comparison.
+It writes the report but exits nonzero if either selected window lacks complete
+queue timestamps through its successful Presents. The report joins
+`[visual-gpu-submit]` to the Present by output, submission, epoch and visual time
+and counts reused, not-reused and unknown scenes. A not-reused receipt alone
+is not evidence that a specific world object or pass rasterized at the target size.
