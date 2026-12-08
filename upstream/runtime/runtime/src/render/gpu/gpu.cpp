@@ -2616,7 +2616,8 @@ bool draw_native_ui(const at1::native_ui::CanvasTarget &target, const at1::nativ
         width, canvas.height, pixels, target.left, target.right, target.top, target.bottom, target.preserve_alpha,
         canvas.raster_scale, canvas.ink ? 9u : !canvas.ink_layers.empty() ? 8u : direct_high ? 6u : at1::native_ui::high_glyphs(canvas) ? 4u : canvas.glyph_mode ? 2u : 0u, count, canvas.width, std::uint32_t(canvas.x),
         scene.logical_w, scene.logical_h, scene.x, scene.y, scene.width, scene.height, hw::scene_x_projection(scene.x_scale),
-        0,scene.source_x,scene.source_y,std::uint32_t(scene.logical_w!=0),chrome_offset,canvas.glyph_opacity});
+        0,scene.source_x,scene.source_y,std::uint32_t(scene.logical_w!=0),chrome_offset,canvas.glyph_opacity,
+        scene.physical_w,scene.physical_h});
     dispatch_linear(kNativeUi, count * g_scale * g_scale);
     return true;
 }

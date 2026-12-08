@@ -4,7 +4,6 @@ layout(std140,set=0,binding=2) uniform Params { uvec4 v[16]; } params;
 layout(std430,set=0,binding=3) readonly buffer CanvasData { uint data[]; };
 layout(std430,set=0,binding=6) readonly buffer GlyphCache { uint cache[]; };
 layout(std430,set=1,binding=2) readonly buffer InkAtlas { uint ink_atlas[]; };
-layout(rgba8,set=1,binding=0) uniform image2D pc_scene_color;
 
 uint prm(uint i) {return params.v[i/4u][i%4u];}
 
@@ -261,7 +260,7 @@ uvec4 pc_scene_canvas_source(uvec2 sample_pos) {
                           float((prm(27u)!=0u ? prm(26u) : prm(3u))));
     vec2 source_extent = vec2(float(prm(17u)), float(prm(18u)));
     float inverse_x = (projection == 1u ? 4.0/3.0 : 1.0);
-    vec2 inverse_scale = source_extent / vec2(imageSize(pc_scene_color)) * vec2(inverse_x, 1.0);
+    vec2 inverse_scale = source_extent / vec2(prm(30u),prm(31u)) * vec2(inverse_x, 1.0);
     vec2 source_left = vec2((projection == 1u ? -source_extent.x/6.0 : 0.0), 0.0);
     if (projection > 1u) {
         float xs = uintBitsToFloat(projection);

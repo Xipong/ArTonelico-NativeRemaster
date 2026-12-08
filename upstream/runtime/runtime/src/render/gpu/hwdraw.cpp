@@ -5565,7 +5565,7 @@ SceneCanvas scene_canvas(const at1::native_ui::CanvasTarget &target, const at1::
     };
     if (x1<=x0 || y1<=y0) {
         invalidate_aliases();
-        return {0,0,0,0,logical_w,logical_h,wide,x,y,scale};
+        return {0,0,0,0,logical_w,logical_h,wide,x,y,scale,physical_w,physical_h};
     }
     const auto width=x1-x0, height=y1-y0;
     auto *op=scene_canvas_op(*gen,x0,y0,width,height,ink_atlas);
@@ -5618,7 +5618,7 @@ SceneCanvas scene_canvas(const at1::native_ui::CanvasTarget &target, const at1::
         ++retained->canvases;
         retained->prepared_color=false;
     } else ++SC.canvases;
-    return {x0,y0,width,height,logical_w,logical_h,wide,x,y,scale};
+    return {x0,y0,width,height,logical_w,logical_h,wide,x,y,scale,physical_w,physical_h};
 }
 
 // Tests that reject every fragment, or mask both attachments, do not
@@ -15194,7 +15194,7 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
             LV.encoded_work=true;
             const At1VkComputeUse uses[]{
                 {.buffer=scene_data.params}, {.buffer=scene_data.data}, {.buffer=scene_data.cache},
-                {.buffer=op.canvas_atlas}, {.image=surface.color,.writable=!capture},
+                {.buffer=op.canvas_atlas}, {.image=capture ? nullptr : surface.color,.writable=true},
                 {.image=capture ? capture->texture : nullptr,.writable=true}};
             at1VkEncoderDispatch(enc,&dispatch,1,uses,std::size(uses));
             break;

@@ -199,6 +199,7 @@ struct SceneCanvas {
     bool widescreen = false;
     std::uint32_t source_x = 0, source_y = 0;
     float x_scale = 1.0f;
+    std::uint32_t physical_w{},physical_h{};
 };
 SceneCanvas scene_canvas(const at1::native_ui::CanvasTarget &target, const at1::native_ui::Canvas &canvas,
                          std::uint32_t param_offset, At1VkBuffer ink_atlas=nullptr);

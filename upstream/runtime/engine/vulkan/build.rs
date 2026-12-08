@@ -250,7 +250,7 @@ const PROGRAMS: &[(&str, &[Entry])] = &[
                         (1,0,"STORAGE_IMAGE"), (1,2,"STORAGE_BUFFER")] },
         Entry { name: "pc_scene_canvas_capture", stage: "Compute", file: "canvas_capture.comp",
             bindings: &[(0,2,"UNIFORM_BUFFER"), (0,3,"STORAGE_BUFFER"), (0,6,"STORAGE_BUFFER"),
-                        (1,0,"STORAGE_IMAGE"), (1,2,"STORAGE_BUFFER"),
+                        (1,2,"STORAGE_BUFFER"),
                         (2,0,"STORAGE_IMAGE")] },
         Entry { name: "pc_scene_canvas_replay", stage: "Compute", file: "canvas_replay.comp",
             bindings: &[(0,7,"STORAGE_IMAGE"), (0,8,"SAMPLED_IMAGE"), (0,10,"UNIFORM_BUFFER")] },
