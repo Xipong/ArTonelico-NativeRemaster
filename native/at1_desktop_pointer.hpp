@@ -62,8 +62,8 @@ public:
     void menu_keyboard_observe(Cpu &, std::uint32_t pc, SourceRam ram);
     std::uint32_t selector_pressed(Cpu &, std::span<std::uint8_t> ram, std::uint32_t original);
     std::uint32_t selector_cancel_pressed(Cpu &, std::span<std::uint8_t> ram, std::uint32_t original);
-    std::uint32_t battle_ring_read(Cpu &,std::span<std::uint8_t>,std::uint32_t,std::uint32_t pc);
-    std::uint32_t battle_navigation_pressed(Cpu &,std::span<std::uint8_t>,std::uint32_t,bool down);
+    std::uint32_t battle_ring_read(Cpu &,SourceRam,std::uint32_t,std::uint32_t pc);
+    std::uint32_t battle_navigation_pressed(Cpu &,SourceRam,std::uint32_t,bool down);
     void before_draw(Cpu &, SourceRam ram);
     void after_draw(Cpu &, SourceRam ram);
     void finish_balloon(Cpu &,std::uint32_t pc);
@@ -83,7 +83,8 @@ public:
 private:
     void reset_lifetimes();
     void set_environment(bool focused, bool widescreen, std::uint64_t viewport_revision);
-    std::uint32_t selector_operand(Cpu &,std::span<std::uint8_t>,std::uint32_t,bool,std::uint32_t navigation_pc=0);
+    std::uint32_t selector_operand(Cpu &,std::span<std::uint8_t>,std::uint32_t,bool);
+    std::uint32_t battle_selector_operand(Cpu &,SourceRam,std::uint32_t,bool,std::uint32_t navigation_pc);
     struct MenuFrame { std::uint32_t stack{}; at1_crafting_pointer::Binding binding{}; };
     struct KeyboardMenuBinding {
         std::uint32_t object{};

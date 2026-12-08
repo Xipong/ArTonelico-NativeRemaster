@@ -883,10 +883,10 @@ static int run_game(int argc, char **argv) {
                 return ps2::at1_desktop_pointer::session().selector_cancel_pressed(c, {ps2::ram_access_all(), ps2::kRamSize}, original);
             },
             [](ps2::Cpu &c,std::uint32_t original,bool down){
-                return ps2::at1_desktop_pointer::session().battle_navigation_pressed(c,{ps2::ram_access_all(),ps2::kRamSize},original,down);
+                return ps2::at1_desktop_pointer::session().battle_navigation_pressed(c,ps2::guest_source_ram(),original,down);
             },
             [](ps2::Cpu &c,std::uint32_t original,std::uint32_t pc){
-                return ps2::at1_desktop_pointer::session().battle_ring_read(c,{ps2::ram_access_all(),ps2::kRamSize},original,pc);
+                return ps2::at1_desktop_pointer::session().battle_ring_read(c,ps2::guest_source_ram(),original,pc);
             },
             [](const ps2::at1_battle_pointer::BodyDraw &draw) {
                 ps2::at1_desktop_pointer::session().battle_body_draw(draw,ps2::guest_source_ram());

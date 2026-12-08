@@ -31,7 +31,9 @@ void fault_after_observe(Cpu &c,bp::Seam seam){
  bp::set_hooks({observe,pressed,kernel::set_battle_target_pointer_focus,
  [](Cpu&c,unsigned p){return co.selector_cancel_pressed(c,{g_ram,kRamSize},p);},
  [](Cpu&c,unsigned p,bool d){return co.battle_navigation_pressed(c,{g_ram,kRamSize},p,d);},
- [](Cpu&c,unsigned p,unsigned pc){return co.battle_ring_read(c,{g_ram,kRamSize},p,pc);},nullptr,primitive_drawn});'''),
+ [](Cpu&c,unsigned p,unsigned pc){return co.battle_ring_read(c,dp::Coordinator::SourceRam{g_ram,kRamSize,+[](std::uint32_t at,std::size_t count){
+       check(at!=0 || count!=kRamSize,"battle navigation observed the entire guest RAM");
+   }},p,pc);},nullptr,primitive_drawn});'''),
  ('for(bool pressed_edge:{false,true})for(unsigned pad:', 'for(bool pressed_edge:{true})for(unsigned pad:'),
  ('st32(0xadea28,pad);const auto before=dispatch_count;accept(pressed_edge?pad:0);', '''present();const auto before=dispatch_count;
  st32(0xadea28,0xffff0000u);
