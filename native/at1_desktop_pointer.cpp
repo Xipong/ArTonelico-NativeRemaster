@@ -1825,7 +1825,7 @@ void Coordinator::battle_primitive_draw(const at1_battle_pointer::PrimitiveDraw 
         battle_.primitive_draw(ram,draw);
 }
 
-void Coordinator::battle_observe(Cpu &c, at1_battle_pointer::Seam seam, std::span<const std::uint8_t> ram) {
+void Coordinator::battle_observe(Cpu &c, at1_battle_pointer::Seam seam, SourceRam ram) {
     namespace bp=at1_battle_pointer;
     using bp::Seam;
     if (!enabled_) return;

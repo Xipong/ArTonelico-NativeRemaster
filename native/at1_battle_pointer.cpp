@@ -7,13 +7,10 @@
 
 namespace ps2::at1_battle_pointer {
 namespace {
-using Ram = std::span<const std::uint8_t>;
-bool range(Ram r, std::uint64_t a, unsigned n) { return a && a+n<=r.size() && a+n<=32u*1024u*1024u; }
-std::uint32_t u32(Ram r, std::uint32_t a) {
-    if (!range(r,a,4)) return 0xffffffffu;
-    return r[a] | (std::uint32_t(r[a+1])<<8) | (std::uint32_t(r[a+2])<<16) | (std::uint32_t(r[a+3])<<24);
-}
-unsigned u16(Ram r, std::uint32_t a) { return range(r,a,2) ? r[a] | (unsigned(r[a+1])<<8) : 65535; }
+using Ram = Bridge::SourceRam;
+bool range(Ram r, std::uint64_t a, unsigned n) { return r.range(a,n); }
+std::uint32_t u32(Ram r, std::uint32_t a) { return r.u32(a); }
+unsigned u16(Ram r, std::uint32_t a) { return r.u16(a); }
 int s16(Ram r, std::uint32_t a) { return static_cast<std::int16_t>(u16(r,a)); }
 int s32(Ram r, std::uint32_t a) { return static_cast<std::int32_t>(u32(r,a)); }
 bool viewport(Viewport v) { return ::at1::ui_coordinates::source::valid(v); }
@@ -167,7 +164,7 @@ bool Bridge::icon_enter(Ram r, IconCall d) {
         u32(r,d.item+16)!=staged_.sources[ordinal] || r[d.item+24]!=staged_.flags[ordinal]) return false;
     icon_ordinal_=ordinal; icon_stack_=d.stack-640; return true;
 }
-bool Bridge::primitive_draw(::at1::source_ui::SourceRamView r, const PrimitiveDraw &d) {
+bool Bridge::primitive_draw(Ram r, const PrimitiveDraw &d) {
     if (!drawing_ || !icon_stack_ || std::uint64_t(d.stack)+144!=icon_stack_ ||
         d.primitive!=icon_stack_ || !r.range(d.stack,784) ||
         r.u32(d.stack+64)!=0x12de68 || r.u32(d.stack+104)!=0x12ddec ||
@@ -192,8 +189,9 @@ bool Bridge::label_draw(Ram r, LabelDraw d) {
     // caption descriptors. Only the source-written selector row is mutable.
     const auto fingerprint=[&](unsigned addr,unsigned n,unsigned skip) {
         std::uint64_t h=14695981039346656037ull;
-        if (!range(r,addr,n)) return std::uint64_t{};
-        for (unsigned i=0;i<n;++i) if (i!=skip && i!=skip+1) h=(h^r[addr+i])*1099511628211ull;
+        const auto bytes=r.read(addr,n);
+        if (bytes.size()!=n) return std::uint64_t{};
+        for (unsigned i=0;i<n;++i) if (i!=skip && i!=skip+1) h=(h^bytes[i])*1099511628211ull;
         return h;
     };
     if (fingerprint(0x4a3978,100,56)!=0x9bf0c89bbdd57408ull ||
@@ -226,7 +224,7 @@ bool Bridge::body_enter(Ram r, BodyEnter d) {
     }
     return false;
 }
-bool Bridge::body_draw(::at1::source_ui::SourceRamView r, BodyDraw draw) {
+bool Bridge::body_draw(Ram r, BodyDraw draw) {
     if (!drawing_ || body_ordinal_<0 || draw.stack!=sprite_stack_ || draw.sprite!=body_actor_+28080 ||
         !r.range(draw.stack,496) || !r.range(draw.sprite,160) || !r.range(draw.part,28) ||
         r.u32(draw.stack+296)!=0x127ab0 || r.u32(draw.stack+352)!=0x1db93c ||

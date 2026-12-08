@@ -64,7 +64,9 @@ dp::Coordinator::SourceRam draw_ram(unsigned stack) {
 void primitive_drawn(const bp::PrimitiveDraw &draw){if(!refuse_sword_producer)co.battle_primitive_draw(draw,draw_ram(draw.stack));}
 std::vector<screen_source::Draw> source_draws;
 void observe(Cpu &c,bp::Seam seam){
- co.battle_observe(c,seam,ram());
+ co.battle_observe(c,seam,dp::Coordinator::SourceRam{g_ram,kRamSize,+[](std::uint32_t at,std::size_t count){
+  check(at!=0 || count!=kRamSize,"battle lifecycle observed the entire guest RAM");
+ }});
  if(after_observe)after_observe(c,seam);
 }
 unsigned pressed(Cpu &c,unsigned original){return co.selector_pressed(c,{g_ram,kRamSize},original);}

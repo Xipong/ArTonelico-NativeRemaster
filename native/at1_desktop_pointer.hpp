@@ -54,7 +54,7 @@ public:
     void items_observe(Cpu &, std::uint32_t pc, std::span<const std::uint8_t> ram);
     void recipe_observe(Cpu &, at1_recipe_pointer::Seam, std::span<const std::uint8_t> ram);
     at1_recipe_pointer::Binding recipe_binding() const noexcept { return recipe_.binding(); }
-    void battle_observe(Cpu &, at1_battle_pointer::Seam, std::span<const std::uint8_t> ram);
+    void battle_observe(Cpu &, at1_battle_pointer::Seam, SourceRam ram);
     void battle_body_draw(const at1_battle_pointer::BodyDraw &, SourceRam ram);
     void battle_primitive_draw(const at1_battle_pointer::PrimitiveDraw &, SourceRam ram);
     at1_battle_pointer::Binding battle_binding() const noexcept { return battle_identity_; }

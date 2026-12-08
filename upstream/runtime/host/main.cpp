@@ -873,7 +873,7 @@ static int run_game(int argc, char **argv) {
             [](ps2::Cpu &c, ps2::at1_battle_pointer::Seam seam) {
                 if (seam==ps2::at1_battle_pointer::Seam::actor_reset)
                     ps2::at1_scene_capture::battle_body::retire(c.r[4].w[0]);
-                ps2::at1_desktop_pointer::session().battle_observe(c, seam, {ps2::ram_access_all(), ps2::kRamSize});
+                ps2::at1_desktop_pointer::session().battle_observe(c, seam, ps2::guest_source_ram());
             },
             [](ps2::Cpu &c, std::uint32_t original) {
                 return ps2::at1_desktop_pointer::session().selector_pressed(c, {ps2::ram_access_all(), ps2::kRamSize}, original);
