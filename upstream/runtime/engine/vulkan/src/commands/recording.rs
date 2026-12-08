@@ -243,7 +243,7 @@ impl PooledEncoder {
             let capacity = if self.packet.deferred {
                 capacity.min(self.packet.timing_query_count())
             } else { capacity };
-            pass_timing::RecorderTiming::new(device.raw.clone(), capacity)
+            pass_timing::RecorderTiming::new(device.raw.clone(), capacity, device.vk_features.pipeline_statistics_query != 0)
         });
         Ok(())
     }

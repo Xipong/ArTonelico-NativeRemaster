@@ -890,6 +890,9 @@ unsafe fn open_device(
         .queue_priorities(&priorities[..queue_count as usize])];
     let supported = adapter.vk_features;
     let vk_features = vk::PhysicalDeviceFeatures::default()
+        .pipeline_statistics_query(supported.pipeline_statistics_query != 0 &&
+            crate::pass_timing::requested().is_some() &&
+            std::env::var_os("AT1_VK_PASS_INVOCATIONS").is_some_and(|v| v == "1"))
         .independent_blend(supported.independent_blend != 0)
         .geometry_shader(supported.geometry_shader != 0)
         .dual_src_blend(supported.dual_src_blend != 0)

@@ -45,12 +45,16 @@ struct Scope {
     label: Arc<str>,
     pipeline: Pipeline,
     closed: bool,
+    statistics: Option<u32>,
 }
 
 pub(crate) struct RecorderTiming {
     raw: Arc<ash::Device>,
     pool: vk::QueryPool,
     capacity: u32,
+    count_stages: bool,
+    statistics_pool: vk::QueryPool,
+    statistics_count: u32,
     failed: bool,
     dropped: usize,
     scopes: Vec<Scope>,
@@ -64,8 +68,9 @@ pub(crate) struct RecorderTiming {
     compute: Pipeline,
 }
 impl RecorderTiming {
-    pub(crate) fn new(raw: Arc<ash::Device>, capacity: u32) -> Self {
+    pub(crate) fn new(raw: Arc<ash::Device>, capacity: u32, count_stages: bool) -> Self {
         Self { raw, pool: vk::QueryPool::null(), capacity, failed: false,
+            count_stages, statistics_pool: vk::QueryPool::null(), statistics_count: 0,
             dropped: 0, scopes: Vec::new(), phase: text("unclassified"),
             pass_number: 0, current_pass: 0, render_scope: None,
             graphics_scope: None, graphics: Pipeline::default(), compute: Pipeline::default() }
@@ -88,6 +93,17 @@ impl RecorderTiming {
                     Ok(pool) => {
                         self.pool = pool;
                         self.raw.cmd_reset_query_pool(cb, pool, 0, self.capacity);
+                        if self.count_stages {
+                            let counters = vk::QueryPipelineStatisticFlags::VERTEX_SHADER_INVOCATIONS |
+                                vk::QueryPipelineStatisticFlags::FRAGMENT_SHADER_INVOCATIONS |
+                                vk::QueryPipelineStatisticFlags::COMPUTE_SHADER_INVOCATIONS;
+                            let info = vk::QueryPoolCreateInfo::default().query_type(vk::QueryType::PIPELINE_STATISTICS)
+                                .query_count(self.capacity / 2).pipeline_statistics(counters);
+                            if let Ok(stats) = self.raw.create_query_pool(&info, None) {
+                                self.statistics_pool = stats;
+                                self.raw.cmd_reset_query_pool(cb, stats, 0, self.capacity / 2);
+                            }
+                        }
                     }
                     Err(_) => self.failed = true,
                 }
@@ -98,7 +114,15 @@ impl RecorderTiming {
             return None;
         }
         let slot = self.scopes.len();
-        self.scopes.push(Scope { pass: self.current_pass, kind,
+        // Graphics runs begin/end inside one rendering instance; dispatches
+        // are outside rendering. Neither overlaps another statistics query.
+        let statistics = if self.statistics_pool != vk::QueryPool::null() && matches!(kind, "graphics" | "compute") {
+            let index = self.statistics_count;
+            self.statistics_count += 1;
+            self.raw.cmd_begin_query(cb, self.statistics_pool, index, vk::QueryControlFlags::empty());
+            Some(index)
+        } else { None };
+        self.scopes.push(Scope { pass: self.current_pass, kind, statistics,
             phase: phase.map_or_else(|| self.phase.clone(), text), label, pipeline, closed: false });
         self.raw.cmd_write_timestamp2(cb, vk::PipelineStageFlags2::TOP_OF_PIPE,
             self.pool, (slot * 2) as u32);
@@ -108,6 +132,9 @@ impl RecorderTiming {
         if let Some(slot) = slot {
             self.raw.cmd_write_timestamp2(cb, vk::PipelineStageFlags2::BOTTOM_OF_PIPE,
                 self.pool, (slot * 2 + 1) as u32);
+            if let Some(index) = self.scopes[slot].statistics {
+                self.raw.cmd_end_query(cb, self.statistics_pool, index);
+            }
             self.scopes[slot].closed = true;
         }
     }
@@ -155,6 +182,16 @@ impl RecorderTiming {
     }
     fn size(&self) -> usize { self.scopes.len() + self.dropped }
 
+    unsafe fn read_statistics(&self) -> Vec<[u64; 4]> {
+        // Vulkan writes results in ascending pipeline-statistic bit order,
+        // then availability. Harvest only after the existing timeline proof.
+        let mut counts = vec![[0u64; 4]; self.statistics_count as usize];
+        if !counts.is_empty() && self.raw.get_query_pool_results(self.statistics_pool, 0, &mut counts,
+            vk::QueryResultFlags::TYPE_64 | vk::QueryResultFlags::WITH_AVAILABILITY)
+                .is_err_and(|e| e != vk::Result::NOT_READY) { counts.clear(); }
+        counts
+    }
+
     unsafe fn read(&self, bits: u32, period: f64) -> Vec<Option<(u64, u64, f64)>> {
         let mut values = vec![[0u64; 2]; self.scopes.len() * 2];
         if values.is_empty() { return Vec::new(); }
@@ -175,6 +212,9 @@ impl RecorderTiming {
 }
 impl Drop for RecorderTiming {
     fn drop(&mut self) {
+        if self.statistics_pool != vk::QueryPool::null() {
+            unsafe { self.raw.destroy_query_pool(self.statistics_pool, None); }
+        }
         if self.pool != vk::QueryPool::null() {
             unsafe { self.raw.destroy_query_pool(self.pool, None); }
         }
@@ -191,6 +231,7 @@ struct Finished {
     dropped: usize,
     scopes: Vec<Scope>,
     values: Vec<Option<(u64, u64, f64)>>,
+    statistics: Vec<[u64; 4]>,
 }
 
 pub(crate) struct Journal {
@@ -240,8 +281,9 @@ impl Journal {
         while self.pending.front().is_some_and(|p| p.submit <= completed) {
             let mut item = self.pending.pop_front().unwrap();
             let values = item.timing.read(bits, period);
+            let statistics = item.timing.read_statistics();
             self.finished.push(Finished { submit: item.submit, list: item.list,
-                dropped: item.timing.dropped, scopes: std::mem::take(&mut item.timing.scopes), values });
+                dropped: item.timing.dropped, scopes: std::mem::take(&mut item.timing.scopes), values, statistics });
             // Pool is no longer referenced by any pending GPU work.
         }
     }
@@ -257,6 +299,14 @@ impl Journal {
             dropped += list.dropped;
             eprintln!("[at1-gpu-pass] submit={} list={} scopes={} dropped={}", list.submit, list.list, list.scopes.len(), list.dropped);
             for (index, (scope, value)) in list.scopes.iter().zip(&list.values).enumerate() {
+                if let Some(slot) = scope.statistics {
+                    if let Some([vs, fs, cs, available]) = list.statistics.get(slot as usize) {
+                        if *available != 0 {
+                            eprintln!("[at1-gpu-invocations] submit={} list={} scope={} pass={} vertex={} fragment={} compute={}",
+                                list.submit, list.list, index, scope.pass, vs, fs, cs);
+                        }
+                    }
+                }
                 let timing = match value {
                     Some((a, b, ns)) => format!("begin_tick={a} end_tick={b} elapsed_ns={ns:.0}"),
                     None => "begin_tick=- end_tick=- elapsed_ns=-".into(),
