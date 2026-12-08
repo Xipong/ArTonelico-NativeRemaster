@@ -87,7 +87,13 @@ def test_plain_cut_ownership(tmp_path):
         '-Wall', '-Wextra', '-Werror', '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
         '-I', RUNTIME, '-I', ROOT/'native', '-I', ENGINE/'include', ROOT/'tests/rendering/effects/effect_plain_cut_cpu.cpp', '-o', binary,
     ], check=True, timeout=90)
-    subprocess.run([binary], check=True, timeout=20)
+    for trace, expected in (
+        ('', []),
+        ('48:48', ['[authored-writer-complete] frame=48 clear=0 hse=0 wave=0 resumes=1 receipt=541']),
+    ):
+        result = subprocess.run([binary], check=True, timeout=20, text=True, capture_output=True,
+                                env={**os.environ, 'AT1_RENDER_TAIL_TRACE': trace})
+        assert [line for line in result.stderr.splitlines() if line.startswith('[authored-writer-complete]')] == expected
 
 
 def test_pooled_hse_motion_retail(tmp_path, recipe_objects):
