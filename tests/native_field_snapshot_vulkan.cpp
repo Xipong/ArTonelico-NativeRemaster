@@ -59,6 +59,88 @@ constexpr unsigned n=24, initial_raw_z=64, atlas_index=0x8b,atlas_color=0x808e47
 constexpr std::array<unsigned,4> varied_texels{atlas_color,0x41fa2367,0xc00bac72,0x20b0f7e8};
 constexpr float grid_z=initial_raw_z/16777216.f;
 constexpr float authored_z=std::bit_cast<float>(std::bit_cast<unsigned>(grid_z)+1);
+
+void run_regional_depth_export() {
+    namespace live=hw::live;
+    using Rect=hw::scene_snapshot_batch::Rect;
+    need(init(Mode::primary) && g_scale==1 && g_pc_scene,"headless depth export initialization");
+    ps2::tail_trace::source_frame=1;
+    live::SceneDepth owner;
+    auto desc=AT1_VK_TEXTURE_DESCRIPTOR_INIT;
+    desc.size={w,h,1};
+    desc.format=At1VkTextureFormat_Depth32Float;
+    desc.usage=At1VkTextureUsage_DepthStencilAttachment|At1VkTextureUsage_TextureBinding;
+    owner.texture=at1VkDeviceCreateTexture(g_device,&desc);
+    desc.format=At1VkTextureFormat_R32Uint;
+    desc.usage=At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_StorageBinding|At1VkTextureUsage_CopySrc;
+    owner.integer=at1VkDeviceCreateTexture(g_device,&desc);
+    const auto encoder=at1VkBeginEncoding(g_device);
+    need(owner.texture && owner.integer && encoder,"allocate depth export witness");
+    const auto raw=make_buffer(3*w*h*sizeof(unsigned),At1VkBufferUsage_CopySrc|At1VkBufferUsage_CopyDst);
+    need(raw,"allocate raw depth readback buffer");
+    constexpr Rect full{0,0,w,h},center{16,8,16,16},neighbor{24,8,16,16},change{20,12,4,4};
+    const auto paint=[&](Rect area,unsigned z,bool both) {
+        auto exact=AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT;
+        exact.view=owner.integer;exact.loadOp=At1VkLoadOp_Clear;exact.storeOp=At1VkStoreOp_Store;
+        exact.clearValue.r=initial_raw_z;
+        auto depth=AT1_VK_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
+        depth.view=owner.texture;depth.depthLoadOp=At1VkLoadOp_Clear;depth.depthStoreOp=At1VkStoreOp_Store;
+        depth.depthClearValue=float(z)/16777216.f;
+        auto pass=AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;
+        pass.colorAttachmentCount=both;pass.colorAttachments=both ? &exact : nullptr;
+        pass.depthStencilAttachment=&depth;
+        pass.renderArea[0]=area.x;pass.renderArea[1]=area.y;pass.renderArea[2]=area.w;pass.renderArea[3]=area.h;
+        const auto opened=at1VkEncoderBeginRenderPass(encoder,&pass);
+        need(opened,"record a depth change");
+        at1VkRenderPassEnd(opened);
+    };
+    const auto capture=[&](unsigned index) {
+        auto from=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;from.texture=owner.integer;
+        auto to=AT1_VK_TEXEL_COPY_BUFFER_INFO_INIT;to.buffer=raw;
+        to.layout={std::uint64_t(index)*w*h*sizeof(unsigned),w*sizeof(unsigned),h};
+        const At1VkExtent3D size{w,h,1};
+        at1VkEncoderCopyTextureToBuffer(encoder,&from,&to,&size);
+    };
+    paint(full,initial_raw_z,true);
+    owner.native_clear();
+    paint(full,2*initial_raw_z,false);
+    owner.mark_native_depth_write(0xffffu,true);
+    owner.ensure_integer(encoder,w,h,nullptr,center);
+    need(!owner.integer_pending_in(center) && owner.integer_pending_in(neighbor),
+         "a repeated read sees reconciled depth, and a wider read still needs export");
+    capture(0);
+    owner.ensure_integer(encoder,w,h,nullptr,center);
+    owner.ensure_integer(encoder,w,h,nullptr,neighbor);
+    paint(change,3*initial_raw_z,false);
+    owner.mark_native_depth_write(0xffffu,true,change);
+    need(owner.integer_pending_in(change) && !owner.integer_pending_in(neighbor),
+         "a new D32 write invalidates only its affected region");
+    owner.ensure_integer(encoder,w,h,nullptr,change);
+    capture(1);
+    owner.ensure_integer(encoder,w,h);
+    need(!owner.integer_pending(),"full observation reconciles the remaining raw plane");
+    capture(2);
+    const auto commands=at1VkEncoderFinish(encoder);
+    need(commands && at1VkSubmit(g_device,1,&commands),"submit regional depth export witness");
+    at1VkCommandBufferRelease(commands);at1VkEncoderRelease(encoder);
+    std::array<unsigned,3*w*h> result{};
+    need(read_replay_buffer(raw,sizeof result,result.data()),"read regional depth export witness");
+    at1VkBufferRelease(raw);
+    const auto includes=[](Rect area,unsigned x,unsigned y) {
+        return x>=area.x && x<area.x+area.w && y>=area.y && y<area.y+area.h;
+    };
+    for (unsigned y=0;y<h;++y) for (unsigned x=0;x<w;++x) {
+        const auto at=y*w+x;
+        const bool changed=includes(change,x,y);
+        need(result[at]==initial_raw_z*(includes(center,x,y) ? 2 : 1),"the first export touches only its region");
+        const auto exported=includes(center,x,y) || includes(neighbor,x,y);
+        const auto value=changed ? 3 : exported ? 2 : 1;
+        need(result[w*h+at]==initial_raw_z*value,"overlapping reads and rewrites preserve the unrequested raw pixels");
+        need(result[2*w*h+at]==initial_raw_z*(changed ? 3 : 2),"the final raw plane matches D32 everywhere");
+    }
+    std::puts("PASS regional depth export: one central read exports 256 of 3072 texels, repeated reads reuse it, and later writes preserve exact raw depth.");
+}
+
 struct Ink { unsigned r,g,b,a,z; };
 Ink ink(unsigned i) {
     constexpr unsigned alpha[]{31,63,64,98,128,170,0,255};
@@ -547,6 +629,10 @@ void run_field(const char *output,std::string_view route,bool sparse,bool varied
 
 int main(int argc,char **argv) try {
     struct RendererLifetime { ~RendererLifetime() { ps2::renderer::gpu::shutdown(); } } renderer_lifetime;
+    if (argc==2 && std::string_view(argv[1])=="regional-depth") {
+        ps2::renderer::gpu::run_regional_depth_export();
+        return 0;
+    }
     if (argc<4 || argc>5)throw std::runtime_error("usage: native-field OUTPUT grouped|separate textured|sparse|varied [raw|raster]");
     if (argc==5) {
         requested_field_path=argv[4];

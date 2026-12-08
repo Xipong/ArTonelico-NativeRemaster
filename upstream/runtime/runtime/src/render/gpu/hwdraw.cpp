@@ -1604,7 +1604,27 @@ struct SceneDepth {
     // With independent raw inputs, the untouched gap between two writers is
     // still owned by R32. Its samples cannot be exported from a bounding box.
     std::vector<scene_snapshot_batch::Rect> independent_writes;
+    // A regional export can divide the pending raster-derived area. Keep
+    // its disjoint remainder so another reader can use the exported pixels.
+    std::vector<scene_snapshot_batch::Rect> raster_export_regions;
+    // These samples are all reconstructible from D32. A conservative
+    // envelope bounds the recorder's work if tiny reads fragment it.
+    static constexpr std::size_t raster_export_region_limit=64;
     bool integer_pending() const noexcept { return raw_depth_pending(authority); }
+    bool integer_pending_in(scene_snapshot_batch::Rect region) const noexcept {
+        if (!integer_pending()) return false;
+        if (!region.area() || !dirty_integer_.area()) return true;
+        if (!scene_snapshot_batch::intersection(dirty_integer_,region).area()) return false;
+        const auto &regions=authority==DepthAuthority::raster ? raster_export_regions : independent_writes;
+        return regions.empty() || std::ranges::any_of(regions,[&](auto pending) {
+            return scene_snapshot_batch::intersection(pending,region).area()!=0;
+        });
+    }
+    void reset_dirty_integer(scene_snapshot_batch::Rect bounds={}) {
+        dirty_integer_=bounds;
+        independent_writes.clear();
+        raster_export_regions.clear();
+    }
     bool raster_supplies_integer() const noexcept {
         return authority==DepthAuthority::raster || authority==DepthAuthority::paired_from_raster ||
             (authority==DepthAuthority::paired && exact_float_view && z24_range);
@@ -1615,6 +1635,7 @@ struct SceneDepth {
         authority=source.authority;
         dirty_integer_=source.dirty_integer_;
         independent_writes=source.independent_writes;
+        raster_export_regions=source.raster_export_regions;
         exact_float_view=source.exact_float_view;
         z16_range=source.z16_range;
         z24_range=source.z24_range;
@@ -1647,10 +1668,23 @@ struct SceneDepth {
         if (!integer_pending()) {
             const bool derive=raster_supplies_integer() || (!bounds.area() && z24_range);
             authority=derive ? DepthAuthority::raster : DepthAuthority::raster_and_raw_ceiling;
-            dirty_integer_=bounds;
-            independent_writes.clear();
+            reset_dirty_integer(bounds);
             if (!derive && bounds.area()) independent_writes.push_back(bounds);
         } else if (dirty_integer_.area()) {
+            if (!raster_export_regions.empty()) {
+                using scene_snapshot_batch::intersection;
+                if (!bounds.area() || intersection(dirty_integer_,bounds)==dirty_integer_)
+                    raster_export_regions.clear();
+                else if (std::ranges::none_of(raster_export_regions,[&](auto region) {
+                    return intersection(region,bounds)==bounds;
+                })) {
+                    auto prior=std::move(raster_export_regions);
+                    raster_export_regions={bounds};
+                    for (const auto region:prior)
+                        scene_snapshot_batch::outside(region,bounds,[&](auto rest){raster_export_regions.push_back(rest);});
+                    if (raster_export_regions.size()>raster_export_region_limit) raster_export_regions.clear();
+                }
+            }
             dirty_integer_=bounds.area() ? scene_snapshot_batch::unite(dirty_integer_,bounds) : scene_snapshot_batch::Rect{};
             if (!bounds.area()) independent_writes.clear();
             else if (!independent_writes.empty()) {
@@ -1694,7 +1728,7 @@ struct SceneDepth {
     void native_clear() noexcept {
         checkpoint_z={};
         exact_float_view=z16_range=z24_range=true;
-        independent_writes.clear();dirty_integer_={};
+        reset_dirty_integer();
         authority=DepthAuthority::paired;
     }
     At1VkTexture texture{};
@@ -3310,9 +3344,32 @@ void SceneDepth::ensure_integer(At1VkEncoder encoder,unsigned width,unsigned hei
     // One descriptor belongs to this exact-depth owner. Repeated samples of
     // the same private D32 output reuse it; a different view replaces it.
     sampled_integer_=true;
+    if (!integer_pending_in(requested)) return;
     const auto dirty=dirty_integer_.area() ? dirty_integer_ : scene_snapshot_batch::Rect{0,0,width,height};
     const auto box=requested.area() ? scene_snapshot_batch::intersection(dirty,requested) : dirty;
     if (!box.area())return;
+    if (authority==DepthAuthority::raster && (box!=dirty || !raster_export_regions.empty())) {
+        const auto prior=raster_export_regions.empty() ? std::span(&dirty,1) :
+            std::span<const scene_snapshot_batch::Rect>(raster_export_regions);
+        std::vector<scene_snapshot_batch::Rect> exported,remaining;
+        for (const auto region:prior) {
+            const auto part=scene_snapshot_batch::intersection(region,box);
+            if (part.area()) exported.push_back(part);
+            scene_snapshot_batch::outside(region,part,[&](auto rest){remaining.push_back(rest);});
+        }
+        std::uint64_t pixels=0;
+        scene_snapshot_batch::emit_copy_regions(exported,[&](auto part) {
+            native_depth_sync.sync_authored_depth(encoder,floating,integer,part,true,export_binding);
+            pixels+=part.area();
+        });
+        raster_export_regions=std::move(remaining);
+        dirty_integer_={};
+        for (const auto rest:raster_export_regions) dirty_integer_=scene_snapshot_batch::unite(dirty_integer_,rest);
+        if (!dirty_integer_.area()) authority=DepthAuthority::paired_from_raster;
+        if (raster_export_regions.size()>raster_export_region_limit) raster_export_regions.clear();
+        if (trace && pixels) tail_trace::event("scene-depth-export",frame,true,pixels,begin,tail_trace::Clock::now());
+        return;
+    }
     if (!independent_writes.empty()) {
         std::vector<scene_snapshot_batch::Rect> remaining;
         std::uint64_t exported=0;
@@ -8219,7 +8276,7 @@ void restore_saved_planes(At1VkEncoder encoder,Gen &g,bool color,bool depth) {
             v.width,v.height,{},v.integer,v.depth);
         z.exact_float_view=v.exact_float!=0;
         z.authority=raster ? DepthAuthority::raster : DepthAuthority::paired;
-        z.dirty_integer_={};z.independent_writes.clear();
+        z.reset_dirty_integer();
         const auto bound=raster ? 0xffffffu : std::ranges::max(v.integer);
         z.z16_range=bound<=0xffffu;z.z24_range=bound<=0xffffffu;
         z.saved.reset();
@@ -12206,9 +12263,13 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
     // Materialize the previous D32 writes at the first actual consumer,
     // not when selecting pipelines or clipping the source geometry.
     const auto acquire_raw_depth=[&] {
-        if(depth.integer_pending() && (exact || look.zwrite || look.two_pass)) {
+        // The live integer shader fetches only the current fragment's pixel.
+        // A read-only pass cannot alter the exact plane outside that raster area.
+        const auto region=look.live_exact_depth && depth.authority==DepthAuthority::raster ?
+            bounds : scene_snapshot_batch::Rect{};
+        if(depth.integer_pending_in(region) && (exact || look.zwrite || look.two_pass)) {
             if(!world_pass.close(world_split_depth)) throw std::runtime_error("Cannot close World pass before native depth export");
-            depth.ensure_integer(encoder,target.w,target.h,depth_view);
+            depth.ensure_integer(encoder,target.w,target.h,depth_view,region);
         }
     };
     if (ordered_targets || field_input) {
@@ -13332,8 +13393,7 @@ bool record_motion_seed(At1VkEncoder encoder,const OwnedScene::Seed &seed,
         (!scratch.integer_pending() || scratch.dirty_integer_.area());
     const auto export_area=partial_export && scratch.integer_pending() ?
         scene_snapshot_batch::unite(area,scratch.dirty_integer_) : area;
-    scratch.dirty_integer_=partial_export ? export_area : scene_snapshot_batch::Rect{};
-    scratch.independent_writes.clear();
+    scratch.reset_dirty_integer(partial_export ? export_area : scene_snapshot_batch::Rect{});
     scratch.authority=partial_export && !export_area.area() ? DepthAuthority::paired_from_raster : seed.authority;
     if(!seed.known_depth) return true;
 
@@ -15465,8 +15525,10 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
             };
             if (shared_live_depth) {
                 const Run *previous=nullptr;
+                scene_snapshot_batch::Rect region{};
                 for (unsigned i=0;i<count;++i) {
                     const auto &run=LV.runs[LV.ops[begin+2*i+1].run_first];
+                    region=scene_snapshot_batch::unite(region,rect(LV.ops[begin+2*i]));
                     if (previous && previous->look==run.look) {
                         live_depth_pipelines[i]=live_depth_pipelines[i-1];
                         z_compare[i]=ZCompare::live_integer;
@@ -15475,7 +15537,9 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                     }
                     previous=&run;
                 }
-                g.depth_owner->ensure_integer(enc,unsigned(g.w),unsigned(g.h));
+                auto &owner=*g.depth_owner;
+                owner.ensure_integer(enc,unsigned(g.w),unsigned(g.h),g.depth,
+                    owner.authority==DepthAuthority::raster ? region : scene_snapshot_batch::Rect{});
                 compare_group=&LV.ops[begin+1];
             } else if (!field.first && op.kind==LOp::Copy && op.copy_exact_depth && op.g->depth_owner->exact_float_view) {
                 auto destination_bound=op.g->depth_owner->raw_upper_bound();
@@ -15524,7 +15588,8 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                     if (run.shapes==1 && (read_only ||
                         (!op.copy_color && run.flat_zero_depth && owner.raw_fits_mask(texture_setup(run).second[23])))) {
                         prepare_live_depth(0,run);
-                        owner.ensure_integer(enc,unsigned(draw.g->w),unsigned(draw.g->h));
+                        owner.ensure_integer(enc,unsigned(draw.g->w),unsigned(draw.g->h),draw.g->depth,
+                            read_only && owner.authority==DepthAuthority::raster ? rect(op) : scene_snapshot_batch::Rect{});
                         compare_group=&draw;
                     }
                 }
@@ -15717,7 +15782,7 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                 auto &z=*op.g->depth_owner;
                 const auto &from=*source->depth_owner;
                 z.adopt_copied_depth(from);
-                z.dirty_integer_={}; // The resampled extent has different coordinates.
+                z.reset_dirty_integer(); // The resampled extent has different coordinates.
             }
             break;
         }
