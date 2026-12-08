@@ -6,6 +6,7 @@
 #include "at1_screen_source.hpp"
 #include "at1_battle_numbers.hpp"
 #include "at1_geometry.hpp"
+#include "at1_guest_source_ram.hpp"
 #include "at1_widescreen.hpp"
 #include "ps2/memory.hpp"
 #include "at1_hud_source.hpp"
@@ -515,6 +516,16 @@ void queued_capture_ram() {
     assert(deferred_ram::pending.load() && gpu::capture_versions==3);
     bg::retire_capture();
     assert(deferred_ram::pending.load() && !bg::backdrop_capture.raster);
+    constexpr unsigned separate_allocation=0x10000;
+    store_ram(separate_allocation-4,64u|1u);
+    static bool retired=false;
+    const auto old_retire=at1_geometry::world_retire.exchange(+[](std::uint32_t at,unsigned bytes) {
+        assert(at==separate_allocation-8 && bytes==64);
+        retired=true;
+    });
+    at1_geometry::world_allocation_freed(separate_allocation,guest_source_ram());
+    at1_geometry::world_retire.store(old_retire);
+    assert(retired && deferred_ram::pending.load() && gpu::capture_versions==3);
     while(!queue::render().empty())ps2::renderer::render_pending(false,{},1000);
     queue::role()=queue::Role::Emulation;
     assert(ld8(destination)==4 && !bg::backdrop_capture.raster);

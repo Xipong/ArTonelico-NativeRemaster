@@ -538,8 +538,8 @@ def instrument_world_free(source,image=None):
     label=f'L_{lo:08X}:\n'
     hook=('    ps2::at1_room_objects_source::retire_allocation(c.r[16].w[0]);\n'
           '    ps2::at1_scene_lists::stage_environment::retire_allocation(c.r[16].w[0]);\n'
-          '    ps2::at1_geometry::world_allocation_freed(c.r[16].w[0], std::span<const std::uint8_t>(ps2::PS2_RAM, ps2::kRamSize));\n')
-    return '#include "at1_scene_lists.hpp"\n#include "at1_room_objects_source.hpp"\n'+source.replace(label,label+hook,1)
+          '    ps2::at1_geometry::world_allocation_freed(c.r[16].w[0], ps2::guest_source_ram());\n')
+    return '#include "at1_scene_lists.hpp"\n#include "at1_room_objects_source.hpp"\n#include "at1_guest_source_ram.hpp"\n'+source.replace(label,label+hook,1)
 
 
 QMAP_OWNER = 'unit_0017.cpp'

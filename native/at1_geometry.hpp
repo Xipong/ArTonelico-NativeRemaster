@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <atomic>
 #include "at1_room_visibility.hpp"
+#include "at1_source_ram_view.hpp"
 #include "ps2/ram_address.hpp"
 #include "scene_registry_revision.hpp"
 #include <bit>
@@ -756,10 +757,10 @@ inline void world_resource_written(std::uint32_t address,unsigned bytes) {
 // The SDK free owner supplies the actual chunk extent before coalescing.
 // Native meshes are retired with that allocation, including same-address
 // reuse whose source bytes happen to be identical.
-inline void world_allocation_freed(std::uint32_t allocation,std::span<const std::uint8_t> ram) noexcept {
+inline void world_allocation_freed(std::uint32_t allocation,::at1::source_ui::SourceRamView ram) {
     const auto address=ram_address::offset(allocation);
     if(address==ram_address::kSize || address<8 || address>ram.size() || ram.size()-address<4)return;
-    std::uint32_t bytes;std::memcpy(&bytes,ram.data()+address-4,4);bytes&=~1u;
+    const auto bytes=ram.u32(address-4)&~1u;
     if(bytes<8 || bytes>ram.size()-(address-8))return;
     ram_revision::written(address-8,bytes);
     world_resources.release(address-8,bytes);
