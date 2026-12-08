@@ -120,6 +120,11 @@ void check_source_slots(std::uint32_t bytes) {
     ps2::st32(request + 12, 1);
     ps2::st32(request + 16, scratch);
     movie::bind_source_request(first, request);
+    ps2::st8(first + 2, 2);
+    cpu.r[6].w[0] = ps2::kRamSize - 1;
+    assert(movie::source_read(cpu));
+    assert(ps2::ld8(first + 2) == 2 && ps2::ld32(first + 28) == request);
+    assert(ps2::ld32(first + 16) == 1 && ps2::ld32(first + 24) == scratch);
     bool rejected = false;
     try { movie::bind_source_request(second, request); }
     catch (const std::runtime_error &) { rejected = true; }

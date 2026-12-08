@@ -281,11 +281,15 @@ bool source_read(Cpu &cpu) {
         read(cpu);
         return false;
     }
-    const auto count = static_cast<std::int32_t>(cpu.r[5].w[0]);
+    const auto count = cpu.r[5].sd[0];
+    // The original 0x3B3A98 exits before acquiring a CRI descriptor for these
+    // calls. In particular a second call cannot invalidate the pending DMA.
+    if (count <= 0 || !cpu.r[6].d[0] || ld8(handle + 2) == static_cast<std::uint8_t>(Status::pending))
+        return true;
     const auto cursor = ld32(handle + 12);
     const auto capacity = file->source.size / disc::kSector;
     const auto offset = ram_address::offset(cpu.r[6].w[0]);
-    const auto admitted = count > 0 && cursor < capacity
+    const auto admitted = cursor < capacity
         ? std::min<std::uint64_t>(count, capacity - cursor) : 0;
     if (!disc::native_read_current(file->source.mount) || cursor > capacity ||
         offset >= kRamSize || admitted * disc::kSector > kRamSize - offset) {
