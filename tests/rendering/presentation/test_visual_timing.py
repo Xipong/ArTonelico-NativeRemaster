@@ -99,6 +99,23 @@ def test_visual_evidence_refuses_incomplete_or_reordered_rows(tmp_path, bad):
         timing.load(log)
 
 
+def test_gpu_work_charges_uploads_and_failed_presents_to_the_next_success():
+    rows = [dict(output=1, source=1, submit=2, success=1, game_ns=100),
+            dict(output=2, source=2, submit=4, success=0, game_ns=200),
+            dict(output=3, source=2, submit=5, success=1, game_ns=300),
+            dict(output=4, source=2, submit=6, success=1, game_ns=400)]
+    gpu = {index: ns*1_000_000 for index,ns in enumerate([2, 1, 7, 3, 1, 2, 90], 1)}
+    report = timing.gpu_work_per_present(rows, gpu)
+    assert report['complete']['mean_ms'] == 16/3
+    assert report['peak'] == dict(output=3, source=2, game_ns=300, first_submit=3, last_submit=5, gpu_ns=11_000_000)
+    assert not report['incomplete_intervals']
+    del gpu[4]
+    report = timing.gpu_work_per_present(rows, gpu, (2, 2))
+    assert report['incomplete_intervals'] == 1
+    assert report['complete']['samples'] == 1 and report['peak']['gpu_ns'] == 2_000_000
+    assert timing.gpu_work_per_present(rows[2:], gpu)['incomplete_intervals'] == 1
+
+
 def test_first_success_per_visible_token_and_epoch():
     def row(output, frame, visible_epoch, ready_ns, success=1):
         begin = output * 4_000_000

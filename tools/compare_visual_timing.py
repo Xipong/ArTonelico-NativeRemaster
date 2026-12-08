@@ -110,6 +110,35 @@ def distribution(values: list[float]) -> dict:
             'max_ms': values[-1] if n else None}
 
 
+def gpu_work_per_present(rows: list[dict], gpu: dict[int, int], bounds=None) -> dict:
+    """Charge all serial queue submissions through each successful Present."""
+    submits = iter(sorted(gpu.items()))
+    sample = next(submits, None)
+    previous = 0 if rows[0]['output'] == 1 else None
+    costs = []
+    missing = 0
+    peak = None
+    for row in rows:
+        if not row['success']:
+            continue
+        last = row['submit']
+        total = count = 0
+        while sample is not None and sample[0] <= last:
+            total += sample[1]
+            count += 1
+            sample = next(submits, None)
+        if bounds is None or bounds[0] <= row['source'] <= bounds[1]:
+            if previous is None or count != last - previous:
+                missing += 1
+            else:
+                costs.append(total / 1e6)
+                if peak is None or total > peak['gpu_ns']:
+                    peak = dict(output=row['output'], source=row['source'], game_ns=row['game_ns'],
+                                first_submit=previous+1, last_submit=last, gpu_ns=total)
+        previous = last
+    return dict(complete=distribution(costs), incomplete_intervals=missing, peak=peak)
+
+
 def summarize(rows: list[dict], gpu: dict[int, int]) -> dict:
     shown = [r for r in rows if r['success']]
     intervals, previous, known, changes = [], None, 0, 0
@@ -241,11 +270,13 @@ def main() -> int:
         path = getattr(args, name)
         rows, gpu = load(path)
         queue = queue_window(rows, gpu, *bounds) if bounds else None
+        present_work = gpu_work_per_present(rows, gpu, bounds)
         if bounds:
             rows = [r for r in rows if bounds[0] <= r['source'] <= bounds[1]]
         if not rows:
             raise ValueError('no visual outputs in requested range: ' + name)
         report[name] = summarize(rows, gpu)
+        report[name]['gpu_work_per_successful_present'] = present_work
         if queue is not None:
             report[name]['queue_window'] = queue
         if args.transition_source is not None:

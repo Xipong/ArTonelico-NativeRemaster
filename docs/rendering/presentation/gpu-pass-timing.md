@@ -165,3 +165,15 @@ Groups can overlap. The per-submission union counts overlapping spans once.
 LLVM wall overlap is a subset of those spans. Only fully enclosed calls
 contribute active CPU time, which can accrue concurrently on multiple threads.
 Use separate runs without the observer or detailed timestamps for acceptance timing.
+
+`tools/compare_visual_timing.py` reports `gpu_work_per_successful_present`
+for both recordings. It sums the timestamped work on the graphics queue after
+the previous successful Present submission through the current one. This
+includes source uploads, intervening draws and submissions for failed
+presents. The first interval starts at submission 1 when output 1 is present.
+A source range filters the resulting intervals after accounting for their
+predecessors. The report gives percentiles and the submission range of the
+largest complete interval. Missing timestamps increment `incomplete_intervals`.
+For a frame budget require complete coverage. Compare the Present gap separately
+to see host and presentation stalls. Queue work after the last successful
+Present belongs to the whole-run total.
