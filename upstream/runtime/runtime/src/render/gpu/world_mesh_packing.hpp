@@ -100,7 +100,7 @@ public:
         if (!traits.unit_w || low[0]==high[0] || low[1]==high[1] || low[2]!=high[2]) return false;
         unsigned first{},second{};
         for (unsigned i=0;i<geometry.count;++i) {
-            const auto &p=geometry.vertices[i].local;
+            const auto &p=geometry.vertex(i).local;
             if (p[2]!=low[2] || p[3]!=1.f) return false;
             if ((p[0]!=low[0] && p[0]!=high[0]) || (p[1]!=low[1] && p[1]!=high[1])) return false;
             const unsigned bit=1u<<((p[0]==high[0]) | ((p[1]==high[1])<<1));
@@ -115,13 +115,13 @@ public:
         assert(words.size()==size());
         const auto local_count=local_count_;
         const auto count=geometry.count;
-        traits.bounds.fill(geometry.vertices.front().local);
+        traits.bounds.fill(geometry.vertex(0).local);
         const auto write_vector=[&](unsigned at,const scene_source::Vector &value) {
             const auto bits=std::bit_cast<std::array<std::uint32_t,4>>(value);
             std::ranges::copy(bits,words.begin()+at);
         };
         for(unsigned i=0;i<count;++i) {
-            const auto &vertex=geometry.vertices[i];
+            const auto &vertex=geometry.vertex(i);
             traits.unit_w &= vertex.local[3]==1.f;
             const auto z_bits=std::bit_cast<std::uint32_t>(vertex.local[2]) & 0x7fffffffu;
             // Identity-model Z may flush a denormal while adding zero.
@@ -132,7 +132,7 @@ public:
                 traits.bounds[0][axis]=std::min(traits.bounds[0][axis],vertex.local[axis]);
                 traits.bounds[1][axis]=std::max(traits.bounds[1][axis],vertex.local[axis]);
             }
-            traits.uniform_rgba &= vertex.rgba==geometry.vertices.front().rgba;
+            traits.uniform_rgba &= vertex.rgba==geometry.vertex(0).rgba;
             const auto alpha=vertex.rgba>>24;
             traits.alpha_min=std::min(traits.alpha_min,alpha);
             traits.alpha_max=std::max(traits.alpha_max,alpha);

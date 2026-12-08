@@ -1411,7 +1411,7 @@ void check_ordered_model(const std::vector<std::uint8_t> &asset,bool retail) {
                   before.guard_previous==after.guard_previous && before.guard_count==after.guard_count,
                   "ordered Shape changed logical neighbours or topology");
             for(unsigned slot=0;slot<before.count;++slot) {
-                const auto &original=before.vertices[slot],&native=after.vertices[slot];
+                const auto &original=before.vertex(slot),&native=after.vertex(slot);
                 if(std::memcmp(&original,&native,sizeof original)) {
                     std::cerr<<"phase "<<phase<<", mesh "<<i<<", slot "<<slot
                              <<", position "<<original.local[0]<<' '<<original.local[1]<<' '<<original.local[2]
@@ -1933,7 +1933,7 @@ void long_mixed_model_sections() {
         const auto local=hip_scene::geometry(original.descriptor);
         for(unsigned i=0;i<original.count;++i) {
             const auto &expected=local->vertices[original.indices[i]];
-            const auto &actual=mesh.geometry->vertices[i];
+            const auto &actual=mesh.geometry->vertex(i);
             check(actual.local==expected.local&&actual.normal==expected.normal&&
                   actual.uv==expected.uv&&actual.extra==expected.extra,
                   "long source lost a local or carried vertex");

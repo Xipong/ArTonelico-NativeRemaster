@@ -233,6 +233,10 @@ void compare_batches(unsigned kind,const std::vector<unsigned> &counts) {
     std::array<scene_source::Vector,2> history{};unsigned history_count=0;
     for(unsigned m=0;m<prepared->meshes.size();++m) {
         const auto &mesh=prepared->meshes[m];const auto &original=source_batches_seen[m];
+        check(mesh.source_geometry->vertex_view && mesh.source_geometry->vertices.empty(),
+              "HiP input still expanded a private vertex array");
+        if(mesh.geometry)check(mesh.geometry->vertex_view==mesh.source_geometry->vertex_view &&
+              mesh.geometry->vertices.empty(),"raster and full source tail do not share authored rows");
         check(mesh.address==original.descriptor&&mesh.buffer==original.phase,"source descriptor and continuation phase");
         check(original.indices.size()==original.count,"retail local transfer count");
         auto raster=original.count;
@@ -251,7 +255,7 @@ void compare_batches(unsigned kind,const std::vector<unsigned> &counts) {
             const auto vertex=hip_scene::geometry(original.descriptor)->vertices[original.indices[i]];
             check(full_prefix[i].residual==prefix[0]&&full_prefix[i].blend==scene_source::Vector{prefix[1],prefix[2],prefix[3],prefix[4]},"source full prefix including raster tail");
             if(i<raster) {
-                const auto &actual=mesh.geometry->vertices[i];
+                const auto &actual=mesh.geometry->vertex(i);
                 check(actual.local==vertex.local&&actual.normal==vertex.normal&&actual.uv==vertex.uv&&actual.q==vertex.q&&actual.uv_w==vertex.uv_w&&actual.extra==vertex.extra,"source local streams");
                 check(raster_prefix[i].residual==prefix[0]&&raster_prefix[i].blend==scene_source::Vector{prefix[1],prefix[2],prefix[3],prefix[4]},"source sequential normal prefix");
             }
@@ -543,7 +547,7 @@ void resident_models() {
     for(unsigned i=0;i<resident_draws.size();++i) {
         const auto &current=*resident_draws[i].geometry,&saved=*saved_draws[i].geometry;
         check(current.count==saved.count&&current.topology==saved.topology&&
-              current.vertices==saved.vertices&&current.guard_count==saved.guard_count&&
+              current.same_vertices(saved)&&current.guard_count==saved.guard_count&&
               current.guard_previous==saved.guard_previous&&
               resident_draws[i].lifetime!=saved_draws[i].lifetime,
               "checkpoint changed model geometry");
@@ -565,7 +569,7 @@ void resident_models() {
     for(unsigned i=0;i<changed->meshes.size();++i)
         replacements+=changed->meshes[i].geometry!=before->meshes[i].geometry;
     check(replacements && replacements<changed->meshes.size(),"one vertex replaced unrelated geometry");
-    check(immutable->vertices[0].local[0]==source_x,"source edit mutated an in-flight frame");
+    check(immutable->vertex(0).local[0]==source_x,"source edit mutated an in-flight frame");
     // Two separated stores enclose a clean authored mesh inside the parent's
     // dirty interval. Its native value must remain reusable without a second
     // RAM watch or a full-child source snapshot.
@@ -580,8 +584,8 @@ void resident_models() {
     const auto last_begin=std::find_if(separated->meshes.begin(),separated->meshes.end(),
         [&](const auto &mesh){return mesh.address==descriptors.back();});
     check(last_begin!=separated->meshes.end() &&
-          separated->meshes.front().geometry->vertices.front().local[0]==source_x+4 &&
-          last_begin->geometry->vertices.front().local[0]==last_x+3,
+          separated->meshes.front().geometry->vertex(0).local[0]==source_x+4 &&
+          last_begin->geometry->vertex(0).local[0]==last_x+3,
           "parent-owned geometry lost a separated source update");
     // The source header belongs to the same parent proof as the streams.
     // Changing topology and shrinking the final source cannot reuse a child

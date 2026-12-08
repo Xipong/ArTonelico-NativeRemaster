@@ -13,7 +13,7 @@
 #include <vector>
 #include <type_traits>
 #include "ps2/ram_address.hpp"
-#include "at1_world_normal_prefix.hpp"
+#include "at1_world_vertex_view.hpp"
 
 namespace ps2::scene_source {
 using Vector = std::array<float,4>;
@@ -181,12 +181,39 @@ struct WorldVertex {
     Vector extra{};
     bool operator==(const WorldVertex &) const = default;
 };
+inline bool valid_vertex(const WorldVertex &vertex) noexcept {
+    return finite(vertex.local) && std::isfinite(vertex.uv[0]) && std::isfinite(vertex.uv[1]) &&
+        std::isfinite(vertex.q) && std::isfinite(vertex.uv_w) && finite(vertex.normal) &&
+        finite(vertex.extra) && std::isfinite(vertex.fog) && vertex.fog>=0 && vertex.fog<=255;
+}
 struct WorldGeometry {
+    using VertexView=WorldVertexView<WorldVertex>;
     std::uint64_t revision{};
     std::uint64_t variant{}; // preparation inputs, independent of source-byte revision
     std::uint32_t count{};
     WorldTopology topology{};
+    // Ordinary geometry owns its local rows. HiP groups instead share the
+    // immutable authored table, including their full non-raster source tail.
     std::vector<WorldVertex> vertices=std::vector<WorldVertex>(world_vertex_capacity);
+    std::shared_ptr<const VertexView> vertex_view;
+    bool source_vertices_valid{}; // set only by the immutable HiP importer
+    WorldGeometry()=default;
+    explicit WorldGeometry(std::shared_ptr<const VertexView> view):vertices{},vertex_view(std::move(view)) {}
+    std::size_t vertex_extent() const noexcept {return vertex_view ? vertex_view->size() : vertices.size();}
+    WorldVertex vertex(unsigned i) const noexcept {return vertex_view ? vertex_view->vertex(i) : vertices[i];}
+    bool same_vertices(const WorldGeometry &other) const noexcept {
+        if(count!=other.count)return false;
+        if(vertex_view && other.vertex_view && vertex_view->identical(*other.vertex_view))return true;
+        if(!vertex_view && !other.vertex_view)
+            return !count || !std::memcmp(vertices.data(),other.vertices.data(),count*sizeof(WorldVertex));
+        // A dirty descriptor can leave most of its windows unchanged. Compare
+        // only those windows whose source identity no longer proves equality.
+        for(unsigned i=0;i<count;++i) {
+            const auto a=vertex(i),b=other.vertex(i);
+            if(std::memcmp(&a,&b,sizeof(WorldVertex)))return false;
+        }
+        return true;
+    }
     std::array<Vector,2> guard_previous{}; // most recent first, across authored descriptor boundaries
     std::uint32_t guard_count{};
     std::shared_ptr<const WorldNormalPrefixPlan> normal_plan;
@@ -439,7 +466,7 @@ inline void apply_actor_pose(WorldDraw &draw,const WorldActorPose &pose) noexcep
 }
 
 inline bool valid_lease(const WorldGeometry &geometry) noexcept {
-    if(!geometry.revision || !geometry.count || geometry.count>geometry.vertices.size() ||
+    if(!geometry.revision || !geometry.count || geometry.count>geometry.vertex_extent() ||
        geometry.count>(1u<<20) || geometry.guard_count>2 ||
        (geometry.normal_plan && geometry.normal_plan->group_size(geometry.normal_group)<geometry.count))return false;
     switch(geometry.topology) {
@@ -457,12 +484,8 @@ inline bool valid_lease(const WorldGeometry &geometry) noexcept {
 inline bool valid(const WorldGeometry &geometry) noexcept {
     if(!valid_lease(geometry))return false;
     for(unsigned i=0;i<geometry.guard_count;++i)if(!finite(geometry.guard_previous[i]))return false;
-    for(unsigned i=0;i<geometry.count;++i) {
-        const auto &vertex=geometry.vertices[i];
-        if(!finite(vertex.local) || !std::isfinite(vertex.uv[0]) ||
-           !std::isfinite(vertex.uv[1]) || !std::isfinite(vertex.q) || !std::isfinite(vertex.uv_w) || !finite(vertex.normal) ||
-           !finite(vertex.extra) || !std::isfinite(vertex.fog) || vertex.fog<0 || vertex.fog>255)return false;
-    }
+    if(geometry.vertex_view && geometry.vertex_view->validated())return true;
+    for(unsigned i=0;i<geometry.count;++i)if(!valid_vertex(geometry.vertex(i)))return false;
     return true;
 }
 inline bool valid(const WorldMeshResource &source) noexcept {

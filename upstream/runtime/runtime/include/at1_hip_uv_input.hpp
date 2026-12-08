@@ -34,7 +34,7 @@ public:
     bool empty() const noexcept {return !size_;}
     unsigned size() const noexcept {return size_;}
     void append(UvWord count,UvWord attributes,std::shared_ptr<const scene_source::WorldGeometry> source) {
-        if(!source || !source->count || source->count>source->vertices.size() ||
+        if(!source || !source->count || source->count>source->vertex_extent() ||
            size_>std::numeric_limits<unsigned>::max()-2 ||
            source->count>(std::numeric_limits<unsigned>::max()-size_-2)/4)
             throw std::logic_error("invalid HiP UV input group");
@@ -48,7 +48,7 @@ public:
             [](unsigned at,const Group &entry){return at<entry.first;}));
         const auto offset=index-group.first;
         if(offset<2)return group.header[offset];
-        const auto &vertex=group.source->vertices[(offset-2)/4];
+        const auto &vertex=group.source->vertex((offset-2)/4);
         switch((offset-2)%4) {
         case 0:return uv_word(vertex.local.data());
         case 1:return uv_word(vertex.normal.data());

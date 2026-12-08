@@ -86,6 +86,7 @@ inline std::shared_ptr<const scene_source::WorldGeometry> geometry(
     std::uint32_t flags;std::memcpy(&flags,input.data()+8,4);
     mesh.count=count;mesh.topology=scene_source::WorldTopology(flags&7u);
     mesh.vertices.resize(count);
+    mesh.source_vertices_valid=true;
     for(unsigned i=0;i<count;++i) {
         auto &vertex=mesh.vertices[i];
         const auto position=input.data()+16+16*i;
@@ -96,6 +97,7 @@ inline std::shared_ptr<const scene_source::WorldGeometry> geometry(
         std::memcpy(&vertex.uv_w,position+32*count+12,4);
         std::memcpy(vertex.extra.data(),position+48*count,16);
         vertex.rgba=0x80808080u;
+        mesh.source_vertices_valid &= scene_source::valid_vertex(vertex);
     }
     return result;
 }
@@ -451,8 +453,28 @@ struct OrderedSection {
     std::vector<Triangle> depth_triangles;
     std::optional<DepthRow> projected_row;
     bool depth_plan_ready{};
+    using VertexView=scene_source::WorldGeometry::VertexView;
+    std::shared_ptr<const VertexView::Table> frozen_vertices;
+    std::shared_ptr<const VertexView::Order> frozen_appearance;
+    mutable std::shared_ptr<const VertexView::Order> frozen_order;
+    bool source_vertices_valid{};
+
+    const VertexView::Table &vertex_table() const noexcept {return frozen_vertices ? *frozen_vertices : vertices;}
+    void freeze_vertices(bool validated) {
+        frozen_vertices=std::make_shared<const VertexView::Table>(std::move(vertices));
+        if(!ordered_appearance)frozen_appearance=std::make_shared<const VertexView::Order>(authored_order);
+        source_vertices_valid=validated;
+    }
+    std::shared_ptr<const VertexView> vertex_window(unsigned first,unsigned count,bool carry) const {
+        if(!frozen_vertices)throw std::logic_error("HiP ordered source table not frozen");
+        // Only a changed ordered index stream needs another immutable lease.
+        if(!frozen_order)frozen_order=std::make_shared<const VertexView::Order>(order);
+        return std::make_shared<const VertexView>(frozen_vertices,source_vertices_valid,first,count,carry,
+            frozen_order,frozen_appearance);
+    }
 
     void plan_depth_sources() {
+        const auto &vertices=vertex_table();
         depth_plan_ready=true;
         if(vertices.size()<8)return;
         // Exact position bits, including W and signed zero. UV, normal and
@@ -488,6 +510,7 @@ struct OrderedSection {
     }
 
     scene_source::WorldVertex vertex(unsigned slot) const {
+        const auto &vertices=vertex_table();
         const auto geometry=order[slot];
         auto value=vertices[geometry];
         if(!ordered_appearance) {
@@ -509,6 +532,7 @@ struct OrderedSection {
         // Scratch belongs to the first actual consumer, not registration
         // or a camera update for a part that never gets drawn.
         const bool shared=!depth_positions.empty();
+        const auto &vertices=vertex_table();
         if(projected_row!=projection.row) {
             depths.resize(shared ? depth_positions.size() : vertices.size());
             if(shared) {
@@ -537,6 +561,7 @@ struct OrderedSection {
         });
         if(next_order==order)return false;
         order.swap(next_order);
+        frozen_order.reset();
         return true;
     }
 };
@@ -1009,6 +1034,7 @@ inline OrderedShape &admit_ordered_shape(unsigned object) {
             out.ordered_appearance=read<std::uint32_t>(section+12)!=0;
             const auto meshes=read<std::uint32_t>(section+4);
             auto descriptor=out.descriptor;
+            bool validated=true;
             for(unsigned m=0;m<meshes;++m) {
                 if(descriptor>=end || end-descriptor<16)
                     throw std::runtime_error("HiP ordered descriptor escapes its part");
@@ -1017,6 +1043,7 @@ inline OrderedShape &admit_ordered_shape(unsigned object) {
                 const auto authored=geometry(descriptor,shape,part,section);
                 const auto flags=read<std::uint32_t>(descriptor+8);
                 if(m==0)out.flags=(flags&~7u)|unsigned(scene_source::WorldTopology::triangles);
+                validated &= authored->source_vertices_valid;
                 const auto first=VertexIndex(out.vertices.size());
                 out.vertices.insert(out.vertices.end(),authored->vertices.begin(),authored->vertices.end());
                 if(authored->topology==scene_source::WorldTopology::triangles) {
@@ -1033,6 +1060,7 @@ inline OrderedShape &admit_ordered_shape(unsigned object) {
                 descriptor=next;
             }
             out.order=out.authored_order;
+            out.freeze_vertices(validated);
             section=descriptor;
         }
         part=end;
@@ -1276,19 +1304,21 @@ inline std::shared_ptr<const Part> prepare_part(unsigned state,unsigned index) {
                         const auto count=std::min(available-available%grouping[kind],remaining+unsigned(carry_center));
                         if(!count || count<=unsigned(carry_center))throw std::runtime_error("HiP source group has no vertices");
                         const bool flushed=available-count<5 || m+1==meshes;
-                        auto local=std::make_shared<scene_source::WorldGeometry>();
+                        using VertexView=scene_source::WorldGeometry::VertexView;
+                        const auto view=ordered_section ? ordered_section->vertex_window(cursor,count,carry_center) :
+                            std::make_shared<const VertexView>(
+                                std::shared_ptr<const VertexView::Table>(authored,&authored->vertices),
+                                authored->source_vertices_valid,cursor,count,carry_center);
+                        auto local=std::make_shared<scene_source::WorldGeometry>(view);
                         local->variant=context;
-                        local->topology=scene_source::WorldTopology(kind);local->count=count;local->vertices.resize(count);
+                        local->topology=scene_source::WorldTopology(kind);local->count=count;
                         local->guard_previous=guard_previous;local->guard_count=guard_count;
-                        const auto prefix_group=prefixes->append(count,[&](unsigned i) {
-                            const auto from=carry_center && i==0 ? 0u : cursor+i-unsigned(carry_center);
-                            if(from>=logical_count)throw std::runtime_error("HiP carried vertex exceeds its resource");
-                            auto &vertex=local->vertices[i];
-                            vertex=ordered_section ? ordered_section->vertex(from) : authored->vertices[from];
-                            guard_previous[1]=guard_previous[0];guard_previous[0]=vertex.local;
-                            guard_count=std::min(2u,guard_count+1);
-                            return scene_source::WorldNormalPrefixPlan::Weight{vertex.local[3],vertex.normal[3],vertex.q,vertex.uv_w};
-                        });
+                        // The next group only observes the last two source
+                        // positions, not every intermediate copied vertex.
+                        guard_previous[1]=count>1 ? view->vertex(count-2).local : guard_previous[0];
+                        guard_previous[0]=view->vertex(count-1).local;
+                        guard_count=std::min(2u,guard_count+count);
+                        const auto prefix_group=prefixes->append_view(view);
                         // A changed upstream weight changes the downstream prefix,
                         // even when the downstream source vertex bytes are equal.
                         same_prefix=same_prefix && prefixes->same_group(*previous->normal_plan,prefix_group);
@@ -1304,7 +1334,7 @@ inline std::shared_ptr<const Part> prepare_part(unsigned state,unsigned index) {
                         else if(kind==2 && raster<2)raster=0;
                         auto full=local;
                         if(raster!=count)local=std::make_shared<scene_source::WorldGeometry>(*full);
-                        local->count=raster;local->vertices.resize(raster);
+                        local->count=raster;
                         // A source material or coefficient edit must not upload
                         // unchanged vertices; retain the original immutable lease.
                         std::shared_ptr<const scene_source::WorldGeometry> lease;
@@ -1314,8 +1344,7 @@ inline std::shared_ptr<const Part> prepare_part(unsigned state,unsigned index) {
                                prior.geometry->count==local->count &&
                                prior.geometry->guard_count==local->guard_count &&
                                prior.geometry->guard_previous==local->guard_previous &&
-                               !std::memcmp(prior.geometry->vertices.data(),local->vertices.data(),
-                                            local->count*sizeof(scene_source::WorldVertex)))lease=prior.geometry;
+                               prior.geometry->same_vertices(*local))lease=prior.geometry;
                         }
                         if(!lease && raster) {
                             local->revision=at1_geometry::world_resources.next_revision();
@@ -1333,7 +1362,7 @@ inline std::shared_ptr<const Part> prepare_part(unsigned state,unsigned index) {
                                 const auto &prior=previous->meshes[ordinal].source_geometry;
                                 if(prior && prior->count==full->count && prior->topology==full->topology &&
                                    prior->guard_count==full->guard_count && prior->guard_previous==full->guard_previous &&
-                                   !std::memcmp(prior->vertices.data(),full->vertices.data(),count*sizeof(scene_source::WorldVertex)))
+                                   prior->same_vertices(*full))
                                     source_lease=prior;
                             }
                             if(!source_lease) {

@@ -65,7 +65,7 @@ inline Basis light_basis(const Matrix &normal,const Basis &lights) {
     return {transform<3>(lights,normal[0]),transform<3>(lights,normal[1]),transform<3>(lights,normal[2])};
 }
 inline Matrix skin_normal(const WorldGeometry &geometry,unsigned index,const WorldModelState &p) {
-    const auto &v=geometry.vertices[index];
+    const auto &v=geometry.vertex(index);
     auto normal=p.normal;
     // The packed mesh advertises a prefix if any of its vertices carries one.
     const auto prefixes=geometry.normal_rows();
@@ -122,7 +122,7 @@ inline Vector gloss(const WorldVertex &v,const Matrix &model,const WorldModelSta
 }
 inline Words color(const WorldGeometry &geometry,unsigned index,const Matrix &model,
                     const WorldModelState &p,const Vector &eye) {
-    const auto &v=geometry.vertices[index];
+    const auto &v=geometry.vertex(index);
     auto rgb=v.extra;
     switch(p.program) {
     case 0: case 1: case 5: case 11: {
@@ -148,9 +148,9 @@ inline std::array<std::uint32_t,2> world_uv_endpoint(const WorldUvExpression &ex
     using Kind=WorldUvExpression::Kind;
     if(expression.kind==Kind::constant)return expression.literal_words();
     if(!expression.geometry || !expression.program || expression.vertex>=expression.geometry->count ||
-       expression.geometry->count>expression.geometry->vertices.size())
+       expression.geometry->count>expression.geometry->vertex_extent())
         throw std::runtime_error("Native UV value has an invalid authored vertex");
-    const auto &v=expression.geometry->vertices[expression.vertex];
+    const auto &v=expression.geometry->vertex(expression.vertex);
     const auto &p=*expression.program;
     auto eye=p.eye;
     if(dependency)for(unsigned i=0;i<2;++i)eye[i]=number((*dependency)[i]);

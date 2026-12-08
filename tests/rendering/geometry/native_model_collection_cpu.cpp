@@ -221,6 +221,57 @@ void retained_uv_input_words() {
     require(saved.out==packed.out,"lazy authored input changed checkpoint restoration");
 }
 
+void shared_vertex_windows() {
+    using namespace scene_source;
+    using View=WorldGeometry::VertexView;
+    auto table=std::make_shared<View::Table>(10);
+    for(unsigned i=0;i<table->size();++i) {
+        auto &v=(*table)[i];
+        v.local={float(i),0,1,.125f};
+        v.normal={0,0,1,float(i)/64.f};
+        v.uv={float(i*2),float(i*3)};
+        v.q=float(i)/32.f;v.uv_w=.25f;
+        v.extra={float(i),128,0,128};
+    }
+    const auto position=std::make_shared<const View::Order>(View::Order{9,8,7,6,5,4,3,2,1,0});
+    const auto appearance=std::make_shared<const View::Order>(View::Order{0,1,2,3,4,5,6,7,8,9});
+    const auto view=std::make_shared<const View>(table,true,3,5,true,position,appearance);
+    WorldGeometry group(view);
+    group.revision=1;group.count=5;group.topology=WorldTopology::points;
+    require(group.vertices.empty() && group.vertex_extent()==5 && valid(group),"immutable source view did not validate");
+    for(unsigned i=0;i<group.count;++i) {
+        const auto slot=i ? i+2 : 0;
+        auto expected=(*table)[(*position)[slot]];
+        const auto &a=(*table)[slot];
+        expected.uv=a.uv;expected.q=a.q;expected.uv_w=a.uv_w;expected.extra=a.extra;
+        require(group.vertex(i)==expected,"vertex window changed carried or authored appearance");
+        require(view->weight(i)==WorldNormalPrefixPlan::Weight{expected.local[3],expected.normal[3],expected.q,expected.uv_w},
+                "vertex window weights use the wrong source stream");
+    }
+    // A changed position with identical weights must not invalidate the
+    // normal dependencies of all following groups.
+    auto edited=std::make_shared<View::Table>(*table);
+    (*edited)[9].local[0]+=2;
+    auto edit=std::make_shared<const View>(edited,true,3,5,true,position,appearance);
+    WorldNormalPrefixPlan prior,next;
+    prior.append_view(view);next.append_view(edit);
+    require(prior.same_group(next,0),"position-only dirty edit lost normal prefix reuse");
+    WorldGeometry changed(edit);changed.count=group.count;
+    require(!group.same_vertices(changed),"changed source geometry retained an obsolete revision");
+    // Neither the old view nor its normal plan borrows mutable source data.
+    prior.seal();next.seal();
+    const auto a=prior.resolve(0),b=next.resolve(0);
+    require(a.size()==b.size() && !std::memcmp(a.data(),b.data(),a.size_bytes()),
+            "unchanged weights produced different normal rows");
+    require(group.vertex(0).local[0]==9.f && changed.vertex(0).local[0]==11.f,
+            "new source snapshot modified a retained fan center");
+    auto weighted=std::make_shared<View::Table>(*edited);
+    (*weighted)[0].q=.75f;
+    WorldNormalPrefixPlan weights;
+    weights.append_view(std::make_shared<const View>(weighted,true,3,5,true,position,appearance));
+    require(!prior.same_group(weights,0),"changed appearance weight reused an obsolete prefix");
+}
+
 void selected_uv_layout() {
     using namespace hip_scene;
     Part part;
@@ -372,6 +423,7 @@ int main() try {
             unrelated_ready,"reading an aligned model transform skipped intersecting work");
     callback_order();
     retained_uv_input_words();
+    shared_vertex_windows();
     {
         scene_source::WorldNormalPrefixPlan plan;
         constexpr std::array<scene_source::WorldNormalPrefixPlan::Weight,4> weights{{

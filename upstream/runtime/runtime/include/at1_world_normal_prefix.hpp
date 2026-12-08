@@ -18,28 +18,36 @@ struct WorldNormalPrefix {
     bool identity() const noexcept {return residual==1.f && blend==std::array<float,4>{};}
 };
 
-// The authored stream includes carry vertices and incomplete raster tails.
-// Publication records only their weights. A consumer resolves the ordered
-// recurrence from the nearest completed group, without waiting for another
-// consumer that might be paused while building exactly the same group.
+// The full source stream includes carry vertices and incomplete raster tails.
+// A view supplies its original weights without an extra per-vertex copy.
+// Readers may independently build the same group; no reader owns a lock.
 class WorldNormalPrefixPlan {
 public:
     using Weight=std::array<float,4>;
+    struct WeightView {
+        virtual ~WeightView()=default;
+        virtual std::size_t size() const noexcept=0;
+        virtual Weight weight(std::size_t i) const noexcept=0;
+        virtual bool identical(const WeightView &) const noexcept=0;
+    };
 private:
     using Rows=std::vector<WorldNormalPrefix>;
-    std::vector<Weight> weights_;
-    std::vector<std::size_t> ends_;
+    struct Group {
+        std::size_t count{};
+        std::vector<Weight> owned;
+        std::shared_ptr<const WeightView> view;
+        Weight weight(std::size_t i) const noexcept {return view ? view->weight(i) : owned[i];}
+    };
+    std::vector<Group> groups_;
     std::unique_ptr<std::atomic<const Rows*>[]> rows_;
     bool sealed_{};
     bool explicit_{};
+    static_assert(std::atomic<const Rows*>::is_always_lock_free);
 
-    std::size_t begin(std::size_t group) const noexcept {return group ? ends_[group-1] : 0;}
     static void advance(WorldNormalPrefix &prefix,const Weight &w) noexcept {
         const float remain=1.f-(((w[0]+w[1])+w[2])+w[3]);
         prefix.residual*=remain;
         for(unsigned j=0;j<4;++j) {
-            // Preserve the retail multiply/add boundaries even in a TU
-            // compiled with FP contraction enabled.
             const volatile float product=prefix.blend[j]*remain;
             prefix.blend[j]=product+w[j];
         }
@@ -49,33 +57,45 @@ public:
     WorldNormalPrefixPlan(const WorldNormalPrefixPlan&)=delete;
     WorldNormalPrefixPlan &operator=(const WorldNormalPrefixPlan&)=delete;
     ~WorldNormalPrefixPlan() {
-        if(rows_)for(std::size_t i=0;i<ends_.size();++i)delete rows_[i].load(std::memory_order_relaxed);
+        if(rows_)for(std::size_t i=0;i<groups_.size();++i)delete rows_[i].load(std::memory_order_relaxed);
     }
     template<class Generate> std::size_t append(unsigned count,Generate generate) {
         if(sealed_ || !count)throw std::logic_error("Invalid HiP normal prefix group");
-        for(unsigned i=0;i<count;++i)weights_.push_back(generate(i));
-        const auto group=ends_.size();
-        ends_.push_back(weights_.size());
-        return group;
+        Group group;group.count=count;group.owned.reserve(count);
+        for(unsigned i=0;i<count;++i)group.owned.push_back(generate(i));
+        groups_.push_back(std::move(group));
+        return groups_.size()-1;
+    }
+    std::size_t append_view(std::shared_ptr<const WeightView> view) {
+        if(sealed_ || !view || !view->size())throw std::logic_error("Invalid HiP normal prefix view");
+        groups_.push_back({view->size(),{},std::move(view)});
+        return groups_.size()-1;
     }
     void seal() {
         if(sealed_)throw std::logic_error("HiP normal prefix plan is already sealed");
-        rows_=std::make_unique<std::atomic<const Rows*>[]>(ends_.size());
-        for(std::size_t i=0;i<ends_.size();++i)rows_[i].store(nullptr,std::memory_order_relaxed);
+        rows_=std::make_unique<std::atomic<const Rows*>[]>(groups_.size());
+        for(std::size_t i=0;i<groups_.size();++i)rows_[i].store(nullptr,std::memory_order_relaxed);
         sealed_=true;
     }
     std::size_t group_size(std::size_t group) const noexcept {
-        return group<ends_.size() ? ends_[group]-begin(group) : 0;
+        return group<groups_.size() ? groups_[group].count : 0;
     }
-    // Call while constructing a replacement; never inspect a lazy result
-    // on EE just to decide whether an existing geometry lease can be reused.
     bool same_group(const WorldNormalPrefixPlan &other,std::size_t group) const noexcept {
         const auto count=group_size(group);
-        return !explicit_ && !other.explicit_ && count && count==other.group_size(group) &&
-            !std::memcmp(weights_.data()+begin(group),other.weights_.data()+other.begin(group),count*sizeof(Weight));
+        if(explicit_ || other.explicit_ || !count || count!=other.group_size(group))return false;
+        const auto &a=groups_[group],&b=other.groups_[group];
+        if(a.view && b.view && a.view->identical(*b.view))return true;
+        if(!a.view && !b.view)return !std::memcmp(a.owned.data(),b.owned.data(),count*sizeof(Weight));
+        // A dirty descriptor may change positions without changing weights.
+        // Retain downstream prefix ownership in that case, as before.
+        for(std::size_t i=0;i<count;++i) {
+            const auto x=a.weight(i),y=b.weight(i);
+            if(std::memcmp(x.data(),y.data(),sizeof(Weight)))return false;
+        }
+        return true;
     }
     template<class BeforeBuild> std::span<const WorldNormalPrefix> resolve(std::size_t group,BeforeBuild before_build) const {
-        if(!sealed_ || group>=ends_.size())throw std::logic_error("Invalid HiP normal prefix reader");
+        if(!sealed_ || group>=groups_.size())throw std::logic_error("Invalid HiP normal prefix reader");
         const auto ready=[&](std::size_t i){return rows_[i].load(std::memory_order_acquire);};
         if(const auto *cached=ready(group))return std::span(*cached).first(group_size(group));
         auto first=group;
@@ -87,11 +107,11 @@ public:
             auto candidate=std::make_unique<Rows>();
             candidate->reserve(group_size(g)+1);
             auto prefix=previous ? previous->back() : WorldNormalPrefix{};
-            for(auto i=begin(g);i<ends_[g];++i) {
+            for(std::size_t i=0;i<group_size(g);++i) {
                 candidate->push_back(prefix);
-                advance(prefix,weights_[i]);
+                advance(prefix,groups_[g].weight(i));
             }
-            candidate->push_back(prefix); // terminal state for the next group
+            candidate->push_back(prefix);
             const Rows *expected=nullptr;
             if(rows_[g].compare_exchange_strong(expected,candidate.get(),std::memory_order_acq_rel,std::memory_order_acquire))
                 previous=candidate.release();
@@ -102,12 +122,10 @@ public:
     std::span<const WorldNormalPrefix> resolve(std::size_t group) const {
         return resolve(group,[](std::size_t){});
     }
-    // Explicit authored coefficient fixtures use the same immutable consumer
-    // contract; no weight stream is inferred from arbitrary prefix values.
     static std::shared_ptr<const WorldNormalPrefixPlan> explicit_rows(Rows rows) {
         if(rows.empty())throw std::logic_error("Empty explicit normal prefix group");
         auto plan=std::make_shared<WorldNormalPrefixPlan>();
-        plan->ends_.push_back(rows.size());
+        plan->groups_.push_back({rows.size(),{}, {}});
         plan->explicit_=true;
         plan->seal();
         plan->rows_[0].store(new Rows(std::move(rows)),std::memory_order_release);

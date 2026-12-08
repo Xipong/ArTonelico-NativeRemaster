@@ -299,7 +299,7 @@ inline bool parameters(const Parameters &in,scene_source::WorldDraw &draw) noexc
     draw.source.version=scene_source::qmap_version;
     draw.source.kind=rectangle ? scene_source::qmap_rectangle : scene_source::actor_strip;
     draw.source.local={};
-    for(unsigned i=0;i<draw.geometry->count;++i)draw.source.local[i]=draw.geometry->vertices[i].local;
+    for(unsigned i=0;i<draw.geometry->count;++i)draw.source.local[i]=draw.geometry->vertex(i).local;
     return true;
 }
 
