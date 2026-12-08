@@ -10661,6 +10661,9 @@ public:
     bool record_map_ordered(At1VkEncoder encoder,At1VkTexture depth_view,At1VkTexture color,At1VkTexture exact,
                             At1VkDescriptorSet targets,
                             const WorldPaint &run,bool roster=false) {
+        if (roster && run.indirect) {
+            return record(encoder,{color,exact,depth_view,nullptr,nullptr,targets},run);
+        }
         if (g_gpu.map_ordered_local) {
             if (!flush_pending() || !begin(encoder,{color,exact,depth_view,nullptr,nullptr,targets})) return false;
             if (!contains_world_) { contains_world_=true; ++pass_count; }
@@ -11018,8 +11021,20 @@ bool can_share_paired_roster(const SceneDepth &depth) {
 bool prepare_local_roster(WorldPaint &paint,const WorldInstance &node,const NativeBufferSlice &pose,
         SceneBindings &bindings,const pc_material::Material &material,const pc_material::CoveragePass &coverage,
         PairedMaterial mode) {
-    paint.camera=ordered_rigid_pose(pose,bindings);
-    paint.camera_offset=0;
+    if (paint.pose_page && paint.camera_page) {
+        // The instance roster supplies this draw's real pose and setup offsets.
+        // Its material descriptor covers their full immutable setup page.
+        auto &key=paint.indirect_key;
+        key.setup_offset=0;key.setup_size=AT1_VK_WHOLE_SIZE;
+        bool hit=false;
+        paint.material=bindings.get(key,[&]{return create_scene_material_group(key);},hit);
+        if(!paint.material)return false;
+        paint.indirect=true;paint.native=true;paint.cull=false;
+        paint.copy_color=paint.copy_depth=false;
+    } else {
+        paint.camera=ordered_rigid_pose(pose,bindings);
+        paint.camera_offset=0;
+    }
     paint.count=3u*node.mesh->rigid_triangles;
     paint.pipelines[0]=pc_pipeline_for(material,coverage,WorldPath::unlit_model,false,PipelineUse::Draw,
         true,false,true,false,true,false,mode);
@@ -11582,6 +11597,12 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
     paint.blend=look.blend && (look.src==kConst || look.src==kInvConst || look.dst==kConst || look.dst==kInvConst);
     paint.blend_constant=look.constant;
     if (world_pass.audits_draws()) paint.indirect_key=key;
+    if (unlit_model && g_gpu.map_ordered_local && g_gpu.paired_roster_layout && !indirect) {
+        paint.indirect_key=key;
+        paint.pose_page=uniform.buffer;
+        paint.camera_page=camera->slice.buffer;
+        paint.setup_words=setup_words;
+    }
 #ifdef _WIN32
     bool observe_rgb=false;
 #endif
