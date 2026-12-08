@@ -1466,7 +1466,25 @@ void shared_open_placement_runs() {
                gpu::retained_draws[i*3+2]==three);
     }
 
-    // Exhaust the real distinct-part domain with an open marker at its tail.
+    // More than 512 distinct placement values share a single immutable mesh.
+    // The stopped renderer cannot retire credits before these all publish.
+    queue::role()=queue::Role::Emulation;
+    ring.hold();
+    for(unsigned i=0;i<count;++i) {
+        part.instance=2000+i;
+        assert(submit(ee,8,std::make_shared<const scene_source::WorldDraw>(part),camera,1600+i));
+        finish();
+    }
+    assert(gpu::retained_draws.size()==count*3);
+    ring.flush();
+    while(ps2::renderer::render_pending(false,{},1000)==Rendered::busy) {}
+    assert(ring.empty() && gpu::retained_draws.size()==count*4);
+    for(unsigned i=0;i<count;++i) {
+        const std::array<std::uint64_t,3> expected{2000u+i,4,1600u+i};
+        assert(gpu::retained_draws[count*3+i]==expected);
+    }
+
+    // Exhaust the real distinct-geometry domain with an open marker at its tail.
     // Appending another part cannot wait while editing that marker: pressure
     // must publish the valid prefix before the next admission. Retiring one
     // old part is enough to admit the new one; no draw may be lost.
@@ -1474,11 +1492,13 @@ void shared_open_placement_runs() {
     ring.hold();
     for(unsigned i=0;i<512;++i) {
         part.instance=1000+i;
+        part.geometry=std::make_shared<scene_source::WorldGeometry>(*geometry);
         auto input=std::make_shared<const scene_source::WorldDraw>(part);
         assert(submit(ee,8,input,camera,900+i));
         if(i!=511)finish();
     }
     part.instance=1512;
+    part.geometry=std::make_shared<scene_source::WorldGeometry>(*geometry);
     const auto extra=std::make_shared<const scene_source::WorldDraw>(part);
     const auto before=ring.producer_position();
     std::promise<void> started;
@@ -1499,10 +1519,10 @@ void shared_open_placement_runs() {
     assert(producer.wait_for(std::chrono::seconds(2))==std::future_status::ready && producer.get());
     assert(ring.producer_position()==before+1);
     while(ps2::renderer::render_pending(false,{},1000)==Rendered::busy) {}
-    assert(ring.empty() && gpu::retained_draws.size()==count*3+513);
+    assert(ring.empty() && gpu::retained_draws.size()==count*4+513);
     for(unsigned i=0;i<513;++i) {
         const std::array<std::uint64_t,3> expected{1000u+i,4,900u+std::min(i,511u)};
-        assert(gpu::retained_draws[count*3+i]==expected);
+        assert(gpu::retained_draws[count*4+i]==expected);
     }
 }
 

@@ -379,13 +379,54 @@ struct WorldDrawSubmission {
 using WorldPayload=std::variant<WorldDrawSubmission,
     FieldPlacementRun,ActorPlacementRun,RoomPlacementRun,screen_source::Draw,
     screen_source::TriangleRun,scene_source::WorldMaterial,QueuedRoomSelection>;
+// Different posed instances can refer to the same immutable meshes and
+// animation. Charge each backing handle once until its last queued user,
+// not a geometry version for every placement of the very same mesh.
+struct WorldPlacementPart {
+    WorldResourceCredit placement;
+    WorldDrawSubmission::Ticket<scene_source::WorldGeometry> mesh;
+    WorldDrawSubmission::Ticket<scene_source::WorldAnimation> animation;
+    WorldDrawSubmission::Ticket<scene_source::WorldModelState> program;
+    WorldDrawSubmission::Ticket<scene_source::WorldMaterial> material;
+    FieldPlacementRun::Instance part;
+};
+std::shared_ptr<const WorldPlacementPart> publish_world_part(
+        const FieldPlacementRun::Instance &part,bool allow_wait) {
+    static std::unordered_map<const scene_source::WorldDraw *,std::weak_ptr<const WorldPlacementPart>> versions;
+    if(const auto it=versions.find(part.get());it!=versions.end())
+        if(auto version=it->second.lock())return version;
+    const auto retain=[&]<class T>(const std::shared_ptr<const T> &resource,
+                                    std::shared_ptr<const WorldVersion<T>> &out,std::uint64_t charge) {
+        if(!resource)return true;
+        out=publish_world_version(resource,charge,allow_wait);
+        return bool(out);
+    };
+    WorldPlacementPart next;
+    if(allow_wait)next.placement.acquire(WorldResourceCredit::span);
+    else if(!next.placement.try_acquire(WorldResourceCredit::span))return {};
+    if(!retain(part->geometry,next.mesh,WorldResourceCredit::geometry) ||
+       !retain(part->animation,next.animation,WorldResourceCredit::animation) ||
+       !retain(part->program,next.program,WorldResourceCredit::span) ||
+       !retain(part->material,next.material,WorldResourceCredit::span))return {};
+    next.part=part;
+    auto ready=std::make_shared<const WorldPlacementPart>(std::move(next));
+    // Erase retired identity slots periodically, not on every instance when
+    // many distinct live placements now share the same mesh credit.
+    static unsigned insertions{};
+    if(++insertions==world_version_limit) {
+        std::erase_if(versions,[](const auto &entry){return entry.second.expired();});
+        insertions=0;
+    }
+    versions.insert_or_assign(part.get(),ready);
+    return ready;
+}
 struct WorldPlacementInputs {
     // Declared before the payload: destroy the draw and its resource
     // references before returning their transport credits.
     std::shared_ptr<const void> placement_input;
     std::shared_ptr<const WorldVersion<scene_source::VisualWorldState>> placement_view;
     std::shared_ptr<const WorldVersion<FieldPlacementRun::Schedule>> cached_schedule;
-    std::vector<std::shared_ptr<const WorldVersion<scene_source::WorldDraw>>> appended_parts;
+    std::vector<std::shared_ptr<const WorldPlacementPart>> appended_parts;
 };
 struct WorldWork : WorldPlacementInputs, WorldPayload {
     using WorldPayload::WorldPayload;
@@ -399,16 +440,11 @@ struct WorldWork : WorldPlacementInputs, WorldPayload {
         return WorldResourceCredit::geometry+WorldResourceCredit::animation+
             WorldResourceCredit::span*std::min<std::size_t>(rows,at1_geometry::WorldModelMeshes::capacity);
     }
-    static auto part_charge(const scene_source::WorldDraw &part) noexcept {
-        return WorldResourceCredit::geometry+
-            (part.animation ? WorldResourceCredit::animation : 0)+
-            WorldResourceCredit::span*(unsigned(bool(part.program))+unsigned(bool(part.material)));
-    }
     void reserve_field(const FieldPlacementRun &run) {
         if(run.schedule)
             placement_input=publish_world_version(run.schedule,roster_charge(run.schedule->size()));
         else
-            placement_input=publish_world_version(run.first,part_charge(*run.first));
+            placement_input=publish_world_part(run.first,true);
         placement_view=publish_world_version(run.visual,WorldResourceCredit::camera);
     }
     // A cached schedule retains its complete immutable allocation. Even
@@ -421,7 +457,7 @@ struct WorldWork : WorldPlacementInputs, WorldPayload {
         return true;
     }
     bool try_append_part(const FieldPlacementRun::Instance &part) {
-        auto credit=publish_world_version(part,part_charge(*part),false);
+        auto credit=publish_world_part(part,false);
         if(!credit)return false;
         // The vector owns only the prefix actually authored after the
         // cached schedule. No independent reservation per repeated part.
