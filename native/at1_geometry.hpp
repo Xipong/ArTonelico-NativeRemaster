@@ -693,10 +693,10 @@ public:
         view.material_variants.emplace_back(parent,merged);
         return merged;
     }
-    template<class Read,class Decode>
-    std::shared_ptr<const scene_source::WorldGeometry> get(
-            std::uint32_t source,unsigned bytes,Read &&read,Decode &&decode) {
-        const auto lease=source_view(source,bytes,key<GeometryView>()).first;
+    template<class Read,class Resolve>
+    std::shared_ptr<const scene_source::WorldGeometry> get_geometry(
+            std::uint32_t source,unsigned bytes,Read &&read,Resolve &&resolve,std::uint64_t context=0) {
+        const auto lease=source_view(source,bytes,key<GeometryView>(context)).first;
         if(!lease)return {};
         auto &view=*lease;
         if(!view.dirty() && view.geometry)return view.geometry;
@@ -705,13 +705,22 @@ public:
         if(view.geometry && view.matches(input)) {
             view.mark_clean();return view.geometry;
         }
-        auto geometry=std::make_shared<scene_source::WorldGeometry>();
-        if(!decode(*geometry,input))return {};
-        geometry->revision=++revision_;
-        if(!scene_source::valid(*geometry))return {};
+        auto geometry=resolve(input);
+        if(!geometry || !scene_source::valid(*geometry))return {};
         view.source.assign(input.begin(),input.end());
         view.geometry=std::move(geometry);view.mark_clean();
         return view.geometry;
+    }
+    template<class Read,class Decode>
+    std::shared_ptr<const scene_source::WorldGeometry> get(
+            std::uint32_t source,unsigned bytes,Read &&read,Decode &&decode) {
+        return get_geometry(source,bytes,std::forward<Read>(read),[&](auto input)
+                ->std::shared_ptr<const scene_source::WorldGeometry> {
+            auto geometry=std::make_shared<scene_source::WorldGeometry>();
+            if(!decode(*geometry,input))return {};
+            geometry->revision=next_revision();
+            return geometry;
+        });
     }
 private:
     std::pair<View *,std::uint64_t> source_view(std::uint32_t source,unsigned bytes,ViewKey id) {

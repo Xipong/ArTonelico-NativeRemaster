@@ -26,9 +26,9 @@ template<class T> inline T word(const std::uint8_t *data) noexcept {
     return value;
 }
 
-inline bool rectangle(unsigned kind) noexcept {return kind==0 || kind==2 || kind==4;}
+inline constexpr bool rectangle(unsigned kind) noexcept {return kind==0 || kind==2 || kind==4;}
 
-inline unsigned mesh_bytes(unsigned kind) noexcept {
+inline constexpr unsigned mesh_bytes(unsigned kind) noexcept {
     return (kind<2 ? 16u : 10u)*(rectangle(kind) ? 2u : 4u);
 }
 
