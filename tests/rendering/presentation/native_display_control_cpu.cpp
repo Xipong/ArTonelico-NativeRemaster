@@ -1553,16 +1553,17 @@ void shared_placement_inputs() {
     gpu::observe_retained=true;
     constexpr unsigned count=600;
     // Each of these alone exceeds the old 512 per-run credit limit.
-    // The renderer is stopped throughout publication. One immutable roster
-    // is reused with 600 distinct detached camera values. Those values do not
-    // need separately allocated curves or reservations on EE.
+    // The renderer is stopped throughout publication. 600 immutable roster
+    // versions share the same two parts and the same underlying mesh. Their
+    // detached camera values do not require a separate EE history budget.
     for(unsigned i=0;i<count;++i) {
         sample.sample=4+i;
         sample.view[3][0]=float(i)*.25f;
         const auto view=std::make_shared<const scene_source::Camera>(sample);
         pose.anchor[0]=float(i);
-        assert(at1_geometry::world_actor_submit.load()(ee,0,roster,view,i+100,pose));
-        assert(at1_geometry::world_placement_batch_submit.load()(ee,0,roster,view,i+100));
+        const auto wrapper=i ? std::make_shared<const at1_geometry::WorldPlacementRoster>(*roster) : roster;
+        assert(at1_geometry::world_actor_submit.load()(ee,0,wrapper,view,i+100,pose));
+        assert(at1_geometry::world_placement_batch_submit.load()(ee,0,wrapper,view,i+100));
         assert(at1_geometry::world_placement_submit.load()(ee,0,first,view,false));
     }
     roster.reset();
@@ -1680,6 +1681,46 @@ void shared_placement_inputs() {
         }
         assert(gpu::room_draws[2*i].fog==float(i) && gpu::room_draws[2*i+1].tex0==20);
     }
+    // Real geometry pressure still limits the queued backing, not the
+    // number of wrappers. Admission of this tail waits for a prefix draw.
+    queue::role()=queue::Role::Emulation;
+    gpu::retained_draws.clear();
+    const auto fresh=[&](unsigned id) {
+        auto draw=std::make_shared<scene_source::WorldDraw>(*first);
+        draw->instance=id;
+        draw->geometry=std::make_shared<const scene_source::WorldGeometry>(*geometry);
+        return std::shared_ptr<const scene_source::WorldDraw>(std::move(draw));
+    };
+    for(unsigned i=0;i<256;++i) {
+        const auto lease=std::make_shared<const at1_geometry::WorldPlacementRoster>(
+            at1_geometry::WorldPlacementRoster{fresh(2*i+1000),fresh(2*i+1001)});
+        assert(submit_run(ee,0,lease,camera,2000+i));
+    }
+    ring.flush();
+    const auto tail=std::make_shared<const at1_geometry::WorldPlacementRoster>(
+        at1_geometry::WorldPlacementRoster{fresh(1512)});
+    std::promise<void> started;
+    auto producer=std::async(std::launch::async,[&] {
+        queue::role()=queue::Role::Emulation;
+        started.set_value();
+        const auto accepted=submit_run(ee,0,tail,camera,2256);
+        ring.flush();
+        return accepted;
+    });
+    started.get_future().wait();
+    assert(producer.wait_for(std::chrono::milliseconds(25))==std::future_status::timeout);
+    const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(2);
+    while(producer.wait_for(std::chrono::milliseconds(0))!=std::future_status::ready &&
+          std::chrono::steady_clock::now()<deadline)
+        ps2::renderer::render_pending(false,{},0);
+    assert(producer.wait_for(std::chrono::milliseconds(0))==std::future_status::ready && producer.get());
+    while(ps2::renderer::render_pending(false,{},1000)==Rendered::busy) {}
+    assert(ring.empty() && gpu::retained_draws.size()==513);
+    for(unsigned i=0;i<513;++i) {
+        const std::array<std::uint64_t,3> expected{1000u+i,4,2000u+i/2};
+        assert(gpu::retained_draws[i]==expected);
+    }
+
 }
 
 void shared_open_placement_runs() {

@@ -549,12 +549,94 @@ struct WorldCameraPlan {
         return std::move(ready);
     }
 };
+template<class Roster>
+struct QueuedWorldRoster {
+    WorldResourceCredit rows;
+    std::vector<std::shared_ptr<const void>> backing;
+    std::shared_ptr<const Roster> resource;
+};
+template<class Roster>
+class WorldRosterPlan {
+    using Geometry=scene_source::WorldGeometry;
+    using Animation=scene_source::WorldAnimation;
+    using Lease=QueuedWorldRoster<Roster>;
+    inline static std::unordered_map<const Roster *,std::weak_ptr<const Lease>> versions;
+    inline static unsigned insertions{};
+    std::shared_ptr<const Roster> source_;
+    std::shared_ptr<const Lease> ready_;
+    std::vector<WorldVersionDraft<Geometry>> geometry_;
+    std::vector<WorldVersionDraft<Animation>> animation_;
+    std::uint64_t charge_{};
+    std::uint64_t rows_{};
+
+    template<class T>
+    void draft_distinct(std::vector<WorldVersionDraft<T>> &out,
+                        std::shared_ptr<const T> scene_source::WorldDraw::*member,
+                        std::uint64_t cost) {
+        // Field/cached placements have no precomputed rows. Sort only the
+        // small authored index list, borrowing handles until first publication.
+        const auto key=[&](auto i){return ((*(*source_)[i]).*member).get();};
+        std::array<std::uint16_t,at1_geometry::WorldModelMeshes::capacity> indices;
+        std::size_t count=0;
+        for(std::uint16_t i=0;i<source_->size();++i)if(key(i))indices[count++]=i;
+        const auto end=indices.begin()+count;
+        std::ranges::sort(indices.begin(),end,{},key);
+        for(auto it=indices.begin();it!=end;) {
+            const auto first=*it++;
+            charge_+=out.emplace_back((*(*source_)[first]).*member,cost).missing();
+            while(it!=end && key(*it)==key(first))++it;
+        }
+    }
+public:
+    explicit WorldRosterPlan(const std::shared_ptr<const Roster> &source):source_(source) {
+        if(auto it=versions.find(source.get());it!=versions.end())
+            if((ready_=it->second.lock()))return;
+        if constexpr(std::is_same_v<Roster,at1_geometry::WorldBatchLease>) {
+            // Ordered World batches already index their immutable resources.
+            rows_=WorldResourceCredit::span*source->draws().capacity();
+            charge_=rows_;
+            geometry_.reserve(source->geometry_rows().size());
+            animation_.reserve(source->animation_rows().size());
+            for(auto i:source->geometry_rows())
+                charge_+=geometry_.emplace_back(source->draws()[i]->geometry,WorldResourceCredit::geometry).missing();
+            for(auto i:source->animation_rows())
+                charge_+=animation_.emplace_back(source->draws()[i]->animation,WorldResourceCredit::animation).missing();
+        } else {
+            assert(source->size()<=at1_geometry::WorldModelMeshes::capacity);
+            rows_=WorldResourceCredit::span*source->capacity();
+            charge_=rows_;
+            draft_distinct(geometry_,&scene_source::WorldDraw::geometry,WorldResourceCredit::geometry);
+            draft_distinct(animation_,&scene_source::WorldDraw::animation,WorldResourceCredit::animation);
+        }
+    }
+    std::uint64_t missing() const noexcept {return charge_;}
+    std::shared_ptr<const Lease> publish(WorldResourceCredit &reserved) {
+        if(ready_)return std::move(ready_);
+        auto batch=std::make_shared<Lease>();
+        batch->rows=reserved.split(rows_);
+        batch->resource=std::move(source_);
+        batch->backing.reserve(geometry_.size()+animation_.size());
+        for(auto &geometry:geometry_)batch->backing.push_back(geometry.publish(reserved));
+        for(auto &animation:animation_)batch->backing.push_back(animation.publish(reserved));
+        if(++insertions==world_version_limit) {
+            std::erase_if(versions,[](const auto &entry){return entry.second.expired();});
+            insertions=0;
+        }
+        versions.insert_or_assign(batch->resource.get(),batch);
+        return batch;
+    }
+};
+using RetainedWorldBatch=QueuedWorldRoster<at1_geometry::WorldBatchLease>;
+using RetainedBatchPlan=WorldRosterPlan<at1_geometry::WorldBatchLease>;
+using QueuedFieldSchedule=QueuedWorldRoster<FieldPlacementRun::Schedule>;
+using FieldSchedulePlan=WorldRosterPlan<FieldPlacementRun::Schedule>;
+
 struct WorldPlacementInputs {
     // Declared before the payload: destroy the draw and its resource
     // references before returning their transport credits.
     std::shared_ptr<const void> placement_input;
     QueuedWorldCamera placement_view;
-    std::shared_ptr<const WorldVersion<FieldPlacementRun::Schedule>> cached_schedule;
+    std::shared_ptr<const QueuedFieldSchedule> cached_schedule;
     std::vector<std::shared_ptr<const WorldPlacementPart>> appended_parts;
 };
 struct WorldWork : WorldPlacementInputs, WorldPayload {
@@ -584,9 +666,25 @@ struct WorldWork : WorldPlacementInputs, WorldPayload {
         placement_input=draft.publish(reserved);
         placement_view=plan.publish(reserved);
     }
+    static bool bounded_schedule(const FieldPlacementRun::Schedule &schedule) noexcept {
+        // A compound reservation must fit an empty queue. Large authored
+        // batches keep the existing coarse ledger until they can be split
+        // at a source-authored boundary.
+        return schedule.size()<=at1_geometry::WorldModelMeshes::capacity &&
+               schedule.capacity()<=WorldResourceCredit::parameter_limit;
+    }
     void reserve_field(const FieldPlacementRun &run) {
         if(run.schedule) {
-            reserve_roster(run.schedule,*run.camera);
+            if(!bounded_schedule(*run.schedule)) {
+                reserve_roster(run.schedule,*run.camera);
+                return;
+            }
+            FieldSchedulePlan schedule(run.schedule);
+            auto plan=camera_plan(*run.camera);
+            WorldResourceCredit reserved;
+            if(const auto missing=schedule.missing()+plan.missing())reserved.acquire(missing);
+            placement_input=schedule.publish(reserved);
+            placement_view=plan.publish(reserved);
             return;
         }
         auto plan=camera_plan(*run.camera);
@@ -599,9 +697,11 @@ struct WorldWork : WorldPlacementInputs, WorldPayload {
     // when an edited suffix later replaces that schedule, keep its lease
     // for the copied prefix until the marker retires.
     bool try_cached_schedule(const std::shared_ptr<const FieldPlacementRun::Schedule> &schedule) {
-        auto credit=publish_world_version(schedule,roster_charge(schedule->size()),false);
-        if(!credit)return false;
-        cached_schedule=std::move(credit);
+        if(!bounded_schedule(*schedule))return false;
+        FieldSchedulePlan plan(schedule);
+        WorldResourceCredit reserved;
+        if(const auto missing=plan.missing();missing && !reserved.try_acquire(missing))return false;
+        cached_schedule=plan.publish(reserved);
         return true;
     }
     bool try_append_part(const FieldPlacementRun::Instance &part) {
@@ -1216,55 +1316,6 @@ struct QueuedModelBatch {
 };
 constexpr unsigned model_batch_marker=0xfffffffdu;
 static_assert(sizeof(QueuedModelBatch)<=sizeof(QueuedSampledPrimitive));
-struct RetainedWorldBatch {
-    WorldResourceCredit rows;
-    std::vector<std::shared_ptr<const void>> backing;
-    std::shared_ptr<const at1_geometry::WorldBatchLease> resource;
-};
-class RetainedBatchPlan {
-    using Batch=at1_geometry::WorldBatchLease;
-    using Geometry=scene_source::WorldGeometry;
-    using Animation=scene_source::WorldAnimation;
-    inline static std::unordered_map<const Batch *,std::weak_ptr<const RetainedWorldBatch>> versions;
-    inline static unsigned insertions{};
-    std::shared_ptr<const Batch> source_;
-    std::shared_ptr<const RetainedWorldBatch> ready_;
-    std::vector<WorldVersionDraft<Geometry>> geometry_;
-    std::vector<WorldVersionDraft<Animation>> animation_;
-    std::uint64_t charge_{};
-    std::uint64_t rows_{};
-public:
-    explicit RetainedBatchPlan(const std::shared_ptr<const Batch> &source):source_(source) {
-        if(auto it=versions.find(source.get());it!=versions.end())
-            if((ready_=it->second.lock()))return;
-        // Bound the retained draw array even when no rows change material.
-        // Its geometry/animation are charged to the same identities as scalar draws.
-        rows_=WorldResourceCredit::span*source->draws().capacity();
-        charge_=rows_;
-        geometry_.reserve(source->geometry_rows().size());
-        animation_.reserve(source->animation_rows().size());
-        for(auto i:source->geometry_rows())
-            charge_+=geometry_.emplace_back(source->draws()[i]->geometry,WorldResourceCredit::geometry).missing();
-        for(auto i:source->animation_rows())
-            charge_+=animation_.emplace_back(source->draws()[i]->animation,WorldResourceCredit::animation).missing();
-    }
-    std::uint64_t missing() const noexcept {return charge_;}
-    std::shared_ptr<const RetainedWorldBatch> publish(WorldResourceCredit &reserved) {
-        if(ready_)return std::move(ready_);
-        auto batch=std::make_shared<RetainedWorldBatch>();
-        batch->rows=reserved.split(rows_);
-        batch->resource=std::move(source_);
-        batch->backing.reserve(geometry_.size()+animation_.size());
-        for(auto &geometry:geometry_)batch->backing.push_back(geometry.publish(reserved));
-        for(auto &animation:animation_)batch->backing.push_back(animation.publish(reserved));
-        if(++insertions==world_version_limit) {
-            std::erase_if(versions,[](const auto &entry){return entry.second.expired();});
-            insertions=0;
-        }
-        versions.insert_or_assign(batch->resource.get(),batch);
-        return batch;
-    }
-};
 struct QueuedRetainedBatch {
     authored_scene::transport::Stamp stamp;
     std::shared_ptr<const RetainedWorldBatch> batch;
