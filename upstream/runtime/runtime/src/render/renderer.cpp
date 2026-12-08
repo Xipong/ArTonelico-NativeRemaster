@@ -277,21 +277,26 @@ struct WorldDrawSubmission {
     mutable scene_source::WorldDraw draws;
     scene_source::VisualTime time;
 };
-// Two full 4x dense canvases remain resident. The renderer restores a
-// spilled raster only when its original ordered draw is actually consumed.
+// Two full 4x dense canvases are the ordinary resident budget. The
+// independent storage owner takes overflow without a disk operation on EE.
 constexpr auto max_raster_bytes = std::size_t(at1::native_ui::max_canvas_width) *
     at1::native_ui::max_canvas_height * 4 * 4 * sizeof(std::uint32_t);
-PayloadSpool ui_rasters{2*max_raster_bytes,4*max_raster_bytes};
+PayloadSpool &ui_rasters() {
+    // The diagnostic owner must outlive the asynchronous storage worker.
+    if(hitch_history::enabled())(void)hitch_history::history();
+    static PayloadSpool spool{2*max_raster_bytes,4*max_raster_bytes};
+    return spool;
+}
 using RasterSnapshot=PayloadSpool::Snapshot;
 RasterSnapshot capture_ui_raster(at1::native_ui::Canvas &canvas) {
-    return ui_rasters.capture(canvas.rgba,[](std::size_t bytes,auto write) {
-        const hitch_history::Scope io("ui-raster-write","ee",frame_count(),bytes);
+    return ui_rasters().capture(canvas.rgba,[frame=frame_count()](std::size_t bytes,auto write) {
+        const hitch_history::Scope io("ui-raster-write","storage",frame,bytes);
         write();
     });
 }
-void restore_ui_raster(at1::native_ui::Canvas &canvas,const RasterSnapshot &raster) {
-    if(raster.spilled()) {
-        const hitch_history::Scope io("ui-raster-read","graphics",0,raster.size());
+void restore_ui_raster(at1::native_ui::Canvas &canvas,RasterSnapshot &raster) {
+    if(raster.deferred()) {
+        const hitch_history::Scope io("ui-raster-restore","graphics",0,raster.size());
         raster.restore(canvas.rgba);
     }
 }
@@ -2496,6 +2501,7 @@ void flush_and_wait() {
 }
 
 void start_thread() {
+    (void)ui_rasters(); // start storage ownership before the first EE publication
     queue::render().start(4096, true);
 }
 
@@ -2842,6 +2848,15 @@ std::uint64_t geometry_source() noexcept { return g_render_frame; }
 #endif
 
 void stats() {
+    if(queue::active()) {
+        const auto &spool=ui_rasters();
+        std::fprintf(stderr,"[ui-raster-storage] resident=%llu pending=%llu peak_pending=%llu written=%llu failures=%llu\n",
+            static_cast<unsigned long long>(spool.resident_bytes()),
+            static_cast<unsigned long long>(spool.pending_bytes()),
+            static_cast<unsigned long long>(spool.peak_pending_bytes()),
+            static_cast<unsigned long long>(spool.written_bytes()),
+            static_cast<unsigned long long>(spool.failed_writes()));
+    }
     gpu::stats();
     std::fprintf(stderr, "[native-scene] %llu primitives drawn\n", static_cast<unsigned long long>(g_primitives));
 }
