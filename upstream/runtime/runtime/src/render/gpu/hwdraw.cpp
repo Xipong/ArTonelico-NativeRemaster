@@ -704,6 +704,7 @@ struct Gpu {
     At1VkPipelineLayout world_pl = nullptr;
     At1VkDescriptorSetLayout map_ordered_target_layout{};
     At1VkRenderPipeline map_ordered_pipeline{},map_ordered_stock{},unlit_ordered_pipeline{},unlit_ordered_stock{};
+    At1VkRenderPipeline unlit_ordered_repeat_over{};
     bool map_ordered_local{};
     At1VkDescriptorSetLayout world_indirect_input{},world_indirect_output{};
     At1VkPipelineLayout world_indirect_pl{},world_indirect_compute_pl{};
@@ -1106,10 +1107,10 @@ std::uint64_t pc_pipeline_key(const pc_material::Material &material,
 
 At1VkRenderPipeline pc_pipeline_for(const pc_material::Material &material,
         const pc_material::CoveragePass &pass,WorldPath path,bool replacement,PipelineUse use,
-        bool indirect=false,bool covered_field=false,bool stock_level_zero=false,bool floating_input=false,bool repeat_modulate=false) {
+        bool indirect=false,bool covered_field=false,bool stock_level_zero=false,bool floating_input=false,bool repeat_modulate=false,bool covered_repeat=false) {
     const auto key=pc_pipeline_key(material,pass,path,replacement)|(std::uint64_t(indirect)<<27)|
         (std::uint64_t(covered_field)<<33)|(std::uint64_t(stock_level_zero)<<34)|(std::uint64_t(floating_input)<<35)|
-        (std::uint64_t(repeat_modulate)<<36);
+        (std::uint64_t(repeat_modulate)<<36)|(std::uint64_t(covered_repeat)<<37);
     if(const auto found=g_gpu.pc_pipelines.find(key);found!=g_gpu.pc_pipelines.end())return found->second;
 
     // An unused secondary blend source leaves the first output untouched.
@@ -1165,7 +1166,7 @@ At1VkRenderPipeline pc_pipeline_for(const pc_material::Material &material,
     if (stock_level_zero) {
         const char *entry=stock_fragment(fragment.entryPoint.data);
         if (path==WorldPath::unlit_model) {
-            if (covered_field) entry="fs_covered_unlit_stock";
+            if (covered_field) entry=covered_repeat ? "fs_covered_unlit_repeat" : "fs_covered_unlit_stock";
             else if (repeat_modulate) entry="fs_pc_repeat_modulate";
             else if (!color_only && g_gpu.pc_dual_source) entry="fs_pc_unlit_dual_stock";
         }
@@ -1766,6 +1767,9 @@ struct WorldMaterial {
     std::optional<qmap_alpha_support::LocalFootprint> qmap_support;
     SceneBuffer buffer;
     std::uint32_t setup_words{};
+    // Source-pixel constants are only bound for this exact decoded lease.
+    SceneBuffer uniform_texel_buffer;
+    std::uint32_t uniform_texel_words{};
     std::shared_ptr<DecodedTexture> texture;
     native_image::TextureLease native_image;
     std::shared_ptr<const WorldImage> replacement;
@@ -4881,8 +4885,11 @@ static void prepare_native_scene_pipelines() {
             pc_pipeline_for(material,pass,path,false,PipelineUse::Collect,indirect,false,stock);
             if (path==WorldPath::unlit_model && indirect && stock && g_gpu.pc_dual_source)
                 pc_pipeline_for(material,pass,path,false,PipelineUse::Collect,true,false,true,false,true);
-            if ((path==WorldPath::field || path==WorldPath::model || path==WorldPath::unlit_model) && !indirect && g_gpu.covered_field_module)
+            if ((path==WorldPath::field || path==WorldPath::model || path==WorldPath::unlit_model) && !indirect && g_gpu.covered_field_module) {
                 pc_pipeline_for(material,pass,path,false,PipelineUse::Collect,false,true,stock);
+                if (stock && path==WorldPath::unlit_model)
+                    pc_pipeline_for(material,pass,path,false,PipelineUse::Collect,false,true,true,false,false,true);
+            }
         }
     }
 }
@@ -5029,6 +5036,10 @@ static void prepare_map_ordered_pipeline(Context &ctx) {
                 fragment.entryPoint=sv("fs_map_local_stock");
                 auto &stock=unlit ? g_gpu.unlit_ordered_stock : g_gpu.map_ordered_stock;
                 stock=raster_material(desc,parameters,PipelineUse::Program);
+                if (unlit) {
+                    fragment.entryPoint=sv("fs_map_local_repeat_over");
+                    g_gpu.unlit_ordered_repeat_over=raster_material(desc,parameters,PipelineUse::Program);
+                }
             }
         }
         at1VkShaderModuleRelease(module);
@@ -6600,6 +6611,7 @@ void scene_world_draw(SceneWorldDraw draw) {
         look.direct_color=look.native_compose && words[51]!=0;
         words[50]=projection;
         std::ranges::copy(draw.mipmaps,words.begin()+52);
+        if (!draw.replacement && !words[52]) words[53]=words[54]=0;
         if(surface) {
             words[41]|=4096u;
             words[44]=surface.logical_w;words[45]=surface.logical_h;
@@ -10897,6 +10909,17 @@ At1VkDescriptorSet covered_depth_input(At1VkTexture texture,At1VkDescriptorSet &
     return input;
 }
 
+// Both the attachment blend and the signed ordered blend can address this
+// complete decoded view by repeating normalized ST/Q across the two axes.
+bool decoded_repeat_modulate_texture(const WorldMaterial &owner) {
+    const auto &w=owner.setup;
+    const unsigned flags=16u|8192u|16384u; // ST/Q, TCC, linear
+    if (!owner.native_image || owner.native_image->levels!=1 || (w[0]&flags)!=(8192u|16384u) ||
+        (w[7]&0x0f300000u) || (w[41]&~1048576u)) return false;
+    return owner.native_image->width==(1u<<(w[15]&15u)) &&
+           owner.native_image->height==(1u<<((w[15]>>8)&15u));
+}
+
 // Evaluate both opacity outcomes in primitive order. A failed gate preserves
 // the previous D32, including fractional values imported by a render surface.
 std::optional<bool> record_ordered_coverage(WorldPath path,At1VkEncoder encoder,SceneRenderPass &pass,Gen &target,
@@ -10942,8 +10965,18 @@ std::optional<bool> record_ordered_coverage(WorldPath path,At1VkEncoder encoder,
         if (!pass.close(world_split_depth))return false;
         depth.ensure_integer(encoder,target.w,target.h,floating);
     }
+    const auto &owner=*node.material;
+    const bool stock=can_use_stock_level_zero(owner);
+    using namespace pc_material;
+    const auto &raster=owner.authored;
+    const bool repeat=stock && path==WorldPath::unlit_model && node.sampled_texture()==owner.texture &&
+        (raster.flags&(2u|4u))==2u &&
+        raster.alpha==AlphaCompare::greater_equal && !raster.blend_c &&
+        material.depth==DepthCompare::greater_equal && material.premultiply==Premultiply::weight &&
+        material.source==pc_material::Factor::one && material.destination==pc_material::Factor::inverse_source_alpha &&
+        decoded_repeat_modulate_texture(owner);
     const auto pipeline=pc_pipeline_for(material,a,path,false,PipelineUse::Draw,false,true,
-        can_use_stock_level_zero(*node.material),!depth.exact_float_view);
+        stock,!depth.exact_float_view,false,repeat);
     if (!pipeline)return false;
     pass.audit_object(node,depth,material,&paint,vertices,instances,"ordered_coverage");
     if (!pass.record_covered_field(encoder,target_views,input,pipeline,paint,vertices))return false;
@@ -11016,11 +11049,7 @@ bool repeat_modulate_material(const WorldMaterial &owner,const pc_material::Mate
         (material.premultiply!=Premultiply::none && material.premultiply!=Premultiply::weight) ||
         (w[0]&(4u|4096u)) || ((w[7]>>16)&3u)!=0) return false;
     if (!(w[0]&2u)) return true;
-    const unsigned flags=16u|8192u|16384u; // ST/Q, TCC, linear
-    if (!owner.native_image || owner.native_image->levels!=1 || (w[0]&flags)!=(8192u|16384u) ||
-        (w[7]&0x0f300000u) || (w[41]&~1048576u)) return false;
-    return owner.native_image->width==(1u<<(w[15]&15u)) &&
-           owner.native_image->height==(1u<<((w[15]>>8)&15u));
+    return decoded_repeat_modulate_texture(owner);
 }
 
 bool world_pc_pipelines(const WorldInstance &node,const WorldMaterialPlan &plan,
@@ -11128,6 +11157,14 @@ void resolve_world_texture(const WorldInstance &node) {
     if(node.texture || !material.native_image || material.replacement)return;
     if (!material.texture) {
         material.texture=native_texture_decoder.acquire(*material.native_image);
+        if (material.texture->uniform_rgb_texel && (material.setup[0]&2u) &&
+            can_use_stock_level_zero(material) && decoded_repeat_modulate_texture(material)) {
+            auto words=material.setup;
+            const auto alpha=material.texture->alpha;
+            words[53]=alpha.known && alpha.minimum==alpha.maximum ? 3u : 1u;
+            words[54]=*material.texture->uniform_rgb_texel;
+            std::tie(material.uniform_texel_buffer,material.uniform_texel_words)=resident_world_material(words);
+        }
         if (material.atlas_taps) {
             const auto [left,top,right,bottom]=*material.atlas_taps;
             material.atlas_alpha=material.texture->atlas_opacity.range(left,top,right,bottom);
@@ -11400,7 +11437,11 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
     const auto *camera=world_camera_parameters(sample_camera);
     if(!camera) throw std::runtime_error("Cannot acquire sampled World camera parameters");
     const auto camera_offset=static_cast<std::uint32_t>(camera->slice.offset);
-    SceneBindingKey key{node.material->buffer.get(),node.mesh->storage.get(),uniform.buffer,
+    const bool uniform_texel=node.material->uniform_texel_buffer && !node.sampled_surface &&
+        node.sampled_texture()==node.material->texture;
+    const auto setup_words=uniform_texel ? node.material->uniform_texel_words : node.material->setup_words;
+    SceneBindingKey key{(uniform_texel ? node.material->uniform_texel_buffer : node.material->buffer).get(),
+        node.mesh->storage.get(),uniform.buffer,
         node.material->replacement ? node.material->replacement->texture->texture :
             node.sampled_texture() ? node.sampled_texture()->texture : LV.dummy_tex,
         native_texture_decoder.sampler((node.material->replacement || node.sampled_texture()) ? node.material->setup.data() : nullptr),
@@ -11410,7 +11451,7 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
         // A clipped floor takes the fan path before any model UV reads.
         floor_corners ? floor_corners->buffer : uv ? uv->value.slice.buffer : LV.dummy_buf};
     if (!indirect) {
-        key.setup_offset=std::uint64_t(node.material->setup_words)*sizeof(std::uint32_t);
+        key.setup_offset=std::uint64_t(setup_words)*sizeof(std::uint32_t);
         key.setup_size=sizeof(node.material->setup);
     }
     const auto &z=depth;
@@ -11454,7 +11495,7 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
         paint.count=pc.pass_count==1 || paint.paired_coverage || independent_coverage ? draw_count : node.mesh->arity;
         paint.indirect=indirect;
         if (paint.indirect) {
-            paint.setup_words=node.material->setup_words;
+            paint.setup_words=setup_words;
             paint.pose_page=uniform.buffer;paint.camera_page=camera->slice.buffer;
             paint.indirect_key=key;paint.mesh_bounds=node.mesh->bounds;
             // Standalone Qmap quads supply two triangles and a scissor.
@@ -11543,12 +11584,16 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
         if (!paint.material) throw std::runtime_error("Cannot bind World material");
         paint.count=draw_count;
         const bool stock=g_gpu.map_ordered_stock && can_use_stock_level_zero(*node.material);
-        paint.pipelines[0]=stock ?
+        const bool repeat_over=stock && unlit_model && !node.sampled_surface && node.sampled_texture()==node.material->texture &&
+            raster.color_format==1 && !setup[4] &&
+            (raster.flags&(2u|4u))==2u && raster.blend_a==0 && raster.blend_b==1 &&
+            raster.blend_c==0 && raster.blend_d==1 && decoded_repeat_modulate_texture(*node.material);
+        paint.pipelines[0]=repeat_over ? g_gpu.unlit_ordered_repeat_over : stock ?
             (unlit_model ? g_gpu.unlit_ordered_stock : g_gpu.map_ordered_stock) :
             (unlit_model ? g_gpu.unlit_ordered_pipeline : g_gpu.map_ordered_pipeline);
         paint.writes=scene_snapshot_batch::color | scene_snapshot_batch::depth;
         world_pass.audit_object(node,depth,pc,&paint,draw_count,1,
-            stock ? "map_ordered_local_stock" : g_gpu.map_ordered_local ? "map_ordered_local" : "map_ordered_interlock");
+            repeat_over ? "map_ordered_local_repeat_over" : stock ? "map_ordered_local_stock" : g_gpu.map_ordered_local ? "map_ordered_local" : "map_ordered_interlock");
         acquire_raw_depth();
         if (!world_pass.record_map_ordered(encoder,depth_view,color,depth.integer,ordered_targets,paint)) throw std::runtime_error("Cannot record World ordered map attachment pass");
         own_raster(paint);
@@ -13836,7 +13881,22 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
                 raw_depth_write(next->run,sampled[n]);
                 count+=next->run.vertices;
             }
-            paint(pipeline_for(look,false,false,WorldPath::none,local),look,false,false,at,count);
+            // Screen vertices already carry the interpolated source color. An
+            // untextured CT24 source-over draw therefore has the same shader
+            // inputs and signed arithmetic as the CT24 HUD program. Choose
+            // the program here, after the shape and snapshot decisions.
+            Look shader=look;
+            if (local && !look.ct24_sprite && !look.ct24_depth_sprite && !look.direct_color &&
+                !look.zwrite && !look.ztest && !look.hardware_z && !look.sloped_depth && look.native_compose &&
+                look.mask==7 && (!look.blend || (look.src==kOne && look.dst==kZero && look.op==0))) {
+                const auto &w=setup_for(draw);
+                // IIP chooses vertex colors upstream. FST, TEX1 filtering and
+                // TEXA have no effect with the texture unit disabled.
+                constexpr unsigned irrelevant=1u|16u|32u|8192u|16384u|32768u;
+                shader.ct24_sprite=w[3]==PSMCT24 && !w[4] && !w[40] && !w[51] &&
+                    (w[0]&~irrelevant)==(8u|512u|2048u) && (w[7]&0xf0ffffffu)==0x44100u;
+            }
+            paint(pipeline_for(shader,false,false,WorldPath::none,local),shader,false,false,at,count);
         }
         if (!valid) throw std::runtime_error("Cannot create sampled Screen pipeline");
         raw_depth_write(run,draw_bounds);
@@ -15886,6 +15946,7 @@ void scene_shutdown(bool descriptor_caches_alive) noexcept {
     release(g_gpu.map_ordered_pipeline,memlog::del_rpipe);
     release(g_gpu.unlit_ordered_pipeline,memlog::del_rpipe);
     release(g_gpu.map_ordered_stock,memlog::del_rpipe);
+    release(g_gpu.unlit_ordered_repeat_over,memlog::del_rpipe);
     release(g_gpu.unlit_ordered_stock,memlog::del_rpipe);
     for (auto *pipeline:{&g_gpu.world_indirect_compute,&g_gpu.world_indirect_compact,&g_gpu.world_uv_pipeline,
                         &g_gpu.scene_canvas,&g_gpu.canvas_capture,&g_gpu.canvas_replay})

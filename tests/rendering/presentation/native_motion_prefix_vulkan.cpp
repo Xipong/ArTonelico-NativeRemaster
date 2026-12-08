@@ -28,7 +28,8 @@ std::unordered_map<At1VkRenderPipeline,bool> unlit_triangle_programs;
 std::array<unsigned,2> unlit_triangle_draws{};
 unsigned pc_material_draws{};
 std::unordered_set<At1VkRenderPipeline> pc_material_pipelines,stock_unlit_pipelines;
-unsigned stock_unlit_draws{},repeat_modulate_draws{};
+unsigned stock_unlit_draws{},repeat_modulate_draws{},covered_repeat_draws{};
+std::unordered_set<At1VkRenderPipeline> covered_repeat_pipelines;
 std::unordered_set<At1VkRenderPipeline> repeat_modulate_pipelines;
 unsigned world_color_copies{},world_depth_copies{},world_passes{},world_field_passes{};
 unsigned world_feedback_gathers{},world_stock_feedback_draws{};
@@ -318,13 +319,14 @@ static void observe_sprite_pass(const At1VkRenderPassDescriptor *desc) {
 }
 extern "C" At1VkRenderPass __real_at1VkEncoderBeginColorInputPass(At1VkEncoder,const At1VkRenderPassDescriptor *);
 extern "C" At1VkRenderPass __real_at1VkEncoderBeginColorInputsPass(At1VkEncoder,const At1VkRenderPassDescriptor *,std::uint32_t);
-static unsigned world_local_feedback_passes{};
+static unsigned world_local_feedback_passes{},world_repeat_over_draws{};
 // A specialized-case oracle must not silently compare the portable path
 // against itself. Observe a real draw, without prescribing a draw/pass count.
 static bool drew_general_map_feedback{};
 static void witness_map_feedback_draw(const At1VkRenderDrawState *state) {
     if (!measure_world || !state || !state->pipeline) return;
     stock_unlit_draws+=stock_unlit_pipelines.contains(state->pipeline);
+    covered_repeat_draws+=covered_repeat_pipelines.contains(state->pipeline);
     repeat_modulate_draws+=repeat_modulate_pipelines.contains(state->pipeline);
     if (check_unlit_triangles) {
         const auto program=unlit_triangle_programs.find(state->pipeline);
@@ -332,7 +334,9 @@ static void witness_map_feedback_draw(const At1VkRenderDrawState *state) {
     }
     const auto &gpu=ps2::renderer::gpu::hw::g_gpu;
     drew_general_map_feedback|=state->pipeline==gpu.map_ordered_pipeline || state->pipeline==gpu.unlit_ordered_pipeline;
-    world_stock_feedback_draws+=state->pipeline==gpu.map_ordered_stock || state->pipeline==gpu.unlit_ordered_stock;
+    world_stock_feedback_draws+=state->pipeline==gpu.map_ordered_stock || state->pipeline==gpu.unlit_ordered_stock ||
+        state->pipeline==gpu.unlit_ordered_repeat_over;
+    world_repeat_over_draws+=state->pipeline==gpu.unlit_ordered_repeat_over;
 }
 extern "C" At1VkRenderPass __wrap_at1VkEncoderBeginColorInputsPass(At1VkEncoder encoder,
         const At1VkRenderPassDescriptor *desc,std::uint32_t inputs) {
@@ -454,7 +458,10 @@ extern "C" At1VkRenderPipeline __wrap_at1VkDeviceCreateRenderPipeline(At1VkDevic
         const std::lock_guard lock(pipeline_tracker);
         if (name=="fs_pc_repeat_modulate") repeat_modulate_pipelines.insert(pipeline);
         else repeat_modulate_pipelines.erase(pipeline);
-        if (name=="fs_pc_unlit_dual_stock" || name=="fs_covered_unlit_stock" || name=="fs_pc_repeat_modulate")
+        if (name=="fs_covered_unlit_repeat") covered_repeat_pipelines.insert(pipeline);
+        else covered_repeat_pipelines.erase(pipeline);
+        if (name=="fs_pc_unlit_dual_stock" || name=="fs_covered_unlit_stock" ||
+            name=="fs_covered_unlit_repeat" || name=="fs_pc_repeat_modulate")
             stock_unlit_pipelines.insert(pipeline);
         else stock_unlit_pipelines.erase(pipeline);
         if (unlit) unlit_triangle_programs[pipeline]=*unlit;
@@ -469,6 +476,8 @@ extern "C" At1VkRenderPipeline __real_at1VkCreateRasterMaterial(At1VkRenderPipel
 extern "C" At1VkRenderPipeline __wrap_at1VkCreateRasterMaterial(At1VkRenderPipeline program,
         const At1VkRasterMaterialState *state) {
     const auto material=__real_at1VkCreateRasterMaterial(program,state);
+    if (covered_repeat_pipelines.contains(program)) covered_repeat_pipelines.insert(material);
+    else covered_repeat_pipelines.erase(material);
     if (repeat_modulate_pipelines.contains(program)) repeat_modulate_pipelines.insert(material);
     else repeat_modulate_pipelines.erase(material);
     if (stock_unlit_pipelines.contains(program)) stock_unlit_pipelines.insert(material);

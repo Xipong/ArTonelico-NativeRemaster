@@ -398,6 +398,10 @@ RasterVertex unlit_model_triangle(uint vertex,uint setup,bool repeat_material,bo
             uint extent=setups[setup+15u];
             vec2 size=vec2(1u<<(extent&255u),1u<<(extent>>8u));
             repeat_bounds.xy=(flags&2u)!=0u ? vec2(1e30)/size : vec2(0.0);
+            if ((flags&2u)!=0u && setups[setup+53u]==3u) {
+                uint rgba=setups[setup+54u];
+                repeat_bounds.xy=vec2(-1.0-float(rgba&65535u),float(rgba>>16u));
+            }
             repeat_bounds.z=float(maximum);
             repeat_bounds.w=(pose.si&TRUNCATE_TEST_ALPHA)!=0u ? 0.0 : 0.001;
         }

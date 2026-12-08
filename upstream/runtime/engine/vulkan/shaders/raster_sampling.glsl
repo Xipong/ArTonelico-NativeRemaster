@@ -679,6 +679,29 @@ vec4 ordered_surface_texel(Tex tex, uint b, vec2 position, bool linear) {
     return floor(clamp(top+(bottom-top)*f.y+vec4(0.5),vec4(0.0),vec4(255.0)));
 }
 
+vec4 decoded_level_zero_bilinear(ivec2 a, ivec2 b1, vec2 f) {
+    precise vec4 tl=roundEven(texelFetch(decoded_tex,a,0)*255.0);
+    precise vec4 bl=roundEven(texelFetch(decoded_tex,ivec2(a.x,b1.y),0)*255.0);
+    precise vec4 top=tl+(roundEven(texelFetch(decoded_tex,ivec2(b1.x,a.y),0)*255.0)-tl)*f.x;
+    precise vec4 bottom=bl+(roundEven(texelFetch(decoded_tex,b1,0)*255.0)-bl)*f.x;
+    return pc_round_sample(top+(bottom-top)*f.y);
+}
+
+ivec4 repeat_modulate_source(RasterVertex frag) {
+    // Repeat on both axes of the complete level-zero view. Keep GS
+    // interpolation in byte space so fractional coverage uses the same AREF.
+    ivec2 size=textureSize(decoded_tex,0);
+    float q=frag.st.z==0.0 ? 1.0 : frag.st.z;
+    precise vec2 center=frag.st.xy/q*vec2(size)-0.5;
+    ivec2 cell=ivec2(floor(center)), mask=size-1;
+    precise vec2 f=center-vec2(cell);
+    ivec2 a=cell&mask,b=(a+1)&mask;
+    ivec4 texel=ivec4(decoded_level_zero_bilinear(a,b,f));
+    float bias=(frag.si&TRUNCATE_TEST_ALPHA)!=0u ? 0.0 : 0.001;
+    precise vec4 color=frag.col+vec4(0.001,0.001,0.001,bias);
+    return clamp((texel*ivec4(color))>>7,ivec4(0),ivec4(255));
+}
+
 #ifdef AT1_STOCK_MODEL_TRIANGLES
 // Point and four-tap filters use the same immutable GS address transform.
 // For repeat modes the bitwise step wraps signed coordinates. For clamp
@@ -720,11 +743,7 @@ vec4 stock_triangle_sample(uint b, vec2 uv, ivec2 size, uint flags) {
         all(equal(a,cell)) && all(equal(b1,cell+1)))
         return pc_round_sample(covered_gather(cell,extent,f));
 #endif
-    precise vec4 tl=roundEven(texelFetch(decoded_tex,a,0)*255.0);
-    precise vec4 bl=roundEven(texelFetch(decoded_tex,ivec2(a.x,b1.y),0)*255.0);
-    precise vec4 top=tl+(roundEven(texelFetch(decoded_tex,ivec2(b1.x,a.y),0)*255.0)-tl)*f.x;
-    precise vec4 bottom=bl+(roundEven(texelFetch(decoded_tex,b1,0)*255.0)-bl)*f.x;
-    return pc_round_sample(top+(bottom-top)*f.y);
+    return decoded_level_zero_bilinear(a,b1,f);
 }
 #endif
 

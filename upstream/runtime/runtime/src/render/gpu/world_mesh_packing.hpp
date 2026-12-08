@@ -185,7 +185,8 @@ public:
             std::ranges::copy(payload,words.begin()+metadata_words_+ordinal*6);
             if (traits.arity==3 && !same_position(a,b) && !same_position(a,c) && !same_position(b,c)) {
                 // Keep the full six-word records for skinning, clip history and UV readers.
-                // Their spare flag bits map each surviving rigid triangle to its original ordinal.
+                // A valid source has at most 2^20 vertices. The ordinal delta fits above
+                // the original topology and strip-parity flags and remains local to this mesh.
                 const auto compact=traits.rigid_triangles++;
                 if (compact!=ordinal) words[metadata_words_+compact*6+5]|=(ordinal-compact)<<9;
             }

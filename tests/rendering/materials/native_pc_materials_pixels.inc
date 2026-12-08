@@ -869,15 +869,16 @@ void stock_model_address_pixels(bool ordered=false) {
     // Program 8 with zero UV scroll and finite integral ST has the same
     // vertices as program 6. It exercises the general model and stock sampler.
     // Cross both triangles with negative ST, repeated periods and region edges.
-    for (unsigned filters=ordered ? 2u : 0u;filters<3;++filters) for (unsigned mu=0;mu<4;++mu) for (unsigned mv=0;mv<4;++mv) {
+    for (unsigned filters=ordered ? 2u : 0u;filters<3;++filters) for (unsigned address=0;address<(ordered ? 17u : 16u);++address) {
+        const unsigned mu=(address>>2)&3u,mv=address&3u;
         Layer layer;layer.image=at1_tim2_transfer::kNativeSourceBit|0x50434d4030ull;
         layer.texels={0x10392711u,0x40713531u,0x79205241u,0x80542763u};
         layer.blend=Blend::over;layer.linear=filters!=0;layer.alpha_test=filters==2;layer.reference=65;
         layer.alpha_fail=ordered ? 1 : 0;
         if (ordered && (mu&1u)) layer.compare=3;
         auto item=recipe(layer,format,0x5102,depth_format);
-        const bool fractional=ordered && mu==3 && mv==3;
-        const bool transparent_block=ordered && mu==0 && mv==0;
+        const bool fractional=ordered && address>=15; // strict region-repeat and GEQUAL repeat both retain fractional D32
+        const bool transparent_block=ordered && address==0;
         if (transparent_block) {
             // One interior 2x2 footprint is entirely transparent. Adjacent
             // footprints straddle its edge and must still write color or Z.
@@ -919,11 +920,15 @@ void stock_model_address_pixels(bool ordered=false) {
                 scene_restore_surface_values({std::move(seed)});
                 publish(layer);
             }
-            const auto before=stock_unlit_draws,covered_before=covered_field_draws;
+            const auto before=stock_unlit_draws,covered_before=covered_field_draws,repeat_before=covered_repeat_draws;
             queue(item);measure_world=true;
             const auto encoder=encode(!fractional);
             measure_world=false;
-            if (ordered) need(covered_field_draws!=covered_before,"ordered alpha coverage executed on Vulkan");
+            if (ordered) {
+                need(covered_field_draws!=covered_before,"ordered alpha coverage executed on Vulkan");
+                need((covered_repeat_draws!=repeat_before)==(id==6 && !mu && !mv),
+                    "repeat coverage selects the exact unlit model and texture address family");
+            }
             if (ordered || g_gpu.pc_dual_source) need((stock_unlit_draws!=before)==(id==6),
                 "the two model programs executed their distinct stock fragment paths");
             SC.gen->depth_owner->ensure_integer(encoder,width,height,SC.gen->depth);
@@ -945,15 +950,34 @@ void repeat_modulate_pixels(unsigned depth_format) {
     constexpr auto image=at1_tim2_transfer::kNativeSourceBit|0x524550454154ull;
     std::array<std::uint8_t,128*128> indices{};
     for (unsigned y=0;y<128;++y) for (unsigned x=0;x<128;++x) indices[y*128+x]=(11*x+19*y)&255;
-    std::array<unsigned,256> palette{};
-    for (unsigned i=0;i<256;++i) palette[i]=0x60000000u|(((i+32)%48)<<24)|(i*0x010103u&0xffffff);
     gpu::publish_image({{image,0,0},128,128,PSMT8,indices});
-    gpu::publish_image({{image+1,0,0},256,1,PSMCT32,
-        {reinterpret_cast<const std::uint8_t *>(palette.data()),sizeof palette}});
-    for (bool textured:{false,true}) for (auto blend:{Blend::replace,Blend::over}) {
+    enum class Texture { none,mixed,solid,variable_alpha };
+    constexpr std::array textures{Texture::none,Texture::mixed,Texture::solid,Texture::variable_alpha};
+    for (auto texture:textures) for (auto blend:{Blend::replace,Blend::over}) {
+        const bool textured=texture!=Texture::none;
+        if (depth_format!=PSMZ16 && (texture==Texture::solid || texture==Texture::variable_alpha))continue;
+        if (textured && blend==Blend::replace) {
+            // Republish the same CLUT identity. The first texel alone cannot
+            // distinguish the solid image from its variable-alpha successor.
+            std::array<unsigned,256> palette{};
+            for (unsigned i=0;i<palette.size();++i) {
+                const auto rgb=texture==Texture::mixed ? (i*0x010103u&0xffffffu) : 0x2137e9u;
+                const auto alpha=texture==Texture::mixed ? (0x60u|((i+32)%48)) :
+                    texture==Texture::solid ? 128u : 128u-(i%48);
+                palette[i]=(alpha<<24)|rgb;
+            }
+            gpu::publish_image({{image+1,0,0},256,1,PSMCT32,
+                {reinterpret_cast<const std::uint8_t *>(palette.data()),sizeof palette}});
+        }
         Layer leaf;leaf.blend=blend;
-        // Draw the same sloped surface on both sides of the Z16 limit.
-        leaf.z=65540.f;leaf.dx=-16.f;
+        // Cross the Z16 ceiling and the packed Z24 wrap in both directions.
+        // The latter gives the interpolator deltas near either end of Z24.
+        if (depth_format==PSMZ24) {
+            leaf.z=textured ? 16777212.f : 16777220.f;
+            leaf.dx=textured ? 16.f : -16.f;
+        } else {
+            leaf.z=65540.f;leaf.dx=-16.f;
+        }
         auto item=recipe(leaf,PSMCT24,0x5245,depth_format);
         if (textured) {
             item.source.prim|=16u;item.state.prim=item.source.prim;
@@ -978,9 +1002,22 @@ void repeat_modulate_pixels(unsigned depth_format) {
             m->program=id;m->camera=m->normal=identity;m->clip={0,0,0,1000000};m->color={1,1,1,1};
             item.source.program=m;item.source.instance=0x524500+id;
             const auto before=repeat_modulate_draws;
-            queue(item);measure_world=true;
+            const auto node=queue(item);measure_world=true;
             const auto encoder=encode();
             measure_world=false;
+            if (textured && id==6 && depth_format==PSMZ16) {
+                const auto &material=*node->material;
+                need(bool(material.uniform_texel_buffer)==(texture!=Texture::mixed),
+                     "level-zero descriptor follows each decoded palette revision");
+                if (texture==Texture::solid) {
+                    WorldMaterial alternate;
+                    alternate.setup=material.setup;alternate.native_image=material.native_image;
+                    alternate.replacement=std::make_shared<WorldImage>();
+                    need(!can_use_stock_level_zero(alternate),"replacement keeps its own sampling chart");
+                    alternate.replacement.reset();alternate.setup[52]=1;
+                    need(!can_use_stock_level_zero(alternate),"active mip policy keeps the full sampler");
+                }
+            }
             if (g_gpu.world_indirect && g_gpu.pc_dual_source)
                 need((repeat_modulate_draws!=before)==(id==6 && depth_format!=PSMZ32),
                      "repeat material uses its native depth domain and keeps full Z32 on the exact path");
@@ -1634,7 +1671,7 @@ void map_ordered_feedback(bool benchmark_tiled=false) {
             // by a hardware D32 compare in the ordinary effect path.
             if (!ordered || unpaired) SC.gen->depth_owner->exact_float_view=false;
             world_feedback_gathers=world_color_copies=world_depth_copies=world_passes=world_field_passes=0;
-            world_local_feedback_passes=world_stock_feedback_draws=0;
+            world_local_feedback_passes=world_stock_feedback_draws=world_repeat_over_draws=0;
             world_fold_pixels=0;
             drew_general_map_feedback=false;
             measure_world=true;
@@ -1819,6 +1856,8 @@ void map_ordered_feedback(bool benchmark_tiled=false) {
                 for(int address=0;address<32;++address) {
                     const auto tested=render_map(true,false,false,false,false,{width,height},address);
                     need(world_stock_feedback_draws,"sampled ordered stock map material was drawn");
+                    need(bool(world_repeat_over_draws)==(address==16),
+                        "only exact bilinear repeat draws select the signed source-over program");
                     const auto stock=std::exchange(g_gpu.map_ordered_stock,nullptr);
                     const auto general=render_map(true,false,false,false,false,{width,height},address);
                     g_gpu.map_ordered_stock=stock;
@@ -2677,6 +2716,39 @@ void opaque_screen_depth() {
     need(seeded.color==seeded_control.color && seeded.depth==seeded_control.depth &&
          seeded.exact==seeded_control.exact && seeded.exact[25]==0 && seeded.exact[width-1]==183,
          "zero-depth sprites overwrite covered seed depth while retaining its margin");
+    if (g_gpu.local_color_pl) {
+        const auto tint=[&](bool local) {
+            OwnedScene scene;
+            scene.device=g_device;scene.continuity=1;scene.projection=1.f;
+            scene.width=scene.logical_w=width;scene.height=scene.logical_h=height;
+            scene.clear={36,48,64,149};
+            OwnedScene::RasterSetup setup{};
+            setup[0]=0xaa29u;setup[3]=PSMCT24;setup[6]=PSMZ16S;setup[7]=0x44100u;setup[23]=0xffffu;
+            OwnedScene::Draw draw{};
+            draw.destination=true;draw.run.shapes=1;draw.run.vertices=3;
+            draw.run.look.native_compose=true;draw.run.look.mask=7;
+            draw.run.scissor[2]=width;draw.run.scissor[3]=height;
+            const std::array<Vtx,3> corners{{
+                {0,0,0,240,15,12,0,0,0,1,0,0},
+                {float(width),0,0,3,180,60,128,0,0,1,0,0},
+                {0,float(height),0,5,30,160,240,0,0,1,0,0}}};
+            scene.hold_draw(draw,setup.data(),corners);
+            auto encoder=at1VkBeginEncoding(g_device);
+            const auto layout=g_gpu.local_color_pl;
+            if (!local) g_gpu.local_color_pl=nullptr;
+            const bool recorded=scene.record_at(1,encoder,*target);
+            g_gpu.local_color_pl=layout;
+            need(recorded,"record Gouraud CT24 source-over triangle");
+            auto pixels=read(encoder,target->color(),planes->depth,width,height,
+                             LV.replay_scratch.planes->depth_owner->integer);
+            scene.recording_submitted(*target);
+            return pixels;
+        };
+        const auto direct=tint(true),snapshot=tint(false);
+        need(direct.color==snapshot.color && direct.depth==snapshot.depth && direct.exact==snapshot.exact &&
+             direct.color[width*4+4]!=direct.color.back(),
+             "CT24 local tint matches snapshot blending with interpolated alpha above and below unity");
+    }
     auto texture=make_sampled_texture(g_device,At1VkTextureFormat_RGBA8Unorm,1,1,1);
     need(at1VkUploadRgba8MipChain(g_device,texture->texture,1,&mip),"upload raw triangle texture");
     const auto triangles=[&](bool descending,bool barrier,bool pull_edge,bool depth_test) {

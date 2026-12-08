@@ -143,6 +143,7 @@ const PROGRAMS: &[(&str, &[Entry])] = &[
     ]),
     ("RasterCoveredField", &[
         Entry { name: "fs_covered_field", stage: "Fragment", file: "raster_covered_field.frag", bindings: &[(0,0,"STORAGE_BUFFER"),(0,2,"UNIFORM_BUFFER"),(0,4,"SAMPLED_IMAGE"),(0,5,"SAMPLER"),(0,6,"SAMPLED_IMAGE"),(0,7,"SAMPLED_IMAGE"),(0,8,"SAMPLED_IMAGE"),(2,6,"INPUT_ATTACHMENT")] },
+        Entry { name: "fs_covered_unlit_repeat", stage: "Fragment", file: "raster_covered_unlit_repeat.frag", bindings: &[(0,0,"STORAGE_BUFFER"),(0,4,"SAMPLED_IMAGE"),(2,6,"INPUT_ATTACHMENT")] },
         Entry { name: "fs_covered_unlit_stock", stage: "Fragment", file: "raster_covered_unlit_stock.frag", bindings: &[(0,0,"STORAGE_BUFFER"),(0,4,"SAMPLED_IMAGE"),(0,5,"SAMPLER"),(2,6,"INPUT_ATTACHMENT")] },
         Entry { name: "fs_covered_field_stock", stage: "Fragment", file: "raster_covered_field_stock.frag", bindings: &[(0,0,"STORAGE_BUFFER"),(0,2,"UNIFORM_BUFFER"),(0,4,"SAMPLED_IMAGE"),(0,5,"SAMPLER"),(0,6,"SAMPLED_IMAGE"),(0,7,"SAMPLED_IMAGE"),(0,8,"SAMPLED_IMAGE"),(2,6,"INPUT_ATTACHMENT")] },
     ]),
@@ -155,6 +156,7 @@ const PROGRAMS: &[(&str, &[Entry])] = &[
     ("RasterMapLocal", &[
         Entry { name: "fs_map_local", stage: "Fragment", file: "raster_map_local.frag", bindings: &[(0,0,"STORAGE_BUFFER"),(0,4,"SAMPLED_IMAGE"),(0,5,"SAMPLER"),(2,0,"INPUT_ATTACHMENT"),(2,1,"INPUT_ATTACHMENT")] },
         Entry { name: "fs_map_local_stock", stage: "Fragment", file: "raster_map_local_stock.frag", bindings: &[(0,0,"STORAGE_BUFFER"),(0,4,"SAMPLED_IMAGE"),(2,0,"INPUT_ATTACHMENT"),(2,1,"INPUT_ATTACHMENT")] },
+        Entry { name: "fs_map_local_repeat_over", stage: "Fragment", file: "raster_map_local_repeat_over.frag", bindings: &[(0,0,"STORAGE_BUFFER"),(0,4,"SAMPLED_IMAGE"),(2,0,"INPUT_ATTACHMENT"),(2,1,"INPUT_ATTACHMENT")] },
     ]),
     ("RasterUtility", &[
         Entry { name: "fs_field_capture", stage: "Fragment", file: "field_capture.frag",
