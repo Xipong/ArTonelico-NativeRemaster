@@ -1,0 +1,114 @@
+#!/usr/bin/env python3
+"""Join PLAYER Present receipts to Vulkan timestamps by submission, not frame."""
+import argparse
+import json
+import re
+import sys
+import time
+from pathlib import Path
+
+from compare_visual_timing import load, native_log
+
+NATIVE = re.compile(r'^(\d+) \[at1-vulkan-trace\] (begin|end) vkQueuePresentKHR\b(.*)$')
+SUBMISSION = re.compile(r'\bsubmission=(\d+)\b')
+
+
+def stamp_vulkan(lines, out, clock=time.monotonic_ns):
+    """Stamp receipt at the log reader; these are not in-driver timestamps."""
+    for line in lines:
+        if line.startswith(b'[at1-vulkan-trace]'):
+            line = str(clock()).encode('ascii') + b' ' + line
+        out.write(line)
+
+
+def unique_add(rows, key, value):
+    # A device reset can reuse native submission numbers. The backend GPU
+    # report does not carry the host epoch, so ambiguous joins stay unknown.
+    rows[key] = value if key not in rows else None
+
+
+def native_present_spans(lines):
+    native = {}
+    pending = None
+    depth = 0
+    for line in map(str.rstrip, lines):
+        match = NATIVE.fullmatch(line)
+        if not match:
+            continue
+        timestamp, event, details = match.groups()
+        timestamp = int(timestamp)
+        if event == 'begin':
+            depth += 1
+            index = SUBMISSION.search(details)
+            # End traces have no submission ID. Interleaving is ambiguous.
+            pending = (int(index[1]), timestamp) if depth == 1 and index else None
+        elif depth:
+            depth -= 1
+            if depth == 0 and pending:
+                index, started = pending
+                if timestamp >= started:
+                    unique_add(native, index, timestamp - started)
+                pending = None
+    return native
+
+
+def summarize_stalls(rows, gpu, native, first=0, last=None, limit=8):
+    # The shared receipt loader verifies a complete journal and increasing,
+    # non-repeated submission indices before any join.
+    visuals = [v for v in rows if v['success'] and v.get('shown_source_epoch', -1) >= 0]
+    reports = []
+    previous = None
+    for v in visuals:
+        output = v['returned_ns']
+        # A long wall interval is different from the cost of the same frame's
+        # submission, and is only defined between successive successful returns.
+        gap = output - previous if previous is not None else None
+        previous = output
+        if v['source'] < first or (last is not None and v['source'] > last):
+            continue
+        index = v['submit']
+        reports.append({
+            'source': v['source'], 'output': v['output'], 'epoch': v['epoch'],
+            'submit': index,
+            'since_previous_present_return_ns': gap,
+            'host_begin_to_submit_ns': v['submitted_ns'] - v['begin_ns'],
+            'host_submit_to_present_return_ns': output - v['submitted_ns'],
+            'gpu_timestamp_span_ns': gpu.get(index),
+            'present_trace_reader_span_ns': native.get(index),
+        })
+    reports.sort(key=lambda r: r['host_submit_to_present_return_ns'], reverse=True)
+    return reports[:limit]
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('log', type=Path, nargs='?')
+    parser.add_argument('--stamp-vulkan', action='store_true',
+                        help='copy stdin to stdout with reader timestamps on Vulkan trace lines')
+    parser.add_argument('--from-source', type=int, default=0)
+    parser.add_argument('--to-source', type=int)
+    parser.add_argument('--limit', type=int, default=8)
+    args = parser.parse_args()
+    if args.stamp_vulkan:
+        if args.log is not None:
+            parser.error('--stamp-vulkan reads stdin, not a file')
+        stamp_vulkan(sys.stdin.buffer, sys.stdout.buffer)
+        return
+    if args.log is None or args.limit < 1 or args.from_source < 0 or (
+        args.to_source is not None and args.to_source < args.from_source
+    ):
+        parser.error('provide a log, valid source range and positive limit')
+    try:
+        rows, gpu = load(args.log)
+        with native_log(args.log) as lines:
+            native = native_present_spans(lines)
+        rows = summarize_stalls(rows, gpu, native, args.from_source, args.to_source, args.limit)
+        if not rows:
+            parser.error('no successful sourced Present receipts in the requested range')
+    except (OSError, ValueError) as error:
+        parser.exit(1, f'{error}\n')
+    print(json.dumps(rows, indent=2))
+
+
+if __name__ == '__main__':
+    main()
