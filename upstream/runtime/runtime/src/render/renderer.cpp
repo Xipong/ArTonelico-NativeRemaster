@@ -1137,9 +1137,58 @@ struct QueuedModelBatch {
 };
 constexpr unsigned model_batch_marker=0xfffffffdu;
 static_assert(sizeof(QueuedModelBatch)<=sizeof(QueuedSampledPrimitive));
+struct RetainedWorldBatch {
+    WorldResourceCredit rows;
+    std::vector<std::shared_ptr<const void>> backing;
+    std::shared_ptr<const at1_geometry::WorldBatchLease> resource;
+};
+class RetainedBatchPlan {
+    using Batch=at1_geometry::WorldBatchLease;
+    using Geometry=scene_source::WorldGeometry;
+    using Animation=scene_source::WorldAnimation;
+    inline static std::unordered_map<const Batch *,std::weak_ptr<const RetainedWorldBatch>> versions;
+    inline static unsigned insertions{};
+    std::shared_ptr<const Batch> source_;
+    std::shared_ptr<const RetainedWorldBatch> ready_;
+    std::vector<WorldVersionDraft<Geometry>> geometry_;
+    std::vector<WorldVersionDraft<Animation>> animation_;
+    std::uint64_t charge_{};
+    std::uint64_t rows_{};
+public:
+    explicit RetainedBatchPlan(const std::shared_ptr<const Batch> &source):source_(source) {
+        if(auto it=versions.find(source.get());it!=versions.end())
+            if((ready_=it->second.lock()))return;
+        // Bound the retained draw array even when no rows change material.
+        // Its geometry/animation are charged to the same identities as scalar draws.
+        rows_=WorldResourceCredit::span*source->draws().capacity();
+        charge_=rows_;
+        geometry_.reserve(source->geometry_rows().size());
+        animation_.reserve(source->animation_rows().size());
+        for(auto i:source->geometry_rows())
+            charge_+=geometry_.emplace_back(source->draws()[i]->geometry,WorldResourceCredit::geometry).missing();
+        for(auto i:source->animation_rows())
+            charge_+=animation_.emplace_back(source->draws()[i]->animation,WorldResourceCredit::animation).missing();
+    }
+    std::uint64_t missing() const noexcept {return charge_;}
+    std::shared_ptr<const RetainedWorldBatch> publish(WorldResourceCredit &reserved) {
+        if(ready_)return std::move(ready_);
+        auto batch=std::make_shared<RetainedWorldBatch>();
+        batch->rows=reserved.split(rows_);
+        batch->resource=std::move(source_);
+        batch->backing.reserve(geometry_.size()+animation_.size());
+        for(auto &geometry:geometry_)batch->backing.push_back(geometry.publish(reserved));
+        for(auto &animation:animation_)batch->backing.push_back(animation.publish(reserved));
+        if(++insertions==world_version_limit) {
+            std::erase_if(versions,[](const auto &entry){return entry.second.expired();});
+            insertions=0;
+        }
+        versions.insert_or_assign(batch->resource.get(),batch);
+        return batch;
+    }
+};
 struct QueuedRetainedBatch {
     authored_scene::transport::Stamp stamp;
-    std::shared_ptr<const WorldVersion<at1_geometry::WorldBatchLease>> batch;
+    std::shared_ptr<const RetainedWorldBatch> batch;
     QueuedModelCamera visual;
     scene_source::Camera camera;
     std::uint64_t frame;
@@ -1280,9 +1329,7 @@ bool submit_world_retained(Cpu &,unsigned,const std::shared_ptr<const at1_geomet
     if(queue::role()!=queue::Role::Emulation)return false;
     finish_field_placements();
     const auto stamp=world_stamp(0); // Keep the source epoch across a real credit wait.
-    const auto charge=WorldResourceCredit::geometry+WorldResourceCredit::span*lease->parameter_rows()+
-        (lease->has_animation() ? WorldResourceCredit::animation : 0);
-    WorldVersionDraft retained(lease,charge);
+    RetainedBatchPlan retained(lease);
     ModelCameraPlan camera_plan(camera,std::move(visual),camera_owner);
     WorldResourceCredit reserved;
     if(const auto missing=retained.missing()+camera_plan.missing())reserved.acquire(missing);

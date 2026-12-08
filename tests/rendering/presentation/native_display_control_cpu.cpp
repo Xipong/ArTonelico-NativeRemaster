@@ -1083,7 +1083,8 @@ void model_batch_contract() {
     Retained::Draws reserved(1,row);
     reserved.reserve(Block::capacity+100);
     Retained compact(std::move(reserved));
-    assert(compact.draws().capacity()<=Block::capacity && compact.parameter_rows()==1 && !compact.has_animation());
+    assert(compact.draws().capacity()<=Block::capacity && compact.animation_rows().empty());
+    assert(compact.geometry_rows().size()==1 && compact.draws()[compact.geometry_rows()[0]]->geometry==geometry);
     const auto submit=at1_geometry::world_batch_submit.load();
     batch.camera.generation=0;
     assert(!submit(ee,0,std::move(batch)));
@@ -1271,6 +1272,7 @@ void retained_versions(bool replace_camera) {
     std::vector<std::shared_ptr<const Batch>> batches;
     for(unsigned i=0;i<512;++i) {
         part.instance=i+1;
+        if(!replace_camera)part.geometry=std::make_shared<const scene_source::WorldGeometry>(*geometry);
         batches.push_back(std::make_shared<const Batch>(
             Batch::Draws{std::make_shared<const scene_source::WorldDraw>(part)}));
     }
@@ -1285,15 +1287,17 @@ void retained_versions(bool replace_camera) {
         assert(submit(ee,0,batches[i%512],camera,i+2000));
     }
     assert(ring.producer_position()-start==1024);
-    // The geometry domain has 512 occupied batch versions. Detached cameras
-    // are already present inline; they must not consume separate EE credits.
+    // Detached cameras are already present inline. A new roster should
+    // charge its backing geometry, not pretend every wrapper is another mesh.
     screen_source::TriangleRun fan;
     fan.draw.count=3;
     fan.draw.topology=scene_source::WorldTopology::triangles;
     fan.vertices.resize(3);
     fan.grid.reserve(1000); // spare storage on an inactive arm
     assert(screen_source::submit_run.load()(ee,std::move(fan)));
-    auto next_batch=replace_camera ? batches.front() : std::make_shared<const Batch>(batches.front()->draws());
+    auto first=*batches.front()->draws().front();
+    if(!replace_camera)first.geometry=std::make_shared<const scene_source::WorldGeometry>(*geometry);
+    auto next_batch=std::make_shared<const Batch>(Batch::Draws{std::make_shared<const scene_source::WorldDraw>(first)});
     if(replace_camera)++camera.sample;
     std::weak_ptr<const Batch> last=batches.back();
     batches.clear();
@@ -1307,12 +1311,12 @@ void retained_versions(bool replace_camera) {
     });
     started.get_future().wait();
     if(replace_camera) {
-        // No consumer is running. The 513th detached camera is a value,
-        // not an independently retained EE curve. The producer must finish.
+        // No consumer is running. The 513th wrapper shares the resident mesh
+        // and its camera is inline; no geometry or camera slot is needed.
         assert(next.wait_for(std::chrono::seconds(2))==std::future_status::ready);
         assert(gpu::retained_cameras.empty());
     } else {
-        // A genuinely new retained geometry batch still requires a credit.
+        // A genuinely new mesh still needs a geometry slot.
         assert(next.wait_for(std::chrono::milliseconds(25))==std::future_status::timeout);
     }
     while(ps2::renderer::render_pending(false,{},0)==Rendered::busy) {}

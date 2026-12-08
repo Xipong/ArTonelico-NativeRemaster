@@ -148,18 +148,34 @@ public:
     explicit WorldBatchLease(Draws draws) : draws_(seal_model_block(std::move(draws))) {
         for(const auto &draw:draws_) {
             if(!draw || !scene_source::valid(*draw))throw std::invalid_argument("invalid retained World batch");
-            if(draw->program || draw->material)++parameter_rows_;
-            if(draw->animation)has_animation_=true;
         }
+        geometry_rows_=distinct_rows(&scene_source::WorldDraw::geometry);
+        animation_rows_=distinct_rows(&scene_source::WorldDraw::animation);
     }
     const Draws &draws() const noexcept {return draws_;}
-    unsigned parameter_rows() const noexcept {return parameter_rows_;}
-    bool has_animation() const noexcept {return has_animation_;}
+    const auto &geometry_rows() const noexcept {return geometry_rows_;}
+    const auto &animation_rows() const noexcept {return animation_rows_;}
 private:
+    // The row indices borrow the already-owned pointers, not another copy
+    // of the geometry or animation leases. Compute at immutable construction.
+    using Indices=std::vector<std::uint16_t>;
+    template<class T>
+    Indices distinct_rows(std::shared_ptr<const T> scene_source::WorldDraw::*member) const {
+        if(draws_.size()==1)
+            return ((*draws_.front()).*member) ? Indices{0} : Indices{};
+        std::array<std::uint16_t,world_model_block_rows> indices;
+        std::size_t count=0;
+        const auto key=[&](auto i){return ((*draws_[i]).*member).get();};
+        for(std::uint16_t i=0;i<draws_.size();++i)if(key(i))indices[count++]=i;
+        const auto end=indices.begin()+count;
+        std::sort(indices.begin(),end,[&](auto a,auto b){return std::less{}(key(a),key(b));});
+        const auto last=std::unique(indices.begin(),end,[&](auto a,auto b){return key(a)==key(b);});
+        return {indices.begin(),last};
+    }
     Draws draws_;
-    unsigned parameter_rows_{};
-    bool has_animation_{};
+    Indices geometry_rows_,animation_rows_;
 };
+
 using WorldRetainedSubmit=bool (*)(Cpu &,unsigned,const std::shared_ptr<const WorldBatchLease> &,
                                    const scene_source::Camera &,std::uint64_t frame);
 inline std::atomic<WorldRetainedSubmit> world_retained_submit{};
