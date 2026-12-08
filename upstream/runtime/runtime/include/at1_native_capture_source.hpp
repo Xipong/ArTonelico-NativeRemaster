@@ -87,7 +87,7 @@ inline void capture_native_span(Cpu &c,const CaptureBinding &binding) {
         auto &pending=at1_backdrop_source::pending_backdrop;
         pending.before(request,base,menu);
         const auto publication=at1_backdrop_source::capture_publication_epoch;
-        defer_ram_write(destination,count*tile_bytes,
+        at1_backdrop_source::capture_ram_frontier=defer_ram_write(destination,count*tile_bytes,
             [request,base,menu,receipt,publication](std::uint8_t *output) {
                 const auto result=receipt->await();
                 const auto bytes=result.rgb();

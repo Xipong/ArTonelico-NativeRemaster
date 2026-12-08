@@ -553,6 +553,25 @@ void queued_capture_ram() {
     while(!queue::render().empty())ps2::renderer::render_pending(false,{},1000);
     queue::role()=queue::Role::Emulation;
     assert(ld8(destination)==5 && bg::backdrop_capture.raster);
+
+    // Closing a complete capture must publish its previous-bank provenance.
+    // Even a later queued write to those same bytes is not part of this
+    // metadata fence; its effects remain observable at a real RAM read.
+    cpu.budget=100000;
+    cpu.r[16].w[0]=destination;
+    cpu.r[17].w[0]=cpu.r[18].w[0]=0;
+    source::capture_native_span(cpu,binding);
+    const auto fresh=bg::pending_backdrop.image(resources,base);
+    assert(fresh && deferred_ram::pending.load());
+    unsigned later=0;
+    defer_ram_write(destination+16,1,[&](std::uint8_t *out){*out=0x74;++later;});
+    while(!queue::render().empty())ps2::renderer::render_pending(false,{},1000);
+    queue::role()=queue::Role::Emulation;
+    bg::end_current_capture();
+    assert(!bg::backdrop_capture.raster && bg::previous_capture.raster && bg::previous_capture.base==base &&
+           bg::previous_capture.next==backdrop::tile_count && bg::previous_capture.tiles==gpu::capture_pixels);
+    assert(later==0 && g_ram[destination+16]==6);
+    assert(ld8(destination+16)==0x74 && later==1);
 }
 
 void source_frames(const char *path) {
