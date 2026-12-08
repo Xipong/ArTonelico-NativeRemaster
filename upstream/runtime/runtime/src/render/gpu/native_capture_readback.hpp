@@ -89,8 +89,9 @@ public:
                 if(lost.load(std::memory_order_acquire))throw std::runtime_error("Native capture device lost");
                 const hitch_history::Scope wait("capture-readback-wait","capture",frame,size);
                 const auto producing=receipt.get();
-                if(!producing || (at1VkDeviceObserveCompletedPrefix(device,producing)<producing &&
-                   !at1VkDevicePoll(device,true,&producing)))
+                // The exact guest observation needs the producing fence,
+                // never ownership of the renderer's retirement ledger.
+                if(!producing || !at1VkDeviceWaitSubmitted(device,producing))
                     throw std::runtime_error("Cannot read completed native capture");
                 std::lock_guard lock(mapping);
                 make_readable();
