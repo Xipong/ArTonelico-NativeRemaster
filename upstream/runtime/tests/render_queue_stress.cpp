@@ -327,6 +327,100 @@ void check_sparse_operand_lifetimes() {
     if(!ring.empty())std::abort();
 }
 
+void check_mixed_operand_types() {
+    using Small=std::unique_ptr<unsigned>;
+    struct Large {
+        std::array<std::uint8_t,1024> bytes{};
+        std::shared_ptr<unsigned> lifetime;
+    };
+
+    // The first page is full and the next reservation is refused. Changing
+    // its type releases that private operand, not the preceding marker.
+    {
+        Ring ring;
+        ring.start(1,true);
+        const auto marker=ring.try_hold_owned({kAuthoredScene,0,0});
+        if(!marker.sequence)std::abort();
+        auto &abandoned=ring.prepare_operand<Large>();
+        abandoned.lifetime=std::make_shared<unsigned>(7);
+        std::weak_ptr<unsigned> lifetime=abandoned.lifetime;
+        if(ring.try_post({kWorldScene,1,0}))std::abort();
+        auto &small=ring.prepare_operand<Small>();
+        if(!lifetime.expired())std::abort();
+        small=std::make_unique<unsigned>(11);
+        const auto receipt=ring.defer_post({kWorldScene,1,0});
+        if(&ring.deferred_operand<Small>(receipt)!=&small)std::abort();
+        ring.prepare_operand<Large>().lifetime=std::make_shared<unsigned>(12);
+        const auto second=ring.defer_post({kWorldScene,2,1});
+        if(!second)std::abort();
+        unsigned visited{};
+        if(!ring.all_after_operands(marker,[&](const Header &header,const Ring::Operand &operand) {
+            ++visited;
+            if(header.arg0==1) {
+                const auto *value=operand.get<Small>();
+                return value && *value && **value==11 && !operand.get<Large>();
+            }
+            const auto *value=operand.get<Large>();
+            return header.arg0==2 && value && value->lifetime && *value->lifetime==12 && !operand.get<Small>();
+        }) || visited!=2)std::abort();
+        ring.flush();
+        Header header;const std::uint8_t *payload;
+        if(!ring.peek(header,payload) || header.type!=kAuthoredScene)std::abort();
+        ring.pop();
+        if(!ring.peek(header,payload) || ring.front_operand_if<Large>() ||
+           *ring.front_operand<Small>()!=11)std::abort();
+        ring.pop();
+        if(!ring.peek(header,payload) || ring.front_operand_if<Small>() ||
+           *ring.front_operand<Large>().lifetime!=12)std::abort();
+        ring.pop();
+        if(!ring.empty())std::abort();
+    }
+
+    // Mixed pools on the same page: no type confusion when the consumer
+    // retires cells while the producer grows a different pool.
+    for(const bool concurrent:{false,true}) {
+        Ring ring;ring.start(128,true);
+        constexpr unsigned count=32769;
+        const auto produce=[&] {
+            for(unsigned n=0;n<count;++n) {
+                if(n%5==1) {ring.post({kScreenPrimitive,n,0});continue;}
+                if(n%5==0) {
+                    auto &large=ring.prepare_operand<Large>();
+                    large.lifetime=std::make_shared<unsigned>(n);
+                    large.bytes.back()=static_cast<std::uint8_t>(n);
+                } else {
+                    ring.prepare_operand<Small>()=std::make_unique<unsigned>(n);
+                }
+                const auto receipt=ring.defer_post({kWorldScene,n,0});
+                ring.finish_deferred(receipt);
+            }
+            ring.flush();
+        };
+        const auto consume=[&] {
+            Header header;const std::uint8_t *payload;
+            for(unsigned n=0;n<count;++n) {
+                while(!ring.peek(header,payload))std::this_thread::yield();
+                if(header.arg0!=n)std::abort();
+                std::weak_ptr<unsigned> lifetime;
+                if(n%5==0) {
+                    auto &large=ring.front_operand<Large>();
+                    if(ring.front_operand_if<Small>() || !large.lifetime ||
+                       *large.lifetime!=n || large.bytes.back()!=static_cast<std::uint8_t>(n))std::abort();
+                    lifetime=large.lifetime;
+                } else if(n%5!=1) {
+                    if(ring.front_operand_if<Large>() || *ring.front_operand<Small>()!=n)std::abort();
+                } else if(header.type!=kScreenPrimitive || ring.front_operand_if<Large>() ||
+                          ring.front_operand_if<Small>())std::abort();
+                ring.pop();
+                if(!lifetime.expired())std::abort();
+            }
+        };
+        if(concurrent) {std::thread reader(consume);produce();reader.join();}
+        else {produce();consume();}
+        if(!ring.empty())std::abort();
+    }
+}
+
 int check_pressure_journal() {
     if (!ps2::tail_trace::defer_slow_steps()) return 0;
     auto &ring=render();
@@ -364,6 +458,7 @@ int main() {
     check_elastic_frontier();
     check_refused_prepared_operand();
     check_sparse_operand_lifetimes();
+    check_mixed_operand_types();
     int failed = check_pressure_journal();
     failed |= run(64, 2000000, 1);
     failed |= run(256, 2000000, 2);

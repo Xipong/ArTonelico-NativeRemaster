@@ -873,9 +873,16 @@ bool submit_world_work(unsigned kind,Work &&owned,DeferredWorldWork<Work> *defer
     if(!stamp)throw std::runtime_error("invalid world publication stamp");
     if constexpr(std::is_same_v<Work,WorldWork>)
         owned.capture_camera();
+    using Pointer=std::unique_ptr<QueuedWorld<Work>>;
     auto work=std::make_unique<QueuedWorld<Work>>(QueuedWorld<Work>{stamp,std::move(owned)});
     auto *item=&work->group;
-    const auto receipt=reserve_fifo_payload({queue::kWorldScene,0,kind},std::move(work));
+    // The World object already owns its discriminated payload. Do not
+    // reserve a second largest-alternative FifoPayload for its pointer.
+    auto &ring=queue::render();
+    auto &slot=ring.prepare_operand<Pointer>();
+    const auto receipt=ring.defer_post({queue::kWorldScene,0,kind});
+    if(!receipt)throw std::logic_error("native world queue has not started");
+    slot=std::move(work);
     if(deferred) {
         deferred->item=item;
         deferred->receipt=receipt;
@@ -1352,21 +1359,29 @@ Delivery consume_room_range(const queue::Header &header,SourceDeadline deadline)
 
 template<class Work,class Visit>
 Delivery resume_world_operand(authored_scene::transport::Stamp current,Visit &&visit) {
-    auto &slot=queue::render().front_operand<FifoPayload>();
-    auto *owned=std::get_if<std::unique_ptr<QueuedWorld<Work>>>(&slot);
+    using Pointer=std::unique_ptr<QueuedWorld<Work>>;
+    auto &ring=queue::render();
+    // A material prefix can be relabeled in place; that path still owns
+    // its original variant cell. Direct World posts use pointer-sized pools.
+    auto *owned=ring.front_operand_if<Pointer>();
+    auto *mixed=owned ? nullptr : ring.front_operand_if<FifoPayload>();
+    if(mixed)owned=std::get_if<Pointer>(mixed);
     if(!owned || !*owned)return Delivery::unknown_ticket;
     auto &work=**owned;
+    const auto retire=[&] {
+        if(mixed)mixed->emplace<std::monostate>();
+        else owned->reset();
+    };
     if(!current || work.stamp.scene!=current.scene) {
-        slot.emplace<std::monostate>();
+        retire();
         return Delivery::stale;
     }
     try {
         const auto result=visit(work,work.next);
-        if(result!=Delivery::partial && result!=Delivery::waiting)
-            slot.emplace<std::monostate>();
+        if(result!=Delivery::partial && result!=Delivery::waiting)retire();
         return result;
     } catch(...) {
-        slot.emplace<std::monostate>();
+        retire();
         throw;
     }
 }
@@ -2199,12 +2214,15 @@ std::shared_ptr<authored_scene::Receipt> authored_scene::publish_for_cutover(
             if(!ring.unpublished(request.held))return;
             unsigned display_contexts=0;
             std::array<bool,2> on_display{true,true};
-            const auto belongs=[&](const queue::Header &h,const FifoPayload *slot) {
-                if(!slot || h.bytes || h.arg0)return false;
-                if(h.type==queue::kScreenPrimitive)return std::holds_alternative<QueuedMaterial>(*slot);
+            const auto belongs=[&](const queue::Header &h,const queue::Ring::Operand &operand) {
+                if(h.bytes || h.arg0)return false;
+                const auto *slot=operand.get<FifoPayload>();
+                if(h.type==queue::kScreenPrimitive)return slot && std::holds_alternative<QueuedMaterial>(*slot);
                 if(h.type!=queue::kWorldScene)return false;
                 if(!h.arg1) {
-                    auto *work=std::get_if<std::unique_ptr<QueuedWorld<WorldWork>>>(slot);
+                    using Pointer=std::unique_ptr<QueuedWorld<WorldWork>>;
+                    auto *work=operand.get<Pointer>();
+                    if(!work && slot)work=std::get_if<Pointer>(slot);
                     if(!work || !*work)return false;
                     const auto &queued=**work;
                     if(queued.stamp.scene!=request.world || queued.stamp.layout!=request.layout)return false;
@@ -2217,7 +2235,9 @@ std::shared_ptr<authored_scene::Receipt> authored_scene::publish_for_cutover(
                     }
                     return std::holds_alternative<scene_source::WorldMaterial>(item);
                 }
-                auto *work=std::get_if<std::unique_ptr<QueuedWorld<WorldPreparation>>>(slot);
+                using Pointer=std::unique_ptr<QueuedWorld<WorldPreparation>>;
+                auto *work=operand.get<Pointer>();
+                if(!work && slot)work=std::get_if<Pointer>(slot);
                 if(!work || !*work)return false;
                 auto *surface=std::get_if<::at1::surface_resources::Turn>(&(**work).group);
                 if(!surface || surface->effect_serial!=receipt.serial)return false;
@@ -2225,7 +2245,7 @@ std::shared_ptr<authored_scene::Receipt> authored_scene::publish_for_cutover(
                     if(surface->context_mask&(1u<<context))on_display[context]=surface->restore_display;
                 return true;
             };
-            request.certified=complete && ring.all_after<FifoPayload>(request.held,belongs) && display_contexts;
+            request.certified=complete && ring.all_after_operands(request.held,belongs) && display_contexts;
             request.display_contexts=display_contexts;
             ring.flush();
         },turn.resources->epoch);
