@@ -1317,6 +1317,56 @@ void matrix_camera_residency() {
             assert(visual_state::evaluate_camera(sampled,state,time) && sampled==camera);
         }
     }
+
+    // Fill the real camera history allowance but leave FIFO slots free.
+    // An intermediate target probe and a genuine timeline cut are not
+    // successors to the borrowed first key and must not wait for graphics.
+    queue::role()=queue::Role::Emulation;
+    reset_source_timeline(fixture_frame);
+    constexpr unsigned context=0x10000,other=0x12000,object=0x14000,world=0x16000;
+    const auto held=publish_camera(context,0.f);
+    const auto held_state=field_camera::visual_snapshot(held);
+    const auto original_message_count=gpu::retained_cameras.size();
+    assert(submit(ee,0,retained,held,fixture_frame));
+    const auto roster=std::make_shared<const at1_geometry::WorldPlacementRoster>(
+        at1_geometry::WorldPlacementRoster{retained->draws().front()});
+    const auto place=at1_geometry::world_placement_batch_submit.load();
+    for(unsigned i=0;i<512;++i) {
+        const auto camera=std::make_shared<const scene_source::Camera>(publish_camera(other,float(i+1)));
+        assert(place(ee,0,roster,camera,fixture_frame));
+    }
+    const scene_source::Matrix identity{{{1,0,0,0},{0,1,0,0},{0,0,1,0},{0,0,0,1}}};
+    copy_to_ram(world,identity.data(),sizeof identity);
+    copy_to_ram(context+80,identity.data(),sizeof identity);
+    // Producer ownership of the queue/camera registry moves to the peer
+    // for this check alone. No renderer is running to free a camera credit.
+    auto next_key=std::async(std::launch::async,[&] {
+        queue::role()=queue::Role::Emulation;
+        const auto serial=field_camera::publication_serial;
+        field_camera::publish(ee,context,object,world,field_camera::CameraWrite::focus_probe);
+        const auto *probe=field_camera::find(context);
+        assert(probe && probe->sample==serial+1 && probe->view==identity);
+        const auto fresh_epoch=reset_source_timeline(fixture_frame);
+        const auto new_camera=publish_camera(context,0.f);
+        assert(new_camera.time.epoch==fresh_epoch && held.time.epoch!=fresh_epoch);
+        assert(submit(ee,0,retained,new_camera,fixture_frame));
+        // Even an otherwise unchanged matrix must not be returned from the
+        // old display timeline.
+        matrix[3][0]=512.f;
+        const auto *same=field_camera::hold_matrices(other,matrix,{});
+        assert(same && same->time.epoch==fresh_epoch);
+        ring.flush();
+        return new_camera;
+    });
+    assert(next_key.wait_for(std::chrono::seconds(2))==std::future_status::ready &&
+           "focus probe or timeline reset waited for an obsolete camera history");
+    const auto new_camera=next_key.get();
+    while(ps2::renderer::render_pending(false,{},1000)==Rendered::busy) {}
+    assert(ring.empty() && gpu::retained_cameras.size()==original_message_count+514);
+    const auto &old_draw=gpu::retained_cameras[original_message_count];
+    const auto &new_draw=gpu::retained_cameras.back();
+    assert(old_draw->camera==held_state->camera && !old_draw->camera->forward() && old_draw->camera->endpoint()==held);
+    assert(new_draw->camera->endpoint()==new_camera && new_draw->camera_updates!=old_draw->camera_updates);
 }
 
 void retained_versions(bool replace_camera) {

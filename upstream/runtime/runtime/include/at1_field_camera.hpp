@@ -130,11 +130,13 @@ struct Publication {
     bool first_matrix{};
     std::weak_ptr<PendingMatrixCamera> pending_matrix{};
 };
-inline void begin_key(Publication &slot,unsigned context,bool matrices=false) {
-    const bool rebound=slot.context!=context;
-    if(rebound)slot.visual.reset();
+inline void begin_key(Publication &slot,unsigned context,scene_source::VisualTime time,bool matrices=false) {
+    const bool new_timeline=slot.context!=context || slot.visual.resets_on(time);
+    // Closed/discarded channels cannot receive a successor. Borrowed draws
+    // already carry their exact first matrices, so no camera credit is needed.
+    if(new_timeline)slot.visual.reset();
     else if(auto pending=slot.pending_matrix.lock())pending->preserve();
-    slot.first_matrix=matrices && rebound;
+    slot.first_matrix=matrices && !slot.visual.current();
     slot.pending_matrix.reset();
     slot.draw_state.reset();
 }
@@ -221,9 +223,10 @@ inline void publish(const Cpu &cpu,unsigned context,unsigned source,unsigned wor
     if(publication_serial==UINT64_MAX)return;
     value.sample=++publication_serial;
     value.time={scene_source::visual_epoch,scene_source::source_time_ns(ps2::now(),kEeClock)};
-    // Rebinding the source within one render context is a discrete camera
-    // event. Keep its preceding coefficients until the new source activates.
-    begin_key(*slot,context);
+    // A scratch focus probe may update the observed field-camera registers,
+    // but it does not replace the authored camera curve or cut its channel.
+    // Preserve a borrowed first key only when a real successor is published.
+    if(write!=CameraWrite::focus_probe || slot->context!=context)begin_key(*slot,context,value.time);
     slot->context=context;slot->source=source;slot->camera=value;slot->lease.reset();
     const auto trace_source=scene_trace::authored_source();
     if(write==CameraWrite::focus_probe) {
@@ -300,7 +303,7 @@ inline void publish_look_at(const Cpu &cpu) noexcept {
     if(publication_serial==UINT64_MAX)return;
     value.sample=++publication_serial;
     value.time={scene_source::visual_epoch,scene_source::source_time_ns(ps2::now(),kEeClock)};
-    begin_key(*slot,context);
+    begin_key(*slot,context,value.time);
     slot->context=context;slot->source=source;slot->camera=value;slot->lease.reset();
     slot->visual.publish(value,false,scene_trace::authored_source());
 }
@@ -314,6 +317,7 @@ inline Publication *hold_matrix_publication(unsigned context,const scene_source:
     if(!context || !current_epoch() || generation_serial==UINT32_MAX ||
        publication_serial==UINT64_MAX)return nullptr;
     for(auto &entry:cameras)if(entry.context==context && !entry.source && entry.camera.generation &&
+        entry.camera.time.epoch==scene_source::visual_epoch &&
         !std::memcmp(entry.camera.view.data(),view.data(),sizeof view) &&
         !std::memcmp(entry.camera.projection.data(),projection.data(),sizeof projection))return &entry;
     if(!scene_source::finite(view) || !scene_source::finite(projection))return nullptr;
@@ -329,7 +333,7 @@ inline Publication *hold_matrix_publication(unsigned context,const scene_source:
     if(!slot)for(auto &entry:cameras)if(!entry.context){slot=&entry;break;}
     if(!slot)slot=&cameras[next++%cameras.size()];
     value.time={scene_source::visual_epoch,scene_source::source_time_ns(ps2::now(),kEeClock)};
-    begin_key(*slot,context,true);
+    begin_key(*slot,context,value.time,true);
     slot->context=context;slot->source=0;slot->camera=value;slot->lease.reset();
     slot->visual.publish(value,true,scene_trace::authored_source());return slot;
 }
