@@ -45,6 +45,7 @@ RESOURCE_PROJECT_ADAPTERS = (
     'native/at1_event_state.hpp', 'tools/instrument_event_waits.py',
     'native/at1_archive_io.hpp', 'native/at1_archive_io.cpp',
     'native/at1_native_lzr.hpp', 'native/at1_native_lzr.cpp',
+    'native/at1_leaf_wallet.hpp',
     'native/at1_native_strings.hpp', 'native/at1_native_strings.cpp',
     'native/at1_native_memory.hpp', 'native/at1_native_memory.cpp',
     'native/at1_field_grid.hpp', 'native/at1_field_collision.hpp', 'native/at1_field_collision_source.hpp',

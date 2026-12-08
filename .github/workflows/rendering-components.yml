@@ -350,6 +350,11 @@ jobs:
               tests/rendering/effects/test_effect_surface_source.py
               tests/rendering/textures/test_native_glyph_cache.py
               tests/test_items_original_effects.py
+              tests/test_leaf_wallet.py
+              tests/test_rest_talk_history.py
+              tests/test_battle_result_roster.py
+              tests/test_hotaru_story_party.py
+              tests/test_shurelia_school.py
               tests/test_items_mouse_effects.py
               tests/rendering/effects/test_effect_plain_plan.py
               tests/ui/test_native_system_menu.py
