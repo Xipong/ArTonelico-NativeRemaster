@@ -688,16 +688,23 @@ void verify_surface_sources() {
     };
     for(unsigned kind=0;kind<4;++kind)for(bool half:{false,true}) {
         Cpu c{};prepare(c,kind,half);
-        cut::Scoped native(c,true,true,kind<2 ? cut::Author::plain : cut::Author::wave);
-        check(cut::pending(),"resident surface must own source author");
-        st64(sp+32,owner);st64(sp+104,kind<2 ? 0x17f190 : 0x17e7ac);
-        if(kind>=2) { st64(sp+128+1440,0x17f24c);st64(sp+128+1408,owner); }
         const auto caller=kind==0 ? 0x179d14 : kind==1 ? 0x179d30 : kind==2 ? 0x17b07c : 0x17b0c0;
         const auto entry=kind==0 ? 0x17b454 : kind==1 ? 0x17b6cc : kind==2 ? 0x17bb2c : 0x17bf44;
-        set32(c.r[29],sp);set32(c.r[5],object);c.r[6].d[0]=0x2000000400200000ull;
-        set32(c.r[7],kind==1 ? 19 : 0);set32(c.r[31],caller);c.pc=entry;
+        {
+            cut::Scoped native(c,true,true,kind<2 ? cut::Author::plain : cut::Author::wave);
+            check(cut::pending(),"resident surface must own source author");
+            st64(sp+32,owner);st64(sp+104,kind<2 ? 0x17f190 : 0x17e7ac);
+            if(kind>=2) { st64(sp+128+1440,0x17f24c);st64(sp+128+1408,owner); }
+            set32(c.r[29],sp);set32(c.r[5],object);c.r[6].d[0]=0x2000000400200000ull;
+            set32(c.r[7],kind==1 ? 19 : 0);set32(c.r[31],caller);c.pc=entry|kUnwind;
+            cut::after_dispatch(c,1,false);
+        }
+        if(half) renderer::authored_scene::invalidate_layout();
+        c.pc=entry;
         const auto vu=c.vu0;const auto selected=at1_surface_source::snapshot();
-        std::fill(g_spr,g_spr+kScratchpadSize,0xa5);resident_surface::run(c);
+        std::fill(g_spr,g_spr+kScratchpadSize,0xa5);
+        cut::before_dispatch(c,1,false);
+        resident_surface::run(c);
         check(c.pc==unsigned(caller) && c.r[29].w[0]==sp,"private graph must preserve caller continuation");
         check(material_tails.empty(),"private graph must not publish a nonexistent public texture");
         check(!std::memcmp(&vu,&c.vu0,sizeof vu),"private graph repeated its source projector");

@@ -78,7 +78,7 @@ inline thread_local WriterCounts writers{};
 struct Continuation {
     const Cpu *cpu{};
     std::uint32_t root_sp{}, owner{};
-    std::uint64_t caller{}, layout{};
+    std::uint64_t caller{};
     int guest{-1};
     std::uint32_t next_pc{}, next_sp{};
     std::uint64_t next_ra{};
@@ -106,8 +106,11 @@ inline void record(unsigned WriterCounts::*counter) noexcept {
     const auto sp=c.r[29].w[0];
     const auto owner_bytes=p.route==Route::plain ? 0u : p.route==Route::layered ? 1376u :
         p.route==Route::mode5 ? 3248u : 1456u;
-    if ((!synchronous() && !resume_dispatch) || p.cpu!=&c || !sp || (sp&15) || std::uint64_t(sp)+child_bytes+128+owner_bytes!=p.root_sp ||
-        p.layout!=renderer::authored_scene::layout.load(std::memory_order_acquire)) return false;
+    // A renderer layout change can revoke an unaccepted effect, not the
+    // remainder of an already accepted guest call. Its private attachments
+    // and writer prefix were never published to the original source path.
+    if ((!synchronous() && !resume_dispatch) || p.cpu!=&c || !sp || (sp&15) ||
+        std::uint64_t(sp)+child_bytes+128+owner_bytes!=p.root_sp) return false;
     const auto wrap=sp+child_bytes, owner=wrap+128;
     const auto continuation_pc=saved_at(wrap,104);
     if (p.route==Route::plain) return middle && continuation_pc==p.return_pc &&
@@ -130,6 +133,10 @@ inline void record(unsigned WriterCounts::*counter) noexcept {
 [[nodiscard]] inline bool pending() noexcept { return detail::continuation.cpu!=nullptr; }
 inline void cancel() noexcept {
     detail::continuation={}; detail::resume_dispatch=false; detail::admitted_guest=-1; detail::admitted_frame=0;
+}
+inline void discard_thread(int guest) noexcept {
+    if((detail::continuation.cpu && detail::continuation.guest==guest) || detail::admitted_guest==guest)
+        cancel();
 }
 inline void stage_guest(int guest,std::uint64_t frame=0) noexcept {
     detail::admitted_guest=guest;
@@ -154,8 +161,7 @@ inline void after_dispatch(const Cpu &c,int guest,bool handler) noexcept {
 // The generated dispatcher owns the real completion boundary, including
 // resumed calls. It may never replace a live receipt with a nested one.
 [[nodiscard]] inline bool can_begin(const Cpu &c, Author author=Author::wave) noexcept {
-    auto &p=detail::continuation;
-    if (p.cpu && p.layout!=renderer::authored_scene::layout.load(std::memory_order_acquire)) p={};
+    const auto &p=detail::continuation;
     const auto caller=detail::saved(c,8);
     return !p.cpu && (caller==0x1db8e8 || caller==0x130448) && detail::eligible_route(c,author)!=detail::Route::none;
 }
@@ -180,7 +186,7 @@ public:
         detail::writers={};
         if (detail::synchronous() && retain_across_yield && can_begin(c,author)) {
             detail::continuation={&c,c.r[29].w[0],c.r[16].w[0],detail::saved(c,8),
-                renderer::authored_scene::layout.load(std::memory_order_acquire),std::exchange(detail::admitted_guest,-1)};
+                std::exchange(detail::admitted_guest,-1)};
             detail::continuation.frame=std::exchange(detail::admitted_frame,0);
             detail::continuation.route=detail::armed;
             detail::continuation.return_pc=c.r[31].w[0];

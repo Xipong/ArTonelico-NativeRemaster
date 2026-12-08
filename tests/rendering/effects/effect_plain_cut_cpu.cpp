@@ -1,4 +1,4 @@
-#include "at1_effect_graph_cut.hpp"
+#include "at1_effect_graph_state.hpp"
 
 #include <array>
 #include <cassert>
@@ -76,9 +76,17 @@ int main() {
             st64(offset,owner+8);unchanged(c);st64(offset,owner);
             c.r[31].d[0]=0x179d54;unchanged(c);make_leaf(c);
             c.r[31].d[0]=0x17be5c;unchanged(c);make_leaf(c);
-            const auto layout=renderer::authored_scene::layout.load();
-            renderer::authored_scene::invalidate_layout();unchanged(c);
-            renderer::authored_scene::layout.store(layout);
+            renderer::authored_scene::invalidate_layout();
+            assert(cut::surface_owned(c,0));  // resize does not replace guest state
+            auto nested=root_cpu();
+            assert(!cut::can_begin(nested,author));
+            const auto saved=cut::snapshot(c);
+            cut::cancel();
+            unchanged(c);  // source replacement really retires host ownership
+            cut::restore(saved,c);
+            unchanged(c);  // restoration is not a dispatch receipt
+            cut::before_dispatch(c,7,false);
+            assert(cut::surface_owned(c,0));
 
             // The same resumed ownership retires clear/HSE kicks, preserving
             // register headers and side effects for the following producer.
@@ -107,6 +115,12 @@ int main() {
         }
         auto c=root_cpu();cut::cancel();
         { cut::Scoped refused(c,false,true,author);assert(!cut::pending()); }
+        cut::stage_guest(7);
+        { cut::Scoped accepted(c,true,true,author);assert(cut::pending()); }
+        cut::discard_thread(8);
+        assert(cut::pending());
+        cut::discard_thread(7);
+        assert(!cut::pending() && cut::can_begin(c,author));
         st64(0xa76e38,0);assert(!cut::can_begin(c,author));st64(0xa76e38,cut::projected_hse_quad_regs);
         if (direct) {
             c.r[4].d[0]=owner;assert(!cut::can_begin(c,author));

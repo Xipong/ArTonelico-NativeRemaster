@@ -23,7 +23,7 @@ inline Snapshot snapshot(const Cpu &c) {
     return {true,p.root_sp,p.owner,p.caller,p.guest,p.next_pc,p.next_sp,p.next_ra,
         unsigned(p.route),p.return_pc};
 }
-// Invoke after CPU/RAM, native render resources and layout have restored.
+// Invoke after CPU/RAM and native render resources have restored.
 // The ordinary before_dispatch still verifies guest, PC, SP and RA before
 // the saved ownership can elide any remaining source geometry.
 inline void restore(const Snapshot &s,Cpu &c) {
@@ -42,9 +42,7 @@ inline void restore(const Snapshot &s,Cpu &c) {
     // g_cpu may currently hold a handler or another scheduled guest. The
     // suspended owner's registers live in the restored kernel thread table;
     // before_dispatch authenticates them when that exact guest resumes.
-    detail::continuation={&c,s.root_sp,s.owner,s.caller,
-        renderer::authored_scene::layout.load(std::memory_order_acquire),s.guest,
-        s.next_pc,s.next_sp,s.next_ra};
+    detail::continuation={&c,s.root_sp,s.owner,s.caller,s.guest,s.next_pc,s.next_sp,s.next_ra};
     detail::continuation.route=route;
     detail::continuation.return_pc=s.return_pc;
 }
