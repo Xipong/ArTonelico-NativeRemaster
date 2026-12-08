@@ -142,6 +142,10 @@ const PROGRAMS: &[(&str, &[Entry])] = &[
         Entry { name: "fs_screen_local", stage: "Fragment", file: "raster_screen_local.frag", bindings: &[(0,0,"STORAGE_BUFFER"),(0,2,"UNIFORM_BUFFER"),(0,4,"SAMPLED_IMAGE"),(0,5,"SAMPLER"),(0,6,"SAMPLED_IMAGE"),(0,7,"SAMPLED_IMAGE"),(0,8,"SAMPLED_IMAGE"),(1,6,"INPUT_ATTACHMENT")] },
         Entry { name: "fs_screen_local_stock", stage: "Fragment", file: "raster_screen_local_stock.frag", bindings: &[(0,0,"STORAGE_BUFFER"),(0,2,"UNIFORM_BUFFER"),(0,4,"SAMPLED_IMAGE"),(0,5,"SAMPLER"),(0,6,"SAMPLED_IMAGE"),(0,7,"SAMPLED_IMAGE"),(0,8,"SAMPLED_IMAGE"),(1,6,"INPUT_ATTACHMENT")] },
     ]),
+    ("FieldSignedColor", &[
+        Entry { name: "fs_field_signed_color", stage: "Fragment", file: "field_signed_color.frag",
+            bindings: &[(0,0,"STORAGE_BUFFER"),(0,2,"UNIFORM_BUFFER"),(0,4,"SAMPLED_IMAGE"),(0,5,"SAMPLER"),(0,7,"SAMPLED_IMAGE"),(0,8,"SAMPLED_IMAGE"),(2,6,"INPUT_ATTACHMENT")] },
+    ]),
     ("RasterCoveredField", &[
         Entry { name: "fs_covered_field", stage: "Fragment", file: "raster_covered_field.frag", bindings: &[(0,0,"STORAGE_BUFFER"),(0,2,"UNIFORM_BUFFER"),(0,4,"SAMPLED_IMAGE"),(0,5,"SAMPLER"),(0,6,"SAMPLED_IMAGE"),(0,7,"SAMPLED_IMAGE"),(0,8,"SAMPLED_IMAGE"),(2,6,"INPUT_ATTACHMENT")] },
         Entry { name: "fs_covered_unlit_repeat", stage: "Fragment", file: "raster_covered_unlit_repeat.frag", bindings: &[(0,0,"STORAGE_BUFFER"),(0,4,"SAMPLED_IMAGE"),(2,6,"INPUT_ATTACHMENT")] },

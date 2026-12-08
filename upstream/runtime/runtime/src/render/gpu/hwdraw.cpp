@@ -704,7 +704,7 @@ struct Gpu {
     At1VkPipelineLayout world_pl = nullptr;
     At1VkDescriptorSetLayout map_ordered_target_layout{},paired_roster_inputs{};
     At1VkRenderPipeline map_ordered_pipeline{},map_ordered_stock{},unlit_ordered_pipeline{},unlit_ordered_stock{};
-    At1VkRenderPipeline unlit_ordered_repeat_over{};
+    At1VkRenderPipeline unlit_ordered_repeat_over{},field_ordered_read_only{};
     bool map_ordered_local{};
     At1VkDescriptorSetLayout world_indirect_input{},world_indirect_output{};
     At1VkPipelineLayout world_indirect_pl{},world_indirect_compute_pl{},paired_roster_layout{};
@@ -2732,6 +2732,20 @@ struct Gen {
     std::uint64_t raster_view_offset{}; // byte offset in the current prepared scene upload
     At1VkDescriptorSet ordered_feedback{};
     std::array<At1VkTexture,2> ordered_feedback_views{};
+    At1VkDescriptorSet field_color_input{};
+    At1VkTexture field_input_view{};
+    At1VkDescriptorSet bind_field_color(At1VkTexture output) {
+        if (field_color_input && output==field_input_view) return field_color_input;
+        if (!(at1VkTextureGetUsage(output)&At1VkTextureUsage_InputAttachment)) return nullptr;
+        auto entry=AT1_VK_DESCRIPTOR_SET_ENTRY_INIT;entry.binding=6;entry.textureView=output;
+        auto desc=AT1_VK_DESCRIPTOR_SET_DESCRIPTOR_INIT;
+        desc.layout=g_gpu.local_color_layout;desc.entryCount=1;desc.entries=&entry;
+        auto next=memlog::new_group(g_gpu.ctx->device,&desc);
+        if (!next) return nullptr;
+        if (field_color_input) memlog::del_group(field_color_input);
+        field_input_view=output;field_color_input=next;
+        return next;
+    }
     At1VkDescriptorSet bind_ordered_feedback(At1VkTexture output) {
         const auto &z=*depth_owner;
         const std::array views{output,z.integer};
@@ -2757,6 +2771,7 @@ struct Gen {
     }
     ~Gen() {
         discard_deferred();
+        if (field_color_input) memlog::del_group(field_color_input);
         if (ordered_feedback) memlog::del_group(ordered_feedback);
         release_source_snapshot();
     }
@@ -5093,6 +5108,19 @@ static void prepare_map_ordered_pipeline(Context &ctx) {
                     g_gpu.unlit_ordered_repeat_over=raster_material(desc,parameters,PipelineUse::Program);
                 }
             }
+        }
+        const auto field_module=g_gpu.covered_field_pl ? at1VkLoadShaderProgram(ctx.device,At1VkShaderProgram_FieldSignedColor) : nullptr;
+        if (field_module) {
+            // The color input belongs to set 2; Field keeps its resident camera in set 1.
+            colors[0].format=At1VkTextureFormat_RGBA8Unorm;colors[0].writeMask=7;
+            fragment.targetCount=1;fragment.targets=colors.data();
+            fragment.module=field_module;fragment.entryPoint=sv("fs_field_signed_color");
+            z.depthWriteEnabled=AT1_VK_FALSE;z.depthCompare=At1VkCompareFunction_GreaterEqual;
+            parameters[6]=std::bit_cast<std::uint32_t>(g_round);parameters[9]=1;
+            parameters[15]=unsigned(WorldPath::field);
+            desc.layout=g_gpu.covered_field_pl;desc.vertex.entryPoint=sv("vs_world");
+            g_gpu.field_ordered_read_only=raster_material(desc,parameters,PipelineUse::Program);
+            at1VkShaderModuleRelease(field_module);
         }
         at1VkShaderModuleRelease(module);
     }
@@ -10334,7 +10362,7 @@ class SceneRenderPass {
             desc.renderArea[0]=area.x;desc.renderArea[1]=area.y;
             desc.renderArea[2]=area.w;desc.renderArea[3]=area.h;
             render_area_=area;
-            pass_=target.local_inputs ? at1VkEncoderBeginColorInputsPass(encoder,&desc,colors.size()) :
+            pass_=target.local_inputs ? at1VkEncoderBeginColorInputsPass(encoder,&desc,desc.colorAttachmentCount) :
                 memlog::begin_render(encoder,&desc);
             if (!pass_) return false;
             pass_encoder_=encoder;
@@ -11599,8 +11627,18 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
     // untouched on FB_ONLY alpha failure; local read must re-emit that same D32
     // from R32. Neither depends on whether the snapshot path needs a Z copy.
     const bool ordered_depth=!g_gpu.map_ordered_local || (depth.exact_float_view && depth.z16_range);
+    const bool field_color_feedback=g_gpu.field_ordered_read_only && path==WorldPath::field &&
+        pc.effect==pc_material::Effect::extrapolated_blend && destination && look.native_compose &&
+        !state.parameters[2] && !state.floor_info[0] && node.mesh->arity==3 && !look.two_pass &&
+        !look.zwrite && !look.alpha_two && !look.pabe_pass && !look.scene_rgba8 && look.mask==7 &&
+        raster.color_format==1 && !raster.partial_mask && !raster.scanline_mask && raster.depth_test==2 &&
+        (raster.flags&(512u|32u|128u))==(512u|32u) && raster.alpha==pc_material::AlphaCompare::always &&
+        (raster.depth_format==PSMZ16 || raster.depth_format==PSMZ16S) && depth_mask==0xffffu &&
+        (setup[41]&~1048576u)==0 && !setup[51] && look.hardware_z &&
+        color && depth_view && can_use_stock_level_zero(*node.material);
     const auto ordered_targets=g_gpu.map_ordered_pipeline && ordered_depth && map_feedback_material ? target.bind_ordered_feedback(color) : nullptr;
-    const bool snapshot_color=destination && !ordered_targets;
+    const auto field_input=field_color_feedback ? target.bind_field_color(color) : nullptr;
+    const bool snapshot_color=destination && !ordered_targets && !field_input;
     const bool snapshot_depth=exact && !ordered_targets && !look.live_exact_depth;
     const auto &sc=node.scissor;
     scene_snapshot_batch::Rect bounds{sc[0],sc[1],sc[2],sc[3]};
@@ -11822,12 +11860,21 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
             depth.ensure_integer(encoder,target.w,target.h,depth_view);
         }
     };
-    if (ordered_targets) {
+    if (ordered_targets || field_input) {
         bool hit=false;
         paint.material=transient_bindings.get(key,[&]{return create_scene_material_group(key);},hit);
         world_pass.binding_audit.record(hit);
         if (!paint.material) throw std::runtime_error("Cannot bind World material");
         paint.count=draw_count;
+        if (field_input) {
+            paint.pipelines[0]=g_gpu.field_ordered_read_only;
+            paint.writes=scene_snapshot_batch::color;
+            world_pass.audit_object(node,depth,pc,&paint,paint.count,1,"ordered_field_color");
+            if (!world_pass.record(encoder,{color,nullptr,depth_view,nullptr,nullptr,field_input},paint))
+                throw std::runtime_error("Cannot record ordered field color");
+            own_raster(paint);
+            return true;
+        }
         const bool stock=g_gpu.map_ordered_stock && can_use_stock_level_zero(*node.material);
         const bool repeat_over=stock && unlit_model && !node.sampled_surface && node.sampled_texture()==node.material->texture &&
             raster.color_format==1 && !setup[4] &&
@@ -16109,6 +16156,8 @@ void scene_submitted() {
         // references after handoff; spare backing must not retain old groups.
         if (retired->ordered_feedback) memlog::del_group(std::exchange(retired->ordered_feedback,nullptr));
         retired->ordered_feedback_views={};
+        if (retired->field_color_input) memlog::del_group(std::exchange(retired->field_color_input,nullptr));
+        retired->field_input_view=nullptr;
         // A color fork shares the working Z plane. Keep only the detached
         // color backing so each retired color does not consume another Z
         // plane's worth of the spare budget.
@@ -16192,6 +16241,7 @@ void scene_shutdown(bool descriptor_caches_alive) noexcept {
     release(g_gpu.map_ordered_pipeline,memlog::del_rpipe);
     release(g_gpu.unlit_ordered_pipeline,memlog::del_rpipe);
     release(g_gpu.map_ordered_stock,memlog::del_rpipe);
+    release(g_gpu.field_ordered_read_only,memlog::del_rpipe);
     release(g_gpu.unlit_ordered_repeat_over,memlog::del_rpipe);
     release(g_gpu.unlit_ordered_stock,memlog::del_rpipe);
     for (auto *pipeline:{&g_gpu.world_indirect_compute,&g_gpu.world_indirect_compact,&g_gpu.world_uv_pipeline,

@@ -381,6 +381,8 @@ pub unsafe extern "C" fn at1VkLoadShaderProgram(
     let color_inputs: &'static [(BindingSlot, vk::Format)] = match program {
         At1VkShaderProgram_Ct24Local | At1VkShaderProgram_RasterScreenLocal =>
             &[(BindingSlot { group: 1, binding: 6 }, vk::Format::R8G8B8A8_UNORM)],
+        At1VkShaderProgram_FieldSignedColor =>
+            &[(BindingSlot { group: 2, binding: 6 }, vk::Format::R8G8B8A8_UNORM)],
         At1VkShaderProgram_RasterCoveredField =>
             &[(BindingSlot { group: 2, binding: 6 }, vk::Format::R32_UINT)],
         At1VkShaderProgram_RasterMapLocal =>
