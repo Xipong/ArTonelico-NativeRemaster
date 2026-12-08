@@ -55,7 +55,7 @@ def test_exact_composition_reversible_and_drift_refused(transformed,tmp_path,des
     assert set(receipt['hooks']) == {f'{pc:08X}' for pc in {*pointer.LABELS, *pointer.MENU_LABELS, *field, 0x199650, 0x11E870}}
     for path in first.iterdir():
         if path.name in dialogue.UNIT_SHA256:
-            actual=(last/path.name).read_text().replace(pointer.DESKTOP_INCLUDE,dialogue.INCLUDE,1).replace(pointer.DESKTOP_SESSION,dialogue.NAMESPACE)
+            actual=(last/path.name).read_text().replace(pointer.DESKTOP_INCLUDE + dialogue.GUEST_RAM_INCLUDE,dialogue.INCLUDE,1).replace(pointer.DESKTOP_SESSION,dialogue.NAMESPACE)
             assert actual==path.read_text()
         elif path.name in pointer.UNIT_SHA256:
             text=(last/path.name).read_text().removeprefix(pointer.DESKTOP_INCLUDE)

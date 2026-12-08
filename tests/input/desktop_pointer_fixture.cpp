@@ -1,4 +1,7 @@
 #include "at1_backdrop_layout.hpp"
+#include "at1_guest_source_ram.hpp"
+#include "at1_hud_source.hpp"
+#include <map>
 #include "at1_field_camera.hpp"
 #include "at1_widescreen.hpp"
 #include "at1_ui_screen.hpp"
@@ -185,6 +188,7 @@ auto &co=ps2::at1_desktop_pointer::session();
 void clock_at(unsigned f){ps2::test_frame=ps2::test_run=f;}
 namespace fixture_geometry=::at1::presented_geometry;
 desktop_input::GeometryReceipt fixture_visible_geometry;
+std::map<std::uint64_t,std::shared_ptr<const fixture_geometry::Source>> fixture_seals;
 void submit(unsigned f){
  // The extracted original draws stop at the controlled renderer endpoint.
  // Their source bounds/actions are still collected by the real Coordinator;
@@ -192,9 +196,13 @@ void submit(unsigned f){
  if(fixture_geometry::active && fixture_geometry::active.identity.source==f && !fixture_geometry::parts)
      check(fixture_geometry::issue()==0,"controlled renderer completion marker");
  clock_at(f);co.on_frame_submitted(ram,f);
+ // Match the source picture owner, not the retired geometry-by-frame history.
+ fixture_seals.insert_or_assign(f,::at1::hud_source::seal_roster(f).pointer);
 }
 desktop_input::GeometryReceipt rendered_geometry(unsigned scanout,::at1::dialogue_scene::Receipt side={}) {
- const auto source=fixture_geometry::find(side.source?side.source:scanout);
+ const auto entry=fixture_seals.find(side.source?side.source:scanout);
+ if(entry==fixture_seals.end())return {};
+ const auto &source=entry->second;
  if(!source || !source->actions || !source->parts)return {};
  fixture_geometry::Roster roster;
  const auto &ticket=source->ticket;
@@ -652,10 +660,16 @@ int main(int argc,char **argv){try{
  fixture();check(co.bind_cold_boot(retail_sha256),"binding");transport.publish_environment({true,true,false,1});birth();
  // Native draw happens in interval 10; vblank increments BEFORE post header 11.
  // A real ACK queues only: even the host publication waits for the EE flush.
+ constexpr auto unrelated=ps2::kRamSize-32;
+ unsigned capture=0;
+ ps2::defer_ram_write(unrelated,1,[&](std::uint8_t *out) {*out=0x5a;++capture;});
  draw_dialogue();submit(11);check(ack(11),"matching render ACK");
  check(!transport.click(11,100,100,false).owned,"render callback published/called EE bridge");
- flush();check(co.owner()==Owner::dialogue&&session().presented()&&session().presented()->frame==11,"EE ACK old snapshot");
+ co.frame_boundary(ps2::guest_source_ram());
+ check(co.owner()==Owner::dialogue&&session().presented()&&session().presented()->frame==11,"EE ACK old snapshot");
  dclick();consumer();check(ram[SLOT+95]==8&&ram[base+2415]==0,"typing did not use original consumer");
+ check(capture==0,"live dialogue draw or click joined unrelated GPU work");
+ check(ps2::ld8(unrelated)==0x5a && capture==1,"dialogue lost the later deferred write");
  consumer();check(ram[base+2415]==0,"duplicate typing+advance");
  draw_dialogue();submit(12);ack(12);flush();dclick();consumer();check(ram[base+2415]==1,"original dialogue advance");
  // Same slot/text ABA is a real native birth, not a frame-generated identity.

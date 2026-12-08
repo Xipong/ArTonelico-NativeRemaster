@@ -38,9 +38,10 @@ WORDS.update({0x13e8c0:0x0c044e2d, 0x13e90c:0xdfbf0040, 0x13e4c0:0x27bdffc0, 0x1
               0x13eb64:0xa5fe0000, 0x13ec2c:0xa6340000, 0x13ee40:0xa5ee0000,
               0x13f560:0xa1cf0013, 0x13f5b8:0xa1cf0013,
               0x13f620:0xa1cf0013, 0x13f668:0xa1ca0013})
-RAM = 'std::span<const std::uint8_t>(ps2::PS2_RAM, ps2::kRamSize)'
+RAM = 'ps2::guest_source_ram()'
 NAMESPACE = 'ps2::at1_dialogue_pointer::session()'
-INCLUDE = '#include "at1_dialogue_pointer.hpp"\n'
+GUEST_RAM_INCLUDE = '#include "at1_guest_source_ram.hpp"\n'
+INCLUDE = '#include "at1_dialogue_pointer.hpp"\n' + GUEST_RAM_INCLUDE
 READ = '    set32(c.r[15], ld32((c.r[15].w[0] - 5584u)));\n'
 READ_PREFIX = '    c.r[15].sd[0] = static_cast<std::int32_t>(0x00AE0000u);\n'
 READ_SUFFIX = '    c.r[15].d[0] = c.r[15].d[0] & 24576ull;\n'
@@ -152,7 +153,8 @@ def instrument(folder, output, elf):
                         [f'PRE STORE {pc:08X} message retire' for pc,*_ in LIFETIME],
                'instrumenter_sha256': sha(Path(__file__).read_bytes()),
                'module': {n: sha((project/'native'/n).read_bytes()) for n in
-                          ('at1_dialogue_pointer.hpp', 'at1_dialogue_pointer.cpp')}}
+                          ('at1_dialogue_pointer.hpp', 'at1_dialogue_pointer.cpp',
+                           'at1_guest_source_ram.hpp', 'at1_source_ram_view.hpp')}}
     if files != read_inputs(folder):
         raise ValueError('generated input changed during copy')
     output.parent.mkdir(parents=True, exist_ok=True)

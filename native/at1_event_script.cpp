@@ -93,7 +93,7 @@ struct GuestProgram {
         // installed asset. Otherwise observe only each live word it reads.
         const auto length=kRamSize-address;
         if(!deferred_ram::pending.load(std::memory_order_relaxed))
-            return decode(std::span<const std::uint8_t>{g_ram+address,length});
+            return decode(std::span<const std::uint8_t>{ram_access_range(address,length),length});
         return decode(event::WordSource{length/4,address,[](std::uint32_t base,std::uint32_t i) {
             return ld32(base+i*4);
         }});
