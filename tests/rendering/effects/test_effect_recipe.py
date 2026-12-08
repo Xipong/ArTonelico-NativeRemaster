@@ -237,3 +237,26 @@ def prepare_mode17_retail(tmp_path, *, family=False, mode=17, plain=False):
         emit(9, hse_writer, [(146,0x126328)], actor_bodies), actor_projection,
     ]), encoding='ascii')
     return elf
+
+
+def test_wave_admission_waits_only_at_the_original_writer_across_yield(tmp_path):
+    elf, generated = (os.environ.get(name) for name in ('AT1_ELF', 'AT1_SYSTEM_MENU_GENERATED'))
+    if not elf or not generated:
+        if os.getenv('GITHUB_ACTIONS') or os.getenv('AT1_REQUIRE_AOT'):
+            pytest.fail('wave admission requires pinned retail ELF/AOT')
+        return pytest.skip('requires pinned retail ELF/AOT')
+    sys.path.insert(0, str(ROOT/'tools'))
+    from instrument_authored_effect_units import authenticate_elf, body
+    authenticate_elf(Path(elf).read_bytes())
+    original = (Path(generated)/'unit_001F.cpp').read_text('ascii')
+    source = body(original,0x17e5f0,0x17e7ac)
+    assert sha256(source.encode('ascii')).hexdigest() == '7a3dcc25677347dca50ca2eb698160658ba8f53669137bbc8ada7a6e6375c557'
+    (tmp_path/'hse_wave_prologue.inc').write_text(
+        'void prologue(Cpu &c,unsigned depth=0) {\n'
+        '    if(c.pc==0x17e64c)goto L_0017E64C;\n'
+        '    goto L_0017E5F0;\n'+source+'}\n', encoding='ascii')
+    binary = tmp_path/'hse-wave-admission'
+    subprocess.run([*recipe_compile_flags(),'-Wall','-Wextra','-Werror','-Wno-unused-label',
+                    '-I',tmp_path,ROOT/'tests/rendering/effects/hse_wave_admission_cpu.cpp','-o',binary],
+                   check=True,timeout=60)
+    subprocess.run([binary],check=True,timeout=10)
