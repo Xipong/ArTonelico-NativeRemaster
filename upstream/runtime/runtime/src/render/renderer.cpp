@@ -1306,6 +1306,7 @@ struct QueuedMaterial {
     scene_source::WorldMaterial material;
 };
 struct QueuedRoomSelection {
+    std::shared_ptr<const WorldVersion<at1_geometry::WorldRoomRoster>> textures;
     QueuedWorldCamera camera;
     RoomSelection value;
 };
@@ -1516,11 +1517,17 @@ bool submit_world_room(Cpu &,const std::shared_ptr<const at1_geometry::WorldRoom
     if(rebind) {
         WorldCameraPlan plan(*camera,visual,camera_owner);
         WorldResourceCredit reserved;
-        if(const auto missing=plan.missing())reserved.acquire(missing);
+        // An installed table belongs to the renderer. Only a queued change
+        // pins an additional table. If an authored table alone exceeds the
+        // normal capacity, admit it exclusively against the parameter budget.
+        const auto parameters=textures ? WorldResourceCredit::span*
+            std::min<std::uint64_t>(textures->bindings.capacity(),WorldResourceCredit::parameter_limit) : 0;
+        WorldVersionDraft table(textures,parameters);
+        if(const auto missing=plan.missing()+table.missing())reserved.acquire(missing);
         // Like HiP, a room range already owns the exact authored camera.
         // Reserve history only for an existing curve or an actual successor.
         range.selection=std::make_unique<QueuedRoomSelection>(QueuedRoomSelection{
-            plan.publish(reserved),{directory,camera,{},room,textures}});
+            table.publish(reserved),plan.publish(reserved),{directory,camera,{},room,{}}});
     }
     post_world_operand(room_range_marker,std::move(range));
     if(rebind) {
@@ -1868,9 +1875,10 @@ Delivery consume_room_range(const queue::Header &header,SourceDeadline deadline)
     if(range.selection) {
         auto &selection=*range.selection;
         selection.value.visual=selection.camera.resolve(*selection.value.camera);
+        if(selection.textures)selection.value.textures=selection.textures->resource;
         g_render_room.bind(selection.value);
-        // The installed view owns only the actual camera, not FIFO credit.
-        // Partial delivery resumes the same range without reinstalling.
+        // Binding transfers the actual camera and texture table, never their
+        // FIFO credits. Partial delivery resumes without reinstalling.
         range.selection.reset();
     }
     const auto &binding=g_render_room.selected;

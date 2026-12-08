@@ -1131,6 +1131,53 @@ void room_ranges() {
         const auto &draw=gpu::room_draws[1804+2*i+j];
         assert(draw.instance==100+j && draw.tex0==(j ? 99u : 11u) && draw.fog==float(i));
     }
+
+    // Queued replacement tables own real capacity. A camera-only rebind
+    // and draws using the same installed version must not reserve it again.
+    queue::role()=queue::Role::Emulation;
+    const auto first_pending=gpu::room_draws.size();
+    const auto make_table=[&](unsigned value) {
+        auto table=std::make_shared<Roster>(*rosters[1]);
+        table->bindings.reserve(512u*at1_geometry::WorldModelMeshes::capacity/2);
+        table->bindings[1]->tex0=value;
+        return table;
+    };
+    const auto table_a=make_table(200),table_b=make_table(201),table_c=make_table(202);
+    aperture.fog=1000;
+    assert(submit_room(ee,directory,1,table_a,lease,0,2,aperture));
+    aperture.fog=1001;
+    assert(submit_room(ee,directory,1,table_b,lease,0,2,aperture));
+    auto next_camera=std::make_shared<const scene_source::Camera>(*lease);
+    aperture.fog=1002;
+    assert(submit_room(ee,directory,1,table_b,next_camera,0,2,aperture));
+    // Re-selecting a still queued immutable table is an ordered rebind,
+    // but does not allocate another copy of that capacity.
+    aperture.fog=1003;
+    assert(submit_room(ee,directory,1,table_a,next_camera,0,2,aperture));
+    ring.flush();
+
+    std::promise<void> replaces_full;
+    auto replacement=std::async(std::launch::async,[&] {
+        queue::role()=queue::Role::Emulation;
+        auto requested=aperture;
+        requested.fog=1004;
+        replaces_full.set_value();
+        const auto accepted=submit_room(ee,directory,1,table_c,next_camera,0,2,requested);
+        ring.flush();
+        return accepted;
+    });
+    replaces_full.get_future().wait();
+    assert(replacement.wait_for(std::chrono::milliseconds(25))==std::future_status::timeout);
+    while(ps2::renderer::render_pending(false,{},1000)==Rendered::busy) {}
+    assert(replacement.get());
+    while(ps2::renderer::render_pending(false,{},1000)==Rendered::busy) {}
+    assert(ring.empty() && gpu::room_draws.size()==first_pending+10);
+    const std::array<unsigned,5> versions{200,201,201,200,202};
+    for(unsigned i=0;i<versions.size();++i)for(unsigned j=0;j<2;++j) {
+        const auto &draw=gpu::room_draws[first_pending+2*i+j];
+        assert(draw.instance==100+j && draw.tex0==(j ? versions[i] : 11u) && draw.fog==1000.f+i);
+    }
+
 }
 
 void model_batch_contract() {
