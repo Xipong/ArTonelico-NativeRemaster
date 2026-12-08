@@ -204,6 +204,8 @@ def main():
         output = []
         args = [binary, fixture] if fixture is not None else [binary]
         selected = env
+        if fixture == 'native-map-feedback-bench':
+            selected = env | {'AT1_VK_QUEUE_TIMING': '1'}
         if fixture == 'native-surface-capture-2x':
             selected = env | {'PS2_SCALE': '2'}
         if fixture in ('native-draw-frame', 'native-draw-physical', 'native-draw-sample'):
@@ -218,6 +220,9 @@ def main():
                                f'exit {run.returncode}\n{run.stdout}{run.stderr}')
         if fixture in ('native-draw-frame', 'native-draw-physical', 'native-draw-sample'):
             verify_draw_frame(run.stdout, run.stderr)
+        if fixture == 'native-map-feedback-bench':
+            output.extend(line + '\n' for line in run.stderr.splitlines()
+                          if line.startswith(('[gpu] Vulkan:', '[at1-gpu-queue]')))
         if fixture and fixture.startswith('retained-feedback-qhd'):
             output.extend(line + '\n' for line in run.stderr.splitlines() if line.startswith('[gpu] Vulkan:'))
         output.extend(line + '\n' for line in run.stdout.splitlines()
