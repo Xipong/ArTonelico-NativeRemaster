@@ -3540,7 +3540,9 @@ void publish_surface(const ::at1::surface_resources::Turn &turn) {
 }
 
 bool draw_authored_scene(::at1::effect_author::Group &&group,std::uint64_t source,std::uint64_t ticket) {
-    if (!g_pc_scene || g_mode==Mode::off) return false;
+    if (!g_pc_scene || g_mode==Mode::off || group.surfaces.empty()) return false;
+    const auto &clip=group.surfaces.front().clip;
+    if (!clip.width || !clip.height) return false;
     const bool trace=hitch_history::enabled();
     // Complete preceding native batches before appending the authored group.
     if (!g_batch.prims.empty()) {
@@ -3551,7 +3553,7 @@ bool draw_authored_scene(::at1::effect_author::Group &&group,std::uint64_t sourc
     hw::scene_position(static_cast<std::uint32_t>(g_commands.size()));
     const auto target=[&] {
         const hitch_history::Scope acquire(trace ? "hse-admission-attachment" : nullptr,"graphics",source,ticket);
-        return hw::scene_attachment();
+        return hw::scene_attachment(clip.width,clip.height);
     }();
     return hw::append_authored_scene(target,std::move(group),source,ticket);
 }

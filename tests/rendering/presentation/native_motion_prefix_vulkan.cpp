@@ -2254,6 +2254,8 @@ void scene_fork_liveness_fixture() {
             need(!scene_append(held.generation,std::make_shared<unsigned>(1),
                 +[](At1VkEncoder,std::span<const void *const>) noexcept {std::terminate();}),
                 "refuse an authored writer whose color is held for presentation");
+            need(!scene_attachment(width+1,height).color && !scene_attachment(width,height+1).depth,
+                "an authored writer for a different logical chart acquired the held source");
             const auto still_held=scene_read_color(fixture_color);
             need(still_held.generation==held.generation && still_held.color==held.color,
                 "refusing authored work must preserve the existing color owner");

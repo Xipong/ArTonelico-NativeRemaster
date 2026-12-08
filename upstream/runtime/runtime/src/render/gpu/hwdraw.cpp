@@ -8077,9 +8077,12 @@ std::uint64_t scene_encounter_field(std::uint64_t resource) {
 
 void scene_position(std::uint32_t commands) { live::LV.at = commands; }
 
-SceneAttachment scene_attachment() {
+SceneAttachment scene_attachment(std::uint32_t logical_w,std::uint32_t logical_h) {
     using namespace live;
     if (!SC.on || !SC.valid || !SC.gen || SC.selection || LV.prepared || LV.cursor)return {};
+    // The logical chart does not change during native chart demand. Reject
+    // an incompatible writer without touching the old color/depth owners.
+    if ((logical_w || logical_h) && (logical_w!=SC.logical_w || logical_h!=SC.logical_h))return {};
     demand_chart(*SC.gen);
     if (!SC.depth || !SC.gen->color || !SC.gen->depth)return {};
     if (!writable_scene(SC.gen.get(),SceneForkReason::authored)) return {};
