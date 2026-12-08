@@ -3,6 +3,7 @@
 // Source geometry and camera values owned by the existing scene transport.
 // Every matrix is column-major in the game's world/camera/GS units. These
 // fields never contain pointers or positions reconstructed from screen XY.
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cstdint>
@@ -293,6 +294,13 @@ struct WorldMaterial {
 // memory, instructions or command buffers cross the scene boundary.
 struct WorldUvValue;
 using SkinPalette=std::array<Matrix,4>;
+struct WorldSkin {
+    SkinPalette matrices{};
+    std::array<WorldAnimationBinding,4> joints{};
+    bool animated() const noexcept {
+        return std::ranges::any_of(joints,[](const auto &joint){return bool(joint.animation);});
+    }
+};
 struct WorldModelState {
     std::uint32_t program{};
     Matrix camera{}; // exact authored P*V for source endpoint grouping
@@ -301,8 +309,11 @@ struct WorldModelState {
     std::array<Vector,4> coefficients{};
     Basis lights{};
     std::array<Vector,4> light_color{};
-    SkinPalette blend{};
-    std::array<WorldAnimationBinding,4> blend_animation{};
+    std::shared_ptr<const WorldSkin> skin;
+    const SkinPalette &blend() const noexcept {
+        static constexpr SkinPalette empty{};
+        return skin ? skin->matrices : empty;
+    }
     std::shared_ptr<WorldUvValue> uv;
     bool operator==(const WorldModelState &) const = default;
 };

@@ -1677,8 +1677,10 @@ void map_ordered_feedback(bool benchmark_tiled=false) {
             if (flat && !modulated) model->light_color[3]={1,1,1,0};
             if (masked_reverse) {
                 model->program=5;
-                model->blend[0]=identity;
-                model->blend[0][3]={2,1,64,1};
+                auto skin=std::make_shared<scene_source::WorldSkin>();
+                skin->matrices[0]=identity;
+                skin->matrices[0][3]={2,1,64,1};
+                model->skin=std::move(skin);
                 model->light_color[3]={1,1,1,0};
             }
             item.source.program=std::move(model); item.source.geometry=std::move(geometry);

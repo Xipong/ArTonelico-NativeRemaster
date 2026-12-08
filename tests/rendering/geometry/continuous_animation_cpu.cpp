@@ -207,8 +207,10 @@ void simultaneous_scene_palettes() {
     const auto timeline=std::make_shared<VisualSkeletonTimeline>(
         std::vector<SkeletonEvent>{{last,pose,motion,false}});
     auto model=std::make_shared<ps2::scene_source::WorldModelState>();
-    for(unsigned i=0;i<model->blend_animation.size();++i)
-        model->blend_animation[i]={timeline,bones-i-2,identity};
+    auto skin=std::make_shared<ps2::scene_source::WorldSkin>();
+    model->skin=skin;
+    for(unsigned i=0;i<skin->joints.size();++i)
+        skin->joints[i]={timeline,bones-i-2,identity};
     ps2::scene_source::WorldDraw draw;
     draw.animation=timeline;draw.animation_joint=bones-1;draw.program=model;
     std::barrier ready(2);
@@ -221,8 +223,8 @@ void simultaneous_scene_palettes() {
             const auto out=ps2::visual_state::evaluate(draw,{1,t});
             const auto expected=[&](unsigned joint) {return float(t)*(64.f+4.f*float(joint+1))/1024.f;};
             if(out.model[3][0]!=expected(draw.animation_joint) || !out.visual_blend)correct=false;
-            else for(unsigned k=0;k<model->blend_animation.size();++k)
-                if((*out.visual_blend)[k][3][0]!=expected(model->blend_animation[k].joint))correct=false;
+            else for(unsigned k=0;k<skin->joints.size();++k)
+                if((*out.visual_blend)[k][3][0]!=expected(skin->joints[k].joint))correct=false;
         }
     };
     std::thread source(sample,128);
@@ -379,9 +381,11 @@ void same_time_publications() {
     channel->publish(first);
     const auto binding=std::make_shared<SkeletonBinding>(channel,first);
     auto program=std::make_shared<ps2::scene_source::WorldModelState>();
+    auto skin=std::make_shared<ps2::scene_source::WorldSkin>();
+    program->skin=skin;
     for(unsigned i=0;i<2;++i) {
         auto inverse=identity;inverse[3][0]=10.f*(i+1);
-        program->blend_animation[i]={binding,0,inverse,{19,0}};
+        skin->joints[i]={binding,0,inverse,{19,0}};
     }
     ps2::scene_source::WorldDraw draw;draw.animation=binding;draw.program=program;
     std::shared_ptr<const ps2::scene_source::SkinPalette> retained;
@@ -397,13 +401,16 @@ void same_time_publications() {
         near(observed.model[3][0],1,"parts of one output acquired different poses from the same skeleton");
         retained=a.visual_blend;
         second_part.animation.reset();
+        auto different_material=std::make_shared<ps2::scene_source::WorldModelState>(*program);
+        different_material->color={1,0,0,1};
+        second_part.program=different_material;
         for(unsigned i=0;i<32;++i) {
             auto part=ps2::visual_state::evaluate(second_part,time);
             if(part.visual_blend!=retained)throw std::runtime_error("shared skin rebuilt for another mesh");
         }
         if(before->samples!=4)throw std::runtime_error("skin joints evaluated for each mesh");
         auto anchor=ps2::visual_state::evaluate(second_part,{19,0});
-        if(anchor.visual_blend.get()!=&program->blend)throw std::runtime_error("source anchor lost its exact skin");
+        if(anchor.visual_blend.get()!=&skin->matrices)throw std::runtime_error("source anchor lost its exact skin");
     }
     const auto b=ps2::visual_state::evaluate(draw,time);
     near((*retained)[0][3][0],11,"a later source publication overwrote a retained palette");

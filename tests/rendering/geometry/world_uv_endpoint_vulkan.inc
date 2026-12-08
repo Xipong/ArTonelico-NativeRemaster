@@ -26,8 +26,10 @@ void world_uv_endpoint_parity(At1VkDevice device) {
     settings.lights={{{.875f,.125f,-.625f,0},{.375f,.75f,.25f,0},{-.125f,.375f,.875f,0}}};
     settings.light_color={{{.8125f,.5f,.75f,0},{.125f,.625f,.25f,0},{.625f,.1875f,.5f,0},{.25f,.0625f,.125f,0}}};
     settings.coefficients={{{60,21,50,128},{13,46,79,2.5f},{7,11,13,0},{9,11,10,0}}};
+    auto skin=std::make_shared<WorldSkin>();
+    settings.skin=skin;
     for(unsigned joint=0;joint<4;++joint) {
-        auto &blend=settings.blend[joint];blend=normal;
+        auto &blend=skin->matrices[joint];blend=normal;
         blend[0][0]+=.375f*joint;blend[1][1]-=.25f*joint;
         blend[3]={-.5f*joint,.75f*joint,.25f*joint,1};
     }

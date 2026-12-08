@@ -38,10 +38,10 @@ inline Vector transform(const Columns &columns,const Vector &v) {
 inline Matrix skin_matrix(const WorldVertex &v,const WorldModelState &p) {
     Matrix m;
     for(unsigned col=0;col<4;++col)for(unsigned row=0;row<4;++row) {
-        float sum=mul(p.blend[0][col][row],v.local[3]);
-        sum+=mul(p.blend[1][col][row],v.normal[3]);
-        sum+=mul(p.blend[2][col][row],v.q);
-        m[col][row]=sum+mul(p.blend[3][col][row],v.uv_w);
+        float sum=mul(p.blend()[0][col][row],v.local[3]);
+        sum+=mul(p.blend()[1][col][row],v.normal[3]);
+        sum+=mul(p.blend()[2][col][row],v.q);
+        m[col][row]=sum+mul(p.blend()[3][col][row],v.uv_w);
     }
     return m;
 }
@@ -75,7 +75,7 @@ inline Matrix skin_normal(const WorldGeometry &geometry,const WorldVertex &v,con
         auto prior=normal[col][row];
         if(prefixed) {
             prior=mul(prior,v.normal_residual);
-            for(unsigned joint=0;joint<4;++joint)prior+=mul(p.blend[joint][col][row],v.normal_prefix[joint]);
+            for(unsigned joint=0;joint<4;++joint)prior+=mul(p.blend()[joint][col][row],v.normal_prefix[joint]);
         }
         normal[col][row]=mul(prior,residual)+blend[col][row];
     }

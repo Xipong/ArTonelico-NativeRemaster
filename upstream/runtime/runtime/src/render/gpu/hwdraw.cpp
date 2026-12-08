@@ -6368,7 +6368,7 @@ live::WorldModelUniform world_model_uniform(const scene_source::WorldDraw &sourc
         std::optional<std::int64_t> raster_time={},live::SampledModelCamera *camera=nullptr) {
     if(!source.program)return {};
     const auto &p=*source.program;
-    live::WorldModelUniform result{{p.program,1,0,0},p.camera,p.normal,p.eye,p.fog,p.clip,p.color,p.coefficients,p.lights,p.light_color,p.blend};
+    live::WorldModelUniform result{{p.program,1,0,0},p.camera,p.normal,p.eye,p.fog,p.clip,p.color,p.coefficients,p.lights,p.light_color,p.blend()};
     if(source.visual_normal)result.normal=*source.visual_normal;
     if(source.visual_blend)result.blend=*source.visual_blend;
     if(source.visual || source.visual_updates || source.placement_visual || source.placement_updates) {
@@ -12911,7 +12911,7 @@ const SceneWorldDraw &OwnedScene::sample_world(WorldPose &sample,const World &wo
     if (world.object.get()==&node && !preparation.held_local.has_value() && source.program &&
         !source.animation && !source.visual && !source.placement_visual && !source.visual_updates &&
         !source.placement_updates && source.space!=scene_source::WorldSpace::particle &&
-        std::ranges::none_of(source.program->blend_animation,[](const auto &bone){return bool(bone.animation);}))
+        (!source.program->skin || !source.program->skin->animated()))
         preparation.held_local=true;
     if(world.object.get()==&node && preparation.held_local.value_or(false)) {
         // The authored mesh-local state was checked against its only held

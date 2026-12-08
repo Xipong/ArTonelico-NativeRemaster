@@ -739,14 +739,16 @@ int main() {
     auto animated=object(0);
     animated.animation=std::make_shared<AnalyticAnimation>();animated.animation_joint=1;
     auto program=std::make_shared<WorldModelState>();
-    program->blend_animation[2]={animated.animation,0,identity};
-    program->blend_animation[2].inverse_bind[3][0]=5;
+    auto skin=std::make_shared<WorldSkin>();
+    program->skin=skin;
+    skin->joints[2]={animated.animation,0,identity};
+    skin->joints[2].inverse_bind[3][0]=5;
     animated.program=program;
     const auto sampled=visual_state::evaluate(animated,123'456'789);
     close(sampled.model[3][0],123'456'789.*42/1e9+1);
     assert(sampled.visual_normal && sampled.visual_blend);
     close((*sampled.visual_blend)[2][3][0],123'456'789.*42/1e9+5);
-    assert(!animated.visual_normal && !animated.visual_blend && program->blend[2][3][0]==0);
+    assert(!animated.visual_normal && !animated.visual_blend && skin->matrices[2][3][0]==0);
     animated.animation_joint=9;
     bool rejected=false;
     try {visual_state::evaluate(animated,0);}catch(const std::runtime_error &) {rejected=true;}

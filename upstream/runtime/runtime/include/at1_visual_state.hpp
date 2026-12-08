@@ -837,7 +837,7 @@ public:
         bool used{};
 
         template<class Build>
-        std::shared_ptr<const scene_source::SkinPalette> at(const std::shared_ptr<const scene_source::WorldModelState> &program,
+        std::shared_ptr<const scene_source::SkinPalette> at(const std::shared_ptr<const scene_source::WorldSkin> &source,
                                                             std::int64_t sample_time,Build build) {
             if(!used || time!=sample_time) {
                 used=false;
@@ -846,11 +846,11 @@ public:
                 used=true;
             }
             if(palette)return palette;
-            return {program,&program->blend};
+            return {source,&source->matrices};
         }
     };
 private:
-    std::unordered_map<std::shared_ptr<const scene_source::WorldModelState>,SampledSkin> skins_;
+    std::unordered_map<std::shared_ptr<const scene_source::WorldSkin>,SampledSkin> skins_;
     struct SampledUv {
         std::array<std::uint32_t,2> words{};
         std::int64_t time{};
@@ -900,7 +900,7 @@ public:
         return at->second.reader.get();
     }
 
-    SampledSkin &skin(const std::shared_ptr<const scene_source::WorldModelState> &program) { return skins_[program]; }
+    SampledSkin &skin(const std::shared_ptr<const scene_source::WorldSkin> &source) { return skins_[source]; }
 
     auto sample_uv(const std::shared_ptr<const scene_source::WorldUvAnimation> &clip,std::int64_t time) {
         auto [at,inserted]=uvs_.try_emplace(clip);
@@ -1026,8 +1026,7 @@ inline void evaluate_into(WorldDraw &draw,VisualTime time) {
     if(captured_parent!=primary)apply(captured_parent);
     // Retain the captured parent as the base for a partial live override.
     if(live_parent!=captured_parent && (live_parent!=primary || captured_parent))apply(live_parent);
-    bool animated=false;
-    if(draw.program)for(const auto &binding:draw.program->blend_animation)animated|=bool(binding.animation);
+    const bool animated=draw.program && draw.program->skin && draw.program->skin->animated();
     if(!draw.animation && !animated)return;
     // One render operation pins each distinct skeleton once. Source authors
     // may publish another value at the same game timestamp, so the next
@@ -1058,8 +1057,8 @@ inline void evaluate_into(WorldDraw &draw,VisualTime time) {
     if(animated) {
         const auto build=[&](std::shared_ptr<scene_source::SkinPalette> &palette) {
             bool dynamic=false;
-            for(unsigned i=0;i<draw.program->blend_animation.size();++i) {
-                const auto &binding=draw.program->blend_animation[i];
+            for(unsigned i=0;i<draw.program->skin->joints.size();++i) {
+                const auto &binding=draw.program->skin->joints[i];
                 // The authored source palette uses EE multiply/add rounding.
                 // Keep its exact bytes at the anchor of each individual joint.
                 if(!binding.animation || binding.time.time_ns==time.time_ns)continue;
@@ -1069,8 +1068,8 @@ inline void evaluate_into(WorldDraw &draw,VisualTime time) {
                 if(!dynamic) {
                     // A scene may still hold the previous sample. Only the sole
                     // remaining owner can recycle this allocation for a new time.
-                    if(palette && palette.use_count()==1)*palette=draw.program->blend;
-                    else palette=std::make_shared<scene_source::SkinPalette>(draw.program->blend);
+                    if(palette && palette.use_count()==1)*palette=draw.program->skin->matrices;
+                    else palette=std::make_shared<scene_source::SkinPalette>(draw.program->skin->matrices);
                     dynamic=true;
                 }
                 (*palette)[i]=scene_camera::multiply(world,binding.inverse_bind);
@@ -1078,8 +1077,8 @@ inline void evaluate_into(WorldDraw &draw,VisualTime time) {
             if(!dynamic)palette.reset();
         };
         SceneSampler::SampledSkin standalone;
-        auto &skin=active_scene_sampler ? active_scene_sampler->skin(draw.program) : standalone;
-        draw.visual_blend=skin.at(draw.program,time.time_ns,build);
+        auto &skin=active_scene_sampler ? active_scene_sampler->skin(draw.program->skin) : standalone;
+        draw.visual_blend=skin.at(draw.program->skin,time.time_ns,build);
     }
 }
 inline WorldDraw evaluate(const WorldDraw &source,VisualTime time) {

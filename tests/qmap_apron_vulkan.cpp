@@ -1162,13 +1162,15 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
         if(model_program==1) {p->light_color={};p->light_color[3]={1,1,1,0};}
         if(model_program==4) {p->coefficients[2]={118,111,126,0};p->coefficients[0][3]=87;}
         model[3][0]+=q.camera.eye[0]*.25f;model[3][1]-=q.camera.eye[1]*.25f;
+        auto skin=std::make_shared<WorldSkin>();
         for(unsigned i=0;i<4;++i) {
             const auto angle=.12f+float(i)*.17f;
             const auto c=std::cos(angle),s=std::sin(angle);
-            p->blend[i]={Vector{c,0,-s,0},Vector{0,1,0,0},Vector{s,0,c,0},q.anchor};
-            p->blend[i][3][0]+=float(i)-1.5f+q.camera.eye[0]*(float(i)+1)*.125f;
-            p->blend[i][3][1]-=q.camera.eye[1]*float(i)*.125f;
+            skin->matrices[i]={Vector{c,0,-s,0},Vector{0,1,0,0},Vector{s,0,c,0},q.anchor};
+            skin->matrices[i][3][0]+=float(i)-1.5f+q.camera.eye[0]*(float(i)+1)*.125f;
+            skin->matrices[i][3][1]-=q.camera.eye[1]*float(i)*.125f;
         }
+        if(model_program==5)p->skin=std::move(skin);
         return p;
     };
     // A skinned mesh receives its 4 joint matrices from an author. The
@@ -1186,7 +1188,7 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
             const auto q=source_(t);
             Matrix model{{{1,0,0,0},{0,1,0,0},{0,0,1,0},q.anchor}};
             const auto pose=state_(q,model);
-            matrix=pose->blend[joint];normal=pose->normal;
+            matrix=pose->blend()[joint];normal=pose->normal;
             return true;
         }
     };
@@ -1376,8 +1378,8 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
                 const float remaining=1.f-(((weights[0]+weights[1])+weights[2])+weights[3]);
                 Matrix blend;
                 for(unsigned column=0;column<4;++column)for(unsigned row=0;row<4;++row) {
-                    float value=program->blend[0][column][row]*weights[0];
-                    for(unsigned j=1;j<4;++j)value+=program->blend[j][column][row]*weights[j];
+                    float value=program->blend()[0][column][row]*weights[0];
+                    for(unsigned j=1;j<4;++j)value+=program->blend()[j][column][row]*weights[j];
                     blend[column][row]=value;
                     if(column<3)normal[column][row]=normal[column][row]*remaining+value;
                 }
@@ -1418,8 +1420,10 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
         if (claimed) {
             if(skin) {
                 constexpr Matrix inverse_bind{{{1,0,0,0},{0,1,0,0},{0,0,1,0},{0,0,0,1}}};
+                auto binding=std::make_shared<WorldSkin>(*program->skin);
                 for(unsigned joint=0;joint<4;++joint)
-                    program->blend_animation[joint]={skin,joint,inverse_bind,{1,apron_time(token)}};
+                    binding->joints[joint]={skin,joint,inverse_bind,{1,apron_time(token)}};
+                program->skin=std::move(binding);
             }
             if(program && program->uv) {
                 emit_all();hw::scene_position(g_commands.size());hw::scene_world_uv_prepare(program->uv);

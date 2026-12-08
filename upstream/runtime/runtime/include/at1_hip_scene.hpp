@@ -1811,7 +1811,8 @@ struct Binding {
     std::array<unsigned,4> coefficients{};
     std::array<scene_source::Matrix,4> blend_values{};
     std::array<scene_source::WorldAnimationBinding,4> blend_animation{};
-    bool blend_known{},lights_known{};
+    std::shared_ptr<const scene_source::WorldSkin> skin;
+    bool skin_current{},blend_known{},lights_known{};
     bool input_side{};
     std::array<UvWord,2> headers{};
     UvBoundary uv;
@@ -1836,6 +1837,7 @@ inline void source_state(state::Stream &stream) {
     hip_pose::clip_state(stream);
     if(stream.loading()) {
         binding.blend_animation={};
+        binding.skin.reset();binding.skin_current=false;
         binding.epoch=scene_source::world_epoch.load(std::memory_order_acquire);
         if(binding.program)(void)program_index(binding.program);
         if(binding.common)source(binding.common,832);
@@ -1850,6 +1852,7 @@ inline void bind_blend(unsigned address) {
     for(unsigned i=0;i<binding.blend_animation.size();++i)
         binding.blend_animation[i]=hip_pose::blend_animation(binding.blend+64*i);
     binding.blend_known=true;
+    binding.skin_current=false;
     binding.uv.words(72,binding.blend_values.data(),16);
 }
 inline void bind_lights(const scene_source::Matrix &normal) {
@@ -1990,11 +1993,16 @@ inline scene_source::WorldModelState model_state(const scene_source::Matrix &nor
     result.lights=read<scene_source::Basis>(binding.common+256);
     result.light_color=read<std::array<scene_source::Vector,4>>(binding.common+384);
     for(unsigned i=0;i<4;++i)result.coefficients[i]=coefficient_value(coefficients[i]);
-    if(binding.blend_known) {
-        result.blend=binding.blend_values;
-        result.blend_animation=binding.blend_animation;
+    if(result.program==5) {
+        if(!binding.blend_known)throw std::runtime_error("HiP weighted model has no restored blend parameters");
+        if(!binding.skin_current) {
+            if(!binding.skin || std::memcmp(&binding.skin->matrices,&binding.blend_values,sizeof(binding.blend_values)) ||
+               binding.skin->joints!=binding.blend_animation)
+                binding.skin=std::make_shared<const scene_source::WorldSkin>(binding.blend_values,binding.blend_animation);
+            binding.skin_current=true;
+        }
+        result.skin=binding.skin;
     }
-    else if(result.program==5)throw std::runtime_error("HiP weighted model has no restored blend parameters");
     return result;
 }
 // Preserve authored float words, including signed zero and NaN payloads.
@@ -2006,7 +2014,7 @@ inline bool same_model_state(const scene_source::WorldModelState &a,
     return a.program==b.program && a.uv==b.uv && same(a.camera,b.camera) && same(a.normal,b.normal) &&
         same(a.eye,b.eye) && same(a.fog,b.fog) && same(a.clip,b.clip) && same(a.color,b.color) &&
         same(a.coefficients,b.coefficients) && same(a.lights,b.lights) && same(a.light_color,b.light_color) &&
-        same(a.blend,b.blend) && a.blend_animation==b.blend_animation;
+        (a.skin==b.skin || (a.skin && b.skin && same(a.skin->matrices,b.skin->matrices) && a.skin->joints==b.skin->joints));
 }
 // Sample live game values at each Shape invocation. Meshes share the
 // resulting immutable lease. Reuse an identical section snapshot when the
