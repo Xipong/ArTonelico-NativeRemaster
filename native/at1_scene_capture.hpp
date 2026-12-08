@@ -110,9 +110,9 @@ struct SpriteTransform {
     std::uint32_t sx{},sy{},flags{};
     bool operator==(const SpriteTransform &) const=default;
 };
-inline SpriteTransform read_sprite_transform(unsigned sprite) noexcept {
-    return {load<std::int16_t>(PS2_RAM+sprite+132),load<std::int16_t>(PS2_RAM+sprite+134),
-            load<std::int16_t>(PS2_RAM+sprite+136),ld32(sprite+140),ld32(sprite+144),ld32(sprite+148)};
+inline SpriteTransform read_sprite_transform(unsigned sprite) {
+    return {std::int16_t(ld16(sprite+132)),std::int16_t(ld16(sprite+134)),
+            std::int16_t(ld16(sprite+136)),ld32(sprite+140),ld32(sprite+144),ld32(sprite+148)};
 }
 struct Parameters : SpriteTransform {
     at1_actor_projection::SourcePart part{};

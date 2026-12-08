@@ -211,6 +211,22 @@ void roundtrip() {
 }
 
 int main() try {
+    constexpr unsigned transform=0x1800000, unrelated=transform+64;
+    const auto initial=at1_model_transform::identity;
+    std::memcpy(g_ram+transform,&initial,sizeof initial);
+    bool unrelated_ready=false;
+    defer_ram_write(unrelated,4,[&](std::uint8_t *out) {
+        unrelated_ready=true;
+        const auto value=bits(9.f);
+        std::memcpy(out,&value,sizeof value);
+    });
+    require(at1_model_transform::read_aligned<at1_model_transform::Matrix>(transform+7)==initial &&
+            !unrelated_ready,"reading an aligned model transform observed unrelated pixels");
+    defer_ram_write(transform+16,16,[](std::uint8_t *out) {std::memset(out,0,16);});
+    auto changed=initial;
+    changed[1]={};
+    require(at1_model_transform::read_aligned<at1_model_transform::Matrix>(transform)==changed &&
+            unrelated_ready,"reading an aligned model transform skipped intersecting work");
     lazy_shape_order();
     prepare();
     auto cpu=start(stack,10,120000);

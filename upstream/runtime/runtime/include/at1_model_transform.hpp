@@ -24,7 +24,7 @@ template<class Value> inline Value read_aligned(unsigned address) {
     const auto offset=ram_address::offset(address)&~15u;
     if(offset>kRamSize-sizeof(Value))throw std::runtime_error("Invalid source model transform address");
     Value value;
-    std::memcpy(&value,PS2_RAM+offset,sizeof value);
+    std::memcpy(&value,ram_access_range(offset,sizeof value),sizeof value);
     return value;
 }
 
