@@ -31,7 +31,8 @@ inline void require_upload_source(const UploadBinding &binding) {
     if(!check.matches(source_memory_revision::revision(ram_identity(),proof),[&] {
         return !binding.code.empty() && binding.code.size()<=kRamSize && source_memory_revision::covers_code(
             proof,binding.address,binding.code.size()) &&
-            !std::memcmp(PS2_RAM+binding.address,binding.code.data(),binding.code.size());
+            !std::memcmp(ram_access_range(binding.address,binding.code.size()),
+                         binding.code.data(),binding.code.size());
     }))throw std::runtime_error("Native texture upload source changed");
 }
 
@@ -58,9 +59,7 @@ inline void require_manager_source() {
         for(const auto &[first,bytes,expected]:std::array<std::array<unsigned,3>,4>{{
             {0x10c5d8,0x60,0xd8da3dd2},{0x10c8d4,0x110,0x87ca9276},
             {0x10cbd4,0x36c,0xf539b596},{0x10d0b0,0x98,0x9ba85e0a}}}) {
-            unsigned hash=2166136261u;
-            for(unsigned i=0;i<bytes;++i)hash=(hash^PS2_RAM[first+i])*16777619u;
-            if(hash!=expected)return false;
+            if(ram_source_hash(first,bytes)!=expected)return false;
         }
         return true;
     }))throw std::runtime_error("Native texture lifecycle source changed");
@@ -142,7 +141,9 @@ inline at1_tim2_transfer::Upload image(unsigned address,bool palette,unsigned ba
     if(bytes&15u)throw std::runtime_error("Incomplete source texture-manager image");
     if(pixels>kRamSize || !span(unsigned(pixels),bytes))
         throw std::runtime_error("Source texture-manager payload exceeds RAM");
-    upload.pixels={PS2_RAM+unsigned(pixels),std::size_t(bytes)};
+    // The sink copies this payload before returning. Observe only its byte
+    // range, not unrelated asynchronous GPU writes elsewhere in EE RAM.
+    upload.pixels={ram_access_range(unsigned(pixels),std::size_t(bytes)),std::size_t(bytes)};
     if(!upload.valid())throw std::runtime_error("Invalid source texture-manager image");
     return upload;
 }
@@ -195,7 +196,7 @@ inline void normalize_palette(Cpu &c,const UploadBinding &binding) {
     const auto bytes=std::size_t(height)*32;
     if(!span(pixels,bytes))throw std::runtime_error("Source normalized palette exceeds RAM");
     const at1_tim2_transfer::Upload value{{address,1,0},16,height,2,
-        {PS2_RAM+pixels,bytes}};
+        {ram_access_range(pixels,bytes),bytes}};
     if(!at1_tim2_transfer::publish(c,0,value))
         throw std::runtime_error("Source normalized palette publication failed");
     set32(c.r[2],0);

@@ -221,7 +221,7 @@ inline std::optional<PlacedTile> ordinary(unsigned slot,unsigned kind,unsigned m
     if(ld16(texture+82)!=1 || ld16(texture+16)>1 || (ld64(texture+32)&(1ull<<55)))return {};
 
     auto geometry=std::make_shared<scene_source::WorldGeometry>();
-    decode(*geometry,kind,PS2_RAM+mesh);
+    decode(*geometry,kind,ram_access_range(mesh,layout.bytes));
     geometry->revision=1;
     if(!scene_source::valid(*geometry))throw std::runtime_error("invalid room Qmap geometry");
     PlacedTile tile;
@@ -236,12 +236,12 @@ inline std::optional<PlacedTile> ordinary(unsigned slot,unsigned kind,unsigned m
     tile.alternate=kind>=2 && (ld8(mesh+layout.flags)&1u);
     spatial.mesh={scene_source::field_qmap_resource|(std::uint64_t(kind)<<48)|mesh,lifetime,std::move(geometry)};
     spatial.instance=scene_source::field_qmap_resource|slot;
-    std::memcpy(spatial.anchor.data(),PS2_RAM+slot+16,sizeof spatial.anchor);
+    std::memcpy(spatial.anchor.data(),ram_access_range(slot+16,sizeof spatial.anchor),sizeof spatial.anchor);
     if(!scene_source::finite(spatial.anchor))throw std::runtime_error("invalid room Qmap anchor");
     if(kind==4)spatial.alpha=ld8(mesh+25);
     spatial.primitive=unsigned((ld64(layout.tag+16*context)>>47)&0x7ff);
     if(type==50 && ld32(ld32(slot)+12)==50 && handle==ld16(row))
-        if(const auto c=cell(PS2_RAM+row))spatial.atlas_cell=atlas_bounds(*spatial.mesh.geometry,*c,rectangle(kind));
+        if(const auto c=cell(ram_access_range(row,14)))spatial.atlas_cell=atlas_bounds(*spatial.mesh.geometry,*c,rectangle(kind));
     return tile;
 }
 

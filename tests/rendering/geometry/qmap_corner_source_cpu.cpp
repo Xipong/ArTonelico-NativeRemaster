@@ -477,7 +477,18 @@ static void exercise_registered_room_qmap() {
     st16(linear+82,1);st16(linear+16,1);st64(linear+32,1ull<<55);
     at1_tim2_transfer::invalidate(cold);
     publish(texture,false);
+    constexpr unsigned unrelated=0x1858000;
+    unsigned completed=0;
+    const auto queue_capture=[&] {
+        defer_ram_write(unrelated,1,[&](std::uint8_t *out) {
+            *out=0x5a;
+            ++completed;
+        });
+    };
+    queue_capture();
     rooms.publish(owner);
+    check(completed==0,"room registration waited for unrelated deferred pixels");
+    check(ld8(unrelated)==0x5a && completed==1,"the pending capture was preserved");
 
     static std::shared_ptr<const at1_geometry::WorldRoomRoster> held;
     static scene_source::WorldRoomView room_view;
@@ -508,8 +519,11 @@ static void exercise_registered_room_qmap() {
           "the source budget permits one member and does not upload a later texture");
     run(0);check(count_seen==5 && first_seen==0 && !at1_texture_manager::image_ready(cold),
           "the first unbound resource splits its source order");
+    queue_capture();
     run(5);check(count_seen==5 && first_seen==5 && at1_texture_manager::image_ready(cold),
           "the resource is prepared when its placement is actually visited");
+    check(completed==1,"cold Qmap texture upload waited for unrelated deferred pixels");
+    check(ld8(unrelated)==0x5a && completed==2,"cold upload preserved the pending capture");
     const auto stable=held;
     for(unsigned i=0;i<10;++i) {
         const auto &member=(*stable)[i];

@@ -192,6 +192,45 @@ void lifetimes() {
         assert(cpu.pc==result.pc && cpu.r[29].d[0]==result.r[29].d[0]);
     }
 }
+// Exercise the real deferred-RAM contract through the retail AOT upload
+// entry. A capture elsewhere in RAM must not become an upload dependency.
+void deferred_upload(bool palette) {
+    constexpr unsigned before=0x1840000,after=0x1850000;
+    const Case test{0x13,64,16,0,4,2,false};
+    const auto read=palette ? palettes+test.bank*1024 : pixels;
+    constexpr unsigned size=1024;
+    auto c=seed(test,palette,false);
+
+    // Reauthenticate the lifecycle instructions while writes are pending.
+    source_memory_revision::replace_ram(ram_identity());
+    std::vector<unsigned> completed;
+    const auto defer=[&](unsigned at,unsigned bytes,std::uint8_t value) {
+        defer_ram_write(at,bytes,[&,at,bytes,value](std::uint8_t *dest) {
+            completed.push_back(at);
+            std::fill_n(dest,bytes,value);
+        });
+    };
+    defer(before,1,1);
+    // Overlap just the final byte; adjacency alone must not trigger a join.
+    defer(read+size-1,1,0x6a);
+    defer(read+size,1,0xa5);
+    defer(after,1,2);
+    run(c,palette,true,false);
+
+    assert((completed==std::vector<unsigned>{before,read+size-1}));
+    assert(images.size()==1 && images.front().pixels.size()==size &&
+           images.front().pixels.back()==0x6a);
+    assert(ld8(after)==2);
+    assert((completed==std::vector<unsigned>{before,read+size-1,read+size,after}));
+
+    c=seed(test,palette,false);
+    completed.clear();
+    defer(before,1,1);
+    run(c,palette,true,false);
+    assert(images.size()==1 && completed.empty());
+    assert(ld8(before)==1 && completed==std::vector<unsigned>{before});
+}
+
 void reuse() {
     const Case test{0x13,64,16,0,4,2,false};
     const auto d=at1_texture_manager::descriptors+320*texture;
@@ -240,7 +279,7 @@ int main(int argc,char **argv) {
             exercise(test,false,pending,pause,unloaded);
             if(test.format>=0x13)exercise(test,true,pending,pause,unloaded);
         }
-    lifetimes();reuse();
+    lifetimes();reuse();deferred_upload(false);deferred_upload(true);
     auto invalid=seed({1,17,7,0,1,0,false},false,false);
     bool refused=false;
     try {run(invalid,false,true,false);}catch(const std::runtime_error&){refused=true;}

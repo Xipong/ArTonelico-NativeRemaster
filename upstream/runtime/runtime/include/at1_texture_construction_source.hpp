@@ -78,7 +78,7 @@ inline void palette(Cpu &c,unsigned address,unsigned colors,unsigned banks) {
     // Use source color count here: its image policy is committed afterwards.
     for(unsigned bank=0;bank<banks;++bank) {
         const at1_tim2_transfer::Upload value{{address,1,bank},colors==256?16u:8u,
-            colors==256?16u:2u,format,{PS2_RAM+pixels+bank*bytes,bytes}};
+            colors==256?16u:2u,format,{ram_access_range(pixels+unsigned(bank*bytes),bytes),bytes}};
         publish(c,value);
     }
 }
