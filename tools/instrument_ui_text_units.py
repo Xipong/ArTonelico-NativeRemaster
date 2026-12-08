@@ -80,8 +80,7 @@ def recipe_pinned_body(source, lo, hi, digest, predecessor=('', '')):
 
 def validate_recipe_consumers(sources):
     modal = 'L_0013CC38:\n'
-    menu_keyboard = ('    ps2::at1_desktop_pointer::session().menu_keyboard_observe(c, 0x0013CC38u, '
-                     'std::span<const std::uint8_t>(ps2::PS2_RAM, ps2::kRamSize));\n')
+    menu_keyboard = '    ps2::at1_desktop_pointer::session().menu_keyboard_observe(c, 0x0013CC38u);\n'
     for unit, lo, hi, digest in (
         ('000F', 0x13cc18, 0x13cd68, '80f3fc95cf882e331a7fa8f82f7dc66465acbfe1bfbea18f139654f2deba34ee'),
         ('000F', 0x13f444, 0x13f4c0, 'af62ee628261c30610c3ee803577e8a44b4ac41888f7c4d0da3f16afdd775cc1'),
