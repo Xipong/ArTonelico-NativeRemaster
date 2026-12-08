@@ -66,6 +66,14 @@ int main(int argc,char **argv){try{
  check(argc==2,"ELF");std::ifstream f(argv[1],std::ios::binary);std::vector<char>b((std::istreambuf_iterator<char>(f)),{});check(b.size()==9974324,"ELF size");std::memcpy(g_ram+0x100000,b.data()+0x1000,9938616);
  check(co.bind_cold_boot(rp::retail_sha256),"boot");transport.publish_environment({true,true,false,1});
  for(int cat=0;cat<8;++cat){prepare(cat,true);show();auto before=dispatch_count;queue_empty();check(before==dispatch_count,"4:3 empty cancel setter");check(consume_empty()==2&&!ld32(0xadea30),"4:3 empty original cancel");}
+ // 31BE34 writes a single non-usable display row for an empty category.
+ const auto placeholder=[]{
+  prepare(0,false);st16(L+21550,1);st32(G+24,1);st16(G+1082,1);st16(G+1090,1);
+  st16(L+20416,0xffff);st16(L+21552,0);st8(SEL,1);st32(R+29436,0xffffffff);
+ };
+ placeholder();show(true);auto before_placeholder=dispatch_count;click_items(40,123);run_mapping();check(dispatch_count==before_placeholder,"placeholder selected by pointer");
+ queue_empty();check(consume_empty()==2,"empty placeholder cancel");
+ placeholder();show(true);choose(1);check(ld16(R+2556)==1,"empty placeholder lost category navigation");
  for(bool empty:{false,true})for(int target=1;target<8;++target){prepare(0,empty);show();const auto count=dispatch_count;choose(target);
   check(dispatch_count==count+1&&ld16(R+2556)==target&&g_cpu.r[2].sd[0]==target,"ACK tab->original selector->getter continuation");
   check(ld32(R+29432)==0&&ld32(R+29436)==104,"host rewrote native category rebuild/ItemID");
@@ -96,6 +104,8 @@ int main(int argc,char **argv){try{
  check(wide.begin_frame(tick+1),"wide category second frame");show(true);wide.finish_frame(tick);
  run_mapping();check(dispatch_count==prior+1&&ld32(R+29436)==10,"repeated raw tabs capture lost proven wide row click");
  check(run_input()==1,"wide row original confirm after category capture");
+ placeholder();check(wide.begin_frame(tick+1),"wide placeholder");show(true);wide.finish_frame(tick);
+ choose_wide(1);check(ld16(R+2556)==1,"wide placeholder lost category navigation");
  for(bool empty:{false,true})for(int target=1;target<8;++target){
   prepare(0,empty);check(wide.begin_frame(tick+1),"wide category frame");show();wide.finish_frame(tick);
   const auto before=dispatch_count;choose_wide(target);

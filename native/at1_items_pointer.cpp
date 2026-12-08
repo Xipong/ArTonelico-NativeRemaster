@@ -27,7 +27,17 @@ bool state(Ram ram, Binding b, LiveList &s, bool allow_empty=false) {
     s.category=static_cast<std::int32_t>(u32(ram,b.owner+29432));
     if(s.category<0 || s.category>7 || s16(ram,b.owner+2556)!=s.category)return false;
     s.binding=b;
-    return list::read(ram,b.owner+2688,s,allow_empty);
+    if (!list::read(ram,b.owner+2688,s,allow_empty)) return false;
+    // 31BE34 gives an empty category one display-only entry with ID -1.
+    // Expose the same cancel-only state as a zero-row list to the pointer.
+    if (s.count==1 && s.records.id(0)==0xffff && s.records.flags[0]==1 &&
+        !s.records.eligibility[0] && !s.records.eligibility[1]) {
+        if (!allow_empty) return false;
+        s.count=0;
+        s.visible=0;
+        s.records={};
+    }
+    return true;
 }
 bool same_header(const ListState &a,const ListState &b) {
     return a.binding==b.binding && a.category==b.category && list::same_state(a,b);

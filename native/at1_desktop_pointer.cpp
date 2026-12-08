@@ -2207,6 +2207,8 @@ void Coordinator::recipe_observe(Cpu &c, at1_recipe_pointer::Seam seam, std::spa
         } else if (seam==Seam::row_rendered && range(ram,sp,2288) &&
                    u32(ram,sp+2216)==0x1163f4 && u32(ram,sp+2232)==g && u32(ram,sp+2256)==0x1425fc) {
             const bool captured=items_.row_draw(ram,{0x117e68,sp,c.r[21].w[0]});
+            // The empty placeholder can draw a highlight without an item target.
+            if (!captured && items_.empty_active(ram)) return;
             if(!captured || (environment_.wide_layout() && !at1_widescreen::session().consume_list_row(
                 u32(ram,sp+1720),u32(ram,sp+1696),u32(ram,sp+1700),u32(ram,sp+1704),20*16)))
                 ::at1::presented_geometry::reject();
