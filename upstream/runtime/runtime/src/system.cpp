@@ -45,6 +45,7 @@
 #include "load_stats.hpp"
 #include "replay_digest.hpp"
 #include "replay_journal.hpp"
+#include "async_replay_record.hpp"
 #include "ps2/generated.hpp"
 #include "ps2/memory.hpp"
 #include "ps2/os.hpp"
