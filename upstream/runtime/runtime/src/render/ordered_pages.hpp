@@ -24,6 +24,10 @@ class OrderedPages {
     };
     std::size_t size_{};
     alignas(64) Page *write_{};
+    // A prepared operand is not a command. Keep its page private until put()
+    // acquires the next slot, so a failed/refused put cannot orphan the
+    // preceding still-extensible marker.
+    std::unique_ptr<Page> reserved_;
     alignas(64) Page *read_{};
 
 public:
@@ -50,7 +54,8 @@ public:
         assert(write_ && sequence >= write_->first);
         if (sequence - write_->first >= size_) {
             assert(sequence - write_->first == size_);
-            auto page = std::make_unique<Page>(sequence, size_);
+            auto page = reserved_ ? std::move(reserved_) : std::make_unique<Page>(sequence, size_);
+            assert(page->first == sequence);
             auto *previous = write_;
             write_ = page.release();
             // The producer never touches the preceding page after this store.
@@ -77,10 +82,16 @@ public:
     // carry such operands. Preparing storage precedes publication of a marker.
     template<class U>
     U &prepare_operand(std::uint64_t sequence) {
-        producer_at(sequence);
-        if (!write_->operands)
-            write_->operands = std::shared_ptr<void>(new U[size_], std::default_delete<U[]>());
-        return producer_operand<U>(sequence);
+        assert(write_ && sequence >= write_->first);
+        auto *page = write_;
+        if (sequence - write_->first >= size_) {
+            assert(sequence - write_->first == size_);
+            if (!reserved_) reserved_ = std::make_unique<Page>(sequence, size_);
+            page = reserved_.get();
+        }
+        if (!page->operands)
+            page->operands = std::shared_ptr<void>(new U[size_], std::default_delete<U[]>());
+        return static_cast<U *>(page->operands.get())[sequence - page->first];
     }
     template<class U>
     U &producer_operand(std::uint64_t sequence) noexcept {

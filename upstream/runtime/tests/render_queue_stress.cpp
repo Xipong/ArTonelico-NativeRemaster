@@ -236,6 +236,34 @@ void check_elastic_frontier() {
     if(!ring.empty())std::abort();
 }
 
+// Preparing an operand across a page boundary does not consume/admit a
+// command. A refused optional post must leave the preceding marker editable.
+void check_refused_prepared_operand() {
+    struct Operand { unsigned value{}; };
+    Ring ring;
+    ring.start(1,true);
+    ring.hold();
+    ring.prepare_operand<Operand>().value=41;
+    const auto first=ring.defer_post({kScreenPrimitive,1,0});
+    auto &next=ring.prepare_operand<Operand>();
+    next.value=42;
+    if(ring.try_post({kScreenPrimitive,2,0}) || !ring.can_extend(first))std::abort();
+    if(ring.deferred_operand<Operand>(first).value!=41 ||
+       !ring.replace_deferred(first,{kScreenPrimitive,1,11}))std::abort();
+    const auto second=ring.defer_post({kScreenPrimitive,2,22});
+    if(&ring.deferred_operand<Operand>(second)!=&next)std::abort();
+    ring.flush();
+
+    Header h;
+    const std::uint8_t *payload;
+    for(unsigned n=1;n<=2;++n) {
+        if(!ring.peek(h,payload) || h.type!=kScreenPrimitive || h.arg0!=n ||
+           h.arg1!=11*n || ring.front_operand<Operand>().value!=40+n)std::abort();
+        ring.pop();
+    }
+    if(!ring.empty())std::abort();
+}
+
 int check_pressure_journal() {
     if (!ps2::tail_trace::defer_slow_steps()) return 0;
     auto &ring=render();
@@ -271,6 +299,7 @@ int check_pressure_journal() {
 int main() {
     check_source_frontier();
     check_elastic_frontier();
+    check_refused_prepared_operand();
     int failed = check_pressure_journal();
     failed |= run(64, 2000000, 1);
     failed |= run(256, 2000000, 2);
