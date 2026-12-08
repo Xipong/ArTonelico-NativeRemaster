@@ -101,9 +101,11 @@ using CameraView=std::shared_ptr<const scene_source::VisualWorldState>;
 // lease or an inline value). It has no author channel that a later source
 // key can change. Do not construct or reserve a redundant curve on EE.
 // A live registration, in contrast, must pin its exact authored history.
-CameraView source_camera_view(const scene_source::Camera &camera) {
-    if(queue::active() && !field_camera::visual_publication(camera))return {};
-    return field_camera::visual_snapshot(camera);
+CameraView source_camera_view(const scene_source::Camera &camera,field_camera::Publication **matched=nullptr) {
+    auto *publication=field_camera::visual_publication(camera);
+    if(matched)*matched=publication;
+    if(publication)return field_camera::visual_snapshot(*publication,camera.time);
+    return queue::active() ? nullptr : field_camera::detached_visual_snapshot(camera);
 }
 CameraView render_camera_view(const scene_source::Camera &camera,CameraView captured) {
     if(captured)return captured;
@@ -408,7 +410,8 @@ struct WorldDrawSubmission {
     scene_source::VisualTime time;
 
     WorldDrawSubmission(scene_source::WorldDraw draw,scene_source::VisualTime stamp)
-        : draws(std::move(draw)),time(stamp) {
+        : draws(std::move(draw)),time(stamp) {}
+    void reserve() {
         WorldVersionDraft mesh_input(draws.geometry,WorldResourceCredit::geometry);
         WorldVersionDraft animation_input(draws.animation,WorldResourceCredit::animation);
         WorldVersionDraft program_input(draws.program,WorldResourceCredit::span);
@@ -519,7 +522,11 @@ struct WorldWork : WorldPlacementInputs, WorldPayload {
         return true;
     }
     void reserve_model_inputs() {
-        if(const auto *run=std::get_if<FieldPlacementRun>(this))
+        // The FIFO sequence and source stamp have been captured; only then
+        // may credit admission publish an open prefix or wait for retirement.
+        if(auto *draw=std::get_if<WorldDrawSubmission>(this))
+            draw->reserve();
+        else if(const auto *run=std::get_if<FieldPlacementRun>(this))
             reserve_field(*run);
         else if(const auto *actor=std::get_if<ActorPlacementRun>(this))
             reserve_field(actor->placements);
@@ -573,29 +580,37 @@ struct QueuedModelCamera {
     using Borrowed=std::shared_ptr<field_camera::PendingMatrixCamera>;
     struct Detached {};
     std::variant<Full,Borrowed,Detached> view;
-    explicit QueuedModelCamera(const scene_source::Camera &camera,std::shared_ptr<const State> state) {
-        if(!state) {
-            if(scene_source::valid(camera))view=Detached{};
-            return;
-        }
-        auto *entry=field_camera::visual_publication(camera);
-        if(entry && entry->first_matrix && entry->draw_state==state &&
-           !std::memcmp(&entry->camera,&camera,sizeof camera)) {
-            if(auto pending=entry->pending_matrix.lock()) {
-                view=std::move(pending);
-            } else {
-                auto receipt=std::make_shared<ModelCameraReceipt>(state);
-                entry->pending_matrix=receipt;
-                view=std::move(receipt);
-            }
-        } else {
-            view=publish_world_version(std::move(state),WorldResourceCredit::camera);
-        }
-    }
     std::shared_ptr<const State> resolve(const scene_source::Camera &authored) const {
         if(auto full=std::get_if<Full>(&view))return *full ? (*full)->resource : nullptr;
         if(auto borrowed=std::get_if<Borrowed>(&view))return (*borrowed)->resolve(authored);
         return render_camera_view(authored,{});
+    }
+};
+// A model batch doesn't reserve its mesh, clip, camera and ordered material
+// spans independently. Locate reusable owners first and acquire one budget.
+struct ModelCameraPlan {
+    QueuedModelCamera ready;
+    std::optional<WorldVersionDraft<QueuedModelCamera::State>> full;
+
+    ModelCameraPlan(const scene_source::Camera &camera,CameraView state,field_camera::Publication *entry) {
+        if(!state) {
+            if(scene_source::valid(camera))ready.view=QueuedModelCamera::Detached{};
+            return;
+        }
+        if(entry && entry->first_matrix && entry->draw_state==state &&
+           !std::memcmp(&entry->camera,&camera,sizeof camera)) {
+            if(auto pending=entry->pending_matrix.lock())ready.view=std::move(pending);
+            else {
+                auto receipt=std::make_shared<ModelCameraReceipt>(state);
+                entry->pending_matrix=receipt;
+                ready.view=std::move(receipt);
+            }
+        } else full.emplace(std::move(state),WorldResourceCredit::camera);
+    }
+    std::uint64_t missing() const noexcept {return full ? full->missing() : 0;}
+    QueuedModelCamera publish(WorldResourceCredit &reserved) {
+        if(full)ready.view=full->publish(reserved);
+        return std::move(ready);
     }
 };
 // Emulation-only cursor. The ordered marker owns the run until retirement.
@@ -1215,7 +1230,8 @@ void post_world_operand(unsigned marker,T draw) {
 bool submit_world_batch(Cpu &,unsigned,at1_geometry::WorldModelBatch &&draws) {
     if(!gpu_on() || !draws.size() ||
        (draws.has_geometry() && (!scene_source::valid(draws.camera) || !scene_source::finite(draws.model))))return false;
-    auto visual=draws.has_geometry() ? source_camera_view(draws.camera) : nullptr;
+    field_camera::Publication *camera_owner=nullptr;
+    auto visual=draws.has_geometry() ? source_camera_view(draws.camera,&camera_owner) : nullptr;
     // A material-only record has the default, zero-time camera. Its detached
     // cut has no update channel and is identical for every such record.
     std::shared_ptr<const scene_source::VisualWorldState> material_visual;
@@ -1236,11 +1252,16 @@ bool submit_world_batch(Cpu &,unsigned,at1_geometry::WorldModelBatch &&draws) {
     }
     if(queue::role()!=queue::Role::Emulation)return false;
     finish_field_placements();
-    QueuedModelBatch draw{world_stamp(0),{},
-        publish_world_version(work.draws.mesh_block(),WorldResourceCredit::geometry),
-        publish_world_version(work.draws.animation,WorldResourceCredit::animation),
-        QueuedModelCamera(work.draws.camera,std::move(work.visual)),std::move(work)};
-    draw.parameters.acquire(WorldResourceCredit::span*draw.work.draws.spans().capacity());
+    const auto stamp=world_stamp(0); // Keep the source epoch across a real credit wait.
+    WorldVersionDraft meshes(work.draws.mesh_block(),WorldResourceCredit::geometry);
+    WorldVersionDraft animation(work.draws.animation,WorldResourceCredit::animation);
+    ModelCameraPlan camera_plan(work.draws.camera,std::move(work.visual),camera_owner);
+    const auto parameters=WorldResourceCredit::span*work.draws.spans().capacity();
+    WorldResourceCredit reserved;
+    if(const auto missing=meshes.missing()+animation.missing()+camera_plan.missing()+parameters)
+        reserved.acquire(missing);
+    QueuedModelBatch draw{stamp,reserved.split(parameters),meshes.publish(reserved),
+        animation.publish(reserved),camera_plan.publish(reserved),std::move(work)};
     post_fifo_payload({queue::kWorldScene,0,model_batch_marker},std::move(draw));
     return true;
 }
@@ -1248,7 +1269,8 @@ bool submit_world_batch(Cpu &,unsigned,at1_geometry::WorldModelBatch &&draws) {
 bool submit_world_retained(Cpu &,unsigned,const std::shared_ptr<const at1_geometry::WorldBatchLease> &lease,
                            const scene_source::Camera &camera,std::uint64_t frame) {
     if(!gpu_on() || !lease || !frame || !scene_source::valid(camera))return false;
-    auto visual=source_camera_view(camera);
+    field_camera::Publication *camera_owner=nullptr;
+    auto visual=source_camera_view(camera,&camera_owner);
     if(!queue::active()) {
         if(tail_trace::range().first)draw_trace::begin_source(last_draw_seal+1);
         const draw_trace::Current trace(draw_trace::source_frame);
@@ -1257,10 +1279,14 @@ bool submit_world_retained(Cpu &,unsigned,const std::shared_ptr<const at1_geomet
     }
     if(queue::role()!=queue::Role::Emulation)return false;
     finish_field_placements();
+    const auto stamp=world_stamp(0); // Keep the source epoch across a real credit wait.
     const auto charge=WorldResourceCredit::geometry+WorldResourceCredit::span*lease->parameter_rows()+
         (lease->has_animation() ? WorldResourceCredit::animation : 0);
-    QueuedRetainedBatch draw{world_stamp(0),publish_world_version(lease,charge),
-        QueuedModelCamera(camera,std::move(visual)),camera,frame};
+    WorldVersionDraft retained(lease,charge);
+    ModelCameraPlan camera_plan(camera,std::move(visual),camera_owner);
+    WorldResourceCredit reserved;
+    if(const auto missing=retained.missing()+camera_plan.missing())reserved.acquire(missing);
+    QueuedRetainedBatch draw{stamp,retained.publish(reserved),camera_plan.publish(reserved),camera,frame};
     post_world_operand(retained_batch_marker,std::move(draw));
     return true;
 }
