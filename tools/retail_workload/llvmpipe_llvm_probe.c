@@ -100,3 +100,11 @@ __attribute__((destructor)) static void report(void) {
     }
     fclose(f);
 }
+
+// The windowed PLAYER drains the device and explicitly calls _Exit.
+_Noreturn void _Exit(int status) {
+    if (status == 0) report();
+    void (*next_exit)(int) = dlsym(RTLD_NEXT, "_Exit");
+    if (next_exit) next_exit(status);
+    _exit(status);
+}
