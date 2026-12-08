@@ -956,9 +956,11 @@ struct WithMaterial {
     bool applied{};
 };
 // Each primitive, material or number operand lives as long as its ordered command.
+struct NativeCaptureRequest;
 using FifoPayload=std::variant<std::monostate,QueuedNumbers,QueuedPrimitive,QueuedSampledPrimitive,QueuedHudPrimitive,QueuedMaterial,RoomRange,QueuedUi,QueuedRetainedBatch,QueuedModelBatch,
     WithMaterial<RoomRange>,WithMaterial<QueuedRetainedBatch>,
-    std::unique_ptr<QueuedWorld<WorldWork>>,std::unique_ptr<QueuedWorld<WorldPreparation>>>;
+    std::unique_ptr<QueuedWorld<WorldWork>>,std::unique_ptr<QueuedWorld<WorldPreparation>>,
+    std::shared_ptr<NativeCaptureRequest>>;
 static_assert(sizeof(FifoPayload)<=sizeof(std::optional<QueuedPicture>));
 
 template<class T>
@@ -1509,14 +1511,38 @@ Delivery consume_world_geometry(const queue::Header &header,[[maybe_unused]] con
     return status;
 }
 
-struct NativeCaptureRequest : std::enable_shared_from_this<NativeCaptureRequest> {
-    ::at1::display_resources::CaptureSpan source;
+// Capture publication and guest-byte observation are separate obligations.
+// The ordered marker retains the request even if its source owner no longer
+// holds a receipt. A partially recorded capture keeps the selected raster.
+struct NativeCaptureRequest {
+    explicit NativeCaptureRequest(const ::at1::display_resources::CaptureSpan &span):source(span) {}
+    const ::at1::display_resources::CaptureSpan source;
+    std::uint64_t position{}; // EE publication frontier, not the later join position
     ::at1::display_resources::RasterLease selected;
     std::uint64_t layout{};
     ::at1::display_resources::CapturedTiles result;
     std::atomic<std::uint32_t> done{};
     std::exception_ptr error;
+
+    void await() const {
+        // The atomic wait is on a receipt independently owned by both sides.
+        // No address in the serialized bus payload depends on EE stack life.
+        for(auto state=done.load(std::memory_order_acquire);!state;state=done.load(std::memory_order_acquire))
+            done.wait(state,std::memory_order_acquire);
+        if(error)std::rethrow_exception(error);
+    }
 };
+
+std::shared_ptr<NativeCaptureRequest> publish_native_capture(const ::at1::display_resources::CaptureSpan &source) {
+    auto request=std::make_shared<NativeCaptureRequest>(source);
+    // Set the immutable frontier before the marker can become visible.
+    const auto receipt=reserve_fifo_payload({queue::kNativeCapture,0,0},request);
+    auto &ring=queue::render();
+    request->position=ring.producer_position();
+    ring.finish_deferred(receipt);
+    ring.flush();
+    return request;
+}
 // Only consecutive spans of this guest capture may share an ordered answer.
 // Screen/world writes and resets pass through the FIFO, including held posts.
 // Resize or render-owner reset independently revokes the sampled layout.
@@ -1551,22 +1577,21 @@ struct CaptureContinuation {
         }
     }
     last={};
-    auto request=std::make_shared<NativeCaptureRequest>();request->source=source;
     const hitch_history::Scope capture("capture-source-wait","ee",frame_count(),source.first_tile,source.count);
-    const auto pointer=reinterpret_cast<std::uintptr_t>(request.get());
-    ring.post_boundary({queue::kNativeCapture, 0, 0, pointer});
-    for(auto done=request->done.load(std::memory_order_acquire);!done;done=request->done.load(std::memory_order_acquire))
-        queue::wait(request->done,done);
-    if(request->error)std::rethrow_exception(request->error);
+    auto request=publish_native_capture(source);
+    // The guest still requires exact RGB24 RAM bytes now. Keep the join until
+    // every guest RAM reader/writer has a deferred-materialization contract.
+    request->await();
     if(next_tile<::at1::backdrop::tile_count && request->result.storage)
-        last={ring.producer_position(),request->layout,source.resources,source.color,next_tile,
+        last={request->position,request->layout,source.resources,source.color,next_tile,
               request->result.offset+request->result.length,request->result.storage,request->result.raster};
     return std::move(request->result);
 }
-gpu::SourceProgress consume_native_capture(const queue::Header &header,const std::uint8_t *payload,SourceDeadline deadline) {
-    if(header.bytes!=sizeof(std::uintptr_t))throw std::logic_error("invalid native capture request");
-    std::uintptr_t pointer;std::memcpy(&pointer,payload,sizeof pointer);
-    auto request=reinterpret_cast<NativeCaptureRequest *>(pointer)->shared_from_this();
+gpu::SourceProgress consume_native_capture(const queue::Header &header,SourceDeadline deadline) {
+    if(header.bytes || header.arg1)throw std::logic_error("invalid native capture marker");
+    auto &slot=queue::render().front_operand<FifoPayload>();
+    auto request=std::get<std::shared_ptr<NativeCaptureRequest>>(slot);
+    if(!request)throw std::logic_error("missing native capture owner");
     try {
         if(header.arg0)throw std::logic_error("native capture overtook an unfinished transfer");
         if(gpu_on()) {
@@ -1575,7 +1600,9 @@ gpu::SourceProgress consume_native_capture(const queue::Header &header,const std
             if(progress!=gpu::SourceProgress::complete)return progress;
         }
     } catch(...) {request->error=std::current_exception();}
-    request->done.store(1,std::memory_order_release);queue::notify(request->done);
+    slot.emplace<std::monostate>();
+    request->done.store(1,std::memory_order_release);
+    request->done.notify_all();
     return gpu::SourceProgress::complete;
 }
 
@@ -2575,7 +2602,7 @@ Rendered render_pending(bool surface,const std::function<void(const DisplayPictu
             break;
         }
         case queue::kNativeCapture:
-            source_progress=consume_native_capture(h,payload,deadline);
+            source_progress=consume_native_capture(h,deadline);
             break;
 
         case queue::kWorldRetire: {

@@ -337,15 +337,21 @@ void queued_capture() {
         read(2,1,6);
         finished.store(true,std::memory_order_release);
     });
-    unsigned worker_waits{},gpu_waits{};
+    unsigned worker_waits{},gpu_waits{},owned_markers{};
     while(!finished.load(std::memory_order_acquire)) {
+        queue::Header header{};
+        const std::uint8_t *payload{};
+        if(queue::render().peek(header,payload) && header.type==queue::kNativeCapture) {
+            assert(!header.bytes && !header.arg0 && !header.arg1);
+            ++owned_markers;
+        }
         const auto status=ps2::renderer::render_pending(true,{},1000);
         worker_waits+=status==Rendered::waiting;
         gpu_waits+=status==Rendered::waiting_gpu;
         std::this_thread::yield();
     }
     producer.join();
-    assert(queue::render().empty() && worker_waits==1 && gpu_waits==1 && gpu::capture_versions==6);
+    assert(queue::render().empty() && owned_markers && worker_waits==1 && gpu_waits==1 && gpu::capture_versions==6);
 }
 
 void source_frames(const char *path) {
