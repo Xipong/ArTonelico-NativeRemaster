@@ -3826,6 +3826,57 @@ void field_coverage_bench(bool moving_tail=false,bool moving_masks=false) {
     at1VkFinishQueueTiming(g_device);
 }
 
+void field_local_feedback_pixels() {
+    initialize(PSMCT24,width,height,PSMZ16S);
+    const auto local_pipeline=g_gpu.field_ordered_read_only;
+    if (!local_pipeline) {
+        need(!at1VkDeviceHasFeature(g_device,At1VkFeatureName_OrderedColorAttachmentRead),
+             "expected Field destination-color pipeline on this device");
+        return;
+    }
+    Layer blocker;blocker.x=25;blocker.y=9;blocker.w=6;blocker.h=27;blocker.z=900;
+    Layer effect;effect.image=0x6643;effect.texels={0x404927f1,0xfb824119,0xd4e53058,0x904697cb};
+    effect.z=200;effect.zwrite=false;effect.blend=Blend::reverse_over;
+    // The effect extends outside the viewport. One half is in front of a
+    // sloped depth writer and the other half tests against the background.
+    effect.x=-4;effect.y=-2;effect.w=62;effect.h=55;
+    blocker.dx=50;
+    enum class Case { regular, mask_red, write_depth };
+    for(const auto variant:{Case::regular,Case::mask_red,Case::write_depth}) {
+        const auto run=[&](bool local) {
+            initialize(PSMCT24,width,height,PSMZ16S);
+            g_gpu.field_ordered_read_only=local ? local_pipeline : nullptr;
+            auto current=effect;
+            current.zwrite=variant==Case::write_depth;
+            auto item=recipe(current,PSMCT24,14,PSMZ16S);
+            if(variant==Case::mask_red)item.state.ctx[0].frame|=0xffull<<32;
+            auto foreground=recipe(blocker,PSMCT24,13,PSMZ16S);
+            queue(foreground);
+            queue(item);
+            // The second signed draw must read the first draw's result.
+            item.source.model[3][0]=6;
+            queue(item);
+            drew_local_field_feedback=false;measure_world=true;
+            const auto encoder=encode();
+            measure_world=false;
+            auto &target=*SC.gen;
+            target.depth_owner->ensure_integer(encoder,width,height,target.depth);
+            const auto result=read(encoder,target.color,target.depth,width,height,target.depth_owner->integer);
+            need(drew_local_field_feedback==(local && variant==Case::regular),
+                 "Field local color admission disagrees with material and device");
+            return result;
+        };
+        const auto snapshot=run(false),attachment=run(true);
+        need(attachment.color==snapshot.color && attachment.depth==snapshot.depth &&
+             attachment.exact==snapshot.exact && attachment.exact.size()==width*height,
+             "Field destination color, D32 and raw R32 must agree with snapshots");
+        need(attachment.color[width*5+5]!=background && attachment.exact[width*10+26]!=0,
+             "signed Field test must shade visible pixels and retain its occluder");
+    }
+    g_gpu.field_ordered_read_only=local_pipeline;
+    std::cout<<"Field local color matches snapshots for overlapping, clipped, masked and Z-writing effects.\n";
+}
+
 void rectangle_feedback_pixels() {
     using Topology=scene_source::WorldTopology;
     unsigned identity=0x6500;

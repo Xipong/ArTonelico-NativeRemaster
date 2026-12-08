@@ -324,7 +324,7 @@ extern "C" At1VkRenderPass __real_at1VkEncoderBeginColorInputsPass(At1VkEncoder,
 static unsigned world_local_feedback_passes{},world_repeat_over_draws{};
 // A specialized-case oracle must not silently compare the portable path
 // against itself. Observe a real draw, without prescribing a draw/pass count.
-static bool drew_general_map_feedback{};
+static bool drew_general_map_feedback{},drew_local_field_feedback{};
 static void witness_map_feedback_draw(const At1VkRenderDrawState *state) {
     if (!measure_world || !state || !state->pipeline) return;
     stock_unlit_draws+=stock_unlit_pipelines.contains(state->pipeline);
@@ -346,6 +346,7 @@ static void witness_map_feedback_draw(const At1VkRenderDrawState *state) {
         world_repeat_over_draws+=mode==2;
     }
     const auto &gpu=ps2::renderer::gpu::hw::g_gpu;
+    drew_local_field_feedback|=state->pipeline==gpu.field_ordered_read_only;
     drew_general_map_feedback|=state->pipeline==gpu.map_ordered_pipeline || state->pipeline==gpu.unlit_ordered_pipeline;
     world_stock_feedback_draws+=state->pipeline==gpu.map_ordered_stock || state->pipeline==gpu.unlit_ordered_stock ||
         state->pipeline==gpu.unlit_ordered_repeat_over;
@@ -2934,6 +2935,10 @@ int main(int argc,char **argv) try {
                     std::string_view(argv[1])=="field-coverage-masks")) {
         hw::pc_material_test::field_coverage_bench(std::string_view(argv[1])=="field-coverage-moving",
             std::string_view(argv[1])=="field-coverage-masks");
+        return 0;
+    }
+    if (argc==2 && std::string_view(argv[1])=="native-pc-field-local-feedback") {
+        hw::pc_material_test::field_local_feedback_pixels();
         return 0;
     }
     if (argc==2 && std::string_view(argv[1])=="native-pc-rectangle-feedback") {
