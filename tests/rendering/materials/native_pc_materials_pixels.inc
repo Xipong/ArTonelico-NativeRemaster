@@ -976,6 +976,12 @@ void map_ordered_feedback() {
     for (const unsigned format:{PSMCT24,PSMCT32}) for (const unsigned zfmt:{PSMZ16,PSMZ16S}) {
         const bool series=paletted && format==PSMCT32 && zfmt==PSMZ16S;
         const unsigned meshes=series ? 4u : 1u;
+        // Fully protected color lanes are legal on the ordered route. A
+        // signed source may also supply a constant greater than 0x80.
+        const bool masked_reverse=!paletted && format==PSMCT32 && zfmt==PSMZ16S;
+        const bool fixed_difference=paletted && format==PSMCT32 && zfmt==PSMZ16;
+        const unsigned frame_mask=masked_reverse ? 0xff00ff00u : 0u;
+        const auto blend=masked_reverse ? Blend::reverse_over : fixed_difference ? Blend::difference : Blend::over;
         // The equal-depth pair and the FB_ONLY layers straddle different AREFs.
         // Leave the separate fork/resume control at its original threshold.
         const unsigned aref=series ? 64 : paletted ? 193 : format==PSMCT32 ? 65 : zfmt==PSMZ16 ? 63 : 0;
@@ -984,9 +990,11 @@ void map_ordered_feedback() {
             initialize(format,extent[0],extent[1],zfmt);
             g_gpu.map_ordered_pipeline=ordered ? ordered_pipeline : nullptr;
             g_gpu.world_feedback_gather=fold ? gather : nullptr;
-            Layer material;material.blend=Blend::over;
+            Layer material;material.blend=blend;
             material.alpha_test=true;material.alpha_fail=1;material.reference=aref;
             auto item=recipe(material,format,0x514d,zfmt);
+            item.state.ctx[0].frame|=std::uint64_t(frame_mask)<<32;
+            if (fixed_difference) item.state.ctx[0].alpha|=(2u<<4)|(197ull<<32);
             if (paletted) {
                 constexpr auto image=at1_tim2_transfer::kNativeSourceBit|0x50434d4157ull;
                 constexpr auto palette=image+1;
@@ -1138,9 +1146,12 @@ void map_ordered_feedback() {
                     unsigned result=format==PSMCT24 ? value&0xff000000u : alpha<<24;
                     for (unsigned shift:{0u,8u,16u}) {
                         const int source=(layer.color>>shift)&255u,destination=(value>>shift)&255u;
-                        result|=unsigned(std::clamp(destination+(((source-destination)*int(alpha))>>7),0,255))<<shift;
+                        const int mixed=masked_reverse ? source+(((destination-source)*int(alpha))>>7) :
+                            fixed_difference ? ((source-destination)*197)>>7 :
+                            destination+(((source-destination)*int(alpha))>>7);
+                        result|=unsigned(std::clamp(mixed,0,255))<<shift;
                     }
-                    value=result;
+                    value=(result&~frame_mask)|(value&frame_mask);
                     if (alpha>=aref) z=layer.z;
                 }
             }
