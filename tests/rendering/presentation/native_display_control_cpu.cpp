@@ -71,6 +71,7 @@ std::vector<scene_source::WorldDraw> actor_draws;
 struct RoomSample {unsigned segment_member;std::uint64_t instance,tex0,camera;float fog;std::uint32_t fog_color;};
 std::vector<RoomSample> room_draws;
 std::vector<std::array<std::uint64_t,3>> retained_draws;
+std::vector<std::uint64_t> retained_material_versions;
 std::vector<std::shared_ptr<const scene_source::VisualWorldState>> retained_cameras;
 bool observe_retained{};
 bool observe_model_cameras{};
@@ -118,6 +119,7 @@ void draw_world_geometry(const MaterialState &state,scene_source::WorldDraw draw
     }
     if(observe_retained && camera) {
         retained_draws.push_back({draw.instance,camera->sample,frame.value()});
+        retained_material_versions.push_back(draw.material ? draw.material->revision : 0);
         retained_cameras.push_back(draw.placement_visual);
     }
     if(observe_model_cameras)retained_cameras.push_back(draw.placement_visual ? draw.placement_visual : draw.visual);
@@ -1466,22 +1468,29 @@ void shared_open_placement_runs() {
                gpu::retained_draws[i*3+2]==three);
     }
 
-    // More than 512 distinct placement values share a single immutable mesh.
-    // The stopped renderer cannot retire credits before these all publish.
+    // More than 512 distinct placements and materials share a single mesh.
+    // The stopped renderer cannot retire credits before these all publish;
+    // pruning the source index cannot discard a live material.
     queue::role()=queue::Role::Emulation;
     ring.hold();
+    std::weak_ptr<const scene_source::WorldMaterial> first_material;
     for(unsigned i=0;i<count;++i) {
         part.instance=2000+i;
+        auto material=std::make_shared<scene_source::WorldMaterial>();
+        material->revision=3000+i;
+        part.material=std::move(material);
+        if(!i)first_material=part.material;
         assert(submit(ee,8,std::make_shared<const scene_source::WorldDraw>(part),camera,1600+i));
         finish();
     }
-    assert(gpu::retained_draws.size()==count*3);
+    part.material.reset();
+    assert(gpu::retained_draws.size()==count*3 && !first_material.expired());
     ring.flush();
     while(ps2::renderer::render_pending(false,{},1000)==Rendered::busy) {}
-    assert(ring.empty() && gpu::retained_draws.size()==count*4);
+    assert(ring.empty() && gpu::retained_draws.size()==count*4 && first_material.expired());
     for(unsigned i=0;i<count;++i) {
         const std::array<std::uint64_t,3> expected{2000u+i,4,1600u+i};
-        assert(gpu::retained_draws[count*3+i]==expected);
+        assert(gpu::retained_draws[count*3+i]==expected && gpu::retained_material_versions[count*3+i]==3000+i);
     }
 
     // Exhaust the real distinct-geometry domain with an open marker at its tail.

@@ -350,8 +350,15 @@ std::shared_ptr<const WorldVersion<T>> publish_world_version(std::shared_ptr<con
     if(allow_wait)credit.acquire(charge);
     else if(!credit.try_acquire(charge))return {};
     auto version=std::make_shared<WorldVersion<T>>(std::move(resource),std::move(credit));
-    if(versions.size()>=world_version_limit)
+    // Parameter-backed types can have well over world_version_limit live
+    // leases. Scanning the whole index for every miss then makes a burst of
+    // distinct materials quadratic. Between sweeps, at most this many new
+    // weak entries can accumulate; credit retirement remains immediate.
+    static unsigned insertions{};
+    if(++insertions==world_version_limit) {
         std::erase_if(versions,[](const auto &entry){return entry.second.expired();});
+        insertions=0;
+    }
     versions.insert_or_assign(key,version);
     return version;
 }
