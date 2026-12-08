@@ -46,6 +46,7 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <cassert>
 #include <bit>
 #include <cmath>
 #include <stdexcept>
@@ -327,6 +328,15 @@ public:
         }
         active_.fetch_and(~waiter,std::memory_order_relaxed);
     }
+    // Split a successful compound reservation without another atomic add.
+    // The resource releases its share only when its last queued user retires.
+    WorldResourceCredit split(Count charge) noexcept {
+        assert(charge<=charge_);
+        WorldResourceCredit result;
+        result.charge_=charge;
+        charge_-=charge;
+        return result;
+    }
 };
 template<class T>
 struct WorldVersion final : private WorldResourceCredit {
@@ -335,32 +345,55 @@ struct WorldVersion final : private WorldResourceCredit {
     std::shared_ptr<const T> resource; // destroy the asset before returning its credit
 };
 template<class T>
+struct WorldVersionIndex {
+    // Weak index: the last outstanding ordered draw returns the credit.
+    std::unordered_map<const T *,std::weak_ptr<const WorldVersion<T>>> versions;
+    unsigned insertions{};
+    static WorldVersionIndex &source() {
+        static WorldVersionIndex index;
+        return index;
+    }
+};
+template<class T>
+class WorldVersionDraft {
+    std::shared_ptr<const T> resource_;
+    std::shared_ptr<const WorldVersion<T>> ticket_;
+    std::uint64_t charge_;
+public:
+    WorldVersionDraft(std::shared_ptr<const T> resource,std::uint64_t charge)
+        : resource_(std::move(resource)),charge_(charge) {
+        if(!resource_)return;
+        const auto &versions=WorldVersionIndex<T>::source().versions;
+        if(const auto it=versions.find(resource_.get());it!=versions.end())ticket_=it->second.lock();
+    }
+    std::uint64_t missing() const noexcept {return resource_ && !ticket_ ? charge_ : 0;}
+    std::shared_ptr<const WorldVersion<T>> publish(WorldResourceCredit &reserved) {
+        if(ticket_ || !resource_)return std::move(ticket_);
+        auto &index=WorldVersionIndex<T>::source();
+        const auto *key=resource_.get();
+        auto version=std::make_shared<WorldVersion<T>>(std::move(resource_),reserved.split(charge_));
+        // Parameter-backed types can have well over world_version_limit
+        // live leases. Do not scan the whole index for each newly seen one.
+        if(++index.insertions==world_version_limit) {
+            std::erase_if(index.versions,[](const auto &entry){return entry.second.expired();});
+            index.insertions=0;
+        }
+        index.versions.insert_or_assign(key,version);
+        return version;
+    }
+};
+template<class T>
 std::shared_ptr<const WorldVersion<T>> publish_world_version(std::shared_ptr<const T> resource,std::uint64_t charge,
                                                             bool allow_wait=true) {
-    // The source index is weak. The last outstanding ordered draw releases
-    // the old version even if no further publications ever arrive.
-    static std::unordered_map<const T *,std::weak_ptr<const WorldVersion<T>>> versions;
-    const auto *key=resource.get();
-    if(!key)return {};
-    if(const auto it=versions.find(key);it!=versions.end())
-        if(auto version=it->second.lock())return version;
-    // An open FIFO operand may still be edited by EE. A reservation made
-    // while extending it must not flush the marker or wait for retirement.
+    WorldVersionDraft<T> version(std::move(resource),charge);
+    // An open FIFO operand may still be edited by EE. Extending it must
+    // not flush that marker or wait for retirement.
     WorldResourceCredit credit;
-    if(allow_wait)credit.acquire(charge);
-    else if(!credit.try_acquire(charge))return {};
-    auto version=std::make_shared<WorldVersion<T>>(std::move(resource),std::move(credit));
-    // Parameter-backed types can have well over world_version_limit live
-    // leases. Scanning the whole index for every miss then makes a burst of
-    // distinct materials quadratic. Between sweeps, at most this many new
-    // weak entries can accumulate; credit retirement remains immediate.
-    static unsigned insertions{};
-    if(++insertions==world_version_limit) {
-        std::erase_if(versions,[](const auto &entry){return entry.second.expired();});
-        insertions=0;
+    if(const auto cost=version.missing()) {
+        if(allow_wait)credit.acquire(cost);
+        else if(!credit.try_acquire(cost))return {};
     }
-    versions.insert_or_assign(key,version);
-    return version;
+    return version.publish(credit);
 }
 // Tickets belong to the ordered submission. The GPU can retain the actual
 // draw and its immutable resources beyond retirement of this transport entry.
@@ -375,13 +408,24 @@ struct WorldDrawSubmission {
     scene_source::VisualTime time;
 
     WorldDrawSubmission(scene_source::WorldDraw draw,scene_source::VisualTime stamp)
-        : mesh(publish_world_version(draw.geometry,WorldResourceCredit::geometry)),
-          animation(publish_world_version(draw.animation,WorldResourceCredit::animation)),
-          program(publish_world_version(draw.program,WorldResourceCredit::span)),
-          material(publish_world_version(draw.material,WorldResourceCredit::span)),
-          visual(publish_world_version(draw.visual,WorldResourceCredit::camera)),
-          placement(publish_world_version(draw.placement_visual,WorldResourceCredit::camera)),
-          draws(std::move(draw)),time(stamp) {}
+        : draws(std::move(draw)),time(stamp) {
+        WorldVersionDraft mesh_input(draws.geometry,WorldResourceCredit::geometry);
+        WorldVersionDraft animation_input(draws.animation,WorldResourceCredit::animation);
+        WorldVersionDraft program_input(draws.program,WorldResourceCredit::span);
+        WorldVersionDraft material_input(draws.material,WorldResourceCredit::span);
+        WorldVersionDraft visual_input(draws.visual,WorldResourceCredit::camera);
+        const bool same_view=draws.visual==draws.placement_visual;
+        WorldVersionDraft placement_input(same_view ? nullptr : draws.placement_visual,WorldResourceCredit::camera);
+        WorldResourceCredit reserved;
+        if(const auto charge=mesh_input.missing()+animation_input.missing()+program_input.missing()+
+            material_input.missing()+visual_input.missing()+placement_input.missing())reserved.acquire(charge);
+        mesh=mesh_input.publish(reserved);
+        animation=animation_input.publish(reserved);
+        program=program_input.publish(reserved);
+        material=material_input.publish(reserved);
+        visual=visual_input.publish(reserved);
+        placement=same_view ? visual : placement_input.publish(reserved);
+    }
 };
 using WorldPayload=std::variant<WorldDrawSubmission,
     FieldPlacementRun,ActorPlacementRun,RoomPlacementRun,screen_source::Draw,
@@ -402,19 +446,22 @@ std::shared_ptr<const WorldPlacementPart> publish_world_part(
     static std::unordered_map<const scene_source::WorldDraw *,std::weak_ptr<const WorldPlacementPart>> versions;
     if(const auto it=versions.find(part.get());it!=versions.end())
         if(auto version=it->second.lock())return version;
-    const auto retain=[&]<class T>(const std::shared_ptr<const T> &resource,
-                                    std::shared_ptr<const WorldVersion<T>> &out,std::uint64_t charge) {
-        if(!resource)return true;
-        out=publish_world_version(resource,charge,allow_wait);
-        return bool(out);
-    };
+    WorldVersionDraft mesh(part->geometry,WorldResourceCredit::geometry);
+    WorldVersionDraft animation(part->animation,WorldResourceCredit::animation);
+    WorldVersionDraft program(part->program,WorldResourceCredit::span);
+    WorldVersionDraft material(part->material,WorldResourceCredit::span);
+    const auto charge=WorldResourceCredit::span+mesh.missing()+animation.missing()+program.missing()+material.missing();
+    // Never flush an open marker while extending it, and do not allocate
+    // partial tickets if this entire placement cannot fit.
+    WorldResourceCredit reserved;
+    if(allow_wait)reserved.acquire(charge);
+    else if(!reserved.try_acquire(charge))return {};
     WorldPlacementPart next;
-    if(allow_wait)next.placement.acquire(WorldResourceCredit::span);
-    else if(!next.placement.try_acquire(WorldResourceCredit::span))return {};
-    if(!retain(part->geometry,next.mesh,WorldResourceCredit::geometry) ||
-       !retain(part->animation,next.animation,WorldResourceCredit::animation) ||
-       !retain(part->program,next.program,WorldResourceCredit::span) ||
-       !retain(part->material,next.material,WorldResourceCredit::span))return {};
+    next.placement=reserved.split(WorldResourceCredit::span);
+    next.mesh=mesh.publish(reserved);
+    next.animation=animation.publish(reserved);
+    next.program=program.publish(reserved);
+    next.material=material.publish(reserved);
     next.part=part;
     auto ready=std::make_shared<const WorldPlacementPart>(std::move(next));
     // Erase retired identity slots periodically, not on every instance when

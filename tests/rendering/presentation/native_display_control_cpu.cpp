@@ -1508,13 +1508,19 @@ void shared_open_placement_runs() {
     }
     part.instance=1512;
     part.geometry=std::make_shared<scene_source::WorldGeometry>(*geometry);
-    const auto extra=std::make_shared<const scene_source::WorldDraw>(part);
+    auto extra_material=std::make_shared<scene_source::WorldMaterial>();
+    extra_material->revision=4001;
+    part.material=std::move(extra_material);
+    std::weak_ptr<const scene_source::WorldMaterial> last_material=part.material;
+    auto extra=std::make_shared<const scene_source::WorldDraw>(part);
+    part.material.reset();
     const auto before=ring.producer_position();
     std::promise<void> started;
     auto producer=std::async(std::launch::async,[&] {
         queue::role()=queue::Role::Emulation;
         started.set_value();
         const auto accepted=submit(ee,8,extra,camera,1411);
+        extra.reset();
         finish();
         ring.flush();
         return accepted;
@@ -1526,9 +1532,12 @@ void shared_open_placement_runs() {
     assert(!ring.empty());
     assert(ps2::renderer::render_pending(false,{},0)==Rendered::busy);
     assert(producer.wait_for(std::chrono::seconds(2))==std::future_status::ready && producer.get());
-    assert(ring.producer_position()==before+1);
+    assert(ring.producer_position()==before+1 && !last_material.expired());
     while(ps2::renderer::render_pending(false,{},1000)==Rendered::busy) {}
     assert(ring.empty() && gpu::retained_draws.size()==count*4+513);
+    assert(gpu::retained_material_versions.back()==4001);
+    gpu::drawn.material.reset(); // the test painter keeps its last draw for inspection
+    assert(last_material.expired());
     for(unsigned i=0;i<513;++i) {
         const std::array<std::uint64_t,3> expected{1000u+i,4,900u+std::min(i,511u)};
         assert(gpu::retained_draws[count*4+i]==expected);
