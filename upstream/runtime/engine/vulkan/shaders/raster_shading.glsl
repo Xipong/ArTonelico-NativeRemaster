@@ -209,9 +209,7 @@ vec4 color(RasterVertex frag, Shaded s) {
 }
 
 float pc_world_depth(RasterVertex frag) {
-    int delta=int(clamp(floor(frag.depth_delta),-16777216.0,16777216.0));
-    uint z=uint(max(0,int(frag.world_depth_origin_plus_one)-1+delta));
-    return sample_depth(min(z,setups[setup_base(frag.si)+23u]));
+    return sample_depth(world_triangle_depth(frag,setups[setup_base(frag.si)+23u]));
 }
 
 bool pc_coverage(uint alpha, uint b) {

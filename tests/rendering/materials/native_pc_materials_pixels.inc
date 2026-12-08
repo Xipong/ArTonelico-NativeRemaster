@@ -1036,6 +1036,10 @@ void map_ordered_feedback() {
                     vertex.local[1]+=layers[primitive].dy;
                 }
                 vertex.local[2]=layers[primitive].z;
+                if (fixed_difference) {
+                    const int slope=(primitive%2) ? -11 : 11;
+                    vertex.local[2]+=65092+(i==1 ? 48*slope : 0);
+                }
                 const auto color=flat && i!=2 ? 0x034d1239u : layers[primitive].color;
                 const float scale=modulated ? 2.f : 1.f;
                 vertex.extra={float(color&255u)*scale,float((color>>8)&255u)*scale,
@@ -1141,9 +1145,15 @@ void map_ordered_feedback() {
                     value=format==PSMCT24 ? (value&0xff000000u)|0x00684828u : 0x80684828u;
                     z=900;
                 }
-                for (const auto layer:layers) {
+                for (unsigned i=0;i<std::size(layers);++i) {
+                    const auto layer=layers[i];
                     const int u=2*(x-8-(series?0:layer.dx))+1,v=2*(y-4-(series?0:layer.dy))+1;
-                    if (u<0 || v<0 || 40*u+48*v>=2*48*40 || layer.z<z) continue;
+                    unsigned source_z=layer.z;
+                    if (fixed_difference) {
+                        const int slope=(i%2) ? -11 : 11;
+                        source_z=std::min(65535,65092+int(layer.z)+int(std::floor(0.5*u*slope)));
+                    }
+                    if (u<0 || v<0 || 40*u+48*v>=2*48*40 || source_z<z) continue;
                     const unsigned alpha=layer.color>>24;
                     unsigned result=format==PSMCT24 ? value&0xff000000u : alpha<<24;
                     for (unsigned shift:{0u,8u,16u}) {
@@ -1154,7 +1164,7 @@ void map_ordered_feedback() {
                         result|=unsigned(std::clamp(mixed,0,255))<<shift;
                     }
                     value=(result&~frame_mask)|(value&frame_mask);
-                    if (alpha>=aref) z=layer.z;
+                    if (alpha>=aref) z=source_z;
                 }
             }
             const auto at=y*width+x;

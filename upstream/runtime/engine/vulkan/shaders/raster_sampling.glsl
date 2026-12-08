@@ -448,7 +448,19 @@ vec4 pc_native_effect_sample(Tex t, vec2 uv, ivec2 logical, uvec2 mode, uvec2 mn
     return pc_round_sample(top+(bottom-top)*f.y);
 }
 
+// World triangle origins are 24-bit codes. Saturating the delta to this
+// range before addition gives the same clamped integer for all source Z.
+uint world_triangle_depth(RasterVertex frag, uint maximum) {
+    int delta=int(clamp(floor(frag.depth_delta),-16777216.0,16777216.0));
+    uint z=uint(max(0,int(frag.world_depth_origin_plus_one)-1+delta));
+    return min(z,maximum);
+}
+
 uint source_depth(RasterVertex frag) {
+#ifdef AT1_MAP_FEEDBACK
+    // Both ordered paths require Z16 or Z16S and World triangle geometry.
+    return world_triangle_depth(frag,65535u);
+#else
     uint setup=setup_base(frag.si);
     bool sampled_qmap=frag.world_depth_origin_plus_one!=0u;
     uint origin=((sampled_qmap)?(frag.world_depth_origin_plus_one-1u):(setups[setup+48u]));
@@ -467,6 +479,7 @@ uint source_depth(RasterVertex frag) {
         }
     }
     return min(z,setups[setup+23u]);
+#endif
 }
 
 vec4 destination_sample(RasterVertex frag, bool local, vec4 attachment) {
