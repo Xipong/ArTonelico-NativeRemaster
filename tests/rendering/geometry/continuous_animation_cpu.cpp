@@ -360,9 +360,11 @@ void same_time_publications() {
         std::shared_ptr<SkeletonChannel> channel;
         std::shared_ptr<const SkeletonPublication> next;
         mutable bool published{};
+        mutable unsigned samples{};
         explicit PublishingPose(float value):x(value) {}
         bool sample(std::int64_t,unsigned joint,Matrix &world,Matrix &normal) const override {
             if(joint)return false;
+            ++samples;
             world=normal=identity;world[3][0]=x;
             if(next && !published) {published=true;channel->publish(next);}
             return true;
@@ -382,6 +384,7 @@ void same_time_publications() {
         program->blend_animation[i]={binding,0,inverse,{19,0}};
     }
     ps2::scene_source::WorldDraw draw;draw.animation=binding;draw.program=program;
+    std::shared_ptr<const ps2::scene_source::SkinPalette> retained;
     {
         ps2::visual_state::SceneSampleScope output;
         const auto a=ps2::visual_state::evaluate(draw,time);
@@ -392,8 +395,18 @@ void same_time_publications() {
         second_part.animation=std::make_shared<SkeletonBinding>(channel,first);
         const auto observed=ps2::visual_state::evaluate(second_part,time);
         near(observed.model[3][0],1,"parts of one output acquired different poses from the same skeleton");
+        retained=a.visual_blend;
+        second_part.animation.reset();
+        for(unsigned i=0;i<32;++i) {
+            auto part=ps2::visual_state::evaluate(second_part,time);
+            if(part.visual_blend!=retained)throw std::runtime_error("shared skin rebuilt for another mesh");
+        }
+        if(before->samples!=4)throw std::runtime_error("skin joints evaluated for each mesh");
+        auto anchor=ps2::visual_state::evaluate(second_part,{19,0});
+        if(anchor.visual_blend.get()!=&program->blend)throw std::runtime_error("source anchor lost its exact skin");
     }
     const auto b=ps2::visual_state::evaluate(draw,time);
+    near((*retained)[0][3][0],11,"a later source publication overwrote a retained palette");
     near(b.model[3][0],2,"same-time source coalescing retained a stale cached pose");
     near((*b.visual_blend)[0][3][0],12,"same-time source coalescing retained a stale skin pose");
     near((*b.visual_blend)[1][3][0],22,"repeated game time did not refresh the complete skin palette");

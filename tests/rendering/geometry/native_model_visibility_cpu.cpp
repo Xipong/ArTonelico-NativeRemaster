@@ -1070,7 +1070,7 @@ void check_visual_animation_owner() {
     const auto before=std::vector<std::uint8_t>(g_ram,g_ram+kRamSize);
     const auto sampled=visual_state::evaluate(draw,8'333'333);
     near_pose(sampled.model[3][0],.5f,"arbitrary render time evaluates the authored joint");
-    check(sampled.visual_normal.has_value() && sampled.visual_blend.has_value(),"visual normal and skin palette are published");
+    check(sampled.visual_normal.has_value() && sampled.visual_blend,"visual normal and skin palette are published");
     near_pose((*sampled.visual_blend)[0][3][0],2.5f,"weighted matrix follows the same visual clock");
     const auto exact_visual=visual_state::evaluate(draw,weighted.time);
     check(exact_visual.visual_blend && *exact_visual.visual_blend==program->blend,

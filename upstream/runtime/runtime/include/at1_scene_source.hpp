@@ -292,6 +292,7 @@ struct WorldMaterial {
 // come from source matrices, light owners and material coefficients; no VU
 // memory, instructions or command buffers cross the scene boundary.
 struct WorldUvValue;
+using SkinPalette=std::array<Matrix,4>;
 struct WorldModelState {
     std::uint32_t program{};
     Matrix camera{}; // exact authored P*V for source endpoint grouping
@@ -300,7 +301,7 @@ struct WorldModelState {
     std::array<Vector,4> coefficients{};
     Basis lights{};
     std::array<Vector,4> light_color{};
-    std::array<Matrix,4> blend{};
+    SkinPalette blend{};
     std::array<WorldAnimationBinding,4> blend_animation{};
     std::shared_ptr<WorldUvValue> uv;
     bool operator==(const WorldModelState &) const = default;
@@ -415,10 +416,9 @@ struct WorldDraw {
     std::shared_ptr<const VisualWorldState> placement_visual;
     std::shared_ptr<const WorldAnimation> animation;
     unsigned animation_joint{};
-    // Sampled values live in the render invocation, never in the immutable
-    // material/program resource. This avoids a heap copy for every output Hz.
+    // Meshes sharing a sampled skin retain a single immutable palette.
     std::optional<Matrix> visual_normal;
-    std::optional<std::array<Matrix,4>> visual_blend;
+    std::shared_ptr<const SkinPalette> visual_blend;
     // Explicit simulation membership event. An unset value means the owner
     // predates this observation, such as a world restored from a checkpoint.
     VisualTime birth_time{};

@@ -830,6 +830,12 @@ class SceneSampler {
         bool used{};
     };
     std::unordered_map<std::shared_ptr<const Animation>,SampledAnimation> animations_;
+    struct SampledSkin {
+        std::shared_ptr<const scene_source::SkinPalette> palette;
+        std::int64_t time{};
+        bool used{};
+    };
+    std::unordered_map<std::shared_ptr<const scene_source::WorldModelState>,SampledSkin> skins_;
     struct SampledUv {
         std::array<std::uint32_t,2> words{};
         std::int64_t time{};
@@ -856,11 +862,12 @@ public:
         cameras.begin(source,time,scene_history);
         begin_observations(actors_);
         begin_observations(animations_);
+        begin_observations(skins_);
         begin_observations(uvs_);
         begin_observations(memberships_);
         begin_observations(observations_);
     }
-    void reset() {cameras.reset();observations_.clear();actors_.clear();animations_.clear();uvs_.clear();memberships_.clear();}
+    void reset() {cameras.reset();observations_.clear();actors_.clear();animations_.clear();skins_.clear();uvs_.clear();memberships_.clear();}
 
     std::int64_t retirement(const std::shared_ptr<WorldLifetime> &life) {
         auto &membership=memberships_[life];
@@ -876,6 +883,17 @@ public:
         if(inserted)at->second.reader=publication->make_reader();
         at->second.used=true;
         return at->second.reader.get();
+    }
+
+    template<class Build>
+    auto sample_skin(const std::shared_ptr<const scene_source::WorldModelState> &program,std::int64_t time,Build build) {
+        auto &sample=skins_[program];
+        if(!sample.used || sample.time!=time) {
+            sample.palette=build();
+            sample.time=time;
+            sample.used=true;
+        }
+        return sample.palette;
     }
 
     auto sample_uv(const std::shared_ptr<const scene_source::WorldUvAnimation> &clip,std::int64_t time) {
@@ -1031,22 +1049,24 @@ inline void evaluate_into(WorldDraw &draw,VisualTime time) {
             throw std::runtime_error("Invalid visual animation joint");
         draw.visual_normal=normal;
     }
-    if(draw.program) {
-        if(animated) {
-            draw.visual_blend=draw.program->blend;
+    if(animated) {
+        const auto build=[&]() -> std::shared_ptr<const scene_source::SkinPalette> {
+            std::shared_ptr<scene_source::SkinPalette> palette;
             for(unsigned i=0;i<draw.program->blend_animation.size();++i) {
                 const auto &binding=draw.program->blend_animation[i];
-                if(!binding.animation)continue;
                 // The authored source palette uses EE multiply/add rounding.
-                // Keep those exact bytes at its anchor; visual timestamps use
-                // the continuous native skeleton and inverse-bind product.
-                if(binding.time.time_ns==time.time_ns)continue;
+                // Keep its exact bytes at the anchor of each individual joint.
+                if(!binding.animation || binding.time.time_ns==time.time_ns)continue;
                 Matrix world,normal;
                 if(!lease(binding.animation).sample(time.time_ns,binding.joint,world,normal))
                     throw std::runtime_error("Invalid visual skin joint");
-                (*draw.visual_blend)[i]=scene_camera::multiply(world,binding.inverse_bind);
+                if(!palette)palette=std::make_shared<scene_source::SkinPalette>(draw.program->blend);
+                (*palette)[i]=scene_camera::multiply(world,binding.inverse_bind);
             }
-        }
+            if(palette)return palette;
+            return {draw.program,&draw.program->blend};
+        };
+        draw.visual_blend=active_scene_sampler ? active_scene_sampler->sample_skin(draw.program,time.time_ns,build) : build();
     }
 }
 inline WorldDraw evaluate(const WorldDraw &source,VisualTime time) {
