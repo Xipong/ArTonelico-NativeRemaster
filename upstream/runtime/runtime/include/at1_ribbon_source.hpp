@@ -14,8 +14,7 @@ static_assert(source_memory_revision::covers_code(proof,0x2f2944,0xf00));
 inline void authenticate() {
     static source_memory_revision::CachedCheck check;
     if(!check.matches(source_memory_revision::revision(ram_identity(),proof),[] {
-        unsigned hash=2166136261u;
-        for(unsigned at=0x2f2944;at<0x2f3844;++at)hash=(hash^PS2_RAM[at])*16777619u;
+        unsigned hash=ram_source_hash(0x2f2944,0x2f3844-0x2f2944);
         return hash==0x7c3d1c44u;
     }))throw std::runtime_error("Ribbon source author changed");
 }

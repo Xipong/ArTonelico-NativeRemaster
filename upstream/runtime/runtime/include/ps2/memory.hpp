@@ -70,6 +70,15 @@ inline std::uint8_t *ram_access_range(std::uint32_t at,std::size_t bytes) {
     ram_observe(at,bytes);
     return g_ram+at;
 }
+// Authenticate a bounded source span without observing unrelated pending
+// device writes. This is the original byte-order FNV-1a used by source proofs.
+inline std::uint32_t ram_source_hash(std::uint32_t at,std::size_t bytes) {
+    assert(at <= kRamSize && bytes <= kRamSize-at);
+    const auto *source=ram_access_range(at,bytes);
+    std::uint32_t hash=2166136261u;
+    for(std::size_t i=0;i<bytes;++i)hash=(hash^source[i])*16777619u;
+    return hash;
+}
 inline void ram_observe_pointer(const void *p,std::size_t bytes) {
     if(!deferred_ram::pending.load(std::memory_order_relaxed))return;
     const auto address=reinterpret_cast<std::uintptr_t>(p);

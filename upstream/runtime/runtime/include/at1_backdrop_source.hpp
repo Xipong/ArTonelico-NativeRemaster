@@ -136,8 +136,7 @@ inline void require_source() {
     static source_memory_revision::CachedCheck check;
     if(!check.matches(source_memory_revision::revision(ram_identity(),proof),[] {
         for(const auto s:spans) {
-            unsigned hash=2166136261u;
-            for(unsigned i=0;i<s.bytes;++i)hash=(hash^PS2_RAM[s.first+i])*16777619u;
+            unsigned hash=ram_source_hash(s.first,s.bytes);
             if(hash!=s.hash)return false;
         }
         return true;

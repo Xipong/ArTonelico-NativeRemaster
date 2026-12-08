@@ -28,12 +28,10 @@ inline void authenticate() {
     static source_memory_revision::CachedCheck check;
     require(check.matches(source_memory_revision::revision(ram_identity(),proof),[&] {
         for(const auto &[first,bytes,expected]:code) {
-            unsigned hash=2166136261u;
-            for(unsigned i=0;i<bytes;++i)hash=(hash^PS2_RAM[first+i])*16777619u;
+            unsigned hash=ram_source_hash(first,bytes);
             if(hash!=expected)return false;
         }
-        unsigned data=2166136261u;
-        for(unsigned i=0;i<0x48;++i)data=(data^PS2_RAM[0x9a0b30+i])*16777619u;
+        unsigned data=ram_source_hash(0x9a0b30,0x48);
         return data==0x257d0d02;
     }),"Native effect surface source changed");
 }

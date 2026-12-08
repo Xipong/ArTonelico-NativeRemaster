@@ -28,7 +28,7 @@ inline bool source_matches(const Binding &binding) noexcept {
             const auto bytes=guard.bytes.size();
             if(!bytes || bytes>kRamSize || guard.address>kRamSize-bytes ||
                !source_memory_revision::covers_code(proof,guard.address,bytes) ||
-               std::memcmp(PS2_RAM+guard.address,guard.bytes.data(),bytes))return false;
+               std::memcmp(ram_access_range(guard.address,bytes),guard.bytes.data(),bytes))return false;
         }
         return true;
     });
@@ -48,8 +48,7 @@ inline unsigned model_attributes() {
     static source_memory_revision::CachedCheck check;
     if(!check.matches(source_memory_revision::revision(ram_identity(),proof),[] {
         for(const auto &span:spans) {
-            unsigned hash=2166136261u;
-            for(unsigned i=0;i<span.bytes;++i)hash=(hash^PS2_RAM[span.first+i])*16777619u;
+            unsigned hash=ram_source_hash(span.first,span.bytes);
             if(hash!=span.hash)return false;
         }
         return true;

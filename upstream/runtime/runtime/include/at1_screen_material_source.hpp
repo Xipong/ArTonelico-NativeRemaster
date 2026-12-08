@@ -35,7 +35,7 @@ inline bool source_matches(const Binding &binding) noexcept {
             if(!bytes || bytes>kRamSize || guard.address>kRamSize-bytes ||
                !(guard.data ? source_memory_revision::covers_data(proof,guard.address,bytes) :
                               source_memory_revision::covers_code(proof,guard.address,bytes)) ||
-               std::memcmp(PS2_RAM+guard.address,guard.bytes.data(),bytes))return false;
+               std::memcmp(ram_access_range(guard.address,bytes),guard.bytes.data(),bytes))return false;
         }
         return true;
     });

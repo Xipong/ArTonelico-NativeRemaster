@@ -40,8 +40,7 @@ inline bool source_matches() noexcept {
     constexpr auto proof=source_memory_revision::Proof::projected_source;
     return check.matches(source_memory_revision::revision(ram_identity(),proof),[] {
         for(const auto &source:witnesses) {
-            unsigned hash=2166136261u;
-            for(unsigned at=source.first;at<source.last;++at)hash=(hash^PS2_RAM[at])*16777619u;
+            unsigned hash=ram_source_hash(source.first,source.last-source.first);
             if(hash!=source.hash)return false;
         }
         return true;

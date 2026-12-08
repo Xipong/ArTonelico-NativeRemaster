@@ -30,11 +30,9 @@ inline bool source_matches(Writer writer=Writer::sprite) noexcept {
     const auto source=sources[index];
     static std::array<source_memory_revision::CachedCheck,std::size(sources)> checks;
     return checks[index].matches(source_memory_revision::revision(ram_identity(),source.proof),[source] {
-        unsigned hash=2166136261u;
-        for (unsigned i=0;i<source.bytes;++i) hash=(hash^PS2_RAM[source.first+i])*16777619u;
+        unsigned hash=ram_source_hash(source.first,source.bytes);
         if(source.proof==source_memory_revision::Proof::ui_quad_texture) {
-            unsigned transform=2166136261u;
-            for(unsigned i=0x113784;i<0x1137f4;++i)transform=(transform^PS2_RAM[i])*16777619u;
+            unsigned transform=ram_source_hash(0x113784,0x1137f4-0x113784);
             if(transform!=0xd4f0527cu)return false;
         }
         return hash==source.hash && (source.proof!=source_memory_revision::Proof::ui_quad_texture ||

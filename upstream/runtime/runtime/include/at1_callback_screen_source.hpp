@@ -27,8 +27,7 @@ inline void authenticate() {
     static source_memory_revision::CachedCheck check;
     if(!check.matches(source_memory_revision::revision(ram_identity(),source_memory_revision::Proof::callback_screen),[]{
         for(const auto &w:witnesses) {
-            unsigned hash=2166136261u;
-            for(unsigned at=w.first;at<w.last;++at)hash=(hash^PS2_RAM[at])*16777619u;
+            unsigned hash=ram_source_hash(w.first,w.last-w.first);
             if(hash!=w.hash)return false;
         }
         return true;

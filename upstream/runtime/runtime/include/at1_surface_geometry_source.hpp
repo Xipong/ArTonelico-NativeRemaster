@@ -25,8 +25,7 @@ inline void authenticate(unsigned kind) {
         source_memory_revision::covers_data(proof,0x94b570,16));
     static std::array<source_memory_revision::CachedCheck,3> checks;
     require(checks[kind].matches(source_memory_revision::revision(ram_identity(),proof),[&] {
-        const auto [first,bytes,expected]=code[kind];unsigned hash=2166136261u;
-        for(unsigned i=0;i<bytes;++i)hash=(hash^PS2_RAM[first+i])*16777619u;
+        const auto [first,bytes,expected]=code[kind];unsigned hash=ram_source_hash(first,bytes);
         if(kind==2)return hash==expected && ld64(0x40be20)==0xc400000000008001ull && ld64(0x40be28)==0xf43434343610ull;
         return hash==expected && (kind ?
             ld64(0x94b570)==0xa0aa400000008001ull && ld64(0x94b578)==0x5353535361ull :

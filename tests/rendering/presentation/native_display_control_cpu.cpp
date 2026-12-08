@@ -391,6 +391,9 @@ void queued_capture_ram() {
     // invalidated the RAM proof, but the consumer has not run at all.
     assert(deferred_ram::pending.load() && gpu::capture_attempts==0);
     assert(ram_revision::stamp(destination,2*backdrop::tile_bytes,false)>revision);
+    // A cold or invalidated source proof must not join an unrelated capture.
+    // The consumer is stopped here; an accidental whole-RAM borrow hangs.
+    assert(ram_source_hash(code,words.size())==0x5734a87du);
     st32(0x5000,0x12345678);
     assert(ld32(0x5000)==0x12345678 && ld32(0x58e058)==base);
     assert(g_ram[destination]==0x55 && g_ram[destination+backdrop::tile_bytes]==0x55);

@@ -26,13 +26,11 @@ inline void authenticate() {
     static source_memory_revision::CachedCheck check;
     if(!check.matches(source_memory_revision::revision(ram_identity(),proof),[=] {
         for(const auto &[first,bytes,expected]:code) {
-            unsigned hash=2166136261u;
-            for(unsigned i=0;i<bytes;++i)hash=(hash^PS2_RAM[first+i])*16777619u;
+            unsigned hash=ram_source_hash(first,bytes);
             if(hash!=expected)return false;
         }
         for(const auto &[first,expected]:data) {
-            unsigned hash=2166136261u;
-            for(unsigned i=0;i<16;++i)hash=(hash^PS2_RAM[first+i])*16777619u;
+            unsigned hash=ram_source_hash(first,16);
             if(hash!=expected)return false;
         }
         return true;

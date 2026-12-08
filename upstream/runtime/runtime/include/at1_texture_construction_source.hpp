@@ -13,8 +13,7 @@ inline void authenticate() {
         for(const auto &[first,bytes,expected]:std::array<std::array<unsigned,3>,3>{{
             {0x109a8c,0x4e4,0x4a4f85aa},{0x10a064,0x344,0x5efda5e1},
             {0x10ae48,0x330,0x7ec62584}}}) {
-            unsigned hash=2166136261u;
-            for(unsigned i=0;i<bytes;++i)hash=(hash^PS2_RAM[first+i])*16777619u;
+            unsigned hash=ram_source_hash(first,bytes);
             if(hash!=expected)return false;
         }
         return true;
