@@ -13,7 +13,7 @@ unsigned fill_blocks(Cpu &c) {
     if(pointer<0x3e6d30 || pointer>=kRamSize || (pointer&15) ||
        remaining<64 || remaining>kRamSize-pointer)return 0;
     constexpr unsigned words[]{0x7ce80000,0x24c6ffe0,0x24e70010,0x2cc20020,0x7ce80000,0x1040fffa,0x24e70010};
-    for(unsigned i=0;i<7;++i){unsigned value;std::memcpy(&value,PS2_RAM+0x3d5bb8+i*4,4);if(value!=words[i])return 0;}
+    if (std::memcmp(ram_access_range(0x3d5bb8, sizeof(words)), words, sizeof(words))) return 0;
     const unsigned byte=c.r[8].b[0];
     for(unsigned i=1;i<16;++i)if(c.r[8].b[i]!=byte)return 0;
     const unsigned chunks=std::min({256u,unsigned(c.budget)/7,unsigned((remaining-32)/32)});
