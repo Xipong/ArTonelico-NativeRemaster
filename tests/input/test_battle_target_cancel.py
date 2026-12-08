@@ -30,7 +30,7 @@ int main(int argc,char **argv){try{
  check(argc==2,"ELF");std::ifstream file(argv[1],std::ios::binary);std::vector<char> elf((std::istreambuf_iterator<char>(file)),{});
  check(elf.size()==9974324,"ELF size");std::memcpy(g_ram+0x100000,elf.data()+0x1000,9938616);
  bp::set_hooks({observe,pressed,count_target_focus,
-   [](Cpu&c,unsigned p){return co.selector_cancel_pressed(c,{g_ram,kRamSize},p);},nullptr,nullptr,battle_body_drawn});
+   [](Cpu&c,unsigned p){return checked_guest_selector(c,p,true);},nullptr,nullptr,battle_body_drawn});
  check(co.bind_cold_boot(bp::retail_sha256),"ELF binding");
  transport.publish_environment({true,true,false,7});
  for(int selected:{0,1}){

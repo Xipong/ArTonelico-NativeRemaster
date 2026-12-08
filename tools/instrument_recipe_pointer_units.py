@@ -87,7 +87,8 @@ def desktop_original(name, current):
         expected = current
     elif name == 'unit_0007.cpp':
         raw = current.removeprefix(pointer.DESKTOP_INCLUDE)
-        replacement = f'    set32(c.r[15], {pointer.DESKTOP_SESSION}.selector_pressed(c, {pointer.MUTABLE_RAM}, ld32((c.r[15].w[0] - 5584u))));\n'
+        operand = 'ld32((c.r[15].w[0] - 5584u))'
+        replacement = f"    set32(c.r[15], {pointer.desktop_selector_read('selector_pressed', operand)});\n"
         raw = raw.replace(replacement, pointer.READ)
         expected = pointer.DESKTOP_INCLUDE + raw.replace(pointer.READ_PREFIX+pointer.READ+pointer.AND, pointer.READ_PREFIX+replacement+pointer.AND, 1)
     elif name in dialogue.UNIT_SHA256:
@@ -126,13 +127,12 @@ def desktop_selector_original(current):
         if predecessor.count(anchor) != 1:
             raise ValueError('exact desktop Recipe selector hook drift')
         predecessor = predecessor.replace(anchor, f'L_{pc:08X}:\n', 1)
-    for method, ram, expressions in (
-            ('selector_cancel_pressed', 'std::span<std::uint8_t>', ('ld32((c.r[15].w[0] - 5584u))',)),
-            ('shop_quantity_pressed', 'std::span<const std::uint8_t>',
-             ('ld32((c.r[15].w[0] - 5584u))', 'ld32((c.r[14].w[0] + 8u))'))):
-        for expression in expressions:
-            wrapped = f'ps2::at1_desktop_pointer::session().{method}(c, {ram}(ps2::PS2_RAM, ps2::kRamSize), {expression})'
-            predecessor = predecessor.replace(wrapped, expression)
+    import instrument_pointer_units as pointer
+    operand = 'ld32((c.r[15].w[0] - 5584u))'
+    predecessor = predecessor.replace(pointer.desktop_selector_read('selector_cancel_pressed', operand), operand)
+    for expression in (operand, 'ld32((c.r[14].w[0] + 8u))'):
+        wrapped = f'ps2::at1_desktop_pointer::session().shop_quantity_pressed(c, std::span<const std::uint8_t>(ps2::PS2_RAM, ps2::kRamSize), {expression})'
+        predecessor = predecessor.replace(wrapped, expression)
     raw = desktop_original(name, predecessor)
     if transform_unit(name, predecessor, desktop_modal=True) != current:
         raise ValueError('complete desktop Recipe selector replay drift')
@@ -187,7 +187,8 @@ def transform_unit(name, text, *, desktop_modal=False):
             a,b=text.index('L_0011E8F0:\n'),text.index('L_0011E934:\n')
             body=text[a:b];old='ld32((c.r[15].w[0] - 5584u))'
             if body.count(old)!=1:raise ValueError('exact Shop selector cancel read drift')
-            body=body.replace(old,'ps2::at1_desktop_pointer::session().selector_cancel_pressed(c, std::span<std::uint8_t>(ps2::PS2_RAM, ps2::kRamSize), '+old+')')
+            import instrument_pointer_units as pointer
+            body=body.replace(old,pointer.desktop_selector_read('selector_cancel_pressed', old))
             text=text[:a]+body+text[b:]
             a,b=text.index('L_0011F7E4:\n'),text.index('L_0011FA80:\n')
             body=text[a:b]

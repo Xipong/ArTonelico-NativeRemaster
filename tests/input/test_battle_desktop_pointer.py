@@ -69,7 +69,17 @@ void observe(Cpu &c,bp::Seam seam){
  }});
  if(after_observe)after_observe(c,seam);
 }
-unsigned pressed(Cpu &c,unsigned original){return co.selector_pressed(c,{g_ram,kRamSize},original);}
+unsigned checked_guest_selector(Cpu &c,unsigned original,bool cancel){
+ constexpr auto unrelated=kRamSize-32;
+ bool completed=false;
+ const auto pending=defer_ram_write(unrelated,1,[&](std::uint8_t *guest){*guest=0x6a;completed=true;});
+ const auto operand=cancel?co.selector_cancel_pressed(c,original):co.selector_pressed(c,original);
+ const bool joined=completed;
+ ram_observe_through(pending);
+ check(!joined&&completed,"battle selector joined an unrelated deferred RAM write");
+ return operand;
+}
+unsigned pressed(Cpu &c,unsigned original){return checked_guest_selector(c,original,false);}
 void setup_cpu(){
  using namespace ps2::kernel;
  stopped=false;pending_hw=dispatch_mode=0;
@@ -310,7 +320,9 @@ void target_kernel_proof(const std::vector<char>&elf){
 int main(int argc,char **argv){try{
  check(argc==2||argc==3,"ELF and optional source fault");std::ifstream file(argv[1],std::ios::binary);std::vector<char> elf((std::istreambuf_iterator<char>(file)),{});
  check(elf.size()==9974324,"ELF size");std::memcpy(g_ram+0x100000,elf.data()+0x1000,9938616);
- bp::set_hooks({observe,pressed,count_target_focus,nullptr,nullptr,nullptr,battle_body_drawn,primitive_drawn});check(co.bind_cold_boot(bp::retail_sha256),"actual SHA binding");
+ bp::set_hooks({observe,pressed,count_target_focus,
+     [](Cpu &c,unsigned original){return checked_guest_selector(c,original,true);},
+     nullptr,nullptr,battle_body_drawn,primitive_drawn});check(co.bind_cold_boot(bp::retail_sha256),"actual SHA binding");
 #ifdef AT1_BATTLE_SDL_HOST
  sdl_battle_host();co.cancel();return 0;
 #endif

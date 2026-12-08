@@ -2462,8 +2462,21 @@ void Coordinator::items_observe(Cpu &c, std::uint32_t pc, std::span<const std::u
         items_pending_=true; items_pending_frame_=command.frame; return;
     }
 }
-std::uint32_t Coordinator::selector_pressed(Cpu&c,std::span<std::uint8_t> ram,std::uint32_t original){return selector_operand(c,ram,original,false);}
-std::uint32_t Coordinator::selector_cancel_pressed(Cpu&c,std::span<std::uint8_t> ram,std::uint32_t original){return selector_operand(c,ram,original,true);}
+namespace {
+std::span<std::uint8_t> borrow_guest_selector_ram() { return {ram_access_all(),kRamSize}; }
+}
+std::uint32_t Coordinator::selector_pressed(Cpu &c,std::span<std::uint8_t> ram,std::uint32_t original) {
+    return selector_operand(c,ram,ram,nullptr,original,false);
+}
+std::uint32_t Coordinator::selector_cancel_pressed(Cpu &c,std::span<std::uint8_t> ram,std::uint32_t original) {
+    return selector_operand(c,ram,ram,nullptr,original,true);
+}
+std::uint32_t Coordinator::selector_pressed(Cpu &c,std::uint32_t original) {
+    return selector_operand(c,guest_source_ram(),{},borrow_guest_selector_ram,original,false);
+}
+std::uint32_t Coordinator::selector_cancel_pressed(Cpu &c,std::uint32_t original) {
+    return selector_operand(c,guest_source_ram(),{},borrow_guest_selector_ram,original,true);
+}
 std::uint32_t Coordinator::battle_ring_read(Cpu&c,SourceRam ram,std::uint32_t original,std::uint32_t pc){
     frame_boundary(ram);
     if(owner_!=Owner::battle||battle_identity_.stage!=at1_battle_pointer::Stage::command||!battle_pending_)return original;
@@ -2504,7 +2517,14 @@ std::uint32_t Coordinator::battle_navigation_pressed(Cpu &c,SourceRam ram,std::u
     if(owner_!=Owner::battle)return original;
     return battle_selector_operand(c,ram,original,false,down?0x1e27d4u:0x1e2754u);
 }
-std::uint32_t Coordinator::selector_operand(Cpu &c, std::span<std::uint8_t> ram, std::uint32_t original,bool cancelling) {
+std::uint32_t Coordinator::selector_operand(Cpu &c,SourceRam ram,std::span<std::uint8_t> write,
+                                            SelectorBorrow borrow,std::uint32_t original,bool cancelling) {
+    // Choice and crafting still write through their native focus bridges.
+    // Observing a pad operand must not acquire that legacy mutable borrow.
+    const auto writable=[&] {
+        if(borrow) {write=borrow();borrow=nullptr;}
+        return write;
+    };
     frame_boundary(ram);
     if(cancelling&&owner_!=Owner::battle&&owner_!=Owner::recipe&&owner_!=Owner::main_menu&&owner_!=Owner::shop&&owner_!=Owner::items_target&&owner_!=Owner::items_confirmation&&owner_!=Owner::items)return original;
     if(owner_==Owner::shop) {
@@ -2612,9 +2632,9 @@ std::uint32_t Coordinator::selector_operand(Cpu &c, std::span<std::uint8_t> ram,
             if (command.action!=desktop_input::PointerAction::activate || command.x<0 || command.x>=65536 ||
                 command.y<0 || command.y>=65536) continue;
             at1_pointer::Event event{at1_pointer::EventKind::primary_down,double(command.x),double(command.y),choice_presented_.frame,environment_.revision()};
-            if (choice_bridge_.handle(event,choice_presented_,binding,ram,c.r[4].w[0]).kind!=at1_pointer::ActionKind::focus) continue;
+            if (choice_bridge_.handle(event,choice_presented_,binding,writable(),c.r[4].w[0]).kind!=at1_pointer::ActionKind::focus) continue;
             event.kind=at1_pointer::EventKind::primary_up;
-            const auto action=choice_bridge_.handle(event,choice_presented_,binding,ram,c.r[4].w[0]);
+            const auto action=choice_bridge_.handle(event,choice_presented_,binding,writable(),c.r[4].w[0]);
             if (action.kind==at1_pointer::ActionKind::confirm) {
                 at1_input_prompts::accepted_input(at1_input_prompts::Device::keyboard_mouse);
                 consumed_choice_=binding.generation; revoke(); return action.pressed_mask;
@@ -2667,9 +2687,9 @@ std::uint32_t Coordinator::selector_operand(Cpu &c, std::span<std::uint8_t> ram,
         // its PRE-entry call stack; the semantic bridge checks the real caller.
         const at1_crafting_pointer::SelectorCall call{0x11e830,c.r[4].w[0],c.r[29].w[0]+16,c.r[31].w[0]};
         at1_pointer::Event event{at1_pointer::EventKind::primary_down,double(command.x),double(command.y),presented_.frame,environment_.revision()};
-        if (menu_.handle(event,presented_,live,ram,call).kind!=at1_pointer::ActionKind::focus) continue;
+        if (menu_.handle(event,presented_,live,writable(),call).kind!=at1_pointer::ActionKind::focus) continue;
         event.kind=at1_pointer::EventKind::primary_up;
-        const auto action=menu_.handle(event,presented_,live,ram,call);
+        const auto action=menu_.handle(event,presented_,live,writable(),call);
         if (action.kind==at1_pointer::ActionKind::confirm) {
             at1_input_prompts::accepted_input(at1_input_prompts::Device::keyboard_mouse);
             consumed_menu_=live.generation; revoke(); return action.pressed_mask;

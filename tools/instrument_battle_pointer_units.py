@@ -178,7 +178,7 @@ def selector_predecessor(current):
             raise ValueError('exact battle selector ring operand drift')
         predecessor = predecessor.replace(wrapped, operand, 1)
     import instrument_pointer_units as pointer
-    desktop = f'{pointer.DESKTOP_SESSION}.selector_pressed(c, {pointer.MUTABLE_RAM}, {operand})'
+    desktop = pointer.desktop_selector_read('selector_pressed', operand)
     for read in (operand, desktop):
         wrapped = f'    set32(c.r[15], {SESSION}::scoped_read(c, {read}));\n'
         if predecessor.count(wrapped) != 1:

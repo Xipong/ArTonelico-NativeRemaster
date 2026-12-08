@@ -62,7 +62,9 @@ def test_exact_composition_reversible_and_drift_refused(transformed,tmp_path,des
             for pc,(unit,_) in {**pointer.LABELS,**pointer.MENU_LABELS}.items():
                 if unit==path.name:
                     text=text.replace(pointer.call(pc).replace(pointer.SESSION,pointer.DESKTOP_SESSION),'')
-            text=text.replace(f'    set32(c.r[15], {pointer.DESKTOP_SESSION}.selector_pressed(c, {pointer.MUTABLE_RAM}, ld32((c.r[15].w[0] - 5584u))));\n',pointer.READ)
+            operand = 'ld32((c.r[15].w[0] - 5584u))'
+            read = pointer.desktop_selector_read('selector_pressed', operand)
+            text=text.replace(f'    set32(c.r[15], {read});\n',pointer.READ)
             assert text.encode()==path.read_bytes()
         elif path.name in pointer.FIELD_UNITS:
             text=(last/path.name).read_text().removeprefix(pointer.DESKTOP_INCLUDE)
@@ -163,7 +165,8 @@ namespace ps2 { void slow_ld128(std::uint32_t,Reg128&){throw std::runtime_error(
     # The legacy fixture pipeline stops before that pass, so reproduce its exact seam.
     cancel_read='    set32(c.r[15], ld32((c.r[15].w[0] - 5584u)));\n    c.r[15].d[0] = c.r[15].d[0] & 16384ull;'
     assert selector.count(cancel_read)==1
-    selector=selector.replace(cancel_read,cancel_read.replace('ld32((c.r[15].w[0] - 5584u))','ps2::at1_desktop_pointer::session().selector_cancel_pressed(c, std::span<std::uint8_t>(ps2::PS2_RAM, ps2::kRamSize), ld32((c.r[15].w[0] - 5584u)))'))
+    operand = 'ld32((c.r[15].w[0] - 5584u))'
+    selector=selector.replace(cancel_read,cancel_read.replace(operand,pointer.desktop_selector_read('selector_cancel_pressed', operand)))
     source+=wrap('native_confirm',selector)
     source+=wrap('native_main_result',part((out/'unit_006F.cpp').read_text(),0x2bf5b0,0x2bf5dc))
     # Actual result=2 branch and native cleanup/unwind; cleanup callees are explicit boundaries.

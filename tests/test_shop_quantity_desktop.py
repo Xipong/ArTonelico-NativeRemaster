@@ -14,7 +14,8 @@ def main():
  for u in src:
   expected=(recipe.UNIT_SHA256|recipe.TARGET_UNIT_SHA256).get(f'unit_{u}.cpp',old.PINS.get(u))
   assert hashlib.sha256(src[u].encode()).hexdigest()==expected,u
- replacement=f'    set32(c.r[15], {pointer.DESKTOP_SESSION}.selector_pressed(c, {pointer.MUTABLE_RAM}, ld32((c.r[15].w[0] - 5584u))));\n'
+ read=pointer.desktop_selector_read('selector_pressed','ld32((c.r[15].w[0] - 5584u))')
+ replacement=f'    set32(c.r[15], {read});\n'
  before=pointer.DESKTOP_INCLUDE+src['0007'].replace(pointer.READ_PREFIX+pointer.READ+pointer.AND,pointer.READ_PREFIX+replacement+pointer.AND,1)
  src['0007']=recipe.transform_unit('unit_0007.cpp',before,desktop_modal=True)
  src['0082']=recipe.transform_unit('unit_0082.cpp',src['0082'],desktop_modal=True)
@@ -36,7 +37,7 @@ def main():
  with tempfile.TemporaryDirectory() as td:
   td=Path(td);p=td/'quantity.cpp';p.write_text(cpp);exe=td/'quantity'
   modules=('at1_pointer','at1_pointer_runtime','at1_crafting_pointer','at1_dialogue_pointer','at1_recipe_pointer','at1_items_pointer','at1_items_categories','at1_items_confirmation','at1_items_target','at1_battle_pointer','at1_input_prompts','at1_desktop_pointer','at1_system_menu','at1_widescreen','at1_shop_pointer')
-  subprocess.run([*shlex.split(os.environ.get('CXX','g++ -mavx2')),'-std=c++20','-O0','-g','-Wno-attributes','-ffunction-sections','-fdata-sections','-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie','-pthread','-I'+str(ROOT/'native'),'-I'+str(ROOT/'upstream/runtime/runtime/include'),'-I'+str(ROOT/'upstream/runtime/host'),'-DAT1_KERNEL_CPP="'+str(ROOT/'upstream/runtime/runtime/src/kernel.cpp')+'"',str(p),*[str(ROOT/'native'/(n+'.cpp')) for n in modules],'-Wl,--gc-sections','-o',str(exe)],check=True,timeout=240)
+  subprocess.run([*shlex.split(os.environ.get('CXX','g++ -mavx2')),'-std=c++20','-O0','-g','-Wno-attributes','-ffunction-sections','-fdata-sections','-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie','-pthread','-I'+str(ROOT/'native'),'-I'+str(ROOT/'upstream/runtime/runtime/include'),'-I'+str(ROOT/'upstream/runtime/engine/include'),'-I'+str(ROOT/'upstream/runtime/host'),'-DAT1_KERNEL_CPP="'+str(ROOT/'upstream/runtime/runtime/src/kernel.cpp')+'"',str(p),*[str(ROOT/'native'/(n+'.cpp')) for n in modules],'-Wl,--gc-sections','-o',str(exe)],check=True,timeout=240)
   subprocess.run([str(exe),str(elf)],check=True,timeout=30)
 
 
