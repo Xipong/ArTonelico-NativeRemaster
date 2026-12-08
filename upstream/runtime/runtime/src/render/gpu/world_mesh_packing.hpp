@@ -12,6 +12,7 @@
 #include <cstring>
 #include <limits>
 #include <numeric>
+#include <utility>
 #include <vector>
 #include <span>
 
@@ -117,6 +118,10 @@ public:
         return (metadata_words_+(traits.arity==3 ? compact_ordinals_.size() : 1u)+3u)&~std::size_t(3);
     }
     unsigned vertex_count() const noexcept {return traits.arity*primitive_count_;}
+
+    std::vector<std::uint32_t> take_rigid_ordinals() && noexcept {
+        return std::move(compact_ordinals_);
+    }
 
     bool rectangle_pair() const {
         using Topology=scene_source::WorldTopology;

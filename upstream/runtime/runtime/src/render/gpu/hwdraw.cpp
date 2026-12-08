@@ -1828,10 +1828,16 @@ struct WorldLineClip {
 struct WorldMesh : WorldMeshTraits {
     std::shared_ptr<const scene_source::WorldGeometry> source;
     WorldLineClip line_clip;
+    std::vector<std::uint32_t> rigid_ordinals;
     SceneBuffer storage,indices;
     std::uint32_t count{},local_words{};
     mutable std::unique_ptr<WorldFloorClip> floor_clip;
     mutable std::shared_ptr<SceneBindings> uv_bindings;
+
+    unsigned rigid_ordinal(unsigned index) const noexcept {
+        assert(index<rigid_triangles);
+        return remapped_triangles ? rigid_ordinals[index] : index;
+    }
 };
 struct WorldImage {
     SceneReplacement source;
@@ -6563,7 +6569,7 @@ std::shared_ptr<const live::WorldImage> resident_world_image(const SceneWorldDra
 }
 
 std::shared_ptr<const live::WorldMesh> retain_world_mesh(
-        const std::shared_ptr<const scene_source::WorldGeometry> &source,const WorldMeshPack &packed,
+        const std::shared_ptr<const scene_source::WorldGeometry> &source,WorldMeshPack &&packed,
         const live::SceneBuffer &storage,std::uint32_t first_word) {
     using namespace live;
     auto mesh=std::make_shared<WorldMesh>();
@@ -6573,6 +6579,7 @@ std::shared_ptr<const live::WorldMesh> retain_world_mesh(
     mesh->storage=storage;
     mesh->local_words=first_word;
     mesh->count=packed.vertex_count();
+    mesh->rigid_ordinals=std::move(packed).take_rigid_ordinals();
     const auto pattern=world_index_pattern(source->topology);
     auto &stream=world_index_streams[static_cast<unsigned>(pattern)];
     if (mesh->count>stream.capacity) {
@@ -6596,7 +6603,7 @@ std::shared_ptr<const live::WorldMesh> resident_mesh(
     world_geometry_pages.make_room(LV.ctx.device,packed.size());
     const auto reservation=world_geometry_pages.reserve(packed.size());
     packed.pack(reservation.words);
-    return retain_world_mesh(geometry,packed,reservation.storage,reservation.first_word);
+    return retain_world_mesh(geometry,std::move(packed),reservation.storage,reservation.first_word);
 }
 }
 
@@ -10455,15 +10462,14 @@ struct VisualWorldUploads {
         }
         if (solid) size|=65536u;
         visible_triangles.clear();
-        for (unsigned first=0;first<node.mesh->count;first+=3) {
+        // The resident mesh already discarded coincident XYZ. Its surviving
+        // source ordinals retain strip winding and original vertex attributes.
+        for (unsigned triangle=0;triangle<node.mesh->rigid_triangles;++triangle) {
+            const auto ordinal=node.mesh->rigid_ordinal(triangle);
+            const auto first=ordinal*3u;
             std::array<unsigned,3> idx;
             for (unsigned i=0;i<3;++i) idx[i]=world_source_index(topology,first+i);
-            const auto same=[&](unsigned i,unsigned j) {
-                const auto first=geometry.vertex(idx[i]).local,second=geometry.vertex(idx[j]).local;
-                return !std::memcmp(first.data(),second.data(),3*sizeof(float));
-            };
-            if(same(0,1)||same(0,2)||same(1,2)) continue;
-            const bool odd=topology==WorldIndexPattern::strip && ((first/3)&1u);
+            const bool odd=topology==WorldIndexPattern::strip && (ordinal&1u);
             auto control=flags|unsigned(odd)*8u;
             const auto &pa=projected[idx[0]],&pb=projected[idx[1]],&pc=projected[idx[2]];
             if (!pa.valid || !pb.valid || !pc.valid) return {};

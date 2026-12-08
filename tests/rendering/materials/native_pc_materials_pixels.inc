@@ -1069,20 +1069,25 @@ void repeat_modulate_pixels(unsigned depth_format) {
             }
             if (g_gpu.world_indirect && g_gpu.pc_dual_source && g_gpu.map_ordered_local) {
                 using Topology=scene_source::WorldTopology;
+                using View=scene_source::WorldGeometry::VertexView;
                 const auto original_prim=item.source.prim;
                 for (auto topology:{Topology::triangles,Topology::strip,Topology::fan}) {
-                    auto geometry=std::make_shared<scene_source::WorldGeometry>(*mesh);
-                    geometry->topology=topology;
                     // The strip omits one leading and two interior triangles.
                     // Its first survivor retains the odd original winding.
                     const auto corners=topology==Topology::triangles ? std::vector<unsigned>{0,0,1,0,1,2,3,4,5} :
                         topology==Topology::strip ? std::vector<unsigned>{0,0,2,1,4,4,2,0,1} : std::vector<unsigned>{0,0,1,4,2};
-                    geometry->count=unsigned(corners.size());
-                    for (unsigned i=0;i<geometry->count;++i) {
-                        auto &v=geometry->vertices[i];v=mesh->vertices[corners[i]];
+                    auto table=std::make_shared<View::Table>();
+                    table->reserve(corners.size());
+                    for (unsigned i=0;i<corners.size();++i) {
+                        auto &v=table->emplace_back(mesh->vertex(corners[i]));
                         v.extra={40.f+7*i,72.f+11*i,153.f-3*i,65.f+9*i};
                         v.uv={float(i)/8,1.f-float(i)/7};
                     }
+                    auto view=std::make_shared<View>(table,true,0,table->size());
+                    auto geometry=std::make_shared<scene_source::WorldGeometry>(std::move(view));
+                    geometry->revision=mesh->revision;
+                    geometry->topology=topology;
+                    geometry->count=unsigned(corners.size());
                     item.source.geometry=geometry;
                     item.source.prim=(original_prim&~7u)|unsigned(topology);item.state.prim=item.source.prim;
                     ++item.source.resource;
