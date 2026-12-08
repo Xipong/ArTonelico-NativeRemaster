@@ -28,17 +28,17 @@ struct Popup {
     bool operator==(const Popup &) const = default;
 };
 namespace detail {
-inline bool range(std::span<const std::uint8_t> ram, std::uint32_t p, std::uint64_t n) {
+inline bool range(::at1::source_ui::SourceRamView ram, std::uint32_t p, std::uint64_t n) {
     return std::uint64_t(p)+n<=ram.size() && std::uint64_t(p)+n<=(std::uint64_t(1)<<32);
 }
-inline std::uint16_t u16(std::span<const std::uint8_t> ram,std::uint32_t p) {
+inline std::uint16_t u16(::at1::source_ui::SourceRamView ram,std::uint32_t p) {
     return std::uint16_t(ram[p])|(std::uint16_t(ram[p+1])<<8);
 }
-inline std::uint32_t u32(std::span<const std::uint8_t> ram,std::uint32_t p) {
+inline std::uint32_t u32(::at1::source_ui::SourceRamView ram,std::uint32_t p) {
     return std::uint32_t(u16(ram,p))|(std::uint32_t(u16(ram,p+2))<<16);
 }
 }
-inline std::optional<Selection> observe_selector(std::span<const std::uint8_t> ram,
+inline std::optional<Selection> observe_selector(::at1::source_ui::SourceRamView ram,
                                                 std::uint32_t widget, const SelectorSpec &spec) {
     // The selector reserves exactly 1024 bytes for per-cell state before its metadata.
     const auto cells=std::uint64_t(spec.rows)*spec.columns;
@@ -52,7 +52,7 @@ inline std::optional<Selection> observe_selector(std::span<const std::uint8_t> r
     value.cell=value.row*spec.columns+value.column;
     return value;
 }
-inline std::optional<Popup> observe_popup(std::span<const std::uint8_t> ram,
+inline std::optional<Popup> observe_popup(::at1::source_ui::SourceRamView ram,
                                          std::uint32_t popup,const PopupSpec &spec) {
     if(!detail::range(ram,popup,1080))return {};
     if(detail::u32(ram,popup)!=spec.resource||detail::u32(ram,popup+12)!=spec.selector.rows||

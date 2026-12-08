@@ -329,13 +329,13 @@ Coordinator::KeyboardMenuBinding Coordinator::keyboard_menu_binding(std::span<co
            u32(ram,o+432+i*4)!=spec->stages[i].update) return {};
     return {o,equipment_generation_,top.scope,((shop||indexed||formation||keyboard_menu_owner_==Owner::help||keyboard_menu_owner_==Owner::install)?u16(ram,o):0u)|(indexed&&cards_extra_scope_?(0x10000u|(u32(ram,title_session_.object()+2408)<<20)):0u)};
 }
-std::uint64_t Coordinator::title_load_scope(std::span<const std::uint8_t> ram, std::uint32_t entry_stack) const {
+std::uint64_t Coordinator::title_load_scope(SourceRam ram, std::uint32_t entry_stack) const {
     const auto &frame=framework_[0];
     const ::at1::source_ui::TitleLoadSourceContext context{
         menu_depth_,framework_depth_,{frame.object,frame.stack,frame.scope,frame.caller,frame.initial_stage}};
     return ::at1::source_ui::observe_title_load_scope(ram,context,entry_stack);
 }
-Coordinator::KeyboardMenuBinding Coordinator::title_binding(std::span<const std::uint8_t> ram) const {
+Coordinator::KeyboardMenuBinding Coordinator::title_binding(SourceRam ram) const {
     const auto &frame=framework_[0];
     const ::at1::source_ui::TitleSourceContext context{
         title_session_.object(),title_session_.entry(),title_session_.ready(),title_session_.child_pending(),

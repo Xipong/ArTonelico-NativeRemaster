@@ -20,10 +20,11 @@ struct SurfaceImage {
     bool surround{};
     ::at1::display_resources::RasterLease raster{};
     ::at1::display_resources::RasterGrid grid{::at1::display_resources::RasterGrid::physical};
+    std::shared_ptr<const ::at1::display_resources::BackdropSnapshot> pending{};
     bool valid() const noexcept {
         return resources && target && (target==resources->colors[0] || target==resources->colors[1]) &&
             width==resources->spec.width && height==resources->spec.height &&
-            (raster ? !pixels : pixels && pixels->size()==std::size_t(width)*height);
+            (pending ? !pixels && !raster : raster ? !pixels : pixels && pixels->size()==std::size_t(width)*height);
     }
 };
 using SurfaceSubmit=bool (*)(Cpu &,const SurfaceImage &);
@@ -56,6 +57,43 @@ struct BackdropCapture {
     }
 };
 inline BackdropCapture backdrop_capture,previous_capture;
+// Producer-side provenance of the current bank. A subscribed revision is
+// checked before each logical capture write and stamped after that write.
+// Thus neither writes between spans nor later CPU/DMA edits can be hidden
+// by restamping the completed frame. An ambiguous epoch/owner falls back
+// to the existing byte observer, never to an unrelated raster.
+struct PendingBackdrop {
+    using Snapshot=::at1::display_resources::BackdropSnapshot;
+    ::at1::display_resources::Lease resources;
+    std::shared_ptr<Snapshot> snapshot;
+    unsigned base{};
+    std::uint64_t revision{};
+    bool menu{};
+    bool unchanged(const ::at1::display_resources::Lease &lease,unsigned buffer) const {
+        return snapshot && lease && resources==lease && base==buffer && revision &&
+            lease->epoch==scene_source::world_epoch.load(std::memory_order_acquire) &&
+            ram_revision::stamp(base+current_offset,rgb_bytes,false)==revision;
+    }
+    void before(const ::at1::display_resources::CaptureSpan &span,unsigned buffer,bool density) {
+        if(!span.first_tile) {
+            *this={span.resources,std::make_shared<Snapshot>(),buffer,
+                   ram_revision::stamp(buffer+current_offset,rgb_bytes,true),density};
+        } else if(!unchanged(span.resources,buffer)) {
+            *this={};
+        } else menu=menu && density;
+    }
+    void after(const ::at1::display_resources::CaptureSpan &span,
+               const std::shared_ptr<const ::at1::display_resources::CaptureReceipt> &receipt) {
+        if(!snapshot)return;
+        if(!snapshot->append(span.first_tile,span.count,receipt)) {*this={};return;}
+        revision=ram_revision::stamp(base+current_offset,rgb_bytes,false);
+    }
+    std::shared_ptr<const Snapshot> image(const ::at1::display_resources::Lease &lease,unsigned buffer) const {
+        return unchanged(lease,buffer) && snapshot->complete() ? snapshot : nullptr;
+    }
+};
+inline PendingBackdrop pending_backdrop;
+
 // 1348D0 copies current into old before starting another capture. Artwork
 // packing can also replace current. Either bank may then be edited by the EE.
 // The deferred RAM materializer invokes this inner transition in source
@@ -66,21 +104,25 @@ inline void finish_current_capture() {
     backdrop_capture={};
 }
 inline void end_current_capture() {
+    pending_backdrop={};
     ram_observe_all();
     finish_current_capture();
 }
 inline ::at1::display_resources::RasterLease captured_band(const ::at1::display_resources::Lease &resources,
         unsigned base,unsigned band,bool old,std::shared_ptr<const ::at1::display_resources::CapturePixels> *tiles=nullptr) {
-    ram_observe_all(); // capture metadata is published by the ordered write owner
     constexpr auto extent=width*band_height*3;
     const auto offset=old ? old_offset : current_offset;
     if(band>=height/band_height || base>kRamSize-offset-rgb_bytes)return {};
     const auto address=base+offset+band*extent;
+    // The old bank may be read while a capture into the current bank is
+    // pending. Observe this band only; lack of a known raster falls back to
+    // the same guest-grid bytes instead of joining another bank's writer.
+    ram_observe(address,extent);
     for(auto *capture:{&backdrop_capture,&previous_capture}) {
         if(!resources || capture->resources!=resources || capture->base!=base || capture->next!=tile_count)continue;
         if(capture->band_contents[unsigned(old)][band].check(address,extent,[&] {
             const auto bytes=capture->tiles->read();
-            return bytes.size()==rgb_bytes && !std::memcmp(bytes.data()+band*extent,PS2_RAM+address,extent);
+            return bytes.size()==rgb_bytes && !std::memcmp(bytes.data()+band*extent,ram_access_range(address,extent),extent);
         })) {
             if(tiles)*tiles=capture->tiles;
             return capture->raster;
@@ -96,15 +138,16 @@ inline PreparedBand prepared_band;
 
 inline ::at1::display_resources::RasterLease captured_backdrop(
     const ::at1::display_resources::Lease &resources,unsigned base) {
-    ram_observe_all();
+    if(base>kRamSize-current_offset-rgb_bytes)return {};
+    const auto address=base+current_offset;
+    ram_observe(address,rgb_bytes);
     auto &capture=backdrop_capture;
     if(!resources || capture.resources!=resources || capture.base!=base || capture.next!=tile_count)return {};
-    const auto address=base+current_offset;
     // A menu may update the guest RGB after a scheduler boundary or after
     // capture completes. Admit the native raster only for those exact bytes.
     const bool match=capture.contents.check(address,rgb_bytes,[&] {
         const auto captured=capture.tiles->read();
-        return captured.size()==rgb_bytes && !std::memcmp(captured.data(),PS2_RAM+address,rgb_bytes);
+        return captured.size()==rgb_bytes && !std::memcmp(captured.data(),ram_access_range(address,rgb_bytes),rgb_bytes);
     });
     return match ? capture.raster : nullptr;
 }
@@ -235,13 +278,7 @@ struct SurfacePixels {
     auto read(unsigned address) {
         auto decode=[&] {
             auto next=std::make_shared<std::vector<std::uint32_t>>(width*height);
-            for(unsigned y=0;y<height;++y)for(unsigned col=0;col<columns;++col) {
-                const auto offset=((y/tile)*columns+col)*tile_bytes+(y%tile)*tile*3;
-                const auto *rgb=PS2_RAM+address+offset;
-                auto *row=next->data()+y*width+col*tile;
-                for(unsigned x=0;x<tile;++x,rgb+=3)
-                    row[x]=rgb[0]|(unsigned(rgb[1])<<8)|(unsigned(rgb[2])<<16);
-            }
+            decode_surface(ram_access_range(address,rgb_bytes),next->data());
             words=std::move(next);
             return true;
         };
@@ -258,7 +295,7 @@ inline SurfacePixels surface_pixels;
 // can restore the same stack and source addresses with different pixels.
 inline void retire_capture() {
     ram_observe_all();
-    backdrop_capture={};previous_capture={};
+    backdrop_capture={};previous_capture={};pending_backdrop={};
     prepared_band={};
     surface_pixels={};
 }
@@ -282,10 +319,11 @@ inline void pack_rgb(Cpu &c) {
     if(ram_address::offset(c.r[4].w[0])!=address)
         throw std::runtime_error("Native backdrop decoded image owner changed");
     end_current_capture();prepared_band={};
+    auto *bytes=ram_access_range(address,count*4);
     note_ram_write(address,count*3);
     for(unsigned i=0;i<count;++i) {
-        const auto *from=PS2_RAM+address+i*4;
-        auto *to=PS2_RAM+address+i*3;
+        const auto *from=bytes+i*4;
+        auto *to=bytes+i*3;
         const auto r=from[0],g=from[1],b=from[2];
         to[0]=r;to[1]=g;to[2]=b;
     }
@@ -305,7 +343,7 @@ struct BandPixels {
             stride=view_width;side=padding;
         }
         proof.check(address,width*band_height*3,[&] {
-            bytes=linear_image(PS2_RAM+address,band_height,stride,side);
+            bytes=linear_image(ram_access_range(address,width*band_height*3),band_height,stride,side);
             return true;
         });
         return bytes;
@@ -336,9 +374,25 @@ inline void publish_band(Cpu &c,unsigned band,bool old,bool immediate_draw=false
     constexpr unsigned records=0xc3ee40;
     const auto record=records+band*96;
     const bool adjacent=immediate_draw && ld32(record+80)==1u;
-    ram_observe_all();
-    auto raster=adjacent && !old && backdrop_capture.menu_density && view_width==band_view_width && surrounds_ui(sp) ?
+    if(!old) {
+        if(auto pending=pending_backdrop.image(resources,base)) {
+            const bool physical=adjacent && pending_backdrop.menu && view_width==band_view_width && surrounds_ui(sp);
+            ::at1::display_resources::RasterBand source{nullptr,band*band_height,side,
+                physical ? RasterGrid::physical : RasterGrid::guest,nullptr,std::move(pending)};
+            if(adjacent)prepared_band={std::move(source),sp,record};
+            else {
+                const auto submit=band_submit.load(std::memory_order_acquire);
+                if(!submit || !submit({std::move(source),view_width}))
+                    throw std::runtime_error("Native backdrop pending IMAGE publication failed");
+            }
+            at1_tim2_transfer::publications().objects[descriptor].image=true;
+            c.r[2].d[0]=0;
+            return;
+        }
+    }
+    auto raster=adjacent && !old && view_width==band_view_width && surrounds_ui(sp) ?
         captured_backdrop(resources,base) : nullptr;
+    if(!backdrop_capture.menu_density)raster.reset();
     const auto grid=raster ? RasterGrid::physical : RasterGrid::guest;
     auto tiles=backdrop_capture.tiles;
     if(!raster)raster=captured_band(resources,base,band,old,&tiles);
@@ -379,8 +433,18 @@ inline void publish_surface(Cpu &c) {
     const auto caller=ui_stack ? ld64(sp+112) : 0;
     const auto address=pixels(current_offset,width*height*3);
     const bool menu_fade=caller==0x2befd8 || caller==0x2cdd34;
-    const auto raster=captured_backdrop(resources,address-current_offset);
     using ::at1::display_resources::RasterGrid;
+    if(auto pending=pending_backdrop.image(resources,address-current_offset)) {
+        const auto grid=menu_fade && pending_backdrop.menu ? RasterGrid::physical : RasterGrid::guest;
+        const SurfaceImage value{resources,resources->colors[bank],width,height,nullptr,surround,nullptr,grid,
+                                 std::move(pending)};
+        const auto submit=surface_submit.load(std::memory_order_acquire);
+        if(!value.valid() || !submit || !submit(c,value))
+            throw std::runtime_error("Native backdrop pending surface publication failed");
+        c.r[2].d[0]=0;
+        return;
+    }
+    const auto raster=captured_backdrop(resources,address-current_offset);
     const auto grid=menu_fade && backdrop_capture.menu_density ? RasterGrid::physical : RasterGrid::guest;
     const auto image=raster ? nullptr : surface_pixels.read(address);
     const SurfaceImage value{resources,resources->colors[bank],width,height,image,surround,raster,grid};

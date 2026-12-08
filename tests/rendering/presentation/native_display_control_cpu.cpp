@@ -171,11 +171,23 @@ bool publish_image_step(const at1_tim2_transfer::Upload &upload,std::vector<std:
 // Reject unexpected work instead of simulating a renderer operation.
 void prepare_world_uv(const std::shared_ptr<scene_source::WorldUvValue> &){std::abort();}
 void retire_world_geometry(std::uint32_t,unsigned,scene_source::VisualTime){std::abort();}
-void publish_image(const at1_tim2_transfer::Upload &){std::abort();}
+bool check_pending_backdrop{};
+unsigned pending_bands{},pending_surfaces{};
+void publish_image(const at1_tim2_transfer::Upload &upload){
+    using namespace ::at1::backdrop;
+    assert(check_pending_backdrop && upload.source.object==descriptor && upload.width==band_view_width &&
+           upload.height==band_height && upload.pixels.size()==band_view_width*band_height*pixel_bytes);
+    assert(upload.pixels[0]==3 && upload.pixels[16*pixel_bytes]==4);
+    ++pending_bands;
+}
 void publish_image(const at1_tim2_transfer::Upload &,std::vector<std::uint32_t> *){std::abort();}
-void upload_surface_pixels(std::uint64_t,unsigned,unsigned,
-                           std::shared_ptr<const std::vector<std::uint32_t>>,bool,
-                           ::at1::display_resources::RasterLease,::at1::display_resources::RasterGrid){std::abort();}
+void upload_surface_pixels(std::uint64_t,unsigned width,unsigned height,
+                           std::shared_ptr<const std::vector<std::uint32_t>> words,bool,
+                           ::at1::display_resources::RasterLease raster,::at1::display_resources::RasterGrid){
+    assert(check_pending_backdrop && !raster && words && words->size()==width*height);
+    assert((*words)[0]==0x030303 && (*words)[16]==0x040404 && (*words)[width*16]==0x2b2b2b);
+    ++pending_surfaces;
+}
 void upload_surface_rgb24(std::uint64_t,unsigned,unsigned,std::span<const std::uint8_t>,bool,::at1::display_resources::RasterLease){std::abort();}
 ::at1::display_resources::CapturedTiles capture_span(const ::at1::display_resources::CaptureSpan &){std::abort();}
 unsigned capture_attempts{},capture_versions{};
@@ -426,6 +438,63 @@ void queued_capture_ram() {
     });
     assert(PS2_RAM[second]==0x33 && completions==3 &&
            g_ram[destination]==0x22 && !deferred_ram::pending.load());
+
+    // Publish a complete snapshot while the renderer is stopped. Neither
+    // surface nor IMAGE admission may observe the capture's guest bytes.
+    namespace bg=ps2::at1_backdrop_source;
+    auto resources=at1_display_source::owner.current();
+    cpu.budget=100000;
+    cpu.r[16].w[0]=destination;
+    cpu.r[17].w[0]=0;
+    source::capture_native_span(cpu,binding);
+    const auto pending=bg::pending_backdrop.image(resources,base);
+    assert(pending && deferred_ram::pending.load() && gpu::capture_versions==2);
+    (void)bg::captured_band(resources,base,0,true); // old bank cannot join the current writer
+    assert(deferred_ram::pending.load() && gpu::capture_versions==2);
+    const bg::SurfaceImage image{resources,resources->colors[1],backdrop::width,backdrop::height,
+        {},false,{},display::RasterGrid::guest,pending};
+    assert(bg::surface_submit.load()(cpu,image));
+    const display::RasterBand band{{},0,0,display::RasterGrid::guest,{},pending};
+    assert(bg::band_submit.load()({band,backdrop::band_view_width}));
+    assert(gpu::capture_versions==2 && !gpu::pending_surfaces && !gpu::pending_bands);
+    gpu::check_pending_backdrop=true;
+    while(!queue::render().empty())ps2::renderer::render_pending(false,{},1000);
+    queue::role()=queue::Role::Emulation;
+    assert(gpu::pending_surfaces==1 && gpu::pending_bands==1 && deferred_ram::pending.load());
+    assert(ld32(destination)==0x03030303);
+    assert(bg::pending_backdrop.image(resources,base)==pending);
+    // A real subsequent write invalidates admission but cannot change the
+    // already queued immutable version.
+    store_ram<std::uint8_t>(destination,0xee);
+    assert(!bg::pending_backdrop.image(resources,base));
+    assert(pending->mixed()[0]==3 && ld8(destination)==0xee);
+
+    // Normal raster reuse never asks to map guest RGB. Two ordered spans
+    // can name the same raster/storage even while packing is unfinished.
+    struct Unmapped final : display::CapturePixels {
+        std::span<const std::uint8_t> read() const override {std::abort();}
+    };
+    struct Ordered final : display::CaptureReceipt {
+        display::CapturedTiles result;
+        bool ready{};
+        bool published() const noexcept override {return ready;}
+        display::CapturedTiles await() const override {assert(ready);return result;}
+    };
+    const auto storage=std::make_shared<Unmapped>();
+    const display::RasterLease raster(storage,reinterpret_cast<const
+        ps2::renderer::gpu::hw::CapturedSceneColor *>(storage.get()));
+    const auto first=std::make_shared<Ordered>(), tail=std::make_shared<Ordered>();
+    first->result={storage,raster,0,backdrop::tile_bytes};
+    tail->result={storage,raster,backdrop::tile_bytes,backdrop::rgb_bytes-backdrop::tile_bytes};
+    display::BackdropSnapshot shared;
+    assert(shared.append(0,1,first));
+    assert(!shared.append(2,1,tail));
+    assert(shared.append(1,backdrop::tile_count-1,tail));
+    bool refused_early=false;
+    try {(void)shared.shared();} catch(const std::logic_error &) {refused_early=true;}
+    assert(refused_early);
+    first->ready=tail->ready=true;
+    assert(shared.shared().raster==raster && shared.shared().storage==storage && shared.mixed().empty());
 }
 
 void source_frames(const char *path) {

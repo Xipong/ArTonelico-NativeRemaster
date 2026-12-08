@@ -3,6 +3,7 @@
 #include "at1_display_resources.hpp"
 #include <span>
 #include <memory>
+#include <stdexcept>
 
 namespace ps2::renderer::gpu::hw { struct CapturedSceneColor; }
 
@@ -15,14 +16,16 @@ using RasterLease=std::shared_ptr<const ps2::renderer::gpu::hw::CapturedSceneCol
 // A band draw samples a rectangle of the immutable captured color while
 // retaining the original band geometry and material state.
 struct CapturePixels;
+class BackdropSnapshot;
 struct RasterBand {
     RasterLease raster;
     unsigned top{},padding{};
     RasterGrid grid{RasterGrid::physical};
     std::shared_ptr<const CapturePixels> tiles{};
-    explicit operator bool() const noexcept { return bool(raster); }
+    std::shared_ptr<const BackdropSnapshot> pending{};
+    explicit operator bool() const noexcept { return bool(raster) || bool(pending); }
     bool valid() const noexcept {
-        return raster && top<backdrop::height && top%backdrop::band_height==0 &&
+        return bool(raster)!=bool(pending) && top<backdrop::height && top%backdrop::band_height==0 &&
             (padding==0 || padding==backdrop::band_padding);
     }
     bool operator==(const RasterBand &) const = default;
@@ -35,7 +38,7 @@ struct BandImage {
     RasterBand band;
     unsigned width{};
     bool valid() const noexcept {
-        return band.valid() && band.tiles && band.grid==RasterGrid::guest &&
+        return band.valid() && (band.tiles || band.pending) && band.grid==RasterGrid::guest &&
             (width==backdrop::band_view_width || (width==2048u && !band.padding));
     }
 };
@@ -65,6 +68,7 @@ struct CapturedTiles {
 struct CaptureReceipt {
     virtual ~CaptureReceipt()=default;
     virtual CapturedTiles await() const=0;
+    virtual bool published() const noexcept {return true;}
 };
 
 // Consecutive tiles in the backdrop buffer's row-major tile order.
@@ -80,4 +84,69 @@ struct CaptureSpan {
             first_tile<backdrop::tile_count && count && count<=backdrop::tile_count-first_tile;
     }
 };
+// Immutable once published: one ordered receipt per exact guest write. Never
+// lends guest RAM to the render owner. Only that owner resolves the snapshot;
+// it has already consumed each capture marker before reaching this snapshot.
+class BackdropSnapshot {
+    struct Part {
+        unsigned count;
+        std::shared_ptr<const CaptureReceipt> receipt;
+    };
+    std::vector<Part> parts_;
+    unsigned next_{};
+    mutable bool resolved_{};
+    mutable CapturedTiles shared_;
+    mutable std::vector<std::uint8_t> mixed_;
+
+    void resolve() const {
+        if(resolved_)return;
+        if(!complete())throw std::logic_error("incomplete backdrop publication");
+        const auto result=[](const Part &part) {
+            if(!part.receipt->published())throw std::logic_error("backdrop overtook capture publication");
+            auto value=part.receipt->await();
+            if(value.length!=part.count*backdrop::tile_bytes || !value.storage)
+                throw std::logic_error("invalid backdrop capture receipt");
+            return value;
+        };
+        auto common=result(parts_.front());
+        unsigned end=static_cast<unsigned>(common.length);
+        for(std::size_t n=1;n<parts_.size();++n) {
+            const auto part=result(parts_[n]);
+            if(!common.raster || part.raster!=common.raster || part.storage!=common.storage ||
+               part.offset!=common.offset+end) {
+                common={};
+                break;
+            }
+            end+=static_cast<unsigned>(part.length);
+        }
+        // Only a complete, zero-offset capture can back descriptors that
+        // later sample absolute guest bands. Never read or map it here.
+        if(common.raster && !common.offset && end==backdrop::rgb_bytes) {
+            common.length=end;
+            shared_=std::move(common);
+        } else {
+            std::vector<std::uint8_t> bytes;
+            bytes.reserve(backdrop::rgb_bytes);
+            for(const auto &part:parts_) {
+                const auto capture=result(part);
+                const auto rgb=capture.rgb();
+                if(rgb.size()!=capture.length)throw std::logic_error("invalid backdrop capture bytes");
+                bytes.insert(bytes.end(),rgb.begin(),rgb.end());
+            }
+            mixed_=std::move(bytes);
+        }
+        resolved_=true;
+    }
+public:
+    bool append(unsigned first,unsigned count,std::shared_ptr<const CaptureReceipt> receipt) {
+        if(first!=next_ || !count || count>backdrop::tile_count-next_ || !receipt)return false;
+        parts_.push_back({count,std::move(receipt)});
+        next_+=count;
+        return true;
+    }
+    bool complete() const noexcept {return next_==backdrop::tile_count;}
+    const CapturedTiles &shared() const {resolve();return shared_;}
+    std::span<const std::uint8_t> mixed() const {resolve();return mixed_;}
+};
+
 }

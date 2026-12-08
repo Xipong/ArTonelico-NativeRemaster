@@ -84,8 +84,10 @@ inline void capture_native_span(Cpu &c,const CaptureBinding &binding) {
         // Preserve the guest write at its original logical source boundary.
         // No await here: unrelated instructions and scheduler events may
         // continue. The first overlapping RAM observation resolves it.
+        auto &pending=at1_backdrop_source::pending_backdrop;
+        pending.before(request,base,menu);
         defer_ram_write(destination,count*tile_bytes,
-            [request,base,menu,receipt=std::move(receipt)](std::uint8_t *output) {
+            [request,base,menu,receipt](std::uint8_t *output) {
                 const auto result=receipt->await();
                 const auto bytes=result.rgb();
                 if(bytes.size()!=request.count*tile_bytes)
@@ -94,6 +96,7 @@ inline void capture_native_span(Cpu &c,const CaptureBinding &binding) {
                 at1_backdrop_source::backdrop_capture.append(request,base,result,menu);
                 std::memcpy(output,bytes.data(),bytes.size());
             });
+        pending.after(request,receipt);
     } else {
         const auto consumer=capture.load(std::memory_order_acquire);
         if(!consumer)throw std::runtime_error("native capture was not accepted");

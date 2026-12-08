@@ -167,8 +167,8 @@ private:
     at1_shop_pointer::Binding shop_quantity_binding(std::span<const std::uint8_t>) const;
     at1_shop_pointer::Binding shop_binding(std::span<const std::uint8_t>) const;
     KeyboardMenuBinding keyboard_menu_binding(std::span<const std::uint8_t>) const;
-    std::uint64_t title_load_scope(std::span<const std::uint8_t>, std::uint32_t entry_stack) const;
-    KeyboardMenuBinding title_binding(std::span<const std::uint8_t>) const;
+    std::uint64_t title_load_scope(SourceRam, std::uint32_t entry_stack) const;
+    KeyboardMenuBinding title_binding(SourceRam) const;
     std::uint64_t extra_parent_scope(std::span<const std::uint8_t>,std::uint32_t) const;
     using ExtraChild=::at1::source_ui::ExtraChild;
     KeyboardMenuBinding extra_binding(std::span<const std::uint8_t>,ExtraChild child=ExtraChild::none) const;

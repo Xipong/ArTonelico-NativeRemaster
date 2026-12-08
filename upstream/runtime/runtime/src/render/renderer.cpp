@@ -1353,16 +1353,59 @@ void retire_source_images(Cpu &,std::uint64_t object) {
     }
 }
 
+// Deferred captures are complete *in FIFO order*, not necessarily on the
+// GPU. The common single-raster path only binds that immutable image. The
+// mixed-version fallback reads and decodes the guest bytes on this owner.
+::at1::display_resources::RasterBand resolve_backdrop_band(
+        ::at1::display_resources::RasterBand band,unsigned width) {
+    if(!band.pending)return band;
+    const auto pending=std::exchange(band.pending,{});
+    const auto &image=pending->shared();
+    if(image.raster) {
+        band.raster=image.raster;
+        band.tiles=image.storage;
+        return band;
+    }
+    using namespace ::at1::backdrop;
+    const auto rgb=pending->mixed();
+    const auto offset=std::size_t(band.top)*::at1::backdrop::width*pixel_bytes;
+    const auto bytes=linear_image(rgb.data()+offset,band_height,width,band.padding);
+    gpu::publish_image({{descriptor,0,0},width,band_height,1,bytes});
+    return {};
+}
+
+void render_backdrop_band(const ::at1::display_resources::BandImage &image) {
+    if(auto band=resolve_backdrop_band(image.band,image.width))
+        gpu::publish_band_image({std::move(band),image.width});
+}
+
+void render_backdrop_surface(const SurfaceUploadWork &surface) {
+    auto raster=surface.raster;
+    auto pixels=surface.pixels;
+    if(surface.pending) {
+        raster=surface.pending->shared().raster;
+        if(!raster) {
+            using namespace ::at1::backdrop;
+            const auto rgb=surface.pending->mixed();
+            auto words=std::make_shared<std::vector<std::uint32_t>>(width*height);
+            decode_surface(rgb.data(),words->data());
+            pixels=std::move(words);
+        }
+    }
+    gpu::upload_surface_pixels(surface.target.value,surface.width,surface.height,
+                               std::move(pixels),surface.surround,std::move(raster),surface.grid);
+}
+
 bool submit_band_image(const ::at1::display_resources::BandImage &image) {
     if(!gpu_on() || !image.valid())return false;
-    if(!queue::active()) {gpu::publish_band_image(image);return true;}
+    if(!queue::active()) {render_backdrop_band(image);return true;}
     return submit_preparation(image);
 }
 
 bool submit_surface_image(Cpu &,const at1_backdrop_source::SurfaceImage &source) {
     if(!gpu_on() || !source.valid())return false;
     if(!queue::active()) {
-        gpu::upload_surface_pixels(source.target.value,source.width,source.height,source.pixels,source.surround,source.raster,source.grid);
+        render_backdrop_surface(source);
         return true;
     }
     return submit_preparation(SurfaceUploadWork{source});
@@ -1595,10 +1638,10 @@ Delivery consume_world_geometry(const queue::Header &header,[[maybe_unused]] con
             } else if(const auto *value=std::get_if<::at1::display_resources::Turn>(&work.group))
                 apply_native_display(*value);
             else if(const auto *surface=std::get_if<SurfaceUploadWork>(&work.group))
-                gpu::upload_surface_pixels(surface->target.value,surface->width,surface->height,surface->pixels,surface->surround,surface->raster,surface->grid);
+                render_backdrop_surface(*surface);
             else if(const auto *turn=std::get_if<::at1::surface_resources::Turn>(&work.group))
                 apply_native_surface(*turn);
-            else gpu::publish_band_image(std::get<::at1::display_resources::BandImage>(work.group));
+            else render_backdrop_band(std::get<::at1::display_resources::BandImage>(work.group));
             return Delivery::delivered;
         });
     if (status==Delivery::unknown_ticket)
@@ -1621,6 +1664,7 @@ struct NativeCaptureRequest final : ::at1::display_resources::CaptureReceipt {
     std::atomic<std::uint32_t> done{};
     std::exception_ptr error;
 
+    bool published() const noexcept override {return done.load(std::memory_order_acquire)!=0;}
     ::at1::display_resources::CapturedTiles await() const override {
         if(auto state=done.load(std::memory_order_acquire);!state) {
             const hitch_history::Scope capture("capture-source-wait","ee",frame_count(),source.first_tile,source.count);
@@ -2093,7 +2137,15 @@ void draw_screen_vertices(const screen_source::Draw &draw,std::span<const screen
     }
     const auto emit=[&](const Vertex *v,unsigned count) {
         const auto [first_u,past_u]=draw.sample_u;
-        if(draw.raster_band) gpu::draw_raster_band(state,v,draw.raster_band);
+        if(draw.raster_band.pending) {
+            auto texture=draw.texture;
+            if(auto band=resolve_backdrop_band(draw.raster_band,::at1::backdrop::texture_width(texture.tex0)))
+                gpu::draw_raster_band(state,v,band);
+            else {
+                texture.image={::at1::backdrop::descriptor,0,0};
+                gpu::draw(state,v,int(count),texture,0);
+            }
+        } else if(draw.raster_band) gpu::draw_raster_band(state,v,draw.raster_band);
         else gpu::draw(state,v,int(count),draw.paint ? draw.paint->texture : draw.texture,
                        std::uint32_t(first_u)|(std::uint32_t(past_u)<<16));
         ++g_primitives;

@@ -65,4 +65,14 @@ inline std::vector<std::uint8_t> linear_image(const std::uint8_t *tiles,unsigned
     return result;
 }
 
+// Canonical linear 0x00BBGGRR surface for authored or mixed capture bytes.
+inline void decode_surface(const std::uint8_t *tiles,std::uint32_t *words) {
+    for(unsigned y=0;y<height;++y)
+        for(unsigned x=0;x<width;++x) {
+            const auto *p=tiles+((y/tile)*columns+x/tile)*tile_bytes+
+                ((y%tile)*tile+x%tile)*pixel_bytes;
+            words[y*width+x]=p[0]|(unsigned(p[1])<<8)|(unsigned(p[2])<<16);
+        }
+}
+
 }

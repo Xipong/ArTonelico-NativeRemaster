@@ -24,12 +24,12 @@ struct TitleSourceObservation {
     bool operator==(const TitleSourceObservation&)const=default;
 };
 namespace title_detail {
-inline bool range(std::span<const std::uint8_t> r,std::uint64_t a,unsigned n){return SourceRamView(r).range(a,n);}
-inline std::uint32_t u32(std::span<const std::uint8_t> r,std::uint32_t a){return SourceRamView(r).u32(a);}
-inline unsigned u16(std::span<const std::uint8_t> r,std::uint32_t a){return SourceRamView(r).u16(a);}
+inline bool range(SourceRamView r,std::uint64_t a,unsigned n){return SourceRamView(r).range(a,n);}
+inline std::uint32_t u32(SourceRamView r,std::uint32_t a){return SourceRamView(r).u32(a);}
+inline unsigned u16(SourceRamView r,std::uint32_t a){return SourceRamView(r).u16(a);}
 }
 // Read-only source observation, not an input lease. No Coordinator/CPU/render dependency.
-inline std::optional<TitleSourceObservation> observe_title_source(std::span<const std::uint8_t> ram,const TitleSourceContext&context){
+inline std::optional<TitleSourceObservation> observe_title_source(SourceRamView ram,const TitleSourceContext&context){
     using title_detail::range;using title_detail::u32;using title_detail::u16;
     namespace at1_source_ui=ps2::at1_source_ui;
 
@@ -59,7 +59,7 @@ inline std::optional<TitleSourceObservation> observe_title_source(std::span<cons
 
 }
 // Source-qualified Title->Extra parent identity, not an input lease.
-inline std::uint64_t observe_title_extra_scope(std::span<const std::uint8_t> ram,const TitleSourceContext&context,std::uint32_t entry){
+inline std::uint64_t observe_title_extra_scope(SourceRamView ram,const TitleSourceContext&context,std::uint32_t entry){
     using title_detail::range;using title_detail::u32;using title_detail::u16;
     namespace at1_source_ui=ps2::at1_source_ui;
 
@@ -88,7 +88,7 @@ struct TitleLoadSourceContext {
     TitleFrameworkWitness framework{};
 };
 // Load origin uses the original framework identity, not root-session readiness.
-inline std::uint64_t observe_title_load_scope(std::span<const std::uint8_t> ram,const TitleLoadSourceContext&context,std::uint32_t entry_stack){
+inline std::uint64_t observe_title_load_scope(SourceRamView ram,const TitleLoadSourceContext&context,std::uint32_t entry_stack){
     using title_detail::range;using title_detail::u32;using title_detail::u16;
 
     if(context.menu_depth || context.framework_depth!=1) return 0;
