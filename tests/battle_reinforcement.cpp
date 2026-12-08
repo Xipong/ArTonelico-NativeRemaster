@@ -25,14 +25,19 @@ constexpr unsigned battle = 0x1000000, timeline = battle+0xccee0, stack = 0x1f00
 constexpr unsigned boss_id = 10, checksum = 0xabcd;
 unsigned actor(unsigned slot) { return battle+0xdfee0+35904*slot; }
 std::vector<unsigned> effects, finished;
+unsigned declined;
+std::vector<unsigned> presenters;
 void service_outside_replay(Cpu& c, unsigned pc) {
     unsigned arg = c.r[4].w[0], result = 0;
     switch (pc) {
+    case 0x1f1a08: ++declined; break; // separate non-summon branch
     case 0x1d2800: result = actor(2); break; // admitted actor before mutation
     case 0x1e2468: result = boss_id; break;  // committed self-target
     case 0x1d632c: result = c.r[5].w[0] == 0x28084; break; // admit this living actor
     case 0x213fd8: result = 1; break;
     case 0x1e95e0: effects.push_back(ld32(c.r[5].w[0]+36)); result=1; break;
+    case 0x2f47c8: presenters.push_back(c.r[6].w[0]); break;
+    case 0x304f54: case 0x2f46b4: case 0x2f579c: break;
     case 0x32b3b4: finished.push_back(c.r[5].w[0]); break;
     case 0x1d5104: // external model and animation reset
         st32(arg+36, ~0u);
@@ -56,8 +61,12 @@ void service_outside_replay(Cpu& c, unsigned pc) {
 }
 #include "reinforcement.inc"
 
-void run(UnitFn unit, bool stock, unsigned species, unsigned defeated, unsigned count) {
+void run(UnitFn unit, bool stock, unsigned species, unsigned defeated, unsigned count, bool miss=false, bool earlier_lane=false) {
     std::fill_n(g_ram+battle,0x1b3c40,std::uint8_t{});
+    presenters.clear();
+    declined=0;
+    st32(0x8fb7f8,0x1800000);
+    st64(0x1800000+168,miss?2u:1u); // retail draws 88 (failure) or 48 (success)
     effects.clear();
     finished.clear();
     st32(0x863dd0,battle);
@@ -70,26 +79,38 @@ void run(UnitFn unit, bool stock, unsigned species, unsigned defeated, unsigned 
         unsigned p=actor(i);
         st32(p+32,1); st32(p+36,8+i);
         st32(p+40,i==2 ? species : 103);
-        st16(p+496,i); st16(p+598,1); st16(p+600,243);
+        st16(p+496,i); st16(p+598,i==3 ? 3 : 1); st16(p+600,243);
         st8(p+35792, !(defeated & (1u<<i))); st8(p+35817,1);
         st32(p+44,checksum);
         st32(timeline+36*i+8,8+i);
     }
     unsigned lane=battle+0xcd920+2768*boss_id;
-    st32(lane,103); st8(lane+10,41); // authored successful reinforcement
-    st8(lane+16+10,18); // next committed effect clears its recipient's stat
-    st32(lane+160,2);
     st16(lane+2762,1);
+    if (earlier_lane) {
+        unsigned prior=battle+0xcd920+2768*8;
+        st8(prior+10,0xff); st32(prior+160,1); st16(prior+168,boss_id);
+        st8(prior+2756,1); st16(prior+2762,1);
+    }
     Cpu c{}; c.budget=10000000;
     set32(c.r[29],stack); set32(c.r[31],0x12345678);
     unit(c, retail::entries_0038[0x15fc/4], 0);
     check(c.pc==0x12345678 && c.r[29].w[0]==stack,"action return");
     const auto resolved=at1_battle_targets::resolve(battle,boss_id);
     check(resolved && ld32(resolved+40)==species,"caster retained");
+    check(declined==unsigned(miss),"authored chance branch");
+    if (miss) {
+        check(effects.empty() && finished.empty() && ld32(resolved+44)==checksum,"declined summon queued");
+        check(ld32(timeline+36*2+4)==1 && ld16(battle+0x1a98a0)==count,"declined turn");
+        return;
+    }
     const bool moved = count==4 && (defeated & 3u);
     unsigned credited = stock && moved ? 11 : boss_id;
     check(finished==std::vector<unsigned>{credited},"lane completion recipient");
-    check(effects==std::vector<unsigned>({credited,credited}),"status recipient");
+    auto expected_effects = earlier_lane ? std::vector<unsigned>{8,credited,credited} :
+                                         std::vector<unsigned>{credited,credited};
+    check(effects==expected_effects,"status recipient");
+    if (earlier_lane) check(presenters==std::vector<unsigned>{stock && moved ? 3u : 1u},
+                            "last completed source action kind");
     check(ld32(at1_battle_targets::resolve(battle,credited)+44)==0,"next effect applies to recipient");
     if (credited!=boss_id) check(ld32(resolved+44)==checksum,"stock lost boss follow-up");
     check(ld32(timeline+36*(credited-8)+4)==1,"completed turn recorded");
@@ -102,6 +123,26 @@ void run(UnitFn unit, bool stock, unsigned species, unsigned defeated, unsigned 
     check(live==expected+std::min(attempts,capacity),"number of reinforcements");
 }
 
+void resume_legacy_turn() {
+    // An old checkpoint can resume at the common completion seam with the
+    // original -1 sentinel and a raw target pointer. The native timeline
+    // still identifies the admitted actor after the roster moved.
+    auto& initiative=at1_battle_initiative::encounter;
+    initiative.begin(battle);
+    initiative.require(timeline).force(boss_id);
+    st32(timeline+36*2+4,0);
+    st32(timeline+36*3+4,0);
+    st32(stack+48,0x12345678);
+    Cpu c{};
+    c.budget=100000;
+    set32(c.r[18],actor(2)); set32(c.r[19],battle); set32(c.r[20],~0u);
+    set32(c.r[21],actor(2)); set32(c.r[29],stack);
+    candidate::unit_0038(c,candidate::entries_0038[0x1824/4],0);
+    check(c.pc==0x12345678 && ld32(timeline+36*2+4)==1 &&
+          ld32(timeline+36*3+4)==0,"original checkpoint action identity");
+    initiative.end(battle);
+}
+
 int main(int argc,char**argv) {
     check(argc==2,"retail ELF required");
     std::ifstream elf(argv[1],std::ios::binary);
@@ -109,7 +150,10 @@ int main(int argc,char**argv) {
     for(auto fn: {retail::unit_0038,candidate::unit_0038}) {
         bool stock=fn==retail::unit_0038;
         for(unsigned ko: {0u,1u,2u,8u,11u}) run(fn,stock,112,ko,4);
+        run(fn,stock,112,1,4,false,true);
+        run(fn,stock,112,1,4,true);
         run(fn,stock,112,0,3); // empty position, no compaction
         run(fn,stock,120,11,4); // original three-spawn variant
+        if (!stock) resume_legacy_turn();
     }
 }
