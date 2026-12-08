@@ -2432,16 +2432,25 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
     };
     static_assert(sizeof(LocalInputs)==64+32+48+96+scene_source::floor_clip_capacity*16+24+16);
     static_assert(sizeof(CameraInputs)==128+32+48+24);
-    struct WorldSample {
-        const WorldInstance *node{};
-        std::optional<CameraInputs> camera;
-        std::optional<LocalInputs> local;
-        WorldSample()=default;
-        WorldSample(const WorldInstance &value,const scene_source::WorldDraw &object,const scene_source::Camera &view)
-            :node(&value),camera(std::in_place,view) {
-            if(&object!=&value.source.object)local.emplace(object);
+    // Retain the numerical inputs observed at this output. An unchanged
+    // local/program already lives in the immutable node. Adjacent meshes
+    // often share a sampled camera and a single set of HiP coefficients.
+    struct WorldSamples {
+        static constexpr std::size_t source=std::numeric_limits<std::size_t>::max();
+        struct Entry {
+            const WorldInstance *node{};
+            std::size_t camera{},local{source},program{source};
+        };
+        std::vector<Entry> entries;
+        std::vector<CameraInputs> cameras;
+        std::vector<LocalInputs> locals;
+        std::vector<WorldModelUniform> programs;
+        void clear() {
+            entries.clear();cameras.clear();locals.clear();programs.clear();
         }
-        bool matches(const scene_source::WorldDraw &,const scene_source::Camera &) const noexcept;
+        void append(const WorldInstance &,const scene_source::WorldDraw &,const scene_source::Camera &,
+                    const WorldModelUniform &,bool source_program);
+        bool matches(const Entry &,const scene_source::WorldDraw &,const scene_source::Camera &) const;
     };
     struct RoomPaint {
         std::weak_ptr<const Seed> background;
@@ -2463,8 +2472,7 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
         std::int64_t time{};
         ::at1::vulkan_scene::VisualReuse sample;
         std::vector<Canvas::Sample> canvases;
-        std::vector<WorldSample> worlds;
-        std::vector<WorldModelUniform> programs;
+        WorldSamples worlds;
         std::shared_ptr<const Seed> seed;
         std::shared_ptr<std::atomic_bool> model_capture;
         std::optional<std::array<std::uint32_t,4>> bounds;
@@ -12408,12 +12416,27 @@ const SceneWorldDraw &OwnedScene::sample_world(WorldPose &sample,const World &wo
     return pose;
 }
 
-bool OwnedScene::WorldSample::matches(const scene_source::WorldDraw &o,const scene_source::Camera &view) const noexcept {
-    if(!equal_raster_bytes(*camera,CameraInputs(view)))return false;
-    if(local)return equal_raster_bytes(*local,LocalInputs(o));
-    // The recording retains node's immutable source itself as its exact
-    // numeric evidence. A different owner must still compare value-for-value.
-    return &o==&node->source.object || equal_raster_bytes(LocalInputs(node->source.object),LocalInputs(o));
+void OwnedScene::WorldSamples::append(const WorldInstance &node,const scene_source::WorldDraw &object,
+        const scene_source::Camera &view,const WorldModelUniform &program,bool source_program) {
+    const CameraInputs camera(view);
+    if(cameras.empty() || !equal_raster_bytes(cameras.back(),camera))cameras.push_back(camera);
+    Entry entry{&node,cameras.size()-1};
+    if(&object!=&node.source.object) {
+        entry.local=locals.size();
+        locals.emplace_back(object);
+    }
+    if(object.program && !source_program) {
+        if(programs.empty() || programs.back()!=program)programs.push_back(program);
+        entry.program=programs.size()-1;
+    }
+    entries.push_back(entry);
+}
+
+bool OwnedScene::WorldSamples::matches(const Entry &entry,const scene_source::WorldDraw &o,
+        const scene_source::Camera &view) const {
+    if(!equal_raster_bytes(cameras[entry.camera],CameraInputs(view)))return false;
+    if(entry.local!=source)return equal_raster_bytes(locals[entry.local],LocalInputs(o));
+    return &o==&entry.node->source.object || equal_raster_bytes(LocalInputs(entry.node->source.object),LocalInputs(o));
 }
 
 // A new EE publication may acquire a fresh instance for the same rigid draw
@@ -12501,21 +12524,27 @@ std::optional<::at1::vulkan_scene::VisualReuse> OwnedScene::match_paint(const Ow
             (!vertices.empty() && std::memcmp(vertices.data(),previous.data(),vertices.size()*sizeof(Vtx))))return {};
     }
     SampledCamera camera;
-    std::size_t canvas_index=0,world_index=0,program_index=0;
+    std::size_t canvas_index=0,world_index=0;
     WorldPose pose;
     for(std::size_t i=0;i<actions.size();++i) {
         const auto &action=actions[i], &prior=old->actions[i];
         if(action.index()!=prior.index())return {};
         if(const auto *world=std::get_if<World>(&action)) {
-            const auto &painted=paint->worlds[world_index++];
+            const auto &painted=paint->worlds.entries[world_index++];
             if(!world->visible(time,authored_samples)) { if(painted.node)return {}; continue; }
             const auto &node=world->resource_at(time,authored_samples);
             if(!painted.node || (&node!=painted.node && !same_rigid_world_draw(node,*painted.node)))return {};
             const auto &object=sample_world(pose,*world,node,time,physical).object;
-            if(!painted.matches(object,*pose.view))return {};
+            if(!paint->worlds.matches(painted,object,*pose.view))return {};
             if(object.program) {
-                const auto program=world_model_uniform(object,time);
-                if(program.reads_uv_buffer() || program!=paint->programs[program_index++])return {};
+                const auto &before=painted.program==WorldSamples::source
+                    ? painted.node->program_state : paint->worlds.programs[painted.program];
+                if(&object==&node.source.object && !object.program->uv) {
+                    if(&before!=&node.program_state && before!=node.program_state)return {};
+                } else {
+                    const auto program=world_model_uniform(object,time);
+                    if(program.reads_uv_buffer() || program!=before)return {};
+                }
             }
             camera.observe(*pose.view,projection);
         } else if(const auto *canvas=std::get_if<Canvas>(&action)) {
@@ -12721,7 +12750,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         paint->lifetime.reset();
         paint->room={};paint->bounds.reset();paint->model_capture.reset();
         paint->submitted=false;paint->reusable=false;paint->seed.reset();
-        paint->canvases.clear();paint->worlds.clear();paint->programs.clear();
+        paint->canvases.clear();paint->worlds.clear();
     }
     bool can_reuse=!trace && !trace_visual;
 #ifdef _WIN32
@@ -13295,7 +13324,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         }
         if (const auto world=std::get_if<World>(&action)) {
             if(!world->visible(game_time_ns,authored_samples)) {
-                if(paint && can_reuse)paint->worlds.emplace_back();
+                if(paint && can_reuse)paint->worlds.entries.emplace_back();
                 continue;
             }
             const auto &node=world->resource_at(game_time_ns,authored_samples);
@@ -13311,8 +13340,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             const auto &object=sample.object;
             if(program.reads_uv_buffer())can_reuse=false;
             if(paint && can_reuse) {
-                paint->worlds.emplace_back(node,object,*pose.view);
-                if(object.program)paint->programs.push_back(program);
+                paint->worlds.append(node,object,*pose.view,program,source_program);
             }
             if(content_known) {
                 content.add(action.index());
@@ -13538,7 +13566,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         // FIFO paints enter queue order before their sealed color can be published.
         paint->submitted=physical!=nullptr;
         if (can_reuse) paint->seed=seed;
-        else { paint->canvases.clear();paint->worlds.clear();paint->programs.clear(); }
+        else { paint->canvases.clear();paint->worlds.clear(); }
         if (!paint_owner.lifetime)paint_owner.lifetime=std::make_shared<const unsigned char>(0);
         paint->lifetime=paint_owner.lifetime;
     }
@@ -13614,7 +13642,7 @@ bool OwnedScene::restore_source(At1VkEncoder encoder,Gen &surface,
     // the copied pixels, independent of its bindings and damage history.
     auto copy=std::make_unique<TargetPaint>();
     copy->sample=*sample;copy->time=paint->time;copy->seed=paint->seed;
-    copy->canvases=paint->canvases;copy->worlds=paint->worlds;copy->programs=paint->programs;
+    copy->canvases=paint->canvases;copy->worlds=paint->worlds;
     if (!paint_owner.lifetime) paint_owner.lifetime=std::make_shared<const unsigned char>(0);
     copy->lifetime=paint_owner.lifetime;copy->submitted=copy->reusable=true;
     output.recording=std::move(copy);

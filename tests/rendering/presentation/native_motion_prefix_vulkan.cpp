@@ -880,6 +880,33 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
                  "discarding another encoder preserves the first UV evaluation");
             at1VkEncoderRelease(a);
         }
+        {
+            OwnedScene::WorldSamples samples;
+            WorldInstance mesh;
+            auto &original=mesh.source.object;
+            original.program=std::make_shared<const scene_source::WorldModelState>();
+            const auto &camera=original.source.camera;
+            for (unsigned i=0;i<128;++i)
+                samples.append(mesh,original,camera,mesh.program_state,true);
+            need(samples.entries.size()==128 && samples.cameras.size()==1 &&
+                 samples.locals.empty() && samples.programs.empty(),"rigid meshes retain one exact camera");
+            auto moved=original;
+            moved.model[3][0]=3.f;
+            moved.source.camera.eye[1]=-0.f;
+            auto sampled=mesh.program_state;
+            sampled.eye[0]=0.25f;
+            samples.append(mesh,moved,moved.source.camera,sampled,false);
+            samples.append(mesh,moved,moved.source.camera,sampled,false);
+            need(samples.cameras.size()==2 && samples.programs.size()==1 &&
+                 samples.matches(samples.entries.back(),moved,moved.source.camera) &&
+                 !samples.matches(samples.entries.back(),original,moved.source.camera) &&
+                 !samples.matches(samples.entries.back(),moved,camera),
+                 "sampled local inputs and signed camera zero belong to the painted output");
+            sampled.eye[0]=0.75f;
+            samples.append(mesh,moved,moved.source.camera,sampled,false);
+            need(samples.programs.size()==2 && samples.programs.front().eye[0]==0.25f,
+                 "an animated program preserves its earlier sampled UV");
+        }
         namespace visual=at1::vulkan_scene;
         auto channel=std::make_shared<scene_source::VisualWorldChannel>();
         visual_state::ObjectOwner owner;
