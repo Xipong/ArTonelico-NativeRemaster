@@ -18,9 +18,14 @@ inline transport::Stamp source_stamp(std::uint64_t frame) noexcept {
 }
 using at1_authored_effect_ingress::Admission;
 using at1_authored_effect_ingress::Receipt;
+using at1_authored_effect_ingress::Target;
 struct Request : Receipt {
     ::at1::effect_author::Group group;
-    Request(transport::Stamp stamp,std::uint64_t serial):Receipt(stamp.scene,stamp.layout,serial) {}
+    queue::Ring::HeldMarker held;
+    std::uint64_t world{};
+    mutable unsigned display_contexts{};
+    mutable bool certified=true; // changed only before FIFO publication
+    Request(transport::Stamp stamp,std::uint64_t serial,Target target):Receipt(stamp.scene,stamp.layout,serial,target) {}
 };
 
 // Only published HSE work awaiting its recording decision uses a credit.
@@ -50,24 +55,29 @@ struct Marker {
 // The FIFO and the active guest continuation each own their side of a
 // single receipt. A discarded continuation cannot acknowledge a later one.
 template<class Payload>
-std::shared_ptr<Receipt> publish(queue::Ring &ring,transport::Stamp stamp,::at1::effect_author::Group &&group) {
+std::shared_ptr<Receipt> publish(queue::Ring &ring,transport::Stamp stamp,::at1::effect_author::Group &&group,Target target={},Receipt::Close close={},std::uint64_t world=0) {
     if(!stamp || group.passes.empty() || queue::role()!=queue::Role::Emulation || !ring.active())return {};
     const hitch_history::Scope admission(hitch_history::enabled() ? "hse-admission-turn" : nullptr,"ee",
         stamp.scene,stamp.layout,group.passes.size());
     try {
         auto &slot=ring.prepare_operand<Payload>();
-        auto request=std::make_shared<Request>(stamp,ring.producer_position()+1);
+        auto request=std::make_shared<Request>(stamp,ring.producer_position()+1,target);
         if(!Marker::reserve())return {};
         slot.template emplace<Marker>(request);
         request->group=std::move(group);
         // The graph already owns its payload. Ordinary FIFO pressure cannot
         // select the fallback writer before the renderer examines the graph.
-        if(!ring.try_post({queue::kAuthoredScene,0,0},queue::Ring::Admission::owned)) {
+        const queue::Message message{queue::kAuthoredScene,0,0};
+        request->world=world;
+        request->close_source=close;
+        request->certified=!close;
+        if(close)request->held=ring.try_hold_owned(message);
+        if(close ? !request->held.sequence : !ring.try_post(message,queue::Ring::Admission::owned)) {
             group=std::move(request->group);
             slot.template emplace<std::monostate>();
             return {};
         }
-        ring.flush();
+        if(!close)ring.flush();
         return request;
     } catch(const std::bad_alloc &) { return {}; }
 }
@@ -85,9 +95,9 @@ transport::Delivery receive(Payload &slot,transport::Stamp current,Stage &&stage
     const bool matches=current && current==stamp;
     Admission result=Admission::refused;
     try {
-        if(matches) {
+        if(matches && request->certified) {
             std::shared_ptr<const ::at1::effect_author::Group> group(request,&request->group);
-            if(std::invoke(std::forward<Stage>(stage),std::move(group),stamp.scene,request->serial))
+            if(std::invoke(std::forward<Stage>(stage),std::move(group),stamp.scene,request->serial,request->target))
                 result=Admission::staged;
         }
     } catch(...) {

@@ -318,15 +318,8 @@ void time_frames() {
     if (!spec) return;
     static const std::uint64_t from = std::strtoull(spec, nullptr, 10);
     static const std::uint64_t count = std::strchr(spec, ',') ? std::strtoull(std::strchr(spec, ',') + 1, nullptr, 10) : 500;
-    static std::chrono::steady_clock::time_point start;
-    if (g_frames == from) {
-        renderer::flush_and_wait();
-        start = std::chrono::steady_clock::now();
-    } else if (g_frames == from + count) {
-        renderer::flush_and_wait();
-        const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
-        std::fprintf(stderr, "[time] frames %llu-%llu: %.2f ms per frame\n", static_cast<unsigned long long>(from), static_cast<unsigned long long>(from + count), ms / static_cast<double>(count));
-    }
+    if(count && (g_frames==from || (g_frames>from && g_frames-from==count)))
+        renderer::profile_frame_boundary(from,g_frames);
 }
 
 // PS2_TRACK=address,length (hex, bytes of main memory): at every frame print the words of that range that changed since the
@@ -662,9 +655,9 @@ void preflight_state_load(const std::uint8_t *data, std::size_t size) {
 // Only admitted transitions reach this boundary. A later partial restore and
 // its rollback each retire a host generation; guest time never identifies it.
 void retire_native_timeline(bool replacing_elf) {
-    // An ELF/state replacement, unlike menu teardown, replaces RAM itself.
-    // Finish old logical writes before resetting their device/queue owners.
-    ram_observe_all();
+    // ELF overlays leave part of guest RAM live. A state reader replaces
+    // its entire image and owns that commit after validating the input.
+    if(replacing_elf)ram_observe_all();
     at1_backdrop_source::retire_capture();
     at1_archive_io::reset();
     at1_movie_read_source::reset();
@@ -727,7 +720,8 @@ void machine_state(state::Stream &s) {
     // including a later partial-read failure; keep compiled modules available.
     if (s.loading()) invalidate_window_instances();
     s.pod(g_cpu);
-    s.bytes(ram_access_all(), kRamSize);
+    if(s.loading())replace_ram_image([&](auto *ram,auto bytes){s.bytes(ram,bytes);});
+    else s.bytes(ram_access_all(), kRamSize);
     s.bytes(g_spr, kScratchpadSize);
     s.pod(g_base);
     s.pod(g_given);
@@ -891,6 +885,10 @@ bool load_elf(std::span<const std::uint8_t> data, std::uint32_t &entry) {
     at1_desktop_pointer::session().cancel();
     if (at1_fastboot::session().phase() != at1_fastboot::Phase::disabled)
         at1_fastboot::session().cancel();
+    // The validated overlay owns these bytes. Only the surviving ranges
+    // can require a capture from the retiring graphics timeline.
+    for(const auto &segment:segments)
+        if(!segment.scratch)ram_overwrite(segment.at,std::max(segment.filesz,segment.memsz));
     retire_native_timeline(true);
     // Instruction RAM changes without FlushCache: discard old window matches.
     invalidate_window_instances();
@@ -1075,7 +1073,9 @@ void core_sample(Who who) {
 
 }
 
-int run() {
+int run() {return run(SessionEnd::retain_ram);}
+
+int run(SessionEnd end) {
     crash::enter_thread(crash::Thread::Game);
     thread_tune(Who::Emulation);
     // boot/load already retired the old timeline. A loaded checkpoint can
@@ -1083,6 +1083,7 @@ int run() {
     Cpu &c = g_cpu;
     const std::uint64_t started_at = now();  // for the share of waiting loops skipped (hw.cpp)
     if (!g_resumed) set_budget(c, kMaxSlice);
+    time_frames();
     while (!g_halted) {
         core_sample(Who::Emulation);
         if (g_state_request) {
@@ -1121,8 +1122,6 @@ int run() {
             static_cast<unsigned long long>(captions.submitted), static_cast<unsigned long long>(captions.refused),
             static_cast<unsigned long long>(captions.layout_refused));
     }
-    // Complete owned device writes while the render pump is still alive.
-    ram_observe_all();
     const bool quick_files_ok = quick::finish();
     kernel::dump();
     iop::dump();
@@ -1156,6 +1155,11 @@ int run() {
                      100.0 * static_cast<double>(skipped) / static_cast<double>(std::max<std::uint64_t>(now() - started_at, 1)));
     std::fprintf(stderr, "[ee] stopped after %llu frames, %llu cycles: %s\n",
                  static_cast<unsigned long long>(g_frames), static_cast<unsigned long long>(now()), g_halt_reason.c_str());
+    // Peeks, explicit dumps and the recorder have observed their own bytes.
+    // A terminal host releases the image. Embedders that retain RAM may
+    // continue to use it after the render pump stops.
+    if(end==SessionEnd::release_ram)ram_overwrite(0,kRamSize);
+    else ram_observe_all();
     return quick_files_ok ? 0 : 2;
 }
 

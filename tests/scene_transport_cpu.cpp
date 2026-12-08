@@ -276,13 +276,13 @@ void cutover_admission() {
     assert(!without_passes.images.empty());
 
     // Independent guest work can cross the publication frontier with a fully
-    // stopped renderer. Every original source writer observes its own outcome.
+    // stopped renderer. Each renderer operand observes only its own outcome.
     std::array<std::shared_ptr<live::Receipt>,5> receipts;
     const effect::Pass *source_allocation{};
     for(unsigned i=1;i<=receipts.size();++i) {
         auto value=group(i);
         if(i==1)source_allocation=value.passes.data();
-        receipts[i-1]=live::publish<Payload>(render,stamp,std::move(value));
+        receipts[i-1]=live::publish<Payload>(render,stamp,std::move(value),{40+i,60+i});
         assert(receipts[i-1]);
     }
     std::shared_ptr<const effect::Group> retained;
@@ -294,7 +294,8 @@ void cutover_admission() {
             assert(render.peek(h,bytes) && h.type==bus::kAuthoredScene && !h.bytes);
             auto &slot=render.front_operand<Payload>();
             try {
-                const auto result=live::receive(slot,i==3 ? Stamp{} : stamp,[&](std::shared_ptr<const effect::Group> group,std::uint64_t scene,std::uint64_t serial) {
+                const auto result=live::receive(slot,i==3 ? Stamp{} : stamp,[&](std::shared_ptr<const effect::Group> group,std::uint64_t scene,std::uint64_t serial,live::Target destination) {
+                    assert((destination==live::Target{40+i,60+i}));
                     assert(i!=3 && scene==stamp.scene && serial==receipts[i-1]->serial);
                     check(*group,i);
                     if(i==4)throw std::runtime_error("controlled renderer admission failure");
@@ -312,6 +313,7 @@ void cutover_admission() {
             render.pop();
         }
     });
+    consumer.join();
     for(unsigned i=1;i<=receipts.size();++i) {
         if(i==4) {
             bool failed=false;
@@ -320,9 +322,11 @@ void cutover_admission() {
                 failed=std::string_view(error.what())=="native HSE admission failed on the renderer";
             }
             assert(failed);
-        } else assert(receipts[i-1]->accepted()==(i==1 || i==5));
+        } else {
+            assert(receipts[i-1]->replaces({40+i,60+i})==(i==1 || i==5));
+            assert(!receipts[i-1]->replaces({40+i,60+i+1}));
+        }
     }
-    consumer.join();
     assert(retained && retained->passes.data()==source_allocation);
     assert(render.empty());
 }
@@ -339,7 +343,7 @@ void cutover_after_saturated_prefix() {
     assert(!render.try_post({bus::kWorldScene,count,0}));
 
     // A stopped renderer leaves the admission decision pending. The EE can
-    // publish the owned graph in order and continue until its first writer.
+    // publish both forms and dispatch the next source writer immediately.
     auto work=group(12);
     auto receipt=live::publish<Payload>(render,stamp,std::move(work));
     assert(receipt);
@@ -352,7 +356,7 @@ void cutover_after_saturated_prefix() {
     }
     assert(render.peek(h,bytes) && h.type==bus::kAuthoredScene && !h.bytes);
     auto &slot=render.front_operand<Payload>();
-    assert(live::receive(slot,stamp,[&](std::shared_ptr<const effect::Group> group,std::uint64_t scene,std::uint64_t serial) {
+    assert(live::receive(slot,stamp,[&](std::shared_ptr<const effect::Group> group,std::uint64_t scene,std::uint64_t serial,live::Target) {
         assert(scene==stamp.scene && serial==receipt->serial);
         check(*group,12);
         return true;

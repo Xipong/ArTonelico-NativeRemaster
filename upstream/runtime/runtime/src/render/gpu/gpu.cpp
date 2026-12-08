@@ -3548,8 +3548,8 @@ void publish_surface(const ::at1::surface_resources::Turn &turn) {
     hw::scene_surface_owner(binding.color,turn.resources);
 }
 
-bool draw_authored_scene(std::shared_ptr<const ::at1::effect_author::Group> group,std::uint64_t source,std::uint64_t ticket) {
-    if (!g_pc_scene || g_mode==Mode::off || !group || group->surfaces.empty()) return false;
+bool draw_authored_scene(std::shared_ptr<const ::at1::effect_author::Group> group,std::uint64_t source,std::uint64_t ticket,at1_authored_effect_ingress::Target destination) {
+    if (!destination || !g_pc_scene || g_mode==Mode::off || !group || group->surfaces.empty()) return false;
     const auto &clip=group->surfaces.front().clip;
     if (!clip.width || !clip.height) return false;
     const bool trace=hitch_history::enabled();
@@ -3562,7 +3562,7 @@ bool draw_authored_scene(std::shared_ptr<const ::at1::effect_author::Group> grou
     hw::scene_position(static_cast<std::uint32_t>(g_commands.size()));
     const auto target=[&] {
         const hitch_history::Scope acquire(trace ? "hse-admission-attachment" : nullptr,"graphics",source,ticket);
-        return hw::scene_attachment(clip.width,clip.height);
+        return hw::scene_attachment(clip.width,clip.height,destination.color,destination.depth);
     }();
     return hw::append_authored_scene(target,std::move(group),source,ticket);
 }

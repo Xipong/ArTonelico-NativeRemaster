@@ -179,10 +179,11 @@ inline T load_fast(std::uint32_t a) {
 template <typename T>
 inline void store_fast(std::uint32_t a, T v) {
     const std::uint32_t p = physical(a);
-    if (std::uint8_t *host = ram_mirror(p,sizeof(T))) {
+    if (p < 0x10000000u) {
         ++hw::g_slow_seq;
-        scene_registry_revision::written_ram(static_cast<unsigned>(host - g_ram), sizeof v);
-        store(host, v);
+        const auto at=p & (kRamSize-1);
+        note_ram_write(at,sizeof v);
+        std::memcpy(g_ram+at,&v,sizeof v);
         return;
     }
     if constexpr (sizeof(T) >= 4) {
@@ -236,10 +237,12 @@ void slow_st64(std::uint32_t a, std::uint64_t v) {
 }
 
 void slow_st128(std::uint32_t a, const Reg128 &v) {
-    if (std::uint8_t *host = ram_mirror(physical(a),16)) {
+    const auto p=physical(a);
+    if (p < 0x10000000u) {
         ++hw::g_slow_seq;
-        scene_registry_revision::written_ram(static_cast<unsigned>(host - g_ram), 16);
-        std::memcpy(host, &v, 16);
+        const auto at=p & (kRamSize-1);
+        note_ram_write(at,sizeof v);
+        std::memcpy(g_ram+at,&v,sizeof v);
         return;
     }
     const Target t = resolve(a,16);

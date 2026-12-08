@@ -1,10 +1,11 @@
 #pragma once
 #include <algorithm>
 #include <array>
-#include <deque>
+#include <map>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <iterator>
 #include <mutex>
 #include <memory>
 #include <optional>
@@ -38,7 +39,9 @@ public:
             if (frame <= last_submitted_) return nullptr;
             if (size_ >= limit || size_ == Capacity) {
                 if (image_can_recover) {
-                    untracked_.push_back(frame);
+                    if(!untracked_.empty() && frame-1==untracked_.rbegin()->second)
+                        untracked_.rbegin()->second=frame;
+                    else untracked_.emplace_hint(untracked_.end(),frame,frame);
                     last_submitted_ = frame;
                 }
                 return nullptr;
@@ -53,34 +56,39 @@ public:
     }
 
     bool acknowledge(std::uint64_t frame, std::uint32_t timeline, Receipt receipt) {
-        std::lock_guard lock(mutex_);
-        if (timeline != timeline_ || frame <= last_shown_) return false;
-        for (std::size_t i = 0; i < size_; ++i) {
-            auto &slot = slots_[order_[i]];
-            if (slot.frame != frame) continue;
-            if (slot.receipt) return false;
-            // A dropped queued picture can finish before an older in-flight
-            // Present. Only a picture actually shown supersedes its predecessors.
-            if (receipt.shown) {
-                advance_display(frame);
-                displayed_.reset();
+        // Releasing a previous image may free its immutable action map.
+        // Do that after unlocking, just as drain does for source snapshots.
+        std::optional<Receipt> displaced;
+        const bool shown=receipt.shown;
+        bool prune=false;
+        {
+            std::lock_guard lock(mutex_);
+            if (timeline != timeline_ || frame <= last_shown_) return false;
+            Slot *tracked=nullptr;
+            for(std::size_t i=0;i<size_;++i) {
+                auto &slot=slots_[order_[i]];
+                if(slot.frame==frame) {tracked=&slot;break;}
             }
-            slot.receipt.emplace(std::move(receipt));
-            acknowledged_.store(true, std::memory_order_release);
-            return true;
+            if(tracked) {
+                if(tracked->receipt)return false;
+                tracked->receipt.emplace(std::move(receipt));
+            } else {
+                // A missing EE snapshot is recoverable only for a source
+                // whose own image was admitted. A dropped receipt is terminal.
+                auto run=untracked_.upper_bound(frame);
+                if(run==untracked_.begin() || std::prev(run)->second<frame)return false;
+                --run;
+                if(!shown) {drop(run,frame);return true;}
+            }
+            if(shown) {
+                last_shown_=frame;
+                prune=!untracked_.empty() && untracked_.begin()->second<=frame;
+                displaced.swap(displayed_);
+                if(!tracked)displayed_.emplace(std::move(receipt));
+            }
+            acknowledged_.store(true,std::memory_order_release);
         }
-        // The native image carries its own immutable action map when EE
-        // storage filled before this source. Keep one real display result;
-        // only the EE can validate its source against the current menu.
-        const auto id = std::lower_bound(untracked_.begin(),untracked_.end(),frame);
-        if (id==untracked_.end() || *id!=frame) return false;
-        if (receipt.shown) {
-            advance_display(frame);
-            displayed_.emplace(std::move(receipt));
-            acknowledged_.store(true, std::memory_order_release);
-        } else {
-            untracked_.erase(id);
-        }
+        if(prune)release_superseded();
         return true;
     }
 
@@ -152,11 +160,13 @@ private:
     }
     void discard_pending(std::optional<std::uint32_t> timeline) {
         Range retired;
+        Runs discarded;
+        std::optional<Receipt> displaced;
         {
             std::lock_guard lock(mutex_);
             retired = detach(true);
-            displayed_.reset();
-            untracked_.clear();
+            displaced.swap(displayed_);
+            discarded.swap(untracked_);
             last_shown_ = last_submitted_;
             if (timeline) {
                 last_shown_ = last_submitted_ = 0;
@@ -174,14 +184,38 @@ private:
     std::array<Slot, Capacity> slots_{};
     std::array<std::size_t, Capacity> order_{};
     std::size_t size_{};
-    void advance_display(std::uint64_t frame) {
-        last_shown_=frame;
-        while (!untracked_.empty() && untracked_.front()<=frame) untracked_.pop_front();
+    // Monotonic source IDs form contiguous runs while the renderer is
+    // stopped. Keep gaps and terminal out-of-order drops exact.
+    using Runs=std::map<std::uint64_t,std::uint64_t>;
+    Runs untracked_;
+    void drop(Runs::iterator run,std::uint64_t frame) {
+        const auto [first,last]=*run;
+        if(first==last) {untracked_.erase(run);return;}
+        if(first==frame) {
+            auto node=untracked_.extract(run);
+            node.key()=frame+1;
+            untracked_.insert(std::move(node));
+        } else {
+            if(frame!=last)untracked_.emplace_hint(std::next(run),frame+1,last);
+            run->second=frame-1;
+        }
     }
-    // Only IDs, released by the terminal callback for each native picture.
-    // Their lifetime follows the bounded render ring plus pending/in-flight
-    // scanouts. The potentially large input snapshots stay at Capacity.
-    std::deque<std::uint64_t> untracked_;
+    void release_superseded() {
+        Runs discarded;
+        for(;;) {
+            std::lock_guard lock(mutex_);
+            if(untracked_.empty() || untracked_.begin()->second>last_shown_)return;
+            if(untracked_.rbegin()->second<=last_shown_) {
+                discarded.swap(untracked_);
+                return;
+            }
+            // Sparse admissions or out-of-order drops can split a long
+            // sequence into many runs. Bound each critical section even if
+            // a late WSI completion supersedes all but the very last range.
+            for(unsigned n=0;n<16 && untracked_.begin()->second<=last_shown_;++n)
+                untracked_.erase(untracked_.begin());
+        }
+    }
     std::uint64_t last_shown_{}, last_submitted_{};
     std::uint32_t timeline_{};
     std::optional<Receipt> displayed_;

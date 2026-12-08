@@ -38,8 +38,8 @@ int main() {
             std::fill_n(out, 4, 0xab);
         }, pixels);
         auto &output = deferred ? recorded : reference;
-        const auto emit = [&](std::uint64_t frame, const std::string &pads, std::uint64_t hash) {
-            assert(frame == first + output.size() && pads == std::to_string(frame));
+        const auto emit = [&](std::uint64_t frame, std::uint64_t hash) {
+            assert(frame == first + output.size());
             output.push_back(hash);
         };
         for (unsigned i = 0; i < 17; ++i) {
@@ -48,7 +48,7 @@ int main() {
             g_cpu.r[4].d[0] = frame;
             g_spr[0] = static_cast<std::uint8_t>(i);
             ps2::clock = frame * 17;
-            sequence.sample(frame, slices, std::to_string(frame), emit);
+            sequence.sample(frame,slices,emit);
             if (deferred && i < 5) assert(output.empty() && materialized == 0);
             if (deferred && i == 5) pixels->available = true;
         }
@@ -57,18 +57,25 @@ int main() {
     assert(recorded == reference && recorded.size() == 17 && !materialized);
     assert(ld8(base) == 0xab && materialized == 1);
     auto stalled = std::make_shared<HeldPixels>();
-    stalled->allow_wait = true;
-    defer_ram_write(base, 4, [](std::uint8_t *) { assert(false); }, stalled);
-    quick::DigestSequence bounded(kRamSize / slices + 900);
-    std::size_t emitted = 0;
-    const auto check = [&](std::uint64_t frame, const std::string &, std::uint64_t) {
-        assert(frame == first + emitted++);
+    publish_device_ram(base,4,stalled);
+    quick::DigestSequence bounded(128);
+    std::vector<std::uint64_t> actual;
+    const auto check=[&](std::uint64_t frame,std::uint64_t hash) {
+        assert(frame==first+actual.size());actual.push_back(hash);
     };
-    for (unsigned i = 0; i < 32; ++i) {
-        bounded.sample(first + i, slices, {}, check);
-        if (!i) assert(!emitted && !stalled->copies);
+    // Several complete ready runs and multiple revisions of the same
+    // device source lie beyond the resident budget. The producer must never
+    // resolve the unavailable receipt to admit another VBlank.
+    for(unsigned i=0;i<800;++i) {
+        if(i==193)fill_ram(base,0xab,4);
+        bounded.sample(first+i,slices,check);
     }
-    assert(emitted > 0 && stalled->copies == 1);
-    bounded.drain(true, check);
-    assert(emitted == 32);
+    assert(actual.empty() && !stalled->copies);
+    stalled->available=true;
+    bounded.drain(false,check);
+    assert(actual.size()==800 && stalled->copies==4);
+    ram_observe_all();
+    quick::DigestSequence eager;
+    for(unsigned i=0;i<actual.size();++i)
+        eager.sample(first+i,slices,[&](auto frame,auto hash){assert(actual[frame-first]==hash);});
 }

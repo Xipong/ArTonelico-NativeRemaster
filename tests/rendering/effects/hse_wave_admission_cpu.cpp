@@ -23,7 +23,9 @@ constexpr std::uint64_t copy_word=0x8889436257891234ull;
 enum class Reply {staged,refused,failed};
 Reply reply;
 bool horizontal;
-unsigned pauses,writers,native_writers;
+unsigned pauses,writers;
+std::shared_ptr<const at1_authored_effect_ingress::Receipt> draw;
+constexpr at1_authored_effect_ingress::Target destination{27,31};
 std::shared_ptr<at1_authored_effect_ingress::Receipt> receipt;
 bool renderer_completed;
 void render_reply() {
@@ -43,16 +45,15 @@ void unit_001E(Cpu &c,unsigned entry,unsigned) {
     set32(c.r[29],author_sp-128);
     st64(author_sp-128+104,ra);
     set32(c.r[31],horizontal ? 0x17b0c0 : 0x17b07c);
-    auto foreign=c;
-    assert(!cut::surface_owned(foreign,horizontal ? 3 : 2));
-    const auto caller=ld64(root+8);
-    st64(root+8,caller+8);
     assert(!cut::surface_owned(c,horizontal ? 3 : 2));
-    st64(root+8,caller);
-    if(!renderer_completed)render_reply();
-    const bool native=cut::surface_owned(c,horizontal ? 3 : 2);
-    assert(native==(reply==Reply::staged));
-    ++writers;native_writers+=native;
+    const auto writer_ra=c.r[31].w[0];
+    set32(c.r[29],author_sp-128-208);st64(c.r[29].w[0]+168,writer_ra);
+    set32(c.r[31],horizontal ? 0x17c308 : 0x17bef0);
+    auto foreign=c;assert(!cut::surface_alternative(foreign));
+    const auto caller=ld64(root+8);
+    st64(root+8,caller+8);assert(!cut::surface_alternative(c));st64(root+8,caller);
+    draw=cut::surface_alternative(c);
+    ++writers;
     set32(c.r[29],author_sp);set32(c.r[31],ra);c.pc=ra;
 }
 constexpr unsigned kMaxDepth=192;
@@ -60,7 +61,7 @@ constexpr unsigned kMaxDepth=192;
 
 Cpu start() {
     cut::cancel();
-    pauses=writers=native_writers=0;
+    pauses=writers=0;draw.reset();
     renderer_completed=false;
     st64(author_sp,0);
     st32(owner+8,actor);st32(owner+20,horizontal ? 17 : 4);st32(owner+24,0);
@@ -85,7 +86,7 @@ int main() {
         if(checkpoint && !pause)continue;
         horizontal=axis;reply=status;
         auto c=start();c.budget=pause ? 0 : 10000;
-        receipt=std::make_shared<at1_authored_effect_ingress::Receipt>(200,13,81);
+        receipt=std::make_shared<at1_authored_effect_ingress::Receipt>(200,13,81,destination);
         const auto accepted=reply==Reply::staged;
         assert(cut::can_begin(c));
         bool failed=false;
@@ -95,6 +96,10 @@ int main() {
                 assert(cut::pending() && !cut::can_begin(c));
                 prologue(c);
                 if(pause)cut::after_dispatch(c,guest,false);
+                else {
+                    set32(c.r[29],root);set32(c.r[16],owner);
+                    cut::finish(c,cut::Author::wave);
+                }
             }
             if(pause) {
                 assert(pauses==1 && c.pc==(0x17e64c|kUnwind) && !writers && !renderer_completed);
@@ -104,21 +109,32 @@ int main() {
                     // but the guest has not yet reached a dependent writer.
                     render_reply();
                     const auto saved=cut::snapshot(c);
-                    assert(saved.active==accepted);
+                    assert(!saved.active);
                     cut::restore(saved,c);
                 }
                 cut::before_dispatch(c,guest+1,false);
                 assert(!cut::surface_owned(c,horizontal ? 3 : 2));
                 cut::before_dispatch(c,guest,false);
                 prologue(c); // original preempt return is the same authenticated caller
+                set32(c.r[29],root);set32(c.r[16],owner);cut::finish(c,cut::Author::wave);
+            }
+            assert(writers==1);
+            if(!checkpoint)assert(!renderer_completed);
+            // Even a failed renderer cannot hold the guest continuation.
+            assert(!cut::pending());
+            if(!renderer_completed)render_reply();
+            assert(bool(draw)==!checkpoint);
+            if(draw) {
+                assert(!draw->replaces({destination.color,destination.depth+1}));
+                assert(!draw->replaces({destination.color+1,destination.depth}));
+                assert(draw->replaces(destination)==accepted);
             }
         } catch(const std::runtime_error &error) {
             assert(std::string_view(error.what())=="native HSE admission failed on the renderer");
             failed=true;
         }
-        assert(failed==(reply==Reply::failed));
-        if(failed)assert(!writers);
-        else assert(writers==1 && native_writers==unsigned(accepted) && cut::pending()==accepted);
+        assert(failed==(reply==Reply::failed && !checkpoint));
+        assert(writers==1);
         cut::cancel();
     }
 }

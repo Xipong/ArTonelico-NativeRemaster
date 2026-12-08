@@ -198,11 +198,15 @@ Recorder g_rec;
 // including one rotated away by a later quick save or load.
 bool g_record_failed = false;
 
-void recording_error(const char *operation, int code) {
+void recording_error(const char *operation, std::error_code error) {
     g_record_failed = true;
     g_rec.error = std::string("cannot ") + operation + " recording " + os::utf8(g_rec.path) + ": " +
-                  std::error_code(code ? code : EIO, std::generic_category()).message();
+                  error.message();
     std::fprintf(stderr, "[replay] %s\n", g_rec.error.c_str());
+}
+
+void recording_error(const char *operation,int code) {
+    recording_error(operation,std::error_code(code ? code : EIO,std::generic_category()));
 }
 
 void close_recording() {
@@ -215,7 +219,7 @@ void close_recording() {
     g_rec.unflushed = 0;
 }
 
-void complete_recorded_digest(std::uint64_t frame, const std::string &, std::uint64_t chain) {
+void complete_recorded_digest(std::uint64_t frame, std::uint64_t chain) {
     if (frame % kCheckEvery == 0 && g_rec.error.empty() &&
         !g_rec.journal.complete(g_rec.file, frame, static_cast<std::uint32_t>(chain ^ (chain >> 32))))
         recording_error("update checkpoint in", errno);
@@ -225,9 +229,13 @@ bool rec_flush(bool final, std::string_view trailer = {}) {
     if (!g_rec.file) return false;
     // Pipes cannot revisit an emitted line. Regular recordings can flush
     // every pad at the 60-frame boundary without waiting for a GPU receipt.
-    g_rec.digests.drain(final || !g_rec.seekable, complete_recorded_digest);
-    g_rec.journal.buffer += trailer;
-    if (g_rec.error.empty() && !g_rec.journal.flush(g_rec.file)) recording_error("write", errno);
+    try {
+        g_rec.digests.drain(final, complete_recorded_digest);
+        g_rec.journal.buffer += trailer;
+        if (g_rec.error.empty() && !g_rec.journal.flush(g_rec.file,g_rec.seekable)) recording_error("write", errno);
+    } catch(const std::system_error &error) {
+        recording_error("flush checkpoints for",error.code());
+    }
     if (!g_rec.error.empty()) {
         close_recording();
         return false;
@@ -355,8 +363,8 @@ void pads_hook(PadSample (&pads)[2], unsigned &apply) {
 void frame_check() {
     if (g_rep.active) {
         if (g_rep.finished) return;
-        constexpr auto checked = [](std::uint64_t, const std::string &, std::uint64_t) {};
-        g_rep.digests.sample(g_frames, g_slices, {}, checked);
+        constexpr auto checked = [](std::uint64_t, std::uint64_t) {};
+        g_rep.digests.sample(g_frames, g_slices, checked);
         if (g_frames % kCheckEvery == 0 || g_frames >= g_rep.end)
             g_rep.digests.drain(true, checked);
         if (g_frames % kCheckEvery == 0 && !g_rep.first_bad) {
@@ -391,7 +399,11 @@ void frame_check() {
     g_rec.journal.buffer += g_rec.pad_lines;
     g_rec.pad_lines.clear();
     if (g_frames % kCheckEvery == 0) g_rec.journal.checkpoint(g_frames);
-    g_rec.digests.sample(g_frames, g_slices, {}, complete_recorded_digest);
+    try {
+        g_rec.digests.sample(g_frames, g_slices, complete_recorded_digest);
+    } catch(const std::system_error &error) {
+        recording_error("store checkpoint for",error.code());
+    }
     if (!g_rec.error.empty()) close_recording();
     else if (++g_rec.unflushed >= kFlushEvery) rec_flush(false);
 }

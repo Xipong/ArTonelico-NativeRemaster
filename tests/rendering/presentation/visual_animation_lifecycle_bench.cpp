@@ -153,7 +153,11 @@ GuestSkeleton guest_skeleton(unsigned actor) {
     }
     return {base,base+128,joints,results};
 }
-void skeletal_callbacks(bool held) {
+template<class Clip> const JointTransform &exact_joint(const Clip &clip,unsigned index) {
+    if constexpr(requires {clip.at(index);})return clip.at(index);
+    else return clip.rows.at(index);
+}
+void skeletal_callbacks(bool held,bool source_only=false) {
     std::array<GuestSkeleton,skeleton_count> models;
     for(unsigned actor=0;actor<skeleton_count;++actor)models[actor]=guest_skeleton(actor);
     for(unsigned step=0;step<40;++step) {
@@ -178,11 +182,23 @@ void skeletal_callbacks(bool held) {
                 if(sample_animation(state,frame))throw std::runtime_error("Anime refused a repeated frame");
                 update_hierarchy(model.hierarchy,0); // reapply Anime after the edit
             }
+            if(source_only) {
+                // Source simulation advances every model. One attachment on
+                // every fourth update consumes a real exact hierarchy path.
+                hash_vector(channels.rows[edited].local.translation);
+                if(step%4==0) {
+                    const auto &joint=exact_joint(*clip_transforms(model.results),edited);
+                    hash_matrix(joint.world);hash_matrix(joint.normal);
+                }
+                continue;
+            }
             if(held) {
                 for(const auto &row:channels.rows) {
                     hash_vector(row.local.translation);hash_vector(row.local.euler);hash_vector(row.local.scale);
                 }
-                for(const auto &row:clip_transforms(model.results)->rows) {
+                const auto clip=clip_transforms(model.results);
+                for(unsigned joint=0;joint<joint_count;++joint) {
+                    const auto &row=exact_joint(*clip,joint);
                     hash_matrix(row.world);hash_matrix(row.normal);
                 }
             }
@@ -249,7 +265,8 @@ int main(int argc,char **argv) {
     if(argc!=2)return 2;
     const std::string_view workload=argv[1];
     if(workload=="actors")field_actors();
-    else if(workload=="callbacks" || workload=="held")skeletal_callbacks(workload=="held");
+    else if(workload=="callbacks" || workload=="held" || workload=="source")
+        skeletal_callbacks(workload=="held",workload=="source");
     else if(workload=="bezier" || workload=="mixed" || workload=="linear")skeletons(workload);
     else return 2;
     std::printf("hash %016llx\n",static_cast<unsigned long long>(digest));

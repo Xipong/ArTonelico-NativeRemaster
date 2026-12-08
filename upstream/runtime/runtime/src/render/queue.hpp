@@ -13,7 +13,7 @@
 
 namespace ps2::renderer::queue {
 
-enum Type : std::uint32_t { kReset, kSoftReset, kVblank, kPresent, kState, kFlush, kNativeUi, kAuthoredScene, kWorldScene, kWorldRetire, kNativeDialogue, kNativeCapture, kImageRetire, kRestoreDisplay, kScreenPrimitive, kTypeCount };
+enum Type : std::uint32_t { kReset, kSoftReset, kVblank, kPresent, kState, kFlush, kNativeUi, kAuthoredScene, kWorldScene, kWorldRetire, kNativeDialogue, kNativeCapture, kImageRetire, kRestoreDisplay, kScreenPrimitive, kProfileBoundary, kTypeCount };
 
 enum class Role { Emulation, Render };
 
@@ -42,6 +42,7 @@ struct Message {
 // is retained for explicitly bounded clients. Publication and retirement
 // use the same head/tail protocol regardless of the storage policy.
 class Ring {
+    struct Slot;
     struct Clock {
         std::uint64_t revision{};
         std::uint32_t frame{};
@@ -123,6 +124,23 @@ public:
     // already holds its own admission can use the elastic required journal
     // without borrowing the optional slot limit. Neither path waits here.
     [[nodiscard]] bool try_post(Message message,Admission admission=Admission::optional) noexcept;
+    struct HeldMarker {
+        std::uint64_t sequence{};
+        OrderedPages<Slot>::Cursor cursor{};
+    };
+    // Start a short speculative batch. If another operation flushes, seals,
+    // or exceeds the normal 512-message boundary, its default fallback is final.
+    HeldMarker try_hold_owned(Message message) noexcept;
+    bool unpublished(HeldMarker marker) const noexcept {
+        return marker.sequence>published_ && marker.sequence<=write_;
+    }
+    template<class Payload,class Visit>
+    bool all_after(HeldMarker marker,Visit visit) const {
+        return unpublished(marker) && commands_.all(marker.cursor,marker.sequence,write_,[&](const Slot &slot) {
+            const auto *cell=static_cast<const std::optional<Payload> *>(slot.operand);
+            return visit(slot.header,cell && *cell ? &**cell : nullptr);
+        });
+    }
     void post_boundary(Message message) { post(message); flush(); }
     // A batch on the producer side: posts after hold() are written at once but published together, at flush() (or when kBatchMessages
     // have gathered, or before the producer waits for space). Only the producer calls these; a ring nobody holds publishes every post.

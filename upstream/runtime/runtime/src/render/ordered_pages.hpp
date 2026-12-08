@@ -66,6 +66,18 @@ class OrderedPages {
     alignas(64) Page *read_{};
 
 public:
+    // Valid only while the owning journal keeps the first entry unpublished.
+    struct Cursor { Page *page; };
+    Cursor producer_cursor() const noexcept { return {write_}; }
+    template<class Visit>
+    bool all(Cursor cursor,std::uint64_t first,std::uint64_t end,Visit visit) const {
+        for(auto sequence=first;sequence!=end;++sequence) {
+            if(sequence-cursor.page->first==size_)cursor.page=cursor.page->next.load(std::memory_order_relaxed);
+            assert(cursor.page && sequence>=cursor.page->first && sequence-cursor.page->first<size_);
+            if(!visit(cursor.page->items[sequence-cursor.page->first]))return false;
+        }
+        return true;
+    }
     OrderedPages() = default;
     OrderedPages(const OrderedPages &) = delete;
     OrderedPages &operator=(const OrderedPages &) = delete;

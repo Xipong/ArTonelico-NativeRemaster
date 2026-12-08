@@ -84,7 +84,6 @@ public:
           camera(view),model(pose),animation(std::move(clip)) {}
     bool uses(const std::shared_ptr<const WorldModelMeshes> &block) const noexcept {return meshes_==block;}
     unsigned size() const noexcept {return meshes_ ? count_ : 0;}
-    const auto &mesh_block() const noexcept {return meshes_;}
     bool has_geometry() const noexcept {return geometry_;}
     bool has_material_only() const noexcept {return material_only_;}
     const std::vector<Span> &spans() const noexcept {return spans_;}
@@ -143,65 +142,34 @@ inline std::atomic<WorldBatchSubmit> world_batch_submit{};
 // Unlike a field roster, an ordered World batch can inherit the previous
 // material binding or contain material-only rows.
 class WorldBatchLease {
-    using Indices=std::vector<std::uint16_t>;
-    struct BackingIndex { Indices geometry,animation; };
 public:
     using Draws=std::vector<std::shared_ptr<const scene_source::WorldDraw>>;
     explicit WorldBatchLease(Draws draws,const WorldBatchLease *previous=nullptr,
                              std::shared_ptr<const WorldModelMeshes> mesh_block={})
-        : draws_(seal_model_block(std::move(draws))),mesh_block_(std::move(mesh_block)) {
-        bool same_inputs=previous && previous->draws_.size()==draws_.size() && previous->mesh_block_==mesh_block_;
+        : draws_(seal_model_block(std::move(draws))),mesh_block_(mesh_block) {
+        const bool prior_valid=previous && previous->draws_.size()==draws_.size() &&
+            previous->mesh_block_.lock()==mesh_block;
         for(std::size_t i=0;i<draws_.size();++i) {
             const auto &draw=draws_[i];
-            // An unchanged immutable row was already validated by its owner.
-            if(same_inputs) {
-                const auto &prior=previous->draws_[i];
-                if(prior==draw)continue;
-                same_inputs=draw && prior->geometry==draw->geometry && prior->animation==draw->animation;
-            }
+            if(prior_valid && previous->draws_[i]==draw)continue;
             if(!draw || !scene_source::valid(*draw))throw std::invalid_argument("invalid retained World batch");
-            if(mesh_block_ && draw->geometry) {
-                // A retained publication may borrow the already charged
-                // direct Shape block only for its exact immutable backing.
+            if(mesh_block && draw->geometry) {
+                // A row declared to derive from a Shape block must name its exact mesh.
                 const auto ordinal=std::uint32_t(draw->instance);
-                if(ordinal<=mesh_block_->first || ordinal-1-mesh_block_->first>=mesh_block_->rows.size() ||
-                   draw->lifetime!=mesh_block_->lifetime)
+                if(ordinal<=mesh_block->first || ordinal-1-mesh_block->first>=mesh_block->rows.size() ||
+                   draw->lifetime!=mesh_block->lifetime)
                     throw std::invalid_argument("retained World row has no matching mesh block");
-                const auto &mesh=mesh_block_->rows[ordinal-1-mesh_block_->first];
+                const auto &mesh=mesh_block->rows[ordinal-1-mesh_block->first];
                 if(mesh.resource!=draw->resource || mesh.geometry!=draw->geometry)
                     throw std::invalid_argument("retained World row has different mesh backing");
             }
         }
-        // Updating material/program rows does not change the identity or
-        // indices of the actual assets retained by all of those versions.
-        if(same_inputs)backing_=previous->backing_;
-        else backing_=std::make_shared<const BackingIndex>(BackingIndex{
-            distinct_rows(&scene_source::WorldDraw::geometry),distinct_rows(&scene_source::WorldDraw::animation)});
     }
     const Draws &draws() const noexcept {return draws_;}
-    const auto &geometry_rows() const noexcept {return backing_->geometry;}
-    const auto &animation_rows() const noexcept {return backing_->animation;}
-    const auto &backing_identity() const noexcept {return backing_;}
-    const auto &mesh_block() const noexcept {return mesh_block_;}
 private:
-    // The row indices borrow the already-owned pointers, not another copy
-    // of the geometry or animation leases. Compute at immutable construction.
-    template<class T>
-    Indices distinct_rows(std::shared_ptr<const T> scene_source::WorldDraw::*member) const {
-        if(draws_.size()==1)
-            return ((*draws_.front()).*member) ? Indices{0} : Indices{};
-        std::array<std::uint16_t,world_model_block_rows> indices;
-        std::size_t count=0;
-        const auto key=[&](auto i){return ((*draws_[i]).*member).get();};
-        for(std::uint16_t i=0;i<draws_.size();++i)if(key(i))indices[count++]=i;
-        const auto end=indices.begin()+count;
-        std::sort(indices.begin(),end,[&](auto a,auto b){return std::less{}(key(a),key(b));});
-        const auto last=std::unique(indices.begin(),end,[&](auto a,auto b){return key(a)==key(b);});
-        return {indices.begin(),last};
-    }
     Draws draws_;
-    std::shared_ptr<const WorldModelMeshes> mesh_block_;
-    std::shared_ptr<const BackingIndex> backing_;
+    // Validation provenance only. Each row already owns its actual mesh.
+    std::weak_ptr<const WorldModelMeshes> mesh_block_;
 };
 
 using WorldRetainedSubmit=bool (*)(Cpu &,unsigned,const std::shared_ptr<const WorldBatchLease> &,

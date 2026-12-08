@@ -26,7 +26,7 @@
 #include "at1_encounter_hud_qa.hpp"
 
 #include "queue.hpp"
-#include "ui_payload_budget.hpp"
+#include "../payload_spool.hpp"
 #include "authored_scene.hpp"
 #include "../hw.hpp"
 #include "../kernel.hpp"
@@ -270,244 +270,41 @@ struct WorldBatchSubmission {
     scene_source::VisualTime time;
     std::shared_ptr<const scene_source::VisualWorldState> visual,material_visual;
 };
-// Each limit describes backing resources retained by outstanding commands.
-// A HiP model shares its immutable mesh, clip and camera across draws, and
-// owns only its binding intervals. Field runs reserve their actual owners.
-constexpr unsigned world_version_limit=512;
-// An immutable publication may itself exceed a domain's normal limit. Keep
-// the domains independent: counts for a large asset cannot wrap into a
-// neighbouring field or truncate the actual number of retained versions.
-struct WorldCost {
-    std::array<std::uint64_t,4> units{};
-    explicit operator bool() const noexcept { return units!=decltype(units){}; }
-    WorldCost &operator+=(WorldCost other) noexcept {
-        for(unsigned i=0;i<units.size();++i)units[i]+=other.units[i];
-        return *this;
-    }
-    friend WorldCost operator+(WorldCost a,WorldCost b) noexcept {return a+=b;}
-    friend WorldCost operator*(WorldCost a,std::size_t count) noexcept {
-        for(auto &units:a.units)units*=count;
-        return a;
-    }
-};
-class WorldResourceCredit {
-    using Count=std::uint64_t;
-    static constexpr Count waiter=Count{1}<<63;
-    inline static std::array<std::atomic<Count>,4> active_{};
-    WorldCost charge_{};
-
-    static bool fits(Count state,Count fresh,Count held,Count limit) noexcept {
-        const auto used=state&~waiter;
-        // The producer is already pinning every reused ticket until it
-        // publishes the compound owner. An oversized owner can enter once
-        // all unrelated users of this domain have retired.
-        return used==held || (used<=limit && fresh<=limit-used);
-    }
-    void release() noexcept {
-        for(unsigned i=0;i<active_.size();++i)
-            if(charge_.units[i] && (active_[i].fetch_sub(charge_.units[i],std::memory_order_release)&waiter))
-                active_[i].notify_one();
-    }
-public:
-    static constexpr WorldCost geometry{{1,0,0,0}},camera{{0,1,0,0}},animation{{0,0,1,0}},span{{0,0,0,1}};
-    static constexpr Count parameter_limit=world_version_limit*at1_geometry::WorldModelMeshes::capacity;
-    static constexpr WorldCost limits{{world_version_limit,world_version_limit,world_version_limit,parameter_limit}};
-    WorldResourceCredit()=default;
-    WorldResourceCredit(WorldResourceCredit &&other) noexcept : charge_(std::exchange(other.charge_,{})) {}
-    WorldResourceCredit &operator=(WorldResourceCredit &&other) noexcept {
-        if(this!=&other) {
-            release();
-            charge_=std::exchange(other.charge_,{});
-        }
-        return *this;
-    }
-    ~WorldResourceCredit(){release();}
-    bool try_acquire(WorldCost fresh,WorldCost held={}) noexcept {
-        assert(!charge_);
-        for(unsigned i=0;i<active_.size();++i)
-            if(fresh.units[i] && !fits(active_[i].load(std::memory_order_acquire),fresh.units[i],held.units[i],limits.units[i]))
-                return false;
-        // Only EE adds to these counts; concurrent retirements only make room.
-        for(unsigned i=0;i<active_.size();++i)
-            if(fresh.units[i])active_[i].fetch_add(fresh.units[i],std::memory_order_relaxed);
-        charge_=fresh;
-        return true;
-    }
-    void acquire(WorldCost fresh,WorldCost held={}) {
-        if(try_acquire(fresh,held))return;
-        queue::render().flush();
-        for(unsigned i=0;i<active_.size();++i) {
-            if(!fresh.units[i])continue;
-            auto &active=active_[i];
-            const auto fits_domain=[&](Count state){return fits(state,fresh.units[i],held.units[i],limits.units[i]);};
-            if(fits_domain(active.load(std::memory_order_acquire)))continue;
-            const hitch_history::Scope pressure("world-resource-limit","ee",frame_count(),fresh.units[i],limits.units[i]);
-            const tail_trace::Scope stall("ee-world-lease-wait",frame_count(),fresh.units[i]);
-            auto seen=active.fetch_or(waiter,std::memory_order_acq_rel)|waiter;
-            while(!fits_domain(seen)) {
-                active.wait(seen,std::memory_order_acquire);
-                seen=active.load(std::memory_order_acquire);
-            }
-            active.fetch_and(~waiter,std::memory_order_relaxed);
-        }
-        // The availability of each domain can only improve during admission.
-        const bool acquired=try_acquire(fresh,held);
-        if(!acquired)throw std::logic_error("World resource admission lost its producer");
-    }
-    WorldResourceCredit split(WorldCost cost) noexcept {
-        WorldResourceCredit result;
-        for(unsigned i=0;i<active_.size();++i) {
-            assert(cost.units[i]<=charge_.units[i]);
-            charge_.units[i]-=cost.units[i];
-        }
-        result.charge_=cost;
-        return result;
-    }
-};
-template<class T>
-struct WorldVersion final : private WorldResourceCredit {
-    explicit WorldVersion(std::shared_ptr<const T> value,WorldResourceCredit credit)
-        :WorldResourceCredit(std::move(credit)),resource(std::move(value)) {}
-    std::shared_ptr<const T> resource; // destroy the asset before returning its credit
-};
-// Only the producer edits these weak indexes. Amortize the cost of sweeping
-// over the number of surviving entries. With a stopped consumer and growing
-// live set a fixed insertion interval would repeatedly rescan every lease.
-template<class Map,class Expired>
-void prune_weak_index(Map &index,std::size_t &until_sweep,std::size_t minimum,Expired expired) {
-    if(--until_sweep)return;
-    std::erase_if(index,expired);
-    until_sweep=std::max(minimum,index.size());
-}
-template<class T>
-struct WorldVersionIndex {
-    // Weak index: the last outstanding ordered draw returns the credit.
-    std::unordered_map<const T *,std::weak_ptr<const WorldVersion<T>>> versions;
-    std::size_t until_sweep=world_version_limit;
-    static WorldVersionIndex &source() {
-        static WorldVersionIndex index;
-        return index;
-    }
-    static std::shared_ptr<const WorldVersion<T>> retained(const T *resource) {
-        if(!resource)return {};
-        const auto &index=source().versions;
-        if(const auto it=index.find(resource);it!=index.end())return it->second.lock();
-        return {};
-    }
-};
-template<class T>
-class WorldVersionDraft {
-    std::shared_ptr<const T> resource_;
-    std::shared_ptr<const WorldVersion<T>> ticket_;
-    WorldCost charge_;
-public:
-    WorldVersionDraft(std::shared_ptr<const T> resource,WorldCost charge)
-        : resource_(std::move(resource)),ticket_(WorldVersionIndex<T>::retained(resource_.get())),charge_(charge) {}
-    WorldCost missing() const noexcept {return resource_ && !ticket_ ? charge_ : WorldCost{};}
-    WorldCost held() const noexcept {return ticket_ ? charge_ : WorldCost{};}
-    std::shared_ptr<const WorldVersion<T>> publish(WorldResourceCredit &reserved) {
-        if(ticket_ || !resource_)return std::move(ticket_);
-        auto &index=WorldVersionIndex<T>::source();
-        const auto *key=resource_.get();
-        auto version=std::make_shared<WorldVersion<T>>(std::move(resource_),reserved.split(charge_));
-        // Parameter-backed types can have well over world_version_limit
-        // live leases. Do not scan the whole index for each newly seen one.
-        prune_weak_index(index.versions,index.until_sweep,world_version_limit,
-                         [](const auto &entry){return entry.second.expired();});
-        index.versions.insert_or_assign(key,version);
-        return version;
-    }
-};
-template<class T>
-std::shared_ptr<const WorldVersion<T>> publish_world_version(std::shared_ptr<const T> resource,WorldCost charge,
-                                                            bool allow_wait=true) {
-    WorldVersionDraft<T> version(std::move(resource),charge);
-    // An open FIFO operand may still be edited by EE. Extending it must
-    // not flush that marker or wait for retirement.
-    WorldResourceCredit credit;
-    if(const auto cost=version.missing()) {
-        if(allow_wait)credit.acquire(cost);
-        else if(!credit.try_acquire(cost))return {};
-    }
-    return version.publish(credit);
-}
-// Tickets belong to the ordered submission. The GPU can retain the actual
-// draw and its immutable resources beyond retirement of this transport entry.
+// The ordered operand owns one immutable draw, including its geometry,
+// material, animation and image leases. Copies of a resource share its
+// existing allocation all the way to the consumer.
 struct WorldDrawSubmission {
-    template<class T> using Ticket=std::shared_ptr<const WorldVersion<T>>;
-    Ticket<scene_source::WorldGeometry> mesh;
-    Ticket<scene_source::WorldAnimation> animation;
-    Ticket<scene_source::WorldModelState> program;
-    Ticket<scene_source::WorldMaterial> material;
-    Ticket<scene_source::VisualWorldState> visual,placement;
     mutable scene_source::WorldDraw draws;
     scene_source::VisualTime time;
-
-    WorldDrawSubmission(scene_source::WorldDraw draw,scene_source::VisualTime stamp)
-        : draws(std::move(draw)),time(stamp) {}
-    void reserve() {
-        WorldVersionDraft mesh_input(draws.geometry,WorldResourceCredit::geometry);
-        WorldVersionDraft animation_input(draws.animation,WorldResourceCredit::animation);
-        WorldVersionDraft program_input(draws.program,WorldResourceCredit::span);
-        WorldVersionDraft material_input(draws.material,WorldResourceCredit::span);
-        WorldVersionDraft visual_input(draws.visual,WorldResourceCredit::camera);
-        const bool same_view=draws.visual==draws.placement_visual;
-        WorldVersionDraft placement_input(same_view ? nullptr : draws.placement_visual,WorldResourceCredit::camera);
-        WorldResourceCredit reserved;
-        if(const auto charge=mesh_input.missing()+animation_input.missing()+program_input.missing()+
-            material_input.missing()+visual_input.missing()+placement_input.missing())reserved.acquire(charge);
-        mesh=mesh_input.publish(reserved);
-        animation=animation_input.publish(reserved);
-        program=program_input.publish(reserved);
-        material=material_input.publish(reserved);
-        visual=visual_input.publish(reserved);
-        placement=same_view ? visual : placement_input.publish(reserved);
+};
+// Two full 4x dense canvases remain resident. The renderer restores a
+// spilled raster only when its original ordered draw is actually consumed.
+constexpr auto max_raster_bytes = std::size_t(at1::native_ui::max_canvas_width) *
+    at1::native_ui::max_canvas_height * 4 * 4 * sizeof(std::uint32_t);
+PayloadSpool ui_rasters{2*max_raster_bytes,4*max_raster_bytes};
+using RasterSnapshot=PayloadSpool::Snapshot;
+RasterSnapshot capture_ui_raster(at1::native_ui::Canvas &canvas) {
+    return ui_rasters.capture(canvas.rgba,[](std::size_t bytes,auto write) {
+        const hitch_history::Scope io("ui-raster-write","ee",frame_count(),bytes);
+        write();
+    });
+}
+void restore_ui_raster(at1::native_ui::Canvas &canvas,const RasterSnapshot &raster) {
+    if(raster.spilled()) {
+        const hitch_history::Scope io("ui-raster-read","graphics",0,raster.size());
+        raster.restore(canvas.rgba);
+    }
+}
+struct QueuedScreenDraw {
+    screen_source::Draw draw;
+    RasterSnapshot raster;
+    explicit QueuedScreenDraw(screen_source::Draw &&value):draw(std::move(value)) {
+        if(draw.canvas)raster=capture_ui_raster(*draw.canvas);
     }
 };
 using WorldPayload=std::variant<WorldDrawSubmission,
-    FieldPlacementRun,ActorPlacementRun,RoomPlacementRun,screen_source::Draw,
+    FieldPlacementRun,ActorPlacementRun,RoomPlacementRun,QueuedScreenDraw,
     screen_source::TriangleRun,scene_source::WorldMaterial>;
-// Different posed instances can refer to the same immutable meshes and
-// animation. Charge each backing handle once until its last queued user,
-// not a geometry version for every placement of the very same mesh.
-struct WorldPlacementPart {
-    WorldResourceCredit placement;
-    WorldDrawSubmission::Ticket<scene_source::WorldGeometry> mesh;
-    WorldDrawSubmission::Ticket<scene_source::WorldAnimation> animation;
-    WorldDrawSubmission::Ticket<scene_source::WorldModelState> program;
-    WorldDrawSubmission::Ticket<scene_source::WorldMaterial> material;
-    FieldPlacementRun::Instance part;
-};
-std::shared_ptr<const WorldPlacementPart> publish_world_part(
-        const FieldPlacementRun::Instance &part,bool allow_wait) {
-    static std::unordered_map<const scene_source::WorldDraw *,std::weak_ptr<const WorldPlacementPart>> versions;
-    if(const auto it=versions.find(part.get());it!=versions.end())
-        if(auto version=it->second.lock())return version;
-    WorldVersionDraft mesh(part->geometry,WorldResourceCredit::geometry);
-    WorldVersionDraft animation(part->animation,WorldResourceCredit::animation);
-    WorldVersionDraft program(part->program,WorldResourceCredit::span);
-    WorldVersionDraft material(part->material,WorldResourceCredit::span);
-    const auto charge=WorldResourceCredit::span+mesh.missing()+animation.missing()+program.missing()+material.missing();
-    // Never flush an open marker while extending it, and do not allocate
-    // partial tickets if this entire placement cannot fit.
-    WorldResourceCredit reserved;
-    if(allow_wait)reserved.acquire(charge);
-    else if(!reserved.try_acquire(charge))return {};
-    WorldPlacementPart next;
-    next.placement=reserved.split(WorldResourceCredit::span);
-    next.mesh=mesh.publish(reserved);
-    next.animation=animation.publish(reserved);
-    next.program=program.publish(reserved);
-    next.material=material.publish(reserved);
-    next.part=part;
-    auto ready=std::make_shared<const WorldPlacementPart>(std::move(next));
-    // Erase retired identity slots periodically, not on every instance when
-    // many distinct live placements now share the same mesh credit.
-    static std::size_t until_sweep=world_version_limit;
-    prune_weak_index(versions,until_sweep,world_version_limit,[](const auto &entry){return entry.second.expired();});
-    versions.insert_or_assign(part.get(),ready);
-    return ready;
-}
 // Ordered World draws carry the full authored camera in their FIFO operand.
 // A fresh matrix registration has no preceding key. Until a
 // successor is authored, every sample of its curve is that exact camera.
@@ -519,7 +316,7 @@ class WorldCameraReceipt final : public field_camera::PendingMatrixCamera {
     std::weak_ptr<const visual_state::CameraChannel> updates_;
     // EE only. The consumer locks first_; the two shared owners overlap
     // when the registration transfers its obligation to this receipt.
-    std::shared_ptr<const WorldVersion<State>> retained_;
+    std::shared_ptr<const State> retained_;
     // Render thread only. A scene tape can keep the sampled state after
     // the FIFO consumes this receipt without holding any transport credit.
     std::weak_ptr<const State> resolved_;
@@ -527,7 +324,7 @@ public:
     explicit WorldCameraReceipt(const std::shared_ptr<const State> &state)
         :first_(state),updates_(state->camera_updates) {}
     void preserve() override {
-        if(!retained_)retained_=publish_world_version(first_.lock(),WorldResourceCredit::camera);
+        if(!retained_)retained_=first_.lock();
     }
     std::shared_ptr<const State> resolve(const scene_source::Camera &authored) override {
         if(auto original=first_.lock())return original;
@@ -548,246 +345,52 @@ public:
 };
 struct QueuedWorldCamera {
     using State=scene_source::VisualWorldState;
-    using Full=std::shared_ptr<const WorldVersion<State>>;
+    using Full=std::shared_ptr<const State>;
     using Borrowed=std::shared_ptr<field_camera::PendingMatrixCamera>;
     struct Detached {};
     std::variant<Full,Borrowed,Detached> view;
     std::shared_ptr<const State> resolve(const scene_source::Camera &authored) const {
-        if(auto full=std::get_if<Full>(&view))return *full ? (*full)->resource : nullptr;
+        if(auto full=std::get_if<Full>(&view))return *full;
         if(auto borrowed=std::get_if<Borrowed>(&view))return (*borrowed)->resolve(authored);
         return render_camera_view(authored,{});
     }
 };
-// Find the exact owner before admitting its camera alongside other resources.
-struct WorldCameraPlan {
-    QueuedWorldCamera ready;
-    std::optional<WorldVersionDraft<QueuedWorldCamera::State>> full;
+QueuedWorldCamera queue_world_camera(const scene_source::Camera &camera,CameraView state,
+                                    field_camera::Publication *entry) {
+    if(!state) {
+        if(scene_source::valid(camera))return {QueuedWorldCamera::Detached{}};
+        return {};
+    }
+    if(entry && entry->first_matrix && entry->draw_state==state &&
+       !std::memcmp(&entry->camera,&camera,sizeof camera)) {
+        if(auto pending=entry->pending_matrix.lock())return {std::move(pending)};
+        auto receipt=std::make_shared<WorldCameraReceipt>(state);
+        entry->pending_matrix=receipt;
+        return {std::move(receipt)};
+    }
+    return {std::move(state)};
+}
 
-    WorldCameraPlan(const scene_source::Camera &camera,CameraView state,field_camera::Publication *entry) {
-        if(!state) {
-            if(scene_source::valid(camera))ready.view=QueuedWorldCamera::Detached{};
-            return;
-        }
-        if(entry && entry->first_matrix && entry->draw_state==state &&
-           !std::memcmp(&entry->camera,&camera,sizeof camera)) {
-            if(auto pending=entry->pending_matrix.lock())ready.view=std::move(pending);
-            else {
-                auto receipt=std::make_shared<WorldCameraReceipt>(state);
-                entry->pending_matrix=receipt;
-                ready.view=std::move(receipt);
-            }
-        } else full.emplace(std::move(state),WorldResourceCredit::camera);
-    }
-    WorldCost missing() const noexcept {return full ? full->missing() : WorldCost{};}
-    QueuedWorldCamera publish(WorldResourceCredit &reserved) {
-        if(full)ready.view=full->publish(reserved);
-        return std::move(ready);
-    }
-};
-using WorldRosterBacking=std::vector<std::shared_ptr<const void>>;
-struct RetainedWorldBacking {
-    // The last renderer release can overlap new publication on EE. Keep the
-    // index identity alive for the lifetime of the weak-index target itself.
-    std::shared_ptr<const void> identity;
-    WorldRosterBacking assets;
-};
-template<class Roster>
-struct QueuedWorldRoster {
-    static constexpr bool retained=std::is_same_v<Roster,at1_geometry::WorldBatchLease>;
-    WorldResourceCredit rows;
-    std::conditional_t<retained,std::shared_ptr<const RetainedWorldBacking>,WorldRosterBacking> backing;
-    std::shared_ptr<const Roster> resource;
-};
-template<class Roster>
-class WorldRosterPlan {
-    using Geometry=scene_source::WorldGeometry;
-    using Animation=scene_source::WorldAnimation;
-    using Lease=QueuedWorldRoster<Roster>;
-    inline static std::unordered_map<const Roster *,std::weak_ptr<const Lease>> versions;
-    inline static std::size_t until_sweep=world_version_limit;
-    inline static std::unordered_map<const void *,std::weak_ptr<const RetainedWorldBacking>> retained_inputs;
-    inline static std::size_t until_input_sweep=world_version_limit;
-    std::shared_ptr<const Roster> source_;
-    std::shared_ptr<const Lease> ready_;
-    std::shared_ptr<const RetainedWorldBacking> backing_;
-    std::shared_ptr<const WorldVersion<at1_geometry::WorldModelMeshes>> shared_mesh_block_;
-    std::vector<WorldVersionDraft<Geometry>> geometry_;
-    std::vector<WorldVersionDraft<Animation>> animation_;
-    WorldCost charge_{},held_{},rows_{};
-
-    template<class T>
-    void draft_distinct(std::vector<WorldVersionDraft<T>> &out,
-                        std::shared_ptr<const T> scene_source::WorldDraw::*member,
-                        WorldCost cost) {
-        const auto key=[&](auto i){return ((*(*source_)[i]).*member).get();};
-        // Most field batches have few rows. Larger immutable author rosters
-        // use the same distinct-resource contract, including their last row.
-        std::array<std::size_t,at1_geometry::WorldModelMeshes::capacity> local;
-        std::vector<std::size_t> large;
-        if(source_->size()>local.size())large.resize(source_->size());
-        auto *indices=large.empty() ? local.data() : large.data();
-        std::size_t count=0;
-        for(std::size_t i=0;i<source_->size();++i)if(key(i))indices[count++]=i;
-        auto *end=indices+count;
-        std::ranges::sort(indices,end,{},key);
-        for(auto it=indices;it!=end;) {
-            const auto first=*it++;
-            auto &draft=out.emplace_back((*(*source_)[first]).*member,cost);
-            charge_+=draft.missing();
-            held_+=draft.held();
-            while(it!=end && key(*it)==key(first))++it;
-        }
-    }
-    void publish_backing(WorldResourceCredit &reserved,WorldRosterBacking &out) {
-        out.reserve(geometry_.size()+animation_.size()+bool(shared_mesh_block_));
-        if(shared_mesh_block_)out.push_back(std::move(shared_mesh_block_));
-        for(auto &geometry:geometry_)out.push_back(geometry.publish(reserved));
-        for(auto &animation:animation_)out.push_back(animation.publish(reserved));
-    }
-public:
-    explicit WorldRosterPlan(const std::shared_ptr<const Roster> &source):source_(source) {
-        if(auto it=versions.find(source.get());it!=versions.end())
-            if((ready_=it->second.lock()))return;
-        if constexpr(Lease::retained) {
-            rows_=WorldResourceCredit::span*source->draws().capacity();
-            charge_=rows_;
-            // One in-flight ticket for the unchanged set of input assets.
-            // New ordered parameter rows still reserve their full capacity.
-            if(const auto it=retained_inputs.find(source->backing_identity().get());it!=retained_inputs.end())
-                if((backing_=it->second.lock()))return;
-            // Borrow a real queued owner, not a geometry key, a recently
-            // consumed command or a renderer-residency flag. If the last
-            // owner returned the block credit, the per-mesh cap still applies.
-            shared_mesh_block_=WorldVersionIndex<at1_geometry::WorldModelMeshes>::retained(source->mesh_block().get());
-            if(!shared_mesh_block_) {
-                geometry_.reserve(source->geometry_rows().size());
-                for(auto i:source->geometry_rows())
-                    charge_+=geometry_.emplace_back(source->draws()[i]->geometry,WorldResourceCredit::geometry).missing();
-            }
-            animation_.reserve(source->animation_rows().size());
-            for(auto i:source->animation_rows())
-                charge_+=animation_.emplace_back(source->draws()[i]->animation,WorldResourceCredit::animation).missing();
-        } else {
-            rows_=WorldResourceCredit::span*source->capacity();
-            charge_=rows_;
-            draft_distinct(geometry_,&scene_source::WorldDraw::geometry,WorldResourceCredit::geometry);
-            draft_distinct(animation_,&scene_source::WorldDraw::animation,WorldResourceCredit::animation);
-        }
-    }
-    WorldCost missing() const noexcept {return charge_;}
-    WorldCost held() const noexcept {return held_;}
-    std::shared_ptr<const Lease> publish(WorldResourceCredit &reserved) {
-        if(ready_)return std::move(ready_);
-        auto batch=std::make_shared<Lease>();
-        batch->rows=reserved.split(rows_);
-        batch->resource=std::move(source_);
-        if constexpr(Lease::retained) {
-            if(!backing_) {
-                auto inputs=std::make_shared<RetainedWorldBacking>();
-                inputs->identity=batch->resource->backing_identity();
-                publish_backing(reserved,inputs->assets);
-                backing_=std::move(inputs);
-                prune_weak_index(retained_inputs,until_input_sweep,world_version_limit,
-                                 [](const auto &entry){return entry.second.expired();});
-                retained_inputs.insert_or_assign(backing_->identity.get(),backing_);
-            }
-            batch->backing=std::move(backing_);
-        } else publish_backing(reserved,batch->backing);
-        prune_weak_index(versions,until_sweep,world_version_limit,[](const auto &entry){return entry.second.expired();});
-        versions.insert_or_assign(batch->resource.get(),batch);
-        return batch;
-    }
-};
-using RetainedWorldBatch=QueuedWorldRoster<at1_geometry::WorldBatchLease>;
-using RetainedBatchPlan=WorldRosterPlan<at1_geometry::WorldBatchLease>;
-using QueuedFieldSchedule=QueuedWorldRoster<FieldPlacementRun::Schedule>;
-using FieldSchedulePlan=WorldRosterPlan<FieldPlacementRun::Schedule>;
-
-struct WorldPlacementInputs {
-    // Declared before the payload: destroy the draw and its resource
-    // references before returning their transport credits.
-    std::shared_ptr<const void> placement_input;
-    std::shared_ptr<const WorldVersion<scene_source::RoomVisibility>> room_geometry;
-    QueuedWorldCamera placement_view;
-    std::shared_ptr<const QueuedFieldSchedule> cached_schedule;
-    std::vector<std::shared_ptr<const WorldPlacementPart>> appended_parts;
-};
-struct WorldWork : WorldPlacementInputs, WorldPayload {
+struct WorldWork : WorldPayload {
     using WorldPayload::WorldPayload;
+    QueuedWorldCamera placement_view;
 
-    // Immutable inputs are charged once for their entire queued lifetime,
-    // not once per placement/pose publication. The camera has a separate
-    // version lifetime from the roster, including open placement runs.
-    static WorldCameraPlan camera_plan(const scene_source::Camera &camera) {
-        field_camera::Publication *owner=nullptr;
-        auto visual=source_camera_view(camera,&owner);
-        return WorldCameraPlan(camera,std::move(visual),owner);
-    }
-    void reserve_field(const FieldPlacementRun &run) {
-        if(run.schedule) {
-            FieldSchedulePlan schedule(run.schedule);
-            auto plan=camera_plan(*run.camera);
-            WorldResourceCredit reserved;
-            if(const auto missing=schedule.missing()+plan.missing())reserved.acquire(missing,schedule.held());
-            placement_input=schedule.publish(reserved);
-            placement_view=plan.publish(reserved);
-            return;
+    void capture_camera() {
+        const scene_source::Camera *camera=nullptr;
+        if(const auto *field=std::get_if<FieldPlacementRun>(this))camera=field->camera.get();
+        else if(const auto *actor=std::get_if<ActorPlacementRun>(this))camera=actor->placements.camera.get();
+        else if(const auto *room=std::get_if<RoomPlacementRun>(this))camera=room->camera.get();
+        if(camera) {
+            field_camera::Publication *owner=nullptr;
+            auto visual=source_camera_view(*camera,&owner);
+            placement_view=queue_world_camera(*camera,std::move(visual),owner);
         }
-        auto plan=camera_plan(*run.camera);
-        placement_input=publish_world_part(run.first,true);
-        WorldResourceCredit reserved;
-        if(const auto missing=plan.missing())reserved.acquire(missing);
-        placement_view=plan.publish(reserved);
-    }
-    void reserve_room(const RoomPlacementRun &run) {
-        const auto bindings=run.roster->bindings.capacity();
-        // Texture rebinding publishes a new immutable table but does not
-        // change its RoomVisibility owner or create any animation history.
-        WorldVersionDraft geometry(run.roster->room,WorldResourceCredit::geometry);
-        WorldVersionDraft textures(run.roster,WorldResourceCredit::span*bindings);
-        auto plan=camera_plan(*run.camera);
-        WorldResourceCredit reserved;
-        if(const auto missing=geometry.missing()+textures.missing()+plan.missing())reserved.acquire(missing);
-        room_geometry=geometry.publish(reserved);
-        placement_input=textures.publish(reserved);
-        placement_view=plan.publish(reserved);
-    }
-    // A cached schedule retains its complete immutable allocation. Even
-    // when an edited suffix later replaces that schedule, keep its lease
-    // for the copied prefix until the marker retires.
-    bool try_cached_schedule(const std::shared_ptr<const FieldPlacementRun::Schedule> &schedule) {
-        FieldSchedulePlan plan(schedule);
-        WorldResourceCredit reserved;
-        if(const auto missing=plan.missing();missing && !reserved.try_acquire(missing,plan.held()))return false;
-        cached_schedule=plan.publish(reserved);
-        return true;
-    }
-    bool try_append_part(const FieldPlacementRun::Instance &part) {
-        auto credit=publish_world_part(part,false);
-        if(!credit)return false;
-        // The vector owns only the prefix actually authored after the
-        // cached schedule. No independent reservation per repeated part.
-        appended_parts.push_back(std::move(credit));
-        return true;
-    }
-    void reserve_model_inputs() {
-        // The FIFO sequence and source stamp have been captured; only then
-        // may credit admission publish an open prefix or wait for retirement.
-        if(auto *draw=std::get_if<WorldDrawSubmission>(this))
-            draw->reserve();
-        else if(const auto *run=std::get_if<FieldPlacementRun>(this))
-            reserve_field(*run);
-        else if(const auto *actor=std::get_if<ActorPlacementRun>(this))
-            reserve_field(actor->placements);
-        else if(const auto *room=std::get_if<RoomPlacementRun>(this))
-            reserve_room(*room);
     }
 };
 // Emulation-only cursor. The ordered marker owns the run until retirement.
 // A matching unpublished queue receipt makes it safe to extend in place.
 struct PendingFieldPlacements {
     queue::Ring *ring{};
-    WorldWork *work{};
     FieldPlacementRun *run{};
     authored_scene::transport::Stamp stamp{};
     std::uint64_t receipt{};
@@ -987,24 +590,19 @@ void finish_field_placements() {
     pending.ring->finish_deferred(pending.receipt);
 }
 
-bool extend_field_placements(PendingFieldPlacements &pending,const FieldPlacementRun::Instance &instance) {
+void extend_field_placements(PendingFieldPlacements &pending,const FieldPlacementRun::Instance &instance) {
     auto &run=*pending.run;
     if (run.count==1) {
         const auto prior=g_field_schedules.find(run.first);
         if(prior!=g_field_schedules.recent.end() && (*prior)->size()>1 &&
-           (**prior)[1]==instance && pending.work->try_cached_schedule(*prior))
+           (**prior)[1]==instance)
             run.schedule=*prior;
     }
     if (!pending.writable && run.schedule && run.count<run.schedule->size() &&
         (*run.schedule)[run.count]==instance) {
         ++run.count;
-        return true;
+        return;
     }
-    // Never call a blocking resource admission while holding a pointer to
-    // an unpublished operand: it may flush that very marker. If this new
-    // version really cannot fit, finish the valid prefix and start the next
-    // marker before performing ordinary (possibly blocking) admission.
-    if(!pending.work->try_append_part(instance))return false;
     if (!pending.writable) {
         auto edited=std::make_shared<FieldPlacementRun::Schedule>();
         if (run.schedule) edited->assign(run.schedule->begin(),run.schedule->begin()+run.count);
@@ -1016,7 +614,6 @@ bool extend_field_placements(PendingFieldPlacements &pending,const FieldPlacemen
         pending.writable->push_back(instance);
     }
     ++run.count;
-    return true;
 }
 
 bool submit_ordered_placement(const std::shared_ptr<const scene_source::WorldDraw> &instance,
@@ -1040,14 +637,15 @@ bool submit_ordered_placement(const std::shared_ptr<const scene_source::WorldDra
     if (pending.ring==&ring && pending.stamp==stamp && ring.can_extend(pending.receipt) &&
         pending.run->camera==camera && pending.run->owner==owner && pending.run->frame==frame &&
         pending.run->count<256) {
-        if(extend_field_placements(pending,instance))return true;
+        extend_field_placements(pending,instance);
+        return true;
     }
     finish_field_placements();
     g_field_schedules.admit(stamp.scene);
     DeferredWorldWork<WorldWork> deferred;
     FieldPlacementRun run{camera,instance,{},1,frame,owner,{}};
     if (!submit_world_work(0,WorldWork{std::move(run)},&deferred)) return false;
-    g_field_placements={&ring,deferred.item,std::get_if<FieldPlacementRun>(deferred.item),stamp,deferred.receipt,{}};
+    g_field_placements={&ring,std::get_if<FieldPlacementRun>(deferred.item),stamp,deferred.receipt,{}};
     return true;
 }
 
@@ -1151,160 +749,9 @@ struct SealedPicture final : queue::Ring::Picture {
 };
 using NativeUiWork=std::variant<at1::native_ui::Canvas,at1::window_ui::Canvas>;
 
-// Keep the existing maximum payload budget, but charge what a queued
-// publication actually retains. The source-owned glyph/image allocations
-// can be shared across hundreds of draws, unlike their placement vectors.
-constexpr std::uint64_t ui_payload_limit=std::uint64_t(at1::native_ui::max_canvas_width)*
-    at1::native_ui::max_canvas_height*4*4*128*sizeof(std::uint32_t);
-queue::UiPayloadBudget g_ui_budget{ui_payload_limit};
-
-template<class T>
-std::uint64_t allocation_bytes(const std::vector<T> &values) noexcept {
-    return std::uint64_t(values.capacity())*sizeof(T);
-}
-
-struct UiAsset {
-    queue::UiPayloadBudget::Credit credit;
-    std::shared_ptr<const void> resource; // destroy before returning credit
-    const std::uint64_t bytes;
-    UiAsset(std::shared_ptr<const void> value,std::uint64_t size)
-        :resource(std::move(value)),bytes(size) {}
-};
-
-// The weak index does not keep an otherwise retired UI allocation alive.
-template<class Item,class T,class Make>
-std::shared_ptr<Item> find_ui_asset(const std::shared_ptr<const T> &resource,Make make,
-                                   std::uint64_t serial=0) {
-    struct Entry {
-        std::weak_ptr<Item> asset;
-        std::uint64_t serial; // EE only
-    };
-    static std::unordered_map<const T *,Entry> assets;
-    static std::size_t until_sweep=128;
-    if(const auto found=assets.find(resource.get());found!=assets.end()) {
-        auto &entry=found->second;
-        // The current admission already owns this lease. Do not lock the
-        // weak pointer on every repeated glyph of an identical tile.
-        if(serial && entry.serial==serial)return {};
-        if(auto item=entry.asset.lock()) {
-            entry.serial=serial;
-            return item;
-        }
-    }
-    auto item=make();
-    prune_weak_index(assets,until_sweep,128,[](const auto &entry){return entry.second.asset.expired();});
-    assets.insert_or_assign(resource.get(),Entry{item,serial});
-    return item;
-}
-
-template<class T>
-std::shared_ptr<UiAsset> ui_asset(const std::shared_ptr<const T> &resource,
-                                  std::uint64_t serial,std::uint64_t backing=0) {
-    return find_ui_asset<UiAsset>(resource,[&] {
-        return std::make_shared<UiAsset>(resource,sizeof(T)+backing+sizeof(UiAsset));
-    },serial);
-}
-
-// One immutable outline owns its distinct tiles. Its placements and fades
-// share this lease rather than rediscovering every glyph on the EE thread.
-struct UiOutlineAsset : UiAsset {
-    std::vector<std::shared_ptr<UiAsset>> tiles;
-    std::uint64_t total{}; // set by EE together with the credits
-    UiOutlineAsset(const std::shared_ptr<const at1::native_ui::InkGeometry> &ink,
-                   std::vector<std::shared_ptr<UiAsset>> glyph_tiles)
-        :UiAsset(ink,sizeof(UiOutlineAsset)+sizeof(*ink)+allocation_bytes(ink->glyphs)+allocation_bytes(glyph_tiles)),
-         tiles(std::move(glyph_tiles)) {}
-    // The geometry also references the tiles. Drop it before the tile
-    // leases return credit and may wake a waiting producer.
-    ~UiOutlineAsset(){resource.reset();}
-};
-
-// A publication acquires all its newly retained bytes in a single batch.
-// Reused leases are held before waiting; the budget knows these cannot be
-// released by the renderer while the source is building this publication.
-class UiMemory {
-    queue::UiPayloadBudget::Credit direct_;
-    std::vector<std::shared_ptr<UiAsset>> assets_;
-    std::shared_ptr<UiOutlineAsset> outline_;
-
-    static std::uint64_t batch() {
-        static std::uint64_t next{}; // EE owner
-        if(!++next)throw std::overflow_error("UI publication serial exhausted");
-        return next;
-    }
-    static void retain(std::vector<std::shared_ptr<UiAsset>> &assets,std::shared_ptr<UiAsset> asset) {
-        if(asset)assets.push_back(std::move(asset));
-    }
-    std::uint64_t collect(const at1::native_ui::Canvas &canvas) {
-        const auto direct=allocation_bytes(canvas.rgba)+allocation_bytes(canvas.glyphs)+
-            allocation_bytes(canvas.ink_layers)+allocation_bytes(canvas.chrome);
-        if(canvas.ink) {
-            // An admitted outline has no other payload resource owner.
-            outline_=find_ui_asset<UiOutlineAsset>(canvas.ink,[&] {
-                const auto serial=batch();
-                std::vector<std::shared_ptr<UiAsset>> tiles;
-                for(const auto &glyph:canvas.ink->glyphs)retain(tiles,ui_asset(glyph.tile,serial));
-                return std::make_shared<UiOutlineAsset>(canvas.ink,std::move(tiles));
-            });
-        } else {
-            const auto serial=batch();
-            for(const auto &glyph:canvas.glyphs)
-                if(glyph.glyph.high)retain(assets_,ui_asset(glyph.glyph.high,serial));
-            for(const auto &layer:canvas.ink_layers)
-                if(layer.ink)retain(assets_,ui_asset(layer.ink,serial,allocation_bytes(layer.ink->samples)));
-        }
-        return direct;
-    }
-    std::uint64_t collect(const at1::window_ui::Canvas &canvas) {
-        const auto serial=batch();
-        for(const auto &glyph:canvas.glyphs)
-            if(glyph.glyph.high)retain(assets_,ui_asset(glyph.glyph.high,serial));
-        for(const auto &image:canvas.images)
-            if(auto words=image.pixels.owner())retain(assets_,ui_asset(words,serial,allocation_bytes(*words)));
-        return allocation_bytes(canvas.fills)+allocation_bytes(canvas.glyphs)+allocation_bytes(canvas.images);
-    }
-    void reserve(std::uint64_t fresh,std::uint64_t reused) {
-        g_ui_budget.reserve(fresh,reused,[&](auto wait) {
-            const hitch_history::Scope pressure("ui-payload-byte-limit","ee",frame_count(),fresh,reused);
-            const tail_trace::Scope stall("ee-ui-resource-wait",frame_count(),fresh);
-            queue::render().flush();
-            wait();
-        });
-    }
-    void admit(std::uint64_t direct,const std::vector<std::shared_ptr<UiAsset>> &assets,UiOutlineAsset *outline=nullptr) {
-        std::uint64_t fresh=direct+(outline ? outline->bytes : 0),reused=0;
-        for(const auto &asset:assets) {
-            if(asset->credit.bytes())reused+=asset->bytes;
-            else fresh+=asset->bytes;
-        }
-        reserve(fresh,reused);
-        // No potentially throwing operation between reserving the aggregate
-        // and assigning its individual release owners.
-        direct_.adopt(g_ui_budget,direct);
-        if(outline) {
-            outline->total=fresh+reused-direct;
-            outline->credit.adopt(g_ui_budget,outline->bytes);
-        }
-        for(const auto &asset:assets)
-            if(!asset->credit.bytes())asset->credit.adopt(g_ui_budget,asset->bytes);
-    }
-public:
-    explicit UiMemory(const NativeUiWork &work) {
-        const auto direct=std::visit([&](const auto &canvas){return collect(canvas);},work);
-        if(!outline_)admit(direct+allocation_bytes(assets_),assets_);
-        else if(!outline_->credit.bytes())admit(direct,outline_->tiles,outline_.get());
-        else {
-            // An existing outline pins all reviewed tile credits even if its
-            // previous draw retires concurrently. Reuse excludes these bytes
-            // from the exclusive large-allocation wait without walking them.
-            reserve(direct,outline_->total);
-            direct_.adopt(g_ui_budget,direct);
-        }
-    }
-};
 struct QueuedUi {
     authored_scene::transport::Stamp stamp;
-    UiMemory memory; // work and its vectors are destroyed before their credits
+    RasterSnapshot raster;
     NativeUiWork work;
 };
 struct QueuedNumbers {
@@ -1343,7 +790,6 @@ struct QueuedMaterial {
     scene_source::WorldMaterial material;
 };
 struct QueuedRoomSelection {
-    std::shared_ptr<const WorldVersion<at1_geometry::WorldRoomRoster>> textures;
     QueuedWorldCamera camera;
     RoomSelection value;
 };
@@ -1363,18 +809,15 @@ struct RoomRange {
 };
 struct QueuedModelBatch {
     authored_scene::transport::Stamp stamp;
-    WorldResourceCredit parameters;
-    std::shared_ptr<const WorldVersion<at1_geometry::WorldModelMeshes>> meshes;
-    std::shared_ptr<const WorldVersion<scene_source::WorldAnimation>> animation;
     QueuedWorldCamera camera;
-    WorldBatchSubmission work; // destroyed before its transport reservations
+    WorldBatchSubmission work;
     std::size_t next{};
 };
 constexpr unsigned model_batch_marker=0xfffffffdu;
 static_assert(sizeof(QueuedModelBatch)<=sizeof(QueuedSampledPrimitive));
 struct QueuedRetainedBatch {
     authored_scene::transport::Stamp stamp;
-    std::shared_ptr<const RetainedWorldBatch> batch;
+    std::shared_ptr<const at1_geometry::WorldBatchLease> batch;
     QueuedWorldCamera visual;
     scene_source::Camera camera;
     std::uint64_t frame;
@@ -1424,7 +867,7 @@ bool submit_world_work(unsigned kind,Work &&owned,DeferredWorldWork<Work> *defer
     const auto stamp=world_stamp(kind);
     if(!stamp)throw std::runtime_error("invalid world publication stamp");
     if constexpr(std::is_same_v<Work,WorldWork>)
-        owned.reserve_model_inputs();
+        owned.capture_camera();
     auto work=std::make_unique<QueuedWorld<Work>>(QueuedWorld<Work>{stamp,std::move(owned)});
     auto *item=&work->group;
     const auto receipt=reserve_fifo_payload({queue::kWorldScene,0,kind},std::move(work));
@@ -1487,16 +930,9 @@ bool submit_world_batch(Cpu &,unsigned,at1_geometry::WorldModelBatch &&draws) {
     }
     if(queue::role()!=queue::Role::Emulation)return false;
     finish_field_placements();
-    const auto stamp=world_stamp(0); // Keep the source epoch across a real credit wait.
-    WorldVersionDraft meshes(work.draws.mesh_block(),WorldResourceCredit::geometry);
-    WorldVersionDraft animation(work.draws.animation,WorldResourceCredit::animation);
-    WorldCameraPlan camera_plan(work.draws.camera,std::move(work.visual),camera_owner);
-    const auto parameters=WorldResourceCredit::span*work.draws.spans().capacity();
-    WorldResourceCredit reserved;
-    if(const auto missing=meshes.missing()+animation.missing()+camera_plan.missing()+parameters)
-        reserved.acquire(missing);
-    QueuedModelBatch draw{stamp,reserved.split(parameters),meshes.publish(reserved),
-        animation.publish(reserved),camera_plan.publish(reserved),std::move(work)};
+    const auto stamp=world_stamp(0);
+    auto camera=queue_world_camera(work.draws.camera,std::move(work.visual),camera_owner);
+    QueuedModelBatch draw{stamp,std::move(camera),std::move(work)};
     post_fifo_payload({queue::kWorldScene,0,model_batch_marker},std::move(draw));
     return true;
 }
@@ -1514,12 +950,8 @@ bool submit_world_retained(Cpu &,unsigned,const std::shared_ptr<const at1_geomet
     }
     if(queue::role()!=queue::Role::Emulation)return false;
     finish_field_placements();
-    const auto stamp=world_stamp(0); // Keep the source epoch across a real credit wait.
-    RetainedBatchPlan retained(lease);
-    WorldCameraPlan camera_plan(camera,std::move(visual),camera_owner);
-    WorldResourceCredit reserved;
-    if(const auto missing=retained.missing()+camera_plan.missing())reserved.acquire(missing);
-    QueuedRetainedBatch draw{stamp,retained.publish(reserved),camera_plan.publish(reserved),camera,frame};
+    const auto stamp=world_stamp(0);
+    QueuedRetainedBatch draw{stamp,lease,queue_world_camera(camera,std::move(visual),camera_owner),camera,frame};
     post_world_operand(retained_batch_marker,std::move(draw));
     return true;
 }
@@ -1552,18 +984,8 @@ bool submit_world_room(Cpu &,const std::shared_ptr<const at1_geometry::WorldRoom
     }
     const bool rebind=new_directory || g_source_room.camera.lock()!=camera || g_source_room.visual.lock()!=visual || textures;
     if(rebind) {
-        WorldCameraPlan plan(*camera,visual,camera_owner);
-        WorldResourceCredit reserved;
-        // An installed table belongs to the renderer. Only a queued change
-        // pins an additional table. If an authored table alone exceeds the
-        // normal capacity, admit it exclusively against the parameter budget.
-        const auto parameters=WorldResourceCredit::span*(textures ? textures->bindings.capacity() : 0);
-        WorldVersionDraft table(textures,parameters);
-        if(const auto missing=plan.missing()+table.missing())reserved.acquire(missing);
-        // Like HiP, a room range already owns the exact authored camera.
-        // Reserve history only for an existing curve or an actual successor.
         range.selection=std::make_unique<QueuedRoomSelection>(QueuedRoomSelection{
-            table.publish(reserved),plan.publish(reserved),{directory,camera,{},room,{}}});
+            queue_world_camera(*camera,visual,camera_owner),{directory,camera,{},room,textures}});
     }
     post_world_operand(room_range_marker,std::move(range));
     if(rebind) {
@@ -1596,14 +1018,16 @@ bool submit_screen_resource(T owned) {
     if(queue::role()!=queue::Role::Emulation)return false;
     const auto stamp=world_stamp(0);
     auto &ring=queue::render();
-    WorldWork work{std::move(owned)};
+    WorldWork work=[&]() -> WorldWork {
+        if constexpr(std::is_same_v<T,screen_source::Draw>)return QueuedScreenDraw(std::move(owned));
+        else return std::move(owned);
+    }();
     if(auto *prefix=pending_material(stamp)) {
         auto queued=std::make_unique<QueuedWorld<WorldWork>>(QueuedWorld<WorldWork>{stamp,std::move(work)});
-        auto &target=std::get<T>(queued->group);
         auto &values=[&]() -> scene_source::WorldMaterialValues & {
-            if constexpr(std::is_same_v<T,screen_source::TriangleRun>)return target.draw.material;
-            else if constexpr(std::is_same_v<T,screen_source::Draw>)return target.material;
-            else return target.values;
+            if constexpr(std::is_same_v<T,screen_source::TriangleRun>)return std::get<T>(queued->group).draw.material;
+            else if constexpr(std::is_same_v<T,screen_source::Draw>)return std::get<QueuedScreenDraw>(queued->group).draw.material;
+            else return std::get<T>(queued->group).values;
         }();
         // Relabel the unpublished marker itself, then replace its scalar
         // operand with the complete resource owner before releasing the batch.
@@ -1626,7 +1050,7 @@ bool submit_screen(Cpu &,const screen_source::Draw &source) {
     if (queue::role()!=queue::Role::Emulation) return false;
     const auto &hud=source.hud;
     const bool inline_hud=!hud || (!source.paint && at1::hud_source::same_sprite(hud->first,hud->second));
-    if (!source.surface_lease && !source.texture.surface && inline_hud && !source.canvas && !source.raster_band) {
+    if (!source.effect_alternative && !source.surface_lease && !source.texture.surface && inline_hud && !source.canvas && !source.raster_band) {
         finish_field_placements();
         const auto stamp=world_stamp(0);
         auto *prefix=pending_material(stamp);
@@ -1717,42 +1141,29 @@ void retire_source_images(Cpu &,std::uint64_t object) {
 // Deferred captures are complete *in FIFO order*, not necessarily on the
 // GPU. The common single-raster path only binds that immutable image. The
 // mixed-version fallback reads and decodes the guest bytes on this owner.
-::at1::display_resources::RasterBand resolve_backdrop_band(
-        ::at1::display_resources::RasterBand band,unsigned width) {
+::at1::display_resources::RasterBand resolve_backdrop_band(::at1::display_resources::RasterBand band) {
     if(!band.pending)return band;
     const auto pending=std::exchange(band.pending,{});
     const auto &image=pending->shared();
-    if(image.raster) {
-        band.raster=image.raster;
-        band.tiles=image.storage;
-        return band;
-    }
-    using namespace ::at1::backdrop;
-    const auto rgb=pending->mixed();
-    const auto offset=std::size_t(band.top)*::at1::backdrop::width*pixel_bytes;
-    const auto bytes=linear_image(rgb.data()+offset,band_height,width,band.padding);
-    gpu::publish_image({{descriptor,0,0},width,band_height,1,bytes});
-    return {};
+    if(!image.raster)return {};
+    band.raster=image.raster;
+    band.tiles=image.storage;
+    return band;
 }
 
 void render_backdrop_band(const ::at1::display_resources::BandImage &image) {
-    if(auto band=resolve_backdrop_band(image.band,image.width))
+    if(auto band=resolve_backdrop_band(image.band)) {
         gpu::publish_band_image({std::move(band),image.width});
+    } else {
+        using namespace ::at1::backdrop;
+        const auto bytes=image.band.pending->linear_band(image.band.top,image.width,image.band.padding);
+        gpu::publish_image({{descriptor,0,0},image.width,band_height,1,bytes});
+    }
 }
 
 void render_backdrop_surface(const SurfaceUploadWork &surface) {
-    auto raster=surface.raster;
-    auto pixels=surface.pixels;
-    if(surface.pending) {
-        raster=surface.pending->shared().raster;
-        if(!raster) {
-            using namespace ::at1::backdrop;
-            const auto rgb=surface.pending->mixed();
-            auto words=std::make_shared<std::vector<std::uint32_t>>(width*height);
-            decode_surface(rgb.data(),words->data());
-            pixels=std::move(words);
-        }
-    }
+    auto raster=surface.source->shared().raster;
+    auto pixels=raster ? nullptr : surface.source->surface_words();
     gpu::upload_surface_pixels(surface.target.value,surface.width,surface.height,
                                std::move(pixels),surface.surround,std::move(raster),surface.grid);
 }
@@ -1884,7 +1295,7 @@ Delivery consume_retained_batch(const queue::Header &header,SourceDeadline deadl
         slot.emplace<std::monostate>();
         return Delivery::stale;
     }
-    const auto &draws=batch.batch->resource->draws();
+    const auto &draws=batch.batch->draws();
     // Retained GPU history can own the camera beyond this marker. Only the
     // immutable snapshot may cross that boundary, not its transport credit.
     const auto visual=batch.visual.resolve(batch.camera);
@@ -1911,7 +1322,6 @@ Delivery consume_room_range(const queue::Header &header,SourceDeadline deadline)
     if(range.selection) {
         auto &selection=*range.selection;
         selection.value.visual=selection.camera.resolve(*selection.value.camera);
-        if(selection.textures)selection.value.textures=selection.textures->resource;
         g_render_room.bind(selection.value);
         // Binding transfers the actual camera and texture table, never their
         // FIFO credits. Partial delivery resumes without reinstalling.
@@ -1946,7 +1356,7 @@ Delivery resume_world_operand(authored_scene::transport::Stamp current,Visit &&v
         return Delivery::stale;
     }
     try {
-        const auto result=visit(std::as_const(work),work.next);
+        const auto result=visit(work,work.next);
         if(result!=Delivery::partial && result!=Delivery::waiting)
             slot.emplace<std::monostate>();
         return result;
@@ -1966,7 +1376,7 @@ Delivery consume_world_geometry(const queue::Header &header,[[maybe_unused]] con
     const auto stamp=world_stamp(header.arg1);
     const auto current=header.arg0 ? Stamp{} : stamp;
     const auto status=header.arg1==0
-        ? resume_world_operand<WorldWork>(current,[&](const auto &work,std::size_t &next) {
+        ? resume_world_operand<WorldWork>(current,[&](auto &work,std::size_t &next) {
             const bool raster=work.stamp.layout==stamp.layout;
             auto *trace=draw_trace::current;
             if(const auto *world=std::get_if<WorldDrawSubmission>(&work.group)) {
@@ -1999,7 +1409,10 @@ Delivery consume_world_geometry(const queue::Header &header,[[maybe_unused]] con
                     if(raster)resolve(*room);
                     return placements(*room,false);
                 }
-                if(const auto *screen=std::get_if<screen_source::Draw>(&work.group))draw_screen(*screen,raster);
+                if(auto *screen=std::get_if<QueuedScreenDraw>(&work.group)) {
+                    if(raster && screen->draw.canvas)restore_ui_raster(*screen->draw.canvas,screen->raster);
+                    draw_screen(screen->draw,raster);
+                }
                 else if(const auto *run=std::get_if<screen_source::TriangleRun>(&work.group))
                     return consume_screen_run(*run,next,deadline,raster);
                 else apply_world_material(std::get<scene_source::WorldMaterial>(work.group));
@@ -2113,12 +1526,7 @@ std::shared_ptr<const ::at1::display_resources::CaptureReceipt>
 issue_native_capture(const ::at1::display_resources::CaptureSpan &source) {
     if(!gpu_on() || !source.valid())return {};
     if(!queue::active()) {
-        struct Ready final : ::at1::display_resources::CaptureReceipt {
-            ::at1::display_resources::CapturedTiles value;
-            explicit Ready(::at1::display_resources::CapturedTiles result):value(std::move(result)) {}
-            ::at1::display_resources::CapturedTiles await() const override {return value;}
-        };
-        return std::make_shared<Ready>(gpu::capture_span(source));
+        return std::make_shared<::at1::display_resources::ReadyCapture>(gpu::capture_span(source));
     }
     if(queue::role()!=queue::Role::Emulation)return {};
     finish_field_placements();
@@ -2221,7 +1629,7 @@ void apply_native_display(const ::at1::display_resources::Turn &turn) {
 bool submit_native_surface(const ::at1::surface_resources::Turn &turn) {
     if(!gpu_on() || !::at1::surface_resources::valid(turn))return false;
     if (!queue::active()) {apply_native_surface(turn);return true;}
-    if (!turn.restore_display) return submit_preparation(turn);
+    if (!turn.restore_display || turn.effect_serial) return submit_preparation(turn);
     if (queue::role()!=queue::Role::Emulation) return false;
     // A restore names render-owned display state and has no source lease.
     // Carry only its selected contexts at the ordered draw position.
@@ -2298,7 +1706,10 @@ authored_scene::transport::Stamp native_ui_stamp() {
 
 bool publish_native_ui(NativeUiWork &&work) {
     if(queue::role()!=queue::Role::Emulation)return false;
-    QueuedUi item{native_ui_stamp(),UiMemory(work),std::move(work)};
+    QueuedUi item{native_ui_stamp(),{},std::move(work)};
+    if(auto *canvas=std::get_if<at1::native_ui::Canvas>(&item.work)) {
+        item.raster=capture_ui_raster(*canvas);
+    }
     post_fifo_payload({queue::kNativeUi,0,0},std::move(item));
     return true;
 }
@@ -2391,8 +1802,10 @@ void consume_native_ui(const queue::Header &header) {
     } else if(const auto *window=std::get_if<at1::window_ui::Canvas>(&item.work)) {
         if(render_window_ui(*window)==WindowUiResult::refused)
             throw std::runtime_error("owned native window canvas draw refused");
-    } else if(!render_native_ui(std::get<at1::native_ui::Canvas>(item.work))) {
-        throw std::runtime_error("owned native canvas draw refused");
+    } else {
+        auto &canvas=std::get<at1::native_ui::Canvas>(item.work);
+        restore_ui_raster(canvas,item.raster);
+        if(!render_native_ui(canvas))throw std::runtime_error("owned native canvas draw refused");
     }
 }
 
@@ -2487,7 +1900,10 @@ void draw_screen(const screen_source::Draw &draw, bool raster) {
     // The source author already completed each shape. No GS vertex queue or
     // command parser participates in this path, including diagnostic draws.
     apply_screen_material(draw);
-    if(raster && !draw.material_only)draw_screen_vertices(draw,std::span(draw.vertices).first(draw.count));
+    const auto &destination=g_state.ctx[draw.context];
+    if(raster && !draw.material_only && (!draw.effect_alternative ||
+       !draw.effect_alternative->replaces({destination.native_color,destination.native_depth})))
+        draw_screen_vertices(draw,std::span(draw.vertices).first(draw.count));
 }
 
 void draw_screen_vertices(const screen_source::Draw &draw,std::span<const screen_source::Vertex> source_vertices) {
@@ -2524,9 +1940,10 @@ void draw_screen_vertices(const screen_source::Draw &draw,std::span<const screen
         const auto [first_u,past_u]=draw.sample_u;
         if(draw.raster_band.pending) {
             auto texture=draw.texture;
-            if(auto band=resolve_backdrop_band(draw.raster_band,::at1::backdrop::texture_width(texture.tex0)))
+            if(auto band=resolve_backdrop_band(draw.raster_band)) {
+                band.tiles.reset(); // The ordered IMAGE already owns the logical descriptor.
                 gpu::draw_raster_band(state,v,band);
-            else {
+            } else {
                 texture.image={::at1::backdrop::descriptor,0,0};
                 gpu::draw(state,v,int(count),texture,0);
             }
@@ -2762,7 +2179,51 @@ void apply_world_material(const scene_source::WorldMaterial &material) {
 
 std::shared_ptr<authored_scene::Receipt> authored_scene::publish_for_cutover(
         transport::Stamp stamp,::at1::effect_author::Group &&group) {
-    return publish<FifoPayload>(queue::render(),stamp,std::move(group));
+    if(!g_native_display_control)return {};
+    const auto &turn=*g_native_display_control;
+    if(turn.resources->epoch!=scene_source::world_epoch.load(std::memory_order_acquire))return {};
+    const Target target{turn.resources->colors[turn.draw_bank].value,turn.resources->depth.value};
+    if(!target)return {};
+    finish_field_placements();
+    return publish<FifoPayload>(queue::render(),stamp,std::move(group),target,
+        +[](const Receipt &receipt,bool complete) {
+            // Only the EE owns these entries until flush. A suspend, earlier
+            // publication, outside draw or target switch keeps the source order.
+            auto &ring=queue::render();
+            const auto &request=static_cast<const Request &>(receipt);
+            if(!ring.unpublished(request.held))return;
+            unsigned display_contexts=0;
+            std::array<bool,2> on_display{true,true};
+            const auto belongs=[&](const queue::Header &h,const FifoPayload *slot) {
+                if(!slot || h.bytes || h.arg0)return false;
+                if(h.type==queue::kScreenPrimitive)return std::holds_alternative<QueuedMaterial>(*slot);
+                if(h.type!=queue::kWorldScene)return false;
+                if(!h.arg1) {
+                    auto *work=std::get_if<std::unique_ptr<QueuedWorld<WorldWork>>>(slot);
+                    if(!work || !*work)return false;
+                    const auto &queued=**work;
+                    if(queued.stamp.scene!=request.world || queued.stamp.layout!=request.layout)return false;
+                    const auto &item=queued.group;
+                    if(auto *screen=std::get_if<QueuedScreenDraw>(&item)) {
+                        if(screen->draw.effect_alternative.get()!=&receipt)return false;
+                        if(!screen->draw.material_only && on_display[screen->draw.context])
+                            display_contexts|=1u<<screen->draw.context;
+                        return true;
+                    }
+                    return std::holds_alternative<scene_source::WorldMaterial>(item);
+                }
+                auto *work=std::get_if<std::unique_ptr<QueuedWorld<WorldPreparation>>>(slot);
+                if(!work || !*work)return false;
+                auto *surface=std::get_if<::at1::surface_resources::Turn>(&(**work).group);
+                if(!surface || surface->effect_serial!=receipt.serial)return false;
+                for(unsigned context=0;context<on_display.size();++context)
+                    if(surface->context_mask&(1u<<context))on_display[context]=surface->restore_display;
+                return true;
+            };
+            request.certified=complete && ring.all_after<FifoPayload>(request.held,belongs) && display_contexts;
+            request.display_contexts=display_contexts;
+            ring.flush();
+        },turn.resources->epoch);
 }
 
 void render_surface(const ::at1::surface_resources::Turn &turn) {apply_native_surface(turn);}
@@ -2971,6 +2432,43 @@ static std::exception_ptr g_flush_error;
 
 static void wait_gpu_idle() {
     if (gpu_on()) gpu::wait_idle();
+}
+
+struct ProfileBoundary {
+    std::uint64_t first,frame,epoch;
+};
+
+static void measure_boundary(const ProfileBoundary &marker) {
+    using Clock=std::chrono::steady_clock;
+    static Clock::time_point start;
+    static std::uint64_t epoch,start_frame;
+    wait_gpu_idle();
+    const auto now=Clock::now();
+    if(marker.frame==marker.first) {
+        start=now;
+        epoch=marker.epoch;
+        start_frame=marker.first;
+    } else if(start!=Clock::time_point{} && epoch==marker.epoch && start_frame==marker.first) {
+        const auto ms=std::chrono::duration<double,std::milli>(now-start).count();
+        std::fprintf(stderr,"[time] frames %llu-%llu: %.2f ms per frame (render completion)\n",
+            static_cast<unsigned long long>(marker.first),static_cast<unsigned long long>(marker.frame),
+            ms/static_cast<double>(marker.frame-marker.first));
+        start={};
+    }
+}
+
+// Both totals have a single writer. Teardown reads them after the EE has
+// finished publishing; the renderer may already have completed the end marker.
+static std::atomic<std::uint64_t> profile_issued{},profile_completed{};
+bool profile_report_pending() noexcept {
+    return profile_issued.load(std::memory_order_acquire)>profile_completed.load(std::memory_order_acquire);
+}
+void profile_frame_boundary(std::uint64_t first,std::uint64_t frame) {
+    const ProfileBoundary marker{first,frame,scene_source::world_epoch.load(std::memory_order_acquire)};
+    if(!queue::active()) {measure_boundary(marker);return;}
+    finish_field_placements();
+    queue::render().post_boundary({queue::kProfileBoundary,0,0,marker});
+    if(frame!=first)profile_issued.fetch_add(1,std::memory_order_release);
 }
 
 static void serve_flush() {
@@ -3186,7 +2684,15 @@ Rendered render_pending(bool surface,const std::function<void(const DisplayPictu
             if(h.bytes)throw std::logic_error("invalid authored scene marker");
             auto &slot=queue::render().front_operand<FifoPayload>();
             const auto stamp=!h.arg0 ? authored_scene::source_stamp(g_render_frame) : authored_scene::transport::Stamp{};
-            authored_scene::receive(slot,stamp,gpu::draw_authored_scene);
+            const auto &request=*std::get<authored_scene::Marker>(slot).request;
+            authored_scene::receive(slot,stamp,[&](auto group,auto scene,auto serial,auto target) {
+                if(request.world!=scene_source::world_epoch.load(std::memory_order_acquire))return false;
+                for(unsigned context=0;context<2;++context)if(request.display_contexts&(1u<<context)) {
+                    const auto &bound=g_state.ctx[context];
+                    if(bound.native_color!=target.color || bound.native_depth!=target.depth)return false;
+                }
+                return gpu::draw_authored_scene(std::move(group),scene,serial,target);
+            });
             break;
         }
         case queue::kReset: render_reset(); break;
@@ -3241,6 +2747,14 @@ Rendered render_pending(bool surface,const std::function<void(const DisplayPictu
             serve_state(payload); break;
         case queue::kFlush:
             serve_flush(); break;
+        case queue::kProfileBoundary: {
+            ProfileBoundary marker{};
+            if(h.bytes!=sizeof marker)throw std::logic_error("invalid profiling boundary");
+            std::memcpy(&marker,payload,sizeof marker);
+            measure_boundary(marker);
+            if(marker.frame!=marker.first)profile_completed.fetch_add(1,std::memory_order_release);
+            break;
+        }
         case queue::kNativeDialogue:
             if (h.bytes==sizeof(at1::dialogue_scene::Ticket) && h.arg1<=unsigned(at1::dialogue_scene::Edge::finish_empty_body)) {
                 at1::dialogue_scene::Ticket ticket;
@@ -3296,7 +2810,7 @@ Rendered render_pending(bool surface,const std::function<void(const DisplayPictu
                 }
                 if (total > hitch::threshold_ms()) {
                     std::fprintf(stderr, "[hitch] window thread, picture after frame %u: %.1f ms busy (CPU %.1f ms):", last_frame, total, hitch::thread_cpu_ms() - cpu_at_start);
-                    static const char *const names[] = {"reset", "soft-reset", "vblank", "present", "state", "flush", "native-ui", "authored-scene", "world-scene", "world-retire", "dialogue", "capture", "image-retire", "restore-display", "screen-primitive", "other"};
+                    static const char *const names[] = {"reset", "soft-reset", "vblank", "present", "state", "flush", "native-ui", "authored-scene", "world-scene", "world-retire", "dialogue", "capture", "image-retire", "restore-display", "screen-primitive", "profile-boundary", "other"};
                     static_assert(std::size(names)==queue::kTypeCount+1);
                     for (unsigned k = 0; k < messages.size(); ++k)
                         if (messages[k]) std::fprintf(stderr, " %s %u msgs %.1f ms;", names[k], messages[k], busy[k]);

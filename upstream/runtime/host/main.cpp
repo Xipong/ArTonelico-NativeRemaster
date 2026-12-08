@@ -531,8 +531,11 @@ static int run_threads_headless(const std::function<int()> &emulate) {
     for (;;) {
         const auto ticket=ps2::render_wake_ticket();
         const bool finished=done.load();
-        if (finished && !drain) break;
-        const auto state=ps2::render_pending(false,{},8.0);
+        const bool finishing_profile=finished && !drain;
+        if(finishing_profile && !ps2::renderer::profile_report_pending())break;
+        // A profile alone only needs its last requested marker. A zero
+        // budget consumes one ordered unit and returns before later work.
+        const auto state=ps2::render_pending(false,{},finishing_profile ? 0.0 : 8.0);
         if (ps2::render_waiting(state)) {
             const auto interval=state==ps2::Rendered::waiting_gpu ? ps2::gpu_fence_poll_interval : std::chrono::milliseconds(4);
             const auto deadline=std::chrono::steady_clock::now()+interval;
@@ -972,7 +975,7 @@ static int run_game(int argc, char **argv) {
         const auto run_session = [&]() -> int {
             struct DiagnosticExit {~DiagnosticExit(){ps2::at1_desktop_pointer::finish_diagnostics();}} diagnostic_exit;
             try {
-                const int status = ps2::run();
+                const int status = ps2::run(ps2::SessionEnd::release_ram);
                 if(strict_native_adx&&status==0&&(!ps2::at1_native_music::original_cue_witness.native_adx_blocks ||
                                                   ps2::at1_native_music::original_cue_witness.rejected))
                     throw std::runtime_error("the chosen archive cue did not qualify as native ADX playback");

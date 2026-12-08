@@ -63,16 +63,30 @@ int main() {
             };
             auto c=root_cpu();cut::cancel();
             assert(cut::can_begin(c,author));
-            auto receipt=std::make_shared<at1_authored_effect_ingress::Receipt>(1,1,1);
+            auto receipt=std::make_shared<at1_authored_effect_ingress::Receipt>(1,1,1,at1_authored_effect_ingress::Target{10,11});
             {
                 cut::Scoped active(c,{7,0,receipt},true,author);
                 assert(cut::pending());make_leaf(c);
                 // Independent prologue and a foreign stack must never await the marker.
                 auto other=c;assert(!cut::surface_owned(other,0));
-                receipt->complete(at1_authored_effect_ingress::Admission::staged);
-                assert(cut::surface_owned(c,0));
+                // Before graphics runs, the EE still executes the ordinary
+                // clear, callbacks, scratch pass and completed geometry.
+                assert(!cut::surface_owned(c,0));
+                const auto wrapper_ra=c.r[31].w[0];
+                set32(c.r[29],wrapper-112);st64(wrapper-112+96,wrapper_ra);
+                set32(c.r[31],0x17b6c0);
+                assert(cut::surface_alternative(c)==receipt);
+                st64(wrapper-112+96,0);assert(!cut::surface_alternative(c));
+                make_leaf(c);
                 c.pc|=kUnwind;cut::after_dispatch(c,7,false);c.pc&=~kUnwind;
             }
+            receipt->complete(at1_authored_effect_ingress::Admission::staged);
+            assert(!cut::snapshot(c).active);
+            // Published v61 saved precisely this suspended stack after its
+            // graph committed. The canonical scratch was never allocated.
+            const cut::Snapshot checkpoint{true,root,owner,caller,7,c.pc,c.r[29].w[0],
+                c.r[31].d[0],unsigned(direct ? cut::detail::Route::plain : cut::detail::Route::layered),return_pc};
+            cut::restore(checkpoint,c);
             const auto unchanged=[&](const Cpu &cpu) {
                 assert(!cut::surface_owned(cpu,0));
             };
@@ -117,12 +131,12 @@ int main() {
             c.r[29].d[0]=projected;
             st64(projected+296,0x127a58);
             st64(projected+352+72,middle ? 0x179a80 : 0x17aff8);
-            assert(cut::projected_hse_owned(c));
-            st64(projected+296,0x1b5294);assert(!cut::projected_hse_owned(c));
+            assert(cut::projected_hse_writer(c));
+            st64(projected+296,0x1b5294);assert(!cut::projected_hse_writer(c));
             st64(projected+296,0x127a58);
-            st64(projected+352+72,0x179bc4);assert(!cut::projected_hse_owned(c));
+            st64(projected+352+72,0x179bc4);assert(!cut::projected_hse_writer(c));
             st64(projected+352+72,middle ? 0x179a80 : 0x17aff8);
-            st64(root+8,caller+8);assert(!cut::projected_hse_owned(c));st64(root+8,caller);
+            st64(root+8,caller+8);assert(!cut::projected_hse_writer(c));st64(root+8,caller);
 
             c.r[29].d[0]=root;c.r[16].d[0]=owner;
             cut::finish(c,author);assert(!cut::pending());
@@ -136,6 +150,9 @@ int main() {
                 rejected->complete(at1_authored_effect_ingress::Admission::refused);
                 assert(!cut::hse_prepare(c));
                 assert(!ld32(wrapper-144+44) && c.r[12].w[0]==97 && c.r[22].w[0]==98);
+                assert(cut::hse_alternative(c,false)==rejected);
+                assert(!rejected->accepted());
+                set32(c.r[29],root);set32(c.r[16],owner);cut::finish(c,author);
                 assert(!cut::pending());
             }
         }

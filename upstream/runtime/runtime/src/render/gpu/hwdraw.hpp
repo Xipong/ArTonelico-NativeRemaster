@@ -341,7 +341,8 @@ struct SceneAttachment {
 };
 // Authored callers can constrain the original logical chart before any
 // native image migration or copy-on-write. An empty extent is unconstrained.
-SceneAttachment scene_attachment(std::uint32_t logical_w=0,std::uint32_t logical_h=0);
+SceneAttachment scene_attachment(std::uint32_t logical_w=0,std::uint32_t logical_h=0,
+                                 std::uint64_t color=0,std::uint64_t depth=0);
 // Read-only field owner of the named native color surface. Never detaches a color
 // lease, resumes a bank, reorders operations, or grants permission to draw.
 std::uint64_t scene_encounter_field(std::uint64_t color_resource);

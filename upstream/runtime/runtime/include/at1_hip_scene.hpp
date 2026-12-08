@@ -411,7 +411,6 @@ struct Part {
     // Different Shape instances may use the same local geometry with their
     // own texture chunks. These resource bindings belong to the pair.
     mutable std::vector<PartMaterials> materials;
-    std::array<unsigned,4> coefficient_sources{};
     // The source UV evaluator is the sole reader/writer. Depth-only changes
     // preserve stream layout and reuse these plans with the new vertex words.
     using UvPlans=std::array<std::array<std::optional<UvPlan>,2>,unsigned(UvMode::count)>;
@@ -565,25 +564,43 @@ struct OrderedPart {
 struct OrderedShape {
     unsigned object{};
     std::uint64_t lifetime{};
-    std::optional<OrderProjection> projection;
     std::vector<OrderedPart> parts;
-    std::uint32_t projection_scale{};
-    std::optional<at1_model_collection::Bounds> applied_bounds;
+    std::optional<at1_model_collection::Bounds> bounds;
+    DepthRow source_row{};
+    mutable std::optional<OrderProjection> projection;
+    std::optional<std::uint32_t> scale;
 
-    // The logical model owner publishes its exact depth inputs. A model
-    // can contain several alternative Shape parts, and intervening camera
-    // updates need not ever reach their geometry or Bank8 UV consumers.
-    void update(const OrderProjection &next) {
-        if(projection==next)return;
-        std::uint32_t status=0;
-        projection_scale=fp::key(next.lower)==fp::key(next.upper) ? 0u :
-            fp::ee::div(status,std::bit_cast<std::uint32_t>(4095.f),fp::ee::sub(status,next.lower,next.upper));
-        projection=next;
+    // A model-list visit publishes the author's depth row and bounds. Their
+    // projected range is needed only by a selected part or the wire format.
+    void update(const at1_model_collection::Bounds &next,const DepthRow &row) {
+        if(bounds && source_row==row && bounds->lower==next.lower && bounds->upper==next.upper &&
+           bounds->center==next.center)return;
+        source_row=row;bounds=next;projection.reset();scale.reset();
     }
-
+    void update(const OrderProjection &ready) {
+        bounds.reset();projection=ready;scale.reset();
+    }
+    const std::optional<OrderProjection> &projected_bounds() const {
+        if(!projection && bounds) {
+            auto low=at1_model_transform::dot(source_row,bounds->lower),high=low;
+            for(unsigned i=1;i<9;++i) {
+                const auto depth=at1_model_transform::dot(source_row,i==8 ? bounds->center : bounds->corner(i));
+                low=fp::vu_min(low,depth);high=fp::vu_max(high,depth);
+            }
+            projection=OrderProjection{source_row,low,high};
+        }
+        return projection;
+    }
     OrderedPart &resolve_part(unsigned index) {
         auto &part=parts.at(index);
-        if(projection)part.resolve(*projection,projection_scale);
+        if(const auto &depth=projected_bounds();depth && part.applied_projection!=depth) {
+            if(!scale) {
+                std::uint32_t status=0;
+                scale=fp::key(depth->lower)==fp::key(depth->upper) ? 0u : fp::ee::div(status,
+                    std::bit_cast<std::uint32_t>(4095.f),fp::ee::sub(status,depth->lower,depth->upper));
+            }
+            part.resolve(*depth,*scale);
+        }
         return part;
     }
 };
@@ -1054,19 +1071,7 @@ inline void retire_model_order(Cpu &c) {
 inline void update_model_order(unsigned object,const Bounds &bounds,const DepthRow &row) {
     object=physical(object);
     auto &shape=ordered_shapes.at(ordered_models.at(object));
-    if(shape.projection && shape.projection->row==row && shape.applied_bounds &&
-       shape.applied_bounds->lower==bounds.lower && shape.applied_bounds->upper==bounds.upper &&
-       shape.applied_bounds->center==bounds.center)return;
-    OrderProjection projection;
-    projection.row=row;
-    projection.lower=projection.upper=at1_model_transform::dot(row,bounds.lower);
-    for(unsigned i=1;i<9;++i) {
-        const auto depth=at1_model_transform::dot(row,i==8 ? bounds.center : bounds.corner(i));
-        projection.lower=fp::vu_min(projection.lower,depth);
-        projection.upper=fp::vu_max(projection.upper,depth);
-    }
-    shape.update(projection);
-    shape.applied_bounds=bounds;
+    shape.update(bounds,row);
 }
 
 inline void ordered_shape_state(state::Stream &stream) {
@@ -1080,7 +1085,8 @@ inline void ordered_shape_state(state::Stream &stream) {
     if(stream.saving())
         for(const auto &[address,shape]:ordered_shapes) {
             (void)address;
-            records.push_back({shape.object,shape.projection.has_value(),shape.projection.value_or(OrderProjection{})});
+            const auto &range=shape.projected_bounds();
+            records.push_back({shape.object,range.has_value(),range.value_or(OrderProjection{})});
         }
     stream.vec(records,[&](Record &record) {
         stream.pod(record.object);stream.pod(record.projected);stream.pod(record.projection);
@@ -1176,9 +1182,16 @@ inline PartMaterials &part_materials(const Part &part,unsigned state) {
     auto shape_input=at1_geometry::world_resources.watch_input<MaterialInputs>(state+4,8);
     if (!shape_input) throw std::runtime_error("HiP Shape material selectors are unavailable");
     PartMaterials bindings{state,std::move(shape_input),std::vector<SectionMaterial>(part.sections.size())};
-    for (std::size_t i=0;i<part.sections.size();++i)
-        (void)bindings.get(i,part.sections[i].address);
     return part.materials.emplace_back(std::move(bindings));
+}
+inline std::pair<unsigned,unsigned> section_coefficients(unsigned section,unsigned end) {
+    if(section>=end || end-section<48)throw std::runtime_error("HiP coefficient header exceeds its part");
+    const auto count=read<std::uint32_t>(section+28);
+    if(!count)return {};
+    if(count>4)throw std::runtime_error("HiP section coefficients exceed source Common slots");
+    const auto address=advance(section,16ull*(3ull+(read<std::uint32_t>(section+32)&0x7fffu)));
+    if(address>end || end-address<16u*count)throw std::runtime_error("HiP coefficients exceed their part");
+    return {address,count};
 }
 // Original 337710 primitive grouping and strip/fan carry vertices. This is
 // evaluated once from the resource. It is not a frame-time packet builder:
@@ -1222,7 +1235,7 @@ inline std::shared_ptr<const Part> prepare_part(unsigned state,unsigned index) {
                 owns(section,48);
                 const auto section_geometry=ordered_section ? ordered_section->descriptor : first_mesh(section);
                 owns(section,section_geometry-section);
-                const auto coefficient_count=read<std::uint32_t>(section+28);
+                const auto [coefficients,coefficient_count]=section_coefficients(section,part+bytes);
                 // Coefficient values and texture selectors are instance
                 // material data. Their animation must not prepare unchanged
                 // local geometry again. Only layout/vertex source writes
@@ -1232,10 +1245,6 @@ inline std::shared_ptr<const Part> prepare_part(unsigned state,unsigned index) {
                     ranges.emplace_back(section+28,4);
                     ranges.emplace_back(section+32,2);
                 }
-                const auto coefficients=coefficient_count ?
-                    advance(section,16ull*(3ull+(read<std::uint32_t>(section+32)&0x7fffu))) : 0u;
-                if(coefficient_count>4)throw std::runtime_error("HiP section coefficients exceed source Common slots");
-                if(coefficients)owns(coefficients,16u*coefficient_count);
                 const auto first_section_mesh=out.meshes.size();
                 unsigned input=capacity,output=250;
                 auto descriptor=section_geometry;
@@ -1368,7 +1377,6 @@ inline std::shared_ptr<const Part> prepare_part(unsigned state,unsigned index) {
                     out.meshes.push_back(std::move(item));++ordinal;
                 }
                 out.sections.push_back({section,coefficients,coefficient_count,first_section_mesh,out.meshes.size()});
-                for(unsigned i=0;i<coefficient_count;++i)out.coefficient_sources[i]=coefficients+16*i;
                 section=descriptor;
             }
             out.capacity=capacity;
@@ -1396,14 +1404,8 @@ inline std::shared_ptr<const Part> prepare_part(unsigned state,unsigned index) {
             },context);
     }
     if(!result)throw std::runtime_error("HiP source part failed preparation");
-    (void)part_materials(*result,state);
     return result;
 }
-inline void prepare(unsigned state) {
-    const auto shape=pointer(state),count=read<std::uint32_t>(shape+12);
-    for(unsigned i=0;i<count;++i)(void)prepare_part(state,i);
-}
-
 using ModelStateLease=std::shared_ptr<const scene_source::WorldModelState>;
 class ModelRoster {
     using Draw=std::shared_ptr<const scene_source::WorldDraw>;
@@ -1893,21 +1895,34 @@ inline void author_part(Cpu &c) {
     const auto state=physical(c.r[4].w[0]),index=c.r[5].w[0];
     const auto part=block(pointer(state),index);
     st32(advance(pointer(state+56),4ull*index),part);
-    (void)prepare_part(state,index);
-    if(!index) {
-        if(const auto hierarchy=pointer(state+12))(void)model_hierarchy(hierarchy);
-    }
     c.r[2].d[0]=0;c.budget-=8;c.pc=c.r[31].w[0];
 }
 inline void cached_prepare(Cpu &c) {
-    // The old "cached" flag remains a gameplay-owned preference. Both flag
-    // values now refer to the same persistent source resources.
-    prepare(physical(c.r[4].w[0]));st32(c.r[4].w[0]+60,0);
+    // The guest cache flag is consumed here. Part registration already
+    // published the source table; only a selected Shape needs its meshes.
+    st32(c.r[4].w[0]+60,0);
     c.r[2].d[0]=0;c.budget-=2;c.pc=c.r[31].w[0];
 }
 inline void inherit_part(unsigned state,unsigned index) {
-    const auto part=prepare_part(state,index);
-    for(unsigned i=0;i<4;++i)if(part->coefficient_sources[i])binding.coefficients[i]=part->coefficient_sources[i];
+    // Recovery needs the last writers of four Common slots. The geometry,
+    // materials and depth order of these already-visited parts are unrelated.
+    const auto shape=pointer(state),part=block(shape,index),end=next_record(part);
+    if(pointer(advance(pointer(state+56),4ull*index))!=part)
+        throw std::runtime_error("HiP part has no native source ownership");
+    const auto inherit=[&](unsigned section) {
+        const auto [address,count]=section_coefficients(section,end);
+        for(unsigned i=0;i<count;++i)binding.coefficients[i]=address+16*i;
+    };
+    if(const auto ordered=ordered_shapes.find(shape);ordered!=ordered_shapes.end()) {
+        for(const auto &section:ordered->second.parts.at(index).sections)inherit(section.address);
+    } else {
+        auto section=advance(part,16);
+        const auto count=read<std::uint32_t>(part+12);
+        for(unsigned i=0;i<count;++i) {
+            inherit(section);
+            if(i+1<count)section=next_section(section);
+        }
+    }
 }
 inline void inherit_shape(unsigned state) {
     const auto hierarchy=model_hierarchy(pointer(state+12));
@@ -2134,6 +2149,23 @@ inline std::array<scene_source::Vector,4> model_appearance(unsigned common) {
 
 inline void draw(Cpu &c,unsigned state) {
     begin_binding(state);
+    const auto clip=pointer(state+12);
+    const auto hierarchy=model_hierarchy(clip);
+    const auto blends=pointer(state+52);
+    unsigned index=0;
+    const auto next_part=[&]() -> std::int32_t {
+        for(;index<hierarchy->nodes.size();++index) {
+            const auto &node=hierarchy->nodes[index];
+            if(read<std::uint32_t>(node.record+8)&1u)continue;
+            const auto blend=read<std::uint32_t>(blends+node.blend_offset);
+            if(blend!=~0u)bind_blend(blend);
+            const auto selected=read<std::int32_t>(node.record+12);
+            if(selected!=-1)return selected;
+        }
+        return -1;
+    };
+    auto selected=next_part();
+    if(selected==-1)return;
     const auto submit_group=at1_geometry::world_batch_submit.load(std::memory_order_acquire);
     const auto submit_roster=at1_geometry::world_retained_submit.load(std::memory_order_acquire);
     if(!submit_group)throw std::runtime_error("HiP persistent scene consumer is unavailable");
@@ -2145,19 +2177,11 @@ inline void draw(Cpu &c,unsigned state) {
     const auto appearance=model_appearance(binding.common);
     const auto common_attributes=read<std::uint32_t>(binding.common+216);
     const auto prepare_uv=at1_geometry::world_uv_prepare.load(std::memory_order_acquire);
-    const auto clip=pointer(state+12);
-    const auto hierarchy=model_hierarchy(clip);
     const auto transforms=hip_pose::clip_transforms(clip);
-    const auto blends=pointer(state+52);
-    for(unsigned index=0;index<hierarchy->nodes.size();++index) {
+    for(;selected!=-1;++index,selected=next_part()) {
         const auto &node=hierarchy->nodes[index];
         const auto record=node.record;
-        if(read<std::uint32_t>(record+8)&1u)continue;
-        const auto blend=read<std::uint32_t>(blends+node.blend_offset);
-        if(blend!=~0u)bind_blend(blend);
-        const auto selected=read<std::int32_t>(record+12);
-        if(selected==-1)continue;
-        const auto &transform=transforms->rows[index];
+        const auto &transform=transforms->at(index);
         binding.uv.words(0,&transform,8);
         binding.uv.words(10,source(state+16,32).data(),2);
         bind_lights(transform.normal);

@@ -183,6 +183,39 @@ std::vector<unsigned> model_source(unsigned kind,const std::vector<unsigned> &co
     hip_scene::author_part(c);check(c.pc==0x337d68&&ld32(shape_packet_ids)==authored_part,"source load preparation");
     return descriptors;
 }
+void check_culled_shape_registration() {
+    const auto descriptors=model_source(3,{6},true);
+    constexpr unsigned record=0x1b10000,texture=0x1c04000;
+    const auto vertex=descriptors.front()+16;
+    const auto vertex_word=ld32(vertex),material_word=ld32(texture+16);
+    const auto matrix_word=ld32(record+16);
+    bool vertex_read=false,material_read=false,matrix_read=false;
+    defer_ram_write(record+16,4,[&](std::uint8_t *out){std::memcpy(out,&matrix_word,4);matrix_read=true;});
+    defer_ram_write(vertex,4,[&](std::uint8_t *out){std::memcpy(out,&vertex_word,4);vertex_read=true;});
+    defer_ram_write(texture+16,4,[&](std::uint8_t *out){std::memcpy(out,&material_word,4);material_read=true;});
+    st32(shape_packet_ids,0);st32(shape_state+60,1);st32(record+8,1);
+    Cpu c{};c.r[4].w[0]=shape_state;c.r[31].w[0]=0x337d68;c.budget=1000000;
+    hip_scene::author_part(c);hip_scene::cached_prepare(c);
+    check(c.pc==0x337d68 && !c.r[2].w[0] && ld32(shape_packet_ids)==authored_part && !ld32(shape_state+60),
+          "cold Shape registration lost its source table or cache flag");
+    hip_scene::bind_micro(micro_state);resident_draws.clear();hip_scene::draw(c,shape_state);
+    check(!vertex_read && !material_read && !matrix_read && resident_draws.empty(),"a hidden Shape observed visual inputs");
+    // A visible row without a selected mesh still authors Blend for its successor.
+    constexpr unsigned blend=0x1c06000;
+    st32(record+8,0);st32(record+12,~0u);st32(shape_indices,blend);
+    hip_scene::draw(c,shape_state);
+    check(hip_scene::binding.blend==blend && !matrix_read && !vertex_read && !material_read,
+          "an empty selection lost its Blend write or demanded a draw");
+    hip_scene::binding.coefficients.fill(0);
+    hip_scene::inherit_part(shape_state,0);
+    check(hip_scene::binding.coefficients==std::array{authored_section+48,authored_section+64,
+          authored_section+80,authored_section+96} && !vertex_read && !material_read,
+          "resuming a preceding Shape required its mesh or lost its Common coefficient slots");
+    const auto part=hip_scene::prepare_part(shape_state,0);
+    check(vertex_read && !material_read && part->materials.empty(),"geometry demand decoded an unrelated material");
+    st32(record+12,0);hip_scene::draw(c,shape_state);
+    check(matrix_read && material_read && !resident_draws.empty(),"first visible Shape did not publish its complete material and mesh");
+}
 void compare_batches(unsigned kind,const std::vector<unsigned> &counts) {
     const auto descriptors=model_source(kind,counts);
     source_batches_seen.clear();source_phase=0;collecting_source=false;
@@ -377,10 +410,10 @@ void retained_model_hierarchy() {
     check(resident_draws.size()==2 && resident_draws[0].program==first_program &&
           resident_draws[1].program==second_program,"unchanged records republished shader parameters");
     const auto pose=hip_pose::clip_transforms(header);
-    auto changed=pose->rows[1];
+    auto changed=pose->at(1);
     changed.normal[0][1]=std::bit_cast<float>(0x80000000u);
-    check(pose->replace(1,changed),"Clip authored normal changed");
-    pose->publish();
+    auto rows=pose->materialize();rows[1]=changed;
+    pose->publish(std::make_shared<const hip_pose::ExactClipPose>(std::move(rows)));
     draw_shape();
     check(resident_draws.size()==2 && resident_draws[0].program==first_program &&
           resident_draws[1].program!=second_program &&
@@ -594,6 +627,7 @@ void resident_models() {
     conditional_uv_history();
     retained_model_hierarchy();
     retained_model_roster();
+    check_culled_shape_registration();
     at1_geometry::world_submit.store(nullptr);at1_geometry::world_material.store(nullptr);
     at1_geometry::world_batch_submit.store(nullptr);
     at1_geometry::world_retained_submit.store(nullptr);

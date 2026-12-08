@@ -17,10 +17,12 @@ struct Snapshot {
 };
 inline Snapshot snapshot(const Cpu &c) {
     const auto &p=detail::continuation;
-    if(!p.cpu)return {};
+    // A new source batch can commit only after its author returns. The
+    // ordered checkpoint fence already published a pending canonical prefix.
+    // Only an old save whose scratch writer had been removed needs a cut.
+    if(!p.legacy_cut)return {};
     if(p.cpu!=&c || detail::synchronous() || !p.next_pc)
         throw std::runtime_error("Native effect checkpoint is outside its source boundary");
-    if(!detail::owns_writers())return {};
     return {true,p.root_sp,p.owner,p.caller,p.guest,p.next_pc,p.next_sp,p.next_ra,
         unsigned(p.route),p.return_pc};
 }
@@ -44,6 +46,7 @@ inline void restore(const Snapshot &s,Cpu &c) {
     // suspended owner's registers live in the restored kernel thread table;
     // before_dispatch authenticates them when that exact guest resumes.
     detail::continuation={&c,s.root_sp,s.owner,s.caller,s.guest,s.next_pc,s.next_sp,s.next_ra};
+    detail::continuation.legacy_cut=true;
     detail::continuation.route=route;
     detail::continuation.return_pc=s.return_pc;
 }

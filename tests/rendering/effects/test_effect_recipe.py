@@ -239,7 +239,7 @@ def prepare_mode17_retail(tmp_path, *, family=False, mode=17, plain=False):
     return elf
 
 
-def test_wave_admission_waits_only_at_the_original_writer_across_yield(tmp_path):
+def test_wave_author_finishes_before_graphics_across_yield(tmp_path):
     elf, generated = (os.environ.get(name) for name in ('AT1_ELF', 'AT1_SYSTEM_MENU_GENERATED'))
     if not elf or not generated:
         if os.getenv('GITHUB_ACTIONS') or os.getenv('AT1_REQUIRE_AOT'):

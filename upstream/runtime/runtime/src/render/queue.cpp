@@ -164,6 +164,14 @@ bool Ring::try_post(Message message,Admission admission) noexcept {
     catch (const std::bad_alloc &) { return false; }
 }
 
+Ring::HeldMarker Ring::try_hold_owned(Message message) noexcept {
+    try {
+        if(!(elastic_ ? put<true,true>(message) : put<false,true>(message)))return {};
+    } catch(const std::bad_alloc &) {return {};}
+    hold();
+    return {write_,commands_.producer_cursor()};
+}
+
 std::uint64_t Ring::defer_post(Message message) {
     return put<true, true>(message) ? write_ : 0;
 }

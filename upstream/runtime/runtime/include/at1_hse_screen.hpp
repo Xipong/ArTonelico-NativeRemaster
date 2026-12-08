@@ -1,5 +1,6 @@
 #pragma once
 #include "at1_screen_source.hpp"
+#include "at1_effect_graph_cut.hpp"
 #include "at1_texture_manager.hpp"
 #include <array>
 #include <stdexcept>
@@ -29,6 +30,7 @@ inline void begin(const Cpu &cpu,bool rotated) {
     auto &source=active;
     source.cpu=&cpu;source.stack=cpu.r[29].w[0];source.actor=cpu.r[18].w[0];
     auto &draw=source.draw;
+    draw.effect_alternative=at1_effect_graph_cut::hse_alternative(cpu,false);
     draw.topology=rotated?scene_source::WorldTopology::strip:scene_source::WorldTopology::rectangle;
     draw.count=rotated?4:2;draw.textured=true;draw.fog=true;draw.blend=true;
     draw.texture={ld64(unsigned(descriptor)+32),at1_texture_manager::image_source(unsigned(descriptor))};

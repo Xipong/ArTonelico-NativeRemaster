@@ -1,6 +1,6 @@
 #pragma once
 
-#include "ps2/at1_hitch_history.hpp"
+#include <cstdint>
 #include <atomic>
 #include <memory>
 #include <stdexcept>
@@ -10,24 +10,33 @@ struct Cpu;
 namespace at1_authored_effect_ingress {
 enum class Admission : unsigned { pending, refused, staged, failed };
 
-// Publication lets the guest run its independent setup and callbacks. A
-// matching source writer must observe the render owner's exact decision.
+// The group and its source draw alternatives share one ordered destination.
+struct Target {
+    std::uint64_t color{}, depth{};
+    explicit operator bool() const noexcept { return color && depth && color != depth; }
+    bool operator==(const Target &) const = default;
+};
+
 struct Receipt {
     const std::uint64_t scene, layout, serial;
-    Receipt(std::uint64_t scene,std::uint64_t layout,std::uint64_t serial)
-        :scene(scene),layout(layout),serial(serial) {}
+    const Target target;
+    using Close=void (*)(const Receipt &,bool);
+    Close close_source{}; // EE only, before publishing the completed source batch
+    Receipt(std::uint64_t scene,std::uint64_t layout,std::uint64_t serial,Target target={})
+        :scene(scene),layout(layout),serial(serial),target(target) {}
 
-    void complete(Admission value) noexcept {
-        result.store(value,std::memory_order_release);
-        result.notify_one();
-    }
+    void complete(Admission value) noexcept { result.store(value,std::memory_order_release); }
+    // Only a renderer operand after the marker may observe the decision.
     bool accepted() const {
-        const hitch_history::Scope receipt(hitch_history::enabled() ? "hse-admission-receipt" : nullptr,
-            "ee",scene,serial,layout);
-        result.wait(Admission::pending,std::memory_order_acquire);
-        const auto value=result.load(std::memory_order_acquire);
-        if(value==Admission::failed) throw std::runtime_error("native HSE admission failed on the renderer");
-        return value==Admission::staged;
+        switch(result.load(std::memory_order_acquire)) {
+        case Admission::staged: return true;
+        case Admission::refused: return false;
+        case Admission::pending: throw std::logic_error("source alternative overtook its HSE marker");
+        default: throw std::runtime_error("native HSE admission failed on the renderer");
+        }
+    }
+    bool replaces(Target destination) const {
+        return target && destination==target && accepted();
     }
 private:
     std::atomic<Admission> result{Admission::pending};

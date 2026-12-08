@@ -209,7 +209,7 @@ int authored_batch() {
     return 0;
 }
 
-int authored_capacity(unsigned limit) {
+int authored_capacity() {
     namespace author=::at1::effect_author;
     need(g_pc_scene,"production headless authored scene init");
     const auto submits=queue_submits;
@@ -252,19 +252,23 @@ int authored_capacity(unsigned limit) {
     };
     hw::scene_position(1);
     for (unsigned i=0;i<32;++i) need(append(0,16,100,{1,0,0,1}),"baseline effect refused");
-    const bool expanded=limit>32;
-    need(append(16,32,200,{1,0,0,1})==expanded,"33rd effect admission");
-    if (expanded) {
-        hw::scene_position(2);
-        need(append(0,32,150,{0,1,0,1}),"effect after observer refused");
-        auto mark=std::make_shared<Mark>(Mark{&calls});
-        need(hw::scene_append(target.generation,std::move(mark),record),"generic callback boundary refused");
-        for (unsigned i=36;i<limit;++i) need(append(0,32,150,{0,1,0,1}),"effect below expanded cap refused");
-        need(append(48,64,150,{1,1,0,1}),"effect at expanded cap refused");
-    }
+    // The immutable tape spans multiple renderer recording batches. Only
+    // the per-record call has a 32-item limit. Preserve all 64 ordered jobs.
+    need(append(16,32,200,{1,0,0,1}),"33rd effect refused");
+    // Submit the independent full-screen writer through the real scene
+    // owner. Its blue pixels replace color while preserving both Z ranges.
+    auto observer=seed;
+    observer.ctx[0].zbuf|=1ull<<32;observer.ctx[0].test=0;
+    queue_state(observer,make_sprite({0,0,width,height},0xff0000),2);
+    hw::scene_position(2);
+    need(append(0,32,150,{0,1,0,1}),"effect after observer refused");
+    auto mark=std::make_shared<Mark>(Mark{&calls});
+    need(hw::scene_append(target.generation,std::move(mark),record),"generic callback boundary refused");
+    for(unsigned i=36;i<64;++i)need(append(0,32,150,{0,1,0,1}),"later batch effect refused");
+    need(append(48,64,150,{1,1,0,1}),"last effect refused");
     hw::scene_position(3);
-    refuse(target.generation);
-    need(!append(0,64,255,{1,0,1,1}),"overflow effect accepted");
+    refuse(stale.generation);
+    need(!hw::append_authored_scene(stale,g),"stale effect accepted");
     constexpr hw::SceneDisplay display{fixture_color,width,height,1};
     const auto pic=hw::scene_picture(display,true,true);
     need(pic.width==pw && pic.height==ph,"authored scene selection");
@@ -280,18 +284,8 @@ int authored_capacity(unsigned limit) {
     hw::scene_encode(encoder,1);
     need(!calls,"work moved past the observer");
 
-    // Canonical observer overwrites color, not depth. A later draw that
-    // passes on the left must still fail under the 33rd draw's deeper mark.
-    auto color=AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT;
-    color.view=target.color; color.loadOp=At1VkLoadOp_Clear; color.storeOp=At1VkStoreOp_Store;
-    color.clearValue={0,0,1,1};
-    auto desc=AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;
-    desc.colorAttachmentCount=1; desc.colorAttachments=&color;
-    const auto observer=at1VkEncoderBeginRenderPass(encoder,&desc);
-    at1VkRenderPassEnd(observer);
-
     hw::scene_encode(encoder,2);
-    need(calls==unsigned(expanded),"lost callback at the requested boundary");
+    need(calls==1,"lost callback at the requested boundary");
     need(!hw::scene_before(3),"refusal modified the scene tape");
     hw::scene_encode(encoder,4);
     need(!hw::scene_pending() && queue_submits==submits,"scene recording submitted work early");
@@ -308,12 +302,15 @@ int authored_capacity(unsigned limit) {
     need(pixels && queue_submits==submits+1,"expected one queue submit");
     for (unsigned y=0;y<ph;++y) for (unsigned x=0;x<pw;++x) {
         const unsigned u=(2*x+1)*width;
-        const unsigned expected=!expanded ? 0xff0000u : u<32*pw ? 0x00ff00u : u<96*pw ? 0xff0000u : 0x00ffffu;
-        need((pixels[y*pitch/4+x]&0xffffffu)==expected,"depth/order across observer or last effect changed");
+        const unsigned expected=u<32*pw ? 0x00ff00u : u<96*pw ? 0xff0000u : 0x00ffffu;
+        const auto actual=pixels[y*pitch/4+x]&0xffffffu;
+        if(actual!=expected)
+            throw std::runtime_error("authored depth/order pixel ("+std::to_string(x)+","+std::to_string(y)+
+                ") expected "+std::to_string(expected)+", read "+std::to_string(actual));
     }
     at1VkBufferRelease(output);
     hw::authored_scene_device_reset();
-    std::cout<<"authored capacity: "<<limit<<" accepted, "<<(limit+1)<<" refused; width 32, pixel and callback order, one submit\n";
+    std::cout<<"authored capacity: 64 ordered jobs, stale target refused, exact pixels and one submit\n";
     return 0;
 }
 

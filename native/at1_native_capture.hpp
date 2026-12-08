@@ -85,6 +85,13 @@ struct CaptureReceipt : ps2::DeviceRamBytes {
     }
 };
 
+struct ReadyCapture final : CaptureReceipt {
+    explicit ReadyCapture(CapturedTiles value):value_(std::move(value)) {}
+    CapturedTiles await() const override {return value_;}
+private:
+    CapturedTiles value_;
+};
+
 // Consecutive tiles in the backdrop buffer's row-major tile order.
 struct CaptureSpan {
     Lease resources;
@@ -111,10 +118,42 @@ class BackdropSnapshot {
     mutable bool resolved_{};
     mutable CapturedTiles shared_;
     mutable std::vector<std::uint8_t> mixed_;
+    mutable std::shared_ptr<const std::vector<std::uint32_t>> words_;
+    struct BandPixels {
+        unsigned top,width,padding;
+        std::vector<std::uint8_t> bytes;
+    };
+    mutable std::optional<BandPixels> band_pixels_;
+
+    // An edited bank retains only its published guest interval. Compare it
+    // against capture candidates on the render owner to recover HD sampling
+    // after an equal-value CPU store or an exact copy into the old bank.
+    mutable std::optional<ps2::OwnedRamSnapshot> guest_;
+    std::size_t guest_offset_{};
+    mutable std::array<std::shared_ptr<const BackdropSnapshot>,2> candidates_{};
 
     void resolve() const {
         if(resolved_)return;
         if(!complete())throw std::logic_error("incomplete backdrop publication");
+        if(guest_) {
+            const auto bytes=guest_->resolve();
+            for(const auto &candidate:candidates_) {
+                if(!candidate)continue;
+                const auto &capture=candidate->shared();
+                if(!capture.raster)continue;
+                const auto rgb=capture.rgb();
+                if(guest_offset_<=rgb.size() && bytes.size()<=rgb.size()-guest_offset_ &&
+                   std::equal(bytes.begin(),bytes.end(),rgb.begin()+guest_offset_)) {
+                    shared_=capture;
+                    break;
+                }
+            }
+            if(!shared_.raster)mixed_=std::move(*guest_).take();
+            guest_.reset();
+            candidates_={};
+            resolved_=true;
+            return;
+        }
         const auto result=[](const Part &part) {
             if(!part.receipt->published())throw std::logic_error("backdrop overtook capture publication");
             auto value=part.receipt->await();
@@ -154,6 +193,36 @@ class BackdropSnapshot {
         resolved_=true;
     }
 public:
+    BackdropSnapshot()=default;
+    BackdropSnapshot(ps2::OwnedRamSnapshot guest,std::size_t first,
+                     std::array<std::shared_ptr<const BackdropSnapshot>,2> candidates)
+        :next_(backdrop::tile_count),guest_(std::move(guest)),guest_offset_(first),
+         candidates_(std::move(candidates)) {}
+
+    std::span<const std::uint8_t> pixels(std::size_t offset,std::size_t bytes) const {
+        resolve();
+        const std::span<const std::uint8_t> data=shared_.raster ? shared_.rgb() : mixed_;
+        const auto first=shared_.raster ? 0 : guest_offset_;
+        if(offset<first || offset-first>data.size() || bytes>data.size()-(offset-first))
+            throw std::logic_error("invalid backdrop pixel range");
+        return data.subspan(offset-first,bytes);
+    }
+    std::shared_ptr<const std::vector<std::uint32_t>> surface_words() const {
+        if(!words_) {
+            auto words=std::make_shared<std::vector<std::uint32_t>>(backdrop::width*backdrop::height);
+            backdrop::decode_surface(pixels(0,backdrop::rgb_bytes).data(),words->data());
+            words_=std::move(words);
+        }
+        return words_;
+    }
+    std::span<const std::uint8_t> linear_band(unsigned top,unsigned width,unsigned padding) const {
+        if(!band_pixels_ || top!=band_pixels_->top || width!=band_pixels_->width || padding!=band_pixels_->padding) {
+            const auto offset=std::size_t(top)*backdrop::width*backdrop::pixel_bytes;
+            const auto rgb=pixels(offset,backdrop::band_height*backdrop::width*backdrop::pixel_bytes);
+            band_pixels_={top,width,padding,backdrop::linear_image(rgb.data(),backdrop::band_height,width,padding)};
+        }
+        return band_pixels_->bytes;
+    }
     bool append(unsigned first,unsigned count,std::shared_ptr<const CaptureReceipt> receipt) {
         if(first!=next_ || !count || count>backdrop::tile_count-next_ || !receipt)return false;
         parts_.push_back({count,std::move(receipt)});

@@ -2,6 +2,8 @@
 
 #include "ps2/memory.hpp"
 #include "ps2/system.hpp"
+#include "payload_spool.hpp"
+#include <variant>
 
 #include <array>
 #include <cstring>
@@ -43,14 +45,11 @@ struct FrameDigest {
     std::array<std::uint64_t, 9> suffix;
     std::uint64_t ram_hash{};
     std::optional<OwnedRamSnapshot> snapshot;
-    std::string pad_lines;
-
-    std::size_t retained_bytes() const {
-        return sizeof(FrameDigest) + pad_lines.capacity() + (snapshot ? snapshot->retained_bytes() : 0);
-    }
+    PayloadSpool::Snapshot storage;
 
     std::uint64_t finish() {
         if (snapshot) {
+            snapshot->restore_cpu(storage);
             const auto bytes = snapshot->resolve();
             ram_hash = hash_bytes(bytes.data(), bytes.size());
         }
@@ -61,35 +60,51 @@ struct FrameDigest {
 };
 
 class DigestSequence {
-    std::deque<FrameDigest> pending_;
+    // While an older GPU result is outstanding, fully known frames only
+    // need their final term and ordinal. Consecutive terms share one record.
+    struct ReadyRun {
+        std::uint64_t first;
+        std::vector<std::uint64_t> terms;
+        PayloadSpool::Snapshot storage;
+        bool sealed{};
+    };
+    static constexpr std::size_t run_size=256;
+    std::deque<std::variant<FrameDigest,ReadyRun>> pending_;
+    PayloadSpool spool_;
     std::uint64_t chain_{};
-    std::size_t retained_{};
-    const std::size_t budget_;
-    void consume(FrameDigest &sample, auto &emit) {
-        chain_ = mix(chain_, sample.finish());
-        emit(sample.frame, sample.pad_lines, chain_);
+    void emit_term(std::uint64_t frame,std::uint64_t term,auto &emit) {
+        chain_=mix(chain_,term);
+        emit(frame,chain_);
     }
-    void consume_front(auto &emit) {
-        auto &sample = pending_.front();
-        const auto bytes = sample.retained_bytes();
-        consume(sample, emit);
-        pending_.pop_front();
-        retained_ -= bytes;
-    }
-public:
-    // Bound snapshots and the ordered CPU-only suffix together. A stalled
-    // device may consume up to one full EE RAM image before applying pressure.
-    explicit DigestSequence(std::size_t budget = kRamSize) : budget_(budget) {}
-    std::uint64_t chain() const { return chain_; }
-    void drain(bool required, auto emit) {
-        while (!pending_.empty()) {
-            auto &sample = pending_.front();
-            if (!required && sample.snapshot && !sample.snapshot->ready()) break;
-            consume_front(emit);
+    void append_ready(std::uint64_t frame,std::uint64_t term) {
+        auto *run=std::get_if<ReadyRun>(&pending_.back());
+        if(!run || run->sealed || run->first+run->terms.size()!=frame)
+            run=&std::get<ReadyRun>(pending_.emplace_back(ReadyRun{frame,{},{},false}));
+        run->terms.push_back(term);
+        if(run->terms.size()==run_size) {
+            run->storage=spool_.capture(run->terms,[](auto,auto write){write();});
+            run->sealed=true;
         }
     }
-    void sample(std::uint64_t frame, unsigned slices, std::string pads, auto emit) {
-        if (!pending_.empty()) drain(false, emit);
+public:
+    explicit DigestSequence(std::size_t resident_bytes=kRamSize)
+        :spool_(resident_bytes,kRamSize) {}
+    std::uint64_t chain() const {return chain_;}
+    void drain(bool required,auto emit) {
+        while(!pending_.empty()) {
+            if(auto *sample=std::get_if<FrameDigest>(&pending_.front())) {
+                if(!required && !sample->snapshot->ready())break;
+                emit_term(sample->frame,sample->finish(),emit);
+            } else {
+                auto &run=std::get<ReadyRun>(pending_.front());
+                run.storage.restore(run.terms);
+                for(std::size_t i=0;i<run.terms.size();++i)emit_term(run.first+i,run.terms[i],emit);
+            }
+            pending_.pop_front();
+        }
+    }
+    void sample(std::uint64_t frame,unsigned slices,auto emit) {
+        if(!pending_.empty())drain(false,emit);
         const auto size = kRamSize / slices;
         const auto address = static_cast<std::uint32_t>((frame % slices) * size);
         auto snapshot = snapshot_deferred_ram_region(address, size);
@@ -98,21 +113,15 @@ public:
             hash_bytes(g_spr, kScratchpadSize), hash_bytes(g_cpu.r, sizeof g_cpu.r),
             hash_bytes(&g_cpu.hi, sizeof g_cpu.hi), hash_bytes(&g_cpu.lo, sizeof g_cpu.lo),
             hash_bytes(g_cpu.f, sizeof g_cpu.f), g_cpu.sa, g_cpu.pc & ~kUnwind, now(), frame},
-            ram_hash, std::move(snapshot), std::move(pads)};
-        if (pending_.empty() && (!sample.snapshot || sample.snapshot->ready())) consume(sample, emit);
-        else {
-            const auto bytes = sample.retained_bytes();
-            while (!pending_.empty() && retained_ + bytes > budget_) consume_front(emit);
-            if (bytes > budget_) consume(sample, emit);
-            else {
-                pending_.push_back(std::move(sample));
-                retained_ += bytes;
-            }
-        }
+            ram_hash,std::move(snapshot),{}};
+        if(sample.snapshot && !sample.snapshot->ready()) {
+            sample.storage=sample.snapshot->retain_cpu(spool_);
+            pending_.emplace_back(std::move(sample));
+        } else if(pending_.empty())emit_term(frame,sample.finish(),emit);
+        else append_ready(frame,sample.finish());
     }
     void reset() {
         pending_.clear();
-        retained_ = 0;
         chain_ = 0;
     }
 };

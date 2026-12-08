@@ -1,5 +1,6 @@
 #pragma once
 #include "at1_actor_projection.hpp"
+#include "at1_effect_graph_cut.hpp"
 
 #include "at1_art_trace.hpp"
 #include "at1_battle_pointer.hpp"
@@ -191,7 +192,8 @@ inline void projected_hse(Cpu &c,HseShape shape) {
     const auto alpha=::at1::hse_source::part_alpha(ld8(sprite+119),flags);
     const auto rgba=(ld32(sprite+116)&0xffffffu)|(unsigned(alpha)<<24);
     const bool rectangle=shape==HseShape::rectangle;
-    screen_source::Draw draw;draw.topology=rectangle?scene_source::WorldTopology::rectangle:scene_source::WorldTopology::strip;
+    screen_source::Draw draw;draw.effect_alternative=at1_effect_graph_cut::hse_alternative(c,true);
+    draw.topology=rectangle?scene_source::WorldTopology::rectangle:scene_source::WorldTopology::strip;
     draw.textured=true;draw.blend=true;draw.count=rectangle?2:4;draw.texture=texture(c.r[21].w[0]);
     const auto *projected=at1_actor_projection::current(c);
     require(projected && projected->count==draw.count,"Native HSE part lacks a complete projection");

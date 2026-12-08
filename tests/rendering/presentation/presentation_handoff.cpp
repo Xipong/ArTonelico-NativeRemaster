@@ -74,10 +74,55 @@ void verify_image_owned_overflow() {
     assert(!transport.acknowledge(14,0,{true,true}));
 }
 
+void verify_stalled_display_and_sparse_drops() {
+    ps2::at1_input::PresentationExchange<Frame, Receipt, 1> transport;
+    constexpr unsigned count=100'000;
+    assert(transport.submit(1));
+    for(unsigned n=2;n<=count;++n)assert(!transport.submit(n,1,n!=25));
+    assert(!transport.acknowledge(25,0,{true,true}));
+    // Drop the middle, first and last IDs of an admitted run. A terminal
+    // callback that arrives later for one of those holes must be rejected.
+    for(unsigned n: {500u,2u,count}) {
+        assert(transport.acknowledge(n,0,{false,true}));
+        assert(!transport.acknowledge(n,0,{true,true}));
+    }
+    for(unsigned n=502;n<count;n+=2)assert(transport.acknowledge(n,0,{false,true}));
+    assert(transport.acknowledge(count-3,0,{true,true}));
+    assert(!transport.acknowledge(3,0,{true,true}));
+    assert(transport.acknowledge(count-1,0,{true,true}));
+    transport.drain([&](auto completed) {
+        assert(completed.size()==1 && !completed[0].source && completed[0].frame==count-1);
+    });
+    transport.reset_timeline(1);
+    assert(transport.submit(1));
+    assert(!transport.acknowledge(1,0,{true,true}));
+    assert(transport.acknowledge(1,1,{true,true}));
+}
+void verify_image_release_independent_of_submit() {
+    struct Image {bool shown;std::shared_ptr<unsigned> action;};
+    ps2::at1_input::PresentationExchange<Frame, Image, 1> transport;
+    std::latch releasing(1),submitted(1);
+    assert(transport.submit(10));
+    assert(!transport.submit(11,1,true) && !transport.submit(12,1,true));
+    assert(transport.acknowledge(11,0,{true,std::shared_ptr<unsigned>(new unsigned(42),[&](unsigned *p){
+        releasing.count_down();
+        submitted.wait();
+        delete p;
+    })}));
+    std::thread graphics([&]{assert(transport.acknowledge(12,0,{true,{}}));});
+    releasing.wait();
+    assert(!transport.submit(13,1,true));
+    submitted.count_down();
+    graphics.join();
+    assert(transport.acknowledge(13,0,{true,{}}));
+}
+
 int main() {
     verify_retirement_during_ack();
     verify_drops_before_present();
     verify_image_owned_overflow();
+    verify_stalled_display_and_sparse_drops();
+    verify_image_release_independent_of_submit();
     ps2::at1_input::PresentationExchange<Frame, Receipt, 3> transport;
     at1::input::PresentedHistory<Frame, 3> history;
     const auto publish = [&](unsigned frame, unsigned owner) {

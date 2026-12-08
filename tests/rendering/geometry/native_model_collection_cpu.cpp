@@ -135,9 +135,11 @@ void check_result(const Cpu &cpu,unsigned sp,bool changed) {
     const std::vector<unsigned> expected=changed ? std::vector<unsigned>{8,9,2,1,0,5,4,3} :
         std::vector<unsigned>{8,9,2,1,0,3,4,5};
     require(cpu.pc==done && cpu.r[29].w[0]==sp && cpu.r[16].d[0]==0x1234,"caller continuation or registers changed");
-    for(unsigned ordinal:{0u,2u,3u})
-        require(hip_scene::ordered_shapes.at(object(ordinal)).projection.has_value(),"visible model lost triangle admission");
-    require(!hip_scene::ordered_shapes.at(object(excluded)).projection.has_value(),"rejected model reached triangle admission");
+    for(unsigned ordinal:{0u,2u,3u}) {
+        const auto &shape=hip_scene::ordered_shapes.at(object(ordinal));
+        require(shape.bounds && !shape.projection && !shape.scale,"list admission projected an undemanded depth range");
+    }
+    require(!hip_scene::ordered_shapes.at(object(excluded)).bounds,"rejected model reached triangle admission");
     require(draws==expected,"depth, tie, or live material/ordinal order changed");
     require(material_phases==std::vector<unsigned>{1,3,1},"phase effects changed");
     require(cameras==2 && display_phases==std::vector<unsigned>{0,2},"background pass ordering changed");

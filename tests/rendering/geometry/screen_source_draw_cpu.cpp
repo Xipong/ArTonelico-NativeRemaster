@@ -38,17 +38,24 @@ std::vector<std::uint32_t> canvas_pixels;
 std::vector<at1::hud_source::Pair> hud_draws;
 std::vector<std::pair<int,unsigned>> outline_draws;
 std::vector<std::uint32_t> one_pixel_draws;
+std::vector<std::uint32_t> dense_rasters;
+bool observe_dense_rasters=false;
 bool allow_canvas=true;
 bool fail_draw=false;
+std::vector<std::uint64_t> *effect_raster_order{};
 void draw(const State &material,const Vertex *vertices,int count,const at1::hud_source::TextureSource &image,std::uint32_t) {
     if(fail_draw)throw std::runtime_error("test refusal");
+    if(effect_raster_order)effect_raster_order->push_back(material.fogcol);
     if(at1::hud_source::active)hud_draws.push_back(*at1::hud_source::active);
     rendered.push_back({material,{vertices,vertices+count},false,image.image,g_setup_generation});
 }
 bool draw_native_ui(const at1::native_ui::CanvasTarget &,const at1::native_ui::Canvas &canvas,const char **reason) {
     if(!allow_canvas){if(reason)*reason="missing native target";return false;}
     ui_draws.emplace_back("canvas");
-    canvas_pixels=canvas.rgba;
+    if(observe_dense_rasters) {
+        assert(!canvas.rgba.empty() && std::ranges::all_of(canvas.rgba,[&](auto pixel){return pixel==canvas.rgba.front();}));
+        dense_rasters.push_back(canvas.rgba.front());
+    } else canvas_pixels=canvas.rgba;
     if(canvas.rgba.size()==1)one_pixel_draws.push_back(canvas.rgba.front());
     if(canvas.ink)outline_draws.emplace_back(canvas.x,canvas.ink_opacity);
     rendered.push_back({{}, {},true,{}});return true;
@@ -673,4 +680,29 @@ void check_shared_ui_ink() {
         assert((gpu::outline_draws[900+i]==std::pair{int(i),i%129}));
     assert(gpu::one_pixel_draws.size()==902 && gpu::one_pixel_draws[900]==0x80000001u &&
            gpu::one_pixel_draws[901]==0x80000002u);
+    // Direct UI and source-material screen commands share one raster working set.
+    // Stop graphics, cross both the resident budget and a spool segment boundary,
+    // then check every restored pixel and the exact mixed command order.
+    queue::role()=queue::Role::Emulation;
+    gpu::observe_dense_rasters=true;
+    ps2::Cpu cpu{};
+    for(unsigned i=0;i<8;++i) {
+        ui::Canvas canvas;
+        canvas.width=ui::max_canvas_width;
+        canvas.height=ui::max_canvas_height;
+        canvas.raster_scale=4;
+        canvas.rgba.assign(std::size_t(canvas.width)*canvas.height*16,0x80000000u+i);
+        if(i%2) {
+            ps2::screen_source::Draw draw;
+            draw.count=2;
+            draw.canvas=std::move(canvas);
+            assert(ps2::screen_source::submit.load()(cpu,draw));
+        } else assert(ui::submitter.load()(std::move(canvas)));
+    }
+    assert(gpu::dense_rasters.empty());
+    ring.flush();
+    while(ps2::renderer::render_pending(false,{},1000)==ps2::Rendered::busy) {}
+    assert(gpu::dense_rasters.size()==8);
+    for(unsigned i=0;i<8;++i)assert(gpu::dense_rasters[i]==0x80000000u+i);
+
 }
