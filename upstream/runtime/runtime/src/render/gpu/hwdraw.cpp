@@ -13006,8 +13006,15 @@ void OwnedScene::prepare_source() const {
         if (!i)candidate->opening_rgb=opening_screen_rgb(*draw,vertices,setup_for(*draw),width,height,logical_w,logical_h);
         if (i==candidate->black_clear_prefix && preserves_black_clear(*draw,vertices,setup_for(*draw)))
             ++candidate->black_clear_prefix;
-        if(snapshots || draw->run.look.ct24_sprite || draw->run.look.ct24_depth_sprite) {
-            const double ratio[]{double(width)/logical_w,double(height)/logical_h};
+        const auto &look=draw->run.look;
+        const bool sampled_bounds=snapshots || look.ct24_sprite || look.ct24_depth_sprite;
+        const bool pixel_local=!sampled_bounds && setup_for(*draw)[3]==PSMCT24 &&
+            !draw->self_source && !look.reads_fork_alpha &&
+            std::ranges::all_of(vertices,[](const Vtx &v) { return v.z>=0.f && v.z<=1.f; });
+        if (sampled_bounds || pixel_local) {
+            const auto scissor=box;
+            const double logical[]{double(logical_w),double(logical_h)};
+            const double ratio[]{double(width)/logical[0],double(height)/logical[1]};
             for(unsigned axis=0;axis<2;++axis) {
                 const auto at=[&](const Vtx &v){return double(axis ? v.y : v.x);};
                 auto lo=at(vertices.front()),hi=lo;
@@ -13016,9 +13023,17 @@ void OwnedScene::prepare_source() const {
                     if(!std::isfinite(value))candidate->bounded_writers=false;
                     lo=std::min(lo,value);hi=std::max(hi,value);
                 }
+                // Ordinary CT24 writes have the same unit-W Screen projection.
+                // Use raster coverage rather than the hardware scissor as their
+                // retained damage bound. Uncertain clip edges keep the scissor.
+                if (!sampled_bounds && (!candidate->bounded_writers || !logical[axis] || lo<0 || hi>logical[axis])) {
+                    box=scissor;
+                    break;
+                }
                 if(!std::isfinite(lo) || !std::isfinite(hi))continue;
-                const auto first=std::max(double(box[axis]),std::floor(lo*ratio[axis])-1);
-                const auto end=std::min(double(box[axis])+box[axis+2],std::ceil(hi*ratio[axis])+1);
+                const auto pad=scene_snapshot_batch::raster_pad;
+                const auto first=std::max(double(box[axis]),std::floor(lo*ratio[axis])-pad);
+                const auto end=std::min(double(box[axis])+box[axis+2],std::ceil(hi*ratio[axis])+pad);
                 if(end<=first) {box[axis+2]=0;break;}
                 box[axis]=static_cast<std::uint32_t>(first);box[axis+2]=static_cast<std::uint32_t>(end-first);
             }

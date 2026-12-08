@@ -3269,14 +3269,17 @@ void screen_level_zero_pixels() {
 
 // A changed label underneath translucent full-screen ink must repaint the
 // overlapping samples exactly once, including non-workgroup-aligned edges.
-void canvas_damage_pixels() {
+void canvas_damage_pixels(bool raw_screen=false) {
+    const unsigned w=raw_screen ? 2560 : width,h=raw_screen ? 1440 : height;
+    const unsigned logical_w=raw_screen ? 640 : w,logical_h=raw_screen ? 360 : h;
     scene_reset(true);
-    scene_extent(width,height,width,height);
-    const auto state=gpu::state(0,PSMCT32,width,height);
+    scene_extent(w,h,logical_w,logical_h);
+    const auto state=gpu::state(0,PSMCT32,logical_w,logical_h);
     initialize_fixture_target(state);
     gpu::wait_idle();
     using Box=scene_snapshot_batch::Rect;
-    constexpr Box patch{19,13,5,3},screen{0,0,width,height};
+    constexpr Box patch{19,13,5,3},raster_damage{52,348,40,24};
+    const Box screen{0,0,w,h};
     const auto ink=[&](Box bounds,unsigned color,bool preserve) {
         auto tile=std::make_shared<HeldCanvasInk>();
         tile->preserve_alpha=preserve;
@@ -3293,25 +3296,45 @@ void canvas_damage_pixels() {
         return tile;
     };
     const auto overlay=ink(screen,0x60311320,true);
-    const auto fill=[&](OwnedScene &scene,unsigned rgb) {
-        scene.device=g_device;scene.width=scene.logical_w=width;scene.height=scene.logical_h=height;
+    const auto fill=[&](OwnedScene &scene,unsigned rgb,bool moved) {
+        scene.device=g_device;scene.width=w;scene.height=h;
+        scene.logical_w=logical_w;scene.logical_h=logical_h;
         scene.projection=1.f;scene.continuity=1;scene.clear={21,39,57,93};
-        scene.actions.emplace_back(OwnedScene::Canvas{ink(patch,rgb,false),patch,
-            {at1::native_ui::VisualProducer::dialogue,1,0}});
+        if (raw_screen) {
+            const unsigned z=moved ? 149 : 101;
+            OwnedScene::RasterSetup setup{};
+            setup[0]=512u|2048u;setup[3]=PSMCT24;setup[6]=PSMZ16S;
+            setup[7]=1u<<8;setup[23]=0xffffu;setup[48]=z;
+            OwnedScene::Draw tile{};
+            tile.run.look.zwrite=true;tile.run.look.mask=7;
+            tile.run.shapes=1;tile.run.vertices=6;
+            tile.run.scissor[2]=w;tile.run.scissor[3]=h;
+            const float shift=moved ? 1.f : 0.f;
+            const auto v=[&](float x,float y) {
+                return Vtx{x+shift,y+shift,z*depth_unit,float(rgb&255u),
+                    float(rgb>>8&255u),float(rgb>>16&255u),128,0,0,1,0,0};
+            };
+            const auto a=v(13.25f,87.25f),b=v(21.75f,87.25f),c=v(13.25f,91.75f),d=v(21.75f,91.75f);
+            const std::array corners{a,b,c,b,d,c};
+            scene.hold_draw(tile,setup.data(),corners);
+        } else {
+            scene.actions.emplace_back(OwnedScene::Canvas{ink(patch,rgb,false),patch,
+                {at1::native_ui::VisualProducer::dialogue,1,0}});
+        }
         scene.actions.emplace_back(OwnedScene::Canvas{overlay,screen,
             {at1::native_ui::VisualProducer::dialogue,2,0}});
     };
     OwnedScene old,current;
-    fill(old,0x80a43112);fill(current,0x80ca7551);
-    auto window=make_gen(width,height,width,height);
-    const auto target=::at1::vulkan_scene::VisualTarget::retain({1,width,height},1,window->color,window->depth,0xffffffu);
+    fill(old,0x80a43112,false);fill(current,0x80ca7551,true);
+    auto window=make_gen(w,h,logical_w,logical_h);
+    const auto target=::at1::vulkan_scene::VisualTarget::retain({1,w,h},1,window->color,window->depth,0xffffffu);
     const auto paint=[&](OwnedScene &scene,const OwnedScene *prior) {
         const auto encoder=at1VkBeginEncoding(g_device);
         need(prior ? scene.record_over(*prior,1,encoder,*target) : scene.record_at(1,encoder,*target),
              "record overlapping translucent ink");
         auto &depth=*LV.replay_scratch.planes->depth_owner;
-        depth.ensure_integer(encoder,width,height,target->depth());
-        auto result=read(encoder,target->color(),target->depth(),width,height,depth.integer);
+        depth.ensure_integer(encoder,w,h,target->depth());
+        auto result=read(encoder,target->color(),target->depth(),w,h,depth.integer);
         scene.recording_submitted(*target);
         return result;
     };
@@ -3323,12 +3346,22 @@ void canvas_damage_pixels() {
     battle_gpu_work=&full;
     const auto reference=paint(current,nullptr);
     battle_gpu_work=nullptr;
-    need(damage==std::array{patch.x,patch.y,patch.w,patch.h} && repaired.color==reference.color &&
-         repaired.depth==reference.depth && repaired.exact==reference.exact &&
-         repaired.color!=original.color && partial.workgroups==2 && full.workgroups==49,
-         "two clipped ink workgroups must match a full translucent stack and both depth planes");
-    std::printf("PASS retained canvas damage %llu -> %llu workgroups, RGBA/R32/D32 match\n",
+    const auto expected=raw_screen ? raster_damage : patch;
+    const auto same_depth=std::ranges::equal(repaired.depth,reference.depth,[](float a,float b) {
+        return std::bit_cast<unsigned>(a)==std::bit_cast<unsigned>(b);
+    });
+    need(repaired.color==reference.color && same_depth && repaired.exact==reference.exact &&
+         repaired.color!=original.color,"clipped replay matches the full translucent stack on all planes");
+    if (raw_screen) {
+        const auto removed=350*w+54,covered=360*w+64;
+        need(original.exact[removed]==101 && repaired.exact[removed]==0 && repaired.exact[covered]==149,
+            "moving a raw Screen primitive removes old Z and writes new Z");
+    }
+    std::printf("Retained %s damage %llu -> %llu workgroups\n",raw_screen ? "QHD Screen" : "canvas",
         (unsigned long long)full.workgroups,(unsigned long long)partial.workgroups);
+    need(damage==std::array{expected.x,expected.y,expected.w,expected.h} &&
+         partial.workgroups==(raw_screen ? 15 : 2) && full.workgroups==(raw_screen ? 57600 : 49),
+         "ordered replay dispatches only the guarded rectangle under the full Canvas");
 }
 
 void retained_canvas_backdrop_pixels() {
