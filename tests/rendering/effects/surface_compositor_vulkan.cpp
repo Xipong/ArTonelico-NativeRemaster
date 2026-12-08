@@ -13,7 +13,7 @@ namespace gpu=at1::vulkan_scene;
 namespace author=at1::effect_author;
 using Pixel=at1::hse_source::Pixel;
 namespace {
-unsigned textures{}, refuse_texture{},render_passes{},copies{},copied_texels{};
+unsigned textures{}, refuse_texture{},render_passes{},local_passes{},copies{},copied_texels{};
 bool sample_only{};
 At1VkTexture tested_target{};
 }
@@ -32,6 +32,11 @@ extern "C" At1VkRenderPass __real_at1VkEncoderBeginRenderPass(At1VkEncoder,const
 extern "C" At1VkRenderPass __wrap_at1VkEncoderBeginRenderPass(At1VkEncoder e,const At1VkRenderPassDescriptor *d) {
     ++render_passes;
     return __real_at1VkEncoderBeginRenderPass(e,d);
+}
+extern "C" At1VkRenderPass __real_at1VkEncoderBeginColorInputPass(At1VkEncoder,const At1VkRenderPassDescriptor *);
+extern "C" At1VkRenderPass __wrap_at1VkEncoderBeginColorInputPass(At1VkEncoder e,const At1VkRenderPassDescriptor *d) {
+    ++local_passes;
+    return __real_at1VkEncoderBeginColorInputPass(e,d);
 }
 extern "C" void __real_at1VkEncoderCopyTextureToTexture(At1VkEncoder,const At1VkTexelCopyTextureInfo *,
     const At1VkTexelCopyTextureInfo *,const At1VkExtent3D *);
@@ -73,10 +78,11 @@ struct Target {
     At1VkTexture color{},depth{};
     At1VkTexture cv{},dv{};
     unsigned w{}, h{};
-    Target(At1VkDevice device,unsigned w=width,unsigned h=height) : w(w), h(h) {
+    Target(At1VkDevice device,unsigned w=width,unsigned h=height,bool local_color=false) : w(w), h(h) {
         auto d=AT1_VK_TEXTURE_DESCRIPTOR_INIT;
         d.size={w,h,1}; d.format=gpu::Painter::color_format;
         d.usage=At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_CopySrc|At1VkTextureUsage_TextureBinding;
+        if (local_color) d.usage|=At1VkTextureUsage_InputAttachment;
         color=at1VkDeviceCreateTexture(device,&d); assert(color);
         d.format=gpu::Painter::depth_format;
         d.usage=At1VkTextureUsage_DepthStencilAttachment|At1VkTextureUsage_CopySrc;
@@ -148,8 +154,8 @@ Pixel blended(Pixel destination,Pixel source,unsigned alpha) {
     return destination;
 }
 Pixels run(Context &c,gpu::EffectRenderer &renderer,const author::Group &g,Pixel base,
-           unsigned repeats=1,bool refuse_snapshot=false,float aperture=1.f,bool replace_cached=false) {
-    const Target target(c.device);
+           unsigned repeats=1,bool refuse_snapshot=false,float aperture=1.f,bool replace_cached=false,bool local_color=false) {
+    const Target target(c.device,width,height,local_color);
     const auto initialize=[&](At1VkEncoder encoder) {
         assert(c.clear.encode(encoder,{target.cv,target.dv,At1VkLoadOp_Clear,
             {base[0]/255.,base[1]/255.,base[2]/255.,base[3]/255.}},nullptr,0,{}));
@@ -183,7 +189,7 @@ Pixels run(Context &c,gpu::EffectRenderer &renderer,const author::Group &g,Pixel
     const auto encoder=at1VkBeginEncoding(c.device); assert(encoder);
     if (!refuse_snapshot) initialize(encoder);
     tested_target=target.color;
-    render_passes=copies=copied_texels=0;
+    render_passes=local_passes=copies=copied_texels=0;
     if (!ordered.empty()) assert(renderer.record_batch(encoder,ordered));
     tested_target=nullptr;
     auto output=read(c,target,encoder);
@@ -256,6 +262,61 @@ void exercise_composition(Context &c) {
     expect(run(c,renderer,occluded,base),foreground,blended(base,color,64),200/256.f,0);
     gpu::EffectRenderer refusing; assert(refusing.init(c.device,gpu::NearDepth::large));
     expect(run(c,refusing,mask(64,color),base,1,true),base,base);
+}
+void exercise_local_coverage(Context &c) {
+    if (!at1VkDeviceHasFeature(c.device,At1VkFeatureName_OrderedColorAttachmentRead)) {
+        std::cout<<"Ordered color attachments unavailable\n";
+        return;
+    }
+    gpu::EffectRenderer renderer;
+    assert(renderer.init(c.device,gpu::NearDepth::large));
+    const auto record=[&](const author::Group &group,bool local) {
+        return run(c,renderer,group,{130,170,20,77},1,false,1.f,false,local);
+    };
+    const auto compare=[&](const author::Group &g,unsigned expected_copies,unsigned expected_local) {
+        const auto snapshot=record(g,false);
+        assert(copies==expected_copies && !local_passes);
+        const auto transferred=copied_texels;
+        const auto attachment=record(g,true);
+        assert(attachment.color==snapshot.color && attachment.depth==snapshot.depth);
+        assert(local_passes==expected_local && copies==(expected_local ? 0u : expected_copies));
+        if (expected_local) assert(transferred && !copied_texels);
+        return attachment;
+    };
+    constexpr Pixel base{130,170,20,77},color{64,192,128,255};
+    auto group=mask(192,color,true);
+    auto &draw=std::get<author::SurfaceDraw>(group.passes.back());
+    draw.material.depth_write=true;
+    draw.quads.push_back(draw.quads.front());
+    const auto overlap=compare(group,2,1);
+    expect(overlap,blended(blended(base,color,192),color,192),base,100/256.f,100/256.f);
+
+    auto clipped=mask(64,color);
+    auto &clip_draw=std::get<author::SurfaceDraw>(clipped.passes.back());
+    clip_draw.scissor=author::Scissor{0,0,width/2-1,height-1};
+    clip_draw.material.coverage=author::Material::Coverage::nonzero_color_or_alpha;
+    clip_draw.material.alpha={author::Material::AlphaCompare::greater_equal,64};
+    expect(compare(clipped,1,1),blended(base,color,64),base);
+
+    auto folded=mask(64,color);
+    auto &corners=std::get<author::SurfaceDraw>(folded.passes.back()).quads.front().vertices;
+    corners[3].x16=corners[3].y16=0;
+    compare(folded,1,0);
+
+    auto resident=mask(64,color);
+    auto &resident_draw=std::get<author::SurfaceDraw>(resident.passes.back());
+    resident_draw.quads.clear();
+    auto &instance=resident_draw.resident.emplace(author::SurfaceDraw::Source{}).transform;
+    instance.rectangle=true;
+    instance.x={4,4,0,100};
+    instance.y={4,0,4,0};
+    instance.uv16={0,0,width*16,height*16};
+    for (auto *matrix:{&instance.model,&instance.view,&instance.projection}) {
+        for (unsigned i=0;i<4;++i) (*matrix)[i][i]=1;
+    }
+    const auto tint=blended(base,color,64);
+    expect(compare(resident,1,1),tint,tint);
+    std::cout<<"Ordered coverage: 2 overlapping RGBA copies -> 0; one local raster scope, exact RGBA8/D32\n";
 }
 void exercise_output_replacement(Context &c) {
     gpu::EffectRenderer renderer;
@@ -476,6 +537,7 @@ void exercise_replaced_alpha(Context &c) {
 int main() {
     Context context;
     exercise_composition(context);
+    exercise_local_coverage(context);
     exercise_output_replacement(context);
     exercise_private_snapshot_storage(context);
     exercise_late_surface_input(context);

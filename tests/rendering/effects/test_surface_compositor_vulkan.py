@@ -22,7 +22,8 @@ def test_native_surface_coverage(tmp_path):
         *(ENGINE / name for name in ('vulkan_effect.cpp', 'vulkan_scene.cpp', 'hse_geometry.cpp', 'material_pipeline.cpp',
                                   'texture_resource_manager.cpp', 'scene_renderer.cpp')),
         '-Wl,--wrap=at1VkDeviceCreateTexture,--wrap=at1VkTextureGetUsage',
-        '-Wl,--wrap=at1VkEncoderCopyTextureToTexture,--wrap=at1VkEncoderBeginRenderPass', f'-Wl,-rpath,{library.parent}', library,
+        '-Wl,--wrap=at1VkEncoderCopyTextureToTexture,--wrap=at1VkEncoderBeginRenderPass',
+        '-Wl,--wrap=at1VkEncoderBeginColorInputPass', f'-Wl,-rpath,{library.parent}', library,
         '-pthread', '-o', binary,
     ], check=True, timeout=90)
     runtime = tmp_path / 'runtime'
