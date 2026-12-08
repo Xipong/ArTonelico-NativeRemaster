@@ -6368,9 +6368,8 @@ live::WorldModelUniform world_model_uniform(const scene_source::WorldDraw &sourc
         std::optional<std::int64_t> raster_time={},live::SampledModelCamera *camera=nullptr) {
     if(!source.program)return {};
     const auto &p=*source.program;
-    live::WorldModelUniform result{{p.program,1,0,0},p.camera,p.normal,p.eye,p.fog,p.clip,p.color,p.coefficients,p.lights,p.light_color,p.blend()};
-    if(source.visual_normal)result.normal=*source.visual_normal;
-    if(source.visual_blend)result.blend=*source.visual_blend;
+    live::WorldModelUniform result{{p.program,1,0,0},p.camera,source.visual_normal ? *source.visual_normal : p.normal,
+        p.eye,p.fog,p.clip,p.color,p.coefficients,p.lights,p.light_color,source.visual_blend ? *source.visual_blend : p.blend()};
     if(source.visual || source.visual_updates || source.placement_visual || source.placement_updates) {
         result.camera=camera ? camera->get(source.source.camera) :
             scene_camera::multiply(source.source.camera.projection,source.source.camera.view);

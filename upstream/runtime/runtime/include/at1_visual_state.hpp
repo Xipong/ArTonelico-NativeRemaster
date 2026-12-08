@@ -1056,25 +1056,21 @@ inline void evaluate_into(WorldDraw &draw,VisualTime time) {
     }
     if(animated) {
         const auto build=[&](std::shared_ptr<scene_source::SkinPalette> &palette) {
-            bool dynamic=false;
-            for(unsigned i=0;i<draw.program->skin->joints.size();++i) {
-                const auto &binding=draw.program->skin->joints[i];
+            const auto &skin=*draw.program->skin;
+            const auto active=[&](const auto &joint) {return joint.animation && joint.time.time_ns!=time.time_ns;};
+            if(std::ranges::none_of(skin.joints,active)) {palette.reset();return;}
+            // Every slot is assigned below. A retained mesh keeps its prior
+            // palette, while an unreferenced sample can reuse its allocation.
+            if(!palette || palette.use_count()!=1)palette=std::make_shared_for_overwrite<scene_source::SkinPalette>();
+            for(unsigned i=0;i<skin.joints.size();++i) {
+                const auto &binding=skin.joints[i];
                 // The authored source palette uses EE multiply/add rounding.
-                // Keep its exact bytes at the anchor of each individual joint.
-                if(!binding.animation || binding.time.time_ns==time.time_ns)continue;
+                if(!active(binding)) {(*palette)[i]=skin.matrices[i];continue;}
                 Matrix world,normal;
                 if(!lease(binding.animation).sample(time.time_ns,binding.joint,world,normal))
                     throw std::runtime_error("Invalid visual skin joint");
-                if(!dynamic) {
-                    // A scene may still hold the previous sample. Only the sole
-                    // remaining owner can recycle this allocation for a new time.
-                    if(palette && palette.use_count()==1)*palette=draw.program->skin->matrices;
-                    else palette=std::make_shared<scene_source::SkinPalette>(draw.program->skin->matrices);
-                    dynamic=true;
-                }
                 (*palette)[i]=scene_camera::multiply(world,binding.inverse_bind);
             }
-            if(!dynamic)palette.reset();
         };
         SceneSampler::SampledSkin standalone;
         auto &skin=active_scene_sampler ? active_scene_sampler->skin(draw.program->skin) : standalone;
