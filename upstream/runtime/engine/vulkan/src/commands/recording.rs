@@ -201,7 +201,7 @@ impl EncoderState {
                 native.packet.deferred = false;
                 return Err(error);
             }
-            native.packet.replay(&self.raw, native.command);
+            native.packet.replay(&self.raw, native.command, &mut native.detail);
         }
         // A deferred list may contain only resource ownership, e.g. a
         // reacquired drawable which already holds the requested picture.
@@ -231,7 +231,14 @@ impl PooledEncoder {
             device.counters.encoders.fetch_add(1, Ordering::Relaxed);
         }
         device.raw.begin_command_buffer(self.command, &vk::CommandBufferBeginInfo::default()
-            .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT))
+            .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT))?;
+        self.detail = device.pass_timing.map(|capacity| {
+            let capacity = if self.packet.deferred {
+                capacity.min(self.packet.timing_query_count())
+            } else { capacity };
+            pass_timing::RecorderTiming::new(device.raw.clone(), capacity)
+        });
+        Ok(())
     }
 }
 

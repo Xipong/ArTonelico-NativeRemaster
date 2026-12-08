@@ -27,6 +27,47 @@ STORE(8,std::uint8_t) STORE(16,std::uint16_t) STORE(32,std::uint32_t) STORE(64,s
 #undef LOAD
 #undef STORE
 }
+namespace ps2::at1_widescreen {
+struct EncounterFinishTest {
+    static void complete(Patch &patch,Cpu &cpu,unsigned count) {
+        namespace hud=::at1::hud_source;
+        namespace window=::at1::window_ui;
+        auto &input=patch.encounter_input_;
+        input={};
+        input.caller_stack=0x1e00000;
+        input.frame=hud::source_frame();
+        input.epoch=hud::epoch.load();
+        input.draw.count=count;
+        cpu.pc=at1_encounter_gauge::kDrawReturn;
+        cpu.r[29].d[0]=input.caller_stack;
+        cpu.r[31].d[0]=at1_encounter_gauge::kDrawReturn;
+        auto &pending=patch.encounter_window_;
+        pending={};
+        pending.cpu=&cpu;
+        pending.count=count;
+        pending.canvas.space=window::space();
+        pending.canvas.frame=input.frame;
+        pending.canvas.owner_epoch=input.epoch;
+        pending.canvas.layer=window::Layer::hud;
+        pending.canvas.authored_hud_base=true;
+        for(unsigned i=0;i<count;++i) {
+            window::ImageQuad image;
+            image.bounds={10.0+i,10,11.0+i,11};
+            image.width=image.height=1;
+            image.pixels={0xffffffffu};
+            pending.canvas.images.push_back(std::move(image));
+            auto &draw=pending.draws[i];
+            draw.count=2;draw.frame=input.frame;
+            draw.vertices[0].x=100+i;draw.context=i%2;
+            hud::Vertex v{};
+            v.owner=input.caller_stack-2384;v.frame=input.frame;v.epoch=input.epoch;
+            v.display=pending.canvas.space.display;v.family=hud::Family::encounter;
+            v.original=v.actual=100+i;
+            draw.hud=hud::Pair{v,v};
+        }
+    }
+};
+}
 namespace {
 using namespace ps2;
 namespace gauge=at1_encounter_gauge;
@@ -40,6 +81,73 @@ unsigned cases{},uploads{},canvases{};
 bool accept_upload=true;
 void check(bool value,const char *reason) {if(!value)throw std::runtime_error(reason);}
 std::uint64_t frame() {return 77;}
+std::vector<screen_source::Draw> finished_draws;
+bool accept_canvas=true;
+
+void check_finish() {
+    using at1_widescreen::EncounterFinishTest;
+    at1_widescreen::Patch patch;
+    Cpu c{};
+    hud::enabled=true;hud::frame_provider=frame;
+    window::publish_display({1280,720,2560,1440,1});
+    window::install(+[](window::Canvas canvas) {
+        check(canvas.space.display==window::display(),"obsolete canvas reached receiver");
+        check(canvas.encounter_base_draws==canvas.images.size() &&
+              canvas.encounter_base_owner==stack,"canvas source identity");
+        ++canvases;return accept_canvas;
+    });
+    screen_source::submit=+[](Cpu &,const screen_source::Draw &draw) {
+        finished_draws.push_back(draw);return true;
+    };
+    const auto verify=[&](unsigned count,bool obsolete) {
+        check(finished_draws.size()==count,"source materials lost or repeated");
+        for(unsigned i=0;i<count;++i) {
+            const auto &draw=finished_draws[i];
+            check(draw.material_only && draw.vertices[0].x==100+i &&
+                  draw.material.second_context==(i%2!=0),"source draw order/material changed");
+            if(obsolete)check(!draw.hud,"obsolete visual advertised retirement");
+            else check(draw.hud && draw.hud->first.family==hud::Family::encounter_retired &&
+                       draw.hud->first.owner==stack && draw.hud->first.reserved==i+1,
+                       "live retirement lost");
+        }
+        patch.finish_prepared_encounter(c);
+        check(finished_draws.size()==count,"finish replayed a completed group");
+        finished_draws.clear();
+    };
+    for(unsigned count:{2u,3u}) {
+        auto prior=canvases;
+        EncounterFinishTest::complete(patch,c,count);
+        patch.finish_prepared_encounter(c);
+        check(canvases==prior+1,"live canvas not submitted");verify(count,false);
+        // Focus changes revoke the revision without changing dimensions.
+        EncounterFinishTest::complete(patch,c,count);
+        auto display=window::display();++display.revision;window::publish_display(display);
+        patch.finish_prepared_encounter(c);
+        check(canvases==prior+1,"focus loss submitted obsolete canvas");verify(count,true);
+        // Resize is the same asynchronous revocation with different geometry.
+        EncounterFinishTest::complete(patch,c,count);
+        ++display.revision;--display.drawable_width;window::publish_display(display);
+        patch.finish_prepared_encounter(c);
+        check(canvases==prior+1,"resize submitted obsolete canvas");verify(count,true);
+        EncounterFinishTest::complete(patch,c,count);
+        patch.finish_prepared_encounter(c);
+        check(canvases==prior+2,"next valid group did not recover");verify(count,false);
+    }
+    EncounterFinishTest::complete(patch,c,3);
+    c.pc=0;
+    bool rejected=false;
+    try {patch.finish_prepared_encounter(c);}catch(const std::runtime_error &e) {
+        rejected=std::string(e.what())=="Native encounter source invocation changed";
+    }
+    check(rejected && finished_draws.empty(),"source proof was weakened");
+    EncounterFinishTest::complete(patch,c,3);
+    accept_canvas=false;rejected=false;
+    try {patch.finish_prepared_encounter(c);}catch(const std::runtime_error &e) {
+        rejected=std::string(e.what())=="Native encounter canvas submission failed";
+    }
+    check(rejected && finished_draws.empty(),"real receiver refusal was hidden");
+    std::cout<<"encounter finish: live, focus revocation, resize, recovery and strict refusals\n";
+}
 bool consume(Cpu &,unsigned display,const transfer::Upload &value) {
     check(display==0 && value.source.object==texture && value.valid(),"publication identity");
     check(value.pixels.data()==g_ram+(value.source.part ? palette_pixels+1024*value.source.bank : image_pixels),
@@ -156,6 +264,7 @@ void bind(at1_widescreen::Patch &patch,Input &input,const std::string &name,bool
 }
 }
 int main(int argc,char **argv) {try {
+    if(argc==2 && std::string(argv[1])=="--finish") {check_finish();return 0;}
     check(argc==2,"retail ELF path required");
     std::ifstream file(argv[1],std::ios::binary);
     const std::vector<std::uint8_t> elf((std::istreambuf_iterator<char>(file)),{});

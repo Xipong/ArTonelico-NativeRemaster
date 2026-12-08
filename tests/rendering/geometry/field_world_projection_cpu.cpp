@@ -839,6 +839,29 @@ int main(int argc,char **argv){
     assert(field_camera::world_matrix(address)==cam);
     field_camera::cut(source);assert(!field_camera::world_matrix(address));
 
+    // The selector observes +960 before the first draw in this room. A new
+    // matrix-only context must already have the same camera as that draw.
+    {
+        constexpr unsigned new_context=0x160800;
+        st32(slot+1344,new_context);
+        std::memcpy(PS2_RAM+new_context+80,I.data(),64);
+        std::memcpy(PS2_RAM+new_context+144,P.data(),64);
+        Cpu producer{};set32(producer.r[16],slot);
+        assert(!field_camera::find(new_context));
+        at1_qmap_atlas::prepare_field_world_camera(producer);
+        const auto *first=field_camera::find(new_context);
+        assert(first && field_camera::world_matrix(new_context));
+        const auto first_generation=first->generation;
+        assert(field_camera::resolve(new_context)==first);
+        auto moved=I;moved[3][0]=2;
+        std::memcpy(PS2_RAM+new_context+80,moved.data(),64);
+        at1_qmap_atlas::prepare_field_world_camera(producer);
+        const auto *next=field_camera::find(new_context);
+        assert(next && next->generation!=first_generation && next->view==moved);
+        assert(field_camera::world_matrix(new_context) && field_camera::resolve(new_context)==next);
+        st32(slot+1344,address);
+    }
+
     at1_geometry::world_placement_submit.store(capture_placement);
     st16(record+340,texture_slot);
     const auto before_replacement=direct_draw(record);

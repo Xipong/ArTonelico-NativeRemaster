@@ -40,15 +40,18 @@ void unit_0004(Cpu&,unsigned,unsigned){throw std::runtime_error("unselected alte
  return prefix,endpoints,bodies
 def main():
  prefix,endpoints,bodies=source_parts()
+ raw=Path(os.environ['AT1_SYSTEM_MENU_GENERATED'])
+ endpoints=endpoints.replace('void unit_0004(Cpu&,unsigned,unsigned){throw std::runtime_error("unselected alternate renderer");}', 'void category_opacity(Cpu&,unsigned,unsigned); void unit_0004(Cpu&c,unsigned e,unsigned d){check(e==255,"category opacity entry");category_opacity(c,0,d);}')
+ bodies+=old.wrap('category_opacity',old.part((raw/'unit_0004.cpp').read_text(),0x1138b4,0x1138f4))
  elf=Path(os.environ['AT1_ELF'])
  end='''
 int main(int argc,char**argv){try{
  std::ifstream f(argv[1],std::ios::binary);std::vector<char>b((std::istreambuf_iterator<char>(f)),{});check(b.size()==9974324,"ELF");std::memcpy(g_ram+0x100000,b.data()+0x1000,9938616);
- for(unsigned selected=0;selected<8;++selected){
+ for(unsigned render_mode:{0u,1u})for(unsigned selected=0;selected<8;++selected){
   fixture();const auto C=R+1524,V=C+1048,S=C+4;
   st32(R+29432,selected);st16(C+1032,selected);st16(S+1024,1);st16(S+1026,8);st16(S+1030,0);st16(S+1036,0x2100);
   for(unsigned i=0;i<8;++i)st8(S+i,3);
-  st32(V,0x421260);st16(V+8,59);st16(V+10,50);st8(V+17,1);st8(V+28,1);st8(V+44,128);st16(V+72,59);st16(V+76,50);st32(V+96,0);st32(C+1148,1);
+  st32(V,0x421260);st16(V+8,59);st16(V+10,50);st8(V+17,1);st8(V+28,1);st8(V+44,128);st16(V+72,59);st16(V+76,50);st32(V+96,render_mode);st32(C+1148,1);
   check(tabs.begin(ram(),bridge.binding(),10,{0,0,640,448,1},C,0x2c4970),"category begin");
   Cpu c{};c.budget=100000;c.r[4].w[0]=0x100;c.r[5].w[0]=C;c.r[29].w[0]=SP;c.r[31].w[0]=0x2c4970;category_draw(c,0,0);
   for(int i=0;i<8;++i){const auto&r=captured.tabs[i];check(r.left==59+(i<4?42*i:168+13*(i-4))&&r.top==50&&r.bottom==96,"source tab bounds");check(tabs.hit(ram(),bridge.binding(),captured,r.left+2,60,1)==i,"actual tab hit");}

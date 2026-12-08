@@ -143,6 +143,7 @@ SLICE_NATIVE_SOURCES = {
     for name in (
     'at1_native_resources.hpp', 'at1_native_resources.cpp', 'at1_native_lzr.hpp',
     'at1_native_lzr.cpp', 'at1_native_strings.hpp', 'at1_native_strings.cpp',
+    'at1_leaf_wallet.hpp',
     'at1_native_memory.hpp', 'at1_native_memory.cpp', *AUDIO_PROJECT_ADAPTERS,
     'at1_native_controller.hpp', 'at1_native_controller.cpp',
     'at1_card_service.hpp', 'at1_card_service.cpp',

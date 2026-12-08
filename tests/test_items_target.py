@@ -58,7 +58,10 @@ int main(int argc,char**argv){try{
  for(int i=0;i<8;++i){auto r=shown.cards[i].rect;check(r.left==240+190*(i/4)&&r.top==20+95*(i%4),"actual scaled packet geometry");int ordinal=target::selector_ordinal(i);check(bridge.hit(ram(),shown,r.left+10,r.top+10,5)==ordinal,"card to row-major target");check(target::physical_card(ordinal)==i,"inverse mapping");}
  check(bridge.hit(ram(),shown,431,30,5)<0,"overlapping two-pixel frame seam rejects");
  for(int ordinal=0;ordinal<8;++ordinal){st16(S+1028,ordinal%2);st16(S+1030,ordinal/2);operand=1;Cpu c{};c.budget=100000;c.r[4].w[0]=T;c.r[29].w[0]=SP;c.r[31].w[0]=0x12345678;consumer(c,0,0);check(last_actor==100+target::physical_card(ordinal),"original stage actor mapping");check(c.pc==0x12345678,"original consumer return");}check(effects==8,"one source effect endpoint per explicit selector confirm");
- for(int fault=0;fault<9;++fault){fixture();draw();if(fault==0)st16(T,2);if(fault==1)st32(T+1032,2);if(fault==2)st32(T+54924,105);if(fault==3)st16(G+128,999);if(fault==4)st8(S,0);if(fault==5)st32(T+54960,0);if(fault==6)st32(P+20,0);if(fault==7)st16(S+1028,1);if(fault==8)st32(G+16+52,0);check(bridge.hit(ram(),shown,250,30,5)<0,"stale target invalidation");}
+ fixture();draw();st16(S+1028,1);
+ check(bridge.hit(ram(),shown,250,30,5)==0,"moving focus discarded the visible actor cards");
+ check(!target::matches_after_focus(ram(),shown,0),"changed focus committed the wrong actor");
+ for(int fault=0;fault<8;++fault){fixture();draw();if(fault==0)st16(T,2);if(fault==1)st32(T+1032,2);if(fault==2)st32(T+54924,105);if(fault==3)st16(G+128,999);if(fault==4)st8(S,0);if(fault==5)st32(T+54960,0);if(fault==6)st32(P+20,0);if(fault==7)st32(G+16+52,0);check(bridge.hit(ram(),shown,250,30,5)<0,"stale target invalidation");}
  fixture();draw();check(bridge.hit(ram(),shown,250,30,6)<0,"viewport stale");check(bridge.lifetime(ram(),{P,7,true},0x328628,T),"retire target");check(bridge.hit(ram(),shown,250,30,5)<0,"retired target");
  std::cout<<"target type14 source geometry + original actor mapping PASS\\n";
 }catch(const std::exception&e){std::cerr<<e.what()<<'\\n';return 1;}}

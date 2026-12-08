@@ -4,6 +4,7 @@
 #include "ps2/disc.hpp"
 #include "ps2/generated.hpp"
 #include "ps2/memory.hpp"
+#include <cstring>
 #include <cstdio>
 #include <memory>
 #include <optional>
@@ -46,6 +47,23 @@ struct EventAsset {
     disc::AssetBytes bytes;
 };
 
+// The phase-three power-plant refusal starts from the player's live position.
+// Its relative jump can land inside the gear pillar. EVD 260 denies the same
+// Q01 exit using the fixed upper stair at (27.5, 23.5), height 4.
+void correct_hotaru_landing(disc::AssetBytes &bytes, event::Stream primary) {
+    constexpr unsigned movement_word = 43;
+    constexpr std::array relative{event::opcode_base + 0x84, std::uint32_t(-5), 15u, 20u,
+                                  event::opcode_base + 0xac, 0u, 750u, 50u};
+    if (primary.words < movement_word + relative.size()) return;
+    const auto offset = primary.offset + movement_word * 4;
+    if (std::memcmp(bytes->data() + offset, relative.data(), sizeof(relative)) != 0) return;
+
+    auto corrected = std::make_shared<std::vector<std::uint8_t>>(*bytes);
+    constexpr std::array absolute{270u, 230u, 40u, event::opcode_base + 0xb1};
+    std::memcpy(corrected->data() + offset + 4, absolute.data(), sizeof(absolute));
+    bytes = std::move(corrected);
+}
+
 // Only decoded immutable resources live here. An invocation's ID and guest
 // pointers already live in its EE event context, including across nested events.
 class EventCatalog {
@@ -65,6 +83,7 @@ public:
         auto script = event::parse(*bytes);
         if (script.dialogue.size() > 400)
             throw std::runtime_error("EVD exceeds dialogue record storage");
+        if (id == 433) correct_hotaru_landing(bytes, script.streams[0]);
         const std::span<const std::uint8_t> source = *bytes;
         const auto decode_stream = [&](event::Stream stream) {
             return event::decode(source.subspan(stream.offset, std::size_t(stream.words) * 4), opcode_widths());

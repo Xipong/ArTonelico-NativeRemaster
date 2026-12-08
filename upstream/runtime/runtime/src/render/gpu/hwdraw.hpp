@@ -127,6 +127,7 @@ struct SceneDisplay {
     std::uint32_t width{},height{};
     std::uint64_t source_frame{};
     bool classic_projected_scene{};
+    bool classic_ui_source{};
 };
 void scene_surface_bindings(const std::array<SceneSurfaceBinding,2> &);
 void scene_surface_binding(const SceneSurfaceBinding &);

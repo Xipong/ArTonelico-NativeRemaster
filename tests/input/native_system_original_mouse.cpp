@@ -62,16 +62,19 @@ int main(int argc,char **argv){try{
         std::span<const std::uint8_t>(reinterpret_cast<const std::uint8_t*>(elf.data()),elf.size()),wide_error));
     const auto &b=at1_system_page_binding;
     constexpr unsigned owner=0x17f0000,stack=0x16f0000,context=0x1700000;
-    const unsigned h=owner+b.owner_bytes,root=h+page::root_offset,entry=root+b.widget_bytes;
+    const unsigned h=owner+b.owner_bytes,root=h+page::root_offset,entry=root+b.widget_bytes+page::widget_bytes;
     page::write(h,page::magic);page::write(h+4,owner);page::write(h+8,h+page::extra_bytes);
     page::write(h+12,1u);page::write(h+16,page::view().epoch);
     page::write<std::uint64_t>(h+40,b.wrapper_caller); // admitted in-game origin
     page::write<std::uint64_t>(owner+b.wrapper_return_offset,b.wrapper_caller);page::write(owner,root);
     std::memcpy(ps2::g_ram+root,ps2::g_ram+b.widgets,b.widget_bytes);
+    page::prepare_root_entry(h,b,false);
     page::text_widget(entry,h,9,b);page::string(h,9,"  PC settings");page::write(entry+48,0u);
     page::write<std::uint8_t>(b.fade,128);page::write<std::uint64_t>(stack+32,b.native_list_caller);
     page::write<std::uint64_t>(0xa80000-22664,0x80808080);page::write(0xa80000-22632,0u);
-    for (unsigned index : b.root_label_indices) {
+    auto published_widgets=std::vector<unsigned>(b.root_label_indices.begin(),b.root_label_indices.end());
+    published_widgets.push_back(b.root_meter_indices[0]); // original nine-slice atlas
+    for (unsigned index : published_widgets) {
         const auto sprite=page::read<std::uint32_t>(root+index*48);
         const auto image=ps2::at1_texture_manager::indexed_descriptor(page::read<std::uint16_t>(sprite));
         page::write<std::uint16_t>(image+16,1);
@@ -86,7 +89,7 @@ int main(int argc,char **argv){try{
     auto &co=ps2::at1_desktop_pointer::session();
     check(co.bind_cold_boot("2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15"));
     co.frame_boundary(std::span<const std::uint8_t>(ps2::g_ram,ps2::kRamSize));
-    auto draw=[&](bool labels=true,int shift=0,bool alpha=true){
+    auto draw=[&](bool labels=true,int shift=0,bool alpha=true,bool present=true){
         if(host.widescreen)check(ps2::at1_widescreen::session().begin_frame(ps2::pc_frame+1));
         page::write<std::uint64_t>(0xa80000-22664,alpha?0x80808080:0x00808080);
         ps2::Cpu c{};c.budget=100000;c.r[16].d[0]=root;c.r[19].d[0]=context;c.r[29].d[0]=stack;
@@ -114,14 +117,32 @@ int main(int argc,char **argv){try{
             check(page::root_draw.snapshot.original[row].shown==alpha);
         }
         check(screen_draws.size()==(labels?6u:0u));
+        if(labels)for(unsigned n=0;n<4;++n) {
+            const unsigned row=n==3?5:n,widget=root+(b.root_label_indices[row]+1)*48;
+            c.r[16].d[0]=widget;check(page::draw_native_list(c,b)==0);
+            const auto sprite=page::read<std::uint32_t>(widget);
+            ps2::Cpu packet{};packet.budget=100000;packet.r[28].d[0]=b.global_pointer;
+            packet.r[29].d[0]=stack-2480;packet.r[31].d[0]=0x115928;
+            page::write<std::uint64_t>(stack-2560+96,0x120d88);
+            page::write<std::uint64_t>(stack-2560+328,0x11715c);
+            const auto border_x=page::read<std::uint16_t>(sprite+10),border_y=page::read<std::uint16_t>(sprite+12);
+            packet.r[4].d[0]=context;packet.r[5].d[0]=sprite+80;
+            packet.r[6].d[0]=c.r[18].d[0]+16*(page::read<std::uint16_t>(widget+4)+border_x);
+            packet.r[7].d[0]=c.r[17].d[0]+16*(page::read<std::uint16_t>(widget+6)+border_y);
+            packet.r[8].d[0]=16*(page::read<std::uint32_t>(widget+16)-border_x-page::read<std::uint16_t>(sprite+50));
+            packet.r[9].d[0]=16*(page::read<std::uint32_t>(widget+20)-border_y-page::read<std::uint16_t>(sprite+132));
+            gen::unit_0005(packet,gen::entries_0005[(0x114ccc-0x114000)/4],0);
+            check(packet.pc==0x115928 && screen_draws.size()==7+n && page::root_draw.snapshot.original[20+n].shown==alpha);
+        }
         const auto before=submissions;
         c.r[16].d[0]=entry;check(page::draw_native_list(c,b)==2 && submissions==before+1);
         if(host.widescreen)ps2::at1_widescreen::session().finish_frame(ps2::pc_frame+1);
         ++ps2::pc_frame;co.on_frame_submitted(std::span<const std::uint8_t>(ps2::g_ram,ps2::kRamSize),ps2::pc_frame);
-        check(co.on_frame_presented(ps2::pc_frame,true));co.frame_boundary(std::span<const std::uint8_t>(ps2::g_ram,ps2::kRamSize));
+        if (present) check(co.on_frame_presented(ps2::pc_frame,true));
+        co.frame_boundary(std::span<const std::uint8_t>(ps2::g_ram,ps2::kRamSize));
     };
-    auto update=[&]{
-        ps2::Cpu u{};u.budget=100000;u.r[16].d[0]=owner;u.r[29].d[0]=owner-32;
+    auto update=[&](unsigned selector_result=0){
+        ps2::Cpu u{};u.budget=100000;u.r[2].d[0]=selector_result;u.r[16].d[0]=owner;u.r[29].d[0]=owner-32;
         u.r[28].d[0]=b.global_pointer;u.r[31].d[0]=b.update_continuation;
         page::write<std::uint64_t>(owner-16,b.update_caller);
         gen::unit_0073(u,gen::entries_0073[(0x2cd458-0x2cc000)/4],0);check(u.pc==b.update_caller);
@@ -129,6 +150,29 @@ int main(int argc,char **argv){try{
     constexpr unsigned settings=0xa80000-22616;
     const std::array<unsigned,6> offsets{0,1,2,4,3,5};
     check(!desktop_input::keyboard_navigation().active(ps2::pc_frame,transport.environment()));
+    // A software renderer can show an immutable settings page long after
+    // the per-frame queue has filled. Scanout displays the preceding bank.
+    const auto before_lag=ps2::pc_frame;
+    for (unsigned i=0;i<30;++i) draw(true,0,true,false);
+    const auto visible=before_lag+6;
+    transport.shown_scene(0,visible);
+    check(co.on_frame_presented(visible+1,true));
+    co.frame_boundary(std::span<const std::uint8_t>(ps2::g_ram,ps2::kRamSize));
+    check(page::pointer_shown.frame==visible && page::pointer_surface);
+    const auto rect=page::pointer_shown.original[2].bounds64;
+    const auto px=(rect[0]+rect[2])*65536ll/(128*640);
+    const auto py=(rect[1]+rect[3])*65536ll/(128*448);
+    transport.hover_window(ps2::pc_frame,int(px),int(py),{0,0,65536,65536},1);
+    update(5);
+    check(page::read<std::uint16_t>(owner+b.selected_offset)==2);
+    draw(true,0,true,false);
+    page::PointerSnapshot retired;
+    check(page::recover_pointer_source(visible+1,visible,1,retired) && retired.original[2].shown);
+    for (unsigned i=6;i<18;++i) check(!retired.original[i].shown);
+    page::write<std::uint16_t>(owner+b.selected_offset,1);
+    draw(true,0,true,false);
+    check(!page::recover_pointer_source(visible+1,visible,1,retired));
+    transport.reset_scene_timeline(0);
     unsigned actions=0;
     for(bool wide:{false,true}) {
     host.widescreen=wide;page::host_publish(host);transport.publish_environment({true,true,wide,wide?2u:1u});
@@ -144,9 +188,20 @@ int main(int argc,char **argv){try{
         page::write<std::uint8_t>(settings+offsets[row],std::uint8_t(value));page::write(b.input+8,0u);
         page::write<std::uint16_t>(owner+b.selected_offset,std::uint16_t((row+1)%6));
         draw();check(desktop_input::keyboard_navigation().active(ps2::pc_frame,transport.environment()));
-        const auto &r=page::pointer_shown.original[row].bounds64;
+        // Hit the value itself with the arrows still on a different row.
+        const unsigned target=row<3?20+row:row==5?23:row;
+        const auto &r=page::pointer_shown.original[target].bounds64;
         const int x=int(std::int64_t(r[0]+r[2])*65536/(128*640));
         const int y=int(std::int64_t(r[1]+r[3])*65536/(128*448));
+        // Also exercise a direct click while the previous row still owns the arrows.
+        if(!step && edge!=1){
+            transport.hover_window(ps2::pc_frame,x,y,{0,0,65536,65536},transport.environment().viewport_revision);
+            const auto before_hover=gen::feedback;
+            update();
+            check(page::read<std::uint16_t>(owner+b.selected_offset)==row);
+            check(page::read<std::uint8_t>(settings+offsets[row])==value && gen::feedback==before_hover);
+            draw();
+        }
         if(step)check(transport.wheel(ps2::pc_frame,x,y,step).owned);
         else check(transport.click(ps2::pc_frame,x,y,false).owned);
         const auto f1=gen::feedback;update();
@@ -208,8 +263,8 @@ int main(int argc,char **argv){try{
         check(page::read<std::uint8_t>(settings+offsets[row])==expected);++keyboard_actions;
         key.type=SDL_KEYUP;desktop.handle(key,true,false,ps2::pc_frame);
         desktop.sample(ps2::pc_frame+1);page::write(b.input+8,0u);
-        desktop.suppress();
     }
+    desktop.suppress();
     SDL_DestroyWindow(window);SDL_Quit();
     desktop_input::keyboard_navigation().revoke();
     std::cout<<"SDL remapped H/L -> original System handlers actions="<<keyboard_actions<<"\n";

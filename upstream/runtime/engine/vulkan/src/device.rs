@@ -206,6 +206,7 @@ pub(crate) struct Device {
     pub completed: std::sync::atomic::AtomicU64,
     pub state: Mutex<commands::QueueState>,
     pub submission: Mutex<commands::SubmitState>,
+    pub pass_timing: Option<u32>,
     pub uploads: Mutex<commands::UploadBatch>,
     pub encoder_pool: commands::EncoderPool,
     // The allocator's ash::Device is non-owning. Free its blocks before the
@@ -347,6 +348,8 @@ impl Drop for Device {
             let _ = self.raw.device_wait_idle();
             *self.uploads.get_mut() = commands::UploadBatch::default();
             *self.state.get_mut() = Default::default();
+            // Submitted timestamp pools must be destroyed before VkDevice.
+            drop(self.submission.get_mut().detail.take());
             if let Some(mut timing) = self.submission.get_mut().timing.take() {
                 timing.destroy(&self.raw);
             }
@@ -840,6 +843,12 @@ unsafe fn open_device(
     if timing && adapter.timestamp_valid_bits == 0 {
         return Err("AT1_VK_QUEUE_TIMING requires a timestamp-capable queue".into());
     }
+    let detail = pass_timing::requested().filter(|_| {
+        if adapter.timestamp_valid_bits == 0 {
+            eprintln!("[at1-gpu-pass] disabled: queue has no timestamp bits");
+            false
+        } else { true }
+    });
     let mut extensions = Vec::new();
     let ordered_color = adapter.color_local_read.is_some();
     if ordered_color {
@@ -1031,7 +1040,8 @@ unsafe fn open_device(
         observed: Default::default(),
         completed: Default::default(),
         state: Default::default(),
-        submission: Mutex::new(commands::SubmitState::new(timing)),
+        submission: Mutex::new(commands::SubmitState::new(timing, detail.is_some())),
+        pass_timing: detail,
         uploads: Mutex::new(commands::UploadBatch::default()),
         allocator: Mutex::new(ManuallyDrop::new(allocator)),
         image_allocator: Mutex::new(ManuallyDrop::new(image_allocator)),

@@ -97,7 +97,7 @@ public:
     bool body_enter(SourceRam, BodyEnter);
     bool body_draw(SourceRam, BodyDraw);
     bool finish_draw(SourceRam, Binding, Snapshot &out);
-    // One host activation on button-down, bound to the image it actually hit.
+    // Hover and click both resolve the displayed target. Only a click arms the selector.
     Action activate(Event, const Snapshot &presented, Binding live,
                     SourceRam, Update, Environment);
     bool cancel_input(const SelectorState &, Binding, SourceRam, Update, Environment);

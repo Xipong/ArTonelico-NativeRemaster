@@ -118,7 +118,12 @@ int main(int argc,char**argv){try{
  // body projection, original target setter, operand, and target command commit.
  fixture();draw();click_pending=true;accept();check(ld16(A+598)==0,"Attack original consumer");
  Cpu c{};c.budget=1000000;c.r[4].w[0]=A;c.r[29].w[0]=SP;c.r[31].w[0]=0x77777770;attack_native(c,0,0);check(native_stage==6,"Attack native target request");
- target_fixture();render_target();target_click=true;target_evaluate();
+ target_fixture();render_target();
+ const auto hover=target_handle(bp::EventKind::move);
+ check(hover.kind==bp::ActionKind::focus,"hover did not resolve the drawn enemy");
+ focus_target(c,hover);target_evaluate();
+ check(plan().ordinal(Order::ascending_x)==1&&plan().committed().empty(),"target hover must move focus without committing the attack");
+ target_click=true;target_evaluate();
  check(plan().ordinal(Order::ascending_x)==1&&plan().ordinal(Order::descending_z)==0&&plan().committed().size()==1&&plan().committed_at(0)==202,"original target confirm committed clicked enemy, not old201");
  call_target(c,committed_iterator,T,0x500500);check(c.r[2].w[0]==E2&&ld32(0x500500)==1,"original execution target iterator consumes exact committed enemy");
  // Execute the original normal-Attack dispatch and consumer until its native

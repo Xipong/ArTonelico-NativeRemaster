@@ -35,6 +35,11 @@ int main(int argc,char**argv){try{
   prepare(phase,selected);show();click(target);auto inventory=std::vector<std::uint8_t>(g_ram+0xd26fb0,g_ram+0xd26fb0+1698);update(phase);
   check(ld16(O)==(target==0?(phase==7?8:15):(phase==7?5:12)),"original Shop yes/no stage");check(ld32(O+4)&1,"original transition initializer flag");check(ld16(S+1030)==target,"original choice focus");check(!ld32(0xadea30),"host rewrote global pad");check(std::equal(inventory.begin(),inventory.end(),g_ram+0xd26fb0),"confirmation fixture transacted inventory");
  }
+ prepare(7,0);show();
+ transport.hover_window(tick,405,254,{0,0,640,448},1);update(7);
+ check(ld16(O)==7&&ld16(S+1030)==1&&!ld32(0xadea30),"hover must highlight No without buying or cancelling");
+ click(1);update(7);
+ check(ld16(O)==5,"click No after hover on the same displayed popup");
  for(unsigned pad_address:{0xadea30u,0xadea28u}){ prepare(7,0);show();click(1);st32(pad_address,0x1000);update(7);
  check(ld16(O)==7,"native input lost to Shop confirmation click");
  st32(pad_address,0);update(7);check(ld16(O)==7,"Shop confirmation click replayed after native input");}

@@ -899,6 +899,13 @@ struct SetupCache {
 
 At1VkStringView view(const char *s) { return At1VkStringView{s, AT1_VK_STRLEN}; }
 
+bool pass_timing_enabled() {
+    static const bool enabled=[] {
+        const auto *v=std::getenv("AT1_VK_PASS_TIMING");return v && std::strcmp(v,"1")==0;
+    }();
+    return enabled;
+}
+
 std::uint32_t z_max(std::uint32_t psm) {
     switch (psm) {
     case PSMZ24: return 0xFFFFFFu;
@@ -2053,6 +2060,8 @@ SourceProgress submit_until(PresentationClock::time_point deadline,SurfaceReadba
         wt::Scope s(wt::kEncoder);
         enc = at1VkBeginEncoding(g_device);
         if (!enc) throw std::runtime_error("cannot begin source scene encoding");
+        if (pass_timing_enabled())
+            at1VkEncoderInsertDebugMarker(enc,view("at1-timing:source-scene"));
     }
     const auto tail_encode_from = tail_trace::includes(trace_frame) ? tail_trace::Clock::now() : tail_trace::Clock::time_point{};
     if (trace) { trace->async=true; trace->begin=EncodeFrontierTrace::Clock::now(); }
@@ -4051,8 +4060,11 @@ void seal_pc_scene(PreparedSource &next,const DisplaySource &src,native_video::R
     };
     if (!g_pc_scene) fail("native scene recorder is unavailable");
     if (!src.native_color) fail("scanout has no source color identity");
-    const auto scene=hw::scene_picture({src.native_color,src.width,src.height,source_frame,src.projected_scene && !g_options.widescreen},
-        non_movie_source,audit);
+    // The wide aspect classifier is inactive in classic mode. A non-movie
+    // classic scanout can still display a fully witnessed menu roster.
+    const bool classic=!g_options.widescreen;
+    const auto scene=hw::scene_picture({src.native_color,src.width,src.height,source_frame,
+        classic && src.projected_scene,classic && !src.movie_observed},non_movie_source,audit);
     if (!scene.selected()) fail(scene.reason(),scene);
     if (const auto error=scene_extent_error({scene.width,scene.height})) fail(error,scene);
     if (!g_blit_layout) fail("presentation descriptor layout is unavailable",scene);
@@ -4480,6 +4492,8 @@ PictureAdmission present_scheduled_picture() {
     Encoder image_encoder(at1VkBeginDeferredEncoding(g_device),draw_trace::release);
     if (!image_encoder || !at1VkEncoderSealPendingUploads(image_encoder.get()))
         throw std::runtime_error("cannot capture visual recording dependencies");
+    if (pass_timing_enabled())
+        at1VkEncoderInsertDebugMarker(image_encoder.get(),view("at1-timing:visual-picture"));
     auto uploads=visual_uploads->record(image_encoder.get());
     const auto group=slot ? slot->group : g_scene_texture.group.get();
     if (!group) throw std::runtime_error("visual presentation has no sampled image");

@@ -119,13 +119,25 @@ private:
         at1_shop_pointer::ConfirmationSnapshot shop_confirmation;
         bool shop_valid{}, quantity_valid{}, shop_confirmation_valid{};
     };
+    struct TitleActions {
+        KeyboardMenuBinding binding;
+        std::array<::at1::ui_coordinates::RectD,4> rows{};
+        unsigned count{};
+        bool operator==(const TitleActions &) const = default;
+    };
+    struct ExtraPopup {
+        KeyboardMenuBinding binding;
+        std::array<at1_pointer::Rect, 7> rows{};
+        std::array<std::uint8_t, 7> flags{};
+        at1_pointer::Viewport viewport{};
+    };
     struct ItemsActions {
         at1_items_pointer::Snapshot items;
         at1_items_categories::Snapshot item_tabs;
         bool items_empty_valid{}, items_list_valid{}, items_tabs_valid{};
     };
     using MenuPayload = std::variant<at1_pointer::Snapshot, at1_crafting_pointer::Snapshot,
-        at1_dialogue_pointer::Snapshot, ShopActions, ItemsActions, at1_items_confirmation::Snapshot,
+        at1_dialogue_pointer::Snapshot, ShopActions, ItemsActions, TitleActions, ExtraPopup, at1_items_confirmation::Snapshot,
         at1_items_target::Snapshot, at1_recipe_pointer::Snapshot>;
     // Only these menu actions travel with a retained color. Field cameras, battle
     // targets and keyboard-only owners have their own presentation contracts.
@@ -133,6 +145,7 @@ private:
         std::uint64_t frame, epoch;
         Owner owner;
         MenuPayload data;
+        bool viewport_matches{true};
 
         template<class T, class... Args>
         MenuActions(std::uint64_t frame, std::uint64_t epoch, Owner owner, std::in_place_type_t<T> type, Args&&... args)
@@ -163,6 +176,8 @@ private:
     std::shared_ptr<const MenuActions> geometry_author_;
     std::uint64_t geometry_actions_revision_{};
     void publish_surface(desktop_input::Surface);
+    bool recover_system(std::uint64_t source,bool viewport_matches);
+    void present_system(const at1_system_menu::PointerSnapshot &,bool viewport_matches,std::uint64_t equivalent_through);
     bool image_fresh(std::uint64_t) const;
     desktop_input::GeometryReceipt visible_geometry_;
     std::uint64_t pending_input_frame_{};
@@ -275,7 +290,10 @@ private:
     ::at1::source_ui::SourceModalSession title_session_{};
     std::uint64_t title_generation_{};
     KeyboardMenuBinding title_navigation_{};
+    TitleActions title_collected_{};
     ::at1::input::DrawEvidenceBuffer<KeyboardMenuBinding,std::uint32_t> title_evidence_{};
+    ExtraPopup extra_popup_{};
+    void capture_extra_popup(const Cpu &,SourceRam);
     ::at1::source_ui::SourceModalSession extra_session_{};
     std::uint64_t extra_generation_{}, extra_parent_scope_{}, cards_extra_scope_{};
     KeyboardMenuBinding extra_navigation_{};
@@ -334,7 +352,7 @@ private:
     static constexpr unsigned input_receipt_capacity=4;
     static constexpr unsigned input_receipt_base=3;
     struct PresentResult {
-        bool success{}, viewport_matches{};
+        bool shown{}, viewport_matches{};
         desktop_input::GeometryReceipt geometry;
     };
     using Exchange = at1_input::PresentationExchange<Submitted, PresentResult, input_receipt_capacity>;

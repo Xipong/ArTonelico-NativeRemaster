@@ -3,6 +3,7 @@
 #include "at1_inventory_quantity.hpp"
 #include "at1_guest_source_ram.hpp"
 #include "at1_crafting_pointer.hpp"
+#include "at1_ui_owner.hpp"
 #include "at1_encounter_hud.hpp"
 #include "at1_encounter_hud_qa.hpp"
 #include "at1_battle_numbers.hpp"
@@ -1172,16 +1173,47 @@ void Patch::finish_prepared_encounter(Cpu &c) {
        c.r[29].w[0]!=input.caller_stack || c.r[31].d[0]!=at1_encounter_gauge::kDrawReturn ||
        pending.count!=input.draw.count || input.frame!=hud::source_frame() ||
        input.epoch!=hud::epoch.load(std::memory_order_acquire) ||
-       !hud::enabled.load(std::memory_order_acquire) || encounter_movie() ||
-       pending.canvas.space.display!=win::display())
+       !hud::enabled.load(std::memory_order_acquire) || encounter_movie()) {
+        // Keep the source contract strict; distinguish it from a host-only
+        // viewport revocation, which may occur asynchronously during this call.
+        std::fprintf(stderr,"[native-hud-encounter] invalid invocation frame=%llu current_frame=%llu "
+            "epoch=%llu current_epoch=%llu pc=%08x ra=%llx sp=%08x expected_sp=%08x "
+            "members=%u expected=%u cpu_match=%u enabled=%u movie=%u\n",
+            static_cast<unsigned long long>(input.frame),static_cast<unsigned long long>(hud::source_frame()),
+            static_cast<unsigned long long>(input.epoch),
+            static_cast<unsigned long long>(hud::epoch.load(std::memory_order_acquire)),
+            static_cast<unsigned>(c.pc),static_cast<unsigned long long>(c.r[31].d[0]),
+            static_cast<unsigned>(c.r[29].w[0]),input.caller_stack,pending.count,input.draw.count,
+            unsigned(pending.cpu==&c),unsigned(hud::enabled.load(std::memory_order_acquire)),
+            unsigned(encounter_movie()));
         throw std::runtime_error("Native encounter source invocation changed");
-    pending.canvas.encounter_base_draws=pending.count;
-    pending.canvas.encounter_base_owner=input.caller_stack;
-    if(!win::submit(std::move(pending.canvas)))throw std::runtime_error("Native encounter canvas submission failed");
+    }
+    // Focus changes, menus and resize revoke the host viewport ticket even
+    // when the guest list has completed correctly. As in render_window_ui,
+    // retire only the obsolete visual: never abort the EE, retag the old
+    // canvas, or emit a second raster. All original material writes survive.
+    const auto display=win::display();
+    const bool obsolete=!win::same_display(pending.canvas.space.display,display);
+    if(!obsolete) {
+        pending.canvas.encounter_base_draws=pending.count;
+        pending.canvas.encounter_base_owner=input.caller_stack;
+        if(!win::submit(std::move(pending.canvas)))
+            throw std::runtime_error("Native encounter canvas submission failed");
+    } else {
+        static unsigned remaining=16; // EE producer only; bounded even during focus churn
+        if(remaining) {
+            --remaining;
+            std::fprintf(stderr,"[native-hud-encounter] obsolete viewport frame=%llu revision=%llu current=%llu\n",
+                static_cast<unsigned long long>(input.frame),
+                static_cast<unsigned long long>(pending.canvas.space.display.revision),
+                static_cast<unsigned long long>(display.revision));
+        }
+    }
     for(unsigned i=0;i<pending.count;++i) {
         auto &draw=pending.draws[i];
         draw.material_only=true;
-        if(draw.hud)for(auto *v:{&draw.hud->first,&draw.hud->second}) {
+        if(obsolete)draw.hud.reset(); // no authored canvas was published for this ticket
+        else if(draw.hud)for(auto *v:{&draw.hud->first,&draw.hud->second}) {
             v->owner=input.caller_stack;v->family=hud::Family::encounter_retired;v->reserved=i+1;
         }
         at1_ui_screen::publish(c,draw);
@@ -1492,6 +1524,18 @@ void spread_camp_footer(const Cpu &c,screen_source::Draw &draw) noexcept {
 }
 }
 
+void Patch::begin_title_rows(std::uint32_t object,bool press_start) noexcept {
+    title_press_start_=press_start;
+    title_object_=object;
+    title_row_mask_=0;
+    title_rows_={};
+}
+Patch::TitleRows Patch::finish_title_rows(std::uint32_t object) noexcept {
+    if (!object || object!=title_object_) return {};
+    title_object_=0;
+    const auto count=title_press_start_ ? 1u : ld32(object+2408);
+    return count && count<=4 && title_row_mask_==(1u<<count)-1 ? title_rows_ : TitleRows{};
+}
 void Patch::screen_draw(Cpu &c,std::uint32_t sprite,unsigned kind,screen_source::Draw &draw) {
     namespace hp=::at1::hud_source;
     namespace pg=::at1::presented_geometry;
@@ -1505,16 +1549,39 @@ void Patch::screen_draw(Cpu &c,std::uint32_t sprite,unsigned kind,screen_source:
     namespace title=at1_title_captions;
     if(kind==0 && sprite>=title::first_sprite &&
        sprite<title::first_sprite+title::captions.size()*title::sprite_stride &&
-       (sprite-title::first_sprite)%title::sprite_stride==0 && title::enabled()) {
+       (sprite-title::first_sprite)%title::sprite_stride==0 && (title_object_ || title::enabled())) {
         const auto sp=c.r[29].w[0];
-        if(title_sprite(sp,type0_descriptor(sp),sprite))
-            title::paint(c,(sprite-title::first_sprite)/title::sprite_stride,draw);
+        const auto descriptor=type0_descriptor(sp);
+        if(title_sprite(sp,descriptor,sprite)) {
+            const auto caption=(sprite-title::first_sprite)/title::sprite_stride;
+            if(title::enabled())title::paint(c,caption,draw);
+            // The root list draws each available action as a pair of sprite
+            // endpoints. Background title draws while a child is open use a
+            // different caller, including when they reuse the same records.
+            const bool start=!caption && title_press_start_ && ld32(sp+2432)==0x2d3580;
+            if(title_object_ && (start || (caption && !title_press_start_ && ld32(sp+2432)==0x2d358c))) {
+                const auto row=start ? 0u : (descriptor-0x42d8f0)/144;
+                if(row>=4 || (!start && ld32(title_object_+2392+4*row)!=(caption-1)/2) ||
+                   (title_row_mask_&(1u<<row))) {
+                    title_object_=0;
+                } else {
+                    namespace coord=::at1::ui_coordinates::source;
+                    const auto a=coord::gs_point(at1_ui_screen::xyz(draw.vertices[0]));
+                    const auto b=coord::gs_point(at1_ui_screen::xyz(draw.vertices[1]));
+                    if (a.x<b.x && a.y<b.y) {
+                        title_rows_[row]={a.x,a.y,b.x,b.y};
+                        title_row_mask_|=1u<<row;
+                    }
+                }
+            }
+        }
     }
     for(const auto &v:std::span{draw.vertices}.first(2)) {
         if(kind==3)(void)category_arrow_xyz(c,at1_ui_screen::xyz(v));
         else if(kind!=7)(void)party_panel_xyz(c,sprite,at1_ui_screen::xyz(v));
     }
-    if(compose_ui() && field_menu_plate(c.r[29].w[0],sprite,kind)) {
+    const bool menu_plate=field_menu_plate(c.r[29].w[0],sprite,kind);
+    if(compose_ui() && menu_plate) {
         const int offset=::at1::ui_coordinates::source::left_dock_delta()*16;
         for(auto &vertex:std::span{draw.vertices}.first(draw.count))
             vertex.x=std::uint32_t(int(vertex.x)+offset);
@@ -1534,8 +1601,15 @@ void Patch::screen_draw(Cpu &c,std::uint32_t sprite,unsigned kind,screen_source:
     // The slot list owns its continuation sprite. It is not interactive
     // geometry for a menu pointer roster or a window-edge HUD image.
     if(advance && memory_card_advance(sp))return;
-    if(pg::active && pg::active.identity.source==draw.frame) {
+    // Each menu row draws the same type-25 backing plate. Its stretched
+    // middle is visible in both layouts, including when the outer cap clips.
+    const bool main_menu=pg::active.identity.owner==unsigned(at1_desktop_pointer::Owner::main_menu);
+    const bool row_body=menu_plate && kind==1 && sprite==0x412234;
+    if(pg::active && pg::active.identity.source==draw.frame && (!main_menu || row_body)) {
         const auto ordinal=pg::issue();
+        // 1163B0 saves the row loop's $s1 at list_sp+8. The type-1 writer
+        // and widget have 160- and 2224-byte frames below that list.
+        if(main_menu && ld32(sp+160+2224+8)!=ordinal) {pg::reject();return;}
         if(ordinal>=hp::capacity) {pg::reject();draw.hud.reset();return;}
         source_pair(c,draw,hp::Family::pointer_group);
         if(!draw.hud) {pg::reject();return;}

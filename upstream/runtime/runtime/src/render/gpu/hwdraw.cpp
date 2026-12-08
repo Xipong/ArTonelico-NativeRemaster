@@ -3242,6 +3242,7 @@ struct Scene {
     bool wide_clear = false;
     bool classic_scanout = false;
     bool selection_allows_motion = false;
+    bool selection_allows_pointer = false;
     bool scanning_current = false;
     bool selecting_waiting_bank = false;
     bool wide_scanout = false;
@@ -7514,6 +7515,7 @@ ScenePicture scene_picture(const SceneDisplay &d, bool non_movie_source, bool au
     SC.boundary=d.source_frame;
     SC.wide_scanout=SC.selection && SC.selection->widescreen;
     SC.classic_scanout=SC.selection && !SC.selection->widescreen;
+    SC.selection_allows_pointer=non_movie_source || (SC.classic_scanout && d.classic_ui_source);
     if(bank) {bank->boundary=d.source_frame;bank->awaiting_source=false;bank->non_movie_source=non_movie_source;}
     ScenePicture picture{};
     if(SC.selection) {
@@ -8051,7 +8053,7 @@ SceneTexture scene_seal_texture(SceneTextureDestination destination, void *conte
     // The selected bank owns input geometry. Complete its potentially
     // allocating projection before appending the seal to the ordered tape.
     // A retained, unwritten color keeps this exact immutable source payload.
-    if (!selected->pointer_geometry && SC.non_movie_source) {
+    if (!selected->pointer_geometry && SC.selection_allows_pointer) {
         const auto frame=side ? side.source : selected->pointer_roster.source;
         const auto &source=selected->pointer_author;
         const bool balloon=source && side && source->dialogue_serial==side.serial && source->dialogue_slot==side.slot;
@@ -8066,7 +8068,7 @@ SceneTexture scene_seal_texture(SceneTextureDestination destination, void *conte
     return {selected->color,std::move(owner),selected->id,
         static_cast<std::uint32_t>(selected->w),static_cast<std::uint32_t>(selected->h),
         SC.non_movie_source && selected->requires_visual_scene,
-        selected->encounter_field,side,SC.non_movie_source?selected->pointer_geometry:desktop_input::GeometryReceipt{},
+        selected->encounter_field,side,SC.selection_allows_pointer?selected->pointer_geometry:desktop_input::GeometryReceipt{},
         selected->sealed_color_serial};
 }
 

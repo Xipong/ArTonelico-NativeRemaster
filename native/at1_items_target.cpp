@@ -35,15 +35,22 @@ bool state(Ram r,Binding b,Snapshot&out){
  }
  return true;
 }
+// Focus can change while the same choices are on screen. A commit checks
+// its selected row separately, after the original setter has run.
 bool identity(const Snapshot&a,const Snapshot&b){
- if(a.binding!=b.binding||a.phase!=b.phase||a.item!=b.item||a.selected!=b.selected||a.flags!=b.flags)return false;
+ if(a.binding!=b.binding||a.phase!=b.phase||a.item!=b.item||a.flags!=b.flags)return false;
  for(unsigned i=0;i<8;++i){auto&x=a.cards[i];auto&y=b.cards[i];if(x.actor!=y.actor||x.visible!=y.visible||x.enabled!=y.enabled||x.opacity!=y.opacity||x.x!=y.x||x.y!=y.y||x.descriptor!=y.descriptor)return false;}
  return true;
 }
 bool view(Viewport v) { return ::at1::ui_coordinates::source::valid(v); }
 }
 bool active(Ram r,Binding b){Snapshot s{};return state(r,b,s);}
-bool matches_after_focus(Ram r,const Snapshot&s,int ordinal){if(ordinal<0||ordinal>=8)return false;Snapshot n{},expected=s;if(!s.phase)expected.selected=ordinal;return state(r,s.binding,n)&&identity(n,expected);}
+bool matches_after_focus(Ram ram, const Snapshot &image, int ordinal) {
+    if (ordinal < 0 || ordinal >= 8) return false;
+    Snapshot now{};
+    const int selected = image.phase ? image.selected : ordinal;
+    return state(ram, image.binding, now) && now.selected == selected && identity(now, image);
+}
 bool same_surface(const Snapshot&a,const Snapshot&b){
  if(!identity(a,b)||a.viewport.left!=b.viewport.left||a.viewport.top!=b.viewport.top||a.viewport.width!=b.viewport.width||a.viewport.height!=b.viewport.height||a.viewport.revision!=b.viewport.revision)return false;
  for(unsigned i=0;i<8;++i){auto&x=a.cards[i].rect;auto&y=b.cards[i].rect;if(x.left!=y.left||x.top!=y.top||x.right!=y.right||x.bottom!=y.bottom)return false;}return true;
@@ -65,7 +72,7 @@ bool Bridge::begin(Ram r,std::uint64_t frame,Viewport viewport,unsigned object,u
 }
 bool Bridge::row(Ram r,unsigned sp,unsigned descriptor){
  if(!drawing_||failed_)return false;auto fail=[&]{failed_=true;return false;};Snapshot now{};
- if(!fits(r,sp,2560)||!state(r,live_,now)||!identity(now,staged_))return fail();
+ if(!fits(r,sp,2560)||!state(r,live_,now)||now.selected!=staged_.selected||!identity(now,staged_))return fail();
  const auto g=live_.owner+1584,base=g+16+212;
  if(descriptor<base||(descriptor-base)%5360)return fail();const unsigned i=(descriptor-base)/5360;
  if(i>=8||seen_[i]||!staged_.cards[i].visible||staged_.cards[i].actor<0)return fail();
@@ -78,7 +85,7 @@ bool Bridge::row(Ram r,unsigned sp,unsigned descriptor){
 }
 bool Bridge::finish(Ram r,unsigned sp,unsigned object,Snapshot&out){
  out={};const bool was=drawing_;drawing_=false;Snapshot now{};
- if(!was||failed_||object!=live_.owner+1584||!fits(r,sp,32)||w(r,sp+16)!=0x327d34||!state(r,live_,now)||!identity(now,staged_))return false;
+ if(!was||failed_||object!=live_.owner+1584||!fits(r,sp,32)||w(r,sp+16)!=0x327d34||!state(r,live_,now)||now.selected!=staged_.selected||!identity(now,staged_))return false;
  bool any=false;for(unsigned i=0;i<8;++i){const auto&v=staged_.cards[i];if(v.visible&&v.actor>=0){if(!seen_[i])return false;any=true;}}
  if(!any)return false;out=staged_;return true;
 }

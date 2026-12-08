@@ -283,10 +283,17 @@ bool confirmation_state(Ram r,Binding b,ConfirmationSnapshot&s){
  return true;
 }
 bool confirmation_identity(const ConfirmationSnapshot&a,const ConfirmationSnapshot&b){
- return a.binding==b.binding&&a.selected==b.selected&&a.selector_flags==b.selector_flags&&a.selector_status==b.selector_status&&a.enabled==b.enabled&&a.results==b.results&&a.quantity==b.quantity&&a.labels==b.labels&&a.item==b.item&&a.layout==b.layout;
+ return a.binding==b.binding&&a.selector_flags==b.selector_flags&&a.selector_status==b.selector_status&&a.enabled==b.enabled&&a.results==b.results&&a.quantity==b.quantity&&a.labels==b.labels&&a.item==b.item&&a.layout==b.layout;
 }
 }
-bool confirmation_matches(Ram r,const ConfirmationSnapshot&p,int selected){ConfirmationSnapshot s{},e=p;e.selected=selected;return confirmation_state(r,p.binding,s)&&confirmation_identity(e,s);}
+bool confirmation_matches(Ram ram, const ConfirmationSnapshot &image, int selected) {
+    ConfirmationSnapshot now{};
+    return confirmation_state(ram, image.binding, now) && now.selected == selected && confirmation_identity(image, now);
+}
+bool confirmation_rows_match(Ram ram, const ConfirmationSnapshot &image) {
+    ConfirmationSnapshot now{};
+    return confirmation_state(ram, image.binding, now) && confirmation_identity(image, now);
+}
 bool same_confirmation(const ConfirmationSnapshot&a,const ConfirmationSnapshot&b){
  if(!confirmation_identity(a,b)||!same_view(a.viewport,b.viewport))return false;
  for(unsigned i=0;i<2;++i){auto&x=a.rows[i];auto&y=b.rows[i];if(x.left!=y.left||x.right!=y.right||x.top!=y.top||x.bottom!=y.bottom)return false;}return true;
@@ -315,7 +322,7 @@ bool ConfirmationBridge::finish(Ram r,unsigned sp,unsigned object,ConfirmationSn
  out=staged_;return true;
 }
 int ConfirmationBridge::hit(Ram r,const ConfirmationSnapshot&p,double x,double y,std::uint64_t revision)const{
- if(!supported_||revision!=p.viewport.revision||!viewport(p.viewport)||!std::isfinite(x)||!std::isfinite(y)||!confirmation_matches(r,p,p.selected))return -1;
+ if(!supported_||revision!=p.viewport.revision||!viewport(p.viewport)||!std::isfinite(x)||!std::isfinite(y)||!confirmation_rows_match(r,p))return -1;
  const auto point=::at1::ui_coordinates::source::to_logical(p.viewport,{x,y});x=point.x;y=point.y;
  int hit=-1;for(int i=0;i<2;++i){auto a=p.rows[i];if(x>=a.left&&x<a.right&&y>=a.top&&y<a.bottom){if(hit>=0)return -1;hit=i;}}
  return hit>=0&&(p.enabled[hit]&1)?hit:-1;

@@ -64,6 +64,14 @@ struct Fixture {
 };
 }
 int main(){
+    {
+        Fixture iso;
+        const Matrix camera_matrix{905,226,876,0, 0,1239,-320,0, 905,-226,-876,0,
+                                   2048*1024,2048*1024,0,1024};
+        for(unsigned i=0;i<16;++i)iso.put(camera+960+4*i,Fixture::as_int(camera_matrix[i]));
+        iso.ready(1);
+        check(iso.capture(1),"orthographic field camera was not collected");
+    }
     Fixture f;
     auto c=f.tick();f.put(sp+8,0x1a1244);check(!begin_owner(c,f.ram),"foreign gameplay loop");
     f.ready(30);
@@ -169,6 +177,8 @@ int main(){
         moving.displayed.generation=2;
         check(!moving.click(80,false,5,35,42),"camera generation mismatch rejects a stale visual receipt");
         moving.displayed=displayed;
+        moving.displayed.source_sample+=2; // Renderer advanced the same camera after the EE capture.
+        for(unsigned f=81;f<=87;++f)moving.ready(f);
         moving.displayed.matrix[12]=persp[12]+9*512; // actual visual camera lies between two source poses
         check(moving.click(80,false,5,35,42,.75,-9),"rendered camera ray is independent of endpoint disagreement");
         moving.displayed=displayed;
@@ -182,6 +192,28 @@ int main(){
     redirected.walk.stop();
     redirected.ready(61);c=redirected.move();
     check(!redirected.walk.drive(c,redirected.ram,61),"right-click stop primitive");
+    {
+        Fixture far;
+        for(unsigned cell=0;cell<100;++cell) {
+            far.ram[grid_cells+cell*8]=1;
+            far.put(grid_cells+cell*8+4,records);
+        }
+        far.put(camera+1008,Fixture::as_int(persp[12]-700*512));
+        far.ready(100);check(far.capture(100),"long walk camera");
+        check(far.click(100,false,5,700,700,1,700),"distant visible destination");
+        unsigned steps=0;
+        for(unsigned frame=100;frame<320;++frame) {
+            if(frame!=100)far.ready(frame);
+            auto motion=far.move();
+            if(!far.walk.drive(motion,far.ram,frame))break;
+            far.at(actor+96,position(far.ram,sp-112));
+            motion.r[31].w[0]=sweep_pc;
+            far.walk.after_sweep(motion,far.ram,frame);
+            ++steps;
+        }
+        check(steps>180 && distance(position(far.ram,actor+96),{700,0,700})<1,
+              "a progressing walk reaches the clicked floor after three seconds");
+    }
     for(const auto [address,value]: {std::pair{0xadea28u,0xffff0020u},std::pair{0xadea30u,0x2000u}}) {
         Fixture input;
         input.put(0xadea28,0xffff0000u);
