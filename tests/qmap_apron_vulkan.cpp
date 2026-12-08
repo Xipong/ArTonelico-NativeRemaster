@@ -1170,7 +1170,7 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
             skin->matrices[i][3][0]+=float(i)-1.5f+q.camera.eye[0]*(float(i)+1)*.125f;
             skin->matrices[i][3][1]-=q.camera.eye[1]*float(i)*.125f;
         }
-        if(model_program==5)p->skin=std::move(skin);
+        p->skin=std::move(skin);
         return p;
     };
     // A skinned mesh receives its 4 joint matrices from an author. The
