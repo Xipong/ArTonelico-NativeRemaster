@@ -3835,14 +3835,14 @@ void field_local_feedback_pixels() {
         return;
     }
     Layer blocker;blocker.x=25;blocker.y=9;blocker.w=6;blocker.h=27;blocker.z=900;
-    Layer effect;effect.image=0x6643;effect.texels={0x404927f1,0xfb824119,0xd4e53058,0x904697cb};
+    Layer effect;effect.image=at1_tim2_transfer::kNativeSourceBit|0x6643;effect.texels={0x404927f1,0xfb824119,0xd4e53058,0x904697cb};
     effect.z=200;effect.zwrite=false;effect.blend=Blend::reverse_over;
     // The effect extends outside the viewport. One half is in front of a
     // sloped depth writer and the other half tests against the background.
     effect.x=-4;effect.y=-2;effect.w=62;effect.h=55;
     blocker.dx=50;
-    enum class Case { regular, mask_red, write_depth };
-    for(const auto variant:{Case::regular,Case::mask_red,Case::write_depth}) {
+    enum class Case { regular, mask_red, partial_red, write_depth };
+    for(const auto variant:{Case::regular,Case::mask_red,Case::partial_red,Case::write_depth}) {
         const auto run=[&](bool local) {
             initialize(PSMCT24,width,height,PSMZ16S);
             g_gpu.field_ordered_read_only=local ? local_pipeline : nullptr;
@@ -3850,6 +3850,7 @@ void field_local_feedback_pixels() {
             current.zwrite=variant==Case::write_depth;
             auto item=recipe(current,PSMCT24,14,PSMZ16S);
             if(variant==Case::mask_red)item.state.ctx[0].frame|=0xffull<<32;
+            if(variant==Case::partial_red)item.state.ctx[0].frame|=0x0full<<32;
             auto foreground=recipe(blocker,PSMCT24,13,PSMZ16S);
             queue(foreground);
             queue(item);
@@ -3862,7 +3863,7 @@ void field_local_feedback_pixels() {
             auto &target=*SC.gen;
             target.depth_owner->ensure_integer(encoder,width,height,target.depth);
             const auto result=read(encoder,target.color,target.depth,width,height,target.depth_owner->integer);
-            need(drew_local_field_feedback==(local && variant==Case::regular),
+            need(drew_local_field_feedback==(local && (variant==Case::regular || variant==Case::mask_red)),
                  "Field local color admission disagrees with material and device");
             return result;
         };
