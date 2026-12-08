@@ -410,6 +410,15 @@ impl TextureCopy {
         Ok(Self { source, dest, read, write })
     }
 
+    fn whole_planes(&self) -> bool {
+        [&self.source, &self.dest].iter().all(|r| {
+            let texture = &r.texture;
+            texture.mip_count == 1 && texture.layers() == 1 && !texture.is_surface()
+                && r.range.aspect_mask == convert::aspects(texture.format)
+                && r.region.image_extent == texture.size
+        })
+    }
+
     unsafe fn acquire(&self, state: &mut EncoderState) {
         state.use_texture(&self.source.texture, self.source.range, self.read);
         state.use_texture(&self.dest.texture, self.dest.range, self.write);
@@ -437,6 +446,7 @@ unsafe fn copy_textures<const N: usize>(
     size: *const At1VkExtent3D,
 ) {
     let encoder = ref_handle::<Encoder, _>(h);
+    let previous = if N == 3 { encoder.state_mut().copied_planes.take() } else { None };
     let Some(state) = encoder.outside_pass() else { return };
     let (Some(src), Some(dst), Some(size)) = (src.as_ref(), dst.as_ref(), size.as_ref()) else {
         state.failed = true;
@@ -460,9 +470,26 @@ unsafe fn copy_textures<const N: usize>(
             }
             copies[index] = Some(copy);
         }
+        // A retained scene can immediately restore its RGBA, R32 and D32 seed
+        // into the physical attachments it just copied. Keep the seed for
+        // later readers. Only the inverse full-plane transfer is redundant.
+        let tuple = (N == 3 && copies.iter().flatten().all(TextureCopy::whole_planes)).then(|| [
+            std::array::from_fn(|i| copies[i].as_ref().unwrap().source.texture.raw),
+            std::array::from_fn(|i| copies[i].as_ref().unwrap().dest.texture.raw),
+        ]);
+        if let (Some([from, to]), Some([old_from, old_to])) = (tuple, previous) {
+            if from == old_to && to == old_from {
+                // Display-paint serials are observable even for an identical
+                // write. All textures are already retained by the first copy.
+                for copy in copies.iter().flatten() { state.note_texture_write(&copy.dest.texture); }
+                state.copied_planes = tuple;
+                return Ok(());
+            }
+        }
         for copy in copies.iter().flatten() { copy.acquire(state); }
         state.emit_access_barriers(AccessDomain::Images);
         for copy in copies.iter().flatten() { copy.record(state); }
+        state.copied_planes = tuple;
         state.end_access(AccessDomain::Images);
         Ok(())
     })();

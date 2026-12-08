@@ -366,8 +366,8 @@ static void discard_rectangles_and_restore_seed(Context &c) {
     std::array<At1VkTexture,3> targets{},seed{};
     for(unsigned i=0;i<3;++i) {
         const auto usage=i==2 ? At1VkTextureUsage_DepthStencilAttachment : At1VkTextureUsage_ColorAttachment;
-        targets[i]=texture(c,formats[i],usage|At1VkTextureUsage_CopySrc|At1VkTextureUsage_CopyDst);
-        seed[i]=texture(c,formats[i],usage|At1VkTextureUsage_CopySrc);
+        targets[i]=texture(c,formats[i],usage|At1VkTextureUsage_CopySrc|At1VkTextureUsage_CopyDst,1,1,i==0);
+        seed[i]=texture(c,formats[i],usage|At1VkTextureUsage_CopySrc|At1VkTextureUsage_CopyDst);
     }
     const auto output=c.buffer(3072,At1VkBufferUsage_CopyDst,At1VkMemory_Readback);
     At1VkRenderPassColorAttachment colors[]{AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT,AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT};
@@ -419,6 +419,43 @@ static void discard_rectangles_and_restore_seed(Context &c) {
                 "read correct color and both depth planes at the ring, untouched border and restored hole");
         }
     }
+    auto fork=targets;
+    fork[1]=texture(c,formats[1],At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_CopySrc|At1VkTextureUsage_CopyDst);
+    const At1VkExtent3D extent{4,4,1};
+    const std::array live{image(targets[0]),image(targets[1]),image(targets[2])};
+    const std::array saved{image(seed[0]),image(seed[1]),image(seed[2])};
+    for(bool deferred:{false,true}) for(unsigned writer=0;writer<4;++writer) {
+        const auto e=deferred ? at1VkBeginDeferredEncoding(c.device) : c.encoder();
+        if(writer==3)paint(e,fork,{0,1,0,1},0x98765432u,0.75f);
+        paint(e,targets,{1,0,0,1},0x12345678u,0.25f);
+        at1VkEncoderCopyTextureTriple(e,live.data(),saved.data(),&extent);
+        if(writer==1 || writer==2) paint(e,writer==1 ? targets : seed,{0,1,0,1},0xfedcba98u,0.75f);
+        const auto &destination=writer==3 ? fork : targets;
+        const std::array restored{image(destination[0]),image(destination[1]),image(destination[2])};
+        at1VkEncoderCopyTextureTriple(e,saved.data(),restored.data(),&extent);
+        for(unsigned i=0;i<3;++i)copy_read(c,e,destination[i],output,i*1024);
+        const auto bytes=c.read(output,3072,c.submit(c.finish(e)));
+        for(unsigned y=0;y<4;++y)for(unsigned x=0;x<4;++x) {
+            const unsigned offset=y*256+x*4;
+            std::uint32_t color,raw;
+            float z;
+            std::memcpy(&color,bytes.data()+offset,4);
+            std::memcpy(&raw,bytes.data()+1024+offset,4);
+            std::memcpy(&z,bytes.data()+2048+offset,4);
+            require(color==(writer==2?0xff00ff00u:0xff0000ffu) &&
+                raw==(writer==2?0xfedcba98u:0x12345678u) && z==(writer==2?0.75f:0.25f),
+                "seed restore observes writes to either tuple on immediate and deferred recorders");
+        }
+    }
+    at1VkTextureRelease(fork[1]);
+    const auto serial=at1VkTextureDisplayPaint(targets[0]);
+    const auto abandoned=at1VkBeginDeferredEncoding(c.device);
+    at1VkEncoderCopyTextureTriple(abandoned,live.data(),saved.data(),&extent);
+    at1VkEncoderCopyTextureTriple(abandoned,saved.data(),live.data(),&extent);
+    require(serial && !at1VkTextureDisplayPaint(targets[0]),"pending identical restore owns the display write");
+    at1VkEncoderRelease(abandoned);
+    require(at1VkTextureDisplayPaint(targets[0])==serial,"cancelled restore publishes no display paint");
+
     const auto readonly=c.encoder();
     depth.depthReadOnly=true;c.expect_validation=true;
     const auto errors=c.validations;

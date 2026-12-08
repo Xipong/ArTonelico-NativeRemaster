@@ -187,7 +187,11 @@ impl Drop for Recorded {
         }
     }
 }
+// Full three-plane copies retain all six images in this command buffer. The
+// proof never crosses an encoder or an intervening recording operation.
+type CopiedPlanes = [[vk::Image; 3]; 2];
 struct EncoderState {
+    copied_planes: Option<CopiedPlanes>,
     native: Option<Box<PooledEncoder>>,
     recycle: EncoderPool,
     raw: Arc<ash::Device>,
