@@ -1,6 +1,7 @@
 #pragma once
 
 #include "at1_native_capture.hpp"
+#include "capture_release_queue.hpp"
 #include "ps2/at1_hitch_history.hpp"
 #include <at1/vulkan.h>
 #include <algorithm>
@@ -30,6 +31,7 @@ class CaptureReadback {
     using Chart=at1::backdrop::CaptureChart;
     Chart chart_{};
     using Buffer=std::shared_ptr<std::remove_pointer_t<At1VkBuffer>>;
+    CaptureReleaseQueue releases_;
     Buffer coordinates_;
     // One normal resident mapping per display bank. A held tile view keeps
     // its allocation alive even if a later capture needs both slots.
@@ -40,7 +42,8 @@ class CaptureReadback {
         descriptor.size=size;descriptor.usage=usage;descriptor.memory=memory;
         const auto result=at1VkDeviceCreateBuffer(device_,&descriptor);
         if(!result)throw std::runtime_error("Cannot allocate native capture workspace");
-        return Buffer(result,at1VkBufferRelease);
+        return releases_.adopt(std::unique_ptr<std::remove_pointer_t<At1VkBuffer>,
+            decltype(&at1VkBufferRelease)>(result,at1VkBufferRelease));
     }
     Buffer output(std::size_t required) {
         for(auto &slot:outputs_) {
@@ -112,8 +115,15 @@ public:
     CaptureReadback &operator=(const CaptureReadback &)=delete;
     ~CaptureReadback() { reset(); }
 
+    template<class T,class... Args> std::shared_ptr<T> retain_raster(Args &&...args) {
+        return releases_.make<T>(std::forward<Args>(args)...);
+    }
+    void retire_released() noexcept {releases_.drain();}
+    void close_releases() noexcept {releases_.close();}
+
     void reset() noexcept {
         outputs_={};coordinates_.reset();chart_={};
+        releases_.drain();
         if(layout_)at1VkDescriptorSetLayoutRelease(layout_);
         if(pipeline_)at1VkComputePipelineRelease(pipeline_);
         device_=nullptr;lost_=nullptr;pipeline_=nullptr;layout_=nullptr;
@@ -122,7 +132,7 @@ public:
     // Called at renderer startup, before a menu can demand its first capture.
     void prepare(At1VkDevice device,const std::atomic<bool> &device_lost) {
         if(device_==device && pipeline_)return;
-        reset();device_=device;lost_=&device_lost;
+        reset();releases_.reopen();device_=device;lost_=&device_lost;
         const auto module=at1VkLoadShaderProgram(device_,At1VkShaderProgram_CaptureRgb);
         if(!module)throw std::runtime_error("Cannot load native capture program");
         At1VkPipelineLayout pipeline_layout{};

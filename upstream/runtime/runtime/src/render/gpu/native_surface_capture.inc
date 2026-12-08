@@ -84,7 +84,11 @@ SourceProgress capture_span_until(const ::at1::display_resources::CaptureSpan &r
            !image.width || !image.height || !std::isfinite(image.x_scale) || image.x_scale<=0)
             throw std::runtime_error("native capture surface is unavailable");
         if(cache.color_serial==image.color_serial)selected=cache.raster.lock();
-        if(!selected)selected=std::make_shared<const hw::CapturedSceneColor>(image);
+        if(!selected) {
+            // Only a published backdrop can leave the graphics owner.
+            if(request.retain_raster) selected=g_capture_readback.retain_raster<const hw::CapturedSceneColor>(image);
+            else selected=std::make_shared<const hw::CapturedSceneColor>(image);
+        }
     }
     // Previous tiles have already been committed to guest memory. A new
     // version contributes only the unconsumed suffix. An independent earlier
@@ -93,7 +97,7 @@ SourceProgress capture_span_until(const ::at1::display_resources::CaptureSpan &r
         cache={selected->color_serial,{},request.first_tile,{}};
     // The byte cache can survive a write to the bank. Only an in-flight
     // capture or a backdrop consumer may keep the underlying color sealed.
-    cache.raster=selected;
+    if(request.retain_raster)cache.raster=selected;
     if(!cache.rgb) {
         const hitch_history::Scope capture("capture-readback","graphics",frame_count(),
             std::uint64_t(selected->width)*selected->height*4,(tile_count-cache.first_tile)*tile_bytes);
