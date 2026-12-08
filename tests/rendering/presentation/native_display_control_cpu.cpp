@@ -450,6 +450,7 @@ void queued_capture_ram() {
     const auto pending=bg::pending_backdrop.image(resources,base);
     assert(pending && deferred_ram::pending.load() && gpu::capture_versions==2);
     (void)bg::captured_band(resources,base,0,true); // old bank cannot join the current writer
+    (void)at1_tim2_transfer::publications(); // identity is not a guest-byte read
     assert(deferred_ram::pending.load() && gpu::capture_versions==2);
     const bg::SurfaceImage image{resources,resources->colors[1],backdrop::width,backdrop::height,
         {},false,{},display::RasterGrid::guest,pending};

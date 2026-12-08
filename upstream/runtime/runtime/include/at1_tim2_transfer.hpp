@@ -173,8 +173,9 @@ inline auto &publications() {
     static const void *ram{};
     static std::uint64_t generation{},renderer_epoch{};
     const auto epoch=publication_epoch.load(std::memory_order_acquire);
-    if(ram!=PS2_RAM || generation!=source_memory_revision::ram_generation || renderer_epoch!=epoch) {
-        values={};ram=PS2_RAM;generation=source_memory_revision::ram_generation;
+    const auto identity=ram_identity();
+    if(ram!=identity || generation!=source_memory_revision::ram_generation || renderer_epoch!=epoch) {
+        values={};ram=identity;generation=source_memory_revision::ram_generation;
         renderer_epoch=epoch;
     }
     return values;
