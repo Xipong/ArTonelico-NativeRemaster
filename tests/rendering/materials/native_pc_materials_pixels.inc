@@ -955,7 +955,7 @@ void check_map_feedback_target_changes(Recipe item,const Pixels &original) {
 void check_triangle_slices() {
     using namespace scene_snapshot_batch;
     Footprint flat{{0,0,256,256},{{{32,32},{200,32},{32,200}}},true,2};
-    const Rect tile{0,140,256,20};
+    const scene_snapshot_batch::Rect tile{0,140,256,20};
     const auto slice=horizontal_slice(flat,tile);
     need(slice.area() && slice.w<100,"horizontal edge leaves a bounded interval in the lower band");
     std::swap(flat.xy[0],flat.xy[2]);
