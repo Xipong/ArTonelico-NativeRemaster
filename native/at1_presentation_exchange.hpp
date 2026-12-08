@@ -29,34 +29,37 @@ public:
 
     // Only the EE accesses the source payload, including while building a frame.
     Source *submit(std::uint64_t frame, std::size_t limit = Capacity) {
-        std::size_t index;
+        std::size_t index = 0;
         {
             std::lock_guard lock(mutex_);
-            if (size_ >= limit || size_ == Capacity || frame <= last_ack_) return nullptr;
-            if (size_ && frame <= slots_[offset(size_ - 1)].frame) return nullptr;
-            index = offset(size_++);
+            if (size_ >= limit || size_ == Capacity || frame <= last_submitted_) return nullptr;
+            while (index < Capacity && sources_[index]) ++index;
+            if (index == Capacity) return nullptr;
+            order_[size_++] = index;
             slots_[index].frame = frame;
+            last_submitted_ = frame;
         }
         return &sources_[index].emplace(frame);
     }
 
     bool acknowledge(std::uint64_t frame, std::uint32_t timeline, Receipt receipt) {
         std::lock_guard lock(mutex_);
-        if (timeline != timeline_ || frame <= last_ack_) return false;
-        for (std::size_t i = acknowledged_.load(std::memory_order_relaxed); i < size_; ++i) {
-            auto &slot = slots_[offset(i)];
-            if (slot.frame == frame) {
-                slot.receipt.emplace(std::move(receipt));
-                last_ack_ = frame;
-                acknowledged_.store(i + 1, std::memory_order_release);
-                return true;
-            }
+        if (timeline != timeline_ || frame <= last_shown_) return false;
+        for (std::size_t i = 0; i < size_; ++i) {
+            auto &slot = slots_[order_[i]];
+            if (slot.frame != frame || slot.receipt) continue;
+            // A dropped queued picture can finish before an older in-flight
+            // Present. Only a picture actually shown supersedes its predecessors.
+            if (receipt.shown) last_shown_ = frame;
+            slot.receipt.emplace(std::move(receipt));
+            acknowledged_.store(true, std::memory_order_release);
+            return true;
         }
         return false;
     }
 
     bool has_acknowledged() const noexcept {
-        return acknowledged_.load(std::memory_order_acquire) != 0;
+        return acknowledged_.load(std::memory_order_acquire);
     }
 
     template<class Consumer>
@@ -64,12 +67,12 @@ public:
         Range retired;
         {
             std::lock_guard lock(mutex_);
-            retired = detach(acknowledged_.load(std::memory_order_relaxed));
+            retired = detach(false);
         }
         std::array<Completion, Capacity> out{};
         std::size_t count = 0;
         for (std::size_t i = 0; i < retired.size; ++i) {
-            const auto index = retired.index(i);
+            const auto index = retired.indices[i];
             auto &receipt = slots_[index].receipt;
             auto &source = sources_[index];
             if (receipt) {
@@ -97,31 +100,36 @@ private:
         std::optional<Receipt> receipt;
     };
     struct Range {
-        std::size_t head{}, size{};
-        std::size_t index(std::size_t i) const { return (head + i) % Capacity; }
+        std::array<std::size_t, Capacity> indices{};
+        std::size_t size{};
     };
-    std::size_t offset(std::size_t n) const { return (head_ + n) % Capacity; }
-    // Under mutex_. Only EE reuses detached slots. WSI can immediately ACK
-    // the remaining range while EE releases old geometry and input payloads.
-    Range detach(std::size_t count) {
-        const Range retired{head_, count};
-        head_ = offset(count);
-        size_ -= count;
-        acknowledged_.store(0, std::memory_order_relaxed);
+    // Keep outstanding sources ordered while freeing individually dropped
+    // pictures immediately, even when an older Present is still in flight.
+    Range detach(bool all) {
+        Range retired;
+        std::size_t pending = 0;
+        for (std::size_t i = 0; i < size_; ++i) {
+            const auto index = order_[i];
+            const auto &slot = slots_[index];
+            if (all || slot.receipt || slot.frame <= last_shown_) retired.indices[retired.size++] = index;
+            else order_[pending++] = index;
+        }
+        size_ = pending;
+        acknowledged_.store(false, std::memory_order_relaxed);
         return retired;
     }
     void discard_pending(std::optional<std::uint32_t> timeline) {
         Range retired;
         {
             std::lock_guard lock(mutex_);
-            retired = detach(size_);
+            retired = detach(true);
             if (timeline) {
-                last_ack_ = 0;
+                last_shown_ = last_submitted_ = 0;
                 timeline_ = *timeline;
             }
         }
         for (std::size_t i = 0; i < retired.size; ++i) {
-            const auto index = retired.index(i);
+            const auto index = retired.indices[i];
             slots_[index].receipt.reset();
             sources_[index].reset();
         }
@@ -129,10 +137,11 @@ private:
 
     std::array<std::optional<Source>, Capacity> sources_; // EE-owned
     std::array<Slot, Capacity> slots_{};
-    std::size_t head_{}, size_{};
-    std::uint64_t last_ack_{};
+    std::array<std::size_t, Capacity> order_{};
+    std::size_t size_{};
+    std::uint64_t last_shown_{}, last_submitted_{};
     std::uint32_t timeline_{};
     std::mutex mutex_;
-    std::atomic<std::size_t> acknowledged_{0};
+    std::atomic<bool> acknowledged_{false};
 };
 } // namespace ps2::at1_input

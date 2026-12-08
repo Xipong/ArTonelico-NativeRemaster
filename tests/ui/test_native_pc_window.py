@@ -31,7 +31,9 @@ class NativePcWindow(unittest.TestCase):
                 "-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-no-pie", "-pthread",
                 "-I" + str(ROOT / "native"), "-I" + str(ROOT / "upstream/runtime/runtime/include"),
                 "-I" + str(ROOT / "upstream/runtime/host"),
+                "-I" + str(ROOT / "upstream/runtime/engine/include"),
                 str(ROOT / "tests/ui/native_pc_window_coordinator_cpu.cpp"),
+                str(ROOT / "native/at1_widescreen.cpp"),
                 *[str(ROOT / "native" / (name + ".cpp")) for name in module.PC_MOUSE_LINK_MODULES],
                 *sdl,
                 "-o", str(binary)

@@ -343,7 +343,7 @@ private:
     static constexpr unsigned input_receipt_capacity=4;
     static constexpr unsigned input_receipt_base=3;
     struct PresentResult {
-        bool success{}, viewport_matches{};
+        bool shown{}, viewport_matches{};
         desktop_input::GeometryReceipt geometry;
     };
     using Exchange = at1_input::PresentationExchange<Submitted, PresentResult, input_receipt_capacity>;

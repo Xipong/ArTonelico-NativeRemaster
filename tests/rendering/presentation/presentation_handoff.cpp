@@ -40,8 +40,25 @@ void verify_retirement_during_ack() {
     });
 }
 
+void verify_drops_before_present() {
+    ps2::at1_input::PresentationExchange<Frame, Receipt, 3> transport;
+    assert(transport.submit(10));
+    for (unsigned frame=11; frame<20; ++frame) {
+        assert(transport.submit(frame));
+        assert(transport.acknowledge(frame,0,{false,true}));
+        transport.drain([&](auto ready) {
+            assert(ready.size()==1 && ready[0].source->frame==frame && !ready[0].receipt.shown);
+        });
+    }
+    assert(transport.acknowledge(10,0,{true,true}));
+    transport.drain([](auto ready) {
+        assert(ready.size()==1 && ready[0].source->frame==10 && ready[0].receipt.shown);
+    });
+}
+
 int main() {
     verify_retirement_during_ack();
+    verify_drops_before_present();
     ps2::at1_input::PresentationExchange<Frame, Receipt, 3> transport;
     at1::input::PresentedHistory<Frame, 3> history;
     const auto publish = [&](unsigned frame, unsigned owner) {

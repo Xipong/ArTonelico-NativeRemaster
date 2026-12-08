@@ -1487,7 +1487,7 @@ void Coordinator::flush(std::span<const std::uint8_t> ram) {
     presentation_.drain([&](auto ready) {
     for (auto &[source, result] : ready) {
         auto &s = *source;
-        if (!result.success || s.epoch != epoch_ || s.owner != owner_) continue;
+        if (!result.shown || s.epoch != epoch_ || s.owner != owner_) continue;
         const bool viewport_matches = s.viewport_matches && result.viewport_matches;
         auto geometry = std::move(result.geometry);
         if (geometry && geometry->actions && geometry->identity.source<=s.frame &&
