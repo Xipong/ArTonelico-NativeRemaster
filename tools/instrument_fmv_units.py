@@ -69,11 +69,6 @@ def _slots(text):
     old=_body(text,0x14d598,0x14d5a0)
     text=text.replace(old,'\nL_0014D598:\n'
         '    goto L_0014D5A0;\n'+_retired(old,(0x14d598,)),1)
-    # The descriptor stays on the guest stack until the writer returns. Its
-    # unmasked horizontal UV span also survives a checkpoint in the callback.
-    old=_body(text,0x14d55c,0x14d560)
-    text=text.replace(old,old.replace('c.r[17].w[0] + 1u',
-        'c.r[17].w[0] + ((ld32(c.r[16].w[0]+48)-ld32(c.r[16].w[0]+16)) >> 8)'),1)
     old=_body(text,0x14d560,0x14d598)
     cut=old.index('    c.r[15].sd[0] = static_cast<std::int32_t>(0x00AE0000u);')
     text=text.replace(old,old[:cut]+'    goto L_0014D598;\n'+_retired(old[cut:]),1)

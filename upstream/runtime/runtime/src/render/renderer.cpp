@@ -7,6 +7,7 @@
 #include "at1_native_capture_source.hpp"
 #include "at1_backdrop_source.hpp"
 #include "at1_fmv_hooks.hpp"
+#include "at1_movie_rectangle.hpp"
 #include "at1_screen_source.hpp"
 #include "at1_tim2_transfer.hpp"
 #include "at1_display_resources.hpp"
@@ -1044,7 +1045,26 @@ bool submit_screen_resource(T owned) {
     return submit_world_work(0,std::move(work));
 }
 
-bool submit_screen(Cpu &,const screen_source::Draw &source) {
+// Only the producer may extend its latest unpublished operand. A checkpoint,
+// image upload, vblank or intervening draw makes the preceding columns final.
+void submit_movie_column(QueuedPrimitive column,bool replace_prefix,bool last) {
+    static std::uint64_t receipt;
+    auto &ring=queue::render();
+    auto *prior=ring.can_extend(receipt)
+        ? std::get_if<QueuedPrimitive>(&ring.deferred_operand<FifoPayload>(receipt)) : nullptr;
+    if(replace_prefix) {
+        receipt=std::exchange(pending_material_receipt,0);
+        ring.deferred_operand<FifoPayload>(receipt).emplace<QueuedPrimitive>(std::move(column));
+    } else if(!prior || prior->stamp!=column.stamp || !at1_fmv::extend_rectangle(prior->primitive,column.primitive)) {
+        receipt=reserve_fifo_payload({queue::kScreenPrimitive,0,0},std::move(column));
+    }
+    if(last) {
+        ring.finish_deferred(receipt);
+        receipt=0;
+    }
+}
+
+bool submit_screen(Cpu &cpu,const screen_source::Draw &source) {
     if(!gpu_on() || !valid_screen(source))return false;
     if(!queue::active()) {draw_screen(source);return true;}
     if (queue::role()!=queue::Role::Emulation) return false;
@@ -1065,6 +1085,8 @@ bool submit_screen(Cpu &,const screen_source::Draw &source) {
                                   hud->second.actual,source.linear_cell},prefix!=nullptr);
         else if(source.linear_cell || source.paint)
             submit_screen_operand(QueuedSampledPrimitive{std::move(primitive),source},prefix!=nullptr);
+        else if(const auto phase=at1_fmv::movie_column(cpu,source);phase!=at1_fmv::Column::none)
+            submit_movie_column(std::move(primitive),prefix!=nullptr,phase==at1_fmv::Column::last);
         else
             submit_screen_operand(std::move(primitive),prefix!=nullptr);
         return true;

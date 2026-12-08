@@ -1,5 +1,6 @@
 #include "at1_fastboot.hpp"
 #include "at1_fmv_hooks.hpp"
+#include "at1_movie_rectangle.hpp"
 #include "at1_ui_texture_source.hpp"
 #include "at1_ui_screen.hpp"
 #include "at1_widescreen.hpp"
@@ -42,7 +43,8 @@ constexpr unsigned gp=0xa7ea70,loop=0x1e10000,object=loop+208,decoded=0x1400000;
 constexpr unsigned display=0xade9c0,chain=0x1600000,descriptor=movie::image_descriptor;
 constexpr unsigned returned=0x14d5f8,paused=0x87654320;
 bool native_execution,decorate,pause_enabled,restore_on_pause,lifecycle_execution;
-unsigned heap_cursor;
+unsigned heap_cursor, writer_calls;
+bool unpublished_movie;
 std::vector<std::array<unsigned,5>> lifecycle_events;
 unsigned source_width,source_height,upload_height,source_record,bank,graphics_calls,pubs,flushes;
 resources::Registry registry;
@@ -72,7 +74,7 @@ bool publish(Cpu&,unsigned owner,const at1_tim2_transfer::Upload &value) {
     return true;
 }
 void retire(Cpu&,std::uint64_t id) {assert(id==descriptor);registry.release_object(id);retirements.push_back(id);}
-bool draw(Cpu &,const screen_source::Draw &value) {
+bool draw(Cpu &cpu,const screen_source::Draw &value) {
     assert(native_execution && value.texture.image.object==descriptor && !value.texture.palette);
     assert(ld32(display)==kScratchpadBase && !ld32(display+48));
     const auto image=registry.find({descriptor,0,0});
@@ -81,14 +83,20 @@ bool draw(Cpu &,const screen_source::Draw &value) {
            (1u<<unsigned(value.texture.tex0>>30&15u))==image->height);
     const auto column=value.vertices[0].u/256;
     const auto columns=(value.vertices[1].u-value.vertices[0].u)/256;
-    assert(columns && column+columns<=source_width/16);
+    assert(columns==1 && column<source_width/16);
+    assert(column==ld32(cpu.r[29].w[0]+24) && cpu.r[31].w[0]==0x14d554);
+    const auto phase=column+1==source_width/16 ? movie::Column::last : movie::Column::more;
+    assert(movie::movie_column(cpu,value)==phase);
+    ++writer_calls;
     current.resize(std::size_t(upload_height)*64);
     for(unsigned i=column;i<column+columns;++i) {
         for(unsigned y=0;y<upload_height;++y)
             std::memcpy(current.data()+y*64,image->pixels->samples.data()+y*image->width+i*16,64);
         rows.push_back(current);
     }
-    draws.push_back(value);return true;
+    if(!unpublished_movie || !movie::extend_rectangle(draws.back(),value))draws.push_back(value);
+    unpublished_movie=phase==movie::Column::more;
+    return true;
 }
 void flush(Cpu &c) {
     assert(!native_execution && c.r[4].w[0]==display);
@@ -170,7 +178,7 @@ void callee(Cpu &c,unsigned unit,unsigned entry,unsigned depth) {
 void seed(bool native,unsigned width,unsigned height,bool alternate=false,unsigned record=0) {
     native_execution=native;source_width=width;source_height=height;upload_height=alternate?height/2:height;
     source_record=record;lifecycle_execution=false;bank=0;graphics_calls=pubs=flushes=0;rows.clear();retained.clear();retirements.clear();
-    packets.clear();draws.clear();registry.clear();movie::native::image={};
+    writer_calls=0;unpublished_movie=false;packets.clear();draws.clear();registry.clear();movie::native::image={};
     std::fill_n(PS2_RAM+loop,8192,0);std::fill_n(PS2_RAM+descriptor,320,0);
     std::fill_n(PS2_RAM+display,64,0);std::fill_n(g_spr,kScratchpadSize,0xcc);
     st32(display,kScratchpadBase);st16(0xade9f6,448);st32(gp-28688,width);st32(gp-28684,height);
@@ -191,6 +199,7 @@ Cpu execute() {
     c.r[30].d[0]=0x13400000u;c.pc=0x14d3d0;
     for(unsigned i=0;i<100 && c.pc!=returned;++i) {
         if(c.pc==paused) {
+            unpublished_movie=false; // checkpoint publishes the completed prefix
             if(std::exchange(restore_on_pause,false)) {
                 const auto saved=registry.snapshot();const auto before=retained.back()->pixels->samples;
                 const auto id=retained.back()->id;
@@ -242,7 +251,7 @@ void ordinary(bool alternate=false) {
         const auto expected=packets;
         assert(reference.size()==width/16);
         seed(true,width,height,alternate);execute();
-        assert(rows==reference && draws.size()==1 && pubs==1 && !graphics_calls);
+        assert(rows==reference && draws.size()==1 && pubs==1 && writer_calls==width/16 && !graphics_calls);
         assert(registry.find({descriptor,0,0})==retained[0]);
         compare_draws(expected);
     }
@@ -408,12 +417,12 @@ int main(int argc,char **argv) {
     else if(test=="lifetime")lifetime();
     else if(test=="deferred-pixels")deferred_pixels();
     else if(test=="geometry")geometry();
-    else if(test=="yield"){seed(true,640,448);pause_enabled=true;execute();assert(rows.size()==40 && !pause_enabled);}
+    else if(test=="yield"){seed(true,640,448);pause_enabled=true;execute();assert(rows.size()==40 && draws.size()==2 && writer_calls==40 && !pause_enabled);}
     else if(test=="restore") {
         seed(true,640,448);
         st32(object+412,std::bit_cast<std::uint32_t>(.501f));
         pause_enabled=restore_on_pause=true;execute();
-        assert(rows.size()==40 && draws.size()==40 && pubs==1 && retained.size()==2 && !restore_on_pause);
+        assert(rows.size()==40 && draws.size()>1 && writer_calls==40 && pubs==1 && retained.size()==2 && !restore_on_pause);
     }
     else if(test=="guards")guards();
     else if(test=="subtitle") {
