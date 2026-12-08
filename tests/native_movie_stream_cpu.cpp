@@ -13,6 +13,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <iostream>
 #include <semaphore>
 #include <stdexcept>
@@ -49,6 +50,9 @@ std::atomic_bool watching{}, fail_read{};
 std::atomic_uint opening_reads{};
 std::atomic_uint gate_at_read{};
 std::binary_semaphore worker_held{0}, release_worker{0};
+std::atomic_bool watch_retiring_fd{};
+std::atomic_int retiring_fd{-1};
+std::binary_semaphore mount_retiring{0}, release_mount{0};
 struct stat opening_file{};
 
 std::uint32_t call(void (*function)(ps2::Cpu &), std::uint32_t a0, std::uint32_t a1 = 0,
@@ -243,6 +247,55 @@ void check_lifecycle(std::uint32_t file, std::uint32_t bytes) {
     assert(call(movie::status, file) == 0 && call(movie::tell, file) == 0);
     untouched(scratch, 2 * disc::kSector);
 }
+
+void check_admission_during_mount_retirement(const std::filesystem::path &root) {
+    using namespace std::chrono_literals;
+    const auto old = call(movie::open, path("movie/AT_OP01.sfd"));
+    assert(old);
+    ps2::fill_ram(scratch, blank, 2 * disc::kSector);
+    watching = true;
+    watch_retiring_fd = true;
+    gate_at_read = opening_reads + 1;
+    assert(call(movie::read, old, 1, scratch) == 1);
+    assert(worker_held.try_acquire_for(5s));
+    watch_retiring_fd = false;
+    gate_at_read = 0;
+    watching = false;
+    // The executing read now owns the last reference to the old mount.
+    assert(call(movie::close, old) == 0);
+    assert(disc::open((root / "disc.at1layout").string()));
+    const auto current = call(movie::open, path_at);
+    assert(current == old); // prove reuse cannot publish the old buffer
+    watching = true;
+    release_worker.release();
+    assert(mount_retiring.try_acquire_for(5s));
+    std::promise<void> entered;
+    auto peer = std::async(std::launch::async, [&] {
+        entered.set_value();
+        return call(movie::read, current, 1, scratch + disc::kSector);
+    });
+    entered.get_future().wait();
+    const auto admission = peer.wait_for(1s);
+    release_mount.release();
+    assert(peer.get() == 1);
+    assert(admission == std::future_status::ready &&
+        "new movie read admission waited for retirement of an unrelated mount");
+    complete(current, 1);
+    untouched(scratch, disc::kSector);
+    assert(ps2::ld32(scratch + disc::kSector) == 0xba010000);
+    assert(call(movie::close, current) == 0);
+    watching = false;
+}
+}
+
+extern "C" int __real_close(int);
+extern "C" int __wrap_close(int fd) {
+    auto expected = fd;
+    if (fd >= 0 && retiring_fd.compare_exchange_strong(expected, -1)) {
+        mount_retiring.release();
+        release_mount.acquire();
+    }
+    return __real_close(fd);
 }
 
 extern "C" ssize_t __real_pread(int, void *, size_t, off_t);
@@ -252,6 +305,7 @@ extern "C" ssize_t __wrap_pread(int fd, void *out, size_t size, off_t at) {
         assert(::fstat(fd, &st) == 0 && (::fcntl(fd, F_GETFL) & O_ACCMODE) == O_RDONLY);
         assert(st.st_dev == opening_file.st_dev && st.st_ino == opening_file.st_ino);
         if (++opening_reads == gate_at_read) {
+            if (watch_retiring_fd) retiring_fd = fd;
             worker_held.release();
             release_worker.acquire();
         }
@@ -357,6 +411,7 @@ int main(int argc, char **argv) {
         complete(reopened, 1);
         assert(call(movie::close, reopened) == 0);
         watching = false;
+        check_admission_during_mount_retirement(root);
     } else {
         check_admission(false);
     }

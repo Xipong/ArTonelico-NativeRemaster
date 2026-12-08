@@ -87,22 +87,25 @@ public:
 
 private:
     void run() {
-        std::unique_lock lock(mutex_);
         for (;;) {
-            available_.wait(lock, [&] { return stopping_ || !waiting_.empty(); });
-            if (stopping_) return;
-            auto job = std::move(waiting_.front());
-            waiting_.pop_front();
-            if (job.canceled->load()) continue;
-            lock.unlock();
-            try {
-                Bytes bytes(job.range.size);
-                job.file.read(job.range.offset, bytes.data(), bytes.size());
-                job.completion.set_value(std::move(bytes));
-            } catch (...) {
-                job.completion.set_exception(std::current_exception());
+            std::optional<Job> job;
+            {
+                std::unique_lock lock(mutex_);
+                available_.wait(lock, [&] { return stopping_ || !waiting_.empty(); });
+                if (stopping_) return;
+                job.emplace(std::move(waiting_.front()));
+                waiting_.pop_front();
             }
-            lock.lock();
+            if (job->canceled->load()) continue;
+            try {
+                Bytes bytes(job->range.size);
+                job->file.read(job->range.offset, bytes.data(), bytes.size());
+                job->completion.set_value(std::move(bytes));
+            } catch (...) {
+                job->completion.set_exception(std::current_exception());
+            }
+            // The completed source can be the last owner of a whole mount.
+            // Release it before reacquiring the lock used by new admissions.
         }
     }
 

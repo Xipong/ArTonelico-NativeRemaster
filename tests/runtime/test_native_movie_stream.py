@@ -32,7 +32,8 @@ def movie_stream(tmp_path_factory):
         pytest.skip('Linux 64-bit pread/logical-reader link wrappers')
     return compile_fixture(tmp_path_factory, 'native-movie-stream', 'native_movie_stream_cpu.cpp',
                            [ROOT / 'native/at1_movie_file.cpp'],
-                           ['-Wl,--wrap=pread', '-Wl,--wrap=_ZN3ps23at14data6Layout4readEmPvm'])
+                           ['-Wl,--wrap=pread', '-Wl,--wrap=close',
+                            '-Wl,--wrap=_ZN3ps23at14data6Layout4readEmPvm'])
 
 
 def run(executable, root, tmp, names, requests, payload):
