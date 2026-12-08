@@ -9,6 +9,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <limits>
 #include <span>
 
@@ -17,7 +18,7 @@ namespace ps2::renderer::gpu::hw {
 struct WorldMeshTraits {
     bool unit_w=true;
     std::uint32_t arity=3;
-    std::uint32_t metadata_words{};
+    std::uint32_t source_count{},rigid_triangles{};
     bool normal_prefix{};
     bool rectangle_pair{};
     bool uniform_rgba=true;
@@ -58,14 +59,14 @@ constexpr std::uint32_t world_source_index(WorldIndexPattern pattern,unsigned ve
 // its resident page reservation. Later consumers share that mesh.
 class WorldMeshPack {
     using Topology=scene_source::WorldTopology;
-    unsigned local_count_,primitive_count_;
+    unsigned metadata_words_,primitive_count_;
 
 public:
     const scene_source::WorldGeometry &geometry;
     WorldMeshTraits traits;
 
     explicit WorldMeshPack(const scene_source::WorldGeometry &source)
-        :local_count_(std::max(3u,source.count+source.guard_count)),geometry(source) {
+        :geometry(source) {
         assert(scene_source::valid_lease(geometry));
         const auto topology=geometry.topology;
         switch(topology) {
@@ -81,11 +82,13 @@ public:
             [](const auto &vertex) {
                 return vertex.normal_residual!=1.f || vertex.normal_prefix!=scene_source::Vector{};
             });
-        traits.metadata_words=local_count_*(traits.normal_prefix ? 23u : 18u);
+        traits.source_count=std::max(3u,source.count+source.guard_count);
+        metadata_words_=traits.source_count*(traits.normal_prefix ? 23u : 18u);
     }
 
     std::size_t size() const noexcept {
-        return traits.metadata_words+6u*primitive_count_;
+        // The next mesh begins with vec4 position, normal, color and UV arrays.
+        return (metadata_words_+6u*primitive_count_+3u)&~3u;
     }
     unsigned vertex_count() const noexcept {return traits.arity*primitive_count_;}
 
@@ -114,7 +117,7 @@ public:
 
     void pack(std::span<std::uint32_t> words) noexcept {
         assert(words.size()==size());
-        const auto local_count=local_count_;
+        const auto local_count=traits.source_count;
         const auto count=geometry.count;
         traits.bounds.fill(geometry.vertices.front().local);
         const auto write_vector=[&](unsigned at,const scene_source::Vector &value) {
@@ -165,6 +168,12 @@ public:
         }
         unsigned ordinal=0;
         const auto topology=geometry.topology;
+        traits.rigid_triangles=0;
+        const auto same_position=[&](unsigned a,unsigned b) {
+            // Rigid HiP supplies W=1 and projects local XYZ in the same order at every corner.
+            return std::memcmp(geometry.vertices[a].local.data(),geometry.vertices[b].local.data(),
+                               3*sizeof(float))==0;
+        };
         const auto primitive=[&](unsigned a,unsigned b,unsigned c) {
             const auto previous=[&](unsigned distance) {
                 if(c>=distance)return c-distance;
@@ -173,7 +182,13 @@ public:
             };
             const auto parity=topology==Topology::strip && (ordinal&1u) ? 256u : 0u;
             const std::array payload{a,b,c,previous(1),previous(2),unsigned(topology)|parity};
-            std::ranges::copy(payload,words.begin()+traits.metadata_words+ordinal*6);
+            std::ranges::copy(payload,words.begin()+metadata_words_+ordinal*6);
+            if (traits.arity==3 && !same_position(a,b) && !same_position(a,c) && !same_position(b,c)) {
+                // Keep the full six-word records for skinning, clip history and UV readers.
+                // Their spare flag bits map each surviving rigid triangle to its original ordinal.
+                const auto compact=traits.rigid_triangles++;
+                if (compact!=ordinal) words[metadata_words_+compact*6+5]|=(ordinal-compact)<<9;
+            }
             ++ordinal;
         };
         switch(topology) {
@@ -193,6 +208,7 @@ public:
             for(unsigned i=2;i<count;++i)primitive(topology==Topology::fan ? 0u : i-2,i-1,i);
             break;
         }
+        std::fill(words.begin()+metadata_words_+ordinal*6,words.end(),0u);
     }
 };
 

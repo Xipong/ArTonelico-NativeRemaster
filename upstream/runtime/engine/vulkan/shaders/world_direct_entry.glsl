@@ -2,7 +2,9 @@
 #define FIELD_VERTEX false
 #define QMAP_BILLBOARD false
 #include "world_vertex.glsl"
+#ifndef AT1_UNLIT_TRIANGLE_ENTRY
 layout(location=0) in uint source_index;
+#endif
 layout(std140,set=0,binding=2) uniform PoseUniform { WorldView world_view_uniform; };
 layout(std140,set=1,binding=2) uniform CameraUniform { WorldCamera world_camera_uniform; };
 void main() {
@@ -14,9 +16,9 @@ void main() {
     world_view.tint=world_view_uniform.tint;
     world_view.uv_transform=world_view_uniform.uv_transform;
     world_view.parameters.x=world_view_uniform.parameters.x;
-    world_view.metadata_words=world_view_uniform.metadata_words;
+    world_view.source_count=world_view_uniform.source_count;
     world_view.floor_info.w=world_view_uniform.floor_info.w;
-    emit_raster_vertex(unlit_model_triangle(source_index,uint(gl_VertexIndex),0u,false));
+    emit_raster_vertex(unlit_model_triangle(uint(gl_VertexIndex),0u,false,false));
 #else
     world_view=world_view_uniform;
     world_camera=world_camera_uniform;

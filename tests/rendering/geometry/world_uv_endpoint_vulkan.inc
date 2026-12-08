@@ -87,7 +87,7 @@ void world_uv_endpoint_parity(At1VkDevice device) {
     packed.pack(words);
     const auto geometry=buffer(At1VkBufferUsage_Storage,words.size()*sizeof(words[0]),words.data());
     WorldUniform view{};
-    view.model=model;view.metadata_words=packed.traits.metadata_words;view.xy_kind[2]=1u|(packed.traits.normal_prefix ? 2u : 0u);
+    view.model=model;view.source_count=packed.traits.source_count;view.xy_kind[2]=1u|(packed.traits.normal_prefix ? 2u : 0u);
     const auto pose=buffer(At1VkBufferUsage_Uniform,sizeof(view),&view);
     const std::array<unsigned,4> zero{};
     const auto empty=buffer(At1VkBufferUsage_Storage,sizeof(zero),zero.data());

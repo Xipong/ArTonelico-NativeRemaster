@@ -7,7 +7,7 @@
 #ifndef UNLIT_MODEL
 #define UNLIT_MODEL false
 #endif
-layout(std430,set=0,binding=1) readonly buffer Geometry { uint world_geometry[]; };
+layout(std430,set=0,binding=1) readonly buffer Geometry { uvec4 world_geometry[]; };
 struct ModelParameters {
     uvec4 info;
     mat4 camera;
@@ -28,11 +28,12 @@ struct ModelVertex { vec4 position; vec4 normal; vec4 stq; vec4 color; };
 struct ModelResult { vec4 clip; vec3 stq; vec4 color; float fog; uvec2 raw_color; };
 
 uint world_local_word(uint i) {
-    return world_geometry[world_view.floor_info.w+i];
+    uint word=world_view.floor_info.w+i;
+    return world_geometry[word/4u][word%4u];
 }
 
 vec4 world_local_vec4(uint i) {
-    return uintBitsToFloat(uvec4(world_local_word(i),world_local_word(i+1u),world_local_word(i+2u),world_local_word(i+3u)));
+    return uintBitsToFloat(world_geometry[(world_view.floor_info.w+i)/4u]);
 }
 
 mat3 model_light_basis(mat4 normal, ModelParameters p) {
@@ -152,26 +153,16 @@ ModelResult model_vertex(ModelVertex vertex, mat4 model, ModelParameters p) {
     return result;
 }
 
-uint world_source_count() {
-    return world_view.metadata_words/((uint(world_view.xy_kind.z)&2u)!=0u?23u:18u);
-}
-
 vec2 world_model_uv_offset() {
     if((world_model.info.w&0x80000000u)==0u) return world_model.eye.xy;
-    uvec2 a=world_uv_left[world_model.info.z].xy;
-    uvec2 b=world_uv_right[world_model.info.w&0x7fffffffu].xy;
-    precise vec2 left=vec2(model_number(a.x),model_number(a.y));
-    precise vec2 right=vec2(model_number(b.x),model_number(b.y));
-    if(world_model.eye.w>=1.0) return right;
-    if(world_model.eye.w>0.0) {
-        precise vec2 offset=left*(1.0-world_model.eye.w)+right*world_model.eye.w;
-        return offset;
-    }
-    return left;
+    // The sampler resolves animation and its dependencies once before binding
+    // this model. The resident operand is already the value for this sample.
+    uvec2 value=world_uv_left[world_model.info.z].xy;
+    return vec2(model_number(value.x),model_number(value.y));
 }
 
 ModelResult world_model_vertex(uint index, uint color_index) {
-    uint count=world_source_count();
+    uint count=world_view.source_count;
     uint stride=count*4u;
     uint at=index*4u;
     ModelVertex source=ModelVertex(world_local_vec4(at),world_local_vec4(stride+at),
@@ -180,7 +171,10 @@ ModelResult world_model_vertex(uint index, uint color_index) {
     model.eye.xy=world_model_uv_offset();
     if(!AT1_RIGID_MODEL_TRIANGLES && !UNLIT_MODEL && model.info.x==5u && (uint(world_view.xy_kind.z)&2u)!=0u) {
         precise float residual=uintBitsToFloat(world_local_word(count*18u+index));
-        precise vec4 prefix=world_local_vec4(count*19u+index*4u);
+        // Only the skinned normal prefix can start between two vec4s.
+        uint first=count*19u+index*4u;
+        precise vec4 prefix=uintBitsToFloat(uvec4(world_local_word(first),world_local_word(first+1u),
+            world_local_word(first+2u),world_local_word(first+3u)));
         for(uint column=0u;column<3u;column++) {
             precise vec4 prior=model.normal[column]*residual;
             prior=prior+model.blend[0][column]*prefix.x;

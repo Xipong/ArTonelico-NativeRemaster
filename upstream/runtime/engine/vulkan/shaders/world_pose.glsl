@@ -10,7 +10,7 @@ struct WorldView {
     vec4 tint;
     vec4 uv_transform;
     vec3 parameters;
-    uint metadata_words;
+    uint source_count;
     uvec4 floor_info;
 };
 struct WorldCamera { mat4 view; mat4 projection; };

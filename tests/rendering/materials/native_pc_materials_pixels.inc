@@ -1330,6 +1330,53 @@ void unlit_triangle_denormal_scissor_planes() {
         subnormal.depth==flushed.depth),"HiP scissor preserves the GPU denormal mode in every plane");
 }
 
+void rigid_connector_planes() {
+    using Topology=scene_source::WorldTopology;
+    if (!g_gpu.world_indirect) return;
+    for (auto topology:{Topology::triangles,Topology::strip,Topology::fan}) {
+        const auto draw=[&](bool indirect) {
+            g_gpu.world_indirect=indirect;
+            initialize(PSMCT24,width,height,PSMZ16);
+            Layer layer;layer.dx=53.f;
+            auto item=recipe(layer,PSMCT24,0x434f4eu+unsigned(topology),PSMZ16);
+            item.source.prim=(item.source.prim&~7u)|unsigned(topology);item.state.prim=item.source.prim;
+            auto mesh=std::make_shared<scene_source::WorldGeometry>(*item.source.geometry);
+            mesh->topology=topology;
+            const auto original=mesh->vertices;
+            // The strip's first survivor has odd source parity. Its two later
+            // survivors and the fan continue to address original UV/color indices.
+            const std::vector<unsigned> corners=topology==Topology::triangles ?
+                std::vector<unsigned>{0,0,1,0,1,2,3,4,5} : topology==Topology::strip ?
+                std::vector<unsigned>{0,0,2,1,4,3} : std::vector<unsigned>{0,0,1,4,2};
+            mesh->count=unsigned(corners.size());
+            for (unsigned i=0;i<mesh->count;++i) {
+                auto &v=mesh->vertices[i];v=original[corners[i]];
+                v.local[3]=float(i+1);
+                v.extra={40.f+7*i,72.f+11*i,153.f-3*i,65.f+9*i};
+                v.uv={float(i)/8,1.f-float(i)/7};
+            }
+            item.source.geometry=mesh;
+            auto model=std::make_shared<scene_source::WorldModelState>();
+            model->program=6;model->camera=model->normal=identity;model->clip={0,0,0,1000000};
+            item.source.program=model;
+            const auto owner=queue(item);
+            need(owner->mesh->rigid_triangles && owner->mesh->rigid_triangles*3<owner->mesh->count,
+                 "identical rigid XYZ are compacted independently of W and vertex attributes");
+            unlit_triangle_draws={};
+            measure_world=true;
+            const auto encoder=encode();
+            measure_world=false;
+            need(unlit_triangle_draws[indirect]>0,"connector fixture executes the chosen rigid triangle entry");
+            SC.gen->depth_owner->ensure_integer(encoder,width,height,SC.gen->depth);
+            return read(encoder,SC.gen->color,SC.gen->depth,width,height,SC.gen->depth_owner->integer);
+        };
+        const auto direct=draw(false),indirect=draw(true);
+        need(std::ranges::count(direct.color,background)<int(width*height-16) &&
+             direct.color==indirect.color && direct.exact==indirect.exact && direct.depth==indirect.depth,
+             "rigid triangle compaction preserves direct RGBA8, R32 and D32 across list, strip and fan");
+    }
+}
+
 void unlit_triangle_planes() {
     // The native chart preserves each GPU multiply/add rounding, even on
     // FMA hosts. A changed camera must invalidate the last sampled chart.
@@ -1350,6 +1397,7 @@ void unlit_triangle_planes() {
     unlit_triangle_clip_w_planes();
     unlit_triangle_scissor_planes();
     unlit_triangle_denormal_scissor_planes();
+    if (!reference_unlit_triangles) rigid_connector_planes();
     using Topology=scene_source::WorldTopology;
     const bool supports_indirect=g_gpu.world_indirect;
     for (bool indirect:{false,true}) {

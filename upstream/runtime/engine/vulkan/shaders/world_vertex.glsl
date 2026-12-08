@@ -115,7 +115,7 @@ vec4 qmap_neighbor_depth(uint index) {
 
 vec4 world_primitive_origin(uint index) {
     if(AT1_RIGID_MODEL_TRIANGLES || UNLIT_MODEL || !world_has_model() || world_model.info.x!=5u) {return world_unskinned_clip(index);}
-    uint count=world_source_count();
+    uint count=world_view.source_count;
     uint at=index*4u;
     precise vec4 local=world_local_vec4(at);
     precise float normal_w=uintBitsToFloat(world_local_word(count*4u+at+3u));
@@ -138,7 +138,7 @@ WorldVertexResult world_vertex(uint index, uint color_index) {
         result=WorldVertexResult(source.clip,source.stq,source.color*255.0,source.fog*255.0);
         result.stq=vec3(result.stq.xy*world_view.uv_transform.xy+world_view.uv_transform.zw*result.stq.z,result.stq.z);
     } else {
-        uint count=world_source_count();
+        uint count=world_view.source_count;
         result.clip=world_clip(world_local_vec4(index*4u));
         uint color=world_view.floor_info.z;
         if(!world_uniform_rgba()) {color=world_local_word(count*16u+color_index);}
@@ -159,7 +159,7 @@ WorldVertexResult world_vertex(uint index, uint color_index) {
 }
 
 float world_vertex_alpha(uint index) {
-    uint count=world_source_count();
+    uint count=world_view.source_count;
     precise float alpha=float(world_local_word(count*16u+index)>>24u);
     if(world_has_model()) {
         // Alpha does not need the position, lighting, fog or texture chart.
@@ -191,7 +191,7 @@ uint world_depth(vec4 clip) {
 bool world_model_inside(vec2 screen, float w) {
     precise vec3 test=vec3((screen-vec2(2048.0))*world_model.clip.xy,world_model.clip.z-w);
     precise vec3 limit=vec3(abs(world_model.clip.w));
-    return all(greaterThanEqual(test,-limit)) && all(lessThanEqual(test,limit));
+    return all(lessThanEqual(abs(test),limit));
 }
 
 bool projected_model_visible(uint flags,uint program,vec3 w,vec2 p,vec2 q,vec2 r) {
@@ -326,12 +326,19 @@ RasterVertex floor_vertex(uint vertex_index, float clip_z) {
     return result_vertex;
 }
 
-// The topology stream and six-word mesh record describe the same three
-// corners for admitted triangle lists, strips and fans. Project each once,
-// sharing the reciprocal between visibility, depth, snapped XY and STQ.
-RasterVertex unlit_model_triangle(uint source_index,uint vertex,uint setup,bool repeat_material) {
-    uint primitive=world_view.metadata_words+(vertex/3u)*6u;
-    uvec3 indices=uvec3(world_local_word(primitive),world_local_word(primitive+1u),world_local_word(primitive+2u));
+// HiP triangle lists, strips and fans use the immutable WorldMeshPack order.
+// The pose carries that topology alongside its existing geometry flags.
+RasterVertex unlit_model_triangle(uint vertex,uint setup,bool repeat_material,bool compact) {
+    uint triangle=vertex/3u,corner=vertex%3u;
+    uint mesh_flags=uint(world_view.xy_kind.z);
+    if (compact && (mesh_flags&256u)!=0u) {
+        uint metadata=world_view.source_count*((mesh_flags&2u)!=0u ? 23u : 18u);
+        triangle+=world_local_word(metadata+triangle*6u+5u)>>9u;
+    }
+    uint topology=(mesh_flags>>5u)&7u;
+    uint base=topology==3u ? triangle*3u : triangle;
+    uvec3 indices=uvec3(topology==5u ? 0u : base,base+1u,base+2u);
+    uint source_index=indices[corner];
     precise mat4 chart=world_view.billboard;
     precise vec4 a=model_product(chart,vec4(world_local_vec4(indices.x*4u).xyz,1.0));
     precise vec4 b=model_product(chart,vec4(world_local_vec4(indices.y*4u).xyz,1.0));
@@ -340,7 +347,13 @@ RasterVertex unlit_model_triangle(uint source_index,uint vertex,uint setup,bool 
     precise vec3 p=a.xyz*inverse.x;
     precise vec3 q=b.xyz*inverse.y;
     precise vec3 r=c.xyz*inverse.z;
-    uint corner=vertex%3u;
+    uint program=world_model.info.x;
+    uint primitive_flags=topology | (topology==4u ? (triangle&1u)<<8u : 0u);
+    if(!projected_model_visible(primitive_flags,program,vec3(a.w,b.w,c.w),p.xy,q.xy,r.xy)) {
+        RasterVertex rejected=empty_raster_vertex();
+        rejected.pos=vec4(-2.0,-2.0,-1.0,1.0);
+        return rejected;
+    }
     precise vec3 gs=(corner==0u?p:(corner==1u?q:r));
     uvec2 fixed_xy=uvec2(model_fixed(gs.x,4u),model_fixed(gs.y,4u))&uvec2(65535u);
     precise vec2 logical=(vec2(fixed_xy)-world_view.xy_kind.xy)/16.0;
@@ -352,8 +365,7 @@ RasterVertex unlit_model_triangle(uint source_index,uint vertex,uint setup,bool 
     uint origin=codes.x,z=codes[corner];
 
     uint flags=setups[setup];
-    uint program=world_model.info.x;
-    uint count=world_source_count();
+    uint count=world_view.source_count;
     uint color_index=(flags&1u)!=0u?source_index:indices.z;
     precise vec4 color=world_local_vec4(count*8u+color_index*4u);
     if(program==9u || program==10u) color=color*world_model.color;
@@ -396,8 +408,6 @@ RasterVertex unlit_model_triangle(uint source_index,uint vertex,uint setup,bool 
     RasterVertex result=vertex_in_rect(pose,clip_z,world_view.rect.xy);
     result.world_uv_bounds=repeat_bounds;
     result.world_depth_origin_plus_one=origin+1u;
-    if(!projected_model_visible(world_local_word(primitive+5u),program,vec3(a.w,b.w,c.w),p.xy,q.xy,r.xy))
-        result.pos=vec4(-2.0,-2.0,-1.0,1.0);
     return result;
 }
 
@@ -415,7 +425,8 @@ RasterVertex world_vertex_output(WorldIndex v, uint instance, uint vertex_index,
     // Each topology stream starts at local vertex zero for every mesh.
     bool discrete=!AT1_MODEL_TRIANGLES && !QMAP_BILLBOARD && world_view.xy_kind.w>=2.0;
     bool rectangle=!AT1_MODEL_TRIANGLES && world_view.xy_kind.w==1.0;
-    uint primitive=world_view.metadata_words+(vertex_index/((rectangle || discrete)?6u:3u))*6u;
+    uint metadata=world_view.source_count*((uint(world_view.xy_kind.z)&2u)!=0u ? 23u : 18u);
+    uint primitive=metadata+(vertex_index/((rectangle || discrete)?6u:3u))*6u;
     uint first_index=world_local_word(primitive);
     uint second_index=world_local_word(primitive+1u);
     uint third_index=world_local_word(primitive+2u);

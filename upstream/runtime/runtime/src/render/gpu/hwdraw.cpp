@@ -1805,7 +1805,7 @@ struct WorldUniform {
     scene_source::Matrix model{},billboard{};
     std::array<float,4> xy_kind{},tint{},uv_transform{};
     std::array<float,3> parameters{};
-    std::uint32_t metadata_words{};
+    std::uint32_t source_count{};
     // Active planes, source corners, clipped polygon vec4 offset (or the
     // constant vertex RGBA of an unmodeled billboard when xy_kind.z bit 4 is set),
     // and the immutable geometry's local word offset in its shared page.
@@ -6108,8 +6108,10 @@ live::WorldDrawParameters world_uniform(const SceneWorldDraw &draw,const live::G
             world_matrix_product(camera.view,object.particle.camera_transform),camera.projection};
     }
     state.xy_kind={float(draw.xy_offset[0]),float(draw.xy_offset[1]),
-        float(object.space==scene_source::WorldSpace::particle ? 4u :
-              object.space==scene_source::WorldSpace::world ? 1u : 0u)+float(mesh.normal_prefix)*2.f,
+        float((mesh.arity==3 && mesh.rigid_triangles*3!=mesh.count ? 256u : 0u) |
+              (unsigned(object.geometry->topology)<<5) | (mesh.normal_prefix ? 2u : 0u) |
+              (object.space==scene_source::WorldSpace::particle ? 4u :
+               object.space==scene_source::WorldSpace::world ? 1u : 0u)),
         object.geometry->topology==scene_source::WorldTopology::rectangle ? 1.f :
         object.geometry->topology==scene_source::WorldTopology::lines ||
         object.geometry->topology==scene_source::WorldTopology::line_strip ? 2.f :
@@ -6120,7 +6122,7 @@ live::WorldDrawParameters world_uniform(const SceneWorldDraw &draw,const live::G
         target.logical_w==640 && draw.setup[2]==640 && draw.setup[10]==(639u<<16) &&
         object.geometry->topology==scene_source::WorldTopology::fan && object.geometry->count==4;
     state.parameters={object.fog/255.f,float(target.w),extend ? float(object.panorama_edge) : 0.f};
-    state.metadata_words=mesh.metadata_words;
+    state.source_count=mesh.source_count;
     state.floor_info[3]=mesh.local_words;
     if (object.source.version==scene_source::qmap_version && object.space==scene_source::WorldSpace::billboard &&
         !object.program && !object.floor_plane_count) {
@@ -9015,7 +9017,7 @@ std::shared_ptr<WorldUvResident> materialize_world_uv(At1VkEncoder encoder,
         expression.resource^0x0080000000000000ull,expression.geometry->variant};
     const auto resident=LV.world_resources.get(key,object.geometry,[&] { return resident_mesh(object.geometry); });
     const auto &mesh=*resident;
-    WorldUniform state{};state.model=model;state.metadata_words=mesh.metadata_words;
+    WorldUniform state{};state.model=model;state.source_count=mesh.source_count;
     state.floor_info[3]=mesh.local_words;
     state.xy_kind[2]=float(1u|(mesh.normal_prefix ? 2u : 0u));
     program.info[2]=program.info[3]=0;
@@ -11189,7 +11191,9 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
         // matrix that can move a corner across the scissor, even when an
         // identity local pose permits the same chart on the vertex shader.
         const bool bounded_model=WorldSnapshotProjection::supports(state,sampled_program);
-        if (bounded_model && WorldSnapshotProjection::outside_bounded_model_clip(*node.mesh,state,sampled_program,clip)) {
+        if (node.mesh->arity==3 && !node.mesh->rigid_triangles && state.xy_kind[3]==0.f) {
+            reason="degenerate_rigid_mesh";
+        } else if (bounded_model && WorldSnapshotProjection::outside_bounded_model_clip(*node.mesh,state,sampled_program,clip)) {
             reason="outside_model_clip";
         } else if (node.mesh->arity==3 && state.xy_kind[3]==0.f) {
             triangle_chart=uploads.triangle_chart.sample(sampled_program.camera,state.model);
@@ -11355,7 +11359,10 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
     }
     const NativeBufferSlice *floor_corners=nullptr;
     auto uniform=!clipped && held ? world_source_parameters(preparation,triangle_chart).slice : NativeBufferSlice{};
-    auto draw_count=node.mesh->count;
+    const bool indirect=native && g_gpu.world_indirect && pc.pass_count==1;
+    // Multi-pass recorders address original primitive ranges. The single-pass
+    // rigid shader restores those ordinals from the packed mesh before shading.
+    auto draw_count=indirect && unlit_model ? 3u*node.mesh->rigid_triangles : node.mesh->count;
     if (clipped) {
         auto &floor=world_floor_clip(*node.mesh,state);
         if(floor.count<3) {
@@ -11402,7 +11409,6 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
         uv ? uv->value.slice.buffer : LV.dummy_buf,
         // A clipped floor takes the fan path before any model UV reads.
         floor_corners ? floor_corners->buffer : uv ? uv->value.slice.buffer : LV.dummy_buf};
-    const bool indirect=native && g_gpu.world_indirect && pc.pass_count==1;
     if (!indirect) {
         key.setup_offset=std::uint64_t(node.material->setup_words)*sizeof(std::uint32_t);
         key.setup_size=sizeof(node.material->setup);

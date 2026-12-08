@@ -728,6 +728,34 @@ vec4 stock_triangle_sample(uint b, vec2 uv, ivec2 size, uint flags) {
 }
 #endif
 
+#if defined(AT1_MAP_FEEDBACK) && defined(AT1_STOCK_LEVEL_ZERO)
+// The stock feedback shader always compares alpha after exact GS filtering.
+// Both filters fetch the same left texel. The linear filter walks the two
+// rows in order, with the same upper/lower interpolation as native_decoded_linear.
+vec4 ordered_level_zero(uint b, vec2 uv, ivec2 size, bool linear) {
+    precise vec2 center=linear ? uv-0.5 : uv;
+    ivec2 p=ivec2(floor(center));
+    precise vec2 f=center-vec2(p);
+    uvec2 modes=uvec2(setups[b+7u]>>24u,setups[b+7u]>>26u)&3u;
+    uvec2 bounds=uvec2(setups[b+18u],setups[b+19u]);
+    uvec2 lo=bounds&65535u, hi=bounds>>16u;
+    ivec2 last=textureSize(decoded_tex,0)-1;
+    int xl=clamp(wrap_coord(p.x,size.x,modes.x,lo.x,hi.x),0,last.x);
+    int xr=clamp(wrap_coord(p.x+1,size.x,modes.x,lo.x,hi.x),0,last.x);
+    precise vec4 top=vec4(0.0);
+    for (int row=0;row<2;++row) {
+        int y=clamp(wrap_coord(p.y+row,size.y,modes.y,lo.y,hi.y),0,last.y);
+        precise vec4 left=roundEven(texelFetch(decoded_tex,ivec2(xl,y),0)*255.0);
+        if (!linear) return left;
+        precise vec4 right=roundEven(texelFetch(decoded_tex,ivec2(xr,y),0)*255.0);
+        precise vec4 value=left+(right-left)*f.x;
+        if (row==1) return pc_round_sample(top+(value-top)*f.y);
+        top=value;
+    }
+    return top;
+}
+#endif
+
 ivec4 source_rgba(RasterVertex frag, uint b, vec3 dsx, vec3 dsy, bool field, bool covered) {
     uint flags = setups[b];
     uint modes = setups[b + 7u];
@@ -759,7 +787,9 @@ ivec4 source_rgba(RasterVertex frag, uint b, vec3 dsx, vec3 dsy, bool field, boo
             vv = frag.st.y / q * float(1u << th);
         }
 #endif
-#ifdef AT1_STOCK_MODEL_TRIANGLES
+#if defined(AT1_MAP_FEEDBACK) && defined(AT1_STOCK_LEVEL_ZERO)
+        precise vec4 t=ordered_level_zero(b,vec2(u,vv),ivec2(1u<<tw,1u<<th),(flags&F_BILINEAR)!=0u);
+#elif defined(AT1_STOCK_MODEL_TRIANGLES)
         precise vec4 t=stock_triangle_sample(b,vec2(u,vv),ivec2(1u<<tw,1u<<th),flags);
 #else
         uint mu = (modes >> 24u) & 3u;
