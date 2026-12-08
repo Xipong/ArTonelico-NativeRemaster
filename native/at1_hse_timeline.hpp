@@ -55,9 +55,15 @@ public:
             if(size<0 || (size && (!first || (first&3u) || first>kRamSize-28u*unsigned(size))))continue;
             auto group=std::make_shared<Group>();
             group->reserve(unsigned(size));
-            for(unsigned index=0;index<unsigned(size);++index) {
-                const auto address=first+28*index;
-                group->push_back(::at1::hse_source::decode_part(std::span<const std::uint8_t,28>(PS2_RAM+address,28),address));
+            if (size) {
+                constexpr unsigned part_bytes = 28;
+                const auto *source = ram_access_range(first, part_bytes * unsigned(size));
+                for (unsigned index = 0; index < unsigned(size); ++index) {
+                    const auto offset = part_bytes * index;
+                    group->push_back(::at1::hse_source::decode_part(
+                        std::span<const std::uint8_t, part_bytes>(source + offset, part_bytes),
+                        first + offset));
+                }
             }
             groups_[cel.group]=std::move(group);
         }
