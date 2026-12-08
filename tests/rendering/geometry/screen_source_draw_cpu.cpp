@@ -587,12 +587,24 @@ void check_shared_ui_ink() {
     ring.start(2048);
     std::array<std::shared_ptr<const ui::InkGeometry>,256> sources;
     auto tile=std::make_shared<ui::HighGlyph>();
+    auto other_tile=std::make_shared<ui::HighGlyph>();
     const auto make_outline=[&]() {
         auto geometry=std::make_shared<ui::InkGeometry>();
         geometry->glyphs.push_back({tile,0,0,384,384,0,0,1,1,0x80123456});
         return geometry;
     };
     for(auto &source:sources)source=make_outline();
+    // Two resident outlines share tiles, including repeated uses of a
+    // single glyph and a distinct tile near the end. Neither may keep the
+    // other's geometry or the shared glyph data alive after retirement.
+    for(unsigned i=0;i<2;++i) {
+        auto body=std::make_shared<ui::InkGeometry>();
+        body->glyphs.resize(539,{tile,0,0,384,384,0,0,1,1,0x80123456});
+        body->glyphs.push_back({other_tile,0,0,384,384,0,0,1,1,0x80010203});
+        sources[i]=std::move(body);
+    }
+    const std::weak_ptr<const ui::HighGlyph> late_tile=other_tile;
+    other_tile.reset();
     const std::weak_ptr<const ui::InkGeometry> first=sources.front();
     for(unsigned i=0;i<900;++i) {
         ui::Canvas canvas;
@@ -608,6 +620,7 @@ void check_shared_ui_ink() {
     ring.flush();
     assert(ps2::renderer::render_pending(false,{},1000)==ps2::Rendered::idle);
     assert(first.expired() && gpu::outline_draws.size()==900);
+    assert(late_tile.expired());
     for(unsigned i=0;i<900;++i)
         assert((gpu::outline_draws[i]==std::pair{int(i%700),i%129}));
 

@@ -1009,26 +1009,60 @@ struct UiAsset {
     queue::UiPayloadBudget::Credit credit;
     std::shared_ptr<const void> resource; // destroy before returning credit
     const std::uint64_t bytes;
-    std::uint64_t last_batch{}; // EE only
     UiAsset(std::shared_ptr<const void> value,std::uint64_t size)
         :resource(std::move(value)),bytes(size) {}
 };
 
 // The weak index does not keep an otherwise retired UI allocation alive.
-template<class T>
-std::shared_ptr<UiAsset> ui_asset(const std::shared_ptr<const T> &resource,std::uint64_t backing) {
-    static std::unordered_map<const T *,std::weak_ptr<UiAsset>> assets;
+template<class Item,class T,class Make>
+std::shared_ptr<Item> find_ui_asset(const std::shared_ptr<const T> &resource,Make make,
+                                   std::uint64_t serial=0) {
+    struct Entry {
+        std::weak_ptr<Item> asset;
+        std::uint64_t serial; // EE only
+    };
+    static std::unordered_map<const T *,Entry> assets;
     static unsigned insertions{};
-    if(const auto found=assets.find(resource.get());found!=assets.end())
-        if(auto item=found->second.lock())return item;
-    auto item=std::make_shared<UiAsset>(resource,sizeof(T)+backing+sizeof(UiAsset));
+    if(const auto found=assets.find(resource.get());found!=assets.end()) {
+        auto &entry=found->second;
+        // The current admission already owns this lease. Do not lock the
+        // weak pointer on every repeated glyph of an identical tile.
+        if(serial && entry.serial==serial)return {};
+        if(auto item=entry.asset.lock()) {
+            entry.serial=serial;
+            return item;
+        }
+    }
+    auto item=make();
     if(++insertions==128) {
-        std::erase_if(assets,[](const auto &entry){return entry.second.expired();});
+        std::erase_if(assets,[](const auto &entry){return entry.second.asset.expired();});
         insertions=0;
     }
-    assets.insert_or_assign(resource.get(),item);
+    assets.insert_or_assign(resource.get(),Entry{item,serial});
     return item;
 }
+
+template<class T>
+std::shared_ptr<UiAsset> ui_asset(const std::shared_ptr<const T> &resource,
+                                  std::uint64_t serial,std::uint64_t backing=0) {
+    return find_ui_asset<UiAsset>(resource,[&] {
+        return std::make_shared<UiAsset>(resource,sizeof(T)+backing+sizeof(UiAsset));
+    },serial);
+}
+
+// One immutable outline owns its distinct tiles. Its placements and fades
+// share this lease rather than rediscovering every glyph on the EE thread.
+struct UiOutlineAsset : UiAsset {
+    std::vector<std::shared_ptr<UiAsset>> tiles;
+    std::uint64_t total{}; // set by EE together with the credits
+    UiOutlineAsset(const std::shared_ptr<const at1::native_ui::InkGeometry> &ink,
+                   std::vector<std::shared_ptr<UiAsset>> glyph_tiles)
+        :UiAsset(ink,sizeof(UiOutlineAsset)+sizeof(*ink)+allocation_bytes(ink->glyphs)+allocation_bytes(glyph_tiles)),
+         tiles(std::move(glyph_tiles)) {}
+    // The geometry also references the tiles. Drop it before the tile
+    // leases return credit and may wake a waiting producer.
+    ~UiOutlineAsset(){resource.reset();}
+};
 
 // A publication acquires all its newly retained bytes in a single batch.
 // Reused leases are held before waiting; the budget knows these cannot be
@@ -1036,57 +1070,81 @@ std::shared_ptr<UiAsset> ui_asset(const std::shared_ptr<const T> &resource,std::
 class UiMemory {
     queue::UiPayloadBudget::Credit direct_;
     std::vector<std::shared_ptr<UiAsset>> assets_;
-    std::uint64_t direct_bytes_{};
-    std::uint64_t batch_{};
+    std::shared_ptr<UiOutlineAsset> outline_;
 
-    template<class T>
-    void retain(const std::shared_ptr<const T> &resource,std::uint64_t backing=0) {
-        if(!resource)return;
-        auto asset=ui_asset(resource,backing);
-        if(asset->last_batch==batch_)return;
-        asset->last_batch=batch_;
-        assets_.push_back(std::move(asset));
+    static std::uint64_t batch() {
+        static std::uint64_t next{}; // EE owner
+        if(!++next)throw std::overflow_error("UI publication serial exhausted");
+        return next;
     }
-    void collect(const at1::native_ui::Canvas &canvas) {
-        direct_bytes_=allocation_bytes(canvas.rgba)+allocation_bytes(canvas.glyphs)+
+    static void retain(std::vector<std::shared_ptr<UiAsset>> &assets,std::shared_ptr<UiAsset> asset) {
+        if(asset)assets.push_back(std::move(asset));
+    }
+    std::uint64_t collect(const at1::native_ui::Canvas &canvas) {
+        const auto direct=allocation_bytes(canvas.rgba)+allocation_bytes(canvas.glyphs)+
             allocation_bytes(canvas.ink_layers)+allocation_bytes(canvas.chrome);
-        for(const auto &glyph:canvas.glyphs)retain(glyph.glyph.high);
-        for(const auto &layer:canvas.ink_layers)
-            if(layer.ink)retain(layer.ink,allocation_bytes(layer.ink->samples));
         if(canvas.ink) {
-            retain(canvas.ink,allocation_bytes(canvas.ink->glyphs));
-            for(const auto &glyph:canvas.ink->glyphs)retain(glyph.tile);
+            // An admitted outline has no other payload resource owner.
+            outline_=find_ui_asset<UiOutlineAsset>(canvas.ink,[&] {
+                const auto serial=batch();
+                std::vector<std::shared_ptr<UiAsset>> tiles;
+                for(const auto &glyph:canvas.ink->glyphs)retain(tiles,ui_asset(glyph.tile,serial));
+                return std::make_shared<UiOutlineAsset>(canvas.ink,std::move(tiles));
+            });
+        } else {
+            const auto serial=batch();
+            for(const auto &glyph:canvas.glyphs)
+                if(glyph.glyph.high)retain(assets_,ui_asset(glyph.glyph.high,serial));
+            for(const auto &layer:canvas.ink_layers)
+                if(layer.ink)retain(assets_,ui_asset(layer.ink,serial,allocation_bytes(layer.ink->samples)));
         }
+        return direct;
     }
-    void collect(const at1::window_ui::Canvas &canvas) {
-        direct_bytes_=allocation_bytes(canvas.fills)+allocation_bytes(canvas.glyphs)+
-            allocation_bytes(canvas.images);
-        for(const auto &glyph:canvas.glyphs)retain(glyph.glyph.high);
+    std::uint64_t collect(const at1::window_ui::Canvas &canvas) {
+        const auto serial=batch();
+        for(const auto &glyph:canvas.glyphs)
+            if(glyph.glyph.high)retain(assets_,ui_asset(glyph.glyph.high,serial));
         for(const auto &image:canvas.images)
-            if(auto words=image.pixels.owner())retain(words,allocation_bytes(*words));
+            if(auto words=image.pixels.owner())retain(assets_,ui_asset(words,serial,allocation_bytes(*words)));
+        return allocation_bytes(canvas.fills)+allocation_bytes(canvas.glyphs)+allocation_bytes(canvas.images);
     }
-public:
-    explicit UiMemory(const NativeUiWork &work) {
-        static std::uint64_t next_batch{}; // EE owner
-        if(!(batch_=++next_batch))throw std::overflow_error("UI publication serial exhausted");
-        std::visit([&](const auto &canvas){collect(canvas);},work);
-        direct_bytes_+=allocation_bytes(assets_);
-        std::uint64_t fresh=direct_bytes_,reused=0;
-        for(const auto &asset:assets_) {
-            if(asset->credit.bytes())reused+=asset->bytes;
-            else fresh+=asset->bytes;
-        }
+    void reserve(std::uint64_t fresh,std::uint64_t reused) {
         g_ui_budget.reserve(fresh,reused,[&](auto wait) {
             const hitch_history::Scope pressure("ui-payload-byte-limit","ee",frame_count(),fresh,reused);
             const tail_trace::Scope stall("ee-ui-resource-wait",frame_count(),fresh);
             queue::render().flush();
             wait();
         });
-        // Reservation succeeded. No potentially throwing operation between
-        // reserving the aggregate and assigning its individual release owners.
-        direct_.adopt(g_ui_budget,direct_bytes_);
-        for(auto &asset:assets_)
+    }
+    void admit(std::uint64_t direct,const std::vector<std::shared_ptr<UiAsset>> &assets,UiOutlineAsset *outline=nullptr) {
+        std::uint64_t fresh=direct+(outline ? outline->bytes : 0),reused=0;
+        for(const auto &asset:assets) {
+            if(asset->credit.bytes())reused+=asset->bytes;
+            else fresh+=asset->bytes;
+        }
+        reserve(fresh,reused);
+        // No potentially throwing operation between reserving the aggregate
+        // and assigning its individual release owners.
+        direct_.adopt(g_ui_budget,direct);
+        if(outline) {
+            outline->total=fresh+reused-direct;
+            outline->credit.adopt(g_ui_budget,outline->bytes);
+        }
+        for(const auto &asset:assets)
             if(!asset->credit.bytes())asset->credit.adopt(g_ui_budget,asset->bytes);
+    }
+public:
+    explicit UiMemory(const NativeUiWork &work) {
+        const auto direct=std::visit([&](const auto &canvas){return collect(canvas);},work);
+        if(!outline_)admit(direct+allocation_bytes(assets_),assets_);
+        else if(!outline_->credit.bytes())admit(direct,outline_->tiles,outline_.get());
+        else {
+            // An existing outline pins all reviewed tile credits even if its
+            // previous draw retires concurrently. Reuse excludes these bytes
+            // from the exclusive large-allocation wait without walking them.
+            reserve(direct,outline_->total);
+            direct_.adopt(g_ui_budget,direct);
+        }
     }
 };
 struct QueuedUi {
