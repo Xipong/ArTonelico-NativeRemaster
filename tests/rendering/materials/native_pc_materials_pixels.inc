@@ -1057,6 +1057,7 @@ void repeat_modulate_pixels(unsigned depth_format) {
              std::ranges::count(actual.color,background)<int(width*height-16),
              "repeated 128x128 indexed model and untextured tint match general RGBA8/R32/D32");
         if (g_gpu.paired_vertex_layout && depth_format==PSMZ16 && texture==Texture::mixed && blend==Blend::replace) {
+            const auto group_program=item.source.program; // program 6 on both device routes
             for (unsigned id:{7u,9u,10u}) {
                 const auto layout=std::exchange(g_gpu.paired_vertex_layout,nullptr);
                 const auto old=draw(id);
@@ -1100,9 +1101,10 @@ void repeat_modulate_pixels(unsigned depth_format) {
             const auto draw_group=[&](bool batched) {
                 auto saved=g_gpu.paired_vertex_layout;
                 if (!batched)g_gpu.paired_vertex_layout=nullptr;
-                const auto before=prepared_vertex_draws[0];
+                const auto before=prepared_vertex_draws[0],stock_before=repeat_modulate_draws;
                 for (unsigned i=0;i<9;++i) {
                     auto member=item;
+                    member.source.program=group_program;
                     member.source.instance=0x5ac000u+i;
                     member.source.resource=0x5ac100u+i;
                     auto geometry=std::make_shared<scene_source::WorldGeometry>(*mesh);
@@ -1118,8 +1120,12 @@ void repeat_modulate_pixels(unsigned depth_format) {
                 measure_world=true;
                 const auto encoder=encode();
                 measure_world=false;
-                if (batched) need(prepared_vertex_draws[0]-before==2,
-                    "two consecutive exact poses merge nine distinct prepared meshes into two native draws");
+                const auto rows=prepared_vertex_draws[0]-before;
+                need(repeat_modulate_draws>stock_before,"the nine rigid meshes execute the repeat material");
+                need(rows==(batched && g_gpu.map_ordered_local ? 2u : 0u),
+                     "only the local-read route merges the nine meshes into two prepared draws");
+                if (batched) std::printf("RIGID_ROWS route=%s draws=%u\n",
+                                         g_gpu.map_ordered_local ? "local" : "ordinary",rows);
                 g_gpu.paired_vertex_layout=saved;
                 SC.gen->depth_owner->ensure_integer(encoder,width,height,SC.gen->depth);
                 return read(encoder,SC.gen->color,SC.gen->depth,width,height,SC.gen->depth_owner->integer);
@@ -1141,9 +1147,11 @@ void repeat_modulate_pixels(unsigned depth_format) {
                 std::vector<unsigned> sizes;captured_prepared_sizes=&sizes;
                 const auto culled=draw(6);
                 captured_prepared_sizes=nullptr;
-                need(sizes==std::vector<unsigned>{6} && all.color==culled.color &&
-                     all.depth==culled.depth && all.exact==culled.exact,
-                     "the rejected winding consumes no prepared vertices and no pixels change");
+                if (g_gpu.map_ordered_local)
+                    need(sizes==std::vector<unsigned>{6},"local-read rows omit the rejected winding");
+                else need(sizes.empty(),"the ordinary route uses resident vertices");
+                need(all.color==culled.color && all.depth==culled.depth && all.exact==culled.exact,
+                     "winding preserves all three attachment planes on the selected route");
             }
             if (g_gpu.world_indirect && g_gpu.pc_dual_source) {
                 auto colored=std::make_shared<scene_source::WorldGeometry>(*mesh);

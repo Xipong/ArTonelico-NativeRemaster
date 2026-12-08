@@ -218,6 +218,16 @@ def main():
                 or '[gpu] graphics API: Vulkan' not in log):
             raise RuntimeError(f'prefix ({fixture or "all"}) '
                                f'exit {run.returncode}\n{run.stdout}{run.stderr}')
+        if fixture == 'native-pc-materials' and 'RIGID_ROWS route=ordinary draws=0' in run.stdout.splitlines():
+            # The interlock device uses ordinary rigid vertices. Start a new device
+            # to exercise the local-read layouts and their two real Vulkan draws.
+            local = subprocess.run(args, env=selected | {'AT1_VK_PIXEL_INTERLOCK': '0'},
+                                   capture_output=True, text=True, timeout=120)
+            local_log = local.stdout + local.stderr
+            if (local.returncode or 'Validation Error' in local_log or '[at1-vulkan-validation] ERROR:' in local_log or
+                    'RIGID_ROWS route=local draws=2' not in local.stdout.splitlines()):
+                raise RuntimeError(f'local-read rigid rows exit {local.returncode}\n{local_log}')
+            output.append('RIGID_ROWS route=local draws=2 (interlock disabled)\n')
         if fixture in ('native-draw-frame', 'native-draw-physical', 'native-draw-sample'):
             verify_draw_frame(run.stdout, run.stderr)
         if fixture == 'native-unlit-triangles':
