@@ -1,7 +1,7 @@
 """Real edit/transform/export/verify, with the existing synthetic PE boundary.
 
-Only resource->audio are rerun from a supplied, previously qualified name stage.
-No translation, native compilation, game run, or claim of a rebuilt PLAYER.
+Run the production stages after a previously qualified name stage, including
+resource, audio and the authenticated effects and screen transitions.
 """
 
 import sys
@@ -11,6 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import zipfile
@@ -18,13 +19,14 @@ import zipfile
 import pytest
 import test_package_port as ep
 import test_native_resource_manifest as fixture
+import edit_native_resources as editor
 from test_native_slice_pipeline import export_args, write_zip
 
 ROOT = Path(__file__).resolve().parents[2]
 port = ep.port
 build = port.build_helper()
 EDIT_TOOLS = ('tools/edit_native_resources.py', 'tools/asset_filesystem.py')
-DISC_TOOLS = ('tools/at1_iso_root.py',)
+DISC_TOOLS = ('tools/at1_iso_root.py', 'tools/native_sources.py')
 
 
 def digest(data):
@@ -48,57 +50,57 @@ def edited_delivery(tmp_path_factory):
     os.environ.update(AGENT_RUN_DIR=str(work), AGENT_OUT_DIR=str(work))
     case = ep.ExportTests(); case.setUp()
     try:
-        producer = work/'producer'
-        for name in ('tools','native','config'):
-            shutil.copytree(ROOT/name,producer/name,ignore=shutil.ignore_patterns('__pycache__'))
-        # Authored synthetic TIM2/LZR source, not any original game asset.
-        blob, baseline, *_ = fixture.package_fixture(work/'baseline',2)
+        # The exporter fixture provides the synthetic PE and source identity.
+        # The resource tools read the original runtime adapter sources directly.
+        runtime_sources = ROOT/'upstream/runtime'
+        shutil.copytree(runtime_sources, case.project/'upstream/runtime', dirs_exist_ok=True)
+        for name in build._NATIVE_SOURCES.AUDIO_RUNTIME_ADAPTERS:
+            shutil.copyfile(runtime_sources/name, case.runtime/name)
+        setters = case.native_receipt['battle_pointer_hooks']['setter_sources']
+        for name in setters:
+            setters[name] = port.binding(case.runtime/name)
+        blob, baseline, *_ = fixture.package_fixture(work/'baseline', 2)
         (work/'baseline.at1res').write_bytes(blob)
         (work/'baseline.json').write_text(json.dumps(baseline))
         (work/'replacement.tm2').write_bytes(fixture.tim2(244))
-        script = work/'produce.py'
-        script.write_text('''import sys,json
-p,w,source,elf=map(Path,sys.argv[1:]);sys.path.insert(0,str(p/'tools'))
-import edit_native_resources as edit
-import instrument_resource_units as resource
-import instrument_audio_units as audio
-out=w/'edited'
-evidence=edit.produce(w/'baseline.at1res',w/'baseline.json',p/'config/native-resource-profile.json',[(0,w/'replacement.tm2')],out)
-(p/'config/native-resource-package.json').write_bytes((out/'native-resource-package.json').read_bytes())
-(p/'native/at1_resource_manifest.hpp').write_bytes((out/'at1_resource_manifest.hpp').read_bytes())
-resource.instrument(source,w/'resource',elf)
-audio.instrument(w/'resource',w/'audio',elf,audio.snapshot(w/'resource',elf))
-''')
-        result = subprocess.run([sys.executable,str(script),str(producer),str(work),str(predecessor),str(elf)],capture_output=True,text=True,timeout=120)
-        assert result.returncode == 0,result.stdout+result.stderr
-        native_files=(*port.SLICE_NATIVE_FILES,*port.SYSTEM_NATIVE_FILES,*port.TEXTURE_LABEL_NATIVE_FILES)
-        for name in native_files:
-            data=(producer/'native'/name).read_bytes()
-            ep.put(case.project,'native/'+name,data)
-            staged = port.runtime_native_path(name)
-            if staged != 'native/' + name:
-                ep.put(case.runtime, staged, data)
-        # Full source closure is obtained from the actual current producer.
-        slice_tools=port.SLICE_TOOLS
-        for name in (*slice_tools,*build.texture_label_source_files(producer),*EDIT_TOOLS,
-                     'config/native-resource-package.json','tools/input_source_profiles.py'):
-            ep.put(case.project,name,(producer/name).read_bytes())
-        for name in (*port.ADX_SOURCES,'host/main.cpp','host/music_capture_file.hpp','runtime/src/system.cpp','CMakeLists.txt'):
-            ep.put(case.runtime,name,(ROOT/'upstream/runtime'/name).read_bytes())
-        case.runtime_identity=case.bind_source(case.runtime,'runtime-text-binding')
-        native={'elf_sha256':port.RESOURCE_ELF_SHA,'generated':str(work/'audio'),
-                'resource_manifest':build.resource_manifest_binding(case.project),
-                'canonical_native_sources':{n:build.digest(case.project/n) for n in build.SLICE_NATIVE_SOURCES}}
-        for mode in ('resource', 'audio'):
-            native[mode+'_hooks']={'script':build.file_binding(case.project/('tools/instrument_'+mode+'_units.py')),
-                'receipt':build.file_binding(work/'audio'/build.SLICE_RECEIPTS[mode])}
-        native['native_slices']=build.validate_slice_receipts(work/'audio',case.runtime,native,case.project)
-        case.native_receipt.update({k:native[k] for k in ('resource_hooks','audio_hooks','native_slices','generated','elf_sha256','resource_manifest')})
-        case.native_receipt.setdefault('canonical_native_sources',{}).update({'native/'+n:port.digest(case.project/('native/'+n)) for n in native_files})
-        case.native_receipt.update(runtime_source=case.runtime_identity,runtime_revision=case.runtime_identity['revision'])
-        case.native_receipt['build_driver']={'path':str(case.project/'tools/build_windows.py'),**port.binding(case.project/'tools/build_windows.py')}
-        case.native_receipt['text_hooks']['script']={'path':str(case.project/'tools/instrument_text_units.py'),**port.binding(case.project/'tools/instrument_text_units.py')}
-        ep.json_put(case.nb,'build-receipt.json',case.native_receipt)
+        edited = work/'edited'
+        editor.produce(work/'baseline.at1res', work/'baseline.json',
+                       case.project/'config/native-resource-profile.json',
+                       [(0, work/'replacement.tm2')], edited)
+        selection = 'config/native-resource-package.json'
+        manifest = 'native/at1_resource_manifest.hpp'
+        shutil.copyfile(edited/'native-resource-package.json', case.project/selection)
+        shutil.copyfile(edited/'at1_resource_manifest.hpp', case.project/manifest)
+        mirror = build.SLICE_NATIVE_SOURCES[manifest]
+        if mirror != manifest:
+            shutil.copyfile(case.project/manifest, case.runtime/mirror)
+        receipt = case.native_receipt
+        receipt['canonical_native_sources'][manifest] = port.digest(case.project/manifest)
+        receipt['resource_manifest'] = build.resource_manifest_binding(case.project)
+        generated = work/'generated'
+        stages = build.NATIVE_TRANSFORMS
+        start = next(i+1 for i,(mode,_) in enumerate(stages) if mode=='name_text')
+        name_stage = work/'name-stage'
+        shutil.copytree(predecessor, name_stage)
+        for mode, filename, source, output in build.native_stage_paths(name_stage, generated, stages[start:]):
+            script = case.project/'tools'/('instrument_'+mode+'_units.py')
+            binding = None if mode in build.NATIVE_API_TRANSFORMS else work/(mode+'-hooks-binding.json')
+            build.run_native_stage(mode, script, source, output, elf, filename, binding,
+                                   lambda command: subprocess.run(command, cwd=case.project, check=True),
+                                   runtime=case.runtime)
+        for mode, filename in stages:
+            hook = receipt[mode+'_hooks']
+            path = generated/filename
+            hook['receipt'] = {'path': str(path), **port.binding(path)}
+            if 'binding' in hook:
+                sidecar = Path(hook['binding']['path']).name
+                target = generated/sidecar
+                shutil.copyfile(work/sidecar, target)
+                hook['binding'] = {'path': str(target), **port.binding(target)}
+        receipt['generated'] = str(generated)
+        receipt['ui_source_profile'] = build.validate_ui_profile_receipt(generated, receipt, case.project)
+        receipt['native_slices'] = build.validate_slice_receipts(generated, case.runtime, receipt, case.project)
+        case.rebind_runtime_receipt()
         yield case,work/'edited'
     finally:
         case.doCleanups()
@@ -118,10 +120,13 @@ def test_edited_resource_actual_delivery_and_helper_negatives(edited_delivery,pl
     assert port.verify_archive(good)['kind']==('player' if player else 'source')
     provenance=manifest['provenance']
     assert provenance['resource_manifest']['package']['format']=='at1-native-resources-edited-v1'
-    assert set(EDIT_TOOLS)<=provenance['native_slice_tools'].keys()
+    helpers = (*EDIT_TOOLS, *DISC_TOOLS)
+    tool_bindings = {name: port.binding(case.project/name) for name in helpers}
+    assert {name: provenance['native_slice_tools'][name] for name in helpers} == tool_bindings
     if player:
         assert provenance['native_resources']['producer']==port.binding(case.project/EDIT_TOOLS[0])
-        assert set(EDIT_TOOLS)<=provenance['native_slices']['resource']['adapter_sources'].keys()
+        adapters = provenance['native_slices']['resource']['adapter_sources']
+        assert {name: adapters[name] for name in helpers} == {name: pin['sha256'] for name,pin in tool_bindings.items()}
         with zipfile.ZipFile(good) as archive: wrong_files={n:archive.read(n) for n in archive.namelist()}
         wrong=json.loads(wrong_files['package-manifest.json'])
         wrong['provenance']['native_resources']['producer']=port.binding(case.project/'tools/build_native_resources.py')
@@ -131,7 +136,7 @@ def test_edited_resource_actual_delivery_and_helper_negatives(edited_delivery,pl
             for name,content in wrong_files.items():archive.writestr(name,content)
         with pytest.raises(ValueError,match='native resource archive'):
             port.verify_archive(wrong_zip)
-    for helper in (*EDIT_TOOLS, *DISC_TOOLS):
+    for helper in helpers:
         for mutation in ('missing','drift'):
             with zipfile.ZipFile(good) as archive:files={n:archive.read(n) for n in archive.namelist()}
             m=json.loads(files['package-manifest.json']);p=m['provenance']
@@ -148,7 +153,10 @@ def test_edited_resource_actual_delivery_and_helper_negatives(edited_delivery,pl
             bad=case.root/'edited-bad.zip'
             with zipfile.ZipFile(bad,'w',compression=zipfile.ZIP_DEFLATED) as archive:
                 for name,content in files.items():archive.writestr(name,content)
-            with pytest.raises(ValueError,match='native (slice|resource archive)'):
+            rejection = 'native (slice|resource archive)'
+            if not player and helper in port.COMPONENT_TOOLS:
+                rejection += '|archive component game-data tool binding mismatch: ' + re.escape(helper) + '$'
+            with pytest.raises(ValueError,match=rejection):
                 port.verify_archive(bad)
 
 
