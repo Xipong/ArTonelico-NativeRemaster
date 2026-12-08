@@ -1,4 +1,5 @@
 #include "at1_display_resources.hpp"
+#include "at1_dialogue_scene.hpp"
 #include "at1_field_camera.hpp"
 #include "at1_native_capture_source.hpp"
 #include "at1_scene_epoch.hpp"
@@ -212,7 +213,13 @@ bool draw_battle_numbers(const at1::native_ui::CanvasTarget &,const at1::battle_
     ui_draws.emplace_back("numbers");
     return true;
 }
-bool dialogue_scope(at1::dialogue_scene::Edge edge,const at1::dialogue_scene::Ticket &) {
+bool observe_dialogue_edges{};
+std::vector<std::pair<at1::dialogue_scene::Edge,at1::dialogue_scene::Ticket>> dialogue_edges;
+bool dialogue_scope(at1::dialogue_scene::Edge edge,const at1::dialogue_scene::Ticket &ticket) {
+    if(observe_dialogue_edges) {
+        dialogue_edges.emplace_back(edge,ticket);
+        return true;
+    }
     assert(edge==at1::dialogue_scene::Edge::cancel);
     ++cancelled_dialogues;
     return false;
@@ -493,6 +500,40 @@ void owned_world_journal() {
     for(unsigned i=0;i<count;++i) {
         const std::vector<std::uint8_t> expected{std::uint8_t(i),std::uint8_t(i>>8),0x42,0x80};
         assert(gpu::queued_image_bytes[i]==expected && gpu::queued_image_materials[i]==i+7);
+    }
+}
+
+void owned_dialogue_edges() {
+    namespace dialogue=at1::dialogue_scene;
+    auto &ring=queue::render();
+    ring.start(4,true);
+    queue::role()=queue::Role::Emulation;
+    g_options.widescreen=true;
+    ::at1::camera::publish_x_scale(::at1::camera::x_scale({16,9}));
+    gpu::observe_dialogue_edges=true;
+    const dialogue::Placement placement{{8,40,226,150},-54,8};
+    constexpr unsigned count=64;
+    const auto first_serial=dialogue::producer::serial;
+    ring.hold();
+    for(unsigned i=0;i<count;++i) {
+        dialogue::begin(1,0x1000,0x2000,placement);
+        assert(dialogue::producer::open.ticket.serial==first_serial+i+1);
+        if(i%3!=2)dialogue::admit_body(1,0x1000,0x2000,i%3==0);
+        dialogue::leave(0x1000,1,0x2000,true);
+        assert(!dialogue::producer::open.ticket.serial);
+    }
+    // Both endpoints of every scope must survive the nominal bus limit.
+    assert(ring.empty() && gpu::dialogue_edges.empty());
+    ring.flush();
+    assert(ps2::renderer::render_pending(false,{},1000)==Rendered::idle);
+    assert(ring.empty() && gpu::dialogue_edges.size()==count*2);
+    for(unsigned i=0;i<count;++i) {
+        const auto &[begin,ticket]=gpu::dialogue_edges[2*i];
+        const auto &[finish,closed]=gpu::dialogue_edges[2*i+1];
+        const auto expected=i%3==0 ? dialogue::Edge::finish :
+            i%3==1 ? dialogue::Edge::finish_empty_body : dialogue::Edge::cancel;
+        assert(begin==dialogue::Edge::begin && finish==expected &&
+               ticket==closed && ticket.serial==first_serial+i+1);
     }
 }
 
@@ -1158,6 +1199,7 @@ int main(int argc,char **argv) {
     if (std::string_view(argv[1])=="masked") {masked_material(false);masked_material(true);return 0;}
     if (std::string_view(argv[1])=="images") {queued_images();return 0;}
     if (std::string_view(argv[1])=="world-journal") {owned_world_journal();return 0;}
+    if (std::string_view(argv[1])=="dialogue-journal") {owned_dialogue_edges();return 0;}
     if (std::string_view(argv[1])=="inline") {check_inline_screen_and_numbers();return 0;}
     if (std::string_view(argv[1])=="atlas") {check_inline_screen_atlas();return 0;}
     if (std::string_view(argv[1])=="fan") {check_queued_screen_fan();return 0;}

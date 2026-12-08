@@ -1757,7 +1757,11 @@ bool render_dialogue(at1::dialogue_scene::Edge edge,const at1::dialogue_scene::T
 bool submit_dialogue(at1::dialogue_scene::Edge edge,const at1::dialogue_scene::Ticket &ticket) {
     if (!queue::active())return render_dialogue(edge,ticket,false);
     if (queue::role()!=queue::Role::Emulation)return false;
-    return queue::render().try_post({queue::kNativeDialogue, 0, std::uint32_t(edge), ticket});
+    // A begin that was admitted must have its exact finish/cancel delivered.
+    // The guest cannot retry a closing edge after leaving the source scope.
+    // These are ordered required commands, not optional effect admission.
+    queue::render().post({queue::kNativeDialogue, 0, std::uint32_t(edge), ticket});
+    return true;
 }
 
 bool submit_native_ui(at1::native_ui::Canvas canvas) {
