@@ -9427,10 +9427,9 @@ public:
     // Bound W over the resident mesh's local XYZ box before preparing the draw.
     // This uses neither screen coordinates nor a reciprocal, so negative W
     // and the GS fixed-point wrap need no special cases.
-    static bool outside_model_clip(const WorldMesh &mesh,const WorldUniform &state,
+    static bool outside_bounded_model_clip(const WorldMesh &mesh,const WorldUniform &state,
             const WorldModelUniform &model,const std::array<unsigned,4> &scissor) {
-        if (!mesh.finite_depth_positions || !bounded(mesh.bounds[0]) || !bounded(mesh.bounds[1]) ||
-            !supports(state,model)) return false;
+        if (!mesh.finite_depth_positions || !bounded(mesh.bounds[0]) || !bounded(mesh.bounds[1])) return false;
         double low=0,high=0,magnitude=0;
         for (unsigned col=0;col<4;++col) {
             double coefficient=0,absolute=0;
@@ -11186,11 +11185,15 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
         // Both raster routes apply HiP clipping before material or sampled
         // UV evaluation. Keep draw diagnostics available for rejected owners.
         const char *reason=nullptr;
-        if (WorldSnapshotProjection::outside_model_clip(*node.mesh,state,sampled_program,clip)) {
+        // A GPU may flush subnormal positions to zero. With an unbounded
+        // matrix that can move a corner across the scissor, even when an
+        // identity local pose permits the same chart on the vertex shader.
+        const bool bounded_model=WorldSnapshotProjection::supports(state,sampled_program);
+        if (bounded_model && WorldSnapshotProjection::outside_bounded_model_clip(*node.mesh,state,sampled_program,clip)) {
             reason="outside_model_clip";
         } else if (node.mesh->arity==3 && state.xy_kind[3]==0.f) {
             triangle_chart=uploads.triangle_chart.sample(sampled_program.camera,state.model);
-            if (triangle_chart && WorldSnapshotProjection::supports(state)) {
+            if (bounded_model && triangle_chart && WorldSnapshotProjection::supports(state)) {
                 const auto bounds=WorldSnapshotProjection(*triangle_chart).rigid_bounds(full,state,*node.mesh);
                 if (!bounds.area() || WorldSnapshotProjection::outside_clipped_scissor(
                         *triangle_chart,sampled_program.clip,full,state,*node.mesh)) reason="outside_triangle_scissor";

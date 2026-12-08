@@ -1290,6 +1290,46 @@ void unlit_triangle_scissor_planes() {
     }
 }
 
+void unlit_triangle_denormal_scissor_planes() {
+    constexpr unsigned w=width*16,h=height*16;
+    const auto render_corner=[](float x) {
+        initialize(PSMCT32,w,h,PSMZ16);
+        auto item=recipe(Layer{},PSMCT32,0x44454e,PSMZ16);
+        item.state.ctx[0].scissor=32u|(63ull<<16)|(47ull<<48);
+        auto mesh=std::make_shared<scene_source::WorldGeometry>(*item.source.geometry);
+        for (unsigned i=0;i<mesh->count;++i) {
+            auto &v=mesh->vertices[i];
+            v.local={x,v.uv[0],v.uv[1],1};
+            v.extra={85,100,145,127};
+        }
+        item.source.geometry=mesh;
+        auto model=std::make_shared<scene_source::WorldModelState>();
+        model->program=7;model->normal=identity;
+        model->camera={{{0x1p127f,0,0,0},{0.75f,0,0,0},{0,8,0,0},{32,12,400,1}}};
+        model->clip={0,0,1,1};
+        item.source.program=std::move(model);
+        queue(item);world_raster_draws=0;measure_world=true;
+        const auto encoder=encode();
+        measure_world=false;
+        auto &target=*SC.gen;
+        target.depth_owner->ensure_integer(encoder,w,h,target.depth);
+        const auto pixels=read(encoder,target.color,target.depth,w,h,target.depth_owner->integer);
+        need(world_raster_draws>0,"unbounded HiP chart leaves scissor rejection to the GPU");
+        return pixels;
+    };
+    // Input flushing maps X to [32,32.75]. Preserving the input shifts
+    // the entire mesh 1.5 logical pixels beyond the left scissor edge.
+    const auto flushed=render_corner(0.f),subnormal=render_corner(-0x1.8p-127f);
+    need(std::ranges::any_of(flushed.color,[](auto c){return c!=background;}) &&
+         std::ranges::any_of(flushed.exact,[](auto z){return z!=0;}) &&
+         std::ranges::any_of(flushed.depth,[](auto z){return z!=0;}),"flushed HiP input covers all three planes");
+    const bool preserved=std::ranges::all_of(subnormal.color,[](auto c){return c==background;}) &&
+        std::ranges::all_of(subnormal.exact,[](auto z){return z==0;}) &&
+        std::ranges::all_of(subnormal.depth,[](auto z){return z==0;});
+    need(preserved || (subnormal.color==flushed.color && subnormal.exact==flushed.exact &&
+        subnormal.depth==flushed.depth),"HiP scissor preserves the GPU denormal mode in every plane");
+}
+
 void unlit_triangle_planes() {
     // The native chart preserves each GPU multiply/add rounding, even on
     // FMA hosts. A changed camera must invalidate the last sampled chart.
@@ -1309,6 +1349,7 @@ void unlit_triangle_planes() {
     unlit_line_bounds_planes();
     unlit_triangle_clip_w_planes();
     unlit_triangle_scissor_planes();
+    unlit_triangle_denormal_scissor_planes();
     using Topology=scene_source::WorldTopology;
     const bool supports_indirect=g_gpu.world_indirect;
     for (bool indirect:{false,true}) {
