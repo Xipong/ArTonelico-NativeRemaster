@@ -4,6 +4,10 @@ from instrument_scene_units import block, sha
 
 OWNER = 'ps2::at1_battle_targets::'
 SPANS = {
+    'unit_0034.cpp': (
+        (0x1d35dc, 0x1d368c, '454a23411ba48d24b39e12c75122d093c202bdd97f2e2edbd21487cb33370779', 'cf9d581a016cf49421703162381579a1f9eb4ddca822253679ece346ccd22b2a'),
+        (0x1d368c, 0x1d3710, '9e64e9b11fa1c8c4da75afd1cf7bd7e8adbdf3205d1d6a3f525155d002df6e79', '3463957e77151c8cf03368c0be39afff9e5b1653da17fa8c2316f1f42ee2c35e'),
+    ),
     'unit_0038.cpp': (
         (0x1e15fc, 0x1e19cc, '7f312be9bf0a747195d9c9143d22778b65cb81fd53fbf93ece135b24ab86f4c2', 'aabfd70cba2a5216a1fbc892043d4e0911381dffeb8a2d4bfe1e80c4071e2d53'),
     ),
@@ -32,17 +36,28 @@ def after_label(source, pc, operations):
 
 
 def instrument(source, unit):
-    if unit == 'unit_0038.cpp':
+    if unit == 'unit_0034.cpp':
+        # Both successful ID assignments are used: allocator-chosen and
+        # explicitly authored. Reassigning the same live ID is a no-op.
+        for lo, hi, reg in ((0x1d35dc, 0x1d368c, 15), (0x1d368c, 0x1d3710, 5)):
+            original = block(source, lo, hi)
+            write = f'st32((c.r[4].w[0] + 36u), c.r[{reg}].w[0]);'
+            source = replace_once(source, original, replace_once(original, write,
+                    f'{OWNER}assign_combatant_id(c.r[4].w[0], c.r[{reg}].w[0]);'))
+    elif unit == 'unit_0038.cpp':
         # s20 is the retail -1 sentinel until the action passes admission.
         # It is unused thereafter. s21 is retained only for a target side
         # check when recording the finishing blow.
-        source = after_label(source, 0x1e16dc, """    set32(c.r[20], ld32(c.r[18].w[0] + 36u));
+        source = after_label(source, 0x1e16dc, f"""    set32(c.r[20], ld32(c.r[18].w[0] + 36u));
+    c.r[20].w[1] = {OWNER}effect_incarnation(c.r[19].w[0], c.r[20].w[0]);
     if (c.r[21].w[0]) set32(c.r[21], 1u + ld32(c.r[21].w[0] + 32u));
 """)
         source = after_label(source, 0x1e192c, f"""    if (c.r[20].sw[0] < 0) {{
         // A checkpoint inside a pre-fix action still holds the retail sentinel.
         c.r[20].sd[0] = ps2::at1_battle_initiative::encounter.acting(c.r[19].w[0]);
     }}
+    if (c.r[20].w[1] && c.r[20].w[1] != {OWNER}effect_incarnation(
+            c.r[19].w[0], c.r[20].w[0])) goto L_001E1998;
     set32(c.r[18], {OWNER}current_actor(c.r[19].w[0], c.r[20].sw[0], c.r[18].w[0]));
     if (!c.r[18].w[0]) goto L_001E1998;
     set32(c.r[15], ld32(c.r[18].w[0] + 32u));
@@ -54,19 +69,12 @@ def instrument(source, unit):
         source = after_label(source, 0x213ce0, f'''    set32(c.r[19], {OWNER}effect_recipient(c.r[17].w[0], c.r[19].w[0]));
     if (!c.r[19].w[0]) goto L_00213F24;
 ''')
-        # The last presenter is only used for its team and action kind
-        # after all 23 lanes run. Keep the descriptor in its callee-saved
-        # register. Earlier checkpoints contain an ordinary EE address.
-        source = after_label(source, 0x213e60, """    if (c.r[23].w[0]) {
-        c.r[23].d[0] = (1ull << 63) | (std::uint64_t(ld32(c.r[23].w[0] + 32u)) << 16)
-                         | ld16(c.r[23].w[0] + 598u);
-    }
-""")
+        source = after_label(source, 0x213e60,
+                f'    if (c.r[23].w[0]) c.r[23].d[0] = {OWNER}retain_effect_source(c.r[23].w[0]);\n')
         final = block(source, 0x213f28, 0x213f80)
-        final2 = replace_once(final, 'ld16((c.r[23].w[0] + 598u))',
-                             'c.r[23].sd[0] < 0 ? c.r[23].w[0] : ld16(c.r[23].w[0] + 598u)')
-        final2 = replace_once(final2, 'ld32((c.r[23].w[0] + 32u))',
-                             'c.r[23].sd[0] < 0 ? c.r[23].w[0] >> 16 : ld32(c.r[23].w[0] + 32u)')
+        load_kind = '    c.r[6].sd[0] = static_cast<std::int16_t>(ld16((c.r[23].w[0] + 598u)));'
+        final2 = replace_once(final, load_kind, f'    {OWNER}final_effect_source(c);')
+        final2 = replace_once(final2, 'set32(c.r[5], ld32((c.r[23].w[0] + 32u)));  ', '')
         source = replace_once(source, final, final2)
     elif unit == 'unit_0045.cpp':
         # Each level retains the row but the nested effect can remove a

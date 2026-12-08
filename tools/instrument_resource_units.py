@@ -774,6 +774,8 @@ RESOURCE_HOOKS = {f"{LOADER['loader_start']:08X}":'select the installed logical 
        for _, lo, _, _, _ in ACTOR_MEMBERSHIP_SPANS},
     **{f'{pc:08X}':'first matching actor in native registration order' for pc in SCENE_QUERIES},
     '001C7934':'native NPC interaction search and action setup after original room-trigger priority',
+    '001D3674':'record a new combatant for an automatically assigned effect row',
+    '001D3700':'record a new combatant for a script-assigned effect row',
     '001E192C':'complete the admitted battle action for the same actor across roster replacement',
     '00213CE0':'keep the scheduled effect recipient across synchronous combatant replacement',
     '002161D4':'keep the summoner when selecting and issuing additional reinforcements',

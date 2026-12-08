@@ -20,7 +20,7 @@ from artonelico_resources import parse_evd
 # Rendering and unrelated setup services are outside this replay. All roster
 # selection, removal, compaction, insertion and dispatch code runs from AOT.
 SPANS = {
-    '0034': ((0x1d2c30, 0x1d32a8), (0x1d35dc, 0x1d368c),
+    '0034': ((0x1d2c30, 0x1d32a8), (0x1d35dc, 0x1d3710),
              (0x1d3710, 0x1d3778), (0x1d385c, 0x1d3968), (0x1d3c98, 0x1d3de8)),
     '0038': ((0x1e15fc, 0x1e19cc),),
     '0039': ((0x1e6edc, 0x1e6f20), (0x1e7b18, 0x1e7b58)),
