@@ -862,6 +862,52 @@ void indirect_sections_pixels() {
 }
 
 
+void stock_model_address_pixels() {
+    initialize(PSMCT32);
+    // Program 8 with zero UV scroll and finite integral ST has the same
+    // vertices as program 6. It exercises the general model and stock sampler.
+    // Cross both triangles with negative ST, repeated periods and region edges.
+    for (unsigned filters=0;filters<3;++filters) for (unsigned mu=0;mu<4;++mu) for (unsigned mv=0;mv<4;++mv) {
+        Layer layer;layer.image=at1_tim2_transfer::kNativeSourceBit|0x50434d4030ull;
+        layer.texels={0x10392711u,0x40713531u,0x79205241u,0x80542763u};
+        layer.blend=Blend::over;layer.linear=filters!=0;layer.alpha_test=filters==2;layer.reference=65;
+        auto item=recipe(layer,PSMCT32,0x5102);
+        auto geometry=std::make_shared<scene_source::WorldGeometry>(*item.source.geometry);
+        for (auto &vertex:geometry->vertices) {
+            vertex.uv={4*vertex.uv[0]-1,4*vertex.uv[1]-2};
+            vertex.extra={128,128,128,128};
+        }
+        item.source.geometry=geometry;
+        // Region clamp U pins the high side, V the low side. Region repeat
+        // uses different AND/OR masks on the two axes.
+        const unsigned ulo=mu==2 ? 1 : 0,uhi=1,vlo=mv==2 ? 0 : 1,vhi=0;
+        item.state.ctx[0].clamp=mu|(mv<<2)|(std::uint64_t(ulo)<<4)|(std::uint64_t(uhi)<<14)|
+            (std::uint64_t(vlo)<<24)|(std::uint64_t(vhi)<<34);
+        const auto draw=[&](unsigned id) {
+            auto model=std::make_shared<scene_source::WorldModelState>();
+            model->program=id;model->camera=model->normal=identity;
+            model->clip={0,0,0,1000000};model->color={1,1,1,1};
+            item.source.program=std::move(model);
+            item.source.instance=0x5100+id;
+            const auto before=stock_unlit_draws;
+            queue(item);measure_world=true;
+            const auto encoder=encode();
+            measure_world=false;
+            if (g_gpu.pc_dual_source) need((stock_unlit_draws!=before)==(id==6),
+                "the two model programs executed their distinct stock fragment paths");
+            SC.gen->depth_owner->ensure_integer(encoder,width,height,SC.gen->depth);
+            return read(encoder,SC.gen->color,SC.gen->depth,width,height,SC.gen->depth_owner->integer);
+        };
+        const auto reference=draw(8),actual=draw(6);
+        need(actual.color==reference.color && actual.exact==reference.exact &&
+             std::ranges::equal(std::as_bytes(std::span(actual.depth)),std::as_bytes(std::span(reference.depth))),
+             "stock triangle GS address modes retain exact RGBA8, R32 and D32");
+        if (!layer.alpha_test) need(std::ranges::any_of(actual.color,[](auto color) { return color!=background; }),
+                                   "stock triangle sampler rasterized the comparison geometry");
+    }
+    std::puts("PASS unlit HiP stock sampler matches every GS address pair for point, hardware and alpha-tested bilinear.");
+}
+
 void model_pixels() {
     constexpr unsigned source_color_program=6,material_fade_program=9;
     for (unsigned program:{source_color_program,material_fade_program}) for (bool textured:{false,true}) {
@@ -2640,6 +2686,7 @@ void pixels() {
     atlas_framebuffer_only_coverage();
     textured_alpha_comparisons();
     model_pixels();
+    stock_model_address_pixels();
     std::puts("PASS PC materials: CT24/CT32 blends, cutouts, zero-alpha depth, crossing depths and accumulated layers.");
 }
 
