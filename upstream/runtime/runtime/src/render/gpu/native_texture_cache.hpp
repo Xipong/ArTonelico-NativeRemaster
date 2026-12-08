@@ -88,7 +88,7 @@ public:
         return result;
     }
 
-    std::optional<qmap_alpha_support::Bounds> support(const qmap_alpha_support::Chart &chart) const {
+    std::optional<qmap_alpha_support::AtlasFootprint> support(const qmap_alpha_support::Chart &chart) const {
         return support_.support(chart);
     }
 };

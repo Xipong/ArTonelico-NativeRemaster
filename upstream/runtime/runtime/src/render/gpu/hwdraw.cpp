@@ -1803,7 +1803,7 @@ struct WorldMaterial {
     pc_material::AlphaRange atlas_alpha;
     std::optional<qmap_alpha_support::Chart> qmap_chart;
     std::shared_ptr<const scene_source::WorldGeometry> qmap_geometry;
-    std::optional<qmap_alpha_support::LocalFootprint> qmap_support;
+    std::unique_ptr<const qmap_alpha_support::LocalCoverage> qmap_support;
     SceneBuffer buffer;
     std::uint32_t setup_words{};
     // Source-pixel constants are only bound for this exact decoded lease.
@@ -10904,7 +10904,7 @@ bool field_rectangle_chart(const WorldDrawParameters &state,const scene_source::
 
 bool apply_world_coverage(WorldPaint &paint,const WorldInstance &node,const pc_material::Material &material,
         const SceneWorldDraw &draw,const WorldDrawParameters &state,
-        const scene_source::Camera &camera) noexcept {
+        const scene_source::Camera &camera,qmap_alpha_support::RasterCoverage &coverage) noexcept {
     constexpr scene_source::Matrix identity{{{1,0,0,0},{0,1,0,0},{0,0,1,0},{0,0,0,1}}};
     constexpr scene_source::Basis billboard{identity[0],identity[1],identity[2]};
     // The scissor trims raster work on the two native opacity outcomes. It
@@ -10925,8 +10925,18 @@ bool apply_world_coverage(WorldPaint &paint,const WorldInstance &node,const pc_m
        sample.geometry!=owner.qmap_geometry || sample.uv_transform!=std::array{1.f,1.f,0.f,0.f} ||
        sample.space!=scene_source::WorldSpace::billboard || sample.model!=identity ||
        sample.source.billboard!=billboard || sample.program || sample.floor_plane_count || state.parameters[2]!=0.f)return true;
-    paint.scissor=qmap_alpha_support::project(*owner.qmap_support,state.billboard[3],camera,state.rect,
-                                             state.parameters[1],state.xy_kind,paint.scissor);
+    const auto &asset=*owner.qmap_support;
+    if(!asset.count)return false;
+    const auto crop=[&](const auto &bounds) {
+        return qmap_alpha_support::project({bounds,asset.outer.original},state.billboard[3],camera,state.rect,
+                                           state.parameters[1],state.xy_kind,paint.scissor);
+    };
+    paint.scissor=crop(asset.outer.support);
+    if(asset.count==2) {
+        coverage=qmap_alpha_support::raster_coverage(crop(asset.regions[0]),crop(asset.regions[1]),paint.scissor);
+        if(!coverage.count)return false;
+        if(coverage.count==1)paint.scissor=coverage.strips[0];
+    }
     return paint.scissor[2] && paint.scissor[3];
 }
 
@@ -11052,7 +11062,8 @@ bool prepare_local_roster(WorldPaint &paint,const WorldInstance &node,const Nati
 std::optional<bool> record_ordered_coverage(WorldPath path,At1VkEncoder encoder,SceneRenderPass &pass,Gen &target,
         const WorldInstance &node,const WorldDrawParameters &state,const pc_material::Material &material,WorldPaint &paint,
         At1VkTexture color,At1VkTexture floating,unsigned vertices,unsigned instances,
-        bool physical,const auto &write_bounds,const NativeBufferSlice &pose,SceneBindings &bindings) {
+        bool physical,const auto &write_bounds,const NativeBufferSlice &pose,SceneBindings &bindings,
+        const qmap_alpha_support::RasterCoverage &coverage) {
     using Gate=pc_material::Gate;
     auto &depth=*target.depth_owner;
     const auto &a=material.passes[0],&b=material.passes[1];
@@ -11115,7 +11126,14 @@ std::optional<bool> record_ordered_coverage(WorldPath path,At1VkEncoder encoder,
         stock,!depth.exact_float_view,false,repeat);
     if (!pipeline)return false;
     pass.audit_object(node,depth,material,&paint,vertices,instances,"ordered_coverage");
-    if (!pass.record_covered_field(encoder,target_views,input,pipeline,paint,vertices))return false;
+    if(coverage.count>1) {
+        const auto outer=paint.scissor;
+        for(const auto &strip:std::span(coverage.strips).first(coverage.count)) {
+            paint.scissor=strip;
+            if(!pass.record_covered_field(encoder,target_views,input,pipeline,paint,vertices))return false;
+        }
+        paint.scissor=outer;
+    } else if(!pass.record_covered_field(encoder,target_views,input,pipeline,paint,vertices))return false;
     if (scratch)mark_world_depth(depth,node,paint,write_bounds);
     return true;
 }
@@ -11126,7 +11144,8 @@ bool record_prepared_world(At1VkEncoder encoder,SceneRenderPass &world_pass,
         const scene_source::Camera &sample_camera,bool room_visible,bool physical,const auto &write_bounds,const auto &own_raster) {
     auto paint=prepared.paint;
     if (room_visible && prepared.vertices<=6) paint.cull=false;
-    if(!apply_world_coverage(paint,node,prepared.material,node.source,preparation.state,sample_camera)) {
+    qmap_alpha_support::RasterCoverage coverage;
+    if(!apply_world_coverage(paint,node,prepared.material,node.source,preparation.state,sample_camera,coverage)) {
         world_pass.audit_object(node,*target.depth_owner,prepared.material,nullptr,0,0,"empty_bounds");
         return true;
     }
@@ -11158,7 +11177,7 @@ bool record_prepared_world(At1VkEncoder encoder,SceneRenderPass &world_pass,
     paint.camera_offset=static_cast<std::uint32_t>(camera->slice.offset);
     if(paint.indirect)paint.camera_page=camera->slice.buffer;
     if (const auto folded=record_ordered_coverage(WorldPath::field,encoder,world_pass,target,node,preparation.state,prepared.material,paint,
-            color,depth_view,prepared.vertices,prepared.instances,physical,write_bounds,uniform,transient_bindings)) {
+            color,depth_view,prepared.vertices,prepared.instances,physical,write_bounds,uniform,transient_bindings,coverage)) {
         if(*folded)own_raster(paint);
         return *folded;
     }
@@ -11309,8 +11328,8 @@ void resolve_world_texture(const WorldInstance &node) {
         if(material.qmap_chart) {
             if(const auto support=material.texture->atlas_opacity.support(*material.qmap_chart)) {
                 const auto &geometry=*material.qmap_geometry;
-                material.qmap_support=qmap_alpha_support::local_bounds(geometry,
-                    qmap_alpha_support::source_uv(geometry),*support);
+                if(auto shape=qmap_alpha_support::local_coverage(geometry,qmap_alpha_support::source_uv(geometry),*support))
+                    material.qmap_support=std::make_unique<const qmap_alpha_support::LocalCoverage>(*shape);
             }
         }
     }
@@ -11682,14 +11701,15 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
         // camera. Its one or two surviving triangles can use the hardware
         // scissor without constructing a second GPU visibility roster.
         if (room_visible && draw_count<=6) paint.cull=false;
-        if(!apply_world_coverage(paint,node,pc,sample,state,sample_camera)) {
+        qmap_alpha_support::RasterCoverage coverage;
+        if(!apply_world_coverage(paint,node,pc,sample,state,sample_camera,coverage)) {
             world_pass.audit_object(node,depth,pc,nullptr,0,0,"empty_bounds");
             return true;
         }
         if ((path==WorldPath::field || path==WorldPath::model) && !clipped) {
             const auto coverage_path=unlit_model ? WorldPath::unlit_model : path;
             if (const auto folded=record_ordered_coverage(coverage_path,encoder,world_pass,target,node,state,pc,paint,
-                    color,depth_view,draw_count,instances,physical,write_bounds,uniform,uploads.materials)) {
+                    color,depth_view,draw_count,instances,physical,write_bounds,uniform,uploads.materials,coverage)) {
                 if(*folded)own_raster(paint);
 #ifdef _WIN32
                 if (*folded)observe_player(observe_rgb);

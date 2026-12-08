@@ -29,8 +29,11 @@ std::vector<std::uint32_t> decode_palette(unsigned foreground,unsigned backgroun
     palette.entries[0]=0x00b1cafeu|(background<<24);
     palette.entries[1]=(foreground<<24)|0x003820ffu;
     palette.entries[2]=0x8056789au;
-    for(unsigned y=10;y<23;++y)for(unsigned x=5;x<14;++x)
-        pixels->samples[y*extent+x]=(x==5 || x==13) ? 1u : 2u;
+    for(unsigned y=5;y<27;++y) {
+        const unsigned left=y<16 ? 4 : 20;
+        for(unsigned x=left;x<left+6;++x)
+            pixels->samples[y*extent+x]=(x==left || x==left+5) ? 1u : 2u;
+    }
     auto rgba=native_image::decode(indices,&palette,0,false,extent,extent);
     assert(rgba);
     return std::move(*rgba);
@@ -91,7 +94,7 @@ struct ScreenPoint { float x,y,z; };
 unsigned compare_pixels(const scene::WorldGeometry &geometry,const coverage::UvQuad &uv,
         const std::vector<std::uint32_t> &pixels,const scene::Vector &anchor,const scene::Camera &camera,
         const std::array<float,4> &viewport,unsigned width,const std::array<float,4> &origin,
-        unsigned mode,coverage::Scissor scissor) {
+        unsigned mode,std::span<const coverage::Scissor> scissors) {
     std::array<ScreenPoint,4> screen;
     for(unsigned i=0;i<4;++i) {
         const auto vertex=geometry.vertices[i].local;
@@ -118,8 +121,12 @@ unsigned compare_pixels(const scene::WorldGeometry &geometry,const coverage::UvQ
             const double n=((x+.5-a.x)*(c.y-a.y)-(y+.5-a.y)*(c.x-a.x))/determinant;
             const double m=((y+.5-a.y)*(b.x-a.x)-(x+.5-a.x)*(b.y-a.y))/determinant;
             if(n<0 || m<0 || n+m>1.)continue;
-            if(unsigned(x)>=scissor[0] && unsigned(x)<scissor[0]+scissor[2] &&
-               unsigned(y)>=scissor[1] && unsigned(y)<scissor[1]+scissor[3])continue;
+            const auto visits=std::ranges::count_if(scissors,[&](const auto &scissor) {
+                return unsigned(x)>=scissor[0] && unsigned(x)<scissor[0]+scissor[2] &&
+                       unsigned(y)>=scissor[1] && unsigned(y)<scissor[1]+scissor[3];
+            });
+            assert(visits<=1);
+            if(visits)continue;
             const auto alpha=reference_alpha(pixels,{
                 uv[ia][0]+n*(uv[ib][0]-uv[ia][0])+m*(uv[ic][0]-uv[ia][0]),
                 uv[ia][1]+n*(uv[ib][1]-uv[ia][1])+m*(uv[ic][1]-uv[ia][1])},mode);
@@ -151,26 +158,23 @@ void compare_packed_support() {
                      coverage::AddressAxis{16,v,v==3 ? 5u : 1u,v==3 ? 2u : 11u}}};
                 const coverage::Bounds visible{{chart.extrema[0],chart.extrema[1]},
                                                 {chart.extrema[2],chart.extrema[3]}};
-                constexpr auto infinity=std::numeric_limits<double>::infinity();
-                coverage::Bounds touched{{infinity,infinity},{-infinity,-infinity}};
-                bool any=false;
+                const auto actual=image.support(chart);
+                assert(actual);
+                bool has_samples=false;
                 for(int y=-4;y<=14;++y) for(int x=start-2;x<=start+66;++x) {
+                    const coverage::Point lo{std::max(double(x),visible.low[0]),std::max(double(y),visible.low[1])};
+                    const coverage::Point hi{std::min(double(x+2),visible.high[0]),std::min(double(y+2),visible.high[1])};
+                    if(lo[0]>hi[0] || lo[1]>hi[1])continue;
                     bool hit=false;
                     for(int dy:{0,1}) for(int dx:{0,1})
                         hit|=opaque(chart.axes[0].address(x+dx,width),chart.axes[1].address(y+dy,height));
                     if(!hit)continue;
-                    any=true;
-                    touched.low[0]=std::min(touched.low[0],double(x));
-                    touched.low[1]=std::min(touched.low[1],double(y));
-                    touched.high[0]=std::max(touched.high[0],double(x+2));
-                    touched.high[1]=std::max(touched.high[1],double(y+2));
+                    has_samples=true;
+                    assert(std::ranges::any_of(std::span(actual->regions).first(actual->count),[&](const auto &part) {
+                        return part.low[0]<=lo[0] && part.low[1]<=lo[1] && part.high[0]>=hi[0] && part.high[1]>=hi[1];
+                    }));
                 }
-                for(unsigned axis=0;axis<2;++axis) {
-                    touched.low[axis]=std::max(touched.low[axis],visible.low[axis]);
-                    touched.high[axis]=std::min(touched.high[axis],visible.high[axis]);
-                }
-                const auto expected=any && touched!=visible ? std::optional{touched} : std::nullopt;
-                assert(image.support(chart)==expected);
+                if(has_samples)assert(actual->count);
             }
         }
     }
@@ -186,7 +190,9 @@ void run() {
     assert(palette_chart);
     auto old_palette=archive_opacity(decode_palette(40));
     auto new_palette=archive_opacity(decode_palette(40,1));
-    assert(old_palette.support(*palette_chart) && !new_palette.support(*palette_chart));
+    assert(old_palette.support(*palette_chart)->bounds()!=new_palette.support(*palette_chart)->bounds());
+    auto empty=archive_opacity(std::vector<std::uint32_t>(extent*extent));
+    assert(empty.support(*palette_chart) && !empty.support(*palette_chart)->count);
     unsigned zero_pixels=0;
     for(unsigned alpha:{1u,63u,64u,128u})for(unsigned mode=0;mode<4;++mode) {
         const auto pixels=decode_palette(alpha);
@@ -215,7 +221,7 @@ void run() {
             assert(chart);
             auto support=image.support(*chart);
             assert(support);
-            auto bounds=coverage::local_bounds(geometry,uv,*support);
+            auto bounds=coverage::local_bounds(geometry,uv,support->bounds());
             assert(bounds);
             setup[52]=1;
             assert(!coverage::authored_chart(setup.data(),uv));
@@ -233,7 +239,7 @@ void run() {
                 setup[41]=4u|262144u;
                 assert(coverage::authored_chart(setup.data(),sprite_uv)==chart);
                 setup[41]=0;
-                const auto sprite_bounds=coverage::local_bounds(rectangle,sprite_uv,*support);
+                const auto sprite_bounds=coverage::local_bounds(rectangle,sprite_uv,support->bounds());
                 assert(sprite_bounds && sprite_bounds->original==bounds->original &&
                        sprite_bounds->support==bounds->support);
             }
@@ -250,7 +256,19 @@ void run() {
                                     {(2048.f+320.f)*1024.f,(2048.f+224.f)*1024.f,0.f,1024.f}}};
                 const auto crop=coverage::project(*bounds,anchor,camera,viewport,float(width),origin,full);
                 assert(crop!=full);
-                zero_pixels+=compare_pixels(geometry,uv,pixels,anchor,camera,viewport,width,origin,mode,crop);
+                const auto shape=coverage::local_coverage(geometry,uv,*support);
+                assert(shape && shape->count==2);
+                const auto part=[&](unsigned i) {
+                    return coverage::project({shape->regions[i],shape->outer.original},
+                        anchor,camera,viewport,float(width),origin,crop);
+                };
+                const auto sparse=coverage::raster_coverage(part(0),part(1),crop);
+                assert(sparse.count>=2);
+                std::uint64_t area=0;
+                for(auto strip:std::span(sparse.strips).first(sparse.count))area+=std::uint64_t(strip[2])*strip[3];
+                assert(area<std::uint64_t(crop[2])*crop[3]);
+                zero_pixels+=compare_pixels(geometry,uv,pixels,anchor,camera,viewport,width,origin,mode,
+                                            std::span(sparse.strips).first(sparse.count));
                 const coverage::Scissor interior{crop[0]+crop[2]/3,crop[1]+crop[3]/3,crop[2]/3,crop[3]/3};
                 assert(coverage::project(*bounds,anchor,camera,viewport,float(width),origin,interior)==interior);
                 camera.projection[2][3]=.1f;
