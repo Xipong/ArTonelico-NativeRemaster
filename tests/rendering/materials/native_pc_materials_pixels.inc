@@ -952,7 +952,43 @@ void check_map_feedback_target_changes(Recipe item,const Pixels &original) {
     std::puts("PASS ordered map feedback after leased Color fork and Depth owner replacement.");
 }
 
+void check_triangle_slices() {
+    using namespace scene_snapshot_batch;
+    Footprint flat{{0,0,256,256},{{{32,32},{200,32},{32,200}}},true,2};
+    const Rect tile{0,140,256,20};
+    const auto slice=horizontal_slice(flat,tile);
+    need(slice.area() && slice.w<100,"horizontal edge leaves a bounded interval in the lower band");
+    std::swap(flat.xy[0],flat.xy[2]);
+    need(horizontal_slice(flat,tile)==slice,"the slice is independent of winding");
+    need(!horizontal_slice(flat,{0,220,256,10}).area(),"band beyond the padded hull is empty");
+    flat.inside=false;
+    need(horizontal_slice(flat,tile)==tile,"uncertain projection preserves the clipped rectangle");
+
+    // Use the generator bits directly so the sample sequence is unchanged
+    // across C++ libraries. Each vertex moves independently on both axes.
+    std::mt19937 generator(440);
+    const auto sample=[&] { return double(generator())/4294967296.0; };
+    for (unsigned i=0;i<20000;++i) {
+        Footprint shape{{0,0,256,256},{},true,sample()*8};
+        Triangle actual;
+        for (unsigned j=0;j<actual.size();++j) {
+            const Point p{18+220*sample(),18+220*sample()};
+            shape.xy[j]=p;
+            actual[j]={p.x+shape.error*(2*sample()-1),p.y+shape.error*(2*sample()-1)};
+        }
+        for (unsigned j=0;j<40;++j) {
+            const double u=sample(),v=sample()*(1-u),w=1-u-v;
+            const auto x=unsigned(u*actual[0].x+v*actual[1].x+w*actual[2].x);
+            const auto y=unsigned(u*actual[0].y+v*actual[1].y+w*actual[2].y);
+            const auto box=horizontal_slice(shape,{x/43*43,y/17*17,43,17});
+            need(x>=box.x && x<box.x+box.w && y>=box.y && y<box.y+box.h,
+                 "a fragment of the perturbed triangle must remain inside its scratch slice");
+        }
+    }
+}
+
 void map_ordered_feedback(bool benchmark_tiled=false) {
+    if (!benchmark_tiled) check_triangle_slices();
     struct LayerValue { unsigned color,z; int dx,dy; };
     constexpr LayerValue layers[]{
         {0xc12525e0u,400,0,0},
