@@ -27,6 +27,7 @@ inline std::size_t uncontended_prefix(std::uint32_t at, std::size_t bytes) {
     const auto &writes = deferred_ram::writes;
     if (!writes || writes->empty())
         throw std::logic_error("guest RAM observation crossed its EE owner");
+    if(!deferred_ram::bounds.intersects(at,bytes))return bytes;
     for (const auto &write : *writes) {
         if (at >= std::uint64_t(write.at) + write.bytes) continue;
         bytes = std::min(bytes, write.at > at ? std::size_t(write.at - at) : std::size_t{0});

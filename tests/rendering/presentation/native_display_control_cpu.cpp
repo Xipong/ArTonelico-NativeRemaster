@@ -446,6 +446,24 @@ void queued_capture_ram() {
     assert(PS2_RAM[second]==0x33 && completions==3 &&
            g_ram[destination]==0x22 && !deferred_ram::pending.load());
 
+    // Publication order need not match address order. Reading a write at
+    // the upper boundary must leave older-address later writes pending.
+    constexpr unsigned high=0x1e00000,low=0x1300000;
+    std::vector<unsigned> order;
+    const auto put=[&](unsigned at,unsigned value) {
+        defer_ram_write(at,1,[&,value](std::uint8_t *dst){*dst=std::uint8_t(value);order.push_back(value);});
+    };
+    put(high,11);put(low,22);put(low+16,33);
+    ram_observe(low-4,4);
+    ram_observe(low+8,1);
+    ram_observe(high+1,1);
+    assert(order.empty());
+    assert(ld8(high)==11 && (order==std::vector<unsigned>{11}));
+    put(high+32,44);
+    assert(ld8(low+16)==33 && (order==std::vector<unsigned>{11,22,33}));
+    assert(ld8(high+32)==44 && (order==std::vector<unsigned>{11,22,33,44}));
+    assert(!deferred_ram::pending.load());
+
     // Publish a complete snapshot while the renderer is stopped. Neither
     // surface nor IMAGE admission may observe the capture's guest bytes.
     namespace bg=ps2::at1_backdrop_source;

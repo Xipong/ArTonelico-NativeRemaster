@@ -35,10 +35,27 @@ struct Write {
 inline thread_local std::unique_ptr<std::deque<Write>> writes;
 inline std::atomic<bool> pending{false};
 
+// Most EE loads are far from a deferred framebuffer. Keep a conservative
+// owner-local interval until the queue drains so unrelated reads don't walk
+// every tile span, and partial observations need no extra queue traversal.
+struct Bounds {
+    std::uint32_t first=kRamSize,end{};
+    void include(const Write &write) noexcept {
+        const auto stop=write.at+static_cast<std::uint32_t>(write.bytes);
+        if(write.at<first)first=write.at;
+        if(stop>end)end=stop;
+    }
+    bool intersects(std::uint32_t at,std::size_t bytes) const noexcept {
+        return bytes && at<end && (at>=first || bytes>first-at);
+    }
+};
+inline thread_local Bounds bounds;
+
 inline void observe(std::uint32_t at,std::size_t bytes) {
     if(!pending.load(std::memory_order_acquire) || !bytes || at>=kRamSize)return;
     if(!writes || writes->empty())
         throw std::logic_error("guest RAM observation crossed its EE owner");
+    if(!bounds.intersects(at,bytes))return;
     const auto end=std::uint64_t(at)+std::min(bytes,std::size_t(kRamSize-at));
     std::size_t through=0,index=0;
     for(const auto &write:*writes) {
@@ -52,7 +69,10 @@ inline void observe(std::uint32_t at,std::size_t bytes) {
         write.complete(g_ram+write.at);
         writes->pop_front();
     }
-    if(writes->empty())pending.store(false,std::memory_order_release);
+    if(writes->empty()) {
+        bounds={};
+        pending.store(false,std::memory_order_release);
+    }
 }
 }
 
@@ -95,6 +115,7 @@ inline void defer_ram_write(std::uint32_t at,std::size_t bytes,Complete complete
         throw std::logic_error("guest RAM publication crossed its EE owner");
     if(!deferred_ram::writes)deferred_ram::writes=std::make_unique<std::deque<deferred_ram::Write>>();
     deferred_ram::writes->push_back({at,bytes,std::move(complete)});
+    deferred_ram::bounds.include(deferred_ram::writes->back());
     // The logical write invalidates source proofs now, not at a later host
     // fence. Its materializer only fills the owned bytes, without notifying
     // again or acquiring another raw RAM borrow.

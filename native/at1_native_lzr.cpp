@@ -54,9 +54,10 @@ bool decode_tokens(Cpu &c) noexcept {
         if (!pending || pending->empty()) return false;
     }
     const auto available = [&](std::uint32_t at, std::uint64_t size) {
-        return !pending || !size || std::none_of(pending->begin(), pending->end(), [&](const auto &write) {
-            return overlap(at, size, write.at, write.bytes);
-        });
+        return !pending || !deferred_ram::bounds.intersects(at,size) ||
+            std::none_of(pending->begin(), pending->end(), [&](const auto &write) {
+                return overlap(at, size, write.at, write.bytes);
+            });
     };
     if (!available(0x1037bc, 0x308) || !available(source, 16) || !available(descriptor, 24))
         return false;
