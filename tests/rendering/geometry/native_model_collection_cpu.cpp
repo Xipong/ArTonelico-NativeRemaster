@@ -71,6 +71,7 @@ Cpu start(unsigned sp,unsigned count,int budget,unsigned base=objects) {
 }
 
 namespace ps2 {
+std::uint64_t now() { return 0; }
 alignas(16) std::uint8_t g_ram[kRamSize]{}, g_spr[kScratchpadSize]{};
 std::uint8_t slow_ld8(unsigned) { throw std::runtime_error("slow byte read"); }
 std::uint16_t slow_ld16(unsigned) { throw std::runtime_error("slow halfword read"); }
