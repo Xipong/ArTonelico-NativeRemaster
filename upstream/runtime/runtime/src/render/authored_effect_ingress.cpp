@@ -12,7 +12,7 @@ namespace {
 using at1_effect_graph_cut::Author;
 at1_effect_recipe_binding::detail::HseMotionActors hse_motion_actors;
 
-template<Author SourceAuthor> bool stage(const Cpu &cpu) noexcept {
+template<Author SourceAuthor> bool stage(const Cpu &cpu) {
     using namespace at1_effect_recipe_binding;
     if (!at1_effect_graph_cut::can_begin(cpu,SourceAuthor)) return false;
     const int guest=kernel::current_thread();
@@ -44,9 +44,9 @@ void hse_motion(const Cpu &cpu,HseMotionEvent event) noexcept {
     if (hse_motion_actors.synchronize(kernel::current_incarnation().machine)) hse_motion_actors.observe(cpu,event);
 }
 
-bool stage_wave(const Cpu &cpu) noexcept { return stage<Author::wave>(cpu); }
-bool stage_mode5(const Cpu &cpu) noexcept { return stage<Author::mode5>(cpu); }
-bool stage_plain(const Cpu &cpu) noexcept { return stage<Author::plain>(cpu); }
-bool stage_layered(const Cpu &cpu) noexcept { return stage<Author::layered>(cpu); }
+bool stage_wave(const Cpu &cpu) { return stage<Author::wave>(cpu); }
+bool stage_mode5(const Cpu &cpu) { return stage<Author::mode5>(cpu); }
+bool stage_plain(const Cpu &cpu) { return stage<Author::plain>(cpu); }
+bool stage_layered(const Cpu &cpu) { return stage<Author::layered>(cpu); }
 
 } // namespace ps2::at1_authored_effect_ingress

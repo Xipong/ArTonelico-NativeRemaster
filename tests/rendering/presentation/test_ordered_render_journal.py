@@ -64,6 +64,6 @@ def test_authored_effect_cutover(tmp_path):
             return [(int(a), int(b)) for a, b in re.findall(
                 rf'phase=hse-admission-{phase} route=\w+ frame=\d+ a=(\d+) b=(\d+)', run.stdout)]
         receipts = events('receipt')
-        assert len(receipts) == 3 and len(set(receipts)) == 3
+        assert len(receipts) == 5 and len(set(receipts)) == 5
         assert [ticket for ticket, _ in events('consume')] == [ticket for ticket, _ in receipts]
-        assert events('result') == [(receipts[0][0], 2), (receipts[1][0], 1), (receipts[2][0], 3)]
+        assert events('result') == [(receipt[0], status) for receipt, status in zip(receipts, (2, 1, 3, 4, 2))]
