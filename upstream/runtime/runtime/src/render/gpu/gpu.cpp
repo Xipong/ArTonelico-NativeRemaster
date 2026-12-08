@@ -1202,6 +1202,7 @@ struct LiveSubmissions {
     CaptureCompletionQueue<CaptureReadback::Result> captures;
     void service_captures() {
         g_capture_readback.retire_released();
+        hw::retire_world_uv_releases();
         captures.service([](std::uint64_t target) {
             const auto completed=at1VkDeviceObserveCompletedPrefix(g_device,target);
             require_live_device();

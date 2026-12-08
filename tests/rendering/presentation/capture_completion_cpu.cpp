@@ -1,5 +1,5 @@
 #include "capture_completion.hpp"
-#include "capture_release_queue.hpp"
+#include "graphics_release_queue.hpp"
 
 #include <atomic>
 #include <cassert>
@@ -28,7 +28,7 @@ struct Receipt {
 };
 }
 void deferred_capture_destruction() {
-    using ps2::renderer::gpu::CaptureReleaseQueue;
+    using ps2::renderer::gpu::GraphicsReleaseQueue;
     struct Allocation {
         std::atomic<unsigned> &destroyed;
         std::thread::id expected;
@@ -39,7 +39,7 @@ void deferred_capture_destruction() {
         }
     };
     const auto graphics=std::this_thread::get_id();
-    CaptureReleaseQueue queue;
+    GraphicsReleaseQueue queue;
     std::atomic<unsigned> destroyed{};
     std::vector<std::thread> readers;
     // Simulate EE and replay releasing their final references while the

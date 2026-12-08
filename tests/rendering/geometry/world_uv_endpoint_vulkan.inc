@@ -1,5 +1,6 @@
 #include "at1_world_uv_endpoint.hpp"
 #include <sstream>
+#include <thread>
 
 void world_uv_endpoint_parity(At1VkDevice device) {
     using namespace ps2::scene_source;
@@ -47,6 +48,55 @@ void world_uv_endpoint_parity(At1VkDevice device) {
             throw std::runtime_error("World UV endpoint failed to publish without a GPU submission");
         scene_submitted();
     }
+
+    // Retaining a numeric source value in EE must not transfer its Vulkan
+    // destruction to EE. The numeric lease dies only at graphics retirement.
+    {
+        auto expression=std::make_shared<WorldUvExpression>();
+        expression->literal={0x13572468u,0xabcdef01u};
+        auto value=std::make_shared<WorldUvValue>(expression);
+        auto resident=resolve_world_uv_value(value);
+        std::weak_ptr<const WorldUvNumber> number=resident->number;
+        resident.reset();
+        std::thread ee([value=std::move(value)]() mutable {value.reset();});
+        ee.join();
+        if(number.expired())throw std::runtime_error("EE released the resident UV allocation");
+        retire_world_uv_releases();
+        if(!number.expired())throw std::runtime_error("UV allocation did not retire on graphics");
+    }
+
+    // Exercise both iterative graphics consumers with a source chain longer
+    // than a normal authored part. Unchanged samples need no GPU compute.
+    {
+        constexpr unsigned depth=4096;
+        std::vector<std::shared_ptr<WorldUvValue>> chain;
+        std::vector<Words> expected;
+        chain.reserve(depth);expected.reserve(depth);
+        for(unsigned i=0;i<depth;++i) {
+            auto expression=std::make_shared<WorldUvExpression>();
+            expression->frame=9;
+            if(i) {
+                auto p=std::make_shared<WorldModelState>(settings);
+                p->program=8;p->uv=chain.back();
+                expression->kind=Kind::stq;expression->geometry=mesh;expression->model=model;
+                expression->program=std::move(p);
+            } else expression->literal={0x3e800000u,0x3e000000u};
+            expected.push_back(world_uv_endpoint(*expression,i ? std::optional(expected.back()) : std::nullopt));
+            chain.push_back(std::make_shared<WorldUvValue>(std::move(expression),9));
+        }
+        const auto last=resolve_world_uv_value(chain.back());
+        WorldUvSamples samples;
+        const auto sampled=sample_world_uv_value(nullptr,chain.back(),0,samples,
+            []{throw std::runtime_error("Unchanged UV chain requested compute");});
+        if(last!=sampled || samples.size()!=depth-1)
+            throw std::runtime_error("Long UV chain lost its resident sample");
+        for(unsigned i=0;i<depth;++i) {
+            if(!chain[i]->resident() || chain[i]->source_snapshot() || chain[i]->endpoint()!=expected[i])
+                throw std::runtime_error("Long UV chain changed an authored predecessor");
+        }
+        samples.clear();chain.clear();
+    }
+    retire_world_uv_releases();
 
     if(!g_gpu.world_uv_pipeline || !g_gpu.world_uv_inputs || !g_gpu.world_uv_outputs)
         throw std::runtime_error("Vulkan UV shader and layouts are unavailable");

@@ -1,7 +1,7 @@
 #pragma once
 
 #include "at1_native_capture.hpp"
-#include "capture_release_queue.hpp"
+#include "graphics_release_queue.hpp"
 #include "ps2/at1_hitch_history.hpp"
 #include <at1/vulkan.h>
 #include <algorithm>
@@ -31,7 +31,7 @@ class CaptureReadback {
     using Chart=at1::backdrop::CaptureChart;
     Chart chart_{};
     using Buffer=std::shared_ptr<std::remove_pointer_t<At1VkBuffer>>;
-    CaptureReleaseQueue releases_;
+    GraphicsReleaseQueue releases_;
     Buffer coordinates_;
     // One normal resident mapping per display bank. A held tile view keeps
     // its allocation alive even if a later capture needs both slots.
