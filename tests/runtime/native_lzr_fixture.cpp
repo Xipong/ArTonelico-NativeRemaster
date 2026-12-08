@@ -1,6 +1,7 @@
 // Original production AOT, controlled interrupts/preempt only. No game or GPU.
 #include "at1_native_lzr.hpp"
 #include "at1_native_strings.hpp"
+#include "at1_guest_source_ram.hpp"
 // Keep the real composed observer, not a no-op stand-in. Its unrelated compact
 // header formatting is not part of this decoder's -Werror contract.
 #pragma GCC diagnostic push
@@ -335,6 +336,36 @@ static void batch_publication() {
             "refused batch invalidated a resource before yielding");
 }
 
+static void deferred_batch_operands() {
+    Stream stream;
+    stream.literal(0x33);
+    stream.run(37);
+    stream.reference(16, 5);
+    auto c = leaf(stream, 100000, true);
+    constexpr unsigned pixel = 0x1900100;
+    bool touched = false;
+    defer_ram_write(pixel, 1, [&](std::uint8_t *bytes) { *bytes = 0x71; touched = true; });
+    require(at1_native_lzr::decode_tokens(c) && !touched &&
+            std::equal(stream.expected.begin(), stream.expected.end(), g_ram + kDestination),
+            "LZR batch forced unrelated RGB24 write");
+    require(ld8(pixel) == 0x71 && touched, "unrelated deferred byte was lost");
+
+    for (const auto operand : {kSource + 20, kDestination + 1}) {
+        c = leaf(stream, 100000, true);
+        const auto expected = c;
+        touched = false;
+        const auto original = g_ram[operand];
+        defer_ram_write(operand, 1, [&, original](std::uint8_t *bytes) { *bytes = original; touched = true; });
+        require(!at1_native_lzr::decode_tokens(c) && !touched,
+                "speculative batch observed a pending operand");
+        equal_cpu(expected, c);
+        require(at1_native_lzr::decode(c, at1_native_lzr::Continuation::Token) ==
+                    at1_native_lzr::Result::Complete && touched &&
+                std::equal(stream.expected.begin(), stream.expected.end(), g_ram + kDestination),
+                "exact token engine did not observe its pending operand");
+    }
+}
+
 static void routed(Cpu &c, unsigned depth=0) {
     paired(c,0x103a80,depth);
     ++routed_cases; ++cases;
@@ -560,6 +591,7 @@ int main(int argc, char **argv) { try {
     }
     context = "transactional guards"; guards();
     context = "batched resource publication"; batch_publication();
+    deferred_batch_operands();
     refuse_failed_allocation();
     general_engine();
     std::cout << "{\"cases\":" << cases << ",\"guard_cases\":" << guard_cases
