@@ -9894,7 +9894,8 @@ public:
             // of the rounded products is 2^-83. Device denorm modes agree.
             admitted_=std::fegetround()==FE_TONEAREST && ordinary(camera) && ordinary(local);
             if(admitted_)for(unsigned col=0;col<4;++col)for(unsigned row=0;row<4;++row) {
-                float sum=camera[0][row]*local[col][0];
+                volatile float first=camera[0][row]*local[col][0];
+                float sum=first;
                 for(unsigned axis=1;axis<4;++axis) {
                     // GLSL model_product marks every multiply and add precise.
                     volatile float term=camera[axis][row]*local[col][axis];
