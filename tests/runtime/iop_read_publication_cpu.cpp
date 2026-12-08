@@ -198,6 +198,32 @@ void complete_call(std::uint32_t id) {
 }
 }
 namespace fixture {
+void file_search_observation() {
+    clear();k::install_cdvdfsv();
+    constexpr auto mask=ps2::kRamSize-1;
+    constexpr unsigned args=ps2::kRamSize-0x2a,result=0x200;
+    constexpr char path[]="cdrom0:DATA.BIN";
+    constexpr unsigned start=(args+0x24)&mask,tail=(start+sizeof path)&mask;
+    for(unsigned i=0;i<sizeof path;++i)ps2::g_ram[(start+i)&mask]=path[i];
+    bool joined=false;
+    ps2::defer_ram_write(tail,1,[&](std::uint8_t *dst){*dst=123;joined=true;});
+    check(servers.at(0x80000597u)(0,args,0x12cu,result,4),"wrapped path RPC resolves");
+    const auto word=[](unsigned at) {
+        unsigned value;
+        std::memcpy(&value,ps2::ram_access_range(at,4),4);
+        return value;
+    };
+    check(word(result)==1 && word(args)==31 && word(args+4)==iop::kRamSize+37,"exact wrapped path resolves expected file");
+    check(!joined,"file lookup must not observe bytes after its terminator");
+    check(*ps2::ram_access_range(tail,1)==123 && joined,"later real observer still gets the pending write");
+
+    // A mirrored word may straddle the end of physical RAM, but the
+    // service must not read or write beyond the backing allocation.
+    check(servers.at(0x8000059au)(0,0,0,mask-1,4),"ready RPC publishes a wrapped word");
+    check(ps2::g_ram[mask-1]==2 && !ps2::g_ram[mask] && !ps2::g_ram[0] && !ps2::g_ram[1],
+          "ready status wraps across the physical boundary");
+}
+
 void ee_cache_publication() {
     clear();k::install_cdvd();k::install_cdvdfsv();
     namespace scene=ps2::scene_source;
@@ -480,6 +506,7 @@ void stream() {
 int main(int argc, char **argv) {
     try {
         fixture::boundaries(); fixture::ioman(); fixture::asynchronous(false); fixture::asynchronous(true); fixture::stream();
+        fixture::file_search_observation();
         fixture::ee_cache_publication();
         fixture::overlapping_jobs();
         fixture::host_overlap(argc>1 && std::string_view(argv[1])=="remount",argc>2?argv[2]:"cdvd");

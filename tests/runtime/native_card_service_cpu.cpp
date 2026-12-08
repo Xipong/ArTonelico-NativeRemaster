@@ -144,6 +144,12 @@ int main(int argc, char **argv) {
     test.submit(Operation::info, arguments);
     assert(test.poll(1) == status(retail ? 0x9003 : 0x2f));
     assert(ld32(arguments) == 2 && ld32(arguments + 4) == unsigned{retail});
+    bool output_joined=false;
+    defer_ram_write(arguments,4,[&](std::uint8_t *dst){std::memset(dst,0xcc,4);output_joined=true;});
+    test.submit(Operation::info,arguments);
+    assert(!output_joined); // validating an output address is not a read
+    assert(test.poll(1)==(retail ? 0 : status(0x2f)));
+    assert(output_joined && ld32(arguments)==2);
     if (!retail) {
         test.submit(Operation::format);
         assert(test.poll(1) == 0);
@@ -155,8 +161,13 @@ int main(int argc, char **argv) {
         assert(test.poll(1) == 0);
     }
     test.path(gamefile);
+    bool after_path_joined=false;
+    constexpr unsigned after_path=name_at+sizeof gamefile;
+    defer_ram_write(after_path,1,[&](std::uint8_t *dst){*dst=123;after_path_joined=true;});
     test.submit(Operation::create, name_at);
     assert(test.poll(1) == status(0x11));
+    assert(!after_path_joined);
+    assert(*ram_access_range(after_path,1)==123 && after_path_joined);
 
     // Load menu presence probe (13B208 -> 13AE84 -> 351F38). The original
     // stack holds just one entry, while the result is in the count field.

@@ -136,12 +136,7 @@ File *owned(std::uint32_t at) {
 }
 
 std::string_view guest_name(std::uint32_t at) {
-    const auto offset = ram_address::offset(at);
-    if (!at || offset >= kRamSize) return {};
-    const auto *start = reinterpret_cast<const char *>(PS2_RAM + offset);
-    const auto limit = std::min<std::size_t>(path_limit, kRamSize - offset);
-    const auto *end = static_cast<const char *>(std::memchr(start, 0, limit));
-    return end ? std::string_view(start, end) : std::string_view{};
+    return at ? ram_c_string(ram_address::offset(at),path_limit) : std::string_view{};
 }
 
 void finish(Cpu &cpu, std::uint32_t result = 0) {

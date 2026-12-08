@@ -11,6 +11,7 @@
 #include <functional>
 #include <memory>
 #include <stdexcept>
+#include <string_view>
 #include <utility>
 
 namespace ps2 {
@@ -89,6 +90,23 @@ inline std::uint8_t *ram_access_all() {
 inline std::uint8_t *ram_access_range(std::uint32_t at,std::size_t bytes) {
     ram_observe(at,bytes);
     return g_ram+at;
+}
+// Read a bounded guest path without joining a device write after its NUL.
+inline std::string_view ram_c_string(std::uint32_t at,std::size_t limit) {
+    if(at>=kRamSize || !limit)return {};
+    limit=std::min(limit,std::size_t(kRamSize-at));
+    const auto *start=reinterpret_cast<const char *>(g_ram+at);
+    if(deferred_ram::pending.load(std::memory_order_relaxed)) [[unlikely]] {
+        if(!deferred_ram::writes || deferred_ram::writes->empty())
+            throw std::logic_error("guest RAM observation crossed its EE owner");
+        if(deferred_ram::bounds.intersects(at,limit)) {
+            for(std::size_t i=0;i<limit;++i)
+                if(!*ram_access_range(at+static_cast<std::uint32_t>(i),1))return {start,i};
+            return {};
+        }
+    }
+    const auto *end=static_cast<const char *>(std::memchr(start,0,limit));
+    return end ? std::string_view(start,end) : std::string_view{};
 }
 // Authenticate a bounded source span without observing unrelated pending
 // device writes. This is the original byte-order FNV-1a used by source proofs.

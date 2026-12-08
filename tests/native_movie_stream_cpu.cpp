@@ -189,8 +189,15 @@ int main(int argc, char **argv) {
         path(name);
         assert(call(movie::exists, path_at) == unsigned(bytes != 0));
         assert(call(movie::size, path_at) == bytes && call(movie::control, path_at, 203) == sector);
+        const auto after_name=path_at+static_cast<unsigned>(name.size()+1);
+        bool joined=false;
+        if(!i)ps2::defer_ram_write(after_name,1,[&](std::uint8_t *dst){*dst=123;joined=true;});
         const auto opened = call(movie::open, path_at);
         assert(bool(opened) == bool(bytes));
+        if(!i) {
+            assert(!joined);
+            assert(*ps2::ram_access_range(after_name,1)==123 && joined);
+        }
         if (opened) assert(call(movie::close, opened) == 0);
     }
     std::uint32_t sectors, offset, dst;
