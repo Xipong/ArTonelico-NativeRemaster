@@ -1038,6 +1038,51 @@ void room_ranges() {
     ring.flush();
     assert(ps2::renderer::render_pending(false,{},1000)==Rendered::idle &&
            gpu::room_draws.size()==1802 && gpu::room_draws.back().fog==902.f);
+
+    // Exhaust camera versions, not FIFO space. An old directory selected
+    // while waiting for a camera must not be installed in the new scene,
+    // even if its corresponding old draw is already dropped.
+    queue::role()=queue::Role::Emulation;
+    auto pending_directory=std::make_shared<at1_geometry::WorldRoomDirectory>();
+    pending_directory->push_back(rosters[1]->segments);
+    std::weak_ptr<const at1_geometry::WorldRoomDirectory> retired_directory=pending_directory;
+    scene_source::Matrix view{};
+    const auto new_camera=[&](unsigned i) {
+        ++fixture_frame;
+        view[3][0]=float(i);
+        return std::make_shared<const scene_source::Camera>(*field_camera::hold_matrices(0x1000,view,{}));
+    };
+    const auto submit_room=at1_geometry::world_room_submit.load();
+    scene_source::WorldRoomView aperture{};
+    aperture.visibility=rosters[1]->room;
+    for(unsigned i=0;i<512;++i)
+        assert(submit_room(ee,directory,1,rosters[1],new_camera(i),0,2,aperture));
+    const auto blocked_camera=new_camera(512);
+    ring.flush();
+    std::promise<void> started;
+    auto next=std::async(std::launch::async,[&] {
+        queue::role()=queue::Role::Emulation;
+        started.set_value();
+        const bool ok=submit_room(ee,pending_directory,0,rosters[1],blocked_camera,0,2,aperture);
+        ring.flush();
+        return ok;
+    });
+    started.get_future().wait();
+    assert(next.wait_for(std::chrono::milliseconds(25))==std::future_status::timeout);
+    ++scene_source::world_epoch;
+    while(ps2::renderer::render_pending(false,{},1000)==Rendered::busy) {}
+    assert(next.get());
+    pending_directory.reset();
+    while(ps2::renderer::render_pending(false,{},1000)==Rendered::busy) {}
+    assert(ring.empty() && gpu::room_draws.size()==1802);
+    assert(retired_directory.expired()); // no stale render-side selection
+    queue::role()=queue::Role::Emulation;
+    aperture.fog=903;
+    assert(submit_room(ee,directory,1,rosters[1],new_camera(513),0,2,aperture));
+    ring.flush();
+    while(ps2::renderer::render_pending(false,{},1000)==Rendered::busy) {}
+    assert(ring.empty() && gpu::room_draws.size()==1804 && gpu::room_draws.back().fog==903.f &&
+           gpu::room_draws.back().tex0==99);
 }
 
 void model_batch_contract() {
@@ -1083,7 +1128,8 @@ void model_batch_contract() {
     Retained::Draws reserved(1,row);
     reserved.reserve(Block::capacity+100);
     Retained compact(std::move(reserved));
-    assert(compact.draws().capacity()<=Block::capacity && compact.parameter_rows()==1 && !compact.has_animation());
+    assert(compact.draws().capacity()<=Block::capacity && compact.animation_rows().empty());
+    assert(compact.geometry_rows().size()==1 && compact.draws()[compact.geometry_rows()[0]]->geometry==geometry);
     const auto submit=at1_geometry::world_batch_submit.load();
     batch.camera.generation=0;
     assert(!submit(ee,0,std::move(batch)));
@@ -1271,6 +1317,7 @@ void retained_versions(bool replace_camera) {
     std::vector<std::shared_ptr<const Batch>> batches;
     for(unsigned i=0;i<512;++i) {
         part.instance=i+1;
+        if(!replace_camera)part.geometry=std::make_shared<const scene_source::WorldGeometry>(*geometry);
         batches.push_back(std::make_shared<const Batch>(
             Batch::Draws{std::make_shared<const scene_source::WorldDraw>(part)}));
     }
@@ -1285,15 +1332,17 @@ void retained_versions(bool replace_camera) {
         assert(submit(ee,0,batches[i%512],camera,i+2000));
     }
     assert(ring.producer_position()-start==1024);
-    // The geometry domain has 512 occupied batch versions. Detached cameras
-    // are already present inline; they must not consume separate EE credits.
+    // Detached cameras are already present inline. A new roster should
+    // charge its backing geometry, not pretend every wrapper is another mesh.
     screen_source::TriangleRun fan;
     fan.draw.count=3;
     fan.draw.topology=scene_source::WorldTopology::triangles;
     fan.vertices.resize(3);
     fan.grid.reserve(1000); // spare storage on an inactive arm
     assert(screen_source::submit_run.load()(ee,std::move(fan)));
-    auto next_batch=replace_camera ? batches.front() : std::make_shared<const Batch>(batches.front()->draws());
+    auto first=*batches.front()->draws().front();
+    if(!replace_camera)first.geometry=std::make_shared<const scene_source::WorldGeometry>(*geometry);
+    auto next_batch=std::make_shared<const Batch>(Batch::Draws{std::make_shared<const scene_source::WorldDraw>(first)});
     if(replace_camera)++camera.sample;
     std::weak_ptr<const Batch> last=batches.back();
     batches.clear();
@@ -1307,12 +1356,12 @@ void retained_versions(bool replace_camera) {
     });
     started.get_future().wait();
     if(replace_camera) {
-        // No consumer is running. The 513th detached camera is a value,
-        // not an independently retained EE curve. The producer must finish.
+        // No consumer is running. The 513th wrapper shares the resident mesh
+        // and its camera is inline; no geometry or camera slot is needed.
         assert(next.wait_for(std::chrono::seconds(2))==std::future_status::ready);
         assert(gpu::retained_cameras.empty());
     } else {
-        // A genuinely new retained geometry batch still requires a credit.
+        // A genuinely new mesh still needs a geometry slot.
         assert(next.wait_for(std::chrono::milliseconds(25))==std::future_status::timeout);
     }
     while(ps2::renderer::render_pending(false,{},0)==Rendered::busy) {}
