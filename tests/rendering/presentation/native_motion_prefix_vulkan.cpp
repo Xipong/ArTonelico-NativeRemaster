@@ -64,7 +64,8 @@ struct HeldVisualSubmit {
         ps2::renderer::gpu::post::drain();
         held_visual=nullptr;
     }
-    bool timed_out{},hold_recording{true};
+    std::atomic<bool> timed_out{};
+    bool hold_recording{true};
     static void hold(At1VkSubmissionIndex index,void *data) {
         auto &turn=*static_cast<HeldVisualSubmit *>(data);
         turn.admitted(index,turn.userdata);
@@ -163,8 +164,11 @@ static void staged_source_during_visual_submit() {
         held.recording.acquire();
         const bool older_unpolled=at1VkDeviceGetCompletedSubmissionIndex(g_device)<older;
         if (source_first) record_visual(); else record_source();
-        const bool both_recorded=post::g_state->outstanding()==2 && !surface.admission() &&
-            !can_record(SubmissionTurns::Work::visual) && !can_record(SubmissionTurns::Work::source);
+        const auto outstanding=post::g_state->outstanding();
+        const auto early_admission=surface.admission();
+        const bool visual_credit=can_record(SubmissionTurns::Work::visual);
+        const bool source_credit=can_record(SubmissionTurns::Work::source);
+        const bool both_recorded=outstanding==2 && !early_admission && !visual_credit && !source_credit;
         submission_turns.cancel(SubmissionTurns::Work::visual);
         submission_turns.cancel(SubmissionTurns::Work::source);
         // A guest read selects its immutable color now. Neither the display
@@ -190,6 +194,12 @@ static void staged_source_during_visual_submit() {
         need(shown && shown->status==At1VkStatus_Success && !shown->retired &&
              shown->submitted!=SurfaceWorker::Clock::time_point{} && shown->returned>=shown->submitted,
              "retire the exact admitted drawable after queue submission");
+        if(!older_unpolled || !both_recorded || !visual_index || held.timed_out) {
+            std::fprintf(stderr,"[held-submit] source_first=%u older_unpolled=%u outstanding=%u early_admission=%llu visual_credit=%u source_credit=%u visual_index=%llu timeout=%u\n",
+                unsigned(source_first),unsigned(older_unpolled),outstanding,
+                static_cast<unsigned long long>(early_admission),unsigned(visual_credit),unsigned(source_credit),
+                static_cast<unsigned long long>(visual_index),unsigned(held.timed_out.load()));
+        }
         need(older_unpolled && both_recorded && visual_index && !held.timed_out,
              "both encoders must finish CPU handoff while the first recording is held");
         wait_idle();

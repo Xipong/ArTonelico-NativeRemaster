@@ -97,6 +97,7 @@ unsigned registry_state=57;
 bool init(Mode mode,const SurfaceTarget *) {g_current_mode=mode;return true;}
 unsigned idle_waits{};
 void wait_idle() {++idle_waits;}
+void service_capture_readbacks() {} // No Vulkan mappings in this source-only fixture.
 bool capture_source_pending() {return false;}
 void flush() {std::abort();}
 std::vector<std::uint64_t> flush_frames;

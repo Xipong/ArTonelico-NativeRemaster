@@ -95,17 +95,27 @@ void native_surface_capture_pixels() {
             for(unsigned i=0;i<256;++i)
                 need(std::equal(expected.begin(),expected.end(),result.begin()+i*3),
                      "native capture lost current bank pixels");
+            return tiles;
         };
         gpu::wait_idle();
         const auto before_capture=at1VkDeviceGetCompletedSubmissionIndex(g_device);
         gpu::publish_display(owner.turn(2,{true,0x80315273u,0x1234u}));
-        check_solid(0,0x315273u);
-        const auto capture_submission=at1VkDeviceGetCompletedSubmissionIndex(g_device);
-        need(capture_submission==before_capture+1,
+        const auto first_capture=check_solid(0,0x315273u);
+        const auto receipt=std::dynamic_pointer_cast<const gpu::CaptureReadback::Result>(first_capture.storage);
+        need(bool(receipt),"capture has its own native submission receipt");
+        const auto capture_submission=receipt->receipt.get();
+        // Reading exact pixels no longer retires the Vulkan ledger. Verify
+        // the producing receipt and physical completion, not a side effect
+        // of a global DevicePoll on the observing thread.
+        need(capture_submission==before_capture+1 &&
+             at1VkDeviceObserveCompletedPrefix(g_device,capture_submission)==capture_submission,
              "capture must read newly painted pixels in the producing submission");
-        check_solid(0,0x315273u,624,432);
-        need(at1VkDeviceGetCompletedSubmissionIndex(g_device)==capture_submission,
+        const auto later_capture=check_solid(0,0x315273u,624,432);
+        need(later_capture.storage==first_capture.storage,
              "another tile from the same color version submitted a readback");
+        post::drain();
+        need(g_live_submissions.last==capture_submission,
+             "same color tile reuse issued an extra native submission");
         const unsigned original_x=wide ? (21u+4480u*g_scale)/40u : 0u;
         for(const auto *captured:{&first_zero,&first_one}) {
             const auto expected=bytes(sample(original_x,0,captured==&first_one));
