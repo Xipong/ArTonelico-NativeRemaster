@@ -1,4 +1,4 @@
-#include "payload_spool.hpp"
+#include "async_raster_spool.hpp"
 
 #include <cassert>
 #include <chrono>
@@ -6,7 +6,7 @@
 #include <latch>
 #include <thread>
 
-using Spool=ps2::PayloadSpool;
+using Spool=ps2::AsyncRasterSpool;
 using Pixels=std::vector<std::uint32_t>;
 
 namespace {

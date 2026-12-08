@@ -26,7 +26,7 @@
 #include "at1_encounter_hud_qa.hpp"
 
 #include "queue.hpp"
-#include "../payload_spool.hpp"
+#include "../async_raster_spool.hpp"
 #include "authored_scene.hpp"
 #include "../hw.hpp"
 #include "../kernel.hpp"
@@ -281,13 +281,13 @@ struct WorldDrawSubmission {
 // independent storage owner takes overflow without a disk operation on EE.
 constexpr auto max_raster_bytes = std::size_t(at1::native_ui::max_canvas_width) *
     at1::native_ui::max_canvas_height * 4 * 4 * sizeof(std::uint32_t);
-PayloadSpool &ui_rasters() {
+AsyncRasterSpool &ui_rasters() {
     // The diagnostic owner must outlive the asynchronous storage worker.
     if(hitch_history::enabled())(void)hitch_history::history();
-    static PayloadSpool spool{2*max_raster_bytes,4*max_raster_bytes};
+    static AsyncRasterSpool spool{2*max_raster_bytes,4*max_raster_bytes};
     return spool;
 }
-using RasterSnapshot=PayloadSpool::Snapshot;
+using RasterSnapshot=AsyncRasterSpool::Snapshot;
 RasterSnapshot capture_ui_raster(at1::native_ui::Canvas &canvas) {
     return ui_rasters().capture(canvas.rgba,[frame=frame_count()](std::size_t bytes,auto write) {
         const hitch_history::Scope io("ui-raster-write","storage",frame,bytes);
