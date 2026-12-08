@@ -146,6 +146,55 @@ void check_result(const Cpu &cpu,unsigned sp,bool changed) {
             require(ld32(object(ordinal)+offset)==99,"model collection wrote a retired guest field");
 }
 
+void lazy_shape_order() {
+    using namespace hip_scene;
+    OrderedShape shape;
+    shape.parts.resize(2);
+    for(auto &part:shape.parts) {
+        auto &section=part.sections.emplace_back();
+        // Three faces (two tied) and an incomplete list tail. Positions
+        // change depth when the view is reversed; appearance remains tied
+        // to the original authored slot, including the incomplete tail.
+        for(unsigned i=0;i<10;++i) {
+            scene_source::WorldVertex v{};
+            v.local={i<3 ? 1.f : i<6 ? 3.f : i<9 ? 1.f : 2.f,0,0,1};
+            v.uv={float(i),float(i+10)};
+            section.vertices.push_back(v);
+            section.authored_order.push_back(i);
+        }
+        section.order=section.authored_order;
+        section.triangles={{0,1,2},{3,4,5},{6,7,8}};
+    }
+    const OrderProjection forward{{bits(1.f),0,0,0},bits(1.f),bits(3.f)};
+    const OrderProjection reverse{{bits(-1.f),0,0,0},bits(-3.f),bits(-1.f)};
+    shape.update(forward);
+    require(!shape.parts[0].applied_projection && !shape.parts[1].applied_projection &&
+            shape.parts[0].sections[0].depths.empty(),"projection sorted an unused part");
+    auto &first=shape.resolve_part(0);
+    const std::vector<VertexIndex> forward_order{3,4,5,6,7,8,0,1,2,9};
+    const std::vector<VertexIndex> reverse_order{6,7,8,0,1,2,3,4,5,9};
+    require(first.sections[0].order==forward_order && first.revision==2 &&
+            !shape.parts[1].applied_projection,"first consumer did not resolve only its own order");
+    const auto revision=first.revision;
+    shape.update(reverse);
+    shape.update(forward);
+    require(shape.resolve_part(0).revision==revision,"unobserved projection invalidated retained geometry");
+    shape.update(reverse);
+    require(first.sections[0].order==forward_order,"source update eagerly changed the prepared order");
+    require(shape.resolve_part(0).sections[0].order==reverse_order &&
+            first.revision==revision+1,"selected part did not resolve the latest projection");
+    require(!shape.parts[1].applied_projection && shape.parts[1].sections[0].links.empty(),
+            "unselected part allocated sort scratch");
+    const auto &second=shape.resolve_part(1);
+    require(second.sections[0].order==reverse_order && second.revision==2,
+            "newly selected part failed to use the current projection");
+    for(unsigned i=0;i<10;++i) {
+        const auto v=second.sections[0].vertex(i);
+        require(v.local==second.sections[0].vertices[reverse_order[i]].local &&
+                v.uv==second.sections[0].vertices[i].uv,"depth order changed authored appearance slots");
+    }
+}
+
 void roundtrip() {
     state::Writer writer;
     at1_model_collection::source_state(writer);
@@ -162,6 +211,7 @@ void roundtrip() {
 }
 
 int main() try {
+    lazy_shape_order();
     prepare();
     auto cpu=start(stack,10,120000);
     constexpr unsigned retired_bucket_bytes=32768, native_frame_bytes=16;

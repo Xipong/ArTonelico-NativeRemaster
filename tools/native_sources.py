@@ -129,6 +129,7 @@ SCENE_CAMERA_HEADERS = ('runtime/include/at1_qmap_atlas.hpp',
                         'runtime/include/at1_model_collection.hpp',
                         'runtime/include/at1_model_transform.hpp',
                         'runtime/include/at1_hip_scene.hpp',
+                        'runtime/include/at1_depth_buckets.hpp',
                         'runtime/include/at1_hip_game_pose.hpp',
                         'runtime/include/at1_hip_textures.hpp')
 AUDIO_PROJECT_ADAPTERS = (

@@ -363,3 +363,13 @@ def test_native_model_collection_across_resumes(tmp_path):
                     '-I' + str(ROOT / 'upstream/runtime/engine/include'),
                     str(ROOT / 'tests/rendering/geometry/native_model_collection_cpu.cpp'), '-o', str(binary)], check=True)
     subprocess.run([str(binary)], check=True, env=dict(os.environ, ASAN_OPTIONS="detect_leaks=0:halt_on_error=1"))
+
+
+def test_sparse_depth_bucket_order(tmp_path):
+    binary = tmp_path / 'depth-buckets'
+    compiler = os.environ.get('AT1_VISIBILITY_CXX', 'g++')
+    subprocess.run([compiler, '-std=c++20', '-O2', '-Wall', '-Wextra', '-Werror',
+                    '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-no-pie',
+                    '-I' + str(ROOT / 'upstream/runtime/runtime/include'),
+                    str(Path(__file__).with_name('depth_buckets_cpu.cpp')), '-o', str(binary)], check=True)
+    subprocess.run([str(binary)], check=True)

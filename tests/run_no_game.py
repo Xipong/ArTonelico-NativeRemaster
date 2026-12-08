@@ -12,6 +12,8 @@ CORE = (
     "tests/runtime/test_lzr_rejection.py",
     "tests/rendering/presentation/test_visual_clock.py",
     "tests/rendering/presentation/test_ordered_render_journal.py",
+    "tests/rendering/geometry/test_native_model_visibility.py::test_sparse_depth_bucket_order",
+    "tests/rendering/geometry/test_native_model_visibility.py::test_native_model_collection_across_resumes",
     "tests/input/test_native_input_events.py::test_timeline",
 )
 RUNTIME = CORE + (

@@ -10,6 +10,7 @@
 #include "at1_hip_textures.hpp"
 #include "at1_graphics_boot_source.hpp"
 #include "at1_model_collection.hpp"
+#include "at1_depth_buckets.hpp"
 #include "ps2/generated.hpp"
 #include "ps2/fpu.hpp"
 #include "ps2/memory.hpp"
@@ -447,7 +448,7 @@ struct OrderedSection {
     std::vector<VertexIndex> authored_order,order;
     std::vector<Triangle> triangles;
     std::vector<std::uint32_t> depths;
-    std::vector<std::pair<int,VertexIndex>> keys;
+    std::vector<VertexIndex> links;
     std::vector<VertexIndex> next_order;
 
     scene_source::WorldVertex vertex(unsigned slot) const {
@@ -464,24 +465,26 @@ struct OrderedSection {
     }
 
     bool project(const OrderProjection &projection,std::uint32_t scale) {
+        if(triangles.empty())return false;
+        // Scratch belongs to the first actual consumer, not registration
+        // or a camera update for a part that never gets drawn.
+        depths.resize(vertices.size());
+        links.resize(triangles.size());
+        // Incomplete list tails still own their original input words.
+        if(next_order.empty())next_order=authored_order;
         for(unsigned i=0;i<vertices.size();++i)depths[i]=projected_depth(projection.row,vertices[i].local);
         std::uint32_t status=0;
-        for(unsigned i=0;i<triangles.size();++i) {
+        auto target=next_order.begin();
+        depth_buckets::prepend_order(links,[&](auto i) {
             const auto &triangle=triangles[i];
             const auto minimum=std::min({depths[triangle[0]],depths[triangle[1]],depths[triangle[2]]},
                 [](auto a,auto b){return fp::key(a)<fp::key(b);});
             const auto delta=fp::ee::sub(status,minimum,projection.upper);
             const auto scalar=fp::ee::mul(status,delta,scale);
-            const auto key=std::clamp(std::bit_cast<std::int32_t>(fp::cvt_w_s(scalar)),0,4095);
-            // The authored bucket prepends equal-depth faces.
-            keys[i]={key,VertexIndex(triangles.size()-1-i)};
-        }
-        std::sort(keys.begin(),keys.end());
-        auto target=next_order.begin();
-        for(const auto &[key,reversed]:keys) {
-            (void)key;
-            target=std::ranges::copy(triangles[triangles.size()-1-reversed],target).out;
-        }
+            return std::clamp(std::bit_cast<std::int32_t>(fp::cvt_w_s(scalar)),0,4095);
+        },[&](auto i) {
+            target=std::ranges::copy(triangles[i],target).out;
+        });
         if(next_order==order)return false;
         order.swap(next_order);
         return true;
@@ -495,24 +498,38 @@ struct OrderedPart {
     std::uint64_t revision{1};
     std::vector<OrderedSection> sections;
     std::map<std::uint64_t,Prepared> prepared;
+    std::optional<OrderProjection> applied_projection;
+
+    void resolve(const OrderProjection &projection,std::uint32_t scale) {
+        if(applied_projection==projection)return;
+        bool changed=false;
+        for(auto &section:sections)changed=section.project(projection,scale)||changed;
+        revision+=unsigned(changed);
+        applied_projection=projection;
+    }
 };
 struct OrderedShape {
     unsigned object{};
     std::uint64_t lifetime{};
     std::optional<OrderProjection> projection;
     std::vector<OrderedPart> parts;
+    std::uint32_t projection_scale{};
 
+    // The logical model owner publishes its exact depth inputs. A model
+    // can contain several alternative Shape parts, and intervening camera
+    // updates need not ever reach their geometry or Bank8 UV consumers.
     void update(const OrderProjection &next) {
         if(projection==next)return;
         std::uint32_t status=0;
-        const auto scale=fp::key(next.lower)==fp::key(next.upper) ? 0u :
+        projection_scale=fp::key(next.lower)==fp::key(next.upper) ? 0u :
             fp::ee::div(status,std::bit_cast<std::uint32_t>(4095.f),fp::ee::sub(status,next.lower,next.upper));
-        for(auto &part:parts) {
-            bool changed=false;
-            for(auto &section:part.sections)changed=section.project(next,scale)||changed;
-            part.revision+=unsigned(changed);
-        }
         projection=next;
+    }
+
+    OrderedPart &resolve_part(unsigned index) {
+        auto &part=parts.at(index);
+        if(projection)part.resolve(*projection,projection_scale);
+        return part;
     }
 };
 inline std::map<unsigned,OrderedShape> ordered_shapes;
@@ -946,9 +963,7 @@ inline OrderedShape &admit_ordered_shape(unsigned object) {
                 }
                 descriptor=next;
             }
-            out.order=out.next_order=out.authored_order;
-            out.depths.resize(out.vertices.size());
-            out.keys.resize(out.triangles.size());
+            out.order=out.authored_order;
             section=descriptor;
         }
         part=end;
@@ -1136,7 +1151,7 @@ inline std::shared_ptr<const Part> prepare_part(unsigned state,unsigned index) {
     const auto part=pointer(slot);
     const auto shape_address=pointer(state);
     auto shape=ordered_shapes.find(shape_address);
-    auto *ordered=shape!=ordered_shapes.end() ? &shape->second.parts.at(index) : nullptr;
+    auto *ordered=shape!=ordered_shapes.end() ? &shape->second.resolve_part(index) : nullptr;
     auto *prepared=ordered ? &ordered->prepared[context] : nullptr;
     if(prepared) {
         if(prepared->part && prepared->revision==ordered->revision)return prepared->part;
