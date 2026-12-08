@@ -500,6 +500,12 @@ int native_dither(RasterVertex frag, uint b) {
     return int(value<<29u)>>29u;
 }
 
+uvec4 native_byte_frame_merge(uvec4 value, uvec4 previous, uint mask, uint format) {
+    uint effective=mask|((format==1u)?(0xff000000u):(0u));
+    uvec4 lanes=uvec4(effective&255u,(effective>>8u)&255u,(effective>>16u)&255u,effective>>24u);
+    return (value&~lanes)|(previous&lanes);
+}
+
 uvec4 native_frame_merge(uvec4 value, uvec4 previous, uint mask, uint format) {
     if (format==2u || format==10u) {
         uvec4 masks=uvec4(mask&255u,(mask>>8u)&255u,(mask>>16u)&255u,mask>>24u);
@@ -507,9 +513,7 @@ uvec4 native_frame_merge(uvec4 value, uvec4 previous, uint mask, uint format) {
         uint packed_value=(native_pack16(value)&~packed_mask)|(native_pack16(previous)&packed_mask);
         return uvec4((packed_value&31u)<<3u,((packed_value>>5u)&31u)<<3u,((packed_value>>10u)&31u)<<3u,((packed_value>>15u)&1u)<<7u);
     }
-    uint effective=mask|((format==1u)?(0xff000000u):(0u));
-    uvec4 lanes=uvec4(effective&255u,(effective>>8u)&255u,(effective>>16u)&255u,effective>>24u);
-    return (value&~lanes)|(previous&lanes);
+    return native_byte_frame_merge(value,previous,mask,format);
 }
 
 vec4 native_surface_pixel(Tex tex, uint b, ivec2 pixel) {
@@ -699,7 +703,13 @@ ivec4 source_rgba(RasterVertex frag, uint b, vec3 dsx, vec3 dsy, bool field, boo
         int sw = int(1u << tw);
         int sh = int(1u << th);
         Tex tex = load_tex(b);
-        uint source_flags = ((field)?(0u):(setups[b + 41u]));
+#ifdef AT1_MAP_FEEDBACK
+        // The ordered HiP material admits only decoded texels and the AF
+        // marker. The vertex carries that marker independently in frag.si.
+        const uint source_flags=0u;
+#else
+        uint source_flags=field ? 0u : setups[b+41u];
+#endif
 #ifdef AT1_NATIVE_SURFACE_FIXED_POINT
         const bool linear=false;
 #else
@@ -729,12 +739,21 @@ ivec4 source_rgba(RasterVertex frag, uint b, vec3 dsx, vec3 dsy, bool field, boo
         // not cross AREF just because a native UNORM sampler rounds differently.
         // Leave proven all-pass/all-fail PC draws and RGB-only textures on
         // hardware filtering; retain exact taps for the actual coverage gate.
+#ifdef AT1_MAP_FEEDBACK
+        // GEQUAL alpha coverage always needs the exact GS bilinear taps.
+        const bool exact_texel_filter=true;
+#else
         bool exact_texel_filter=field || (source_texture_has_alpha_test(b) &&
             (!(raster.pc_material!=0u) || ((raster.pc_coverage!=0u || (raster.pc_exact_texel_filter!=0u)) && (flags&F_TCC)!=0u)));
+#endif
 #ifndef AT1_STOCK_LEVEL_ZERO
         // The admitted native level-zero program needs only decoded point or
         // bilinear samples. Exclude alternate resource paths from its SPIR-V.
-        bool replacement = !field && raster.pc_scene_rgba8!=0u;
+#ifdef AT1_MAP_FEEDBACK
+        const bool replacement=false;
+#else
+        bool replacement=!field && raster.pc_scene_rgba8!=0u;
+#endif
         bool direct_color = tex.tpsm == 0u || tex.tpsm == 1u || tex.tpsm == 2u || tex.tpsm == 0x0Au;
         bool material = !field && (frag.si & MATERIAL_AF) != 0u && (source & ~1048576u) == 0u && linear &&
                        (flags & F_ZTE) != 0u && ((modes >> 8u) & 2u) != 0u && (replacement || direct_color);
@@ -755,11 +774,14 @@ ivec4 source_rgba(RasterVertex frag, uint b, vec3 dsx, vec3 dsy, bool field, boo
             }
         }
         NativeMip mip=native_mip_pick(b,(((flags&F_FST)!=0u)?(1.0):(frag.st.z)),linear);
+#ifndef AT1_MAP_FEEDBACK
         if (captured_band_only) {
             t=captured_backdrop_band(tex,b,frag.st.xy/16.0,linear);
         } else if ((source & 4194304u) != 0u) {
             t=captured_backdrop_band(tex,b,vec2(u,vv),mip.linear);
-        } else if (!replacement && setups[b+52u]!=0u && (mip.level!=0u || mip.fraction!=0.0 || (source&4096u)==0u)) {
+        } else
+#endif
+        if (!replacement && setups[b+52u]!=0u && (mip.level!=0u || mip.fraction!=0.0 || (source&4096u)==0u)) {
             precise vec2 uv=vec2(u,vv);
             ivec2 size=ivec2(sw,sh);
             uvec2 mode=uvec2(mu,mv);
@@ -770,7 +792,9 @@ ivec4 source_rgba(RasterVertex frag, uint b, vec3 dsx, vec3 dsy, bool field, boo
                 precise vec4 next=native_mip_sample(mip.level+1u,uv,size,mode,mn,mx,mip.linear,(flags&F_FST)!=0u,exact_texel_filter);
                 t=pc_round_sample(t+(next-t)*mip.fraction);
             }
-        } else if ((source & 4096u) != 0u) {
+        }
+#ifndef AT1_MAP_FEEDBACK
+        else if ((source & 4096u) != 0u) {
             t=native_surface_sample(tex,b,vec2(u,vv),ivec2(sw,sh),uvec2(mu,mv),uvec2(minu,minv),uvec2(maxu,maxv),mip.linear);
         } else if ((source & 8u) != 0u) {
             t=ordered_surface_texel(tex,b,frag.pos.xy,linear);
@@ -793,7 +817,9 @@ ivec4 source_rgba(RasterVertex frag, uint b, vec3 dsx, vec3 dsy, bool field, boo
             } else {
                 t = pc_hd_sample(b,vec2(u,vv),linear,frag.world_uv_bounds,exact_texel_filter);
             }
-        } else
+        }
+#endif
+        else
 #endif
         if ((flags & F_BILINEAR) == 0u) {
             t=decoded_point(b,source,frag.pos.xy,vec2(u,vv),ivec2(sw,sh),uvec2(mu,mv),
