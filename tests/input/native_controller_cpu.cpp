@@ -52,7 +52,13 @@ int main() {
     pad0.r2 = 200;
     pad0.axes = {0, 255, 17, 143};
     input::publish(0, pad0);
+    // Polling the pad during a menu capture must not observe unrelated RAM.
+    constexpr auto capture = 0x1e00000u;
+    unsigned unrelated = 0;
+    defer_ram_write(capture,1,[&](std::uint8_t *bytes) { ++unrelated; *bytes=0x5a; });
     assert(input::refresh() == input::Update::sample);
+    assert(!unrelated && deferred_ram::pending.load());
+    assert(ld8(capture)==0x5a && unrelated==1);
     const std::array<std::uint8_t, 18> expected{0xdf, 0xdd, 0, 255, 17, 143,
                                                 255, 0, 0, 0, 0, 0xff, 0, 0, 0, 0, 0, 200};
     assert(std::equal(expected.begin(), expected.end(), PS2_RAM + pad + 28));
