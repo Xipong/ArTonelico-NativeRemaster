@@ -862,16 +862,32 @@ void indirect_sections_pixels() {
 }
 
 
-void stock_model_address_pixels() {
-    initialize(PSMCT32);
+void stock_model_address_pixels(bool ordered=false) {
+    const unsigned format=ordered ? PSMCT24 : PSMCT32,depth_format=ordered ? PSMZ16 : PSMZ24;
+    if (ordered && !g_gpu.covered_field_module) return;
+    initialize(format,width,height,depth_format);
     // Program 8 with zero UV scroll and finite integral ST has the same
     // vertices as program 6. It exercises the general model and stock sampler.
     // Cross both triangles with negative ST, repeated periods and region edges.
-    for (unsigned filters=0;filters<3;++filters) for (unsigned mu=0;mu<4;++mu) for (unsigned mv=0;mv<4;++mv) {
+    for (unsigned filters=ordered ? 2u : 0u;filters<3;++filters) for (unsigned mu=0;mu<4;++mu) for (unsigned mv=0;mv<4;++mv) {
         Layer layer;layer.image=at1_tim2_transfer::kNativeSourceBit|0x50434d4030ull;
         layer.texels={0x10392711u,0x40713531u,0x79205241u,0x80542763u};
         layer.blend=Blend::over;layer.linear=filters!=0;layer.alpha_test=filters==2;layer.reference=65;
-        auto item=recipe(layer,PSMCT32,0x5102);
+        layer.alpha_fail=ordered ? 1 : 0;
+        if (ordered && (mu&1u)) layer.compare=3;
+        auto item=recipe(layer,format,0x5102,depth_format);
+        const bool fractional=ordered && mu==3 && mv==3;
+        const bool transparent_block=ordered && mu==0 && mv==0;
+        if (transparent_block) {
+            // One interior 2x2 footprint is entirely transparent. Adjacent
+            // footprints straddle its edge and must still write color or Z.
+            std::array<unsigned,16> texels{};
+            for (unsigned y=0;y<4;++y) for (unsigned x=0;x<4;++x)
+                texels[y*4+x]=(x<2 && y<2) ? 0x00473151u : layer.texels[(x+y)%4];
+            item.state.ctx[0].tex0^=(3ull<<26)|(3ull<<30); // 2x2 -> 4x4
+            gpu::publish_image({{layer.image,0,0},4,4,PSMCT32,
+                {reinterpret_cast<const std::uint8_t *>(texels.data()),sizeof texels}});
+        }
         auto geometry=std::make_shared<scene_source::WorldGeometry>(*item.source.geometry);
         for (auto &vertex:geometry->vertices) {
             vertex.uv={4*vertex.uv[0]-1,4*vertex.uv[1]-2};
@@ -889,11 +905,26 @@ void stock_model_address_pixels() {
             model->clip={0,0,0,1000000};model->color={1,1,1,1};
             item.source.program=std::move(model);
             item.source.instance=0x5100+id;
-            const auto before=stock_unlit_draws;
+            if (fractional) {
+                initialize_fixture_target(item.state);
+                SceneSurfaceValue seed;
+                seed.color_resource=fixture_color;seed.depth_resource=fixture_depth;
+                seed.width=seed.logical_w=width;seed.height=seed.logical_h=height;seed.scale=1;
+                for (unsigned y=0;y<height;++y) for (unsigned x=0;x<width;++x) {
+                    const float prior=layer.z+(x<width/2 ? -.5f : .5f);
+                    seed.color.push_back(background);
+                    seed.integer.push_back(unsigned(prior));
+                    seed.depth.push_back(std::bit_cast<unsigned>(prior*depth_unit));
+                }
+                scene_restore_surface_values({std::move(seed)});
+                publish(layer);
+            }
+            const auto before=stock_unlit_draws,covered_before=covered_field_draws;
             queue(item);measure_world=true;
-            const auto encoder=encode();
+            const auto encoder=encode(!fractional);
             measure_world=false;
-            if (g_gpu.pc_dual_source) need((stock_unlit_draws!=before)==(id==6),
+            if (ordered) need(covered_field_draws!=covered_before,"ordered alpha coverage executed on Vulkan");
+            if (ordered || g_gpu.pc_dual_source) need((stock_unlit_draws!=before)==(id==6),
                 "the two model programs executed their distinct stock fragment paths");
             SC.gen->depth_owner->ensure_integer(encoder,width,height,SC.gen->depth);
             return read(encoder,SC.gen->color,SC.gen->depth,width,height,SC.gen->depth_owner->integer);
@@ -905,7 +936,8 @@ void stock_model_address_pixels() {
         if (!layer.alpha_test) need(std::ranges::any_of(actual.color,[](auto color) { return color!=background; }),
                                    "stock triangle sampler rasterized the comparison geometry");
     }
-    std::puts("PASS unlit HiP stock sampler matches every GS address pair for point, hardware and alpha-tested bilinear.");
+    std::puts(ordered ? "PASS ordered HiP coverage retains RGBA8, raw Z16 and fractional D32 across all GS address pairs." :
+        "PASS unlit HiP stock sampler matches every GS address pair for point, hardware and alpha-tested bilinear.");
 }
 
 void model_pixels() {
@@ -2756,6 +2788,7 @@ void pixels() {
     textured_alpha_comparisons();
     model_pixels();
     stock_model_address_pixels();
+    stock_model_address_pixels(true);
     std::puts("PASS PC materials: CT24/CT32 blends, cutouts, zero-alpha depth, crossing depths and accumulated layers.");
 }
 

@@ -441,7 +441,7 @@ extern "C" At1VkRenderPipeline __wrap_at1VkDeviceCreateRenderPipeline(At1VkDevic
             std::strlen(entry.data) : entry.length) : std::string_view{};
         static std::mutex pipeline_tracker;
         const std::lock_guard lock(pipeline_tracker);
-        if (name=="fs_pc_unlit_dual_stock") stock_unlit_pipelines.insert(pipeline);
+        if (name=="fs_pc_unlit_dual_stock" || name=="fs_covered_unlit_stock") stock_unlit_pipelines.insert(pipeline);
         else stock_unlit_pipelines.erase(pipeline);
         if (unlit) unlit_triangle_programs[pipeline]=*unlit;
         if(name.starts_with("fs_pc_")) {
