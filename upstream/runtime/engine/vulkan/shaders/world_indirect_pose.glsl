@@ -26,10 +26,9 @@ mat4 indirect_camera_matrix(uint i) {
 void indirect_load_pose(uvec4 offsets) {
     uint i=offsets.x;
 #ifdef AT1_UNLIT_TRIANGLE_ENTRY
-    // Rigid HiP projects through the model camera. Leave the billboard,
-    // separate camera and clipped-floor records in their resident buffers.
+    // Rigid HiP stores its sampled camera × model in the unused billboard slot.
     world_view.rect=indirect_pose4(i);
-    world_view.model=indirect_pose_matrix(i+4u);
+    world_view.billboard=indirect_pose_matrix(i+20u);
     world_view.xy_kind=indirect_pose4(i+36u);
     world_view.tint=indirect_pose4(i+40u);
     world_view.uv_transform=indirect_pose4(i+44u);

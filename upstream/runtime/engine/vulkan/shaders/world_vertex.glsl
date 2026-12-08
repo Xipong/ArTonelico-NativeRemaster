@@ -332,7 +332,7 @@ RasterVertex floor_vertex(uint vertex_index, float clip_z) {
 RasterVertex unlit_model_triangle(uint source_index,uint vertex,uint setup) {
     uint primitive=world_view.metadata_words+(vertex/3u)*6u;
     uvec3 indices=uvec3(world_local_word(primitive),world_local_word(primitive+1u),world_local_word(primitive+2u));
-    precise mat4 chart=model_compose(world_model.camera,world_view.model);
+    precise mat4 chart=world_view.billboard;
     precise vec4 a=model_product(chart,vec4(world_local_vec4(indices.x*4u).xyz,1.0));
     precise vec4 b=model_product(chart,vec4(world_local_vec4(indices.y*4u).xyz,1.0));
     precise vec4 c=model_product(chart,vec4(world_local_vec4(indices.z*4u).xyz,1.0));

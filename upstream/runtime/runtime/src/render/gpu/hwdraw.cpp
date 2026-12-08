@@ -44,6 +44,7 @@
 #include <charconv>
 #include <chrono>
 #include <condition_variable>
+#include <cfenv>
 #include <deque>
 #include <filesystem>
 #include <fstream>
@@ -1904,6 +1905,7 @@ struct WorldPreparedNative;
 struct WorldDrawPreparation {
     WorldDrawParameters state;
     WorldParameters uniform;
+    std::optional<scene_source::Matrix> uploaded_chart;
     std::optional<pc_material::Proof> source_pc_proof;
     std::shared_ptr<WorldPreparedNative> prepared_native;
     std::optional<bool> held_local;
@@ -9870,12 +9872,47 @@ public:
     std::uint64_t copy_bytes() const { return published_+used_; }
 };
 
+// A rigid triangle reads the same camera × local chart at every corner.
+class RigidTriangleChart {
+    using Matrix=scene_source::Matrix;
+    Matrix camera_{},local_{},chart_{};
+    bool initialized_{},admitted_{};
+    static bool ordinary(const Matrix &matrix) {
+        for(const auto &column:matrix)for(const auto value:column) {
+            const auto magnitude=std::bit_cast<std::uint32_t>(value)&0x7fffffffu;
+            if(magnitude && (magnitude<0x30800000u || magnitude>0x4e800000u))return false;
+        }
+        return true;
+    }
+public:
+    const Matrix *sample(const Matrix &camera,const Matrix &local) {
+        if(!initialized_ || std::memcmp(&camera,&camera_,sizeof(camera)) ||
+           std::memcmp(&local,&local_,sizeof(local))) {
+            initialized_=true;camera_=camera;local_=local;
+            // With nonzero operands between 2^-30 and 2^30, every product
+            // and intermediate sum is normal or zero. The smallest quantum
+            // of the rounded products is 2^-83. Device denorm modes agree.
+            admitted_=std::fegetround()==FE_TONEAREST && ordinary(camera) && ordinary(local);
+            if(admitted_)for(unsigned col=0;col<4;++col)for(unsigned row=0;row<4;++row) {
+                float sum=camera[0][row]*local[col][0];
+                for(unsigned axis=1;axis<4;++axis) {
+                    // GLSL model_product marks every multiply and add precise.
+                    volatile float term=camera[axis][row]*local[col][axis];
+                    sum=sum+term;
+                }
+                chart_[col][row]=sum;
+            }
+        }
+        return admitted_ ? &chart_ : nullptr;
+    }
+};
 struct VisualWorldUploads {
     ReplayParameterSlab poses;
     SceneBindings materials;
     unsigned prepared_worlds{};
     std::int64_t time_ns{};
     WorldUvSamples uv_samples;
+    RigidTriangleChart triangle_chart;
 
     VisualWorldUploads(At1VkDevice device,At1VkEncoder encoder,
                        std::int64_t game_time_ns)
@@ -10933,8 +10970,20 @@ void resolve_world_texture(const WorldInstance &node) {
     }
 }
 
-const WorldParameters &world_source_parameters(WorldDrawPreparation &preparation) {
-    if(!preparation.uniform)preparation.uniform=upload_world_parameters(preparation.state);
+const WorldParameters &world_source_parameters(WorldDrawPreparation &preparation,
+        const scene_source::Matrix *chart=nullptr) {
+    if(chart) {
+        if(!preparation.uniform || !preparation.uploaded_chart ||
+           std::memcmp(&*preparation.uploaded_chart,chart,sizeof(*chart))) {
+            WorldUniform packed=preparation.state;
+            packed.billboard=*chart;
+            preparation.uniform=upload_world_parameters(packed);
+            preparation.uploaded_chart=*chart;
+        }
+    } else if(!preparation.uniform || preparation.uploaded_chart) {
+        preparation.uniform=upload_world_parameters(preparation.state);
+        preparation.uploaded_chart.reset();
+    }
     return preparation.uniform;
 }
 
@@ -11066,9 +11115,11 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
     // The rigid unlit triangle profile has one source corner per raster vertex.
     // Expanded points, lines and rectangles retain their general model program.
     const auto id=program.info[0];
-    const bool unlit_model=path==WorldPath::model && node.mesh->arity==3 && state.xy_kind[3]==0.f &&
+    const bool rigid_triangle=path==WorldPath::model && node.mesh->arity==3 && state.xy_kind[3]==0.f &&
         !state.parameters[2] && !state.floor_info[0] &&
         (id==6 || id==7 || id==9 || id==10);
+    const auto *triangle_chart=rigid_triangle ? uploads.triangle_chart.sample(program.camera,state.model) : nullptr;
+    const bool unlit_model=triangle_chart!=nullptr;
     const bool map_feedback_material=
         path==WorldPath::model && !state.parameters[2] && !state.floor_info[0] &&
         node.mesh->arity==3 && pc.effect==pc_material::Effect::extrapolated_blend &&
@@ -11109,7 +11160,7 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
         return true;
     }
     const NativeBufferSlice *floor_corners=nullptr;
-    auto uniform=!clipped && held ? world_source_parameters(preparation).slice : NativeBufferSlice{};
+    auto uniform=!clipped && held ? world_source_parameters(preparation,triangle_chart).slice : NativeBufferSlice{};
     auto draw_count=node.mesh->count;
     if (clipped) {
         auto &floor=world_floor_clip(*node.mesh,state);
@@ -11137,7 +11188,11 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
     const bool dirty_program=!program_uniform.buffer || (&program!=&node.program_state && program!=node.program_state);
     const bool dynamic_parameters=dirty_state || dirty_program;
     if(dynamic_parameters) {
-        if(dirty_state)uniform=uploads.poses.append(pose());
+        if(dirty_state && triangle_chart) {
+            WorldUniform packed=state;
+            packed.billboard=*triangle_chart;
+            uniform=uploads.poses.append(packed);
+        } else if(dirty_state)uniform=uploads.poses.append(pose());
         if(dirty_program)program_uniform=uploads.poses.append(program);
         if(!uniform.buffer || !program_uniform.buffer) throw std::runtime_error("World instance has no pose or program uniform");
     }

@@ -9,7 +9,7 @@ void main() {
     world_setup_base=0u;
 #ifdef AT1_UNLIT_TRIANGLE_ENTRY
     world_view.rect=world_view_uniform.rect;
-    world_view.model=world_view_uniform.model;
+    world_view.billboard=world_view_uniform.billboard;
     world_view.xy_kind=world_view_uniform.xy_kind;
     world_view.tint=world_view_uniform.tint;
     world_view.uv_transform=world_view_uniform.uv_transform;
