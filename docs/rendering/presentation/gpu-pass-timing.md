@@ -1,0 +1,100 @@
+# Detailed native Vulkan timestamps (PR #344 follow-up)
+
+Base: `2be792021e33b8239af1bfc194f3ab5db22e0628`.
+
+## Capture contract
+
+`AT1_VK_PASS_TIMING=1` enables the independent per-command-list profiler. Without it there are no query pools, timestamp commands, or detailed logs. The existing `AT1_VK_QUEUE_TIMING` stays independently optional; only that existing option changes the acquire semaphore wait scope. Do not set `AT1_VK_GPU_PROFILE=1` for cache comparisons: the existing cache code disables persistent pipeline cache in that mode.
+
+* `render_pass`: envelope around each native dynamic rendering instance (including load/store and clear rectangles); `graphics`: consecutive draws with the same bound graphics pipeline inside that pass, including indirect draws. `pass` is local to the command list. Dynamic material variants sharing a Vulkan pipeline are not separate PSOs.
+* `compute`: each actual dispatch, even if the same pipeline remains bound. `transfer`: fill, buffer/image copies and direct device upload copies. Pipeline labels come from creation descriptors, falling back to entry point; the raw handle is meaningful **only within a single device/run**, not across cold/warm runs.
+* `source-scene`: original source encoder (`submit_until` / `hw::scene_encode`), `visual-picture`: deferred output recording, `device-upload`: direct staged upload work. Other encoders appear as `unclassified`. CPU-only `scene_prepare`, `scene_plan_until`, `upload_data` host work and pipeline creation cannot be measured with GPU timestamps; use existing `source-plan`/`host-encode` CPU traces and `AT1_VK_TRACE=1` in a separate run. GPU dispatches and copies produced by these stages are measured here.
+* The pair is TOP_OF_PIPE → BOTTOM_OF_PIPE; this is a GPU interval, **not an exclusive execution counter**. Passes contain pipeline groups, and independent pipeline work can overlap. Do not add their elapsed times to derive queue cost, subtract their sum from Present time, or equate them to shader execution/compilation time. Existing barriers and waits outside the scopes, WSI, command recording and host compilation remain separate. Timestamp commands themselves may perturb scheduling; use a detail-off A/B control.
+* Query reset precedes the first measured operation, outside rendering. Immediate and deferred replay use the same hooks; canceled lists never enter the journal. Submission index and real command-buffer ordinal are assigned only after a successful submit. Query results are read only after the existing published timeline completion proof, with `TYPE_64 | WITH_AVAILABILITY`, never `WAIT` or a new fence/idle/timeline wait. Final reporting uses the existing device-release drain. Bounded opportunistic readback may run on the submit owner when the pending journal fills; no additional completion queries or per-scope log I/O in the hot loop.
+* `AT1_VK_PASS_QUERIES` (even, default 8192; max 65536) limits one command list. Deferred lists allocate at most two queries per entry. `AT1_VK_PASS_MAX_SCOPES` (default 500000, max 2000000) bounds retained scope metadata. `AT1_VK_PASS_FROM_SUBMIT` / `AT1_VK_PASS_TO_SUBMIT` bound which submitted lists are retained; recording still instruments earlier lists because their true index is not known at author time. The pending queue is capped at 128 lists. Dropped, skipped, pending and unavailable samples are explicit; missing durations are `null`, never zero. Empty uninstrumented/prologue/tail lists produce no scope rows.
+* One complete journal per log/device. A device reset can reuse indices: the analyzer rejects multiple journals rather than inventing joins. Normal shutdown is needed for the footer. `complete` means no known losses inside the captured journal, not that every Vulkan operation was instrumented.
+
+## Apply and verify
+
+```sh
+git switch -c gpu-pass-timing 2be792021e33b8239af1bfc194f3ab5db22e0628
+git apply --check --unidiff-zero /path/at1-gpu-pass-timing.patch
+git apply --unidiff-zero /path/at1-gpu-pass-timing.patch
+python -m pytest -q tests/rendering/presentation/test_gpu_pass_timing.py tests/rendering/presentation/test_diagnose_present_stall.py
+cargo test --locked --manifest-path upstream/runtime/engine/vulkan/Cargo.toml pass_timing::tests
+AT1_VK_PASS_TIMING=1 cargo test --locked --manifest-path upstream/runtime/engine/vulkan/Cargo.toml detailed_timing_keeps_immediate_deferred_and_cancelled_lists_distinct -- --ignored --test-threads=1
+```
+
+Run the existing native geometry/rendering and pixel comparison tests with profiling disabled and then enabled. Compare the original 150 game checkpoint hashes and input tape, plus separate exact pixel-capture runs (do not mix capture/readback with the timing runs). The detailed integration test above uses a test-only existing completion wait to verify both output bytes and submission association. Production code adds no GPU wait.
+
+## RX 6800 XT: native Linux/RADV
+
+Use a native GPU host, not llvmpipe or an unverified WSL virtual GPU. Build the patched native PLAYER with the normal project build pipeline. The existing retail workload build helper accepts a **committed** revision and generated source tree:
+
+```sh
+git add upstream/runtime/engine/vulkan/src upstream/runtime/runtime/src/render/gpu/gpu.cpp tools/diagnose_present_stall.py tools/gpu_pass_timing.py tests/rendering/presentation/test_gpu_pass_timing.py docs/rendering/presentation/gpu-pass-timing.md
+git commit -m 'Add opt-in Vulkan pass timestamp diagnostics'
+python tools/retail_workload/build.py --revision "$(git rev-parse HEAD)" --generated "$GENERATED" --out run/detail
+vulkaninfo --summary
+```
+
+Use the exact original private QA card and state/press sequence for each scenario; the PR body identifies the Viola→map target at EE 1971 but does not publish the actual input tape. Do not invent a sequence. Use two different scenario roots for map exit and battle entry. This example takes the source route as a shell array, using the existing native `--press frame:button:duration` syntax. Set `ROUTE` and `FRAMES` to the verified original route. Use an ordinary visible window and identical audio, interpolation and display settings for both runs.
+
+```bash
+set -euo pipefail
+PLAYER=$(realpath run/detail/ps2run)
+GAME_DATA=$(realpath "$GAME_DATA")
+CARD=$(realpath "$QA_CARD")
+# Required: set STATE to the paired QA state if applicable, or omit it.
+# Set SCENARIO to viola-exit or battle-entry; set FRAMES and ROUTE from the original tape.
+# Example syntax only: ROUTE=(--press FRAME:BUTTON:DURATION ...)
+: "${SCENARIO:?}" "${FRAMES:?}" "${QA_CARD:?}" "${GAME_DATA:?}"
+# Define ROUTE=(...) before running this block; an empty tape is not an equivalent test.
+declare -p ROUTE >/dev/null
+ROOT=$(realpath -m "run/rx6800xt/$SCENARIO")
+mkdir -p "$ROOT"
+for d in cold warm; do
+  mkdir "$ROOT/$d"
+  mkdir "$ROOT/$d/user"
+  cp "$CARD" "$ROOT/$d/user/card.ps2"
+done
+mkdir "$ROOT/cold/mesa"
+COMMON=("$GAME_DATA" --window --frames "$FRAMES" --rtc 1660000000 "${ROUTE[@]}")
+# Use a read-only paired resume state; do not overwrite the original save.
+if [[ -n ${STATE:-} ]]; then COMMON+=(--load-state "$(realpath "$STATE")"); fi
+unset AT1_TEST_SOFTWARE_ADAPTER VK_DRIVER_FILES VK_ICD_FILENAMES MESA_SHADER_CACHE_DISABLE AT1_VK_GPU_PROFILE
+export AT1_VISUAL_TIMING=1 AT1_SOURCE_ACK_ROUTE=1 AT1_VK_PASS_TIMING=1 AT1_VK_QUEUE_TIMING=0
+export PS2_WINDOW_WIDTH=2560 PS2_WINDOW_HEIGHT=1440 PS2_FULLSCREEN=0 PS2_FRAME_LATENCY=0
+# Supply the same project INI/settings and the exact fixed cap/renderer choices
+# as the control replay (QHD, render 100%, FIFO, cap 60, interpolation off recommended).
+run_route() {
+  local mode=$1 cache_mode=$2
+  local dest="$ROOT/$mode"
+  (cd "$dest"; AT1_VK_PIPELINE_CACHE="$cache_mode" XDG_CACHE_HOME="$dest/mesa" MESA_SHADER_CACHE_DIR="$dest/mesa" \
+   "$PLAYER" "${COMMON[@]}" --user-data "$dest/user" --memcard "$dest/user/card.ps2" --record "$dest/guest.inputs" \
+   > "$dest/native.log" 2>&1)
+}
+run_route cold record
+# A successful exit must have written the seed. Verify the cache log/adapter.
+find "$ROOT/cold/user" -name native-vulkan-pipeline-cache.bin -print
+grep -E 'at1-vulkan-cache|at1-gpu-pass.*(begin|end)|Radeon|RADV|llvmpipe' "$ROOT/cold/native.log" | tail -20
+cp -a "$ROOT/cold/mesa" "$ROOT/warm/mesa"
+cp "$ROOT/cold/user/native-vulkan-pipeline-cache.bin" "$ROOT/warm/user/native-vulkan-pipeline-cache.bin"
+run_route warm replay
+```
+
+If the native installation resolves the cache file in a different path, use the actual path reported by `find` and the corresponding relative path in the warm isolated user directory. The warm run must report nonzero verified seed bytes, and must use the same RADV device/driver. For the Mesa-only reproduction of #344, keep `AT1_VK_PIPELINE_CACHE=off` in both runs and change only Mesa cache contents. For a Vulkan-pipeline-cache-only experiment, use identical copies of the Mesa cache in both runs and vary `record` vs `replay`. Do not mix the two experiments when attributing a speedup.
+
+For Windows, use the physical AMD Vulkan driver and the same public PLAYER build, with two copied isolated QA user-data directories. See commands in the accompanying `RX6800XT-run.md`. Driver cache is not controlled by `MESA_SHADER_CACHE_DIR` on Windows. The project's own `record`/`replay` modes can be controlled independently; an AMD Software shader cache reset is required for a separate driver-cold test. Do not delete the live profile or original memory card.
+
+## Analyze
+
+```sh
+python tools/diagnose_present_stall.py "$ROOT/cold/native.log" --gpu-passes --rank-by gap --from-source 1875 --to-source 2120 --lookback-submissions 32 --limit 8 > "$ROOT/cold/stalls.json"
+python tools/diagnose_present_stall.py "$ROOT/warm/native.log" --gpu-passes --rank-by gap --from-source 1875 --to-source 2120 --lookback-submissions 32 --limit 8 > "$ROOT/warm/stalls.json"
+python tools/diagnose_present_stall.py "$ROOT/cold/native.log" --gpu-passes-only --limit 20 > "$ROOT/cold/gpu.json"
+# Exact submission only, including source-side submits not joined to Present:
+python tools/diagnose_present_stall.py "$ROOT/cold/native.log" --gpu-passes-only --submission 3449
+```
+
+Use the actual submission IDs in each run, not 3449 as a Radeon constant. Look for large `render_pass`, then its `graphics` scopes with the same `list`/`pass_id`; examine source-scene compute/transfer in earlier submissions. Match cold/warm by source tick and labels, not raw handles or equal submission IDs. A long host gap with short exact GPU scopes still can be earlier GPU work, host recording/pipeline creation, or WSI; don't claim proof of compilation from timestamps. Repeat with `AT1_VK_PASS_TIMING=0` and (in a separate run) the old queue timing mode to quantify instrumentation overhead. Use `--gpu-passes-only` to inspect work without visible source receipts. Run both scenarios with the same input/checkpoint witness and reject mismatches.

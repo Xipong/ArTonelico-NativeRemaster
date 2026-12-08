@@ -127,6 +127,7 @@ pub(crate) struct PooledEncoder {
     compute: compute::ComputeBindings,
     bind_offsets: Vec<u32>,
     packet: packet::Packet,
+    detail: Option<pass_timing::RecorderTiming>,
     buffer_barriers: Vec<vk::BufferMemoryBarrier2<'static>>,
     image_barriers: Vec<vk::ImageMemoryBarrier2<'static>>,
     buffer_releases: Vec<vk::BufferMemoryBarrier2<'static>>,
@@ -166,6 +167,7 @@ impl Drop for Recorded {
                 unsafe { let _ = self.raw.reset_command_pool(native.pool, vk::CommandPoolResetFlags::empty()); }
             }
             native.packet.clear();
+            native.detail = None;
             native.buffers.clear();
             for key in native.display_writes.drain(..) {
                 native.textures[&key].display_paint.as_ref().unwrap().writers.fetch_sub(1, Ordering::Release);
@@ -344,10 +346,12 @@ pub(crate) struct SubmitState {
     waits: Vec<vk::SemaphoreSubmitInfo<'static>>,
     signals: Vec<vk::SemaphoreSubmitInfo<'static>>,
     pub timing: Option<queue_timing::QueueTiming>,
+    pub detail: Option<pass_timing::Journal>,
 }
 unsafe impl Send for SubmitState {}
 impl SubmitState {
-    pub(crate) fn new(timing: bool) -> Self {
-        Self { timing: timing.then(queue_timing::QueueTiming::default), ..Default::default() }
+    pub(crate) fn new(timing: bool, detail: bool) -> Self {
+        Self { timing: timing.then(queue_timing::QueueTiming::default),
+            detail: detail.then(pass_timing::Journal::default), ..Default::default() }
     }
 }

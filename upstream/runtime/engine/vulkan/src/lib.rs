@@ -31,6 +31,7 @@ mod convert;
 mod device;
 mod pipeline;
 mod pipeline_cache;
+mod pass_timing;
 mod queue_timing;
 mod resources;
 mod wsi;
