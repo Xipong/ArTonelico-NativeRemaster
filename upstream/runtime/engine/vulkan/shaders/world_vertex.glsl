@@ -194,6 +194,17 @@ bool world_model_inside(vec2 screen, float w) {
     return all(greaterThanEqual(test,-limit)) && all(lessThanEqual(test,limit));
 }
 
+bool projected_model_visible(uint flags,uint program,vec3 w,vec2 p,vec2 q,vec2 r) {
+    uint kind=flags&7u;
+    if(!world_model_inside(p,w.x) || !world_model_inside(q,w.y) || !world_model_inside(r,w.z)) {return false;}
+    if(kind>=3u && (program==1u || program==2u || program==3u || program==6u || program==9u)) {
+        precise float area=(q.x-p.x)*(r.y-p.y)-(q.y-p.y)*(r.x-p.x);
+        if((flags&256u)!=0u) {area=-area;}
+        if(area<0.0) {return false;}
+    }
+    return true;
+}
+
 bool world_model_visible(uint primitive, vec4 first, vec4 second, vec4 third) {
     uint program=world_model.info.x;
     if(!UNLIT_MODEL && (program==0u || program==5u)) {return true;}
@@ -210,13 +221,7 @@ bool world_model_visible(uint primitive, vec4 first, vec4 second, vec4 third) {
     precise vec2 p=a.xy*model_reciprocal(a.w);
     precise vec2 q=b.xy*model_reciprocal(b.w);
     precise vec2 r=third.xy*model_reciprocal(third.w);
-    if(!world_model_inside(p,a.w) || !world_model_inside(q,b.w) || !world_model_inside(r,third.w)) {return false;}
-    if(kind>=3u && (program==1u || program==2u || program==3u || program==6u || program==9u)) {
-        precise float area=(q.x-p.x)*(r.y-p.y)-(q.y-p.y)*(r.x-p.x);
-        if((flags&256u)!=0u) {area=-area;}
-        if(area<0.0) {return false;}
-    }
-    return true;
+    return projected_model_visible(flags,program,vec3(a.w,b.w,third.w),p,q,r);
 }
 
 vec2 world_logical_xy(vec4 clip) {
@@ -319,6 +324,56 @@ RasterVertex floor_vertex(uint vertex_index, float clip_z) {
     result_vertex=vertex_in_rect(pose,clip_z,world_view.rect.xy);
     result_vertex.world_depth_origin_plus_one=origin+1u;
     return result_vertex;
+}
+
+// The topology stream and six-word mesh record describe the same three
+// corners for admitted triangle lists, strips and fans. Project each once,
+// sharing the reciprocal between visibility, depth, snapped XY and STQ.
+RasterVertex unlit_model_triangle(uint source_index,uint vertex,uint setup) {
+    uint primitive=world_view.metadata_words+(vertex/3u)*6u;
+    uvec3 indices=uvec3(world_local_word(primitive),world_local_word(primitive+1u),world_local_word(primitive+2u));
+    precise mat4 chart=model_compose(world_model.camera,world_view.model);
+    precise vec4 a=model_product(chart,vec4(world_local_vec4(indices.x*4u).xyz,1.0));
+    precise vec4 b=model_product(chart,vec4(world_local_vec4(indices.y*4u).xyz,1.0));
+    precise vec4 c=model_product(chart,vec4(world_local_vec4(indices.z*4u).xyz,1.0));
+    precise vec3 inverse=vec3(model_reciprocal(a.w),model_reciprocal(b.w),model_reciprocal(c.w));
+    precise vec3 p=a.xyz*inverse.x;
+    precise vec3 q=b.xyz*inverse.y;
+    precise vec3 r=c.xyz*inverse.z;
+    uint corner=vertex%3u;
+    precise vec3 gs=(corner==0u?p:(corner==1u?q:r));
+    uvec2 fixed_xy=uvec2(model_fixed(gs.x,4u),model_fixed(gs.y,4u))&uvec2(65535u);
+    precise vec2 logical=(vec2(fixed_xy)-world_view.xy_kind.xy)/16.0;
+    uint origin=(model_fixed(max(p.z,0.0),4u)>>4u)&16777215u;
+    uint z=(model_fixed(max(gs.z,0.0),4u)>>4u)&16777215u;
+
+    uint flags=setups[setup];
+    uint program=world_model.info.x;
+    uint count=world_source_count();
+    uint color_index=(flags&1u)!=0u?source_index:indices.z;
+    precise vec4 color=world_local_vec4(count*8u+color_index*4u);
+    if(program==9u || program==10u) color=color*world_model.color;
+    precise vec3 stq=world_local_vec4(count*12u+source_index*4u).xyz;
+    if(program==7u || program==10u) stq.xy=stq.xy+world_model_uv_offset();
+    stq=stq*inverse[corner];
+    VIn pose=empty_input();
+    pose.pos=world_aperture(logical);
+    pose.col=(model_color(color)*255.0)*world_view.tint;
+    pose.st=vec3(stq.xy*world_view.uv_transform.xy+world_view.uv_transform.zw*stq.z,stq.z);
+    pose.z=float(int(z)-int(origin));
+    pose.fog=255.0*world_view.parameters.x;
+    pose.si=(setups[setup+41u]&1048576u)!=0u?MATERIAL_AF:0u;
+    if((flags&(F_ATE|1u))==(F_ATE|1u) && (setups[setup+7u]&7u)>1u) {
+        precise float av=world_vertex_alpha(indices.x);
+        precise float bv=world_vertex_alpha(indices.y);
+        precise float cv=world_vertex_alpha(indices.z);
+        if(av!=bv || av!=cv) pose.si|=TRUNCATE_TEST_ALPHA;
+    }
+    RasterVertex result=vertex_in_rect(pose,1.0,world_view.rect.xy);
+    result.world_depth_origin_plus_one=origin+1u;
+    if(!projected_model_visible(world_local_word(primitive+5u),program,vec3(a.w,b.w,c.w),p.xy,q.xy,r.xy))
+        result.pos=vec4(-2.0,-2.0,-1.0,1.0);
+    return result;
 }
 
 RasterVertex world_vertex_output(WorldIndex v, uint instance, uint vertex_index, bool conservative_depth) {

@@ -156,6 +156,20 @@ uint world_source_count() {
     return world_view.metadata_words/((uint(world_view.xy_kind.z)&2u)!=0u?23u:18u);
 }
 
+vec2 world_model_uv_offset() {
+    if((world_model.info.w&0x80000000u)==0u) return world_model.eye.xy;
+    uvec2 a=world_uv_left[world_model.info.z].xy;
+    uvec2 b=world_uv_right[world_model.info.w&0x7fffffffu].xy;
+    precise vec2 left=vec2(model_number(a.x),model_number(a.y));
+    precise vec2 right=vec2(model_number(b.x),model_number(b.y));
+    if(world_model.eye.w>=1.0) return right;
+    if(world_model.eye.w>0.0) {
+        precise vec2 offset=left*(1.0-world_model.eye.w)+right*world_model.eye.w;
+        return offset;
+    }
+    return left;
+}
+
 ModelResult world_model_vertex(uint index, uint color_index) {
     uint count=world_source_count();
     uint stride=count*4u;
@@ -163,16 +177,7 @@ ModelResult world_model_vertex(uint index, uint color_index) {
     ModelVertex source=ModelVertex(world_local_vec4(at),world_local_vec4(stride+at),
         world_local_vec4(stride*3u+at),world_local_vec4(stride*2u+color_index*4u));
     ModelParameters model=world_model;
-    if((model.info.w&0x80000000u)!=0u) {
-        uvec2 a=world_uv_left[model.info.z].xy;
-        uvec2 b=world_uv_right[model.info.w&0x7fffffffu].xy;
-        precise vec2 left=vec2(model_number(a.x),model_number(a.y));
-        precise vec2 right=vec2(model_number(b.x),model_number(b.y));
-        precise vec2 offset=left;
-        if(model.eye.w>=1.0) {offset=right;}
-        else if(model.eye.w>0.0) {offset=left*(1.0-model.eye.w)+right*model.eye.w;}
-        model.eye=vec4(offset,model.eye.zw);
-    }
+    model.eye.xy=world_model_uv_offset();
     if(!AT1_RIGID_MODEL_TRIANGLES && !UNLIT_MODEL && model.info.x==5u && (uint(world_view.xy_kind.z)&2u)!=0u) {
         precise float residual=uintBitsToFloat(world_local_word(count*18u+index));
         precise vec4 prefix=world_local_vec4(count*19u+index*4u);
