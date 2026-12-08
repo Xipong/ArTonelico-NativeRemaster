@@ -4959,7 +4959,9 @@ static void prepare_map_ordered_pipeline(Context &ctx) {
         desc.fragment=&fragment;
         RasterParameters parameters{};parameters[3]=5;parameters[15]=unsigned(WorldPath::model);
         for (unsigned unlit=0;unlit<2;++unlit) {
-            desc.vertex.entryPoint=sv(unlit ? "vs_world_unlit_model" : "vs_world_model");
+            // Ordered map admission requires an ordinary three-vertex mesh
+            // and one instance. Both entries retain the source HiP program.
+            desc.vertex.entryPoint=sv(unlit ? "vs_world_map_unlit_model" : "vs_world_map_model");
             fragment.entryPoint=entry;
             auto &pipeline=unlit ? g_gpu.unlit_ordered_pipeline : g_gpu.map_ordered_pipeline;
             pipeline=raster_material(desc,parameters,PipelineUse::Program);

@@ -9,5 +9,5 @@ void main() {
     world_setup_base=0u;
     world_view=world_view_uniform;
     world_camera=world_camera_uniform;
-    emit_raster_vertex(world_vertex_output(WorldIndex(source_index),uint(gl_InstanceIndex),uint(gl_VertexIndex),true));
+    emit_raster_vertex(world_vertex_output(WorldIndex(source_index),AT1_MODEL_TRIANGLES ? 0u : uint(gl_InstanceIndex),uint(gl_VertexIndex),true));
 }

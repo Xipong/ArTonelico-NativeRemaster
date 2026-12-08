@@ -1,0 +1,5 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#define AT1_MODEL_TRIANGLES true
+#define MODEL_VERTEX true
+#include "world_direct_entry.glsl"

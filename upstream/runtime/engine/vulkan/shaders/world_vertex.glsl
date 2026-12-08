@@ -1,4 +1,7 @@
 #include "world_model.glsl"
+#ifndef AT1_MODEL_TRIANGLES
+#define AT1_MODEL_TRIANGLES AT1_RIGID_MODEL_TRIANGLES
+#endif
 #include "raster_parameters.glsl"
 #include "raster_vertex_output.glsl"
 
@@ -201,7 +204,7 @@ bool world_model_visible(uint primitive, vec4 first, vec4 second, vec4 third) {
         // across descriptor boundaries and for points, lines and sprites.
         a=world_unskinned_clip(world_local_word(primitive+4u));
         b=world_unskinned_clip(world_local_word(primitive+3u));
-    } else if(kind==6u) {
+    } else if(!AT1_MODEL_TRIANGLES && kind==6u) {
         a=world_unskinned_clip(0u);b=first;
     }
     precise vec2 p=a.xy*model_reciprocal(a.w);
@@ -324,14 +327,14 @@ RasterVertex world_vertex_output(WorldIndex v, uint instance, uint vertex_index,
     // Keep Z proportional to W across homogeneous clipping; rejected
     // primitives retain their original out-of-volume sentinel.
     precise float default_z=(conservative_depth?1.0:0.5);
-    if(!AT1_RIGID_MODEL_TRIANGLES && !UNLIT_MODEL && !QMAP_BILLBOARD && world_view.floor_info.x!=0u) {return floor_vertex(vertex_index,default_z);}
+    if(!AT1_MODEL_TRIANGLES && !UNLIT_MODEL && !QMAP_BILLBOARD && world_view.floor_info.x!=0u) {return floor_vertex(vertex_index,default_z);}
     if (AT1_RIGID_MODEL_TRIANGLES || UNLIT_MODEL || (world_has_model() && world_model.info.x!=5u))
         world_rigid_chart=model_compose(world_model.camera,world_view.model);
     if (!UNLIT_MODEL && !QMAP_BILLBOARD && !world_is_particle() && (!world_has_model() || instance!=0u))
         prepare_field_chart();
     // Each topology stream starts at local vertex zero for every mesh.
-    bool discrete=!AT1_RIGID_MODEL_TRIANGLES && !QMAP_BILLBOARD && world_view.xy_kind.w>=2.0;
-    bool rectangle=!AT1_RIGID_MODEL_TRIANGLES && world_view.xy_kind.w==1.0;
+    bool discrete=!AT1_MODEL_TRIANGLES && !QMAP_BILLBOARD && world_view.xy_kind.w>=2.0;
+    bool rectangle=!AT1_MODEL_TRIANGLES && world_view.xy_kind.w==1.0;
     uint primitive=world_view.metadata_words+(vertex_index/((rectangle || discrete)?6u:3u))*6u;
     uint first_index=world_local_word(primitive);
     uint second_index=world_local_word(primitive+1u);

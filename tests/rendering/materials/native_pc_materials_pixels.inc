@@ -1036,6 +1036,9 @@ void map_ordered_feedback() {
                     vertex.local[1]+=layers[primitive].dy;
                 }
                 vertex.local[2]=layers[primitive].z;
+                // Program 5 takes its third skin weight from ST.Z. Give the
+                // first bone full weight and translate every covered pixel.
+                if (masked_reverse) vertex.q=0.f;
                 if (fixed_difference) {
                     const int slope=(primitive%2) ? -11 : 11;
                     vertex.local[2]+=65092+(i==1 ? 48*slope : 0);
@@ -1049,6 +1052,12 @@ void map_ordered_feedback() {
             model->program=modulated ? 9u : flat ? 1u : 6u;model->camera=model->normal=identity;
             model->clip={0,0,0,1000000};model->color.fill(modulated ? 0.5f : 1.f);
             if (flat && !modulated) model->light_color[3]={1,1,1,0};
+            if (masked_reverse) {
+                model->program=5;
+                model->blend[0]=identity;
+                model->blend[0][3]={2,1,64,1};
+                model->light_color[3]={1,1,1,0};
+            }
             item.source.program=std::move(model); item.source.geometry=std::move(geometry);
             const auto draw_screen_layers=[&](unsigned x,unsigned depth) {
                 Layer ink;
@@ -1147,8 +1156,9 @@ void map_ordered_feedback() {
                 }
                 for (unsigned i=0;i<std::size(layers);++i) {
                     const auto layer=layers[i];
-                    const int u=2*(x-8-(series?0:layer.dx))+1,v=2*(y-4-(series?0:layer.dy))+1;
-                    unsigned source_z=layer.z;
+                    const int u=2*(x-8-(series?0:layer.dx)-(masked_reverse?2:0))+1;
+                    const int v=2*(y-4-(series?0:layer.dy)-(masked_reverse?1:0))+1;
+                    unsigned source_z=layer.z+(masked_reverse?64u:0u);
                     if (fixed_difference) {
                         const int slope=(i%2) ? -11 : 11;
                         source_z=std::min(65535,65092+int(layer.z)+int(std::floor(0.5*u*slope)));
