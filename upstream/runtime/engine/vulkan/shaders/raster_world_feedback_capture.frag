@@ -1,6 +1,7 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
 #extension GL_EXT_samplerless_texture_functions : require
+#define AT1_MAP_FEEDBACK
 #include "raster_sampling.glsl"
 #include "raster_fragment_input.glsl"
 layout(std430,set=2,binding=0) readonly buffer FieldMeta { uvec4 field_meta[]; };
