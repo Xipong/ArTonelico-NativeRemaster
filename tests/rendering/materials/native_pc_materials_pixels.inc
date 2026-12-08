@@ -2998,6 +2998,70 @@ void screen_level_zero_pixels() {
     }
 }
 
+// A changed label underneath translucent full-screen ink must repaint the
+// overlapping samples exactly once, including non-workgroup-aligned edges.
+void canvas_damage_pixels() {
+    scene_reset(true);
+    scene_extent(width,height,width,height);
+    const auto state=gpu::state(0,PSMCT32,width,height);
+    initialize_fixture_target(state);
+    gpu::wait_idle();
+    using Box=scene_snapshot_batch::Rect;
+    constexpr Box patch{19,13,5,3},screen{0,0,width,height};
+    const auto ink=[&](Box bounds,unsigned color,bool preserve) {
+        auto tile=std::make_shared<HeldCanvasInk>();
+        tile->preserve_alpha=preserve;
+        tile->content_key=color;
+        auto d=AT1_VK_TEXTURE_DESCRIPTOR_INIT;
+        d.size={bounds.w,bounds.h,1};d.format=At1VkTextureFormat_RGBA8Unorm;
+        d.mipLevelCount=1;d.usage=At1VkTextureUsage_TextureBinding|At1VkTextureUsage_CopyDst;
+        tile->texture=memlog::new_texture(g_device,&d);
+        std::vector<unsigned> pixels(bounds.area());
+        for (unsigned i=0;i<pixels.size();++i)pixels[i]=color+(i&63u);
+        auto dst=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;dst.texture=tile->texture;
+        auto row=AT1_VK_TEXEL_COPY_BUFFER_LAYOUT_INIT;row.bytesPerRow=bounds.w*4;row.rowsPerImage=bounds.h;
+        at1VkUploadTexture(g_device,&dst,pixels.data(),pixels.size()*4,&row,&d.size);
+        return tile;
+    };
+    const auto overlay=ink(screen,0x60311320,true);
+    const auto fill=[&](OwnedScene &scene,unsigned rgb) {
+        scene.device=g_device;scene.width=scene.logical_w=width;scene.height=scene.logical_h=height;
+        scene.projection=1.f;scene.continuity=1;scene.clear={21,39,57,93};
+        scene.actions.emplace_back(OwnedScene::Canvas{ink(patch,rgb,false),patch,
+            {at1::native_ui::VisualProducer::dialogue,1,0}});
+        scene.actions.emplace_back(OwnedScene::Canvas{overlay,screen,
+            {at1::native_ui::VisualProducer::dialogue,2,0}});
+    };
+    OwnedScene old,current;
+    fill(old,0x80a43112);fill(current,0x80ca7551);
+    auto window=make_gen(width,height,width,height);
+    const auto target=::at1::vulkan_scene::VisualTarget::retain({1,width,height},1,window->color,window->depth,0xffffffu);
+    const auto paint=[&](OwnedScene &scene,const OwnedScene *prior) {
+        const auto encoder=at1VkBeginEncoding(g_device);
+        need(prior ? scene.record_over(*prior,1,encoder,*target) : scene.record_at(1,encoder,*target),
+             "record overlapping translucent ink");
+        auto &depth=*LV.replay_scratch.planes->depth_owner;
+        depth.ensure_integer(encoder,width,height,target->depth());
+        auto result=read(encoder,target->color(),target->depth(),width,height,depth.integer);
+        scene.recording_submitted(*target);
+        return result;
+    };
+    const auto original=paint(old,nullptr);
+    BattleGpuWork partial{},full{};
+    battle_gpu_work=&partial;
+    const auto repaired=paint(current,&old);
+    const auto damage=current.changed_bounds(*target);
+    battle_gpu_work=&full;
+    const auto reference=paint(current,nullptr);
+    battle_gpu_work=nullptr;
+    need(damage==std::array{patch.x,patch.y,patch.w,patch.h} && repaired.color==reference.color &&
+         repaired.depth==reference.depth && repaired.exact==reference.exact &&
+         repaired.color!=original.color && partial.workgroups==2 && full.workgroups==49,
+         "two clipped ink workgroups must match a full translucent stack and both depth planes");
+    std::printf("PASS retained canvas damage %llu -> %llu workgroups, RGBA/R32/D32 match\n",
+        (unsigned long long)full.workgroups,(unsigned long long)partial.workgroups);
+}
+
 void retained_canvas_backdrop_pixels() {
     scene_reset(true);
     scene_extent(width,height,width,height);

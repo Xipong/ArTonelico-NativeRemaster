@@ -1245,6 +1245,7 @@ constexpr std::uint64_t field_sample_bytes=32u<<20;
 using FieldMetadata=std::array<std::uint32_t,8+8*field_batch_max>;
 // The surviving Screen field resolver reads immutable CPU metadata.
 NativeParameterArena<std::tuple_size_v<FieldMetadata>,At1VkBufferUsage_Storage> field_params;
+NativeParameterArena<8,At1VkBufferUsage_Uniform> canvas_replay_params{"canvas replay rectangle"};
 
 struct FieldMetadataBinding {
     At1VkDescriptorSet group{};
@@ -2042,14 +2043,13 @@ struct OutlineCapture {
 struct HeldCanvasInk {
     std::unique_ptr<OutlineCapture> outline;
     At1VkTexture texture{};
-    At1VkBuffer header{};
+    bool preserve_alpha{};
     At1VkDescriptorSet capture{};
     std::uint32_t width{},height{};
     std::uint64_t content_key{};
     std::uint64_t bytes() const noexcept { return std::uint64_t(width)*height*4; }
     ~HeldCanvasInk() {
         if (capture) memlog::del_group(capture);
-        if (header) memlog::del_buffer(header);
         if (texture) memlog::del_texture(texture);
     }
 };
@@ -2799,6 +2799,7 @@ struct LOp {
     bool full_exact_depth_write = false; // paired native raster replaces the entire plane unconditionally
     bool motion_full_solid = false; // bounded audit of ABE/coverage, not overwrite authority
     std::uint64_t canvas_content_key{};
+    bool canvas_preserve_alpha{};
     at1::native_ui::VisualOwner canvas_owner{};
     bool ui_canvas = false; // authored color-only ink, independent of packed source memory
     std::uint32_t rect[4] = {};
@@ -4811,14 +4812,12 @@ static void make_scene_canvas_pipeline(Context &ctx) {
     if (g_gpu.scene_canvas) {
         auto ink_out=color;
         ink_out.binding=0;
-        auto header=AT1_VK_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT;
-        header.binding=1;
-        header.visibility=At1VkShaderStage_Compute;
-        header.type=At1VkDescriptor_StorageBuffer;
-        auto capture=make_layout(ctx,{ink_out,header});
+        auto capture=make_layout(ctx,{ink_out});
         color.binding=7;
         auto ink=color;
         ink.type=At1VkDescriptor_SampledImage;ink.binding=8;
+        auto header=AT1_VK_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT;
+        header.visibility=At1VkShaderStage_Compute;
         header.binding=10;
         header.type=At1VkDescriptor_UniformBuffer;
         auto replay=make_layout(ctx,{color,ink,header});
@@ -5421,11 +5420,9 @@ std::shared_ptr<HeldCanvasInk> canvas_ink(unsigned width,unsigned height,std::ui
     desc.usage=At1VkTextureUsage_TextureBinding|At1VkTextureUsage_StorageBinding;
     auto &ctx=LV.ctx;
     next->texture=memlog::new_texture(ctx.device,&desc);
-    next->header=make_buffer(ctx,32,At1VkBufferUsage_Storage|At1VkBufferUsage_Uniform);
-    if (next->texture && next->header) {
-        At1VkDescriptorSetEntry entries[]{AT1_VK_DESCRIPTOR_SET_ENTRY_INIT,AT1_VK_DESCRIPTOR_SET_ENTRY_INIT};
+    if (next->texture) {
+        At1VkDescriptorSetEntry entries[]{AT1_VK_DESCRIPTOR_SET_ENTRY_INIT};
         entries[0].textureView=next->texture;
-        entries[1].binding=1;entries[1].buffer=next->header;entries[1].size=32;
         auto binding=AT1_VK_DESCRIPTOR_SET_DESCRIPTOR_INIT;
         binding.layout=g_gpu.canvas_capture_layout;binding.entryCount=std::size(entries);binding.entries=entries;
         next->capture=memlog::new_group(ctx.device,&binding);
@@ -5456,6 +5453,7 @@ const HeldCanvasInk *retain_scene_canvas(const LOp &op,const SceneCanvasData &da
     auto ink=canvas_ink(op.rect[2],op.rect[3],op.motion_epoch,outline ? &*outline : nullptr,reuse);
     if (!reuse) {
         ink->content_key=op.canvas_content_key;
+        ink->preserve_alpha=op.canvas_preserve_alpha;
         if (outline) {
             outline->submitted=LV.pending_capture();
             ink->outline=std::make_unique<OutlineCapture>(std::move(*outline));
@@ -5589,6 +5587,8 @@ SceneCanvas scene_canvas(const at1::native_ui::CanvasTarget &target, const at1::
         content.add(reinterpret_cast<std::uintptr_t>(layer.ink.get()));
         content.add(layer.x);content.add(layer.y);content.add(layer.rgba);
     }
+    op->canvas_preserve_alpha=target.preserve_alpha;
+    content.add(target.preserve_alpha);
     op->canvas_content_key=content.key();
     if (canvas.ink) {
         auto &outlines=LV.canvas_storage.outlines;
@@ -12778,13 +12778,15 @@ void OwnedScene::capture_fixed(const OwnedScene &source) {
 }
 
 static bool replay_held_canvas(At1VkEncoder encoder,At1VkTexture color,
-                               const HeldCanvasInk &ink,scene_snapshot_batch::Rect r) {
+                               const HeldCanvasInk &ink,scene_snapshot_batch::Rect bounds,scene_snapshot_batch::Rect region) {
     if (!g_gpu.canvas_replay) return false;
     At1VkDescriptorSetEntry entries[]{AT1_VK_DESCRIPTOR_SET_ENTRY_INIT,AT1_VK_DESCRIPTOR_SET_ENTRY_INIT,
                                      AT1_VK_DESCRIPTOR_SET_ENTRY_INIT};
     entries[0].binding=7;entries[0].textureView=color;
     entries[1].binding=8;entries[1].textureView=ink.texture;
-    entries[2].binding=10;entries[2].buffer=ink.header;entries[2].size=32;
+    entries[2].binding=10;
+    canvas_replay_params.upload(LV.ctx.device,{region.x,region.y,region.w,region.h,
+        region.x-bounds.x,region.y-bounds.y,ink.preserve_alpha,0}).bind(entries[2]);
     auto desc=AT1_VK_DESCRIPTOR_SET_DESCRIPTOR_INIT;
     desc.layout=g_gpu.canvas_replay_layout;desc.entryCount=std::size(entries);desc.entries=entries;
     const auto group=memlog::new_group(LV.ctx.device,&desc);
@@ -12792,11 +12794,11 @@ static bool replay_held_canvas(At1VkEncoder encoder,At1VkTexture color,
     At1VkComputeDispatch dispatch{};
     dispatch.pipeline=g_gpu.canvas_replay;
     dispatch.sets[0]={group,0,nullptr};
-    dispatch.workgroups[0]=(r.w+7)/8;
-    dispatch.workgroups[1]=(r.h+7)/8;
+    dispatch.workgroups[0]=(region.w+7)/8;
+    dispatch.workgroups[1]=(region.h+7)/8;
     dispatch.workgroups[2]=1;
     const At1VkComputeUse uses[]{
-        {.image=color,.writable=true}, {.image=ink.texture}, {.buffer=ink.header}};
+        {.image=color,.writable=true}, {.image=ink.texture}};
     at1VkEncoderDispatch(encoder,&dispatch,1,uses,std::size(uses));
     memlog::del_group(group);
     return true;
@@ -13214,18 +13216,6 @@ scene_snapshot_batch::Rect OwnedScene::screen_damage(const OwnedScene &prior,std
         for (auto i:old_canvases)if (auto event=event_at(prior,i,prior_time))include(event.bounds);
         for (auto i:canvases)if (auto event=event_at(*this,i,time))include(event.bounds);
     }
-    // Replaying source-over outside the restored rectangle would blend it
-    // twice. Include each intersecting dispatch, even when another canvas
-    // just enlarged the rectangle. Disjoint ink can stay on target.
-    Rect previous;
-    do {
-        if (damage.area()>=std::uint64_t(width)*height/2)break;
-        previous=damage;
-        for (auto i:canvases) {
-            const auto event=event_at(*this,i,time);
-            if (event && scene_snapshot_batch::snapshot_conflict(damage,1,event.bounds,1))include(event.bounds);
-        }
-    } while (damage!=previous);
     return damage;
 }
 
@@ -13824,10 +13814,11 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             content.add(action.index());content.add(canvas->owner.producer);content.add(canvas->owner.object);content.add(canvas->owner.part);
             content.add(event.ink->content_key);content.add(event.bounds);
             if (suffix && event.bounds.area()) *suffix=scene_snapshot_batch::unite(*suffix,event.bounds);
-            if (damage.area() && !scene_snapshot_batch::snapshot_conflict(damage,1,event.bounds,1))continue;
+            const auto region=damage.area() ? scene_snapshot_batch::intersection(damage,event.bounds) : event.bounds;
+            if (!region.area())continue;
             finish_pass();
             ++binding_creates;
-            if (!replay_held_canvas(encoder,output.color(),*event.ink,event.bounds)) throw std::runtime_error("Cannot bind or dispatch retained Canvas ink");
+            if (!replay_held_canvas(encoder,output.color(),*event.ink,event.bounds,region)) throw std::runtime_error("Cannot bind or dispatch retained Canvas ink");
             continue;
         }
         if (const auto c=std::get_if<Copy>(&action)) {
@@ -14153,6 +14144,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             world_pass.indirect_dispatches,unsigned(g_gpu.world_indirect_count));
         world_pass.binding_audit.trace("visual",picture);
     }
+    canvas_replay_params.flush();
     field_params.flush();
     flush_world_parameters();
     return true;
@@ -15203,8 +15195,7 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
             const At1VkComputeUse uses[]{
                 {.buffer=scene_data.params}, {.buffer=scene_data.data}, {.buffer=scene_data.cache},
                 {.buffer=op.canvas_atlas}, {.image=surface.color,.writable=!capture},
-                {.image=capture ? capture->texture : nullptr,.writable=true},
-                {.buffer=capture ? capture->header : nullptr,.writable=true}};
+                {.image=capture ? capture->texture : nullptr,.writable=true}};
             at1VkEncoderDispatch(enc,&dispatch,1,uses,std::size(uses));
             break;
         }
@@ -15922,6 +15913,7 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
     }
     const bool finished=!scene_before(upto);
     if (snapshot_census && upto==~0u && finished) snapshot_census->finish();
+    canvas_replay_params.flush();
     field_params.flush();
     flush_world_parameters();
     // The optimization applies only within one command buffer. A later
@@ -16109,7 +16101,7 @@ void scene_shutdown(bool descriptor_caches_alive) noexcept {
     world_camera_leases={}; next_world_camera=last_world_camera=0; world_cameras.reset();
     world_floor_polygons.reset(); world_floor_indices.reset(); world_identity_roster.reset(); world_single_pose_roster.reset();
     for (auto &arena:world_uv_values) arena.reset();
-    world_uv_operations.reset(); world_uv_constants.reset(); world_uv_literals.clear(); field_params.reset();
+    world_uv_operations.reset(); world_uv_constants.reset(); world_uv_literals.clear(); field_params.reset(); canvas_replay_params.reset();
 
     const auto pipelines=[&](auto &cache) {
         for (auto &[key,pipeline]:cache) release(pipeline,memlog::del_rpipe);

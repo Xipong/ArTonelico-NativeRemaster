@@ -726,15 +726,15 @@ static void retained_sprite_damage_pixels() {
         need(changed!=old && changed==paint(to,nullptr,false,time),
              "canvas order, appearance, movement and retirement match full RGBA, R32 and D32");
     };
-    check_change(*a,*b,1,1,{7,7,20,13});
+    check_change(*a,*b,1,1,{7,7,17,10});
     check_change(*b,*c,1,1,{19,12,14,8});
     check_change(*c,*timed,1,2,{25,12,8,8});
     check_change(*timed,*timed,2,3,{25,12,8,8});
     const auto edge=capture_ink(26,18,3);
     auto chain_a=with_canvas(8,near),chain_b=with_canvas(15,near);
     for (const auto &scene:{chain_a,chain_b})scene->actions.insert(scene->actions.begin()+1,edge);
-    // The earlier ink intersects only after the later ink extends the changed box.
-    check_change(*chain_a,*chain_b,1,1,{7,7,27,19});
+    // The later label overlaps this patch. The earlier label lies beyond it.
+    check_change(*chain_a,*chain_b,1,1,{7,7,17,10});
     // Change only the opacity certificate, keeping all GPU texels identical.
     // Both smaller middle sprites are fully hidden beneath the fractionally
     // positioned foreground. Removing it must expose their original colors.

@@ -3,17 +3,9 @@
 layout(local_size_x=8,local_size_y=8) in;
 #include "canvas_source.glsl"
 layout(rgba8,set=2,binding=0) writeonly uniform image2D held_canvas_output;
-layout(std430,set=2,binding=1) buffer HeldCanvasHeader {
-    uvec4 bounds;
-    uvec4 preserve_alpha;
-} held_canvas_header;
 void main() {
     uvec4 bounds = uvec4(prm(19u),prm(20u),prm(21u),prm(22u));
     if (any(greaterThanEqual(gl_GlobalInvocationID.xy,bounds.zw))) return;
-    if (all(equal(gl_GlobalInvocationID.xy,uvec2(0u)))) {
-        held_canvas_header.bounds = bounds;
-        held_canvas_header.preserve_alpha = uvec4(prm(11u),0u,0u,0u);
-    }
     uvec2 p = gl_GlobalInvocationID.xy+bounds.xy;
     uvec4 ink = pc_scene_canvas_source(p);
     imageStore(held_canvas_output,ivec2(gl_GlobalInvocationID.xy),vec4(ink)/255.0);
