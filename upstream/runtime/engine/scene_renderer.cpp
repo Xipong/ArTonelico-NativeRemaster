@@ -397,7 +397,8 @@ static std::optional<EffectPlan> compile_scene_impl(const effect_author::Group &
         if (pos==ordinals.end() || ordinal(*pos)!=id) return std::nullopt;
         return *pos&(position_count-1);
     };
-    std::size_t vertices=0, snapshot_vertices=0;
+    std::size_t vertices=0;
+    bool needs_snapshot_quad=false;
     for (const auto &entry:source.passes) {
         std::size_t count=0;
         if (const auto *draw=std::get_if<HseDraw>(&entry)) {
@@ -405,12 +406,10 @@ static std::optional<EffectPlan> compile_scene_impl(const effect_author::Group &
             count=0; // immutable resident unit geometry; only instance parameters follow
         } else if (const auto *draw=std::get_if<SurfaceDraw>(&entry)) {
             if (draw->sprites.size()>max_vertices/6 || draw->quads.size()>max_vertices/6) return std::nullopt;
+            if (draw->material.uses_surface_coverage() && draw->target<snapshots.size())
+                needs_snapshot_quad |= snapshots[draw->target].original!=nullptr;
             if(draw->resident)continue;
             count=6*(draw->sprites.size()+draw->quads.size());
-            if (draw->material.uses_surface_coverage()) {
-                snapshot_vertices+=count;
-                count+=count;
-            }
         } else if (const auto *draw=std::get_if<ImageQuad>(&entry)) count=draw->source ? 0 : 6;
         else if (const auto *draw=std::get_if<MeshDraw>(&entry)) count=draw->count;
         if (count>max_vertices-vertices) return std::nullopt;
@@ -418,7 +417,8 @@ static std::optional<EffectPlan> compile_scene_impl(const effect_author::Group &
     }
     EffectPlan plan;
     // Keep the same authored input limit, but reserve one copy quad per plan.
-    plan.vertices.reserve(vertices-snapshot_vertices+(snapshot_vertices ? 6 : 0));
+    if (needs_snapshot_quad && vertices>max_vertices-6) return {};
+    plan.vertices.reserve(vertices+(needs_snapshot_quad ? 6 : 0));
     std::optional<unsigned> snapshot_quad;
     plan.batches.reserve(source.passes.size());
     std::array<bool,32> ready{}, read{};
@@ -587,6 +587,29 @@ static std::optional<EffectPlan> compile_scene_impl(const effect_author::Group &
         if (!clipped) continue;
         const auto &tex=source.surfaces[draw.source].clip;
         const TextureExtent size{tex.width,tex.height};
+        const EffectSnapshot *snapshot=nullptr;
+        if (draw.material.uses_surface_coverage()) {
+            if (snapshots.size()!=targets.size()) return {};
+            snapshot=&snapshots[index];
+            if (!snapshot->color || !snapshot->sampled || bool(snapshot->depth)!=bool(snapshot->original)) return {};
+            for (const auto &target:targets)
+                if (snapshot->color==target.color || (snapshot->depth && snapshot->depth==target.depth)) return {};
+            if (snapshot->original && !snapshot_quad) {
+                // The optional sampled-only display import uses one fixed quad, shared by every capture.
+                snapshot_quad=static_cast<unsigned>(plan.vertices.size());
+                constexpr std::array<Vertex,4> full{{
+                    {-1,1,0,0,0,1,1,1,1},{1,1,0,1,0,1,1,1,1},
+                    {-1,-1,0,0,1,1,1,1,1},{1,-1,0,1,1,1,1,1,1}}};
+                for (const auto i:triangles) plan.vertices.push_back(full[i]);
+            }
+        }
+        const auto capture=[&](Rect region) {
+            auto &batch=plan.batches.emplace_back(EffectPlan::Batch{
+                {snapshot->color,snapshot->depth,At1VkLoadOp_Clear,{},region,dest.color},{}});
+            if (snapshot->original) batch.draws.push_back({snapshot->original,*snapshot_quad,6,Paint::solid,
+                {{},DepthWrite::disabled}});
+            previous=targets.size();
+        };
         if(draw.resident) {
             if(!draw.sprites.empty() || !draw.quads.empty())return {};
             const auto &resident=*draw.resident;const auto &instance=resident.transform;
@@ -597,22 +620,8 @@ static std::optional<EffectPlan> compile_scene_impl(const effect_author::Group &
             const bool wave=resident.wave[3]>0;
             if(wave && (resident.wave[3]>8192 || std::floor(resident.wave[3])!=resident.wave[3] ||
                 resident.box[2]<=0 || resident.box[3]<=0 || resident.wave[1]<=0 || draw.material.uses_surface_coverage()))return {};
-            At1VkDescriptorSet backdrop{};
-            if(draw.material.uses_surface_coverage()) {
-                if(snapshots.size()!=targets.size())return {};
-                const auto &snapshot=snapshots[index];
-                if(!snapshot.color || !snapshot.depth || !snapshot.sampled || !snapshot.original)return {};
-                for(const auto &t:targets)if(snapshot.color==t.color || snapshot.depth==t.depth)return {};
-                SpriteState copy;copy.params[3]=10;copy.uv={0,0,1,1};copy.tint={1,1,1,1};
-                const auto slot=static_cast<std::uint32_t>(plan.sprites.size());
-                plan.sprites.push_back({copy,source.owner,source.lifetime,static_cast<std::uint32_t>(author_index),UINT32_MAX});
-                Draw item{snapshot.original,0,6,Paint::solid,{{},DepthWrite::disabled}};item.sprite_index=slot;
-                // The GPU owns the projected extent. Copy the effective
-                // source scissor once before this ordered surface consumer.
-                const auto region=(*clipped)[2] ? *clipped : Rect{0,0,dest.width,dest.height};
-                plan.batches.push_back({{snapshot.color,snapshot.depth,At1VkLoadOp_Clear,{},region,dest.color},{std::move(item)}});
-                previous=targets.size();backdrop=snapshot.sampled;
-            }
+            const auto backdrop=snapshot ? snapshot->sampled : nullptr;
+            if (snapshot) capture((*clipped)[2] ? *clipped : Rect{0,0,dest.width,dest.height});
             SpriteState state;state.x=instance.x;state.y=instance.y;state.tint=draw.material.tint;
             state.uv={instance.uv16[0]/float(size.width*16),instance.uv16[1]/float(size.height*16),
                 (instance.uv16[2]-instance.uv16[0])/float(size.width*16),
@@ -634,24 +643,10 @@ static std::optional<EffectPlan> compile_scene_impl(const effect_author::Group &
             batch.draws.push_back(std::move(item));
             continue;
         }
-        if (draw.material.uses_surface_coverage()) {
-            if (snapshots.size()!=targets.size()) return std::nullopt;
-            const auto &snapshot=snapshots[index];
-            if (!snapshot.color || !snapshot.depth || !snapshot.sampled || !snapshot.original)
-                return std::nullopt;
-            for (const auto &t:targets)
-                if (snapshot.color==t.color || snapshot.depth==t.depth) return std::nullopt;
+        if (snapshot) {
             const auto compose=[&](const std::array<SpriteVertex,4> &quad) {
                 // One snapshot per authored quad preserves accumulation when
                 // two consumers overlap. Its two triangles share one copy.
-                const auto start=static_cast<unsigned>(plan.vertices.size());
-                if (!snapshot_quad) {
-                    if (start>max_vertices-12) return false;
-                    constexpr std::array<Vertex,4> full{{
-                        {-1,1,0,0,0,1,1,1,1},{1,1,0,1,0,1,1,1,1},
-                        {-1,-1,0,0,1,1,1,1,1},{1,-1,0,1,1,1,1,1,1}}};
-                    for (const auto i:triangles) plan.vertices.push_back(full[i]);
-                }
                 const auto first=static_cast<unsigned>(plan.vertices.size());
                 if (!append_quad(plan,quad,clip,size,dest,draw.material.tint,true)) return false;
                 // Use the actual submitted clip vertices, including the
@@ -672,14 +667,9 @@ static std::optional<EffectPlan> compile_scene_impl(const effect_author::Group &
                     l=std::max(l,(*clipped)[0]); r=std::min(r,(*clipped)[0]+(*clipped)[2]);
                     t=std::max(t,(*clipped)[1]); b=std::min(b,(*clipped)[1]+(*clipped)[3]);
                 }
-                if (l>=r || t>=b) { plan.vertices.resize(start); return true; }
-                // Copy NDC/UVs are identical for every destination; scissor,
-                // original binding and execution order are still per snapshot.
-                if (!snapshot_quad) snapshot_quad=start;
-                plan.batches.push_back({{snapshot.color,snapshot.depth,At1VkLoadOp_Clear,{},{l,t,r-l,b-t},dest.color},
-                    {{snapshot.original,*snapshot_quad,6,Paint::solid,{{},DepthWrite::disabled}}}});
-                previous=targets.size();
-                emit(index,*clipped,targets[draw.source].sampled,shading->paint,first,shading->policy,snapshot.sampled);
+                if (l>=r || t>=b) { plan.vertices.resize(first); return true; }
+                capture({l,t,r-l,b-t});
+                emit(index,*clipped,targets[draw.source].sampled,shading->paint,first,shading->policy,snapshot->sampled);
                 return true;
             };
             for (const auto &sprite:draw.sprites) {

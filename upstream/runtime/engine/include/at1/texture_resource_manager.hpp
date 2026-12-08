@@ -135,7 +135,7 @@ private:
                                            hse_source::Opacity, const ImageKey &);
     std::optional<std::uint64_t> surface_bytes(std::span<const TextureExtent>,
                                                std::span<const TextureExtent>) const noexcept;
-    std::unique_ptr<TextureSurface> make_surface(TextureExtent) const;
+    std::unique_ptr<TextureSurface> make_surface(TextureExtent, bool snapshot, bool needs_depth) const;
     const MaterialPipeline &materials_;
     At1VkDevice device_{};
     std::uint32_t max_extent_{};

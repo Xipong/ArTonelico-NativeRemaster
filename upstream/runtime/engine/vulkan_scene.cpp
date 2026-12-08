@@ -109,6 +109,11 @@ bool Painter::valid_passes(Streams streams, std::uint32_t vertex_count, std::spa
     bool has_draws=false;
     for (const auto &entry:passes) {
         const auto &target=entry.target;
+        if (target.snapshot_source && !target.depth) {
+            if (!target.color || !entry.draws.empty() || !target.scissor[2] || !target.scissor[3] ||
+                !can_transfer_snapshot(target)) return false;
+            continue;
+        }
         if (!target.color || !target.depth || !target.valid_scissor() ||
             (target.load!=At1VkLoadOp_Clear && target.load!=At1VkLoadOp_Load)) return false;
         for (const auto &draw:entry.draws) {

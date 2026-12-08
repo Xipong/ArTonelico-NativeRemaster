@@ -123,21 +123,24 @@ TextureSurface::~TextureSurface() {
     if (depth) at1VkTextureRelease(depth);
 }
 
-std::unique_ptr<TextureSurface> TextureResourceManager::make_surface(TextureExtent size) const {
+std::unique_ptr<TextureSurface> TextureResourceManager::make_surface(
+        TextureExtent size,bool snapshot,bool needs_depth) const {
     auto surface = std::make_unique<TextureSurface>();
     auto desc = AT1_VK_TEXTURE_DESCRIPTOR_INIT;
     desc.size = {size.width,size.height,1};
     desc.format = MaterialPipeline::color_format;
-    desc.usage = At1VkTextureUsage_ColorAttachment | At1VkTextureUsage_TextureBinding |
-                 At1VkTextureUsage_CopySrc | At1VkTextureUsage_CopyDst;
+    desc.usage = At1VkTextureUsage_TextureBinding | (snapshot ? At1VkTextureUsage_CopyDst : At1VkTextureUsage_CopySrc);
+    if (needs_depth) desc.usage |= At1VkTextureUsage_ColorAttachment;
     surface->color = at1VkDeviceCreateTexture(device_, &desc);
     if (!surface->color) return {};
     surface->sampled = materials_.create_material(device_, surface->color, false);
     if (!surface->sampled) return {};
-    desc.format = MaterialPipeline::depth_format;
-    desc.usage = At1VkTextureUsage_DepthStencilAttachment;
-    surface->depth = at1VkDeviceCreateTexture(device_, &desc);
-    if (!surface->depth) return {};
+    if (needs_depth) {
+        desc.format = MaterialPipeline::depth_format;
+        desc.usage = At1VkTextureUsage_DepthStencilAttachment;
+        surface->depth = at1VkDeviceCreateTexture(device_, &desc);
+        if (!surface->depth) return {};
+    }
     surface->extent = size;
     return surface;
 }
@@ -146,16 +149,18 @@ std::optional<std::uint64_t> TextureResourceManager::surface_bytes(
         std::span<const TextureExtent> sizes,std::span<const TextureExtent> snapshots) const noexcept {
     if (!ready() || sizes.size()>max_surfaces || snapshots.size()>max_surfaces+1) return {};
     std::uint64_t bytes=0;
-    const auto reserve=[&](TextureExtent size) {
+    const auto reserve=[&](TextureExtent size,unsigned bytes_per_texel) {
         const auto pixels=std::uint64_t(size.width)*size.height;
         if (!size.width || !size.height || size.width>max_extent_ || size.height>max_extent_ ||
-            pixels>(surface_budget-bytes)/8) return false;
-        bytes+=8*pixels;
+            pixels>(surface_budget-bytes)/bytes_per_texel) return false;
+        bytes+=bytes_per_texel*pixels;
         return true;
     };
-    for (const auto size:sizes) if (!reserve(size)) return {};
-    for (const auto size:snapshots)
-        if ((size.width || size.height) && !reserve(size)) return {};
+    for (const auto size:sizes) if (!reserve(size,8)) return {};
+    for (std::size_t i=0;i<snapshots.size();++i) {
+        const auto size=snapshots[i];
+        if ((size.width || size.height) && !reserve(size,i==0 ? 8 : 4)) return {};
+    }
     return bytes;
 }
 
@@ -168,25 +173,25 @@ bool TextureResourceManager::prepare_surfaces(std::span<const TextureExtent> siz
         for (std::size_t i=0;i<cache.size();++i) {
             auto &surface=cache[i];
             if (!surface || (i<active.size() && active[i].width)) continue;
-            const auto footprint=8ull*surface->extent.width*surface->extent.height;
+            const auto footprint=(surface->depth ? 8ull : 4ull)*surface->extent.width*surface->extent.height;
             if (footprint>spare_bytes) surface.reset();
             else spare_bytes-=footprint;
         }
     };
     trim(surfaces_,sizes);
     trim(snapshots_,snapshots);
-    const auto prepare=[&](auto &cache,std::span<const TextureExtent> active) {
+    const auto prepare=[&](auto &cache,std::span<const TextureExtent> active,bool snapshot) {
         for (std::size_t i=0;i<active.size();++i) {
             const auto size=active[i];
             if (!size.width) continue;
             auto &surface=cache[i];
             if (!surface || surface->extent.width!=size.width || surface->extent.height!=size.height)
-                surface=make_surface(size);
+                surface=make_surface(size,snapshot,!snapshot || i==0);
             if (!surface) return false;
         }
         return true;
     };
-    return prepare(surfaces_,sizes) && prepare(snapshots_,snapshots);
+    return prepare(surfaces_,sizes,false) && prepare(snapshots_,snapshots,true);
 }
 
 TextureResourceManager::ImageKey TextureResourceManager::image_key(const Image &image,

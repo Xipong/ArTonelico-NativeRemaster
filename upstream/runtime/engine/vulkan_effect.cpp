@@ -108,7 +108,7 @@ EffectRenderer::Resources::~Resources() {
             if (d.backdrop) at1VkDescriptorSetRelease(d.backdrop);
         }
         if (p.target.snapshot_source) at1VkTextureRelease(p.target.snapshot_source);
-        at1VkTextureRelease(p.target.depth);
+        if (p.target.depth) at1VkTextureRelease(p.target.depth);
         at1VkTextureRelease(p.target.color);
     }
     if (vertices_) at1VkBufferRelease(vertices_);
@@ -189,12 +189,12 @@ std::shared_ptr<EffectRenderer::Resources> EffectRenderer::prepare_resources(con
         if (!snapshot_sizes[i].width) continue;
         const auto *snapshot=s.textures->snapshot(i);
         if (!snapshot) return {};
-        // Internal targets already carry the exact nearest material made
-        // by the texture owner. Slot zero is a caller-supplied view.
-        auto original=targets[i].sampled;
-        if (i==0) original=bindings.source[0]=s.painter.create_material(s.device,scene.color,false);
-        if (!original) return {};
-        snapshots[i]={snapshot->color,snapshot->depth,snapshot->sampled,original};
+        // Only the display can be rebound to a sampled-only external image at replay.
+        if (i==0) {
+            bindings.source[0]=s.painter.create_material(s.device,scene.color,false);
+            if (!bindings.source[0]) return {};
+        }
+        snapshots[i]={snapshot->color,snapshot->depth,snapshot->sampled,bindings.source[i]};
     }
     std::optional<std::span<const EffectPlan::Sprite>> baked;
     if(previous)baked.emplace(previous->sprites_);
@@ -260,7 +260,7 @@ std::shared_ptr<EffectRenderer::Resources> EffectRenderer::prepare_resources(con
         if(scene_depth && batch.target.load==At1VkLoadOp_Clear) out->writes_scene_depth_=true;
         if (pass.snapshot_source) at1VkTextureAddRef(pass.snapshot_source);
         at1VkTextureAddRef(batch.target.color);
-        at1VkTextureAddRef(batch.target.depth);
+        if (pass.depth) at1VkTextureAddRef(pass.depth);
         for (const auto &d:batch.draws) {
             if (scene_depth) {
                 out->writes_scene_depth_ |= d.policy.writes_depth(d.paint);

@@ -257,6 +257,39 @@ void exercise_composition(Context &c) {
     gpu::EffectRenderer refusing; assert(refusing.init(c.device,gpu::NearDepth::large));
     expect(run(c,refusing,mask(64,color),base,1,true),base,base);
 }
+void exercise_output_replacement(Context &c) {
+    gpu::EffectRenderer renderer;
+    assert(renderer.init(c.device,gpu::NearDepth::large));
+    const Target published(c.device),output(c.device);
+    auto group=mask(64);
+    group.owner=17;group.lifetime=1;group.generation=1;group.visual_epoch=1;group.time_ns=10;
+    const auto recording=renderer.prepare(group,published.view(),{0,255,255});
+    assert(recording);
+    const Pixel base{0,64,128,64};
+    const auto expected=blended(base,{255,255,255,255},64);
+    for (const bool sampled:{false,true}) {
+        const auto encoder=at1VkBeginEncoding(c.device);
+        assert(encoder);
+        assert(c.clear.encode(encoder,{published.cv,published.dv,At1VkLoadOp_Clear,{1,0,0,1}},nullptr,0,{}));
+        assert(c.clear.encode(encoder,{output.cv,output.dv,At1VkLoadOp_Clear,{0,64/255.,128/255.,64/255.}},nullptr,0,{}));
+        tested_target=output.color;sample_only=sampled;copies=0;
+        assert(renderer.record_at(encoder,*recording,10,output.view()));
+        sample_only=false;tested_target=nullptr;
+        assert(copies==unsigned(!sampled));
+        expect(read(c,output,encoder),expected,expected);
+        at1VkEncoderRelease(encoder);
+    }
+}
+void exercise_private_snapshot_storage(Context &c) {
+    gpu::TextureResourceManager textures(c.clear.materials(),c.device);
+    const gpu::TextureExtent qhd{2560,1440},small{width,height};
+    assert(textures.accepts_surfaces(std::array{qhd,qhd},std::array{gpu::TextureExtent{},qhd,qhd}));
+    assert(textures.prepare_surfaces(std::array{small},std::array{small,small}));
+    assert(textures.surface(0)->depth && textures.snapshot(0)->depth);
+    const auto *snapshot=textures.snapshot(1);
+    assert(snapshot && !snapshot->depth && snapshot->sampled);
+    assert(at1VkTextureGetUsage(snapshot->color)==(At1VkTextureUsage_CopyDst|At1VkTextureUsage_TextureBinding));
+}
 void exercise_late_surface_input(Context &c) {
     gpu::EffectRenderer renderer;
     assert(renderer.init(c.device,gpu::NearDepth::large));
@@ -443,6 +476,8 @@ void exercise_replaced_alpha(Context &c) {
 int main() {
     Context context;
     exercise_composition(context);
+    exercise_output_replacement(context);
+    exercise_private_snapshot_storage(context);
     exercise_late_surface_input(context);
     exercise_part_alpha(context);
     exercise_held_hse_pose(context);
