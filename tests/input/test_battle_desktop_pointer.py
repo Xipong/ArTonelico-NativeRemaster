@@ -51,7 +51,17 @@ void target_commit_native(Cpu&,unsigned,unsigned);void target_accept_native(Cpu&
 bool refuse_sword_producer=false;
 void (*after_observe)(Cpu&,bp::Seam)=nullptr;
 void colored_project_native(Cpu&,unsigned,unsigned);
-void primitive_drawn(const bp::PrimitiveDraw &draw){if(!refuse_sword_producer)co.battle_primitive_draw(draw,ram());}
+unsigned draw_reads=0;
+unsigned observed_stack=0;
+dp::Coordinator::SourceRam draw_ram(unsigned stack) {
+ observed_stack=stack;
+ return {g_ram,kRamSize,+[](std::uint32_t at,std::size_t size){
+  check(at>=observed_stack && std::uint64_t(at)+size<=std::uint64_t(observed_stack)+784,
+        "battle draw observed RAM outside the source stack");
+  ++draw_reads;
+ }};
+}
+void primitive_drawn(const bp::PrimitiveDraw &draw){if(!refuse_sword_producer)co.battle_primitive_draw(draw,draw_ram(draw.stack));}
 std::vector<screen_source::Draw> source_draws;
 void observe(Cpu &c,bp::Seam seam){
  co.battle_observe(c,seam,ram());
@@ -202,7 +212,7 @@ void target_birth(){
  c.r[18].w[0]=B;c.r[29].w[0]=SP;st32(SP+40,0x1cf830);bp::notify(c,bp::Seam::target_ready);
  check(co.owner()==dp::Owner::battle&&co.battle_binding().stage==bp::Stage::target&&co.battle_binding().active,"target native lifetime");
 }
-void battle_body_drawn(const bp::BodyDraw &draw){co.battle_body_draw(draw,ram());}
+void battle_body_drawn(const bp::BodyDraw &draw){co.battle_body_draw(draw,draw_ram(draw.stack));}
 void target_part(int offset,bool scratch,unsigned triangles,unsigned actor){
  Cpu c{};c.r[5].w[0]=actor;c.r[29].w[0]=SP;bp::notify(c,bp::Seam::body_enter);
  c.r[5].w[0]=actor+28064;c.r[29].w[0]=SP-96;bp::notify(c,bp::Seam::body_renderer);
@@ -590,6 +600,7 @@ int main(int argc,char **argv){try{
  // revoke() retires the publisher/ACK history/pending operand, not the native
  // stage identity. A fatal kernel call must not emit the next mouse pulse.
  check(pressed(g_cpu,0)==0&&!click(320,140).owned,"fatal target call left pending mouse pulse/surface");
+ check(draw_reads>0,"battle draw source was never observed");
  co.cancel();std::cout<<"battle desktop kernel/coordinator immutable ACK + original setter/command/target PASS\n";return 0;
  }catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}
 '''

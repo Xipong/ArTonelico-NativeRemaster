@@ -24,6 +24,7 @@
 #include "music_capture_file.hpp"
 #include "at1_desktop_pointer.hpp"
 #include "at1_battle_pointer.hpp"
+#include "at1_guest_source_ram.hpp"
 #include "at1_scene_capture.hpp"
 
 // Private diagnostic close; no AOT/public header dependency.
@@ -888,10 +889,10 @@ static int run_game(int argc, char **argv) {
                 return ps2::at1_desktop_pointer::session().battle_ring_read(c,{ps2::ram_access_all(),ps2::kRamSize},original,pc);
             },
             [](const ps2::at1_battle_pointer::BodyDraw &draw) {
-                ps2::at1_desktop_pointer::session().battle_body_draw(draw,{ps2::ram_access_all(),ps2::kRamSize});
+                ps2::at1_desktop_pointer::session().battle_body_draw(draw,ps2::guest_source_ram());
             },
             [](const ps2::at1_battle_pointer::PrimitiveDraw &draw) {
-                ps2::at1_desktop_pointer::session().battle_primitive_draw(draw,{ps2::ram_access_all(),ps2::kRamSize});
+                ps2::at1_desktop_pointer::session().battle_primitive_draw(draw,ps2::guest_source_ram());
             }
         });
         std::fprintf(stderr, "[at1-pointer] source-bound desktop coordinator enabled; Attack and single living enemy target click supported; other targets use keyboard/controller\n");

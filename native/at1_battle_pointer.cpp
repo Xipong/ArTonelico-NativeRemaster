@@ -167,11 +167,11 @@ bool Bridge::icon_enter(Ram r, IconCall d) {
         u32(r,d.item+16)!=staged_.sources[ordinal] || r[d.item+24]!=staged_.flags[ordinal]) return false;
     icon_ordinal_=ordinal; icon_stack_=d.stack-640; return true;
 }
-bool Bridge::primitive_draw(Ram r, const PrimitiveDraw &d) {
+bool Bridge::primitive_draw(::at1::source_ui::SourceRamView r, const PrimitiveDraw &d) {
     if (!drawing_ || !icon_stack_ || std::uint64_t(d.stack)+144!=icon_stack_ ||
-        d.primitive!=icon_stack_ || !range(r,d.stack,784) ||
-        u32(r,d.stack+64)!=0x12de68 || u32(r,d.stack+104)!=0x12ddec ||
-        u32(r,d.stack+128)!=0x2ba488) return false;
+        d.primitive!=icon_stack_ || !r.range(d.stack,784) ||
+        r.u32(d.stack+64)!=0x12de68 || r.u32(d.stack+104)!=0x12ddec ||
+        r.u32(d.stack+128)!=0x2ba488) return false;
     Quad q{};
     for (int i=0;i<4;++i) {
         q.strip[i]={double(d.vertices[i][0])/16.0-1728,
@@ -226,11 +226,11 @@ bool Bridge::body_enter(Ram r, BodyEnter d) {
     }
     return false;
 }
-bool Bridge::body_draw(Ram r, BodyDraw draw) {
+bool Bridge::body_draw(::at1::source_ui::SourceRamView r, BodyDraw draw) {
     if (!drawing_ || body_ordinal_<0 || draw.stack!=sprite_stack_ || draw.sprite!=body_actor_+28080 ||
-        !range(r,draw.stack,496) || !range(r,draw.sprite,160) || !range(r,draw.part,28) ||
-        u32(r,draw.stack+296)!=0x127ab0 || u32(r,draw.stack+352)!=0x1db93c ||
-        u32(r,draw.stack+384)!=0x1d582c ||
+        !r.range(draw.stack,496) || !r.range(draw.sprite,160) || !r.range(draw.part,28) ||
+        r.u32(draw.stack+296)!=0x127ab0 || r.u32(draw.stack+352)!=0x1db93c ||
+        r.u32(draw.stack+384)!=0x1d582c ||
         (draw.vertices!=2 && draw.vertices!=4) || draw.triangles==0 || draw.triangles>3 ||
         (draw.vertices==2 && draw.triangles!=3)) return false;
     if (!draw.alpha) return false;

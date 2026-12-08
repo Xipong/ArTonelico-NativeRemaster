@@ -1,5 +1,6 @@
 #pragma once
 #include "at1_pointer.hpp"
+#include "at1_source_ram_view.hpp"
 
 namespace ps2 { struct Cpu; }
 namespace ps2::at1_battle_pointer {
@@ -90,10 +91,10 @@ public:
     void reset();
     bool begin_draw(std::span<const std::uint8_t>, Binding, std::uint64_t frame, Viewport);
     bool icon_enter(std::span<const std::uint8_t>, IconCall);
-    bool primitive_draw(std::span<const std::uint8_t>, const PrimitiveDraw &);
+    bool primitive_draw(::at1::source_ui::SourceRamView, const PrimitiveDraw &);
     bool label_draw(std::span<const std::uint8_t>, LabelDraw);
     bool body_enter(std::span<const std::uint8_t>, BodyEnter);
-    bool body_draw(std::span<const std::uint8_t>, BodyDraw);
+    bool body_draw(::at1::source_ui::SourceRamView, BodyDraw);
     bool finish_draw(std::span<const std::uint8_t>, Binding, Snapshot &out);
     // One host activation on button-down, bound to the image it actually hit.
     Action activate(Event, const Snapshot &presented, Binding live,

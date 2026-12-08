@@ -1815,12 +1815,12 @@ void Coordinator::before_instruction(Cpu &c, std::uint32_t pc, std::span<const s
                                       ::at1::ui_coordinates::source::normalized_viewport(environment_.wide_layout(),environment_.revision()),collected_);
     }
 }
-void Coordinator::battle_body_draw(const at1_battle_pointer::BodyDraw &draw, std::span<const std::uint8_t> ram) {
+void Coordinator::battle_body_draw(const at1_battle_pointer::BodyDraw &draw, SourceRam ram) {
     if (enabled_ && owner_==Owner::battle && battle_identity_.stage==at1_battle_pointer::Stage::target)
         battle_.body_draw(ram,draw);
 }
 
-void Coordinator::battle_primitive_draw(const at1_battle_pointer::PrimitiveDraw &draw, std::span<const std::uint8_t> ram) {
+void Coordinator::battle_primitive_draw(const at1_battle_pointer::PrimitiveDraw &draw, SourceRam ram) {
     if(enabled_ && owner_==Owner::battle && battle_identity_.stage==at1_battle_pointer::Stage::command)
         battle_.primitive_draw(ram,draw);
 }
