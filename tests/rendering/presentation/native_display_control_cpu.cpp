@@ -149,6 +149,7 @@ void image_state(state::Stream &stream,at1_tim2_transfer::Publications *,bool (*
 }
 
 std::vector<std::vector<std::uint8_t>> queued_image_bytes;
+std::vector<std::uint32_t> queued_image_materials;
 bool publish_image_step(const at1_tim2_transfer::Upload &upload,std::vector<std::uint32_t> *words,
                         hw::native_image::Publication &,std::vector<std::uint8_t> *bytes) {
     assert(upload.valid());
@@ -158,6 +159,7 @@ bool publish_image_step(const at1_tim2_transfer::Upload &upload,std::vector<std:
         assert(bytes && bytes->data()==upload.pixels.data());
     }
     queued_image_bytes.emplace_back(upload.pixels.begin(),upload.pixels.end());
+    queued_image_materials.push_back(g_state.fogcol);
     return true;
 }
 
@@ -459,6 +461,39 @@ void queued_images() {
     assert(!present_source());
     const std::vector<std::vector<std::uint8_t>> expected{{0x10,0x32,0x54,0xf6},{0x42,0x64,0x86,0xa8}};
     assert(gpu::queued_image_bytes==expected);
+}
+
+void owned_world_journal() {
+    auto &ring=queue::render();
+    ring.start(4,true);
+    queue::role()=queue::Role::Emulation;
+    reset_source_timeline(fixture_frame);
+    const auto submit=at1_tim2_transfer::submit.load();
+    const auto submit_run=screen_source::submit_run.load();
+    constexpr unsigned count=1100;
+    for(unsigned i=0;i<count;++i) {
+        ring.hold();
+        scene_source::WorldMaterial prefix;
+        prefix.values.fields=scene_source::WorldMaterialValues::fog_color;
+        prefix.values.fog_color_value=i+7;
+        publish(prefix);
+        screen_source::TriangleRun run;
+        run.draw.topology=scene_source::WorldTopology::triangles;
+        run.draw.count=3;run.draw.context=1;
+        run.vertices={{10,10,1,0x80808080},{20,10,1,0x80808080},{10,20,1,0x80808080}};
+        assert(submit_run(ee,std::move(run)));
+        std::array<std::uint8_t,4> guest{std::uint8_t(i),std::uint8_t(i>>8),0x42,0x80};
+        assert(submit(ee,0,{{0x3000},1,1,0,guest}));
+        guest.fill(0xff);
+    }
+    ring.flush();
+    assert(gpu::queued_image_bytes.empty() && gpu::queued_image_materials.empty());
+    while(ps2::renderer::render_pending(false,{},0)==Rendered::busy) {}
+    assert(ring.empty() && gpu::queued_image_bytes.size()==count && gpu::queued_image_materials.size()==count);
+    for(unsigned i=0;i<count;++i) {
+        const std::vector<std::uint8_t> expected{std::uint8_t(i),std::uint8_t(i>>8),0x42,0x80};
+        assert(gpu::queued_image_bytes[i]==expected && gpu::queued_image_materials[i]==i+7);
+    }
 }
 
 void blank_sources() {
@@ -1122,6 +1157,7 @@ int main(int argc,char **argv) {
     if (std::string_view(argv[1])=="capture") {queued_capture();return 0;}
     if (std::string_view(argv[1])=="masked") {masked_material(false);masked_material(true);return 0;}
     if (std::string_view(argv[1])=="images") {queued_images();return 0;}
+    if (std::string_view(argv[1])=="world-journal") {owned_world_journal();return 0;}
     if (std::string_view(argv[1])=="inline") {check_inline_screen_and_numbers();return 0;}
     if (std::string_view(argv[1])=="atlas") {check_inline_screen_atlas();return 0;}
     if (std::string_view(argv[1])=="fan") {check_queued_screen_fan();return 0;}
