@@ -302,6 +302,7 @@ struct LocalCoverage {
 
 inline std::optional<LocalCoverage> local_coverage(const scene_source::WorldGeometry &geometry,
         const UvQuad &uv,const AtlasFootprint &atlas) noexcept {
+    if(geometry.guard_count)return {};
     if(!atlas.count)return LocalCoverage{};
     const auto outer=local_bounds(geometry,uv,atlas.bounds(),false);
     if(!outer)return {};
