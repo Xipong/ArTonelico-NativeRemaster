@@ -6166,7 +6166,7 @@ live::WorldDrawParameters world_uniform(const SceneWorldDraw &draw,const live::G
             world_matrix_product(camera.view,object.particle.camera_transform),camera.projection};
     }
     state.xy_kind={float(draw.xy_offset[0]),float(draw.xy_offset[1]),
-        float((mesh.arity==3 && mesh.rigid_triangles*3!=mesh.count ? 256u : 0u) |
+        float((mesh.remapped_triangles ? 256u : 0u) |
               (unsigned(object.geometry->topology)<<5) | (mesh.normal_prefix ? 2u : 0u) |
               (object.space==scene_source::WorldSpace::particle ? 4u :
                object.space==scene_source::WorldSpace::world ? 1u : 0u)),

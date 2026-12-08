@@ -11,6 +11,8 @@
 #include <cstdint>
 #include <cstring>
 #include <limits>
+#include <numeric>
+#include <vector>
 #include <span>
 
 namespace ps2::renderer::gpu::hw {
@@ -19,7 +21,7 @@ struct WorldMeshTraits {
     bool unit_w=true;
     std::uint32_t arity=3;
     std::uint32_t source_count{},rigid_triangles{};
-    bool normal_prefix{};
+    bool remapped_triangles{},normal_prefix{};
     bool rectangle_pair{};
     bool uniform_rgba=true;
     bool finite_depth_positions=true;
@@ -60,6 +62,7 @@ constexpr std::uint32_t world_source_index(WorldIndexPattern pattern,unsigned ve
 class WorldMeshPack {
     using Topology=scene_source::WorldTopology;
     unsigned metadata_words_,primitive_count_;
+    std::vector<std::uint32_t> compact_ordinals_;
 
 public:
     const scene_source::WorldGeometry &geometry;
@@ -84,11 +87,34 @@ public:
             });
         traits.source_count=std::max(3u,source.count+source.guard_count);
         metadata_words_=traits.source_count*(traits.normal_prefix ? 23u : 18u);
+        if (traits.arity==3) {
+            // Lists, strips and fans derive every source index from the ordinal.
+            // Keep a map only when coincident rigid XYZ remove a primitive.
+            const unsigned step=topology==Topology::triangles ? 3u : 1u;
+            const auto identical=[&](unsigned a,unsigned b) {
+                return std::memcmp(source.vertices[a].local.data(),source.vertices[b].local.data(),3*sizeof(float))==0;
+            };
+            for(unsigned ordinal=0;ordinal<primitive_count_;++ordinal) {
+                const auto base=ordinal*step;
+                const auto a=topology==Topology::fan ? 0u : base;
+                const auto b=base+1,c=base+2;
+                if (identical(a,b) || identical(a,c) || identical(b,c)) continue;
+                if (ordinal!=traits.rigid_triangles) {
+                    if (compact_ordinals_.empty()) {
+                        compact_ordinals_.resize(traits.rigid_triangles);
+                        std::iota(compact_ordinals_.begin(),compact_ordinals_.end(),0u);
+                    }
+                    compact_ordinals_.push_back(ordinal);
+                }
+                ++traits.rigid_triangles;
+            }
+            traits.remapped_triangles=!compact_ordinals_.empty();
+        }
     }
 
     std::size_t size() const noexcept {
         // The next mesh begins with vec4 position, normal, color and UV arrays.
-        return (metadata_words_+6u*primitive_count_+3u)&~3u;
+        return (metadata_words_+(traits.arity==3 ? compact_ordinals_.size() : 1u)+3u)&~std::size_t(3);
     }
     unsigned vertex_count() const noexcept {return traits.arity*primitive_count_;}
 
@@ -166,50 +192,16 @@ public:
                 write_vector(local_count*19+i*4,{});
             }
         }
-        unsigned ordinal=0;
-        const auto topology=geometry.topology;
-        traits.rigid_triangles=0;
-        const auto same_position=[&](unsigned a,unsigned b) {
-            // Rigid HiP supplies W=1 and projects local XYZ in the same order at every corner.
-            return std::memcmp(geometry.vertices[a].local.data(),geometry.vertices[b].local.data(),
-                               3*sizeof(float))==0;
-        };
-        const auto primitive=[&](unsigned a,unsigned b,unsigned c) {
-            const auto previous=[&](unsigned distance) {
-                if(c>=distance)return c-distance;
-                const auto index=distance-c-1;
-                return index<geometry.guard_count ? count+index : c;
-            };
-            const auto parity=topology==Topology::strip && (ordinal&1u) ? 256u : 0u;
-            const std::array payload{a,b,c,previous(1),previous(2),unsigned(topology)|parity};
-            std::ranges::copy(payload,words.begin()+metadata_words_+ordinal*6);
-            if (traits.arity==3 && !same_position(a,b) && !same_position(a,c) && !same_position(b,c)) {
-                // Keep the full six-word records for skinning, clip history and UV readers.
-                // A valid source has at most 2^20 vertices. The ordinal delta fits above
-                // the original topology and strip-parity flags and remains local to this mesh.
-                const auto compact=traits.rigid_triangles++;
-                if (compact!=ordinal) words[metadata_words_+compact*6+5]|=(ordinal-compact)<<9;
-            }
-            ++ordinal;
-        };
-        switch(topology) {
-        case Topology::points:
-            for(unsigned i=0;i<count;++i)primitive(i,i,i);
-            break;
-        case Topology::rectangle: case Topology::lines:
-            for(unsigned i=0;i+1<count;i+=2)primitive(i,i+1,i+1);
-            break;
-        case Topology::line_strip:
-            for(unsigned i=0;i+1<count;++i)primitive(i,i+1,i+1);
-            break;
-        case Topology::triangles:
-            for(unsigned i=0;i+2<count;i+=3)primitive(i,i+1,i+2);
-            break;
-        default:
-            for(unsigned i=2;i<count;++i)primitive(topology==Topology::fan ? 0u : i-2,i-1,i);
-            break;
+        auto metadata=words.subspan(metadata_words_);
+        if(traits.arity==3) {
+            std::ranges::copy(compact_ordinals_,metadata.begin());
+            metadata=metadata.subspan(compact_ordinals_.size());
+        } else {
+            // Program 4 can read clip history preceding a point, line or rectangle.
+            metadata.front()=(count<<2)|geometry.guard_count;
+            metadata=metadata.subspan(1);
         }
-        std::fill(words.begin()+metadata_words_+ordinal*6,words.end(),0u);
+        std::ranges::fill(metadata,0u);
     }
 };
 

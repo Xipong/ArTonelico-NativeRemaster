@@ -205,16 +205,39 @@ bool projected_model_visible(uint flags,uint program,vec3 w,vec2 p,vec2 q,vec2 r
     return true;
 }
 
-bool world_model_visible(uint primitive, vec4 first, vec4 second, vec4 third) {
+// The native mesh carries source vertices in authored order. Their topology
+// determines the provoking vertex and strip winding in every material pass.
+uvec3 world_primitive_indices(uint topology,uint ordinal) {
+    if(topology==0u) return uvec3(ordinal);
+    if(topology==1u || topology==2u || topology==6u) {
+        uint first=topology==2u ? ordinal : ordinal*2u;
+        return uvec3(first,first+1u,first+1u);
+    }
+    uint first=topology==3u ? ordinal*3u : ordinal;
+    return uvec3(topology==5u ? 0u : first,first+1u,first+2u);
+}
+
+uint world_mesh_metadata() {
+    return world_view.source_count*((uint(world_view.xy_kind.z)&2u)!=0u ? 23u : 18u);
+}
+
+uint preceding_model_vertex(uint source,uint distance) {
+    if(source>=distance) return source-distance;
+    uint guards=world_local_word(world_mesh_metadata());
+    uint index=distance-source-1u;
+    return index<(guards&3u) ? (guards>>2u)+index : source;
+}
+
+bool world_model_visible(uint flags,uint third_index,vec4 first, vec4 second, vec4 third) {
     uint program=world_model.info.x;
     if(!UNLIT_MODEL && (program==0u || program==5u)) {return true;}
-    uint flags=world_local_word(primitive+5u);uint kind=flags&7u;
+    uint kind=flags&7u;
     precise vec4 a=first;precise vec4 b=second;
     if(!AT1_RIGID_MODEL_TRIANGLES && !UNLIT_MODEL && program==4u) {
         // This source program keeps its three-vertex clip history even
         // across descriptor boundaries and for points, lines and sprites.
-        a=world_unskinned_clip(world_local_word(primitive+4u));
-        b=world_unskinned_clip(world_local_word(primitive+3u));
+        a=world_unskinned_clip(preceding_model_vertex(third_index,2u));
+        b=world_unskinned_clip(preceding_model_vertex(third_index,1u));
     } else if(!AT1_MODEL_TRIANGLES && kind==6u) {
         a=world_unskinned_clip(0u);b=first;
     }
@@ -264,7 +287,7 @@ vec3 world_reflected_xy(vec4 clip) {
     return vec3(xy,1.0);
 }
 
-RasterVertex world_discrete_vertex(uint corner_index, uint primitive, float clip_z, WorldVertexResult first, WorldVertexResult b) {
+RasterVertex world_discrete_vertex(uint corner_index,uint flags,uint third_index,float clip_z, WorldVertexResult first, WorldVertexResult b) {
     WorldVertexResult a=first;
     if((setups[world_setup_base]&1u)==0u) {a.color=b.color;}
     precise vec2 start=world_logical_xy(a.clip);
@@ -286,7 +309,7 @@ RasterVertex world_discrete_vertex(uint corner_index, uint primitive, float clip
     result_vertex.line_st0=vec4(a.stq,a.fog);result_vertex.line_st1=vec4(b.stq,b.fog);
     result_vertex.line_color0=a.color;result_vertex.line_color1=b.color;
     result_vertex.line_info=vec4(steps+1.0,float(int(world_depth(b.clip))-int(z)),world_view.parameters.y,world_view.rect.w);
-    if(world_has_model() && !world_model_visible(primitive,a.clip,b.clip,b.clip)) {
+    if(world_has_model() && !world_model_visible(flags,third_index,a.clip,b.clip,b.clip)) {
         result_vertex.pos=vec4(-2.0,-2.0,-1.0,1.0);
     }
     return result_vertex;
@@ -332,8 +355,7 @@ RasterVertex unlit_model_triangle(uint vertex,uint setup,bool repeat_material,bo
     uint triangle=vertex/3u,corner=vertex%3u;
     uint mesh_flags=uint(world_view.xy_kind.z);
     if (compact && (mesh_flags&256u)!=0u) {
-        uint metadata=world_view.source_count*((mesh_flags&2u)!=0u ? 23u : 18u);
-        triangle+=world_local_word(metadata+triangle*6u+5u)>>9u;
+        triangle=world_local_word(world_mesh_metadata()+triangle);
     }
     uint topology=(mesh_flags>>5u)&7u;
     uint base=topology==3u ? triangle*3u : triangle;
@@ -429,11 +451,11 @@ RasterVertex world_vertex_output(WorldIndex v, uint instance, uint vertex_index,
     // Each topology stream starts at local vertex zero for every mesh.
     bool discrete=!AT1_MODEL_TRIANGLES && !QMAP_BILLBOARD && world_view.xy_kind.w>=2.0;
     bool rectangle=!AT1_MODEL_TRIANGLES && world_view.xy_kind.w==1.0;
-    uint metadata=world_view.source_count*((uint(world_view.xy_kind.z)&2u)!=0u ? 23u : 18u);
-    uint primitive=metadata+(vertex_index/((rectangle || discrete)?6u:3u))*6u;
-    uint first_index=world_local_word(primitive);
-    uint second_index=world_local_word(primitive+1u);
-    uint third_index=world_local_word(primitive+2u);
+    uint ordinal=vertex_index/((rectangle || discrete)?6u:3u);
+    uint topology=(uint(world_view.xy_kind.z)>>5u)&7u;
+    uvec3 indices=world_primitive_indices(topology,ordinal);
+    uint first_index=indices.x,second_index=indices.y,third_index=indices.z;
+    uint flags=topology|(topology==4u ? (ordinal&1u)<<8u : 0u);
     uint source_index=(discrete?first_index:(rectangle?second_index:v.source));
     bool flat_triangle=!rectangle && !discrete && !world_uniform_rgba() && (setups[world_setup_base]&1u)==0u;
     // Field and unlit colors use only their own attribute. Fetch the
@@ -454,7 +476,7 @@ RasterVertex world_vertex_output(WorldIndex v, uint instance, uint vertex_index,
         if (which==0u) source=result;
         else other=result;
     }
-    if(discrete) {return world_discrete_vertex(v.source,primitive,default_z,source,other);}
+    if(discrete) {return world_discrete_vertex(v.source,flags,third_index,default_z,source,other);}
     precise vec4 first=source.clip;precise vec4 second=source.clip;precise vec4 third=source.clip;
     bool modeled=world_has_model();
     bool particle=world_is_particle();
@@ -521,7 +543,7 @@ RasterVertex world_vertex_output(WorldIndex v, uint instance, uint vertex_index,
     result_vertex.pos*=(in_front?1.0:source.clip.w);
     result_vertex.world_depth_origin_plus_one=z_origin+1u;
     result_vertex.world_uv_bounds=uv_bounds;
-    if(model_clip && !world_model_visible(primitive,first,second,third)) {
+    if(model_clip && !world_model_visible(flags,third_index,first,second,third)) {
         result_vertex.pos=vec4(-2.0,-2.0,-1.0,1.0);
     }
     if(!UNLIT_MODEL && instance!=0u) {
