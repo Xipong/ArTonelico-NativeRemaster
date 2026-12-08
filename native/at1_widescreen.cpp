@@ -1171,16 +1171,47 @@ void Patch::finish_prepared_encounter(Cpu &c) {
        c.r[29].w[0]!=input.caller_stack || c.r[31].d[0]!=at1_encounter_gauge::kDrawReturn ||
        pending.count!=input.draw.count || input.frame!=hud::source_frame() ||
        input.epoch!=hud::epoch.load(std::memory_order_acquire) ||
-       !hud::enabled.load(std::memory_order_acquire) || encounter_movie() ||
-       pending.canvas.space.display!=win::display())
+       !hud::enabled.load(std::memory_order_acquire) || encounter_movie()) {
+        // Keep the source contract strict; distinguish it from a host-only
+        // viewport revocation, which may occur asynchronously during this call.
+        std::fprintf(stderr,"[native-hud-encounter] invalid invocation frame=%llu current_frame=%llu "
+            "epoch=%llu current_epoch=%llu pc=%08x ra=%llx sp=%08x expected_sp=%08x "
+            "members=%u expected=%u cpu_match=%u enabled=%u movie=%u\n",
+            static_cast<unsigned long long>(input.frame),static_cast<unsigned long long>(hud::source_frame()),
+            static_cast<unsigned long long>(input.epoch),
+            static_cast<unsigned long long>(hud::epoch.load(std::memory_order_acquire)),
+            static_cast<unsigned>(c.pc),static_cast<unsigned long long>(c.r[31].d[0]),
+            static_cast<unsigned>(c.r[29].w[0]),input.caller_stack,pending.count,input.draw.count,
+            unsigned(pending.cpu==&c),unsigned(hud::enabled.load(std::memory_order_acquire)),
+            unsigned(encounter_movie()));
         throw std::runtime_error("Native encounter source invocation changed");
-    pending.canvas.encounter_base_draws=pending.count;
-    pending.canvas.encounter_base_owner=input.caller_stack;
-    if(!win::submit(std::move(pending.canvas)))throw std::runtime_error("Native encounter canvas submission failed");
+    }
+    // Focus changes, menus and resize revoke the host viewport ticket even
+    // when the guest list has completed correctly. As in render_window_ui,
+    // retire only the obsolete visual: never abort the EE, retag the old
+    // canvas, or emit a second raster. All original material writes survive.
+    const auto display=win::display();
+    const bool obsolete=!win::same_display(pending.canvas.space.display,display);
+    if(!obsolete) {
+        pending.canvas.encounter_base_draws=pending.count;
+        pending.canvas.encounter_base_owner=input.caller_stack;
+        if(!win::submit(std::move(pending.canvas)))
+            throw std::runtime_error("Native encounter canvas submission failed");
+    } else {
+        static unsigned remaining=16; // EE producer only; bounded even during focus churn
+        if(remaining) {
+            --remaining;
+            std::fprintf(stderr,"[native-hud-encounter] obsolete viewport frame=%llu revision=%llu current=%llu\n",
+                static_cast<unsigned long long>(input.frame),
+                static_cast<unsigned long long>(pending.canvas.space.display.revision),
+                static_cast<unsigned long long>(display.revision));
+        }
+    }
     for(unsigned i=0;i<pending.count;++i) {
         auto &draw=pending.draws[i];
         draw.material_only=true;
-        if(draw.hud)for(auto *v:{&draw.hud->first,&draw.hud->second}) {
+        if(obsolete)draw.hud.reset(); // no authored canvas was published for this ticket
+        else if(draw.hud)for(auto *v:{&draw.hud->first,&draw.hud->second}) {
             v->owner=input.caller_stack;v->family=hud::Family::encounter_retired;v->reserved=i+1;
         }
         at1_ui_screen::publish(c,draw);
