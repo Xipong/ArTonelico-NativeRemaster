@@ -1069,6 +1069,21 @@ void check_triangle_slices() {
 // in the reference process. Exercise the actual mesh packing and both pose
 // bindings; the caller compares every RGBA8, R32 and D32 pixel via SHA-256.
 void unlit_triangle_planes() {
+    // The native chart preserves each GPU multiply/add rounding, even on
+    // FMA hosts. A changed camera must invalidate the last sampled chart.
+    const scene_source::Matrix identity{{{1,0,0,0},{0,1,0,0},{0,0,1,0},{0,0,0,1}}};
+    RigidTriangleChart chart;
+    auto camera=identity,local=identity;
+    camera[0][0]=1.f+0x1p-23f;camera[1][0]=-1.f;
+    local[0][0]=1.f-0x1p-23f;local[0][1]=1.f;
+    const auto *product=chart.sample(camera,local);
+    need(product && (*product)[0][0]==0.f,"projection uses separate binary32 multiply and add");
+    camera[0][0]=0x1p-80f;
+    need(!chart.sample(camera,local),"uncertain transform stays on the general model shader");
+    product=chart.sample(camera,identity);
+    need(product && (*product)[0][0]==0x1p-80f,"identity retains small normal camera coefficients");
+    camera[0][0]=std::numeric_limits<float>::denorm_min();
+    need(!chart.sample(camera,identity),"device denorm mode cannot change an admitted chart");
     using Topology=scene_source::WorldTopology;
     const bool supports_indirect=g_gpu.world_indirect;
     for (bool indirect:{false,true}) {

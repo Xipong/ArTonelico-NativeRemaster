@@ -9877,10 +9877,13 @@ class RigidTriangleChart {
     using Matrix=scene_source::Matrix;
     Matrix camera_{},local_{},chart_{};
     bool initialized_{},admitted_{};
-    static bool ordinary(const Matrix &matrix) {
+    static bool ordinary(const Matrix &matrix,bool identity_product=false) {
         for(const auto &column:matrix)for(const auto value:column) {
             const auto magnitude=std::bit_cast<std::uint32_t>(value)&0x7fffffffu;
-            if(magnitude && (magnitude<0x30800000u || magnitude>0x4e800000u))return false;
+            if(!magnitude)continue;
+            if(identity_product) {
+                if(magnitude<0x00800000u || magnitude>=0x7f800000u)return false;
+            } else if(magnitude<0x30800000u || magnitude>0x4e800000u)return false;
         }
         return true;
     }
@@ -9892,7 +9895,12 @@ public:
             // With nonzero operands between 2^-30 and 2^30, every product
             // and intermediate sum is normal or zero. The smallest quantum
             // of the rounded products is 2^-83. Device denorm modes agree.
-            admitted_=std::fegetround()==FE_TONEAREST && ordinary(camera) && ordinary(local);
+            constexpr Matrix identity{{{1,0,0,0},{0,1,0,0},{0,0,1,0},{0,0,0,1}}};
+            // The retail map mostly uses identity locals. Its products retain
+            // all normal camera exponents, including very small rotations.
+            const bool identity_product=local==identity;
+            admitted_=std::fegetround()==FE_TONEAREST && ordinary(camera,identity_product) &&
+                (identity_product || ordinary(local));
             if(admitted_)for(unsigned col=0;col<4;++col)for(unsigned row=0;row<4;++row) {
                 volatile float first=camera[0][row]*local[col][0];
                 float sum=first;
