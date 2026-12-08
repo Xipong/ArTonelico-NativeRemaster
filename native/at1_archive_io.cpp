@@ -31,8 +31,8 @@ bool guest_span(std::uint32_t address, std::uint32_t bytes) {
 
 std::string_view guest_name(std::uint32_t address) {
     if (!guest_span(address, 1)) return {};
-    const auto *name = reinterpret_cast<const char *>(PS2_RAM + address);
     const auto available = std::min<std::uint32_t>(64, kRamSize - address);
+    const auto *name = reinterpret_cast<const char *>(ram_access_range(address, available));
     const auto *end = static_cast<const char *>(std::memchr(name, 0, available));
     return end ? std::string_view(name, end) : std::string_view{};
 }

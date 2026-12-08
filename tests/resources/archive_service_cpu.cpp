@@ -123,6 +123,16 @@ int main(int argc, char **argv) try {
     check(size > 0 && base < kRamSize && std::uint64_t(size) <= kRamSize - base, "retail segment bounds");
     segment.seekg(0);
     check(bool(segment.read(reinterpret_cast<char *>(g_ram + base), size)), "retail segment read");
+    constexpr unsigned pending_pixel = 0x1700000;
+    bool materialized = false;
+    defer_ram_write(pending_pixel, 1, [&](std::uint8_t *bytes) {
+        bytes[0] = 0x53;
+        materialized = true;
+    });
+    const auto resolved = at1_archive_io::resolve({}, scratch_name);
+    check(resolved.root_name == scratch_name && !materialized,
+          "archive filename lookup joined an unrelated framebuffer write");
+    check(ld8(pending_pixel) == 0x53 && materialized, "pending framebuffer byte was not observable");
     std::map<std::string_view, std::pair<unsigned, unsigned>> first;
     unsigned records = 0;
     for (unsigned pack = 0; pack < 671; ++pack) {
