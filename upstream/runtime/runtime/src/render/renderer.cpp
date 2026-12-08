@@ -1470,24 +1470,22 @@ Delivery consume_world_geometry(const queue::Header &header,[[maybe_unused]] con
 // Capture publication and guest-byte observation are separate obligations.
 // The ordered marker retains the request even if its source owner no longer
 // holds a receipt. A partially recorded capture keeps the selected raster.
-struct NativeCaptureRequest final : ::at1::display_resources::CaptureReceipt {
-    explicit NativeCaptureRequest(const ::at1::display_resources::CaptureSpan &span):source(span),frame(frame_count()) {}
-    const ::at1::display_resources::CaptureSpan source;
+struct NativeCaptureBytes final : ::at1::display_resources::CaptureByteReceipt {
     const std::uint64_t frame;
+    const unsigned first,count;
     const std::thread::id owner=std::this_thread::get_id();
-    std::uint64_t position{}; // EE publication frontier, not the later join position
-    ::at1::display_resources::RasterLease selected;
-    std::uint64_t layout{};
-    ::at1::display_resources::CapturedTiles result;
+    NativeCaptureBytes(unsigned first,unsigned count):frame(frame_count()),first(first),count(count) {}
+private:
+    ::at1::display_resources::CapturedBytes result;
     std::atomic<std::uint32_t> done{};
     std::exception_ptr error;
-
+public:
     bool published() const noexcept override {return done.load(std::memory_order_acquire)!=0;}
-    ::at1::display_resources::CapturedTiles await() const override {
+    ::at1::display_resources::CapturedBytes await_bytes() const override {
         if(auto state=done.load(std::memory_order_acquire);!state) {
             const bool ee=std::this_thread::get_id()==owner;
             const hitch_history::Scope capture("capture-source-wait",ee ? "ee" : "capture",
-                ee ? frame_count() : frame,source.first_tile,source.count);
+                ee ? frame_count() : frame,first,count);
             do {
                 done.wait(state,std::memory_order_acquire);
                 state=done.load(std::memory_order_acquire);
@@ -1496,6 +1494,32 @@ struct NativeCaptureRequest final : ::at1::display_resources::CaptureReceipt {
         if(error)std::rethrow_exception(error);
         return result;
     }
+    // Only the render owner completes this immutable numeric receipt.
+    void complete(const ::at1::display_resources::CapturedTiles &value,std::exception_ptr failure) noexcept {
+        result={value.storage,value.offset,value.length};
+        error=std::move(failure);
+        done.store(1,std::memory_order_release);
+        done.notify_all();
+    }
+};
+struct NativeCaptureRequest final : ::at1::display_resources::CaptureReceipt {
+    explicit NativeCaptureRequest(const ::at1::display_resources::CaptureSpan &span):source(span),
+        bytes(std::make_shared<NativeCaptureBytes>(span.first_tile,span.count)) {}
+    const ::at1::display_resources::CaptureSpan source;
+    const std::shared_ptr<NativeCaptureBytes> bytes;
+    std::uint64_t position{}; // EE publication frontier, not the later join position
+    ::at1::display_resources::RasterLease selected;
+    std::uint64_t layout{};
+    ::at1::display_resources::CapturedTiles result;
+
+    bool published() const noexcept override {return bytes->published();}
+    ::at1::display_resources::CapturedTiles await() const override {
+        // Acquire the source publication before reading its raster. The
+        // byte-only readers never touch this request or retain its raster.
+        (void)bytes->await_bytes();
+        return result;
+    }
+    std::shared_ptr<const ::at1::display_resources::CaptureByteReceipt> guest_bytes() const override {return bytes;}
 };
 
 std::shared_ptr<NativeCaptureRequest> publish_native_capture(const ::at1::display_resources::CaptureSpan &source) {
@@ -1567,6 +1591,7 @@ gpu::SourceProgress consume_native_capture(const queue::Header &header,SourceDea
     auto request=std::get<std::shared_ptr<NativeCaptureRequest>>(slot);
     if(!request)throw std::logic_error("missing native capture owner");
     static CaptureContinuation last; // render owner only
+    std::exception_ptr error;
     try {
         if(header.arg0)throw std::logic_error("native capture overtook an unfinished transfer");
         if(gpu_on()) {
@@ -1582,11 +1607,11 @@ gpu::SourceProgress consume_native_capture(const queue::Header &header,SourceDea
         last.remember(*request);
     } catch(...) {
         last={};
-        request->error=std::current_exception();
+        error=std::current_exception();
     }
     slot.emplace<std::monostate>();
-    request->done.store(1,std::memory_order_release);
-    request->done.notify_all();
+    request->selected.reset();
+    request->bytes->complete(request->result,std::move(error));
     return gpu::SourceProgress::complete;
 }
 

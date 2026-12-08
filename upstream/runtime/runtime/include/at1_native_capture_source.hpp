@@ -132,7 +132,7 @@ inline void capture_native_span(Cpu &c,const CaptureBinding &binding) {
     if(!receipt)throw std::runtime_error("native capture was not accepted");
     if(!first)at1_backdrop_source::end_current_capture();
     pending.before(request,base,menu);
-    publish_device_ram(destination,count*tile_bytes,receipt);
+    publish_device_ram(destination,count*tile_bytes,receipt->guest_bytes());
     pending.after(request,receipt);
 
     // Only the loop registers and the successful SDK return are live here.
