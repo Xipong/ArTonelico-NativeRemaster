@@ -205,6 +205,7 @@ struct WorldRoomRoster {
         std::uint64_t tex0;
         scene_source::ImageSource image;
         scene_source::PaletteSource palette;
+        bool operator==(const Binding &) const =default;
     };
     std::shared_ptr<const scene_source::RoomVisibility> room;
     std::vector<std::optional<Binding>> bindings;

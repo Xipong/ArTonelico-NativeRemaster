@@ -1721,6 +1721,7 @@ Delivery consume_room_range(const queue::Header &header,SourceDeadline deadline)
     }
     const auto &binding=g_render_room.selected;
     const auto &segment=binding.directory->at(range.room)->at(range.segment);
+    const auto *textures=range.binding ? nullptr : g_render_room.textures.at({range.room,range.segment}).get();
     scene_source::WorldRoomView view{range.billboard,range.rgba,range.authored_alpha,range.fog,segment};
     if(auto *trace=draw_trace::current;trace && !range.next) {
         ++trace->placement_rosters;trace->placement_roster_draws+=range.count;
@@ -1728,8 +1729,7 @@ Delivery consume_room_range(const queue::Header &header,SourceDeadline deadline)
     const auto status=draw_members(range.count,range.next,deadline,[&](auto i) {
         view.member=range.first+unsigned(i);
         const auto &member=segment->placement(view.member);
-        const auto &texture=range.binding ? *range.binding :
-            g_render_room.textures.at({range.room,range.segment})->bindings.at(member.binding).value();
+        const auto &texture=textures ? textures->bindings.at(member.binding).value() : *range.binding;
         draw_field_placement(at1_geometry::WorldRoomRoster::placement(member,texture),*binding.camera,
             binding.camera->sample,stamp.layout==range.stamp.layout,nullptr,&view,binding.visual);
     });

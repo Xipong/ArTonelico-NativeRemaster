@@ -118,20 +118,24 @@ struct Segment {
         }
     }
 
-    void refresh(Roster &next,unsigned binding,bool available) const {
+    void refresh(std::shared_ptr<Roster> &edit,unsigned binding,bool available) const {
         const auto &source=textures[binding];
         const bool missing=!available;
         if(source.unavailable!=missing) {
             source.unavailable=missing;
             for(auto member:source.members)pending_textures.set(member,missing);
         }
-        if(!available) {
-            next.bindings[binding].reset();
-            return;
+        std::optional<Roster::Binding> next;
+        if(available) {
+            const auto tex0=ld64(source.texture+32);
+            next=Roster::Binding{tex0,at1_texture_manager::image_source(source.texture),
+                                 at1_texture_manager::palette_source(source.texture,tex0)};
         }
-        const auto tex0=ld64(source.texture+32);
-        next.bindings[binding]=Roster::Binding{tex0,at1_texture_manager::image_source(source.texture),
-                                                at1_texture_manager::palette_source(source.texture,tex0)};
+        // Dirty is only a request to resample. Equal operands need neither a
+        // new immutable roster nor a matching rebind on the render queue.
+        if((edit ? edit->bindings[binding] : draws->bindings[binding])==next)return;
+        if(!edit)edit=std::make_shared<Roster>(*draws);
+        edit->bindings[binding]=std::move(next);
     }
 
     const std::shared_ptr<const Roster> &bind(Cpu &c,unsigned display,unsigned first) const {
@@ -145,15 +149,14 @@ struct Segment {
             edit->bindings.resize(textures.size());
             reset_bindings=false;
             for(unsigned i=0;i<textures.size();++i) {
-                refresh(*edit,i,ready(textures[i].texture));
+                refresh(edit,i,ready(textures[i].texture));
                 textures[i].dirty=false;
             }
             changed.clear();
             device=next_device;
         } else if(!changed.empty()) {
-            edit=std::make_shared<Roster>(*draws);
             for(auto i:changed) {
-                refresh(*edit,i,ready(textures[i].texture));
+                refresh(edit,i,ready(textures[i].texture));
                 textures[i].dirty=false;
             }
             changed.clear();
@@ -170,8 +173,7 @@ struct Segment {
                 at1_texture_manager::ensure(c,texture,true,bank,display);
                 st16(texture+306,bank);
             }
-            if(!edit)edit=std::make_shared<Roster>(*draws);
-            refresh(*edit,binding,true);
+            refresh(edit,binding,true);
         }
         if(edit)draws=std::move(edit);
         return draws;

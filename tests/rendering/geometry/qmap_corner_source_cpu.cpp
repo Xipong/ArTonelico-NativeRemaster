@@ -577,6 +577,14 @@ static void exercise_registered_room_qmap() {
     publish(multi,false);
     at1_tim2_transfer::invalidate(multi);
     run(0);check(held==stable,"an unrelated texture retirement leaves the room lease alone");
+    // A texture can be retired and uploaded again before the next Qmap
+    // draw. The ordered upload still runs; the draw uses the same operands.
+    for(unsigned i=0;i<32;++i) {
+        at1_tim2_transfer::invalidate(cold);
+        publish(cold,false);
+        run(0);
+        check(held==stable,"unchanged native room bindings were republished");
+    }
     at1_tim2_transfer::invalidate(texture);
     st64(texture+32,1ull<<34);
     publish(texture,false);
