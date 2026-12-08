@@ -25,11 +25,24 @@ mat4 indirect_camera_matrix(uint i) {
 
 void indirect_load_pose(uvec4 offsets) {
     uint i=offsets.x;
+#ifdef AT1_UNLIT_TRIANGLE_ENTRY
+    // Rigid HiP projects through the model camera. Leave the billboard,
+    // separate camera and clipped-floor records in their resident buffers.
+    world_view.rect=indirect_pose4(i);
+    world_view.model=indirect_pose_matrix(i+4u);
+    world_view.xy_kind=indirect_pose4(i+36u);
+    world_view.tint=indirect_pose4(i+40u);
+    world_view.uv_transform=indirect_pose4(i+44u);
+    world_view.parameters.x=uintBitsToFloat(indirect_poses[i+48u]);
+    world_view.metadata_words=indirect_poses[i+51u];
+    world_view.floor_info.w=indirect_poses[i+55u];
+#else
     world_view=WorldView(indirect_pose4(i),indirect_pose_matrix(i+4u),indirect_pose_matrix(i+20u),
         indirect_pose4(i+36u),indirect_pose4(i+40u),indirect_pose4(i+44u),
         indirect_pose4(i+48u).xyz,indirect_poses[i+51u],
         floatBitsToUint(indirect_pose4(i+52u)));
     uint j=offsets.y;
     world_camera=WorldCamera(indirect_camera_matrix(j),indirect_camera_matrix(j+16u));
+#endif
 }
 
