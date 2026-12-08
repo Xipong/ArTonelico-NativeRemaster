@@ -1137,7 +1137,9 @@ At1VkRenderPipeline pc_pipeline_for(const pc_material::Material &material,
         material.depth==pc_material::DepthCompare::greater ? At1VkCompareFunction_Greater :
         material.depth==pc_material::DepthCompare::greater_equal ? At1VkCompareFunction_GreaterEqual : At1VkCompareFunction_Always;
     RasterParameters parameters{};
-    parameters[2]=replacement;parameters[9]=floating_input;parameters[10]=1;parameters[11]=unsigned(pass.gate);
+    parameters[2]=replacement;parameters[9]=floating_input;
+    parameters[10]=!covered_field && !color_only ? 2u : 1u;
+    parameters[11]=unsigned(pass.gate);
     parameters[12]=material.exact_texel_filter;
     parameters[13]=pass.alpha_only ? 0u : unsigned(material.premultiply);
     parameters[14]=material.uses_alpha_factor() && !pass.alpha_only && !pass.dual_source;

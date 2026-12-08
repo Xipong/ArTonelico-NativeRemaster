@@ -344,8 +344,12 @@ RasterVertex unlit_model_triangle(uint source_index,uint vertex,uint setup) {
     precise vec3 gs=(corner==0u?p:(corner==1u?q:r));
     uvec2 fixed_xy=uvec2(model_fixed(gs.x,4u),model_fixed(gs.y,4u))&uvec2(65535u);
     precise vec2 logical=(vec2(fixed_xy)-world_view.xy_kind.xy)/16.0;
-    uint origin=(model_fixed(max(p.z,0.0),4u)>>4u)&16777215u;
-    uint z=(model_fixed(max(gs.z,0.0),4u)>>4u)&16777215u;
+    // Use the very same wrapped GS codes for the interpolated delta and
+    // its upper bound. Equal integer codes produce a constant zero delta
+    // even when each corner's projected floating-point Z/W differs.
+    uvec3 codes=(uvec3(model_fixed(max(p.z,0.0),4u),model_fixed(max(q.z,0.0),4u),
+        model_fixed(max(r.z,0.0),4u))>>4u)&16777215u;
+    uint origin=codes.x,z=codes[corner];
 
     uint flags=setups[setup];
     uint program=world_model.info.x;
@@ -369,7 +373,17 @@ RasterVertex unlit_model_triangle(uint source_index,uint vertex,uint setup) {
         precise float cv=world_vertex_alpha(indices.z);
         if(av!=bv || av!=cv) pose.si|=TRUNCATE_TEST_ALPHA;
     }
-    RasterVertex result=vertex_in_rect(pose,1.0,world_view.rect.xy);
+    float clip_z=1.0;
+    if (raster.pc_material==2u) {
+        // An ordinary D32 material always writes min(interpolated GS Z,
+        // setup limit, Z24). Float and raw feedback can retain an unrelated
+        // destination depth, so only the ordinary contract uses this bound.
+        uint maximum=min(setups[setup+23u],16777215u);
+        if (all(equal(codes,uvec3(origin)))) maximum=min(maximum,origin);
+        // Use the same conservative margin as the field triangle raster.
+        clip_z=min(1.0,(float(maximum)+32.0)*(1.0/16777216.0));
+    }
+    RasterVertex result=vertex_in_rect(pose,clip_z,world_view.rect.xy);
     result.world_depth_origin_plus_one=origin+1u;
     if(!projected_model_visible(world_local_word(primitive+5u),program,vec3(a.w,b.w,c.w),p.xy,q.xy,r.xy))
         result.pos=vec4(-2.0,-2.0,-1.0,1.0);
