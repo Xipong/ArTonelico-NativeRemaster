@@ -11383,7 +11383,7 @@ void resolve_world_texture(const WorldInstance &node) {
 }
 
 const WorldParameters &world_source_parameters(WorldDrawPreparation &preparation,
-        const scene_source::Matrix *chart,const WorldUniform *panel) {
+        const scene_source::Matrix *chart=nullptr,const WorldUniform *panel=nullptr) {
     if(panel)chart=&panel->billboard;
     if(chart) {
         const auto edge=panel ? panel->parameters[2] : 0.f;
