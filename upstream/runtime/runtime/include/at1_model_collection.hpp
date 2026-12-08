@@ -27,6 +27,7 @@ enum class CameraFacing : unsigned { scene, translation, joint };
 using BoundPoint = std::array<std::uint32_t,4>;
 struct Bounds {
     BoundPoint lower{}, upper{}, center{};
+    bool operator==(const Bounds &) const = default;
 
     BoundPoint corner(unsigned index) const {
         return {index&1 ? upper[0] : lower[0],index&2 ? upper[1] : lower[1],

@@ -368,24 +368,28 @@ void pads_hook(PadSample (&pads)[2], unsigned &apply) {
 void frame_check() {
     if (g_rep.active) {
         if (g_rep.finished) return;
-        constexpr auto checked = [](std::uint64_t, std::uint64_t) {};
-        g_rep.digests.sample(g_frames, g_slices, checked);
-        if (g_frames % kCheckEvery == 0 || g_frames >= g_rep.end)
-            g_rep.digests.drain(true, checked);
-        if (g_frames % kCheckEvery == 0 && !g_rep.first_bad) {
+        // A v1 input stream can contain only pads, a sparse set of checks,
+        // or a playable suffix after the last completed recording checkpoint.
+        // Capture every chained term through the last requested comparison.
+        if (!g_rep.first_bad && !g_rep.checks.empty() && g_frames <= g_rep.checks.rbegin()->first) {
+            constexpr auto checked = [](std::uint64_t, std::uint64_t) {};
+            g_rep.digests.sample(g_frames, g_slices, checked);
             const auto it = g_rep.checks.find(g_frames);
             if (it != g_rep.checks.end()) {
+                g_rep.digests.drain(true, checked);
                 ++g_rep.checked;
-                if (static_cast<std::uint32_t>(g_rep.digests.chain() ^ (g_rep.digests.chain() >> 32)) != it->second) {
+                const auto chain = g_rep.digests.chain();
+                if (static_cast<std::uint32_t>(chain ^ (chain >> 32)) != it->second) {
                     std::fprintf(stderr, "[replay] DIFFERENT: the game went another way between frame %llu and frame %llu (the checkpoint at %llu differs)\n",
                                  static_cast<unsigned long long>(g_rep.last_good), static_cast<unsigned long long>(g_frames), static_cast<unsigned long long>(g_frames));
                     if (!g_options.replay_continue) {
                         replay_end(3, "the replay went another way");
                         return;
                     }
-                    g_rep.first_bad = g_frames;  // every later checkpoint differs too (they are chained): play on without comparing
+                    g_rep.first_bad = g_frames;
+                } else {
+                    g_rep.last_good = g_frames;
                 }
-                g_rep.last_good = g_frames;
             }
         }
         if (g_frames >= g_rep.end && g_rep.first_bad) {

@@ -140,7 +140,7 @@ void check_result(const Cpu &cpu,unsigned sp,bool changed) {
     require(cpu.pc==done && cpu.r[29].w[0]==sp && cpu.r[16].d[0]==0x1234,"caller continuation or registers changed");
     for(unsigned ordinal:{0u,2u,3u}) {
         const auto &shape=hip_scene::ordered_shapes.at(object(ordinal));
-        require(shape.bounds && !shape.projection && !shape.scale,"list admission projected an undemanded depth range");
+        require(shape.bounds && !shape.buckets,"list admission projected an undemanded depth range");
     }
     require(!hip_scene::ordered_shapes.at(object(excluded)).bounds,"rejected model reached triangle admission");
     require(draws==expected,"depth, tie, or live material/ordinal order changed");
@@ -377,7 +377,9 @@ void lazy_shape_order() {
         section.triangles={{0,1,2},{3,4,5},{6,7,8}};
         section.freeze_vertices(true);
     }
-    const OrderProjection forward{{bits(1.f),0,0,0},bits(1.f),bits(3.f)};
+    const at1_model_collection::Bounds bounds{{bits(1.f),0,0,bits(1.f)},
+        {bits(3.f),0,0,bits(1.f)},{bits(2.f),0,0,bits(1.f)}};
+    const OrderBounds forward{{bits(1.f),0,0,0},bounds};
     const OrderProjection reverse{{bits(-1.f),0,0,0},bits(-3.f),bits(-1.f)};
     shape.update(forward);
     require(!shape.parts[0].applied_projection && !shape.parts[1].applied_projection &&
@@ -387,6 +389,8 @@ void lazy_shape_order() {
     const std::vector<VertexIndex> reverse_order{6,7,8,0,1,2,3,4,5,9};
     auto &section=first.sections[0];
     const auto held=section.vertex_window(0,10,false);
+    require(first.applied_projection && !first.applied_projection->parameters.ready(),
+            "selecting a part calculated its raster depth range");
     require(section.frozen_order && !section.frozen_order->ready() && !held->ready() &&
             !section.depth->depths.ready() && !section.frozen->layout.ready(),
             "EE part publication resolved triangle order or depth layout");
@@ -454,7 +458,12 @@ void check_ordered_positions() {
     section.freeze_vertices(true);
     hip_scene::OrderProjection projection{};
     projection.row[0]=0x3f800000u;
-    require(section.project(projection,0x3f800000u) &&
+    projection.lower=bits(4095.f);
+    const auto select=[&] {
+        return section.project(std::make_shared<const hip_scene::OrderBuckets>(
+            hip_scene::OrderBounds{projection.row,hip_scene::OrderBounds::Endpoints{projection.lower,projection.upper}}));
+    };
+    require(select() &&
         section.order_indices()==std::vector<std::uint32_t>({6,7,8,3,4,5,0,1,2,9}),
         "shared depth lost triangle order, prepend tie, or untouched tail");
     require(section.vertex(0).local[0]==1.f && section.vertex(0).uv[0]==0.f,
@@ -463,10 +472,12 @@ void check_ordered_positions() {
     require(section.vertex(0).uv[0]==6.f,"ordered appearance lost its authored vertex");
     projection.row[0]=0xbf800000u;
     projection.upper=std::bit_cast<std::uint32_t>(-4.f);
-    section.project(projection,0x3f800000u);
+    projection.lower=bits(4091.f);
+    select();
     require(section.order_indices()==std::vector<std::uint32_t>({3,4,5,0,1,2,6,7,8,9}),
         "new camera did not reproject exact source depths");
-    require(section.project(projection,0u) &&
+    projection.lower=projection.upper;
+    require(select() &&
         section.order_indices()==std::vector<std::uint32_t>({6,7,8,3,4,5,0,1,2,9}),
         "new scale reused old buckets for a matching camera row");
 }

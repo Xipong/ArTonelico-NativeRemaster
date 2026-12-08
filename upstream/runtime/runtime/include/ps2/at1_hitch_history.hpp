@@ -8,7 +8,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
-#include <mutex>
+#include <vector>
 #include <string_view>
 
 namespace ps2::hitch_history {
@@ -63,14 +63,14 @@ class History {
         }
     };
 
-    std::mutex mutex_;
+    session_timing::TimingInbox observations_;
     std::array<Event, active_capacity> active_{};
     std::array<Event, history_capacity> recent_{};
     std::array<Capture, capture_limit> captures_{};
     std::array<Time, 3> last_{};
     Time overwritten_through_{};
     std::size_t recent_next_{}, recent_size_{}, capture_count_{}, active_omitted_{}, capture_omitted_{};
-    std::uint64_t next_id_{};
+    std::atomic<std::uint64_t> next_id_{};
 
     void add(const Event &event) {
         if (recent_size_ == recent_.size()) {
@@ -130,55 +130,69 @@ class History {
     }
 
 public:
-    static constexpr std::size_t invalid_slot = active_capacity;
-
-    std::size_t begin(const char *phase, const char *route, std::uint64_t frame,
-                      std::uint64_t a, std::uint64_t b, Time now) {
-        std::lock_guard lock(mutex_);
-        for (std::size_t i = 0; i != active_.size(); ++i) {
-            if (active_[i].id) continue;
-            active_[i] = {phase, route, frame, a, b, ++next_id_, now, {}};
-            return i;
-        }
-        ++active_omitted_;
-        return invalid_slot;
+    std::uint64_t begin(const char *phase, const char *route, std::uint64_t frame,
+                        std::uint64_t a, std::uint64_t b, Time now) {
+        const auto id = next_id_.fetch_add(1, std::memory_order_relaxed) + 1;
+        observations_.post([=, this] {
+            for (auto &event : active_) {
+                if (event.id) continue;
+                event = {phase, route, frame, a, b, id, now, {}};
+                return;
+            }
+            ++active_omitted_;
+        });
+        return id;
     }
 
-    void end(std::size_t slot, Time now, Clock::duration minimum) {
-        std::lock_guard lock(mutex_);
-        auto &event = active_[slot];
-        event.end = now;
-        if (now - event.begin >= minimum) add(event);
-        event = {};
+    void end(std::uint64_t id, Time now, Clock::duration minimum) {
+        observations_.post([=, this] {
+            for (auto &event : active_) {
+                if (event.id != id) continue;
+                event.end = now;
+                if (now - event.begin >= minimum) add(event);
+                event = {};
+                return;
+            }
+        });
     }
 
     void mark(const char *phase, const char *route, std::uint64_t frame,
               std::uint64_t a, std::uint64_t b, Time now) {
-        std::lock_guard lock(mutex_);
-        add({phase, route, frame, a, b, 0, now, now});
+        observations_.post([=, this] {
+            add({phase, route, frame, a, b, 0, now, now});
+        });
     }
 
     void observe(Counter counter, std::uint64_t frame, Time now, Clock::duration limit) {
-        std::lock_guard lock(mutex_);
-        auto &last = last_[static_cast<std::size_t>(counter)];
-        const auto index = static_cast<std::size_t>(counter);
-        static constexpr const char *phases[]{"ee-frame", "original-ack", "source-publish"};
-        static constexpr const char *gaps[]{"ee-gap", "original-ack-gap", "source-publish-gap"};
-        const char *route = counter == Counter::original_ack ? "present" : "ee";
-        const Event point{phases[index], route, frame, 0, 0, 0, now, now};
-        if (last != Time{} && now - last >= limit)
-            capture({gaps[index], route, frame, 0, 0, 0, last, now});
-        last = now;
-        add(point);
+        observations_.post([=, this] {
+            auto &last = last_[static_cast<std::size_t>(counter)];
+            const auto index = static_cast<std::size_t>(counter);
+            static constexpr const char *phases[]{"ee-frame", "original-ack", "source-publish"};
+            static constexpr const char *gaps[]{"ee-gap", "original-ack-gap", "source-publish-gap"};
+            const char *route = counter == Counter::original_ack ? "present" : "ee";
+            const Event point{phases[index], route, frame, 0, 0, 0, now, now};
+            if (last != Time{} && now - last >= limit)
+                capture({gaps[index], route, frame, 0, 0, 0, last, now});
+            last = now;
+            add(point);
+        });
     }
 
     void write(std::FILE *out) {
-        std::lock_guard lock(mutex_);
+        struct Report {
+            std::vector<Capture> captures;
+            std::size_t windows_omitted, active_omitted;
+            Time until;
+        };
+        const auto report = observations_.snapshot([&] {
+            return Report{{captures_.begin(), captures_.begin() + capture_count_},
+                          capture_omitted_, active_omitted_, Clock::now()};
+        });
         const auto ns = [](Time t) {
             return static_cast<long long>(std::chrono::duration_cast<std::chrono::nanoseconds>(t.time_since_epoch()).count());
         };
-        for (std::size_t i = 0; i != capture_count_; ++i) {
-            const auto &capture = captures_[i];
+        for (std::size_t i = 0; i != report.captures.size(); ++i) {
+            const auto &capture = report.captures[i];
             std::fprintf(out, "[at1-hitch-window] id=%zu from=%lld through=%lld events=%zu omitted=%zu history_wrapped=%d\n",
                 i + 1, ns(capture.from), ns(capture.through), capture.size, capture.omitted, int(capture.history_wrapped));
             for (std::size_t n = 0; n != capture.size; ++n) {
@@ -190,7 +204,7 @@ public:
             }
         }
         std::fprintf(out, "[at1-hitch-history] windows=%zu windows_omitted=%zu active_omitted=%zu collected_until=%lld\n",
-            capture_count_, capture_omitted_, active_omitted_, ns(Clock::now()));
+            report.captures.size(), report.windows_omitted, report.active_omitted, ns(report.until));
     }
 };
 
@@ -200,18 +214,18 @@ inline History &history() {
 }
 
 class Scope {
-    std::size_t slot_ = History::invalid_slot;
+    std::uint64_t id_{};
     Clock::duration minimum_;
     session_timing::Scope session_;
 
 public:
     Scope(const char *phase, const char *route, std::uint64_t frame = 0, std::uint64_t a = 0,
           std::uint64_t b = 0, Clock::duration minimum = {}) : minimum_(minimum), session_(phase, route, frame, a, b) {
-        if (phase && enabled()) slot_ = history().begin(phase, route, frame, a, b, Clock::now());
+        if (phase && enabled()) id_ = history().begin(phase, route, frame, a, b, Clock::now());
     }
     Scope(const Scope &) = delete;
     ~Scope() {
-        if (slot_ != History::invalid_slot) history().end(slot_, Clock::now(), minimum_);
+        if (id_) history().end(id_, Clock::now(), minimum_);
     }
 };
 

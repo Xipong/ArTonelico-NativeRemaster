@@ -3,6 +3,8 @@
 #include "at1_presented_history.hpp"
 #include <cassert>
 #include <cstdint>
+#include <chrono>
+#include <future>
 #include <memory>
 #include <latch>
 #include <thread>
@@ -117,7 +119,50 @@ void verify_image_release_independent_of_submit() {
     assert(transport.acknowledge(13,0,{true,{}}));
 }
 
+// Suspend an acknowledgement while it is constructing its receipt, after
+// validating the old source. The EE must still submit, drain and rewind. A
+// delayed receipt for the old timeline must not retire the reused frame ID.
+void verify_stalled_acknowledgement() {
+    struct PausedReceipt {
+        bool shown{};
+        std::latch *entered{},*resume{};
+        PausedReceipt()=default;
+        PausedReceipt(bool shown,std::latch *entered=nullptr,std::latch *resume=nullptr)
+            :shown(shown),entered(entered),resume(resume) {}
+        PausedReceipt(PausedReceipt &&other) noexcept:shown(other.shown) {
+            if(other.entered) {
+                other.entered->count_down();
+                other.resume->wait();
+            }
+        }
+        PausedReceipt &operator=(PausedReceipt &&)=default;
+    };
+    ps2::at1_input::PresentationExchange<Frame,PausedReceipt,2> transport;
+    std::latch entered(1),resume(1);
+    assert(transport.submit(1));
+    std::thread render([&] {assert(transport.acknowledge(1,0,{true,&entered,&resume}));});
+    entered.wait();
+    auto ee=std::async(std::launch::async,[&] {
+        assert(transport.submit(2));
+        for(unsigned n=3;n<10000;++n)assert(!transport.submit(n,2,true));
+        transport.drain([](auto ready) {assert(ready.empty());});
+        transport.reset_timeline(7);
+        assert(transport.submit(1));
+    });
+    const auto status=ee.wait_for(std::chrono::seconds(3));
+    resume.count_down();
+    ee.get();
+    render.join();
+    assert(status==std::future_status::ready);
+    assert(!transport.acknowledge(555,7,{true}));
+    assert(!transport.acknowledge(1,0,{true}));
+    transport.drain([](auto ready) {assert(ready.empty());});
+    assert(transport.acknowledge(1,7,{true}));
+    transport.drain([](auto ready) {assert(ready.size()==1 && ready[0].source->frame==1);});
+}
+
 int main() {
+    verify_stalled_acknowledgement();
     verify_retirement_during_ack();
     verify_drops_before_present();
     verify_image_owned_overflow();

@@ -83,10 +83,10 @@ public:
     // Host owner supplies the shared action stream. Standalone consumers can
     // deliver synchronously through the same checked command endpoint.
     void set_event_sink(std::function<void(const PointerDispatch &)> sink) {
-        std::lock_guard lock(mutex_);event_sink_=std::move(sink);
+        auto lock=lock_input();event_sink_=std::move(sink);
     }
     bool submit(const PointerDispatch &dispatch,std::uint64_t frame) {
-        std::lock_guard lock(mutex_);
+        auto lock=lock_input();
         const auto &command=dispatch.command;
         if (dispatch.epoch != command_epoch(command.action)) return false;
         const bool stop_field=command.action==PointerAction::cancel && field_cancel_available();
@@ -96,7 +96,7 @@ public:
         return queue_command(command);
     }
     void publish_environment(const HostEnvironment &environment) {
-        std::lock_guard<std::mutex> lock(mutex_);
+        auto lock=lock_input();
         const bool changed=environment.viewport_revision!=environment_.viewport_revision || environment.widescreen!=environment_.widescreen ||
             environment.client_width!=environment_.client_width || environment.client_height!=environment_.client_height ||
             environment.drawable_width!=environment_.drawable_width || environment.drawable_height!=environment_.drawable_height;
@@ -108,11 +108,11 @@ public:
         environment_ = environment;
     }
     HostEnvironment environment() {
-        std::lock_guard<std::mutex> lock(mutex_);
+        auto lock=lock_input();
         return environment_;
     }
     void publish(Surface surface,GeometryReceipt geometry={}) {
-        std::lock_guard<std::mutex> lock(mutex_);
+        auto lock=lock_input();
         if (!surface.generation) {
             surface = {};
             geometry.reset();
@@ -132,7 +132,7 @@ public:
         surface_admitted_ = allowed() && space_available();
     }
     void clear() {
-        std::lock_guard<std::mutex> lock(mutex_);
+        auto lock=lock_input();
         surface_ = {};
         surface_geometry_.reset();
         retire_commands();
@@ -142,26 +142,28 @@ public:
     // admission can trail this receipt; no endpoint-pair agreement is needed.
     void shown_scene(std::uint32_t timeline,std::uint64_t source,VisualCamera camera={},
                      GeometryReceipt geometry={},unsigned history_ticks=1) {
-        std::lock_guard lock(mutex_);
-        if(!source || timeline!=scene_timeline_ || source<shown_scene_)return;
-        shown_scene_=source;shown_camera_=camera;shown_geometry_=std::move(geometry);
-        shown_history_ticks_=std::min(history_ticks,1u);
+        const auto context=graphics_scene_context();
+        if(!source || timeline!=context.timeline || source<graphics_source_)return;
+        graphics_source_=source;
+        publish_scene({context,graphics_forget_,source,camera,std::move(geometry),std::min(history_ticks,1u)});
     }
     bool field_scene_current(std::uint64_t source) {
-        std::lock_guard lock(mutex_);
+        auto lock=lock_input();
         return allowed() && field_scene_current_locked(source);
     }
     std::uint64_t displayed_source() {
-        std::lock_guard lock(mutex_);
+        auto lock=lock_input();
         return shown_scene_;
     }
     unsigned source_history_ticks(std::uint64_t source) {
-        std::lock_guard lock(mutex_);
+        auto lock=lock_input();
         return history_ticks_locked(source);
     }
     void reset_scene_timeline(std::uint32_t timeline) {
-        std::lock_guard lock(mutex_);
-        scene_timeline_=timeline;
+        auto lock=lock_input();
+        const auto context=scene_context_.load(std::memory_order_relaxed);
+        scene_context_.store({timeline,context.revision+1},std::memory_order_release);
+        observed_forget_=0;
         shown_scene_=0;shown_camera_={};
         if (surface_.scene_pointer != ScenePointer::none) {
             retire_commands();
@@ -171,27 +173,26 @@ public:
         shown_geometry_.reset();
     }
     void forget_scene() {
-        std::lock_guard lock(mutex_);
-        shown_geometry_.reset();shown_scene_=0;shown_camera_={};surface_history_ticks_=shown_history_ticks_=0;
-        retire_commands();
-        surface_admitted_ = false;
+        const auto context=graphics_scene_context();
+        graphics_source_=0;
+        publish_scene({context,++graphics_forget_,0,{},{},0});
     }
     bool image_current(const GeometryReceipt &image) {
-        std::lock_guard lock(mutex_);
+        auto lock=lock_input();
         return image && (image==shown_geometry_ || same_visible_ui(image,shown_geometry_)) && allowed() &&
             image->identity.viewport==environment_.viewport_revision;
     }
     bool image_fresh(std::uint64_t frame,std::uint64_t source) {
-        std::lock_guard lock(mutex_);
+        auto lock=lock_input();
         return surface_.frame==source && fresh(frame);
     }
-    void cancel_hover() { std::lock_guard lock(mutex_); retire_hover_locked(); }
-    void cancel_drag() { std::lock_guard lock(mutex_);cancel_drag_locked(); }
+    void cancel_hover() { auto lock=lock_input(); retire_hover_locked(); }
+    void cancel_drag() { auto lock=lock_input();cancel_drag_locked(); }
     // Normalize under the same lock that selects the live surface. A source
     // menu uses the original fitted scene; native UI owns the whole window.
     // The supplied scene rectangle belongs to the host publication revision.
     PointerResult click_window(std::uint64_t frame,int x,int y,ClientViewport scene,std::uint64_t revision,bool right) {
-        std::lock_guard lock(mutex_);
+        auto lock=lock_input();
         // The entire focused client can stop a field route, including the bars.
         if (right && revision==environment_.viewport_revision && field_cancel_available() &&
             x>=0 && y>=0 && x<environment_.client_width && y<environment_.client_height)
@@ -201,7 +202,7 @@ public:
         return click_locked(frame,nx,ny,right);
     }
     void hover_window(std::uint64_t frame,int x,int y,ClientViewport scene,std::uint64_t revision) {
-        std::lock_guard lock(mutex_);
+        auto lock=lock_input();
         retire_hover_locked();
         if (!surface_.can_hover || !fresh(frame) || captured_target_) return;
         int nx=0,ny=0;
@@ -210,27 +211,27 @@ public:
         else emit({PointerAction::hover,surface_.generation,frame,nx,ny,surface_.frame});
     }
     PointerResult drag_window(std::uint64_t frame,int x,int y,ClientViewport scene,std::uint64_t revision,bool release=false) {
-        std::lock_guard lock(mutex_);
+        auto lock=lock_input();
         int nx=0,ny=0;
         if(!window_point(x,y,scene,revision,nx,ny)){cancel_drag_locked();return {true,0,0};}
         return drag_locked(frame,nx,ny,release);
     }
     PointerResult wheel_window(std::uint64_t frame,int x,int y,ClientViewport scene,std::uint64_t revision,int direction) {
-        std::lock_guard lock(mutex_);
+        auto lock=lock_input();
         int nx=0,ny=0;
         if(!window_point(x,y,scene,revision,nx,ny)) { retire_hover_locked(); return {true,0,0}; }
         return wheel_locked(frame,nx,ny,direction);
     }
     PointerResult drag(std::uint64_t frame,int x,int y,bool release=false) {
-        std::lock_guard lock(mutex_);
+        auto lock=lock_input();
         return drag_locked(frame,x,y,release);
     }
     PointerResult click(std::uint64_t frame,int x,int y,bool right) {
-        std::lock_guard lock(mutex_);
+        auto lock=lock_input();
         return click_locked(frame,x,y,right);
     }
     PointerResult wheel(std::uint64_t frame,int x,int y,int direction) {
-        std::lock_guard lock(mutex_);
+        auto lock=lock_input();
         return wheel_locked(frame,x,y,direction);
     }
 private:
@@ -286,12 +287,12 @@ private:
     }
 public:
     bool dialogue_current(std::uint64_t frame, std::uint64_t generation, bool cancel) {
-        std::lock_guard<std::mutex> lock(mutex_);
+        auto lock=lock_input();
         return fresh(frame) && surface_.generation == generation && surface_.kind == SurfaceKind::dialogue &&
                (cancel ? surface_.can_cancel : surface_.can_advance);
     }
     bool take(std::uint64_t frame, std::uint64_t generation, PointerCommand &out, bool scroll_only = false) {
-        std::lock_guard<std::mutex> lock(mutex_);
+        auto lock=lock_input();
         const bool current=fresh(frame);
         if ((!current && !field_cancel_available()) || generation != surface_.generation) { size_ = 0; return false; }
         while (size_) {
@@ -428,11 +429,67 @@ private:
         for(unsigned i=0;i<g.count;++i) if(g.bounds[i].contains(x,y)) return true;
         return false;
     }
+    struct SceneContext {
+        std::uint32_t timeline{},revision{};
+        bool operator==(const SceneContext &) const = default;
+    };
+    struct ShownScene {
+        SceneContext context;
+        std::uint64_t forget{},source{};
+        VisualCamera camera;
+        GeometryReceipt geometry;
+        unsigned history_ticks{};
+    };
+    static_assert(std::atomic<SceneContext>::is_always_lock_free);
+    std::atomic<SceneContext> scene_context_{SceneContext{}};
+    SceneContext graphics_context_{};
+    std::uint64_t graphics_forget_{},graphics_source_{},observed_forget_{};
+    // Graphics owns one slot, input under mutex owns a second. Exchanging
+    // with the middle slot hands off an entire camera and geometry together.
+    // Repeated visual samples replace one another; the forget counter carries
+    // input invalidation across replacement, even with no intervening click.
+    std::array<ShownScene,3> scenes_{};
+    static constexpr unsigned updated=4;
+    unsigned writing_scene_{},reading_scene_{1};
+    std::atomic<unsigned> middle_scene_{2};
+
+    SceneContext graphics_scene_context() {
+        const auto context=scene_context_.load(std::memory_order_acquire);
+        if(context!=graphics_context_) {
+            graphics_context_=context;
+            graphics_source_=graphics_forget_=0;
+        }
+        return context;
+    }
+    void publish_scene(ShownScene scene) {
+        scenes_[writing_scene_]=std::move(scene);
+        writing_scene_=middle_scene_.exchange(writing_scene_|updated,std::memory_order_acq_rel)&~updated;
+        scenes_[writing_scene_].geometry.reset();
+    }
+    std::unique_lock<std::mutex> lock_input() {
+        std::unique_lock lock(mutex_);
+        if(middle_scene_.load(std::memory_order_acquire)&updated) {
+            reading_scene_=middle_scene_.exchange(reading_scene_,std::memory_order_acq_rel)&~updated;
+            auto &scene=scenes_[reading_scene_];
+            if(scene.context==scene_context_.load(std::memory_order_relaxed)) {
+                if(scene.forget!=observed_forget_) {
+                    observed_forget_=scene.forget;
+                    retire_commands();
+                    surface_admitted_=false;
+                    surface_history_ticks_=0;
+                }
+                shown_scene_=scene.source;
+                shown_camera_=scene.camera;
+                shown_geometry_=std::move(scene.geometry);
+                shown_history_ticks_=scene.history_ticks;
+            }
+        }
+        return lock;
+    }
     std::mutex mutex_;
     std::function<void(const PointerDispatch &)> event_sink_;
     Surface surface_{};
     HostEnvironment environment_{};
-    std::uint32_t scene_timeline_{};
     std::uint64_t shown_scene_{};
     unsigned surface_history_ticks_{},shown_history_ticks_{};
     VisualCamera shown_camera_{};

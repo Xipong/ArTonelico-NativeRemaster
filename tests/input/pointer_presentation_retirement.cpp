@@ -4,6 +4,10 @@
 #include "at1_presented_geometry.hpp"
 #include <cassert>
 #include <cmath>
+#include <chrono>
+#include <future>
+#include <latch>
+#include <thread>
 #include <cstdio>
 #include <memory>
 
@@ -47,7 +51,36 @@ void expect_click(PointerBridge &bridge, std::uint64_t tick,
     assert(command.x == x && command.y == y);
     assert(!bridge.take(tick, generation, command));
 }
+void verify_display_publication_during_retirement() {
+    PointerBridge bridge;
+    std::latch releasing(1),resume(1);
+    // Keep an unobserved image exclusively in the presentation mailbox.
+    GeometryReceipt old(new PresentedGeometry,[&](const PresentedGeometry *geometry) {
+        releasing.count_down();
+        resume.wait();
+        delete geometry;
+    });
+    bridge.shown_scene(0,10,{},std::move(old));
+    std::thread render([&] {bridge.shown_scene(0,11);});
+    releasing.wait();
+    auto input=std::async(std::launch::async,[&] {
+        assert(bridge.displayed_source()==11);
+        bridge.reset_scene_timeline(7);
+        assert(!bridge.displayed_source());
+    });
+    const auto status=input.wait_for(std::chrono::seconds(3));
+    resume.count_down();
+    input.get();
+    render.join();
+    assert(status==std::future_status::ready);
+    bridge.shown_scene(0,20);
+    assert(!bridge.displayed_source());
+    bridge.shown_scene(7,1);
+    assert(bridge.displayed_source()==1);
+}
+
 int main() {
+    verify_display_publication_during_retirement();
     for (float scale : {1.f, .8333333f, .75f, .5714286f}) {
         PointerBridge bridge;
         HostEnvironment environment{};

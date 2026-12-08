@@ -56,24 +56,23 @@ private:
         failure_={operation,error ? error : std::error_code(EIO,std::generic_category())};
         failed_.store(true,std::memory_order_release);
     }
-    void file_check(bool ok,const char *operation) {
-        if(!ok)throw std::system_error(errno ? errno : EIO,std::generic_category(),operation);
-    }
     void process(Job &job) noexcept {
         if(!failed())try {
             const auto emit=[&](std::uint64_t frame,std::uint64_t chain) {
-                if(frame%check_every_==0)
-                    file_check(journal_.complete(file_,frame,static_cast<std::uint32_t>(chain^(chain>>32))),"update checkpoint");
+                if (frame % check_every_ == 0 && !failed() &&
+                    !journal_.complete(file_, frame, static_cast<std::uint32_t>(chain ^ (chain >> 32))))
+                    fail("update checkpoint in", std::error_code(errno, std::generic_category()));
             };
             if(job.sample) {
                 journal_.buffer+=job.text;
                 if(job.sample->frame%check_every_==0)journal_.checkpoint(job.sample->frame);
                 digests_.accept(std::move(*job.sample),emit);
             }
-            if(job.flush) {
+            if(job.flush && !failed()) {
                 digests_.drain(job.required,emit);
                 if(!job.sample)journal_.buffer+=job.text;
-                file_check(journal_.flush(file_,seekable_),"flush replay journal");
+                if (!failed() && !journal_.flush(file_, seekable_))
+                    fail("write", std::error_code(errno, std::generic_category()));
             }
         } catch(const std::system_error &error) {
             fail("write checkpoints for",error.code());

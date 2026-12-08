@@ -1,6 +1,7 @@
 #pragma once
 
 #include "terminal_log.hpp"
+#include "at1_timing_inbox.hpp"
 
 #include <algorithm>
 #include <array>
@@ -70,10 +71,8 @@ struct Series {
     std::size_t retained{};
 };
 
-// Always-on evidence, independent of the optional detailed trace and the FPS
-// overlay's last 240 Presents. No file IO, allocation, frame retention, queue
-// admission or pacing. A mutex is taken only at source/Present boundaries and
-// when an already existing phase scope exceeded one millisecond.
+// Producers capture boundary timestamps locally. The collector ranks intervals
+// and attributes cross-thread phases in publication order.
 class Session {
     struct Point { std::uint64_t frame{}, epoch{}; Time time{}; bool valid{}; Image image{}; };
     // Crash output cannot take the collection mutex or access non-atomic rows.
@@ -101,7 +100,7 @@ class Session {
     };
     static_assert(std::atomic<std::uint64_t>::is_always_lock_free);
     static_assert(std::atomic<const char *>::is_always_lock_free);
-    mutable std::mutex mutex_;
+    mutable TimingInbox observations_;
     std::array<Series, metric_count> series_{};
     std::array<Point, metric_count> previous_{};
     std::array<CrashRow, metric_count> crash_{};
@@ -118,6 +117,11 @@ class Session {
     bool paused_{};
     Time pause_started_{}, resumed_at_{};
     Image current_image_{}, shown_image_{};
+    // Only the simulation owner selects images, seals sources and enters
+    // menu holds. Its immutable receipt can travel before metrics catch up.
+    bool source_paused_{};
+    Time source_pause_started_{};
+    Clock::duration source_paused_total_{};
 
     static void attach(Interval &interval, const Span &span) {
         const auto begin = std::max({interval.begin, interval.phase_begin, span.begin});
@@ -172,7 +176,7 @@ class Session {
         previous = {frame, epoch, now, true, image ? *image : Image{}};
     }
     Clock::duration paused_at(Time now) const {
-        return paused_total_ + (paused_ ? std::max(now - pause_started_, Clock::duration{}) : Clock::duration{});
+        return source_paused_total_ + (source_paused_ ? std::max(now - source_pause_started_, Clock::duration{}) : Clock::duration{});
     }
     Time active_start(Time stamp, Clock::duration already_paused) const {
         // An ongoing pause still exposes the first menu Present. Only a
@@ -190,32 +194,28 @@ class Session {
 
 public:
     void observe(Metric metric, std::uint64_t frame, std::uint64_t epoch = 0, Time now = Clock::now()) {
-        std::lock_guard lock(mutex_);
-        observe_locked(metric, frame, epoch, now);
+        observations_.post([=, this] { observe_locked(metric, frame, epoch, now); });
     }
     // A real display-bank selection, independent of Vblank/source token churn.
     // The source thread latches this identity into each ordered transport ticket.
     void image_selected(std::uint64_t frame, std::uint64_t epoch, std::uint64_t lifetime,
                         std::uint64_t serial, std::uint32_t counter, Time now = Clock::now()) {
         if (!serial || !epoch || !lifetime) return;
-        std::lock_guard lock(mutex_);
         const Image image{serial, lifetime, epoch, counter, now, paused_at(now)};
         if (current_image_.same(image)) return;
         current_image_ = image;
-        observe_locked(Metric::image_publish_gap, frame, epoch, now, &image);
+        observations_.post([=, this] { observe_locked(Metric::image_publish_gap, frame, epoch, now, &image); });
     }
     void clear_image() {
-        std::lock_guard lock(mutex_);
         current_image_ = {}; // older source tickets retain their exact image
     }
     // Source authoring is complete, immediately before the ordered FIFO post.
     // This precedes publication because the consumer may run before post returns.
     SourceReceipt ready(std::uint64_t frame, std::uint64_t epoch, Time now = Clock::now()) {
         if (!frame) return {};
-        std::lock_guard lock(mutex_);
         if (last_ready_.frame != frame || last_ready_.epoch != epoch) {
             last_ready_ = {frame, epoch, now, paused_at(now), current_image_};
-            observe_locked(Metric::source_ready_gap, frame, epoch, now);
+            observe(Metric::source_ready_gap, frame, epoch, now);
         }
         return last_ready_;
     }
@@ -227,32 +227,36 @@ public:
     }
     void received(const SourceReceipt &entry, Time now = Clock::now()) {
         if (!entry.frame) return;
-        std::lock_guard lock(mutex_);
-        // The FIFO advances this marker once, even if recording yields.
-        interval(Metric::source_handoff, entry.frame, entry.epoch,
-                 active_start(entry.ready, entry.paused_at_ready), now);
+        observations_.post([=, this] {
+            // The FIFO advances this marker once, even if recording yields.
+            interval(Metric::source_handoff, entry.frame, entry.epoch,
+                     active_start(entry.ready, entry.paused_at_ready), now);
+        });
     }
     void acknowledged(const SourceReceipt &entry, bool success, Time now = Clock::now()) {
         if (!entry.frame) return;
-        std::lock_guard lock(mutex_);
-        if (!success) { ++failed_sources_; return; }
-        const auto &previous = previous_[static_cast<unsigned>(Metric::source_present_gap)];
-        if (previous.valid && previous.frame == entry.frame && previous.epoch == entry.epoch) return;
-        interval(Metric::source_to_present, entry.frame, entry.epoch,
-                 active_start(entry.ready, entry.paused_at_ready), now, 0, 0, &entry.image);
-        image_visible_locked(entry, now);
-        observe_locked(Metric::source_present_gap, entry.frame, entry.epoch, now);
+        observations_.post([=, this] {
+            if (!success) { ++failed_sources_; return; }
+            const auto &previous = previous_[static_cast<unsigned>(Metric::source_present_gap)];
+            if (previous.valid && previous.frame == entry.frame && previous.epoch == entry.epoch) return;
+            interval(Metric::source_to_present, entry.frame, entry.epoch,
+                     active_start(entry.ready, entry.paused_at_ready), now, 0, 0, &entry.image);
+            image_visible_locked(entry, now);
+            observe_locked(Metric::source_present_gap, entry.frame, entry.epoch, now);
+        });
     }
     void image_visible(const SourceReceipt &entry, Time now = Clock::now()) {
         if (!entry.frame) return;
-        std::lock_guard lock(mutex_);
-        image_visible_locked(entry, now);
+        observations_.post([=, this] {
+            image_visible_locked(entry, now);
+        });
     }
     // CPU wall time covers evaluation, command recording and queue submission;
     // drawable acquisition and physical display latency are separate quantities.
     void rendered(std::uint64_t output,std::uint64_t epoch,Time begin,Time submitted) {
-        std::lock_guard lock(mutex_);
-        interval(Metric::render_cpu,output,epoch,begin,submitted);
+        observations_.post([=, this] {
+            interval(Metric::render_cpu,output,epoch,begin,submitted);
+        });
     }
     // The fingerprint covers the values actually sent to the visual renderer.
     // It excludes source tokens and timestamps. This is a changed-state metric,
@@ -260,56 +264,60 @@ public:
     // as movement merely because another Present returned successfully.
     void visual_presented(std::uint64_t output,std::uint64_t epoch,std::uint64_t content,
                           Time submitted,Time returned) {
-        std::lock_guard lock(mutex_);
-        ++visual_presents_;
-        interval(Metric::render_submit_to_present,output,epoch,submitted,returned);
-        auto &previous=previous_[static_cast<unsigned>(Metric::visual_state_present_gap)];
-        if(!content) {++unknown_visuals_;previous.valid=false;return;}
-        const Image image{content,epoch,epoch,0,submitted};
-        if(previous.valid && previous.image.same(image))return;
-        ++visual_changes_;
-        observe_locked(Metric::visual_state_present_gap,output,epoch,returned,&image);
+        observations_.post([=, this] {
+            ++visual_presents_;
+            interval(Metric::render_submit_to_present,output,epoch,submitted,returned);
+            auto &previous=previous_[static_cast<unsigned>(Metric::visual_state_present_gap)];
+            if(!content) {++unknown_visuals_;previous.valid=false;return;}
+            const Image image{content,epoch,epoch,0,submitted};
+            if(previous.valid && previous.image.same(image))return;
+            ++visual_changes_;
+            observe_locked(Metric::visual_state_present_gap,output,epoch,returned,&image);
+        });
     }
     void phase(const Span &span) {
         if (!span.phase || span.end - span.begin < 1ms) return;
-        std::lock_guard lock(mutex_);
-        recent_[recent_next_] = span;
-        recent_next_ = (recent_next_ + 1) % recent_.size();
-        recent_size_ = std::min(recent_size_ + 1, recent_.size());
-        // A phase may finish after a boundary on another thread. Attach it to
-        // retained intervals then as well, preserving the original begin/end.
-        if (span.begin >= any_retained_until_) return;
-        for (std::size_t i = 0; i != metric_count; ++i) {
-            auto &series = series_[i];
-            if (!series.retained || span.begin >= retained_until_[i]) continue;
-            const auto previous = series.worst[0].reasons[0].overlap;
-            for (std::size_t n = 0; n != series.retained; ++n) attach(series.worst[n], span);
-            if (series.worst[0].reasons[0].overlap > previous) crash_[i].publish(series.worst[0]);
-        }
+        observations_.post([=, this] {
+            recent_[recent_next_] = span;
+            recent_next_ = (recent_next_ + 1) % recent_.size();
+            recent_size_ = std::min(recent_size_ + 1, recent_.size());
+            // A phase may finish after a boundary on another thread. Attach it to
+            // retained intervals then as well, preserving the original begin/end.
+            if (span.begin >= any_retained_until_) return;
+            for (std::size_t i = 0; i != metric_count; ++i) {
+                auto &series = series_[i];
+                if (!series.retained || span.begin >= retained_until_[i]) continue;
+                const auto previous = series.worst[0].reasons[0].overlap;
+                for (std::size_t n = 0; n != series.retained; ++n) attach(series.worst[n], span);
+                if (series.worst[0].reasons[0].overlap > previous) crash_[i].publish(series.worst[0]);
+            }
+        });
     }
     void pause(bool paused, Time now = Clock::now()) {
-        std::lock_guard lock(mutex_);
-        if (paused_ == paused) return;
-        deliberate_pauses_ += paused;
-        paused_ = paused;
-        if (paused) { pause_started_ = now; return; }
-        paused_total_ += std::max(now - pause_started_, Clock::duration{});
-        resumed_at_ = now;
-        // Exclude only the intentional producer dwell. Output remains live:
-        // its first menu Present, slow rendering and already queued handoffs
-        // must still expose the cost of opening the menu.
-        const auto omit_dwell = [&](Time &stamp) {
-            if (stamp != Time{} && now > stamp)
-                stamp += now - std::max(stamp, pause_started_);
-        };
-        for (std::size_t i = 0; i != metric_count; ++i)
-            if (i != static_cast<unsigned>(Metric::present_gap) && previous_[i].valid)
-                omit_dwell(previous_[i].time);
-
+        if (source_paused_ == paused) return;
+        source_paused_ = paused;
+        if (paused) source_pause_started_ = now;
+        else source_paused_total_ += std::max(now - source_pause_started_, Clock::duration{});
+        observations_.post([=, this] {
+            deliberate_pauses_ += paused;
+            paused_ = paused;
+            if (paused) { pause_started_ = now; return; }
+            paused_total_ += std::max(now - pause_started_, Clock::duration{});
+            resumed_at_ = now;
+            // Exclude only the intentional producer dwell. Output remains live:
+            // its first menu Present, slow rendering and already queued handoffs
+            // must still expose the cost of opening the menu.
+            const auto omit_dwell = [&](Time &stamp) {
+                if (stamp != Time{} && now > stamp)
+                    stamp += now - std::max(stamp, pause_started_);
+            };
+            for (std::size_t i = 0; i != metric_count; ++i)
+                if (i != static_cast<unsigned>(Metric::present_gap) && previous_[i].valid)
+                    omit_dwell(previous_[i].time);
+        });
     }
     Series snapshot(Metric metric) const {
-        std::lock_guard lock(mutex_);
-        return series_[static_cast<unsigned>(metric)];
+        return observations_.snapshot([&] { return series_[static_cast<unsigned>(metric)]; });
     }
     struct CrashSample {
         std::uint64_t frame{}, epoch{}, image_serial{}, image_lifetime{}, image_epoch{};
@@ -330,15 +338,21 @@ public:
         return sequence == entry.sequence.load(std::memory_order_relaxed);
     }
     void write(std::FILE *out) const {
-        std::lock_guard lock(mutex_);
+        struct Report {
+            std::array<Series, metric_count> series;
+            std::uint64_t failed_sources, deliberate_pauses, visual_presents, visual_changes, unknown_visuals;
+        };
+        const auto report = observations_.snapshot([&] {
+            return Report{series_, failed_sources_, deliberate_pauses_, visual_presents_, visual_changes_, unknown_visuals_};
+        });
         std::fprintf(out, "[session-timing] failed_sources=%llu deliberate_pauses=%llu retained_per_metric=%zu\n",
-            static_cast<unsigned long long>(failed_sources_),
-            static_cast<unsigned long long>(deliberate_pauses_), worst_capacity);
+            static_cast<unsigned long long>(report.failed_sources),
+            static_cast<unsigned long long>(report.deliberate_pauses), worst_capacity);
         std::fprintf(out,"[visual-state-timing] presents=%llu changed_states=%llu unknown_states=%llu physical_display_latency=unmeasured\n",
-            static_cast<unsigned long long>(visual_presents_),static_cast<unsigned long long>(visual_changes_),
-            static_cast<unsigned long long>(unknown_visuals_));
+            static_cast<unsigned long long>(report.visual_presents),static_cast<unsigned long long>(report.visual_changes),
+            static_cast<unsigned long long>(report.unknown_visuals));
         for (std::size_t i = 0; i != metric_count; ++i) {
-            const auto &series = series_[i];
+            const auto &series = report.series[i];
             const auto ms = [](auto duration) { return std::chrono::duration<double, std::milli>(duration).count(); };
             std::fprintf(out, "[session-timing-series] metric=%s samples=%llu over_20ms=%llu over_50ms=%llu over_100ms=%llu max_ms=%.3f retained=%zu mean_ms=%.3f\n",
                 names[i], static_cast<unsigned long long>(series.samples), static_cast<unsigned long long>(series.over_20ms),

@@ -237,6 +237,32 @@ int main() {
     assert(visual.snapshot(Metric::visual_state_present_gap).samples==3);
     visual.write(stdout);
 
+    // Suspend the collector inside an observation. Neither publisher may
+    // wait for its release, and the explicit snapshot must include both
+    // entire streams in each publisher's original order.
+    TimingInbox inbox;
+    std::atomic<bool> entered{}, resume{};
+    std::array<unsigned, 2> next{};
+    std::thread collector([&] {
+        inbox.post([&] {
+            entered.store(true, std::memory_order_release);
+            entered.notify_one();
+            resume.wait(false, std::memory_order_acquire);
+        });
+    });
+    entered.wait(false, std::memory_order_acquire);
+    auto publish = [&](unsigned lane) {
+        for (unsigned i = 0; i != 5000; ++i)
+            inbox.post([&, lane, i] { assert(next[lane]++ == i); });
+    };
+    std::thread graphics(publish, 1);
+    publish(0);
+    graphics.join();
+    resume.store(true, std::memory_order_release);
+    resume.notify_one();
+    collector.join();
+    inbox.snapshot([&] { assert(next[0] == 5000 && next[1] == 5000); });
+
     Session concurrent;
     std::thread producer([&] {
         for (unsigned i = 1; i < 5000; ++i) {

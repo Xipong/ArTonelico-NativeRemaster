@@ -21,6 +21,7 @@
 #include <map>
 #include <optional>
 #include <stdexcept>
+#include <variant>
 
 namespace ps2::hip_scene {
 inline unsigned physical(unsigned address) noexcept {return address&0x1fffffffu;}
@@ -434,6 +435,41 @@ struct OrderProjection {
     std::uint32_t lower{},upper{};
     bool operator==(const OrderProjection &) const = default;
 };
+// A Shape keeps the source inputs by value. Only a selected part needs a
+// shareable lease, and only an actual index reader needs projected bounds.
+// Older checkpoints already contain the projected endpoints.
+struct OrderBounds {
+    using Endpoints=std::array<std::uint32_t,2>;
+    DepthRow row;
+    std::variant<at1_model_collection::Bounds,Endpoints> limits;
+    bool operator==(const OrderBounds &) const = default;
+
+    OrderProjection projected() const {
+        if(const auto *known=std::get_if<Endpoints>(&limits))return {row,(*known)[0],(*known)[1]};
+        const auto &bounds=std::get<at1_model_collection::Bounds>(limits);
+        auto low=at1_model_transform::dot(row,bounds.lower),high=low;
+        for(unsigned i=1;i<9;++i) {
+            const auto depth=at1_model_transform::dot(row,i==8 ? bounds.center : bounds.corner(i));
+            low=fp::vu_min(low,depth);high=fp::vu_max(high,depth);
+        }
+        return {row,low,high};
+    }
+};
+struct OrderBuckets {
+    const OrderBounds input;
+    struct Parameters {std::uint32_t upper,scale;};
+    scene_source::DeferredResult<Parameters> parameters;
+    explicit OrderBuckets(const OrderBounds &source):input(source) {}
+    const Parameters &get() const {
+        return parameters.get([&] {
+            const auto range=input.projected();
+            std::uint32_t status=0;
+            const auto scale=fp::key(range.lower)==fp::key(range.upper) ? 0u : fp::ee::div(status,
+                std::bit_cast<std::uint32_t>(4095.f),fp::ee::sub(status,range.lower,range.upper));
+            return Parameters{range.upper,scale};
+        });
+    }
+};
 inline std::uint32_t projected_depth(const DepthRow &row,const scene_source::Vector &vertex) {
     const auto words=std::bit_cast<DepthRow>(vertex);
     auto depth=fp::mul(row[0],words[0]);
@@ -531,7 +567,6 @@ struct OrderedSection {
     std::shared_ptr<const OrderedSource> frozen;
     std::shared_ptr<const OrderedDepthRow> depth;
     std::shared_ptr<const scene_source::DeferredIndexOrder> frozen_order;
-    std::uint32_t order_upper{},order_scale{};
     bool source_vertices_valid{};
 
     const VertexView::Table &vertex_table() const noexcept {return frozen ? *frozen->vertices : vertices;}
@@ -561,18 +596,16 @@ struct OrderedSection {
         }
         return value;
     }
-    bool project(const OrderProjection &projection,std::uint32_t scale) {
+    bool project(const std::shared_ptr<const OrderBuckets> &buckets) {
         if(!frozen)throw std::logic_error("HiP ordered source table not frozen");
         if(frozen->triangles.empty())return false;
-        if(frozen_order && depth && depth->row==projection.row && order_upper==projection.upper && order_scale==scale)return false;
-        if(!depth || depth->row!=projection.row)
-            depth=std::make_shared<const OrderedDepthRow>(frozen,projection.row);
-        const auto upper=projection.upper;
-        // Publication carries just the camera row and source reference. The
-        // first actual geometry/Bank8 reader sorts, never the EE author.
+        if(!depth || depth->row!=buckets->input.row)
+            depth=std::make_shared<const OrderedDepthRow>(frozen,buckets->input.row);
         frozen_order=std::make_shared<const scene_source::DeferredIndexOrder>(logical_count(),
-            [depth=depth,upper,scale]{return depth->order(upper,scale);});
-        order_upper=upper;order_scale=scale;
+            [depth=depth,buckets] {
+                const auto [upper,scale]=buckets->get();
+                return depth->order(upper,scale);
+            });
         return true;
     }
 };
@@ -584,55 +617,37 @@ struct OrderedPart {
     std::uint64_t revision{1};
     std::vector<OrderedSection> sections;
     std::map<std::uint64_t,Prepared> prepared;
-    std::optional<OrderProjection> applied_projection;
+    std::shared_ptr<const OrderBuckets> applied_projection;
 
-    void resolve(const OrderProjection &projection,std::uint32_t scale) {
-        if(applied_projection==projection)return;
+    void resolve(const std::shared_ptr<const OrderBuckets> &buckets) {
         bool changed=false;
-        for(auto &section:sections)changed=section.project(projection,scale)||changed;
+        for(auto &section:sections)changed=section.project(buckets)||changed;
         revision+=unsigned(changed);
-        applied_projection=projection;
+        applied_projection=buckets;
     }
 };
 struct OrderedShape {
     unsigned object{};
     std::uint64_t lifetime{};
     std::vector<OrderedPart> parts;
-    std::optional<at1_model_collection::Bounds> bounds;
-    DepthRow source_row{};
-    mutable std::optional<OrderProjection> projection;
-    std::optional<std::uint32_t> scale;
+    std::optional<OrderBounds> bounds;
+    std::shared_ptr<const OrderBuckets> buckets;
 
-    // A model-list visit publishes the author's depth row and bounds. Their
-    // projected range is needed only by a selected part or the wire format.
+    void update(OrderBounds next) {
+        if(bounds && *bounds==next)return;
+        bounds=std::move(next);buckets.reset();
+    }
     void update(const at1_model_collection::Bounds &next,const DepthRow &row) {
-        if(bounds && source_row==row && bounds->lower==next.lower && bounds->upper==next.upper &&
-           bounds->center==next.center)return;
-        source_row=row;bounds=next;projection.reset();scale.reset();
+        update(OrderBounds{row,next});
     }
     void update(const OrderProjection &ready) {
-        bounds.reset();projection=ready;scale.reset();
-    }
-    const std::optional<OrderProjection> &projected_bounds() const {
-        if(!projection && bounds) {
-            auto low=at1_model_transform::dot(source_row,bounds->lower),high=low;
-            for(unsigned i=1;i<9;++i) {
-                const auto depth=at1_model_transform::dot(source_row,i==8 ? bounds->center : bounds->corner(i));
-                low=fp::vu_min(low,depth);high=fp::vu_max(high,depth);
-            }
-            projection=OrderProjection{source_row,low,high};
-        }
-        return projection;
+        update(OrderBounds{ready.row,OrderBounds::Endpoints{ready.lower,ready.upper}});
     }
     OrderedPart &resolve_part(unsigned index) {
         auto &part=parts.at(index);
-        if(const auto &depth=projected_bounds();depth && part.applied_projection!=depth) {
-            if(!scale) {
-                std::uint32_t status=0;
-                scale=fp::key(depth->lower)==fp::key(depth->upper) ? 0u : fp::ee::div(status,
-                    std::bit_cast<std::uint32_t>(4095.f),fp::ee::sub(status,depth->lower,depth->upper));
-            }
-            part.resolve(*depth,*scale);
+        if(bounds && (!part.applied_projection || part.applied_projection->input!=*bounds)) {
+            if(!buckets)buckets=std::make_shared<const OrderBuckets>(*bounds);
+            part.resolve(buckets);
         }
         return part;
     }
@@ -1120,8 +1135,7 @@ inline void ordered_shape_state(state::Stream &stream) {
     if(stream.saving())
         for(const auto &[address,shape]:ordered_shapes) {
             (void)address;
-            const auto &range=shape.projected_bounds();
-            records.push_back({shape.object,range.has_value(),range.value_or(OrderProjection{})});
+            records.push_back({shape.object,bool(shape.bounds),shape.bounds ? shape.bounds->projected() : OrderProjection{}});
         }
     stream.vec(records,[&](Record &record) {
         stream.pod(record.object);stream.pod(record.projected);stream.pod(record.projection);
