@@ -62,12 +62,13 @@ int main(int argc,char **argv){try{
         std::span<const std::uint8_t>(reinterpret_cast<const std::uint8_t*>(elf.data()),elf.size()),wide_error));
     const auto &b=at1_system_page_binding;
     constexpr unsigned owner=0x17f0000,stack=0x16f0000,context=0x1700000;
-    const unsigned h=owner+b.owner_bytes,root=h+page::root_offset,entry=root+b.widget_bytes;
+    const unsigned h=owner+b.owner_bytes,root=h+page::root_offset,entry=root+b.widget_bytes+page::widget_bytes;
     page::write(h,page::magic);page::write(h+4,owner);page::write(h+8,h+page::extra_bytes);
     page::write(h+12,1u);page::write(h+16,page::view().epoch);
     page::write<std::uint64_t>(h+40,b.wrapper_caller); // admitted in-game origin
     page::write<std::uint64_t>(owner+b.wrapper_return_offset,b.wrapper_caller);page::write(owner,root);
     std::memcpy(ps2::g_ram+root,ps2::g_ram+b.widgets,b.widget_bytes);
+    page::prepare_root_entry(h,b,false);
     page::text_widget(entry,h,9,b);page::string(h,9,"  PC settings");page::write(entry+48,0u);
     page::write<std::uint8_t>(b.fade,128);page::write<std::uint64_t>(stack+32,b.native_list_caller);
     page::write<std::uint64_t>(0xa80000-22664,0x80808080);page::write(0xa80000-22632,0u);
@@ -216,8 +217,8 @@ int main(int argc,char **argv){try{
         check(page::read<std::uint8_t>(settings+offsets[row])==expected);++keyboard_actions;
         key.type=SDL_KEYUP;desktop.handle(key,true,false,ps2::pc_frame);
         desktop.sample(ps2::pc_frame+1);page::write(b.input+8,0u);
-        desktop.suppress();
     }
+    desktop.suppress();
     SDL_DestroyWindow(window);SDL_Quit();
     desktop_input::keyboard_navigation().revoke();
     std::cout<<"SDL remapped H/L -> original System handlers actions="<<keyboard_actions<<"\n";
