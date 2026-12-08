@@ -1033,6 +1033,63 @@ void repeat_modulate_pixels(unsigned depth_format) {
     std::puts("PASS indirect repeated indexed materials preserve stock modulation, tints, blend and Z.");
 }
 
+void opaque_repeat_over_snapshot() {
+    // CT24 protects the physical alpha byte, even for a source coverage far
+    // below unity. Half the rectangle passes GEQUAL and half is occluded.
+    constexpr unsigned rgb=0x1156d5,source_z=100;
+    for (const bool zwrite:{false,true}) {
+        Layer layer;layer.z=source_z;layer.zwrite=zwrite;
+        const auto seed_color=[](unsigned x,unsigned y) {
+            return ((19u*x+13u*y)&255u)<<24 | (83u*x&255u)<<16 | (59u*y&255u)<<8 | ((7u*x+3u*y)&255u)|1u;
+        };
+        const auto draw=[&](bool snapshot) {
+            initialize(PSMCT24,width,height,PSMZ16);
+            auto item=recipe(layer,PSMCT24,0x524f,PSMZ16);
+            // Preserve red bit zero. It is set in both source and every
+            // destination pixel, so the exact bit mask forces an equivalent snapshot.
+            if (snapshot) item.state.ctx[0].frame|=1ull<<32;
+            auto mesh=std::make_shared<scene_source::WorldGeometry>(*item.source.geometry);
+            for (auto &v:mesh->vertices) v.extra={213,86,17,39};
+            item.source.geometry=mesh;
+            auto model=std::make_shared<scene_source::WorldModelState>();
+            model->program=6;model->camera=model->normal=identity;
+            model->clip={0,0,0,1000000};model->color={1,1,1,1};item.source.program=model;
+            SceneSurfaceValue seed;
+            seed.color_resource=fixture_color;seed.depth_resource=fixture_depth;
+            seed.width=seed.logical_w=width;seed.height=seed.logical_h=height;seed.scale=1;
+            for (unsigned y=0;y<height;++y) for (unsigned x=0;x<width;++x) {
+                const unsigned prior=x<width/2 ? 70 : 130;
+                seed.color.push_back(seed_color(x,y));seed.integer.push_back(prior);
+                seed.depth.push_back(std::bit_cast<unsigned>(prior*depth_unit));
+            }
+            scene_restore_surface_values({std::move(seed)});
+            const auto copies=world_color_copies,draws=repeat_modulate_draws;
+            queue(item);measure_world=true;
+            const auto enc=encode(false);
+            measure_world=false;
+            if (snapshot) need(world_color_copies>copies,"reference samples the previous CT24 attachment");
+            else if (g_gpu.world_indirect && g_gpu.pc_dual_source)
+                need(repeat_modulate_draws>draws,"opaque RGB-only material uses the repeat fragment shader");
+            scene_export_depth(enc,fixture_color);
+            const auto surface=scene_read_surface(fixture_color);
+            return read(enc,surface.color.color,surface.depth,width,height,surface.integer);
+        };
+        const auto reference=draw(true),actual=draw(false);
+        need(actual.color==reference.color && actual.exact==reference.exact &&
+             std::ranges::equal(std::as_bytes(std::span(actual.depth)),std::as_bytes(std::span(reference.depth))),
+             "opaque repeat matches the destination snapshot in RGBA8, R32 and D32");
+        for (const unsigned x:{16u,24u,40u}) {
+            constexpr unsigned y=20;
+            const auto i=width*y+x,prior=seed_color(x,y);
+            const unsigned color=x<width/2 ? (prior&0xff000000u)|rgb : prior;
+            const unsigned depth=x<width/2 ? (zwrite ? source_z : 70u) : 130u;
+            need(actual.color[i]==color && actual.exact[i]==depth && actual.depth[i]==depth*depth_unit,
+                 "source replaces visible RGB while preserving destination alpha and the configured depth writes");
+        }
+    }
+    std::puts("PASS opaque CT24 repeat matches destination snapshots with depth writes enabled and disabled.");
+}
+
 void unlit_depth_bound_pixels() {
     struct Case { float left,right,prior;unsigned depth_format,mask; };
     // Equal native Z despite distinct floats; Z16 saturation; positive and
@@ -3215,6 +3272,7 @@ void pixels() {
     textured_alpha_comparisons();
     model_pixels();
     for (auto depth:{PSMZ16,PSMZ24,PSMZ32}) repeat_modulate_pixels(depth);
+    opaque_repeat_over_snapshot();
     unlit_depth_bound_pixels();
     stock_model_address_pixels();
     stock_model_address_pixels(true);

@@ -16,7 +16,7 @@ layout(push_constant) uniform RasterParameters {
     uint pc_coverage;
     uint pc_exact_texel_filter;
     uint pc_premultiply;
-    uint pc_factor_alpha;
+    uint pc_factor_alpha; // stored opacity (0), blend weight (1), or unit coverage for RGB replacement (2)
     uint world_path;
 } raster;
 #endif

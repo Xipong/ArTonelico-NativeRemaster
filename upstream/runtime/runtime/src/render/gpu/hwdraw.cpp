@@ -1128,7 +1128,12 @@ At1VkRenderPipeline pc_pipeline_for(const pc_material::Material &material,
     auto color=AT1_VK_COLOR_TARGET_STATE_INIT;
     color.format=At1VkTextureFormat_RGBA8Unorm;
     color.writeMask=pass.color_mask;
-    color.blend=material.blended() && !pass.alpha_only && (pass.color_mask&7u) ? &blend : nullptr;
+    // With alpha masked off, unit source coverage gives RGB replacement
+    // using the same attachment equation as an ordinary source-over draw.
+    const bool opaque_repeat=repeat_modulate && !material.blended() && pass.color_mask==7 &&
+        !pass.alpha_only && !pass.dual_source;
+    if (opaque_repeat) blend.color.dstFactor=At1VkBlendFactor_OneMinusSrcAlpha;
+    color.blend=(opaque_repeat || material.blended()) && !pass.alpha_only && (pass.color_mask&7u) ? &blend : nullptr;
     // Depth independence is a material-pass property, not a geometric
     // specialization. Keep the same batch key for every compatible object.
     const bool color_only=!pass.depth_write && material.depth==pc_material::DepthCompare::always;
@@ -1144,7 +1149,7 @@ At1VkRenderPipeline pc_pipeline_for(const pc_material::Material &material,
     parameters[11]=unsigned(pass.gate);
     parameters[12]=material.exact_texel_filter;
     parameters[13]=pass.alpha_only ? 0u : unsigned(material.premultiply);
-    parameters[14]=material.uses_alpha_factor() && !pass.alpha_only && !pass.dual_source;
+    parameters[14]=opaque_repeat ? 2u : material.uses_alpha_factor() && !pass.alpha_only && !pass.dual_source;
     parameters[15]=shader_world_path(path);
     auto fragment=AT1_VK_FRAGMENT_STATE_INIT;
     fragment.module=g_gpu.render_module;

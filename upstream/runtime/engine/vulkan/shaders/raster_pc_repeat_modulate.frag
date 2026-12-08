@@ -36,7 +36,7 @@ void main() {
     precise vec3 rgb=vec3(source.rgb)/255.0;
     rgb*=mix(1.0,weight,raster.pc_premultiply==1u);
     float alpha=mix(float(uint(source.a)&255u)/255.0,weight,raster.pc_factor_alpha!=0u);
-    result_color=vec4(rgb,alpha);
+    result_color=vec4(rgb,raster.pc_factor_alpha==2u ? 1.0 : alpha);
     result_weight=vec4(weight);
     // Both limits and the origin are 24-bit GS integers. Their in-range
     // sum with the integral delta is exact in binary32. Larger sums round

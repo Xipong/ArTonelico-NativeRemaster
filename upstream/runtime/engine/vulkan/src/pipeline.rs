@@ -215,14 +215,18 @@ impl RasterState {
     ) -> Self {
         let mut parameters = [0; AT1_VK_RASTER_PARAMETER_WORDS as usize];
         parameters[15] = 4; // Generic authored vertex path; every material sets its own value.
+        // Input-attachment passes use a second color target. Clear that lane
+        // for single-target draws so prior feedback state cannot specialize
+        // an otherwise identical fragment program in software drivers.
+        let unused = vk::PipelineColorBlendAttachmentState::default();
+        let attachments = || colors.iter().chain((colors.len() == 1).then_some(&unused));
         Self {
             parameters,
             depth_test: depth.depth_test_enable != 0,
             depth_write: depth.depth_write_enable != 0,
             depth_compare: depth.depth_compare_op,
-            blend_enable: colors.iter().map(|c| c.blend_enable).collect(),
-            blend_equations: colors
-                .iter()
+            blend_enable: attachments().map(|c| c.blend_enable).collect(),
+            blend_equations: attachments()
                 .map(|c| vk::ColorBlendEquationEXT {
                     src_color_blend_factor: c.src_color_blend_factor,
                     dst_color_blend_factor: c.dst_color_blend_factor,
@@ -232,7 +236,7 @@ impl RasterState {
                     alpha_blend_op: c.alpha_blend_op,
                 })
                 .collect(),
-            write_masks: colors.iter().map(|c| c.color_write_mask).collect(),
+            write_masks: attachments().map(|c| c.color_write_mask).collect(),
         }
     }
 }
