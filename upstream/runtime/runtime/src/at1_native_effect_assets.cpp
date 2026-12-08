@@ -46,11 +46,11 @@ bool ram(std::uint32_t address, std::size_t n) noexcept {
     return address && address < kRamSize && n <= kRamSize - address;
 }
 std::uint32_t ram32(std::uint32_t address) noexcept {
-    const auto *p = PS2_RAM + address;
+    const auto *p = ram_access_range(address,4);
     return p[0] | (std::uint32_t(p[1]) << 8) | (std::uint32_t(p[2]) << 16) | (std::uint32_t(p[3]) << 24);
 }
 bool descriptor_ready(std::uint32_t d) noexcept {
-    return (ram32(d+0x52)&0xffffu)==1;
+    return ld16(d+0x52)==1;
 }
 bool overlap(std::uint32_t a, std::size_t n, std::uint32_t b, std::size_t m) noexcept {
     return a < b + m && b < a + n;
@@ -75,7 +75,7 @@ std::optional<ImageId> source_id(const Cpu &c, bool tim2) noexcept {
     // readiness bit. The pack branch sets it before the parser; the
     // named ensure at 0x10cb58 can reach us with zero refs because it
     // only checks +0x52, set by the parser *after* this hook.
-    if (from_pack && !(PS2_RAM[descriptor+0x50] | PS2_RAM[descriptor+0x51])) return {};
+    if (from_pack && !ld16(descriptor+0x50)) return {};
     return id;
 }
 } // namespace
@@ -149,7 +149,7 @@ void Session::begin_tim2(ImageId id, std::uint32_t source, std::uint32_t sp, std
     const auto d=descriptors+stride*id.value;
     if (!authored_tim2(id) || (sp&15) || !ram(sp,4) || ram32(sp)!=effect_tim2_bytes ||
         (source&15) || !ram(source,effect_tim2_bytes) || overlap(source,effect_tim2_bytes,sp,4) ||
-        overlap(source,effect_tim2_bytes,d,stride) || !acquire_tim2(id,{PS2_RAM+source,effect_tim2_bytes})) return;
+        overlap(source,effect_tim2_bytes,d,stride) || !acquire_tim2(id,{ram_access_range(source,effect_tim2_bytes),effect_tim2_bytes})) return;
     auto &entry=rgba_.find(id.value)->second;
     entry.source=source;
     entry.caller_sp=sp;
@@ -173,7 +173,7 @@ void Session::end_tim2(const Cpu &c) noexcept {
         if (c.r[2].d[0]!=1 || c.r[21].d[0]!=1 || c.r[22].d[0]!=3 || c.r[16].d[0]!=d+stride ||
             c.r[19].d[0]!=e.source || !descriptor_ready(d) || (backing&15) ||
             !ram(backing,effect_tim2_bytes) || overlap(backing,effect_tim2_bytes,d,stride) ||
-            ::at1::identity::sha256({PS2_RAM+backing,effect_tim2_bytes})!=e.lease.key.version) {
+            ::at1::identity::sha256({ram_access_range(backing,effect_tim2_bytes),effect_tim2_bytes})!=e.lease.key.version) {
             rgba_.erase(it);
             continue;
         }
@@ -197,7 +197,7 @@ void pre_tim(const Cpu &c) noexcept {
     const auto source = c.r[4].w[0], descriptor = c.r[5].w[0], sp = c.r[29].w[0];
     if (!(sp & 15) && ram(sp, 4) && ram32(sp) == tim_size && ram(source, tim_size) &&
         !overlap(source, tim_size, sp, 4) && !overlap(source, tim_size, descriptor, stride)) {
-        session().acquire(*id, {PS2_RAM+source, tim_size});
+        session().acquire(*id, {ram_access_range(source,tim_size), tim_size});
     } else {
         session().release(*id);
     }
