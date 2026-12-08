@@ -95,7 +95,12 @@ void compare_event(const std::filesystem::path &root, unsigned id) {
     query.pc = 0x195d4c;
     query.r[4].d[0] = id;
     query.r[31].w[0] = return_pc;
+    unsigned captured=0;
+    constexpr auto unrelated=kRamSize-32;
+    defer_ram_write(unrelated,1,[&](std::uint8_t *out) {*out=0x5a;++captured;});
     at1_event::size(query);
+    check(captured==0,"event catalog observed an unrelated framebuffer while reading opcode widths");
+    check(ld8(unrelated)==0x5a && captured==1,"event read lost an unrelated deferred write");
     check(query.r[2].d[0] == payload.size() && query.pc == return_pc, "native size/return ABI drift");
 
     auto original = prepare();

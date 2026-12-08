@@ -277,10 +277,13 @@ class CameraOwner {
     // consumer. Keep only weak references to those distinct sealed curves.
     std::vector<std::weak_ptr<const CameraCurve>> pending_;
 public:
+    bool resets_on(VisualTime time) const noexcept {
+        return curve_ && (time.epoch!=curve_->epoch() || time.time_ns<last_.time.time_ns);
+    }
     const std::shared_ptr<const CameraCurve> &publish(Camera camera,bool cut=false,std::uint64_t source_token=0) {
         // A retained owner channel belongs to exactly one visual timeline.
         // Old surfaces and source markers must not see the new epoch.
-        if(curve_ && (camera.time.epoch!=curve_->epoch() || camera.time.time_ns<last_.time.time_ns))reset();
+        if(resets_on(camera.time))reset();
         if(curve_ && camera==last_ && !cut)return curve_;
         const bool advanced=camera.time!=last_.time;
         if(advanced) {

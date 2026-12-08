@@ -154,7 +154,17 @@ Result run(bool native,unsigned x,unsigned y,unsigned seed) {
     std::vector<std::uint8_t> before(decoded);
     for(unsigned i=0;i<decoded;++i)before[i]=std::uint8_t((i*37u)^(i>>7)^seed);
     std::memcpy(g_ram+address,before.data(),before.size());
+    constexpr unsigned separate=kRamSize-32;
+    unsigned required=0,later=0;
+    if(native) {
+        defer_ram_write(address+1,1,[&](std::uint8_t *out) {*out=before[1];++required;});
+        defer_ram_write(separate,1,[&](std::uint8_t *out) {*out=0x5a;++later;});
+    }
     c=cpu();c.r[4].w[0]=address;(native?native::unit_000D:original::unit_000D)(c,22,0);returned(c);
+    if(native) {
+        check(required==1 && later==0,"RGB pack observed unrelated GPU bytes");
+        check(ld8(separate)==0x5a && later==1,"RGB pack lost the later deferred write");
+    }
     result.packed.assign(g_ram+address,g_ram+address+decoded);
     for(unsigned i=0;i<layout::width*layout::height;++i)
         for(unsigned channel=0;channel<3;++channel)

@@ -35,6 +35,9 @@ struct Write {
 };
 inline thread_local std::unique_ptr<std::deque<Write>> writes;
 inline std::atomic<bool> pending{false};
+// Every record enters and leaves the same EE FIFO. An owner's completion
+// fence can name the exact prefix without putting an ID in each tile write.
+inline thread_local std::uint64_t issued{}, completed{};
 
 // Most EE loads are far from a deferred framebuffer. Keep a conservative
 // owner-local interval until the queue drains so unrelated reads don't walk
@@ -52,6 +55,18 @@ struct Bounds {
 };
 inline thread_local Bounds bounds;
 
+inline void materialize(std::size_t count) {
+    while(count--) {
+        auto &write=writes->front();
+        write.complete(g_ram+write.at);
+        writes->pop_front();
+        ++completed;
+    }
+    if(writes->empty()) {
+        bounds={};
+        pending.store(false,std::memory_order_release);
+    }
+}
 inline void observe(std::uint32_t at,std::size_t bytes) {
     if(!pending.load(std::memory_order_acquire) || !bytes || at>=kRamSize)return;
     if(!writes || writes->empty())
@@ -65,15 +80,7 @@ inline void observe(std::uint32_t at,std::size_t bytes) {
     }
     // Complete the ordered prefix, not later unrelated writes. Metadata
     // publication by a completed capture follows exactly the same order.
-    while(through--) {
-        auto &write=writes->front();
-        write.complete(g_ram+write.at);
-        writes->pop_front();
-    }
-    if(writes->empty()) {
-        bounds={};
-        pending.store(false,std::memory_order_release);
-    }
+    materialize(through);
 }
 }
 
@@ -81,6 +88,15 @@ inline const void *ram_identity() noexcept {return g_ram;}
 inline void ram_observe(std::uint32_t at,std::size_t bytes) {
     if(deferred_ram::pending.load(std::memory_order_relaxed)) [[unlikely]]
         deferred_ram::observe(at,bytes);
+}
+// Only the author that published the write can retire its metadata fence.
+// RAM readers still observe by address since later writes may alias it.
+inline void ram_observe_through(std::uint64_t frontier) {
+    using namespace deferred_ram;
+    if(frontier<=completed)return;
+    if(frontier>issued || !writes || frontier-completed>writes->size())
+        throw std::logic_error("guest RAM completion fence crossed its EE owner");
+    materialize(static_cast<std::size_t>(frontier-completed));
 }
 inline void ram_observe_all() {ram_observe(0,kRamSize);}
 inline std::uint8_t *ram_access_all() {
@@ -125,20 +141,23 @@ inline void ram_observe_pointer(const void *p,std::size_t bytes) {
         deferred_ram::observe(static_cast<std::uint32_t>(address-base),bytes);
 }
 template<class Complete>
-inline void defer_ram_write(std::uint32_t at,std::size_t bytes,Complete complete) {
+inline std::uint64_t defer_ram_write(std::uint32_t at,std::size_t bytes,Complete complete) {
     if(!bytes || at>=kRamSize || bytes>kRamSize-at)
         throw std::invalid_argument("invalid deferred guest RAM write");
     if(deferred_ram::pending.load(std::memory_order_acquire) &&
        (!deferred_ram::writes || deferred_ram::writes->empty()))
         throw std::logic_error("guest RAM publication crossed its EE owner");
+    if(deferred_ram::issued==UINT64_MAX)throw std::overflow_error("guest RAM write sequence exhausted");
     if(!deferred_ram::writes)deferred_ram::writes=std::make_unique<std::deque<deferred_ram::Write>>();
     deferred_ram::writes->push_back({at,bytes,std::move(complete)});
+    const auto frontier=++deferred_ram::issued;
     deferred_ram::bounds.include(deferred_ram::writes->back());
     // The logical write invalidates source proofs now, not at a later host
     // fence. Its materializer only fills the owned bytes, without notifying
     // again or acquiring another raw RAM borrow.
     deferred_ram::pending.store(true,std::memory_order_release);
     scene_registry_revision::written_ram(at,static_cast<unsigned>(bytes));
+    return frontier;
 }
 #define PS2_RAM ram_access_all()
 #define PS2_SPR g_spr

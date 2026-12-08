@@ -17,17 +17,14 @@ constexpr std::uint32_t lifetime_words[][2] = {
 bool slot_address(std::uint32_t s) {
     return s>=base && s<base+stride*5 && (s-base)%stride==0;
 }
-bool range(std::span<const std::uint8_t> r, std::uint64_t a, unsigned n) {
-    return a && a <= 0x2000000 && n <= 0x2000000 - a && a + n <= r.size();
+bool range(SourceRam r, std::uint64_t a, unsigned n) {return r.range(a,n);}
+std::uint32_t u32(SourceRam r, std::uint64_t a) {
+    return r.range(a,4) ? r.u32(static_cast<std::uint32_t>(a)) : 0xffffffffu;
 }
-std::uint32_t u32(std::span<const std::uint8_t> r, std::uint64_t a) {
-    if (!range(r, a, 4)) return 0xffffffffu;
-    return r[a] | (std::uint32_t(r[a+1])<<8) | (std::uint32_t(r[a+2])<<16) | (std::uint32_t(r[a+3])<<24);
+unsigned u16(SourceRam r, std::uint64_t a) {
+    return r.range(a,2) ? r.u16(static_cast<std::uint32_t>(a)) : 0xffffu;
 }
-unsigned u16(std::span<const std::uint8_t> r, std::uint64_t a) {
-    return range(r,a,2) ? r[a] | (unsigned(r[a+1])<<8) : 0xffff;
-}
-bool source(std::span<const std::uint8_t> r) {
+bool source(SourceRam r) {
     // Actual resident instruction/data words, not a caller assertion alone.
     constexpr std::uint32_t words[][2] = {
         {0x13eb98,0x85ef04f8}, {0x13ebbc,0x81cf096a}, {0x13ebcc,0x8defea30},
@@ -43,7 +40,7 @@ bool source(std::span<const std::uint8_t> r) {
     for (const auto &w : lifetime_words) if (u32(r,w[0]) != w[1]) return false;
     return true;
 }
-bool live(std::span<const std::uint8_t> r, Context ctx, Snapshot &out) {
+bool live(SourceRam r, Context ctx, Snapshot &out) {
     if (!ctx.owns_surface || !ctx.generation || !ctx.modal_epoch || !ctx.viewport_revision ||
         !(ctx.x_scale>0.f && ctx.x_scale<=::at1::camera::classic_x_scale) ||
         ctx.slot < base || ctx.slot >= base+stride*5 || (ctx.slot-base)%stride ||
@@ -60,7 +57,8 @@ bool live(std::span<const std::uint8_t> r, Context ctx, Snapshot &out) {
     const auto text = u32(r,s+64);
     if (!range(r,text,4)) return false;
     out.context=ctx; out.text=text;
-    std::copy_n(r.begin()+s,64,out.identity.begin());
+    const auto identity=r.read(s,out.identity.size());
+    std::copy(identity.begin(),identity.end(),out.identity.begin());
     // record+4/+8 (slot+20/+24) track the animated speaker's TARGET anchor.
     // 13fc70..13fdb4 resolves that target into the actual smoothed +48/+52;
     // 1401e0 captures the FINAL body endpoints. Target-only motion is neither
@@ -72,7 +70,7 @@ bool live(std::span<const std::uint8_t> r, Context ctx, Snapshot &out) {
 bool same(const Snapshot &a, const Snapshot &b) {
     return a.context==b.context && a.rect==b.rect && a.text==b.text && a.identity==b.identity;
 }
-bool shape(std::span<const std::uint8_t> r, std::uint32_t slot, unsigned w, unsigned h) {
+bool shape(SourceRam r, std::uint32_t slot, unsigned w, unsigned h) {
     if (u32(r,panel)!=0x410dd0 || u16(r,panel+4)!=0 || u16(r,panel+6)!=0 ||
         u16(r,panel+8)!=0 || u16(r,panel+12)!=14 || u32(r,panel+28)!=0 ||
         u32(r,panel+9*48)!=0) return false;
@@ -109,12 +107,12 @@ bool shape(std::span<const std::uint8_t> r, std::uint32_t slot, unsigned w, unsi
     if (u16(r,0x410e84+16)!=0xfff9 || u16(r,0x410e84+18)!=0xfff9) return false;
     return true;
 }
-bool still_live(std::span<const std::uint8_t> r, Context ctx, const Snapshot &s) {
+bool still_live(SourceRam r, Context ctx, const Snapshot &s) {
     Snapshot now{};
     return live(r,ctx,now) && now.context==s.context && now.text==s.text && now.identity==s.identity &&
            shape(r,ctx.slot,unsigned(s.rect.right-s.rect.left),unsigned(s.rect.bottom-s.rect.top));
 }
-bool geometry(std::span<const std::uint8_t> r, Context ctx, Draw d, Rect &out) {
+bool geometry(SourceRam r, Context ctx, Draw d, Rect &out) {
     if (d.pc!=0x1401e0 || d.descriptor!=descriptor || !range(r,d.stack,40)) return false;
     const auto w=u32(r,d.stack+16), h=u32(r,d.stack+20);
     if (!shape(r,ctx.slot,w,h) || d.x<0 || d.y<0 || d.x>640-int(w) || d.y>448-int(h)) return false;
@@ -135,7 +133,7 @@ void Bridge::attach(desktop_input::PointerBridge *p) { deactivate(); transport_=
 std::uint64_t Bridge::native_generation(std::uint32_t slot) const {
     return slot_address(slot) ? generations_[(slot-base)/stride] : 0;
 }
-bool Bridge::native_lifetime(std::span<const std::uint8_t> r, std::uint32_t pc, std::uint32_t slot) {
+bool Bridge::native_lifetime(SourceRam r, std::uint32_t pc, std::uint32_t slot) {
     const auto site=std::find_if(std::begin(lifetime_words),std::end(lifetime_words),
                                 [pc](const auto &w){return w[0]==pc;});
     if (site==std::end(lifetime_words)) return false;
@@ -168,7 +166,7 @@ void Bridge::begin_frame(std::uint64_t frame) {
     if (frame<frame_) { deactivate(); context_={}; }
     frame_=frame; staged_valid_=pending_valid_=false;
 }
-bool Bridge::before_draw(std::span<const std::uint8_t> r, Draw d) {
+bool Bridge::before_draw(SourceRam r, Draw d) {
     staged_valid_=false;
     if (d.record!=context_.slot+16 || !supported_ || !frame_ ||
         context_.generation!=native_generation(context_.slot)) return false;
@@ -178,12 +176,12 @@ bool Bridge::before_draw(std::span<const std::uint8_t> r, Draw d) {
     s.side_serial=::at1::dialogue_scene::serial_for(frame_,context_.slot,context_.x_scale);
     staged_=s; staged_valid_=true; return true;
 }
-bool Bridge::after_draw(std::span<const std::uint8_t> r, std::uint32_t pc) {
+bool Bridge::after_draw(SourceRam r, std::uint32_t pc) {
     pending_valid_=pc==0x1401ec && staged_valid_ && still_live(r,context_,staged_);
     if (pending_valid_) pending_=staged_;
     staged_valid_=false; return pending_valid_;
 }
-bool Bridge::publish_presented(std::span<const std::uint8_t> r,
+bool Bridge::publish_presented(SourceRam r,
                                const Snapshot &submitted, std::uint64_t current_ee_frame,desktop_input::GeometryReceipt geometry) {
     const auto frame=submitted.frame;
 
@@ -218,7 +216,7 @@ bool Bridge::commit_presented(const Snapshot &snapshot,desktop_input::GeometryRe
     transport_->publish(surface,geometry_);
     return true;
 }
-std::uint32_t Bridge::pressed_read(std::span<const std::uint8_t> r, std::uint32_t pc,
+std::uint32_t Bridge::pressed_read(SourceRam r, std::uint32_t pc,
     std::uint32_t address, std::uint32_t slot, std::uint64_t frame, std::uint32_t original) {
     if (pc!=0x13ebcc || address!=0xadea30 || !supported_ || !transport_ || !presented_valid_) return original;
     if (slot!=context_.slot || context_.generation!=native_generation(slot) ||

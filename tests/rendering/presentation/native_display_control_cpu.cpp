@@ -553,6 +553,25 @@ void queued_capture_ram() {
     while(!queue::render().empty())ps2::renderer::render_pending(false,{},1000);
     queue::role()=queue::Role::Emulation;
     assert(ld8(destination)==5 && bg::backdrop_capture.raster);
+
+    // Closing a complete capture must publish its previous-bank provenance.
+    // Even a later queued write to those same bytes is not part of this
+    // metadata fence; its effects remain observable at a real RAM read.
+    cpu.budget=100000;
+    cpu.r[16].w[0]=destination;
+    cpu.r[17].w[0]=cpu.r[18].w[0]=0;
+    source::capture_native_span(cpu,binding);
+    const auto fresh=bg::pending_backdrop.image(resources,base);
+    assert(fresh && deferred_ram::pending.load());
+    unsigned later=0;
+    defer_ram_write(destination+16,1,[&](std::uint8_t *out){*out=0x74;++later;});
+    while(!queue::render().empty())ps2::renderer::render_pending(false,{},1000);
+    queue::role()=queue::Role::Emulation;
+    bg::end_current_capture();
+    assert(!bg::backdrop_capture.raster && bg::previous_capture.raster && bg::previous_capture.base==base &&
+           bg::previous_capture.next==backdrop::tile_count && bg::previous_capture.tiles==gpu::capture_pixels);
+    assert(later==0 && g_ram[destination+16]==6);
+    assert(ld8(destination+16)==0x74 && later==1);
 }
 
 void source_frames(const char *path) {
@@ -1083,6 +1102,35 @@ void room_ranges() {
     while(ps2::renderer::render_pending(false,{},1000)==Rendered::busy) {}
     assert(ring.empty() && gpu::room_draws.size()==1804 && gpu::room_draws.back().fog==903.f &&
            gpu::room_draws.back().tex0==99);
+
+    // Independent first-matrix registrations cannot all have growing
+    // histories. Even if their slots are recycled before rendering starts,
+    // a range must not wait on a historical camera credit for its fixed key.
+    queue::role()=queue::Role::Emulation;
+    reset_source_timeline(fixture_frame);
+    gpu::observe_model_cameras=true;
+    std::vector<scene_source::Camera> originals;
+    for(unsigned i=0;i<540;++i) {
+        ++fixture_frame;
+        view[3][0]=float(i);
+        const auto key=*field_camera::hold_matrices(0x2000+unsigned(i%17),view,{});
+        originals.push_back(key);
+        const auto lease=std::make_shared<const scene_source::Camera>(key);
+        aperture.fog=float(i);
+        assert(submit_room(ee,directory,1,rosters[1],lease,0,2,aperture));
+    }
+    assert(gpu::retained_cameras.empty());
+    ring.flush();
+    while(ps2::renderer::render_pending(false,{},0)==Rendered::busy) {}
+    assert(ring.empty() && gpu::retained_cameras.size()==originals.size()*2);
+    for(unsigned i=0;i<originals.size();++i)for(unsigned j=0;j<2;++j) {
+        const auto &state=gpu::retained_cameras[2*i+j];
+        scene_source::Camera sampled;
+        assert(state && state->camera && state->camera->endpoint()==originals[i]);
+        assert(visual_state::evaluate_camera(sampled,*state,originals[i].time.time_ns+1) && sampled==originals[i]);
+        const auto &draw=gpu::room_draws[1804+2*i+j];
+        assert(draw.instance==100+j && draw.tex0==(j ? 99u : 11u) && draw.fog==float(i));
+    }
 }
 
 void model_batch_contract() {
@@ -1298,6 +1346,56 @@ void matrix_camera_residency() {
             assert(visual_state::evaluate_camera(sampled,state,time) && sampled==camera);
         }
     }
+
+    // Fill the real camera history allowance but leave FIFO slots free.
+    // An intermediate target probe and a genuine timeline cut are not
+    // successors to the borrowed first key and must not wait for graphics.
+    queue::role()=queue::Role::Emulation;
+    reset_source_timeline(fixture_frame);
+    constexpr unsigned context=0x10000,other=0x12000,object=0x14000,world=0x16000;
+    const auto held=publish_camera(context,0.f);
+    const auto held_state=field_camera::visual_snapshot(held);
+    const auto original_message_count=gpu::retained_cameras.size();
+    assert(submit(ee,0,retained,held,fixture_frame));
+    const auto roster=std::make_shared<const at1_geometry::WorldPlacementRoster>(
+        at1_geometry::WorldPlacementRoster{retained->draws().front()});
+    const auto place=at1_geometry::world_placement_batch_submit.load();
+    for(unsigned i=0;i<512;++i) {
+        const auto camera=std::make_shared<const scene_source::Camera>(publish_camera(other,float(i+1)));
+        assert(place(ee,0,roster,camera,fixture_frame));
+    }
+    const scene_source::Matrix identity{{{1,0,0,0},{0,1,0,0},{0,0,1,0},{0,0,0,1}}};
+    copy_to_ram(world,identity.data(),sizeof identity);
+    copy_to_ram(context+80,identity.data(),sizeof identity);
+    // Producer ownership of the queue/camera registry moves to the peer
+    // for this check alone. No renderer is running to free a camera credit.
+    auto next_key=std::async(std::launch::async,[&] {
+        queue::role()=queue::Role::Emulation;
+        const auto serial=field_camera::publication_serial;
+        field_camera::publish(ee,context,object,world,field_camera::CameraWrite::focus_probe);
+        const auto *probe=field_camera::find(context);
+        assert(probe && probe->sample==serial+1 && probe->view==identity);
+        const auto fresh_epoch=reset_source_timeline(fixture_frame);
+        const auto new_camera=publish_camera(context,0.f);
+        assert(new_camera.time.epoch==fresh_epoch && held.time.epoch!=fresh_epoch);
+        assert(submit(ee,0,retained,new_camera,fixture_frame));
+        // Even an otherwise unchanged matrix must not be returned from the
+        // old display timeline.
+        matrix[3][0]=512.f;
+        const auto *same=field_camera::hold_matrices(other,matrix,{});
+        assert(same && same->time.epoch==fresh_epoch);
+        ring.flush();
+        return new_camera;
+    });
+    assert(next_key.wait_for(std::chrono::seconds(2))==std::future_status::ready &&
+           "focus probe or timeline reset waited for an obsolete camera history");
+    const auto new_camera=next_key.get();
+    while(ps2::renderer::render_pending(false,{},1000)==Rendered::busy) {}
+    assert(ring.empty() && gpu::retained_cameras.size()==original_message_count+514);
+    const auto &old_draw=gpu::retained_cameras[original_message_count];
+    const auto &new_draw=gpu::retained_cameras.back();
+    assert(old_draw->camera==held_state->camera && !old_draw->camera->forward() && old_draw->camera->endpoint()==held);
+    assert(new_draw->camera->endpoint()==new_camera && new_draw->camera_updates!=old_draw->camera_updates);
 }
 
 void retained_versions(bool replace_camera) {
@@ -1511,6 +1609,7 @@ void shared_placement_inputs() {
         view.visibility=room->room;view.fog=float(i);
         assert(at1_geometry::world_room_submit.load()(ee,{},0,room,camera,0,2,view));
     }
+    const auto visibility=room->room;
     room.reset();
     assert(!room_owner.expired() && gpu::room_draws.empty());
     ring.flush();
@@ -1520,6 +1619,66 @@ void shared_placement_inputs() {
         const auto &draw=gpu::room_draws[i*2+j];
         assert(draw.instance==80+j && draw.segment_member==j && draw.tex0==10+10*j &&
                draw.camera==4 && draw.fog==float(i));
+    }
+
+    // Every placement author carries the complete initial matrix. Recycle
+    // registrations while graphics is stopped, including one real successor
+    // whose curve must remain readable after its slot has been reclaimed.
+    queue::role()=queue::Role::Emulation;
+    reset_source_timeline(fixture_frame);
+    gpu::retained_draws.clear();
+    gpu::retained_cameras.clear();
+    gpu::room_draws.clear();
+    roster=std::make_shared<const at1_geometry::WorldPlacementRoster>(
+        at1_geometry::WorldPlacementRoster{first,second});
+    room=std::make_shared<Roster>();
+    room->room=visibility;
+    room->bindings={Roster::Binding{10,{},{}},Roster::Binding{20,{},{}}};
+    const auto submit_part=at1_geometry::world_placement_submit.load();
+    const auto submit_run=at1_geometry::world_placement_batch_submit.load();
+    const auto submit_actor=at1_geometry::world_actor_submit.load();
+    const auto submit_room=at1_geometry::world_room_submit.load();
+    std::vector<scene_source::Camera> originals;
+    scene_source::Camera successor;
+    scene_source::Matrix matrix{};
+    for(unsigned i=0;i<540;++i) {
+        ++fixture_frame;
+        matrix[3][0]=float(i);
+        const auto context=0x2000+unsigned(i%17);
+        const auto key=*field_camera::hold_matrices(context,matrix,{});
+        originals.push_back(key);
+        const auto lease=std::make_shared<const scene_source::Camera>(key);
+        scene_source::WorldRoomView aperture{};
+        aperture.visibility=room->room;aperture.fog=float(i);
+        assert(submit_actor(ee,0,roster,lease,fixture_frame,pose));
+        assert(submit_run(ee,0,roster,lease,fixture_frame));
+        assert(submit_part(ee,0,first,lease,false));
+        assert(submit_part(ee,0,first,lease,true));
+        assert(submit_part(ee,0,second,lease,true));
+        assert(submit_room(ee,{},0,room,lease,0,2,aperture));
+        if(!i) {
+            ++fixture_frame;
+            matrix[3][0]=42.f;
+            successor=*field_camera::hold_matrices(context,matrix,{});
+        }
+    }
+    assert(gpu::retained_cameras.empty());
+    ring.flush();
+    while(ps2::renderer::render_pending(false,{},0)==Rendered::busy) {}
+    constexpr std::array<std::uint64_t,9> order{21,22,21,22,21,21,22,80,81};
+    assert(ring.empty() && gpu::retained_cameras.size()==originals.size()*order.size());
+    assert(gpu::room_draws.size()==2*originals.size());
+    for(unsigned i=0;i<originals.size();++i) {
+        for(unsigned j=0;j<order.size();++j) {
+            const auto idx=i*order.size()+j;
+            const auto &state=gpu::retained_cameras[idx];
+            const auto &expected=i ? originals[i] : successor;
+            scene_source::Camera sampled;
+            assert(gpu::retained_draws[idx][0]==order[j] && state && state->camera &&
+                   state->camera->endpoint()==originals[i]);
+            assert(visual_state::evaluate_camera(sampled,*state,expected.time.time_ns+1) && sampled==expected);
+        }
+        assert(gpu::room_draws[2*i].fog==float(i) && gpu::room_draws[2*i+1].tex0==20);
     }
 }
 

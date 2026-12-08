@@ -271,21 +271,26 @@ void cutover_admission() {
         bus::role()=bus::Role::Render;
         bus::Header h;
         const std::uint8_t *bytes;
-        for (unsigned i=1;i<=3;++i) {
+        for (unsigned i=1;i<=5;++i) {
             while (!render.peek(h,bytes)) render.wait_for_work(1);
             assert(h.type==bus::kAuthoredScene && h.bytes==sizeof(live::Command));
             live::Command command;
             std::memcpy(&command,bytes,sizeof command);
-            const auto result=live::receive(command,i==3?Stamp{}:stamp,[&](Work &&work) {
-                assert(i<3);
-                check(work,stamp,i);
-                if(i==1) {
-                    retained=std::make_shared<const effect::Group>(std::move(work.group));
-                    assert(retained->passes.data()==source_allocation.load(std::memory_order_relaxed));
-                }
-                return i==1;
-            });
-            assert(result==(i<3?Delivery::delivered:Delivery::stale));
+            try {
+                const auto result=live::receive(command,i==3?Stamp{}:stamp,[&](Work &&work) {
+                    assert(i!=3);
+                    check(work,stamp,i);
+                    if(i==4)throw std::runtime_error("controlled renderer admission failure");
+                    if(i==1) {
+                        retained=std::make_shared<const effect::Group>(std::move(work.group));
+                        assert(retained->passes.data()==source_allocation.load(std::memory_order_relaxed));
+                    }
+                    return i==1 || i==5;
+                });
+                assert(i!=4 && result==(i==3?Delivery::stale:Delivery::delivered));
+            } catch(const std::runtime_error &error) {
+                assert(i==4 && std::string_view(error.what())=="controlled renderer admission failure");
+            }
             render.pop();
         }
     });
@@ -296,10 +301,18 @@ void cutover_admission() {
     without_passes.passes.clear();
     assert(!live::stage_for_cutover(stamp,std::move(without_passes)));
     assert(!without_passes.images.empty());
-    for (unsigned i=1;i<=3;++i) {
+    for (unsigned i=1;i<=5;++i) {
         auto value=group(i);
         if(i==1)source_allocation.store(value.passes.data(),std::memory_order_relaxed);
-        assert(live::stage_for_cutover(stamp,std::move(value))==(i==1));
+        if(i==4) {
+            bool failed=false;
+            try {
+                (void)live::stage_for_cutover(stamp,std::move(value));
+            } catch(const std::runtime_error &error) {
+                failed=std::string_view(error.what())=="native HSE admission failed on the renderer";
+            }
+            assert(failed); // Neither silently keep the legacy writer nor wait forever.
+        } else assert(live::stage_for_cutover(stamp,std::move(value))==(i==1 || i==5));
     }
     consumer.join();
     assert(retained && retained->passes.data()==source_allocation.load(std::memory_order_relaxed));

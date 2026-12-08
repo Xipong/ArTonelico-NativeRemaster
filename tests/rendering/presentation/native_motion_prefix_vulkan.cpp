@@ -425,22 +425,31 @@ extern "C" At1VkRenderPipeline __wrap_at1VkDeviceCreateRenderPipeline(At1VkDevic
     if (ps2::renderer::gpu::hw::world_pso_test::refuse_creation(desc)) return nullptr;
     std::optional<bool> unlit;
     At1VkRenderPipelineDescriptor comparison{};
+    At1VkFragmentState comparison_fragment{};
+    const auto entry_name=[](At1VkStringView entry) {
+        return entry.data ? std::string_view(entry.data,entry.length==AT1_VK_STRLEN ?
+            std::strlen(entry.data) : entry.length) : std::string_view{};
+    };
     if (check_unlit_triangles && desc && desc->vertex.entryPoint.data) {
-        const auto &entry=desc->vertex.entryPoint;
-        const std::string_view name(entry.data,entry.length==AT1_VK_STRLEN ? std::strlen(entry.data) : entry.length);
+        const auto name=entry_name(desc->vertex.entryPoint);
         if (name=="vs_world_unlit_model") unlit=false;
         if (name=="vs_world_indirect_unlit_model") unlit=true;
         if (unlit && reference_unlit_triangles) {
             comparison=*desc;
             comparison.vertex.entryPoint={*unlit ? "vs_world_indirect_model" : "vs_world_model",AT1_VK_STRLEN};
+            if (desc->fragment && entry_name(desc->fragment->entryPoint)=="fs_pc_repeat_modulate") {
+                // The general vertex shader supplies the original setup index.
+                // Read the reference material through that same interface.
+                comparison_fragment=*desc->fragment;
+                comparison_fragment.entryPoint={"fs_pc_dual_stock",AT1_VK_STRLEN};
+                comparison.fragment=&comparison_fragment;
+            }
             desc=&comparison;
         }
     }
     const auto pipeline=__real_at1VkDeviceCreateRenderPipeline(device,desc);
     if(pipeline && desc && desc->fragment) {
-        const auto &entry=desc->fragment->entryPoint;
-        const auto name=entry.data ? std::string_view(entry.data,entry.length==AT1_VK_STRLEN ?
-            std::strlen(entry.data) : entry.length) : std::string_view{};
+        const auto name=entry_name(desc->fragment->entryPoint);
         static std::mutex pipeline_tracker;
         const std::lock_guard lock(pipeline_tracker);
         if (name=="fs_pc_repeat_modulate") repeat_modulate_pipelines.insert(pipeline);

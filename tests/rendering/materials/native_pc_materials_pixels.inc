@@ -1412,7 +1412,7 @@ void map_ordered_feedback(bool benchmark_tiled=false) {
         // Leave the separate fork/resume control at its original threshold.
         const unsigned aref=series ? 64 : paletted ? 193 : format==PSMCT32 ? 65 : zfmt==PSMZ16 ? 63 : 0;
         const auto render_map=[&](bool ordered,bool pause_device=false,bool fold=false,bool mixed=false,bool unpaired=false,
-                                  std::array<unsigned,2> extent={width,height}) {
+                                  std::array<unsigned,2> extent={width,height},int sampler_case=-1) {
             initialize(format,extent[0],extent[1],zfmt);
             g_gpu.map_ordered_pipeline=ordered ? ordered_pipeline : nullptr;
             g_gpu.world_feedback_gather=fold ? gather : nullptr;
@@ -1432,9 +1432,13 @@ void map_ordered_feedback(bool benchmark_tiled=false) {
                     values[7]=0x80808080u;
                     return values;
                 }();
-                gpu::publish_image({{image,0,0},4,2,PSMT4,indices});
+                std::array<std::uint8_t,4> pattern{0x32,0x76,0xba,0xfe};
+                auto colors=entries;
+                if (sampler_case>=0)for (unsigned i=0;i<colors.size();++i)
+                    colors[i]=((224-7*i)<<24)|(i*0x0d0409u);
+                gpu::publish_image({{image,0,0},4,2,PSMT4,sampler_case<0 ? indices : pattern});
                 gpu::publish_image({{palette,0,0},16,1,PSMCT32,
-                    {reinterpret_cast<const std::uint8_t *>(entries.data()),sizeof entries}});
+                    {reinterpret_cast<const std::uint8_t *>(colors.data()),sizeof colors}});
                 item.source.prim|=16u;
                 item.source.image_source={image,0,0};
                 item.source.palette_source={{palette,0,0},0,16,0,0,scene_source::PaletteSource::Order::linear};
@@ -1442,6 +1446,11 @@ void map_ordered_feedback(bool benchmark_tiled=false) {
                 auto &ctx=item.state.ctx[0];
                 ctx.tex0=(1ull<<14)|(std::uint64_t(PSMT4)<<20)|(2ull<<26)|(1ull<<30)|(1ull<<34);
                 ctx.clamp=1u|(1u<<2);
+                if (sampler_case>=0) {
+                    ctx.clamp=(sampler_case&15)|(1ull<<4)|(2ull<<14)|(1ull<<24);
+                    ctx.tex1=sampler_case>=16 ? (1u<<5)|(1u<<6) : 0u;
+                    item.source.uv_transform={4,-3,-1.1875f,1.6875f};
+                }
             }
             // Distinct non-provoking colors exercise flat shading for both
             // an attribute-only program and one that must evaluate lighting.
@@ -1713,6 +1722,23 @@ void map_ordered_feedback(bool benchmark_tiled=false) {
             need(std::ranges::equal(actual.depth,baseline.depth,[](float a,float b) {
                 return std::bit_cast<unsigned>(a)==std::bit_cast<unsigned>(b);
                 }),"ordered feedback preserves every D32 bit");
+            if (local && !additional_equation && paletted && format==PSMCT24 && zfmt==PSMZ16) {
+                // Compare every WMS/WMT pair with asymmetric indexed taps.
+                // Half-texel crossings at negative ST exercise exact AREF as
+                // well as RGB feedback, under point and bilinear filtering.
+                bool different=false;
+                for(int address=0;address<32;++address) {
+                    const auto tested=render_map(true,false,false,false,false,{width,height},address);
+                    need(world_stock_feedback_draws,"sampled ordered stock map material was drawn");
+                    const auto stock=std::exchange(g_gpu.map_ordered_stock,nullptr);
+                    const auto general=render_map(true,false,false,false,false,{width,height},address);
+                    g_gpu.map_ordered_stock=stock;
+                    need(drew_general_map_feedback && tested.color==general.color && tested.exact==general.exact &&
+                         tested.depth==general.depth,"ordered stock texture addressing must preserve every color and depth word");
+                    different|=tested.color!=actual.color;
+                }
+                need(different,"patterned map feedback must differ from the uniform control");
+            }
             if (local && series) {
                 const auto stock=std::exchange(g_gpu.map_ordered_stock,nullptr);
                 const auto general=render_map(true);

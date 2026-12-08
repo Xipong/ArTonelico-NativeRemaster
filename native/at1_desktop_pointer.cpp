@@ -2672,7 +2672,7 @@ std::uint32_t Coordinator::selector_operand(Cpu &c, std::span<std::uint8_t> ram,
     }
     return original;
 }
-void Coordinator::before_draw(Cpu &c, std::span<const std::uint8_t> ram) {
+void Coordinator::before_draw(Cpu &c, SourceRam ram) {
     if (!enabled_)return;
     constexpr auto base=at1_dialogue_pointer::base;
     const auto record=c.r[17].w[0];
@@ -2689,19 +2689,19 @@ void Coordinator::before_draw(Cpu &c, std::span<const std::uint8_t> ram) {
     }
     if (owner_==Owner::dialogue)dialogue_.before_draw(c,ram);
 }
-void Coordinator::after_draw(Cpu &c, std::span<const std::uint8_t> ram) {
+void Coordinator::after_draw(Cpu &c, SourceRam ram) {
     if (owner_==Owner::dialogue)dialogue_.after_draw(c,ram);
 }
 void Coordinator::finish_balloon(Cpu &c,std::uint32_t pc) {
     dialogue_.finish_balloon(c,pc);
 }
-bool Coordinator::native_lifetime(std::span<const std::uint8_t> ram, std::uint32_t pc, std::uint32_t slot) {
+bool Coordinator::native_lifetime(SourceRam ram, std::uint32_t pc, std::uint32_t slot) {
     if (!enabled_) return false;
     const bool result=dialogue_.native_lifetime(ram,pc,slot);
 
     frame_boundary(ram); return result;
 }
-std::uint32_t Coordinator::pressed_read(Cpu &c, std::span<const std::uint8_t> ram, std::uint32_t original) {
+std::uint32_t Coordinator::pressed_read(Cpu &c, SourceRam ram, std::uint32_t original) {
     frame_boundary(ram);
     return owner_==Owner::dialogue ? dialogue_.pressed_read(ram,0x13ebcc,c.r[15].w[0]-5584u,
                                                           c.r[4].w[0],frame_,original) : original;

@@ -24,6 +24,7 @@ ELF = private_path('retail-files/SLPS_256.04', 'AT1_ELF')
 
 HARNESS = r'''
 #include "at1_dialogue_pointer.hpp"
+#include "at1_guest_source_ram.hpp"
 #include "at1_camera_projection.hpp"
 #include "at1_presented_geometry.hpp"
 #include "at1_ui_owner.hpp"
@@ -148,7 +149,14 @@ int main(int argc,char **argv){try{
  // Execute ACTUAL transformed final native geometry; hooks are inside the slice,
  // not dispatch wrappers. Original renderer endpoint is captured, not a VM result.
  ps2::Cpu c{};c.budget=1000000;c.r[17].w[0]=SLOT+16;c.r[29].w[0]=SP;c.r[13].w[0]=0x58efe0;c.r[12].w[0]=20;
+ unsigned seen=0,unrelated=0;
+ constexpr auto capture=ps2::kRamSize-32;
+ const auto before=ram[SLOT+63];
+ ps2::defer_ram_write(SLOT+63,1,[&](std::uint8_t *out) {*out=before;++seen;});
+ ps2::defer_ram_write(capture,1,[&](std::uint8_t *out) {*out=0x5a;++unrelated;});
  native_draw(c,0,0);check(dialogue_fixture_render::completed(10),"transformed final draw hooks");
+ check(seen==1 && unrelated==0,"dialogue draw did not observe just the live source data");
+ check(ps2::ld8(capture)==0x5a && unrelated==1,"dialogue draw lost the unrelated GPU write");
  auto snap=*session().presented();check(snap.rect==Rect{102,203,302,283}&&draw_x==102&&draw_y==203,"actual final origin/bounds");
  // Real type-14 producer -> actual nine-patch configuration / background endpoints.
  ps2::Cpu p{};p.budget=1000000;p.r[21].w[0]=P;p.r[22].w[0]=(102+1728)*16;p.r[30].w[0]=(203+1824)*16;p.r[29].w[0]=SP;
@@ -417,6 +425,7 @@ class DialogueTests(unittest.TestCase):
         ninepatch=(GENERATED/'unit_0008.cpp').read_text()
         source='''#include "ps2/generated.hpp"
 #include "at1_dialogue_pointer.hpp"
+#include "at1_guest_source_ram.hpp"
 #include <stdexcept>
 #include <algorithm>
 using namespace ps2;

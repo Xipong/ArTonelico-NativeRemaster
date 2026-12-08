@@ -97,6 +97,7 @@ inline PendingBackdrop pending_backdrop;
 // writes. A later overlapping CPU read still gets the original bytes, but a
 // late materializer cannot resurrect the abandoned backdrop binding.
 inline std::uint64_t capture_publication_epoch=1;
+inline std::uint64_t capture_ram_frontier{};
 
 
 // 1348D0 copies current into old before starting another capture. Artwork
@@ -110,7 +111,11 @@ inline void finish_current_capture() {
 }
 inline void end_current_capture() {
     pending_backdrop={};
-    ram_observe_all();
+    // Freeze provenance only through the last capture that can update it.
+    // Packing still observes its actual RGBA source, not a later unrelated
+    // GPU write or pending captures from a retired menu.
+    ram_observe_through(capture_ram_frontier);
+    capture_ram_frontier=0;
     finish_current_capture();
 }
 inline ::at1::display_resources::RasterLease captured_band(const ::at1::display_resources::Lease &resources,
@@ -300,6 +305,7 @@ inline SurfacePixels surface_pixels;
 // can restore the same stack and source addresses with different pixels.
 inline void retire_capture() {
     ++capture_publication_epoch;
+    capture_ram_frontier=0;
     backdrop_capture={};previous_capture={};pending_backdrop={};
     prepared_band={};
     surface_pixels={};

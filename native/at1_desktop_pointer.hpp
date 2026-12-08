@@ -64,11 +64,11 @@ public:
     std::uint32_t selector_cancel_pressed(Cpu &, std::span<std::uint8_t> ram, std::uint32_t original);
     std::uint32_t battle_ring_read(Cpu &,std::span<std::uint8_t>,std::uint32_t,std::uint32_t pc);
     std::uint32_t battle_navigation_pressed(Cpu &,std::span<std::uint8_t>,std::uint32_t,bool down);
-    void before_draw(Cpu &, std::span<const std::uint8_t> ram);
-    void after_draw(Cpu &, std::span<const std::uint8_t> ram);
+    void before_draw(Cpu &, SourceRam ram);
+    void after_draw(Cpu &, SourceRam ram);
     void finish_balloon(Cpu &,std::uint32_t pc);
-    bool native_lifetime(std::span<const std::uint8_t> ram, std::uint32_t pc, std::uint32_t slot = 0);
-    std::uint32_t pressed_read(Cpu &, std::span<const std::uint8_t> ram, std::uint32_t original);
+    bool native_lifetime(SourceRam ram, std::uint32_t pc, std::uint32_t slot = 0);
+    std::uint32_t pressed_read(Cpu &, SourceRam ram, std::uint32_t original);
     // EE immediately BEFORE GS kPresent post, using that job's exact frame ID.
     // Do NOT call the old choice Runtime submit/present/set_modal_owner path:
     // it now supplies native lifetimes only; this is the single ACK mailbox.

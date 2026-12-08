@@ -40,6 +40,11 @@ public:
         const auto limit = std::min<std::size_t>(bytes_.size(), 32u * 1024u * 1024u);
         return address != 0 && address <= limit && size <= limit - address;
     }
+    std::span<const std::uint8_t> read(std::uint32_t address,unsigned size) const {
+        if(!range(address,size))return {};
+        observe(address,size);
+        return bytes_.subspan(address,size);
+    }
     std::uint32_t u32(std::uint32_t address) const {
         if(!range(address,4))return 0xffffffffu;
         observe(address,4);

@@ -699,6 +699,8 @@ vec4 stock_triangle_sample(uint b, vec2 uv, ivec2 size, uint flags) {
         ivec2 p=stock_triangle_cell(ivec2(floor(uv)),mask,bits,low,high,extent-1);
         return roundEven(texelFetch(decoded_tex,p,0)*255.0);
     }
+#ifndef AT1_MAP_FEEDBACK
+    // Signed map feedback always compares the exact GS-filtered alpha.
     bool exact=source_texture_has_alpha_test(b) && (flags&F_TCC)!=0u &&
         (raster.pc_coverage!=0u || raster.pc_exact_texel_filter!=0u);
     if (!exact && (address&1u)!=0u && all(equal(extent,size))) {
@@ -707,6 +709,7 @@ vec4 stock_triangle_sample(uint b, vec2 uv, ivec2 size, uint flags) {
             mix(vec2(1e30),vec2(high)+0.5,region));
         return pc_round_sample(textureLod(sampler2D(decoded_tex,decoded_sampler),position/vec2(size),0.0)*255.0);
     }
+#endif
     precise vec2 center=uv-0.5;
     ivec2 cell=ivec2(floor(center));
     precise vec2 f=center-vec2(cell);

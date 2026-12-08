@@ -55,6 +55,40 @@ Cpu make(unsigned address, unsigned ret = done) {
     return cpu;
 }
 
+void embedded_deferred_reads() {
+    constexpr auto end=event::stream_end;
+    unsigned required=0,after=0;
+    install(source,{op(0x057),0,end,0});
+    st32(context+8,source);
+    defer_ram_write(source+4,1,[&](std::uint8_t *out) {*out=5;++required;});
+    defer_ram_write(source+12,1,[&](std::uint8_t *out) {*out=0x71;++after;});
+    auto linker=make(source,0x195b10);
+    at1_event_vm::link_labels(linker);
+    check(required==1 && after==0 && linker.r[2].d[0]==3 &&
+          at1_event_vm::label_target(context,5)==0,
+          "linker did not observe exactly through its embedded terminator");
+
+    event::Program decoded{};
+    check(at1_event_vm::embedded_execution(source,decoded) && decoded.labels.entries[5]==0 &&
+          decoded.instructions.size()==2 && decoded.instructions[0].operands[0]==5 && after==0,
+          "embedded decoder observed beyond its terminator");
+    check(ld8(source+12)==0x71 && after==1,"embedded decode lost a later write");
+
+    install(source,{event::first_variable,0,0});
+    st32(context+23276,0x31);
+    st32(stack+16,0);
+    after=0;
+    defer_ram_write(source+4,4,[&](std::uint8_t *out) {std::memcpy(out,&end,4);++required;});
+    defer_ram_write(source+8,1,[&](std::uint8_t *out) {*out=0x72;++after;});
+    auto substitute=make(source,0x19532c);
+    at1_event_vm::substitute_variables(substitute);
+    check(required==2 && after==0 && ld32(source)==0x31 && ld32(source+4)==end &&
+          substitute.pc==0x19532c && substitute.budget==1'000'000-28,
+          "substitution changed visible source operands or virtual timing");
+    check(ld8(source+8)==0x72 && after==1,"substitution lost a later write");
+    at1_event_vm::reset();
+}
+
 void roundtrip() {
     state::Writer output;
     at1_event_vm::state(output);
@@ -419,6 +453,7 @@ int main(int argc, char **argv) {
         }
         const bool campaign = std::string_view(argv[2]) != "--embedded";
         if (campaign) all_event_waits(argv[2]);
+        embedded_deferred_reads();
         // Compare both the EVD decision and the ABI seen by other retail callers.
         for (auto busy : {0u, 256u})
             for (auto action : {0u, 6u, 0xffu})
