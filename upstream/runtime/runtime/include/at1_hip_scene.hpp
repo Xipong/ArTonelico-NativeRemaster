@@ -1755,9 +1755,7 @@ public:
     static std::shared_ptr<scene_source::WorldUvValue> vertex_result(
             const UvOutput &output,unsigned index,bool anchor,std::uint64_t frame) {
         auto expression=std::make_shared<scene_source::WorldUvExpression>(vertex_expression(output,index,anchor));
-        auto value=std::make_shared<scene_source::WorldUvValue>();
-        value->frame=frame;value->source=std::move(expression);
-        return value;
+        return std::make_shared<scene_source::WorldUvValue>(std::move(expression),frame);
     }
     std::shared_ptr<scene_source::WorldUvValue> literal_value(unsigned at,UvWord words,
             bool interpolate=false,std::uint64_t identity=0) const {
@@ -1783,9 +1781,9 @@ public:
             if(end>animation->keys.begin())animation->keys.erase(animation->keys.begin(),std::prev(end));
             source->literal_animation=animation;literal.animation=std::move(animation);
         } else literal.animation.reset();
-        auto value=std::make_shared<scene_source::WorldUvValue>();
+        auto value=std::make_shared<scene_source::WorldUvValue>(std::move(source));
         literal.words=words;literal.interpolate=interpolate;literal.identity=identity;
-        value->source=std::move(source);literal.value=value;
+        literal.value=value;
         return value;
     }
     std::shared_ptr<scene_source::WorldUvValue> sample(unsigned at,std::uint64_t frame) const {
@@ -1796,8 +1794,7 @@ public:
             auto &value=light_columns_[column];
             if(!value) {
                 auto expression=std::make_shared<LightBasis::UvColumn>(*lights_,column);
-                auto result=std::make_shared<scene_source::WorldUvValue>();
-                result->source=std::move(expression);value=std::move(result);
+                value=std::make_shared<scene_source::WorldUvValue>(std::move(expression));
             }
             return value;
         }

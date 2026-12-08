@@ -6257,13 +6257,8 @@ live::WorldModelUniform world_model_uniform(const scene_source::WorldDraw &sourc
         if (p.program==3 || p.program==4) result.eye=source.source.camera.eye;
     }
     if(p.uv) {
-        std::shared_ptr<const live::WorldUvResident> value;
-        std::optional<scene_source::uv_endpoint::Words> endpoint;
-        {
-            std::lock_guard lock(p.uv->mutex);
-            value=std::dynamic_pointer_cast<const live::WorldUvResident>(p.uv->resident);
-            endpoint=p.uv->endpoint;
-        }
+        const auto value=std::dynamic_pointer_cast<const live::WorldUvResident>(p.uv->resident());
+        const auto endpoint=p.uv->endpoint();
         // A captured number or an authored literal already supplies the two
         // exact vertex operands. Put them in the sampled model uniform once.
         // Vertex-produced values can depend on this sample's camera or skin.
@@ -9024,15 +9019,11 @@ std::shared_ptr<WorldUvResident> materialize_world_uv(At1VkEncoder encoder,
 
 std::shared_ptr<const WorldUvResident> resolve_world_uv_value(const std::shared_ptr<scene_source::WorldUvValue> &value) {
     if(!value)return {};
-    std::shared_ptr<const scene_source::WorldUvExpression> expression;
-    {
-        std::lock_guard lock(value->mutex);
-        if(const auto resident=std::dynamic_pointer_cast<const WorldUvResident>(value->resident)) {
-            if(resident->device!=LV.ctx.device)throw std::runtime_error("Native UV value belongs to a retired device");
-            return resident;
-        }
-        expression=value->source;
+    if(const auto resident=std::dynamic_pointer_cast<const WorldUvResident>(value->resident())) {
+        if(resident->device!=LV.ctx.device)throw std::runtime_error("Native UV value belongs to a retired device");
+        return resident;
     }
+    const auto expression=value->source_snapshot();
     if(!expression)throw std::runtime_error("Native UV value has no source or resident lease");
     // A later visual sample may move a dependency, so retain its render
     // binding while the source expression is available.
@@ -9043,18 +9034,14 @@ std::shared_ptr<const WorldUvResident> resolve_world_uv_value(const std::shared_
     if(expression->frame==value->frame &&
        (expression->kind!=scene_source::WorldUvExpression::Kind::constant || expression->literal_animation))
         result->sampled_source=expression;
-    {
-        std::lock_guard lock(value->mutex);
-        value->resident=result;value->source.reset();
-    }
+    value->publish_resident(result);
     return result;
 }
 
 std::shared_ptr<const WorldUvResident> retained_world_uv_value(
         const std::shared_ptr<scene_source::WorldUvValue> &value) {
     if(!value)return {};
-    std::lock_guard lock(value->mutex);
-    const auto resident=std::dynamic_pointer_cast<const WorldUvResident>(value->resident);
+    const auto resident=std::dynamic_pointer_cast<const WorldUvResident>(value->resident());
     if(!resident || resident->device!=LV.ctx.device)
         throw std::runtime_error("Authored UV value has no resident resource lease");
     return resident;

@@ -7,6 +7,8 @@
 #include <cstdio>
 #include <cstring>
 #include <stdexcept>
+#include <semaphore>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -272,6 +274,52 @@ void shared_vertex_windows() {
     require(!prior.same_group(weights,0),"changed appearance weight reused an obsolete prefix");
 }
 
+void independent_uv_receipts() {
+    using namespace scene_source;
+    auto expression=std::make_shared<WorldUvExpression>();
+    expression->literal={0xffffffffu,0x80000000u};
+    auto value=std::make_shared<WorldUvValue>(expression);
+    std::weak_ptr<const WorldUvExpression> lease=expression;
+    expression.reset();
+    std::binary_semaphore pinned(0),resume(0);
+    std::shared_ptr<const WorldUvExpression> old;
+    std::thread reader([&]{
+        old=value->source_snapshot([&]{pinned.release();resume.acquire();});
+    });
+    pinned.acquire();
+    const auto endpoint=world_uv_words(value);
+    value->retire_source();
+    const bool independent=endpoint==IndependentUv<WorldUvExpression>::Words{0xffffffffu,0x80000000u} &&
+        !value->source_snapshot() && !lease.expired();
+    resume.release();reader.join();
+    require(independent && old && old->literal==*endpoint,
+            "UV retirement waited for a source reader or lost its exact words");
+    old.reset();
+    require(lease.expired() && world_uv_words(value)==endpoint,
+            "UV receipt retained an obsolete source or changed endpoint");
+
+    // Thousands of outstanding authored values can accumulate while the
+    // renderer is stopped. The EE checkpoint must not consume recursive stack.
+    std::vector<std::shared_ptr<WorldUvValue>> chain;
+    chain.reserve(8192);
+    for(unsigned i=0;i<8192;++i) {
+        auto expr=std::make_shared<WorldUvExpression>();
+        expr->literal={i,~i};
+        if(!chain.empty()) {
+            auto program=std::make_shared<WorldModelState>();
+            program->uv=chain.back();expr->program=std::move(program);
+        }
+        chain.push_back(std::make_shared<WorldUvValue>(expr,i));
+    }
+    require(world_uv_words(chain.back())==IndependentUv<WorldUvExpression>::Words{8191,~8191u},
+            "long UV chain lost its terminal exact value");
+    for(unsigned i=0;i<chain.size();++i) {
+        require(chain[i]->endpoint()==IndependentUv<WorldUvExpression>::Words{i,~i},
+                "long UV chain failed to publish a predecessor");
+        chain[i]->retire_source();
+    }
+}
+
 void selected_uv_layout() {
     using namespace hip_scene;
     Part part;
@@ -424,6 +472,7 @@ int main() try {
     callback_order();
     retained_uv_input_words();
     shared_vertex_windows();
+    independent_uv_receipts();
     {
         scene_source::WorldNormalPrefixPlan plan;
         constexpr std::array<scene_source::WorldNormalPrefixPlan::Weight,4> weights{{

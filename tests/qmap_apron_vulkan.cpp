@@ -1305,7 +1305,7 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
                 expression->camera=producing.source.camera;
                 expression->visual=producing.visual;
             }
-            program->uv=std::make_shared<WorldUvValue>();program->uv->frame=token;program->uv->source=expression;
+            program->uv=std::make_shared<WorldUvValue>(expression,token);
         }
         if(world_fan && !panorama) {
             std::array<Reg128,4> view,projection,chart;
@@ -2061,7 +2061,7 @@ void world_uv_history_regression() {
     std::vector<std::shared_ptr<WorldUvValue>> values;
     const auto append=[&](std::shared_ptr<WorldUvExpression> expression) {
         expression->frame=17;expression->lifetime=991;if(!expression->instance)expression->instance=992;expression->resource=993;
-        auto value=std::make_shared<WorldUvValue>();value->frame=17;value->source=expression;
+        auto value=std::make_shared<WorldUvValue>(expression,17);
         expressions.push_back(expression);values.push_back(value);return value;
     };
     auto literal=std::make_shared<WorldUvExpression>();
@@ -2089,10 +2089,7 @@ void world_uv_history_regression() {
     need(*world_uv_words(values[6])==expected[6],"recursive UV endpoint lost its predecessor's raw bits");
     for(std::size_t i=0;i<values.size();++i)output[i]=world_uv_words(values[i]).value();
     need(output==expected,"authored UV generated/raw values changed source bits");
-    for(auto &value:values) {
-        std::lock_guard lock(value->mutex);
-        value->source.reset();
-    }
+    for(auto &value:values)value->retire_source();
     for(std::size_t i=0;i<values.size();++i)output[i]=world_uv_words(values[i]).value();
     need(output==expected,"retiring render operands changed checkpoint UV words");
     need(queue_submits==submissions && world_uv_dispatches==dispatches,

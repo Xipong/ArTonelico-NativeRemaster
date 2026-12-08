@@ -875,8 +875,7 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
             const auto clip=std::make_shared<Clip>();
             const auto expression=std::make_shared<scene_source::WorldUvExpression>();
             expression->frame=1;expression->literal_animation=clip;
-            const auto value=std::make_shared<scene_source::WorldUvValue>();
-            value->frame=expression->frame;value->source=expression;
+            const auto value=std::make_shared<scene_source::WorldUvValue>(expression,expression->frame);
             const auto a=at1VkBeginEncoding(g_device),b=at1VkBeginEncoding(g_device);
             WorldUvSamples first,second;
             const auto left=sample_world_uv_value(a,value,10,first,{});

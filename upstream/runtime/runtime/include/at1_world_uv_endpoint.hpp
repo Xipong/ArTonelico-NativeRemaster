@@ -178,18 +178,44 @@ inline std::array<std::uint32_t,2> world_uv_endpoint(const WorldUvExpression &ex
 // source endpoint with its value so a checkpoint can read it in either order.
 inline std::optional<std::array<std::uint32_t,2>> world_uv_words(const std::shared_ptr<WorldUvValue> &value) {
     if(!value)return {};
-    std::shared_ptr<const WorldUvExpression> expression;
-    {
-        std::lock_guard lock(value->mutex);
-        if(value->endpoint)return value->endpoint;
-        expression=value->source;
+    if(const auto ready=value->endpoint())return ready;
+    struct Pending {
+        std::shared_ptr<WorldUvValue> value;
+        std::shared_ptr<const WorldUvExpression> expression;
+    };
+    // A stopped graphics owner can leave an arbitrarily long chain of
+    // unmaterialized UV producers. Walk it without recursive EE stack use.
+    std::vector<Pending> pending;
+    auto current=value;
+    std::optional<uv_endpoint::Words> result;
+    for(;;) {
+        if((result=current->endpoint()))break;
+        auto expression=current->source_snapshot();
+        if(!expression) {
+            // Retirement published the endpoint before closing the source.
+            result=current->endpoint();
+            if(!result)throw std::logic_error("World UV endpoint lost its source operands");
+            break;
+        }
+        auto dependency=expression->program ? expression->program->uv : nullptr;
+        if(!dependency) {
+            result=current->publish_endpoint(world_uv_endpoint(*expression,{}));
+            break;
+        }
+        if(const auto ready=dependency->endpoint()) {
+            result=current->publish_endpoint(world_uv_endpoint(*expression,ready));
+            break;
+        }
+        pending.push_back({std::move(current),std::move(expression)});
+        current=std::move(dependency);
     }
-    if(!expression)throw std::logic_error("World UV endpoint lost its source operands");
-    const auto dependency=expression->program ? world_uv_words(expression->program->uv) : std::nullopt;
-    const auto endpoint=world_uv_endpoint(*expression,dependency);
-    std::lock_guard lock(value->mutex);
-    value->endpoint=endpoint;
-    return endpoint;
+    while(!pending.empty()) {
+        auto &next=pending.back();
+        if(const auto ready=next.value->endpoint())result=ready;
+        else result=next.value->publish_endpoint(world_uv_endpoint(*next.expression,result));
+        pending.pop_back();
+    }
+    return result;
 }
 
 }

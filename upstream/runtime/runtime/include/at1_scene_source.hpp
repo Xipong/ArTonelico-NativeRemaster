@@ -14,6 +14,7 @@
 #include <type_traits>
 #include "ps2/ram_address.hpp"
 #include "at1_world_vertex_view.hpp"
+#include "at1_independent_uv.hpp"
 
 namespace ps2::scene_source {
 using Vector = std::array<float,4>;
@@ -366,12 +367,21 @@ struct WorldUvExpression {
 struct WorldUvLease {
     virtual ~WorldUvLease()=default;
 };
-struct WorldUvValue {
-    std::uint64_t frame{};
-    mutable std::mutex mutex;
-    mutable std::shared_ptr<const WorldUvExpression> source;
-    mutable std::shared_ptr<const WorldUvLease> resident;
-    mutable std::optional<std::array<std::uint32_t,2>> endpoint;
+struct WorldUvValue : IndependentUv<WorldUvExpression> {
+    const std::uint64_t frame;
+private:
+    // Only the ordered graphics owner reads or writes a resident binding.
+    // The EE only accesses the independent numeric/source receipt.
+    std::shared_ptr<const WorldUvLease> resident_;
+public:
+    explicit WorldUvValue(std::shared_ptr<const WorldUvExpression> expression={},std::uint64_t frame=0)
+        :IndependentUv(std::move(expression)),frame(frame) {}
+    const std::shared_ptr<const WorldUvLease> &resident() const noexcept {return resident_;}
+    void publish_resident(std::shared_ptr<const WorldUvLease> value) {
+        if(!value || !endpoint() || resident_)throw std::logic_error("Invalid resident UV publication");
+        resident_=std::move(value);
+        retire_source();
+    }
 };
 // Particle simulation owns one unprojected center. Its authored size is in
 // homogeneous screen units, independent of camera focal length; the GPU

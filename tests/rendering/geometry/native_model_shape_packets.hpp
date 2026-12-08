@@ -306,16 +306,16 @@ void retained_parameters() {
     };
     const auto sample=[](unsigned phase) {
         const auto value=hip_scene::binding.uv.sample(28+phase,1);
-        check(value->source->kind==scene_source::WorldUvExpression::Kind::constant,"literal UV parameter became a vertex dependency");
+        check(value->source_snapshot()->kind==scene_source::WorldUvExpression::Kind::constant,"literal UV parameter became a vertex dependency");
         return scene_source::world_uv_words(value).value();
     };
     select(8);
     const auto literal=hip_scene::binding.uv.sample(28,1);
     for(unsigned frame=2;frame<242;++frame)
         check(hip_scene::binding.uv.sample(28,frame)==literal,"unchanged UV parameter allocated a new lease");
-    check(!literal->frame&&!literal->source->frame,"literal parameter invented a source camera sample");
-    check(literal->source->interpolate_literal&&literal->source->resource==common_source+192&&
-          !hip_scene::binding.uv.sample(118,1)->source->interpolate_literal,
+    check(!literal->frame&&!literal->source_snapshot()->frame,"literal parameter invented a source camera sample");
+    check(literal->source_snapshot()->interpolate_literal&&literal->source_snapshot()->resource==common_source+192&&
+          !hip_scene::binding.uv.sample(118,1)->source_snapshot()->interpolate_literal,
           "raw words were confused with continuous Common parameters");
     for(unsigned phase=40;phase<90;++phase)
         check(sample(phase)==hip_scene::UvWord{},
@@ -350,7 +350,7 @@ void retained_parameters() {
                   "continuation phase resolved the wrong source owner");
         }
         for(unsigned phase=90;phase<1100;++phase)
-            check(bool(hip_scene::binding.uv.sample(28+phase,1)->source),"UV continuation address was refused");
+            check(bool(hip_scene::binding.uv.sample(28+phase,1)->source_snapshot()),"UV continuation address was refused");
     };
     verify();
     state::Writer saved;hip_scene::source_state(saved);
@@ -381,9 +381,9 @@ void conditional_uv_history() {
     for(const unsigned output:{322u,774u}) {
         resident_draws.clear();hip_scene::draw(c,shape_state);
         check(resident_draws.size()==2,"conditional UV fixture lost a render mesh");
-        const auto vertex=hip_scene::binding.uv.sample(output+4,0)->source;
-        const auto marker=hip_scene::binding.uv.sample(118,0)->source;
-        const auto anchor=hip_scene::binding.uv.sample(119,0)->source;
+        const auto vertex=hip_scene::binding.uv.sample(output+4,0)->source_snapshot();
+        const auto marker=hip_scene::binding.uv.sample(118,0)->source_snapshot();
+        const auto anchor=hip_scene::binding.uv.sample(119,0)->source_snapshot();
         check(vertex->kind==UvKind::stq&&vertex->geometry==part->meshes[0].source_geometry,
               "conditional UV plan used the wrong input bank");
         check(marker->literal==hip_scene::UvWord{0,bits(-1.f)}&&
@@ -392,7 +392,7 @@ void conditional_uv_history() {
     }
     st32(program_table,hip_scene::programs[4]);hip_scene::bind_micro(micro_state);
     resident_draws.clear();hip_scene::draw(c,shape_state);
-    const auto anchor=hip_scene::binding.uv.sample(119,0)->source;
+    const auto anchor=hip_scene::binding.uv.sample(119,0)->source_snapshot();
     check(anchor->kind==UvKind::anchor&&anchor->program->program==1,
           "marker-only program replaced the previous program's anchor");
 }

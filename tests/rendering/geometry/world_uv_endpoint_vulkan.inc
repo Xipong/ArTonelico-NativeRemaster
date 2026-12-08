@@ -37,13 +37,13 @@ void world_uv_endpoint_parity(At1VkDevice device) {
         auto expression=std::make_shared<WorldUvExpression>();
         expression->kind=Kind::anchor;expression->model=model;expression->geometry=mesh;
         expression->program=std::make_shared<WorldModelState>(settings);
-        auto value=std::make_shared<WorldUvValue>();value->source=expression;
+        auto value=std::make_shared<WorldUvValue>(expression);
         scene_world_uv_prepare(value);
         scene_prepare();
         if(!scene_plan_until(~0u,{},std::chrono::steady_clock::time_point::max()) || scene_needs_encoder())
             throw std::runtime_error("An isolated World UV endpoint requested a GPU encoder");
-        if(!scene_encode(nullptr,~0u) || scene_encoded_work() || !value->resident ||
-           value->endpoint!=world_uv_endpoint(*expression,{}))
+        if(!scene_encode(nullptr,~0u) || scene_encoded_work() || !value->resident() ||
+           value->endpoint()!=world_uv_endpoint(*expression,{}))
             throw std::runtime_error("World UV endpoint failed to publish without a GPU submission");
         scene_submitted();
     }

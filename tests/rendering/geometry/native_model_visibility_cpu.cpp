@@ -1222,7 +1222,7 @@ void check_model_camera_author() {
         hip_scene::bind_micro(micro);
         for(unsigned slot=0;slot<8;++slot) {
             const auto captured=hip_scene::binding.uv.sample(16+slot,0);
-            check(captured->source->literal==hip_scene::read<hip_scene::UvWord>(original_common+16*slot),
+            check(captured->source_snapshot()->literal==hip_scene::read<hip_scene::UvWord>(original_common+16*slot),
                   "Bank8 can inherit the source camera words in their original slots");
         }
         const auto before=hip_scene::common_camera(native_common);
@@ -1637,7 +1637,7 @@ void check_visual_uv_owner() {
     const auto words=[](float u,float v) {return hip_scene::UvWord{
         std::bit_cast<std::uint32_t>(u),std::bit_cast<std::uint32_t>(v)};};
     const auto value=[](const auto &lease,std::int64_t time) {
-        return std::bit_cast<float>(lease->source->literal_animation->sample(time)[0]);
+        return std::bit_cast<float>(lease->source_snapshot()->literal_animation->sample(time)[0]);
     };
     constexpr auto tick=kEeClock/60;
     visual_cycles=0;const auto initial=owner.literal_value(20,words(0,0),true,0x151234);
@@ -1815,7 +1815,7 @@ void check_retail_appearance_asset(const char *file,unsigned program,unsigned sh
               "retail sky or cloud publishes original appearance to its real shader program");
         for(const auto &[slot,offset]:{std::pair{28u,192u},std::pair{30u,224u},std::pair{31u,240u}}) {
             const auto value=hip_scene::binding.uv.sample(slot,tick);
-            check(value->source->literal==hip_scene::read<hip_scene::UvWord>(reference_common+offset),
+            check(value->source_snapshot()->literal==hip_scene::read<hip_scene::UvWord>(reference_common+offset),
                   "retail typed appearance supplies original UV lineage words");
         }
         check(hip_scene::prepare_part(shape_state,0)==part,
@@ -1965,7 +1965,7 @@ void long_mixed_model_sections() {
     at1_geometry::world_retained_submit.store(collect_model_roster);
     at1_geometry::world_uv_prepare.store(+[](Cpu&,unsigned,const std::shared_ptr<scene_source::WorldUvValue> &value) {
         uv_preparations.emplace_back(resident_draws.size(),value);
-        return value&&value->source;
+        return value&&value->source_snapshot();
     });
     resident_draws.clear();
     uv_preparations.clear();
@@ -2012,8 +2012,9 @@ void long_mixed_model_sections() {
             sampled=expected[(28u+phase)&1023u];
         }
         const auto &value=resident_draws[m].program->uv;
-        check(value&&value->source,"long bank8 lost its native UV dependency");
-        const auto &actual=*value->source;
+        check(value&&value->source_snapshot(),"long bank8 lost its native UV dependency");
+        const auto source=value->source_snapshot();
+        const auto &actual=*source;
         check(actual.kind==sampled.kind,"long bank8 UV last-writer kind");
         consumed[unsigned(sampled.kind)]=true;
         if(sampled.kind==UvKind::constant)
@@ -2040,7 +2041,8 @@ void long_mixed_model_sections() {
     for(unsigned at=0;at<expected.size();++at) {
         const auto &last=expected[at];
         const auto value=hip_scene::binding.uv.sample(at,0);
-        const auto &actual=*value->source;
+        const auto source=value->source_snapshot();
+        const auto &actual=*source;
         check(actual.kind==last.kind,"long bank8 retained the wrong final writer");
         if(last.kind==UvKind::constant)
             check(actual.literal==last.literal,"long bank8 changed a final raw word");
@@ -2057,7 +2059,7 @@ void long_mixed_model_sections() {
     check(hip_scene::binding.input_side==side,"long bank8 checkpoint changed the next input bank");
     for(unsigned at=0;at<expected.size();++at) {
         const auto value=hip_scene::binding.uv.sample(at,0);
-        check(value->source->kind==UvKind::constant&&value->source->literal==endpoints[at],
+        check(value->source_snapshot()->kind==UvKind::constant&&value->source_snapshot()->literal==endpoints[at],
               "long bank8 checkpoint lost a resolved word");
     }
     // The same large part with no sampled dependencies still keeps
