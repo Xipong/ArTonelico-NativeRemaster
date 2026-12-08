@@ -1159,7 +1159,8 @@ At1VkRenderPipeline pc_pipeline_for(const pc_material::Material &material,
     }
 
     if (stock_level_zero) {
-        fragment.entryPoint=sv(stock_fragment(fragment.entryPoint.data));
+        const bool triangle_dual=path==WorldPath::unlit_model && !covered_field && !color_only && g_gpu.pc_dual_source;
+        fragment.entryPoint=sv(triangle_dual ? "fs_pc_unlit_dual_stock" : stock_fragment(fragment.entryPoint.data));
     }
 
     auto index=AT1_VK_VERTEX_ATTRIBUTE_INIT;
@@ -4612,6 +4613,28 @@ bool scene_material_af(const std::uint32_t *s, const std::uint32_t *r,
     return true;
 }
 
+// Texture charts occupy words 42..47 according to the material's source.
+// Native level-zero triangles have neither a framebuffer nor a sprite chart.
+// Compile WMS/WMT once alongside the resident setup shared by all its poses.
+void stock_triangle_address(std::array<std::uint32_t,kHwSetup> &words) {
+    unsigned eligible=1,regions=0,bits=0;
+    for (unsigned axis=0;axis<2;++axis) {
+        const auto mode=(words[7]>>(24+2*axis))&3u;
+        const auto size=1u<<((words[15]>>(8*axis))&15u); // GS TEX0.TW / TH
+        const auto limits=words[18+axis],lo=limits&65535u,hi=limits>>16;
+        const auto mask=mode==0 ? size-1 : mode==3 ? lo : 0xffffffffu;
+        const auto bounds=mode==1 ? (size-1)<<16 : mode==2 ? limits : 0xffff0000u;
+        words[42+axis]=mask;
+        words[44+axis]=bounds;
+        if (mode==3) bits|=hi<<(16*axis);
+        if (mode==2) regions|=2u<<axis;
+        if (mode==3 || (mode==2 && (lo>hi || hi>=size))) eligible=0;
+    }
+    words[46]=bits;
+    words[47]=eligible|regions;
+}
+
+
 constexpr unsigned surface_sampling_charts=4194304u|4096u|8u|16u;
 bool screen_uses_decoded_level_zero(const std::uint32_t *words,bool replacement,bool anisotropic) {
     // Point/linear addressing, atlas bounds, modulation, fog and exact alpha
@@ -6576,6 +6599,8 @@ void scene_world_draw(SceneWorldDraw draw) {
             const auto image=draw.replacement ? std::span<const std::uint32_t>(draw.replacement.descriptor) :
                 std::span<const std::uint32_t>{};
             if(scene_material_af(words.data(),primitive.data(),image))words[41]|=1048576u;
+            if (draw.native_image && !surface && !draw.replacement && !words[52] && (words[0]&2u))
+                stock_triangle_address(words);
         }
         std::optional<std::array<unsigned,4>> atlas_taps;
         const bool qmap=(object.resource&0xff00000000000000ull)==scene_source::field_qmap_resource &&

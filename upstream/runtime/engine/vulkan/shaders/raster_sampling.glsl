@@ -676,6 +676,47 @@ vec4 ordered_surface_texel(Tex tex, uint b, vec2 position, bool linear) {
     return floor(clamp(top+(bottom-top)*f.y+vec4(0.5),vec4(0.0),vec4(255.0)));
 }
 
+#ifdef AT1_STOCK_MODEL_TRIANGLES
+// Point and four-tap filters use the same immutable GS address transform.
+// For repeat modes the bitwise step wraps signed coordinates. For clamp
+// modes it is the identity. Finally restrict every address to the bound view.
+ivec2 stock_triangle_cell(ivec2 cell, ivec2 mask, ivec2 bits, ivec2 low, ivec2 high, ivec2 last) {
+    return min(clamp((cell&mask)|bits,low,high),last);
+}
+
+vec4 stock_triangle_sample(uint b, vec2 uv, ivec2 size, uint flags) {
+    ivec2 extent=textureSize(decoded_tex,0);
+    uint address=setups[b+47u];
+    ivec2 mask=ivec2(setups[b+42u],setups[b+43u]);
+    uint packed_bits=setups[b+46u];
+    ivec2 bits=ivec2(packed_bits&65535u,packed_bits>>16u);
+    uvec2 bounds=uvec2(setups[b+44u],setups[b+45u]);
+    ivec2 low=ivec2(bounds&65535u),high=ivec2(bounds>>16u);
+    if ((flags&F_BILINEAR)==0u) {
+        ivec2 p=stock_triangle_cell(ivec2(floor(uv)),mask,bits,low,high,extent-1);
+        return roundEven(texelFetch(decoded_tex,p,0)*255.0);
+    }
+    bool exact=source_texture_has_alpha_test(b) && (flags&F_TCC)!=0u &&
+        (raster.pc_coverage!=0u || raster.pc_exact_texel_filter!=0u);
+    if (!exact && (address&1u)!=0u && all(equal(extent,size))) {
+        bvec2 region=notEqual(uvec2(address)&uvec2(2u,4u),uvec2(0));
+        precise vec2 position=clamp(uv,mix(vec2(-1e30),vec2(low)+0.5,region),
+            mix(vec2(1e30),vec2(high)+0.5,region));
+        return pc_round_sample(textureLod(sampler2D(decoded_tex,decoded_sampler),position/vec2(size),0.0)*255.0);
+    }
+    precise vec2 center=uv-0.5;
+    ivec2 cell=ivec2(floor(center));
+    precise vec2 f=center-vec2(cell);
+    ivec2 a=stock_triangle_cell(cell,mask,bits,low,high,extent-1);
+    ivec2 b1=stock_triangle_cell(cell+1,mask,bits,low,high,extent-1);
+    precise vec4 tl=roundEven(texelFetch(decoded_tex,a,0)*255.0);
+    precise vec4 bl=roundEven(texelFetch(decoded_tex,ivec2(a.x,b1.y),0)*255.0);
+    precise vec4 top=tl+(roundEven(texelFetch(decoded_tex,ivec2(b1.x,a.y),0)*255.0)-tl)*f.x;
+    precise vec4 bottom=bl+(roundEven(texelFetch(decoded_tex,b1,0)*255.0)-bl)*f.x;
+    return pc_round_sample(top+(bottom-top)*f.y);
+}
+#endif
+
 ivec4 source_rgba(RasterVertex frag, uint b, vec3 dsx, vec3 dsy, bool field, bool covered) {
     uint flags = setups[b];
     uint modes = setups[b + 7u];
@@ -707,6 +748,9 @@ ivec4 source_rgba(RasterVertex frag, uint b, vec3 dsx, vec3 dsy, bool field, boo
             vv = frag.st.y / q * float(1u << th);
         }
 #endif
+#ifdef AT1_STOCK_MODEL_TRIANGLES
+        precise vec4 t=stock_triangle_sample(b,vec2(u,vv),ivec2(1u<<tw,1u<<th),flags);
+#else
         uint mu = (modes >> 24u) & 3u;
         uint mv = (modes >> 26u) & 3u;
         uint minu = setups[b + 18u] & 0xFFFFu;
@@ -866,6 +910,7 @@ ivec4 source_rgba(RasterVertex frag, uint b, vec3 dsx, vec3 dsy, bool field, boo
                 t = pc_round_sample(native_decoded_linear(0u, uv, size, mode, mn, mx,exact_texel_filter));
             }
         }
+#endif
 #endif
         int tr = int(t.x);
         int tg = int(t.y);
