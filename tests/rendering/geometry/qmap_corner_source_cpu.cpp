@@ -1020,11 +1020,34 @@ template<unsigned Kind> static void exercise() {
     }
     capture_mode=false;
 }
+static void exercise_deferred_mesh_bytes() {
+    constexpr unsigned mesh=0x1870000, unrelated=0x1880000;
+    for(unsigned i=0;i<64;i+=4)st32(mesh+i,0);
+    unsigned completed=0;
+    defer_ram_write(unrelated,4,[&](std::uint8_t *out) {
+        ++completed;
+        std::memset(out,0xa5,4);
+    });
+    const auto before=at1_qmap_atlas::world_geometry<1>(mesh);
+    check(before && before->count==4 && before->vertices[0].local[0]==0.f,
+          "Qmap geometry did not read the authored quad");
+    check(completed==0,"Qmap mesh decoding waited for unrelated deferred pixels");
+    defer_ram_write(mesh,4,[&](std::uint8_t *out) {
+        ++completed;
+        const float x=17.f;
+        std::memcpy(out,&x,sizeof x);
+    });
+    const auto after=at1_qmap_atlas::world_geometry<1>(mesh);
+    check(completed==2 && after && after!=before &&
+          after->vertices[0].local[0]==17.f && before->vertices[0].local[0]==0.f,
+          "Overlapping deferred writes did not invalidate Qmap geometry in order");
+}
 int main(int argc,char **argv) {try {
     check(argc==2,"retail ELF argument");std::ifstream file(argv[1],std::ios::binary);
     file.seekg(0x1000);file.read(reinterpret_cast<char *>(PS2_RAM+0x100000),9938616);check(bool(file),"retail constants");
     at1_geometry::world_submit.store(submitted);
     at1_geometry::world_placement_submit.store(placed);
+    exercise_deferred_mesh_bytes();
     exercise_active_light<0>();exercise_active_light<1>();
     exercise_shared_render_light<0>();exercise_shared_render_light<1>();
     exercise_local_roster();
