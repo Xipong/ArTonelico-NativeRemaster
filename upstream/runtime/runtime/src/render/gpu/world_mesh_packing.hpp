@@ -115,7 +115,8 @@ public:
         assert(words.size()==size());
         const auto local_count=local_count_;
         const auto count=geometry.count;
-        traits.bounds.fill(geometry.vertex(0).local);
+        const auto first=geometry.vertex(0);
+        traits.bounds.fill(first.local);
         const auto write_vector=[&](unsigned at,const scene_source::Vector &value) {
             const auto bits=std::bit_cast<std::array<std::uint32_t,4>>(value);
             std::ranges::copy(bits,words.begin()+at);
@@ -132,7 +133,7 @@ public:
                 traits.bounds[0][axis]=std::min(traits.bounds[0][axis],vertex.local[axis]);
                 traits.bounds[1][axis]=std::max(traits.bounds[1][axis],vertex.local[axis]);
             }
-            traits.uniform_rgba &= vertex.rgba==geometry.vertex(0).rgba;
+            traits.uniform_rgba &= vertex.rgba==first.rgba;
             const auto alpha=vertex.rgba>>24;
             traits.alpha_min=std::min(traits.alpha_min,alpha);
             traits.alpha_max=std::max(traits.alpha_max,alpha);

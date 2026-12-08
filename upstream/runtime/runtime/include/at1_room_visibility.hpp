@@ -17,12 +17,12 @@ struct RoomBounds {
     static RoomBounds placement(const WorldGeometry &mesh,const Vector &anchor) noexcept {
         RoomBounds bounds;
         for(unsigned axis=0;axis<3;++axis)bounds.anchor_min[axis]=bounds.anchor_max[axis]=anchor[axis];
-        if(anchor[3]!=1.f || !finite(anchor) || !mesh.count || mesh.count>mesh.vertices.size())return bounds;
+        if(anchor[3]!=1.f || !finite(anchor) || !mesh.count || mesh.count>mesh.vertex_extent())return bounds;
         for(unsigned axis=0;axis<2;++axis) {
-            bounds.local_min[axis]=bounds.local_max[axis]=mesh.vertices[0].local[axis];
+            bounds.local_min[axis]=bounds.local_max[axis]=mesh.vertex(0).local[axis];
             if(!std::isfinite(bounds.local_min[axis]))return bounds;
             for(unsigned i=1;i<mesh.count;++i) {
-                const auto coord=mesh.vertices[i].local[axis];
+                const auto coord=mesh.vertex(i).local[axis];
                 if(!std::isfinite(coord))return bounds;
                 bounds.local_min[axis]=std::min(bounds.local_min[axis],coord);
                 bounds.local_max[axis]=std::max(bounds.local_max[axis],coord);

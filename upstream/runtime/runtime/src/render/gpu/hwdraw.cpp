@@ -6068,7 +6068,7 @@ live::WorldDrawParameters world_uniform(const SceneWorldDraw &draw,const live::G
             state.xy_kind[2]+=8.f;
         if (mesh.uniform_rgba) {
             state.xy_kind[2]+=16.f;
-            state.floor_info[2]=object.geometry->vertices.front().rgba;
+            state.floor_info[2]=object.geometry->vertex(0).rgba;
         }
     }
     if (object.floor_plane_count) {
@@ -6114,7 +6114,7 @@ live::WorldFloorClip &world_floor_clip(const live::WorldMesh &mesh,const live::W
     FloorPolygon polygon{},next{};
     unsigned count=state.floor_info[1];
     for(unsigned i=0;i<count;++i) {
-        const auto &vertex=mesh.source->vertices[i];
+        const auto &vertex=mesh.source->vertex(i);
         auto &corner=polygon[i];
         // Match the source shader's column multiply and ordered additions.
         for(unsigned row=0;row<4;++row) {
@@ -6549,7 +6549,7 @@ void scene_world_draw(SceneWorldDraw draw) {
                 native_sprite_sampling::apply_atlas_u(words.data(),bounds);
         }
         if (!surface && object.geometry->topology==scene_source::WorldTopology::rectangle && (setup[0]&(2u|16u))==(2u|16u)) {
-            const auto &a=object.geometry->vertices[0].uv,&b=object.geometry->vertices[1].uv;
+            const auto &a=object.geometry->vertex(0).uv,&b=object.geometry->vertex(1).uv;
             const native_sprite_sampling::Footprint footprint{
                 {native_sprite_sampling::continuous_span(a[0],b[0]),native_sprite_sampling::continuous_span(a[1],b[1])},
                 native_sprite_sampling::Chart::continuous_uv};
@@ -6575,11 +6575,14 @@ void scene_world_draw(SceneWorldDraw draw) {
         if (draw.native_image && draw.native_image->palette && !draw.replacement &&
             (qmap || object.atlas_cell) && object.geometry->count<=4 && !object.program &&
             !object.floor_plane_count) {
-            const auto &first=object.geometry->vertices.front().uv;
+            const auto &first=object.geometry->vertex(0).uv;
             std::array<float,4> uv{first[0],first[1],first[0],first[1]};
-            for (const auto &vertex:std::span(object.geometry->vertices).first(object.geometry->count)) for (unsigned axis=0;axis<2;++axis) {
-                uv[axis]=std::min(uv[axis],vertex.uv[axis]);
-                uv[axis+2]=std::max(uv[axis+2],vertex.uv[axis]);
+            for (unsigned i=0;i<object.geometry->count;++i) {
+                const auto vertex=object.geometry->vertex(i);
+                for (unsigned axis=0;axis<2;++axis) {
+                    uv[axis]=std::min(uv[axis],vertex.uv[axis]);
+                    uv[axis+2]=std::max(uv[axis+2],vertex.uv[axis]);
+                }
             }
             std::array<unsigned,4> taps{};
             if (native_sprite_sampling::atlas_opacity_taps(words.data(),uv,taps)) atlas_taps=taps;
@@ -8946,7 +8949,7 @@ std::shared_ptr<WorldUvResident> materialize_world_uv(At1VkEncoder encoder,
     auto result=std::make_shared<WorldUvResident>();
     result->device=LV.ctx.device;
     if(!expression.geometry || !expression.program || !expression.geometry->count ||
-       expression.vertex>=expression.geometry->count || expression.geometry->count>expression.geometry->vertices.size())
+       expression.vertex>=expression.geometry->count || expression.geometry->count>expression.geometry->vertex_extent())
         throw std::runtime_error("Native UV value has an invalid authored vertex");
     scene_source::WorldDraw object;
     object.geometry=expression.geometry;object.program=expression.program;
@@ -9416,10 +9419,10 @@ public:
             if (mesh.topology==Topology::strip) corners_[0]=corners_[1];
             corners_[1]=corners_[2];
         } else {
-            corners_[0]=project(mesh.vertices[first].local);
-            corners_[1]=project(mesh.vertices[local+1].local);
+            corners_[0]=project(mesh.vertex(first).local);
+            corners_[1]=project(mesh.vertex(local+1).local);
         }
-        corners_[2]=project(mesh.vertices[local+2].local);
+        corners_[2]=project(mesh.vertex(local+2).local);
         next_triangle_=triangle+1;
         const auto &[a,b,c]=corners_;
         if (!a || !b || !c) return result;
@@ -9477,8 +9480,8 @@ public:
         // and the shared uniforms, and its clip-space output is invariant.
         for (unsigned i=0;i<3;++i) for (unsigned j=0;j<3;++j) {
             if (a.footprint.xy[i]!=b.footprint.xy[j] || a.indices[i]==b.indices[j]) continue;
-            const auto &p=mesh.vertices[a.indices[i]].local;
-            const auto &q=mesh.vertices[b.indices[j]].local;
+            const auto &p=mesh.vertex(a.indices[i]).local;
+            const auto &q=mesh.vertex(b.indices[j]).local;
             for (unsigned axis=0;axis<3;++axis)
                 if (std::bit_cast<std::uint32_t>(p[axis])!=std::bit_cast<std::uint32_t>(q[axis])) return false;
         }
