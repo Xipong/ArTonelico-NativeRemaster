@@ -1,8 +1,10 @@
 #include "at1_backdrop_source.hpp"
 #include <cassert>
+#include <stdexcept>
 
 namespace ps2 {
 alignas(16) std::uint8_t g_ram[kRamSize],g_spr[kScratchpadSize];
+void slow_st64(std::uint32_t, std::uint64_t) { throw std::logic_error("unexpected non-RAM store"); }
 }
 namespace ps2::renderer::gpu::hw {struct CapturedSceneColor {};}
 
