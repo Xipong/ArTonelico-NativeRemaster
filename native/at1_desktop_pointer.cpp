@@ -41,13 +41,13 @@ constexpr std::uint32_t menu_words[][2] = {
     {0x2bf5b0,0x240f0001}, {0x2bf5dc,0x0040802d}, {0x2bf6ac,0x0c042162},
     {0x2bf6cc,0x019d6821},
 };
-bool range(std::span<const std::uint8_t> r, std::uint64_t a, unsigned n) {
+bool range(Coordinator::SourceRam r, std::uint64_t a, unsigned n) {
     return ::at1::source_ui::SourceRamView(r).range(a,n);
 }
-std::uint32_t u32(std::span<const std::uint8_t> r, std::uint32_t a) {
+std::uint32_t u32(Coordinator::SourceRam r, std::uint32_t a) {
     return ::at1::source_ui::SourceRamView(r).u32(a);
 }
-unsigned u16(std::span<const std::uint8_t> r, std::uint32_t a) {
+unsigned u16(Coordinator::SourceRam r, std::uint32_t a) {
     return ::at1::source_ui::SourceRamView(r).u16(a);
 }
 bool native_pad_activity(std::span<const std::uint8_t> ram) {
@@ -1114,7 +1114,7 @@ void Coordinator::framework_menu_observe(Cpu &c,std::uint32_t pc,std::span<const
         equipment_draw_scope_=0;equipment_draw_binding_={};
     }
 }
-void Coordinator::refresh(std::span<const std::uint8_t> ram, bool start_collection) {
+void Coordinator::refresh(SourceRam ram, bool start_collection) {
     if (!enabled_)return;
     const auto env=transport_.environment();
     // Losing the host publication also retires a click already taken from
@@ -1399,7 +1399,7 @@ void Coordinator::publish_geometry(const MenuActions &s) {
         pg::publish(std::move(source));
     } catch (const std::bad_alloc &) {} // no input admission without the immutable author
 }
-void Coordinator::flush(std::span<const std::uint8_t> ram) {
+void Coordinator::flush(SourceRam ram) {
     presentation_.drain([&](auto ready) {
     for (auto &[source, result] : ready) {
         auto &s = *source;
@@ -1648,11 +1648,11 @@ void Coordinator::flush(std::span<const std::uint8_t> ram) {
     }
     });
 }
-void Coordinator::frame_boundary(std::span<const std::uint8_t> ram) {
+void Coordinator::frame_boundary(SourceRam ram) {
     refresh(ram);
     if (presentation_.has_acknowledged())flush(ram);
 }
-bool Coordinator::field_unblocked(std::span<const std::uint8_t> ram) const {
+bool Coordinator::field_unblocked(SourceRam ram) const {
     const auto battle=u32(ram,0x863dd0);
     if(!field_enabled_||!environment_.available()||menu_depth_||framework_depth_||
        save_entry_stack_||equipment_entry_stack_||equipment_object_||title_session_.object()||
@@ -2702,7 +2702,7 @@ std::uint32_t Coordinator::pressed_read(Cpu &c, std::span<const std::uint8_t> ra
     return owner_==Owner::dialogue ? dialogue_.pressed_read(ram,0x13ebcc,c.r[15].w[0]-5584u,
                                                           c.r[4].w[0],frame_,original) : original;
 }
-void Coordinator::on_frame_submitted(std::span<const std::uint8_t> ram,std::uint64_t frame,
+void Coordinator::on_frame_submitted(SourceRam ram,std::uint64_t frame,
                                      bool viewport_matches,unsigned playout_ticks) {
     // system::vblank increments g_frames BEFORE on_vblank/post_present. Seal
     // the existing collection token FIRST; do not begin/reset the next interval.
@@ -2719,7 +2719,7 @@ void Coordinator::on_frame_submitted(std::span<const std::uint8_t> ram,std::uint
     collection_token_=frame+1; dialogue_.begin_frame(collection_token_);
     if (!source) revoke();
 }
-void Coordinator::collect_submission(Submitted &s, std::span<const std::uint8_t> ram,
+void Coordinator::collect_submission(Submitted &s, SourceRam ram,
                                      bool viewport_matches) {
     const auto frame = s.frame;
     s.epoch=epoch_; s.owner=owner_;

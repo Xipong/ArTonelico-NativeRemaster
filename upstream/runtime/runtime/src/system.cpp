@@ -56,6 +56,7 @@
 #include "at1_native_resources.hpp"
 #include "at1_native_effect_assets.hpp"
 #include "at1_desktop_pointer.hpp"
+#include "at1_guest_source_ram.hpp"
 #include "ps2/native_pointer.hpp"
 #include "../../host/desktop_pointer.hpp"
 
@@ -93,8 +94,9 @@ Options g_options;
 
 void native_pointer_submitted(std::uint64_t frame,bool viewport_matches,unsigned playout_ticks) {
     auto &pointer = at1_desktop_pointer::session();
-    pointer.on_frame_submitted({ram_access_all(), kRamSize},frame,viewport_matches,playout_ticks);
-    pointer.frame_boundary({ram_access_all(), kRamSize});
+    const auto ram=guest_source_ram();
+    pointer.on_frame_submitted(ram,frame,viewport_matches,playout_ticks);
+    pointer.frame_boundary(ram);
 }
 void native_pointer_presented(std::uint64_t source, bool success, bool source_viewport_matches,
                               desktop_input::GeometryReceipt geometry) {

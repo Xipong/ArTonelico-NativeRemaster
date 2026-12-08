@@ -21,8 +21,8 @@ inline constexpr std::uint32_t begin_pc=0x1c0eb4, drive_pc=0x1c1548, sweep_pc=0x
 struct Site { std::uint32_t pc, word; };
 inline constexpr Site sites[]={{begin_pc,0x27bdff90u},{drive_pc,0x0282a025u},{sweep_pc,0x262f0560u},
                              {camera_pc,0xd9f60020u},{draw_done_pc,0x0c041ad4u}};
-using Ram=std::span<const std::uint8_t>;
 using View=::at1::source_ui::SourceRamView;
+using Ram=View;
 using Position=std::array<float,3>;
 using Matrix=std::array<float,16>;
 struct Area {

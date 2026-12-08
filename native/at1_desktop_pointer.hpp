@@ -31,6 +31,7 @@ namespace ps2::at1_desktop_pointer {
 // it queues an ACK, never reads RAM/Cpu or calls a semantic bridge.
 class Coordinator {
 public:
+    using SourceRam = ::at1::source_ui::SourceRamView;
     Coordinator(desktop_input::PointerBridge &, at1_pointer::Runtime &,
                 at1_dialogue_pointer::Bridge &);
     bool bind_cold_boot(std::string_view actual_loaded_elf_sha256);
@@ -42,7 +43,7 @@ public:
     // post_present must seal N+1 before any frame_boundary call in that callback;
     // on_frame_submitted then opens N+2. Never retag a last draw at submission.
     // EE source boundary: collection entry, owner transitions and original input.
-    void frame_boundary(std::span<const std::uint8_t> ram);
+    void frame_boundary(SourceRam ram);
     void field_observe(Cpu &, std::uint32_t pc, std::span<std::uint8_t> ram);
     void before_instruction(Cpu &, std::uint32_t pc, std::span<const std::uint8_t> ram);
     // Direct recipe AOT seams; all run on EE. Shared 11e870 stays selector_pressed.
@@ -70,7 +71,7 @@ public:
     // EE immediately BEFORE GS kPresent post, using that job's exact frame ID.
     // Do NOT call the old choice Runtime submit/present/set_modal_owner path:
     // it now supplies native lifetimes only; this is the single ACK mailbox.
-    void on_frame_submitted(std::span<const std::uint8_t> ram, std::uint64_t frame,
+    void on_frame_submitted(SourceRam ram, std::uint64_t frame,
                             bool viewport_matches = true,unsigned playout_ticks = 0);
     // Render AFTER checked actual surface present; success=false for skip/failure.
     bool on_frame_presented(std::uint64_t frame, bool success,
@@ -151,7 +152,7 @@ private:
             return std::get<T>(std::get<MenuActions>(data).data);
         }
     };
-    void collect_submission(Submitted &, std::span<const std::uint8_t> ram, bool viewport_matches);
+    void collect_submission(Submitted &, SourceRam ram, bool viewport_matches);
     void publish_geometry(const MenuActions &);
     static bool same_geometry_actions(const MenuActions &, const MenuActions &);
     std::shared_ptr<const MenuActions> geometry_author_;
@@ -189,14 +190,14 @@ private:
     KeyboardMenuBinding save_binding(std::span<const std::uint8_t>) const;
     void save_observe(Cpu &, std::uint32_t, std::span<const std::uint8_t>);
     bool clock_ok(std::uint64_t frame) const;
-    bool field_unblocked(std::span<const std::uint8_t>) const;
+    bool field_unblocked(SourceRam) const;
     bool field_enabled_{};
     at1_field_pointer::Walk field_;
-    void refresh(std::span<const std::uint8_t> ram, bool start_collection = true);
+    void refresh(SourceRam ram, bool start_collection = true);
     void handoff(Owner next);
     void revoke_presented();
     void revoke();
-    void flush(std::span<const std::uint8_t> ram);
+    void flush(SourceRam ram);
     void menu_lifetime(Cpu &, std::uint32_t pc, std::span<const std::uint8_t> ram);
     bool serial(std::uint64_t &value);
     desktop_input::PointerBridge &transport_;
