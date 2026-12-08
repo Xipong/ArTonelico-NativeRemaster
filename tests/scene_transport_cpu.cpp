@@ -375,7 +375,15 @@ int main() {
     bus::render().start(4096);
     held_boundaries();
     bus_order();
+    namespace hitch=ps2::hitch_history;
+    const bool trace=hitch::enabled();
+    if(trace) hitch::history().observe(hitch::Counter::ee,550,hitch::Clock::now()-std::chrono::milliseconds(30),
+                                      std::chrono::milliseconds(20));
     cutover_admission();
+    if(trace) {
+        hitch::history().observe(hitch::Counter::ee,551,hitch::Clock::now(),std::chrono::milliseconds(20));
+        hitch::history().write(stdout);
+    }
     wake_between_poll_and_wait();
     wake_aware_deadline(false);
     wake_aware_deadline(true);

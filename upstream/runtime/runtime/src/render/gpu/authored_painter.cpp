@@ -1,4 +1,5 @@
 #include "hwdraw.hpp"
+#include "ps2/at1_hitch_history.hpp"
 #include "at1/vulkan_effect.hpp"
 #include "at1/effect_trig.hpp"
 
@@ -44,14 +45,32 @@ bool append_authored_scene(const SceneAttachment &target,const Group &group) {
     } catch (const std::bad_alloc &) { return false; }
 }
 
-bool append_authored_scene(const SceneAttachment &target,Group &&group) {
-    if(!admits_target(target,group))return false;
+bool append_authored_scene(const SceneAttachment &target,Group &&group,std::uint64_t source,std::uint64_t ticket) {
+    const bool trace=hitch_history::enabled();
+    if(!admits_target(target,group)) {
+        if(trace) hitch_history::mark("hse-admission-invalid-target","graphics",source,ticket,target.generation);
+        return false;
+    }
     try {
         // The FIFO already owns the exact vectors. Move them into the
         // immutable plan used for both the first draw and visual history.
-        const auto lease=std::make_shared<const Group>(std::move(group));
-        return append_recording(target,*lease,authored_renderer.prepare_owned(lease,effect_target(target),
-            {0,255,255},::at1::effect_trig::source));
-    } catch (const std::bad_alloc &) { return false; }
+        std::shared_ptr<const Group> lease;
+        auto work=[&] {
+            const hitch_history::Scope prepare(trace ? "hse-admission-prepare" : nullptr,"graphics",
+                source,ticket,target.generation);
+            lease=std::make_shared<const Group>(std::move(group));
+            return authored_renderer.prepare_owned(lease,effect_target(target),{0,255,255},::at1::effect_trig::source);
+        }();
+        if(!work) {
+            if(trace) hitch_history::mark("hse-admission-prepare-refused","graphics",source,ticket,target.generation);
+            return false;
+        }
+        const hitch_history::Scope append(trace ? "hse-admission-append" : nullptr,"graphics",
+            source,ticket,target.generation);
+        return append_recording(target,*lease,std::move(work));
+    } catch (const std::bad_alloc &) {
+        if(trace) hitch_history::mark("hse-admission-allocation-refused","graphics",source,ticket,target.generation);
+        return false;
+    }
 }
 } // namespace ps2::renderer::gpu::hw

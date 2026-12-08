@@ -94,7 +94,7 @@ SourceProgress flush_until(std::chrono::steady_clock::time_point,std::uint64_t i
     flush_frames.push_back(renderer::input_source_frame() - 1);
     return flush_progress;
 }
-bool draw_authored_scene(at1::effect_author::Group &&) {std::abort();}
+bool draw_authored_scene(at1::effect_author::Group &&,std::uint64_t,std::uint64_t) {std::abort();}
 void publish_display(const ::at1::display_resources::Turn &turn){published=turn;++publications;}
 void publish_surface(const ::at1::surface_resources::Turn &turn){surface=turn;}
 void restore_display(const ::at1::display_resources::Turn *turn) {

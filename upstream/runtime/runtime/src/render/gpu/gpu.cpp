@@ -3539,18 +3539,21 @@ void publish_surface(const ::at1::surface_resources::Turn &turn) {
     hw::scene_surface_owner(binding.color,turn.resources);
 }
 
-static bool authored_scene_frontier() {
+bool draw_authored_scene(::at1::effect_author::Group &&group,std::uint64_t source,std::uint64_t ticket) {
     if (!g_pc_scene || g_mode==Mode::off) return false;
+    const bool trace=hitch_history::enabled();
     // Complete preceding native batches before appending the authored group.
-    if (!g_batch.prims.empty())
+    if (!g_batch.prims.empty()) {
+        const hitch_history::Scope prior(trace ? "hse-admission-prior-batch" : nullptr,"graphics",
+            source,ticket,g_batch.prims.size());
         flush_all();
+    }
     hw::scene_position(static_cast<std::uint32_t>(g_commands.size()));
-    return true;
-}
-
-bool draw_authored_scene(::at1::effect_author::Group &&group) {
-    if (!authored_scene_frontier()) return false;
-    return hw::append_authored_scene(hw::scene_attachment(),std::move(group));
+    const auto target=[&] {
+        const hitch_history::Scope acquire(trace ? "hse-admission-attachment" : nullptr,"graphics",source,ticket);
+        return hw::scene_attachment();
+    }();
+    return hw::append_authored_scene(target,std::move(group),source,ticket);
 }
 
 SourceProgress flush_until(PresentationClock::time_point deadline,std::uint64_t intervals) {

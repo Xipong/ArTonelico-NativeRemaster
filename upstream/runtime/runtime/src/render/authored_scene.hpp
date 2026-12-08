@@ -1,6 +1,7 @@
 #pragma once
 
 #include "queue.hpp"
+#include "ps2/at1_hitch_history.hpp"
 #include "at1_scene_epoch.hpp"
 #include "../../../engine/include/at1/scene_transport.hpp"
 #include "../../../engine/include/at1/scene_stream.hpp"
@@ -23,21 +24,28 @@ struct Command {
 };
 static_assert(std::is_trivially_copyable_v<Command>);
 inline transport::Publish offer(transport::Stamp stamp, ::at1::effect_author::Group &&group,
-                               bool requires_receipt=false) noexcept {
+                               bool requires_receipt=false, transport::Ticket *posted=nullptr) noexcept {
     if (queue::role()!=queue::Role::Emulation || !queue::active()) return transport::Publish::bus_refused;
     return commands.try_publish(stamp,std::move(group),[=](transport::Ticket ticket) noexcept {
+        if (posted) *posted=ticket;
         const Command packet{ticket,requires_receipt};
         return queue::render().try_post({queue::kAuthoredScene, 0, 0, packet});
     });
 }
 template<class Stage>
 transport::Delivery receive(Command command, transport::Stamp stamp, Stage &&stage) {
+    const bool trace=hitch_history::enabled();
+    const hitch_history::Scope consume(trace ? "hse-admission-consume" : nullptr,"graphics",
+        stamp.scene,command.ticket.serial,stamp.layout);
     bool staged=false;
     const auto status=commands.consume_owned(command.ticket,stamp,[&](transport::Work &&work) {
         staged=std::invoke(std::forward<Stage>(stage),std::move(work));
     });
     if (command.requires_receipt && status!=transport::Delivery::unknown_ticket) {
-        cutover_receipt.store(static_cast<std::uint32_t>(staged ? Admission::staged : Admission::refused),std::memory_order_release);
+        const auto result=staged ? Admission::staged : Admission::refused;
+        if(trace) hitch_history::mark("hse-admission-result","graphics",stamp.scene,command.ticket.serial,
+            status==transport::Delivery::stale ? 3u : static_cast<std::uint32_t>(result));
+        cutover_receipt.store(static_cast<std::uint32_t>(result),std::memory_order_release);
         queue::notify(cutover_receipt);
     }
     return status;
@@ -50,7 +58,20 @@ inline bool stage_for_cutover(transport::Stamp stamp, ::at1::effect_author::Grou
     // source callbacks and continuation on their ordinary path in this case.
     if(group.passes.empty())return false;
     cutover_receipt.store(static_cast<std::uint32_t>(Admission::pending),std::memory_order_relaxed);
-    if (offer(stamp,std::move(group),true)!=transport::Publish::queued) return false;
+    const bool trace=hitch_history::enabled();
+    transport::Ticket ticket;
+    // The span starts before publication, including when a hot consumer can
+    // pick up the marker before try_post returns.
+    const hitch_history::Scope admission(trace ? "hse-admission-turn" : nullptr,"ee",
+        stamp.scene,stamp.layout,group.passes.size());
+    const auto published=offer(stamp,std::move(group),true,trace ? &ticket : nullptr);
+    if(published!=transport::Publish::queued) {
+        if(trace) hitch_history::mark("hse-admission-rejected","ee",stamp.scene,ticket.serial,
+            static_cast<std::uint32_t>(published));
+        return false;
+    }
+    const hitch_history::Scope receipt(trace ? "hse-admission-receipt" : nullptr,"ee",
+        stamp.scene,ticket.serial,stamp.layout);
     queue::render().flush();
     std::uint32_t value;
     while ((value=cutover_receipt.load(std::memory_order_acquire))==static_cast<std::uint32_t>(Admission::pending))
