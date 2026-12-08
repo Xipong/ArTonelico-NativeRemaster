@@ -94,6 +94,32 @@ std::uint64_t g_primitives = 0;
 
 bool gpu_on() { return gpu::mode() != gpu::Mode::off; }
 
+using CameraView=std::shared_ptr<const scene_source::VisualWorldState>;
+
+// A detached camera is already fully owned by the command (an immutable
+// lease or an inline value). It has no author channel that a later source
+// key can change. Do not construct or reserve a redundant curve on EE.
+// A live registration, in contrast, must pin its exact authored history.
+CameraView source_camera_view(const scene_source::Camera &camera) {
+    if(queue::active() && !field_camera::visual_publication(camera))return {};
+    return field_camera::visual_snapshot(camera);
+}
+CameraView render_camera_view(const scene_source::Camera &camera,CameraView captured) {
+    if(captured)return captured;
+    // The consumer never reads the EE camera registry. The exact detached
+    // value is sufficient, including all matrices, epoch and timestamp.
+    struct Detached {
+        scene_source::Camera camera;
+        CameraView view;
+    };
+    static thread_local Detached last;
+    if(!last.view || last.camera!=camera)
+        last={camera,std::make_shared<const scene_source::VisualWorldState>(
+            scene_source::VisualWorldState{camera.time,{},{},
+                std::make_shared<const visual_state::CameraCurve>(camera,camera,true)})};
+    return last.view;
+}
+
 // The ordinary ordered bus owns these leases until the render thread consumes
 // their marker. Geometry itself remains shared with the persistent scene; a
 // source/visual frame only contributes the instance state and material binding.
@@ -106,7 +132,7 @@ struct FieldPlacementRun {
     std::size_t count=1;
     std::optional<std::uint64_t> frame;
     unsigned owner{};
-    std::shared_ptr<const scene_source::VisualWorldState> visual;
+    mutable CameraView visual; // detached value resolves once at ordered consumption
 };
 struct ActorPlacementRun {
     FieldPlacementRun placements;
@@ -119,7 +145,7 @@ struct RoomPlacementRun {
     std::shared_ptr<const at1_geometry::WorldRoomRoster> roster;
     unsigned first{},count{};
     scene_source::WorldRoomView view;
-    std::shared_ptr<const scene_source::VisualWorldState> visual;
+    mutable CameraView visual;
 };
 // A field registration owns all room geometry. Switching a room only indexes
 // this immutable directory. Camera samples and multibinding segment tables
@@ -148,7 +174,7 @@ struct RenderRoomSelection {
     std::map<RoomSection,std::shared_ptr<const at1_geometry::WorldRoomRoster>> textures;
     void bind(const RoomSelection &next) {
         if(selected.directory!=next.directory)textures.clear();
-        selected={next.directory,next.camera,next.visual,0,{}};
+        selected={next.directory,next.camera,render_camera_view(*next.camera,next.visual),0,{}};
         if(next.textures)textures[{next.room,next.textures->segment}]=next.textures;
     }
 } g_render_room;
@@ -190,20 +216,20 @@ struct VisualOwners {
     }
     static void capture_camera(scene_source::WorldDraw &source) {
         if(source.actor_local_revision || missing_fields(source))
-            source.placement_visual=field_camera::visual_snapshot(source.source.camera);
+            source.placement_visual=source_camera_view(source.source.camera);
     }
     void publish(scene_source::WorldDraw &source,scene_source::VisualTime time,std::uint64_t scene) {
         current(time,scene);
         if(source.actor_local_revision) {
             // Serialized and batched HSE parts share the same parent owner.
             // In particular, do not synthesize per-part UV/tint interpolation.
-            source.placement_visual=actor(source,source.placement_visual,
+            source.placement_visual=actor(source,render_camera_view(source.source.camera,source.placement_visual),
                 {source.source.anchor,source.source.billboard,source.actor_rgba},source.frame,time,scene);
             return;
         }
         const auto fields=missing_fields(source);
         if(!fields)return;
-        auto captured=std::move(source.placement_visual);
+        auto captured=render_camera_view(source.source.camera,std::move(source.placement_visual));
         auto &entry=objects[{source.lifetime,source.instance}];
         entry.resource=source.resource;
         const auto curve=entry.owner.publish(source,time,false,source.frame+1,fields);
@@ -437,9 +463,13 @@ struct QueuedModelCamera {
     using State=scene_source::VisualWorldState;
     using Full=std::shared_ptr<const WorldVersion<State>>;
     using Borrowed=std::shared_ptr<field_camera::PendingMatrixCamera>;
-    std::variant<Full,Borrowed> view;
+    struct Detached {};
+    std::variant<Full,Borrowed,Detached> view;
     explicit QueuedModelCamera(const scene_source::Camera &camera,std::shared_ptr<const State> state) {
-        if(!state)return;
+        if(!state) {
+            if(scene_source::valid(camera))view=Detached{};
+            return;
+        }
         auto *entry=field_camera::visual_publication(camera);
         if(entry && entry->first_matrix && entry->draw_state==state &&
            !std::memcmp(&entry->camera,&camera,sizeof camera)) {
@@ -456,7 +486,8 @@ struct QueuedModelCamera {
     }
     std::shared_ptr<const State> resolve(const scene_source::Camera &authored) const {
         if(auto full=std::get_if<Full>(&view))return *full ? (*full)->resource : nullptr;
-        return std::get<Borrowed>(view)->resolve(authored);
+        if(auto borrowed=std::get_if<Borrowed>(&view))return (*borrowed)->resolve(authored);
+        return render_camera_view(authored,{});
     }
 };
 // Emulation-only cursor. The ordered marker owns the run until retirement.
@@ -599,10 +630,12 @@ void draw_model_member(const WorldBatchSubmission &work,unsigned i,std::uint64_t
 void draw_member(const FieldPlacementRun &run,std::size_t index,bool raster,
                  const scene_source::WorldActorPose *actor=nullptr) {
     const auto &instance=run.schedule ? (*run.schedule)[index] : run.first;
+    if(raster && !run.visual)run.visual=render_camera_view(*run.camera,{});
     draw_field_placement(*instance,*run.camera,run.frame.value_or(run.camera->sample),raster,actor,nullptr,run.visual);
 }
 
 void prepare_actor(const ActorPlacementRun &run,std::uint64_t scene) {
+    if(!run.placements.visual)run.placements.visual=render_camera_view(*run.placements.camera,{});
     run.visual=g_visual_owners.actor(*run.placements.schedule->front(),run.placements.visual,
         run.pose,*run.placements.frame,run.time,scene);
 }
@@ -615,6 +648,7 @@ void draw_member(const ActorPlacementRun &run,std::size_t index,bool raster) {
 void draw_member(const RoomPlacementRun &run,std::size_t index,bool raster) {
     auto view=run.view;
     view.member=run.first+index;
+    if(raster && !run.visual)run.visual=render_camera_view(*run.camera,{});
     draw_field_placement((*run.roster)[view.member],*run.camera,run.camera->sample,raster,nullptr,&view,run.visual);
 }
 
@@ -638,7 +672,7 @@ bool submit_world_placement_batch(Cpu &,unsigned,
                                   const std::shared_ptr<const at1_geometry::WorldPlacementRoster> &roster,
                                   const std::shared_ptr<const scene_source::Camera> &camera,std::uint64_t frame) {
     if (!gpu_on() || !roster || roster->empty() || !camera) return false;
-    return submit_placement_run(FieldPlacementRun{camera,{},roster,roster->size(),frame,0,field_camera::visual_snapshot(*camera)});
+    return submit_placement_run(FieldPlacementRun{camera,{},roster,roster->size(),frame,0,source_camera_view(*camera)});
 }
 
 bool submit_world_actor(Cpu &,unsigned,const std::shared_ptr<const at1_geometry::WorldPlacementRoster> &roster,
@@ -646,7 +680,7 @@ bool submit_world_actor(Cpu &,unsigned,const std::shared_ptr<const at1_geometry:
                         const scene_source::WorldActorPose &pose) {
     if (!gpu_on() || !roster || roster->empty() || !camera || !scene_source::valid(pose)) return false;
     return submit_placement_run(ActorPlacementRun{
-        {camera,{},roster,roster->size(),frame,0,field_camera::visual_snapshot(*camera)},pose,visual_time(),{}});
+        {camera,{},roster,roster->size(),frame,0,source_camera_view(*camera)},pose,visual_time(),{}});
 }
 
 void finish_field_placements() {
@@ -693,7 +727,7 @@ bool submit_ordered_placement(const std::shared_ptr<const scene_source::WorldDra
         return true;
     }
     if (!coalesce)
-        return submit_world_work(0,WorldWork{FieldPlacementRun{camera,instance,{},1,frame,owner,field_camera::visual_snapshot(*camera)}});
+        return submit_world_work(0,WorldWork{FieldPlacementRun{camera,instance,{},1,frame,owner,source_camera_view(*camera)}});
     if (queue::role()!=queue::Role::Emulation) return false;
     auto &ring=queue::render();
     const auto stamp=world_stamp(0);
@@ -707,7 +741,7 @@ bool submit_ordered_placement(const std::shared_ptr<const scene_source::WorldDra
     finish_field_placements();
     g_field_schedules.admit(stamp.scene);
     DeferredWorldWork<WorldWork> deferred;
-    FieldPlacementRun run{camera,instance,{},1,frame,owner,field_camera::visual_snapshot(*camera)};
+    FieldPlacementRun run{camera,instance,{},1,frame,owner,source_camera_view(*camera)};
     if (!submit_world_work(0,WorldWork{std::move(run)},&deferred)) return false;
     g_field_placements={&ring,std::get_if<FieldPlacementRun>(deferred.item),stamp,deferred.receipt,{}};
     return true;
@@ -1065,7 +1099,7 @@ void post_world_operand(unsigned marker,T draw) {
 bool submit_world_batch(Cpu &,unsigned,at1_geometry::WorldModelBatch &&draws) {
     if(!gpu_on() || !draws.size() ||
        (draws.has_geometry() && (!scene_source::valid(draws.camera) || !scene_source::finite(draws.model))))return false;
-    auto visual=draws.has_geometry() ? field_camera::visual_snapshot(draws.camera) : nullptr;
+    auto visual=draws.has_geometry() ? source_camera_view(draws.camera) : nullptr;
     // A material-only record has the default, zero-time camera. Its detached
     // cut has no update channel and is identical for every such record.
     std::shared_ptr<const scene_source::VisualWorldState> material_visual;
@@ -1098,7 +1132,7 @@ bool submit_world_batch(Cpu &,unsigned,at1_geometry::WorldModelBatch &&draws) {
 bool submit_world_retained(Cpu &,unsigned,const std::shared_ptr<const at1_geometry::WorldBatchLease> &lease,
                            const scene_source::Camera &camera,std::uint64_t frame) {
     if(!gpu_on() || !lease || !frame || !scene_source::valid(camera))return false;
-    auto visual=field_camera::visual_snapshot(camera);
+    auto visual=source_camera_view(camera);
     if(!queue::active()) {
         if(tail_trace::range().first)draw_trace::begin_source(last_draw_seal+1);
         const draw_trace::Current trace(draw_trace::source_frame);
@@ -1121,7 +1155,7 @@ bool submit_world_room(Cpu &,const std::shared_ptr<const at1_geometry::WorldRoom
                        unsigned count,const scene_source::WorldRoomView &view) {
     if(!gpu_on() || !roster || !camera || first>roster->size() || !count ||
        count>roster->size()-first || !scene_source::finite(view.billboard))return false;
-    const auto visual=field_camera::visual_snapshot(*camera);
+    const auto visual=source_camera_view(*camera);
     if(!queue::active() || !directory || room>=directory->size() || !roster->segments ||
        (*directory)[room]!=roster->segments || view.visibility!=roster->room)
         return submit_placement_run(RoomPlacementRun{camera,roster,first,count,view,visual});
@@ -1398,7 +1432,7 @@ Delivery consume_model_batch(const queue::Header &header,SourceDeadline deadline
         slot.emplace<std::monostate>();
         return Delivery::stale;
     }
-    if(!batch.work.visual)batch.work.visual=batch.camera.resolve(batch.work.draws.camera);
+    if(batch.work.draws.has_geometry() && !batch.work.visual)batch.work.visual=batch.camera.resolve(batch.work.draws.camera);
     const auto count=batch.work.draws.size();
     if(auto *trace=draw_trace::current;trace && !batch.next && count>1) {
         ++trace->world_batches;trace->world_batch_draws+=count;

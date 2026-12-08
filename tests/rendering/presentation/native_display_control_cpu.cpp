@@ -1049,7 +1049,8 @@ void retained_versions(bool replace_camera) {
         assert(submit(ee,0,batches[i%512],camera,i+2000));
     }
     assert(ring.producer_position()-start==1024);
-    // Both HiP domains have 512 occupied versions. A screen run uses neither.
+    // The geometry domain has 512 occupied batch versions. Detached cameras
+    // are already present inline; they must not consume separate EE credits.
     screen_source::TriangleRun fan;
     fan.draw.count=3;
     fan.draw.topology=scene_source::WorldTopology::triangles;
@@ -1069,22 +1070,25 @@ void retained_versions(bool replace_camera) {
         return submit(ee,0,next_batch,camera,3024);
     });
     started.get_future().wait();
-    // Only the 513th distinct version in this domain must wait. The other
-    // domain reuses its live binding, and the FIFO has 1024 free slots.
-    assert(next.wait_for(std::chrono::milliseconds(25))==std::future_status::timeout);
     if(replace_camera) {
-        // Both markers for camera 1 retire. The fake GPU holds their original
-        // snapshot for interpolation while the next camera acquires its credit.
-        assert(ps2::renderer::render_pending(false,{},0)==Rendered::busy);
-        assert(ps2::renderer::render_pending(false,{},0)==Rendered::busy);
-        assert(gpu::retained_cameras.size()==2 && gpu::retained_cameras.front() &&
-               gpu::retained_cameras.front()==gpu::retained_cameras.back());
+        // No consumer is running. The 513th detached camera is a value,
+        // not an independently retained EE curve. The producer must finish.
         assert(next.wait_for(std::chrono::seconds(2))==std::future_status::ready);
+        assert(gpu::retained_cameras.empty());
+    } else {
+        // A genuinely new retained geometry batch still requires a credit.
+        assert(next.wait_for(std::chrono::milliseconds(25))==std::future_status::timeout);
     }
     while(ps2::renderer::render_pending(false,{},0)==Rendered::busy) {}
     assert(next.get());
     while(ps2::renderer::render_pending(false,{},0)==Rendered::busy) {}
     assert(last.expired() && gpu::retained_draws.size()==1025);
+    assert(gpu::retained_cameras.size()==1025 && gpu::retained_cameras.front() &&
+           gpu::retained_cameras[0]==gpu::retained_cameras[1]);
+    for(unsigned i=0;i<1024;++i)
+        assert(gpu::retained_cameras[i]->camera->end_sample()==i/2+1);
+    assert(gpu::retained_cameras.back()->camera->endpoint()==camera &&
+           !gpu::retained_cameras.back()->camera_updates);
     const std::array<std::uint64_t,3> final_draw{1,camera.sample,3024};
     assert(gpu::retained_draws.back()==final_draw);
     for(unsigned i=0;i<1024;++i) {
@@ -1159,8 +1163,6 @@ void shared_placement_inputs() {
     scene_source::Camera sample;
     sample.identity=2;sample.generation=3;sample.sample=4;
     auto camera=std::make_shared<const scene_source::Camera>(sample);
-    ++sample.sample;
-    auto camera2=std::make_shared<const scene_source::Camera>(sample);
     scene_source::WorldActorPose pose;
     pose.anchor={5,6,7,1};
     pose.billboard={{{1,0,0,0},{0,1,0,0},{0,0,1,0}}};
@@ -1168,10 +1170,13 @@ void shared_placement_inputs() {
     gpu::observe_retained=true;
     constexpr unsigned count=600;
     // Each of these alone exceeds the old 512 per-run credit limit.
-    // The renderer is stopped throughout publication. Only the roster and
-    // two camera versions exist; the authored poses and frames must remain exact.
+    // The renderer is stopped throughout publication. One immutable roster
+    // is reused with 600 distinct detached camera values. Those values do not
+    // need separately allocated curves or reservations on EE.
     for(unsigned i=0;i<count;++i) {
-        const auto &view=i<count/2 ? camera : camera2;
+        sample.sample=4+i;
+        sample.view[3][0]=float(i)*.25f;
+        const auto view=std::make_shared<const scene_source::Camera>(sample);
         pose.anchor[0]=float(i);
         assert(at1_geometry::world_actor_submit.load()(ee,0,roster,view,i+100,pose));
         assert(at1_geometry::world_placement_batch_submit.load()(ee,0,roster,view,i+100));
@@ -1184,13 +1189,19 @@ void shared_placement_inputs() {
     assert(ring.empty() && roster_owner.expired());
     assert(gpu::actor_draws.size()==count*2 && gpu::retained_draws.size()==count*5);
     for(unsigned i=0;i<count;++i) {
-        const auto sample=i<count/2 ? 4u : 5u;
+        const auto sample=4u+i;
         for(unsigned j=0;j<4;++j) {
             const std::array<std::uint64_t,3> expected{21u+j%2,sample,i+100u};
             assert(gpu::retained_draws[i*5+j]==expected);
         }
         const std::array<std::uint64_t,3> single{21,sample,sample};
         assert(gpu::retained_draws[i*5+4]==single);
+        for(unsigned j=0;j<5;++j) {
+            const auto &state=gpu::retained_cameras[i*5+j];
+            assert(state && state->camera && !state->camera_updates &&
+                   state->camera->end_sample()==sample &&
+                   state->camera->endpoint().view[3][0]==float(i)*.25f);
+        }
         for(unsigned j=0;j<2;++j) {
             const auto &draw=gpu::actor_draws[2*i+j];
             assert(draw.source.anchor[0]==float(i) && draw.frame==i+100 &&
