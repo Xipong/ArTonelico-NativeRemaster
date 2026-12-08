@@ -13,7 +13,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[2]
 INCLUDE = ROOT / 'upstream/runtime/runtime/include'
 
-def cpp_consumer(src, tmp_path, *args, avx=False, name=None):
+def cpp_consumer(src, tmp_path, *args, avx=False, name=None, extra_sources=()):
     compiler = shlex.split(os.environ['CXX']) if os.environ.get('CXX') else [shutil.which('g++') or shutil.which('clang++')]
     assert compiler[0], 'C++20 compiler required'
     if avx:
@@ -27,7 +27,8 @@ def cpp_consumer(src, tmp_path, *args, avx=False, name=None):
     out = tmp_path / (name or src.stem)
     subprocess.run([*compiler, '-std=c++20','-O1','-g','-Wno-attributes',
                     '-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie',
-                    '-I'+str(ROOT/'native'),'-I'+str(INCLUDE),str(src),'-o',str(out)],
+                    '-I'+str(ROOT/'native'),'-I'+str(INCLUDE),'-I'+str(ROOT/'upstream/runtime/engine/include'),
+                    str(src), *extra_sources, '-o',str(out)],
                    check=True,timeout=120)
     subprocess.run([str(out),*map(str,args)],check=True,timeout=30,
                    env=dict(os.environ,ASAN_OPTIONS='detect_leaks=0:halt_on_error=1'))
@@ -139,8 +140,34 @@ def test_retail_room_object_membership(tmp_path, monkeypatch):
     cpp_consumer(src, tmp_path, elf)
 
 
-def test_retail_field_movement(tmp_path, monkeypatch):
+@pytest.mark.parametrize('hotaru', [False, True], ids=['movement', 'hotaru-refusal'])
+def test_retail_field_movement(tmp_path, monkeypatch, hotaru):
     elf, raw = private_inputs()
+    extra_args, extra_sources = [], []
+    if hotaru:
+        from retail_test_inputs import private_path
+        event_dir = os.environ.get('AT1_EVENT_RETAIL_DIR')
+        # The ELF names this member at sector 1, length 8114 (descriptor 0x406e34).
+        pack = Path(event_dir).parent / 'fpack/qmap_Q01.fp' if event_dir else None
+        rpk = private_path('retail-files/RPK.BIN', 'AT1_RPK')
+        if pack and pack.is_file():
+            event = Path(event_dir) / '433.evd'
+            grid = pack.read_bytes()[2048:2048 + 8114]
+        elif rpk and rpk.is_file():
+            event = tmp_path / '433.evd'
+            with rpk.open('rb') as archive:
+                archive.seek(1216858112)  # Event/433.evd
+                event.write_bytes(archive.read(1160))
+                archive.seek(1303502848 + 2048)  # fpack/qmap_Q01.fp + Q01.gmd
+                grid = archive.read(8114)
+        else:
+            pytest.skip('requires installed assets/rpk/Event and fpack, or the original AT1_RPK')
+        assert sha(grid) == '01a55871e2b8a66bb188125f8977593f03dad8bd9929d73671bf51a48015ce5b'
+        assert sha(event.read_bytes()) == 'ec5a7b29ef3fa540491ab54ea5a5cf384a7f1adcb1e98904165662f3a7350b41'
+        grid_path = tmp_path / 'Q01.gmd'
+        grid_path.write_bytes(grid)
+        extra_args = [event, grid_path]
+        extra_sources = [ROOT / 'native/at1_event_script.cpp', ROOT / 'upstream/runtime/engine/event.cpp']
     monkeypatch.syspath_prepend(str(ROOT / 'tools'))
     import instrument_resource_units as resources
 
@@ -175,6 +202,12 @@ def test_retail_field_movement(tmp_path, monkeypatch):
         '00B2': [(0x3CB078, 0x3CB090)],
         '00B3': [(0x3CCD58, 0x3CD168), (0x3CE258, 0x3CE338)],
     }
+    if hotaru:
+        spans['0023'] = [(0x18cf98, 0x18d03c)]
+        spans['0024'] = [(0x1920bc, 0x1920dc), (0x192e34, 0x192ebc), (0x193a84, 0x193b1c),
+                         (0x193c88, 0x193d40)]
+        spans['002B'].append((0x1af104, 0x1af14c))
+        spans['002D'].append((0x1b4444, 0x1b447c))
 
     def replay_unit(unit, intervals):
         source = (raw / f'unit_{unit}.cpp').read_text()
@@ -194,6 +227,8 @@ def test_retail_field_movement(tmp_path, monkeypatch):
                 '    default: invalid_entry(c);\n    }\n' + jumped + '}\n')
 
     declarations = ''.join(f'void unit_{unit}(Cpu&, unsigned, unsigned);\n' for unit in spans)
+    if hotaru:
+        declarations += 'void unit_000E(Cpu&, unsigned, unsigned);\nvoid unit_0025(Cpu&, unsigned, unsigned);\n'
     original = ('namespace original {\nusing namespace ps2;\n' + declarations +
         '[[noreturn]] void invalid_entry(Cpu& c) { throw std::runtime_error("unexpected retail movement entry "'
         ' + std::to_string(c.pc)); }\n'
@@ -206,10 +241,12 @@ def test_retail_field_movement(tmp_path, monkeypatch):
         '}\n' +
         ''.join(replay_unit(unit, intervals) for unit, intervals in spans.items()) + '}\n')
     template = (ROOT / 'tests/input/field_movement_oracle.cpp.in').read_text()
+    if hotaru:
+        template = template[:template.index('int main(int argc')] + Path(__file__).with_name('hotaru_refusal.cpp.in').read_text()
     src = tmp_path / 'field-motion-retail.cpp'
     src.write_text(template.replace('@ORIGINAL_UNITS@', original)
                    .replace('@RULES@', movement.native_rules_source(rules)))
-    cpp_consumer(src, tmp_path, elf, avx=True)
+    cpp_consumer(src, tmp_path, elf, *extra_args, avx=True, extra_sources=extra_sources)
 
 
 def test_field_retail_projection(tmp_path):

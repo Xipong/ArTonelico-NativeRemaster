@@ -27,7 +27,7 @@ BUILD_INPUTS = (
     'tools/instrument_scene_units.py', 'tools/instrument_field_rooms.py', 'tools/instrument_display_units.py', 'tools/instrument_hip_texture_units.py', 'tools/instrument_native_capture_units.py',
     'tools/instrument_battle_targets.py',
     'tools/instrument_battle_initiative.py',
-    'tools/instrument_battle_admission.py',
+    'tools/instrument_battle_admission.py', 'tools/instrument_battle_effect_identity.py',
     'tools/instrument_battle_pointer_units.py', 'tools/instrument_fastboot_units.py', 'tools/input_source_profiles.py',
     'config/native-resource-profile.json',
 )

@@ -28,6 +28,7 @@ import instrument_field_rooms as field_rooms
 import instrument_battle_targets as battle_targets
 import instrument_battle_initiative as battle_initiative
 import instrument_battle_admission as battle_admission
+import instrument_battle_effect_identity as battle_effect_identity
 import instrument_field_movement as field_movement
 from instrument_fastboot_units import plain_path, read_inputs, load_binding, sha
 
@@ -644,6 +645,7 @@ def validate(files, elf):
     battle_targets.verify(files, image)
     battle_initiative.verify(files, image)
     battle_admission.verify(files, image)
+    battle_effect_identity.verify(files, image)
     for owner, lo, hi, aot_hash, elf_hash in CAPTURE_SPANS:
         if sha(block(files[owner].decode(),lo,hi).encode())!=aot_hash or sha(image.read(lo,hi-lo))!=elf_hash:
             raise ValueError('scene capture complete source/ELF drift')
@@ -772,6 +774,9 @@ RESOURCE_HOOKS = {f"{LOADER['loader_start']:08X}":'select the installed logical 
        for _, lo, _, _, _ in ACTOR_MEMBERSHIP_SPANS},
     **{f'{pc:08X}':'first matching actor in native registration order' for pc in SCENE_QUERIES},
     '001C7934':'native NPC interaction search and action setup after original room-trigger priority',
+    '001E192C':'complete the admitted battle action for the same actor across roster replacement',
+    '00213CE0':'keep the scheduled effect recipient across synchronous combatant replacement',
+    '002161D4':'keep the summoner when selecting and issuing additional reinforcements',
     '001E3C00':'reserve reward eligibility excludes actors already awarded for battle participation',
     '001E1B5C':'native battle target lists, selection, committed effects and target plan lifetime',
     '001E7710':'native battle initiative, turn admission, forced actions and turn display state',
@@ -992,6 +997,8 @@ def instrument(folder, output, elf, binding=None, *, runtime=None):
         transformed[unit] = battle_initiative.instrument(transformed[unit].decode(), unit).encode()
     for unit in battle_admission.SPANS:
         transformed[unit] = battle_admission.instrument(transformed[unit].decode(), unit).encode()
+    for unit in battle_effect_identity.SPANS:
+        transformed[unit] = battle_effect_identity.instrument(transformed[unit].decode(), unit).encode()
     battle_result_owner = 'unit_0038.cpp'
     transformed[battle_result_owner] = instrument_battle_result_roster(
         transformed[battle_result_owner].decode(), collision_image).encode()

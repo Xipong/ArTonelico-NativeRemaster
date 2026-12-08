@@ -353,6 +353,7 @@ jobs:
               tests/test_leaf_wallet.py
               tests/test_rest_talk_history.py
               tests/test_battle_result_roster.py
+              tests/test_battle_reinforcement.py
               tests/test_hotaru_story_party.py
               tests/test_shurelia_school.py
               tests/test_items_mouse_effects.py

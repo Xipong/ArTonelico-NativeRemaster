@@ -91,6 +91,7 @@ unsigned compare_event(const std::filesystem::path &directory, unsigned id) {
           "event activation must consume the resource already prepared for its size");
 
     const auto address = ld32(descriptor + 8);
+    const std::vector<std::uint8_t> loaded(g_ram + raw, g_ram + raw + payload.size());
     st16(descriptor + 1440, id);
     auto old = caller(address, campaign_link);
     retail_link_labels(old);
@@ -107,7 +108,7 @@ unsigned compare_event(const std::filesystem::path &directory, unsigned id) {
     old = caller(address, substitute_return);
     retail_substitute_variables(old);
     const std::vector<std::uint8_t> original(g_ram + raw, g_ram + raw + payload.size());
-    copy_to_ram(raw, payload.data(), payload.size());
+    copy_to_ram(raw, loaded.data(), loaded.size());
     st32(stack + 16, campaign_start);
     native = caller(address, substitute_return);
     native_substitute_variables(native);

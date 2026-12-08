@@ -42,7 +42,23 @@ def test_level_five_school_offer(raw_aot, tmp_path, fixed):
     # Observe the ID passed into EVD loading; running dialogue needs the entire PLAYER.
     launch = ('L_00196030:\n    extern int launched; launched = c.r[4].sw[0];\n'
               '    c.pc = c.r[31].w[0];\nL_00196034:\n')
+    card = (raw_aot / 'unit_000E.cpp').read_text()
+    checksum = (raw_aot / 'unit_000F.cpp').read_text()
+    memory = (raw_aot / 'unit_00B5.cpp').read_text()
+
+    def host_return(pc, name, body):
+        return (name, f'L_{pc:08X}:\n{body}\nc.pc = c.r[31].w[0];\nL_{pc+4:08X}:\n', pc + 4)
+
     cpp = source(raw_aot, transform, {
+        0x13b494: ('write_save', card, 0x13b584),
+        0x13b708: ('read_save', card, 0x13b85c),
+        0x13b350: ('section_offset', card, 0x13b380),
+        0x13c7b0: ('checksum', checksum, 0x13c804),
+        0x3d5acc: ('copy_section', memory, 0x3d5b7c),
+        0x100388: host_return(0x100388, 'allocate', 'c.r[2].w[0] = 0x1a00000;'),
+        0x143538: host_return(0x143538, 'pre_load', ''),
+        0x3d5b7c: host_return(0x3d5b7c, 'clear_buffer',
+                              'std::memset(g_ram + c.r[4].w[0], c.r[5].w[0], c.r[6].w[0]);'),
         0x196030: ('event_load', launch, 0x196034),
         0x1978c0: ('dive_entry_events', event, 0x1978ec),
         0x197a78: ('index_events', event, 0x197c3c),
@@ -73,6 +89,10 @@ def test_level_five_school_offer(raw_aot, tmp_path, fixed):
     cpp += f'constexpr bool fixed = {str(fixed).lower()};\n'
     cpp += r"""
 int launched;
+namespace ps2 {
+void slow_ld128(unsigned, Reg128&) { throw std::runtime_error("save read outside guest RAM"); }
+void slow_st128(unsigned, const Reg128&) { throw std::runtime_error("save write outside guest RAM"); }
+}
 void done(unsigned event, bool value) { st8(0xd05fc8 + 8 * event, value); }
 
 int enter_dive(unsigned heroine) {
@@ -144,12 +164,23 @@ int main(int argc, char** argv) {
         writer.r[20].w[0] = 0;
         st32(0x1710000, 0x7ffff044); st32(0x1710004, 823); st32(0x1710008, 0);
         flag_command(writer);
-        // Round-trip the retail save section containing all event records.
+        // Save all 38 sections, wipe the event history, then reload through the retail checksum.
         unsigned history = ld32(0x58ede8), size = ld32(0x58edec);
         check(history == 0xd05fc8 && size == 976 * 8, "event history save descriptor");
-        std::vector<unsigned char> saved(g_ram + history, g_ram + history + size);
+        Cpu card{};
+        card.r[29].w[0] = 0x1850000;
+        card.r[28].w[0] = 0x1808000;
+        card.budget = 10000000;
+        unsigned save_size = 0;
+        for (unsigned i = 0; i < 38; ++i) save_size += ld32(0x58ed58 + i * 12 + 4);
+        st32(card.r[28].w[0] - 30744, save_size);
+        write_save(card, 0);
+        check(card.r[2].w[0] == 0x1a00000, "retail save writer returned the allocated buffer");
         std::memset(g_ram + history, 0, size);
-        std::memcpy(g_ram + history, saved.data(), size);
+        card.r[4].w[0] = 0x1a00000;
+        card.r[5].w[0] = save_size;
+        read_save(card, 0);
+        check(card.r[2].w[0] == 0, "retail save reader validated the checksum and restored the sections");
         check((enter_dive(heroine) == static_cast<int>(missing)) == fixed,
               "dive entry selects the missing ring after the failed chapel");
         check(!admit(first, 28, first == 818 ? 1 : 2), "first guardian cannot reward twice");

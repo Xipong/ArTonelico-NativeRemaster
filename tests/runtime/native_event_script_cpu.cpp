@@ -105,6 +105,17 @@ void compare_event(const std::filesystem::path &root, unsigned id) {
     check(original.pc == 0x196014, "original parser did not reach the continuation");
     check(original.r[17].w[0] == raw + payload.size(), "original parser did not consume the complete EVD");
 
+    if (id == 433) {
+        const auto words = ld32(descriptor + 8);
+        check(ld32(words + 43 * 4) == 0x7ffff084 && ld32(words + 44 * 4) == std::uint32_t(-5) &&
+              ld32(words + 45 * 4) == 15 && ld32(words + 46 * 4) == 20 && ld32(words + 47 * 4) == 0x7ffff0ac,
+              "expected original power-plant refusal's relative jump");
+        // Only the target and relative/absolute addressing mode may change.
+        st32(words + 44 * 4, 270);
+        st32(words + 45 * 4, 230);
+        st32(words + 46 * 4, 40);
+        st32(words + 47 * 4, 0x7ffff0b1);
+    }
     Snapshot bytes(raw, payload.size()), desc(descriptor, descriptor_bytes);
     Snapshot lines(records, capacity * record_bytes);
     auto native = prepare();

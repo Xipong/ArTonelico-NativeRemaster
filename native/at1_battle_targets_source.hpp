@@ -45,6 +45,21 @@ inline std::uint32_t resolve(std::uint32_t owner, int id) {
     return 0;
 }
 
+// Dense roster removal can move a live actor while a nested battle action is
+// running. The effect scheduler's 23 rows are keyed by instance ID.
+inline std::uint32_t current_actor(std::uint32_t owner, int id, std::uint32_t previous) {
+    if (id < 0) return 0;
+    if (previous && ld8(previous + 35817) && ld32(previous + 36) == unsigned(id))
+        return previous;
+    return resolve(owner, id);
+}
+
+inline std::uint32_t effect_recipient(std::uint32_t lane, std::uint32_t previous) {
+    const auto owner = ld32(battle_pointer);
+    const auto id = (lane - (owner + 0xcd920u)) / 2768u;
+    return current_actor(owner, id, previous);
+}
+
 inline Combatant read_combatant(std::uint32_t address) {
     return {
         Id(ld16(address + 36)), std::int32_t(ld32(address + 32)), ld8(address + 35815),
