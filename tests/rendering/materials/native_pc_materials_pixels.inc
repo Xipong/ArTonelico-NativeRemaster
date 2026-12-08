@@ -1033,6 +1033,75 @@ void check_triangle_slices() {
     }
 }
 
+// The driver creates an otherwise identical pipeline with the general Model VS
+// in the reference process. Exercise the actual mesh packing and both pose
+// bindings; the caller compares every RGBA8, R32 and D32 pixel via SHA-256.
+void unlit_triangle_planes() {
+    using Topology=scene_source::WorldTopology;
+    const bool supports_indirect=g_gpu.world_indirect;
+    for (bool indirect:{false,true}) {
+        if (indirect && !supports_indirect) continue;
+        g_gpu.world_indirect=indirect;
+        for (unsigned program:{6u,7u,9u,10u}) for (auto topology:{Topology::triangles,Topology::strip,Topology::fan}) {
+            initialize(PSMCT32,width,height,PSMZ16);
+            Layer layer;
+            layer.z=597.f;layer.dx=37.f;layer.linear=true;
+            layer.alpha_test=true;layer.reference=20;
+            layer.image=at1_tim2_transfer::kNativeSourceBit|0x5249474944ull;
+            layer.texels={0xf17653a2u,0x6895ef92u,0x8bde538du,0xf9bf82e2u};
+            auto item=recipe(layer,PSMCT32,0x5249+32*program+unsigned(topology),PSMZ16);
+            item.source.prim=(item.source.prim&~7u)|unsigned(topology);
+            if (program==7 || program==9) item.source.prim&=~8u;
+            item.state.prim=item.source.prim;
+            item.source.uv_transform={-.875f,1.4375f,1.125f,-.1875f};
+            auto mesh=std::make_shared<scene_source::WorldGeometry>(*item.source.geometry);
+            mesh->topology=topology;
+            if (topology!=Topology::triangles) {
+                mesh->count=4;
+                const auto quad=mesh->vertices;
+                mesh->vertices[2]=topology==Topology::strip ? quad[2] : quad[4];
+                mesh->vertices[3]=topology==Topology::strip ? quad[4] : quad[2];
+            }
+            for (unsigned i=0;i<mesh->count;++i) {
+                auto &v=mesh->vertices[i];
+                v.local[0]+=.1875f;v.local[1]+=.3125f;
+                v.local[2]+=.5f*i;
+                v.extra={i%2 ? -17.9375f : float(i*9)+27.125f,280.75f-i*11,93.f+i*7,40.f+i*23.5f};
+                v.q=1.f+.03125f*i;
+            }
+            item.source.geometry=mesh;
+            auto model=std::make_shared<scene_source::WorldModelState>();
+            model->program=program;model->camera=model->normal=identity;
+            model->camera[0][3]=.0009765625f;model->camera[1][3]=.00048828125f;
+            model->clip={0,0,0,1000000};model->color={.625f,1.25f,.75f,1.125f};
+            model->eye={.34375f,-.21875f,0,0};
+            item.source.program=std::move(model);
+            queue(item);
+            unlit_triangle_draws={};
+            measure_world=true;
+            const auto encoder=encode();
+            measure_world=false;
+            auto &target=*SC.gen;
+            target.depth_owner->ensure_integer(encoder,width,height,target.depth);
+            const auto pixels=read(encoder,target.color,target.depth,width,height,target.depth_owner->integer);
+            need(unlit_triangle_draws[indirect]>0,"expected unlit triangle vertex entry was executed");
+            need(std::ranges::count(pixels.color,background)<int(width*height-16) &&
+                 std::ranges::any_of(pixels.exact,[](auto value){return value!=0;}),
+                 "unlit HiP triangle covers color and depth pixels");
+            std::printf("UNLIT_TRIANGLE program=%u topology=%u indirect=%d",program,unsigned(topology),indirect);
+            const auto print_plane=[](const char *name,const auto &words) {
+                const auto bytes=std::as_bytes(std::span(words));
+                const auto digest=::at1::identity::sha256({reinterpret_cast<const std::uint8_t *>(bytes.data()),bytes.size()});
+                std::printf(" %s=",name);
+                for (auto byte:digest) std::printf("%02x",unsigned(byte));
+            };
+            print_plane("rgba8",pixels.color);print_plane("r32",pixels.exact);print_plane("d32",pixels.depth);
+            std::putchar('\n');
+        }
+    }
+    g_gpu.world_indirect=supports_indirect;
+}
+
 void map_ordered_feedback(bool benchmark_tiled=false) {
     if (!benchmark_tiled) check_triangle_slices();
     struct LayerValue { unsigned color,z; int dx,dy; };

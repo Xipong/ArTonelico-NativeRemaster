@@ -23,6 +23,9 @@
 namespace {
 bool measure_world{};
 bool pc_track_materials{};
+bool check_unlit_triangles{},reference_unlit_triangles{};
+std::unordered_map<At1VkRenderPipeline,bool> unlit_triangle_programs;
+std::array<unsigned,2> unlit_triangle_draws{};
 unsigned pc_material_draws{};
 std::unordered_set<At1VkRenderPipeline> pc_material_pipelines,stock_unlit_pipelines;
 unsigned stock_unlit_draws{};
@@ -321,6 +324,10 @@ static bool drew_general_map_feedback{};
 static void witness_map_feedback_draw(const At1VkRenderDrawState *state) {
     if (!measure_world || !state || !state->pipeline) return;
     stock_unlit_draws+=stock_unlit_pipelines.contains(state->pipeline);
+    if (check_unlit_triangles) {
+        const auto program=unlit_triangle_programs.find(state->pipeline);
+        if (program!=unlit_triangle_programs.end()) ++unlit_triangle_draws[program->second];
+    }
     const auto &gpu=ps2::renderer::gpu::hw::g_gpu;
     drew_general_map_feedback|=state->pipeline==gpu.map_ordered_pipeline || state->pipeline==gpu.unlit_ordered_pipeline;
     world_stock_feedback_draws+=state->pipeline==gpu.map_ordered_stock || state->pipeline==gpu.unlit_ordered_stock;
@@ -414,6 +421,19 @@ extern "C" At1VkRenderPipeline __real_at1VkDeviceCreateRenderPipeline(
 extern "C" At1VkRenderPipeline __wrap_at1VkDeviceCreateRenderPipeline(At1VkDevice device,
         const At1VkRenderPipelineDescriptor *desc) {
     if (ps2::renderer::gpu::hw::world_pso_test::refuse_creation(desc)) return nullptr;
+    std::optional<bool> unlit;
+    At1VkRenderPipelineDescriptor comparison{};
+    if (check_unlit_triangles && desc && desc->vertex.entryPoint.data) {
+        const auto &entry=desc->vertex.entryPoint;
+        const std::string_view name(entry.data,entry.length==AT1_VK_STRLEN ? std::strlen(entry.data) : entry.length);
+        if (name=="vs_world_unlit_model") unlit=false;
+        if (name=="vs_world_indirect_unlit_model") unlit=true;
+        if (unlit && reference_unlit_triangles) {
+            comparison=*desc;
+            comparison.vertex.entryPoint={*unlit ? "vs_world_indirect_model" : "vs_world_model",AT1_VK_STRLEN};
+            desc=&comparison;
+        }
+    }
     const auto pipeline=__real_at1VkDeviceCreateRenderPipeline(device,desc);
     if(pipeline && desc && desc->fragment) {
         const auto &entry=desc->fragment->entryPoint;
@@ -423,6 +443,7 @@ extern "C" At1VkRenderPipeline __wrap_at1VkDeviceCreateRenderPipeline(At1VkDevic
         const std::lock_guard lock(pipeline_tracker);
         if (name=="fs_pc_unlit_dual_stock") stock_unlit_pipelines.insert(pipeline);
         else stock_unlit_pipelines.erase(pipeline);
+        if (unlit) unlit_triangle_programs[pipeline]=*unlit;
         if(name.starts_with("fs_pc_")) {
             pc_material_pipelines.insert(pipeline);
         }
@@ -436,6 +457,10 @@ extern "C" At1VkRenderPipeline __wrap_at1VkCreateRasterMaterial(At1VkRenderPipel
     const auto material=__real_at1VkCreateRasterMaterial(program,state);
     if (stock_unlit_pipelines.contains(program)) stock_unlit_pipelines.insert(material);
     else stock_unlit_pipelines.erase(material);
+    if (check_unlit_triangles) {
+        const auto unlit=unlit_triangle_programs.find(program);
+        if (unlit!=unlit_triangle_programs.end()) unlit_triangle_programs[material]=unlit->second;
+    }
     if(pc_material_pipelines.contains(program))pc_material_pipelines.insert(material);
     else pc_material_pipelines.erase(material);
     return material;
@@ -2793,12 +2818,18 @@ int main(int argc,char **argv) try {
         if(fixture=="native-pc-no-dynamic-storage")limited_world_caps=LimitedWorldCaps::dynamic_storage;
         if(fixture=="native-pc-no-indirect")limited_world_caps=LimitedWorldCaps::indirect_feature;
         if(fixture=="native-pc-indirect-minimum")limited_world_caps=LimitedWorldCaps::indirect_minimum;
+        reference_unlit_triangles=fixture=="native-unlit-triangles-reference";
+        check_unlit_triangles=reference_unlit_triangles || fixture=="native-unlit-triangles";
         namespace pso=hw::world_pso_test;
         if(fixture=="native-program-closure")return pso::exercise(false);
         if(fixture=="native-program-immutable-color")return pso::exercise(true);
         if(fixture=="native-program-init-failure")return pso::required_failure();
     }
     need(init(Mode::primary) && g_pc_scene,"headless renderer initialization");
+    if (check_unlit_triangles) {
+        hw::pc_material_test::unlit_triangle_planes();
+        return 0;
+    }
     if(limited_world_caps!=LimitedWorldCaps::none) {
         need(__real_at1VkDeviceHasFeature(g_device,At1VkFeatureName_IndirectFirstInstance),
              "limited-device fixture requires an indirect-capable backing device");

@@ -220,6 +220,16 @@ def main():
                                f'exit {run.returncode}\n{run.stdout}{run.stderr}')
         if fixture in ('native-draw-frame', 'native-draw-physical', 'native-draw-sample'):
             verify_draw_frame(run.stdout, run.stderr)
+        if fixture == 'native-unlit-triangles':
+            reference = subprocess.run([binary, 'native-unlit-triangles-reference'], env=selected,
+                                       capture_output=True, text=True, timeout=120)
+            def planes(result):
+                return [line for line in result.stdout.splitlines() if line.startswith('UNLIT_TRIANGLE ')]
+            observed = planes(run)
+            if (reference.returncode or 'Validation Error' in reference.stderr or
+                    '[at1-vulkan-validation] ERROR:' in reference.stderr or
+                    len(observed) not in (12, 24) or observed != planes(reference)):
+                raise RuntimeError(f'rigid and general Model shaders differ\n{log}\n{reference.stdout}{reference.stderr}')
         if fixture == 'native-map-feedback-bench':
             output.extend(line + '\n' for line in run.stderr.splitlines()
                           if line.startswith(('[gpu] Vulkan:', '[at1-gpu-queue]')))
