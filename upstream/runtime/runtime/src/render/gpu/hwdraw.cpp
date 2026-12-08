@@ -1847,6 +1847,22 @@ struct WorldModelUniform {
     bool operator==(const WorldModelUniform &other) const {return !std::memcmp(this,&other,sizeof(*this));}
 };
 static_assert(sizeof(WorldModelUniform)==640);
+// Several World instances can sample one camera at the same game time. Only
+// its numeric chart feeds P*V; identity, generation and time stay in receipts.
+struct SampledModelCamera {
+    scene_source::Matrix view{},projection{},product{};
+    bool valid{};
+    const scene_source::Matrix &get(const scene_source::Camera &camera) {
+        if(!valid || std::memcmp(&camera.view,&view,sizeof(view)) ||
+           std::memcmp(&camera.projection,&projection,sizeof(projection))) {
+            view=camera.view;projection=camera.projection;
+            product=scene_camera::multiply(projection,view);
+            valid=true;
+        }
+        return product;
+    }
+};
+
 NativeParameterArena<sizeof(WorldModelUniform)/sizeof(std::uint32_t),At1VkBufferUsage_Uniform>
     world_models{"world model parameters"};
 constexpr unsigned floor_polygon_capacity=scene_source::floor_corner_capacity+scene_source::floor_clip_capacity;
@@ -2516,6 +2532,7 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
         return {};
     }
     struct WorldPose {
+        SampledModelCamera model_camera;
         SceneWorldDraw sampled;
         scene_source::Camera camera;
         const scene_source::Camera *view{};
@@ -6284,14 +6301,15 @@ const live::WorldCameraLease *world_camera_parameters(const scene_source::Camera
 }
 
 live::WorldModelUniform world_model_uniform(const scene_source::WorldDraw &source,
-        std::optional<std::int64_t> raster_time={}) {
+        std::optional<std::int64_t> raster_time={},live::SampledModelCamera *camera=nullptr) {
     if(!source.program)return {};
     const auto &p=*source.program;
     live::WorldModelUniform result{{p.program,1,0,0},p.camera,p.normal,p.eye,p.fog,p.clip,p.color,p.coefficients,p.lights,p.light_color,p.blend};
     if(source.visual_normal)result.normal=*source.visual_normal;
     if(source.visual_blend)result.blend=*source.visual_blend;
     if(source.visual || source.visual_updates || source.placement_visual || source.placement_updates) {
-        result.camera=scene_camera::multiply(source.source.camera.projection,source.source.camera.view);
+        result.camera=camera ? camera->get(source.source.camera) :
+            scene_camera::multiply(source.source.camera.projection,source.source.camera.view);
         // Only the gloss programs read the camera position here. The UV
         // programs use the same authored field for their texture offset.
         if (p.program==3 || p.program==4) result.eye=source.source.camera.eye;
@@ -12674,7 +12692,7 @@ std::optional<::at1::vulkan_scene::VisualReuse> OwnedScene::match_paint(const Ow
                 if(&object==&node.source.object && !object.program->uv) {
                     if(&before!=&node.program_state && before!=node.program_state)return {};
                 } else {
-                    const auto program=world_model_uniform(object,time);
+                    const auto program=world_model_uniform(object,time,&pose.model_camera);
                     if(program.reads_uv_buffer() || program!=before)return {};
                 }
             }
@@ -13467,7 +13485,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             const auto &sample=saved ? saved->draw() : sample_world(pose,*world,node,game_time_ns,bool(physical));
             std::optional<WorldModelUniform> computed_program;
             const bool source_program=sample.object.program && !sample.object.program->uv && &sample==&node.source;
-            if(sample.object.program && !source_program)computed_program=world_model_uniform(sample.object,game_time_ns);
+            if(sample.object.program && !source_program)computed_program=world_model_uniform(sample.object,game_time_ns,&pose.model_camera);
             const auto &program=source_program ? node.program_state : computed_program ? *computed_program : empty_program;
             const auto &object=sample.object;
             if(program.reads_uv_buffer())can_reuse=false;
