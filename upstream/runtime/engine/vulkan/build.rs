@@ -197,6 +197,8 @@ const PROGRAMS: &[(&str, &[Entry])] = &[
         Entry { name: "vs_world_indirect_model", stage: "Vertex", file: "world_indirect_model.vert",
             bindings: &[(0,0,"STORAGE_BUFFER"), (0,1,"STORAGE_BUFFER"), (0,9,"UNIFORM_BUFFER"),
                         (0,10,"STORAGE_BUFFER"), (0,11,"STORAGE_BUFFER"), (1,3,"STORAGE_BUFFER"), (1,4,"STORAGE_BUFFER"), (1,5,"STORAGE_BUFFER")] },
+        Entry { name: "vs_paired_world", stage: "Vertex", file: "paired_world.vert",
+            bindings: &[(0,2,"UNIFORM_BUFFER"),(0,9,"UNIFORM_BUFFER"),(0,10,"STORAGE_BUFFER")] },
         Entry { name: "vs_world_indirect_unlit_model", stage: "Vertex", file: "world_indirect_unlit_model.vert",
             bindings: &[(0,0,"STORAGE_BUFFER"), (0,1,"STORAGE_BUFFER"), (0,9,"UNIFORM_BUFFER"),
                         (0,10,"STORAGE_BUFFER"), (0,11,"STORAGE_BUFFER"), (1,3,"STORAGE_BUFFER"), (1,4,"STORAGE_BUFFER"), (1,5,"STORAGE_BUFFER")] },

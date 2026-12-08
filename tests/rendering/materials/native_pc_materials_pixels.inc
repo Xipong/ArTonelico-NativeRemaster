@@ -920,7 +920,7 @@ void stock_model_address_pixels(bool ordered=false) {
                 scene_restore_surface_values({std::move(seed)});
                 publish(layer);
             }
-            const auto shared_before=paired_repeat_draws[1];
+            const auto shared_before=paired_repeat_draws[1],prepared_before=prepared_vertex_draws[1];
             const auto before=stock_unlit_draws,covered_before=covered_field_draws,repeat_before=covered_repeat_draws;
             queue(item);measure_world=true;
             const auto encoder=encode(!fractional);
@@ -930,6 +930,9 @@ void stock_model_address_pixels(bool ordered=false) {
                 if (g_gpu.paired_roster_layout && g_gpu.world_indirect && g_gpu.pc_dual_source && g_gpu.map_ordered_local)
                     need((paired_repeat_draws[1]!=shared_before)==(id==6 && !mu && !mv && !fractional),
                          "shared paired pipeline admits exact coverage and preserves fractional D32 fallback");
+                if (g_gpu.paired_vertex_layout && g_gpu.world_indirect && g_gpu.pc_dual_source && g_gpu.map_ordered_local)
+                    need((prepared_vertex_draws[1]!=prepared_before)==(id==6 && !mu && !mv && !fractional),
+                         "the prepared vertex buffer executes the admitted material mode");
                 need((covered_repeat_draws!=repeat_before)==(id==6 && !mu && !mv),
                     "repeat coverage selects the exact unlit model and texture address family");
             }
@@ -1001,11 +1004,22 @@ void repeat_modulate_pixels(unsigned depth_format) {
             v.q=.75f+.0625f*i;
         }
         item.source.geometry=mesh;
+        bool expect_fallback=false,ambiguous_color=false;
         const auto draw=[&](unsigned id) {
             auto m=std::make_shared<scene_source::WorldModelState>();
             m->program=id;m->camera=m->normal=identity;m->clip={0,0,0,1000000};m->color={1,1,1,1};
+            if (id==7 || id==9 || id==10) {
+                m->camera[0][3]=0.00017f;m->camera[1][3]=-.00006f;
+                m->eye={.079f,-.127f,0,0};m->color={1.01f,.87f,.92f,1.25f};
+                if (ambiguous_color)m->color[0]=1.f+0x1p-23f;
+                if (id==10) {
+                    auto expression=std::make_shared<scene_source::WorldUvExpression>();
+                    expression->literal={std::bit_cast<unsigned>(.321f),std::bit_cast<unsigned>(-.139f)};
+                    m->uv=std::make_shared<scene_source::WorldUvValue>();m->uv->source=expression;
+                }
+            }
             item.source.program=m;item.source.instance=0x524500+id;
-            const auto before=repeat_modulate_draws,shared_before=paired_repeat_draws[0];
+            const auto before=repeat_modulate_draws,shared_before=paired_repeat_draws[0],prepared_before=prepared_vertex_draws[0];
             const auto node=queue(item);measure_world=true;
             const auto encoder=encode();
             measure_world=false;
@@ -1022,11 +1036,17 @@ void repeat_modulate_pixels(unsigned depth_format) {
                     need(!can_use_stock_level_zero(alternate),"active mip policy keeps the full sampler");
                 }
             }
+            // The original rigid chart also selects the device model path when
+            // this recording thread uses a different rounding direction.
+            const bool rigid=std::fegetround()==FE_TONEAREST;
             if (g_gpu.paired_roster_layout && g_gpu.world_indirect && g_gpu.pc_dual_source && g_gpu.map_ordered_local)
-                need((paired_repeat_draws[0]!=shared_before)==(id==6 && depth_format==PSMZ16),
+                need((paired_repeat_draws[0]!=shared_before)==(rigid && id!=8 && depth_format==PSMZ16),
                      "shared paired pipeline is limited to the certified ordinary Z16 domain");
+            if (g_gpu.paired_vertex_layout && g_gpu.world_indirect && g_gpu.pc_dual_source && g_gpu.map_ordered_local)
+                need((prepared_vertex_draws[0]!=prepared_before)==(rigid && !expect_fallback && !ambiguous_color && id!=8 && depth_format==PSMZ16),
+                     "the prepared vertex buffer executes the admitted material mode");
             if (g_gpu.world_indirect && g_gpu.pc_dual_source)
-                need((repeat_modulate_draws!=before)==(id==6 && depth_format!=PSMZ32),
+                need((repeat_modulate_draws!=before)==(rigid && id!=8 && depth_format!=PSMZ32),
                      "repeat material uses its native depth domain and keeps full Z32 on the exact path");
             SC.gen->depth_owner->ensure_integer(encoder,width,height,SC.gen->depth);
             return read(encoder,SC.gen->color,SC.gen->depth,width,height,SC.gen->depth_owner->integer);
@@ -1036,6 +1056,160 @@ void repeat_modulate_pixels(unsigned depth_format) {
              std::ranges::equal(std::as_bytes(std::span(actual.depth)),std::as_bytes(std::span(ref.depth))) &&
              std::ranges::count(actual.color,background)<int(width*height-16),
              "repeated 128x128 indexed model and untextured tint match general RGBA8/R32/D32");
+        if (g_gpu.paired_vertex_layout && depth_format==PSMZ16 && texture==Texture::mixed && blend==Blend::replace) {
+            for (unsigned id:{7u,9u,10u}) {
+                const auto layout=std::exchange(g_gpu.paired_vertex_layout,nullptr);
+                const auto old=draw(id);
+                g_gpu.paired_vertex_layout=layout;
+                const auto expanded=draw(id);
+                need(old.color==expanded.color && old.depth==expanded.depth && old.exact==expanded.exact &&
+                     std::ranges::count(expanded.color,background)<int(width*height-16),
+                     "prepared vertices preserve clip W, Gouraud color gain and dynamic UV dependencies");
+            }
+            if (g_gpu.world_indirect && g_gpu.pc_dual_source && g_gpu.map_ordered_local) {
+                using Topology=scene_source::WorldTopology;
+                const auto original_prim=item.source.prim;
+                for (auto topology:{Topology::triangles,Topology::strip,Topology::fan}) {
+                    auto geometry=std::make_shared<scene_source::WorldGeometry>(*mesh);
+                    geometry->topology=topology;
+                    // The strip omits one leading and two interior triangles.
+                    // Its first survivor retains the odd original winding.
+                    const auto corners=topology==Topology::triangles ? std::vector<unsigned>{0,0,1,0,1,2,3,4,5} :
+                        topology==Topology::strip ? std::vector<unsigned>{0,0,2,1,4,4,2,0,1} : std::vector<unsigned>{0,0,1,4,2};
+                    geometry->count=unsigned(corners.size());
+                    for (unsigned i=0;i<geometry->count;++i) {
+                        auto &v=geometry->vertices[i];v=mesh->vertices[corners[i]];
+                        v.extra={40.f+7*i,72.f+11*i,153.f-3*i,65.f+9*i};
+                        v.uv={float(i)/8,1.f-float(i)/7};
+                    }
+                    item.source.geometry=geometry;
+                    item.source.prim=(original_prim&~7u)|unsigned(topology);item.state.prim=item.source.prim;
+                    ++item.source.resource;
+                    const auto layout=std::exchange(g_gpu.paired_vertex_layout,nullptr);
+                    const auto resident=draw(6);
+                    g_gpu.paired_vertex_layout=layout;
+                    const auto before=prepared_vertex_draws[0];const auto prepared=draw(6);
+                    need(prepared_vertex_draws[0]>before && resident.color==prepared.color &&
+                         resident.exact==prepared.exact && resident.depth==prepared.depth &&
+                         std::ranges::count(prepared.color,background)<int(width*height-16),
+                         "prepared vertices preserve visible original list, strip and fan ordinals in all three planes");
+                }
+                item.source.geometry=mesh;item.source.prim=item.state.prim=original_prim;
+                ++item.source.resource;
+            }
+            const auto draw_group=[&](bool batched) {
+                auto saved=g_gpu.paired_vertex_layout;
+                if (!batched)g_gpu.paired_vertex_layout=nullptr;
+                const auto before=prepared_vertex_draws[0];
+                for (unsigned i=0;i<9;++i) {
+                    auto member=item;
+                    member.source.instance=0x5ac000u+i;
+                    member.source.resource=0x5ac100u+i;
+                    auto geometry=std::make_shared<scene_source::WorldGeometry>(*mesh);
+                    geometry->count=(i&1) ? 3 : 6;
+                    for (auto &v:geometry->vertices) {
+                        v.local[0]+=float(i%4);
+                        v.extra[0]+=float(i*7);
+                    }
+                    member.source.geometry=geometry;
+                    member.source.model[3][0]=float(i<4 ? 4 : 9);
+                    queue(member);
+                }
+                measure_world=true;
+                const auto encoder=encode();
+                measure_world=false;
+                if (batched) need(prepared_vertex_draws[0]-before==2,
+                    "two consecutive exact poses merge nine distinct prepared meshes into two native draws");
+                g_gpu.paired_vertex_layout=saved;
+                SC.gen->depth_owner->ensure_integer(encoder,width,height,SC.gen->depth);
+                return read(encoder,SC.gen->color,SC.gen->depth,width,height,SC.gen->depth_owner->integer);
+            };
+            if (g_gpu.world_indirect && g_gpu.pc_dual_source) {
+                const auto expected=draw_group(false),grouped=draw_group(true);
+                need(grouped.color==expected.color && grouped.depth==expected.depth && grouped.exact==expected.exact,
+                    "merged material groups retain RGBA8, R32 and D32 at each of the two poses");
+            }
+            if (g_gpu.world_indirect && g_gpu.pc_dual_source) {
+                auto winding=std::make_shared<scene_source::WorldGeometry>(*mesh);
+                winding->count=9;winding->vertices.resize(9);
+                winding->vertices[6]=mesh->vertices[0];winding->vertices[7]=mesh->vertices[2];
+                winding->vertices[8]=mesh->vertices[1];
+                item.source.geometry=winding;item.source.resource+=10;
+                const auto original=std::exchange(g_gpu.paired_vertex_layout,nullptr);
+                const auto all=draw(6);
+                g_gpu.paired_vertex_layout=original;
+                std::vector<unsigned> sizes;captured_prepared_sizes=&sizes;
+                const auto culled=draw(6);
+                captured_prepared_sizes=nullptr;
+                need(sizes==std::vector<unsigned>{6} && all.color==culled.color &&
+                     all.depth==culled.depth && all.exact==culled.exact,
+                     "the rejected winding consumes no prepared vertices and no pixels change");
+            }
+            if (g_gpu.world_indirect && g_gpu.pc_dual_source) {
+                auto colored=std::make_shared<scene_source::WorldGeometry>(*mesh);
+                for(auto &v:colored->vertices)v.extra[0]=1.f-0x1p-23f;
+                item.source.geometry=colored;item.source.resource+=20;ambiguous_color=true;
+                const auto original=std::exchange(g_gpu.paired_vertex_layout,nullptr);
+                const auto reference=draw(9);
+                g_gpu.paired_vertex_layout=original;
+                const auto fallback=draw(9);
+                need(reference.color==fallback.color && reference.depth==fallback.depth && reference.exact==fallback.exact,
+                     "a gain crossing the signed-byte conversion step keeps the original device arithmetic");
+                ambiguous_color=false;
+            }
+            if (g_gpu.world_indirect && g_gpu.pc_dual_source) {
+                auto distant=std::make_shared<scene_source::WorldGeometry>(*mesh);
+                for (auto &v:distant->vertices)v.local[2]=0x1p28f;
+                item.source.geometry=distant;item.source.resource+=30;expect_fallback=true;
+                const auto original=std::exchange(g_gpu.paired_vertex_layout,nullptr);
+                const auto reference=draw(6);
+                g_gpu.paired_vertex_layout=original;
+                const auto fallback=draw(6);
+                need(reference.color==fallback.color && reference.depth==fallback.depth && reference.exact==fallback.exact,
+                     "out-of-domain GS fixed-point conversion retains the original device arithmetic");
+                expect_fallback=false;
+            }
+            {
+                const auto original_rounding=std::fegetround();
+                if (std::fesetround(FE_DOWNWARD)==0) {
+                    const auto saved=std::exchange(g_gpu.paired_vertex_layout,nullptr);
+                    const auto expected=draw(7);
+                    g_gpu.paired_vertex_layout=saved;
+                    expect_fallback=true;
+                    const auto actual=draw(7);
+                    expect_fallback=false;
+                    std::fesetround(original_rounding);
+                    need(expected.color==actual.color && expected.depth==actual.depth && expected.exact==actual.exact,
+                         "non-default host rounding retains the device projection and all depth samples");
+                }
+            }
+            expect_fallback=true;
+            auto large=std::make_shared<scene_source::WorldGeometry>(*mesh);
+            constexpr unsigned count=22005;
+            large->count=count;large->vertices.resize(count);
+            for (unsigned i=6;i<count;++i) {
+                large->vertices[i]=mesh->vertices[i%3];
+                large->vertices[i].local[0]+=float(1000+i/3);
+            }
+            {
+                auto sparse=std::make_shared<scene_source::WorldGeometry>(*mesh);
+                sparse->count=60003;sparse->vertices.resize(sparse->count,mesh->vertices[0]);
+                item.source.geometry=sparse;item.source.resource+=50;
+                const auto saved=std::exchange(g_gpu.paired_vertex_layout,nullptr);
+                const auto expected=draw(7);
+                g_gpu.paired_vertex_layout=saved;
+                const auto actual=draw(7);
+                need(expected.color==actual.color && expected.depth==actual.depth && expected.exact==actual.exact,
+                     "sparse geometry bounds per-corner storage and keeps the original three attachment planes");
+            }
+            item.source.geometry=large;item.source.resource+=100;
+            const auto layout=std::exchange(g_gpu.paired_vertex_layout,nullptr);
+            const auto old=draw(7);
+            g_gpu.paired_vertex_layout=layout;
+            const auto fallback=draw(7);
+            need(old.color==fallback.color && old.depth==fallback.depth && old.exact==fallback.exact,
+                 "large meshes retain the original raster path and do not allocate a partial vertex stream");
+        }
     }
     std::puts("PASS indirect repeated indexed materials preserve stock modulation, tints, blend and Z.");
 }
@@ -1459,7 +1633,7 @@ void rigid_connector_planes() {
     using Topology=scene_source::WorldTopology;
     if (!g_gpu.world_indirect) return;
     for (auto topology:{Topology::triangles,Topology::strip,Topology::fan}) {
-        const auto draw=[&](bool indirect) {
+        const auto draw=[&](bool indirect,bool empty=false) {
             g_gpu.world_indirect=indirect;
             initialize(PSMCT24,width,height,PSMZ16);
             Layer layer;layer.dx=53.f;
@@ -1470,7 +1644,7 @@ void rigid_connector_planes() {
             const auto original=mesh->vertices;
             // The strip's first survivor has odd source parity. Its two later
             // survivors and the fan continue to address original UV/color indices.
-            const std::vector<unsigned> corners=topology==Topology::triangles ?
+            const std::vector<unsigned> corners=empty ? std::vector<unsigned>{0,0,0,0} : topology==Topology::triangles ?
                 std::vector<unsigned>{0,0,1,0,1,2,3,4,5} : topology==Topology::strip ?
                 std::vector<unsigned>{0,0,2,1,4,3} : std::vector<unsigned>{0,0,1,4,2};
             mesh->count=unsigned(corners.size());
@@ -1485,20 +1659,30 @@ void rigid_connector_planes() {
             model->program=6;model->camera=model->normal=identity;model->clip={0,0,0,1000000};
             item.source.program=model;
             const auto owner=queue(item);
-            need(owner->mesh->rigid_triangles && owner->mesh->rigid_triangles*3<owner->mesh->count,
+            need((owner->mesh->rigid_triangles==0)==empty && owner->mesh->rigid_triangles*3<owner->mesh->count,
                  "identical rigid XYZ are compacted independently of W and vertex attributes");
             unlit_triangle_draws={};
             measure_world=true;
             const auto encoder=encode();
             measure_world=false;
-            need(unlit_triangle_draws[indirect]>0,"connector fixture executes the chosen rigid triangle entry");
+            need((unlit_triangle_draws[indirect]>0)==!empty,"only a surviving original triangle reaches the vertex shader");
             SC.gen->depth_owner->ensure_integer(encoder,width,height,SC.gen->depth);
             return read(encoder,SC.gen->color,SC.gen->depth,width,height,SC.gen->depth_owner->integer);
         };
-        const auto direct=draw(false),indirect=draw(true);
+        const auto direct=draw(false);
+        const auto layout=std::exchange(g_gpu.paired_vertex_layout,nullptr);
+        const auto indirect=draw(true);
+        g_gpu.paired_vertex_layout=layout;
         need(std::ranges::count(direct.color,background)<int(width*height-16) &&
              direct.color==indirect.color && direct.exact==indirect.exact && direct.depth==indirect.depth,
              "rigid triangle compaction preserves direct RGBA8, R32 and D32 across list, strip and fan");
+        if (topology==Topology::strip) {
+            const auto empty=draw(true,true);
+            need(std::ranges::all_of(empty.color,[](auto color){return color==background;}) &&
+                 std::ranges::all_of(empty.depth,[](float z){return z==0.f;}) &&
+                 std::ranges::all_of(empty.exact,[](auto z){return !z;}),
+                 "a strip with no surviving source ordinal leaves every attachment clear");
+        }
     }
 }
 
@@ -1947,11 +2131,14 @@ void map_ordered_feedback(bool benchmark_tiled=false) {
                 // well as RGB feedback, under point and bilinear filtering.
                 bool different=false;
                 for(int address=0;address<32;++address) {
-                    const auto shared_before=paired_repeat_draws[2];
+                    const auto shared_before=paired_repeat_draws[2],prepared_before=prepared_vertex_draws[2];
                     const auto tested=render_map(true,false,false,false,false,{width,height},address);
                     if (g_gpu.paired_roster_layout && g_gpu.world_indirect && g_gpu.pc_dual_source)
                         need((paired_repeat_draws[2]!=shared_before)==(address==16),
                              "shared paired pipeline handles the exact signed repeat contract");
+                    if (g_gpu.paired_vertex_layout && g_gpu.world_indirect && g_gpu.pc_dual_source && g_gpu.map_ordered_local)
+                        need((prepared_vertex_draws[2]!=prepared_before)==(address==16),
+                             "the prepared vertex buffer executes the admitted material mode");
                     need(world_stock_feedback_draws,"sampled ordered stock map material was drawn");
                     need(bool(world_repeat_over_draws)==(address==16),
                         "only exact bilinear repeat draws select the signed source-over program");
