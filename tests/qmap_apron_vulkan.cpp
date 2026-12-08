@@ -1051,7 +1051,7 @@ void complete_motion_regression() {
     std::cout<<"Complete authored source: exact source seal and ordered foreground coverage across submissions\n";
 }
 
-void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_fan=false,bool panorama=false,bool replacement=false,bool affine=false,unsigned discrete=0,int model_program=-1,unsigned particle=0,bool verify_held_source=false,bool right_panorama=false) {
+void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_fan=false,bool panorama=false,bool replacement=false,bool affine=false,unsigned discrete=0,int model_program=-1,unsigned particle=0,bool verify_held_source=false,bool right_panorama=false,bool partial_panorama=false) {
     using namespace scene_source;
     namespace scene=::at1::vulkan_scene;
     const bool modeled=model_program>=0,skinned=model_program==5,mirrored=particle>=5;
@@ -1070,7 +1070,7 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
         g_hardware_scene_wide=true;
     }
 
-    const auto source=[panorama,affine,particle,right_panorama](double t) {
+    const auto source=[panorama,affine,particle,right_panorama,partial_panorama](double t) {
         Qmap q{};
         q.version=qmap_version;q.kind=qmap_quad;
         q.anchor={-8.375f,1.125f,42.f,1.f};
@@ -1090,10 +1090,14 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
         c.view={Vector{x,0,z,0},Vector{0,1,0,0},Vector{-z,0,x,0},
                 Vector{-x*c.eye[0]+z*c.eye[2],-c.eye[1],-z*c.eye[0]-x*c.eye[2],1}};
         c.projection={Vector{112,0,0,0},Vector{0,98,0,0},Vector{2048,2048,1300,1},Vector{0,0,-2048,0}};
-        if(right_panorama) {
-            // Source X ends between the two wide apertures at about 707.
+        if(right_panorama || partial_panorama) {
+            // The narrow slice occupies the apron but a single reflection
+            // cannot cover its entire remaining width. Its valid coverage
+            // must not disappear as a result.
             q.anchor={0,1.125f,42.f,1.f};
-            q.local={Vector{100,-8,0,1},Vector{145,-8,0,1},Vector{100,8,0,1},Vector{145,8,0,1}};
+            const float lo=right_panorama ? (partial_panorama ? 135.f : 100.f) : -145.f;
+            const float hi=right_panorama ? 145.f : -135.f;
+            q.local={Vector{lo,-8,0,1},Vector{hi,-8,0,1},Vector{lo,8,0,1},Vector{hi,8,0,1}};
             c.axes={Vector{1,0,0,0},Vector{0,1,0,0},Vector{0,0,1,0}};
             c.eye={0,float(t*3.125),0,1};
             c.view={c.axes[0],c.axes[1],c.axes[2],Vector{0,-c.eye[1],0,1}};
@@ -1493,11 +1497,27 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
             const auto left=v[0].x,right=v[1].x,origin=unsigned(c.xyoffset&65535u);
             const bool rectangle=v[2].x==left && v[3].x==right &&
                 v[0].y==v[1].y && v[2].y==v[3].y && v[0].y<v[2].y;
-            const auto logical_right=double(right-origin)/16.0;
-            need(rectangle && (right_panorama ? (logical_right>704. && logical_right<746.) :
-                (left<origin && origin-left<(640u*16+5)/6 && right>origin && 2u*left>=right)),
-                "panorama witness must reach the intended aperture");
-            if(!right_panorama || x_scale==.75f) {
+            const auto logical_left=(double(left)-origin)/16.0;
+            const auto logical_right=(double(right)-origin)/16.0;
+            const auto apron=(double(w)/x_scale-w)*.5;
+            need(rectangle,"panorama witness must project a rectangle");
+            // Build independent geometry only when the authored edge exposes
+            // part of the actual aperture, not based on the production shader.
+            const bool reflection=right_panorama
+                ? logical_right>=w && logical_right<w+apron
+                : logical_left<=0. && logical_left> -apron;
+            if(partial_panorama) {
+                need(reflection && (right_panorama
+                    ? logical_left>w && 2*logical_right-logical_left<w+apron
+                    : logical_right<0. && 2*logical_left-logical_right> -apron),
+                    "narrow panorama witness must leave some uncovered apron");
+            } else if(right_panorama) {
+                need(logical_right>704. && logical_right<746. &&
+                    reflection==(x_scale==.75f),"right panorama aperture witness");
+            } else {
+                need(reflection,"left panorama aperture witness");
+            }
+            if(reflection) {
                 const auto edge=right_panorama ? right : left;
                 for(auto &corner:fan)corner.x=2u*edge-corner.x;
                 render_fan();
@@ -1626,11 +1646,21 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
         const auto depth=probe.read(target->views().depth,w,h);
         if(right_panorama) {
             const unsigned center=(h/2)*w;
-            const auto body=center+560, edge=center+639, ground=center+400;
+            const auto body=center+(partial_panorama ? 600u : 560u);
+            const auto edge=center+(partial_panorama ? 620u : 639u), ground=center+400;
             need(depth[body]==depth[edge] && depth[body]!=depth[ground],
-                 "panorama side must cover the last column at source depth");
+                 "panorama side must retain source depth across its reflected coverage");
             need((rgba[body]>>24)==(rgba[edge]>>24) && (rgba[body]>>24)!=(rgba[ground]>>24),
-                 "panorama side must write the source alpha through the last column");
+                 "panorama side must retain source alpha across its reflected coverage");
+            if(partial_panorama) {
+                need(depth[center+639]==depth[ground] && rgba[center+639]==rgba[ground],
+                     "one short reflection must not stretch to the edge");
+            }
+        }
+        if(partial_panorama && !right_panorama) {
+            const unsigned center=(h/2)*w;
+            need(depth[center+40]==depth[center+20] && depth[center+40]!=depth[center+400],
+                 "left panorama entirely outside the classic aperture must still reflect");
         }
         auto [reference,unused,expected_z]=reference_frame(right_token+1+n++,sample.alpha());
         auto expected_rgba=read_color(reference.color);
@@ -2185,6 +2215,8 @@ int field_regression(std::string_view test) {
         world_qmap_motion_regression(3.f/4,69833,true,true); // authored panorama side is another GPU instance
         world_qmap_motion_regression(3.f/4,69857,true,true,false,false,0,-1,0,false,true); // right panorama apron
         world_qmap_motion_regression(5.f/6,69865,true,true,false,false,0,-1,0,false,true); // narrower frame already covered
+        world_qmap_motion_regression(3.f/4,69873,true,true,false,false,0,-1,0,false,true,true); // short right apron
+        world_qmap_motion_regression(3.f/4,69881,true,true,false,false,0,-1,0,false,false,true); // left panel entirely outside classic aperture
         world_qmap_motion_regression(3.f/4,69841,false,false,true); // retained DDS payload and the original filter
         world_qmap_motion_regression(3.f/4,69849,false,false,false,true); // retail affine camera W=1024 and zoom
         world_qmap_motion_regression(1.f,69901,false,false,false,false,1); // authored logical point cells

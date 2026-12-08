@@ -233,26 +233,27 @@ vec3 world_reflected_xy(vec4 clip) {
     precise vec4 p1=world_clip(world_local_vec4(4u));
     precise vec4 p2=world_clip(world_local_vec4(8u));
     precise vec4 p3=world_clip(world_local_vec4(12u));
-    precise vec2 a=trunc((p0.xy*(1.0/p0.w))*16.0);precise vec2 b=trunc((p1.xy*(1.0/p1.w))*16.0);
-    precise vec2 c=trunc((p2.xy*(1.0/p2.w))*16.0);precise vec2 d=trunc((p3.xy*(1.0/p3.w))*16.0);
-    precise float origin=world_view.xy_kind.x;
+    if(!all(greaterThan(vec4(p0.w,p1.w,p2.w,p3.w),vec4(0.0)))) {return vec3(0.0);}
+    // Use the very same snapped chart as the authored fan. Reflecting
+    // independently rounded coordinates can open a seam at the shared edge.
+    precise vec2 a=world_logical_xy(p0);precise vec2 b=world_logical_xy(p1);
+    precise vec2 c=world_logical_xy(p2);precise vec2 d=world_logical_xy(p3);
+    precise float width=world_view.rect.x;
+    precise float apron=width*0.5*(1.0/world_view.rect.w-1.0);
     bool right=world_view.parameters.z==2.0;
-    precise float classic_right=origin+world_view.rect.x*16.0;
-    precise float aperture_right=origin+world_view.rect.x*8.0*(1.0+1.0/world_view.rect.w);
-    bool left_continuation=a.x<origin && origin-a.x<1707.0 && b.x>origin && 2.0*a.x>=b.x;
-    // Continue only the apron beyond the classic image. The reflected slice
-    // must reach this aperture's edge without a stretch or a second mirror.
-    bool right_continuation=b.x>=classic_right && b.x<aperture_right && 2.0*b.x-a.x>=aperture_right;
-    bool valid=all(greaterThan(vec4(p0.w,p1.w,p2.w,p3.w),vec4(0.0))) &&
-        a.x>=0.0 && a.x<b.x && b.x<=65535.0 && c.x==b.x && d.x==a.x &&
-        (right?right_continuation:left_continuation) &&
-        a.y==b.y && c.y==d.y && a.y<d.y;
-    precise vec2 raw=trunc(clip.xy*(16.0/clip.w));
-    precise float edge=(right?b.x:a.x);
-    precise vec2 xy=(vec2(2.0*edge-raw.x,raw.y)-world_view.xy_kind.xy)/16.0;
-    precise float center=world_view.rect.x*0.5;
-    if(world_view.rect.w!=1.0) {xy.x=fma(xy.x-center,world_view.rect.w,center);}
-    return vec3(xy,(valid?1.0:0.0));
+    // The source-authenticated edge must be outside the classic image and
+    // inside the actual wide aperture. A short reflection still contributes
+    // valid coverage; do not throw away the entire slice when it cannot
+    // reach the outer edge. No stretch or additional reflection is emitted.
+    bool continuation=right ? b.x>=width && b.x<width+apron : a.x<=0.0 && a.x> -apron;
+    precise float origin=world_view.xy_kind.x/16.0;
+    bool valid=continuation && a.x>= -origin && b.x<=65535.0/16.0-origin &&
+        a.x<b.x && c.x==b.x && d.x==a.x && a.y==b.y && c.y==d.y && a.y<d.y;
+    if(!valid) {return vec3(0.0);}
+    precise vec2 raw=world_logical_xy(clip);
+    precise float edge=right ? b.x : a.x;
+    precise vec2 xy=world_aperture(vec2(2.0*edge-raw.x,raw.y));
+    return vec3(xy,1.0);
 }
 
 RasterVertex world_discrete_vertex(uint corner_index, uint primitive, float clip_z, WorldVertexResult first, WorldVertexResult b) {
