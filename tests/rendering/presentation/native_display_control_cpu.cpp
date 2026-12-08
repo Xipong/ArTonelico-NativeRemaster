@@ -14,6 +14,7 @@
 #include "at1_tim2_transfer.hpp"
 #include "render/gpu/gpu.hpp"
 #include "render/queue.hpp"
+#include "render/authored_scene.hpp"
 #include "ps2/state.hpp"
 #include "ps2/at1_session_timing.hpp"
 #include "ps2/native_pointer.hpp"
@@ -95,7 +96,15 @@ SourceProgress flush_until(std::chrono::steady_clock::time_point,std::uint64_t i
     flush_frames.push_back(renderer::input_source_frame() - 1);
     return flush_progress;
 }
-bool draw_authored_scene(at1::effect_author::Group &&,std::uint64_t,std::uint64_t) {std::abort();}
+std::vector<std::pair<std::uint64_t,std::uint64_t>> effect_turns;
+std::shared_ptr<const at1::effect_author::Group> retained_effect;
+bool draw_authored_scene(std::shared_ptr<const at1::effect_author::Group> group,std::uint64_t frame,std::uint64_t serial) {
+    assert(group && frame==551 && serial);
+    effect_turns.emplace_back(frame,serial);
+    if(group->owner!=1)return false;
+    retained_effect=std::move(group);
+    return true;
+}
 void publish_display(const ::at1::display_resources::Turn &turn){published=turn;++publications;}
 void publish_surface(const ::at1::surface_resources::Turn &turn){surface=turn;}
 void restore_display(const ::at1::display_resources::Turn *turn) {
@@ -330,6 +339,37 @@ bool present_source() {
     return shown;
 }
 
+void queued_effects() {
+    auto &ring=queue::render();
+    ring.start(4,true);
+    queue::role()=queue::Role::Emulation;
+    ring.publish_vblank(551);
+    const auto stamp=authored_scene::source_stamp(551);
+    std::array<std::shared_ptr<authored_scene::Receipt>,5> receipts;
+    const at1::effect_author::Pass *source_passes{};
+    for(unsigned i=0;i<receipts.size();++i) {
+        at1::effect_author::Group group;
+        group.owner=i+1;
+        group.passes.emplace_back(at1::effect_author::Clear{});
+        if(!i)source_passes=group.passes.data();
+        const auto target=i==2 ? authored_scene::transport::Stamp{551,stamp.layout+1} : stamp;
+        auto receipt=authored_scene::publish_for_cutover(target,std::move(group));
+        assert(receipt);
+        receipts[i]=std::move(receipt);
+    }
+    assert(gpu::effect_turns.empty());
+    while(!ring.empty())ps2::renderer::render_pending(false,{},1000);
+    assert(receipts[0]->accepted());
+    for(unsigned i=1;i<receipts.size();++i)assert(!receipts[i]->accepted());
+    assert(gpu::effect_turns.size()==4);
+    assert(gpu::effect_turns[0].second==receipts[0]->serial);
+    assert(gpu::effect_turns[1].second==receipts[1]->serial);
+    assert(gpu::effect_turns[2].second==receipts[3]->serial);
+    assert(gpu::effect_turns[3].second==receipts[4]->serial);
+    receipts={};
+    assert(gpu::retained_effect->passes.data()==source_passes);
+}
+
 void queued_capture() {
     display::Owner owner;
     auto resources=owner.initialize(display_owner,scene_source::world_epoch.load(),spec,scanout);
@@ -509,7 +549,8 @@ void queued_capture_ram() {
     const auto storage=std::make_shared<Unmapped>();
     const display::RasterLease raster(storage,reinterpret_cast<const
         ps2::renderer::gpu::hw::CapturedSceneColor *>(storage.get()));
-    const auto first=std::make_shared<Ordered>(), tail=std::make_shared<Ordered>();
+    auto first=std::make_shared<Ordered>(), tail=std::make_shared<Ordered>();
+    std::weak_ptr<Ordered> first_receipt=first,tail_receipt=tail;
     first->result={storage,raster,0,backdrop::tile_bytes};
     tail->result={storage,raster,backdrop::tile_bytes,backdrop::rgb_bytes-backdrop::tile_bytes};
     display::BackdropSnapshot shared;
@@ -520,7 +561,46 @@ void queued_capture_ram() {
     try {(void)shared.shared();} catch(const std::logic_error &) {refused_early=true;}
     assert(refused_early);
     first->ready=tail->ready=true;
+    first.reset();
+    tail.reset();
+    assert(!first_receipt.expired() && !tail_receipt.expired());
     assert(shared.shared().raster==raster && shared.shared().storage==storage && shared.mixed().empty());
+    assert(first_receipt.expired() && tail_receipt.expired());
+    assert(shared.complete() && shared.shared().raster==raster);
+
+    // A mixed image retains its owned guest bytes after every source pixel
+    // allocation has retired. Failure on the second read leaves the first
+    // receipt alive and the original publication retryable.
+    struct Mapped final : display::CapturePixels {
+        std::vector<std::uint8_t> bytes;
+        std::span<const std::uint8_t> read() const override {return bytes;}
+    };
+    auto a=std::make_shared<Mapped>(), b=std::make_shared<Mapped>();
+    a->bytes.assign(backdrop::tile_bytes,0x18);
+    first=std::make_shared<Ordered>();
+    tail=std::make_shared<Ordered>();
+    first->ready=tail->ready=true;
+    first->result={a,{},0,backdrop::tile_bytes};
+    tail->result={b,{},0,backdrop::rgb_bytes-backdrop::tile_bytes};
+    display::BackdropSnapshot mixed;
+    assert(mixed.append(0,1,first) && mixed.append(1,backdrop::tile_count-1,tail));
+    first_receipt=first;
+    tail_receipt=tail;
+    std::weak_ptr<Mapped> first_pixels=a,tail_pixels=b;
+    a.reset();
+    first.reset();
+    tail.reset();
+    bool refused_pixels=false;
+    try {(void)mixed.mixed();} catch(const std::logic_error &) {refused_pixels=true;}
+    assert(refused_pixels && !first_receipt.expired() && !tail_receipt.expired());
+    b->bytes.assign(backdrop::rgb_bytes-backdrop::tile_bytes,0x54);
+    b.reset();
+    const auto rgb=mixed.mixed();
+    assert(rgb.size()==backdrop::rgb_bytes &&
+           std::ranges::all_of(rgb.first(backdrop::tile_bytes),[](auto v){return v==0x18;}) &&
+           std::ranges::all_of(rgb.subspan(backdrop::tile_bytes),[](auto v){return v==0x54;}));
+    assert(first_receipt.expired() && tail_receipt.expired() && first_pixels.expired() && tail_pixels.expired());
+    assert(!mixed.shared().raster && mixed.mixed().data()==rgb.data());
 
     // Retire while a render pass is stopped. RAM writes must still complete
     // on demand, but must not restore old descriptor/raster provenance.
@@ -1808,6 +1888,51 @@ void shared_placement_inputs() {
         }
         assert(gpu::room_draws[2*i].fog==float(i) && gpu::room_draws[2*i+1].tex0==20);
     }
+    // One authored roster exceeds the normal geometry domain by itself.
+    // Its overlapping successor pins 598 meshes while waiting for the two
+    // unrelated old ones to retire. A separate roster then remains blocked
+    // until the oversized successor retires. All rows retain their order.
+    queue::role()=queue::Role::Emulation;
+    gpu::retained_draws.clear();
+    auto big=std::make_shared<at1_geometry::WorldPlacementRoster>();
+    const auto new_mesh=[&](unsigned id) {
+        auto row=std::make_shared<scene_source::WorldDraw>(*first);
+        row->instance=id;
+        row->geometry=std::make_shared<const scene_source::WorldGeometry>(*geometry);
+        return row;
+    };
+    for(unsigned i=0;i<600;++i)big->push_back(new_mesh(3000+i));
+    auto overlapping=std::make_shared<at1_geometry::WorldPlacementRoster>(big->begin()+2,big->end());
+    overlapping->push_back(new_mesh(3600));
+    overlapping->push_back(new_mesh(3601));
+    const auto extra=std::make_shared<const at1_geometry::WorldPlacementRoster>(
+        at1_geometry::WorldPlacementRoster{new_mesh(3602)});
+    assert(submit_run(ee,0,big,camera,2500));
+    ring.flush();
+    std::promise<void> issued;
+    auto next=std::async(std::launch::async,[&] {
+        queue::role()=queue::Role::Emulation;
+        issued.set_value();
+        assert(submit_actor(ee,0,overlapping,camera,2501,pose));
+        assert(submit_run(ee,0,extra,camera,2502));
+        ring.flush();
+    });
+    issued.get_future().wait();
+    assert(next.wait_for(std::chrono::milliseconds(25))==std::future_status::timeout);
+    const auto end=std::chrono::steady_clock::now()+std::chrono::seconds(3);
+    while(next.wait_for(std::chrono::milliseconds(0))!=std::future_status::ready &&
+          std::chrono::steady_clock::now()<end)
+        ps2::renderer::render_pending(false,{},0);
+    assert(next.wait_for(std::chrono::milliseconds(0))==std::future_status::ready);
+    next.get();
+    while(ps2::renderer::render_pending(false,{},1000)==Rendered::busy) {}
+    assert(gpu::retained_draws.size()==1201 && ring.empty());
+    for(unsigned i=0;i<600;++i) {
+        assert(gpu::retained_draws[i][0]==3000+i && gpu::retained_draws[i][2]==2500);
+        assert(gpu::retained_draws[600+i][0]==3002+i && gpu::retained_draws[600+i][2]==2501);
+    }
+    assert(gpu::retained_draws.back()[0]==3602 && gpu::retained_draws.back()[2]==2502);
+
     // Real geometry pressure still limits the queued backing, not the
     // number of wrappers. Admission of this tail waits for a prefix draw.
     queue::role()=queue::Role::Emulation;
@@ -2039,6 +2164,7 @@ int main(int argc,char **argv) {
     if (std::string_view(argv[1])=="placement-inputs") {shared_placement_inputs();return 0;}
     if (std::string_view(argv[1])=="placement-runs") {shared_open_placement_runs();return 0;}
     if (std::string_view(argv[1])=="ink") {check_shared_ui_ink();return 0;}
+    if (std::string_view(argv[1])=="effects") {queued_effects();return 0;}
     if (std::string_view(argv[1])=="capture") {queued_capture();return 0;}
     if (std::string_view(argv[1])=="capture-ram") {queued_capture_ram();return 0;}
     if (std::string_view(argv[1])=="masked") {masked_material(false);masked_material(true);return 0;}

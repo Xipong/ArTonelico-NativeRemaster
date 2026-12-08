@@ -16,13 +16,10 @@
 #include "ps2/memory.hpp"
 #include "ps2/state.hpp"
 #include <cstdio>
-#include <future>
 #include <limits>
 #include <map>
 #include <optional>
 #include <stdexcept>
-#include <system_error>
-#include <thread>
 
 namespace ps2::hip_scene {
 inline unsigned physical(unsigned address) noexcept {return address&0x1fffffffu;}
@@ -415,7 +412,11 @@ struct Part {
     // own texture chunks. These resource bindings belong to the pair.
     mutable std::vector<PartMaterials> materials;
     std::array<unsigned,4> coefficient_sources{};
-    std::array<std::array<UvPlan,2>,unsigned(UvMode::count)> uv;
+    // The source UV evaluator is the sole reader/writer. Depth-only changes
+    // preserve stream layout and reuse these plans with the new vertex words.
+    using UvPlans=std::array<std::array<std::optional<UvPlan>,2>,unsigned(UvMode::count)>;
+    std::shared_ptr<UvPlans> uv;
+    const UvPlan &uv_plan(UvMode mode,bool bank) const;
     unsigned capacity{};
     // The part is the source allocation owner. Authored children retain only
     // native values; the parent alone observes RAM and owns its source bytes.
@@ -1094,91 +1095,74 @@ inline void ordered_shape_state(state::Stream &stream) {
         }
     }
 }
-// Resolve address aliasing at import. A phase reads either an entry value
-// from an earlier part or a particular producer in this part. The renderer
-// can ask for that vertex alone. The following Shape sees the final set of
-// live transfers without walking the intervening packet writes.
-inline void compile_uv_bank(Part &part,unsigned bank) {
-    for(unsigned variant=0;variant<unsigned(UvMode::count);++variant) {
-        const auto mode=UvMode(variant);
-        auto &plan=part.uv[variant][bank];
-        plan={};
-        plan.meshes.resize(part.meshes.size());
-        std::array<UvProducer,uv_slots> value;
-        for(unsigned i=0;i<value.size();++i)value[i]={UvSource::incoming,0,i};
-        std::vector<unsigned> phase_start(part.meshes.size());
-        std::vector<bool> live_phase(part.meshes.size());
-        const auto assign=[&](unsigned at,unsigned count,UvProducer producer) {
-            for(unsigned i=0;i<count;++i) {
-                value[(at+i)&uv_slot_mask]=producer;
-                ++producer.first;
+// Compile only the source program and input bank actually selected by a
+// Shape. Plans name offsets and producers; all data comes from the current
+// Part. Partial compilation is never published if an allocation fails.
+inline const UvPlan &Part::uv_plan(UvMode mode,bool bank) const {
+    auto &cached=(*uv)[unsigned(mode)][bank];
+    if(cached)return *cached;
+    UvPlan plan;
+    plan.meshes.resize(meshes.size());
+    std::array<UvProducer,uv_slots> value;
+    for(unsigned i=0;i<value.size();++i)value[i]={UvSource::incoming,0,i};
+    std::vector<unsigned> phase_start(meshes.size());
+    std::vector<bool> live_phase(meshes.size());
+    const auto assign=[&](unsigned at,unsigned count,UvProducer producer) {
+        for(unsigned i=0;i<count;++i) {
+            value[(at+i)&uv_slot_mask]=producer;
+            ++producer.first;
+        }
+    };
+    bool side=bank;
+    unsigned input=0,phase=0;
+    for(unsigned s=0;s<sections.size();++s) {
+        const auto &section=sections[s];
+        assign(24,section.coefficient_count,{UvSource::section_coefficient,s,0});
+        for(auto i=section.begin;i<section.end;++i) {
+            const auto &mesh=meshes[i];
+            if(mesh.input) {
+                input=uv_input_base(side);
+                side=!side;
+                phase=unsigned(i);
+                assign(input,unsigned(mesh.input->size()),{UvSource::authored_input,unsigned(i),0});
+                if(mode==UvMode::animated)
+                    plan.meshes[i].phase=value[uv_sample_address(mesh.buffer)];
             }
-        };
-        bool side=bool(bank);
-        unsigned input=0,phase=0;
-        for(unsigned s=0;s<part.sections.size();++s) {
-            const auto &section=part.sections[s];
-            assign(24,section.coefficient_count,{UvSource::section_coefficient,s,0});
-            for(auto i=section.begin;i<section.end;++i) {
-                const auto &mesh=part.meshes[i];
-                if(mesh.input) {
-                    input=uv_input_base(side);
-                    side=!side;
-                    phase=unsigned(i);
-                    assign(input,unsigned(mesh.input->size()),{UvSource::authored_input,unsigned(i),0});
-                    if(mode==UvMode::animated)
-                        plan.meshes[i].phase=value[uv_sample_address(mesh.buffer)];
-                }
-                phase_start[i]=phase;
-                if(!mesh.source_geometry)continue;
-                if(mesh.geometry)live_phase[phase]=true;
-                const auto output=input+part.capacity+mesh.output_offset;
-                assign(output,4,{UvSource::output_header,unsigned(i),0});
-                assign(output+4,3*mesh.source_geometry->count,{UvSource::vertex,unsigned(i),0});
-                const bool anchor=mode==UvMode::anchor && mesh.kind>=5;
-                if(anchor)assign(119,1,{UvSource::anchor,unsigned(i),0});
-                if(mode==UvMode::anchor || mode==UvMode::marker)
-                    assign(118,1,{UvSource::marker,unsigned(i),0});
-            }
-        }
-        const auto require_producer=[&](const UvProducer &producer) {
-            if(producer.kind!=UvSource::vertex && producer.kind!=UvSource::anchor)return;
-            auto &use=plan.meshes[producer.index];
-            if(use.capture==UvPlan::no_capture)use.capture=plan.capture_count++;
-            live_phase[phase_start[producer.index]]=true;
-        };
-        for(unsigned at=0;at<value.size();) {
-            const auto first=at++;
-            const auto ref=value[first];
-            if(ref.kind==UvSource::incoming)continue;
-            while(at<value.size() && value[at].kind==ref.kind && value[at].index==ref.index &&
-                    value[at].first==ref.first+at-first)++at;
-            plan.transfers.push_back({first,at-first,ref});
-            require_producer(ref);
-        }
-        for(auto i=plan.meshes.size();i>0;) {
-            auto &sample=plan.meshes[--i].phase;
-            if(!sample)continue;
-            if(live_phase[i])require_producer(*sample);
-            else sample.reset();
-        }
-        plan.reverse_side=side!=bool(bank);
-    }
-}
-inline void compile_uv_plan(Part &part) {
-    std::size_t vertices=0;
-    for(const auto &mesh:part.meshes)if(mesh.source_geometry)vertices+=mesh.source_geometry->count;
-    std::future<void> second_bank;
-    if(vertices>=8192 && std::thread::hardware_concurrency()>1) {
-        try {
-            second_bank=std::async(std::launch::async,[&part]{compile_uv_bank(part,1);});
-        } catch(const std::system_error &) {
-            // Even a process at its thread limit can prepare a valid asset.
+            phase_start[i]=phase;
+            if(!mesh.source_geometry)continue;
+            if(mesh.geometry)live_phase[phase]=true;
+            const auto output=input+capacity+mesh.output_offset;
+            assign(output,4,{UvSource::output_header,unsigned(i),0});
+            assign(output+4,3*mesh.source_geometry->count,{UvSource::vertex,unsigned(i),0});
+            const bool anchor=mode==UvMode::anchor && mesh.kind>=5;
+            if(anchor)assign(119,1,{UvSource::anchor,unsigned(i),0});
+            if(mode==UvMode::anchor || mode==UvMode::marker)
+                assign(118,1,{UvSource::marker,unsigned(i),0});
         }
     }
-    compile_uv_bank(part,0);
-    if(second_bank.valid())second_bank.get();
-    else compile_uv_bank(part,1);
+    const auto require_producer=[&](const UvProducer &producer) {
+        if(producer.kind!=UvSource::vertex && producer.kind!=UvSource::anchor)return;
+        auto &use=plan.meshes[producer.index];
+        if(use.capture==UvPlan::no_capture)use.capture=plan.capture_count++;
+        live_phase[phase_start[producer.index]]=true;
+    };
+    for(unsigned at=0;at<value.size();) {
+        const auto first=at++;
+        const auto ref=value[first];
+        if(ref.kind==UvSource::incoming)continue;
+        while(at<value.size() && value[at].kind==ref.kind && value[at].index==ref.index &&
+                value[at].first==ref.first+at-first)++at;
+        plan.transfers.push_back({first,at-first,ref});
+        require_producer(ref);
+    }
+    for(auto i=plan.meshes.size();i>0;) {
+        auto &sample=plan.meshes[--i].phase;
+        if(!sample)continue;
+        if(live_phase[i])require_producer(*sample);
+        else sample.reset();
+    }
+    plan.reverse_side=side!=bank;
+    return cached.emplace(std::move(plan));
 }
 inline unsigned render_attributes() {
     return graphics_boot_source::model_attributes();
@@ -1217,11 +1201,10 @@ inline std::shared_ptr<const Part> prepare_part(unsigned state,unsigned index) {
     if(part!=block(shape_address,index))
         throw std::runtime_error("HiP part has no native source ownership");
     const auto bytes=next_record(part)-part;
-    const auto build=[=](Part &out,std::span<const std::uint8_t> input,const std::shared_ptr<const Part> &previous,
-            const auto &unchanged) {
+    const auto build=[=](Part &out,const std::shared_ptr<const Part> &previous,const auto &unchanged) {
             out.lifetime=ordered ? shape->second.lifetime : at1_geometry::world_resources.lifetime(part);
             const auto owns=[&](unsigned at,std::uint64_t size) {
-                if(at<part || at-part>input.size() || size>input.size()-(at-part))
+                if(at<part || at-part>bytes || size>bytes-(at-part))
                     throw std::runtime_error("HiP geometry escapes its part source");
             };
             std::array<float,5> prefix{1,0,0,0,0};
@@ -1394,18 +1377,23 @@ inline std::shared_ptr<const Part> prepare_part(unsigned state,unsigned index) {
                 // Only the values consumed through the existing plan change.
                 out.uv=previous->uv;
                 out.materials=previous->materials;
-            } else compile_uv_plan(out);
+            } else out.uv=std::make_shared<Part::UvPlans>();
             if(!ordered)at1_geometry::world_resources.geometry_ranges<Part>(part,std::move(ranges),context);
             return true;
         };
     std::shared_ptr<const Part> result;
     if(prepared) {
         auto next=std::make_shared<Part>();
-        build(*next,source(part,bytes),prepared->part,[](auto,auto){return false;});
+        // Ordered vertices were captured by admit_ordered_shape. Validating
+        // offsets against the declared extent does not observe those RAM bytes.
+        build(*next,prepared->part,[](auto,auto){return false;});
         *prepared={ordered->revision,next};
         result=std::move(next);
     } else {
-        result=at1_geometry::world_resources.get_object<Part>(part,bytes,[=]{return source(part,bytes);},build,context);
+        result=at1_geometry::world_resources.get_object<Part>(part,bytes,[=]{return source(part,bytes);},
+            [&](Part &out,std::span<const std::uint8_t>,const auto &previous,const auto &unchanged) {
+                return build(out,previous,unchanged);
+            },context);
     }
     if(!result)throw std::runtime_error("HiP source part failed preparation");
     (void)part_materials(*result,state);
@@ -2070,7 +2058,7 @@ class PartUvEvaluation {
     }
 public:
     PartUvEvaluation(const Part &part,UvMode mode,unsigned attributes)
-        : part_(part),plan_(part.uv[unsigned(mode)][binding.input_side]),
+        : part_(part),plan_(part.uv_plan(mode,binding.input_side)),
           attributes_(attributes),mode_(mode),
           large_captures_(plan_.capture_count>inline_captures_.size() ? plan_.capture_count : 0),
           captures_(large_captures_.empty() ? std::span(inline_captures_).first(plan_.capture_count) :

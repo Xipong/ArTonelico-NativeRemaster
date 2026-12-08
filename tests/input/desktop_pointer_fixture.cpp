@@ -1,5 +1,6 @@
 #include "at1_backdrop_layout.hpp"
 #include "at1_guest_source_ram.hpp"
+#include "scene_registry_revision.hpp"
 #include "at1_hud_source.hpp"
 #include <map>
 #include "at1_field_camera.hpp"
@@ -716,8 +717,12 @@ int main(int argc,char **argv){try{
 
  ps2::st32(0xadea28,0xffff0000u);
  dclick(110,297);c.r[4].w[0]=SLOT;check(co.pressed_read(c,ram,0)==0,"dialogue stole choice click");
+ const auto choice_revision=ps2::ram_revision::stamp(ef::M+1058,2,true);
+ ps2::defer_ram_write(unrelated,1,[&](std::uint8_t *out){*out=0x73;++capture;});
  c.budget=1000000;c.r[4].w[0]=ef::M+28;c.r[29].w[0]=SP;c.r[31].w[0]=0x11111110;native_confirm(c,0,0);
  check(c.r[2].w[0]==1&&ps2::ld16(ef::M+1058)==2&&ps2::ld32(0xadea28)==0xffff0000u,"real EVD selector under neutral pad");
+ check(ps2::ram_revision::stamp(ef::M+1058,2,false)>choice_revision,"choice focus bypassed guest write tracking");
+ check(capture==1 && ps2::ld8(unrelated)==0x73 && capture==2,"choice selector joined unrelated capture");
  ps2::st32(0xadea28,0);
  // Real main-menu builder, higher than still-active EVD; source mode/owner
  // restored only by native resume, never an arbitrary parent-supplied generation.
@@ -728,7 +733,11 @@ int main(int argc,char **argv){try{
  check(desktop_input::keyboard_navigation().active(ps2::test_frame,transport.environment()),"presented main menu lacks navigation");
  for(unsigned poll=0;poll<120;++poll){flush();check(desktop_input::keyboard_navigation().active(ps2::test_frame,transport.environment()),"held menu permit oscillated");}
  ps2::st32(0xadea28,0xffff0000u);
+ const auto menu_revision=ps2::ram_revision::stamp(mf::N+1058,2,true);
+ ps2::defer_ram_write(unrelated,1,[&](std::uint8_t *out){*out=0x74;++capture;});
  dclick(40,81);selector(c);check(c.r[2].w[0]==1&&ps2::ld16(mf::N+1058)==1&&ps2::ld16(mf::N+1082)==14&&ps2::ld32(0xadea28)==0xffff0000u,"coordinate actual ID14 under neutral pad");
+ check(ps2::ram_revision::stamp(mf::N+1058,2,false)>menu_revision,"main-menu focus bypassed guest write tracking");
+ check(capture==2 && ps2::ld8(unrelated)==0x74 && capture==3,"main-menu selector joined unrelated capture");
  ps2::st32(0xadea28,0);
  check(!desktop_input::keyboard_navigation().active(ps2::test_frame,transport.environment()),"consumed menu retained navigation");
  // Native accepted result retires the interval before its recursive dispatcher.
@@ -1363,6 +1372,16 @@ int main(int argc,char **argv){try{
   auto ep=[&](){eb();ee();submit();};
   eb();submit();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Extra partial draw");ep();
   check(desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Extra complete ACK missing");check(!transport.click(ps2::frame_count(),10000,10000,false).owned,"Extra invented pointer");
+  {
+   unsigned delivered=0;
+   ps2::defer_ram_write(unrelated,1,[&](std::uint8_t *out){*out=0x61;++delivered;});
+   co.frame_boundary(ps2::guest_source_ram());
+   check(!delivered&&co.owner()==Owner::title_extra,"Extra identity observed unrelated guest pixels");
+   const auto caller=ps2::ld32(E+2592);
+   ps2::defer_ram_write(E+2592,4,[&](std::uint8_t *out){std::memcpy(out,&caller,4);++delivered;});
+   co.frame_boundary(ps2::guest_source_ram());
+   check(delivered==2&&co.owner()==Owner::title_extra,"Extra identity skipped its overlapping caller write");
+  }
   for(unsigned off:{0u,8u,12u,28u,32u,432u,1032u,1452u,1464u,1468u,1476u,2504u,2508u,2516u,2532u,2536u,2592u}){
    const auto old=ps2::ld32(E+off);ps2::st32(E+off,old^(off==2516?256u:1u));flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Extra source drift retained lease");ps2::st32(E+off,old);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Extra restored field inherited ACK");ep();
   }

@@ -1,7 +1,9 @@
 #pragma once
 #include <algorithm>
+#include <concepts>
 #include <cstdint>
 #include <span>
+#include <stdexcept>
 #include <ranges>
 #include <type_traits>
 namespace at1::source_ui {
@@ -26,12 +28,6 @@ public:
         bytes_(bytes,size),observe_(observer){}
     std::size_t size() const noexcept {return bytes_.size();}
     const void *identity() const noexcept {return bytes_.data();}
-    // Migrate the bounded readers without handing out unobserved raw spans
-    // to callers that still implement their own access and lifetime rules.
-    operator std::span<const std::uint8_t>() const {
-        observe(0,bytes_.size());
-        return bytes_;
-    }
     std::uint8_t operator[](std::size_t at) const {
         observe(at,1);
         return bytes_[at];
@@ -55,6 +51,31 @@ public:
         if(!range(address,2))return 0xffffu;
         observe(address,2);
         return bytes_[address]|(unsigned(bytes_[address+1])<<8);
+    }
+};
+
+// Focus setters authenticate through the same read view as the draw. The
+// guest owner publishes the exact halfword write to its RAM revision tracker.
+class WritableSourceRamView : public SourceRamView {
+    using Store = void(std::uint32_t, std::uint16_t);
+    std::span<std::uint8_t> local_;
+    Store *store_{};
+public:
+    template<class Bytes> requires std::constructible_from<std::span<std::uint8_t>, Bytes &>
+    WritableSourceRamView(Bytes &bytes) noexcept : SourceRamView(bytes), local_(bytes) {}
+    WritableSourceRamView(std::span<std::uint8_t> bytes) noexcept : SourceRamView(bytes), local_(bytes) {}
+    WritableSourceRamView(std::uint8_t *bytes, std::size_t size) noexcept :
+        WritableSourceRamView(std::span<std::uint8_t>{bytes, size}) {}
+    WritableSourceRamView(SourceRamView bytes, Store &store) noexcept : SourceRamView(bytes), store_(store) {}
+
+    void store_u16(std::uint32_t address, std::uint16_t value) const {
+        if (!range(address, 2)) throw std::out_of_range("selector halfword outside guest RAM");
+        if (store_) {
+            store_(address, value);
+        } else {
+            local_[address] = static_cast<std::uint8_t>(value);
+            local_[address + 1] = static_cast<std::uint8_t>(value >> 8);
+        }
     }
 };
 }

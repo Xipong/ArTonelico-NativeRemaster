@@ -41,9 +41,7 @@ OPENING_ADDRESS = 0x00990910
 OPENING = b'movie/AT_OP01.sfd\0'
 OWNER = 'unit_0013.cpp'
 INCLUDE = '#include "at1_fastboot.hpp"\n'
-# g_ram is an incomplete extern array, NOT a span/container. PS2_RAM from the
-# actual ps2/memory.hpp also handles g_live_ram; always supply its explicit size.
-RAM_SPAN = 'std::span<const std::uint8_t>(ps2::PS2_RAM, ps2::kRamSize)'
+RAM_SPAN = 'ps2::guest_source_ram()'
 LABEL_FIRST = {
     0x0014c8bc: '    set32(c.r[29], c.r[29].w[0] - 16u);\n',
     0x0014cfe4: '    set32(c.r[29], c.r[29].w[0] - 464u);\n',

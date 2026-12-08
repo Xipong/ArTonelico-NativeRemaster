@@ -20,6 +20,7 @@ inline Snapshot snapshot(const Cpu &c) {
     if(!p.cpu)return {};
     if(p.cpu!=&c || detail::synchronous() || !p.next_pc)
         throw std::runtime_error("Native effect checkpoint is outside its source boundary");
+    if(!detail::owns_writers())return {};
     return {true,p.root_sp,p.owner,p.caller,p.guest,p.next_pc,p.next_sp,p.next_ra,
         unsigned(p.route),p.return_pc};
 }

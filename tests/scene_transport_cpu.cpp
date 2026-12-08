@@ -5,7 +5,6 @@
 #include <cassert>
 #include <cstring>
 #include <thread>
-#include <future>
 
 namespace {
 namespace bus = ps2::renderer::queue;
@@ -41,15 +40,19 @@ const effect::Image::Indexed &indexed(const effect::Image &image) {
     return std::get<effect::Image::Indexed>(image.pixels);
 }
 
-void check(const Work &work, Stamp stamp, unsigned id) {
-    assert(work.stamp == stamp);
-    assert(work.group.surfaces.at(0).clip.height == 448);
-    assert(work.group.images.at(0).ordinal == id);
-    assert(indexed(work.group.images.at(0))->palette[0] == id);
-    assert(std::get<effect::Clear>(work.group.passes.at(0)).target == 1);
-    const auto &draw = std::get<effect::SurfaceDraw>(work.group.passes.at(1));
+void check(const effect::Group &group,unsigned id) {
+    assert(group.surfaces.at(0).clip.height == 448);
+    assert(group.images.at(0).ordinal == id);
+    assert(indexed(group.images.at(0))->palette[0] == id);
+    assert(std::get<effect::Clear>(group.passes.at(0)).target == 1);
+    const auto &draw = std::get<effect::SurfaceDraw>(group.passes.at(1));
     assert(draw.source == 1 && draw.target == 0);
     assert(draw.sprites.at(0).vertices[0].x16 == std::int32_t(id));
+}
+
+void check(const Work &work, Stamp stamp, unsigned id) {
+    assert(work.stamp==stamp);
+    check(work.group,id);
 }
 
 void admission_and_lifetime() {
@@ -260,89 +263,86 @@ void held_boundaries() {
 
 void cutover_admission() {
     namespace live = ps2::renderer::authored_scene;
+    using Payload=std::variant<std::monostate,std::shared_ptr<live::Request>>;
     auto &render=bus::render();
     const auto stamp=live::source_stamp(551);
     bus::role()=bus::Role::Render;
     auto refused=group(9);
-    assert(!live::stage_for_cutover(stamp,std::move(refused)) && !refused.passes.empty() && render.empty());
+    assert(!live::publish<Payload>(render,stamp,std::move(refused)) && !refused.passes.empty() && render.empty());
     bus::role()=bus::Role::Emulation;
-    std::atomic<const effect::Pass *> source_allocation{};
+    auto without_passes=group(0);
+    without_passes.passes.clear();
+    assert(!live::publish<Payload>(render,stamp,std::move(without_passes)));
+    assert(!without_passes.images.empty());
+
+    // Independent guest work can cross the publication frontier with a fully
+    // stopped renderer. Every original source writer observes its own outcome.
+    std::array<std::shared_ptr<live::Receipt>,5> receipts;
+    const effect::Pass *source_allocation{};
+    for(unsigned i=1;i<=receipts.size();++i) {
+        auto value=group(i);
+        if(i==1)source_allocation=value.passes.data();
+        receipts[i-1]=live::publish<Payload>(render,stamp,std::move(value));
+        assert(receipts[i-1]);
+    }
     std::shared_ptr<const effect::Group> retained;
     std::thread consumer([&] {
         bus::role()=bus::Role::Render;
         bus::Header h;
         const std::uint8_t *bytes;
-        for (unsigned i=1;i<=5;++i) {
-            while (!render.peek(h,bytes)) render.wait_for_work(1);
-            assert(h.type==bus::kAuthoredScene && h.bytes==sizeof(live::Command));
-            live::Command command;
-            std::memcpy(&command,bytes,sizeof command);
+        for(unsigned i=1;i<=receipts.size();++i) {
+            assert(render.peek(h,bytes) && h.type==bus::kAuthoredScene && !h.bytes);
+            auto &slot=render.front_operand<Payload>();
             try {
-                const auto result=live::receive(command,i==3?Stamp{}:stamp,[&](Work &&work) {
-                    assert(i!=3);
-                    check(work,stamp,i);
+                const auto result=live::receive(slot,i==3 ? Stamp{} : stamp,[&](std::shared_ptr<const effect::Group> group,std::uint64_t scene,std::uint64_t serial) {
+                    assert(i!=3 && scene==stamp.scene && serial==receipts[i-1]->serial);
+                    check(*group,i);
                     if(i==4)throw std::runtime_error("controlled renderer admission failure");
                     if(i==1) {
-                        retained=std::make_shared<const effect::Group>(std::move(work.group));
-                        assert(retained->passes.data()==source_allocation.load(std::memory_order_relaxed));
+                        retained=std::move(group);
+                        assert(retained->passes.data()==source_allocation);
                     }
                     return i==1 || i==5;
                 });
-                assert(i!=4 && result==(i==3?Delivery::stale:Delivery::delivered));
+                assert(i!=4 && result==(i==3 ? Delivery::stale : Delivery::delivered));
             } catch(const std::runtime_error &error) {
                 assert(i==4 && std::string_view(error.what())=="controlled renderer admission failure");
             }
+            assert(std::holds_alternative<std::monostate>(slot));
             render.pop();
         }
     });
-    bus::role()=bus::Role::Emulation;
-    // The first bus message must still carry the visible group below.
-    // A renderer can never stage an empty recipe.
-    auto without_passes=group(0);
-    without_passes.passes.clear();
-    assert(!live::stage_for_cutover(stamp,std::move(without_passes)));
-    assert(!without_passes.images.empty());
-    for (unsigned i=1;i<=5;++i) {
-        auto value=group(i);
-        if(i==1)source_allocation.store(value.passes.data(),std::memory_order_relaxed);
+    for(unsigned i=1;i<=receipts.size();++i) {
         if(i==4) {
             bool failed=false;
-            try {
-                (void)live::stage_for_cutover(stamp,std::move(value));
-            } catch(const std::runtime_error &error) {
+            try { (void)receipts[i-1]->accepted(); }
+            catch(const std::runtime_error &error) {
                 failed=std::string_view(error.what())=="native HSE admission failed on the renderer";
             }
-            assert(failed); // Neither silently keep the legacy writer nor wait forever.
-        } else assert(live::stage_for_cutover(stamp,std::move(value))==(i==1 || i==5));
+            assert(failed);
+        } else assert(receipts[i-1]->accepted()==(i==1 || i==5));
     }
     consumer.join();
-    assert(retained && retained->passes.data()==source_allocation.load(std::memory_order_relaxed));
+    assert(retained && retained->passes.data()==source_allocation);
     assert(render.empty());
 }
 
-
 void cutover_after_saturated_prefix() {
     namespace live=ps2::renderer::authored_scene;
+    using Payload=std::variant<std::monostate,std::shared_ptr<live::Request>>;
     auto &render=bus::render();
     const auto stamp=live::source_stamp(552);
     bus::role()=bus::Role::Emulation;
     const auto count=static_cast<unsigned>(render.capacity())+1;
     render.hold();
     for(unsigned i=0;i<count;++i)render.post({bus::kWorldScene,i,0});
-    assert(!render.try_post({bus::kWorldScene,count,0})); // optional capacity remains bounded
-    render.flush();
+    assert(!render.try_post({bus::kWorldScene,count,0}));
 
-    std::promise<void> started;
-    auto result=std::async(std::launch::async,[&] {
-        bus::role()=bus::Role::Emulation;
-        auto work=group(12);
-        started.set_value();
-        return live::stage_for_cutover(stamp,std::move(work));
-    });
-    started.get_future().wait();
-    // With no consumer the real staging receipt does not exist. Returning
-    // false just because ordinary slots are full would choose the wrong path.
-    assert(result.wait_for(std::chrono::milliseconds(25))==std::future_status::timeout);
+    // A stopped renderer leaves the admission decision pending. The EE can
+    // publish the owned graph in order and continue until its first writer.
+    auto work=group(12);
+    auto receipt=live::publish<Payload>(render,stamp,std::move(work));
+    assert(receipt);
     bus::role()=bus::Role::Render;
     bus::Header h;
     const std::uint8_t *bytes;
@@ -350,21 +350,29 @@ void cutover_after_saturated_prefix() {
         assert(render.peek(h,bytes) && h.type==bus::kWorldScene && h.arg0==i);
         render.pop();
     }
-    const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(2);
-    while(!render.peek(h,bytes) && std::chrono::steady_clock::now()<deadline)
-        render.wait_for_work(1);
-    assert(h.type==bus::kAuthoredScene && h.bytes==sizeof(live::Command));
-    live::Command command;
-    std::memcpy(&command,bytes,sizeof command);
-    assert(live::receive(command,stamp,[&](Work &&work) {check(work,stamp,12);return true;})==Delivery::delivered);
+    assert(render.peek(h,bytes) && h.type==bus::kAuthoredScene && !h.bytes);
+    auto &slot=render.front_operand<Payload>();
+    assert(live::receive(slot,stamp,[&](std::shared_ptr<const effect::Group> group,std::uint64_t scene,std::uint64_t serial) {
+        assert(scene==stamp.scene && serial==receipt->serial);
+        check(*group,12);
+        return true;
+    })==Delivery::delivered);
     render.pop();
-    assert(result.get() && render.empty());
+    assert(receipt->accepted() && render.empty());
 
+    bus::role()=bus::Role::Emulation;
     bus::Ring bounded;
     bounded.start(2);
     bounded.post({bus::kWorldScene,0,0});
     bounded.post({bus::kWorldScene,1,0});
-    assert(!bounded.try_post({bus::kWorldScene,2,0},bus::Ring::Admission::owned));
+    auto refused=group(13);
+    assert(!live::publish<Payload>(bounded,stamp,std::move(refused)));
+    check(refused,13);
+    for(unsigned i=0;i<2;++i) {
+        assert(bounded.peek(h,bytes) && h.type==bus::kWorldScene && h.arg0==i);
+        bounded.pop();
+    }
+    assert(bounded.empty());
 }
 
 void wake_between_poll_and_wait() {

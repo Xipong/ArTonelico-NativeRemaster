@@ -1,9 +1,11 @@
 #pragma once
+#include "at1_source_ram_view.hpp"
 #include "at1_pointer.hpp"
 #include "at1_list_records.hpp"
 
 namespace ps2 { struct Cpu; }
 namespace ps2::at1_recipe_pointer {
+using ::at1::source_ui::SourceRamView;
 using at1_pointer::Rect;
 using at1_pointer::Viewport;
 using at1_pointer::Event;
@@ -67,20 +69,20 @@ public:
     void cancel_actions(); // retire old hits without aborting the next source draw
     void cancel();
     bool begin_draw(Binding live, std::uint64_t frame, Viewport viewport);
-    bool row_draw(std::span<const std::uint8_t> ram, RowDraw draw);
-    bool finish_draw(std::span<const std::uint8_t> ram, FinishDraw draw, Snapshot &out);
+    bool row_draw(SourceRamView ram, RowDraw draw);
+    bool finish_draw(SourceRamView ram, FinishDraw draw, Snapshot &out);
     // EE thread, using the actual presented immutable snapshot. Host owns focus,
     // presentation freshness, viewport revision and exclusive modal arbitration.
     Action handle(Event event, const Snapshot &presented, Binding live,
-                  std::span<const std::uint8_t> ram, Update call);
+                  SourceRamView ram, Update call);
     Action scroll(Event event, int direction, const Snapshot &presented, Binding live,
-                  std::span<const std::uint8_t> ram, Update, int from=-1);
+                  SourceRamView ram, Update, int from=-1);
     bool cancel_input(Event event, const Snapshot &presented, Binding live,
-                      std::span<const std::uint8_t> ram, Update call);
+                      SourceRamView ram, Update call);
     bool cancel_pending() const { return pending_row_==-2; }
     // Identity unless a coordinate confirm was requested AND the ORIGINAL setter
     // and selected-ID consumer have now run. Never modifies global 0xadea30.
-    std::uint32_t pressed_read(std::span<const std::uint8_t> ram, Binding live,
+    std::uint32_t pressed_read(SourceRamView ram, Binding live,
                                Read read, std::uint32_t original_word);
 private:
     bool supported_{}, drawing_{}, draw_failed_{};

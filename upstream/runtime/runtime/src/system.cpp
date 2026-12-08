@@ -457,16 +457,18 @@ void vblank() {
         else for (const std::uint32_t base : aot_capture.bases) {
             constexpr std::uint32_t unit = 0x4000u, cap = 0x400000u;
             std::uint32_t size = 0;
-            while (size < cap && base + size + unit <= kRamSize &&
-                   std::any_of(ram_access_all() + base + size, ram_access_all() + base + size + unit,
-                               [](std::uint8_t byte) { return byte != 0; })) size += unit;
+            while (size < cap && base + size + unit <= kRamSize) {
+                const auto *block = ram_access_range(base + size, unit);
+                if (std::none_of(block, block + unit, [](std::uint8_t byte) { return byte != 0; })) break;
+                size += unit;
+            }
             if (!size) continue;
             char filename[80];
             std::snprintf(filename, sizeof filename, "frame_%010llu_%08X.bin",
                           static_cast<unsigned long long>(g_frames), base);
             const auto path = (std::filesystem::path(aot_capture.dir) / filename).string();
             if (std::FILE *file = os::open(path, "wb")) {
-                const auto written = std::fwrite(ram_access_all() + base, 1, size, file);
+                const auto written = std::fwrite(ram_access_range(base, size), 1, size, file);
                 std::fclose(file);
                 std::fprintf(stderr, "[aot-capture] frame %llu base %08X bytes %u written %zu\n",
                              static_cast<unsigned long long>(g_frames), base, size, written);
@@ -1064,7 +1066,8 @@ void core_sample(Who who) {
 int run() {
     crash::enter_thread(crash::Thread::Game);
     thread_tune(Who::Emulation);
-    at1_effect_graph_cut::cancel();
+    // boot/load already retired the old timeline. A loaded checkpoint can
+    // own a suspended effect whose first resumed leaf still needs its receipt.
     Cpu &c = g_cpu;
     const std::uint64_t started_at = now();  // for the share of waiting loops skipped (hw.cpp)
     if (!g_resumed) set_budget(c, kMaxSlice);

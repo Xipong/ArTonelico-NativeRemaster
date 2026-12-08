@@ -1,4 +1,5 @@
 #pragma once
+#include "at1_guest_source_ram.hpp"
 #include "at1_ui_owner.hpp"
 #include "at1_field_pointer.hpp"
 #include "at1_extra_source.hpp"
@@ -45,14 +46,14 @@ public:
     // EE source boundary: collection entry, owner transitions and original input.
     void frame_boundary(SourceRam ram);
     void field_observe(Cpu &, std::uint32_t pc);
-    void before_instruction(Cpu &, std::uint32_t pc, std::span<const std::uint8_t> ram);
+    void before_instruction(Cpu &, std::uint32_t pc, SourceRam ram);
     // Direct recipe AOT seams; all run on EE. Shared 11e870 stays selector_pressed.
-    void items_target_observe(Cpu &, std::uint32_t pc, std::span<const std::uint8_t> ram);
-    void shop_quantity_observe(Cpu &, std::uint32_t pc, std::span<const std::uint8_t> ram);
-    std::uint32_t shop_quantity_pressed(Cpu &, std::span<const std::uint8_t> ram, std::uint32_t original);
-    void shop_observe(Cpu &, std::uint32_t pc, std::span<const std::uint8_t> ram);
-    void items_observe(Cpu &, std::uint32_t pc, std::span<const std::uint8_t> ram);
-    void recipe_observe(Cpu &, at1_recipe_pointer::Seam, std::span<const std::uint8_t> ram);
+    void items_target_observe(Cpu &, std::uint32_t pc, SourceRam ram);
+    void shop_quantity_observe(Cpu &, std::uint32_t pc, SourceRam ram);
+    std::uint32_t shop_quantity_pressed(Cpu &, SourceRam ram, std::uint32_t original);
+    void shop_observe(Cpu &, std::uint32_t pc, SourceRam ram);
+    void items_observe(Cpu &, std::uint32_t pc, SourceRam ram);
+    void recipe_observe(Cpu &, at1_recipe_pointer::Seam, SourceRam ram);
     at1_recipe_pointer::Binding recipe_binding() const noexcept { return recipe_.binding(); }
     void battle_observe(Cpu &, at1_battle_pointer::Seam, SourceRam ram);
     void battle_body_draw(const at1_battle_pointer::BodyDraw &, SourceRam ram);
@@ -85,8 +86,7 @@ public:
 private:
     void reset_lifetimes();
     void set_environment(bool focused, bool widescreen, std::uint64_t viewport_revision);
-    using SelectorBorrow = std::span<std::uint8_t>(*)();
-    std::uint32_t selector_operand(Cpu &,SourceRam,std::span<std::uint8_t>,SelectorBorrow,std::uint32_t,bool);
+    std::uint32_t selector_operand(Cpu &,::at1::source_ui::WritableSourceRamView,std::uint32_t,bool);
     std::uint32_t battle_selector_operand(Cpu &,SourceRam,std::uint32_t,bool,std::uint32_t navigation_pc);
     struct MenuFrame { std::uint32_t stack{}; at1_crafting_pointer::Binding binding{}; };
     struct KeyboardMenuBinding {
@@ -167,32 +167,32 @@ private:
     desktop_input::GeometryReceipt visible_geometry_;
     std::uint64_t pending_input_frame_{};
     at1_shop_pointer::Binding shop_live_binding(KeyboardMenuBinding) const;
-    at1_shop_pointer::Binding shop_confirmation_binding(std::span<const std::uint8_t>) const;
-    at1_shop_pointer::Binding shop_quantity_binding(std::span<const std::uint8_t>) const;
-    at1_shop_pointer::Binding shop_binding(std::span<const std::uint8_t>) const;
-    KeyboardMenuBinding keyboard_menu_binding(std::span<const std::uint8_t>) const;
+    at1_shop_pointer::Binding shop_confirmation_binding(SourceRam) const;
+    at1_shop_pointer::Binding shop_quantity_binding(SourceRam) const;
+    at1_shop_pointer::Binding shop_binding(SourceRam) const;
+    KeyboardMenuBinding keyboard_menu_binding(SourceRam) const;
     std::uint64_t title_load_scope(SourceRam, std::uint32_t entry_stack) const;
     KeyboardMenuBinding title_binding(SourceRam) const;
-    std::uint64_t extra_parent_scope(std::span<const std::uint8_t>,std::uint32_t) const;
+    std::uint64_t extra_parent_scope(SourceRam,std::uint32_t) const;
     using ExtraChild=::at1::source_ui::ExtraChild;
-    KeyboardMenuBinding extra_binding(std::span<const std::uint8_t>,ExtraChild child=ExtraChild::none) const;
-    KeyboardMenuBinding music_binding(std::span<const std::uint8_t>,bool require_map=true) const;
+    KeyboardMenuBinding extra_binding(SourceRam,ExtraChild child=ExtraChild::none) const;
+    KeyboardMenuBinding music_binding(SourceRam,bool require_map=true) const;
     void music_observe(Cpu &,std::uint32_t,SourceRam);
     void menu_window_observe(Cpu &,std::uint32_t,SourceRam);
     void framework_menu_observe(Cpu &,std::uint32_t,SourceRam);
-    ReyvateilBinding reyvateil_binding(std::span<const std::uint8_t>) const;
+    ReyvateilBinding reyvateil_binding(SourceRam) const;
     void reyvateil_observe(Cpu &,std::uint32_t,SourceRam);
-    GrathnodeBinding grathnode_binding(std::span<const std::uint8_t>) const;
+    GrathnodeBinding grathnode_binding(SourceRam) const;
     void grathnode_observe(Cpu &,std::uint32_t,SourceRam);
-    GalleryBinding gallery_binding(std::span<const std::uint8_t>,bool require_map=true) const;
-    bool gallery_map_matches(std::span<const std::uint8_t>) const;
+    GalleryBinding gallery_binding(SourceRam,bool require_map=true) const;
+    bool gallery_map_matches(SourceRam) const;
     void gallery_observe(Cpu &,std::uint32_t,SourceRam);
-    KeyboardMenuBinding movie_binding(std::span<const std::uint8_t>,bool require_map=true) const;
-    bool movie_map_matches(std::span<const std::uint8_t>) const;
+    KeyboardMenuBinding movie_binding(SourceRam,bool require_map=true) const;
+    bool movie_map_matches(SourceRam) const;
     void movie_observe(Cpu &,std::uint32_t,SourceRam);
     void extra_observe(Cpu &,std::uint32_t,SourceRam);
     void title_observe(Cpu &, std::uint32_t, SourceRam);
-    KeyboardMenuBinding save_binding(std::span<const std::uint8_t>) const;
+    KeyboardMenuBinding save_binding(SourceRam) const;
     void save_observe(Cpu &, std::uint32_t, SourceRam);
     bool clock_ok(std::uint64_t frame) const;
     bool field_unblocked(SourceRam) const;
@@ -203,7 +203,7 @@ private:
     void revoke_presented();
     void revoke();
     void flush(SourceRam ram);
-    void menu_lifetime(Cpu &, std::uint32_t pc, std::span<const std::uint8_t> ram);
+    void menu_lifetime(Cpu &, std::uint32_t pc, SourceRam ram);
     bool serial(std::uint64_t &value);
     desktop_input::PointerBridge &transport_;
     at1_pointer::Runtime &choice_;

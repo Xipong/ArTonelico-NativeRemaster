@@ -92,7 +92,7 @@ class BackdropSnapshot {
         unsigned count;
         std::shared_ptr<const CaptureReceipt> receipt;
     };
-    std::vector<Part> parts_;
+    mutable std::vector<Part> parts_;
     unsigned next_{};
     mutable bool resolved_{};
     mutable CapturedTiles shared_;
@@ -109,32 +109,34 @@ class BackdropSnapshot {
             return value;
         };
         auto common=result(parts_.front());
-        unsigned end=static_cast<unsigned>(common.length);
+        std::vector<std::uint8_t> bytes;
+        const auto append_rgb=[&](const CapturedTiles &capture) {
+            const auto rgb=capture.rgb();
+            if(rgb.size()!=capture.length)throw std::logic_error("invalid backdrop capture bytes");
+            if(bytes.empty())bytes.reserve(backdrop::rgb_bytes);
+            bytes.insert(bytes.end(),rgb.begin(),rgb.end());
+        };
         for(std::size_t n=1;n<parts_.size();++n) {
             const auto part=result(parts_[n]);
-            if(!common.raster || part.raster!=common.raster || part.storage!=common.storage ||
-               part.offset!=common.offset+end) {
-                common={};
-                break;
+            if(bytes.empty() && common.raster && part.raster==common.raster && part.storage==common.storage &&
+               part.offset==common.offset+common.length) {
+                common.length+=part.length;
+            } else {
+                if(bytes.empty())append_rgb(common);
+                append_rgb(part);
             }
-            end+=static_cast<unsigned>(part.length);
         }
-        // Only a complete, zero-offset capture can back descriptors that
-        // later sample absolute guest bands. Never read or map it here.
-        if(common.raster && !common.offset && end==backdrop::rgb_bytes) {
-            common.length=end;
+        // Only a complete, zero-offset capture backs absolute guest bands.
+        if(bytes.empty() && common.raster && !common.offset && common.length==backdrop::rgb_bytes)
             shared_=std::move(common);
-        } else {
-            std::vector<std::uint8_t> bytes;
-            bytes.reserve(backdrop::rgb_bytes);
-            for(const auto &part:parts_) {
-                const auto capture=result(part);
-                const auto rgb=capture.rgb();
-                if(rgb.size()!=capture.length)throw std::logic_error("invalid backdrop capture bytes");
-                bytes.insert(bytes.end(),rgb.begin(),rgb.end());
-            }
+        else {
+            if(bytes.empty())append_rgb(common);
             mixed_=std::move(bytes);
         }
+        // The render owner now holds the final raster or copied bytes.
+        // RAM observers independently own their receipts. Keep every part
+        // intact on failure so the same publication can be retried.
+        std::vector<Part>{}.swap(parts_);
         resolved_=true;
     }
 public:

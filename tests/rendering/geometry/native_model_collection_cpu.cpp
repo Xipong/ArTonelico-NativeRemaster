@@ -146,6 +146,60 @@ void check_result(const Cpu &cpu,unsigned sp,bool changed) {
             require(ld32(object(ordinal)+offset)==99,"model collection wrote a retired guest field");
 }
 
+void callback_order() {
+    using namespace at1_model_collection;
+    Pass pass;
+    for(unsigned count:{0u,1u,16u,17u,4097u,8192u,23u}) {
+        pass.entries.clear();
+        for(unsigned i=0;i<count;++i)
+            pass.entries.push_back({i*2,(i*23u+i/32u)%4096u,9000u+i});
+        auto expected=pass.entries;
+        std::sort(expected.begin(),expected.end());
+        pass.order_for_callbacks();
+        for(unsigned i=0;i<count;++i) {
+            const auto &actual=pass.entries[i],&wanted=expected[i];
+            require(actual.depth==wanted.depth && actual.ordinal==wanted.ordinal &&
+                    actual.lifetime==wanted.lifetime,"source callback order lost a key, ordinal or lifetime");
+        }
+    }
+}
+
+void selected_uv_layout() {
+    using namespace hip_scene;
+    Part part;
+    part.uv=std::make_shared<Part::UvPlans>();
+    part.capacity=30;
+    auto &mesh=part.meshes.emplace_back();
+    auto words=std::make_shared<UvWords>(2);
+    auto geometry=std::make_shared<scene_source::WorldGeometry>();
+    geometry->count=3;
+    mesh.input=words;mesh.kind=5;mesh.source_geometry=mesh.geometry=geometry;
+    part.sections.push_back({0,0,2,0,1});
+    const auto builds=[&] {
+        unsigned count=0;
+        for(const auto &mode:*part.uv)for(const auto &bank:mode)count+=bank.has_value();
+        return count;
+    };
+    unsigned selected=0;
+    for(auto mode:{UvMode::animated,UvMode::plain,UvMode::anchor,UvMode::marker})for(bool bank:{true,false}) {
+        const auto &plan=part.uv_plan(mode,bank);
+        require(builds()==++selected && &part.uv_plan(mode,bank)==&plan,
+                "UV layout compiled an unused bank/program or discarded a previous plan");
+        std::array<UvSource,uv_slots> sources{};
+        for(const auto &transfer:plan.transfers)
+            std::fill_n(sources.begin()+transfer.destination,transfer.count,transfer.producer.kind);
+        const auto input=uv_input_base(bank);
+        require(sources[24]==UvSource::section_coefficient && sources[input]==UvSource::authored_input &&
+                sources[input+30]==UvSource::output_header && sources[input+34]==UvSource::vertex &&
+                sources[uv_input_base(!bank)]==UvSource::incoming && plan.reverse_side &&
+                bool(plan.meshes.at(0).phase)==(mode==UvMode::animated) && plan.capture_count==1,
+                "selected source bank lost its own transfers, capture or phase");
+        require(sources[118]==(mode==UvMode::anchor || mode==UvMode::marker ? UvSource::marker : UvSource::incoming) &&
+                sources[119]==(mode==UvMode::anchor ? UvSource::anchor : UvSource::incoming),
+                "UV marker or anchor crossed program ownership");
+    }
+}
+
 void lazy_shape_order() {
     using namespace hip_scene;
     OrderedShape shape;
@@ -258,6 +312,8 @@ int main() try {
     changed[1]={};
     require(at1_model_transform::read_aligned<at1_model_transform::Matrix>(transform)==changed &&
             unrelated_ready,"reading an aligned model transform skipped intersecting work");
+    callback_order();
+    selected_uv_layout();
     lazy_shape_order();
     prepare();
     auto cpu=start(stack,10,120000);

@@ -122,7 +122,7 @@ def desktop_selector_original(current):
         pass
     predecessor = current
     for pc in QUANTITY_SITES[name]:
-        call = f'    ps2::at1_desktop_pointer::session().shop_quantity_observe(c, 0x{pc:x}u, std::span<const std::uint8_t>(ps2::PS2_RAM, ps2::kRamSize));\n'
+        call = f'    ps2::at1_desktop_pointer::session().shop_quantity_observe(c, 0x{pc:x}u, ps2::guest_source_ram());\n'
         anchor = f'L_{pc:08X}:\n'+call
         if predecessor.count(anchor) != 1:
             raise ValueError('exact desktop Recipe selector hook drift')
@@ -131,7 +131,7 @@ def desktop_selector_original(current):
     operand = 'ld32((c.r[15].w[0] - 5584u))'
     predecessor = predecessor.replace(pointer.desktop_selector_read('selector_cancel_pressed', operand), operand)
     for expression in (operand, 'ld32((c.r[14].w[0] + 8u))'):
-        wrapped = f'ps2::at1_desktop_pointer::session().shop_quantity_pressed(c, std::span<const std::uint8_t>(ps2::PS2_RAM, ps2::kRamSize), {expression})'
+        wrapped = f'ps2::at1_desktop_pointer::session().shop_quantity_pressed(c, ps2::guest_source_ram(), {expression})'
         predecessor = predecessor.replace(wrapped, expression)
     raw = desktop_original(name, predecessor)
     if transform_unit(name, predecessor, desktop_modal=True) != current:
@@ -146,9 +146,9 @@ def desktop_row_original(current):
     if not current.startswith(pointer.DESKTOP_INCLUDE):
         raise ValueError('missing desktop Recipe row prefix')
     predecessor = current[len(pointer.DESKTOP_INCLUDE):]
-    calls = [(pc, f'    ps2::at1_desktop_pointer::session().recipe_observe(c, ps2::at1_recipe_pointer::Seam::{seam}, std::span<const std::uint8_t>(ps2::PS2_RAM, ps2::kRamSize));\n')
+    calls = [(pc, f'    ps2::at1_desktop_pointer::session().recipe_observe(c, ps2::at1_recipe_pointer::Seam::{seam}, ps2::guest_source_ram());\n')
              for pc, seam in SITES[name]]
-    calls += [(pc, f'    ps2::at1_desktop_pointer::session().items_target_observe(c, 0x{pc:x}u, std::span<const std::uint8_t>(ps2::PS2_RAM, ps2::kRamSize));\n')
+    calls += [(pc, f'    ps2::at1_desktop_pointer::session().items_target_observe(c, 0x{pc:x}u, ps2::guest_source_ram());\n')
               for pc in TARGET_SITES[name]]
     for pc, call in calls:
         anchor = f'L_{pc:08X}:\n' + call
@@ -170,19 +170,19 @@ def transform_unit(name, text, *, desktop_modal=False):
         anchor = f'L_{pc:08X}:\n'
         if text.count(anchor) != 1:
             raise ValueError('exact native seam drift')
-        call = (f'    ps2::at1_desktop_pointer::session().recipe_observe(c, ps2::at1_recipe_pointer::Seam::{seam}, std::span<const std::uint8_t>(ps2::PS2_RAM, ps2::kRamSize));\n' if desktop_modal else f'    ps2::at1_recipe_pointer::notify(c, ps2::at1_recipe_pointer::Seam::{seam});\n')
+        call = (f'    ps2::at1_desktop_pointer::session().recipe_observe(c, ps2::at1_recipe_pointer::Seam::{seam}, ps2::guest_source_ram());\n' if desktop_modal else f'    ps2::at1_recipe_pointer::notify(c, ps2::at1_recipe_pointer::Seam::{seam});\n')
         text = text.replace(anchor, anchor + call, 1)
     if name == 'unit_0071.cpp' and desktop_modal:
         for pc in (0x2c54a4, 0x2c4ca8, 0x2c54bc, 0x2c44cc, 0x2c479c, 0x2c4ad0):
             anchor = f'L_{pc:08X}:\n'
             if text.count(anchor) != 1:
                 raise ValueError('exact Items native seam drift')
-            text = text.replace(anchor, anchor + f'    ps2::at1_desktop_pointer::session().items_observe(c, 0x{pc:x}u, std::span<const std::uint8_t>(ps2::PS2_RAM, ps2::kRamSize));\n', 1)
+            text = text.replace(anchor, anchor + f'    ps2::at1_desktop_pointer::session().items_observe(c, 0x{pc:x}u, ps2::guest_source_ram());\n', 1)
     if desktop_modal:
         for pc in QUANTITY_SITES.get(name, ()):
             anchor=f'L_{pc:08X}:\n'
             if text.count(anchor)!=1:raise ValueError('exact Shop quantity seam drift')
-            text=text.replace(anchor,anchor+f'    ps2::at1_desktop_pointer::session().shop_quantity_observe(c, 0x{pc:x}u, std::span<const std::uint8_t>(ps2::PS2_RAM, ps2::kRamSize));\n',1)
+            text=text.replace(anchor,anchor+f'    ps2::at1_desktop_pointer::session().shop_quantity_observe(c, 0x{pc:x}u, ps2::guest_source_ram());\n',1)
         if name=='unit_0007.cpp':
             a,b=text.index('L_0011E8F0:\n'),text.index('L_0011E934:\n')
             body=text[a:b];old='ld32((c.r[15].w[0] - 5584u))'
@@ -194,17 +194,17 @@ def transform_unit(name, text, *, desktop_modal=False):
             body=text[a:b]
             for expr,count in [('ld32((c.r[15].w[0] - 5584u))',2),('ld32((c.r[14].w[0] + 8u))',4)]:
                 if body.count(expr)!=count:raise ValueError('exact numeric pressed operand drift')
-                body=body.replace(expr,'ps2::at1_desktop_pointer::session().shop_quantity_pressed(c, std::span<const std::uint8_t>(ps2::PS2_RAM, ps2::kRamSize), '+expr+')')
+                body=body.replace(expr,'ps2::at1_desktop_pointer::session().shop_quantity_pressed(c, ps2::guest_source_ram(), '+expr+')')
             text=text[:a]+body+text[b:]
         for pc in SHOP_SITES.get(name, ()):
             anchor=f'L_{pc:08X}:\n'
             if text.count(anchor)!=1:raise ValueError('exact Shop source seam drift')
-            text=text.replace(anchor,anchor+f'    ps2::at1_desktop_pointer::session().shop_observe(c, 0x{pc:x}u, std::span<const std::uint8_t>(ps2::PS2_RAM, ps2::kRamSize));\n',1)
+            text=text.replace(anchor,anchor+f'    ps2::at1_desktop_pointer::session().shop_observe(c, 0x{pc:x}u, ps2::guest_source_ram());\n',1)
         for pc in TARGET_SITES.get(name, ()):
             anchor = f'L_{pc:08X}:\n'
             if text.count(anchor) != 1:
                 raise ValueError('exact Items target source seam drift')
-            text = text.replace(anchor, anchor + f'    ps2::at1_desktop_pointer::session().items_target_observe(c, 0x{pc:x}u, std::span<const std::uint8_t>(ps2::PS2_RAM, ps2::kRamSize));\n', 1)
+            text = text.replace(anchor, anchor + f'    ps2::at1_desktop_pointer::session().items_target_observe(c, 0x{pc:x}u, ps2::guest_source_ram());\n', 1)
     if name == 'unit_0007.cpp' and not desktop_modal:
         start, end = text.index('L_0011E830:'), text.index('L_0011E8C0:')
         body = text[start:end]

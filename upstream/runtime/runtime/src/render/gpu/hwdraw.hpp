@@ -350,7 +350,7 @@ SceneAttachment scene_attachment_for_color(std::uint64_t color_resource);
 bool authored_scene_init(At1VkDevice device);
 void authored_scene_device_reset();
 bool append_authored_scene(const SceneAttachment &target,const ::at1::effect_author::Group &group);
-bool append_authored_scene(const SceneAttachment &target,::at1::effect_author::Group &&group,
+bool append_authored_scene(const SceneAttachment &target,std::shared_ptr<const ::at1::effect_author::Group> group,
                            std::uint64_t source,std::uint64_t ticket);
 ::at1::vulkan_scene::EffectRenderer &visual_effect_renderer() noexcept;
 struct VisualPublication {

@@ -2,7 +2,7 @@
 // Read-only inspection of accepted native sprite values and their source part.
 #include "at1_bounded_jsonl_sink.hpp"
 #include "at1_screen_source.hpp"
-#include "at1_source_ram_view.hpp"
+#include "at1_guest_source_ram.hpp"
 #include "ps2/cpu.hpp"
 #include "ps2/memory.hpp"
 #include <bit>
@@ -15,8 +15,7 @@
 namespace ps2::at1_art_trace {
 inline void (*finish_sink)()=nullptr;
 inline std::string row(const Cpu &c,const screen_source::Draw &draw,
-                       std::span<const std::uint8_t> ram,std::uint64_t frame,std::uint64_t sequence) {
-    const ::at1::source_ui::SourceRamView source(ram);
+                       ::at1::source_ui::SourceRamView source,std::uint64_t frame,std::uint64_t sequence) {
     const auto sp=c.r[29].w[0],part=c.r[19].w[0];
     const auto stack_word=[&](unsigned offset) {
         return source.range(std::uint64_t(sp)+offset,4)?std::to_string(source.u32(sp+offset)):std::string("null");
@@ -46,7 +45,7 @@ inline void write(const Cpu &c,const screen_source::Draw &draw,std::uint64_t fra
     finish_sink=[]{trace.close("session_end");};
     trace.write(frame,[](std::FILE *file,std::uint64_t first,std::uint64_t last,std::uint64_t limit){
         std::fprintf(file,"{\"type\":\"header\",\"format\":\"AT1_ART_TRACE02\",\"first\":%llu,\"last\":%llu,\"record_limit\":%llu,\"frame_domain\":\"source frame\"}\n",static_cast<unsigned long long>(first),static_cast<unsigned long long>(last),static_cast<unsigned long long>(limit));
-    },[&](std::uint64_t sequence){return row(c,draw,{PS2_RAM,kRamSize},frame,sequence);});
+    },[&](std::uint64_t sequence){return row(c,draw,guest_source_ram(),frame,sequence);});
 }
 inline void finish() {if(finish_sink)finish_sink();}
 } // namespace ps2::at1_art_trace

@@ -3539,9 +3539,9 @@ void publish_surface(const ::at1::surface_resources::Turn &turn) {
     hw::scene_surface_owner(binding.color,turn.resources);
 }
 
-bool draw_authored_scene(::at1::effect_author::Group &&group,std::uint64_t source,std::uint64_t ticket) {
-    if (!g_pc_scene || g_mode==Mode::off || group.surfaces.empty()) return false;
-    const auto &clip=group.surfaces.front().clip;
+bool draw_authored_scene(std::shared_ptr<const ::at1::effect_author::Group> group,std::uint64_t source,std::uint64_t ticket) {
+    if (!g_pc_scene || g_mode==Mode::off || !group || group->surfaces.empty()) return false;
+    const auto &clip=group->surfaces.front().clip;
     if (!clip.width || !clip.height) return false;
     const bool trace=hitch_history::enabled();
     // Complete preceding native batches before appending the authored group.

@@ -26,6 +26,11 @@ def test_retail_native_pipeline(raw_aot,tmp_path,monkeypatch):
     assert (final/'units.hpp').is_file()
     assert all((final/receipt).is_file() for _,receipt in NATIVE_TRANSFORMS)
 
+    # A whole-RAM borrow in any generated hook joins unrelated pending captures.
+    broad_borrows = [unit.name for unit in final.glob('unit_*.cpp')
+                     if 'PS2_RAM' in unit.read_text()]
+    assert not broad_borrows, broad_borrows
+
     selector = (final/'unit_0007.cpp').read_text()
     command_read = 'ps2::at1_desktop_pointer::session().selector_pressed(c, ld32((c.r[15].w[0] - 5584u)))'
     assert selector.count(command_read) == 1

@@ -663,9 +663,17 @@ inline JointTransform compose_joint(const LocalJoint &channels,const Vector &piv
 
 struct ParentMotion {
     scene_source::VisualTime begin,end;
-    visual_state::TransformKey from,to;
-    Matrix sample(std::int64_t time_ns) const noexcept {
-        return visual_state::transform(from,to,visual_state::phase(begin,end,time_ns));
+    Matrix from{},to{};
+    // Each skeleton reader owns its sampled coefficients. The EE timeline
+    // copies only exact keys, including when several authors replace a key.
+    using Coefficients=std::pair<visual_state::TransformKey,visual_state::TransformKey>;
+    Matrix sample(std::int64_t time_ns,std::optional<Coefficients> &cache) const noexcept {
+        const auto t=visual_state::phase(begin,end,time_ns);
+        if(t==1.f)return to;
+        if(t==0.f || from==to)return from;
+        if(!cache || cache->first.exact!=from || cache->second.exact!=to)
+            cache.emplace(from,to);
+        return visual_state::transform(cache->first,cache->second,t);
     }
 };
 
@@ -694,6 +702,7 @@ struct SkeletonSample {
     std::int64_t event_time{};
     std::size_t event{};
     std::optional<Matrix> parent;
+    std::optional<ParentMotion::Coefficients> parent_coefficients;
 };
 inline SkeletonSample &standalone_skeleton_sample() {
     static thread_local SkeletonSample sample;
@@ -712,12 +721,13 @@ public:
 
 // A publication owns the author curves and local parameters. Each reader
 // evaluates the hierarchy once at its chosen time for all its mesh bindings.
+using LocalPose=std::shared_ptr<const std::vector<LocalJoint>>;
 class VisualSkeletonPose final : public scene_source::WorldAnimation {
     std::shared_ptr<const SkeletonTopology> topology_;
-    std::vector<LocalJoint> source_;
+    LocalPose source_;
     std::vector<JointTransform> exact_;
     std::vector<std::array<bool,3>> owner_channels_;
-    std::vector<LocalJoint> previous_;
+    LocalPose previous_;
     scene_source::VisualTime previous_time_;
     ParentMotion parent_;
     AnimationClock clock_;
@@ -726,37 +736,46 @@ class VisualSkeletonPose final : public scene_source::WorldAnimation {
     const std::uint64_t publication_=skeleton_publication_id();
 public:
     VisualSkeletonPose(std::shared_ptr<const SkeletonTopology> order,
-            std::vector<LocalJoint> source,std::vector<JointTransform> exact,
+            LocalPose source,std::vector<JointTransform> exact,
             Matrix parent,unsigned rotation_order,AnimationClock clock,scene_source::VisualTime time,
-            std::optional<ParentMotion> motion={},std::vector<LocalJoint> previous={},
+            std::optional<ParentMotion> motion={},LocalPose previous={},
             scene_source::VisualTime previous_time={},std::span<const LocalJoint> authored={})
         : topology_(std::move(order)),source_(std::move(source)),exact_(std::move(exact)),
-          owner_channels_(source_.size(),{true,true,true}),previous_(std::move(previous)),
-          previous_time_(previous_time),parent_(motion ? std::move(*motion) : ParentMotion{time,time,
-              visual_state::TransformKey(parent),visual_state::TransformKey(parent)}),
+          previous_(std::move(previous)),
+          previous_time_(previous_time),parent_(motion ? std::move(*motion) : ParentMotion{time,time,parent,parent}),
           clock_(std::move(clock)),source_time_(time),
           rotation_order_(rotation_order) {
-        if(previous_.size()!=source_.size() || !visual_state::ordered(previous_time_,time)) {
+        if(!previous_ || previous_->size()!=source_->size() || !visual_state::ordered(previous_time_,time)) {
             previous_=source_;previous_time_=time;
         }
         if(clock_.clip) {
+            owner_channels_.resize(source_->size(),{true,true,true});
             std::vector<LocalJoint> sampled;
             if(authored.empty()) {
-                sampled=source_;
+                sampled=*source_;
                 clock_.clip->sample(clock_.frame,sampled);
                 authored=sampled;
             }
-            if(authored.size()!=source_.size())throw std::logic_error("Invalid Anime joint channel count");
+            if(authored.size()!=source_->size())throw std::logic_error("Invalid Anime joint channel count");
             for(const auto i:clock_.clip->destinations) {
                 const auto &keyed=clock_.clip->keyed_channels(i);
                 // Each channel retains its final author, including an edit
                 // that returned to the exact animation value at the same tick.
-                owner_channels_[i]={!keyed[0] || source_[i].translation!=authored[i].translation,
-                    !keyed[1] || source_[i].euler!=authored[i].euler,
-                    !keyed[2] || source_[i].scale!=authored[i].scale};
+                owner_channels_[i]={!keyed[0] || (*source_)[i].translation!=authored[i].translation,
+                    !keyed[1] || (*source_)[i].euler!=authored[i].euler,
+                    !keyed[2] || (*source_)[i].scale!=authored[i].scale};
             }
         }
     }
+    VisualSkeletonPose(std::shared_ptr<const SkeletonTopology> order,
+            std::vector<LocalJoint> source,std::vector<JointTransform> exact,
+            Matrix parent,unsigned rotation_order,AnimationClock clock,scene_source::VisualTime time,
+            std::optional<ParentMotion> motion={},std::vector<LocalJoint> previous={},
+            scene_source::VisualTime previous_time={},std::span<const LocalJoint> authored={})
+        :VisualSkeletonPose(std::move(order),std::make_shared<const std::vector<LocalJoint>>(std::move(source)),
+             std::move(exact),parent,rotation_order,std::move(clock),time,std::move(motion),
+             previous.empty() ? LocalPose{} : std::make_shared<const std::vector<LocalJoint>>(std::move(previous)),
+             previous_time,authored) {}
     bool sample(std::int64_t game_time_ns,unsigned joint,Matrix &world,Matrix &normal) const override {
         return sample_cached(standalone_skeleton_sample(),game_time_ns,joint,world,normal);
     }
@@ -773,7 +792,7 @@ public:
     bool sample_cached(SkeletonSample &cache,std::int64_t game_time_ns,unsigned joint,Matrix &world,
                        Matrix &normal,const Matrix *parent_override=nullptr) const {
         if(joint>=exact_.size() || !topology_ || source_time_.time_ns<0)return false;
-        if(game_time_ns==source_time_.time_ns && (!parent_override || *parent_override==parent_.to.exact)) {
+        if(game_time_ns==source_time_.time_ns && (!parent_override || *parent_override==parent_.to)) {
             world=exact_[joint].world;normal=exact_[joint].normal;return true;
         }
         const bool same_parent=parent_override ? cache.overridden && cache.root.world==*parent_override : !cache.overridden;
@@ -782,10 +801,10 @@ public:
             const auto first=clock_.start_ns+(source_time_.time_ns-clock_.source.time_ns);
             const auto time=std::max(game_time_ns,first);
             cache.phase=visual_state::phase(previous_time_,source_time_,game_time_ns);
-            cache.root.world=parent_override ? *parent_override : parent_.sample(game_time_ns);
+            cache.root.world=parent_override ? *parent_override : parent_.sample(game_time_ns,cache.parent_coefficients);
             cache.root.normal=cache.root.world;cache.root.normal[3]=origin;
             cache.overridden=parent_override!=nullptr;
-            cache.exact=cache.phase==1.f && cache.root.world==parent_.to.exact &&
+            cache.exact=cache.phase==1.f && cache.root.world==parent_.to &&
                 (!clock_.clip || clock_.rate==0. || time==source_time_.time_ns);
             if(!cache.exact && clock_.clip) {
                 const auto frame=double(clock_.frame)+double(time-source_time_.time_ns)*clock_.rate/1.e9;
@@ -804,10 +823,10 @@ public:
     }
 private:
     LocalJoint local_at(SkeletonSample &cache,unsigned joint) const {
-        auto local=source_[joint];
+        auto local=(*source_)[joint];
         if(clock_.clip)clock_.clip->sample_joint(joint,cache.clocks,local,cache.interval);
-        const auto &from=previous_[joint],&to=source_[joint];
-        const auto fields=owner_channels_[joint];
+        const auto &from=(*previous_)[joint],&to=(*source_)[joint];
+        const auto fields=clock_.clip ? owner_channels_[joint] : std::array{true,true,true};
         if(fields[0])local.translation=visual_state::mix(from.translation,to.translation,cache.phase);
         if(fields[1]) {
             local.euler=cache.phase==0.f ? from.euler : to.euler;
@@ -823,7 +842,7 @@ private:
         return local;
     }
     const JointTransform &joint_at(SkeletonSample &cache,unsigned joint) const {
-        if(cache.joints.size()<source_.size())cache.joints.resize(source_.size());
+        if(cache.joints.size()<source_->size())cache.joints.resize(source_->size());
         // Thread the requested path through private scratch. This avoids both
         // recursion on deep models and a temporary allocation per skin slot.
         unsigned child=~0u,ancestor=joint;
@@ -876,7 +895,7 @@ public:
             if(event!=events_.begin() && event->discrete && game_time_ns<event->activation.time_ns)--event;
             cache.event=std::size_t(event-events_.begin());
             if(visual_state::ordered(numeric->parent.begin,numeric->parent.end))
-                cache.parent=numeric->parent.sample(game_time_ns);
+                cache.parent=numeric->parent.sample(game_time_ns,cache.parent_coefficients);
             else cache.parent.reset();
             cache.timeline=publication_;
             cache.event_time=game_time_ns;
@@ -927,7 +946,7 @@ struct Hierarchy {
     mutable Matrix parent_matrix{};
     mutable scene_source::VisualTime parent_time{};
     mutable scene_source::VisualTime previous_time{};
-    mutable std::vector<LocalJoint> local_channels,previous_channels;
+    mutable LocalPose local_channels,previous_channels;
     mutable std::uint64_t pose_revision{};
     mutable std::uint64_t joint_generation{}, joint_revision{},animation_revision{};
     mutable bool evaluated{};
@@ -972,11 +991,13 @@ struct Hierarchy {
         const bool moved=std::memcmp(world.data(),parent_matrix.data(),sizeof(world))!=0;
         const bool pose_replaced=pose_revision!=pose->revision;
         const auto time=visual_time();
+        const bool clock_reset=evaluated &&
+            (time.epoch!=parent_time.epoch || time.time_ns<parent_time.time_ns);
         if(evaluated && time!=parent_time) {
             previous_time=parent_time;
-            previous_channels.clear(); // unchanged callbacks need no channel copies
+            previous_channels.reset();
         }
-        if (!topology_changed && joint_revision==joints.revision &&
+        if (!clock_reset && !topology_changed && joint_revision==joints.revision &&
             animation_revision==joints.animation_revision && !pose_replaced && !moved && evaluated) {
             // A later edit starts at the most recent owner update, even after
             // many unchanged ticks; it must not smear across the idle period.
@@ -1002,24 +1023,37 @@ struct Hierarchy {
         }
         if(changed_pose)pose->publish();
         pose_revision=pose->revision;
+        // A root move or clip clock update can publish a new pose without
+        // changing local joint values. Source and visual history share their
+        // immutable key until a real joint edit or resource replacement.
+        auto channels=local_channels;
+        if(!channels || joint_generation!=joints.generation || joint_revision!=joints.revision) {
+            auto snapshot=std::make_shared<std::vector<LocalJoint>>();
+            snapshot->reserve(joints.rows.size());
+            for(const auto &row:joints.rows)snapshot->push_back(row.local);
+            channels=std::move(snapshot);
+        }
         joint_generation=joints.generation;
         joint_revision=joints.revision;
         animation_revision=joints.animation_revision;
-        std::vector<LocalJoint> channels;channels.reserve(joints.rows.size());
-        for(const auto &row:joints.rows)channels.push_back(row.local);
-        const bool cut=topology_changed || !evaluated || parent_time.epoch!=time.epoch;
+        const bool cut=topology_changed || !evaluated || clock_reset;
         if(cut) {previous_channels=channels;previous_time=time;}
-        else if(previous_channels.empty())previous_channels=local_channels;
-        const ParentMotion motion{previous_time,time,
-            visual_state::TransformKey(cut ? world : parent_matrix),visual_state::TransformKey(world)};
+        else if(!previous_channels)previous_channels=local_channels;
+        const ParentMotion motion{previous_time,time,cut ? world : parent_matrix,world};
         auto visual=std::make_shared<VisualSkeletonPose>(order,channels,pose->rows,
             world,joints.rotation_order,joints.animation,time,motion,
             previous_channels,previous_time,joints.clip_sample);
         const auto publication=std::make_shared<const SkeletonPublication>(SkeletonPublication{
             time,visual_events.publish(std::move(visual),joints.animation,time,motion,cut)});
-        if(!pose->animation_updates)pose->animation_updates=std::make_shared<SkeletonChannel>();
-        pose->animation_updates->publish(publication);
-        pose->animation=std::make_shared<SkeletonBinding>(pose->animation_updates,publication);
+        auto updates=pose->animation_updates;
+        if(!updates || clock_reset)updates=std::make_shared<SkeletonChannel>();
+        auto next_binding=std::make_shared<SkeletonBinding>(updates,publication);
+        // A retained draw must keep its own captured publication across a
+        // reset, including a clock rewind within the same numbered epoch.
+        if(clock_reset && pose->animation_updates)pose->animation_updates->publish({});
+        updates->publish(publication);
+        pose->animation_updates=std::move(updates);
+        pose->animation=std::move(next_binding);
         pose->animation_time=time;
         local_channels=std::move(channels);
         parent_time=time;

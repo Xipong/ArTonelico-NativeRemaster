@@ -27,6 +27,7 @@ int main() {
     st64(0xa76e28,cut::wave_tag);st64(0xa76e30,0xa0aa400000008001ULL);
     st64(0xa76e38,cut::projected_hse_quad_regs);
 
+    at1_geometry::world_material.store(+[](Cpu &,unsigned,const scene_source::WorldMaterial &) {return true;});
     for (const auto mode:{0u,6u,7u,1u,2u,8u,9u,10u,11u,13u,14u,15u,16u,33u,34u,35u}) {
         const bool direct=mode==0 || mode==6 || mode==7;
         const auto author=direct ? cut::Author::plain : cut::Author::layered;
@@ -51,12 +52,24 @@ int main() {
                 if (direct) st64(wrapper+32,owner);
                 else { st64(owner_sp+1360,return_pc);st64(owner_sp+1344,owner); }
             };
+            const auto hse_leaf=[&](Cpu &c) {
+                constexpr unsigned part=actor+256;
+                make_leaf(c);
+                c.r[29].d[0]=wrapper-144;
+                st64(wrapper-144+120,middle ? 0x179bc4 : 0x17ad90);
+                set32(c.r[18],actor);set32(c.r[19],part);
+                st32(part+20,0);st16(actor+52,123);
+                st32(wrapper-144+44,0);set32(c.r[12],97);set32(c.r[22],98);
+            };
             auto c=root_cpu();cut::cancel();
             assert(cut::can_begin(c,author));
-            cut::stage_guest(7);
+            auto receipt=std::make_shared<at1_authored_effect_ingress::Receipt>(1,1,1);
             {
-                cut::Scoped active(c,true,true,author);
+                cut::Scoped active(c,{7,0,receipt},true,author);
                 assert(cut::pending());make_leaf(c);
+                // Independent prologue and a foreign stack must never await the marker.
+                auto other=c;assert(!cut::surface_owned(other,0));
+                receipt->complete(at1_authored_effect_ingress::Admission::staged);
                 assert(cut::surface_owned(c,0));
                 c.pc|=kUnwind;cut::after_dispatch(c,7,false);c.pc&=~kUnwind;
             }
@@ -81,6 +94,7 @@ int main() {
             auto nested=root_cpu();
             assert(!cut::can_begin(nested,author));
             const auto saved=cut::snapshot(c);
+            assert(saved.active);
             cut::cancel();
             unchanged(c);  // source replacement really retires host ownership
             cut::restore(saved,c);
@@ -92,9 +106,10 @@ int main() {
             // register headers and side effects for the following producer.
             c.r[29].d[0]=wrapper;c.r[31].d[0]=middle ? 0x179b38 : 0x17ad00;
             assert(cut::clear_owned(c));
-            c.r[29].d[0]=wrapper-144;
-            st64(wrapper-144+120,middle ? 0x179bc4 : 0x17ad90);
-            assert(cut::hse_owned(c));
+            hse_leaf(c);
+            assert(cut::hse_prepare(c));
+            assert(ld32(wrapper-144+44)==(cut::hse_phase^actor));
+            assert(c.r[12].w[0]==123 && c.r[22].w[0]==123);
 
             // Opaque HSE bypasses the scratch surface and has a different
             // source frame. Only the same acknowledged owner may retire it.
@@ -112,15 +127,35 @@ int main() {
             c.r[29].d[0]=root;c.r[16].d[0]=owner;
             cut::finish(c,author);assert(!cut::pending());
             make_leaf(c);unchanged(c);
+
+            c=root_cpu();
+            auto rejected=std::make_shared<at1_authored_effect_ingress::Receipt>(2,2,2);
+            {
+                cut::Scoped submitted(c,{7,0,rejected},true,author);
+                hse_leaf(c);
+                rejected->complete(at1_authored_effect_ingress::Admission::refused);
+                assert(!cut::hse_prepare(c));
+                assert(!ld32(wrapper-144+44) && c.r[12].w[0]==97 && c.r[22].w[0]==98);
+                assert(!cut::pending());
+            }
         }
         auto c=root_cpu();cut::cancel();
-        { cut::Scoped refused(c,false,true,author);assert(!cut::pending()); }
-        cut::stage_guest(7);
-        { cut::Scoped accepted(c,true,true,author);assert(cut::pending()); }
+        auto unobserved=std::make_shared<at1_authored_effect_ingress::Receipt>(3,3,3);
+        {
+            cut::Scoped submitted(c,{7,0,unobserved},true,author);
+            cut::finish(c,author);
+            assert(!cut::pending());
+        }
+        unobserved->complete(at1_authored_effect_ingress::Admission::refused);
+        { cut::Scoped refused(c,{},true,author);assert(!cut::pending()); }
+        auto retired=std::make_shared<at1_authored_effect_ingress::Receipt>(4,4,4);
+        { cut::Scoped submitted(c,{7,0,retired},true,author);assert(cut::pending()); }
         cut::discard_thread(8);
         assert(cut::pending());
         cut::discard_thread(7);
         assert(!cut::pending() && cut::can_begin(c,author));
+        retired->complete(at1_authored_effect_ingress::Admission::staged);
+        assert(!cut::pending());
         st64(0xa76e38,0);assert(!cut::can_begin(c,author));st64(0xa76e38,cut::projected_hse_quad_regs);
         if (direct) {
             c.r[4].d[0]=owner;assert(!cut::can_begin(c,author));

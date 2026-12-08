@@ -1,4 +1,5 @@
 #pragma once
+#include "at1_guest_source_ram.hpp"
 #include "at1_pointer.hpp"
 #include <mutex>
 
@@ -24,11 +25,11 @@ public:
 
     // Direct AOT PRE labels: 195d74(a1 descriptor reload), 18bdd0(a0 D/a1 group),
     // 18c0a8(s1 D after native result), 2bee10(s0 M/sp bbox before restores).
-    void before_instruction(Cpu &, std::uint32_t pc, std::span<const std::uint8_t> ram);
+    void before_instruction(Cpu &, std::uint32_t pc, ::at1::source_ui::SourceRamView ram);
     // ONLY original 11e870 local load operand, immediately before AND 0x2000.
     // This expression consumes one queued activation; nothing persists to a later
     // selector, yield or frame. Execute the original AND/branches/result unchanged.
-    std::uint32_t selector_pressed(Cpu &, std::span<std::uint8_t> ram, std::uint32_t original);
+    std::uint32_t selector_pressed(Cpu &, ::at1::source_ui::WritableSourceRamView ram, std::uint32_t original);
 
     // EE: immediately BEFORE posting render queue::kPresent, using its exact arg0.
     // Actual runtime frame_count()==frames_run(); reject uint32 wrap/clock drift.

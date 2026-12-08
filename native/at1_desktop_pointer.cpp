@@ -233,22 +233,22 @@ at1_shop_pointer::Binding Coordinator::shop_live_binding(KeyboardMenuBinding b) 
     if(owner_!=Owner::shop || framework_depth_<2 || !b.object)return {};
     return {b.object,framework_[framework_depth_-1].stack,b.phase,shop_id_,b.generation,b.scope,true};
 }
-at1_shop_pointer::Binding Coordinator::shop_confirmation_binding(std::span<const std::uint8_t> ram) const {
+at1_shop_pointer::Binding Coordinator::shop_confirmation_binding(SourceRam ram) const {
     if(owner_!=Owner::shop || framework_depth_<2)return {};
     const auto b=keyboard_menu_binding(ram);
     return b.phase==1 || b.phase==7 || b.phase==14 ? shop_live_binding(b) : at1_shop_pointer::Binding{};
 }
-at1_shop_pointer::Binding Coordinator::shop_quantity_binding(std::span<const std::uint8_t> ram) const {
+at1_shop_pointer::Binding Coordinator::shop_quantity_binding(SourceRam ram) const {
     if(owner_!=Owner::shop || framework_depth_<2)return {};
     const auto b=keyboard_menu_binding(ram);
     return b.phase==6 || b.phase==13 ? shop_live_binding(b) : at1_shop_pointer::Binding{};
 }
-at1_shop_pointer::Binding Coordinator::shop_binding(std::span<const std::uint8_t> ram) const {
+at1_shop_pointer::Binding Coordinator::shop_binding(SourceRam ram) const {
     if(owner_!=Owner::shop || framework_depth_<2)return {};
     const auto b=keyboard_menu_binding(ram);
     return b.phase==3 || b.phase==10 ? shop_live_binding(b) : at1_shop_pointer::Binding{};
 }
-Coordinator::KeyboardMenuBinding Coordinator::keyboard_menu_binding(std::span<const std::uint8_t> ram) const {
+Coordinator::KeyboardMenuBinding Coordinator::keyboard_menu_binding(SourceRam ram) const {
     const auto o=equipment_object_;
     const bool indexed=keyboard_menu_owner_==Owner::cards;
     const bool formation=keyboard_menu_owner_==Owner::formation;
@@ -378,14 +378,14 @@ void Coordinator::title_observe(Cpu &c,std::uint32_t pc,SourceRam ram) {
         title_evidence_.clear_candidate();
     }
 }
-std::uint64_t Coordinator::extra_parent_scope(std::span<const std::uint8_t> ram,std::uint32_t entry) const {
+std::uint64_t Coordinator::extra_parent_scope(SourceRam ram,std::uint32_t entry) const {
     const auto &frame=framework_[0];
     const ::at1::source_ui::TitleSourceContext context{
         title_session_.object(),title_session_.entry(),title_session_.ready(),title_session_.child_pending(),
         menu_depth_,framework_depth_,{frame.object,frame.stack,frame.scope,frame.caller,frame.initial_stage}};
     return ::at1::source_ui::observe_title_extra_scope(ram,context,entry);
 }
-Coordinator::KeyboardMenuBinding Coordinator::extra_binding(std::span<const std::uint8_t> ram,ExtraChild child) const {
+Coordinator::KeyboardMenuBinding Coordinator::extra_binding(SourceRam ram,ExtraChild child) const {
     const auto &title=framework_[0];const auto &frame=framework_[1];
     const ::at1::source_ui::ExtraSourceContext context{
         extra_session_.object(),extra_session_.entry(),extra_session_.ready(),extra_session_.child_pending(),extra_parent_scope_,
@@ -395,7 +395,7 @@ Coordinator::KeyboardMenuBinding Coordinator::extra_binding(std::span<const std:
     const auto observed=::at1::source_ui::observe_extra_source(ram,context,child);
     return observed?KeyboardMenuBinding{observed->object,extra_generation_,observed->scope,observed->phase}:KeyboardMenuBinding{};
 }
-Coordinator::KeyboardMenuBinding Coordinator::music_binding(std::span<const std::uint8_t> ram,bool require_map) const {
+Coordinator::KeyboardMenuBinding Coordinator::music_binding(SourceRam ram,bool require_map) const {
     const auto parent=extra_binding(ram,ExtraChild::music);
     const auto &frame=framework_[2];
     const ::at1::source_ui::MusicSourceContext context{
@@ -442,7 +442,7 @@ void Coordinator::music_observe(Cpu &c,std::uint32_t pc,SourceRam ram) {
         music_evidence_.clear_candidate();
     }
 }
-Coordinator::ReyvateilBinding Coordinator::reyvateil_binding(std::span<const std::uint8_t> ram) const {
+Coordinator::ReyvateilBinding Coordinator::reyvateil_binding(SourceRam ram) const {
     const auto o=reyvateil_object_;const bool detail=framework_depth_==5,child=framework_depth_==4||detail;const unsigned phase=detail?4u:child?1u:0u;const auto parent=extra_binding(ram,ExtraChild::reyvateil);
     if(!reyvateil_ready_||!o||!parent.object||parent.scope!=reyvateil_parent_scope_||(framework_depth_!=3&&!child)||
        !range(ram,o,7168)||std::uint64_t(o)+7168!=reyvateil_entry_stack_||std::uint64_t(reyvateil_entry_stack_)+64!=parent.object||
@@ -544,7 +544,7 @@ void Coordinator::reyvateil_observe(Cpu &c,std::uint32_t pc,SourceRam ram) {
         reyvateil_draw_={};reyvateil_image_entered_=reyvateil_image_complete_=false;
     }
 }
-Coordinator::GrathnodeBinding Coordinator::grathnode_binding(std::span<const std::uint8_t> ram) const {
+Coordinator::GrathnodeBinding Coordinator::grathnode_binding(SourceRam ram) const {
     const auto o=grathnode_object_;const auto parent=extra_binding(ram,ExtraChild::grathnode);
     if(!grathnode_ready_||!o||!parent.object||parent.scope!=grathnode_parent_scope_||framework_depth_!=3||
        !range(ram,o,27920)||std::uint64_t(o)+27920!=grathnode_entry_stack_||std::uint64_t(grathnode_entry_stack_)+64!=parent.object||
@@ -598,7 +598,7 @@ void Coordinator::grathnode_observe(Cpu &c,std::uint32_t pc,SourceRam ram) {
         grathnode_evidence_.clear_candidate();
     }
 }
-Coordinator::GalleryBinding Coordinator::gallery_binding(std::span<const std::uint8_t> ram,bool require_map) const {
+Coordinator::GalleryBinding Coordinator::gallery_binding(SourceRam ram,bool require_map) const {
     const auto o=gallery_object_;const auto parent=extra_binding(ram,ExtraChild::gallery);
     if(!gallery_ready_||!o||!parent.object||parent.scope!=gallery_parent_scope_||framework_depth_!=3||
        !range(ram,o,4160)||std::uint64_t(o)+4160!=gallery_entry_stack_||std::uint64_t(gallery_entry_stack_)+64!=parent.object||
@@ -622,7 +622,7 @@ Coordinator::GalleryBinding Coordinator::gallery_binding(std::span<const std::ui
     }
     return result;
 }
-bool Coordinator::gallery_map_matches(std::span<const std::uint8_t> ram) const {
+bool Coordinator::gallery_map_matches(SourceRam ram) const {
     const auto observed=::at1::source_ui::observe_gallery_rows(ram,gallery_object_);
     return observed && *observed==gallery_rows_;
 }
@@ -684,7 +684,7 @@ void Coordinator::gallery_observe(Cpu &c,std::uint32_t pc,SourceRam ram) {
         gallery_evidence_.clear_candidate();gallery_image_entered_=gallery_image_complete_=gallery_overlay_complete_=false;
     }
 }
-Coordinator::KeyboardMenuBinding Coordinator::movie_binding(std::span<const std::uint8_t> ram,bool require_map) const {
+Coordinator::KeyboardMenuBinding Coordinator::movie_binding(SourceRam ram,bool require_map) const {
     const auto o=movie_session_.object();const auto parent=extra_binding(ram,ExtraChild::movie);
     if(!movie_session_.ready()||!o||!parent.object||parent.scope!=movie_parent_scope_||framework_depth_!=3||
        !range(ram,o,4000)||std::uint64_t(o)+4000!=movie_session_.entry()||std::uint64_t(movie_session_.entry())+64!=parent.object||
@@ -704,7 +704,7 @@ Coordinator::KeyboardMenuBinding Coordinator::movie_binding(std::span<const std:
     }
     return {o,movie_generation_,f.scope,parent.phase};
 }
-bool Coordinator::movie_map_matches(std::span<const std::uint8_t> ram) const {
+bool Coordinator::movie_map_matches(SourceRam ram) const {
     const auto observed=::at1::source_ui::observe_movie_rows(ram,movie_session_.object());
     return observed && *observed==movie_rows_;
 }
@@ -783,7 +783,7 @@ void Coordinator::extra_observe(Cpu &c,std::uint32_t pc,SourceRam ram) {
         extra_evidence_.clear_candidate();
     }
 }
-Coordinator::KeyboardMenuBinding Coordinator::save_binding(std::span<const std::uint8_t> ram) const {
+Coordinator::KeyboardMenuBinding Coordinator::save_binding(SourceRam ram) const {
     const auto o=save_object_;
     // Slot navigation, or the one source-identified Save overwrite prompt.
     // Other messages, formatting, I/O progress and alternate entry modes stay closed.
@@ -1763,7 +1763,7 @@ void Coordinator::field_observe(Cpu &c,std::uint32_t pc) {
 #endif
 }
 
-void Coordinator::menu_lifetime(Cpu &c, std::uint32_t pc, std::span<const std::uint8_t> ram) {
+void Coordinator::menu_lifetime(Cpu &c, std::uint32_t pc, SourceRam ram) {
     const auto site=std::find_if(std::begin(menu_words),std::end(menu_words),[pc](const auto &w){return w[0]==pc;});
     if (site==std::end(menu_words)) return;
     if (u32(ram,pc)!=(*site)[1]) { cancel(); return; }
@@ -1796,7 +1796,7 @@ void Coordinator::menu_lifetime(Cpu &c, std::uint32_t pc, std::span<const std::u
         }
     }
 }
-void Coordinator::before_instruction(Cpu &c, std::uint32_t pc, std::span<const std::uint8_t> ram) {
+void Coordinator::before_instruction(Cpu &c, std::uint32_t pc, SourceRam ram) {
     if (!enabled_) return;
     if(pc==0x2bec78||pc==0x2bec40){items_observe(c,pc,ram);return;}
     if(pc==0x2bee10)items_observe(c,pc,ram);
@@ -2013,7 +2013,7 @@ void Coordinator::battle_observe(Cpu &c, at1_battle_pointer::Seam seam, SourceRa
         }
     }
 }
-void Coordinator::recipe_observe(Cpu &c, at1_recipe_pointer::Seam seam, std::span<const std::uint8_t> ram) {
+void Coordinator::recipe_observe(Cpu &c, at1_recipe_pointer::Seam seam, SourceRam ram) {
     using at1_recipe_pointer::Seam;
     if (!enabled_) return;
     constexpr std::uint32_t sites[][2]={{0x317488,0x0c0c5caf},{0x312ec8,0x27bdffe0},
@@ -2135,7 +2135,7 @@ void Coordinator::recipe_observe(Cpu &c, at1_recipe_pointer::Seam seam, std::spa
         }
     }
 }
-void Coordinator::items_target_observe(Cpu &c,std::uint32_t pc,std::span<const std::uint8_t> ram) {
+void Coordinator::items_target_observe(Cpu &c,std::uint32_t pc,SourceRam ram) {
     if(!enabled_)return;
     if(pc==0x11715c) {
         if(!range(ram,pc,4)||u32(ram,pc)!=0x100007a1){cancel();return;}
@@ -2223,7 +2223,7 @@ void Coordinator::items_target_observe(Cpu &c,std::uint32_t pc,std::span<const s
     }else if(!kernel::select_items_target(c,b.owner,b.parent.owner,target)){revoke();return;}
     item_target_pending_=target;
 }
-void Coordinator::shop_quantity_observe(Cpu &c,std::uint32_t pc,std::span<const std::uint8_t> ram) {
+void Coordinator::shop_quantity_observe(Cpu &c,std::uint32_t pc,SourceRam ram) {
     if(!enabled_)return;
     const unsigned word=pc==0x30944c?0x27bdffe0u:pc==0x309578?0x0c044e2du:pc==0x11f7e4?0x27bdfff0u:pc==0x11fa74?0xdfbf0008u:0;
     if(!word||!range(ram,pc,4)||u32(ram,pc)!=word){cancel();return;}
@@ -2254,7 +2254,7 @@ void Coordinator::shop_quantity_observe(Cpu &c,std::uint32_t pc,std::span<const 
     pending_input_frame_=command.frame;quantity_pending_=quantity_presented_;quantity_operand_=direction;quantity_stack_=sp-16;
     quantity_presented_valid_=false;transport_.clear();
 }
-std::uint32_t Coordinator::shop_quantity_pressed(Cpu&c,std::span<const std::uint8_t> ram,std::uint32_t original){
+std::uint32_t Coordinator::shop_quantity_pressed(Cpu&c,SourceRam ram,std::uint32_t original){
     if(!quantity_operand_)return original;
     frame_boundary(ram);const auto b=shop_quantity_binding(ram);const auto sp=c.r[29].w[0];
     if(original||native_pad_activity(ram)||!b.active||b!=quantity_pending_.binding||
@@ -2266,7 +2266,7 @@ std::uint32_t Coordinator::shop_quantity_pressed(Cpu&c,std::span<const std::uint
     }
     return quantity_operand_; // operand only; the original pad word is untouched
 }
-void Coordinator::shop_observe(Cpu &c,std::uint32_t pc,std::span<const std::uint8_t> ram) {
+void Coordinator::shop_observe(Cpu &c,std::uint32_t pc,SourceRam ram) {
     if(!enabled_)return;
     if((pc!=0x2dc1f0 && pc!=0x2dcc9c)||!range(ram,pc,4)||u32(ram,pc)!=0x27bdfff0){cancel();return;}
     frame_boundary(ram);if(owner_!=Owner::shop)return;
@@ -2305,7 +2305,7 @@ void Coordinator::shop_observe(Cpu &c,std::uint32_t pc,std::span<const std::uint
         return;
     }
 }
-void Coordinator::items_observe(Cpu &c, std::uint32_t pc, std::span<const std::uint8_t> ram) {
+void Coordinator::items_observe(Cpu &c, std::uint32_t pc, SourceRam ram) {
     if (!enabled_) return;
     const auto sp=c.r[29].w[0];
     if(pc==0x2c54a4 || pc==0x2c54bc) {
@@ -2462,20 +2462,17 @@ void Coordinator::items_observe(Cpu &c, std::uint32_t pc, std::span<const std::u
         items_pending_=true; items_pending_frame_=command.frame; return;
     }
 }
-namespace {
-std::span<std::uint8_t> borrow_guest_selector_ram() { return {ram_access_all(),kRamSize}; }
-}
 std::uint32_t Coordinator::selector_pressed(Cpu &c,std::span<std::uint8_t> ram,std::uint32_t original) {
-    return selector_operand(c,ram,ram,nullptr,original,false);
+    return selector_operand(c,ram,original,false);
 }
 std::uint32_t Coordinator::selector_cancel_pressed(Cpu &c,std::span<std::uint8_t> ram,std::uint32_t original) {
-    return selector_operand(c,ram,ram,nullptr,original,true);
+    return selector_operand(c,ram,original,true);
 }
 std::uint32_t Coordinator::selector_pressed(Cpu &c,std::uint32_t original) {
-    return selector_operand(c,guest_source_ram(),{},borrow_guest_selector_ram,original,false);
+    return selector_operand(c,writable_guest_source_ram(),original,false);
 }
 std::uint32_t Coordinator::selector_cancel_pressed(Cpu &c,std::uint32_t original) {
-    return selector_operand(c,guest_source_ram(),{},borrow_guest_selector_ram,original,true);
+    return selector_operand(c,writable_guest_source_ram(),original,true);
 }
 std::uint32_t Coordinator::battle_ring_read(Cpu&c,SourceRam ram,std::uint32_t original,std::uint32_t pc){
     frame_boundary(ram);
@@ -2517,14 +2514,8 @@ std::uint32_t Coordinator::battle_navigation_pressed(Cpu &c,SourceRam ram,std::u
     if(owner_!=Owner::battle)return original;
     return battle_selector_operand(c,ram,original,false,down?0x1e27d4u:0x1e2754u);
 }
-std::uint32_t Coordinator::selector_operand(Cpu &c,SourceRam ram,std::span<std::uint8_t> write,
-                                            SelectorBorrow borrow,std::uint32_t original,bool cancelling) {
-    // Choice and crafting still write through their native focus bridges.
-    // Observing a pad operand must not acquire that legacy mutable borrow.
-    const auto writable=[&] {
-        if(borrow) {write=borrow();borrow=nullptr;}
-        return write;
-    };
+std::uint32_t Coordinator::selector_operand(Cpu &c,::at1::source_ui::WritableSourceRamView ram,
+                                            std::uint32_t original,bool cancelling) {
     frame_boundary(ram);
     if(cancelling&&owner_!=Owner::battle&&owner_!=Owner::recipe&&owner_!=Owner::main_menu&&owner_!=Owner::shop&&owner_!=Owner::items_target&&owner_!=Owner::items_confirmation&&owner_!=Owner::items)return original;
     if(owner_==Owner::shop) {
@@ -2632,9 +2623,9 @@ std::uint32_t Coordinator::selector_operand(Cpu &c,SourceRam ram,std::span<std::
             if (command.action!=desktop_input::PointerAction::activate || command.x<0 || command.x>=65536 ||
                 command.y<0 || command.y>=65536) continue;
             at1_pointer::Event event{at1_pointer::EventKind::primary_down,double(command.x),double(command.y),choice_presented_.frame,environment_.revision()};
-            if (choice_bridge_.handle(event,choice_presented_,binding,writable(),c.r[4].w[0]).kind!=at1_pointer::ActionKind::focus) continue;
+            if (choice_bridge_.handle(event,choice_presented_,binding,ram,c.r[4].w[0]).kind!=at1_pointer::ActionKind::focus) continue;
             event.kind=at1_pointer::EventKind::primary_up;
-            const auto action=choice_bridge_.handle(event,choice_presented_,binding,writable(),c.r[4].w[0]);
+            const auto action=choice_bridge_.handle(event,choice_presented_,binding,ram,c.r[4].w[0]);
             if (action.kind==at1_pointer::ActionKind::confirm) {
                 at1_input_prompts::accepted_input(at1_input_prompts::Device::keyboard_mouse);
                 consumed_choice_=binding.generation; revoke(); return action.pressed_mask;
@@ -2687,9 +2678,9 @@ std::uint32_t Coordinator::selector_operand(Cpu &c,SourceRam ram,std::span<std::
         // its PRE-entry call stack; the semantic bridge checks the real caller.
         const at1_crafting_pointer::SelectorCall call{0x11e830,c.r[4].w[0],c.r[29].w[0]+16,c.r[31].w[0]};
         at1_pointer::Event event{at1_pointer::EventKind::primary_down,double(command.x),double(command.y),presented_.frame,environment_.revision()};
-        if (menu_.handle(event,presented_,live,writable(),call).kind!=at1_pointer::ActionKind::focus) continue;
+        if (menu_.handle(event,presented_,live,ram,call).kind!=at1_pointer::ActionKind::focus) continue;
         event.kind=at1_pointer::EventKind::primary_up;
-        const auto action=menu_.handle(event,presented_,live,writable(),call);
+        const auto action=menu_.handle(event,presented_,live,ram,call);
         if (action.kind==at1_pointer::ActionKind::confirm) {
             at1_input_prompts::accepted_input(at1_input_prompts::Device::keyboard_mouse);
             consumed_menu_=live.generation; revoke(); return action.pressed_mask;

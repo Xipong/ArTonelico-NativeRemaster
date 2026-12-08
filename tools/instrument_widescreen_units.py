@@ -92,7 +92,7 @@ Q38_UNIT_PINS = {
 }
 QMAP_UNITS = tuple(Q38_UNIT_PINS)
 # Exact result of the unmodified fastboot helper on the pinned model unit.
-FASTBOOT_0013_SHA256 = '959f371e560fb8feb4b1bbd700c65dcc567cef3686c0b1ce259551d5ac5467bb'
+FASTBOOT_0013_SHA256 = 'd8defb8e21ed2ef08f58e8c8b1a4483804bfa6524e522344bce8d08b542f77e8'
 SESSION = 'ps2::at1_widescreen::session()'
 PORTRAIT_UNIT_PINS = {
     'unit_0004.cpp': 'a599c27afd01a5eabc99716e2e11cf49e3d927c10f35266489c8acfcec498909',

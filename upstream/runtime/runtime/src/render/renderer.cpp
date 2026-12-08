@@ -274,65 +274,93 @@ struct WorldBatchSubmission {
 // A HiP model shares its immutable mesh, clip and camera across draws, and
 // owns only its binding intervals. Field runs reserve their actual owners.
 constexpr unsigned world_version_limit=512;
+// An immutable publication may itself exceed a domain's normal limit. Keep
+// the domains independent: counts for a large asset cannot wrap into a
+// neighbouring field or truncate the actual number of retained versions.
+struct WorldCost {
+    std::array<std::uint64_t,4> units{};
+    explicit operator bool() const noexcept { return units!=decltype(units){}; }
+    WorldCost &operator+=(WorldCost other) noexcept {
+        for(unsigned i=0;i<units.size();++i)units[i]+=other.units[i];
+        return *this;
+    }
+    friend WorldCost operator+(WorldCost a,WorldCost b) noexcept {return a+=b;}
+    friend WorldCost operator*(WorldCost a,std::size_t count) noexcept {
+        for(auto &units:a.units)units*=count;
+        return a;
+    }
+};
 class WorldResourceCredit {
     using Count=std::uint64_t;
     static constexpr Count waiter=Count{1}<<63;
-    inline static std::atomic<Count> active_{};
-    inline static std::atomic<std::uint32_t> wake_{};
-    Count charge_{};
-    static constexpr Count field_mask=1023;
-    static_assert(world_version_limit+1<=field_mask);
-    static bool available(Count active,Count charge) noexcept {
-        // The EE is the only writer that can increase these counts. A
-        // candidate sum cannot carry from one field to the next.
-        const auto next=(active&~waiter)+charge;
-        return (next&field_mask)<=world_version_limit && ((next/camera)&field_mask)<=world_version_limit &&
-            ((next/animation)&field_mask)<=world_version_limit && (next/span)<=parameter_limit;
+    inline static std::array<std::atomic<Count>,4> active_{};
+    WorldCost charge_{};
+
+    static bool fits(Count state,Count fresh,Count held,Count limit) noexcept {
+        const auto used=state&~waiter;
+        // The producer is already pinning every reused ticket until it
+        // publishes the compound owner. An oversized owner can enter once
+        // all unrelated users of this domain have retired.
+        return used==held || (used<=limit && fresh<=limit-used);
     }
     void release() noexcept {
-        if(charge_ && (active_.fetch_sub(charge_,std::memory_order_release)&waiter)) {
-            wake_.fetch_add(1,std::memory_order_release);
-            queue::notify(wake_);
-        }
+        for(unsigned i=0;i<active_.size();++i)
+            if(charge_.units[i] && (active_[i].fetch_sub(charge_.units[i],std::memory_order_release)&waiter))
+                active_[i].notify_one();
     }
 public:
-    static constexpr Count geometry=1,camera=Count{1}<<16,animation=Count{1}<<30,span=Count{1}<<40;
+    static constexpr WorldCost geometry{{1,0,0,0}},camera{{0,1,0,0}},animation{{0,0,1,0}},span{{0,0,0,1}};
     static constexpr Count parameter_limit=world_version_limit*at1_geometry::WorldModelMeshes::capacity;
+    static constexpr WorldCost limits{{world_version_limit,world_version_limit,world_version_limit,parameter_limit}};
     WorldResourceCredit()=default;
-    WorldResourceCredit(WorldResourceCredit &&other) noexcept : charge_(std::exchange(other.charge_,0)) {}
+    WorldResourceCredit(WorldResourceCredit &&other) noexcept : charge_(std::exchange(other.charge_,{})) {}
     WorldResourceCredit &operator=(WorldResourceCredit &&other) noexcept {
-        release();
-        charge_=std::exchange(other.charge_,0);
+        if(this!=&other) {
+            release();
+            charge_=std::exchange(other.charge_,{});
+        }
         return *this;
     }
     ~WorldResourceCredit(){release();}
-    bool try_acquire(Count charge) noexcept {
-        if(charge_)return true;
-        if(!available(active_.load(std::memory_order_acquire),charge))return false;
-        active_.fetch_add(charge,std::memory_order_relaxed);
-        charge_=charge;
+    bool try_acquire(WorldCost fresh,WorldCost held={}) noexcept {
+        assert(!charge_);
+        for(unsigned i=0;i<active_.size();++i)
+            if(fresh.units[i] && !fits(active_[i].load(std::memory_order_acquire),fresh.units[i],held.units[i],limits.units[i]))
+                return false;
+        // Only EE adds to these counts; concurrent retirements only make room.
+        for(unsigned i=0;i<active_.size();++i)
+            if(fresh.units[i])active_[i].fetch_add(fresh.units[i],std::memory_order_relaxed);
+        charge_=fresh;
         return true;
     }
-    void acquire(Count charge) {
-        if(try_acquire(charge))return;
-        const hitch_history::Scope pressure("world-resource-limit","ee",frame_count(),charge,world_version_limit);
-        const tail_trace::Scope stall("ee-world-lease-wait",frame_count(),charge);
+    void acquire(WorldCost fresh,WorldCost held={}) {
+        if(try_acquire(fresh,held))return;
         queue::render().flush();
-        active_.fetch_or(waiter,std::memory_order_acq_rel);
-        for(;;) {
-            const auto seen=wake_.load(std::memory_order_acquire);
-            if(try_acquire(charge))break;
-            queue::wait(wake_,seen);
+        for(unsigned i=0;i<active_.size();++i) {
+            if(!fresh.units[i])continue;
+            auto &active=active_[i];
+            const auto fits_domain=[&](Count state){return fits(state,fresh.units[i],held.units[i],limits.units[i]);};
+            if(fits_domain(active.load(std::memory_order_acquire)))continue;
+            const hitch_history::Scope pressure("world-resource-limit","ee",frame_count(),fresh.units[i],limits.units[i]);
+            const tail_trace::Scope stall("ee-world-lease-wait",frame_count(),fresh.units[i]);
+            auto seen=active.fetch_or(waiter,std::memory_order_acq_rel)|waiter;
+            while(!fits_domain(seen)) {
+                active.wait(seen,std::memory_order_acquire);
+                seen=active.load(std::memory_order_acquire);
+            }
+            active.fetch_and(~waiter,std::memory_order_relaxed);
         }
-        active_.fetch_and(~waiter,std::memory_order_relaxed);
+        // The availability of each domain can only improve during admission.
+        const bool acquired=try_acquire(fresh,held);
+        if(!acquired)throw std::logic_error("World resource admission lost its producer");
     }
-    // Split a successful compound reservation without another atomic add.
-    // The resource releases its share only when its last queued user retires.
-    WorldResourceCredit split(Count charge) noexcept {
-        assert(charge<=charge_);
+    WorldResourceCredit split(WorldCost cost) noexcept {
         WorldResourceCredit result;
-        result.charge_=charge;
-        charge_-=charge;
+        for(unsigned i=0;i<active_.size();++i) {
+            assert(cost.units[i]<=charge_.units[i]);
+            charge_.units[i]-=cost.units[i];
+        }
+        result.charge_=cost;
         return result;
     }
 };
@@ -342,11 +370,20 @@ struct WorldVersion final : private WorldResourceCredit {
         :WorldResourceCredit(std::move(credit)),resource(std::move(value)) {}
     std::shared_ptr<const T> resource; // destroy the asset before returning its credit
 };
+// Only the producer edits these weak indexes. Amortize the cost of sweeping
+// over the number of surviving entries. With a stopped consumer and growing
+// live set a fixed insertion interval would repeatedly rescan every lease.
+template<class Map,class Expired>
+void prune_weak_index(Map &index,std::size_t &until_sweep,std::size_t minimum,Expired expired) {
+    if(--until_sweep)return;
+    std::erase_if(index,expired);
+    until_sweep=std::max(minimum,index.size());
+}
 template<class T>
 struct WorldVersionIndex {
     // Weak index: the last outstanding ordered draw returns the credit.
     std::unordered_map<const T *,std::weak_ptr<const WorldVersion<T>>> versions;
-    unsigned insertions{};
+    std::size_t until_sweep=world_version_limit;
     static WorldVersionIndex &source() {
         static WorldVersionIndex index;
         return index;
@@ -356,15 +393,16 @@ template<class T>
 class WorldVersionDraft {
     std::shared_ptr<const T> resource_;
     std::shared_ptr<const WorldVersion<T>> ticket_;
-    std::uint64_t charge_;
+    WorldCost charge_;
 public:
-    WorldVersionDraft(std::shared_ptr<const T> resource,std::uint64_t charge)
+    WorldVersionDraft(std::shared_ptr<const T> resource,WorldCost charge)
         : resource_(std::move(resource)),charge_(charge) {
         if(!resource_)return;
         const auto &versions=WorldVersionIndex<T>::source().versions;
         if(const auto it=versions.find(resource_.get());it!=versions.end())ticket_=it->second.lock();
     }
-    std::uint64_t missing() const noexcept {return resource_ && !ticket_ ? charge_ : 0;}
+    WorldCost missing() const noexcept {return resource_ && !ticket_ ? charge_ : WorldCost{};}
+    WorldCost held() const noexcept {return ticket_ ? charge_ : WorldCost{};}
     std::shared_ptr<const WorldVersion<T>> publish(WorldResourceCredit &reserved) {
         if(ticket_ || !resource_)return std::move(ticket_);
         auto &index=WorldVersionIndex<T>::source();
@@ -372,16 +410,14 @@ public:
         auto version=std::make_shared<WorldVersion<T>>(std::move(resource_),reserved.split(charge_));
         // Parameter-backed types can have well over world_version_limit
         // live leases. Do not scan the whole index for each newly seen one.
-        if(++index.insertions==world_version_limit) {
-            std::erase_if(index.versions,[](const auto &entry){return entry.second.expired();});
-            index.insertions=0;
-        }
+        prune_weak_index(index.versions,index.until_sweep,world_version_limit,
+                         [](const auto &entry){return entry.second.expired();});
         index.versions.insert_or_assign(key,version);
         return version;
     }
 };
 template<class T>
-std::shared_ptr<const WorldVersion<T>> publish_world_version(std::shared_ptr<const T> resource,std::uint64_t charge,
+std::shared_ptr<const WorldVersion<T>> publish_world_version(std::shared_ptr<const T> resource,WorldCost charge,
                                                             bool allow_wait=true) {
     WorldVersionDraft<T> version(std::move(resource),charge);
     // An open FIFO operand may still be edited by EE. Extending it must
@@ -465,11 +501,8 @@ std::shared_ptr<const WorldPlacementPart> publish_world_part(
     auto ready=std::make_shared<const WorldPlacementPart>(std::move(next));
     // Erase retired identity slots periodically, not on every instance when
     // many distinct live placements now share the same mesh credit.
-    static unsigned insertions{};
-    if(++insertions==world_version_limit) {
-        std::erase_if(versions,[](const auto &entry){return entry.second.expired();});
-        insertions=0;
-    }
+    static std::size_t until_sweep=world_version_limit;
+    prune_weak_index(versions,until_sweep,world_version_limit,[](const auto &entry){return entry.second.expired();});
     versions.insert_or_assign(part.get(),ready);
     return ready;
 }
@@ -543,7 +576,7 @@ struct WorldCameraPlan {
             }
         } else full.emplace(std::move(state),WorldResourceCredit::camera);
     }
-    std::uint64_t missing() const noexcept {return full ? full->missing() : 0;}
+    WorldCost missing() const noexcept {return full ? full->missing() : WorldCost{};}
     QueuedWorldCamera publish(WorldResourceCredit &reserved) {
         if(full)ready.view=full->publish(reserved);
         return std::move(ready);
@@ -569,31 +602,36 @@ class WorldRosterPlan {
     using Animation=scene_source::WorldAnimation;
     using Lease=QueuedWorldRoster<Roster>;
     inline static std::unordered_map<const Roster *,std::weak_ptr<const Lease>> versions;
+    inline static std::size_t until_sweep=world_version_limit;
     inline static std::unordered_map<const void *,std::weak_ptr<const RetainedWorldBacking>> retained_inputs;
-    inline static unsigned insertions{};
+    inline static std::size_t until_input_sweep=world_version_limit;
     std::shared_ptr<const Roster> source_;
     std::shared_ptr<const Lease> ready_;
     std::shared_ptr<const RetainedWorldBacking> backing_;
     std::vector<WorldVersionDraft<Geometry>> geometry_;
     std::vector<WorldVersionDraft<Animation>> animation_;
-    std::uint64_t charge_{};
-    std::uint64_t rows_{};
+    WorldCost charge_{},held_{},rows_{};
 
     template<class T>
     void draft_distinct(std::vector<WorldVersionDraft<T>> &out,
                         std::shared_ptr<const T> scene_source::WorldDraw::*member,
-                        std::uint64_t cost) {
-        // Field/cached placements have no precomputed rows. Sort only the
-        // small authored index list, borrowing handles until first publication.
+                        WorldCost cost) {
         const auto key=[&](auto i){return ((*(*source_)[i]).*member).get();};
-        std::array<std::uint16_t,at1_geometry::WorldModelMeshes::capacity> indices;
+        // Most field batches have few rows. Larger immutable author rosters
+        // use the same distinct-resource contract, including their last row.
+        std::array<std::size_t,at1_geometry::WorldModelMeshes::capacity> local;
+        std::vector<std::size_t> large;
+        if(source_->size()>local.size())large.resize(source_->size());
+        auto *indices=large.empty() ? local.data() : large.data();
         std::size_t count=0;
-        for(std::uint16_t i=0;i<source_->size();++i)if(key(i))indices[count++]=i;
-        const auto end=indices.begin()+count;
-        std::ranges::sort(indices.begin(),end,{},key);
-        for(auto it=indices.begin();it!=end;) {
+        for(std::size_t i=0;i<source_->size();++i)if(key(i))indices[count++]=i;
+        auto *end=indices+count;
+        std::ranges::sort(indices,end,{},key);
+        for(auto it=indices;it!=end;) {
             const auto first=*it++;
-            charge_+=out.emplace_back((*(*source_)[first]).*member,cost).missing();
+            auto &draft=out.emplace_back((*(*source_)[first]).*member,cost);
+            charge_+=draft.missing();
+            held_+=draft.held();
             while(it!=end && key(*it)==key(first))++it;
         }
     }
@@ -620,14 +658,14 @@ public:
             for(auto i:source->animation_rows())
                 charge_+=animation_.emplace_back(source->draws()[i]->animation,WorldResourceCredit::animation).missing();
         } else {
-            assert(source->size()<=at1_geometry::WorldModelMeshes::capacity);
             rows_=WorldResourceCredit::span*source->capacity();
             charge_=rows_;
             draft_distinct(geometry_,&scene_source::WorldDraw::geometry,WorldResourceCredit::geometry);
             draft_distinct(animation_,&scene_source::WorldDraw::animation,WorldResourceCredit::animation);
         }
     }
-    std::uint64_t missing() const noexcept {return charge_;}
+    WorldCost missing() const noexcept {return charge_;}
+    WorldCost held() const noexcept {return held_;}
     std::shared_ptr<const Lease> publish(WorldResourceCredit &reserved) {
         if(ready_)return std::move(ready_);
         auto batch=std::make_shared<Lease>();
@@ -639,16 +677,13 @@ public:
                 inputs->identity=batch->resource->backing_identity();
                 publish_backing(reserved,inputs->assets);
                 backing_=std::move(inputs);
+                prune_weak_index(retained_inputs,until_input_sweep,world_version_limit,
+                                 [](const auto &entry){return entry.second.expired();});
                 retained_inputs.insert_or_assign(backing_->identity.get(),backing_);
             }
             batch->backing=std::move(backing_);
         } else publish_backing(reserved,batch->backing);
-        if(++insertions==world_version_limit) {
-            std::erase_if(versions,[](const auto &entry){return entry.second.expired();});
-            if constexpr(Lease::retained)
-                std::erase_if(retained_inputs,[](const auto &entry){return entry.second.expired();});
-            insertions=0;
-        }
+        prune_weak_index(versions,until_sweep,world_version_limit,[](const auto &entry){return entry.second.expired();});
         versions.insert_or_assign(batch->resource.get(),batch);
         return batch;
     }
@@ -673,44 +708,17 @@ struct WorldWork : WorldPlacementInputs, WorldPayload {
     // Immutable inputs are charged once for their entire queued lifetime,
     // not once per placement/pose publication. The camera has a separate
     // version lifetime from the roster, including open placement runs.
-    static constexpr auto roster_charge(std::size_t rows) noexcept {
-        // Preserve the old maximum per-roster admission cost, but do not
-        // reserve 256 parameter rows for a one-part roster.
-        return WorldResourceCredit::geometry+WorldResourceCredit::animation+
-            WorldResourceCredit::span*std::min<std::size_t>(rows,at1_geometry::WorldModelMeshes::capacity);
-    }
     static WorldCameraPlan camera_plan(const scene_source::Camera &camera) {
         field_camera::Publication *owner=nullptr;
         auto visual=source_camera_view(camera,&owner);
         return WorldCameraPlan(camera,std::move(visual),owner);
     }
-    template<class T>
-    void reserve_roster(std::shared_ptr<const T> roster,const scene_source::Camera &camera) {
-        const auto charge=roster_charge(roster->size());
-        WorldVersionDraft draft(std::move(roster),charge);
-        auto plan=camera_plan(camera);
-        WorldResourceCredit reserved;
-        if(const auto missing=draft.missing()+plan.missing())reserved.acquire(missing);
-        placement_input=draft.publish(reserved);
-        placement_view=plan.publish(reserved);
-    }
-    static bool bounded_schedule(const FieldPlacementRun::Schedule &schedule) noexcept {
-        // A compound reservation must fit an empty queue. Large authored
-        // batches keep the existing coarse ledger until they can be split
-        // at a source-authored boundary.
-        return schedule.size()<=at1_geometry::WorldModelMeshes::capacity &&
-               schedule.capacity()<=WorldResourceCredit::parameter_limit;
-    }
     void reserve_field(const FieldPlacementRun &run) {
         if(run.schedule) {
-            if(!bounded_schedule(*run.schedule)) {
-                reserve_roster(run.schedule,*run.camera);
-                return;
-            }
             FieldSchedulePlan schedule(run.schedule);
             auto plan=camera_plan(*run.camera);
             WorldResourceCredit reserved;
-            if(const auto missing=schedule.missing()+plan.missing())reserved.acquire(missing);
+            if(const auto missing=schedule.missing()+plan.missing())reserved.acquire(missing,schedule.held());
             placement_input=schedule.publish(reserved);
             placement_view=plan.publish(reserved);
             return;
@@ -723,10 +731,6 @@ struct WorldWork : WorldPlacementInputs, WorldPayload {
     }
     void reserve_room(const RoomPlacementRun &run) {
         const auto bindings=run.roster->bindings.capacity();
-        if(bindings>WorldResourceCredit::parameter_limit) {
-            reserve_roster(run.roster,*run.camera);
-            return;
-        }
         // Texture rebinding publishes a new immutable table but does not
         // change its RoomVisibility owner or create any animation history.
         WorldVersionDraft geometry(run.roster->room,WorldResourceCredit::geometry);
@@ -742,10 +746,9 @@ struct WorldWork : WorldPlacementInputs, WorldPayload {
     // when an edited suffix later replaces that schedule, keep its lease
     // for the copied prefix until the marker retires.
     bool try_cached_schedule(const std::shared_ptr<const FieldPlacementRun::Schedule> &schedule) {
-        if(!bounded_schedule(*schedule))return false;
         FieldSchedulePlan plan(schedule);
         WorldResourceCredit reserved;
-        if(const auto missing=plan.missing();missing && !reserved.try_acquire(missing))return false;
+        if(const auto missing=plan.missing();missing && !reserved.try_acquire(missing,plan.held()))return false;
         cached_schedule=plan.publish(reserved);
         return true;
     }
@@ -1167,7 +1170,7 @@ std::shared_ptr<Item> find_ui_asset(const std::shared_ptr<const T> &resource,Mak
         std::uint64_t serial; // EE only
     };
     static std::unordered_map<const T *,Entry> assets;
-    static unsigned insertions{};
+    static std::size_t until_sweep=128;
     if(const auto found=assets.find(resource.get());found!=assets.end()) {
         auto &entry=found->second;
         // The current admission already owns this lease. Do not lock the
@@ -1179,10 +1182,7 @@ std::shared_ptr<Item> find_ui_asset(const std::shared_ptr<const T> &resource,Mak
         }
     }
     auto item=make();
-    if(++insertions==128) {
-        std::erase_if(assets,[](const auto &entry){return entry.second.asset.expired();});
-        insertions=0;
-    }
+    prune_weak_index(assets,until_sweep,128,[](const auto &entry){return entry.second.asset.expired();});
     assets.insert_or_assign(resource.get(),Entry{item,serial});
     return item;
 }
@@ -1387,7 +1387,7 @@ struct NativeCaptureRequest;
 using FifoPayload=std::variant<std::monostate,QueuedNumbers,QueuedPrimitive,QueuedSampledPrimitive,QueuedHudPrimitive,QueuedMaterial,RoomRange,QueuedUi,QueuedRetainedBatch,QueuedModelBatch,
     WithMaterial<RoomRange>,WithMaterial<QueuedRetainedBatch>,
     std::unique_ptr<QueuedWorld<WorldWork>>,std::unique_ptr<QueuedWorld<WorldPreparation>>,
-    std::shared_ptr<NativeCaptureRequest>>;
+    std::shared_ptr<NativeCaptureRequest>,std::shared_ptr<authored_scene::Request>>;
 static_assert(sizeof(FifoPayload)<=sizeof(std::optional<QueuedPicture>));
 
 template<class T>
@@ -1547,8 +1547,7 @@ bool submit_world_room(Cpu &,const std::shared_ptr<const at1_geometry::WorldRoom
         // An installed table belongs to the renderer. Only a queued change
         // pins an additional table. If an authored table alone exceeds the
         // normal capacity, admit it exclusively against the parameter budget.
-        const auto parameters=textures ? WorldResourceCredit::span*
-            std::min<std::uint64_t>(textures->bindings.capacity(),WorldResourceCredit::parameter_limit) : 0;
+        const auto parameters=WorldResourceCredit::span*(textures ? textures->bindings.capacity() : 0);
         WorldVersionDraft table(textures,parameters);
         if(const auto missing=plan.missing()+table.missing())reserved.acquire(missing);
         // Like HiP, a room range already owns the exact authored camera.
@@ -2747,6 +2746,11 @@ void apply_world_material(const scene_source::WorldMaterial &material) {
 
 }
 
+std::shared_ptr<authored_scene::Receipt> authored_scene::publish_for_cutover(
+        transport::Stamp stamp,::at1::effect_author::Group &&group) {
+    return publish<FifoPayload>(queue::render(),stamp,std::move(group));
+}
+
 void render_surface(const ::at1::surface_resources::Turn &turn) {apply_native_surface(turn);}
 
 void render_screen(const screen_source::Draw &draw) {
@@ -3165,16 +3169,10 @@ Rendered render_pending(bool surface,const std::function<void(const DisplayPictu
             break;
         }
         case queue::kAuthoredScene: {
-            authored_scene::Command command{};
-            {
-                if (h.bytes!=sizeof command) break;
-                std::memcpy(&command,payload,sizeof command);
-            }
-            const auto stamp=!h.arg0 ?
-                authored_scene::source_stamp(g_render_frame) : authored_scene::transport::Stamp{};
-            [[maybe_unused]] const auto delivery=authored_scene::receive(command,stamp,[&](authored_scene::transport::Work &&work) {
-                return gpu_on() && gpu::draw_authored_scene(std::move(work.group),work.stamp.scene,command.ticket.serial);
-            });
+            if(h.bytes)throw std::logic_error("invalid authored scene marker");
+            auto &slot=queue::render().front_operand<FifoPayload>();
+            const auto stamp=!h.arg0 ? authored_scene::source_stamp(g_render_frame) : authored_scene::transport::Stamp{};
+            authored_scene::receive(slot,stamp,gpu::draw_authored_scene);
             break;
         }
         case queue::kReset: render_reset(); break;

@@ -3,6 +3,7 @@
 #include "ps2/generated.hpp"
 #include "ps2/at1_tail_trace.hpp"
 #include "at1_scene_epoch.hpp"
+#include "at1_authored_effect_ingress.hpp"
 #include "at1_geometry.hpp"
 #include "at1_actor_projection.hpp"
 #include "at1_texture_manager.hpp"
@@ -87,10 +88,9 @@ struct Continuation {
     unsigned resumes{};
     Route route{};
     std::uint32_t return_pc{};
+    std::shared_ptr<const at1_authored_effect_ingress::Receipt> receipt{};
 };
 inline thread_local Continuation continuation{};
-inline thread_local int admitted_guest=-1;
-inline thread_local std::uint64_t admitted_frame=0;
 inline thread_local bool resume_dispatch=false;
 inline void record(unsigned WriterCounts::*counter) noexcept {
     ++(writers.*counter);
@@ -101,46 +101,56 @@ inline void record(unsigned WriterCounts::*counter) noexcept {
     return ld64(sp+offset);
 }
 [[nodiscard]] inline std::uint64_t saved(const Cpu &c, unsigned offset) noexcept { return saved_at(c.r[29].w[0],offset); }
-[[nodiscard]] inline bool resuming(const Cpu &c, unsigned child_bytes, bool middle) noexcept {
+// Once the tape owns a graph, the remaining guest leaves must not create a
+// second scratch target or redraw a suffix after a host resize. A machine
+// replacement explicitly retires the continuation at its source boundary.
+inline bool owns_writers() {
+    if(continuation.receipt) {
+        if(!continuation.receipt->accepted()) {
+            continuation={};
+            armed=Route::none;
+            resume_dispatch=false;
+            return false;
+        }
+        continuation.receipt.reset();
+    }
+    return true;
+}
+[[nodiscard]] inline bool resuming(const Cpu &c, unsigned child_bytes, bool middle) {
     const auto &p=continuation;
     const auto sp=c.r[29].w[0];
     const auto owner_bytes=p.route==Route::plain ? 0u : p.route==Route::layered ? 1376u :
         p.route==Route::mode5 ? 3248u : 1456u;
-    // A renderer layout change can revoke an unaccepted effect, not the
-    // remainder of an already accepted guest call. Its private attachments
-    // and writer prefix were never published to the original source path.
     if ((!synchronous() && !resume_dispatch) || p.cpu!=&c || !sp || (sp&15) ||
         std::uint64_t(sp)+child_bytes+128+owner_bytes!=p.root_sp) return false;
     const auto wrap=sp+child_bytes, owner=wrap+128;
     const auto continuation_pc=saved_at(wrap,104);
     if (p.route==Route::plain) return middle && continuation_pc==p.return_pc &&
         (p.return_pc==0x17f190 || p.return_pc==0x17f214) &&
-        saved_at(wrap,32)==p.owner && saved_at(p.root_sp,8)==p.caller;
+        saved_at(wrap,32)==p.owner && saved_at(p.root_sp,8)==p.caller && owns_writers();
     if (p.route==Route::layered) return
         (middle ? continuation_pc==0x17e41c : (continuation_pc==0x17e2d4 || continuation_pc==0x17e5dc)) &&
         saved_at(owner,1360)==0x17f234 && saved_at(owner,1344)==p.owner &&
-        saved_at(p.root_sp,8)==p.caller;
+        saved_at(p.root_sp,8)==p.caller && owns_writers();
     // 0x17ea7c saves the dispatcher's owner in r16 before changing r16 to
     // owner+44 and r17 to owner. The saved r17 is an unrelated caller value.
     if (p.route==Route::mode5) return !middle && (continuation_pc==0x17ec84 || continuation_pc==0x17f030) &&
-        saved_at(owner,3240)==0x17f1a8 && saved_at(owner,3200)==p.owner && saved_at(p.root_sp,8)==p.caller;
+        saved_at(owner,3240)==0x17f1a8 && saved_at(owner,3200)==p.owner && saved_at(p.root_sp,8)==p.caller && owns_writers();
     return (middle ? continuation_pc==0x17e8b4 : (continuation_pc==0x17e7ac || continuation_pc==0x17ea60)) &&
-        saved_at(owner,1440)==0x17f24c && saved_at(owner,1408)==p.owner && saved_at(p.root_sp,8)==p.caller;
+        saved_at(owner,1440)==0x17f24c && saved_at(owner,1408)==p.owner && saved_at(p.root_sp,8)==p.caller && owns_writers();
 }
 
 }
 
 [[nodiscard]] inline bool pending() noexcept { return detail::continuation.cpu!=nullptr; }
 inline void cancel() noexcept {
-    detail::continuation={}; detail::resume_dispatch=false; detail::admitted_guest=-1; detail::admitted_frame=0;
+    detail::continuation={};
+    detail::resume_dispatch=false;
 }
+// A kernel thread ID can be reused before an earlier offer is observed.
+// The FIFO retains that offer, but it no longer owns any guest leaves.
 inline void discard_thread(int guest) noexcept {
-    if((detail::continuation.cpu && detail::continuation.guest==guest) || detail::admitted_guest==guest)
-        cancel();
-}
-inline void stage_guest(int guest,std::uint64_t frame=0) noexcept {
-    detail::admitted_guest=guest;
-    detail::admitted_frame=tail_trace::includes(frame) ? frame : 0;
+    if(detail::continuation.cpu && detail::continuation.guest==guest)cancel();
 }
 inline void before_dispatch(const Cpu &c,int guest,bool handler) noexcept {
     auto &p=detail::continuation;
@@ -165,11 +175,13 @@ inline void after_dispatch(const Cpu &c,int guest,bool handler) noexcept {
     const auto caller=detail::saved(c,8);
     return !p.cpu && (caller==0x1db8e8 || caller==0x130448) && detail::eligible_route(c,author)!=detail::Route::none;
 }
-inline void finish(const Cpu &c, Author author=Author::wave) noexcept {
+inline void finish(const Cpu &c, Author author=Author::wave) {
     auto &p=detail::continuation;
     if ((detail::synchronous() || detail::resume_dispatch) && p.cpu==&c && detail::source_author(p.route)==author && c.r[29].w[0]==p.root_sp &&
         c.r[16].d[0]==p.owner && detail::saved(c,8)==p.caller) {
-        if (p.frame) std::fprintf(stderr,"[authored-writer-complete] frame=%llu clear=%u hse=%u wave=%u resumes=%u\n",
+        // When this invocation reached no dependent writer there is nothing
+        // left to branch on. The FIFO still owns and processes the group.
+        if (p.frame && !p.receipt) std::fprintf(stderr,"[authored-writer-complete] frame=%llu clear=%u hse=%u wave=%u resumes=%u\n",
             static_cast<unsigned long long>(p.frame),p.proof.clears,p.proof.hse_tags,p.proof.surface_instances,p.resumes);
         p={};
         detail::resume_dispatch=false;
@@ -179,15 +191,17 @@ class Scoped {
     detail::Route prior_;
     detail::WriterCounts prior_writers_;
 public:
-    // Only around a pinned original author call, after render admission.
-    Scoped(const Cpu &c, bool staged, bool retain_across_yield=false, Author author=Author::wave) noexcept
+    // Only around the pinned source author whose immutable group was published.
+    Scoped(const Cpu &c, at1_authored_effect_ingress::Submission submitted, bool retain_across_yield,
+           Author author=Author::wave) noexcept
         : prior_(detail::armed), prior_writers_(detail::writers) {
-        detail::armed=staged && prior_==detail::Route::none ? detail::eligible_route(c,author) : detail::Route::none;
+        detail::armed=submitted.receipt && prior_==detail::Route::none ? detail::eligible_route(c,author) : detail::Route::none;
         detail::writers={};
         if (detail::synchronous() && retain_across_yield && can_begin(c,author)) {
             detail::continuation={&c,c.r[29].w[0],c.r[16].w[0],detail::saved(c,8),
-                std::exchange(detail::admitted_guest,-1)};
-            detail::continuation.frame=std::exchange(detail::admitted_frame,0);
+                submitted.guest};
+            detail::continuation.receipt=std::move(submitted.receipt);
+            detail::continuation.frame=tail_trace::includes(submitted.frame) ? submitted.frame : 0;
             detail::continuation.route=detail::armed;
             detail::continuation.return_pc=c.r[31].w[0];
         }
@@ -200,11 +214,11 @@ public:
 
 // These predicates describe an already submitted authored graph. Its private
 // attachments never enter the global source surface table.
-[[nodiscard]] inline bool clear_owned(const Cpu &c) noexcept {
+[[nodiscard]] inline bool clear_owned(const Cpu &c) {
     const auto caller=c.r[31].w[0];
     return (caller==0x17ad00 || caller==0x179b38) && detail::resuming(c,0,caller==0x179b38);
 }
-[[nodiscard]] inline bool restore_owned(const Cpu &c) noexcept {
+[[nodiscard]] inline bool restore_owned(const Cpu &c) {
     const auto caller=c.r[31].w[0];
     return (caller==0x17ad98 || caller==0x179bcc) && detail::resuming(c,0,caller==0x179bcc);
 }
@@ -218,7 +232,7 @@ inline void hse_entry(const Cpu &c) {
     if(at1_geometry::world_material.load(std::memory_order_acquire) && sp>=144 && sp<=kRamSize)
         st32(sp-144+44,0);
 }
-[[nodiscard]] inline bool hse_owned(const Cpu &c) noexcept {
+[[nodiscard]] inline bool hse_owned(const Cpu &c) {
     const auto caller=detail::saved(c,120);
     if(caller!=0x17ad90 && caller!=0x179bc4 && caller!=0x17b00c && caller!=0x179a90)return false;
     return detail::resuming(c,144,caller==0x179a90 || caller==0x179bc4);
@@ -266,7 +280,7 @@ inline void hse_complete(Cpu &c) {
 // Direct HSE shares the same persistent unit mesh, with a raw world camera.
 // Preserve its original resource calls and cumulative context side effects;
 // local corner projection and all three packet writers are retired together.
-[[nodiscard]] inline bool projected_hse_owned(const Cpu &c) noexcept {
+[[nodiscard]] inline bool projected_hse_owned(const Cpu &c) {
     const auto route=detail::synchronous() ? detail::armed : detail::continuation.route;
     if(detail::saved(c,296)!=0x127a58)return false;
     const auto caller=detail::saved(c,352+72);
@@ -320,7 +334,7 @@ inline void projected_hse_complete(Cpu &c) {
 
 // The four source leaves can be elided only when the complete authored
 // graph has already rendered them. Other routes use native surface geometry.
-[[nodiscard]] inline bool surface_owned(const Cpu &c,unsigned kind) noexcept {
+[[nodiscard]] inline bool surface_owned(const Cpu &c,unsigned kind) {
     const auto route=detail::synchronous() ? detail::armed : detail::continuation.route;
     const auto caller=c.r[31].w[0];
     const auto middle=kind==0 ? 0x179d14u : kind==1 ? 0x179d30u : kind==2 ? 0x179d54u : 0x179d78u;

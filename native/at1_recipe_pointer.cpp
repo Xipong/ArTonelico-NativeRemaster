@@ -5,7 +5,7 @@
 
 namespace ps2::at1_recipe_pointer {
 namespace {
-using Ram = std::span<const std::uint8_t>;
+using Ram = SourceRamView;
 namespace list = ::at1::source_ui::item_list;
 bool fits(Ram r, std::uint32_t p, std::uint32_t n) { return p <= r.size() && n <= r.size()-p; }
 unsigned u16(Ram r, unsigned p) { return r[p] | (unsigned(r[p+1])<<8); }

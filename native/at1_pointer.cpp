@@ -4,24 +4,19 @@
 
 namespace ps2::at1_pointer {
 namespace {
-constexpr std::uint32_t ram_size = 32u * 1024u * 1024u;
 constexpr std::uint32_t choice_template = 0x73b2e0;
-bool span_ok(std::span<const std::uint8_t> ram, std::uint64_t a, unsigned n) {
-    return a != 0 && a <= ram_size && n <= ram_size - a && a + n <= ram.size();
+bool u16(::at1::source_ui::SourceRamView r, std::uint64_t a, unsigned &v) {
+    if (!r.range(a, 2)) return false;
+    v = r.u16(static_cast<std::uint32_t>(a)); return true;
 }
-bool u16(std::span<const std::uint8_t> r, std::uint64_t a, unsigned &v) {
-    if (!span_ok(r, a, 2)) return false;
-    v = r[a] | (unsigned(r[a + 1]) << 8); return true;
+bool u32(::at1::source_ui::SourceRamView r, std::uint64_t a, std::uint32_t &v) {
+    if (!r.range(a, 4)) return false;
+    v = r.u32(static_cast<std::uint32_t>(a)); return true;
 }
-bool u32(std::span<const std::uint8_t> r, std::uint64_t a, std::uint32_t &v) {
-    if (!span_ok(r, a, 4)) return false;
-    v = r[a] | (std::uint32_t(r[a + 1]) << 8) |
-        (std::uint32_t(r[a + 2]) << 16) | (std::uint32_t(r[a + 3]) << 24); return true;
-}
-bool eq16(std::span<const std::uint8_t> r, std::uint64_t a, unsigned expected) {
+bool eq16(::at1::source_ui::SourceRamView r, std::uint64_t a, unsigned expected) {
     unsigned v; return u16(r, a, v) && v == expected;
 }
-bool eq32(std::span<const std::uint8_t> r, std::uint64_t a, std::uint32_t expected) {
+bool eq32(::at1::source_ui::SourceRamView r, std::uint64_t a, std::uint32_t expected) {
     std::uint32_t v; return u32(r, a, v) && v == expected;
 }
 bool viewport_ok(Viewport v) { return ::at1::ui_coordinates::source::valid(v); }
@@ -29,9 +24,9 @@ bool same(Rect a, Rect b) {
     return a.left == b.left && a.top == b.top && a.right == b.right && a.bottom == b.bottom;
 }
 // This is the narrow, fully visible, settled EVD layout, NOT generic menu discovery.
-bool layout(std::span<const std::uint8_t> r, Binding b, Rect bounds, Snapshot &s) {
+bool layout(::at1::source_ui::SourceRamView r, Binding b, Rect bounds, Snapshot &s) {
     const std::uint64_t d = b.descriptor, m = d + 0x53f0;
-    if (!b.generation || b.group < 0 || !span_ok(r, d, 0x5abc)) return false;
+    if (!b.generation || b.group < 0 || !r.range(d, 0x5abc)) return false;
     unsigned groups;
     if (!u16(r, d + 0x330, groups) || b.group >= int(groups) || b.group >= 20) return false;
     if (r[d + 1110] != 1 || !eq32(r, m, choice_template) ||
@@ -70,7 +65,7 @@ bool layout(std::span<const std::uint8_t> r, Binding b, Rect bounds, Snapshot &s
     for (unsigned i = 0; i != count; ++i) {
         const auto item = d + 0x5828 + i * 32;
         std::uint32_t source;
-        if (!u32(r, strings + i * 4, source) || !span_ok(r, source, 2) ||
+        if (!u32(r, strings + i * 4, source) || !r.range(source, 2) ||
             !eq16(r, d + 0x5aa8 + i * 2, i) || !eq16(r, item, 3) ||
             !eq16(r, item + 2, 3) || !eq32(r, item + 4, source)) return false;
         // Original setup gives every row the same three frame widths.
@@ -97,7 +92,7 @@ int hit(Event e, const Snapshot &s) {
 }
 Bridge::Bridge(std::string_view hash) : enabled_(hash == retail_sha256) {}
 void Bridge::cancel() { armed_ = {}; armed_item_ = -1; armed_viewport_ = 0; }
-bool Bridge::capture(std::span<const std::uint8_t> r, Binding b,
+bool Bridge::capture(::at1::source_ui::SourceRamView r, Binding b,
                      DrawCapture draw, Viewport v, Snapshot &out) const {
     out = {}; // never leave an older clickable snapshot on refusal
     if (!enabled_ || draw.pc != 0x2bee10 || !draw.frame || !viewport_ok(v) ||
@@ -112,7 +107,7 @@ bool Bridge::capture(std::span<const std::uint8_t> r, Binding b,
     result.frame = draw.frame; result.viewport = v; out = result; return true;
 }
 Action Bridge::handle(Event e, const Snapshot &s, Binding live,
-                      std::span<std::uint8_t> r, std::uint32_t selector) {
+                      ::at1::source_ui::WritableSourceRamView r, std::uint32_t selector) {
     if (e.kind == EventKind::cancel) { cancel(); return {}; }
     Snapshot now;
     if (!enabled_ || !(live == s.binding) || e.frame != s.frame ||
@@ -136,7 +131,7 @@ Action Bridge::handle(Event e, const Snapshot &s, Binding live,
         if (!confirm) return {};
     }
     const auto address = s.menu + 1058;
-    r[address] = std::uint8_t(i); r[address + 1] = 0; // exact native current row, NOT result/VM
+    r.store_u16(address, static_cast<std::uint16_t>(i)); // exact native current row, NOT result/VM
     return {confirm ? ActionKind::confirm : ActionKind::focus, i, selector,
             address, confirm ? 0x2000u : 0u};
 }

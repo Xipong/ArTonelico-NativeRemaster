@@ -1,9 +1,11 @@
 #pragma once
+#include "at1_source_ram_view.hpp"
 #include "at1_pointer.hpp"
 #include "at1_list_records.hpp"
 
 namespace ps2 { struct Cpu; }
 namespace ps2::at1_items_pointer {
+using ::at1::source_ui::SourceRamView;
 using at1_pointer::Rect;
 using at1_pointer::Viewport;
 using at1_pointer::Event;
@@ -61,29 +63,29 @@ public:
     // Ready after original Items framework callback registration; retire before stack restoration.
     bool lifetime(std::uint32_t pc, std::uint32_t owner, int result = -1);
     Binding binding() const { return live_; }
-    bool active(std::span<const std::uint8_t>) const;
+    bool active(SourceRamView) const;
     // Cancel-only empty inventory snapshot; never authorizes a row hit or setter.
-    bool empty_active(std::span<const std::uint8_t>) const;
-    bool empty_snapshot(std::span<const std::uint8_t>,std::uint64_t,Viewport,Snapshot&) const;
+    bool empty_active(SourceRamView) const;
+    bool empty_snapshot(SourceRamView,std::uint64_t,Viewport,Snapshot&) const;
     void reset();
     void cancel_actions(); // retire old hits without aborting the next source draw
     void cancel();
     bool begin_draw(Binding live, std::uint64_t frame, Viewport viewport);
-    bool row_draw(std::span<const std::uint8_t> ram, RowDraw draw);
-    bool finish_draw(std::span<const std::uint8_t> ram, FinishDraw draw, Snapshot &out);
+    bool row_draw(SourceRamView ram, RowDraw draw);
+    bool finish_draw(SourceRamView ram, FinishDraw draw, Snapshot &out);
     // EE thread, using the actual presented immutable snapshot. Host owns focus,
     // presentation freshness, viewport revision and exclusive modal arbitration.
     Action handle(Event event, const Snapshot &presented, Binding live,
-                  std::span<const std::uint8_t> ram, Update call);
+                  SourceRamView ram, Update call);
     // One non-wrapping list step over the presented list, including row gaps.
     // Does not arm confirmation; the original setter owns scroll/cache changes.
     Action scroll(Event, int direction, const Snapshot &, Binding,
-                  std::span<const std::uint8_t>, Update, int from=-1);
-    bool cancel_input(Event, const Snapshot &, Binding, std::span<const std::uint8_t>, Update);
+                  SourceRamView, Update, int from=-1);
+    bool cancel_input(Event, const Snapshot &, Binding, SourceRamView, Update);
     bool cancel_pending() const { return pending_row_==-2; }
     // Identity unless a coordinate confirm was requested AND the ORIGINAL setter
     // and selected-ID consumer have now run. Never modifies global 0xadea30.
-    std::uint32_t pressed_read(std::span<const std::uint8_t> ram, Binding live,
+    std::uint32_t pressed_read(SourceRamView ram, Binding live,
                                Read read, std::uint32_t original_word);
 private:
     bool supported_{}, drawing_{}, draw_failed_{};

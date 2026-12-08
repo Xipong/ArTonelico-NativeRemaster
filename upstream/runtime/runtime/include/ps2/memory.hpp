@@ -10,6 +10,7 @@
 #include <deque>
 #include <functional>
 #include <memory>
+#include <span>
 #include <stdexcept>
 #include <string_view>
 #include <utility>
@@ -107,22 +108,45 @@ inline std::uint8_t *ram_access_range(std::uint32_t at,std::size_t bytes) {
     ram_observe(at,bytes);
     return g_ram+at;
 }
+// A speculative scan may end before the first deferred device write.
+// Only the EE owner may borrow these bytes while a logical write is pending.
+inline std::span<const std::uint8_t> ram_uncontended_span(std::uint32_t at,std::size_t limit) {
+    if(at>=kRamSize || !limit)return {};
+    limit=std::min(limit,std::size_t(kRamSize-at));
+    if(deferred_ram::pending.load(std::memory_order_acquire)) [[unlikely]] {
+        const auto &writes=deferred_ram::writes;
+        if(!writes || writes->empty())throw std::logic_error("guest RAM observation crossed its EE owner");
+        if(deferred_ram::bounds.intersects(at,limit)) {
+            for(const auto &write:*writes) {
+                if(std::uint64_t(write.at)+write.bytes<=at)continue;
+                if(write.at<=at)return {};
+                limit=std::min(limit,std::size_t(write.at-at));
+            }
+        }
+    }
+    return {g_ram+at,limit};
+}
 // Read a bounded guest path without joining a device write after its NUL.
 inline std::string_view ram_c_string(std::uint32_t at,std::size_t limit) {
     if(at>=kRamSize || !limit)return {};
     limit=std::min(limit,std::size_t(kRamSize-at));
     const auto *start=reinterpret_cast<const char *>(g_ram+at);
-    if(deferred_ram::pending.load(std::memory_order_relaxed)) [[unlikely]] {
-        if(!deferred_ram::writes || deferred_ram::writes->empty())
-            throw std::logic_error("guest RAM observation crossed its EE owner");
-        if(deferred_ram::bounds.intersects(at,limit)) {
-            for(std::size_t i=0;i<limit;++i)
-                if(!*ram_access_range(at+static_cast<std::uint32_t>(i),1))return {start,i};
-            return {};
+    std::size_t scanned=0;
+    while(scanned<limit) {
+        const auto here=at+static_cast<std::uint32_t>(scanned);
+        const auto span=ram_uncontended_span(here,limit-scanned);
+        if(span.empty()) {
+            // The next byte is a real observation. Later overlapping writes
+            // can still change the suffix, so rescan its boundaries afterward.
+            if(!*ram_access_range(here,1))return {start,scanned};
+            ++scanned;
+        } else {
+            if(const auto *nul=static_cast<const char *>(std::memchr(span.data(),0,span.size())))
+                return {start,nul};
+            scanned+=span.size();
         }
     }
-    const auto *end=static_cast<const char *>(std::memchr(start,0,limit));
-    return end ? std::string_view(start,end) : std::string_view{};
+    return {};
 }
 // Authenticate a bounded source span without observing unrelated pending
 // device writes. This is the original byte-order FNV-1a used by source proofs.

@@ -1072,6 +1072,33 @@ void check_visual_animation_owner() {
               "a repeated render timestamp kept the preceding author publication");
     near_pose(visual_state::evaluate(idle,1'008'333'333).model[3][0],9.f,
               "same-time procedural authors lost the preceding distinct channel key");
+    const auto saved_epoch=scene_source::visual_epoch;
+    ++scene_source::visual_epoch;
+    hip_pose::update_hierarchy(pose_state,pose_parent);
+    const auto reset_pose=hip_pose::clip_transforms(pose_clips);
+    check(reset_pose->animation_time==hip_pose::visual_time(),
+          "a stationary hierarchy retained a binding from an earlier visual epoch");
+    near_pose(visual_state::evaluate(idle,1'016'666'666).model[3][0],0.f,
+              "an old draw acquired the root from a new timeline");
+    scene_source::WorldDraw after_reset;after_reset.animation=reset_pose->animation;
+    local.translation[0]=12;procedural.replace(0,local);
+    visual_cycles=62*(kEeClock/60);hip_pose::update_hierarchy(pose_state,pose_parent);
+    visual_cycles=0;hip_pose::update_hierarchy(pose_state,pose_parent);
+    check(reset_pose->animation_time==hip_pose::visual_time(),"unchanged hierarchy lost the rewound clock");
+    near_pose(visual_state::evaluate(after_reset,1'016'666'666).model[3][0],18.f,
+              "a same-epoch rewind replaced an older draw's captured root");
+    const auto &hierarchy=hip_pose::owner<hip_pose::Hierarchy>(pose_state,16);
+    const auto held_locals=hierarchy.local_channels;
+    root[3][0]=20;store(pose_parent,root);
+    visual_cycles=kEeClock/60;hip_pose::update_hierarchy(pose_state,pose_parent);
+    check(hierarchy.local_channels==held_locals && reset_pose->rows[0].world[3][0]==32.f,
+          "a parent-only pose recopied its local joints or missed the world transform");
+    local.translation[0]=3;procedural.replace(0,local);
+    hip_pose::update_hierarchy(pose_state,pose_parent);
+    check(hierarchy.local_channels!=held_locals && held_locals->at(0).translation[0]==12.f &&
+          reset_pose->rows[0].world[3][0]==23.f,
+          "a joint edit replaced an older publication's local values");
+    scene_source::visual_epoch=saved_epoch;
     at1_geometry::world_resources.clear();
     visual_cycles=0;
 }
@@ -1302,6 +1329,15 @@ void check_ordered_model(const std::vector<std::uint8_t> &asset,bool retail) {
     if(retail)check_model_bounds_loader(shape);
     check(rebuild_heap_cursor==rebuild_heap && ld32(rebuild_shape_link)+16==shape,
           "native model admission changed the original Shape link or allocated guest memory");
+    // The order owner already decoded the vertices. Reordering the retained
+    // mesh must not join a pending RAM write to its old vertex storage.
+    const auto vertex=hip_scene::ordered_shapes.at(shape).parts.at(0).sections.at(0).descriptor+16;
+    const auto vertex_word=ld32(vertex);
+    bool observed_vertex=false;
+    defer_ram_write(vertex,4,[&](std::uint8_t *out) {
+        std::memcpy(out,&vertex_word,4);
+        observed_vertex=true;
+    });
     const auto initial=publish(shape);
     auto &materials=hip_scene::part_materials(*initial,shape_state);
     check(initial->sections.size()==1 && !materials.get(0,initial->sections.front().address),
@@ -1331,6 +1367,7 @@ void check_ordered_model(const std::vector<std::uint8_t> &asset,bool retail) {
         check(vertices==(retail ? 234u : 12u),"ordered model lost authored vertices");
     };
     compare(*expected.front(),*initial,0);
+    const auto &initial_plan=initial->uv_plan(hip_scene::UvMode::animated,true);
     bool order_changed=false;
     const auto bounds=fixture_bounds(object);
     for(unsigned phase=0;phase<cameras.size();++phase) {
@@ -1338,11 +1375,15 @@ void check_ordered_model(const std::vector<std::uint8_t> &asset,bool retail) {
         hip_scene::update_model_order(object,bounds,depth);
         const auto ordered=hip_scene::prepare_part(shape_state,0);
         order_changed|=ordered!=initial;
+        check(&ordered->uv_plan(hip_scene::UvMode::animated,true)==&initial_plan,
+              "depth-only revision recreated the Bank8 producer layout");
         compare(*expected[phase+1],*ordered,phase+1);
         hip_scene::update_model_order(object,bounds,depth);
         check(hip_scene::prepare_part(shape_state,0)==ordered,"unchanged logical order prepared a new mesh");
     }
     check(order_changed,"camera witness left the authored triangle order unchanged");
+    check(!observed_vertex && ld32(vertex)==vertex_word && observed_vertex,
+          "HiP reordered a resident vertex by observing its source RAM again");
     state::Writer checkpoint;
     hip_scene::source_state(checkpoint);
     hip_scene::reset_source(false);

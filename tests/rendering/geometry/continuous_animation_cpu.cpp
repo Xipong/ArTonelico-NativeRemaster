@@ -138,6 +138,28 @@ void hierarchy() {
     near(world[3][0],1+std::cos(pi/4),"source mutation changed a retained visual binding");
 }
 
+void parent_coefficients() {
+    constexpr ps2::scene_source::VisualTime first{9,0},last{9,100};
+    auto turn=identity;
+    turn[0]={0,1,0,0};turn[1]={-1,0,0,0};
+    ParentMotion motion{first,last,identity,turn};
+    std::optional<ParentMotion::Coefficients> cache;
+    if(motion.sample(-1,cache)!=identity || motion.sample(100,cache)!=turn || cache ||
+       ParentMotion{first,last,turn,turn}.sample(50,cache)!=turn || cache ||
+       ParentMotion{last,last,identity,turn}.sample(0,cache)!=turn || cache)
+        throw std::runtime_error("root cut, stationary or endpoint demanded rotation coefficients");
+    const auto mid=motion.sample(50,cache);
+    if(!cache)throw std::runtime_error("interior root sample lost its coefficients");
+    near(mid[0][0],std::sqrt(.5),"root samples its authored rotation");
+    near(mid[0][1],std::sqrt(.5),"root preserves the rotation direction");
+    auto reflected=identity;reflected[0][0]=-1;
+    const ParentMotion discrete{first,last,turn,reflected};
+    if(discrete.sample(50,cache)!=turn || discrete.sample(100,cache)!=reflected)
+        throw std::runtime_error("reused reader blended through a reflected root");
+    if(motion.sample(50,cache)!=mid)
+        throw std::runtime_error("revisiting a previous root used coefficients from another segment");
+}
+
 void partial_skin_palettes() {
     const auto topology=std::make_shared<const SkeletonTopology>(std::initializer_list<HierarchyJoint>{
         {2,~0u,{}},{0,2,{1,0,0,1}},{3,2,{}},{1,3,{}}});
@@ -179,8 +201,7 @@ void simultaneous_scene_palettes() {
     std::vector<LocalJoint> from(bones,rest),to=from;
     for(auto &local:to)local.translation[0]=4;
     auto root=identity;root[3][0]=64;
-    const ParentMotion motion{first,last,ps2::visual_state::TransformKey(identity),
-                              ps2::visual_state::TransformKey(root)};
+    const ParentMotion motion{first,last,identity,root};
     const auto pose=std::make_shared<VisualSkeletonPose>(order,to,
         std::vector<JointTransform>(bones,{identity,identity}),root,0,AnimationClock{},last,motion,from,first);
     const auto timeline=std::make_shared<VisualSkeletonTimeline>(
@@ -229,8 +250,7 @@ void clip_events() {
     const auto publish=[&](auto authored,Word frame,std::int64_t ns,bool external=false,std::uint64_t epoch=7) {
         const ps2::scene_source::VisualTime time{epoch,ns};
         auto parent=identity;parent[3][0]=float(double(ns)*10./tick);
-        const ParentMotion motion{previous,time,ps2::visual_state::TransformKey(root),
-                                  ps2::visual_state::TransformKey(parent)};
+        const ParentMotion motion{previous,time,root,parent};
         clock.publish(authored,frame,time,external);
         std::vector<LocalJoint> local{initial()};authored->sample(frame,local);
         auto exact=identity;exact[3][0]=parent[3][0]+local[0].translation[0];
@@ -297,8 +317,7 @@ void early_publication() {
         auto root=identity;root[3][0]=float(double(time.time_ns)*100./1.e9);
         auto local=old_local;local.translation[0]=float(double(time.time_ns)*30./1.e9);
         auto exact=identity;exact[3][0]=root[3][0]+local.translation[0];
-        const ParentMotion motion{previous,time,ps2::visual_state::TransformKey(old_root),
-                                  ps2::visual_state::TransformKey(root)};
+        const ParentMotion motion{previous,time,old_root,root};
         clock.publish(clip,source,time,false);
         auto pose=std::make_shared<VisualSkeletonPose>(order,std::vector{local},
             std::vector<JointTransform>{{exact,identity}},root,0,clock,time,motion,
@@ -381,6 +400,6 @@ void same_time_publications() {
 }
 }
 int main() {
-    curves();arbitrary_rates();source_order();hierarchy();partial_skin_palettes();simultaneous_scene_palettes();clip_events();early_publication();same_time_publications();
+    curves();arbitrary_rates();source_order();hierarchy();parent_coefficients();partial_skin_palettes();simultaneous_scene_palettes();clip_events();early_publication();same_time_publications();
     std::cout<<checks<<" authored fractional animation checks passed\n";
 }

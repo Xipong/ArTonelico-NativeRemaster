@@ -902,7 +902,7 @@ static int run_game(int argc, char **argv) {
             return 2;
         }
         if (opening_cold) {
-            if (!ps2::at1_fastboot::session().bind_cold_boot(*retail_elf, {ps2::ram_access_all(), ps2::kRamSize},
+            if (!ps2::at1_fastboot::session().bind_cold_boot(*retail_elf, ps2::guest_source_ram(),
                                                          text_error, skip_title_opening)) {
                 std::fprintf(stderr, "[at1-fastboot] startup binding refused: %s\n", text_error.c_str());
                 return 2;

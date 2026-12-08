@@ -15,7 +15,7 @@ inline constexpr std::uint32_t menu_template=0x417c30;
 
 // The sprite and text writers both reach this 116588 frame from the same
 // row invocation. Other readers of 417C30 keep their original placement.
-inline bool field_menu_row(::at1::source_ui::SourceRamView r,unsigned sp,unsigned descriptor) noexcept {
+inline bool field_menu_row(::at1::source_ui::SourceRamView r,unsigned sp,unsigned descriptor) {
     constexpr unsigned widget_frame=2224,list_frame=48,pixel_frame=16;
     const unsigned menu=sp+widget_frame+list_frame+pixel_frame+96;
     return !(sp&15) && r.range(sp,widget_frame+list_frame+pixel_frame+96+12) &&
@@ -66,12 +66,12 @@ struct Action {
 class Bridge {
 public:
     explicit Bridge(std::string_view independently_computed_boot_elf_sha256);
-    bool capture(std::span<const std::uint8_t> ram, Binding binding,
+    bool capture(::at1::source_ui::SourceRamView ram, Binding binding,
                  DrawCapture draw, Viewport viewport, Snapshot &out) const;
     Action handle(Event event, const Snapshot &presented, Binding live,
-                  std::span<std::uint8_t> ram, SelectorCall call);
+                  ::at1::source_ui::WritableSourceRamView ram, SelectorCall call);
     bool cancel_input(Event event, const Snapshot &presented, Binding live,
-                      std::span<const std::uint8_t> ram, SelectorCall call) const;
+                      ::at1::source_ui::SourceRamView ram, SelectorCall call) const;
     void cancel(); // drops pointer arm only; original native cancel/cleanup untouched
 private:
     bool enabled_{};

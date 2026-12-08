@@ -4,7 +4,7 @@
 
 namespace ps2::at1_shop_pointer {
 namespace {
-using Ram = std::span<const std::uint8_t>;
+using Ram = SourceRamView;
 bool fits(Ram r, std::uint32_t p, std::uint32_t n) { return p <= r.size() && n <= r.size()-p; }
 unsigned u16(Ram r, unsigned p) { return r[p] | (unsigned(r[p+1])<<8); }
 int s16(Ram r, unsigned p) { return static_cast<std::int16_t>(u16(r,p)); }
@@ -47,8 +47,8 @@ bool state(Ram ram, Binding b, LiveList &s) {
       if(s16(ram,a+12)!=11 || s16(ram,a+4)!=0 || s16(ram,a+6)!=24+54*i ||
          u32(ram,a)!=0x411570 || u32(ram,a+16)!=271 || u32(ram,a+20)!=44)return false;}
     const auto count = static_cast<unsigned>(s.count);
-    s.records = {ram.subspan(o + 63376, 2 * count), ram.subspan(g + 58, count), {},
-                 ram.subspan(g + 2288, 104 * count)};
+    s.records = {ram.read(o + 63376, 2 * count), ram.read(g + 58, count), {},
+                 ram.read(g + 2288, 104 * count)};
     return true;
 }
 bool same_header(const ListState &a,const ListState &b) {
@@ -217,7 +217,7 @@ bool quantity_state(Ram r,Binding b,QuantitySnapshot &s) {
      u16(r,a+12)!=(i==1?11:i==4?0:3)||u32(r,a)!=(i==1?0x411570u:0x412454u))return false;
  }
  if(u32(r,0x4284c0+16)!=103||u32(r,0x4284c0+20)!=34||u32(r,0x428640))return false;
- s.binding=b;std::copy_n(r.begin()+q,88,s.widget.begin());
+ s.binding=b;std::ranges::copy(r.read(q,88),s.widget.begin());
  s.item={u16(r,o+1044),u16(r,o+3312),u16(r,o+70750)};
  if(s.item[0]>=566||s.item[2]<1||s.item[2]>566||s.item[1]>=s.item[2]||u16(r,o+63376+s.item[1]*2)!=s.item[0])return false;
  const int x=s16(r,q+4),y=s16(r,q+6);
@@ -279,7 +279,7 @@ bool confirmation_state(Ram r,Binding b,ConfirmationSnapshot&s){
  if(s.item[0]>=566||s.item[2]<1||s.item[2]>566||s.item[1]>=s.item[2]||u16(r,o+63376+2*s.item[1])!=s.item[0])return false;}
  for(unsigned i=0;i<2;++i){s.enabled[i]=r[sel+i];s.results[i]=u16(r,o+2192+2*i);if((s.enabled[i]&~3)||s.results[i]>1)return false;}
  if(s.results[0]==s.results[1])return false;
- std::copy_n(r.begin()+o+2128,16,s.labels.begin());if(b.phase!=1)std::copy_n(r.begin()+o+73360,88,s.quantity.begin());
+ std::ranges::copy(r.read(o+2128,16),s.labels.begin());if(b.phase!=1)std::ranges::copy(r.read(o+73360,88),s.quantity.begin());
  return true;
 }
 bool confirmation_identity(const ConfirmationSnapshot&a,const ConfirmationSnapshot&b){

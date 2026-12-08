@@ -1,12 +1,13 @@
 #pragma once
 
 #include <atomic>
-#include <bit>
+#include <algorithm>
 #include <cassert>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
-#include <new>
+#include <optional>
+#include <vector>
 
 namespace ps2::renderer::queue {
 
@@ -16,41 +17,44 @@ namespace ps2::renderer::queue {
 // advance to an index already published by the producer.
 template<class T>
 class OrderedPages {
-    // Reserve addressed storage without constructing every operand on
-    // mixed command pages. Construction and the bitset are producer-only
-    // until the page retires. Consumers use only published, live elements.
-    template<class U> struct Operands {
-        explicit Operands(std::size_t count)
-            : size(count),words(std::make_unique<std::uint64_t[]>((count+63)/64)),
-              data(std::allocator<U>{}.allocate(count)) {}
-        Operands(const Operands &)=delete;
-        ~Operands() {
-            for(std::size_t i=0;i<(size+63)/64;++i)
-                for(auto bits=words[i];bits;bits&=bits-1)
-                    std::destroy_at(data+i*64+std::countr_zero(bits));
-            std::allocator<U>{}.deallocate(data,size);
-        }
-        const std::size_t size;
-        std::unique_ptr<std::uint64_t[]> words;
-        U *const data;
-
-        U &prepare(std::size_t index) {
-            auto &word=words[index/64];
-            const auto mask=std::uint64_t{1}<<(index%64);
-            if(!(word&mask)) {
-                ::new (static_cast<void *>(data+index)) U;
-                word|=mask;
+    // Allocate only the typed cells that this page actually carries. Their
+    // addresses stay stable while the single producer grows the next block.
+    // Each published command points directly at its own cell. The consumer
+    // never reads the producer's allocation cursor or block vector.
+    struct OperandStorage {
+        virtual ~OperandStorage()=default;
+        virtual void retire(void *cell) noexcept=0;
+    };
+    template<class U> struct Operands final : OperandStorage {
+        using Cell=std::optional<U>;
+        explicit Operands(std::size_t size):remaining(size) {}
+        std::vector<std::unique_ptr<Cell[]>> blocks;
+        std::size_t remaining,capacity{},used{};
+        Cell *append() {
+            if(used==capacity) {
+                // Small allocations start with one cache-friendly block.
+                // Dense pages grow geometrically up to the exact page bound.
+                const auto first=std::max(std::size_t{1},std::size_t{512}/sizeof(Cell));
+                const auto count=std::min(remaining,capacity ? 2*capacity : first);
+                assert(count);
+                blocks.push_back(std::make_unique<Cell[]>(count));
+                remaining-=count;
+                capacity=count;
+                used=0;
             }
-            return at(index);
+            auto *cell=&blocks.back()[used];
+            cell->emplace();
+            ++used;
+            return cell;
         }
-        U &at(std::size_t index) noexcept {return data[index];}
+        void retire(void *cell) noexcept override {static_cast<Cell *>(cell)->reset();}
     };
     struct Page {
         explicit Page(std::uint64_t first, std::size_t count)
             : first(first), items(std::make_unique_for_overwrite<T[]>(count)) {}
         const std::uint64_t first;
         std::unique_ptr<T[]> items;
-        std::shared_ptr<void> operands;
+        std::unique_ptr<OperandStorage> operands,extended_payloads;
         std::atomic<Page *> next{nullptr};
     };
     std::size_t size_{};
@@ -109,10 +113,10 @@ public:
         return read_->items[sequence - read_->first];
     }
 
-    // One operand type per journal. Construct only cells actually used.
-    // Preparing storage precedes publication of a marker.
-    template<class U>
-    U &prepare_operand(std::uint64_t sequence) {
+    // Preparing across a boundary can fail or precede a refused post; it
+    // does not transfer the producer's current page or publish the marker.
+    template<class U,bool ExtendedPayload=false>
+    std::optional<U> *append_operand(std::uint64_t sequence) {
         assert(write_ && sequence >= write_->first);
         auto *page = write_;
         if (sequence - write_->first >= size_) {
@@ -120,19 +124,13 @@ public:
             if (!reserved_) reserved_ = std::make_unique<Page>(sequence, size_);
             page = reserved_.get();
         }
-        if (!page->operands)
-            page->operands = std::make_shared<Operands<U>>(size_);
-        return static_cast<Operands<U> *>(page->operands.get())->prepare(sequence - page->first);
+        auto &pool=ExtendedPayload ? page->extended_payloads : page->operands;
+        if (!pool)pool=std::make_unique<Operands<U>>(size_);
+        return static_cast<Operands<U> *>(pool.get())->append();
     }
-    template<class U>
-    U &producer_operand(std::uint64_t sequence) noexcept {
-        assert(write_ && write_->operands && sequence >= write_->first && sequence - write_->first < size_);
-        return static_cast<Operands<U> *>(write_->operands.get())->at(sequence - write_->first);
-    }
-    template<class U>
-    U &consumer_operand(std::uint64_t sequence) noexcept {
-        assert(read_ && read_->operands && sequence >= read_->first && sequence - read_->first < size_);
-        return static_cast<Operands<U> *>(read_->operands.get())->at(sequence - read_->first);
+    void retire_operand(void *cell) noexcept {
+        assert(read_ && read_->operands && cell);
+        read_->operands->retire(cell);
     }
 };
 

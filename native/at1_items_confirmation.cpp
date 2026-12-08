@@ -3,7 +3,7 @@
 #include <cmath>
 namespace ps2::at1_items_confirmation {
 namespace {
-using Ram=std::span<const std::uint8_t>;
+using Ram=SourceRamView;
 bool fits(Ram r,unsigned p,unsigned n){return p<=r.size()&&n<=r.size()-p;}
 unsigned h(Ram r,unsigned p){return r[p]|unsigned(r[p+1])<<8;}
 int sh(Ram r,unsigned p){return static_cast<std::int16_t>(h(r,p));}
