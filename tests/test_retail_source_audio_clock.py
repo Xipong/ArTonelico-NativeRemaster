@@ -3,12 +3,42 @@ import os
 from pathlib import Path
 import shlex
 import subprocess
+import sys
 import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 
+sys.path.insert(0, str(ROOT / 'tools/retail_workload'))
+from source_audio_overlay import SOURCE_AUDIO, render
+
+
 class RetailSourceAudioClock(unittest.TestCase):
+    def test_observe_both_native_adx_publication_contracts(self):
+        source = (ROOT / SOURCE_AUDIO).read_text()
+        current = render(source)
+        self.assertIn('chunk.ready.wait(false, std::memory_order_acquire);', current)
+        self.assertIn('const bool actual = slot.clip || (slot.request', current)
+        for flag in ('chunk.ready', 'work->ready', 'slot.request->ready'):
+            self.assertEqual(current.count(f'{flag}.notify_all();'), 1)
+        with self.assertRaisesRegex(ValueError, 'observer anchor changed'):
+            render(source.replace('work->ready.store(true,', 'work->ready.store(success,'))
+        with self.assertRaisesRegex(ValueError, 'released-chunk refill'):
+            render(source.replace('music_loader->set(index, slot.stream);', 'submit_music(slot);', 1))
+
+        historical = """ready.store(true, std::memory_order_release);
+    }
+};
+
+class Loader
+if (!chunk.ready.load(std::memory_order_acquire)) {
+bool produced = mix_music(bus, frames);
+if (slot.phase == Phase::queued) ready(slot);
+"""
+        previous = render(historical)
+        self.assertIn('slot.stream->scheduled.wait(true, std::memory_order_acquire);', previous)
+        self.assertIn('if (slot.phase == Phase::queued && slot.request)', previous)
+
     def test_record_and_replay_native_availability(self):
         with tempfile.TemporaryDirectory() as temp:
             directory = Path(temp)
