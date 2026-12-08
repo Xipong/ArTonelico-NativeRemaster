@@ -9308,23 +9308,52 @@ std::shared_ptr<WorldUvResident> materialize_world_uv(At1VkEncoder encoder,
 
 std::shared_ptr<const WorldUvResident> resolve_world_uv_value(const std::shared_ptr<scene_source::WorldUvValue> &value) {
     if(!value)return {};
-    if(const auto resident=std::dynamic_pointer_cast<const WorldUvResident>(value->resident())) {
-        if(resident->device!=LV.ctx.device)throw std::runtime_error("Native UV value belongs to a retired device");
+    const auto existing=[](const scene_source::WorldUvValue &source) {
+        auto resident=std::dynamic_pointer_cast<const WorldUvResident>(source.resident());
+        if(resident && resident->device!=LV.ctx.device)throw std::runtime_error("Native UV value belongs to a retired device");
         return resident;
+    };
+    if(auto resident=existing(*value))return resident;
+    const auto require_source=[](const scene_source::WorldUvValue &source) {
+        auto expression=source.source_snapshot();
+        if(!expression)throw std::runtime_error("Native UV value has no source or resident lease");
+        return expression;
+    };
+    const auto dependency=[](const scene_source::WorldUvExpression &expression) {
+        return expression.program ? expression.program->uv : nullptr;
+    };
+    const auto publish=[](const std::shared_ptr<scene_source::WorldUvValue> &source,
+                          const std::shared_ptr<const scene_source::WorldUvExpression> &expression) {
+        auto result=resident_world_uv_words(scene_source::world_uv_words(source).value());
+        // Same-frame producers can move with the sample's camera. An older
+        // producer supplies its exact authored endpoint.
+        if(expression->frame==source->frame &&
+           (expression->kind!=scene_source::WorldUvExpression::Kind::constant || expression->literal_animation))
+            result->sampled_source=expression;
+        source->publish_resident(result);
+        return result;
+    };
+
+    const auto expression=require_source(*value);
+    // Pin outstanding operands before retiring source leases. Publishing
+    // oldest first keeps each render binding available to later samples.
+    struct Pending {
+        std::shared_ptr<scene_source::WorldUvValue> value;
+        std::shared_ptr<const scene_source::WorldUvExpression> expression;
+    };
+    std::vector<Pending> pending;
+    for(auto at=dependency(*expression);at && !existing(*at);) {
+        auto source=require_source(*at);
+        auto next=dependency(*source);
+        pending.push_back({std::move(at),std::move(source)});
+        at=std::move(next);
     }
-    const auto expression=value->source_snapshot();
-    if(!expression)throw std::runtime_error("Native UV value has no source or resident lease");
-    // A later visual sample may move a dependency, so retain its render
-    // binding while the source expression is available.
-    if(expression->program)resolve_world_uv_value(expression->program->uv);
-    auto result=resident_world_uv_words(scene_source::world_uv_words(value).value());
-    // Only a producer within this source frame can move with its camera.
-    // Older untouched history is a captured numeric value, not another scene.
-    if(expression->frame==value->frame &&
-       (expression->kind!=scene_source::WorldUvExpression::Kind::constant || expression->literal_animation))
-        result->sampled_source=expression;
-    value->publish_resident(result);
-    return result;
+    while(!pending.empty()) {
+        const auto &entry=pending.back();
+        publish(entry.value,entry.expression);
+        pending.pop_back();
+    }
+    return publish(value,expression);
 }
 
 std::shared_ptr<const WorldUvResident> retained_world_uv_value(

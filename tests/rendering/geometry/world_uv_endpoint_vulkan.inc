@@ -41,12 +41,28 @@ void world_uv_endpoint_parity(At1VkDevice device) {
         expression->program=std::make_shared<WorldModelState>(settings);
         auto value=std::make_shared<WorldUvValue>(expression);
         scene_world_uv_prepare(value);
+        // A stopped graphics consumer can next receive a value whose entire
+        // authored dependency chain is still waiting for its render binding.
+        std::vector<std::shared_ptr<WorldUvValue>> pending;
+        pending.reserve(8192);
+        for(unsigned i=0;i<8192;++i) {
+            auto source=std::make_shared<WorldUvExpression>();
+            source->literal={i%32,~(i%32)};
+            auto program=std::make_shared<WorldModelState>();
+            program->uv=pending.empty() ? value : pending.back();
+            source->program=std::move(program);
+            pending.push_back(std::make_shared<WorldUvValue>(std::move(source)));
+        }
+        scene_world_uv_prepare(pending.back());
         scene_prepare();
         if(!scene_plan_until(~0u,{},std::chrono::steady_clock::time_point::max()) || scene_needs_encoder())
             throw std::runtime_error("An isolated World UV endpoint requested a GPU encoder");
         if(!scene_encode(nullptr,~0u) || scene_encoded_work() || !value->resident() ||
            value->endpoint()!=world_uv_endpoint(*expression,{}))
             throw std::runtime_error("World UV endpoint failed to publish without a GPU submission");
+        for(unsigned i=0;i<pending.size();++i)
+            if(!pending[i]->resident() || pending[i]->source_snapshot() || pending[i]->endpoint()!=Words{i%32,~(i%32)})
+                throw std::runtime_error("World UV backlog lost a binding or exact endpoint");
         scene_submitted();
     }
 
