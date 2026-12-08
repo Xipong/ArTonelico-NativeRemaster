@@ -11390,16 +11390,19 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
                     const auto record_tile=[&](scene_snapshot_batch::Rect tile) {
                         FieldMetadata metadata{};
                         metadata[0]=size;metadata[1]=first;metadata[2]=raster.color_format==PSMCT32;
-                        metadata[4]=tile.x;metadata[5]=tile.y;metadata[6]=tile.w;metadata[7]=tile.h;
+                        scene_snapshot_batch::Rect covered{};
                         std::uint64_t samples=0;
                         for (unsigned i=0;i<size;++i) {
-                            const auto box=scene_snapshot_batch::intersection(tile,shapes[i].footprint.bounds);
+                            const auto box=scene_snapshot_batch::horizontal_slice(shapes[i].footprint,tile);
+                            covered=scene_snapshot_batch::unite(covered,box);
                             auto *row=metadata.data()+8+8*i;
                             row[0]=box.x;row[1]=box.y;row[2]=box.w;row[3]=box.h;
                             row[4]=static_cast<std::uint32_t>(field_samples_in_use+samples);
                             samples+=box.area();
                         }
                         if (!samples) return;
+                        tile=covered;
+                        metadata[4]=tile.x;metadata[5]=tile.y;metadata[6]=tile.w;metadata[7]=tile.h;
                         fold.metadata=source_field_metadata_groups().bind(metadata);
                         if (!fold.metadata || !fold.bind_live(color,depth.integer,LV.dummy_tex))
                             throw std::runtime_error("Cannot bind World feedback fold");

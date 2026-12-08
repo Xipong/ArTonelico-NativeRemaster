@@ -1114,6 +1114,7 @@ void map_ordered_feedback(bool benchmark_tiled=false) {
             if (!ordered || unpaired) SC.gen->depth_owner->exact_float_view=false;
             world_feedback_gathers=world_color_copies=world_depth_copies=world_passes=world_field_passes=0;
             world_local_feedback_passes=world_stock_feedback_draws=0;
+            world_fold_pixels=0;
             drew_general_map_feedback=false;
             measure_world=true;
             if (pause_device) {
@@ -1252,6 +1253,9 @@ void map_ordered_feedback(bool benchmark_tiled=false) {
             const auto tiled=render_map(false,false,true,false,false,{3200,1800});
             need(world_feedback_gathers>=2 && world_color_copies+world_depth_copies<copies,
                 "oversized map overlap consumes tiled scratch and removes feedback copies");
+            // The triangles' original full-width boxes fold 5,146,648
+            // pixel positions across these eight bands at this resolution.
+            need(world_fold_pixels<4600000,"limit tiled fold to the triangles' covered intervals");
             need(tiled.color==reference.color && tiled.exact==reference.exact && tiled.depth==reference.depth,
                 "tiled map feedback preserves every RGBA8, R32 and D32 sample");
             std::cout<<"3200x1800 map feedback: "<<world_feedback_gathers<<" tile gathers, copies "<<copies<<" -> "

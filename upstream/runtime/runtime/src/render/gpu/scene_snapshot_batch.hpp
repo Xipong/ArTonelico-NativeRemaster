@@ -121,6 +121,33 @@ struct Footprint {
     double error=raster_pad; // maximum position error on either physical pixel axis
 };
 
+// Raster fragments of a certified triangle lie within its projected convex
+// hull padded by the vertex error on each axis. Intersect the hull with the
+// tile's padded Y interval, then pad the resulting X interval. A clipped or
+// uncertain primitive keeps its full conservative rectangle.
+inline Rect horizontal_slice(const Footprint &shape, Rect tile) {
+    const auto box=intersection(shape.bounds,tile);
+    if (!box.area() || !shape.inside || box.h==shape.bounds.h) return box;
+    const double pad=shape.error+1.0;
+    const double top=double(box.y)-pad, bottom=double(box.y+box.h)+pad;
+    double left=double(box.x+box.w)+pad, right=double(box.x)-pad;
+    const auto include=[&](double x) { left=std::min(left,x); right=std::max(right,x); };
+    for (unsigned i=0;i<shape.xy.size();++i) {
+        const Point a=shape.xy[i], b=shape.xy[(i+1)%shape.xy.size()];
+        if (a.y>=top && a.y<=bottom) include(a.x);
+        for (double y:{top,bottom}) {
+            if (y>std::min(a.y,b.y) && y<std::max(a.y,b.y))
+                include(std::lerp(a.x,b.x,(y-a.y)/(b.y-a.y)));
+        }
+    }
+    if (left>right) return {};
+    const auto limit=[&](double x) {
+        return static_cast<std::uint32_t>(std::clamp(x,double(box.x),double(box.x+box.w)));
+    };
+    const auto x=limit(std::floor(left-pad)), end=limit(std::ceil(right+pad));
+    return {x,box.y,end-x,box.h};
+}
+
 inline Point delta(Point a, Point b) { return {b.x-a.x,b.y-a.y}; }
 inline double norm1(Point a) { return std::abs(a.x)+std::abs(a.y); }
 inline double cross(Point a, Point b) { return a.x*b.y-a.y*b.x; }

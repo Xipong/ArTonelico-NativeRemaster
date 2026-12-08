@@ -26,6 +26,7 @@ unsigned pc_material_draws{};
 std::unordered_set<At1VkRenderPipeline> pc_material_pipelines;
 unsigned world_color_copies{},world_depth_copies{},world_passes{},world_field_passes{};
 unsigned world_feedback_gathers{},world_stock_feedback_draws{};
+std::uint64_t world_fold_pixels{};
 unsigned world_raster_draws{},covered_field_passes{},covered_clear_passes{},covered_field_draws{};
 At1VkRenderPass covered_field_pass{};
 struct IndirectCall {
@@ -365,6 +366,8 @@ extern "C" At1VkRenderPass __wrap_at1VkEncoderBeginRenderPass(At1VkEncoder encod
         world_field_passes+=name=="native field gather" || name=="native ordered field resolve" ||
             name=="native ordered field fold" || name=="native ordered field";
         world_feedback_gathers+=name=="native World feedback gather";
+        if (name=="native ordered field fold")
+            world_fold_pixels+=std::uint64_t(desc->renderArea[2])*desc->renderArea[3];
     }
     if(capture_indirect_calls)captured_pass_encoder=encoder;
     const auto pass=source_field_begin_pass(encoder,desc);
