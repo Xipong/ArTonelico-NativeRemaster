@@ -1670,8 +1670,9 @@ bool Coordinator::field_unblocked(SourceRam ram) const {
     // dialogue state. Modal owners never share the field command queue.
     return range(ram,b,2420)&&!ram[b+2410];
 }
-void Coordinator::field_observe(Cpu &c,std::uint32_t pc,std::span<std::uint8_t> ram) {
+void Coordinator::field_observe(Cpu &c,std::uint32_t pc) {
     if(!field_enabled_)return;
+    const auto ram=guest_source_ram();
     using namespace at1_field_pointer;
     const Site *site=nullptr;
     for(const auto &s:sites)if(s.pc==pc){site=&s;break;}
@@ -1715,8 +1716,7 @@ void Coordinator::field_observe(Cpu &c,std::uint32_t pc,std::span<std::uint8_t> 
     }
     if(owner_!=Owner::field)return;
     if(pc==camera_pc) {
-        const auto *world=ram.data()==PS2_RAM && ram.size()==kRamSize ?
-            field_camera::world_matrix(c.r[14].w[0]) : nullptr;
+        const auto *world=field_camera::world_matrix(c.r[14].w[0]);
         desktop_input::VisualCamera camera;
         if(const auto *source=field_camera::find(c.r[14].w[0])) {
             camera.identity=source->identity;camera.generation=source->generation;camera.source_sample=source->sample;
@@ -1757,7 +1757,7 @@ void Coordinator::field_observe(Cpu &c,std::uint32_t pc,std::span<std::uint8_t> 
 #endif
         }
     }
-    [[maybe_unused]] const bool drove=field_.drive(c,ram,collection_token_);
+    [[maybe_unused]] const bool drove=field_.drive(c,ram,collection_token_,[](unsigned at,std::uint8_t value){st8(at,value);});
 #ifdef _WIN32
     if (observed_goal && drove) input_attempt={collection_token_,position(ram,actor+96)};
 #endif

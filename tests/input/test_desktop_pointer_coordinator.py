@@ -68,7 +68,7 @@ def test_exact_composition_reversible_and_drift_refused(transformed,tmp_path,des
             text=(last/path.name).read_text().removeprefix(pointer.DESKTOP_INCLUDE)
             for pc,unit in field.items():
                 if unit!=path.name: continue
-                hook=f'    {pointer.DESKTOP_SESSION}.field_observe(c, 0x{pc:08X}u, {pointer.MUTABLE_RAM});\n'
+                hook=f'    {pointer.DESKTOP_SESSION}.field_observe(c, 0x{pc:08X}u);\n'
                 assert text.count(hook)==1
                 text=text.replace(hook,'',1)
             if path.name == pointer.FIELD_CAMERA_UNIT:

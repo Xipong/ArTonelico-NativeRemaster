@@ -171,7 +171,8 @@ public:
         if(goal_)expires_=last_+180;
         return goal_.has_value();
     }
-    bool drive(Cpu&c,std::span<std::uint8_t> ram,std::uint64_t frame){
+    template<class WriteByte>
+    bool drive(Cpu&c,Ram ram,std::uint64_t frame,WriteByte write){
         if(accepted_||!on_source_frame(ram,frame)||!motion_owner(c,ram,stack_,drive_pc))return false;
         accepted_=true;
         if(manual(c,ram)||!goal_||frame>expires_){stop();return false;}
@@ -195,11 +196,14 @@ public:
         const auto z=std::bit_cast<std::uint32_t>(static_cast<float>(p[2]+dz*scale));
         // Byte writes are explicit little-endian and touch only candidate X/Z
         // and low motion/facing byte; never pos+96 or controller globals.
-        for(unsigned k=0;k<4;++k){ram[sp+k]=x>>(8*k);ram[sp+8+k]=z>>(8*k);}
-        ram[actor+416]=flags&255u;
+        for(unsigned k=0;k<4;++k){write(sp+k,std::uint8_t(x>>(8*k)));write(sp+8+k,std::uint8_t(z>>(8*k)));}
+        write(actor+416,std::uint8_t(flags));
         c.r[2].d[0]=1;
         attempt_=true;attempt_distance_=d;
         return true;
+    }
+    bool drive(Cpu&c,std::span<std::uint8_t> ram,std::uint64_t frame){
+        return drive(c,View(ram),frame,[ram](unsigned at,std::uint8_t byte){ram[at]=byte;});
     }
     void after_sweep(const Cpu&c,Ram ram,std::uint64_t frame){
         if(!attempt_)return;

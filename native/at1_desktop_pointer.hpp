@@ -44,7 +44,7 @@ public:
     // on_frame_submitted then opens N+2. Never retag a last draw at submission.
     // EE source boundary: collection entry, owner transitions and original input.
     void frame_boundary(SourceRam ram);
-    void field_observe(Cpu &, std::uint32_t pc, std::span<std::uint8_t> ram);
+    void field_observe(Cpu &, std::uint32_t pc);
     void before_instruction(Cpu &, std::uint32_t pc, std::span<const std::uint8_t> ram);
     // Direct recipe AOT seams; all run on EE. Shared 11e870 stays selector_pressed.
     void items_target_observe(Cpu &, std::uint32_t pc, std::span<const std::uint8_t> ram);

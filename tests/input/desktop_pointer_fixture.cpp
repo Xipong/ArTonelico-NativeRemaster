@@ -251,7 +251,7 @@ void field_source_input(){
  const auto begin=[&](unsigned frame){
    clock_at(frame);ps2::Cpu c{};c.r[29].w[0]=sp;c.r[31].w[0]=0x199130;
    c.r[4].w[0]=actor;c.r[5].w[0]=grid;ps2::st32(sp+8,0x198f60);
-   field.field_observe(c,begin_pc,ram);check(field.owner()==Owner::field,"field update not admitted");
+   field.field_observe(c,begin_pc);check(field.owner()==Owner::field,"field update not admitted");
  };
  desktop_input::VisualCamera displayed;
  const auto draw=[&]{
@@ -266,8 +266,16 @@ void field_source_input(){
    std::memcpy(displayed.matrix.data(),projection.data(),sizeof projection);
    displayed.x_scale=bridge.environment().widescreen?at1::camera::active_x_scale():1.f;
    ps2::Cpu c{};c.r[29].w[0]=sp-48;c.r[14].w[0]=camera;c.r[15].w[0]=camera+208;
-   ps2::st32(sp-16,draw_done_pc);field.field_observe(c,camera_pc,ram);
-   c.r[29].w[0]=sp;c.r[31].w[0]=draw_done_pc;field.field_observe(c,draw_done_pc,ram);
+   ps2::st32(sp-16,draw_done_pc);
+   constexpr unsigned unrelated=0x1870000;
+   bool capture_ready=false;
+   ps2::defer_ram_write(unrelated,4,[&](std::uint8_t *out) {
+       capture_ready=true;std::memset(out,0xa5,4);
+   });
+   field.field_observe(c,camera_pc);
+   c.r[29].w[0]=sp;c.r[31].w[0]=draw_done_pc;field.field_observe(c,draw_done_pc);
+   check(!capture_ready,"field input sampled unrelated backdrop RAM");
+   check(ps2::ld32(unrelated)==0xa5a5a5a5u && capture_ready,"field input suppressed deferred pixels");
  };
  const auto seal=[&](unsigned frame,unsigned playout=0){clock_at(frame);field.on_frame_submitted(ram,frame,true,playout);};
  const auto present=[&](unsigned frame,bool success,bool viewport_matches=true,unsigned timeline=0) {

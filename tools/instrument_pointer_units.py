@@ -91,7 +91,7 @@ def instrument_field(files, data):
             label = f'L_{pc:08X}:\n'
             if text.count(label) != 1:
                 raise ValueError('field direct label drift: ' + label.strip())
-            hook = f'    {DESKTOP_SESSION}.field_observe(c, 0x{pc:08X}u, {MUTABLE_RAM});\n'
+            hook = f'    {DESKTOP_SESSION}.field_observe(c, 0x{pc:08X}u);\n'
             text = text.replace(label,label+hook,1)
             hooks[f'{pc:08X}']={'unit':name,'placement':'pre_direct_field_label','word':f'{word:08X}'}
         if name == FIELD_CAMERA_UNIT:
