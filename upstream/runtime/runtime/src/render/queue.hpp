@@ -48,6 +48,7 @@ class Ring {
         std::uint32_t frame{};
     };
 public:
+    using Operand=OrderedPages<Slot>::Operand;
 #ifdef _WIN32
     Ring();
     ~Ring();
@@ -61,17 +62,29 @@ public:
     template<class T>
     T &prepare_operand() {
         if (!active()) throw std::logic_error("render queue has not started");
-        if(!prepared_)prepared_=commands_.append_operand<T>(write_);
-        return **static_cast<std::optional<T> *>(prepared_);
+        if(auto *value=prepared_.get<T>())return *value;
+        // A refused optional operation can leave a private reservation.
+        // Replacing its type never changes the previous published frontier.
+        prepared_.cancel();
+        prepared_=commands_.append_operand<T>(write_);
+        return *prepared_.get<T>();
     }
     template<class T>
     T &deferred_operand(std::uint64_t receipt) noexcept {
         assert(can_extend(receipt));
-        return **static_cast<std::optional<T> *>(commands_.producer_existing(receipt-1).operand);
+        auto *value=commands_.producer_existing(receipt-1).operand.get<T>();
+        assert(value);
+        return *value;
+    }
+    template<class T>
+    T *front_operand_if() noexcept {
+        return commands_.consumer_at(read_).operand.get<T>();
     }
     template<class T>
     T &front_operand() noexcept {
-        return **static_cast<std::optional<T> *>(commands_.consumer_at(read_).operand);
+        auto *value=front_operand_if<T>();
+        assert(value);
+        return *value;
     }
     std::uint64_t front_sequence() const noexcept { return consumer_position_; }
     bool empty() const {
@@ -134,11 +147,16 @@ public:
     bool unpublished(HeldMarker marker) const noexcept {
         return marker.sequence>published_ && marker.sequence<=write_;
     }
+    template<class Visit>
+    bool all_after_operands(HeldMarker marker,Visit visit) const {
+        return unpublished(marker) && commands_.all(marker.cursor,marker.sequence,write_,[&](const Slot &slot) {
+            return visit(slot.header,slot.operand);
+        });
+    }
     template<class Payload,class Visit>
     bool all_after(HeldMarker marker,Visit visit) const {
-        return unpublished(marker) && commands_.all(marker.cursor,marker.sequence,write_,[&](const Slot &slot) {
-            const auto *cell=static_cast<const std::optional<Payload> *>(slot.operand);
-            return visit(slot.header,cell && *cell ? &**cell : nullptr);
+        return all_after_operands(marker,[&](const Header &header,const Operand &operand) {
+            return visit(header,operand.get<Payload>());
         });
     }
     void post_boundary(Message message) { post(message); flush(); }
@@ -167,7 +185,7 @@ private:
     static constexpr std::uint64_t kBatchMessages = 512;
     struct Slot {
         Clock clock;
-        void *operand;
+        Operand operand;
         Header header;
         // Ordinary scalar markers and small serials stay entirely inline.
         // Only larger messages retain a full dialogue/retirement payload.
@@ -178,7 +196,7 @@ private:
     };
     std::uint8_t *prepare_extended(std::uint64_t sequence) {
         using Bytes=std::array<std::uint8_t,Message::max_payload>;
-        return (*commands_.append_operand<Bytes,true>(sequence))->data();
+        return commands_.append_operand<Bytes,true>(sequence).get<Bytes>()->data();
     }
     template<bool WaitForSpace, bool Defer = false>
     bool put(Message message);
@@ -206,7 +224,7 @@ private:
     // the producer's own line: where it writes next, what it last published, the tail it last read
     alignas(64) std::uint64_t write_ = 0, published_ = 0, tail_seen_ = 0;
     Clock producer_clock_;
-    void *prepared_{};
+    Operand prepared_;
     std::uint64_t sealed_pictures_ = 0, producer_position_ = 0;
     bool holding_ = false;
     // the consumer's own line: where it reads next, the head it last read

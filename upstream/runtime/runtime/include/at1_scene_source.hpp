@@ -14,6 +14,8 @@
 #include <vector>
 #include <type_traits>
 #include "ps2/ram_address.hpp"
+#include "at1_world_vertex_view.hpp"
+#include "at1_independent_uv.hpp"
 
 namespace ps2::scene_source {
 using Vector = std::array<float,4>;
@@ -179,18 +181,81 @@ struct WorldVertex {
     float uv_w{};
     Vector normal{};
     Vector extra{};
-    float normal_residual{1.f};
-    Vector normal_prefix{};
     bool operator==(const WorldVertex &) const = default;
 };
+inline bool valid_vertex(const WorldVertex &vertex) noexcept {
+    return finite(vertex.local) && std::isfinite(vertex.uv[0]) && std::isfinite(vertex.uv[1]) &&
+        std::isfinite(vertex.q) && std::isfinite(vertex.uv_w) && finite(vertex.normal) &&
+        finite(vertex.extra) && std::isfinite(vertex.fog) && vertex.fog>=0 && vertex.fog<=255;
+}
 struct WorldGeometry {
+    using VertexView=WorldVertexView<WorldVertex>;
     std::uint64_t revision{};
     std::uint64_t variant{}; // preparation inputs, independent of source-byte revision
     std::uint32_t count{};
     WorldTopology topology{};
+    // Ordinary geometry owns its local rows. HiP groups instead share the
+    // immutable authored table, including their full non-raster source tail.
     std::vector<WorldVertex> vertices=std::vector<WorldVertex>(world_vertex_capacity);
+    std::shared_ptr<const VertexView> vertex_view;
+    bool source_vertices_valid{}; // set only by the immutable HiP importer
+    WorldGeometry()=default;
+    explicit WorldGeometry(std::shared_ptr<const VertexView> view):vertices{},vertex_view(std::move(view)) {}
+    std::size_t vertex_extent() const noexcept {return vertex_view ? vertex_view->size() : vertices.size();}
+    WorldVertex vertex(unsigned i) const {return vertex_view ? vertex_view->vertex(i) : vertices[i];}
+    bool same_vertices(const WorldGeometry &other,bool resolve=true) const {
+        if(count!=other.count)return false;
+        if(vertex_view && other.vertex_view && vertex_view->identical(*other.vertex_view))return true;
+        if(!resolve && ((vertex_view && !vertex_view->ready()) || (other.vertex_view && !other.vertex_view->ready())))return false;
+        if(!vertex_view && !other.vertex_view)
+            return !count || !std::memcmp(vertices.data(),other.vertices.data(),count*sizeof(WorldVertex));
+        // A dirty descriptor can leave most of its windows unchanged. Compare
+        // only those windows whose source identity no longer proves equality.
+        for(unsigned i=0;i<count;++i) {
+            const auto a=vertex(i),b=other.vertex(i);
+            if(std::memcmp(&a,&b,sizeof(WorldVertex)))return false;
+        }
+        return true;
+    }
     std::array<Vector,2> guard_previous{}; // most recent first, across authored descriptor boundaries
+    struct GuardRef {
+        std::shared_ptr<const VertexView> view;
+        unsigned index{};
+    };
+    std::array<GuardRef,2> guard_sources{};
     std::uint32_t guard_count{};
+    Vector guard_position(unsigned i) const {
+        const auto &ref=guard_sources[i];
+        return ref.view ? ref.view->vertex(ref.index).local : guard_previous[i];
+    }
+    std::array<Vector,2> guard_positions() const {return {guard_position(0),guard_position(1)};}
+    bool same_guards(const WorldGeometry &other,bool resolve=true) const {
+        if(guard_count!=other.guard_count)return false;
+        for(unsigned i=0;i<guard_count;++i) {
+            const auto &a=guard_sources[i],&b=other.guard_sources[i];
+            if(a.view && b.view && a.index==b.index && a.view->identical(*b.view))continue;
+            if(!resolve && ((a.view && !a.view->ready()) || (b.view && !b.view->ready())))return false;
+            const auto x=guard_position(i),y=other.guard_position(i);
+            if(std::memcmp(x.data(),y.data(),sizeof(Vector)))return false;
+        }
+        return true;
+    }
+    std::shared_ptr<const WorldNormalPrefixPlan> normal_plan;
+    std::size_t normal_group{};
+    std::span<const WorldNormalPrefix> normal_rows() const {
+        return normal_plan ? normal_plan->resolve(normal_group).first(count) : std::span<const WorldNormalPrefix>{};
+    }
+    // Only the graphics owner can compare newly resolved order snapshots.
+    // Equal packed operands retain the existing GPU allocation even if the
+    // producer published a new camera projection or source revision.
+    bool equivalent_ordered_mesh(const WorldGeometry &other) const {
+        if(!vertex_view || !other.vertex_view ||
+           !(vertex_view->deferred_order() || other.vertex_view->deferred_order()) ||
+           topology!=other.topology || !same_guards(other) || !same_vertices(other))return false;
+        if(normal_plan==other.normal_plan && normal_group==other.normal_group)return true;
+        const auto a=normal_rows(),b=other.normal_rows();
+        return a.size()==b.size() && (a.empty() || !std::memcmp(a.data(),b.data(),a.size_bytes()));
+    }
 };
 struct WorldMeshResource {
     std::uint64_t resource{},lifetime{};
@@ -347,12 +412,21 @@ struct WorldUvExpression {
 struct WorldUvLease {
     virtual ~WorldUvLease()=default;
 };
-struct WorldUvValue {
-    std::uint64_t frame{};
-    mutable std::mutex mutex;
-    mutable std::shared_ptr<const WorldUvExpression> source;
-    mutable std::shared_ptr<const WorldUvLease> resident;
-    mutable std::optional<std::array<std::uint32_t,2>> endpoint;
+struct WorldUvValue : IndependentUv<WorldUvExpression> {
+    const std::uint64_t frame;
+private:
+    // Only the ordered graphics owner reads or writes a resident binding.
+    // The EE only accesses the independent numeric/source receipt.
+    std::shared_ptr<const WorldUvLease> resident_;
+public:
+    explicit WorldUvValue(std::shared_ptr<const WorldUvExpression> expression={},std::uint64_t frame=0)
+        :IndependentUv(std::move(expression)),frame(frame) {}
+    const std::shared_ptr<const WorldUvLease> &resident() const noexcept {return resident_;}
+    void publish_resident(std::shared_ptr<const WorldUvLease> value) {
+        if(!value || !endpoint() || resident_)throw std::logic_error("Invalid resident UV publication");
+        resident_=std::move(value);
+        retire_source();
+    }
 };
 // Particle simulation owns one unprojected center. Its authored size is in
 // homogeneous screen units, independent of camera focal length; the GPU
@@ -446,8 +520,9 @@ inline void apply_actor_pose(WorldDraw &draw,const WorldActorPose &pose) noexcep
 }
 
 inline bool valid_lease(const WorldGeometry &geometry) noexcept {
-    if(!geometry.revision || !geometry.count || geometry.count>geometry.vertices.size() ||
-       geometry.count>(1u<<20) || geometry.guard_count>2)return false;
+    if(!geometry.revision || !geometry.count || geometry.count>geometry.vertex_extent() ||
+       geometry.count>(1u<<20) || geometry.guard_count>2 ||
+       (geometry.normal_plan && geometry.normal_plan->group_size(geometry.normal_group)<geometry.count))return false;
     switch(geometry.topology) {
     case WorldTopology::points: return true;
     case WorldTopology::lines: return geometry.count>=2 && geometry.count%2==0;
@@ -460,15 +535,15 @@ inline bool valid_lease(const WorldGeometry &geometry) noexcept {
 }
 // Full vertex validation belongs to creation and dirty replacement only.
 // Ordered frame publication validates the immutable lease without reading it.
-inline bool valid(const WorldGeometry &geometry) noexcept {
+inline bool valid(const WorldGeometry &geometry) {
     if(!valid_lease(geometry))return false;
-    for(unsigned i=0;i<geometry.guard_count;++i)if(!finite(geometry.guard_previous[i]))return false;
-    for(unsigned i=0;i<geometry.count;++i) {
-        const auto &vertex=geometry.vertices[i];
-        if(!finite(vertex.local) || !std::isfinite(vertex.uv[0]) ||
-           !std::isfinite(vertex.uv[1]) || !std::isfinite(vertex.q) || !std::isfinite(vertex.uv_w) || !finite(vertex.normal) ||
-           !finite(vertex.extra) || !std::isfinite(vertex.fog) || vertex.fog<0 || vertex.fog>255)return false;
+    for(unsigned i=0;i<geometry.guard_count;++i) {
+        const auto &ref=geometry.guard_sources[i];
+        if(ref.view && ref.index>=ref.view->size())return false;
+        if((!ref.view || !ref.view->validated()) && !finite(geometry.guard_position(i)))return false;
     }
+    if(geometry.vertex_view && geometry.vertex_view->validated())return true;
+    for(unsigned i=0;i<geometry.count;++i)if(!valid_vertex(geometry.vertex(i)))return false;
     return true;
 }
 inline bool valid(const WorldMeshResource &source) noexcept {

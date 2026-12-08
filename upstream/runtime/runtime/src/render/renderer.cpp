@@ -27,7 +27,7 @@
 #include "at1_encounter_hud_qa.hpp"
 
 #include "queue.hpp"
-#include "../payload_spool.hpp"
+#include "../async_raster_spool.hpp"
 #include "authored_scene.hpp"
 #include "../hw.hpp"
 #include "../kernel.hpp"
@@ -278,22 +278,29 @@ struct WorldDrawSubmission {
     mutable scene_source::WorldDraw draws;
     scene_source::VisualTime time;
 };
-// Two full 4x dense canvases remain resident. The renderer restores a
-// spilled raster only when its original ordered draw is actually consumed.
+// Two full 4x dense canvases are the ordinary resident budget. The
+// independent storage owner takes overflow without a disk operation on EE.
 constexpr auto max_raster_bytes = std::size_t(at1::native_ui::max_canvas_width) *
     at1::native_ui::max_canvas_height * 4 * 4 * sizeof(std::uint32_t);
-PayloadSpool ui_rasters{2*max_raster_bytes,4*max_raster_bytes};
-using RasterSnapshot=PayloadSpool::Snapshot;
+AsyncRasterSpool &ui_rasters() {
+    // The diagnostic owner must outlive the asynchronous storage worker.
+    if(hitch_history::enabled())(void)hitch_history::history();
+    static AsyncRasterSpool spool{2*max_raster_bytes,4*max_raster_bytes};
+    return spool;
+}
+using RasterSnapshot=AsyncRasterSpool::Snapshot;
 RasterSnapshot capture_ui_raster(at1::native_ui::Canvas &canvas) {
-    return ui_rasters.capture(canvas.rgba,[](std::size_t bytes,auto write) {
-        const hitch_history::Scope io("ui-raster-write","ee",frame_count(),bytes);
+    return ui_rasters().capture(canvas.rgba,[frame=frame_count()](std::size_t bytes,auto write) {
+        const hitch_history::Scope io("ui-raster-write","storage",frame,bytes);
         write();
     });
 }
-void restore_ui_raster(at1::native_ui::Canvas &canvas,const RasterSnapshot &raster) {
-    if(raster.spilled()) {
-        const hitch_history::Scope io("ui-raster-read","graphics",0,raster.size());
-        raster.restore(canvas.rgba);
+void restore_ui_raster(at1::native_ui::Canvas &canvas,RasterSnapshot &raster) {
+    if(raster.deferred()) {
+        raster.restore(canvas.rgba,[](std::size_t bytes,const auto &read) {
+            const hitch_history::Scope io("ui-raster-read","graphics",0,bytes);
+            read();
+        });
     }
 }
 struct QueuedScreenDraw {
@@ -869,9 +876,16 @@ bool submit_world_work(unsigned kind,Work &&owned,DeferredWorldWork<Work> *defer
     if(!stamp)throw std::runtime_error("invalid world publication stamp");
     if constexpr(std::is_same_v<Work,WorldWork>)
         owned.capture_camera();
+    using Pointer=std::unique_ptr<QueuedWorld<Work>>;
     auto work=std::make_unique<QueuedWorld<Work>>(QueuedWorld<Work>{stamp,std::move(owned)});
     auto *item=&work->group;
-    const auto receipt=reserve_fifo_payload({queue::kWorldScene,0,kind},std::move(work));
+    // The World object already owns its discriminated payload. Do not
+    // reserve a second largest-alternative FifoPayload for its pointer.
+    auto &ring=queue::render();
+    auto &slot=ring.prepare_operand<Pointer>();
+    const auto receipt=ring.defer_post({queue::kWorldScene,0,kind});
+    if(!receipt)throw std::logic_error("native world queue has not started");
+    slot=std::move(work);
     if(deferred) {
         deferred->item=item;
         deferred->receipt=receipt;
@@ -1369,21 +1383,29 @@ Delivery consume_room_range(const queue::Header &header,SourceDeadline deadline)
 
 template<class Work,class Visit>
 Delivery resume_world_operand(authored_scene::transport::Stamp current,Visit &&visit) {
-    auto &slot=queue::render().front_operand<FifoPayload>();
-    auto *owned=std::get_if<std::unique_ptr<QueuedWorld<Work>>>(&slot);
+    using Pointer=std::unique_ptr<QueuedWorld<Work>>;
+    auto &ring=queue::render();
+    // A material prefix can be relabeled in place; that path still owns
+    // its original variant cell. Direct World posts use pointer-sized pools.
+    auto *owned=ring.front_operand_if<Pointer>();
+    FifoPayload *mixed=owned ? nullptr : ring.front_operand_if<FifoPayload>();
+    if(mixed)owned=std::get_if<Pointer>(mixed);
     if(!owned || !*owned)return Delivery::unknown_ticket;
     auto &work=**owned;
+    const auto retire=[&] {
+        if(mixed)mixed->emplace<std::monostate>();
+        else owned->reset();
+    };
     if(!current || work.stamp.scene!=current.scene) {
-        slot.emplace<std::monostate>();
+        retire();
         return Delivery::stale;
     }
     try {
         const auto result=visit(work,work.next);
-        if(result!=Delivery::partial && result!=Delivery::waiting)
-            slot.emplace<std::monostate>();
+        if(result!=Delivery::partial && result!=Delivery::waiting)retire();
         return result;
     } catch(...) {
-        slot.emplace<std::monostate>();
+        retire();
         throw;
     }
 }
@@ -1470,24 +1492,22 @@ Delivery consume_world_geometry(const queue::Header &header,[[maybe_unused]] con
 // Capture publication and guest-byte observation are separate obligations.
 // The ordered marker retains the request even if its source owner no longer
 // holds a receipt. A partially recorded capture keeps the selected raster.
-struct NativeCaptureRequest final : ::at1::display_resources::CaptureReceipt {
-    explicit NativeCaptureRequest(const ::at1::display_resources::CaptureSpan &span):source(span),frame(frame_count()) {}
-    const ::at1::display_resources::CaptureSpan source;
+struct NativeCaptureBytes final : ::at1::display_resources::CaptureByteReceipt {
     const std::uint64_t frame;
+    const unsigned first,count;
     const std::thread::id owner=std::this_thread::get_id();
-    std::uint64_t position{}; // EE publication frontier, not the later join position
-    ::at1::display_resources::RasterLease selected;
-    std::uint64_t layout{};
-    ::at1::display_resources::CapturedTiles result;
+    NativeCaptureBytes(unsigned first,unsigned count):frame(frame_count()),first(first),count(count) {}
+private:
+    ::at1::display_resources::CapturedBytes result;
     std::atomic<std::uint32_t> done{};
     std::exception_ptr error;
-
+public:
     bool published() const noexcept override {return done.load(std::memory_order_acquire)!=0;}
-    ::at1::display_resources::CapturedTiles await() const override {
+    ::at1::display_resources::CapturedBytes await_bytes() const override {
         if(auto state=done.load(std::memory_order_acquire);!state) {
             const bool ee=std::this_thread::get_id()==owner;
             const hitch_history::Scope capture("capture-source-wait",ee ? "ee" : "capture",
-                ee ? frame_count() : frame,source.first_tile,source.count);
+                ee ? frame_count() : frame,first,count);
             do {
                 done.wait(state,std::memory_order_acquire);
                 state=done.load(std::memory_order_acquire);
@@ -1496,6 +1516,32 @@ struct NativeCaptureRequest final : ::at1::display_resources::CaptureReceipt {
         if(error)std::rethrow_exception(error);
         return result;
     }
+    // Only the render owner completes this immutable numeric receipt.
+    void complete(const ::at1::display_resources::CapturedTiles &value,std::exception_ptr failure) noexcept {
+        result={value.storage,value.offset,value.length};
+        error=std::move(failure);
+        done.store(1,std::memory_order_release);
+        done.notify_all();
+    }
+};
+struct NativeCaptureRequest final : ::at1::display_resources::CaptureReceipt {
+    explicit NativeCaptureRequest(const ::at1::display_resources::CaptureSpan &span):source(span),
+        bytes(std::make_shared<NativeCaptureBytes>(span.first_tile,span.count)) {}
+    const ::at1::display_resources::CaptureSpan source;
+    const std::shared_ptr<NativeCaptureBytes> bytes;
+    std::uint64_t position{}; // EE publication frontier, not the later join position
+    ::at1::display_resources::RasterLease selected;
+    std::uint64_t layout{};
+    ::at1::display_resources::CapturedTiles result;
+
+    bool published() const noexcept override {return bytes->published();}
+    ::at1::display_resources::CapturedTiles await() const override {
+        // Acquire the source publication before reading its raster. The
+        // byte-only readers never touch this request or retain its raster.
+        (void)bytes->await_bytes();
+        return result;
+    }
+    std::shared_ptr<const ::at1::display_resources::CaptureByteReceipt> guest_bytes() const override {return bytes;}
 };
 
 std::shared_ptr<NativeCaptureRequest> publish_native_capture(const ::at1::display_resources::CaptureSpan &source) {
@@ -1567,6 +1613,7 @@ gpu::SourceProgress consume_native_capture(const queue::Header &header,SourceDea
     auto request=std::get<std::shared_ptr<NativeCaptureRequest>>(slot);
     if(!request)throw std::logic_error("missing native capture owner");
     static CaptureContinuation last; // render owner only
+    std::exception_ptr error;
     try {
         if(header.arg0)throw std::logic_error("native capture overtook an unfinished transfer");
         if(gpu_on()) {
@@ -1582,11 +1629,11 @@ gpu::SourceProgress consume_native_capture(const queue::Header &header,SourceDea
         last.remember(*request);
     } catch(...) {
         last={};
-        request->error=std::current_exception();
+        error=std::current_exception();
     }
     slot.emplace<std::monostate>();
-    request->done.store(1,std::memory_order_release);
-    request->done.notify_all();
+    request->selected.reset();
+    request->bytes->complete(request->result,std::move(error));
     return gpu::SourceProgress::complete;
 }
 
@@ -2216,12 +2263,15 @@ std::shared_ptr<authored_scene::Receipt> authored_scene::publish_for_cutover(
             if(!ring.unpublished(request.held))return;
             unsigned display_contexts=0;
             std::array<bool,2> on_display{true,true};
-            const auto belongs=[&](const queue::Header &h,const FifoPayload *slot) {
-                if(!slot || h.bytes || h.arg0)return false;
-                if(h.type==queue::kScreenPrimitive)return std::holds_alternative<QueuedMaterial>(*slot);
+            const auto belongs=[&](const queue::Header &h,const queue::Ring::Operand &operand) {
+                if(h.bytes || h.arg0)return false;
+                const auto *slot=operand.get<FifoPayload>();
+                if(h.type==queue::kScreenPrimitive)return slot && std::holds_alternative<QueuedMaterial>(*slot);
                 if(h.type!=queue::kWorldScene)return false;
                 if(!h.arg1) {
-                    auto *work=std::get_if<std::unique_ptr<QueuedWorld<WorldWork>>>(slot);
+                    using Pointer=std::unique_ptr<QueuedWorld<WorldWork>>;
+                    auto *work=operand.get<Pointer>();
+                    if(!work && slot)work=std::get_if<Pointer>(slot);
                     if(!work || !*work)return false;
                     const auto &queued=**work;
                     if(queued.stamp.scene!=request.world || queued.stamp.layout!=request.layout)return false;
@@ -2234,7 +2284,9 @@ std::shared_ptr<authored_scene::Receipt> authored_scene::publish_for_cutover(
                     }
                     return std::holds_alternative<scene_source::WorldMaterial>(item);
                 }
-                auto *work=std::get_if<std::unique_ptr<QueuedWorld<WorldPreparation>>>(slot);
+                using Pointer=std::unique_ptr<QueuedWorld<WorldPreparation>>;
+                auto *work=operand.get<Pointer>();
+                if(!work && slot)work=std::get_if<Pointer>(slot);
                 if(!work || !*work)return false;
                 auto *surface=std::get_if<::at1::surface_resources::Turn>(&(**work).group);
                 if(!surface || surface->effect_serial!=receipt.serial)return false;
@@ -2242,7 +2294,7 @@ std::shared_ptr<authored_scene::Receipt> authored_scene::publish_for_cutover(
                     if(surface->context_mask&(1u<<context))on_display[context]=surface->restore_display;
                 return true;
             };
-            request.certified=complete && ring.all_after<FifoPayload>(request.held,belongs) && display_contexts;
+            request.certified=complete && ring.all_after_operands(request.held,belongs) && display_contexts;
             request.display_contexts=display_contexts;
             ring.flush();
         },turn.resources->epoch);
@@ -2518,6 +2570,7 @@ void flush_and_wait() {
 }
 
 void start_thread() {
+    (void)ui_rasters(); // start storage ownership before the first EE publication
     queue::render().start(4096, true);
 }
 
@@ -2624,6 +2677,7 @@ void post_present() {
 
 Rendered render_pending(bool surface,const std::function<void(const DisplayPicture &)> &on_present, double budget_ms) {
     queue::role() = queue::Role::Render;
+    if(gpu_on())gpu::service_capture_readbacks();
     // A diagnostic selected the exact retained source. Yield to the host's
     // ordinary deadline pump before later screen/display work can replace it.
     if (gpu_on() && gpu::capture_source_pending()) return Rendered::busy;
@@ -2864,6 +2918,15 @@ std::uint64_t geometry_source() noexcept { return g_render_frame; }
 #endif
 
 void stats() {
+    if(queue::active()) {
+        const auto &spool=ui_rasters();
+        std::fprintf(stderr,"[ui-raster-storage] resident=%llu pending=%llu peak_pending=%llu written=%llu failures=%llu\n",
+            static_cast<unsigned long long>(spool.resident_bytes()),
+            static_cast<unsigned long long>(spool.pending_bytes()),
+            static_cast<unsigned long long>(spool.peak_pending_bytes()),
+            static_cast<unsigned long long>(spool.written_bytes()),
+            static_cast<unsigned long long>(spool.failed_writes()));
+    }
     gpu::stats();
     std::fprintf(stderr, "[native-scene] %llu primitives drawn\n", static_cast<unsigned long long>(g_primitives));
 }

@@ -64,18 +64,19 @@ inline Vector clip(const WorldVertex &v,const WorldModelState &p,const Matrix &m
 inline Basis light_basis(const Matrix &normal,const Basis &lights) {
     return {transform<3>(lights,normal[0]),transform<3>(lights,normal[1]),transform<3>(lights,normal[2])};
 }
-inline Matrix skin_normal(const WorldGeometry &geometry,const WorldVertex &v,const WorldModelState &p) {
+inline Matrix skin_normal(const WorldGeometry &geometry,unsigned index,const WorldModelState &p) {
+    const auto &v=geometry.vertex(index);
     auto normal=p.normal;
     // The packed mesh advertises a prefix if any of its vertices carries one.
-    const auto prefixed=std::ranges::any_of(std::span(geometry.vertices).first(geometry.count),
-        [](const auto &vertex){return vertex.normal_residual!=1.f || vertex.normal_prefix!=Vector{};});
+    const auto prefixes=geometry.normal_rows();
+    const auto prefixed=std::ranges::any_of(prefixes,[](const auto &row){return !row.identity();});
     const auto blend=skin_matrix(v,p);
     const auto residual=remaining(v);
     for(unsigned col=0;col<3;++col)for(unsigned row=0;row<3;++row) {
         auto prior=normal[col][row];
         if(prefixed) {
-            prior=mul(prior,v.normal_residual);
-            for(unsigned joint=0;joint<4;++joint)prior+=mul(p.blend()[joint][col][row],v.normal_prefix[joint]);
+            prior=mul(prior,prefixes[index].residual);
+            for(unsigned joint=0;joint<4;++joint)prior+=mul(p.blend()[joint][col][row],prefixes[index].blend[joint]);
         }
         normal[col][row]=mul(prior,residual)+blend[col][row];
     }
@@ -119,12 +120,13 @@ inline Vector gloss(const WorldVertex &v,const Matrix &model,const WorldModelSta
     }
     return color;
 }
-inline Words color(const WorldGeometry &geometry,const WorldVertex &v,const Matrix &model,
+inline Words color(const WorldGeometry &geometry,unsigned index,const Matrix &model,
                     const WorldModelState &p,const Vector &eye) {
+    const auto &v=geometry.vertex(index);
     auto rgb=v.extra;
     switch(p.program) {
     case 0: case 1: case 5: case 11: {
-        const auto normal=p.program==5 ? skin_normal(geometry,v,p) : p.normal;
+        const auto normal=p.program==5 ? skin_normal(geometry,index,p) : p.normal;
         auto light=transform<3>(light_basis(normal,p.lights),v.normal);
         for(unsigned i=0;i<3;++i)light[i]=std::max(light[i],0.f);
         const auto lit=transform<3>(p.light_color,light);
@@ -146,13 +148,13 @@ inline std::array<std::uint32_t,2> world_uv_endpoint(const WorldUvExpression &ex
     using Kind=WorldUvExpression::Kind;
     if(expression.kind==Kind::constant)return expression.literal_words();
     if(!expression.geometry || !expression.program || expression.vertex>=expression.geometry->count ||
-       expression.geometry->count>expression.geometry->vertices.size())
+       expression.geometry->count>expression.geometry->vertex_extent())
         throw std::runtime_error("Native UV value has an invalid authored vertex");
-    const auto &v=expression.geometry->vertices[expression.vertex];
+    const auto &v=expression.geometry->vertex(expression.vertex);
     const auto &p=*expression.program;
     auto eye=p.eye;
     if(dependency)for(unsigned i=0;i<2;++i)eye[i]=number((*dependency)[i]);
-    if(expression.kind==Kind::color)return color(*expression.geometry,v,expression.model,p,eye);
+    if(expression.kind==Kind::color)return color(*expression.geometry,expression.vertex,expression.model,p,eye);
     const auto projected=clip(v,p,expression.model);
     const auto inv=reciprocal(projected[3]);
     Words words{};
@@ -176,18 +178,44 @@ inline std::array<std::uint32_t,2> world_uv_endpoint(const WorldUvExpression &ex
 // source endpoint with its value so a checkpoint can read it in either order.
 inline std::optional<std::array<std::uint32_t,2>> world_uv_words(const std::shared_ptr<WorldUvValue> &value) {
     if(!value)return {};
-    std::shared_ptr<const WorldUvExpression> expression;
-    {
-        std::lock_guard lock(value->mutex);
-        if(value->endpoint)return value->endpoint;
-        expression=value->source;
+    if(const auto ready=value->endpoint())return ready;
+    struct Pending {
+        std::shared_ptr<WorldUvValue> value;
+        std::shared_ptr<const WorldUvExpression> expression;
+    };
+    // A stopped graphics owner can leave an arbitrarily long chain of
+    // unmaterialized UV producers. Walk it without recursive EE stack use.
+    std::vector<Pending> pending;
+    auto current=value;
+    std::optional<uv_endpoint::Words> result;
+    for(;;) {
+        if((result=current->endpoint()))break;
+        auto expression=current->source_snapshot();
+        if(!expression) {
+            // Retirement published the endpoint before closing the source.
+            result=current->endpoint();
+            if(!result)throw std::logic_error("World UV endpoint lost its source operands");
+            break;
+        }
+        auto dependency=expression->program ? expression->program->uv : nullptr;
+        if(!dependency) {
+            result=current->publish_endpoint(world_uv_endpoint(*expression,{}));
+            break;
+        }
+        if(const auto ready=dependency->endpoint()) {
+            result=current->publish_endpoint(world_uv_endpoint(*expression,ready));
+            break;
+        }
+        pending.push_back({std::move(current),std::move(expression)});
+        current=std::move(dependency);
     }
-    if(!expression)throw std::logic_error("World UV endpoint lost its source operands");
-    const auto dependency=expression->program ? world_uv_words(expression->program->uv) : std::nullopt;
-    const auto endpoint=world_uv_endpoint(*expression,dependency);
-    std::lock_guard lock(value->mutex);
-    value->endpoint=endpoint;
-    return endpoint;
+    while(!pending.empty()) {
+        auto &next=pending.back();
+        if(const auto ready=next.value->endpoint())result=ready;
+        else result=next.value->publish_endpoint(world_uv_endpoint(*next.expression,result));
+        pending.pop_back();
+    }
+    return result;
 }
 
 }

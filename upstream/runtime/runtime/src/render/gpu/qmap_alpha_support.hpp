@@ -21,11 +21,11 @@ using UvQuad=std::array<std::array<float,2>,4>;
 
 inline UvQuad source_uv(const scene_source::WorldGeometry &geometry) noexcept {
     if (geometry.topology==scene_source::WorldTopology::rectangle) {
-        const auto &a=geometry.vertices[0].uv,&b=geometry.vertices[1].uv;
+        const auto &a=geometry.vertex(0).uv,&b=geometry.vertex(1).uv;
         return {a,std::array{b[0],a[1]},std::array{a[0],b[1]},b};
     }
-    return {geometry.vertices[0].uv,geometry.vertices[1].uv,
-            geometry.vertices[2].uv,geometry.vertices[3].uv};
+    return {geometry.vertex(0).uv,geometry.vertex(1).uv,
+            geometry.vertex(2).uv,geometry.vertex(3).uv};
 }
 
 struct Bounds {
@@ -237,8 +237,8 @@ inline std::optional<LocalFootprint> local_bounds(const scene_source::WorldGeome
     for(unsigned i=0;i<4;++i) {
         // Sprite triangles are expanded from opposite corners by selecting
         // X and Y independently, just like their authored FST coordinates.
-        const auto &x=geometry.vertices[rectangle ? i&1u : i].local;
-        const auto &y=geometry.vertices[rectangle ? i>>1u : i].local;
+        const auto &x=geometry.vertex(rectangle ? i&1u : i).local;
+        const auto &y=geometry.vertex(rectangle ? i>>1u : i).local;
         if(x[3]!=1.f || y[3]!=1.f || !(std::abs(x[0])<=0x1p14f && std::abs(y[1])<=0x1p14f))return {};
         positions[i]={x[0],y[1]};
         for(unsigned axis=0;axis<2;++axis) {

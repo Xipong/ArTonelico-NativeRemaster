@@ -65,31 +65,60 @@ struct CapturedTiles {
     std::span<const std::uint8_t> rgb() const && = delete;
 };
 
-// Publication owns a source-ordered receipt; observing pixels is separate
-// from issuing it. A renderer may complete the receipt before the GPU fence.
-struct CaptureReceipt : ps2::DeviceRamBytes {
-    virtual ~CaptureReceipt()=default;
-    virtual CapturedTiles await() const=0;
+// The guest receives exact RGB24 bytes, never a lease on the physical
+// scene texture. The byte projection can survive the backdrop owner, a
+// bank overwrite, or a delayed replay digest independently.
+struct CapturedBytes {
+    std::shared_ptr<const CapturePixels> storage;
+    std::size_t offset{},length{};
+    std::span<const std::uint8_t> rgb() const & {
+        if(!storage)return {};
+        const auto bytes=storage->read();
+        if(offset>bytes.size() || length>bytes.size()-offset)return {};
+        return bytes.subspan(offset,length);
+    }
+    std::span<const std::uint8_t> rgb() const && = delete;
+};
+struct CaptureByteReceipt : ps2::DeviceRamBytes {
+    virtual ~CaptureByteReceipt()=default;
+    virtual CapturedBytes await_bytes() const=0;
     virtual bool published() const noexcept {return true;}
     bool readable() const final {
         if(!published())return false;
-        const auto value=await();
+        const auto value=await_bytes();
         return !value.storage || value.storage->readable();
     }
     void copy(std::size_t extent,std::size_t offset,std::span<std::uint8_t> out) const final {
-        const auto value=await();
+        const auto value=await_bytes();
         const auto rgb=value.rgb();
         if(rgb.size()!=extent || offset>extent || out.size()>extent-offset)
             throw std::runtime_error("invalid projected capture bytes");
         std::copy_n(rgb.data()+offset,out.size(),out.data());
     }
 };
-
-struct ReadyCapture final : CaptureReceipt {
-    explicit ReadyCapture(CapturedTiles value):value_(std::move(value)) {}
-    CapturedTiles await() const override {return value_;}
+struct ReadyCaptureBytes final : CaptureByteReceipt {
+    explicit ReadyCaptureBytes(const CapturedTiles &value):value_{value.storage,value.offset,value.length} {}
+    CapturedBytes await_bytes() const override {return value_;}
 private:
-    CapturedTiles value_;
+    const CapturedBytes value_;
+};
+
+// A backdrop reader can retain physical raster provenance. It owns this
+// separate interface; it cannot be accidentally installed into guest RAM.
+struct CaptureReceipt {
+    virtual ~CaptureReceipt()=default;
+    virtual CapturedTiles await() const=0;
+    virtual bool published() const noexcept {return true;}
+    virtual std::shared_ptr<const CaptureByteReceipt> guest_bytes() const=0;
+};
+struct ReadyCapture final : CaptureReceipt {
+    explicit ReadyCapture(CapturedTiles value):value_(std::move(value)),
+        bytes_(std::make_shared<const ReadyCaptureBytes>(value_)) {}
+    CapturedTiles await() const override {return value_;}
+    std::shared_ptr<const CaptureByteReceipt> guest_bytes() const override {return bytes_;}
+private:
+    const CapturedTiles value_;
+    const std::shared_ptr<const CaptureByteReceipt> bytes_;
 };
 
 // Consecutive tiles in the backdrop buffer's row-major tile order.

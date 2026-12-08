@@ -38,7 +38,21 @@ def test_ui_raster_spool(tmp_path):
     assert build.returncode == 0, build.stdout + build.stderr
     run = subprocess.run([binary], capture_output=True, text=True, timeout=10)
     assert run.returncode == 0, run.stdout + run.stderr
-    assert 'UI raster spool PASS' in run.stdout
+    assert 'UI asynchronous raster spool PASS' in run.stdout
+
+def test_capture_completion_owner(tmp_path):
+    binary = tmp_path / 'capture-completion'
+    command = [*shlex.split(os.environ.get('CXX', 'g++')), '-std=c++20',
+               '-O1', '-g1', '-Wall', '-Wextra', '-Werror', '-pthread',
+               '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-no-pie',
+               '-I' + str(RUNTIME / 'src/render/gpu'),
+               str(Path(__file__).with_name('capture_completion_cpu.cpp')),
+               '-o', str(binary)]
+    build = subprocess.run(command, capture_output=True, text=True, timeout=120)
+    assert build.returncode == 0, build.stdout + build.stderr
+    run = subprocess.run([binary], capture_output=True, text=True, timeout=10)
+    assert run.returncode == 0, run.stdout + run.stderr
+    assert 'Capture completion ownership PASS' in run.stdout
 
 
 def test_authored_effect_cutover(tmp_path):

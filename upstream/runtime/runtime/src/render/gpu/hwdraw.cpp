@@ -1814,8 +1814,8 @@ struct WorldLineClip {
         if(!strip && geometry.topology!=Topology::lines)return;
         if(!scene_source::valid_lease(geometry))return;
         endpoints.reserve(geometry.count);
-        for(const auto &vertex:std::span(geometry.vertices).first(geometry.count))
-            endpoints.push_back(vertex.local);
+        for(unsigned i=0;i<geometry.count;++i)
+            endpoints.push_back(geometry.vertex(i).local);
     }
 
     std::span<const scene_source::Vector> verified(unsigned raster_count) const noexcept {
@@ -6274,7 +6274,7 @@ live::WorldDrawParameters world_uniform(const SceneWorldDraw &draw,const live::G
             state.xy_kind[2]+=8.f;
         if (mesh.uniform_rgba) {
             state.xy_kind[2]+=16.f;
-            state.floor_info[2]=object.geometry->vertices.front().rgba;
+            state.floor_info[2]=object.geometry->vertex(0).rgba;
         }
     }
     if (object.floor_plane_count) {
@@ -6320,7 +6320,7 @@ live::WorldFloorClip &world_floor_clip(const live::WorldMesh &mesh,const live::W
     FloorPolygon polygon{},next{};
     unsigned count=state.floor_info[1];
     for(unsigned i=0;i<count;++i) {
-        const auto &vertex=mesh.source->vertices[i];
+        const auto &vertex=mesh.source->vertex(i);
         auto &corner=polygon[i];
         // Match the source shader's column multiply and ordered additions.
         for(unsigned row=0;row<4;++row) {
@@ -6388,7 +6388,7 @@ std::optional<live::WorldUniform> project_panorama(const live::WorldDrawParamete
     constexpr scene_source::Matrix identity{{{1,0,0,0},{0,1,0,0},{0,0,1,0},{0,0,0,1}}};
     const bool transformed=state.model!=identity;
     for(unsigned i=0;i<4;++i) {
-        auto local=draw.geometry->vertices[i].local;
+        auto local=draw.geometry->vertex(i).local;
         if(transformed)local=world_matrix_vector(state.model,local);
         const auto clip=std::bit_cast<std::array<unsigned,4>>(world_matrix_vector(chart,local));
         const auto w=std::bit_cast<float>(clip[3]);
@@ -6505,13 +6505,8 @@ live::WorldModelUniform world_model_uniform(const scene_source::WorldDraw &sourc
         if (p.program==3 || p.program==4) result.eye=source.source.camera.eye;
     }
     if(p.uv) {
-        std::shared_ptr<const live::WorldUvResident> value;
-        std::optional<scene_source::uv_endpoint::Words> endpoint;
-        {
-            std::lock_guard lock(p.uv->mutex);
-            value=std::dynamic_pointer_cast<const live::WorldUvResident>(p.uv->resident);
-            endpoint=p.uv->endpoint;
-        }
+        const auto value=std::dynamic_pointer_cast<const live::WorldUvResident>(p.uv->resident());
+        const auto endpoint=p.uv->endpoint();
         // A captured number or an authored literal already supplies the two
         // exact vertex operands. Put them in the sampled model uniform once.
         // Vertex-produced values can depend on this sample's camera or skin.
@@ -6715,7 +6710,8 @@ void scene_world_draw(SceneWorldDraw draw) {
     SC.gen->requires_visual_scene=true;
     SC.gen->surface_layout.color=access.color; SC.gen->surface_layout.depth=access.depth;
     const auto mesh=LV.world_resources.get({object.lifetime,object.resource,object.geometry->variant},object.geometry,
-        [&] { return resident_mesh(object.geometry); });
+        [&] { return resident_mesh(object.geometry); },
+        [](const auto &prior,const auto &next){return prior.equivalent_ordered_mesh(next);});
     auto &parameters=previous==LV.world_states.end() ? LV.world_states.try_emplace(instance_key).first->second : previous->second;
     parameters.resource=object.resource;
     const bool same_image=[&] {
@@ -6801,7 +6797,7 @@ void scene_world_draw(SceneWorldDraw draw) {
                 native_sprite_sampling::apply_atlas_u(words.data(),bounds);
         }
         if (!surface && object.geometry->topology==scene_source::WorldTopology::rectangle && (setup[0]&(2u|16u))==(2u|16u)) {
-            const auto &a=object.geometry->vertices[0].uv,&b=object.geometry->vertices[1].uv;
+            const auto &a=object.geometry->vertex(0).uv,&b=object.geometry->vertex(1).uv;
             const native_sprite_sampling::Footprint footprint{
                 {native_sprite_sampling::continuous_span(a[0],b[0]),native_sprite_sampling::continuous_span(a[1],b[1])},
                 native_sprite_sampling::Chart::continuous_uv};
@@ -6829,11 +6825,14 @@ void scene_world_draw(SceneWorldDraw draw) {
         if (draw.native_image && draw.native_image->palette && !draw.replacement &&
             (qmap || object.atlas_cell) && object.geometry->count<=4 && !object.program &&
             !object.floor_plane_count) {
-            const auto &first=object.geometry->vertices.front().uv;
+            const auto &first=object.geometry->vertex(0).uv;
             std::array<float,4> uv{first[0],first[1],first[0],first[1]};
-            for (const auto &vertex:std::span(object.geometry->vertices).first(object.geometry->count)) for (unsigned axis=0;axis<2;++axis) {
-                uv[axis]=std::min(uv[axis],vertex.uv[axis]);
-                uv[axis+2]=std::max(uv[axis+2],vertex.uv[axis]);
+            for (unsigned i=0;i<object.geometry->count;++i) {
+                const auto vertex=object.geometry->vertex(i);
+                for (unsigned axis=0;axis<2;++axis) {
+                    uv[axis]=std::min(uv[axis],vertex.uv[axis]);
+                    uv[axis+2]=std::max(uv[axis+2],vertex.uv[axis]);
+                }
             }
             std::array<unsigned,4> taps{};
             if (native_sprite_sampling::atlas_opacity_taps(words.data(),uv,taps)) atlas_taps=taps;
@@ -9226,7 +9225,7 @@ std::shared_ptr<WorldUvResident> materialize_world_uv(At1VkEncoder encoder,
     auto result=std::make_shared<WorldUvResident>();
     result->device=LV.ctx.device;
     if(!expression.geometry || !expression.program || !expression.geometry->count ||
-       expression.vertex>=expression.geometry->count || expression.geometry->count>expression.geometry->vertices.size())
+       expression.vertex>=expression.geometry->count || expression.geometry->count>expression.geometry->vertex_extent())
         throw std::runtime_error("Native UV value has an invalid authored vertex");
     scene_source::WorldDraw object;
     object.geometry=expression.geometry;object.program=expression.program;
@@ -9234,7 +9233,8 @@ std::shared_ptr<WorldUvResident> materialize_world_uv(At1VkEncoder encoder,
     // lease while sharing the same real allocation address for retirement.
     const auto key=SceneWork::WorldResourceKey{expression.lifetime,
         expression.resource^0x0080000000000000ull,expression.geometry->variant};
-    const auto resident=LV.world_resources.get(key,object.geometry,[&] { return resident_mesh(object.geometry); });
+    const auto resident=LV.world_resources.get(key,object.geometry,[&] { return resident_mesh(object.geometry); },
+        [](const auto &prior,const auto &next){return prior.equivalent_ordered_mesh(next);});
     const auto &mesh=*resident;
     WorldUniform state{};state.model=model;state.source_count=mesh.source_count;
     state.floor_info[3]=mesh.local_words;
@@ -9301,15 +9301,11 @@ std::shared_ptr<WorldUvResident> materialize_world_uv(At1VkEncoder encoder,
 
 std::shared_ptr<const WorldUvResident> resolve_world_uv_value(const std::shared_ptr<scene_source::WorldUvValue> &value) {
     if(!value)return {};
-    std::shared_ptr<const scene_source::WorldUvExpression> expression;
-    {
-        std::lock_guard lock(value->mutex);
-        if(const auto resident=std::dynamic_pointer_cast<const WorldUvResident>(value->resident)) {
-            if(resident->device!=LV.ctx.device)throw std::runtime_error("Native UV value belongs to a retired device");
-            return resident;
-        }
-        expression=value->source;
+    if(const auto resident=std::dynamic_pointer_cast<const WorldUvResident>(value->resident())) {
+        if(resident->device!=LV.ctx.device)throw std::runtime_error("Native UV value belongs to a retired device");
+        return resident;
     }
+    const auto expression=value->source_snapshot();
     if(!expression)throw std::runtime_error("Native UV value has no source or resident lease");
     // A later visual sample may move a dependency, so retain its render
     // binding while the source expression is available.
@@ -9320,18 +9316,14 @@ std::shared_ptr<const WorldUvResident> resolve_world_uv_value(const std::shared_
     if(expression->frame==value->frame &&
        (expression->kind!=scene_source::WorldUvExpression::Kind::constant || expression->literal_animation))
         result->sampled_source=expression;
-    {
-        std::lock_guard lock(value->mutex);
-        value->resident=result;value->source.reset();
-    }
+    value->publish_resident(result);
     return result;
 }
 
 std::shared_ptr<const WorldUvResident> retained_world_uv_value(
         const std::shared_ptr<scene_source::WorldUvValue> &value) {
     if(!value)return {};
-    std::lock_guard lock(value->mutex);
-    const auto resident=std::dynamic_pointer_cast<const WorldUvResident>(value->resident);
+    const auto resident=std::dynamic_pointer_cast<const WorldUvResident>(value->resident());
     if(!resident || resident->device!=LV.ctx.device)
         throw std::runtime_error("Authored UV value has no resident resource lease");
     return resident;
@@ -9819,10 +9811,10 @@ public:
             if (mesh.topology==Topology::strip) corners_[0]=corners_[1];
             corners_[1]=corners_[2];
         } else {
-            corners_[0]=project(mesh.vertices[first].local);
-            corners_[1]=project(mesh.vertices[local+1].local);
+            corners_[0]=project(mesh.vertex(first).local);
+            corners_[1]=project(mesh.vertex(local+1).local);
         }
-        corners_[2]=project(mesh.vertices[local+2].local);
+        corners_[2]=project(mesh.vertex(local+2).local);
         next_triangle_=triangle+1;
         const auto &[a,b,c]=corners_;
         if (!a || !b || !c) return result;
@@ -9880,8 +9872,8 @@ public:
         // and the shared uniforms, and its clip-space output is invariant.
         for (unsigned i=0;i<3;++i) for (unsigned j=0;j<3;++j) {
             if (a.footprint.xy[i]!=b.footprint.xy[j] || a.indices[i]==b.indices[j]) continue;
-            const auto &p=mesh.vertices[a.indices[i]].local;
-            const auto &q=mesh.vertices[b.indices[j]].local;
+            const auto &p=mesh.vertex(a.indices[i]).local;
+            const auto &q=mesh.vertex(b.indices[j]).local;
             for (unsigned axis=0;axis<3;++axis)
                 if (std::bit_cast<std::uint32_t>(p[axis])!=std::bit_cast<std::uint32_t>(q[axis])) return false;
         }
@@ -10141,7 +10133,7 @@ public:
             id.route,draw_trace::number(id.source),draw_trace::number(id.next),
             draw_trace::number(id.serial),draw_trace::number(stream_),ordinal,
             draw_trace::number(object.lifetime),draw_trace::number(object.instance),
-            draw_trace::number(object.resource),draw_trace::number(node.mesh->source->revision),
+            draw_trace::number(object.resource),draw_trace::number(object.geometry->revision),
             draw_trace::number(setup),draw_trace::number(image),decision,draw_trace::number(depth.resource),
             depth_mask,domain,unsigned(material.depth),unsigned(material.effect),gates,unsigned(material.alpha),unsigned(material.reference),
             unsigned(node.material->authored.alpha_fail),node.material->setup[14],unsigned(node.material->atlas_alpha.known),
@@ -10423,7 +10415,7 @@ struct VisualWorldUploads {
         projections.begin(chart);
         projected.resize(geometry.count);
         for (unsigned i=0;i<geometry.count;++i) {
-            auto &entry=projected[i];auto local=geometry.vertices[i].local;local[3]=1.f;
+            auto &entry=projected[i];auto local=geometry.vertex(i).local;local[3]=1.f;
             entry.colored=false;
             static_cast<PackedCorner &>(entry)=projections.project(local);
         }
@@ -10438,7 +10430,7 @@ struct VisualWorldUploads {
         const auto color_vertex=[&](unsigned index) {
             auto &entry=projected[index];
             if(entry.colored) return true;
-            const auto &source=geometry.vertices[index].extra;
+            const auto source=geometry.vertex(index).extra;
             std::uint32_t rgba=0;
             for (unsigned channel=0;channel<4;++channel) {
                 const float value=source[channel];
@@ -10467,7 +10459,8 @@ struct VisualWorldUploads {
             std::array<unsigned,3> idx;
             for (unsigned i=0;i<3;++i) idx[i]=world_source_index(topology,first+i);
             const auto same=[&](unsigned i,unsigned j) {
-                return !std::memcmp(geometry.vertices[idx[i]].local.data(),geometry.vertices[idx[j]].local.data(),3*sizeof(float));
+                const auto first=geometry.vertex(idx[i]).local,second=geometry.vertex(idx[j]).local;
+                return !std::memcmp(first.data(),second.data(),3*sizeof(float));
             };
             if(same(0,1)||same(0,2)||same(1,2)) continue;
             const bool odd=topology==WorldIndexPattern::strip && ((first/3)&1u);
@@ -10502,13 +10495,13 @@ struct VisualWorldUploads {
                 const auto &pa=projected[idx[0]];
                 PairedWorldVertex v{};
                 for(unsigned i=0;i<3;++i) {
-                    const auto &src=geometry.vertices[idx[i]];
+                    const auto src=geometry.vertex(idx[i]);
                     v.corners[i]={src.local[0],src.local[1],src.local[2],0.f};
                 }
                 v.color={0u,(projected[idx[0]].rgba>>24u)|((projected[idx[1]].rgba>>24u)<<8u)|
                     ((projected[idx[2]].rgba>>24u)<<16u),size,texel};
                 for(unsigned i=0;i<3;++i) {
-                    const auto &src=geometry.vertices[idx[i]];
+                    const auto src=geometry.vertex(idx[i]);
                     v.color[0]=projected[idx[smooth ? i : 2u]].rgba;
                     v.stq={src.uv[0],src.uv[1],src.q,0.f};
                     v.data={si,control|i,0u,0u};

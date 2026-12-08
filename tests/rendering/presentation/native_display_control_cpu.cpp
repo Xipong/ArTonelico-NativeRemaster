@@ -97,6 +97,7 @@ unsigned registry_state=57;
 bool init(Mode mode,const SurfaceTarget *) {g_current_mode=mode;return true;}
 unsigned idle_waits{};
 void wait_idle() {++idle_waits;}
+void service_capture_readbacks() {} // No Vulkan mappings in this source-only fixture.
 bool capture_source_pending() {return false;}
 void flush() {std::abort();}
 std::vector<std::uint64_t> flush_frames;
@@ -217,6 +218,7 @@ void upload_surface_rgb24(std::uint64_t,unsigned,unsigned,std::span<const std::u
 unsigned capture_attempts{},capture_versions{};
 bool fixture_capture_raster{};
 std::shared_ptr<const ::at1::display_resources::CapturePixels> capture_pixels;
+std::weak_ptr<const hw::CapturedSceneColor> fixture_raster;
 SourceProgress capture_span_until(const ::at1::display_resources::CaptureSpan &span,
         ::at1::display_resources::RasterLease &,::at1::display_resources::CapturedTiles &result,
         std::chrono::steady_clock::time_point) {
@@ -235,8 +237,11 @@ SourceProgress capture_span_until(const ::at1::display_resources::CaptureSpan &s
                     static_cast<std::uint8_t>(i+capture_versions));
     capture_pixels=pixels;
     ::at1::display_resources::RasterLease raster;
-    if(fixture_capture_raster)
-        raster={pixels,reinterpret_cast<const hw::CapturedSceneColor *>(pixels.get())};
+    if(fixture_capture_raster) {
+        auto image=std::make_shared<unsigned>(capture_versions);
+        raster={image,reinterpret_cast<const hw::CapturedSceneColor *>(image.get())};
+    }
+    fixture_raster=raster;
     result={pixels,std::move(raster),0,span.count*::at1::backdrop::tile_bytes};
     return SourceProgress::complete;
 }
@@ -686,6 +691,9 @@ void queued_capture_ram() {
         bool ready{};
         bool published() const noexcept override {return ready;}
         display::CapturedTiles await() const override {assert(ready);return result;}
+        std::shared_ptr<const display::CaptureByteReceipt> guest_bytes() const override {
+            assert(ready);return std::make_shared<const display::ReadyCaptureBytes>(result);
+        }
     };
     const auto storage=std::make_shared<Unmapped>();
     const display::RasterLease raster(storage,reinterpret_cast<const
@@ -769,11 +777,18 @@ void queued_capture_ram() {
     assert(retired && deferred_ram::pending.load() && gpu::capture_versions==3);
     while(!queue::render().empty())ps2::renderer::render_pending(false,{},1000);
     queue::role()=queue::Role::Emulation;
+    // The projected RAM interval and a replay snapshot retain exact RGB,
+    // but no longer keep the retired, independently owned physical raster.
+    auto held_bytes=snapshot_deferred_ram_region(destination,backdrop::tile_bytes);
+    assert(held_bytes && held_bytes->ready() && gpu::fixture_raster.expired());
     assert(ld8(destination)==4 && !bg::pending_backdrop.snapshot);
     publish_one();
     while(!queue::render().empty())ps2::renderer::render_pending(false,{},1000);
     queue::role()=queue::Role::Emulation;
-    assert(ld8(destination)==5 && bg::pending_backdrop.snapshot);
+    assert(ld8(destination)==5 && bg::pending_backdrop.snapshot && !gpu::fixture_raster.expired());
+    const auto held_rgb=held_bytes->resolve();
+    assert(held_rgb.size()==backdrop::tile_bytes &&
+        std::ranges::all_of(held_rgb,[](auto byte){return byte==4;}));
 
     // Closing a complete capture must publish its previous-bank provenance.
     // Even a later queued write to those same bytes is not part of this

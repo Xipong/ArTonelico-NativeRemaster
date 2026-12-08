@@ -53,6 +53,10 @@ public:
     }
     template<class Storage> void restore_cpu(const Storage &storage) {storage.restore(bytes_);}
 
+    std::size_t retained_bytes() const noexcept {
+        return bytes_.capacity()+parts_.capacity()*sizeof(Part);
+    }
+
     bool ready() const {
         return std::all_of(parts_.begin(), parts_.end(), [](const Part &p) { return p.source->readable(); });
     }

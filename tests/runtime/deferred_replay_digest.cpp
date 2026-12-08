@@ -1,6 +1,7 @@
-#include "replay_digest.hpp"
+#include "async_replay_record.hpp"
 
 #include <cassert>
+#include <semaphore>
 
 namespace ps2 {
 alignas(64) std::uint8_t g_ram[kRamSize]{}, g_spr[kScratchpadSize]{};
@@ -78,4 +79,96 @@ int main() {
     quick::DigestSequence eager;
     for(unsigned i=0;i<actual.size();++i)
         eager.sample(first+i,slices,[&](auto frame,auto hash){assert(actual[frame-first]==hash);});
+
+    // Stall the file/digest owner at its first readiness probe. EE continues
+    // publishing immutable observations, including a flush every 60 frames.
+    // Compare the entire recording against the old synchronous journal path.
+    struct BlockingPixels final : DeviceRamBytes {
+        mutable std::atomic<bool> first_probe{true};
+        std::atomic<bool> available{};
+        mutable std::binary_semaphore entered{0}, resume{0};
+        bool readable() const override {
+            if(first_probe.exchange(false)) {
+                entered.release();
+                resume.acquire();
+            }
+            return available.load(std::memory_order_acquire);
+        }
+        void copy(std::size_t extent,std::size_t offset,std::span<std::uint8_t> out) const override {
+            assert(available.load(std::memory_order_acquire));
+            assert(extent==4 && offset==0 && out.size()==4);
+            std::fill(out.begin(),out.end(),0xab);
+        }
+    };
+    constexpr unsigned frames=128,check_every=15;
+    const std::string header="ps2-inputs 1\ncheck-every 15 slices 64\nstart power-on frame 800\n";
+    const std::string trailer="e "+std::to_string(first+frames-1)+"\n";
+    const auto set_frame=[](unsigned i) {
+        const auto frame=first+i;
+        g_cpu.pc=frame*4;
+        g_cpu.r[4].d[0]=frame;
+        g_spr[0]=static_cast<std::uint8_t>(i);
+        ps2::clock=frame*17;
+        return frame;
+    };
+    const auto pad=[](unsigned frame) {
+        return "p1 "+std::to_string(frame)+" ffff 127 127 127 127 0 0 1\n";
+    };
+    const auto read_file=[](std::FILE *file) {
+        assert(!std::fflush(file) && !std::fseek(file,0,SEEK_SET));
+        std::string out;
+        std::array<char,4096> chunk;
+        while(const auto n=std::fread(chunk.data(),1,chunk.size(),file))
+            out.append(chunk.data(),n);
+        assert(!std::ferror(file));
+        return out;
+    };
+    fill_ram(base,0xab,4);
+    auto *oracle=std::tmpfile();
+    assert(oracle);
+    quick::ReplayJournal journal;
+    quick::DigestSequence oracle_digest;
+    const auto complete=[&](auto frame,auto chain) {
+        if(frame%check_every==0)
+            assert(journal.complete(oracle,frame,static_cast<std::uint32_t>(chain^(chain>>32))));
+    };
+    journal.buffer=header;
+    assert(journal.flush(oracle));
+    for(unsigned i=0;i<frames;++i) {
+        const auto frame=set_frame(i);
+        journal.buffer+=pad(frame);
+        if(frame%check_every==0)journal.checkpoint(frame);
+        oracle_digest.sample(frame,slices,complete);
+        if((i+1)%60==0)assert(journal.flush(oracle));
+    }
+    oracle_digest.drain(true,complete);
+    journal.buffer+=trailer;
+    assert(journal.flush(oracle));
+    const auto expected=read_file(oracle);
+    assert(!std::fclose(oracle));
+    for(bool seekable : {true,false}) {
+        auto receipt=std::make_shared<BlockingPixels>();
+        publish_device_ram(base,4,receipt);
+        auto *file=std::tmpfile();
+        assert(file);
+        quick::AsyncReplayRecord sink(file,seekable,check_every);
+        assert(sink.flush(false,header));
+        for(unsigned i=0;i<frames;++i) {
+            const auto frame=set_frame(i);
+            assert(sink.post(quick::capture_frame_digest(frame,slices),pad(frame),(i+1)%60==0));
+            if(i==0)receipt->entered.acquire();
+        }
+        assert(sink.pending_bytes()>0);
+        receipt->resume.release();
+        // Drain the inbox but leave unavailable checkpoint slices outstanding.
+        assert(sink.flush(false));
+        receipt->available.store(true,std::memory_order_release);
+        assert(sink.flush(true,trailer));
+        // Test-only borrow after the explicit flush receipt: the worker is
+        // quiescent and its next operation is close, never another write.
+        assert(read_file(file)==expected);
+        sink.close();
+        assert(!sink.failed() && !sink.pending_bytes());
+        ram_observe_all();
+    }
 }

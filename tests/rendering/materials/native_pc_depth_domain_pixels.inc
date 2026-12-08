@@ -154,9 +154,7 @@ void authored_uv_during_camera_motion() {
     const auto clip=std::make_shared<AnimatedUv>();
     expression->literal_animation=clip;
     expression->literal=expression->literal_animation->sample(3*visual_fixture_period);
-    auto uv=std::make_shared<scene_source::WorldUvValue>();
-    uv->frame=expression->frame;
-    uv->source=expression;
+    auto uv=std::make_shared<scene_source::WorldUvValue>(expression,expression->frame);
     scene_world_uv_prepare(uv);
     for (auto &draw:draws) {
         auto program=std::make_shared<scene_source::WorldModelState>(*draw.source.program);

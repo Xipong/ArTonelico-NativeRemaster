@@ -60,19 +60,25 @@ public:
         const std::shared_future<At1VkSubmissionIndex> receipt=submitted.get_future().share();
         std::uint64_t frame;
         std::size_t size;
-        mutable std::atomic<bool> mapped{};
+        mutable std::atomic<bool> mapped{},requested{};
         mutable std::mutex mapping;
         Result(At1VkDevice d,const std::atomic<bool> &device_lost,Buffer b,std::uint64_t f,std::size_t bytes_written)
             :device(d),lost(device_lost),buffer(std::move(b)),frame(f),size(bytes_written) {}
+        bool cpu_ready() const noexcept {return mapped.load(std::memory_order_acquire);}
+        bool completion_requested() const noexcept {return requested.load(std::memory_order_acquire);}
         bool readable() const override {
-            if(mapped.load(std::memory_order_acquire))return true;
+            if(cpu_ready())return true;
             if(lost.load(std::memory_order_acquire))throw std::runtime_error("Native capture device lost");
-            if(receipt.wait_for(std::chrono::seconds::zero())!=std::future_status::ready)return false;
-            const auto producing=receipt.get();
-            if(!producing)throw std::runtime_error("Native capture submission failed");
-            if(at1VkDeviceObserveCompletedPrefix(device,producing)<producing)return false;
-            // Prepare the immutable CPU view only if no other observer owns
-            // the mapping. A successful probe makes a subsequent read wait-free.
+            // Optional EE observers must not enter the Vulkan driver or
+            // invalidate a mapping. The graphics/submission owner completes
+            // this request when the producing fence is observed.
+            requested.store(true,std::memory_order_release);
+            return false;
+        }
+        // Called only with the producing fence already known to be complete.
+        // A mandatory observer may own the mapping at the same time.
+        bool publish_completed() const {
+            if(cpu_ready())return true;
             std::unique_lock lock(mapping,std::try_to_lock);
             if(!lock.owns_lock())return false;
             make_readable();
@@ -83,8 +89,9 @@ public:
                 if(lost.load(std::memory_order_acquire))throw std::runtime_error("Native capture device lost");
                 const hitch_history::Scope wait("capture-readback-wait","capture",frame,size);
                 const auto producing=receipt.get();
-                if(!producing || (at1VkDeviceObserveCompletedPrefix(device,producing)<producing &&
-                   !at1VkDevicePoll(device,true,&producing)))
+                // The exact guest observation needs the producing fence,
+                // never ownership of the renderer's retirement ledger.
+                if(!producing || !at1VkDeviceWaitSubmitted(device,producing))
                     throw std::runtime_error("Cannot read completed native capture");
                 std::lock_guard lock(mapping);
                 make_readable();

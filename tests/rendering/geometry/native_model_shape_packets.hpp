@@ -233,6 +233,10 @@ void compare_batches(unsigned kind,const std::vector<unsigned> &counts) {
     std::array<scene_source::Vector,2> history{};unsigned history_count=0;
     for(unsigned m=0;m<prepared->meshes.size();++m) {
         const auto &mesh=prepared->meshes[m];const auto &original=source_batches_seen[m];
+        check(mesh.source_geometry->vertex_view && mesh.source_geometry->vertices.empty(),
+              "HiP input still expanded a private vertex array");
+        if(mesh.geometry)check(mesh.geometry->vertex_view==mesh.source_geometry->vertex_view &&
+              mesh.geometry->vertices.empty(),"raster and full source tail do not share authored rows");
         check(mesh.address==original.descriptor&&mesh.buffer==original.phase,"source descriptor and continuation phase");
         check(original.indices.size()==original.count,"retail local transfer count");
         auto raster=original.count;
@@ -243,14 +247,17 @@ void compare_batches(unsigned kind,const std::vector<unsigned> &counts) {
         check(bool(mesh.geometry)==bool(raster),"incomplete source primitive admission");
         if(raster) {
             check(mesh.geometry->count==raster,"resident raster extent");
-            check(mesh.geometry->guard_count==history_count&&mesh.geometry->guard_previous==history,"source clip history");
+            check(mesh.geometry->guard_count==history_count&&mesh.geometry->guard_positions()==history,"source clip history");
         }
+        const auto full_prefix=mesh.source_geometry->normal_rows();
+        const auto raster_prefix=mesh.geometry ? mesh.geometry->normal_rows() : std::span<const scene_source::WorldNormalPrefix>{};
         for(unsigned i=0;i<original.count;++i) {
             const auto vertex=hip_scene::geometry(original.descriptor)->vertices[original.indices[i]];
+            check(full_prefix[i].residual==prefix[0]&&full_prefix[i].blend==scene_source::Vector{prefix[1],prefix[2],prefix[3],prefix[4]},"source full prefix including raster tail");
             if(i<raster) {
-                const auto &actual=mesh.geometry->vertices[i];
+                const auto &actual=mesh.geometry->vertex(i);
                 check(actual.local==vertex.local&&actual.normal==vertex.normal&&actual.uv==vertex.uv&&actual.q==vertex.q&&actual.uv_w==vertex.uv_w&&actual.extra==vertex.extra,"source local streams");
-                check(actual.normal_residual==prefix[0]&&actual.normal_prefix==scene_source::Vector{prefix[1],prefix[2],prefix[3],prefix[4]},"source sequential normal prefix");
+                check(raster_prefix[i].residual==prefix[0]&&raster_prefix[i].blend==scene_source::Vector{prefix[1],prefix[2],prefix[3],prefix[4]},"source sequential normal prefix");
             }
             history[1]=history[0];history[0]=vertex.local;history_count=std::min(2u,history_count+1);
             const std::array<float,4> w{vertex.local[3],vertex.normal[3],vertex.q,vertex.uv_w};
@@ -299,16 +306,16 @@ void retained_parameters() {
     };
     const auto sample=[](unsigned phase) {
         const auto value=hip_scene::binding.uv.sample(28+phase,1);
-        check(value->source->kind==scene_source::WorldUvExpression::Kind::constant,"literal UV parameter became a vertex dependency");
+        check(value->source_snapshot()->kind==scene_source::WorldUvExpression::Kind::constant,"literal UV parameter became a vertex dependency");
         return scene_source::world_uv_words(value).value();
     };
     select(8);
     const auto literal=hip_scene::binding.uv.sample(28,1);
     for(unsigned frame=2;frame<242;++frame)
         check(hip_scene::binding.uv.sample(28,frame)==literal,"unchanged UV parameter allocated a new lease");
-    check(!literal->frame&&!literal->source->frame,"literal parameter invented a source camera sample");
-    check(literal->source->interpolate_literal&&literal->source->resource==common_source+192&&
-          !hip_scene::binding.uv.sample(118,1)->source->interpolate_literal,
+    check(!literal->frame&&!literal->source_snapshot()->frame,"literal parameter invented a source camera sample");
+    check(literal->source_snapshot()->interpolate_literal&&literal->source_snapshot()->resource==common_source+192&&
+          !hip_scene::binding.uv.sample(118,1)->source_snapshot()->interpolate_literal,
           "raw words were confused with continuous Common parameters");
     for(unsigned phase=40;phase<90;++phase)
         check(sample(phase)==hip_scene::UvWord{},
@@ -343,7 +350,7 @@ void retained_parameters() {
                   "continuation phase resolved the wrong source owner");
         }
         for(unsigned phase=90;phase<1100;++phase)
-            check(bool(hip_scene::binding.uv.sample(28+phase,1)->source),"UV continuation address was refused");
+            check(bool(hip_scene::binding.uv.sample(28+phase,1)->source_snapshot()),"UV continuation address was refused");
     };
     verify();
     state::Writer saved;hip_scene::source_state(saved);
@@ -374,9 +381,9 @@ void conditional_uv_history() {
     for(const unsigned output:{322u,774u}) {
         resident_draws.clear();hip_scene::draw(c,shape_state);
         check(resident_draws.size()==2,"conditional UV fixture lost a render mesh");
-        const auto vertex=hip_scene::binding.uv.sample(output+4,0)->source;
-        const auto marker=hip_scene::binding.uv.sample(118,0)->source;
-        const auto anchor=hip_scene::binding.uv.sample(119,0)->source;
+        const auto vertex=hip_scene::binding.uv.sample(output+4,0)->source_snapshot();
+        const auto marker=hip_scene::binding.uv.sample(118,0)->source_snapshot();
+        const auto anchor=hip_scene::binding.uv.sample(119,0)->source_snapshot();
         check(vertex->kind==UvKind::stq&&vertex->geometry==part->meshes[0].source_geometry,
               "conditional UV plan used the wrong input bank");
         check(marker->literal==hip_scene::UvWord{0,bits(-1.f)}&&
@@ -385,7 +392,7 @@ void conditional_uv_history() {
     }
     st32(program_table,hip_scene::programs[4]);hip_scene::bind_micro(micro_state);
     resident_draws.clear();hip_scene::draw(c,shape_state);
-    const auto anchor=hip_scene::binding.uv.sample(119,0)->source;
+    const auto anchor=hip_scene::binding.uv.sample(119,0)->source_snapshot();
     check(anchor->kind==UvKind::anchor&&anchor->program->program==1,
           "marker-only program replaced the previous program's anchor");
 }
@@ -540,8 +547,8 @@ void resident_models() {
     for(unsigned i=0;i<resident_draws.size();++i) {
         const auto &current=*resident_draws[i].geometry,&saved=*saved_draws[i].geometry;
         check(current.count==saved.count&&current.topology==saved.topology&&
-              current.vertices==saved.vertices&&current.guard_count==saved.guard_count&&
-              current.guard_previous==saved.guard_previous&&
+              current.same_vertices(saved)&&current.guard_count==saved.guard_count&&
+              current.guard_positions()==saved.guard_positions()&&
               resident_draws[i].lifetime!=saved_draws[i].lifetime,
               "checkpoint changed model geometry");
         check(resident_draws[i].model==saved_draws[i].model&&
@@ -562,7 +569,7 @@ void resident_models() {
     for(unsigned i=0;i<changed->meshes.size();++i)
         replacements+=changed->meshes[i].geometry!=before->meshes[i].geometry;
     check(replacements && replacements<changed->meshes.size(),"one vertex replaced unrelated geometry");
-    check(immutable->vertices[0].local[0]==source_x,"source edit mutated an in-flight frame");
+    check(immutable->vertex(0).local[0]==source_x,"source edit mutated an in-flight frame");
     // Two separated stores enclose a clean authored mesh inside the parent's
     // dirty interval. Its native value must remain reusable without a second
     // RAM watch or a full-child source snapshot.
@@ -577,8 +584,8 @@ void resident_models() {
     const auto last_begin=std::find_if(separated->meshes.begin(),separated->meshes.end(),
         [&](const auto &mesh){return mesh.address==descriptors.back();});
     check(last_begin!=separated->meshes.end() &&
-          separated->meshes.front().geometry->vertices.front().local[0]==source_x+4 &&
-          last_begin->geometry->vertices.front().local[0]==last_x+3,
+          separated->meshes.front().geometry->vertex(0).local[0]==source_x+4 &&
+          last_begin->geometry->vertex(0).local[0]==last_x+3,
           "parent-owned geometry lost a separated source update");
     // The source header belongs to the same parent proof as the streams.
     // Changing topology and shrinking the final source cannot reuse a child

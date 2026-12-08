@@ -18,8 +18,7 @@ void world_uv_endpoint_parity(At1VkDevice device) {
         v.normal={.25f,.75f,-.5f,.125f};v.uv={.875f,-.625f};v.q=.1875f;v.uv_w=.0625f;
         v.extra={217.5f,-2.75f,127.f,128.f};
     }
-    mesh->vertices[1].normal_residual=.5625f;
-    mesh->vertices[1].normal_prefix={.125f,-.25f,.0625f,.3125f};
+    mesh->normal_plan=WorldNormalPrefixPlan::explicit_rows({{}, {.5625f,{.125f,-.25f,.0625f,.3125f}}});
     WorldModelState settings;
     settings.camera={{{1.25f,.375f,0,0},{-.5f,.75f,0,0},{.125f,.0625f,1,0},{2.5f,-1.75f,1,2}}};
     settings.normal=normal;settings.eye={1.375f,2.125f,7.f,0};settings.color={.6875f,1.25f,.5625f,1};
@@ -40,13 +39,13 @@ void world_uv_endpoint_parity(At1VkDevice device) {
         auto expression=std::make_shared<WorldUvExpression>();
         expression->kind=Kind::anchor;expression->model=model;expression->geometry=mesh;
         expression->program=std::make_shared<WorldModelState>(settings);
-        auto value=std::make_shared<WorldUvValue>();value->source=expression;
+        auto value=std::make_shared<WorldUvValue>(expression);
         scene_world_uv_prepare(value);
         scene_prepare();
         if(!scene_plan_until(~0u,{},std::chrono::steady_clock::time_point::max()) || scene_needs_encoder())
             throw std::runtime_error("An isolated World UV endpoint requested a GPU encoder");
-        if(!scene_encode(nullptr,~0u) || scene_encoded_work() || !value->resident ||
-           value->endpoint!=world_uv_endpoint(*expression,{}))
+        if(!scene_encode(nullptr,~0u) || scene_encoded_work() || !value->resident() ||
+           value->endpoint()!=world_uv_endpoint(*expression,{}))
             throw std::runtime_error("World UV endpoint failed to publish without a GPU submission");
         scene_submitted();
     }
