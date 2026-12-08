@@ -10,8 +10,11 @@ void main() {
     precise vec3 dx=dFdxFine(frag.st), dy=dFdyFine(frag.st);
     bool floating=raster.hardware_z!=0u;
     bool strict=((setups[b+7u]>>8u)&3u)==3u;
-    float depth=pc_world_depth(frag);
-    uint z=floating ? floatBitsToUint(depth) : uint(depth*16777216.0);
+    // Both the billboard and triangle admissions require a Z16 owner and
+    // setup. The integer render target accepts the authored value directly.
+    uint z=world_triangle_depth(frag,65535u);
+    float depth=sample_depth(z);
+    if (floating) z=floatBitsToUint(depth);
     uint previous=0u;
     if(floating || strict) {
         previous=subpassLoad(current_integer_depth).x;

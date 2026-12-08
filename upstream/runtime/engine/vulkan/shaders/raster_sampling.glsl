@@ -337,6 +337,18 @@ float gather_linear(vec4 taps, vec2 f) {
     return top+(bottom-top)*f.y;
 }
 
+vec4 covered_gather(ivec2 cell, ivec2 extent, vec2 f) {
+    // Sample exactly between the four texel centers so the gather never
+    // depends on subpixel filtering precision or the sampler's address mode.
+    precise vec2 position=vec2(cell+1)/vec2(extent);
+    precise float alpha=gather_linear(textureGather(sampler2D(decoded_tex,decoded_sampler),position,int(3)),f);
+    if (alpha+0.5<1.0) { discard; }
+    precise float r=gather_linear(textureGather(sampler2D(decoded_tex,decoded_sampler),position,int(0)),f);
+    precise float g=gather_linear(textureGather(sampler2D(decoded_tex,decoded_sampler),position,int(1)),f);
+    precise float b=gather_linear(textureGather(sampler2D(decoded_tex,decoded_sampler),position,int(2)),f);
+    return vec4(r,g,b,alpha);
+}
+
 vec4 covered_linear(vec2 uv, ivec2 size, uvec2 mode, uvec2 mn, uvec2 mx) {
     precise vec2 center=uv-0.5;
     ivec2 cell=ivec2(floor(center));
@@ -346,16 +358,7 @@ vec4 covered_linear(vec2 uv, ivec2 size, uvec2 mode, uvec2 mn, uvec2 mx) {
         ((region.x && (cell.x<int(mn.x) || cell.x>=int(mx.x))) || (region.y && (cell.y<int(mn.y) || cell.y>=int(mx.y))))) {
         return native_decoded_linear(0u,uv,size,mode,mn,mx,true);
     }
-    // Sample exactly between the four texel centers so the gather never
-    // depends on subpixel filtering precision or the sampler's address mode.
-    precise vec2 position=vec2(cell+1)/vec2(extent);
-    precise vec2 f=center-vec2(cell);
-    precise float alpha=gather_linear(textureGather(sampler2D(decoded_tex,decoded_sampler),position,int(3)),f);
-    if (alpha+0.5<1.0) { discard; }
-    precise float r=gather_linear(textureGather(sampler2D(decoded_tex,decoded_sampler),position,int(0)),f);
-    precise float g=gather_linear(textureGather(sampler2D(decoded_tex,decoded_sampler),position,int(1)),f);
-    precise float b=gather_linear(textureGather(sampler2D(decoded_tex,decoded_sampler),position,int(2)),f);
-    return vec4(r,g,b,alpha);
+    return covered_gather(cell,extent,center-vec2(cell));
 }
 
 ivec2 decoded_point_cell(uint b, uint source, vec2 pos, vec2 uv, ivec2 size, uvec2 mode, uvec2 mn, uvec2 mx, vec4 world_bounds) {
@@ -709,6 +712,14 @@ vec4 stock_triangle_sample(uint b, vec2 uv, ivec2 size, uint flags) {
     precise vec2 f=center-vec2(cell);
     ivec2 a=stock_triangle_cell(cell,mask,bits,low,high,extent-1);
     ivec2 b1=stock_triangle_cell(cell+1,mask,bits,low,high,extent-1);
+#ifdef AT1_STOCK_MODEL_COVERAGE
+    // A contiguous 2x2 footprint can reject zero opacity with one alpha
+    // gather. At an address seam the exact taps below remain independent.
+    if (exact && (address&1u)!=0u && (flags&(F_TCC|F_ATE))==(F_TCC|F_ATE) &&
+        (setups[b+7u]&0x330007u)==5u && (setups[b+8u]&255u)!=0u && raster.pc_premultiply==1u &&
+        all(equal(a,cell)) && all(equal(b1,cell+1)))
+        return pc_round_sample(covered_gather(cell,extent,f));
+#endif
     precise vec4 tl=roundEven(texelFetch(decoded_tex,a,0)*255.0);
     precise vec4 bl=roundEven(texelFetch(decoded_tex,ivec2(a.x,b1.y),0)*255.0);
     precise vec4 top=tl+(roundEven(texelFetch(decoded_tex,ivec2(b1.x,a.y),0)*255.0)-tl)*f.x;

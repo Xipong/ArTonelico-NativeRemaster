@@ -1159,8 +1159,12 @@ At1VkRenderPipeline pc_pipeline_for(const pc_material::Material &material,
     }
 
     if (stock_level_zero) {
-        const bool triangle_dual=path==WorldPath::unlit_model && !covered_field && !color_only && g_gpu.pc_dual_source;
-        fragment.entryPoint=sv(triangle_dual ? "fs_pc_unlit_dual_stock" : stock_fragment(fragment.entryPoint.data));
+        const char *entry=stock_fragment(fragment.entryPoint.data);
+        if (path==WorldPath::unlit_model) {
+            if (covered_field) entry="fs_covered_unlit_stock";
+            else if (!color_only && g_gpu.pc_dual_source) entry="fs_pc_unlit_dual_stock";
+        }
+        fragment.entryPoint=sv(entry);
     }
 
     auto index=AT1_VK_VERTEX_ATTRIBUTE_INIT;
