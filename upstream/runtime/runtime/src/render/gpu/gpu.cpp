@@ -2448,7 +2448,7 @@ bool init(Mode m, const SurfaceTarget *target) {
         return false;
     }
     g_live_submissions.bind_queue();
-    g_capture_readback.prepare(g_device);
+    g_capture_readback.prepare(g_device,g_device_lost);
 
     // Packed raster replay/profiling had its own renderer. Native scenes use
     // the ordinary ordered submission in both windowed and offscreen runs.

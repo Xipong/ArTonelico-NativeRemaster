@@ -98,7 +98,7 @@ inline void capture_native_span(Cpu &c,const CaptureBinding &binding) {
                     at1_backdrop_source::backdrop_capture.append(request,base,result,menu);
                 }
                 std::memcpy(output,bytes.data(),bytes.size());
-            });
+            },receipt);
         pending.after(request,receipt);
     } else {
         const auto consumer=capture.load(std::memory_order_acquire);

@@ -1,4 +1,6 @@
 #include "at1_archive_io.hpp"
+#include "iop/read_deadline.hpp"
+#include "ps2/system.hpp"
 #include "ps2/cpu.hpp"
 #include "ps2/disc.hpp"
 #include "ps2/memory.hpp"
@@ -132,19 +134,72 @@ private:
     bool stopping_{};
 };
 
+std::uint32_t sectors(std::uint32_t bytes) {
+    return bytes / disc::kSector + (bytes % disc::kSector != 0);
+}
+
+// 0x39C698 initializes the CRI file handle's transfer limit at +44.
+// 0x102AD4 requests ceil(bytes/2048) sectors. Each following service may
+// submit the next chunk once the active CDVDFSV command has completed.
+constexpr std::uint32_t cri_chunk_sectors = 512;
+enum class DevicePhase : std::uint8_t { cri, direct, granted };
+
+struct DriveRead {
+    std::uint32_t issued{};
+    DevicePhase phase{DevicePhase::cri};
+    iop::kernel::DiscReadDeadline deadline;
+
+    void submit(std::uint32_t count) {
+        sync_iop();
+        deadline = iop::kernel::DiscReadDeadline::after(iop::kernel::cdvdfsv_read_cycles(count));
+        issued += count;
+    }
+
+    void service(std::uint32_t total) {
+        if (phase != DevicePhase::cri || !deadline.due()) return;
+        if (issued == total) phase = DevicePhase::granted;
+        else submit(std::min(cri_chunk_sectors, total - issued));
+    }
+
+    bool ready() const {
+        return phase == DevicePhase::granted || (phase == DevicePhase::direct && deadline.due());
+    }
+
+    void state(state::Stream &stream, std::uint32_t total) {
+        // v59 and older kept only the borrower. Its first restored service
+        // may publish the reissued member immediately.
+        if (stream.format_version < state::archive_read_clock_version) {
+            if (stream.loading()) {
+                issued = total;
+                phase = DevicePhase::granted;
+            }
+            return;
+        }
+        stream.pod(issued);
+        stream.pod(phase);
+        if (phase > DevicePhase::granted || issued > total || (phase != DevicePhase::cri && issued != total) ||
+            (issued < total && issued % cri_chunk_sectors))
+            throw std::runtime_error("invalid pending archive read progress");
+        const auto chunk = phase == DevicePhase::direct || !issued ? issued : 1 + (issued - 1) % cri_chunk_sectors;
+        const auto duration = chunk && phase != DevicePhase::granted ? iop::kernel::cdvdfsv_read_cycles(chunk) : 0;
+        deadline.state(stream, duration, state::archive_read_clock_version);
+    }
+};
+
 struct Pending {
     CacheTarget target;
     std::uint64_t mount;
+    DriveRead drive;
     std::future<Lease> result;
 };
 Worker worker;
 std::optional<Pending> pending;
 
-void start(CacheTarget target, disc::ArchiveRead source) {
+void start(CacheTarget target, disc::ArchiveRead source, DriveRead drive) {
     if (!source.read || pending)
         throw std::runtime_error("cannot admit named archive prefetch");
     const auto mount = source.mount;
-    pending.emplace(Pending{target, mount, worker.submit(std::move(source), target.member.bytes)});
+    pending.emplace(Pending{target, mount, drive, worker.submit(std::move(source), target.member.bytes)});
 }
 
 void publish(Borrow target, const Bytes &bytes) {
@@ -165,8 +220,7 @@ bool finish(bool block) {
         reset();
         return false;
     }
-    if (!block && pending->result.wait_for(std::chrono::seconds::zero()) != std::future_status::ready)
-        return true;
+    if (!block && !pending->drive.ready()) return true;
 
     const auto member = pending->target.member;
     auto result = std::move(pending->result);
@@ -236,11 +290,22 @@ void transfer(Cpu &cpu) {
     if (slot < cache_count && (!destination || destination->address != end))
         throw std::runtime_error("named archive cache identity changed during allocation");
     if (cpu.r[21].d[0] && destination) {
-        start({*member, slot}, std::move(source));
+        DriveRead drive;
+        // 0x10222C selects the guest device. The direct path at 0x102B50
+        // submits its whole range to 0x101FE0 before returning to the caller.
+        if (!ld32(cpu.r[28].w[0] - 32464u)) {
+            drive.phase = DevicePhase::direct;
+            drive.submit(sectors(size));
+        }
+        start({*member, slot}, std::move(source), drive);
     } else {
         publish(destination.value_or(Borrow{0, end}), *read(source, size));
     }
     cpu.r[14].d[0] = end;
+}
+
+void service_device() {
+    if (pending) pending->drive.service(sectors(pending->target.member.bytes));
 }
 
 bool busy() { return pending.has_value(); }
@@ -264,11 +329,13 @@ void source_state(state::Stream &stream) {
     stream.pod(target.member.ordinal);
     stream.pod(target.member.bytes);
     stream.pod(target.slot);
+    auto drive = stream.saving() ? pending->drive : DriveRead{};
+    drive.state(stream, sectors(target.member.bytes));
     if (stream.loading()) {
         reset();
         if (target.member.ordinal >= archive_count || !target.member.bytes || !live_borrow(target))
             throw std::runtime_error("invalid pending archive checkpoint");
-        start(target, disc::prepare_archive_read(target.member));
+        start(target, disc::prepare_archive_read(target.member), drive);
     }
 }
 }

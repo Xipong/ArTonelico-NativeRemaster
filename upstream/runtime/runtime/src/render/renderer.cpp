@@ -2026,8 +2026,10 @@ Delivery consume_world_geometry(const queue::Header &header,[[maybe_unused]] con
 // The ordered marker retains the request even if its source owner no longer
 // holds a receipt. A partially recorded capture keeps the selected raster.
 struct NativeCaptureRequest final : ::at1::display_resources::CaptureReceipt {
-    explicit NativeCaptureRequest(const ::at1::display_resources::CaptureSpan &span):source(span) {}
+    explicit NativeCaptureRequest(const ::at1::display_resources::CaptureSpan &span):source(span),frame(frame_count()) {}
     const ::at1::display_resources::CaptureSpan source;
+    const std::uint64_t frame;
+    const std::thread::id owner=std::this_thread::get_id();
     std::uint64_t position{}; // EE publication frontier, not the later join position
     ::at1::display_resources::RasterLease selected;
     std::uint64_t layout{};
@@ -2038,7 +2040,9 @@ struct NativeCaptureRequest final : ::at1::display_resources::CaptureReceipt {
     bool published() const noexcept override {return done.load(std::memory_order_acquire)!=0;}
     ::at1::display_resources::CapturedTiles await() const override {
         if(auto state=done.load(std::memory_order_acquire);!state) {
-            const hitch_history::Scope capture("capture-source-wait","ee",frame_count(),source.first_tile,source.count);
+            const bool ee=std::this_thread::get_id()==owner;
+            const hitch_history::Scope capture("capture-source-wait",ee ? "ee" : "capture",
+                ee ? frame_count() : frame,source.first_tile,source.count);
             do {
                 done.wait(state,std::memory_order_acquire);
                 state=done.load(std::memory_order_acquire);

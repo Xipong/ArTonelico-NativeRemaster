@@ -125,8 +125,12 @@ def test_movie_retail_aot(raw_aot, tmp_path):
     catalog = movie.translate_catalog((raw_aot / movie.CATALOG_UNIT).read_bytes())
     with pytest.raises(ValueError, match='DVCI AOT unit drift'):
         movie.translate_unit(original + b'\n')
+    rpc = movie.translate_rpc((raw_aot / movie.RPC_UNIT).read_bytes())
+    assert b'::bind_source_request(ld32(c.r[29].w[0]), c.r[17].w[0]);' in native
+    assert b'== 0x003B1EE8u ? ld32(c.r[29].w[0] + 32u) : 0u' in rpc
     units = []
-    for name, body in ((movie.UNIT, native), (movie.BOOT_UNIT, boot), (movie.CATALOG_UNIT, catalog)):
+    for name, body in ((movie.UNIT, native), (movie.BOOT_UNIT, boot),
+                       (movie.CATALOG_UNIT, catalog), (movie.RPC_UNIT, rpc)):
         unit = tmp_path / name
         unit.write_bytes(body)
         units.append(unit)

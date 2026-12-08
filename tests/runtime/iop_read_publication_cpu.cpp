@@ -8,6 +8,7 @@
 #include "ps2/memory.hpp"
 #include "ps2/state.hpp"
 #include "at1_geometry.hpp"
+#include "at1_movie_read_source.hpp"
 
 #include <algorithm>
 #include <array>
@@ -48,6 +49,7 @@ struct AsyncRead {
     std::uint64_t mount=1;
     std::thread::id owner;
 } async_read;
+ps2::disc::NativeFile named_movie;
 
 void check(bool value, const char *why) { ++checks; if (!value) throw std::runtime_error(why); }
 std::uint8_t pattern(std::uint64_t at) { return static_cast<std::uint8_t>(at * 13 + at / 257); }
@@ -106,7 +108,16 @@ namespace ps2 {
 alignas(64) std::uint8_t g_ram[kRamSize];
 std::uint64_t rtc_seconds() { return 0; }
 }
+namespace ps2::at1_movie_file {
+disc::NativeFile source_file(std::uint32_t slot,const std::string &name,std::uint32_t first_sector) {
+    if(slot!=0x8e9150 || name!="TEST.SFD" || first_sector!=100)return {};
+    return fixture::named_movie;
+}
+}
 namespace ps2::disc {
+std::optional<std::uint32_t> native_movie_sector(const std::string &name) {
+    return (name=="TEST.SFD" || name=="COPY.SFD") ? std::optional<std::uint32_t>(100) : std::nullopt;
+}
 // The controlled installed reader publishes only after the entire read.
 void read_sectors(std::uint32_t sector, std::uint32_t count, const ByteSink &sink) {
     const auto offset = std::uint64_t{sector} * kSector;
@@ -178,6 +189,12 @@ std::uint64_t now() { return fixture::clock; }
 // scheduling still calls the original usec_to_cycles expressions unchanged.
 std::uint64_t usec_to_cycles(std::uint64_t us) { return us; }
 void register_job(std::uint32_t kind, JobHandler handler) { fixture::jobs[kind] = handler; }
+std::vector<Job> scheduled_movie_reads() {
+    std::vector<Job> result;
+    for(const auto &entry:fixture::scheduled)
+        if(entry.job.kind==kJobFsvRead && entry.job.d)result.push_back(entry.job);
+    return result;
+}
 void schedule(std::uint64_t at, const Job &job) { fixture::scheduled.push_back({at, job}); }
 Thread *current() { return fixture::have_thread ? &fixture::waiter : nullptr; }
 Thread *thread(int id) { return id == fixture::waiter.id ? &fixture::waiter : nullptr; }
@@ -486,6 +503,102 @@ void host_overlap(bool remount, std::string_view route) {
     }
 }
 
+void named_movie_io() {
+    using namespace ps2;
+    namespace movie=ps2::at1_movie_read_source;
+    clear(); k::install_cdvd(); k::install_cdvdfsv(); movie::reset();
+    constexpr std::uint32_t slot=0x8e9150, request=0x8e8418, dst=0x1900000, sector=disc::kSector;
+    const auto issue=[&](unsigned lsn,unsigned count,unsigned to,unsigned sender) {
+        movie::select_request(sender);
+        const std::uint32_t args[]={lsn,count,to,0};
+        std::memcpy(ps2::g_ram+0x100,args,sizeof args);
+        check(!servers.at(0x80000595u)(1,0x100,sizeof args,0x200,4),"source uses original asynchronous N01");
+        check(scheduled.back().at==clock+400+200*count,"source preserves real device deadline");
+        return scheduled.back().job.d;
+    };
+    const auto deliver=[] {
+        const auto edge=scheduled.front();
+        scheduled.erase(scheduled.begin());
+        clock=edge.at;
+        jobs.at(edge.job.kind)(edge.job);
+    };
+    auto broken=std::make_shared<std::atomic<bool>>(false);
+    named_movie={async_read.mount,4*sector,[broken](std::uint64_t pos,void *out,std::size_t n) {
+        std::memset(out,0xf0+pos/disc::kSector,n);
+        if(broken->load())throw std::runtime_error("short named file");
+    }};
+    std::memcpy(ps2::g_ram+slot+28,&request,sizeof request);
+    const auto bind=[&](unsigned count) {
+        const unsigned extent[]={101,count,dst};
+        std::memcpy(ps2::g_ram+request+8,extent,sizeof extent);
+        movie::bind(slot,request,"TEST.SFD",named_movie,100,101,count,dst);
+    };
+    bind(2);
+    check(issue(101,1,dst,0)==0,"identical generic command cannot steal movie ownership");
+    deliver();
+    check(reads==1,"generic command uses ordinary disc");
+    std::fill_n(ps2::g_ram+dst,2*sector,0xa5);
+    check(issue(101,1,0x30000000u+dst,request)!=0,"authenticated command claims first subread");
+    check(ps2::g_ram[dst]==0xa5,"staging never publishes EE bytes before device grant");
+    deliver();
+    check(ps2::g_ram[dst]==0xf1 && ps2::g_ram[dst+sector]==0xa5 && movie::busy(),
+          "only issued bytes come from the named file-relative range");
+    const auto token=issue(102,1,dst+sector,request);
+    state::Writer saved_request;movie::state(saved_request);
+    auto restore=[&] {state::Reader s(saved_request.out.data(),saved_request.out.size());movie::state(s);};
+    const auto device=saved(false);
+    state::Reader device_state(device.data(),device.size());k::cdvd_state(device_state);
+    scheduled.front().job.d=token+1;
+    bool rejected=false;
+    try {restore();}catch(const std::runtime_error &){rejected=true;}
+    check(rejected,"checkpoint rejects an orphaned or retargeted IOP job");
+    scheduled.front().job.d=token;
+    const std::string original="TEST.SFD", other="COPY.SFD";
+    const auto name=std::search(saved_request.out.begin(),saved_request.out.end(),original.begin(),original.end());
+    check(name!=saved_request.out.end(),"fixture serializes the expected file binding");
+    std::copy(other.begin(),other.end(),name);
+    rejected=false;
+    try {restore();}catch(const std::runtime_error &){rejected=true;}
+    check(rejected,"checkpoint cannot alias another named file at the same optical sector");
+    std::copy(original.begin(),original.end(),name);
+    restore();
+    deliver();
+    check(ps2::g_ram[dst+sector]==0xf2 && reads==1 && !movie::busy(),"restored job reads same named source at original due edge");
+
+    // A stopped request can still be owned by the actual IOP queue when the
+    // game reuses the same CRI node, destination and file slot for a new read.
+    bind(1);
+    const auto stale=issue(101,1,dst,request);
+    movie::discard(slot);
+    check(movie::busy(),"canceled IOP completion retains v61 identity");
+    bind(1);
+    check(issue(101,1,dst,request)!=stale,"reused slot and descriptor get a distinct command");
+    state::Writer canceled;movie::state(canceled);
+    state::Reader read_canceled(canceled.out.data(),canceled.out.size());movie::state(read_canceled);
+    ps2::g_ram[dst]=0x11;
+    const auto acks=completions;
+    deliver();
+    check(ps2::g_ram[dst]==0x11 && completions==acks+1,"canceled completion signals original RPC without touching reused RAM");
+    deliver();
+    check(ps2::g_ram[dst]==0xf1 && !movie::busy() && completions==acks+2,"new owner publishes exactly once");
+    bind(1);
+    movie::cancel(slot);
+    check(issue(101,1,dst,request)!=0,"late N01 during the retail stop loop still has its canceled owner");
+    ps2::g_ram[dst]=0x22;
+    deliver();
+    check(ps2::g_ram[dst]==0x22 && reads==1,"pre-launch cancellation never reads a generic LBA or publishes bytes");
+    *broken=true;
+    bind(1);issue(101,1,dst,request);
+    ps2::g_ram[dst]=0x44;
+    deliver();
+    check(servers.at(0x80000593u)(4,0,0,0x200,4) && ps2::load<std::uint32_t>(ps2::g_ram+0x200)==0x30 &&
+          ps2::g_ram[dst]==0x44 && !movie::busy() && reads==1,"failed named source reports original drive error without partial guest bytes");
+    *broken=false;
+    bind(1);issue(101,1,dst,request);++async_read.mount;deliver();
+    check(ps2::g_ram[dst]==0x44 && reads==1 && !movie::busy() && k::disc_error()==0x30,
+          "remount reports a drive error without substituting generic disc bytes");
+    named_movie={};
+}
 void stream() {
     clear(); k::install_cdvd();
     check(call("cdvdman", 57, {1, 0x40001, 0, 0}).r[2] == 0 && reads == 0, "inactive stream unchanged");
@@ -510,6 +623,7 @@ int main(int argc, char **argv) {
         fixture::ee_cache_publication();
         fixture::overlapping_jobs();
         fixture::host_overlap(argc>1 && std::string_view(argv[1])=="remount",argc>2?argv[2]:"cdvd");
+        fixture::named_movie_io();
         std::cout << "{\"case\":\"iop-read-publication\",\"consumers\":4,\"checks\":" << fixture::checks << "}\n";
     } catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
 }

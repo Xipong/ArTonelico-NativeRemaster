@@ -1,6 +1,7 @@
 #pragma once
 
 #include "cpu.hpp"
+#include "ram_snapshot.hpp"
 #include "scene_registry_revision.hpp"
 
 #include <cstdint>
@@ -9,6 +10,7 @@
 #include <atomic>
 #include <deque>
 #include <functional>
+#include <map>
 #include <memory>
 #include <span>
 #include <stdexcept>
@@ -33,6 +35,7 @@ struct Write {
     std::uint32_t at;
     std::size_t bytes;
     std::function<void(std::uint8_t *)> complete;
+    std::shared_ptr<const DeviceRamBytes> projection;
 };
 inline thread_local std::unique_ptr<std::deque<Write>> writes;
 inline std::atomic<bool> pending{false};
@@ -108,6 +111,45 @@ inline std::uint8_t *ram_access_range(std::uint32_t at,std::size_t bytes) {
     ram_observe(at,bytes);
     return g_ram+at;
 }
+
+// Capture the logical bytes at this EE turn. Only retained device sources
+// and an owned copy of the selected RAM region may cross to the consumer.
+inline std::optional<OwnedRamSnapshot> snapshot_deferred_ram_region(std::uint32_t at,std::size_t bytes) {
+    if (at > kRamSize || bytes > kRamSize-at) throw std::out_of_range("invalid guest RAM snapshot");
+    if (!bytes || !deferred_ram::pending.load(std::memory_order_acquire)) return {};
+    using namespace deferred_ram;
+    if (!writes || writes->empty()) throw std::logic_error("guest RAM snapshot crossed its EE owner");
+    if (!bounds.intersects(at,bytes)) return {};
+    OwnedRamSnapshot snapshot;
+    const auto end=at+static_cast<std::uint32_t>(bytes);
+    std::map<std::uint32_t,std::uint32_t> gaps{{at,end}};
+    // Each byte belongs to its last logical writer. Disjoint visible parts
+    // bound retained receipts by the requested extent even after arbitrarily
+    // many revisions of the same tile.
+    for (auto it=writes->rbegin();it!=writes->rend();++it) {
+        const auto &write=*it;
+        const auto stop=write.at+static_cast<std::uint32_t>(write.bytes);
+        if (write.at>=end || stop<=at) continue;
+        if (!write.projection) {
+            observe(at,bytes);
+            return {};
+        }
+        auto gap=gaps.lower_bound(write.at);
+        if (gap!=gaps.begin() && std::prev(gap)->second>write.at) --gap;
+        while (gap!=gaps.end() && gap->first<stop) {
+            const auto lo=std::max(gap->first,write.at), hi=std::min(gap->second,stop);
+            const auto gap_end=gap->second;
+            snapshot.parts_.push_back({write.projection,write.bytes,lo-write.at,lo-at,hi-lo});
+            if (gap->first<lo) { gap->second=lo; ++gap; }
+            else gap=gaps.erase(gap);
+            if (hi<gap_end) gaps.emplace_hint(gap,hi,gap_end);
+        }
+    }
+    if (snapshot.parts_.empty()) return {};
+    std::reverse(snapshot.parts_.begin(),snapshot.parts_.end());
+    snapshot.bytes_.assign(g_ram+at,g_ram+end);
+    return snapshot;
+}
 // A speculative scan may end before the first deferred device write.
 // Only the EE owner may borrow these bytes while a logical write is pending.
 inline std::span<const std::uint8_t> ram_uncontended_span(std::uint32_t at,std::size_t limit) {
@@ -165,7 +207,8 @@ inline void ram_observe_pointer(const void *p,std::size_t bytes) {
         deferred_ram::observe(static_cast<std::uint32_t>(address-base),bytes);
 }
 template<class Complete>
-inline std::uint64_t defer_ram_write(std::uint32_t at,std::size_t bytes,Complete complete) {
+inline std::uint64_t defer_ram_write(std::uint32_t at,std::size_t bytes,Complete complete,
+                                     std::shared_ptr<const DeviceRamBytes> projection = {}) {
     if(!bytes || at>=kRamSize || bytes>kRamSize-at)
         throw std::invalid_argument("invalid deferred guest RAM write");
     if(deferred_ram::pending.load(std::memory_order_acquire) &&
@@ -173,7 +216,7 @@ inline std::uint64_t defer_ram_write(std::uint32_t at,std::size_t bytes,Complete
         throw std::logic_error("guest RAM publication crossed its EE owner");
     if(deferred_ram::issued==UINT64_MAX)throw std::overflow_error("guest RAM write sequence exhausted");
     if(!deferred_ram::writes)deferred_ram::writes=std::make_unique<std::deque<deferred_ram::Write>>();
-    deferred_ram::writes->push_back({at,bytes,std::move(complete)});
+    deferred_ram::writes->push_back({at,bytes,std::move(complete),std::move(projection)});
     const auto frontier=++deferred_ram::issued;
     deferred_ram::bounds.include(deferred_ram::writes->back());
     // The logical write invalidates source proofs now, not at a later host

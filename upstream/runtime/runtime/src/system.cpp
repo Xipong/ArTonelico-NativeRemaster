@@ -24,6 +24,7 @@
 #include "at1_card_service.hpp"
 #include "at1_native_controller.hpp"
 #include "at1_movie_file.hpp"
+#include "at1_movie_read_source.hpp"
 #include "dmac.hpp"
 #include "graphics_sync.hpp"
 #include "vif.hpp"
@@ -42,6 +43,8 @@
 #include "kernel.hpp"
 #include "dispatch_cache.hpp"
 #include "load_stats.hpp"
+#include "replay_digest.hpp"
+#include "replay_journal.hpp"
 #include "ps2/generated.hpp"
 #include "ps2/memory.hpp"
 #include "ps2/os.hpp"
@@ -69,6 +72,7 @@
 #endif
 #include <atomic>
 #include <cctype>
+#include <cerrno>
 #include <chrono>
 #include <cstdio>
 #include <cstring>
@@ -123,7 +127,7 @@ void pads_hook(PadSample (&pads)[2], unsigned &apply);
 void frame_check();
 bool vblank_tick();
 void service();
-void finish();
+bool finish();
 void on_present(const renderer::DisplayPicture &picture);
 bool read_whole(const std::filesystem::path &file, std::vector<std::uint8_t> &out);
 std::string card_note(const std::filesystem::path &state_file);
@@ -663,6 +667,7 @@ void retire_native_timeline(bool replacing_elf) {
     ram_observe_all();
     at1_backdrop_source::retire_capture();
     at1_archive_io::reset();
+    at1_movie_read_source::reset();
     at1_movie_file::reset();
     at1_game_cadence::reset();
     projected_strip::parked.clear();
@@ -697,6 +702,11 @@ void retire_native_timeline(bool replacing_elf) {
 void machine_state(state::Stream &s) {
     if (const auto *error = timeline_admission_error(TimelineOperation::state)) throw std::runtime_error(error);
     // Keep older layouts when the corresponding continuation is absent.
+    if (s.saving() && s.format_version == state::movie_source_request_version &&
+        !at1_movie_file::has_source_files() && !at1_movie_read_source::busy())
+        s.format_version = state::archive_read_clock_version;
+    if(s.saving() && s.format_version==state::archive_read_clock_version && !at1_archive_io::busy())
+        s.format_version=state::movie_read_clock_version;
     if(s.saving() && s.format_version==state::movie_read_clock_version && !at1_movie_file::has_pending_reads())
         s.format_version=state::projected_strip_version;
     if(s.saving() && s.format_version==state::projected_strip_version && projected_strip::parked.empty())
@@ -753,13 +763,14 @@ void machine_state(state::Stream &s) {
     kernel::validate_projected_strips();
     renderer::state(s,&at1_tim2_transfer::publications(),at1_glyph_cache::matches_saved_image);
     graphics_sync::state(s);
-    iop::state(s);
+    iop::state(s); // Restore the device clock before archive and movie deadlines.
     at1_mono_audio::source_state(s);
     at1_sequence_source::source_state(s);
     sif::state(s);
     at1_archive_io::source_state(s);
     at1_card_service::state(s);
     at1_movie_file::source_state(s);
+    at1_movie_read_source::state(s);
     auto effect=s.saving() ? at1_effect_graph_cut::snapshot(g_cpu) : at1_effect_graph_cut::Snapshot{};
     s.tag("effect-continuation");
     s.pod(effect.active);s.pod(effect.root_sp);s.pod(effect.owner);s.pod(effect.caller);s.pod(effect.guest);
@@ -1112,7 +1123,7 @@ int run() {
     }
     // Complete owned device writes while the render pump is still alive.
     ram_observe_all();
-    quick::finish();  // bounded shutdown of the quick-file writer
+    const bool quick_files_ok = quick::finish();
     kernel::dump();
     iop::dump();
     sif::dump();
@@ -1145,7 +1156,7 @@ int run() {
                      100.0 * static_cast<double>(skipped) / static_cast<double>(std::max<std::uint64_t>(now() - started_at, 1)));
     std::fprintf(stderr, "[ee] stopped after %llu frames, %llu cycles: %s\n",
                  static_cast<unsigned long long>(g_frames), static_cast<unsigned long long>(now()), g_halt_reason.c_str());
-    return quick_file_shutdown_failed() ? 2 : 0;
+    return quick_files_ok ? 0 : 2;
 }
 
 bool display_frame(std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::uint32_t &height) { return renderer::display(rgba, width, height); }

@@ -1152,8 +1152,8 @@ def main() -> int:
                     expected.update({'upstream/runtime/' + name: source['source_files'][name] for name in adapters})
                     same_binding(transformed.get('module_sources', {}), expected, 'card module source binding')
                 if mode == 'movie_file':
-                    modules = ('native/at1_movie_file.cpp', 'native/at1_movie_file.hpp')
-                    adapters = ('runtime/src/disc.cpp', 'runtime/include/ps2/disc.hpp')
+                    modules = _NATIVE_SOURCES.DISC_READ_NATIVE_SOURCES
+                    adapters = _NATIVE_SOURCES.DISC_READ_RUNTIME_ADAPTERS
                     expected = {name: canonical_sources[name] for name in modules}
                     expected.update({'upstream/runtime/' + name: source['source_files'][name] for name in adapters})
                     same_binding(transformed.get('module_sources', {}), expected, 'movie file module source binding')

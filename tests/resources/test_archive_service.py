@@ -41,6 +41,7 @@ def test_archive_service_at_actual_aot_entry(tmp_path):
         '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-no-pie',
         '-I' + str(tmp_path), '-I' + str(ROOT / 'native'),
         '-I' + str(ROOT / 'upstream/runtime/runtime/include'),
+        '-I' + str(ROOT / 'upstream/runtime/runtime/src'),
         '-I' + str(ROOT / 'upstream/runtime/engine/include'),
         ROOT / 'tests/resources/archive_service_cpu.cpp', ROOT / 'native/at1_archive_io.cpp', '-o', binary,
     ], check=True, timeout=100)

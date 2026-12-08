@@ -26,6 +26,8 @@
 namespace movie = ps2::at1_movie_file;
 namespace disc = ps2::disc;
 
+namespace ps2::at1_archive_io { void service_device() {} }
+
 namespace ps2::iop::kernel {
 std::uint64_t test_cycles = 0;
 std::uint64_t now() { return test_cycles; }
@@ -40,6 +42,7 @@ std::uint64_t rtc_seconds() { return 0; }
 std::uint8_t slow_ld8(std::uint32_t) { std::abort(); }
 std::uint32_t slow_ld32(std::uint32_t) { std::abort(); }
 void slow_st8(std::uint32_t, std::uint8_t) { std::abort(); }
+void slow_st32(std::uint32_t, std::uint32_t) { std::abort(); }
 }
 
 namespace {
@@ -91,6 +94,49 @@ void check_admission(bool expected) {
     try { disc::require_installed_game(); }
     catch (const std::runtime_error &) { ready = false; }
     assert(ready == expected);
+}
+
+void check_source_slots(std::uint32_t bytes) {
+    constexpr std::uint32_t request = 0x8e8418;
+    const auto first = call(movie::open_source, path_at);
+    const auto second = call(movie::open_source, path_at);
+    const auto sector = *disc::native_movie_sector("movie/AT_OP01.sfd");
+    assert(first && second && first != second && movie::has_source_files());
+    assert(movie::source_file(first, "movie/AT_OP01.sfd", sector).size == bytes);
+    assert(ps2::ld8(first) == 1 && ps2::ld32(first + 8) == bytes / disc::kSector);
+    assert(ps2::ld32(first + 32) == sector && ps2::ld32(first + 36) == bytes);
+    ps2::Cpu cpu{};
+    cpu.r[4].w[0] = second;
+    cpu.r[5].w[0] = 1;
+    cpu.r[6].w[0] = ps2::kRamSize - 1;
+    assert(!movie::source_read(cpu) && ps2::ld8(second + 2) == 3);
+    cpu.r[4].w[0] = first;
+    cpu.r[6].w[0] = scratch;
+    assert(movie::source_read(cpu) && !movie::has_pending_reads());
+    ps2::st32(first + 28, request);
+    ps2::st32(first + 16, 1);
+    ps2::st32(first + 24, scratch);
+    ps2::st32(request + 8, sector);
+    ps2::st32(request + 12, 1);
+    ps2::st32(request + 16, scratch);
+    movie::bind_source_request(first, request);
+    bool rejected = false;
+    try { movie::bind_source_request(second, request); }
+    catch (const std::runtime_error &) { rejected = true; }
+    assert(rejected);
+    movie::cancel_source(first);
+    movie::retire_source(first);
+    ps2::state::Writer writer;
+    movie::source_state(writer);
+    movie::release_source(first);
+    movie::release_source(second);
+    assert(!movie::has_source_files());
+    ps2::state::Reader reader(writer.out.data(), writer.out.size());
+    movie::source_state(reader);
+    assert(movie::source_slot(first) && movie::source_slot(second));
+    assert(movie::source_file(second, "movie/AT_OP01.sfd", sector).size == bytes);
+    movie::release_source(first);
+    movie::release_source(second);
 }
 
 void check_service_boundary(std::uint32_t first, std::uint32_t second, bool late) {
@@ -178,6 +224,20 @@ void check_packet(std::uint32_t file, std::uint32_t offset, std::uint32_t sector
         movie::source_state(legacy);
         call(movie::stop, file);
         assert(!movie::has_pending_reads() && call(movie::status, file) == 0);
+        auto reject = [&](std::size_t from_end, const auto &value) {
+            auto damaged = checkpoint.out;
+            std::memcpy(damaged.data() + damaged.size() - from_end, &value, sizeof value);
+            ps2::state::Reader invalid(damaged.data(), damaged.size());
+            bool refused = false;
+            try { movie::source_state(invalid); }
+            catch (const std::runtime_error &) { refused = true; }
+            assert(refused && !movie::has_pending_reads());
+        };
+        // The only active file occupies the last slot. Its range and
+        // remaining time are the final fields in this source section.
+        reject(8, duration + 1);
+        reject(12, std::uint32_t{0});
+        reject(20, std::uint32_t{disc::kSector});
         ps2::state::Reader old(legacy.out.data(), legacy.out.size());
         old.format_version = legacy.format_version;
         movie::source_state(old);
@@ -361,6 +421,7 @@ int main(int argc, char **argv) {
         const auto file = call(movie::open, path("movie/AT_OP01.sfd"));
         const auto bytes = call(movie::size, path_at);
         assert(bytes == 67063808 && file && call(movie::status, file) == 0);
+        check_source_slots(bytes);
         assert(call(movie::open, path_at, 0, 1) == 0);
         assert(move(file, 0, 2) == static_cast<int>(bytes / disc::kSector));
         assert(move(file, 0) == 0);

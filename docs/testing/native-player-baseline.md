@@ -165,6 +165,22 @@ A single route, software device or selected set of images describes that
 specific workload. Retain the seed, per-run receipt, log and captured files
 when evaluating additional scenes or hardware.
 
+### Guest checkpoints in input recordings
+
+The `ps2-inputs 1` recording samples the CPU registers, scratchpad, guest clock
+and one rotating EE RAM slice at each VBlank. When a device still owns some
+bytes of that slice, the recorder retains their immutable source and snapshots
+the other bytes at the same VBlank. It folds completed samples into the hash
+chain in frame order and writes each pad event before its frame's checkpoint.
+Every 60 frames the recorder flushes the input history. A seekable file carries
+a temporary v1 end record at each unresolved checkpoint. Once the exact hash
+is ready, the recorder updates that position and publishes its checkpoint tag.
+A pipe drains the outstanding samples before its periodic write. Closing a
+recording or requesting a report resolves every outstanding checkpoint.
+An unsuccessful write, flush or close produces a diagnostic and exit code 2.
+Replay resolves the prefix before its 15-frame checkpoint so a mismatch stops
+at the recorded frame.
+
 ## Timing in a separate run
 
 Repeat the same route without capture, readback, scene audit, dummy audio or

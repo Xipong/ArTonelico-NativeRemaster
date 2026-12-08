@@ -1,6 +1,7 @@
 #pragma once
 #include "at1_backdrop_layout.hpp"
 #include "at1_display_resources.hpp"
+#include "ps2/ram_snapshot.hpp"
 #include <span>
 #include <memory>
 #include <stdexcept>
@@ -47,6 +48,7 @@ struct BandImage {
 // retain the raster never need to join that receipt.
 struct CapturePixels {
     virtual ~CapturePixels()=default;
+    virtual bool readable() const {return true;}
     virtual std::span<const std::uint8_t> read() const=0;
 };
 struct CapturedTiles {
@@ -65,10 +67,22 @@ struct CapturedTiles {
 
 // Publication owns a source-ordered receipt; observing pixels is separate
 // from issuing it. A renderer may complete the receipt before the GPU fence.
-struct CaptureReceipt {
+struct CaptureReceipt : ps2::DeviceRamBytes {
     virtual ~CaptureReceipt()=default;
     virtual CapturedTiles await() const=0;
     virtual bool published() const noexcept {return true;}
+    bool readable() const final {
+        if(!published())return false;
+        const auto value=await();
+        return !value.storage || value.storage->readable();
+    }
+    void copy(std::size_t extent,std::size_t offset,std::span<std::uint8_t> out) const final {
+        const auto value=await();
+        const auto rgb=value.rgb();
+        if(rgb.size()!=extent || offset>extent || out.size()>extent-offset)
+            throw std::runtime_error("invalid projected capture bytes");
+        std::copy_n(rgb.data()+offset,out.size(),out.data());
+    }
 };
 
 // Consecutive tiles in the backdrop buffer's row-major tile order.

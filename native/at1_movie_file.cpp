@@ -1,5 +1,7 @@
 #include "at1_movie_file.hpp"
-#include "iop/kernel.hpp"
+#include "at1_movie_read_source.hpp"
+#include "at1_archive_io.hpp"
+#include "iop/read_deadline.hpp"
 #include "ps2/disc.hpp"
 #include "ps2/memory.hpp"
 #include "ps2/state.hpp"
@@ -33,6 +35,7 @@ constexpr std::uint32_t slot_count = 40;
 constexpr std::uint32_t synchronous_reads = 0x8e9dd4;
 constexpr std::size_t path_limit = 512;
 using Bytes = std::vector<std::uint8_t>;
+using iop::kernel::DiscReadDeadline;
 
 enum class Status : std::uint8_t { idle, ready, pending, error };
 
@@ -42,7 +45,7 @@ struct Range {
 
 struct Pending {
     Range range;
-    std::uint64_t ready_cycle;
+    DiscReadDeadline deadline;
     std::shared_ptr<std::atomic_bool> canceled;
     std::future<Bytes> result;
 };
@@ -68,9 +71,9 @@ public:
         thread_.join();
     }
 
-    Pending submit(disc::NativeFile file, Range range, std::uint64_t ready_cycle) {
+    Pending submit(disc::NativeFile file, Range range, DiscReadDeadline deadline) {
         Job job{std::move(file), range, {}, std::make_shared<std::atomic_bool>(false)};
-        Pending pending{range, ready_cycle, job.canceled, job.completion.get_future()};
+        Pending pending{range, deadline, job.canceled, job.completion.get_future()};
         if (!range.size) {
             job.completion.set_value(Bytes{});
             return pending;
@@ -122,11 +125,14 @@ struct File {
     Status status{};
     std::uint64_t cursor{}, completed{};
     std::optional<Pending> pending;
+    bool source_transport{};
+    std::uint32_t first_sector{};
 };
 
 Reader reader;
 std::array<std::optional<File>, slot_count> opened;
 std::uint64_t pending_slots{};
+std::uint64_t source_slots{};
 
 std::uint32_t address(unsigned index) { return slot_base + index * slot_size; }
 
@@ -155,11 +161,9 @@ bool aligned_file(const disc::NativeFile &source) {
 
 constexpr std::uint64_t slot_bit(unsigned index) { return std::uint64_t{1} << index; }
 
-void begin_read(unsigned index, Range range, std::uint64_t remaining_cycles) {
+void begin_read(unsigned index, Range range, DiscReadDeadline deadline) {
     auto &file = *opened[index];
-    const auto now = iop::kernel::now();
-    if (remaining_cycles > UINT64_MAX - now) throw std::runtime_error("movie read clock overflow");
-    file.pending.emplace(reader.submit(file.source, range, now + remaining_cycles));
+    file.pending.emplace(reader.submit(file.source, range, deadline));
     file.status = Status::pending;
     pending_slots |= slot_bit(index);
 }
@@ -172,10 +176,10 @@ void discard(unsigned index) {
 }
 
 bool valid(const File &file, Range range) {
-    return range.offset <= file.source.size && range.size <= file.source.size - range.offset &&
-           (range.offset % disc::kSector) == 0 && (range.size % disc::kSector) == 0 &&
-           range.destination < kRamSize && range.size <= kRamSize - range.destination &&
-           range.requested >= range.size / disc::kSector && range.requested <= INT32_MAX;
+    return range.requested && range.requested <= INT32_MAX && range.offset <= file.source.size &&
+           range.offset % disc::kSector == 0 &&
+           range.size == std::min(file.source.size - range.offset, std::uint64_t{range.requested} * disc::kSector) &&
+           range.destination < kRamSize && range.size <= kRamSize - range.destination;
 }
 
 void complete(unsigned index, bool synchronous) {
@@ -185,7 +189,7 @@ void complete(unsigned index, bool synchronous) {
         file.status = Status::error;
         return;
     }
-    if (!synchronous && iop::kernel::now() < file.pending->ready_cycle) return;
+    if (!synchronous && !file.pending->deadline.due()) return;
     auto pending = std::move(*file.pending);
     file.pending.reset();
     pending_slots &= ~slot_bit(index);
@@ -226,6 +230,108 @@ void open(Cpu &cpu) {
         return finish(cpu, address(index));
     }
     return finish(cpu);
+}
+
+void open_source(Cpu &cpu) {
+    open(cpu);
+    const auto handle = cpu.r[2].w[0];
+    if (!handle) return;
+    const auto index = *slot_index(handle);
+    auto &file = *opened[index];
+    const auto sector = disc::native_movie_sector(file.name);
+    if (!sector || !disc::native_read_current(file.source.mount)) {
+        opened[index].reset();
+        return finish(cpu);
+    }
+    // The original DVCI record is also the ABI of the CRI request worker.
+    const std::array<std::uint8_t, slot_size> empty{};
+    copy_to_ram(handle, empty.data(), empty.size());
+    st32(handle + 4, static_cast<std::uint32_t>(file.source.size));
+    st32(handle + 8, static_cast<std::uint32_t>(file.source.size / disc::kSector));
+    st32(handle + 32, *sector);
+    st32(handle + 36, static_cast<std::uint32_t>(file.source.size));
+    st8(handle, 1);
+    file.first_sector = *sector;
+    file.source_transport = true;
+    source_slots |= slot_bit(index);
+}
+
+bool source_slot(std::uint32_t handle) {
+    const auto *file = owned(handle);
+    return file && file->source_transport;
+}
+
+bool has_source_files() { return source_slots != 0; }
+
+bool source_current(std::uint32_t handle) {
+    const auto *file = owned(handle);
+    return file && file->source_transport && disc::native_read_current(file->source.mount);
+}
+
+disc::NativeFile source_file(std::uint32_t handle, const std::string &name, std::uint32_t first_sector) {
+    const auto *file = owned(handle);
+    return source_current(handle) && file->name == name && file->first_sector == first_sector
+        ? file->source : disc::NativeFile{};
+}
+
+bool source_read(Cpu &cpu) {
+    const auto handle = cpu.r[4].w[0];
+    const auto *file = owned(handle);
+    if (!file || !file->source_transport) {
+        read(cpu);
+        return false;
+    }
+    const auto count = static_cast<std::int32_t>(cpu.r[5].w[0]);
+    const auto cursor = ld32(handle + 12);
+    const auto capacity = file->source.size / disc::kSector;
+    const auto offset = ram_address::offset(cpu.r[6].w[0]);
+    const auto admitted = count > 0 && cursor < capacity
+        ? std::min<std::uint64_t>(count, capacity - cursor) : 0;
+    if (!disc::native_read_current(file->source.mount) || cursor > capacity ||
+        offset >= kRamSize || admitted * disc::kSector > kRamSize - offset) {
+        st8(handle + 2, static_cast<std::uint8_t>(Status::error));
+        finish(cpu);
+        return false;
+    }
+    return true;
+}
+
+void bind_source_request(std::uint32_t handle, std::uint32_t request) {
+    const auto *file = owned(handle);
+    if (!file || !file->source_transport) return;
+    if (ld32(handle + 28) != request)
+        throw std::runtime_error("DVCI request owner changed at activation");
+    const auto lsn = ld32(request + 8);
+    const auto count = ld32(request + 12);
+    const auto destination = ram_address::offset(ld32(request + 16));
+    const auto cursor = ld32(handle + 12);
+    if (std::uint64_t{file->first_sector} + cursor != lsn ||
+        (std::uint64_t{cursor} + count) * disc::kSector > file->source.size ||
+        count != ld32(handle + 16) || destination != ram_address::offset(ld32(handle + 24)) ||
+        destination >= kRamSize || std::uint64_t{count} * disc::kSector > kRamSize - destination)
+        throw std::runtime_error("invalid DVCI source request");
+    at1_movie_read_source::bind(handle, request, file->name, file->source, file->first_sector,
+                                lsn, count, destination);
+}
+
+void select_source_request(std::uint32_t request) {
+    at1_movie_read_source::select_request(request);
+}
+
+void cancel_source(std::uint32_t handle) {
+    if (source_slot(handle)) at1_movie_read_source::cancel(handle);
+}
+
+void retire_source(std::uint32_t handle) {
+    if (source_slot(handle)) at1_movie_read_source::discard(handle);
+}
+
+void release_source(std::uint32_t handle) {
+    if (!source_slot(handle)) return;
+    retire_source(handle);
+    const auto index = *slot_index(handle);
+    source_slots &= ~slot_bit(index);
+    opened[index].reset();
 }
 
 void close(Cpu &cpu) {
@@ -286,7 +392,7 @@ void read(Cpu &cpu) {
     // Retail N command 0x01 first synchronizes the IOP at RPC admission.
     sync_iop();
     try {
-        begin_read(*index, range, iop::kernel::cdvdfsv_read_cycles(admitted));
+        begin_read(*index, range, DiscReadDeadline::after(iop::kernel::cdvdfsv_read_cycles(admitted)));
     } catch (const std::exception &) {
         file.status = Status::error;
         return finish(cpu);
@@ -296,11 +402,19 @@ void read(Cpu &cpu) {
     return finish(cpu, file.status == Status::ready ? admitted : 0u);
 }
 
-void pump(Cpu &cpu) {
-    // The device callback is invoked even when no stream is waiting. The
-    // native owner only visits accepted decoder requests, in original order.
+bool service_source(Cpu &cpu) {
+    // This is the original DVCI device service. The archive status poll
+    // at 0x1028D0 runs separately and only observes a granted member.
+    at1_archive_io::service_device();
     for (auto work = pending_slots; work; work &= work - 1)
         complete(std::countr_zero(work), false);
+    if (has_source_files()) return true;
+    cpu.pc = cpu.r[31].w[0];
+    return false;
+}
+
+void pump(Cpu &cpu) {
+    service_source(cpu);
     cpu.pc = cpu.r[31].w[0];
 }
 
@@ -337,6 +451,10 @@ void control(Cpu &cpu) {
     if (!file) return finish(cpu);
     if (command == 200 || command == 201) {
         if (!disc::native_read_current(file->source.mount)) return finish(cpu);
+        if (file->source_transport) {
+            const auto bytes = std::uint64_t{ld32(cpu.r[4].w[0] + 20)} * disc::kSector;
+            return finish(cpu, static_cast<std::uint32_t>(command == 200 ? bytes >> 32 : bytes));
+        }
         return finish(cpu, command == 200 ? static_cast<std::uint32_t>(file->completed >> 32) :
                       static_cast<std::uint32_t>(file->completed));
     }
@@ -344,6 +462,7 @@ void control(Cpu &cpu) {
 }
 
 void reset() {
+    source_slots = 0;
     for (unsigned index = 0; index != slot_count; ++index) {
         if (!opened[index]) continue;
         discard(index);
@@ -377,8 +496,23 @@ void source_state(ps2::state::Stream &stream) {
             file.source = disc::open_native_movie(file.name);
             if (!aligned_file(file.source) || size != file.source.size ||
                 file.status > Status::error || file.cursor > size * 2 || file.cursor % disc::kSector ||
-                file.completed % disc::kSector)
+                file.completed % disc::kSector || file.completed > std::uint64_t{INT32_MAX} * disc::kSector)
                 throw std::runtime_error("invalid movie file checkpoint");
+        }
+        if (stream.format_version >= state::movie_source_request_version)
+            stream.pod(file.source_transport);
+        if (file.source_transport) {
+            if (stream.loading()) {
+                const auto sector = disc::native_movie_sector(file.name);
+                const auto handle = address(index);
+                if (!sector || ld8(handle) != 1 || ld32(handle + 32) != *sector ||
+                    ld32(handle + 4) != size || ld32(handle + 8) != size / disc::kSector ||
+                    file.status != Status::idle)
+                    throw std::runtime_error("invalid DVCI source checkpoint");
+                file.first_sector = *sector;
+                source_slots |= slot_bit(index);
+            }
+            continue;
         }
         if (file.status != Status::pending) continue;
         Range range = stream.saving() ? file.pending->range : Range{};
@@ -386,20 +520,12 @@ void source_state(ps2::state::Stream &stream) {
         stream.pod(range.size);
         stream.pod(range.destination);
         stream.pod(range.requested);
-        // Legacy checkpoints contain no elapsed device time. Their accepted
-        // reads become eligible at the next CRI service after restoration.
-        std::uint64_t remaining = 0;
-        if (stream.format_version >= state::movie_read_clock_version) {
-            if (stream.saving()) {
-                const auto now = iop::kernel::now();
-                if (file.pending->ready_cycle > now) remaining = file.pending->ready_cycle - now;
-            }
-            stream.pod(remaining);
-        }
+        auto deadline = stream.saving() ? file.pending->deadline : DiscReadDeadline{};
+        deadline.state(stream, iop::kernel::cdvdfsv_read_cycles(range.size / disc::kSector),
+                       state::movie_read_clock_version);
         if (stream.loading()) {
-            if (!valid(file, range) || remaining > iop::kernel::cdvdfsv_read_cycles(range.size / disc::kSector))
-                throw std::runtime_error("invalid movie read checkpoint");
-            begin_read(index, range, remaining);
+            if (!valid(file, range)) throw std::runtime_error("invalid movie read checkpoint");
+            begin_read(index, range, deadline);
         }
     }
 }

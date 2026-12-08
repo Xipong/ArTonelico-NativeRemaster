@@ -1,6 +1,7 @@
 #include "kernel.hpp"
 #include "read_publication.hpp"
 #include "sif.hpp"
+#include "at1_movie_read_source.hpp"
 
 #include "ps2/disc.hpp"
 #include "ps2/memory.hpp"
@@ -89,6 +90,28 @@ void read_to_ee(const Job &job) {
     const auto publish = [at, admitted](std::size_t offset, const std::uint8_t *data, std::size_t n) {
         if (offset < admitted) copy_to_ram(at + static_cast<std::uint32_t>(offset), data, std::min(n, admitted - offset));
     };
+    if(job.d) {
+        auto source=at1_movie_read_source::source(job.d,job.a,job.b,job.c);
+        if(!source.read) {
+            discard_disc_read(job);
+            if(!at1_movie_read_source::canceled(job.d))set_disc_error(0x30);
+        } else if(bytes) {
+            std::unique_ptr<std::uint8_t[]> data;
+            try {
+                data=await_disc_read(job);
+                if(!data) {
+                    data=std::make_unique_for_overwrite<std::uint8_t[]>(bytes);
+                    source.read(data.get());
+                }
+            } catch(const std::exception &) {
+                data.reset();
+                set_disc_error(0x30); // SCECdErREAD
+            }
+            if(data)publish(0,data.get(),bytes);
+        }
+        at1_movie_read_source::finish(job.d);
+        return;
+    }
     if (auto data=await_disc_read(job)) publish(0,data.get(),bytes);
     else if (bytes)
         disc::read_sectors(job.a, job.b, publish);
@@ -96,7 +119,8 @@ void read_to_ee(const Job &job) {
 
 void schedule_read(const Job &job) {
     schedule(now() + cdvdfsv_read_cycles(job.b),job);
-    stage_disc_read(job);
+    if(job.d) stage_disc_read(job,at1_movie_read_source::source(job.d,job.a,job.b,job.c));
+    else stage_disc_read(job);
 }
 
 }
@@ -141,7 +165,7 @@ void install_cdvdfsv() {
             break;
         }
         case 0x03: set_ee32(ret, 0x14); break;
-        case 0x04: set_ee32(ret, 0); break;
+        case 0x04: set_ee32(ret, disc_error()); break;
         case 0x05: set_ee32(ret, 1); set_ee32(ret + 4, 0); break;
         case 0x0C: set_ee32(ret, g_streaming ? 0x12u : 0x0Au); break;
         case 0x16: set_ee32(ret, 1); break;
@@ -167,7 +191,8 @@ void install_cdvdfsv() {
         case 0x01:
             if (ret_size >= 4) set_ee32(ret, 0);
             count = ee_sectors(dst, count);
-            schedule_read(Job{kJobFsvRead, sector, count, dst});
+            set_disc_error(0);
+            schedule_read(Job{kJobFsvRead, sector, count, dst, at1_movie_read_source::claim(sector,count,dst)});
             return false;
         case 0x04: set_ee32(ret, 1); return true;
         case 0x05: return true;

@@ -466,17 +466,34 @@ void queued_capture_ram() {
     st32(0x5000,0x12345678);
     assert(ld32(0x5000)==0x12345678 && ld32(0x58e058)==base);
     assert(g_ram[destination]==0x55 && g_ram[destination+backdrop::tile_bytes]==0x55);
+    auto recorded=snapshot_deferred_ram_region(destination+backdrop::tile_bytes-1,5);
+    assert(recorded && !recorded->ready());
     while(!queue::render().empty())ps2::renderer::render_pending(false,{},1000);
     queue::role()=queue::Role::Emulation;
     // The renderer owns the capture receipts, not guest RAM. Reading the
     // first interval completes only its prefix, not the later tile.
     assert(gpu::capture_versions==2 && g_ram[destination]==0x55);
+    auto early=snapshot_deferred_ram_region(destination,4);
+    std::thread observer([&] {
+        assert(early && early->ready());
+        const auto rgb=early->resolve();
+        assert(std::all_of(rgb.begin(),rgb.end(),[](auto value){return value==1;}));
+    });
+    observer.join();
+    assert(deferred_ram::pending.load() && g_ram[destination]==0x55);
     assert(ld32(destination)==0x01010101);
     const auto second=destination+backdrop::tile_bytes;
     assert(g_ram[second]==0x55 && deferred_ram::pending.load());
     const std::array<std::uint8_t,1> edit{0x99};
     copy_to_ram(second+3,edit.data(),edit.size());
     assert(ld32(second)==0x99030303 && !deferred_ram::pending.load());
+    std::thread recorder([&] {
+        assert(recorded->ready());
+        const auto rgb=recorded->resolve();
+        const std::array<std::uint8_t,5> observed{1,3,3,3,3};
+        assert(std::equal(rgb.begin(),rgb.end(),observed.begin(),observed.end()));
+    });
+    recorder.join();
 
     // A native bulk reader can hold a pointer before a device publication.
     // The copy boundary must still observe its actual source interval.

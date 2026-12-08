@@ -3,14 +3,72 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
+import shutil
 import subprocess
+import struct
 import sys
 
 import pytest
 
 TOOLS = Path(__file__).resolve().parents[2] / "tools"
 sys.path.insert(0, str(TOOLS))
-from native_state_layout import prepare_qa_resume
+from native_state_layout import prepare_qa_resume, read_layout
+
+
+def test_opening_read_survives_successive_machine_restores(tmp_path):
+    if not os.environ.get("AT1_RETAIL_PLAYER") or not os.environ.get("AT1_QA_CARD"):
+        pytest.skip("requires a retail PLAYER, installed game data and the opening route card")
+    player = Path(os.environ["AT1_RETAIL_PLAYER"]).resolve(strict=True)
+    install = Path(os.environ["AT1_INSTALLED_GAME_DATA"]).resolve(strict=True)
+    source_card = Path(os.environ["AT1_QA_CARD"]).resolve(strict=True)
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("AT1_", "PS2_"))}
+    env.update(PS2_THREADS="1", PS2_PC_DEFAULT_CARD="1", PS2_NO_LIMIT="1", PS2_NO_WATCHDOG="1",
+               PS2_PLAYER_LANGUAGE="japanese",
+               PS2_RENDER_PERCENT="100", PS2_WINDOW_WIDTH="640", PS2_WINDOW_HEIGHT="360",
+               XDG_CACHE_HOME=str(tmp_path / "cache"))
+    if os.environ.get("AT1_TEST_SOFTWARE_ADAPTER") == "1":
+        env["AT1_TEST_SOFTWARE_ADAPTER"] = "1"
+
+    def play(name, previous, save_frame):
+        folder = tmp_path / name
+        folder.mkdir()
+        checkpoint = folder / "pending.state"
+        command = [player, install, "--rtc", "1660000000", "--frames", "150",
+                   "--memcard", folder / "card.ps2", "--user-data", folder, "--no-record",
+                   "--frames-dir", folder, "--frame-every", "0", "--frame-at", "107", "--frame-at", "150"]
+        if previous:
+            resume = prepare_qa_resume(previous, previous.parent / "card.ps2", folder, 150)
+            command += ["--load-state", resume["owned_state"]]
+        else:
+            shutil.copyfile(source_card, folder / "card.ps2")
+        if save_frame:
+            command += ["--save-state", f"{save_frame}:{checkpoint}"]
+        result = subprocess.run(command, env=env, capture_output=True, text=True, timeout=180)
+        assert result.returncode == 0, result.stderr[-5000:]
+        if save_frame:
+            with checkpoint.open("rb") as stream:
+                layout = read_layout(stream)
+                assert layout.version == 61 and layout.frame == save_frame
+                # Real retail CRI owns the active descriptor and the decoder
+                # ring at each save, including a state loaded twice already.
+                stream.seek(layout.ram_offset + 0x8E8418 + 8)
+                lsn, sectors, destination = struct.unpack("<III", stream.read(12))
+                assert lsn == 1804251 and sectors == 365 and destination != 0
+        stop = re.search(r"\[ee\] stopped after 150 frames, (\d+) cycles: frame limit reached", result.stderr)
+        assert stop, result.stderr[-5000:]
+        pictures = [hashlib.sha256((folder / f"frame_{f:05}.ppm").read_bytes()).digest() for f in (107, 150)]
+        assert pictures[0] != pictures[1]
+        return checkpoint, (stop.group(1), pictures)
+
+    # The retail opening requests 365 sectors. It spans these three state
+    # boundaries before CRI can publish the compressed bytes to the IPU.
+    first, continuous = play("continuous", None, 103)
+    second, restored = play("restore103", first, 104)
+    assert restored == continuous
+    third, restored = play("restore104", second, 105)
+    assert restored == continuous
+    assert play("restore105", third, None)[1] == continuous
 
 
 def test_movie_checkpoint_reproduces_continuous_play(tmp_path):
