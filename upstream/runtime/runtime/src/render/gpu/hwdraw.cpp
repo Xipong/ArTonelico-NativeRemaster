@@ -10081,6 +10081,19 @@ struct VisualWorldUploads {
     WorldUvSamples uv_samples;
     RigidTriangleChart triangle_chart;
 
+    // Equal sampled programs share the same dynamic offset in consecutive draw buckets.
+    // The upload page stays reserved until this encoder retires.
+    WorldModelUniform last_program{};
+    NativeBufferSlice last_program_slice;
+
+    NativeBufferSlice sampled_program(const WorldModelUniform &program) {
+        if (!last_program_slice.buffer || program!=last_program) {
+            last_program_slice=poses.append(program);
+            std::memcpy(&last_program,&program,sizeof(program));
+        }
+        return last_program_slice;
+    }
+
     VisualWorldUploads(At1VkDevice device,At1VkEncoder encoder,
                        std::int64_t game_time_ns)
         : poses(device,encoder,At1VkBufferUsage_Uniform|At1VkBufferUsage_Storage,LV.world_sample_pose_pages,"replay world uniform"),
@@ -11436,7 +11449,7 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
             packed.billboard=*triangle_chart;
             uniform=uploads.poses.append(packed);
         } else if(dirty_state)uniform=uploads.poses.append(pose());
-        if(dirty_program)program_uniform=uploads.poses.append(program);
+        if(dirty_program)program_uniform=uploads.sampled_program(program);
         if(!uniform.buffer || !program_uniform.buffer) throw std::runtime_error("World instance has no pose or program uniform");
     }
     const auto *camera=world_camera_parameters(sample_camera);
