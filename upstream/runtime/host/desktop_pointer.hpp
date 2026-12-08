@@ -147,6 +147,10 @@ public:
         shown_scene_=source;shown_camera_=camera;shown_geometry_=std::move(geometry);
         shown_history_ticks_=std::min(history_ticks,1u);
     }
+    bool field_scene_current(std::uint64_t source) {
+        std::lock_guard lock(mutex_);
+        return allowed() && field_scene_current_locked(source);
+    }
     unsigned source_history_ticks(std::uint64_t source) {
         std::lock_guard lock(mutex_);
         return history_ticks_locked(source);
@@ -388,6 +392,9 @@ private:
         if (event_sink_) event_sink_({command, command_epoch(command.action)});
         else queue_command(command);
     }
+    bool field_scene_current_locked(std::uint64_t source) const {
+        return source && source==shown_scene_ && static_cast<bool>(shown_camera_);
+    }
     unsigned history_ticks_locked(std::uint64_t source) const {
         return source && source==shown_scene_ ? shown_history_ticks_ : 0;
     }
@@ -404,6 +411,7 @@ private:
             return (surface_geometry_==shown_geometry_ || same_visible_ui(surface_geometry_,shown_geometry_)) &&
                 surface_geometry_->identity.viewport==environment_.viewport_revision &&
                 surface_geometry_->identity.source==surface_.frame;
+        if (surface_.scene_pointer==ScenePointer::field && field_scene_current_locked(surface_.frame)) return true;
         return frame-surface_.frame<=2+surface_history_ticks_ ||
             (surface_.scene_pointer!=ScenePointer::none && shown_scene_>surface_.frame && frame>=shown_scene_ &&
              frame-shown_scene_<=2+shown_history_ticks_);

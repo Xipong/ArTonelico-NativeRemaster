@@ -64,6 +64,14 @@ struct Fixture {
 };
 }
 int main(){
+    {
+        Fixture iso;
+        const Matrix camera_matrix{905,226,876,0, 0,1239,-320,0, 905,-226,-876,0,
+                                   2048*1024,2048*1024,0,1024};
+        for(unsigned i=0;i<16;++i)iso.put(camera+960+4*i,Fixture::as_int(camera_matrix[i]));
+        iso.ready(1);
+        check(iso.capture(1),"orthographic field camera was not collected");
+    }
     Fixture f;
     auto c=f.tick();f.put(sp+8,0x1a1244);check(!begin_owner(c,f.ram),"foreign gameplay loop");
     f.ready(30);
@@ -159,6 +167,8 @@ int main(){
         moving.displayed.generation=2;
         check(!moving.click(80,false,5,35,42),"camera generation mismatch rejects a stale visual receipt");
         moving.displayed=displayed;
+        moving.displayed.source_sample+=2; // Renderer advanced the same camera after the EE capture.
+        for(unsigned f=81;f<=87;++f)moving.ready(f);
         moving.displayed.matrix[12]=persp[12]+9*512; // actual visual camera lies between two source poses
         check(moving.click(80,false,5,35,42,.75,-9),"rendered camera ray is independent of endpoint disagreement");
         moving.displayed=displayed;

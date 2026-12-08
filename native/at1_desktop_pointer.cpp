@@ -1517,7 +1517,9 @@ void Coordinator::flush(std::span<const std::uint8_t> ram) {
         if (owner_==Owner::field) {
             auto *field = std::get_if<at1_field_pointer::Image>(&s.data);
             const auto playout_ticks=transport_.source_history_ticks(s.frame);
-            if (!field || frame_<s.frame || frame_-s.frame>2+playout_ticks || !viewport_matches ||
+            if (frame_>=s.frame && frame_-s.frame>2+playout_ticks && !transport_.field_scene_current(s.frame))
+                continue; // An older completion cannot revoke the visible field or a walk in progress.
+            if (!field || frame_<s.frame || !viewport_matches ||
                 !field_unblocked(ram) || field->frame!=s.frame ||
                 field->viewport!=environment_.revision() || field->wide!=environment_.wide_layout() ||
                 !field_.matches(*field,ram)) {
@@ -1525,7 +1527,6 @@ void Coordinator::flush(std::span<const std::uint8_t> ram) {
                 field_.revoke_picture();
                 continue;
             }
-            field->playout_ticks=playout_ticks;
             field_.remember(*field);
             desktop_input::Surface field_surface{desktop_input::SurfaceKind::menu,epoch_,s.frame,false,true};
             field_surface.scene_pointer=desktop_input::ScenePointer::field;
@@ -1774,9 +1775,14 @@ bool Coordinator::field_unblocked(std::span<const std::uint8_t> ram) const {
     const auto c=choice_.binding();
     if(c.generation&&c.group>=0&&range(ram,c.descriptor,1111)&&ram[c.descriptor+1110])return false;
     constexpr auto b=at1_dialogue_pointer::base;
-    // Suppress even source transitions that have not reached a clickable
-    // dialogue state. Modal owners never share the field command queue.
-    return range(ram,b,2420)&&!ram[b+2410];
+    if (!range(ram,b,2420)) return false;
+    if (!ram[b+2410]) return true;
+    // The dialogue input mode survives both the last balloon and a pool
+    // reset. Only an assigned current index or a live slot still owns it.
+    if (u16(ram,b+2400)!=0xffff) return false;
+    for (unsigned i=0;i<5;++i)
+        if (u16(ram,b+i*at1_dialogue_pointer::stride)!=0xffff) return false;
+    return true;
 }
 void Coordinator::field_observe(Cpu &c,std::uint32_t pc,std::span<std::uint8_t> ram) {
     if(!field_enabled_)return;

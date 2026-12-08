@@ -244,7 +244,11 @@ void field_source_input(){
  auto &bridge=transport;
  auto &field=co; // the same global coordinator called by the instrumented movement label
  std::memcpy(ram.data(),image.data(),image.size());
- std::fill_n(ram.data()+base,2420,0); // ordinary field, not the dialogue fixture's modal
+ std::fill_n(ram.data()+base,2420,0);
+ // After loading Viola Forest the dialogue input mode remains set, while
+ // the original pool marks its current index and all five slots unassigned.
+ ram[base+2410]=1;ps2::st16(base+2400,0xffff);
+ for(unsigned i=0;i<5;++i)ps2::st16(base+i*ps2::at1_dialogue_pointer::stride,0xffff);
  check(field.bind_cold_boot(retail_sha256),"field binding");
  constexpr unsigned camera=0x1400000,cells=0x1500000,records=0x1510000,sp=0x1b00000;
  constexpr Matrix matrix{512,0,0,0,0,512,0,0,2048,1948,1,1,204800,219800,100,100};
@@ -340,10 +344,10 @@ void field_source_input(){
    check(c.pc==0x1c16b0&&position(ram,sp-112)==start,"releasing manual input replayed a queued click");
  }
  click(static_cast<unsigned>(ps2::test_frame));
- ram[base+2410]=1; // source dialogue takes ownership before movement consumption
+ ps2::st16(base+2400,0); // source dialogue acquires a slot before movement consumption
  c=selector();move(c);
  check(c.pc==0x1c16b0&&position(ram,sp-112)==start,"click leaked into a field lockout");
- ram[base+2410]=0;
+ ps2::st16(base+2400,0xffff);
  begin(static_cast<unsigned>(ps2::test_frame));
  next_picture(static_cast<unsigned>(ps2::test_frame+1));
  c=selector();move(c);
@@ -354,8 +358,8 @@ void field_source_input(){
  check(c.pc==0x1a3b4c,"fresh click refused after source event lockout ended");
 
  constexpr unsigned playout=1u;
- // A fresh previously displayed camera still accepts clicks while newer EE
- // images wait. Age it out before testing an entirely unshown source.
+ // Retire the visual camera before testing a source which has not been shown.
+ bridge.shown_scene(0,ps2::test_frame,{});
  for(unsigned i=0;i<2+playout;++i) {
    const auto f=static_cast<unsigned>(ps2::test_frame+1);
    draw();seal(f);check(present(f,false),"failed field frame was not retired");begin(f);
@@ -372,8 +376,10 @@ void field_source_input(){
    c=selector();move(c);
    check(c.pc==0x1a3b4c && position(ram,sp-112)[2]>24 && position(ram,actor+96)==start,
          "exact delayed camera could not drive the original field sweep");
+   click(source+playout+3); // The same field and camera are still on screen.
+   bridge.shown_scene(0,source,{}); // A replacement output has no authenticated world camera.
    check(!bridge.click_window(source+playout+3,421,300,fit,54,false).generation,
-         "delayed receipt did not time out without a newer ACK");
+         "missing camera retained an expired field target");
    for(unsigned frame=source+1;frame<=now;++frame)
      check(present(frame,false),"successor retirement lost its pending input source");
    field.frame_boundary(ram);

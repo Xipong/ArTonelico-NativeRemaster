@@ -68,6 +68,12 @@ int main() {
     f.set(2,0,{{31,0,0}});
     check(f.click(target).has_value(),"an off-ray unknown shape cannot hide the clicked floor");
     f.set(2,0,{});
+    // Orthographic isometric rooms have a constant, positive clip W.
+    const Matrix isometric{905,226,876,0, 0,1239,-320,0, 905,-226,-876,0,
+                           2048*1024,2048*1024,0,1024};
+    const auto iso_hit=f.click(target,isometric);
+    check(iso_hit && std::hypot((*iso_hit)[0]-target[0],(*iso_hit)[2]-target[2])<0.1,
+          "constant-W field camera selects the displayed floor");
     auto sideways=perspective;
     for(unsigned i=0;i<4;++i)std::swap(sideways[i],sideways[8+i]);
     sideways[12]-=24*512;

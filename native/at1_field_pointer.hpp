@@ -72,8 +72,7 @@ struct Image {
     bool wide{};
     Matrix matrix{};
     float x_scale = ::at1::camera::classic_x_scale;
-    unsigned playout_ticks{};
-    std::uint64_t camera_identity{},camera_generation{},camera_sample{};
+    std::uint64_t camera_identity{},camera_generation{};
 };
 inline bool camera_capture(const Cpu&c,Ram ram,Image& out,const Matrix *qualified=nullptr){
     const View r(ram);
@@ -85,8 +84,8 @@ inline bool camera_capture(const Cpu&c,Ram ram,Image& out,const Matrix *qualifie
         out.matrix[i]=qualified ? (*qualified)[i] : std::bit_cast<float>(r.u32(context+960+4*i));
         if(!std::isfinite(out.matrix[i]))return false;
     }
-    // Clip W must depend on world position in the qualified perspective path.
-    if(out.matrix[3]==0&&out.matrix[7]==0&&out.matrix[11]==0)return false;
+    // Retail orthographic rooms use a positive constant clip W.
+    if(out.matrix[3]==0&&out.matrix[7]==0&&out.matrix[11]==0&&out.matrix[15]<=0)return false;
     out.camera=context;
     return true;
 }
@@ -131,7 +130,6 @@ public:
                     wide ? ::at1::camera::active_x_scale() : ::at1::camera::classic_x_scale};
         image.camera_identity=source.identity;
         image.camera_generation=source.generation;
-        image.camera_sample=source.source_sample;
         if(camera_capture(c,ram,image,qualified)){capture_=image;capture_sp_=c.r[29].w[0];}
     }
     void draw_done(const Cpu&c,Ram ram,std::uint64_t frame){
@@ -159,9 +157,12 @@ public:
             });
         };
         const auto* image=image_at(event_image);
-        if(!image||last_<image->frame||last_-image->frame>3+image->playout_ticks)return false;
+        // The host timestamps the click and captures the camera that was on
+        // screen. Its render sample can follow the EE camera capture within
+        // the same picture. The retained source authenticates room and camera.
+        if(!image||last_<image->frame)return false;
         if(!camera || camera.identity!=image->camera_identity || camera.generation!=image->camera_generation ||
-           camera.source_sample>image->camera_sample || std::uint32_t(camera.identity>>32)!=image->camera)return false;
+           std::uint32_t(camera.identity>>32)!=image->camera)return false;
         const auto* field=::at1::field_grid::collision_owner().field(ram,grid);
         if(!field)return false;
         const auto p=position(ram,actor+96);

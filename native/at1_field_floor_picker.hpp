@@ -74,9 +74,6 @@ struct GridLine {
         return {};
 
     const auto& m = clip_columns;
-    if (std::max({std::abs(m[3]), std::abs(m[7]), std::abs(m[11])}) <= 1e-12f)
-        return {}; // Retail perspective witness only.
-
     const double x = double(viewport_x) * scene::logical_width / viewport_units;
     const double y = double(viewport_y) * scene::logical_height / viewport_units;
     const std::array screen{
