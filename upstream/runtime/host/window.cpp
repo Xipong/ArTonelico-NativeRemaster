@@ -1811,6 +1811,7 @@ void drain_native_actions() {
         [](at1::input::Source source,unsigned port) { ps2::revoke_native_input(source,port); },
         [](const at1::input::Event &event) { ps2::submit_native_input(event); },
         [](at1::input::Source source,unsigned) {
+            if (source!=at1::input::Source::pointer) desktop_input::pointer_bridge().cancel_hover();
             if(source==at1::input::Source::controller) {
                 if(g_pads[0])ps2::at1_input_prompts::accepted_input(at1_host_input::family(
                     SDL_GameControllerGetType(g_pads[0]),SDL_GetHintBoolean(SDL_HINT_GAMECONTROLLER_USE_BUTTON_LABELS,SDL_TRUE)));

@@ -60,8 +60,9 @@ void fixture(int mode=4,int count=16,int scroll=0) {
  check(bridge.lifetime(0x312ec8,R),"actual recipe stage init seam");
  unsigned t=mode==3?0x4207b0:0x41f070,stride=mode==3?4:5,hi=mode==3?46:56;
  st16(L,0x810);st16(L+2,4);st16(L+4,mode);st16(L+6,4);st16(L+21550,count);
- st32(G,t);st32(G+12,10);st32(G+16,4);st32(G+20,stride);st32(G+24,count);
- st32(G+28,4);st32(G+32,mode);st32(G+36,L+2304);st32(G+40,6);st32(G+44,hi);
+ const unsigned descriptor=0x58f058+24*mode; // source mode table used by 142CA8
+ st32(G,t);st32(G+12,10);st32(G+16,ld32(descriptor+16));st32(G+20,stride);st32(G+24,count);
+ st32(G+28,4);st32(G+32,mode);st32(G+36,L+2304);st32(G+40,ld32(descriptor+8));st32(G+44,hi);
  st16(G+1082,count);st16(G+1084,1);st16(G+1088,scroll);st16(G+1090,std::min(10,count));
  st16(G+1092,scroll);st16(G+1094,0x700);st32(G+2144,scroll);
  st8(G+2185,1);st8(G+2212,128);st32(G+2228,(1728+34)*16);st32(G+2232,(1824+100)*16);

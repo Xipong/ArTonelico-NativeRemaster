@@ -11,6 +11,7 @@
 #include <cstdlib>
 #include <cstdio>
 #include <memory>
+#include <optional>
 #include <mutex>
 #include <stdexcept>
 #include <string>
@@ -319,13 +320,19 @@ PointerSnapshot pointer_draw{}, pointer_shown{};
 PageBinding pointer_binding{};
 std::uint64_t pointer_serial{}, pointer_surface{};
 bool pointer_pending_draw=false;
+// Consecutive, completed source frames sharing the same native action map.
+// Unchanged pages can outlive the short queue of individual EE submissions.
+struct PointerRun { std::uint64_t first{}, last{}, generation{}; };
+PointerRun pointer_run{};
+std::uint64_t pointer_shown_through{}, pointer_focus_frame{};
+std::optional<unsigned> pointer_hover_selection;
 struct NavigationOwner {std::uint32_t owner{},header{},phase{};std::uint64_t epoch{},viewport{};bool wide{};Section section{};bool packs_available{};unsigned controls_page{};bool key_capture{};} navigation_owner;
 void navigation_reset(){navigation_owner={};desktop_input::keyboard_navigation().revoke();}
 void navigation_renew(std::uint32_t,std::uint32_t,const PageBinding &,bool admit=false);
 struct RootDraw {PointerSnapshot snapshot{};std::uint32_t context{},stack{},widget{};int slot=-1;} root_draw;
 struct MouseAdjustment { std::uint32_t owner{},header{},row{},mask{};std::uint64_t epoch{},frame{},viewport{};bool wide{}; int level=-1; RootTarget source{}; } mouse_adjustment,level_adjustment;
-void pointer_reset() { navigation_reset();root_draw={};mouse_adjustment={};level_adjustment={};pointer_draw={}; pointer_shown={}; pointer_surface=0; pointer_pending_draw=false; }
-bool pointer_take(unsigned &, bool &, int * = nullptr,int * = nullptr);
+void pointer_reset() { pointer_run={};pointer_shown_through=pointer_focus_frame=0;pointer_hover_selection.reset();navigation_reset();root_draw={};mouse_adjustment={};level_adjustment={};pointer_draw={}; pointer_shown={}; pointer_surface=0; pointer_pending_draw=false; }
+bool pointer_take(unsigned &, bool &, int * = nullptr,int * = nullptr, bool * = nullptr);
 bool root_source(std::uint32_t,const PageBinding &,unsigned,RootTarget &);
 struct HostState { HostView view; std::uint64_t epoch, completed; bool accepted; };
 HostState view() {
@@ -669,13 +676,18 @@ bool update_page(Cpu &c, const PageBinding &b) {
         put(h + 16, state.epoch); put(h + 24, std::uint64_t(0)); root(owner, h, b);
         c.r[2].sd[0] = 0; return true;
     }
+    // 11EDE4 returns 5 on ordinary idle updates when the selector has
+    // no pending confirm. Actual buttons and repeat counters still win.
+    const auto selector_result=c.r[2].d[0];
+    const bool original_input=(selector_result!=0 && selector_result!=5) ||
+        read<std::uint32_t>(b.input+8) || read<std::uint16_t>(b.input+26) || read<std::uint16_t>(b.input+30);
     if (phase == 1 && pointer_shown.owner==owner && pointer_shown.header==h) {
-        unsigned row=0;bool cancel=false;int step=0,level=-1;
-        if(c.r[2].d[0] || read<std::uint32_t>(b.input+8) || read<std::uint16_t>(b.input+26) || read<std::uint16_t>(b.input+30)) {
+        unsigned row=0;bool cancel=false, hover=false;int step=0,level=-1;
+        if(original_input) {
             pointer_revoke();desktop_input::pointer_bridge().clear();
-        } else if(pointer_take(row,cancel,&step,&level) && !cancel) {
+        } else if(pointer_take(row,cancel,&step,&level,&hover) && !cancel) {
             selected=row?std::uint16_t(row-1):6;put(owner+b.selected_offset,selected);
-            if(!row)c.r[2].sd[0]=1;
+            if(!row && !hover)c.r[2].sd[0]=1;
             else if(step)mouse_adjustment={owner,h,selected,step<0?128u:32u,state.epoch,ps2::frame_count(),pointer_draw.viewport,pointer_draw.wide};
             if(level>=0 && selected>=3 && selected<=4) {
                 mouse_adjustment.level=level;mouse_adjustment.source=pointer_draw.original[18+selected-3];
@@ -717,18 +729,20 @@ bool update_page(Cpu &c, const PageBinding &b) {
         // Parent must restore preview before withdrawing availability/reset.
         root(owner, h, b); return true;
     }
-    bool mouse=false, cancel=false;unsigned row=0;int mouse_step=1;
+    bool mouse=false, cancel=false, hover=false;unsigned row=0;int mouse_step=1;
     const bool pointer_owner=pointer_shown.owner==owner && pointer_shown.header==h;
     // Original selector repeats can move the row without a new button edge.
     // Keep their priority and discard the click instead of replaying it later.
-    const bool original_input=result || read<std::uint32_t>(b.input+8) ||
-        read<std::uint16_t>(b.input+26) || read<std::uint16_t>(b.input+30);
     if (pointer_owner && original_input) {
         pointer_revoke();desktop_input::pointer_bridge().clear();
     }
-    if (pointer_owner && !original_input && pointer_take(row,cancel,&mouse_step)) {
-        mouse=true;result=cancel?2:1;
+    if (pointer_owner && !original_input && pointer_take(row,cancel,&mouse_step,nullptr,&hover)) {
         if (!cancel) { selected=std::uint16_t(row);put(owner+b.selected_offset,selected); }
+        if (hover) {
+            at1_input_prompts::accepted_input(at1_input_prompts::Device::keyboard_mouse);
+            return true;
+        }
+        mouse=true;result=cancel?2:1;
     }
     if(state.view.section == Section::controls && state.view.key_capture)return true;
     // Apply a coordinate command already accepted for this picture first.
@@ -993,14 +1007,20 @@ static bool pc_edit_tile(char32_t scalar, at1::native_ui::Glyph &out) {
 }
 
 namespace {
+constexpr std::array<unsigned,4> value_panel_rows{0,1,2,5};
 std::uint32_t root_index(const PageBinding &b,unsigned slot) {
-    return slot<6?b.root_label_indices[slot]:slot<18?b.root_arrow_indices[slot-6]:b.root_meter_indices[slot-18];
+    if (slot<6) return b.root_label_indices[slot];
+    if (slot<18) return b.root_arrow_indices[slot-6];
+    if (slot<20) return b.root_meter_indices[slot-18];
+    return b.root_label_indices[value_panel_rows[slot-20]]+1;
 }
 bool root_source(std::uint32_t h,const PageBinding &b,unsigned slot,RootTarget &target) {
-    if(slot>=20 || root_index(b,slot)>=b.widget_bytes/48)return false;
+    if(slot>=20+value_panel_rows.size() || root_index(b,slot)>=b.widget_bytes/48)return false;
     const auto address=h+root_offset+root_index(b,slot)*48;
-    const auto *expected=slot<6?b.root_label_widgets.data()+slot*48:slot<18?b.root_arrow_widgets.data()+(slot-6)*48:b.root_meter_widgets.data()+(slot-18)*48;
-    const auto *descriptor=slot<6?b.root_label_sprites.data()+slot*20:slot<18?b.root_arrow_sprites.data()+(slot-6)*20:b.root_meter_sprites.data()+(slot-18)*180;
+    const auto record=b.widgets+root_index(b,slot)*48;
+    if (slot>=20 && (!span(record,48) || read<std::uint32_t>(record)!=ps2::load<std::uint32_t>(b.root_meter_widgets.data()))) return false;
+    const auto *expected=slot>=20 ? PS2_RAM+record : slot<6?b.root_label_widgets.data()+slot*48:slot<18?b.root_arrow_widgets.data()+(slot-6)*48:b.root_meter_widgets.data()+(slot-18)*48;
+    const auto *descriptor=slot<6?b.root_label_sprites.data()+slot*20:slot<18?b.root_arrow_sprites.data()+(slot-6)*20:b.root_meter_sprites.data()+(slot<20?slot-18:0)*180;
     auto widget=std::array<std::uint8_t,48>{};std::copy_n(expected,48,widget.begin());
     // Original preparation toggles arrow visibility. Only the selected row's
     // actually visible arrows may be admitted, never its hidden neighbours.
@@ -1034,7 +1054,7 @@ void root_list_step(Cpu &c,const PageBinding &b) {
     if(!p.owner || p.frame!=ps2::frame_count()+1 || c.r[29].d[0]!=root_draw.stack ||
        c.r[19].d[0]!=root_draw.context || c.r[28].d[0]!=b.global_pointer ||
        header(p.owner,b)!=p.header || read<std::uint32_t>(p.owner)!=p.header+root_offset)return;
-    for(unsigned i=0;i<20;++i)if(list==p.header+root_offset+root_index(b,i)*48) {
+    for(unsigned i=0;i<p.original.size();++i)if(list==p.header+root_offset+root_index(b,i)*48) {
         RootTarget target;if(!root_source(p.header,b,i,target))return;
         root_draw.snapshot.original[i]=target;root_draw.widget=list;root_draw.slot=int(i);return;
     }
@@ -1093,7 +1113,7 @@ void observe_root_meter(Cpu &c,const PageBinding &b,const screen_source::Draw &d
     // Only the central emitted packet from the actual nine-slice background.
     // The other eight slices, arbitrary scaled sprites and fill widths are not
     // a whole-volume range. Authenticate the full source descriptor family.
-    if(slot<18 || slot>=20 || !p.owner || p.frame!=ps2::frame_count()+1 || c.r[29].d[0]+2560!=root_draw.stack || c.r[16].d[0]!=root_draw.context ||
+    if(slot<18 || unsigned(slot)>=p.original.size() || !p.owner || p.frame!=ps2::frame_count()+1 || c.r[29].d[0]+2560!=root_draw.stack || c.r[16].d[0]!=root_draw.context ||
        c.r[28].d[0]!=b.global_pointer || header(p.owner,b)!=p.header ||
        read<std::uint32_t>(p.header+12)!=1 || read<std::uint32_t>(p.owner)!=p.header+root_offset ||
        !span(c.r[29].w[0],336) || read<std::uint64_t>(c.r[29].w[0]+96)!=0x120d88 ||
@@ -1103,6 +1123,17 @@ void observe_root_meter(Cpu &c,const PageBinding &b,const screen_source::Draw &d
     if(c.r[17].d[0]!=read<std::uint32_t>(root_draw.widget)+80)return;
     capture_root_source(unsigned(slot),draw,target);
     auto &out=root_draw.snapshot.original[slot];if(!out.shown)return;
+    if (slot>=20) {
+        // These four rows use the same type-11 nine-slice as the two meters.
+        // The body is the actual drawn center quad of the unselected or
+        // selected value panel. Its border and the adjacent arrows are separate.
+        const auto widget=root_draw.widget,sprite=read<std::uint32_t>(widget);
+        const auto width=std::int64_t(read<std::uint32_t>(widget+16))-read<std::uint16_t>(sprite+10)-read<std::uint16_t>(sprite+50);
+        const auto height=std::int64_t(read<std::uint32_t>(widget+20))-read<std::uint16_t>(sprite+12)-read<std::uint16_t>(sprite+132);
+        const auto &r=out.bounds16;
+        if (width<=0 || width>640 || height<=0 || height>448 || r[2]-r[0]!=width*16 || r[3]-r[1]!=height*16) out={};
+        return;
+    }
     const auto *layout=b.root_meter_layout.data()+4*(slot-18);
     // Admit only the fully open source size; animated scale is intentionally
     // non-interactive. The source-derived fill interval lies inside this packet.
@@ -1272,12 +1303,20 @@ int draw_native_list(Cpu &c, const PageBinding &b) {
         pointer_pending_draw=false;
         throw std::runtime_error("owned native System text submission refused");
     }
+    // Moving focus changes which arrows exist. Keep the page's unchanged
+    // row targets available while its newly focused picture is in flight.
+    const bool focus_moved=pointer_draw.selected!=pointer.selected &&
+        pointer_hover_selection==pointer.selected &&
+        std::equal(pointer.original.begin(),pointer.original.begin()+6,pointer_draw.original.begin()) &&
+        std::equal(pointer.original.begin()+18,pointer.original.end(),pointer_draw.original.begin()+18);
     const bool same=pointer_draw.section==pointer.section && pointer_draw.packs_available==pointer.packs_available && pointer_draw.controls_page==pointer.controls_page && pointer_draw.key_capture==pointer.key_capture && pointer_draw.walls_available==pointer.walls_available && pointer_draw.soundtrack_available==pointer.soundtrack_available &&
         pointer_draw.root==pointer.root && pointer_draw.owner==pointer.owner && pointer_draw.epoch==pointer.epoch &&
         pointer_draw.viewport==pointer.viewport && pointer_draw.wide==pointer.wide && pointer_draw.fullscreen==pointer.fullscreen &&
-        pointer_draw.bounds==pointer.bounds && pointer_draw.arrows==pointer.arrows && pointer_draw.arrow_row==pointer.arrow_row &&
-        pointer_draw.layout==pointer.layout && pointer_draw.selected==pointer.selected && pointer_draw.completed==pointer.completed &&
-        pointer_draw.text==pointer.text && pointer_draw.original==pointer.original;
+        pointer_draw.bounds==pointer.bounds && pointer_draw.layout==pointer.layout &&
+        pointer_draw.completed==pointer.completed && pointer_draw.text==pointer.text &&
+        (focus_moved || (pointer_draw.selected==pointer.selected && pointer_draw.original==pointer.original &&
+                         pointer_draw.arrows==pointer.arrows && pointer_draw.arrow_row==pointer.arrow_row));
+    if (focus_moved && same) pointer_focus_frame=pointer.frame;
     if (!same) {
         if (pointer_serial==UINT64_MAX) { pointer_reset();return 2; }
         ++pointer_serial;
@@ -1305,38 +1344,45 @@ bool pointer_live() {
         read<std::uint32_t>(p.owner)==p.header+(p.root?root_offset:child_offset);
 }
 namespace {
-bool pointer_matches(const PointerSnapshot &p) {
+bool pointer_matches(const PointerSnapshot &p, bool follow_hover=false) {
     if (!pointer_live() || p.generation!=pointer_draw.generation ||
         p.viewport!=pointer_draw.viewport || read<std::uint64_t>(p.header+24) ||
         !span(pointer_binding.fade,1) || read<std::uint8_t>(pointer_binding.fade)!=128) return false;
-    if(read<std::uint16_t>(p.owner+pointer_binding.selected_offset)!=p.selected || view().completed!=p.completed)return false;
+    const auto selected=read<std::uint16_t>(p.owner+pointer_binding.selected_offset);
+    const bool moved=selected!=p.selected;
+    if((moved && !(follow_hover && pointer_hover_selection==selected)) || view().completed!=p.completed)return false;
     if(!p.root && p.layout!=::at1::pc_settings::layout(view().view))return false;
     for(unsigned i=0;i<(p.root?1u:p.layout.count);++i)if(!std::equal(p.text[i].begin(),p.text[i].end(),
         PS2_RAM+p.header+strings_offset+(p.root?9:i+1)*string_bytes))return false;
     if (!p.root) {
         for(unsigned i=0;i<p.layout.count;++i)if(!child_chrome_at(p.header,i,child_plate(i,p.wide),false))return false;
-        if (p.arrow_row<rows) {
-            const auto selected=read<std::uint16_t>(p.owner+pointer_binding.selected_offset);
+        if (!moved && p.arrow_row<rows) {
             if (selected!=p.arrow_row || !child_adjustable(view().view,selected,false))return false;
             const auto plate=child_plate(selected,p.wide);
             if(!child_chrome_at(p.header,arrow_slot,child_arrow(plate,false,p.wide),true) ||
                !child_chrome_at(p.header,arrow_slot+1,child_arrow(plate,true,p.wide),true))return false;
         }
     }
-    if(p.root)for(unsigned i=0;i<20;++i)if(p.original[i].shown) {
+    if(p.root)for(unsigned i=0;i<p.original.size();++i)if(p.original[i].shown) {
+        if(moved && i>=6 && i<18)continue; // arrows are exclusive to the previously selected row
         RootTarget now;if(!root_source(p.header,pointer_binding,i,now) || now.source!=p.original[i].source)return false;
     }
     return true;
 }
-bool pointer_take(unsigned &row,bool &cancel,int *step,int *level) {
+bool pointer_take(unsigned &row,bool &cancel,int *step,int *level,bool *hover) {
+    if (hover) *hover=false;
     auto &bridge=desktop_input::pointer_bridge();const auto env=bridge.environment();
     const auto frame=ps2::frame_count();const auto p=pointer_shown;
     if (!pointer_surface) return false;
-    if (frame!=ps2::frames_run() || !pointer_matches(p) || !env.focused ||
-        env.widescreen!=p.wide || env.viewport_revision!=p.viewport || frame<p.frame || frame-p.frame>2) {
+    const auto displayed=bridge.displayed_source();
+    const bool shown=pointer_shown_through ? p.frame<=displayed && displayed<=pointer_shown_through
+                                         : frame>=p.frame && frame-p.frame<=2;
+    if (frame!=ps2::frames_run() || !pointer_matches(p,true) || !env.focused ||
+        env.widescreen!=p.wide || env.viewport_revision!=p.viewport || !shown) {
         pointer_revoke();bridge.clear();return false; // never replay a refused click later
     }
     desktop_input::PointerCommand cmd;
+    const bool same_selection=read<std::uint16_t>(p.owner+pointer_binding.selected_offset)==p.selected;
     while(bridge.take(frame,pointer_surface,cmd)) {
         if(cmd.action==desktop_input::PointerAction::position) {
             if(!p.root || !level || !cmd.gesture || cmd.target<4 || cmd.target>5)continue;
@@ -1354,10 +1400,22 @@ bool pointer_take(unsigned &row,bool &cancel,int *step,int *level) {
         const auto within=[&](const std::array<int,4> &r) {
             return ::at1::ui_coordinates::source::normalized_hit(cmd.x,cmd.y,r,pointer_units);
         };
-        if(cmd.action==desktop_input::PointerAction::activate && p.arrow_row<rows)
-            for(unsigned i=0;i<p.arrows.size();++i)if(within(p.arrows[i])) {
-                row=p.arrow_row;cancel=false;if(step)*step=i?1:-1;pointer_revoke();bridge.clear();return true;
+        const bool focus_only=cmd.action==desktop_input::PointerAction::hover;
+        if(focus_only && (!hover || p.key_capture))continue;
+        const auto select=[&](unsigned target,int direction) {
+            row=target;
+            cancel=false;
+            if(step)*step=focus_only?0:direction;
+            if(focus_only) {
+                *hover=true;
+                pointer_hover_selection=p.root?(target?target-1:6):target;
             }
+            else {pointer_revoke();bridge.clear();}
+            return true;
+        };
+        if((cmd.action==desktop_input::PointerAction::activate || focus_only) && same_selection && p.arrow_row<rows)
+            for(unsigned i=0;i<p.arrows.size();++i)
+                if(within(p.arrows[i]))return select(p.arrow_row,i?1:-1);
         for(unsigned i=0;i<(p.root?1u:p.layout.count);++i) if(within(p.bounds[i])) {
             const bool adjustment=cmd.action==desktop_input::PointerAction::increment || cmd.action==desktop_input::PointerAction::decrement;
             if(adjustment) {
@@ -1366,14 +1424,17 @@ bool pointer_take(unsigned &row,bool &cancel,int *step,int *level) {
                 if(command==Command::apply || command==Command::key_save)continue;
                 if(!adjustment_command(command) || !setting_enabled(command,p.fullscreen))continue;
             }
-            row=i;cancel=false;if(step)*step=cmd.action==desktop_input::PointerAction::decrement?-1:1;pointer_revoke();bridge.clear();return true;
+            return select(i,cmd.action==desktop_input::PointerAction::decrement?-1:1);
         }
-        if(p.root)for(unsigned i=0;i<18;++i)if(p.original[i].shown) {
+        if(p.root)for(unsigned i=0;i<p.original.size();++i)if(p.original[i].shown) {
+            if (!focus_only && i>=18 && i<20)continue; // meter presses use the displayed drag range
+            if(!same_selection && i>=6 && i<18)continue;
             const auto &r=p.original[i].bounds64;
             if(::at1::ui_coordinates::source::normalized_hit(cmd.x,cmd.y,r,64)) {
-                row=(i<6?i:(i-6)/2)+1;cancel=false;if(step)*step=cmd.action==desktop_input::PointerAction::decrement?-1:
-                    cmd.action==desktop_input::PointerAction::increment?1:i<6?0:(i%2?1:-1);
-                pointer_revoke();bridge.clear();return true;
+                const unsigned source_row=i<6?i:i<18?(i-6)/2:i<20?3+(i-18):value_panel_rows[i-20];
+                const int direction=cmd.action==desktop_input::PointerAction::decrement?-1:
+                    cmd.action==desktop_input::PointerAction::increment?1:i>=6 && i<18?(i%2?1:-1):0;
+                return select(source_row+1,direction);
             }
         }
     }
@@ -1384,13 +1445,39 @@ bool pointer_collect(std::uint64_t frame,std::uint64_t viewport,PointerSnapshot 
     const bool valid=pointer_pending_draw && pointer_draw.frame==frame && pointer_draw.viewport==viewport && pointer_matches(pointer_draw);
     pointer_pending_draw=false;if(valid)out=pointer_draw;return valid;
 }
-bool pointer_present(const PointerSnapshot &p,std::uint64_t surface) {
-    if(!surface || !pointer_matches(p))return false;
-    pointer_shown=p;pointer_surface=surface;
+void record_pointer_source(std::uint64_t frame,std::uint64_t viewport,bool viewport_matches) {
+    if (!viewport_matches || !pointer_pending_draw || pointer_draw.frame!=frame ||
+        pointer_draw.viewport!=viewport || !pointer_matches(pointer_draw)) {
+        pointer_run={};
+        return;
+    }
+    if (pointer_run.last+1!=frame || pointer_run.generation!=pointer_draw.generation)
+        pointer_run={frame,frame,pointer_draw.generation};
+    else pointer_run.last=frame;
+}
+std::uint64_t recover_pointer_source(std::uint64_t frame,std::uint64_t displayed,std::uint64_t viewport,PointerSnapshot &out) {
+    if (!pointer_run.first || frame<pointer_run.first || frame>pointer_run.last ||
+        displayed<pointer_run.first || displayed>pointer_run.last ||
+        pointer_draw.generation!=pointer_run.generation || viewport!=pointer_draw.viewport ||
+        !pointer_matches(pointer_draw,true)) return 0;
+    out=pointer_draw;
+    // The selected row's arrow pair is usable after its own picture is shown.
+    if (frame<pointer_focus_frame || displayed<pointer_focus_frame) {
+        std::fill(out.original.begin()+6,out.original.begin()+18,RootTarget{});
+        out.arrows={};
+        out.arrow_row=::at1::pc_settings::row_count;
+    }
+    out.frame=displayed;
+    return pointer_run.last;
+}
+bool pointer_present(const PointerSnapshot &p,std::uint64_t surface,std::uint64_t equivalent_through) {
+    if(!surface || !pointer_matches(p,equivalent_through!=0))return false;
+    if (!equivalent_through) pointer_hover_selection.reset();
+    pointer_shown=p;pointer_surface=surface;pointer_shown_through=equivalent_through;
     navigation_owner={p.owner,p.header,p.root?1u:2u,p.epoch,p.viewport,p.wide,p.section,p.packs_available,p.controls_page,p.key_capture};
     navigation_renew(p.owner,p.header,pointer_binding,true);return true;
 }
-void pointer_revoke(){pointer_shown={};pointer_surface=0;}
+void pointer_revoke(){pointer_shown_through=0;pointer_hover_selection.reset();pointer_shown={};pointer_surface=0;}
 void navigation_revoke(){navigation_reset();}
 void reset_pointer_timeline(){desktop_input::keyboard_navigation().revoke_context();pointer_reset();}
 

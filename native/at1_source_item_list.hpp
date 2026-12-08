@@ -42,12 +42,13 @@ bool read(Ram bytes, unsigned list, Snapshot &s, bool allow_empty=false) {
     s.mode=s16(ram,list+4); s.count=s16(ram,list+21550);
     if ((s.mode!=3 && s.mode!=4) || s.count<0 || (!allow_empty && s.count==0) || s.count>566) return false;
     const unsigned table=s.mode==3?0x4207b0:0x41f070;
+    // 142CA8 passes descriptor word +16 in a3 and word +8 on the stack.
     const unsigned stride=s.mode==3?4:5, highlight=s.mode==3?46:56;
     if (!ram.range(table,(highlight+10)*48) || ram.u32(g)!=table || ram.u32(g+12)!=10 ||
-        ram.u32(g+16)!=4 || ram.u32(g+20)!=stride || ram.u32(g+24)!=unsigned(s.count) ||
+        ram.u32(g+16)!=6 || ram.u32(g+20)!=stride || ram.u32(g+24)!=unsigned(s.count) ||
         ram.u32(g+28)!=unsigned(s16(ram,list+6)) || ram.u32(g+28)<1 ||
         ram.u32(g+28)>unsigned((20416-2304)/(std::max(s.count,1)*8)) || ram.u32(g+32)!=unsigned(s.mode) ||
-        ram.u32(g+36)!=list+2304 || ram.u32(g+40)!=6 || ram.u32(g+44)!=highlight ||
+        ram.u32(g+36)!=list+2304 || ram.u32(g+40)!=4 || ram.u32(g+44)!=highlight ||
         s16(ram,g+1082)!=s.count || s16(ram,g+1084)!=1 || s16(ram,g+1086)!=0 ||
         s16(ram,g+1090)!=std::min(s.count,10)) return false;
     s.scroll=s16(ram,g+1092); s.selected=s16(ram,g+1088);

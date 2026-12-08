@@ -274,7 +274,7 @@ bool Bridge::finish_draw(Ram r, Binding b, Snapshot &out) {
 Action Bridge::activate(Event e, const Snapshot &s, Binding live, Ram r, Update u, Environment env) {
     cancel();
     SelectorState current{};
-    if (e.kind!=EventKind::primary_down || !supported_ || pad_activity(u32(r,0xadea30),u32(r,0xadea28)) ||
+    if ((e.kind!=EventKind::primary_down && e.kind!=EventKind::move) || !supported_ || pad_activity(u32(r,0xadea30),u32(r,0xadea28)) ||
         !fresh(s,env) || e.frame!=s.frame || e.viewport_revision!=s.viewport.revision ||
         !state(r,live,current) || !list_equal(s,current) || !range(r,u.stack,48)) return {};
     const int ordinal=hit(s,e);
@@ -283,8 +283,11 @@ Action Bridge::activate(Event e, const Snapshot &s, Binding live, Ram r, Update 
     if (target ? (u.pc!=0x1e2704 || u.ring!=live.owner+target_offset || u32(r,u.stack+40)!=0x1cf874) :
                  (u.pc!=0x2b9df4 || u.ring!=live.owner+ring_offset || u32(r,u.stack+16)!=0x1d0704)) return {};
     const int command_id=target ? 0 : s.ids[ordinal];
-    pending_=s; pending_valid_=true; update_stack_=u.stack; pending_target_=ordinal;
-    return {ActionKind::confirm,ordinal,command_id,target ? 0x1e268cu : 0x2baa74u,u.ring,
+    const bool confirm = e.kind == EventKind::primary_down;
+    if (confirm) {
+        pending_=s; pending_valid_=true; update_stack_=u.stack; pending_target_=ordinal;
+    }
+    return {confirm ? ActionKind::confirm : ActionKind::focus,ordinal,command_id,target ? 0x1e268cu : 0x2baa74u,u.ring,
             target ? s.targets[ordinal].id : -1};
 }
 bool Bridge::cancel_input(const SelectorState &s, Binding live, Ram r, Update u, Environment env) {

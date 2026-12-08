@@ -2,6 +2,7 @@
 #include "at1_widescreen.hpp"
 #include "at1_inventory_quantity.hpp"
 #include "at1_crafting_pointer.hpp"
+#include "at1_ui_owner.hpp"
 #include "at1_encounter_hud.hpp"
 #include "at1_encounter_hud_qa.hpp"
 #include "at1_battle_numbers.hpp"
@@ -1522,6 +1523,18 @@ void spread_camp_footer(const Cpu &c,screen_source::Draw &draw) noexcept {
 }
 }
 
+void Patch::begin_title_rows(std::uint32_t object,bool press_start) noexcept {
+    title_press_start_=press_start;
+    title_object_=object;
+    title_row_mask_=0;
+    title_rows_={};
+}
+Patch::TitleRows Patch::finish_title_rows(std::uint32_t object) noexcept {
+    if (!object || object!=title_object_) return {};
+    title_object_=0;
+    const auto count=title_press_start_ ? 1u : ld32(object+2408);
+    return count && count<=4 && title_row_mask_==(1u<<count)-1 ? title_rows_ : TitleRows{};
+}
 void Patch::screen_draw(Cpu &c,std::uint32_t sprite,unsigned kind,screen_source::Draw &draw) {
     namespace hp=::at1::hud_source;
     namespace pg=::at1::presented_geometry;
@@ -1535,16 +1548,39 @@ void Patch::screen_draw(Cpu &c,std::uint32_t sprite,unsigned kind,screen_source:
     namespace title=at1_title_captions;
     if(kind==0 && sprite>=title::first_sprite &&
        sprite<title::first_sprite+title::captions.size()*title::sprite_stride &&
-       (sprite-title::first_sprite)%title::sprite_stride==0 && title::enabled()) {
+       (sprite-title::first_sprite)%title::sprite_stride==0 && (title_object_ || title::enabled())) {
         const auto sp=c.r[29].w[0];
-        if(title_sprite(sp,type0_descriptor(sp),sprite))
-            title::paint(c,(sprite-title::first_sprite)/title::sprite_stride,draw);
+        const auto descriptor=type0_descriptor(sp);
+        if(title_sprite(sp,descriptor,sprite)) {
+            const auto caption=(sprite-title::first_sprite)/title::sprite_stride;
+            if(title::enabled())title::paint(c,caption,draw);
+            // The root list draws each available action as a pair of sprite
+            // endpoints. Background title draws while a child is open use a
+            // different caller, including when they reuse the same records.
+            const bool start=!caption && title_press_start_ && ld32(sp+2432)==0x2d3580;
+            if(title_object_ && (start || (caption && !title_press_start_ && ld32(sp+2432)==0x2d358c))) {
+                const auto row=start ? 0u : (descriptor-0x42d8f0)/144;
+                if(row>=4 || (!start && ld32(title_object_+2392+4*row)!=(caption-1)/2) ||
+                   (title_row_mask_&(1u<<row))) {
+                    title_object_=0;
+                } else {
+                    namespace coord=::at1::ui_coordinates::source;
+                    const auto a=coord::gs_point(at1_ui_screen::xyz(draw.vertices[0]));
+                    const auto b=coord::gs_point(at1_ui_screen::xyz(draw.vertices[1]));
+                    if (a.x<b.x && a.y<b.y) {
+                        title_rows_[row]={a.x,a.y,b.x,b.y};
+                        title_row_mask_|=1u<<row;
+                    }
+                }
+            }
+        }
     }
     for(const auto &v:std::span{draw.vertices}.first(2)) {
         if(kind==3)(void)category_arrow_xyz(c,at1_ui_screen::xyz(v));
         else if(kind!=7)(void)party_panel_xyz(c,sprite,at1_ui_screen::xyz(v));
     }
-    if(compose_ui() && field_menu_plate(c.r[29].w[0],sprite,kind)) {
+    const bool menu_plate=field_menu_plate(c.r[29].w[0],sprite,kind);
+    if(compose_ui() && menu_plate) {
         const int offset=::at1::ui_coordinates::source::left_dock_delta()*16;
         for(auto &vertex:std::span{draw.vertices}.first(draw.count))
             vertex.x=std::uint32_t(int(vertex.x)+offset);
@@ -1564,8 +1600,15 @@ void Patch::screen_draw(Cpu &c,std::uint32_t sprite,unsigned kind,screen_source:
     // The slot list owns its continuation sprite. It is not interactive
     // geometry for a menu pointer roster or a window-edge HUD image.
     if(advance && memory_card_advance(sp))return;
-    if(pg::active && pg::active.identity.source==draw.frame) {
+    // Each menu row draws the same type-25 backing plate. Its stretched
+    // middle is visible in both layouts, including when the outer cap clips.
+    const bool main_menu=pg::active.identity.owner==unsigned(at1_desktop_pointer::Owner::main_menu);
+    const bool row_body=menu_plate && kind==1 && sprite==0x412234;
+    if(pg::active && pg::active.identity.source==draw.frame && (!main_menu || row_body)) {
         const auto ordinal=pg::issue();
+        // 1163B0 saves the row loop's $s1 at list_sp+8. The type-1 writer
+        // and widget have 160- and 2224-byte frames below that list.
+        if(main_menu && ld32(sp+160+2224+8)!=ordinal) {pg::reject();return;}
         if(ordinal>=hp::capacity) {pg::reject();draw.hud.reset();return;}
         source_pair(c,draw,hp::Family::pointer_group);
         if(!draw.hud) {pg::reject();return;}

@@ -476,9 +476,10 @@ void retained_pointer_geometry_pixels() {
     batch.prims=prim.data();batch.prim_count=2;batch.materials={&material,1};
     batch.color_resource=fixture_color;batch.depth_resource=fixture_depth;
     batch.width=640;batch.height=448;batch.color_format=1;batch.depth_format=0x3a;batch.maxx=639;batch.maxy=447;
+    bool wide_source=true,classic_ui_source=false;
     const auto select=[&](std::uint64_t source) {
-        scene_finish_hud(hud::seal_roster(source),true);
-        need(scene_picture({fixture_color,640,448,source},true,true).width==width,
+        scene_finish_hud(hud::seal_roster(source),wide_source);
+        need(scene_picture({fixture_color,640,448,source,false,classic_ui_source},wide_source,true).width==width,
              "pointer source selects a native color");
         auto sealed=scene_seal_texture(nullptr,nullptr);
         need(bool(sealed),"pointer source has an immutable texture lease");
@@ -562,6 +563,16 @@ void retained_pointer_geometry_pixels() {
     const auto replaced=select(frame+10);
     need(!replaced.geometry && pixel(replaced)==replacement && pixel(fresh)==fill,
          "new RGB producer revokes only the new image receipt and keeps the held pixels");
+    // Ordinary 4:3 UI has no wide source classification. The selected classic
+    // bank still owns its painted rows, except when a movie packet is shown.
+    scene_reset();scene_extent(width,height,640,448,false);
+    initialize_fixture_target(s);
+    wide_source=false;classic_ui_source=true;
+    const auto classic=draw(frame+11);
+    need(classic.geometry && classic.geometry->bounds[0].contains(200.*65536./640,136.*65536./448),
+         "confirmed classic UI projects its painted row in the original chart");
+    classic_ui_source=false;
+    need(!select(frame+12).geometry,"classic movie scanout cannot expose retained menu geometry");
     pg::cancel();
     std::puts("PASS retained pointer geometry: six held sources, source eviction, exact pixels, depth fork and color-write revoke");
 }

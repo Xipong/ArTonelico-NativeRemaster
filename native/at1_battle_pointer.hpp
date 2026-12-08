@@ -95,7 +95,7 @@ public:
     bool body_enter(std::span<const std::uint8_t>, BodyEnter);
     bool body_draw(std::span<const std::uint8_t>, BodyDraw);
     bool finish_draw(std::span<const std::uint8_t>, Binding, Snapshot &out);
-    // One host activation on button-down, bound to the image it actually hit.
+    // Hover and click both resolve the displayed target. Only a click arms the selector.
     Action activate(Event, const Snapshot &presented, Binding live,
                     std::span<const std::uint8_t>, Update, Environment);
     bool cancel_input(const SelectorState &, Binding, std::span<const std::uint8_t>, Update, Environment);

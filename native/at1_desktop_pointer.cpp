@@ -53,6 +53,27 @@ unsigned u16(std::span<const std::uint8_t> r, std::uint32_t a) {
 bool native_pad_activity(std::span<const std::uint8_t> ram) {
     return at1_pointer::pad_activity(u32(ram,0xadea30),u32(ram,0xadea28));
 }
+using desktop_input::PointerAction;
+bool selects_row(PointerAction action) {
+    return action == PointerAction::hover || action == PointerAction::activate;
+}
+
+// A motion performs the selector's focus step only. A click independently
+// resolves its own position and must pass the bridge's normal release check.
+template<class Snapshot, class Resolve>
+auto row_action(const desktop_input::PointerCommand &command, const Snapshot &image, Resolve resolve) {
+    using Kind = at1_pointer::EventKind;
+    using Action = decltype(resolve(at1_pointer::Event{}));
+    if (!selects_row(command.action) || command.x < 0 || command.x >= 65536 ||
+        command.y < 0 || command.y >= 65536) return Action{};
+    const bool hovering = command.action == PointerAction::hover;
+    at1_pointer::Event event{hovering ? Kind::move : Kind::primary_down,
+        double(command.x), double(command.y), image.frame, image.viewport.revision};
+    const auto focus = resolve(event);
+    if (hovering || focus.kind != at1_pointer::ActionKind::focus) return focus;
+    event.kind = Kind::primary_up;
+    return resolve(event);
+}
 // Resolve a burst against one immutable presented list before changing it.
 // A click/cancel at the head is a barrier: it must never be replayed against
 // rows shifted by the wheel. The checked setter commits only the final focus.
@@ -364,15 +385,19 @@ void Coordinator::title_observe(Cpu &c,std::uint32_t pc,std::span<const std::uin
     }
     if(pc!=0x2d358c)frame_boundary(ram);
     if(pc==0x2d3504) {
-        title_evidence_.clear_candidate();const auto binding=title_binding(ram);
+        title_evidence_.clear_candidate();
+        at1_widescreen::session().begin_title_rows(0);
+        const auto binding=title_binding(ram);
         if(owner_==Owner::title&&binding.object&&c.r[5].w[0]==binding.object&&c.r[31].w[0]==0x13cd50&&std::uint64_t(sp)+48==binding.object) {
             title_evidence_.begin(binding,sp);
+            at1_widescreen::session().begin_title_rows(binding.object,binding.phase==1);
         }
     } else if(pc==0x2d358c) {
         const auto binding=title_binding(ram);
         if(owner_==Owner::title&&binding.object&&title_evidence_.candidate()==binding&&c.r[16].w[0]==binding.object&&
            std::uint64_t(sp)+32==title_evidence_.marker()&&u32(ram,sp+16)==0x13cd50) {
             title_evidence_.collect(binding,collection_token_);
+            title_collected_={binding,at1_widescreen::session().finish_title_rows(binding.object),binding.phase==1 ? 1u : u32(ram,binding.object+2408)};
         }
         title_evidence_.clear_candidate();
     }
@@ -751,6 +776,29 @@ void Coordinator::movie_observe(Cpu &c,std::uint32_t pc,std::span<const std::uin
         movie_evidence_.clear_candidate();
     }
 }
+void Coordinator::capture_extra_popup(const Cpu &c, std::span<const std::uint8_t> ram) {
+    const auto binding = extra_evidence_.candidate();
+    const auto widget = binding.object + 1452;
+    const auto sp = c.r[29].w[0];
+    const auto table = u32(ram, widget);
+    if (!binding.object || binding != extra_binding(ram) || c.r[16].w[0] != widget ||
+        std::uint64_t(sp) + 176 != binding.object || u32(ram, sp + 88) != 0x2d41b4 ||
+        c.r[17].w[0] != 7 || ram[widget + 1070] != 128 || u32(ram, widget + 1076) != 0x3f800000) return;
+    // 2BEC78 measures the native row template into its stack, then repeats
+    // that measurement at widget X, Y+i*pitch. The art ends before the gap.
+    const int x = int(u32(ram, widget + 4)), y = int(u32(ram, widget + 8));
+    const int width = int(u32(ram, table + 16)), height = int(u32(ram, table + 20));
+    const int pitch = int(std::int16_t(u16(ram, sp + 6))) + 1;
+    if (u16(ram, sp) || u16(ram, sp + 2) || width <= 0 || width > 640 ||
+        height <= 0 || height > 448 || u16(ram, sp + 4) != unsigned(width) ||
+        pitch != height + 1 || x < 0 || x > 640 - width || y < 0 || y > 448 - 6*pitch - height) return;
+    extra_popup_.binding = binding;
+    for (unsigned i = 0; i < extra_popup_.rows.size(); ++i) {
+        const int top = y + int(i)*pitch;
+        extra_popup_.rows[i] = {x,top,x+width,top+height};
+        extra_popup_.flags[i] = ram[widget + 28 + i];
+    }
+}
 void Coordinator::extra_observe(Cpu &c,std::uint32_t pc,std::span<const std::uint8_t> ram) {
     const auto sp=c.r[29].w[0];
     if(pc==0x2d438c) {
@@ -774,6 +822,7 @@ void Coordinator::extra_observe(Cpu &c,std::uint32_t pc,std::span<const std::uin
     }
     if(pc!=0x2d41b4)frame_boundary(ram);
     if(pc==0x2d4168) {
+        extra_popup_={};
         extra_evidence_.clear_candidate();const auto b=extra_binding(ram);
         if(owner_==Owner::title_extra&&b.object&&c.r[5].w[0]==b.object&&c.r[31].w[0]==0x13cd50&&std::uint64_t(sp)+48==b.object){extra_evidence_.begin(b,sp);}
     } else if(pc==0x2d41b4) {
@@ -1259,9 +1308,11 @@ void Coordinator::refresh(std::span<const std::uint8_t> ram, bool start_collecti
         else {extra_navigation_={};desktop_input::keyboard_navigation().revoke();}
     }
     if(next==Owner::title && title_navigation_.generation) {
-        if(title_navigation_==title && desktop_input::keyboard_navigation().active(frame_,env))
+        if(title_navigation_!=title) {
+            title_navigation_={};desktop_input::keyboard_navigation().revoke();
+            transport_.clear();visible_geometry_.reset();
+        } else if(desktop_input::keyboard_navigation().active(frame_,env))
             desktop_input::keyboard_navigation().publish(frame_,environment_.revision());
-        else {title_navigation_={};desktop_input::keyboard_navigation().revoke();}
     }
     if(next==Owner::save_slots && save_navigation_.generation) {
         if(save_navigation_==save && desktop_input::keyboard_navigation().active(frame_,env))
@@ -1306,7 +1357,7 @@ void Coordinator::refresh(std::span<const std::uint8_t> ram, bool start_collecti
         const auto x_scale=environment_.wide_layout() ? ::at1::camera::active_x_scale() : ::at1::camera::classic_x_scale;
         dialogue_.set_context({slot,generation,epoch_,environment_.revision(),true,x_scale});
     } else dialogue_.set_context({});
-    const bool geometry=next==Owner::shop || next==Owner::choice || next==Owner::main_menu ||
+    const bool geometry=next==Owner::title || next==Owner::title_extra || next==Owner::shop || next==Owner::choice || next==Owner::main_menu ||
         next==Owner::items || next==Owner::items_confirmation || next==Owner::items_target ||
         next==Owner::recipe || next==Owner::dialogue;
     if (geometry) ::at1::presented_geometry::begin({collection_token_,epoch_,environment_.revision(),0,std::uint32_t(next)},
@@ -1314,9 +1365,53 @@ void Coordinator::refresh(std::span<const std::uint8_t> ram, bool start_collecti
     else ::at1::presented_geometry::cancel();
 }
 void Coordinator::publish_surface(desktop_input::Surface surface) {
+    switch (owner_) {
+    case Owner::main_menu:
+    case Owner::choice:
+    case Owner::items:
+    case Owner::items_confirmation:
+    case Owner::recipe:
+    case Owner::battle:
+        surface.can_hover = true;
+        break;
+    case Owner::items_target:
+        surface.can_hover = item_target_presented_.phase == 0;
+        break;
+    case Owner::shop:
+        surface.can_hover = shop_presented_valid_ || shop_confirm_presented_valid_;
+        break;
+    default:
+        break;
+    }
     const bool current=visible_geometry_ && visible_geometry_->identity.source==surface.frame &&
         visible_geometry_->identity.epoch==epoch_ && visible_geometry_->identity.owner==std::uint32_t(owner_);
     transport_.publish(surface,current?visible_geometry_:desktop_input::GeometryReceipt{});
+}
+bool Coordinator::recover_system(std::uint64_t source,bool viewport_matches) {
+    if (owner_!=Owner::pc_page || !viewport_matches) return false;
+    at1_system_menu::PointerSnapshot pc;
+    const auto through=at1_system_menu::recover_pointer_source(source,transport_.displayed_source(),environment_.revision(),pc);
+    if (!through) return false;
+    present_system(pc,true,through);
+    return true;
+}
+void Coordinator::present_system(const at1_system_menu::PointerSnapshot &pc,bool viewport_matches,std::uint64_t equivalent_through) {
+    if(pc_presented_generation_!=pc.generation) {
+        if(!serial(menu_surface_))return;
+    }
+    if(!at1_system_menu::pointer_present(pc,menu_surface_,equivalent_through)){revoke_presented();return;}
+    pc_presented_generation_=pc.generation;
+    if (!viewport_matches) { at1_system_menu::pointer_revoke();transport_.clear();return; }
+    desktop_input::Surface surface{desktop_input::SurfaceKind::menu,menu_surface_,pc.frame,false,!pc.root,
+        !pc.root || std::any_of(pc.original.begin(),pc.original.end(),[](const auto &t){return t.shown;})};
+    surface.can_hover=true;
+    surface.equivalent_through=static_cast<std::uint32_t>(std::min<std::uint64_t>(equivalent_through,UINT32_MAX));
+    if(pc.root)for(unsigned i=0;i<2;++i)if(pc.original[18+i].shown) {
+        const auto &r=pc.original[18+i].bounds64;
+        surface.drag_owner=epoch_;
+        surface.drag_regions[i]={4+i,::at1::ui_coordinates::source::normalized_bounds(r,64)};
+    }
+    publish_surface(surface);
 }
 bool Coordinator::image_fresh(std::uint64_t source) const {
     if(frame_<source)return false;
@@ -1327,7 +1422,7 @@ bool Coordinator::image_fresh(std::uint64_t source) const {
     return age<=2 || age-2<=transport_.source_history_ticks(source);
 }
 bool Coordinator::same_geometry_actions(const MenuActions &a,const MenuActions &b) {
-    if (a.epoch!=b.epoch || a.owner!=b.owner) return false;
+    if (a.epoch!=b.epoch || a.owner!=b.owner || a.viewport_matches!=b.viewport_matches) return false;
     return std::visit([&](const auto &left) {
         using T = std::decay_t<decltype(left)>;
         const auto &right = std::get<T>(b.data);
@@ -1342,6 +1437,13 @@ bool Coordinator::same_geometry_actions(const MenuActions &a,const MenuActions &
                 left.items_tabs_valid==right.items_tabs_valid &&
                 (!(left.items_list_valid||left.items_empty_valid) || at1_items_pointer::same_surface(left.items,right.items)) &&
                 (!left.items_tabs_valid || at1_items_categories::same_surface(left.item_tabs,right.item_tabs));
+        } else if constexpr (std::is_same_v<T, ExtraPopup>) {
+            return left.binding == right.binding && left.flags == right.flags &&
+                std::equal(left.rows.begin(), left.rows.end(), right.rows.begin(), [](auto x, auto y) {
+                    return x.left==y.left && x.right==y.right && x.top==y.top && x.bottom==y.bottom;
+                });
+        } else if constexpr (std::is_same_v<T, TitleActions>) {
+            return left==right;
         } else if constexpr (std::is_same_v<T, at1_dialogue_pointer::Snapshot>) {
             return left.context == right.context && left.rect == right.rect &&
                 left.text == right.text && left.identity == right.identity;
@@ -1366,7 +1468,15 @@ void Coordinator::publish_geometry(const MenuActions &s) {
         geometry_author_=std::move(author);
         source.actions=geometry_author_;source.actions_revision=geometry_actions_revision_;
         const auto add=[&](auto r) {pg::add(source,{r.left,r.top,r.right,r.bottom});};
-        if (s.owner==Owner::shop) {
+        if (s.owner==Owner::title_extra) {
+            for (const auto &row : std::get<ExtraPopup>(s.data).rows) add(row);
+        } else if (s.owner==Owner::title) {
+            const auto &ui=std::get<TitleActions>(s.data);
+            for(unsigned i=0;i<ui.count;++i) {
+                const auto r=ui.rows[i];
+                source.bounds[source.count++]={r.left,r.top,r.right,r.bottom};
+            }
+        } else if (s.owner==Owner::shop) {
             const auto &ui = std::get<ShopActions>(s.data);
             if(ui.shop_valid)for(const auto &r:ui.shop.rows)if(r.ordinal>=0)add(r.rect);
             if(ui.quantity_valid)add(ui.quantity.panel);
@@ -1376,6 +1486,7 @@ void Coordinator::publish_geometry(const MenuActions &s) {
             for(int i=0;i<ui.count && i<int(ui.items.size());++i)add(ui.items[i].rect);
         } else if (s.owner==Owner::main_menu) {
             const auto &ui = std::get<at1_crafting_pointer::Snapshot>(s.data);
+            if (pg::parts!=static_cast<unsigned>(ui.count)) return;
             source.left_docked=true;
             for(int i=0;i<ui.count && i<int(ui.items.size());++i)add(ui.items[i].rect);
         } else if (s.owner==Owner::items) {
@@ -1401,9 +1512,21 @@ void Coordinator::publish_geometry(const MenuActions &s) {
 }
 void Coordinator::flush(std::span<const std::uint8_t> ram) {
     presentation_.drain([&](auto ready) {
-    for (auto &[source, result] : ready) {
-        auto &s = *source;
-        if (!result.success || s.epoch != epoch_ || s.owner != owner_) continue;
+    for (auto &[source, result, frame] : ready) {
+        if (!result.shown || (source && (source->epoch != epoch_ || source->owner != owner_))) continue;
+        if (owner_==Owner::pc_page && recover_system(frame,result.viewport_matches)) continue;
+        Submitted displayed(frame);
+        if (!source) {
+            const auto &image=result.geometry;
+            if (!result.viewport_matches || !image || !image->actions || image->identity.epoch!=epoch_ ||
+                image->identity.owner!=std::uint32_t(owner_) || !transport_.image_current(image)) {
+                if (visible_geometry_ && !transport_.image_current(visible_geometry_)) revoke_presented();
+                continue;
+            }
+            displayed.epoch=epoch_;
+            displayed.owner=owner_;
+        }
+        auto &s = source ? *source : displayed;
         const bool viewport_matches = s.viewport_matches && result.viewport_matches;
         auto geometry = std::move(result.geometry);
         if (geometry && geometry->actions && geometry->identity.source<=s.frame &&
@@ -1423,17 +1546,20 @@ void Coordinator::flush(std::span<const std::uint8_t> ram) {
                         ui.shop.viewport = ui.quantity.viewport = ui.shop_confirmation.viewport = viewport;
                     } else if constexpr (std::is_same_v<T, ItemsActions>) {
                         ui.items.viewport = ui.item_tabs.viewport = viewport;
-                    } else if constexpr (!std::is_same_v<T, at1_dialogue_pointer::Snapshot>) {
+                    } else if constexpr (!std::is_same_v<T, at1_dialogue_pointer::Snapshot> && !std::is_same_v<T,TitleActions>) {
                         ui.viewport = viewport;
                     }
                 }, std::get<MenuActions>(s.data).data);
             } else geometry.reset();
         } else geometry.reset();
+        if (!source && (!geometry || !std::get<MenuActions>(s.data).viewport_matches)) continue;
         visible_geometry_=geometry;
         if (owner_==Owner::field) {
             auto *field = std::get_if<at1_field_pointer::Image>(&s.data);
             const auto playout_ticks=transport_.source_history_ticks(s.frame);
-            if (!field || frame_<s.frame || frame_-s.frame>2+playout_ticks || !viewport_matches ||
+            if (frame_>=s.frame && frame_-s.frame>2+playout_ticks && !transport_.field_scene_current(s.frame))
+                continue; // An older completion cannot revoke the visible field or a walk in progress.
+            if (!field || frame_<s.frame || !viewport_matches ||
                 !field_unblocked(ram) || field->frame!=s.frame ||
                 field->viewport!=environment_.revision() || field->wide!=environment_.wide_layout() ||
                 !field_.matches(*field,ram)) {
@@ -1441,7 +1567,6 @@ void Coordinator::flush(std::span<const std::uint8_t> ram) {
                 field_.revoke_picture();
                 continue;
             }
-            field->playout_ticks=playout_ticks;
             field_.remember(*field);
             desktop_input::Surface field_surface{desktop_input::SurfaceKind::menu,epoch_,s.frame,false,true};
             field_surface.scene_pointer=desktop_input::ScenePointer::field;
@@ -1481,34 +1606,47 @@ void Coordinator::flush(std::span<const std::uint8_t> ram) {
         } else if (owner_ == Owner::movie_theater) {
             publish_keyboard(movie_navigation_, movie_binding(ram));
         } else if (owner_ == Owner::title_extra) {
-            publish_keyboard(extra_navigation_, extra_binding(ram));
+            const auto live = extra_binding(ram);
+            const auto *actions = std::get_if<MenuActions>(&s.data);
+            if (!actions) {
+                publish_keyboard(extra_navigation_, live);
+            } else if (std::get<ExtraPopup>(actions->data).binding == live) {
+                extra_navigation_ = live;
+                desktop_input::keyboard_navigation().publish(frame_, environment_.revision());
+                if (geometry && viewport_matches) {
+                    menu_surface_ = geometry->actions_revision;
+                    desktop_input::Surface surface{desktop_input::SurfaceKind::menu,menu_surface_,s.frame};
+                    surface.can_hover = true;
+                    publish_surface(surface);
+                } else transport_.clear();
+            } else revoke_presented();
         } else if (owner_ == Owner::title) {
-            publish_keyboard(title_navigation_, title_binding(ram));
+            const auto *actions=std::get_if<MenuActions>(&s.data);
+            const auto binding=actions ? std::get<TitleActions>(actions->data).binding : std::get<KeyboardMenuBinding>(s.data);
+            if (binding!=title_binding(ram)) { revoke_presented(); continue; }
+            title_navigation_=binding;
+            const bool start=binding.phase==1;
+            if (!start) desktop_input::keyboard_navigation().publish(frame_,environment_.revision());
+            if (actions && geometry) {
+                menu_surface_=geometry->actions_revision;
+                // The original Press Start callback accepts Circle. Its single
+                // caption uses the generation-checked, one-shot confirm pulse.
+                const auto kind=start ? desktop_input::SurfaceKind::dialogue : desktop_input::SurfaceKind::menu;
+                desktop_input::Surface surface{kind,menu_surface_,s.frame,start};
+                surface.can_hover=!start;
+                publish_surface(surface);
+            } else transport_.clear();
         } else if (owner_ == Owner::save_slots) {
             publish_keyboard(save_navigation_, save_binding(ram));
         } else if (owner_==Owner::pc_page) {
-            const auto &pc = std::get<at1_system_menu::PointerSnapshot>(s.data);
-            if(pc_presented_generation_!=pc.generation) {
-                if(!serial(menu_surface_))return;
-            }
-            if(!at1_system_menu::pointer_present(pc,menu_surface_)){revoke();continue;}
-            pc_presented_generation_=pc.generation;
-            if (!viewport_matches) { at1_system_menu::pointer_revoke();transport_.clear();continue; }
-            desktop_input::Surface surface{desktop_input::SurfaceKind::menu,menu_surface_,s.frame,false,!pc.root,
-                !pc.root || std::any_of(pc.original.begin(),pc.original.end(),[](const auto &t){return t.shown;})};
-            if(pc.root)for(unsigned i=0;i<2;++i)if(pc.original[18+i].shown) {
-                const auto &r=pc.original[18+i].bounds64;
-                surface.drag_owner=epoch_;
-                surface.drag_regions[i]={4+i,::at1::ui_coordinates::source::normalized_bounds(r,64)};
-            }
-            publish_surface(surface);
+            present_system(std::get<at1_system_menu::PointerSnapshot>(s.data),viewport_matches,0);
         } else if (native_menu_spec(owner_)!=nullptr) {
             const auto *shop = owner_ == Owner::shop
                 ? &s.template menu<ShopActions>() : nullptr;
             const auto &binding = shop ? shop->equipment : std::get<KeyboardMenuBinding>(s.data);
             if (!(binding == keyboard_menu_binding(ram))) continue;
             if(shop) {
-                const bool confirmation=shop->shop_confirmation_valid && geometry && viewport_matches && shop->shop_confirmation.binding==shop_confirmation_binding(ram) && at1_shop_pointer::confirmation_matches(ram,shop->shop_confirmation,shop->shop_confirmation.selected);
+                const bool confirmation=shop->shop_confirmation_valid && geometry && viewport_matches && shop->shop_confirmation.binding==shop_confirmation_binding(ram) && at1_shop_pointer::confirmation_rows_match(ram,shop->shop_confirmation);
                 if(confirmation!=shop_confirm_presented_valid_ || (confirmation&&!at1_shop_pointer::same_confirmation(shop_confirm_presented_,shop->shop_confirmation))){
                     transport_.clear();shop_confirm_pending_=-1;if(!serial(menu_surface_))return;
                 }
@@ -1662,9 +1800,14 @@ bool Coordinator::field_unblocked(std::span<const std::uint8_t> ram) const {
     const auto c=choice_.binding();
     if(c.generation&&c.group>=0&&range(ram,c.descriptor,1111)&&ram[c.descriptor+1110])return false;
     constexpr auto b=at1_dialogue_pointer::base;
-    // Suppress even source transitions that have not reached a clickable
-    // dialogue state. Modal owners never share the field command queue.
-    return range(ram,b,2420)&&!ram[b+2410];
+    if (!range(ram,b,2420)) return false;
+    if (!ram[b+2410]) return true;
+    // The dialogue input mode survives both the last balloon and a pool
+    // reset. Only an assigned current index or a live slot still owns it.
+    if (u16(ram,b+2400)!=0xffff) return false;
+    for (unsigned i=0;i<5;++i)
+        if (u16(ram,b+i*at1_dialogue_pointer::stride)!=0xffff) return false;
+    return true;
 }
 void Coordinator::field_observe(Cpu &c,std::uint32_t pc,std::span<std::uint8_t> ram) {
     if(!field_enabled_)return;
@@ -1801,6 +1944,7 @@ void Coordinator::before_instruction(Cpu &c, std::uint32_t pc, std::span<const s
         choice_.before_instruction(c,pc,ram);
         frame_boundary(ram);
     }
+    if (pc==0x2bee10 && owner_==Owner::title_extra) capture_extra_popup(c, ram);
     if (pc==0x2bee10 && owner_==Owner::choice) {
         choice_collected_valid_=choice_bridge_.capture(ram,choice_.binding(),
             {pc,c.r[16].w[0],c.r[29].w[0],collection_token_},{0,0,65536,65536,environment_.revision()},choice_collected_);
@@ -1968,7 +2112,7 @@ void Coordinator::battle_observe(Cpu &c, at1_battle_pointer::Seam seam, std::spa
         desktop_input::PointerCommand command{};
         for (unsigned n=0;n!=16 && transport_.take(frame_,menu_surface_,command);++n) {
             battle_.cancel();
-            if ((command.action!=desktop_input::PointerAction::activate && command.action!=desktop_input::PointerAction::cancel && command.action!=desktop_input::PointerAction::increment && command.action!=desktop_input::PointerAction::decrement) || command.x<0 || command.x>=65536 ||
+            if ((!selects_row(command.action) && command.action!=desktop_input::PointerAction::cancel && command.action!=desktop_input::PointerAction::increment && command.action!=desktop_input::PointerAction::decrement) || command.x<0 || command.x>=65536 ||
                 command.y<0 || command.y>=65536) continue;
             const auto found=battle_acked_.find([&](const auto &s) {
                 return s.frame && s.frame==command.presented_frame && s.binding==b;
@@ -1992,9 +2136,10 @@ void Coordinator::battle_observe(Cpu &c, at1_battle_pointer::Seam seam, std::spa
                 }
                 continue;
             }
-            const bp::Event event{bp::EventKind::primary_down,double(command.x),double(command.y),image.frame,environment_.revision()};
+            const bp::Event event{command.action == PointerAction::hover ? bp::EventKind::move : bp::EventKind::primary_down,
+                double(command.x),double(command.y),image.frame,environment_.revision()};
             const auto action=battle_.activate(event,image,b,ram,update,environment);
-            if (action.kind!=bp::ActionKind::confirm || action.ordinal<0 || action.ordinal>=image.count) continue;
+            if (action.kind==bp::ActionKind::none || action.ordinal<0 || action.ordinal>=image.count) continue;
             if (target ? (action.command_id!=0 || action.setter_pc!=0x1e268c || action.ring!=b.owner+bp::target_offset ||
                           action.target_id<0 || action.target_id!=image.targets[action.ordinal].id) :
                          (action.setter_pc!=0x2baa74 || action.ring!=w || action.command_id!=image.ids[action.ordinal] ||
@@ -2004,7 +2149,7 @@ void Coordinator::battle_observe(Cpu &c, at1_battle_pointer::Seam seam, std::spa
                                          kernel::set_battle_pointer_focus(c,0x2b9df4,w,action.ordinal);
                 if (!done) { revoke(); return; }
             } catch (...) { revoke(); throw; } // preserve the native fatal/unwind state
-            battle_pending_=true;
+            battle_pending_=action.kind==bp::ActionKind::confirm;
             return; // original command/target selector and its native consumer run next
         }
     }
@@ -2062,6 +2207,8 @@ void Coordinator::recipe_observe(Cpu &c, at1_recipe_pointer::Seam seam, std::spa
         } else if (seam==Seam::row_rendered && range(ram,sp,2288) &&
                    u32(ram,sp+2216)==0x1163f4 && u32(ram,sp+2232)==g && u32(ram,sp+2256)==0x1425fc) {
             const bool captured=items_.row_draw(ram,{0x117e68,sp,c.r[21].w[0]});
+            // The empty placeholder can draw a highlight without an item target.
+            if (!captured && items_.empty_active(ram)) return;
             if(!captured || (environment_.wide_layout() && !at1_widescreen::session().consume_list_row(
                 u32(ram,sp+1720),u32(ram,sp+1696),u32(ram,sp+1700),u32(ram,sp+1704),20*16)))
                 ::at1::presented_geometry::reject();
@@ -2118,15 +2265,14 @@ void Coordinator::recipe_observe(Cpu &c, at1_recipe_pointer::Seam seam, std::spa
                 }
                 continue;
             }
-            if (command.action!=desktop_input::PointerAction::activate || command.x<0 || command.x>=65536 ||
-                command.y<0 || command.y>=65536) { recipe_.cancel(); continue; }
-            at1_pointer::Event e{at1_pointer::EventKind::primary_down,double(command.x),double(command.y),recipe_presented_.frame,environment_.revision()};
-            if (recipe_.handle(e,recipe_presented_,b,ram,{0x3132e8,b.owner}).kind!=at1_pointer::ActionKind::focus) continue;
-            e.kind=at1_pointer::EventKind::primary_up;
-            const auto action=recipe_.handle(e,recipe_presented_,b,ram,{0x3132e8,b.owner});
-            if (action.kind!=at1_pointer::ActionKind::confirm) continue;
+            const auto action = row_action(command, recipe_presented_, [&](auto event) {
+                return recipe_.handle(event, recipe_presented_, b, ram, {0x3132e8, b.owner});
+            });
+            if (action.kind == at1_pointer::ActionKind::none) continue;
             if (!kernel::set_recipe_pointer_focus(c,0x3132e8,b.owner,action.ordinal,action.recipe_id)) { revoke(); return; }
-            recipe_pending_=true;pending_input_frame_=command.frame; recipe_update_sp_=sp;
+            if (action.kind == at1_pointer::ActionKind::confirm) {
+                recipe_pending_=true;pending_input_frame_=command.frame; recipe_update_sp_=sp;
+            }
             return; // original 3132e8 mapping runs next, never manufactured here
         }
     }
@@ -2206,7 +2352,7 @@ void Coordinator::items_target_observe(Cpu &c,std::uint32_t pc,std::span<const s
            at1_items_target::matches_after_focus(ram,item_target_presented_,item_target_presented_.selected))item_target_pending_=-2;
         return;
     }
-    if(command.action!=desktop_input::PointerAction::activate)return;
+    if(!selects_row(command.action))return;
     const auto target=item_target_.hit(ram,item_target_presented_,command.x,command.y,environment_.revision());
     if(target<0)return;
     if(item_target_presented_.phase==1){
@@ -2217,7 +2363,7 @@ void Coordinator::items_target_observe(Cpu &c,std::uint32_t pc,std::span<const s
            u32(ram,sp+16)!=0x13cd18||u32(ram,sp+64)!=0x328620||
            !at1_items_target::matches_after_focus(ram,item_target_presented_,target)){revoke();return;}
     }else if(!kernel::select_items_target(c,b.owner,b.parent.owner,target)){revoke();return;}
-    item_target_pending_=target;
+    if(command.action == PointerAction::activate) item_target_pending_=target;
 }
 void Coordinator::shop_quantity_observe(Cpu &c,std::uint32_t pc,std::span<const std::uint8_t> ram) {
     if(!enabled_)return;
@@ -2288,16 +2434,13 @@ void Coordinator::shop_observe(Cpu &c,std::uint32_t pc,std::span<const std::uint
             return shop_.scroll({at1_pointer::EventKind::move,double(step.x),double(step.y),shop_presented_.frame,environment_.revision()},
                 step.action==desktop_input::PointerAction::increment?-1:1,shop_presented_,b,ram,update,from);
         });
-        else {
-            if(command.action!=desktop_input::PointerAction::activate) {shop_.cancel();continue;}
-            if(shop_.handle(e,shop_presented_,b,ram,update).kind!=at1_pointer::ActionKind::focus)continue;
-            e.kind=at1_pointer::EventKind::primary_up;action=shop_.handle(e,shop_presented_,b,ram,update);
-            if(action.kind!=at1_pointer::ActionKind::confirm)continue;
-        }
+        else action = row_action(command, shop_presented_, [&](auto event) {
+            return shop_.handle(event, shop_presented_, b, ram, update);
+        });
         if(action.kind==at1_pointer::ActionKind::none)continue;
         if(!kernel::set_shop_pointer_focus(c,pc,b.owner,b.stack,action.ordinal,action.item_id,scrolling)){revoke();return;}
         if(scrolling){shop_.cancel();shop_presented_valid_=false;transport_.clear();}
-        else{shop_pending_=true;shop_pending_frame_=command.frame;}
+        else if(action.kind==at1_pointer::ActionKind::confirm){shop_pending_=true;shop_pending_frame_=command.frame;}
         return;
     }
 }
@@ -2339,11 +2482,12 @@ void Coordinator::items_observe(Cpu &c, std::uint32_t pc, std::span<const std::u
                at1_shop_pointer::confirmation_matches(ram,shop_confirm_presented_,shop_confirm_presented_.selected))shop_confirm_pending_=-2;
             return;
         }
-        if(command.action!=desktop_input::PointerAction::activate)return;
+        if(!selects_row(command.action))return;
         const int target=shop_confirm_.hit(ram,shop_confirm_presented_,command.x,command.y,environment_.revision());
         if(target<0)return;
         if(!kernel::select_shop_confirmation(c,b.owner,b.stack,target)){revoke();return;}
-        shop_confirm_pending_=target;return;
+        if(command.action == PointerAction::activate) shop_confirm_pending_=target;
+        return;
     }
     if(owner_==Owner::items_confirmation) {
         const auto b=items_.binding();
@@ -2374,11 +2518,12 @@ void Coordinator::items_observe(Cpu &c, std::uint32_t pc, std::span<const std::u
                at1_items_confirmation::matches_after_focus(ram,item_confirm_presented_,item_confirm_presented_.selected))item_confirm_pending_=-2;
             return;
         }
-        if(command.action!=desktop_input::PointerAction::activate)return;
+        if(!selects_row(command.action))return;
         const auto target=item_confirm_.hit(ram,b,item_confirm_presented_,command.x,command.y,environment_.revision());
         if(target<0)return;
         if(!kernel::select_items_confirmation(c,b.owner,target)){revoke();return;}
-        item_confirm_pending_=target;return;
+        if(command.action == PointerAction::activate) item_confirm_pending_=target;
+        return;
     }
     if(owner_!=Owner::items)return;
     const auto binding=items_.binding();
@@ -2398,7 +2543,7 @@ void Coordinator::items_observe(Cpu &c, std::uint32_t pc, std::span<const std::u
         if(items_deferred_.valid||items_pending_||!item_tabs_presented_valid_||!image_fresh(item_tabs_presented_.frame)||native_pad_activity(ram))return;
         desktop_input::PointerCommand command{};
         if(!transport_.take(frame_,menu_surface_,command))return;
-        const int tab=command.action==desktop_input::PointerAction::activate?
+        const int tab=selects_row(command.action)?
             item_tabs_.hit(ram,binding,item_tabs_presented_,command.x,command.y,environment_.revision()):-1;
         if(tab<0) {items_deferred_={int(command.action),command.x,command.y,true,command.frame,menu_surface_};return;}
         if(tab==item_tabs_presented_.selected)return;
@@ -2447,15 +2592,15 @@ void Coordinator::items_observe(Cpu &c, std::uint32_t pc, std::span<const std::u
             // and wheel navigation never turns into an item-use confirmation.
             items_.cancel();items_presented_valid_=false;transport_.clear();return;
         }
-        if(command.action!=desktop_input::PointerAction::activate || command.x<0 || command.x>=65536 ||
-           command.y<0 || command.y>=65536) { items_.cancel(); continue; }
-        at1_pointer::Event e{at1_pointer::EventKind::primary_down,double(command.x),double(command.y),items_presented_.frame,environment_.revision()};
-        if(items_.handle(e,items_presented_,b,ram,{pc,b.owner}).kind!=at1_pointer::ActionKind::focus) continue;
-        e.kind=at1_pointer::EventKind::primary_up;
-        const auto action=items_.handle(e,items_presented_,b,ram,{pc,b.owner});
-        if(action.kind!=at1_pointer::ActionKind::confirm) continue;
+        const auto action = row_action(command, items_presented_, [&](auto event) {
+            return items_.handle(event, items_presented_, b, ram, {pc, b.owner});
+        });
+        if(action.kind==at1_pointer::ActionKind::none) continue;
         if(!kernel::set_items_pointer_focus(c,pc,b.owner,action.ordinal,action.item_id)) { revoke(); return; }
-        items_pending_=true; items_pending_frame_=command.frame; return;
+        if (action.kind == at1_pointer::ActionKind::confirm) {
+            items_pending_=true; items_pending_frame_=command.frame;
+        }
+        return;
     }
 }
 std::uint32_t Coordinator::selector_pressed(Cpu&c,std::span<std::uint8_t> ram,std::uint32_t original){return selector_operand(c,ram,original,false);}
@@ -2477,6 +2622,52 @@ std::uint32_t Coordinator::selector_operand(Cpu &c, std::span<std::uint8_t> ram,
     frame_boundary(ram);
     if(navigation_pc&&owner_!=Owner::battle)return original;
     if(cancelling&&owner_!=Owner::battle&&owner_!=Owner::recipe&&owner_!=Owner::main_menu&&owner_!=Owner::shop&&owner_!=Owner::items_target&&owner_!=Owner::items_confirmation&&owner_!=Owner::items)return original;
+    if (owner_ == Owner::title_extra) {
+        const auto live = extra_binding(ram);
+        const auto sp = c.r[29].w[0], widget = live.object + 1452, selector = widget + 28;
+        if (!live.object || live != extra_navigation_ || !visible_geometry_ || !image_fresh(visible_geometry_->identity.source) ||
+            std::uint64_t(sp) + 96 != live.object || c.r[4].w[0] != selector || c.r[16].w[0] != selector ||
+            c.r[31].w[0] != 0x2bec6c || u32(ram, sp+16) != 0x2d42b4 || u32(ram, sp+40) != 0x13cd18) return original;
+        auto author = std::static_pointer_cast<const MenuActions>(visible_geometry_->actions);
+        const auto &popup = std::get<ExtraPopup>(author->data);
+        desktop_input::PointerCommand command;
+        if (original || native_pad_activity(ram)) {
+            while (transport_.take(frame_,menu_surface_,command)) {}
+            return original;
+        }
+        if (popup.binding != live || !transport_.take(frame_,menu_surface_,command) || !selects_row(command.action) ||
+            u32(ram,widget+4) != unsigned(popup.rows[0].left) || u32(ram,widget+8) != unsigned(popup.rows[0].top) ||
+            ram[widget+1070] != 128 || u32(ram,widget+1076) != 0x3f800000) return original;
+        for (unsigned i=0; i<popup.rows.size(); ++i) {
+            if (!visible_geometry_->bounds[i].contains(command.x,command.y)) continue;
+            const auto flags = ram[selector+i];
+            if (flags != popup.flags[i] || !(flags & 1)) return original;
+            st16(selector+1030,static_cast<std::uint16_t>(i));
+            return command.action == PointerAction::activate && (flags & 2) ? 0x2000u : original;
+        }
+        return original;
+    }
+    if (owner_==Owner::title) {
+        const auto live=title_binding(ram);
+        const auto sp=c.r[29].w[0], widget=c.r[4].w[0];
+        if (!live.object || live!=title_navigation_ || !visible_geometry_ ||
+            !image_fresh(visible_geometry_->identity.source) || std::uint64_t(sp)+96!=live.object ||
+            c.r[31].w[0]!=0x2d3c0c || u32(ram,sp+8)!=0x2d3c0c || u32(ram,sp+32)!=0x13cd18 ||
+            widget!=live.object+1348 || c.r[16].w[0]!=widget) return original;
+        desktop_input::PointerCommand command;
+        if (original || native_pad_activity(ram)) {
+            while (transport_.take(frame_,menu_surface_,command)) {}
+            return original;
+        }
+        if (!transport_.take(frame_,menu_surface_,command) ||
+            (command.action!=desktop_input::PointerAction::hover && command.action!=desktop_input::PointerAction::activate)) return original;
+        for(unsigned i=0;i<visible_geometry_->count;++i) {
+            if(!visible_geometry_->bounds[i].contains(command.x,command.y)) continue;
+            st16(widget+1030,static_cast<std::uint16_t>(i));
+            return command.action==desktop_input::PointerAction::activate ? 0x2000u : original;
+        }
+        return original;
+    }
     if(owner_==Owner::shop) {
         const bool cancel_pending=shop_confirm_pending_==-2||(shop_pending_&&shop_.cancel_pending());
         // Native input wins even if its confirm branch returns before the cancel read.
@@ -2600,12 +2791,9 @@ std::uint32_t Coordinator::selector_operand(Cpu &c, std::span<std::uint8_t> ram,
         desktop_input::PointerCommand command{};
         for (unsigned n=0;n!=16 && transport_.take(frame_,menu_surface_,command);++n) {
             choice_bridge_.cancel();
-            if (command.action!=desktop_input::PointerAction::activate || command.x<0 || command.x>=65536 ||
-                command.y<0 || command.y>=65536) continue;
-            at1_pointer::Event event{at1_pointer::EventKind::primary_down,double(command.x),double(command.y),choice_presented_.frame,environment_.revision()};
-            if (choice_bridge_.handle(event,choice_presented_,binding,ram,c.r[4].w[0]).kind!=at1_pointer::ActionKind::focus) continue;
-            event.kind=at1_pointer::EventKind::primary_up;
-            const auto action=choice_bridge_.handle(event,choice_presented_,binding,ram,c.r[4].w[0]);
+            const auto action = row_action(command, choice_presented_, [&](auto event) {
+                return choice_bridge_.handle(event, choice_presented_, binding, ram, c.r[4].w[0]);
+            });
             if (action.kind==at1_pointer::ActionKind::confirm) {
                 at1_input_prompts::accepted_input(at1_input_prompts::Device::keyboard_mouse);
                 consumed_choice_=binding.generation; revoke(); return action.pressed_mask;
@@ -2652,15 +2840,9 @@ std::uint32_t Coordinator::selector_operand(Cpu &c, std::span<std::uint8_t> ram,
             }
             continue;
         }
-        if (command.action!=desktop_input::PointerAction::activate || command.x<0 || command.x>=65536 ||
-            command.y<0 || command.y>=65536) continue;
-        // Operand is after the native selector prologue (sp -= 16). Reconstruct
-        // its PRE-entry call stack; the semantic bridge checks the real caller.
-        const at1_crafting_pointer::SelectorCall call{0x11e830,c.r[4].w[0],c.r[29].w[0]+16,c.r[31].w[0]};
-        at1_pointer::Event event{at1_pointer::EventKind::primary_down,double(command.x),double(command.y),presented_.frame,environment_.revision()};
-        if (menu_.handle(event,presented_,live,ram,call).kind!=at1_pointer::ActionKind::focus) continue;
-        event.kind=at1_pointer::EventKind::primary_up;
-        const auto action=menu_.handle(event,presented_,live,ram,call);
+        const auto action = row_action(command, presented_, [&](auto event) {
+            return menu_.handle(event, presented_, live, ram, cancel_call);
+        });
         if (action.kind==at1_pointer::ActionKind::confirm) {
             at1_input_prompts::accepted_input(at1_input_prompts::Device::keyboard_mouse);
             consumed_menu_=live.generation; revoke(); return action.pressed_mask;
@@ -2712,12 +2894,21 @@ void Coordinator::on_frame_submitted(std::span<const std::uint8_t> ram,std::uint
 
     last_submitted_=frame;
     const auto limit = input_receipt_base + std::min(playout_ticks, 1u);
-    auto *source = presentation_.submit(frame, limit);
+    const bool pc=owner_==Owner::pc_page;
+    if (pc) at1_system_menu::record_pointer_source(frame,environment_.revision(),viewport_matches);
+    const bool image_can_recover=pc || bool(::at1::presented_geometry::active);
+    auto *source = presentation_.submit(frame, limit, image_can_recover);
     if (source) collect_submission(*source, ram, viewport_matches);
+    else if (image_can_recover && !pc) {
+        // The render submission owns these actions once its source roster
+        // has been sealed, even when all EE snapshot slots are occupied.
+        Submitted image(frame);
+        collect_submission(image,ram,viewport_matches);
+    }
     shop_confirm_collected_valid_=false;quantity_collected_valid_=false;shop_collected_valid_=false;item_target_collected_valid_=item_confirm_collected_valid_=item_tabs_collected_valid_=items_collected_valid_=collected_valid_=choice_collected_valid_=recipe_collected_valid_=battle_collected_valid_=false;
     save_evidence_.clear_collected();equipment_collected_={};equipment_collected_frame_=0;title_evidence_.clear_collected();extra_evidence_.clear_collected();music_evidence_.clear_collected();movie_evidence_.clear_collected();gallery_evidence_.clear_collected();grathnode_evidence_.clear_collected();reyvateil_collected_={};reyvateil_collected_frame_=0;
     collection_token_=frame+1; dialogue_.begin_frame(collection_token_);
-    if (!source) revoke();
+    if (!source && !image_can_recover) revoke();
 }
 void Coordinator::collect_submission(Submitted &s, std::span<const std::uint8_t> ram,
                                      bool viewport_matches) {
@@ -2746,11 +2937,16 @@ void Coordinator::collect_submission(Submitted &s, std::span<const std::uint8_t>
         if (movie_evidence_.token()==frame && movie_evidence_.collected().object && movie_evidence_.collected()==movie_binding(ram))
             s.data = movie_evidence_.collected();
     } else if (owner_ == Owner::title_extra) {
-        if (extra_evidence_.token()==frame && extra_evidence_.collected().object && extra_evidence_.collected()==extra_binding(ram))
-            s.data = extra_evidence_.collected();
+        if (extra_evidence_.token()==frame && extra_evidence_.collected().object && extra_evidence_.collected()==extra_binding(ram)) {
+            if (extra_popup_.binding == extra_evidence_.collected()) s.emplace_menu<ExtraPopup>(extra_popup_);
+            else s.data = extra_evidence_.collected();
+        }
     } else if (owner_ == Owner::title) {
-        if (title_evidence_.token()==frame && title_evidence_.collected().object && title_evidence_.collected()==title_binding(ram))
-            s.data = title_evidence_.collected();
+        if (title_evidence_.token()==frame && title_evidence_.collected().object && title_evidence_.collected()==title_binding(ram)) {
+            if (title_collected_.rows[0].right>title_collected_.rows[0].left)
+                s.emplace_menu<TitleActions>(title_collected_);
+            else s.data=title_evidence_.collected();
+        }
     } else if (owner_ == Owner::save_slots) {
         if (save_evidence_.token()==frame && save_evidence_.collected().object && save_evidence_.collected()==save_binding(ram))
             s.data = save_evidence_.collected();
@@ -2803,7 +2999,10 @@ void Coordinator::collect_submission(Submitted &s, std::span<const std::uint8_t>
         if (const auto *draw=dialogue_.completed(); draw && draw->frame==frame)
             s.emplace_menu<at1_dialogue_pointer::Snapshot>(*draw);
     }
-    if (const auto *actions = std::get_if<MenuActions>(&s.data)) publish_geometry(*actions);
+    if (auto *actions = std::get_if<MenuActions>(&s.data)) {
+        actions->viewport_matches=viewport_matches;
+        publish_geometry(*actions);
+    }
 }
 bool Coordinator::on_frame_presented(std::uint64_t frame, bool success, bool source_viewport_matches,
                                      std::uint32_t timeline, desktop_input::GeometryReceipt geometry) {
