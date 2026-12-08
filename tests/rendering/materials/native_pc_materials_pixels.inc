@@ -1459,6 +1459,47 @@ void check_triangle_slices() {
 // The driver creates an otherwise identical pipeline with the general Model VS
 // in the reference process. Exercise the actual mesh packing and both pose
 // bindings; the caller compares every RGBA8, R32 and D32 pixel via SHA-256.
+// Exercise the actual resident culler with no readable authoring vertex
+// array. This also covers incomplete clip evidence: it must never cull.
+void retained_line_clip_evidence() {
+    using Topology=scene_source::WorldTopology;
+    for (auto topology:{Topology::lines,Topology::line_strip}) for (bool visible:{false,true}) {
+        scene_source::WorldGeometry geometry;
+        geometry.revision=1;geometry.topology=topology;
+        geometry.count=topology==Topology::lines ? 2 : 3;
+        geometry.vertices.resize(geometry.count);
+        for(unsigned i=0;i<geometry.count;++i)
+            geometry.vertices[i].local={110.f+10.f*i,21.25f+i,222.f,1.f};
+        if(visible)geometry.vertices.back().local[0]=24.f;
+
+        WorldMeshPack packed(geometry);
+        std::vector<std::uint32_t> words(packed.size());
+        packed.pack(words);
+        WorldMesh mesh;
+        static_cast<WorldMeshTraits &>(mesh)=packed.traits;
+        mesh.count=packed.vertex_count();
+        mesh.line_clip=WorldLineClip(geometry);
+        // The retained clip proof is independently owned. The full source
+        // is not available in this fixture; the GPU allocation is already packed.
+        std::vector<scene_source::WorldVertex>().swap(geometry.vertices);
+
+        WorldUniform state{};
+        state.model=identity;state.rect={width,height,height,1};
+        state.parameters[1]=width;
+        WorldModelUniform model{};
+        model.info[0]=6;model.camera=identity;model.clip={0,0,1,8};
+        const std::array<unsigned,4> scissor{0,0,width,height};
+        const auto rejected=[&] {
+            return WorldSnapshotProjection::outside_bounded_model_clip(mesh,state,model,scissor);
+        };
+        need(rejected()==!visible,"retained line projection must not read released authoring vertices");
+        mesh.line_clip.endpoints.pop_back();
+        need(!rejected(),"incomplete line clip evidence must preserve the GPU draw");
+        mesh.line_clip.endpoints.clear();
+        need(!rejected(),"absent line clip evidence must preserve the GPU draw");
+    }
+}
+
 void unlit_line_bounds_planes() {
     using Topology=scene_source::WorldTopology;
     struct Case {float first,second,third; Topology topology; bool submitted,visible; float clip_z,scale_x{},scale_y{},limit{8};};
@@ -1710,6 +1751,7 @@ void unlit_triangle_planes() {
     need(product && (*product)[0][0]==0x1p-80f,"identity retains small normal camera coefficients");
     camera[0][0]=std::numeric_limits<float>::denorm_min();
     need(!chart.sample(camera,identity),"device denorm mode cannot change an admitted chart");
+    retained_line_clip_evidence();
     unlit_line_bounds_planes();
     unlit_triangle_clip_w_planes();
     unlit_triangle_scissor_planes();

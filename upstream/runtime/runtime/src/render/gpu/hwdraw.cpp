@@ -1801,8 +1801,33 @@ struct WorldIndexStream {
 };
 std::array<WorldIndexStream,4> world_index_streams;
 
+// CPU line rejection owns the exact local positions admitted with the GPU
+// mesh. It does not borrow a vertex array at a later sampled presentation.
+struct WorldLineClip {
+    bool strip{};
+    std::vector<scene_source::Vector> endpoints;
+
+    WorldLineClip()=default;
+    explicit WorldLineClip(const scene_source::WorldGeometry &geometry) {
+        using Topology=scene_source::WorldTopology;
+        strip=geometry.topology==Topology::line_strip;
+        if(!strip && geometry.topology!=Topology::lines)return;
+        if(!scene_source::valid_lease(geometry))return;
+        endpoints.reserve(geometry.count);
+        for(const auto &vertex:std::span(geometry.vertices).first(geometry.count))
+            endpoints.push_back(vertex.local);
+    }
+
+    std::span<const scene_source::Vector> verified(unsigned raster_count) const noexcept {
+        const auto count=endpoints.size();
+        if(count<2 || (!strip && count%2) || raster_count%6 ||
+           raster_count/6!=(strip ? count-1 : count/2))return {};
+        return std::span(endpoints);
+    }
+};
 struct WorldMesh : WorldMeshTraits {
     std::shared_ptr<const scene_source::WorldGeometry> source;
+    WorldLineClip line_clip;
     SceneBuffer storage,indices;
     std::uint32_t count{},local_words{};
     mutable std::unique_ptr<WorldFloorClip> floor_clip;
@@ -6549,6 +6574,7 @@ std::shared_ptr<const live::WorldMesh> retain_world_mesh(
     auto mesh=std::make_shared<WorldMesh>();
     static_cast<WorldMeshTraits &>(*mesh)=packed.traits;
     mesh->source=source;
+    mesh->line_clip=WorldLineClip(*source);
     mesh->storage=storage;
     mesh->local_words=first_word;
     mesh->count=packed.vertex_count();
@@ -6568,6 +6594,8 @@ std::shared_ptr<const live::WorldMesh> retain_world_mesh(
 std::shared_ptr<const live::WorldMesh> resident_mesh(
         const std::shared_ptr<const scene_source::WorldGeometry> &geometry) {
     using namespace live;
+    if(!geometry || !scene_source::valid_lease(*geometry))
+        throw std::runtime_error("Invalid resident World geometry lease");
     const tail_trace::Scope prepare("world-mesh-prepare",tail_trace::source_frame+1,geometry->count);
     WorldMeshPack packed(*geometry);
     world_geometry_pages.make_room(LV.ctx.device,packed.size());
@@ -9514,15 +9542,15 @@ class WorldSnapshotProjection {
         return {a.center*b.center,error+margin(std::abs(a.center*b.center)+error)};
     }
 
-    template<bool envelope=false>
-    std::optional<Corner> project_gs(const scene_source::Vector &position,
-            const scene_source::Vector *upper=nullptr) const {
+    template<bool envelope>
+    std::optional<Corner> project_gs_interval(const scene_source::Vector &position,
+            const scene_source::Vector &upper) const {
         std::array<double,4> point{position[0],position[1],position[2],1},radius{};
         for (unsigned col=0;col<3;++col) {
             if (!(std::abs(point[col])<=0x1p24))return {};
             if constexpr(envelope) {
-                if (!(std::abs((*upper)[col])<=0x1p24 && position[col]<=(*upper)[col]))return {};
-                radius[col]=(double((*upper)[col])-point[col])*.5;
+                if (!(std::abs(upper[col])<=0x1p24 && position[col]<=upper[col]))return {};
+                radius[col]=(double(upper[col])-point[col])*.5;
                 point[col]+=radius[col];
             }
         }
@@ -9547,18 +9575,26 @@ class WorldSnapshotProjection {
         return result;
     }
 
+    std::optional<Corner> project_gs(const scene_source::Vector &position) const {
+        return project_gs_interval<false>(position,position);
+    }
+
     static bool unwrapped(const Corner &corner) {
         return corner[0].low()>=0 && corner[0].high()<4096 &&
                corner[1].low()>=0 && corner[1].high()<4096;
     }
 
-    template<bool envelope=false>
+    template<bool envelope>
     std::optional<Corner> project(const scene_source::Vector &position,
-            const scene_source::Vector *upper=nullptr) const {
-        auto result=project_gs<envelope>(position,upper);
+            const scene_source::Vector &upper) const {
+        auto result=project_gs_interval<envelope>(position,upper);
         // Raster coordinates wrap at the edge of the GS 12.4 chart.
         if (result && !unwrapped(*result)) return {};
         return result;
+    }
+
+    std::optional<Corner> project(const scene_source::Vector &position) const {
+        return project<false>(position,position);
     }
 
     // Some programs reject the entire triangle when a corner fails their
@@ -9644,18 +9680,18 @@ public:
         // HiP tests the projected endpoints before converting XY to wrapped
         // 12.4 raster coordinates. One rejected endpoint suppresses the entire
         // expanded line. A strip shares its preceding endpoint at each step.
-        using Topology=scene_source::WorldTopology;
-        const auto &geometry=*mesh.source;
-        const bool strip=geometry.topology==Topology::line_strip;
-        if (!strip && geometry.topology!=Topology::lines) return false;
+        if (mesh.arity!=6)return false;
+        const auto endpoints=mesh.line_clip.verified(mesh.count);
+        if (endpoints.empty())return false; // no proof: ordinary GPU rasterization owns visibility
+        const bool strip=mesh.line_clip.strip;
         const WorldSnapshotProjection projection(state,model);
         const scene_snapshot_batch::Rect full{scissor[0],scissor[1],scissor[2],scissor[3]};
         const bool viewport=bounded_viewport(state);
         const auto rejected=[&](const auto &corner) { return corner && projection.inside(*corner)<0; };
         std::optional<Corner> first;
-        for (unsigned i=0;i+1<geometry.count;i+=strip ? 1u : 2u) {
-            if (!strip || !i) first=projection.project_gs(geometry.vertices[i].local);
-            auto second=projection.project_gs(geometry.vertices[i+1].local);
+        for (std::size_t i=0;i+1<endpoints.size();i+=strip ? 1u : 2u) {
+            if (!strip || !i) first=projection.project_gs(endpoints[i]);
+            auto second=projection.project_gs(endpoints[i+1]);
             if (!rejected(first) && !rejected(second)) {
                 if (!viewport || !first || !second || !unwrapped(*first) || !unwrapped(*second) ||
                     raster_box<true>(full,state,*first,*second).area()) return false;
@@ -9768,7 +9804,7 @@ public:
     scene_snapshot_batch::Rect rigid_bounds(scene_snapshot_batch::Rect full,
             const WorldUniform &state,const WorldMeshTraits &mesh) const {
         if (!mesh.finite_depth_positions || check_winding_)return full;
-        const auto box=project<true>(mesh.bounds[0],&mesh.bounds[1]);
+        const auto box=project<true>(mesh.bounds[0],mesh.bounds[1]);
         if (!box || (check_clip_ && inside(*box)!=1))return full;
         return raster_box(full,state,*box);
     }
