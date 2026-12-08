@@ -80,11 +80,15 @@ bool draw(Cpu &,const screen_source::Draw &value) {
     assert((1u<<unsigned(value.texture.tex0>>26&15u))==image->width &&
            (1u<<unsigned(value.texture.tex0>>30&15u))==image->height);
     const auto column=value.vertices[0].u/256;
-    assert(column<source_width/16);
+    const auto columns=(value.vertices[1].u-value.vertices[0].u)/256;
+    assert(columns && column+columns<=source_width/16);
     current.resize(std::size_t(upload_height)*64);
-    for(unsigned y=0;y<upload_height;++y)
-        std::memcpy(current.data()+y*64,image->pixels->samples.data()+y*image->width+column*16,64);
-    rows.push_back(current);draws.push_back(value);return true;
+    for(unsigned i=column;i<column+columns;++i) {
+        for(unsigned y=0;y<upload_height;++y)
+            std::memcpy(current.data()+y*64,image->pixels->samples.data()+y*image->width+i*16,64);
+        rows.push_back(current);
+    }
+    draws.push_back(value);return true;
 }
 void flush(Cpu &c) {
     assert(!native_execution && c.r[4].w[0]==display);
@@ -130,7 +134,7 @@ void callee(Cpu &c,unsigned unit,unsigned entry,unsigned depth) {
     if(unit==4 && entry==119) {
         (native_execution?native_sprite:retail_sprite)(c,0x111844,depth);
         // Suspend at the completed source callback, after its immutable draw.
-        if(native_execution && pause_enabled && draws.size()==2) {pause_enabled=false;c.pc=paused;}
+        if(native_execution && pause_enabled && draws.size()==1) {pause_enabled=false;c.pc=paused;}
         return;
     }
     if(unit==0x90 && entry>=207 && entry<=222) {
@@ -204,9 +208,15 @@ Cpu execute() {
     return c;
 }
 void compare_draws(const std::vector<Packet> &expected) {
-    assert(expected.size()==source_width/16 && draws.size()==expected.size() && packets.empty());
+    assert(expected.size()==source_width/16 && packets.empty());
+    unsigned draw_index=0;
     for(unsigned column=0;column<expected.size();++column) {
-        const auto &packet=expected[column];const auto &actual=draws[column];
+        assert(draw_index<draws.size());
+        const auto &packet=expected[column];const auto &actual=draws[draw_index];
+        const auto &left=actual.vertices[0],&right=actual.vertices[1];
+        const unsigned columns=(right.u-left.u)/256,part=column-left.u/256;
+        assert(columns && part<columns);
+        if (part+1==columns) ++draw_index;
         const auto tex0=(load<std::uint64_t>(packet.data()+32)&~((15ull<<26)|0x3fffull))|
             (std::uint64_t(std::bit_width(retained.back()->width)-1)<<26);
         assert(actual.texture.tex0==tex0 && actual.topology==scene_source::WorldTopology::rectangle);
@@ -215,14 +225,16 @@ void compare_draws(const std::vector<Packet> &expected) {
         for(unsigned lane=0;lane<4;++lane)rgba|=(load<unsigned>(packet.data()+16+4*lane)&255)<<(8*lane);
         for(unsigned v=0;v<2;++v) {
             const auto &vertex=actual.vertices[v];const auto uv=48+32*v,xyz=uv+16;
-            assert(vertex.x==(load<unsigned>(packet.data()+xyz)&65535) &&
+            assert(std::int64_t(left.x)*columns+(std::int64_t(right.x)-left.x)*(part+v)==
+                   std::int64_t(load<unsigned>(packet.data()+xyz)&65535)*columns &&
                    vertex.y==(load<unsigned>(packet.data()+xyz+4)&65535) &&
                    vertex.z==load<unsigned>(packet.data()+xyz+8) &&
-                   vertex.u==((load<unsigned>(packet.data()+uv)+column*256)&16383) &&
+                   unsigned(left.u)+(part+v)*256==((load<unsigned>(packet.data()+uv)+column*256)&16383) &&
                    vertex.v==(load<unsigned>(packet.data()+uv+4)&16383) &&
                    vertex.rgba==rgba && vertex.q==1.f);
         }
     }
+    assert(draw_index==draws.size());
 }
 void ordinary(bool alternate=false) {
     for(unsigned width:{16u,160u,320u,640u})for(unsigned height:{224u,448u}) {
@@ -230,7 +242,7 @@ void ordinary(bool alternate=false) {
         const auto expected=packets;
         assert(reference.size()==width/16);
         seed(true,width,height,alternate);execute();
-        assert(rows==reference && pubs==1 && !graphics_calls);
+        assert(rows==reference && draws.size()==1 && pubs==1 && !graphics_calls);
         assert(registry.find({descriptor,0,0})==retained[0]);
         compare_draws(expected);
     }
@@ -277,7 +289,16 @@ void geometry() {
         for(unsigned lane=0;lane<4;++lane)st32(object+388+lane*4,lane==3?64:lane+1);
     };
     seed(false,320,224);change();execute();const auto expected=packets;const auto reference=rows;
-    seed(true,320,224);change();execute();compare_draws(expected);assert(rows==reference);
+    seed(true,320,224);change();execute();compare_draws(expected);assert(rows==reference && draws.size()==1);
+    // Compare every authored edge under skewed subpixel spacing and wrap.
+    for (const auto [scale,origin]:{std::pair{.501f,47u},std::pair{1.f,2320u}}) {
+        const auto profile=[&] {
+            st32(object+404,origin);st32(object+412,std::bit_cast<std::uint32_t>(scale));
+        };
+        seed(false,320,224);profile();execute();const auto reference_packets=packets;
+        seed(true,320,224);profile();execute();compare_draws(reference_packets);
+        assert(draws.size()>1);
+    }
 }
 void lifecycle() {
     for(unsigned width:{160u,320u,640u})for(bool audio:{false,true})for(bool alternate:{false,true}) {
@@ -389,8 +410,10 @@ int main(int argc,char **argv) {
     else if(test=="geometry")geometry();
     else if(test=="yield"){seed(true,640,448);pause_enabled=true;execute();assert(rows.size()==40 && !pause_enabled);}
     else if(test=="restore") {
-        seed(true,640,448);pause_enabled=restore_on_pause=true;execute();
-        assert(rows.size()==40 && pubs==1 && retained.size()==2 && !restore_on_pause);
+        seed(true,640,448);
+        st32(object+412,std::bit_cast<std::uint32_t>(.501f));
+        pause_enabled=restore_on_pause=true;execute();
+        assert(rows.size()==40 && draws.size()==40 && pubs==1 && retained.size()==2 && !restore_on_pause);
     }
     else if(test=="guards")guards();
     else if(test=="subtitle") {

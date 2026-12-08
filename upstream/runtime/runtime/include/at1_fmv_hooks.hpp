@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <bit>
+#include <cmath>
 #include <stdexcept>
 
 namespace ps2::renderer::at1_fmv {
@@ -166,9 +167,23 @@ inline void begin_native(Cpu &c) {
     st64(image_descriptor+32,(tex0&~(15ull<<26))|(std::uint64_t(std::bit_width(view_width)-1)<<26));
 }
 
-// 14D548, after the real 14D230 descriptor author. Keep all source geometry,
-// RGBA, subtexel phase, vertical sampling and submission order; translate only
-// the horizontal texture coordinates into the owned complete decoded image.
+// The decoder's 16-texel storage columns share one image. If every
+// projected column boundary lies on the same affine line in fixed-point
+// XY/UV space, the remaining image is a single screen rectangle. Coordinate
+// wrap and fractional fixed-point advances retain their authored boundaries.
+inline unsigned movie_rectangle_columns(unsigned column,unsigned count,std::uint32_t object,
+                                       unsigned left,unsigned right,unsigned u) {
+    const double advance=double(std::bit_cast<float>(ld32(object+412)))*256.;
+    if (!(advance>=1. && advance<=65535.) || std::trunc(advance)!=advance) return 1;
+    const auto step=unsigned(advance);
+    const auto origin=std::int64_t(std::int32_t(ld32(object+404)+1728u))*16;
+    const auto first=origin+std::int64_t(column)*step, end=origin+std::int64_t(count)*step;
+    if (first<0 || end>65535 || first!=left || first+step!=right || u+count*256>16383) return 1;
+    return count-column;
+}
+
+// 14D548 binds the portion starting at the current column. This also
+// admits a checkpoint taken in the middle of an older movie frame.
 inline void bind_native_column(Cpu &c) {
     // The continuation uses only source registers/RAM and the published
     // resource. A restored CPU can resume between columns without retaining
@@ -185,8 +200,13 @@ inline void bind_native_column(Cpu &c) {
        ld32(descriptor+80)!=6 || ld32(descriptor+16)>8 ||
        ld32(descriptor+48)!=ld32(descriptor+16)+256)
         throw std::runtime_error("Native movie descriptor lost its source geometry");
-    st32(descriptor+16,ld32(descriptor+16)+column*256);
-    st32(descriptor+48,ld32(descriptor+48)+column*256);
+    const auto object=source::physical(c.r[19].w[0]);
+    if (!native::span(object,420)) throw std::runtime_error("Invalid native movie transform");
+    const auto left=ld32(descriptor+32),right=ld32(descriptor+64),u=ld32(descriptor+16);
+    const auto columns=movie_rectangle_columns(column,width/16,object,left,right,u);
+    st32(descriptor+16,u+column*256);
+    st32(descriptor+48,u+(column+columns)*256);
+    st32(descriptor+64,left+(right-left)*columns);
 }
 
 } // namespace ps2::renderer::at1_fmv
