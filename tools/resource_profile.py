@@ -27,7 +27,7 @@ BUILD_INPUTS = (
     'tools/instrument_scene_units.py', 'tools/instrument_field_rooms.py', 'tools/instrument_display_units.py', 'tools/instrument_hip_texture_units.py', 'tools/instrument_native_capture_units.py',
     'tools/instrument_battle_targets.py',
     'tools/instrument_battle_initiative.py',
-    'tools/instrument_battle_admission.py',
+    'tools/instrument_battle_admission.py', 'tools/instrument_battle_effect_identity.py',
     'tools/instrument_battle_pointer_units.py', 'tools/instrument_fastboot_units.py', 'tools/input_source_profiles.py',
     'config/native-resource-profile.json',
 )
@@ -45,6 +45,7 @@ RESOURCE_PROJECT_ADAPTERS = (
     'native/at1_event_state.hpp', 'tools/instrument_event_waits.py',
     'native/at1_archive_io.hpp', 'native/at1_archive_io.cpp',
     'native/at1_native_lzr.hpp', 'native/at1_native_lzr.cpp',
+    'native/at1_leaf_wallet.hpp',
     'native/at1_native_strings.hpp', 'native/at1_native_strings.cpp',
     'native/at1_native_memory.hpp', 'native/at1_native_memory.cpp',
     'native/at1_field_grid.hpp', 'native/at1_field_collision.hpp', 'native/at1_field_collision_source.hpp',

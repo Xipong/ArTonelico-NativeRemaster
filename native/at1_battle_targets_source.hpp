@@ -45,6 +45,67 @@ inline std::uint32_t resolve(std::uint32_t owner, int id) {
     return 0;
 }
 
+// Dense roster removal can move a live actor while a nested battle action is
+// running. The effect scheduler's 23 rows are keyed by instance ID.
+inline std::uint32_t current_actor(std::uint32_t owner, int id, std::uint32_t previous) {
+    if (id < 0) return 0;
+    if (previous && ld8(previous + 35817) && ld32(previous + 36) == unsigned(id))
+        return previous;
+    return resolve(owner, id);
+}
+
+inline constexpr std::uint32_t effect_rows_offset = 0xcd920;
+inline constexpr unsigned effect_row_stride = 2768;
+
+// The retail row ends with byte 2765 and two alignment bytes. A new owner
+// of an existing row ID must be distinguishable even when its roster slot,
+// species, and model address are all reused. The counter survives dense
+// movement and is part of guest RAM in a suspended action.
+inline std::uint32_t effect_incarnation_address(std::uint32_t owner, unsigned id) {
+    return owner + effect_rows_offset + effect_row_stride * id + 2766;
+}
+
+inline unsigned effect_incarnation(std::uint32_t owner, unsigned id) {
+    // The explicit-ID registrar accepts IDs outside the effect scheduler.
+    // Zero keeps their existing pointer/ID semantics without indexing a row.
+    return id < roster_capacity ? 1u + ld16(effect_incarnation_address(owner, id)) : 0u;
+}
+
+inline void assign_combatant_id(std::uint32_t actor, unsigned id) {
+    if (id < roster_capacity && ld32(actor + 36) != id) {
+        const auto stamp = effect_incarnation_address(ld32(battle_pointer), id);
+        st16(stamp, std::uint16_t(ld16(stamp) + 1u));
+    }
+    st32(actor + 36, id);
+}
+
+inline std::uint64_t retain_effect_source(std::uint32_t actor) {
+    const auto id = ld32(actor + 36);
+    if (id >= roster_capacity) return actor;
+    const auto epoch = ld16(effect_incarnation_address(ld32(battle_pointer), id));
+    return (1ull << 63) | (std::uint64_t(epoch) << 32) | (id << 24) |
+           (ld32(actor + 32) << 16) | ld16(actor + 598);
+}
+
+inline void final_effect_source(Cpu& cpu) {
+    const auto saved = cpu.r[23].d[0];
+    auto actor = cpu.r[23].w[0]; // Untagged addresses come from earlier checkpoints.
+    if (saved >> 63) {
+        const auto owner = ld32(battle_pointer);
+        const auto id = (saved >> 24) & 0xffu;
+        const auto epoch = std::uint16_t(saved >> 32);
+        actor = ld16(effect_incarnation_address(owner, id)) == epoch ? resolve(owner, id) : 0;
+    }
+    cpu.r[6].sd[0] = std::int16_t(actor ? ld16(actor + 598) : saved);
+    cpu.r[5].sd[0] = std::int32_t(actor ? ld32(actor + 32) : (saved >> 16) & 0xffu);
+}
+
+inline std::uint32_t effect_recipient(std::uint32_t lane, std::uint32_t previous) {
+    const auto owner = ld32(battle_pointer);
+    const auto id = (lane - (owner + effect_rows_offset)) / effect_row_stride;
+    return current_actor(owner, id, previous);
+}
+
 inline Combatant read_combatant(std::uint32_t address) {
     return {
         Id(ld16(address + 36)), std::int32_t(ld32(address + 32)), ld8(address + 35815),

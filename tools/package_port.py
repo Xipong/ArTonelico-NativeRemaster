@@ -117,7 +117,7 @@ SLICE_TOOLS = ('tools/instrument_display_units.py', 'tools/instrument_hip_textur
                'tools/instrument_scene_units.py', 'tools/instrument_field_rooms.py',
                'tools/instrument_battle_pointer_units.py', 'tools/instrument_battle_targets.py',
                'tools/instrument_battle_initiative.py',
-               'tools/instrument_battle_admission.py',
+               'tools/instrument_battle_admission.py', 'tools/instrument_battle_effect_identity.py',
                'tools/input_source_profiles.py', 'tools/at1_iso_root.py', RPK_TOOL)
 def edited_resource_tools(receipt):
     return ('tools/edit_native_resources.py', 'tools/asset_filesystem.py') if isinstance(receipt, dict) and receipt.get('format') == 'at1-native-resources-edited-v1' else ()
