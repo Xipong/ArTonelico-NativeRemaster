@@ -367,17 +367,19 @@ inline Publication *visual_publication(const scene_source::Camera &camera) noexc
     }
     return nullptr;
 }
-// A live camera slot owns one immutable draw snapshot. A detached camera
-// carries its exact matrices without attaching to any later camera channel.
-inline std::shared_ptr<const scene_source::VisualWorldState> visual_snapshot(const scene_source::Camera &camera) {
+// A live camera slot owns one immutable draw snapshot. A caller that has
+// already authenticated the publication need not search the registry again.
+inline std::shared_ptr<const scene_source::VisualWorldState> visual_snapshot(
+        Publication &publication,scene_source::VisualTime time) {
+    auto &state=publication.draw_state;
+    const auto &curve=publication.visual.current();
+    if(!state || state->camera!=curve || state->time!=time)
+        state=std::make_shared<const scene_source::VisualWorldState>(
+            scene_source::VisualWorldState{time,{},{},curve,publication.visual.updates()});
+    return state;
+}
+inline std::shared_ptr<const scene_source::VisualWorldState> detached_visual_snapshot(const scene_source::Camera &camera) {
     using State=scene_source::VisualWorldState;
-    if(auto *publication=visual_publication(camera)) {
-        auto &state=publication->draw_state;
-        const auto &curve=publication->visual.current();
-        if(!state || state->camera!=curve || state->time!=camera.time)
-            state=std::make_shared<const State>(State{camera.time,{},{},curve,publication->visual.updates()});
-        return state;
-    }
     struct Detached {
         scene_source::Camera camera;
         std::shared_ptr<const State> state;
@@ -388,6 +390,10 @@ inline std::shared_ptr<const scene_source::VisualWorldState> visual_snapshot(con
         last={camera,std::make_shared<const State>(State{camera.time,{},{},std::move(curve)})};
     }
     return last.state;
+}
+inline std::shared_ptr<const scene_source::VisualWorldState> visual_snapshot(const scene_source::Camera &camera) {
+    if(auto *publication=visual_publication(camera))return visual_snapshot(*publication,camera.time);
+    return detached_visual_snapshot(camera);
 }
 inline std::shared_ptr<const visual_state::CameraCurve> visual_lease(const scene_source::Camera &camera) {
     return visual_snapshot(camera)->camera;
