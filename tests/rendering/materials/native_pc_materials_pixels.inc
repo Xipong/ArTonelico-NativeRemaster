@@ -920,12 +920,16 @@ void stock_model_address_pixels(bool ordered=false) {
                 scene_restore_surface_values({std::move(seed)});
                 publish(layer);
             }
+            const auto shared_before=paired_repeat_draws[1];
             const auto before=stock_unlit_draws,covered_before=covered_field_draws,repeat_before=covered_repeat_draws;
             queue(item);measure_world=true;
             const auto encoder=encode(!fractional);
             measure_world=false;
             if (ordered) {
                 need(covered_field_draws!=covered_before,"ordered alpha coverage executed on Vulkan");
+                if (g_gpu.paired_roster_layout && g_gpu.world_indirect && g_gpu.pc_dual_source && g_gpu.map_ordered_local)
+                    need((paired_repeat_draws[1]!=shared_before)==(id==6 && !mu && !mv && !fractional),
+                         "shared paired pipeline admits exact coverage and preserves fractional D32 fallback");
                 need((covered_repeat_draws!=repeat_before)==(id==6 && !mu && !mv),
                     "repeat coverage selects the exact unlit model and texture address family");
             }
@@ -1001,7 +1005,7 @@ void repeat_modulate_pixels(unsigned depth_format) {
             auto m=std::make_shared<scene_source::WorldModelState>();
             m->program=id;m->camera=m->normal=identity;m->clip={0,0,0,1000000};m->color={1,1,1,1};
             item.source.program=m;item.source.instance=0x524500+id;
-            const auto before=repeat_modulate_draws;
+            const auto before=repeat_modulate_draws,shared_before=paired_repeat_draws[0];
             const auto node=queue(item);measure_world=true;
             const auto encoder=encode();
             measure_world=false;
@@ -1018,6 +1022,9 @@ void repeat_modulate_pixels(unsigned depth_format) {
                     need(!can_use_stock_level_zero(alternate),"active mip policy keeps the full sampler");
                 }
             }
+            if (g_gpu.paired_roster_layout && g_gpu.world_indirect && g_gpu.pc_dual_source && g_gpu.map_ordered_local)
+                need((paired_repeat_draws[0]!=shared_before)==(id==6 && depth_format==PSMZ16),
+                     "shared paired pipeline is limited to the certified ordinary Z16 domain");
             if (g_gpu.world_indirect && g_gpu.pc_dual_source)
                 need((repeat_modulate_draws!=before)==(id==6 && depth_format!=PSMZ32),
                      "repeat material uses its native depth domain and keeps full Z32 on the exact path");
@@ -1911,7 +1918,11 @@ void map_ordered_feedback(bool benchmark_tiled=false) {
                 // well as RGB feedback, under point and bilinear filtering.
                 bool different=false;
                 for(int address=0;address<32;++address) {
+                    const auto shared_before=paired_repeat_draws[2];
                     const auto tested=render_map(true,false,false,false,false,{width,height},address);
+                    if (g_gpu.paired_roster_layout && g_gpu.world_indirect && g_gpu.pc_dual_source)
+                        need((paired_repeat_draws[2]!=shared_before)==(address==16),
+                             "shared paired pipeline handles the exact signed repeat contract");
                     need(world_stock_feedback_draws,"sampled ordered stock map material was drawn");
                     need(bool(world_repeat_over_draws)==(address==16),
                         "only exact bilinear repeat draws select the signed source-over program");
