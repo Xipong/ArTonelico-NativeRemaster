@@ -16,6 +16,7 @@ pub(crate) struct BindingSlot {
 
 struct ShaderEntry {
     name: &'static str,
+    file: &'static str,
     stage: ShaderStage,
     bindings: &'static [(u32, u32, vk::DescriptorType)],
     words: &'static [u32],
@@ -24,6 +25,7 @@ struct ShaderEntry {
 }
 struct PreparedEntry {
     name: &'static str,
+    file: &'static str,
     stage: ShaderStage,
     bindings: &'static [(u32, u32, vk::DescriptorType)],
     words: &'static [u32],
@@ -394,6 +396,7 @@ pub unsafe extern "C" fn at1VkLoadShaderProgram(
     }
     let entries = prepared.iter().map(|entry| ShaderEntry {
         name: entry.name,
+        file: entry.file,
         stage: entry.stage,
         bindings: entry.bindings,
         words: entry.words,
@@ -946,7 +949,7 @@ pub unsafe extern "C" fn at1VkDeviceCreateComputePipeline(
                 trace_vulkan(format_args!(
                     "begin vkCreateComputePipelines label={:?} entry={:?} words={} inline={}",
                     label_view(desc.label),
-                    entry,
+                    shader.entries[index].file,
                     native.words.len(),
                     device.maintenance5
                 ));
@@ -967,9 +970,11 @@ pub unsafe extern "C" fn at1VkDeviceCreateComputePipeline(
             Ok(Arc::new(ComputePipeline {
                 device: device.clone(),
                 raw,
-                profile_label: device.pass_timing.is_some().then(|| Arc::<str>::from(
-                    label_view(desc.label).filter(|s| !s.is_empty()).unwrap_or_else(||
-                        format!("compute:{}", str_view(desc.compute.entryPoint))))),
+                profile_label: device.pass_timing.is_some().then(|| {
+                    let label = label_view(desc.label).filter(|s| !s.is_empty());
+                    format!("{} [cs={}]", label.as_deref().unwrap_or("compute"),
+                        shader.entries[index].file).into()
+                }),
                 layout,
                 used_sets,
                 // Entry-specific, checked against the compiled SPIR-V at build time.
@@ -980,6 +985,10 @@ pub unsafe extern "C" fn at1VkDeviceCreateComputePipeline(
         })(),
     )
 }
+fn graphics_timing_label(owner: Option<&str>, vertex: &str, fragment: Option<&str>) -> Arc<str> {
+    format!("{} [vs={} fs={}]", owner.unwrap_or("graphics"), vertex, fragment.unwrap_or("-")).into()
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn at1VkDeviceCreateRenderPipeline(
     device: At1VkDevice,
@@ -1295,8 +1304,8 @@ pub unsafe extern "C" fn at1VkDeviceCreateRenderPipeline(
                 trace_vulkan(format_args!(
                     "begin vkCreateGraphicsPipelines label={:?} vs={:?} fs={:?} words={}/{} inline={} colors={:?} depth={:?}",
                     label_view(desc.label),
-                    vertex_name,
-                    fragment_name,
+                    vertex.entries[vertex_index].file,
+                    fragment.map(|(_, shader, index)| shader.entries[index].file),
                     native_vertex.words.len(),
                     native_fragment.as_ref().map_or(0, |b| b.words.len()),
                     device.maintenance5,
@@ -1359,9 +1368,11 @@ pub unsafe extern "C" fn at1VkDeviceCreateRenderPipeline(
                 raster: raster_state,
                 program: Arc::new(RenderProgram {
                     _libraries: libraries,
-                    profile_label: device.pass_timing.is_some().then(|| Arc::<str>::from(
-                        label_view(desc.label).filter(|s| !s.is_empty()).unwrap_or_else(||
-                            format!("graphics:{}", str_view(desc.vertex.entryPoint))))),
+                    profile_label: device.pass_timing.is_some().then(|| {
+                        let label = label_view(desc.label).filter(|s| !s.is_empty());
+                        graphics_timing_label(label.as_deref(), vertex.entries[vertex_index].file,
+                            fragment.map(|(_, shader, index)| shader.entries[index].file))
+                    }),
                     color_inputs,
                     device: device.clone(),
                     raw,
@@ -1419,4 +1430,22 @@ pub unsafe extern "C" fn at1VkCreateRasterMaterial(
             }))
         })(),
     )
+}
+
+
+#[cfg(test)]
+mod profile_stage_tests {
+    use super::*;
+
+    #[test]
+    fn ordered_map_profiles_identify_the_selected_shader_under_a_shared_label() {
+        let entries = prepared_program(At1VkShaderProgram_RasterMapLocal).unwrap();
+        let label = |name| {
+            let entry = entries.iter().find(|entry| entry.name == name).unwrap();
+            graphics_timing_label(Some("native HiP ordered feedback"), "world.vert", Some(entry.file))
+        };
+        assert_eq!(&*label("fs_map_local"), "native HiP ordered feedback [vs=world.vert fs=raster_map_local.frag]");
+        assert_eq!(&*label("fs_map_local_stock"), "native HiP ordered feedback [vs=world.vert fs=raster_map_local_stock.frag]");
+        assert_eq!(&*graphics_timing_label(None, "world.vert", None), "graphics [vs=world.vert fs=-]");
+    }
 }

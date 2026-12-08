@@ -447,8 +447,8 @@ fn build_shader_programs(root: &std::path::Path) {
             };
             let bindings = actual.iter().map(|(set, binding, kind)|
                 format!("({set},{binding},vk::DescriptorType::{kind})")).collect::<Vec<_>>().join(",");
-            writeln!(metadata, "PreparedEntry {{ name: {:?}, stage: ShaderStage::{}, bindings: &[{}], words: SHADER_{} }},",
-                entry.name, entry.stage, bindings, id).unwrap();
+            writeln!(metadata, "PreparedEntry {{ name: {:?}, file: {:?}, stage: ShaderStage::{}, bindings: &[{}], words: SHADER_{} }},",
+                entry.name, entry.file, entry.stage, bindings, id).unwrap();
         }
         writeln!(generated, "static PROGRAM_{program}: &[PreparedEntry] = &[{metadata}];").unwrap();
         writeln!(arms, "At1VkShaderProgram_{program} => Some(PROGRAM_{program}),").unwrap();
