@@ -1432,8 +1432,12 @@ void check_ordered_model(const std::vector<std::uint8_t> &asset,bool retail) {
                     throw std::runtime_error("ordered Shape changed geometry, appearance or normal dependencies");
                 }
             }
-            check(a.input && b.input ? *a.input==*b.input : a.input==b.input,
-                  "ordered Shape changed the Bank8 source inputs");
+            check(bool(a.input)==bool(b.input),"ordered Shape changed its input groups");
+            if(a.input) {
+                check(a.input->size()==b.input->size(),"ordered Shape changed its input size");
+                for(unsigned j=0;j<a.input->size();++j)
+                    check(a.input->at(j)==b.input->at(j),"ordered Shape changed a material input");
+            }
             vertices+=after.count;
         }
         check(vertices==(retail ? 234u : 12u),"ordered model lost authored vertices");

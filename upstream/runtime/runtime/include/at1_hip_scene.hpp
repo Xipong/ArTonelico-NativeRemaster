@@ -296,17 +296,46 @@ inline IndexedTexture indexed_texture(unsigned chunk,unsigned index,bool packet)
     return {table->records[index],table};
 }
 using UvWord=std::array<std::uint32_t,2>;
-using UvWords=std::vector<UvWord>;
 inline constexpr unsigned uv_slots=1024,uv_slot_mask=uv_slots-1;
 inline UvWord uv_word(const void *value) noexcept {
     UvWord result;std::memcpy(result.data(),value,8);return result;
 }
+// A material can read a word left by an earlier geometry input. Keep the
+// native mesh and its two author headers. Only an observed word is decoded.
+class ModelInput {
+    struct Segment {
+        unsigned end;
+        UvWord header;
+        unsigned attributes;
+        std::shared_ptr<const scene_source::WorldGeometry> geometry;
+    };
+    std::vector<Segment> segments_;
+public:
+    unsigned size() const noexcept {return segments_.empty() ? 0u : segments_.back().end;}
+    void append(UvWord header,unsigned attributes,const std::shared_ptr<const scene_source::WorldGeometry> &geometry) {
+        segments_.push_back({size()+2+4*geometry->count,header,attributes,geometry});
+    }
+    UvWord at(unsigned offset) const {
+        const auto row=std::ranges::upper_bound(segments_,offset,{},&Segment::end);
+        if(row==segments_.end())throw std::out_of_range("HiP material input exceeds its geometry");
+        const auto index=offset-(row==segments_.begin() ? 0u : std::prev(row)->end);
+        if(index==0)return row->header;
+        if(index==1)return {row->attributes,0};
+        const auto &vertex=row->geometry->vertices[(index-2)/4];
+        switch((index-2)%4) {
+        case 0:return uv_word(vertex.local.data());
+        case 1:return uv_word(vertex.normal.data());
+        case 2:return uv_word(vertex.uv.data());
+        default:return uv_word(vertex.extra.data());
+        }
+    }
+};
 struct Mesh {
     unsigned address{},kind{};
     unsigned batch{},buffer{},attributes{},output_offset{},count_word{};
     std::shared_ptr<const scene_source::WorldGeometry> geometry;
     std::shared_ptr<const scene_source::WorldGeometry> source_geometry;
-    std::shared_ptr<const UvWords> input;
+    std::shared_ptr<const ModelInput> input;
 };
 enum class UvMode { plain, marker, anchor, animated, count };
 inline UvMode uv_mode(unsigned program) noexcept {
@@ -1226,7 +1255,7 @@ inline std::shared_ptr<const Part> prepare_part(unsigned state,unsigned index) {
             std::vector<std::pair<std::uint32_t,unsigned>> ranges;
             if(!ordered)ranges.emplace_back(part,16);
             unsigned buffer=0,ordinal=0,output_offset=0;
-            auto input_words=std::make_shared<UvWords>();
+            std::shared_ptr<ModelInput> model_input;
             auto section=advance(part,16);
             const auto group_count=ordered ? ordered->sections.size() : read<std::uint32_t>(part+12);
             for(unsigned group=0;group<group_count;++group) {
@@ -1350,17 +1379,13 @@ inline std::shared_ptr<const Part> prepare_part(unsigned state,unsigned index) {
                         item.attributes=(attributes&8u)|((flags&attributes)&16u);
                         item.geometry=std::move(lease);
                         item.source_geometry=std::move(source_lease);
-                        if(input_words->empty())item.input=input_words;
+                        if(!model_input) {
+                            model_input=std::make_shared<ModelInput>();
+                            item.input=model_input;
+                        }
                         item.output_offset=output_offset;
                         item.count_word=count|(flushed ? 0x8000u : 0u);
-                        input_words->push_back({item.count_word,kind});
-                        input_words->push_back({item.attributes,0});
-                        for(const auto &vertex:item.source_geometry->vertices) {
-                            input_words->push_back(uv_word(vertex.local.data()));
-                            input_words->push_back(uv_word(vertex.normal.data()));
-                            input_words->push_back(uv_word(vertex.uv.data()));
-                            input_words->push_back(uv_word(vertex.extra.data()));
-                        }
+                        model_input->append({item.count_word,kind},item.attributes,item.source_geometry);
                         output_offset+=4+3*count;
                         out.meshes.push_back(std::move(item));++ordinal;
                         input-=2+4*count;output-=3+4*count;
@@ -1368,7 +1393,7 @@ inline std::shared_ptr<const Part> prepare_part(unsigned state,unsigned index) {
                         if(consumed!=remaining)consumed-=overlap[kind];
                         if(!consumed || consumed>remaining)throw std::runtime_error("HiP source group does not advance");
                         remaining-=consumed;cursor+=consumed;
-                        if(flushed){input=capacity;output=250;++buffer;output_offset=0;input_words=std::make_shared<UvWords>();}
+                        if(flushed){input=capacity;output=250;++buffer;output_offset=0;model_input.reset();}
                     }
                     if(!ordered_section)descriptor=next_record(descriptor);
                 }
@@ -1576,7 +1601,7 @@ struct LightBasis {
 class UvBoundary {
     struct Range {
         unsigned begin{},end{},offset{};
-        std::shared_ptr<const UvWords> words;
+        std::shared_ptr<const ModelInput> input;
         std::shared_ptr<const UvOutput> output;
         bool anchor{},interpolate{};
         std::uint64_t identity{};
@@ -1654,7 +1679,7 @@ public:
         if(stream.loading()){lights_.reset();restored_lights_=values;}
     }
     void authored_words(unsigned at,unsigned count,
-                        const std::shared_ptr<const UvWords> &values,unsigned first) {
+                        const std::shared_ptr<const ModelInput> &values,unsigned first) {
         assign(at,count,{0,0,first,values,{},false});
     }
 private:
@@ -1711,7 +1736,7 @@ private:
         }
         const auto index=range->offset+at-range->begin;
         if(range->light){value=LightBasis::UvColumn(*lights_,index).literal_words();return true;}
-        if(range->words){value=range->words->at(index);return true;}
+        if(range->input){value=range->input->at(index);return true;}
         if(!range->output){value=inline_words_[at];return true;}
         return false;
     }
