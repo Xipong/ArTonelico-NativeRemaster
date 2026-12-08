@@ -4969,7 +4969,7 @@ static void prepare_map_ordered_pipeline(Context &ctx) {
         for (unsigned unlit=0;unlit<2;++unlit) {
             // Ordered map admission requires an ordinary three-vertex mesh
             // and one instance. Both entries retain the source HiP program.
-            desc.vertex.entryPoint=sv(unlit ? "vs_world_map_unlit_model" : "vs_world_map_model");
+            desc.vertex.entryPoint=sv(unlit ? "vs_world_unlit_model" : "vs_world_map_model");
             fragment.entryPoint=entry;
             auto &pipeline=unlit ? g_gpu.unlit_ordered_pipeline : g_gpu.map_ordered_pipeline;
             pipeline=raster_material(desc,parameters,PipelineUse::Program);
@@ -11034,10 +11034,11 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
     look.live_exact_depth=exact && !look.zwrite && !split_draws(look);
     const auto *setup=node.material->setup.data();
     const auto &raster=node.material->authored;
-    // These rigid HiP programs only transform position, UV and vertex color.
-    // Particles, reflected instances and clipped floors use their own charts.
+    // The rigid unlit triangle profile has one source corner per raster vertex.
+    // Expanded points, lines and rectangles retain their general model program.
     const auto id=program.info[0];
-    const bool unlit_model=path==WorldPath::model && !state.parameters[2] && !state.floor_info[0] &&
+    const bool unlit_model=path==WorldPath::model && node.mesh->arity==3 && state.xy_kind[3]==0.f &&
+        !state.parameters[2] && !state.floor_info[0] &&
         (id==6 || id==7 || id==9 || id==10);
     const bool map_feedback_material=
         path==WorldPath::model && !state.parameters[2] && !state.floor_info[0] &&
