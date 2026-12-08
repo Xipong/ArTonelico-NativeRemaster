@@ -172,10 +172,11 @@ void selected_uv_layout() {
     part.uv=std::make_shared<Part::UvPlans>();
     part.capacity=30;
     auto &mesh=part.meshes.emplace_back();
-    auto words=std::make_shared<UvWords>(2);
     auto geometry=std::make_shared<scene_source::WorldGeometry>();
     geometry->count=3;
-    mesh.input=words;mesh.kind=5;mesh.source_geometry=mesh.geometry=geometry;
+    auto input=std::make_shared<ModelInput>();
+    input->append({},0,geometry);
+    mesh.input=input;mesh.kind=5;mesh.source_geometry=mesh.geometry=geometry;
     part.sections.push_back({0,0,2,0,1});
     const auto builds=[&] {
         unsigned count=0;
