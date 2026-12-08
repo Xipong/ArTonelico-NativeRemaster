@@ -1015,7 +1015,7 @@ void repeat_modulate_pixels(unsigned depth_format) {
                 if (id==10) {
                     auto expression=std::make_shared<scene_source::WorldUvExpression>();
                     expression->literal={std::bit_cast<unsigned>(.321f),std::bit_cast<unsigned>(-.139f)};
-                    m->uv=std::make_shared<scene_source::WorldUvValue>();m->uv->source=expression;
+                    m->uv=std::make_shared<scene_source::WorldUvValue>(std::move(expression));
                 }
             }
             item.source.program=m;item.source.instance=0x524500+id;
