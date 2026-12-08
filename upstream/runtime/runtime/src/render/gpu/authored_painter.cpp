@@ -2,6 +2,7 @@
 #include "ps2/at1_hitch_history.hpp"
 #include "at1/vulkan_effect.hpp"
 #include "at1/effect_trig.hpp"
+#include <optional>
 
 
 namespace ps2::renderer::gpu::hw {
@@ -30,19 +31,42 @@ bool admits_target(const SceneAttachment &target,const Group &group) {
 ::at1::vulkan_scene::EffectTarget effect_target(const SceneAttachment &target) {
     return {target.color,target.depth,nullptr,target.width,target.height,0xffffffu,target.x_scale};
 }
-bool append_recording(const SceneAttachment &target,const Group &group,
-                      std::shared_ptr<EffectRenderer::Recording> work) {
-    if(!work)return false;
-    const auto depth=work->writes_scene_depth() ? SceneDepthAccess::may_write : SceneDepthAccess::read_only;
-    return scene_append(target.generation,{},{},depth,&group,std::move(work));
+struct TapeAdmission {
+    const SceneAttachment &target;
+    const Group &group;
+    bool trace;
+    std::uint64_t source,ticket;
+    bool reached_tape{};
+    std::optional<hitch_history::Scope> prepare{};
+    static bool take(void *opaque,std::shared_ptr<const EffectRenderer::Recording> work) {
+        auto &admission=*static_cast<TapeAdmission *>(opaque);
+        admission.reached_tape=true;
+        admission.prepare.reset();
+        const auto &target=admission.target;
+        const hitch_history::Scope append(admission.trace ? "hse-admission-append" : nullptr,
+            "graphics",admission.source,admission.ticket,target.generation);
+        const auto depth=work->writes_scene_depth() ? SceneDepthAccess::may_write : SceneDepthAccess::read_only;
+        return scene_append(target.generation,{},{},depth,&admission.group,std::move(work));
+    }
+};
+
+bool admit(const SceneAttachment &target,std::shared_ptr<const Group> group,
+           bool trace,std::uint64_t source,std::uint64_t ticket) {
+    TapeAdmission admission{target,*group,trace,source,ticket};
+    admission.prepare.emplace(trace ? "hse-admission-prepare" : nullptr,"graphics",
+        source,ticket,target.generation);
+    const auto accepted=authored_renderer.admit_owned(std::move(group),effect_target(target),
+        {0,255,255},::at1::effect_trig::source,TapeAdmission::take,&admission);
+    if(!accepted && trace) hitch_history::mark(admission.reached_tape ? "hse-admission-append-refused" :
+        "hse-admission-prepare-refused","graphics",source,ticket,target.generation);
+    return accepted;
 }
 }
 
 bool append_authored_scene(const SceneAttachment &target,const Group &group) {
     if(!admits_target(target,group))return false;
     try {
-        return append_recording(target,group,authored_renderer.prepare(group,effect_target(target),
-            {0,255,255},::at1::effect_trig::source));
+        return admit(target,std::make_shared<const Group>(group),false,0,0);
     } catch (const std::bad_alloc &) { return false; }
 }
 
@@ -55,20 +79,7 @@ bool append_authored_scene(const SceneAttachment &target,Group &&group,std::uint
     try {
         // The FIFO already owns the exact vectors. Move them into the
         // immutable plan used for both the first draw and visual history.
-        std::shared_ptr<const Group> lease;
-        auto work=[&] {
-            const hitch_history::Scope prepare(trace ? "hse-admission-prepare" : nullptr,"graphics",
-                source,ticket,target.generation);
-            lease=std::make_shared<const Group>(std::move(group));
-            return authored_renderer.prepare_owned(lease,effect_target(target),{0,255,255},::at1::effect_trig::source);
-        }();
-        if(!work) {
-            if(trace) hitch_history::mark("hse-admission-prepare-refused","graphics",source,ticket,target.generation);
-            return false;
-        }
-        const hitch_history::Scope append(trace ? "hse-admission-append" : nullptr,"graphics",
-            source,ticket,target.generation);
-        return append_recording(target,*lease,std::move(work));
+        return admit(target,std::make_shared<const Group>(std::move(group)),trace,source,ticket);
     } catch (const std::bad_alloc &) {
         if(trace) hitch_history::mark("hse-admission-allocation-refused","graphics",source,ticket,target.generation);
         return false;

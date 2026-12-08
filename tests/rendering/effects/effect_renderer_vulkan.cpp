@@ -380,8 +380,30 @@ void exercise_typed_material(At1VkDevice device,At1VkDevice queue) {
     first_group.reset();
     assert(left->authored_group()->passes.data()==passes);
     std::get<author::HseDraw>(resident.passes.front()).transform.origin.x16=64;
+    resident.time_ns=tick_ns/2;
+    bool rejected=false;
+    assert(!renderer.admit_owned(std::make_shared<const author::Group>(resident),target,{0,255,255},{},
+        [](void *checked,std::shared_ptr<const gpu::EffectRenderer::Recording>) {
+            *static_cast<bool *>(checked)=true;
+            return false;
+        },&rejected));
+    assert(rejected); // Available resources alone do not authorize a new endpoint.
+    auto next_epoch=resident;
+    ++next_epoch.visual_epoch;
+    bool threw=false;
+    try {
+        renderer.admit_owned(std::make_shared<const author::Group>(next_epoch),target,{0,255,255},{},
+            [](void *,std::shared_ptr<const gpu::EffectRenderer::Recording>)->bool { throw std::bad_alloc(); },nullptr);
+    } catch(const std::bad_alloc &) { threw=true; }
+    assert(threw); // A fallible append also cannot replace the old epoch/history.
     resident.time_ns=tick_ns;
-    const auto right=renderer.prepare(resident,target,{0,255,255});assert(right);
+    std::shared_ptr<const gpu::EffectRenderer::Recording> right;
+    assert(renderer.admit_owned(std::make_shared<const author::Group>(resident),target,{0,255,255},{},
+        [](void *dst,std::shared_ptr<const gpu::EffectRenderer::Recording> work) {
+            *static_cast<std::shared_ptr<const gpu::EffectRenderer::Recording> *>(dst)=std::move(work);
+            return true;
+        },&right));
+    assert(right);
     assert(right->scene_local_at(tick_ns));
     assert(right->same_scene_sample(tick_ns+1,*right,tick_ns));
     assert(!right->same_scene_sample(tick_ns/2,*right,tick_ns/4));
