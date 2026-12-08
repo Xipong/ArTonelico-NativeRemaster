@@ -75,6 +75,7 @@ std::vector<std::array<std::uint64_t,3>> retained_draws;
 std::vector<std::uint64_t> retained_material_versions;
 std::vector<std::shared_ptr<const scene_source::VisualWorldState>> retained_cameras;
 bool observe_retained{};
+bool observe_direct_on_retained{};
 bool observe_model_cameras{};
 MaterialState raster;
 scene_source::PaletteSource selected;
@@ -126,8 +127,8 @@ void draw_world_geometry(const MaterialState &state,scene_source::WorldDraw draw
         assert(camera && room->visibility && room->visibility->placement(room->member).instance==draw.instance);
         room_draws.push_back({room->member,draw.instance,draw.tex0.value(),camera->sample,room->fog,std::uint32_t(g_state.fogcol)});
     }
-    if(observe_retained && camera) {
-        retained_draws.push_back({draw.instance,camera->sample,frame.value()});
+    if(observe_retained && (camera || observe_direct_on_retained)) {
+        retained_draws.push_back({draw.instance,camera ? camera->sample : draw.source.camera.sample,frame.value_or(draw.frame)});
         retained_material_versions.push_back(draw.material ? draw.material->revision : 0);
         retained_cameras.push_back(draw.placement_visual);
     }
@@ -1711,6 +1712,74 @@ void retained_parameter_edits() {
     assert(gpu::drawn.geometry==final_geometry);
 }
 
+void retained_with_pending_direct_block() {
+    using Meshes=at1_geometry::WorldModelMeshes;
+    using Model=at1_geometry::WorldModelBatch;
+    using Retained=at1_geometry::WorldBatchLease;
+    auto &ring=queue::render();
+    ring.start(16);queue::role()=queue::Role::Emulation;
+    scene_source::Camera camera;
+    camera.identity=7;camera.generation=3;camera.sample=19;
+    scene_source::WorldGeometry mesh;
+    mesh.revision=1;mesh.count=3;mesh.topology=scene_source::WorldTopology::triangles;
+    const auto geometry=[&] {return std::make_shared<const scene_source::WorldGeometry>(mesh);};
+    using Draw=scene_source::WorldDraw;
+    const auto create=[&](unsigned first,unsigned count) {
+        Retained::Draws draws;
+        for(unsigned i=0;i<count;++i) {
+            auto row=std::make_shared<Draw>();
+            row->instance=row->resource=first+i;row->lifetime=1;row->geometry=geometry();
+            row->source.version=scene_source::qmap_version;row->source.kind=scene_source::qmap_quad;
+            row->source.camera=camera;
+            draws.push_back(std::move(row));
+        }
+        return std::make_shared<const Retained>(std::move(draws));
+    };
+    auto shared=geometry();
+    auto block=std::make_shared<const Meshes>(0,1,std::vector<Meshes::Mesh>{{700,shared,0}});
+    Model direct{block,2,0,0,camera,{},{}};
+    direct.append(0,{},{});
+    const auto row=std::make_shared<const Draw>(direct[0]);
+    auto alias=std::make_shared<const Retained>(Retained::Draws{row},nullptr,block);
+    auto wrong=std::make_shared<Draw>(*row);wrong->geometry=geometry();
+    try { (void)Retained(Retained::Draws{wrong},alias.get(),block);assert(false); }
+    catch(const std::invalid_argument &) {}
+
+    const auto post=at1_geometry::world_retained_submit.load();
+    gpu::observe_retained=true;
+    gpu::observe_direct_on_retained=true;
+    assert(post(ee,0,create(1,256),camera,1));
+    assert(post(ee,0,create(257,255),camera,2));
+    assert(at1_geometry::world_batch_submit.load()(ee,0,std::move(direct)));
+    ring.flush();
+    const auto drain=[&] {while(ps2::renderer::render_pending(false,{},1000)==Rendered::busy) {}};
+    const auto launch=[&](const std::shared_ptr<const Retained> &draws,unsigned frame) {
+        return std::async(std::launch::async,[&,draws,frame] {
+            queue::role()=queue::Role::Emulation;
+            const auto admitted=post(ee,0,draws,camera,frame);
+            ring.flush();
+            return admitted;
+        });
+    };
+    auto using_existing=launch(alias,4);
+    const auto admitted=using_existing.wait_for(std::chrono::seconds(1));
+    if(admitted!=std::future_status::ready)drain();
+    assert(using_existing.get());
+    assert(admitted==std::future_status::ready && "retained reuse waited for an already charged mesh block");
+
+    auto cold=create(900,1);
+    const auto unqueued=std::make_shared<const Meshes>(899,1,
+        std::vector<Meshes::Mesh>{{900,cold->draws().front()->geometry,0}});
+    auto fresh=launch(std::make_shared<const Retained>(cold->draws(),nullptr,unqueued),5);
+    assert(fresh.wait_for(std::chrono::milliseconds(25))==std::future_status::timeout);
+    drain();
+    assert(fresh.get());
+    drain();
+    assert(ring.empty() && gpu::retained_draws.size()==514);
+    assert(gpu::retained_draws[511][0]==row->instance && gpu::retained_draws[512][0]==row->instance);
+    assert(gpu::retained_draws[512][2]==4 && gpu::retained_draws[513][0]==900 && gpu::retained_draws[513][2]==5);
+}
+
 void actor_placements() {
     auto geometry=std::make_shared<scene_source::WorldGeometry>();
     geometry->revision=1;
@@ -2186,6 +2255,7 @@ int main(int argc,char **argv) {
     if (std::string_view(argv[1])=="model") {model_batch_contract();return 0;}
     if (std::string_view(argv[1])=="retained") {retained_versions(false);return 0;}
     if (std::string_view(argv[1])=="retained-edits") {retained_parameter_edits();return 0;}
+    if (std::string_view(argv[1])=="retained-direct") {retained_with_pending_direct_block();return 0;}
     if (std::string_view(argv[1])=="retained-camera") {retained_versions(true);return 0;}
     if (std::string_view(argv[1])=="room") {room_ranges();return 0;}
     if (std::string_view(argv[1])=="placement-inputs") {shared_placement_inputs();return 0;}

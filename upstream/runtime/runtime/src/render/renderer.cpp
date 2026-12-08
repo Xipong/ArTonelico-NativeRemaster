@@ -388,6 +388,12 @@ struct WorldVersionIndex {
         static WorldVersionIndex index;
         return index;
     }
+    static std::shared_ptr<const WorldVersion<T>> retained(const T *resource) {
+        if(!resource)return {};
+        const auto &index=source().versions;
+        if(const auto it=index.find(resource);it!=index.end())return it->second.lock();
+        return {};
+    }
 };
 template<class T>
 class WorldVersionDraft {
@@ -396,11 +402,7 @@ class WorldVersionDraft {
     WorldCost charge_;
 public:
     WorldVersionDraft(std::shared_ptr<const T> resource,WorldCost charge)
-        : resource_(std::move(resource)),charge_(charge) {
-        if(!resource_)return;
-        const auto &versions=WorldVersionIndex<T>::source().versions;
-        if(const auto it=versions.find(resource_.get());it!=versions.end())ticket_=it->second.lock();
-    }
+        : resource_(std::move(resource)),ticket_(WorldVersionIndex<T>::retained(resource_.get())),charge_(charge) {}
     WorldCost missing() const noexcept {return resource_ && !ticket_ ? charge_ : WorldCost{};}
     WorldCost held() const noexcept {return ticket_ ? charge_ : WorldCost{};}
     std::shared_ptr<const WorldVersion<T>> publish(WorldResourceCredit &reserved) {
@@ -608,6 +610,7 @@ class WorldRosterPlan {
     std::shared_ptr<const Roster> source_;
     std::shared_ptr<const Lease> ready_;
     std::shared_ptr<const RetainedWorldBacking> backing_;
+    std::shared_ptr<const WorldVersion<at1_geometry::WorldModelMeshes>> shared_mesh_block_;
     std::vector<WorldVersionDraft<Geometry>> geometry_;
     std::vector<WorldVersionDraft<Animation>> animation_;
     WorldCost charge_{},held_{},rows_{};
@@ -636,7 +639,8 @@ class WorldRosterPlan {
         }
     }
     void publish_backing(WorldResourceCredit &reserved,WorldRosterBacking &out) {
-        out.reserve(geometry_.size()+animation_.size());
+        out.reserve(geometry_.size()+animation_.size()+bool(shared_mesh_block_));
+        if(shared_mesh_block_)out.push_back(std::move(shared_mesh_block_));
         for(auto &geometry:geometry_)out.push_back(geometry.publish(reserved));
         for(auto &animation:animation_)out.push_back(animation.publish(reserved));
     }
@@ -651,10 +655,16 @@ public:
             // New ordered parameter rows still reserve their full capacity.
             if(const auto it=retained_inputs.find(source->backing_identity().get());it!=retained_inputs.end())
                 if((backing_=it->second.lock()))return;
-            geometry_.reserve(source->geometry_rows().size());
+            // Borrow a real queued owner, not a geometry key, a recently
+            // consumed command or a renderer-residency flag. If the last
+            // owner returned the block credit, the per-mesh cap still applies.
+            shared_mesh_block_=WorldVersionIndex<at1_geometry::WorldModelMeshes>::retained(source->mesh_block().get());
+            if(!shared_mesh_block_) {
+                geometry_.reserve(source->geometry_rows().size());
+                for(auto i:source->geometry_rows())
+                    charge_+=geometry_.emplace_back(source->draws()[i]->geometry,WorldResourceCredit::geometry).missing();
+            }
             animation_.reserve(source->animation_rows().size());
-            for(auto i:source->geometry_rows())
-                charge_+=geometry_.emplace_back(source->draws()[i]->geometry,WorldResourceCredit::geometry).missing();
             for(auto i:source->animation_rows())
                 charge_+=animation_.emplace_back(source->draws()[i]->animation,WorldResourceCredit::animation).missing();
         } else {

@@ -1421,7 +1421,7 @@ public:
         groups_[index/model_batch_limit].dirty=true;
     }
     template<class Publish>
-    void publish(Publish &&submit) {
+    void publish(const Part &part,Publish &&submit) {
         for(std::size_t i=0;i<groups_.size();++i) {
             auto &group=groups_[i];
             if(group.dirty) {
@@ -1430,7 +1430,8 @@ public:
                 const auto end=std::min(begin+model_batch_limit,rows_.size());
                 for(auto row=begin;row<end;++row)if(rows_[row])draws.push_back(rows_[row]);
                 group.lease=draws.empty() ? nullptr :
-                    std::make_shared<const at1_geometry::WorldBatchLease>(std::move(draws),group.lease.get());
+                    std::make_shared<const at1_geometry::WorldBatchLease>(
+                        std::move(draws),group.lease.get(),part.draw_block(unsigned(begin)));
                 group.dirty=false;
             }
             if(group.lease)submit(group.lease);
@@ -2244,7 +2245,7 @@ inline void draw(Cpu &c,unsigned state) {
             }
         }
         animation.commit();
-        if(roster)roster->publish([&](const auto &lease) {
+        if(roster)roster->publish(*part,[&](const auto &lease) {
             if(!submit_roster || !submit_roster(c,0,lease,camera,camera.sample))
                 throw std::runtime_error("HiP retained scene roster publication failed");
         });

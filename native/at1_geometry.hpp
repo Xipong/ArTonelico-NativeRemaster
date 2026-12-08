@@ -147,9 +147,10 @@ class WorldBatchLease {
     struct BackingIndex { Indices geometry,animation; };
 public:
     using Draws=std::vector<std::shared_ptr<const scene_source::WorldDraw>>;
-    explicit WorldBatchLease(Draws draws,const WorldBatchLease *previous=nullptr)
-        : draws_(seal_model_block(std::move(draws))) {
-        bool same_inputs=previous && previous->draws_.size()==draws_.size();
+    explicit WorldBatchLease(Draws draws,const WorldBatchLease *previous=nullptr,
+                             std::shared_ptr<const WorldModelMeshes> mesh_block={})
+        : draws_(seal_model_block(std::move(draws))),mesh_block_(std::move(mesh_block)) {
+        bool same_inputs=previous && previous->draws_.size()==draws_.size() && previous->mesh_block_==mesh_block_;
         for(std::size_t i=0;i<draws_.size();++i) {
             const auto &draw=draws_[i];
             // An unchanged immutable row was already validated by its owner.
@@ -159,6 +160,17 @@ public:
                 same_inputs=draw && prior->geometry==draw->geometry && prior->animation==draw->animation;
             }
             if(!draw || !scene_source::valid(*draw))throw std::invalid_argument("invalid retained World batch");
+            if(mesh_block_ && draw->geometry) {
+                // A retained publication may borrow the already charged
+                // direct Shape block only for its exact immutable backing.
+                const auto ordinal=std::uint32_t(draw->instance);
+                if(ordinal<=mesh_block_->first || ordinal-1-mesh_block_->first>=mesh_block_->rows.size() ||
+                   draw->lifetime!=mesh_block_->lifetime)
+                    throw std::invalid_argument("retained World row has no matching mesh block");
+                const auto &mesh=mesh_block_->rows[ordinal-1-mesh_block_->first];
+                if(mesh.resource!=draw->resource || mesh.geometry!=draw->geometry)
+                    throw std::invalid_argument("retained World row has different mesh backing");
+            }
         }
         // Updating material/program rows does not change the identity or
         // indices of the actual assets retained by all of those versions.
@@ -170,6 +182,7 @@ public:
     const auto &geometry_rows() const noexcept {return backing_->geometry;}
     const auto &animation_rows() const noexcept {return backing_->animation;}
     const auto &backing_identity() const noexcept {return backing_;}
+    const auto &mesh_block() const noexcept {return mesh_block_;}
 private:
     // The row indices borrow the already-owned pointers, not another copy
     // of the geometry or animation leases. Compute at immutable construction.
@@ -187,6 +200,7 @@ private:
         return {indices.begin(),last};
     }
     Draws draws_;
+    std::shared_ptr<const WorldModelMeshes> mesh_block_;
     std::shared_ptr<const BackingIndex> backing_;
 };
 
