@@ -235,6 +235,25 @@ void ordinary(bool alternate=false) {
         compare_draws(expected);
     }
 }
+void deferred_pixels() {
+    seed(true,32,16,true);
+    Cpu c{};
+    set32(c.r[30],loop);set32(c.r[19],object);
+    set32(c.r[22],source_width);set32(c.r[18],source_height);set32(c.r[21],upload_height);
+    st32(loop+16,display);st32(loop+32,decoded);
+    st64(descriptor+32,(6ull<<26)|(3ull<<30));
+    constexpr unsigned clipped=decoded+8*64, visible=decoded+(16+7)*64;
+    bool clipped_done=false, visible_done=false;
+    defer_ram_write(clipped,4,[&](std::uint8_t *out) { std::fill_n(out,4,0xa5);clipped_done=true; });
+    movie::begin_native(c);
+    assert(pubs==1 && !clipped_done);
+    defer_ram_write(visible,4,[&](std::uint8_t *out) { std::fill_n(out,4,0x68);visible_done=true; });
+    movie::begin_native(c);
+    assert(pubs==2 && clipped_done && visible_done);
+    const auto &pixels=retained.back()->pixels->samples;
+    assert(pixels[7*retained.back()->width+16]==0x68686868u);
+}
+
 void lifetime() {
     seed(true,640,448);execute();const auto old=retained[0];
     const auto old_samples=old->pixels->samples;
@@ -366,6 +385,7 @@ int main(int argc,char **argv) {
     else if(test=="ordinary")ordinary();
     else if(test=="alternate")ordinary(true);
     else if(test=="lifetime")lifetime();
+    else if(test=="deferred-pixels")deferred_pixels();
     else if(test=="geometry")geometry();
     else if(test=="yield"){seed(true,640,448);pause_enabled=true;execute();assert(rows.size()==40 && !pause_enabled);}
     else if(test=="restore") {
