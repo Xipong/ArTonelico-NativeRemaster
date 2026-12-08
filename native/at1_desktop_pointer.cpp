@@ -1486,6 +1486,7 @@ void Coordinator::publish_geometry(const MenuActions &s) {
             for(int i=0;i<ui.count && i<int(ui.items.size());++i)add(ui.items[i].rect);
         } else if (s.owner==Owner::main_menu) {
             const auto &ui = std::get<at1_crafting_pointer::Snapshot>(s.data);
+            if (pg::parts!=static_cast<unsigned>(ui.count)) return;
             source.left_docked=true;
             for(int i=0;i<ui.count && i<int(ui.items.size());++i)add(ui.items[i].rect);
         } else if (s.owner==Owner::items) {

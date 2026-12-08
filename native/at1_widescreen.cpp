@@ -2,6 +2,7 @@
 #include "at1_widescreen.hpp"
 #include "at1_inventory_quantity.hpp"
 #include "at1_crafting_pointer.hpp"
+#include "at1_ui_owner.hpp"
 #include "at1_encounter_hud.hpp"
 #include "at1_encounter_hud_qa.hpp"
 #include "at1_battle_numbers.hpp"
@@ -1578,7 +1579,8 @@ void Patch::screen_draw(Cpu &c,std::uint32_t sprite,unsigned kind,screen_source:
         if(kind==3)(void)category_arrow_xyz(c,at1_ui_screen::xyz(v));
         else if(kind!=7)(void)party_panel_xyz(c,sprite,at1_ui_screen::xyz(v));
     }
-    if(compose_ui() && field_menu_plate(c.r[29].w[0],sprite,kind)) {
+    const bool menu_plate=field_menu_plate(c.r[29].w[0],sprite,kind);
+    if(compose_ui() && menu_plate) {
         const int offset=::at1::ui_coordinates::source::left_dock_delta()*16;
         for(auto &vertex:std::span{draw.vertices}.first(draw.count))
             vertex.x=std::uint32_t(int(vertex.x)+offset);
@@ -1598,8 +1600,15 @@ void Patch::screen_draw(Cpu &c,std::uint32_t sprite,unsigned kind,screen_source:
     // The slot list owns its continuation sprite. It is not interactive
     // geometry for a menu pointer roster or a window-edge HUD image.
     if(advance && memory_card_advance(sp))return;
-    if(pg::active && pg::active.identity.source==draw.frame) {
+    // Each menu row draws the same type-25 backing plate. Its stretched
+    // middle is visible in both layouts, including when the outer cap clips.
+    const bool main_menu=pg::active.identity.owner==unsigned(at1_desktop_pointer::Owner::main_menu);
+    const bool row_body=menu_plate && kind==1 && sprite==0x412234;
+    if(pg::active && pg::active.identity.source==draw.frame && (!main_menu || row_body)) {
         const auto ordinal=pg::issue();
+        // 1163B0 saves the row loop's $s1 at list_sp+8. The type-1 writer
+        // and widget have 160- and 2224-byte frames below that list.
+        if(main_menu && ld32(sp+160+2224+8)!=ordinal) {pg::reject();return;}
         if(ordinal>=hp::capacity) {pg::reject();draw.hud.reset();return;}
         source_pair(c,draw,hp::Family::pointer_group);
         if(!draw.hud) {pg::reject();return;}

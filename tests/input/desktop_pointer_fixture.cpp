@@ -196,9 +196,11 @@ void seal_fixture_roster(unsigned frame) {
 void submit(unsigned f){
  // The extracted original draws stop at the controlled renderer endpoint.
  // Their source bounds/actions are still collected by the real Coordinator;
- // issue one completion marker only when no packet endpoint ran in this slice.
- if(fixture_geometry::active && fixture_geometry::active.identity.source==f && !fixture_geometry::parts)
-     check(fixture_geometry::issue()==0,"controlled renderer completion marker");
+ // The field menu has one body per row, other menus use one completion marker.
+ if(fixture_geometry::active && fixture_geometry::active.identity.source==f && !fixture_geometry::parts) {
+     const auto parts=fixture_geometry::active.identity.owner==unsigned(Owner::main_menu) ? ps2::ld32(mf::N+12) : 1u;
+     for(unsigned i=0;i<parts;++i)check(fixture_geometry::issue()==i,"controlled renderer completion marker");
+ }
  clock_at(f);co.on_frame_submitted(ram,f);seal_fixture_roster(f);
 }
 desktop_input::GeometryReceipt rendered_geometry(unsigned scanout,::at1::dialogue_scene::Receipt side={}) {
@@ -645,6 +647,30 @@ void docked_menu_art(const char *elf_path){
    patch.finish_frame(frame);
   }
  }
+ // Drive actual source row draws in both aspects. Untagged decorative art
+ // may clip without retiring the visible interactive row bodies.
+ const bool hud_enabled=::at1::hud_source::enabled.exchange(true);
+ for(const float scale:{1.f,::at1::camera::wide_x_scale}) {
+  mf::fixture(0);
+  ::at1::camera::publish_x_scale(scale);
+  check(patch.begin_frame(++frame),"field menu evidence frame");
+  fixture_geometry::begin({frame,10,17,0,unsigned(Owner::main_menu)},1);
+  ps2::Cpu c{};const unsigned sp=widget-160;c.r[29].w[0]=sp;
+  ps2::st64(sp+152,0x117e68);ps2::st32(sp+120,ps2::at1_crafting_pointer::menu_template+96);
+  ps2::screen_source::Draw draw{};draw.frame=frame;draw.count=2;
+  for(unsigned row=0;row<ps2::ld32(mf::N+12);++row) {
+   ps2::st32(widget+2232,row);
+   auto cap=c;cap.r[29].w[0]=widget-144;
+   auto decoration=draw;patch.screen_draw(cap,0x412248,0,decoration);
+   check(!decoration.hud && fixture_geometry::parts==row,"decorative cap entered menu row evidence");
+   auto body=draw;patch.screen_draw(c,0x412234,1,body);
+   check(body.hud && body.hud->first.reserved==row && !fixture_geometry::refused,"missing menu row body");
+  }
+  auto duplicate=draw;patch.screen_draw(c,0x412234,1,duplicate);
+  check(fixture_geometry::refused,"duplicate row completed menu evidence");
+  fixture_geometry::cancel();patch.finish_frame(frame);
+ }
+ ::at1::hud_source::enabled.store(hud_enabled);
  menu_backdrop_art(patch,frame+1);
 }
 int main(int argc,char **argv){try{

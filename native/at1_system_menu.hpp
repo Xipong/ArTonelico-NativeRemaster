@@ -170,7 +170,7 @@ struct PointerSnapshot {
     Section section = Section::main;
     bool wide{}, root{}, fullscreen{}, walls_available{}, soundtrack_available{}, packs_available{};
     unsigned controls_page{};bool key_capture{};
-    std::array<RootTarget,20> original{};
+    std::array<RootTarget,24> original{}; // labels, arrows, meters, and value panels
     std::array<std::array<int,4>,7> bounds{}; // screen edges in pointer_units per pixel
     std::array<std::array<int,4>,2> arrows{}; // shown wide child decrement/increment
     unsigned arrow_row = ::at1::pc_settings::row_count;
