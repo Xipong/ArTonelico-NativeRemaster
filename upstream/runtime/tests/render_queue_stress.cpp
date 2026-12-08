@@ -264,6 +264,45 @@ void check_refused_prepared_operand() {
     if(!ring.empty())std::abort();
 }
 
+void check_sparse_operand_lifetimes() {
+    struct Operand {
+        std::unique_ptr<unsigned> value;
+    };
+    Ring ring;
+    ring.start(4096,true);
+    constexpr unsigned count=4097;
+    // The consumer races with the producer constructing other operands on
+    // the same page. Scalar commands never read an operand.
+    const auto typed=[](unsigned n){return n%131==0 || n%131==25;};
+    std::thread consumer([&] {
+        Header header;
+        const std::uint8_t *payload;
+        for(unsigned n=0;n<count;++n) {
+            const auto wake=ring.wake_ticket();
+            if(!ring.peek(header,payload))ring.wait_for_work(1,wake);
+            while(!ring.peek(header,payload))std::this_thread::yield();
+            if(header.arg0!=n || header.type!=(typed(n)?kScreenPrimitive:kState))std::abort();
+            if(typed(n)) {
+                auto &operand=ring.front_operand<Operand>();
+                if(!operand.value || *operand.value!=n)std::abort();
+                operand.value.reset();
+            }
+            ring.pop();
+        }
+    });
+    for(unsigned n=0;n<count;++n) {
+        if(typed(n)) {
+            auto &operand=ring.prepare_operand<Operand>();
+            const auto receipt=ring.defer_post({kScreenPrimitive,n,0});
+            if(&operand!=&ring.deferred_operand<Operand>(receipt))std::abort();
+            operand.value=std::make_unique<unsigned>(n);
+            ring.finish_deferred(receipt);
+        } else ring.post({kState,n,0});
+    }
+    consumer.join();
+    if(!ring.empty())std::abort();
+}
+
 int check_pressure_journal() {
     if (!ps2::tail_trace::defer_slow_steps()) return 0;
     auto &ring=render();
@@ -300,6 +339,7 @@ int main() {
     check_source_frontier();
     check_elastic_frontier();
     check_refused_prepared_operand();
+    check_sparse_operand_lifetimes();
     int failed = check_pressure_journal();
     failed |= run(64, 2000000, 1);
     failed |= run(256, 2000000, 2);
