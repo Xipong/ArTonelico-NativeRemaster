@@ -6,6 +6,7 @@
 // Native Vulkan prefix copies and the renderer's retained endpoint leases.
 #include "at1_display_resources.hpp"
 #include "at1_native_capture.hpp"
+#include "at1_sha256.hpp"
 #define __wrap_at1VkEncoderBeginRenderPass source_field_begin_pass
 #ifdef AT1_NATIVE_PC_ONLY
 #include "../../native_scene_consumer_vulkan.cpp"
@@ -2772,8 +2773,9 @@ int main(int argc,char **argv) try {
         hw::pc_material_test::clipped_direct_field_coverage();
         return 0;
     }
-    if (argc == 2 && std::string_view(argv[1]) == "native-map-interlock") {
-        hw::pc_material_test::map_ordered_feedback();
+    if (argc == 2 && (std::string_view(argv[1]) == "native-map-interlock" ||
+                      std::string_view(argv[1]) == "native-map-feedback-bench")) {
+        hw::pc_material_test::map_ordered_feedback(std::string_view(argv[1]) == "native-map-feedback-bench");
         return 0;
     }
     if (argc == 2 && std::string_view(argv[1]) == "native-hip-snapshot-bounds") {

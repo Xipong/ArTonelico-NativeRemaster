@@ -952,7 +952,7 @@ void check_map_feedback_target_changes(Recipe item,const Pixels &original) {
     std::puts("PASS ordered map feedback after leased Color fork and Depth owner replacement.");
 }
 
-void map_ordered_feedback() {
+void map_ordered_feedback(bool benchmark_tiled=false) {
     struct LayerValue { unsigned color,z; int dx,dy; };
     constexpr LayerValue layers[]{
         {0xc12525e0u,400,0,0},
@@ -975,6 +975,7 @@ void map_ordered_feedback() {
     for (const bool additional_equation:{false,true})
     for (const bool paletted:{false,true})
     for (const unsigned format:{PSMCT24,PSMCT32}) for (const unsigned zfmt:{PSMZ16,PSMZ16S}) {
+        if (benchmark_tiled && (additional_equation || !paletted || format!=PSMCT24 || zfmt!=PSMZ16)) continue;
         const bool series=paletted && format==PSMCT32 && zfmt==PSMZ16S;
         const unsigned meshes=series ? 4u : 1u;
         // Fully protected color lanes are legal on the ordered route. A
@@ -1100,6 +1101,10 @@ void map_ordered_feedback() {
                 ++item.source.instance;
             }
             if (mixed) draw_screen_layers(10,419);
+            // The explicit wait and subsequent observation are fixture-only.
+            // Drain initialization so its completion cannot enter this sample.
+            if (benchmark_tiled) fence();
+            const auto start=std::chrono::steady_clock::now();
             request_pc_readback();
             hw::scene_prepare();
             const auto enc=at1VkBeginEncoding(g_device);
@@ -1136,11 +1141,52 @@ void map_ordered_feedback() {
                 need(scene && scene->geometry->fields.size()==1 && scene->geometry->fields.front().batches.size()==2,
                     "two Screen batches share one outstanding field gather across the map mesh");
             }
-            auto pixels=read(enc,SC.gen->color,SC.gen->depth,extent[0],extent[1],SC.gen->depth_owner->integer);
+            auto read_encoder=enc;
+            if (benchmark_tiled) {
+                const auto recorded=std::chrono::steady_clock::now();
+                submit(enc);
+                fence();
+                const auto completed=std::chrono::steady_clock::now();
+                std::printf("MAP_FEEDBACK mode=%s submit=%llu gathers=%u copies=%u record_ms=%.6f complete_ms=%.6f\n",
+                    fold ? "tiled" : "reference",static_cast<unsigned long long>(last_submission),
+                    world_feedback_gathers,world_color_copies+world_depth_copies,
+                    std::chrono::duration<double,std::milli>(recorded-start).count(),
+                    std::chrono::duration<double,std::milli>(completed-start).count());
+                read_encoder=at1VkBeginEncoding(g_device);
+            }
+            auto pixels=read(read_encoder,SC.gen->color,SC.gen->depth,extent[0],extent[1],SC.gen->depth_owner->integer);
             if (!pause_device && !fold && (ordered || !ordered_pipeline) && series)
                 check_map_feedback_target_changes(item,pixels);
             return pixels;
         };
+        if (benchmark_tiled) {
+            need(gather,"tiled map benchmark requires the portable gather pipeline");
+            const auto render=[&](bool fold) {
+                return render_map(false,false,fold,false,false,{3200,1800});
+            };
+            // Exercise the production gather first, including a real cold use.
+            // Readback and the independent snapshot reference are outside its timing.
+            const auto first=render(true);
+            for (bool fold:{true,true,true,true,false}) {
+                const auto next=render(fold);
+                need((!fold || world_feedback_gathers>1) && first.color==next.color &&
+                     first.exact==next.exact && first.depth==next.depth,"tiled benchmark RGBA8/R32/D32 mismatch");
+            }
+            const auto digest=[](const char *name,const auto &plane) {
+                const auto bytes=std::as_bytes(std::span(plane));
+                const auto hash=::at1::identity::sha256({reinterpret_cast<const std::uint8_t *>(bytes.data()),bytes.size()});
+                std::printf("MAP_FEEDBACK_PIXELS %s=",name);
+                for (auto byte:hash) std::printf("%02x",static_cast<unsigned>(byte));
+                std::putchar('\n');
+            };
+            digest("rgba8",first.color);
+            digest("r32",first.exact);
+            digest("d32",first.depth);
+            g_gpu.world_feedback_gather=gather;
+            g_gpu.map_ordered_pipeline=ordered_pipeline;
+            at1VkFinishQueueTiming(g_device);
+            return;
+        }
         const auto baseline=render_map(false);
         const auto baseline_passes=world_passes,baseline_copies=world_color_copies+world_depth_copies;
         // A common GPU bug in the reference and specialized path must not make
