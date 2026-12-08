@@ -6,6 +6,7 @@
 #include "at1_geometry.hpp"
 #include "at1_field_camera.hpp"
 #include "at1_hip_game_pose.hpp"
+#include "at1_hip_uv_input.hpp"
 #include "at1_world_uv_endpoint.hpp"
 #include "at1_hip_textures.hpp"
 #include "at1_graphics_boot_source.hpp"
@@ -295,12 +296,7 @@ inline IndexedTexture indexed_texture(unsigned chunk,unsigned index,bool packet)
     if(!table || index>=table->records.size())throw std::runtime_error("HiP texture index is invalid");
     return {table->records[index],table};
 }
-using UvWord=std::array<std::uint32_t,2>;
-using UvWords=std::vector<UvWord>;
 inline constexpr unsigned uv_slots=1024,uv_slot_mask=uv_slots-1;
-inline UvWord uv_word(const void *value) noexcept {
-    UvWord result;std::memcpy(result.data(),value,8);return result;
-}
 struct Mesh {
     unsigned address{},kind{};
     unsigned batch{},buffer{},attributes{},output_offset{},count_word{};
@@ -1353,14 +1349,7 @@ inline std::shared_ptr<const Part> prepare_part(unsigned state,unsigned index) {
                         if(input_words->empty())item.input=input_words;
                         item.output_offset=output_offset;
                         item.count_word=count|(flushed ? 0x8000u : 0u);
-                        input_words->push_back({item.count_word,kind});
-                        input_words->push_back({item.attributes,0});
-                        for(const auto &vertex:item.source_geometry->vertices) {
-                            input_words->push_back(uv_word(vertex.local.data()));
-                            input_words->push_back(uv_word(vertex.normal.data()));
-                            input_words->push_back(uv_word(vertex.uv.data()));
-                            input_words->push_back(uv_word(vertex.extra.data()));
-                        }
+                        input_words->append({item.count_word,kind},{item.attributes,0},item.source_geometry);
                         output_offset+=4+3*count;
                         out.meshes.push_back(std::move(item));++ordinal;
                         input-=2+4*count;output-=3+4*count;

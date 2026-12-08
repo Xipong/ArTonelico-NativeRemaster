@@ -166,15 +166,71 @@ void callback_order() {
     }
 }
 
+void retained_uv_input_words() {
+    using namespace hip_scene;
+    auto input=std::make_shared<UvWords>();
+    std::vector<UvWord> expected;
+    std::vector<std::weak_ptr<const scene_source::WorldGeometry>> leases;
+    unsigned seed=0x9a71u;
+    const auto bits=[&] {
+        seed=1664525u*seed+1013904223u;
+        return std::bit_cast<float>(seed);
+    };
+    // Two groups in one bank, including an incomplete raster tail. Values
+    // are exact bits, not floating-point comparisons or re-evaluation.
+    for(unsigned group=0;group<2;++group) {
+        auto geometry=std::make_shared<scene_source::WorldGeometry>();
+        geometry->count=3+group;geometry->vertices.resize(geometry->count);
+        const UvWord count{geometry->count|(group?0x8000u:0),3};
+        const UvWord attributes{group?16u:8u,0};
+        expected.push_back(count);expected.push_back(attributes);
+        for(auto &vertex:geometry->vertices) {
+            for(auto *values:{&vertex.local,&vertex.normal,&vertex.extra})
+                for(auto &value:*values)value=bits();
+            for(auto &value:vertex.uv)value=bits();
+            expected.push_back(uv_word(vertex.local.data()));
+            expected.push_back(uv_word(vertex.normal.data()));
+            expected.push_back(uv_word(vertex.uv.data()));
+            expected.push_back(uv_word(vertex.extra.data()));
+        }
+        leases.emplace_back(geometry);
+        input->append(count,attributes,std::move(geometry));
+    }
+    require(input->size()==expected.size(),"authored UV input extent changed");
+    for(unsigned i=0;i<expected.size();++i)
+        require(input->at(i)==expected[i],"authored UV input differs from packed words");
+    UvBoundary bank;
+    bank.reset(true);
+    constexpr unsigned start=uv_slots-3;
+    bank.authored_words(start,input->size(),input,0);
+    input.reset();
+    for(const auto &lease:leases)require(!lease.expired(),"UV history lost its original geometry");
+    const UvWord replacement{0x80000000u,0x7fc00000u};
+    bank.literal(4,replacement);
+    state::Writer first;bank.state(first);
+    std::array<UvWord,uv_slots> oracle{};
+    for(unsigned i=0;i<expected.size();++i)oracle[(start+i)&uv_slot_mask]=expected[i];
+    oracle[4]=replacement;
+    state::Writer packed;packed.pod(oracle);
+    require(first.out==packed.out,"lazy authored input changed serialized Bank8 bytes");
+    bank.reset(true);
+    for(const auto &lease:leases)require(lease.expired(),"obsolete authored input retained geometry");
+    state::Reader restored(first.out.data(),first.out.size());
+    bank.state(restored);
+    state::Writer saved;bank.state(saved);
+    require(saved.out==packed.out,"lazy authored input changed checkpoint restoration");
+}
+
 void selected_uv_layout() {
     using namespace hip_scene;
     Part part;
     part.uv=std::make_shared<Part::UvPlans>();
     part.capacity=30;
     auto &mesh=part.meshes.emplace_back();
-    auto words=std::make_shared<UvWords>(2);
+    auto words=std::make_shared<UvWords>();
     auto geometry=std::make_shared<scene_source::WorldGeometry>();
-    geometry->count=3;
+    geometry->count=3;geometry->vertices.resize(3);
+    words->append({3,5},{0,0},geometry);
     mesh.input=words;mesh.kind=5;mesh.source_geometry=mesh.geometry=geometry;
     part.sections.push_back({0,0,2,0,1});
     const auto builds=[&] {
@@ -315,6 +371,7 @@ int main() try {
     require(at1_model_transform::read_aligned<at1_model_transform::Matrix>(transform)==changed &&
             unrelated_ready,"reading an aligned model transform skipped intersecting work");
     callback_order();
+    retained_uv_input_words();
     selected_uv_layout();
     lazy_shape_order();
     prepare();
