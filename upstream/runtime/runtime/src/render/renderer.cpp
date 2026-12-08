@@ -1364,7 +1364,7 @@ Delivery resume_world_operand(authored_scene::transport::Stamp current,Visit &&v
     // A material prefix can be relabeled in place; that path still owns
     // its original variant cell. Direct World posts use pointer-sized pools.
     auto *owned=ring.front_operand_if<Pointer>();
-    auto *mixed=owned ? nullptr : ring.front_operand_if<FifoPayload>();
+    FifoPayload *mixed=owned ? nullptr : ring.front_operand_if<FifoPayload>();
     if(mixed)owned=std::get_if<Pointer>(mixed);
     if(!owned || !*owned)return Delivery::unknown_ticket;
     auto &work=**owned;
