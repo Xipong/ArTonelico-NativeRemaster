@@ -9578,7 +9578,8 @@ struct WorldPaint {
     bool same_bucket(const WorldPaint &other) const { return !bucket_splits(other); }
     void paint_bucket(NativePassCommands &commands,At1VkDescriptorSet input,std::uint32_t offset,
                         unsigned first_candidate,unsigned candidates,unsigned draw_capacity,unsigned bucket,
-                        std::uint64_t command_base,At1VkBuffer identity) const {
+                        std::uint64_t command_base,At1VkBuffer identity,NativeBufferSlice authored,
+                        unsigned first_command) const {
         commands.vertices(0,vertices);
         commands.vertices(1,identity ? identity : g_gpu.world_indirect_commands,identity ? 0 : command_base+world_indirect_roster_offset,
                           world_indirect_roster_bytes);
@@ -9588,7 +9589,10 @@ struct WorldPaint {
         if (blend) commands.blend(blend_constant);
         commands.pipeline(pipelines[0]);
         if (identity) {
-            commands.draw(count,first,first_candidate,candidates);
+            if (authored.buffer)
+                commands.draw_indirect(authored.buffer,authored.offset+16ull*first_command,draw_capacity,
+                    authored.offset+authored.size+16ull*bucket,candidates);
+            else commands.draw(count,first,first_candidate,candidates);
             return;
         }
         commands.draw_indirect(g_gpu.world_indirect_commands,command_base+16ull*first_candidate,draw_capacity,
@@ -9868,11 +9872,11 @@ class SceneRenderPass {
     // dependency and must not split visibility preparation into tiny passes.
     struct PendingPaint {
         WorldPaint paint;
-        unsigned block{},candidate{},bucket{},capacity{},draw_capacity{},next{};
+        unsigned block{},candidate{},bucket{},capacity{},draw_capacity{},next{},first_command{};
     };
     struct PendingBlock {
         At1VkBuffer pose{},camera{};
-        unsigned first{},last{},candidates{},buckets{};
+        unsigned first{},last{},candidates{},buckets{},range_count{};
         bool needs_culling{};
         bool accepts(const WorldPaint &paint) const {
             return candidates<world_indirect_limit && pose==paint.pose_page && camera==paint.camera_page;
@@ -9910,7 +9914,7 @@ class SceneRenderPass {
     template<class Write>
     NativeBufferSlice upload_indirect(At1VkEncoder encoder,std::size_t bytes,Write write) {
         if (indirect_encoder_!=encoder && !seal_indirect_input()) return {};
-        if (!indirect_upload_) indirect_upload_.emplace(LV.ctx.device,encoder,At1VkBufferUsage_Storage,
+        if (!indirect_upload_) indirect_upload_.emplace(LV.ctx.device,encoder,At1VkBufferUsage_Storage|At1VkBufferUsage_Indirect|At1VkBufferUsage_CopySrc,
             LV.world_indirect_input_pages,"world candidate roster");
         indirect_encoder_=encoder;
         return indirect_upload_->append(bytes,sizeof(WorldIndirectBlock),write);
@@ -9976,6 +9980,7 @@ class SceneRenderPass {
         unsigned candidates{},buckets{};
         At1VkDescriptorSet input{};
         std::uint32_t offset{};
+        NativeBufferSlice authored_commands;
         bool owns_spill{},needs_culling{};
         ~PreparedIndirect() {
             if (owns_spill) memlog::del_group(input);
@@ -9991,19 +9996,39 @@ class SceneRenderPass {
         const unsigned candidate_words=identity ? 1u : input_page.needs_culling ? 5u : 2u;
         const unsigned ranges_begin=candidate_words*count;
         const Words header{input_page.buckets,index,ranges_begin,count};
-        const auto bytes=sizeof(header)+(ranges_begin+(identity ? 0 : input_page.buckets))*sizeof(Words);
+        // An uncullable roster already established every run of equal mesh
+        // ranges while enqueuing. Publish those Vulkan commands next to its
+        // pose indices. No shader needs to rediscover these boundaries.
+        const bool pack=identity && input_page.range_count!=input_page.buckets;
+        const auto command_offset=sizeof(header)+ranges_begin*sizeof(Words);
+        const auto command_bytes=pack ? (input_page.range_count+input_page.buckets)*sizeof(Words) : 0;
+        const auto bytes=command_offset+(identity ? command_bytes : input_page.buckets*sizeof(Words));
         const auto slice=upload_indirect(encoder,bytes,[&](std::byte *out) {
             std::memcpy(out,&header,sizeof(header));
             auto *instances=out+sizeof(header);
             auto *visibility=instances+count*sizeof(Words);
             auto *ranges=instances+ranges_begin*sizeof(Words);
             auto at=input_page.first;
+            unsigned emitted=0;
+            Words draw{};
             for (unsigned i=0;i<count;++i) {
-                const auto &item=pending_[at];
+                auto &item=pending_[at];
                 const auto &paint=item.paint;
                 const Words instance{paint.material_offsets[0]/4,paint.camera_offset/4,paint.setup_words,paint.instance};
                 std::memcpy(instances+i*sizeof(instance),&instance,sizeof(instance));
-                if (!identity) {
+                if (pack) {
+                    const bool start=item.capacity || draw[0]!=paint.count || draw[2]!=paint.first;
+                    if (start) {
+                        if (i) std::memcpy(ranges+emitted++*sizeof(Words),&draw,sizeof(draw));
+                        draw={paint.count,0,paint.first,i};
+                        if (item.capacity) {
+                            item.first_command=emitted;
+                            const Words counts{item.draw_capacity,item.capacity,i,0};
+                            std::memcpy(ranges+(input_page.range_count+item.bucket)*sizeof(Words),&counts,sizeof(counts));
+                        }
+                    }
+                    ++draw[1];
+                } else if (!identity) {
                     const Words geometry{paint.count,paint.first,0,unsigned(paint.cull)};
                     if (input_page.needs_culling) {
                         const WorldVisibilityInput input{paint.mesh_bounds[0],paint.mesh_bounds[1],paint.scissor,geometry};
@@ -10016,8 +10041,10 @@ class SceneRenderPass {
                 }
                 at=item.next;
             }
+            if (pack) std::memcpy(ranges+emitted*sizeof(Words),&draw,sizeof(draw));
         });
         if (!slice.buffer) return false;
+        if (pack) prepared.authored_commands={slice.buffer,slice.offset+command_offset,input_page.range_count*sizeof(Words)};
         SceneBindingKey key{};
         key.arena=slice.buffer;key.view=input_page.pose;key.program=input_page.camera;
         bool hit=false;
@@ -10050,10 +10077,9 @@ class SceneRenderPass {
         std::array<PreparedIndirect,world_indirect_block_limit> prepared;
         const auto blocks=pending_block_count_;
         [[maybe_unused]] const auto draw_flush=draw_trace::current ? ++draw_trace::current->indirect_flushes : 0;
-        if (blocks) end_pass(world_split_block);
-        // With no cullable candidates and a single mesh range per material,
-        // the compute pass would emit one instanced draw per bucket and an
-        // identity roster. Use the authored ranges directly.
+        // Visibility cannot change the instance roster when every candidate
+        // is unconditionally present. The same resident identity stream then
+        // serves direct instancing and prepacked multi-draw commands.
         At1VkBuffer identity{};
         if (blocks && fixed_roster_) {
             if (!world_identity_roster) {
@@ -10067,6 +10093,7 @@ class SceneRenderPass {
             }
             identity=world_identity_roster.get();
         }
+        if (blocks && !identity) end_pass(world_split_block);
         // Upload and prepare all immutable inputs before opening either GPU
         // pass. Each dispatch owns a separate output window, so none can
         // overwrite commands that an earlier raster bucket still needs.
@@ -10119,13 +10146,18 @@ class SceneRenderPass {
             }
             const auto &batch=prepared[item.block];
             run.paint_bucket(commands_,batch.input,batch.offset,item.candidate,item.capacity,item.draw_capacity,
-                item.bucket,item.block*world_indirect_bytes,identity);
-            if (identity) {
+                item.bucket,item.block*world_indirect_bytes,identity,batch.authored_commands,item.first_command);
+            const bool direct_instances=identity && !batch.authored_commands.buffer;
+            if (identity && !direct_instances && draw_trace::current) {
+                draw_trace::current->indirect_draws+=item.draw_capacity;
+                draw_trace::current->indirect_visible+=item.capacity;
+            }
+            if (direct_instances) {
                 ++native_draws;
                 if (auto *frame=draw_trace::current) frame->uncullable_candidates-=item.capacity;
             }
             if (draw_audit_) draw_audit_->bucket(run,first_ordinal+static_cast<unsigned>(at),item.capacity,
-                draw_flush,item.block,item.bucket,identity!=nullptr);
+                draw_flush,item.block,item.bucket,direct_instances);
             at+=item.capacity;
         }
         discard_pending();
@@ -10190,11 +10222,12 @@ class SceneRenderPass {
                 const auto &previous=pending_.back().paint;
                 if (previous.first!=run.first || previous.count!=run.count) {
                     ++bucket.draw_capacity;
-                    fixed_roster_=false;
+                    ++input_page.range_count;
                 }
             } else {
                 pending_bucket_start_=at;
                 item.bucket=input_page.buckets++;
+                ++input_page.range_count;
                 item.capacity=item.draw_capacity=1;
             }
         }

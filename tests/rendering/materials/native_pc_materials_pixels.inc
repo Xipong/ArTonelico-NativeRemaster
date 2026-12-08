@@ -435,7 +435,7 @@ void indirect_pixels(bool counted) {
         }
         world_compact_dispatches=0;
         const auto work=verify_indirect(expected);
-        need((world_compact_dispatches!=0)==homogeneous,"only a roster without visibility candidates uses command compaction alone");
+        need(world_compact_dispatches==0,"authored ranges need no compute dispatch to rebuild an identical roster");
         need(work.counted_calls==(counted ? work.api_calls : 0u),"fixture used the requested indirect API");
         need(work.instances==visible,"GPU culling keeps every visible instance and omits the offscreen instance");
         // The independent pixel oracle inside verify_indirect checks order,
