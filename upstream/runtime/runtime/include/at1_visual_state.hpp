@@ -830,11 +830,26 @@ class SceneSampler {
         bool used{};
     };
     std::unordered_map<std::shared_ptr<const Animation>,SampledAnimation> animations_;
+public:
     struct SampledSkin {
-        std::shared_ptr<const scene_source::SkinPalette> palette;
+        std::shared_ptr<scene_source::SkinPalette> palette;
         std::int64_t time{};
         bool used{};
+
+        template<class Build>
+        std::shared_ptr<const scene_source::SkinPalette> at(const std::shared_ptr<const scene_source::WorldModelState> &program,
+                                                            std::int64_t sample_time,Build build) {
+            if(!used || time!=sample_time) {
+                used=false;
+                build(palette);
+                time=sample_time;
+                used=true;
+            }
+            if(palette)return palette;
+            return {program,&program->blend};
+        }
     };
+private:
     std::unordered_map<std::shared_ptr<const scene_source::WorldModelState>,SampledSkin> skins_;
     struct SampledUv {
         std::array<std::uint32_t,2> words{};
@@ -885,16 +900,7 @@ public:
         return at->second.reader.get();
     }
 
-    template<class Build>
-    auto sample_skin(const std::shared_ptr<const scene_source::WorldModelState> &program,std::int64_t time,Build build) {
-        auto &sample=skins_[program];
-        if(!sample.used || sample.time!=time) {
-            sample.palette=build();
-            sample.time=time;
-            sample.used=true;
-        }
-        return sample.palette;
-    }
+    SampledSkin &skin(const std::shared_ptr<const scene_source::WorldModelState> &program) { return skins_[program]; }
 
     auto sample_uv(const std::shared_ptr<const scene_source::WorldUvAnimation> &clip,std::int64_t time) {
         auto [at,inserted]=uvs_.try_emplace(clip);
@@ -1050,8 +1056,8 @@ inline void evaluate_into(WorldDraw &draw,VisualTime time) {
         draw.visual_normal=normal;
     }
     if(animated) {
-        const auto build=[&]() -> std::shared_ptr<const scene_source::SkinPalette> {
-            std::shared_ptr<scene_source::SkinPalette> palette;
+        const auto build=[&](std::shared_ptr<scene_source::SkinPalette> &palette) {
+            bool dynamic=false;
             for(unsigned i=0;i<draw.program->blend_animation.size();++i) {
                 const auto &binding=draw.program->blend_animation[i];
                 // The authored source palette uses EE multiply/add rounding.
@@ -1060,13 +1066,20 @@ inline void evaluate_into(WorldDraw &draw,VisualTime time) {
                 Matrix world,normal;
                 if(!lease(binding.animation).sample(time.time_ns,binding.joint,world,normal))
                     throw std::runtime_error("Invalid visual skin joint");
-                if(!palette)palette=std::make_shared<scene_source::SkinPalette>(draw.program->blend);
+                if(!dynamic) {
+                    // A scene may still hold the previous sample. Only the sole
+                    // remaining owner can recycle this allocation for a new time.
+                    if(palette && palette.use_count()==1)*palette=draw.program->blend;
+                    else palette=std::make_shared<scene_source::SkinPalette>(draw.program->blend);
+                    dynamic=true;
+                }
                 (*palette)[i]=scene_camera::multiply(world,binding.inverse_bind);
             }
-            if(palette)return palette;
-            return {draw.program,&draw.program->blend};
+            if(!dynamic)palette.reset();
         };
-        draw.visual_blend=active_scene_sampler ? active_scene_sampler->sample_skin(draw.program,time.time_ns,build) : build();
+        SceneSampler::SampledSkin standalone;
+        auto &skin=active_scene_sampler ? active_scene_sampler->skin(draw.program) : standalone;
+        draw.visual_blend=skin.at(draw.program,time.time_ns,build);
     }
 }
 inline WorldDraw evaluate(const WorldDraw &source,VisualTime time) {
