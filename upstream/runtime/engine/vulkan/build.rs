@@ -103,6 +103,12 @@ const PROGRAMS: &[(&str, &[Entry])] = &[
         Entry { name: "fs_nonzero_source_over_rgb", stage: "Fragment", file: "material_nonzero.frag",
             bindings: &[(0,0,"SAMPLED_IMAGE"), (0,1,"SAMPLER"), (1,0,"SAMPLED_IMAGE")] },
     ]),
+    ("MaterialColorLocal", &[
+        Entry { name: "fs_coverage_source_over_rgb", stage: "Fragment", file: "material_coverage_local.frag",
+            bindings: &[(0,0,"SAMPLED_IMAGE"), (0,1,"SAMPLER"), (1,0,"INPUT_ATTACHMENT")] },
+        Entry { name: "fs_nonzero_source_over_rgb", stage: "Fragment", file: "material_nonzero_local.frag",
+            bindings: &[(0,0,"SAMPLED_IMAGE"), (0,1,"SAMPLER"), (1,0,"INPUT_ATTACHMENT")] },
+    ]),
     ("Ct24Local", &[
         Entry { name: "fs_ct24_local", stage: "Fragment", file: "ct24_local.frag",
             bindings: &[(0,0,"STORAGE_BUFFER"), (0,2,"UNIFORM_BUFFER"), (0,4,"SAMPLED_IMAGE"),

@@ -131,6 +131,7 @@ std::unique_ptr<TextureSurface> TextureResourceManager::make_surface(
     desc.format = MaterialPipeline::color_format;
     desc.usage = At1VkTextureUsage_TextureBinding | (snapshot ? At1VkTextureUsage_CopyDst : At1VkTextureUsage_CopySrc);
     if (needs_depth) desc.usage |= At1VkTextureUsage_ColorAttachment;
+    if (!snapshot && materials_.supports_local_color()) desc.usage |= At1VkTextureUsage_InputAttachment;
     surface->color = at1VkDeviceCreateTexture(device_, &desc);
     if (!surface->color) return {};
     surface->sampled = materials_.create_material(device_, surface->color, false);

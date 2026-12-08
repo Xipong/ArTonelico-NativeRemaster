@@ -119,7 +119,7 @@ bool EffectRenderer::init(At1VkDevice device,NearDepth depth) {
     if (storage_ && storage_->device==device && storage_->depth==depth) return true;
     auto next=std::make_shared<Storage>(device);
     if (at1VkDeviceGetLimits(device,&next->limits)!=At1VkStatus_Success) return false;
-    if (!next->painter.init(device,depth)) return false;
+    if (!next->painter.init(device,depth,true)) return false;
     next->textures=std::make_unique<TextureResourceManager>(next->painter.materials(),device);
     if (!next->textures->ready()) return false;
     next->device=device;

@@ -54,8 +54,8 @@ Painter::~Painter() = default;
 
 void Painter::reset() { materials_.reset(); }
 
-bool Painter::init(At1VkDevice device, NearDepth depth) {
-    return materials_.init(device, depth);
+bool Painter::init(At1VkDevice device, NearDepth depth, bool allow_local_color) {
+    return materials_.init(device,depth,allow_local_color);
 }
 
 At1VkDescriptorSet Painter::create_material(At1VkDevice device, At1VkTexture texture, bool linear) const {
@@ -107,8 +107,15 @@ bool Painter::valid_passes(Streams streams, std::uint32_t vertex_count, std::spa
             (at1VkBufferGetUsage(buffer)&At1VkBufferUsage_Vertex);
     };
     bool has_draws=false;
-    for (const auto &entry:passes) {
+    for (std::size_t i=0;i<passes.size();++i) {
+        const auto &entry=passes[i];
         const auto &target=entry.target;
+        if (target.snapshot_local_candidate) {
+            if (!target.snapshot_source || i+1==passes.size()) return false;
+            const auto &consumer=passes[i+1];
+            if (consumer.target.color!=target.snapshot_source || consumer.target.load!=At1VkLoadOp_Load ||
+                consumer.draws.size()!=1 || !reads_backdrop(consumer.draws.front().paint)) return false;
+        }
         if (target.snapshot_source && !target.depth) {
             if (!target.color || !entry.draws.empty() || !target.scissor[2] || !target.scissor[3] ||
                 !can_transfer_snapshot(target)) return false;
@@ -138,6 +145,10 @@ bool Painter::encode_recordings(At1VkEncoder encoder,std::span<const RecordingVi
     At1VkRenderPass render=scene_pass;
     DrawState state;
     Pass previous{};
+    bool previous_local=false, next_local=false;
+    using LocalBinding=std::unique_ptr<std::remove_pointer_t<At1VkDescriptorSet>,decltype(&at1VkDescriptorSetRelease)>;
+    LocalBinding local_input(nullptr,at1VkDescriptorSetRelease);
+    At1VkTexture local_color{};
     const auto close=[&] {
         if (!render || scene_pass) return;
         at1VkRenderPassEnd(render);
@@ -148,6 +159,16 @@ bool Painter::encode_recordings(At1VkEncoder encoder,std::span<const RecordingVi
         if (target.color==r.source_color) target.color=r.output_color;
         if (target.depth==r.source_depth) target.depth=r.output_depth;
         if (target.snapshot_source && target.snapshot_source==r.source_color) target.snapshot_source=r.output_color;
+        if (target.snapshot_local_candidate && !scene_pass && !exact_depth) {
+            if (local_color!=target.snapshot_source) {
+                local_input.reset(materials_.bind_local_color(target.snapshot_source));
+                local_color=target.snapshot_source;
+            }
+            if (local_input) {
+                next_local=true;
+                continue;
+            }
+        }
         if (can_transfer_snapshot(target)) {
             if (scene_pass) return false;
             close();
@@ -157,11 +178,13 @@ bool Painter::encode_recordings(At1VkEncoder encoder,std::span<const RecordingVi
         const auto exact=target.depth==scene_depth ? exact_depth : nullptr;
         // Exact view identity fixes subresource, dimensions and usages.
         // Scissor changes have their own dynamic commands inside the pass.
-        const bool shares=scene_pass || (render &&
+        const bool local=next_local;
+        next_local=false;
+        const bool shares=scene_pass || (render && local==previous_local &&
             target.load==At1VkLoadOp_Load && previous.color==target.color && previous.depth==target.depth);
         if (!shares) {
             close();
-            render=begin_pass(encoder,target,exact);
+            render=begin_pass(encoder,target,exact,local);
             if (!render) return false;
             state={};
         } else if (target.scissor!=previous.scissor) {
@@ -169,14 +192,15 @@ bool Painter::encode_recordings(At1VkEncoder encoder,std::span<const RecordingVi
             at1VkRenderPassSetScissorRect(render,clip[0],clip[1],clip[2],clip[3]);
         }
         record_draws(render,r.streams,std::uint64_t{r.vertex_count}*sizeof(Vertex),entry.draws,state,
-                     exact!=nullptr,r.substitutions);
+                     exact!=nullptr,r.substitutions,local ? local_input.get() : nullptr);
         previous=target;
+        previous_local=local;
     }
     close();
     return true;
 }
 
-At1VkRenderPass Painter::begin_pass(At1VkEncoder encoder,const Pass &pass,At1VkTexture exact_depth) const {
+At1VkRenderPass Painter::begin_pass(At1VkEncoder encoder,const Pass &pass,At1VkTexture exact_depth,bool local_color) const {
     At1VkRenderPassColorAttachment colors[]{AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT,
                                            AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT};
     colors[0].view = pass.color;
@@ -195,7 +219,7 @@ At1VkRenderPass Painter::begin_pass(At1VkEncoder encoder,const Pass &pass,At1VkT
     desc.colorAttachmentCount = exact_depth ? 2 : 1;
     desc.colorAttachments = colors;
     desc.depthStencilAttachment = &depth;
-    const auto render = at1VkEncoderBeginRenderPass(encoder, &desc);
+    const auto render=local_color ? at1VkEncoderBeginColorInputPass(encoder,&desc) : at1VkEncoderBeginRenderPass(encoder,&desc);
     const auto [x,y,w,h]=pass.scissor;
     if (render && w && h) at1VkRenderPassSetScissorRect(render,x,y,w,h);
     return render;
@@ -204,7 +228,7 @@ At1VkRenderPass Painter::begin_pass(At1VkEncoder encoder,const Pass &pass,At1VkT
 void Painter::record_draws(At1VkRenderPass render, Streams streams, std::uint64_t size,
                            std::span<const Draw> ordered_draws, DrawState &state,
                            bool paired_depth,
-                           const DrawSubstitutions *substitutions) const {
+                           const DrawSubstitutions *substitutions,At1VkDescriptorSet local_input) const {
     if (ordered_draws.empty()) return;
     const auto material_for=[&](const Draw &draw) {
         return substitutions && draw.material==substitutions->source_material
@@ -227,11 +251,11 @@ void Painter::record_draws(At1VkRenderPass render, Streams streams, std::uint64_
         const bool resident=sprite!=nullptr;
         if(resident)bind(sprite->vertices,0,6*sizeof(Vertex));
         else bind(streams.vertices,streams.vertex_offset,size);
-        const auto p = materials_.select(draw.paint,draw.policy,resident,paired_depth);
+        const auto p = materials_.select(draw.paint,draw.policy,resident,paired_depth,local_input!=nullptr);
         if (state.pipeline != p) at1VkRenderPassSetPipeline(render, state.pipeline = p);
         const auto material=material_for(draw);
         if (state.material!=material) at1VkRenderPassSetDescriptorSet(render,0,state.material=material,0,nullptr);
-        const auto backdrop=draw.backdrop;
+        const auto backdrop=local_input ? local_input : draw.backdrop;
         if(backdrop && state.backdrop!=backdrop)
             at1VkRenderPassSetDescriptorSet(render,1,state.backdrop=backdrop,0,nullptr);
         if(resident && (state.sprite!=sprite->group || state.sprite_offset!=sprite->offset)) {

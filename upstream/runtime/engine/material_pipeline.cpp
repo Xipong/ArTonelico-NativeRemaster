@@ -21,7 +21,7 @@ struct MaterialProgram {
 
 At1VkRenderPipeline pipeline(At1VkDevice device, At1VkShaderModule module,
                             At1VkPipelineLayout layout, Paint paint, NearDepth near_depth, bool depth_write,
-                            bool sprite,bool paired_depth,std::vector<MaterialProgram> *programs) {
+                            bool sprite,bool paired_depth,std::vector<MaterialProgram> *programs,At1VkShaderModule local_color={}) {
     const bool solid = paint == Paint::solid;
     const bool coverage = reads_backdrop(paint);
     const bool rgb_only = samples_straight(paint) || coverage;
@@ -43,7 +43,7 @@ At1VkRenderPipeline pipeline(At1VkDevice device, At1VkShaderModule module,
     depth.depthWriteEnabled = depth_write ? AT1_VK_TRUE : AT1_VK_FALSE;
 
     auto fragment = AT1_VK_FRAGMENT_STATE_INIT;
-    fragment.module = module;
+    fragment.module = local_color ? local_color : module;
     fragment.entryPoint = name(paired_depth ? "fs_paired_depth" : paint==Paint::surface_source_over || paint==Paint::surface_additive ? "fs_surface" :
                               paint==Paint::nonzero_source_over_rgb ? "fs_nonzero_source_over_rgb" :
                               coverage ? "fs_coverage_source_over_rgb" : subtractive ? "fs_subtractive_rgb" :
@@ -128,6 +128,13 @@ void MaterialPipeline::reset() {
         if (p) at1VkRenderPipelineRelease(p);
         p = nullptr;
     }
+    for (auto &family : local_coverage_) for (auto &variants : family) for (auto &p : variants) {
+        if (p) at1VkRenderPipelineRelease(p);
+        p = nullptr;
+    }
+    if (local_color_) at1VkDescriptorSetLayoutRelease(local_color_);
+    local_color_=nullptr;
+    device_=nullptr;
     for (auto &s : samplers_) {
         if (s) at1VkSamplerRelease(s);
         s = nullptr;
@@ -138,7 +145,7 @@ void MaterialPipeline::reset() {
     sprites_=nullptr;
 }
 
-bool MaterialPipeline::init(At1VkDevice device, NearDepth depth) {
+bool MaterialPipeline::init(At1VkDevice device, NearDepth depth, bool allow_local_color) {
     reset();
     if (!device || (depth!=NearDepth::small && depth!=NearDepth::large)) return false;
     depth_ = depth;
@@ -178,23 +185,38 @@ bool MaterialPipeline::init(At1VkDevice device, NearDepth depth) {
         desc.descriptorSetLayoutCount=groups.size();
         return at1VkDeviceCreatePipelineLayout(device,&desc);
     };
+    const bool ordered_color=allow_local_color && at1VkDeviceHasFeature(device,At1VkFeatureName_OrderedColorAttachmentRead);
+    if (ordered_color) {
+        auto input=AT1_VK_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT;
+        input.visibility=At1VkShaderStage_Fragment;
+        input.type=At1VkDescriptor_InputAttachment;
+        auto local_desc=AT1_VK_DESCRIPTOR_SET_LAYOUT_DESCRIPTOR_INIT;
+        local_desc.entryCount=1;
+        local_desc.entries=&input;
+        local_color_=at1VkDeviceCreateDescriptorSetLayout(device,&local_desc);
+    }
+    device_=device;
     const auto layout=make_layout(std::array{materials_});
     const auto coverage_layout=make_layout(std::array{materials_,materials_});
     // The sprite uniform keeps its group 2 shader slot. Ordinary sprite
     // entry points do not read group 1 and need no descriptor set there.
     const auto sprite_layout=make_layout(std::array{materials_,empty,sprites_});
     const auto sprite_coverage_layout=make_layout(std::array{materials_,materials_,sprites_});
+    const auto local_layout=local_color_ ? make_layout(std::array{materials_,local_color_}) : nullptr;
+    const auto sprite_local_layout=local_color_ ? make_layout(std::array{materials_,local_color_,sprites_}) : nullptr;
     at1VkDescriptorSetLayoutRelease(empty);
     const auto release_layouts=[&] {
-        for (auto handle:{layout,coverage_layout,sprite_layout,sprite_coverage_layout})
+        for (auto handle:{layout,coverage_layout,sprite_layout,sprite_coverage_layout,local_layout,sprite_local_layout})
             if (handle) at1VkPipelineLayoutRelease(handle);
     };
-    if (!layout || !coverage_layout || !sprite_layout || !sprite_coverage_layout) {
+    if (!layout || !coverage_layout || !sprite_layout || !sprite_coverage_layout ||
+        (ordered_color && (!local_layout || !sprite_local_layout))) {
         release_layouts();
         reset();
         return false;
     }
     const auto module = at1VkLoadShaderProgram(device,At1VkShaderProgram_Materials);
+    const auto local_module=ordered_color ? at1VkLoadShaderProgram(device,At1VkShaderProgram_MaterialColorLocal) : nullptr;
     const auto create = [&](Pipelines &set, bool sprite) {
         std::vector<MaterialProgram> programs;
         auto *shared=dynamic ? &programs : nullptr;
@@ -208,6 +230,15 @@ bool MaterialPipeline::init(At1VkDevice device, NearDepth depth) {
                 if(!variant)return false;
             }
         }
+        if (local_module) {
+            constexpr std::array coverage_paints{Paint::coverage_source_over_rgb,Paint::nonzero_source_over_rgb};
+            for (unsigned kind=0;kind<coverage_paints.size();++kind) for (unsigned write=0;write<2;++write) {
+                auto &variant=local_coverage_[sprite][kind][write];
+                variant=pipeline(device,module,sprite ? sprite_local_layout : local_layout,coverage_paints[kind],
+                                 depth_,write!=0,sprite,false,shared,local_module);
+                if (!variant) return false;
+            }
+        }
         if(depth_==NearDepth::large) {
             for(unsigned write=0;write<2;++write) {
                 auto &paired=paired_source_over_[sprite][write];
@@ -218,7 +249,9 @@ bool MaterialPipeline::init(At1VkDevice device, NearDepth depth) {
         }
         return true;
     };
-    const bool ready = module && create(pipelines_,false) && create(sprite_pipelines_,true);
+    const bool ready = module && (!ordered_color || local_module) &&
+        create(pipelines_,false) && create(sprite_pipelines_,true);
+    if (local_module) at1VkShaderModuleRelease(local_module);
     if(module)at1VkShaderModuleRelease(module);
     release_layouts();
     if (!ready) reset();
@@ -245,11 +278,24 @@ At1VkDescriptorSet MaterialPipeline::create_sprite(At1VkDevice device,At1VkBuffe
     return at1VkDeviceCreateDescriptorSet(device,&desc);
 }
 
+At1VkDescriptorSet MaterialPipeline::bind_local_color(At1VkTexture color) const {
+    if (!local_color_ || !color || !(at1VkTextureGetUsage(color)&At1VkTextureUsage_InputAttachment)) return nullptr;
+    auto entry=AT1_VK_DESCRIPTOR_SET_ENTRY_INIT;
+    entry.textureView=color;
+    auto desc=AT1_VK_DESCRIPTOR_SET_DESCRIPTOR_INIT;
+    desc.layout=local_color_;
+    desc.entryCount=1;
+    desc.entries=&entry;
+    return at1VkDeviceCreateDescriptorSet(device_,&desc);
+}
+
 At1VkRenderPipeline MaterialPipeline::select(Paint paint, const MaterialPolicy &policy,
-                                            bool sprite,bool paired_depth) const noexcept {
+                                            bool sprite,bool paired_depth,bool local_color) const noexcept {
     if (paint >= Paint::count || !policy.valid()) return nullptr;
     if (paired_depth) return paint==Paint::source_over ?
         paired_source_over_[sprite][policy.writes_depth(paint)] : nullptr;
+    if (local_color) return reads_backdrop(paint) ?
+        local_coverage_[sprite][paint==Paint::nonzero_source_over_rgb][policy.writes_depth(paint)] : nullptr;
     const auto &set = sprite ? sprite_pipelines_ : pipelines_;
     return set[static_cast<unsigned>(paint)][policy.writes_depth(paint)];
 }

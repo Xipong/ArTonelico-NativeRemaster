@@ -68,11 +68,14 @@ public:
     ~MaterialPipeline();
     MaterialPipeline(const MaterialPipeline &) = delete;
     MaterialPipeline &operator=(const MaterialPipeline &) = delete;
-    bool init(At1VkDevice, NearDepth);
+    bool init(At1VkDevice, NearDepth, bool allow_local_color=false);
     void reset();
     bool ready() const noexcept { return materials_ != nullptr; }
     At1VkDescriptorSet create_material(At1VkDevice, At1VkTexture, bool linear) const;
-    At1VkRenderPipeline select(Paint, const MaterialPolicy &, bool sprite=false,bool paired_depth=false) const noexcept;
+    At1VkRenderPipeline select(Paint, const MaterialPolicy &, bool sprite=false,bool paired_depth=false,
+                               bool local_color=false) const noexcept;
+    bool supports_local_color() const noexcept { return local_color_!=nullptr; }
+    At1VkDescriptorSet bind_local_color(At1VkTexture) const;
     At1VkDescriptorSet create_sprite(At1VkDevice,At1VkBuffer,std::uint64_t bytes) const;
     double clear_depth() const noexcept { return depth_ == NearDepth::large ? 0.0 : 1.0; }
     static constexpr std::uint32_t packed_policy(const MaterialPolicy &policy) noexcept {
@@ -84,11 +87,13 @@ public:
 
 private:
     using Pipelines = std::array<std::array<At1VkRenderPipeline,2>,static_cast<unsigned>(Paint::count)>;
-    At1VkDescriptorSetLayout materials_{},sprites_{};
+    At1VkDescriptorSetLayout materials_{},sprites_{},local_color_{};
+    At1VkDevice device_{};
     NearDepth depth_ = NearDepth::small;
     std::array<At1VkSampler,2> samplers_{};
     Pipelines pipelines_{},sprite_pipelines_{};
     std::array<std::array<At1VkRenderPipeline,2>,2> paired_source_over_{}; // vertex stream or resident sprite
+    std::array<std::array<std::array<At1VkRenderPipeline,2>,2>,2> local_coverage_{}; // sprite, coverage rule, depth write
 };
 
 } // namespace at1::vulkan_scene
