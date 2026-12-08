@@ -45,7 +45,8 @@ impl ComputeBindings {
             }
         }
         if changed {
-            encoder.emit(Command::Pipeline(vk::PipelineBindPoint::COMPUTE, pipeline.raw));
+            encoder.emit(Command::Pipeline(vk::PipelineBindPoint::COMPUTE, pipeline.raw,
+                pipeline.profile_label.clone()));
             encoder.keep(Keep::Compute(pipeline.clone()));
         }
         bind_sets(encoder, vk::PipelineBindPoint::COMPUTE, pipeline.layout.raw, &mut self.sets, dirty);
@@ -124,7 +125,7 @@ pub unsafe extern "C" fn at1VkEncoderInsertDebugMarker(h: At1VkEncoder, label: A
     let encoder = ref_handle::<Encoder, _>(h);
     let state = encoder.state_mut();
     if state.native.is_some() && !state.failed {
-        if encoder.device.debug.is_some() {
+        if encoder.device.debug.is_some() || encoder.device.pass_timing.is_some() {
             state.emit(Command::Label(encoder.device.clone(), str_view(label)));
         }
     }

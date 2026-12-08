@@ -8,6 +8,7 @@ import time
 from pathlib import Path
 
 from compare_visual_timing import load, native_log
+from gpu_pass_timing import read_passes, select_submissions
 
 NATIVE = re.compile(r'^(\d+) \[at1-vulkan-trace\] (begin|end) vkQueuePresentKHR\b(.*)$')
 SUBMISSION = re.compile(r'\bsubmission=(\d+)\b')
@@ -52,7 +53,7 @@ def native_present_spans(lines):
     return native
 
 
-def summarize_stalls(rows, gpu, native, first=0, last=None, limit=8):
+def summarize_stalls(rows, gpu, native, first=0, last=None, limit=8, rank_by='present'):
     # The shared receipt loader verifies a complete journal and increasing,
     # non-repeated submission indices before any join.
     visuals = [v for v in rows if v['success'] and v.get('shown_source_epoch', -1) >= 0]
@@ -76,7 +77,9 @@ def summarize_stalls(rows, gpu, native, first=0, last=None, limit=8):
             'gpu_timestamp_span_ns': gpu.get(index),
             'present_trace_reader_span_ns': native.get(index),
         })
-    reports.sort(key=lambda r: r['host_submit_to_present_return_ns'], reverse=True)
+    metric = {'present': 'host_submit_to_present_return_ns',
+              'gap': 'since_previous_present_return_ns', 'gpu': 'gpu_timestamp_span_ns'}[rank_by]
+    reports.sort(key=lambda r: -1 if r[metric] is None else r[metric], reverse=True)
     return reports[:limit]
 
 
@@ -88,6 +91,12 @@ def main():
     parser.add_argument('--from-source', type=int, default=0)
     parser.add_argument('--to-source', type=int)
     parser.add_argument('--limit', type=int, default=8)
+    parser.add_argument('--rank-by', choices=('present', 'gap', 'gpu'), default='present')
+    detail = parser.add_mutually_exclusive_group()
+    detail.add_argument('--gpu-passes', action='store_true', help='join pass timing to Present and preceding submissions')
+    detail.add_argument('--gpu-passes-only', action='store_true', help='rank GPU scopes without requiring Present receipts')
+    parser.add_argument('--submission', type=int, action='append', default=[], help='explicit GPU submission index (repeatable)')
+    parser.add_argument('--lookback-submissions', type=int, default=16, help='preceding submissions, never attributed to the Present frame')
     args = parser.parse_args()
     if args.stamp_vulkan:
         if args.log is not None:
@@ -98,13 +107,27 @@ def main():
         args.to_source is not None and args.to_source < args.from_source
     ):
         parser.error('provide a log, valid source range and positive limit')
+    if args.lookback_submissions < 0 or any(i < 1 for i in args.submission):
+        parser.error('invalid GPU submission selection')
+    if args.submission and not (args.gpu_passes or args.gpu_passes_only):
+        parser.error('--submission requires --gpu-passes or --gpu-passes-only')
     try:
-        rows, gpu = load(args.log)
-        with native_log(args.log) as lines:
-            native = native_present_spans(lines)
-        rows = summarize_stalls(rows, gpu, native, args.from_source, args.to_source, args.limit)
-        if not rows:
-            parser.error('no successful sourced Present receipts in the requested range')
+        passes = None
+        if args.gpu_passes or args.gpu_passes_only:
+            with native_log(args.log) as lines:
+                passes = read_passes(lines)
+        if args.gpu_passes_only:
+            rows = select_submissions(passes, explicit=args.submission, limit=args.limit)
+        else:
+            rows, gpu = load(args.log)
+            with native_log(args.log) as lines:
+                native = native_present_spans(lines)
+            rows = summarize_stalls(rows, gpu, native, args.from_source, args.to_source, args.limit, args.rank_by)
+            if not rows:
+                parser.error('no successful sourced Present receipts in the requested range')
+            if passes is not None:
+                rows = {'present_stalls': rows, **select_submissions(passes, explicit=args.submission,
+                    presents=[row['submit'] for row in rows], lookback=args.lookback_submissions, limit=args.limit)}
     except (OSError, ValueError) as error:
         parser.exit(1, f'{error}\n')
     print(json.dumps(rows, indent=2))
