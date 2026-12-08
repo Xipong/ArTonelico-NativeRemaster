@@ -324,6 +324,7 @@ jobs:
               tests/runtime/test_native_event_script.py
               tests/rendering/effects/test_effect_projected_hse.py
               tests/runtime/test_native_backdrop_source.py
+              tests/build_tools/test_retail_native_pipeline.py
               tests/input/test_native_recipe_pointer.py
               tests/ui/test_native_help_layout.py
               tests/rendering/geometry/test_projected_source.py
@@ -704,6 +705,7 @@ jobs:
         run: |
           python -B tests/run_portable.py --compiler clang++-22 --jobs 4 --aot \
             --suite tests/build_tools/test_game_source_bindings.py \
+            --suite tests/build_tools/test_retail_native_pipeline.py \
             --suite tests/resources/test_resource_archive_hook_count.py \
             --suite tests/rendering/geometry/test_qmap_atlas_transport.py \
             --suite tests/test_new_game_native_capture.py \
