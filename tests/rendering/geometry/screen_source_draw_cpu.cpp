@@ -342,7 +342,7 @@ void check_queued_battle_draws() {
     assert(gpu::ui_draws==expected && gpu::cancelled_dialogues==0);
 
     assert(at1::battle_numbers::submitter.load()(numbers));
-    ps2::scene_source::world_epoch.fetch_add(1);
+    ps2::renderer::advance_world_epoch();
     queue::render().flush();
     drain();
     assert(primitives_drawn()==1 && source_texture(0).tex0==(1u<<20));
@@ -416,7 +416,7 @@ void check_queued_battle_draws() {
     assert(g_state.ctx[1].scissor==987);
     settings.values.contexts[1].scissor_value=654;
     assert(ps2::screen_source::submit_material.load()(cpu,settings));
-    ps2::scene_source::world_epoch.fetch_add(1);
+    ps2::renderer::advance_world_epoch();
     assert(ps2::screen_source::submit.load()(cpu,draw));
     queue::render().flush();
     drain();
@@ -462,7 +462,7 @@ void check_inline_screen_and_numbers() {
     queue::role()=queue::Role::Emulation;
     assert(submit(cpu,draw));
     assert(at1::battle_numbers::submitter.load()(numbers));
-    scene_source::world_epoch.fetch_add(1);
+    ps2::renderer::advance_world_epoch();
     assert(ps2::renderer::render_pending(false,{},1000)==ps2::Rendered::idle);
     assert(gpu::rendered.size()==901 && gpu::ui_draws.size()==180 && gpu::cancelled_dialogues==1);
     // Each draw consumes a distinct scalar value. No resource lifetime is

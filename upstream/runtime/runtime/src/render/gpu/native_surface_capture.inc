@@ -92,7 +92,7 @@ SourceProgress capture_span_until(const ::at1::display_resources::CaptureSpan &r
     // request can broaden that interval without invalidating held readers.
     if(cache.image!=selected || request.first_tile<cache.first_tile)cache={selected,{},request.first_tile};
     if(!cache.rgb) {
-        const hitch_history::Scope capture("capture-readback","graphics",frame_count(),
+        const hitch_history::Scope capture("capture-readback","graphics",render_source_frame(),
             std::uint64_t(selected->width)*selected->height*4,(tile_count-cache.first_tile)*tile_bytes);
         const auto progress=submit_until(deadline,&cache);
         if(progress!=SourceProgress::complete)return progress;

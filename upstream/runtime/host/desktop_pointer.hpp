@@ -106,10 +106,17 @@ public:
             surface_admitted_ = false;
         }
         environment_ = environment;
+        source_environments_.publish(environment);
     }
     HostEnvironment environment() {
         auto lock=lock_input();
         return environment_;
+    }
+    // The source adapter samples host focus and viewport at guest draw and
+    // tick boundaries. An SDL event in progress cannot hold up these reads.
+    HostEnvironment source_environment() {
+        if(auto *value=source_environments_.observe())ee_environment_=*value;
+        return ee_environment_;
     }
     void publish(Surface surface,GeometryReceipt geometry={}) {
         auto lock=lock_input();
@@ -145,7 +152,7 @@ public:
         const auto context=graphics_scene_context();
         if(!source || timeline!=context.timeline || source<graphics_source_)return;
         graphics_source_=source;
-        publish_scene({context,graphics_forget_,source,camera,std::move(geometry),std::min(history_ticks,1u)});
+        scenes_.publish({context,graphics_forget_,source,camera,std::move(geometry),std::min(history_ticks,1u)});
     }
     bool field_scene_current(std::uint64_t source) {
         auto lock=lock_input();
@@ -175,7 +182,7 @@ public:
     void forget_scene() {
         const auto context=graphics_scene_context();
         graphics_source_=0;
-        publish_scene({context,++graphics_forget_,0,{},{},0});
+        scenes_.publish({context,++graphics_forget_,0,{},{},0});
     }
     bool image_current(const GeometryReceipt &image) {
         auto lock=lock_input();
@@ -444,14 +451,28 @@ private:
     std::atomic<SceneContext> scene_context_{SceneContext{}};
     SceneContext graphics_context_{};
     std::uint64_t graphics_forget_{},graphics_source_{},observed_forget_{};
-    // Graphics owns one slot, input under mutex owns a second. Exchanging
-    // with the middle slot hands off an entire camera and geometry together.
-    // Repeated visual samples replace one another; the forget counter carries
-    // input invalidation across replacement, even with no intervening click.
-    std::array<ShownScene,3> scenes_{};
-    static constexpr unsigned updated=4;
-    unsigned writing_scene_{},reading_scene_{1};
-    std::atomic<unsigned> middle_scene_{2};
+    // One writer and one reader each own a slot. Exchanging with the middle
+    // slot publishes a complete value. A suspended owner retains only its slot.
+    template<class T> class Latest {
+        std::array<T,3> slots_{};
+        static constexpr unsigned updated=4;
+        unsigned writing_{},reading_{1};
+        std::atomic<unsigned> middle_{2};
+    public:
+        void publish(T value) {
+            slots_[writing_]=std::move(value);
+            writing_=middle_.exchange(writing_|updated,std::memory_order_acq_rel)&~updated;
+            slots_[writing_]={};
+        }
+        T *observe() {
+            if(!(middle_.load(std::memory_order_acquire)&updated))return nullptr;
+            reading_=middle_.exchange(reading_,std::memory_order_acq_rel)&~updated;
+            return &slots_[reading_];
+        }
+    };
+    Latest<ShownScene> scenes_;
+    Latest<HostEnvironment> source_environments_;
+    HostEnvironment ee_environment_{}; // single EE reader
 
     SceneContext graphics_scene_context() {
         const auto context=scene_context_.load(std::memory_order_acquire);
@@ -461,28 +482,20 @@ private:
         }
         return context;
     }
-    void publish_scene(ShownScene scene) {
-        scenes_[writing_scene_]=std::move(scene);
-        writing_scene_=middle_scene_.exchange(writing_scene_|updated,std::memory_order_acq_rel)&~updated;
-        scenes_[writing_scene_].geometry.reset();
-    }
     std::unique_lock<std::mutex> lock_input() {
         std::unique_lock lock(mutex_);
-        if(middle_scene_.load(std::memory_order_acquire)&updated) {
-            reading_scene_=middle_scene_.exchange(reading_scene_,std::memory_order_acq_rel)&~updated;
-            auto &scene=scenes_[reading_scene_];
-            if(scene.context==scene_context_.load(std::memory_order_relaxed)) {
-                if(scene.forget!=observed_forget_) {
-                    observed_forget_=scene.forget;
-                    retire_commands();
-                    surface_admitted_=false;
-                    surface_history_ticks_=0;
-                }
-                shown_scene_=scene.source;
-                shown_camera_=scene.camera;
-                shown_geometry_=std::move(scene.geometry);
-                shown_history_ticks_=scene.history_ticks;
+        auto *scene=scenes_.observe();
+        if(scene && scene->context==scene_context_.load(std::memory_order_relaxed)) {
+            if(scene->forget!=observed_forget_) {
+                observed_forget_=scene->forget;
+                retire_commands();
+                surface_admitted_=false;
+                surface_history_ticks_=0;
             }
+            shown_scene_=scene->source;
+            shown_camera_=scene->camera;
+            shown_geometry_=std::move(scene->geometry);
+            shown_history_ticks_=scene->history_ticks;
         }
         return lock;
     }

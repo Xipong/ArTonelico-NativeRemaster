@@ -344,7 +344,16 @@ struct PaletteSource {
     bool operator==(const PaletteSource &) const = default;
     explicit operator bool() const { return bool(image); }
 };
-struct WorldMaterial {
+struct WorldMaterial;
+struct WorldMaterialSource {
+    virtual ~WorldMaterialSource()=default;
+    virtual const WorldMaterial &read() const=0;
+    // A deferred decoder can retain arbitrary immutable owners until consumed.
+    virtual bool cacheable_placement() const noexcept {return false;}
+};
+struct WorldMaterial final : WorldMaterialSource {
+    const WorldMaterial &read() const override {return *this;}
+    bool cacheable_placement() const noexcept override {return !surface_lease;}
     std::uint64_t revision{};
     std::uint64_t surface_source{};
     std::shared_ptr<const void> surface_lease;
@@ -352,6 +361,21 @@ struct WorldMaterial {
     ImageSource image_source{};
     PaletteSource palette_source{};
     std::array<ImageSource,6> mip_sources{};
+};
+// Copying, comparing and validating a scene row only retain its publication.
+// Material consumers dereference it at the ordered draw or exact observation.
+class WorldMaterialLease {
+    std::shared_ptr<const WorldMaterialSource> source_;
+public:
+    WorldMaterialLease()=default;
+    template<class T> requires std::is_base_of_v<WorldMaterialSource,T>
+    WorldMaterialLease(std::shared_ptr<T> source):source_(std::move(source)) {}
+    const WorldMaterial *operator->() const {return &source_->read();}
+    const WorldMaterial &operator*() const {return source_->read();}
+    explicit operator bool() const noexcept {return bool(source_);}
+    bool operator==(const WorldMaterialLease &) const=default;
+    void reset() noexcept {source_.reset();}
+    bool cacheable_placement() const noexcept {return !source_ || source_->cacheable_placement();}
 };
 // Original HiP programs expressed as native vertex parameters. All values
 // come from source matrices, light owners and material coefficients; no VU
@@ -457,7 +481,7 @@ inline constexpr unsigned floor_corner_capacity=10;
 struct WorldDraw {
     std::uint64_t resource{}, instance{}, lifetime{}, frame{};
     std::shared_ptr<const WorldGeometry> geometry;
-    std::shared_ptr<const WorldMaterial> material;
+    WorldMaterialLease material;
     std::shared_ptr<const WorldModelState> program;
     bool material_only{};
     std::uint8_t actor_opacity{128}; // HSE part opacity in /128 units

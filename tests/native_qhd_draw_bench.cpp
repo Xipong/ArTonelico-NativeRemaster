@@ -18,6 +18,7 @@
 
 namespace ps2::renderer {
 std::uint32_t g_setup_generation{};
+std::uint64_t render_source_frame() noexcept { return frame_count(); }
 std::uint64_t input_source_frame() noexcept { return frame_count(); }
 }
 

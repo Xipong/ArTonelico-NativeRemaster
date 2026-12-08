@@ -11,7 +11,10 @@ void schedule(int,std::uint64_t,std::function<void()>){throw std::runtime_error(
 }
 namespace ps2::hw {void intc_raise(unsigned){throw std::runtime_error("unexpected interrupt");}}
 #ifndef AT1_NATIVE_VULKAN_WITH_RENDERER
-namespace ps2::renderer {std::uint64_t input_source_frame() noexcept {return 1;}}
+namespace ps2::renderer {
+std::uint64_t render_source_frame() noexcept {return fixture::source_frame;}
+std::uint64_t input_source_frame() noexcept {return 1;}
+}
 #endif
 namespace ps2 {Options g_options;}
 #include "render/queue.hpp"

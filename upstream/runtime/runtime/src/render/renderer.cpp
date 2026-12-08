@@ -427,7 +427,7 @@ struct FieldSchedules {
         // Captured and offscreen surfaces belong to their ordered draw.
         // Keeping them in the roster would extend their GPU lifetime.
         if (std::ranges::any_of(*schedule,[](const auto &instance) {
-            return instance->material && instance->material->surface_lease;
+            return !instance->material.cacheable_placement();
         })) return;
         const auto previous=find(schedule->front());
         if(previous!=recent.end()) *previous=std::move(schedule);
@@ -493,9 +493,29 @@ void apply_native_display(const ::at1::display_resources::Turn &);
 void apply_native_surface(const ::at1::surface_resources::Turn &);
 void retire_image_bindings(std::span<const std::uint64_t>);
 
+// A retired generation contributes exactly the commands through its last
+// published picture or RGB observation. Work after that cut can still be
+// revoked. Both owners share one small token per timeline, never per draw.
+struct WorldGeneration {
+    explicit WorldGeneration(std::uint64_t value):epoch(value) {}
+    const std::uint64_t epoch;
+    std::atomic<std::uint64_t> required_work_end{UINT64_MAX};
+};
+using GenerationLease=std::shared_ptr<const WorldGeneration>;
+auto source_generation=std::make_shared<WorldGeneration>(1);
+GenerationLease render_generation=source_generation;
+std::uint64_t observed_work_end{}; // EE only
+
+std::uint64_t graphics_world_epoch() {
+    return queue::render().consumed_work()<render_generation->required_work_end.load(std::memory_order_acquire)
+        ? render_generation->epoch : 0;
+}
 authored_scene::transport::Stamp world_stamp(unsigned kind) {
     return kind ? authored_scene::transport::Stamp{1,1} :
         authored_scene::source_stamp(scene_source::world_epoch.load(std::memory_order_acquire));
+}
+authored_scene::transport::Stamp graphics_world_stamp(unsigned kind) {
+    return kind ? authored_scene::transport::Stamp{1,1} : authored_scene::source_stamp(graphics_world_epoch());
 }
 
 void finish_field_placements();
@@ -1276,7 +1296,7 @@ T &world_operand(queue::Ring &ring,authored_scene::transport::Stamp stamp) {
 Delivery consume_model_batch(const queue::Header &header,SourceDeadline deadline) {
     if(header.bytes || header.arg0)throw std::logic_error("invalid model batch marker");
     auto &batch=queue::render().front_operand<QueuedModelBatch>();
-    const auto stamp=world_stamp(0);
+    const auto stamp=graphics_world_stamp(0);
     if(batch.stamp.scene!=stamp.scene) {
         return Delivery::stale;
     }
@@ -1295,7 +1315,7 @@ Delivery consume_model_batch(const queue::Header &header,SourceDeadline deadline
 Delivery consume_retained_batch(const queue::Header &header,SourceDeadline deadline) {
     if(header.bytes || header.arg0)throw std::logic_error("invalid retained batch marker");
     auto &ring=queue::render();
-    const auto stamp=world_stamp(0);
+    const auto stamp=graphics_world_stamp(0);
     auto &batch=world_operand<QueuedRetainedBatch>(ring,stamp);
     if(batch.stamp.scene!=stamp.scene) {
         return Delivery::stale;
@@ -1317,7 +1337,7 @@ Delivery consume_retained_batch(const queue::Header &header,SourceDeadline deadl
 Delivery consume_room_range(const queue::Header &header,SourceDeadline deadline) {
     if(header.bytes || header.arg0)throw std::logic_error("invalid room range marker");
     auto &ring=queue::render();
-    const auto stamp=world_stamp(0);
+    const auto stamp=graphics_world_stamp(0);
     auto &range=world_operand<RoomRange>(ring,stamp);
     if(stamp.scene!=range.stamp.scene) {
         return Delivery::stale;
@@ -1376,7 +1396,7 @@ Delivery consume_world_geometry(const queue::Header &header,[[maybe_unused]] con
     if(header.arg1==retained_batch_marker)return consume_retained_batch(header,deadline);
     if (header.bytes || header.arg1>std::variant_size_v<WorldPreparation>)
         throw std::logic_error("invalid owned world scene marker");
-    const auto stamp=world_stamp(header.arg1);
+    const auto stamp=graphics_world_stamp(header.arg1);
     const auto current=header.arg0 ? Stamp{} : stamp;
     const auto status=header.arg1==0
         ? resume_world_operand<WorldWork>(current,[&](auto &work,std::size_t &next) {
@@ -1508,6 +1528,7 @@ std::shared_ptr<NativeCaptureRequest> publish_native_capture(const ::at1::displa
     const auto receipt=reserve_fifo_payload({queue::kNativeCapture,0,0},request);
     auto &ring=queue::render();
     request->position=ring.producer_position();
+    observed_work_end=receipt;
     ring.finish_deferred(receipt);
     ring.flush();
     return request;
@@ -1811,17 +1832,18 @@ bool submit_window_ui(at1::window_ui::Canvas canvas) {
 }
 
 void consume_native_ui(const queue::Header &header) {
+    const authored_scene::transport::Stamp current{graphics_world_epoch(),1};
     if (header.arg1==1) {
         const auto &numbers=queue::render().front_operand<QueuedNumbers>();
         if (header.bytes || header.arg0) throw std::logic_error("invalid native battle numbers marker");
-        if (numbers.stamp!=native_ui_stamp()) gpu::dialogue_scope(at1::dialogue_scene::Edge::cancel,{});
+        if (numbers.stamp!=current) gpu::dialogue_scope(at1::dialogue_scene::Edge::cancel,{});
         else if (!render_battle_numbers(numbers.draw)) throw std::runtime_error("owned native battle numbers draw refused");
         return;
     }
     if(header.bytes || header.arg1)throw std::logic_error("invalid native UI marker");
     auto item=std::move(queue::render().front_operand<QueuedUi>());
     if(header.arg0)throw std::logic_error("native UI overtook an unfinished material transfer");
-    if(item.stamp!=native_ui_stamp()) {
+    if(item.stamp!=current) {
         gpu::dialogue_scope(at1::dialogue_scene::Edge::cancel,{});
     } else if(const auto *window=std::get_if<at1::window_ui::Canvas>(&item.work)) {
         if(render_window_ui(*window)==WindowUiResult::refused)
@@ -2032,7 +2054,7 @@ void draw_screen_vertices(const screen_source::Draw &draw,std::span<const screen
 void consume_screen_primitive(const queue::Header &header) {
     auto &ring=queue::render();
     if (header.bytes || header.arg0) throw std::logic_error("invalid native screen primitive marker");
-    const auto stamp=world_stamp(0);
+    const auto stamp=graphics_world_stamp(0);
     if(const auto *setter=ring.front_operand_if<QueuedMaterial>()) {
         if(setter->stamp.scene==stamp.scene)apply_world_material(setter->material);
         return;
@@ -2518,6 +2540,24 @@ void flush_and_wait() {
     if (g_flush_error) std::rethrow_exception(g_flush_error);
 }
 
+void advance_world_epoch() {
+    const auto epoch=scene_source::world_epoch.load(std::memory_order_relaxed);
+    if(epoch==UINT64_MAX)throw std::overflow_error("native world epoch exhausted");
+    auto next=std::make_shared<WorldGeneration>(epoch+1);
+    auto &ring=queue::render();
+    if(ring.active()) {
+        finish_field_placements();
+        ring.prepare_operand<GenerationLease>()=next;
+        const auto boundary=ring.defer_post({queue::kWorldEpoch,0,0});
+        source_generation->required_work_end.store(observed_work_end,std::memory_order_release);
+        ring.finish_deferred(boundary);
+        ring.flush();
+    } else render_generation=next;
+    observed_work_end=0;
+    source_generation=std::move(next);
+    scene_source::world_epoch.store(source_generation->epoch,std::memory_order_release);
+}
+
 void start_thread() {
     (void)ui_rasters(); // start storage ownership before the first EE publication
     queue::render().start(4096, true);
@@ -2618,7 +2658,9 @@ void post_present() {
         const tail_trace::Scope enqueue("ee-present-enqueue", frame);
         const hitch_history::Scope publish("source-enqueue", "ee", frame, source.token, queued_aspect);
         const auto flags = queued_aspect | (content.movie_packet ? 4u : 0u) | (content.projected_scene ? 8u : 0u);
-        queue::render().seal(std::make_unique<SealedPicture>(std::move(picture), flags));
+        auto &ring=queue::render();
+        ring.seal(std::make_unique<SealedPicture>(std::move(picture), flags));
+        observed_work_end=ring.producer_work_end();
     }
     session_timing::session.published(source.token, source.epoch);
     hitch_history::observe(hitch_history::Counter::source_publish, source.token);
@@ -2696,6 +2738,9 @@ Rendered render_pending(bool surface,const std::function<void(const DisplayPictu
             source_progress=consume_native_capture(h,deadline);
             break;
 
+        case queue::kWorldEpoch:
+            render_generation=std::move(queue::render().front_operand<GenerationLease>());
+            break;
         case queue::kWorldRetire: {
             scene_source::VisualTime retired;
             if(h.bytes!=sizeof retired)throw std::runtime_error("invalid world retirement event");
@@ -2711,7 +2756,7 @@ Rendered render_pending(bool surface,const std::function<void(const DisplayPictu
             const auto stamp=!h.arg0 ? authored_scene::source_stamp(g_render_frame) : authored_scene::transport::Stamp{};
             const auto &request=*std::get<authored_scene::Marker>(slot).request;
             authored_scene::receive(slot,stamp,[&](auto group,auto scene,auto serial,auto target) {
-                if(request.world!=scene_source::world_epoch.load(std::memory_order_acquire))return false;
+                if(!request.world || request.world!=graphics_world_epoch())return false;
                 for(unsigned context=0;context<2;++context)if(request.display_contexts&(1u<<context)) {
                     const auto &bound=g_state.ctx[context];
                     if(bound.native_color!=target.color || bound.native_depth!=target.depth)return false;
@@ -2835,7 +2880,7 @@ Rendered render_pending(bool surface,const std::function<void(const DisplayPictu
                 }
                 if (total > hitch::threshold_ms()) {
                     std::fprintf(stderr, "[hitch] window thread, picture after frame %u: %.1f ms busy (CPU %.1f ms):", last_frame, total, hitch::thread_cpu_ms() - cpu_at_start);
-                    static const char *const names[] = {"reset", "soft-reset", "vblank", "present", "state", "flush", "native-ui", "authored-scene", "world-scene", "world-retire", "dialogue", "capture", "image-retire", "restore-display", "screen-primitive", "profile-boundary", "other"};
+                    static const char *const names[] = {"reset", "soft-reset", "vblank", "present", "state", "flush", "native-ui", "authored-scene", "world-scene", "world-retire", "dialogue", "capture", "image-retire", "restore-display", "screen-primitive", "profile-boundary", "world-epoch", "other"};
                     static_assert(std::size(names)==queue::kTypeCount+1);
                     for (unsigned k = 0; k < messages.size(); ++k)
                         if (messages[k]) std::fprintf(stderr, " %s %u msgs %.1f ms;", names[k], messages[k], busy[k]);
@@ -2861,7 +2906,8 @@ Rendered render_pending(bool surface,const std::function<void(const DisplayPictu
 }
 
 std::uint64_t primitives_drawn() { return g_primitives; }
-std::uint64_t input_source_frame() noexcept { return g_render_frame+1; }
+std::uint64_t render_source_frame() noexcept { return g_render_frame; }
+std::uint64_t input_source_frame() noexcept { return render_source_frame()+1; }
 #ifdef AT1_SCENE_GEOMETRY_DIAG
 std::uint64_t geometry_source() noexcept { return g_render_frame; }
 #endif
@@ -2921,7 +2967,7 @@ void native_display_state(ps2::state::Stream &s) {
             scene_source::world_epoch.load(std::memory_order_acquire));
         turn.resources=restored.current();
         if(!valid_native_display(turn))throw std::runtime_error("invalid native display control state");
-        session_timing::session.image_selected(frame_count(), turn.resources->epoch,
+        session_timing::session.image_selected(g_render_frame, turn.resources->epoch,
             turn.resources->lifetime, turn.serial, turn.source_counter);
         g_native_display_control=std::move(turn);
         g_native_display_render=g_native_display_control;
@@ -2975,6 +3021,7 @@ void native_surface_state(ps2::state::Stream &s) {
 
 struct CheckpointRequest {
     ps2::state::Stream &stream;
+    std::uint64_t source_frame;
     at1_tim2_transfer::Publications *receipts;
     bool (*legacy)(const at1_tim2_transfer::Upload &);
 };
@@ -2984,7 +3031,7 @@ void render_state(const CheckpointRequest &request) {
     // submission for missing planes. A restore also replaces live owners.
     if (s.loading()) {
         flush_and_wait();
-        g_render_frame=frame_count();
+        g_render_frame=request.source_frame;
         last_draw_seal=g_render_frame;
         draw_trace::source_frame.reset();
     }
@@ -3022,7 +3069,7 @@ void serve_state(const void *payload) {
 void state(ps2::state::Stream &s,at1_tim2_transfer::Publications *receipts,
            bool (*legacy)(const at1_tim2_transfer::Upload &)) {
     s.tag("native-scene");
-    const CheckpointRequest request{s,receipts,legacy};
+    const CheckpointRequest request{s,frame_count(),receipts,legacy};
     if (!queue::active()) {
         render_state(request);
         return;

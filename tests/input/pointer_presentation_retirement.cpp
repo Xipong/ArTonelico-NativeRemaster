@@ -79,8 +79,30 @@ void verify_display_publication_during_retirement() {
     assert(bridge.displayed_source()==1);
 }
 
+void verify_source_environment_during_input_dispatch() {
+    PointerBridge bridge;
+    const HostEnvironment context{true,true,false,99,640,480,1280,960};
+    bridge.publish_environment(context);
+    bridge.publish(menu(77,10));
+    std::latch dispatching(1),resume(1);
+    bridge.set_event_sink([&](const PointerDispatch &) {
+        dispatching.count_down();
+        resume.wait();
+    });
+    std::thread host([&] {bridge.click(10,25000,25000,false);});
+    dispatching.wait();
+    auto ee=std::async(std::launch::async,[&] {return bridge.source_environment();});
+    const auto status=ee.wait_for(std::chrono::seconds(3));
+    resume.count_down();
+    host.join();
+    const auto snapshot=ee.get();
+    assert(status==std::future_status::ready && snapshot.published && snapshot.focused &&
+           !snapshot.widescreen && snapshot.viewport_revision==99 && snapshot.drawable_height==960);
+}
+
 int main() {
     verify_display_publication_during_retirement();
+    verify_source_environment_during_input_dispatch();
     for (float scale : {1.f, .8333333f, .75f, .5714286f}) {
         PointerBridge bridge;
         HostEnvironment environment{};

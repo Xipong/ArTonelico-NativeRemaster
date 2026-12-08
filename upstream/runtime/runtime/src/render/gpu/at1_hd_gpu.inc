@@ -163,13 +163,13 @@ void plan_hd(std::uint32_t prims) try {
                     rect.x,rect.y,rect.width,rect.height);
                 if(battle_material_trace() && ++g_battle_hits[slot]==1)
                     std::fprintf(stderr,"[at1-battle-material] prepared slot=%u frame=%llu evidence=%s tex0=%016llx\n",
-                        slot,static_cast<unsigned long long>(frame_count()),source.asset->original_name.c_str(),
+                        slot,static_cast<unsigned long long>(render_source_frame()),source.asset->original_name.c_str(),
                         static_cast<unsigned long long>(r.tex0));
                 continue;
             }
             if(battle_material_trace() && ++g_battle_misses[slot]==1)
                 std::fprintf(stderr,"[at1-battle-material] unresolved slot=%u frame=%llu tex0=%016llx\n",
-                    slot,static_cast<unsigned long long>(frame_count()),static_cast<unsigned long long>(r.tex0));
+                    slot,static_cast<unsigned long long>(render_source_frame()),static_cast<unsigned long long>(r.tex0));
         }
         if (trace_source && g_source_messages<16) {
             const auto source=g_hd.source_match_native(r,*native);

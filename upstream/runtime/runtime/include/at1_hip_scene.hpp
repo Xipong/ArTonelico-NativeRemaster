@@ -147,7 +147,7 @@ inline void material_field(scene_source::WorldMaterial &material,unsigned field,
     default:throw std::runtime_error("HiP material contains a non-material source operation");
     }
 }
-inline bool decode_material(scene_source::WorldMaterial &material,std::span<const std::uint8_t> input) {
+inline void decode_material(scene_source::WorldMaterial &material,std::span<const std::uint8_t> input) {
     const auto word=[&]<class T>(std::size_t offset) {
         if(offset>input.size() || sizeof(T)>input.size()-offset)
             throw std::runtime_error("HiP material extent is invalid");
@@ -176,7 +176,6 @@ inline bool decode_material(scene_source::WorldMaterial &material,std::span<cons
             throw std::runtime_error("HiP material contains a per-vertex attribute");
         }
     }
-    return true;
 }
 // A section's authored candidate is immutable after resolving its selected
 // resource. Keep the exact source leases that can change that choice, separate
@@ -227,8 +226,8 @@ struct MaterialInputs {
         return true;
     }
 };
-inline std::shared_ptr<const scene_source::WorldMaterial> material(unsigned address,
-        std::shared_ptr<const scene_source::WorldMaterial> parent={},MaterialInputs *inputs=nullptr) {
+inline scene_source::WorldMaterialLease material(unsigned address,
+        scene_source::WorldMaterialLease parent={},MaterialInputs *inputs=nullptr) {
     address=physical(address);
     const auto tag=read<std::uint64_t>(address);
     const auto loops=unsigned(tag&0x7fff),nreg=unsigned((tag>>60)&15u),mode=unsigned((tag>>58)&3u);
@@ -240,26 +239,26 @@ inline std::shared_ptr<const scene_source::WorldMaterial> material(unsigned addr
     if(!loops && !((tag>>46)&1))return parent;
     source(address,bytes);
     const auto *binding=inputs ? inputs->texture(address) : hip_textures::material(address);
+    const auto frozen=binding ? std::optional(*binding) : std::nullopt;
     return at1_geometry::world_resources.get_material(address,bytes,
         [=]{return source(address,bytes);},
-        [=](scene_source::WorldMaterial &out,std::span<const std::uint8_t> input) {
-            if(!decode_material(out,input))return false;
-            if(binding)hip_textures::apply(*binding,out);
-            return true;
+        [frozen](scene_source::WorldMaterial &out,std::span<const std::uint8_t> input) {
+            decode_material(out,input);
+            if(frozen)hip_textures::apply(*frozen,out);
         },std::move(parent),binding ? binding->revision : 0);
 }
-inline std::shared_ptr<const scene_source::WorldMaterial> texture_material(unsigned address,
+inline scene_source::WorldMaterialLease texture_material(unsigned address,
         MaterialInputs *inputs=nullptr) {
     address=physical(address);source(address,16);
     if (inputs) inputs->watch(address,16);
     const auto *binding=inputs ? inputs->texture(address) : hip_textures::material(address);
+    const auto frozen=binding ? std::optional(*binding) : std::nullopt;
     return at1_geometry::world_resources.get_material(address,16,
         [=]{return source(address,16);},
-        [=](scene_source::WorldMaterial &out,std::span<const std::uint8_t> input) {
+        [frozen](scene_source::WorldMaterial &out,std::span<const std::uint8_t> input) {
             std::uint64_t value,reg;std::memcpy(&value,input.data(),8);std::memcpy(&reg,input.data()+8,8);
-            material_field(out,binding && binding->plain_record ? 6u : unsigned(reg),value);
-            if(binding)hip_textures::apply(*binding,out);
-            return true;
+            material_field(out,frozen && frozen->plain_record ? 6u : unsigned(reg),value);
+            if(frozen)hip_textures::apply(*frozen,out);
         },{},binding ? binding->revision : 1);
 }
 struct TextureIndex {
@@ -344,15 +343,15 @@ struct Section {
 };
 struct SectionMaterial {
     MaterialInputs inputs;
-    std::shared_ptr<const scene_source::WorldMaterial> value;
+    scene_source::WorldMaterialLease value;
 
-    const std::shared_ptr<const scene_source::WorldMaterial> &get(unsigned state,unsigned section,
+    const scene_source::WorldMaterialLease &get(unsigned state,unsigned section,
             const std::shared_ptr<const at1_geometry::WorldResources::InputRevision> &shape_input) {
         if (inputs.unchanged()) return value;
 
         MaterialInputs updated;
         updated.watch(section+8,8);
-        std::shared_ptr<const scene_source::WorldMaterial> selected;
+        scene_source::WorldMaterialLease selected;
         if (read<std::uint32_t>(section+12)) {
             const auto selector=read<std::uint32_t>(section+8);
             updated.watch(shape_input);
@@ -377,7 +376,7 @@ struct PartMaterials {
     std::shared_ptr<const at1_geometry::WorldResources::InputRevision> shape_input;
     std::vector<SectionMaterial> sections;
 
-    const std::shared_ptr<const scene_source::WorldMaterial> &get(std::size_t index,unsigned section) {
+    const scene_source::WorldMaterialLease &get(std::size_t index,unsigned section) {
         return sections[index].get(state,section,shape_input);
     }
 };
@@ -2273,7 +2272,7 @@ inline void draw(Cpu &c,unsigned state) {
         // A section only replaces its authored coefficients. Remaining slots
         // still inherit their actual producers from the previous section.
         auto &materials=part_materials(*part,state);
-        const std::shared_ptr<const scene_source::WorldMaterial> no_material;
+        const scene_source::WorldMaterialLease no_material;
         for(std::size_t section_index=0;section_index<part->sections.size();++section_index) {
             const auto &section=part->sections[section_index];
             auto *previous=retained ? &retained->sections[section_index] : nullptr;

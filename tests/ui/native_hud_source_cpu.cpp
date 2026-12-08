@@ -259,14 +259,31 @@ void viewport_during_present_ack() {
     window_ui::publish_display(initial);
     check(window_ui::display()==initial);
     window_ui::publish_display(resized);
-    // A paused acknowledgement owns the same mutex as actual Present.
-    // Even a new reader with no cached viewport must see the completed resize.
+    window_ui::commit_presented({window_ui::PresentTicket{10,29,17,window_ui::Layer::hud},{}},true);
+    // Pause the writer of actual Present/resize. A fresh reader must obtain
+    // both the complete layout and its most recently committed layer receipt.
     std::unique_lock pending(window_ui::display_mutex);
-    auto reader=std::async(std::launch::async,[]{return window_ui::display();});
+    auto reader=std::async(std::launch::async,[&] {
+        return window_ui::display()==resized && window_ui::presented(10,29,17,window_ui::Layer::hud);
+    });
     const auto status=reader.wait_for(std::chrono::seconds(3));
     pending.unlock();
-    check(reader.get()==resized && status==std::future_status::ready);
-    check(window_ui::display()==resized);
+    check(reader.get() && status==std::future_status::ready);
+    // All four dimensions and the revision come from one publication, even
+    // when the writer laps a reader. The values deliberately share no field.
+    const at1::ui_coordinates::DisplayMetrics other{1200,900,2400,1800,31};
+    std::atomic<bool> done{};
+    auto sampling=std::async(std::launch::async,[&] {
+        do {
+            const auto view=window_ui::display();
+            if(view!=resized && view!=other)return false;
+        } while(!done.load());
+        return true;
+    });
+    for(unsigned i=0;i<10000;++i)window_ui::publish_display(i%2 ? resized : other);
+    done.store(true);
+    check(sampling.get());
+    check(window_ui::display()==resized && !window_ui::presented(10,29,17,window_ui::Layer::hud));
 }
 void native_resource_identity() {
     auto texture=draw_values().texture;check(hud::valid(texture));

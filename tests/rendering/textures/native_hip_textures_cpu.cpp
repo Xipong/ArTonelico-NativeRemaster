@@ -334,9 +334,6 @@ void section_material_case() {
         return hip_scene::part_materials(part,state).get(0,section);
     };
     const auto before_attachment=selected(shape);
-    check(before_attachment && !before_attachment->image_source &&
-          before_attachment->values.contexts[0].test_value==test_coverage,
-          "HiP packet selection did not preserve the section-authored alpha/depth rule");
 
     callback(true,false,1);
     callback(true,false,3);
@@ -356,6 +353,10 @@ void section_material_case() {
           "unrelated Shape state republished its resident material");
     st64(section+48,deeper_coverage);
     const auto revised=selected(shape);
+    check(before_attachment && !before_attachment->image_source &&
+          before_attachment->values.contexts[0].test_value==test_coverage,
+          "first read after source edits and texture attachment lost the original material");
+
     check(revised->values.contexts[0].test_value==deeper_coverage &&
           packet->values.contexts[0].test_value==test_coverage &&
           revised->image_source==packet->image_source && selected(plain_shape)==plain,

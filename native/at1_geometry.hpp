@@ -66,7 +66,7 @@ struct WorldModelBatch {
     struct Span {
         unsigned first,end; // first local mesh, exclusive cumulative number of submitted rows
         std::shared_ptr<const scene_source::WorldModelState> program;
-        std::shared_ptr<const scene_source::WorldMaterial> material; // first row only
+        scene_source::WorldMaterialLease material; // first row only
     };
 private:
     std::shared_ptr<const WorldModelMeshes> meshes_;
@@ -93,7 +93,7 @@ public:
     std::shared_ptr<const scene_source::WorldAnimation> animation;
 
     void append(unsigned ordinal,const std::shared_ptr<const scene_source::WorldModelState> &program,
-                const std::shared_ptr<const scene_source::WorldMaterial> &material) {
+                const scene_source::WorldMaterialLease &material) {
         if(!meshes_ || count_==WorldModelMeshes::capacity || ordinal<meshes_->first)
             throw std::out_of_range("HiP model batch extent");
         const auto local=ordinal-meshes_->first;
@@ -274,6 +274,49 @@ private:
     template<class T> static ViewKey key(std::uint64_t context=0) noexcept {
         return {&type_id_<T>,context};
     }
+    struct MaterialRecord final : scene_source::WorldMaterialSource {
+        using Decode=std::function<void(scene_source::WorldMaterial &,std::span<const std::uint8_t>)>;
+        const std::uint64_t revision;
+        const std::vector<std::uint8_t> bytes;
+        const Decode decode;
+        scene_source::DeferredResult<scene_source::WorldMaterial> result;
+        MaterialRecord(std::uint64_t revision,std::span<const std::uint8_t> input,Decode decode)
+            :revision(revision),bytes(input.begin(),input.end()),decode(std::move(decode)) {}
+        const scene_source::WorldMaterial &read() const override {
+            return result.get([&] {
+                scene_source::WorldMaterial out;
+                decode(out,bytes);
+                out.revision=revision;
+                return out;
+            });
+        }
+    };
+    struct MaterialOverlay final : scene_source::WorldMaterialSource {
+        const std::uint64_t revision;
+        const scene_source::WorldMaterialLease parent,child;
+        scene_source::DeferredResult<scene_source::WorldMaterial> result;
+        MaterialOverlay(std::uint64_t revision,scene_source::WorldMaterialLease parent,
+                        scene_source::WorldMaterialLease child)
+            :revision(revision),parent(std::move(parent)),child(std::move(child)) {}
+        const scene_source::WorldMaterial &read() const override {
+            return result.get([&] {
+                const auto &base=*parent;
+                const auto &next=*child;
+                if(base.values.empty() && !base.image_source && !base.palette_source)return next;
+                scene_source::WorldMaterial out;
+                out.values=base.values;
+                out.values.overlay(next.values);
+                const bool replaces_image=next.values.replaces_image();
+                out.image_source=next.image_source ? next.image_source :
+                    replaces_image ? scene_source::ImageSource{} : base.image_source;
+                out.palette_source=next.palette_source ? next.palette_source :
+                    replaces_image ? scene_source::PaletteSource{} : base.palette_source;
+                out.mip_sources=(next.image_source || replaces_image) ? next.mip_sources : base.mip_sources;
+                out.revision=revision;
+                return out;
+            });
+        }
+    };
     struct View {
         unsigned bytes{};
         unsigned dirty_first{},dirty_last{};
@@ -293,14 +336,15 @@ private:
             dirty_last=std::max(last,dirty_last);
         }
         void mark_clean() noexcept {dirty_first=dirty_last=0;}
-        bool matches(std::span<const std::uint8_t> input) const noexcept {
-            return source.size()==input.size() && (!dirty() ||
-                std::memcmp(input.data()+dirty_first,source.data()+dirty_first,dirty_last-dirty_first)==0);
+        bool matches(std::span<const std::uint8_t> input,std::span<const std::uint8_t> prior) const noexcept {
+            return prior.size()==input.size() && (!dirty() ||
+                std::memcmp(input.data()+dirty_first,prior.data()+dirty_first,dirty_last-dirty_first)==0);
         }
+        bool matches(std::span<const std::uint8_t> input) const noexcept {return matches(input,source);}
 
         std::vector<std::uint8_t> source;
         std::shared_ptr<const scene_source::WorldGeometry> geometry;
-        std::shared_ptr<const scene_source::WorldMaterial> material;
+        std::shared_ptr<const MaterialRecord> material;
         std::shared_ptr<const void> object;
         std::vector<std::pair<std::uint32_t,unsigned>> geometry_ranges;
         std::shared_ptr<InputRevision> input_revision;
@@ -310,9 +354,7 @@ private:
             for(const auto &subscriber:changes)
                 if(auto input=subscriber.lock())input->pending=true;
         }
-        using MaterialParent=std::weak_ptr<const scene_source::WorldMaterial>;
-        std::vector<std::pair<MaterialParent,std::shared_ptr<const scene_source::WorldMaterial>>>
-            material_variants;
+        std::vector<std::weak_ptr<const MaterialOverlay>> material_variants;
     };
     struct Entry {
         unsigned bytes{}; // union of the live views
@@ -625,41 +667,29 @@ public:
         return value;
     }
     template<class Read,class Decode>
-    std::shared_ptr<const scene_source::WorldMaterial> get_material(
+    scene_source::WorldMaterialLease get_material(
             std::uint32_t source,unsigned bytes,Read &&read,Decode &&decode,
-            std::shared_ptr<const scene_source::WorldMaterial> parent={},std::uint64_t context=0) {
+            scene_source::WorldMaterialLease parent={},std::uint64_t context=0) {
+        static_assert(std::is_void_v<std::invoke_result_t<Decode &,scene_source::WorldMaterial &,std::span<const std::uint8_t>>>);
         const auto [lease,_]=source_view(source,bytes,key<MaterialView>(context));
         if(!lease)return {};
         auto &view=*lease;
         if(view.dirty() || !view.material) {
             const std::span<const std::uint8_t> input=read();
             if(input.size()!=bytes)return {};
-            if(!view.material || !view.matches(input)) {
-                auto material=std::make_shared<scene_source::WorldMaterial>();
-                if(!decode(*material,input))return {};
-                material->revision=++revision_;
-                view.source.assign(input.begin(),input.end());
-                view.material=std::move(material);view.material_variants.clear();
+            if(!view.material || !view.matches(input,view.material->bytes)) {
+                view.material=std::make_shared<const MaterialRecord>(++revision_,input,std::forward<Decode>(decode));
+                view.material_variants.clear();
             }
             view.mark_clean();
         }
-        if(!parent || (parent->values.empty() && !parent->image_source && !parent->palette_source))return view.material;
-        for(const auto &[key,value]:view.material_variants)
-            if(!key.owner_before(parent) && !parent.owner_before(key))return value;
-        std::erase_if(view.material_variants,[](const auto &variant){return variant.first.expired();});
-        auto merged=std::make_shared<scene_source::WorldMaterial>();
-        merged->values=parent->values;
-        merged->values.overlay(view.material->values);
-        const bool replaces_image=view.material->values.replaces_image();
-        merged->image_source=view.material->image_source ? view.material->image_source :
-            replaces_image ? scene_source::ImageSource{} : parent->image_source;
-        merged->palette_source=view.material->palette_source ? view.material->palette_source :
-            replaces_image ? scene_source::PaletteSource{} : parent->palette_source;
-        merged->mip_sources=(view.material->image_source || replaces_image) ?
-            view.material->mip_sources : parent->mip_sources;
-        merged->revision=++revision_;
-        view.material_variants.emplace_back(parent,merged);
-        return merged;
+        if(!parent)return view.material;
+        std::erase_if(view.material_variants,[](const auto &ref){return ref.expired();});
+        for(const auto &ref:view.material_variants)
+            if(auto overlay=ref.lock();overlay && overlay->parent==parent)return overlay;
+        auto overlay=std::make_shared<const MaterialOverlay>(++revision_,std::move(parent),view.material);
+        view.material_variants.push_back(overlay);
+        return overlay;
     }
     template<class Read,class Resolve>
     std::shared_ptr<const scene_source::WorldGeometry> get_geometry(

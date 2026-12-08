@@ -367,7 +367,7 @@ struct ObjectValues {
     std::array<Vector,scene_source::floor_clip_capacity> floor_planes{};
     unsigned floor_plane_count{};
     bool operator==(const ObjectValues &) const=default;
-    explicit ObjectValues(const WorldDraw &draw) noexcept
+    explicit ObjectValues(const WorldDraw &draw)
         :uv_mapping{draw.geometry,draw.image_source.object ? draw.image_source :
             draw.material ? draw.material->image_source : scene_source::ImageSource{},draw.atlas_cell,
             draw.material ? draw.material->surface_source : 0},

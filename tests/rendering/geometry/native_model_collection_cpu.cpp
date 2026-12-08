@@ -151,6 +151,40 @@ void check_result(const Cpu &cpu,unsigned sp,bool changed) {
             require(ld32(object(ordinal)+offset)==99,"model collection wrote a retired guest field");
 }
 
+void material_publication() {
+    at1_geometry::WorldResources resources;
+    std::array<std::uint8_t,16> bytes{37};
+    std::atomic_uint decodes{};
+    std::binary_semaphore entered(0),resume(0);
+    const auto publisher=std::this_thread::get_id();
+    bool blocked=false;
+    const auto read=[&]{return std::span(bytes);};
+    auto base=resources.get_material(0x4100,bytes.size(),read,[&](scene_source::WorldMaterial &out,auto input) {
+        ++decodes;
+        if(std::this_thread::get_id()!=publisher) {
+            entered.release();
+            blocked=!resume.try_acquire_for(std::chrono::seconds(5));
+        }
+        out.values.fields=scene_source::WorldMaterialValues::fog_color;
+        out.values.fog_color_value=input.front();
+    });
+    auto overlay=resources.get_material(0x4120,bytes.size(),read,[](scene_source::WorldMaterial &out,auto input) {
+        out.values.fields=scene_source::WorldMaterialValues::dither;
+        out.values.dither_value=input.front();
+    },base);
+    require(!decodes && base && overlay && base!=overlay,"EE publication decoded a material dependency");
+    bytes.fill(81);
+    resources.clear();
+    std::uint64_t graphics_value{};
+    std::thread graphics([&]{graphics_value=overlay->values.fog_color_value;});
+    entered.acquire();
+    const auto exact=*overlay;
+    resume.release();
+    graphics.join();
+    require(graphics_value==37 && exact.values.fog_color_value==37 && exact.values.dither_value==37 &&
+            decodes==2 && !blocked,"an exact observation joined graphics or read recycled material bytes");
+}
+
 void callback_order() {
     using namespace at1_model_collection;
     Pass pass;
@@ -499,6 +533,7 @@ int main() try {
     changed[1]={};
     require(at1_model_transform::read_aligned<at1_model_transform::Matrix>(transform)==changed &&
             unrelated_ready,"reading an aligned model transform skipped intersecting work");
+    material_publication();
     callback_order();
     retained_uv_input_words();
     shared_vertex_windows();

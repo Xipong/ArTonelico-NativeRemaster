@@ -975,7 +975,7 @@ template<unsigned Kind> static void exercise() {
         st16(data+handle,4);st8(data+handle+3,context);
         std::memset(PS2_RAM+0xadeae0+320*4,0xff,320);return value;
     };
-    std::shared_ptr<const scene_source::WorldMaterial> held;
+    scene_source::WorldMaterialLease held;
     for(unsigned width:{256u,512u})for(unsigned context:{0u,1u}) {
         const auto lease=resources::create(object,scene_source::world_epoch.load(),
             {width,256,display_resources::ColorFormat::rgba5551,display_resources::DepthFormat::unsigned32});

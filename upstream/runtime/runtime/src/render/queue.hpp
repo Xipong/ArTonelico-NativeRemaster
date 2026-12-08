@@ -14,7 +14,7 @@
 
 namespace ps2::renderer::queue {
 
-enum Type : std::uint32_t { kReset, kSoftReset, kVblank, kPresent, kState, kFlush, kNativeUi, kAuthoredScene, kWorldScene, kWorldRetire, kNativeDialogue, kNativeCapture, kImageRetire, kRestoreDisplay, kScreenPrimitive, kProfileBoundary, kTypeCount };
+enum Type : std::uint32_t { kReset, kSoftReset, kVblank, kPresent, kState, kFlush, kNativeUi, kAuthoredScene, kWorldScene, kWorldRetire, kNativeDialogue, kNativeCapture, kImageRetire, kRestoreDisplay, kScreenPrimitive, kProfileBoundary, kWorldEpoch, kTypeCount };
 
 enum class Role { Emulation, Render };
 
@@ -88,6 +88,9 @@ public:
         return *value;
     }
     std::uint64_t front_sequence() const noexcept { return consumer_position_; }
+    // Command indices exclude independently compressed VBlanks and source seals.
+    std::uint64_t consumed_work() const noexcept { return read_; } // consumer only
+    std::uint64_t producer_work_end() const noexcept { return write_; } // producer only
     bool empty() const {
         return head_.load(std::memory_order_acquire) == tail_.load(std::memory_order_acquire) &&
                clock_.load(std::memory_order_acquire) == clock_done_.load(std::memory_order_acquire) &&
