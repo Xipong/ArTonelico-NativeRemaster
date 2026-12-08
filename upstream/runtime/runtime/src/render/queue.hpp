@@ -115,8 +115,11 @@ public:
     void finish_deferred(std::uint64_t receipt) {
         if (can_extend(receipt) && (!holding_ || write_ - published_ >= kBatchMessages)) publish();
     }
-    // A refused reservation leaves the current batch unpublished.
-    [[nodiscard]] bool try_post(Message message) noexcept;
+    enum class Admission { optional, owned };
+    // A refused reservation leaves the current batch unpublished. Work that
+    // already holds its own admission can use the elastic required journal
+    // without borrowing the optional slot limit. Neither path waits here.
+    [[nodiscard]] bool try_post(Message message,Admission admission=Admission::optional) noexcept;
     void post_boundary(Message message) { post(message); flush(); }
     // A batch on the producer side: posts after hold() are written at once but published together, at flush() (or when kBatchMessages
     // have gathered, or before the producer waits for space). Only the producer calls these; a ring nobody holds publishes every post.

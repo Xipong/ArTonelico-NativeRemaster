@@ -5,6 +5,7 @@
 #include <cassert>
 #include <cstring>
 #include <thread>
+#include <future>
 
 namespace {
 namespace bus = ps2::renderer::queue;
@@ -319,6 +320,53 @@ void cutover_admission() {
     assert(render.empty());
 }
 
+
+void cutover_after_saturated_prefix() {
+    namespace live=ps2::renderer::authored_scene;
+    auto &render=bus::render();
+    const auto stamp=live::source_stamp(552);
+    bus::role()=bus::Role::Emulation;
+    const auto count=static_cast<unsigned>(render.capacity())+1;
+    render.hold();
+    for(unsigned i=0;i<count;++i)render.post({bus::kWorldScene,i,0});
+    assert(!render.try_post({bus::kWorldScene,count,0})); // optional capacity remains bounded
+    render.flush();
+
+    std::promise<void> started;
+    auto result=std::async(std::launch::async,[&] {
+        bus::role()=bus::Role::Emulation;
+        auto work=group(12);
+        started.set_value();
+        return live::stage_for_cutover(stamp,std::move(work));
+    });
+    started.get_future().wait();
+    // With no consumer the real staging receipt does not exist. Returning
+    // false just because ordinary slots are full would choose the wrong path.
+    assert(result.wait_for(std::chrono::milliseconds(25))==std::future_status::timeout);
+    bus::role()=bus::Role::Render;
+    bus::Header h;
+    const std::uint8_t *bytes;
+    for(unsigned i=0;i<count;++i) {
+        assert(render.peek(h,bytes) && h.type==bus::kWorldScene && h.arg0==i);
+        render.pop();
+    }
+    const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(2);
+    while(!render.peek(h,bytes) && std::chrono::steady_clock::now()<deadline)
+        render.wait_for_work(1);
+    assert(h.type==bus::kAuthoredScene && h.bytes==sizeof(live::Command));
+    live::Command command;
+    std::memcpy(&command,bytes,sizeof command);
+    assert(live::receive(command,stamp,[&](Work &&work) {check(work,stamp,12);return true;})==Delivery::delivered);
+    render.pop();
+    assert(result.get() && render.empty());
+
+    bus::Ring bounded;
+    bounded.start(2);
+    bounded.post({bus::kWorldScene,0,0});
+    bounded.post({bus::kWorldScene,1,0});
+    assert(!bounded.try_post({bus::kWorldScene,2,0},bus::Ring::Admission::owned));
+}
+
 void wake_between_poll_and_wait() {
     bus::Ring ring;
     ring.start(128);
@@ -385,7 +433,7 @@ int main() {
     source_material_survives_resize();
     reset_and_exception();
     bus_capacity();
-    bus::render().start(4096);
+    bus::render().start(4096,true);
     held_boundaries();
     bus_order();
     namespace hitch=ps2::hitch_history;
@@ -397,6 +445,7 @@ int main() {
         hitch::history().observe(hitch::Counter::ee,551,hitch::Clock::now(),std::chrono::milliseconds(20));
         hitch::history().write(stdout);
     }
+    cutover_after_saturated_prefix(); // outside the trace assertions above
     wake_between_poll_and_wait();
     wake_aware_deadline(false);
     wake_aware_deadline(true);

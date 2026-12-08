@@ -78,7 +78,11 @@ inline bool stage_for_cutover(transport::Stamp stamp, ::at1::effect_author::Grou
         ticket=value;
         if(ticket.serial>(UINT64_MAX>>admission_bits))return false;
         cutover_receipt.store(admission_word(ticket,Admission::pending),std::memory_order_relaxed);
-        if(queue::render().try_post({queue::kAuthoredScene,0,0,Command{ticket}}))return true;
+        // The pool owns this graph and bounds the number in flight.
+        // FIFO pressure is not a renderer refusal. Keep the marker ordered,
+        // then wait for the real staging result as before.
+        if(queue::render().try_post({queue::kAuthoredScene,0,0,Command{ticket}},
+                                   queue::Ring::Admission::owned))return true;
         cutover_receipt.store(0,std::memory_order_relaxed);
         return false;
     });

@@ -151,10 +151,11 @@ void Ring::post(Message message) {
     if (!put<true>(message)) throw std::logic_error("render queue has not started");
 }
 
-bool Ring::try_post(Message message) noexcept {
+bool Ring::try_post(Message message,Admission admission) noexcept {
     // A new page can allocate even below the admission limit. Refusal must
-    // not publish anything, including on allocation failure.
-    try { return put<false>(message); }
+    // not publish anything, including on allocation failure. On an elastic
+    // journal the required put never enters wait_for_space.
+    try { return elastic_ && admission==Admission::owned ? put<true>(message) : put<false>(message); }
     catch (const std::bad_alloc &) { return false; }
 }
 
