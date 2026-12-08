@@ -1,6 +1,7 @@
 #pragma once
 
 #include "at1_world_normal_prefix.hpp"
+#include "at1_deferred_order.hpp"
 #include <cassert>
 #include <cstdint>
 
@@ -18,6 +19,7 @@ public:
 private:
     const std::shared_ptr<const Table> table_;
     const std::shared_ptr<const Order> position_,appearance_;
+    const std::shared_ptr<const DeferredIndexOrder> deferred_;
     const std::size_t first_,count_;
     const bool carry_,validated_;
 
@@ -30,38 +32,47 @@ private:
         assert(index<table_->size());
         return (*table_)[index];
     }
+    const Vertex &position(std::size_t at) const {
+        if(!deferred_)return source(position_,at);
+        const auto index=deferred_->indices()[at];
+        assert(index<table_->size());
+        return (*table_)[index];
+    }
 public:
     WorldVertexView(std::shared_ptr<const Table> table,bool validated,std::size_t first,
                     std::size_t count,bool carry=false,std::shared_ptr<const Order> position={},
-                    std::shared_ptr<const Order> appearance={})
+                    std::shared_ptr<const Order> appearance={},
+                    std::shared_ptr<const DeferredIndexOrder> deferred={})
         :table_(std::move(table)),position_(std::move(position)),appearance_(std::move(appearance)),
-         first_(first),count_(count),carry_(carry),validated_(validated) {
-        const auto extent=position_ ? position_->size() : table_ ? table_->size() : 0;
-        if(!table_ || !count_ || (carry_ && (!first_ || count_<2)) || first_>extent ||
+         deferred_(std::move(deferred)),first_(first),count_(count),carry_(carry),validated_(validated) {
+        const auto extent=deferred_ ? deferred_->size() : position_ ? position_->size() : table_ ? table_->size() : 0;
+        if((position_ && deferred_) || !table_ || !count_ || (carry_ && (!first_ || count_<2)) || first_>extent ||
            count_-std::size_t(carry_)>extent-first_ ||
            (appearance_ && appearance_->size()!=extent))
             throw std::logic_error("Invalid HiP vertex window");
     }
     std::size_t size() const noexcept override {return count_;}
     bool validated() const noexcept {return validated_;}
-    Vertex vertex(std::size_t i) const noexcept {
+    bool deferred_order() const noexcept {return bool(deferred_);}
+    bool ready() const noexcept override {return !deferred_ || deferred_->ready();}
+    Vertex vertex(std::size_t i) const {
         const auto at=slot(i);
-        auto value=source(position_,at);
+        auto value=position(at);
         if(appearance_) {
             const auto &look=source(appearance_,at);
             value.uv=look.uv;value.q=look.q;value.uv_w=look.uv_w;value.extra=look.extra;
         }
         return value;
     }
-    WorldNormalPrefixPlan::Weight weight(std::size_t i) const noexcept override {
+    WorldNormalPrefixPlan::Weight weight(std::size_t i) const override {
         const auto at=slot(i);
-        const auto &p=source(position_,at);
+        const auto &p=position(at);
         const auto &a=appearance_ ? source(appearance_,at) : p;
         return {p.local[3],p.normal[3],a.q,a.uv_w};
     }
     bool identical(const WeightView &other) const noexcept override {
         const auto *v=dynamic_cast<const WorldVertexView *>(&other);
-        return v && table_==v->table_ && position_==v->position_ && appearance_==v->appearance_ &&
+        return v && table_==v->table_ && position_==v->position_ && appearance_==v->appearance_ && deferred_==v->deferred_ &&
             first_==v->first_ && count_==v->count_ && carry_==v->carry_;
     }
 };

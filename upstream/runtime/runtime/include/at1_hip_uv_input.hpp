@@ -30,6 +30,11 @@ class UvWords {
     };
     std::vector<Group> groups_;
     unsigned size_{};
+    const Group &group_at(unsigned index) const {
+        if(index>=size_)throw std::out_of_range("HiP UV input word");
+        return *std::prev(std::upper_bound(groups_.begin(),groups_.end(),index,
+            [](unsigned at,const Group &entry){return at<entry.first;}));
+    }
 public:
     bool empty() const noexcept {return !size_;}
     unsigned size() const noexcept {return size_;}
@@ -42,10 +47,12 @@ public:
         groups_.push_back({size_,{count,attributes},std::move(source)});
         size_=next;
     }
+    bool ready(unsigned index) const {
+        const auto &group=group_at(index);
+        return index-group.first<2 || !group.source->vertex_view || group.source->vertex_view->ready();
+    }
     UvWord at(unsigned index) const {
-        if(index>=size_)throw std::out_of_range("HiP UV input word");
-        const auto &group=*std::prev(std::upper_bound(groups_.begin(),groups_.end(),index,
-            [](unsigned at,const Group &entry){return at<entry.first;}));
+        const auto &group=group_at(index);
         const auto offset=index-group.first;
         if(offset<2)return group.header[offset];
         const auto &vertex=group.source->vertex((offset-2)/4);

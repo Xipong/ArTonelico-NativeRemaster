@@ -1222,7 +1222,7 @@ void check_model_camera_author() {
         hip_scene::bind_micro(micro);
         for(unsigned slot=0;slot<8;++slot) {
             const auto captured=hip_scene::binding.uv.sample(16+slot,0);
-            check(captured->source_snapshot()->literal==hip_scene::read<hip_scene::UvWord>(original_common+16*slot),
+            check(captured->source_snapshot()->literal_words()==hip_scene::read<hip_scene::UvWord>(original_common+16*slot),
                   "Bank8 can inherit the source camera words in their original slots");
         }
         const auto before=hip_scene::common_camera(native_common);
@@ -1408,7 +1408,7 @@ void check_ordered_model(const std::vector<std::uint8_t> &asset,bool retail) {
             const auto &a=old.meshes[i],&b=next.meshes[i];
             const auto &before=*a.source_geometry,&after=*b.source_geometry;
             check(before.count==after.count && before.topology==after.topology &&
-                  before.guard_previous==after.guard_previous && before.guard_count==after.guard_count,
+                  before.guard_positions()==after.guard_positions() && before.guard_count==after.guard_count,
                   "ordered Shape changed logical neighbours or topology");
             for(unsigned slot=0;slot<before.count;++slot) {
                 const auto &original=before.vertex(slot),&native=after.vertex(slot);
@@ -1452,6 +1452,9 @@ void check_ordered_model(const std::vector<std::uint8_t> &asset,bool retail) {
         check(owner.parts.front().applied_projection==previous && !owner.projection && !owner.scale,
               "Shape registration observed pending depth order before selection");
         const auto ordered=hip_scene::prepare_part(shape_state,0);
+        for(const auto &section:owner.parts.front().sections)
+            if(section.frozen_order)check(!section.frozen_order->ready(),
+                "EE prepare_part materialized the new triangle order");
         order_changed|=ordered!=initial;
         check(&ordered->uv_plan(hip_scene::UvMode::animated,true)==&initial_plan,
               "depth-only revision recreated the Bank8 producer layout");
@@ -1815,7 +1818,7 @@ void check_retail_appearance_asset(const char *file,unsigned program,unsigned sh
               "retail sky or cloud publishes original appearance to its real shader program");
         for(const auto &[slot,offset]:{std::pair{28u,192u},std::pair{30u,224u},std::pair{31u,240u}}) {
             const auto value=hip_scene::binding.uv.sample(slot,tick);
-            check(value->source_snapshot()->literal==hip_scene::read<hip_scene::UvWord>(reference_common+offset),
+            check(value->source_snapshot()->literal_words()==hip_scene::read<hip_scene::UvWord>(reference_common+offset),
                   "retail typed appearance supplies original UV lineage words");
         }
         check(hip_scene::prepare_part(shape_state,0)==part,
@@ -2018,7 +2021,7 @@ void long_mixed_model_sections() {
         check(actual.kind==sampled.kind,"long bank8 UV last-writer kind");
         consumed[unsigned(sampled.kind)]=true;
         if(sampled.kind==UvKind::constant)
-            check(actual.literal==sampled.literal,"long bank8 UV raw source words");
+            check(actual.literal_words()==sampled.literal,"long bank8 UV raw source words");
         else {
             check(actual.geometry==prepared->meshes[sampled.batch].source_geometry&&
                   actual.vertex==sampled.vertex,"long bank8 UV source vertex owner");
@@ -2045,7 +2048,7 @@ void long_mixed_model_sections() {
         const auto &actual=*source;
         check(actual.kind==last.kind,"long bank8 retained the wrong final writer");
         if(last.kind==UvKind::constant)
-            check(actual.literal==last.literal,"long bank8 changed a final raw word");
+            check(actual.literal_words()==last.literal,"long bank8 changed a final raw word");
         else
             check(actual.geometry==prepared->meshes[last.batch].source_geometry&&actual.vertex==last.vertex,
                   "long bank8 changed the final source vertex");
@@ -2059,7 +2062,7 @@ void long_mixed_model_sections() {
     check(hip_scene::binding.input_side==side,"long bank8 checkpoint changed the next input bank");
     for(unsigned at=0;at<expected.size();++at) {
         const auto value=hip_scene::binding.uv.sample(at,0);
-        check(value->source_snapshot()->kind==UvKind::constant&&value->source_snapshot()->literal==endpoints[at],
+        check(value->source_snapshot()->kind==UvKind::constant&&value->source_snapshot()->literal_words()==endpoints[at],
               "long bank8 checkpoint lost a resolved word");
     }
     // The same large part with no sampled dependencies still keeps

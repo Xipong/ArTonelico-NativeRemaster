@@ -6459,7 +6459,8 @@ void scene_world_draw(SceneWorldDraw draw) {
     SC.gen->requires_visual_scene=true;
     SC.gen->surface_layout.color=access.color; SC.gen->surface_layout.depth=access.depth;
     const auto mesh=LV.world_resources.get({object.lifetime,object.resource,object.geometry->variant},object.geometry,
-        [&] { return resident_mesh(object.geometry); });
+        [&] { return resident_mesh(object.geometry); },
+        [](const auto &prior,const auto &next){return prior.equivalent_ordered_mesh(next);});
     auto &parameters=previous==LV.world_states.end() ? LV.world_states.try_emplace(instance_key).first->second : previous->second;
     parameters.resource=object.resource;
     const bool same_image=[&] {
@@ -8952,7 +8953,8 @@ std::shared_ptr<WorldUvResident> materialize_world_uv(At1VkEncoder encoder,
     // lease while sharing the same real allocation address for retirement.
     const auto key=SceneWork::WorldResourceKey{expression.lifetime,
         expression.resource^0x0080000000000000ull,expression.geometry->variant};
-    const auto resident=LV.world_resources.get(key,object.geometry,[&] { return resident_mesh(object.geometry); });
+    const auto resident=LV.world_resources.get(key,object.geometry,[&] { return resident_mesh(object.geometry); },
+        [](const auto &prior,const auto &next){return prior.equivalent_ordered_mesh(next);});
     const auto &mesh=*resident;
     WorldUniform state{};state.model=model;state.metadata_words=mesh.metadata_words;
     state.floor_info[3]=mesh.local_words;
@@ -9722,7 +9724,7 @@ public:
             id.route,draw_trace::number(id.source),draw_trace::number(id.next),
             draw_trace::number(id.serial),draw_trace::number(stream_),ordinal,
             draw_trace::number(object.lifetime),draw_trace::number(object.instance),
-            draw_trace::number(object.resource),draw_trace::number(node.mesh->source->revision),
+            draw_trace::number(object.resource),draw_trace::number(object.geometry->revision),
             draw_trace::number(setup),draw_trace::number(image),decision,draw_trace::number(depth.resource),
             depth_mask,domain,unsigned(material.depth),unsigned(material.effect),gates,unsigned(material.alpha),unsigned(material.reference),
             unsigned(node.material->authored.alpha_fail),node.material->setup[14],unsigned(node.material->atlas_alpha.known),

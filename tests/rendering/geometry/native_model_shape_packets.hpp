@@ -247,7 +247,7 @@ void compare_batches(unsigned kind,const std::vector<unsigned> &counts) {
         check(bool(mesh.geometry)==bool(raster),"incomplete source primitive admission");
         if(raster) {
             check(mesh.geometry->count==raster,"resident raster extent");
-            check(mesh.geometry->guard_count==history_count&&mesh.geometry->guard_previous==history,"source clip history");
+            check(mesh.geometry->guard_count==history_count&&mesh.geometry->guard_positions()==history,"source clip history");
         }
         const auto full_prefix=mesh.source_geometry->normal_rows();
         const auto raster_prefix=mesh.geometry ? mesh.geometry->normal_rows() : std::span<const scene_source::WorldNormalPrefix>{};
@@ -548,7 +548,7 @@ void resident_models() {
         const auto &current=*resident_draws[i].geometry,&saved=*saved_draws[i].geometry;
         check(current.count==saved.count&&current.topology==saved.topology&&
               current.same_vertices(saved)&&current.guard_count==saved.guard_count&&
-              current.guard_previous==saved.guard_previous&&
+              current.guard_positions()==saved.guard_positions()&&
               resident_draws[i].lifetime!=saved_draws[i].lifetime,
               "checkpoint changed model geometry");
         check(resident_draws[i].model==saved_draws[i].model&&

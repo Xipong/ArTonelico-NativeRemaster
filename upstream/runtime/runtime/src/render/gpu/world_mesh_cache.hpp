@@ -27,6 +27,10 @@ class WorldMeshCache {
 public:
     template<class Create>
     std::shared_ptr<const Mesh> get(const Key &key, const std::shared_ptr<const Geometry> &geometry, Create create) {
+        return get(key,geometry,std::move(create),[](const Geometry &,const Geometry &){return false;});
+    }
+    template<class Create,class Equivalent>
+    std::shared_ptr<const Mesh> get(const Key &key,const std::shared_ptr<const Geometry> &geometry,Create create,Equivalent equivalent) {
         auto [entry, inserted] = entries_.try_emplace(key);
         (void)inserted;
         if (entry->second && entry->second->geometry == geometry) return entry->second->mesh;
@@ -34,7 +38,11 @@ public:
         const auto found = by_geometry_.find(geometry.get());
         if (found != by_geometry_.end()) next = found->second.lock();
         if (!next) {
-            auto mesh = create();
+            // Different lazy projection snapshots can resolve to exactly the
+            // same authored rows. Keep the resident allocation, but register
+            // the new immutable source identity as its own cache lease.
+            auto mesh = entry->second && equivalent(*entry->second->geometry,*geometry) ?
+                entry->second->mesh : create();
             next = std::make_shared<Lease>(Lease{geometry, std::move(mesh)});
             by_geometry_.insert_or_assign(geometry.get(), next);
         }

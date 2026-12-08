@@ -27,7 +27,8 @@ public:
     struct WeightView {
         virtual ~WeightView()=default;
         virtual std::size_t size() const noexcept=0;
-        virtual Weight weight(std::size_t i) const noexcept=0;
+        virtual Weight weight(std::size_t i) const=0;
+        virtual bool ready() const noexcept {return true;}
         virtual bool identical(const WeightView &) const noexcept=0;
     };
 private:
@@ -36,7 +37,7 @@ private:
         std::size_t count{};
         std::vector<Weight> owned;
         std::shared_ptr<const WeightView> view;
-        Weight weight(std::size_t i) const noexcept {return view ? view->weight(i) : owned[i];}
+        Weight weight(std::size_t i) const {return view ? view->weight(i) : owned[i];}
     };
     std::vector<Group> groups_;
     std::unique_ptr<std::atomic<const Rows*>[]> rows_;
@@ -80,12 +81,15 @@ public:
     std::size_t group_size(std::size_t group) const noexcept {
         return group<groups_.size() ? groups_[group].count : 0;
     }
-    bool same_group(const WorldNormalPrefixPlan &other,std::size_t group) const noexcept {
+    bool same_group(const WorldNormalPrefixPlan &other,std::size_t group) const {
         const auto count=group_size(group);
         if(explicit_ || other.explicit_ || !count || count!=other.group_size(group))return false;
         const auto &a=groups_[group],&b=other.groups_[group];
         if(a.view && b.view && a.view->identical(*b.view))return true;
         if(!a.view && !b.view)return !std::memcmp(a.owned.data(),b.owned.data(),count*sizeof(Weight));
+        // A producer compares only already available values. It cannot
+        // force sorting merely to prove a previous revision is reusable.
+        if((a.view && !a.view->ready()) || (b.view && !b.view->ready()))return false;
         // A dirty descriptor may change positions without changing weights.
         // Retain downstream prefix ownership in that case, as before.
         for(std::size_t i=0;i<count;++i) {

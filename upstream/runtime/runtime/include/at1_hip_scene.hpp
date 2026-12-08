@@ -440,128 +440,139 @@ inline std::uint32_t projected_depth(const DepthRow &row,const scene_source::Vec
     for(unsigned i=1;i<row.size();++i)depth=fp::add(depth,fp::mul(row[i],words[i]));
     return depth;
 }
+// Immutable source tables are shared by independent projection readers.
+// Compact depth positions once, lazily, without taking ownership away from
+// the original vertex occurrences or the authored appearance slots.
+struct OrderedSource {
+    using VertexView=scene_source::WorldGeometry::VertexView;
+    std::shared_ptr<const VertexView::Table> vertices;
+    std::shared_ptr<const VertexView::Order> authored;
+    std::vector<Triangle> triangles;
+    struct DepthLayout {
+        std::vector<VertexIndex> positions;
+        std::vector<Triangle> triangles;
+    };
+    scene_source::DeferredResult<DepthLayout> layout;
+    const DepthLayout &depth_layout() const {
+        return layout.get([&] {
+            DepthLayout result;
+            if(vertices->size()<8)return result;
+            constexpr VertexIndex unseen=UINT32_MAX;
+            std::vector<VertexIndex> remap(vertices->size(),unseen);
+            const auto capacity=std::bit_ceil(vertices->size())*2;
+            std::vector<VertexIndex> table(capacity,unseen),positions;
+            const auto key=[&](auto i){return std::bit_cast<DepthRow>((*vertices)[i].local);};
+            for(const auto &triangle:triangles)for(auto i:triangle)if(remap[i]==unseen) {
+                const auto signature=key(i);
+                std::uint32_t hash=signature[0]^std::rotl(signature[1],7)^std::rotl(signature[2],13)^
+                    std::rotl(signature[3],21);
+                hash^=hash>>16;hash*=0x7feb352du;hash^=hash>>15;
+                auto at=std::size_t(hash)&(capacity-1);
+                while(table[at]!=unseen && key(positions[table[at]])!=signature)
+                    at=(at+1)&(capacity-1);
+                if(table[at]==unseen) {
+                    table[at]=VertexIndex(positions.size());
+                    positions.push_back(i);
+                }
+                remap[i]=table[at];
+            }
+            if(positions.size()*4>vertices->size()*3)return result;
+            result.triangles=triangles;
+            for(auto &triangle:result.triangles)for(auto &i:triangle)i=remap[i];
+            result.positions=std::move(positions);
+            return result;
+        });
+    }
+};
+struct OrderedDepthRow {
+    const std::shared_ptr<const OrderedSource> source;
+    const DepthRow row;
+    scene_source::DeferredResult<std::vector<std::uint32_t>> depths;
+    OrderedDepthRow(std::shared_ptr<const OrderedSource> source,const DepthRow &row)
+        :source(std::move(source)),row(row) {}
+    const std::vector<std::uint32_t> &project() const {
+        return depths.get([&] {
+            const auto &layout=source->depth_layout();
+            const auto shared=!layout.positions.empty();
+            std::vector<std::uint32_t> result(shared ? layout.positions.size() : source->vertices->size());
+            for(unsigned i=0;i<result.size();++i)
+                result[i]=projected_depth(row,(*source->vertices)[shared ? layout.positions[i] : i].local);
+            return result;
+        });
+    }
+    OrderedSource::VertexView::Order order(std::uint32_t upper,std::uint32_t scale) const {
+        const auto &layout=source->depth_layout();
+        const auto &values=project();
+        const auto &keys=layout.positions.empty() ? source->triangles : layout.triangles;
+        auto result=*source->authored; // preserves incomplete authored tails
+        std::vector<VertexIndex> links(source->triangles.size());
+        std::uint32_t status=0;
+        auto target=result.begin();
+        depth_buckets::prepend_order(links,[&](auto i) {
+            const auto &triangle=keys[i];
+            const auto minimum=std::min({values[triangle[0]],values[triangle[1]],values[triangle[2]]},
+                [](auto a,auto b){return fp::key(a)<fp::key(b);});
+            const auto delta=fp::ee::sub(status,minimum,upper);
+            const auto scalar=fp::ee::mul(status,delta,scale);
+            return std::clamp(std::bit_cast<std::int32_t>(fp::cvt_w_s(scalar)),0,4095);
+        },[&](auto i) {
+            target=std::ranges::copy(source->triangles[i],target).out;
+        });
+        return result;
+    }
+};
 struct OrderedSection {
     unsigned address{},descriptor{},flags{};
     bool ordered_appearance{};
     std::vector<scene_source::WorldVertex> vertices;
-    std::vector<VertexIndex> authored_order,order;
+    std::vector<VertexIndex> authored_order;
     std::vector<Triangle> triangles;
-    std::vector<std::uint32_t> depths;
-    std::vector<VertexIndex> links;
-    std::vector<VertexIndex> next_order;
-    std::vector<VertexIndex> depth_positions;
-    std::vector<Triangle> depth_triangles;
-    std::optional<DepthRow> projected_row;
-    bool depth_plan_ready{};
     using VertexView=scene_source::WorldGeometry::VertexView;
-    std::shared_ptr<const VertexView::Table> frozen_vertices;
-    std::shared_ptr<const VertexView::Order> frozen_appearance;
-    mutable std::shared_ptr<const VertexView::Order> frozen_order;
+    std::shared_ptr<const OrderedSource> frozen;
+    std::shared_ptr<const OrderedDepthRow> depth;
+    std::shared_ptr<const scene_source::DeferredIndexOrder> frozen_order;
+    std::uint32_t order_upper{},order_scale{};
     bool source_vertices_valid{};
 
-    const VertexView::Table &vertex_table() const noexcept {return frozen_vertices ? *frozen_vertices : vertices;}
+    const VertexView::Table &vertex_table() const noexcept {return frozen ? *frozen->vertices : vertices;}
+    std::size_t logical_count() const noexcept {return frozen ? frozen->authored->size() : authored_order.size();}
     void freeze_vertices(bool validated) {
-        frozen_vertices=std::make_shared<const VertexView::Table>(std::move(vertices));
-        if(!ordered_appearance)frozen_appearance=std::make_shared<const VertexView::Order>(authored_order);
-        source_vertices_valid=validated;
+        auto source=std::make_shared<OrderedSource>();
+        source->vertices=std::make_shared<const VertexView::Table>(std::move(vertices));
+        source->authored=std::make_shared<const VertexView::Order>(std::move(authored_order));
+        source->triangles=std::move(triangles);
+        frozen=std::move(source);source_vertices_valid=validated;
+    }
+    const VertexView::Order &order_indices() const {
+        if(!frozen)throw std::logic_error("HiP ordered source table not frozen");
+        return frozen_order ? frozen_order->indices() : *frozen->authored;
     }
     std::shared_ptr<const VertexView> vertex_window(unsigned first,unsigned count,bool carry) const {
-        if(!frozen_vertices)throw std::logic_error("HiP ordered source table not frozen");
-        // Only a changed ordered index stream needs another immutable lease.
-        if(!frozen_order)frozen_order=std::make_shared<const VertexView::Order>(order);
-        return std::make_shared<const VertexView>(frozen_vertices,source_vertices_valid,first,count,carry,
-            frozen_order,frozen_appearance);
+        if(!frozen)throw std::logic_error("HiP ordered source table not frozen");
+        return std::make_shared<const VertexView>(frozen->vertices,source_vertices_valid,first,count,carry,
+            frozen_order ? nullptr : frozen->authored,ordered_appearance ? nullptr : frozen->authored,frozen_order);
     }
-
-    void plan_depth_sources() {
-        const auto &vertices=vertex_table();
-        depth_plan_ready=true;
-        if(vertices.size()<8)return;
-        // Exact position bits, including W and signed zero. UV, normal and
-        // vertex occurrences still belong to the full ordered source stream.
-        constexpr VertexIndex unseen=UINT32_MAX;
-        std::vector<VertexIndex> remap(vertices.size(),unseen);
-        const auto capacity=std::bit_ceil(vertices.size())*2;
-        std::vector<VertexIndex> table(capacity,unseen),positions;
-        const auto key=[&](auto i){return std::bit_cast<DepthRow>(vertices[i].local);};
-        for(const auto &triangle:triangles) for(auto i:triangle) if(remap[i]==unseen) {
-            const auto signature=key(i);
-            std::uint32_t hash=signature[0]^std::rotl(signature[1],7)^std::rotl(signature[2],13)^
-                std::rotl(signature[3],21);
-            hash^=hash>>16;hash*=0x7feb352du;hash^=hash>>15;
-            auto at=std::size_t(hash)&(capacity-1);
-            while(table[at]!=unseen && key(positions[table[at]])!=signature)
-                at=(at+1)&(capacity-1);
-            if(table[at]==unseen) {
-                table[at]=VertexIndex(positions.size());
-                positions.push_back(i);
-            }
-            remap[i]=table[at];
-        }
-        // Don't retain a second triangle index stream for a negligible
-        // saving. The direct plan covers mostly-distinct mesh sections.
-        if(positions.size()*4>vertices.size()*3)return;
-        auto remapped=triangles;
-        for(auto &triangle:remapped) for(auto &i:triangle)i=remap[i];
-        std::vector<std::uint32_t> compact(positions.size());
-        depth_triangles=std::move(remapped);
-        depth_positions=std::move(positions);
-        depths=std::move(compact);
-    }
-
     scene_source::WorldVertex vertex(unsigned slot) const {
-        const auto &vertices=vertex_table();
-        const auto geometry=order[slot];
-        auto value=vertices[geometry];
+        const auto &table=vertex_table();
+        auto value=table[order_indices()[slot]];
         if(!ordered_appearance) {
-            const auto &appearance=vertices[authored_order[slot]];
-            value.uv=appearance.uv;
-            value.q=appearance.q;
-            value.uv_w=appearance.uv_w;
-            value.extra=appearance.extra;
+            const auto &appearance=table[(*frozen->authored)[slot]];
+            value.uv=appearance.uv;value.q=appearance.q;value.uv_w=appearance.uv_w;value.extra=appearance.extra;
         }
         return value;
     }
-
     bool project(const OrderProjection &projection,std::uint32_t scale) {
-        if(triangles.empty())return false;
-        // The first sample uses the direct stream. Build the shared plan
-        // only after observing that another camera row actually needs it.
-        if(!depth_plan_ready && projected_row && projected_row!=projection.row)
-            plan_depth_sources();
-        // Scratch belongs to the first actual consumer, not registration
-        // or a camera update for a part that never gets drawn.
-        const bool shared=!depth_positions.empty();
-        const auto &vertices=vertex_table();
-        if(projected_row!=projection.row) {
-            depths.resize(shared ? depth_positions.size() : vertices.size());
-            if(shared) {
-                for(unsigned i=0;i<depths.size();++i)
-                    depths[i]=projected_depth(projection.row,vertices[depth_positions[i]].local);
-            } else {
-                for(unsigned i=0;i<vertices.size();++i)depths[i]=projected_depth(projection.row,vertices[i].local);
-            }
-            projected_row=projection.row;
-        }
-        links.resize(triangles.size());
-        // Incomplete list tails still own their original input words.
-        if(next_order.empty())next_order=authored_order;
-        std::uint32_t status=0;
-        auto target=next_order.begin();
-        const auto &keys=shared ? depth_triangles : triangles;
-        depth_buckets::prepend_order(links,[&](auto i) {
-            const auto &triangle=keys[i];
-            const auto minimum=std::min({depths[triangle[0]],depths[triangle[1]],depths[triangle[2]]},
-                [](auto a,auto b){return fp::key(a)<fp::key(b);});
-            const auto delta=fp::ee::sub(status,minimum,projection.upper);
-            const auto scalar=fp::ee::mul(status,delta,scale);
-            return std::clamp(std::bit_cast<std::int32_t>(fp::cvt_w_s(scalar)),0,4095);
-        },[&](auto i) {
-            target=std::ranges::copy(triangles[i],target).out;
-        });
-        if(next_order==order)return false;
-        order.swap(next_order);
-        frozen_order.reset();
+        if(!frozen)throw std::logic_error("HiP ordered source table not frozen");
+        if(frozen->triangles.empty())return false;
+        if(frozen_order && depth && depth->row==projection.row && order_upper==projection.upper && order_scale==scale)return false;
+        if(!depth || depth->row!=projection.row)
+            depth=std::make_shared<const OrderedDepthRow>(frozen,projection.row);
+        const auto upper=projection.upper;
+        // Publication carries just the camera row and source reference. The
+        // first actual geometry/Bank8 reader sorts, never the EE author.
+        frozen_order=std::make_shared<const scene_source::DeferredIndexOrder>(logical_count(),
+            [depth=depth,upper,scale]{return depth->order(upper,scale);});
+        order_upper=upper;order_scale=scale;
         return true;
     }
 };
@@ -1059,7 +1070,6 @@ inline OrderedShape &admit_ordered_shape(unsigned object) {
                 }
                 descriptor=next;
             }
-            out.order=out.authored_order;
             out.freeze_vertices(validated);
             section=descriptor;
         }
@@ -1247,7 +1257,7 @@ inline std::shared_ptr<const Part> prepare_part(unsigned state,unsigned index) {
             };
             auto prefixes=std::make_shared<scene_source::WorldNormalPrefixPlan>();
             bool same_prefix=previous && previous->normal_plan;
-            std::array<scene_source::Vector,2> guard_previous{};
+            std::array<scene_source::WorldGeometry::GuardRef,2> guard_previous{};
             unsigned guard_count=0;
             std::vector<std::pair<std::uint32_t,unsigned>> ranges;
             if(!ordered)ranges.emplace_back(part,16);
@@ -1274,7 +1284,7 @@ inline std::shared_ptr<const Part> prepare_part(unsigned state,unsigned index) {
                 const auto first_section_mesh=out.meshes.size();
                 unsigned input=capacity,output=250;
                 auto descriptor=section_geometry;
-                const auto meshes=ordered_section ? unsigned(!ordered_section->order.empty()) : read<std::uint32_t>(section+4);
+                const auto meshes=ordered_section ? unsigned(ordered_section->logical_count()!=0) : read<std::uint32_t>(section+4);
                 for(unsigned m=0;m<meshes;++m) {
                     std::shared_ptr<const scene_source::WorldGeometry> authored;
                     if(!ordered_section) {
@@ -1290,7 +1300,7 @@ inline std::shared_ptr<const Part> prepare_part(unsigned state,unsigned index) {
                         out.authored.emplace_back(descriptor,authored);
                         ranges.emplace_back(descriptor,16+64*authored->count);
                     }
-                    const auto logical_count=ordered_section ? unsigned(ordered_section->order.size()) : authored->count;
+                    const auto logical_count=ordered_section ? unsigned(ordered_section->logical_count()) : authored->count;
                     const auto flags=ordered_section ? ordered_section->flags : read<std::uint32_t>(descriptor+8);
                     const auto kind=flags&7u;
                     constexpr unsigned grouping[]={4,4,3,3,4,4,1};
@@ -1312,11 +1322,11 @@ inline std::shared_ptr<const Part> prepare_part(unsigned state,unsigned index) {
                         auto local=std::make_shared<scene_source::WorldGeometry>(view);
                         local->variant=context;
                         local->topology=scene_source::WorldTopology(kind);local->count=count;
-                        local->guard_previous=guard_previous;local->guard_count=guard_count;
+                        local->guard_sources=guard_previous;local->guard_count=guard_count;
                         // The next group only observes the last two source
                         // positions, not every intermediate copied vertex.
-                        guard_previous[1]=count>1 ? view->vertex(count-2).local : guard_previous[0];
-                        guard_previous[0]=view->vertex(count-1).local;
+                        guard_previous[1]=count>1 ? scene_source::WorldGeometry::GuardRef{view,count-2} : guard_previous[0];
+                        guard_previous[0]={view,count-1};
                         guard_count=std::min(2u,guard_count+count);
                         const auto prefix_group=prefixes->append_view(view);
                         // A changed upstream weight changes the downstream prefix,
@@ -1342,9 +1352,8 @@ inline std::shared_ptr<const Part> prepare_part(unsigned state,unsigned index) {
                             const auto &prior=previous->meshes[ordinal];
                             if(prior.address==descriptor && prior.batch==batch && prior.geometry && prior.geometry->topology==local->topology &&
                                prior.geometry->count==local->count &&
-                               prior.geometry->guard_count==local->guard_count &&
-                               prior.geometry->guard_previous==local->guard_previous &&
-                               prior.geometry->same_vertices(*local))lease=prior.geometry;
+                               prior.geometry->same_guards(*local,false) &&
+                               prior.geometry->same_vertices(*local,false))lease=prior.geometry;
                         }
                         if(!lease && raster) {
                             local->revision=at1_geometry::world_resources.next_revision();
@@ -1361,8 +1370,7 @@ inline std::shared_ptr<const Part> prepare_part(unsigned state,unsigned index) {
                             if(same_prefix && ordinal<previous->meshes.size()) {
                                 const auto &prior=previous->meshes[ordinal].source_geometry;
                                 if(prior && prior->count==full->count && prior->topology==full->topology &&
-                                   prior->guard_count==full->guard_count && prior->guard_previous==full->guard_previous &&
-                                   prior->same_vertices(*full))
+                                   prior->same_guards(*full,false) && prior->same_vertices(*full,false))
                                     source_lease=prior;
                             }
                             if(!source_lease) {
@@ -1617,6 +1625,18 @@ class UvBoundary {
         std::shared_ptr<const UvLiteralAnimation> animation;
     };
     mutable std::array<Literal,uv_slots> literals_{};
+    struct AuthoredLiteral {
+        std::weak_ptr<const UvWords> source;
+        unsigned index{};
+        std::weak_ptr<scene_source::WorldUvValue> value;
+    };
+    mutable std::map<unsigned,AuthoredLiteral> authored_literals_;
+    struct InputWord final : scene_source::WorldUvExpression {
+        std::shared_ptr<const UvWords> source;
+        unsigned index{};
+        InputWord(std::shared_ptr<const UvWords> source,unsigned index):source(std::move(source)),index(index) {}
+        UvWord literal_words() const override {return source->at(index);}
+    };
     bool initial_zero_{};
     void replace(Range next) {
         // Only the overwritten interval changes ownership. Rebuilding the
@@ -1660,7 +1680,7 @@ class UvBoundary {
         }
     }
 public:
-    void reset(bool known_zero) {ranges_.clear();literals_={};light_columns_={};initial_zero_=known_zero;}
+    void reset(bool known_zero) {ranges_.clear();literals_={};authored_literals_.clear();light_columns_={};initial_zero_=known_zero;}
     void bind_lights(const scene_source::Basis &lights,const scene_source::Matrix &normal) {
         LightBasis basis{lights,{normal[0],normal[1],normal[2]}};
         Range range;range.light=true;
@@ -1786,6 +1806,19 @@ public:
         literal.value=value;
         return value;
     }
+    std::shared_ptr<scene_source::WorldUvValue> authored_value(unsigned at,
+            const std::shared_ptr<const UvWords> &source,unsigned index) const {
+        at&=uv_slot_mask;
+        if(const auto prior=authored_literals_.find(at);prior!=authored_literals_.end() &&
+           prior->second.index==index && prior->second.source.lock()==source)
+            if(const auto value=prior->second.value.lock())return value;
+        if(source->ready(index))return literal_value(at,source->at(index));
+        // Bank8 may read a raw word from an ordered mesh before graphics
+        // has sorted it. Carry that immutable word reference, not an EE sort.
+        auto value=std::make_shared<scene_source::WorldUvValue>(std::make_shared<InputWord>(source,index));
+        authored_literals_.insert_or_assign(at,AuthoredLiteral{source,index,value});
+        return value;
+    }
     std::shared_ptr<scene_source::WorldUvValue> sample(unsigned at,std::uint64_t frame) const {
         at&=uv_slot_mask;
         const auto *range=range_at(at);
@@ -1798,6 +1831,7 @@ public:
             }
             return value;
         }
+        if(range && range->words)return authored_value(at,range->words,range->offset+at-range->begin);
         UvWord words;
         if(!literal_at(at,range,words))return vertex_result(*range->output,
             range->anchor ? 0u : range->offset+at-range->begin-4,range->anchor,frame);
@@ -2108,7 +2142,7 @@ public:
         switch(ref.kind) {
         case UvSource::incoming:return binding.uv.sample(ref.first,frame);
         case UvSource::section_coefficient:return binding.uv.literal_value(slot,coefficient(ref));
-        case UvSource::authored_input:return binding.uv.literal_value(slot,part_.meshes[ref.index].input->at(ref.first));
+        case UvSource::authored_input:return binding.uv.authored_value(slot,part_.meshes[ref.index].input,ref.first);
         case UvSource::output_header:return binding.uv.literal_value(slot,headers(part_.meshes[ref.index])[ref.first]);
         case UvSource::vertex:case UvSource::anchor:
             return UvBoundary::vertex_result(*capture(ref.index),ref.first,ref.kind==UvSource::anchor,frame);

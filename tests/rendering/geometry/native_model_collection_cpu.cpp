@@ -373,36 +373,54 @@ void lazy_shape_order() {
             section.vertices.push_back(v);
             section.authored_order.push_back(i);
         }
-        section.order=section.authored_order;
         section.triangles={{0,1,2},{3,4,5},{6,7,8}};
+        section.freeze_vertices(true);
     }
     const OrderProjection forward{{bits(1.f),0,0,0},bits(1.f),bits(3.f)};
     const OrderProjection reverse{{bits(-1.f),0,0,0},bits(-3.f),bits(-1.f)};
     shape.update(forward);
     require(!shape.parts[0].applied_projection && !shape.parts[1].applied_projection &&
-            shape.parts[0].sections[0].depths.empty(),"projection sorted an unused part");
+            !shape.parts[0].sections[0].depth,"projection sorted an unused part");
     auto &first=shape.resolve_part(0);
     const std::vector<VertexIndex> forward_order{3,4,5,6,7,8,0,1,2,9};
     const std::vector<VertexIndex> reverse_order{6,7,8,0,1,2,3,4,5,9};
-    require(first.sections[0].order==forward_order && first.revision==2 &&
+    auto &section=first.sections[0];
+    const auto held=section.vertex_window(0,10,false);
+    require(section.frozen_order && !section.frozen_order->ready() && !held->ready() &&
+            !section.depth->depths.ready() && !section.frozen->layout.ready(),
+            "EE part publication resolved triangle order or depth layout");
+    hip_scene::UvBoundary bank;bank.reset(true);
+    auto geometry=std::make_shared<scene_source::WorldGeometry>(held);
+    geometry->count=10;geometry->revision=1;geometry->topology=scene_source::WorldTopology::points;
+    auto input=std::make_shared<UvWords>();
+    input->append({10,3},{0,0},geometry);
+    bank.authored_words(0,input->size(),input,0);
+    const auto uv=bank.sample(2,0);
+    require(!held->ready() && !uv->endpoint(),"Bank8 sampling forced a triangle sort on EE");
+    require(section.order_indices()==forward_order && first.revision==2 &&
             !shape.parts[1].applied_projection,"first consumer did not resolve only its own order");
+    require(scene_source::world_uv_words(uv)==uv_word(held->vertex(0).local.data()),
+            "deferred Bank8 read changed the selected source words");
     const auto revision=first.revision;
     shape.update(reverse);
     shape.update(forward);
     require(shape.resolve_part(0).revision==revision,"unobserved projection invalidated retained geometry");
     shape.update(reverse);
-    require(first.sections[0].order==forward_order,"source update eagerly changed the prepared order");
-    require(shape.resolve_part(0).sections[0].order==reverse_order &&
+    require(first.sections[0].order_indices()==forward_order,"source update eagerly changed the prepared order");
+    auto &changed=shape.resolve_part(0).sections[0];
+    require(!changed.frozen_order->ready() && held->vertex(0).local[0]==3.f,
+            "a later publication mutated a held order or resolved a new one on EE");
+    require(changed.order_indices()==reverse_order &&
             first.revision==revision+1,"selected part did not resolve the latest projection");
-    require(!shape.parts[1].applied_projection && shape.parts[1].sections[0].links.empty(),
+    require(!shape.parts[1].applied_projection && !shape.parts[1].sections[0].depth,
             "unselected part allocated sort scratch");
     const auto &second=shape.resolve_part(1);
-    require(second.sections[0].order==reverse_order && second.revision==2,
+    require(second.sections[0].order_indices()==reverse_order && second.revision==2,
             "newly selected part failed to use the current projection");
     for(unsigned i=0;i<10;++i) {
         const auto v=second.sections[0].vertex(i);
-        require(v.local==second.sections[0].vertices[reverse_order[i]].local &&
-                v.uv==second.sections[0].vertices[i].uv,"depth order changed authored appearance slots");
+        require(v.local==second.sections[0].vertex_table()[reverse_order[i]].local &&
+                v.uv==second.sections[0].vertex_table()[i].uv,"depth order changed authored appearance slots");
     }
 }
 
@@ -432,11 +450,11 @@ void check_ordered_positions() {
     }
     section.triangles={{0,1,2},{3,4,5},{6,7,8}};
     section.authored_order={0,1,2,3,4,5,6,7,8,9}; // authentic un-sorted tail
-    section.order=section.authored_order;
+    section.freeze_vertices(true);
     hip_scene::OrderProjection projection{};
     projection.row[0]=0x3f800000u;
     require(section.project(projection,0x3f800000u) &&
-        section.order==std::vector<std::uint32_t>({6,7,8,3,4,5,0,1,2,9}),
+        section.order_indices()==std::vector<std::uint32_t>({6,7,8,3,4,5,0,1,2,9}),
         "shared depth lost triangle order, prepend tie, or untouched tail");
     require(section.vertex(0).local[0]==1.f && section.vertex(0).uv[0]==0.f,
         "shared depth lost independent appearance slots");
@@ -445,10 +463,10 @@ void check_ordered_positions() {
     projection.row[0]=0xbf800000u;
     projection.upper=std::bit_cast<std::uint32_t>(-4.f);
     section.project(projection,0x3f800000u);
-    require(section.order==std::vector<std::uint32_t>({3,4,5,0,1,2,6,7,8,9}),
+    require(section.order_indices()==std::vector<std::uint32_t>({3,4,5,0,1,2,6,7,8,9}),
         "new camera did not reproject exact source depths");
     require(section.project(projection,0u) &&
-        section.order==std::vector<std::uint32_t>({6,7,8,3,4,5,0,1,2,9}),
+        section.order_indices()==std::vector<std::uint32_t>({6,7,8,3,4,5,0,1,2,9}),
         "new scale reused old buckets for a matching camera row");
 }
 

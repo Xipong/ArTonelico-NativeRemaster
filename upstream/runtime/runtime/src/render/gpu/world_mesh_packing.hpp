@@ -88,7 +88,7 @@ public:
     }
     unsigned vertex_count() const noexcept {return traits.arity*primitive_count_;}
 
-    bool rectangle_pair() const noexcept {
+    bool rectangle_pair() const {
         using Topology=scene_source::WorldTopology;
         const auto topology=geometry.topology;
         const bool list=topology==Topology::triangles && geometry.count==6;
@@ -111,7 +111,7 @@ public:
         return (first|second)==15 && ((first&second)==9 || (first&second)==6);
     }
 
-    void pack(std::span<std::uint32_t> words) noexcept {
+    void pack(std::span<std::uint32_t> words) {
         assert(words.size()==size());
         const auto local_count=local_count_;
         const auto count=geometry.count;
@@ -153,7 +153,7 @@ public:
         traits.rectangle_pair=rectangle_pair();
         for(unsigned i=count;i<local_count;++i) {
             const auto guard=i-count;
-            write_vector(i*4,guard<geometry.guard_count ? geometry.guard_previous[guard] : scene_source::Vector{});
+            write_vector(i*4,guard<geometry.guard_count ? geometry.guard_position(guard) : scene_source::Vector{});
             write_vector((local_count+i)*4,{});
             write_vector((2*local_count+i)*4,{});
             write_vector((3*local_count+i)*4,{});

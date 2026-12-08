@@ -201,10 +201,11 @@ struct WorldGeometry {
     WorldGeometry()=default;
     explicit WorldGeometry(std::shared_ptr<const VertexView> view):vertices{},vertex_view(std::move(view)) {}
     std::size_t vertex_extent() const noexcept {return vertex_view ? vertex_view->size() : vertices.size();}
-    WorldVertex vertex(unsigned i) const noexcept {return vertex_view ? vertex_view->vertex(i) : vertices[i];}
-    bool same_vertices(const WorldGeometry &other) const noexcept {
+    WorldVertex vertex(unsigned i) const {return vertex_view ? vertex_view->vertex(i) : vertices[i];}
+    bool same_vertices(const WorldGeometry &other,bool resolve=true) const {
         if(count!=other.count)return false;
         if(vertex_view && other.vertex_view && vertex_view->identical(*other.vertex_view))return true;
+        if(!resolve && ((vertex_view && !vertex_view->ready()) || (other.vertex_view && !other.vertex_view->ready())))return false;
         if(!vertex_view && !other.vertex_view)
             return !count || !std::memcmp(vertices.data(),other.vertices.data(),count*sizeof(WorldVertex));
         // A dirty descriptor can leave most of its windows unchanged. Compare
@@ -216,11 +217,43 @@ struct WorldGeometry {
         return true;
     }
     std::array<Vector,2> guard_previous{}; // most recent first, across authored descriptor boundaries
+    struct GuardRef {
+        std::shared_ptr<const VertexView> view;
+        unsigned index{};
+    };
+    std::array<GuardRef,2> guard_sources{};
     std::uint32_t guard_count{};
+    Vector guard_position(unsigned i) const {
+        const auto &ref=guard_sources[i];
+        return ref.view ? ref.view->vertex(ref.index).local : guard_previous[i];
+    }
+    std::array<Vector,2> guard_positions() const {return {guard_position(0),guard_position(1)};}
+    bool same_guards(const WorldGeometry &other,bool resolve=true) const {
+        if(guard_count!=other.guard_count)return false;
+        for(unsigned i=0;i<guard_count;++i) {
+            const auto &a=guard_sources[i],&b=other.guard_sources[i];
+            if(a.view && b.view && a.index==b.index && a.view->identical(*b.view))continue;
+            if(!resolve && ((a.view && !a.view->ready()) || (b.view && !b.view->ready())))return false;
+            const auto x=guard_position(i),y=other.guard_position(i);
+            if(std::memcmp(x.data(),y.data(),sizeof(Vector)))return false;
+        }
+        return true;
+    }
     std::shared_ptr<const WorldNormalPrefixPlan> normal_plan;
     std::size_t normal_group{};
     std::span<const WorldNormalPrefix> normal_rows() const {
         return normal_plan ? normal_plan->resolve(normal_group).first(count) : std::span<const WorldNormalPrefix>{};
+    }
+    // Only the graphics owner can compare newly resolved order snapshots.
+    // Equal packed operands retain the existing GPU allocation even if the
+    // producer published a new camera projection or source revision.
+    bool equivalent_ordered_mesh(const WorldGeometry &other) const {
+        if(!vertex_view || !other.vertex_view ||
+           !(vertex_view->deferred_order() || other.vertex_view->deferred_order()) ||
+           topology!=other.topology || !same_guards(other) || !same_vertices(other))return false;
+        if(normal_plan==other.normal_plan && normal_group==other.normal_group)return true;
+        const auto a=normal_rows(),b=other.normal_rows();
+        return a.size()==b.size() && (a.empty() || !std::memcmp(a.data(),b.data(),a.size_bytes()));
     }
 };
 struct WorldMeshResource {
@@ -491,9 +524,13 @@ inline bool valid_lease(const WorldGeometry &geometry) noexcept {
 }
 // Full vertex validation belongs to creation and dirty replacement only.
 // Ordered frame publication validates the immutable lease without reading it.
-inline bool valid(const WorldGeometry &geometry) noexcept {
+inline bool valid(const WorldGeometry &geometry) {
     if(!valid_lease(geometry))return false;
-    for(unsigned i=0;i<geometry.guard_count;++i)if(!finite(geometry.guard_previous[i]))return false;
+    for(unsigned i=0;i<geometry.guard_count;++i) {
+        const auto &ref=geometry.guard_sources[i];
+        if(ref.view && ref.index>=ref.view->size())return false;
+        if((!ref.view || !ref.view->validated()) && !finite(geometry.guard_position(i)))return false;
+    }
     if(geometry.vertex_view && geometry.vertex_view->validated())return true;
     for(unsigned i=0;i<geometry.count;++i)if(!valid_vertex(geometry.vertex(i)))return false;
     return true;
