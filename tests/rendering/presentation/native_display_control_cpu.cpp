@@ -1609,6 +1609,7 @@ void shared_placement_inputs() {
         view.visibility=room->room;view.fog=float(i);
         assert(at1_geometry::world_room_submit.load()(ee,{},0,room,camera,0,2,view));
     }
+    const auto visibility=room->room;
     room.reset();
     assert(!room_owner.expired() && gpu::room_draws.empty());
     ring.flush();
@@ -1618,6 +1619,66 @@ void shared_placement_inputs() {
         const auto &draw=gpu::room_draws[i*2+j];
         assert(draw.instance==80+j && draw.segment_member==j && draw.tex0==10+10*j &&
                draw.camera==4 && draw.fog==float(i));
+    }
+
+    // Every placement author carries the complete initial matrix. Recycle
+    // registrations while graphics is stopped, including one real successor
+    // whose curve must remain readable after its slot has been reclaimed.
+    queue::role()=queue::Role::Emulation;
+    reset_source_timeline(fixture_frame);
+    gpu::retained_draws.clear();
+    gpu::retained_cameras.clear();
+    gpu::room_draws.clear();
+    roster=std::make_shared<const at1_geometry::WorldPlacementRoster>(
+        at1_geometry::WorldPlacementRoster{first,second});
+    room=std::make_shared<Roster>();
+    room->room=visibility;
+    room->bindings={Roster::Binding{10,{},{}},Roster::Binding{20,{},{}}};
+    const auto submit_part=at1_geometry::world_placement_submit.load();
+    const auto submit_run=at1_geometry::world_placement_batch_submit.load();
+    const auto submit_actor=at1_geometry::world_actor_submit.load();
+    const auto submit_room=at1_geometry::world_room_submit.load();
+    std::vector<scene_source::Camera> originals;
+    scene_source::Camera successor;
+    scene_source::Matrix matrix{};
+    for(unsigned i=0;i<540;++i) {
+        ++fixture_frame;
+        matrix[3][0]=float(i);
+        const auto context=0x2000+unsigned(i%17);
+        const auto key=*field_camera::hold_matrices(context,matrix,{});
+        originals.push_back(key);
+        const auto lease=std::make_shared<const scene_source::Camera>(key);
+        scene_source::WorldRoomView aperture{};
+        aperture.visibility=room->room;aperture.fog=float(i);
+        assert(submit_actor(ee,0,roster,lease,fixture_frame,pose));
+        assert(submit_run(ee,0,roster,lease,fixture_frame));
+        assert(submit_part(ee,0,first,lease,false));
+        assert(submit_part(ee,0,first,lease,true));
+        assert(submit_part(ee,0,second,lease,true));
+        assert(submit_room(ee,{},0,room,lease,0,2,aperture));
+        if(!i) {
+            ++fixture_frame;
+            matrix[3][0]=42.f;
+            successor=*field_camera::hold_matrices(context,matrix,{});
+        }
+    }
+    assert(gpu::retained_cameras.empty());
+    ring.flush();
+    while(ps2::renderer::render_pending(false,{},0)==Rendered::busy) {}
+    constexpr std::array<std::uint64_t,9> order{21,22,21,22,21,21,22,80,81};
+    assert(ring.empty() && gpu::retained_cameras.size()==originals.size()*order.size());
+    assert(gpu::room_draws.size()==2*originals.size());
+    for(unsigned i=0;i<originals.size();++i) {
+        for(unsigned j=0;j<order.size();++j) {
+            const auto idx=i*order.size()+j;
+            const auto &state=gpu::retained_cameras[idx];
+            const auto &expected=i ? originals[i] : successor;
+            scene_source::Camera sampled;
+            assert(gpu::retained_draws[idx][0]==order[j] && state && state->camera &&
+                   state->camera->endpoint()==originals[i]);
+            assert(visual_state::evaluate_camera(sampled,*state,expected.time.time_ns+1) && sampled==expected);
+        }
+        assert(gpu::room_draws[2*i].fog==float(i) && gpu::room_draws[2*i+1].tex0==20);
     }
 }
 
