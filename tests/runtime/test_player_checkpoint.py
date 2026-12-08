@@ -52,9 +52,10 @@ def test_opening_read_survives_successive_machine_restores(tmp_path):
                 assert layout.version == 61 and layout.frame == save_frame
                 # Real retail CRI owns the active descriptor and the decoder
                 # ring at each save, including a state loaded twice already.
-                stream.seek(layout.ram_offset + 0x8E8418 + 8)
-                lsn, sectors, destination = struct.unpack("<III", stream.read(12))
-                assert lsn == 1804251 and sectors == 365 and destination != 0
+                stream.seek(layout.ram_offset + 0x8E8418)
+                descriptor = stream.read(20)
+                assert descriptor[2] == 2
+                assert struct.unpack_from("<III", descriptor, 8) == (1804251, 365, 0x0143AE80)
         stop = re.search(r"\[ee\] stopped after 150 frames, (\d+) cycles: frame limit reached", result.stderr)
         assert stop, result.stderr[-5000:]
         pictures = [hashlib.sha256((folder / f"frame_{f:05}.ppm").read_bytes()).digest() for f in (107, 150)]

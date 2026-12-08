@@ -2,7 +2,6 @@
 import os
 from pathlib import Path
 import shlex
-import signal
 import subprocess
 
 import pytest
@@ -19,7 +18,8 @@ def test_checkpoints_keep_their_original_positions(tmp_path):
 
 
 def test_retail_recorder_detects_incomplete_flushes(tmp_path):
-    resource = pytest.importorskip("resource")
+    if os.name != "posix" or not Path("/dev/fd").is_dir():
+        pytest.skip("requires a POSIX recording pipe")
     if not os.environ.get("AT1_RETAIL_PLAYER") or not os.environ.get("AT1_INSTALLED_GAME_DATA"):
         pytest.skip("requires the retail PLAYER and installed game data")
     player = Path(os.environ["AT1_RETAIL_PLAYER"]).resolve(strict=True)
@@ -27,39 +27,53 @@ def test_retail_recorder_detects_incomplete_flushes(tmp_path):
     env = {k: v for k, v in os.environ.items() if not k.startswith("PS2_")}
     env.update(PS2_NO_LIMIT="1", PS2_NO_WATCHDOG="1", XDG_CACHE_HOME=str(tmp_path / "cache"))
 
-    def record(name, limit=None, target=None, pass_fds=()):
-        (tmp_path / name).mkdir()
-        if target is None:
-            target = tmp_path / (name + ".inputs")
+    def command(name, target):
+        folder = tmp_path / name
+        folder.mkdir()
+        return [player, install, "--record", target, "--frames", "99", "--rtc", "1660000000",
+                "--user-data", folder]
 
-        def limit_file_size():
-            signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
-            resource.setrlimit(resource.RLIMIT_FSIZE, (limit, limit))
-        result = subprocess.run([player, install, "--record", target, "--frames", "61", "--rtc", "1660000000",
-                                 "--user-data", tmp_path / name], env=env, capture_output=True, timeout=90,
-                                pass_fds=pass_fds, preexec_fn=limit_file_size if limit is not None else None)
-        return result, target
+    regular = tmp_path / "regular.inputs"
+    subprocess.run(command("regular", regular), env=env, capture_output=True, check=True, timeout=90)
+    data = regular.read_bytes()
+    assert data.endswith(b"e 99\n") and b"h 60 " in data
 
-    control, output = record("control")
-    assert control.returncode == 0, control.stderr.decode(errors="replace")
-    data = output.read_bytes()
-    assert data.endswith(b"e 61\n") and b"h 60 " in data
-    if Path("/dev/fd").is_dir():
+    # Close the reader before the first write, after the initial header, or
+    # after the 60-frame flush. The remaining frames precede the next flush.
+    for name, stop_after in (("header", b""), ("periodic", b"card "), ("final", b"h 60 "), ("pipe", None)):
         reader, writer = os.pipe()
-        with os.fdopen(reader, "rb") as linear:
+        sink = Path(f"/dev/fd/{writer}")
+        with os.fdopen(reader, "rb") as inputs, (tmp_path / f"{name}.log").open("w+b") as log:
+            if stop_after == b"":
+                inputs.close()
             try:
-                streamed, _ = record("pipe", target=Path(f"/dev/fd/{writer}"), pass_fds=(writer,))
+                process = subprocess.Popen(command(name, sink), env=env, stdout=log, stderr=log, pass_fds=(writer,))
             finally:
                 os.close(writer)
-            assert streamed.returncode == 0, streamed.stderr.decode(errors="replace")
-            # The wall-clock stamp can roll over between the two runs.
-            commands = lambda raw: [line for line in raw.splitlines() if not line.startswith(b"recorded ")]
-            assert commands(linear.read()) == commands(data)
-
-    # Fail first in the header, then in the periodic flush, then only in
-    # the final trailer. A short recording prefix never counts as success.
-    for name, cap in (("header", 1), ("periodic", data.index(b"h 60 ")), ("trailer", len(data) - 1)):
-        result, failed = record(name, cap)
-        assert result.returncode == 2, result.stderr.decode(errors="replace")
-        assert b"[replay] cannot write recording" in result.stderr
-        assert failed.stat().st_size == cap
+            try:
+                if stop_after is None:
+                    streamed = inputs.read()
+                    # Wall time can cross a second between the two runs.
+                    def commands(raw):
+                        return [line for line in raw.splitlines() if not line.startswith(b"recorded ")]
+                    assert commands(streamed) == commands(data)
+                elif stop_after:
+                    for line in inputs:
+                        if line.startswith(stop_after):
+                            break
+                    else:
+                        pytest.fail(f"recording ended before {stop_after!r}")
+                    inputs.close()
+                status = process.wait(timeout=90)
+            finally:
+                if process.poll() is None:
+                    process.kill()
+                    process.wait()
+            log.seek(0)
+            diagnostics = log.read()
+            if stop_after is None:
+                assert status == 0, diagnostics.decode(errors="replace")
+            else:
+                assert status == 2, diagnostics.decode(errors="replace")
+                assert b"[replay] cannot write recording" in diagnostics
+                assert (b"[replay] recording the pad" in diagnostics) == bool(stop_after)
