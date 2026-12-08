@@ -1102,6 +1102,35 @@ void room_ranges() {
     while(ps2::renderer::render_pending(false,{},1000)==Rendered::busy) {}
     assert(ring.empty() && gpu::room_draws.size()==1804 && gpu::room_draws.back().fog==903.f &&
            gpu::room_draws.back().tex0==99);
+
+    // Independent first-matrix registrations cannot all have growing
+    // histories. Even if their slots are recycled before rendering starts,
+    // a range must not wait on a historical camera credit for its fixed key.
+    queue::role()=queue::Role::Emulation;
+    reset_source_timeline(fixture_frame);
+    gpu::observe_model_cameras=true;
+    std::vector<scene_source::Camera> originals;
+    for(unsigned i=0;i<540;++i) {
+        ++fixture_frame;
+        view[3][0]=float(i);
+        const auto key=*field_camera::hold_matrices(0x2000+unsigned(i%17),view,{});
+        originals.push_back(key);
+        const auto lease=std::make_shared<const scene_source::Camera>(key);
+        aperture.fog=float(i);
+        assert(submit_room(ee,directory,1,rosters[1],lease,0,2,aperture));
+    }
+    assert(gpu::retained_cameras.empty());
+    ring.flush();
+    while(ps2::renderer::render_pending(false,{},0)==Rendered::busy) {}
+    assert(ring.empty() && gpu::retained_cameras.size()==originals.size()*2);
+    for(unsigned i=0;i<originals.size();++i)for(unsigned j=0;j<2;++j) {
+        const auto &state=gpu::retained_cameras[2*i+j];
+        scene_source::Camera sampled;
+        assert(state && state->camera && state->camera->endpoint()==originals[i]);
+        assert(visual_state::evaluate_camera(sampled,*state,originals[i].time.time_ns+1) && sampled==originals[i]);
+        const auto &draw=gpu::room_draws[1804+2*i+j];
+        assert(draw.instance==100+j && draw.tex0==(j ? 99u : 11u) && draw.fog==float(i));
+    }
 }
 
 void model_batch_contract() {

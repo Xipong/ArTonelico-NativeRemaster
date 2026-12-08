@@ -161,11 +161,6 @@ struct RoomSelection {
     std::shared_ptr<const at1_geometry::WorldRoomRoster> textures;
 };
 using RoomSection=std::pair<unsigned,unsigned>;
-template<class T> struct WorldVersion;
-struct QueuedRoomSelection {
-    std::shared_ptr<const WorldVersion<scene_source::VisualWorldState>> view_ticket;
-    RoomSelection value;
-};
 struct SourceRoomSelection {
     std::uint64_t scene{};
     std::weak_ptr<const at1_geometry::WorldRoomDirectory> directory;
@@ -1115,6 +1110,10 @@ struct QueuedMaterial {
     authored_scene::transport::Stamp stamp;
     scene_source::WorldMaterial material;
 };
+struct QueuedRoomSelection {
+    QueuedModelCamera camera;
+    RoomSelection value;
+};
 // Geometry bindings change only when the registry or camera changes. An ordered
 // range carries the values selected by the source at this particular draw.
 struct RoomRange {
@@ -1347,7 +1346,8 @@ bool submit_world_room(Cpu &,const std::shared_ptr<const at1_geometry::WorldRoom
                        unsigned count,const scene_source::WorldRoomView &view) {
     if(!gpu_on() || !roster || !camera || first>roster->size() || !count ||
        count>roster->size()-first || !scene_source::finite(view.billboard))return false;
-    const auto visual=source_camera_view(*camera);
+    field_camera::Publication *camera_owner=nullptr;
+    const auto visual=source_camera_view(*camera,&camera_owner);
     if(!queue::active() || !directory || room>=directory->size() || !roster->segments ||
        (*directory)[room]!=roster->segments || view.visibility!=roster->room)
         return submit_placement_run(RoomPlacementRun{camera,roster,first,count,view,visual});
@@ -1367,9 +1367,15 @@ bool submit_world_room(Cpu &,const std::shared_ptr<const at1_geometry::WorldRoom
         if(g_source_room.textures[section].lock()!=roster)textures=roster;
     }
     const bool rebind=new_directory || g_source_room.camera.lock()!=camera || g_source_room.visual.lock()!=visual || textures;
-    if(rebind)
+    if(rebind) {
+        ModelCameraPlan plan(*camera,visual,camera_owner);
+        WorldResourceCredit reserved;
+        if(const auto missing=plan.missing())reserved.acquire(missing);
+        // Like HiP, a room range already owns the exact authored camera.
+        // Reserve history only for an existing curve or an actual successor.
         range.selection=std::make_unique<QueuedRoomSelection>(QueuedRoomSelection{
-            publish_world_version(visual,WorldResourceCredit::camera),{directory,camera,visual,room,textures}});
+            plan.publish(reserved),{directory,camera,{},room,textures}});
+    }
     post_world_operand(room_range_marker,std::move(range));
     if(rebind) {
         g_source_room.scene=stamp.scene;
@@ -1714,7 +1720,9 @@ Delivery consume_room_range(const queue::Header &header,SourceDeadline deadline)
         return Delivery::stale;
     }
     if(range.selection) {
-        g_render_room.bind(range.selection->value);
+        auto &selection=*range.selection;
+        selection.value.visual=selection.camera.resolve(*selection.value.camera);
+        g_render_room.bind(selection.value);
         // The installed view owns only the actual camera, not FIFO credit.
         // Partial delivery resumes the same range without reinstalling.
         range.selection.reset();
