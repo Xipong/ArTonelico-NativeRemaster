@@ -10,7 +10,7 @@ void main() {
     indirect_load_pose(instance);
     world_setup_base=instance.z;
 #ifdef AT1_UNLIT_TRIANGLE_ENTRY
-    RasterVertex result=unlit_model_triangle(source_index,uint(gl_VertexIndex),instance.z);
+    RasterVertex result=unlit_model_triangle(source_index,uint(gl_VertexIndex),instance.z,raster.pc_material==3u);
 #else
     RasterVertex result=world_vertex_output(WorldIndex(source_index),instance.w,uint(gl_VertexIndex),true);
 #endif

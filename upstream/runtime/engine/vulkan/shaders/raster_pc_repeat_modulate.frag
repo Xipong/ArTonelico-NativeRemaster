@@ -11,16 +11,14 @@ layout(location=0,index=1) out vec4 result_weight;
 
 void main() {
     RasterVertex frag=raster_fragment();
-    uint b=setup_base(frag.si);
-    precise float bias=(frag.si&TRUNCATE_TEST_ALPHA)!=0u ? 0.0 : 0.001;
+    // This pipeline receives flat, normalized repeat bounds and depth limit
+    // for the exact indirect instance that produced the triangle.
+    vec4 material=frag.world_uv_bounds;
+    precise float bias=material.w;
     ivec4 source=ivec4(frag.col+vec4(0.001,0.001,0.001,bias));
-    if ((setups[b]&F_TME)!=0u) {
-        uint exponent=setups[b+15u];
-        precise vec2 size=vec2(1u<<(exponent&255u),1u<<(exponent>>8u));
+    if (material.x>0.0) {
         float q=frag.st.z==0.0 ? 1.0 : frag.st.z;
-        // Match the GS texel-space rounding and clamp even for large ST/Q.
-        precise vec2 texel=(frag.st.xy/q)*size;
-        precise vec2 position=clamp(texel,vec2(-1e30),vec2(1e30))/size;
+        precise vec2 position=clamp(frag.st.xy/q,-material.xy,material.xy);
         ivec4 sample_rgba=ivec4(pc_round_sample(textureLod(sampler2D(decoded_tex,decoded_sampler),position,0.0)*255.0));
         source=clamp((sample_rgba*source)>>7,ivec4(0),ivec4(255));
     }
@@ -30,5 +28,5 @@ void main() {
     float alpha=raster.pc_factor_alpha!=0u ? weight : float(uint(source.a)&255u)/255.0;
     result_color=vec4(rgb,alpha);
     result_weight=vec4(weight);
-    gl_FragDepth=sample_depth(world_triangle_depth(frag,setups[b+23u]));
+    gl_FragDepth=sample_depth(world_triangle_depth(frag,uint(material.z)));
 }

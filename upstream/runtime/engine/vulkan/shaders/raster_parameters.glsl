@@ -12,7 +12,7 @@ layout(push_constant) uniform RasterParameters {
     uint depth_only;
     uint fused_afail;
     uint hardware_z;
-    uint pc_material; // 1 for PC shading, 2 when it always emits ordinary source D32
+    uint pc_material; // 1 for PC shading, 2 for ordinary source D32, 3 for its flat repeat material
     uint pc_coverage;
     uint pc_exact_texel_filter;
     uint pc_premultiply;

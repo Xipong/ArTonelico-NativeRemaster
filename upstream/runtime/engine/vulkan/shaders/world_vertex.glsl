@@ -329,7 +329,7 @@ RasterVertex floor_vertex(uint vertex_index, float clip_z) {
 // The topology stream and six-word mesh record describe the same three
 // corners for admitted triangle lists, strips and fans. Project each once,
 // sharing the reciprocal between visibility, depth, snapped XY and STQ.
-RasterVertex unlit_model_triangle(uint source_index,uint vertex,uint setup) {
+RasterVertex unlit_model_triangle(uint source_index,uint vertex,uint setup,bool repeat_material) {
     uint primitive=world_view.metadata_words+(vertex/3u)*6u;
     uvec3 indices=uvec3(world_local_word(primitive),world_local_word(primitive+1u),world_local_word(primitive+2u));
     precise mat4 chart=world_view.billboard;
@@ -374,16 +374,27 @@ RasterVertex unlit_model_triangle(uint source_index,uint vertex,uint setup) {
         if(av!=bv || av!=cv) pose.si|=TRUNCATE_TEST_ALPHA;
     }
     float clip_z=1.0;
-    if (raster.pc_material==2u) {
+    vec4 repeat_bounds=vec4(0.0);
+    if (raster.pc_material==2u || repeat_material) {
         // An ordinary D32 material always writes min(interpolated GS Z,
         // setup limit, Z24). Float and raw feedback can retain an unrelated
         // destination depth, so only the ordinary contract uses this bound.
         uint maximum=min(setups[setup+23u],16777215u);
+        if (repeat_material) {
+            // TEX0 extents are powers of two. Normalizing the +/-1e30
+            // texel clamp here preserves its exact bound for each axis.
+            uint extent=setups[setup+15u];
+            vec2 size=vec2(1u<<(extent&255u),1u<<(extent>>8u));
+            repeat_bounds.xy=(flags&2u)!=0u ? vec2(1e30)/size : vec2(0.0);
+            repeat_bounds.z=float(maximum);
+            repeat_bounds.w=(pose.si&TRUNCATE_TEST_ALPHA)!=0u ? 0.0 : 0.001;
+        }
         if (all(equal(codes,uvec3(origin)))) maximum=min(maximum,origin);
         // Use the same conservative margin as the field triangle raster.
         clip_z=min(1.0,(float(maximum)+32.0)*(1.0/16777216.0));
     }
     RasterVertex result=vertex_in_rect(pose,clip_z,world_view.rect.xy);
+    result.world_uv_bounds=repeat_bounds;
     result.world_depth_origin_plus_one=origin+1u;
     if(!projected_model_visible(world_local_word(primitive+5u),program,vec3(a.w,b.w,c.w),p.xy,q.xy,r.xy))
         result.pos=vec4(-2.0,-2.0,-1.0,1.0);

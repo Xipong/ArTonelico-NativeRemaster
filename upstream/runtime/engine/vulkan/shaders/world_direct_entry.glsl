@@ -16,7 +16,7 @@ void main() {
     world_view.parameters.x=world_view_uniform.parameters.x;
     world_view.metadata_words=world_view_uniform.metadata_words;
     world_view.floor_info.w=world_view_uniform.floor_info.w;
-    emit_raster_vertex(unlit_model_triangle(source_index,uint(gl_VertexIndex),0u));
+    emit_raster_vertex(unlit_model_triangle(source_index,uint(gl_VertexIndex),0u,false));
 #else
     world_view=world_view_uniform;
     world_camera=world_camera_uniform;

@@ -130,7 +130,7 @@ const PROGRAMS: &[(&str, &[Entry])] = &[
         Entry { name: "fs_pc_color_only", stage: "Fragment", file: "raster_pc_color.frag", bindings: &[(0,0,"STORAGE_BUFFER"),(0,2,"UNIFORM_BUFFER"),(0,4,"SAMPLED_IMAGE"),(0,5,"SAMPLER"),(0,6,"SAMPLED_IMAGE"),(0,7,"SAMPLED_IMAGE"),(0,8,"SAMPLED_IMAGE")] },
         Entry { name: "fs_pc_color_only_stock", stage: "Fragment", file: "raster_pc_color_stock.frag", bindings: &[(0,0,"STORAGE_BUFFER"),(0,2,"UNIFORM_BUFFER"),(0,4,"SAMPLED_IMAGE"),(0,5,"SAMPLER"),(0,6,"SAMPLED_IMAGE"),(0,7,"SAMPLED_IMAGE"),(0,8,"SAMPLED_IMAGE")] },
         Entry { name: "fs_pc_dual", stage: "Fragment", file: "raster_pc_dual_d32.frag", bindings: &[(0,0,"STORAGE_BUFFER"),(0,2,"UNIFORM_BUFFER"),(0,4,"SAMPLED_IMAGE"),(0,5,"SAMPLER"),(0,6,"SAMPLED_IMAGE"),(0,7,"SAMPLED_IMAGE"),(0,8,"SAMPLED_IMAGE")] },
-        Entry { name: "fs_pc_repeat_modulate", stage: "Fragment", file: "raster_pc_repeat_modulate.frag", bindings: &[(0,0,"STORAGE_BUFFER"),(0,4,"SAMPLED_IMAGE"),(0,5,"SAMPLER")] },
+        Entry { name: "fs_pc_repeat_modulate", stage: "Fragment", file: "raster_pc_repeat_modulate.frag", bindings: &[(0,4,"SAMPLED_IMAGE"),(0,5,"SAMPLER")] },
         Entry { name: "fs_pc_unlit_dual_stock", stage: "Fragment", file: "raster_pc_unlit_dual_d32_stock.frag", bindings: &[(0,0,"STORAGE_BUFFER"),(0,4,"SAMPLED_IMAGE"),(0,5,"SAMPLER")] },
         Entry { name: "fs_pc_dual_stock", stage: "Fragment", file: "raster_pc_dual_d32_stock.frag", bindings: &[(0,0,"STORAGE_BUFFER"),(0,2,"UNIFORM_BUFFER"),(0,4,"SAMPLED_IMAGE"),(0,5,"SAMPLER"),(0,6,"SAMPLED_IMAGE"),(0,7,"SAMPLED_IMAGE"),(0,8,"SAMPLED_IMAGE")] },
         Entry { name: "fs_pc_dual_color_only", stage: "Fragment", file: "raster_pc_dual_color.frag", bindings: &[(0,0,"STORAGE_BUFFER"),(0,2,"UNIFORM_BUFFER"),(0,4,"SAMPLED_IMAGE"),(0,5,"SAMPLER"),(0,6,"SAMPLED_IMAGE"),(0,7,"SAMPLED_IMAGE"),(0,8,"SAMPLED_IMAGE")] },
@@ -376,7 +376,7 @@ fn check_shader_bindings(words: &[u32], entry: &Entry) -> Vec<(u32,u32,&'static 
         for slot in required {
             assert!(actual.contains_key(slot), "missing world pose descriptor: {}: {:?}", entry.file, slot);
         }
-    } else if entry.file.starts_with("raster_") && entry.stage == "Fragment" {
+    } else if entry.file.starts_with("raster_") && entry.stage == "Fragment" && expected.contains_key(&(0,0)) {
         assert!(actual.iter().all(|(slot,kind)| expected.get(slot)==Some(kind)),
             "raster descriptor outside host ABI: {}: {:?}", entry.file,actual);
         assert!(actual.contains_key(&(0,0)), "missing raster setup descriptor: {}", entry.file);

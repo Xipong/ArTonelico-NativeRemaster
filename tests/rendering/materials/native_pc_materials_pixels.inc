@@ -940,8 +940,8 @@ void stock_model_address_pixels(bool ordered=false) {
         "PASS unlit HiP stock sampler matches every GS address pair for point, hardware and alpha-tested bilinear.");
 }
 
-void repeat_modulate_pixels() {
-    initialize(PSMCT24,width,height,PSMZ16);
+void repeat_modulate_pixels(unsigned depth_format) {
+    initialize(PSMCT24,width,height,depth_format);
     constexpr auto image=at1_tim2_transfer::kNativeSourceBit|0x524550454154ull;
     std::array<std::uint8_t,128*128> indices{};
     for (unsigned y=0;y<128;++y) for (unsigned x=0;x<128;++x) indices[y*128+x]=(11*x+19*y)&255;
@@ -952,7 +952,9 @@ void repeat_modulate_pixels() {
         {reinterpret_cast<const std::uint8_t *>(palette.data()),sizeof palette}});
     for (bool textured:{false,true}) for (auto blend:{Blend::replace,Blend::over}) {
         Layer leaf;leaf.blend=blend;
-        auto item=recipe(leaf,PSMCT24,0x5245,PSMZ16);
+        // Draw the same sloped surface on both sides of the Z16 limit.
+        leaf.z=65540.f;leaf.dx=-16.f;
+        auto item=recipe(leaf,PSMCT24,0x5245,depth_format);
         if (textured) {
             item.source.prim|=16u;item.state.prim=item.source.prim;
             item.source.image_source={image,0,0};
@@ -980,7 +982,8 @@ void repeat_modulate_pixels() {
             const auto encoder=encode();
             measure_world=false;
             if (g_gpu.world_indirect && g_gpu.pc_dual_source)
-                need((repeat_modulate_draws!=before)==(id==6),"ordinary repeat material selected its measured fragment program");
+                need((repeat_modulate_draws!=before)==(id==6 && depth_format!=PSMZ32),
+                     "repeat material uses its native depth domain and keeps full Z32 on the exact path");
             SC.gen->depth_owner->ensure_integer(encoder,width,height,SC.gen->depth);
             return read(encoder,SC.gen->color,SC.gen->depth,width,height,SC.gen->depth_owner->integer);
         };
@@ -1175,13 +1178,20 @@ void check_triangle_slices() {
 // bindings; the caller compares every RGBA8, R32 and D32 pixel via SHA-256.
 void unlit_line_bounds_planes() {
     using Topology=scene_source::WorldTopology;
-    struct Case {float first,second,third; Topology topology; bool submitted,visible; float clip_z;};
+    struct Case {float first,second,third; Topology topology; bool submitted,visible; float clip_z,scale_x{},scale_y{},limit{8};};
     constexpr Case cases[]{
         {10,31,0,Topology::lines,true,true,1},
-        {110,120,0,Topology::lines,true,false,1}, // ordinary clipping for an offscreen positive-W quad
+        {110,120,0,Topology::lines,false,false,1}, // expanded quad misses the raster scissor
         {110,120,24,Topology::line_strip,true,true,9}, // inclusive W threshold and second pair crossing the aperture
         {7,34,0,Topology::lines,false,false,10}, // source HiP clip guard rejects the line
         {7,34,0,Topology::lines,false,false,-8}, // comparison is symmetric about clip.z
+        {4106,4127,0,Topology::lines,false,false,1,1,0,2000}, // both wrap onscreen after failing HiP X
+        {4106,4127,0,Topology::lines,true,true,1}, // with X disabled the wrapped line really draws
+        {9,60,0,Topology::lines,false,false,1,-1,0,2000}, // one endpoint fails
+        {4106,56,62,Topology::line_strip,true,true,1,1,0,2000}, // second segment survives
+        {56,4106,62,Topology::line_strip,false,false,1,1,0,2000}, // both segments share a rejected endpoint
+        {48,62,0,Topology::lines,true,true,1,1,0,2000}, // inclusive X threshold
+        {48,62,0,Topology::lines,false,false,1,0,-1,2000}, // rejected by Y alone
     };
     for (unsigned n=0;n<std::size(cases);++n) {
         const auto &test=cases[n];
@@ -1199,7 +1209,7 @@ void unlit_line_bounds_planes() {
         item.source.geometry=geometry;
         auto model=std::make_shared<scene_source::WorldModelState>();
         model->program=6;model->camera=model->normal=identity;
-        model->clip={0,0,test.clip_z,8};
+        model->clip={test.scale_x,test.scale_y,test.clip_z,test.limit};
         item.source.program=std::move(model);
         queue(item);world_raster_draws=0;measure_world=true;
         const auto encoder=encode();
@@ -1243,6 +1253,43 @@ void unlit_triangle_clip_w_planes() {
     }
 }
 
+void unlit_triangle_scissor_planes() {
+    struct Case {unsigned axis;float shear;bool wrap;bool submitted;};
+    constexpr Case cases[]{
+        {0,100,false,false}, {1,100,false,false}, // positive-W triangle lies beyond the viewport
+        {0,0,false,true}, {0,4096,true,true}, // admitted triangle and wrapped GS coordinate
+    };
+    for (const auto &test:cases) {
+        initialize(PSMCT32,width,height,PSMZ16);
+        auto item=recipe(Layer{},PSMCT32,0x534349,PSMZ16);
+        auto mesh=std::make_shared<scene_source::WorldGeometry>(*item.source.geometry);
+        for (unsigned i=0;i<mesh->count;++i) {
+            // Both triangles share an AABB crossing W=0. Only the second
+            // one passes HiP's positive-W guard at the inclusive boundary.
+            mesh->vertices[i].local[2]=i<3 ? -0.0625f : 1.f;
+            mesh->vertices[i].extra={85,100,145,127};
+        }
+        item.source.geometry=mesh;
+        auto model=std::make_shared<scene_source::WorldModelState>();
+        model->program=7;model->camera=model->normal=identity;
+        model->camera[2]={0,0,0,1};model->camera[2][test.axis]=test.shear;
+        model->camera[3]={0,0,100,0};
+        model->clip={test.wrap ? 0.f : 1.f,1,2048.5f,2047.5f};
+        item.source.program=std::move(model);
+        queue(item);world_raster_draws=0;measure_world=true;
+        const auto encoder=encode();
+        measure_world=false;
+        auto &target=*SC.gen;
+        target.depth_owner->ensure_integer(encoder,width,height,target.depth);
+        const auto pixels=read(encoder,target.color,target.depth,width,height,target.depth_owner->integer);
+        need(bool(world_raster_draws)==test.submitted,"sampled HiP scissor must retain wrapping or intersecting triangles");
+        need(std::ranges::any_of(pixels.color,[](auto c){return c!=background;})==test.submitted &&
+             std::ranges::any_of(pixels.exact,[](auto z){return z!=0;})==test.submitted &&
+             std::ranges::any_of(pixels.depth,[](auto z){return z!=0;})==test.submitted,
+             "sampled HiP scissor preserves the accepted geometry in all three planes");
+    }
+}
+
 void unlit_triangle_planes() {
     // The native chart preserves each GPU multiply/add rounding, even on
     // FMA hosts. A changed camera must invalidate the last sampled chart.
@@ -1261,6 +1308,7 @@ void unlit_triangle_planes() {
     need(!chart.sample(camera,identity),"device denorm mode cannot change an admitted chart");
     unlit_line_bounds_planes();
     unlit_triangle_clip_w_planes();
+    unlit_triangle_scissor_planes();
     using Topology=scene_source::WorldTopology;
     const bool supports_indirect=g_gpu.world_indirect;
     for (bool indirect:{false,true}) {
@@ -2979,7 +3027,7 @@ void pixels() {
     atlas_framebuffer_only_coverage();
     textured_alpha_comparisons();
     model_pixels();
-    repeat_modulate_pixels();
+    for (auto depth:{PSMZ16,PSMZ24,PSMZ32}) repeat_modulate_pixels(depth);
     unlit_depth_bound_pixels();
     stock_model_address_pixels();
     stock_model_address_pixels(true);
