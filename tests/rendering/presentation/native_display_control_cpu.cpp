@@ -1138,6 +1138,95 @@ void actor_placements() {
     assert(gpu::drawn.tint==second->tint && gpu::drawn.source.anchor==second->source.anchor && recorded.size()==4);
 }
 
+void shared_placement_inputs() {
+    auto &ring=queue::render();
+    ring.start(4,true);
+    queue::role()=queue::Role::Emulation;
+    auto geometry=std::make_shared<scene_source::WorldGeometry>();
+    geometry->revision=1;geometry->count=3;
+    geometry->topology=scene_source::WorldTopology::triangles;
+    scene_source::WorldDraw part;
+    part.resource=1;part.instance=21;part.lifetime=1;part.geometry=geometry;
+    part.source.version=scene_source::qmap_version;part.source.kind=scene_source::actor_strip;
+    part.image_source=image_a;part.tex0=tex0;
+    part.actor_opacity=96;
+    auto first=std::make_shared<const scene_source::WorldDraw>(part);
+    part.instance=22;part.actor_opacity=60;
+    auto second=std::make_shared<const scene_source::WorldDraw>(part);
+    auto roster=std::make_shared<const at1_geometry::WorldPlacementRoster>(
+        at1_geometry::WorldPlacementRoster{first,second});
+    std::weak_ptr<const at1_geometry::WorldPlacementRoster> roster_owner=roster;
+    scene_source::Camera sample;
+    sample.identity=2;sample.generation=3;sample.sample=4;
+    auto camera=std::make_shared<const scene_source::Camera>(sample);
+    ++sample.sample;
+    auto camera2=std::make_shared<const scene_source::Camera>(sample);
+    scene_source::WorldActorPose pose;
+    pose.anchor={5,6,7,1};
+    pose.billboard={{{1,0,0,0},{0,1,0,0},{0,0,1,0}}};
+    pose.rgba=0x7f102030u;
+    gpu::observe_retained=true;
+    constexpr unsigned count=600;
+    // Each of these alone exceeds the old 512 per-run credit limit.
+    // The renderer is stopped throughout publication. Only the roster and
+    // two camera versions exist; the authored poses and frames must remain exact.
+    for(unsigned i=0;i<count;++i) {
+        const auto &view=i<count/2 ? camera : camera2;
+        pose.anchor[0]=float(i);
+        assert(at1_geometry::world_actor_submit.load()(ee,0,roster,view,i+100,pose));
+        assert(at1_geometry::world_placement_batch_submit.load()(ee,0,roster,view,i+100));
+        assert(at1_geometry::world_placement_submit.load()(ee,0,first,view,false));
+    }
+    roster.reset();
+    assert(!roster_owner.expired() && gpu::retained_draws.empty());
+    ring.flush();
+    while(ps2::renderer::render_pending(false,{},1000)==Rendered::busy) {}
+    assert(ring.empty() && roster_owner.expired());
+    assert(gpu::actor_draws.size()==count*2 && gpu::retained_draws.size()==count*5);
+    for(unsigned i=0;i<count;++i) {
+        const auto sample=i<count/2 ? 4u : 5u;
+        for(unsigned j=0;j<4;++j) {
+            const std::array<std::uint64_t,3> expected{21u+j%2,sample,i+100u};
+            assert(gpu::retained_draws[i*5+j]==expected);
+        }
+        const std::array<std::uint64_t,3> single{21,sample,sample};
+        assert(gpu::retained_draws[i*5+4]==single);
+        for(unsigned j=0;j<2;++j) {
+            const auto &draw=gpu::actor_draws[2*i+j];
+            assert(draw.source.anchor[0]==float(i) && draw.frame==i+100 &&
+                   draw.geometry==geometry && draw.source.camera.sample==sample);
+        }
+    }
+
+    // A non-directory room range is also a shared immutable roster, not a
+    // complete new geometry/material reservation on every fog update.
+    queue::role()=queue::Role::Emulation;
+    using Roster=at1_geometry::WorldRoomRoster;
+    std::vector<scene_source::RoomPlacement> placements(2);
+    placements[0].instance=80;placements[1].instance=81;
+    placements[1].binding=1;
+    auto room=std::make_shared<Roster>();
+    room->room=std::make_shared<const scene_source::RoomVisibility>(std::move(placements));
+    room->bindings.push_back(Roster::Binding{10,{},{}});
+    room->bindings.push_back(Roster::Binding{20,{},{}});
+    std::weak_ptr<const Roster> room_owner=room;
+    for(unsigned i=0;i<count;++i) {
+        scene_source::WorldRoomView view{};
+        view.visibility=room->room;view.fog=float(i);
+        assert(at1_geometry::world_room_submit.load()(ee,{},0,room,camera,0,2,view));
+    }
+    room.reset();
+    assert(!room_owner.expired() && gpu::room_draws.empty());
+    ring.flush();
+    while(ps2::renderer::render_pending(false,{},1000)==Rendered::busy) {}
+    assert(ring.empty() && room_owner.expired() && gpu::room_draws.size()==2*count);
+    for(unsigned i=0;i<count;++i)for(unsigned j=0;j<2;++j) {
+        const auto &draw=gpu::room_draws[i*2+j];
+        assert(draw.instance==80+j && draw.segment_member==j && draw.tex0==10+10*j &&
+               draw.camera==4 && draw.fog==float(i));
+    }
+}
+
 void saved_state() {
     display::Owner owner;
     owner.initialize(display_owner,scene_source::world_epoch.load(),spec,scanout);
@@ -1200,6 +1289,7 @@ int main(int argc,char **argv) {
     if (std::string_view(argv[1])=="retained") {retained_versions(false);return 0;}
     if (std::string_view(argv[1])=="retained-camera") {retained_versions(true);return 0;}
     if (std::string_view(argv[1])=="room") {room_ranges();return 0;}
+    if (std::string_view(argv[1])=="placement-inputs") {shared_placement_inputs();return 0;}
     if (std::string_view(argv[1])=="ink") {check_shared_ui_ink();return 0;}
     if (std::string_view(argv[1])=="capture") {queued_capture();return 0;}
     if (std::string_view(argv[1])=="masked") {masked_material(false);masked_material(true);return 0;}

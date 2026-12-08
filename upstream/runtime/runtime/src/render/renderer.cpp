@@ -349,13 +349,50 @@ struct WorldDrawSubmission {
 using WorldPayload=std::variant<WorldDrawSubmission,
     FieldPlacementRun,ActorPlacementRun,RoomPlacementRun,screen_source::Draw,
     screen_source::TriangleRun,scene_source::WorldMaterial,QueuedRoomSelection>;
-struct WorldWork : WorldResourceCredit, WorldPayload {
+struct WorldPlacementInputs {
+    // Declared before the payload: destroy the draw and its resource
+    // references before returning their transport credits.
+    std::shared_ptr<const void> placement_input;
+    std::shared_ptr<const WorldVersion<scene_source::VisualWorldState>> placement_view;
+};
+struct WorldWork : WorldResourceCredit, WorldPlacementInputs, WorldPayload {
     using WorldPayload::WorldPayload;
-    bool reserves_model_inputs() const noexcept {
-        // A placement roster can retain multiple arbitrary source owners.
-        // Direct draws carry separate tickets for their actual versions.
-        return std::holds_alternative<FieldPlacementRun>(*this) ||
-            std::holds_alternative<ActorPlacementRun>(*this) || std::holds_alternative<RoomPlacementRun>(*this);
+
+    // Immutable inputs are charged once for their entire queued lifetime,
+    // not once per placement/pose publication. The camera has a separate
+    // version lifetime from the roster. A still-open, mutable placement run
+    // keeps its previous worst-case reservation until it is sealed.
+    static constexpr auto roster_charge(std::size_t rows) noexcept {
+        // Preserve the old maximum per-roster admission cost, but do not
+        // reserve 256 parameter rows for a one-part roster.
+        return WorldResourceCredit::geometry+WorldResourceCredit::animation+
+            WorldResourceCredit::span*std::min<std::size_t>(rows,at1_geometry::WorldModelMeshes::capacity);
+    }
+    void reserve_field(const FieldPlacementRun &run,bool mutable_run) {
+        if(mutable_run) {
+            acquire(WorldResourceCredit::opaque);
+            return;
+        }
+        if(run.schedule) {
+            placement_input=publish_world_version(run.schedule,roster_charge(run.schedule->size()));
+        } else {
+            const auto &part=run.first;
+            const auto charge=WorldResourceCredit::geometry+
+                (part->animation ? WorldResourceCredit::animation : 0)+
+                WorldResourceCredit::span*(unsigned(bool(part->program))+unsigned(bool(part->material)));
+            placement_input=publish_world_version(part,charge);
+        }
+        placement_view=publish_world_version(run.visual,WorldResourceCredit::camera);
+    }
+    void reserve_model_inputs(bool mutable_run) {
+        if(const auto *run=std::get_if<FieldPlacementRun>(this))
+            reserve_field(*run,mutable_run);
+        else if(const auto *actor=std::get_if<ActorPlacementRun>(this))
+            reserve_field(actor->placements,false);
+        else if(const auto *room=std::get_if<RoomPlacementRun>(this)) {
+            placement_input=publish_world_version(room->roster,roster_charge(room->roster->size()));
+            placement_view=publish_world_version(room->visual,WorldResourceCredit::camera);
+        }
     }
 };
 // Both kinds of HiP batch carry the full authored camera in their fixed
@@ -987,7 +1024,7 @@ bool submit_world_work(unsigned kind,Work &&owned,DeferredWorldWork<Work> *defer
     const auto stamp=world_stamp(kind);
     if(!stamp)throw std::runtime_error("invalid world publication stamp");
     if constexpr(std::is_same_v<Work,WorldWork>)
-        if(owned.reserves_model_inputs())owned.acquire(WorldResourceCredit::opaque);
+        owned.reserve_model_inputs(deferred!=nullptr);
     auto work=std::make_unique<QueuedWorld<Work>>(QueuedWorld<Work>{stamp,std::move(owned)});
     auto *item=&work->group;
     const auto receipt=reserve_fifo_payload({queue::kWorldScene,0,kind},std::move(work));
