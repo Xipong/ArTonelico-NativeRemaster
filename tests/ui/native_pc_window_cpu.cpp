@@ -93,6 +93,7 @@ int main() {
         f.present(first);
         desktop_input::Surface surface{desktop_input::SurfaceKind::menu,777,first.frame,false,true,true};
         surface.can_hover=true;
+        auto &bridge=desktop_input::pointer_bridge();
         bridge.publish(surface);
         const auto [x,y]=Fixture::center(first.bounds[1]);
         bridge.hover_window(ps2::pc_frame,x,y,{0,0,65536,65536},display.revision);
