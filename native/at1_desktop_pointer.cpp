@@ -1,6 +1,7 @@
 #include "at1_art_trace.hpp"
 #include "at1_battle_initiative.hpp"
 #include "at1_desktop_pointer.hpp"
+#include "at1_guest_source_ram.hpp"
 #include "at1_camera_projection.hpp"
 #include "at1_source_ui.hpp"
 #include "at1_source_menu_registry.hpp"
@@ -342,7 +343,7 @@ Coordinator::KeyboardMenuBinding Coordinator::title_binding(std::span<const std:
     const auto observed=::at1::source_ui::observe_title_source(ram,context);
     return observed?KeyboardMenuBinding{observed->object,title_generation_,observed->scope,observed->phase}:KeyboardMenuBinding{};
 }
-void Coordinator::title_observe(Cpu &c,std::uint32_t pc,std::span<const std::uint8_t> ram) {
+void Coordinator::title_observe(Cpu &c,std::uint32_t pc,SourceRam ram) {
     const auto sp=c.r[29].w[0];
     if(pc==0x2d3db0) {
         title_session_.reset();
@@ -404,7 +405,7 @@ Coordinator::KeyboardMenuBinding Coordinator::music_binding(std::span<const std:
     const auto observed=::at1::source_ui::observe_music_source(ram,context,music_rows_,require_map);
     return observed?KeyboardMenuBinding{observed->object,music_generation_,observed->scope,observed->phase}:KeyboardMenuBinding{};
 }
-void Coordinator::music_observe(Cpu &c,std::uint32_t pc,std::span<const std::uint8_t> ram) {
+void Coordinator::music_observe(Cpu &c,std::uint32_t pc,SourceRam ram) {
     const auto sp=c.r[29].w[0];
     if(pc==0x2d6bdc) {
         music_ready_=music_mapped_=false;music_object_=music_entry_stack_=0;music_parent_scope_=0;
@@ -489,7 +490,7 @@ Coordinator::ReyvateilBinding Coordinator::reyvateil_binding(std::span<const std
     if(u32(ram,0xc3ee20)!=resource||u32(ram,0xc3ee24)!=resource||!u32(ram,0xc3ee28)||u32(ram,0xc3ee28)>128)return {};
     return {{o,reyvateil_generation_,detail?framework_[4].scope:child?framework_[3].scope:f.scope,parent.phase},selected,level,resource,u32(ram,o+3616),u32(ram,o+3624),u32(ram,o+3632),phase,option};
 }
-void Coordinator::reyvateil_observe(Cpu &c,std::uint32_t pc,std::span<const std::uint8_t> ram) {
+void Coordinator::reyvateil_observe(Cpu &c,std::uint32_t pc,SourceRam ram) {
     const auto sp=c.r[29].w[0];
     if(pc==0x2d5984) {
         reyvateil_ready_=false;reyvateil_object_=reyvateil_entry_stack_=0;reyvateil_parent_scope_=0;reyvateil_detail_scope_=0;
@@ -566,7 +567,7 @@ Coordinator::GrathnodeBinding Coordinator::grathnode_binding(std::span<const std
     if((count&&id>=566)||u32(ram,o+27892)!=id)return {};
     return {{o,grathnode_generation_,f.scope,parent.phase},category,count,selected,id};
 }
-void Coordinator::grathnode_observe(Cpu &c,std::uint32_t pc,std::span<const std::uint8_t> ram) {
+void Coordinator::grathnode_observe(Cpu &c,std::uint32_t pc,SourceRam ram) {
     const auto sp=c.r[29].w[0];
     if(pc==0x2d685c) {
         grathnode_ready_=false;grathnode_object_=grathnode_entry_stack_=0;grathnode_parent_scope_=0;
@@ -625,7 +626,7 @@ bool Coordinator::gallery_map_matches(std::span<const std::uint8_t> ram) const {
     const auto observed=::at1::source_ui::observe_gallery_rows(ram,gallery_object_);
     return observed && *observed==gallery_rows_;
 }
-void Coordinator::gallery_observe(Cpu &c,std::uint32_t pc,std::span<const std::uint8_t> ram) {
+void Coordinator::gallery_observe(Cpu &c,std::uint32_t pc,SourceRam ram) {
     const auto sp=c.r[29].w[0];
     if(pc==0x2d75f4) {
         gallery_ready_=gallery_mapped_=false;gallery_object_=gallery_entry_stack_=0;gallery_parent_scope_=0;
@@ -707,7 +708,7 @@ bool Coordinator::movie_map_matches(std::span<const std::uint8_t> ram) const {
     const auto observed=::at1::source_ui::observe_movie_rows(ram,movie_session_.object());
     return observed && *observed==movie_rows_;
 }
-void Coordinator::movie_observe(Cpu &c,std::uint32_t pc,std::span<const std::uint8_t> ram) {
+void Coordinator::movie_observe(Cpu &c,std::uint32_t pc,SourceRam ram) {
     const auto sp=c.r[29].w[0];
     if(pc==0x2d7034) {
         movie_session_.reset();movie_mapped_=false;movie_parent_scope_=0;
@@ -751,7 +752,7 @@ void Coordinator::movie_observe(Cpu &c,std::uint32_t pc,std::span<const std::uin
         movie_evidence_.clear_candidate();
     }
 }
-void Coordinator::extra_observe(Cpu &c,std::uint32_t pc,std::span<const std::uint8_t> ram) {
+void Coordinator::extra_observe(Cpu &c,std::uint32_t pc,SourceRam ram) {
     const auto sp=c.r[29].w[0];
     if(pc==0x2d438c) {
         extra_session_.reset();extra_parent_scope_=0;
@@ -805,7 +806,7 @@ Coordinator::KeyboardMenuBinding Coordinator::save_binding(std::span<const std::
     // A slot ACK cannot authenticate the overwrite popup, or vice versa.
     return {o,save_generation_,save_loop_stack_,save_mode_|(phase<<8)|(save_title_scope_?0x10000u:0u)};
 }
-void Coordinator::save_observe(Cpu &c, std::uint32_t pc, std::span<const std::uint8_t> ram) {
+void Coordinator::save_observe(Cpu &c, std::uint32_t pc, SourceRam ram) {
     const auto sp=c.r[29].w[0];
     if(pc==0x30c4e8 || pc==0x30c3e0) {
         const bool load=pc==0x30c3e0;
@@ -850,9 +851,12 @@ void Coordinator::save_observe(Cpu &c, std::uint32_t pc, std::span<const std::ui
         save_evidence_.clear_candidate();
     }
 }
-void Coordinator::menu_keyboard_observe(Cpu &c, std::uint32_t pc, std::span<const std::uint8_t> ram) {
+void Coordinator::menu_keyboard_observe(Cpu &c, std::uint32_t pc) {
+    menu_keyboard_observe(c,pc,guest_source_ram());
+}
+void Coordinator::menu_keyboard_observe(Cpu &c, std::uint32_t pc, SourceRam ram) {
     if(!enabled_)return;
-    using Observer=void (Coordinator::*)(Cpu &,std::uint32_t,std::span<const std::uint8_t>);
+    using Observer=void (Coordinator::*)(Cpu &,std::uint32_t,SourceRam);
     struct Site { std::uint32_t pc, word; Observer observer; };
     // One source entry owns both instruction admission and the native observer.
     // Sorted PCs keep lookup bounded without dynamic registration or allocation.
@@ -972,13 +976,13 @@ void Coordinator::menu_keyboard_observe(Cpu &c, std::uint32_t pc, std::span<cons
     if(site==std::end(sites) || site->pc!=pc || !site->observer || u32(ram,pc)!=site->word){cancel();return;}
     (this->*site->observer)(c,pc,ram);
 }
-void Coordinator::menu_window_observe(Cpu &c,std::uint32_t pc,std::span<const std::uint8_t> ram) {
+void Coordinator::menu_window_observe(Cpu &c,std::uint32_t pc,SourceRam ram) {
     // These shared window hooks can only complete a candidate started by
     // the owner's outer draw hook.
     if(owner_==Owner::reyvateil && reyvateil_draw_.source.object)reyvateil_observe(c,pc,ram);
     else if(owner_==Owner::gallery && gallery_evidence_.candidate().source.object)gallery_observe(c,pc,ram);
 }
-void Coordinator::framework_menu_observe(Cpu &c,std::uint32_t pc,std::span<const std::uint8_t> ram) {
+void Coordinator::framework_menu_observe(Cpu &c,std::uint32_t pc,SourceRam ram) {
     const auto sp=c.r[29].w[0];
     if(pc==0x2c6c6c) {
         equipment_ready_=false;equipment_object_=equipment_entry_stack_=0;keyboard_menu_owner_=Owner::cards;cards_extra_scope_=0;

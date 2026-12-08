@@ -125,9 +125,14 @@ int main() {
         unsigned unrelated=0,overlapping=0;
         constexpr unsigned capture=0x1e00000,battle_owner=0x863dd0;
         h.f.draw();
+        constexpr auto background_window=0x1345e8u;
+        st32(background_window,0x27bdffb0u);
         defer_ram_write(capture,4,[&](std::uint8_t *bytes) {
             ++unrelated;std::memset(bytes,0x68,4);
         });
+        Cpu backdrop_call{};
+        h.coordinator.menu_keyboard_observe(backdrop_call,background_window);
+        assert(deferred_ram::pending.load() && unrelated==0);
         ++pc_frame;
         h.coordinator.on_frame_submitted(ram,pc_frame);
         h.coordinator.frame_boundary(ram);

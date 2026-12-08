@@ -126,7 +126,7 @@ def transform_unit(name, text):
         anchor = f'L_{pc:08X}:\n'
         if text.count(anchor) != 1:
             raise ValueError('missing/duplicate native menu keyboard seam')
-        call = f'    ps2::at1_desktop_pointer::session().menu_keyboard_observe(c, 0x{pc:08X}u, std::span<const std::uint8_t>(ps2::PS2_RAM, ps2::kRamSize));\n'
+        call = f'    ps2::at1_desktop_pointer::session().menu_keyboard_observe(c, 0x{pc:08X}u);\n'
         text = text.replace(anchor, anchor+call, 1)
     return text if text.startswith(INCLUDE) else INCLUDE+text
 
