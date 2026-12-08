@@ -1,6 +1,7 @@
 // Verify CRI's original request and pump boundary with the actual installed file.
 #include "at1_movie_file.hpp"
 #include "at1_game_data_layout.hpp"
+#include "iop/kernel.hpp"
 #include "ps2/disc.hpp"
 #include "ps2/memory.hpp"
 #include "ps2/state.hpp"
@@ -13,6 +14,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <semaphore>
 #include <stdexcept>
 #include <thread>
 #include <vector>
@@ -23,8 +25,16 @@
 namespace movie = ps2::at1_movie_file;
 namespace disc = ps2::disc;
 
+namespace ps2::iop::kernel {
+std::uint64_t test_cycles = 0;
+std::uint64_t now() { return test_cycles; }
+std::uint64_t usec_to_cycles(std::uint64_t us) { return us * 36864 / 1000; }
+}
+namespace clock_source = ps2::iop::kernel;
+
 namespace ps2 {
 alignas(64) std::uint8_t g_ram[kRamSize], g_spr[kScratchpadSize];
+void sync_iop() {}
 std::uint64_t rtc_seconds() { return 0; }
 std::uint8_t slow_ld8(std::uint32_t) { std::abort(); }
 std::uint32_t slow_ld32(std::uint32_t) { std::abort(); }
@@ -37,6 +47,8 @@ constexpr std::uint32_t read_mode = 0x8e9dd4;
 constexpr std::uint8_t blank = 0xa5;
 std::atomic_bool watching{}, fail_read{};
 std::atomic_uint opening_reads{};
+std::atomic_uint gate_at_read{};
+std::binary_semaphore worker_held{0}, release_worker{0};
 struct stat opening_file{};
 
 std::uint32_t call(void (*function)(ps2::Cpu &), std::uint32_t a0, std::uint32_t a1 = 0,
@@ -61,11 +73,8 @@ std::int32_t move(std::uint32_t file, std::int32_t offset, std::uint32_t origin 
 }
 
 void complete(std::uint32_t file, unsigned status) {
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-    while (call(movie::status, file) == 2 && std::chrono::steady_clock::now() < deadline) {
-        call(movie::pump, 0);
-        std::this_thread::yield();
-    }
+    clock_source::test_cycles += clock_source::cdvdfsv_read_cycles(ps2::kRamSize / disc::kSector);
+    call(movie::pump, 0);
     assert(call(movie::status, file) == status);
 }
 
@@ -80,6 +89,70 @@ void check_admission(bool expected) {
     assert(ready == expected);
 }
 
+void check_service_boundary(std::uint32_t first, std::uint32_t second, bool late) {
+    assert(move(first, 0) == 0 && move(second, 0) == 0);
+    ps2::fill_ram(scratch, blank, 3 * disc::kSector);
+    const auto start = clock_source::now();
+    // The first future is certainly ready when the same worker reaches its
+    // second pread. Alternatively, hold the first pread until its due service.
+    gate_at_read = opening_reads + (late ? 1 : 2);
+    assert(call(movie::read, first, 1, scratch) == 1);
+    clock_source::test_cycles += 17;
+    assert(call(movie::read, second, 2, scratch + disc::kSector) == 2);
+    worker_held.acquire();
+    assert(movie::has_pending_reads());
+    const auto first_due = start + 14745 + 7372;
+    const auto second_due = start + 17 + 14745 + 2 * 7372;
+    clock_source::test_cycles = first_due - 1;
+    call(movie::pump, 0);
+    assert(call(movie::status, first) == 2 && call(movie::tell, first) == 0);
+    assert(call(movie::completed_bytes, first) == 0 && call(movie::status, second) == 2);
+    untouched(scratch, 3 * disc::kSector);
+    clock_source::test_cycles = first_due;
+    assert(call(movie::status, first) == 2);
+    std::thread disk;
+    if (late) disk = std::thread([] {
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        release_worker.release();
+    });
+    call(movie::pump, 0);
+    assert(clock_source::now() == first_due && call(movie::status, first) == 1);
+    assert(call(movie::tell, first) == 1 && call(movie::completed_bytes, first) == disc::kSector);
+    assert(ps2::ld32(scratch) == 0xba010000 && call(movie::status, second) == 2);
+    untouched(scratch + disc::kSector, 2 * disc::kSector);
+    if (late) disk.join();
+    else release_worker.release();
+    clock_source::test_cycles = second_due - 1;
+    call(movie::pump, 0);
+    assert(call(movie::status, second) == 2);
+    clock_source::test_cycles = second_due;
+    call(movie::pump, 0);
+    assert(!movie::has_pending_reads() && call(movie::tell, second) == 2);
+    assert(ps2::ld32(scratch + disc::kSector) == 0xba010000);
+    gate_at_read = 0;
+}
+
+void check_overdue_restore(std::uint32_t file) {
+    assert(move(file, 0) == 0);
+    ps2::fill_ram(scratch, blank, disc::kSector);
+    gate_at_read = opening_reads + 1;
+    assert(call(movie::read, file, 1, scratch) == 1);
+    worker_held.acquire();
+    clock_source::test_cycles += clock_source::cdvdfsv_read_cycles(1) + 17;
+    ps2::state::Writer checkpoint;
+    movie::source_state(checkpoint);
+    call(movie::stop, file);
+    assert(!movie::has_pending_reads());
+    ps2::state::Reader restore(checkpoint.out.data(), checkpoint.out.size());
+    movie::source_state(restore);
+    assert(movie::has_pending_reads() && call(movie::status, file) == 2);
+    untouched(scratch, disc::kSector);
+    release_worker.release();
+    call(movie::pump, 0);
+    assert(call(movie::status, file) == 1 && ps2::ld32(scratch) == 0xba010000);
+    gate_at_read = 0;
+}
+
 void check_packet(std::uint32_t file, std::uint32_t offset, std::uint32_t sectors,
                   std::uint32_t dst, std::ifstream &oracle, bool restore) {
     assert(call(movie::tell, file) == offset);
@@ -92,14 +165,32 @@ void check_packet(std::uint32_t file, std::uint32_t offset, std::uint32_t sector
     assert(call(movie::tell, file) == offset && call(movie::read, file, 1, scratch) == 0);
     untouched(dst - 1, expected.size() + 2);
     if (restore) {
+        const auto duration = clock_source::cdvdfsv_read_cycles(sectors);
+        clock_source::test_cycles += duration / 2;
         ps2::state::Writer checkpoint;
         movie::source_state(checkpoint);
+        ps2::state::Writer legacy;
+        legacy.format_version = ps2::state::projected_strip_version;
+        movie::source_state(legacy);
         call(movie::stop, file);
-        assert(call(movie::status, file) == 0);
+        assert(!movie::has_pending_reads() && call(movie::status, file) == 0);
+        ps2::state::Reader old(legacy.out.data(), legacy.out.size());
+        old.format_version = legacy.format_version;
+        movie::source_state(old);
+        assert(call(movie::status, file) == 2);
+        call(movie::pump, 0); // legacy ranges had no saved clock
+        assert(call(movie::status, file) == 1 && call(movie::completed_bytes, file) == expected.size());
+        ps2::fill_ram(dst, blank, expected.size());
+        clock_source::test_cycles += 1000;
         ps2::state::Reader state(checkpoint.out.data(), checkpoint.out.size());
         movie::source_state(state);
+        clock_source::test_cycles += duration - duration / 2 - 1;
+        call(movie::pump, 0);
         assert(call(movie::status, file) == 2);
         untouched(dst - 1, expected.size() + 2);
+        ++clock_source::test_cycles;
+        call(movie::pump, 0);
+        assert(call(movie::status, file) == 1);
     }
     complete(file, 1);
     assert(opening_reads >= calls + 1);
@@ -127,7 +218,11 @@ void check_lifecycle(std::uint32_t file, std::uint32_t bytes) {
     assert(move(file, -int(end) - 1, 1) == 0 && move(file, INT32_MAX) == static_cast<int>(end));
     assert(move(file, -1, 2) == static_cast<int>(end - 1));
     ps2::st32(read_mode, 1);
-    assert(call(movie::read, file, 3, scratch) == 3 && call(movie::status, file) == 1);
+    // 0x3B3BF8 records the requested count at +20, 0x3B3C1C returns
+    // the admitted count at +16; the two differ at EOF.
+    assert(call(movie::read, file, 3, scratch) == 1 && call(movie::status, file) == 1);
+    assert(call(movie::completed_bytes, file) == 3 * disc::kSector && call(movie::tell, file) == end);
+    assert(call(movie::read, file, 3, scratch) == 0 && call(movie::status, file) == 1);
     assert(call(movie::completed_bytes, file) == 3 * disc::kSector && call(movie::tell, file) == end);
     ps2::st32(read_mode, 0);
 
@@ -156,7 +251,10 @@ extern "C" ssize_t __wrap_pread(int fd, void *out, size_t size, off_t at) {
         struct stat st{};
         assert(::fstat(fd, &st) == 0 && (::fcntl(fd, F_GETFL) & O_ACCMODE) == O_RDONLY);
         assert(st.st_dev == opening_file.st_dev && st.st_ino == opening_file.st_ino);
-        ++opening_reads;
+        if (++opening_reads == gate_at_read) {
+            worker_held.release();
+            release_worker.acquire();
+        }
         if (fail_read) return 0;
     }
     return __real_pread(fd, out, size, at);
@@ -214,6 +312,10 @@ int main(int argc, char **argv) {
         assert(move(file, 0) == 0);
         const auto other = call(movie::open, path_at);
         assert(other && other != file);
+        check_service_boundary(file, other, false);
+        check_service_boundary(file, other, true);
+        check_overdue_restore(file);
+        assert(move(file, 0) == 0 && move(other, 0) == 0);
         ps2::fill_ram(other, blank, 72);
         ps2::fill_ram(scratch, blank, 2 * disc::kSector);
         assert(call(movie::read, file, 1, scratch) == 1);

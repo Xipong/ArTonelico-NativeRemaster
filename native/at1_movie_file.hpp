@@ -18,6 +18,7 @@ void status(Cpu &);
 void completed_bytes(Cpu &);
 void control(Cpu &);
 void reset();
+bool has_pending_reads();
 void source_state(ps2::state::Stream &);
 
 }

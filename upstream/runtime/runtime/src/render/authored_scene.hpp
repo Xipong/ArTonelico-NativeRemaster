@@ -20,8 +20,31 @@ using at1_authored_effect_ingress::Admission;
 using at1_authored_effect_ingress::Receipt;
 struct Request : Receipt {
     ::at1::effect_author::Group group;
-    Request(transport::Stamp stamp,std::uint64_t serial,::at1::effect_author::Group &&group)
-        :Receipt(stamp.scene,stamp.layout,serial), group(std::move(group)) {}
+    Request(transport::Stamp stamp,std::uint64_t serial):Receipt(stamp.scene,stamp.layout,serial) {}
+};
+
+// Only published HSE work awaiting its recording decision uses a credit.
+// Guest receipts and immutable geometry can outlive the FIFO marker.
+struct Marker {
+    static constexpr unsigned capacity=8;
+    inline static std::atomic<unsigned> pending{};
+    static bool reserve() noexcept {
+        auto used=pending.load(std::memory_order_relaxed);
+        while(used<capacity) {
+            if(pending.compare_exchange_weak(used,used+1,std::memory_order_relaxed))return true;
+        }
+        return false;
+    }
+    explicit Marker(std::shared_ptr<Request> value) noexcept:request(std::move(value)) {}
+    Marker(Marker &&) noexcept=default;
+    ~Marker() {
+        if(request) {
+            pending.fetch_sub(1,std::memory_order_relaxed);
+            request->complete(result);
+        }
+    }
+    std::shared_ptr<Request> request;
+    Admission result{Admission::failed};
 };
 
 // The FIFO and the active guest continuation each own their side of a
@@ -33,8 +56,10 @@ std::shared_ptr<Receipt> publish(queue::Ring &ring,transport::Stamp stamp,::at1:
         stamp.scene,stamp.layout,group.passes.size());
     try {
         auto &slot=ring.prepare_operand<Payload>();
-        auto request=std::make_shared<Request>(stamp,ring.producer_position()+1,std::move(group));
-        slot.template emplace<std::shared_ptr<Request>>(request);
+        auto request=std::make_shared<Request>(stamp,ring.producer_position()+1);
+        if(!Marker::reserve())return {};
+        slot.template emplace<Marker>(request);
+        request->group=std::move(group);
         // The graph already owns its payload. Ordinary FIFO pressure cannot
         // select the fallback writer before the renderer examines the graph.
         if(!ring.try_post({queue::kAuthoredScene,0,0},queue::Ring::Admission::owned)) {
@@ -50,8 +75,9 @@ std::shared_ptr<Receipt> publish_for_cutover(transport::Stamp stamp,::at1::effec
 
 template<class Payload,class Stage>
 transport::Delivery receive(Payload &slot,transport::Stamp current,Stage &&stage) {
-    auto request=std::move(std::get<std::shared_ptr<Request>>(slot));
+    auto marker=std::move(std::get<Marker>(slot));
     slot.template emplace<std::monostate>();
+    const auto &request=marker.request;
     const transport::Stamp stamp{request->scene,request->layout};
     const bool trace=hitch_history::enabled();
     const hitch_history::Scope consume(trace ? "hse-admission-consume" : nullptr,"graphics",
@@ -65,11 +91,10 @@ transport::Delivery receive(Payload &slot,transport::Stamp current,Stage &&stage
                 result=Admission::staged;
         }
     } catch(...) {
-        request->complete(Admission::failed);
         if(trace) hitch_history::mark("hse-admission-result","graphics",current.scene,request->serial,4);
         throw;
     }
-    request->complete(result);
+    marker.result=result;
     if(trace) hitch_history::mark("hse-admission-result","graphics",current.scene,request->serial,
         matches ? static_cast<unsigned>(result) : 3u);
     return matches ? transport::Delivery::delivered : transport::Delivery::stale;

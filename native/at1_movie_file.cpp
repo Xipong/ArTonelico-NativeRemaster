@@ -1,13 +1,14 @@
 #include "at1_movie_file.hpp"
+#include "iop/kernel.hpp"
 #include "ps2/disc.hpp"
 #include "ps2/memory.hpp"
 #include "ps2/state.hpp"
+#include "ps2/system.hpp"
 
 #include <algorithm>
 #include <array>
 #include <atomic>
 #include <bit>
-#include <chrono>
 #include <condition_variable>
 #include <cstdint>
 #include <cstring>
@@ -41,6 +42,7 @@ struct Range {
 
 struct Pending {
     Range range;
+    std::uint64_t ready_cycle;
     std::shared_ptr<std::atomic_bool> canceled;
     std::future<Bytes> result;
 };
@@ -66,9 +68,9 @@ public:
         thread_.join();
     }
 
-    Pending submit(disc::NativeFile file, Range range) {
+    Pending submit(disc::NativeFile file, Range range, std::uint64_t ready_cycle) {
         Job job{std::move(file), range, {}, std::make_shared<std::atomic_bool>(false)};
-        Pending pending{range, job.canceled, job.completion.get_future()};
+        Pending pending{range, ready_cycle, job.canceled, job.completion.get_future()};
         if (!range.size) {
             job.completion.set_value(Bytes{});
             return pending;
@@ -150,9 +152,11 @@ bool aligned_file(const disc::NativeFile &source) {
 
 constexpr std::uint64_t slot_bit(unsigned index) { return std::uint64_t{1} << index; }
 
-void begin_read(unsigned index, Range range) {
+void begin_read(unsigned index, Range range, std::uint64_t remaining_cycles) {
     auto &file = *opened[index];
-    file.pending.emplace(reader.submit(file.source, range));
+    const auto now = iop::kernel::now();
+    if (remaining_cycles > UINT64_MAX - now) throw std::runtime_error("movie read clock overflow");
+    file.pending.emplace(reader.submit(file.source, range, now + remaining_cycles));
     file.status = Status::pending;
     pending_slots |= slot_bit(index);
 }
@@ -171,14 +175,14 @@ bool valid(const File &file, Range range) {
            range.requested >= range.size / disc::kSector && range.requested <= INT32_MAX;
 }
 
-void complete(unsigned index, bool block) {
+void complete(unsigned index, bool synchronous) {
     auto &file = *opened[index];
     if (!disc::native_read_current(file.source.mount)) {
         discard(index);
         file.status = Status::error;
         return;
     }
-    if (!block && file.pending->result.wait_for(std::chrono::seconds::zero()) != std::future_status::ready) return;
+    if (!synchronous && iop::kernel::now() < file.pending->ready_cycle) return;
     auto pending = std::move(*file.pending);
     file.pending.reset();
     pending_slots &= ~slot_bit(index);
@@ -188,7 +192,7 @@ void complete(unsigned index, bool block) {
             throw std::runtime_error("invalid movie read result");
         if (!bytes.empty()) copy_to_ram(pending.range.destination, bytes.data(), bytes.size());
         file.cursor += pending.range.size;
-        file.completed = block ? std::uint64_t{pending.range.requested} * disc::kSector : pending.range.size;
+        file.completed = synchronous ? std::uint64_t{pending.range.requested} * disc::kSector : pending.range.size;
         file.status = Status::ready;
     } catch (const std::exception &) {
         file.status = Status::error;
@@ -276,15 +280,17 @@ void read(Cpu &cpu) {
         file.status = Status::error;
         return finish(cpu);
     }
+    // Retail N command 0x01 first synchronizes the IOP at RPC admission.
+    sync_iop();
     try {
-        begin_read(*index, range);
+        begin_read(*index, range, iop::kernel::cdvdfsv_read_cycles(admitted));
     } catch (const std::exception &) {
         file.status = Status::error;
         return finish(cpu);
     }
     if (ld32(synchronous_reads) != 1) return finish(cpu, admitted);
     complete(*index, true);
-    return finish(cpu, file.status == Status::ready ? static_cast<std::uint32_t>(sectors) : 0u);
+    return finish(cpu, file.status == Status::ready ? admitted : 0u);
 }
 
 void pump(Cpu &cpu) {
@@ -342,6 +348,8 @@ void reset() {
     }
 }
 
+bool has_pending_reads() { return pending_slots != 0; }
+
 void source_state(ps2::state::Stream &stream) {
     stream.tag("movie-io");
     if (stream.loading()) reset();
@@ -375,10 +383,20 @@ void source_state(ps2::state::Stream &stream) {
         stream.pod(range.size);
         stream.pod(range.destination);
         stream.pod(range.requested);
+        // Legacy checkpoints contain no elapsed device time. Their accepted
+        // reads become eligible at the next CRI service after restoration.
+        std::uint64_t remaining = 0;
+        if (stream.format_version >= state::movie_read_clock_version) {
+            if (stream.saving()) {
+                const auto now = iop::kernel::now();
+                if (file.pending->ready_cycle > now) remaining = file.pending->ready_cycle - now;
+            }
+            stream.pod(remaining);
+        }
         if (stream.loading()) {
-            if (!valid(file, range))
+            if (!valid(file, range) || remaining > iop::kernel::cdvdfsv_read_cycles(range.size / disc::kSector))
                 throw std::runtime_error("invalid movie read checkpoint");
-            begin_read(index, range);
+            begin_read(index, range, remaining);
         }
     }
 }

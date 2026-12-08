@@ -345,7 +345,7 @@ void queued_effects() {
     queue::role()=queue::Role::Emulation;
     ring.publish_vblank(551);
     const auto stamp=authored_scene::source_stamp(551);
-    std::array<std::shared_ptr<authored_scene::Receipt>,5> receipts;
+    std::array<std::shared_ptr<authored_scene::Receipt>,8> receipts;
     const at1::effect_author::Pass *source_passes{};
     for(unsigned i=0;i<receipts.size();++i) {
         at1::effect_author::Group group;
@@ -357,15 +357,25 @@ void queued_effects() {
         assert(receipt);
         receipts[i]=std::move(receipt);
     }
-    assert(gpu::effect_turns.empty());
+    // All eight HSE groups now own a recording turn, above the ordinary
+    // four-slot quota. A ninth can be retried with its intact source graph.
+    at1::effect_author::Group retry;
+    retry.owner=9;
+    retry.passes.emplace_back(at1::effect_author::Clear{});
+    assert(!authored_scene::publish_for_cutover(stamp,std::move(retry)));
+    assert(retry.owner==9 && retry.passes.size()==1 && gpu::effect_turns.empty());
     while(!ring.empty())ps2::renderer::render_pending(false,{},1000);
     assert(receipts[0]->accepted());
     for(unsigned i=1;i<receipts.size();++i)assert(!receipts[i]->accepted());
-    assert(gpu::effect_turns.size()==4);
-    assert(gpu::effect_turns[0].second==receipts[0]->serial);
-    assert(gpu::effect_turns[1].second==receipts[1]->serial);
-    assert(gpu::effect_turns[2].second==receipts[3]->serial);
-    assert(gpu::effect_turns[3].second==receipts[4]->serial);
+    assert(gpu::effect_turns.size()==receipts.size()-1);
+    unsigned turn=0;
+    for(unsigned i=0;i<receipts.size();++i)
+        if(i!=2)assert(gpu::effect_turns[turn++].second==receipts[i]->serial);
+    queue::role()=queue::Role::Emulation;
+    auto retried=authored_scene::publish_for_cutover(stamp,std::move(retry));
+    assert(retried);
+    while(!ring.empty())ps2::renderer::render_pending(false,{},1000);
+    assert(!retried->accepted() && gpu::effect_turns.back().second==retried->serial);
     receipts={};
     assert(gpu::retained_effect->passes.data()==source_passes);
 }

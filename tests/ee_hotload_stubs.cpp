@@ -147,6 +147,7 @@ void reset() {}
 void state(ps2::state::Stream &s) { s.tag("at1-card"); }
 }
 namespace ps2::at1_movie_file {
+bool has_pending_reads() { return false; }
 void reset() {}
 void source_state(ps2::state::Stream &s) { s.tag("movie-io"); }
 }

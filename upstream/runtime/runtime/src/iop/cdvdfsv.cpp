@@ -82,8 +82,6 @@ std::uint32_t stream_full() {
     return (g_stream_banks - 1) * (g_stream_buffer / g_stream_banks);
 }
 
-std::uint64_t delay(std::uint32_t sectors) { return usec_to_cycles(400) + static_cast<std::uint64_t>(sectors) * usec_to_cycles(200); }
-
 void read_to_ee(const Job &job) {
     const std::uint32_t at = job.c & (ps2::kRamSize - 1);
     const auto bytes = static_cast<std::size_t>(job.b) * disc::kSector;
@@ -97,7 +95,7 @@ void read_to_ee(const Job &job) {
 }
 
 void schedule_read(const Job &job) {
-    schedule(now() + delay(job.b),job);
+    schedule(now() + cdvdfsv_read_cycles(job.b),job);
     stage_disc_read(job);
 }
 
@@ -174,7 +172,7 @@ void install_cdvdfsv() {
         case 0x04: set_ee32(ret, 1); return true;
         case 0x05: return true;
         case 0x08:
-            schedule(now() + delay(0), Job{kJobFsvComplete});
+            schedule(now() + cdvdfsv_read_cycles(0), Job{kJobFsvComplete});
             return false;
         case 0x09: {
             const std::uint32_t cmd = ee32(args + 12);

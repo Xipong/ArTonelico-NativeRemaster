@@ -1387,7 +1387,7 @@ struct NativeCaptureRequest;
 using FifoPayload=std::variant<std::monostate,QueuedNumbers,QueuedPrimitive,QueuedSampledPrimitive,QueuedHudPrimitive,QueuedMaterial,RoomRange,QueuedUi,QueuedRetainedBatch,QueuedModelBatch,
     WithMaterial<RoomRange>,WithMaterial<QueuedRetainedBatch>,
     std::unique_ptr<QueuedWorld<WorldWork>>,std::unique_ptr<QueuedWorld<WorldPreparation>>,
-    std::shared_ptr<NativeCaptureRequest>,std::shared_ptr<authored_scene::Request>>;
+    std::shared_ptr<NativeCaptureRequest>,authored_scene::Marker>;
 static_assert(sizeof(FifoPayload)<=sizeof(std::optional<QueuedPicture>));
 
 template<class T>

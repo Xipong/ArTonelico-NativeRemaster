@@ -54,6 +54,10 @@ inline bool switch_pending() { return g_switch || (g_nesting && g_nested_done); 
 
 std::uint64_t now();
 std::uint64_t usec_to_cycles(std::uint64_t usec);
+// CDVDFSV N command 0x01 transfers sectors into EE memory.
+inline std::uint64_t cdvdfsv_read_cycles(std::uint32_t sectors) {
+    return usec_to_cycles(400) + std::uint64_t{sectors} * usec_to_cycles(200);
+}
 void schedule(std::uint64_t at, std::function<void()> action);
 
 enum JobKind : std::uint32_t {

@@ -263,7 +263,7 @@ void held_boundaries() {
 
 void cutover_admission() {
     namespace live = ps2::renderer::authored_scene;
-    using Payload=std::variant<std::monostate,std::shared_ptr<live::Request>>;
+    using Payload=std::variant<std::monostate,live::Marker>;
     auto &render=bus::render();
     const auto stamp=live::source_stamp(551);
     bus::role()=bus::Role::Render;
@@ -329,7 +329,7 @@ void cutover_admission() {
 
 void cutover_after_saturated_prefix() {
     namespace live=ps2::renderer::authored_scene;
-    using Payload=std::variant<std::monostate,std::shared_ptr<live::Request>>;
+    using Payload=std::variant<std::monostate,live::Marker>;
     auto &render=bus::render();
     const auto stamp=live::source_stamp(552);
     bus::role()=bus::Role::Emulation;
@@ -373,6 +373,18 @@ void cutover_after_saturated_prefix() {
         bounded.pop();
     }
     assert(bounded.empty());
+
+    std::shared_ptr<live::Receipt> abandoned;
+    {
+        bus::Ring retired;
+        retired.start(2);
+        abandoned=live::publish<Payload>(retired,stamp,std::move(refused));
+        assert(abandoned);
+    }
+    try { (void)abandoned->accepted(); assert(false); }
+    catch(const std::runtime_error &error) {
+        assert(std::string_view(error.what())=="native HSE admission failed on the renderer");
+    }
 }
 
 void wake_between_poll_and_wait() {

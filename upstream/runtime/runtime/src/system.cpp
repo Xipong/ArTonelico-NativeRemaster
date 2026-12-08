@@ -696,8 +696,9 @@ void retire_native_timeline(bool replacing_elf) {
 
 void machine_state(state::Stream &s) {
     if (const auto *error = timeline_admission_error(TimelineOperation::state)) throw std::runtime_error(error);
-    // A machine without a suspended STQ primitive has the exact v57 layout.
-    // File, quick-state and rollback snapshots share this writer.
+    // Keep older layouts when the corresponding continuation is absent.
+    if(s.saving() && s.format_version==state::movie_read_clock_version && !at1_movie_file::has_pending_reads())
+        s.format_version=state::projected_strip_version;
     if(s.saving() && s.format_version==state::projected_strip_version && projected_strip::parked.empty())
         s.format_version=state::image_receipt_version;
     machine_state_prefix(s, true);
