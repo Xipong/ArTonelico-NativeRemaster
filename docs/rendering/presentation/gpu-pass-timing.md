@@ -87,6 +87,42 @@ If the native installation resolves the cache file in a different path, use the 
 
 For Windows, use the physical AMD Vulkan driver and the same public PLAYER build, with two copied isolated QA user-data directories. See commands in the accompanying `RX6800XT-run.md`. Driver cache is not controlled by `MESA_SHADER_CACHE_DIR` on Windows. The project's own `record`/`replay` modes can be controlled independently; an AMD Software shader cache reset is required for a separate driver-cold test. Do not delete the live profile or original memory card.
 
+## Signed World feedback fixture at 3200×1800
+
+The `native-map-feedback-bench` fixture renders six overlapping HiP triangles with a PSMT4 palette, CT24 color, Z16 and alpha-fail color writes. It exercises portable tiled gather/fold with an independently authoritative integer depth plane. The retail first map contains thousands of objects. Its submission timings belong in the separate PLAYER route results.
+
+Each process rendered the same target five times. Submission 2 was the first use and submissions 6, 10, 14 and 18 reused its driver programs. The fixture fenced initialization before each sample. Each measured submission includes the clear, ordered scene materialization and all eight gather/fold pairs. Host readback follows on a separate submission. Submission 22 ran the independent snapshot implementation and compared every one of the 5,760,000 samples in each plane. Each child process used a new private cache directory.
+
+The table gives Vulkan queue timestamp spans in milliseconds on Mesa llvmpipe 25.0.7, LLVM 19.1.7, Intel Xeon Platinum 8573C, CPUs 0–8, nine llvmpipe workers. PLAYER and other profiling jobs were paused. The production rendering translation unit was compiled with `-O2 -ffp-contract=off`. This standalone A/B used main revision `9d04a170` and the stacked renderer through `2ea926db`. Main subsequently incorporated the opt-in pass profiler in `195982d9`, with identical World renderer and shader sources.
+
+| Process | Renderer | First use #2 | Repeat #6 | Repeat #10 | Repeat #14 | Repeat #18 |
+|---:|---|---:|---:|---:|---:|---:|
+| 1 | Main | 5541.757 | 284.836 | 271.386 | 301.155 | 287.806 |
+| 2 | Stacked | 1395.326 | 253.300 | 324.525 | 209.939 | 198.611 |
+| 3 | Stacked | 1354.863 | 229.780 | 196.941 | 196.504 | 215.273 |
+| 4 | Main | 5975.492 | 304.300 | 358.716 | 297.669 | 277.223 |
+
+Median first use fell from 5758.624 to 1375.094 ms (4.19×, two processes per revision). Median repeat fell from 292.738 to 212.606 ms (1.38×, eight repeats per revision). Host preparation and command recording took 0.589 and 0.708 ms median wall time at first use, then 0.461 and 0.317 ms on the repeats. These short host spans start after authoring the test objects. The queue span and the wait for completion overlap.
+
+The six-triangle count, eight gathers and zero per-primitive feedback copies stayed constant. Vulkan pass captures counted six full-plane image copies on main and three after adjacent inverse restore elimination. The retained seed still records the first three copies. This removes 69,120,000 bytes of image transfers per measured submission. Conservative triangle slices reduced scratch fill from 85,879,820 to 55,314,520 bytes and fold render area from 5,146,648 to 4,450,088 pixel positions. The four processes produced the following SHA-256 values for their complete planes.
+
+| Plane | SHA-256 |
+|---|---|
+| RGBA8 | `0e761fc9e0754b4f0f2e7428326ca5aa3bbf3b606d372bdaf511bb023cf036b3` |
+| R32 | `303d28da8cbdb68dc54e2106713ac1aaa473573df08cfe128c225f6759e80ea2` |
+| D32 | `9d9506ef72281278723457c7b3ce5d0e5f0cbfce56ff42fb88881a602da8e79a` |
+
+Use a separate build directory and the Vulkan SDK from the corresponding revision. To compare an older revision, bring over the benchmark fixture and entry point while building the production renderer from that revision. The runner's `--build-only` mode prints the binary path. With the software ICD selected, run each process in a fresh directory.
+
+```sh
+python tests/rendering/presentation/run_native_motion_prefix_vulkan.py --optimize --build-only
+out=$(mktemp -d)
+mkdir -m 700 "$out/runtime" "$out/mesa"
+env XDG_RUNTIME_DIR="$out/runtime" XDG_CACHE_HOME="$out" MESA_SHADER_CACHE_DIR="$out/mesa" \
+    AT1_TEST_SOFTWARE_ADAPTER=1 AT1_VK_QUEUE_TIMING=1 PS2_TILE_THREAD=0 LP_NUM_THREADS=9 \
+    taskset -c 0-8 "$AGENT_OBJ_DIR/native-motion-prefix" native-map-feedback-bench >"$out/measurement.log" 2>&1
+```
+
 ## Analyze
 
 ```sh
