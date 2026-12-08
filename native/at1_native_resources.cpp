@@ -164,12 +164,13 @@ std::uint32_t Session::prepare(Cpu &c) {
     // Bounded guest string, then indexed lookup: no O(asset_count) RAM scans.
     if (!ram(n,1)) return 0;
     const auto available=std::min<std::uint32_t>(64,kRamSize-n);
-    const auto *end=static_cast<const std::uint8_t*>(std::memchr(PS2_RAM+n,0,available));
+    const auto *name_bytes=ram_access_range(n,available);
+    const auto *end=static_cast<const std::uint8_t*>(std::memchr(name_bytes,0,available));
     if (!end) return 0;
-    const auto size=static_cast<std::uint32_t>(end-(PS2_RAM+n)+1);
+    const auto size=static_cast<std::uint32_t>(end-name_bytes+1);
     if (overlap(n,size,sp-kResourceLoader.stack_guard_bytes,kResourceLoader.stack_guard_bytes) ||
         overlap(n,size,out,4)) return 0;
-    const auto name=std::string_view(reinterpret_cast<const char*>(PS2_RAM+n),size-1);
+    const auto name=std::string_view(reinterpret_cast<const char*>(name_bytes),size-1);
     for (std::uint32_t i=0; i<package_count; ++i) {
         if (!(active_&(1u<<i)) || (i && !owned_texture_call(c))) continue;
         if (const auto *a=packages_[i].find(name)) {

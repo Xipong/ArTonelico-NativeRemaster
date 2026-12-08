@@ -92,8 +92,13 @@ int main() {
     spawn(c,0);
     assert(c.pc==ret && !setup_steps && !ld32(owner+3812));
     st64(effect+256,0);
+    constexpr unsigned deferred_image=0x1d00000;
+    bool image_observed=false;
+    defer_ram_write(deferred_image,1,[&](std::uint8_t *pixel){image_observed=true;*pixel=77;});
     c=lifecycle(owner); spawn(c,0);
     assert(c.pc==ret && setup_steps==3 && ld32(owner+3812)==effect);
+    assert(!image_observed && deferred_ram::pending.load());
+    assert(ld8(deferred_image)==77 && image_observed);
     const auto draw=[&] {
         auto call=lifecycle(actor);
         set32(call.r[5],1); set32(call.r[16],effect); set32(call.r[28],gp);set32(call.r[17],0xd01850);
