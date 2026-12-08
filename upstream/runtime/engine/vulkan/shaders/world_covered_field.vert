@@ -12,6 +12,6 @@ void main() {
     world_setup_base=0u;
     world_view=world_view_uniform;
     world_camera=world_camera_uniform;
-    qmap_chart=world_billboard_chart();
+    if(world_view.parameters.z>=0.0)qmap_chart=world_billboard_chart();
     emit_raster_vertex(world_vertex_output(WorldIndex(source_index),0u,uint(gl_VertexIndex),true));
 }

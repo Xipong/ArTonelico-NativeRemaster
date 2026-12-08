@@ -1966,10 +1966,16 @@ std::map<std::array<std::uint32_t,2>,std::weak_ptr<const WorldUvNumber>> world_u
 std::array<std::uint32_t,2> world_uv_literal_cursor{};
 WorldParameters field_model_parameters;
 struct WorldPreparedNative;
+struct WorldPanoramaSample {
+    scene_source::Matrix view,projection;
+    std::optional<WorldUniform> panel;
+};
 struct WorldDrawPreparation {
     WorldDrawParameters state;
     WorldParameters uniform;
     std::optional<scene_source::Matrix> uploaded_chart;
+    std::unique_ptr<WorldPanoramaSample> panorama;
+    float uploaded_edge{};
     std::optional<pc_material::Proof> source_pc_proof;
     std::shared_ptr<WorldPreparedNative> prepared_native;
     std::optional<bool> held_local;
@@ -6287,6 +6293,48 @@ live::WorldFloorClip &world_floor_clip(const live::WorldMesh &mesh,const live::W
     own->count=count;
     own->polygon=std::move(corners);
     return *own;
+}
+
+// A planar panorama has one sampled rectangle for both sides of the aperture.
+// Quantize its four corners once, including the authored cell boundary. A
+// nearest texel can change when a projected edge rounds up by 1/16 pixel.
+std::optional<live::WorldUniform> project_panorama(const live::WorldDrawParameters &state,
+        const scene_source::WorldDraw &draw,const scene_source::Camera &camera,const live::WorldMesh &mesh) {
+    if(!state.parameters[2] || state.floor_info[0] || !mesh.uniform_rgba || draw.program ||
+       draw.space!=scene_source::WorldSpace::billboard)return {};
+    auto basis=state.billboard;
+    basis[3]=world_matrix_vector(camera.view,basis[3]);
+    const auto chart=world_matrix_product(camera.projection,basis);
+    live::WorldUniform packed=state;
+    constexpr scene_source::Matrix identity{{{1,0,0,0},{0,1,0,0},{0,0,1,0},{0,0,0,1}}};
+    const bool transformed=state.model!=identity;
+    for(unsigned i=0;i<4;++i) {
+        auto local=draw.geometry->vertices[i].local;
+        if(transformed)local=world_matrix_vector(state.model,local);
+        const auto clip=std::bit_cast<std::array<unsigned,4>>(world_matrix_vector(chart,local));
+        const auto w=std::bit_cast<float>(clip[3]);
+        if(!(w>=1.f && w<2147483648.f))return {};
+        const auto inverse=fp::div(fp::kOne,clip[3]).value;
+        auto &corner=packed.billboard[i];
+        for(unsigned axis=0;axis<2;++axis) {
+            const auto code=fp::to_fixed(fp::mul(clip[axis],inverse),4);
+            if(code>65535u)return {};
+            corner[axis]=(float(code)-state.xy_kind[axis])/16.f;
+        }
+        const auto depth=std::bit_cast<int>(fp::to_fixed(fp::mul(clip[2],inverse),0));
+        if(depth<0 || depth>0xffffff)return {};
+        corner[2]=float(depth);
+        corner[3]=1.f/std::trunc(w);
+    }
+    const auto &[a,b,c,d]=packed.billboard;
+    if(!(a[0]<b[0] && a[1]<d[1] && a[0]==d[0] && b[0]==c[0] && a[1]==b[1] && c[1]==d[1]) ||
+       a[2]!=b[2] || a[2]!=c[2] || a[2]!=d[2])return {};
+    const float width=state.rect[0],apron=width*.5f*(1.f/state.rect[3]-1.f);
+    const bool right=state.parameters[2]==float(scene_source::PanoramaEdge::right);
+    const bool extend=right ? b[0]>=width && b[0]<width+apron : a[0]<=0.f && a[0]>-apron;
+    // Negative selectors carry projected native panels. -3 has no extension.
+    packed.parameters[2]=extend ? -state.parameters[2] : -3.f;
+    return packed;
 }
 
 live::WorldUniform pack_world_particle_parameters(const live::WorldDrawParameters &state) {
@@ -10781,7 +10829,7 @@ struct WorldPreparedNative {
 };
 
 void WorldDrawPreparation::republish() {
-    held_local.reset();source_pc_proof.reset();pending_source_pose=true;
+    held_local.reset();source_pc_proof.reset();panorama.reset();pending_source_pose=true;
     if(prepared_native)prepared_native->reset();
     // Preserve the immutable slice until the new chart has been evaluated.
 }
@@ -11335,14 +11383,18 @@ void resolve_world_texture(const WorldInstance &node) {
 }
 
 const WorldParameters &world_source_parameters(WorldDrawPreparation &preparation,
-        const scene_source::Matrix *chart=nullptr) {
+        const scene_source::Matrix *chart,const WorldUniform *panel) {
+    if(panel)chart=&panel->billboard;
     if(chart) {
-        if(!preparation.uniform || !preparation.uploaded_chart ||
+        const auto edge=panel ? panel->parameters[2] : 0.f;
+        if(!preparation.uniform || !preparation.uploaded_chart || preparation.uploaded_edge!=edge ||
            std::memcmp(&*preparation.uploaded_chart,chart,sizeof(*chart))) {
             WorldUniform packed=preparation.state;
             packed.billboard=*chart;
+            packed.parameters[2]=edge;
             preparation.uniform=upload_world_parameters(packed);
             preparation.uploaded_chart=*chart;
+            preparation.uploaded_edge=edge;
         }
     } else if(!preparation.uniform || preparation.uploaded_chart) {
         preparation.uniform=upload_world_parameters(preparation.state);
@@ -11475,7 +11527,29 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
         }
     };
 #endif
+    std::optional<WorldUniform> moving_panel;
+    const WorldUniform *panel=nullptr;
+    if(state.parameters[2]) {
+        if(held) {
+            auto &cache=preparation.panorama;
+            if(!cache || cache->view!=sample_camera.view || cache->projection!=sample_camera.projection) {
+                if(!cache)cache=std::make_unique<WorldPanoramaSample>();
+                cache->panel=project_panorama(state,sample.object,sample_camera,*node.mesh);
+                cache->view=sample_camera.view;
+                cache->projection=sample_camera.projection;
+            }
+            if(cache->panel)panel=&*cache->panel;
+        } else {
+            moving_panel=project_panorama(state,sample.object,sample_camera,*node.mesh);
+            if(moving_panel)panel=&*moving_panel;
+        }
+    }
+    const auto instances=1u+unsigned(state.parameters[2]!=0.f && (!panel || panel->parameters[2]!=-3.f));
     if(prepared) {
+        if(state.parameters[2]) {
+            world_source_parameters(preparation,triangle_chart,panel);
+            preparation.prepared_native->instances=instances;
+        }
         ++uploads.prepared_worlds;
         const auto recorded=record_prepared_world(encoder,world_pass,transient_bindings,node,preparation,*preparation.prepared_native,target,
             color,depth_view,sample_camera,room_visible,physical,write_bounds,own_raster);
@@ -11550,7 +11624,7 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
         return true;
     }
     const NativeBufferSlice *floor_corners=nullptr;
-    auto uniform=!clipped && held ? world_source_parameters(preparation,triangle_chart).slice : NativeBufferSlice{};
+    auto uniform=!clipped && held ? world_source_parameters(preparation,triangle_chart,panel).slice : NativeBufferSlice{};
     const bool indirect=native && g_gpu.world_indirect && pc.pass_count==1;
     // Multi-pass recorders address original primitive ranges. The single-pass
     // rigid shader restores those ordinals from the packed mesh before shading.
@@ -11585,7 +11659,7 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
             WorldUniform packed=state;
             packed.billboard=*triangle_chart;
             uniform=uploads.poses.append(packed);
-        } else if(dirty_state)uniform=uploads.poses.append(pose());
+        } else if(dirty_state)uniform=uploads.poses.append(panel ? *panel : pose());
         if(dirty_program)program_uniform=uploads.sampled_program(program);
         if(!uniform.buffer || !program_uniform.buffer) throw std::runtime_error("World instance has no pose or program uniform");
     }
@@ -11691,7 +11765,6 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
         at1VkDescriptorSetAddRef(paint.material);
         const std::unique_ptr<std::remove_pointer_t<At1VkDescriptorSet>,decltype(&at1VkDescriptorSetRelease)>
             material_lease(paint.material,at1VkDescriptorSetRelease);
-        const auto instances=1u+unsigned(state.parameters[2]!=0.f);
         if(held && !sample.object.program && !clipped) {
             if(!preparation.prepared_native)preparation.prepared_native=std::make_shared<WorldPreparedNative>();
             preparation.prepared_native->prepare(paint,pc,key,draw_count,instances);
@@ -11803,7 +11876,6 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
         if (writes_depth(mode,depth_only,alpha_only)) paint.writes|=scene_snapshot_batch::depth;
     };
     Run run{};run.look=look;run.vertices=step;run.shapes=1;
-    const auto instances=1u+unsigned(state.parameters[2]!=0.f);
     // A destination effect can preserve its incoming Z on FB_ONLY failure
     // in the same pass when the shared float attachment is certified.
     if (destination && exact && node.mesh->arity==3 &&

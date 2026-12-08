@@ -437,12 +437,40 @@ RasterVertex unlit_model_triangle(uint vertex,uint setup,bool repeat_material,bo
     return result;
 }
 
+RasterVertex panorama_vertex(uint index,uint instance,bool conservative_depth) {
+    precise vec4 corner=world_view.billboard[index];
+    precise vec2 xy=corner.xy;
+    if(instance!=0u) {
+        bool right=world_view.parameters.z==-2.0;
+        precise float edge=right ? world_view.billboard[1].x : world_view.billboard[0].x;
+        xy.x=2.0*edge-xy.x;
+    }
+    uint count=world_view.source_count;
+    precise vec4 source=world_local_vec4(count*12u+4u*index);
+    precise vec2 uv=source.xy*world_view.uv_transform.xy+world_view.uv_transform.zw;
+    VIn pose=empty_input();
+    pose.pos=world_aperture(xy);
+    pose.st=(setups[world_setup_base]&F_FST)!=0u ? vec3(uv*16.0,1.0) : vec3(uv*corner.w,source.z*corner.w);
+    pose.col=unpack_source_color(world_local_word(count*16u))*world_view.tint;
+    pose.fog=uintBitsToFloat(world_local_word(count*17u+index))*world_view.parameters.x;
+    pose.si=(setups[world_setup_base+41u]&1048576u)!=0u ? MATERIAL_AF : 0u;
+    precise float clip_z=conservative_depth ? min(1.0,(corner.z+32.0)*(1.0/16777216.0)) : 0.5;
+    RasterVertex result=vertex_in_rect(pose,clip_z,world_view.rect.xy);
+    result.world_depth_origin_plus_one=uint(corner.z)+1u;
+    return result;
+}
+
 RasterVertex world_vertex_output(WorldIndex v, uint instance, uint vertex_index, bool conservative_depth) {
     // All exact World depth exports are at most 0xffffff / 2^24.
     // The full-range bound is also valid for clipped/sloped/discrete geometry.
     // Keep Z proportional to W across homogeneous clipping; rejected
     // primitives retain their original out-of-volume sentinel.
     precise float default_z=(conservative_depth?1.0:0.5);
+#ifndef MODEL_VERTEX
+    if(!PARTICLE_VERTEX && !AT1_MODEL_TRIANGLES && world_view.parameters.z<0.0) {
+        return panorama_vertex(v.source,instance,conservative_depth);
+    }
+#endif
     if(!AT1_MODEL_TRIANGLES && !UNLIT_MODEL && !QMAP_BILLBOARD && world_view.floor_info.x!=0u) {return floor_vertex(vertex_index,default_z);}
     if (AT1_RIGID_MODEL_TRIANGLES || UNLIT_MODEL || (world_has_model() && world_model.info.x!=5u))
         world_rigid_chart=model_compose(world_model.camera,world_view.model);
