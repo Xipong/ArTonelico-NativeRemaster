@@ -146,7 +146,7 @@ void check_finish() {
         rejected=std::string(e.what())=="Native encounter canvas submission failed";
     }
     check(rejected && finished_draws.empty(),"real receiver refusal was hidden");
-    std::cout<<"encounter finish: live, focus revocation, resize, recovery and strict refusals\\n";
+    std::cout<<"encounter finish: live, focus revocation, resize, recovery and strict refusals\n";
 }
 bool consume(Cpu &,unsigned display,const transfer::Upload &value) {
     check(display==0 && value.source.object==texture && value.valid(),"publication identity");
