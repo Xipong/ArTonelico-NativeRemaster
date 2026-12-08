@@ -339,7 +339,10 @@ struct SceneAttachment {
     std::uint32_t width{}, height{}, logical_w{}, logical_h{};
     float x_scale{1};
 };
-SceneAttachment scene_attachment();
+// Authored callers can constrain the original logical chart before any
+// native image migration or copy-on-write. An empty extent is unconstrained.
+SceneAttachment scene_attachment(std::uint32_t logical_w=0,std::uint32_t logical_h=0,
+                                 std::uint64_t color=0,std::uint64_t depth=0);
 // Read-only field owner of the named native color surface. Never detaches a color
 // lease, resumes a bank, reorders operations, or grants permission to draw.
 std::uint64_t scene_encounter_field(std::uint64_t color_resource);
@@ -349,6 +352,8 @@ SceneAttachment scene_attachment_for_color(std::uint64_t color_resource);
 bool authored_scene_init(At1VkDevice device);
 void authored_scene_device_reset();
 bool append_authored_scene(const SceneAttachment &target,const ::at1::effect_author::Group &group);
+bool append_authored_scene(const SceneAttachment &target,std::shared_ptr<const ::at1::effect_author::Group> group,
+                           std::uint64_t source,std::uint64_t ticket);
 ::at1::vulkan_scene::EffectRenderer &visual_effect_renderer() noexcept;
 struct VisualPublication {
     std::uint64_t picture{}, layout{}, continuity{};
@@ -377,8 +382,9 @@ void scene_close_visual_roster(std::int64_t game_time_ns);
 inline constexpr std::size_t kSceneAuthoredLimit = 32;
 enum class SceneDepthAccess { read_only, may_write };
 using RecordSceneWork = void (*)(At1VkEncoder, std::span<const void *const>) noexcept;
-// Optional authored work must not force a flush just to find a free slot.
-// This is a render-owner preflight only; scene_append still authorizes the target.
+// Check an acquired attachment and its ordered position, without acquiring
+// a surface or changing render state on refusal. Only scene_append owns work.
+bool scene_accepts_authored(std::uint64_t generation) noexcept;
 bool scene_append(std::uint64_t generation, std::shared_ptr<const void> owned, RecordSceneWork record,
                   SceneDepthAccess depth=SceneDepthAccess::may_write,
                   const ::at1::effect_author::Group *recipe=nullptr,

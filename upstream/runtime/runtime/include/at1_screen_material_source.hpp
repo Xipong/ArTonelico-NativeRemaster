@@ -28,14 +28,14 @@ inline bool source_matches(const Binding &binding) noexcept {
         check={};identity=binding.guards.data();count=binding.guards.size();
     }
     constexpr auto proof=source_memory_revision::Proof::screen_material;
-    return check.matches(source_memory_revision::revision(PS2_RAM,proof),[&] {
+    return check.matches(source_memory_revision::revision(ram_identity(),proof),[&] {
         if(binding.guards.empty())return false;
         for(const auto &guard:binding.guards) {
             const auto bytes=guard.bytes.size();
             if(!bytes || bytes>kRamSize || guard.address>kRamSize-bytes ||
                !(guard.data ? source_memory_revision::covers_data(proof,guard.address,bytes) :
                               source_memory_revision::covers_code(proof,guard.address,bytes)) ||
-               std::memcmp(PS2_RAM+guard.address,guard.bytes.data(),bytes))return false;
+               std::memcmp(ram_access_range(guard.address,bytes),guard.bytes.data(),bytes))return false;
         }
         return true;
     });

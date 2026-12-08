@@ -61,7 +61,7 @@ Lifetime &lifetime(const binding::PoolSlot &slot) {
 }
 template<class T>T read(unsigned address) {
     if(!binding::ram_span(address,sizeof(T)))throw std::runtime_error("Invalid particle source range");
-    T result;std::memcpy(&result,PS2_RAM+address,sizeof result);return result;
+    T result;std::memcpy(&result,ram_access_range(address,sizeof result),sizeof result);return result;
 }
 Matrix compose(const Matrix &left,const Matrix &right) {
     Matrix out;
@@ -161,10 +161,10 @@ void publish_motion(Lifetime &life) {
     // the packet writer. The generic fog channel remains independently owned.
     const auto curve=life.visual.publish(draw,time,false,life.source_frame+1,
         visual_state::ObjectCurve::all&~visual_state::ObjectCurve::fog);
-    const auto view=field_camera::visual_lease(draw.source.camera);
-    if(!draw.visual || draw.visual->object!=curve || draw.visual->camera!=view)
+    const auto view=field_camera::visual_snapshot(draw.source.camera);
+    if(!draw.visual || draw.visual->object!=curve || draw.visual->camera!=view->camera)
         draw.visual=std::make_shared<const scene_source::VisualWorldState>(scene_source::VisualWorldState{
-            time,curve,{},view,field_camera::visual_updates(draw.source.camera)});
+            time,curve,{},view->camera,view->camera_updates});
     if(!life.updates)life.updates=std::make_shared<scene_source::VisualWorldChannel>();
     life.updates->publish(draw.visual);draw.visual_updates=life.updates;
 }
@@ -243,10 +243,10 @@ void complete(Cpu &c) {
     draw.tex0=ld64(descriptor+32);
     draw.image_source={descriptor,0,0};
     draw.palette_source=at1_texture_manager::palette_source(static_cast<unsigned>(descriptor),*draw.tex0);
-    const auto view=field_camera::visual_lease(draw.source.camera);
-    if(draw.visual->camera!=view)
+    const auto view=field_camera::visual_snapshot(draw.source.camera);
+    if(draw.visual->camera!=view->camera)
         draw.visual=std::make_shared<const scene_source::VisualWorldState>(scene_source::VisualWorldState{
-            draw.visual->time,draw.visual->object,{},view,field_camera::visual_updates(draw.source.camera)});
+            draw.visual->time,draw.visual->object,{},view->camera,view->camera_updates});
     life.updates->publish(draw.visual);
     const auto submit=at1_geometry::world_submit.load(std::memory_order_acquire);
     if(!submit || !submit(c,writer,draw))throw std::runtime_error("Persistent particle publication failed");

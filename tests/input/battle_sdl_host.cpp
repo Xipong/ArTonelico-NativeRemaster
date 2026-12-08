@@ -24,6 +24,10 @@ struct Menu {
 } g_menu;
 struct Settings { bool tick(Uint32, bool, bool) { return false; } } g_settings;
 constexpr bool set_player_video=false;
+// This fixture has no presentation worker or audio device. Both observers
+// run alongside the input event without owning its focus or cancellation.
+void publish_window_mode() {}
+void log_window_audio_event(const SDL_WindowEvent &) {}
 void menu_paint() {}
 bool system_controls_event(const SDL_Event &) { return false; }
 bool menu_event(const SDL_Event &) { return false; }

@@ -28,10 +28,9 @@ static_assert([] {
 }());
 inline void authenticate() {
     static source_memory_revision::CachedCheck check;
-    if(!check.matches(source_memory_revision::revision(PS2_RAM,source_memory_revision::Proof::effect_mesh),[]{
+    if(!check.matches(source_memory_revision::revision(ram_identity(),source_memory_revision::Proof::effect_mesh),[]{
         for(const auto &w:witnesses) {
-            unsigned hash=2166136261u;
-            for(unsigned at=w.first;at<w.last;++at)hash=(hash^PS2_RAM[at])*16777619u;
+            unsigned hash=ram_source_hash(w.first,w.last-w.first);
             if(hash!=w.hash)return false;
         }
         return true;
@@ -127,7 +126,7 @@ inline void grid_section(Cpu &c,bool columns) {
             if(element>(kRamSize-32-base)/32)throw std::runtime_error("Effect grid extent exceeds source RAM");
             const auto at=base+unsigned(element)*32;
             auto &point=run.grid.emplace_back();
-            std::memcpy(&point,PS2_RAM+at,sizeof point);
+            std::memcpy(&point,ram_access_range(at,sizeof point),sizeof point);
             // A wholly disabled section never looks up a texture or changes
             // the material latch. The renderer owns individual triangle ADC.
             if(run.grid.size()>2)visible|=!point.suppresses_triangle();
@@ -211,7 +210,7 @@ inline void admit_tagged(const Cpu &c,unsigned face,unsigned bucket) {
 }
 inline std::shared_ptr<const Mesh> snapshot(const Cpu &c) {
     const auto stack=c.r[29].w[0];
-    const auto revision=source_memory_revision::revision(PS2_RAM,source_memory_revision::Proof::effect_mesh);
+    const auto revision=source_memory_revision::revision(ram_identity(),source_memory_revision::Proof::effect_mesh);
     if(revision && source_cache.stack==stack && source_cache.revision==revision && source_cache.mesh)
         return source_cache.mesh;
     Mesh::Vertices vertices;

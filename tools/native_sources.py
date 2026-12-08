@@ -129,6 +129,7 @@ SCENE_CAMERA_HEADERS = ('runtime/include/at1_qmap_atlas.hpp',
                         'runtime/include/at1_model_collection.hpp',
                         'runtime/include/at1_model_transform.hpp',
                         'runtime/include/at1_hip_scene.hpp',
+                        'runtime/include/at1_depth_buckets.hpp',
                         'runtime/include/at1_hip_game_pose.hpp',
                         'runtime/include/at1_hip_textures.hpp')
 AUDIO_PROJECT_ADAPTERS = (
@@ -146,7 +147,7 @@ SLICE_NATIVE_SOURCES = {
     'at1_native_memory.hpp', 'at1_native_memory.cpp', *AUDIO_PROJECT_ADAPTERS,
     'at1_native_controller.hpp', 'at1_native_controller.cpp',
     'at1_card_service.hpp', 'at1_card_service.cpp',
-    'at1_movie_file.hpp', 'at1_movie_file.cpp',
+    'at1_movie_file.hpp', 'at1_movie_file.cpp', 'at1_movie_read_source.hpp',
     'at1_field_grid.hpp', 'at1_field_collision.hpp', 'at1_field_collision_source.hpp', 'at1_field_support.hpp',
     'at1_room_objects.hpp', 'at1_room_objects_source.hpp', 'at1_room_volume_index.hpp', 'at1_room_geometry.hpp',
     'at1_room_tick.hpp', 'at1_room_tick_source.hpp',
@@ -162,6 +163,15 @@ SLICE_NATIVE_SOURCES = {
     'at1_battle_initiative.hpp', 'at1_battle_initiative_source.hpp',
     'at1_battle_admission.hpp', 'at1_battle_admission_source.hpp',
 )}
+
+DISC_READ_NATIVE_SOURCES = ('native/at1_movie_file.cpp', 'native/at1_movie_file.hpp',
+                            'native/at1_movie_read_source.hpp',
+                            'native/at1_archive_io.cpp', 'native/at1_archive_io.hpp')
+DISC_READ_RUNTIME_ADAPTERS = (
+    'runtime/include/ps2/disc.hpp', 'runtime/src/disc.cpp',
+    'runtime/src/iop/read_deadline.hpp', 'runtime/src/iop/cdvdfsv.cpp',
+    'runtime/src/iop/kernel.hpp', 'runtime/src/iop/kernel.cpp', 'runtime/include/ps2/state.hpp',
+)
 
 AUDIO_RUNTIME_ADAPTERS = ('runtime/include/ps2/disc.hpp', 'runtime/include/ps2/native_lossless_game.hpp',
                           'runtime/src/iop/at1_mono_audio.cpp', 'runtime/src/iop/native_adx.cpp',

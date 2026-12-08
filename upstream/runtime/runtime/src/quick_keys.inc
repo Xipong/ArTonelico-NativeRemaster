@@ -178,73 +178,75 @@ unsigned g_slices = kSlices;  // a replay uses the recording's own number
 constexpr int kFlushEvery = 60;        // frames; the file is written this often, so a crash loses at most a second
 constexpr std::size_t kKeepRuns = 10;  // run_*.inputs files kept
 
-constexpr std::uint64_t kMul = 0x9E3779B97F4A7C15ull;
-
-std::uint64_t mix(std::uint64_t h, std::uint64_t v) {
-    h = (h ^ v) * kMul;
-    return h ^ (h >> 29);
-}
-
-// four independent lanes (a multiply each) so that a slice of memory costs a fraction of a millisecond
-std::uint64_t hash_bytes(const void *data, std::size_t bytes) {
-    const std::uint8_t *p = static_cast<const std::uint8_t *>(data);
-    std::uint64_t h[4] = {1, 2, 3, 4};
-    std::size_t i = 0;
-    for (; i + 32 <= bytes; i += 32) {
-        std::uint64_t w[4];
-        std::memcpy(w, p + i, 32);
-        for (int k = 0; k < 4; ++k) {
-            h[k] = (h[k] ^ w[k]) * kMul;
-            h[k] ^= h[k] >> 31;
-        }
-    }
-    std::uint64_t r = bytes;
-    for (; i < bytes; ++i) r = mix(r, p[i]);
-    return mix(mix(mix(mix(r, h[0]), h[1]), h[2]), h[3]);
-}
-
-std::uint64_t frame_digest() {
-    const std::size_t slice = kRamSize / g_slices;
-    std::uint64_t d = hash_bytes(g_ram + (g_frames % g_slices) * slice, slice);
-    d = mix(d, hash_bytes(g_spr, kScratchpadSize));
-    d = mix(d, hash_bytes(g_cpu.r, sizeof g_cpu.r));
-    d = mix(d, hash_bytes(&g_cpu.hi, sizeof g_cpu.hi));
-    d = mix(d, hash_bytes(&g_cpu.lo, sizeof g_cpu.lo));
-    d = mix(d, hash_bytes(g_cpu.f, sizeof g_cpu.f));
-    d = mix(d, g_cpu.sa);
-    d = mix(d, g_cpu.pc & ~kUnwind);
-    d = mix(d, now());
-    return mix(d, g_frames);
-}
-
 struct Recorder {
     std::FILE *file = nullptr;
-    std::string buffer;
+    ReplayJournal journal;
+    bool seekable = true;
     fs::path path;
     fs::path state;  // the quick save it began from, empty for the power-on
     PadSample last[2];
     bool first = true;
-    std::uint64_t chain = 0;
+    std::string pad_lines;
+    DigestSequence digests;
+    std::string error;
     std::uint64_t began = 0;
     int unflushed = 0;
     std::uint64_t last_frame = 0;  // the newest frame in the file (a quick load changes g_frames before the recording ends)
 };
 Recorder g_rec;
+// Any failed recording in this session must reach the process exit status,
+// including one rotated away by a later quick save or load.
+bool g_record_failed = false;
 
-void rec_flush() {
-    if (!g_rec.file) return;
-    if (!g_rec.buffer.empty()) std::fwrite(g_rec.buffer.data(), 1, g_rec.buffer.size(), g_rec.file);
-    g_rec.buffer.clear();
-    std::fflush(g_rec.file);
+void recording_error(const char *operation, std::error_code error) {
+    g_record_failed = true;
+    g_rec.error = std::string("cannot ") + operation + " recording " + os::utf8(g_rec.path) + ": " +
+                  error.message();
+    std::fprintf(stderr, "[replay] %s\n", g_rec.error.c_str());
+}
+
+void recording_error(const char *operation,int code) {
+    recording_error(operation,std::error_code(code ? code : EIO,std::generic_category()));
+}
+
+void close_recording() {
+    if (auto *file = std::exchange(g_rec.file, nullptr)) {
+        if (std::fclose(file) && g_rec.error.empty()) recording_error("close", errno);
+    }
+    g_rec.digests.reset();
+    g_rec.journal = {};
+    g_rec.pad_lines.clear();
     g_rec.unflushed = 0;
+}
+
+void complete_recorded_digest(std::uint64_t frame, std::uint64_t chain) {
+    if (frame % kCheckEvery == 0 && g_rec.error.empty() &&
+        !g_rec.journal.complete(g_rec.file, frame, static_cast<std::uint32_t>(chain ^ (chain >> 32))))
+        recording_error("update checkpoint in", errno);
+}
+
+bool rec_flush(bool final, std::string_view trailer = {}) {
+    if (!g_rec.file) return false;
+    // Pipes cannot revisit an emitted line. Regular recordings can flush
+    // every pad at the 60-frame boundary without waiting for a GPU receipt.
+    try {
+        g_rec.digests.drain(final, complete_recorded_digest);
+        g_rec.journal.buffer += trailer;
+        if (g_rec.error.empty() && !g_rec.journal.flush(g_rec.file,g_rec.seekable)) recording_error("write", errno);
+    } catch(const std::system_error &error) {
+        recording_error("flush checkpoints for",error.code());
+    }
+    if (!g_rec.error.empty()) {
+        close_recording();
+        return false;
+    }
+    g_rec.unflushed = 0;
+    return true;
 }
 
 void record_stop() {
     if (!g_rec.file) return;
-    g_rec.buffer += "e " + std::to_string(g_rec.last_frame) + "\n";
-    rec_flush();
-    std::fclose(g_rec.file);
-    g_rec.file = nullptr;
+    if (rec_flush(true, g_rec.pad_lines + "e " + std::to_string(g_rec.last_frame) + "\n")) close_recording();
 }
 
 // Where the memory card of a recording is. The card is part of what the game sees (it reads it at the start and at every save), so a
@@ -257,24 +259,27 @@ void record_start(const fs::path &file, const fs::path &state, CardAt card_at) {
     record_stop();
     std::error_code error;
     fs::create_directories(file.parent_path(), error);
+    g_rec.path = file;
+    g_rec.error.clear();
     g_rec.file = os::open(os::utf8(file), "wb");
     if (!g_rec.file) {
-        std::fprintf(stderr, "[replay] cannot write the recording %s\n", os::utf8(file).c_str());
+        recording_error("open", errno);
         return;
     }
-    g_rec.path = file;
+    std::fpos_t start{};
+    g_rec.seekable = std::fgetpos(g_rec.file, &start) == 0;
     g_rec.state = state;
     g_rec.first = true;
-    g_rec.chain = 0;
+    g_rec.digests.reset();
     g_rec.began = g_frames;
     g_rec.last_frame = g_frames;
-    g_rec.buffer = "ps2-inputs 1\ncheck-every " + std::to_string(kCheckEvery) + " slices " + std::to_string(kSlices) + "\n";
-    g_rec.buffer += std::string("pal ") + (g_options.pal ? "1" : "0") + "\n";
-    g_rec.buffer += "game-data " + g_options.game_data_dir + "\n";
-    if (state.empty()) g_rec.buffer += "start power-on frame 0\n";
-    else g_rec.buffer += "start state " + os::utf8(state.filename()) + " frame " + std::to_string(g_frames) + "\n";
-    g_rec.buffer += "recorded " + stamp() + "\n";
-    if (g_options.rtc_epoch) g_rec.buffer += "rtc " + std::to_string(g_options.rtc_epoch) + "\n";
+    g_rec.journal.buffer = "ps2-inputs 1\ncheck-every " + std::to_string(kCheckEvery) + " slices " + std::to_string(kSlices) + "\n";
+    g_rec.journal.buffer += std::string("pal ") + (g_options.pal ? "1" : "0") + "\n";
+    g_rec.journal.buffer += "game-data " + g_options.game_data_dir + "\n";
+    if (state.empty()) g_rec.journal.buffer += "start power-on frame 0\n";
+    else g_rec.journal.buffer += "start state " + os::utf8(state.filename()) + " frame " + std::to_string(g_frames) + "\n";
+    g_rec.journal.buffer += "recorded " + stamp() + "\n";
+    if (g_options.rtc_epoch) g_rec.journal.buffer += "rtc " + std::to_string(g_options.rtc_epoch) + "\n";
     const char *card_line = "card none\n";
     if (!g_options.memcard_path.empty()) {
         if (card_at == CardAt::state) {
@@ -290,8 +295,8 @@ void record_start(const fs::path &file, const fs::path &state, CardAt card_at) {
             }
         }
     }
-    g_rec.buffer += card_line;
-    rec_flush();
+    g_rec.journal.buffer += card_line;
+    if (!rec_flush(false)) return;
     std::fprintf(stderr, "[replay] recording the pad from frame %llu into %s\n", static_cast<unsigned long long>(g_frames), os::utf8(file).c_str());
 }
 
@@ -307,7 +312,7 @@ struct Replay {
     std::uint64_t checked = 0;
     std::uint64_t last_good = 0;
     std::uint64_t first_bad = 0;  // --replay-continue: the checkpoint where the game first went another way, 0 until then
-    std::uint64_t chain = 0;
+    DigestSequence digests;
     std::map<std::uint64_t, std::vector<std::pair<int, PadSample>>> pads;
     std::map<std::uint64_t, std::uint32_t> checks;
 };
@@ -350,7 +355,7 @@ void pads_hook(PadSample (&pads)[2], unsigned &apply) {
         const PadSample &s = pads[p];
         std::snprintf(line, sizeof line, "p%d %llu %04X %u %u %u %u %u %u %d\n", p + 1, static_cast<unsigned long long>(g_frames), s.buttons, s.axes[0], s.axes[1],
                       s.axes[2], s.axes[3], s.l2, s.r2, s.connected ? 1 : 0);
-        g_rec.buffer += line;
+        g_rec.pad_lines += line;
     }
     g_rec.first = false;
 }
@@ -358,12 +363,15 @@ void pads_hook(PadSample (&pads)[2], unsigned &apply) {
 void frame_check() {
     if (g_rep.active) {
         if (g_rep.finished) return;
-        g_rep.chain = mix(g_rep.chain, frame_digest());
+        constexpr auto checked = [](std::uint64_t, std::uint64_t) {};
+        g_rep.digests.sample(g_frames, g_slices, checked);
+        if (g_frames % kCheckEvery == 0 || g_frames >= g_rep.end)
+            g_rep.digests.drain(true, checked);
         if (g_frames % kCheckEvery == 0 && !g_rep.first_bad) {
             const auto it = g_rep.checks.find(g_frames);
             if (it != g_rep.checks.end()) {
                 ++g_rep.checked;
-                if (static_cast<std::uint32_t>(g_rep.chain ^ (g_rep.chain >> 32)) != it->second) {
+                if (static_cast<std::uint32_t>(g_rep.digests.chain() ^ (g_rep.digests.chain() >> 32)) != it->second) {
                     std::fprintf(stderr, "[replay] DIFFERENT: the game went another way between frame %llu and frame %llu (the checkpoint at %llu differs)\n",
                                  static_cast<unsigned long long>(g_rep.last_good), static_cast<unsigned long long>(g_frames), static_cast<unsigned long long>(g_frames));
                     if (!g_options.replay_continue) {
@@ -388,13 +396,16 @@ void frame_check() {
     }
     if (!g_rec.file) return;
     g_rec.last_frame = g_frames;
-    g_rec.chain = mix(g_rec.chain, frame_digest());
-    if (g_frames % kCheckEvery == 0) {
-        char line[48];
-        std::snprintf(line, sizeof line, "h %llu %08x\n", static_cast<unsigned long long>(g_frames), static_cast<unsigned>(g_rec.chain ^ (g_rec.chain >> 32)));
-        g_rec.buffer += line;
+    g_rec.journal.buffer += g_rec.pad_lines;
+    g_rec.pad_lines.clear();
+    if (g_frames % kCheckEvery == 0) g_rec.journal.checkpoint(g_frames);
+    try {
+        g_rec.digests.sample(g_frames, g_slices, complete_recorded_digest);
+    } catch(const std::system_error &error) {
+        recording_error("store checkpoint for",error.code());
     }
-    if (++g_rec.unflushed >= kFlushEvery) rec_flush();
+    if (!g_rec.error.empty()) close_recording();
+    else if (++g_rec.unflushed >= kFlushEvery) rec_flush(false);
 }
 
 // run_*.inputs: only the newest few are kept
@@ -833,19 +844,24 @@ void report(bool emergency) {
     // report can be replayed (docs/replay.md)
     std::string inputs;
     fs::path inputs_state, inputs_card;
-    if (!emergency && g_rec.file) {
-        rec_flush();
+    std::string inputs_error;
+    if (!emergency && rec_flush(true)) {
         std::vector<std::uint8_t> bytes;
         if (read_whole(g_rec.path, bytes)) {
             inputs.assign(bytes.begin(), bytes.end());
             inputs += "e " + std::to_string(g_rec.last_frame) + "\n";
             inputs_state = g_rec.state;
             inputs_card = with_suffix(g_rec.path, ".ps2");  // the recording's own card copy, if it has one (header line "card file")
+        } else {
+            inputs_error = "cannot read recording " + os::utf8(g_rec.path);
         }
+    } else if (!emergency) {
+        inputs_error = g_rec.error;
     }
     const std::string log = g_options.recent_log ? g_options.recent_log(kReportLines) : std::string("(the log was not captured in this run)\n");
-    const std::string info = report_info(emergency, dir, has_state, has_card, has_picture, state.size());
-    if (!worker().post([dir, state = std::move(state), card = std::move(card), pixels = std::move(pixels), w, h, log, info, has_state, has_card, has_picture, inputs = std::move(inputs), inputs_state, inputs_card]() {
+    std::string info = report_info(emergency, dir, has_state, has_card, has_picture, state.size());
+    if (!inputs_error.empty()) info += "\nInput recording: " + inputs_error + "\n";
+    if (!worker().post([dir, state = std::move(state), card = std::move(card), pixels = std::move(pixels), w, h, log, info, has_state, has_card, has_picture, inputs = std::move(inputs), inputs_state, inputs_card, inputs_error]() {
         std::string why;
         bool ok = write_whole(dir / "info.txt", info.data(), info.size(), why);
         ok = write_whole(dir / "log.txt", log.data(), log.size(), why) && ok;
@@ -867,6 +883,10 @@ void report(bool emergency) {
             const std::string recording_name = with_state ? "recording.state.inputs" : "recording.inputs";
             ok = write_whole(dir / recording_name, inputs.data(), inputs.size(), why) && ok;
             if (!inputs_card.empty() && fs::exists(inputs_card, copy_error)) fs::copy_file(inputs_card, dir / (recording_name + ".ps2"), fs::copy_options::overwrite_existing, copy_error);
+        }
+        if (!inputs_error.empty()) {
+            if (ok) why = inputs_error;
+            ok = false;
         }
         std::fprintf(stderr, "[keys] report written: %s%s\n", os::utf8(dir).c_str(), ok ? "" : (" (a file failed: " + why + ")").c_str());
         notice(QuickKey::report, ok ? 3 : 4, ok ? "Problem noted (F9), thank you" : "The report could not be written completely: " + why);
@@ -893,12 +913,14 @@ void service() {
 }
 
 // the emulation is over: the files that are still being written are finished
-void finish() {
+bool finish() {
     record_stop();
     if (!worker().stop_for(20000)) {
         g_file_shutdown_failed.store(true,std::memory_order_release);
         std::fprintf(stderr,"[keys] file writer shutdown timed out; pending quick files may be incomplete\n");
+        return false;
     }
+    return !g_record_failed;
 }
 
 }  // namespace quick

@@ -80,3 +80,14 @@ def test_rehashed_action_receipt_is_rejected_at_the_archive_boundary(player, mod
     mutant = player.rewrite_archive({member: payload}, rebind)
     with pytest.raises(ValueError, match='native slice archive transform receipt mismatch: ' + mode):
         port.verify_archive(mutant)
+
+
+def test_resource_receipt_uses_independent_source_inventory_pin(player):
+    # The producer imports native_sources to identify the shared disc adapters.
+    # Rebinding the tool's manifest row alone must invalidate the actual receipt.
+    def rebind(manifest):
+        manifest['provenance']['native_slice_tools']['tools/native_sources.py']['sha256'] = '0' * 64
+
+    mutant = player.rewrite_archive({}, rebind)
+    with pytest.raises(ValueError, match='native slice archive producer binding mismatch: resource'):
+        port.verify_archive(mutant)

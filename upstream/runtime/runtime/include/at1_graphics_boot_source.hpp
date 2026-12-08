@@ -22,13 +22,13 @@ inline bool source_matches(const Binding &binding) noexcept {
         check={};identity=binding.guards.data();count=binding.guards.size();
     }
     constexpr auto proof=source_memory_revision::Proof::graphics_boot;
-    return check.matches(source_memory_revision::revision(PS2_RAM,proof),[&] {
+    return check.matches(source_memory_revision::revision(ram_identity(),proof),[&] {
         if(binding.guards.empty())return false;
         for(const auto &guard:binding.guards) {
             const auto bytes=guard.bytes.size();
             if(!bytes || bytes>kRamSize || guard.address>kRamSize-bytes ||
                !source_memory_revision::covers_code(proof,guard.address,bytes) ||
-               std::memcmp(PS2_RAM+guard.address,guard.bytes.data(),bytes))return false;
+               std::memcmp(ram_access_range(guard.address,bytes),guard.bytes.data(),bytes))return false;
         }
         return true;
     });
@@ -46,10 +46,9 @@ inline unsigned model_attributes() {
     static_assert(source_memory_revision::covers_code(proof,spans[0].first,spans[0].bytes));
     static_assert(source_memory_revision::covers_code(proof,spans[1].first,spans[1].bytes));
     static source_memory_revision::CachedCheck check;
-    if(!check.matches(source_memory_revision::revision(PS2_RAM,proof),[] {
+    if(!check.matches(source_memory_revision::revision(ram_identity(),proof),[] {
         for(const auto &span:spans) {
-            unsigned hash=2166136261u;
-            for(unsigned i=0;i<span.bytes;++i)hash=(hash^PS2_RAM[span.first+i])*16777619u;
+            unsigned hash=ram_source_hash(span.first,span.bytes);
             if(hash!=span.hash)return false;
         }
         return true;

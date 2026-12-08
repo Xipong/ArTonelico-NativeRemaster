@@ -14,7 +14,7 @@ struct ProjectedHsePacket {
 };
 static std::vector<ProjectedHsePacket> projected_hse_packets;
 void capture_projected_hse(const Cpu &c,unsigned corners) {
-    assert(ps2::at1_effect_graph_cut::projected_hse_owned(c));
+    assert(ps2::at1_effect_graph_cut::hse_alternative(c,true));
     projected_hse_packets.push_back({c.r[13].w[0],corners,static_cast<std::uint16_t>(c.r[18].w[0]),
         ld8(c.r[20].w[0]+131)});
 }

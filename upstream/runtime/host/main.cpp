@@ -24,6 +24,7 @@
 #include "music_capture_file.hpp"
 #include "at1_desktop_pointer.hpp"
 #include "at1_battle_pointer.hpp"
+#include "at1_guest_source_ram.hpp"
 #include "at1_scene_capture.hpp"
 
 // Private diagnostic close; no AOT/public header dependency.
@@ -530,8 +531,11 @@ static int run_threads_headless(const std::function<int()> &emulate) {
     for (;;) {
         const auto ticket=ps2::render_wake_ticket();
         const bool finished=done.load();
-        if (finished && !drain) break;
-        const auto state=ps2::render_pending(false,{},8.0);
+        const bool finishing_profile=finished && !drain;
+        if(finishing_profile && !ps2::renderer::profile_report_pending())break;
+        // A profile alone only needs its last requested marker. A zero
+        // budget consumes one ordered unit and returns before later work.
+        const auto state=ps2::render_pending(false,{},finishing_profile ? 0.0 : 8.0);
         if (ps2::render_waiting(state)) {
             const auto interval=state==ps2::Rendered::waiting_gpu ? ps2::gpu_fence_poll_interval : std::chrono::milliseconds(4);
             const auto deadline=std::chrono::steady_clock::now()+interval;
@@ -872,26 +876,26 @@ static int run_game(int argc, char **argv) {
             [](ps2::Cpu &c, ps2::at1_battle_pointer::Seam seam) {
                 if (seam==ps2::at1_battle_pointer::Seam::actor_reset)
                     ps2::at1_scene_capture::battle_body::retire(c.r[4].w[0]);
-                ps2::at1_desktop_pointer::session().battle_observe(c, seam, {ps2::g_ram, ps2::kRamSize});
+                ps2::at1_desktop_pointer::session().battle_observe(c, seam, ps2::guest_source_ram());
             },
             [](ps2::Cpu &c, std::uint32_t original) {
-                return ps2::at1_desktop_pointer::session().selector_pressed(c, {ps2::g_ram, ps2::kRamSize}, original);
+                return ps2::at1_desktop_pointer::session().selector_pressed(c, original);
             },
             ps2::kernel::set_battle_target_pointer_focus,
             [](ps2::Cpu &c, std::uint32_t original) {
-                return ps2::at1_desktop_pointer::session().selector_cancel_pressed(c, {ps2::g_ram, ps2::kRamSize}, original);
+                return ps2::at1_desktop_pointer::session().selector_cancel_pressed(c, original);
             },
             [](ps2::Cpu &c,std::uint32_t original,bool down){
-                return ps2::at1_desktop_pointer::session().battle_navigation_pressed(c,{ps2::g_ram,ps2::kRamSize},original,down);
+                return ps2::at1_desktop_pointer::session().battle_navigation_pressed(c,ps2::guest_source_ram(),original,down);
             },
             [](ps2::Cpu &c,std::uint32_t original,std::uint32_t pc){
-                return ps2::at1_desktop_pointer::session().battle_ring_read(c,{ps2::g_ram,ps2::kRamSize},original,pc);
+                return ps2::at1_desktop_pointer::session().battle_ring_read(c,ps2::guest_source_ram(),original,pc);
             },
             [](const ps2::at1_battle_pointer::BodyDraw &draw) {
-                ps2::at1_desktop_pointer::session().battle_body_draw(draw,{ps2::g_ram,ps2::kRamSize});
+                ps2::at1_desktop_pointer::session().battle_body_draw(draw,ps2::guest_source_ram());
             },
             [](const ps2::at1_battle_pointer::PrimitiveDraw &draw) {
-                ps2::at1_desktop_pointer::session().battle_primitive_draw(draw,{ps2::g_ram,ps2::kRamSize});
+                ps2::at1_desktop_pointer::session().battle_primitive_draw(draw,ps2::guest_source_ram());
             }
         });
         std::fprintf(stderr, "[at1-pointer] source-bound desktop coordinator enabled; Attack and single living enemy target click supported; other targets use keyboard/controller\n");
@@ -901,7 +905,7 @@ static int run_game(int argc, char **argv) {
             return 2;
         }
         if (opening_cold) {
-            if (!ps2::at1_fastboot::session().bind_cold_boot(*retail_elf, {ps2::g_ram, ps2::kRamSize},
+            if (!ps2::at1_fastboot::session().bind_cold_boot(*retail_elf, ps2::guest_source_ram(),
                                                          text_error, skip_title_opening)) {
                 std::fprintf(stderr, "[at1-fastboot] startup binding refused: %s\n", text_error.c_str());
                 return 2;
@@ -971,7 +975,7 @@ static int run_game(int argc, char **argv) {
         const auto run_session = [&]() -> int {
             struct DiagnosticExit {~DiagnosticExit(){ps2::at1_desktop_pointer::finish_diagnostics();}} diagnostic_exit;
             try {
-                const int status = ps2::run();
+                const int status = ps2::run(ps2::SessionEnd::release_ram);
                 if(strict_native_adx&&status==0&&(!ps2::at1_native_music::original_cue_witness.native_adx_blocks ||
                                                   ps2::at1_native_music::original_cue_witness.rejected))
                     throw std::runtime_error("the chosen archive cue did not qualify as native ADX playback");

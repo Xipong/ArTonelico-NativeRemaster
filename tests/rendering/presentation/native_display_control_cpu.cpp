@@ -1,10 +1,16 @@
 #include "at1_display_resources.hpp"
+#include "at1_dialogue_scene.hpp"
 #include "at1_field_camera.hpp"
+#ifdef AT1_RETAIL_EFFECT_LEAF
+#include "at1_effect_surface_source.hpp"
+#include "at1_surface_geometry_source.hpp"
+#endif
 #include "at1_native_capture_source.hpp"
 #include "at1_scene_epoch.hpp"
 #include "at1_screen_source.hpp"
 #include "at1_battle_numbers.hpp"
 #include "at1_geometry.hpp"
+#include "at1_guest_source_ram.hpp"
 #include "at1_widescreen.hpp"
 #include "ps2/memory.hpp"
 #include "at1_hud_source.hpp"
@@ -12,6 +18,7 @@
 #include "at1_tim2_transfer.hpp"
 #include "render/gpu/gpu.hpp"
 #include "render/queue.hpp"
+#include "render/authored_scene.hpp"
 #include "ps2/state.hpp"
 #include "ps2/at1_session_timing.hpp"
 #include "ps2/native_pointer.hpp"
@@ -38,7 +45,15 @@ Options g_options{};
 alignas(16) std::uint8_t g_ram[kRamSize]{},g_spr[kScratchpadSize]{};
 std::uint16_t slow_ld16(std::uint32_t) {std::abort();}
 std::uint32_t slow_ld32(std::uint32_t) {std::abort();}
+std::uint8_t slow_ld8(std::uint32_t) {std::abort();}
+std::uint64_t slow_ld64(std::uint32_t) {std::abort();}
+void slow_st32(std::uint32_t,std::uint32_t) {std::abort();}
 
+#ifdef AT1_RETAIL_EFFECT_LEAF
+void slow_st64(unsigned,std::uint64_t) {std::abort();}
+void slow_st16(unsigned,std::uint16_t) {std::abort();}
+void slow_st8(unsigned,std::uint8_t) {std::abort();}
+#endif
 std::uint64_t fixture_frame=1;
 std::uint64_t frame_count(){return fixture_frame;}
 std::uint64_t now(){return fixture_frame*(kEeClock/60);}
@@ -66,8 +81,10 @@ std::vector<scene_source::WorldDraw> actor_draws;
 struct RoomSample {unsigned segment_member;std::uint64_t instance,tex0,camera;float fog;std::uint32_t fog_color;};
 std::vector<RoomSample> room_draws;
 std::vector<std::array<std::uint64_t,3>> retained_draws;
+std::vector<std::uint64_t> retained_material_versions;
 std::vector<std::shared_ptr<const scene_source::VisualWorldState>> retained_cameras;
 bool observe_retained{};
+bool observe_direct_on_retained{};
 bool observe_model_cameras{};
 MaterialState raster;
 scene_source::PaletteSource selected;
@@ -78,7 +95,8 @@ std::vector<RestoreStep> restored_in_order;
 unsigned registry_state=57;
 
 bool init(Mode mode,const SurfaceTarget *) {g_current_mode=mode;return true;}
-void wait_idle() {}
+unsigned idle_waits{};
+void wait_idle() {++idle_waits;}
 bool capture_source_pending() {return false;}
 void flush() {std::abort();}
 std::vector<std::uint64_t> flush_frames;
@@ -89,7 +107,16 @@ SourceProgress flush_until(std::chrono::steady_clock::time_point,std::uint64_t i
     flush_frames.push_back(renderer::input_source_frame() - 1);
     return flush_progress;
 }
-bool draw_authored_scene(const at1::effect_author::Group &) {std::abort();}
+extern std::vector<std::uint64_t> *effect_raster_order;
+std::vector<std::pair<std::uint64_t,std::uint64_t>> effect_turns;
+std::shared_ptr<const at1::effect_author::Group> retained_effect;
+bool draw_authored_scene(std::shared_ptr<const at1::effect_author::Group> group,std::uint64_t frame,std::uint64_t serial,at1_authored_effect_ingress::Target target) {
+    assert(group && frame==551 && serial && target);
+    effect_turns.emplace_back(frame,serial);
+    if(group->owner!=1)return false;
+    retained_effect=std::move(group);
+    return true;
+}
 void publish_display(const ::at1::display_resources::Turn &turn){published=turn;++publications;}
 void publish_surface(const ::at1::surface_resources::Turn &turn){surface=turn;}
 void restore_display(const ::at1::display_resources::Turn *turn) {
@@ -111,8 +138,9 @@ void draw_world_geometry(const MaterialState &state,scene_source::WorldDraw draw
         assert(camera && room->visibility && room->visibility->placement(room->member).instance==draw.instance);
         room_draws.push_back({room->member,draw.instance,draw.tex0.value(),camera->sample,room->fog,std::uint32_t(g_state.fogcol)});
     }
-    if(observe_retained && camera) {
-        retained_draws.push_back({draw.instance,camera->sample,frame.value()});
+    if(observe_retained && (camera || observe_direct_on_retained)) {
+        retained_draws.push_back({draw.instance,camera ? camera->sample : draw.source.camera.sample,frame.value_or(draw.frame)});
+        retained_material_versions.push_back(draw.material ? draw.material->revision : 0);
         retained_cameras.push_back(draw.placement_visual);
     }
     if(observe_model_cameras)retained_cameras.push_back(draw.placement_visual ? draw.placement_visual : draw.visual);
@@ -149,6 +177,7 @@ void image_state(state::Stream &stream,at1_tim2_transfer::Publications *,bool (*
 }
 
 std::vector<std::vector<std::uint8_t>> queued_image_bytes;
+std::vector<std::uint32_t> queued_image_materials;
 bool publish_image_step(const at1_tim2_transfer::Upload &upload,std::vector<std::uint32_t> *words,
                         hw::native_image::Publication &,std::vector<std::uint8_t> *bytes) {
     assert(upload.valid());
@@ -158,6 +187,7 @@ bool publish_image_step(const at1_tim2_transfer::Upload &upload,std::vector<std:
         assert(bytes && bytes->data()==upload.pixels.data());
     }
     queued_image_bytes.emplace_back(upload.pixels.begin(),upload.pixels.end());
+    queued_image_materials.push_back(g_state.fogcol);
     return true;
 }
 
@@ -165,14 +195,27 @@ bool publish_image_step(const at1_tim2_transfer::Upload &upload,std::vector<std:
 // Reject unexpected work instead of simulating a renderer operation.
 void prepare_world_uv(const std::shared_ptr<scene_source::WorldUvValue> &){std::abort();}
 void retire_world_geometry(std::uint32_t,unsigned,scene_source::VisualTime){std::abort();}
-void publish_image(const at1_tim2_transfer::Upload &){std::abort();}
+bool check_pending_backdrop{};
+unsigned pending_bands{},pending_surfaces{};
+void publish_image(const at1_tim2_transfer::Upload &upload){
+    using namespace ::at1::backdrop;
+    assert(check_pending_backdrop && upload.source.object==descriptor && upload.width==band_view_width &&
+           upload.height==band_height && upload.pixels.size()==band_view_width*band_height*pixel_bytes);
+    assert(upload.pixels[0]==3 && upload.pixels[16*pixel_bytes]==4);
+    ++pending_bands;
+}
 void publish_image(const at1_tim2_transfer::Upload &,std::vector<std::uint32_t> *){std::abort();}
-void upload_surface_pixels(std::uint64_t,unsigned,unsigned,
-                           std::shared_ptr<const std::vector<std::uint32_t>>,bool,
-                           ::at1::display_resources::RasterLease,::at1::display_resources::RasterGrid){std::abort();}
+void upload_surface_pixels(std::uint64_t,unsigned width,unsigned height,
+                           std::shared_ptr<const std::vector<std::uint32_t>> words,bool,
+                           ::at1::display_resources::RasterLease raster,::at1::display_resources::RasterGrid){
+    assert(check_pending_backdrop && !raster && words && words->size()==width*height);
+    assert((*words)[0]==0x030303 && (*words)[16]==0x040404 && (*words)[width*16]==0x2b2b2b);
+    ++pending_surfaces;
+}
 void upload_surface_rgb24(std::uint64_t,unsigned,unsigned,std::span<const std::uint8_t>,bool,::at1::display_resources::RasterLease){std::abort();}
 ::at1::display_resources::CapturedTiles capture_span(const ::at1::display_resources::CaptureSpan &){std::abort();}
 unsigned capture_attempts{},capture_versions{};
+bool fixture_capture_raster{};
 std::shared_ptr<const ::at1::display_resources::CapturePixels> capture_pixels;
 SourceProgress capture_span_until(const ::at1::display_resources::CaptureSpan &span,
         ::at1::display_resources::RasterLease &,::at1::display_resources::CapturedTiles &result,
@@ -191,7 +234,10 @@ SourceProgress capture_span_until(const ::at1::display_resources::CaptureSpan &s
         std::fill_n(pixels->data.begin()+(i-span.first_tile)*::at1::backdrop::tile_bytes,::at1::backdrop::tile_bytes,
                     static_cast<std::uint8_t>(i+capture_versions));
     capture_pixels=pixels;
-    result={pixels,{},0,span.count*::at1::backdrop::tile_bytes};
+    ::at1::display_resources::RasterLease raster;
+    if(fixture_capture_raster)
+        raster={pixels,reinterpret_cast<const hw::CapturedSceneColor *>(pixels.get())};
+    result={pixels,std::move(raster),0,span.count*::at1::backdrop::tile_bytes};
     return SourceProgress::complete;
 }
 unsigned band_draws{};
@@ -210,7 +256,13 @@ bool draw_battle_numbers(const at1::native_ui::CanvasTarget &,const at1::battle_
     ui_draws.emplace_back("numbers");
     return true;
 }
-bool dialogue_scope(at1::dialogue_scene::Edge edge,const at1::dialogue_scene::Ticket &) {
+bool observe_dialogue_edges{};
+std::vector<std::pair<at1::dialogue_scene::Edge,at1::dialogue_scene::Ticket>> dialogue_edges;
+bool dialogue_scope(at1::dialogue_scene::Edge edge,const at1::dialogue_scene::Ticket &ticket) {
+    if(observe_dialogue_edges) {
+        dialogue_edges.emplace_back(edge,ticket);
+        return true;
+    }
     assert(edge==at1::dialogue_scene::Edge::cancel);
     ++cancelled_dialogues;
     return false;
@@ -299,6 +351,148 @@ bool present_source() {
     return shown;
 }
 
+void queued_effects() {
+    display::Owner owner;owner.initialize(display_owner,scene_source::world_epoch.load(),spec,scanout);
+    publish(owner.turn(0,{false,0,0},true));
+    auto &ring=queue::render();
+    ring.start(4,true);
+    queue::role()=queue::Role::Emulation;
+    ring.publish_vblank(551);
+    const auto stamp=authored_scene::source_stamp(551);
+    std::array<std::shared_ptr<authored_scene::Receipt>,8> receipts;
+    const at1::effect_author::Pass *source_passes{};
+    std::vector<std::uint64_t> order;
+    gpu::effect_raster_order=&order;
+    const auto raster_before=ps2::renderer::primitives_drawn();
+    const auto source_draw=[&](std::shared_ptr<const authored_scene::Receipt> alternative,unsigned fog) {
+        screen_source::Draw draw;draw.count=2;draw.vertices[1]={16,16,17,0x80808080};
+        draw.effect_alternative=std::move(alternative);
+        draw.material.fields=scene_source::WorldMaterialValues::fog_color;
+        draw.material.fog_color_value=fog;
+        assert(screen_source::submit.load()(ee,draw));
+    };
+    for(unsigned i=0;i<receipts.size();++i) {
+        at1::effect_author::Group group;
+        group.owner=i+1;
+        group.passes.emplace_back(at1::effect_author::Clear{});
+        if(!i)source_passes=group.passes.data();
+        const auto target=i==2 ? authored_scene::transport::Stamp{551,stamp.layout+1} : stamp;
+        auto receipt=authored_scene::publish_for_cutover(target,std::move(group));
+        assert(receipt);
+        receipts[i]=std::move(receipt);
+        // Only a closed, still-private range can take the authored route.
+        source_draw(receipts[i],10+i);
+        if(i==3) {source_draw({},20);source_draw(receipts[i],21);}
+        if(i==4)ring.flush(); // a checkpoint/picture may observe this prefix
+        receipts[i]->close_source(*receipts[i],true);
+    }
+    // All eight HSE groups now own a recording turn, above the ordinary
+    // four-slot quota. A ninth can be retried with its intact source graph.
+    at1::effect_author::Group retry;
+    retry.owner=9;
+    retry.passes.emplace_back(at1::effect_author::Clear{});
+    assert(!authored_scene::publish_for_cutover(stamp,std::move(retry)));
+    assert(retry.owner==9 && retry.passes.size()==1 && gpu::effect_turns.empty());
+    // Source geometry for accepted, refused and stale markers plus an
+    // unrelated writer can all be queued before graphics takes its first turn.
+    source_draw(receipts[1],1);source_draw(receipts[2],2);source_draw({},3);
+    source_draw(receipts[0],4);
+    assert(ps2::renderer::primitives_drawn()==raster_before && gpu::effect_turns.empty());
+    while(!ring.empty())ps2::renderer::render_pending(false,{},1000);
+    assert(receipts[0]->accepted());
+    assert((order==std::vector<std::uint64_t>{11,12,13,20,21,14,15,16,17,1,2,3}));
+    gpu::effect_raster_order=nullptr;
+    assert(ps2::renderer::primitives_drawn()==raster_before+12 && g_state.fogcol==4);
+    // A canonical scratch writer and a display pair with a different depth
+    // owner remain visible even when they belong to this accepted invocation.
+    queue::role()=queue::Role::Emulation;
+    auto scratch=at1::surface_resources::create(offscreen_owner,scene_source::world_epoch.load(),spec);
+    publish(at1::surface_resources::Turn{scratch,1,{0,0,640,448},{},true,false});
+    source_draw(receipts[0],5);
+    while(!ring.empty())ps2::renderer::render_pending(false,{},1000);
+    assert(ps2::renderer::primitives_drawn()==raster_before+13 && g_state.ctx[0].native_color==scratch->color.value);
+    g_state.ctx[0].native_color=receipts[0]->target.color;
+    queue::role()=queue::Role::Emulation;source_draw(receipts[0],6);
+    while(!ring.empty())ps2::renderer::render_pending(false,{},1000);
+    assert(ps2::renderer::primitives_drawn()==raster_before+14 && g_state.ctx[0].native_depth!=receipts[0]->target.depth);
+    for(unsigned i=1;i<receipts.size();++i)assert(!receipts[i]->accepted());
+    assert(gpu::effect_turns.size()==receipts.size()-3);
+    unsigned turn=0;
+    for(unsigned i=0;i<receipts.size();++i)
+        if(i!=2 && i!=3 && i!=4)assert(gpu::effect_turns[turn++].second==receipts[i]->serial);
+    queue::role()=queue::Role::Emulation;
+    publish(at1::surface_resources::Turn{{},1,{},{},false,true});
+    auto retried=authored_scene::publish_for_cutover(stamp,std::move(retry));
+    assert(retried);source_draw(retried,7);retried->close_source(*retried,true);
+    while(!ring.empty())ps2::renderer::render_pending(false,{},1000);
+    assert(!retried->accepted() && gpu::effect_turns.back().second==retried->serial);
+    receipts={};
+    assert(gpu::retained_effect->passes.data()==source_passes);
+}
+
+#ifdef AT1_RETAIL_EFFECT_LEAF
+void surface_callee(Cpu &c,unsigned target) {
+    // The two-dimensional source branch never calls the 3D projector.
+    assert(target==0x1119f0);
+    at1_surface_geometry_source::draw(c,false);
+}
+void retail_plain(Cpu &c) {
+#include "hse_batch_plain.inc"
+}
+void retail_effect_batch() {
+    namespace cut=at1_effect_graph_cut;
+    std::ifstream input(std::getenv("AT1_ELF"),std::ios::binary);
+    std::vector<std::uint8_t> elf((std::istreambuf_iterator<char>(input)),{});
+    constexpr unsigned offset=0x1000,size=9938616,base=0x100000;
+    assert(elf.size()>=offset+size);
+    std::memcpy(g_ram+base,elf.data()+offset,size);
+    source_memory_revision::replace_ram(g_ram);
+    auto &display=at1_display_source::owner;
+    display.initialize(display_owner,scene_source::world_epoch.load(),spec,scanout);
+    publish(display.turn(0,{false,0,0},true));
+    auto &ring=queue::render();ring.start(4096,true);
+    queue::role()=queue::Role::Emulation;ring.publish_vblank(551);
+    constexpr unsigned root=0x1d00000,effect=0x1810000,actor=effect+512,gp=0x1900000;
+    st32(effect+8,actor);st32(effect+20,0);st32(effect+36,0);st64(effect+256,0x500);
+    st64(root+8,0x1db8e8);st16(gp-26614,32);st16(gp-26612,16);st8(gp-26615,0);
+    st16(actor+12,320);st16(actor+14,224);st32(actor+16,23);st32(actor+116,0x80706050);
+    st32(actor+140,std::bit_cast<unsigned>(1.0f));st32(actor+144,std::bit_cast<unsigned>(1.0f));
+    for(bool overlap:{false,true}) {
+        Cpu c{};set32(c.r[29],root);set32(c.r[28],gp);set32(c.r[31],0x17f190);
+        set32(c.r[16],effect);set32(c.r[4],actor);set32(c.r[5],1);c.budget=100000;
+        assert(cut::can_begin(c,cut::Author::plain));
+        at1::effect_author::Group group;group.owner=1;group.passes.emplace_back(at1::effect_author::Clear{});
+        const auto offered=authored_scene::publish_for_cutover(authored_scene::source_stamp(551),std::move(group));
+        assert(offered);
+        const auto raster=ps2::renderer::primitives_drawn();
+        const auto accepted=gpu::effect_turns.size();
+        {
+            cut::Scoped active(c,{1,551,offered},true,cut::Author::plain);
+            const auto wrapper=root-128;
+            set32(c.r[29],wrapper);st64(wrapper+104,0x17f190);st64(wrapper+32,effect);
+            set32(c.r[31],0x179b38);at1_effect_surface_source::clear(c);
+            set32(c.r[31],0x179bcc);at1_effect_surface_source::restore_display(c);
+            const auto paint=[&] {
+                set32(c.r[31],0x179d14);set32(c.r[4],display_owner);set32(c.r[5],actor);
+                c.r[6].d[0]=0x620200000ull;retail_plain(c);assert(c.pc==0x179d14);
+            };
+            paint();
+            if(overlap) {
+                screen_source::Draw other;other.count=2;other.vertices[1]={16,16,0,0x80808080};
+                assert(screen_source::submit.load()(c,other));paint();
+            }
+            set32(c.r[29],root);set32(c.r[16],effect);cut::finish(c,cut::Author::plain);
+        }
+        // Real retail geometry has returned while graphics is still paused.
+        assert(!cut::pending() && gpu::effect_turns.size()==accepted);
+        while(!ring.empty())ps2::renderer::render_pending(false,{},1000);
+        assert(offered->accepted()==!overlap && gpu::effect_turns.size()==accepted+unsigned(!overlap));
+        assert(ps2::renderer::primitives_drawn()==raster+(overlap?3:0));
+        queue::role()=queue::Role::Emulation;
+    }
+}
+#endif
+
 void queued_capture() {
     display::Owner owner;
     auto resources=owner.initialize(display_owner,scene_source::world_epoch.load(),spec,scanout);
@@ -328,15 +522,280 @@ void queued_capture() {
         read(2,1,6);
         finished.store(true,std::memory_order_release);
     });
-    unsigned worker_waits{},gpu_waits{};
+    unsigned worker_waits{},gpu_waits{},owned_markers{};
     while(!finished.load(std::memory_order_acquire)) {
+        queue::Header header{};
+        const std::uint8_t *payload{};
+        if(queue::render().peek(header,payload) && header.type==queue::kNativeCapture) {
+            assert(!header.bytes && !header.arg0 && !header.arg1);
+            ++owned_markers;
+        }
         const auto status=ps2::renderer::render_pending(true,{},1000);
         worker_waits+=status==Rendered::waiting;
         gpu_waits+=status==Rendered::waiting_gpu;
         std::this_thread::yield();
     }
     producer.join();
-    assert(queue::render().empty() && worker_waits==1 && gpu_waits==1 && gpu::capture_versions==6);
+    assert(queue::render().empty() && owned_markers && worker_waits==1 && gpu_waits==1 && gpu::capture_versions==6);
+}
+
+void queued_capture_ram() {
+    namespace source=at1_native_capture_source;
+    namespace backdrop=::at1::backdrop;
+    queue::render().start(4,true);
+    queue::role()=queue::Role::Emulation;
+    constexpr unsigned base=0x1000000,sp=0x1e00000,code=0x134420;
+    constexpr unsigned destination=base+backdrop::current_offset;
+    const std::array<std::uint8_t,4> words{1,2,3,4};
+    const std::array<source::CaptureGuard,1> guards{{{code,words}}};
+    const source::CaptureBinding binding{guards};
+    source_memory_revision::replace_ram(ram_identity());
+    copy_to_ram(code,words.data(),words.size());
+    at1_display_source::owner.initialize(backdrop::display,scene_source::world_epoch.load(),spec,scanout);
+    store_ram(0x58e058,base);
+    store_ram(backdrop::display+32,0u);
+    store_ram(sp+168,std::uint64_t{0x2bef84});
+    fill_ram(destination,0x55,2*backdrop::tile_bytes);
+    const auto revision=ram_revision::stamp(destination,2*backdrop::tile_bytes,true);
+    Cpu cpu{};
+    cpu.r[19].d[0]=cpu.r[21].d[0]=cpu.r[22].d[0]=0xade670;
+    cpu.r[20].d[0]=backdrop::display;
+    cpu.r[29].w[0]=sp;
+    for(unsigned tile=0;tile<2;++tile) {
+        cpu.budget=0;
+        cpu.r[16].w[0]=destination+tile*backdrop::tile_bytes;
+        cpu.r[17].w[0]=tile;
+        source::capture_native_span(cpu,binding);
+        assert(cpu.pc==0x134538 && cpu.r[17].w[0]==tile+1 &&
+               cpu.budget==-35 && !cpu.r[2].d[0]);
+    }
+    // Both authenticated source writes have logically completed. They
+    // invalidated the RAM proof, but the consumer has not run at all.
+    assert(deferred_ram::pending.load() && gpu::capture_attempts==0);
+    assert(ram_revision::stamp(destination,2*backdrop::tile_bytes,false)>revision);
+    // A cold or invalidated source proof must not join an unrelated capture.
+    // The consumer is stopped here; an accidental whole-RAM borrow hangs.
+    assert(ram_source_hash(code,words.size())==0x5734a87du);
+    st32(0x5000,0x12345678);
+    assert(ld32(0x5000)==0x12345678 && ld32(0x58e058)==base);
+    assert(g_ram[destination]==0x55 && g_ram[destination+backdrop::tile_bytes]==0x55);
+    auto recorded=snapshot_deferred_ram_region(destination+backdrop::tile_bytes-1,5);
+    assert(recorded && !recorded->ready());
+    while(!queue::render().empty())ps2::renderer::render_pending(false,{},1000);
+    queue::role()=queue::Role::Emulation;
+    // The renderer owns the capture receipts, not guest RAM. Reading the
+    // first interval completes only its prefix, not the later tile.
+    assert(gpu::capture_versions==2 && g_ram[destination]==0x55);
+    auto early=snapshot_deferred_ram_region(destination,4);
+    std::thread observer([&] {
+        assert(early && early->ready());
+        const auto rgb=early->resolve();
+        assert(std::all_of(rgb.begin(),rgb.end(),[](auto value){return value==1;}));
+    });
+    observer.join();
+    assert(deferred_ram::pending.load() && g_ram[destination]==0x55);
+    assert(ld32(destination)==0x01010101);
+    const auto second=destination+backdrop::tile_bytes;
+    assert(g_ram[second]==0x55 && deferred_ram::pending.load());
+    const std::array<std::uint8_t,1> edit{0x99};
+    copy_to_ram(second+3,edit.data(),edit.size());
+    assert(ld32(second)==0x99030303 && deferred_ram::pending.load());
+    assert(ld8(second+4)==3 && !deferred_ram::pending.load());
+    std::thread recorder([&] {
+        assert(recorded->ready());
+        const auto rgb=recorded->resolve();
+        const std::array<std::uint8_t,5> observed{1,3,3,3,3};
+        assert(std::equal(rgb.begin(),rgb.end(),observed.begin(),observed.end()));
+    });
+    recorder.join();
+
+    // A native bulk reader can hold a pointer before a device publication.
+    // The copy boundary must still observe its actual source interval.
+    auto *borrow=ram_access_range(destination,4);
+    unsigned completions=0;
+    defer_ram_write(destination,4,[&](std::uint8_t *output) {
+        ++completions;std::memset(output,0x7b,4);
+    });
+    copy_to_ram(0x5004,borrow,4);
+    assert(completions==1 && ld32(0x5004)==0x7b7b7b7b);
+    defer_ram_write(destination,4,[&](std::uint8_t *output) {
+        ++completions;std::memset(output,0x22,4);
+    });
+    defer_ram_write(second,4,[&](std::uint8_t *output) {
+        ++completions;std::memset(output,0x33,4);
+    });
+    assert(PS2_RAM[second]==0x33 && completions==3 &&
+           g_ram[destination]==0x22 && !deferred_ram::pending.load());
+
+    // Publication order need not match address order. Reading a write at
+    // the upper boundary must leave older-address later writes pending.
+    constexpr unsigned high=0x1e00000,low=0x1300000;
+    std::vector<unsigned> order;
+    const auto put=[&](unsigned at,unsigned value) {
+        defer_ram_write(at,1,[&,value](std::uint8_t *dst){*dst=std::uint8_t(value);order.push_back(value);});
+    };
+    put(high,11);put(low,22);put(low+16,33);
+    ram_observe(low-4,4);
+    ram_observe(low+8,1);
+    ram_observe(high+1,1);
+    assert(order.empty());
+    assert(ld8(high)==11 && (order==std::vector<unsigned>{11}));
+    put(high+32,44);
+    assert(ld8(low+16)==33 && (order==std::vector<unsigned>{11,22,33}));
+    assert(ld8(high+32)==44 && (order==std::vector<unsigned>{11,22,33,44}));
+    assert(!deferred_ram::pending.load());
+
+    // Publish a complete snapshot while the renderer is stopped. Neither
+    // surface nor IMAGE admission may observe the capture's guest bytes.
+    namespace bg=ps2::at1_backdrop_source;
+    auto resources=at1_display_source::owner.current();
+    cpu.budget=100000;
+    cpu.r[16].w[0]=destination;
+    cpu.r[17].w[0]=0;
+    source::capture_native_span(cpu,binding);
+    const auto pending=bg::pending_backdrop.image(resources,base);
+    assert(pending && deferred_ram::pending.load() && gpu::capture_versions==2);
+    (void)bg::band_view(resources,base,0,true,false); // old bank cannot join the current writer
+    (void)at1_tim2_transfer::publications(); // identity is not a guest-byte read
+    assert(deferred_ram::pending.load() && gpu::capture_versions==2);
+    const bg::SurfaceImage image{resources,resources->colors[1],backdrop::width,backdrop::height,
+        false,display::RasterGrid::guest,pending};
+    assert(bg::surface_submit.load()(cpu,image));
+    const display::RasterBand band{{},0,0,display::RasterGrid::guest,{},pending};
+    assert(bg::band_submit.load()({band,backdrop::band_view_width}));
+    assert(gpu::capture_versions==2 && !gpu::pending_surfaces && !gpu::pending_bands);
+    gpu::check_pending_backdrop=true;
+    while(!queue::render().empty())ps2::renderer::render_pending(false,{},1000);
+    queue::role()=queue::Role::Emulation;
+    assert(gpu::pending_surfaces==1 && gpu::pending_bands==1 && deferred_ram::pending.load());
+    assert(ld32(destination)==0x03030303);
+    assert(bg::pending_backdrop.image(resources,base)==pending);
+    // A real subsequent write invalidates admission but cannot change the
+    // already queued immutable version.
+    store_ram<std::uint8_t>(destination,0xee);
+    assert(!bg::pending_backdrop.image(resources,base));
+    assert(pending->mixed()[0]==3 && ld8(destination)==0xee);
+
+    // Normal raster reuse never asks to map guest RGB. Two ordered spans
+    // can name the same raster/storage even while packing is unfinished.
+    struct Unmapped final : display::CapturePixels {
+        std::span<const std::uint8_t> read() const override {std::abort();}
+    };
+    struct Ordered final : display::CaptureReceipt {
+        display::CapturedTiles result;
+        bool ready{};
+        bool published() const noexcept override {return ready;}
+        display::CapturedTiles await() const override {assert(ready);return result;}
+    };
+    const auto storage=std::make_shared<Unmapped>();
+    const display::RasterLease raster(storage,reinterpret_cast<const
+        ps2::renderer::gpu::hw::CapturedSceneColor *>(storage.get()));
+    auto first=std::make_shared<Ordered>(), tail=std::make_shared<Ordered>();
+    std::weak_ptr<Ordered> first_receipt=first,tail_receipt=tail;
+    first->result={storage,raster,0,backdrop::tile_bytes};
+    tail->result={storage,raster,backdrop::tile_bytes,backdrop::rgb_bytes-backdrop::tile_bytes};
+    display::BackdropSnapshot shared;
+    assert(shared.append(0,1,first));
+    assert(!shared.append(2,1,tail));
+    assert(shared.append(1,backdrop::tile_count-1,tail));
+    bool refused_early=false;
+    try {(void)shared.shared();} catch(const std::logic_error &) {refused_early=true;}
+    assert(refused_early);
+    first->ready=tail->ready=true;
+    first.reset();
+    tail.reset();
+    assert(!first_receipt.expired() && !tail_receipt.expired());
+    assert(shared.shared().raster==raster && shared.shared().storage==storage && shared.mixed().empty());
+    assert(first_receipt.expired() && tail_receipt.expired());
+    assert(shared.complete() && shared.shared().raster==raster);
+
+    // A mixed image retains its owned guest bytes after every source pixel
+    // allocation has retired. Failure on the second read leaves the first
+    // receipt alive and the original publication retryable.
+    struct Mapped final : display::CapturePixels {
+        std::vector<std::uint8_t> bytes;
+        std::span<const std::uint8_t> read() const override {return bytes;}
+    };
+    auto a=std::make_shared<Mapped>(), b=std::make_shared<Mapped>();
+    a->bytes.assign(backdrop::tile_bytes,0x18);
+    first=std::make_shared<Ordered>();
+    tail=std::make_shared<Ordered>();
+    first->ready=tail->ready=true;
+    first->result={a,{},0,backdrop::tile_bytes};
+    tail->result={b,{},0,backdrop::rgb_bytes-backdrop::tile_bytes};
+    display::BackdropSnapshot mixed;
+    assert(mixed.append(0,1,first) && mixed.append(1,backdrop::tile_count-1,tail));
+    first_receipt=first;
+    tail_receipt=tail;
+    std::weak_ptr<Mapped> first_pixels=a,tail_pixels=b;
+    a.reset();
+    first.reset();
+    tail.reset();
+    bool refused_pixels=false;
+    try {(void)mixed.mixed();} catch(const std::logic_error &) {refused_pixels=true;}
+    assert(refused_pixels && !first_receipt.expired() && !tail_receipt.expired());
+    b->bytes.assign(backdrop::rgb_bytes-backdrop::tile_bytes,0x54);
+    b.reset();
+    const auto rgb=mixed.mixed();
+    assert(rgb.size()==backdrop::rgb_bytes &&
+           std::ranges::all_of(rgb.first(backdrop::tile_bytes),[](auto v){return v==0x18;}) &&
+           std::ranges::all_of(rgb.subspan(backdrop::tile_bytes),[](auto v){return v==0x54;}));
+    assert(first_receipt.expired() && tail_receipt.expired() && first_pixels.expired() && tail_pixels.expired());
+    assert(!mixed.shared().raster && mixed.mixed().data()==rgb.data());
+
+    // Retire while a render pass is stopped. RAM writes must still complete
+    // on demand, but must not restore old descriptor/raster provenance.
+    gpu::fixture_capture_raster=true;
+    const auto publish_one=[&] {
+        cpu.budget=0;
+        cpu.r[16].w[0]=destination;
+        cpu.r[17].w[0]=0;
+        cpu.r[18].w[0]=0;
+        source::capture_native_span(cpu,binding);
+    };
+    publish_one();
+    assert(deferred_ram::pending.load() && gpu::capture_versions==3);
+    bg::retire_capture();
+    assert(deferred_ram::pending.load() && !bg::pending_backdrop.snapshot);
+    constexpr unsigned separate_allocation=0x10000;
+    store_ram(separate_allocation-4,64u|1u);
+    static bool retired=false;
+    const auto old_retire=at1_geometry::world_retire.exchange(+[](std::uint32_t at,unsigned bytes) {
+        assert(at==separate_allocation-8 && bytes==64);
+        retired=true;
+    });
+    at1_geometry::world_allocation_freed(separate_allocation,guest_source_ram());
+    at1_geometry::world_retire.store(old_retire);
+    assert(retired && deferred_ram::pending.load() && gpu::capture_versions==3);
+    while(!queue::render().empty())ps2::renderer::render_pending(false,{},1000);
+    queue::role()=queue::Role::Emulation;
+    assert(ld8(destination)==4 && !bg::pending_backdrop.snapshot);
+    publish_one();
+    while(!queue::render().empty())ps2::renderer::render_pending(false,{},1000);
+    queue::role()=queue::Role::Emulation;
+    assert(ld8(destination)==5 && bg::pending_backdrop.snapshot);
+
+    // Closing a complete capture must publish its previous-bank provenance.
+    // Even a later queued write to those same bytes is not part of this
+    // metadata fence; its effects remain observable at a real RAM read.
+    cpu.budget=100000;
+    cpu.r[16].w[0]=destination;
+    cpu.r[17].w[0]=cpu.r[18].w[0]=0;
+    source::capture_native_span(cpu,binding);
+    const auto fresh=bg::pending_backdrop.image(resources,base);
+    assert(fresh && deferred_ram::pending.load());
+    // Even overlapping edits and bank rotation succeed with the consumer
+    // stopped. A later equal-value edit may still recover the original raster.
+    store_ram<std::uint8_t>(destination+16,0x74);
+    auto edited=bg::surface_view(resources,base);
+    bg::end_current_capture();
+    assert(!bg::pending_backdrop.snapshot && bg::previous_capture.snapshot==fresh && bg::previous_capture.base==base);
+    assert(ld8(destination+16)==0x74 && gpu::capture_versions==5);
+    while(!queue::render().empty())ps2::renderer::render_pending(false,{},1000);
+    queue::role()=queue::Role::Emulation;
+    assert(fresh->shared().storage==gpu::capture_pixels && !edited->shared().raster);
+    assert(edited->pixels(16,1)[0]==0x74 && ld8(destination+17)==6);
+
 }
 
 void source_frames(const char *path) {
@@ -461,6 +920,73 @@ void queued_images() {
     assert(gpu::queued_image_bytes==expected);
 }
 
+void owned_world_journal() {
+    auto &ring=queue::render();
+    ring.start(4,true);
+    queue::role()=queue::Role::Emulation;
+    reset_source_timeline(fixture_frame);
+    const auto submit=at1_tim2_transfer::submit.load();
+    const auto submit_run=screen_source::submit_run.load();
+    constexpr unsigned count=1100;
+    for(unsigned i=0;i<count;++i) {
+        ring.hold();
+        scene_source::WorldMaterial prefix;
+        prefix.values.fields=scene_source::WorldMaterialValues::fog_color;
+        prefix.values.fog_color_value=i+7;
+        publish(prefix);
+        screen_source::TriangleRun run;
+        run.draw.topology=scene_source::WorldTopology::triangles;
+        run.draw.count=3;run.draw.context=1;
+        run.vertices={{10,10,1,0x80808080},{20,10,1,0x80808080},{10,20,1,0x80808080}};
+        assert(submit_run(ee,std::move(run)));
+        std::array<std::uint8_t,4> guest{std::uint8_t(i),std::uint8_t(i>>8),0x42,0x80};
+        assert(submit(ee,0,{{0x3000},1,1,0,guest}));
+        guest.fill(0xff);
+    }
+    ring.flush();
+    assert(gpu::queued_image_bytes.empty() && gpu::queued_image_materials.empty());
+    while(ps2::renderer::render_pending(false,{},0)==Rendered::busy) {}
+    assert(ring.empty() && gpu::queued_image_bytes.size()==count && gpu::queued_image_materials.size()==count);
+    for(unsigned i=0;i<count;++i) {
+        const std::vector<std::uint8_t> expected{std::uint8_t(i),std::uint8_t(i>>8),0x42,0x80};
+        assert(gpu::queued_image_bytes[i]==expected && gpu::queued_image_materials[i]==i+7);
+    }
+}
+
+void owned_dialogue_edges() {
+    namespace dialogue=at1::dialogue_scene;
+    auto &ring=queue::render();
+    ring.start(4,true);
+    queue::role()=queue::Role::Emulation;
+    g_options.widescreen=true;
+    ::at1::camera::publish_x_scale(::at1::camera::x_scale({16,9}));
+    gpu::observe_dialogue_edges=true;
+    const dialogue::Placement placement{{8,40,226,150},-54,8};
+    constexpr unsigned count=64;
+    const auto first_serial=dialogue::producer::serial;
+    ring.hold();
+    for(unsigned i=0;i<count;++i) {
+        dialogue::begin(1,0x1000,0x2000,placement);
+        assert(dialogue::producer::open.ticket.serial==first_serial+i+1);
+        if(i%3!=2)dialogue::admit_body(1,0x1000,0x2000,i%3==0);
+        dialogue::leave(0x1000,1,0x2000,true);
+        assert(!dialogue::producer::open.ticket.serial);
+    }
+    // Both endpoints of every scope must survive the nominal bus limit.
+    assert(ring.empty() && gpu::dialogue_edges.empty());
+    ring.flush();
+    assert(ps2::renderer::render_pending(false,{},1000)==Rendered::idle);
+    assert(ring.empty() && gpu::dialogue_edges.size()==count*2);
+    for(unsigned i=0;i<count;++i) {
+        const auto &[begin,ticket]=gpu::dialogue_edges[2*i];
+        const auto &[finish,closed]=gpu::dialogue_edges[2*i+1];
+        const auto expected=i%3==0 ? dialogue::Edge::finish :
+            i%3==1 ? dialogue::Edge::finish_empty_body : dialogue::Edge::cancel;
+        assert(begin==dialogue::Edge::begin && finish==expected &&
+               ticket==closed && ticket.serial==first_serial+i+1);
+    }
+}
+
 void blank_sources() {
     queue::render().start();
     // Even several consecutive markers with no scanout must retire exactly
@@ -541,6 +1067,57 @@ void saturated_source_edges() {
     assert(gpu::flush_frames[gpu::flush_frames.size()-2] == 1999 && gpu::flush_frames.back() == 0);
     assert(gpu::flush_intervals[gpu::flush_intervals.size()-2]==1900 && gpu::flush_intervals.back()==1);
     assert(ring.empty());
+}
+
+// Window and headless PLAYER both initialize their real journal through start_thread().
+void stalled_presentation() {
+    ps2::renderer::start_thread();
+    auto &ring=queue::render();
+    assert(ring.capacity()==4096);
+    const unsigned turns=unsigned(ring.capacity())+513;
+    const auto epoch=reset_source_timeline(fixture_frame);
+    display::Owner owner;
+    owner.initialize(display_owner,scene_source::world_epoch.load(),spec,scanout);
+    std::array<std::uint64_t,2> colors{};
+    auto submit=[&](unsigned n) {
+        const auto turn=owner.turn(n,{true,0x80000000u+n,0});
+        colors[n&1]=turn.present_color().value;
+        publish(turn);
+        ps2::renderer::post_present();
+        ps2::renderer::vblank(true);
+    };
+    queue::role()=queue::Role::Emulation;
+    const auto first=fixture_frame;
+    ps2::renderer::profile_frame_boundary(first,first);
+    assert(!gpu::idle_waits && !ps2::renderer::profile_report_pending());
+    submit(0);
+    gpu::source_progress=gpu::SourceProgress::waiting_gpu;
+    assert(ps2::renderer::render_pending(true,{},1000)==Rendered::waiting_gpu);
+    assert(gpu::publications==1 && !gpu::presented_source.token);
+    assert(gpu::idle_waits==1);
+    queue::role()=queue::Role::Emulation;
+    for(unsigned n=1;n<turns;++n) {
+        ++fixture_frame;
+        submit(n);
+    }
+    ps2::renderer::profile_frame_boundary(first,fixture_frame);
+    assert(gpu::idle_waits==1 && ps2::renderer::profile_report_pending());
+    ring.post({queue::kImageRetire,0,0,std::uint64_t(771)});
+    assert(kernel::pictures==turns && submitted_pointer_frames.size()==turns);
+    assert(gpu::publications==1 && !gpu::presented_source.token);
+    assert(!ring.try_post({queue::kReset,0,0}));
+    gpu::source_progress=gpu::SourceProgress::complete;
+    for(unsigned n=0;n<turns;++n) {
+        assert(ps2::renderer::render_pending(true,{},1000)==Rendered::presented);
+        assert(gpu::presented_source.token==first+n && gpu::presented_source.epoch==epoch);
+        assert(gpu::scanned.native_color==colors[n&1] && gpu::published->source_counter==n);
+        assert(gpu::published->clear.rgba==0x80000000u+n);
+    }
+    while(ps2::renderer::profile_report_pending())ps2::renderer::render_pending(true,{},0);
+    assert(gpu::flush_frames.back()==fixture_frame && gpu::publications==turns && gpu::idle_waits==2);
+    assert(!ring.empty() && gpu::retirements.empty());
+    assert(ps2::renderer::render_pending(true,{},1000)==Rendered::idle);
+    assert(ring.empty() && gpu::retirements==std::vector<std::uint64_t>{771});
 }
 
 void display_control() {
@@ -755,6 +1332,125 @@ void room_ranges() {
     ring.flush();
     assert(ps2::renderer::render_pending(false,{},1000)==Rendered::idle &&
            gpu::room_draws.size()==1802 && gpu::room_draws.back().fog==902.f);
+
+    // Queue distinct camera versions while graphics is stopped. A subsequent
+    // scene change must discard the old directory and all its draws.
+    queue::role()=queue::Role::Emulation;
+    auto pending_directory=std::make_shared<at1_geometry::WorldRoomDirectory>();
+    pending_directory->push_back(rosters[1]->segments);
+    std::weak_ptr<const at1_geometry::WorldRoomDirectory> retired_directory=pending_directory;
+    scene_source::Matrix view{};
+    const auto new_camera=[&](unsigned i) {
+        ++fixture_frame;
+        view[3][0]=float(i);
+        return std::make_shared<const scene_source::Camera>(*field_camera::hold_matrices(0x1000,view,{}));
+    };
+    const auto submit_room=at1_geometry::world_room_submit.load();
+    scene_source::WorldRoomView aperture{};
+    aperture.visibility=rosters[1]->room;
+    for(unsigned i=0;i<512;++i)
+        assert(submit_room(ee,directory,1,rosters[1],new_camera(i),0,2,aperture));
+    const auto tail_camera=new_camera(512);
+    ring.flush();
+    std::promise<void> started;
+    auto next=std::async(std::launch::async,[&] {
+        queue::role()=queue::Role::Emulation;
+        started.set_value();
+        const bool ok=submit_room(ee,pending_directory,0,rosters[1],tail_camera,0,2,aperture);
+        ring.flush();
+        return ok;
+    });
+    started.get_future().wait();
+    assert(next.wait_for(std::chrono::seconds(2))==std::future_status::ready);
+    ++scene_source::world_epoch;
+    while(ps2::renderer::render_pending(false,{},1000)==Rendered::busy) {}
+    assert(next.get());
+    pending_directory.reset();
+    while(ps2::renderer::render_pending(false,{},1000)==Rendered::busy) {}
+    assert(ring.empty() && gpu::room_draws.size()==1802);
+    assert(retired_directory.expired()); // no stale render-side selection
+    queue::role()=queue::Role::Emulation;
+    aperture.fog=903;
+    assert(submit_room(ee,directory,1,rosters[1],new_camera(513),0,2,aperture));
+    ring.flush();
+    while(ps2::renderer::render_pending(false,{},1000)==Rendered::busy) {}
+    assert(ring.empty() && gpu::room_draws.size()==1804 && gpu::room_draws.back().fog==903.f &&
+           gpu::room_draws.back().tex0==99);
+
+    // Independent first-matrix registrations cannot all have growing
+    // histories. Even if their slots are recycled before rendering starts,
+    // a range must not wait on a historical camera credit for its fixed key.
+    queue::role()=queue::Role::Emulation;
+    reset_source_timeline(fixture_frame);
+    gpu::observe_model_cameras=true;
+    std::vector<scene_source::Camera> originals;
+    for(unsigned i=0;i<540;++i) {
+        ++fixture_frame;
+        view[3][0]=float(i);
+        const auto key=*field_camera::hold_matrices(0x2000+unsigned(i%17),view,{});
+        originals.push_back(key);
+        const auto lease=std::make_shared<const scene_source::Camera>(key);
+        aperture.fog=float(i);
+        assert(submit_room(ee,directory,1,rosters[1],lease,0,2,aperture));
+    }
+    assert(gpu::retained_cameras.empty());
+    ring.flush();
+    while(ps2::renderer::render_pending(false,{},0)==Rendered::busy) {}
+    assert(ring.empty() && gpu::retained_cameras.size()==originals.size()*2);
+    for(unsigned i=0;i<originals.size();++i)for(unsigned j=0;j<2;++j) {
+        const auto &state=gpu::retained_cameras[2*i+j];
+        scene_source::Camera sampled;
+        assert(state && state->camera && state->camera->endpoint()==originals[i]);
+        assert(visual_state::evaluate_camera(sampled,*state,originals[i].time.time_ns+1) && sampled==originals[i]);
+        const auto &draw=gpu::room_draws[1804+2*i+j];
+        assert(draw.instance==100+j && draw.tex0==(j ? 99u : 11u) && draw.fog==float(i));
+    }
+
+    // Queued replacement tables own real capacity. A camera-only rebind
+    // and draws using the same installed version must not reserve it again.
+    queue::role()=queue::Role::Emulation;
+    const auto first_pending=gpu::room_draws.size();
+    const auto make_table=[&](unsigned value) {
+        auto table=std::make_shared<Roster>(*rosters[1]);
+        table->bindings.reserve(512u*at1_geometry::WorldModelMeshes::capacity/2);
+        table->bindings[1]->tex0=value;
+        return table;
+    };
+    const auto table_a=make_table(200),table_b=make_table(201),table_c=make_table(202);
+    aperture.fog=1000;
+    assert(submit_room(ee,directory,1,table_a,lease,0,2,aperture));
+    aperture.fog=1001;
+    assert(submit_room(ee,directory,1,table_b,lease,0,2,aperture));
+    auto next_camera=std::make_shared<const scene_source::Camera>(*lease);
+    aperture.fog=1002;
+    assert(submit_room(ee,directory,1,table_b,next_camera,0,2,aperture));
+    // Re-selecting a still queued immutable table is an ordered rebind,
+    // but does not allocate another copy of that capacity.
+    aperture.fog=1003;
+    assert(submit_room(ee,directory,1,table_a,next_camera,0,2,aperture));
+    ring.flush();
+
+    std::promise<void> replaces_full;
+    auto replacement=std::async(std::launch::async,[&] {
+        queue::role()=queue::Role::Emulation;
+        auto requested=aperture;
+        requested.fog=1004;
+        replaces_full.set_value();
+        const auto accepted=submit_room(ee,directory,1,table_c,next_camera,0,2,requested);
+        ring.flush();
+        return accepted;
+    });
+    replaces_full.get_future().wait();
+    assert(replacement.wait_for(std::chrono::seconds(2))==std::future_status::ready);
+    assert(replacement.get());
+    while(ps2::renderer::render_pending(false,{},1000)==Rendered::busy) {}
+    assert(ring.empty() && gpu::room_draws.size()==first_pending+10);
+    const std::array<unsigned,5> versions{200,201,201,200,202};
+    for(unsigned i=0;i<versions.size();++i)for(unsigned j=0;j<2;++j) {
+        const auto &draw=gpu::room_draws[first_pending+2*i+j];
+        assert(draw.instance==100+j && draw.tex0==(j ? versions[i] : 11u) && draw.fog==1000.f+i);
+    }
+
 }
 
 void model_batch_contract() {
@@ -800,7 +1496,16 @@ void model_batch_contract() {
     Retained::Draws reserved(1,row);
     reserved.reserve(Block::capacity+100);
     Retained compact(std::move(reserved));
-    assert(compact.draws().capacity()<=Block::capacity && compact.parameter_rows()==1 && !compact.has_animation());
+    assert(compact.draws().size()==1 && compact.draws().capacity()<=Block::capacity && compact.draws()[0]==row);
+    // A retained subset uses its source block to validate identity, and owns
+    // only the mesh rows that it actually submits.
+    auto exclusive=std::make_shared<scene_source::WorldGeometry>(*geometry);
+    std::weak_ptr<const scene_source::WorldGeometry> omitted=exclusive;
+    auto source=std::make_shared<const Block>(block->first,block->lifetime,
+        std::vector<Block::Mesh>{block->rows.front(),{999,std::move(exclusive),0}});
+    Retained subset({row},nullptr,source);
+    source.reset();
+    assert(omitted.expired() && subset.draws().front()->geometry==row->geometry);
     const auto submit=at1_geometry::world_batch_submit.load();
     batch.camera.generation=0;
     assert(!submit(ee,0,std::move(batch)));
@@ -852,16 +1557,47 @@ void model_resource_accounting() {
     auto more=std::async(std::launch::async,[&] {
         queue::role()=queue::Role::Emulation;
         started.set_value();
-        return publish(1);
+        const bool ok=publish(1);
+        ring.flush();
+        return ok;
     });
     started.get_future().wait();
-    // All draws still share their mesh/camera. Only the space for actual
-    // ordered material bindings is exhausted, with 1536 free FIFO slots.
-    assert(more.wait_for(std::chrono::milliseconds(25))==std::future_status::timeout);
+    // Every independent set of material rows remains publishable with no renderer.
+    assert(more.wait_for(std::chrono::seconds(2))==std::future_status::ready);
     ++scene_source::world_epoch;
-    while(ps2::renderer::render_pending(false,{},0)==Rendered::busy) {}
     assert(more.get());
     while(ps2::renderer::render_pending(false,{},0)==Rendered::busy) {}
+    assert(ring.empty() && !gpu::drawn.geometry); // old draws retain their publication epoch
+    queue::role()=queue::Role::Emulation;
+    assert(publish(1));
+    ring.flush();
+    while(ps2::renderer::render_pending(false,{},0)==Rendered::busy) {}
+    assert(gpu::drawn.geometry==geometry && gpu::drawn.material==material && gpu::drawn.resource==81);
+
+    // Scalar draws preserve their original epoch across many unique meshes.
+    queue::role()=queue::Role::Emulation;
+    auto scalar=instance[0];
+    scalar.resource=999;
+    for(unsigned i=0;i<512;++i) {
+        scalar.geometry=std::make_shared<const scene_source::WorldGeometry>(*geometry);
+        assert(direct(ee,0,scalar));
+    }
+    scalar.geometry=std::make_shared<const scene_source::WorldGeometry>(*geometry);
+    ring.flush();
+    std::promise<void> scalar_started;
+    auto resumed=std::async(std::launch::async,[&] {
+        queue::role()=queue::Role::Emulation;
+        scalar_started.set_value();
+        const bool ok=direct(ee,0,scalar);
+        ring.flush();
+        return ok;
+    });
+    scalar_started.get_future().wait();
+    assert(resumed.wait_for(std::chrono::seconds(2))==std::future_status::ready);
+    ++scene_source::world_epoch;
+    assert(resumed.get());
+    while(ps2::renderer::render_pending(false,{},0)==Rendered::busy) {}
+    assert(ring.empty() && gpu::drawn.resource==81);
 }
 
 void matrix_camera_residency() {
@@ -934,6 +1670,56 @@ void matrix_camera_residency() {
             assert(visual_state::evaluate_camera(sampled,state,time) && sampled==camera);
         }
     }
+
+    // Retain independent camera histories before a focus probe.
+    // An intermediate target probe and a genuine timeline cut are not
+    // successors to the borrowed first key and must not wait for graphics.
+    queue::role()=queue::Role::Emulation;
+    reset_source_timeline(fixture_frame);
+    constexpr unsigned context=0x10000,other=0x12000,object=0x14000,world=0x16000;
+    const auto held=publish_camera(context,0.f);
+    const auto held_state=field_camera::visual_snapshot(held);
+    const auto original_message_count=gpu::retained_cameras.size();
+    assert(submit(ee,0,retained,held,fixture_frame));
+    const auto roster=std::make_shared<const at1_geometry::WorldPlacementRoster>(
+        at1_geometry::WorldPlacementRoster{retained->draws().front()});
+    const auto place=at1_geometry::world_placement_batch_submit.load();
+    for(unsigned i=0;i<512;++i) {
+        const auto camera=std::make_shared<const scene_source::Camera>(publish_camera(other,float(i+1)));
+        assert(place(ee,0,roster,camera,fixture_frame));
+    }
+    const scene_source::Matrix identity{{{1,0,0,0},{0,1,0,0},{0,0,1,0},{0,0,0,1}}};
+    copy_to_ram(world,identity.data(),sizeof identity);
+    copy_to_ram(context+80,identity.data(),sizeof identity);
+    // Producer ownership of the queue/camera registry moves to the peer
+    // for this check alone. The renderer is stopped.
+    auto next_key=std::async(std::launch::async,[&] {
+        queue::role()=queue::Role::Emulation;
+        const auto serial=field_camera::publication_serial;
+        field_camera::publish(ee,context,object,world,field_camera::CameraWrite::focus_probe);
+        const auto *probe=field_camera::find(context);
+        assert(probe && probe->sample==serial+1 && probe->view==identity);
+        const auto fresh_epoch=reset_source_timeline(fixture_frame);
+        const auto new_camera=publish_camera(context,0.f);
+        assert(new_camera.time.epoch==fresh_epoch && held.time.epoch!=fresh_epoch);
+        assert(submit(ee,0,retained,new_camera,fixture_frame));
+        // Even an otherwise unchanged matrix must not be returned from the
+        // old display timeline.
+        matrix[3][0]=512.f;
+        const auto *same=field_camera::hold_matrices(other,matrix,{});
+        assert(same && same->time.epoch==fresh_epoch);
+        ring.flush();
+        return new_camera;
+    });
+    assert(next_key.wait_for(std::chrono::seconds(2))==std::future_status::ready &&
+           "focus probe or timeline reset waited for an obsolete camera history");
+    const auto new_camera=next_key.get();
+    while(ps2::renderer::render_pending(false,{},1000)==Rendered::busy) {}
+    assert(ring.empty() && gpu::retained_cameras.size()==original_message_count+514);
+    const auto &old_draw=gpu::retained_cameras[original_message_count];
+    const auto &new_draw=gpu::retained_cameras.back();
+    assert(old_draw->camera==held_state->camera && !old_draw->camera->forward() && old_draw->camera->endpoint()==held);
+    assert(new_draw->camera->endpoint()==new_camera && new_draw->camera_updates!=old_draw->camera_updates);
 }
 
 void retained_versions(bool replace_camera) {
@@ -953,6 +1739,7 @@ void retained_versions(bool replace_camera) {
     std::vector<std::shared_ptr<const Batch>> batches;
     for(unsigned i=0;i<512;++i) {
         part.instance=i+1;
+        if(!replace_camera)part.geometry=std::make_shared<const scene_source::WorldGeometry>(*geometry);
         batches.push_back(std::make_shared<const Batch>(
             Batch::Draws{std::make_shared<const scene_source::WorldDraw>(part)}));
     }
@@ -967,14 +1754,17 @@ void retained_versions(bool replace_camera) {
         assert(submit(ee,0,batches[i%512],camera,i+2000));
     }
     assert(ring.producer_position()-start==1024);
-    // Both HiP domains have 512 occupied versions. A screen run uses neither.
+    // Detached cameras are already present inline. A new roster should
+    // charge its backing geometry, not pretend every wrapper is another mesh.
     screen_source::TriangleRun fan;
     fan.draw.count=3;
     fan.draw.topology=scene_source::WorldTopology::triangles;
     fan.vertices.resize(3);
     fan.grid.reserve(1000); // spare storage on an inactive arm
     assert(screen_source::submit_run.load()(ee,std::move(fan)));
-    auto next_batch=replace_camera ? batches.front() : std::make_shared<const Batch>(batches.front()->draws());
+    auto first=*batches.front()->draws().front();
+    if(!replace_camera)first.geometry=std::make_shared<const scene_source::WorldGeometry>(*geometry);
+    auto next_batch=std::make_shared<const Batch>(Batch::Draws{std::make_shared<const scene_source::WorldDraw>(first)});
     if(replace_camera)++camera.sample;
     std::weak_ptr<const Batch> last=batches.back();
     batches.clear();
@@ -987,28 +1777,164 @@ void retained_versions(bool replace_camera) {
         return submit(ee,0,next_batch,camera,3024);
     });
     started.get_future().wait();
-    // Only the 513th distinct version in this domain must wait. The other
-    // domain reuses its live binding, and the FIFO has 1024 free slots.
-    assert(next.wait_for(std::chrono::milliseconds(25))==std::future_status::timeout);
-    if(replace_camera) {
-        // Both markers for camera 1 retire. The fake GPU holds their original
-        // snapshot for interpolation while the next camera acquires its credit.
-        assert(ps2::renderer::render_pending(false,{},0)==Rendered::busy);
-        assert(ps2::renderer::render_pending(false,{},0)==Rendered::busy);
-        assert(gpu::retained_cameras.size()==2 && gpu::retained_cameras.front() &&
-               gpu::retained_cameras.front()==gpu::retained_cameras.back());
-        assert(next.wait_for(std::chrono::seconds(2))==std::future_status::ready);
-    }
-    while(ps2::renderer::render_pending(false,{},0)==Rendered::busy) {}
+    // Both an inline camera edit and a genuinely new mesh publish while graphics is stopped.
+    assert(next.wait_for(std::chrono::seconds(2))==std::future_status::ready);
+    assert(gpu::retained_cameras.empty());
     assert(next.get());
     while(ps2::renderer::render_pending(false,{},0)==Rendered::busy) {}
     assert(last.expired() && gpu::retained_draws.size()==1025);
+    assert(gpu::retained_cameras.size()==1025 && gpu::retained_cameras.front() &&
+           gpu::retained_cameras[0]==gpu::retained_cameras[1]);
+    for(unsigned i=0;i<1024;++i)
+        assert(gpu::retained_cameras[i]->camera->end_sample()==i/2+1);
+    assert(gpu::retained_cameras.back()->camera->endpoint()==camera &&
+           !gpu::retained_cameras.back()->camera_updates);
     const std::array<std::uint64_t,3> final_draw{1,camera.sample,3024};
     assert(gpu::retained_draws.back()==final_draw);
     for(unsigned i=0;i<1024;++i) {
         const std::array<std::uint64_t,3> expected{i%512+1,i/2+1,i+2000};
         assert(gpu::retained_draws[i]==expected);
     }
+}
+
+
+void retained_parameter_edits() {
+    using Batch=at1_geometry::WorldBatchLease;
+    auto &ring=queue::render();
+    ring.start(1024);
+    queue::role()=queue::Role::Emulation;
+    gpu::observe_retained=true;
+    const auto submit=at1_geometry::world_retained_submit.load();
+    scene_source::Camera camera;
+    camera.identity=7;camera.generation=3;camera.sample=19;
+    scene_source::WorldGeometry mesh;
+    mesh.revision=1;mesh.count=3;mesh.topology=scene_source::WorldTopology::triangles;
+    constexpr unsigned width=at1_geometry::WorldModelMeshes::capacity,edits=48;
+
+    const auto build=[&](unsigned base) {
+        Batch::Draws draws;
+        for(unsigned row=0;row<width;++row) {
+            auto part=std::make_shared<scene_source::WorldDraw>();
+            part->resource=1;part->lifetime=1;part->instance=base+row;
+            part->geometry=std::make_shared<const scene_source::WorldGeometry>(mesh);
+            part->source.version=scene_source::qmap_version;part->source.kind=scene_source::qmap_quad;
+            part->source.camera=camera;
+            draws.push_back(std::move(part));
+        }
+        return std::make_shared<const Batch>(std::move(draws));
+    };
+    auto first=build(1);
+    auto second=build(width+1);
+    assert(submit(ee,0,first,camera,1));
+    for(unsigned i=1;i<=edits;++i) {
+        auto updated=first->draws();
+        auto row=std::make_shared<scene_source::WorldDraw>(*updated.back());
+        auto material=std::make_shared<scene_source::WorldMaterial>();
+        material->revision=1000+i;
+        row->material=std::move(material);
+        updated.back()=std::move(row);
+        first=std::make_shared<const Batch>(std::move(updated),first.get());
+        assert(submit(ee,0,first,camera,i+1));
+    }
+    assert(submit(ee,0,second,camera,edits+2));
+    // A new geometry version remains publishable with both prior sets pinned.
+    auto updated=first->draws();
+    auto row=std::make_shared<scene_source::WorldDraw>(*updated.back());
+    const auto final_geometry=std::make_shared<const scene_source::WorldGeometry>(mesh);
+    row->geometry=final_geometry;
+    updated.back()=std::move(row);
+    const auto replacement=std::make_shared<const Batch>(std::move(updated),first.get());
+    first.reset();
+    second.reset();
+    ring.flush();
+
+    std::promise<void> started;
+    auto next=std::async(std::launch::async,[&] {
+        queue::role()=queue::Role::Emulation;
+        started.set_value();
+        const auto accepted=submit(ee,0,replacement,camera,edits+3);
+        ring.flush();
+        return accepted;
+    });
+    started.get_future().wait();
+    assert(next.wait_for(std::chrono::seconds(2))==std::future_status::ready);
+    assert(next.get());
+    while(ps2::renderer::render_pending(false,{},1000)==Rendered::busy) {}
+    assert(ring.empty() && gpu::retained_draws.size()==std::size_t(width)*(edits+3));
+    for(unsigned frame=1;frame<=edits+3;++frame)for(unsigned row=0;row<width;++row) {
+        const auto index=(frame-1)*width+row;
+        const std::array<std::uint64_t,3> expected{
+            1+row+(frame==edits+2 ? width : 0),camera.sample,frame};
+        const auto revision=row==width-1 && frame>1 && frame!=edits+2 ?
+            1000+std::min(frame-1,edits) : 0;
+        assert(gpu::retained_draws[index]==expected && gpu::retained_material_versions[index]==revision);
+    }
+    assert(gpu::drawn.geometry==final_geometry);
+}
+
+void retained_with_pending_direct_block() {
+    using Meshes=at1_geometry::WorldModelMeshes;
+    using Model=at1_geometry::WorldModelBatch;
+    using Retained=at1_geometry::WorldBatchLease;
+    auto &ring=queue::render();
+    ring.start(16);queue::role()=queue::Role::Emulation;
+    scene_source::Camera camera;
+    camera.identity=7;camera.generation=3;camera.sample=19;
+    scene_source::WorldGeometry mesh;
+    mesh.revision=1;mesh.count=3;mesh.topology=scene_source::WorldTopology::triangles;
+    const auto geometry=[&] {return std::make_shared<const scene_source::WorldGeometry>(mesh);};
+    using Draw=scene_source::WorldDraw;
+    const auto create=[&](unsigned first,unsigned count) {
+        Retained::Draws draws;
+        for(unsigned i=0;i<count;++i) {
+            auto row=std::make_shared<Draw>();
+            row->instance=row->resource=first+i;row->lifetime=1;row->geometry=geometry();
+            row->source.version=scene_source::qmap_version;row->source.kind=scene_source::qmap_quad;
+            row->source.camera=camera;
+            draws.push_back(std::move(row));
+        }
+        return std::make_shared<const Retained>(std::move(draws));
+    };
+    auto shared=geometry();
+    auto block=std::make_shared<const Meshes>(0,1,std::vector<Meshes::Mesh>{{700,shared,0}});
+    Model direct{block,2,0,0,camera,{},{}};
+    direct.append(0,{},{});
+    const auto row=std::make_shared<const Draw>(direct[0]);
+    auto alias=std::make_shared<const Retained>(Retained::Draws{row},nullptr,block);
+    auto wrong=std::make_shared<Draw>(*row);wrong->geometry=geometry();
+    try { (void)Retained(Retained::Draws{wrong},alias.get(),block);assert(false); }
+    catch(const std::invalid_argument &) {}
+
+    const auto post=at1_geometry::world_retained_submit.load();
+    gpu::observe_retained=true;
+    gpu::observe_direct_on_retained=true;
+    assert(post(ee,0,create(1,256),camera,1));
+    assert(post(ee,0,create(257,255),camera,2));
+    assert(at1_geometry::world_batch_submit.load()(ee,0,std::move(direct)));
+    ring.flush();
+    const auto drain=[&] {while(ps2::renderer::render_pending(false,{},1000)==Rendered::busy) {}};
+    const auto launch=[&](const std::shared_ptr<const Retained> &draws,unsigned frame) {
+        return std::async(std::launch::async,[&,draws,frame] {
+            queue::role()=queue::Role::Emulation;
+            const auto admitted=post(ee,0,draws,camera,frame);
+            ring.flush();
+            return admitted;
+        });
+    };
+    auto using_existing=launch(alias,4);
+    assert(using_existing.wait_for(std::chrono::seconds(2))==std::future_status::ready && using_existing.get());
+
+    auto cold=create(900,1);
+    const auto unqueued=std::make_shared<const Meshes>(899,1,
+        std::vector<Meshes::Mesh>{{900,cold->draws().front()->geometry,0}});
+    auto fresh=launch(std::make_shared<const Retained>(cold->draws(),nullptr,unqueued),5);
+    assert(fresh.wait_for(std::chrono::seconds(2))==std::future_status::ready);
+    drain();
+    assert(fresh.get());
+    drain();
+    assert(ring.empty() && gpu::retained_draws.size()==514);
+    assert(gpu::retained_draws[511][0]==row->instance && gpu::retained_draws[512][0]==row->instance);
+    assert(gpu::retained_draws[512][2]==4 && gpu::retained_draws[513][0]==900 && gpu::retained_draws[513][2]==5);
 }
 
 void actor_placements() {
@@ -1054,6 +1980,360 @@ void actor_placements() {
     assert(!submit(ee,0,roster,camera,92,pose) && recorded.size()==4);
     assert(at1_geometry::world_placement_batch_submit.load()(ee,0,roster,camera,93));
     assert(gpu::drawn.tint==second->tint && gpu::drawn.source.anchor==second->source.anchor && recorded.size()==4);
+}
+
+void shared_placement_inputs() {
+    auto &ring=queue::render();
+    ring.start(4,true);
+    queue::role()=queue::Role::Emulation;
+    auto geometry=std::make_shared<scene_source::WorldGeometry>();
+    geometry->revision=1;geometry->count=3;
+    geometry->topology=scene_source::WorldTopology::triangles;
+    scene_source::WorldDraw part;
+    part.resource=1;part.instance=21;part.lifetime=1;part.geometry=geometry;
+    part.source.version=scene_source::qmap_version;part.source.kind=scene_source::actor_strip;
+    part.image_source=image_a;part.tex0=tex0;
+    part.actor_opacity=96;
+    auto first=std::make_shared<const scene_source::WorldDraw>(part);
+    part.instance=22;part.actor_opacity=60;
+    auto second=std::make_shared<const scene_source::WorldDraw>(part);
+    auto roster=std::make_shared<const at1_geometry::WorldPlacementRoster>(
+        at1_geometry::WorldPlacementRoster{first,second});
+    std::weak_ptr<const at1_geometry::WorldPlacementRoster> roster_owner=roster;
+    scene_source::Camera sample;
+    sample.identity=2;sample.generation=3;sample.sample=4;
+    auto camera=std::make_shared<const scene_source::Camera>(sample);
+    scene_source::WorldActorPose pose;
+    pose.anchor={5,6,7,1};
+    pose.billboard={{{1,0,0,0},{0,1,0,0},{0,0,1,0}}};
+    pose.rgba=0x7f102030u;
+    gpu::observe_retained=true;
+    constexpr unsigned count=600;
+    // Each of these alone exceeds the old 512 per-run credit limit.
+    // The renderer is stopped throughout publication. 600 immutable roster
+    // versions share the same two parts and the same underlying mesh. Their
+    // detached camera values do not require a separate EE history budget.
+    for(unsigned i=0;i<count;++i) {
+        sample.sample=4+i;
+        sample.view[3][0]=float(i)*.25f;
+        const auto view=std::make_shared<const scene_source::Camera>(sample);
+        pose.anchor[0]=float(i);
+        const auto wrapper=i ? std::make_shared<const at1_geometry::WorldPlacementRoster>(*roster) : roster;
+        assert(at1_geometry::world_actor_submit.load()(ee,0,wrapper,view,i+100,pose));
+        assert(at1_geometry::world_placement_batch_submit.load()(ee,0,wrapper,view,i+100));
+        assert(at1_geometry::world_placement_submit.load()(ee,0,first,view,false));
+    }
+    roster.reset();
+    assert(!roster_owner.expired() && gpu::retained_draws.empty());
+    ring.flush();
+    while(ps2::renderer::render_pending(false,{},1000)==Rendered::busy) {}
+    assert(ring.empty() && roster_owner.expired());
+    assert(gpu::actor_draws.size()==count*2 && gpu::retained_draws.size()==count*5);
+    for(unsigned i=0;i<count;++i) {
+        const auto sample=4u+i;
+        for(unsigned j=0;j<4;++j) {
+            const std::array<std::uint64_t,3> expected{21u+j%2,sample,i+100u};
+            assert(gpu::retained_draws[i*5+j]==expected);
+        }
+        const std::array<std::uint64_t,3> single{21,sample,sample};
+        assert(gpu::retained_draws[i*5+4]==single);
+        for(unsigned j=0;j<5;++j) {
+            const auto &state=gpu::retained_cameras[i*5+j];
+            assert(state && state->camera && !state->camera_updates &&
+                   state->camera->end_sample()==sample &&
+                   state->camera->endpoint().view[3][0]==float(i)*.25f);
+        }
+        for(unsigned j=0;j<2;++j) {
+            const auto &draw=gpu::actor_draws[2*i+j];
+            assert(draw.source.anchor[0]==float(i) && draw.frame==i+100 &&
+                   draw.geometry==geometry && draw.source.camera.sample==sample);
+        }
+    }
+
+    // A non-directory room range retains immutable geometry independently
+    // of texture edits. 600 distinct binding tables must fit while the
+    // renderer is stopped, and each draw must use exactly its own table.
+    queue::role()=queue::Role::Emulation;
+    using Roster=at1_geometry::WorldRoomRoster;
+    std::vector<scene_source::RoomPlacement> placements(2);
+    placements[0].instance=80;placements[1].instance=81;
+    placements[1].binding=1;
+    auto room=std::make_shared<Roster>();
+    room->room=std::make_shared<const scene_source::RoomVisibility>(std::move(placements));
+    room->bindings.push_back(Roster::Binding{10,{},{}});
+    room->bindings.push_back(Roster::Binding{20,{},{}});
+    std::weak_ptr<const Roster> room_owner=room;
+    for(unsigned i=0;i<count;++i) {
+        scene_source::WorldRoomView view{};
+        auto table=i ? std::make_shared<Roster>(*room) : room;
+        if(i)table->bindings[1]->tex0=20+i;
+        view.visibility=table->room;view.fog=float(i);
+        assert(at1_geometry::world_room_submit.load()(ee,{},0,table,camera,0,2,view));
+    }
+    const auto visibility=room->room;
+    room.reset();
+    assert(!room_owner.expired() && gpu::room_draws.empty());
+    ring.flush();
+    while(ps2::renderer::render_pending(false,{},1000)==Rendered::busy) {}
+    assert(ring.empty() && room_owner.expired() && gpu::room_draws.size()==2*count);
+    for(unsigned i=0;i<count;++i)for(unsigned j=0;j<2;++j) {
+        const auto &draw=gpu::room_draws[i*2+j];
+        assert(draw.instance==80+j && draw.segment_member==j && draw.tex0==(j ? 20+i : 10) &&
+               draw.camera==4 && draw.fog==float(i));
+    }
+
+    // Every placement author carries the complete initial matrix. Recycle
+    // registrations while graphics is stopped, including one real successor
+    // whose curve must remain readable after its slot has been reclaimed.
+    queue::role()=queue::Role::Emulation;
+    reset_source_timeline(fixture_frame);
+    gpu::retained_draws.clear();
+    gpu::retained_cameras.clear();
+    gpu::room_draws.clear();
+    roster=std::make_shared<const at1_geometry::WorldPlacementRoster>(
+        at1_geometry::WorldPlacementRoster{first,second});
+    room=std::make_shared<Roster>();
+    room->room=visibility;
+    room->bindings={Roster::Binding{10,{},{}},Roster::Binding{20,{},{}}};
+    const auto submit_part=at1_geometry::world_placement_submit.load();
+    const auto submit_run=at1_geometry::world_placement_batch_submit.load();
+    const auto submit_actor=at1_geometry::world_actor_submit.load();
+    const auto submit_room=at1_geometry::world_room_submit.load();
+    std::vector<scene_source::Camera> originals;
+    scene_source::Camera successor;
+    scene_source::Matrix matrix{};
+    for(unsigned i=0;i<540;++i) {
+        ++fixture_frame;
+        matrix[3][0]=float(i);
+        const auto context=0x2000+unsigned(i%17);
+        const auto key=*field_camera::hold_matrices(context,matrix,{});
+        originals.push_back(key);
+        const auto lease=std::make_shared<const scene_source::Camera>(key);
+        scene_source::WorldRoomView aperture{};
+        aperture.visibility=room->room;aperture.fog=float(i);
+        assert(submit_actor(ee,0,roster,lease,fixture_frame,pose));
+        assert(submit_run(ee,0,roster,lease,fixture_frame));
+        assert(submit_part(ee,0,first,lease,false));
+        assert(submit_part(ee,0,first,lease,true));
+        assert(submit_part(ee,0,second,lease,true));
+        assert(submit_room(ee,{},0,room,lease,0,2,aperture));
+        if(!i) {
+            ++fixture_frame;
+            matrix[3][0]=42.f;
+            successor=*field_camera::hold_matrices(context,matrix,{});
+        }
+    }
+    assert(gpu::retained_cameras.empty());
+    ring.flush();
+    while(ps2::renderer::render_pending(false,{},0)==Rendered::busy) {}
+    constexpr std::array<std::uint64_t,9> order{21,22,21,22,21,21,22,80,81};
+    assert(ring.empty() && gpu::retained_cameras.size()==originals.size()*order.size());
+    assert(gpu::room_draws.size()==2*originals.size());
+    for(unsigned i=0;i<originals.size();++i) {
+        for(unsigned j=0;j<order.size();++j) {
+            const auto idx=i*order.size()+j;
+            const auto &state=gpu::retained_cameras[idx];
+            const auto &expected=i ? originals[i] : successor;
+            scene_source::Camera sampled;
+            assert(gpu::retained_draws[idx][0]==order[j] && state && state->camera &&
+                   state->camera->endpoint()==originals[i]);
+            assert(visual_state::evaluate_camera(sampled,*state,expected.time.time_ns+1) && sampled==expected);
+        }
+        assert(gpu::room_draws[2*i].fog==float(i) && gpu::room_draws[2*i+1].tex0==20);
+    }
+    // A 600-mesh roster overlaps its successor in 598 meshes. Queue both
+    // and a disjoint roster before consuming any rows.
+    queue::role()=queue::Role::Emulation;
+    gpu::retained_draws.clear();
+    auto big=std::make_shared<at1_geometry::WorldPlacementRoster>();
+    const auto new_mesh=[&](unsigned id) {
+        auto row=std::make_shared<scene_source::WorldDraw>(*first);
+        row->instance=id;
+        row->geometry=std::make_shared<const scene_source::WorldGeometry>(*geometry);
+        return row;
+    };
+    for(unsigned i=0;i<600;++i)big->push_back(new_mesh(3000+i));
+    auto overlapping=std::make_shared<at1_geometry::WorldPlacementRoster>(big->begin()+2,big->end());
+    overlapping->push_back(new_mesh(3600));
+    overlapping->push_back(new_mesh(3601));
+    const auto extra=std::make_shared<const at1_geometry::WorldPlacementRoster>(
+        at1_geometry::WorldPlacementRoster{new_mesh(3602)});
+    assert(submit_run(ee,0,big,camera,2500));
+    ring.flush();
+    std::promise<void> issued;
+    auto next=std::async(std::launch::async,[&] {
+        queue::role()=queue::Role::Emulation;
+        issued.set_value();
+        assert(submit_actor(ee,0,overlapping,camera,2501,pose));
+        assert(submit_run(ee,0,extra,camera,2502));
+        ring.flush();
+    });
+    issued.get_future().wait();
+    assert(next.wait_for(std::chrono::seconds(2))==std::future_status::ready);
+    next.get();
+    while(ps2::renderer::render_pending(false,{},1000)==Rendered::busy) {}
+    assert(gpu::retained_draws.size()==1201 && ring.empty());
+    for(unsigned i=0;i<600;++i) {
+        assert(gpu::retained_draws[i][0]==3000+i && gpu::retained_draws[i][2]==2500);
+        assert(gpu::retained_draws[600+i][0]==3002+i && gpu::retained_draws[600+i][2]==2501);
+    }
+    assert(gpu::retained_draws.back()[0]==3602 && gpu::retained_draws.back()[2]==2502);
+
+    // A tail owning one more distinct mesh publishes before any prefix is drawn.
+    queue::role()=queue::Role::Emulation;
+    gpu::retained_draws.clear();
+    const auto fresh=[&](unsigned id) {
+        auto draw=std::make_shared<scene_source::WorldDraw>(*first);
+        draw->instance=id;
+        draw->geometry=std::make_shared<const scene_source::WorldGeometry>(*geometry);
+        return std::shared_ptr<const scene_source::WorldDraw>(std::move(draw));
+    };
+    for(unsigned i=0;i<256;++i) {
+        const auto lease=std::make_shared<const at1_geometry::WorldPlacementRoster>(
+            at1_geometry::WorldPlacementRoster{fresh(2*i+1000),fresh(2*i+1001)});
+        assert(submit_run(ee,0,lease,camera,2000+i));
+    }
+    ring.flush();
+    const auto tail=std::make_shared<const at1_geometry::WorldPlacementRoster>(
+        at1_geometry::WorldPlacementRoster{fresh(1512)});
+    std::promise<void> started;
+    auto producer=std::async(std::launch::async,[&] {
+        queue::role()=queue::Role::Emulation;
+        started.set_value();
+        const auto accepted=submit_run(ee,0,tail,camera,2256);
+        ring.flush();
+        return accepted;
+    });
+    started.get_future().wait();
+    assert(producer.wait_for(std::chrono::seconds(2))==std::future_status::ready);
+    assert(producer.get());
+    while(ps2::renderer::render_pending(false,{},1000)==Rendered::busy) {}
+    assert(ring.empty() && gpu::retained_draws.size()==513);
+    for(unsigned i=0;i<513;++i) {
+        const std::array<std::uint64_t,3> expected{1000u+i,4,2000u+i/2};
+        assert(gpu::retained_draws[i]==expected);
+    }
+
+}
+
+void shared_open_placement_runs() {
+    auto &ring=queue::render();
+    ring.start(4,true);
+    queue::role()=queue::Role::Emulation;
+    auto geometry=std::make_shared<scene_source::WorldGeometry>();
+    geometry->revision=1;geometry->count=3;
+    geometry->topology=scene_source::WorldTopology::triangles;
+    scene_source::WorldDraw part;
+    part.resource=1;part.instance=21;part.lifetime=1;part.geometry=geometry;
+    part.source.version=scene_source::qmap_version;part.source.kind=scene_source::actor_strip;
+    part.image_source=image_a;part.tex0=tex0;
+    const auto first=std::make_shared<const scene_source::WorldDraw>(part);
+    part.instance=22;
+    const auto second=std::make_shared<const scene_source::WorldDraw>(part);
+    part.instance=23;
+    const auto third=std::make_shared<const scene_source::WorldDraw>(part);
+    part.instance=24;
+    const auto alternate=std::make_shared<const scene_source::WorldDraw>(part);
+    scene_source::Camera sample;
+    sample.identity=2;sample.generation=3;sample.sample=4;
+    const auto camera=std::make_shared<const scene_source::Camera>(sample);
+    const auto submit=at1_geometry::world_ordered_part_submit.load();
+    const auto finish=at1_geometry::finish_world_placements.load();
+    gpu::observe_retained=true;
+    constexpr unsigned count=600;
+    const auto start=ring.producer_position();
+    // Every run has the same immutable prefix, with occasional suffix edits.
+    // The old opaque credit could admit only 512 runs without a consumer.
+    ring.hold();
+    for(unsigned i=0;i<count;++i) {
+        assert(submit(ee,7,first,camera,i+100));
+        assert(submit(ee,7,second,camera,i+100));
+        assert(submit(ee,7,i%13 ? third : alternate,camera,i+100));
+        finish();
+    }
+    assert(ring.producer_position()-start==count && gpu::retained_draws.empty());
+    ring.flush();
+    while(ps2::renderer::render_pending(false,{},1000)==Rendered::busy) {}
+    assert(ring.empty() && gpu::retained_draws.size()==count*3);
+    for(unsigned i=0;i<count;++i) {
+        const std::array<std::uint64_t,3> one{21,4,i+100};
+        const std::array<std::uint64_t,3> two{22,4,i+100};
+        const std::array<std::uint64_t,3> three{i%13 ? 23u : 24u,4,i+100};
+        assert(gpu::retained_draws[i*3]==one && gpu::retained_draws[i*3+1]==two &&
+               gpu::retained_draws[i*3+2]==three);
+    }
+
+    // More than 512 distinct placements and materials share a single mesh.
+    // The stopped renderer cannot retire credits before these all publish;
+    // pruning the source index cannot discard a live material.
+    queue::role()=queue::Role::Emulation;
+    ring.hold();
+    std::weak_ptr<const scene_source::WorldMaterial> first_material;
+    for(unsigned i=0;i<count;++i) {
+        part.instance=2000+i;
+        auto material=std::make_shared<scene_source::WorldMaterial>();
+        material->revision=3000+i;
+        part.material=std::move(material);
+        if(!i)first_material=part.material;
+        assert(submit(ee,8,std::make_shared<const scene_source::WorldDraw>(part),camera,1600+i));
+        finish();
+    }
+    part.material.reset();
+    assert(gpu::retained_draws.size()==count*3 && !first_material.expired());
+    ring.flush();
+    while(ps2::renderer::render_pending(false,{},1000)==Rendered::busy) {}
+    assert(ring.empty() && gpu::retained_draws.size()==count*4 && first_material.expired());
+    for(unsigned i=0;i<count;++i) {
+        const std::array<std::uint64_t,3> expected{2000u+i,4,1600u+i};
+        assert(gpu::retained_draws[count*3+i]==expected && gpu::retained_material_versions[count*3+i]==3000+i);
+    }
+
+    // Append two independent meshes to the same open tail after 511 other meshes.
+    // Their source frame is shared, so the ordered tail remains a single marker.
+    queue::role()=queue::Role::Emulation;
+    ring.hold();
+    for(unsigned i=0;i<512;++i) {
+        part.instance=1000+i;
+        part.geometry=std::make_shared<scene_source::WorldGeometry>(*geometry);
+        auto input=std::make_shared<const scene_source::WorldDraw>(part);
+        assert(submit(ee,8,input,camera,900+i));
+        if(i!=511)finish();
+    }
+    part.instance=1512;
+    part.geometry=std::make_shared<scene_source::WorldGeometry>(*geometry);
+    auto extra_material=std::make_shared<scene_source::WorldMaterial>();
+    extra_material->revision=4001;
+    part.material=std::move(extra_material);
+    std::weak_ptr<const scene_source::WorldMaterial> last_material=part.material;
+    auto extra=std::make_shared<const scene_source::WorldDraw>(part);
+    part.material.reset();
+    const auto before=ring.producer_position();
+    std::promise<void> started;
+    auto producer=std::async(std::launch::async,[&] {
+        queue::role()=queue::Role::Emulation;
+        started.set_value();
+        const auto accepted=submit(ee,8,extra,camera,1411);
+        extra.reset();
+        finish();
+        ring.flush();
+        return accepted;
+    });
+    started.get_future().wait();
+    assert(producer.wait_for(std::chrono::seconds(2))==std::future_status::ready);
+    assert(producer.get());
+    assert(ring.producer_position()==before && !last_material.expired());
+    while(ps2::renderer::render_pending(false,{},1000)==Rendered::busy) {}
+    assert(ring.empty() && gpu::retained_draws.size()==count*4+513);
+    assert(gpu::retained_material_versions.back()==4001);
+    gpu::drawn.material.reset(); // the test painter keeps its last draw for inspection
+    assert(!last_material.expired()); // source-side cache owns the recent two-part schedule
+    queue::role()=queue::Role::Emulation;
+    at1_geometry::world_retire.load()(1,1);
+    assert(last_material.expired());
+    for(unsigned i=0;i<513;++i) {
+        const std::array<std::uint64_t,3> expected{1000u+i,4,900u+std::min(i,511u)};
+        assert(gpu::retained_draws[count*4+i]==expected);
+    }
 }
 
 void saved_state() {
@@ -1112,22 +2392,34 @@ void check_inline_screen_atlas();
 int main(int argc,char **argv) {
     assert(argc==2);
     ps2::renderer::init();
+#ifdef AT1_RETAIL_EFFECT_LEAF
+    if(std::string_view(argv[1])=="retail-effect") {retail_effect_batch();return 0;}
+#endif
     if (std::string_view(argv[1])=="matrix-cameras") {matrix_camera_residency();return 0;}
     if (std::string_view(argv[1])=="model-resources") {model_resource_accounting();return 0;}
     if (std::string_view(argv[1])=="model") {model_batch_contract();return 0;}
     if (std::string_view(argv[1])=="retained") {retained_versions(false);return 0;}
+    if (std::string_view(argv[1])=="retained-edits") {retained_parameter_edits();return 0;}
+    if (std::string_view(argv[1])=="retained-direct") {retained_with_pending_direct_block();return 0;}
     if (std::string_view(argv[1])=="retained-camera") {retained_versions(true);return 0;}
     if (std::string_view(argv[1])=="room") {room_ranges();return 0;}
+    if (std::string_view(argv[1])=="placement-inputs") {shared_placement_inputs();return 0;}
+    if (std::string_view(argv[1])=="placement-runs") {shared_open_placement_runs();return 0;}
     if (std::string_view(argv[1])=="ink") {check_shared_ui_ink();return 0;}
+    if (std::string_view(argv[1])=="effects") {queued_effects();return 0;}
     if (std::string_view(argv[1])=="capture") {queued_capture();return 0;}
+    if (std::string_view(argv[1])=="capture-ram") {queued_capture_ram();return 0;}
     if (std::string_view(argv[1])=="masked") {masked_material(false);masked_material(true);return 0;}
     if (std::string_view(argv[1])=="images") {queued_images();return 0;}
+    if (std::string_view(argv[1])=="world-journal") {owned_world_journal();return 0;}
+    if (std::string_view(argv[1])=="dialogue-journal") {owned_dialogue_edges();return 0;}
     if (std::string_view(argv[1])=="inline") {check_inline_screen_and_numbers();return 0;}
     if (std::string_view(argv[1])=="atlas") {check_inline_screen_atlas();return 0;}
     if (std::string_view(argv[1])=="fan") {check_queued_screen_fan();return 0;}
     if (std::string_view(argv[1])=="queue") {check_queued_battle_draws();return 0;}
     if (std::string_view(argv[1])=="numbers") {check_battle_number_materials();return 0;}
     if (std::string_view(argv[1])=="screen") {check_screen_source();return 0;}
+    if (std::string_view(argv[1])=="stalled-presentation") {stalled_presentation();return 0;}
     if (std::string_view(argv[1])=="edges") {saturated_source_edges();return 0;}
     if (std::string_view(argv[1])=="blank") {blank_sources();return 0;}
     display_control();offscreen();materials();actor_placements();saved_state();source_frames(argv[1]);

@@ -72,7 +72,7 @@ def movie_source(tmp_path_factory):
     return binary,elf
 
 
-@pytest.mark.parametrize('case',['ordinary','alternate','geometry','lifetime','yield','restore','guards','subtitle','lifecycle'])
+@pytest.mark.parametrize('case',['ordinary','alternate','geometry','lifetime','yield','restore','guards','subtitle','lifecycle','deferred-pixels'])
 def test_source_movie_images(movie_source,case):
     binary,elf=movie_source
     result=subprocess.run([binary,elf,case],capture_output=True,text=True,timeout=45,

@@ -43,7 +43,7 @@ inline unsigned long long frame() noexcept {
 template<class T> inline T read(std::uint32_t address) noexcept {
     T value{};
     // Observe plain EE RAM only. No MMIO, memory aliases or faulting guest reads.
-    if (address <= kRamSize-sizeof(T)) std::memcpy(&value, PS2_RAM+address, sizeof(T));
+    if (address <= kRamSize-sizeof(T)) std::memcpy(&value, ram_access_range(address,sizeof(T)), sizeof(T));
     return value;
 }
 

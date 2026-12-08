@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <atomic>
 #include "at1_room_visibility.hpp"
+#include "at1_source_ram_view.hpp"
 #include "ps2/ram_address.hpp"
 #include "scene_registry_revision.hpp"
 #include <bit>
@@ -83,7 +84,6 @@ public:
           camera(view),model(pose),animation(std::move(clip)) {}
     bool uses(const std::shared_ptr<const WorldModelMeshes> &block) const noexcept {return meshes_==block;}
     unsigned size() const noexcept {return meshes_ ? count_ : 0;}
-    const auto &mesh_block() const noexcept {return meshes_;}
     bool has_geometry() const noexcept {return geometry_;}
     bool has_material_only() const noexcept {return material_only_;}
     const std::vector<Span> &spans() const noexcept {return spans_;}
@@ -144,21 +144,34 @@ inline std::atomic<WorldBatchSubmit> world_batch_submit{};
 class WorldBatchLease {
 public:
     using Draws=std::vector<std::shared_ptr<const scene_source::WorldDraw>>;
-    explicit WorldBatchLease(Draws draws) : draws_(seal_model_block(std::move(draws))) {
-        for(const auto &draw:draws_) {
+    explicit WorldBatchLease(Draws draws,const WorldBatchLease *previous=nullptr,
+                             std::shared_ptr<const WorldModelMeshes> mesh_block={})
+        : draws_(seal_model_block(std::move(draws))),mesh_block_(mesh_block) {
+        const bool prior_valid=previous && previous->draws_.size()==draws_.size() &&
+            previous->mesh_block_.lock()==mesh_block;
+        for(std::size_t i=0;i<draws_.size();++i) {
+            const auto &draw=draws_[i];
+            if(prior_valid && previous->draws_[i]==draw)continue;
             if(!draw || !scene_source::valid(*draw))throw std::invalid_argument("invalid retained World batch");
-            if(draw->program || draw->material)++parameter_rows_;
-            if(draw->animation)has_animation_=true;
+            if(mesh_block && draw->geometry) {
+                // A row declared to derive from a Shape block must name its exact mesh.
+                const auto ordinal=std::uint32_t(draw->instance);
+                if(ordinal<=mesh_block->first || ordinal-1-mesh_block->first>=mesh_block->rows.size() ||
+                   draw->lifetime!=mesh_block->lifetime)
+                    throw std::invalid_argument("retained World row has no matching mesh block");
+                const auto &mesh=mesh_block->rows[ordinal-1-mesh_block->first];
+                if(mesh.resource!=draw->resource || mesh.geometry!=draw->geometry)
+                    throw std::invalid_argument("retained World row has different mesh backing");
+            }
         }
     }
     const Draws &draws() const noexcept {return draws_;}
-    unsigned parameter_rows() const noexcept {return parameter_rows_;}
-    bool has_animation() const noexcept {return has_animation_;}
 private:
     Draws draws_;
-    unsigned parameter_rows_{};
-    bool has_animation_{};
+    // Validation provenance only. Each row already owns its actual mesh.
+    std::weak_ptr<const WorldModelMeshes> mesh_block_;
 };
+
 using WorldRetainedSubmit=bool (*)(Cpu &,unsigned,const std::shared_ptr<const WorldBatchLease> &,
                                    const scene_source::Camera &,std::uint64_t frame);
 inline std::atomic<WorldRetainedSubmit> world_retained_submit{};
@@ -188,6 +201,7 @@ struct WorldRoomRoster {
         std::uint64_t tex0;
         scene_source::ImageSource image;
         scene_source::PaletteSource palette;
+        bool operator==(const Binding &) const =default;
     };
     std::shared_ptr<const scene_source::RoomVisibility> room;
     std::vector<std::optional<Binding>> bindings;
@@ -647,10 +661,10 @@ public:
         view.material_variants.emplace_back(parent,merged);
         return merged;
     }
-    template<class Read,class Decode>
-    std::shared_ptr<const scene_source::WorldGeometry> get(
-            std::uint32_t source,unsigned bytes,Read &&read,Decode &&decode) {
-        const auto lease=source_view(source,bytes,key<GeometryView>()).first;
+    template<class Read,class Resolve>
+    std::shared_ptr<const scene_source::WorldGeometry> get_geometry(
+            std::uint32_t source,unsigned bytes,Read &&read,Resolve &&resolve,std::uint64_t context=0) {
+        const auto lease=source_view(source,bytes,key<GeometryView>(context)).first;
         if(!lease)return {};
         auto &view=*lease;
         if(!view.dirty() && view.geometry)return view.geometry;
@@ -659,13 +673,22 @@ public:
         if(view.geometry && view.matches(input)) {
             view.mark_clean();return view.geometry;
         }
-        auto geometry=std::make_shared<scene_source::WorldGeometry>();
-        if(!decode(*geometry,input))return {};
-        geometry->revision=++revision_;
-        if(!scene_source::valid(*geometry))return {};
+        auto geometry=resolve(input);
+        if(!geometry || !scene_source::valid(*geometry))return {};
         view.source.assign(input.begin(),input.end());
         view.geometry=std::move(geometry);view.mark_clean();
         return view.geometry;
+    }
+    template<class Read,class Decode>
+    std::shared_ptr<const scene_source::WorldGeometry> get(
+            std::uint32_t source,unsigned bytes,Read &&read,Decode &&decode) {
+        return get_geometry(source,bytes,std::forward<Read>(read),[&](auto input)
+                ->std::shared_ptr<const scene_source::WorldGeometry> {
+            auto geometry=std::make_shared<scene_source::WorldGeometry>();
+            if(!decode(*geometry,input))return {};
+            geometry->revision=next_revision();
+            return geometry;
+        });
     }
 private:
     std::pair<View *,std::uint64_t> source_view(std::uint32_t source,unsigned bytes,ViewKey id) {
@@ -756,10 +779,10 @@ inline void world_resource_written(std::uint32_t address,unsigned bytes) {
 // The SDK free owner supplies the actual chunk extent before coalescing.
 // Native meshes are retired with that allocation, including same-address
 // reuse whose source bytes happen to be identical.
-inline void world_allocation_freed(std::uint32_t allocation,std::span<const std::uint8_t> ram) noexcept {
+inline void world_allocation_freed(std::uint32_t allocation,::at1::source_ui::SourceRamView ram) {
     const auto address=ram_address::offset(allocation);
     if(address==ram_address::kSize || address<8 || address>ram.size() || ram.size()-address<4)return;
-    std::uint32_t bytes;std::memcpy(&bytes,ram.data()+address-4,4);bytes&=~1u;
+    const auto bytes=ram.u32(address-4)&~1u;
     if(bytes<8 || bytes>ram.size()-(address-8))return;
     ram_revision::written(address-8,bytes);
     world_resources.release(address-8,bytes);

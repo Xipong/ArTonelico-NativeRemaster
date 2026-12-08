@@ -1,6 +1,7 @@
 #pragma once
 
 #include "at1_field_grid.hpp"
+#include "at1_source_ram_view.hpp"
 #include "ps2/fpu.hpp"
 
 #include <bit>
@@ -12,7 +13,7 @@
 namespace at1::field_grid {
 
 inline constexpr std::uint32_t kActiveField = 0xD088A0;
-using Bytes = std::span<const std::uint8_t>;
+using Bytes = ::at1::source_ui::SourceRamView;
 
 struct Plane { double y, dx, dz; };
 
@@ -82,7 +83,7 @@ struct Cell {
 };
 
 struct Source {
-    const std::uint8_t* ram{};
+    const void* ram{};
     std::uint32_t header{}, cells{};
     bool operator==(const Source&) const = default;
 };
@@ -98,8 +99,7 @@ namespace collision_source {
 }
 
 [[nodiscard]] inline std::uint32_t read32(Bytes ram, std::size_t address) {
-    return std::uint32_t(ram[address]) | (std::uint32_t(ram[address + 1]) << 8) |
-           (std::uint32_t(ram[address + 2]) << 16) | (std::uint32_t(ram[address + 3]) << 24);
+    return ram.u32(static_cast<std::uint32_t>(address));
 }
 
 [[nodiscard]] inline Source identify(Bytes ram, std::uint32_t map) {
@@ -108,8 +108,8 @@ namespace collision_source {
     const auto cells = read32(ram, map + 12);
     const auto size = 8u * ((header >> 16) & 255u) * (header >> 24);
     if ((header & 0xFFFFu) == 0xFFFFu || !size || !cells || (cells & 3u) ||
-        !has(ram, cells, size) || overlaps(cells, size, map, 20)) return {ram.data(), header, 0};
-    return {ram.data(), header, cells};
+        !has(ram, cells, size) || overlaps(cells, size, map, 20)) return {ram.identity(), header, 0};
+    return {ram.identity(), header, cells};
 }
 
 } // namespace collision_source

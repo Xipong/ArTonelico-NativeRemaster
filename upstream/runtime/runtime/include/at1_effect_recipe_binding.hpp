@@ -58,9 +58,12 @@ using PlainResult = BoundResult<recipe::PlainInput>;
 using LayeredResult = BoundResult<recipe::LayeredInput>;
 
 namespace detail {
+inline bool valid_ram(std::uint64_t address,std::size_t size) noexcept {
+    return address && address<kRamSize && size && size<=kRamSize-address;
+}
 inline std::span<const std::uint8_t> ram(std::uint64_t address, std::size_t size) noexcept {
-    if (!address || address >= kRamSize || size > kRamSize-address) return {};
-    return {PS2_RAM+address,size};
+    if(!valid_ram(address,size))return {};
+    return {ram_access_range(static_cast<std::uint32_t>(address),size),size};
 }
 
 template<class T> inline T read(std::uint64_t address) noexcept {
@@ -115,14 +118,14 @@ class HseMotionActors {
         const auto pool=read<std::uint32_t>(pool_slot);
         const auto start=std::uint64_t(pool)+effect_offset;
         if (!pool || effect<start || effect>=start+count*effect_size ||
-            (effect-start)%effect_size || ram(effect,effect_size).empty()) return {};
+            (effect-start)%effect_size || !valid_ram(effect,effect_size)) return {};
         return static_cast<unsigned>((effect-start)/effect_size);
     }
     static Binding binding(std::uint32_t effect,std::uint32_t owner,
                            std::uint32_t resolved_registry=0) noexcept {
         const auto pool=read<std::uint32_t>(pool_slot);
         if (!pool || owner<pool || (owner-pool)%owner_size || (owner-pool)/owner_size>=100 ||
-            ram(owner,owner_size).empty() || read<std::uint8_t>(owner+26)!=1 ||
+            !valid_ram(owner,owner_size) || read<std::uint8_t>(owner+26)!=1 ||
             !(read<std::uint64_t>(owner+4208)&(1ull<<40)) || read<std::uint32_t>(owner+3812)!=effect ||
             !(read<std::uint64_t>(effect+256)&256)) return {};
         const auto actor=owner+32;
@@ -181,7 +184,7 @@ public:
     }
     std::uint64_t identity(std::uint32_t effect,std::uint32_t actor,std::uint32_t owner,
                            std::uint32_t registry) {
-        if(!machine_ || ram(effect,effect_size).empty() || ram(actor,160).empty() || !owner ||
+        if(!machine_ || !valid_ram(effect,effect_size) || !valid_ram(actor,160) || !owner ||
            read<std::uint32_t>(effect+8)!=actor ||
            !(read<std::uint64_t>(effect+256)&256))return 0;
         const Binding current{effect,owner,actor,read<std::uint32_t>(actor+8),registry,read<std::uint16_t>(actor+122)};
@@ -251,7 +254,7 @@ struct Resources {
         const auto n=read<std::uint16_t>(owner+16);
         const auto arena=read<std::uint32_t>(owner+8), allocations=read<std::uint32_t>(owner+12);
         if (animation<0 || animation>=n || n>49 || (arena&15) || (allocations&15) ||
-            ram(table,n*20u).empty() || ram(arena,n*648u).empty() || ram(allocations,n*4u).empty()) return false;
+            !valid_ram(table,n*20u) || !valid_ram(arena,n*648u) || !valid_ram(allocations,n*4u)) return false;
         const auto descriptor=table+20u*animation,row=arena+648u*animation;
         const auto start=read<std::uint32_t>(std::uint64_t(allocations)+4u*animation);
         const auto desc=resources.get_object<Descriptor>(descriptor,20,[&]{return ram(descriptor,20);},
@@ -430,7 +433,7 @@ template<Author Kind> inline auto bind_author(const Cpu &c, SceneClip scene, con
             constexpr auto context=0x00d01850u;
             const auto owner=detail::read<std::uint32_t>(sp);
             const auto read_matrix=[&](std::uint32_t address,auto &out) {
-                if(detail::ram(address,64).empty())return false;
+                if(!detail::valid_ram(address,64))return false;
                 for(unsigned col=0;col<4;++col)for(unsigned row=0;row<4;++row) {
                     const auto value=detail::read<float>(address+16*col+4*row);
                     if(!std::isfinite(value))return false;
@@ -446,13 +449,13 @@ template<Author Kind> inline auto bind_author(const Cpu &c, SceneClip scene, con
             if(caller==0x1db8e8) {
                 // 1db56c builds identity camera-local axes and V*owner+48;
                 // no inverse/fitted chart is needed to recover its source.
-                if(detail::ram(owner,2064).empty() || detail::read<std::uint32_t>(owner+180)!=effect)
+                if(!detail::valid_ram(owner,2064) || detail::read<std::uint32_t>(owner+180)!=effect)
                     return reject(Refusal::projection);
                 anchor=owner+48;
             } else {
                 // 1302e4's two authored billboard kinds preserve their exact
                 // basis and choose the live world anchor before V*anchor.
-                if(detail::ram(owner,4224).empty() || detail::read<std::uint32_t>(owner+3812)!=effect)
+                if(!detail::valid_ram(owner,4224) || detail::read<std::uint32_t>(owner+3812)!=effect)
                     return reject(Refusal::projection);
                 const auto kind=detail::read<std::uint8_t>(owner+26);
                 if(kind!=1 && kind!=4)return reject(Refusal::projection);
@@ -470,7 +473,7 @@ template<Author Kind> inline auto bind_author(const Cpu &c, SceneClip scene, con
             if (motion) source.hse_motion=motion->current(effect,actor,res.table,res.resource_id,resolved_registry);
             constexpr auto context=0x00d01850u;
             std::array<std::uint8_t,64> stored{};
-            if (!detail::copy(context+208,stored) || detail::ram(context+1156,4).empty())
+            if (!detail::copy(context+208,stored) || !detail::valid_ram(context+1156,4))
                 return reject(Refusal::projection);
             recipe::Source::HseProjection projection{};
             for (unsigned col=0;col<4;++col) for (unsigned row=0;row<4;++row) {

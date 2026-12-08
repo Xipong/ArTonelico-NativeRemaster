@@ -33,7 +33,7 @@ std::size_t next_poll_state{}, retained_polls{};
 void snapshot(HandleSnapshot &out, std::uint32_t address) {
     out.address = address;
     out.valid = address && !(address & 3) && address <= kRamSize-out.raw.size();
-    if (out.valid) std::memcpy(out.raw.data(), PS2_RAM+address, out.raw.size());
+    if (out.valid) std::memcpy(out.raw.data(), ram_access_range(address, out.raw.size()), out.raw.size());
 }
 enum class TracePhase { game, entry, result };
 enum class PollValue { none, scalar, sample_count, time };
@@ -94,7 +94,7 @@ bool omit_poll(const Cpu &c, const TracePoint &point) {
     args[0] = c.r[point.handle_register()].w[0];
     key.handle_readable = args[0] && !(args[0]&3) &&
         args[0] <= kRamSize-HandleSnapshot{}.raw.size();
-    if (key.handle_readable) key.status = PS2_RAM[args[0]+1];
+    if (key.handle_readable) key.status = *ram_access_range(args[0]+1, 1);
     std::array<std::uint32_t, 2> value{};
     if (point.value == PollValue::time) {
         // The real wrapper saves its output arguments in s1/s2. Raw a0/a1/a2

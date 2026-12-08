@@ -118,20 +118,24 @@ struct Segment {
         }
     }
 
-    void refresh(Roster &next,unsigned binding,bool available) const {
+    void refresh(std::shared_ptr<Roster> &edit,unsigned binding,bool available) const {
         const auto &source=textures[binding];
         const bool missing=!available;
         if(source.unavailable!=missing) {
             source.unavailable=missing;
             for(auto member:source.members)pending_textures.set(member,missing);
         }
-        if(!available) {
-            next.bindings[binding].reset();
-            return;
+        std::optional<Roster::Binding> next;
+        if(available) {
+            const auto tex0=ld64(source.texture+32);
+            next=Roster::Binding{tex0,at1_texture_manager::image_source(source.texture),
+                                 at1_texture_manager::palette_source(source.texture,tex0)};
         }
-        const auto tex0=ld64(source.texture+32);
-        next.bindings[binding]=Roster::Binding{tex0,at1_texture_manager::image_source(source.texture),
-                                                at1_texture_manager::palette_source(source.texture,tex0)};
+        // Dirty is only a request to resample. Equal operands need neither a
+        // new immutable roster nor a matching rebind on the render queue.
+        if((edit ? edit->bindings[binding] : draws->bindings[binding])==next)return;
+        if(!edit)edit=std::make_shared<Roster>(*draws);
+        edit->bindings[binding]=std::move(next);
     }
 
     const std::shared_ptr<const Roster> &bind(Cpu &c,unsigned display,unsigned first) const {
@@ -145,15 +149,14 @@ struct Segment {
             edit->bindings.resize(textures.size());
             reset_bindings=false;
             for(unsigned i=0;i<textures.size();++i) {
-                refresh(*edit,i,ready(textures[i].texture));
+                refresh(edit,i,ready(textures[i].texture));
                 textures[i].dirty=false;
             }
             changed.clear();
             device=next_device;
         } else if(!changed.empty()) {
-            edit=std::make_shared<Roster>(*draws);
             for(auto i:changed) {
-                refresh(*edit,i,ready(textures[i].texture));
+                refresh(edit,i,ready(textures[i].texture));
                 textures[i].dirty=false;
             }
             changed.clear();
@@ -170,8 +173,7 @@ struct Segment {
                 at1_texture_manager::ensure(c,texture,true,bank,display);
                 st16(texture+306,bank);
             }
-            if(!edit)edit=std::make_shared<Roster>(*draws);
-            refresh(*edit,binding,true);
+            refresh(edit,binding,true);
         }
         if(edit)draws=std::move(edit);
         return draws;
@@ -221,7 +223,7 @@ inline std::optional<PlacedTile> ordinary(unsigned slot,unsigned kind,unsigned m
     if(ld16(texture+82)!=1 || ld16(texture+16)>1 || (ld64(texture+32)&(1ull<<55)))return {};
 
     auto geometry=std::make_shared<scene_source::WorldGeometry>();
-    decode(*geometry,kind,PS2_RAM+mesh);
+    decode(*geometry,kind,ram_access_range(mesh,layout.bytes));
     geometry->revision=1;
     if(!scene_source::valid(*geometry))throw std::runtime_error("invalid room Qmap geometry");
     PlacedTile tile;
@@ -236,12 +238,12 @@ inline std::optional<PlacedTile> ordinary(unsigned slot,unsigned kind,unsigned m
     tile.alternate=kind>=2 && (ld8(mesh+layout.flags)&1u);
     spatial.mesh={scene_source::field_qmap_resource|(std::uint64_t(kind)<<48)|mesh,lifetime,std::move(geometry)};
     spatial.instance=scene_source::field_qmap_resource|slot;
-    std::memcpy(spatial.anchor.data(),PS2_RAM+slot+16,sizeof spatial.anchor);
+    std::memcpy(spatial.anchor.data(),ram_access_range(slot+16,sizeof spatial.anchor),sizeof spatial.anchor);
     if(!scene_source::finite(spatial.anchor))throw std::runtime_error("invalid room Qmap anchor");
     if(kind==4)spatial.alpha=ld8(mesh+25);
     spatial.primitive=unsigned((ld64(layout.tag+16*context)>>47)&0x7ff);
     if(type==50 && ld32(ld32(slot)+12)==50 && handle==ld16(row))
-        if(const auto c=cell(PS2_RAM+row))spatial.atlas_cell=atlas_bounds(*spatial.mesh.geometry,*c,rectangle(kind));
+        if(const auto c=cell(ram_access_range(row,14)))spatial.atlas_cell=atlas_bounds(*spatial.mesh.geometry,*c,rectangle(kind));
     return tile;
 }
 

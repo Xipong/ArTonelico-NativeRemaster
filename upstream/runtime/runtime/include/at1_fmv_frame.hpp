@@ -103,11 +103,12 @@ inline constexpr std::uint32_t current_record = 0x00592ac0, movie_table = 0x0059
 
 // Identify the source stream for subtitle selection. The decoder owns the
 // actual dimensions; unknown records still publish native movie images.
-inline const RetailMovie *supported_movie(std::span<const std::uint8_t> ram,
-                                           std::uint32_t loop, std::uint32_t object, std::uint32_t poll) {
+template<class Read>
+inline const RetailMovie *supported_movie(Read read, std::uint32_t loop,
+                                           std::uint32_t object, std::uint32_t poll) {
     const auto word = [&](std::uint32_t addr) {
         std::uint32_t v{};
-        if (addr <= ram.size() && 4 <= ram.size()-addr) std::memcpy(&v,ram.data()+addr,4);
+        if (const auto bytes=read(addr,4);bytes.size()==4)std::memcpy(&v,bytes.data(),4);
         return v;
     };
     unsigned id;
@@ -128,9 +129,10 @@ inline const RetailMovie *supported_movie(std::span<const std::uint8_t> ram,
     const auto name=movie->path;
     const auto options=(unsigned(movie->loop)<<16)|(unsigned(movie->alternate_audio)<<8);
     if (word(record)!=name_addr || word(record+4)!=options ||
-        word(record+8)!=scale_bits || word(record+12)!=scale_bits ||
-        name_addr >= ram.size() || name.size() >= ram.size()-name_addr ||
-        std::memcmp(ram.data()+name_addr,name.data(),name.size()) || ram[name_addr+name.size()]) return nullptr;
+        word(record+8)!=scale_bits || word(record+12)!=scale_bits) return nullptr;
+    const auto path=read(name_addr,name.size()+1);
+    if(path.size()!=name.size()+1 || path.back() ||
+       std::memcmp(path.data(),name.data(),name.size()))return nullptr;
     return movie;
 }
 

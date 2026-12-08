@@ -4,7 +4,7 @@
 #include <limits>
 namespace ps2::at1_items_target {
 namespace {
-using Ram=std::span<const std::uint8_t>;
+using Ram=SourceRamView;
 bool fits(Ram r,unsigned p,unsigned n){return p<=r.size()&&n<=r.size()-p;}
 unsigned h(Ram r,unsigned p){return r[p]|unsigned(r[p+1])<<8;}
 int sh(Ram r,unsigned p){return static_cast<std::int16_t>(h(r,p));}
@@ -30,7 +30,7 @@ bool state(Ram r,Binding b,Snapshot&out){
  for(unsigned i=0;i<8;++i){
   auto &v=out.cards[i];const auto c=g+16+i*5360;
   v.actor=sh(r,c+112);v.visible=r[c+13];v.enabled=r[s+selector_ordinal(i)];v.opacity=r[c+40];v.x=w(r,c+52);v.y=w(r,c+56);
-  std::copy_n(r.begin()+c+212,48,v.descriptor.begin());
+  std::ranges::copy(r.read(c+212,48),v.descriptor.begin());
   if(v.visible&&v.actor>=0&&(sh(r,c+104)!=0||w(r,c+212)!=0x411020||h(r,c+224)!=14||w(r,c+228)!=192||w(r,c+232)!=94))return false;
  }
  return true;

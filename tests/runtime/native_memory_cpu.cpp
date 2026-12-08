@@ -69,6 +69,14 @@ int main(int argc,char**argv){try{
  check(native_entries>=cases);
  Cpu c{};c.budget=100;c.r[7].d[0]=0x1a00000;c.r[6].d[0]=1024;std::memset(&c.r[8],0xa5,16);
  auto valid=c;check(at1_native_memory::fill_blocks(c)>0);
+ constexpr unsigned deferred_pixel=0x1b00000;
+ bool materialized=false;
+ defer_ram_write(deferred_pixel,1,[&](std::uint8_t *bytes){*bytes=0x71;materialized=true;});
+ c=valid;const auto filled=at1_native_memory::fill_blocks(c)*32;
+ check(filled>0 && !materialized);
+ check(std::all_of(g_ram+valid.r[7].w[0],g_ram+valid.r[7].w[0]+filled,
+                   [](std::uint8_t byte){return byte==0xa5;}));
+ check(ld8(deferred_pixel)==0x71 && materialized);
  for(unsigned fault=1;fault<9;++fault){c=valid;auto code=g_ram[0x3d5bb8];
 
   if(fault==1)c.budget=6;

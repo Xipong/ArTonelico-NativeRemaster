@@ -112,7 +112,7 @@ Update refresh() {
     bytes[1] = static_cast<std::uint8_t>(active_low >> 8);
     std::ranges::copy(pad.axes, bytes.begin() + 2);
     for (unsigned i = 0; i < 12; ++i) bytes[6 + i] = pad.pressure(i);
-    if (!std::ranges::equal(bytes, std::span{PS2_RAM + report, bytes.size()}))
+    if (!std::ranges::equal(bytes, std::span{ram_access_range(report,bytes.size()), bytes.size()}))
         copy_to_ram(report, bytes.data(), bytes.size());
     if (!ld32(report_size)) st32(report_size, bytes.size());
     return Update::sample;

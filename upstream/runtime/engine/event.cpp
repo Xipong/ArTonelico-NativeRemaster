@@ -75,17 +75,16 @@ Script parse(std::span<const std::uint8_t> bytes) {
     return script;
 }
 
-std::optional<LabelIndex> index_labels(std::span<const std::uint8_t> program,
-                                      std::span<const std::uint8_t> opcode_widths) {
-    const auto word_count = program.size() / 4;
-    if (!word_count || program.size() % 4 || word_count > std::numeric_limits<std::uint32_t>::max() ||
-        opcode_widths.size() != opcode_width_entries * 4)
+namespace {
+template<class Word>
+std::optional<LabelIndex> scan_labels(std::uint32_t word_count, const Word &word,
+                                     std::span<const std::uint8_t> opcode_widths) {
+    if (!word_count || opcode_widths.size() != opcode_width_entries * 4)
         return std::nullopt;
 
     LabelIndex result{};
     result.entries.fill(0xffffffffu);
-    const auto word = [&](std::size_t index) { return little_endian_word(program.data() + index * 4); };
-    for (std::size_t index = 0; index < word_count;) {
+    for (std::uint32_t index = 0; index < word_count;) {
         const auto code = word(index);
         if (code == stream_end) {
             result.words = static_cast<std::uint32_t>(index + 1);
@@ -112,23 +111,54 @@ std::optional<LabelIndex> index_labels(std::span<const std::uint8_t> program,
     return std::nullopt;
 }
 
-std::optional<VariableBindings> bind_variables(std::span<const std::uint8_t> program) {
-    const auto word_count = program.size() / 4;
-    if (program.size() % 4 || word_count > std::numeric_limits<std::uint32_t>::max())
-        return std::nullopt;
-
+template<class Word>
+std::optional<VariableBindings> scan_variables(std::uint32_t word_count, const Word &word) {
     VariableBindings result{};
     for (std::uint32_t i = 0; i < word_count; ++i) {
-        const auto word = little_endian_word(program.data() + std::size_t(i) * 4);
-        if (word == stream_end) {
+        const auto value = word(i);
+        if (value == stream_end) {
             result.words = i + 1;
             return result;
         }
-        const auto slot = word - first_variable;
+        const auto slot = value - first_variable;
         if (slot < variable_slots)
             result.uses.push_back({i, static_cast<std::uint8_t>(slot)});
     }
     return std::nullopt;
+}
+
+template<class Word>
+std::optional<Program> decode_words(std::uint32_t count, const Word &word,
+                                    std::span<const std::uint8_t> opcode_widths) {
+    auto labels = scan_labels(count,word,opcode_widths);
+    if (!labels) return std::nullopt;
+    auto variables = scan_variables(labels->words,word);
+    if (!variables) return std::nullopt;
+
+    Program result{*labels, std::move(*variables), {}};
+    result.instructions.reserve(labels->commands + 1);
+    for (std::uint32_t at = 0; at < labels->words;) {
+        const auto opcode = word(at) - opcode_base;
+        const auto width = at + 1 == labels->words ? 1u : little_endian_word(opcode_widths.data() + opcode * 4);
+        if (width > std::numeric_limits<std::uint8_t>::max()) return std::nullopt;
+        Command command{at, {}, static_cast<std::uint16_t>(opcode), static_cast<std::uint8_t>(width),
+                        command_kind(opcode)};
+        if (command.kind != CommandKind::effect)
+            for (unsigned i = 0; i < command.operands.size() && i + 1 < width; ++i)
+                command.operands[i] = word(at + 1 + i);
+        result.instructions.push_back(command);
+        at += width;
+    }
+    return result;
+}
+
+bool valid_words(std::span<const std::uint8_t> program) {
+    return program.size()%4==0 && program.size()/4<=std::numeric_limits<std::uint32_t>::max();
+}
+
+auto byte_reader(std::span<const std::uint8_t> program) {
+    return [program](std::uint32_t i) {return little_endian_word(program.data()+std::size_t(i)*4);};
+}
 }
 
 std::size_t Program::command_index(std::uint32_t word) const {
@@ -139,28 +169,32 @@ std::size_t Program::command_index(std::uint32_t word) const {
     return static_cast<std::size_t>(it - instructions.begin());
 }
 
+std::optional<LabelIndex> index_labels(std::span<const std::uint8_t> program,
+                                      std::span<const std::uint8_t> opcode_widths) {
+    if(!valid_words(program))return std::nullopt;
+    return scan_labels(static_cast<std::uint32_t>(program.size()/4),byte_reader(program),opcode_widths);
+}
+std::optional<VariableBindings> bind_variables(std::span<const std::uint8_t> program) {
+    if(!valid_words(program))return std::nullopt;
+    return scan_variables(static_cast<std::uint32_t>(program.size()/4),byte_reader(program));
+}
 std::optional<Program> decode_embedded(std::span<const std::uint8_t> program,
                                        std::span<const std::uint8_t> opcode_widths) {
-    auto labels = index_labels(program, opcode_widths);
-    if (!labels) return std::nullopt;
-    auto variables = bind_variables(program.first(std::size_t(labels->words) * 4));
-    if (!variables) return std::nullopt;
+    if(!valid_words(program))return std::nullopt;
+    return decode_words(static_cast<std::uint32_t>(program.size()/4),byte_reader(program),opcode_widths);
+}
 
-    Program result{*labels, std::move(*variables), {}};
-    result.instructions.reserve(labels->commands + 1);
-    for (std::uint32_t at = 0; at < labels->words;) {
-        const auto opcode = little_endian_word(program.data() + std::size_t(at) * 4) - opcode_base;
-        const auto width = at + 1 == labels->words ? 1u : little_endian_word(opcode_widths.data() + opcode * 4);
-        if (width > std::numeric_limits<std::uint8_t>::max()) return std::nullopt;
-        Command command{at, {}, static_cast<std::uint16_t>(opcode), static_cast<std::uint8_t>(width),
-                        command_kind(opcode)};
-        if (command.kind != CommandKind::effect)
-            for (unsigned i = 0; i < command.operands.size() && i + 1 < width; ++i)
-                command.operands[i] = little_endian_word(program.data() + std::size_t(at + 1 + i) * 4);
-        result.instructions.push_back(command);
-        at += width;
-    }
-    return result;
+std::optional<LabelIndex> index_labels(WordSource program, std::span<const std::uint8_t> opcode_widths) {
+    if(!program.read)return std::nullopt;
+    return scan_labels(program.count,program,opcode_widths);
+}
+std::optional<VariableBindings> bind_variables(WordSource program) {
+    if(!program.read)return std::nullopt;
+    return scan_variables(program.count,program);
+}
+std::optional<Program> decode_embedded(WordSource program,std::span<const std::uint8_t> opcode_widths) {
+    if(!program.read)return std::nullopt;
+    return decode_words(program.count,program,opcode_widths);
 }
 
 Program decode(std::span<const std::uint8_t> program, std::span<const std::uint8_t> opcode_widths) {

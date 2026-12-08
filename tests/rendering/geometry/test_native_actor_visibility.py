@@ -139,8 +139,8 @@ def test_original_actor_visibility_and_packets(tmp_path):
                          '    ps2::at1_actor_projection::release(c);\n'
                          '    goto L_00128740;\nL_00128740:\n')
                 if name == 'resident_effect':
-                    assert 'L_00128740:\n' + effects.BATTLE_BODY_FINISH in rest
-                    body += effects.BATTLE_BODY_FINISH
+                    assert 'L_00128740:\n' + effects.BATTLE_BODY_RETURN in rest
+                    body += effects.BATTLE_BODY_RETURN
             body += '    return;\n'
         body = re.sub(r'\[\[clang::musttail\]\] return unit_(\w+)\(c, (\d+)u, depth\);',
                       lambda m: 'goto ' + entries[m[1], int(m[2])] + ';', body)

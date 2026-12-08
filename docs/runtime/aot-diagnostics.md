@@ -73,3 +73,11 @@ The movie checkpoint regression runs PLAYER twice with `AT1_RETAIL_PLAYER`,
 that save and compares both captured RGB frames at EE 9720 and 9727 with
 continuous play. The test creates separate temporary user directories and copies
 the input state and card. [Checkpoint test](../../tests/runtime/test_player_checkpoint.py).
+
+Для проверки ожидающего чтения с начала заставки задайте `AT1_RETAIL_PLAYER`,
+`AT1_INSTALLED_GAME_DATA` и `AT1_QA_CARD`. На проверенном маршруте SHA-256
+карты — `82e0082b453f5e2caa173c8dfa70f5f57ff0c4235ad15a795c027593401b4f5b`.
+Тест `test_opening_read_survives_successive_machine_restores` сохраняет первый
+запрос на 365 секторов в кадре 103. Из него создаются ещё два полных состояния
+в кадрах 104 и 105. Все три перезапуска сверяют изображения кадров 107 и 150
+и число тактов EE в кадре 150 с непрерывным запуском.

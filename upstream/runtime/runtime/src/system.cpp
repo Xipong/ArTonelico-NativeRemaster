@@ -24,6 +24,7 @@
 #include "at1_card_service.hpp"
 #include "at1_native_controller.hpp"
 #include "at1_movie_file.hpp"
+#include "at1_movie_read_source.hpp"
 #include "dmac.hpp"
 #include "graphics_sync.hpp"
 #include "vif.hpp"
@@ -42,6 +43,8 @@
 #include "kernel.hpp"
 #include "dispatch_cache.hpp"
 #include "load_stats.hpp"
+#include "replay_digest.hpp"
+#include "replay_journal.hpp"
 #include "ps2/generated.hpp"
 #include "ps2/memory.hpp"
 #include "ps2/os.hpp"
@@ -56,6 +59,7 @@
 #include "at1_native_resources.hpp"
 #include "at1_native_effect_assets.hpp"
 #include "at1_desktop_pointer.hpp"
+#include "at1_guest_source_ram.hpp"
 #include "ps2/native_pointer.hpp"
 #include "../../host/desktop_pointer.hpp"
 
@@ -68,6 +72,7 @@
 #endif
 #include <atomic>
 #include <cctype>
+#include <cerrno>
 #include <chrono>
 #include <cstdio>
 #include <cstring>
@@ -93,8 +98,9 @@ Options g_options;
 
 void native_pointer_submitted(std::uint64_t frame,bool viewport_matches,unsigned playout_ticks) {
     auto &pointer = at1_desktop_pointer::session();
-    pointer.on_frame_submitted({g_ram, kRamSize},frame,viewport_matches,playout_ticks);
-    pointer.frame_boundary({g_ram, kRamSize});
+    const auto ram=guest_source_ram();
+    pointer.on_frame_submitted(ram,frame,viewport_matches,playout_ticks);
+    pointer.frame_boundary(ram);
 }
 void native_pointer_presented(std::uint64_t source, bool success, bool source_viewport_matches,
                               desktop_input::GeometryReceipt geometry) {
@@ -121,7 +127,7 @@ void pads_hook(PadSample (&pads)[2], unsigned &apply);
 void frame_check();
 bool vblank_tick();
 void service();
-void finish();
+bool finish();
 void on_present(const renderer::DisplayPicture &picture);
 bool read_whole(const std::filesystem::path &file, std::vector<std::uint8_t> &out);
 std::string card_note(const std::filesystem::path &state_file);
@@ -312,15 +318,8 @@ void time_frames() {
     if (!spec) return;
     static const std::uint64_t from = std::strtoull(spec, nullptr, 10);
     static const std::uint64_t count = std::strchr(spec, ',') ? std::strtoull(std::strchr(spec, ',') + 1, nullptr, 10) : 500;
-    static std::chrono::steady_clock::time_point start;
-    if (g_frames == from) {
-        renderer::flush_and_wait();
-        start = std::chrono::steady_clock::now();
-    } else if (g_frames == from + count) {
-        renderer::flush_and_wait();
-        const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
-        std::fprintf(stderr, "[time] frames %llu-%llu: %.2f ms per frame\n", static_cast<unsigned long long>(from), static_cast<unsigned long long>(from + count), ms / static_cast<double>(count));
-    }
+    if(count && (g_frames==from || (g_frames>from && g_frames-from==count)))
+        renderer::profile_frame_boundary(from,g_frames);
 }
 
 // PS2_TRACK=address,length (hex, bytes of main memory): at every frame print the words of that range that changed since the
@@ -455,16 +454,18 @@ void vblank() {
         else for (const std::uint32_t base : aot_capture.bases) {
             constexpr std::uint32_t unit = 0x4000u, cap = 0x400000u;
             std::uint32_t size = 0;
-            while (size < cap && base + size + unit <= kRamSize &&
-                   std::any_of(g_ram + base + size, g_ram + base + size + unit,
-                               [](std::uint8_t byte) { return byte != 0; })) size += unit;
+            while (size < cap && base + size + unit <= kRamSize) {
+                const auto *block = ram_access_range(base + size, unit);
+                if (std::none_of(block, block + unit, [](std::uint8_t byte) { return byte != 0; })) break;
+                size += unit;
+            }
             if (!size) continue;
             char filename[80];
             std::snprintf(filename, sizeof filename, "frame_%010llu_%08X.bin",
                           static_cast<unsigned long long>(g_frames), base);
             const auto path = (std::filesystem::path(aot_capture.dir) / filename).string();
             if (std::FILE *file = os::open(path, "wb")) {
-                const auto written = std::fwrite(g_ram + base, 1, size, file);
+                const auto written = std::fwrite(ram_access_range(base, size), 1, size, file);
                 std::fclose(file);
                 std::fprintf(stderr, "[aot-capture] frame %llu base %08X bytes %u written %zu\n",
                              static_cast<unsigned long long>(g_frames), base, size, written);
@@ -654,8 +655,12 @@ void preflight_state_load(const std::uint8_t *data, std::size_t size) {
 // Only admitted transitions reach this boundary. A later partial restore and
 // its rollback each retire a host generation; guest time never identifies it.
 void retire_native_timeline(bool replacing_elf) {
+    // ELF overlays leave part of guest RAM live. A state reader replaces
+    // its entire image and owns that commit after validating the input.
+    if(replacing_elf)ram_observe_all();
     at1_backdrop_source::retire_capture();
     at1_archive_io::reset();
+    at1_movie_read_source::reset();
     at1_movie_file::reset();
     at1_game_cadence::reset();
     projected_strip::parked.clear();
@@ -676,7 +681,7 @@ void retire_native_timeline(bool replacing_elf) {
     if (replacing_elf) at1_scene_registry::actors.clear();
     scene_source::world_epoch.fetch_add(1,std::memory_order_acq_rel);
     // ELF and state loads may replace RAM without going through guest stores.
-    source_memory_revision::replace_ram(g_ram);
+    source_memory_revision::replace_ram(ram_identity());
     if (replacing_elf) at1_display_source::owner.reset();
     if (replacing_elf) hip_textures::reset();
     hip_scene::reset_source(replacing_elf);
@@ -689,8 +694,14 @@ void retire_native_timeline(bool replacing_elf) {
 
 void machine_state(state::Stream &s) {
     if (const auto *error = timeline_admission_error(TimelineOperation::state)) throw std::runtime_error(error);
-    // A machine without a suspended STQ primitive has the exact v57 layout.
-    // File, quick-state and rollback snapshots share this writer.
+    // Keep older layouts when the corresponding continuation is absent.
+    if (s.saving() && s.format_version == state::movie_source_request_version &&
+        !at1_movie_file::has_source_files() && !at1_movie_read_source::busy())
+        s.format_version = state::archive_read_clock_version;
+    if(s.saving() && s.format_version==state::archive_read_clock_version && !at1_archive_io::busy())
+        s.format_version=state::movie_read_clock_version;
+    if(s.saving() && s.format_version==state::movie_read_clock_version && !at1_movie_file::has_pending_reads())
+        s.format_version=state::projected_strip_version;
     if(s.saving() && s.format_version==state::projected_strip_version && projected_strip::parked.empty())
         s.format_version=state::image_receipt_version;
     machine_state_prefix(s, true);
@@ -709,7 +720,8 @@ void machine_state(state::Stream &s) {
     // including a later partial-read failure; keep compiled modules available.
     if (s.loading()) invalidate_window_instances();
     s.pod(g_cpu);
-    s.bytes(g_ram, kRamSize);
+    if(s.loading())replace_ram_image([&](auto *ram,auto bytes){s.bytes(ram,bytes);});
+    else s.bytes(ram_access_all(), kRamSize);
     s.bytes(g_spr, kScratchpadSize);
     s.pod(g_base);
     s.pod(g_given);
@@ -745,13 +757,14 @@ void machine_state(state::Stream &s) {
     kernel::validate_projected_strips();
     renderer::state(s,&at1_tim2_transfer::publications(),at1_glyph_cache::matches_saved_image);
     graphics_sync::state(s);
-    iop::state(s);
+    iop::state(s); // Restore the device clock before archive and movie deadlines.
     at1_mono_audio::source_state(s);
     at1_sequence_source::source_state(s);
     sif::state(s);
     at1_archive_io::source_state(s);
     at1_card_service::state(s);
     at1_movie_file::source_state(s);
+    at1_movie_read_source::state(s);
     auto effect=s.saving() ? at1_effect_graph_cut::snapshot(g_cpu) : at1_effect_graph_cut::Snapshot{};
     s.tag("effect-continuation");
     s.pod(effect.active);s.pod(effect.root_sp);s.pod(effect.owner);s.pod(effect.caller);s.pod(effect.guest);
@@ -872,6 +885,10 @@ bool load_elf(std::span<const std::uint8_t> data, std::uint32_t &entry) {
     at1_desktop_pointer::session().cancel();
     if (at1_fastboot::session().phase() != at1_fastboot::Phase::disabled)
         at1_fastboot::session().cancel();
+    // The validated overlay owns these bytes. Only the surviving ranges
+    // can require a capture from the retiring graphics timeline.
+    for(const auto &segment:segments)
+        if(!segment.scratch)ram_overwrite(segment.at,std::max(segment.filesz,segment.memsz));
     retire_native_timeline(true);
     // Instruction RAM changes without FlushCache: discard old window matches.
     invalidate_window_instances();
@@ -1056,13 +1073,17 @@ void core_sample(Who who) {
 
 }
 
-int run() {
+int run() {return run(SessionEnd::retain_ram);}
+
+int run(SessionEnd end) {
     crash::enter_thread(crash::Thread::Game);
     thread_tune(Who::Emulation);
-    at1_effect_graph_cut::cancel();
+    // boot/load already retired the old timeline. A loaded checkpoint can
+    // own a suspended effect whose first resumed leaf still needs its receipt.
     Cpu &c = g_cpu;
     const std::uint64_t started_at = now();  // for the share of waiting loops skipped (hw.cpp)
     if (!g_resumed) set_budget(c, kMaxSlice);
+    time_frames();
     while (!g_halted) {
         core_sample(Who::Emulation);
         if (g_state_request) {
@@ -1101,7 +1122,7 @@ int run() {
             static_cast<unsigned long long>(captions.submitted), static_cast<unsigned long long>(captions.refused),
             static_cast<unsigned long long>(captions.layout_refused));
     }
-    quick::finish();  // bounded shutdown of the quick-file writer
+    const bool quick_files_ok = quick::finish();
     kernel::dump();
     iop::dump();
     sif::dump();
@@ -1116,7 +1137,7 @@ int run() {
     }
     if (const std::string path = os::env("PS2_DUMP"); !path.empty()) {
         if (std::FILE *f = os::open(path, "wb")) {
-            std::fwrite(g_ram, 1, kRamSize, f);
+            std::fwrite(ram_access_all(), 1, kRamSize, f);
             std::fwrite(iop::ram_ptr(0), 1, iop::kRamSize, f);
             std::fwrite(iop::spu2::ram(), 2, 1u << 20, f);
             std::fclose(f);
@@ -1134,7 +1155,12 @@ int run() {
                      100.0 * static_cast<double>(skipped) / static_cast<double>(std::max<std::uint64_t>(now() - started_at, 1)));
     std::fprintf(stderr, "[ee] stopped after %llu frames, %llu cycles: %s\n",
                  static_cast<unsigned long long>(g_frames), static_cast<unsigned long long>(now()), g_halt_reason.c_str());
-    return quick_file_shutdown_failed() ? 2 : 0;
+    // Peeks, explicit dumps and the recorder have observed their own bytes.
+    // A terminal host releases the image. Embedders that retain RAM may
+    // continue to use it after the render pump stops.
+    if(end==SessionEnd::release_ram)ram_overwrite(0,kRamSize);
+    else ram_observe_all();
+    return quick_files_ok ? 0 : 2;
 }
 
 bool display_frame(std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::uint32_t &height) { return renderer::display(rgba, width, height); }

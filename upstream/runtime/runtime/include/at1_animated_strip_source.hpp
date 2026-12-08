@@ -22,10 +22,9 @@ inline void authenticate() {
         return true;
     }());
     static source_memory_revision::CachedCheck check;
-    if(!check.matches(source_memory_revision::revision(PS2_RAM,proof),[=] {
+    if(!check.matches(source_memory_revision::revision(ram_identity(),proof),[=] {
         for(const auto &[first,size,expected]:witnesses) {
-            unsigned hash=2166136261u;
-            for(unsigned i=0;i<size;++i)hash=(hash^PS2_RAM[first+i])*16777619u;
+            unsigned hash=ram_source_hash(first,size);
             if(hash!=expected)return false;
         }
         return true;
@@ -79,11 +78,10 @@ inline void clipped(Cpu &c,bool value) {
     else st32(frame(c,emit_at),!value);
 }
 inline screen_source::Vertex read(const Cpu &c,unsigned index) {
-    const auto at=slot(c,index);screen_source::Vertex out;
-    out.x=ld32(at);out.y=ld32(at+4);out.z=ld32(at+8);out.rgba=ld32(at+12);
-    out.u=ld32(at+16);out.v=ld32(at+20);out.s=std::bit_cast<float>(ld32(at+24));
-    out.t=std::bit_cast<float>(ld32(at+28));out.q=std::bit_cast<float>(ld32(at+32));out.fog=ld32(at+36);
-    return out;
+    std::array<std::uint32_t,vertex_words> words;
+    std::memcpy(words.data(),ram_access_range(slot(c,index),sizeof(words)),sizeof(words));
+    return {words[0],words[1],words[2],words[3],words[4],words[5],std::bit_cast<float>(words[6]),
+        std::bit_cast<float>(words[7]),std::bit_cast<float>(words[8]),std::uint8_t(words[9])};
 }
 inline screen_source::Draw make(unsigned index) {
     screen_source::Draw draw;draw.topology=scene_source::WorldTopology::triangles;draw.count=3;
@@ -102,8 +100,10 @@ inline void complete(Cpu &c) {
         draw.vertices[0]=read(c,count&1u);draw.vertices[1]=read(c,(count&1u)^1u);draw.vertices[2]=read(c,2);
         publish(c,draw);
     }
-    if(count)for(unsigned i=0;i<vertex_words;++i)st32(slot(c,0)+4*i,ld32(slot(c,1)+4*i));
-    for(unsigned i=0;i<vertex_words;++i)st32(slot(c,1)+4*i,ld32(slot(c,2)+4*i));
+    constexpr auto bytes=vertex_words*4;
+    const auto history=frame(c,vertices_at,3*bytes);
+    if(count)move_ram(history,history+bytes,2*bytes);
+    else move_ram(history+bytes,history+2*bytes,bytes);
     st32(frame(c,count_at),count+1);
 }
 // The deferred source keeps two completed vertices per object for its real
@@ -118,10 +118,17 @@ inline screen_source::Vertex source_vertex(unsigned at) {
 inline void retained_strip(Cpu &c) {
     authenticate();const auto first=address(c.r[16].w[0],128),next=address(ld32(first+16),128);
     const std::array<unsigned,4> records{first+32,first+80,next+32,next+80};
-    auto draw=make(c.r[18].w[0]);std::array<screen_source::Vertex,4> vertices;
-    for(unsigned i=0;i<4;++i)vertices[i]=source_vertex(records[i]);
-    for(unsigned i=2;i<4;++i)if(!(ld32(records[i]+44)&32768u)) {
-        draw.vertices[0]=vertices[i-2+(i&1u)];draw.vertices[1]=vertices[i-1-(i&1u)];draw.vertices[2]=vertices[i];
+    const bool first_triangle=!(ld32(records[2]+44)&32768u);
+    const bool second_triangle=!(ld32(records[3]+44)&32768u);
+    if(!first_triangle && !second_triangle)return;
+    auto draw=make(c.r[18].w[0]);
+    const auto left=source_vertex(records[1]),right=source_vertex(records[2]);
+    if(first_triangle) {
+        draw.vertices[0]=source_vertex(records[0]);draw.vertices[1]=left;draw.vertices[2]=right;
+        publish(c,draw);
+    }
+    if(second_triangle) {
+        draw.vertices[0]=right;draw.vertices[1]=left;draw.vertices[2]=source_vertex(records[3]);
         publish(c,draw);
     }
 }

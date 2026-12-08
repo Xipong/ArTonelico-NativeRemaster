@@ -88,21 +88,24 @@ inline bool apply(std::span<std::uint8_t> frame, unsigned selector, const Packag
     }
     return true;
 }
-inline bool draw_source(std::span<std::uint8_t> ram, unsigned sp, unsigned rgb, const Package &pack) {
-    if (!pack.valid || ram.size()!=kRamSize || sp>ram.size()-132 || (sp&15u) ||
-        // 134040 saved ra, 134B6C saved ra, 134C34 saved ra from save owner.
-        u32(ram.data()+sp+80)!=0x134b98 || u32(ram.data()+sp+104)!=0x134c94 ||
-        u32(ram.data()+sp+128)!=0x30bfcc) return false;
-    const auto selector=u32(ram.data()+0xc3ee20), resident=u32(ram.data()+0xc3ee24),
-               picture_size=u32(ram.data()+0xa7d630), backing=u32(ram.data()+0x58e058);
-    if (selector!=resident || selector<6 || selector>8 ||
-        u32(ram.data()+0xa7d628)!=width || u32(ram.data()+0xa7d62c)!=height || picture_size!=1 ||
-        !backing || backing>ram.size()-0x6b640-bytes || rgb!=backing+0x6b640) return false;
-    return apply(ram.subspan(rgb,bytes),selector,pack);
+inline bool draw_source(unsigned sp,unsigned rgb,const Package &pack) {
+    if (!pack.valid || sp>kRamSize-132 || (sp&15u)) return false;
+    const auto read=[](unsigned address) {return u32(ram_access_range(address,4));};
+    // Authenticate the saved return chain before observing resource fields.
+    // In particular, a different packer caller need not join any GPU readback.
+    if(read(sp+80)!=0x134b98 || read(sp+104)!=0x134c94 || read(sp+128)!=0x30bfcc) return false;
+    const auto selector=read(0xc3ee20);
+    if(selector<6 || selector>8 || read(0xc3ee24)!=selector) return false;
+    if(read(0xa7d628)!=width || read(0xa7d62c)!=height || read(0xa7d630)!=1) return false;
+    constexpr unsigned frame_offset=0x6b640;
+    const auto backing=read(0x58e058);
+    if(!backing || backing>kRamSize-frame_offset-bytes || rgb!=backing+frame_offset) return false;
+    // The full decoded image participates in the original RGB fingerprint.
+    return apply(std::span(ram_access_range(rgb,bytes),bytes),selector,pack);
 }
 inline void before_pack(const Cpu &c) {
     if (c.r[31].w[0]!=0x134248) return;
     static const auto pack=load(os::env("PS2_AT1_SAVE_BG_LOCALE"));
-    if (pack.valid) draw_source(std::span(g_ram,kRamSize),c.r[29].w[0],c.r[23].w[0],pack);
+    if (pack.valid) draw_source(c.r[29].w[0],c.r[23].w[0],pack);
 }
 }

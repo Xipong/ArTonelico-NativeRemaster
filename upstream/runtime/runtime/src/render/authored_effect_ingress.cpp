@@ -12,14 +12,14 @@ namespace {
 using at1_effect_graph_cut::Author;
 at1_effect_recipe_binding::detail::HseMotionActors hse_motion_actors;
 
-template<Author SourceAuthor> bool stage(const Cpu &cpu) noexcept {
+template<Author SourceAuthor> Submission stage(const Cpu &cpu) {
     using namespace at1_effect_recipe_binding;
-    if (!at1_effect_graph_cut::can_begin(cpu,SourceAuthor)) return false;
+    if (!at1_effect_graph_cut::can_begin(cpu,SourceAuthor)) return {};
     const int guest=kernel::current_thread();
-    if (guest<0 || kernel::in_handler()) return false;
+    if (guest<0 || kernel::in_handler()) return {};
     const auto frame=frame_count();
     const auto stamp=renderer::authored_scene::source_stamp(frame);
-    if (!stamp.scene || !stamp.layout || renderer::queue::role()!=renderer::queue::Role::Emulation || !renderer::queue::active()) return false;
+    if (!stamp.scene || !stamp.layout || renderer::queue::role()!=renderer::queue::Role::Emulation || !renderer::queue::active()) return {};
     // Logical projection chart supplied by this authenticated retail camera
     // call family. The painter applies the destination's real aperture and
     // raster dimensions independently. Never infer them from GS VRAM.
@@ -31,12 +31,11 @@ template<Author SourceAuthor> bool stage(const Cpu &cpu) noexcept {
         else if constexpr (SourceAuthor==Author::layered) return bind_layered(cpu,chart,assets::session(),&hse_motion_actors);
         else return bind_wave(cpu,chart,assets::session(),&hse_motion_actors);
     }();
-    if (!bound.value) return false;
+    if (!bound.value) return {};
     bound.value->group.time_ns=scene_source::source_time_ns(ps2::now(),ps2::kEeClock);
     bound.value->group.visual_epoch=scene_source::visual_epoch;
-    if (!renderer::authored_scene::stage_for_cutover(stamp,std::move(bound.value->group))) return false;
-    at1_effect_graph_cut::stage_guest(guest,frame);
-    return true;
+    auto receipt=renderer::authored_scene::publish_for_cutover(stamp,std::move(bound.value->group));
+    return {guest,frame,std::move(receipt)};
 }
 }
 
@@ -44,9 +43,9 @@ void hse_motion(const Cpu &cpu,HseMotionEvent event) noexcept {
     if (hse_motion_actors.synchronize(kernel::current_incarnation().machine)) hse_motion_actors.observe(cpu,event);
 }
 
-bool stage_wave(const Cpu &cpu) noexcept { return stage<Author::wave>(cpu); }
-bool stage_mode5(const Cpu &cpu) noexcept { return stage<Author::mode5>(cpu); }
-bool stage_plain(const Cpu &cpu) noexcept { return stage<Author::plain>(cpu); }
-bool stage_layered(const Cpu &cpu) noexcept { return stage<Author::layered>(cpu); }
+Submission stage_wave(const Cpu &cpu) { return stage<Author::wave>(cpu); }
+Submission stage_mode5(const Cpu &cpu) { return stage<Author::mode5>(cpu); }
+Submission stage_plain(const Cpu &cpu) { return stage<Author::plain>(cpu); }
+Submission stage_layered(const Cpu &cpu) { return stage<Author::layered>(cpu); }
 
 } // namespace ps2::at1_authored_effect_ingress

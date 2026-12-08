@@ -130,11 +130,13 @@ struct Publication {
     bool first_matrix{};
     std::weak_ptr<PendingMatrixCamera> pending_matrix{};
 };
-inline void begin_key(Publication &slot,unsigned context,bool matrices=false) {
-    const bool rebound=slot.context!=context;
-    if(rebound)slot.visual.reset();
+inline void begin_key(Publication &slot,unsigned context,scene_source::VisualTime time,bool matrices=false) {
+    const bool new_timeline=slot.context!=context || slot.visual.resets_on(time);
+    // Closed/discarded channels cannot receive a successor. Borrowed draws
+    // already carry their exact first matrices, so no camera credit is needed.
+    if(new_timeline)slot.visual.reset();
     else if(auto pending=slot.pending_matrix.lock())pending->preserve();
-    slot.first_matrix=matrices && rebound;
+    slot.first_matrix=matrices && !slot.visual.current();
     slot.pending_matrix.reset();
     slot.draw_state.reset();
 }
@@ -197,12 +199,12 @@ inline void publish(const Cpu &cpu,unsigned context,unsigned source,unsigned wor
     if(overlaps(context,1184,source,264) || overlaps(context,1184,world,64) || overlaps(source,264,world,64))return;
     scene_source::Camera value;
     value.identity=(std::uint64_t(context)<<32)|source;
-    std::memcpy(value.view.data(),PS2_RAM+context+80,sizeof value.view);
-    std::memcpy(value.projection.data(),PS2_RAM+context+144,sizeof value.projection);
-    std::memcpy(value.axes.data(),PS2_RAM+world,sizeof value.axes);
-    std::memcpy(value.eye.data(),PS2_RAM+world+48,sizeof value.eye);
-    std::memcpy(value.bias_zoom.data(),PS2_RAM+source+128,8);
-    std::memcpy(&value.bias_zoom[2],PS2_RAM+source+232,4);
+    std::memcpy(value.view.data(),ram_access_range(context+80, sizeof value.view),sizeof value.view);
+    std::memcpy(value.projection.data(),ram_access_range(context+144, sizeof value.projection),sizeof value.projection);
+    std::memcpy(value.axes.data(),ram_access_range(world, sizeof value.axes),sizeof value.axes);
+    std::memcpy(value.eye.data(),ram_access_range(world+48, sizeof value.eye),sizeof value.eye);
+    std::memcpy(value.bias_zoom.data(),ram_access_range(source+128, 8),8);
+    std::memcpy(&value.bias_zoom[2],ram_access_range(source+232, 4),4);
     if(!scene_source::finite(value.view) || !scene_source::finite(value.projection) ||
        !scene_source::finite(value.axes) || !scene_source::finite(value.eye) ||
        !scene_source::finite(value.bias_zoom) || value.eye[3]!=1.f ||
@@ -221,9 +223,10 @@ inline void publish(const Cpu &cpu,unsigned context,unsigned source,unsigned wor
     if(publication_serial==UINT64_MAX)return;
     value.sample=++publication_serial;
     value.time={scene_source::visual_epoch,scene_source::source_time_ns(ps2::now(),kEeClock)};
-    // Rebinding the source within one render context is a discrete camera
-    // event. Keep its preceding coefficients until the new source activates.
-    begin_key(*slot,context);
+    // A scratch focus probe may update the observed field-camera registers,
+    // but it does not replace the authored camera curve or cut its channel.
+    // Preserve a borrowed first key only when a real successor is published.
+    if(write!=CameraWrite::focus_probe || slot->context!=context)begin_key(*slot,context,value.time);
     slot->context=context;slot->source=source;slot->camera=value;slot->lease.reset();
     const auto trace_source=scene_trace::authored_source();
     if(write==CameraWrite::focus_probe) {
@@ -247,8 +250,8 @@ inline Publication *find_publication(unsigned context) noexcept {
     if(!current_epoch() || generation_serial==UINT32_MAX ||
        publication_serial==UINT64_MAX || !span(context,208))return nullptr;
     for(auto &p:cameras) if(p.context==context && p.camera.generation &&
-        !std::memcmp(p.camera.view.data(),PS2_RAM+context+80,sizeof p.camera.view) &&
-        !std::memcmp(p.camera.projection.data(),PS2_RAM+context+144,sizeof p.camera.projection))return &p;
+        !std::memcmp(p.camera.view.data(),ram_access_range(context+80, sizeof p.camera.view),sizeof p.camera.view) &&
+        !std::memcmp(p.camera.projection.data(),ram_access_range(context+144, sizeof p.camera.projection),sizeof p.camera.projection))return &p;
     return nullptr;
 }
 inline const scene_source::Camera *find(unsigned context) noexcept {
@@ -280,10 +283,10 @@ inline void publish_look_at(const Cpu &cpu) noexcept {
        ld64(sp+160)!=0x12c9dcu || !current_epoch())return;
     scene_source::Camera value;
     value.identity=(std::uint64_t(context)<<32)|source;
-    std::memcpy(value.view.data(),PS2_RAM+context+64,sizeof value.view);
-    std::memcpy(value.projection.data(),PS2_RAM+context,sizeof value.projection);
-    std::memcpy(value.axes.data(),PS2_RAM+sp,sizeof value.axes);
-    std::memcpy(value.eye.data(),PS2_RAM+sp+48,sizeof value.eye);
+    std::memcpy(value.view.data(),ram_access_range(context+64, sizeof value.view),sizeof value.view);
+    std::memcpy(value.projection.data(),ram_access_range(context, sizeof value.projection),sizeof value.projection);
+    std::memcpy(value.axes.data(),ram_access_range(sp, sizeof value.axes),sizeof value.axes);
+    std::memcpy(value.eye.data(),ram_access_range(sp+48, sizeof value.eye),sizeof value.eye);
     value.bias_zoom={0,0,1,0};
     if(!scene_source::finite(value.view) || !scene_source::finite(value.projection) ||
        !scene_source::finite(value.axes) || !scene_source::finite(value.eye) ||
@@ -300,7 +303,7 @@ inline void publish_look_at(const Cpu &cpu) noexcept {
     if(publication_serial==UINT64_MAX)return;
     value.sample=++publication_serial;
     value.time={scene_source::visual_epoch,scene_source::source_time_ns(ps2::now(),kEeClock)};
-    begin_key(*slot,context);
+    begin_key(*slot,context,value.time);
     slot->context=context;slot->source=source;slot->camera=value;slot->lease.reset();
     slot->visual.publish(value,false,scene_trace::authored_source());
 }
@@ -314,6 +317,7 @@ inline Publication *hold_matrix_publication(unsigned context,const scene_source:
     if(!context || !current_epoch() || generation_serial==UINT32_MAX ||
        publication_serial==UINT64_MAX)return nullptr;
     for(auto &entry:cameras)if(entry.context==context && !entry.source && entry.camera.generation &&
+        entry.camera.time.epoch==scene_source::visual_epoch &&
         !std::memcmp(entry.camera.view.data(),view.data(),sizeof view) &&
         !std::memcmp(entry.camera.projection.data(),projection.data(),sizeof projection))return &entry;
     if(!scene_source::finite(view) || !scene_source::finite(projection))return nullptr;
@@ -329,7 +333,7 @@ inline Publication *hold_matrix_publication(unsigned context,const scene_source:
     if(!slot)for(auto &entry:cameras)if(!entry.context){slot=&entry;break;}
     if(!slot)slot=&cameras[next++%cameras.size()];
     value.time={scene_source::visual_epoch,scene_source::source_time_ns(ps2::now(),kEeClock)};
-    begin_key(*slot,context,true);
+    begin_key(*slot,context,value.time,true);
     slot->context=context;slot->source=0;slot->camera=value;slot->lease.reset();
     slot->visual.publish(value,true,scene_trace::authored_source());return slot;
 }
@@ -341,8 +345,8 @@ inline const scene_source::Camera *hold_matrices(unsigned context,const scene_so
 inline const scene_source::Camera *resolve_matrices(unsigned context) noexcept {
     if((context&15u) || !span(context,208))return nullptr;
     scene_source::Matrix view,projection;
-    std::memcpy(view.data(),PS2_RAM+context+80,sizeof view);
-    std::memcpy(projection.data(),PS2_RAM+context+144,sizeof projection);
+    std::memcpy(view.data(),ram_access_range(context+80, sizeof view),sizeof view);
+    std::memcpy(projection.data(),ram_access_range(context+144, sizeof projection),sizeof projection);
     return hold_matrices(context,view,projection);
 }
 inline const scene_source::Camera *resolve(unsigned context) noexcept {
@@ -367,17 +371,19 @@ inline Publication *visual_publication(const scene_source::Camera &camera) noexc
     }
     return nullptr;
 }
-// A live camera slot owns one immutable draw snapshot. A detached camera
-// carries its exact matrices without attaching to any later camera channel.
-inline std::shared_ptr<const scene_source::VisualWorldState> visual_snapshot(const scene_source::Camera &camera) {
+// A live camera slot owns one immutable draw snapshot. A caller that has
+// already authenticated the publication need not search the registry again.
+inline std::shared_ptr<const scene_source::VisualWorldState> visual_snapshot(
+        Publication &publication,scene_source::VisualTime time) {
+    auto &state=publication.draw_state;
+    const auto &curve=publication.visual.current();
+    if(!state || state->camera!=curve || state->time!=time)
+        state=std::make_shared<const scene_source::VisualWorldState>(
+            scene_source::VisualWorldState{time,{},{},curve,publication.visual.updates()});
+    return state;
+}
+inline std::shared_ptr<const scene_source::VisualWorldState> detached_visual_snapshot(const scene_source::Camera &camera) {
     using State=scene_source::VisualWorldState;
-    if(auto *publication=visual_publication(camera)) {
-        auto &state=publication->draw_state;
-        const auto &curve=publication->visual.current();
-        if(!state || state->camera!=curve || state->time!=camera.time)
-            state=std::make_shared<const State>(State{camera.time,{},{},curve,publication->visual.updates()});
-        return state;
-    }
     struct Detached {
         scene_source::Camera camera;
         std::shared_ptr<const State> state;
@@ -388,6 +394,10 @@ inline std::shared_ptr<const scene_source::VisualWorldState> visual_snapshot(con
         last={camera,std::make_shared<const State>(State{camera.time,{},{},std::move(curve)})};
     }
     return last.state;
+}
+inline std::shared_ptr<const scene_source::VisualWorldState> visual_snapshot(const scene_source::Camera &camera) {
+    if(auto *publication=visual_publication(camera))return visual_snapshot(*publication,camera.time);
+    return detached_visual_snapshot(camera);
 }
 inline std::shared_ptr<const visual_state::CameraCurve> visual_lease(const scene_source::Camera &camera) {
     return visual_snapshot(camera)->camera;
@@ -446,7 +456,7 @@ inline void publish_world_projection(unsigned context) noexcept {
     // of a matrix-only view, so both consumers receive the same generation.
     const auto *camera=resolve(context);
     if(!camera)return;
-    std::memcpy(world_projection.matrix.data(),PS2_RAM+context+960,sizeof(WorldMatrix));
+    std::memcpy(world_projection.matrix.data(),ram_access_range(context+960, sizeof(WorldMatrix)),sizeof(WorldMatrix));
     world_projection.generation=camera->generation;
     world_projection.sample=camera->sample;
     world_projection.context=context;
@@ -457,7 +467,7 @@ inline const WorldMatrix *world_matrix(unsigned context) noexcept {
     if(!context || p.context!=context || !span(context,1024))return nullptr;
     const auto *camera=find(context);
     if(!camera || p.generation!=camera->generation || p.sample!=camera->sample ||
-       std::memcmp(p.matrix.data(),PS2_RAM+context+960,sizeof p.matrix))return nullptr;
+       std::memcmp(p.matrix.data(),ram_access_range(context+960, sizeof p.matrix),sizeof p.matrix))return nullptr;
     return &p.matrix;
 }
 // The two floor-roster entries load this basis before any polygon culling.
@@ -475,7 +485,7 @@ inline void load_floor_basis(Cpu &c) {
     floor_pose={};
     if(span(model,64))if(const auto *camera=resolve(context)) {
         floor_pose.context=context;floor_pose.camera=*camera;
-        std::memcpy(floor_pose.model.data(),PS2_RAM+model,sizeof floor_pose.model);
+        std::memcpy(floor_pose.model.data(),ram_access_range(model, sizeof floor_pose.model),sizeof floor_pose.model);
     }
     for(unsigned i=0;i<4;++i)ld128((model+16*i)&~15u,c.vu0.vf[16+i]);
     set32(c.r[15],context+960u);

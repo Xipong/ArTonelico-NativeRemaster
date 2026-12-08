@@ -8,18 +8,20 @@ import shutil
 import struct
 
 from instrument_fastboot_units import ELF_SHA256, plain_path, read_inputs
+from native_sources import DISC_READ_NATIVE_SOURCES, DISC_READ_RUNTIME_ADAPTERS
 
 
 UNIT = 'unit_00AC.cpp'
 UNIT_SHA256 = 'fc754d0ce648a62b8e84dfdefb3ed4dcf136a6901dee5f9043e3ac282cf88d9f'
+RPC_UNIT = 'unit_0096.cpp'
+RPC_SHA256 = '074389bc24bcd1e4a75da2e6dc1f5534ff09b37d0154929f958361c81b871188'
 CATALOG_UNIT = 'unit_00AD.cpp'
 CATALOG_SHA256 = '67c4d51c8fd63ba4d5d606e92e131e076002c554ef1c923df27423fa5df181ed'
 BOOT_UNIT = 'unit_0000.cpp'
 BOOT_SPAN = (0x101A50, 0x101ACC)
 BOOT_SHA256 = 'e5d6012d74d8e50a012652ac4e072af52326caca6c19d8cfa066fb68fe7da02a'
 RECEIPT = 'at1-movie-file-instrumentation.json'
-NATIVE_SOURCES = tuple('native/at1_movie_file' + suffix for suffix in ('.cpp', '.hpp'))
-ADAPTER_SOURCES = ('runtime/src/disc.cpp', 'runtime/include/ps2/disc.hpp')
+NATIVE_SOURCES = DISC_READ_NATIVE_SOURCES
 
 TABLE = (
     0x3B3550, 0x3B35C8, 0x3B36E0, 0, 0x3B37F8, 0x3B3970, 0x3B39C8, 0x3B3A60,
@@ -45,6 +47,7 @@ HOOKS = {
 SOURCE_CALLS = {
     0x108DCC: 0x0C040694,  # Game boot invokes medium preparation.
     0x101A58: 0x0C0D6C46, 0x101A68: 0x0C0D6F9E, 0x101A80: 0x0C0406A5, 0x101A9C: 0x0C0D6D86,
+    0x3B3BA0: 0x0C0EC604,  # DVCI read is the caller of the CRI request activation.
     0x3B3594: 0x0C0ECD22,  # The device pump's only per-record callback.
     0x102200: 0x0C0E9A56, 0x102204: 0x0000202D,  # CRI init with a null config pointer.
     0x3A6A38: 0x0C0ED2FE, 0x3A6A50: 0x080ED306,
@@ -105,16 +108,71 @@ def replace_spans(unit, suffix, replacements):
 def translate_unit(unit):
     if digest(unit) != UNIT_SHA256:
         raise ValueError('DVCI AOT unit drift')
-    entries = {pc: label(pc) + f'    ps2::at1_movie_file::{name}(c);\n    return;\n'
-               for pc, (name, _) in HOOKS.items()}
-    # Keep CRI's sector-sized decoder block, config, and shared diagnostics.
-    # The per-slot dispatcher and optical request state are owned by the
-    # native DVCI device from the same vtable endpoints.
-    entries[0x3B3D60] = span(unit.decode(), 0x3B3D60, 0x3B3D68)
-    spans = ((0x3B3488, 0x3B35C8), (0x3B3658, 0x3B3DB8), (0x3B3E08, 0x3B3FB8))
-    replacements = [(lo, hi, ''.join(body for pc, body in sorted(entries.items()) if lo <= pc < hi))
-                    for lo, hi in spans]
-    return b'#include "at1_movie_file.hpp"\n' + replace_spans(unit, '00AC', replacements)
+    owner = 'ps2::at1_movie_file'
+    text = unit.decode()
+
+    # The authenticated mount resolves filenames. CRI still schedules the
+    # actual decoder request, including the EE worker's lock and CDVDFSV IRQ.
+    def entry(pc, name):
+        return label(pc) + f'    {owner}::{name}(c); return;\n'
+
+    catalog = (entry(0x3B3658, 'exists') + entry(0x3B36E0, 'size') +
+               span(text, 0x3B37D8, 0x3B37F8) + entry(0x3B37F8, 'open_source'))
+    result = replace_spans(unit, '00AC', [
+        (0x3B3658, 0x3B3970, catalog),
+        (0x3B3E08, 0x3B3FB8, entry(0x3B3EF0, 'control')),
+    ]).decode()
+
+    def insert(pc, body):
+        nonlocal result
+        at = label(pc)
+        if result.count(at) != 1:
+            raise ValueError(f'CRI source label drift at {pc:08x}')
+        result = result.replace(at, at + '    ' + body + '\n', 1)
+
+    # Old checkpoints can still own an accepted native read with no guest
+    # request record. Keep that handle's native callbacks until it closes.
+    for pc, name in ((0x3B3970, 'close'), (0x3B39C8, 'seek'), (0x3B3A60, 'tell'),
+                     (0x3B3C40, 'stop'), (0x3B3D28, 'status'), (0x3B3D68, 'completed_bytes')):
+        predicate = 'source_current' if name in ('status', 'completed_bytes') else 'source_slot'
+        code = f'if (!{owner}::{predicate}(c.r[4].w[0])) {{ {owner}::{name}(c); return; }}'
+        if name in ('stop', 'close'):
+            code += f'\n    {owner}::cancel_source(c.r[4].w[0]);'
+        insert(pc, code)
+    insert(0x3B3528, f'{owner}::retire_source(c.r[16].w[0]);')
+    insert(0x3B3D00, f'{owner}::retire_source(c.r[16].w[0]);')
+    insert(0x3B39A0, f'{owner}::release_source(c.r[16].w[0]);')
+    insert(0x3B3A98, f'if (!{owner}::source_read(c)) return;')
+    insert(0x3B3550, f'if (!{owner}::service_source(c)) return;')
+    probe = span(result, 0x3B3588, 0x3B359C)
+    marker = 'static_cast<std::int8_t>(ld8((c.r[16].w[0])))'
+    if probe.count(marker) != 1:
+        raise ValueError('DVCI source slot dispatcher drift')
+    result = result.replace(probe, probe.replace(marker, f'{owner}::source_slot(c.r[16].w[0]) ? {marker} : 0'), 1)
+
+
+    # Register after all request fields have been written, while the source
+    # lock is held. The subsequent worker launch selects the precise token
+    # before entering sceCdRead, even when multiple slots share an extent.
+    # The only caller preserves its DVCI slot in s0, saved at sp + 0 by
+    # 0x3B1810. This identifies the exact file even when a CRI record is reused.
+    activation = span(result, 0x3B189C, 0x3B18C8)
+    result = result.replace(activation, activation + f'    {owner}::bind_source_request(ld32(c.r[29].w[0]), c.r[17].w[0]);\n', 1)
+    return b'#include "at1_movie_file.hpp"\n' + result.encode()
+
+
+def translate_rpc(unit):
+    if digest(unit) != RPC_SHA256:
+        raise ValueError('sceCdRead RPC AOT unit drift')
+    text = unit.decode()
+    # The caller's saved return address identifies the CRI worker. Its saved
+    # s1 is the request whose immutable source was bound at activation.
+    call = '    { c.r[31].sd[0] = static_cast<std::int32_t>(0x0035B9E8u);'
+    if text.count(call) != 1:
+        raise ValueError('sceCdRead RPC launch drift')
+    select = ('    ps2::at1_movie_file::select_source_request(\n'
+              '        ld32(c.r[29].w[0] + 112u) == 0x003B1EE8u ? ld32(c.r[29].w[0] + 32u) : 0u);\n')
+    return b'#include "at1_movie_file.hpp"\n' + text.replace(call, select + call).encode()
 
 
 def translate_boot(unit):
@@ -141,7 +199,7 @@ def binding_sources(project, runtime=None):
     root = project / 'upstream/runtime' if runtime is None else runtime
     result = {name: digest(plain_path(project / name).read_bytes()) for name in NATIVE_SOURCES}
     result.update({'upstream/runtime/' + name: digest(plain_path(root / name).read_bytes())
-                   for name in ADAPTER_SOURCES})
+                   for name in DISC_READ_RUNTIME_ADAPTERS})
     return result
 
 
@@ -155,6 +213,7 @@ def instrument(folder, output, elf, *, runtime=None):
         raise ValueError('movie file stage already applied')
     result = {**files,
               UNIT: translate_unit(files[UNIT]),
+              RPC_UNIT: translate_rpc(files[RPC_UNIT]),
               BOOT_UNIT: translate_boot(files[BOOT_UNIT]),
               CATALOG_UNIT: translate_catalog(files[CATALOG_UNIT])}
     record = {

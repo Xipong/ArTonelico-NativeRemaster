@@ -9,7 +9,12 @@ namespace ps2::at1_native_strings {
 namespace {
 constexpr std::uint64_t ones=0x0101010101010101ull, high=0x8080808080808080ull;
 bool instructions(unsigned pc, const unsigned *words, unsigned count) {
-    for(unsigned i=0;i<count;++i){unsigned value;std::memcpy(&value,g_ram+pc+i*4,4);if(value!=words[i])return false;}
+    const auto *code = ram_access_range(pc, count * sizeof(*words));
+    for (unsigned i = 0; i < count; ++i) {
+        unsigned value;
+        std::memcpy(&value, code + i * sizeof(value), sizeof(value));
+        if (value != words[i]) return false;
+    }
     return true;
 }
 constexpr unsigned byte_words[]{0x80820000,0,0,0,0,0x5440fffa,0x24840001};
@@ -27,9 +32,13 @@ unsigned skip_nonzero(Cpu &c,unsigned stride) {
         c.r[8].d[0]!=ones || c.r[8].d[1]!=ones || c.r[9].d[0]!=high || c.r[9].d[1]!=high ||
         !instructions(0x3d70dc,vector_words,9)))return 0;
     const unsigned cost=stride==16?vector_cost:7;
-    const auto limit=std::min({256u,unsigned(c.budget)/cost,unsigned(kRamSize-pointer)/stride});
+    const auto bound = std::min({256u, unsigned(c.budget)/cost, unsigned(kRamSize-pointer)/stride});
+    // A speculative bulk scan must not wait on a pending write past the NUL.
+    // The following guest-width load observes it if the loop gets that far.
+    const auto prefix=ram_uncontended_span(static_cast<std::uint32_t>(pointer),bound*stride);
+    const auto limit=prefix.size()/stride;
     if(!limit)return 0;
-    const auto *start=g_ram+pointer;
+    const auto *start=prefix.data();
     const auto *zero=static_cast<const std::uint8_t*>(std::memchr(start,0,limit*stride));
     const unsigned chunks=zero?unsigned(zero-start)/stride:limit;
     if(!chunks)return 0;

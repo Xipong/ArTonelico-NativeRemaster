@@ -33,7 +33,7 @@ struct Feed {
 namespace detail {
 inline std::span<const std::uint8_t> bytes(std::uint64_t address, std::size_t count) noexcept {
     if (!address || address > kRamSize || count > kRamSize-address) return {};
-    return {PS2_RAM+address, count};
+    return {ram_access_range(static_cast<unsigned>(address),count), count};
 }
 template<class T> inline T read(std::uint64_t address) noexcept {
     T value{};

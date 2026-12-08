@@ -43,8 +43,8 @@ struct EffectRenderer::Storage {
     NearDepth depth{};
     std::unique_ptr<TextureResourceManager> textures;
     mutable SceneRenderer geometry;
-    std::map<SpriteKey,EffectVisualState> visual_states;
-    std::map<std::uint64_t,std::vector<ResourceEvent>> resource_events;
+    std::map<SpriteKey,ChannelHistory> visual_states;
+    std::map<std::uint64_t,std::shared_ptr<const EventHistory>> resource_events;
     std::uint64_t visual_epoch{};
     std::int64_t oldest_publication_ns=INT64_MAX;
     mutable At1VkTexture sampled_scene{};
@@ -75,10 +75,10 @@ std::shared_ptr<const Group> EffectRenderer::Recording::authored_group() const n
 }
 
 const EffectRenderer::Resources *EffectRenderer::Recording::resources_at(std::int64_t time_ns) const noexcept {
-    if(events_.empty())return source_.get();
-    const auto after=std::upper_bound(events_.begin(),events_.end(),time_ns,
+    if(!events_)return source_.get();
+    const auto after=std::upper_bound(events_->begin(),events_->end(),time_ns,
         [](auto time,const auto &event){return time<event.time_ns;});
-    return after==events_.begin() ? nullptr : (after-1)->value.get();
+    return after==events_->begin() ? nullptr : (after-1)->value.get();
 }
 
 bool EffectRenderer::Recording::scene_local_at(std::int64_t time) const noexcept {
@@ -276,33 +276,79 @@ std::shared_ptr<EffectRenderer::Resources> EffectRenderer::prepare_resources(con
 
 std::unique_ptr<EffectRenderer::Recording> EffectRenderer::prepare(const Group &source,EffectTarget scene,
         hse_source::Opacity opacity,hse_geometry::Trig trig) {
+    std::unique_ptr<Recording> recording;
+    prepare_impl(source,scene,opacity,trig,{},recording);
+    return recording;
+}
+
+std::unique_ptr<EffectRenderer::Recording> EffectRenderer::prepare_owned(std::shared_ptr<const Group> source,
+        EffectTarget scene,hse_source::Opacity opacity,hse_geometry::Trig trig) {
+    if(!source)return {};
+    const auto &value=*source;
+    std::unique_ptr<Recording> recording;
+    prepare_impl(value,scene,opacity,trig,std::move(source),recording);
+    return recording;
+}
+
+bool EffectRenderer::admit_owned(std::shared_ptr<const Group> source,EffectTarget scene,
+        hse_source::Opacity opacity,hse_geometry::Trig trig,TakeRecording take,void *context) {
+    if(!source || !take)return false;
+    const auto &value=*source;
+    std::unique_ptr<Recording> unused;
+    return prepare_impl(value,scene,opacity,trig,std::move(source),unused,take,context);
+}
+
+bool EffectRenderer::prepare_impl(const Group &source,EffectTarget scene,hse_source::Opacity opacity,
+        hse_geometry::Trig trig,std::shared_ptr<const Group> lease,std::unique_ptr<Recording> &result,
+        TakeRecording take,void *context) {
     std::vector<SpriteKey> identities;
     auto out=prepare_resources(source,scene,opacity,trig,identities);
-    if(!out)return {};
+    if(!out)return false;
     const bool timed=source.owner && source.generation && source.visual_epoch && source.time_ns>=0;
-    if(timed)out->authored_=std::make_shared<const Group>(source);
+    if(lease)out->authored_=std::move(lease);
+    else if(timed)out->authored_=std::make_shared<const Group>(source);
     auto &s=*storage_;
-    if(s.visual_epoch!=source.visual_epoch) {
-        s.visual_states.clear();s.resource_events.clear();s.visual_epoch=source.visual_epoch;
-        s.oldest_publication_ns=INT64_MAX;
-    }
+    const bool reset=s.visual_epoch!=source.visual_epoch;
+    bool reprojected=false;
+    // Copy only channels modified by this draft. The immutable committed
+    // histories are shared between the owner and all retained recordings.
+    std::map<SpriteKey,ChannelHistory> changed;
+    const auto find_live_channel=[&](const SpriteKey &key)->ChannelHistory {
+        if(!reset && (!reprojected || key.owner!=source.owner)) {
+            if(auto it=s.visual_states.find(key);it!=s.visual_states.end())return it->second;
+        }
+        return {};
+    };
+    const auto find_channel=[&](const SpriteKey &key)->ChannelHistory {
+        if(auto it=changed.find(key);it!=changed.end())return it->second;
+        return find_live_channel(key);
+    };
+    const auto edit_channel=[&](const SpriteKey &key)->EffectVisualState & {
+        if(auto it=changed.find(key);it!=changed.end())
+            return *std::const_pointer_cast<EffectVisualState>(it->second); // draft-only node
+        const auto old=find_live_channel(key);
+        auto state=old ? std::make_shared<EffectVisualState>(*old) : std::make_shared<EffectVisualState>();
+        auto &draft=*state;
+        changed.emplace(key,std::move(state));
+        return draft;
+    };
     const auto publish_channels=[&](const Group &group,const Resources &next,const Resources *previous,
                                     std::span<const SpriteKey> present) {
         if(previous)for(const auto &sprite:previous->sprites_) {
             const SpriteKey key{sprite.owner,sprite.lifetime,sprite.author,sprite.part,sprite.incarnation};
             if(std::binary_search(present.begin(),present.end(),key))continue;
-            if(const auto channel=s.visual_states.find(key);channel!=s.visual_states.end())
-                channel->second.retire(group.time_ns);
+            if(find_channel(key))edit_channel(key).retire(group.time_ns);
         }
         for(const auto &sprite:next.sprites_) {
-            auto &state=s.visual_states[{sprite.owner,sprite.lifetime,sprite.author,sprite.part,sprite.incarnation}];
+            auto &state=edit_channel({sprite.owner,sprite.lifetime,sprite.author,sprite.part,sprite.incarnation});
             state.publish(sprite.state,group.visual_epoch,group.generation,group.time_ns);
         }
     };
     const Resources *previous{};
-    if(const auto prior=s.resource_events.find(source.owner);prior!=s.resource_events.end() &&
-        !prior->second.empty() && prior->second.back().time_ns<=source.time_ns) {
-        auto &history=prior->second;
+    const auto prior=reset ? s.resource_events.end() : s.resource_events.find(source.owner);
+    EventHistory projected;
+    if(prior!=s.resource_events.end() && prior->second->back().time_ns<=source.time_ns) {
+        const auto &history=*prior->second;
         if(timed && !same_chart(history.back().value->scene_,scene)) {
             // Stage all selectable events before changing the publication. Each
             // prior Recording retains its original complete attachment and channel set.
@@ -310,45 +356,48 @@ std::unique_ptr<EffectRenderer::Recording> EffectRenderer::prepare(const Group &
             auto begin=std::upper_bound(history.begin(),history.end(),oldest,
                 [](auto stamp,const auto &event){return stamp<event.time_ns;});
             if(begin!=history.begin())--begin;
-            std::vector<ResourceEvent> projected;
             std::vector<std::vector<SpriteKey>> owners;
             for(auto it=begin;it!=history.end() && it->time_ns<source.time_ns;++it) {
                 const auto &old=*it->value;
                 auto plan=prepare_resources(*old.authored_,scene,old.opacity_,{},owners.emplace_back(),&old);
-                if(!plan)return {};
+                if(!plan)return false;
                 plan->authored_=old.authored_;
                 projected.push_back({it->time_ns,std::move(plan)});
             }
             // Sprite keys contain chart-specific coefficients as well. Rebuild
             // their exact births, local transforms and retirements from the same events.
-            auto first=s.visual_states.lower_bound(SpriteKey{source.owner});
-            auto last=first;
-            while(last!=s.visual_states.end() && last->first.owner==source.owner)++last;
-            s.visual_states.erase(first,last);
+            reprojected=true;
             for(std::size_t i=0;i<projected.size();++i) {
                 const auto &plan=*projected[i].value;
                 publish_channels(*plan.authored_,plan,i ? projected[i-1].value.get() : nullptr,owners[i]);
             }
-            history=std::move(projected);
         }
-        if(!history.empty())previous=history.back().value.get();
+        const auto &selected=reprojected ? projected : history;
+        if(!selected.empty())previous=selected.back().value.get();
     }
     publish_channels(source,*out,previous,identities);
     auto recording=std::unique_ptr<Recording>(new Recording);
     recording->source_=out;
     recording->source_owner_=source.generation ? source.owner : 0;
     recording->source_lifetime_=source.generation;
+    decltype(s.resource_events) staged_events;
     if(timed) {
-        auto &events=s.resource_events[source.owner];
-        if(!events.empty() && source.time_ns<events.back().time_ns)events.clear();
-        if(events.empty() || source.time_ns>events.back().time_ns)events.push_back({source.time_ns,out});
-        else events.back().value=out;
-        const auto oldest=source.time_ns-ps2::scene_source::visual_history_ns;
-        auto keep=std::upper_bound(events.begin(),events.end(),oldest,
-            [](auto value,const auto &event){return value<event.time_ns;});
-        if(keep!=events.begin())events.erase(events.begin(),keep-1);
-        recording->events_=events;
+        auto events=std::make_shared<EventHistory>();
+        if(reprojected) *events=std::move(projected);
+        else if(prior!=s.resource_events.end() && prior->second->back().time_ns<=source.time_ns) {
+            const auto &history=*prior->second;
+            auto keep=std::upper_bound(history.begin(),history.end(),source.time_ns-ps2::scene_source::visual_history_ns,
+                [](auto value,const auto &event){return value<event.time_ns;});
+            if(keep!=history.begin())--keep;
+            const auto end=history.back().time_ns==source.time_ns ? history.end()-1 : history.end();
+            events->reserve(std::size_t(end-keep)+1);
+            events->insert(events->end(),keep,end);
+        }
+        events->push_back({source.time_ns,out});
+        if(prior==s.resource_events.end())staged_events.emplace(source.owner,events);
+        recording->events_=std::move(events);
     }
+    const auto admitted_events=recording->events_;
     recording->supports_paired_depth_=out->supports_paired_depth_;
     recording->main_scene_load_only_=out->main_scene_load_only_;
     const auto retain_channels=[&](const Resources &resource,std::int64_t time_ns) {
@@ -360,18 +409,43 @@ std::unique_ptr<EffectRenderer::Recording> EffectRenderer::prepare(const Group &
             const SpriteKey key{sprite.owner,sprite.lifetime,sprite.author,sprite.part,sprite.incarnation};
             auto [channel,added]=recording->visual_states_.try_emplace(key);
             if(added) {
-                if(const auto owner=s.visual_states.find(key);owner!=s.visual_states.end())channel->second=owner->second;
-                else {
-                // A retired sprite has no future numeric key. Its last
-                // authored values remain valid until the roster removes it.
-                    channel->second.publish(sprite.state,source.visual_epoch,source.generation,time_ns);
+                channel->second=find_channel(key);
+                if(!channel->second) {
+                    // A retired sprite has no future numeric key. Its last
+                    // authored values remain valid until the roster removes it.
+                    auto fallback=std::make_shared<EffectVisualState>();
+                    fallback->publish(sprite.state,source.visual_epoch,source.generation,time_ns);
+                    channel->second=std::move(fallback);
                 }
             }
-            channels.push_back(&channel->second);
+            channels.push_back(channel->second.get());
         }
     };
-    if(recording->events_.empty())retain_channels(*out,source.time_ns);
-    else for(const auto &event:recording->events_)retain_channels(*event.value,event.time_ns);
+    if(!admitted_events)retain_channels(*out,source.time_ns);
+    else for(const auto &event:*admitted_events)retain_channels(*event.value,event.time_ns);
+    // The control block and all draft nodes exist before the tape is asked
+    // to commit. After it accepts, moves/merges below allocate nothing.
+    if(take && !take(context,std::shared_ptr<const Recording>(std::move(recording))))return false;
+    if(reset) {
+        s.visual_states.clear();s.resource_events.clear();s.visual_epoch=source.visual_epoch;
+        s.oldest_publication_ns=INT64_MAX;
+    } else if(reprojected) {
+        auto first=s.visual_states.lower_bound(SpriteKey{source.owner});
+        auto last=first;
+        while(last!=s.visual_states.end() && last->first.owner==source.owner)++last;
+        s.visual_states.erase(first,last);
+    }
+    for(auto it=changed.begin();it!=changed.end();) {
+        if(auto live=s.visual_states.find(it->first);live!=s.visual_states.end()) {
+            live->second=std::move(it->second);
+            it=changed.erase(it);
+        } else ++it;
+    }
+    s.visual_states.merge(changed);
+    if(timed) {
+        if(!reset && prior!=s.resource_events.end())prior->second=admitted_events;
+        else s.resource_events.merge(staged_events);
+    }
     // Mutable publication caches are bounded by the same formal time window;
     // already queued recordings own their resources and numeric keys.
     if(source.time_ns>=0) {
@@ -387,13 +461,14 @@ std::unique_ptr<EffectRenderer::Recording> EffectRenderer::prepare(const Group &
                 s.oldest_publication_ns=std::min(s.oldest_publication_ns,stamp);
                 return false;
             };
-            std::erase_if(s.visual_states,[&](const auto &entry) {return expired(entry.second.current_ns);});
+            std::erase_if(s.visual_states,[&](const auto &entry) {return expired(entry.second->current_ns);});
             std::erase_if(s.resource_events,[&](const auto &entry) {
-                return !entry.second.empty() && expired(entry.second.back().time_ns);
+                return expired(entry.second->back().time_ns);
             });
         }
     }
-    return recording;
+    result=std::move(recording);
+    return true;
 }
 
 bool EffectRenderer::record(At1VkEncoder encoder,const Recording &recording,At1VkTexture exact_depth,

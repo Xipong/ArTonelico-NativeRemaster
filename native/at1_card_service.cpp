@@ -44,24 +44,16 @@ void finish(Cpu &cpu, std::int32_t result) {
     cpu.pc = cpu.r[31].w[0];
 }
 
-std::span<std::uint8_t> ram(std::uint32_t address, std::size_t length) {
-    const auto offset = ram_address::offset(address);
-    if (!address || offset >= kRamSize || length > kRamSize - offset) return {};
-    return {PS2_RAM + offset, length};
-}
-
 bool valid_buffer(std::uint32_t address, std::size_t bytes) {
-    return bytes == 0 || !ram(address, bytes).empty();
+    const auto offset=ram_address::offset(address);
+    return !bytes || (address && offset<kRamSize && bytes<=kRamSize-offset);
 }
 
 bool take_path(Job &job, std::uint32_t address) {
-    const auto offset = ram_address::offset(address);
-    if (!address || offset >= kRamSize) return false;
-    const auto size = std::min<std::size_t>(job.path.size(), kRamSize - offset);
-    const auto *start = reinterpret_cast<const char *>(PS2_RAM + offset);
-    const auto *end = std::find(start, start + size, '\0');
-    if (end == start || end == start + size) return false;
-    std::copy(start, end, job.path.begin());
+    if(!address)return false;
+    const auto path=ram_c_string(ram_address::offset(address),job.path.size());
+    if(path.empty())return false;
+    std::copy(path.begin(),path.end(),job.path.begin());
     return true;
 }
 
@@ -96,7 +88,8 @@ std::int32_t transfer(const Job &job) {
     const std::size_t length = job.length != 0 || job.operation == Operation::write
         ? job.length : kRamSize - physical;
     if (!valid_buffer(job.data, length)) return invalid;
-    auto buffer = ram(job.data, length);
+    const std::span<std::uint8_t> buffer=length ?
+        std::span(ram_access_range(physical,length),length) : std::span<std::uint8_t>{};
     if (job.operation == Operation::write) {
         const auto result = owner::write_card_data(path, job.offset, buffer);
         return result.status == Status::ok ? static_cast<std::int32_t>(result.count) : code(result.status);

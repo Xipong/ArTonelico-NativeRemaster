@@ -124,8 +124,16 @@ int main(int argc,char **argv) {
     constexpr assets::ImageId a{3805}, b{3808};
     auto &s = assets::session();
     assert(!s.lookup(a) && !s.lookup(b));
+    constexpr unsigned unrelated=0x1870000;
+    bool pixels_ready=false;
+    defer_ram_write(unrelated,4,[&](std::uint8_t *out) {
+        pixels_ready=true;
+        std::memset(out,0xa5,4);
+    });
     acquire(a,"anm/M21B/m21b_09.tim", tim, true);
     acquire(b,"anm/M21B/m21b_12.tim", other, false);
+    assert(!pixels_ready); // Neither the named nor the packed loader reads the backdrop.
+    assert(ld32(unrelated)==0xa5a5a5a5u && pixels_ready);
     const auto first = s.lookup(a), second = s.lookup(b);
     assert(first && second && first->key.version != second->key.version && first->key.id == a && second->key.id == b);
     assert(first->image->indices.size() == 65536 && second->image->indices.size() == 65536);
@@ -189,7 +197,7 @@ int main(int argc,char **argv) {
     assert(!cache_only.expired());
     auto clear = cpu(0);
     reset_images(clear,0,0);
-    assert((retired_descriptors == std::vector<std::uint64_t>{table+stride*b.value,0}));
+    assert((retired_descriptors == std::vector<std::uint64_t>{table+stride*b.value,at1_glyph_cache::object,0}));
     assert(!s.lookup(a) && !s.lookup(b) && cache_only.expired() && ld16(table+stride*a.value+0x52) == 0);
     acquire(a,"anm/M21B/m21b_09.tim",tim,true);
     s.reset(); // Host reset/restore must call this only with EE quiesced.

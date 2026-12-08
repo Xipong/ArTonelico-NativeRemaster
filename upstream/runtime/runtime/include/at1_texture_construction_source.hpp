@@ -9,12 +9,11 @@ inline void authenticate() {
     static_assert(source_memory_revision::covers_code(proof,0x10a064,0x344));
     static_assert(source_memory_revision::covers_code(proof,0x10ae48,0x330));
     static source_memory_revision::CachedCheck check;
-    if(!check.matches(source_memory_revision::revision(PS2_RAM,proof),[] {
+    if(!check.matches(source_memory_revision::revision(ram_identity(),proof),[] {
         for(const auto &[first,bytes,expected]:std::array<std::array<unsigned,3>,3>{{
             {0x109a8c,0x4e4,0x4a4f85aa},{0x10a064,0x344,0x5efda5e1},
             {0x10ae48,0x330,0x7ec62584}}}) {
-            unsigned hash=2166136261u;
-            for(unsigned i=0;i<bytes;++i)hash=(hash^PS2_RAM[first+i])*16777619u;
+            unsigned hash=ram_source_hash(first,bytes);
             if(hash!=expected)return false;
         }
         return true;
@@ -79,7 +78,7 @@ inline void palette(Cpu &c,unsigned address,unsigned colors,unsigned banks) {
     // Use source color count here: its image policy is committed afterwards.
     for(unsigned bank=0;bank<banks;++bank) {
         const at1_tim2_transfer::Upload value{{address,1,bank},colors==256?16u:8u,
-            colors==256?16u:2u,format,{PS2_RAM+pixels+bank*bytes,bytes}};
+            colors==256?16u:2u,format,{ram_access_range(pixels+unsigned(bank*bytes),bytes),bytes}};
         publish(c,value);
     }
 }

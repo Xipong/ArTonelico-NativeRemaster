@@ -131,7 +131,12 @@ def transform_unit(name, text):
         lo, hi = text.index('L_0011E830:\n'), text.index('L_0011E8C0:\n')
         body = text[lo:hi]
         pattern = r'    set32\(c.r\[15\], ([^\n]+)\);\n(?=    c.r\[15\].d\[0\] = c.r\[15\].d\[0\] & 8192ull;)'
-        body, count = re.subn(pattern, lambda m: f'    set32(c.r[15], {SESSION}::scoped_read(c, {m[1]}));\n', body)
+        import instrument_pointer_units as pointer
+        desktop = pointer.desktop_selector_read('selector_pressed', 'ld32((c.r[15].w[0] - 5584u))')
+        # The composed desktop operand already dispatches to the same coordinator
+        # as the retail host's battle hook. Keep the scope for standalone input only.
+        body, count = re.subn(pattern, lambda m: m[0] if m[1] == desktop else
+                              f'    set32(c.r[15], {SESSION}::scoped_read(c, {m[1]}));\n', body)
         if count != 1:
             raise ValueError('exact local original confirm operand drift')
         text = text[:lo]+body+text[hi:]
@@ -178,16 +183,18 @@ def selector_predecessor(current):
             raise ValueError('exact battle selector ring operand drift')
         predecessor = predecessor.replace(wrapped, operand, 1)
     import instrument_pointer_units as pointer
-    desktop = f'{pointer.DESKTOP_SESSION}.selector_pressed(c, {pointer.MUTABLE_RAM}, {operand})'
-    for read in (operand, desktop):
-        wrapped = f'    set32(c.r[15], {SESSION}::scoped_read(c, {read}));\n'
-        if predecessor.count(wrapped) != 1:
-            continue
-        candidate = predecessor.replace(wrapped, f'    set32(c.r[15], {read});\n', 1)
-        authenticate(name, candidate)
-        if transform_unit(name, candidate) == current:
-            return candidate
-    raise ValueError('complete battle selector replay drift')
+    desktop = pointer.desktop_selector_read('selector_pressed', operand)
+    bare = f'    set32(c.r[15], {SESSION}::scoped_read(c, {operand}));\n'
+    if predecessor.count(bare) == 1:
+        candidate = predecessor.replace(bare, f'    set32(c.r[15], {operand});\n', 1)
+    elif predecessor.count(f'    set32(c.r[15], {desktop});\n') == 1:
+        candidate = predecessor
+    else:
+        raise ValueError('complete battle selector replay drift')
+    authenticate(name, candidate)
+    if transform_unit(name, candidate) != current:
+        raise ValueError('complete battle selector replay drift')
+    return candidate
 
 
 def instrument(folder, output, elf):

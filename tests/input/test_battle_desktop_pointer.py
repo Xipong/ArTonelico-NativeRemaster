@@ -51,13 +51,35 @@ void target_commit_native(Cpu&,unsigned,unsigned);void target_accept_native(Cpu&
 bool refuse_sword_producer=false;
 void (*after_observe)(Cpu&,bp::Seam)=nullptr;
 void colored_project_native(Cpu&,unsigned,unsigned);
-void primitive_drawn(const bp::PrimitiveDraw &draw){if(!refuse_sword_producer)co.battle_primitive_draw(draw,ram());}
+unsigned draw_reads=0;
+unsigned observed_stack=0;
+dp::Coordinator::SourceRam draw_ram(unsigned stack) {
+ observed_stack=stack;
+ return {g_ram,kRamSize,+[](std::uint32_t at,std::size_t size){
+  check(at>=observed_stack && std::uint64_t(at)+size<=std::uint64_t(observed_stack)+784,
+        "battle draw observed RAM outside the source stack");
+  ++draw_reads;
+ }};
+}
+void primitive_drawn(const bp::PrimitiveDraw &draw){if(!refuse_sword_producer)co.battle_primitive_draw(draw,draw_ram(draw.stack));}
 std::vector<screen_source::Draw> source_draws;
 void observe(Cpu &c,bp::Seam seam){
- co.battle_observe(c,seam,ram());
+ co.battle_observe(c,seam,dp::Coordinator::SourceRam{g_ram,kRamSize,+[](std::uint32_t at,std::size_t count){
+  check(at!=0 || count!=kRamSize,"battle lifecycle observed the entire guest RAM");
+ }});
  if(after_observe)after_observe(c,seam);
 }
-unsigned pressed(Cpu &c,unsigned original){return co.selector_pressed(c,{g_ram,kRamSize},original);}
+unsigned checked_guest_selector(Cpu &c,unsigned original,bool cancel){
+ constexpr auto unrelated=kRamSize-32;
+ bool completed=false;
+ const auto pending=defer_ram_write(unrelated,1,[&](std::uint8_t *guest){*guest=0x6a;completed=true;});
+ const auto operand=cancel?co.selector_cancel_pressed(c,original):co.selector_pressed(c,original);
+ const bool joined=completed;
+ ram_observe_through(pending);
+ check(!joined&&completed,"battle selector joined an unrelated deferred RAM write");
+ return operand;
+}
+unsigned pressed(Cpu &c,unsigned original){return checked_guest_selector(c,original,false);}
 void setup_cpu(){
  using namespace ps2::kernel;
  stopped=false;pending_hw=dispatch_mode=0;
@@ -202,7 +224,7 @@ void target_birth(){
  c.r[18].w[0]=B;c.r[29].w[0]=SP;st32(SP+40,0x1cf830);bp::notify(c,bp::Seam::target_ready);
  check(co.owner()==dp::Owner::battle&&co.battle_binding().stage==bp::Stage::target&&co.battle_binding().active,"target native lifetime");
 }
-void battle_body_drawn(const bp::BodyDraw &draw){co.battle_body_draw(draw,ram());}
+void battle_body_drawn(const bp::BodyDraw &draw){co.battle_body_draw(draw,draw_ram(draw.stack));}
 void target_part(int offset,bool scratch,unsigned triangles,unsigned actor){
  Cpu c{};c.r[5].w[0]=actor;c.r[29].w[0]=SP;bp::notify(c,bp::Seam::body_enter);
  c.r[5].w[0]=actor+28064;c.r[29].w[0]=SP-96;bp::notify(c,bp::Seam::body_renderer);
@@ -298,7 +320,9 @@ void target_kernel_proof(const std::vector<char>&elf){
 int main(int argc,char **argv){try{
  check(argc==2||argc==3,"ELF and optional source fault");std::ifstream file(argv[1],std::ios::binary);std::vector<char> elf((std::istreambuf_iterator<char>(file)),{});
  check(elf.size()==9974324,"ELF size");std::memcpy(g_ram+0x100000,elf.data()+0x1000,9938616);
- bp::set_hooks({observe,pressed,count_target_focus,nullptr,nullptr,nullptr,battle_body_drawn,primitive_drawn});check(co.bind_cold_boot(bp::retail_sha256),"actual SHA binding");
+ bp::set_hooks({observe,pressed,count_target_focus,
+     [](Cpu &c,unsigned original){return checked_guest_selector(c,original,true);},
+     nullptr,nullptr,battle_body_drawn,primitive_drawn});check(co.bind_cold_boot(bp::retail_sha256),"actual SHA binding");
 #ifdef AT1_BATTLE_SDL_HOST
  sdl_battle_host();co.cancel();return 0;
 #endif
@@ -590,6 +614,7 @@ int main(int argc,char **argv){try{
  // revoke() retires the publisher/ACK history/pending operand, not the native
  // stage identity. A fatal kernel call must not emit the next mouse pulse.
  check(pressed(g_cpu,0)==0&&!click(320,140).owned,"fatal target call left pending mouse pulse/surface");
+ check(draw_reads>0,"battle draw source was never observed");
  co.cancel();std::cout<<"battle desktop kernel/coordinator immutable ACK + original setter/command/target PASS\n";return 0;
  }catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}
 '''

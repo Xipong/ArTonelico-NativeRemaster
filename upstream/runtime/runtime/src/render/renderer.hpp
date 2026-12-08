@@ -85,6 +85,8 @@ const char *configure_window_video(std::uint32_t width, std::uint32_t height,
                                    int render_percent, int present_mode, int frame_latency);
 void start_thread();
 void flush_and_wait();
+void profile_frame_boundary(std::uint64_t first,std::uint64_t frame);
+bool profile_report_pending() noexcept;
 void post_present();
 std::uint32_t present_frame();  // the emulation frame the picture that is being presented belongs to (drawing thread)
 // The render queue's current drawing interval, independent of the newer EE clock.

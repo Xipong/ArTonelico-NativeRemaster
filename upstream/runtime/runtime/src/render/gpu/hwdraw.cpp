@@ -8079,9 +8079,13 @@ std::uint64_t scene_encounter_field(std::uint64_t resource) {
 
 void scene_position(std::uint32_t commands) { live::LV.at = commands; }
 
-SceneAttachment scene_attachment() {
+SceneAttachment scene_attachment(std::uint32_t logical_w,std::uint32_t logical_h,std::uint64_t color,std::uint64_t depth) {
     using namespace live;
     if (!SC.on || !SC.valid || !SC.gen || SC.selection || LV.prepared || LV.cursor)return {};
+    // The logical chart does not change during native chart demand. Reject
+    // an incompatible writer without touching the old color/depth owners.
+    if ((color || depth) && (SC.gen->color_resource!=color || !SC.gen->depth_owner || SC.gen->depth_owner->resource!=depth))return {};
+    if ((logical_w || logical_h) && (logical_w!=SC.logical_w || logical_h!=SC.logical_h))return {};
     demand_chart(*SC.gen);
     if (!SC.depth || !SC.gen->color || !SC.gen->depth)return {};
     if (!writable_scene(SC.gen.get(),SceneForkReason::authored)) return {};
@@ -8154,14 +8158,25 @@ std::optional<VisualPublication> take_visual_scene(std::uint64_t picture,std::ui
 }
 
 
+bool scene_accepts_authored(std::uint64_t generation) noexcept {
+    using namespace live;
+    // The writer must already hold an attachment from scene_attachment().
+    // Checking a stale generation or an invalid frontier must not acquire a
+    // different chart, fork its color, or invalidate another writer's seal.
+    return generation && SC.on && SC.valid && SC.gen && !SC.selection &&
+        !LV.prepared && !LV.cursor && SC.depth && SC.gen->color && SC.gen->depth &&
+        SC.gen->id==generation && SC.gen->sealed_color.expired() &&
+        SC.gen->admitted_layout==authored_scene::layout.load(std::memory_order_relaxed) &&
+        (LV.ops.empty() || LV.ops.back().after<=LV.at);
+}
+
 bool scene_append(std::uint64_t generation, std::shared_ptr<const void> owned, RecordSceneWork record,
                   SceneDepthAccess depth,const ::at1::effect_author::Group *recipe,
                   std::shared_ptr<const ::at1::vulkan_scene::EffectRenderer::Recording> resident) {
     using namespace live;
     const bool typed=bool(resident) && !owned && !record;
     const bool callback=!resident && bool(owned) && record;
-    if ((!typed && !callback) || !generation || scene_attachment().generation!=generation ||
-        (!LV.ops.empty() && LV.ops.back().after>LV.at)) return false;
+    if ((!typed && !callback) || !scene_accepts_authored(generation)) return false;
     // Let the tape grow geometrically; reserving just one extra slot on
     // every append can repeatedly copy the full tape. Commit both entries
     // or undo the owned entry if tape insertion fails.
@@ -8190,6 +8205,10 @@ bool scene_append(std::uint64_t generation, std::shared_ptr<const void> owned, R
     try {
         LV.authored.push_back(std::move(entry));
         auto &op=push_op(LOp::Authored,SC.gen.get());
+        // A temporary read between acquire and append may issue a new seal
+        // serial even after its lease is released. Only the committed write
+        // invalidates that exact version.
+        op.g->sealed_color_serial=0;
         op.g->requires_visual_scene |= typed;
         op.param=static_cast<std::uint32_t>(index);
         op.surface_layout.depth=depth==SceneDepthAccess::may_write;

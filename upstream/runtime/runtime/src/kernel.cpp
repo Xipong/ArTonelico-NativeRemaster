@@ -19,6 +19,7 @@
 #include "at1_battle_pointer.hpp"
 #include "at1_battle_initiative.hpp"
 #include "at1_actor_projection.hpp"
+#include "at1_effect_graph_cut.hpp"
 #include "at1_battle_targets_source.hpp"
 #include "at1_model_collection.hpp"
 #include "at1_game_cadence.hpp"
@@ -376,6 +377,7 @@ void reset_thread(Thread &t, std::uint32_t argument) {
     // StartThread installs a new incarnation even when the previous thread
     // was not made dormant. Retire every native continuation before reuse.
     at1_actor_projection::discard_thread(t.id);
+    at1_effect_graph_cut::discard_thread(t.id);
     at1_model_collection::discard_thread(t.id);
     at1_game_cadence::discard_thread(t.id);
     projected_strip::discard_thread(t.id);
@@ -395,6 +397,7 @@ void reset_thread(Thread &t, std::uint32_t argument) {
 // A thread that ends, by exit or by termination, goes back to its initial priority.
 void make_dormant(Thread &t) {
     at1_actor_projection::discard_thread(t.id);
+    at1_effect_graph_cut::discard_thread(t.id);
     at1_model_collection::discard_thread(t.id);
     at1_game_cadence::discard_thread(t.id);
     projected_strip::discard_thread(t.id);
@@ -1330,7 +1333,7 @@ void dump() {
         const std::uint32_t sp = id == g_current ? g_cpu.r[29].w[0] : t.context.r[29].w[0];
         std::fprintf(stderr, "[thread]   stack:");
         for (std::uint32_t i = 0; i < 512 && sp + i * 4 < kRamSize; ++i) {
-            const std::uint32_t v = load<std::uint32_t>(g_ram + sp + i * 4);
+            const std::uint32_t v = load<std::uint32_t>(ram_access_range(sp+i*4,4));
             if (v >= 0x00100000u && v < 0x00617A14u && has_code(v) && (v & 3u) == 0) std::fprintf(stderr, " %08X", v);
         }
         std::fprintf(stderr, "\n");

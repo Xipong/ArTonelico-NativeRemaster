@@ -270,7 +270,7 @@ def test_field_retail_binding():
         inverse=changed[name].decode().removeprefix(i.DESKTOP_INCLUDE)
         for pc in sites:
             assert hooks[f'{pc:08X}']['unit']==name
-            call=f'    {i.DESKTOP_SESSION}.field_observe(c, 0x{pc:08X}u, {i.MUTABLE_RAM});\n'
+            call=f'    {i.DESKTOP_SESSION}.field_observe(c, 0x{pc:08X}u);\n'
             assert inverse.count(call)==1
             inverse=inverse.replace(call,'',1)
         if name == i.FIELD_CAMERA_UNIT:

@@ -81,7 +81,7 @@ int main(int argc, char **argv) {
                  "remaining 97 macroblocks must not starve")) return 4;
     if (!require((ps2::ipu::read32(0x10002004) & 0x80000000u) == 0,
                  "IDEC must finish after its real output is consumed")) return 5;
-    const auto begin = ps2::g_ram + kOutput;
+    const auto begin = ps2::ram_access_range(kOutput, 640u * 448u * 4u);
     if (!require(std::any_of(begin, begin + 640u * 448u * 4u, [](auto v) { return v != 0; }),
                  "the decoder must write actual image data")) return 6;
     std::puts("PASS: deferred IDEC and complete 1023+97-macroblock DMA, no forced completion");

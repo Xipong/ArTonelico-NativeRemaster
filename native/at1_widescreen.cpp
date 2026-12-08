@@ -1,6 +1,7 @@
 #include "at1_retail_elf.hpp"
 #include "at1_widescreen.hpp"
 #include "at1_inventory_quantity.hpp"
+#include "at1_guest_source_ram.hpp"
 #include "at1_crafting_pointer.hpp"
 #include "at1_ui_owner.hpp"
 #include "at1_encounter_hud.hpp"
@@ -58,10 +59,10 @@ static_assert([] {
 }());
 
 bool live_model_source_matches(ModelSource source) noexcept {
-    return model_source_hash({PS2_RAM+source.address,source.size})==source.hash;
+    return model_source_hash({ram_access_range(source.address,source.size),source.size})==source.hash;
 }
 bool match_model_source(ModelSource source,source_memory_revision::CachedCheck &cache) noexcept {
-    return cache.matches(source_memory_revision::revision(PS2_RAM,source.proof),[source] {
+    return cache.matches(source_memory_revision::revision(ram_identity(),source.proof),[source] {
         return live_model_source_matches(source);
     });
 }
@@ -129,7 +130,7 @@ bool Patch::bind_cold_boot(const RetailElf &source, std::string &error) {
         const auto offset=span.address-0xff000u; // authenticated file-backed PT_LOAD
         if (offset>=elf.size() || span.size>elf.size()-offset ||
             model_source_hash(elf.subspan(offset,span.size))!=span.hash ||
-            std::memcmp(PS2_RAM+span.address,elf.data()+offset,span.size)) {
+            std::memcmp(ram_access_range(span.address,span.size),elf.data()+offset,span.size)) {
             error="actor projector source mismatch";
             return false;
         }
@@ -137,17 +138,17 @@ bool Patch::bind_cold_boot(const RetailElf &source, std::string &error) {
         actor_offset+=span.size;
     }
     // The retail bytes were just verified by the EE owner.
-    (void)actor_code_match_.matches(source_memory_revision::revision(PS2_RAM,Proof::actor),[] {return true;});
+    (void)actor_code_match_.matches(source_memory_revision::revision(ram_identity(),Proof::actor),[] {return true;});
     encounter_native_bound_=original_witnesses(elf,encounter_witnesses);
     enabled_ = true;
     return true;
 }
 
 bool Patch::actor_code_matches() noexcept {
-    return actor_code_match_.matches(source_memory_revision::revision(PS2_RAM,Proof::actor),[this] {
+    return actor_code_match_.matches(source_memory_revision::revision(ram_identity(),Proof::actor),[this] {
         std::size_t offset=0;
         for (const auto span:actor_projector_spans) {
-            if (std::memcmp(PS2_RAM+span.address,actor_code_.data()+offset,span.size)) return false;
+            if (std::memcmp(ram_access_range(span.address,span.size),actor_code_.data()+offset,span.size)) return false;
             offset+=span.size;
         }
         return true;
@@ -758,7 +759,7 @@ bool Patch::shop_preview_descriptor(std::uint32_t sp,std::uint32_t d,unsigned ty
        ld32(owner+24)!=0x2dbba8 || (ld16(owner)!=3 && ld16(owner)!=10) ||
        ld16(owner+2)!=ld16(owner) || ld32(sp+2296)!=(ld16(owner)==3?0x2dbc28u:0x2dbc4cu) ||
        ld16(preview+106)!=5 || ld32(preview+2576)!=base || !ld8(preview+40))return false;
-    return shop_preview_proof_.matches(source_memory_revision::revision(PS2_RAM,Proof::shop_preview), [] {
+    return shop_preview_proof_.matches(source_memory_revision::revision(ram_identity(),Proof::shop_preview), [] {
         constexpr unsigned types[]={14,5,5,5,5,0,20,20,0,15,5,5,15,0,0,0,0,0,0};
         constexpr unsigned resources[]={0x411020,0x41207c,0x41207c,0x41207c,0x41207c,
             0x411e70,0x40ce90,0x40ce90,0x411e48,0xc265b0,0x41207c,0x41207c,
@@ -790,7 +791,7 @@ bool Patch::shop_footer_descriptor(std::uint32_t sp,std::uint32_t d) noexcept {
        ld32(footer+96)!=(caller==0x13d0d0?0u:1u) ||
        (ld32(footer+100)!=1 && !ld32(footer+104)))return false;
     if (ld32(d)!=(d==base+4*48?0x40cf94u:0x40ce90u)) return false;
-    return shop_footer_proof_.matches(source_memory_revision::revision(PS2_RAM,Proof::shop_footer), [] {
+    return shop_footer_proof_.matches(source_memory_revision::revision(ram_identity(),Proof::shop_footer), [] {
         constexpr unsigned types[]={5,15,15,20,20,20,20};
         for (unsigned i=0;i<7;++i)
             if (ld32(base+i*48+12)!=types[i]) return false;
@@ -820,7 +821,7 @@ bool Patch::shop_descriptor(std::uint32_t sp,std::uint32_t d,unsigned type) noex
        ld32(owner+24)!=0x2dbba8 || ld32(frame+112)!=(phase==3?0x2dbc14u:0x2dbc58u) ||
        ld32(g)!=base || ld32(g+12)!=5 || ld32(g+16)!=6 || ld32(g+20)!=13 ||
        ld32(g+28)!=13 || ld32(g+32)!=5 || ld32(g+40)!=4 || ld32(g+44)!=72)return false;
-    return shop_list_proof_.matches(source_memory_revision::revision(PS2_RAM,Proof::shop_list), [] {
+    return shop_list_proof_.matches(source_memory_revision::revision(ram_identity(),Proof::shop_list), [] {
         constexpr unsigned prefix[]{14,5,0,0,26,5};
         constexpr unsigned row[]{5,0,0,0,15,15,20,15,20,20,15,0,5};
         for (unsigned i=0;i<77;++i) {
@@ -1231,8 +1232,8 @@ bool Patch::prepared_encounter_pair(std::uint32_t stack,std::uint32_t sprite,
     if(desc==kFillDescriptor && input.draw.count!=3)return false;
     const unsigned index=desc==kList?0u:desc==kFillDescriptor?1u:input.draw.count-1;
     const auto &record=input.draw.sprites[index];
-    if(std::memcmp(record.descriptor.data(),g_ram+desc,record.descriptor.size()) ||
-       std::memcmp(record.sprite.data(),g_ram+sprite,record.sprite.size()))return false;
+    if(std::memcmp(record.descriptor.data(),ram_access_range(desc,record.descriptor.size()),record.descriptor.size()) ||
+       std::memcmp(record.sprite.data(),ram_access_range(sprite,record.sprite.size()),record.sprite.size()))return false;
 
     // These authored backing/frame extents are checked by the private field
     // differential. Width of the live fill comes from the prepared sprite.
@@ -1270,8 +1271,8 @@ const at1_encounter_gauge::PreparedSprite *Patch::encounter_type0_source(const C
     const auto sprite=half(0)|(half(2)<<16);
     const auto expected=desc==kList?sprites[0]:desc==kFillDescriptor?sprites[1]:sprites[2];
     if(sprite!=expected || half(8) || half(12) ||
-       std::memcmp(source.data(),g_ram+desc,source.size()) ||
-       std::memcmp(input.draw.sprites[index].sprite.data(),g_ram+sprite,20))return nullptr;
+       std::memcmp(source.data(),ram_access_range(desc,source.size()),source.size()) ||
+       std::memcmp(input.draw.sprites[index].sprite.data(),ram_access_range(sprite,20),20))return nullptr;
     return &input.draw.sprites[index];
 }
 
@@ -1459,7 +1460,7 @@ bool field_menu_plate(std::uint32_t sp,std::uint32_t sprite,unsigned kind) noexc
     const unsigned bytes=kind==0 ? 144 : 160;
     if(!stack_fits(sp,bytes) || ld32(sp+bytes-8)!=0x117e68)return false;
     const auto descriptor=ld32(sp+bytes-40);
-    const ::at1::source_ui::SourceRamView ram{{g_ram,kRamSize}};
+    const auto ram=guest_source_ram();
     if(descriptor>=at1_crafting_pointer::menu_template+3*48 ||
        !at1_crafting_pointer::field_menu_row(ram,sp+bytes,descriptor) || ld16(descriptor+12)!=25)return false;
     const auto base=ld32(descriptor);
@@ -1482,7 +1483,7 @@ std::uint64_t Patch::camp_timer_x(const Cpu &c) noexcept {
     constexpr unsigned positions[]{448,576,588,600,612};
     constexpr unsigned resources[]{0xc265b0,0x40ce90,0x40cf94,0x40ce90,0x40ce90};
     static source_memory_revision::CachedCheck witness;
-    if(!witness.matches(source_memory_revision::revision(PS2_RAM,Proof::camp_footer), [&] {
+    if(!witness.matches(source_memory_revision::revision(ram_identity(),Proof::camp_footer), [&] {
         for(unsigned row=0;row<std::size(positions);++row) {
             const auto d=first+row*48;
             if(ld32(d)!=resources[row] || ld16(d+4)!=positions[row] || ld16(d+6)!=7 ||

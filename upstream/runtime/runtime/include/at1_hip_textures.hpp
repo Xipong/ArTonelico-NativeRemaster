@@ -39,7 +39,7 @@ inline unsigned advance(unsigned at,std::uint64_t bytes,unsigned extent=1) {
     return address(at+unsigned(bytes),extent);
 }
 template<class T> inline T read(unsigned at) {
-    T value;std::memcpy(&value,PS2_RAM+address(at,sizeof(T)),sizeof(T));return value;
+    T value;std::memcpy(&value,ram_access_range(address(at,sizeof(T)),sizeof(T)),sizeof(T));return value;
 }
 inline unsigned sample_bytes(unsigned width,unsigned height,unsigned format) {
     const auto bits=at1_tim2_transfer::transfer_bits(format);
@@ -77,11 +77,9 @@ inline bool source_matches() {
         return true;
     }());
     static source_memory_revision::CachedCheck check;
-    return check.matches(source_memory_revision::revision(PS2_RAM,proof),[] {
+    return check.matches(source_memory_revision::revision(ram_identity(),proof),[] {
         for(const auto span:spans) {
-            unsigned hash=2166136261u;
-            for(unsigned at=span.first;at<span.last;++at)hash=(hash^PS2_RAM[at])*16777619u;
-            if(hash!=span.hash)return false;
+            if(ram_source_hash(span.first,span.last-span.first)!=span.hash)return false;
         }
         return true;
     });
@@ -456,10 +454,11 @@ inline void release(Cpu &c,unsigned handle) {
     pending.push_back({value,true,{}});assets.erase(found);c.r[2].d[0]=0;
 }
 inline Captured capture(const Samples &source) {
-    address(source.source,source.bytes);
+    const auto start=address(source.source,source.bytes);
     Captured result{source.id,source.width,source.height,source.format,{}};
     if (source.entries.empty()) {
-        result.pixels.assign(PS2_RAM+source.source,PS2_RAM+source.source+source.bytes);
+        const auto *pixels=ram_access_range(start,source.bytes);
+        result.pixels.assign(pixels,pixels+source.bytes);
         if(four_bit(source.format) && (std::uint64_t(source.width)*source.height&1u))
             result.pixels.back()&=15u;
     }
@@ -471,7 +470,7 @@ inline Captured capture(const Samples &source) {
         for (unsigned i=0;i<result.width;++i) {
             const auto offset=std::uint64_t(source.entries[i])*stride;
             if (offset+stride>source.bytes) unsupported("HiP palette source index exceeds its asset");
-            std::memcpy(result.pixels.data()+i*stride,PS2_RAM+source.source+offset,stride);
+            std::memcpy(result.pixels.data()+i*stride,ram_access_range(start+unsigned(offset),stride),stride);
         }
     }
     return result;

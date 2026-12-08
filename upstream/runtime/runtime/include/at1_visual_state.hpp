@@ -87,17 +87,23 @@ inline Vector rotation(const Vector &a,const Vector &source,float t) noexcept {
     return out;
 }
 
-// Rotation/scale are decoded when their owner publishes, not for each draw
-// or output. Singular transforms and a reflection change are discrete events.
+// Explicit keys can be decoded eagerly when their owner needs coefficients.
+// Immutable object/actor segments instead retain the exact matrices and
+// decode only on the first interior sample. Singular transforms and a
+// reflection change are discrete events.
 struct TransformKey {
     Matrix exact{};
     Vector orientation{},scale{};
     bool continuous{};
 
-    explicit TransformKey(const Matrix &value={}) noexcept :exact(value) {
-        if(!scene_source::finite(value))return;
-        for(unsigned i=0;i<4;++i)if(value[i][3]!=(i==3 ? 1.f : 0.f))return;
-        const auto parts=scene_camera::detail::scaled_basis({value[0],value[1],value[2]});
+    enum class Preparation { eager, deferred };
+    explicit TransformKey(const Matrix &value={},Preparation preparation=Preparation::eager) noexcept :exact(value) {
+        if(preparation==Preparation::eager)prepare();
+    }
+    void prepare() noexcept {
+        if(!scene_source::finite(exact))return;
+        for(unsigned i=0;i<4;++i)if(exact[i][3]!=(i==3 ? 1.f : 0.f))return;
+        const auto parts=scene_camera::detail::scaled_basis({exact[0],exact[1],exact[2]});
         if(!parts)return;
         orientation=scene_camera::detail::quaternion(parts->rotation);
         scale=parts->scale;continuous=true;
@@ -114,8 +120,8 @@ inline Matrix transform(const TransformKey &a,const TransformKey &b,float t) noe
         for(unsigned row=0;row<3;++row)axes[column][row]*=scale[column];
     return {axes[0],axes[1],axes[2],mix(a.exact[3],b.exact[3],t)};
 }
-inline TransformKey basis_key(const Basis &basis) noexcept {
-    return TransformKey({basis[0],basis[1],basis[2],{0,0,0,1}});
+inline Matrix basis_matrix(const Basis &basis) noexcept {
+    return {basis[0],basis[1],basis[2],{0,0,0,1}};
 }
 
 // Leaves contain coefficients only. A published view references a bounded
@@ -271,10 +277,13 @@ class CameraOwner {
     // consumer. Keep only weak references to those distinct sealed curves.
     std::vector<std::weak_ptr<const CameraCurve>> pending_;
 public:
+    bool resets_on(VisualTime time) const noexcept {
+        return curve_ && (time.epoch!=curve_->epoch() || time.time_ns<last_.time.time_ns);
+    }
     const std::shared_ptr<const CameraCurve> &publish(Camera camera,bool cut=false,std::uint64_t source_token=0) {
         // A retained owner channel belongs to exactly one visual timeline.
         // Old surfaces and source markers must not see the new epoch.
-        if(curve_ && (camera.time.epoch!=curve_->epoch() || camera.time.time_ns<last_.time.time_ns))reset();
+        if(resets_on(camera.time))reset();
         if(curve_ && camera==last_ && !cut)return curve_;
         const bool advanced=camera.time!=last_.time;
         if(advanced) {
@@ -370,10 +379,19 @@ struct ObjectSegment {
     enum Field :unsigned {model=1,placement=2,particle=4,appearance=8,clipping=16,fog=32,all=63};
     VisualTime begin,end;
     struct Motion {
-        TransformKey from,to;
-        Motion(const Matrix &a,const Matrix &b):from(a),to(b) {}
-        Motion(const Basis &a,const Basis &b):from(basis_key(a)),to(basis_key(b)) {}
-        Matrix at(float t) const noexcept {return transform(from,to,t);}
+        // The exact endpoint matrices never change. Coefficients are written
+        // once by an interior consumer; endpoint readers touch only exact.
+        mutable TransformKey from,to;
+        mutable std::once_flag prepared;
+        Motion(const Matrix &a,const Matrix &b)
+            :from(a,TransformKey::Preparation::deferred),to(b,TransformKey::Preparation::deferred) {}
+        Motion(const Basis &a,const Basis &b):Motion(basis_matrix(a),basis_matrix(b)) {}
+        Matrix at(float t) const noexcept {
+            if(t==0 || from.exact==to.exact)return from.exact;
+            if(t==1)return to.exact;
+            std::call_once(prepared,[this] {from.prepare();to.prepare();});
+            return transform(from,to,t);
+        }
     };
     bool continuous{};
     unsigned fields{};

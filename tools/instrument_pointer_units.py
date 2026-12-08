@@ -41,13 +41,17 @@ LABELS = {
 READ_PREFIX = '    c.r[15].sd[0] = static_cast<std::int32_t>(0x00AE0000u);\n'
 READ = '    set32(c.r[15], ld32((c.r[15].w[0] - 5584u)));\n'
 AND = '    c.r[15].d[0] = c.r[15].d[0] & 8192ull;\n'
-RAM = 'std::span<const std::uint8_t>(ps2::PS2_RAM, ps2::kRamSize)'
-MUTABLE_RAM = 'std::span<std::uint8_t>(ps2::PS2_RAM, ps2::kRamSize)'
+RAM = 'ps2::guest_source_ram()'
+MUTABLE_RAM = 'ps2::writable_guest_source_ram()'
 SESSION = 'ps2::at1_pointer::session()'
 INCLUDE = '#include "at1_pointer_runtime.hpp"\n'
 RECEIPT_NAME = 'at1-pointer-instrumentation.json'
 DESKTOP_SESSION = 'ps2::at1_desktop_pointer::session()'
 DESKTOP_INCLUDE = '#include "at1_desktop_pointer.hpp"\n'
+
+def desktop_selector_read(method, operand):
+    return f'{DESKTOP_SESSION}.{method}(c, {operand})'
+
 MENU_LABELS = {
     0x2bec78: ('unit_006F.cpp', '    set32(c.r[29], c.r[29].w[0] - 96u);\n'),
     0x2bec40: ('unit_006F.cpp', '    set32(c.r[29], c.r[29].w[0] - 16u);\n'),
@@ -91,7 +95,7 @@ def instrument_field(files, data):
             label = f'L_{pc:08X}:\n'
             if text.count(label) != 1:
                 raise ValueError('field direct label drift: ' + label.strip())
-            hook = f'    {DESKTOP_SESSION}.field_observe(c, 0x{pc:08X}u, {MUTABLE_RAM});\n'
+            hook = f'    {DESKTOP_SESSION}.field_observe(c, 0x{pc:08X}u);\n'
             text = text.replace(label,label+hook,1)
             hooks[f'{pc:08X}']={'unit':name,'placement':'pre_direct_field_label','word':f'{word:08X}'}
         if name == FIELD_CAMERA_UNIT:
@@ -244,13 +248,13 @@ def instrument(folder, output, elf, binding=None, *, desktop_modal=False):
             # transform, then reverse upstream's known insertions, not arbitrary C++.
             current = files[name].decode()
             raw = current.removeprefix(dialogue.INCLUDE)
-            raw = raw.replace(f'    set32(c.r[15], {dialogue.NAMESPACE}.pressed_read(c, {RAM}, ld32((c.r[15].w[0] - 5584u))));\n', dialogue.READ)
+            raw = raw.replace(f'    set32(c.r[15], {dialogue.NAMESPACE}.pressed_read(c, {dialogue.RAM}, ld32((c.r[15].w[0] - 5584u))));\n', dialogue.READ)
             raw = re.sub(r'^    '+re.escape(dialogue.NAMESPACE)+r'\.(?:before_draw|after_draw|finish_balloon|native_lifetime)\([^;\n]+\);\n', '', raw, flags=re.M)
             raw = re.sub(re.escape(dialogue.NAMESPACE)+r'\.native_lifetime\([^;]+; ', '', raw)
             expected = dialogue.transform_unit(name, raw)
             if current != expected:
                 raise ValueError('exact composed dialogue body drift: '+name)
-            transformed[name] = current.replace(dialogue.INCLUDE, DESKTOP_INCLUDE, 1).replace(dialogue.NAMESPACE, DESKTOP_SESSION).encode()
+            transformed[name] = current.replace(dialogue.INCLUDE, DESKTOP_INCLUDE + dialogue.GUEST_RAM_INCLUDE, 1).replace(dialogue.NAMESPACE, DESKTOP_SESSION).encode()
         for pc, (name, first) in MENU_LABELS.items():
             anchor=f'L_{pc:08X}:\n'+first
             text=transformed[name].decode()
@@ -269,7 +273,10 @@ def instrument(folder, output, elf, binding=None, *, desktop_modal=False):
     text = transformed['unit_0007.cpp'].decode()
     # The original ld32 still executes, with unchanged address and all subsequent
     # guest AND/branch/delay/budget/permission/return instructions intact.
-    replacement = f'    set32(c.r[15], {SESSION}.selector_pressed(c, {MUTABLE_RAM}, ld32((c.r[15].w[0] - 5584u))));\n'
+    operand = 'ld32((c.r[15].w[0] - 5584u))'
+    read = (desktop_selector_read('selector_pressed', operand) if desktop_modal else
+            f'{SESSION}.selector_pressed(c, {MUTABLE_RAM}, {operand})')
+    replacement = f'    set32(c.r[15], {read});\n'
     text = text.replace(READ_PREFIX+READ+AND, READ_PREFIX+replacement+AND, 1)
     transformed['unit_0007.cpp'] = text.encode()
     for name in UNIT_SHA256:

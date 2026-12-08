@@ -1,5 +1,6 @@
 #pragma once
 
+#include "at1_depth_buckets.hpp"
 #include "ps2/memory.hpp"
 #include "ps2/state.hpp"
 #include <algorithm>
@@ -264,6 +265,27 @@ struct Pass {
     std::uint32_t cursor{}, next_depth{};
     std::vector<Entry> entries;
 
+    // The EE needs the exact callback order before it can run the three
+    // passes. Only the resulting entries and cursor are checkpoint state.
+    void order_for_callbacks() {
+        // Small collections fit in 256 bytes and can be ordered in place.
+        if(entries.size()<=16) {
+            std::sort(entries.begin(),entries.end());
+            return;
+        }
+        // Admission appends ascending source ordinals, including across EE
+        // resumes. Prepending ties produces the same order as Entry::operator<.
+        // Scratch is used only inside this synchronous operation, never by a
+        // nested guest callback, a suspended collection, or its checkpoint.
+        static thread_local std::vector<std::uint32_t> links;
+        static thread_local std::vector<Entry> sorted;
+        links.resize(entries.size());
+        sorted.clear();
+        sorted.reserve(entries.size());
+        depth_buckets::prepend_order(links,[&](auto i){return entries[i].depth;},
+            [&](auto i){sorted.push_back(entries[i]);});
+        entries.swap(sorted);
+    }
     void rewind() { cursor=next_depth=0; }
     void release() {
         active=false;

@@ -1,5 +1,6 @@
 #pragma once
 #include "at1_pointer.hpp"
+#include "at1_source_ram_view.hpp"
 
 namespace ps2 { struct Cpu; }
 namespace ps2::at1_battle_pointer {
@@ -85,29 +86,30 @@ struct Action {
 };
 class Bridge {
 public:
+    using SourceRam = ::at1::source_ui::SourceRamView;
     explicit Bridge(std::string_view computed_boot_elf_sha256 = {});
     void cancel(); // pending intent only; no native cancellation override
     void reset();
-    bool begin_draw(std::span<const std::uint8_t>, Binding, std::uint64_t frame, Viewport);
-    bool icon_enter(std::span<const std::uint8_t>, IconCall);
-    bool primitive_draw(std::span<const std::uint8_t>, const PrimitiveDraw &);
-    bool label_draw(std::span<const std::uint8_t>, LabelDraw);
-    bool body_enter(std::span<const std::uint8_t>, BodyEnter);
-    bool body_draw(std::span<const std::uint8_t>, BodyDraw);
-    bool finish_draw(std::span<const std::uint8_t>, Binding, Snapshot &out);
+    bool begin_draw(SourceRam, Binding, std::uint64_t frame, Viewport);
+    bool icon_enter(SourceRam, IconCall);
+    bool primitive_draw(SourceRam, const PrimitiveDraw &);
+    bool label_draw(SourceRam, LabelDraw);
+    bool body_enter(SourceRam, BodyEnter);
+    bool body_draw(SourceRam, BodyDraw);
+    bool finish_draw(SourceRam, Binding, Snapshot &out);
     // Hover and click both resolve the displayed target. Only a click arms the selector.
     Action activate(Event, const Snapshot &presented, Binding live,
-                    std::span<const std::uint8_t>, Update, Environment);
-    bool cancel_input(const SelectorState &, Binding, std::span<const std::uint8_t>, Update, Environment);
+                    SourceRam, Update, Environment);
+    bool cancel_input(const SelectorState &, Binding, SourceRam, Update, Environment);
     bool cancel_pending() const { return pending_valid_ && pending_target_==-2; }
-    bool wheel_input(const SelectorState &, Binding, std::span<const std::uint8_t>, Update, Environment, int direction);
-    bool ring_wheel_input(Event, const Snapshot &, Binding, std::span<const std::uint8_t>, Update, Environment, int direction);
-    std::uint32_t ring_navigation_read(std::span<const std::uint8_t>, Binding, Read, Environment, std::uint32_t original);
+    bool wheel_input(const SelectorState &, Binding, SourceRam, Update, Environment, int direction);
+    bool ring_wheel_input(Event, const Snapshot &, Binding, SourceRam, Update, Environment, int direction);
+    std::uint32_t ring_navigation_read(SourceRam, Binding, Read, Environment, std::uint32_t original);
     bool wheel_pending() const { return pending_valid_ && (pending_target_==-3 || pending_target_==-4); }
     // One exact selector operand; cancel never calls a setter.
     // Confirmation is admitted only AFTER the original setter was executed.
     // Competing pressed/held input wins: the mouse intent is then discarded.
-    std::uint32_t pressed_read(std::span<const std::uint8_t>, Binding live,
+    std::uint32_t pressed_read(SourceRam, Binding live,
                                Read, Environment, std::uint32_t original);
 private:
     bool supported_{}, drawing_{};

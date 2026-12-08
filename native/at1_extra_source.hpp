@@ -17,7 +17,7 @@ struct ExtraSourceObservation {
     bool operator==(const ExtraSourceObservation&)const=default;
 };
 // Read-only source observation; native generations and input leases stay outside.
-inline std::optional<ExtraSourceObservation> observe_extra_source(std::span<const std::uint8_t> ram,const ExtraSourceContext&context,ExtraChild child=ExtraChild::none){
+inline std::optional<ExtraSourceObservation> observe_extra_source(SourceRamView ram,const ExtraSourceContext&context,ExtraChild child=ExtraChild::none){
     using title_detail::range;using title_detail::u32;using title_detail::u16;
     namespace at1_source_ui=ps2::at1_source_ui;
 
@@ -54,7 +54,7 @@ struct MusicSourceContext {
 // It neither changes lifecycle state nor grants a generation or input lease.
 // require_map=false is the existing constructor/reinitialization observation.
 inline std::optional<ExtraSourceObservation> observe_music_source(
-        std::span<const std::uint8_t> ram,const MusicSourceContext &context,
+        SourceRamView ram,const MusicSourceContext &context,
         const MusicRows &rows,bool require_map=true) {
     using title_detail::range;using title_detail::u32;using title_detail::u16;
     const auto o=context.object;const auto &parent=context.parent;

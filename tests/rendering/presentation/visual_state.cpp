@@ -632,6 +632,44 @@ int main() {
     close(rotated[0][0],-1);close(rotated[0][1],0);
     close(rotated[0][0]*rotated[0][0]+rotated[0][1]*rotated[0][1],1);
 
+    // Publishing immutable segments, even a moving one, does not require
+    // rotation/scale decomposition on EE. Exact endpoints and cuts never
+    // prepare it. Concurrent interior readers share the same coefficients.
+    {
+        const auto a=turn(170),b=turn(-170);
+        const visual_state::ModelSegment segment({1,0},a,{1,100},b,false);
+        const visual_state::ModelSegment cut({1,0},a,{1,100},b,true);
+        WorldDraw first,last;
+        segment.sample(first,0);segment.sample(last,100);
+        assert(first.model==a && last.model==b && segment.motion &&
+               !segment.motion->from.continuous && !segment.motion->to.continuous);
+        cut.sample(first,50);cut.sample(last,100);
+        assert(first.model==a && last.model==b && cut.motion &&
+               !cut.motion->from.continuous && !cut.motion->to.continuous);
+        std::latch readers(2);
+        Matrix concurrent[2];
+        const auto read=[&](unsigned i) {
+            WorldDraw draw;
+            readers.arrive_and_wait();
+            segment.sample(draw,50);
+            concurrent[i]=draw.model;
+        };
+        std::thread reader(read,0);
+        read(1);reader.join();
+        assert(concurrent[0]==rotated && concurrent[1]==rotated &&
+               segment.motion->from.continuous && segment.motion->to.continuous);
+        // The exact authored signed zero is kept for stationary bases.
+        WorldActorPose a_pose{{0,0,0,1},{a[0],a[1],a[2]},0x80808080};
+        auto b_pose=a_pose;b_pose.billboard={b[0],b[1],b[2]};
+        const visual_state::ActorSegment actor_segment({1,0},a_pose,{1,100},b_pose,false,
+            visual_state::ActorSegment::orientation);
+        assert(actor_segment.at(100).pose.billboard==b_pose.billboard &&
+               actor_segment.orientation_motion && !actor_segment.orientation_motion->from.continuous);
+        const auto sampled=actor_segment.at(50).pose.billboard;
+        assert((sampled==Basis{rotated[0],rotated[1],rotated[2]}) &&
+               actor_segment.orientation_motion->from.continuous);
+    }
+
     // Non-interpolable transforms are discrete events, not early jumps.
     auto singular=identity;singular[0][0]=0;
     auto reflected=identity;reflected[0][0]=-1;

@@ -20,7 +20,9 @@ bool overlap(std::uint32_t a, std::uint64_t an, std::uint32_t b, std::uint64_t b
 using detail::Token;
 using detail::read_token;
 using detail::write_token;
-std::uint32_t word(std::uint32_t address) noexcept { return detail::word(g_ram + address); }
+std::uint32_t word(std::uint32_t address) noexcept {
+    return detail::word(ram_access_range(address, 4));
+}
 
 // Exact costs from the pinned 0x1037F0..0x1039AC AOT body. The phase selects
 // one of four different original flag-dispatch paths. Counts include the
@@ -44,24 +46,34 @@ bool decode_tokens(Cpu &c) noexcept {
         !ram(source, 16) || !ram(out_size, 4)) return false;
     for (const auto reg : {4u, 7u, 8u, 9u, 10u, 11u, 16u, 17u, 18u, 29u})
         if (c.r[reg].d[0] != c.r[reg].w[0]) return false;
+    // Batch planning is speculative. Use the existing exact load/store engine
+    // when an operand is pending rather than materializing it out of order.
+    const auto available = [](std::uint32_t at, std::size_t size) {
+        return ram_uncontended_span(at,size).size()==size;
+    };
+    if (!available(0x1037bc, 0x308) || !available(source, 16) || !available(descriptor, 24))
+        return false;
+    const auto *header = ram_access_range(source, 16);
     // Build-time binding covers the complete original decoder and wrapper.
     // These live sentinels also refuse patched guest code at the actual seam.
     if (word(0x1037bc) != 0x27bdfff0u || word(0x1037f0) != 0x012f7024u ||
         word(0x10397c) != 0x00094882u || word(0x103a44) != 0x0c0400e2u ||
-        word(0x103a78) != 0x0c040defu || std::memcmp(g_ram + source, "LZR\0", 4))
+        word(0x103a78) != 0x0c040defu || std::memcmp(header, "LZR\0", 4))
         return false;
-    const auto bits = word(source + 4), payload_size = word(source + 8);
-    const auto output_size = word(source + 12), destination = word(descriptor);
+    const auto bits = detail::word(header + 4), payload_size = detail::word(header + 8);
+    const auto output_size = detail::word(header + 12), destination = word(descriptor);
     if (!bits || (bits & 1) || bits > 0x7ffffff0u || output_size != c.r[18].w[0] ||
         !ram(destination, output_size)) return false;
     const auto flag_size = (bits + 7) / 8;
     const auto source_size = std::uint64_t(16) + flag_size + payload_size;
-    if (!ram(source, source_size) || overlap(source, source_size, stack, 80) ||
+    if (!ram(source, source_size) || !available(source, source_size) ||
+        !available(destination, output_size) || overlap(source, source_size, stack, 80) ||
         overlap(destination, output_size, source, source_size) ||
         overlap(destination, output_size, stack, 80) ||
         overlap(destination, output_size, out_size, 4) ||
         overlap(destination, output_size, 0x1037bc, 0x308)) return false;
     const auto flags = source + 16, payload = flags + flag_size;
+    const auto *encoded = ram_access_range(source, source_size);
     if (word(descriptor + 8) != flags || word(descriptor + 12) != bits ||
         word(descriptor + 16) != payload || word(descriptor + 20) != payload_size)
         return false;
@@ -70,7 +82,7 @@ bool decode_tokens(Cpu &c) noexcept {
     const auto output_end = destination + output_size;
     if (index >= tokens || c.r[8].w[0] != flags + index / 4 ||
         c.r[9].w[0] != (192u >> (2 * (index & 3))) ||
-        c.r[15].d[0] != g_ram[flags + index / 4] ||
+        c.r[15].d[0] != encoded[16 + index / 4] ||
         cursor < payload || cursor > payload_end ||
         output < destination || output > output_end) return false;
 
@@ -81,8 +93,8 @@ bool decode_tokens(Cpu &c) noexcept {
     auto run_count = c.r[12].d[0];
     bool have_run = false;
     while (index < tokens && planned < plan.size()) {
-        const auto mode = (g_ram[flags + index / 4] >> (6 - 2 * (index & 3))) & 3;
-        const auto token = read_token(mode, {g_ram + cursor, payload_end - cursor},
+        const auto mode = (encoded[16 + index / 4] >> (6 - 2 * (index & 3))) & 3;
+        const auto token = read_token(mode, {encoded + (cursor - source), payload_end - cursor},
                                       output - destination, output_end - output);
         if (!token) return false;
         const auto cost = cycles(token->mode, index & 3, token->count);
@@ -100,10 +112,11 @@ bool decode_tokens(Cpu &c) noexcept {
     // The complete contiguous output was validated above and this batch has
     // no preemption or mapped callbacks. Invalidate its owners once before
     // writing, rather than revisiting the same proof pages for every token.
+    auto *decoded = ram_access_range(destination, output_size);
     scene_registry_revision::written(to, output - to);
     for (unsigned i = 0; i < planned; ++i) {
         const auto &token = plan[i];
-        if (token.count) write_token(token, g_ram + from, g_ram + to, output - to);
+        if (token.count) write_token(token, encoded + (from - source), decoded + (to - destination), output - to);
         from += token.consumed;
         to += token.count;
     }
@@ -113,7 +126,7 @@ bool decode_tokens(Cpu &c) noexcept {
     c.r[9].d[0] = 192u >> (2 * (index & 3));
     c.r[10].d[0] = cursor; c.r[11].d[0] = output;
     c.r[14].d[0] = 0;
-    c.r[15].d[0] = index == tokens ? 0 : g_ram[flags + index / 4];
+    c.r[15].d[0] = index == tokens ? 0 : encoded[16 + index / 4];
     c.budget -= static_cast<std::int32_t>(charge);
     return index == tokens;
 }

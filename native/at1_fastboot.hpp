@@ -1,4 +1,5 @@
 #pragma once
+#include "at1_guest_source_ram.hpp"
 #include "ps2/cpu.hpp"
 #include <cstdint>
 #include <span>
@@ -23,9 +24,9 @@ public:
     // additionally allows the first opening to skip without input.
     // Cancel BEFORE any later state load, reset, ELF reload or replay start.
     bool bind_cold_boot(std::span<const std::uint8_t> actual_boot_elf,
-                        std::span<const std::uint8_t> ram, std::string &error,
+                        ::at1::source_ui::SourceRamView ram, std::string &error,
                         bool automatic = true);
-    bool bind_cold_boot(const RetailElf &elf, std::span<const std::uint8_t> ram,
+    bool bind_cold_boot(const RetailElf &elf, ::at1::source_ui::SourceRamView ram,
                         std::string &error, bool automatic = true);
     void cancel() noexcept;
     Phase phase() const noexcept { return phase_; }
@@ -44,7 +45,7 @@ public:
     // the hook, including branch delay slot, permission check and cleanup.
     // Never changes PC/RA/SP, guest RAM, pad state, frame pacing or story state.
     bool before_instruction(Cpu &cpu, std::uint32_t pc,
-                            std::span<const std::uint8_t> ram) noexcept;
+                            ::at1::source_ui::SourceRamView ram);
 private:
     bool bound_once_{};
     bool ever_bound_{};

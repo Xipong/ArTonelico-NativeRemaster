@@ -1,6 +1,7 @@
 #pragma once
 
 #include "at1_field_volumes.hpp"
+#include "at1_guest_source_ram.hpp"
 #include "at1_room_volume_index.hpp"
 #include "at1_scene_registry.hpp"
 
@@ -48,7 +49,7 @@ inline void write_position(std::uint32_t address, const motion::Position& positi
 }
 
 [[nodiscard]] inline const motion::CollisionField* read_field(std::uint32_t map) {
-    return motion::collision_owner().field({PS2_RAM, kRamSize}, map);
+    return motion::collision_owner().field(guest_source_ram(), map);
 }
 
 // Query room bounds through the spatial owner and keep the NPC pass separate.

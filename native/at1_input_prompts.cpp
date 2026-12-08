@@ -200,12 +200,12 @@ bool common_binding() {
         ld16(0x413430+10)==20 && ld16(0x413430+12)==22 && ld16(0x413458+10)==20 && ld16(0x413458+12)==22;
 }
 bool binding(const Source &s) {
-    return span(s.pointer,s.original.size()) && std::equal(s.original.begin(),s.original.end(),g_ram+s.pointer) &&
+    return span(s.pointer,s.original.size()) && std::equal(s.original.begin(),s.original.end(),ram_access_range(s.pointer,s.original.size())) &&
         ld32(s.producer)==s.high && ld32(s.producer+4)==0x0c0b1555 && ld32(s.producer+8)==s.low && common_binding();
 }
 bool certified_binding(std::uint32_t pointer,std::span<const unsigned char> original) {
     return !original.empty() && span(pointer,original.size()) &&
-        std::equal(original.begin(),original.end(),g_ram+pointer) && common_binding();
+        std::equal(original.begin(),original.end(),ram_access_range(pointer,original.size())) && common_binding();
 }
 std::vector<unsigned char> read_string(std::uint32_t p) {
     std::vector<unsigned char> b;
@@ -309,7 +309,7 @@ bool observe(Cpu &c,std::uint32_t pc,SourceIdentity identity) {
     const auto context=c.r[17].w[0],object=c.r[20].w[0];
     if(!span(context,64)||!span(object,180))return false;
     auto token=ld32(context+36);
-    require(ld32(object)==it->pointer && std::equal(it->bytes.begin(),it->bytes.end(),g_ram+it->pointer),"native prompt immutable layout drift");
+    require(ld32(object)==it->pointer && std::equal(it->bytes.begin(),it->bytes.end(),ram_access_range(it->pointer,it->bytes.size())),"native prompt immutable layout drift");
     if(token<it->pointer || token+4>it->pointer+it->bytes.size() || ld8(token)!='I'||ld8(token+1)!='M'||ld8(token+2)!='0')return false;
     unsigned id=ld8(token+3)-'0';if(id>1)return false;
     if(c.r[23].w[0]!=(id?0x413458u:0x413430u))return false;

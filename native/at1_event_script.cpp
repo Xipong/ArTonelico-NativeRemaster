@@ -38,7 +38,7 @@ struct Range {
 };
 
 std::span<const std::uint8_t> opcode_widths() {
-    return {PS2_RAM + width_address, width_bytes};
+    return {ram_access_range(width_address,width_bytes),width_bytes};
 }
 
 struct EventAsset {
@@ -106,7 +106,17 @@ struct GuestProgram {
     std::uint32_t context;
     std::uint32_t address;
 
-    std::span<const std::uint8_t> memory() const { return {PS2_RAM + address, kRamSize - address}; }
+    template<class Decode>
+    auto read(Decode decode) const {
+        // With no pending device write, use the same direct decoder as an
+        // installed asset. Otherwise observe only each live word it reads.
+        const auto length=kRamSize-address;
+        if(!deferred_ram::pending.load(std::memory_order_relaxed))
+            return decode(std::span<const std::uint8_t>{ram_access_range(address,length),length});
+        return decode(event::WordSource{length/4,address,[](std::uint32_t base,std::uint32_t i) {
+            return ld32(base+i*4);
+        }});
+    }
     Range range(std::uint32_t words) const { return {address, std::size_t(words) * 4}; }
 };
 
@@ -209,7 +219,7 @@ const event::Program &campaign_execution(std::uint32_t context, std::uint32_t ad
 
 bool embedded_execution(std::uint32_t address, event::Program &program) {
     if ((address & 3) || !Range{address, 4}.valid()) return false;
-    auto decoded = event::decode_embedded(GuestProgram{0, address}.memory(), opcode_widths());
+    auto decoded = GuestProgram{0,address}.read([](auto words) {return event::decode_embedded(words,opcode_widths());});
     if (!decoded) return false;
     program = std::move(*decoded);
     return true;
@@ -219,7 +229,7 @@ void link_labels(Cpu &cpu) {
     const auto guest = guest_program(cpu, 12);
     const bool campaign = cpu.r[31].w[0] == campaign_link_return;
     std::optional<event::LabelIndex> embedded;
-    if (!campaign) embedded = event::index_labels(guest.memory(), opcode_widths());
+    if (!campaign) embedded = guest.read([](auto words) {return event::index_labels(words,opcode_widths());});
     if (!campaign && !embedded) throw std::runtime_error("invalid embedded event labels");
     const auto &labels = campaign ? campaign_program(guest).labels : *embedded;
     publish_labels(guest.context, labels);
@@ -237,7 +247,7 @@ void substitute_variables(Cpu &cpu) {
     const bool campaign = cpu.r[31].w[0] == substitute_return && frame.valid() &&
         ld32(frame.start + 16) == campaign_start_return;
     std::optional<event::VariableBindings> embedded;
-    if (!campaign) embedded = event::bind_variables(guest.memory());
+    if (!campaign) embedded = guest.read([](auto words) {return event::bind_variables(words);});
     if (!campaign && !embedded) throw std::runtime_error("unterminated embedded event program");
     const auto &bindings = campaign ? campaign_program(guest).variables : *embedded;
     const Range variables{guest.context + variable_offset, variable_bytes};

@@ -21,6 +21,8 @@ class EffectRenderer {
         std::int64_t time_ns;
         std::shared_ptr<const Resources> value;
     };
+    using EventHistory=std::vector<ResourceEvent>;
+    using ChannelHistory=std::shared_ptr<const EffectVisualState>;
 public:
     // Prepared work owns the vertex/material/attachment handles until the
     // ordered consumer records it. Resize or device reset must not silently
@@ -44,11 +46,11 @@ public:
         Recording() = default;
         const Resources *resources_at(std::int64_t time_ns) const noexcept;
         std::shared_ptr<const Resources> source_;
-        std::vector<ResourceEvent> events_;
+        std::shared_ptr<const EventHistory> events_;
         bool writes_scene_depth_{};
         bool supports_paired_depth_{},main_scene_load_only_{};
         std::uint64_t source_owner_{},source_lifetime_{};
-        std::map<SpriteKey,EffectVisualState> visual_states_;
+        std::map<SpriteKey,ChannelHistory> visual_states_;
         std::map<const Resources *,std::vector<const EffectVisualState *>> visual_channels_;
         mutable std::int64_t sampled_time_ns_{-1};
         mutable const Resources *sampled_resources_{};
@@ -67,6 +69,14 @@ public:
     void reset();
     std::unique_ptr<Recording> prepare(const effect_author::Group &source, EffectTarget scene,
         hse_source::Opacity opacity, hse_geometry::Trig trig = {});
+    std::unique_ptr<Recording> prepare_owned(std::shared_ptr<const effect_author::Group> source,
+        EffectTarget scene,hse_source::Opacity opacity,hse_geometry::Trig trig = {});
+    // Publish numeric keys and resource events only after the ordered tape
+    // owns the fully prepared recording. A rejected or throwing consumer must
+    // not retain it. The consumer must not reenter this renderer.
+    using TakeRecording=bool (*)(void *,std::shared_ptr<const Recording>);
+    bool admit_owned(std::shared_ptr<const effect_author::Group> source,EffectTarget scene,
+        hse_source::Opacity opacity,hse_geometry::Trig trig,TakeRecording take,void *context);
     // An open scene pass has this recording's main RGBA, exact and float
     // attachments. Load-only recordings can join without owning its end.
     bool record(At1VkEncoder,const Recording &,At1VkTexture exact_depth={},At1VkRenderPass scene_pass={}) const;
@@ -84,6 +94,8 @@ public:
                 EffectTarget scene, hse_source::Opacity opacity, hse_geometry::Trig trig = {});
 
 private:
+    bool prepare_impl(const effect_author::Group &,EffectTarget,hse_source::Opacity,hse_geometry::Trig,
+        std::shared_ptr<const effect_author::Group>,std::unique_ptr<Recording> &,TakeRecording=nullptr,void *context=nullptr);
     std::shared_ptr<Resources> prepare_resources(const effect_author::Group &,EffectTarget,
         hse_source::Opacity,hse_geometry::Trig,std::vector<SpriteKey> &identities,const Resources *previous=nullptr);
     At1VkBuffer upload_geometry(std::vector<Vertex> &,std::uint64_t &offset) const;

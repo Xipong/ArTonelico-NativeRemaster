@@ -1,5 +1,7 @@
 #include <map>
 #include "at1_backdrop_layout.hpp"
+#include "at1_guest_source_ram.hpp"
+#include "scene_registry_revision.hpp"
 #include "at1_hud_source.hpp"
 #include "at1_field_camera.hpp"
 #include "at1_qmap_atlas.hpp"
@@ -205,7 +207,9 @@ void submit(unsigned f){
 }
 desktop_input::GeometryReceipt rendered_geometry(unsigned scanout,::at1::dialogue_scene::Receipt side={}) {
  seal_fixture_roster(scanout);
- const auto &source=fixture_sources[side.source?side.source:scanout];
+ const auto entry=fixture_sources.find(side.source?side.source:scanout);
+ if(entry==fixture_sources.end())return {};
+ const auto &source=entry->second;
  if(!source || !source->actions || !source->parts)return {};
  fixture_geometry::Roster roster;
  const auto &ticket=source->ticket;
@@ -266,7 +270,7 @@ void field_source_input(){
  const auto begin=[&](unsigned frame){
    clock_at(frame);ps2::Cpu c{};c.r[29].w[0]=sp;c.r[31].w[0]=0x199130;
    c.r[4].w[0]=actor;c.r[5].w[0]=grid;ps2::st32(sp+8,0x198f60);
-   field.field_observe(c,begin_pc,ram);check(field.owner()==Owner::field,"field update not admitted");
+   field.field_observe(c,begin_pc);check(field.owner()==Owner::field,"field update not admitted");
  };
  desktop_input::VisualCamera displayed;
  const auto draw=[&]{
@@ -278,14 +282,21 @@ void field_source_input(){
    std::memcpy(ram.data()+camera+144,projection.data(),sizeof projection);
    ps2::Cpu c{};c.r[29].w[0]=sp-48;c.r[16].w[0]=camera_slot-1344;
    ps2::at1_qmap_atlas::prepare_field_world_camera(c);
-   ps2::st32(sp-16,draw_done_pc);field.field_observe(c,camera_pc,ram);
+   constexpr unsigned unrelated=0x1870000;
+   bool capture_ready=false;
+   ps2::defer_ram_write(unrelated,4,[&](std::uint8_t *out) {
+       capture_ready=true;std::memset(out,0xa5,4);
+   });
+   ps2::st32(sp-16,draw_done_pc);field.field_observe(c,camera_pc);
    // The first world draw resolves its camera after the field pointer hook.
    const auto* source=ps2::field_camera::resolve(camera);
    check(source!=nullptr,"world draw did not resolve field camera");
    displayed.identity=source->identity;displayed.generation=source->generation;displayed.source_sample=source->sample;
    std::memcpy(displayed.matrix.data(),projection.data(),sizeof projection);
    displayed.x_scale=bridge.environment().widescreen?at1::camera::active_x_scale():1.f;
-   c.r[29].w[0]=sp;c.r[31].w[0]=draw_done_pc;field.field_observe(c,draw_done_pc,ram);
+   c.r[29].w[0]=sp;c.r[31].w[0]=draw_done_pc;field.field_observe(c,draw_done_pc);
+   check(!capture_ready,"field input sampled unrelated backdrop RAM");
+   check(ps2::ld32(unrelated)==0xa5a5a5a5u && capture_ready,"field input suppressed deferred pixels");
  };
  const auto seal=[&](unsigned frame,unsigned playout=0){clock_at(frame);field.on_frame_submitted(ram,frame,true,playout);};
  const auto present=[&](unsigned frame,bool success,bool viewport_matches=true,unsigned timeline=0) {
@@ -688,10 +699,16 @@ int main(int argc,char **argv){try{
  fixture();check(co.bind_cold_boot(retail_sha256),"binding");transport.publish_environment({true,true,false,1});birth();
  // Native draw happens in interval 10; vblank increments BEFORE post header 11.
  // A real ACK queues only: even the host publication waits for the EE flush.
+ constexpr auto unrelated=ps2::kRamSize-32;
+ unsigned capture=0;
+ ps2::defer_ram_write(unrelated,1,[&](std::uint8_t *out) {*out=0x5a;++capture;});
  draw_dialogue();submit(11);check(ack(11),"matching render ACK");
  check(!transport.click(11,100,100,false).owned,"render callback published/called EE bridge");
- flush();check(co.owner()==Owner::dialogue&&session().presented()&&session().presented()->frame==11,"EE ACK old snapshot");
+ co.frame_boundary(ps2::guest_source_ram());
+ check(co.owner()==Owner::dialogue&&session().presented()&&session().presented()->frame==11,"EE ACK old snapshot");
  dclick();consumer();check(ram[SLOT+95]==8&&ram[base+2415]==0,"typing did not use original consumer");
+ check(capture==0,"live dialogue draw or click joined unrelated GPU work");
+ check(ps2::ld8(unrelated)==0x5a && capture==1,"dialogue lost the later deferred write");
  consumer();check(ram[base+2415]==0,"duplicate typing+advance");
  draw_dialogue();submit(12);ack(12);flush();dclick();consumer();check(ram[base+2415]==1,"original dialogue advance");
  // Same slot/text ABA is a real native birth, not a frame-generated identity.
@@ -741,8 +758,12 @@ int main(int argc,char **argv){try{
  check(c.r[2].w[0]!=1&&ps2::ld16(ef::M+1058)==2,"EVD hover must move the original row without selecting a reply");
  ps2::st32(0xadea28,0xffff0000u);
  dclick(110,297);c.r[4].w[0]=SLOT;check(co.pressed_read(c,ram,0)==0,"dialogue stole choice click");
+ const auto choice_revision=ps2::ram_revision::stamp(ef::M+1058,2,true);
+ ps2::defer_ram_write(unrelated,1,[&](std::uint8_t *out){*out=0x73;++capture;});
  c.budget=1000000;c.r[4].w[0]=ef::M+28;c.r[29].w[0]=SP;c.r[31].w[0]=0x11111110;native_confirm(c,0,0);
  check(c.r[2].w[0]==1&&ps2::ld16(ef::M+1058)==2&&ps2::ld32(0xadea28)==0xffff0000u,"real EVD selector under neutral pad");
+ check(ps2::ram_revision::stamp(ef::M+1058,2,false)>choice_revision,"choice focus bypassed guest write tracking");
+ check(capture==1 && ps2::ld8(unrelated)==0x73 && capture==2,"choice selector joined unrelated capture");
  ps2::st32(0xadea28,0);
  // Real main-menu builder, higher than still-active EVD; source mode/owner
  // restored only by native resume, never an arbitrary parent-supplied generation.
@@ -757,7 +778,11 @@ int main(int argc,char **argv){try{
  check(c.r[2].w[0]!=1&&ps2::ld16(mf::N+1058)==2,"main-menu hover must focus without confirming");
  transport.hover_window(ps2::test_frame,240,81,{0,0,640,448},3);selector(c);
  check(c.r[2].w[0]!=1&&ps2::ld16(mf::N+1058)==2,"off-row motion must preserve the selected item");
+ const auto menu_revision=ps2::ram_revision::stamp(mf::N+1058,2,true);
+ ps2::defer_ram_write(unrelated,1,[&](std::uint8_t *out){*out=0x74;++capture;});
  dclick(40,81);selector(c);check(c.r[2].w[0]==1&&ps2::ld16(mf::N+1058)==1&&ps2::ld16(mf::N+1082)==14&&ps2::ld32(0xadea28)==0xffff0000u,"coordinate actual ID14 under neutral pad");
+ check(ps2::ram_revision::stamp(mf::N+1058,2,false)>menu_revision,"main-menu focus bypassed guest write tracking");
+ check(capture==2 && ps2::ld8(unrelated)==0x74 && capture==3,"main-menu selector joined unrelated capture");
  ps2::st32(0xadea28,0);
  check(!desktop_input::keyboard_navigation().active(ps2::test_frame,transport.environment()),"consumed menu retained navigation");
  // Native accepted result retires the interval before its recursive dispatcher.
@@ -1445,6 +1470,16 @@ int main(int argc,char **argv){try{
   auto ep=[&](){eb();ee();submit();};
   eb();submit();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Extra partial draw");ep();
   check(desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Extra complete ACK missing");check(!transport.click(ps2::frame_count(),10000,10000,false).owned,"Extra invented pointer");
+  {
+   unsigned delivered=0;
+   ps2::defer_ram_write(unrelated,1,[&](std::uint8_t *out){*out=0x61;++delivered;});
+   co.frame_boundary(ps2::guest_source_ram());
+   check(!delivered&&co.owner()==Owner::title_extra,"Extra identity observed unrelated guest pixels");
+   const auto caller=ps2::ld32(E+2592);
+   ps2::defer_ram_write(E+2592,4,[&](std::uint8_t *out){std::memcpy(out,&caller,4);++delivered;});
+   co.frame_boundary(ps2::guest_source_ram());
+   check(delivered==2&&co.owner()==Owner::title_extra,"Extra identity skipped its overlapping caller write");
+  }
   // The common popup draw leaves its inclusive native template measurement
   // at SP. Drive its real epilogue and the original Extra selector caller.
   {

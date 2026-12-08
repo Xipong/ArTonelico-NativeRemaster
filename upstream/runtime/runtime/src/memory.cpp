@@ -41,11 +41,11 @@ std::uint8_t *vu_memory(std::uint32_t p) {
     }
 }
 
-Target resolve(std::uint32_t a) {
+Target resolve(std::uint32_t a,std::size_t bytes) {
     ++hw::g_slow_seq;
     if ((a >> 14) == (kScratchpadBase >> 14)) return {Region::Scratchpad, g_spr + (a & (kScratchpadSize - 1)), a};
     const std::uint32_t p = physical(a);
-    if (p < 0x10000000u) return {Region::Ram, g_ram + (p & (kRamSize - 1)), p};
+    if (p < 0x10000000u) return {Region::Ram, ram_access_range(p & (kRamSize - 1),bytes), p};
     if (p >= 0x11000000u && p < 0x11010000u) {
         if (std::uint8_t *host = vu_memory(p)) {
             return {Region::Vu, host, p};
@@ -71,9 +71,9 @@ void trap_unmapped(const char *what, std::uint32_t a) {
     const std::uint32_t sp = g_cpu.r[29].w[0];
     for (std::uint32_t off = 0; off < 0x800 && (sp & (kRamSize - 1)) + off + 4 <= kRamSize; off += 4) {
         std::uint32_t v, before;
-        std::memcpy(&v, g_ram + ((sp + off) & (kRamSize - 1)), 4);
+        std::memcpy(&v, ram_access_range((sp + off) & (kRamSize - 1),4), 4);
         if (v < 0x100000u || v >= 0x800000u || (v & 3u)) continue;
-        std::memcpy(&before, g_ram + (v - 8), 4);
+        std::memcpy(&before, ram_access_range(v-8,4), 4);
         const bool jal = (before >> 26) == 3u, jalr = (before >> 26) == 0u && (before & 0x3Fu) == 9u;
         if (jal || jalr) std::fprintf(stderr, " [sp+%X]=%08X%s", off, v, jal ? "" : "(jalr)");
     }
@@ -87,7 +87,7 @@ void unmapped(const char *what, std::uint32_t a) {
 
 template <typename T>
 T read_slow(std::uint32_t a) {
-    const Target t = resolve(a);
+    const Target t = resolve(a,sizeof(T));
     if (t.host) {
         T v;
         std::memcpy(&v, t.host, sizeof v);
@@ -106,7 +106,7 @@ T read_slow(std::uint32_t a) {
 
 template <typename T>
 void write_slow(std::uint32_t a, T v) {
-    const Target t = resolve(a);
+    const Target t = resolve(a,sizeof(T));
     if (t.host) {
         std::memcpy(t.host, &v, sizeof v);
         if (t.region == Region::Vu && (t.address & 0x4000u) == 0) vu::code_changed();
@@ -136,7 +136,7 @@ constexpr std::uint32_t kIpuBase = 0x10002000u;  // the IPU registers, 0x1000200
 //  - RAM through a mirror: the inline path in memory.hpp only takes the first 32 MB at their own address; the same memory seen at
 //    0x20000000 / 0x30000000 (uncached), 0x80000000 / 0xA0000000 and so on comes here.
 //  - IPU registers, 32 and 64 bits: hw.cpp hands them to ipu::read32 / ipu::write32 after checks that no IPU address passes.
-inline std::uint8_t *ram_mirror(std::uint32_t p) { return p < 0x10000000u ? g_ram + (p & (kRamSize - 1)) : nullptr; }
+inline std::uint8_t *ram_mirror(std::uint32_t p,std::size_t bytes) { return p < 0x10000000u ? ram_access_range(p & (kRamSize - 1),bytes) : nullptr; }
 
 // The IPU registers, the same calls on both ways in: the first test in slow_ld32 / slow_ld64 / slow_st32 / slow_st64 below (the
 // address exactly as the game's code passes it, 0x10002000..0x1000203F: physical() leaves it as it is, it is no RAM mirror and not
@@ -163,7 +163,7 @@ inline void ipu_store64(std::uint32_t p, std::uint64_t v) {
 template <typename T>
 inline T load_fast(std::uint32_t a) {
     const std::uint32_t p = physical(a);
-    if (const std::uint8_t *host = ram_mirror(p)) {
+    if (const std::uint8_t *host = ram_mirror(p,sizeof(T))) {
         ++hw::g_slow_seq;
         return load<T>(host);
     }
@@ -179,10 +179,11 @@ inline T load_fast(std::uint32_t a) {
 template <typename T>
 inline void store_fast(std::uint32_t a, T v) {
     const std::uint32_t p = physical(a);
-    if (std::uint8_t *host = ram_mirror(p)) {
+    if (p < 0x10000000u) {
         ++hw::g_slow_seq;
-        scene_registry_revision::written_ram(static_cast<unsigned>(host - g_ram), sizeof v);
-        store(host, v);
+        const auto at=p & (kRamSize-1);
+        note_ram_write(at,sizeof v);
+        std::memcpy(g_ram+at,&v,sizeof v);
         return;
     }
     if constexpr (sizeof(T) >= 4) {
@@ -211,12 +212,12 @@ std::uint64_t slow_ld64(std::uint32_t a) {
 }
 
 void slow_ld128(std::uint32_t a, Reg128 &out) {
-    if (const std::uint8_t *host = ram_mirror(physical(a))) {
+    if (const std::uint8_t *host = ram_mirror(physical(a),16)) {
         ++hw::g_slow_seq;
         std::memcpy(&out, host, 16);
         return;
     }
-    const Target t = resolve(a);
+    const Target t = resolve(a,16);
     if (t.host) {
         std::memcpy(&out, t.host, 16);
     }
@@ -236,13 +237,15 @@ void slow_st64(std::uint32_t a, std::uint64_t v) {
 }
 
 void slow_st128(std::uint32_t a, const Reg128 &v) {
-    if (std::uint8_t *host = ram_mirror(physical(a))) {
+    const auto p=physical(a);
+    if (p < 0x10000000u) {
         ++hw::g_slow_seq;
-        scene_registry_revision::written_ram(static_cast<unsigned>(host - g_ram), 16);
-        std::memcpy(host, &v, 16);
+        const auto at=p & (kRamSize-1);
+        note_ram_write(at,sizeof v);
+        std::memcpy(g_ram+at,&v,sizeof v);
         return;
     }
-    const Target t = resolve(a);
+    const Target t = resolve(a,16);
     if (t.host) {
         std::memcpy(t.host, &v, 16);
     }

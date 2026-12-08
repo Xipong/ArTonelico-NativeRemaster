@@ -135,15 +135,120 @@ void check_result(const Cpu &cpu,unsigned sp,bool changed) {
     const std::vector<unsigned> expected=changed ? std::vector<unsigned>{8,9,2,1,0,5,4,3} :
         std::vector<unsigned>{8,9,2,1,0,3,4,5};
     require(cpu.pc==done && cpu.r[29].w[0]==sp && cpu.r[16].d[0]==0x1234,"caller continuation or registers changed");
-    for(unsigned ordinal:{0u,2u,3u})
-        require(hip_scene::ordered_shapes.at(object(ordinal)).projection.has_value(),"visible model lost triangle admission");
-    require(!hip_scene::ordered_shapes.at(object(excluded)).projection.has_value(),"rejected model reached triangle admission");
+    for(unsigned ordinal:{0u,2u,3u}) {
+        const auto &shape=hip_scene::ordered_shapes.at(object(ordinal));
+        require(shape.bounds && !shape.projection && !shape.scale,"list admission projected an undemanded depth range");
+    }
+    require(!hip_scene::ordered_shapes.at(object(excluded)).bounds,"rejected model reached triangle admission");
     require(draws==expected,"depth, tie, or live material/ordinal order changed");
     require(material_phases==std::vector<unsigned>{1,3,1},"phase effects changed");
     require(cameras==2 && display_phases==std::vector<unsigned>{0,2},"background pass ordering changed");
     for(unsigned ordinal=0;ordinal<10;++ordinal)
         for(unsigned offset:{44u,88u,108u,124u,308u,512u,596u})
             require(ld32(object(ordinal)+offset)==99,"model collection wrote a retired guest field");
+}
+
+void callback_order() {
+    using namespace at1_model_collection;
+    Pass pass;
+    for(unsigned count:{0u,1u,16u,17u,4097u,8192u,23u}) {
+        pass.entries.clear();
+        for(unsigned i=0;i<count;++i)
+            pass.entries.push_back({i*2,(i*23u+i/32u)%4096u,9000u+i});
+        auto expected=pass.entries;
+        std::sort(expected.begin(),expected.end());
+        pass.order_for_callbacks();
+        for(unsigned i=0;i<count;++i) {
+            const auto &actual=pass.entries[i],&wanted=expected[i];
+            require(actual.depth==wanted.depth && actual.ordinal==wanted.ordinal &&
+                    actual.lifetime==wanted.lifetime,"source callback order lost a key, ordinal or lifetime");
+        }
+    }
+}
+
+void selected_uv_layout() {
+    using namespace hip_scene;
+    Part part;
+    part.uv=std::make_shared<Part::UvPlans>();
+    part.capacity=30;
+    auto &mesh=part.meshes.emplace_back();
+    auto words=std::make_shared<UvWords>(2);
+    auto geometry=std::make_shared<scene_source::WorldGeometry>();
+    geometry->count=3;
+    mesh.input=words;mesh.kind=5;mesh.source_geometry=mesh.geometry=geometry;
+    part.sections.push_back({0,0,2,0,1});
+    const auto builds=[&] {
+        unsigned count=0;
+        for(const auto &mode:*part.uv)for(const auto &bank:mode)count+=bank.has_value();
+        return count;
+    };
+    unsigned selected=0;
+    for(auto mode:{UvMode::animated,UvMode::plain,UvMode::anchor,UvMode::marker})for(bool bank:{true,false}) {
+        const auto &plan=part.uv_plan(mode,bank);
+        require(builds()==++selected && &part.uv_plan(mode,bank)==&plan,
+                "UV layout compiled an unused bank/program or discarded a previous plan");
+        std::array<UvSource,uv_slots> sources{};
+        for(const auto &transfer:plan.transfers)
+            std::fill_n(sources.begin()+transfer.destination,transfer.count,transfer.producer.kind);
+        const auto input=uv_input_base(bank);
+        require(sources[24]==UvSource::section_coefficient && sources[input]==UvSource::authored_input &&
+                sources[input+30]==UvSource::output_header && sources[input+34]==UvSource::vertex &&
+                sources[uv_input_base(!bank)]==UvSource::incoming && plan.reverse_side &&
+                bool(plan.meshes.at(0).phase)==(mode==UvMode::animated) && plan.capture_count==1,
+                "selected source bank lost its own transfers, capture or phase");
+        require(sources[118]==(mode==UvMode::anchor || mode==UvMode::marker ? UvSource::marker : UvSource::incoming) &&
+                sources[119]==(mode==UvMode::anchor ? UvSource::anchor : UvSource::incoming),
+                "UV marker or anchor crossed program ownership");
+    }
+}
+
+void lazy_shape_order() {
+    using namespace hip_scene;
+    OrderedShape shape;
+    shape.parts.resize(2);
+    for(auto &part:shape.parts) {
+        auto &section=part.sections.emplace_back();
+        // Three faces (two tied) and an incomplete list tail. Positions
+        // change depth when the view is reversed; appearance remains tied
+        // to the original authored slot, including the incomplete tail.
+        for(unsigned i=0;i<10;++i) {
+            scene_source::WorldVertex v{};
+            v.local={i<3 ? 1.f : i<6 ? 3.f : i<9 ? 1.f : 2.f,0,0,1};
+            v.uv={float(i),float(i+10)};
+            section.vertices.push_back(v);
+            section.authored_order.push_back(i);
+        }
+        section.order=section.authored_order;
+        section.triangles={{0,1,2},{3,4,5},{6,7,8}};
+    }
+    const OrderProjection forward{{bits(1.f),0,0,0},bits(1.f),bits(3.f)};
+    const OrderProjection reverse{{bits(-1.f),0,0,0},bits(-3.f),bits(-1.f)};
+    shape.update(forward);
+    require(!shape.parts[0].applied_projection && !shape.parts[1].applied_projection &&
+            shape.parts[0].sections[0].depths.empty(),"projection sorted an unused part");
+    auto &first=shape.resolve_part(0);
+    const std::vector<VertexIndex> forward_order{3,4,5,6,7,8,0,1,2,9};
+    const std::vector<VertexIndex> reverse_order{6,7,8,0,1,2,3,4,5,9};
+    require(first.sections[0].order==forward_order && first.revision==2 &&
+            !shape.parts[1].applied_projection,"first consumer did not resolve only its own order");
+    const auto revision=first.revision;
+    shape.update(reverse);
+    shape.update(forward);
+    require(shape.resolve_part(0).revision==revision,"unobserved projection invalidated retained geometry");
+    shape.update(reverse);
+    require(first.sections[0].order==forward_order,"source update eagerly changed the prepared order");
+    require(shape.resolve_part(0).sections[0].order==reverse_order &&
+            first.revision==revision+1,"selected part did not resolve the latest projection");
+    require(!shape.parts[1].applied_projection && shape.parts[1].sections[0].links.empty(),
+            "unselected part allocated sort scratch");
+    const auto &second=shape.resolve_part(1);
+    require(second.sections[0].order==reverse_order && second.revision==2,
+            "newly selected part failed to use the current projection");
+    for(unsigned i=0;i<10;++i) {
+        const auto v=second.sections[0].vertex(i);
+        require(v.local==second.sections[0].vertices[reverse_order[i]].local &&
+                v.uv==second.sections[0].vertices[i].uv,"depth order changed authored appearance slots");
+    }
 }
 
 void roundtrip() {
@@ -161,7 +266,57 @@ void roundtrip() {
 }
 }
 
+void check_ordered_positions() {
+    using namespace ps2;
+    hip_scene::OrderedSection section;
+    section.vertices.resize(10);
+    for(unsigned i=0;i<10;++i) {
+        const float x=i<6 ? 3.f : 1.f; // two overlapping source triangles
+        section.vertices[i].local={x,float(i%3),0.f,i==8 ? -0.f : 0.f};
+        section.vertices[i].uv[0]=float(i); // same Z must not merge appearance
+    }
+    section.triangles={{0,1,2},{3,4,5},{6,7,8}};
+    section.authored_order={0,1,2,3,4,5,6,7,8,9}; // authentic un-sorted tail
+    section.order=section.authored_order;
+    hip_scene::OrderProjection projection{};
+    projection.row[0]=0x3f800000u;
+    require(section.project(projection,0x3f800000u) &&
+        section.order==std::vector<std::uint32_t>({6,7,8,3,4,5,0,1,2,9}),
+        "shared depth lost triangle order, prepend tie, or untouched tail");
+    require(section.vertex(0).local[0]==1.f && section.vertex(0).uv[0]==0.f,
+        "shared depth lost independent appearance slots");
+    section.ordered_appearance=true;
+    require(section.vertex(0).uv[0]==6.f,"ordered appearance lost its authored vertex");
+    projection.row[0]=0xbf800000u;
+    projection.upper=std::bit_cast<std::uint32_t>(-4.f);
+    section.project(projection,0x3f800000u);
+    require(section.order==std::vector<std::uint32_t>({3,4,5,0,1,2,6,7,8,9}),
+        "new camera did not reproject exact source depths");
+    require(section.project(projection,0u) &&
+        section.order==std::vector<std::uint32_t>({6,7,8,3,4,5,0,1,2,9}),
+        "new scale reused old buckets for a matching camera row");
+}
+
 int main() try {
+    constexpr unsigned transform=0x1800000, unrelated=transform+64;
+    const auto initial=at1_model_transform::identity;
+    std::memcpy(g_ram+transform,&initial,sizeof initial);
+    bool unrelated_ready=false;
+    defer_ram_write(unrelated,4,[&](std::uint8_t *out) {
+        unrelated_ready=true;
+        const auto value=bits(9.f);
+        std::memcpy(out,&value,sizeof value);
+    });
+    require(at1_model_transform::read_aligned<at1_model_transform::Matrix>(transform+7)==initial &&
+            !unrelated_ready,"reading an aligned model transform observed unrelated pixels");
+    defer_ram_write(transform+16,16,[](std::uint8_t *out) {std::memset(out,0,16);});
+    auto changed=initial;
+    changed[1]={};
+    require(at1_model_transform::read_aligned<at1_model_transform::Matrix>(transform)==changed &&
+            unrelated_ready,"reading an aligned model transform skipped intersecting work");
+    callback_order();
+    selected_uv_layout();
+    lazy_shape_order();
     prepare();
     auto cpu=start(stack,10,120000);
     constexpr unsigned retired_bucket_bytes=32768, native_frame_bytes=16;
@@ -234,6 +389,7 @@ int main() try {
     cpu=start(stack,10,120000);
     at1_scene_lists::model_pass(cpu,entry,0);
     require(draws==std::vector<unsigned>({8,9,2,1,0,3,4,5}),"new model never joined the next collection");
+    check_ordered_positions();
     std::puts("Native model collection, callback resume, thread interleave, and checkpoints PASS");
     return 0;
 } catch(const std::exception &error) { std::fprintf(stderr,"%s\n",error.what()); return 1; }

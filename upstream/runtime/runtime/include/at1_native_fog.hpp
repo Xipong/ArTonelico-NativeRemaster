@@ -26,13 +26,13 @@ inline std::optional<Color> shade(std::uint32_t callback, Color color,
     default: return {};
     }
     if (color == Color{}) return color;
-    const auto read = [](unsigned at) { return load<std::uint32_t>(PS2_RAM+at); };
+    const auto read = [](unsigned at) { return ld32(at); };
     const int r = color[0], g = color[1], b = color[2];
     const int luminance = 10*r + 19*g + 3*b;
     switch (callback) {
     case 0x135644: {
         if (gp < 31184u || gp-31184u > kRamSize-7u) return {};
-        const auto *palette = PS2_RAM + gp-31184u;
+        const auto *palette = ram_access_range(gp-31184u,7);
         for (unsigned i=0; i<3; ++i) {
             const int low = palette[i], high = palette[4+i];
             color[i] = static_cast<std::uint8_t>(luminance < 444 ?

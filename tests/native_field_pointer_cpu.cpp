@@ -85,7 +85,17 @@ int main(){
     check(f.click(30),"valid clicked ground");
     c=f.move();
     check(!manual(c,f.ram),"retail released pad must not clear the click queue");
-    check(f.walk.drive(c,f.ram,30)&&c.r[2].d[0]==1,"candidate movement with retail released pad");
+    const Ram observed(f.ram.data(),f.ram.size(),+[](std::uint32_t at,std::size_t bytes){
+        constexpr unsigned pending_backdrop=0x1870000;
+        check(at>pending_backdrop || bytes<=pending_backdrop-at,"field movement observed unrelated pixels");
+    });
+    unsigned writes=0;
+    check(f.walk.drive(c,observed,30,[&](unsigned at,std::uint8_t byte){
+        const auto candidate=c.r[29].w[0];
+        check(at==actor+416 || (at-candidate)<4 || (at-(candidate+8))<4,
+              "field movement wrote outside the candidate and facing byte");
+        ++writes;f.ram.at(at)=byte;
+    })&&c.r[2].d[0]==1&&writes==9,"candidate movement with retail released pad");
     auto cur=position(f.ram,actor+96),candidate=position(f.ram,sp-112);
     check(cur==Position{26,0,24},"no direct teleport/actor pos write");
     check(distance(cur,candidate)>0&&distance(cur,candidate)<=6.0001,"bounded stock movement");

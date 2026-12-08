@@ -14,6 +14,8 @@
 #include <algorithm>
 #include <array>
 #include <optional>
+#include <string_view>
+#include <unordered_map>
 
 namespace ps2::at1_qmap_atlas {
 // The original type-50/51 descriptor owns the flattened quad's resource and
@@ -23,52 +25,76 @@ using at1_qmap_records::word;
 using at1_qmap_records::Cell;
 using at1_qmap_records::atlas_bounds;
 struct Source {
-    const std::uint8_t *row;
+    unsigned row;
     unsigned kind, handle;
 };
-inline std::optional<Source> source(unsigned slot, unsigned data, bool sprite=false, unsigned compact_kind=0) noexcept {
-    const auto *ram=PS2_RAM;
+inline std::optional<Source> source(unsigned slot, unsigned data, bool sprite=false, unsigned compact_kind=0) {
     const auto span=[](unsigned p,unsigned n){return p && p<=kRamSize-n;};
     if (!span(slot,40) || !span(data,sprite?(compact_kind==4?52u:compact_kind==2?39u:45u):(compact_kind==3?59u:80u)) ||
-        ram[slot+32]!=(sprite?compact_kind:(compact_kind==3?3:1)) || word<unsigned>(ram+slot+36)!=data)
+        ld8(slot+32)!=(sprite?compact_kind:(compact_kind==3?3:1)) || ld32(slot+36)!=data)
         return {};
-    const auto descriptor=word<unsigned>(ram+slot);
+    const auto descriptor=ld32(slot);
     if (!span(descriptor,16)) return {};
-    const auto kind=word<unsigned>(ram+descriptor+12);
+    const auto kind=ld32(descriptor+12);
     if (kind!=50 && kind!=51) return {};
-    const auto records=word<unsigned>(ram+descriptor);
-    const auto index=word<std::int16_t>(ram+descriptor+8);
+    const auto records=ld32(descriptor);
+    const auto index=std::int16_t(ld16(descriptor+8));
     if(!span(records,20) || index<0) return {};
     const auto record=records+unsigned(index)*20;
     if (!span(record,20)) return {};
-    const auto *row=ram+record;
-    const auto handle=word<std::uint16_t>(ram+data+(sprite?(compact_kind?20:32):(compact_kind==3?40:64)));
-    if (handle>0x7fffu || handle!=word<std::uint16_t>(row)) return {};
-    return Source{row,kind,handle};
+    const auto handle=ld16(data+(sprite?(compact_kind?20:32):(compact_kind==3?40:64)));
+    if (handle>0x7fffu || handle!=ld16(record)) return {};
+    return Source{record,kind,handle};
 }
 
 // The source descriptor supplies the cell for this placement's material.
 // Type 51 arbitrary UV and mirrored/non-rectangular records do not get
 // inferred atlas limits.
-inline std::optional<Cell> source_cell(const Source &owner) noexcept {
+inline std::optional<Cell> source_cell(const Source &owner) {
     if(owner.kind!=50)return {};
-    return at1_qmap_records::cell(owner.row);
+    return at1_qmap_records::cell(ram_access_range(owner.row, 14));
 }
 
-// Each authored local record owns its immutable mesh. The geometry watcher
-// covers positions and UVs only; per-frame lighting and material state never
-// make an otherwise unchanged vertex resource dirty.
+// The address registry retains its exact source, lifetime and write watch.
+// Only the immutable mesh allocation is shared across equal authored bytes.
+// A changed record takes a new mesh without rewriting any queued placement.
+template<unsigned Kind>
+inline std::shared_ptr<const scene_source::WorldGeometry> qmap_mesh(
+        std::span<const std::uint8_t> input) {
+    using Key=std::array<std::uint8_t,at1_qmap_records::mesh_bytes(Kind)>;
+    struct Hash {
+        std::size_t operator()(const Key &key) const noexcept {
+            return std::hash<std::string_view>{}({reinterpret_cast<const char *>(key.data()),key.size()});
+        }
+    };
+    static std::unordered_map<Key,std::weak_ptr<const scene_source::WorldGeometry>,Hash> meshes;
+    static std::uint64_t epoch{};
+    static std::size_t until_sweep=128;
+    const auto scene=scene_source::world_epoch.load(std::memory_order_acquire);
+    if(scene!=epoch) {meshes.clear();epoch=scene;until_sweep=128;}
+    Key key;
+    std::ranges::copy(input,key.begin());
+    if(auto it=meshes.find(key);it!=meshes.end())
+        if(auto mesh=it->second.lock())return mesh;
+    auto mesh=std::make_shared<scene_source::WorldGeometry>();
+    at1_qmap_records::decode(*mesh,Kind,input.data());
+    mesh->revision=at1_geometry::world_resources.next_revision();
+    if(!--until_sweep) {
+        std::erase_if(meshes,[](const auto &item){return item.second.expired();});
+        until_sweep=std::max(std::size_t{128},meshes.size());
+    }
+    meshes.insert_or_assign(key,mesh);
+    return mesh;
+}
+
 template<unsigned Kind>
 inline std::shared_ptr<const scene_source::WorldGeometry> world_geometry(unsigned record) {
     static_assert(Kind<5);
-    const auto bytes=at1_qmap_records::mesh_bytes(Kind);
+    constexpr auto bytes=at1_qmap_records::mesh_bytes(Kind);
     if(!field_camera::span(record,bytes))return {};
-    return at1_geometry::world_resources.get(record,bytes,
-        [&]{return std::span<const std::uint8_t>(PS2_RAM+record,bytes);},
-        [](scene_source::WorldGeometry &mesh,std::span<const std::uint8_t> data) {
-            at1_qmap_records::decode(mesh,Kind,data.data());
-            return true;
-        });
+    return at1_geometry::world_resources.get_geometry(record,bytes,
+        [&]{return std::span<const std::uint8_t>(ram_access_range(record,bytes),bytes);},
+        qmap_mesh<Kind>,Kind+1);
 }
 
 // A location's placement survives its individual source pictures. The RAM
@@ -149,14 +175,9 @@ inline bool has_shared_field_anchor(const Cpu &c,unsigned writer_frame) {
 }
 
 inline bool verified_source(bool quad) {
-    static constexpr auto matches=[](unsigned first,unsigned bytes,unsigned expected) {
-        unsigned hash=2166136261u;
-        for(unsigned i=0;i<bytes;++i)hash=(hash^PS2_RAM[first+i])*16777619u;
-        return hash==expected;
-    };
     static ram_revision::Proof author,probe;
-    return author.check(0x19de6c,0x25c,[]{return matches(0x19de6c,0x25c,0xa0ddf00f);}) &&
-        (!quad || probe.check(quad_probe,8,[]{return matches(quad_probe,8,0x7e2f8d04);}));
+    return author.check(0x19de6c,0x25c,[]{return ram_source_hash(0x19de6c,0x25c)==0xa0ddf00f;}) &&
+        (!quad || probe.check(quad_probe,8,[]{return ram_source_hash(quad_probe,8)==0x7e2f8d04;}));
 }
 
 inline constexpr std::array<int,5> inactive_light_costs{31,47,0,0,0};
@@ -398,7 +419,7 @@ inline bool submit_room_segment(Cpu &c,unsigned depth) {
         at1_qmap_material::set_sampler(c,context,clamp);
     }
     scene_source::WorldRoomView view;
-    std::memcpy(view.billboard.data(),PS2_RAM+context+336,sizeof view.billboard);
+    std::memcpy(view.billboard.data(),ram_access_range(context+336,sizeof view.billboard),sizeof view.billboard);
     view.visibility=segment.visibility;
     for(unsigned i=0;i<4;++i)view.rgba|=(ld32(0xc265d0+4*i)&255u)<<(8*i);
     view.authored_alpha=ld32(0xc265dc)==128;
@@ -563,8 +584,8 @@ submit: {
         const auto prim=unsigned((ld64(tag+16*ctx)>>47)&0x7ff);
         scene_source::Vector anchor;
         scene_source::Basis billboard;
-        std::memcpy(anchor.data(),PS2_RAM+(slot ? slot+16 : context+64),sizeof anchor);
-        std::memcpy(billboard.data(),PS2_RAM+context+336,sizeof billboard);
+        std::memcpy(anchor.data(),ram_access_range((slot ? slot+16 : context+64),sizeof anchor),sizeof anchor);
+        std::memcpy(billboard.data(),ram_access_range(context+336,sizeof billboard),sizeof billboard);
         unsigned color=0;
         for(unsigned i=0;i<4;++i)color|=(ld32(sp+tint+4*i)&255u)<<(8*i);
         const auto fog=float(ld8(sp+fog_color+3));
@@ -776,7 +797,7 @@ private:
     static bool code(ram_revision::Proof &proof,unsigned pc,
                      const std::array<std::uint32_t,N> &expected) noexcept {
         return proof.check(pc,sizeof expected,[&]{
-            return std::memcmp(PS2_RAM+pc,expected.data(),sizeof expected)==0;
+            return std::memcmp(ram_access_range(pc,sizeof expected),expected.data(),sizeof expected)==0;
         });
     }
 
@@ -1171,7 +1192,7 @@ struct LocalQmapDrawRun {
            draw->image_source!=at1_texture_manager::image_source(texture) ||
            draw->palette_source!=at1_texture_manager::palette_source(texture,tex0) ||
            attachment->atlas_input!=cell ||
-           std::memcmp(draw->source.anchor.data(),PS2_RAM+slot+16,sizeof draw->source.anchor) ||
+           std::memcmp(draw->source.anchor.data(),ram_access_range(slot+16,sizeof draw->source.anchor),sizeof draw->source.anchor) ||
            std::memcmp(draw->source.billboard.data(),billboard.data(),sizeof billboard))return {};
         std::shared_ptr<const scene_source::WorldGeometry> geometry;
         switch(kind) {
@@ -1233,7 +1254,7 @@ struct LocalQmapRoom {
     if(section.first!=first || section.context!=context || section.epoch!=epoch ||
        section.device!=device || section.textures!=textures || section.tint!=tint ||
        section.alpha_from_record!=alpha_from_record || section.inactive_lights!=inactive_lights ||
-       std::memcmp(section.billboard.data(),PS2_RAM+context+336,sizeof section.billboard) ||
+       std::memcmp(section.billboard.data(),ram_access_range(context+336,sizeof section.billboard),sizeof section.billboard) ||
        (section.examined && !section.source.current()) ||
        (section.roster ? !section.admits(x,y) : section.examined_x!=x || section.examined_y!=y)) {
         section={};
@@ -1241,7 +1262,7 @@ struct LocalQmapRoom {
         section.textures=textures;section.tint=tint;section.alpha_from_record=alpha_from_record;
         section.inactive_lights=inactive_lights;
         section.examined_x=x;section.examined_y=y;
-        std::memcpy(section.billboard.data(),PS2_RAM+context+336,sizeof section.billboard);
+        std::memcpy(section.billboard.data(),ram_access_range(context+336,sizeof section.billboard),sizeof section.billboard);
         // Existing placement versions are prepared by the ordinary resource
         // owners before the first registration of a section.
         return false;
@@ -1302,7 +1323,7 @@ inline void route_local_list(Cpu &c,unsigned pc,unsigned depth) {
         first=r[16].w[0];
         if(depth<kMaxDepth && c.budget>0 && field_camera::span(first,40)) {
             room=at1_geometry::world_resources.get_object<LocalQmapRoom>(first,4,
-                [=]{return std::span<const std::uint8_t>(PS2_RAM+first,4);},
+                [=]{return std::span<const std::uint8_t>(ram_access_range(first,4),4);},
                 [](LocalQmapRoom &,std::span<const std::uint8_t>){return true;},r[17].w[0]);
             if(room)publish_local_qmap_run(c,depth,*room);
         }

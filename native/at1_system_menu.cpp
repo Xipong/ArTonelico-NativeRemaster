@@ -28,7 +28,9 @@ bool span(std::uint32_t address, std::uint32_t bytes) {
     return address < kRamSize && bytes <= kRamSize - address;
 }
 template <class T> T read(std::uint32_t address) {
-    return ps2::load<T>(PS2_RAM + address);
+    T result;
+    std::memcpy(&result,ram_access_range(address,sizeof result),sizeof result);
+    return result;
 }
 template <class T> void write(std::uint32_t address, T value) {
     ps2::store_ram(address, value);
@@ -277,7 +279,10 @@ bool rasterize_japanese_pc_glyph(char32_t scalar, at1::native_ui::Glyph &out) {
         read<std::uint32_t>(list_pointer)!=retail_list || read<std::uint32_t>(bank_pointer)!=retail_bank ||
         !span(retail_list,count*2) || !span(retail_bank,count*288)) return false;
     unsigned index, pair;
-    const auto at = [](unsigned i) { return unsigned(PS2_RAM[retail_list+2*i])*256 + PS2_RAM[retail_list+2*i+1]; };
+    const auto at = [](unsigned i) {
+        const auto *pair=ram_access_range(retail_list+2*i,2);
+        return unsigned(pair[0])*256 + pair[1];
+    };
     const bool ascii = scalar >= 32 && scalar < 127;
     if (ascii) {
         pair = page_glyphs[scalar-32];
@@ -291,7 +296,7 @@ bool rasterize_japanese_pc_glyph(char32_t scalar, at1::native_ui::Glyph &out) {
         index=glyph->index;
     }
     out={};
-    auto *tile=PS2_RAM+retail_bank+288*index;
+    const auto *tile=ram_access_range(retail_bank+288*index,288);
     if (!ascii) {
         std::copy_n(tile,288,out.alpha4.begin());
         out.advance=24;
@@ -591,7 +596,7 @@ void initialize_page(Cpu &c, const PageBinding &b) {
         read<std::uint16_t>(owner + b.rows_offset) != 6 ||
         read<std::uint16_t>(owner + b.selected_offset) != 0 ||
         !span(b.widgets, b.widget_bytes)) return;
-    copy(h + root_offset, PS2_RAM + b.widgets, b.widget_bytes);
+    copy(h + root_offset, ram_access_range(b.widgets,b.widget_bytes), b.widget_bytes);
     prepare_root_entry(h,b,false);
     text_widget(h + root_offset + b.widget_bytes + widget_bytes, h, entry_index, b);
     put(h + root_offset + b.widget_bytes + 2*widget_bytes, std::uint32_t(0));
@@ -1019,7 +1024,7 @@ bool root_source(std::uint32_t h,const PageBinding &b,unsigned slot,RootTarget &
     const auto address=h+root_offset+root_index(b,slot)*48;
     const auto record=b.widgets+root_index(b,slot)*48;
     if (slot>=20 && (!span(record,48) || read<std::uint32_t>(record)!=ps2::load<std::uint32_t>(b.root_meter_widgets.data()))) return false;
-    const auto *expected=slot>=20 ? PS2_RAM+record : slot<6?b.root_label_widgets.data()+slot*48:slot<18?b.root_arrow_widgets.data()+(slot-6)*48:b.root_meter_widgets.data()+(slot-18)*48;
+    const auto *expected=slot>=20 ? ram_access_range(record,48) : slot<6?b.root_label_widgets.data()+slot*48:slot<18?b.root_arrow_widgets.data()+(slot-6)*48:b.root_meter_widgets.data()+(slot-18)*48;
     const auto *descriptor=slot<6?b.root_label_sprites.data()+slot*20:slot<18?b.root_arrow_sprites.data()+(slot-6)*20:b.root_meter_sprites.data()+(slot<20?slot-18:0)*180;
     auto widget=std::array<std::uint8_t,48>{};std::copy_n(expected,48,widget.begin());
     // Original preparation toggles arrow visibility. Only the selected row's
@@ -1028,15 +1033,15 @@ bool root_source(std::uint32_t h,const PageBinding &b,unsigned slot,RootTarget &
         if(read<std::uint16_t>(h-b.owner_bytes+b.selected_offset)!=(slot-6)/2)return false;
         widget[8]=widget[9]=0;
     }
-    if(!std::equal(widget.begin(),widget.end(),PS2_RAM+address))return false;
+    if(!std::equal(widget.begin(),widget.end(),ram_access_range(address,widget.size())))return false;
     const auto sprite=read<std::uint32_t>(address);
     const unsigned type=slot>=18?11:slot>=6 && (slot-6)%2?3:0;
     const unsigned descriptor_bytes=slot>=18?180:20;
     if(!sprite || !span(sprite,descriptor_bytes) || read<std::uint16_t>(address+8)!=0 ||
        read<std::uint16_t>(address+10)!=0 || read<std::uint16_t>(address+12)!=type ||
-       !std::equal(descriptor,descriptor+descriptor_bytes,PS2_RAM+sprite))return false;
-    std::copy_n(PS2_RAM+address,48,target.source.begin());
-    std::copy_n(PS2_RAM+sprite,descriptor_bytes,target.source.begin()+48);return true;
+       !std::equal(descriptor,descriptor+descriptor_bytes,ram_access_range(sprite,descriptor_bytes)))return false;
+    std::copy_n(ram_access_range(address,48),48,target.source.begin());
+    std::copy_n(ram_access_range(sprite,descriptor_bytes),descriptor_bytes,target.source.begin()+48);return true;
 }
 void root_list_step(Cpu &c,const PageBinding &b) {
     const auto list=c.r[16].w[0],offset=root_offset+b.owner_bytes;
@@ -1238,7 +1243,7 @@ int draw_native_list(Cpu &c, const PageBinding &b) {
         const int x = style.x, y = style.y - canvas_y;
         const auto expected = text_record(h,i,b,wide_child);
         const auto source = string_address(h,i);
-        if (!std::equal(expected.begin(), expected.end(), PS2_RAM + list + slot * widget_bytes)) return refuse(5);
+        if (!std::equal(expected.begin(), expected.end(), ram_access_range(list+slot*widget_bytes,expected.size()))) return refuse(5);
         std::string ascii;
         if (!is_root && i == help_index && !help_layout_valid(b)) return refuse(5);
         if (!read_pc_source(source,ascii)) return refuse(6);
@@ -1275,7 +1280,7 @@ int draw_native_list(Cpu &c, const PageBinding &b) {
         if (is_root || row) {
             auto &box=pointer.bounds[is_root?0:i-1];
             box=plate_box(is_root?entry_plate:child_plate(i-1,wide_child),origin_x,origin_y,pointer.wide,x_scale);
-            std::copy_n(PS2_RAM+source,61,pointer.text[is_root?0:i-1].begin());
+            std::copy_n(ram_access_range(source,61),61,pointer.text[is_root?0:i-1].begin());
         }
     }
     if (!is_root) {
@@ -1353,7 +1358,7 @@ bool pointer_matches(const PointerSnapshot &p, bool follow_hover=false) {
     if((moved && !(follow_hover && pointer_hover_selection==selected)) || view().completed!=p.completed)return false;
     if(!p.root && p.layout!=::at1::pc_settings::layout(view().view))return false;
     for(unsigned i=0;i<(p.root?1u:p.layout.count);++i)if(!std::equal(p.text[i].begin(),p.text[i].end(),
-        PS2_RAM+p.header+strings_offset+(p.root?9:i+1)*string_bytes))return false;
+        ram_access_range(p.header+strings_offset+(p.root?9:i+1)*string_bytes,p.text[i].size())))return false;
     if (!p.root) {
         for(unsigned i=0;i<p.layout.count;++i)if(!child_chrome_at(p.header,i,child_plate(i,p.wide),false))return false;
         if (!moved && p.arrow_row<rows) {

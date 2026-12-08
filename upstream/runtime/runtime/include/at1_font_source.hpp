@@ -35,15 +35,13 @@ inline void authenticate(Author author) {
     const auto index=unsigned(author);
     const auto source=sources[index];
     static std::array<source_memory_revision::CachedCheck,std::size(sources)> checks;
-    require(checks[index].matches(source_memory_revision::revision(PS2_RAM,source.proof),[=] {
-        unsigned hash=2166136261u;
-        for(unsigned i=0;i<source.bytes;++i)hash=(hash^PS2_RAM[source.address+i])*16777619u;
+    require(checks[index].matches(source_memory_revision::revision(ram_identity(),source.proof),[=] {
+        unsigned hash=ram_source_hash(source.address,source.bytes);
         bool conversion=true;
         if(author==Author::number) {
             for(const auto &[first,bytes,expected]:std::array<std::array<unsigned,3>,2>{{
                 {0x3d25e8,0x98,0xa0f47ca0},{0x3d4950,0x58,0x5c4b244a}}}) {
-                unsigned actual=2166136261u;
-                for(unsigned i=0;i<bytes;++i)actual=(actual^PS2_RAM[first+i])*16777619u;
+                unsigned actual=ram_source_hash(first,bytes);
                 conversion&=actual==expected;
             }
         }

@@ -189,7 +189,20 @@ void retained_case() {
             return c;
         };
         auto c=prepare(false);finish(c,0x16bd04);append_strip(output+32,4,unsigned(ld64(output)>>47)&2047,ld64(output+16));
-        const auto expected=retail_draws;const auto expected_calls=native_image_fixture::source_calls(calls);c=prepare(true);finish(c,0x16bd04);
+        const auto expected=retail_draws;const auto expected_calls=native_image_fixture::source_calls(calls);c=prepare(true);
+        std::array<bool,4> observed{};
+        const bool first=!(mask&4),second=!(mask&8);
+        const std::array required{first,first||second,first||second,second};
+        // The EE orders pending callbacks. Queue the dead ranges last so
+        // observing a live vertex cannot retire them as an earlier prefix.
+        for(bool live:{true,false})for(unsigned i=0;i<4;++i)if(required[i]==live) {
+            const auto at=objects+(i/2)*object_bytes+32+(i%2)*48;
+            const auto word=ld32(at);
+            defer_ram_write(at,4,[&,i,word](std::uint8_t *out){observed[i]=true;std::memcpy(out,&word,4);});
+        }
+        finish(c,0x16bd04);
+        check(observed==required,"clipped strip joined unused vertex input");
+        for(unsigned i=0;i<4;++i)(void)ld32(objects+(i/2)*object_bytes+32+(i%2)*48);
         check(draws.size()==expected.size() && calls==expected_calls,"sorted strip admission changed");
         for(unsigned i=0;i<draws.size();++i)same(expected[i],draws[i]);
     }
@@ -207,7 +220,33 @@ void resources_case() {
         native_image_fixture::retire_surface(objects);
     }
 }
+void shift_vertex_history() {
+    namespace strip=animated_strip_source;
+    struct Values final : DeviceRamBytes {
+        mutable unsigned reads{};
+        bool readable() const override {return true;}
+        void copy(std::size_t size,std::size_t offset,std::span<std::uint8_t> out) const override {
+            check(size==80 && offset+out.size()<=size,"strip projection exceeded the original vertex pair");
+            ++reads;
+            for(auto &value:out)value=std::uint8_t(1+offset++);
+        }
+    };
+    Cpu c{};set32(c.r[29],stack-strip::frame_bytes);
+    const auto first=strip::slot(c,0);
+    for(unsigned count:{0u,1u}) {
+        fill_ram(first,0,120);st32(strip::frame(c,strip::count_at),count);
+        const auto values=std::make_shared<Values>();
+        publish_device_ram(first+40,80,values);
+        strip::complete(c);
+        check(!values->reads && ld32(strip::frame(c,strip::count_at))==count+1,
+              "advancing strip history joined a projected vertex");
+        check(ld8(first)==(count ? 1u : 0u) && ld8(first+40)==41u && ld8(first+119)==80u,
+              "overlapping strip advance changed its two retained vertices");
+    }
+    fill_ram(first,0,120);
+}
 void suspend_case() {
+    shift_vertex_history();
     auto c=seed(5,1,0,true,7);finish(c,0x169470);const auto expected=draws;const auto expected_calls=native_image_fixture::source_calls(calls);
     for(unsigned pause=1;pause<=expected_calls.size();++pause) {
         c=seed(5,1,0,true,7);pause_at=pause;finish(c,0x169470);check(c.pc==paused && draws.empty(),"source callback did not suspend");

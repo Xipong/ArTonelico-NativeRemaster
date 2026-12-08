@@ -24,9 +24,8 @@ inline void authenticate(unsigned kind) {
         source_memory_revision::covers_data(proof,0x94b540,16) &&
         source_memory_revision::covers_data(proof,0x94b570,16));
     static std::array<source_memory_revision::CachedCheck,3> checks;
-    require(checks[kind].matches(source_memory_revision::revision(PS2_RAM,proof),[&] {
-        const auto [first,bytes,expected]=code[kind];unsigned hash=2166136261u;
-        for(unsigned i=0;i<bytes;++i)hash=(hash^PS2_RAM[first+i])*16777619u;
+    require(checks[kind].matches(source_memory_revision::revision(ram_identity(),proof),[&] {
+        const auto [first,bytes,expected]=code[kind];unsigned hash=ram_source_hash(first,bytes);
         if(kind==2)return hash==expected && ld64(0x40be20)==0xc400000000008001ull && ld64(0x40be28)==0xf43434343610ull;
         return hash==expected && (kind ?
             ld64(0x94b570)==0xa0aa400000008001ull && ld64(0x94b578)==0x5353535361ull :
@@ -41,7 +40,8 @@ inline void draw(Cpu &c,bool strip) {
     using namespace detail;authenticate(strip);
     const auto record=c.r[5].w[0];
     require(!(record&15u) && span(record,strip?144:80),"Native surface vertices exceed RAM");
-    screen_source::Draw result;result.count=strip?4:2;
+    screen_source::Draw result;result.effect_alternative=at1_effect_graph_cut::surface_alternative(c);
+    result.count=strip?4:2;
     result.topology=strip?scene_source::WorldTopology::strip:scene_source::WorldTopology::rectangle;
     result.textured=true;result.blend=true;result.fixed_uv=true;
     at1_surface_source::texture(result,c.r[6].d[0]);

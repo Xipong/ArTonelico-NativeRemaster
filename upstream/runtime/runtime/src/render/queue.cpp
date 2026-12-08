@@ -1,6 +1,7 @@
 #include "queue.hpp"
 #include <bit>
 #include <stdexcept>
+#include <utility>
 #include "ps2/at1_tail_trace.hpp"
 #include "ps2/at1_hitch_history.hpp"
 
@@ -109,29 +110,36 @@ Role &role() { return g_role; }
 
 bool active() { return g_render.active(); }
 
-void Ring::start(std::size_t slots) {
+void Ring::start(std::size_t slots, bool elastic) {
     if (!std::has_single_bit(slots) || active())
-        throw std::logic_error("render queue requires a fresh power-of-two slot allocation");
-    buffer_ = std::make_unique_for_overwrite<Slot[]>(slots);
-    source_history_ = std::make_unique<std::unique_ptr<Picture>[]>(slots + 1);
+        throw std::logic_error("render queue requires a fresh power-of-two admission limit");
+    commands_.start(std::min(slots, std::size_t{128}));
+    source_history_.start(std::min(slots, std::size_t{64}));
+    elastic_ = elastic;
     capacity_ = slots;
-    mask_ = slots - 1;
 }
 
 template<bool WaitForSpace, bool Defer>
 bool Ring::put(Message message) {
     if (!active()) return false;
-    if (write_ - tail_seen_ == capacity_) [[unlikely]] {
-        tail_seen_ = tail_.load(std::memory_order_acquire);
-        if (write_ - tail_seen_ == capacity_) {
-            if constexpr (!WaitForSpace) return false;
-            wait_for_space(write_ - capacity_ + 1);
+    if constexpr (!WaitForSpace) {
+        if (write_ - tail_seen_ >= capacity_) [[unlikely]] {
+            tail_seen_ = tail_.load(std::memory_order_acquire);
+            if (write_ - tail_seen_ >= capacity_) return false;
         }
+    } else if (!elastic_ && write_ - tail_seen_ >= capacity_) [[unlikely]] {
+        tail_seen_ = tail_.load(std::memory_order_acquire);
+        if (write_ - tail_seen_ >= capacity_)
+            wait_for_space(write_ - capacity_ + 1);
     }
-    auto &slot = buffer_[write_ & mask_];
+    // All fallible storage preparation precedes committing a new page.
+    auto *extended=message.header.bytes>Slot::inline_size ? prepare_extended(write_) : nullptr;
+    auto &slot = commands_.producer_at(write_);
+    slot.extended=extended;
+    slot.operand=std::exchange(prepared_,nullptr);
     slot.clock = producer_clock_;
     slot.header = message.header;
-    if (message.header.bytes) std::memcpy(slot.payload.data(), message.data, message.header.bytes);
+    if (message.header.bytes) std::memcpy(slot.bytes(), message.data, message.header.bytes);
     ++write_;
     ++producer_position_;
     if (this == &g_render && qs_on()) {
@@ -148,8 +156,20 @@ void Ring::post(Message message) {
     if (!put<true>(message)) throw std::logic_error("render queue has not started");
 }
 
-bool Ring::try_post(Message message) noexcept {
-    return put<false>(message);
+bool Ring::try_post(Message message,Admission admission) noexcept {
+    // A new page can allocate even below the admission limit. Refusal must
+    // not publish anything, including on allocation failure. On an elastic
+    // journal the required put never enters wait_for_space.
+    try { return elastic_ && admission==Admission::owned ? put<true>(message) : put<false>(message); }
+    catch (const std::bad_alloc &) { return false; }
+}
+
+Ring::HeldMarker Ring::try_hold_owned(Message message) noexcept {
+    try {
+        if(!(elastic_ ? put<true,true>(message) : put<false,true>(message)))return {};
+    } catch(const std::bad_alloc &) {return {};}
+    hold();
+    return {write_,commands_.producer_cursor()};
 }
 
 std::uint64_t Ring::defer_post(Message message) {
@@ -158,10 +178,14 @@ std::uint64_t Ring::defer_post(Message message) {
 
 bool Ring::replace_deferred(std::uint64_t receipt,Message message) noexcept {
     if(!can_extend(receipt))return false;
-    auto &slot=buffer_[deferred_slot(receipt)];
+    auto &slot=commands_.producer_existing(receipt-1);
     if(slot.header.bytes)return false;
+    if(message.header.bytes>Slot::inline_size) {
+        try {slot.extended=prepare_extended(receipt-1);}
+        catch(const std::bad_alloc &) {return false;}
+    }
     slot.header=message.header;
-    if(message.header.bytes)std::memcpy(slot.payload.data(),message.data,message.header.bytes);
+    if(message.header.bytes)std::memcpy(slot.bytes(),message.data,message.header.bytes);
     if(this==&g_render && qs_on())g_qs.bytes.fetch_add(message.header.bytes,std::memory_order_relaxed);
     return true;
 }
@@ -182,23 +206,13 @@ void Ring::publish_vblank(std::uint32_t frame) {
 
 void Ring::seal(std::unique_ptr<Picture> picture) {
     if (!active() || !picture) throw std::logic_error("invalid source seal");
+    // Reserve independently of the consumer. Even an idle work journal
+    // can have many exact source observations at the same prefix.
+    auto &slot = source_history_.producer_at(sealed_pictures_);
     flush();
-    const auto limit = capacity_ + 1;
-    if (sealed_pictures_ - source_retired_seen_ == limit) {
-        source_retired_seen_ = pictures_done_.load(std::memory_order_acquire);
-        if (sealed_pictures_ - source_retired_seen_ == limit) {
-            // Exact source observations can be required by captures, modal
-            // visibility, input receipts, and the encounter HUD across ticks.
-            const hitch_history::Scope pressure("source-history-full", "ee", picture->header.arg0,
-                                                sealed_pictures_, limit);
-            pictures_done_.wait(source_retired_seen_, std::memory_order_acquire);
-            source_retired_seen_ = pictures_done_.load(std::memory_order_acquire);
-        }
-    }
     picture->after_work = write_;
     picture->clock = producer_clock_;
-    source_history_[source_write_] = std::move(picture);
-    source_write_ = source_write_ == capacity_ ? 0 : source_write_ + 1;
+    slot = std::move(picture);
     ++producer_position_;
     pictures_.store(++sealed_pictures_, std::memory_order_release);
     wake();
@@ -206,10 +220,17 @@ void Ring::seal(std::unique_ptr<Picture> picture) {
 
 bool Ring::append_image_retirement(std::uint64_t receipt,std::uint64_t object) noexcept {
     if (!can_extend(receipt)) return false;
-    auto &slot=buffer_[(receipt-1)&mask_];
-    if (slot.header.type!=kImageRetire || slot.header.bytes+sizeof object>slot.payload.size()) return false;
-    std::memcpy(slot.payload.data()+slot.header.bytes,&object,sizeof object);
-    slot.header.bytes+=sizeof object;
+    auto &slot=commands_.producer_existing(receipt-1);
+    const auto prior=slot.header.bytes;
+    const auto total=prior+sizeof object;
+    if (slot.header.type!=kImageRetire || total>Message::max_payload) return false;
+    if(prior<=Slot::inline_size && total>Slot::inline_size) {
+        try {slot.extended=prepare_extended(receipt-1);}
+        catch(const std::bad_alloc &) {return false;}
+        std::memcpy(slot.extended,slot.small.data(),prior);
+    }
+    slot.header.bytes=static_cast<std::uint32_t>(total);
+    std::memcpy(slot.bytes()+prior,&object,sizeof object);
     if (this==&g_render && qs_on()) g_qs.bytes.fetch_add(sizeof object,std::memory_order_relaxed);
     return true;
 }
@@ -291,11 +312,11 @@ bool Ring::peek(Header &header, const std::uint8_t *&payload) {
         // publication as well. Sources at this prefix precede the next slot.
         Picture *picture = nullptr;
         if (consumed_pictures_ != pictures_.load(std::memory_order_acquire)) {
-            auto *next = source_history_[source_read_].get();
+            auto *next = source_history_.consumer_at(consumed_pictures_).get();
             if (next->after_work == read_) picture = next;
         }
         if (picture) clock = picture->clock;
-        else if (read_ != head_seen_) clock = buffer_[read_ & mask_].clock;
+        else if (read_ != head_seen_) clock = commands_.consumer_at(read_).clock;
         // No renderer command or source could observe a clock between this
         // prefix and its predecessor. Only the latest edge needs to flush it.
         // A flush that already started retains the exact edge across retries.
@@ -316,9 +337,9 @@ bool Ring::peek(Header &header, const std::uint8_t *&payload) {
         if (producer_waiting_.load(std::memory_order_relaxed)) [[unlikely]] wake_producer();
         return false;
     }
-    const auto &slot = buffer_[read_ & mask_];
+    auto &slot = commands_.consumer_at(read_);
     header = slot.header;
-    payload = slot.payload.data();
+    payload = slot.bytes();
     return true;
 }
 
@@ -331,13 +352,14 @@ void Ring::pop() {
         return;
     }
     if (serving_picture_) {
-        source_history_[source_read_].reset();
-        source_read_ = source_read_ == capacity_ ? 0 : source_read_ + 1;
+        source_history_.consumer_at(consumed_pictures_).reset();
         serving_picture_ = nullptr;
         pictures_done_.store(++consumed_pictures_, std::memory_order_release);
-        pictures_done_.notify_one();
         return;
     }
+    // Retire transport ownership at the marker, even at an idle page tail.
+    // A partial delivery still owns its cell until it actually calls pop().
+    if(auto *cell=commands_.consumer_at(read_).operand)commands_.retire_operand(cell);
     ++read_;
     tail_.store(read_, std::memory_order_release);
     if (producer_waiting_.load(std::memory_order_relaxed)) [[unlikely]] wake_producer();

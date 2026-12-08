@@ -1,6 +1,7 @@
 #include "kernel.hpp"
 #include "read_publication.hpp"
 #include "sif.hpp"
+#include "at1_movie_read_source.hpp"
 
 #include "ps2/disc.hpp"
 #include "ps2/memory.hpp"
@@ -40,15 +41,29 @@ std::uint32_t iop_sectors(std::uint32_t dst, std::uint32_t count) {
 std::string ee_text(std::uint32_t a, std::size_t limit) {
     std::string s;
     for (std::size_t i = 0; i < limit; ++i) {
-        const char ch = static_cast<char>(ps2::g_ram[(a + i) & (ps2::kRamSize - 1)]);
+        const char ch = static_cast<char>(*ps2::ram_access_range((a + i) & (ps2::kRamSize - 1),1));
         if (!ch) break;
         s += ch;
     }
     return s;
 }
 
-std::uint32_t ee32(std::uint32_t a) { return load<std::uint32_t>(ps2::g_ram + (a & (ps2::kRamSize - 1))); }
-void set_ee32(std::uint32_t a, std::uint32_t v) { store_ram<std::uint32_t>(a & (ps2::kRamSize - 1), v); }
+std::uint32_t ee32(std::uint32_t a) {
+    const auto at=a&(ps2::kRamSize-1);
+    std::uint32_t v;
+    const auto first=std::min<std::size_t>(sizeof v,ps2::kRamSize-at);
+    std::memcpy(&v,ps2::ram_access_range(at,first),first);
+    if(first!=sizeof v)
+        std::memcpy(reinterpret_cast<std::uint8_t *>(&v)+first,ps2::ram_access_range(0,sizeof v-first),sizeof v-first);
+    return v;
+}
+void set_ee32(std::uint32_t a, std::uint32_t v) {
+    const auto at=a&(ps2::kRamSize-1);
+    const auto first=std::min<std::size_t>(sizeof v,ps2::kRamSize-at);
+    const auto *bytes=reinterpret_cast<const std::uint8_t *>(&v);
+    copy_to_ram(at,bytes,first);
+    if(first!=sizeof v)copy_to_ram(0,bytes+first,sizeof v-first);
+}
 
 std::uint8_t bcd(int v) { return static_cast<std::uint8_t>(((v / 10) << 4) | (v % 10)); }
 
@@ -68,8 +83,6 @@ std::uint32_t stream_full() {
     return (g_stream_banks - 1) * (g_stream_buffer / g_stream_banks);
 }
 
-std::uint64_t delay(std::uint32_t sectors) { return usec_to_cycles(400) + static_cast<std::uint64_t>(sectors) * usec_to_cycles(200); }
-
 void read_to_ee(const Job &job) {
     const std::uint32_t at = job.c & (ps2::kRamSize - 1);
     const auto bytes = static_cast<std::size_t>(job.b) * disc::kSector;
@@ -77,14 +90,37 @@ void read_to_ee(const Job &job) {
     const auto publish = [at, admitted](std::size_t offset, const std::uint8_t *data, std::size_t n) {
         if (offset < admitted) copy_to_ram(at + static_cast<std::uint32_t>(offset), data, std::min(n, admitted - offset));
     };
+    if(job.d) {
+        auto source=at1_movie_read_source::source(job.d,job.a,job.b,job.c);
+        if(!source.read) {
+            discard_disc_read(job);
+            if(!at1_movie_read_source::canceled(job.d))set_disc_error(0x30);
+        } else if(bytes) {
+            std::unique_ptr<std::uint8_t[]> data;
+            try {
+                data=await_disc_read(job);
+                if(!data) {
+                    data=std::make_unique_for_overwrite<std::uint8_t[]>(bytes);
+                    source.read(data.get());
+                }
+            } catch(const std::exception &) {
+                data.reset();
+                set_disc_error(0x30); // SCECdErREAD
+            }
+            if(data)publish(0,data.get(),bytes);
+        }
+        at1_movie_read_source::finish(job.d);
+        return;
+    }
     if (auto data=await_disc_read(job)) publish(0,data.get(),bytes);
     else if (bytes)
         disc::read_sectors(job.a, job.b, publish);
 }
 
 void schedule_read(const Job &job) {
-    schedule(now() + delay(job.b),job);
-    stage_disc_read(job);
+    schedule(now() + cdvdfsv_read_cycles(job.b),job);
+    if(job.d) stage_disc_read(job,at1_movie_read_source::source(job.d,job.a,job.b,job.c));
+    else stage_disc_read(job);
 }
 
 }
@@ -129,7 +165,7 @@ void install_cdvdfsv() {
             break;
         }
         case 0x03: set_ee32(ret, 0x14); break;
-        case 0x04: set_ee32(ret, 0); break;
+        case 0x04: set_ee32(ret, disc_error()); break;
         case 0x05: set_ee32(ret, 1); set_ee32(ret + 4, 0); break;
         case 0x0C: set_ee32(ret, g_streaming ? 0x12u : 0x0Au); break;
         case 0x16: set_ee32(ret, 1); break;
@@ -155,12 +191,13 @@ void install_cdvdfsv() {
         case 0x01:
             if (ret_size >= 4) set_ee32(ret, 0);
             count = ee_sectors(dst, count);
-            schedule_read(Job{kJobFsvRead, sector, count, dst});
+            set_disc_error(0);
+            schedule_read(Job{kJobFsvRead, sector, count, dst, at1_movie_read_source::claim(sector,count,dst)});
             return false;
         case 0x04: set_ee32(ret, 1); return true;
         case 0x05: return true;
         case 0x08:
-            schedule(now() + delay(0), Job{kJobFsvComplete});
+            schedule(now() + cdvdfsv_read_cycles(0), Job{kJobFsvComplete});
             return false;
         case 0x09: {
             const std::uint32_t cmd = ee32(args + 12);

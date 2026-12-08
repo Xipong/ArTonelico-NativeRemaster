@@ -594,6 +594,13 @@ void verify_battle_camera_fit() {
     ::at1::camera::publish_x_scale(.75f);
 }
 
+ps2::at1_authored_effect_ingress::Submission admitted_effect() {
+    namespace ingress=ps2::at1_authored_effect_ingress;
+    auto receipt=std::make_shared<ingress::Receipt>(1,1,1);
+    receipt->complete(ingress::Admission::staged);
+    return {1,0,std::move(receipt)};
+}
+
 void verify_effect_sources() {
     namespace cut=at1_effect_graph_cut;
     constexpr unsigned object=actor+64,writer=0xade9c0,resource=0x1680000,slot=17,owner=0x1660000;
@@ -623,9 +630,9 @@ void verify_effect_sources() {
         st64(root+8,0x1db8e8);
         Cpu c{};c.budget=1000000;set32(c.r[16],owner);set32(c.r[4],object);set32(c.r[5],1);
         set32(c.r[29],root);set32(c.r[31],0x17f190);
-        cut::cancel();cut::stage_guest(1);at1_geometry::world_material.store(&world_material);
+        cut::cancel();at1_geometry::world_material.store(&world_material);
         {
-            cut::Scoped native(c,true,true,cut::Author::plain);
+            cut::Scoped native(c,admitted_effect(),true,cut::Author::plain);
             check(cut::pending(),"native HSE must own its source graph");
             const auto wrapper=projected ? sp+432 : sp;
             st64(wrapper+32,owner);st64(wrapper+104,0x17f190);
@@ -634,12 +641,19 @@ void verify_effect_sources() {
                 set32(c.r[20],object);set32(c.r[19],component);set32(c.r[30],context);
                 st64(sp+296,0x127a58);st64(sp+352+72,0x179a80);st32(sp+208,0);
                 start_test_projection(c);fixture_pose(c);
+                at1_geometry::world_material.store(nullptr);
+                set32(c.r[22],65);set32(c.r[23],91);
+                check(!cut::projected_hse_prepare(c) && c.r[22].d[0]==65 && c.r[23].d[0]==91,
+                      "an unclaimed effect must preserve the source registers");
+                at1_geometry::world_material.store(world_material);
             }
             std::fill(g_spr,g_spr+1024,0xa5);st32(writer,scratch+16);pause_material=yielding;
             c.pc=projected ? 0x127ca4 : 0x126328;
             if(projected)resident_effect::run(c);else resident_hse::run(c);
             if(yielding) {
                 check(c.pc==(0x10d954u|kUnwind) && material_tails.empty(),"HSE must wait for its source image");
+                if(projected)check(c.r[22].d[0]==32 && c.r[23].d[0]==48,
+                                   "projected effect texture callback lost the source part dimensions");
                 st8(object+130,9); // The earlier source selector write is already complete.
                 cut::cancel(); // saved guest phase, no host continuation after load
                 c.pc=c.r[31].w[0];
@@ -684,20 +698,27 @@ void verify_surface_sources() {
         set32(c.r[16],owner);set32(c.r[4],wave ? owner : object);set32(c.r[5],wave ? kind==3 : 1);
         set32(c.r[29],root);set32(c.r[31],wave ? 0x17f24c : 0x17f190);set32(c.r[28],gp);c.budget=100000;
         boundaries.clear();material_tails.clear();material_calls=0;
-        cut::cancel();cut::stage_guest(1);at1_geometry::world_material.store(world_material);
+        cut::cancel();at1_geometry::world_material.store(world_material);
     };
     for(unsigned kind=0;kind<4;++kind)for(bool half:{false,true}) {
         Cpu c{};prepare(c,kind,half);
-        cut::Scoped native(c,true,true,kind<2 ? cut::Author::plain : cut::Author::wave);
-        check(cut::pending(),"resident surface must own source author");
-        st64(sp+32,owner);st64(sp+104,kind<2 ? 0x17f190 : 0x17e7ac);
-        if(kind>=2) { st64(sp+128+1440,0x17f24c);st64(sp+128+1408,owner); }
         const auto caller=kind==0 ? 0x179d14 : kind==1 ? 0x179d30 : kind==2 ? 0x17b07c : 0x17b0c0;
         const auto entry=kind==0 ? 0x17b454 : kind==1 ? 0x17b6cc : kind==2 ? 0x17bb2c : 0x17bf44;
-        set32(c.r[29],sp);set32(c.r[5],object);c.r[6].d[0]=0x2000000400200000ull;
-        set32(c.r[7],kind==1 ? 19 : 0);set32(c.r[31],caller);c.pc=entry;
+        {
+            cut::Scoped native(c,admitted_effect(),true,kind<2 ? cut::Author::plain : cut::Author::wave);
+            check(cut::pending(),"resident surface must own source author");
+            st64(sp+32,owner);st64(sp+104,kind<2 ? 0x17f190 : 0x17e7ac);
+            if(kind>=2) { st64(sp+128+1440,0x17f24c);st64(sp+128+1408,owner); }
+            set32(c.r[29],sp);set32(c.r[5],object);c.r[6].d[0]=0x2000000400200000ull;
+            set32(c.r[7],kind==1 ? 19 : 0);set32(c.r[31],caller);c.pc=entry|kUnwind;
+            cut::after_dispatch(c,1,false);
+        }
+        if(half) renderer::authored_scene::invalidate_layout();
+        c.pc=entry;
         const auto vu=c.vu0;const auto selected=at1_surface_source::snapshot();
-        std::fill(g_spr,g_spr+kScratchpadSize,0xa5);resident_surface::run(c);
+        std::fill(g_spr,g_spr+kScratchpadSize,0xa5);
+        cut::before_dispatch(c,1,false);
+        resident_surface::run(c);
         check(c.pc==unsigned(caller) && c.r[29].w[0]==sp,"private graph must preserve caller continuation");
         check(material_tails.empty(),"private graph must not publish a nonexistent public texture");
         check(!std::memcmp(&vu,&c.vu0,sizeof vu),"private graph repeated its source projector");
@@ -707,7 +728,7 @@ void verify_surface_sources() {
     }
     {
         Cpu c{};prepare(c,0,false);st32(writer,scratch);st32(writer+48,0);
-        cut::Scoped native(c,true,true,cut::Author::plain);
+        cut::Scoped native(c,admitted_effect(),true,cut::Author::plain);
         st64(sp+32,owner);st64(sp+104,0x17f190);
         set32(c.r[29],sp);set32(c.r[4],writer);set32(c.r[5],0x1234);set32(c.r[31],0x179b38);c.pc=0x17b1dc;
         const auto saved16=c.r[16].d[0],saved17=c.r[17].d[0],saved18=c.r[18].d[0];
@@ -790,13 +811,24 @@ void verify_motion() {
         Cpu c{};c.pc=0x127ca4;c.budget=10000;c.r[29].w[0]=sp;c.r[30].w[0]=context;
         c.r[20].w[0]=actor+64;c.r[19].w[0]=component;
         start_test_projection(c);fixture_pose(c);
+        st16(actor+64+52,0xffff);
+        set32(c.r[22],65);set32(c.r[23],91);
+        check(!scene::prepare(c) && c.r[22].d[0]==65 && c.r[23].d[0]==91,
+              "a declined field part must leave the texture registers alone");
+        st16(actor+64+52,image_slot);
         pause_material=yielding;motion_actor::run(c);
         if(yielding) {
             check(world_draws.empty() && c.pc==(0x10d954u|kUnwind),"a yielded image callback must not publish out of order");
+            check(c.r[22].d[0]==32 && c.r[23].d[0]==48,
+                  "field texture callback lost the source part dimensions");
             if(restored) {
                 scene_source::world_epoch.fetch_add(1);
                 at1_scene_capture::retire_for_guest_reset();
                 check(scene::active(c) && !scene::pending.stack,"saved HSE phase must survive host scene reset");
+                set32(c.r[22],17);set32(c.r[23],23);
+                scene::restore(c);
+                check(c.r[22].d[0]==17 && c.r[23].d[0]==23,
+                      "rebuilding the native material must preserve the guest loader registers");
             }
             c.pc=c.r[31].w[0];motion_actor::run(c);
         }

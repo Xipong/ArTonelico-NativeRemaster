@@ -91,9 +91,7 @@ inline bool source_matches() noexcept {
         {0x127abc,0x544,0x1235d50b}, {0x128000,0x7d8,0x2ddab0f3},
     };
     for (const auto &span : spans) {
-        unsigned hash=2166136261u;
-        for (unsigned i=0;i<span[1];++i) hash=(hash^PS2_RAM[span[0]+i])*16777619u;
-        if(hash!=span[2])return false;
+        if(ram_source_hash(span[0],span[1])!=span[2])return false;
     }
     return true;
 }
@@ -110,9 +108,9 @@ struct SpriteTransform {
     std::uint32_t sx{},sy{},flags{};
     bool operator==(const SpriteTransform &) const=default;
 };
-inline SpriteTransform read_sprite_transform(unsigned sprite) noexcept {
-    return {load<std::int16_t>(PS2_RAM+sprite+132),load<std::int16_t>(PS2_RAM+sprite+134),
-            load<std::int16_t>(PS2_RAM+sprite+136),ld32(sprite+140),ld32(sprite+144),ld32(sprite+148)};
+inline SpriteTransform read_sprite_transform(unsigned sprite) {
+    return {std::int16_t(ld16(sprite+132)),std::int16_t(ld16(sprite+134)),
+            std::int16_t(ld16(sprite+136)),ld32(sprite+140),ld32(sprite+144),ld32(sprite+148)};
 }
 struct Parameters : SpriteTransform {
     at1_actor_projection::SourcePart part{};
@@ -307,7 +305,7 @@ inline bool parameters(const Parameters &in,scene_source::WorldDraw &draw) noexc
 
 inline bool source_valid() noexcept {
     constexpr auto proof=source_memory_revision::Proof::actor;
-    return source_check.matches(source_memory_revision::revision(PS2_RAM,proof),source_matches);
+    return source_check.matches(source_memory_revision::revision(ram_identity(),proof),source_matches);
 }
 
 inline ActorPose read_pose(unsigned sprite,const at1_actor_projection::Pose &cel,
@@ -497,7 +495,7 @@ inline bool publish_warm_pose(Cpu &c) {
     actor->begin_pose(sp,pose.local,cel->group,{scene_source::visual_epoch,
         scene_source::source_time_ns(ps2::now(),kEeClock)});
     std::array<std::int16_t,32> image_slots;
-    std::memcpy(image_slots.data(),PS2_RAM+sprite+52,sizeof image_slots);
+    std::memcpy(image_slots.data(),ram_access_range(sprite+52,sizeof image_slots),sizeof image_slots);
     auto &saved=actor->warm;
     const bool unchanged=saved.roster && saved.epoch==epoch &&
         saved.chart_serial==actor->next_local_revision && saved.group==cel->group &&
@@ -566,7 +564,7 @@ inline bool publish_warm_pose(Cpu &c) {
     return true;
 }
 
-inline bool prepare(Cpu &c) {
+inline bool prepare(Cpu &c,bool publish_registers=true) {
     pending={};
     if(!frame_number || enabled.load(std::memory_order_relaxed) ||
        !at1_geometry::world_submit.load(std::memory_order_acquire) || c.r[30].w[0]!=context)return false;
@@ -595,7 +593,10 @@ inline bool prepare(Cpu &c) {
     draw.frame=frame_number();
     draw.source.camera=*camera;
     if(!scene_source::valid(draw))return false;
-    set32(c.r[21],unsigned(image));set32(c.r[2],0);
+    if(publish_registers) {
+        set32(c.r[21],unsigned(image));set32(c.r[2],0);
+        at1_actor_projection::set_part_dimensions(c,*part);
+    }
     pending={sp,unsigned(actor-actors.data()),ordinal,address,part->offset};
     at1_actor_projection::material_route(c,at1_actor_projection::MaterialRoute::field_actor);
     return true;
@@ -609,10 +610,8 @@ inline bool active(const Cpu &c) noexcept {
 inline void restore(Cpu &c) {
     if(!active(c))throw std::runtime_error("World actor continuation lost its source phase");
     if(pending.stack==c.r[29].w[0] && pending.actor+64==c.r[20].w[0] && pending.component==c.r[19].w[0])return;
-    const auto result=c.r[2],image=c.r[21];
-    const bool restored=prepare(c);
-    c.r[2]=result;c.r[21]=image;
-    if(!restored)throw std::runtime_error("World actor state restore lost its source resource");
+    // The save already includes the guest texture call's register state.
+    if(!prepare(c,false))throw std::runtime_error("World actor state restore lost its source resource");
 }
 // The ordered writer may yield between parts. Only the original whole
 // actor epilogue may publish its staged local curves to existing pictures.
@@ -752,8 +751,8 @@ inline bool draw(Cpu &cpu,Shape shape) {
     } else if(ld64(0xa76e30)!=0xa0aa400000008001ull || ld64(0xa76e38)!=0xffffff5353535316ull)
         return false;
     scene_source::Matrix model,projection;
-    std::memcpy(model.data(),PS2_RAM+actor+30064,64);
-    std::memcpy(projection.data(),PS2_RAM+context+144,64);
+    std::memcpy(model.data(),ram_access_range(actor+30064,64),64);
+    std::memcpy(projection.data(),ram_access_range(context+144,64),64);
     // The typed world path requires constant W on a camera-facing body.
     if(!scene_source::finite(model) || !scene_source::finite(projection) || model[3][3]!=1.f ||
        model[0][2]!=0.f || model[1][2]!=0.f || model[0][3]!=0.f || model[1][3]!=0.f ||
@@ -846,10 +845,10 @@ inline void begin(const Cpu &c) {
         // Duplicate entries may be legitimate but cannot prove identity for a
         // replay snapshot. Preserve the game; refuse only this observation.
         for(unsigned j=0;j<i;++j)if(pending.actors[j].source_address==actor.source_address){++stats.rejected;return;}
-        std::memcpy(actor.bytes.data(),PS2_RAM+actor.source_address,kActorBytes);
+        std::memcpy(actor.bytes.data(),ram_access_range(actor.source_address,kActorBytes),kActorBytes);
     }
-    std::memcpy(pending.context_before.data(),PS2_RAM+0xd01850,kContextBytes);
-    std::memcpy(pending.origin_before.data(),PS2_RAM+kOriginAddress,16);
+    std::memcpy(pending.context_before.data(),ram_access_range(0xd01850,kContextBytes),kContextBytes);
+    std::memcpy(pending.origin_before.data(),ram_access_range(kOriginAddress,16),16);
     active=true;
 }
 // One EE writer, value-copy readers. A rejected/interrupted observation leaves a
@@ -876,7 +875,7 @@ inline void end(const Cpu &c) {
     if(!enabled.load(std::memory_order_relaxed)||!active)return;
     active=false;
     if(observation_epoch!=pending_epoch || c.r[29].w[0]!=pending_sp-16u ||
-       load<std::uint32_t>(PS2_RAM+c.r[29].w[0]+8)!=pending_ra || !source_matches() ||
+       ld32(c.r[29].w[0]+8)!=pending_ra || !source_matches() ||
        (frame_number && frame_number()!=pending.source_frame)) {++stats.rejected;return;}
     pending.table_unchanged=true;pending.actor_positions_restored=true;
     for(unsigned i=0;i<kActors;++i){
@@ -884,10 +883,10 @@ inline void end(const Cpu &c) {
         const auto registration=at1_scene_registry::actors.registration(i);
         const auto pointer=registration.address;
         if(pointer!=actor.source_address||registration.generation!=actor.registration_generation){pending.table_unchanged=false;continue;}
-        if(pointer && std::memcmp(actor.bytes.data()+96,PS2_RAM+pointer+96,16))pending.actor_positions_restored=false;
+        if(pointer && std::memcmp(actor.bytes.data()+96,ram_access_range(pointer+96,16),16))pending.actor_positions_restored=false;
     }
-    std::memcpy(pending.context_after.data(),PS2_RAM+0xd01850,kContextBytes);
-    std::memcpy(pending.origin_after.data(),PS2_RAM+kOriginAddress,16);
+    std::memcpy(pending.context_after.data(),ram_access_range(0xd01850,kContextBytes),kContextBytes);
+    std::memcpy(pending.origin_after.data(),ram_access_range(kOriginAddress,16),16);
     pending.origin_unchanged=pending.origin_before==pending.origin_after;
     retain_completed(pending);
 }

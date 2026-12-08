@@ -26,10 +26,8 @@ inline bool source_matches(Author author) noexcept {
     if(index>=std::size(sources))return false;
     const auto source=sources[index];
     static std::array<source_memory_revision::CachedCheck,std::size(sources)> checks;
-    return checks[index].matches(source_memory_revision::revision(PS2_RAM,source.proof),[=] {
-        unsigned hash=2166136261u;
-        for(unsigned i=0;i<source.bytes;++i)hash=(hash^PS2_RAM[source.first+i])*16777619u;
-        return hash==source.hash && (author!=Author::record ||
+    return checks[index].matches(source_memory_revision::revision(ram_identity(),source.proof),[=] {
+        return ram_source_hash(source.first,source.bytes)==source.hash && (author!=Author::record ||
             (ld64(0xa76eb0)==0xd03e400000008001ull && ld64(0xa76eb8)==0xfff4124124124126ull));
     });
 }
@@ -56,7 +54,7 @@ inline at1_tim2_transfer::Upload image(bool palette,unsigned address=0) {
     if(!address || address>kRamSize-bytes)
         throw std::runtime_error("Native glyph image exceeds RAM");
     return {{object,unsigned(palette),0},palette?16u:512u,palette?4u:512u,
-        palette?0u:20u,{PS2_RAM+address,bytes}};
+        palette?0u:20u,{ram_access_range(address,bytes),bytes}};
 }
 // Checkpoints through v56 stored native images without the producer receipt.
 inline bool matches_saved_image(const at1_tim2_transfer::Upload &saved) {

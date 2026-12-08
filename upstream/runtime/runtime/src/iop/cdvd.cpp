@@ -86,13 +86,13 @@ public:
         worker_.join();
     }
 
-    void begin(const Job &job) {
+    void begin(const Job &job, disc::NativeRead source = {}) {
         // Keep the original IOP limit even when an EE RPC asks for more.
         // A second scheduled reader never displaces or delays this credit.
         if (result_.valid() || !job.b || job.b > (2u<<20)/disc::kSector) return;
         try {
             const auto bytes=std::size_t(job.b)*disc::kSector;
-            auto source=disc::prepare_sector_read(job.a, job.b);
+            if(!source.read && !job.d)source=disc::prepare_sector_read(job.a, job.b);
             if (!source.read) return;
             std::lock_guard lock(mutex_);
             if (busy_) return; // canceled prior work never delays admission
@@ -107,9 +107,12 @@ public:
         } catch (const std::exception &) { reset(); } // original scheduled read still owns delivery
     }
 
+    bool matches(const Job &job) const {
+        return result_.valid() && job_.kind==job.kind && job_.a==job.a &&
+               job_.b==job.b && job_.c==job.c && job_.d==job.d;
+    }
     Bytes take(const Job &job) {
-        if (!result_.valid() || job_.kind!=job.kind || job_.a!=job.a ||
-            job_.b!=job.b || job_.c!=job.c) return {};
+        if (!matches(job)) return {};
         if (!disc::native_read_current(mount_)) {
             reset();
             return {};
@@ -215,7 +218,11 @@ void write_clock(std::uint32_t p) {
 }
 
 void stage_disc_read(const Job &job) { g_read_ahead.begin(job); }
+void stage_disc_read(const Job &job,disc::NativeRead source) { g_read_ahead.begin(job,std::move(source)); }
+void discard_disc_read(const Job &job) { if(g_read_ahead.matches(job))g_read_ahead.reset(); }
 std::unique_ptr<std::uint8_t[]> await_disc_read(const Job &job) { return g_read_ahead.take(job); }
+void set_disc_error(std::uint32_t error) { g_cd.error=error; }
+std::uint32_t disc_error() { return g_cd.error; }
 
 std::vector<std::uint8_t> read_disc_file(const std::string &path) {
     // Whole modules and small text files keep their existing host allocation

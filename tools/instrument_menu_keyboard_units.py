@@ -68,16 +68,16 @@ def original_unit(name, current):
     import instrument_pointer_units as pointer
     import instrument_recipe_pointer_units as recipe
     if name == 'unit_000F.cpp':
-        upstream = current.replace(pointer.DESKTOP_INCLUDE, dialogue.INCLUDE, 1).replace(pointer.DESKTOP_SESSION, dialogue.NAMESPACE)
+        upstream = current.replace(pointer.DESKTOP_INCLUDE + dialogue.GUEST_RAM_INCLUDE, dialogue.INCLUDE, 1).replace(pointer.DESKTOP_SESSION, dialogue.NAMESPACE)
         raw = upstream.removeprefix(dialogue.INCLUDE)
-        raw = raw.replace(f'    set32(c.r[15], {dialogue.NAMESPACE}.pressed_read(c, {pointer.RAM}, ld32((c.r[15].w[0] - 5584u))));\n', dialogue.READ)
+        raw = raw.replace(f'    set32(c.r[15], {dialogue.NAMESPACE}.pressed_read(c, {dialogue.RAM}, ld32((c.r[15].w[0] - 5584u))));\n', dialogue.READ)
         raw = re.sub(r'^    '+re.escape(dialogue.NAMESPACE)+r'\.(?:before_draw|after_draw|finish_balloon|native_lifetime)\([^;\n]+\);\n', '', raw, flags=re.M)
         raw = re.sub(re.escape(dialogue.NAMESPACE)+r'\.native_lifetime\([^;]+; ', '', raw)
-        expected = dialogue.transform_unit(name, raw).replace(dialogue.INCLUDE, pointer.DESKTOP_INCLUDE, 1).replace(dialogue.NAMESPACE, pointer.DESKTOP_SESSION)
+        expected = dialogue.transform_unit(name, raw).replace(dialogue.INCLUDE, pointer.DESKTOP_INCLUDE + dialogue.GUEST_RAM_INCLUDE, 1).replace(dialogue.NAMESPACE, pointer.DESKTOP_SESSION)
     elif name == 'unit_0077.cpp' and current.startswith(INCLUDE):
         raw=current[len(INCLUDE):]
         for pc in recipe.SHOP_SITES[name]:
-            hook=f'    ps2::at1_desktop_pointer::session().shop_observe(c, 0x{pc:x}u, std::span<const std::uint8_t>(ps2::PS2_RAM, ps2::kRamSize));\n'
+            hook=f'    ps2::at1_desktop_pointer::session().shop_observe(c, 0x{pc:x}u, ps2::guest_source_ram());\n'
             anchor=f'L_{pc:08X}:\n'+hook
             if raw.count(anchor)!=1:raise ValueError('exact Shop/menu source composition drift')
             raw=raw.replace(anchor,f'L_{pc:08X}:\n',1)
@@ -85,7 +85,7 @@ def original_unit(name, current):
     elif name == 'unit_0070.cpp'  and current.startswith(INCLUDE):
         raw = current[len(INCLUDE):]
         for pc in recipe.TARGET_SITES[name]:
-            hook = f'    ps2::at1_desktop_pointer::session().items_target_observe(c, 0x{pc:x}u, std::span<const std::uint8_t>(ps2::PS2_RAM, ps2::kRamSize));\n'
+            hook = f'    ps2::at1_desktop_pointer::session().items_target_observe(c, 0x{pc:x}u, ps2::guest_source_ram());\n'
             anchor = f'L_{pc:08X}:\n'+hook
             if raw.count(anchor) != 1:
                 raise ValueError('exact target/menu source composition drift')
@@ -93,12 +93,12 @@ def original_unit(name, current):
         expected = recipe.transform_unit(name, raw, desktop_modal=True)
     elif name == 'unit_0071.cpp' and current.startswith(INCLUDE):
         raw = current[len(INCLUDE):]
-        raw = re.sub(r'^    ps2::at1_desktop_pointer::session\(\)\.items_observe\(c, 0x[0-9a-f]+u, std::span<const std::uint8_t>\(ps2::PS2_RAM, ps2::kRamSize\)\);\n', '', raw, flags=re.M)
+        raw = re.sub(r'^    ps2::at1_desktop_pointer::session\(\)\.items_observe\(c, 0x[0-9a-f]+u, ps2::guest_source_ram\(\)\);\n', '', raw, flags=re.M)
         expected = recipe.transform_unit(name, raw, desktop_modal=True)
     elif name == 'unit_0084.cpp' and current.startswith(INCLUDE):
         raw = current[len(INCLUDE):]
         for pc, seam in recipe.SITES[name]:
-            call = f'    ps2::at1_desktop_pointer::session().recipe_observe(c, ps2::at1_recipe_pointer::Seam::{seam}, std::span<const std::uint8_t>(ps2::PS2_RAM, ps2::kRamSize));\n'
+            call = f'    ps2::at1_desktop_pointer::session().recipe_observe(c, ps2::at1_recipe_pointer::Seam::{seam}, ps2::guest_source_ram());\n'
             anchor = f'L_{pc:08X}:\n'+call
             if raw.count(anchor) != 1:
                 raise ValueError('exact recipe observer drift')
@@ -126,7 +126,7 @@ def transform_unit(name, text):
         anchor = f'L_{pc:08X}:\n'
         if text.count(anchor) != 1:
             raise ValueError('missing/duplicate native menu keyboard seam')
-        call = f'    ps2::at1_desktop_pointer::session().menu_keyboard_observe(c, 0x{pc:08X}u, std::span<const std::uint8_t>(ps2::PS2_RAM, ps2::kRamSize));\n'
+        call = f'    ps2::at1_desktop_pointer::session().menu_keyboard_observe(c, 0x{pc:08X}u);\n'
         text = text.replace(anchor, anchor+call, 1)
     return text if text.startswith(INCLUDE) else INCLUDE+text
 

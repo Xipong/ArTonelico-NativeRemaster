@@ -2448,7 +2448,7 @@ bool init(Mode m, const SurfaceTarget *target) {
         return false;
     }
     g_live_submissions.bind_queue();
-    g_capture_readback.prepare(g_device);
+    g_capture_readback.prepare(g_device,g_device_lost);
 
     // Packed raster replay/profiling had its own renderer. Native scenes use
     // the ordinary ordered submission in both windowed and offscreen runs.
@@ -3548,18 +3548,23 @@ void publish_surface(const ::at1::surface_resources::Turn &turn) {
     hw::scene_surface_owner(binding.color,turn.resources);
 }
 
-static bool authored_scene_frontier() {
-    if (!g_pc_scene || g_mode==Mode::off) return false;
+bool draw_authored_scene(std::shared_ptr<const ::at1::effect_author::Group> group,std::uint64_t source,std::uint64_t ticket,at1_authored_effect_ingress::Target destination) {
+    if (!destination || !g_pc_scene || g_mode==Mode::off || !group || group->surfaces.empty()) return false;
+    const auto &clip=group->surfaces.front().clip;
+    if (!clip.width || !clip.height) return false;
+    const bool trace=hitch_history::enabled();
     // Complete preceding native batches before appending the authored group.
-    if (!g_batch.prims.empty())
+    if (!g_batch.prims.empty()) {
+        const hitch_history::Scope prior(trace ? "hse-admission-prior-batch" : nullptr,"graphics",
+            source,ticket,g_batch.prims.size());
         flush_all();
+    }
     hw::scene_position(static_cast<std::uint32_t>(g_commands.size()));
-    return true;
-}
-
-bool draw_authored_scene(const ::at1::effect_author::Group &group) {
-    if (!authored_scene_frontier()) return false;
-    return hw::append_authored_scene(hw::scene_attachment(),group);
+    const auto target=[&] {
+        const hitch_history::Scope acquire(trace ? "hse-admission-attachment" : nullptr,"graphics",source,ticket);
+        return hw::scene_attachment(clip.width,clip.height,destination.color,destination.depth);
+    }();
+    return hw::append_authored_scene(target,std::move(group),source,ticket);
 }
 
 SourceProgress flush_until(PresentationClock::time_point deadline,std::uint64_t intervals) {

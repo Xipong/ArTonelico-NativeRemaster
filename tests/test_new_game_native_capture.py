@@ -108,6 +108,9 @@ def test_retail_aot_native_surface_capture(raw_dir, tmp_path):
         requests = 3 if mode == 'refill' else 2
         assert f'0 setup; 1120 reads; 0 writes; {requests} requests;' in accepted.stdout
 
+    copied = run(marked, 1, 'copy')
+    assert copied.returncode == 0 and 'PASS stopped bank copy' in copied.stdout, copied.stderr
+
     changed_code = run(marked, 1, 'drift')
     assert changed_code.returncode == 0, changed_code.stderr
 

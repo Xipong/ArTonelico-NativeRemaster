@@ -437,7 +437,9 @@ def validate_archive(text, image):
     for pc, word in ((0x102584, 0x0c040a87), (0x102a68, 0x0c0413ed),
                      (0x106aa0, 0x0c040a2e), (0x2b8a80, 0x0c040a2e), (0x2cec04, 0x0c040a2e),
                      (0x105048, 0x0c040a7c), (0x105ae0, 0x0c040a7c),
-                     (0x10cac8, 0x0c0408a6), (0x10cacc, 0x03a0282d)):
+                     (0x10cac8, 0x0c0408a6), (0x10cacc, 0x03a0282d),
+                     # CRI file handle initialization and the transfer-limit argument.
+                     (0x39c698, 0x24020200), (0x39c6bc, 0xae02002c), (0x39ce5c, 0x8e05002c)):
         if image.u32(pc) != word:
             raise ValueError(f'native archive caller drift at {pc:08X}')
 

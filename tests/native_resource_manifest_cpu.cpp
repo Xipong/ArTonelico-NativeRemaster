@@ -96,7 +96,12 @@ void session_cases(const std::filesystem::path &root,const PackageCase &test) {
     Session session;check(session.configure(file,kElfSha256,error,test.binding),"session configure failed");
     const auto &asset=package.assets().back();
     auto cpu=request(asset.logical_name);const auto before=cpu;
+    constexpr unsigned unrelated_pixels=0x1d00000;
+    bool observed_pixels=false;
+    defer_ram_write(unrelated_pixels,1,[&](std::uint8_t *pixel){observed_pixels=true;*pixel=83;});
     check(session.prepare(cpu)==asset.decoded_size && session.pending_count()==1,"prepare failed for variable-count last asset");
+    check(!observed_pixels && deferred_ram::pending.load(),"asset name lookup waited for unrelated pixels");
+    check(*ram_access_range(unrelated_pixels,1)==83 && observed_pixels,"real pixel observation lost its write");
     unchanged(before,cpu);
     rejected([&]{session.prepare(cpu);},"duplicate pending frame admitted");
     rejected([&]{session.configure(file,kElfSha256,error,test.binding);},"reconfigure abandoned pending allocator");

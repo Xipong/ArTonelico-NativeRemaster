@@ -5,6 +5,8 @@
 #include <at1/vulkan.h>
 #include <algorithm>
 #include <array>
+#include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <future>
@@ -22,6 +24,7 @@ class CaptureReadback {
     static constexpr unsigned width=at1::backdrop::width,height=at1::backdrop::height;
     static constexpr std::uint64_t bytes=at1::backdrop::rgb_bytes;
     At1VkDevice device_{};
+    const std::atomic<bool> *lost_{};
     At1VkComputePipeline pipeline_{};
     At1VkDescriptorSetLayout layout_{};
     using Chart=at1::backdrop::CaptureChart;
@@ -51,25 +54,50 @@ class CaptureReadback {
 public:
     struct Result final : at1::display_resources::CapturePixels {
         At1VkDevice device;
+        const std::atomic<bool> &lost;
         Buffer buffer;
         std::promise<At1VkSubmissionIndex> submitted;
         const std::shared_future<At1VkSubmissionIndex> receipt=submitted.get_future().share();
         std::uint64_t frame;
         std::size_t size;
-        mutable std::once_flag ready;
-        Result(At1VkDevice d,Buffer b,std::uint64_t f,std::size_t bytes_written)
-            :device(d),buffer(std::move(b)),frame(f),size(bytes_written) {}
+        mutable std::atomic<bool> mapped{};
+        mutable std::mutex mapping;
+        Result(At1VkDevice d,const std::atomic<bool> &device_lost,Buffer b,std::uint64_t f,std::size_t bytes_written)
+            :device(d),lost(device_lost),buffer(std::move(b)),frame(f),size(bytes_written) {}
+        bool readable() const override {
+            if(mapped.load(std::memory_order_acquire))return true;
+            if(lost.load(std::memory_order_acquire))throw std::runtime_error("Native capture device lost");
+            if(receipt.wait_for(std::chrono::seconds::zero())!=std::future_status::ready)return false;
+            const auto producing=receipt.get();
+            if(!producing)throw std::runtime_error("Native capture submission failed");
+            if(at1VkDeviceObserveCompletedPrefix(device,producing)<producing)return false;
+            // Prepare the immutable CPU view only if no other observer owns
+            // the mapping. A successful probe makes a subsequent read wait-free.
+            std::unique_lock lock(mapping,std::try_to_lock);
+            if(!lock.owns_lock())return false;
+            make_readable();
+            return true;
+        }
         std::span<const std::uint8_t> read() const override {
-            std::call_once(ready,[this] {
+            if(!mapped.load(std::memory_order_acquire)) {
+                if(lost.load(std::memory_order_acquire))throw std::runtime_error("Native capture device lost");
                 const hitch_history::Scope wait("capture-readback-wait","capture",frame,size);
                 const auto producing=receipt.get();
-                if(!producing || (at1VkDeviceGetCompletedSubmissionIndex(device)<producing &&
-                   !at1VkDevicePoll(device,true,&producing)) || !at1VkBufferInvalidate(buffer.get(),0,size))
+                if(!producing || (at1VkDeviceObserveCompletedPrefix(device,producing)<producing &&
+                   !at1VkDevicePoll(device,true,&producing)))
                     throw std::runtime_error("Cannot read completed native capture");
-            });
+                std::lock_guard lock(mapping);
+                make_readable();
+            }
             const auto data=static_cast<const std::uint8_t *>(at1VkBufferHostPointer(buffer.get()));
             if(!data)throw std::runtime_error("Cannot map completed native capture");
             return {data,size};
+        }
+    private:
+        void make_readable() const {
+            if(mapped.load(std::memory_order_relaxed))return;
+            if(!at1VkBufferInvalidate(buffer.get(),0,size))throw std::runtime_error("Cannot map completed native capture");
+            mapped.store(true,std::memory_order_release);
         }
     };
     CaptureReadback()=default;
@@ -81,13 +109,13 @@ public:
         outputs_={};coordinates_.reset();chart_={};
         if(layout_)at1VkDescriptorSetLayoutRelease(layout_);
         if(pipeline_)at1VkComputePipelineRelease(pipeline_);
-        device_=nullptr;pipeline_=nullptr;layout_=nullptr;
+        device_=nullptr;lost_=nullptr;pipeline_=nullptr;layout_=nullptr;
     }
 
     // Called at renderer startup, before a menu can demand its first capture.
-    void prepare(At1VkDevice device) {
+    void prepare(At1VkDevice device,const std::atomic<bool> &device_lost) {
         if(device_==device && pipeline_)return;
-        reset();device_=device;
+        reset();device_=device;lost_=&device_lost;
         const auto module=at1VkLoadShaderProgram(device_,At1VkShaderProgram_CaptureRgb);
         if(!module)throw std::runtime_error("Cannot load native capture program");
         At1VkPipelineLayout pipeline_layout{};
@@ -147,7 +175,7 @@ public:
         project({physical_width,physical_height,scale,x_scale});
         const unsigned tiles=at1::backdrop::tile_count-first_tile;
         const auto required=tiles*at1::backdrop::tile_bytes;
-        auto result=std::make_shared<Result>(device_,output(required),frame,required);
+        auto result=std::make_shared<Result>(device_,*lost_,output(required),frame,required);
         std::array<At1VkDescriptorSetEntry,3> entries;
         for(unsigned i=0;i<entries.size();++i) {entries[i]=AT1_VK_DESCRIPTOR_SET_ENTRY_INIT;entries[i].binding=i;}
         entries[0].textureView=source;

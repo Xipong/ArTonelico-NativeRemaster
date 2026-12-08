@@ -117,7 +117,11 @@ inline void begin_native(Cpu &c) {
     if (!width) return;
     const auto rate=ld32(object+88);
     const auto picture=subtitles::source_picture(ld32(object+112),rate);
-    const auto *movie=source::supported_movie({PS2_RAM,kRamSize},loop,object,ld32(loop+192));
+    const auto *movie=source::supported_movie([](std::uint32_t at,std::size_t size)
+            -> std::span<const std::uint8_t> {
+        if(!native::span(at,size))return {};
+        return {ram_access_range(at,size),size};
+    },loop,object,ld32(loop+192));
     const subtitles::Movie *track=nullptr;
     if (movie && width==movie->geometry.decoded_width() && height==movie->geometry.decoded_height())
         track=active_subtitles(movie->record,picture,rate);
@@ -131,7 +135,8 @@ inline void begin_native(Cpu &c) {
     for (unsigned top=0;top<height;top+=band_rows) {
         const auto rows=std::min(band_rows,height-top);
         for (unsigned column=0;column<width/16;++column) {
-            const auto *src=PS2_RAM+decoded+(std::size_t(column)*source_height+top)*64;
+            const auto offset=(column*source_height+top)*64u;
+            const auto *src=ram_access_range(decoded+offset,rows*64u);
             auto *dst=out.pixels.data()+std::size_t(top)*view_width+column*16;
             for (unsigned row=0;row<rows;++row)
                 std::memcpy(dst+row*view_width,src+row*64,64);

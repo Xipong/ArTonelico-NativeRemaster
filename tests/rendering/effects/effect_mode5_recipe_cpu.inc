@@ -252,8 +252,9 @@ static void mode5_retail_test(Resources &res,recipe::Source src) {
                 },
                 [](void *p,model::Group &&group) noexcept { static_cast<Output*>(p)->group=std::move(group); }});
             namespace cut=ps2::at1_effect_graph_cut;
-            cut::stage_guest(1);
-            cut::Scoped retained(c,true,true,cut::Author::mode5);
+            auto receipt=std::make_shared<at1_authored_effect_ingress::Receipt>(1,1,1);
+            receipt->complete(at1_authored_effect_ingress::Admission::staged);
+            cut::Scoped retained(c,{1,0,receipt},true,cut::Author::mode5);
             assert(cut::pending());
             // Execute the unmodified reference writers while checking whether
             // the production continuation would consume the same direct draw.

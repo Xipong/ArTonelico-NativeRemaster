@@ -4,6 +4,15 @@
 #include "ps2/disc.hpp"
 #include "ps2/memory.hpp"
 
+// These resource-only fixtures never submit an optical read.
+namespace ps2 {
+void sync_iop() {}
+namespace iop::kernel {
+std::uint64_t now() { return 0; }
+std::uint64_t usec_to_cycles(std::uint64_t us) { return us; }
+}
+}
+
 namespace ps2::disc {
 std::optional<ArchiveMember> archive_member(std::string_view name) {
     for (unsigned ordinal = 0; ordinal < 2805; ++ordinal) {

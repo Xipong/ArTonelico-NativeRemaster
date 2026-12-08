@@ -99,6 +99,27 @@ int main() {
             return 1;
         }
     }
+    // A group import consumes its exact part rows, not an unrelated pending
+    // framebuffer. A truly overlapping write must still affect the decode.
+    constexpr unsigned counts = 0x1140000, parts = 0x1140010, row = 0x1140100;
+    st16(commands, 0);
+    st8(counts, 2);
+    st32(parts, row);
+    st16(row + 4, 17);
+    bool next_row_materialized = false;
+    defer_ram_write(row + 56, 1, [&](std::uint8_t *bytes) {
+        bytes[0] = 0x91;
+        next_row_materialized = true;
+    });
+    hse::Timeline disjoint(commands, 1, counts, parts, 1);
+    auto group = disjoint.group(disjoint[0]);
+    assert(group && group->size() == 2 && (*group)[0].x == 17);
+    assert((*group)[1].offset == row + 28 && !next_row_materialized);
+    assert(ld8(row + 56) == 0x91 && next_row_materialized);
+    defer_ram_write(row + 28 + 4, 1, [](std::uint8_t *bytes) { bytes[0] = 99; });
+    hse::Timeline overlap(commands, 1, counts, parts, 1);
+    group = overlap.group(overlap[0]);
+    assert(group && (*group)[1].x == 99);
     assert(!hse::loaded.empty());
     hse::reset();
     assert(hse::loaded.empty());

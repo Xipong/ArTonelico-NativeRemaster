@@ -12,6 +12,7 @@
 static void check(bool value,const char *reason) { if (!value) throw std::runtime_error(reason); }
 namespace ps2 {
 Cpu g_cpu{};
+std::uint64_t now() { return kEeClock; }
 std::uint8_t g_ram[kRamSize]{},g_spr[kScratchpadSize]{};
 std::uint8_t slow_ld8(std::uint32_t) { throw std::runtime_error("unexpected source byte read"); }
 std::uint16_t slow_ld16(std::uint32_t) { throw std::runtime_error("unexpected source halfword read"); }
@@ -515,7 +516,11 @@ void submission_case() {
     Cpu c{};c.budget=1000000;set32(c.r[4],state);set32(c.r[29],0x1e00000);set32(c.r[31],0x100088);
     for(unsigned reg=16;reg<=20;++reg)c.r[reg].d[0]=0x132400000ull+reg;
     const auto before=c;
-    at1_geometry::world_submit.store(nullptr);
+    // A selected record reaches the submission boundary even when its consumer
+    // is missing. The texture owner must already have published the image.
+    st32(hierarchy+12,1);st32(hierarchy+16+12,0);
+    st32(state+52,state+512);st32(state+512,~0u);
+    at1_geometry::world_batch_submit.store(nullptr);
     bool reached_draw=false;
     try {hip_scene::submission(c);} catch(const std::runtime_error &error) {
         reached_draw=std::string(error.what())=="HiP persistent scene consumer is unavailable";
@@ -523,10 +528,15 @@ void submission_case() {
     check(reached_draw && proof::published.size()==1,
           "native image publication did not precede the Shape draw boundary");
     callback(true,true,3);c=before;
-    at1_geometry::world_submit.store(+[](Cpu &,unsigned,const scene_source::WorldDraw &) {return true;});
+    constexpr unsigned unrelated=0x1b01000;
+    bool completed=false;
+    defer_ram_write(unrelated,1,[&](std::uint8_t *out) { *out=0x9a;completed=true; });
+    st32(hierarchy+16+8,1); // a culled Shape returns with the same missing consumer
     hip_scene::submission(c);
     check(proof::published.size()==1 && c.pc==before.r[31].w[0] && c.r[29].d[0]==before.r[29].d[0],
           "native Shape handoff republished unchanged images or lost its return ABI");
+    check(!completed,"Shape handoff waited for an unrelated capture");
+    check(ld8(unrelated)==0x9a && completed,"Shape handoff lost the unrelated capture");
     for(unsigned reg=16;reg<=20;++reg)check(c.r[reg].d[0]==before.r[reg].d[0],"Shape handoff changed a saved register");
     check(ld32(0xa83740)==0xdeadbeef && proof::sdk_graphics==0,"Shape handoff retained a graphics queue dependency");
 }
@@ -608,6 +618,24 @@ void continuations_case() {
 template<class F> void rejects(F call) { bool rejected=false;try {call();} catch (const std::runtime_error &) {rejected=true;}check(rejected,"unowned source variant was silently admitted"); }
 void guards_case() {
     setup_tim2(3,0);callback(true,true,1);
+    // Cold authentication with unrelated RAM work, then a sparse palette
+    // whose unselected middle color must not become an observation.
+    constexpr unsigned palette=0x1b02000;
+    hip_textures::Samples samples{{1,1,0},palette,3,1,0,12,{0,2},{},0,{}};
+    st32(palette,0x04030201);st32(palette+8,0x08070605);
+    bool completed=false;
+    source_memory_revision::replace_ram(ram_identity());
+    defer_ram_write(palette+4,4,[&](std::uint8_t *out) {
+        std::fill_n(out,4,0xa7);completed=true;
+    });
+    check(hip_textures::source_matches() && !completed,"HiP proof waited for unrelated pixels");
+    const auto before=hip_textures::capture(samples);
+    check(!completed && before.pixels==std::vector<std::uint8_t>{1,2,3,4,5,6,7,8},
+          "unselected HiP palette color delayed selected samples");
+    defer_ram_write(palette+11,1,[](std::uint8_t *out) { *out=0xf0; });
+    check(hip_textures::capture(samples).pixels==std::vector<std::uint8_t>{1,2,3,4,5,6,7,0xf0}
+              && completed && ld8(palette+4)==0xa7,
+          "HiP palette capture missed a selected byte or changed write order");
     for (const auto at:{0x14f1b0u,0x14f380u,0x33a654u,0x336ed8u,0x32f710u,0xa634c0u,0x592cd8u}) {
         const auto original=ld8(at);st8(at,original^1);rejects([&]{callback(true,true,3);});st8(at,original);
         check(hip_textures::source_matches(),"restored source guard remained invalid");

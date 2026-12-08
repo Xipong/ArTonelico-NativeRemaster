@@ -1,6 +1,7 @@
 // Actual System producer -> Coordinator -> source scene ACK -> PointerBridge
 // -> page command. Only guest RAM, raster, and presentation are fixtures.
 #include "native_pc_window_fixture.hpp"
+#include "at1_guest_source_ram.hpp"
 #include "../../native/at1_desktop_pointer.cpp"
 #include "ps2/native_video.hpp"
 #include <thread>
@@ -117,6 +118,39 @@ void draw_root_meters(Fixture &f) {
 }
 
 int main() {
+    {
+        CoordinatedPage h;
+        using namespace ps2;
+        const auto ram=guest_source_ram();
+        unsigned unrelated=0,overlapping=0;
+        constexpr unsigned capture=0x1e00000,battle_owner=0x863dd0;
+        h.f.draw();
+        constexpr auto background_window=0x1345e8u;
+        st32(background_window,0x27bdffb0u);
+        defer_ram_write(capture,4,[&](std::uint8_t *bytes) {
+            ++unrelated;std::memset(bytes,0x68,4);
+        });
+        Cpu backdrop_call{};
+        h.coordinator.menu_keyboard_observe(backdrop_call,background_window);
+        assert(deferred_ram::pending.load() && unrelated==0);
+        ++pc_frame;
+        h.coordinator.on_frame_submitted(ram,pc_frame);
+        h.coordinator.frame_boundary(ram);
+        assert(deferred_ram::pending.load() && unrelated==0);
+        const auto snapshot=page::pointer_draw;
+        assert(snapshot.frame==pc_frame && h.ack(snapshot));
+        h.coordinator.frame_boundary(ram);
+        assert(h.keys() && deferred_ram::pending.load() && unrelated==0);
+        // An actual overlapping source read still materializes the ordered
+        // prefix before interpreting the input, without skipping guest bytes.
+        defer_ram_write(battle_owner,4,[&](std::uint8_t *bytes) {
+            ++overlapping;std::memset(bytes,0,4);
+        });
+        h.coordinator.frame_boundary(ram);
+        assert(unrelated==1 && overlapping==1 && !deferred_ram::pending.load());
+        assert(ld32(capture)==0x68686868 && ld32(battle_owner)==0);
+    }
+
     // Check the source-space path at both aspects and actual client/drawable
     // DPI differences. Rows dispatch to real host commands, not the guest pad.
     const std::array<coords::DisplayMetrics,5> displays{{{1920,1080,1920,1080,1},

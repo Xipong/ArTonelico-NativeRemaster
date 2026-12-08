@@ -11,7 +11,11 @@ CORE = (
     "tests/rendering/presentation/test_presentation_handoff.py",
     "tests/runtime/test_lzr_rejection.py",
     "tests/rendering/presentation/test_visual_clock.py",
+    "tests/rendering/presentation/test_ordered_render_journal.py",
+    "tests/rendering/geometry/test_native_model_visibility.py::test_sparse_depth_bucket_order",
+    "tests/rendering/geometry/test_native_model_visibility.py::test_native_model_collection_across_resumes",
     "tests/input/test_native_input_events.py::test_timeline",
+    "tests/input/test_native_controller.py::test_native_controller_host",
 )
 RUNTIME = CORE + (
     "tests/runtime/test_lzr_codec.py",
@@ -31,6 +35,8 @@ RUNTIME = CORE + (
     "tests/test_component_disc_reader.py::test_refuses_filesystem_redirects",
     "tests/test_native_file_io.py",
     "tests/runtime/test_graphics_sync.py",
+    "tests/runtime/test_deferred_ram_access.py",
+    "tests/runtime/test_replay_journal.py::test_checkpoints_keep_their_original_positions",
     "tests/runtime/test_native_state_layout.py::test_state_restore_and_rollback_timeline_without_retail_package",
     "tests/runtime/test_native_movie_subtitles.py",
     "tests/rendering/textures/test_native_image_resources.py",

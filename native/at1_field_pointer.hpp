@@ -21,8 +21,8 @@ inline constexpr std::uint32_t begin_pc=0x1c0eb4, drive_pc=0x1c1548, sweep_pc=0x
 struct Site { std::uint32_t pc, word; };
 inline constexpr Site sites[]={{begin_pc,0x27bdff90u},{drive_pc,0x0282a025u},{sweep_pc,0x262f0560u},
                              {camera_pc,0xd9f60020u},{draw_done_pc,0x0c041ad4u}};
-using Ram=std::span<const std::uint8_t>;
 using View=::at1::source_ui::SourceRamView;
+using Ram=View;
 using Position=std::array<float,3>;
 using Matrix=std::array<float,16>;
 struct Area {
@@ -171,7 +171,8 @@ public:
         goal_=::at1::field_grid::pick(*field,camera.matrix,x,y,camera.x_scale,p);
         return goal_.has_value();
     }
-    bool drive(Cpu&c,std::span<std::uint8_t> ram,std::uint64_t frame){
+    template<class WriteByte>
+    bool drive(Cpu&c,Ram ram,std::uint64_t frame,WriteByte write){
         if(accepted_||!on_source_frame(ram,frame)||!motion_owner(c,ram,stack_,drive_pc))return false;
         accepted_=true;
         if(manual(c,ram)||!goal_){stop();return false;}
@@ -195,11 +196,14 @@ public:
         const auto z=std::bit_cast<std::uint32_t>(static_cast<float>(p[2]+dz*scale));
         // Byte writes are explicit little-endian and touch only candidate X/Z
         // and low motion/facing byte; never pos+96 or controller globals.
-        for(unsigned k=0;k<4;++k){ram[sp+k]=x>>(8*k);ram[sp+8+k]=z>>(8*k);}
-        ram[actor+416]=flags&255u;
+        for(unsigned k=0;k<4;++k){write(sp+k,std::uint8_t(x>>(8*k)));write(sp+8+k,std::uint8_t(z>>(8*k)));}
+        write(actor+416,std::uint8_t(flags));
         c.r[2].d[0]=1;
         attempt_=true;attempt_distance_=d;
         return true;
+    }
+    bool drive(Cpu&c,std::span<std::uint8_t> ram,std::uint64_t frame){
+        return drive(c,View(ram),frame,[ram](unsigned at,std::uint8_t byte){ram[at]=byte;});
     }
     void after_sweep(const Cpu&c,Ram ram,std::uint64_t frame){
         if(!attempt_)return;

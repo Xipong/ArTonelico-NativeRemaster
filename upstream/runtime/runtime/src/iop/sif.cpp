@@ -57,7 +57,7 @@ std::uint32_t fit_ee(const char *what, std::uint32_t ee, std::uint32_t size) {
 std::string ee_text(std::uint32_t a, std::size_t limit = 4096) {
     std::string s;
     for (std::size_t i = 0; i < limit; ++i) {
-        const char ch = static_cast<char>(g_ram[(a + i) & (kRamSize - 1)]);
+        const char ch = static_cast<char>(ld8(static_cast<std::uint32_t>((a + i) & (kRamSize - 1))));
         if (!ch) break;
         s += ch;
     }
@@ -66,7 +66,12 @@ std::string ee_text(std::uint32_t a, std::size_t limit = 4096) {
 
 std::string ee_bytes(std::uint32_t a, std::size_t n) {
     std::string s(n, '\0');
-    for (std::size_t i = 0; i < n; ++i) s[i] = static_cast<char>(g_ram[(a + i) & (kRamSize - 1)]);
+    for(std::size_t copied=0;copied<n;) {
+        const auto first=static_cast<std::uint32_t>((a+copied)&(kRamSize-1));
+        const auto count=std::min(n-copied,std::size_t(kRamSize-first));
+        std::memcpy(s.data()+copied,ram_access_range(first,count),count);
+        copied+=count;
+    }
     return s;
 }
 
@@ -287,15 +292,15 @@ std::uint64_t g_ee_dma_done = 0;
 // names. A game may keep the transfer list of a sceSifSetDma, or the packet it sends, in the scratchpad (NASCAR 06, Need for Speed:
 // Most Wanted, issues 96 and 101); masking such an address into main RAM read zeros, took the call for the IOP reset transfer
 // (destination 0) and dropped the command.
-std::uint8_t *ee_ptr(std::uint32_t a) {
+const std::uint8_t *ee_ptr(std::uint32_t a,std::size_t bytes) {
     if ((a >> 14) == (kScratchpadBase >> 14)) return g_spr + (a & (kScratchpadSize - 1));
-    return g_ram + (a & (kRamSize - 1));
+    return ram_access_range(a & (kRamSize - 1),bytes);
 }
 
 template <typename T>
 T ee_read(std::uint32_t a) {
     T v;
-    std::memcpy(&v, ee_ptr(a), sizeof v);
+    std::memcpy(&v, ee_ptr(a,sizeof v), sizeof v);
     return v;
 }
 
@@ -489,11 +494,11 @@ void other_data(const std::uint8_t *packet) {
 }
 
 void command(std::uint32_t src, std::uint32_t size) {
-    const std::uint8_t *packet = ee_ptr(src);
+    const std::uint8_t *packet = ee_ptr(src,sizeof(Header));
     const auto *h = reinterpret_cast<const Header *>(packet);
     if (g_options.trace_iop_modules) {
         std::uint32_t words[14];
-        std::memcpy(words, packet, sizeof words);
+        std::memcpy(words, ee_ptr(src,sizeof words), sizeof words);
         if (h->cid == 0x8000000Au) {
             const auto endpoint = g_guest_servers.find(words[13]);
             const std::uint32_t iop_buffer = endpoint == g_guest_servers.end() ? 0u : endpoint->second.buf;
@@ -521,6 +526,7 @@ void command(std::uint32_t src, std::uint32_t size) {
     ++g_ee_commands[h->cid];
     switch (h->cid) {
     case 0x80000001u: {
+        packet=ee_ptr(src,24);
         std::uint32_t index, value;
         std::memcpy(&index, packet + 16, 4);
         std::memcpy(&value, packet + 20, 4);
@@ -528,6 +534,7 @@ void command(std::uint32_t src, std::uint32_t size) {
         break;
     }
     case 0x80000002u: {
+        packet=ee_ptr(src,20);
         std::uint32_t address;
         std::memcpy(&address, packet + 16, 4);
         if (h->opt == 0) {
@@ -540,7 +547,7 @@ void command(std::uint32_t src, std::uint32_t size) {
     }
     case 0x80000008u: {
         std::uint32_t words[12];
-        std::memcpy(words, packet, sizeof words);
+        std::memcpy(words, ee_ptr(src,sizeof words), sizeof words);
         const std::uint32_t client = words[7], cmd = words[8];
         release_client_iop_rpc_packet(client);
         release_iop_rpc_packet(words[5]);
@@ -582,9 +589,9 @@ void command(std::uint32_t src, std::uint32_t size) {
         }
         break;
     }
-    case 0x80000009u: bind(packet); break;
-    case 0x8000000Au: call(packet); break;
-    case 0x8000000Cu: other_data(packet); break;
+    case 0x80000009u: bind(ee_ptr(src,36)); break;
+    case 0x8000000Au: call(ee_ptr(src,sizeof(Call))); break;
+    case 0x8000000Cu: other_data(ee_ptr(src,44)); break;
     default: {
         auto it = g_cmd_handlers.find(h->cid);
         if (it == g_cmd_handlers.end()) {
@@ -595,7 +602,7 @@ void command(std::uint32_t src, std::uint32_t size) {
             // 0x80000004 before every module it loads and then 30 times a second: said once per command id here, counted in dump().
             if (g_unhandled_commands[h->cid]++ == 0) {
                 std::uint32_t words[8] = {};
-                std::memcpy(words, packet, sizeof words);
+                std::memcpy(words, ee_ptr(src,sizeof words), sizeof words);
                 std::fprintf(stderr,
                              "[sif] command 0x%08X from the EE has no handler on the IOP: dropped as on the console (packet %u bytes, "
                              "%u bytes of data with it to IOP 0x%08X, opt 0x%X, words %08X %08X %08X %08X, ee buffer 0x%08X); "
@@ -604,7 +611,8 @@ void command(std::uint32_t src, std::uint32_t size) {
             }
             break;
         }
-        std::memcpy(iop::ram_ptr(kCmdBuffer), packet, std::min<std::uint32_t>(size, 0x400u));
+        const auto copied=std::min<std::uint32_t>(size,0x400u);
+        std::memcpy(iop::ram_ptr(kCmdBuffer),ee_ptr(src,copied),copied);
         iop::kernel::call_guest(it->second.handler, kCmdBuffer, it->second.data);
         break;
     }
@@ -660,12 +668,12 @@ std::uint32_t smflag() {
 // that work today (docs/iop-reboot-empty.md).
 void reboot(std::uint32_t src) {
     constexpr std::uint32_t kCmdReset = 0x80000003u;
-    const std::uint8_t *packet = ee_ptr(src);
+    const std::uint8_t *packet = ee_ptr(src,24);
     std::uint32_t cid, args_size, mode;
     std::memcpy(&cid, packet + 8, 4);
     std::memcpy(&args_size, packet + 16, 4);
     std::memcpy(&mode, packet + 20, 4);
-    const auto text=ee_ptr(src+24);
+    const auto text=ee_ptr(src+24,std::min<std::uint32_t>(args_size,80));
     const std::string path(reinterpret_cast<const char *>(text), strnlen(reinterpret_cast<const char *>(text),std::min<std::uint32_t>(args_size,80)));
     std::fprintf(stderr, "[sif] IOP reboot requested with \"%s\"\n", path.c_str());
     if (path.find("IOPRP") != std::string::npos) g_fileio_async = true;
@@ -1040,7 +1048,8 @@ void install_iop_side() {
     def("sifcmd", 23, "sceSifGetOtherData", [](iop::Cpu &c) {
         const std::uint32_t src = arg(c, 1), dst = arg(c, 2), size = arg(c, 3);
         iop::watch_copy("sceSifGetOtherData", dst, src, size, c.r[31]);
-        std::memcpy(iop::ram_ptr(dst), g_ram + (src & (kRamSize - 1)), fit_copy("sceSifGetOtherData", src, dst, size));
+        const auto copied=fit_copy("sceSifGetOtherData",src,dst,size);
+        std::memcpy(iop::ram_ptr(dst),ram_access_range(src & (kRamSize-1),copied),copied);
         c.r[2] = 0;
     });
     def("sifcmd", 24, "sceSifRemoveRpc", [](iop::Cpu &c) {
@@ -1082,7 +1091,8 @@ void install_iop_side() {
 void fileio_echo(std::uint32_t fd, std::uint32_t ptr, std::uint32_t size) {
     if (fd != 1 && fd != 2) return;
     ptr &= kRamSize - 1;
-    std::fwrite(g_ram + ptr, 1, std::min(size, kRamSize - ptr), stderr);
+    const auto copied=std::min(size,kRamSize-ptr);
+    std::fwrite(ram_access_range(ptr,copied),1,copied,stderr);
 }
 
 void fileio_reply(std::uint32_t args, std::uint32_t command, const std::vector<std::uint32_t> &body) {
@@ -1177,7 +1187,7 @@ bool fileio_async(std::uint32_t method, std::uint32_t args, std::uint32_t, std::
 bool ee_device_path(std::uint32_t at) {
     std::size_t length = 0;
     for (; length < 16; ++length) {
-        const unsigned char ch = g_ram[(at + length) & (kRamSize - 1)];
+        const unsigned char ch = ld8(static_cast<std::uint32_t>((at + length) & (kRamSize - 1)));
         if (ch == ':') return length >= 2;
         if (!std::isalnum(ch)) return false;
     }
@@ -1526,7 +1536,7 @@ std::uint32_t set_dma(std::uint32_t transfers, std::uint32_t count) {
             }
             // A source in the scratchpad ends with its 16 KiB, not with main RAM
             if (src_in_spr) moved = std::min<std::uint32_t>(moved, kScratchpadSize - (src_address & (kScratchpadSize - 1)));
-            std::memcpy(iop::ram_ptr(dst), ee_ptr(src_address), moved);
+            std::memcpy(iop::ram_ptr(dst), ee_ptr(src_address,moved), moved);
             release_iop_rpc_packet(dst);
         }
     }

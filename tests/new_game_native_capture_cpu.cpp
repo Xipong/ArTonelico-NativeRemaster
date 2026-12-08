@@ -88,9 +88,10 @@ alignas(16) std::uint8_t g_ram[kRamSize], g_spr[kScratchpadSize];
 bool preempt(Cpu &c) {
     if((reads==split && !flips) || (refill && reads==split+1 && !refills)) {
         const auto next=current+reads*ng::tile_bytes;
+        const auto *last=ram_access_range(next-ng::tile_bytes,ng::tile_bytes);
         for(unsigned offset=0;offset<ng::tile_bytes;++offset)
-            check(g_ram[next-ng::tile_bytes+offset]==captured_byte(reads-1,offset),"yield preceded the last tile write");
-        check(g_ram[next]==std::uint8_t((next-current)*13+5),"yield exposed future tile bytes");
+            check(last[offset]==captured_byte(reads-1,offset),"yield preceded the last tile write");
+        check(ld8(next)==std::uint8_t((next-current)*13+5),"yield exposed future tile bytes");
         check(c.r[16].w[0]==next && c.r[17].w[0]==reads%ng::columns &&
               c.r[18].w[0]==reads/ng::columns,"yield changed the loop continuation registers");
         if(!flips) {++flips;return true;}
@@ -172,6 +173,7 @@ int main(int argc,char **argv) {
     if(alternate)split=563; // also take a scheduler boundary inside a tile row
     st32(saved,base);
     std::memcpy(g_ram+0x134420,gen::native_capture_code,sizeof(gen::native_capture_code));
+    std::memcpy(g_ram+0x1348d0,gen::native_bank_copy_code,sizeof(gen::native_bank_copy_code));
     ps2::source_memory_revision::replace_ram(g_ram);
     if(native) {
         ps2::at1_display_source::owner.initialize(ng::display,
@@ -187,6 +189,34 @@ int main(int argc,char **argv) {
     Cpu c{};
     c.r[29].w[0]=sp0;
     c.budget=1'000'000;
+    if(native && mode=="copy") {
+        struct Stalled final : DeviceRamBytes {
+            bool released{};
+            bool readable() const override {return released;}
+            void copy(std::size_t,std::size_t,std::span<std::uint8_t> out) const override {
+                check(released,"bank copy read a temporary EE register before the device ran");
+                std::fill(out.begin(),out.end(),0x79);
+            }
+        };
+        // The actual retail return exposes only the final four doublewords.
+        // Earlier stores must keep their original bytes in both banks.
+        auto pending=std::make_shared<Stalled>();
+        publish_device_ram(current,ng::rgb_bytes-32,pending);
+        constexpr unsigned budget=1'000'000;
+        c.budget=budget;
+        c.r[31].d[0]=0x100000;
+        gen::unit_000D(c,72,0);
+        check(c.pc==0x100000 && c.budget==budget-7-840*(5+16*19+4)-2,"bank copy cycle/return changed");
+        for(unsigned i=0;i<4;++i)
+            check(c.r[5+i].d[0]==ld64(current+ng::rgb_bytes-32+8*i),"bank copy return registers changed");
+        check(c.r[12].d[0]==840 && c.r[15].d[0]==0,"bank copy counter changed");
+        fill_ram(current,0xab,ng::rgb_bytes-32);
+        pending->released=true;
+        const auto *result=ram_access_range(old,ng::rgb_bytes);
+        for(unsigned i=0;i<ng::rgb_bytes;++i)
+            check(result[i]==(i<ng::rgb_bytes-32 ? 0x79 : std::uint8_t(i*13+5)),"old bank lost source version");
+        std::puts("PASS stopped bank copy");return 0;
+    }
     if(native) {
         // Cold entry executes the caller, the retained old-copy routine and
         // the capture prologue. Then bank-zero tiles use 35+3 cycles apiece
@@ -221,9 +251,11 @@ int main(int argc,char **argv) {
         check(c.r[16+i].d[0]==saved_registers[i],"capture callee-saved register changed");
     check(setup_tags==expected_setup,"qualified DMA count");
     if(native)check(!writes && !finishes && !mmio,"native author still issued graphics MMIO");
+    const auto *previous=ram_access_range(old,ng::rgb_bytes);
+    const auto *present=ram_access_range(current,ng::rgb_bytes);
     for (unsigned i=0;i<ng::rgb_bytes;++i) {
-        check(g_ram[old+i]==std::uint8_t(i*13+5),"old consumed previous current bytes");
-        check(g_ram[current+i]==captured_byte(i/ng::tile_bytes,i%ng::tile_bytes),"guest current mismatch");
+        check(previous[i]==std::uint8_t(i*13+5),"old consumed previous current bytes");
+        check(present[i]==captured_byte(i/ng::tile_bytes,i%ng::tile_bytes),"guest current mismatch");
     }
     std::printf("%u setup; %u reads; %u writes; %u requests; budget=%lld; RAM=%016llx; MMIO=%016llx\n",
                 setup_tags,reads,writes,requests,static_cast<long long>(c.budget),

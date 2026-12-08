@@ -53,7 +53,14 @@ struct Face { unsigned em{}; std::vector<DenseGlyph> glyphs; };
 struct State { bool attempted{}, ready{}, shared_titles{}; std::vector<Face> faces; std::array<std::uint8_t, 32> profile{}; std::vector<Label> labels; } state;
 Counters stats;
 bool span(std::uint32_t a, std::size_t n) { return a >= 0x100000 && n <= kRamSize && a <= kRamSize - n; }
-template<class T> T read(std::uint32_t a) { return ps2::load<T>(PS2_RAM + a); }
+template<class T> T read(std::uint32_t a) {
+    T value;
+    std::memcpy(&value,ram_access_range(a,sizeof value),sizeof value);
+    return value;
+}
+bool matches_bytes(std::uint32_t a,std::span<const std::uint8_t> bytes) {
+    return span(a,bytes.size()) && std::equal(bytes.begin(),bytes.end(),ram_access_range(a,bytes.size()));
+}
 void require(bool b, const char *why) { if (!b) throw std::runtime_error(why); }
 std::u32string utf8(std::span<const std::uint8_t> b) {
     std::u32string result;
@@ -73,7 +80,7 @@ bool same(const Binding &b) { return state.ready && state.profile == b.profile_s
 bool shared_titles(const Binding &b) { return b.shared_title_layout && state.shared_titles && same(b); }
 bool resident(const Binding &b) {
     for (const auto &g : b.guards)
-        if (!span(g.address, g.bytes.size()) || !std::equal(g.bytes.begin(), g.bytes.end(), PS2_RAM + g.address)) return false;
+        if (!matches_bytes(g.address,g.bytes)) return false;
     return !b.guards.empty();
 }
 constexpr int menu_min_ink_width_per_mille = 700;
@@ -595,7 +602,8 @@ bool battle_command_source(std::uint32_t widget,std::uint32_t sp,std::uint32_t s
         0,0,0,0,232,182,148,0,0,0,0,0,0,0,0,0,0,0,0,0,
         0,0,0,0,0,0,0,0,
     };
-    for(unsigned i=0;i<48;++i) if(i!=8 && i!=9 && PS2_RAM[widget+i]!=original_widget[i])return false;
+    if(!matches_bytes(widget,std::span(original_widget).first<8>()) ||
+       !matches_bytes(widget+10,std::span(original_widget).subspan<10>()))return false;
     constexpr std::array<std::uint8_t,200> sprites{
         22,3,0,0,0,0,90,0,22,0,91,0,23,0,0,0,0,0,0,0,
         22,3,0,0,23,0,90,0,45,0,91,0,23,0,0,0,0,0,0,0,
@@ -616,8 +624,8 @@ bool battle_command_source(std::uint32_t widget,std::uint32_t sp,std::uint32_t s
         45,40,0,2,0,0,176,223,8,0,177,223,16,0,178,223,24,0,191,223,
         8,0,224,3,32,0,189,39,
     };
-    return std::equal(sprites.begin(),sprites.end(),PS2_RAM+0x49de30) &&
-        std::equal(caller.begin(),caller.end(),PS2_RAM+0x2ba4bc) &&
+    return matches_bytes(0x49de30,sprites) &&
+        matches_bytes(0x2ba4bc,caller) &&
         read<std::uint64_t>(sp+2216)==0x1163f4 && read<std::uint64_t>(sp+2256)==0x11907c &&
         read<std::uint64_t>(sp+2272)==0x2ba510 && read<std::uint64_t>(sp+2312)==0x1cf1d0;
 }
@@ -630,7 +638,8 @@ bool battle_name_source(std::uint32_t widget,std::uint32_t sp,std::uint32_t seam
         0,0,0,0,232,182,148,0,0,0,0,0,0,0,0,0,0,0,0,0,
         0,0,0,0,0,0,0,0,
     };
-    for(unsigned i=0;i<48;++i)if(i!=8 && i!=9 && PS2_RAM[widget+i]!=original_widget[i])return false;
+    if(!matches_bytes(widget,std::span(original_widget).first<8>()) ||
+       !matches_bytes(widget+10,std::span(original_widget).subspan<10>()))return false;
     constexpr std::array<std::uint8_t,160> sprites{
         17,3,54,0,22,0,117,0,39,0,64,0,18,0,0,0,0,0,0,0,
         17,3,54,0,40,0,117,0,57,0,64,0,18,0,0,0,0,0,0,0,
@@ -666,8 +675,8 @@ bool battle_name_source(std::uint32_t widget,std::uint32_t sp,std::uint32_t seam
         10,56,238,1,4,0,6,142,3,49,6,0,64,249,198,36,24,100,4,12,
         0,0,0,0,68,0,14,142,60,0,15,142,6,0,207,21,
     };
-    return std::equal(sprites.begin(),sprites.end(),PS2_RAM+0x49d970) &&
-        std::equal(caller.begin(),caller.end(),PS2_RAM+0x2b8bb4) &&
+    return matches_bytes(0x49d970,sprites) &&
+        matches_bytes(0x2b8bb4,caller) &&
         read<std::uint64_t>(sp+2216)==0x1163f4 && read<std::uint64_t>(sp+2256)==0x11907c &&
         read<std::uint64_t>(sp+2272)==0x2b8d70 && read<std::uint64_t>(sp+2296)==0x2b9264;
 }
@@ -677,8 +686,7 @@ constexpr std::uint32_t battle_heading_sprite = 0x49e118;
 bool battle_heading_source(std::uint32_t widget,std::uint32_t sp,std::uint32_t seam) {
     if (!battle.headings.preset || seam!=0x118b58 || widget!=battle_heading_widget || !span(sp,2280)) return false;
     // Retail 1e6e54..1e6eb0 selects the separate song-panel list at 4a3a08.
-    std::uint32_t hash = 2166136261u;
-    for (std::uint32_t p=0x1e6e54; p<0x1e6eb0; ++p) hash=(hash^PS2_RAM[p])*16777619u;
+    const auto hash=ram_source_hash(0x1e6e54,0x1e6eb0-0x1e6e54);
     return hash==0x59a07df0u && read<std::uint64_t>(sp+2216)==0x1163f4 &&
         read<std::uint64_t>(sp+2256)==0x11907c && read<std::uint64_t>(sp+2272)==0x1e6eb0 &&
         read<std::uint32_t>(0x4a3a08)==0x49e12c && read<std::uint32_t>(0x4a3a68)==0x49e140 &&
@@ -844,7 +852,7 @@ bool result_source_code() {
         return revision::covers_code(revision::Proof::result_captions,p.first,4);
     }));
     static revision::CachedCheck check;
-    return check.matches(revision::revision(PS2_RAM,revision::Proof::result_captions),[] {
+    return check.matches(revision::revision(ram_identity(),revision::Proof::result_captions),[] {
         return std::all_of(calls.begin(),calls.end(),[](auto p){return read<unsigned>(p.first)==p.second;});
     });
 }
@@ -1012,7 +1020,7 @@ bool charge_source_code() {
         return revision::covers_code(revision::Proof::charge_captions,p.first,4);
     }));
     static revision::CachedCheck check;
-    return check.matches(revision::revision(PS2_RAM,revision::Proof::charge_captions),[] {
+    return check.matches(revision::revision(ram_identity(),revision::Proof::charge_captions),[] {
         return std::all_of(calls.begin(),calls.end(),[](auto p){return read<unsigned>(p.first)==p.second;});
     });
 }
@@ -1036,7 +1044,7 @@ void paint_charge_digit(Cpu &c,unsigned glyph,screen_source::Draw &draw) {
     constexpr auto proof=revision::Proof::charge_captions;
     static_assert(revision::covers_data(proof,charge_digits,200));
     static revision::CachedCheck check;
-    if(!check.matches(revision::revision(PS2_RAM,proof),[] {
+    if(!check.matches(revision::revision(ram_identity(),proof),[] {
         for(unsigned i=0;i<10;++i) {
             const unsigned p=charge_digits+20*i,x=(i%8)*31,y=i<8?99:136;
             const std::array<unsigned,10> record{charge_texture,x,y,x+29,y+35,30,36,0,0,0};
@@ -1118,7 +1126,7 @@ void draw_projected_save_caption(Cpu &c,const Binding &binding,screen_source::Dr
     if (label==state.labels.end() || !label->source_image || !resident(binding)) return;
     const auto source=std::find_if(binding.sources.begin(),binding.sources.end(),
         [](const auto &row){return row.sprite==sprite && row.paint==CaptionStyle::save_empty;});
-    if (source==binding.sources.end() || !std::equal(source->bytes.begin(),source->bytes.end(),PS2_RAM+sprite)) return;
+    if (source==binding.sources.end() || !matches_bytes(sprite,source->bytes)) return;
     constexpr std::uint64_t owner=0xca13000000000000ull;
     const auto &image=*label->source_image;
     const auto x_scale=float(image.scale)/float(image.width), y_scale=float(image.scale)/float(image.height);
@@ -1372,7 +1380,7 @@ static bool draw_prepared(Cpu &c, const Binding &b, std::uint32_t seam, std::uin
         if(found==state.labels.end())return false;
         row=&*found;
         const auto original=std::find_if(b.sources.begin(),b.sources.end(),[&](const auto &v){return v.sprite==sprite;});
-        if(original==b.sources.end() || !std::equal(original->bytes.begin(),original->bytes.end(),PS2_RAM+sprite) || !resident(b)) {
+        if(original==b.sources.end() || !matches_bytes(sprite,original->bytes) || !resident(b)) {
             ++stats.refused;return false;
         }
         const auto texture=ps2::load<std::uint16_t>(original->bytes.data());

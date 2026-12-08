@@ -26,14 +26,12 @@ inline void authenticate() {
     }());
     static_assert(source_memory_revision::covers_data(proof,0x9a0b30,0x48));
     static source_memory_revision::CachedCheck check;
-    require(check.matches(source_memory_revision::revision(PS2_RAM,proof),[&] {
+    require(check.matches(source_memory_revision::revision(ram_identity(),proof),[&] {
         for(const auto &[first,bytes,expected]:code) {
-            unsigned hash=2166136261u;
-            for(unsigned i=0;i<bytes;++i)hash=(hash^PS2_RAM[first+i])*16777619u;
+            unsigned hash=ram_source_hash(first,bytes);
             if(hash!=expected)return false;
         }
-        unsigned data=2166136261u;
-        for(unsigned i=0;i<0x48;++i)data=(data^PS2_RAM[0x9a0b30+i])*16777619u;
+        unsigned data=ram_source_hash(0x9a0b30,0x48);
         return data==0x257d0d02;
     }),"Native effect surface source changed");
 }
@@ -100,7 +98,7 @@ inline void clear(Cpu &c) {
         const auto shape=spec(c);
         const auto lease=resources::create(object(c.r[29].w[0]),
             scene_source::world_epoch.load(std::memory_order_acquire),shape);
-        turn({lease,1,{0,0,shape.width,shape.height},{true,0,0},true,false});
+        turn({lease,1,{0,0,shape.width,shape.height},{true,0,0},true,false,at1_effect_graph_cut::surface_turn_serial(c,false)});
         publish(c,target_material(shape,true));
     }
     c.budget-=275;c.pc=c.r[31].w[0];
@@ -116,7 +114,7 @@ inline void restore_display(Cpu &c) {
     require(display && display->epoch==scene_source::world_epoch.load(std::memory_order_acquire) &&
         display->spec==detail::display::SurfaceSpec{640,448,detail::display::ColorFormat::rgb8,
             detail::display::DepthFormat::unsigned16},"Native effect restore has no matching display");
-    turn({{},1,{}, {},false,true});publish(c,target_material(display->spec,false));
+    turn({{},1,{}, {},false,true,at1_effect_graph_cut::surface_turn_serial(c,true)});publish(c,target_material(display->spec,false));
     c.budget-=80;c.pc=c.r[31].w[0];
 }
 

@@ -477,7 +477,18 @@ static void exercise_registered_room_qmap() {
     st16(linear+82,1);st16(linear+16,1);st64(linear+32,1ull<<55);
     at1_tim2_transfer::invalidate(cold);
     publish(texture,false);
+    constexpr unsigned unrelated=0x1858000;
+    unsigned completed=0;
+    const auto queue_capture=[&] {
+        defer_ram_write(unrelated,1,[&](std::uint8_t *out) {
+            *out=0x5a;
+            ++completed;
+        });
+    };
+    queue_capture();
     rooms.publish(owner);
+    check(completed==0,"room registration waited for unrelated deferred pixels");
+    check(ld8(unrelated)==0x5a && completed==1,"the pending capture was preserved");
 
     static std::shared_ptr<const at1_geometry::WorldRoomRoster> held;
     static scene_source::WorldRoomView room_view;
@@ -508,8 +519,11 @@ static void exercise_registered_room_qmap() {
           "the source budget permits one member and does not upload a later texture");
     run(0);check(count_seen==5 && first_seen==0 && !at1_texture_manager::image_ready(cold),
           "the first unbound resource splits its source order");
+    queue_capture();
     run(5);check(count_seen==5 && first_seen==5 && at1_texture_manager::image_ready(cold),
           "the resource is prepared when its placement is actually visited");
+    check(completed==1,"cold Qmap texture upload waited for unrelated deferred pixels");
+    check(ld8(unrelated)==0x5a && completed==2,"cold upload preserved the pending capture");
     const auto stable=held;
     for(unsigned i=0;i<10;++i) {
         const auto &member=(*stable)[i];
@@ -563,6 +577,14 @@ static void exercise_registered_room_qmap() {
     publish(multi,false);
     at1_tim2_transfer::invalidate(multi);
     run(0);check(held==stable,"an unrelated texture retirement leaves the room lease alone");
+    // A texture can be retired and uploaded again before the next Qmap
+    // draw. The ordered upload still runs; the draw uses the same operands.
+    for(unsigned i=0;i<32;++i) {
+        at1_tim2_transfer::invalidate(cold);
+        publish(cold,false);
+        run(0);
+        check(held==stable,"unchanged native room bindings were republished");
+    }
     at1_tim2_transfer::invalidate(texture);
     st64(texture+32,1ull<<34);
     publish(texture,false);
@@ -1020,11 +1042,63 @@ template<unsigned Kind> static void exercise() {
     }
     capture_mode=false;
 }
+static void exercise_deferred_mesh_bytes() {
+    constexpr unsigned mesh=0x1870000, unrelated=0x1880000;
+    for(unsigned i=0;i<64;i+=4)st32(mesh+i,0);
+    unsigned completed=0;
+    defer_ram_write(unrelated,4,[&](std::uint8_t *out) {
+        ++completed;
+        std::memset(out,0xa5,4);
+    });
+    const auto before=at1_qmap_atlas::world_geometry<1>(mesh);
+    check(before && before->count==4 && before->vertices[0].local[0]==0.f,
+          "Qmap geometry did not read the authored quad");
+    check(completed==0,"Qmap mesh decoding waited for unrelated deferred pixels");
+    defer_ram_write(mesh,4,[&](std::uint8_t *out) {
+        ++completed;
+        const float x=17.f;
+        std::memcpy(out,&x,sizeof x);
+    });
+    const auto after=at1_qmap_atlas::world_geometry<1>(mesh);
+    check(completed==2 && after && after!=before &&
+          after->vertices[0].local[0]==17.f && before->vertices[0].local[0]==0.f,
+          "Overlapping deferred writes did not invalidate Qmap geometry in order");
+}
+static void exercise_equal_mesh_backing() {
+    constexpr unsigned left=0x1871000,right=0x1871100;
+    for(unsigned i=0;i<64;i+=4) {st32(left+i,0);st32(right+i,0);}
+    st32(left,std::bit_cast<unsigned>(-17.25f));st32(right,std::bit_cast<unsigned>(-17.25f));
+    const auto first=at1_qmap_atlas::world_geometry<1>(left);
+    const auto second=at1_qmap_atlas::world_geometry<1>(right);
+    const auto left_lifetime=at1_geometry::world_resources.lifetime(left);
+    const auto right_lifetime=at1_geometry::world_resources.lifetime(right);
+    check(first && first==second && left_lifetime && right_lifetime && left_lifetime!=right_lifetime,
+          "equal Qmap records did not share immutable mesh backing with distinct lifetimes");
+    st32(right,std::bit_cast<unsigned>(22.f));
+    const auto edited=at1_qmap_atlas::world_geometry<1>(right);
+    check(edited && edited!=first && edited->vertices[0].local[0]==22.f &&
+          first->vertices[0].local[0]==-17.25f &&
+          at1_qmap_atlas::world_geometry<1>(left)==first &&
+          at1_geometry::world_resources.lifetime(right)==right_lifetime,
+          "editing one source mutated another source's queued geometry or lifetime");
+    st32(right,std::bit_cast<unsigned>(-17.25f));
+    check(at1_qmap_atlas::world_geometry<1>(right)==first,
+          "returning to exact bytes did not reuse the still-owned mesh");
+    at1_geometry::world_resources.release(left,64);
+    check(!at1_geometry::world_resources.lifetime(left) &&
+          at1_qmap_atlas::world_geometry<1>(right)==first,
+          "freeing one source retired another source's mesh");
+    check(at1_qmap_atlas::world_geometry<1>(left)==first &&
+          at1_geometry::world_resources.lifetime(left)!=left_lifetime,
+          "reallocated address inherited its old lifetime instead of only sharing bytes");
+}
 int main(int argc,char **argv) {try {
     check(argc==2,"retail ELF argument");std::ifstream file(argv[1],std::ios::binary);
     file.seekg(0x1000);file.read(reinterpret_cast<char *>(PS2_RAM+0x100000),9938616);check(bool(file),"retail constants");
     at1_geometry::world_submit.store(submitted);
     at1_geometry::world_placement_submit.store(placed);
+    exercise_deferred_mesh_bytes();
+    exercise_equal_mesh_backing();
     exercise_active_light<0>();exercise_active_light<1>();
     exercise_shared_render_light<0>();exercise_shared_render_light<1>();
     exercise_local_roster();

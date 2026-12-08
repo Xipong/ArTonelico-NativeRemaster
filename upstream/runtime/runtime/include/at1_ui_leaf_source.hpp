@@ -20,9 +20,8 @@ inline void authenticate() {
         if(!source_memory_revision::covers_code(proof,s[0],s[1]))return false;return true;}());
     static_assert(source_memory_revision::covers_data(proof,0x9680a8,32));
     static source_memory_revision::CachedCheck check;
-    require(check.matches(source_memory_revision::revision(PS2_RAM,proof),[&]{
-        for(const auto &[first,bytes,expected]:spans){unsigned hash=2166136261u;
-            for(unsigned i=0;i<bytes;++i)hash=(hash^PS2_RAM[first+i])*16777619u;
+    require(check.matches(source_memory_revision::revision(ram_identity(),proof),[&]{
+        for(const auto &[first,bytes,expected]:spans){unsigned hash=ram_source_hash(first,bytes);
             if(hash!=expected)return false;
         }
         return ld64(0x9680a8)==0xa0ba400000008001ull && ld64(0x9680b0)==0xffffff4343434316ull &&

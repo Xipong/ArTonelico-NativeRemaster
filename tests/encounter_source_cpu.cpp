@@ -70,6 +70,10 @@ int main() {
         Cpu cpu_before;
         std::memcpy(&cpu_before,&cpu,sizeof cpu);
         PreparedDraw candidate;
+        constexpr unsigned capture=0x1d00000;
+        const bool probe=progress==61;
+        bool joined=false;
+        if(probe)defer_ram_write(capture,1,[&](std::uint8_t *dst){*dst=123;joined=true;});
         assert(capture_prepared_draw(cpu,candidate));
         auto before_jal=cpu;
         before_jal.r[4].w[0]=kWidget+80; // Old HSV argument, not the future a0.
@@ -79,6 +83,10 @@ int main() {
         assert(std::memcmp(&cpu_before,&cpu,sizeof cpu)==0);
         assert(std::memcmp(ram_before.data(),g_ram,kRamSize)==0);
         assert(std::memcmp(scratch.data(),g_spr,scratch.size())==0);
+        if(probe) {
+            assert(!joined);
+            assert(ld8(capture)==123 && joined);
+        }
         assert(candidate.count==(progress?3u:2u) && candidate.x==-3 && candidate.y==6);
         compare(candidate.sprites[0],0);
         if(progress)compare(candidate.sprites[1],1);

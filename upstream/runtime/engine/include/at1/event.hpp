@@ -76,5 +76,17 @@ std::optional<LabelIndex> index_labels(std::span<const std::uint8_t> program,
 std::optional<VariableBindings> bind_variables(std::span<const std::uint8_t> program);
 std::optional<Program> decode_embedded(std::span<const std::uint8_t> program,
                                        std::span<const std::uint8_t> opcode_widths);
+// A live embedded stream has a bound but no known end. Each word must be
+// observed where the decoder actually reads it, rather than borrowing RAM
+// through the end of the machine. The reader is never invoked past its bound.
+struct WordSource {
+    std::uint32_t count;
+    std::uint32_t base;
+    std::uint32_t (*read)(std::uint32_t base, std::uint32_t index);
+    std::uint32_t operator()(std::uint32_t index) const { return read(base,index); }
+};
+std::optional<LabelIndex> index_labels(WordSource program, std::span<const std::uint8_t> opcode_widths);
+std::optional<VariableBindings> bind_variables(WordSource program);
+std::optional<Program> decode_embedded(WordSource program, std::span<const std::uint8_t> opcode_widths);
 Program decode(std::span<const std::uint8_t> program, std::span<const std::uint8_t> opcode_widths);
 } // namespace at1::event

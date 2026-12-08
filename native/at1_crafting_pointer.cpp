@@ -3,26 +3,21 @@
 
 namespace ps2::at1_crafting_pointer {
 namespace {
-constexpr std::uint32_t ram_size = 32u * 1024u * 1024u;
 constexpr std::array<std::uint32_t, 14> titles{
     0xa293e0, 0xa79428, 0xa79430, 0xa79438, 0xa293f0, 0xa79440, 0xa79448,
     0xa29400, 0xa79450, 0xa79458, 0xa29410, 0xa29420, 0xa29430, 0xa79460};
-bool range(std::span<const std::uint8_t> r, std::uint64_t a, unsigned n) {
-    return a && a <= ram_size && n <= ram_size-a && a+n <= r.size();
+bool u16(::at1::source_ui::SourceRamView r, std::uint64_t a, unsigned &v) {
+    if (!r.range(a,2)) return false;
+    v = r.u16(static_cast<std::uint32_t>(a)); return true;
 }
-bool u16(std::span<const std::uint8_t> r, std::uint64_t a, unsigned &v) {
-    if (!range(r,a,2)) return false;
-    v = r[a] | (unsigned(r[a+1]) << 8); return true;
+bool u32(::at1::source_ui::SourceRamView r, std::uint64_t a, std::uint32_t &v) {
+    if (!r.range(a,4)) return false;
+    v = r.u32(static_cast<std::uint32_t>(a)); return true;
 }
-bool u32(std::span<const std::uint8_t> r, std::uint64_t a, std::uint32_t &v) {
-    if (!range(r,a,4)) return false;
-    v = r[a] | (std::uint32_t(r[a+1]) << 8) |
-        (std::uint32_t(r[a+2]) << 16) | (std::uint32_t(r[a+3]) << 24); return true;
-}
-bool eq16(std::span<const std::uint8_t> r, std::uint64_t a, unsigned v) {
+bool eq16(::at1::source_ui::SourceRamView r, std::uint64_t a, unsigned v) {
     unsigned x; return u16(r,a,x) && x == v;
 }
-bool eq32(std::span<const std::uint8_t> r, std::uint64_t a, std::uint32_t v) {
+bool eq32(::at1::source_ui::SourceRamView r, std::uint64_t a, std::uint32_t v) {
     std::uint32_t x; return u32(r,a,x) && x == v;
 }
 bool same(Rect a, Rect b) {
@@ -40,10 +35,10 @@ bool same_surface(const Snapshot &a, const Snapshot &b) {
             a.items[i].action_id != b.items[i].action_id || a.items[i].flags != b.items[i].flags) return false;
     return true; // frame and current focus may legitimately change during a click
 }
-bool layout(std::span<const std::uint8_t> r, Binding b, Rect bounds, Snapshot &s) {
+bool layout(::at1::source_ui::SourceRamView r, Binding b, Rect bounds, Snapshot &s) {
     const std::uint64_t n=b.menu;
     if (b.consumer != Consumer::main_menu || !b.active || !b.generation || b.mode < 0 || b.mode > 2 ||
-        !range(r,n,1264) || !range(r,0xd06070,1) ||
+        !r.range(n,1264) || !r.range(0xd06070,1) ||
         !eq32(r,n,menu_template) || !eq32(r,n+4,34) || !eq32(r,n+8,50) ||
         !eq32(r,n+16,1) || !eq32(r,n+20,0) || !eq32(r,n+24,std::uint32_t(n+1120)) ||
         !eq32(r,n+1076,0x3f800000) || r[n+1070] != 128 ||
@@ -92,7 +87,7 @@ bool layout(std::span<const std::uint8_t> r, Binding b, Rect bounds, Snapshot &s
     for (unsigned i=0;i<count;++i) {
         const auto id=unsigned(ids[i]), source=titles[id-4];
         const auto a=n+1120+i*8;
-        if (!eq32(r,0x890b40+id*8-32,source) || !range(r,source,2) ||
+        if (!eq32(r,0x890b40+id*8-32,source) || !r.range(source,2) ||
             !eq16(r,a,3) || !eq16(r,a+2,3) || !eq32(r,a+4,source)) return false;
         s.items[i]={{34,50+int(i)*26,225,50+int(i+1)*26},int(id),source,r[n+28+i]};
     }
@@ -112,7 +107,7 @@ int hit(Event e, const Snapshot &s) {
 }
 Bridge::Bridge(std::string_view hash) : enabled_(hash==retail_sha256) {}
 void Bridge::cancel() { armed_ordinal_=-1; armed_={}; }
-bool Bridge::capture(std::span<const std::uint8_t> r, Binding b, DrawCapture d,
+bool Bridge::capture(::at1::source_ui::SourceRamView r, Binding b, DrawCapture d,
                      Viewport v, Snapshot &out) const {
     out={};
     if (!enabled_ || d.pc!=0x2bee10 || !d.frame || !viewport_ok(v) || d.menu!=b.menu ||
@@ -127,7 +122,7 @@ bool Bridge::capture(std::span<const std::uint8_t> r, Binding b, DrawCapture d,
     s.frame=d.frame; s.viewport=v; out=s; return true;
 }
 bool Bridge::cancel_input(Event e, const Snapshot &s, Binding live,
-                          std::span<const std::uint8_t> r, SelectorCall call) const {
+                          ::at1::source_ui::SourceRamView r, SelectorCall call) const {
     Snapshot now;
     if (!enabled_ || e.kind!=EventKind::cancel || !s.frame || e.frame!=s.frame ||
         e.viewport_revision!=s.viewport.revision || !(live==s.binding) ||
@@ -137,7 +132,7 @@ bool Bridge::cancel_input(Event e, const Snapshot &s, Binding live,
     now.viewport=s.viewport;
     return (now.selector_flags&0x400) && now.selected==s.selected && same_surface(now,s);
 }
-Action Bridge::handle(Event e, const Snapshot &s, Binding live, std::span<std::uint8_t> r,
+Action Bridge::handle(Event e, const Snapshot &s, Binding live, ::at1::source_ui::WritableSourceRamView r,
                       SelectorCall call) {
     if (e.kind==EventKind::cancel) { cancel(); return {}; }
     Snapshot now;
@@ -160,7 +155,7 @@ Action Bridge::handle(Event e, const Snapshot &s, Binding live, std::span<std::u
         if (!confirm) return {};
     }
     const auto address=live.menu+1058;
-    r[address]=std::uint8_t(i); r[address+1]=0;
+    r.store_u16(address, static_cast<std::uint16_t>(i));
     return {confirm?ActionKind::confirm:ActionKind::focus,i,now.items[i].action_id,
             call.selector,address,confirm?0x2000u:0u};
 }

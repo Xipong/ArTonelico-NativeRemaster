@@ -38,17 +38,24 @@ std::vector<std::uint32_t> canvas_pixels;
 std::vector<at1::hud_source::Pair> hud_draws;
 std::vector<std::pair<int,unsigned>> outline_draws;
 std::vector<std::uint32_t> one_pixel_draws;
+std::vector<std::uint32_t> dense_rasters;
+bool observe_dense_rasters=false;
 bool allow_canvas=true;
 bool fail_draw=false;
+std::vector<std::uint64_t> *effect_raster_order{};
 void draw(const State &material,const Vertex *vertices,int count,const at1::hud_source::TextureSource &image,std::uint32_t) {
     if(fail_draw)throw std::runtime_error("test refusal");
+    if(effect_raster_order)effect_raster_order->push_back(material.fogcol);
     if(at1::hud_source::active)hud_draws.push_back(*at1::hud_source::active);
     rendered.push_back({material,{vertices,vertices+count},false,image.image,g_setup_generation});
 }
 bool draw_native_ui(const at1::native_ui::CanvasTarget &,const at1::native_ui::Canvas &canvas,const char **reason) {
     if(!allow_canvas){if(reason)*reason="missing native target";return false;}
     ui_draws.emplace_back("canvas");
-    canvas_pixels=canvas.rgba;
+    if(observe_dense_rasters) {
+        assert(!canvas.rgba.empty() && std::ranges::all_of(canvas.rgba,[&](auto pixel){return pixel==canvas.rgba.front();}));
+        dense_rasters.push_back(canvas.rgba.front());
+    } else canvas_pixels=canvas.rgba;
     if(canvas.rgba.size()==1)one_pixel_draws.push_back(canvas.rgba.front());
     if(canvas.ink)outline_draws.emplace_back(canvas.x,canvas.ink_opacity);
     rendered.push_back({{}, {},true,{}});return true;
@@ -585,14 +592,26 @@ void check_shared_ui_ink() {
     namespace ui=at1::native_ui;
     auto &ring=queue::render();
     ring.start(2048);
-    std::array<std::shared_ptr<const ui::InkGeometry>,128> sources;
+    std::array<std::shared_ptr<const ui::InkGeometry>,256> sources;
     auto tile=std::make_shared<ui::HighGlyph>();
+    auto other_tile=std::make_shared<ui::HighGlyph>();
     const auto make_outline=[&]() {
         auto geometry=std::make_shared<ui::InkGeometry>();
         geometry->glyphs.push_back({tile,0,0,384,384,0,0,1,1,0x80123456});
         return geometry;
     };
     for(auto &source:sources)source=make_outline();
+    // Two resident outlines share tiles, including repeated uses of a
+    // single glyph and a distinct tile near the end. Neither may keep the
+    // other's geometry or the shared glyph data alive after retirement.
+    for(unsigned i=0;i<2;++i) {
+        auto body=std::make_shared<ui::InkGeometry>();
+        body->glyphs.resize(539,{tile,0,0,384,384,0,0,1,1,0x80123456});
+        body->glyphs.push_back({other_tile,0,0,384,384,0,0,1,1,0x80010203});
+        sources[i]=std::move(body);
+    }
+    const std::weak_ptr<const ui::HighGlyph> late_tile=other_tile;
+    other_tile.reset();
     const std::weak_ptr<const ui::InkGeometry> first=sources.front();
     for(unsigned i=0;i<900;++i) {
         ui::Canvas canvas;
@@ -608,6 +627,7 @@ void check_shared_ui_ink() {
     ring.flush();
     assert(ps2::renderer::render_pending(false,{},1000)==ps2::Rendered::idle);
     assert(first.expired() && gpu::outline_draws.size()==900);
+    assert(late_tile.expired());
     for(unsigned i=0;i<900;++i)
         assert((gpu::outline_draws[i]==std::pair{int(i%700),i%129}));
 
@@ -625,15 +645,22 @@ void check_shared_ui_ink() {
     assert(gpu::one_pixel_draws.size()==900);
     for(unsigned i=0;i<900;++i)assert(gpu::one_pixel_draws[i]==0x80000000u+i);
 
-    // Hold a batch so only an actual resource wait can publish it. A one
-    // pixel canvas retaining a full page consumes the last reservation.
+    // More than the old 128 version ceiling: the outlines only own one
+    // glyph each and share the same high-resolution tile. No renderer may
+    // consume this held batch before the producer finishes it. Preserve
+    // allocation capacity accounting for the over-reserved dense canvas.
     queue::role()=queue::Role::Emulation;
     ring.hold();
-    for(unsigned i=0;i<127;++i) {
+    constexpr unsigned distinct=160;
+    std::weak_ptr<const ui::InkGeometry> last;
+    for(unsigned i=0;i<distinct;++i) {
         ui::Canvas canvas;
         canvas.width=canvas.height=8;
         canvas.ink=make_outline();
+        last=canvas.ink;
         canvas.raster_scale=4;
+        canvas.x=i;
+        canvas.ink_opacity=i%129;
         assert(ui::submitter.load()(std::move(canvas)));
     }
     ui::Canvas reserved;
@@ -641,20 +668,41 @@ void check_shared_ui_ink() {
     reserved.rgba.reserve(std::size_t(ui::max_canvas_width)*ui::max_canvas_height*16);
     reserved.rgba.push_back(0x80000001u);
     assert(ui::submitter.load()(std::move(reserved)));
-    assert(ring.empty());
-    std::thread consumer([&] {
-        const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(5);
-        while(ring.empty() && std::chrono::steady_clock::now()<deadline)std::this_thread::yield();
-        assert(!ring.empty());
-        ps2::renderer::render_pending(false,{},1000);
-    });
     ui::Canvas pixel;
     pixel.width=pixel.height=1;
     pixel.rgba.push_back(0x80000002u);
     assert(ui::submitter.load()(std::move(pixel)));
-    consumer.join();
+    assert(ring.empty() && !last.expired());
     ring.flush();
     assert(ps2::renderer::render_pending(false,{},1000)==ps2::Rendered::idle);
+    assert(last.expired() && gpu::outline_draws.size()==900+distinct);
+    for(unsigned i=0;i<distinct;++i)
+        assert((gpu::outline_draws[900+i]==std::pair{int(i),i%129}));
     assert(gpu::one_pixel_draws.size()==902 && gpu::one_pixel_draws[900]==0x80000001u &&
            gpu::one_pixel_draws[901]==0x80000002u);
+    // Direct UI and source-material screen commands share one raster working set.
+    // Stop graphics, cross both the resident budget and a spool segment boundary,
+    // then check every restored pixel and the exact mixed command order.
+    queue::role()=queue::Role::Emulation;
+    gpu::observe_dense_rasters=true;
+    ps2::Cpu cpu{};
+    for(unsigned i=0;i<8;++i) {
+        ui::Canvas canvas;
+        canvas.width=ui::max_canvas_width;
+        canvas.height=ui::max_canvas_height;
+        canvas.raster_scale=4;
+        canvas.rgba.assign(std::size_t(canvas.width)*canvas.height*16,0x80000000u+i);
+        if(i%2) {
+            ps2::screen_source::Draw draw;
+            draw.count=2;
+            draw.canvas=std::move(canvas);
+            assert(ps2::screen_source::submit.load()(cpu,draw));
+        } else assert(ui::submitter.load()(std::move(canvas)));
+    }
+    assert(gpu::dense_rasters.empty());
+    ring.flush();
+    while(ps2::renderer::render_pending(false,{},1000)==ps2::Rendered::busy) {}
+    assert(gpu::dense_rasters.size()==8);
+    for(unsigned i=0;i<8;++i)assert(gpu::dense_rasters[i]==0x80000000u+i);
+
 }
