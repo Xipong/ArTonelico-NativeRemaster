@@ -67,6 +67,8 @@ public:
     void reset();
     std::unique_ptr<Recording> prepare(const effect_author::Group &source, EffectTarget scene,
         hse_source::Opacity opacity, hse_geometry::Trig trig = {});
+    std::unique_ptr<Recording> prepare_owned(std::shared_ptr<const effect_author::Group> source,
+        EffectTarget scene,hse_source::Opacity opacity,hse_geometry::Trig trig = {});
     // An open scene pass has this recording's main RGBA, exact and float
     // attachments. Load-only recordings can join without owning its end.
     bool record(At1VkEncoder,const Recording &,At1VkTexture exact_depth={},At1VkRenderPass scene_pass={}) const;
@@ -84,6 +86,8 @@ public:
                 EffectTarget scene, hse_source::Opacity opacity, hse_geometry::Trig trig = {});
 
 private:
+    std::unique_ptr<Recording> prepare_impl(const effect_author::Group &,EffectTarget,
+        hse_source::Opacity,hse_geometry::Trig,std::shared_ptr<const effect_author::Group>);
     std::shared_ptr<Resources> prepare_resources(const effect_author::Group &,EffectTarget,
         hse_source::Opacity,hse_geometry::Trig,std::vector<SpriteKey> &identities,const Resources *previous=nullptr);
     At1VkBuffer upload_geometry(std::vector<Vertex> &,std::uint64_t &offset) const;

@@ -276,11 +276,24 @@ std::shared_ptr<EffectRenderer::Resources> EffectRenderer::prepare_resources(con
 
 std::unique_ptr<EffectRenderer::Recording> EffectRenderer::prepare(const Group &source,EffectTarget scene,
         hse_source::Opacity opacity,hse_geometry::Trig trig) {
+    return prepare_impl(source,scene,opacity,trig,{});
+}
+
+std::unique_ptr<EffectRenderer::Recording> EffectRenderer::prepare_owned(std::shared_ptr<const Group> source,
+        EffectTarget scene,hse_source::Opacity opacity,hse_geometry::Trig trig) {
+    if(!source)return {};
+    const auto &value=*source;
+    return prepare_impl(value,scene,opacity,trig,std::move(source));
+}
+
+std::unique_ptr<EffectRenderer::Recording> EffectRenderer::prepare_impl(const Group &source,EffectTarget scene,
+        hse_source::Opacity opacity,hse_geometry::Trig trig,std::shared_ptr<const Group> lease) {
     std::vector<SpriteKey> identities;
     auto out=prepare_resources(source,scene,opacity,trig,identities);
     if(!out)return {};
     const bool timed=source.owner && source.generation && source.visual_epoch && source.time_ns>=0;
-    if(timed)out->authored_=std::make_shared<const Group>(source);
+    if(lease)out->authored_=std::move(lease);
+    else if(timed)out->authored_=std::make_shared<const Group>(source);
     auto &s=*storage_;
     if(s.visual_epoch!=source.visual_epoch) {
         s.visual_states.clear();s.resource_events.clear();s.visual_epoch=source.visual_epoch;

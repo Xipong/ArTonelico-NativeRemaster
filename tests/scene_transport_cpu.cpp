@@ -265,6 +265,8 @@ void cutover_admission() {
     auto refused=group(9);
     assert(!live::stage_for_cutover(stamp,std::move(refused)) && !refused.passes.empty() && render.empty());
     bus::role()=bus::Role::Emulation;
+    std::atomic<const effect::Pass *> source_allocation{};
+    std::shared_ptr<const effect::Group> retained;
     std::thread consumer([&] {
         bus::role()=bus::Role::Render;
         bus::Header h;
@@ -274,9 +276,13 @@ void cutover_admission() {
             assert(h.type==bus::kAuthoredScene && h.bytes==sizeof(live::Command));
             live::Command command;
             std::memcpy(&command,bytes,sizeof command);
-            const auto result=live::receive(command,i==3?Stamp{}:stamp,[&](const Work &work) noexcept {
+            const auto result=live::receive(command,i==3?Stamp{}:stamp,[&](Work &&work) {
                 assert(i<3);
                 check(work,stamp,i);
+                if(i==1) {
+                    retained=std::make_shared<const effect::Group>(std::move(work.group));
+                    assert(retained->passes.data()==source_allocation.load(std::memory_order_relaxed));
+                }
                 return i==1;
             });
             assert(result==(i<3?Delivery::delivered:Delivery::stale));
@@ -292,9 +298,11 @@ void cutover_admission() {
     assert(!without_passes.images.empty());
     for (unsigned i=1;i<=3;++i) {
         auto value=group(i);
+        if(i==1)source_allocation.store(value.passes.data(),std::memory_order_relaxed);
         assert(live::stage_for_cutover(stamp,std::move(value))==(i==1));
     }
     consumer.join();
+    assert(retained && retained->passes.data()==source_allocation.load(std::memory_order_relaxed));
     assert(render.empty());
 }
 

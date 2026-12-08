@@ -2836,8 +2836,8 @@ Rendered render_pending(bool surface,const std::function<void(const DisplayPictu
             }
             const auto stamp=!h.arg0 ?
                 authored_scene::source_stamp(g_render_frame) : authored_scene::transport::Stamp{};
-            [[maybe_unused]] const auto delivery=authored_scene::receive(command,stamp,[&](const authored_scene::transport::Work &work) {
-                return gpu_on() && gpu::draw_authored_scene(work.group);
+            [[maybe_unused]] const auto delivery=authored_scene::receive(command,stamp,[&](authored_scene::transport::Work &&work) {
+                return gpu_on() && gpu::draw_authored_scene(std::move(work.group));
             });
             break;
         }

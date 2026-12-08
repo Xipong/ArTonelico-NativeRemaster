@@ -3548,9 +3548,9 @@ static bool authored_scene_frontier() {
     return true;
 }
 
-bool draw_authored_scene(const ::at1::effect_author::Group &group) {
+bool draw_authored_scene(::at1::effect_author::Group &&group) {
     if (!authored_scene_frontier()) return false;
-    return hw::append_authored_scene(hw::scene_attachment(),group);
+    return hw::append_authored_scene(hw::scene_attachment(),std::move(group));
 }
 
 SourceProgress flush_until(PresentationClock::time_point deadline,std::uint64_t intervals) {

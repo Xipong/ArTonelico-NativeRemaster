@@ -104,13 +104,25 @@ public:
     [[nodiscard]] Delivery consume(Ticket ticket, Stamp current, Visit &&visit,
                                    StampScope scope=StampScope::target)
         noexcept(std::is_nothrow_invocable_v<Visit, const Item &>) {
+        return consume_owned(ticket,current,[&](Item &&work)
+                noexcept(std::is_nothrow_invocable_v<Visit, const Item &>) {
+            std::invoke(std::forward<Visit>(visit), std::as_const(work));
+        },scope);
+    }
+
+    // Consume a ticket once and allow the render owner to transfer its
+    // allocations into a retained immutable plan without cloning them.
+    template<class Visit>
+    [[nodiscard]] Delivery consume_owned(Ticket ticket, Stamp current, Visit &&visit,
+                                         StampScope scope=StampScope::target)
+        noexcept(std::is_nothrow_invocable_v<Visit, Item &&>) {
         if (!ticket.serial || ticket.slot >= slots_.size()) return Delivery::unknown_ticket;
         auto &slot = slots_[ticket.slot];
         if (slot.serial.load(std::memory_order_acquire) != ticket.serial) return Delivery::unknown_ticket;
         Release release{slot};
         if (!current || slot.work->stamp.scene != current.scene ||
             (scope==StampScope::target && slot.work->stamp.layout != current.layout)) return Delivery::stale;
-        std::invoke(std::forward<Visit>(visit), std::as_const(*slot.work));
+        std::invoke(std::forward<Visit>(visit), std::move(*slot.work));
         return Delivery::delivered;
     }
 

@@ -33,8 +33,8 @@ inline transport::Publish offer(transport::Stamp stamp, ::at1::effect_author::Gr
 template<class Stage>
 transport::Delivery receive(Command command, transport::Stamp stamp, Stage &&stage) {
     bool staged=false;
-    const auto status=commands.consume(command.ticket,stamp,[&](const transport::Work &work) {
-        staged=std::invoke(std::forward<Stage>(stage),work);
+    const auto status=commands.consume_owned(command.ticket,stamp,[&](transport::Work &&work) {
+        staged=std::invoke(std::forward<Stage>(stage),std::move(work));
     });
     if (command.requires_receipt && status!=transport::Delivery::unknown_ticket) {
         cutover_receipt.store(static_cast<std::uint32_t>(staged ? Admission::staged : Admission::refused),std::memory_order_release);

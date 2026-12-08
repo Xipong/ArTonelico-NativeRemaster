@@ -373,7 +373,12 @@ void exercise_typed_material(At1VkDevice device,At1VkDevice queue) {
     pose->parts.push_back({.offset=28,.image=8,.width=side/2,.height=side,
         .x=128,.y=128,.x_scale=4096,.y_scale=4096});
     resident.passes.emplace_back(moving);
-    const auto left=renderer.prepare(resident,target,{0,255,255});assert(left);
+    auto first_group=std::make_shared<const author::Group>(resident);
+    const auto *passes=first_group->passes.data();
+    const auto left=renderer.prepare_owned(first_group,target,{0,255,255});assert(left);
+    assert(left->authored_group()==first_group);
+    first_group.reset();
+    assert(left->authored_group()->passes.data()==passes);
     std::get<author::HseDraw>(resident.passes.front()).transform.origin.x16=64;
     resident.time_ns=tick_ns;
     const auto right=renderer.prepare(resident,target,{0,255,255});assert(right);
