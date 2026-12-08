@@ -21,6 +21,7 @@ sys.path.insert(0,str(ROOT/'tools'))
 import instrument_pointer_units as pointer
 import instrument_dialogue_pointer_units as dialogue
 import instrument_menu_keyboard_units as menu_keyboard
+import instrument_ui_text_units as ui_text
 
 
 def load(name, path):
@@ -87,6 +88,19 @@ def test_exact_composition_reversible_and_drift_refused(transformed,tmp_path,des
     assert not refused.exists()
     with pytest.raises(ValueError):
         pointer.instrument(last,tmp_path/'twice',ELF,desktop_modal=True)
+
+
+def test_recipe_ui_authenticates_current_keyboard_observer(transformed):
+    _, folder, _ = transformed
+    owner = 'unit_000F.cpp'
+    sources = {name: (folder / name).read_text() for name in (owner, 'unit_0005.cpp')}
+    sources[owner] = menu_keyboard.transform_unit(owner, sources[owner])
+    ui_text.validate_recipe_consumers(sources)
+    call = 'menu_keyboard_observe(c, 0x0013CC38u)'
+    assert sources[owner].count(call) == 1
+    sources[owner] = sources[owner].replace(call, 'menu_keyboard_observe(c, 0x0013CC3Cu)')
+    with pytest.raises(ValueError, match='Recipe complete AOT body drift 0013CC18'):
+        ui_text.validate_recipe_consumers(sources)
 
 
 def test_actual_cpu_modal_lifetimes_and_presented_mailbox(transformed,tmp_path,desktop_text_inputs):
