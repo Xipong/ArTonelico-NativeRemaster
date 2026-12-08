@@ -13,6 +13,7 @@
 #include <vector>
 #include <type_traits>
 #include "ps2/ram_address.hpp"
+#include "at1_world_normal_prefix.hpp"
 
 namespace ps2::scene_source {
 using Vector = std::array<float,4>;
@@ -178,8 +179,6 @@ struct WorldVertex {
     float uv_w{};
     Vector normal{};
     Vector extra{};
-    float normal_residual{1.f};
-    Vector normal_prefix{};
     bool operator==(const WorldVertex &) const = default;
 };
 struct WorldGeometry {
@@ -190,6 +189,11 @@ struct WorldGeometry {
     std::vector<WorldVertex> vertices=std::vector<WorldVertex>(world_vertex_capacity);
     std::array<Vector,2> guard_previous{}; // most recent first, across authored descriptor boundaries
     std::uint32_t guard_count{};
+    std::shared_ptr<const WorldNormalPrefixPlan> normal_plan;
+    std::size_t normal_group{};
+    std::span<const WorldNormalPrefix> normal_rows() const {
+        return normal_plan ? normal_plan->resolve(normal_group).first(count) : std::span<const WorldNormalPrefix>{};
+    }
 };
 struct WorldMeshResource {
     std::uint64_t resource{},lifetime{};
@@ -436,7 +440,8 @@ inline void apply_actor_pose(WorldDraw &draw,const WorldActorPose &pose) noexcep
 
 inline bool valid_lease(const WorldGeometry &geometry) noexcept {
     if(!geometry.revision || !geometry.count || geometry.count>geometry.vertices.size() ||
-       geometry.count>(1u<<20) || geometry.guard_count>2)return false;
+       geometry.count>(1u<<20) || geometry.guard_count>2 ||
+       (geometry.normal_plan && geometry.normal_plan->group_size(geometry.normal_group)<geometry.count))return false;
     switch(geometry.topology) {
     case WorldTopology::points: return true;
     case WorldTopology::lines: return geometry.count>=2 && geometry.count%2==0;

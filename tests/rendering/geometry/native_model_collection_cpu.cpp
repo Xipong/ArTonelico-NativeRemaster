@@ -372,6 +372,26 @@ int main() try {
             unrelated_ready,"reading an aligned model transform skipped intersecting work");
     callback_order();
     retained_uv_input_words();
+    {
+        scene_source::WorldNormalPrefixPlan plan;
+        constexpr std::array<scene_source::WorldNormalPrefixPlan::Weight,4> weights{{
+            {.5f,0.f,.125f,.125f},{.25f,.125f,.0625f,0.f},{.125f,.25f,.5f,0.f},{0.f,.125f,.25f,.5f}}};
+        plan.append(3,[&](unsigned i){return weights[i];});
+        plan.append(1,[&](unsigned){return weights[3];});
+        plan.seal();
+        // Simulate a stopped first builder with a second independent reader.
+        const scene_source::WorldNormalPrefix *winner=nullptr;
+        const auto final=plan.resolve(1,[&](std::size_t group){if(!group)winner=plan.resolve(1).data();});
+        require(winner==final.data(),"normal prefix cold readers did not share the publication");
+        std::array<float,5> prefix{1,0,0,0,0};
+        for(unsigned i=0;i<weights.size();++i) {
+            const auto &row=i<3 ? plan.resolve(0)[i] : final[0];
+            require(bits(row.residual)==bits(prefix[0]),"normal residual differs from source stream");
+            for(unsigned j=0;j<4;++j)require(bits(row.blend[j])==bits(prefix[j+1]),"normal blend differs from source stream");
+            const auto &w=weights[i];const auto remain=1.f-(((w[0]+w[1])+w[2])+w[3]);
+            prefix[0]*=remain;for(unsigned j=0;j<4;++j)prefix[j+1]=prefix[j+1]*remain+w[j];
+        }
+    }
     selected_uv_layout();
     lazy_shape_order();
     prepare();

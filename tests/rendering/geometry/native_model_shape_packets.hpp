@@ -245,12 +245,15 @@ void compare_batches(unsigned kind,const std::vector<unsigned> &counts) {
             check(mesh.geometry->count==raster,"resident raster extent");
             check(mesh.geometry->guard_count==history_count&&mesh.geometry->guard_previous==history,"source clip history");
         }
+        const auto full_prefix=mesh.source_geometry->normal_rows();
+        const auto raster_prefix=mesh.geometry ? mesh.geometry->normal_rows() : std::span<const scene_source::WorldNormalPrefix>{};
         for(unsigned i=0;i<original.count;++i) {
             const auto vertex=hip_scene::geometry(original.descriptor)->vertices[original.indices[i]];
+            check(full_prefix[i].residual==prefix[0]&&full_prefix[i].blend==scene_source::Vector{prefix[1],prefix[2],prefix[3],prefix[4]},"source full prefix including raster tail");
             if(i<raster) {
                 const auto &actual=mesh.geometry->vertices[i];
                 check(actual.local==vertex.local&&actual.normal==vertex.normal&&actual.uv==vertex.uv&&actual.q==vertex.q&&actual.uv_w==vertex.uv_w&&actual.extra==vertex.extra,"source local streams");
-                check(actual.normal_residual==prefix[0]&&actual.normal_prefix==scene_source::Vector{prefix[1],prefix[2],prefix[3],prefix[4]},"source sequential normal prefix");
+                check(raster_prefix[i].residual==prefix[0]&&raster_prefix[i].blend==scene_source::Vector{prefix[1],prefix[2],prefix[3],prefix[4]},"source sequential normal prefix");
             }
             history[1]=history[0];history[0]=vertex.local;history_count=std::min(2u,history_count+1);
             const std::array<float,4> w{vertex.local[3],vertex.normal[3],vertex.q,vertex.uv_w};

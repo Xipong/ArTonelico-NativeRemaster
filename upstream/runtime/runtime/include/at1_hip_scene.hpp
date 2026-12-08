@@ -381,6 +381,7 @@ struct PartMaterials {
 inline constexpr std::size_t model_batch_limit=at1_geometry::WorldModelMeshes::capacity;
 struct Part {
     std::vector<Mesh> meshes;
+    std::shared_ptr<const scene_source::WorldNormalPrefixPlan> normal_plan;
     // Publish just the mesh block a Shape invocation references. Queued draws
     // never retain the source UV plans, mutable bindings or undrawn parts.
     mutable std::vector<std::shared_ptr<const at1_geometry::WorldModelMeshes>> draw_meshes;
@@ -1216,7 +1217,8 @@ inline std::shared_ptr<const Part> prepare_part(unsigned state,unsigned index) {
                 if(at<part || at-part>bytes || size>bytes-(at-part))
                     throw std::runtime_error("HiP geometry escapes its part source");
             };
-            std::array<float,5> prefix{1,0,0,0,0};
+            auto prefixes=std::make_shared<scene_source::WorldNormalPrefixPlan>();
+            bool same_prefix=previous && previous->normal_plan;
             std::array<scene_source::Vector,2> guard_previous{};
             unsigned guard_count=0;
             std::vector<std::pair<std::uint32_t,unsigned>> ranges;
@@ -1278,20 +1280,20 @@ inline std::shared_ptr<const Part> prepare_part(unsigned state,unsigned index) {
                         local->variant=context;
                         local->topology=scene_source::WorldTopology(kind);local->count=count;local->vertices.resize(count);
                         local->guard_previous=guard_previous;local->guard_count=guard_count;
-                        for(unsigned i=0;i<count;++i) {
+                        const auto prefix_group=prefixes->append(count,[&](unsigned i) {
                             const auto from=carry_center && i==0 ? 0u : cursor+i-unsigned(carry_center);
                             if(from>=logical_count)throw std::runtime_error("HiP carried vertex exceeds its resource");
                             auto &vertex=local->vertices[i];
                             vertex=ordered_section ? ordered_section->vertex(from) : authored->vertices[from];
                             guard_previous[1]=guard_previous[0];guard_previous[0]=vertex.local;
                             guard_count=std::min(2u,guard_count+1);
-                            vertex.normal_residual=prefix[0];
-                            for(unsigned j=0;j<4;++j)vertex.normal_prefix[j]=prefix[j+1];
-                            const std::array<float,4> weights{vertex.local[3],vertex.normal[3],vertex.q,vertex.uv_w};
-                            const float remainder=1.f-(((weights[0]+weights[1])+weights[2])+weights[3]);
-                            prefix[0]*=remainder;
-                            for(unsigned j=0;j<4;++j)prefix[j+1]=prefix[j+1]*remainder+weights[j];
-                        }
+                            return scene_source::WorldNormalPrefixPlan::Weight{vertex.local[3],vertex.normal[3],vertex.q,vertex.uv_w};
+                        });
+                        // A changed upstream weight changes the downstream prefix,
+                        // even when the downstream source vertex bytes are equal.
+                        same_prefix=same_prefix && prefixes->same_group(*previous->normal_plan,prefix_group);
+                        local->normal_plan=same_prefix ? previous->normal_plan : prefixes;
+                        local->normal_group=prefix_group;
                         // Incomplete trailing list primitives consume source
                         // weights but have no raster primitive, just as the
                         // original list assembler. Keep that prefix ordering.
@@ -1306,7 +1308,7 @@ inline std::shared_ptr<const Part> prepare_part(unsigned state,unsigned index) {
                         // A source material or coefficient edit must not upload
                         // unchanged vertices; retain the original immutable lease.
                         std::shared_ptr<const scene_source::WorldGeometry> lease;
-                        if(previous && ordinal<previous->meshes.size()) {
+                        if(same_prefix && ordinal<previous->meshes.size()) {
                             const auto &prior=previous->meshes[ordinal];
                             if(prior.address==descriptor && prior.batch==batch && prior.geometry && prior.geometry->topology==local->topology &&
                                prior.geometry->count==local->count &&
@@ -1327,7 +1329,7 @@ inline std::shared_ptr<const Part> prepare_part(unsigned state,unsigned index) {
                             // Their indexed parameter lease is a point set; the
                             // actual render lease keeps its authored topology.
                             full->topology=scene_source::WorldTopology::points;
-                            if(previous && ordinal<previous->meshes.size()) {
+                            if(same_prefix && ordinal<previous->meshes.size()) {
                                 const auto &prior=previous->meshes[ordinal].source_geometry;
                                 if(prior && prior->count==full->count && prior->topology==full->topology &&
                                    prior->guard_count==full->guard_count && prior->guard_previous==full->guard_previous &&
@@ -1368,6 +1370,8 @@ inline std::shared_ptr<const Part> prepare_part(unsigned state,unsigned index) {
                 out.sections.push_back({section,coefficients,coefficient_count,first_section_mesh,out.meshes.size()});
                 section=descriptor;
             }
+            if(same_prefix)out.normal_plan=previous->normal_plan;
+            else {prefixes->seal();out.normal_plan=std::move(prefixes);}
             out.capacity=capacity;
             if(ordered && previous) {
                 // Changing the index order keeps the section and stream layout.
