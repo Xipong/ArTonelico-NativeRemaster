@@ -156,6 +156,23 @@ int main() {
                 assert(!cut::pending());
             }
         }
+        if (mode==0) {
+            auto c=root_cpu();
+            c.pc=0x1799b0;
+            const auto offer=std::make_shared<at1_authored_effect_ingress::Receipt>(1,1,541);
+            {
+                cut::Scoped submitted(c,{7,48,offer},true,author);
+                cut::finish(c,cut::Author::layered); // wrong author
+                assert(cut::pending());
+                cut::after_dispatch(c,7,false);
+            }
+            cut::before_dispatch(c,7,false);
+            cut::finish(c,author);
+            cut::finish(c,author); // no duplicate completion
+            const auto cancelled=std::make_shared<at1_authored_effect_ingress::Receipt>(1,1,542);
+            cut::Scoped unfinished(c,{7,48,cancelled},true,author);
+            cut::cancel(); // no completion row for a cancelled source
+        }
         auto c=root_cpu();cut::cancel();
         auto unobserved=std::make_shared<at1_authored_effect_ingress::Receipt>(3,3,3);
         {

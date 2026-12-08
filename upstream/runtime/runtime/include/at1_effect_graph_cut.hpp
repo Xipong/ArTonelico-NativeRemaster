@@ -173,9 +173,17 @@ inline void finish(const Cpu &c, Author author=Author::wave) {
     if ((detail::synchronous() || detail::resume_dispatch) && p.cpu==&c && detail::source_author(p.route)==author && c.r[29].w[0]==p.root_sp &&
         c.r[16].d[0]==p.owner && detail::saved(c,8)==p.caller) {
         close_source(true);
-        // Old checkpoints may still finish a cut after a guest yield.
-        if (p.frame && !p.receipt) std::fprintf(stderr,"[authored-writer-complete] frame=%llu clear=%u hse=%u wave=%u resumes=%u\n",
-            static_cast<unsigned long long>(p.frame),p.proof.clears,p.proof.hse_tags,p.proof.surface_instances,p.resumes);
+        // A receipt identifies the source offer, not graphics admission or
+        // a Present. The writer counts still describe retired legacy leaves.
+        if (p.frame) {
+            if (p.receipt)
+                std::fprintf(stderr,"[authored-writer-complete] frame=%llu clear=%u hse=%u wave=%u resumes=%u receipt=%llu\n",
+                    static_cast<unsigned long long>(p.frame),p.proof.clears,p.proof.hse_tags,p.proof.surface_instances,p.resumes,
+                    static_cast<unsigned long long>(p.receipt->serial));
+            else
+                std::fprintf(stderr,"[authored-writer-complete] frame=%llu clear=%u hse=%u wave=%u resumes=%u\n",
+                    static_cast<unsigned long long>(p.frame),p.proof.clears,p.proof.hse_tags,p.proof.surface_instances,p.resumes);
+        }
         p={};
         detail::resume_dispatch=false;
     }
