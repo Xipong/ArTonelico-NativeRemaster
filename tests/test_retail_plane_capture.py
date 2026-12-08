@@ -35,13 +35,11 @@ class RetailPlaneCapture(unittest.TestCase):
             self.assertIn('gpu::surface_state(s,true);', (tree / PLANE_OWNERS[1]).read_text())
 
     def test_physical_depth_must_be_present_once_per_shared_allocation(self):
-        header = struct.pack('<8sIQ8sI', b'QAPLANES', 57, 1440, b'surfaces', 2)
-        for color in (1, 2):
-            header += struct.pack('<QQIIIIB', color, 3, 1, 58, 2, 1, 1)
-        header += struct.pack('<I', 2)
-
-        def make(raw):
-            data = bytearray(header)
+        def make(raw, version=61):
+            data = bytearray(struct.pack('<8sIQ8sI', b'QAPLANES', version, 1440, b'surfaces', 2))
+            for color in (1, 2):
+                data.extend(struct.pack('<QQIIIIB', color, 3, 1, 58, 2, 1, 1))
+            data.extend(struct.pack('<I', 2))
             for color in (1, 2):
                 data.extend(struct.pack('<QQIIIIIfII', color, 3, 2, 1, 2, 1, 1, 1., 1, 1))
                 data.extend(struct.pack('<III', 2, color, color))
@@ -53,10 +51,11 @@ class RetailPlaneCapture(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             capture = Path(directory) / 'planes.bin'
             words = struct.pack('<II', 0, 0x800000)
-            capture.write_bytes(make(struct.pack('<I', 2) + words))
-            result = inspect(capture)
-            self.assertEqual(set(result['colors']), {1, 2})
-            self.assertEqual(result['depths'][3]['r32'], hashlib.sha256(words).hexdigest())
+            for version in range(57, 62):
+                capture.write_bytes(make(struct.pack('<I', 2) + words, version))
+                result = inspect(capture)
+                self.assertEqual(set(result['colors']), {1, 2})
+                self.assertEqual(result['depths'][3]['r32'], hashlib.sha256(words).hexdigest())
             capture.write_bytes(make(struct.pack('<I', 0)))
             with self.assertRaisesRegex(ValueError, 'expected 2 physical texels, found 0'):
                 inspect(capture)
