@@ -98,3 +98,32 @@ python tools/diagnose_present_stall.py "$ROOT/cold/native.log" --gpu-passes-only
 ```
 
 Use the actual submission IDs in each run, not 3449 as a Radeon constant. Look for large `render_pass`, then its `graphics` scopes with the same `list`/`pass_id`; examine source-scene compute/transfer in earlier submissions. Match cold/warm by source tick and labels, not raw handles or equal submission IDs. A long host gap with short exact GPU scopes still can be earlier GPU work, host recording/pipeline creation, or WSI; don't claim proof of compilation from timestamps. Repeat with `AT1_VK_PASS_TIMING=0` and (in a separate run) the old queue timing mode to quantify instrumentation overhead. Use `--gpu-passes-only` to inspect work without visible source receipts. Run both scenarios with the same input/checkpoint witness and reject mismatches.
+
+### Measuring LLVM inside llvmpipe submissions
+
+On Linux with Mesa linked against LLVM 19.1, the QA observer records real calls to
+`LLVMRunPasses` and `LLVMGetPointerToGlobal`, their monotonic intervals and
+active time on the calling thread. The pass runner labels the first function
+in its module. The pointer lookup labels the requested JIT symbol. A lookup
+can finalize an entire module. Neither label measures shader instructions.
+
+```sh
+cc -std=c11 -O2 -fPIC -shared tools/retail_workload/llvmpipe_llvm_probe.c -o libllvmprobe.so -ldl -pthread
+cc -std=c11 -O2 tools/retail_workload/llvmpipe_clock.c -lvulkan -o llvmpipe-clock
+# Set VK_DRIVER_FILES to the llvmpipe ICD. Use identical WSI and replay settings for both runs.
+./llvmpipe-clock > clock-before.txt
+AT1_VK_PASS_TIMING=1 AT1_VK_QUEUE_TIMING=1 AT1_VISUAL_TIMING=1 \
+  LD_PRELOAD="$PWD/libllvmprobe.so" AT1_LLVM_COST_FILE="$PWD/llvm.tsv" \
+  "$PLAYER" "${ROUTE_ARGS[@]}" > native.log 2>&1
+./llvmpipe-clock > clock-after.txt
+python tools/retail_workload/llvmpipe_costs.py native.log llvm.tsv clock-before.txt clock-after.txt "$SUBMIT"
+```
+
+The JSON reports each PSO by its actual handle within that run, along with
+the pass envelope left after graphics scopes. On a tiled software backend,
+rendering can execute during pass finalization. A residual gets a PSO label
+only if every captured graphics group in the pass names that same pipeline.
+Groups can overlap. The per-submission union counts overlapping spans once.
+LLVM wall overlap is a subset of those spans. Only fully enclosed calls
+contribute active CPU time, which can accrue concurrently on multiple threads.
+Use separate runs without the observer or detailed timestamps for acceptance timing.
