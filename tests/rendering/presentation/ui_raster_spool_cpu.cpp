@@ -41,7 +41,9 @@ void stopped_storage_owner() {
     assert(spool.peak_pending_bytes()==513*32 && spool.resident_bytes()==128);
     std::thread consumer([&] {
         Pixels original;
-        first.restore(original); // first worker owns an independent read lease
+        first.restore(original,[](std::size_t,const auto &) {
+            assert(false && "pending raster must not emit a disk-read event");
+        }); // first worker owns an independent read lease
         assert(original==Pixels(8,77) && !first.deferred());
         // Consume pending jobs before the suspended writer can observe them.
         for(unsigned revision=512;revision;--revision) {
@@ -69,12 +71,17 @@ void committed_segments() {
     }
     until([&]{return spool.pending_bytes()==0;});
     assert(spool.written_bytes()==512*32 && spool.resident_bytes()==128);
+    std::size_t read_count=0,read_bytes=0;
     for(unsigned revision=512;revision;--revision) {
         Pixels restored;
-        edits.back().restore(restored);
+        edits.back().restore(restored,[&](std::size_t bytes,const auto &read) {
+            ++read_count;read_bytes+=bytes;
+            read();
+        });
         assert(restored.size()==8 && restored.front()==revision && restored.back()==revision+1);
         edits.pop_back();
     }
+    assert(read_count==512 && read_bytes==512*32);
     resident={};
     Pixels fresh(32,3);
     auto new_resident=spool.capture(fresh);

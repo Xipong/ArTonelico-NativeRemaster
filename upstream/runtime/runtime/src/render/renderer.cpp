@@ -296,8 +296,10 @@ RasterSnapshot capture_ui_raster(at1::native_ui::Canvas &canvas) {
 }
 void restore_ui_raster(at1::native_ui::Canvas &canvas,RasterSnapshot &raster) {
     if(raster.deferred()) {
-        const hitch_history::Scope io("ui-raster-restore","graphics",0,raster.size());
-        raster.restore(canvas.rgba);
+        raster.restore(canvas.rgba,[](std::size_t bytes,const auto &read) {
+            const hitch_history::Scope io("ui-raster-read","graphics",0,bytes);
+            read();
+        });
     }
 }
 struct QueuedScreenDraw {

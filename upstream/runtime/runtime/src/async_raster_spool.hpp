@@ -192,6 +192,11 @@ public:
         // cannot delay the draw: take the still-immutable source allocation.
         // Only a fully committed range may require a read from storage.
         void restore(Pixels &values) {
+            restore(values,[](std::size_t,const auto &read){read();});
+        }
+        // Trace only real storage reads, not restores from the pending raster.
+        template<class TraceRead>
+        void restore(Pixels &values,TraceRead trace_read) {
             if(!pending_)return;
             auto pending=std::move(pending_);
             std::shared_ptr<Memory> memory;
@@ -208,7 +213,9 @@ public:
                 // No other owner can acquire the allocation after the move.
                 if(memory.use_count()==1)values=std::move(memory->pixels);
                 else values=memory->pixels;
-            } else if(range.segment)range.read(values,bytes_);
+            } else if(range.segment) {
+                trace_read(bytes_,[&] {range.read(values,bytes_);});
+            }
             else throw std::logic_error("queued raster lost its storage owner");
         }
     };
