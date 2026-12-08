@@ -267,6 +267,7 @@ struct SceneColorRead {
     std::uint32_t width{},height{},logical_w{},logical_h{},scale{};
     float x_scale{1};
     std::uint32_t color_format{};
+    std::uint64_t color_serial{};
     explicit operator bool() const { return color && owner && resource && generation; }
 };
 // The backdrop capture, rather than a reusable surface or the recorder,

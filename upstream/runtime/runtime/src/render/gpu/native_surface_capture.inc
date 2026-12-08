@@ -83,18 +83,22 @@ SourceProgress capture_span_until(const ::at1::display_resources::CaptureSpan &r
         if(!image || image.logical_w!=width || image.logical_h!=height || !image.scale ||
            !image.width || !image.height || !std::isfinite(image.x_scale) || image.x_scale<=0)
             throw std::runtime_error("native capture surface is unavailable");
-        if(cache.image && cache.image->resource==image.resource && cache.image->generation==image.generation &&
-           cache.image->owner==image.owner)selected=cache.image;
-        else selected=std::make_shared<const hw::CapturedSceneColor>(image);
+        if(cache.color_serial==image.color_serial)selected=cache.raster.lock();
+        if(!selected)selected=std::make_shared<const hw::CapturedSceneColor>(image);
     }
     // Previous tiles have already been committed to guest memory. A new
     // version contributes only the unconsumed suffix. An independent earlier
     // request can broaden that interval without invalidating held readers.
-    if(cache.image!=selected || request.first_tile<cache.first_tile)cache={selected,{},request.first_tile};
+    if(cache.color_serial!=selected->color_serial || request.first_tile<cache.first_tile)
+        cache={selected->color_serial,{},request.first_tile,{}};
+    // The byte cache can survive a write to the bank. Only an in-flight
+    // capture or a backdrop consumer may keep the underlying color sealed.
+    cache.raster=selected;
     if(!cache.rgb) {
         const hitch_history::Scope capture("capture-readback","graphics",frame_count(),
             std::uint64_t(selected->width)*selected->height*4,(tile_count-cache.first_tile)*tile_bytes);
-        const auto progress=submit_until(deadline,&cache);
+        CaptureWork work{*selected,cache};
+        const auto progress=submit_until(deadline,&work);
         if(progress!=SourceProgress::complete)return progress;
         if(!cache.rgb)throw std::runtime_error("Cannot submit native capture");
     }

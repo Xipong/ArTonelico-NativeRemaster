@@ -8140,7 +8140,7 @@ static SceneColorRead ordered_color_read(live::Gen &bank,bool depth) {
     queue_visual_read(bank,depth);
     return {bank.color,color_lease(bank),bank.color_resource,bank.id,
         std::uint32_t(bank.w),std::uint32_t(bank.h),bank.logical_w,bank.logical_h,
-        bank.scale,bank.x_scale,bank.surface_layout.color_format};
+        bank.scale,bank.x_scale,bank.surface_layout.color_format,bank.sealed_color_serial};
 }
 
 SceneColorRead scene_read_color(std::uint64_t resource) {

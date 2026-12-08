@@ -767,9 +767,14 @@ std::map<PaletteViewKey,PaletteView> g_palette_views;
 unsigned g_image_publications{};
 ::at1::display_resources::Lease g_display_resources;
 struct SurfaceReadback {
-    ::at1::display_resources::RasterLease image;
+    std::uint64_t color_serial{};
     std::shared_ptr<const ::at1::display_resources::CapturePixels> rgb;
     unsigned first_tile{};
+    std::weak_ptr<const hw::CapturedSceneColor> raster;
+};
+struct CaptureWork {
+    const hw::CapturedSceneColor &image;
+    SurfaceReadback &cached;
 };
 std::array<SurfaceReadback,2> g_surface_readbacks;
 CaptureReadback g_capture_readback;
@@ -1802,7 +1807,7 @@ void stage_visual_publication() {
                                        source.picture.publication.time_ns);
 }
 
-SourceProgress submit_until(std::chrono::steady_clock::time_point deadline,SurfaceReadback *capture=nullptr);
+SourceProgress submit_until(std::chrono::steady_clock::time_point deadline,CaptureWork *capture=nullptr);
 
 at1::window_ui::FittedViewport picture_viewport(const native_video::BlitParams &params,native_video::SceneExtent drawable) {
     return {static_cast<int>((drawable.width - params.target_width) / 2),
@@ -2002,7 +2007,7 @@ struct EncodeFrontierTrace {
 // its last operation. A visual turn between prefixes uses its own recording.
 enum class SourceStage { unprepared, prepared, uploaded };
 SourceStage source_stage=SourceStage::unprepared;
-SourceProgress submit_until(PresentationClock::time_point deadline,SurfaceReadback *capture) {
+SourceProgress submit_until(PresentationClock::time_point deadline,CaptureWork *capture) {
     require_live_device();
     const bool bounded=deadline!=PresentationClock::time_point::max();
     const bool source_work=!g_commands.empty() || hw::scene_pending();
@@ -2106,10 +2111,10 @@ SourceProgress submit_until(PresentationClock::time_point deadline,SurfaceReadba
     // no empty command buffer, GPU credit or fence is needed for an EE tick.
     std::shared_ptr<CaptureReadback::Result> pixels;
     if(finished && capture && enc) {
-        const auto &image=*capture->image;
+        const auto &image=capture->image;
         try {
             pixels=g_capture_readback.encode(enc,image.color,image.width,image.height,
-                image.scale,image.x_scale,frame_count(),capture->first_tile);
+                image.scale,image.x_scale,frame_count(),capture->cached.first_tile);
         } catch(...) {
             if(enc)at1VkEncoderRelease(enc);
             throw;
@@ -2140,10 +2145,10 @@ SourceProgress submit_until(PresentationClock::time_point deadline,SurfaceReadba
     }
     if(gpu_work)post::go();
     // Publish the mapping only after its promise has a submission owner.
-    if(pixels)capture->rgb=std::move(pixels);
+    if(pixels)capture->cached.rgb=std::move(pixels);
     // A logical-only prefix can finish while recording credits are occupied.
     // Keep the capture at the head until its pack has an encoder and receipt.
-    if(capture && !capture->rgb)return SourceProgress::more;
+    if(capture && !capture->cached.rgb)return SourceProgress::more;
     return finished ? SourceProgress::complete : SourceProgress::more;
 }
 
