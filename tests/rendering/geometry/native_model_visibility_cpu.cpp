@@ -1419,8 +1419,21 @@ void check_ordered_model(const std::vector<std::uint8_t> &asset,bool retail) {
                     throw std::runtime_error("ordered Shape changed geometry, appearance or normal dependencies");
                 }
             }
-            check(a.input && b.input ? *a.input==*b.input : a.input==b.input,
-                  "ordered Shape changed the Bank8 source inputs");
+            const auto before_prefix=before.normal_rows(),after_prefix=after.normal_rows();
+            check(before_prefix.size()==after_prefix.size(),"ordered Shape changed normal prefix extent");
+            for(std::size_t row=0;row<before_prefix.size();++row) {
+                check(std::bit_cast<std::uint32_t>(before_prefix[row].residual)==std::bit_cast<std::uint32_t>(after_prefix[row].residual),
+                      "ordered Shape changed the normal residual");
+                for(unsigned j=0;j<4;++j)
+                    check(std::bit_cast<std::uint32_t>(before_prefix[row].blend[j])==std::bit_cast<std::uint32_t>(after_prefix[row].blend[j]),
+                          "ordered Shape changed the normal blend dependency");
+            }
+            check(bool(a.input)==bool(b.input),"ordered Shape changed Bank8 input ownership");
+            if(a.input) {
+                check(a.input->size()==b.input->size(),"ordered Shape changed Bank8 input extent");
+                for(unsigned word=0;word<a.input->size();++word)
+                    check(a.input->at(word)==b.input->at(word),"ordered Shape changed the Bank8 source inputs");
+            }
             vertices+=after.count;
         }
         check(vertices==(retail ? 234u : 12u),"ordered model lost authored vertices");

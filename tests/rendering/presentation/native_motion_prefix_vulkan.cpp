@@ -120,6 +120,10 @@ static void staged_source_during_visual_submit() {
     SurfaceWorker surface(nullptr);
     ::at1::vulkan::UploadStream stream(g_device);
     for (bool source_first:{false,true}) {
+        // Each ordering case deliberately leaves exactly one completed but
+        // unretired submission below its held encoder. The previous case's
+        // RGB24 receipt no longer retires unrelated submissions on read.
+        wait_idle();
         surface.acquire(&target);
         surface.wait();
         const auto acquired=surface.take_image();
