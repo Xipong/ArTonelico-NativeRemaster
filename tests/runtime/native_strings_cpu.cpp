@@ -164,6 +164,29 @@ int main(int argc, char **argv) { try {
             compare_turn(original, native, 2);
         }
 
+    for (unsigned alignment : {0u, 1u, 8u}) {
+        const auto start = 0x1a01000u + alignment;
+        std::fill_n(g_ram + start, 1024, 0x41);
+        g_ram[start + 51] = 0;
+        bool late = false;
+        defer_ram_write(start + 128, 1, [&](std::uint8_t *bytes) { *bytes = 0x62; late = true; });
+        auto native = make_cpu();
+        native.r[4].d[0] = start;
+        native.pc = 0x3d7064;
+        native.budget = 100000;
+        native_aot::run(native);
+        check(native.r[2].d[0] == 51 && !late);
+        check(ld8(start + 128) == 0x62 && late);
+
+        g_ram[start + 51] = 0x41;
+        bool touched = false;
+        defer_ram_write(start + 35, 1, [&](std::uint8_t *bytes) { *bytes = 0; touched = true; });
+        native.r[4].d[0] = start;
+        native.pc = 0x3d7064;
+        native.budget = 100000;
+        native_aot::run(native);
+        check(native.r[2].d[0] == 35 && touched);
+    }
     check(native_entries >= cases && resumed_cases == 75 && routed_cases == 36);
     std::cout << "{\"checks\":" << checks << ",\"cases\":" << cases
               << ",\"native_entries\":" << native_entries << ",\"routed_cases\":" << routed_cases
