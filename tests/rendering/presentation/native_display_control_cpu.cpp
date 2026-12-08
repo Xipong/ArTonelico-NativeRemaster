@@ -1135,7 +1135,9 @@ void model_resource_accounting() {
     auto more=std::async(std::launch::async,[&] {
         queue::role()=queue::Role::Emulation;
         started.set_value();
-        return publish(1);
+        const bool ok=publish(1);
+        ring.flush();
+        return ok;
     });
     started.get_future().wait();
     // All draws still share their mesh/camera. Only the space for actual
@@ -1145,6 +1147,39 @@ void model_resource_accounting() {
     while(ps2::renderer::render_pending(false,{},0)==Rendered::busy) {}
     assert(more.get());
     while(ps2::renderer::render_pending(false,{},0)==Rendered::busy) {}
+    assert(ring.empty() && !gpu::drawn.geometry); // a blocked old draw cannot acquire the new epoch
+    queue::role()=queue::Role::Emulation;
+    assert(publish(1));
+    ring.flush();
+    while(ps2::renderer::render_pending(false,{},0)==Rendered::busy) {}
+    assert(gpu::drawn.geometry==geometry && gpu::drawn.material==material && gpu::drawn.resource==81);
+
+    // Scalars take the same stamp before reserve. A publication blocked by
+    // real geometry pressure must not be relabeled as part of the next scene.
+    queue::role()=queue::Role::Emulation;
+    auto scalar=instance[0];
+    scalar.resource=999;
+    for(unsigned i=0;i<512;++i) {
+        scalar.geometry=std::make_shared<const scene_source::WorldGeometry>(*geometry);
+        assert(direct(ee,0,scalar));
+    }
+    scalar.geometry=std::make_shared<const scene_source::WorldGeometry>(*geometry);
+    ring.flush();
+    std::promise<void> scalar_started;
+    auto resumed=std::async(std::launch::async,[&] {
+        queue::role()=queue::Role::Emulation;
+        scalar_started.set_value();
+        const bool ok=direct(ee,0,scalar);
+        ring.flush();
+        return ok;
+    });
+    scalar_started.get_future().wait();
+    assert(resumed.wait_for(std::chrono::milliseconds(25))==std::future_status::timeout);
+    ++scene_source::world_epoch;
+    while(ps2::renderer::render_pending(false,{},0)==Rendered::busy) {}
+    assert(resumed.get());
+    while(ps2::renderer::render_pending(false,{},0)==Rendered::busy) {}
+    assert(ring.empty() && gpu::drawn.resource==81);
 }
 
 void matrix_camera_residency() {
