@@ -217,6 +217,27 @@ void check_explicit_ids() {
     check(ld32(actor(0)+36)==128 && effect_incarnation(battle,128)==0 &&
           current_actor(battle,128,actor(0))==actor(0) &&
           retain_effect_source(actor(0))==actor(0), "explicit non-scheduler actor");
+    // Complete an admitted action after its owner left. Try both an empty
+    // ID and a newly assigned owner of that ID at the very same address.
+    st32(timeline+8,22);
+    st32(timeline+4,0);
+    auto complete = [&](unsigned id, unsigned incarnation, unsigned credits) {
+        st8(battle+2468,0);
+        st32(stack+48,0x12345678);
+        set32(c.r[18],actor(0)); set32(c.r[19],battle);
+        set32(c.r[20],id); c.r[20].w[1]=incarnation;
+        set32(c.r[21],0); set32(c.r[29],stack);
+        candidate::unit_0038(c,candidate::entries_0038[0x1824/4],0);
+        check(c.pc==0x12345678 && ld8(battle+2468)==1 &&
+              ld32(timeline+4)==credits,"turn credit follows the admitted model");
+    };
+    complete(22,before+1,0);
+    assign(0,22);
+    complete(22,before+1,0);
+    complete(22,effect_incarnation(battle,22),1);
+    assign(0,128);
+    st32(timeline+8,128);
+    complete(128,0,2);
 }
 
 int main(int argc,char**argv) {

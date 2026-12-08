@@ -50,7 +50,7 @@ def instrument(source, unit):
         # check when recording the finishing blow.
         source = after_label(source, 0x1e16dc, f"""    set32(c.r[20], ld32(c.r[18].w[0] + 36u));
     c.r[20].w[1] = {OWNER}effect_incarnation(c.r[19].w[0], c.r[20].w[0]);
-    if (c.r[21].w[0]) set32(c.r[21], 1u + ld32(c.r[21].w[0] + 32u));
+    if (c.r[21].w[0]) set32(c.r[21], 1u + (ld32(c.r[21].w[0] + 32u) == 1));
 """)
         source = after_label(source, 0x1e192c, f"""    if (c.r[20].sw[0] < 0) {{
         // A checkpoint inside a pre-fix action still holds the retail sentinel.
@@ -64,7 +64,7 @@ def instrument(source, unit):
 """)
         check = block(source, 0x1e192c, 0x1e1974)
         source = replace_once(source, check, replace_once(check, 'ld32((c.r[21].w[0] + 32u))',
-                              'c.r[21].w[0] < 4 ? c.r[21].w[0] - 1u : ld32(c.r[21].w[0] + 32u)'))
+                              'c.r[21].w[0] <= 2 ? c.r[21].w[0] - 1u : ld32(c.r[21].w[0] + 32u)'))
     elif unit == 'unit_0044.cpp':
         source = after_label(source, 0x213ce0, f'''    set32(c.r[19], {OWNER}effect_recipient(c.r[17].w[0], c.r[19].w[0]));
     if (!c.r[19].w[0]) goto L_00213F24;

@@ -97,7 +97,7 @@ inline void final_effect_source(Cpu& cpu) {
         actor = ld16(effect_incarnation_address(owner, id)) == epoch ? resolve(owner, id) : 0;
     }
     cpu.r[6].sd[0] = std::int16_t(actor ? ld16(actor + 598) : saved);
-    set32(cpu.r[5], actor ? ld32(actor + 32) : (saved >> 16) & 0xffu);
+    cpu.r[5].sd[0] = std::int32_t(actor ? ld32(actor + 32) : (saved >> 16) & 0xffu);
 }
 
 inline std::uint32_t effect_recipient(std::uint32_t lane, std::uint32_t previous) {
