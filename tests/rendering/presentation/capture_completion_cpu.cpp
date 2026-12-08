@@ -1,10 +1,12 @@
 #include "capture_completion.hpp"
+#include "capture_release_queue.hpp"
 
 #include <atomic>
 #include <cassert>
 #include <cstdio>
 #include <latch>
 #include <thread>
+#include <vector>
 
 namespace {
 struct Receipt {
@@ -25,7 +27,49 @@ struct Receipt {
     }
 };
 }
+void deferred_capture_destruction() {
+    using ps2::renderer::gpu::CaptureReleaseQueue;
+    struct Allocation {
+        std::atomic<unsigned> &destroyed;
+        std::thread::id expected;
+        Allocation(std::atomic<unsigned> &count,std::thread::id owner):destroyed(count),expected(owner) {}
+        ~Allocation() {
+            assert(expected==std::thread::id{} || std::this_thread::get_id()==expected);
+            ++destroyed;
+        }
+    };
+    const auto graphics=std::this_thread::get_id();
+    CaptureReleaseQueue queue;
+    std::atomic<unsigned> destroyed{};
+    std::vector<std::thread> readers;
+    // Simulate EE and replay releasing their final references while the
+    // graphics owner is stopped. Even the final release must return.
+    for(unsigned reader=0;reader<4;++reader) {
+        std::vector<std::shared_ptr<Allocation>> leases;
+        for(unsigned i=0;i<256;++i)leases.push_back(queue.make<Allocation>(destroyed,graphics));
+        readers.emplace_back([leases=std::move(leases)]() mutable {leases.clear();});
+    }
+    for(auto &reader:readers)reader.join();
+    assert(destroyed==0);
+    queue.drain();
+    assert(destroyed==1024);
+    // Device shutdown and late external owners cannot lose a release.
+    std::vector<std::shared_ptr<Allocation>> late;
+    for(unsigned i=0;i<128;++i)late.push_back(queue.make<Allocation>(destroyed,std::thread::id{}));
+    std::thread reader([leases=std::move(late)]() mutable {leases.clear();});
+    queue.close();
+    reader.join();
+    assert(destroyed==1152);
+    queue.reopen();
+    auto next=queue.make<Allocation>(destroyed,graphics);
+    next.reset();
+    assert(destroyed==1152);
+    queue.drain();
+    assert(destroyed==1153);
+}
+
 int main() {
+    deferred_capture_destruction();
     using ps2::renderer::gpu::CaptureCompletionQueue;
     CaptureCompletionQueue<Receipt> queue;
     const auto first=std::make_shared<Receipt>(),second=std::make_shared<Receipt>(),gpu_only=std::make_shared<Receipt>();

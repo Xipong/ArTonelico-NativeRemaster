@@ -1201,6 +1201,7 @@ struct LiveSubmissions {
     std::atomic<std::uint64_t> waits{0}, partial_retirements{0};
     CaptureCompletionQueue<CaptureReadback::Result> captures;
     void service_captures() {
+        g_capture_readback.retire_released();
         captures.service([](std::uint64_t target) {
             const auto completed=at1VkDeviceObserveCompletedPrefix(g_device,target);
             require_live_device();
@@ -4613,6 +4614,7 @@ static void shutdown_native(bool process_exit) noexcept {
     hw::authored_scene_device_reset();
     hw::scene_shutdown(!process_exit);
     reset_native_images();
+    g_capture_readback.close_releases();
 
     const auto release=[](auto &handle,auto destroy) {
         if (handle) destroy(std::exchange(handle,nullptr));

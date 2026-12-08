@@ -85,7 +85,7 @@ SourceProgress capture_span_until(const ::at1::display_resources::CaptureSpan &r
             throw std::runtime_error("native capture surface is unavailable");
         if(cache.image && cache.image->resource==image.resource && cache.image->generation==image.generation &&
            cache.image->owner==image.owner)selected=cache.image;
-        else selected=std::make_shared<const hw::CapturedSceneColor>(image);
+        else selected=g_capture_readback.retain_raster<const hw::CapturedSceneColor>(image);
     }
     // Previous tiles have already been committed to guest memory. A new
     // version contributes only the unconsumed suffix. An independent earlier
