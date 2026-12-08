@@ -756,7 +756,8 @@ int main(int argc,char **argv){try{
  fixture();birth();draw_dialogue();submit(29);ack(29);flush();check(session().presented(),"fresh after stale ACKs");
  submit(30);ack(30);flush();check(!session().presented(),"empty frame reused latest draw");
  draw_dialogue();submit(31);draw_dialogue();submit(32);draw_dialogue();submit(33);draw_dialogue();submit(34);
- check(!ack(31)&&!ack(34),"overrun accepted latest-draw fallback");
+ check(ack(31)&&ack(34),"saturated queue lost a real display callback");flush();
+ check(fixture_visible_geometry && session().presented(),"saturated queue lost its displayed dialogue geometry");
  draw_dialogue();submit(35);ack(35);flush();check(session().presented(),"overrun recovery");
  dclick();ps2::test_run=36;consumer();check(ram[SLOT+95]==2,"frame clocks drift did not refuse");ps2::test_run=35;
  // Published host context is authoritative at EVERY AOT/input seam; no seal
@@ -1356,7 +1357,20 @@ int main(int argc,char **argv){try{
    const auto f=ps2::frame_count()+1;
    ::submit(f);ack(f);flush();return f;
   };
-  const auto tf=shown_title(false);
+  shown_title(false);
+  // A software renderer can keep more source frames in flight than the
+  // coordinator keeps snapshots. Only the image actually presented may act.
+  for (int i=0;i<26;++i) {
+   begin();for(unsigned row=0;row<4;++row)paint_label(row,false);end();
+   ::submit(ps2::frame_count()+1);
+  }
+  const auto tf=ps2::frame_count();
+  check(ack(tf-20),"late display receipt missed after saturating source snapshots");flush();
+  check(transport.click(tf,0,0,false).generation,"late title roster did not publish a surface");
+  transport.shown_scene(0,tf-19);
+  check(co.on_frame_presented(tf-19,true,true,0,{}),"display without geometry was not retired");flush();
+  check(!transport.click(tf,32768,49000,false).generation,"missing visual proof inherited the old title buttons");
+  check(ack(tf-18),"subsequent real title picture did not recover");flush();
   check(fixture_visible_geometry && fixture_visible_geometry->count==4,"title did not present the row roster");
   const auto hit_y=[&](unsigned row) {const auto r=fixture_visible_geometry->bounds[row];return int((r.top+r.bottom)/2);};
   auto read_title_selector=[&](){

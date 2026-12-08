@@ -56,9 +56,28 @@ void verify_drops_before_present() {
     });
 }
 
+void verify_image_owned_overflow() {
+    ps2::at1_input::PresentationExchange<Frame, Receipt, 1> transport;
+    assert(transport.submit(10));
+    assert(!transport.submit(12,1,true));
+    assert(!transport.submit(13,1,true));
+    assert(!transport.submit(14,1,true));
+    assert(!transport.acknowledge(11,0,{true,true})); // never submitted
+    assert(transport.acknowledge(13,0,{false,true}));
+    assert(!transport.acknowledge(13,0,{true,true})); // terminal drop
+    assert(transport.acknowledge(12,0,{true,true}));
+    assert(!transport.acknowledge(12,0,{true,true}));
+    transport.drain([](auto completed) {
+        assert(completed.size()==1 && !completed[0].source && completed[0].frame==12);
+    });
+    transport.clear_pending();
+    assert(!transport.acknowledge(14,0,{true,true}));
+}
+
 int main() {
     verify_retirement_during_ack();
     verify_drops_before_present();
+    verify_image_owned_overflow();
     ps2::at1_input::PresentationExchange<Frame, Receipt, 3> transport;
     at1::input::PresentedHistory<Frame, 3> history;
     const auto publish = [&](unsigned frame, unsigned owner) {

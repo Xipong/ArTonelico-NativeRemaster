@@ -320,13 +320,18 @@ PointerSnapshot pointer_draw{}, pointer_shown{};
 PageBinding pointer_binding{};
 std::uint64_t pointer_serial{}, pointer_surface{};
 bool pointer_pending_draw=false;
+// Consecutive, completed source frames sharing the same native action map.
+// Unchanged pages can outlive the short queue of individual EE submissions.
+struct PointerRun { std::uint64_t first{}, last{}, generation{}; };
+PointerRun pointer_run{};
+std::uint64_t pointer_shown_through{};
 std::optional<unsigned> pointer_hover_selection;
 struct NavigationOwner {std::uint32_t owner{},header{},phase{};std::uint64_t epoch{},viewport{};bool wide{};Section section{};bool packs_available{};unsigned controls_page{};bool key_capture{};} navigation_owner;
 void navigation_reset(){navigation_owner={};desktop_input::keyboard_navigation().revoke();}
 void navigation_renew(std::uint32_t,std::uint32_t,const PageBinding &,bool admit=false);
 struct RootDraw {PointerSnapshot snapshot{};std::uint32_t context{},stack{},widget{};int slot=-1;} root_draw;
 struct MouseAdjustment { std::uint32_t owner{},header{},row{},mask{};std::uint64_t epoch{},frame{},viewport{};bool wide{}; int level=-1; RootTarget source{}; } mouse_adjustment,level_adjustment;
-void pointer_reset() { pointer_hover_selection.reset();navigation_reset();root_draw={};mouse_adjustment={};level_adjustment={};pointer_draw={}; pointer_shown={}; pointer_surface=0; pointer_pending_draw=false; }
+void pointer_reset() { pointer_run={};pointer_shown_through=0;pointer_hover_selection.reset();navigation_reset();root_draw={};mouse_adjustment={};level_adjustment={};pointer_draw={}; pointer_shown={}; pointer_surface=0; pointer_pending_draw=false; }
 bool pointer_take(unsigned &, bool &, int * = nullptr,int * = nullptr, bool * = nullptr);
 bool root_source(std::uint32_t,const PageBinding &,unsigned,RootTarget &);
 struct HostState { HostView view; std::uint64_t epoch, completed; bool accepted; };
@@ -1341,8 +1346,11 @@ bool pointer_take(unsigned &row,bool &cancel,int *step,int *level,bool *hover) {
     auto &bridge=desktop_input::pointer_bridge();const auto env=bridge.environment();
     const auto frame=ps2::frame_count();const auto p=pointer_shown;
     if (!pointer_surface) return false;
+    const auto displayed=bridge.displayed_source();
+    const bool shown=pointer_shown_through ? p.frame<=displayed && displayed<=pointer_shown_through
+                                         : frame>=p.frame && frame-p.frame<=2;
     if (frame!=ps2::frames_run() || !pointer_matches(p,true) || !env.focused ||
-        env.widescreen!=p.wide || env.viewport_revision!=p.viewport || frame<p.frame || frame-p.frame>2) {
+        env.widescreen!=p.wide || env.viewport_revision!=p.viewport || !shown) {
         pointer_revoke();bridge.clear();return false; // never replay a refused click later
     }
     desktop_input::PointerCommand cmd;
@@ -1408,13 +1416,32 @@ bool pointer_collect(std::uint64_t frame,std::uint64_t viewport,PointerSnapshot 
     const bool valid=pointer_pending_draw && pointer_draw.frame==frame && pointer_draw.viewport==viewport && pointer_matches(pointer_draw);
     pointer_pending_draw=false;if(valid)out=pointer_draw;return valid;
 }
-bool pointer_present(const PointerSnapshot &p,std::uint64_t surface) {
+void record_pointer_source(std::uint64_t frame,std::uint64_t viewport,bool viewport_matches) {
+    if (!viewport_matches || !pointer_pending_draw || pointer_draw.frame!=frame ||
+        pointer_draw.viewport!=viewport || !pointer_matches(pointer_draw)) {
+        pointer_run={};
+        return;
+    }
+    if (pointer_run.last+1!=frame || pointer_run.generation!=pointer_draw.generation)
+        pointer_run={frame,frame,pointer_draw.generation};
+    else pointer_run.last=frame;
+}
+std::uint64_t recover_pointer_source(std::uint64_t frame,std::uint64_t displayed,std::uint64_t viewport,PointerSnapshot &out) {
+    if (!pointer_run.first || frame<pointer_run.first || frame>pointer_run.last ||
+        displayed<pointer_run.first || displayed>pointer_run.last ||
+        pointer_draw.generation!=pointer_run.generation || viewport!=pointer_draw.viewport ||
+        !pointer_matches(pointer_draw)) return 0;
+    out=pointer_draw;
+    out.frame=displayed;
+    return pointer_run.last;
+}
+bool pointer_present(const PointerSnapshot &p,std::uint64_t surface,std::uint64_t equivalent_through) {
     if(!surface || !pointer_matches(p))return false;
-    pointer_hover_selection.reset();pointer_shown=p;pointer_surface=surface;
+    pointer_hover_selection.reset();pointer_shown=p;pointer_surface=surface;pointer_shown_through=equivalent_through;
     navigation_owner={p.owner,p.header,p.root?1u:2u,p.epoch,p.viewport,p.wide,p.section,p.packs_available,p.controls_page,p.key_capture};
     navigation_renew(p.owner,p.header,pointer_binding,true);return true;
 }
-void pointer_revoke(){pointer_hover_selection.reset();pointer_shown={};pointer_surface=0;}
+void pointer_revoke(){pointer_shown_through=0;pointer_hover_selection.reset();pointer_shown={};pointer_surface=0;}
 void navigation_revoke(){navigation_reset();}
 void reset_pointer_timeline(){desktop_input::keyboard_navigation().revoke_context();pointer_reset();}
 

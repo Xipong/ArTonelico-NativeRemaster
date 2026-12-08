@@ -181,7 +181,9 @@ struct PointerSnapshot {
 };
 bool pointer_live();
 bool pointer_collect(std::uint64_t frame, std::uint64_t viewport, PointerSnapshot &);
-bool pointer_present(const PointerSnapshot &, std::uint64_t surface);
+void record_pointer_source(std::uint64_t frame,std::uint64_t viewport,bool viewport_matches);
+std::uint64_t recover_pointer_source(std::uint64_t frame,std::uint64_t displayed,std::uint64_t viewport,PointerSnapshot &);
+bool pointer_present(const PointerSnapshot &, std::uint64_t surface,std::uint64_t equivalent_through=0);
 void pointer_revoke();
 void navigation_revoke(); // EE owner loss/reset, unlike an ordinary consumed click
 void reset_pointer_timeline(); // EE: retire staged geometry, adjustments and navigation, not host settings

@@ -1387,6 +1387,32 @@ void Coordinator::publish_surface(desktop_input::Surface surface) {
         visible_geometry_->identity.epoch==epoch_ && visible_geometry_->identity.owner==std::uint32_t(owner_);
     transport_.publish(surface,current?visible_geometry_:desktop_input::GeometryReceipt{});
 }
+bool Coordinator::recover_system(std::uint64_t source,bool viewport_matches) {
+    if (owner_!=Owner::pc_page || !viewport_matches) return false;
+    at1_system_menu::PointerSnapshot pc;
+    const auto through=at1_system_menu::recover_pointer_source(source,transport_.displayed_source(),environment_.revision(),pc);
+    if (!through) return false;
+    present_system(pc,true,through);
+    return true;
+}
+void Coordinator::present_system(const at1_system_menu::PointerSnapshot &pc,bool viewport_matches,std::uint64_t equivalent_through) {
+    if(pc_presented_generation_!=pc.generation) {
+        if(!serial(menu_surface_))return;
+    }
+    if(!at1_system_menu::pointer_present(pc,menu_surface_,equivalent_through)){revoke_presented();return;}
+    pc_presented_generation_=pc.generation;
+    if (!viewport_matches) { at1_system_menu::pointer_revoke();transport_.clear();return; }
+    desktop_input::Surface surface{desktop_input::SurfaceKind::menu,menu_surface_,pc.frame,false,!pc.root,
+        !pc.root || std::any_of(pc.original.begin(),pc.original.end(),[](const auto &t){return t.shown;})};
+    surface.can_hover=true;
+    surface.equivalent_through=static_cast<std::uint32_t>(std::min<std::uint64_t>(equivalent_through,UINT32_MAX));
+    if(pc.root)for(unsigned i=0;i<2;++i)if(pc.original[18+i].shown) {
+        const auto &r=pc.original[18+i].bounds64;
+        surface.drag_owner=epoch_;
+        surface.drag_regions[i]={4+i,::at1::ui_coordinates::source::normalized_bounds(r,64)};
+    }
+    publish_surface(surface);
+}
 bool Coordinator::image_fresh(std::uint64_t source) const {
     if(frame_<source)return false;
     if(visible_geometry_)return visible_geometry_->identity.source==source &&
@@ -1396,7 +1422,7 @@ bool Coordinator::image_fresh(std::uint64_t source) const {
     return age<=2 || age-2<=transport_.source_history_ticks(source);
 }
 bool Coordinator::same_geometry_actions(const MenuActions &a,const MenuActions &b) {
-    if (a.epoch!=b.epoch || a.owner!=b.owner) return false;
+    if (a.epoch!=b.epoch || a.owner!=b.owner || a.viewport_matches!=b.viewport_matches) return false;
     return std::visit([&](const auto &left) {
         using T = std::decay_t<decltype(left)>;
         const auto &right = std::get<T>(b.data);
@@ -1485,9 +1511,21 @@ void Coordinator::publish_geometry(const MenuActions &s) {
 }
 void Coordinator::flush(std::span<const std::uint8_t> ram) {
     presentation_.drain([&](auto ready) {
-    for (auto &[source, result] : ready) {
-        auto &s = *source;
-        if (!result.shown || s.epoch != epoch_ || s.owner != owner_) continue;
+    for (auto &[source, result, frame] : ready) {
+        if (!result.shown || (source && (source->epoch != epoch_ || source->owner != owner_))) continue;
+        if (owner_==Owner::pc_page && recover_system(frame,result.viewport_matches)) continue;
+        Submitted displayed(frame);
+        if (!source) {
+            const auto &image=result.geometry;
+            if (!result.viewport_matches || !image || !image->actions || image->identity.epoch!=epoch_ ||
+                image->identity.owner!=std::uint32_t(owner_) || !transport_.image_current(image)) {
+                if (visible_geometry_ && !transport_.image_current(visible_geometry_)) revoke_presented();
+                continue;
+            }
+            displayed.epoch=epoch_;
+            displayed.owner=owner_;
+        }
+        auto &s = source ? *source : displayed;
         const bool viewport_matches = s.viewport_matches && result.viewport_matches;
         auto geometry = std::move(result.geometry);
         if (geometry && geometry->actions && geometry->identity.source<=s.frame &&
@@ -1513,6 +1551,7 @@ void Coordinator::flush(std::span<const std::uint8_t> ram) {
                 }, std::get<MenuActions>(s.data).data);
             } else geometry.reset();
         } else geometry.reset();
+        if (!source && (!geometry || !std::get<MenuActions>(s.data).viewport_matches)) continue;
         visible_geometry_=geometry;
         if (owner_==Owner::field) {
             auto *field = std::get_if<at1_field_pointer::Image>(&s.data);
@@ -1599,22 +1638,7 @@ void Coordinator::flush(std::span<const std::uint8_t> ram) {
         } else if (owner_ == Owner::save_slots) {
             publish_keyboard(save_navigation_, save_binding(ram));
         } else if (owner_==Owner::pc_page) {
-            const auto &pc = std::get<at1_system_menu::PointerSnapshot>(s.data);
-            if(pc_presented_generation_!=pc.generation) {
-                if(!serial(menu_surface_))return;
-            }
-            if(!at1_system_menu::pointer_present(pc,menu_surface_)){revoke();continue;}
-            pc_presented_generation_=pc.generation;
-            if (!viewport_matches) { at1_system_menu::pointer_revoke();transport_.clear();continue; }
-            desktop_input::Surface surface{desktop_input::SurfaceKind::menu,menu_surface_,s.frame,false,!pc.root,
-                !pc.root || std::any_of(pc.original.begin(),pc.original.end(),[](const auto &t){return t.shown;})};
-            surface.can_hover=true;
-            if(pc.root)for(unsigned i=0;i<2;++i)if(pc.original[18+i].shown) {
-                const auto &r=pc.original[18+i].bounds64;
-                surface.drag_owner=epoch_;
-                surface.drag_regions[i]={4+i,::at1::ui_coordinates::source::normalized_bounds(r,64)};
-            }
-            publish_surface(surface);
+            present_system(std::get<at1_system_menu::PointerSnapshot>(s.data),viewport_matches,0);
         } else if (native_menu_spec(owner_)!=nullptr) {
             const auto *shop = owner_ == Owner::shop
                 ? &s.template menu<ShopActions>() : nullptr;
@@ -2867,12 +2891,21 @@ void Coordinator::on_frame_submitted(std::span<const std::uint8_t> ram,std::uint
 
     last_submitted_=frame;
     const auto limit = input_receipt_base + std::min(playout_ticks, 1u);
-    auto *source = presentation_.submit(frame, limit);
+    const bool pc=owner_==Owner::pc_page;
+    if (pc) at1_system_menu::record_pointer_source(frame,environment_.revision(),viewport_matches);
+    const bool image_can_recover=pc || bool(::at1::presented_geometry::active);
+    auto *source = presentation_.submit(frame, limit, image_can_recover);
     if (source) collect_submission(*source, ram, viewport_matches);
+    else if (image_can_recover && !pc) {
+        // The render submission owns these actions once its source roster
+        // has been sealed, even when all EE snapshot slots are occupied.
+        Submitted image(frame);
+        collect_submission(image,ram,viewport_matches);
+    }
     shop_confirm_collected_valid_=false;quantity_collected_valid_=false;shop_collected_valid_=false;item_target_collected_valid_=item_confirm_collected_valid_=item_tabs_collected_valid_=items_collected_valid_=collected_valid_=choice_collected_valid_=recipe_collected_valid_=battle_collected_valid_=false;
     save_evidence_.clear_collected();equipment_collected_={};equipment_collected_frame_=0;title_evidence_.clear_collected();extra_evidence_.clear_collected();music_evidence_.clear_collected();movie_evidence_.clear_collected();gallery_evidence_.clear_collected();grathnode_evidence_.clear_collected();reyvateil_collected_={};reyvateil_collected_frame_=0;
     collection_token_=frame+1; dialogue_.begin_frame(collection_token_);
-    if (!source) revoke();
+    if (!source && !image_can_recover) revoke();
 }
 void Coordinator::collect_submission(Submitted &s, std::span<const std::uint8_t> ram,
                                      bool viewport_matches) {
@@ -2963,7 +2996,10 @@ void Coordinator::collect_submission(Submitted &s, std::span<const std::uint8_t>
         if (const auto *draw=dialogue_.completed(); draw && draw->frame==frame)
             s.emplace_menu<at1_dialogue_pointer::Snapshot>(*draw);
     }
-    if (const auto *actions = std::get_if<MenuActions>(&s.data)) publish_geometry(*actions);
+    if (auto *actions = std::get_if<MenuActions>(&s.data)) {
+        actions->viewport_matches=viewport_matches;
+        publish_geometry(*actions);
+    }
 }
 bool Coordinator::on_frame_presented(std::uint64_t frame, bool success, bool source_viewport_matches,
                                      std::uint32_t timeline, desktop_input::GeometryReceipt geometry) {

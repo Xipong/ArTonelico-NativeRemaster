@@ -87,7 +87,7 @@ int main(int argc,char **argv){try{
     auto &co=ps2::at1_desktop_pointer::session();
     check(co.bind_cold_boot("2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15"));
     co.frame_boundary(std::span<const std::uint8_t>(ps2::g_ram,ps2::kRamSize));
-    auto draw=[&](bool labels=true,int shift=0,bool alpha=true){
+    auto draw=[&](bool labels=true,int shift=0,bool alpha=true,bool present=true){
         if(host.widescreen)check(ps2::at1_widescreen::session().begin_frame(ps2::pc_frame+1));
         page::write<std::uint64_t>(0xa80000-22664,alpha?0x80808080:0x00808080);
         ps2::Cpu c{};c.budget=100000;c.r[16].d[0]=root;c.r[19].d[0]=context;c.r[29].d[0]=stack;
@@ -119,7 +119,8 @@ int main(int argc,char **argv){try{
         c.r[16].d[0]=entry;check(page::draw_native_list(c,b)==2 && submissions==before+1);
         if(host.widescreen)ps2::at1_widescreen::session().finish_frame(ps2::pc_frame+1);
         ++ps2::pc_frame;co.on_frame_submitted(std::span<const std::uint8_t>(ps2::g_ram,ps2::kRamSize),ps2::pc_frame);
-        check(co.on_frame_presented(ps2::pc_frame,true));co.frame_boundary(std::span<const std::uint8_t>(ps2::g_ram,ps2::kRamSize));
+        if (present) check(co.on_frame_presented(ps2::pc_frame,true));
+        co.frame_boundary(std::span<const std::uint8_t>(ps2::g_ram,ps2::kRamSize));
     };
     auto update=[&]{
         ps2::Cpu u{};u.budget=100000;u.r[16].d[0]=owner;u.r[29].d[0]=owner-32;
@@ -130,6 +131,25 @@ int main(int argc,char **argv){try{
     constexpr unsigned settings=0xa80000-22616;
     const std::array<unsigned,6> offsets{0,1,2,4,3,5};
     check(!desktop_input::keyboard_navigation().active(ps2::pc_frame,transport.environment()));
+    // A software renderer can show an immutable settings page long after
+    // the per-frame queue has filled. Scanout displays the preceding bank.
+    const auto before_lag=ps2::pc_frame;
+    for (unsigned i=0;i<30;++i) draw(true,0,true,false);
+    const auto visible=before_lag+6;
+    transport.shown_scene(0,visible);
+    check(co.on_frame_presented(visible+1,true));
+    co.frame_boundary(std::span<const std::uint8_t>(ps2::g_ram,ps2::kRamSize));
+    check(page::pointer_shown.frame==visible && page::pointer_surface);
+    const auto rect=page::pointer_shown.original[2].bounds64;
+    const auto px=(rect[0]+rect[2])*65536ll/(128*640);
+    const auto py=(rect[1]+rect[3])*65536ll/(128*448);
+    transport.hover_window(ps2::pc_frame,int(px),int(py),{0,0,65536,65536},1);
+    update();
+    check(page::read<std::uint16_t>(owner+b.selected_offset)==2);
+    draw(true,0,true,false);
+    page::PointerSnapshot retired;
+    check(!page::recover_pointer_source(visible+1,visible,1,retired));
+    transport.reset_scene_timeline(0);
     unsigned actions=0;
     for(bool wide:{false,true}) {
     host.widescreen=wide;page::host_publish(host);transport.publish_environment({true,true,wide,wide?2u:1u});

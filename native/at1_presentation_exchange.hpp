@@ -1,5 +1,7 @@
 #pragma once
+#include <algorithm>
 #include <array>
+#include <deque>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -25,14 +27,22 @@ public:
     struct Completion {
         std::unique_ptr<Source, ReleaseSource> source{};
         Receipt receipt{};
+        std::uint64_t frame{};
     };
 
     // Only the EE accesses the source payload, including while building a frame.
-    Source *submit(std::uint64_t frame, std::size_t limit = Capacity) {
+    Source *submit(std::uint64_t frame, std::size_t limit = Capacity, bool image_can_recover = false) {
         std::size_t index = 0;
         {
             std::lock_guard lock(mutex_);
-            if (size_ >= limit || size_ == Capacity || frame <= last_submitted_) return nullptr;
+            if (frame <= last_submitted_) return nullptr;
+            if (size_ >= limit || size_ == Capacity) {
+                if (image_can_recover) {
+                    untracked_.push_back(frame);
+                    last_submitted_ = frame;
+                }
+                return nullptr;
+            }
             while (index < Capacity && sources_[index]) ++index;
             if (index == Capacity) return nullptr;
             order_[size_++] = index;
@@ -47,15 +57,31 @@ public:
         if (timeline != timeline_ || frame <= last_shown_) return false;
         for (std::size_t i = 0; i < size_; ++i) {
             auto &slot = slots_[order_[i]];
-            if (slot.frame != frame || slot.receipt) continue;
+            if (slot.frame != frame) continue;
+            if (slot.receipt) return false;
             // A dropped queued picture can finish before an older in-flight
             // Present. Only a picture actually shown supersedes its predecessors.
-            if (receipt.shown) last_shown_ = frame;
+            if (receipt.shown) {
+                advance_display(frame);
+                displayed_.reset();
+            }
             slot.receipt.emplace(std::move(receipt));
             acknowledged_.store(true, std::memory_order_release);
             return true;
         }
-        return false;
+        // The native image carries its own immutable action map when EE
+        // storage filled before this source. Keep one real display result;
+        // only the EE can validate its source against the current menu.
+        const auto id = std::lower_bound(untracked_.begin(),untracked_.end(),frame);
+        if (id==untracked_.end() || *id!=frame) return false;
+        if (receipt.shown) {
+            advance_display(frame);
+            displayed_.emplace(std::move(receipt));
+            acknowledged_.store(true, std::memory_order_release);
+        } else {
+            untracked_.erase(id);
+        }
+        return true;
     }
 
     bool has_acknowledged() const noexcept {
@@ -65,11 +91,16 @@ public:
     template<class Consumer>
     void drain(Consumer &&consume) {
         Range retired;
+        std::optional<Completion> display;
         {
             std::lock_guard lock(mutex_);
             retired = detach(false);
+            if (displayed_) {
+                display.emplace(Completion{nullptr,std::move(*displayed_),last_shown_});
+                displayed_.reset();
+            }
         }
-        std::array<Completion, Capacity> out{};
+        std::array<Completion, Capacity+1> out{};
         std::size_t count = 0;
         for (std::size_t i = 0; i < retired.size; ++i) {
             const auto index = retired.indices[i];
@@ -77,12 +108,13 @@ public:
             auto &source = sources_[index];
             if (receipt) {
                 out[count++] = {std::unique_ptr<Source, ReleaseSource>{&*source, ReleaseSource{&source}},
-                                std::move(*receipt)};
+                                std::move(*receipt),slots_[index].frame};
                 receipt.reset();
             } else {
                 source.reset();
             }
         }
+        if (display) out[count++] = std::move(*display);
         // The consumer may clear pending sources during a UI handoff; the
         // detached batch remains valid until this callback returns.
         std::forward<Consumer>(consume)(std::span<Completion>{out.data(), count});
@@ -123,6 +155,9 @@ private:
         {
             std::lock_guard lock(mutex_);
             retired = detach(true);
+            displayed_.reset();
+            untracked_.clear();
+            last_shown_ = last_submitted_;
             if (timeline) {
                 last_shown_ = last_submitted_ = 0;
                 timeline_ = *timeline;
@@ -139,8 +174,17 @@ private:
     std::array<Slot, Capacity> slots_{};
     std::array<std::size_t, Capacity> order_{};
     std::size_t size_{};
+    void advance_display(std::uint64_t frame) {
+        last_shown_=frame;
+        while (!untracked_.empty() && untracked_.front()<=frame) untracked_.pop_front();
+    }
+    // Only IDs, released by the terminal callback for each native picture.
+    // Their lifetime follows the bounded render ring plus pending/in-flight
+    // scanouts. The potentially large input snapshots stay at Capacity.
+    std::deque<std::uint64_t> untracked_;
     std::uint64_t last_shown_{}, last_submitted_{};
     std::uint32_t timeline_{};
+    std::optional<Receipt> displayed_;
     std::mutex mutex_;
     std::atomic<bool> acknowledged_{false};
 };

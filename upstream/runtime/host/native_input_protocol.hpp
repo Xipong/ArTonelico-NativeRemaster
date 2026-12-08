@@ -25,6 +25,7 @@ struct Surface {
     PointerSpace space{PointerSpace::source_scene};
     ScenePointer scene_pointer{}; // spatial actions use the displayed scene
     bool can_hover{}; // the live menu owner can focus a hit without activating it
+    std::uint32_t equivalent_through{}; // last submitted source with this exact native settings page
 };
 struct PointerCommand {
     PointerAction action{};

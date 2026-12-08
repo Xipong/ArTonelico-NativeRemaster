@@ -139,6 +139,7 @@ private:
         std::uint64_t frame, epoch;
         Owner owner;
         MenuPayload data;
+        bool viewport_matches{true};
 
         template<class T, class... Args>
         MenuActions(std::uint64_t frame, std::uint64_t epoch, Owner owner, std::in_place_type_t<T> type, Args&&... args)
@@ -169,6 +170,8 @@ private:
     std::shared_ptr<const MenuActions> geometry_author_;
     std::uint64_t geometry_actions_revision_{};
     void publish_surface(desktop_input::Surface);
+    bool recover_system(std::uint64_t source,bool viewport_matches);
+    void present_system(const at1_system_menu::PointerSnapshot &,bool viewport_matches,std::uint64_t equivalent_through);
     bool image_fresh(std::uint64_t) const;
     desktop_input::GeometryReceipt visible_geometry_;
     std::uint64_t pending_input_frame_{};

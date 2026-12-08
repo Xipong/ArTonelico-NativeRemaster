@@ -151,6 +151,10 @@ public:
         std::lock_guard lock(mutex_);
         return allowed() && field_scene_current_locked(source);
     }
+    std::uint64_t displayed_source() {
+        std::lock_guard lock(mutex_);
+        return shown_scene_;
+    }
     unsigned source_history_ticks(std::uint64_t source) {
         std::lock_guard lock(mutex_);
         return history_ticks_locked(source);
@@ -407,6 +411,8 @@ private:
     }
     bool fresh(std::uint64_t frame) const {
         if (!admitted() || frame<surface_.frame) return false;
+        if (surface_.equivalent_through)
+            return surface_.frame<=shown_scene_ && shown_scene_<=surface_.equivalent_through;
         if (surface_geometry_)
             return (surface_geometry_==shown_geometry_ || same_visible_ui(surface_geometry_,shown_geometry_)) &&
                 surface_geometry_->identity.viewport==environment_.viewport_revision &&
