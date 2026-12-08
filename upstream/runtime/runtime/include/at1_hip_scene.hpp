@@ -450,6 +450,45 @@ struct OrderedSection {
     std::vector<std::uint32_t> depths;
     std::vector<VertexIndex> links;
     std::vector<VertexIndex> next_order;
+    std::vector<VertexIndex> depth_positions;
+    std::vector<Triangle> depth_triangles;
+    std::optional<DepthRow> projected_row;
+    bool depth_plan_ready{};
+
+    void plan_depth_sources() {
+        depth_plan_ready=true;
+        if(vertices.size()<8)return;
+        // Exact position bits, including W and signed zero. UV, normal and
+        // vertex occurrences still belong to the full ordered source stream.
+        constexpr VertexIndex unseen=UINT32_MAX;
+        std::vector<VertexIndex> remap(vertices.size(),unseen);
+        const auto capacity=std::bit_ceil(vertices.size())*2;
+        std::vector<VertexIndex> table(capacity,unseen),positions;
+        const auto key=[&](auto i){return std::bit_cast<DepthRow>(vertices[i].local);};
+        for(const auto &triangle:triangles) for(auto i:triangle) if(remap[i]==unseen) {
+            const auto signature=key(i);
+            std::uint32_t hash=signature[0]^std::rotl(signature[1],7)^std::rotl(signature[2],13)^
+                std::rotl(signature[3],21);
+            hash^=hash>>16;hash*=0x7feb352du;hash^=hash>>15;
+            auto at=std::size_t(hash)&(capacity-1);
+            while(table[at]!=unseen && key(positions[table[at]])!=signature)
+                at=(at+1)&(capacity-1);
+            if(table[at]==unseen) {
+                table[at]=VertexIndex(positions.size());
+                positions.push_back(i);
+            }
+            remap[i]=table[at];
+        }
+        // Don't retain a second triangle index stream for a negligible
+        // saving. The direct plan covers mostly-distinct mesh sections.
+        if(positions.size()*4>vertices.size()*3)return;
+        auto remapped=triangles;
+        for(auto &triangle:remapped) for(auto &i:triangle)i=remap[i];
+        std::vector<std::uint32_t> compact(positions.size());
+        depth_triangles=std::move(remapped);
+        depth_positions=std::move(positions);
+        depths=std::move(compact);
+    }
 
     scene_source::WorldVertex vertex(unsigned slot) const {
         const auto geometry=order[slot];
@@ -466,17 +505,31 @@ struct OrderedSection {
 
     bool project(const OrderProjection &projection,std::uint32_t scale) {
         if(triangles.empty())return false;
+        // The first sample uses the direct stream. Build the shared plan
+        // only after observing that another camera row actually needs it.
+        if(!depth_plan_ready && projected_row && projected_row!=projection.row)
+            plan_depth_sources();
         // Scratch belongs to the first actual consumer, not registration
         // or a camera update for a part that never gets drawn.
-        depths.resize(vertices.size());
+        const bool shared=!depth_positions.empty();
+        if(projected_row!=projection.row) {
+            depths.resize(shared ? depth_positions.size() : vertices.size());
+            if(shared) {
+                for(unsigned i=0;i<depths.size();++i)
+                    depths[i]=projected_depth(projection.row,vertices[depth_positions[i]].local);
+            } else {
+                for(unsigned i=0;i<vertices.size();++i)depths[i]=projected_depth(projection.row,vertices[i].local);
+            }
+            projected_row=projection.row;
+        }
         links.resize(triangles.size());
         // Incomplete list tails still own their original input words.
         if(next_order.empty())next_order=authored_order;
-        for(unsigned i=0;i<vertices.size();++i)depths[i]=projected_depth(projection.row,vertices[i].local);
         std::uint32_t status=0;
         auto target=next_order.begin();
+        const auto &keys=shared ? depth_triangles : triangles;
         depth_buckets::prepend_order(links,[&](auto i) {
-            const auto &triangle=triangles[i];
+            const auto &triangle=keys[i];
             const auto minimum=std::min({depths[triangle[0]],depths[triangle[1]],depths[triangle[2]]},
                 [](auto a,auto b){return fp::key(a)<fp::key(b);});
             const auto delta=fp::ee::sub(status,minimum,projection.upper);
@@ -514,6 +567,7 @@ struct OrderedShape {
     std::optional<OrderProjection> projection;
     std::vector<OrderedPart> parts;
     std::uint32_t projection_scale{};
+    std::optional<at1_model_collection::Bounds> applied_bounds;
 
     // The logical model owner publishes its exact depth inputs. A model
     // can contain several alternative Shape parts, and intervening camera
@@ -999,6 +1053,9 @@ inline void retire_model_order(Cpu &c) {
 inline void update_model_order(unsigned object,const Bounds &bounds,const DepthRow &row) {
     object=physical(object);
     auto &shape=ordered_shapes.at(ordered_models.at(object));
+    if(shape.projection && shape.projection->row==row && shape.applied_bounds &&
+       shape.applied_bounds->lower==bounds.lower && shape.applied_bounds->upper==bounds.upper &&
+       shape.applied_bounds->center==bounds.center)return;
     OrderProjection projection;
     projection.row=row;
     projection.lower=projection.upper=at1_model_transform::dot(row,bounds.lower);
@@ -1008,6 +1065,7 @@ inline void update_model_order(unsigned object,const Bounds &bounds,const DepthR
         projection.upper=fp::vu_max(projection.upper,depth);
     }
     shape.update(projection);
+    shape.applied_bounds=bounds;
 }
 
 inline void ordered_shape_state(state::Stream &stream) {

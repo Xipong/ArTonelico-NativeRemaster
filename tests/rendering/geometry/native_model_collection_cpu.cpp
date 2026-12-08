@@ -210,6 +210,37 @@ void roundtrip() {
 }
 }
 
+void check_ordered_positions() {
+    using namespace ps2;
+    hip_scene::OrderedSection section;
+    section.vertices.resize(10);
+    for(unsigned i=0;i<10;++i) {
+        const float x=i<6 ? 3.f : 1.f; // two overlapping source triangles
+        section.vertices[i].local={x,float(i%3),0.f,i==8 ? -0.f : 0.f};
+        section.vertices[i].uv[0]=float(i); // same Z must not merge appearance
+    }
+    section.triangles={{0,1,2},{3,4,5},{6,7,8}};
+    section.authored_order={0,1,2,3,4,5,6,7,8,9}; // authentic un-sorted tail
+    section.order=section.authored_order;
+    hip_scene::OrderProjection projection{};
+    projection.row[0]=0x3f800000u;
+    require(section.project(projection,0x3f800000u) &&
+        section.order==std::vector<std::uint32_t>({6,7,8,3,4,5,0,1,2,9}),
+        "shared depth lost triangle order, prepend tie, or untouched tail");
+    require(section.vertex(0).local[0]==1.f && section.vertex(0).uv[0]==0.f,
+        "shared depth lost independent appearance slots");
+    section.ordered_appearance=true;
+    require(section.vertex(0).uv[0]==6.f,"ordered appearance lost its authored vertex");
+    projection.row[0]=0xbf800000u;
+    projection.upper=std::bit_cast<std::uint32_t>(-4.f);
+    section.project(projection,0x3f800000u);
+    require(section.order==std::vector<std::uint32_t>({3,4,5,0,1,2,6,7,8,9}),
+        "new camera did not reproject exact source depths");
+    require(section.project(projection,0u) &&
+        section.order==std::vector<std::uint32_t>({6,7,8,3,4,5,0,1,2,9}),
+        "new scale reused old buckets for a matching camera row");
+}
+
 int main() try {
     constexpr unsigned transform=0x1800000, unrelated=transform+64;
     const auto initial=at1_model_transform::identity;
@@ -300,6 +331,7 @@ int main() try {
     cpu=start(stack,10,120000);
     at1_scene_lists::model_pass(cpu,entry,0);
     require(draws==std::vector<unsigned>({8,9,2,1,0,3,4,5}),"new model never joined the next collection");
+    check_ordered_positions();
     std::puts("Native model collection, callback resume, thread interleave, and checkpoints PASS");
     return 0;
 } catch(const std::exception &error) { std::fprintf(stderr,"%s\n",error.what()); return 1; }
