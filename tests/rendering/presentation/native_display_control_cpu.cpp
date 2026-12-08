@@ -574,9 +574,21 @@ void capture_across_world_epochs() {
     auto second=saved(0x29);
     set_fog(0xff);
     ps2::renderer::advance_world_epoch();
+    display::Owner picture_owner;
+    picture_owner.initialize(display_owner,scene_source::world_epoch.load(),spec,scanout);
+    publish(picture_owner.turn(0,{true,0x80112233,0},true));
+    reset_source_timeline(fixture_frame);
+    set_fog(0x75);
+    ps2::renderer::post_present();
+    set_fog(0xaa);
+    ps2::renderer::advance_world_epoch();
     assert(!gpu::capture_versions && !deferred_ram::pending.load());
-    while(!ring.empty())ps2::renderer::render_pending(false,{},1000);
-    assert(gpu::capture_versions==2 && g_state.fogcol==0x29);
+    unsigned pictures{};
+    while(!ring.empty())ps2::renderer::render_pending(false,[&](const DisplayPicture &picture) {
+        assert(picture && g_state.fogcol==0x75);
+        ++pictures;
+    },1000);
+    assert(gpu::capture_versions==2 && pictures==1 && g_state.fogcol==0x75);
     assert(std::ranges::all_of(first.resolve(),[](auto b){return b==0x43;}));
     assert(std::ranges::all_of(second.resolve(),[](auto b){return b==0x29;}));
 }

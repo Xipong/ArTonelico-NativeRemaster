@@ -189,6 +189,12 @@ void check_culled_shape_registration() {
     const auto vertex=descriptors.front()+16;
     const auto vertex_word=ld32(vertex),material_word=ld32(texture+16);
     const auto matrix_word=ld32(record+16);
+    const auto unused=common_source+8;
+    const auto unused_word=ld32(unused);
+    bool unused_read=false;
+    defer_ram_write(unused,4,[&](std::uint8_t *out) {
+        std::memcpy(out,&unused_word,sizeof(unused_word));unused_read=true;
+    });
     bool vertex_read=false,material_read=false,matrix_read=false;
     defer_ram_write(record+16,4,[&](std::uint8_t *out){std::memcpy(out,&matrix_word,4);matrix_read=true;});
     defer_ram_write(vertex,4,[&](std::uint8_t *out){std::memcpy(out,&vertex_word,4);vertex_read=true;});
@@ -198,7 +204,9 @@ void check_culled_shape_registration() {
     hip_scene::author_part(c);hip_scene::cached_prepare(c);
     check(c.pc==0x337d68 && !c.r[2].w[0] && ld32(shape_packet_ids)==authored_part && !ld32(shape_state+60),
           "cold Shape registration lost its source table or cache flag");
-    hip_scene::bind_micro(micro_state);resident_draws.clear();hip_scene::draw(c,shape_state);
+    hip_scene::bind_micro(micro_state);
+    check(!unused_read && ld32(unused)==unused_word && unused_read,"Common binding observed unused ZW lanes");
+    resident_draws.clear();hip_scene::draw(c,shape_state);
     check(!vertex_read && !material_read && !matrix_read && resident_draws.empty(),"a hidden Shape observed visual inputs");
     // A visible row without a selected mesh still authors Blend for its successor.
     constexpr unsigned blend=0x1c06000;
@@ -211,8 +219,16 @@ void check_culled_shape_registration() {
     check(hip_scene::binding.coefficients==std::array{authored_section+48,authored_section+64,
           authored_section+80,authored_section+96} && !vertex_read && !material_read,
           "resuming a preceding Shape required its mesh or lost its Common coefficient slots");
+    const auto coefficient=authored_section+64;
+    const auto held_word=ld32(coefficient);
+    bool coefficient_read=false;
+    defer_ram_write(coefficient,4,[&](std::uint8_t *out) {
+        std::memcpy(out,&held_word,sizeof(held_word));coefficient_read=true;
+    });
     const auto part=hip_scene::prepare_part(shape_state,0);
-    check(vertex_read && !material_read && part->materials.empty(),"geometry demand decoded an unrelated material");
+    check(vertex_read && !material_read && !coefficient_read && part->materials.empty(),
+          "geometry demand observed an unrelated material or Common coefficient");
+    check(ld32(coefficient)==held_word && coefficient_read,"geometry preparation lost deferred Common bytes");
     st32(record+12,0);hip_scene::draw(c,shape_state);
     check(matrix_read && material_read && !resident_draws.empty(),"first visible Shape did not publish its complete material and mesh");
 }

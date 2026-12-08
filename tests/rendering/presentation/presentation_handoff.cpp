@@ -140,12 +140,19 @@ void verify_stalled_acknowledgement() {
     ps2::at1_input::PresentationExchange<Frame,PausedReceipt,2> transport;
     std::latch entered(1),resume(1);
     assert(transport.submit(1));
-    std::thread render([&] {assert(transport.acknowledge(1,0,{true,&entered,&resume}));});
+    assert(!transport.submit(2,1,true));
+    std::thread render([&] {assert(transport.acknowledge(2,0,{true,&entered,&resume}));});
     entered.wait();
     auto ee=std::async(std::launch::async,[&] {
-        assert(transport.submit(2));
-        for(unsigned n=3;n<10000;++n)assert(!transport.submit(n,2,true));
+        assert(transport.submit(3));
+        for(unsigned n=4;n<10000;++n)assert(!transport.submit(n,2,true));
         transport.drain([](auto ready) {assert(ready.empty());});
+        // Each cancelled generation has thousands of gaps. Only the graph
+        // inside the suspended read can remain pinned across the resets.
+        for(unsigned timeline=1;timeline<=32;++timeline) {
+            transport.reset_timeline(timeline);
+            for(unsigned n=2;n<4096;n+=2)assert(!transport.submit(n,0,true));
+        }
         transport.reset_timeline(7);
         assert(transport.submit(1));
     });

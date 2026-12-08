@@ -35,19 +35,95 @@ class PresentationExchange {
     };
     static_assert(std::atomic<Event *>::is_always_lock_free);
 
-    // Only overflow images need an admission journal. Consecutive IDs occupy
-    // one interval even if graphics is stopped for the entire session. A
-    // successor closes its predecessor. The graphics reader owns retirement.
-    struct Run {
-        std::uint64_t first,generation;
-        std::atomic<std::uint64_t> last;
-        std::atomic<Run *> next{};
-        Run(std::uint64_t frame,std::uint64_t epoch):first(frame),generation(epoch),last(frame) {}
+    // One admission journal per owner/timeline. Consecutive overflow IDs
+    // extend one run, including while graphics is stopped. A published
+    // successor closes its predecessor. Only the graphics reader advances it.
+    using Runs=std::map<std::uint64_t,std::uint64_t>;
+    struct ImageAdmissions {
+        struct Run {
+            const std::uint64_t first;
+            std::atomic<std::uint64_t> last;
+            std::atomic<Run *> next{};
+            explicit Run(std::uint64_t frame):first(frame),last(frame) {}
+        };
+        explicit ImageAdmissions(std::uint64_t epoch,std::uint64_t frame)
+            :generation(epoch),write(new Run(frame)),read(write) {}
+        const std::uint64_t generation;
+        Run *write,*read;
+        std::uint64_t through{};
+        Runs eligible; // graphics only
+        ~ImageAdmissions() {
+            while(read) {
+                auto *next=read->next.load(std::memory_order_relaxed);
+                delete std::exchange(read,next);
+            }
+        }
+        void admit(std::uint64_t frame) {
+            if(frame-1==write->last.load(std::memory_order_relaxed)) {
+                write->last.store(frame,std::memory_order_release);
+            } else {
+                auto *previous=write;
+                write=new Run(frame);
+                previous->next.store(write,std::memory_order_release);
+            }
+        }
+        void collect(std::uint64_t frame,std::uint64_t shown) {
+            // A receipt observes its own source. Future admissions can remain
+            // in their original journal while graphics processes older frames.
+            while(read->first<=frame) {
+                auto *next=read->next.load(std::memory_order_acquire);
+                const auto last=std::min(frame,read->last.load(std::memory_order_acquire));
+                if(last>through && last>shown) {
+                    const auto first=std::max({read->first,through+1,shown+1});
+                    if(!eligible.empty() && eligible.rbegin()->second==first-1)
+                        eligible.rbegin()->second=last;
+                    else eligible.emplace_hint(eligible.end(),first,last);
+                }
+                through=std::max(through,last);
+                if(last==frame || !next)return;
+                delete std::exchange(read,next);
+                through=0;
+            }
+        }
+        void drop(Runs::iterator run,std::uint64_t frame) {
+            const auto [first,last]=*run;
+            if(first==last) {eligible.erase(run);return;}
+            if(first==frame) {
+                auto node=eligible.extract(run);
+                node.key()=frame+1;
+                eligible.insert(std::move(node));
+            } else {
+                if(frame!=last)eligible.emplace_hint(std::next(run),frame+1,last);
+                run->second=frame-1;
+            }
+        }
     };
-    Run *write_=new Run(0,0);
-    Run *read_=write_;
-    std::uint64_t read_through_{};
-
+    // EE removes the publication before inspecting this single graphics
+    // reader's hazard pointer. A stopped reader can protect just its current
+    // journal. All other cancelled generations, including their sparse maps,
+    // are reclaimed by the EE without waiting for another acknowledgement.
+    std::unique_ptr<ImageAdmissions> admissions_,retired_;
+    std::atomic<ImageAdmissions *> published_{},reading_{};
+    struct ReadAdmissions {
+        std::atomic<ImageAdmissions *> &hazard;
+        ImageAdmissions *value;
+        explicit ReadAdmissions(PresentationExchange &owner):hazard(owner.reading_),value(owner.published_.load()) {
+            if(!value)return;
+            hazard.store(value);
+            if(value!=owner.published_.load()) {
+                hazard.store(nullptr);
+                value=nullptr;
+            }
+        }
+        ~ReadAdmissions() {if(value)hazard.store(nullptr);}
+    };
+    void discard_admissions() {
+        published_.store(nullptr);
+        const auto *reading=reading_.load();
+        if(retired_.get()!=reading)retired_.reset();
+        if(admissions_ && admissions_.get()==reading)retired_=std::move(admissions_);
+        else admissions_.reset();
+    }
     std::array<Slot, Capacity> slots_{};
     std::array<std::size_t, Capacity> order_{};
     std::size_t size_{};
@@ -58,56 +134,15 @@ class PresentationExchange {
     std::mutex graphics_;
     std::uint64_t observed_generation_{},last_shown_{};
     std::array<std::uint64_t,Capacity> accepted_{};
-    using Runs=std::map<std::uint64_t,std::uint64_t>;
-    Runs eligible_;
     // Tracked responses survive later shows. Of image-owned responses, only
     // the latest shown image can supply an action map to the next EE drain.
     std::atomic<Event *> tracked_{},image_{};
 
     void admit_image(std::uint64_t frame) {
-        const auto generation=generation_.load(std::memory_order_relaxed);
-        if(write_->first && write_->generation==generation && frame-1==write_->last.load(std::memory_order_relaxed)) {
-            write_->last.store(frame,std::memory_order_release);
-            return;
-        }
-        auto *previous=write_;
-        write_=new Run(frame,generation);
-        previous->next.store(write_,std::memory_order_release);
-    }
-    void collect_admissions(std::uint64_t generation) {
-        if(observed_generation_!=generation) {
-            observed_generation_=generation;
-            eligible_.clear();
-            last_shown_=0;
-            accepted_.fill(0);
-        }
-        for(;;) {
-            // A run from a concurrent reset belongs to the next observation.
-            if(read_->generation>generation)return;
-            auto *next=read_->next.load(std::memory_order_acquire);
-            const auto last=read_->last.load(std::memory_order_acquire);
-            if(read_->first && read_->generation==generation && last>read_through_ && last>last_shown_) {
-                const auto first=std::max({read_->first,read_through_+1,last_shown_+1});
-                if(!eligible_.empty() && eligible_.rbegin()->second==first-1)
-                    eligible_.rbegin()->second=last;
-                else eligible_.emplace_hint(eligible_.end(),first,last);
-            }
-            read_through_=last;
-            if(!next)return;
-            delete std::exchange(read_,next);
-            read_through_=0;
-        }
-    }
-    void drop(Runs::iterator run,std::uint64_t frame) {
-        const auto [first,last]=*run;
-        if(first==last) {eligible_.erase(run);return;}
-        if(first==frame) {
-            auto node=eligible_.extract(run);
-            node.key()=frame+1;
-            eligible_.insert(std::move(node));
-        } else {
-            if(frame!=last)eligible_.emplace_hint(std::next(run),frame+1,last);
-            run->second=frame-1;
+        if(admissions_)admissions_->admit(frame);
+        else {
+            admissions_=std::make_unique<ImageAdmissions>(generation_.load(std::memory_order_relaxed),frame);
+            published_.store(admissions_.get());
         }
     }
     void post_tracked(Event *event) noexcept {
@@ -131,12 +166,9 @@ public:
     ~PresentationExchange() {
         discard_events(tracked_.load(std::memory_order_relaxed));
         delete image_.load(std::memory_order_relaxed);
-        while(read_) {
-            auto *next=read_->next.load(std::memory_order_relaxed);
-            delete std::exchange(read_,next);
-        }
     }
     Source *submit(std::uint64_t frame, std::size_t limit = Capacity, bool image_can_recover = false) {
+        if(retired_ && retired_.get()!=reading_.load())retired_.reset();
         if(frame<=last_submitted_)return nullptr;
         if(size_>=limit || size_==Capacity) {
             if(image_can_recover) {
@@ -160,29 +192,42 @@ public:
         std::unique_ptr<Event> displaced;
         std::lock_guard lock(graphics_);
         const auto generation=generation_.load(std::memory_order_acquire);
-        collect_admissions(generation);
+        if(observed_generation_!=generation) {
+            observed_generation_=generation;
+            last_shown_=0;
+            accepted_.fill(0);
+        }
         if(frame<=last_shown_)return false;
         std::size_t index=0;
         while(index<Capacity && slots_[index].frame.load(std::memory_order_acquire)!=frame)++index;
-        auto run=eligible_.end();
+        const ReadAdmissions pin(*this);
+        auto *images=pin.value;
+        if(images && images->generation!=generation)images=nullptr;
+        typename Runs::iterator run;
         if(index<Capacity) {
             if(accepted_[index]==frame)return false;
         } else {
-            run=eligible_.upper_bound(frame);
-            if(run==eligible_.begin() || std::prev(run)->second<frame)return false;
+            if(!images)return false;
+            images->collect(frame,last_shown_);
+            run=images->eligible.upper_bound(frame);
+            if(run==images->eligible.begin() || std::prev(run)->second<frame)return false;
             --run;
         }
         if(timeline!=timeline_.load(std::memory_order_acquire) ||
            generation!=generation_.load(std::memory_order_acquire))return false;
         if(index==Capacity && !receipt.shown) {
-            drop(run,frame);
+            images->drop(run,frame);
             return true;
         }
         auto event=std::unique_ptr<Event>(new Event{frame,generation,std::move(receipt)});
         const bool shown=event->receipt.shown;
         if(shown) {
             last_shown_=frame;
-            while(!eligible_.empty() && eligible_.begin()->second<=frame)eligible_.erase(eligible_.begin());
+            if(images) {
+                if(index!=Capacity)images->collect(frame,frame);
+                while(!images->eligible.empty() && images->eligible.begin()->second<=frame)
+                    images->eligible.erase(images->eligible.begin());
+            }
         }
         if(index!=Capacity) {
             accepted_[index]=frame;
@@ -248,6 +293,7 @@ private:
     void discard(std::optional<std::uint32_t> timeline) {
         for(std::size_t i=0;i<size_;++i)slots_[order_[i]].frame.store(0,std::memory_order_release);
         generation_.fetch_add(1,std::memory_order_release);
+        discard_admissions();
         if(timeline) {
             timeline_.store(*timeline,std::memory_order_release);
             last_submitted_=0;

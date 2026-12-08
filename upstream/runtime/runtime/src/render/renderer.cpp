@@ -92,6 +92,7 @@ struct WorldMaterialBinding {
 bool g_second_material_context{};
 std::array<WorldMaterialBinding,2> g_world_material_bindings{}; // render owner
 std::uint64_t g_primitives = 0;
+std::atomic<std::uint64_t> reported_primitives{};
 
 bool gpu_on() { return gpu::mode() != gpu::Mode::off; }
 
@@ -2559,6 +2560,7 @@ void advance_world_epoch() {
 }
 
 void start_thread() {
+    reported_primitives.store(g_primitives,std::memory_order_relaxed);
     (void)ui_rasters(); // start storage ownership before the first EE publication
     queue::render().start(4096, true);
 }
@@ -2666,7 +2668,7 @@ void post_present() {
     hitch_history::observe(hitch_history::Counter::source_publish, source.token);
 }
 
-Rendered render_pending(bool surface,const std::function<void(const DisplayPicture &)> &on_present, double budget_ms) {
+static Rendered consume_pending(bool surface,const std::function<void(const DisplayPicture &)> &on_present,double budget_ms) {
     queue::role() = queue::Role::Render;
     if(gpu_on())gpu::service_capture_readbacks();
     // A diagnostic selected the exact retained source. Yield to the host's
@@ -2905,7 +2907,19 @@ Rendered render_pending(bool surface,const std::function<void(const DisplayPictu
     return Rendered::idle;
 }
 
-std::uint64_t primitives_drawn() { return g_primitives; }
+Rendered render_pending(bool surface,const std::function<void(const DisplayPicture &)> &on_present,double budget_ms) {
+    const auto result=consume_pending(surface,on_present,budget_ms);
+    reported_primitives.store(g_primitives,std::memory_order_relaxed);
+    return result;
+}
+
+std::uint64_t primitives_drawn() {
+    // EE diagnostics sample the latest completed render turn, including
+    // partial/budgeted turns. Checkpoints own the exact renderer counter.
+    if(queue::active() && queue::role()!=queue::Role::Render)
+        return reported_primitives.load(std::memory_order_relaxed);
+    return g_primitives;
+}
 std::uint64_t render_source_frame() noexcept { return g_render_frame; }
 std::uint64_t input_source_frame() noexcept { return render_source_frame()+1; }
 #ifdef AT1_SCENE_GEOMETRY_DIAG
@@ -2935,7 +2949,7 @@ namespace {
 std::atomic<std::uint32_t> g_state_done{0};
 std::exception_ptr g_state_error;
 
-void native_display_state(ps2::state::Stream &s) {
+void native_display_state(ps2::state::Stream &s,std::uint64_t world_epoch) {
     namespace display=::at1::display_resources;
     bool active=g_native_display_control.has_value();
     s.pod(active);
@@ -2964,7 +2978,7 @@ void native_display_state(ps2::state::Stream &s) {
         // cannot accidentally bind the later source Owner's current turn.
         display::Owner restored;
         restored.restore({resources,turn.serial,turn.clear,true},
-            scene_source::world_epoch.load(std::memory_order_acquire));
+            world_epoch);
         turn.resources=restored.current();
         if(!valid_native_display(turn))throw std::runtime_error("invalid native display control state");
         session_timing::session.image_selected(g_render_frame, turn.resources->epoch,
@@ -2997,7 +3011,7 @@ void world_material_state(ps2::state::Stream &s) {
     }
 }
 
-void native_surface_state(ps2::state::Stream &s) {
+void native_surface_state(ps2::state::Stream &s,std::uint64_t world_epoch) {
     namespace surface=::at1::surface_resources;
     auto resources=s.saving() ? surface::snapshot() : std::vector<surface::Resources>{};
     auto selected=s.saving() ? at1_surface_source::snapshot() : at1_surface_source::Snapshot{};
@@ -3008,7 +3022,7 @@ void native_surface_state(ps2::state::Stream &s) {
         s.pod(r.spec.width);s.pod(r.spec.height);s.pod(r.spec.color);s.pod(r.spec.depth);
     });
     if(s.loading()) {
-        surface::restore(resources,scene_source::world_epoch.load(std::memory_order_acquire));
+        surface::restore(resources,world_epoch);
         at1_surface_source::restore(selected);
         g_native_surface.reset();
         for(const auto &[object,lease]:surface::owners) {
@@ -3021,7 +3035,7 @@ void native_surface_state(ps2::state::Stream &s) {
 
 struct CheckpointRequest {
     ps2::state::Stream &stream;
-    std::uint64_t source_frame;
+    std::uint64_t source_frame,world_epoch;
     at1_tim2_transfer::Publications *receipts;
     bool (*legacy)(const at1_tim2_transfer::Upload &);
 };
@@ -3041,8 +3055,8 @@ void render_state(const CheckpointRequest &request) {
     if(s.loading())g_second_material_context=(context&(1u<<9))!=0;
     s.pod(g_state);
     world_material_state(s);
-    native_display_state(s);
-    native_surface_state(s);
+    native_display_state(s,request.world_epoch);
+    native_surface_state(s,request.world_epoch);
     ++g_setup_generation;
     s.pod(g_primitives);
     gpu::image_state(s,request.receipts,request.legacy);
@@ -3069,7 +3083,7 @@ void serve_state(const void *payload) {
 void state(ps2::state::Stream &s,at1_tim2_transfer::Publications *receipts,
            bool (*legacy)(const at1_tim2_transfer::Upload &)) {
     s.tag("native-scene");
-    const CheckpointRequest request{s,frame_count(),receipts,legacy};
+    const CheckpointRequest request{s,frame_count(),scene_source::world_epoch.load(std::memory_order_acquire),receipts,legacy};
     if (!queue::active()) {
         render_state(request);
         return;

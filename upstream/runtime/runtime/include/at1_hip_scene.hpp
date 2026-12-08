@@ -25,11 +25,14 @@
 
 namespace ps2::hip_scene {
 inline unsigned physical(unsigned address) noexcept {return address&0x1fffffffu;}
-inline std::span<const std::uint8_t> source(unsigned address,std::size_t bytes) {
+inline unsigned source_address(unsigned address,std::size_t bytes) {
     address=physical(address);
     if(address<16 || address>kRamSize || bytes>kRamSize-address)
         throw std::runtime_error("HiP source resource exceeds its RAM allocation");
-    return {ram_access_range(address,bytes),bytes};
+    return address;
+}
+inline std::span<const std::uint8_t> source(unsigned address,std::size_t bytes) {
+    return {ram_access_range(source_address(address,bytes),bytes),bytes};
 }
 template<class T> inline T read(unsigned address) {
     const auto bytes=source(address,sizeof(T));T value;
@@ -56,7 +59,7 @@ inline unsigned first_mesh(unsigned section) {
     // 0x33B888: the high bits of the second span are material flags.
     const auto header=advance(section,16);
     return advance(header,16ull*(2ull+read<std::uint32_t>(header+12)+
-        (read<std::uint32_t>(header+16)&0x7fffu)));
+        (read<std::uint16_t>(header+16)&0x7fffu)));
 }
 inline unsigned next_section(unsigned section) {
     auto at=first_mesh(section);
@@ -68,29 +71,27 @@ inline unsigned next_section(unsigned section) {
 inline std::shared_ptr<const scene_source::WorldGeometry> geometry(
     unsigned descriptor,unsigned shape=0,unsigned part=0,unsigned section=0) {
     descriptor=physical(descriptor);
-    const auto header=read<std::array<std::uint32_t,4>>(descriptor);
-    const auto count=header[3];
+    if(descriptor<16)throw std::runtime_error("HiP source resource exceeds its RAM allocation");
+    const auto [words,flags,count]=read<std::array<std::uint32_t,3>>(advance(descriptor,4));
     if(count>(1u<<20) || count>(kRamSize-16)/64)
         throw std::runtime_error("HiP vertex count is invalid");
-    const auto bytes=16u+64u*count;
-    if(header[1]!=16u*count) {
+    if(words!=16u*count) {
         char message[200];
         std::snprintf(message,sizeof(message),
             "HiP planar geometry extent disagrees with its descriptor: "
             "shape=0x%08x part=0x%08x section=0x%08x descriptor=0x%08x [%08x %08x %08x %08x]",
-            shape,part,section,descriptor,header[0],header[1],header[2],header[3]);
+            shape,part,section,descriptor,read<std::uint32_t>(descriptor),words,flags,count);
         throw std::runtime_error(message);
     }
-    const auto input=source(descriptor,bytes);
+    const auto input=source(advance(descriptor,16),64u*count);
     auto result=std::make_shared<scene_source::WorldGeometry>();
     auto &mesh=*result;
-    std::uint32_t flags;std::memcpy(&flags,input.data()+8,4);
     mesh.count=count;mesh.topology=scene_source::WorldTopology(flags&7u);
     mesh.vertices.resize(count);
     mesh.source_vertices_valid=true;
     for(unsigned i=0;i<count;++i) {
         auto &vertex=mesh.vertices[i];
-        const auto position=input.data()+16+16*i;
+        const auto position=input.data()+16*i;
         std::memcpy(vertex.local.data(),position,16);
         std::memcpy(vertex.normal.data(),position+16*count,16);
         std::memcpy(vertex.uv.data(),position+32*count,8);
@@ -103,8 +104,8 @@ inline std::shared_ptr<const scene_source::WorldGeometry> geometry(
     return result;
 }
 
-// Source records encode material fields with retail numeric selectors. Resolve
-// them here, once, into explicit values; no selector reaches the draw queue.
+// Source records encode material fields with retail numeric selectors.
+// The material reader converts its frozen record into one set of explicit values.
 inline void material_field(scene_source::WorldMaterial &material,unsigned field,std::uint64_t value) {
     using V=scene_source::WorldMaterialValues;
     using C=scene_source::WorldMaterialContext;
@@ -189,8 +190,9 @@ struct MaterialInputs {
         unsigned address{};
         std::uint64_t revision{};
     };
-    // Two selector fields, one indexed chunk, and up to two material records.
-    std::array<Source,5> sources{};
+    // Section and Shape selectors, plus up to two selected material records.
+    std::array<Source,4> sources{};
+    std::shared_ptr<const at1_geometry::WorldResources::InputChange> index_layout;
     std::array<Texture,2> textures{};
     unsigned source_count{},texture_count{};
     std::uint64_t bindings=hip_textures::material_binding_revision;
@@ -199,10 +201,8 @@ struct MaterialInputs {
         if (!revision) throw std::runtime_error("HiP material source lease is unavailable");
         sources[source_count++]={revision,revision->value};
     }
-    template<class SourceType=MaterialInputs>
-    void watch(unsigned address,unsigned bytes,
-            std::span<const std::pair<unsigned,unsigned>> ranges={}) {
-        watch(at1_geometry::world_resources.watch_input<SourceType>(address,bytes,ranges));
+    void watch(unsigned address,unsigned bytes) {
+        watch(at1_geometry::world_resources.watch_input<MaterialInputs>(address,bytes));
     }
     const hip_textures::Material *texture(unsigned address) {
         const auto *binding=hip_textures::material(address);
@@ -210,7 +210,7 @@ struct MaterialInputs {
         return binding;
     }
     bool unchanged() {
-        if (!source_count) return false;
+        if (!source_count || (index_layout && index_layout->pending)) return false;
         for (unsigned i=0;i<source_count;++i) {
             const auto &source=sources[i];
             if (source.revision->value!=source.snapshot) return false;
@@ -237,7 +237,7 @@ inline scene_source::WorldMaterialLease material(unsigned address,
     const auto bytes=16u+unsigned(mode==0 ? values*16 : ((values+1)/2)*16);
     if (inputs) inputs->watch(address,bytes);
     if(!loops && !((tag>>46)&1))return parent;
-    source(address,bytes);
+    source_address(address,bytes);
     const auto *binding=inputs ? inputs->texture(address) : hip_textures::material(address);
     const auto frozen=binding ? std::optional(*binding) : std::nullopt;
     return at1_geometry::world_resources.get_material(address,bytes,
@@ -249,7 +249,7 @@ inline scene_source::WorldMaterialLease material(unsigned address,
 }
 inline scene_source::WorldMaterialLease texture_material(unsigned address,
         MaterialInputs *inputs=nullptr) {
-    address=physical(address);source(address,16);
+    address=source_address(address,16);
     if (inputs) inputs->watch(address,16);
     const auto *binding=inputs ? inputs->texture(address) : hip_textures::material(address);
     const auto frozen=binding ? std::optional(*binding) : std::nullopt;
@@ -261,42 +261,46 @@ inline scene_source::WorldMaterialLease texture_material(unsigned address,
             if(frozen)hip_textures::apply(*frozen,out);
         },{},binding ? binding->revision : 1);
 }
+// A selector needs only the length fields of the traversed records. The
+// bytes between them can belong to independent deferred RAM receipts.
 struct TextureIndex {
-    unsigned bytes{};
-    std::vector<unsigned> records;
-    std::vector<std::pair<unsigned,unsigned>> layout;
+    mutable std::vector<unsigned> records;
+    mutable unsigned next{};
+    mutable std::shared_ptr<at1_geometry::WorldResources::InputChange> layout;
 };
-struct PacketIndexInput {};
-struct PlainIndexInput {};
 struct IndexedTexture {
     unsigned address{};
-    std::shared_ptr<const TextureIndex> index;
+    std::shared_ptr<const at1_geometry::WorldResources::InputChange> layout;
 };
 inline IndexedTexture indexed_texture(unsigned chunk,unsigned index,bool packet) {
     chunk=physical(chunk);
-    if(auto known=at1_geometry::world_resources.find_object<TextureIndex>(chunk,unsigned(packet)))
-        if(index<known->records.size())return {known->records[index],std::move(known)};
-
-    TextureIndex prepared;
-    auto end=advance(chunk,16);
-    for(unsigned i=0;i<=index;++i) {
-        if(i>65535)throw std::runtime_error("HiP texture selector is invalid");
-        prepared.records.push_back(end);
-        prepared.layout.emplace_back(packet ? end : end+16,packet ? 2 : 8);
-        const auto bytes=packet ? 16ull*(1ull+(read<std::uint64_t>(end)&0x7fffu)) :
-            4ull*(8ull+read<std::uint32_t>(end+16)+read<std::uint32_t>(end+20));
-        end=advance(end,bytes);
+    if(chunk<16 || index>65535)throw std::runtime_error("HiP texture selector is invalid");
+    auto &resources=at1_geometry::world_resources;
+    const auto first=advance(chunk,16);
+    const auto header=[&](unsigned record) {return packet ? record : advance(record,16);};
+    const auto width=packet ? 2u : 8u;
+    const auto anchor=header(first);
+    auto table=resources.get_attachment<TextureIndex>(anchor,unsigned(packet)).first;
+    if(!table) {
+        if(!resources.watch_input<TextureIndex>(anchor,width))throw std::runtime_error("Invalid HiP texture index header");
+        table=resources.get_attachment<TextureIndex>(anchor,unsigned(packet)).first;
     }
-    prepared.bytes=end-chunk;
-    const auto bytes=prepared.bytes;
-    const auto table=at1_geometry::world_resources.get_object<TextureIndex>(chunk,bytes,
-        [=]{return source(chunk,bytes);},[&](TextureIndex &out,std::span<const std::uint8_t>) {
-            out=std::move(prepared);
-            at1_geometry::world_resources.geometry_ranges<TextureIndex>(chunk,out.layout,unsigned(packet));
-            return true;
-        },unsigned(packet));
-    if(!table || index>=table->records.size())throw std::runtime_error("HiP texture index is invalid");
-    return {table->records[index],table};
+    if(!table->layout || table->layout->pending) {
+        table->layout=std::make_shared<at1_geometry::WorldResources::InputChange>();
+        table->records.clear();table->next=first;
+    }
+    while(table->records.size()<=index) {
+        const auto record=table->next;
+        const auto at=header(record);
+        if(!resources.watch_input<TextureIndex>(at,width,{},table->layout))
+            throw std::runtime_error("Invalid HiP texture index header");
+        const auto bytes=packet ? 16ull*(1ull+(read<std::uint16_t>(at)&0x7fffu)) :
+            4ull*(8ull+read<std::uint32_t>(at)+read<std::uint32_t>(at+4));
+        const auto end=advance(record,bytes);
+        table->records.push_back(record);
+        table->next=end;
+    }
+    return {table->records[index],table->layout};
 }
 inline constexpr unsigned uv_slots=1024,uv_slot_mask=uv_slots-1;
 struct Mesh {
@@ -358,11 +362,11 @@ struct SectionMaterial {
             if (const auto packets=pointer(state+8)) {
                 auto base=material(section+32,{},&updated);
                 const auto indexed=indexed_texture(packets,selector,true);
-                updated.watch<PacketIndexInput>(packets,indexed.index->bytes,indexed.index->layout);
+                updated.index_layout=indexed.layout;
                 selected=material(indexed.address,std::move(base),&updated);
             } else if (const auto texture=pointer(state+4)) {
                 const auto indexed=indexed_texture(texture,selector,false);
-                updated.watch<PlainIndexInput>(texture,indexed.index->bytes,indexed.index->layout);
+                updated.index_layout=indexed.layout;
                 selected=texture_material(indexed.address,&updated);
             }
         }
@@ -382,6 +386,7 @@ struct PartMaterials {
 };
 inline constexpr std::size_t model_batch_limit=at1_geometry::WorldModelMeshes::capacity;
 struct Part {
+    at1_geometry::WorldResources::SparseInput input;
     std::vector<Mesh> meshes;
     std::shared_ptr<const scene_source::WorldNormalPrefixPlan> normal_plan;
     // Publish just the mesh block a Shape invocation references. Queued draws
@@ -867,16 +872,15 @@ inline ScrollChannel &bind_scroll_channel(unsigned address) {
     if(auto *channel=scroll_channel(address))return *channel;
     auto revision=at1_geometry::world_resources.watch_input<ScrollChannel>(address,16);
     if(!revision)throw std::runtime_error("HiP scroll coefficient is outside its resource");
-    const auto value=uv_word(source(address,16).data());
+    const auto value=read<UvWord>(address);
     return scroll_channels.emplace(address,ScrollChannel{std::move(revision),value}).first->second;
 }
 inline scene_source::Vector coefficient_value(unsigned address) {
-    auto value=read<std::array<std::uint32_t,4>>(address);
     if(const auto *channel=scroll_channel(address)) {
-        value[0]=channel->offset[0];
-        value[1]=channel->offset[1];
+        const auto tail=read<UvWord>(advance(address,8));
+        return std::bit_cast<scene_source::Vector>(std::array{channel->offset[0],channel->offset[1],tail[0],tail[1]});
     }
-    return std::bit_cast<scene_source::Vector>(value);
+    return read<scene_source::Vector>(address);
 }
 inline void seed_shape_coefficients(unsigned address,const Reg128 &seed) {
     address=physical(address);
@@ -912,7 +916,7 @@ inline std::shared_ptr<const ScrollLayout> model_scroll_layout(unsigned file) {
             if(section>=end || end-section<48)
                 throw std::runtime_error("HiP scroll section exceeds the part");
             if(read<std::uint32_t>(section+28)) {
-                const auto address=advance(section,16ull*(3ull+(read<std::uint32_t>(section+32)&0x7fffu)));
+                const auto address=advance(section,16ull*(3ull+(read<std::uint16_t>(section+32)&0x7fffu)));
                 if(address>end || end-address<16)
                     throw std::runtime_error("HiP scroll coefficient exceeds the section");
                 channels.push_back(address);
@@ -1237,7 +1241,7 @@ inline std::pair<unsigned,unsigned> section_coefficients(unsigned section,unsign
     const auto count=read<std::uint32_t>(section+28);
     if(!count)return {};
     if(count>4)throw std::runtime_error("HiP section coefficients exceed source Common slots");
-    const auto address=advance(section,16ull*(3ull+(read<std::uint32_t>(section+32)&0x7fffu)));
+    const auto address=advance(section,16ull*(3ull+(read<std::uint16_t>(section+32)&0x7fffu)));
     if(address>end || end-address<16u*count)throw std::runtime_error("HiP coefficients exceed their part");
     return {address,count};
 }
@@ -1262,7 +1266,8 @@ inline std::shared_ptr<const Part> prepare_part(unsigned state,unsigned index) {
     if(part!=block(shape_address,index))
         throw std::runtime_error("HiP part has no native source ownership");
     const auto bytes=next_record(part)-part;
-    const auto build=[=](Part &out,const std::shared_ptr<const Part> &previous,const auto &unchanged) {
+    const auto build=[=](Part &out,const std::shared_ptr<const Part> &previous,const auto &unchanged,
+                         std::vector<std::pair<std::uint32_t,unsigned>> &ranges) {
             out.lifetime=ordered ? shape->second.lifetime : at1_geometry::world_resources.lifetime(part);
             const auto owns=[&](unsigned at,std::uint64_t size) {
                 if(at<part || at-part>bytes || size>bytes-(at-part))
@@ -1272,8 +1277,10 @@ inline std::shared_ptr<const Part> prepare_part(unsigned state,unsigned index) {
             bool same_prefix=previous && previous->normal_plan;
             std::array<scene_source::WorldGeometry::GuardRef,2> guard_previous{};
             unsigned guard_count=0;
-            std::vector<std::pair<std::uint32_t,unsigned>> ranges;
-            if(!ordered)ranges.emplace_back(part,16);
+            if(!ordered) {
+                ranges.emplace_back(part+4,4);
+                ranges.emplace_back(part+12,4);
+            }
             unsigned buffer=0,ordinal=0,output_offset=0;
             auto input_words=std::make_shared<UvWords>();
             auto section=advance(part,16);
@@ -1307,11 +1314,11 @@ inline std::shared_ptr<const Part> prepare_part(unsigned state,unsigned index) {
                             const auto found=std::lower_bound(previous->authored.begin(),previous->authored.end(),descriptor,
                                 [](const auto &entry,unsigned address){return entry.first<address;});
                             if(found!=previous->authored.end() && found->first==descriptor &&
-                               unchanged(descriptor-part,16+64*found->second->count))authored=found->second;
+                               unchanged(descriptor+4-part,12+64*found->second->count))authored=found->second;
                         }
                         if(!authored)authored=geometry(descriptor,shape_address,part,section);
                         out.authored.emplace_back(descriptor,authored);
-                        ranges.emplace_back(descriptor,16+64*authored->count);
+                        ranges.emplace_back(descriptor+4,12+64*authored->count);
                     }
                     const auto logical_count=ordered_section ? unsigned(ordered_section->logical_count()) : authored->count;
                     const auto flags=ordered_section ? ordered_section->flags : read<std::uint32_t>(descriptor+8);
@@ -1429,7 +1436,6 @@ inline std::shared_ptr<const Part> prepare_part(unsigned state,unsigned index) {
                 out.uv=previous->uv;
                 out.materials=previous->materials;
             } else out.uv=std::make_shared<Part::UvPlans>();
-            if(!ordered)at1_geometry::world_resources.geometry_ranges<Part>(part,std::move(ranges),context);
             return true;
         };
     std::shared_ptr<const Part> result;
@@ -1437,14 +1443,12 @@ inline std::shared_ptr<const Part> prepare_part(unsigned state,unsigned index) {
         auto next=std::make_shared<Part>();
         // Ordered vertices were captured by admit_ordered_shape. Validating
         // offsets against the declared extent does not observe those RAM bytes.
-        build(*next,prepared->part,[](auto,auto){return false;});
+        std::vector<std::pair<std::uint32_t,unsigned>> ranges;
+        build(*next,prepared->part,[](auto,auto){return false;},ranges);
         *prepared={ordered->revision,next};
         result=std::move(next);
     } else {
-        result=at1_geometry::world_resources.get_object<Part>(part,bytes,[=]{return source(part,bytes);},
-            [&](Part &out,std::span<const std::uint8_t>,const auto &previous,const auto &unchanged) {
-                return build(out,previous,unchanged);
-            },context);
+        result=at1_geometry::world_resources.get_sparse_object<Part>(part,bytes,source,build,context);
     }
     if(!result)throw std::runtime_error("HiP source part failed preparation");
     return result;
@@ -1534,18 +1538,17 @@ struct ModelHierarchy {
     std::vector<ModelNode> nodes;
 };
 inline std::shared_ptr<const ModelHierarchy> model_hierarchy(unsigned address) {
-    if(const auto known=at1_geometry::world_resources.find_object<ModelHierarchy>(address))return known;
-    const auto header=source(address,16);
-    const auto hierarchy=at1_geometry::world_resources.get_object<ModelHierarchy>(address,16,
-        [=]{return header;},[=](ModelHierarchy &out,std::span<const std::uint8_t> input) {
+    address=source_address(address,16);
+    const auto count_at=address+12;
+    const auto hierarchy=at1_geometry::world_resources.get_object<ModelHierarchy>(count_at,4,
+        [=]{return source(count_at,4);},[=](ModelHierarchy &out,std::span<const std::uint8_t> input) {
             // The original Shape loop compares the Clip count as signed.
             std::int32_t authored_count;
-            std::memcpy(&authored_count,input.data()+12,sizeof(authored_count));
+            std::memcpy(&authored_count,input.data(),sizeof(authored_count));
             const auto count=unsigned(std::max(0,authored_count));
             advance(address,16ull+144ull*count);
             out.nodes.reserve(count);
             for(unsigned i=0;i<count;++i)out.nodes.emplace_back(address+16+144*i,4*i);
-            at1_geometry::world_resources.geometry_ranges<ModelHierarchy>(address,{{address+12,4}});
             return true;
         });
     if(!hierarchy)throw std::runtime_error("HiP Clip hierarchy is invalid");
@@ -1717,27 +1720,43 @@ private:
         const auto *bytes=static_cast<const std::uint8_t *>(data);
         for(unsigned i=0;i<count;++i)inline_words_[(at+i)&uv_slot_mask]=uv_word(bytes+16*i);
     }
+    void write_guest(unsigned at,unsigned address,unsigned count) {
+        address=source_address(address,16u*count);
+        if(!deferred_ram::pending.load(std::memory_order_relaxed)) {
+            write_words(at,ram_access_range(address,16u*count),count);
+            return;
+        }
+        // Each source qword supplies XY only. A capture in ZW is unrelated.
+        for(unsigned i=0;i<count;++i)inline_words_[(at+i)&uv_slot_mask]=read<UvWord>(address+16*i);
+    }
 public:
     void words(unsigned at,const void *data,unsigned count) {
         assign(at,count,{});
         write_words(at,data,count);
     }
+    void guest_words(unsigned at,unsigned address,unsigned count) {
+        assign(at,count,{});
+        write_guest(at,address,count);
+    }
     struct CommonWords {
         std::array<UvWord,8> camera;
         UvWord eye, clip, color;
     };
-    void common(unsigned address,const std::uint8_t *data,const CommonWords *model=nullptr) {
+    void common(unsigned address,const CommonWords *model=nullptr) {
         assign(16,52,{});
         if(model) {
             std::copy(model->camera.begin(),model->camera.end(),inline_words_.begin()+16);
-            write_words(24,data+128,4);
-            write_words(29,data+208,1);
+            write_guest(24,address+128,4);
+            write_guest(29,address+208,1);
             inline_words_[30]=model->clip;
             inline_words_[31]=model->color;
-            write_words(32,data+256,36);
-        } else write_words(16,data,52);
+            write_guest(32,address+256,36);
+        } else {
+            write_guest(16,address,12);
+            write_guest(29,address+208,39);
+        }
         // The eye parameter interpolates. Other Common words remain discrete.
-        const auto eye=model ? model->eye : uv_word(data+192);
+        const auto eye=model ? model->eye : read<UvWord>(address+192);
         literal(28,eye,true,address+192);
     }
     void words(unsigned at,std::span<const UvWord> values) {
@@ -1904,7 +1923,7 @@ inline void source_state(state::Stream &stream) {
         binding.blend_animation={};
         binding.epoch=scene_source::world_epoch.load(std::memory_order_acquire);
         if(binding.program)(void)program_index(binding.program);
-        if(binding.common)source(binding.common,832);
+        if(binding.common)source_address(binding.common,832);
     }
 }
 inline void binding_epoch() {
@@ -1925,7 +1944,7 @@ inline void bind_lights(const scene_source::Matrix &normal) {
     binding.lights_known=true;
 }
 inline void bind_micro(unsigned state,bool publish=true) {
-    state=physical(state);source(state,56);
+    state=source_address(state,56);
     binding_epoch();
     auto selected=read<std::int32_t>(state+32);
     const auto count=read<std::uint32_t>(state+52);
@@ -1941,8 +1960,7 @@ inline void bind_micro(unsigned state,bool publish=true) {
             binding.uv.literal(8,binding.headers[0]);binding.uv.literal(9,binding.headers[1]);
         }
     }
-    binding.common=pointer(state+44);
-    const auto *common=source(binding.common,832).data();
+    binding.common=source_address(pointer(state+44),832);
     for(unsigned i=0;i<4;++i)binding.coefficients[i]=binding.common+128+16*i;
     if(publish) {
         if(const auto *model=at1_model_collection::registry.model_for_common(binding.common)) {
@@ -1953,8 +1971,8 @@ inline void bind_micro(unsigned state,bool publish=true) {
                 words.camera[column]=uv_word(model->camera.combined[column].data());
                 words.camera[column+4]=uv_word(model->camera.view[column].data());
             }
-            binding.uv.common(binding.common,common,&words);
-        } else binding.uv.common(binding.common,common);
+            binding.uv.common(binding.common,&words);
+        } else binding.uv.common(binding.common);
     }
 }
 inline void author_part(Cpu &c) {
@@ -2007,7 +2025,7 @@ inline bool recover_binding(unsigned node,unsigned target,unsigned depth=0) {
     // same ordered source graph; never execute callbacks or rebuild packets.
     if(!node)return false;
     if(depth>=128)throw std::runtime_error("HiP source graph exceeds its nesting bound");
-    source(node,32);
+    source_address(node,32);
     if(read<std::uint8_t>(node+3)&16u)return false;
     if(node==target)return true;
     const auto callback=pointer(node+8),state=pointer(node+24);
@@ -2249,7 +2267,7 @@ inline void draw(Cpu &c,unsigned state) {
         const auto record=node.record;
         const auto &transform=transforms->at(index);
         binding.uv.words(0,&transform,8);
-        binding.uv.words(10,source(state+16,32).data(),2);
+        binding.uv.guest_words(10,state+16,2);
         bind_lights(transform.normal);
         const auto part=prepare_part(state,unsigned(selected));
         auto coefficients=binding.coefficients;

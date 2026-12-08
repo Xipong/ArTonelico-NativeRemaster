@@ -2442,7 +2442,7 @@ struct FrameLog {
             const double ee_delta_ms = last_ee_ms > 0 && ee_ms >= last_ee_ms ? ee_ms - last_ee_ms : -1;
             std::fprintf(file, "%llu %.2f %.2f %.2f %.2f %llu %.0f %.3f\n", static_cast<unsigned long long>(source),
                          static_cast<double>(now - last_counter) * 1000.0 / static_cast<double>(SDL_GetPerformanceFrequency()), (cpu - last_cpu) * 1000.0,
-                         wait_window_ms, wait_sound_ms, static_cast<unsigned long long>(prims - last_prims), queued_ms, ee_delta_ms);
+                         wait_window_ms, wait_sound_ms, static_cast<unsigned long long>(prims >= last_prims ? prims - last_prims : 0), queued_ms, ee_delta_ms);
         }
         last_counter = now;
         last_cpu = cpu;

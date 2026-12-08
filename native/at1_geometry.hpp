@@ -528,11 +528,6 @@ public:
             }
         }
     }
-    template<class T> void geometry_ranges(std::uint32_t source,
-            std::vector<std::pair<std::uint32_t,unsigned>> ranges,std::uint64_t context=0) {
-        if(auto *entry=find(ram_address::offset(source)))
-            if(auto *view=entry->find(key<T>(context)))view->geometry_ranges=std::move(ranges);
-    }
     void release(std::uint32_t address,unsigned bytes) noexcept {
         if(epoch_!=world_epoch.load(std::memory_order_acquire))clear();
         const auto begin=ram_address::offset(address);
@@ -649,22 +644,69 @@ public:
             view.mark_clean();return std::static_pointer_cast<const T>(view.object);
         }
         auto value=std::make_shared<T>();
-        const auto previous=std::static_pointer_cast<const T>(view.object);
-        // A native parent may own several decoded children. Its one source
-        // snapshot and dirty interval certify their unchanged subranges;
-        // children do not need independent RAM subscriptions or mirrors.
-        const auto unchanged=[&](std::size_t offset,std::size_t size) {
-            if(offset>input.size() || size>input.size()-offset ||
-               offset>view.source.size() || size>view.source.size()-offset)return false;
-            const auto first=std::max(offset,std::size_t(view.dirty_first));
-            const auto last=std::min(offset+size,std::size_t(view.dirty_last));
-            return first>=last || !std::memcmp(input.data()+first,view.source.data()+first,last-first);
-        };
-        if constexpr(requires {decode(*value,input,previous,unchanged);}) {
-            if(!decode(*value,input,previous,unchanged))return {};
-        } else if(!decode(*value,input))return {};
+        if(!decode(*value,input))return {};
         view.source.assign(input.begin(),input.end());view.object=value;view.mark_clean();
         return value;
+    }
+    struct SparseInput {
+        unsigned extent{};
+        std::vector<unsigned> offsets;
+    };
+    // Compound records can contain other owners' data, including unresolved
+    // guest capture bytes. Keep a packed witness of only the named inputs.
+    template<class T,class Read,class Build>
+    std::shared_ptr<const T> get_sparse_object(std::uint32_t source,unsigned bytes,Read read,Build build,
+                                               std::uint64_t context) {
+        source=ram_address::offset(source);
+        const auto [view,_]=source_view(source,bytes,key<T>(context));
+        if(!view)return {};
+        const auto previous=std::static_pointer_cast<const T>(view->object);
+        if(previous && !view->dirty())return previous;
+        const auto &prior=view->geometry_ranges;
+        const auto equal=[&](std::size_t i,unsigned start,unsigned end) {
+            start=std::max(start,source+view->dirty_first);
+            end=std::min(end,source+view->dirty_last);
+            if(start>=end)return true;
+            const auto prior_offset=previous->input.offsets[i]+(start-prior[i].first);
+            const auto current=read(start,end-start);
+            return current.size()==end-start &&
+                std::memcmp(current.data(),view->source.data()+prior_offset,current.size())==0;
+        };
+        if(previous && previous->input.extent==bytes) {
+            std::size_t i=0;
+            while(i<prior.size() && equal(i,prior[i].first,prior[i].first+prior[i].second))++i;
+            if(i==prior.size()) {view->mark_clean();return previous;}
+        }
+        const auto unchanged=[&](unsigned offset,unsigned length) {
+            if(!previous || offset>bytes || length>bytes-offset)return false;
+            const auto first=source+offset,end=first+length;
+            const auto it=std::lower_bound(prior.begin(),prior.end(),first,
+                [](const auto &range,unsigned at){return range.first+range.second<=at;});
+            return it!=prior.end() && it->first<=first && end<=it->first+it->second &&
+                equal(std::size_t(it-prior.begin()),first,end);
+        };
+        auto next=std::make_shared<T>();
+        decltype(view->geometry_ranges) ranges;
+        if(!build(*next,previous,unchanged,ranges))return {};
+        std::vector<std::uint8_t> snapshot;
+        next->input.extent=bytes;
+        next->input.offsets.reserve(ranges.size());
+        unsigned end=source,total=0;
+        for(const auto &[at,count]:ranges) {
+            if(at<end || at>source+bytes || count>source+bytes-at)
+                throw std::logic_error("Invalid sparse source range");
+            next->input.offsets.push_back(total);
+            total+=count;end=at+count;
+        }
+        snapshot.reserve(total);
+        for(const auto &[at,count]:ranges) {
+            const auto current=read(at,count);
+            if(current.size()!=count)return {};
+            snapshot.insert(snapshot.end(),current.begin(),current.end());
+        }
+        view->geometry_ranges=std::move(ranges);view->source=std::move(snapshot);
+        view->object=next;view->mark_clean();
+        return next;
     }
     template<class Read,class Decode>
     scene_source::WorldMaterialLease get_material(
