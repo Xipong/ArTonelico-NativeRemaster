@@ -234,7 +234,7 @@ FrameWidth frame_width;
 void require(bool yes,const char *why) {if(!yes)throw std::runtime_error(why);}
 bool span(std::uint32_t a,std::size_t n) {return a>=0x100000 && n<=kRamSize && a<=kRamSize-n;}
 bool equal(std::uint32_t a,std::span<const std::uint8_t> b) {
-    return span(a,b.size()) && std::equal(b.begin(),b.end(),g_ram+a);
+    return span(a,b.size()) && std::equal(b.begin(),b.end(),PS2_RAM+a);
 }
 std::uint32_t word(std::span<const std::uint8_t> b,std::size_t p) {
     require(p<=b.size()&&b.size()-p>=4,"truncated name package/ELF");
@@ -265,7 +265,7 @@ char32_t scalar(std::uint16_t pair) {
 bool resident() {
     namespace revision=source_memory_revision;
     static revision::CachedCheck proof;
-    const bool immutable=proof.matches(revision::revision(g_ram,revision::Proof::speaker_name),[]{
+    const bool immutable=proof.matches(revision::revision(ram_identity(),revision::Proof::speaker_name),[]{
         for(const auto &w:words)if(ld32(w[0])!=w[1])return false;
         for(const auto &row:state.rows)
             if((row.source && !equal(row.source,row.original)) || !equal(sprite+(row.id-1)*20,row.image))return false;

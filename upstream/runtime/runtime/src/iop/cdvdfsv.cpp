@@ -40,14 +40,14 @@ std::uint32_t iop_sectors(std::uint32_t dst, std::uint32_t count) {
 std::string ee_text(std::uint32_t a, std::size_t limit) {
     std::string s;
     for (std::size_t i = 0; i < limit; ++i) {
-        const char ch = static_cast<char>(ps2::g_ram[(a + i) & (ps2::kRamSize - 1)]);
+        const char ch = static_cast<char>(ps2::ram_access_all()[(a + i) & (ps2::kRamSize - 1)]);
         if (!ch) break;
         s += ch;
     }
     return s;
 }
 
-std::uint32_t ee32(std::uint32_t a) { return load<std::uint32_t>(ps2::g_ram + (a & (ps2::kRamSize - 1))); }
+std::uint32_t ee32(std::uint32_t a) { return load<std::uint32_t>(ps2::ram_access_all() + (a & (ps2::kRamSize - 1))); }
 void set_ee32(std::uint32_t a, std::uint32_t v) { store_ram<std::uint32_t>(a & (ps2::kRamSize - 1), v); }
 
 std::uint8_t bcd(int v) { return static_cast<std::uint8_t>(((v / 10) << 4) | (v % 10)); }

@@ -34,6 +34,7 @@ RUNTIME = CORE + (
     "tests/test_component_disc_reader.py::test_refuses_filesystem_redirects",
     "tests/test_native_file_io.py",
     "tests/runtime/test_graphics_sync.py",
+    "tests/runtime/test_deferred_ram_access.py",
     "tests/runtime/test_native_state_layout.py::test_state_restore_and_rollback_timeline_without_retail_package",
     "tests/runtime/test_native_movie_subtitles.py",
     "tests/rendering/textures/test_native_image_resources.py",

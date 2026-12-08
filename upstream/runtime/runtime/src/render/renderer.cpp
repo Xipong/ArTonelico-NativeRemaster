@@ -1611,7 +1611,7 @@ Delivery consume_world_geometry(const queue::Header &header,[[maybe_unused]] con
 // Capture publication and guest-byte observation are separate obligations.
 // The ordered marker retains the request even if its source owner no longer
 // holds a receipt. A partially recorded capture keeps the selected raster.
-struct NativeCaptureRequest {
+struct NativeCaptureRequest final : ::at1::display_resources::CaptureReceipt {
     explicit NativeCaptureRequest(const ::at1::display_resources::CaptureSpan &span):source(span) {}
     const ::at1::display_resources::CaptureSpan source;
     std::uint64_t position{}; // EE publication frontier, not the later join position
@@ -1621,18 +1621,21 @@ struct NativeCaptureRequest {
     std::atomic<std::uint32_t> done{};
     std::exception_ptr error;
 
-    void await() const {
-        // The atomic wait is on a receipt independently owned by both sides.
-        // No address in the serialized bus payload depends on EE stack life.
-        for(auto state=done.load(std::memory_order_acquire);!state;state=done.load(std::memory_order_acquire))
-            done.wait(state,std::memory_order_acquire);
+    ::at1::display_resources::CapturedTiles await() const override {
+        if(auto state=done.load(std::memory_order_acquire);!state) {
+            const hitch_history::Scope capture("capture-source-wait","ee",frame_count(),source.first_tile,source.count);
+            do {
+                done.wait(state,std::memory_order_acquire);
+                state=done.load(std::memory_order_acquire);
+            } while(!state);
+        }
         if(error)std::rethrow_exception(error);
+        return result;
     }
 };
 
 std::shared_ptr<NativeCaptureRequest> publish_native_capture(const ::at1::display_resources::CaptureSpan &source) {
     auto request=std::make_shared<NativeCaptureRequest>(source);
-    // Set the immutable frontier before the marker can become visible.
     const auto receipt=reserve_fifo_payload({queue::kNativeCapture,0,0},request);
     auto &ring=queue::render();
     request->position=ring.producer_position();
@@ -1640,63 +1643,88 @@ std::shared_ptr<NativeCaptureRequest> publish_native_capture(const ::at1::displa
     ring.flush();
     return request;
 }
-// Only consecutive spans of this guest capture may share an ordered answer.
-// Screen/world writes and resets pass through the FIFO, including held posts.
-// Resize or render-owner reset independently revokes the sampled layout.
+
+// A continuation is a consumer-owned observation. Even if EE publishes all
+// tile spans before any rendering, adjacent markers can reuse the same
+// immutable suffix. Every intervening logical command or layout change
+// separates the two observations, including held work and source seals.
 struct CaptureContinuation {
     std::uint64_t position{},layout{};
     std::weak_ptr<const ::at1::display_resources::DisplayResources> resources;
     ::at1::display_resources::SurfaceId color;
     unsigned next_tile{};
-    std::size_t next_offset{}; // byte offset within this version's mapped suffix
+    std::size_t next_offset{};
     std::weak_ptr<const ::at1::display_resources::CapturePixels> pixels;
     std::weak_ptr<const gpu::hw::CapturedSceneColor> raster;
+
+    bool reuse(NativeCaptureRequest &request,std::uint64_t current_layout) const {
+        const auto &source=request.source;
+        if(!source.first_tile || source.first_tile!=next_tile ||
+           source.color!=color || source.resources!=resources.lock() ||
+           request.position!=position+1 || current_layout!=layout)return false;
+        const auto storage=pixels.lock();
+        const auto image=source.retain_raster ? raster.lock() : nullptr;
+        if(!storage || (source.retain_raster && !image))return false;
+        request.layout=current_layout;
+        request.result={storage,image,next_offset,source.count*::at1::backdrop::tile_bytes};
+        return true;
+    }
+    void remember(const NativeCaptureRequest &request) {
+        const auto next=request.source.first_tile+request.source.count;
+        if(next>=::at1::backdrop::tile_count || !request.result.storage) {
+            *this={};
+            return;
+        }
+        *this={request.position,request.layout,request.source.resources,request.source.color,next,
+            request.result.offset+request.result.length,request.result.storage,request.result.raster};
+    }
 };
-::at1::display_resources::CapturedTiles capture_native_color(const ::at1::display_resources::CaptureSpan &source) {
+
+std::shared_ptr<const ::at1::display_resources::CaptureReceipt>
+issue_native_capture(const ::at1::display_resources::CaptureSpan &source) {
     if(!gpu_on() || !source.valid())return {};
-    if(!queue::active())return gpu::capture_span(source);
+    if(!queue::active()) {
+        struct Ready final : ::at1::display_resources::CaptureReceipt {
+            ::at1::display_resources::CapturedTiles value;
+            explicit Ready(::at1::display_resources::CapturedTiles result):value(std::move(result)) {}
+            ::at1::display_resources::CapturedTiles await() const override {return value;}
+        };
+        return std::make_shared<Ready>(gpu::capture_span(source));
+    }
     if(queue::role()!=queue::Role::Emulation)return {};
     finish_field_placements();
-    auto &ring=queue::render();
-    static CaptureContinuation last; // EE owner; no resource lifetime extends past its render owner.
-    const auto next_tile=source.first_tile+source.count;
-    if(source.first_tile && source.first_tile==last.next_tile && source.color==last.color &&
-       source.resources==last.resources.lock() && ring.producer_position()==last.position &&
-       authored_scene::layout.load(std::memory_order_acquire)==last.layout) {
-        const auto pixels=last.pixels.lock();
-        const auto raster=source.retain_raster ? last.raster.lock() : nullptr;
-        if(pixels && (!source.retain_raster || raster)) {
-            const auto bytes=source.count*::at1::backdrop::tile_bytes;
-            const auto offset=last.next_offset;
-            last.next_tile=next_tile;
-            last.next_offset+=bytes;
-            return {pixels,raster,offset,bytes};
-        }
-    }
-    last={};
-    const hitch_history::Scope capture("capture-source-wait","ee",frame_count(),source.first_tile,source.count);
-    auto request=publish_native_capture(source);
-    // The guest still requires exact RGB24 RAM bytes now. Keep the join until
-    // every guest RAM reader/writer has a deferred-materialization contract.
-    request->await();
-    if(next_tile<::at1::backdrop::tile_count && request->result.storage)
-        last={request->position,request->layout,source.resources,source.color,next_tile,
-              request->result.offset+request->result.length,request->result.storage,request->result.raster};
-    return std::move(request->result);
+    return publish_native_capture(source);
+}
+
+// Synchronous API for explicit observers and single-threaded fixtures.
+::at1::display_resources::CapturedTiles capture_native_color(const ::at1::display_resources::CaptureSpan &source) {
+    const auto request=issue_native_capture(source);
+    if(!request)return {};
+    return request->await();
 }
 gpu::SourceProgress consume_native_capture(const queue::Header &header,SourceDeadline deadline) {
     if(header.bytes || header.arg1)throw std::logic_error("invalid native capture marker");
     auto &slot=queue::render().front_operand<FifoPayload>();
     auto request=std::get<std::shared_ptr<NativeCaptureRequest>>(slot);
     if(!request)throw std::logic_error("missing native capture owner");
+    static CaptureContinuation last; // render owner only
     try {
         if(header.arg0)throw std::logic_error("native capture overtook an unfinished transfer");
         if(gpu_on()) {
-            if(!request->layout)request->layout=authored_scene::layout.load(std::memory_order_acquire);
-            const auto progress=gpu::capture_span_until(request->source,request->selected,request->result,deadline);
-            if(progress!=gpu::SourceProgress::complete)return progress;
+            const auto layout=authored_scene::layout.load(std::memory_order_acquire);
+            if(!request->layout && last.reuse(*request,layout)) {
+                // Same ordered source, no new GPU work or EE join.
+            } else {
+                if(!request->layout)request->layout=layout;
+                const auto progress=gpu::capture_span_until(request->source,request->selected,request->result,deadline);
+                if(progress!=gpu::SourceProgress::complete)return progress;
+            }
         }
-    } catch(...) {request->error=std::current_exception();}
+        last.remember(*request);
+    } catch(...) {
+        last={};
+        request->error=std::current_exception();
+    }
     slot.emplace<std::monostate>();
     request->done.store(1,std::memory_order_release);
     request->done.notify_all();
@@ -2339,6 +2367,7 @@ static void init_for_window([[maybe_unused]] const WindowTarget *target) {
     ::at1::display_resources::consumer.store(submit_native_display,std::memory_order_release);
     ::at1::surface_resources::consumer.store(submit_native_surface,std::memory_order_release);
     at1_native_capture_source::capture.store(capture_native_color,std::memory_order_release);
+    at1_native_capture_source::issue.store(issue_native_capture,std::memory_order_release);
     at1::native_ui::install(submit_native_ui, at1_system_menu::rasterize_pc_glyph);
     at1::dialogue_scene::source_now.store(+[]()->std::uint64_t {
         const auto frame=frame_count();return !g_options.widescreen || frame==UINT64_MAX?0:frame+1;

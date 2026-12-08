@@ -12,6 +12,8 @@ struct CaptureGuard { unsigned address;std::span<const std::uint8_t> bytes; };
 struct CaptureBinding { std::span<const CaptureGuard> guards; };
 using Capture=::at1::display_resources::CapturedTiles (*)(const ::at1::display_resources::CaptureSpan &);
 inline std::atomic<Capture> capture{};
+using Issue=std::shared_ptr<const ::at1::display_resources::CaptureReceipt> (*)(const ::at1::display_resources::CaptureSpan &);
+inline std::atomic<Issue> issue{};
 
 inline bool capture_source_matches(const CaptureBinding &binding) {
     static source_memory_revision::CachedCheck check;
@@ -20,12 +22,12 @@ inline bool capture_source_matches(const CaptureBinding &binding) {
     if(identity!=binding.guards.data() || count!=binding.guards.size()) {
         check={};identity=binding.guards.data();count=binding.guards.size();
     }
-    return check.matches(source_memory_revision::revision(PS2_RAM,source_memory_revision::Proof::native_capture),[&] {
+    return check.matches(source_memory_revision::revision(ram_identity(),source_memory_revision::Proof::native_capture),[&] {
         if(binding.guards.empty())return false;
         for(const auto &guard:binding.guards)
             if(guard.bytes.empty() || !source_memory_revision::covers_code(
                 source_memory_revision::Proof::native_capture,guard.address,guard.bytes.size()) ||
-                std::memcmp(PS2_RAM+guard.address,guard.bytes.data(),guard.bytes.size()))return false;
+                std::memcmp(ram_access_range(guard.address,guard.bytes.size()),guard.bytes.data(),guard.bytes.size()))return false;
         return true;
     });
 }
@@ -75,16 +77,33 @@ inline void capture_native_span(Cpu &c,const CaptureBinding &binding) {
     const auto caller=ld64(sp+168);
     const bool menu=caller==0x2bef84 || caller==0x2cdcf8;
     const ::at1::display_resources::CaptureSpan request{resources,resources->colors[bank],first,count,true};
-    const auto consumer=capture.load(std::memory_order_acquire);
-    if(!request.valid() || !consumer)throw std::runtime_error("native capture was not accepted");
-    const auto result=consumer(request);
-    const auto bytes=result.rgb();
-    if(bytes.size()!=count*tile_bytes)throw std::runtime_error("native capture was not accepted");
-    if(!first)at1_backdrop_source::end_current_capture();
-    at1_backdrop_source::backdrop_capture.append(request,base,result,menu);
-    // The entire span completed on the same EE slice. Publish the ordered
-    // RAM write once, including every registered page that it intersects.
-    copy_to_ram(destination,bytes.data(),bytes.size());
+    if(!request.valid())throw std::runtime_error("native capture was not accepted");
+    if(const auto publish=issue.load(std::memory_order_acquire)) {
+        auto receipt=publish(request);
+        if(!receipt)throw std::runtime_error("native capture was not accepted");
+        // Preserve the guest write at its original logical source boundary.
+        // No await here: unrelated instructions and scheduler events may
+        // continue. The first overlapping RAM observation resolves it.
+        defer_ram_write(destination,count*tile_bytes,
+            [request,base,menu,receipt=std::move(receipt)](std::uint8_t *output) {
+                const auto result=receipt->await();
+                const auto bytes=result.rgb();
+                if(bytes.size()!=request.count*tile_bytes)
+                    throw std::runtime_error("native capture was not accepted");
+                if(!request.first_tile)at1_backdrop_source::finish_current_capture();
+                at1_backdrop_source::backdrop_capture.append(request,base,result,menu);
+                std::memcpy(output,bytes.data(),bytes.size());
+            });
+    } else {
+        const auto consumer=capture.load(std::memory_order_acquire);
+        if(!consumer)throw std::runtime_error("native capture was not accepted");
+        const auto result=consumer(request);
+        const auto bytes=result.rgb();
+        if(bytes.size()!=count*tile_bytes)throw std::runtime_error("native capture was not accepted");
+        if(!first)at1_backdrop_source::end_current_capture();
+        at1_backdrop_source::backdrop_capture.append(request,base,result,menu);
+        copy_to_ram(destination,bytes.data(),bytes.size());
+    }
 
     // Only the loop registers and the successful SDK return are live here.
     const auto last=first+count-1;

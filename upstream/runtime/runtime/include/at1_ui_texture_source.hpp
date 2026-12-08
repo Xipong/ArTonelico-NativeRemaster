@@ -29,7 +29,7 @@ inline bool source_matches(Writer writer=Writer::sprite) noexcept {
     if(index>=std::size(sources))return false;
     const auto source=sources[index];
     static std::array<source_memory_revision::CachedCheck,std::size(sources)> checks;
-    return checks[index].matches(source_memory_revision::revision(PS2_RAM,source.proof),[source] {
+    return checks[index].matches(source_memory_revision::revision(ram_identity(),source.proof),[source] {
         unsigned hash=2166136261u;
         for (unsigned i=0;i<source.bytes;++i) hash=(hash^PS2_RAM[source.first+i])*16777619u;
         if(source.proof==source_memory_revision::Proof::ui_quad_texture) {

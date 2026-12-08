@@ -57,7 +57,7 @@ std::uint32_t fit_ee(const char *what, std::uint32_t ee, std::uint32_t size) {
 std::string ee_text(std::uint32_t a, std::size_t limit = 4096) {
     std::string s;
     for (std::size_t i = 0; i < limit; ++i) {
-        const char ch = static_cast<char>(g_ram[(a + i) & (kRamSize - 1)]);
+        const char ch = static_cast<char>(PS2_RAM[(a + i) & (kRamSize - 1)]);
         if (!ch) break;
         s += ch;
     }
@@ -66,7 +66,7 @@ std::string ee_text(std::uint32_t a, std::size_t limit = 4096) {
 
 std::string ee_bytes(std::uint32_t a, std::size_t n) {
     std::string s(n, '\0');
-    for (std::size_t i = 0; i < n; ++i) s[i] = static_cast<char>(g_ram[(a + i) & (kRamSize - 1)]);
+    for (std::size_t i = 0; i < n; ++i) s[i] = static_cast<char>(PS2_RAM[(a + i) & (kRamSize - 1)]);
     return s;
 }
 
@@ -289,7 +289,7 @@ std::uint64_t g_ee_dma_done = 0;
 // (destination 0) and dropped the command.
 std::uint8_t *ee_ptr(std::uint32_t a) {
     if ((a >> 14) == (kScratchpadBase >> 14)) return g_spr + (a & (kScratchpadSize - 1));
-    return g_ram + (a & (kRamSize - 1));
+    return PS2_RAM + (a & (kRamSize - 1));
 }
 
 template <typename T>
@@ -1040,7 +1040,7 @@ void install_iop_side() {
     def("sifcmd", 23, "sceSifGetOtherData", [](iop::Cpu &c) {
         const std::uint32_t src = arg(c, 1), dst = arg(c, 2), size = arg(c, 3);
         iop::watch_copy("sceSifGetOtherData", dst, src, size, c.r[31]);
-        std::memcpy(iop::ram_ptr(dst), g_ram + (src & (kRamSize - 1)), fit_copy("sceSifGetOtherData", src, dst, size));
+        std::memcpy(iop::ram_ptr(dst), PS2_RAM + (src & (kRamSize - 1)), fit_copy("sceSifGetOtherData", src, dst, size));
         c.r[2] = 0;
     });
     def("sifcmd", 24, "sceSifRemoveRpc", [](iop::Cpu &c) {
@@ -1082,7 +1082,7 @@ void install_iop_side() {
 void fileio_echo(std::uint32_t fd, std::uint32_t ptr, std::uint32_t size) {
     if (fd != 1 && fd != 2) return;
     ptr &= kRamSize - 1;
-    std::fwrite(g_ram + ptr, 1, std::min(size, kRamSize - ptr), stderr);
+    std::fwrite(PS2_RAM + ptr, 1, std::min(size, kRamSize - ptr), stderr);
 }
 
 void fileio_reply(std::uint32_t args, std::uint32_t command, const std::vector<std::uint32_t> &body) {
@@ -1177,7 +1177,7 @@ bool fileio_async(std::uint32_t method, std::uint32_t args, std::uint32_t, std::
 bool ee_device_path(std::uint32_t at) {
     std::size_t length = 0;
     for (; length < 16; ++length) {
-        const unsigned char ch = g_ram[(at + length) & (kRamSize - 1)];
+        const unsigned char ch = PS2_RAM[(at + length) & (kRamSize - 1)];
         if (ch == ':') return length >= 2;
         if (!std::isalnum(ch)) return false;
     }

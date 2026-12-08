@@ -29,7 +29,7 @@ static_assert([] {for(const auto &s:sources) {
 inline void authenticate(Author author) {
     const auto index=unsigned(author);const auto source=sources[index];
     static std::array<source_memory_revision::CachedCheck,std::size(sources)> checks;
-    require(checks[index].matches(source_memory_revision::revision(PS2_RAM,source.proof),[=] {
+    require(checks[index].matches(source_memory_revision::revision(ram_identity(),source.proof),[=] {
         unsigned hash=2166136261u;
         for(unsigned i=0;i<source.bytes;++i)hash=(hash^PS2_RAM[source.address+i])*16777619u;
         if(hash!=source.hash)return false;

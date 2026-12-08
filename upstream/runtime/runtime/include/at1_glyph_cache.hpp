@@ -26,7 +26,7 @@ inline bool source_matches(Author author) noexcept {
     if(index>=std::size(sources))return false;
     const auto source=sources[index];
     static std::array<source_memory_revision::CachedCheck,std::size(sources)> checks;
-    return checks[index].matches(source_memory_revision::revision(PS2_RAM,source.proof),[=] {
+    return checks[index].matches(source_memory_revision::revision(ram_identity(),source.proof),[=] {
         unsigned hash=2166136261u;
         for(unsigned i=0;i<source.bytes;++i)hash=(hash^PS2_RAM[source.first+i])*16777619u;
         return hash==source.hash && (author!=Author::record ||

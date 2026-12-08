@@ -20,7 +20,7 @@ bool overlap(std::uint32_t a, std::uint64_t an, std::uint32_t b, std::uint64_t b
 using detail::Token;
 using detail::read_token;
 using detail::write_token;
-std::uint32_t word(std::uint32_t address) noexcept { return detail::word(g_ram + address); }
+std::uint32_t word(std::uint32_t address) noexcept { return detail::word(PS2_RAM + address); }
 
 // Exact costs from the pinned 0x1037F0..0x1039AC AOT body. The phase selects
 // one of four different original flag-dispatch paths. Counts include the
@@ -48,7 +48,7 @@ bool decode_tokens(Cpu &c) noexcept {
     // These live sentinels also refuse patched guest code at the actual seam.
     if (word(0x1037bc) != 0x27bdfff0u || word(0x1037f0) != 0x012f7024u ||
         word(0x10397c) != 0x00094882u || word(0x103a44) != 0x0c0400e2u ||
-        word(0x103a78) != 0x0c040defu || std::memcmp(g_ram + source, "LZR\0", 4))
+        word(0x103a78) != 0x0c040defu || std::memcmp(PS2_RAM + source, "LZR\0", 4))
         return false;
     const auto bits = word(source + 4), payload_size = word(source + 8);
     const auto output_size = word(source + 12), destination = word(descriptor);
@@ -70,7 +70,7 @@ bool decode_tokens(Cpu &c) noexcept {
     const auto output_end = destination + output_size;
     if (index >= tokens || c.r[8].w[0] != flags + index / 4 ||
         c.r[9].w[0] != (192u >> (2 * (index & 3))) ||
-        c.r[15].d[0] != g_ram[flags + index / 4] ||
+        c.r[15].d[0] != PS2_RAM[flags + index / 4] ||
         cursor < payload || cursor > payload_end ||
         output < destination || output > output_end) return false;
 
@@ -81,8 +81,8 @@ bool decode_tokens(Cpu &c) noexcept {
     auto run_count = c.r[12].d[0];
     bool have_run = false;
     while (index < tokens && planned < plan.size()) {
-        const auto mode = (g_ram[flags + index / 4] >> (6 - 2 * (index & 3))) & 3;
-        const auto token = read_token(mode, {g_ram + cursor, payload_end - cursor},
+        const auto mode = (PS2_RAM[flags + index / 4] >> (6 - 2 * (index & 3))) & 3;
+        const auto token = read_token(mode, {PS2_RAM + cursor, payload_end - cursor},
                                       output - destination, output_end - output);
         if (!token) return false;
         const auto cost = cycles(token->mode, index & 3, token->count);
@@ -103,7 +103,7 @@ bool decode_tokens(Cpu &c) noexcept {
     scene_registry_revision::written(to, output - to);
     for (unsigned i = 0; i < planned; ++i) {
         const auto &token = plan[i];
-        if (token.count) write_token(token, g_ram + from, g_ram + to, output - to);
+        if (token.count) write_token(token, PS2_RAM + from, PS2_RAM + to, output - to);
         from += token.consumed;
         to += token.count;
     }
@@ -113,7 +113,7 @@ bool decode_tokens(Cpu &c) noexcept {
     c.r[9].d[0] = 192u >> (2 * (index & 3));
     c.r[10].d[0] = cursor; c.r[11].d[0] = output;
     c.r[14].d[0] = 0;
-    c.r[15].d[0] = index == tokens ? 0 : g_ram[flags + index / 4];
+    c.r[15].d[0] = index == tokens ? 0 : PS2_RAM[flags + index / 4];
     c.budget -= static_cast<std::int32_t>(charge);
     return index == tokens;
 }

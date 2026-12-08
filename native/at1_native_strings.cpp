@@ -9,7 +9,7 @@ namespace ps2::at1_native_strings {
 namespace {
 constexpr std::uint64_t ones=0x0101010101010101ull, high=0x8080808080808080ull;
 bool instructions(unsigned pc, const unsigned *words, unsigned count) {
-    for(unsigned i=0;i<count;++i){unsigned value;std::memcpy(&value,g_ram+pc+i*4,4);if(value!=words[i])return false;}
+    for(unsigned i=0;i<count;++i){unsigned value;std::memcpy(&value,PS2_RAM+pc+i*4,4);if(value!=words[i])return false;}
     return true;
 }
 constexpr unsigned byte_words[]{0x80820000,0,0,0,0,0x5440fffa,0x24840001};
@@ -29,7 +29,7 @@ unsigned skip_nonzero(Cpu &c,unsigned stride) {
     const unsigned cost=stride==16?vector_cost:7;
     const auto limit=std::min({256u,unsigned(c.budget)/cost,unsigned(kRamSize-pointer)/stride});
     if(!limit)return 0;
-    const auto *start=g_ram+pointer;
+    const auto *start=PS2_RAM+pointer;
     const auto *zero=static_cast<const std::uint8_t*>(std::memchr(start,0,limit*stride));
     const unsigned chunks=zero?unsigned(zero-start)/stride:limit;
     if(!chunks)return 0;

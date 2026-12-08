@@ -918,8 +918,8 @@ bool present_external_dialogue(Cpu &c,std::uint32_t source,std::span<const std::
     if(config.mode!=Mode::present||!config.proportional||!guest_binding(c)||ld32(0x13f2e8)!=0xae300040||
        slot<0xc3fb98||slot>=0xc404f8||(slot-0xc3fb98)%480||c.r[16].w[0]!=slot+244||
        c.r[30].w[0]!=source||!span(c.r[29].w[0],112)||original.empty()||original.size()>234||
-       original.back()!=0||!span(source,original.size())||!std::equal(original.begin(),original.end(),g_ram+source)||
-       !std::equal(original.begin(),original.end(),g_ram+slot+244)){
+       original.back()!=0||!span(source,original.size())||!std::equal(original.begin(),original.end(),PS2_RAM+source)||
+       !std::equal(original.begin(),original.end(),PS2_RAM+slot+244)){
         error="UI dialogue copy/slot/source/geometry binding refused";return false;
     }
     Target target;target.grammar=origin==CopyOrigin::field_pickup?Grammar::field_pickup:Grammar::interface_text;

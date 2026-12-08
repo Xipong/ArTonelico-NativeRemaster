@@ -39,6 +39,9 @@ Options g_options{};
 alignas(16) std::uint8_t g_ram[kRamSize]{},g_spr[kScratchpadSize]{};
 std::uint16_t slow_ld16(std::uint32_t) {std::abort();}
 std::uint32_t slow_ld32(std::uint32_t) {std::abort();}
+std::uint8_t slow_ld8(std::uint32_t) {std::abort();}
+std::uint64_t slow_ld64(std::uint32_t) {std::abort();}
+void slow_st32(std::uint32_t,std::uint32_t) {std::abort();}
 
 std::uint64_t fixture_frame=1;
 std::uint64_t frame_count(){return fixture_frame;}
@@ -352,6 +355,74 @@ void queued_capture() {
     }
     producer.join();
     assert(queue::render().empty() && owned_markers && worker_waits==1 && gpu_waits==1 && gpu::capture_versions==6);
+}
+
+void queued_capture_ram() {
+    namespace source=at1_native_capture_source;
+    namespace backdrop=::at1::backdrop;
+    queue::render().start(4,true);
+    queue::role()=queue::Role::Emulation;
+    constexpr unsigned base=0x1000000,sp=0x1e00000,code=0x134420;
+    constexpr unsigned destination=base+backdrop::current_offset;
+    const std::array<std::uint8_t,4> words{1,2,3,4};
+    const std::array<source::CaptureGuard,1> guards{{{code,words}}};
+    const source::CaptureBinding binding{guards};
+    source_memory_revision::replace_ram(ram_identity());
+    copy_to_ram(code,words.data(),words.size());
+    at1_display_source::owner.initialize(backdrop::display,scene_source::world_epoch.load(),spec,scanout);
+    store_ram(0x58e058,base);
+    store_ram(backdrop::display+32,0u);
+    store_ram(sp+168,std::uint64_t{0x2bef84});
+    fill_ram(destination,0x55,2*backdrop::tile_bytes);
+    const auto revision=ram_revision::stamp(destination,2*backdrop::tile_bytes,true);
+    Cpu cpu{};
+    cpu.r[19].d[0]=cpu.r[21].d[0]=cpu.r[22].d[0]=0xade670;
+    cpu.r[20].d[0]=backdrop::display;
+    cpu.r[29].w[0]=sp;
+    for(unsigned tile=0;tile<2;++tile) {
+        cpu.budget=0;
+        cpu.r[16].w[0]=destination+tile*backdrop::tile_bytes;
+        cpu.r[17].w[0]=tile;
+        source::capture_native_span(cpu,binding);
+        assert(cpu.pc==0x134538 && cpu.r[17].w[0]==tile+1 &&
+               cpu.budget==-35 && !cpu.r[2].d[0]);
+    }
+    // Both authenticated source writes have logically completed. They
+    // invalidated the RAM proof, but the consumer has not run at all.
+    assert(deferred_ram::pending.load() && gpu::capture_attempts==0);
+    assert(ram_revision::stamp(destination,2*backdrop::tile_bytes,false)>revision);
+    st32(0x5000,0x12345678);
+    assert(ld32(0x5000)==0x12345678 && ld32(0x58e058)==base);
+    assert(g_ram[destination]==0x55 && g_ram[destination+backdrop::tile_bytes]==0x55);
+    while(!queue::render().empty())ps2::renderer::render_pending(false,{},1000);
+    queue::role()=queue::Role::Emulation;
+    // The renderer owns the capture receipts, not guest RAM. Reading the
+    // first interval completes only its prefix, not the later tile.
+    assert(gpu::capture_versions==2 && g_ram[destination]==0x55);
+    assert(ld32(destination)==0x01010101);
+    const auto second=destination+backdrop::tile_bytes;
+    assert(g_ram[second]==0x55 && deferred_ram::pending.load());
+    const std::array<std::uint8_t,1> edit{0x99};
+    copy_to_ram(second+3,edit.data(),edit.size());
+    assert(ld32(second)==0x99030303 && !deferred_ram::pending.load());
+
+    // A native bulk reader can hold a pointer before a device publication.
+    // The copy boundary must still observe its actual source interval.
+    auto *borrow=ram_access_range(destination,4);
+    unsigned completions=0;
+    defer_ram_write(destination,4,[&](std::uint8_t *output) {
+        ++completions;std::memset(output,0x7b,4);
+    });
+    copy_to_ram(0x5004,borrow,4);
+    assert(completions==1 && ld32(0x5004)==0x7b7b7b7b);
+    defer_ram_write(destination,4,[&](std::uint8_t *output) {
+        ++completions;std::memset(output,0x22,4);
+    });
+    defer_ram_write(second,4,[&](std::uint8_t *output) {
+        ++completions;std::memset(output,0x33,4);
+    });
+    assert(PS2_RAM[second]==0x33 && completions==3 &&
+           g_ram[destination]==0x22 && !deferred_ram::pending.load());
 }
 
 void source_frames(const char *path) {
@@ -1391,6 +1462,7 @@ int main(int argc,char **argv) {
     if (std::string_view(argv[1])=="placement-runs") {shared_open_placement_runs();return 0;}
     if (std::string_view(argv[1])=="ink") {check_shared_ui_ink();return 0;}
     if (std::string_view(argv[1])=="capture") {queued_capture();return 0;}
+    if (std::string_view(argv[1])=="capture-ram") {queued_capture_ram();return 0;}
     if (std::string_view(argv[1])=="masked") {masked_material(false);masked_material(true);return 0;}
     if (std::string_view(argv[1])=="images") {queued_images();return 0;}
     if (std::string_view(argv[1])=="world-journal") {owned_world_journal();return 0;}

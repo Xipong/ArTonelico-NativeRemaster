@@ -102,8 +102,8 @@ bool capture_prepared(const Cpu &c,std::uint32_t context,PreparedDraw &out) noex
            ld16(descriptor+12)!=0)return false;
         if(i==1 && !width)continue;
         auto &copy=candidate.sprites[candidate.count++];
-        std::memcpy(copy.descriptor.data(),g_ram+descriptor,copy.descriptor.size());
-        std::memcpy(copy.sprite.data(),g_ram+sprites[i],copy.sprite.size());
+        std::memcpy(copy.descriptor.data(),PS2_RAM+descriptor,copy.descriptor.size());
+        std::memcpy(copy.sprite.data(),PS2_RAM+sprites[i],copy.sprite.size());
     }
     out=candidate;
     return true;

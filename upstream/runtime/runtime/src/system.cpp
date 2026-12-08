@@ -93,8 +93,8 @@ Options g_options;
 
 void native_pointer_submitted(std::uint64_t frame,bool viewport_matches,unsigned playout_ticks) {
     auto &pointer = at1_desktop_pointer::session();
-    pointer.on_frame_submitted({g_ram, kRamSize},frame,viewport_matches,playout_ticks);
-    pointer.frame_boundary({g_ram, kRamSize});
+    pointer.on_frame_submitted({ram_access_all(), kRamSize},frame,viewport_matches,playout_ticks);
+    pointer.frame_boundary({ram_access_all(), kRamSize});
 }
 void native_pointer_presented(std::uint64_t source, bool success, bool source_viewport_matches,
                               desktop_input::GeometryReceipt geometry) {
@@ -456,7 +456,7 @@ void vblank() {
             constexpr std::uint32_t unit = 0x4000u, cap = 0x400000u;
             std::uint32_t size = 0;
             while (size < cap && base + size + unit <= kRamSize &&
-                   std::any_of(g_ram + base + size, g_ram + base + size + unit,
+                   std::any_of(ram_access_all() + base + size, ram_access_all() + base + size + unit,
                                [](std::uint8_t byte) { return byte != 0; })) size += unit;
             if (!size) continue;
             char filename[80];
@@ -464,7 +464,7 @@ void vblank() {
                           static_cast<unsigned long long>(g_frames), base);
             const auto path = (std::filesystem::path(aot_capture.dir) / filename).string();
             if (std::FILE *file = os::open(path, "wb")) {
-                const auto written = std::fwrite(g_ram + base, 1, size, file);
+                const auto written = std::fwrite(ram_access_all() + base, 1, size, file);
                 std::fclose(file);
                 std::fprintf(stderr, "[aot-capture] frame %llu base %08X bytes %u written %zu\n",
                              static_cast<unsigned long long>(g_frames), base, size, written);
@@ -676,7 +676,7 @@ void retire_native_timeline(bool replacing_elf) {
     if (replacing_elf) at1_scene_registry::actors.clear();
     scene_source::world_epoch.fetch_add(1,std::memory_order_acq_rel);
     // ELF and state loads may replace RAM without going through guest stores.
-    source_memory_revision::replace_ram(g_ram);
+    source_memory_revision::replace_ram(ram_identity());
     if (replacing_elf) at1_display_source::owner.reset();
     if (replacing_elf) hip_textures::reset();
     hip_scene::reset_source(replacing_elf);
@@ -709,7 +709,7 @@ void machine_state(state::Stream &s) {
     // including a later partial-read failure; keep compiled modules available.
     if (s.loading()) invalidate_window_instances();
     s.pod(g_cpu);
-    s.bytes(g_ram, kRamSize);
+    s.bytes(ram_access_all(), kRamSize);
     s.bytes(g_spr, kScratchpadSize);
     s.pod(g_base);
     s.pod(g_given);
@@ -1101,6 +1101,8 @@ int run() {
             static_cast<unsigned long long>(captions.submitted), static_cast<unsigned long long>(captions.refused),
             static_cast<unsigned long long>(captions.layout_refused));
     }
+    // Complete owned device writes while the render pump is still alive.
+    ram_observe_all();
     quick::finish();  // bounded shutdown of the quick-file writer
     kernel::dump();
     iop::dump();
@@ -1116,7 +1118,7 @@ int run() {
     }
     if (const std::string path = os::env("PS2_DUMP"); !path.empty()) {
         if (std::FILE *f = os::open(path, "wb")) {
-            std::fwrite(g_ram, 1, kRamSize, f);
+            std::fwrite(ram_access_all(), 1, kRamSize, f);
             std::fwrite(iop::ram_ptr(0), 1, iop::kRamSize, f);
             std::fwrite(iop::spu2::ram(), 2, 1u << 20, f);
             std::fclose(f);

@@ -6,6 +6,12 @@
 #include <cstdint>
 #include <cstring>
 #include <cassert>
+#include <atomic>
+#include <deque>
+#include <functional>
+#include <memory>
+#include <stdexcept>
+#include <utility>
 
 namespace ps2 {
 
@@ -15,7 +21,78 @@ inline constexpr std::uint32_t kScratchpadSize = 16u << 10;
 
 extern std::uint8_t g_ram[];
 extern std::uint8_t g_spr[];
-#define PS2_RAM g_ram
+// RAM belongs to the EE owner, including a device-produced write that has
+// logically completed but has not yet been observed by a CPU reader. A
+// pending writer owns its inputs; only EE may materialize its bytes.
+// Direct/raw borrows are conservative whole-image observations. Code that
+// knows its accessed interval uses ram_access_range instead.
+namespace deferred_ram {
+struct Write {
+    std::uint32_t at;
+    std::size_t bytes;
+    std::function<void(std::uint8_t *)> complete;
+};
+inline thread_local std::unique_ptr<std::deque<Write>> writes;
+inline std::atomic<bool> pending{false};
+
+inline void observe(std::uint32_t at,std::size_t bytes) {
+    if(!pending.load(std::memory_order_acquire) || !bytes || at>=kRamSize)return;
+    if(!writes || writes->empty())
+        throw std::logic_error("guest RAM observation crossed its EE owner");
+    const auto end=std::uint64_t(at)+std::min(bytes,std::size_t(kRamSize-at));
+    std::size_t through=0,index=0;
+    for(const auto &write:*writes) {
+        ++index;
+        if(write.at<end && at<std::uint64_t(write.at)+write.bytes)through=index;
+    }
+    // Complete the ordered prefix, not later unrelated writes. Metadata
+    // publication by a completed capture follows exactly the same order.
+    while(through--) {
+        auto &write=writes->front();
+        write.complete(g_ram+write.at);
+        writes->pop_front();
+    }
+    if(writes->empty())pending.store(false,std::memory_order_release);
+}
+}
+
+inline const void *ram_identity() noexcept {return g_ram;}
+inline void ram_observe(std::uint32_t at,std::size_t bytes) {
+    if(deferred_ram::pending.load(std::memory_order_relaxed)) [[unlikely]]
+        deferred_ram::observe(at,bytes);
+}
+inline void ram_observe_all() {ram_observe(0,kRamSize);}
+inline std::uint8_t *ram_access_all() {
+    ram_observe_all();
+    return g_ram;
+}
+inline std::uint8_t *ram_access_range(std::uint32_t at,std::size_t bytes) {
+    ram_observe(at,bytes);
+    return g_ram+at;
+}
+inline void ram_observe_pointer(const void *p,std::size_t bytes) {
+    if(!deferred_ram::pending.load(std::memory_order_relaxed))return;
+    const auto address=reinterpret_cast<std::uintptr_t>(p);
+    const auto base=reinterpret_cast<std::uintptr_t>(g_ram);
+    if(address>=base && address-base<kRamSize)
+        deferred_ram::observe(static_cast<std::uint32_t>(address-base),bytes);
+}
+template<class Complete>
+inline void defer_ram_write(std::uint32_t at,std::size_t bytes,Complete complete) {
+    if(!bytes || at>=kRamSize || bytes>kRamSize-at)
+        throw std::invalid_argument("invalid deferred guest RAM write");
+    if(deferred_ram::pending.load(std::memory_order_acquire) &&
+       (!deferred_ram::writes || deferred_ram::writes->empty()))
+        throw std::logic_error("guest RAM publication crossed its EE owner");
+    if(!deferred_ram::writes)deferred_ram::writes=std::make_unique<std::deque<deferred_ram::Write>>();
+    deferred_ram::writes->push_back({at,bytes,std::move(complete)});
+    // The logical write invalidates source proofs now, not at a later host
+    // fence. Its materializer only fills the owned bytes, without notifying
+    // again or acquiring another raw RAM borrow.
+    deferred_ram::pending.store(true,std::memory_order_release);
+    scene_registry_revision::written_ram(at,static_cast<unsigned>(bytes));
+}
+#define PS2_RAM ram_access_all()
 #define PS2_SPR g_spr
 
 std::uint8_t slow_ld8(std::uint32_t a);
@@ -29,9 +106,10 @@ void slow_st32(std::uint32_t a, std::uint32_t v);
 void slow_st64(std::uint32_t a, std::uint64_t v);
 void slow_st128(std::uint32_t a, const Reg128 &v);
 
+namespace ram_detail {
 template <typename T>
-inline T *fast(std::uint32_t a) {
-    if (a < kRamSize) [[likely]] return reinterpret_cast<T *>(PS2_RAM + a);
+inline T *fast_unchecked(std::uint32_t a) {
+    if (a < kRamSize) [[likely]] return reinterpret_cast<T *>(g_ram+a);
     if ((a >> 14) == (kScratchpadBase >> 14)) {
         const auto offset=a & (kScratchpadSize - 1);
         return reinterpret_cast<T *>(g_spr+offset);
@@ -40,14 +118,30 @@ inline T *fast(std::uint32_t a) {
 }
 
 template <typename T>
-inline T load(const void *p) {
+inline T load_unchecked(const void *p) {
     T v;
-    std::memcpy(&v, p, sizeof v);
+    std::memcpy(&v,p,sizeof v);
     return v;
 }
+template <typename T>
+inline void store_unchecked(void *p,T v) {std::memcpy(p,&v,sizeof v);}
+} // namespace ram_detail
 
 template <typename T>
-inline void store(void *p, T v) { std::memcpy(p, &v, sizeof v); }
+inline T *fast(std::uint32_t a,std::size_t bytes=sizeof(T)) {
+    if(a<kRamSize)ram_observe(a,bytes);
+    return ram_detail::fast_unchecked<T>(a);
+}
+template <typename T>
+inline T load(const void *p) {
+    ram_observe_pointer(p,sizeof(T));
+    return ram_detail::load_unchecked<T>(p);
+}
+template <typename T>
+inline void store(void *p,T v) {
+    ram_observe_pointer(p,sizeof(T));
+    ram_detail::store_unchecked(p,v);
+}
 
 // A producer keeps its original admission, clipping, scheduling and completion
 // policy. Publish only the physical span it is actually about to write, after
@@ -55,6 +149,8 @@ inline void store(void *p, T v) { std::memcpy(p, &v, sizeof v); }
 inline void copy_to_ram(std::uint32_t at, const void *data, std::size_t bytes) {
     assert(at <= kRamSize && bytes <= kRamSize - at);
     if (!bytes) return;
+    ram_observe_pointer(data,bytes);
+    ram_observe(at,bytes);
     scene_registry_revision::written(at, static_cast<unsigned>(bytes));
     std::memcpy(g_ram + at, data, bytes);
 }
@@ -62,6 +158,7 @@ inline void copy_to_ram(std::uint32_t at, const void *data, std::size_t bytes) {
 inline void fill_ram(std::uint32_t at, int value, std::size_t bytes) {
     assert(at <= kRamSize && bytes <= kRamSize - at);
     if (!bytes) return;
+    ram_observe(at,bytes);
     scene_registry_revision::written(at, static_cast<unsigned>(bytes));
     std::memset(g_ram + at, value, bytes);
 }
@@ -71,7 +168,10 @@ inline void store_ram(std::uint32_t at, T value) { copy_to_ram(at, &value, sizeo
 
 // Native source proofs observe RAM writes; scratchpad is ordinary EE memory.
 inline void note_ram_write(std::uint32_t a, unsigned bytes) {
-    if (a < kRamSize) scene_registry_revision::written_ram(a, bytes);
+    if (a < kRamSize) {
+        ram_observe(a,bytes);
+        scene_registry_revision::written_ram(a,bytes);
+    }
 }
 
 inline std::uint8_t ld8(std::uint32_t a) {
@@ -80,52 +180,52 @@ inline std::uint8_t ld8(std::uint32_t a) {
 }
 
 inline std::uint16_t ld16(std::uint32_t a) {
-    if (auto *p = fast<std::uint8_t>(a)) return load<std::uint16_t>(p);
+    if (auto *p = fast<std::uint8_t>(a,2)) return ram_detail::load_unchecked<std::uint16_t>(p);
     return slow_ld16(a);
 }
 
 inline std::uint32_t ld32(std::uint32_t a) {
-    if (auto *p = fast<std::uint8_t>(a)) return load<std::uint32_t>(p);
+    if (auto *p = fast<std::uint8_t>(a,4)) return ram_detail::load_unchecked<std::uint32_t>(p);
     return slow_ld32(a);
 }
 
 inline std::uint64_t ld64(std::uint32_t a) {
-    if (auto *p = fast<std::uint8_t>(a)) return load<std::uint64_t>(p);
+    if (auto *p = fast<std::uint8_t>(a,8)) return ram_detail::load_unchecked<std::uint64_t>(p);
     return slow_ld64(a);
 }
 
 inline void ld128(std::uint32_t a, Reg128 &out) {
-    if (auto *p = fast<std::uint8_t>(a)) { std::memcpy(&out, p, 16); return; }
+    if (auto *p = fast<std::uint8_t>(a,16)) { std::memcpy(&out, p, 16); return; }
     slow_ld128(a, out);
 }
 
 inline void st8(std::uint32_t a, std::uint8_t v) {
     note_ram_write(a, 1);
-    if (auto *p = fast<std::uint8_t>(a)) { *p = v; return; }
+    if (auto *p = ram_detail::fast_unchecked<std::uint8_t>(a)) { *p = v; return; }
     slow_st8(a, v);
 }
 
 inline void st16(std::uint32_t a, std::uint16_t v) {
     note_ram_write(a, 2);
-    if (auto *p = fast<std::uint8_t>(a)) { store(p, v); return; }
+    if (auto *p = ram_detail::fast_unchecked<std::uint8_t>(a)) { ram_detail::store_unchecked(p,v); return; }
     slow_st16(a, v);
 }
 
 inline void st32(std::uint32_t a, std::uint32_t v) {
     note_ram_write(a, 4);
-    if (auto *p = fast<std::uint8_t>(a)) { store(p, v); return; }
+    if (auto *p = ram_detail::fast_unchecked<std::uint8_t>(a)) { ram_detail::store_unchecked(p,v); return; }
     slow_st32(a, v);
 }
 
 inline void st64(std::uint32_t a, std::uint64_t v) {
     note_ram_write(a, 8);
-    if (auto *p = fast<std::uint8_t>(a)) { store(p, v); return; }
+    if (auto *p = ram_detail::fast_unchecked<std::uint8_t>(a)) { ram_detail::store_unchecked(p,v); return; }
     slow_st64(a, v);
 }
 
 inline void st128(std::uint32_t a, const Reg128 &v) {
     note_ram_write(a, 16);
-    if (auto *p = fast<std::uint8_t>(a)) { std::memcpy(p, &v, 16); return; }
+    if (auto *p = ram_detail::fast_unchecked<std::uint8_t>(a)) { std::memcpy(p, &v, 16); return; }
     slow_st128(a, v);
 }
 

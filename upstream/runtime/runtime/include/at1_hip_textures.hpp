@@ -77,7 +77,7 @@ inline bool source_matches() {
         return true;
     }());
     static source_memory_revision::CachedCheck check;
-    return check.matches(source_memory_revision::revision(PS2_RAM,proof),[] {
+    return check.matches(source_memory_revision::revision(ram_identity(),proof),[] {
         for(const auto span:spans) {
             unsigned hash=2166136261u;
             for(unsigned at=span.first;at<span.last;++at)hash=(hash^PS2_RAM[at])*16777619u;

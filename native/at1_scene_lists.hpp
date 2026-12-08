@@ -919,7 +919,7 @@ inline unsigned field_primitive(bool fixed,unsigned context) {
         return true;
     }());
     static source_memory_revision::CachedCheck check;
-    if(context>1 || !check.matches(source_memory_revision::revision(PS2_RAM,proof),[] {
+    if(context>1 || !check.matches(source_memory_revision::revision(ram_identity(),proof),[] {
         for(unsigned i=0;i<field_policy_addresses.size();++i) {
             const auto &policy=i<2?field_strip_policy:field_fan_policy;
             if(std::memcmp(PS2_RAM+field_policy_addresses[i],policy.data(),32))return false;
@@ -1029,7 +1029,7 @@ inline void refresh_field_placement(const FieldPlacement &placement,std::uint64_
                                     const scene_source::Camera &camera) {
     auto &resources=at1_geometry::world_resources;
     using Proof=source_memory_revision::Proof;
-    const auto revision=[](Proof proof){return source_memory_revision::revision(PS2_RAM,proof);};
+    const auto revision=[](Proof proof){return source_memory_revision::revision(ram_identity(),proof);};
     const auto material_proof=revision(Proof::field_material);
     const bool record_dirty=placement.record.changed();
     const bool pose_dirty=placement.pose.changed();
@@ -1468,7 +1468,7 @@ inline bool submit_placements(Cpu &c,unsigned context,Roster &roster,unsigned st
     if(!camera && floor)camera=field_camera::resolve_lease(field_camera::floor_pose.context);
     if(!camera)return false;
     auto &version=roster.by_context[{context,role,start}];
-    const auto material=source_memory_revision::revision(PS2_RAM,source_memory_revision::Proof::field_material);
+    const auto material=source_memory_revision::revision(ram_identity(),source_memory_revision::Proof::field_material);
     const auto texture=at1_tim2_transfer::descriptor_revision;
     if(!version.assets || !version.inputs || version.inputs->pending ||
        version.material_revision!=material || version.texture_revision!=texture) {

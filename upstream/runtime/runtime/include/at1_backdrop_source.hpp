@@ -58,13 +58,20 @@ struct BackdropCapture {
 inline BackdropCapture backdrop_capture,previous_capture;
 // 1348D0 copies current into old before starting another capture. Artwork
 // packing can also replace current. Either bank may then be edited by the EE.
-inline void end_current_capture() {
+// The deferred RAM materializer invokes this inner transition in source
+// order. Ordinary callers must first observe the older pending writes.
+inline void finish_current_capture() {
     if(backdrop_capture.raster && backdrop_capture.next==tile_count)
         previous_capture=std::move(backdrop_capture);
     backdrop_capture={};
 }
+inline void end_current_capture() {
+    ram_observe_all();
+    finish_current_capture();
+}
 inline ::at1::display_resources::RasterLease captured_band(const ::at1::display_resources::Lease &resources,
         unsigned base,unsigned band,bool old,std::shared_ptr<const ::at1::display_resources::CapturePixels> *tiles=nullptr) {
+    ram_observe_all(); // capture metadata is published by the ordered write owner
     constexpr auto extent=width*band_height*3;
     const auto offset=old ? old_offset : current_offset;
     if(band>=height/band_height || base>kRamSize-offset-rgb_bytes)return {};
@@ -89,6 +96,7 @@ inline PreparedBand prepared_band;
 
 inline ::at1::display_resources::RasterLease captured_backdrop(
     const ::at1::display_resources::Lease &resources,unsigned base) {
+    ram_observe_all();
     auto &capture=backdrop_capture;
     if(!resources || capture.resources!=resources || capture.base!=base || capture.next!=tile_count)return {};
     const auto address=base+current_offset;
@@ -126,7 +134,7 @@ inline void require_source() {
         return true;
     }());
     static source_memory_revision::CachedCheck check;
-    if(!check.matches(source_memory_revision::revision(PS2_RAM,proof),[] {
+    if(!check.matches(source_memory_revision::revision(ram_identity(),proof),[] {
         for(const auto s:spans) {
             unsigned hash=2166136261u;
             for(unsigned i=0;i<s.bytes;++i)hash=(hash^PS2_RAM[s.first+i])*16777619u;
@@ -250,6 +258,7 @@ inline SurfacePixels surface_pixels;
 // Queued draws retain their own immutable operands. A checkpoint replacement
 // can restore the same stack and source addresses with different pixels.
 inline void retire_capture() {
+    ram_observe_all();
     backdrop_capture={};previous_capture={};
     prepared_band={};
     surface_pixels={};
@@ -328,6 +337,7 @@ inline void publish_band(Cpu &c,unsigned band,bool old,bool immediate_draw=false
     constexpr unsigned records=0xc3ee40;
     const auto record=records+band*96;
     const bool adjacent=immediate_draw && ld32(record+80)==1u;
+    ram_observe_all();
     auto raster=adjacent && !old && backdrop_capture.menu_density && view_width==band_view_width && surrounds_ui(sp) ?
         captured_backdrop(resources,base) : nullptr;
     const auto grid=raster ? RasterGrid::physical : RasterGrid::guest;

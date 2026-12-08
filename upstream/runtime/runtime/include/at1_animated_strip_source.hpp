@@ -22,7 +22,7 @@ inline void authenticate() {
         return true;
     }());
     static source_memory_revision::CachedCheck check;
-    if(!check.matches(source_memory_revision::revision(PS2_RAM,proof),[=] {
+    if(!check.matches(source_memory_revision::revision(ram_identity(),proof),[=] {
         for(const auto &[first,size,expected]:witnesses) {
             unsigned hash=2166136261u;
             for(unsigned i=0;i<size;++i)hash=(hash^PS2_RAM[first+i])*16777619u;

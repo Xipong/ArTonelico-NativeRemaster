@@ -1330,7 +1330,7 @@ void dump() {
         const std::uint32_t sp = id == g_current ? g_cpu.r[29].w[0] : t.context.r[29].w[0];
         std::fprintf(stderr, "[thread]   stack:");
         for (std::uint32_t i = 0; i < 512 && sp + i * 4 < kRamSize; ++i) {
-            const std::uint32_t v = load<std::uint32_t>(g_ram + sp + i * 4);
+            const std::uint32_t v = load<std::uint32_t>(ram_access_range(sp+i*4,4));
             if (v >= 0x00100000u && v < 0x00617A14u && has_code(v) && (v & 3u) == 0) std::fprintf(stderr, " %08X", v);
         }
         std::fprintf(stderr, "\n");

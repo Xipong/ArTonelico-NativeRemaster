@@ -872,26 +872,26 @@ static int run_game(int argc, char **argv) {
             [](ps2::Cpu &c, ps2::at1_battle_pointer::Seam seam) {
                 if (seam==ps2::at1_battle_pointer::Seam::actor_reset)
                     ps2::at1_scene_capture::battle_body::retire(c.r[4].w[0]);
-                ps2::at1_desktop_pointer::session().battle_observe(c, seam, {ps2::g_ram, ps2::kRamSize});
+                ps2::at1_desktop_pointer::session().battle_observe(c, seam, {ps2::ram_access_all(), ps2::kRamSize});
             },
             [](ps2::Cpu &c, std::uint32_t original) {
-                return ps2::at1_desktop_pointer::session().selector_pressed(c, {ps2::g_ram, ps2::kRamSize}, original);
+                return ps2::at1_desktop_pointer::session().selector_pressed(c, {ps2::ram_access_all(), ps2::kRamSize}, original);
             },
             ps2::kernel::set_battle_target_pointer_focus,
             [](ps2::Cpu &c, std::uint32_t original) {
-                return ps2::at1_desktop_pointer::session().selector_cancel_pressed(c, {ps2::g_ram, ps2::kRamSize}, original);
+                return ps2::at1_desktop_pointer::session().selector_cancel_pressed(c, {ps2::ram_access_all(), ps2::kRamSize}, original);
             },
             [](ps2::Cpu &c,std::uint32_t original,bool down){
-                return ps2::at1_desktop_pointer::session().battle_navigation_pressed(c,{ps2::g_ram,ps2::kRamSize},original,down);
+                return ps2::at1_desktop_pointer::session().battle_navigation_pressed(c,{ps2::ram_access_all(),ps2::kRamSize},original,down);
             },
             [](ps2::Cpu &c,std::uint32_t original,std::uint32_t pc){
-                return ps2::at1_desktop_pointer::session().battle_ring_read(c,{ps2::g_ram,ps2::kRamSize},original,pc);
+                return ps2::at1_desktop_pointer::session().battle_ring_read(c,{ps2::ram_access_all(),ps2::kRamSize},original,pc);
             },
             [](const ps2::at1_battle_pointer::BodyDraw &draw) {
-                ps2::at1_desktop_pointer::session().battle_body_draw(draw,{ps2::g_ram,ps2::kRamSize});
+                ps2::at1_desktop_pointer::session().battle_body_draw(draw,{ps2::ram_access_all(),ps2::kRamSize});
             },
             [](const ps2::at1_battle_pointer::PrimitiveDraw &draw) {
-                ps2::at1_desktop_pointer::session().battle_primitive_draw(draw,{ps2::g_ram,ps2::kRamSize});
+                ps2::at1_desktop_pointer::session().battle_primitive_draw(draw,{ps2::ram_access_all(),ps2::kRamSize});
             }
         });
         std::fprintf(stderr, "[at1-pointer] source-bound desktop coordinator enabled; Attack and single living enemy target click supported; other targets use keyboard/controller\n");
@@ -901,7 +901,7 @@ static int run_game(int argc, char **argv) {
             return 2;
         }
         if (opening_cold) {
-            if (!ps2::at1_fastboot::session().bind_cold_boot(*retail_elf, {ps2::g_ram, ps2::kRamSize},
+            if (!ps2::at1_fastboot::session().bind_cold_boot(*retail_elf, {ps2::ram_access_all(), ps2::kRamSize},
                                                          text_error, skip_title_opening)) {
                 std::fprintf(stderr, "[at1-fastboot] startup binding refused: %s\n", text_error.c_str());
                 return 2;

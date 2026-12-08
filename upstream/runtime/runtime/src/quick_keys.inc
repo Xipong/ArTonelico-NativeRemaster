@@ -205,7 +205,7 @@ std::uint64_t hash_bytes(const void *data, std::size_t bytes) {
 
 std::uint64_t frame_digest() {
     const std::size_t slice = kRamSize / g_slices;
-    std::uint64_t d = hash_bytes(g_ram + (g_frames % g_slices) * slice, slice);
+    std::uint64_t d = hash_bytes(ram_access_range((g_frames % g_slices) * slice,slice), slice);
     d = mix(d, hash_bytes(g_spr, kScratchpadSize));
     d = mix(d, hash_bytes(g_cpu.r, sizeof g_cpu.r));
     d = mix(d, hash_bytes(&g_cpu.hi, sizeof g_cpu.hi));

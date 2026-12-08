@@ -68,10 +68,10 @@ std::uint8_t *vu_window(std::uint32_t address, bool write) {
     }
 }
 
-const std::uint8_t *source(std::uint32_t address) {
+const std::uint8_t *source(std::uint32_t address,std::size_t bytes=16) {
     if (address & 0x80000000u) return g_spr+(address & (kScratchpadSize - 1));
     if (const std::uint8_t *vu = vu_window(address, false)) [[unlikely]] return vu;
-    return g_ram + (address & (kRamSize - 16));
+    return ram_access_range(address & (kRamSize - 16),bytes);
 }
 
 std::uint8_t *target(std::uint32_t address,unsigned bytes=16) {
@@ -79,8 +79,9 @@ std::uint8_t *target(std::uint32_t address,unsigned bytes=16) {
         return g_spr + (address & (kScratchpadSize - 1));
     }
     if (std::uint8_t *vu = vu_window(address, bytes!=0)) [[unlikely]] return vu;
+    auto *data=ram_access_range(address & (kRamSize - 16),bytes ? bytes : 16);
     if (bytes) scene_registry_revision::written(address & (kRamSize - 16),bytes);
-    return g_ram + (address & (kRamSize - 16));
+    return data;
 }
 
 void deliver(int ch, std::uint32_t address, std::uint32_t qwc) {
@@ -89,7 +90,7 @@ void deliver(int ch, std::uint32_t address, std::uint32_t qwc) {
     static std::vector<std::uint8_t> buffer;
     const std::size_t bytes = static_cast<std::size_t>(qwc) * 16;
     const std::size_t room = (address & 0x80000000u) ? kScratchpadSize - (address & (kScratchpadSize - 1)) : kRamSize - (address & (kRamSize - 16));
-    const std::uint8_t *data = source(address);
+    const std::uint8_t *data = source(address,std::min(bytes,room));
     if (bytes > room || ch == 9 || ((address & 0x80000000u) == 0 && (address & 0x7FFF0000u) == 0x11000000u)) {  // a VU memory is small: copy by quadword
         buffer.resize(bytes);
         for (std::uint32_t i = 0; i < qwc; ++i) std::memcpy(buffer.data() + i * 16, source(address + i * 16), 16);
@@ -428,7 +429,7 @@ std::span<const std::uint8_t> ipu_pull(std::size_t max_qwords) {
         const std::size_t aligned = c.madr & (kRamSize - 16);
         n = std::min({max_qwords, static_cast<std::size_t>(c.qwc), (kRamSize - aligned) / 16});
     }
-    const auto *bytes = source(c.madr);
+    const auto *bytes = source(c.madr,n*16);
     c.madr += static_cast<std::uint32_t>(n * 16);
     c.qwc -= static_cast<std::uint32_t>(n);
     if (!c.qwc && (!chain || c.tag_end)) finish(4);

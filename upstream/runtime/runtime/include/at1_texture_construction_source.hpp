@@ -9,7 +9,7 @@ inline void authenticate() {
     static_assert(source_memory_revision::covers_code(proof,0x10a064,0x344));
     static_assert(source_memory_revision::covers_code(proof,0x10ae48,0x330));
     static source_memory_revision::CachedCheck check;
-    if(!check.matches(source_memory_revision::revision(PS2_RAM,proof),[] {
+    if(!check.matches(source_memory_revision::revision(ram_identity(),proof),[] {
         for(const auto &[first,bytes,expected]:std::array<std::array<unsigned,3>,3>{{
             {0x109a8c,0x4e4,0x4a4f85aa},{0x10a064,0x344,0x5efda5e1},
             {0x10ae48,0x330,0x7ec62584}}}) {

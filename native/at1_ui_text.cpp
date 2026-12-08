@@ -47,7 +47,7 @@ constexpr unsigned max_external_slots=4096;
 void require(bool ok, const char *message) { if (!ok) throw std::runtime_error(message); }
 bool span(std::uint32_t p, std::size_t n) { return p >= 0x100000 && n <= kRamSize && p <= kRamSize-n; }
 bool equal(std::uint32_t p, std::span<const std::uint8_t> b) {
-    return span(p,b.size()) && std::equal(b.begin(),b.end(),g_ram+p);
+    return span(p,b.size()) && std::equal(b.begin(),b.end(),PS2_RAM+p);
 }
 bool equal_owned(ram_revision::Proof &proof,std::uint32_t p,std::span<const std::uint8_t> b) {
     return span(p,b.size()) && proof.check(p,b.size(),[&]{return equal(p,b);});
@@ -996,7 +996,7 @@ bool prepare_flow_scope(const Target &t,const flow::Box &box,Scope &scope,unsign
     const auto pointer=state.base+state.flow_offset+slot*flow_stride;
     const auto &bytes=it->second->layout.bytes;
     require(bytes.size()<=flow_stride && span(pointer,flow_stride) &&
-            std::all_of(g_ram+pointer,g_ram+pointer+bytes.size(),[](auto b){return b==0;}),
+            std::all_of(PS2_RAM+pointer,PS2_RAM+pointer+bytes.size(),[](auto b){return b==0;}),
             "UI derived flow scratch drift; terminate session");
     const auto y=ld32(o+12);
     const auto inset=(box.cell_y-it->second->cell_y)/2;
@@ -1054,7 +1054,7 @@ bool draw_composed_heading(const Cpu &c,std::uint32_t o,std::uint32_t source,
             cell=fitted;
         }
     }
-    state.composed_saved.assign(g_ram+draw.pointer,g_ram+draw.pointer+draw.target.size());
+    state.composed_saved.assign(PS2_RAM+draw.pointer,PS2_RAM+draw.pointer+draw.target.size());
     state.scopes.push_back(scope);
     for(std::size_t i=0;i<draw.target.size();++i)st8(draw.pointer+i,draw.target[i]);
     st32(o,draw.pointer);
@@ -1098,7 +1098,7 @@ bool begin_reward_heading(const Cpu &c,std::uint32_t o) {
     if(name.external || name.format || !name.controls.empty() || !recipe_plain_name(name.target) ||
        name.original.size()+suffix_size>name_capacity ||
        !equal(source,std::span(name.original).first(name.original.size()-1)) ||
-       !equal(source+name.original.size()-1,{g_ram+suffix,suffix_size+1}))return false;
+       !equal(source+name.original.size()-1,{PS2_RAM+suffix,suffix_size+1}))return false;
 
     // The adjacent Type 25 header plate is 206 pixels wide. Leave the same
     // inset on both sides while preserving the original vertical cell.
@@ -1108,7 +1108,7 @@ bool begin_reward_heading(const Cpu &c,std::uint32_t o) {
        (ld8(o+4)&15) || ld16(o+26) || ld16(o+48) || ld16(o+174)!=100 || ld16(o+176)!=100)return false;
     auto heading=name.target;
     heading.pop_back();
-    heading.insert(heading.end(),g_ram+suffix,g_ram+suffix+suffix_size+1);
+    heading.insert(heading.end(),PS2_RAM+suffix,PS2_RAM+suffix+suffix_size+1);
     return draw_composed_heading(c,o,source,row,std::move(heading),(206-2*inset)*16);
 }
 
@@ -1888,7 +1888,7 @@ bool begin_dialogue(Cpu &c,std::span<const MenuCodepoint> pairs) {
     const auto bound=original?234u:translated_dialogue_bound;
     if(!span(ptr,bound)) return false;
     try {
-        if(!admit_dialogue_tokens(slot,{g_ram+ptr,bound},pairs,!original,raster)) return false;
+        if(!admit_dialogue_tokens(slot,{PS2_RAM+ptr,bound},pairs,!original,raster)) return false;
     } catch(const std::bad_alloc &) {
         return false; // Original batch and continuation still own this line.
     }
@@ -2121,7 +2121,7 @@ int draw_menu_label(Cpu &c,std::span<const MenuLabel> main,std::span<const MenuL
     const auto edit=field ? (row<label_edits.field.size() ? std::u32string_view(label_edits.field[row])
                                                          : std::u32string_view{}) : system_label_edit(source);
     const int wide_dx=field && at1_crafting_pointer::field_menu_row(
-        ::at1::source_ui::SourceRamView{{g_ram,kRamSize}},sp,w)
+        ::at1::source_ui::SourceRamView{{PS2_RAM,kRamSize}},sp,w)
         ? ::at1::ui_coordinates::source::left_dock_delta() : 0;
     require(menu_canvas(*label,pairs,object,w,field?ui::LabelRole::menu_item:ui::LabelRole::setting_value,
                                    {0,0,coordinates::width,coordinates::height},edit,wide_dx),

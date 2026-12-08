@@ -307,7 +307,7 @@ inline bool parameters(const Parameters &in,scene_source::WorldDraw &draw) noexc
 
 inline bool source_valid() noexcept {
     constexpr auto proof=source_memory_revision::Proof::actor;
-    return source_check.matches(source_memory_revision::revision(PS2_RAM,proof),source_matches);
+    return source_check.matches(source_memory_revision::revision(ram_identity(),proof),source_matches);
 }
 
 inline ActorPose read_pose(unsigned sprite,const at1_actor_projection::Pose &cel,

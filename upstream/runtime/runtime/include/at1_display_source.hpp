@@ -50,7 +50,7 @@ inline bool source_matches(const Binding &binding) noexcept {
     if (identity!=binding.guards.data() || count!=binding.guards.size()) {
         check={};identity=binding.guards.data();count=binding.guards.size();
     }
-    const auto revision=source_memory_revision::revision(PS2_RAM,
+    const auto revision=source_memory_revision::revision(ram_identity(),
         source_memory_revision::Proof::display_source);
     return check.matches(revision,[&] {
         if (binding.guards.empty()) return false;
@@ -77,7 +77,7 @@ inline bool texture_source_matches() noexcept {
         return true;
     }());
     static source_memory_revision::CachedCheck check;
-    return check.matches(source_memory_revision::revision(PS2_RAM,proof),[=] {
+    return check.matches(source_memory_revision::revision(ram_identity(),proof),[=] {
         for(const auto &[first,bytes,expected]:spans) {
             unsigned hash=2166136261u;
             for(unsigned i=0;i<bytes;++i)hash=(hash^PS2_RAM[first+i])*16777619u;

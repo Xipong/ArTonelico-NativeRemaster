@@ -38,7 +38,7 @@ static_assert([] {
 inline bool source_matches() noexcept {
     static source_memory_revision::CachedCheck check;
     constexpr auto proof=source_memory_revision::Proof::projected_source;
-    return check.matches(source_memory_revision::revision(PS2_RAM,proof),[] {
+    return check.matches(source_memory_revision::revision(ram_identity(),proof),[] {
         for(const auto &source:witnesses) {
             unsigned hash=2166136261u;
             for(unsigned at=source.first;at<source.last;++at)hash=(hash^PS2_RAM[at])*16777619u;

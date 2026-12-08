@@ -60,6 +60,13 @@ struct CapturedTiles {
     std::span<const std::uint8_t> rgb() const && = delete;
 };
 
+// Publication owns a source-ordered receipt; observing pixels is separate
+// from issuing it. A renderer may complete the receipt before the GPU fence.
+struct CaptureReceipt {
+    virtual ~CaptureReceipt()=default;
+    virtual CapturedTiles await() const=0;
+};
+
 // Consecutive tiles in the backdrop buffer's row-major tile order.
 struct CaptureSpan {
     Lease resources;
