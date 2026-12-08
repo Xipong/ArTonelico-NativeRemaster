@@ -1,6 +1,9 @@
 #ifndef AT1_WORLD_MODEL_GLSL
 #define AT1_WORLD_MODEL_GLSL
 #include "world_pose.glsl"
+#ifndef AT1_RIGID_MODEL_TRIANGLES
+#define AT1_RIGID_MODEL_TRIANGLES false
+#endif
 #ifndef UNLIT_MODEL
 #define UNLIT_MODEL false
 #endif
@@ -103,7 +106,7 @@ ModelResult model_vertex(ModelVertex vertex, mat4 model, ModelParameters p) {
     precise mat4 normal=p.normal;
     precise vec4 position=vec4(vertex.position.xyz,1.0);
     precise vec3 source_stq=vertex.stq.xyz;
-    if(!UNLIT_MODEL && program==5u) {
+    if(!AT1_RIGID_MODEL_TRIANGLES && !UNLIT_MODEL && program==5u) {
         // The source envelope carries four weights in XYZ.W, normal.W and
         // ST.ZW; its fifth weight is the remaining base-pose contribution.
         precise vec4 weights=vec4(vertex.position.w,vertex.normal.w,vertex.stq.zw);
@@ -170,7 +173,7 @@ ModelResult world_model_vertex(uint index, uint color_index) {
         else if(model.eye.w>0.0) {offset=left*(1.0-model.eye.w)+right*model.eye.w;}
         model.eye=vec4(offset,model.eye.zw);
     }
-    if(!UNLIT_MODEL && model.info.x==5u && (uint(world_view.xy_kind.z)&2u)!=0u) {
+    if(!AT1_RIGID_MODEL_TRIANGLES && !UNLIT_MODEL && model.info.x==5u && (uint(world_view.xy_kind.z)&2u)!=0u) {
         precise float residual=uintBitsToFloat(world_local_word(count*18u+index));
         precise vec4 prefix=world_local_vec4(count*19u+index*4u);
         for(uint column=0u;column<3u;column++) {

@@ -362,7 +362,7 @@ fn check_shader_bindings(words: &[u32], entry: &Entry) -> Vec<(u32,u32,&'static 
         // Unlit HiP takes its sampled camera from the model uniform.
         let required = if entry.name == "vs_world_indirect_unlit_model" {
             &[(0,9), (1,3), (1,4)][..]
-        } else if entry.name == "vs_world_unlit_model" {
+        } else if matches!(entry.name, "vs_world_unlit_model" | "vs_world_feedback_capture") {
             &[(0,2), (0,9)][..]
         } else if entry.name.starts_with("vs_world_indirect") {
             &[(1,3), (1,4), (1,5)][..]

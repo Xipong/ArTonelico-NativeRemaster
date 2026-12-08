@@ -111,7 +111,7 @@ vec4 qmap_neighbor_depth(uint index) {
 }
 
 vec4 world_primitive_origin(uint index) {
-    if(UNLIT_MODEL || !world_has_model() || world_model.info.x!=5u) {return world_unskinned_clip(index);}
+    if(AT1_RIGID_MODEL_TRIANGLES || UNLIT_MODEL || !world_has_model() || world_model.info.x!=5u) {return world_unskinned_clip(index);}
     uint count=world_source_count();
     uint at=index*4u;
     precise vec4 local=world_local_vec4(at);
@@ -196,7 +196,7 @@ bool world_model_visible(uint primitive, vec4 first, vec4 second, vec4 third) {
     if(!UNLIT_MODEL && (program==0u || program==5u)) {return true;}
     uint flags=world_local_word(primitive+5u);uint kind=flags&7u;
     precise vec4 a=first;precise vec4 b=second;
-    if(!UNLIT_MODEL && program==4u) {
+    if(!AT1_RIGID_MODEL_TRIANGLES && !UNLIT_MODEL && program==4u) {
         // This source program keeps its three-vertex clip history even
         // across descriptor boundaries and for points, lines and sprites.
         a=world_unskinned_clip(world_local_word(primitive+4u));
@@ -324,14 +324,14 @@ RasterVertex world_vertex_output(WorldIndex v, uint instance, uint vertex_index,
     // Keep Z proportional to W across homogeneous clipping; rejected
     // primitives retain their original out-of-volume sentinel.
     precise float default_z=(conservative_depth?1.0:0.5);
-    if(!UNLIT_MODEL && !QMAP_BILLBOARD && world_view.floor_info.x!=0u) {return floor_vertex(vertex_index,default_z);}
-    if (UNLIT_MODEL || (world_has_model() && world_model.info.x!=5u))
+    if(!AT1_RIGID_MODEL_TRIANGLES && !UNLIT_MODEL && !QMAP_BILLBOARD && world_view.floor_info.x!=0u) {return floor_vertex(vertex_index,default_z);}
+    if (AT1_RIGID_MODEL_TRIANGLES || UNLIT_MODEL || (world_has_model() && world_model.info.x!=5u))
         world_rigid_chart=model_compose(world_model.camera,world_view.model);
     if (!UNLIT_MODEL && !QMAP_BILLBOARD && !world_is_particle() && (!world_has_model() || instance!=0u))
         prepare_field_chart();
     // Each topology stream starts at local vertex zero for every mesh.
-    bool discrete=!QMAP_BILLBOARD && world_view.xy_kind.w>=2.0;
-    bool rectangle=world_view.xy_kind.w==1.0;
+    bool discrete=!AT1_RIGID_MODEL_TRIANGLES && !QMAP_BILLBOARD && world_view.xy_kind.w>=2.0;
+    bool rectangle=!AT1_RIGID_MODEL_TRIANGLES && world_view.xy_kind.w==1.0;
     uint primitive=world_view.metadata_words+(vertex_index/((rectangle || discrete)?6u:3u))*6u;
     uint first_index=world_local_word(primitive);
     uint second_index=world_local_word(primitive+1u);
