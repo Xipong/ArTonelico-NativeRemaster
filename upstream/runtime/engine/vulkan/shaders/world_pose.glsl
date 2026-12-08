@@ -50,15 +50,15 @@ float model_reciprocal(float value) {
 }
 
 uint model_fixed(float value, uint fraction) {
-    uint bits=floatBitsToUint(value);uint exponent=(bits>>23u)&255u;
-    uint scaled=exponent+fraction;
-    if(exponent==0u || scaled<127u) {return 0u;}
-    if(scaled>=158u) {return 2147483647u+(bits>>31u);}
-    uint significand=(bits&8388607u)|8388608u;
-    uint whole=0u;
-    if(scaled>=150u) {whole=significand<<(scaled-150u);}
-    else {whole=significand>>(150u-scaled);}
-    return ((bits&2147483648u)!=0u?0u-whole:whole);
+    uint bits=floatBitsToUint(value);
+    // Compare the binary exponent before scaling. This includes infinities and
+    // signed NaNs, for which an out-of-range float-to-int conversion is undefined.
+    bool saturate=(bits&0x7fffffffu)>=((158u-fraction)<<23u);
+    float bounded=mix(value,0.0,saturate);
+    // The remaining binary32 value times 2^fraction is representable and
+    // strictly between the signed limits. Conversion truncates toward zero.
+    uint truncated=uint(int(bounded*float(1u<<fraction)));
+    return mix(truncated,0x7fffffffu+(bits>>31u),saturate);
 }
 
 vec4 model_color(vec4 value) {
