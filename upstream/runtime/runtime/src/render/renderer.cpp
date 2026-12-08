@@ -162,8 +162,9 @@ struct RoomSelection {
 };
 using RoomSection=std::pair<unsigned,unsigned>;
 template<class T> struct WorldVersion;
-struct QueuedRoomSelection : RoomSelection {
+struct QueuedRoomSelection {
     std::shared_ptr<const WorldVersion<scene_source::VisualWorldState>> view_ticket;
+    RoomSelection value;
 };
 struct SourceRoomSelection {
     std::uint64_t scene{};
@@ -432,7 +433,7 @@ struct WorldDrawSubmission {
 };
 using WorldPayload=std::variant<WorldDrawSubmission,
     FieldPlacementRun,ActorPlacementRun,RoomPlacementRun,screen_source::Draw,
-    screen_source::TriangleRun,scene_source::WorldMaterial,QueuedRoomSelection>;
+    screen_source::TriangleRun,scene_source::WorldMaterial>;
 // Different posed instances can refer to the same immutable meshes and
 // animation. Charge each backing handle once until its last queued user,
 // not a geometry version for every placement of the very same mesh.
@@ -1124,6 +1125,8 @@ struct RoomRange {
     float fog;
     bool authored_alpha;
     std::optional<at1_geometry::WorldRoomRoster::Binding> binding;
+    // The first user owns the binding change and shares its epoch.
+    std::unique_ptr<QueuedRoomSelection> selection;
     std::size_t next{};
 };
 struct QueuedModelBatch {
@@ -1354,7 +1357,7 @@ bool submit_world_room(Cpu &,const std::shared_ptr<const at1_geometry::WorldRoom
     const bool new_directory=g_source_room.scene!=stamp.scene || g_source_room.directory.lock()!=directory;
     if(new_directory)g_source_room.textures.clear();
     const RoomSection section{room,roster->segment};
-    RoomRange range{stamp,room,roster->segment,first,count,view.billboard,view.rgba,view.fog,view.authored_alpha,{}};
+    RoomRange range{stamp,room,roster->segment,first,count,view.billboard,view.rgba,view.fog,view.authored_alpha,{},{}};
     std::shared_ptr<const at1_geometry::WorldRoomRoster> textures;
     if(count==1 || roster->bindings.size()==1) {
         const auto index=roster->room->placement(first).binding;
@@ -1363,18 +1366,18 @@ bool submit_world_room(Cpu &,const std::shared_ptr<const at1_geometry::WorldRoom
         // Install each immutable multi-texture table once per room version.
         if(g_source_room.textures[section].lock()!=roster)textures=roster;
     }
-    if(new_directory || g_source_room.camera.lock()!=camera || g_source_room.visual.lock()!=visual || textures) {
-        QueuedRoomSelection selection{{directory,camera,visual,room,textures},
-            publish_world_version(visual,WorldResourceCredit::camera)};
-        if(!submit_world_work(0,WorldWork{std::move(selection)}))
-            return false;
+    const bool rebind=new_directory || g_source_room.camera.lock()!=camera || g_source_room.visual.lock()!=visual || textures;
+    if(rebind)
+        range.selection=std::make_unique<QueuedRoomSelection>(QueuedRoomSelection{
+            publish_world_version(visual,WorldResourceCredit::camera),{directory,camera,visual,room,textures}});
+    post_world_operand(room_range_marker,std::move(range));
+    if(rebind) {
         g_source_room.scene=stamp.scene;
         g_source_room.directory=directory;
         g_source_room.camera=camera;
         g_source_room.visual=visual;
         if(textures)g_source_room.textures[section]=roster;
     }
-    post_world_operand(room_range_marker,std::move(range));
     return true;
 }
 
@@ -1710,6 +1713,12 @@ Delivery consume_room_range(const queue::Header &header,SourceDeadline deadline)
         slot.emplace<std::monostate>();
         return Delivery::stale;
     }
+    if(range.selection) {
+        g_render_room.bind(range.selection->value);
+        // The installed view owns only the actual camera, not FIFO credit.
+        // Partial delivery resumes the same range without reinstalling.
+        range.selection.reset();
+    }
     const auto &binding=g_render_room.selected;
     const auto &segment=binding.directory->at(range.room)->at(range.segment);
     scene_source::WorldRoomView view{range.billboard,range.rgba,range.authored_alpha,range.fog,segment};
@@ -1783,7 +1792,6 @@ Delivery consume_world_geometry(const queue::Header &header,[[maybe_unused]] con
                 if(const auto *screen=std::get_if<screen_source::Draw>(&work.group))draw_screen(*screen,raster);
                 else if(const auto *run=std::get_if<screen_source::TriangleRun>(&work.group))
                     return consume_screen_run(*run,next,deadline,raster);
-                else if(const auto *selection=std::get_if<QueuedRoomSelection>(&work.group))g_render_room.bind(*selection);
                 else apply_world_material(std::get<scene_source::WorldMaterial>(work.group));
             }
             return Delivery::delivered;

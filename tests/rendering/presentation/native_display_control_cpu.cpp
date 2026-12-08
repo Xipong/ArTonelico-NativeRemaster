@@ -1038,6 +1038,51 @@ void room_ranges() {
     ring.flush();
     assert(ps2::renderer::render_pending(false,{},1000)==Rendered::idle &&
            gpu::room_draws.size()==1802 && gpu::room_draws.back().fog==902.f);
+
+    // Exhaust camera versions, not FIFO space. An old directory selected
+    // while waiting for a camera must not be installed in the new scene,
+    // even if its corresponding old draw is already dropped.
+    queue::role()=queue::Role::Emulation;
+    auto pending_directory=std::make_shared<at1_geometry::WorldRoomDirectory>();
+    pending_directory->push_back(rosters[1]->segments);
+    std::weak_ptr<const at1_geometry::WorldRoomDirectory> retired_directory=pending_directory;
+    scene_source::Matrix view{};
+    const auto new_camera=[&](unsigned i) {
+        ++fixture_frame;
+        view[3][0]=float(i);
+        return std::make_shared<const scene_source::Camera>(*field_camera::hold_matrices(0x1000,view,{}));
+    };
+    const auto submit_room=at1_geometry::world_room_submit.load();
+    scene_source::WorldRoomView aperture{};
+    aperture.visibility=rosters[1]->room;
+    for(unsigned i=0;i<512;++i)
+        assert(submit_room(ee,directory,1,rosters[1],new_camera(i),0,2,aperture));
+    const auto blocked_camera=new_camera(512);
+    ring.flush();
+    std::promise<void> started;
+    auto next=std::async(std::launch::async,[&] {
+        queue::role()=queue::Role::Emulation;
+        started.set_value();
+        const bool ok=submit_room(ee,pending_directory,0,rosters[1],blocked_camera,0,2,aperture);
+        ring.flush();
+        return ok;
+    });
+    started.get_future().wait();
+    assert(next.wait_for(std::chrono::milliseconds(25))==std::future_status::timeout);
+    ++scene_source::world_epoch;
+    while(ps2::renderer::render_pending(false,{},1000)==Rendered::busy) {}
+    assert(next.get());
+    pending_directory.reset();
+    while(ps2::renderer::render_pending(false,{},1000)==Rendered::busy) {}
+    assert(ring.empty() && gpu::room_draws.size()==1802);
+    assert(retired_directory.expired()); // no stale render-side selection
+    queue::role()=queue::Role::Emulation;
+    aperture.fog=903;
+    assert(submit_room(ee,directory,1,rosters[1],new_camera(513),0,2,aperture));
+    ring.flush();
+    while(ps2::renderer::render_pending(false,{},1000)==Rendered::busy) {}
+    assert(ring.empty() && gpu::room_draws.size()==1804 && gpu::room_draws.back().fog==903.f &&
+           gpu::room_draws.back().tex0==99);
 }
 
 void model_batch_contract() {
