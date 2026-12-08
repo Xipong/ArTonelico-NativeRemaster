@@ -143,22 +143,36 @@ inline std::atomic<WorldBatchSubmit> world_batch_submit{};
 // Unlike a field roster, an ordered World batch can inherit the previous
 // material binding or contain material-only rows.
 class WorldBatchLease {
+    using Indices=std::vector<std::uint16_t>;
+    struct BackingIndex { Indices geometry,animation; };
 public:
     using Draws=std::vector<std::shared_ptr<const scene_source::WorldDraw>>;
-    explicit WorldBatchLease(Draws draws) : draws_(seal_model_block(std::move(draws))) {
-        for(const auto &draw:draws_) {
+    explicit WorldBatchLease(Draws draws,const WorldBatchLease *previous=nullptr)
+        : draws_(seal_model_block(std::move(draws))) {
+        bool same_inputs=previous && previous->draws_.size()==draws_.size();
+        for(std::size_t i=0;i<draws_.size();++i) {
+            const auto &draw=draws_[i];
+            // An unchanged immutable row was already validated by its owner.
+            if(same_inputs) {
+                const auto &prior=previous->draws_[i];
+                if(prior==draw)continue;
+                same_inputs=draw && prior->geometry==draw->geometry && prior->animation==draw->animation;
+            }
             if(!draw || !scene_source::valid(*draw))throw std::invalid_argument("invalid retained World batch");
         }
-        geometry_rows_=distinct_rows(&scene_source::WorldDraw::geometry);
-        animation_rows_=distinct_rows(&scene_source::WorldDraw::animation);
+        // Updating material/program rows does not change the identity or
+        // indices of the actual assets retained by all of those versions.
+        if(same_inputs)backing_=previous->backing_;
+        else backing_=std::make_shared<const BackingIndex>(BackingIndex{
+            distinct_rows(&scene_source::WorldDraw::geometry),distinct_rows(&scene_source::WorldDraw::animation)});
     }
     const Draws &draws() const noexcept {return draws_;}
-    const auto &geometry_rows() const noexcept {return geometry_rows_;}
-    const auto &animation_rows() const noexcept {return animation_rows_;}
+    const auto &geometry_rows() const noexcept {return backing_->geometry;}
+    const auto &animation_rows() const noexcept {return backing_->animation;}
+    const auto &backing_identity() const noexcept {return backing_;}
 private:
     // The row indices borrow the already-owned pointers, not another copy
     // of the geometry or animation leases. Compute at immutable construction.
-    using Indices=std::vector<std::uint16_t>;
     template<class T>
     Indices distinct_rows(std::shared_ptr<const T> scene_source::WorldDraw::*member) const {
         if(draws_.size()==1)
@@ -173,7 +187,7 @@ private:
         return {indices.begin(),last};
     }
     Draws draws_;
-    Indices geometry_rows_,animation_rows_;
+    std::shared_ptr<const BackingIndex> backing_;
 };
 
 using WorldRetainedSubmit=bool (*)(Cpu &,unsigned,const std::shared_ptr<const WorldBatchLease> &,

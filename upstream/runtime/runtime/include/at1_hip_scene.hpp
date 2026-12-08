@@ -1442,7 +1442,7 @@ public:
                 const auto end=std::min(begin+model_batch_limit,rows_.size());
                 for(auto row=begin;row<end;++row)if(rows_[row])draws.push_back(rows_[row]);
                 group.lease=draws.empty() ? nullptr :
-                    std::make_shared<const at1_geometry::WorldBatchLease>(std::move(draws));
+                    std::make_shared<const at1_geometry::WorldBatchLease>(std::move(draws),group.lease.get());
                 group.dirty=false;
             }
             if(group.lease)submit(group.lease);

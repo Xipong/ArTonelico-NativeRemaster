@@ -1527,6 +1527,83 @@ void retained_versions(bool replace_camera) {
     }
 }
 
+
+void retained_parameter_edits() {
+    using Batch=at1_geometry::WorldBatchLease;
+    auto &ring=queue::render();
+    ring.start(1024);
+    queue::role()=queue::Role::Emulation;
+    gpu::observe_retained=true;
+    const auto submit=at1_geometry::world_retained_submit.load();
+    scene_source::Camera camera;
+    camera.identity=7;camera.generation=3;camera.sample=19;
+    scene_source::WorldGeometry mesh;
+    mesh.revision=1;mesh.count=3;mesh.topology=scene_source::WorldTopology::triangles;
+    constexpr unsigned width=at1_geometry::WorldModelMeshes::capacity,edits=48;
+
+    const auto build=[&](unsigned base) {
+        Batch::Draws draws;
+        for(unsigned row=0;row<width;++row) {
+            auto part=std::make_shared<scene_source::WorldDraw>();
+            part->resource=1;part->lifetime=1;part->instance=base+row;
+            part->geometry=std::make_shared<const scene_source::WorldGeometry>(mesh);
+            part->source.version=scene_source::qmap_version;part->source.kind=scene_source::qmap_quad;
+            part->source.camera=camera;
+            draws.push_back(std::move(part));
+        }
+        return std::make_shared<const Batch>(std::move(draws));
+    };
+    auto first=build(1);
+    auto second=build(width+1);
+    assert(submit(ee,0,first,camera,1));
+    for(unsigned i=1;i<=edits;++i) {
+        auto updated=first->draws();
+        auto row=std::make_shared<scene_source::WorldDraw>(*updated.back());
+        auto material=std::make_shared<scene_source::WorldMaterial>();
+        material->revision=1000+i;
+        row->material=std::move(material);
+        updated.back()=std::move(row);
+        first=std::make_shared<const Batch>(std::move(updated),first.get());
+        assert(submit(ee,0,first,camera,i+1));
+    }
+    assert(submit(ee,0,second,camera,edits+2));
+    // With both original sets pinned, adding just one new geometry must
+    // still backpressure, even though it changes only one parameter row.
+    auto updated=first->draws();
+    auto row=std::make_shared<scene_source::WorldDraw>(*updated.back());
+    const auto final_geometry=std::make_shared<const scene_source::WorldGeometry>(mesh);
+    row->geometry=final_geometry;
+    updated.back()=std::move(row);
+    const auto replacement=std::make_shared<const Batch>(std::move(updated),first.get());
+    first.reset();
+    second.reset();
+    ring.flush();
+
+    std::promise<void> started;
+    auto next=std::async(std::launch::async,[&] {
+        queue::role()=queue::Role::Emulation;
+        started.set_value();
+        const auto accepted=submit(ee,0,replacement,camera,edits+3);
+        ring.flush();
+        return accepted;
+    });
+    started.get_future().wait();
+    assert(next.wait_for(std::chrono::milliseconds(25))==std::future_status::timeout);
+    while(ps2::renderer::render_pending(false,{},1000)==Rendered::busy) {}
+    assert(next.get());
+    while(ps2::renderer::render_pending(false,{},1000)==Rendered::busy) {}
+    assert(ring.empty() && gpu::retained_draws.size()==std::size_t(width)*(edits+3));
+    for(unsigned frame=1;frame<=edits+3;++frame)for(unsigned row=0;row<width;++row) {
+        const auto index=(frame-1)*width+row;
+        const std::array<std::uint64_t,3> expected{
+            1+row+(frame==edits+2 ? width : 0),camera.sample,frame};
+        const auto revision=row==width-1 && frame>1 && frame!=edits+2 ?
+            1000+std::min(frame-1,edits) : 0;
+        assert(gpu::retained_draws[index]==expected && gpu::retained_material_versions[index]==revision);
+    }
+    assert(gpu::drawn.geometry==final_geometry);
+}
+
 void actor_placements() {
     auto geometry=std::make_shared<scene_source::WorldGeometry>();
     geometry->revision=1;
@@ -1956,6 +2033,7 @@ int main(int argc,char **argv) {
     if (std::string_view(argv[1])=="model-resources") {model_resource_accounting();return 0;}
     if (std::string_view(argv[1])=="model") {model_batch_contract();return 0;}
     if (std::string_view(argv[1])=="retained") {retained_versions(false);return 0;}
+    if (std::string_view(argv[1])=="retained-edits") {retained_parameter_edits();return 0;}
     if (std::string_view(argv[1])=="retained-camera") {retained_versions(true);return 0;}
     if (std::string_view(argv[1])=="room") {room_ranges();return 0;}
     if (std::string_view(argv[1])=="placement-inputs") {shared_placement_inputs();return 0;}

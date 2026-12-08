@@ -549,10 +549,18 @@ struct WorldCameraPlan {
         return std::move(ready);
     }
 };
+using WorldRosterBacking=std::vector<std::shared_ptr<const void>>;
+struct RetainedWorldBacking {
+    // The last renderer release can overlap new publication on EE. Keep the
+    // index identity alive for the lifetime of the weak-index target itself.
+    std::shared_ptr<const void> identity;
+    WorldRosterBacking assets;
+};
 template<class Roster>
 struct QueuedWorldRoster {
+    static constexpr bool retained=std::is_same_v<Roster,at1_geometry::WorldBatchLease>;
     WorldResourceCredit rows;
-    std::vector<std::shared_ptr<const void>> backing;
+    std::conditional_t<retained,std::shared_ptr<const RetainedWorldBacking>,WorldRosterBacking> backing;
     std::shared_ptr<const Roster> resource;
 };
 template<class Roster>
@@ -561,9 +569,11 @@ class WorldRosterPlan {
     using Animation=scene_source::WorldAnimation;
     using Lease=QueuedWorldRoster<Roster>;
     inline static std::unordered_map<const Roster *,std::weak_ptr<const Lease>> versions;
+    inline static std::unordered_map<const void *,std::weak_ptr<const RetainedWorldBacking>> retained_inputs;
     inline static unsigned insertions{};
     std::shared_ptr<const Roster> source_;
     std::shared_ptr<const Lease> ready_;
+    std::shared_ptr<const RetainedWorldBacking> backing_;
     std::vector<WorldVersionDraft<Geometry>> geometry_;
     std::vector<WorldVersionDraft<Animation>> animation_;
     std::uint64_t charge_{};
@@ -587,14 +597,22 @@ class WorldRosterPlan {
             while(it!=end && key(*it)==key(first))++it;
         }
     }
+    void publish_backing(WorldResourceCredit &reserved,WorldRosterBacking &out) {
+        out.reserve(geometry_.size()+animation_.size());
+        for(auto &geometry:geometry_)out.push_back(geometry.publish(reserved));
+        for(auto &animation:animation_)out.push_back(animation.publish(reserved));
+    }
 public:
     explicit WorldRosterPlan(const std::shared_ptr<const Roster> &source):source_(source) {
         if(auto it=versions.find(source.get());it!=versions.end())
             if((ready_=it->second.lock()))return;
-        if constexpr(std::is_same_v<Roster,at1_geometry::WorldBatchLease>) {
-            // Ordered World batches already index their immutable resources.
+        if constexpr(Lease::retained) {
             rows_=WorldResourceCredit::span*source->draws().capacity();
             charge_=rows_;
+            // One in-flight ticket for the unchanged set of input assets.
+            // New ordered parameter rows still reserve their full capacity.
+            if(const auto it=retained_inputs.find(source->backing_identity().get());it!=retained_inputs.end())
+                if((backing_=it->second.lock()))return;
             geometry_.reserve(source->geometry_rows().size());
             animation_.reserve(source->animation_rows().size());
             for(auto i:source->geometry_rows())
@@ -615,11 +633,20 @@ public:
         auto batch=std::make_shared<Lease>();
         batch->rows=reserved.split(rows_);
         batch->resource=std::move(source_);
-        batch->backing.reserve(geometry_.size()+animation_.size());
-        for(auto &geometry:geometry_)batch->backing.push_back(geometry.publish(reserved));
-        for(auto &animation:animation_)batch->backing.push_back(animation.publish(reserved));
+        if constexpr(Lease::retained) {
+            if(!backing_) {
+                auto inputs=std::make_shared<RetainedWorldBacking>();
+                inputs->identity=batch->resource->backing_identity();
+                publish_backing(reserved,inputs->assets);
+                backing_=std::move(inputs);
+                retained_inputs.insert_or_assign(backing_->identity.get(),backing_);
+            }
+            batch->backing=std::move(backing_);
+        } else publish_backing(reserved,batch->backing);
         if(++insertions==world_version_limit) {
             std::erase_if(versions,[](const auto &entry){return entry.second.expired();});
+            if constexpr(Lease::retained)
+                std::erase_if(retained_inputs,[](const auto &entry){return entry.second.expired();});
             insertions=0;
         }
         versions.insert_or_assign(batch->resource.get(),batch);

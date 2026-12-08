@@ -27,8 +27,8 @@ def renderer(tmp_path_factory):
     return binary
 
 
-@pytest.mark.parametrize("scenario", ["matrix-cameras", "model-resources", "model", "retained", "retained-camera", "room", "placement-inputs", "placement-runs", "ink", "inline", "atlas", "screen", "numbers", "queue", "blank", "images", "world-journal", "dialogue-journal", "masked", "fan", "capture", "capture-ram", "edges"],
-                         ids=["matrix_camera_residency", "model_parameter_residency", "model_batch_contract", "retained_batch_versions", "retained_camera_versions", "room_range_versions", "shared_placement_inputs", "shared_open_placement_runs", "shared_ui_ink", "inline_fifo_burst", "inline_atlas_and_caption", "screen_draw_order", "battle_number_materials", "queued_ui", "blank_frame_retirement", "queued_image_revisions", "owned_world_journal", "owned_dialogue_edges", "masked_material_fold", "grouped_transition_fan", "ordered_capture_continuation", "deferred_capture_ram", "full_fifo_source_clock"])
+@pytest.mark.parametrize("scenario", ["matrix-cameras", "model-resources", "model", "retained", "retained-edits", "retained-camera", "room", "placement-inputs", "placement-runs", "ink", "inline", "atlas", "screen", "numbers", "queue", "blank", "images", "world-journal", "dialogue-journal", "masked", "fan", "capture", "capture-ram", "edges"],
+                         ids=["matrix_camera_residency", "model_parameter_residency", "model_batch_contract", "retained_batch_versions", "retained_parameter_edits", "retained_camera_versions", "room_range_versions", "shared_placement_inputs", "shared_open_placement_runs", "shared_ui_ink", "inline_fifo_burst", "inline_atlas_and_caption", "screen_draw_order", "battle_number_materials", "queued_ui", "blank_frame_retirement", "queued_image_revisions", "owned_world_journal", "owned_dialogue_edges", "masked_material_fold", "grouped_transition_fan", "ordered_capture_continuation", "deferred_capture_ram", "full_fifo_source_clock"])
 def test_source_draws(renderer, scenario):
     subprocess.run([renderer, scenario], check=True, timeout=30,
                    env=dict(os.environ, ASAN_OPTIONS="detect_leaks=0:halt_on_error=1"))
