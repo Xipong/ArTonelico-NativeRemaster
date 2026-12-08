@@ -1106,9 +1106,10 @@ std::uint64_t pc_pipeline_key(const pc_material::Material &material,
 
 At1VkRenderPipeline pc_pipeline_for(const pc_material::Material &material,
         const pc_material::CoveragePass &pass,WorldPath path,bool replacement,PipelineUse use,
-        bool indirect=false,bool covered_field=false,bool stock_level_zero=false,bool floating_input=false) {
+        bool indirect=false,bool covered_field=false,bool stock_level_zero=false,bool floating_input=false,bool repeat_modulate=false) {
     const auto key=pc_pipeline_key(material,pass,path,replacement)|(std::uint64_t(indirect)<<27)|
-        (std::uint64_t(covered_field)<<33)|(std::uint64_t(stock_level_zero)<<34)|(std::uint64_t(floating_input)<<35);
+        (std::uint64_t(covered_field)<<33)|(std::uint64_t(stock_level_zero)<<34)|(std::uint64_t(floating_input)<<35)|
+        (std::uint64_t(repeat_modulate)<<36);
     if(const auto found=g_gpu.pc_pipelines.find(key);found!=g_gpu.pc_pipelines.end())return found->second;
 
     // An unused secondary blend source leaves the first output untouched.
@@ -1165,6 +1166,7 @@ At1VkRenderPipeline pc_pipeline_for(const pc_material::Material &material,
         const char *entry=stock_fragment(fragment.entryPoint.data);
         if (path==WorldPath::unlit_model) {
             if (covered_field) entry="fs_covered_unlit_stock";
+            else if (repeat_modulate) entry="fs_pc_repeat_modulate";
             else if (!color_only && g_gpu.pc_dual_source) entry="fs_pc_unlit_dual_stock";
         }
         fragment.entryPoint=sv(entry);
@@ -4877,6 +4879,8 @@ static void prepare_native_scene_pipelines() {
             pc_pipeline_for(material,pass,path,false,PipelineUse::Collect,indirect,false,stock);
             pass.depth_write=true;
             pc_pipeline_for(material,pass,path,false,PipelineUse::Collect,indirect,false,stock);
+            if (path==WorldPath::unlit_model && indirect && stock && g_gpu.pc_dual_source)
+                pc_pipeline_for(material,pass,path,false,PipelineUse::Collect,true,false,true,false,true);
             if ((path==WorldPath::field || path==WorldPath::model || path==WorldPath::unlit_model) && !indirect && g_gpu.covered_field_module)
                 pc_pipeline_for(material,pass,path,false,PipelineUse::Collect,false,true,stock);
         }
@@ -10884,15 +10888,37 @@ bool record_prepared_world(At1VkEncoder encoder,SceneRenderPass &world_pass,
     return true;
 }
 
+// The ordinary stock sampler uses native filtered RGBA exactly when the
+// decoded view matches TEX0, no discrete alpha decision remains and the
+// material uses the two repeat axes. Keep other passes on their full ABI.
+bool repeat_modulate_material(const WorldMaterial &owner,const pc_material::Material &material) {
+    const auto &w=owner.setup;
+    using namespace pc_material;
+    if (material.pass_count!=1 || material.passes[0].gate!=Gate::all || material.passes[0].alpha_only ||
+        !material.uses_depth() || material.exact_texel_filter ||
+        (material.premultiply!=Premultiply::none && material.premultiply!=Premultiply::weight) ||
+        (w[0]&(4u|4096u)) || ((w[7]>>16)&3u)!=0) return false;
+    if (!(w[0]&2u)) return true;
+    const unsigned flags=16u|8192u|16384u; // ST/Q, TCC, linear
+    if (!owner.native_image || owner.native_image->levels!=1 || (w[0]&flags)!=(8192u|16384u) ||
+        (w[7]&0x0f300000u) || (w[41]&~1048576u)) return false;
+    return owner.native_image->width==(1u<<(w[15]&15u)) &&
+           owner.native_image->height==(1u<<((w[15]>>8)&15u));
+}
+
 bool world_pc_pipelines(const WorldInstance &node,const WorldMaterialPlan &plan,
         WorldPath path,std::array<At1VkRenderPipeline,4> &out) {
     const auto &material=plan.material;
     auto &resident=plan.pipelines[static_cast<unsigned>(path)];
     if (!resident[0] && material.pass_count) {
         std::array<At1VkRenderPipeline,4> pipelines{};
+        const bool indirect=g_gpu.world_indirect && material.pass_count==1;
+        const bool stock=can_use_stock_level_zero(*node.material);
+        const bool repeat_modulate=indirect && stock && g_gpu.pc_dual_source && path==WorldPath::unlit_model &&
+            repeat_modulate_material(*node.material,material);
         for(unsigned i=0;i<material.pass_count;++i) {
             pipelines[i]=pc_pipeline_for(material,material.passes[i],path,bool(node.material->replacement),PipelineUse::Draw,
-                g_gpu.world_indirect && material.pass_count==1,false,can_use_stock_level_zero(*node.material));
+                indirect,false,stock,false,repeat_modulate);
             if(!pipelines[i])return false;
         }
         resident=pipelines;
