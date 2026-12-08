@@ -61,7 +61,7 @@ Lifetime &lifetime(const binding::PoolSlot &slot) {
 }
 template<class T>T read(unsigned address) {
     if(!binding::ram_span(address,sizeof(T)))throw std::runtime_error("Invalid particle source range");
-    T result;std::memcpy(&result,PS2_RAM+address,sizeof result);return result;
+    T result;std::memcpy(&result,ram_access_range(address,sizeof result),sizeof result);return result;
 }
 Matrix compose(const Matrix &left,const Matrix &right) {
     Matrix out;

@@ -26,28 +26,33 @@ inline bool reduce(Cpu &c) {
         0xa5af0002u,0x000c7840u,0x01f07821u,0x960e00acu,0x95ef0082u,
         0x01cf7021u,0x258c0001u,0x014c782au,0x11e0ffd4u,0xa60e00acu,
     };
-    for (unsigned i=0; i<code.size(); ++i)
-        if (load<std::uint32_t>(PS2_RAM+0x132d70+i*4) != code[i]) return false;
-    auto *data = PS2_RAM+object;
-    const unsigned spacing = load<std::uint16_t>(data+26);
+    if(std::memcmp(ram_access_range(0x132d70,sizeof code),code.data(),sizeof code)!=0)return false;
+    const auto address=std::uint32_t(object);
+    const unsigned spacing = ld16(address+26);
     if (c.r[9].d[0] != spacing) return false;
     const unsigned count = unsigned(last)+1;
     std::array<std::uint16_t,20> widths{}, heights{};
-    unsigned maximum = load<std::uint16_t>(data+170);
-    unsigned total = load<std::uint16_t>(data+172), final_sum = total, cost = 0;
-    const unsigned font_height = load<std::uint16_t>(data+24);
+    auto *width_fields=ram_access_range(address+90,count*sizeof(std::uint16_t));
+    auto *height_fields=ram_access_range(address+130,count*sizeof(std::uint16_t));
+    auto *summary=ram_access_range(address+170,2*sizeof(std::uint16_t));
+    std::memcpy(widths.data(),width_fields,count*sizeof(std::uint16_t));
+    std::memcpy(heights.data(),height_fields,count*sizeof(std::uint16_t));
+    std::uint16_t summary_fields[2];
+    std::memcpy(summary_fields,summary,sizeof summary_fields);
+    unsigned maximum=summary_fields[0],total=summary_fields[1],final_sum=total,cost=0;
+    const unsigned font_height=ld16(address+24);
     const auto product = std::uint32_t(font_height*unsigned(c.r[8].w[0]));
     // Retail MMI division is signed after the low 32-bit multiplication wrap.
     const auto quotient = std::bit_cast<std::int32_t>(product)/100;
-    const auto default_height = std::uint16_t(std::uint32_t(quotient)+load<std::uint16_t>(data+28));
+    const auto default_height = std::uint16_t(std::uint32_t(quotient)+ld16(address+28));
     bool supplied_height = false;
     for (unsigned i=0; i<count; ++i) {
-        unsigned width = load<std::uint16_t>(data+90+i*2);
+        unsigned width=widths[i];
         cost += 27;
         if (width > spacing) { width = std::uint16_t(width-spacing); cost += 5; }
         if (width > maximum) { maximum = width; cost += 3; }
         widths[i] = std::uint16_t(width);
-        auto height = load<std::uint16_t>(data+130+i*2);
+        auto height=heights[i];
         if (!height) { height = default_height; supplied_height = true; cost += 10; }
         heights[i] = height;
         final_sum = total+height;
@@ -55,10 +60,10 @@ inline bool reduce(Cpu &c) {
     }
     // Preflight is read-only. No work commits across a retail preemption point.
     if (unsigned(c.budget) < cost) return false;
-    for (unsigned i=0; i<count; ++i) {
-        store(data+90+i*2, widths[i]); store(data+130+i*2, heights[i]);
-    }
-    store(data+170, std::uint16_t(maximum)); store(data+172, std::uint16_t(total));
+    std::memcpy(width_fields,widths.data(),count*sizeof(std::uint16_t));
+    std::memcpy(height_fields,heights.data(),count*sizeof(std::uint16_t));
+    summary_fields[0]=std::uint16_t(maximum);summary_fields[1]=std::uint16_t(total);
+    std::memcpy(summary,summary_fields,sizeof summary_fields);
     if (supplied_height) {
         // Only the final missing-height operation survives in HI/LO. Preserve
         // their other lanes and retire through the exact original MMI owners.

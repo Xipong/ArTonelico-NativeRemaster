@@ -168,7 +168,15 @@ int main(int argc,char **argv){try {
         for(unsigned i=0;i<4;++i)expected_color|=(ld32(start+32+4*i)&255u)<<(8*i);
         const std::array<unsigned,2> first_uv{ld32(start+48),ld32(start+52)};
         const std::array<unsigned,2> last_uv{ld32(start+(qwc-2)*16),ld32(start+4+(qwc-2)*16)};
+        constexpr unsigned capture=0x1d00000;
+        const bool probe=poses==1;
+        bool joined=false;
+        if(probe)defer_ram_write(capture,1,[&](std::uint8_t *dst){*dst=217;joined=true;});
         const auto value=native_draw(poses%5==0);
+        if(probe) {
+            check(!joined);
+            check(*ram_access_range(capture,1)==217 && joined);
+        }
         check(value.tint==expected_color);
         check(value.uv_transform[2]==float(first_uv[0])/16.f && value.uv_transform[3]==float(first_uv[1])/16.f);
         check(value.uv_transform[0]+value.uv_transform[2]==float(last_uv[0])/16.f &&

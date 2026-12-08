@@ -248,7 +248,15 @@ int main(int argc,char **argv)try {
             std::memcpy(before.data(),g_ram,kRamSize);auto original=initial;caption_aot::retail(original);
             std::array<std::uint64_t,10> words;std::memcpy(words.data(),g_spr,sizeof words);
             std::memcpy(expected.data(),g_ram,kRamSize);std::memcpy(g_ram,before.data(),kRamSize);
-            std::memset(g_spr,0xa5,kScratchpadSize);auto translated=initial;caption_aot::native(translated);
+            std::memset(g_spr,0xa5,kScratchpadSize);auto translated=initial;
+            // Keep an unrelated deferred RGB write in flight through the
+            // actual caption author's descriptor, code and caller checks.
+            constexpr unsigned capture=0x1d00000;
+            const bool probe=index==0 && opacity==128;
+            bool joined=false;
+            if(probe)defer_ram_write(capture,1,[&](std::uint8_t *dst){*dst=71;joined=true;});
+            caption_aot::native(translated);
+            if(probe)check(!joined);
             check(draws.size()==1 && draws[0].canvas.has_value());const auto &draw=draws[0];const auto &canvas=*draw.canvas;
             check(at1::native_ui::valid(canvas) && canvas.source_paint.has_value());
             check(draw.count==2 && draw.texture.image.object==0xadeae0+unsigned(ld16(initial.r[5].w[0]))*320);
@@ -262,6 +270,7 @@ int main(int argc,char **argv)try {
             check(canvas.x==paint.x0/16 && canvas.y==paint.y0/16);
             check(std::memcmp(expected.data(),g_ram,context)==0 &&
                   std::memcmp(expected.data()+context+104,g_ram+context+104,kRamSize-context-104)==0);
+            if(probe)check(ld8(capture)==71 && joined);
             check(translated.r[29].d[0]==original.r[29].d[0] && translated.pc==original.pc && translated.budget==original.budget);
             check(std::all_of(g_spr,g_spr+kScratchpadSize,[](auto b){return b==0xa5;}));
             check(std::any_of(canvas.rgba.begin(),canvas.rgba.end(),[](auto p){return p>>24;}));

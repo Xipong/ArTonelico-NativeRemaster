@@ -62,6 +62,30 @@ int main(int argc,char**argv){try{
  run(0x1a00000,20,10000,4);run(0x1a00000,1,27,4);
  run(kRamSize-174,20,10000,0);run(0x3e6d30,20,10000,0);
  check(native_chunks>100);
+ {
+  // A logical write to an actual width must be observed; an unrelated
+  // later capture must not join merely because text layout borrows RAM.
+  constexpr unsigned object=0x3e6d30, field=object+90, capture=0x1d00000;
+  constexpr std::uint16_t pending_width=1234;
+  auto initial=last_initial;
+  initial.r[9].d[0]=ld16(object+26);
+  auto original=initial,native=initial;
+  std::array<std::uint8_t,174> input{},output{};
+  std::memcpy(input.data(),g_ram+object,input.size());
+  st16(field,pending_width);
+  original_aot::run(original);
+  std::memcpy(output.data(),g_ram+object,output.size());
+  std::memcpy(g_ram+object,input.data(),input.size());
+  bool width_joined=false,capture_joined=false;
+  defer_ram_write(field,2,[&](std::uint8_t *dst){
+      std::memcpy(dst,&pending_width,sizeof pending_width);width_joined=true;
+  });
+  defer_ram_write(capture,1,[&](std::uint8_t *dst){*dst=91;capture_joined=true;});
+  native_aot::run(native);
+  check(width_joined && !capture_joined);
+  check(!std::memcmp(&original,&native,sizeof(Cpu)) && !std::memcmp(output.data(),g_ram+object,output.size()));
+  check(*ram_access_range(capture,1)==91 && capture_joined);
+ }
  // Failure is observationally inert, including budget, upper lanes and RAM.
  for(unsigned fault=1;fault<12;++fault){auto c=last_initial;c.r[16].d[0]=0x1a00000;c.budget=10000;
   c.r[9].d[0]=ld16(0x1a00000+26);auto code=g_ram[0x132d70];
