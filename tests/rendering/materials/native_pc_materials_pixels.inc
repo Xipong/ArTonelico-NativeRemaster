@@ -940,6 +940,58 @@ void stock_model_address_pixels(bool ordered=false) {
         "PASS unlit HiP stock sampler matches every GS address pair for point, hardware and alpha-tested bilinear.");
 }
 
+void unlit_depth_bound_pixels() {
+    struct Case { float left,right,prior;unsigned depth_format,mask; };
+    // Equal native Z despite distinct floats; Z16 saturation; positive and
+    // negative 24-bit wrap deltas. The reference model retains full clip Z.
+    for (const Case c:std::array<Case,5>{{{200.125f,200.875f,200.f,PSMZ16,0xffff},
+            {65535.f,65538.f,65535.f,PSMZ16,0xffff},{65537.f,65537.75f,65535.f,PSMZ16,0xffff},
+            {16777214.f,16777218.f,300.f,PSMZ24,0xffffff},{16777220.f,16777214.f,299.f,PSMZ24,0xffffff}}}) {
+        initialize(PSMCT24,width,height,c.depth_format);
+        Layer leaf;leaf.z=c.left;leaf.dx=c.right-c.left;leaf.alpha_test=true;leaf.reference=64;
+        leaf.image=at1_tim2_transfer::kNativeSourceBit|0x4445505448ull;leaf.blend=Blend::over;
+        leaf.texels={0x20623218,0x80613019,0x80412315,0x32684918};
+        auto item=recipe(leaf,PSMCT24,0x44455,c.depth_format);
+        auto geometry=std::make_shared<scene_source::WorldGeometry>(*item.source.geometry);
+        for (auto &v:geometry->vertices) v.extra={128,128,128,128};
+        item.source.geometry=geometry;
+        for (const unsigned compare:{2u,3u}) {
+            item.state.ctx[0].test=(item.state.ctx[0].test&~(3ull<<17))|(std::uint64_t(compare)<<17);
+            const auto draw=[&](unsigned id) {
+                initialize_fixture_target(item.state);
+                SceneSurfaceValue seed;
+                seed.color_resource=fixture_color;seed.depth_resource=fixture_depth;
+                seed.width=seed.logical_w=width;seed.height=seed.logical_h=height;seed.scale=1;
+                for (unsigned y=0;y<height;++y) for (unsigned x=0;x<width;++x) {
+                    // High band fully occludes a flat triangle, the middle
+                    // band checks GEQUAL/GT at equality, the low band passes.
+                    const auto prior=std::max(0.f,c.prior+(y<14 ? 64.5f : y<30 ? 0.f : -64.5f));
+                    seed.color.push_back(background);
+                    seed.integer.push_back(std::min(unsigned(prior),c.mask));
+                    seed.depth.push_back(std::bit_cast<unsigned>(prior*depth_unit));
+                }
+                scene_restore_surface_values({std::move(seed)});
+                publish(leaf);
+                auto m=std::make_shared<scene_source::WorldModelState>();
+                m->program=id;m->camera=m->normal=identity;m->clip={0,0,0,1000000};m->color={1,1,1,1};
+                item.source.program=m;item.source.instance=0x4440+id;
+                queue(item);
+                const auto encoder=encode(false);
+                scene_export_depth(encoder,fixture_color);
+                const auto surface=scene_read_surface(fixture_color);
+                return read(encoder,surface.color.color,surface.depth,width,height,surface.integer);
+            };
+            const auto ref=draw(8),actual=draw(6);
+            need(actual.color==ref.color && actual.exact==ref.exact &&
+                 std::ranges::equal(std::as_bytes(std::span(actual.depth)),std::as_bytes(std::span(ref.depth))),
+                 "unlit native bounds preserve full RGBA8/R32/D32 at wrap, equality and alpha failure");
+            if (c.left<60000.f) need(actual.color[width*8+42]==background && actual.color[width*34+18]!=background,
+                                    "fractional blocker occludes the upper band while the lower band remains visible");
+        }
+    }
+    std::puts("PASS HiP native-depth bounds retain signed deltas, Z16 saturation, fractional occlusion and alpha failure.");
+}
+
 void model_pixels() {
     constexpr unsigned source_color_program=6,material_fade_program=9;
     for (unsigned program:{source_color_program,material_fade_program}) for (bool textured:{false,true}) {
@@ -2802,6 +2854,7 @@ void pixels() {
     atlas_framebuffer_only_coverage();
     textured_alpha_comparisons();
     model_pixels();
+    unlit_depth_bound_pixels();
     stock_model_address_pixels();
     stock_model_address_pixels(true);
     std::puts("PASS PC materials: CT24/CT32 blends, cutouts, zero-alpha depth, crossing depths and accumulated layers.");
