@@ -972,14 +972,16 @@ void map_ordered_feedback() {
     if (!at1VkDeviceHasOrderedFragmentInterlock(g_device))
         std::puts("SKIP fragment interlock: device lacks ordered fragment interlock.");
     if (!supported) std::puts("SKIP ordered map feedback: no eligible device feature; checking portable pixels.");
+    for (const bool additional_equation:{false,true})
     for (const bool paletted:{false,true})
     for (const unsigned format:{PSMCT24,PSMCT32}) for (const unsigned zfmt:{PSMZ16,PSMZ16S}) {
         const bool series=paletted && format==PSMCT32 && zfmt==PSMZ16S;
         const unsigned meshes=series ? 4u : 1u;
         // Fully protected color lanes are legal on the ordered route. A
         // signed source may also supply a constant greater than 0x80.
-        const bool masked_reverse=!paletted && format==PSMCT32 && zfmt==PSMZ16S;
-        const bool fixed_difference=paletted && format==PSMCT32 && zfmt==PSMZ16;
+        const bool masked_reverse=additional_equation && !paletted && format==PSMCT32 && zfmt==PSMZ16S;
+        const bool fixed_difference=additional_equation && paletted && format==PSMCT32 && zfmt==PSMZ16;
+        if (additional_equation && !masked_reverse && !fixed_difference) continue;
         const unsigned frame_mask=masked_reverse ? 0xff00ff00u : 0u;
         const auto blend=masked_reverse ? Blend::reverse_over : fixed_difference ? Blend::difference : Blend::over;
         // The equal-depth pair and the FB_ONLY layers straddle different AREFs.
@@ -1163,7 +1165,9 @@ void map_ordered_feedback() {
                 throw std::runtime_error("map raster disagrees with ordered RGBA/R32/D32 oracle");
             }
         }
-        if (gather) {
+        // Portable gather handles its own source-over subset; its original
+        // eight cases below exercise that owner with real gather/fold work.
+        if (gather && !additional_equation) {
             const auto folded=render_map(false,false,true);
             need(world_feedback_gathers,"exercise portable World feedback gather");
             need(folded.color==baseline.color && folded.exact==baseline.exact &&
