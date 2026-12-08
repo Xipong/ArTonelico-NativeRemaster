@@ -1431,6 +1431,30 @@ void unlit_triangle_denormal_scissor_planes() {
         subnormal.depth==flushed.depth),"HiP scissor preserves the GPU denormal mode in every plane");
 }
 
+void rigid_connector_ordinals() {
+    const auto check=[](std::initializer_list<float> positions,std::initializer_list<unsigned> surviving,
+                        bool remapped) {
+        scene_source::WorldGeometry mesh;
+        mesh.revision=1;mesh.topology=scene_source::WorldTopology::strip;
+        mesh.count=unsigned(positions.size());
+        for(unsigned i=0;i<mesh.count;++i)mesh.vertices[i].local[0]=positions.begin()[i];
+        WorldMeshPack pack(mesh);
+        std::vector<std::uint32_t> words(pack.size());
+        pack.pack(words);
+        need(pack.traits.rigid_triangles==surviving.size() && pack.traits.remapped_triangles==remapped,
+             "a rigid strip stores ordinals only for a non-identity surviving prefix");
+        const auto metadata=18*pack.traits.source_count;
+        need(words.size()==((metadata+(remapped ? surviving.size() : 0u)+3u)&~std::size_t(3)),
+             "connector metadata contains only surviving ordinals plus page alignment");
+        if(remapped)need(std::equal(surviving.begin(),surviving.end(),words.begin()+metadata),
+                         "compacted triangles address their original source ordinals");
+    };
+    check({0,0,0},{},false);
+    check({0,1,2,2,2},{0},false);
+    check({0,0,1,2},{1},true);
+    check({0,1,2,2,3,4,0},{0,3,4},true);
+}
+
 void rigid_connector_planes() {
     using Topology=scene_source::WorldTopology;
     if (!g_gpu.world_indirect) return;
@@ -1498,7 +1522,10 @@ void unlit_triangle_planes() {
     unlit_triangle_clip_w_planes();
     unlit_triangle_scissor_planes();
     unlit_triangle_denormal_scissor_planes();
-    if (!reference_unlit_triangles) rigid_connector_planes();
+    if (!reference_unlit_triangles) {
+        rigid_connector_ordinals();
+        rigid_connector_planes();
+    }
     using Topology=scene_source::WorldTopology;
     const bool supports_indirect=g_gpu.world_indirect;
     for (bool indirect:{false,true}) {
