@@ -26,6 +26,7 @@
 #include "at1_encounter_hud_qa.hpp"
 
 #include "queue.hpp"
+#include "ui_payload_budget.hpp"
 #include "authored_scene.hpp"
 #include "../hw.hpp"
 #include "../kernel.hpp"
@@ -773,67 +774,108 @@ struct SealedPicture final : queue::Ring::Picture {
         : Picture(picture.source.token, flags), value(std::move(picture)) {}
     QueuedPicture value;
 };
-using OutlineLease=std::shared_ptr<const at1::native_ui::InkGeometry>;
-using NativeUiWork=std::variant<at1::native_ui::Canvas,at1::window_ui::Canvas,OutlineLease>;
+using NativeUiWork=std::variant<at1::native_ui::Canvas,at1::window_ui::Canvas>;
 
-// Budget the allocations held between the author and the renderer. A run of
-// draws with the same immutable glyph geometry retains one version. Paint,
-// placement and draw order still belong to each individual FIFO operation.
-constexpr unsigned native_ui_version_limit=128;
-// Standalone RGBA storage has no aliases. Share the existing reservations at
-// pixel granularity, charging allocated capacity, including spare capacity.
-// A composite owns one complete reservation until its last user is done.
-constexpr std::uint64_t max_dense_pixels=std::uint64_t(at1::native_ui::max_canvas_width)*
-    at1::native_ui::max_canvas_height*4*4; // highest supported raster density
-constexpr std::uint64_t ui_pixel_limit=max_dense_pixels*native_ui_version_limit;
-constexpr std::uint32_t ui_waiter=1u<<31;
-static_assert(ui_pixel_limit<ui_waiter);
-std::atomic<std::uint32_t> g_ui_pixels{};
+// Keep the existing maximum payload budget, but charge what a queued
+// publication actually retains. The source-owned glyph/image allocations
+// can be shared across hundreds of draws, unlike their placement vectors.
+constexpr std::uint64_t ui_payload_limit=std::uint64_t(at1::native_ui::max_canvas_width)*
+    at1::native_ui::max_canvas_height*4*4*128*sizeof(std::uint32_t);
+queue::UiPayloadBudget g_ui_budget{ui_payload_limit};
 
-class UiResourceCredit {
-    std::uint32_t charge_{};
-public:
-    UiResourceCredit()=default;
-    UiResourceCredit(const UiResourceCredit &)=delete;
-    UiResourceCredit(UiResourceCredit &&other) noexcept
-        : charge_(std::exchange(other.charge_,0)) {}
-    void acquire(std::size_t pixels,const char *reason) {
-        // Oversized reserved vectors can still pass individually. While one
-        // is outstanding the whole budget belongs to it.
-        const auto charge=static_cast<std::uint32_t>(std::min<std::uint64_t>(pixels,ui_pixel_limit));
-        const auto available=ui_pixel_limit-charge;
-        if(g_ui_pixels.load(std::memory_order_acquire)>available) {
-            const hitch_history::Scope pressure(reason,"ee",frame_count(),pixels*sizeof(std::uint32_t));
-            const tail_trace::Scope stall("ee-ui-resource-wait",frame_count());
-            queue::render().flush();
-            auto seen=g_ui_pixels.fetch_or(ui_waiter,std::memory_order_acq_rel)|ui_waiter;
-            while((seen&~ui_waiter)>available) {
-                queue::wait(g_ui_pixels,seen);
-                seen=g_ui_pixels.load(std::memory_order_acquire);
-            }
-            g_ui_pixels.fetch_and(~ui_waiter,std::memory_order_relaxed);
-        }
-        // The emulation thread is the sole acquirer. All other modifications
-        // between the availability check and this add can only release pixels.
-        g_ui_pixels.fetch_add(charge,std::memory_order_relaxed);
-        charge_=charge;
-    }
-    ~UiResourceCredit() {
-        if(charge_ && (g_ui_pixels.fetch_sub(charge_,std::memory_order_release)&ui_waiter))
-            queue::notify(g_ui_pixels);
-    }
+template<class T>
+std::uint64_t allocation_bytes(const std::vector<T> &values) noexcept {
+    return std::uint64_t(values.capacity())*sizeof(T);
+}
+
+struct UiAsset {
+    queue::UiPayloadBudget::Credit credit;
+    std::shared_ptr<const void> resource; // destroy before returning credit
+    const std::uint64_t bytes;
+    std::uint64_t last_batch{}; // EE only
+    UiAsset(std::shared_ptr<const void> value,std::uint64_t size)
+        :resource(std::move(value)),bytes(size) {}
 };
-struct UiVersion final : private UiResourceCredit {
-    explicit UiVersion(NativeUiWork value) : resource(std::move(value)) {
-        acquire(max_dense_pixels,"ui-resource-limit");
+
+// The weak index does not keep an otherwise retired UI allocation alive.
+template<class T>
+std::shared_ptr<UiAsset> ui_asset(const std::shared_ptr<const T> &resource,std::uint64_t backing) {
+    static std::unordered_map<const T *,std::weak_ptr<UiAsset>> assets;
+    static unsigned insertions{};
+    if(const auto found=assets.find(resource.get());found!=assets.end())
+        if(auto item=found->second.lock())return item;
+    auto item=std::make_shared<UiAsset>(resource,sizeof(T)+backing+sizeof(UiAsset));
+    if(++insertions==128) {
+        std::erase_if(assets,[](const auto &entry){return entry.second.expired();});
+        insertions=0;
     }
-    NativeUiWork resource; // destroyed before returning the resource credit
+    assets.insert_or_assign(resource.get(),item);
+    return item;
+}
+
+// A publication acquires all its newly retained bytes in a single batch.
+// Reused leases are held before waiting; the budget knows these cannot be
+// released by the renderer while the source is building this publication.
+class UiMemory {
+    queue::UiPayloadBudget::Credit direct_;
+    std::vector<std::shared_ptr<UiAsset>> assets_;
+    std::uint64_t direct_bytes_{};
+    std::uint64_t batch_{};
+
+    template<class T>
+    void retain(const std::shared_ptr<const T> &resource,std::uint64_t backing=0) {
+        if(!resource)return;
+        auto asset=ui_asset(resource,backing);
+        if(asset->last_batch==batch_)return;
+        asset->last_batch=batch_;
+        assets_.push_back(std::move(asset));
+    }
+    void collect(const at1::native_ui::Canvas &canvas) {
+        direct_bytes_=allocation_bytes(canvas.rgba)+allocation_bytes(canvas.glyphs)+
+            allocation_bytes(canvas.ink_layers)+allocation_bytes(canvas.chrome);
+        for(const auto &glyph:canvas.glyphs)retain(glyph.glyph.high);
+        for(const auto &layer:canvas.ink_layers)
+            if(layer.ink)retain(layer.ink,allocation_bytes(layer.ink->samples));
+        if(canvas.ink) {
+            retain(canvas.ink,allocation_bytes(canvas.ink->glyphs));
+            for(const auto &glyph:canvas.ink->glyphs)retain(glyph.tile);
+        }
+    }
+    void collect(const at1::window_ui::Canvas &canvas) {
+        direct_bytes_=allocation_bytes(canvas.fills)+allocation_bytes(canvas.glyphs)+
+            allocation_bytes(canvas.images);
+        for(const auto &glyph:canvas.glyphs)retain(glyph.glyph.high);
+        for(const auto &image:canvas.images)
+            if(auto words=image.pixels.owner())retain(words,allocation_bytes(*words));
+    }
+public:
+    explicit UiMemory(const NativeUiWork &work) {
+        static std::uint64_t next_batch{}; // EE owner
+        if(!(batch_=++next_batch))throw std::overflow_error("UI publication serial exhausted");
+        std::visit([&](const auto &canvas){collect(canvas);},work);
+        direct_bytes_+=allocation_bytes(assets_);
+        std::uint64_t fresh=direct_bytes_,reused=0;
+        for(const auto &asset:assets_) {
+            if(asset->credit.bytes())reused+=asset->bytes;
+            else fresh+=asset->bytes;
+        }
+        g_ui_budget.reserve(fresh,reused,[&](auto wait) {
+            const hitch_history::Scope pressure("ui-payload-byte-limit","ee",frame_count(),fresh,reused);
+            const tail_trace::Scope stall("ee-ui-resource-wait",frame_count(),fresh);
+            queue::render().flush();
+            wait();
+        });
+        // Reservation succeeded. No potentially throwing operation between
+        // reserving the aggregate and assigning its individual release owners.
+        direct_.adopt(g_ui_budget,direct_bytes_);
+        for(auto &asset:assets_)
+            if(!asset->credit.bytes())asset->credit.adopt(g_ui_budget,asset->bytes);
+    }
 };
 struct QueuedUi {
     authored_scene::transport::Stamp stamp;
-    std::shared_ptr<const UiVersion> version;
-    UiResourceCredit dense; // released after the inline canvas destroys its vector
-    at1::native_ui::Canvas paint;
+    UiMemory memory; // work and its vectors are destroyed before their credits
+    NativeUiWork work;
 };
 struct QueuedNumbers {
     authored_scene::transport::Stamp stamp;
@@ -1673,38 +1715,9 @@ authored_scene::transport::Stamp native_ui_stamp() {
     return {scene_source::world_epoch.load(std::memory_order_acquire),1};
 }
 
-std::shared_ptr<const UiVersion> publish_outline(OutlineLease geometry) {
-    // The author alone indexes the live outlines. A weak reference cannot
-    // retain font atlases or a renderer resource after its last draw.
-    using Outline=at1::native_ui::InkGeometry;
-    static std::unordered_map<const Outline *,std::weak_ptr<const UiVersion>> outlines;
-    const auto *key=geometry.get();
-    if(const auto found=outlines.find(key);found!=outlines.end())
-        if(auto version=found->second.lock())return version;
-    auto version=std::make_shared<UiVersion>(std::move(geometry));
-    if(outlines.size()>=native_ui_version_limit)
-        std::erase_if(outlines,[](const auto &entry){return entry.second.expired();});
-    outlines.insert_or_assign(key,version);
-    return version;
-}
-
 bool publish_native_ui(NativeUiWork &&work) {
     if(queue::role()!=queue::Role::Emulation)return false;
-    QueuedUi item{native_ui_stamp(),{},{},{}};
-    auto *canvas=std::get_if<at1::native_ui::Canvas>(&work);
-    // Only these layouts have a single allocation-bearing operand. A valid
-    // canvas can still own capacity in an empty vector.
-    const bool simple=canvas && !canvas->glyphs.capacity() && !canvas->ink_layers.capacity() &&
-                      !canvas->chrome.capacity();
-    if(simple && canvas->ink && !canvas->rgba.capacity()) {
-        item.version=publish_outline(std::move(canvas->ink));
-        item.paint=std::move(*canvas);
-    } else if(simple && !canvas->ink && !canvas->rgba.empty()) {
-        item.dense.acquire(canvas->rgba.capacity(),"ui-rgba-byte-limit");
-        item.paint=std::move(*canvas);
-    } else {
-        item.version=std::make_shared<UiVersion>(std::move(work));
-    }
+    QueuedUi item{native_ui_stamp(),UiMemory(work),std::move(work)};
     post_fifo_payload({queue::kNativeUi,0,0},std::move(item));
     return true;
 }
@@ -1790,15 +1803,10 @@ void consume_native_ui(const queue::Header &header) {
     if(header.arg0)throw std::logic_error("native UI overtook an unfinished material transfer");
     if(item.stamp!=native_ui_stamp()) {
         gpu::dialogue_scope(at1::dialogue_scene::Edge::cancel,{});
-    } else if(!item.version) {
-        if(!render_native_ui(item.paint))throw std::runtime_error("owned native canvas draw refused");
-    } else if(const auto *outline=std::get_if<OutlineLease>(&item.version->resource)) {
-        item.paint.ink=*outline;
-        if(!render_native_ui(item.paint))throw std::runtime_error("owned native outline draw refused");
-    } else if(const auto *window=std::get_if<at1::window_ui::Canvas>(&item.version->resource)) {
+    } else if(const auto *window=std::get_if<at1::window_ui::Canvas>(&item.work)) {
         if(render_window_ui(*window)==WindowUiResult::refused)
             throw std::runtime_error("owned native window canvas draw refused");
-    } else if(!render_native_ui(std::get<at1::native_ui::Canvas>(item.version->resource))) {
+    } else if(!render_native_ui(std::get<at1::native_ui::Canvas>(item.work))) {
         throw std::runtime_error("owned native canvas draw refused");
     }
 }
