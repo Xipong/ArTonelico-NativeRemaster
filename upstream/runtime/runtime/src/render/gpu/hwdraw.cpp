@@ -12456,8 +12456,11 @@ void OwnedScene::WorldSamples::append(const WorldInstance &node,const scene_sour
     if(cameras.empty() || !equal_raster_bytes(cameras.back(),camera))cameras.push_back(camera);
     Entry entry{&node,cameras.size()-1};
     if(&object!=&node.source.object) {
-        entry.local=locals.size();
-        locals.emplace_back(object);
+        const LocalInputs local(object);
+        if (!equal_raster_bytes(local,LocalInputs(node.source.object))) {
+            entry.local=locals.size();
+            locals.push_back(local);
+        }
     }
     if(object.program && !source_program) {
         if(programs.empty() || programs.back()!=program)programs.push_back(program);
