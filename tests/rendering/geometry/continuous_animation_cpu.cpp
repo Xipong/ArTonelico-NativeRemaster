@@ -2,6 +2,7 @@
 #include <barrier>
 #include <cmath>
 #include <latch>
+#include <limits>
 #include <thread>
 #include <iostream>
 #include <stdexcept>
@@ -138,7 +139,7 @@ void sparse_visual_channel_ownership() {
         const auto &keyed=clip->keyed_channels(i);
         const std::array expected{!keyed[0] || local.translation!=anime.translation,
             !keyed[1] || local.euler!=anime.euler,!keyed[2] || local.scale!=anime.scale};
-        if(sparse.fields(*clip,i)!=expected)
+        if(sparse.fields(*clip,i,local)!=expected)
             throw std::runtime_error("sparse source edits disagreed with full authored comparison");
         source.push_back(local);
     }
@@ -165,6 +166,16 @@ void sparse_visual_channel_ownership() {
     channels.first_edit=~0u;channels.clip_sample_revision=channels.revision;
     if(channels.visual_ownership().size()!=0)
         throw std::runtime_error("next Anime callback left a stale visual owner");
+
+    // An untouched non-reflexive floating key still has the same owner as
+    // under the original full comparison (NaN != NaN). The source need not
+    // walk every channel to discover this corner case.
+    auto nonfinite=channels.rows[0].local;
+    nonfinite.translation[0]=std::numeric_limits<float>::quiet_NaN();
+    channels.rows[0].local=channels.clip_sample[0]=nonfinite;
+    const auto nonfinite_owner=channels.visual_ownership();
+    if(nonfinite_owner.size()!=0 || !nonfinite_owner.fields(*clip,0,nonfinite)[0])
+        throw std::runtime_error("sparse ownership changed non-reflexive source comparison");
 
     SkeletonSample cache;
     Matrix world{},normal{};

@@ -182,7 +182,9 @@ class CubicIntervalCache {
     std::unique_ptr<std::atomic<const Vector *>[]> published_;
 public:
     explicit CubicIntervalCache(std::size_t count)
-        :count_(count),published_(std::make_unique<std::atomic<const Vector *>[]>(count)) {}
+        :count_(count),published_(std::make_unique<std::atomic<const Vector *>[]>(count)) {
+        for(std::size_t i=0;i<count_;++i)published_[i].store(nullptr,std::memory_order_relaxed);
+    }
     CubicIntervalCache(const CubicIntervalCache &)=delete;
     CubicIntervalCache &operator=(const CubicIntervalCache &)=delete;
     ~CubicIntervalCache() {
@@ -415,13 +417,19 @@ public:
     }
     void finish() {std::sort(edits_.begin(),edits_.end());}
     std::size_t size() const noexcept {return edits_.size();}
-    Fields fields(const AnimationClip &clip,unsigned joint) const {
+    Fields fields(const AnimationClip &clip,unsigned joint,const LocalJoint &source) const {
         if(joint>=clip.joint_count())return {true,true,true};
         const auto &keyed=clip.keyed_channels(joint);
         const auto at=std::lower_bound(edits_.begin(),edits_.end(),joint,
             [](const auto &entry,unsigned index){return entry.first<index;});
         const auto mask=at!=edits_.end() && at->first==joint ? at->second : 0u;
-        return {!keyed[0] || bool(mask&1u),!keyed[1] || bool(mask&2u),!keyed[2] || bool(mask&4u)};
+        // The old complete source comparison also treats a NaN as unequal
+        // to itself. For an untouched joint that is the only possible
+        // exception to Anime's default ownership. Observe it on selection,
+        // not in a second full source-side pass over Anime outputs.
+        return {!keyed[0] || bool(mask&1u) || source.translation!=source.translation,
+                !keyed[1] || bool(mask&2u) || source.euler!=source.euler,
+                !keyed[2] || bool(mask&4u) || source.scale!=source.scale};
     }
 };
 
@@ -971,7 +979,7 @@ private:
     LocalJoint local_at(SkeletonSample &cache,unsigned joint) const {
         auto local=(*source_)[joint];
         const auto &from=(*previous_)[joint],&to=(*source_)[joint];
-        const auto fields=clock_.clip ? owner_channels_.fields(*clock_.clip,joint) : std::array{true,true,true};
+        const auto fields=clock_.clip ? owner_channels_.fields(*clock_.clip,joint,to) : std::array{true,true,true};
         if(clock_.clip && (!fields[0] || !fields[1] || !fields[2])) {
             if(!cache.clocks_ready) {
                 const auto first=clock_.start_ns+(source_time_.time_ns-clock_.source.time_ns);
