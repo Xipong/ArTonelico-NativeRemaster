@@ -11,6 +11,7 @@ CORE = (
     "tests/rendering/presentation/test_presentation_handoff.py",
     "tests/runtime/test_lzr_rejection.py",
     "tests/rendering/presentation/test_visual_clock.py",
+    "tests/rendering/presentation/test_ordered_render_journal.py",
     "tests/input/test_native_input_events.py::test_timeline",
 )
 RUNTIME = CORE + (

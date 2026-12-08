@@ -154,8 +154,8 @@ void check_source_frontier() {
     }
     if (!ring.empty() || ring.peek(h,payload)) std::abort();
 
-    // Exact captures can fill their own bounded history without a single
-    // draw. Check reuse, wake-up, and wrap on the independent source cursor.
+    // Exact captures can accumulate without a single draw. Check concurrent
+    // publication, retirement, and page rollover on the source cursor.
     std::thread source([&] {
         for (unsigned n=0;n<10000;++n) ring.seal(std::make_unique<Ring::Picture>(n,n+1));
     });
@@ -166,6 +166,74 @@ void check_source_frontier() {
     }
     source.join();
     if (!ring.empty()) std::abort();
+}
+
+// The required author must finish an arbitrarily larger finite prefix
+// than the former ring, with no renderer running. Verify command, operand,
+// clock and exact source ordering on every page, including a held marker.
+void check_elastic_frontier() {
+    struct Operand {
+        std::unique_ptr<unsigned> value;
+    };
+    Ring ring;
+    ring.start(4,true);
+    constexpr unsigned count=4097;
+    std::atomic<bool> published{};
+    std::thread ee([&] {
+        for (unsigned n=0;n<count;++n) {
+            ring.hold();
+            auto &operand=ring.prepare_operand<Operand>();
+            const auto receipt=ring.defer_post({kScreenPrimitive,n,0});
+            if(!receipt || !ring.can_extend(receipt)) std::abort();
+            operand.value=std::make_unique<unsigned>(n^0xdeadbeefu);
+            if(&ring.deferred_operand<Operand>(receipt)!=&operand) std::abort();
+            if(!ring.replace_deferred(receipt,{kScreenPrimitive,n,n+1})) std::abort();
+            ring.finish_deferred(receipt);
+            ring.publish_vblank(n);
+            ring.seal(std::make_unique<Ring::Picture>(n,n+2));
+        }
+        // Optional try_post keeps the original admission contract.
+        if(ring.try_post({kNativeDialogue,0,0})) std::abort();
+        ring.flush();
+        published.store(true,std::memory_order_release);
+    });
+    const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(5);
+    while(!published.load(std::memory_order_acquire)) {
+        if(std::chrono::steady_clock::now()>=deadline) std::abort();
+        std::this_thread::yield();
+    }
+    ee.join();
+    Header h;
+    const std::uint8_t *payload;
+    for(unsigned n=0;n<count;++n) {
+        if(!ring.peek(h,payload) || h.type!=kScreenPrimitive || h.arg0!=n || h.arg1!=n+1)
+            std::abort();
+        auto &operand=ring.front_operand<Operand>();
+        if(!operand.value || *operand.value!=(n^0xdeadbeefu))std::abort();
+        if(!ring.peek(h,payload) || &ring.front_operand<Operand>()!=&operand)std::abort();
+        operand.value.reset();
+        ring.pop();
+        if(!ring.peek(h,payload) || h.type!=kVblank || h.arg0!=n || ring.vblank_intervals()!=1)
+            std::abort();
+        ring.pop();
+        if(!ring.peek(h,payload) || h.type!=kPresent || h.arg0!=n ||
+           !ring.front_picture() || ring.front_picture()->header.arg1!=n+2)std::abort();
+        ring.pop();
+    }
+    if(!ring.empty() || ring.peek(h,payload))std::abort();
+    // Admission reopens after retirement, without reusing an old page index.
+    if(!ring.try_post({kNativeDialogue,1,2}) ||
+       !ring.peek(h,payload) || h.type!=kNativeDialogue || h.arg0!=1)std::abort();
+    ring.pop();
+    if(!ring.empty())std::abort();
+
+    // A picture-only burst must also finish before any consumer runs.
+    for(unsigned n=0;n<count;++n)ring.seal(std::make_unique<Ring::Picture>(n,n+3));
+    for(unsigned n=0;n<count;++n) {
+        if(!ring.peek(h,payload) || h.type!=kPresent || h.arg0!=n || h.arg1!=n+3)std::abort();
+        ring.pop();
+    }
+    if(!ring.empty())std::abort();
 }
 
 int check_pressure_journal() {
@@ -202,6 +270,7 @@ int check_pressure_journal() {
 
 int main() {
     check_source_frontier();
+    check_elastic_frontier();
     int failed = check_pressure_journal();
     failed |= run(64, 2000000, 1);
     failed |= run(256, 2000000, 2);

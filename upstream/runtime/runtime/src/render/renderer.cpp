@@ -949,16 +949,15 @@ struct WithMaterial {
 using FifoPayload=std::variant<std::monostate,QueuedNumbers,QueuedPrimitive,QueuedSampledPrimitive,QueuedHudPrimitive,QueuedMaterial,RoomRange,QueuedUi,QueuedRetainedBatch,QueuedModelBatch,
     WithMaterial<RoomRange>,WithMaterial<QueuedRetainedBatch>>;
 static_assert(sizeof(FifoPayload)<=sizeof(std::optional<QueuedPicture>));
-std::vector<FifoPayload> g_fifo_payloads;
 
 template<class T>
 std::uint64_t reserve_fifo_payload(queue::Message message,T &&value) {
     static_assert(std::is_nothrow_constructible_v<std::decay_t<T>,T>);
     auto &ring=queue::render();
-    if (g_fifo_payloads.empty()) g_fifo_payloads.resize(ring.capacity());
+    auto &slot=ring.prepare_operand<FifoPayload>();
     const auto receipt=ring.defer_post(message);
     if (!receipt) throw std::logic_error("native render queue has not started");
-    g_fifo_payloads[ring.deferred_slot(receipt)].emplace<std::decay_t<T>>(std::forward<T>(value));
+    slot.emplace<std::decay_t<T>>(std::forward<T>(value));
     return receipt;
 }
 
@@ -974,7 +973,7 @@ std::uint64_t pending_material_receipt;
 QueuedMaterial *pending_material(authored_scene::transport::Stamp stamp) {
     auto &ring=queue::render();
     if(!ring.can_extend(pending_material_receipt))return nullptr;
-    auto &slot=g_fifo_payloads[ring.deferred_slot(pending_material_receipt)];
+    auto &slot=ring.deferred_operand<FifoPayload>(pending_material_receipt);
     auto *pending=std::get_if<QueuedMaterial>(&slot);
     return pending && pending->stamp==stamp ? pending : nullptr;
 }
@@ -987,7 +986,7 @@ void post_world_operand(unsigned marker,T draw) {
         WithMaterial<T> joined{std::move(draw),prefix->material.values};
         if(!ring.replace_deferred(pending_material_receipt,message))
             throw std::logic_error("unpublished scalar material lost its ordered marker");
-        g_fifo_payloads[ring.deferred_slot(pending_material_receipt)].emplace<WithMaterial<T>>(std::move(joined));
+        ring.deferred_operand<FifoPayload>(pending_material_receipt).emplace<WithMaterial<T>>(std::move(joined));
         ring.finish_deferred(pending_material_receipt);
         pending_material_receipt=0;
     } else {
@@ -1092,7 +1091,7 @@ template<class T>
 void submit_screen_operand(T &&value,bool replace_prefix) {
     auto &ring=queue::render();
     if(replace_prefix) {
-        g_fifo_payloads[ring.deferred_slot(pending_material_receipt)].emplace<std::decay_t<T>>(
+        ring.deferred_operand<FifoPayload>(pending_material_receipt).emplace<std::decay_t<T>>(
             std::forward<T>(value));
         ring.finish_deferred(pending_material_receipt);
         pending_material_receipt=0;
@@ -1123,7 +1122,7 @@ bool submit_screen_resource(T owned) {
             }();
             prefix->material.values.overlay(values);
             values=prefix->material.values;
-            g_fifo_payloads[ring.deferred_slot(pending_material_receipt)].emplace<std::monostate>();
+            ring.deferred_operand<FifoPayload>(pending_material_receipt).emplace<std::monostate>();
             ring.finish_deferred(pending_material_receipt);
             pending_material_receipt=0;
             return true;
@@ -1326,7 +1325,7 @@ T &world_operand(FifoPayload &slot,authored_scene::transport::Stamp stamp) {
 
 Delivery consume_model_batch(const queue::Header &header,SourceDeadline deadline) {
     if(header.bytes || header.arg0)throw std::logic_error("invalid model batch marker");
-    auto &slot=g_fifo_payloads.at(queue::render().front_slot());
+    auto &slot=queue::render().front_operand<FifoPayload>();
     auto &batch=std::get<QueuedModelBatch>(slot);
     const auto stamp=world_stamp(0);
     if(batch.stamp.scene!=stamp.scene) {
@@ -1348,7 +1347,7 @@ Delivery consume_model_batch(const queue::Header &header,SourceDeadline deadline
 
 Delivery consume_retained_batch(const queue::Header &header,SourceDeadline deadline) {
     if(header.bytes || header.arg0)throw std::logic_error("invalid retained batch marker");
-    auto &slot=g_fifo_payloads.at(queue::render().front_slot());
+    auto &slot=queue::render().front_operand<FifoPayload>();
     const auto stamp=world_stamp(0);
     auto &batch=world_operand<QueuedRetainedBatch>(slot,stamp);
     if(batch.stamp.scene!=stamp.scene) {
@@ -1372,7 +1371,7 @@ Delivery consume_retained_batch(const queue::Header &header,SourceDeadline deadl
 
 Delivery consume_room_range(const queue::Header &header,SourceDeadline deadline) {
     if(header.bytes || header.arg0)throw std::logic_error("invalid room range marker");
-    auto &slot=g_fifo_payloads.at(queue::render().front_slot());
+    auto &slot=queue::render().front_operand<FifoPayload>();
     const auto stamp=world_stamp(0);
     auto &range=world_operand<RoomRange>(slot,stamp);
     if(stamp.scene!=range.stamp.scene) {
@@ -1772,7 +1771,7 @@ bool submit_window_ui(at1::window_ui::Canvas canvas) {
 
 void consume_native_ui(const queue::Header &header) {
     if (header.arg1==1) {
-        auto &slot=g_fifo_payloads.at(queue::render().front_slot());
+        auto &slot=queue::render().front_operand<FifoPayload>();
         const auto &numbers=std::get<QueuedNumbers>(slot);
         if (header.bytes || header.arg0) throw std::logic_error("invalid native battle numbers marker");
         if (numbers.stamp!=native_ui_stamp()) gpu::dialogue_scope(at1::dialogue_scene::Edge::cancel,{});
@@ -1781,7 +1780,7 @@ void consume_native_ui(const queue::Header &header) {
         return;
     }
     if(header.bytes || header.arg1)throw std::logic_error("invalid native UI marker");
-    auto &slot=g_fifo_payloads.at(queue::render().front_slot());
+    auto &slot=queue::render().front_operand<FifoPayload>();
     auto item=std::move(std::get<QueuedUi>(slot));
     slot.emplace<std::monostate>();
     if(header.arg0)throw std::logic_error("native UI overtook an unfinished material transfer");
@@ -1986,7 +1985,7 @@ void draw_screen_vertices(const screen_source::Draw &draw,std::span<const screen
 
 void consume_screen_primitive(const queue::Header &header) {
     auto &ring=queue::render();
-    auto &slot=g_fifo_payloads.at(ring.front_slot());
+    auto &slot=ring.front_operand<FifoPayload>();
     if (header.bytes || header.arg0) throw std::logic_error("invalid native screen primitive marker");
     const auto stamp=world_stamp(0);
     if(const auto *setter=std::get_if<QueuedMaterial>(&slot)) {
@@ -2388,8 +2387,7 @@ void flush_and_wait() {
 }
 
 void start_thread() {
-    queue::render().start();
-    g_fifo_payloads.resize(queue::render().capacity());
+    queue::render().start(4096, true);
 }
 
 namespace {

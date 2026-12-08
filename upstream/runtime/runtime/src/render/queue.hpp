@@ -8,6 +8,8 @@
 #include <memory>
 #include <optional>
 #include <type_traits>
+#include <stdexcept>
+#include "ordered_pages.hpp"
 
 namespace ps2::renderer::queue {
 
@@ -35,12 +37,10 @@ struct Message {
     }
 };
 
-// A ring of messages from one producer thread to one consumer thread. The producer writes a message and
-// publishes it by moving the head; the consumer reads it in place and gives its space back by moving the tail after its work.
-// Each side keeps its own copy of the other side's position and reads the shared one only when its copy says the ring is full
-// (producer) or empty (consumer), so a message costs no cache-line transfer beyond the data and the head itself. A sleeping consumer
-// (or a producer waiting for space) is woken through a flag the other side checks after each publish (a Dekker pair of seq_cst
-// operations: one locked instruction per publish, none per pop).
+// Ordered SPSC journal. The live renderer uses elastic storage for required
+// commands; capacity remains the admission limit of try_post. Bounded mode
+// is retained for explicitly bounded clients. Publication and retirement
+// use the same head/tail protocol regardless of the storage policy.
 class Ring {
     struct Clock {
         std::uint64_t revision{};
@@ -51,13 +51,24 @@ public:
     Ring();
     ~Ring();
 #endif
-    void start(std::size_t slots = 4096);
+    void start(std::size_t slots = 4096, bool elastic = false);
     bool active() const { return capacity_ != 0; }
     std::size_t capacity() const noexcept { return capacity_; }
-    // Side storage indexed by the FIFO shares its publication and retirement.
-    // The producer must fill the reserved slot before publishing the marker.
-    std::size_t deferred_slot(std::uint64_t receipt) const noexcept { return (receipt-1)&mask_; }
-    std::size_t front_slot() const noexcept { return read_&mask_; }
+    // Side storage is owned by the same page as its marker, not a second
+    // ring indexed modulo a capacity. Prepare before reserving a marker so an
+    // allocation failure cannot publish an operand-less command.
+    template<class T>
+    T &prepare_operand() {
+        if (!active()) throw std::logic_error("render queue has not started");
+        return commands_.prepare_operand<T>(write_);
+    }
+    template<class T>
+    T &deferred_operand(std::uint64_t receipt) noexcept {
+        assert(can_extend(receipt));
+        return commands_.producer_operand<T>(receipt-1);
+    }
+    template<class T>
+    T &front_operand() noexcept { return commands_.consumer_operand<T>(read_); }
     std::uint64_t front_sequence() const noexcept { return consumer_position_; }
     bool empty() const {
         return head_.load(std::memory_order_acquire) == tail_.load(std::memory_order_acquire) &&
@@ -152,24 +163,21 @@ private:
     std::unique_ptr<DeadlineWait> deadline_wait_;
 #endif
 
-    // Source receipts own their observations independently of the number of
-    // commands submitted between refreshes. Each receipt points at the ordered
-    // work frontier it observes. N commands have at most N+1 distinct prefixes.
-    std::unique_ptr<std::unique_ptr<Picture>[]> source_history_;
-    std::unique_ptr<Slot[]> buffer_;
-    std::uint64_t capacity_ = 0, mask_ = 0;
+    // Exact source observations may share one work frontier but remain
+    // distinct receipts. Both journals reclaim fully consumed pages.
+    OrderedPages<std::unique_ptr<Picture>> source_history_;
+    OrderedPages<Slot> commands_;
+    std::uint64_t capacity_ = 0;
+    bool elastic_ = false;
     // the producer's own line: where it writes next, what it last published, the tail it last read
     alignas(64) std::uint64_t write_ = 0, published_ = 0, tail_seen_ = 0;
     Clock producer_clock_;
     std::uint64_t sealed_pictures_ = 0, producer_position_ = 0;
-    std::size_t source_write_ = 0;
     bool holding_ = false;
-    std::uint64_t source_retired_seen_ = 0;
     // the consumer's own line: where it reads next, the head it last read
     alignas(64) std::uint64_t read_ = 0, head_seen_ = 0;
     std::uint64_t clock_seen_ = 0, consumed_pictures_ = 0, consumer_position_ = 0;
     std::optional<Clock> serving_clock_;
-    std::size_t source_read_ = 0;
     Picture *serving_picture_ = nullptr;
     alignas(64) std::atomic<std::uint64_t> head_{0}, clock_{0}, pictures_{0};
     std::atomic<std::uint32_t> clock_frame_{0};
