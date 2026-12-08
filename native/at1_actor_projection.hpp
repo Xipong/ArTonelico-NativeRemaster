@@ -333,6 +333,13 @@ inline const SourcePart *current_source(const Cpu &c) {
     return &(*pose->group)[pose->index];
 }
 
+// 0x127CA4 leaves the admitted part's dimensions live through the guest
+// texture calls. Their allocator spills s6/s7 even on native draw paths.
+inline void set_part_dimensions(Cpu &c,const SourcePart &part) {
+    set32(c.r[22],part.width);
+    set32(c.r[23],part.height);
+}
+
 inline unsigned ordinal(const Cpu &c) {
     const auto *pose=current_pose(c);
     return pose ? pose->index : 0;
@@ -523,7 +530,7 @@ inline unsigned project_source_part(Cpu &c) {
     }
     auto &local=cache.parts[pose.index];
     if(!local)local=local_geometry(pose,*part,appearance);
-    set32(c.r[22],part->width);set32(c.r[23],part->height);
+    set_part_dimensions(c,*part);
     const unsigned continuation=local->count==2 ? 0x127e40 : local->rotated ? 0x1284f8 : 0x128144;
     set32(c.r[31],continuation);
     c.pc=continuation;

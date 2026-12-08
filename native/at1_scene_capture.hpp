@@ -564,7 +564,7 @@ inline bool publish_warm_pose(Cpu &c) {
     return true;
 }
 
-inline bool prepare(Cpu &c) {
+inline bool prepare(Cpu &c,bool publish_registers=true) {
     pending={};
     if(!frame_number || enabled.load(std::memory_order_relaxed) ||
        !at1_geometry::world_submit.load(std::memory_order_acquire) || c.r[30].w[0]!=context)return false;
@@ -593,7 +593,10 @@ inline bool prepare(Cpu &c) {
     draw.frame=frame_number();
     draw.source.camera=*camera;
     if(!scene_source::valid(draw))return false;
-    set32(c.r[21],unsigned(image));set32(c.r[2],0);
+    if(publish_registers) {
+        set32(c.r[21],unsigned(image));set32(c.r[2],0);
+        at1_actor_projection::set_part_dimensions(c,*part);
+    }
     pending={sp,unsigned(actor-actors.data()),ordinal,address,part->offset};
     at1_actor_projection::material_route(c,at1_actor_projection::MaterialRoute::field_actor);
     return true;
@@ -607,10 +610,8 @@ inline bool active(const Cpu &c) noexcept {
 inline void restore(Cpu &c) {
     if(!active(c))throw std::runtime_error("World actor continuation lost its source phase");
     if(pending.stack==c.r[29].w[0] && pending.actor+64==c.r[20].w[0] && pending.component==c.r[19].w[0])return;
-    const auto result=c.r[2],image=c.r[21];
-    const bool restored=prepare(c);
-    c.r[2]=result;c.r[21]=image;
-    if(!restored)throw std::runtime_error("World actor state restore lost its source resource");
+    // The save already includes the guest texture call's register state.
+    if(!prepare(c,false))throw std::runtime_error("World actor state restore lost its source resource");
 }
 // The ordered writer may yield between parts. Only the original whole
 // actor epilogue may publish its staged local curves to existing pictures.

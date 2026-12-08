@@ -641,12 +641,19 @@ void verify_effect_sources() {
                 set32(c.r[20],object);set32(c.r[19],component);set32(c.r[30],context);
                 st64(sp+296,0x127a58);st64(sp+352+72,0x179a80);st32(sp+208,0);
                 start_test_projection(c);fixture_pose(c);
+                at1_geometry::world_material.store(nullptr);
+                set32(c.r[22],65);set32(c.r[23],91);
+                check(!cut::projected_hse_prepare(c) && c.r[22].d[0]==65 && c.r[23].d[0]==91,
+                      "an unclaimed effect must preserve the source registers");
+                at1_geometry::world_material.store(world_material);
             }
             std::fill(g_spr,g_spr+1024,0xa5);st32(writer,scratch+16);pause_material=yielding;
             c.pc=projected ? 0x127ca4 : 0x126328;
             if(projected)resident_effect::run(c);else resident_hse::run(c);
             if(yielding) {
                 check(c.pc==(0x10d954u|kUnwind) && material_tails.empty(),"HSE must wait for its source image");
+                if(projected)check(c.r[22].d[0]==32 && c.r[23].d[0]==48,
+                                   "projected effect texture callback lost the source part dimensions");
                 st8(object+130,9); // The earlier source selector write is already complete.
                 cut::cancel(); // saved guest phase, no host continuation after load
                 c.pc=c.r[31].w[0];
@@ -804,13 +811,24 @@ void verify_motion() {
         Cpu c{};c.pc=0x127ca4;c.budget=10000;c.r[29].w[0]=sp;c.r[30].w[0]=context;
         c.r[20].w[0]=actor+64;c.r[19].w[0]=component;
         start_test_projection(c);fixture_pose(c);
+        st16(actor+64+52,0xffff);
+        set32(c.r[22],65);set32(c.r[23],91);
+        check(!scene::prepare(c) && c.r[22].d[0]==65 && c.r[23].d[0]==91,
+              "a declined field part must leave the texture registers alone");
+        st16(actor+64+52,image_slot);
         pause_material=yielding;motion_actor::run(c);
         if(yielding) {
             check(world_draws.empty() && c.pc==(0x10d954u|kUnwind),"a yielded image callback must not publish out of order");
+            check(c.r[22].d[0]==32 && c.r[23].d[0]==48,
+                  "field texture callback lost the source part dimensions");
             if(restored) {
                 scene_source::world_epoch.fetch_add(1);
                 at1_scene_capture::retire_for_guest_reset();
                 check(scene::active(c) && !scene::pending.stack,"saved HSE phase must survive host scene reset");
+                set32(c.r[22],17);set32(c.r[23],23);
+                scene::restore(c);
+                check(c.r[22].d[0]==17 && c.r[23].d[0]==23,
+                      "rebuilding the native material must preserve the guest loader registers");
             }
             c.pc=c.r[31].w[0];motion_actor::run(c);
         }

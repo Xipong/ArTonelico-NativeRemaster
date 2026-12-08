@@ -302,6 +302,7 @@ inline void hse_complete(Cpu &c) {
     const auto image=static_cast<std::int16_t>(ld16(actor+52+((part->flags>>13)&62)));
     if(image<0)throw std::runtime_error("Resident projected HSE source image changed after publication");
     set32(c.r[21],static_cast<unsigned>(image));set32(c.r[2],0);
+    at1_actor_projection::set_part_dimensions(c,*part);
     at1_actor_projection::material_route(c,at1_actor_projection::MaterialRoute::effect_graph);
     return true;
 }
