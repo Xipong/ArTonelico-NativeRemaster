@@ -272,8 +272,8 @@ struct WorldBatchSubmission {
     std::shared_ptr<const scene_source::VisualWorldState> visual,material_visual;
 };
 // Each limit describes backing resources retained by outstanding commands.
-// One opaque ticket can own everything. A HiP model shares its immutable
-// mesh, clip and camera across draws, and owns only its binding intervals.
+// A HiP model shares its immutable mesh, clip and camera across draws, and
+// owns only its binding intervals. Field runs reserve their actual owners.
 constexpr unsigned world_version_limit=512;
 class WorldResourceCredit {
     using Count=std::uint64_t;
@@ -299,7 +299,6 @@ class WorldResourceCredit {
 public:
     static constexpr Count geometry=1,camera=Count{1}<<16,animation=Count{1}<<30,span=Count{1}<<40;
     static constexpr Count parameter_limit=world_version_limit*at1_geometry::WorldModelMeshes::capacity;
-    static constexpr Count opaque=geometry+camera+animation+span*at1_geometry::WorldModelMeshes::capacity;
     WorldResourceCredit()=default;
     WorldResourceCredit(WorldResourceCredit &&other) noexcept : charge_(std::exchange(other.charge_,0)) {}
     WorldResourceCredit &operator=(WorldResourceCredit &&other) noexcept {
@@ -331,13 +330,13 @@ public:
 };
 template<class T>
 struct WorldVersion final : private WorldResourceCredit {
-    explicit WorldVersion(std::shared_ptr<const T> value,std::uint64_t charge) : resource(std::move(value)) {
-        acquire(charge);
-    }
+    explicit WorldVersion(std::shared_ptr<const T> value,WorldResourceCredit credit)
+        :WorldResourceCredit(std::move(credit)),resource(std::move(value)) {}
     std::shared_ptr<const T> resource; // destroy the asset before returning its credit
 };
 template<class T>
-std::shared_ptr<const WorldVersion<T>> publish_world_version(std::shared_ptr<const T> resource,std::uint64_t charge) {
+std::shared_ptr<const WorldVersion<T>> publish_world_version(std::shared_ptr<const T> resource,std::uint64_t charge,
+                                                            bool allow_wait=true) {
     // The source index is weak. The last outstanding ordered draw releases
     // the old version even if no further publications ever arrive.
     static std::unordered_map<const T *,std::weak_ptr<const WorldVersion<T>>> versions;
@@ -345,7 +344,12 @@ std::shared_ptr<const WorldVersion<T>> publish_world_version(std::shared_ptr<con
     if(!key)return {};
     if(const auto it=versions.find(key);it!=versions.end())
         if(auto version=it->second.lock())return version;
-    auto version=std::make_shared<WorldVersion<T>>(std::move(resource),charge);
+    // An open FIFO operand may still be edited by EE. A reservation made
+    // while extending it must not flush the marker or wait for retirement.
+    WorldResourceCredit credit;
+    if(allow_wait)credit.acquire(charge);
+    else if(!credit.try_acquire(charge))return {};
+    auto version=std::make_shared<WorldVersion<T>>(std::move(resource),std::move(credit));
     if(versions.size()>=world_version_limit)
         std::erase_if(versions,[](const auto &entry){return entry.second.expired();});
     versions.insert_or_assign(key,version);
@@ -380,41 +384,55 @@ struct WorldPlacementInputs {
     // references before returning their transport credits.
     std::shared_ptr<const void> placement_input;
     std::shared_ptr<const WorldVersion<scene_source::VisualWorldState>> placement_view;
+    std::shared_ptr<const WorldVersion<FieldPlacementRun::Schedule>> cached_schedule;
+    std::vector<std::shared_ptr<const WorldVersion<scene_source::WorldDraw>>> appended_parts;
 };
-struct WorldWork : WorldResourceCredit, WorldPlacementInputs, WorldPayload {
+struct WorldWork : WorldPlacementInputs, WorldPayload {
     using WorldPayload::WorldPayload;
 
     // Immutable inputs are charged once for their entire queued lifetime,
     // not once per placement/pose publication. The camera has a separate
-    // version lifetime from the roster. A still-open, mutable placement run
-    // keeps its previous worst-case reservation until it is sealed.
+    // version lifetime from the roster, including open placement runs.
     static constexpr auto roster_charge(std::size_t rows) noexcept {
         // Preserve the old maximum per-roster admission cost, but do not
         // reserve 256 parameter rows for a one-part roster.
         return WorldResourceCredit::geometry+WorldResourceCredit::animation+
             WorldResourceCredit::span*std::min<std::size_t>(rows,at1_geometry::WorldModelMeshes::capacity);
     }
-    void reserve_field(const FieldPlacementRun &run,bool mutable_run) {
-        if(mutable_run) {
-            acquire(WorldResourceCredit::opaque);
-            return;
-        }
-        if(run.schedule) {
+    static auto part_charge(const scene_source::WorldDraw &part) noexcept {
+        return WorldResourceCredit::geometry+
+            (part.animation ? WorldResourceCredit::animation : 0)+
+            WorldResourceCredit::span*(unsigned(bool(part.program))+unsigned(bool(part.material)));
+    }
+    void reserve_field(const FieldPlacementRun &run) {
+        if(run.schedule)
             placement_input=publish_world_version(run.schedule,roster_charge(run.schedule->size()));
-        } else {
-            const auto &part=run.first;
-            const auto charge=WorldResourceCredit::geometry+
-                (part->animation ? WorldResourceCredit::animation : 0)+
-                WorldResourceCredit::span*(unsigned(bool(part->program))+unsigned(bool(part->material)));
-            placement_input=publish_world_version(part,charge);
-        }
+        else
+            placement_input=publish_world_version(run.first,part_charge(*run.first));
         placement_view=publish_world_version(run.visual,WorldResourceCredit::camera);
     }
-    void reserve_model_inputs(bool mutable_run) {
+    // A cached schedule retains its complete immutable allocation. Even
+    // when an edited suffix later replaces that schedule, keep its lease
+    // for the copied prefix until the marker retires.
+    bool try_cached_schedule(const std::shared_ptr<const FieldPlacementRun::Schedule> &schedule) {
+        auto credit=publish_world_version(schedule,roster_charge(schedule->size()),false);
+        if(!credit)return false;
+        cached_schedule=std::move(credit);
+        return true;
+    }
+    bool try_append_part(const FieldPlacementRun::Instance &part) {
+        auto credit=publish_world_version(part,part_charge(*part),false);
+        if(!credit)return false;
+        // The vector owns only the prefix actually authored after the
+        // cached schedule. No independent reservation per repeated part.
+        appended_parts.push_back(std::move(credit));
+        return true;
+    }
+    void reserve_model_inputs() {
         if(const auto *run=std::get_if<FieldPlacementRun>(this))
-            reserve_field(*run,mutable_run);
+            reserve_field(*run);
         else if(const auto *actor=std::get_if<ActorPlacementRun>(this))
-            reserve_field(actor->placements,false);
+            reserve_field(actor->placements);
         else if(const auto *room=std::get_if<RoomPlacementRun>(this)) {
             placement_input=publish_world_version(room->roster,roster_charge(room->roster->size()));
             placement_view=publish_world_version(room->visual,WorldResourceCredit::camera);
@@ -494,6 +512,7 @@ struct QueuedModelCamera {
 // A matching unpublished queue receipt makes it safe to extend in place.
 struct PendingFieldPlacements {
     queue::Ring *ring{};
+    WorldWork *work{};
     FieldPlacementRun *run{};
     authored_scene::transport::Stamp stamp{};
     std::uint64_t receipt{};
@@ -690,17 +709,24 @@ void finish_field_placements() {
     pending.ring->finish_deferred(pending.receipt);
 }
 
-void extend_field_placements(PendingFieldPlacements &pending,const FieldPlacementRun::Instance &instance) {
+bool extend_field_placements(PendingFieldPlacements &pending,const FieldPlacementRun::Instance &instance) {
     auto &run=*pending.run;
     if (run.count==1) {
         const auto prior=g_field_schedules.find(run.first);
-        if(prior!=g_field_schedules.recent.end())run.schedule=*prior;
+        if(prior!=g_field_schedules.recent.end() && (*prior)->size()>1 &&
+           (**prior)[1]==instance && pending.work->try_cached_schedule(*prior))
+            run.schedule=*prior;
     }
     if (!pending.writable && run.schedule && run.count<run.schedule->size() &&
         (*run.schedule)[run.count]==instance) {
         ++run.count;
-        return;
+        return true;
     }
+    // Never call a blocking resource admission while holding a pointer to
+    // an unpublished operand: it may flush that very marker. If this new
+    // version really cannot fit, finish the valid prefix and start the next
+    // marker before performing ordinary (possibly blocking) admission.
+    if(!pending.work->try_append_part(instance))return false;
     if (!pending.writable) {
         auto edited=std::make_shared<FieldPlacementRun::Schedule>();
         if (run.schedule) edited->assign(run.schedule->begin(),run.schedule->begin()+run.count);
@@ -712,6 +738,7 @@ void extend_field_placements(PendingFieldPlacements &pending,const FieldPlacemen
         pending.writable->push_back(instance);
     }
     ++run.count;
+    return true;
 }
 
 bool submit_ordered_placement(const std::shared_ptr<const scene_source::WorldDraw> &instance,
@@ -735,15 +762,14 @@ bool submit_ordered_placement(const std::shared_ptr<const scene_source::WorldDra
     if (pending.ring==&ring && pending.stamp==stamp && ring.can_extend(pending.receipt) &&
         pending.run->camera==camera && pending.run->owner==owner && pending.run->frame==frame &&
         pending.run->count<256) {
-        extend_field_placements(pending,instance);
-        return true;
+        if(extend_field_placements(pending,instance))return true;
     }
     finish_field_placements();
     g_field_schedules.admit(stamp.scene);
     DeferredWorldWork<WorldWork> deferred;
     FieldPlacementRun run{camera,instance,{},1,frame,owner,source_camera_view(*camera)};
     if (!submit_world_work(0,WorldWork{std::move(run)},&deferred)) return false;
-    g_field_placements={&ring,std::get_if<FieldPlacementRun>(deferred.item),stamp,deferred.receipt,{}};
+    g_field_placements={&ring,deferred.item,std::get_if<FieldPlacementRun>(deferred.item),stamp,deferred.receipt,{}};
     return true;
 }
 
@@ -1058,7 +1084,7 @@ bool submit_world_work(unsigned kind,Work &&owned,DeferredWorldWork<Work> *defer
     const auto stamp=world_stamp(kind);
     if(!stamp)throw std::runtime_error("invalid world publication stamp");
     if constexpr(std::is_same_v<Work,WorldWork>)
-        owned.reserve_model_inputs(deferred!=nullptr);
+        owned.reserve_model_inputs();
     auto work=std::make_unique<QueuedWorld<Work>>(QueuedWorld<Work>{stamp,std::move(owned)});
     auto *item=&work->group;
     const auto receipt=reserve_fifo_payload({queue::kWorldScene,0,kind},std::move(work));

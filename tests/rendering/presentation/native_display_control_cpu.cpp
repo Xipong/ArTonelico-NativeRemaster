@@ -1238,6 +1238,93 @@ void shared_placement_inputs() {
     }
 }
 
+void shared_open_placement_runs() {
+    auto &ring=queue::render();
+    ring.start(4,true);
+    queue::role()=queue::Role::Emulation;
+    auto geometry=std::make_shared<scene_source::WorldGeometry>();
+    geometry->revision=1;geometry->count=3;
+    geometry->topology=scene_source::WorldTopology::triangles;
+    scene_source::WorldDraw part;
+    part.resource=1;part.instance=21;part.lifetime=1;part.geometry=geometry;
+    part.source.version=scene_source::qmap_version;part.source.kind=scene_source::actor_strip;
+    part.image_source=image_a;part.tex0=tex0;
+    const auto first=std::make_shared<const scene_source::WorldDraw>(part);
+    part.instance=22;
+    const auto second=std::make_shared<const scene_source::WorldDraw>(part);
+    part.instance=23;
+    const auto third=std::make_shared<const scene_source::WorldDraw>(part);
+    part.instance=24;
+    const auto alternate=std::make_shared<const scene_source::WorldDraw>(part);
+    scene_source::Camera sample;
+    sample.identity=2;sample.generation=3;sample.sample=4;
+    const auto camera=std::make_shared<const scene_source::Camera>(sample);
+    const auto submit=at1_geometry::world_ordered_part_submit.load();
+    const auto finish=at1_geometry::finish_world_placements.load();
+    gpu::observe_retained=true;
+    constexpr unsigned count=600;
+    const auto start=ring.producer_position();
+    // Every run has the same immutable prefix, with occasional suffix edits.
+    // The old opaque credit could admit only 512 runs without a consumer.
+    ring.hold();
+    for(unsigned i=0;i<count;++i) {
+        assert(submit(ee,7,first,camera,i+100));
+        assert(submit(ee,7,second,camera,i+100));
+        assert(submit(ee,7,i%13 ? third : alternate,camera,i+100));
+        finish();
+    }
+    assert(ring.producer_position()-start==count && gpu::retained_draws.empty());
+    ring.flush();
+    while(ps2::renderer::render_pending(false,{},1000)==Rendered::busy) {}
+    assert(ring.empty() && gpu::retained_draws.size()==count*3);
+    for(unsigned i=0;i<count;++i) {
+        const std::array<std::uint64_t,3> one{21,4,i+100};
+        const std::array<std::uint64_t,3> two{22,4,i+100};
+        const std::array<std::uint64_t,3> three{i%13 ? 23u : 24u,4,i+100};
+        assert(gpu::retained_draws[i*3]==one && gpu::retained_draws[i*3+1]==two &&
+               gpu::retained_draws[i*3+2]==three);
+    }
+
+    // Exhaust the real distinct-part domain with an open marker at its tail.
+    // Appending another part cannot wait while editing that marker: pressure
+    // must publish the valid prefix before the next admission. Retiring one
+    // old part is enough to admit the new one; no draw may be lost.
+    queue::role()=queue::Role::Emulation;
+    ring.hold();
+    for(unsigned i=0;i<512;++i) {
+        part.instance=1000+i;
+        auto input=std::make_shared<const scene_source::WorldDraw>(part);
+        assert(submit(ee,8,input,camera,900+i));
+        if(i!=511)finish();
+    }
+    part.instance=1512;
+    const auto extra=std::make_shared<const scene_source::WorldDraw>(part);
+    const auto before=ring.producer_position();
+    std::promise<void> started;
+    auto producer=std::async(std::launch::async,[&] {
+        queue::role()=queue::Role::Emulation;
+        started.set_value();
+        const auto accepted=submit(ee,8,extra,camera,1411);
+        finish();
+        ring.flush();
+        return accepted;
+    });
+    started.get_future().wait();
+    assert(producer.wait_for(std::chrono::milliseconds(25))==std::future_status::timeout);
+    const auto until=std::chrono::steady_clock::now()+std::chrono::seconds(2);
+    while(ring.empty() && std::chrono::steady_clock::now()<until)std::this_thread::yield();
+    assert(!ring.empty());
+    assert(ps2::renderer::render_pending(false,{},0)==Rendered::busy);
+    assert(producer.wait_for(std::chrono::seconds(2))==std::future_status::ready && producer.get());
+    assert(ring.producer_position()==before+1);
+    while(ps2::renderer::render_pending(false,{},1000)==Rendered::busy) {}
+    assert(ring.empty() && gpu::retained_draws.size()==count*3+513);
+    for(unsigned i=0;i<513;++i) {
+        const std::array<std::uint64_t,3> expected{1000u+i,4,900u+std::min(i,511u)};
+        assert(gpu::retained_draws[count*3+i]==expected);
+    }
+}
+
 void saved_state() {
     display::Owner owner;
     owner.initialize(display_owner,scene_source::world_epoch.load(),spec,scanout);
@@ -1301,6 +1388,7 @@ int main(int argc,char **argv) {
     if (std::string_view(argv[1])=="retained-camera") {retained_versions(true);return 0;}
     if (std::string_view(argv[1])=="room") {room_ranges();return 0;}
     if (std::string_view(argv[1])=="placement-inputs") {shared_placement_inputs();return 0;}
+    if (std::string_view(argv[1])=="placement-runs") {shared_open_placement_runs();return 0;}
     if (std::string_view(argv[1])=="ink") {check_shared_ui_ink();return 0;}
     if (std::string_view(argv[1])=="capture") {queued_capture();return 0;}
     if (std::string_view(argv[1])=="masked") {masked_material(false);masked_material(true);return 0;}
