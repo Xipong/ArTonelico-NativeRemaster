@@ -234,7 +234,7 @@ FrameWidth frame_width;
 void require(bool yes,const char *why) {if(!yes)throw std::runtime_error(why);}
 bool span(std::uint32_t a,std::size_t n) {return a>=0x100000 && n<=kRamSize && a<=kRamSize-n;}
 bool equal(std::uint32_t a,std::span<const std::uint8_t> b) {
-    return span(a,b.size()) && std::equal(b.begin(),b.end(),PS2_RAM+a);
+    return span(a,b.size()) && std::equal(b.begin(),b.end(),ram_access_range(a,b.size()));
 }
 std::uint32_t word(std::span<const std::uint8_t> b,std::size_t p) {
     require(p<=b.size()&&b.size()-p>=4,"truncated name package/ELF");

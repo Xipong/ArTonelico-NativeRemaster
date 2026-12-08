@@ -47,8 +47,8 @@ inline bool font_source(numbers::Kind kind) noexcept {
     static std::array<revision::CachedCheck,2> checks;
     const bool burst=kind==numbers::Kind::burst;
     const auto proof=burst?revision::Proof::battle_burst_font:revision::Proof::battle_stats_font;
-    return checks[burst].matches(revision::revision(PS2_RAM,proof),[kind,burst] {
-        if (std::memcmp(PS2_RAM+alphabet,expected,sizeof(expected))) return false;
+    return checks[burst].matches(revision::revision(ram_identity(),proof),[kind,burst] {
+        if (std::memcmp(ram_access_range(alphabet,sizeof expected),expected,sizeof expected)) return false;
         const auto atlas=burst?0x49d6d8u:0x49da60u;
         for (unsigned i=0;i<10;++i)
             if (!sprite_source(atlas+20*i,numbers::glyph(kind,char('0'+i)))) return false;
@@ -232,7 +232,7 @@ inline std::optional<Plan> prepare(const Cpu &c) {
     // Its named image and versioned palette must already be published. A
     // replacement or palette animation passes through its native image owner.
     constexpr auto name=::at1::battle_materials::sheets[0].path;
-    if (std::memcmp(PS2_RAM+texture+40,name.data(),name.size()) || ld8(texture+40+name.size()) ||
+    if (std::memcmp(ram_access_range(texture+40,name.size()),name.data(),name.size()) || ld8(texture+40+name.size()) ||
         ld16(texture+16)!=1 || ld16(texture+304)!=ld16(texture+306)) return {};
     const auto tex0=ld64(texture+32)&scene_source::material_texture_fields;
     const auto psm=unsigned(tex0>>20)&63u;

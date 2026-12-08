@@ -141,7 +141,7 @@ std::array<Slot,5> slots{};
 bool span(std::uint32_t a,std::size_t n){return a>=0x100000 && a<kRamSize && n<=kRamSize-a;}
 bool overlap(std::uint32_t a,std::size_t n,std::uint32_t b,std::size_t m){return std::uint64_t(a)<std::uint64_t(b)+m && std::uint64_t(b)<std::uint64_t(a)+n;}
 bool equal_guest(std::uint32_t p,std::span<const std::uint8_t> b){
-    return span(p,b.size()) && std::equal(b.begin(),b.end(),PS2_RAM+p);
+    return span(p,b.size()) && std::equal(b.begin(),b.end(),ram_access_range(p,b.size()));
 }
 bool equal_owned(ram_revision::Proof &proof,std::uint32_t p,std::span<const std::uint8_t> b) {
     return span(p,b.size()) && proof.check(p,b.size(),[&]{return equal_guest(p,b);});
@@ -918,8 +918,8 @@ bool present_external_dialogue(Cpu &c,std::uint32_t source,std::span<const std::
     if(config.mode!=Mode::present||!config.proportional||!guest_binding(c)||ld32(0x13f2e8)!=0xae300040||
        slot<0xc3fb98||slot>=0xc404f8||(slot-0xc3fb98)%480||c.r[16].w[0]!=slot+244||
        c.r[30].w[0]!=source||!span(c.r[29].w[0],112)||original.empty()||original.size()>234||
-       original.back()!=0||!span(source,original.size())||!std::equal(original.begin(),original.end(),PS2_RAM+source)||
-       !std::equal(original.begin(),original.end(),PS2_RAM+slot+244)){
+       original.back()!=0||!span(source,original.size())||!std::equal(original.begin(),original.end(),ram_access_range(source,original.size()))||
+       !std::equal(original.begin(),original.end(),ram_access_range(slot+244,original.size()))){
         error="UI dialogue copy/slot/source/geometry binding refused";return false;
     }
     Target target;target.grammar=origin==CopyOrigin::field_pickup?Grammar::field_pickup:Grammar::interface_text;
