@@ -8,6 +8,7 @@
 #include <memory>
 #include <optional>
 #include <type_traits>
+#include <utility>
 #include <stdexcept>
 #include "ordered_pages.hpp"
 
@@ -127,6 +128,30 @@ public:
     }
     // Relabel the newest empty, unpublished marker and optionally attach a payload.
     [[nodiscard]] bool replace_deferred(std::uint64_t receipt,Message message) noexcept;
+    // Retype the newest unpublished scalar marker without reserving another
+    // sequence or storing the largest possible operand in every cell.
+    // A following refused/prepared operand is private and is canceled before
+    // changing pools, so the old operand is still the last cell of its type.
+    // Allocation failure preserves the old committed marker and its value.
+    template<class T>
+    [[nodiscard]] bool replace_deferred_operand(std::uint64_t receipt,Message message,T &&value) {
+        using U=std::decay_t<T>;
+        static_assert(std::is_nothrow_assignable_v<U &,T &&>);
+        if(!can_extend(receipt) || message.header.bytes)return false;
+        auto &slot=commands_.producer_existing(receipt-1);
+        if(slot.header.bytes)return false;
+        if(auto *existing=slot.operand.get<U>()) {
+            *existing=std::forward<T>(value);
+        } else {
+            prepared_.cancel();
+            auto next=commands_.append_operand<U>(receipt-1);
+            *next.template get<U>()=std::forward<T>(value);
+            slot.operand.cancel();
+            slot.operand=next;
+        }
+        slot.header=message.header;
+        return true;
+    }
     // Append an object ID to the newest producer-owned retirement marker.
     bool append_image_retirement(std::uint64_t receipt,std::uint64_t object) noexcept;
     void finish_deferred(std::uint64_t receipt) {

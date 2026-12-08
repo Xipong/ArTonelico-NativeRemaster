@@ -842,22 +842,20 @@ struct WithMaterial {
     scene_source::WorldMaterialValues values;
     bool applied{};
 };
-// Each primitive, material or number operand lives as long as its ordered command.
-struct NativeCaptureRequest;
-using FifoPayload=std::variant<std::monostate,QueuedNumbers,QueuedPrimitive,QueuedSampledPrimitive,QueuedHudPrimitive,QueuedMaterial,RoomRange,QueuedUi,QueuedRetainedBatch,QueuedModelBatch,
-    WithMaterial<RoomRange>,WithMaterial<QueuedRetainedBatch>,
-    std::unique_ptr<QueuedWorld<WorldWork>>,std::unique_ptr<QueuedWorld<WorldPreparation>>,
-    std::shared_ptr<NativeCaptureRequest>,authored_scene::Marker>;
-static_assert(sizeof(FifoPayload)<=sizeof(std::optional<QueuedPicture>));
+// Every marker owns its actual typed cell. The authored-effect receipt
+// keeps its small optional variant because its completion guard has no
+// default constructor; ordinary draws no longer reserve that variant.
+using AuthoredOperand=std::variant<std::monostate,authored_scene::Marker>;
 
 template<class T>
 std::uint64_t reserve_fifo_payload(queue::Message message,T &&value) {
-    static_assert(std::is_nothrow_constructible_v<std::decay_t<T>,T>);
+    using U=std::decay_t<T>;
+    static_assert(std::is_nothrow_assignable_v<U &,T &&>);
     auto &ring=queue::render();
-    auto &slot=ring.prepare_operand<FifoPayload>();
+    auto &slot=ring.prepare_operand<U>();
     const auto receipt=ring.defer_post(message);
-    if (!receipt) throw std::logic_error("native render queue has not started");
-    slot.emplace<std::decay_t<T>>(std::forward<T>(value));
+    if(!receipt)throw std::logic_error("native render queue has not started");
+    slot=std::forward<T>(value);
     return receipt;
 }
 
@@ -878,8 +876,8 @@ bool submit_world_work(unsigned kind,Work &&owned,DeferredWorldWork<Work> *defer
     using Pointer=std::unique_ptr<QueuedWorld<Work>>;
     auto work=std::make_unique<QueuedWorld<Work>>(QueuedWorld<Work>{stamp,std::move(owned)});
     auto *item=&work->group;
-    // The World object already owns its discriminated payload. Do not
-    // reserve a second largest-alternative FifoPayload for its pointer.
+    // The World object already owns its discriminated payload. Its marker
+    // retains only the typed pointer.
     auto &ring=queue::render();
     auto &slot=ring.prepare_operand<Pointer>();
     const auto receipt=ring.defer_post({queue::kWorldScene,0,kind});
@@ -898,20 +896,18 @@ std::uint64_t pending_material_receipt;
 QueuedMaterial *pending_material(authored_scene::transport::Stamp stamp) {
     auto &ring=queue::render();
     if(!ring.can_extend(pending_material_receipt))return nullptr;
-    auto &slot=ring.deferred_operand<FifoPayload>(pending_material_receipt);
-    auto *pending=std::get_if<QueuedMaterial>(&slot);
-    return pending && pending->stamp==stamp ? pending : nullptr;
+    auto &pending=ring.deferred_operand<QueuedMaterial>(pending_material_receipt);
+    return pending.stamp==stamp ? &pending : nullptr;
 }
 template<class T>
 void post_world_operand(unsigned marker,T draw) {
     const queue::Message message{queue::kWorldScene,0,marker};
     if(const auto *prefix=pending_material(draw.stamp)) {
         auto &ring=queue::render();
-        // Complete the fixed operand before destroying its source variant.
+        // Complete the typed replacement before releasing the old material.
         WithMaterial<T> joined{std::move(draw),prefix->material.values};
-        if(!ring.replace_deferred(pending_material_receipt,message))
+        if(!ring.replace_deferred_operand(pending_material_receipt,message,std::move(joined)))
             throw std::logic_error("unpublished scalar material lost its ordered marker");
-        ring.deferred_operand<FifoPayload>(pending_material_receipt).emplace<WithMaterial<T>>(std::move(joined));
         ring.finish_deferred(pending_material_receipt);
         pending_material_receipt=0;
     } else {
@@ -1016,8 +1012,8 @@ template<class T>
 void submit_screen_operand(T &&value,bool replace_prefix) {
     auto &ring=queue::render();
     if(replace_prefix) {
-        ring.deferred_operand<FifoPayload>(pending_material_receipt).emplace<std::decay_t<T>>(
-            std::forward<T>(value));
+        if(!ring.replace_deferred_operand(pending_material_receipt,{queue::kScreenPrimitive,0,0},std::forward<T>(value)))
+            throw std::logic_error("unpublished screen primitive lost its ordered marker");
         ring.finish_deferred(pending_material_receipt);
         pending_material_receipt=0;
     } else {
@@ -1043,14 +1039,13 @@ bool submit_screen_resource(T owned) {
             else if constexpr(std::is_same_v<T,screen_source::Draw>)return std::get<QueuedScreenDraw>(queued->group).draw.material;
             else return std::get<T>(queued->group).values;
         }();
-        // Relabel the unpublished marker itself, then replace its scalar
-        // operand with the complete resource owner before releasing the batch.
-        if(!ring.replace_deferred(pending_material_receipt,{queue::kWorldScene,0,0}))
+        // Prepare the complete resource owner before retyping the original
+        // marker. A failed allocation cannot mutate the existing prefix.
+        auto merged=prefix->material.values;
+        merged.overlay(values);
+        values=merged;
+        if(!ring.replace_deferred_operand(pending_material_receipt,{queue::kWorldScene,0,0},std::move(queued)))
             throw std::logic_error("unpublished screen material lost its marker");
-        prefix->material.values.overlay(values);
-        values=prefix->material.values;
-        ring.deferred_operand<FifoPayload>(pending_material_receipt)
-            .emplace<std::unique_ptr<QueuedWorld<WorldWork>>>(std::move(queued));
         ring.finish_deferred(pending_material_receipt);
         pending_material_receipt=0;
         return true;
@@ -1266,9 +1261,9 @@ bool submit_screen_run(Cpu &,screen_source::TriangleRun run) {
 }
 
 template<class T>
-T &world_operand(FifoPayload &slot,authored_scene::transport::Stamp stamp) {
-    if(auto *plain=std::get_if<T>(&slot))return *plain;
-    auto &joined=std::get<WithMaterial<T>>(slot);
+T &world_operand(queue::Ring &ring,authored_scene::transport::Stamp stamp) {
+    if(auto *plain=ring.front_operand_if<T>())return *plain;
+    auto &joined=ring.front_operand<WithMaterial<T>>();
     if(!joined.applied && joined.draw.stamp.scene==stamp.scene) {
         scene_source::WorldMaterial material;
         material.values=joined.values;
@@ -1280,11 +1275,9 @@ T &world_operand(FifoPayload &slot,authored_scene::transport::Stamp stamp) {
 
 Delivery consume_model_batch(const queue::Header &header,SourceDeadline deadline) {
     if(header.bytes || header.arg0)throw std::logic_error("invalid model batch marker");
-    auto &slot=queue::render().front_operand<FifoPayload>();
-    auto &batch=std::get<QueuedModelBatch>(slot);
+    auto &batch=queue::render().front_operand<QueuedModelBatch>();
     const auto stamp=world_stamp(0);
     if(batch.stamp.scene!=stamp.scene) {
-        slot.emplace<std::monostate>();
         return Delivery::stale;
     }
     if(batch.work.draws.has_geometry() && !batch.work.visual)batch.work.visual=batch.camera.resolve(batch.work.draws.camera);
@@ -1296,17 +1289,15 @@ Delivery consume_model_batch(const queue::Header &header,SourceDeadline deadline
     const auto status=draw_members(count,batch.next,deadline,[&](auto i) {
         draw_model_member(batch.work,unsigned(i),stamp.scene,raster);
     });
-    if(status==Delivery::delivered)slot.emplace<std::monostate>();
     return status;
 }
 
 Delivery consume_retained_batch(const queue::Header &header,SourceDeadline deadline) {
     if(header.bytes || header.arg0)throw std::logic_error("invalid retained batch marker");
-    auto &slot=queue::render().front_operand<FifoPayload>();
+    auto &ring=queue::render();
     const auto stamp=world_stamp(0);
-    auto &batch=world_operand<QueuedRetainedBatch>(slot,stamp);
+    auto &batch=world_operand<QueuedRetainedBatch>(ring,stamp);
     if(batch.stamp.scene!=stamp.scene) {
-        slot.emplace<std::monostate>();
         return Delivery::stale;
     }
     const auto &draws=batch.batch->draws();
@@ -1320,17 +1311,15 @@ Delivery consume_retained_batch(const queue::Header &header,SourceDeadline deadl
     const auto status=draw_members(draws.size(),batch.next,deadline,[&](auto i) {
         draw_world(*draws[i],raster,&batch.camera,batch.frame,visual);
     });
-    if(status==Delivery::delivered)slot.emplace<std::monostate>();
     return status;
 }
 
 Delivery consume_room_range(const queue::Header &header,SourceDeadline deadline) {
     if(header.bytes || header.arg0)throw std::logic_error("invalid room range marker");
-    auto &slot=queue::render().front_operand<FifoPayload>();
+    auto &ring=queue::render();
     const auto stamp=world_stamp(0);
-    auto &range=world_operand<RoomRange>(slot,stamp);
+    auto &range=world_operand<RoomRange>(ring,stamp);
     if(stamp.scene!=range.stamp.scene) {
-        slot.emplace<std::monostate>();
         return Delivery::stale;
     }
     if(range.selection) {
@@ -1355,7 +1344,6 @@ Delivery consume_room_range(const queue::Header &header,SourceDeadline deadline)
         draw_field_placement(at1_geometry::WorldRoomRoster::placement(member,texture),*binding.camera,
             binding.camera->sample,stamp.layout==range.stamp.layout,nullptr,&view,binding.visual);
     });
-    if(status==Delivery::delivered)slot.emplace<std::monostate>();
     return status;
 }
 
@@ -1363,17 +1351,10 @@ template<class Work,class Visit>
 Delivery resume_world_operand(authored_scene::transport::Stamp current,Visit &&visit) {
     using Pointer=std::unique_ptr<QueuedWorld<Work>>;
     auto &ring=queue::render();
-    // A material prefix can be relabeled in place; that path still owns
-    // its original variant cell. Direct World posts use pointer-sized pools.
     auto *owned=ring.front_operand_if<Pointer>();
-    FifoPayload *mixed=owned ? nullptr : ring.front_operand_if<FifoPayload>();
-    if(mixed)owned=std::get_if<Pointer>(mixed);
     if(!owned || !*owned)return Delivery::unknown_ticket;
     auto &work=**owned;
-    const auto retire=[&] {
-        if(mixed)mixed->emplace<std::monostate>();
-        else owned->reset();
-    };
+    const auto retire=[&] {owned->reset();};
     if(!current || work.stamp.scene!=current.scene) {
         retire();
         return Delivery::stale;
@@ -1587,8 +1568,8 @@ issue_native_capture(const ::at1::display_resources::CaptureSpan &source) {
 }
 gpu::SourceProgress consume_native_capture(const queue::Header &header,SourceDeadline deadline) {
     if(header.bytes || header.arg1)throw std::logic_error("invalid native capture marker");
-    auto &slot=queue::render().front_operand<FifoPayload>();
-    auto request=std::get<std::shared_ptr<NativeCaptureRequest>>(slot);
+    auto &slot=queue::render().front_operand<std::shared_ptr<NativeCaptureRequest>>();
+    auto request=slot;
     if(!request)throw std::logic_error("missing native capture owner");
     static CaptureContinuation last; // render owner only
     std::exception_ptr error;
@@ -1609,7 +1590,7 @@ gpu::SourceProgress consume_native_capture(const queue::Header &header,SourceDea
         last={};
         error=std::current_exception();
     }
-    slot.emplace<std::monostate>();
+    slot.reset();
     request->selected.reset();
     request->bytes->complete(request->result,std::move(error));
     return gpu::SourceProgress::complete;
@@ -1831,18 +1812,14 @@ bool submit_window_ui(at1::window_ui::Canvas canvas) {
 
 void consume_native_ui(const queue::Header &header) {
     if (header.arg1==1) {
-        auto &slot=queue::render().front_operand<FifoPayload>();
-        const auto &numbers=std::get<QueuedNumbers>(slot);
+        const auto &numbers=queue::render().front_operand<QueuedNumbers>();
         if (header.bytes || header.arg0) throw std::logic_error("invalid native battle numbers marker");
         if (numbers.stamp!=native_ui_stamp()) gpu::dialogue_scope(at1::dialogue_scene::Edge::cancel,{});
         else if (!render_battle_numbers(numbers.draw)) throw std::runtime_error("owned native battle numbers draw refused");
-        slot.emplace<std::monostate>();
         return;
     }
     if(header.bytes || header.arg1)throw std::logic_error("invalid native UI marker");
-    auto &slot=queue::render().front_operand<FifoPayload>();
-    auto item=std::move(std::get<QueuedUi>(slot));
-    slot.emplace<std::monostate>();
+    auto item=std::move(queue::render().front_operand<QueuedUi>());
     if(header.arg0)throw std::logic_error("native UI overtook an unfinished material transfer");
     if(item.stamp!=native_ui_stamp()) {
         gpu::dialogue_scope(at1::dialogue_scene::Edge::cancel,{});
@@ -2054,26 +2031,24 @@ void draw_screen_vertices(const screen_source::Draw &draw,std::span<const screen
 
 void consume_screen_primitive(const queue::Header &header) {
     auto &ring=queue::render();
-    auto &slot=ring.front_operand<FifoPayload>();
     if (header.bytes || header.arg0) throw std::logic_error("invalid native screen primitive marker");
     const auto stamp=world_stamp(0);
-    if(const auto *setter=std::get_if<QueuedMaterial>(&slot)) {
+    if(const auto *setter=ring.front_operand_if<QueuedMaterial>()) {
         if(setter->stamp.scene==stamp.scene)apply_world_material(setter->material);
-        slot.emplace<std::monostate>();
         return;
     }
     screen_source::Draw draw;
     const auto &work=[&]() -> const QueuedPrimitive & {
-        if(const auto *hud=std::get_if<QueuedHudPrimitive>(&slot)) {
+        if(const auto *hud=ring.front_operand_if<QueuedHudPrimitive>()) {
             draw.hud=hud->endpoints();
             draw.linear_cell=hud->linear_cell;
             return *hud;
         }
-        if(const auto *sampled=std::get_if<QueuedSampledPrimitive>(&slot)) {
+        if(const auto *sampled=ring.front_operand_if<QueuedSampledPrimitive>()) {
             static_cast<screen_source::SamplingOverrides &>(draw)=sampled->sampling;
             return *sampled;
         }
-        return std::get<QueuedPrimitive>(slot);
+        return ring.front_operand<QueuedPrimitive>();
     }();
     if (work.stamp.scene==stamp.scene) {
         static_cast<screen_source::Primitive &>(draw)=work.primitive;
@@ -2100,7 +2075,6 @@ void consume_screen_primitive(const queue::Header &header) {
         previous={ring.front_sequence()+1,g_setup_generation,draw.context,draw.textured,draw.texture,
                   plain ? work.stamp : authored_scene::transport::Stamp{}};
     }
-    slot.emplace<std::monostate>();
 }
 
 void bind_field_placement_texture(const scene_source::WorldDraw &instance,bool load_palette) {
@@ -2232,7 +2206,7 @@ std::shared_ptr<authored_scene::Receipt> authored_scene::publish_for_cutover(
     const Target target{turn.resources->colors[turn.draw_bank].value,turn.resources->depth.value};
     if(!target)return {};
     finish_field_placements();
-    return publish<FifoPayload>(queue::render(),stamp,std::move(group),target,
+    return publish<AuthoredOperand>(queue::render(),stamp,std::move(group),target,
         +[](const Receipt &receipt,bool complete) {
             // Only the EE owns these entries until flush. A suspend, earlier
             // publication, outside draw or target switch keeps the source order.
@@ -2243,13 +2217,11 @@ std::shared_ptr<authored_scene::Receipt> authored_scene::publish_for_cutover(
             std::array<bool,2> on_display{true,true};
             const auto belongs=[&](const queue::Header &h,const queue::Ring::Operand &operand) {
                 if(h.bytes || h.arg0)return false;
-                const auto *slot=operand.get<FifoPayload>();
-                if(h.type==queue::kScreenPrimitive)return slot && std::holds_alternative<QueuedMaterial>(*slot);
+                if(h.type==queue::kScreenPrimitive)return operand.get<QueuedMaterial>()!=nullptr;
                 if(h.type!=queue::kWorldScene)return false;
                 if(!h.arg1) {
                     using Pointer=std::unique_ptr<QueuedWorld<WorldWork>>;
                     auto *work=operand.get<Pointer>();
-                    if(!work && slot)work=std::get_if<Pointer>(slot);
                     if(!work || !*work)return false;
                     const auto &queued=**work;
                     if(queued.stamp.scene!=request.world || queued.stamp.layout!=request.layout)return false;
@@ -2264,7 +2236,6 @@ std::shared_ptr<authored_scene::Receipt> authored_scene::publish_for_cutover(
                 }
                 using Pointer=std::unique_ptr<QueuedWorld<WorldPreparation>>;
                 auto *work=operand.get<Pointer>();
-                if(!work && slot)work=std::get_if<Pointer>(slot);
                 if(!work || !*work)return false;
                 auto *surface=std::get_if<::at1::surface_resources::Turn>(&(**work).group);
                 if(!surface || surface->effect_serial!=receipt.serial)return false;
@@ -2736,7 +2707,7 @@ Rendered render_pending(bool surface,const std::function<void(const DisplayPictu
         }
         case queue::kAuthoredScene: {
             if(h.bytes)throw std::logic_error("invalid authored scene marker");
-            auto &slot=queue::render().front_operand<FifoPayload>();
+            auto &slot=queue::render().front_operand<AuthoredOperand>();
             const auto stamp=!h.arg0 ? authored_scene::source_stamp(g_render_frame) : authored_scene::transport::Stamp{};
             const auto &request=*std::get<authored_scene::Marker>(slot).request;
             authored_scene::receive(slot,stamp,[&](auto group,auto scene,auto serial,auto target) {
