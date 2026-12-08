@@ -11,6 +11,7 @@
 #include <cstdlib>
 #include <cstdio>
 #include <memory>
+#include <optional>
 #include <mutex>
 #include <stdexcept>
 #include <string>
@@ -319,13 +320,14 @@ PointerSnapshot pointer_draw{}, pointer_shown{};
 PageBinding pointer_binding{};
 std::uint64_t pointer_serial{}, pointer_surface{};
 bool pointer_pending_draw=false;
+std::optional<unsigned> pointer_hover_selection;
 struct NavigationOwner {std::uint32_t owner{},header{},phase{};std::uint64_t epoch{},viewport{};bool wide{};Section section{};bool packs_available{};unsigned controls_page{};bool key_capture{};} navigation_owner;
 void navigation_reset(){navigation_owner={};desktop_input::keyboard_navigation().revoke();}
 void navigation_renew(std::uint32_t,std::uint32_t,const PageBinding &,bool admit=false);
 struct RootDraw {PointerSnapshot snapshot{};std::uint32_t context{},stack{},widget{};int slot=-1;} root_draw;
 struct MouseAdjustment { std::uint32_t owner{},header{},row{},mask{};std::uint64_t epoch{},frame{},viewport{};bool wide{}; int level=-1; RootTarget source{}; } mouse_adjustment,level_adjustment;
-void pointer_reset() { navigation_reset();root_draw={};mouse_adjustment={};level_adjustment={};pointer_draw={}; pointer_shown={}; pointer_surface=0; pointer_pending_draw=false; }
-bool pointer_take(unsigned &, bool &, int * = nullptr,int * = nullptr);
+void pointer_reset() { pointer_hover_selection.reset();navigation_reset();root_draw={};mouse_adjustment={};level_adjustment={};pointer_draw={}; pointer_shown={}; pointer_surface=0; pointer_pending_draw=false; }
+bool pointer_take(unsigned &, bool &, int * = nullptr,int * = nullptr, bool * = nullptr);
 bool root_source(std::uint32_t,const PageBinding &,unsigned,RootTarget &);
 struct HostState { HostView view; std::uint64_t epoch, completed; bool accepted; };
 HostState view() {
@@ -670,12 +672,12 @@ bool update_page(Cpu &c, const PageBinding &b) {
         c.r[2].sd[0] = 0; return true;
     }
     if (phase == 1 && pointer_shown.owner==owner && pointer_shown.header==h) {
-        unsigned row=0;bool cancel=false;int step=0,level=-1;
+        unsigned row=0;bool cancel=false, hover=false;int step=0,level=-1;
         if(c.r[2].d[0] || read<std::uint32_t>(b.input+8) || read<std::uint16_t>(b.input+26) || read<std::uint16_t>(b.input+30)) {
             pointer_revoke();desktop_input::pointer_bridge().clear();
-        } else if(pointer_take(row,cancel,&step,&level) && !cancel) {
+        } else if(pointer_take(row,cancel,&step,&level,&hover) && !cancel) {
             selected=row?std::uint16_t(row-1):6;put(owner+b.selected_offset,selected);
-            if(!row)c.r[2].sd[0]=1;
+            if(!row && !hover)c.r[2].sd[0]=1;
             else if(step)mouse_adjustment={owner,h,selected,step<0?128u:32u,state.epoch,ps2::frame_count(),pointer_draw.viewport,pointer_draw.wide};
             if(level>=0 && selected>=3 && selected<=4) {
                 mouse_adjustment.level=level;mouse_adjustment.source=pointer_draw.original[18+selected-3];
@@ -717,7 +719,7 @@ bool update_page(Cpu &c, const PageBinding &b) {
         // Parent must restore preview before withdrawing availability/reset.
         root(owner, h, b); return true;
     }
-    bool mouse=false, cancel=false;unsigned row=0;int mouse_step=1;
+    bool mouse=false, cancel=false, hover=false;unsigned row=0;int mouse_step=1;
     const bool pointer_owner=pointer_shown.owner==owner && pointer_shown.header==h;
     // Original selector repeats can move the row without a new button edge.
     // Keep their priority and discard the click instead of replaying it later.
@@ -726,9 +728,13 @@ bool update_page(Cpu &c, const PageBinding &b) {
     if (pointer_owner && original_input) {
         pointer_revoke();desktop_input::pointer_bridge().clear();
     }
-    if (pointer_owner && !original_input && pointer_take(row,cancel,&mouse_step)) {
-        mouse=true;result=cancel?2:1;
+    if (pointer_owner && !original_input && pointer_take(row,cancel,&mouse_step,nullptr,&hover)) {
         if (!cancel) { selected=std::uint16_t(row);put(owner+b.selected_offset,selected); }
+        if (hover) {
+            at1_input_prompts::accepted_input(at1_input_prompts::Device::keyboard_mouse);
+            return true;
+        }
+        mouse=true;result=cancel?2:1;
     }
     if(state.view.section == Section::controls && state.view.key_capture)return true;
     // Apply a coordinate command already accepted for this picture first.
@@ -1305,18 +1311,19 @@ bool pointer_live() {
         read<std::uint32_t>(p.owner)==p.header+(p.root?root_offset:child_offset);
 }
 namespace {
-bool pointer_matches(const PointerSnapshot &p) {
+bool pointer_matches(const PointerSnapshot &p, bool follow_hover=false) {
     if (!pointer_live() || p.generation!=pointer_draw.generation ||
         p.viewport!=pointer_draw.viewport || read<std::uint64_t>(p.header+24) ||
         !span(pointer_binding.fade,1) || read<std::uint8_t>(pointer_binding.fade)!=128) return false;
-    if(read<std::uint16_t>(p.owner+pointer_binding.selected_offset)!=p.selected || view().completed!=p.completed)return false;
+    const auto selected=read<std::uint16_t>(p.owner+pointer_binding.selected_offset);
+    const bool moved=selected!=p.selected;
+    if((moved && !(follow_hover && pointer_hover_selection==selected)) || view().completed!=p.completed)return false;
     if(!p.root && p.layout!=::at1::pc_settings::layout(view().view))return false;
     for(unsigned i=0;i<(p.root?1u:p.layout.count);++i)if(!std::equal(p.text[i].begin(),p.text[i].end(),
         PS2_RAM+p.header+strings_offset+(p.root?9:i+1)*string_bytes))return false;
     if (!p.root) {
         for(unsigned i=0;i<p.layout.count;++i)if(!child_chrome_at(p.header,i,child_plate(i,p.wide),false))return false;
-        if (p.arrow_row<rows) {
-            const auto selected=read<std::uint16_t>(p.owner+pointer_binding.selected_offset);
+        if (!moved && p.arrow_row<rows) {
             if (selected!=p.arrow_row || !child_adjustable(view().view,selected,false))return false;
             const auto plate=child_plate(selected,p.wide);
             if(!child_chrome_at(p.header,arrow_slot,child_arrow(plate,false,p.wide),true) ||
@@ -1324,19 +1331,22 @@ bool pointer_matches(const PointerSnapshot &p) {
         }
     }
     if(p.root)for(unsigned i=0;i<20;++i)if(p.original[i].shown) {
+        if(moved && i>=6 && i<18)continue; // arrows are exclusive to the previously selected row
         RootTarget now;if(!root_source(p.header,pointer_binding,i,now) || now.source!=p.original[i].source)return false;
     }
     return true;
 }
-bool pointer_take(unsigned &row,bool &cancel,int *step,int *level) {
+bool pointer_take(unsigned &row,bool &cancel,int *step,int *level,bool *hover) {
+    if (hover) *hover=false;
     auto &bridge=desktop_input::pointer_bridge();const auto env=bridge.environment();
     const auto frame=ps2::frame_count();const auto p=pointer_shown;
     if (!pointer_surface) return false;
-    if (frame!=ps2::frames_run() || !pointer_matches(p) || !env.focused ||
+    if (frame!=ps2::frames_run() || !pointer_matches(p,true) || !env.focused ||
         env.widescreen!=p.wide || env.viewport_revision!=p.viewport || frame<p.frame || frame-p.frame>2) {
         pointer_revoke();bridge.clear();return false; // never replay a refused click later
     }
     desktop_input::PointerCommand cmd;
+    const bool same_selection=read<std::uint16_t>(p.owner+pointer_binding.selected_offset)==p.selected;
     while(bridge.take(frame,pointer_surface,cmd)) {
         if(cmd.action==desktop_input::PointerAction::position) {
             if(!p.root || !level || !cmd.gesture || cmd.target<4 || cmd.target>5)continue;
@@ -1354,10 +1364,22 @@ bool pointer_take(unsigned &row,bool &cancel,int *step,int *level) {
         const auto within=[&](const std::array<int,4> &r) {
             return ::at1::ui_coordinates::source::normalized_hit(cmd.x,cmd.y,r,pointer_units);
         };
-        if(cmd.action==desktop_input::PointerAction::activate && p.arrow_row<rows)
-            for(unsigned i=0;i<p.arrows.size();++i)if(within(p.arrows[i])) {
-                row=p.arrow_row;cancel=false;if(step)*step=i?1:-1;pointer_revoke();bridge.clear();return true;
+        const bool focus_only=cmd.action==desktop_input::PointerAction::hover;
+        if(focus_only && (!hover || p.key_capture))continue;
+        const auto select=[&](unsigned target,int direction) {
+            row=target;
+            cancel=false;
+            if(step)*step=focus_only?0:direction;
+            if(focus_only) {
+                *hover=true;
+                pointer_hover_selection=p.root?(target?target-1:6):target;
             }
+            else {pointer_revoke();bridge.clear();}
+            return true;
+        };
+        if((cmd.action==desktop_input::PointerAction::activate || focus_only) && same_selection && p.arrow_row<rows)
+            for(unsigned i=0;i<p.arrows.size();++i)
+                if(within(p.arrows[i]))return select(p.arrow_row,i?1:-1);
         for(unsigned i=0;i<(p.root?1u:p.layout.count);++i) if(within(p.bounds[i])) {
             const bool adjustment=cmd.action==desktop_input::PointerAction::increment || cmd.action==desktop_input::PointerAction::decrement;
             if(adjustment) {
@@ -1366,14 +1388,16 @@ bool pointer_take(unsigned &row,bool &cancel,int *step,int *level) {
                 if(command==Command::apply || command==Command::key_save)continue;
                 if(!adjustment_command(command) || !setting_enabled(command,p.fullscreen))continue;
             }
-            row=i;cancel=false;if(step)*step=cmd.action==desktop_input::PointerAction::decrement?-1:1;pointer_revoke();bridge.clear();return true;
+            return select(i,cmd.action==desktop_input::PointerAction::decrement?-1:1);
         }
-        if(p.root)for(unsigned i=0;i<18;++i)if(p.original[i].shown) {
+        if(p.root)for(unsigned i=0;i<(focus_only?p.original.size():18);++i)if(p.original[i].shown) {
+            if(!same_selection && i>=6 && i<18)continue;
             const auto &r=p.original[i].bounds64;
             if(::at1::ui_coordinates::source::normalized_hit(cmd.x,cmd.y,r,64)) {
-                row=(i<6?i:(i-6)/2)+1;cancel=false;if(step)*step=cmd.action==desktop_input::PointerAction::decrement?-1:
+                const unsigned source_row=i<6?i:i<18?(i-6)/2:3+(i-18);
+                const int direction=cmd.action==desktop_input::PointerAction::decrement?-1:
                     cmd.action==desktop_input::PointerAction::increment?1:i<6?0:(i%2?1:-1);
-                pointer_revoke();bridge.clear();return true;
+                return select(source_row+1,direction);
             }
         }
     }
@@ -1386,11 +1410,11 @@ bool pointer_collect(std::uint64_t frame,std::uint64_t viewport,PointerSnapshot 
 }
 bool pointer_present(const PointerSnapshot &p,std::uint64_t surface) {
     if(!surface || !pointer_matches(p))return false;
-    pointer_shown=p;pointer_surface=surface;
+    pointer_hover_selection.reset();pointer_shown=p;pointer_surface=surface;
     navigation_owner={p.owner,p.header,p.root?1u:2u,p.epoch,p.viewport,p.wide,p.section,p.packs_available,p.controls_page,p.key_capture};
     navigation_renew(p.owner,p.header,pointer_binding,true);return true;
 }
-void pointer_revoke(){pointer_shown={};pointer_surface=0;}
+void pointer_revoke(){pointer_hover_selection.reset();pointer_shown={};pointer_surface=0;}
 void navigation_revoke(){navigation_reset();}
 void reset_pointer_timeline(){desktop_input::keyboard_navigation().revoke_context();pointer_reset();}
 

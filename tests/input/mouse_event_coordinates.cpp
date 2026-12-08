@@ -42,6 +42,40 @@ int main() {
     assert(desktop_input::mouse_event_position(scroll,window,x,y)&&x==640&&y==360);
     state.handle(scroll,true,false,10);assert(state.sample(10).test(keymap::kWheelUp));
     e=event(640,360);assert(desktop_input::mouse_event_position(e,window,x,y)&&x==640&&y==360);
+    desktop_input::Surface menu{desktop_input::SurfaceKind::menu,77,10,true,false};
+    SDL_Event motion{};
+    motion.type=SDL_MOUSEMOTION;
+    motion.motion.windowID=SDL_GetWindowID(window);
+    motion.motion.x=640;
+    motion.motion.y=180;
+    motion.motion.xrel=1;
+    state.handle(motion,true,false,10);
+    assert(!bridge.take(10,77,command)); // unchanged behavior on non-hover screens
+    menu.can_hover=true;
+    bridge.publish(menu);
+    for(int i=0;i<64;++i) {
+        motion.motion.x=577+i;
+        state.handle(motion,true,false,10);
+    }
+    assert(bridge.take(10,77,command) && command.action==desktop_input::PointerAction::hover);
+    assert(command.x==32768 && command.y==16384 && !bridge.take(10,77,command));
+    // A click without another motion selects its own event position, even
+    // with a different row's hover still waiting for the game to read it.
+    state.handle(motion,true,false,10);
+    e.type=SDL_MOUSEBUTTONUP;state.handle(e,true,false,10);
+    e.type=SDL_MOUSEBUTTONDOWN;e.button.y=540;state.handle(e,true,false,10);
+    assert(bridge.take(10,77,command) && command.action==desktop_input::PointerAction::activate);
+    assert(command.y==49152 && !bridge.take(10,77,command));
+    e.type=SDL_MOUSEBUTTONUP;state.handle(e,true,false,10);
+    motion.motion.xrel=0;state.handle(motion,true,false,10);
+    assert(!bridge.take(10,77,command)); // an idle mouse cannot take focus back
+    motion.motion.xrel=1;state.handle(motion,true,false,10);
+    motion.motion.x=20;state.handle(motion,true,false,10);
+    assert(!bridge.take(10,77,command)); // latest motion landed in the side bar
+    motion.motion.x=640;state.handle(motion,true,false,10);
+    SDL_Event leave{};leave.type=SDL_WINDOWEVENT;leave.window.windowID=SDL_GetWindowID(window);
+    leave.window.event=SDL_WINDOWEVENT_LEAVE;state.handle(leave,true,false,10);
+    assert(!bridge.take(10,77,command));
     SDL_MouseWheelEvent wheel{};
     for(int value:{INT_MIN,-2,-1,0,1,2,INT_MAX}){
         wheel.y=value;wheel.direction=SDL_MOUSEWHEEL_NORMAL;

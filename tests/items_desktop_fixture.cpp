@@ -99,6 +99,10 @@ int main(int argc,char **argv){try{
   check(co.selector_pressed(g_cpu,std::span<std::uint8_t>(g_ram,kRamSize),0)==0&&ld32(0xadea30)==0,"duplicate/global confirm");
   check(ld32(0xadea28)==held,"Items changed the native held word");st32(0xadea28,0);
  }
+ birth_items();present_items();
+ transport.hover_window(tick,40,147,{0,0,640,448},1);run_mapping();
+ check(ld16(G+1088)==1&&ld32(R+29436)==10&&run_input()!=1,"hover must focus the item without using it");
+ click_items();run_mapping();check(run_input()==1,"click on the hovered inventory row must confirm");
  // Independently exercise invalidation AFTER focus setter staged a confirm.
  birth_items();present_items();click_items();tick+=2;run_mapping();++tick;
  check(run_input()!=1,"Items staging renewed the original click's event age");

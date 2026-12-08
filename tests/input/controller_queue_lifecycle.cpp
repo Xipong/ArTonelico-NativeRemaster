@@ -192,6 +192,20 @@ int main() {
     }
     verify_waiting_controller();
     neutral();
+    auto &pointer=desktop_input::pointer_bridge();
+    pointer.publish_environment({true,true,false,21,640,480,640,480});
+    desktop_input::Surface rows{desktop_input::SurfaceKind::menu,8,ps2::frame};
+    rows.can_hover=true;
+    pointer.publish(rows);
+    pointer.hover_window(ps2::frame,180,80,{0,0,640,480},21);
+    edge(0,SDL_CONTROLLER_BUTTON_DPAD_DOWN,true);drain();
+    desktop_input::PointerCommand command;
+    assert(!pointer.take(ps2::frame,8,command)); // newer navigation owns focus
+    edge(0,SDL_CONTROLLER_BUTTON_DPAD_DOWN,false);drain();
+    pointer.hover_window(ps2::frame,180,90,{0,0,640,480},21);
+    assert(pointer.take(ps2::frame,8,command) && command.action==desktop_input::PointerAction::hover);
+    pointer.clear();
+    neutral();
     // Regression: all four chord edges arrive during one hitch. Looking at
     // SDL's final snapshot misses the PC menu and leaks the retained Start.
     chord(0);

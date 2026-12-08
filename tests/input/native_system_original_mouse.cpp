@@ -147,6 +147,14 @@ int main(int argc,char **argv){try{
         const auto &r=page::pointer_shown.original[row].bounds64;
         const int x=int(std::int64_t(r[0]+r[2])*65536/(128*640));
         const int y=int(std::int64_t(r[1]+r[3])*65536/(128*448));
+        if(!step){
+            transport.hover_window(ps2::pc_frame,x,y,{0,0,65536,65536},transport.environment().viewport_revision);
+            const auto before_hover=gen::feedback;
+            update();
+            check(page::read<std::uint16_t>(owner+b.selected_offset)==row);
+            check(page::read<std::uint8_t>(settings+offsets[row])==value && gen::feedback==before_hover);
+            draw();
+        }
         if(step)check(transport.wheel(ps2::pc_frame,x,y,step).owned);
         else check(transport.click(ps2::pc_frame,x,y,false).owned);
         const auto f1=gen::feedback;update();

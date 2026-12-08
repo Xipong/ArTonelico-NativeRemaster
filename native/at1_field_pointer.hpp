@@ -149,7 +149,7 @@ public:
     // A displayed picture with no valid camera retires input to the old
     // image, not the current field update or the next camera collection.
     void revoke_picture(){history_.clear();stop();}
-    void stop(){goal_={};attempt_=false;attempt_distance_=0;expires_=0;}
+    void stop(){goal_={};attempt_=false;attempt_distance_=0;}
     bool click(Ram ram,std::uint64_t event_image,std::uint64_t viewport,bool wide,int x,int y,
                const desktop_input::VisualCamera &camera){
         stop(); // a new click, including an unwalkable click, supersedes a goal
@@ -168,13 +168,12 @@ public:
         // A displayed visual state has one real camera. Invert that matrix;
         // the EE sample only authenticates map, owner and camera generation.
         goal_=::at1::field_grid::pick(*field,camera.matrix,x,y,camera.x_scale,p);
-        if(goal_)expires_=last_+180;
         return goal_.has_value();
     }
     bool drive(Cpu&c,std::span<std::uint8_t> ram,std::uint64_t frame){
         if(accepted_||!on_source_frame(ram,frame)||!motion_owner(c,ram,stack_,drive_pc))return false;
         accepted_=true;
-        if(manual(c,ram)||!goal_||frame>expires_){stop();return false;}
+        if(manual(c,ram)||!goal_){stop();return false;}
         const auto sp=c.r[29].w[0];
         const auto p=position(ram,actor+96),candidate=position(ram,sp);
         if(!finite(p)||!finite(*goal_)||!finite(candidate)||candidate[0]!=p[0]||candidate[2]!=p[2]){
@@ -210,7 +209,7 @@ public:
     }
 private:
     Area area_{};
-    std::uint64_t last_{},expires_{};
+    std::uint64_t last_{};
     std::uint32_t stack_{},capture_sp_{};
     bool accepted_{},attempt_{};
     double attempt_distance_{};

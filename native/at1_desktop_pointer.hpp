@@ -113,13 +113,25 @@ private:
         at1_shop_pointer::ConfirmationSnapshot shop_confirmation;
         bool shop_valid{}, quantity_valid{}, shop_confirmation_valid{};
     };
+    struct TitleActions {
+        KeyboardMenuBinding binding;
+        std::array<::at1::ui_coordinates::RectD,4> rows{};
+        unsigned count{};
+        bool operator==(const TitleActions &) const = default;
+    };
+    struct ExtraPopup {
+        KeyboardMenuBinding binding;
+        std::array<at1_pointer::Rect, 7> rows{};
+        std::array<std::uint8_t, 7> flags{};
+        at1_pointer::Viewport viewport{};
+    };
     struct ItemsActions {
         at1_items_pointer::Snapshot items;
         at1_items_categories::Snapshot item_tabs;
         bool items_empty_valid{}, items_list_valid{}, items_tabs_valid{};
     };
     using MenuPayload = std::variant<at1_pointer::Snapshot, at1_crafting_pointer::Snapshot,
-        at1_dialogue_pointer::Snapshot, ShopActions, ItemsActions, at1_items_confirmation::Snapshot,
+        at1_dialogue_pointer::Snapshot, ShopActions, ItemsActions, TitleActions, ExtraPopup, at1_items_confirmation::Snapshot,
         at1_items_target::Snapshot, at1_recipe_pointer::Snapshot>;
     // Only these menu actions travel with a retained color. Field cameras, battle
     // targets and keyboard-only owners have their own presentation contracts.
@@ -269,7 +281,10 @@ private:
     ::at1::source_ui::SourceModalSession title_session_{};
     std::uint64_t title_generation_{};
     KeyboardMenuBinding title_navigation_{};
+    TitleActions title_collected_{};
     ::at1::input::DrawEvidenceBuffer<KeyboardMenuBinding,std::uint32_t> title_evidence_{};
+    ExtraPopup extra_popup_{};
+    void capture_extra_popup(const Cpu &,std::span<const std::uint8_t>);
     ::at1::source_ui::SourceModalSession extra_session_{};
     std::uint64_t extra_generation_{}, extra_parent_scope_{}, cards_extra_scope_{};
     KeyboardMenuBinding extra_navigation_{};

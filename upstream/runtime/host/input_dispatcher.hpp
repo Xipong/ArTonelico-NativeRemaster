@@ -107,7 +107,8 @@ public:
         using P=desktop_input::PointerAction;
         const auto &command=dispatch.command;
         const auto action=command.action==P::cancel?Action::cancel:command.action==P::increment?Action::up:
-            command.action==P::decrement?Action::down:command.action==P::position?Action::count:Action::confirm;
+            command.action==P::decrement?Action::down:
+            (command.action==P::position || command.action==P::hover)?Action::count:Action::confirm;
         active_[unsigned(Source::pointer)][0]=true;
         enqueue({{action,Edge::press,Source::pointer,0,0,time},Target::pointer,false,dispatch});
     }

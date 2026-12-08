@@ -172,6 +172,28 @@ int main(){
     redirected.walk.stop();
     redirected.ready(61);c=redirected.move();
     check(!redirected.walk.drive(c,redirected.ram,61),"right-click stop primitive");
+    {
+        Fixture far;
+        for(unsigned cell=0;cell<100;++cell) {
+            far.ram[grid_cells+cell*8]=1;
+            far.put(grid_cells+cell*8+4,records);
+        }
+        far.put(camera+1008,Fixture::as_int(persp[12]-700*512));
+        far.ready(100);check(far.capture(100),"long walk camera");
+        check(far.click(100,false,5,700,700,1,700),"distant visible destination");
+        unsigned steps=0;
+        for(unsigned frame=100;frame<320;++frame) {
+            if(frame!=100)far.ready(frame);
+            auto motion=far.move();
+            if(!far.walk.drive(motion,far.ram,frame))break;
+            far.at(actor+96,position(far.ram,sp-112));
+            motion.r[31].w[0]=sweep_pc;
+            far.walk.after_sweep(motion,far.ram,frame);
+            ++steps;
+        }
+        check(steps>180 && distance(position(far.ram,actor+96),{700,0,700})<1,
+              "a progressing walk reaches the clicked floor after three seconds");
+    }
     for(const auto [address,value]: {std::pair{0xadea28u,0xffff0020u},std::pair{0xadea30u,0x2000u}}) {
         Fixture input;
         input.put(0xadea28,0xffff0000u);

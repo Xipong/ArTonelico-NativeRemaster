@@ -84,6 +84,7 @@ public:
             if (e.window.event == SDL_WINDOWEVENT_FOCUS_LOST || e.window.event == SDL_WINDOWEVENT_MINIMIZED || e.window.event == SDL_WINDOWEVENT_CLOSE)
                 set_focus(false);
             else if (e.window.event == SDL_WINDOWEVENT_FOCUS_GAINED) set_focus(true);
+            else if (e.window.event == SDL_WINDOWEVENT_LEAVE) pointer_bridge().cancel_hover();
             return;
         }
         if (e.type == SDL_KEYUP) { release(e.key.keysym.scancode); return; }
@@ -121,9 +122,15 @@ public:
             press(input, true);
         } else if (e.type == SDL_MOUSEMOTION) {
             int x=0,y=0;
-            if(game_allowed && (e.motion.state & SDL_BUTTON_LMASK) && mouse_event_position(e,window_,x,y))
-                pointer_bridge().drag_window(frame,x,y,source_viewport(widescreen),viewport_revision_,false);
-            else pointer_bridge().cancel_drag();
+            if (!game_allowed || !mouse_event_position(e,window_,x,y)) return;
+            const auto viewport = source_viewport(widescreen);
+            if (e.motion.state & SDL_BUTTON_LMASK) {
+                pointer_bridge().drag_window(frame,x,y,viewport,viewport_revision_);
+            } else {
+                pointer_bridge().cancel_drag();
+                if (e.motion.xrel || e.motion.yrel)
+                    pointer_bridge().hover_window(frame,x,y,viewport,viewport_revision_);
+            }
         } else if (e.type == SDL_MOUSEWHEEL && game_allowed && e.wheel.y) {
             int x = 0, y = 0;
             if (!mouse_event_position(e, window_, x, y)) return;

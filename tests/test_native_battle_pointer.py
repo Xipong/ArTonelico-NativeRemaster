@@ -115,9 +115,15 @@ int main(int argc,char **argv){try{
  check(elf.size()==9974324,"ELF size");std::memcpy(g_ram+0x100000,elf.data()+0x1000,9938616);
  screen_source::submit.store(+[](Cpu&,const screen_source::Draw &){return true;});
  bp::set_hooks({observe,pressed,nullptr,nullptr,nullptr,nullptr,nullptr,primitive_drawn});
- fixture();draw();update();auto bytes=std::vector<std::uint8_t>(g_ram,g_ram+kRamSize);
+ fixture();draw();update();
  auto pulsed=snapshot;pulsed.frame=11;pulsed.icons[0].strip[0].x+=1;
  check(bp::same_identity_surface(snapshot,pulsed)&&snapshot.icons!=pulsed.icons,"icon pulse needs immutable presented-frame lookup, not epoch churn");
+ auto hover=activate(event(bp::EventKind::move));
+ check(hover.kind==bp::ActionKind::focus&&hover.ordinal==0,"hover resolves the drawn Attack icon");
+ setter(hover);
+ check(bridge.pressed_read(ram(),live,{0x11e870,W+40,SP-48,0x2b9dfc},env,0)==0,"hover armed Attack");
+ fixture();draw();update();
+ auto bytes=std::vector<std::uint8_t>(g_ram,g_ram+kRamSize);
  clicked=activate(event(bp::EventKind::primary_down));
  check(clicked.kind==bp::ActionKind::confirm&&ld16(W+1068)==1,"bridge has no hidden focus/RAM writer");
  check(std::equal(bytes.begin(),bytes.end(),g_ram),"host action changes no guest bytes");

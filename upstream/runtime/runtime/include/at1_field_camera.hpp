@@ -440,8 +440,12 @@ inline WorldProjection world_projection{};
 
 inline void publish_world_projection(unsigned context) noexcept {
     world_projection.context=0;
-    const auto *camera=find(context);
-    if(!camera || !span(context,1024) || (context&15u))return;
+    if(!span(context,1024) || (context&15u))return;
+    // Picking observes this producer before floor and character draws resolve
+    // their camera. Bind the exact matrix pair here even on the first frame
+    // of a matrix-only view, so both consumers receive the same generation.
+    const auto *camera=resolve(context);
+    if(!camera)return;
     std::memcpy(world_projection.matrix.data(),PS2_RAM+context+960,sizeof(WorldMatrix));
     world_projection.generation=camera->generation;
     world_projection.sample=camera->sample;

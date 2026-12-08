@@ -10,7 +10,7 @@ namespace desktop_input {
 enum class SurfaceKind { none, dialogue, menu };
 enum class PointerSpace { source_scene, native_canvas };
 enum class ScenePointer { none, field, battle_commands, battle_targets };
-enum class PointerAction { activate, cancel, increment, decrement, position };
+enum class PointerAction { activate, cancel, increment, decrement, position, hover };
 struct DragRegion {
     std::uint32_t target{};
     std::array<int,4> bounds{}; // normalized actual presented rectangle
@@ -24,6 +24,7 @@ struct Surface {
     std::array<DragRegion,2> drag_regions{};
     PointerSpace space{PointerSpace::source_scene};
     ScenePointer scene_pointer{}; // spatial actions use the displayed scene
+    bool can_hover{}; // the live menu owner can focus a hit without activating it
 };
 struct PointerCommand {
     PointerAction action{};

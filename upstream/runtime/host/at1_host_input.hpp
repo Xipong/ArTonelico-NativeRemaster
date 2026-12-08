@@ -150,7 +150,11 @@ public:
             // action; only crossing the deflection band or reversing can.
             int side=value>16000?1:(a<SDL_CONTROLLER_AXIS_TRIGGERLEFT && value<-16000?-1:0);
             if(!side && std::abs(value)<8000)axis_side_[a]=0;
-            if(side && side!=axis_side_[a]){axis_side_[a]=side;prompts::accepted_input(kind);}
+            if(side && side!=axis_side_[a]){
+                axis_side_[a]=side;
+                desktop_input::pointer_bridge().cancel_hover();
+                prompts::accepted_input(kind);
+            }
         }
     }
     void disconnected() {

@@ -87,6 +87,7 @@ struct ConfirmationSnapshot {
  std::array<std::uint32_t,2> layout{};
  std::array<Rect,2> rows{};
 };
+bool confirmation_rows_match(std::span<const std::uint8_t>,const ConfirmationSnapshot&);
 bool confirmation_matches(std::span<const std::uint8_t>,const ConfirmationSnapshot&,int selected);
 bool same_confirmation(const ConfirmationSnapshot&,const ConfirmationSnapshot&);
 class ConfirmationBridge {
