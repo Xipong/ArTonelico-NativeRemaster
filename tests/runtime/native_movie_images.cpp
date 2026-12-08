@@ -256,6 +256,44 @@ void ordinary(bool alternate=false) {
         compare_draws(expected);
     }
 }
+void movie_submission_boundaries() {
+    // All forty authored records and the caller's saved stack bytes persist
+    // after return, including the writer's stack below the record array.
+    constexpr auto bytes=8192u;
+    std::array<std::uint8_t,bytes> expected_stack;
+    seed(true,640,448);
+    std::fill_n(PS2_RAM+loop-4096,4096,0xa5);
+    const auto expected=execute();
+    std::copy_n(PS2_RAM+loop-4096,bytes,expected_stack.begin());
+    seed(true,640,448);
+    std::fill_n(PS2_RAM+loop-4096,4096,0xa5);
+    pause_enabled=true;
+    const auto actual=execute();
+    assert(actual.pc==expected.pc && actual.budget==expected.budget &&
+        std::memcmp(actual.r,expected.r,sizeof(actual.r))==0 &&
+        std::memcmp(actual.f,expected.f,sizeof(actual.f))==0 &&
+        std::equal(expected_stack.begin(),expected_stack.end(),PS2_RAM+loop-4096));
+    const auto &first=draws.front(),&rest=draws.back();
+    assert(writer_calls==40 && draws.size()==2 &&
+        first.vertices[1].u-first.vertices[0].u==256 &&
+        rest.vertices[1].u-rest.vertices[0].u==39*256);
+    for(const auto change:{0,1,2,3,4,5}) {
+        auto old=first;auto next=rest;
+        switch(change) {
+        case 0: ++next.frame;break;
+        case 1: ++next.vertices[0].x;break;
+        case 2: ++next.vertices[1].z;break;
+        case 3: next.material.contexts[0].fields=scene_source::WorldMaterialContext::blend;break;
+        case 4: ++next.texture.image.part;break;
+        case 5: next=first;break; // resubmission starts at column zero
+        }
+        assert(!movie::extend_rectangle(old,next) && old.vertices[1].x==first.vertices[1].x);
+    }
+    auto complete=first;
+    assert(movie::extend_rectangle(complete,rest) &&
+        complete.vertices[1].u-complete.vertices[0].u==40*256);
+}
+
 void deferred_pixels() {
     seed(true,32,16,true);
     Cpu c{};
@@ -417,6 +455,7 @@ int main(int argc,char **argv) {
     else if(test=="lifetime")lifetime();
     else if(test=="deferred-pixels")deferred_pixels();
     else if(test=="geometry")geometry();
+    else if(test=="boundaries")movie_submission_boundaries();
     else if(test=="yield"){seed(true,640,448);pause_enabled=true;execute();assert(rows.size()==40 && draws.size()==2 && writer_calls==40 && !pause_enabled);}
     else if(test=="restore") {
         seed(true,640,448);
