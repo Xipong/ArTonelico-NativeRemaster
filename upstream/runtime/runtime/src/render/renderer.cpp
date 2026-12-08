@@ -2608,6 +2608,7 @@ void post_present() {
 
 Rendered render_pending(bool surface,const std::function<void(const DisplayPicture &)> &on_present, double budget_ms) {
     queue::role() = queue::Role::Render;
+    if(gpu_on())gpu::service_capture_readbacks();
     // A diagnostic selected the exact retained source. Yield to the host's
     // ordinary deadline pump before later screen/display work can replace it.
     if (gpu_on() && gpu::capture_source_pending()) return Rendered::busy;

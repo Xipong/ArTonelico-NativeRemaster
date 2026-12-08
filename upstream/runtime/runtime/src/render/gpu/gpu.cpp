@@ -20,6 +20,7 @@
 #include "at1_native_capture.hpp"
 #include "at1_projected_strip.hpp"
 #include "native_capture_readback.hpp"
+#include "capture_completion.hpp"
 #include "ps2/state.hpp"
 #include "overlay.hpp"
 #include "setup.hpp"
@@ -1198,9 +1199,22 @@ struct LiveSubmissions {
     std::uint64_t epoch{};
     unsigned size = 0, next = 0;
     std::atomic<std::uint64_t> waits{0}, partial_retirements{0};
+    CaptureCompletionQueue<CaptureReadback::Result> captures;
+    void service_captures() {
+        captures.service([](std::uint64_t target) {
+            const auto completed=at1VkDeviceObserveCompletedPrefix(g_device,target);
+            require_live_device();
+            return completed;
+        });
+    }
+    void capture_submitted(At1VkSubmissionIndex fence,const std::shared_ptr<CaptureReadback::Result> &capture) {
+        capture->submitted.set_value(fence);
+        captures.track(fence,capture);
+    }
 
     void bind_queue() {
         g_window_payload_pool.clear();
+        captures.clear();
         ++epoch;
         size=next=0;
         last=completed=0;
@@ -1220,6 +1234,7 @@ struct LiveSubmissions {
         const auto done=std::min(last,at1VkDeviceGetCompletedSubmissionIndex(g_device));
         if (done>completed && done<last) partial_retirements.fetch_add(1,std::memory_order_relaxed);
         retire_through(done);
+        service_captures();
     }
 
     bool available() {
@@ -1337,7 +1352,7 @@ void run(Job &j) {
     g_live_submissions.collect();
     const auto index=g_live_submissions.submit(cmd,j.trace_route,j.trace_frame,j.trace_commands,
         j.visual ? j.visual->surface : nullptr);
-    if(j.capture)std::exchange(j.capture,{})->submitted.set_value(index);
+    if(j.capture)g_live_submissions.capture_submitted(index,std::exchange(j.capture,{}));
     if (const auto visual=std::exchange(j.visual,std::nullopt)) {
         const auto submitted=SurfaceWorker::Clock::now();
         visual->surface->accepted(submitted,cpu_begin>0. && cpu_end>=cpu_begin
@@ -3592,6 +3607,12 @@ SourceProgress flush_until(PresentationClock::time_point deadline,std::uint64_t 
 
 void flush() {
     flush_until(PresentationClock::time_point::max());
+}
+
+void service_capture_readbacks() {
+    // The returned handoff receipt transfers the submission registry back to
+    // the render owner. Never visit it concurrently with post::run.
+    if(g_device && post::try_idle())g_live_submissions.service_captures();
 }
 
 void wait_idle() {
