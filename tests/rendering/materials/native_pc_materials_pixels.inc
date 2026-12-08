@@ -940,6 +940,59 @@ void stock_model_address_pixels(bool ordered=false) {
         "PASS unlit HiP stock sampler matches every GS address pair for point, hardware and alpha-tested bilinear.");
 }
 
+void repeat_modulate_pixels() {
+    initialize(PSMCT24,width,height,PSMZ16);
+    constexpr auto image=at1_tim2_transfer::kNativeSourceBit|0x524550454154ull;
+    std::array<std::uint8_t,128*128> indices{};
+    for (unsigned y=0;y<128;++y) for (unsigned x=0;x<128;++x) indices[y*128+x]=(11*x+19*y)&255;
+    std::array<unsigned,256> palette{};
+    for (unsigned i=0;i<256;++i) palette[i]=0x60000000u|(((i+32)%48)<<24)|(i*0x010103u&0xffffff);
+    gpu::publish_image({{image,0,0},128,128,PSMT8,indices});
+    gpu::publish_image({{image+1,0,0},256,1,PSMCT32,
+        {reinterpret_cast<const std::uint8_t *>(palette.data()),sizeof palette}});
+    for (bool textured:{false,true}) for (auto blend:{Blend::replace,Blend::over}) {
+        Layer leaf;leaf.blend=blend;
+        auto item=recipe(leaf,PSMCT24,0x5245,PSMZ16);
+        if (textured) {
+            item.source.prim|=16u;item.state.prim=item.source.prim;
+            item.source.image_source={image,0,0};
+            item.source.palette_source={{image+1,0,0},0,256,0,0,scene_source::PaletteSource::Order::linear};
+            auto &ctx=item.state.ctx[0];
+            ctx.tex0=(1ull<<14)|(std::uint64_t(PSMT8)<<20)|(7ull<<26)|(7ull<<30)|(1ull<<34);
+            ctx.tex1=(1u<<5)|(1u<<6);
+            ctx.clamp=0;
+        }
+        auto mesh=std::make_shared<scene_source::WorldGeometry>(*item.source.geometry);
+        for (unsigned i=0;i<mesh->count;++i) {
+            auto &v=mesh->vertices[i];
+            v.extra={128.f+i*3,245.f-i*5,77.f+i*7,blend==Blend::over ? 95.f : 128.f};
+            v.uv={4*v.uv[0]-.00390625f,5*v.uv[1]-.75f};
+            v.local[2]+=.5f*i;
+            v.q=.75f+.0625f*i;
+        }
+        item.source.geometry=mesh;
+        const auto draw=[&](unsigned id) {
+            auto m=std::make_shared<scene_source::WorldModelState>();
+            m->program=id;m->camera=m->normal=identity;m->clip={0,0,0,1000000};m->color={1,1,1,1};
+            item.source.program=m;item.source.instance=0x524500+id;
+            const auto before=repeat_modulate_draws;
+            queue(item);measure_world=true;
+            const auto encoder=encode();
+            measure_world=false;
+            if (g_gpu.world_indirect && g_gpu.pc_dual_source)
+                need((repeat_modulate_draws!=before)==(id==6),"ordinary repeat material selected its measured fragment program");
+            SC.gen->depth_owner->ensure_integer(encoder,width,height,SC.gen->depth);
+            return read(encoder,SC.gen->color,SC.gen->depth,width,height,SC.gen->depth_owner->integer);
+        };
+        const auto ref=draw(8),actual=draw(6);
+        need(actual.color==ref.color && actual.exact==ref.exact &&
+             std::ranges::equal(std::as_bytes(std::span(actual.depth)),std::as_bytes(std::span(ref.depth))) &&
+             std::ranges::count(actual.color,background)<int(width*height-16),
+             "repeated 128x128 indexed model and untextured tint match general RGBA8/R32/D32");
+    }
+    std::puts("PASS indirect repeated indexed materials preserve stock modulation, tints, blend and Z.");
+}
+
 void unlit_depth_bound_pixels() {
     struct Case { float left,right,prior;unsigned depth_format,mask; };
     // Equal native Z despite distinct floats; Z16 saturation; positive and
@@ -1120,6 +1173,76 @@ void check_triangle_slices() {
 // The driver creates an otherwise identical pipeline with the general Model VS
 // in the reference process. Exercise the actual mesh packing and both pose
 // bindings; the caller compares every RGBA8, R32 and D32 pixel via SHA-256.
+void unlit_line_bounds_planes() {
+    using Topology=scene_source::WorldTopology;
+    struct Case {float first,second,third; Topology topology; bool submitted,visible; float clip_z;};
+    constexpr Case cases[]{
+        {10,31,0,Topology::lines,true,true,1},
+        {110,120,0,Topology::lines,true,false,1}, // ordinary clipping for an offscreen positive-W quad
+        {110,120,24,Topology::line_strip,true,true,9}, // inclusive W threshold and second pair crossing the aperture
+        {7,34,0,Topology::lines,false,false,10}, // source HiP clip guard rejects the line
+        {7,34,0,Topology::lines,false,false,-8}, // comparison is symmetric about clip.z
+    };
+    for (unsigned n=0;n<std::size(cases);++n) {
+        const auto &test=cases[n];
+        initialize(PSMCT32,width,height,PSMZ16);
+        Layer layer;auto item=recipe(layer,PSMCT32,0x4c4950+n,PSMZ16);
+        item.source.prim=(item.source.prim&~7u)|unsigned(test.topology);
+        item.state.prim=item.source.prim;
+        auto geometry=std::make_shared<scene_source::WorldGeometry>(*item.source.geometry);
+        geometry->topology=test.topology;geometry->count=test.topology==Topology::lines ? 2 : 3;
+        const std::array xs{test.first,test.second,test.third};
+        for(unsigned i=0;i<geometry->count;++i) {
+            geometry->vertices[i].local={xs[i],21.25f+i,222.f,1.f};
+            geometry->vertices[i].extra={63,87,149,127};
+        }
+        item.source.geometry=geometry;
+        auto model=std::make_shared<scene_source::WorldModelState>();
+        model->program=6;model->camera=model->normal=identity;
+        model->clip={0,0,test.clip_z,8};
+        item.source.program=std::move(model);
+        queue(item);world_raster_draws=0;measure_world=true;
+        const auto encoder=encode();
+        measure_world=false;
+        auto &target=*SC.gen;
+        target.depth_owner->ensure_integer(encoder,width,height,target.depth);
+        const auto pixels=read(encoder,target.color,target.depth,width,height,target.depth_owner->integer);
+        need(bool(world_raster_draws)==test.submitted,"HiP line bounds must preserve uncertain or crossing primitives");
+        need(std::ranges::any_of(pixels.color,[](auto c){return c!=background;})==test.visible &&
+             std::ranges::any_of(pixels.exact,[](auto z){return z!=0;})==test.visible &&
+             std::ranges::any_of(pixels.depth,[](auto z){return z!=0;})==test.visible,
+             "HiP line visibility must preserve color, raw and native depth coverage");
+    }
+}
+
+void unlit_triangle_clip_w_planes() {
+    for (unsigned program : {6u,7u,9u,10u}) for (bool outside : {false,true}) {
+        initialize(PSMCT32,width,height,PSMZ16);
+        Layer layer;
+        auto item=recipe(layer,PSMCT32,0x574300+program,PSMZ16);
+        auto geometry=std::make_shared<scene_source::WorldGeometry>(*item.source.geometry);
+        for (unsigned i=0;i<geometry->count;++i) geometry->vertices[i].extra={78,93,156,124};
+        item.source.geometry=geometry;
+        auto model=std::make_shared<scene_source::WorldModelState>();
+        model->program=program;model->camera=model->normal=identity;
+        model->color={1,1,1,1};
+        // W=1, limit=8. The exact boundary survives the inclusive HiP test.
+        model->clip={0,0,outside ? 10.f : 9.f,8};
+        item.source.program=std::move(model);
+        queue(item);world_raster_draws=0;measure_world=true;
+        const auto encoder=encode();
+        measure_world=false;
+        auto &target=*SC.gen;
+        target.depth_owner->ensure_integer(encoder,width,height,target.depth);
+        const auto pixels=read(encoder,target.color,target.depth,width,height,target.depth_owner->integer);
+        need(bool(world_raster_draws)==!outside,"only a fully rejected HiP mesh skips raster submission");
+        need(std::ranges::any_of(pixels.color,[](auto c){return c!=background;})==!outside &&
+             std::ranges::any_of(pixels.exact,[](auto z){return z!=0;})==!outside &&
+             std::ranges::any_of(pixels.depth,[](auto z){return z!=0;})==!outside,
+             "HiP mesh clip retains the inclusive boundary in RGBA8, R32 and D32");
+    }
+}
+
 void unlit_triangle_planes() {
     // The native chart preserves each GPU multiply/add rounding, even on
     // FMA hosts. A changed camera must invalidate the last sampled chart.
@@ -1136,6 +1259,8 @@ void unlit_triangle_planes() {
     need(product && (*product)[0][0]==0x1p-80f,"identity retains small normal camera coefficients");
     camera[0][0]=std::numeric_limits<float>::denorm_min();
     need(!chart.sample(camera,identity),"device denorm mode cannot change an admitted chart");
+    unlit_line_bounds_planes();
+    unlit_triangle_clip_w_planes();
     using Topology=scene_source::WorldTopology;
     const bool supports_indirect=g_gpu.world_indirect;
     for (bool indirect:{false,true}) {
@@ -2854,6 +2979,7 @@ void pixels() {
     atlas_framebuffer_only_coverage();
     textured_alpha_comparisons();
     model_pixels();
+    repeat_modulate_pixels();
     unlit_depth_bound_pixels();
     stock_model_address_pixels();
     stock_model_address_pixels(true);

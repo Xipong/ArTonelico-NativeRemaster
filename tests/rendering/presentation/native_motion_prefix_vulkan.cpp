@@ -28,7 +28,8 @@ std::unordered_map<At1VkRenderPipeline,bool> unlit_triangle_programs;
 std::array<unsigned,2> unlit_triangle_draws{};
 unsigned pc_material_draws{};
 std::unordered_set<At1VkRenderPipeline> pc_material_pipelines,stock_unlit_pipelines;
-unsigned stock_unlit_draws{};
+unsigned stock_unlit_draws{},repeat_modulate_draws{};
+std::unordered_set<At1VkRenderPipeline> repeat_modulate_pipelines;
 unsigned world_color_copies{},world_depth_copies{},world_passes{},world_field_passes{};
 unsigned world_feedback_gathers{},world_stock_feedback_draws{};
 std::uint64_t world_fold_pixels{};
@@ -324,6 +325,7 @@ static bool drew_general_map_feedback{};
 static void witness_map_feedback_draw(const At1VkRenderDrawState *state) {
     if (!measure_world || !state || !state->pipeline) return;
     stock_unlit_draws+=stock_unlit_pipelines.contains(state->pipeline);
+    repeat_modulate_draws+=repeat_modulate_pipelines.contains(state->pipeline);
     if (check_unlit_triangles) {
         const auto program=unlit_triangle_programs.find(state->pipeline);
         if (program!=unlit_triangle_programs.end()) ++unlit_triangle_draws[program->second];
@@ -441,7 +443,10 @@ extern "C" At1VkRenderPipeline __wrap_at1VkDeviceCreateRenderPipeline(At1VkDevic
             std::strlen(entry.data) : entry.length) : std::string_view{};
         static std::mutex pipeline_tracker;
         const std::lock_guard lock(pipeline_tracker);
-        if (name=="fs_pc_unlit_dual_stock" || name=="fs_covered_unlit_stock") stock_unlit_pipelines.insert(pipeline);
+        if (name=="fs_pc_repeat_modulate") repeat_modulate_pipelines.insert(pipeline);
+        else repeat_modulate_pipelines.erase(pipeline);
+        if (name=="fs_pc_unlit_dual_stock" || name=="fs_covered_unlit_stock" || name=="fs_pc_repeat_modulate")
+            stock_unlit_pipelines.insert(pipeline);
         else stock_unlit_pipelines.erase(pipeline);
         if (unlit) unlit_triangle_programs[pipeline]=*unlit;
         if(name.starts_with("fs_pc_")) {
@@ -455,6 +460,8 @@ extern "C" At1VkRenderPipeline __real_at1VkCreateRasterMaterial(At1VkRenderPipel
 extern "C" At1VkRenderPipeline __wrap_at1VkCreateRasterMaterial(At1VkRenderPipeline program,
         const At1VkRasterMaterialState *state) {
     const auto material=__real_at1VkCreateRasterMaterial(program,state);
+    if (repeat_modulate_pipelines.contains(program)) repeat_modulate_pipelines.insert(material);
+    else repeat_modulate_pipelines.erase(material);
     if (stock_unlit_pipelines.contains(program)) stock_unlit_pipelines.insert(material);
     else stock_unlit_pipelines.erase(material);
     if (check_unlit_triangles) {

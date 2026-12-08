@@ -55,6 +55,59 @@ AT1_VISUAL_TIMING=1 AT1_VK_QUEUE_TIMING=1 \
 
 SHA-256 всех строк `h` равен `0c398583592c03ddbeae76dc32e74cd927bac87c491dc078b0500932fee41c96`, всех строк `p1` и `p2` — `bc321c75317c9b1ba7763ae1539f239b28d4481ab44f571b57b0f34f03e69acc`. При обычном запуске прогретый кандидат дал те же 148 контрольных точек. В холодном кандидате первая отличающаяся точка — EE1275 после 84 совпадений. Полная последовательность ввода и итоговое содержимое карты памяти совпали и здесь. Начальная запись звукового и визуального расписания на самом main также давала расхождение цепочки с EE150 при сравнении с его повтором. Эти два случая отделены от сравнения сборок на одинаковом воспроизведённом расписании.
 
+### Прямое чтение RGBA8, R32_UINT и D32_SFLOAT
+
+В отдельных запусках `195982d9` и `f678c8ca` на тех же 1 772 показах проверены обе живые RGBA8-поверхности и общая пара изображений глубины 640×360. На каждой контрольной точке PLAYER дочитывает FIFO рендера, материализует R32 штатным экспортом глубины при необходимости и копирует четыре изображения Vulkan в staging. По 3 686 622 байта каждого файла, включая все цветовые и глубинные слова, побитно совпали. Совпали также три drawable из таблицы выше, все 148 контрольных точек EE, ввод, карта памяти и оба PCM-потока. Время этих QA-запусков включает чтение поверхностей.
+
+| EE | SHA-256 R32_UINT | SHA-256 D32_SFLOAT |
+|---:|---|---|
+| 1440 | `b15d3e9aa162b995b094fd81fca4f3d9dc53f5833e0a3598adb081fe71d3f011` | `c1d050eed71da9a7b6ce86764bebe4f688c8bcb75d68a94c742a4542e51b9d23` |
+| 1680 | `cd9f62f84347065fe8bf4af47c6bb5aeed52b6679b605df696132c25467fb117` | `2982c3f501d5ce49e39f19f45a47c322fe6faf0fc5134bfb487b4460e877ace2` |
+| 2200 | `0b150fd32588b1daca5569992ebe559c0102c837306b1af4c44d35128ec58366` | `0b150fd32588b1daca5569992ebe559c0102c837306b1af4c44d35128ec58366` |
+
+На Linux для каждой ревизии соберите отдельный QA PLAYER. Понадобятся подготовленный из своей retail-копии AOT именно этой ревизии, Vulkan SDK от её исходников, SDL2, FreeType и рабочий дисплей X11. `BUILD` задаёт новый каталог. Сборщик сохраняет хеши AOT, SDK, QA-патчей и инструментированных исходников.
+
+```bash
+python3 tools/retail_workload/build.py --repo "$REPO" --revision "$REV" \
+  --generated "$AOT" --sdk "$SDK" --out "$BUILD" --software --physical-planes --freetype-labels
+```
+
+Для каждого запуска подготовьте новый `OUT` и копию исходной карты памяти, как в команде маршрута выше. Используйте QA PLAYER в `$BUILD/ps2run`. Примените эти дополнительные настройки и к записи на main, и к двум повторам. Переменная `SEED` должна содержать абсолютный путь к каталогу записи.
+
+```bash
+mkdir -p "$OUT/planes" "$OUT/draw"
+export AT1_TEST_SOFTWARE_ADAPTER=1 AT1_SOURCE_ACK_ROUTE=1
+export AT1_QA_PLANE_DIR="$OUT/planes" AT1_QA_PLANE_FRAMES=1440,1680,2200
+export PS2_PRESENT_CAPTURE_DIR="$OUT/draw" PS2_PRESENT_CAPTURE_FRAMES=1440,1680,2200
+```
+
+Для первого запуска задайте `AT1_TEST_AUDIO_RECORD="$SEED/audio-clock.tsv"` в окружении команды маршрута. На завершённом журнале получите расписание реально показанных изображений. Файл решений о готовности ADX создаётся рядом с файлом звуковых событий.
+
+```bash
+PYTHONPATH=tools python3 - "$SEED" <<'PY'
+from pathlib import Path
+import sys
+from compare_visual_timing import load
+
+seed = Path(sys.argv[1])
+rows, _ = load(seed / "native.log")
+assert all(row["success"] for row in rows)
+with (seed / "image-clock.tsv").open("w") as schedule:
+    for row in rows:
+        print(row["source"], row["epoch"], row["game_ns"], file=schedule)
+PY
+```
+
+Для двух повторов очистите `AT1_TEST_AUDIO_RECORD`, установите `AT1_TEST_AUDIO_REPLAY="$SEED/audio-clock.tsv"`, `AT1_TEST_VISUAL_REPLAY="$SEED/image-clock.tsv"` и `AT1_TEST_AUDIO_VALIDATE=1`. В переменных `BASELINE` и `CANDIDATE` ниже укажите каталоги этих повторов. Проверка выдаёт SHA-256 RGBA8 по каждому владельцу и R32/D32 по каждой общей аллокации. Отсутствующая физическая плоскость, обрезанные данные и отличия дают ненулевой код завершения.
+
+```bash
+for frame in 1440 1680 2200
+do
+  python3 tools/retail_workload/plane_hashes.py \
+    "$BASELINE/planes/planes-$frame.bin" "$CANDIDATE/planes/planes-$frame.bin" || exit 1
+done
+```
+
 ## Как читать измерения
 
 Таймстампы Vulkan привязаны к фактическому submission index. Первая отправка с картой может оказаться физической записью поверхности до следующего вызова Present. Запись предыдущего источника, подготовка визуального кадра и интервал до возврата Present могут пересекаться с этой работой. Для стоимости отправки используется интервал самой очереди. Пауза между успешными показами приводится отдельно.

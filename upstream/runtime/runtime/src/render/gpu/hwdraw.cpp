@@ -9405,6 +9405,32 @@ public:
         return program<=11 && program!=4 && program!=5 && bounded(model.clip) &&
             std::ranges::all_of(model.camera,bounded) && std::ranges::all_of(state.model,bounded);
     }
+    // HiP rejects a whole primitive if any corner fails |clip.z - W| <= |clip.w|.
+    // Bound W over the resident mesh's local XYZ box before preparing the draw.
+    // This uses neither screen coordinates nor a reciprocal, so negative W
+    // and the GS fixed-point wrap need no special cases.
+    static bool outside_model_clip_w(const WorldMesh &mesh,const WorldUniform &state,
+            const WorldModelUniform &model) {
+        if (!mesh.finite_depth_positions || !bounded(mesh.bounds[0]) || !bounded(mesh.bounds[1]) ||
+            !supports(state,model)) return false;
+        double low=0,high=0,magnitude=0;
+        for (unsigned col=0;col<4;++col) {
+            double coefficient=0,absolute=0;
+            for (unsigned i=0;i<4;++i) {
+                const auto term=double(model.camera[i][3])*state.model[col][i];
+                coefficient+=term;absolute+=std::abs(term);
+            }
+            // world_unskinned_clip always uses 1 for the local W coordinate.
+            const double a=col==3 ? 1.0 : mesh.bounds[0][col],b=col==3 ? 1.0 : mesh.bounds[1][col];
+            low+=std::min(coefficient*a,coefficient*b);
+            high+=std::max(coefficient*a,coefficient*b);
+            magnitude+=absolute*std::max(std::abs(a),std::abs(b));
+        }
+        const double origin=model.clip[2],limit=std::abs(model.clip[3]);
+        // Cover both f32 dot products and the shader's rounded subtraction.
+        const auto error=margin(magnitude+std::abs(origin));
+        return origin-high>limit+error || origin-low < -limit-error;
+    }
     static bool supports_field(const WorldUniform &state,const scene_source::Camera &camera) {
         // Bound the longer projection / view (or billboard basis) / model chain
         // so f32 intermediate products cannot overflow before cancellation.
@@ -9415,6 +9441,14 @@ public:
         };
         return bounded_matrix(state.model) && bounded_matrix(camera.view) && bounded_matrix(camera.projection) &&
             ((unsigned(state.xy_kind[2])&1u) || bounded_matrix(state.billboard));
+    }
+    explicit WorldSnapshotProjection(const scene_source::Matrix &sampled_chart) {
+        // The shader receives these precise coefficients from the pose buffer.
+        constexpr std::array rows{0u,1u,3u};
+        for(unsigned row=0;row<3;++row)for(unsigned col=0;col<4;++col) {
+            chart_[row][col]=sampled_chart[col][rows[row]];
+            magnitude_[row][col]=std::abs(chart_[row][col]);
+        }
     }
     WorldSnapshotProjection(const WorldUniform &state,const WorldModelUniform &model)
         :clip_(model.clip),check_clip_(model.info[0]!=0),
@@ -11050,7 +11084,6 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
         std::optional<scene_snapshot_batch::Rect> *content_bounds=nullptr,bool room_visible=false,
         scene_snapshot_batch::Rect *suffix=nullptr,bool physical=false,std::uint64_t field_samples_in_use=0) {
     auto &preparation=node.preparation(physical);
-    resolve_world_texture(node);
     if (draw_trace::current) [[unlikely]] {
         ++draw_trace::current->source_objects;
         world_pass.begin_object();
@@ -11059,6 +11092,23 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
     const auto &state=sampled_world_uniform(evaluated,node,sample,target,physical);
     const bool held=&state==&preparation.state;
     auto &depth=*target.depth_owner;
+    const auto id=sampled_program.info[0];
+    const bool rigid_unlit=sampled_program.info[1] && (id==6 || id==7 || id==9 || id==10);
+    const bool particle=(unsigned(state.xy_kind[2])&4u)!=0;
+    // Both ordinary and feedback rasterization use the same undeformed W
+    // and whole-primitive HiP clip. No renderer resource is consumed when the
+    // sampled mesh lies wholly outside the slab, including at negative W.
+    if (rigid_unlit && !particle && !state.parameters[2] && !state.floor_info[0] &&
+        (state.xy_kind[3]==0.f || state.xy_kind[3]==2.f) &&
+        WorldSnapshotProjection::outside_model_clip_w(*node.mesh,state,sampled_program)) {
+        if (world_pass.audits_draws()) {
+            resolve_world_texture(node);
+            const auto &plan=world_pc_material(node,sample,state,sampled_program,physical);
+            world_pass.audit_object(node,depth,plan.material,nullptr,0,0,"outside_model_clip_w");
+        }
+        return true;
+    }
+    resolve_world_texture(node);
     const auto depth_mask=node.material->setup[23];
     const bool prepared=held && !sample.object.program && !state.floor_info[0] &&
         preparation.prepared_native && preparation.prepared_native->ready &&
@@ -11077,7 +11127,6 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
     // In particular, a clipped floor or empty prepared coverage must not
     // evict a reusable Field background before the next sampled output.
     using Box=scene_snapshot_batch::Rect;
-    const bool particle=(unsigned(state.xy_kind[2])&4u)!=0;
     std::optional<WorldUniform> packed_particle;
     const auto pose=[&]() -> const WorldUniform & {
         if (!particle) return state;
@@ -11169,12 +11218,21 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
     const auto &raster=node.material->authored;
     // The rigid unlit triangle profile has one source corner per raster vertex.
     // Expanded points, lines and rectangles retain their general model program.
-    const auto id=program.info[0];
-    const bool rigid_triangle=path==WorldPath::model && node.mesh->arity==3 && state.xy_kind[3]==0.f &&
-        !state.parameters[2] && !state.floor_info[0] &&
-        (id==6 || id==7 || id==9 || id==10);
+    const bool rigid_triangle=rigid_unlit && !particle && node.mesh->arity==3 && state.xy_kind[3]==0.f &&
+        !state.parameters[2] && !state.floor_info[0];
     const auto *triangle_chart=rigid_triangle ? uploads.triangle_chart.sample(program.camera,state.model) : nullptr;
     const bool unlit_model=triangle_chart!=nullptr;
+    // All three vertices share the same primitive indices and reject flag.
+    // Accepted triangles stay inside the projected local envelope. Rejected
+    // triangles emit three identical, clipped vertices. W poles, GS wrap
+    // and uncertain projections leave the full scissor active.
+    if(triangle_chart && WorldSnapshotProjection::supports(state)) {
+        const auto bounds=WorldSnapshotProjection(*triangle_chart).rigid_bounds(full,state,*node.mesh);
+        if(!bounds.area()) {
+            world_pass.audit_object(node,depth,pc,nullptr,0,0,"outside_triangle_scissor");
+            return true;
+        }
+    }
     const bool map_feedback_material=
         path==WorldPath::model && !state.parameters[2] && !state.floor_info[0] &&
         node.mesh->arity==3 && pc.effect==pc_material::Effect::extrapolated_blend &&
