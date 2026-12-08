@@ -32,6 +32,7 @@ pub(super) struct RenderState {
     // All target allocations are pinned in the encoder from logical begin
     // through retirement. Deferring native begin must not borrow caller handles.
     targets: RenderTargets<'static>,
+    profile_label: Option<Arc<str>>,
     opened: bool,
     viewport: vk::Viewport,
     stencil_ref: u32,
@@ -216,6 +217,8 @@ unsafe fn begin_render_pass(handle: At1VkEncoder, desc: *const At1VkRenderPassDe
     }
     let targets = RenderTargets { colors, depth, field_samples, ordered_images };
     *encoder.pass.get() = Some(RenderState {
+        profile_label: encoder.device.pass_timing.is_some().then(||
+            label_view(desc.label).filter(|s| !s.is_empty()).map(Arc::<str>::from)).flatten(),
         color_formats: std::array::from_fn(|i| targets.colors[i].as_ref()
             .map_or(vk::Format::UNDEFINED, |color| color.view.format)),
         color_count: desc.colorAttachmentCount,
@@ -305,7 +308,8 @@ pub unsafe extern "C" fn at1VkEncoderClearRenderRectangles(
         offset: vk::Offset2D { x: x as i32, y: y as i32 },
         extent: vk::Extent2D { width: x2 - x, height: y2 - y },
     };
-    targets.begin(encoder, pass.color_count, bounds, false, &clears, AccessDomain::Images);
+    targets.begin(encoder, pass.color_count, bounds, false, &clears, AccessDomain::Images,
+        pass.profile_label.clone());
     encoder.emit(Command::EndRendering);
     encoder.end_access(AccessDomain::Images);
     1
@@ -580,7 +584,8 @@ impl RenderTargets<'_> {
     }
 
     unsafe fn begin(&self, encoder: &mut EncoderState, color_count: usize,
-                    scissor: vk::Rect2D, pad_colorless: bool, clear_rects: &[vk::ClearRect], domain: AccessDomain) {
+                    scissor: vk::Rect2D, pad_colorless: bool, clear_rects: &[vk::ClearRect], domain: AccessDomain,
+                    profile_label: Option<Arc<str>>) {
         let fragment = vk::PipelineStageFlags2::FRAGMENT_SHADER;
         if let Some(buffer) = &self.field_samples {
             // The gather writes primitive samples. The subsequent field draw
@@ -677,7 +682,8 @@ impl RenderTargets<'_> {
         // attachment or a resource dependency to the depth-only pass.
         let native_colors = if color_count == 0 && pad_colorless { 1 }
             else { color_count };
-        let mut pass = packet::PassBegin { area: scissor, colors, count: native_colors, ..Default::default() };
+        let mut pass = packet::PassBegin { area: scissor, colors, count: native_colors,
+            profile_label, ..Default::default() };
         if let Some(depth) = &self.depth {
             let readonly = depth.depth_readonly
                 && (!depth
@@ -734,7 +740,8 @@ impl RenderState {
             AccessDomain::Both
         } else { AccessDomain::Images };
         self.targets.begin(encoder, self.color_count, self.render_area,
-            device.adapter.driver_id == vk::DriverId::MESA_LLVMPIPE, &[], domain);
+            device.adapter.driver_id == vk::DriverId::MESA_LLVMPIPE, &[], domain,
+            self.profile_label.clone());
         if drawing {
             encoder.emit(Command::Viewport(self.viewport));
             encoder.emit(Command::Scissor(self.scissor));
@@ -776,7 +783,8 @@ impl RenderState {
         if !self.opened { self.open(device, encoder, true); }
         let pipeline = self.pipeline.as_ref().unwrap();
         if self.pipeline_dirty {
-            encoder.emit(Command::Pipeline(vk::PipelineBindPoint::GRAPHICS, pipeline.raw));
+            encoder.emit(Command::Pipeline(vk::PipelineBindPoint::GRAPHICS, pipeline.raw,
+                pipeline.profile_label.clone()));
             encoder.keep(Keep::Render(pipeline.clone()));
             self.pipeline_dirty = false;
         }

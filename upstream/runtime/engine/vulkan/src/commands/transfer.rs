@@ -641,6 +641,7 @@ pub(super) unsafe fn record_buffer_upload(
         buffer,
         copy_destination());
     state.emit_access_barriers(AccessDomain::Buffers);
+    let timing = state.begin_upload_timing("upload-buffer");
     device.raw.cmd_copy_buffer(
         state.command(),
         source_buffer,
@@ -651,6 +652,7 @@ pub(super) unsafe fn record_buffer_upload(
             size: data.len() as u64,
         }],
     );
+    state.end_upload_timing(timing);
     state.end_access(AccessDomain::Buffers);
     Ok(())
 }
@@ -719,6 +721,7 @@ unsafe fn record_image_upload(
         region.range,
         image_destination());
     state.emit_access_barriers(AccessDomain::Images);
+    let timing = state.begin_upload_timing("upload-image");
     device.raw.cmd_copy_buffer_to_image(
         state.command(),
         source_buffer,
@@ -726,6 +729,7 @@ unsafe fn record_image_upload(
         vk::ImageLayout::TRANSFER_DST_OPTIMAL,
         &[region.region],
     );
+    state.end_upload_timing(timing);
     state.end_access(AccessDomain::Images);
     Ok(())
 }
@@ -875,8 +879,10 @@ unsafe fn record_mip_chain(
     let mut first = 0;
     for group in buffers[..mips.len()].chunk_by(|a, b| a == b) {
         let end = first + group.len();
+        let timing = state.begin_upload_timing("upload-mips");
         device.raw.cmd_copy_buffer_to_image(state.command(), group[0], texture.raw,
             vk::ImageLayout::TRANSFER_DST_OPTIMAL, &regions[first..end]);
+        state.end_upload_timing(timing);
         first = end;
     }
     state.end_access(AccessDomain::Images);

@@ -230,6 +230,8 @@ private:
     PortraitInput portrait_input_{};
     bool observe_portrait_part(const Cpu &,unsigned kind,unsigned base,screen_source::Draw &) noexcept;
     static void portrait_pair(const PortraitInput &,unsigned ordinal,screen_source::Draw &) noexcept;
+    // The CPU-only regression constructs a completed group without retail assets.
+    friend struct EncounterFinishTest;
     struct EncounterInput {
         at1_encounter_gauge::PreparedDraw draw{};
         std::uint32_t caller_stack{};

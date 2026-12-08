@@ -191,3 +191,42 @@ fn three_plane_copy_is_one_dependency_and_preserves_every_attachment() {
         at1VkInstanceRelease(instance);
     }
 }
+
+#[test]
+#[ignore = "requires a Vulkan device and AT1_VK_PASS_TIMING=1"]
+fn detailed_timing_keeps_immediate_deferred_and_cancelled_lists_distinct() {
+    unsafe {
+        let instance = at1VkCreateInstance(ptr::null());
+        let handle = at1VkCreateDevice(instance, ptr::null());
+        assert!(!handle.is_null());
+        let device = clone_handle::<Device, _>(handle);
+        assert!(device.pass_timing.is_some(), "set AT1_VK_PASS_TIMING=1");
+        let buffer = resources::create_buffer_named(device.clone(), 4,
+            At1VkBufferUsage_CopyDst, At1VkMemory_Readback, "timed fill").unwrap();
+        let target = Arc::as_ptr(&buffer).cast_mut().cast();
+        let mut indices = Vec::new();
+        for deferred in [false, true] {
+            let cancelled = if deferred { at1VkBeginDeferredEncoding(handle) } else { at1VkBeginEncoding(handle) };
+            transfer::at1VkEncoderClearBuffer(cancelled, target, 0, 4);
+            at1VkEncoderRelease(cancelled);
+            let enc = if deferred { at1VkBeginDeferredEncoding(handle) } else { at1VkBeginEncoding(handle) };
+            transfer::at1VkEncoderClearBuffer(enc, target, 0, 4);
+            let commands = at1VkEncoderFinish(enc);
+            assert!(!commands.is_null());
+            let index = queue::submit(&device, &[commands]);
+            assert_ne!(index, 0);
+            indices.push(index);
+            // Existing test-only completion/readback, never a production wait.
+            assert!(queue::poll(&device, true, Some(index)));
+            buffer.invalidate(0, 4).unwrap();
+            assert_eq!(*buffer.mapped_ptr().unwrap().as_ptr().cast::<u32>(), 0);
+            at1VkCommandBufferRelease(commands);
+            at1VkEncoderRelease(enc);
+        }
+        let samples = device.submission.lock().detail.as_mut().unwrap().test_samples(&device);
+        assert_eq!(samples, indices.into_iter().map(|index| (index, "transfer", true)).collect::<Vec<_>>());
+        drop((buffer, device));
+        at1VkDeviceRelease(handle);
+        at1VkInstanceRelease(instance);
+    }
+}

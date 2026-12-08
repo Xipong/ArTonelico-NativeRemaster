@@ -10,7 +10,7 @@ pub(super) enum Command {
     Scissor(vk::Rect2D),
     Blend([f32; 4]),
     Stencil(u32),
-    Pipeline(vk::PipelineBindPoint, vk::Pipeline),
+    Pipeline(vk::PipelineBindPoint, vk::Pipeline, Option<Arc<str>>),
     Vertex(u32, vk::Buffer, u64),
     Material(Arc<RenderPipeline>, Option<Arc<RenderPipeline>>),
     Draw(u32, u32, u32, u32),
@@ -30,7 +30,7 @@ impl Command {
             Scissor(value) => raw.cmd_set_scissor(cb, 0, std::slice::from_ref(value)),
             Blend(value) => raw.cmd_set_blend_constants(cb, value),
             Stencil(value) => raw.cmd_set_stencil_reference(cb, vk::StencilFaceFlags::FRONT_AND_BACK, *value),
-            Pipeline(point, pipeline) => raw.cmd_bind_pipeline(cb, *point, *pipeline),
+            Pipeline(point, pipeline, _) => raw.cmd_bind_pipeline(cb, *point, *pipeline),
             Vertex(slot, buffer, offset) => raw.cmd_bind_vertex_buffers(cb, *slot,
                 std::slice::from_ref(buffer), std::slice::from_ref(offset)),
             Material(pipeline, previous) => render::record_material(cb, pipeline, previous.as_ref()),
@@ -72,6 +72,7 @@ impl ImageCopy {
 // encoder, including on cancellation before replay.
 #[derive(Default)]
 pub(super) struct PassBegin {
+    pub profile_label: Option<Arc<str>>,
     pub area: vk::Rect2D,
     pub colors: [vk::RenderingAttachmentInfo<'static>; COLOR_PLANES],
     pub count: usize,
@@ -148,13 +149,18 @@ impl Packet {
             raw.cmd_bind_descriptor_sets(cb, point, layout, first, sets, offsets);
         }
     }
-    pub unsafe fn replay(&mut self, raw: &ash::Device, cb: vk::CommandBuffer) {
+    pub(super) fn timing_query_count(&self) -> u32 {
+        // Each entry can open at most one two-query interval.
+        self.entries.len().saturating_mul(2).clamp(2, 65_536) as u32
+    }
+    pub unsafe fn replay(&mut self, raw: &ash::Device, cb: vk::CommandBuffer,
+                         detail: &mut Option<pass_timing::RecorderTiming>) {
         for entry in &self.entries {
             match entry {
-                Entry::Command(op) => op.record(raw, cb),
-                Entry::ImageCopy(i) => self.copies[*i].record(raw, cb),
-                Entry::Begin(i) => self.passes[*i].record(raw, cb, &[]),
-                Entry::BeginClear(i, rects) => self.passes[*i].record(raw, cb, &self.clear_rects[rects.clone()]),
+                Entry::Command(op) => record_command(op, raw, cb, detail),
+                Entry::ImageCopy(i) => record_image_copy(&self.copies[*i], raw, cb, detail),
+                Entry::Begin(i) => record_pass(&self.passes[*i], raw, cb, &[], detail),
+                Entry::BeginClear(i, rects) => record_pass(&self.passes[*i], raw, cb, &self.clear_rects[rects.clone()], detail),
                 Entry::Barriers(b, i) => raw.cmd_pipeline_barrier2(cb, &vk::DependencyInfo::default()
                     .buffer_memory_barriers(&self.buffers[b.clone()]).image_memory_barriers(&self.images[i.clone()])),
                 Entry::Sets(p, l, first, s, o) =>
@@ -176,11 +182,48 @@ impl Packet {
     }
 }
 
+// One instrumentation path for immediate recording and deferred replay.
+unsafe fn record_command(op: &Command, raw: &ash::Device, cb: vk::CommandBuffer,
+                         detail: &mut Option<pass_timing::RecorderTiming>) {
+    let Some(detail) = detail.as_mut() else { op.record(raw, cb); return; };
+    let slot = match op {
+        Command::Pipeline(point, pipeline, label) => {
+            detail.bind(cb, *point, *pipeline, label.as_ref()); None
+        }
+        Command::Draw(..) | Command::DrawIndirect(..) | Command::DrawCount(..) => {
+            detail.draw(cb); None
+        }
+        Command::Dispatch(..) => detail.dispatch(cb),
+        Command::EndRendering => { detail.end_graphics(cb); None }
+        Command::Fill(..) => detail.transfer(cb, "fill-buffer", None),
+        Command::CopyBuffer(..) => detail.transfer(cb, "copy-buffer", None),
+        Command::Label(_, label) => { detail.marker(label); None }
+        _ => None,
+    };
+    op.record(raw, cb);
+    detail.end(cb, slot);
+    if matches!(op, Command::EndRendering) { detail.end_render(cb); }
+}
+unsafe fn record_pass(pass: &PassBegin, raw: &ash::Device, cb: vk::CommandBuffer,
+                      clear_rects: &[vk::ClearRect], detail: &mut Option<pass_timing::RecorderTiming>) {
+    if let Some(detail) = detail.as_mut() { detail.begin_render(cb, pass.profile_label.as_ref()); }
+    pass.record(raw, cb, clear_rects);
+}
+unsafe fn record_image_copy(op: &ImageCopy, raw: &ash::Device, cb: vk::CommandBuffer,
+                            detail: &mut Option<pass_timing::RecorderTiming>) {
+    let slot = detail.as_mut().and_then(|detail| detail.transfer(cb, match op {
+        ImageCopy::ToImage(..) => "buffer-to-image",
+        ImageCopy::ToBuffer(..) => "image-to-buffer",
+        ImageCopy::Image(..) => "copy-image",
+    }, None));
+    op.record(raw, cb);
+    if let Some(detail) = detail.as_mut() { detail.end(cb, slot); }
+}
 impl EncoderState {
     pub(super) unsafe fn emit(&mut self, op: Command) {
         let native = self.native.as_mut().unwrap();
         if native.packet.deferred { native.packet.entries.push(Entry::Command(op)); }
-        else { op.record(&self.raw, native.command); }
+        else { record_command(&op, &self.raw, native.command, &mut native.detail); }
     }
     pub(super) unsafe fn begin_rendering(&mut self, pass: PassBegin, clear_rects: &[vk::ClearRect]) {
         let native = self.native.as_mut().unwrap();
@@ -190,14 +233,24 @@ impl EncoderState {
                 else { Entry::BeginClear(index, append(&mut native.packet.clear_rects, clear_rects)) };
             native.packet.entries.push(entry);
             native.packet.passes.push(pass);
-        } else { pass.record(&self.raw, native.command, clear_rects); }
+        } else { record_pass(&pass, &self.raw, native.command, clear_rects, &mut native.detail); }
     }
     pub(super) unsafe fn copy_image(&mut self, op: ImageCopy) {
         let native = self.native.as_mut().unwrap();
         if native.packet.deferred {
             native.packet.entries.push(Entry::ImageCopy(native.packet.copies.len()));
             native.packet.copies.push(op);
-        } else { op.record(&self.raw, native.command); }
+        } else { record_image_copy(&op, &self.raw, native.command, &mut native.detail); }
+    }
+    // Direct native upload copies are not Packet entries. These recorders
+    // are immediate; bracket them without touching their barrier contract.
+    pub(super) unsafe fn begin_upload_timing(&mut self, label: &str) -> Option<usize> {
+        let native = self.native.as_mut().unwrap();
+        native.detail.as_mut().and_then(|detail| detail.transfer(native.command, label, Some("device-upload")))
+    }
+    pub(super) unsafe fn end_upload_timing(&mut self, slot: Option<usize>) {
+        let native = self.native.as_mut().unwrap();
+        if let Some(detail) = native.detail.as_mut() { detail.end(native.command, slot); }
     }
 }
 

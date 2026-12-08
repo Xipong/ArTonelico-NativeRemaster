@@ -104,6 +104,9 @@ unsafe fn submit_with(
         };
         claims.frames.push(claim);
     }
+    if let Some(detail) = claims.writer.detail.as_mut() {
+        detail.harvest_if_needed(device);
+    }
     let previous = device.state.lock().last;
     let index = match previous.checked_add(1) {
         Some(index) => index,
@@ -304,6 +307,18 @@ unsafe fn submit_with(
             native.textures[&key].display_paint.as_ref().unwrap().submitted();
         }
     }
+    // The successful native submit owns these pools. Attach the actual
+    // command buffer ordinal (including the optional prologue) and receipt.
+    if let Some(detail) = claims.writer.detail.as_mut() {
+        let mut ordinal = if start.is_some() { 1 } else { 0 };
+        for record in &mut lists {
+            let native = record.native.as_mut().unwrap();
+            if !native.packet.deferred {
+                detail.record(index, ordinal, &mut native.detail);
+                ordinal += 1;
+            }
+        }
+    }
     let mut queue = device.state.lock();
     queue.last = index;
     for texture in &surfaces {
@@ -497,10 +512,15 @@ pub(crate) unsafe fn finish_timing(device: &Device) {
     if device.completed.load(Ordering::Acquire) < device.state.lock().last {
         return;
     }
-    if let Some(mut timing) = writer.timing.take() {
-        drop(writer);
+    let detail = writer.detail.take();
+    let timing = writer.timing.take();
+    drop(writer);
+    if let Some(mut timing) = timing {
         timing.report(device);
         timing.destroy(&device.raw);
+    }
+    if let Some(mut detail) = detail {
+        detail.report(device);
     }
 }
 #[no_mangle]

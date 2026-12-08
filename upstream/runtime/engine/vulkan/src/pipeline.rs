@@ -178,12 +178,14 @@ enum BindingResource {
 pub(crate) struct ComputePipeline {
     pub device: Arc<Device>,
     pub raw: vk::Pipeline,
+    pub profile_label: Option<Arc<str>>,
     pub layout: Arc<PipelineLayout>,
     pub used_sets: u64,
     pub buffer_only: bool,
 }
 pub(crate) struct RenderProgram {
     _libraries: Option<[Arc<StageLibrary>; 2]>,
+    pub profile_label: Option<Arc<str>>,
     pub color_inputs: &'static [(BindingSlot, vk::Format)],
     pub device: Arc<Device>,
     pub raw: vk::Pipeline,
@@ -965,6 +967,9 @@ pub unsafe extern "C" fn at1VkDeviceCreateComputePipeline(
             Ok(Arc::new(ComputePipeline {
                 device: device.clone(),
                 raw,
+                profile_label: device.pass_timing.is_some().then(|| Arc::<str>::from(
+                    label_view(desc.label).filter(|s| !s.is_empty()).unwrap_or_else(||
+                        format!("compute:{}", str_view(desc.compute.entryPoint))))),
                 layout,
                 used_sets,
                 // Entry-specific, checked against the compiled SPIR-V at build time.
@@ -1354,6 +1359,9 @@ pub unsafe extern "C" fn at1VkDeviceCreateRenderPipeline(
                 raster: raster_state,
                 program: Arc::new(RenderProgram {
                     _libraries: libraries,
+                    profile_label: device.pass_timing.is_some().then(|| Arc::<str>::from(
+                        label_view(desc.label).filter(|s| !s.is_empty()).unwrap_or_else(||
+                            format!("graphics:{}", str_view(desc.vertex.entryPoint))))),
                     color_inputs,
                     device: device.clone(),
                     raw,
