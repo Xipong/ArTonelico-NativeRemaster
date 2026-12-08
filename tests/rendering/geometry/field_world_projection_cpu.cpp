@@ -1,3 +1,4 @@
+#include "at1_guest_source_ram.hpp"
 #include "at1_qmap_atlas.hpp"
 #include "at1_field_pointer.hpp"
 #include "at1_scene_lists.hpp"

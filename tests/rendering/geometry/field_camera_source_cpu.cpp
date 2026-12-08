@@ -204,6 +204,12 @@ void battle_camera() {
 
 void publication_lifetime() {
     auto value=produce(17);
+    bool padding_observed=false;
+    defer_ram_write(context+208,1,[&](std::uint8_t *bytes){*bytes=0x81;padding_observed=true;});
+    field_camera::publish(value.cpu,context,source,world);
+    check(field_camera::find(context) && !padding_observed,
+          "camera accessed unrelated bytes in the larger context");
+    check(ld8(context+208)==0x81 && padding_observed,"deferred context write was lost");
     const auto generation=value.camera.generation;
     check(!field_camera::world_matrix(context),"unpublished world matrix admitted");
     field_camera::publish_world_projection(context);
@@ -211,6 +217,15 @@ void publication_lifetime() {
     check(clip && !std::memcmp(clip->data(),value.world_to_screen.data(),sizeof value.world_to_screen),
           "picker's world matrix differs from the original draw producer");
     auto world_clip=value.world_to_screen;world_clip[3][0]+=1;
+    bool projection_observed=false;
+    defer_ram_write(context+960,sizeof world_clip,[&](std::uint8_t *bytes){
+        std::memcpy(bytes,world_clip.data(),sizeof world_clip);
+        projection_observed=true;
+    });
+    check(!field_camera::world_matrix(context) && projection_observed,
+          "world matrix proof missed a pending write to its storage");
+    write(context+960,value.world_to_screen);
+    field_camera::publish_world_projection(context);
     write(context+960,world_clip);
     check(!field_camera::world_matrix(context),"unpublished world matrix write reused stale sample");
     write(context+960,value.world_to_screen);
