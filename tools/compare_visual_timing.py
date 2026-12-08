@@ -188,6 +188,35 @@ def summarize_transition(rows: list[dict], gpu: dict[int, int], source: int) -> 
     }
 
 
+def queue_window(rows: list[dict], gpu: dict[int, int], first: int, last: int) -> dict | None:
+    """Include queued source work between the preceding receipt and the last selected output."""
+    shown = [row for row in rows if row['success'] and row.get('shown_source_epoch', -1) >= 0]
+    selected = [i for i, row in enumerate(shown) if first <= row['source'] <= last]
+    if not selected:
+        return None
+    begin, end = selected[0], selected[-1]
+    epoch = shown[begin]['shown_source_epoch']
+    if (len(selected) != end - begin + 1 or
+            any(row['shown_source_epoch'] != epoch for row in shown[begin:end+1])):
+        raise ValueError('source window crosses multiple visibility epochs')
+    previous = shown[begin-1] if begin and shown[begin-1]['shown_source_epoch'] == epoch else None
+    low = previous['submit'] + 1 if previous else shown[begin]['submit']
+    high = shown[end]['submit']
+    samples = [(submit, duration) for submit, duration in gpu.items() if low <= submit <= high]
+    visible = {row['submit'] for row in shown[begin:end+1]}
+    largest = []
+    for submit, duration in sorted(samples, key=lambda pair: (-pair[1], pair[0]))[:5]:
+        following = next(row for row in shown[begin:end+1] if row['submit'] >= submit)
+        largest.append(dict(submission=submit, elapsed_ms=duration/1e6,
+                            next_shown_source=following['source'], next_shown_submit=following['submit'],
+                            next_shown_game_ns=following['game_ns'], presented=submit in visible))
+    return dict(first_submission=low, last_submission=high,
+                timed_submissions=len(samples), index_span=high-low+1,
+                all_queue=distribution([duration/1e6 for _, duration in samples]),
+                other_queue=distribution([duration/1e6 for submit, duration in samples if submit not in visible]),
+                heaviest=largest)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--before', type=Path, required=True)
@@ -211,11 +240,14 @@ def main() -> int:
     for name in ('before', 'after'):
         path = getattr(args, name)
         rows, gpu = load(path)
+        queue = queue_window(rows, gpu, *bounds) if bounds else None
         if bounds:
             rows = [r for r in rows if bounds[0] <= r['source'] <= bounds[1]]
         if not rows:
             raise ValueError('no visual outputs in requested range: ' + name)
         report[name] = summarize(rows, gpu)
+        if queue is not None:
+            report[name]['queue_window'] = queue
         if args.transition_source is not None:
             report[name]['transition'] = summarize_transition(rows, gpu, args.transition_source)
     args.output.parent.mkdir(parents=True, exist_ok=True)

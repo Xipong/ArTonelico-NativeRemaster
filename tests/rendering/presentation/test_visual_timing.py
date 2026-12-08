@@ -133,6 +133,15 @@ def test_transition_counts_its_first_visible_tick_and_intervening_gpu_work():
     assert report['intervening_gpu_submissions'] == [{'submission': 11, 'elapsed_ms': 2},
                                                       {'submission': 12, 'elapsed_ms': 7}]
     assert timing.summarize_transition(rows[:2] + rows[3:], gpu, 3097)['first_after_source'] == 3098
+    window = timing.queue_window(rows, gpu, 3097, 3098)
+    assert (window['first_submission'], window['last_submission'], window['timed_submissions']) == (11, 15, 4)
+    assert window['heaviest'][0] == dict(submission=12, elapsed_ms=7, next_shown_source=3097,
+                                         next_shown_submit=13, next_shown_game_ns=14_000_000, presented=False)
+    assert window['all_queue']['max_ms'] == 7
+    assert window['other_queue']['samples'] == 3
+    assert timing.queue_window(rows, gpu, 3100, 3200) is None
+    with pytest.raises(ValueError, match='epochs'):
+        timing.queue_window([rows[0], rows[2], dict(rows[3], shown_source_epoch=2)], gpu, 3097, 3098)
     with pytest.raises(ValueError, match='single epoch'):
         timing.summarize_transition([rows[0], dict(rows[2], shown_source_epoch=2)], gpu, 3097)
 
