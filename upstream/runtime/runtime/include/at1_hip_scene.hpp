@@ -30,7 +30,7 @@ inline std::span<const std::uint8_t> source(unsigned address,std::size_t bytes) 
     address=physical(address);
     if(address<16 || address>kRamSize || bytes>kRamSize-address)
         throw std::runtime_error("HiP source resource exceeds its RAM allocation");
-    return {PS2_RAM+address,bytes};
+    return {ram_access_range(address,bytes),bytes};
 }
 template<class T> inline T read(unsigned address) {
     const auto bytes=source(address,sizeof(T));T value;

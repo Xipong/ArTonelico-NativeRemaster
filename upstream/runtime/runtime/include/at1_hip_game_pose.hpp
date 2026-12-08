@@ -45,7 +45,7 @@ inline unsigned extent(unsigned at, std::uint64_t bytes) {
 template<class T> T read(unsigned at) {
     extent(at,sizeof(T));
     T value;
-    std::memcpy(&value,PS2_RAM+at,sizeof(T));
+    std::memcpy(&value,ram_access_range(at,sizeof(T)),sizeof(T));
     return value;
 }
 inline Word bits(float x) { return std::bit_cast<Word>(x); }

@@ -78,7 +78,7 @@ inline void transform_preloaded(Cpu &c) {
 inline std::shared_ptr<const scene_source::WorldGeometry> floor_geometry(unsigned record) {
     if(!field_camera::span(record,352))return {};
     return at1_geometry::world_resources.get(record+16,321,
-        [=]{return std::span<const std::uint8_t>{PS2_RAM+record+16,321};},
+        [=]{return std::span<const std::uint8_t>{ram_access_range(record+16,321),321};},
         [](scene_source::WorldGeometry &geometry,std::span<const std::uint8_t> bytes) {
             const auto read=[&]<class T>(unsigned offset) {
                 T value;std::memcpy(&value,bytes.data()+offset,sizeof value);return value;
@@ -103,8 +103,8 @@ inline FloorPlanes floor_planes(unsigned count,unsigned origins,unsigned normals
         throw std::runtime_error("Invalid authored floor clipping planes");
     std::array<scene_source::Vector,scene_source::floor_clip_capacity> points{},directions{};
     for (unsigned i=0;i<count;++i) {
-        std::memcpy(points[i].data(),PS2_RAM+origins+i*16,16);
-        std::memcpy(directions[i].data(),PS2_RAM+normals+i*16,16);
+        std::memcpy(points[i].data(),ram_access_range(origins+i*16,16),16);
+        std::memcpy(directions[i].data(),ram_access_range(normals+i*16,16),16);
         if (!scene_source::finite(points[i]) || !scene_source::finite(directions[i]))
             throw std::runtime_error("Invalid authored floor clipping plane");
     }
@@ -168,13 +168,13 @@ inline scene_source::WorldDraw floor_draw(const Cpu &c,unsigned record) {
     draw.resource=(0x46ull<<56)|(record+16);draw.instance=(0x46ull<<56)|record;
     draw.lifetime=at1_geometry::world_resources.lifetime(record+16);
     draw.source.version=scene_source::qmap_version;draw.source.kind=scene_source::qmap_quad;
-    std::memcpy(&draw.source.camera,PS2_RAM+c.r[29].w[0]+64,sizeof draw.source.camera);
-    std::memcpy(draw.model.data(),PS2_RAM+c.r[29].w[0],sizeof draw.model);
+    std::memcpy(&draw.source.camera,ram_access_range(c.r[29].w[0]+64,sizeof draw.source.camera),sizeof draw.source.camera);
+    std::memcpy(draw.model.data(),ram_access_range(c.r[29].w[0],sizeof draw.model),sizeof draw.model);
     draw.frame=draw.source.camera.sample;draw.source.anchor={0,0,0,1};
     draw.space=scene_source::WorldSpace::world;draw.tint=0;
     draw.floor_plane_count=ld32(c.r[29].w[0]+304);
     if (draw.floor_plane_count>draw.floor_planes.size()) throw std::runtime_error("Invalid saved floor clipping planes");
-    std::memcpy(draw.floor_planes.data(),PS2_RAM+c.r[29].w[0]+320,draw.floor_plane_count*16);
+    std::memcpy(draw.floor_planes.data(),ram_access_range(c.r[29].w[0]+320,draw.floor_plane_count*16),draw.floor_plane_count*16);
     for(unsigned i=0;i<4;++i)draw.tint|=(ld32(record+4*i)&255u)<<(8*i);
     return draw;
 }
@@ -922,7 +922,7 @@ inline unsigned field_primitive(bool fixed,unsigned context) {
     if(context>1 || !check.matches(source_memory_revision::revision(ram_identity(),proof),[] {
         for(unsigned i=0;i<field_policy_addresses.size();++i) {
             const auto &policy=i<2?field_strip_policy:field_fan_policy;
-            if(std::memcmp(PS2_RAM+field_policy_addresses[i],policy.data(),32))return false;
+            if(std::memcmp(ram_access_range(field_policy_addresses[i],32),policy.data(),32))return false;
         }
         return true;
     }))throw std::runtime_error("Native field material source changed");
@@ -939,7 +939,7 @@ inline void clip_field_plane(Cpu &c,unsigned pc,unsigned) { bad_entry(c,pc); }
 inline std::shared_ptr<const scene_source::WorldGeometry> fixed_field_geometry(unsigned record) {
     if(!field_camera::span(record,148))return {};
     return at1_geometry::world_resources.get(record+16,128,
-        [=]{return std::span<const std::uint8_t>(PS2_RAM+record+16,128);},
+        [=]{return std::span<const std::uint8_t>(ram_access_range(record+16,128),128);},
         [](scene_source::WorldGeometry &mesh,std::span<const std::uint8_t> bytes) {
             mesh.count=4;mesh.topology=scene_source::WorldTopology::strip;
             for(unsigned i=0;i<4;++i) {
@@ -1002,11 +1002,11 @@ struct FieldPoseValue {
         :model{{{1,0,0,0},{0,1,0,0},{0,0,1,0},{0,0,0,1}}},anchor{0,0,0,1},billboard{} {
         if(ld32(context+1156)) {
             space=scene_source::WorldSpace::billboard;
-            std::memcpy(anchor.data(),PS2_RAM+context+64,sizeof anchor);
-            std::memcpy(billboard.data(),PS2_RAM+context+336,sizeof billboard);
+            std::memcpy(anchor.data(),ram_access_range(context+64,sizeof anchor),sizeof anchor);
+            std::memcpy(billboard.data(),ram_access_range(context+336,sizeof billboard),sizeof billboard);
         } else {
             space=scene_source::WorldSpace::world;
-            std::memcpy(model.data(),PS2_RAM+context+16,sizeof model);
+            std::memcpy(model.data(),ram_access_range(context+16,sizeof model),sizeof model);
         }
     }
     bool matches(const scene_source::WorldDraw &prior) const noexcept {

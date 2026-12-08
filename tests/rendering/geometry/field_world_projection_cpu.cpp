@@ -499,8 +499,13 @@ int main(int argc,char **argv){
     Cpu floor{};set32(floor.r[16],address+16);set32(floor.r[18],address);
     set32(floor.r[29],frame);
     field_camera::load_floor_basis(floor);
+    constexpr unsigned unrelated=0x1b02000;
+    bool materialized=false;
+    defer_ram_write(unrelated,1,[&](std::uint8_t *out) { *out=0x63;materialized=true; });
     at1_scene_lists::detail::begin_floor_draw(floor,record,address);
     const auto first=at1_scene_lists::detail::floor_draw(floor,record);
+    assert(!materialized);
+    assert(ld8(unrelated)==0x63 && materialized);
     assert(first.geometry && first.geometry->count==4);
     for(unsigned vertex=0;vertex<4;++vertex) {
         assert(first.geometry->vertices[vertex].local==corners[vertex]);

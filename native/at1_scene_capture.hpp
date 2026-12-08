@@ -91,9 +91,7 @@ inline bool source_matches() noexcept {
         {0x127abc,0x544,0x1235d50b}, {0x128000,0x7d8,0x2ddab0f3},
     };
     for (const auto &span : spans) {
-        unsigned hash=2166136261u;
-        for (unsigned i=0;i<span[1];++i) hash=(hash^PS2_RAM[span[0]+i])*16777619u;
-        if(hash!=span[2])return false;
+        if(ram_source_hash(span[0],span[1])!=span[2])return false;
     }
     return true;
 }
@@ -497,7 +495,7 @@ inline bool publish_warm_pose(Cpu &c) {
     actor->begin_pose(sp,pose.local,cel->group,{scene_source::visual_epoch,
         scene_source::source_time_ns(ps2::now(),kEeClock)});
     std::array<std::int16_t,32> image_slots;
-    std::memcpy(image_slots.data(),PS2_RAM+sprite+52,sizeof image_slots);
+    std::memcpy(image_slots.data(),ram_access_range(sprite+52,sizeof image_slots),sizeof image_slots);
     auto &saved=actor->warm;
     const bool unchanged=saved.roster && saved.epoch==epoch &&
         saved.chart_serial==actor->next_local_revision && saved.group==cel->group &&
@@ -752,8 +750,8 @@ inline bool draw(Cpu &cpu,Shape shape) {
     } else if(ld64(0xa76e30)!=0xa0aa400000008001ull || ld64(0xa76e38)!=0xffffff5353535316ull)
         return false;
     scene_source::Matrix model,projection;
-    std::memcpy(model.data(),PS2_RAM+actor+30064,64);
-    std::memcpy(projection.data(),PS2_RAM+context+144,64);
+    std::memcpy(model.data(),ram_access_range(actor+30064,64),64);
+    std::memcpy(projection.data(),ram_access_range(context+144,64),64);
     // The typed world path requires constant W on a camera-facing body.
     if(!scene_source::finite(model) || !scene_source::finite(projection) || model[3][3]!=1.f ||
        model[0][2]!=0.f || model[1][2]!=0.f || model[0][3]!=0.f || model[1][3]!=0.f ||
@@ -846,10 +844,10 @@ inline void begin(const Cpu &c) {
         // Duplicate entries may be legitimate but cannot prove identity for a
         // replay snapshot. Preserve the game; refuse only this observation.
         for(unsigned j=0;j<i;++j)if(pending.actors[j].source_address==actor.source_address){++stats.rejected;return;}
-        std::memcpy(actor.bytes.data(),PS2_RAM+actor.source_address,kActorBytes);
+        std::memcpy(actor.bytes.data(),ram_access_range(actor.source_address,kActorBytes),kActorBytes);
     }
-    std::memcpy(pending.context_before.data(),PS2_RAM+0xd01850,kContextBytes);
-    std::memcpy(pending.origin_before.data(),PS2_RAM+kOriginAddress,16);
+    std::memcpy(pending.context_before.data(),ram_access_range(0xd01850,kContextBytes),kContextBytes);
+    std::memcpy(pending.origin_before.data(),ram_access_range(kOriginAddress,16),16);
     active=true;
 }
 // One EE writer, value-copy readers. A rejected/interrupted observation leaves a
@@ -876,7 +874,7 @@ inline void end(const Cpu &c) {
     if(!enabled.load(std::memory_order_relaxed)||!active)return;
     active=false;
     if(observation_epoch!=pending_epoch || c.r[29].w[0]!=pending_sp-16u ||
-       load<std::uint32_t>(PS2_RAM+c.r[29].w[0]+8)!=pending_ra || !source_matches() ||
+       ld32(c.r[29].w[0]+8)!=pending_ra || !source_matches() ||
        (frame_number && frame_number()!=pending.source_frame)) {++stats.rejected;return;}
     pending.table_unchanged=true;pending.actor_positions_restored=true;
     for(unsigned i=0;i<kActors;++i){
@@ -884,10 +882,10 @@ inline void end(const Cpu &c) {
         const auto registration=at1_scene_registry::actors.registration(i);
         const auto pointer=registration.address;
         if(pointer!=actor.source_address||registration.generation!=actor.registration_generation){pending.table_unchanged=false;continue;}
-        if(pointer && std::memcmp(actor.bytes.data()+96,PS2_RAM+pointer+96,16))pending.actor_positions_restored=false;
+        if(pointer && std::memcmp(actor.bytes.data()+96,ram_access_range(pointer+96,16),16))pending.actor_positions_restored=false;
     }
-    std::memcpy(pending.context_after.data(),PS2_RAM+0xd01850,kContextBytes);
-    std::memcpy(pending.origin_after.data(),PS2_RAM+kOriginAddress,16);
+    std::memcpy(pending.context_after.data(),ram_access_range(0xd01850,kContextBytes),kContextBytes);
+    std::memcpy(pending.origin_after.data(),ram_access_range(kOriginAddress,16),16);
     pending.origin_unchanged=pending.origin_before==pending.origin_after;
     retain_completed(pending);
 }
