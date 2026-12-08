@@ -107,6 +107,7 @@ EffectRenderer::Resources::~Resources() {
             at1VkDescriptorSetRelease(d.material);
             if (d.backdrop) at1VkDescriptorSetRelease(d.backdrop);
         }
+        if (p.target.snapshot_source) at1VkTextureRelease(p.target.snapshot_source);
         at1VkTextureRelease(p.target.depth);
         at1VkTextureRelease(p.target.color);
     }
@@ -257,6 +258,7 @@ std::shared_ptr<EffectRenderer::Resources> EffectRenderer::prepare_resources(con
         out->main_scene_load_only_ &= scene_depth && pass.color==scene.color &&
             pass.load==At1VkLoadOp_Load;
         if(scene_depth && batch.target.load==At1VkLoadOp_Clear) out->writes_scene_depth_=true;
+        if (pass.snapshot_source) at1VkTextureAddRef(pass.snapshot_source);
         at1VkTextureAddRef(batch.target.color);
         at1VkTextureAddRef(batch.target.depth);
         for (const auto &d:batch.draws) {
@@ -511,7 +513,8 @@ bool EffectRenderer::record_at(At1VkEncoder encoder,const Recording &recording,s
     if(!output.color || !output.depth)return reject("Sampled effect has no output color or depth attachment");
     if(!same_chart(output,resource.scene_))return reject("Sampled effect chart differs from its publication");
     At1VkDescriptorSet scene_material{};
-    if(resource.scene_sample_ && output.color!=resource.scene_.color) {
+    if(resource.scene_sample_ && output.color!=resource.scene_.color &&
+       !(at1VkTextureGetUsage(output.color)&At1VkTextureUsage_CopySrc)) {
         if(owner->sampled_scene!=output.color) {
             const auto material=owner->painter.create_material(owner->device,output.color,false);
             if(!material)return reject("Cannot bind the sampled effect backdrop to its output color");

@@ -13,12 +13,32 @@ namespace gpu=at1::vulkan_scene;
 namespace author=at1::effect_author;
 using Pixel=at1::hse_source::Pixel;
 namespace {
-unsigned textures{}, refuse_texture{};
+unsigned textures{}, refuse_texture{},render_passes{},copies{},copied_texels{};
+bool sample_only{};
+At1VkTexture tested_target{};
 }
 extern "C" At1VkTexture __real_at1VkDeviceCreateTexture(At1VkDevice,const At1VkTextureDescriptor *);
 extern "C" At1VkTexture __wrap_at1VkDeviceCreateTexture(At1VkDevice d,const At1VkTextureDescriptor *desc) {
     if (++textures==refuse_texture) return nullptr;
     return __real_at1VkDeviceCreateTexture(d,desc);
+}
+extern "C" At1VkTextureUsage __real_at1VkTextureGetUsage(At1VkTexture);
+extern "C" At1VkTextureUsage __wrap_at1VkTextureGetUsage(At1VkTexture texture) {
+    const auto usage=__real_at1VkTextureGetUsage(texture);
+    // Keep readback available while exercising the sampled-only import contract.
+    return sample_only && texture==tested_target ? usage & ~At1VkTextureUsage_CopySrc : usage;
+}
+extern "C" At1VkRenderPass __real_at1VkEncoderBeginRenderPass(At1VkEncoder,const At1VkRenderPassDescriptor *);
+extern "C" At1VkRenderPass __wrap_at1VkEncoderBeginRenderPass(At1VkEncoder e,const At1VkRenderPassDescriptor *d) {
+    ++render_passes;
+    return __real_at1VkEncoderBeginRenderPass(e,d);
+}
+extern "C" void __real_at1VkEncoderCopyTextureToTexture(At1VkEncoder,const At1VkTexelCopyTextureInfo *,
+    const At1VkTexelCopyTextureInfo *,const At1VkExtent3D *);
+extern "C" void __wrap_at1VkEncoderCopyTextureToTexture(At1VkEncoder e,const At1VkTexelCopyTextureInfo *from,
+    const At1VkTexelCopyTextureInfo *to,const At1VkExtent3D *size) {
+    ++copies;copied_texels+=size->width*size->height;
+    __real_at1VkEncoderCopyTextureToTexture(e,from,to,size);
 }
 namespace {
 constexpr unsigned width=8,height=8;
@@ -162,7 +182,10 @@ Pixels run(Context &c,gpu::EffectRenderer &renderer,const author::Group &g,Pixel
     refuse_texture=0;
     const auto encoder=at1VkBeginEncoding(c.device); assert(encoder);
     if (!refuse_snapshot) initialize(encoder);
+    tested_target=target.color;
+    render_passes=copies=copied_texels=0;
     if (!ordered.empty()) assert(renderer.record_batch(encoder,ordered));
+    tested_target=nullptr;
     auto output=read(c,target,encoder);
     at1VkEncoderRelease(encoder);
     return output;
@@ -198,7 +221,15 @@ void exercise_composition(Context &c) {
     expect(run(c,renderer,mask(64,color),base,2),twice,twice);
     auto clipped=mask(64,color);
     std::get<author::SurfaceDraw>(clipped.passes.back()).scissor=author::Scissor{0,0,width/2-1,height-1};
+    sample_only=true;
     expect(run(c,renderer,clipped,base),blended(base,color,64),base);
+    const auto sampled_passes=render_passes;
+    assert(!copies);
+    sample_only=false;
+    expect(run(c,renderer,clipped,base),blended(base,color,64),base);
+    assert(copies==1 && copied_texels==width/2*height && render_passes+1==sampled_passes);
+    std::cout<<"HSE clipped coverage: "<<sampled_passes<<" raster passes -> "<<render_passes
+             <<" plus one "<<copied_texels<<"-texel transfer\n";
     auto half_quad=mask(64,color);
     for (auto &v:std::get<author::SurfaceDraw>(half_quad.passes.back()).quads.front().vertices) v.x16/=2;
     expect(run(c,renderer,half_quad,base),blended(base,color,64),base);

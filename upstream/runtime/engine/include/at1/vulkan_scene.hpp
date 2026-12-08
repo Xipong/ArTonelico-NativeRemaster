@@ -55,6 +55,9 @@ struct Pass {
     At1VkLoadOp load = At1VkLoadOp_Clear;
     At1VkColor clear{0,0,0,1}; // premultiplied, like the attachment contents
     std::array<std::uint32_t,4> scissor{}; // x,y,w,h; only four zeros mean full target
+    // A snapshot copies its source color at identical physical coordinates.
+    // Sample-only imported targets use the accompanying nearest-sampled draw.
+    At1VkTexture snapshot_source{};
     constexpr bool valid_scissor() const noexcept {
         const auto [x,y,w,h] = scissor;
         return (w && h) || !(x || y || w || h);

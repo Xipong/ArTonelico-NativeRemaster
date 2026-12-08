@@ -609,7 +609,8 @@ static std::optional<EffectPlan> compile_scene_impl(const effect_author::Group &
                 Draw item{snapshot.original,0,6,Paint::solid,{{},DepthWrite::disabled}};item.sprite_index=slot;
                 // The GPU owns the projected extent. Copy the effective
                 // source scissor once before this ordered surface consumer.
-                plan.batches.push_back({{snapshot.color,snapshot.depth,At1VkLoadOp_Clear,{},*clipped},{std::move(item)}});
+                const auto region=(*clipped)[2] ? *clipped : Rect{0,0,dest.width,dest.height};
+                plan.batches.push_back({{snapshot.color,snapshot.depth,At1VkLoadOp_Clear,{},region,dest.color},{std::move(item)}});
                 previous=targets.size();backdrop=snapshot.sampled;
             }
             SpriteState state;state.x=instance.x;state.y=instance.y;state.tint=draw.material.tint;
@@ -675,7 +676,7 @@ static std::optional<EffectPlan> compile_scene_impl(const effect_author::Group &
                 // Copy NDC/UVs are identical for every destination; scissor,
                 // original binding and execution order are still per snapshot.
                 if (!snapshot_quad) snapshot_quad=start;
-                plan.batches.push_back({{snapshot.color,snapshot.depth,At1VkLoadOp_Clear,{},{l,t,r-l,b-t}},
+                plan.batches.push_back({{snapshot.color,snapshot.depth,At1VkLoadOp_Clear,{},{l,t,r-l,b-t},dest.color},
                     {{snapshot.original,*snapshot_quad,6,Paint::solid,{{},DepthWrite::disabled}}}});
                 previous=targets.size();
                 emit(index,*clipped,targets[draw.source].sampled,shading->paint,first,shading->policy,snapshot.sampled);

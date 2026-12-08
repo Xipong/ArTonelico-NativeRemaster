@@ -12,6 +12,22 @@ namespace at1::vulkan_scene {
 namespace {
 constexpr unsigned triangles[]{0,1,2,1,3,2};
 
+bool can_transfer_snapshot(const Pass &pass) {
+    return pass.snapshot_source && (at1VkTextureGetUsage(pass.snapshot_source)&At1VkTextureUsage_CopySrc) &&
+        (at1VkTextureGetUsage(pass.color)&At1VkTextureUsage_CopyDst);
+}
+
+void copy_snapshot(At1VkEncoder encoder,const Pass &pass) {
+    const auto [x,y,width,height]=pass.scissor;
+    auto from=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;
+    from.texture=pass.snapshot_source;
+    from.origin={x,y,0};
+    auto to=from;
+    to.texture=pass.color;
+    const At1VkExtent3D size{width,height,1};
+    at1VkEncoderCopyTextureToTexture(encoder,&from,&to,&size);
+}
+
 bool valid_tint_depth(const PlaneTransform &plane, std::array<float,4> tint) noexcept {
     return plane.depth>=0 && plane.depth<=1 && tint[3]<=1 &&
         std::ranges::all_of(tint,[](float v){ return v>=0 && v<=4; });
@@ -68,6 +84,10 @@ bool Painter::encode_validated_passes(At1VkEncoder encoder, Streams streams,
     if (!encoder || !materials_.ready()) return false;
     const auto size = std::uint64_t{vertex_count} * sizeof(Vertex);
     for (const auto &entry:passes) {
+        if (can_transfer_snapshot(entry.target)) {
+            copy_snapshot(encoder,entry.target);
+            continue;
+        }
         const auto render=begin_pass(encoder,entry.target);
         if (!render) return false;
         DrawState state;
@@ -122,6 +142,13 @@ bool Painter::encode_recordings(At1VkEncoder encoder,std::span<const RecordingVi
         auto target=entry.target;
         if (target.color==r.source_color) target.color=r.output_color;
         if (target.depth==r.source_depth) target.depth=r.output_depth;
+        if (target.snapshot_source && target.snapshot_source==r.source_color) target.snapshot_source=r.output_color;
+        if (can_transfer_snapshot(target)) {
+            if (scene_pass) return false;
+            close();
+            copy_snapshot(encoder,target);
+            continue;
+        }
         const auto exact=target.depth==scene_depth ? exact_depth : nullptr;
         // Exact view identity fixes subresource, dimensions and usages.
         // Scissor changes have their own dynamic commands inside the pass.
