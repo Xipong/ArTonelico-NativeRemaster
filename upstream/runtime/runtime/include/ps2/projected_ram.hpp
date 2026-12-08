@@ -1,0 +1,90 @@
+#pragma once
+#include "ram_snapshot.hpp"
+#include <map>
+
+namespace ps2 {
+
+// A device publication owns a value, not a callback with side effects. Keep
+// only the last writer of each byte. Discarding a covered range never needs
+// the old pixels, including when the device has not executed the command.
+class ProjectedRam {
+    struct Slice {
+        std::uint32_t end;
+        std::size_t extent, offset;
+        std::shared_ptr<const DeviceRamBytes> source;
+    };
+    using Map=std::map<std::uint32_t,Slice>;
+    Map slices_;
+    std::uint32_t begin_=0,end_=0;
+    void update_bounds() {
+        begin_=empty()?0:slices_.begin()->first;
+        end_=empty()?0:slices_.rbegin()->second.end;
+    }
+
+    auto first_overlap(std::uint32_t at) const {
+        auto it=slices_.lower_bound(at);
+        if(it!=slices_.begin() && std::prev(it)->second.end>at) --it;
+        return it;
+    }
+    Map::const_iterator split(std::uint32_t at) {
+        const auto it=first_overlap(at);
+        if(it==slices_.end() || it->first>=at) return it;
+        auto tail=it->second;
+        tail.offset+=at-it->first;
+        auto next=slices_.emplace_hint(std::next(it),at,std::move(tail));
+        std::prev(next)->second.end=at;
+        return next;
+    }
+
+public:
+    bool empty() const {return slices_.empty();}
+    bool intersects(std::uint32_t at,std::uint32_t end) const {
+        return at<end_ && begin_<end;
+    }
+    template<class F>
+    void visit(std::uint32_t at,std::uint32_t end,F consume) const {
+        if(!intersects(at,end))return;
+        for(auto it=first_overlap(at);it!=slices_.end() && it->first<end;++it) {
+            const auto &slice=it->second;
+            const auto lo=std::max(at,it->first),stop=std::min(end,slice.end);
+            consume(lo,stop,slice.source,slice.extent,slice.offset+lo-it->first);
+        }
+    }
+    std::size_t prefix(std::uint32_t at,std::uint32_t end) const {
+        if(!intersects(at,end))return end-at;
+        const auto it=first_overlap(at);
+        if(it==slices_.end())return end-at;
+        return std::min(end,std::max(it->first,at))-at;
+    }
+    void replace(std::uint32_t at,std::uint32_t end,std::shared_ptr<const DeviceRamBytes> source={}) {
+        if(!source && (!intersects(at,end) || prefix(at,end)==end-at))return;
+        std::map<std::uint32_t,Slice> replacement;
+        if(source)replacement.emplace(at,Slice{end,end-at,0,std::move(source)});
+        const auto last=split(end),first=split(at);
+        slices_.erase(first,last);
+        slices_.merge(replacement);
+        update_bounds();
+    }
+    void copy_range(std::uint32_t to,std::uint32_t from,std::uint32_t bytes) {
+        // Retain source versions before splitting an overlapping destination.
+        Map copied;
+        visit(from,from+bytes,[&](auto lo,auto end,const auto &source,auto extent,auto offset) {
+            copied.emplace_hint(copied.end(),to+(lo-from),Slice{to+(end-from),extent,offset,source});
+        });
+        replace(to,to+bytes);
+        slices_.merge(copied);
+        update_bounds();
+    }
+    void observe(std::uint32_t at,std::uint32_t end,std::uint8_t *ram) {
+        if(!intersects(at,end))return;
+        // The whole surviving slice is backed by the one receipt the load
+        // already needs. Never join a disjoint writer to retire its neighbour.
+        for(auto it=first_overlap(at);it!=slices_.end() && it->first<end;) {
+            const auto &part=it->second;
+            part.source->copy(part.extent,part.offset,{ram+it->first,part.end-it->first});
+            it=slices_.erase(it);
+            update_bounds();
+        }
+    }
+};
+}

@@ -21,20 +21,6 @@ constexpr unsigned byte_words[]{0x80820000,0,0,0,0,0x5440fffa,0x24840001};
 constexpr unsigned word_words[]{0xdca20000,0x00021827,0x0046102f,0x00431024,0x00441024,0x5040fffa,0x24a50008};
 constexpr unsigned vector_words[]{0x78a20000,0x70021ce9,0x70481248,0x70431489,0x70492489,0x70861ba9,0x00641825,0x5060fff8,0x24a50010};
 constexpr unsigned vector_cost = 9;
-// Safe prefix for a speculative scan that can end before its maximum extent.
-inline std::size_t uncontended_prefix(std::uint32_t at, std::size_t bytes) {
-    if (!deferred_ram::pending.load(std::memory_order_relaxed)) return bytes;
-    const auto &writes = deferred_ram::writes;
-    if (!writes || writes->empty())
-        throw std::logic_error("guest RAM observation crossed its EE owner");
-    if(!deferred_ram::bounds.intersects(at,bytes))return bytes;
-    for (const auto &write : *writes) {
-        if (at >= std::uint64_t(write.at) + write.bytes) continue;
-        bytes = std::min(bytes, write.at > at ? std::size_t(write.at - at) : std::size_t{0});
-        if (!bytes) break;
-    }
-    return bytes;
-}
 unsigned skip_nonzero(Cpu &c,unsigned stride) {
     if(c.budget<7 || (stride!=1 && stride!=8 && stride!=16))return 0;
     const auto pointer=c.r[stride==1?4:5].d[0];
@@ -49,9 +35,10 @@ unsigned skip_nonzero(Cpu &c,unsigned stride) {
     const auto bound = std::min({256u, unsigned(c.budget)/cost, unsigned(kRamSize-pointer)/stride});
     // A speculative bulk scan must not wait on a pending write past the NUL.
     // The following guest-width load observes it if the loop gets that far.
-    const auto limit = uncontended_prefix(static_cast<std::uint32_t>(pointer), bound * stride) / stride;
+    const auto prefix=ram_uncontended_span(static_cast<std::uint32_t>(pointer),bound*stride);
+    const auto limit=prefix.size()/stride;
     if(!limit)return 0;
-    const auto *start = ram_access_range(static_cast<std::uint32_t>(pointer), limit * stride);
+    const auto *start=prefix.data();
     const auto *zero=static_cast<const std::uint8_t*>(std::memchr(start,0,limit*stride));
     const unsigned chunks=zero?unsigned(zero-start)/stride:limit;
     if(!chunks)return 0;

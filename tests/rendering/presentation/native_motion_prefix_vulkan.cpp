@@ -2362,6 +2362,11 @@ void scene_fork_liveness_fixture() {
             need(!scene_append(held.generation,std::make_shared<unsigned>(1),
                 +[](At1VkEncoder,std::span<const void *const>) noexcept {std::terminate();}),
                 "refuse an authored writer whose color is held for presentation");
+            need(!scene_attachment(width+1,height).color && !scene_attachment(width,height+1).depth,
+                "an authored writer for a different logical chart acquired the held source");
+            need(!scene_attachment(width,height,fixture_color,fixture_depth+1).color &&
+                 !scene_attachment(width,height,fixture_color+1,fixture_depth).depth,
+                "authored group acquired another source color or depth");
             const auto still_held=scene_read_color(fixture_color);
             need(still_held.generation==held.generation && still_held.color==held.color,
                 "refusing authored work must preserve the existing color owner");
@@ -3010,7 +3015,7 @@ int main(int argc,char **argv) try {
     }
     if(argc==2 && std::string_view(argv[1])=="native-cold-states") return cold_states();
     if(argc==2 && std::string_view(argv[1])=="authored-batch") return authored_batch();
-    if(argc==2 && std::string_view(argv[1])=="authored-capacity") return authored_capacity(32);
+    if(argc==2 && std::string_view(argv[1])=="authored-capacity") return authored_capacity();
     if (argc == 2 && std::string_view(argv[1]) == "battle-party-layout") {
         hw::battle_party_pixels();
         return 0;

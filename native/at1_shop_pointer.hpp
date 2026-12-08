@@ -1,7 +1,9 @@
 #pragma once
+#include "at1_source_ram_view.hpp"
 #include "at1_pointer.hpp"
 #include "at1_list_records.hpp"
 namespace ps2::at1_shop_pointer {
+using ::at1::source_ui::SourceRamView;
 using at1_pointer::Rect; using at1_pointer::Viewport; using at1_pointer::Event;
 using at1_pointer::EventKind; using at1_pointer::ActionKind;
 inline constexpr auto retail_sha256=at1_pointer::retail_sha256;
@@ -35,15 +37,15 @@ class Bridge {
 public:
  explicit Bridge(std::string_view computed_boot_elf_sha256={});
  void bind(Binding);void cancel_actions();void cancel();
- bool active(std::span<const std::uint8_t>) const;
+ bool active(SourceRamView) const;
  bool begin_draw(Binding,std::uint64_t,Viewport);
- bool row_draw(std::span<const std::uint8_t>,RowDraw);
- bool finish_draw(std::span<const std::uint8_t>,FinishDraw,Snapshot&);
- Action handle(Event,const Snapshot&,Binding,std::span<const std::uint8_t>,Update);
+ bool row_draw(SourceRamView,RowDraw);
+ bool finish_draw(SourceRamView,FinishDraw,Snapshot&);
+ Action handle(Event,const Snapshot&,Binding,SourceRamView,Update);
  bool cancel_pending() const {return pending_row_==-2;}
- bool cancel_input(Event,const Snapshot&,Binding,std::span<const std::uint8_t>,Update);
- Action scroll(Event,int,const Snapshot&,Binding,std::span<const std::uint8_t>,Update, int from=-1);
- std::uint32_t pressed_read(std::span<const std::uint8_t>,Binding,Read,std::uint32_t);
+ bool cancel_input(Event,const Snapshot&,Binding,SourceRamView,Update);
+ Action scroll(Event,int,const Snapshot&,Binding,SourceRamView,Update, int from=-1);
+ std::uint32_t pressed_read(SourceRamView,Binding,Read,std::uint32_t);
 private:
  bool supported_{},drawing_{},draw_failed_{};Binding live_{};
  Snapshot staged_{},armed_{},pending_{};std::array<bool,5> seen_{};
@@ -59,17 +61,17 @@ struct QuantitySnapshot {
  std::array<std::uint32_t,3> item{};
  Rect panel{},decrement{},increment{};
 };
-bool quantity_matches(std::span<const std::uint8_t>,const QuantitySnapshot&);
+bool quantity_matches(SourceRamView,const QuantitySnapshot&);
 bool same_quantity(const QuantitySnapshot&,const QuantitySnapshot&);
 class QuantityBridge {
 public:
  explicit QuantityBridge(std::string_view hash={}):supported_(hash==retail_sha256){}
  void cancel();
- bool begin(std::span<const std::uint8_t>,Binding,std::uint64_t,Viewport,unsigned object,unsigned caller);
- bool row(std::span<const std::uint8_t>,unsigned stack,unsigned descriptor);
- bool finish(std::span<const std::uint8_t>,unsigned stack,unsigned object,QuantitySnapshot&);
+ bool begin(SourceRamView,Binding,std::uint64_t,Viewport,unsigned object,unsigned caller);
+ bool row(SourceRamView,unsigned stack,unsigned descriptor);
+ bool finish(SourceRamView,unsigned stack,unsigned object,QuantitySnapshot&);
  // action=0 click, +1 wheel up, -1 wheel down. Return source direction only.
- unsigned direction(std::span<const std::uint8_t>,const QuantitySnapshot&,double x,double y,int action,std::uint64_t revision) const;
+ unsigned direction(SourceRamView,const QuantitySnapshot&,double x,double y,int action,std::uint64_t revision) const;
 private:
  bool supported_{},drawing_{},seen_{},failed_{};QuantitySnapshot staged_{};
 };
@@ -87,16 +89,17 @@ struct ConfirmationSnapshot {
  std::array<std::uint32_t,2> layout{};
  std::array<Rect,2> rows{};
 };
-bool confirmation_matches(std::span<const std::uint8_t>,const ConfirmationSnapshot&,int selected);
+bool confirmation_rows_match(SourceRamView,const ConfirmationSnapshot&);
+bool confirmation_matches(SourceRamView,const ConfirmationSnapshot&,int selected);
 bool same_confirmation(const ConfirmationSnapshot&,const ConfirmationSnapshot&);
 class ConfirmationBridge {
 public:
  explicit ConfirmationBridge(std::string_view hash={}):supported_(hash==retail_sha256){}
  void cancel();
- bool begin(std::span<const std::uint8_t>,Binding,std::uint64_t,Viewport,unsigned object,unsigned caller);
- bool row(std::span<const std::uint8_t>,unsigned stack,unsigned descriptor);
- bool finish(std::span<const std::uint8_t>,unsigned stack,unsigned object,ConfirmationSnapshot&);
- int hit(std::span<const std::uint8_t>,const ConfirmationSnapshot&,double x,double y,std::uint64_t revision) const;
+ bool begin(SourceRamView,Binding,std::uint64_t,Viewport,unsigned object,unsigned caller);
+ bool row(SourceRamView,unsigned stack,unsigned descriptor);
+ bool finish(SourceRamView,unsigned stack,unsigned object,ConfirmationSnapshot&);
+ int hit(SourceRamView,const ConfirmationSnapshot&,double x,double y,std::uint64_t revision) const;
 private:
  bool supported_{},drawing_{},failed_{};std::array<bool,2> seen_{};ConfirmationSnapshot staged_{};
 };

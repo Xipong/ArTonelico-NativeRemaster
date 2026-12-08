@@ -7,13 +7,10 @@
 
 namespace ps2::at1_battle_pointer {
 namespace {
-using Ram = std::span<const std::uint8_t>;
-bool range(Ram r, std::uint64_t a, unsigned n) { return a && a+n<=r.size() && a+n<=32u*1024u*1024u; }
-std::uint32_t u32(Ram r, std::uint32_t a) {
-    if (!range(r,a,4)) return 0xffffffffu;
-    return r[a] | (std::uint32_t(r[a+1])<<8) | (std::uint32_t(r[a+2])<<16) | (std::uint32_t(r[a+3])<<24);
-}
-unsigned u16(Ram r, std::uint32_t a) { return range(r,a,2) ? r[a] | (unsigned(r[a+1])<<8) : 65535; }
+using Ram = Bridge::SourceRam;
+bool range(Ram r, std::uint64_t a, unsigned n) { return r.range(a,n); }
+std::uint32_t u32(Ram r, std::uint32_t a) { return r.u32(a); }
+unsigned u16(Ram r, std::uint32_t a) { return r.u16(a); }
 int s16(Ram r, std::uint32_t a) { return static_cast<std::int16_t>(u16(r,a)); }
 int s32(Ram r, std::uint32_t a) { return static_cast<std::int32_t>(u32(r,a)); }
 bool viewport(Viewport v) { return ::at1::ui_coordinates::source::valid(v); }
@@ -169,9 +166,9 @@ bool Bridge::icon_enter(Ram r, IconCall d) {
 }
 bool Bridge::primitive_draw(Ram r, const PrimitiveDraw &d) {
     if (!drawing_ || !icon_stack_ || std::uint64_t(d.stack)+144!=icon_stack_ ||
-        d.primitive!=icon_stack_ || !range(r,d.stack,784) ||
-        u32(r,d.stack+64)!=0x12de68 || u32(r,d.stack+104)!=0x12ddec ||
-        u32(r,d.stack+128)!=0x2ba488) return false;
+        d.primitive!=icon_stack_ || !r.range(d.stack,784) ||
+        r.u32(d.stack+64)!=0x12de68 || r.u32(d.stack+104)!=0x12ddec ||
+        r.u32(d.stack+128)!=0x2ba488) return false;
     Quad q{};
     for (int i=0;i<4;++i) {
         q.strip[i]={double(d.vertices[i][0])/16.0-1728,
@@ -192,8 +189,9 @@ bool Bridge::label_draw(Ram r, LabelDraw d) {
     // caption descriptors. Only the source-written selector row is mutable.
     const auto fingerprint=[&](unsigned addr,unsigned n,unsigned skip) {
         std::uint64_t h=14695981039346656037ull;
-        if (!range(r,addr,n)) return std::uint64_t{};
-        for (unsigned i=0;i<n;++i) if (i!=skip && i!=skip+1) h=(h^r[addr+i])*1099511628211ull;
+        const auto bytes=r.read(addr,n);
+        if (bytes.size()!=n) return std::uint64_t{};
+        for (unsigned i=0;i<n;++i) if (i!=skip && i!=skip+1) h=(h^bytes[i])*1099511628211ull;
         return h;
     };
     if (fingerprint(0x4a3978,100,56)!=0x9bf0c89bbdd57408ull ||
@@ -228,9 +226,9 @@ bool Bridge::body_enter(Ram r, BodyEnter d) {
 }
 bool Bridge::body_draw(Ram r, BodyDraw draw) {
     if (!drawing_ || body_ordinal_<0 || draw.stack!=sprite_stack_ || draw.sprite!=body_actor_+28080 ||
-        !range(r,draw.stack,496) || !range(r,draw.sprite,160) || !range(r,draw.part,28) ||
-        u32(r,draw.stack+296)!=0x127ab0 || u32(r,draw.stack+352)!=0x1db93c ||
-        u32(r,draw.stack+384)!=0x1d582c ||
+        !r.range(draw.stack,496) || !r.range(draw.sprite,160) || !r.range(draw.part,28) ||
+        r.u32(draw.stack+296)!=0x127ab0 || r.u32(draw.stack+352)!=0x1db93c ||
+        r.u32(draw.stack+384)!=0x1d582c ||
         (draw.vertices!=2 && draw.vertices!=4) || draw.triangles==0 || draw.triangles>3 ||
         (draw.vertices==2 && draw.triangles!=3)) return false;
     if (!draw.alpha) return false;
@@ -274,7 +272,7 @@ bool Bridge::finish_draw(Ram r, Binding b, Snapshot &out) {
 Action Bridge::activate(Event e, const Snapshot &s, Binding live, Ram r, Update u, Environment env) {
     cancel();
     SelectorState current{};
-    if (e.kind!=EventKind::primary_down || !supported_ || pad_activity(u32(r,0xadea30),u32(r,0xadea28)) ||
+    if ((e.kind!=EventKind::primary_down && e.kind!=EventKind::move) || !supported_ || pad_activity(u32(r,0xadea30),u32(r,0xadea28)) ||
         !fresh(s,env) || e.frame!=s.frame || e.viewport_revision!=s.viewport.revision ||
         !state(r,live,current) || !list_equal(s,current) || !range(r,u.stack,48)) return {};
     const int ordinal=hit(s,e);
@@ -283,8 +281,11 @@ Action Bridge::activate(Event e, const Snapshot &s, Binding live, Ram r, Update 
     if (target ? (u.pc!=0x1e2704 || u.ring!=live.owner+target_offset || u32(r,u.stack+40)!=0x1cf874) :
                  (u.pc!=0x2b9df4 || u.ring!=live.owner+ring_offset || u32(r,u.stack+16)!=0x1d0704)) return {};
     const int command_id=target ? 0 : s.ids[ordinal];
-    pending_=s; pending_valid_=true; update_stack_=u.stack; pending_target_=ordinal;
-    return {ActionKind::confirm,ordinal,command_id,target ? 0x1e268cu : 0x2baa74u,u.ring,
+    const bool confirm = e.kind == EventKind::primary_down;
+    if (confirm) {
+        pending_=s; pending_valid_=true; update_stack_=u.stack; pending_target_=ordinal;
+    }
+    return {confirm ? ActionKind::confirm : ActionKind::focus,ordinal,command_id,target ? 0x1e268cu : 0x2baa74u,u.ring,
             target ? s.targets[ordinal].id : -1};
 }
 bool Bridge::cancel_input(const SelectorState &s, Binding live, Ram r, Update u, Environment env) {

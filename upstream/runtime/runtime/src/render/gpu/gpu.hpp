@@ -1,5 +1,6 @@
 #pragma once
 #include "at1_dialogue_scene.hpp"
+#include "at1_authored_effect_ingress.hpp"
 #include "at1_hud_source.hpp"
 #include "at1_native_capture.hpp"
 
@@ -71,7 +72,7 @@ void retire_world_geometry(std::uint32_t begin,std::uint32_t bytes,scene_source:
 void prepare_world_uv(const std::shared_ptr<scene_source::WorldUvValue> &);
 // Append an already authored group to this native scene position. This
 // returns staging success, not permission to replace calls to the old author.
-bool draw_authored_scene(::at1::effect_author::Group &&,std::uint64_t source,std::uint64_t ticket);
+bool draw_authored_scene(std::shared_ptr<const ::at1::effect_author::Group>,std::uint64_t source,std::uint64_t ticket,at1_authored_effect_ingress::Target);
 // Render owner: atomic admission, owned canvas copy, ordered framebuffer write.
 bool dialogue_scope(at1::dialogue_scene::Edge edge,const at1::dialogue_scene::Ticket &ticket);
 bool draw_native_ui(const at1::native_ui::CanvasTarget &, const at1::native_ui::Canvas &, const char **reason = nullptr);

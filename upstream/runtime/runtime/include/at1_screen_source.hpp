@@ -12,7 +12,7 @@
 #include <optional>
 #include <vector>
 
-namespace ps2 { struct Cpu; }
+namespace ps2 { struct Cpu; namespace at1_authored_effect_ingress { struct Receipt; } }
 namespace ps2::screen_source {
 // Completed source values, captured before the author would have written a
 // transport envelope. Positions and fixed UVs retain the source's 12.4 units;
@@ -53,6 +53,7 @@ struct SamplingOverrides {
     std::optional<std::array<std::uint16_t,4>> linear_cell; // inclusive atlas bounds for a native screen quad
 };
 struct Draw : Primitive, SamplingOverrides {
+    std::shared_ptr<const at1_authored_effect_ingress::Receipt> effect_alternative;
     std::shared_ptr<const void> surface_lease;
     std::optional<::at1::hud_source::Pair> hud;
     std::optional<::at1::native_ui::Canvas> canvas;

@@ -1,5 +1,6 @@
 #pragma once
 #include "at1_ui_coordinates.hpp"
+#include "at1_source_ram_view.hpp"
 #include <array>
 #include <algorithm>
 #include <cmath>
@@ -75,14 +76,14 @@ class Bridge {
 public:
     // Caller must supply the independently COMPUTED hash of the booted ELF.
     explicit Bridge(std::string_view actual_elf_sha256);
-    bool capture(std::span<const std::uint8_t> ram, Binding binding,
+    bool capture(::at1::source_ui::SourceRamView ram, Binding binding,
                  DrawCapture draw, Viewport viewport, Snapshot &out) const;
     // EE thread ONLY, immediately before original L_0011E830; a0=selector.
     // Revalidates live RAM and external lifetime. No mutation on refusal/miss.
     // Parent must suppress competing controller navigation/confirm for this call,
     // scope a returned confirm pulse to it, and execute the original function.
     Action handle(Event event, const Snapshot &presented, Binding live,
-                  std::span<std::uint8_t> ram, std::uint32_t selector);
+                  ::at1::source_ui::WritableSourceRamView ram, std::uint32_t selector);
     void cancel();
 private:
     bool enabled_{};

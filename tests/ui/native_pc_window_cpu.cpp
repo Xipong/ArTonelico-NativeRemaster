@@ -85,6 +85,28 @@ int main() {
         f.update();page::HostRequest request;assert(!page::host_take(request));
     }
 
+    {
+        Fixture f(display,true);
+        f.draw();
+        page::record_pointer_source(ps2::pc_frame+1,display.revision,true);
+        const auto first=f.collect();
+        f.present(first);
+        desktop_input::Surface surface{desktop_input::SurfaceKind::menu,777,first.frame,false,true,true};
+        surface.can_hover=true;
+        auto &bridge=desktop_input::pointer_bridge();
+        bridge.publish(surface);
+        const auto [x,y]=Fixture::center(first.bounds[1]);
+        bridge.hover_window(ps2::pc_frame,x,y,{0,0,65536,65536},display.revision);
+        f.update();
+        assert(page::read<std::uint16_t>(f.owner+f.binding.selected_offset)==1);
+        page::decorate_child_chrome(f.header,f.binding,f.host,1,false);
+        f.draw();
+        page::record_pointer_source(ps2::pc_frame+1,display.revision,true);
+        const auto next=f.collect();
+        page::PointerSnapshot retained;
+        assert(page::recover_pointer_source(next.frame,first.frame,display.revision,retained)==next.frame);
+        assert(retained.bounds==first.bounds && retained.arrow_row==at1::pc_settings::row_count);
+    }
     // Hit the original visible arrow widgets; their measured bounds must
     // match the sprite sizes, including the widescreen adaptation.
     for(unsigned i:{0u,1u}) {

@@ -39,11 +39,16 @@ inline std::optional<TitleSourceObservation> observe_title_source(SourceRamView 
     const auto &f=context.framework;
     if(f.object!=o || f.stack!=o || !f.scope || f.caller!=0x2d3e60 || f.initial_stage!=0 ||
        u32(ram,o+2448)!=0x14377c || u32(ram,o-16)!=0x2d3e60 ||
-       u16(ram,o)!=3 || u16(ram,o+2)!=3 || u32(ram,o+2416)>=1800 || u32(ram,o+8)!=o || u32(ram,o+28)!=4 || u32(ram,o+1032)!=1)return std::nullopt;
+       (u16(ram,o)!=1 && u16(ram,o)!=3) || u16(ram,o+2)!=u16(ram,o) || u32(ram,o+2416)>=1800 || u32(ram,o+8)!=o || u32(ram,o+28)!=4 || u32(ram,o+1032)!=1)return std::nullopt;
     constexpr std::uint32_t callbacks[]={0x2d333c,0x2d3448,0,0x2d3504};
     constexpr NativeMenuStage stages[]={{0x2d379c,0x2d37f4},{0x2d3834,0x2d3868},{0x2d3940,0x2d395c},{0x2d3a00,0x2d3bec}};
     for(unsigned i=0;i<4;++i)
         if(u32(ram,o+12+i*4)!=callbacks[i] || u32(ram,o+32+i*4)!=stages[i].initialize || u32(ram,o+432+i*4)!=stages[i].update)return std::nullopt;
+    // Stage 1 shows the single Press Start widget before the row selector exists.
+    if(u16(ram,o)==1) {
+        if(u32(ram,o+1048)!=0x42d830)return std::nullopt;
+        return TitleSourceObservation{o,f.scope,1u};
+    }
     if(!range(ram,0xa7720c,1)||!range(ram,0xc3f917,1))return std::nullopt;
     const bool load=static_cast<std::int8_t>(ram[0xa7720c])>0, extra=(ram[0xc3f917]&1)!=0;
     const unsigned count=2+unsigned(load)+unsigned(extra),w=o+1348;

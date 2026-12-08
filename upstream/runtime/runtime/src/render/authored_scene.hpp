@@ -1,7 +1,8 @@
 #pragma once
 
 #include "queue.hpp"
-#include <stdexcept>
+#include "at1_authored_effect_ingress.hpp"
+#include <variant>
 #include "ps2/at1_hitch_history.hpp"
 #include "at1_scene_epoch.hpp"
 #include "../../../engine/include/at1/scene_transport.hpp"
@@ -9,93 +10,104 @@
 
 namespace ps2::renderer::authored_scene {
 namespace transport = ::at1::scene_transport;
-inline transport::WorkPool<8> commands;
+
 // Shape ownership advances at host layout/reset barriers. The ordered VBlank
 // stamp independently identifies the source drawing interval, not the shown frame.
 inline transport::Stamp source_stamp(std::uint64_t frame) noexcept {
     return {frame,layout.load(std::memory_order_acquire)};
 }
-enum class Admission : std::uint64_t { pending, refused, staged, failed };
-constexpr unsigned admission_bits=2;
-constexpr std::uint64_t admission_mask=(1u<<admission_bits)-1;
-constexpr std::uint64_t admission_word(transport::Ticket ticket, Admission state) noexcept {
-    return (ticket.serial<<admission_bits) | static_cast<std::uint64_t>(state);
-}
-// Keep a process-lifetime waiter word: wake can still be completing after
-// EE resumes. Publishing the serial and state together prevents a retired
-// marker from acknowledging a different active effect.
-inline std::atomic<std::uint64_t> cutover_receipt;
-struct Command {
-    transport::Ticket ticket;
+using at1_authored_effect_ingress::Admission;
+using at1_authored_effect_ingress::Receipt;
+using at1_authored_effect_ingress::Target;
+struct Request : Receipt {
+    ::at1::effect_author::Group group;
+    queue::Ring::HeldMarker held;
+    std::uint64_t world{};
+    mutable unsigned display_contexts{};
+    mutable bool certified=true; // changed only before FIFO publication
+    Request(transport::Stamp stamp,std::uint64_t serial,Target target):Receipt(stamp.scene,stamp.layout,serial,target) {}
 };
-static_assert(std::is_trivially_copyable_v<Command>);
 
-inline void finish_admission(transport::Ticket ticket, Admission result) noexcept {
-    if(!ticket.serial || ticket.serial>(UINT64_MAX>>admission_bits))return;
-    auto pending=admission_word(ticket,Admission::pending);
-    if(cutover_receipt.compare_exchange_strong(pending,admission_word(ticket,result),std::memory_order_release))
-        cutover_receipt.notify_one();
+// Only published HSE work awaiting its recording decision uses a credit.
+// Guest receipts and immutable geometry can outlive the FIFO marker.
+struct Marker {
+    static constexpr unsigned capacity=8;
+    inline static std::atomic<unsigned> pending{};
+    static bool reserve() noexcept {
+        auto used=pending.load(std::memory_order_relaxed);
+        while(used<capacity) {
+            if(pending.compare_exchange_weak(used,used+1,std::memory_order_relaxed))return true;
+        }
+        return false;
+    }
+    explicit Marker(std::shared_ptr<Request> value) noexcept:request(std::move(value)) {}
+    Marker(Marker &&) noexcept=default;
+    ~Marker() {
+        if(request) {
+            pending.fetch_sub(1,std::memory_order_relaxed);
+            request->complete(result);
+        }
+    }
+    std::shared_ptr<Request> request;
+    Admission result{Admission::failed};
+};
+
+// The FIFO and the active guest continuation each own their side of a
+// single receipt. A discarded continuation cannot acknowledge a later one.
+template<class Payload>
+std::shared_ptr<Receipt> publish(queue::Ring &ring,transport::Stamp stamp,::at1::effect_author::Group &&group,Target target={},Receipt::Close close={},std::uint64_t world=0) {
+    if(!stamp || group.passes.empty() || queue::role()!=queue::Role::Emulation || !ring.active())return {};
+    const hitch_history::Scope admission(hitch_history::enabled() ? "hse-admission-turn" : nullptr,"ee",
+        stamp.scene,stamp.layout,group.passes.size());
+    try {
+        auto &slot=ring.prepare_operand<Payload>();
+        auto request=std::make_shared<Request>(stamp,ring.producer_position()+1,target);
+        if(!Marker::reserve())return {};
+        slot.template emplace<Marker>(request);
+        request->group=std::move(group);
+        // The graph already owns its payload. Ordinary FIFO pressure cannot
+        // select the fallback writer before the renderer examines the graph.
+        const queue::Message message{queue::kAuthoredScene,0,0};
+        request->world=world;
+        request->close_source=close;
+        request->certified=!close;
+        if(close)request->held=ring.try_hold_owned(message);
+        if(close ? !request->held.sequence : !ring.try_post(message,queue::Ring::Admission::owned)) {
+            group=std::move(request->group);
+            slot.template emplace<std::monostate>();
+            return {};
+        }
+        if(!close)ring.flush();
+        return request;
+    } catch(const std::bad_alloc &) { return {}; }
 }
-template<class Stage>
-transport::Delivery receive(Command command, transport::Stamp stamp, Stage &&stage) {
+std::shared_ptr<Receipt> publish_for_cutover(transport::Stamp stamp,::at1::effect_author::Group &&group);
+
+template<class Payload,class Stage>
+transport::Delivery receive(Payload &slot,transport::Stamp current,Stage &&stage) {
+    auto marker=std::move(std::get<Marker>(slot));
+    slot.template emplace<std::monostate>();
+    const auto &request=marker.request;
+    const transport::Stamp stamp{request->scene,request->layout};
     const bool trace=hitch_history::enabled();
     const hitch_history::Scope consume(trace ? "hse-admission-consume" : nullptr,"graphics",
-        stamp.scene,command.ticket.serial,stamp.layout);
-    bool staged=false;
-    transport::Delivery status;
+        current.scene,request->serial,current.layout);
+    const bool matches=current && current==stamp;
+    Admission result=Admission::refused;
     try {
-        status=commands.consume_owned(command.ticket,stamp,[&](transport::Work &&work) {
-            staged=std::invoke(std::forward<Stage>(stage),std::move(work));
-        });
+        if(matches && request->certified) {
+            std::shared_ptr<const ::at1::effect_author::Group> group(request,&request->group);
+            if(std::invoke(std::forward<Stage>(stage),std::move(group),stamp.scene,request->serial,request->target))
+                result=Admission::staged;
+        }
     } catch(...) {
-        // A renderer fault is not an ordinary rejection. Wake EE without
-        // authorizing either legacy continuation or a duplicate native draw.
-        finish_admission(command.ticket,Admission::failed);
-        if(trace) hitch_history::mark("hse-admission-result","graphics",stamp.scene,command.ticket.serial,4);
+        if(trace) hitch_history::mark("hse-admission-result","graphics",current.scene,request->serial,4);
         throw;
     }
-    const auto result=status==transport::Delivery::unknown_ticket ? Admission::failed :
-        staged ? Admission::staged : Admission::refused;
-    finish_admission(command.ticket,result);
-    if(trace) hitch_history::mark("hse-admission-result","graphics",stamp.scene,command.ticket.serial,
-        status==transport::Delivery::stale ? 3u : result==Admission::failed ? 4u : static_cast<std::uint32_t>(result));
-    return status;
-}
-// Source entry waits until the render owner owns the exact effect work or
-// refuses it; retained geometry and parameters then serve visual samples.
-// Never call without a running render pump or from inside its owner.
-inline bool stage_for_cutover(transport::Stamp stamp, ::at1::effect_author::Group &&group) {
-    // The effect recorder cannot stage a group with no passes. Keep the
-    // source callbacks and continuation on their ordinary path in this case.
-    if(group.passes.empty() || queue::role()!=queue::Role::Emulation || !queue::active())return false;
-    const bool trace=hitch_history::enabled();
-    transport::Ticket ticket;
-    // The span starts before publication, including when a hot consumer can
-    // pick up the marker before try_post returns.
-    const hitch_history::Scope admission(trace ? "hse-admission-turn" : nullptr,"ee",
-        stamp.scene,stamp.layout,group.passes.size());
-    const auto published=commands.try_publish(stamp,std::move(group),[&](transport::Ticket value) noexcept {
-        ticket=value;
-        if(ticket.serial>(UINT64_MAX>>admission_bits))return false;
-        cutover_receipt.store(admission_word(ticket,Admission::pending),std::memory_order_relaxed);
-        if(queue::render().try_post({queue::kAuthoredScene,0,0,Command{ticket}}))return true;
-        cutover_receipt.store(0,std::memory_order_relaxed);
-        return false;
-    });
-    if(published!=transport::Publish::queued) {
-        if(trace) hitch_history::mark("hse-admission-rejected","ee",stamp.scene,ticket.serial,
-            static_cast<std::uint32_t>(published));
-        return false;
-    }
-    const hitch_history::Scope receipt(trace ? "hse-admission-receipt" : nullptr,"ee",
-        stamp.scene,ticket.serial,stamp.layout);
-    queue::render().flush();
-    const auto pending=admission_word(ticket,Admission::pending);
-    cutover_receipt.wait(pending,std::memory_order_acquire);
-    const auto value=cutover_receipt.exchange(0,std::memory_order_acquire);
-    if(value==admission_word(ticket,Admission::failed))
-        throw std::runtime_error("native HSE admission failed on the renderer");
-    return value==admission_word(ticket,Admission::staged);
+    marker.result=result;
+    if(trace) hitch_history::mark("hse-admission-result","graphics",current.scene,request->serial,
+        matches ? static_cast<unsigned>(result) : 3u);
+    return matches ? transport::Delivery::delivered : transport::Delivery::stale;
 }
 
 } // namespace ps2::renderer::authored_scene

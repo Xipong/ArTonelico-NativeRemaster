@@ -351,6 +351,12 @@ jobs:
               tests/rendering/effects/test_effect_surface_source.py
               tests/rendering/textures/test_native_glyph_cache.py
               tests/test_items_original_effects.py
+              tests/test_leaf_wallet.py
+              tests/test_rest_talk_history.py
+              tests/test_battle_result_roster.py
+              tests/test_battle_reinforcement.py
+              tests/test_hotaru_story_party.py
+              tests/test_shurelia_school.py
               tests/test_items_mouse_effects.py
               tests/rendering/effects/test_effect_plain_plan.py
               tests/ui/test_native_system_menu.py
@@ -706,6 +712,12 @@ jobs:
           python -B tests/run_portable.py --compiler clang++-22 --jobs 4 --aot \
             --suite tests/build_tools/test_game_source_bindings.py \
             --suite tests/build_tools/test_retail_native_pipeline.py \
+            --suite tests/test_battle_reinforcement.py \
+            --suite tests/test_battle_result_roster.py \
+            --suite tests/test_hotaru_story_party.py \
+            --suite tests/test_leaf_wallet.py \
+            --suite tests/test_rest_talk_history.py \
+            --suite tests/test_shurelia_school.py \
             --suite tests/resources/test_resource_archive_hook_count.py \
             --suite tests/rendering/geometry/test_qmap_atlas_transport.py \
             --suite tests/test_new_game_native_capture.py \

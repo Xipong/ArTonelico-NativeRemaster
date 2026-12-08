@@ -160,6 +160,27 @@ int main() {
     check(bridge.take(21,78,command));
     check(command.x==100*65536/1921 && command.y==100*65536/1080);
 
+    // Click supersedes undelivered hover, while later movement cannot evict
+    // the click. Native-canvas coordinates include the source letterbox.
+    surface.can_hover=true;
+    bridge.publish(surface);
+    bridge.hover_window(21,80,200,scene,32);
+    bridge.click_window(21,40,100,scene,32,false);
+    bridge.hover_window(21,50,300,scene,32);
+    unsigned submitted=0;
+    actions.drain([&](const at1_host_input::RoutedAction &action){
+        check(action.target==at1_host_input::Target::pointer);
+        const bool accepted=bridge.submit(action.pointer,21);
+        check(accepted==(action.pointer.command.x!=80*65536/1921));
+        submitted+=accepted;
+    });
+    check(submitted==2);
+    check(bridge.take(21,78,command) && command.action==PointerAction::activate && command.x==40*65536/1921);
+    check(bridge.take(21,78,command) && command.action==PointerAction::hover && command.x==50*65536/1921);
+    bridge.hover_window(21,60,100,scene,32);
+    bridge.cancel_hover();
+    actions.drain([&](const at1_host_input::RoutedAction &action){check(!bridge.submit(action.pointer,21));});
+    check(!bridge.take(21,78,command));
     env.drawable_height=0;bridge.publish_environment(env);bridge.publish(surface);
     pending.clear();bridge.set_event_sink([&](const PointerDispatch &value){pending.push_back(value);});
     bridge.click_window(21,100,100,scene,32,false);check(pending.empty());

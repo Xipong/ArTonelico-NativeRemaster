@@ -663,7 +663,7 @@ def validate_item_names(sources):
             # this validation copy. Keep the emitted unit byte-for-byte.
             label = 'L_002C22D4:\n'
             observe = ('    ps2::at1_desktop_pointer::session().items_target_observe(c, 0x2c22d4u, '
-                       'std::span<const std::uint8_t>(ps2::PS2_RAM, ps2::kRamSize));\n')
+                       'ps2::guest_source_ram());\n')
             body = body.replace(label + observe, label, 1)
         if sha(body.encode()) != digest:
             raise ValueError(f'native actor card AOT drift at {lo:08X}')

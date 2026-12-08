@@ -37,7 +37,7 @@ class OriginalSystemMouse(unittest.TestCase):
         name='unit_0005.cpp'
         sprite=screen.instrument_unit(name,sources[name],data)
         sprite=residency.instrument_unit(name,sprite,data)
-        header+=consumer_unit(sprite,'0005',[(0x1147e8,0x114a90)],instrument_list=False)
+        header+=consumer_unit(sprite,'0005',[(0x1147e8,0x114a90),(0x114ccc,0x114f44)],instrument_list=False)
         header+=consumer_unit(ui.instrument_page(sources['unit_0073.cpp'],profile),'0073',[(0x2cd43c,0x2cd860)])
         header+='}\n'
         with tempfile.TemporaryDirectory() as directory:

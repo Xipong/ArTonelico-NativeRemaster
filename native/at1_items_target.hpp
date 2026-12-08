@@ -1,6 +1,8 @@
 #pragma once
+#include "at1_source_ram_view.hpp"
 #include "at1_items_pointer.hpp"
 namespace ps2::at1_items_target {
+using ::at1::source_ui::SourceRamView;
 using Parent=at1_items_pointer::Binding;
 using Rect=at1_pointer::Rect;
 using Viewport=at1_pointer::Viewport;
@@ -20,20 +22,20 @@ struct Snapshot {
  std::uint32_t item{};std::uint16_t phase{};int selected{};std::uint16_t flags{};
  std::array<Card,8> cards{};
 };
-bool active(std::span<const std::uint8_t>,Binding);
-bool matches_after_focus(std::span<const std::uint8_t>,const Snapshot&,int ordinal);
+bool active(SourceRamView,Binding);
+bool matches_after_focus(SourceRamView,const Snapshot&,int ordinal);
 bool same_surface(const Snapshot&,const Snapshot&);
 class Bridge {
 public:
  explicit Bridge(std::string_view hash={}):supported_(hash==at1_pointer::retail_sha256){}
- bool lifetime(std::span<const std::uint8_t>,Parent,std::uint32_t pc,std::uint32_t owner);
+ bool lifetime(SourceRamView,Parent,std::uint32_t pc,std::uint32_t owner);
  Binding binding()const{return live_;}
  void reset();void cancel();
- bool begin(std::span<const std::uint8_t>,std::uint64_t,Viewport,std::uint32_t object,std::uint32_t caller);
+ bool begin(SourceRamView,std::uint64_t,Viewport,std::uint32_t object,std::uint32_t caller);
  // PRE 11715c, after original type14 fill and frame; never accepts another card/owner.
- bool row(std::span<const std::uint8_t>,std::uint32_t stack,std::uint32_t descriptor);
- bool finish(std::span<const std::uint8_t>,std::uint32_t stack,std::uint32_t object,Snapshot&);
- int hit(std::span<const std::uint8_t>,const Snapshot&,double,double,std::uint64_t viewport)const;
+ bool row(SourceRamView,std::uint32_t stack,std::uint32_t descriptor);
+ bool finish(SourceRamView,std::uint32_t stack,std::uint32_t object,Snapshot&);
+ int hit(SourceRamView,const Snapshot&,double,double,std::uint64_t viewport)const;
 private:
  bool supported_{},drawing_{},failed_{};std::uint64_t serial_{};Binding live_{};
  Snapshot staged_{};std::array<bool,8> seen_{};

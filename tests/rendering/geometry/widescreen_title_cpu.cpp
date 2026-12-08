@@ -260,6 +260,24 @@ int main(int argc,char** argv) { try {
     title_ink::raster=test_outline;
     check(unsetenv("PS2_AT1_NATIVE_LABELS")==0,"clear optional caption selection");
     equal_state(title(-1,0,false),inactive);
+    for(unsigned availability=0;availability<4;++availability) {
+        const unsigned count=2+((availability&1)!=0)+((availability&2)!=0);
+        patch.begin_title_rows(OBJECT);
+        title(1,availability,false);
+        const auto rows=patch.finish_title_rows(OBJECT);
+        for(unsigned i=0;i<rows.size();++i) {
+            const auto &r=rows[i];
+            check((r.right>r.left && r.bottom>r.top)==(i<count),"root hit rows disagree with emitted labels");
+            if(i && i<count)check(r.top>rows[i-1].top,"title row order");
+        }
+        patch.begin_title_rows(OBJECT);
+        title(1,availability,true);
+        check(patch.finish_title_rows(OBJECT)==Patch::TitleRows{},"child backdrop exposed root labels");
+    }
+    patch.begin_title_rows(OBJECT,true);
+    title(-1,0,false);
+    const auto start=patch.finish_title_rows(OBJECT);
+    check(start[0].right>start[0].left && start[1]==::at1::ui_coordinates::RectD{},"Press Start hit bounds");
     check(setenv("PS2_AT1_NATIVE_LABELS","fixture.at1labels",1)==0,"select native captions");
     check(title(-1,0,false).packets==inactive.packets,"Press Start changed source packets");
     title(-1,0,true);

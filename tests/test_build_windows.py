@@ -139,7 +139,7 @@ def stage_complete_native_runtime(runtime):
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes((ROOT / public).read_bytes())
     for name in (*module.ADX_SOURCES, *module._NATIVE_SOURCES.SCENE_CAMERA_HEADERS, 'CMakeLists.txt', 'host/game_data_boot.hpp',
-                 'runtime/src/disc.cpp', 'runtime/include/ps2/disc.hpp', 'runtime/src/kernel.cpp',
+                 *module._NATIVE_SOURCES.DISC_READ_RUNTIME_ADAPTERS, 'runtime/src/kernel.cpp',
                  'runtime/src/iop/sio2.cpp', 'runtime/src/iop/sio2.hpp',
                  'runtime/src/iop/card_filesystem.cpp', 'runtime/src/iop/card_filesystem.hpp',
                  'runtime/include/ps2/recipe_pointer_setter.hpp', 'runtime/include/ps2/items_target_setter.hpp',
@@ -303,10 +303,10 @@ def install_fake_windows_boundary(cache, tmp_path, monkeypatch, *, tamper_on_bui
                 runtime = options['runtime']
                 assert runtime == cache['runtime']
                 result['module_sources'] = {name: module.digest(ROOT / name) for name in
-                                            ('native/at1_movie_file.cpp', 'native/at1_movie_file.hpp')}
+                                            module._NATIVE_SOURCES.DISC_READ_NATIVE_SOURCES}
                 result['module_sources'].update({
                     'upstream/runtime/' + name: module.digest(runtime / name)
-                    for name in ('runtime/src/disc.cpp', 'runtime/include/ps2/disc.hpp')
+                    for name in module._NATIVE_SOURCES.DISC_READ_RUNTIME_ADAPTERS
                 })
             (target / dict(module.NATIVE_TRANSFORMS)[mode]).write_text(json.dumps(result))
             return result

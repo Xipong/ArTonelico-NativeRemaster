@@ -406,7 +406,13 @@ def validate_slice_receipts(generated: Path, runtime: Path, native: dict, projec
                 if staged != name and digest(runtime/staged) != value:
                     raise ValueError('native slice staged source drift: '+name)
         inputs, outputs = record.get('input', {}).get('files', {}), record.get('files', {})
-        if not inputs or set(inputs)!=set(outputs):
+        expected_files = set(inputs)
+        # The retail resource producer emits the packed-member directory from
+        # the pinned ELF. It is the one generated header added at this stage.
+        if (mode == 'resource' and outputs.get('at1_pack_members.hpp') ==
+                '80e005a6e3074a1e2fb150ee2971242af4e609068ce498f4c6092d63de0ddd75'):
+            expected_files.add('at1_pack_members.hpp')
+        if not inputs or expected_files != set(outputs):
             raise ValueError('native slice generated inventory drift: '+mode)
         if previous is not None and inputs!=previous:
             raise ValueError('native slice transform chain drift: '+mode)
@@ -1146,8 +1152,8 @@ def main() -> int:
                     expected.update({'upstream/runtime/' + name: source['source_files'][name] for name in adapters})
                     same_binding(transformed.get('module_sources', {}), expected, 'card module source binding')
                 if mode == 'movie_file':
-                    modules = ('native/at1_movie_file.cpp', 'native/at1_movie_file.hpp')
-                    adapters = ('runtime/src/disc.cpp', 'runtime/include/ps2/disc.hpp')
+                    modules = _NATIVE_SOURCES.DISC_READ_NATIVE_SOURCES
+                    adapters = _NATIVE_SOURCES.DISC_READ_RUNTIME_ADAPTERS
                     expected = {name: canonical_sources[name] for name in modules}
                     expected.update({'upstream/runtime/' + name: source['source_files'][name] for name in adapters})
                     same_binding(transformed.get('module_sources', {}), expected, 'movie file module source binding')

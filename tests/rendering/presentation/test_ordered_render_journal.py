@@ -26,19 +26,19 @@ def test_ordered_render_journal(tmp_path):
     assert 'PASS' in run.stdout
 
 
-def test_ui_payload_budget(tmp_path):
-    binary = tmp_path / 'ui-payload-budget'
+def test_ui_raster_spool(tmp_path):
+    binary = tmp_path / 'ui-raster-spool'
     command = [*shlex.split(os.environ.get('CXX', 'g++')), '-std=c++20',
                '-O1', '-g1', '-Wall', '-Wextra', '-Werror', '-pthread',
                '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-no-pie',
                '-I' + str(RUNTIME / 'src'),
-               str(Path(__file__).with_name('ui_payload_budget_cpu.cpp')),
+               str(Path(__file__).with_name('ui_raster_spool_cpu.cpp')),
                '-o', str(binary)]
     build = subprocess.run(command, capture_output=True, text=True, timeout=120)
     assert build.returncode == 0, build.stdout + build.stderr
     run = subprocess.run([binary], capture_output=True, text=True, timeout=10)
     assert run.returncode == 0, run.stdout + run.stderr
-    assert 'UI retained payload budget PASS' in run.stdout
+    assert 'UI raster spool PASS' in run.stdout
 
 
 def test_authored_effect_cutover(tmp_path):
@@ -63,7 +63,6 @@ def test_authored_effect_cutover(tmp_path):
         def events(phase):
             return [(int(a), int(b)) for a, b in re.findall(
                 rf'phase=hse-admission-{phase} route=\w+ frame=\d+ a=(\d+) b=(\d+)', run.stdout)]
-        receipts = events('receipt')
-        assert len(receipts) == 5 and len(set(receipts)) == 5
-        assert [ticket for ticket, _ in events('consume')] == [ticket for ticket, _ in receipts]
-        assert events('result') == [(receipt[0], status) for receipt, status in zip(receipts, (2, 1, 3, 4, 2))]
+        consumed = events('consume')
+        assert len(consumed) == 5 and len(set(consumed)) == 5
+        assert events('result') == [(ticket, status) for (ticket, _), status in zip(consumed, (2, 1, 3, 4, 2))]

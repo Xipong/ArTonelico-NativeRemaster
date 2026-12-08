@@ -18,6 +18,7 @@ struct Turn {
     display_resources::Clear clear{};
     bool initializing{};
     bool restore_display{};
+    std::uint64_t effect_serial{}; // optional authenticated scratch turn in a source batch
 };
 inline bool valid(const Resources &r) noexcept {
     return r.object && r.epoch && r.lifetime && r.color && r.depth && r.color!=r.depth &&

@@ -156,6 +156,7 @@ inline constexpr BoundRange code_ranges[] = {
     {{0x109f70, 0x10a064}, Proof::backdrop_source},
     {{0x13427c, 0x134380}, Proof::backdrop_source},
     {{0x134420, 0x134590}, Proof::native_capture},
+    {{0x1348d0, 0x134964}, Proof::native_capture},
     {{0x134590, 0x1348d0}, Proof::backdrop_source},
     {{0x134c34, 0x134d30}, Proof::backdrop_source},
     {{0x13520c, 0x135474}, Proof::backdrop_source},

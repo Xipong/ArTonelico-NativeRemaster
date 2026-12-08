@@ -127,6 +127,7 @@ struct SceneDisplay {
     std::uint32_t width{},height{};
     std::uint64_t source_frame{};
     bool classic_projected_scene{};
+    bool classic_ui_source{};
 };
 void scene_surface_bindings(const std::array<SceneSurfaceBinding,2> &);
 void scene_surface_binding(const SceneSurfaceBinding &);
@@ -338,7 +339,10 @@ struct SceneAttachment {
     std::uint32_t width{}, height{}, logical_w{}, logical_h{};
     float x_scale{1};
 };
-SceneAttachment scene_attachment();
+// Authored callers can constrain the original logical chart before any
+// native image migration or copy-on-write. An empty extent is unconstrained.
+SceneAttachment scene_attachment(std::uint32_t logical_w=0,std::uint32_t logical_h=0,
+                                 std::uint64_t color=0,std::uint64_t depth=0);
 // Read-only field owner of the named native color surface. Never detaches a color
 // lease, resumes a bank, reorders operations, or grants permission to draw.
 std::uint64_t scene_encounter_field(std::uint64_t color_resource);
@@ -348,7 +352,7 @@ SceneAttachment scene_attachment_for_color(std::uint64_t color_resource);
 bool authored_scene_init(At1VkDevice device);
 void authored_scene_device_reset();
 bool append_authored_scene(const SceneAttachment &target,const ::at1::effect_author::Group &group);
-bool append_authored_scene(const SceneAttachment &target,::at1::effect_author::Group &&group,
+bool append_authored_scene(const SceneAttachment &target,std::shared_ptr<const ::at1::effect_author::Group> group,
                            std::uint64_t source,std::uint64_t ticket);
 ::at1::vulkan_scene::EffectRenderer &visual_effect_renderer() noexcept;
 struct VisualPublication {

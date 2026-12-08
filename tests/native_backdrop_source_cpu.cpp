@@ -58,7 +58,7 @@ static bool publish_surface(Cpu &,const source::SurfaceImage &upload) {
     check(upload.valid() && upload.resources==ps2::at1_display_source::owner.current(),"surface source owner");
     check(upload.surround==wide_ui,"RGB surface surround ownership");
     std::vector<std::uint8_t> rgb;
-    for(const unsigned pixel:*upload.pixels)for(unsigned shift:{0u,8u,16u})rgb.push_back(pixel>>shift);
+    for(const unsigned pixel:*upload.source->surface_words())for(unsigned shift:{0u,8u,16u})rgb.push_back(pixel>>shift);
     image(upload.height,upload.target==upload.resources->colors[0]?0:1,rgb,upload.width);return true;
 }
 static void transfer(Cpu &c) {
@@ -117,14 +117,9 @@ void unit_0004(Cpu &c,unsigned entry,unsigned) {
         writer.r[29].w[0]-=48;
         st64(writer.r[29].w[0]+32,c.r[31].d[0]);
         const auto record=c.r[5].w[0];
-        if(retained_bands) {
-            if(const auto band=source::take_band(writer,ld32(record+80),record)) {
-                check(band.grid==at1::display_resources::RasterGrid::guest && band.tiles &&
-                      band.top==(draws/2)*32,"old/current band lost its immutable sample grid");
-                const auto rgb=band.tiles->read().subspan(band.top*640u*3u,640u*32u*3u);
-                image(32,2,layout::linear_image(rgb.data(),32,1024,0),1024);
-                ++typed_draws;
-            }
+        if(const auto band=source::take_band(writer,ld32(record+80),record)) {
+            const auto &raster=band.pending->shared();
+            if(raster.raster)++typed_draws;
         }
         const unsigned x0=ld32(record+32),x1=ld32(record+64),u1=ld32(record+48);
         auto left=x0,right=x1,uv=u1;
@@ -191,9 +186,18 @@ int main(int argc,char **argv) try {
             auto raster=std::make_shared<renderer::gpu::hw::CapturedSceneColor>();
             const auto current=at1_display_source::owner.current();
             source::end_current_capture();
-            source::backdrop_capture.append({current,current->colors[0],0,layout::tile_count,true},
-                base,{tiles,raster,0,layout::rgb_bytes},false);
+            const resources::CaptureSpan span{current,current->colors[0],0,layout::tile_count,true};
+            source::pending_backdrop.before(span,base,false);
+            source::pending_backdrop.after(span,std::make_shared<resources::ReadyCapture>(
+                resources::CapturedTiles{tiles,raster,0,layout::rgb_bytes}));
+            // This fixture's already populated bank includes an actual guest edit.
+            if(!old)st8(at+3*layout::band_height*layout::width*3,ld8(at+3*layout::band_height*layout::width*3));
         }
+        source::band_submit.store(+[](const at1::display_resources::BandImage &band) {
+            const auto linear=band.band.pending->linear_band(band.band.top,band.width,band.band.padding);
+            Cpu unused{};
+            return publish(unused,layout::display,{{layout::descriptor,0,0},band.width,32,1,linear});
+        });
         ps2::at1_tim2_transfer::submit.store(publish);source::surface_submit.store(publish_surface);
     }
     Cpu c{};c.r[29].w[0]=sp;c.r[31].w[0]=caller?0x134ca0:0xf00000;
@@ -219,23 +223,14 @@ int main(int argc,char **argv) try {
     check(original_transfers==(native?0u:expected),"native source still called retired IMAGE SDK");
     if(native && expected==1) {
         const unsigned at=base+layout::current_offset;
-        source::BandPixels band;
-        const auto linear=band.read(at,layout::band_view_width,0);
-        const auto *allocation=linear.data();
-        const auto repeat=band.read(at,layout::band_view_width,0);
-        check(repeat.data()==allocation,"unchanged band was reprojected");
-        const auto apron=band.read(at,layout::band_view_width,layout::band_padding);
-        check(std::ranges::equal(apron,layout::linear_image(PS2_RAM+at,layout::band_height,layout::band_view_width,layout::band_padding)),
-              "band apron reused a different sampling chart");
-        const auto first=source::surface_pixels.read(at);
-        check(first==source::surface_pixels.read(at),"unchanged backdrop must retain its immutable pixels");
-        const auto prior=first->front();
+        const auto resources=at1_display_source::owner.current();
+        const auto first=source::surface_view(resources,base);
+        check(first==source::surface_view(resources,base),"unchanged backdrop must retain its immutable pixels");
+        const auto prior=first->pixels(0,1)[0];
         st8(at,std::uint8_t(prior^1u));
-        const auto changed=band.read(at,layout::band_view_width,layout::band_padding);
-        check(std::ranges::equal(changed,layout::linear_image(PS2_RAM+at,layout::band_height,layout::band_view_width,layout::band_padding)),
-              "band publication lost an overlapping guest write");
-        const auto next=source::surface_pixels.read(at);
-        check(next!=first && next->front()==(prior^1u) && first->front()==prior,"backdrop write or retained pixels");
+        const auto next=source::surface_view(resources,base);
+        check(next!=first && next->pixels(0,1)[0]==(prior^1u) && first->pixels(0,1)[0]==prior,
+              "backdrop write or retained pixels");
     }
     if(native && retained_bands) {
         check(typed_draws==27,"an edited or moved backdrop band took the wrong path");
@@ -251,9 +246,12 @@ int main(int argc,char **argv) try {
         st32(record+80,2);
         source::publish_band(author,1,true,true); // sprite selects another descriptor
         st32(record+80,1);
-        check(ordered.size()==2 && ordered[0].band.raster==source::backdrop_capture.raster &&
-              ordered[1].band.raster==source::previous_capture.raster && ordered[1].band.top==32 &&
+        check(ordered.size()==2 && ordered[0].band.pending->shared().raster==source::pending_backdrop.snapshot->shared().raster &&
+              ordered[1].band.pending->shared().raster==source::previous_capture.snapshot->shared().raster && ordered[1].band.top==32 &&
               !source::prepared_band.source,"standalone IMAGE depended on an adjacent sprite");
+        source::publish_band(author,2,false,true); // no matching draw consumes the hint
+        check(ordered.size()==3 && ordered.back().band.top==64 && source::prepared_band.source,
+              "a skipped adjacent draw lost its IMAGE publication");
     }
     event(6);bytes({g_ram+globals,32+14*96});word(yields);
     std::printf("PASS backdrop outputs=%u draws=%u hash=%016llx\n",publications,draws,static_cast<unsigned long long>(digest));

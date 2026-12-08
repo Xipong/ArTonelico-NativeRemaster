@@ -84,7 +84,6 @@ public:
           camera(view),model(pose),animation(std::move(clip)) {}
     bool uses(const std::shared_ptr<const WorldModelMeshes> &block) const noexcept {return meshes_==block;}
     unsigned size() const noexcept {return meshes_ ? count_ : 0;}
-    const auto &mesh_block() const noexcept {return meshes_;}
     bool has_geometry() const noexcept {return geometry_;}
     bool has_material_only() const noexcept {return material_only_;}
     const std::vector<Span> &spans() const noexcept {return spans_;}
@@ -145,35 +144,32 @@ inline std::atomic<WorldBatchSubmit> world_batch_submit{};
 class WorldBatchLease {
 public:
     using Draws=std::vector<std::shared_ptr<const scene_source::WorldDraw>>;
-    explicit WorldBatchLease(Draws draws) : draws_(seal_model_block(std::move(draws))) {
-        for(const auto &draw:draws_) {
+    explicit WorldBatchLease(Draws draws,const WorldBatchLease *previous=nullptr,
+                             std::shared_ptr<const WorldModelMeshes> mesh_block={})
+        : draws_(seal_model_block(std::move(draws))),mesh_block_(mesh_block) {
+        const bool prior_valid=previous && previous->draws_.size()==draws_.size() &&
+            previous->mesh_block_.lock()==mesh_block;
+        for(std::size_t i=0;i<draws_.size();++i) {
+            const auto &draw=draws_[i];
+            if(prior_valid && previous->draws_[i]==draw)continue;
             if(!draw || !scene_source::valid(*draw))throw std::invalid_argument("invalid retained World batch");
+            if(mesh_block && draw->geometry) {
+                // A row declared to derive from a Shape block must name its exact mesh.
+                const auto ordinal=std::uint32_t(draw->instance);
+                if(ordinal<=mesh_block->first || ordinal-1-mesh_block->first>=mesh_block->rows.size() ||
+                   draw->lifetime!=mesh_block->lifetime)
+                    throw std::invalid_argument("retained World row has no matching mesh block");
+                const auto &mesh=mesh_block->rows[ordinal-1-mesh_block->first];
+                if(mesh.resource!=draw->resource || mesh.geometry!=draw->geometry)
+                    throw std::invalid_argument("retained World row has different mesh backing");
+            }
         }
-        geometry_rows_=distinct_rows(&scene_source::WorldDraw::geometry);
-        animation_rows_=distinct_rows(&scene_source::WorldDraw::animation);
     }
     const Draws &draws() const noexcept {return draws_;}
-    const auto &geometry_rows() const noexcept {return geometry_rows_;}
-    const auto &animation_rows() const noexcept {return animation_rows_;}
 private:
-    // The row indices borrow the already-owned pointers, not another copy
-    // of the geometry or animation leases. Compute at immutable construction.
-    using Indices=std::vector<std::uint16_t>;
-    template<class T>
-    Indices distinct_rows(std::shared_ptr<const T> scene_source::WorldDraw::*member) const {
-        if(draws_.size()==1)
-            return ((*draws_.front()).*member) ? Indices{0} : Indices{};
-        std::array<std::uint16_t,world_model_block_rows> indices;
-        std::size_t count=0;
-        const auto key=[&](auto i){return ((*draws_[i]).*member).get();};
-        for(std::uint16_t i=0;i<draws_.size();++i)if(key(i))indices[count++]=i;
-        const auto end=indices.begin()+count;
-        std::sort(indices.begin(),end,[&](auto a,auto b){return std::less{}(key(a),key(b));});
-        const auto last=std::unique(indices.begin(),end,[&](auto a,auto b){return key(a)==key(b);});
-        return {indices.begin(),last};
-    }
     Draws draws_;
-    Indices geometry_rows_,animation_rows_;
+    // Validation provenance only. Each row already owns its actual mesh.
+    std::weak_ptr<const WorldModelMeshes> mesh_block_;
 };
 
 using WorldRetainedSubmit=bool (*)(Cpu &,unsigned,const std::shared_ptr<const WorldBatchLease> &,
@@ -665,10 +661,10 @@ public:
         view.material_variants.emplace_back(parent,merged);
         return merged;
     }
-    template<class Read,class Decode>
-    std::shared_ptr<const scene_source::WorldGeometry> get(
-            std::uint32_t source,unsigned bytes,Read &&read,Decode &&decode) {
-        const auto lease=source_view(source,bytes,key<GeometryView>()).first;
+    template<class Read,class Resolve>
+    std::shared_ptr<const scene_source::WorldGeometry> get_geometry(
+            std::uint32_t source,unsigned bytes,Read &&read,Resolve &&resolve,std::uint64_t context=0) {
+        const auto lease=source_view(source,bytes,key<GeometryView>(context)).first;
         if(!lease)return {};
         auto &view=*lease;
         if(!view.dirty() && view.geometry)return view.geometry;
@@ -677,13 +673,22 @@ public:
         if(view.geometry && view.matches(input)) {
             view.mark_clean();return view.geometry;
         }
-        auto geometry=std::make_shared<scene_source::WorldGeometry>();
-        if(!decode(*geometry,input))return {};
-        geometry->revision=++revision_;
-        if(!scene_source::valid(*geometry))return {};
+        auto geometry=resolve(input);
+        if(!geometry || !scene_source::valid(*geometry))return {};
         view.source.assign(input.begin(),input.end());
         view.geometry=std::move(geometry);view.mark_clean();
         return view.geometry;
+    }
+    template<class Read,class Decode>
+    std::shared_ptr<const scene_source::WorldGeometry> get(
+            std::uint32_t source,unsigned bytes,Read &&read,Decode &&decode) {
+        return get_geometry(source,bytes,std::forward<Read>(read),[&](auto input)
+                ->std::shared_ptr<const scene_source::WorldGeometry> {
+            auto geometry=std::make_shared<scene_source::WorldGeometry>();
+            if(!decode(*geometry,input))return {};
+            geometry->revision=next_revision();
+            return geometry;
+        });
     }
 private:
     std::pair<View *,std::uint64_t> source_view(std::uint32_t source,unsigned bytes,ViewKey id) {

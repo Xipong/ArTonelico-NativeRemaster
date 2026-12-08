@@ -1811,6 +1811,7 @@ void drain_native_actions() {
         [](at1::input::Source source,unsigned port) { ps2::revoke_native_input(source,port); },
         [](const at1::input::Event &event) { ps2::submit_native_input(event); },
         [](at1::input::Source source,unsigned) {
+            if (source!=at1::input::Source::pointer) desktop_input::pointer_bridge().cancel_hover();
             if(source==at1::input::Source::controller) {
                 if(g_pads[0])ps2::at1_input_prompts::accepted_input(at1_host_input::family(
                     SDL_GameControllerGetType(g_pads[0]),SDL_GetHintBoolean(SDL_HINT_GAMECONTROLLER_USE_BUTTON_LABELS,SDL_TRUE)));
@@ -3402,19 +3403,18 @@ int run_window(const std::function<int()> &emulate) {
     g_graphics.stop();
     ps2::enter_render_thread(); // Quiescent graphics ownership returns to SDL for final readback and teardown.
     emulation.join();
-    if (drain_diagnostic_sources) {
-        // The EE may finish before the render owner consumes its last source.
-        // Drain queued sources for the audit/captures without fabricating a
-        // source or waiting for a frame that the game did not produce.
-        for (;;) {
-            const auto ticket=ps2::render_wake_ticket();
-            poll();
-            service_gpu_presentation();
-            const bool capture_held=ps2::renderer::gpu::capture_source_pending();
-            const auto state=capture_held ? ps2::Rendered::waiting : ps2::render_pending(true,{},1.0);
-            if (state==ps2::Rendered::idle) break;
-            if (ps2::render_waiting(state)) wait_for_render_event(ticket,true,state==ps2::Rendered::waiting_gpu);
-        }
+    // The EE may finish before the render owner consumes its last source.
+    // Drain queued sources for the audit/captures without fabricating a
+    // source or waiting for a frame that the game did not produce.
+    while(drain_diagnostic_sources || ps2::renderer::profile_report_pending()) {
+        const auto ticket=ps2::render_wake_ticket();
+        poll();
+        service_gpu_presentation();
+        const bool capture_held=ps2::renderer::gpu::capture_source_pending();
+        const auto state=capture_held ? ps2::Rendered::waiting :
+            ps2::render_pending(true,{},drain_diagnostic_sources ? 1.0 : 0.0);
+        if (state==ps2::Rendered::idle) break;
+        if (ps2::render_waiting(state)) wait_for_render_event(ticket,true,state==ps2::Rendered::waiting_gpu);
     }
     // Read the native display while the scene still owns its selected surface.
     if (!write_closing_native_snapshot() && result == 0) result = 1;

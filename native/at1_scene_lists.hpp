@@ -447,7 +447,7 @@ inline void model_pass(Cpu &c,unsigned pc,unsigned depth) {
             ++pass->ordinal; c.budget-=4;
             if(pass->ordinal<pass->models.count && detail::pause(c,0x150304))return;
         }
-        std::sort(pass->entries.begin(),pass->entries.end());
+        pass->order_for_callbacks();
         pass->drew=false;
         c.budget-=3;
         pc=0x1503b8; continue;

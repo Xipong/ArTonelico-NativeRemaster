@@ -3,7 +3,7 @@
 #include <cmath>
 namespace ps2::at1_items_categories {
 namespace {
-using Ram=std::span<const std::uint8_t>;
+using Ram=SourceRamView;
 bool fits(Ram r,unsigned p,unsigned n){return p<=r.size()&&n<=r.size()-p;}
 unsigned h(Ram r,unsigned p){return r[p]|unsigned(r[p+1])<<8;}
 int sh(Ram r,unsigned p){return static_cast<std::int16_t>(h(r,p));}
@@ -16,7 +16,7 @@ bool state(Ram r,Binding b,Snapshot &out){
  if(h(r,o)||h(r,o+2)||w(r,o+1032)!=1||w(r,o+8)!=o||w(r,o+20)!=0x2c48ec||w(r,o+24)!=0x2c492c||w(r,o+432)!=0x2c4aa4)return false;
  const int selected=sh(r,c+1032);
  if(selected<0||selected>7||w(r,o+29432)!=unsigned(selected)||w(r,c)!=0||sh(r,s+1024)!=1||sh(r,s+1026)!=8||sh(r,s+1030)!=0||!(h(r,s+1036)&0x100))return false;
- if(w(r,v)!=table||!r[v+17]||r[v+44]!=128||w(r,v+96)!=0||sh(r,atlas+12)!=46||sh(r,atlas+16)||sh(r,atlas+18))return false;
+ if(w(r,v)!=table||!r[v+17]||r[v+44]!=128||w(r,v+96)>1||sh(r,atlas+12)!=46||sh(r,atlas+16)||sh(r,atlas+18))return false;
  out.binding=b;out.selected=selected;out.selector_flags=h(r,s+1036);
  out.layout={w(r,v),h(r,v+8),h(r,v+10),h(r,v+72),h(r,v+76)};
  for(unsigned i=0;i<8;++i){const auto a=record(i);const unsigned x=i<4?42*i:168+13*(i-4),width=i<4?42:14;
@@ -44,8 +44,15 @@ bool Bridge::row(Ram r,unsigned sp,unsigned descriptor){
  auto fail=[&]{failed_=true;return false;};Snapshot now{};
  if(!fits(r,sp,2480)||!state(r,staged_.binding,now)||!identity(now,staged_))return fail();
  const auto c=staged_.binding.owner+1524;
- // Exact category list -> animation wrapper -> packet producer chain.
- if(w(r,sp+2216)!=0x1163f4||w(r,sp+2256)!=0x11907c||w(r,sp+2272)!=0x13d0d0||w(r,sp+2336)!=0x11e4c4||w(r,sp+2368)!=0x11e430||w(r,sp+2400)!=0x2c479c||w(r,sp+2472)!=0x2c4970||w(r,sp+2288)!=c+1048||w(r,sp+2312)!=c)return fail();
+ // 11E444 dispatches either through the animated widget or straight to
+ // the descriptor list. Both paths finish the same category draw.
+ const bool direct=w(r,c+1048+96)==1;
+ const unsigned widget_stack=sp+(direct?2288:2352);
+ if(w(r,sp+2216)!=0x1163f4||w(r,sp+2256)!=0x11907c||
+    w(r,sp+2272)!=(direct?0x11e4e8u:0x13d0d0u)||
+    w(r,widget_stack)!=c+1048||w(r,widget_stack+16)!=0x11e430||
+    w(r,widget_stack+48)!=0x2c479c||w(r,widget_stack+120)!=0x2c4970)return fail();
+ if(!direct&&(w(r,sp+2336)!=0x11e4c4||w(r,sp+2312)!=c))return fail();
  unsigned i=0;while(i<8&&descriptor!=record(i))++i;if(i==8||seen_[i])return fail();
  const auto p=sp+1696;const unsigned width=i<4?42:14;
  if(w(r,p+24)!=atlas||w(r,p+8)!=width*16||(w(r,p+28)&7)!=5||sh(r,p+20)!=0)return fail();

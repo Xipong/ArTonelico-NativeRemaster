@@ -13,6 +13,7 @@ import re
 import struct
 import artonelico_resources as ar
 from game_source_bindings import ElfImage
+from native_sources import DISC_READ_RUNTIME_ADAPTERS
 
 DEFAULT_PROFILE = Path(__file__).resolve().parents[1] / 'config/native-resource-profile.json'
 MAX_PACKAGE_BYTES = 128 << 20
@@ -23,11 +24,11 @@ BUILD_INPUTS = (
     'native/at1_resource_manifest.hpp', 'tools/build_native_resources.py',
     'native/at1_resource_identity.hpp', 'native/at1_resource_package.hpp', 'native/at1_resource_package.cpp', 'native/at1_resource_file.hpp', 'native/at1_resource_file.cpp',
     'tools/artonelico_resources.py', 'tools/at1_lzr.py', 'tools/asset_registry.py', 'tools/at1_tim2.py',
-    'tools/resource_profile.py', 'tools/game_source_bindings.py',
+    'tools/resource_profile.py', 'tools/game_source_bindings.py', 'tools/native_sources.py',
     'tools/instrument_scene_units.py', 'tools/instrument_field_rooms.py', 'tools/instrument_display_units.py', 'tools/instrument_hip_texture_units.py', 'tools/instrument_native_capture_units.py',
     'tools/instrument_battle_targets.py',
     'tools/instrument_battle_initiative.py',
-    'tools/instrument_battle_admission.py',
+    'tools/instrument_battle_admission.py', 'tools/instrument_battle_effect_identity.py',
     'tools/instrument_battle_pointer_units.py', 'tools/instrument_fastboot_units.py', 'tools/input_source_profiles.py',
     'config/native-resource-profile.json',
 )
@@ -43,8 +44,9 @@ RESOURCE_PROJECT_ADAPTERS = (
     'native/at1_native_resources.hpp', 'native/at1_native_resources.cpp',
     'native/at1_event_script.hpp', 'native/at1_event_script.cpp', 'native/at1_event_executor.cpp',
     'native/at1_event_state.hpp', 'tools/instrument_event_waits.py',
-    'native/at1_archive_io.hpp', 'native/at1_archive_io.cpp',
+    'native/at1_archive_io.hpp', 'native/at1_archive_io.cpp', 'native/at1_movie_read_source.hpp',
     'native/at1_native_lzr.hpp', 'native/at1_native_lzr.cpp',
+    'native/at1_leaf_wallet.hpp',
     'native/at1_native_strings.hpp', 'native/at1_native_strings.cpp',
     'native/at1_native_memory.hpp', 'native/at1_native_memory.cpp',
     'native/at1_field_grid.hpp', 'native/at1_field_collision.hpp', 'native/at1_field_collision_source.hpp',
@@ -78,8 +80,7 @@ RESOURCE_RUNTIME_ADAPTERS = ('upstream/runtime/runtime/include/at1_scene_source.
                              'upstream/runtime/runtime/include/at1_screen_material_source.hpp',
                              'upstream/runtime/engine/event.cpp',
                              'upstream/runtime/engine/include/at1/event.hpp',
-                             'upstream/runtime/runtime/include/ps2/disc.hpp',
-                             'upstream/runtime/runtime/src/disc.cpp')
+                             *('upstream/runtime/' + name for name in DISC_READ_RUNTIME_ADAPTERS))
 
 
 def build_inputs(project):

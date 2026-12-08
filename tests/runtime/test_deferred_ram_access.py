@@ -1,6 +1,10 @@
 """The EE backing array is not a public borrow API."""
+import os
 from pathlib import Path
 import re
+import shlex
+import subprocess
+import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -30,3 +34,15 @@ def test_guest_ram_backing_only_at_owner():
             elif re.search(r"\bg_ram\b", source):
                 unexpected.append(relative)
     assert not unexpected, "unguarded EE RAM backing borrows: " + ", ".join(unexpected)
+
+
+@pytest.mark.parametrize("source", ["deferred_ram_strings", "deferred_ram_snapshot", "deferred_replay_digest"])
+def test_deferred_ram_observations(tmp_path, source):
+    binary = tmp_path / source
+    subprocess.run([*shlex.split(os.environ.get("CXX", "g++")), "-std=c++20", "-O2",
+                    "-Wall", "-Wextra", "-Werror", "-pthread",
+                    "-I" + str(ROOT / "upstream/runtime/runtime/include"),
+                    "-I" + str(ROOT / "upstream/runtime/runtime/src"), "-I" + str(ROOT / "native"),
+                    str(Path(__file__).with_name(source + ".cpp")),
+                    "-o", str(binary)], check=True, timeout=60)
+    subprocess.run([binary], check=True, timeout=10)

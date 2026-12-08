@@ -68,6 +68,12 @@ class Events {
     }
 
 public:
+    std::vector<Job> movie_reads() const {
+        std::vector<Job> result;
+        for(const auto &event:software_)
+            if(event.job.kind==kJobFsvRead && event.job.d)result.push_back(event.job);
+        return result;
+    }
     void push(Event event) {
         auto &heap = heap_for(event.job);
         heap.push_back(std::move(event));
@@ -383,6 +389,7 @@ JobHandler g_jobs[kJobCount] = {};
 }
 
 void register_job(std::uint32_t kind, JobHandler handler) { g_jobs[kind] = handler; }
+std::vector<Job> scheduled_movie_reads() {return g_events.movie_reads();}
 
 void schedule(std::uint64_t at, const Job &job) {
     g_events.push(Event{at, ++g_event_seq, job, nullptr});

@@ -117,10 +117,17 @@ SLICE_TOOLS = ('tools/instrument_display_units.py', 'tools/instrument_hip_textur
                'tools/instrument_scene_units.py', 'tools/instrument_field_rooms.py',
                'tools/instrument_battle_pointer_units.py', 'tools/instrument_battle_targets.py',
                'tools/instrument_battle_initiative.py',
-               'tools/instrument_battle_admission.py',
+               'tools/instrument_battle_admission.py', 'tools/instrument_battle_effect_identity.py',
                'tools/input_source_profiles.py', 'tools/at1_iso_root.py', RPK_TOOL)
 def edited_resource_tools(receipt):
     return ('tools/edit_native_resources.py', 'tools/asset_filesystem.py') if isinstance(receipt, dict) and receipt.get('format') == 'at1-native-resources-edited-v1' else ()
+
+
+def slice_tool_inventory(profile, package, selected):
+    """Bind every tool the resource producer uses to the verified archive."""
+    resource_inputs = (*profile.BUILD_INPUTS, *profile.DISC_INPUTS, *profile.RESOURCE_PROJECT_ADAPTERS)
+    return {*SLICE_TOOLS, *edited_resource_tools(package), *selected,
+            *(name for name in resource_inputs if not name.startswith(('native/', 'upstream/runtime/')))}
 
 
 def resource_producer_tool(receipt):
@@ -1214,8 +1221,8 @@ def prepare(args, archive=None):
     if any('native/'+n in canonical_sources for n in SLICE_NATIVE_FILES):
         provenance['resource_manifest'] = build_helper().resource_manifest_binding(args.project)
         selected = ('config/native-resource-package.json',) if (args.project/'config/native-resource-package.json').exists() else ()
-        provenance['native_slice_tools'] = {n: binding(contained(args.project,n)) for n in (*SLICE_TOOLS,
-            *edited_resource_tools(provenance['resource_manifest']['package']), *selected)}
+        tool_paths = slice_tool_inventory(build_helper().resource_profile(), provenance['resource_manifest']['package'], selected)
+        provenance['native_slice_tools'] = {n: binding(contained(args.project, n)) for n in sorted(tool_paths)}
     if any('native/' + n in canonical_sources for n in TEXTURE_LABEL_NATIVE_FILES
            if n not in build_helper().HOST_SUPPORT_HEADERS):
         provenance['texture_label_source_files'] = build_helper().texture_label_source_files(args.project)
@@ -2209,9 +2216,8 @@ def verify_archive(path: Path) -> dict:
                 fail('native resource package has no reviewed selection receipt')
             if (selected and resource_manifest['package'].get('resource_profile_sha256')!=pins['config/native-resource-profile.json']):
                 fail('native resource selected profile binding mismatch')
-            tool_inventory = SLICE_TOOLS
-            tool_inventory = (*tool_inventory, *edited_resource_tools(resource_manifest['package']))
-            if not isinstance(tools,dict) or set(tools)!=set((*tool_inventory,*selected)):
+            tool_inventory = slice_tool_inventory(resource_helper, resource_manifest['package'], selected)
+            if not isinstance(tools,dict) or set(tools)!=tool_inventory:
                 fail('native slice tool inventory missing')
             for name, b in tools.items():
                 if (not isinstance(b,dict) or set(b)!={'size','sha256'} or type(b['size']) is not int

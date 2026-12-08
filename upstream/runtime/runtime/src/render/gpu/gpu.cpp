@@ -2448,7 +2448,7 @@ bool init(Mode m, const SurfaceTarget *target) {
         return false;
     }
     g_live_submissions.bind_queue();
-    g_capture_readback.prepare(g_device);
+    g_capture_readback.prepare(g_device,g_device_lost);
 
     // Packed raster replay/profiling had its own renderer. Native scenes use
     // the ordinary ordered submission in both windowed and offscreen runs.
@@ -3548,8 +3548,10 @@ void publish_surface(const ::at1::surface_resources::Turn &turn) {
     hw::scene_surface_owner(binding.color,turn.resources);
 }
 
-bool draw_authored_scene(::at1::effect_author::Group &&group,std::uint64_t source,std::uint64_t ticket) {
-    if (!g_pc_scene || g_mode==Mode::off) return false;
+bool draw_authored_scene(std::shared_ptr<const ::at1::effect_author::Group> group,std::uint64_t source,std::uint64_t ticket,at1_authored_effect_ingress::Target destination) {
+    if (!destination || !g_pc_scene || g_mode==Mode::off || !group || group->surfaces.empty()) return false;
+    const auto &clip=group->surfaces.front().clip;
+    if (!clip.width || !clip.height) return false;
     const bool trace=hitch_history::enabled();
     // Complete preceding native batches before appending the authored group.
     if (!g_batch.prims.empty()) {
@@ -3560,7 +3562,7 @@ bool draw_authored_scene(::at1::effect_author::Group &&group,std::uint64_t sourc
     hw::scene_position(static_cast<std::uint32_t>(g_commands.size()));
     const auto target=[&] {
         const hitch_history::Scope acquire(trace ? "hse-admission-attachment" : nullptr,"graphics",source,ticket);
-        return hw::scene_attachment();
+        return hw::scene_attachment(clip.width,clip.height,destination.color,destination.depth);
     }();
     return hw::append_authored_scene(target,std::move(group),source,ticket);
 }
@@ -4058,8 +4060,11 @@ void seal_pc_scene(PreparedSource &next,const DisplaySource &src,native_video::R
     };
     if (!g_pc_scene) fail("native scene recorder is unavailable");
     if (!src.native_color) fail("scanout has no source color identity");
-    const auto scene=hw::scene_picture({src.native_color,src.width,src.height,source_frame,src.projected_scene && !g_options.widescreen},
-        non_movie_source,audit);
+    // The wide aspect classifier is inactive in classic mode. A non-movie
+    // classic scanout can still display a fully witnessed menu roster.
+    const bool classic=!g_options.widescreen;
+    const auto scene=hw::scene_picture({src.native_color,src.width,src.height,source_frame,
+        classic && src.projected_scene,classic && !src.movie_observed},non_movie_source,audit);
     if (!scene.selected()) fail(scene.reason(),scene);
     if (const auto error=scene_extent_error({scene.width,scene.height})) fail(error,scene);
     if (!g_blit_layout) fail("presentation descriptor layout is unavailable",scene);

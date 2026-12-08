@@ -15,6 +15,8 @@ ResourceSource resolve(std::span<const PackedMember> members, std::uint32_t logi
 void lookup_packed(Cpu &, std::span<const PackedMember> members, std::uint32_t name, std::uint32_t out);
 void lookup(Cpu &);
 void transfer(Cpu &);
+// Original DVCI device callback at 0x3B3550 advances the CRI drive queue.
+void service_device();
 bool busy();
 bool poll();
 void wait();

@@ -516,6 +516,10 @@ void submission_case() {
     Cpu c{};c.budget=1000000;set32(c.r[4],state);set32(c.r[29],0x1e00000);set32(c.r[31],0x100088);
     for(unsigned reg=16;reg<=20;++reg)c.r[reg].d[0]=0x132400000ull+reg;
     const auto before=c;
+    // A selected record reaches the submission boundary even when its consumer
+    // is missing. The texture owner must already have published the image.
+    st32(hierarchy+12,1);st32(hierarchy+16+12,0);
+    st32(state+52,state+512);st32(state+512,~0u);
     at1_geometry::world_batch_submit.store(nullptr);
     bool reached_draw=false;
     try {hip_scene::submission(c);} catch(const std::runtime_error &error) {
@@ -527,7 +531,7 @@ void submission_case() {
     constexpr unsigned unrelated=0x1b01000;
     bool completed=false;
     defer_ram_write(unrelated,1,[&](std::uint8_t *out) { *out=0x9a;completed=true; });
-    at1_geometry::world_batch_submit.store(+[](Cpu &,unsigned,at1_geometry::WorldModelBatch &&) {return true;});
+    st32(hierarchy+16+8,1); // a culled Shape returns with the same missing consumer
     hip_scene::submission(c);
     check(proof::published.size()==1 && c.pc==before.r[31].w[0] && c.r[29].d[0]==before.r[29].d[0],
           "native Shape handoff republished unchanged images or lost its return ABI");

@@ -40,7 +40,8 @@ inline void draw(Cpu &c,bool strip) {
     using namespace detail;authenticate(strip);
     const auto record=c.r[5].w[0];
     require(!(record&15u) && span(record,strip?144:80),"Native surface vertices exceed RAM");
-    screen_source::Draw result;result.count=strip?4:2;
+    screen_source::Draw result;result.effect_alternative=at1_effect_graph_cut::surface_alternative(c);
+    result.count=strip?4:2;
     result.topology=strip?scene_source::WorldTopology::strip:scene_source::WorldTopology::rectangle;
     result.textured=true;result.blend=true;result.fixed_uv=true;
     at1_surface_source::texture(result,c.r[6].d[0]);

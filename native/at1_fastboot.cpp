@@ -40,19 +40,18 @@ constexpr Word kScenarioMovieWords[] = {
     {0x00305cfc, 0x0c0533cc}, // original cleanup 0014cf30
     {0x00305d04, 0xae1101a8}, // retire active mode (decoder + 424)
 };
-bool span_ok(std::span<const std::uint8_t> ram, std::uint32_t at, std::size_t n) {
+bool span_ok(::at1::source_ui::SourceRamView ram, std::uint32_t at, std::size_t n) {
     return at <= ram.size() && n <= ram.size() - at;
 }
-std::uint32_t word(std::span<const std::uint8_t> ram, std::uint32_t at) {
-    return std::uint32_t(ram[at]) | (std::uint32_t(ram[at+1]) << 8) |
-           (std::uint32_t(ram[at+2]) << 16) | (std::uint32_t(ram[at+3]) << 24);
+std::uint32_t word(::at1::source_ui::SourceRamView ram, std::uint32_t at) {
+    return ram.u32(at);
 }
-bool words_match(std::span<const std::uint8_t> ram,std::span<const Word> words) {
+bool words_match(::at1::source_ui::SourceRamView ram,std::span<const Word> words) {
     if (ram.size() != kRamBytes) return false;
     for (const auto &w : words) if (word(ram, w.at) != w.value) return false;
     return true;
 }
-bool title_source_in_place(std::span<const std::uint8_t> ram) {
+bool title_source_in_place(::at1::source_ui::SourceRamView ram) {
     if (!words_match(ram,kTitleWords)) return false;
     if (word(ram, kMovieTableItem) != kMovieName) return false;
     for (std::size_t i = 0; i < sizeof kOpening; ++i)
@@ -62,7 +61,7 @@ bool title_source_in_place(std::span<const std::uint8_t> ram) {
 enum class MoviePoll { none, blocking, scenario };
 // The original poll serves both a stack-owned blocking player and an async
 // scenario decoder. Admit only continuations that honor the Start result (2).
-MoviePoll movie_poll_context(const Cpu &c,std::span<const std::uint8_t> ram) {
+MoviePoll movie_poll_context(const Cpu &c,::at1::source_ui::SourceRamView ram) {
     const auto sp=c.r[29].w[0], context=c.r[16].w[0];
     if(c.r[28].w[0]!=kGp || (sp&15) || !span_ok(ram,sp,32) || word(ram,sp+20))
         return MoviePoll::none;
@@ -81,11 +80,11 @@ MoviePoll movie_poll_context(const Cpu &c,std::span<const std::uint8_t> ram) {
 }
 
 bool SkipOpening::bind_cold_boot(std::span<const std::uint8_t> elf,
-                                 std::span<const std::uint8_t> ram, std::string &error, bool automatic) {
+                                 ::at1::source_ui::SourceRamView ram, std::string &error, bool automatic) {
     return bind_cold_boot(RetailElf(elf), ram, error, automatic);
 }
 
-bool SkipOpening::bind_cold_boot(const RetailElf &elf, std::span<const std::uint8_t> ram,
+bool SkipOpening::bind_cold_boot(const RetailElf &elf, ::at1::source_ui::SourceRamView ram,
                                  std::string &error, bool automatic) {
     error.clear();
     if (bound_once_) { error = "opening skip requires a fresh cold process; no rearm"; return false; }
@@ -110,7 +109,7 @@ void SkipOpening::cancel() noexcept {
 }
 
 bool SkipOpening::before_instruction(Cpu &c, std::uint32_t pc,
-                                     std::span<const std::uint8_t> ram) noexcept {
+                                     ::at1::source_ui::SourceRamView ram) {
     if (pc == kStartBranch) {
         // Both title compatibility and a fresh keyboard intent use the same
         // native operand and guards. Keyboard has no cold-start lifetime.

@@ -1,8 +1,10 @@
+#include <map>
 #include "at1_backdrop_layout.hpp"
 #include "at1_guest_source_ram.hpp"
+#include "scene_registry_revision.hpp"
 #include "at1_hud_source.hpp"
-#include <map>
 #include "at1_field_camera.hpp"
+#include "at1_qmap_atlas.hpp"
 #include "at1_widescreen.hpp"
 #include "at1_ui_screen.hpp"
 
@@ -188,20 +190,25 @@ auto &co=ps2::at1_desktop_pointer::session();
 void clock_at(unsigned f){ps2::test_frame=ps2::test_run=f;}
 namespace fixture_geometry=::at1::presented_geometry;
 desktop_input::GeometryReceipt fixture_visible_geometry;
-std::map<std::uint64_t,std::shared_ptr<const fixture_geometry::Source>> fixture_seals;
+std::map<std::uint64_t,std::shared_ptr<const fixture_geometry::Source>> fixture_sources;
+void seal_fixture_roster(unsigned frame) {
+ if(auto source=::at1::hud_source::seal_roster(frame).pointer)
+     fixture_sources[frame]=std::move(source);
+}
 void submit(unsigned f){
  // The extracted original draws stop at the controlled renderer endpoint.
  // Their source bounds/actions are still collected by the real Coordinator;
- // issue one completion marker only when no packet endpoint ran in this slice.
- if(fixture_geometry::active && fixture_geometry::active.identity.source==f && !fixture_geometry::parts)
-     check(fixture_geometry::issue()==0,"controlled renderer completion marker");
- clock_at(f);co.on_frame_submitted(ram,f);
- // Match the source picture owner, not the retired geometry-by-frame history.
- fixture_seals.insert_or_assign(f,::at1::hud_source::seal_roster(f).pointer);
+ // The field menu has one body per row, other menus use one completion marker.
+ if(fixture_geometry::active && fixture_geometry::active.identity.source==f && !fixture_geometry::parts) {
+     const auto parts=fixture_geometry::active.identity.owner==unsigned(Owner::main_menu) ? ps2::ld32(mf::N+12) : 1u;
+     for(unsigned i=0;i<parts;++i)check(fixture_geometry::issue()==i,"controlled renderer completion marker");
+ }
+ clock_at(f);co.on_frame_submitted(ram,f);seal_fixture_roster(f);
 }
 desktop_input::GeometryReceipt rendered_geometry(unsigned scanout,::at1::dialogue_scene::Receipt side={}) {
- const auto entry=fixture_seals.find(side.source?side.source:scanout);
- if(entry==fixture_seals.end())return {};
+ seal_fixture_roster(scanout);
+ const auto entry=fixture_sources.find(side.source?side.source:scanout);
+ if(entry==fixture_sources.end())return {};
  const auto &source=entry->second;
  if(!source || !source->actions || !source->parts)return {};
  fixture_geometry::Roster roster;
@@ -243,7 +250,11 @@ void field_source_input(){
  auto &bridge=transport;
  auto &field=co; // the same global coordinator called by the instrumented movement label
  std::memcpy(ram.data(),image.data(),image.size());
- std::fill_n(ram.data()+base,2420,0); // ordinary field, not the dialogue fixture's modal
+ std::fill_n(ram.data()+base,2420,0);
+ // After loading Viola Forest the dialogue input mode remains set, while
+ // the original pool marks its current index and all five slots unassigned.
+ ram[base+2410]=1;ps2::st16(base+2400,0xffff);
+ for(unsigned i=0;i<5;++i)ps2::st16(base+i*ps2::at1_dialogue_pointer::stride,0xffff);
  check(field.bind_cold_boot(retail_sha256),"field binding");
  constexpr unsigned camera=0x1400000,cells=0x1500000,records=0x1510000,sp=0x1b00000;
  constexpr Matrix matrix{512,0,0,0,0,512,0,0,2048,1948,1,1,204800,219800,100,100};
@@ -269,18 +280,20 @@ void field_source_input(){
      projection[col][row]=std::bit_cast<float>(ps2::ld32(camera+960+4*(col*4+row)));
    std::memcpy(ram.data()+camera+80,identity.data(),sizeof identity);
    std::memcpy(ram.data()+camera+144,projection.data(),sizeof projection);
-   const auto* source=ps2::field_camera::hold_matrices(camera,identity,projection);
-   displayed.identity=source->identity;displayed.generation=source->generation;displayed.source_sample=source->sample;
-   std::memcpy(displayed.matrix.data(),projection.data(),sizeof projection);
-   displayed.x_scale=bridge.environment().widescreen?at1::camera::active_x_scale():1.f;
-   ps2::Cpu c{};c.r[29].w[0]=sp-48;c.r[14].w[0]=camera;c.r[15].w[0]=camera+208;
-   ps2::st32(sp-16,draw_done_pc);
+   ps2::Cpu c{};c.r[29].w[0]=sp-48;c.r[16].w[0]=camera_slot-1344;
+   ps2::at1_qmap_atlas::prepare_field_world_camera(c);
    constexpr unsigned unrelated=0x1870000;
    bool capture_ready=false;
    ps2::defer_ram_write(unrelated,4,[&](std::uint8_t *out) {
        capture_ready=true;std::memset(out,0xa5,4);
    });
-   field.field_observe(c,camera_pc);
+   ps2::st32(sp-16,draw_done_pc);field.field_observe(c,camera_pc);
+   // The first world draw resolves its camera after the field pointer hook.
+   const auto* source=ps2::field_camera::resolve(camera);
+   check(source!=nullptr,"world draw did not resolve field camera");
+   displayed.identity=source->identity;displayed.generation=source->generation;displayed.source_sample=source->sample;
+   std::memcpy(displayed.matrix.data(),projection.data(),sizeof projection);
+   displayed.x_scale=bridge.environment().widescreen?at1::camera::active_x_scale():1.f;
    c.r[29].w[0]=sp;c.r[31].w[0]=draw_done_pc;field.field_observe(c,draw_done_pc);
    check(!capture_ready,"field input sampled unrelated backdrop RAM");
    check(ps2::ld32(unrelated)==0xa5a5a5a5u && capture_ready,"field input suppressed deferred pixels");
@@ -344,10 +357,10 @@ void field_source_input(){
    check(c.pc==0x1c16b0&&position(ram,sp-112)==start,"releasing manual input replayed a queued click");
  }
  click(static_cast<unsigned>(ps2::test_frame));
- ram[base+2410]=1; // source dialogue takes ownership before movement consumption
+ ps2::st16(base+2400,0); // source dialogue acquires a slot before movement consumption
  c=selector();move(c);
  check(c.pc==0x1c16b0&&position(ram,sp-112)==start,"click leaked into a field lockout");
- ram[base+2410]=0;
+ ps2::st16(base+2400,0xffff);
  begin(static_cast<unsigned>(ps2::test_frame));
  next_picture(static_cast<unsigned>(ps2::test_frame+1));
  c=selector();move(c);
@@ -358,8 +371,8 @@ void field_source_input(){
  check(c.pc==0x1a3b4c,"fresh click refused after source event lockout ended");
 
  constexpr unsigned playout=1u;
- // A fresh previously displayed camera still accepts clicks while newer EE
- // images wait. Age it out before testing an entirely unshown source.
+ // Retire the visual camera before testing a source which has not been shown.
+ bridge.shown_scene(0,ps2::test_frame,{});
  for(unsigned i=0;i<2+playout;++i) {
    const auto f=static_cast<unsigned>(ps2::test_frame+1);
    draw();seal(f);check(present(f,false),"failed field frame was not retired");begin(f);
@@ -376,8 +389,10 @@ void field_source_input(){
    c=selector();move(c);
    check(c.pc==0x1a3b4c && position(ram,sp-112)[2]>24 && position(ram,actor+96)==start,
          "exact delayed camera could not drive the original field sweep");
+   click(source+playout+3); // The same field and camera are still on screen.
+   bridge.shown_scene(0,source,{}); // A replacement output has no authenticated world camera.
    check(!bridge.click_window(source+playout+3,421,300,fit,54,false).generation,
-         "delayed receipt did not time out without a newer ACK");
+         "missing camera retained an expired field target");
    for(unsigned frame=source+1;frame<=now;++frame)
      check(present(frame,false),"successor retirement lost its pending input source");
    field.frame_boundary(ram);
@@ -643,6 +658,30 @@ void docked_menu_art(const char *elf_path){
    patch.finish_frame(frame);
   }
  }
+ // Drive actual source row draws in both aspects. Untagged decorative art
+ // may clip without retiring the visible interactive row bodies.
+ const bool hud_enabled=::at1::hud_source::enabled.exchange(true);
+ for(const float scale:{1.f,::at1::camera::wide_x_scale}) {
+  mf::fixture(0);
+  ::at1::camera::publish_x_scale(scale);
+  check(patch.begin_frame(++frame),"field menu evidence frame");
+  fixture_geometry::begin({frame,10,17,0,unsigned(Owner::main_menu)},1);
+  ps2::Cpu c{};const unsigned sp=widget-160;c.r[29].w[0]=sp;
+  ps2::st64(sp+152,0x117e68);ps2::st32(sp+120,ps2::at1_crafting_pointer::menu_template+96);
+  ps2::screen_source::Draw draw{};draw.frame=frame;draw.count=2;
+  for(unsigned row=0;row<ps2::ld32(mf::N+12);++row) {
+   ps2::st32(widget+2232,row);
+   auto cap=c;cap.r[29].w[0]=widget-144;
+   auto decoration=draw;patch.screen_draw(cap,0x412248,0,decoration);
+   check(!decoration.hud && fixture_geometry::parts==row,"decorative cap entered menu row evidence");
+   auto body=draw;patch.screen_draw(c,0x412234,1,body);
+   check(body.hud && body.hud->first.reserved==row && !fixture_geometry::refused,"missing menu row body");
+  }
+  auto duplicate=draw;patch.screen_draw(c,0x412234,1,duplicate);
+  check(fixture_geometry::refused,"duplicate row completed menu evidence");
+  fixture_geometry::cancel();patch.finish_frame(frame);
+ }
+ ::at1::hud_source::enabled.store(hud_enabled);
  menu_backdrop_art(patch,frame+1);
 }
 int main(int argc,char **argv){try{
@@ -714,10 +753,17 @@ int main(int argc,char **argv){try{
  ps2::st32(pad_address,0);c.r[4].w[0]=ef::M+28;c.r[29].w[0]=SP;native_confirm(c,0,0);
  check(c.r[2].w[0]!=1&&ps2::ld16(ef::M+1058)==0,"choice queued click replayed native cancel");}
 
+ transport.hover_window(ps2::test_frame,110,297,{0,0,640,448},transport.environment().viewport_revision);
+ c.budget=1000000;c.r[4].w[0]=ef::M+28;c.r[29].w[0]=SP;c.r[31].w[0]=0x11111110;native_confirm(c,0,0);
+ check(c.r[2].w[0]!=1&&ps2::ld16(ef::M+1058)==2,"EVD hover must move the original row without selecting a reply");
  ps2::st32(0xadea28,0xffff0000u);
  dclick(110,297);c.r[4].w[0]=SLOT;check(co.pressed_read(c,ram,0)==0,"dialogue stole choice click");
+ const auto choice_revision=ps2::ram_revision::stamp(ef::M+1058,2,true);
+ ps2::defer_ram_write(unrelated,1,[&](std::uint8_t *out){*out=0x73;++capture;});
  c.budget=1000000;c.r[4].w[0]=ef::M+28;c.r[29].w[0]=SP;c.r[31].w[0]=0x11111110;native_confirm(c,0,0);
  check(c.r[2].w[0]==1&&ps2::ld16(ef::M+1058)==2&&ps2::ld32(0xadea28)==0xffff0000u,"real EVD selector under neutral pad");
+ check(ps2::ram_revision::stamp(ef::M+1058,2,false)>choice_revision,"choice focus bypassed guest write tracking");
+ check(capture==1 && ps2::ld8(unrelated)==0x73 && capture==2,"choice selector joined unrelated capture");
  ps2::st32(0xadea28,0);
  // Real main-menu builder, higher than still-active EVD; source mode/owner
  // restored only by native resume, never an arbitrary parent-supplied generation.
@@ -728,7 +774,15 @@ int main(int argc,char **argv){try{
  check(desktop_input::keyboard_navigation().active(ps2::test_frame,transport.environment()),"presented main menu lacks navigation");
  for(unsigned poll=0;poll<120;++poll){flush();check(desktop_input::keyboard_navigation().active(ps2::test_frame,transport.environment()),"held menu permit oscillated");}
  ps2::st32(0xadea28,0xffff0000u);
+ transport.hover_window(ps2::test_frame,40,108,{0,0,640,448},3);selector(c);
+ check(c.r[2].w[0]!=1&&ps2::ld16(mf::N+1058)==2,"main-menu hover must focus without confirming");
+ transport.hover_window(ps2::test_frame,240,81,{0,0,640,448},3);selector(c);
+ check(c.r[2].w[0]!=1&&ps2::ld16(mf::N+1058)==2,"off-row motion must preserve the selected item");
+ const auto menu_revision=ps2::ram_revision::stamp(mf::N+1058,2,true);
+ ps2::defer_ram_write(unrelated,1,[&](std::uint8_t *out){*out=0x74;++capture;});
  dclick(40,81);selector(c);check(c.r[2].w[0]==1&&ps2::ld16(mf::N+1058)==1&&ps2::ld16(mf::N+1082)==14&&ps2::ld32(0xadea28)==0xffff0000u,"coordinate actual ID14 under neutral pad");
+ check(ps2::ram_revision::stamp(mf::N+1058,2,false)>menu_revision,"main-menu focus bypassed guest write tracking");
+ check(capture==2 && ps2::ld8(unrelated)==0x74 && capture==3,"main-menu selector joined unrelated capture");
  ps2::st32(0xadea28,0);
  check(!desktop_input::keyboard_navigation().active(ps2::test_frame,transport.environment()),"consumed menu retained navigation");
  // Native accepted result retires the interval before its recursive dispatcher.
@@ -753,7 +807,8 @@ int main(int argc,char **argv){try{
  fixture();birth();draw_dialogue();submit(29);ack(29);flush();check(session().presented(),"fresh after stale ACKs");
  submit(30);ack(30);flush();check(!session().presented(),"empty frame reused latest draw");
  draw_dialogue();submit(31);draw_dialogue();submit(32);draw_dialogue();submit(33);draw_dialogue();submit(34);
- check(!ack(31)&&!ack(34),"overrun accepted latest-draw fallback");
+ check(ack(31)&&ack(34),"saturated queue lost a real display callback");flush();
+ check(fixture_visible_geometry && session().presented(),"saturated queue lost its displayed dialogue geometry");
  draw_dialogue();submit(35);ack(35);flush();check(session().presented(),"overrun recovery");
  dclick();ps2::test_run=36;consumer();check(ram[SLOT+95]==2,"frame clocks drift did not refuse");ps2::test_run=35;
  // Published host context is authoritative at EVERY AOT/input seam; no seal
@@ -1332,6 +1387,58 @@ int main(int argc,char **argv){try{
   auto present=[&](){begin();end();submit();};
   begin();submit();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"title partial draw accepted");
   present();check(desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"title complete ACK missing");check(!transport.click(ps2::frame_count(),10000,10000,false).owned,"title invented pointer");
+  // Supply the original type-0 endpoint at the controlled renderer boundary,
+  // then use the actual submitted geometry and retail selector callback.
+  auto paint_label=[&](unsigned row,bool start) {
+   constexpr unsigned leaf=TO-8192;
+   const auto record=start?0x42d830u:0x42d8f0u+row*144;
+   for(auto [offset,value]:std::initializer_list<std::pair<unsigned,unsigned>>{
+       {40,record},{48,0x114a70},{80,0x118b90},{2312,0x1163f4},{2352,0x11907c},
+       {2368,0x11e4e8},{2400,0x11e430},{2432,start?0x2d3580u:0x2d358cu}}) ps2::st32(leaf+offset,value);
+   ps2::screen_source::Draw draw{};draw.count=2;
+   draw.vertices[0].x=(1728+240)*16;draw.vertices[1].x=(1728+400)*16;
+   draw.vertices[0].y=(1824+280+row*30)*16;draw.vertices[1].y=draw.vertices[0].y+24*16;
+   ps2::Cpu source{};source.r[29].w[0]=leaf;
+   const auto sprite=ps2::ld32(record)+20*ps2::ld16(record+8);
+   ps2::at1_widescreen::session().screen_draw(source,sprite,0,draw);
+  };
+  auto shown_title=[&](bool start) {
+   begin();for(unsigned i=0;i<(start?1:ps2::ld32(TO+2408));++i)paint_label(i,start);
+   end();
+   const auto f=ps2::frame_count()+1;
+   ::submit(f);ack(f);flush();return f;
+  };
+  shown_title(false);
+  // A software renderer can keep more source frames in flight than the
+  // coordinator keeps snapshots. Only the image actually presented may act.
+  for (int i=0;i<26;++i) {
+   begin();for(unsigned row=0;row<4;++row)paint_label(row,false);end();
+   ::submit(ps2::frame_count()+1);
+  }
+  const auto tf=ps2::frame_count();
+  check(ack(tf-20),"late display receipt missed after saturating source snapshots");flush();
+  check(transport.click(tf,0,0,false).generation,"late title roster did not publish a surface");
+  transport.shown_scene(0,tf-19);
+  check(co.on_frame_presented(tf-19,true,true,0,{}),"display without geometry was not retired");flush();
+  check(!transport.click(tf,32768,49000,false).generation,"missing visual proof inherited the old title buttons");
+  check(ack(tf-18),"subsequent real title picture did not recover");flush();
+  check(fixture_visible_geometry && fixture_visible_geometry->count==4,"title did not present the row roster");
+  const auto hit_y=[&](unsigned row) {const auto r=fixture_visible_geometry->bounds[row];return int((r.top+r.bottom)/2);};
+  auto read_title_selector=[&](){
+   c={};c.budget=1000000;c.r[16].w[0]=TO;c.r[29].w[0]=UPDATE;ps2::st32(UPDATE+16,0x13cd18);
+   title_selector_call(c,0,0);return c.r[2].w[0];
+  };
+  transport.hover_window(tf,32768,hit_y(2),{0,0,65536,65536},transport.environment().viewport_revision);
+  check(read_title_selector()==5 && ps2::ld16(W+1030)==2,"title hover did not transfer the original highlight");
+  transport.click(tf,32768,hit_y(3),false);
+  check(read_title_selector()==1 && ps2::ld16(W+1030)==3,"direct title click did not select and confirm Options");
+  check(read_title_selector()==5,"title click activated twice");
+  ps2::st16(TO,1);ps2::st16(TO+2,1);ps2::st32(TO+1048,0x42d830);
+  const auto sf=shown_title(true);
+  check(fixture_visible_geometry && fixture_visible_geometry->count==1,"Press Start label missing");
+  check(!transport.click(sf,50,50,false).buttons,"Press Start activated outside caption");
+  check(transport.click(sf,32768,hit_y(0),false).buttons==0x2000,"Press Start caption did not deliver Circle");
+  ps2::st16(TO,3);ps2::st16(TO+2,3);present();
   for(unsigned offset:{0u,8u,24u,28u,432u,1032u,2372u,2374u,2384u,2392u,2408u,2448u}) {
    const auto old=ps2::ld32(TO+offset);ps2::st32(TO+offset,old^(offset==2384?256u:1u));flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"title source drift kept lease");ps2::st32(TO+offset,old);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"title repaired fields reused ACK");present();
   }
@@ -1363,6 +1470,38 @@ int main(int argc,char **argv){try{
   auto ep=[&](){eb();ee();submit();};
   eb();submit();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Extra partial draw");ep();
   check(desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Extra complete ACK missing");check(!transport.click(ps2::frame_count(),10000,10000,false).owned,"Extra invented pointer");
+  {
+   unsigned delivered=0;
+   ps2::defer_ram_write(unrelated,1,[&](std::uint8_t *out){*out=0x61;++delivered;});
+   co.frame_boundary(ps2::guest_source_ram());
+   check(!delivered&&co.owner()==Owner::title_extra,"Extra identity observed unrelated guest pixels");
+   const auto caller=ps2::ld32(E+2592);
+   ps2::defer_ram_write(E+2592,4,[&](std::uint8_t *out){std::memcpy(out,&caller,4);++delivered;});
+   co.frame_boundary(ps2::guest_source_ram());
+   check(delivered==2&&co.owner()==Owner::title_extra,"Extra identity skipped its overlapping caller write");
+  }
+  // The common popup draw leaves its inclusive native template measurement
+  // at SP. Drive its real epilogue and the original Extra selector caller.
+  {
+   constexpr unsigned popup=E+1452, sp=E-176;
+   eb();ps2::st8(popup+1070,128);ps2::st32(popup+1076,0x3f800000);
+   ps2::st16(sp,0);ps2::st16(sp+2,0);
+   ps2::st16(sp+4,ps2::ld32(0x895e30+16));ps2::st16(sp+6,ps2::ld32(0x895e30+20));
+   ps2::st32(sp+88,0x2d41b4);c.r[16].w[0]=popup;c.r[17].w[0]=7;c.r[29].w[0]=sp;
+   common_draw(c);ee();auto f=ps2::frame_count()+1;::submit(f);ack(f);flush();
+   check(fixture_visible_geometry&&fixture_visible_geometry->count==7,"Extra complete popup rectangle roster");
+   const auto center=[&](unsigned i) {const auto &r=fixture_visible_geometry->bounds[i];return std::pair{int((r.left+r.right)/2),int((r.top+r.bottom)/2)};};
+   const auto select_extra=[&] {
+       c={};c.budget=1000000;c.r[4].w[0]=E;c.r[29].w[0]=E-48;c.r[31].w[0]=0x13cd18;extra_selector_call(c,0,0);
+       return c.r[2].w[0];
+   };
+   const auto [x,y]=center(6);
+   transport.hover_window(f,x,y,{0,0,65536,65536},transport.environment().viewport_revision);
+   check(select_extra()==5&&ps2::ld16(popup+1058)==6,"hover did not focus Music Hall without opening it");
+   const auto [x2,y2]=center(1);transport.click(f,x2,y2,false);
+   check(select_extra()==1&&ps2::ld16(popup+1058)==1,"Extra click did not select the pointed viewer");
+   ps2::st16(popup+1058,0);ep();
+  }
   for(unsigned off:{0u,8u,12u,28u,32u,432u,1032u,1452u,1464u,1468u,1476u,2504u,2508u,2516u,2532u,2536u,2592u}){
    const auto old=ps2::ld32(E+off);ps2::st32(E+off,old^(off==2516?256u:1u));flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Extra source drift retained lease");ps2::st32(E+off,old);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Extra restored field inherited ACK");ep();
   }

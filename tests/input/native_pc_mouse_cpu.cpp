@@ -121,7 +121,19 @@ int main() {
     draw();check(!transport.click(10,20000,20000,false).owned); // draw is not presentation
     seal();check(co.owner()==ps2::at1_desktop_pointer::Owner::pc_page);
     ps2::at1_input_prompts::accepted_input(ps2::at1_input_prompts::Device::playstation);
-    click(0);click(0);update();page::HostRequest request;
+    page::HostRequest request;
+    const auto hover=[&](unsigned row){
+        const auto &r=page::pointer_shown.bounds[row];
+        transport.hover_window(ps2::pc_frame,(r[0]+r[2])/(2*pu),(r[1]+r[3])/(2*pu),
+            {0,0,640,448},transport.environment().viewport_revision);
+    };
+    hover(4);update(); // Apply is focusable without submitting the display transaction.
+    check(page::read<std::uint16_t>(owner+b.selected_offset)==4 && !page::host_take(request));
+    check(ps2::at1_input_prompts::snapshot().device==ps2::at1_input_prompts::Device::keyboard_mouse);
+    hover(1);update();
+    check(page::read<std::uint16_t>(owner+b.selected_offset)==1 && !page::host_take(request));
+    hover(3);click(0);update(); // the click can arrive before the next Present
+    check(page::read<std::uint16_t>(owner+b.selected_offset)==0);
     check(ps2::at1_input_prompts::snapshot().device==ps2::at1_input_prompts::Device::keyboard_mouse);
     check(page::host_take(request)&&request.command==page::Command::resolution&&request.step==1);
     update();page::HostRequest duplicate;check(!page::host_take(duplicate));

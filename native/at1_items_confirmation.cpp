@@ -3,7 +3,7 @@
 #include <cmath>
 namespace ps2::at1_items_confirmation {
 namespace {
-using Ram=std::span<const std::uint8_t>;
+using Ram=SourceRamView;
 bool fits(Ram r,unsigned p,unsigned n){return p<=r.size()&&n<=r.size()-p;}
 unsigned h(Ram r,unsigned p){return r[p]|unsigned(r[p+1])<<8;}
 int sh(Ram r,unsigned p){return static_cast<std::int16_t>(h(r,p));}
@@ -22,11 +22,16 @@ bool state(Ram r,Binding b,Snapshot &out){
  for(unsigned i=0;i<2;++i)out.enabled[i]=r[s+i];
  return true;
 }
-bool identity(const Snapshot&a,const Snapshot&b){return a.binding==b.binding&&a.selected==b.selected&&a.selector_flags==b.selector_flags&&a.enabled==b.enabled&&a.layout==b.layout&&a.item==b.item;}
+// Focus can change while the same choices are on screen. A commit checks
+// its selected row separately, after the original setter has run.
+bool identity(const Snapshot&a,const Snapshot&b){return a.binding==b.binding&&a.selector_flags==b.selector_flags&&a.enabled==b.enabled&&a.layout==b.layout&&a.item==b.item;}
 bool view(Viewport v) { return ::at1::ui_coordinates::source::valid(v); }
 }
 bool active(Ram r,Binding b){Snapshot s{};return state(r,b,s);}
-bool matches_after_focus(Ram r,const Snapshot&p,int selected){Snapshot now{},expected=p;expected.selected=selected;return state(r,p.binding,now)&&identity(now,expected);}
+bool matches_after_focus(Ram ram, const Snapshot &image, int selected) {
+    Snapshot now{};
+    return state(ram, image.binding, now) && now.selected == selected && identity(now, image);
+}
 bool same_surface(const Snapshot&a,const Snapshot&b){
  if(!identity(a,b)||a.viewport.left!=b.viewport.left||a.viewport.top!=b.viewport.top||a.viewport.width!=b.viewport.width||a.viewport.height!=b.viewport.height||a.viewport.revision!=b.viewport.revision)return false;
  for(unsigned i=0;i<2;++i){const auto &x=a.tabs[i],&y=b.tabs[i];if(x.left!=y.left||x.top!=y.top||x.right!=y.right||x.bottom!=y.bottom)return false;}return true;
@@ -39,7 +44,7 @@ bool Bridge::begin(Ram r,Binding b,std::uint64_t frame,Viewport viewport,unsigne
 bool Bridge::row(Ram r,unsigned sp,unsigned descriptor){
  if(!drawing_||failed_)return false;
  auto fail=[&]{failed_=true;return false;};Snapshot now{};
- if(!fits(r,sp,2480)||!state(r,staged_.binding,now)||!identity(now,staged_))return fail();
+ if(!fits(r,sp,2480)||!state(r,staged_.binding,now)||now.selected!=staged_.selected||!identity(now,staged_))return fail();
  const auto v=staged_.binding.owner+28224;
  // Exact original two-option widget -> template loop -> packet producer.
  if(w(r,sp+2216)!=0x1163f4||w(r,sp+2256)!=0x11907c||w(r,sp+2272)!=0x2bedf4||w(r,sp+2376)!=0x2c49a0||w(r,sp+2224)!=v)return fail();
@@ -53,7 +58,7 @@ bool Bridge::row(Ram r,unsigned sp,unsigned descriptor){
 }
 bool Bridge::finish(Ram r,unsigned sp,unsigned object,Snapshot &out){
  out={};const bool was=drawing_;drawing_=false;Snapshot now{};
- if(!was||failed_||object!=staged_.binding.owner+28224||!fits(r,sp,96)||w(r,sp+88)!=0x2c49a0||!std::all_of(seen_.begin(),seen_.end(),[](bool v){return v;})||!state(r,staged_.binding,now)||!identity(now,staged_))return false;
+ if(!was||failed_||object!=staged_.binding.owner+28224||!fits(r,sp,96)||w(r,sp+88)!=0x2c49a0||!std::all_of(seen_.begin(),seen_.end(),[](bool v){return v;})||!state(r,staged_.binding,now)||now.selected!=staged_.selected||!identity(now,staged_))return false;
  if(staged_.tabs[0].bottom>staged_.tabs[1].top)return false;out=staged_;return true;
 }
 int Bridge::hit(Ram r,Binding b,const Snapshot&p,double x,double y,std::uint64_t revision)const{

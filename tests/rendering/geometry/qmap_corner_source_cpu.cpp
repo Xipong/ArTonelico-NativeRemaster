@@ -1064,12 +1064,41 @@ static void exercise_deferred_mesh_bytes() {
           after->vertices[0].local[0]==17.f && before->vertices[0].local[0]==0.f,
           "Overlapping deferred writes did not invalidate Qmap geometry in order");
 }
+static void exercise_equal_mesh_backing() {
+    constexpr unsigned left=0x1871000,right=0x1871100;
+    for(unsigned i=0;i<64;i+=4) {st32(left+i,0);st32(right+i,0);}
+    st32(left,std::bit_cast<unsigned>(-17.25f));st32(right,std::bit_cast<unsigned>(-17.25f));
+    const auto first=at1_qmap_atlas::world_geometry<1>(left);
+    const auto second=at1_qmap_atlas::world_geometry<1>(right);
+    const auto left_lifetime=at1_geometry::world_resources.lifetime(left);
+    const auto right_lifetime=at1_geometry::world_resources.lifetime(right);
+    check(first && first==second && left_lifetime && right_lifetime && left_lifetime!=right_lifetime,
+          "equal Qmap records did not share immutable mesh backing with distinct lifetimes");
+    st32(right,std::bit_cast<unsigned>(22.f));
+    const auto edited=at1_qmap_atlas::world_geometry<1>(right);
+    check(edited && edited!=first && edited->vertices[0].local[0]==22.f &&
+          first->vertices[0].local[0]==-17.25f &&
+          at1_qmap_atlas::world_geometry<1>(left)==first &&
+          at1_geometry::world_resources.lifetime(right)==right_lifetime,
+          "editing one source mutated another source's queued geometry or lifetime");
+    st32(right,std::bit_cast<unsigned>(-17.25f));
+    check(at1_qmap_atlas::world_geometry<1>(right)==first,
+          "returning to exact bytes did not reuse the still-owned mesh");
+    at1_geometry::world_resources.release(left,64);
+    check(!at1_geometry::world_resources.lifetime(left) &&
+          at1_qmap_atlas::world_geometry<1>(right)==first,
+          "freeing one source retired another source's mesh");
+    check(at1_qmap_atlas::world_geometry<1>(left)==first &&
+          at1_geometry::world_resources.lifetime(left)!=left_lifetime,
+          "reallocated address inherited its old lifetime instead of only sharing bytes");
+}
 int main(int argc,char **argv) {try {
     check(argc==2,"retail ELF argument");std::ifstream file(argv[1],std::ios::binary);
     file.seekg(0x1000);file.read(reinterpret_cast<char *>(PS2_RAM+0x100000),9938616);check(bool(file),"retail constants");
     at1_geometry::world_submit.store(submitted);
     at1_geometry::world_placement_submit.store(placed);
     exercise_deferred_mesh_bytes();
+    exercise_equal_mesh_backing();
     exercise_active_light<0>();exercise_active_light<1>();
     exercise_shared_render_light<0>();exercise_shared_render_light<1>();
     exercise_local_roster();

@@ -59,3 +59,19 @@ def test_exact_retail_predecessor_and_one_site(tmp_path,desktop_text_inputs):
     r=ROOT/'upstream/runtime/runtime/include'
     subprocess.run([compiler,'-std=c++20','-I'+str(r),'-I'+str(ROOT/'native'),'-I'+str(new),'-c',str(new/save.UNIT),
                     '-o',str(tmp_path/'save-owner.o')],check=True,timeout=60)
+
+
+def test_pack_hook_observes_only_its_source_ram(tmp_path):
+    import os
+    import shlex
+
+    compiler = shlex.split(os.environ.get('CXX', 'clang++'))
+    binary = tmp_path / 'save-background-ram'
+    runtime = ROOT / 'upstream/runtime/runtime/include'
+    subprocess.run([*compiler, '-std=c++20', '-Wall', '-Wextra', '-Werror',
+                    '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-no-pie',
+                    '-I'+str(runtime), '-I'+str(ROOT/'native'),
+                    str(ROOT/'tests/save_background_ram_cpu.cpp'), '-o', str(binary)],
+                   check=True, timeout=60)
+    subprocess.run([binary, tmp_path/'locale.at1savb'], check=True, timeout=15,
+                   env=dict(os.environ, ASAN_OPTIONS='detect_leaks=0:halt_on_error=1'))

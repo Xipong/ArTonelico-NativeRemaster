@@ -178,6 +178,9 @@ public:
     std::uint64_t native_encounter_tints() const noexcept {return native_encounter_tints_;}
     bool prepare_encounter_type0(Cpu &) noexcept;
     std::uint64_t native_encounter_type0_layouts() const noexcept {return native_encounter_type0_layouts_;}
+    using TitleRows = std::array<::at1::ui_coordinates::RectD,4>;
+    void begin_title_rows(std::uint32_t object,bool press_start=false) noexcept;
+    TitleRows finish_title_rows(std::uint32_t object) noexcept;
     void screen_draw(Cpu &,std::uint32_t sprite,unsigned kind,screen_source::Draw &);
     // Original 1251C0 entry / 125604 return, shared by both ordinary roots.
     void begin_portrait(const Cpu&) noexcept;
@@ -253,6 +256,10 @@ private:
     const at1_encounter_gauge::PreparedSprite *encounter_type0_source(const Cpu &) const noexcept;
     bool prepared_encounter_pair(std::uint32_t stack,std::uint32_t sprite,
                                  std::uint64_t first,std::uint64_t second) const noexcept;
+    TitleRows title_rows_{};
+    std::uint32_t title_object_{};
+    unsigned title_row_mask_{};
+    bool title_press_start_{};
     struct EndpointPair { std::uint32_t first{}, second{}; unsigned count{}; };
     std::array<EndpointPair,9> shop_endpoints_{};
     std::uint32_t shop_owner_{},shop_recording_{},shop_rows_{};

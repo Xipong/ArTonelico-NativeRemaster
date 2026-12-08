@@ -28,6 +28,7 @@ import instrument_field_rooms as field_rooms
 import instrument_battle_targets as battle_targets
 import instrument_battle_initiative as battle_initiative
 import instrument_battle_admission as battle_admission
+import instrument_battle_effect_identity as battle_effect_identity
 import instrument_field_movement as field_movement
 from instrument_fastboot_units import plain_path, read_inputs, load_binding, sha
 
@@ -100,6 +101,55 @@ from instrument_scene_units import (
     instrument_scene_capture, inverse_scene_capture, instrument_actor_update,
     instrument_scene_registry, validate_actor_membership,
 )
+
+
+def instrument_rest_talk_completion(source):
+    # The durable status/affection mutation is owned by 18ADB8. The rest
+    # modal's sole reader of its local history (2EDDC4) tests "any selected".
+    # Keep that bit in the existing frame. Its ten unused row IDs previously
+    # overwrote the count on selection 11, then wrote into the caller.
+    completion = block(source, 0x2edc10, 0x2edc34)
+    consumer = block(source, 0x2eddc4, 0x2eddf4)
+    if (sha(completion.encode()) != '4266a511f9e6f019e54dbecec031b8ba61f6d80b534bd8d337c6f0c606658d62'
+            or sha(consumer.encode()) != 'c4b3563d2a2c1f235dfe6d4351c754200c4b9b06fa7cbc6f080e9bc2729145ba'):
+        raise ValueError('retail rest Talk Matter history source drift')
+    return source.replace(completion, 'L_002EDC10:\n    st16(c.r[16].w[0] + 8308u, 1);\n    c.budget -= 9;\n', 1)
+
+
+# Wallet setter and both independent shop sale continuations in SLPS-25604.
+LEAF_TRANSACTIONS = {
+    'unit_006F.cpp': (0x2bfcfc, 0x2bfd50, 'c4111740cc06b2308974a5d5fe41744954d956e47a9521885e0cf822255f7ed5'),
+    'unit_0077.cpp': (0x2dd2d0, 0x2dd310, '241fa7ce8037a2202b7218ad60e88b1612070a337af2062d14604ff3a77255d7'),
+    'unit_0078.cpp': (0x2e35dc, 0x2e361c, '7b45d86228f6485e3dab72b3b4e9bbf449f14775f5e1af8c91ea85f54bf22cdf'),
+}
+
+
+def instrument_leaf_wallet(source, owner):
+    start, end, expected = LEAF_TRANSACTIONS[owner]
+    original = block(source, start, end)
+    if sha(original.encode()) != expected:
+        raise ValueError(f'retail Leaf transaction drift at {start:08X}')
+    if start == 0x2bfcfc:
+        # Preserve the stock notification, return value, and guest budget.
+        # Only the old unchecked shop can produce a legitimate over-limit
+        # starting value. Keep the original setter for ordinary balances.
+        after_load = '    set32(c.r[15], ld32((c.r[28].w[0] - 17040u)));\n'
+        legacy = """    if (c.r[15].sw[0] > ps2::at1_leaf_wallet::limit) {
+        const auto balance = ps2::at1_leaf_wallet::after_delta(c.r[15].sw[0], c.r[4].sw[0]);
+        if (balance > ps2::at1_leaf_wallet::limit) {
+            st32(c.r[28].w[0] - 17040u, balance);
+            c.budget -= 14;
+            goto L_002BFD38;
+        }
+    }
+"""
+        fixed = original.replace(after_load, after_load + legacy)
+    else:
+        # The two shop UIs debit stock and inventory independently. Share
+        # only the wallet arithmetic, without the general setter's sound.
+        fixed = original.replace('set32(c.r[15], c.r[15].w[0] + c.r[14].w[0]);',
+                                 'set32(c.r[15], ps2::at1_leaf_wallet::after_delta(c.r[14].sw[0], c.r[15].sw[0]));')
+    return '#include "at1_leaf_wallet.hpp"\n' + source.replace(original, fixed, 1)
 
 
 COLLISION_OWNER = 'unit_0027.cpp'
@@ -316,6 +366,21 @@ def instrument_event_vm(text):
     return '#include "at1_event_vm.hpp"\n' + text
 
 
+def instrument_hotaru_admission(text):
+    # EVD 889 stages Misha even between her departure and return. The five
+    # authored alternatives check only Shurelia's membership. The final event
+    # predicate can tail-call the same party query as condition opcode 0x0f.
+    body = block(text, 0x1963f4, 0x1963fc)
+    if sha(body.encode()) != '2764c096b686a2021192f27848c24707cd80a174593edb4b08a6aa19cdae6c56':
+        raise ValueError('retail final event predicate drift')
+    label = 'L_001963F4:\n'
+    gate = ('    if (c.r[4].w[0] == 889u) {\n'
+            '        set32(c.r[4], 2u);\n'
+            '        return unit_0021(c, 377u, depth);\n'
+            '    }\n')
+    return text.replace(body, body.replace(label, label + gate), 1)
+
+
 def instrument_event_loader(text):
     text = replace_bound_span(text, '0025', 0x195D28, 0x195D74,
                               'L_00195D4C:\n    ps2::at1_event::size(c);\n    return;\n', 0x195D4C)
@@ -372,9 +437,48 @@ def validate_archive(text, image):
     for pc, word in ((0x102584, 0x0c040a87), (0x102a68, 0x0c0413ed),
                      (0x106aa0, 0x0c040a2e), (0x2b8a80, 0x0c040a2e), (0x2cec04, 0x0c040a2e),
                      (0x105048, 0x0c040a7c), (0x105ae0, 0x0c040a7c),
-                     (0x10cac8, 0x0c0408a6), (0x10cacc, 0x03a0282d)):
+                     (0x10cac8, 0x0c0408a6), (0x10cacc, 0x03a0282d),
+                     # CRI file handle initialization and the transfer-limit argument.
+                     (0x39c698, 0x24020200), (0x39c6bc, 0xae02002c), (0x39ce5c, 0x8e05002c)):
         if image.u32(pc) != word:
             raise ValueError(f'native archive caller drift at {pc:08X}')
+
+
+def instrument_shurelia_school(text, image):
+    # Node 162 owns the only 1220-DP offer for EVD 822. Its Hama branch
+    # already names 162; the Don Leon branch names the level-four school.
+    # Resolve the original operand at the read so old RAM checkpoints work too.
+    group = image.u32(0x74ca50 + 28 * 822 + 12)
+    if (group != 0x74a6b0 or image.u32(group + 16) != 0x7fffff44 or
+            image.u32(group + 20) != 156 or image.u32(0x7182fc) != 822):
+        raise ValueError('Shurelia school event binding drift')
+    original = block(text, 0x196e6c, 0x196e70)
+    load = '    set32(c.r[15], ld32((c.r[15].w[0] + 4u)));'
+    if original.count(load) != 1 or image.u32(0x196e6c) != 0x8def0004:
+        raise ValueError('event condition operand read drift')
+    corrected = ('    { const auto operand = c.r[15].w[0] + 4u;\n'
+                 '      const auto value = ld32(operand);\n'
+                 f'      set32(c.r[15], operand == 0x{group + 20:x}u && value == 156u ? 162u : value); }}')
+    text = text.replace(original, original.replace(load, corrected), 1)
+
+    # Both unsuccessful EVD 823 endings clear their own completion byte with
+    # opcode 0x44. The retail event-start stamp survives that command and is
+    # part of the EventList save section. It distinguishes a retry from a first visit.
+    absent = block(text, 0x1964c0, 0x1964e4)
+    read = 'static_cast<std::int8_t>(ld8((c.r[14].w[0])))'
+    if absent.count(read) != 1 or image.u32(0x1964e0) != 0x81cf0000:
+        raise ValueError('event absence predicate drift')
+    retry = """[&] {
+        constexpr unsigned history = 0xd05fc8;
+        const auto address = c.r[14].w[0];
+        const auto event = c.r[10].w[0];
+        const auto completed = static_cast<std::int8_t>(ld8(address));
+        if (completed && address == history + 8 * 822 && event >= 818 && event <= 821 &&
+            ld32(history + 8 * 823 + 4) != 0xffffffffu)
+            return static_cast<std::int8_t>(ld8(history + 8 * 823));
+        return completed;
+    }()"""
+    return text.replace(absent, absent.replace(read, retry), 1)
 
 
 def packed_index(image):
@@ -543,6 +647,7 @@ def validate(files, elf):
     battle_targets.verify(files, image)
     battle_initiative.verify(files, image)
     battle_admission.verify(files, image)
+    battle_effect_identity.verify(files, image)
     for owner, lo, hi, aot_hash, elf_hash in CAPTURE_SPANS:
         if sha(block(files[owner].decode(),lo,hi).encode())!=aot_hash or sha(image.read(lo,hi-lo))!=elf_hash:
             raise ValueError('scene capture complete source/ELF drift')
@@ -631,8 +736,32 @@ def validate(files, elf):
         resource_profile_sha256=sha(profiles.DEFAULT_PROFILE.read_bytes()))
 
 
+def instrument_battle_result_roster(source, image):
+    # The results owner collects the battle party first, then appends reserves
+    # from the persistent formation. A scripted stand-in can be in both.
+    lo, hi = 0x1e39d4, 0x1e3cbc
+    original = block(source, lo, hi)
+    if (sha(original.encode()) != '6371107fb5f3d1c632f20ecae45d615ce2b712d15ad9eb4accd213a3c1dde953' or
+            sha(image.read(lo, hi - lo)) != 'b7e1d3ba4db2af520de634f84f949fbe74a758ab800369a647ec5ad60ee5e2d5'):
+        raise ValueError('battle result roster source drift')
+    reserve = block(original, 0x1e3c00, 0x1e3c30)
+    append = '    set32(c.r[15], c.r[21].w[0] << 1);'
+    membership = """    for (unsigned row = 0; row < c.r[21].w[0]; ++row) {
+        const auto actor = ld16(c.r[19].w[0] + 1036u + 2u * row);
+        if (actor == c.r[16].w[0]) {
+            set32(c.r[17], c.r[17].w[0] + 1u);
+            goto L_001E3C38;
+        }
+    }
+"""
+    return source.replace(reserve, reserve.replace(append, membership + append))
+
+
 RESOURCE_HOOKS = {f"{LOADER['loader_start']:08X}":'select the installed logical resource or active package before the real allocation',
     f"{LOADER['continuation']:08X}":'actual guest allocator completion -> original epilogue '+f"{LOADER['epilogue']:08X}",
+    '001963F4':'require the staged Misha in the party for the Hotaru lost-Shurelia scene',
+    '002EDC10': 'remember whether a Talk Matter was selected without indexing beyond the rest frame',
+    **{f'{pc:08X}': 'settle Leaf against the retail wallet limit' for pc, _, _ in LEAF_TRANSACTIONS.values()},
     '00195D4C':'named PC event file size for the original campaign allocator',
     '00195D74':'publish native dialogue, choices and commands from the installed EVD catalog',
     '00102610':'lookup installed archive members by name',
@@ -647,6 +776,12 @@ RESOURCE_HOOKS = {f"{LOADER['loader_start']:08X}":'select the installed logical 
        for _, lo, _, _, _ in ACTOR_MEMBERSHIP_SPANS},
     **{f'{pc:08X}':'first matching actor in native registration order' for pc in SCENE_QUERIES},
     '001C7934':'native NPC interaction search and action setup after original room-trigger priority',
+    '001D3674':'record a new combatant for an automatically assigned effect row',
+    '001D3700':'record a new combatant for a script-assigned effect row',
+    '001E192C':'complete the admitted battle action for the same actor across roster replacement',
+    '00213CE0':'keep the scheduled effect recipient across synchronous combatant replacement',
+    '002161D4':'keep the summoner when selecting and issuing additional reinforcements',
+    '001E3C00':'reserve reward eligibility excludes actors already awarded for battle participation',
     '001E1B5C':'native battle target lists, selection, committed effects and target plan lifetime',
     '001E7710':'native battle initiative, turn admission, forced actions and turn display state',
     '001E7A84':'observe the authored Reyvateil interrupt through native turn admission',
@@ -668,6 +803,8 @@ RESOURCE_HOOKS = {f"{LOADER['loader_start']:08X}":'select the installed logical 
     '001DC27C':'retire previous stage environment before rebuilding its source',
     '001DCC88':'publish stage layers, visual floor and decor at completed import',
     '0019F730':'publish native collision field after authored base cells and room overlays are complete',
+    '001964E0':'keep the missing guardian reachable after a recorded one-ring chapel failure',
+    '00196E6C':'resolve the Don Leon school predicate at its level-five dive node',
     '001A6668':'native support under the actor footprint using the resolved collision field',
     '001A3B4C':'native field movement through ordered terrain, actor and room-object contacts',
     '001A6F50':'retire layer covering loop used only by the replaced support query',
@@ -831,8 +968,11 @@ def instrument(folder, output, elf, binding=None, *, runtime=None):
     for owner,*_ in SPRITE_SPANS:
         transformed[owner]=instrument_sprite_capture(files[owner].decode(),owner).encode()
     event_source = instrument_event_loader(transformed[EVENT_VM_OWNER].decode())
+    event_source = instrument_hotaru_admission(event_source)
     transformed[EVENT_VM_OWNER] = instrument_event_vm(event_source).encode()
     collision_image = profiles.validate_elf(resources.bound_elf(elf), PROFILE)
+    transformed[EVENT_VM_OWNER] = instrument_shurelia_school(
+        transformed[EVENT_VM_OWNER].decode(), collision_image).encode()
     transformed[COLLISION_OWNER] = instrument_field_collision(
         transformed[COLLISION_OWNER].decode(), collision_image).encode()
     transformed[FIELD_SUPPORT_OWNER] = instrument_field_support(
@@ -845,6 +985,9 @@ def instrument(folder, output, elf, binding=None, *, runtime=None):
         transformed[owner]=instrument_scene_registry(transformed[owner].decode(), owner).encode()
     owner = ACTOR_INDEX_CALLER[0]
     transformed[owner] = instrument_field_interaction(transformed[owner].decode()).encode()
+    transformed['unit_007B.cpp'] = instrument_rest_talk_completion(transformed['unit_007B.cpp'].decode()).encode()
+    for owner in LEAF_TRANSACTIONS:
+        transformed[owner] = instrument_leaf_wallet(transformed[owner].decode(), owner).encode()
     movement_rules = field_movement.coverage_rules(collision_image)
     for unit in field_movement.SPANS:
         transformed[unit] = field_movement.instrument_unit(transformed[unit].decode(), unit, movement_rules).encode()
@@ -858,6 +1001,11 @@ def instrument(folder, output, elf, binding=None, *, runtime=None):
         transformed[unit] = battle_initiative.instrument(transformed[unit].decode(), unit).encode()
     for unit in battle_admission.SPANS:
         transformed[unit] = battle_admission.instrument(transformed[unit].decode(), unit).encode()
+    for unit in battle_effect_identity.SPANS:
+        transformed[unit] = battle_effect_identity.instrument(transformed[unit].decode(), unit).encode()
+    battle_result_owner = 'unit_0038.cpp'
+    transformed[battle_result_owner] = instrument_battle_result_roster(
+        transformed[battle_result_owner].decode(), collision_image).encode()
     for unit in event_waits.SPANS:
         transformed[unit] = event_waits.instrument_unit(transformed[unit].decode(), unit).encode()
     receipt=dict(format='at1-resource-aot-output-v2',input=actual,

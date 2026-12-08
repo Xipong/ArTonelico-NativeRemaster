@@ -65,6 +65,19 @@ int main() {
     const auto result=f.click(target);
     check(result && std::hypot((*result)[0]-target[0],(*result)[2]-target[2])<0.2,"flat floor roundtrip");
     check(f.ram==kept,"RAM read-only");
+    f.set(2,0,{{31,0,0}});
+    check(f.click(target).has_value(),"an off-ray unknown shape cannot hide the clicked floor");
+    f.set(2,0,{});
+    // Orthographic isometric rooms have a constant, positive clip W.
+    const Matrix isometric{905,226,876,0, 0,1239,-320,0, 905,-226,-876,0,
+                           2048*1024,2048*1024,0,1024};
+    const auto iso_hit=f.click(target,isometric);
+    check(iso_hit && std::hypot((*iso_hit)[0]-target[0],(*iso_hit)[2]-target[2])<0.1,
+          "constant-W field camera selects the displayed floor");
+    auto sideways=perspective;
+    for(unsigned i=0;i<4;++i)std::swap(sideways[i],sideways[8+i]);
+    sideways[12]-=24*512;
+    check(f.click({42,0,24},sideways).has_value(),"horizontal ray along one grid row");
     {
         // A live level may be replaced at exactly the same guest addresses.
         // Published pointers and gameplay queries share the same lifetime.
@@ -117,9 +130,19 @@ int main() {
     check(!f.click(target),"record span out of RAM");
     f.put(f.cell(0,0)+4,cells);
     check(!f.click(target),"record aliases cell table");
-    f.set(4,4,{{0,0,0}});
     f.ram[f.cell(0,0)]=0;
-    check(!f.click({320,0,315}),"beyond radial cap");
+    f.set(1,4,{{0,0,0}});
+    f.set(4,0,{{31,0,0}}); // An unknown shape in a neighboring row is outside this ray.
+    const World far{90,0,325};
+    const auto distant=f.click(far);
+    check(distant && std::hypot((*distant)[0]-far[0],(*distant)[2]-far[2])<0.2,
+          "visible floor beyond four cells is selectable across the room");
+    // At the centre of this downward view both projection equations
+    // constrain X/Z only. Its grid projection is a point, not a line.
+    const Matrix overhead{512,0,0,0,2048,2048,1,1,0,512,0,0,
+                          204800-512*far[0],204800-512*far[2],100,100};
+    const auto below=f.project(overhead,32768,32768,1,start);
+    check(below && *below==far,"straight down ray selects only its own cell");
     check(!f.project(perspective,32768,32768,1.f,{-1,0,0}),"source actor outside map");
     f.put(map+12,0xfffffff8u);
     check(!f.click(target),"cell span out of RAM");

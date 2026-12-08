@@ -14,6 +14,8 @@
 #include <algorithm>
 #include <array>
 #include <optional>
+#include <string_view>
+#include <unordered_map>
 
 namespace ps2::at1_qmap_atlas {
 // The original type-50/51 descriptor owns the flattened quad's resource and
@@ -53,20 +55,46 @@ inline std::optional<Cell> source_cell(const Source &owner) {
     return at1_qmap_records::cell(ram_access_range(owner.row, 14));
 }
 
-// Each authored local record owns its immutable mesh. The geometry watcher
-// covers positions and UVs only; per-frame lighting and material state never
-// make an otherwise unchanged vertex resource dirty.
+// The address registry retains its exact source, lifetime and write watch.
+// Only the immutable mesh allocation is shared across equal authored bytes.
+// A changed record takes a new mesh without rewriting any queued placement.
+template<unsigned Kind>
+inline std::shared_ptr<const scene_source::WorldGeometry> qmap_mesh(
+        std::span<const std::uint8_t> input) {
+    using Key=std::array<std::uint8_t,at1_qmap_records::mesh_bytes(Kind)>;
+    struct Hash {
+        std::size_t operator()(const Key &key) const noexcept {
+            return std::hash<std::string_view>{}({reinterpret_cast<const char *>(key.data()),key.size()});
+        }
+    };
+    static std::unordered_map<Key,std::weak_ptr<const scene_source::WorldGeometry>,Hash> meshes;
+    static std::uint64_t epoch{};
+    static std::size_t until_sweep=128;
+    const auto scene=scene_source::world_epoch.load(std::memory_order_acquire);
+    if(scene!=epoch) {meshes.clear();epoch=scene;until_sweep=128;}
+    Key key;
+    std::ranges::copy(input,key.begin());
+    if(auto it=meshes.find(key);it!=meshes.end())
+        if(auto mesh=it->second.lock())return mesh;
+    auto mesh=std::make_shared<scene_source::WorldGeometry>();
+    at1_qmap_records::decode(*mesh,Kind,input.data());
+    mesh->revision=at1_geometry::world_resources.next_revision();
+    if(!--until_sweep) {
+        std::erase_if(meshes,[](const auto &item){return item.second.expired();});
+        until_sweep=std::max(std::size_t{128},meshes.size());
+    }
+    meshes.insert_or_assign(key,mesh);
+    return mesh;
+}
+
 template<unsigned Kind>
 inline std::shared_ptr<const scene_source::WorldGeometry> world_geometry(unsigned record) {
     static_assert(Kind<5);
-    const auto bytes=at1_qmap_records::mesh_bytes(Kind);
+    constexpr auto bytes=at1_qmap_records::mesh_bytes(Kind);
     if(!field_camera::span(record,bytes))return {};
-    return at1_geometry::world_resources.get(record,bytes,
+    return at1_geometry::world_resources.get_geometry(record,bytes,
         [&]{return std::span<const std::uint8_t>(ram_access_range(record,bytes),bytes);},
-        [](scene_source::WorldGeometry &mesh,std::span<const std::uint8_t> data) {
-            at1_qmap_records::decode(mesh,Kind,data.data());
-            return true;
-        });
+        qmap_mesh<Kind>,Kind+1);
 }
 
 // A location's placement survives its individual source pictures. The RAM

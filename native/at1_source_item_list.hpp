@@ -11,7 +11,7 @@
 // receipt and original setter/selected-ID consumer. Nothing here writes RAM
 // or authorizes an action from a source address alone.
 namespace at1::source_ui::item_list {
-using Ram = std::span<const std::uint8_t>;
+using Ram = SourceRamView;
 using Rect = ps2::at1_pointer::Rect;
 inline int s16(SourceRamView ram, unsigned p) {
     return static_cast<std::int16_t>(ram.u16(p));
@@ -35,19 +35,19 @@ inline bool row_record(SourceRamView ram, unsigned table, unsigned highlight, un
 // Both adapter snapshots expose these source-owned fields. Their binding and
 // category fields deliberately stay outside this shared decoder.
 template<class Snapshot>
-bool read(Ram bytes, unsigned list, Snapshot &s, bool allow_empty=false) {
-    const SourceRamView ram(bytes);
+bool read(Ram ram, unsigned list, Snapshot &s, bool allow_empty=false) {
     if (!ram.range(list,21552+566*2)) return false;
     const auto g=list+16;
     s.mode=s16(ram,list+4); s.count=s16(ram,list+21550);
     if ((s.mode!=3 && s.mode!=4) || s.count<0 || (!allow_empty && s.count==0) || s.count>566) return false;
     const unsigned table=s.mode==3?0x4207b0:0x41f070;
+    // 142CA8 passes descriptor word +16 in a3 and word +8 on the stack.
     const unsigned stride=s.mode==3?4:5, highlight=s.mode==3?46:56;
     if (!ram.range(table,(highlight+10)*48) || ram.u32(g)!=table || ram.u32(g+12)!=10 ||
-        ram.u32(g+16)!=4 || ram.u32(g+20)!=stride || ram.u32(g+24)!=unsigned(s.count) ||
+        ram.u32(g+16)!=6 || ram.u32(g+20)!=stride || ram.u32(g+24)!=unsigned(s.count) ||
         ram.u32(g+28)!=unsigned(s16(ram,list+6)) || ram.u32(g+28)<1 ||
         ram.u32(g+28)>unsigned((20416-2304)/(std::max(s.count,1)*8)) || ram.u32(g+32)!=unsigned(s.mode) ||
-        ram.u32(g+36)!=list+2304 || ram.u32(g+40)!=6 || ram.u32(g+44)!=highlight ||
+        ram.u32(g+36)!=list+2304 || ram.u32(g+40)!=4 || ram.u32(g+44)!=highlight ||
         s16(ram,g+1082)!=s.count || s16(ram,g+1084)!=1 || s16(ram,g+1086)!=0 ||
         s16(ram,g+1090)!=std::min(s.count,10)) return false;
     s.scroll=s16(ram,g+1092); s.selected=s16(ram,g+1088);
@@ -57,8 +57,8 @@ bool read(Ram bytes, unsigned list, Snapshot &s, bool allow_empty=false) {
     s.visible=std::min(10,s.count-s.scroll);
     s.selector_flags=ram.u16(g+1094);
     // A transient/faded list must not retain the settled list's input surface.
-    if (!(s.selector_flags&0x100) || s16(ram,g+2172)!=0 || bytes[g+2185]!=1 ||
-        bytes[g+2212]!=128 || bytes[g+2214]!=0 || s16(ram,g+2252)!=0 ||
+    if (!(s.selector_flags&0x100) || s16(ram,g+2172)!=0 || ram[g+2185]!=1 ||
+        ram[g+2212]!=128 || ram[g+2214]!=0 || s16(ram,g+2252)!=0 ||
         s16(ram,g+2260)!=0 || s16(ram,g+2262)!=0) return false;
     const unsigned x=ram.u32(g+2228), y=ram.u32(g+2232);
     if ((x&15) || (y&15) || x<1728*16 || x>(1728+640)*16 ||
@@ -66,10 +66,10 @@ bool read(Ram bytes, unsigned list, Snapshot &s, bool allow_empty=false) {
     s.layout={table,x,y,ram.u16(list),ram.u16(list+2),ram.u16(list+6),highlight};
     for (int i=0;i<s.visible;++i)
         if (!row_record(ram,table,highlight,i)) return false;
-    if (s.count==0 && !std::all_of(bytes.begin()+g+58,bytes.begin()+g+58+1024,[](auto v){return v==0;})) return false;
+    if (s.count==0 && !std::ranges::all_of(ram.read(g+58,1024),[](auto v){return v==0;})) return false;
     const auto count = static_cast<unsigned>(s.count);
-    s.records = {bytes.subspan(list + 20416, 2 * count), bytes.subspan(g + 58, count),
-                 bytes.subspan(list + 21552, 2 * count), bytes.subspan(list + 2304, count * 8 * ram.u32(g + 28))};
+    s.records = {ram.read(list + 20416, 2 * count), ram.read(g + 58, count),
+                 ram.read(list + 21552, 2 * count), ram.read(list + 2304, count * 8 * ram.u32(g + 28))};
     return true;
 }
 
@@ -80,8 +80,7 @@ bool same_state(const Snapshot &a, const Snapshot &b) {
 }
 
 template<class Snapshot>
-bool rectangle(Ram bytes, const Snapshot &s, unsigned row, Rect &out) {
-    const SourceRamView ram(bytes);
+bool rectangle(Ram ram, const Snapshot &s, unsigned row, Rect &out) {
     if (row>=unsigned(s.visible) || !row_record(ram,s.layout[0],s.layout[6],row)) return false;
     const auto a=s.layout[0]+(s.layout[6]+row)*48;
     const int x=int(s.layout[1]/16)-1728+s16(ram,a+4);
@@ -95,16 +94,15 @@ bool rectangle(Ram bytes, const Snapshot &s, unsigned row, Rect &out) {
 // source list records only predict the other visible rows after this witness;
 // they do not substitute for an emitted selected highlight.
 template<class Snapshot>
-bool rendered_row(Ram bytes, const Snapshot &s, unsigned widget, unsigned pc,
+bool rendered_row(Ram ram, const Snapshot &s, unsigned widget, unsigned pc,
                   unsigned stack, unsigned sprite, unsigned &row, Rect &rect) {
-    const SourceRamView ram(bytes);
     if (pc!=0x117e68 || !ram.range(stack,2288) ||
         ram.u32(stack+2216)!=0x1163f4 || ram.u32(stack+2232)!=widget ||
         ram.u32(stack+2256)!=0x1425fc) return false;
     const auto first=s.layout[0]+s.layout[6]*48;
     if (sprite<first || (sprite-first)%48) return false;
     row=(sprite-first)/48;
-    if (!rectangle(bytes,s,row,rect) || s16(ram,sprite+8)!=0) return false;
+    if (!rectangle(ram,s,row,rect) || s16(ram,sprite+8)!=0) return false;
     const auto primitive=stack+1696;
     if (ram.u32(primitive+24)!=ram.u32(sprite) || ram.u32(primitive+8)!=273*16 ||
         (ram.u32(primitive+28)&7)!=5 || s16(ram,primitive+20)!=0) return false;

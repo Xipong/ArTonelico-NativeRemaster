@@ -4,7 +4,7 @@
 
 namespace ps2::at1_shop_pointer {
 namespace {
-using Ram = std::span<const std::uint8_t>;
+using Ram = SourceRamView;
 bool fits(Ram r, std::uint32_t p, std::uint32_t n) { return p <= r.size() && n <= r.size()-p; }
 unsigned u16(Ram r, unsigned p) { return r[p] | (unsigned(r[p+1])<<8); }
 int s16(Ram r, unsigned p) { return static_cast<std::int16_t>(u16(r,p)); }
@@ -47,8 +47,8 @@ bool state(Ram ram, Binding b, LiveList &s) {
       if(s16(ram,a+12)!=11 || s16(ram,a+4)!=0 || s16(ram,a+6)!=24+54*i ||
          u32(ram,a)!=0x411570 || u32(ram,a+16)!=271 || u32(ram,a+20)!=44)return false;}
     const auto count = static_cast<unsigned>(s.count);
-    s.records = {ram.subspan(o + 63376, 2 * count), ram.subspan(g + 58, count), {},
-                 ram.subspan(g + 2288, 104 * count)};
+    s.records = {ram.read(o + 63376, 2 * count), ram.read(g + 58, count), {},
+                 ram.read(g + 2288, 104 * count)};
     return true;
 }
 bool same_header(const ListState &a,const ListState &b) {
@@ -217,7 +217,7 @@ bool quantity_state(Ram r,Binding b,QuantitySnapshot &s) {
      u16(r,a+12)!=(i==1?11:i==4?0:3)||u32(r,a)!=(i==1?0x411570u:0x412454u))return false;
  }
  if(u32(r,0x4284c0+16)!=103||u32(r,0x4284c0+20)!=34||u32(r,0x428640))return false;
- s.binding=b;std::copy_n(r.begin()+q,88,s.widget.begin());
+ s.binding=b;std::ranges::copy(r.read(q,88),s.widget.begin());
  s.item={u16(r,o+1044),u16(r,o+3312),u16(r,o+70750)};
  if(s.item[0]>=566||s.item[2]<1||s.item[2]>566||s.item[1]>=s.item[2]||u16(r,o+63376+s.item[1]*2)!=s.item[0])return false;
  const int x=s16(r,q+4),y=s16(r,q+6);
@@ -279,14 +279,21 @@ bool confirmation_state(Ram r,Binding b,ConfirmationSnapshot&s){
  if(s.item[0]>=566||s.item[2]<1||s.item[2]>566||s.item[1]>=s.item[2]||u16(r,o+63376+2*s.item[1])!=s.item[0])return false;}
  for(unsigned i=0;i<2;++i){s.enabled[i]=r[sel+i];s.results[i]=u16(r,o+2192+2*i);if((s.enabled[i]&~3)||s.results[i]>1)return false;}
  if(s.results[0]==s.results[1])return false;
- std::copy_n(r.begin()+o+2128,16,s.labels.begin());if(b.phase!=1)std::copy_n(r.begin()+o+73360,88,s.quantity.begin());
+ std::ranges::copy(r.read(o+2128,16),s.labels.begin());if(b.phase!=1)std::ranges::copy(r.read(o+73360,88),s.quantity.begin());
  return true;
 }
 bool confirmation_identity(const ConfirmationSnapshot&a,const ConfirmationSnapshot&b){
- return a.binding==b.binding&&a.selected==b.selected&&a.selector_flags==b.selector_flags&&a.selector_status==b.selector_status&&a.enabled==b.enabled&&a.results==b.results&&a.quantity==b.quantity&&a.labels==b.labels&&a.item==b.item&&a.layout==b.layout;
+ return a.binding==b.binding&&a.selector_flags==b.selector_flags&&a.selector_status==b.selector_status&&a.enabled==b.enabled&&a.results==b.results&&a.quantity==b.quantity&&a.labels==b.labels&&a.item==b.item&&a.layout==b.layout;
 }
 }
-bool confirmation_matches(Ram r,const ConfirmationSnapshot&p,int selected){ConfirmationSnapshot s{},e=p;e.selected=selected;return confirmation_state(r,p.binding,s)&&confirmation_identity(e,s);}
+bool confirmation_matches(Ram ram, const ConfirmationSnapshot &image, int selected) {
+    ConfirmationSnapshot now{};
+    return confirmation_state(ram, image.binding, now) && now.selected == selected && confirmation_identity(image, now);
+}
+bool confirmation_rows_match(Ram ram, const ConfirmationSnapshot &image) {
+    ConfirmationSnapshot now{};
+    return confirmation_state(ram, image.binding, now) && confirmation_identity(image, now);
+}
 bool same_confirmation(const ConfirmationSnapshot&a,const ConfirmationSnapshot&b){
  if(!confirmation_identity(a,b)||!same_view(a.viewport,b.viewport))return false;
  for(unsigned i=0;i<2;++i){auto&x=a.rows[i];auto&y=b.rows[i];if(x.left!=y.left||x.right!=y.right||x.top!=y.top||x.bottom!=y.bottom)return false;}return true;
@@ -315,7 +322,7 @@ bool ConfirmationBridge::finish(Ram r,unsigned sp,unsigned object,ConfirmationSn
  out=staged_;return true;
 }
 int ConfirmationBridge::hit(Ram r,const ConfirmationSnapshot&p,double x,double y,std::uint64_t revision)const{
- if(!supported_||revision!=p.viewport.revision||!viewport(p.viewport)||!std::isfinite(x)||!std::isfinite(y)||!confirmation_matches(r,p,p.selected))return -1;
+ if(!supported_||revision!=p.viewport.revision||!viewport(p.viewport)||!std::isfinite(x)||!std::isfinite(y)||!confirmation_rows_match(r,p))return -1;
  const auto point=::at1::ui_coordinates::source::to_logical(p.viewport,{x,y});x=point.x;y=point.y;
  int hit=-1;for(int i=0;i<2;++i){auto a=p.rows[i];if(x>=a.left&&x<a.right&&y>=a.top&&y<a.bottom){if(hit>=0)return -1;hit=i;}}
  return hit>=0&&(p.enabled[hit]&1)?hit:-1;

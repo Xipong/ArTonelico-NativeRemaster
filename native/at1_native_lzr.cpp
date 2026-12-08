@@ -48,16 +48,8 @@ bool decode_tokens(Cpu &c) noexcept {
         if (c.r[reg].d[0] != c.r[reg].w[0]) return false;
     // Batch planning is speculative. Use the existing exact load/store engine
     // when an operand is pending rather than materializing it out of order.
-    const std::deque<deferred_ram::Write> *pending = nullptr;
-    if (deferred_ram::pending.load(std::memory_order_relaxed)) [[unlikely]] {
-        pending = deferred_ram::writes.get();
-        if (!pending || pending->empty()) return false;
-    }
-    const auto available = [&](std::uint32_t at, std::uint64_t size) {
-        return !pending || !deferred_ram::bounds.intersects(at,size) ||
-            std::none_of(pending->begin(), pending->end(), [&](const auto &write) {
-                return overlap(at, size, write.at, write.bytes);
-            });
+    const auto available = [](std::uint32_t at, std::size_t size) {
+        return ram_uncontended_span(at,size).size()==size;
     };
     if (!available(0x1037bc, 0x308) || !available(source, 16) || !available(descriptor, 24))
         return false;

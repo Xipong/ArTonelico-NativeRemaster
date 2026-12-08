@@ -636,16 +636,16 @@ void clip_guardband(float x,float w,bool rejected,float near=.125f) {
     check(ld32(micro+8)==unsigned(rejected),"native HiP Clip tracks external flags");
     if(!rejected) {
         const auto pose=hip_pose::clip_transforms(micro-16);
-        const auto original=pose->rows[0];
+        const auto original=pose->at(0);
         auto moved=original;
         moved.world[3][0]=20000.f;
-        check(pose->replace(0,moved),"Clip visibility test changes authored pose");
-        pose->publish();
+        auto rows=pose->materialize();rows[0]=moved;
+        pose->publish(std::make_shared<const hip_pose::ExactClipPose>(rows));
         hip_pose::update_visibility(state,c.fcr31);
         check(ld32(micro+8)==1 && hip_pose::read<scene_source::Matrix>(micro+16)==original.world,
               "visibility consumes the changed native pose with the same source matrices");
-        check(pose->replace(0,original),"Clip visibility test restores the authored pose");
-        pose->publish();
+        rows[0]=original;
+        pose->publish(std::make_shared<const hip_pose::ExactClipPose>(std::move(rows)));
         hip_pose::update_visibility(state,c.fcr31);
         check(ld32(micro+8)==0,"restored native pose reopens visibility");
     }
@@ -700,7 +700,7 @@ void compare_pose(unsigned joint_count) {
     check(!std::memcmp(g_ram+comparison,authored.data(),bytes),"Hrchy leaves source Clip data intact");
     for (unsigned i=0;i<joint_count;++i)
         for (unsigned type=0;type<2;++type) {
-            const auto &actual=type==0 ? pose->rows[i].world : pose->rows[i].normal;
+            const auto &actual=type==0 ? pose->at(i).world : pose->at(i).normal;
             for (unsigned col=0;col<4;++col)
                 for (unsigned row=0;row<4;++row) {
                     const auto reference=expected[2*i+type][col][row];
@@ -710,6 +710,65 @@ void compare_pose(unsigned joint_count) {
                 }
         }
     st32(pose_state+4,actual_address);
+}
+// Exercise two source roots, a leaf, and a Clip row absent from Hrchy.
+void check_demanded_pose_paths() {
+    using namespace hip_pose;
+    at1_geometry::world_resources.clear();
+    constexpr unsigned hierarchy=0x1930000,joints=0x1931000,clip=0x1932000,vis=0x1933000;
+    constexpr unsigned bounds=0x1934000,camera=0x1935000,count=4;
+    store(hierarchy,joints);store(hierarchy+4,clip);store(hierarchy+8,0u);
+    store(joints+12,count);store(clip+12,count+1);
+    for(unsigned i=0;i<count+1;++i) {
+        const auto row=clip+block_header+i*clip_stride;
+        store(row+16,identity);store(row+80,identity);
+        store(bounds+i*32,Vector{2044,2044,0,1});store(bounds+i*32+16,Vector{2052,2052,0,1});
+        if(i==count)continue;
+        const auto local=joints+block_header+i*joint_stride;
+        store(local,Vector{float(i+1),0,0,1});store(local+16,Vector{});store(local+32,Vector{1,1,1,0});
+        store(local+52,i==0 ? 2u : i==3 ? 1u : ~0u);
+    }
+    store(vis,count+1);store(vis+4,bounds);store(vis+8,clip+block_header);store(vis+12,camera);
+    store(camera,identity);store(camera+224,Vector{1,1,1,1024});
+    update_hierarchy(hierarchy,0);
+    const auto pose=clip_transforms(clip);
+    const auto retained=pose->exact;
+    check(pose->source_cache.joints.empty(),"publishing Hrchy evaluated an undemanded source joint");
+    JointPathCache reader;
+    check(retained->at(0,reader).world[3][0]==4 && reader.joints[2].revision &&
+          !reader.joints[1].revision && !reader.joints[3].revision && pose->source_cache.joints.empty(),
+          "a retained exact-pose reader composed an unrelated branch or populated the EE cache");
+    check(pose->at(1).world[3][0]==2 && !pose->source_cache.joints[0].revision,
+          "an EE attachment query composed an unrequested sibling");
+    Word fcr=0;update_visibility(vis,fcr);
+    for(unsigned i=0;i<count+1;++i)check(ld32(clip+24+i*clip_stride)==0,"visible source flag");
+    pose->source_cache={};
+    auto &channels=joint_channels(joints);
+    auto changed=channels.rows[2].local;changed.translation[0]=9000;channels.replace(2,changed);
+    update_hierarchy(hierarchy,0);
+    const auto next=pose->exact;
+    check(pose->source_cache.joints.empty() && next->joint_revision(0)!=retained->joint_revision(0) &&
+          next->joint_revision(1)==retained->joint_revision(1),"root author invalidated the sibling branch");
+    st32(clip+24+3*clip_stride,~0u);at1_geometry::world_resource_written(clip+24+3*clip_stride,4);
+    update_visibility(vis,fcr);
+    check(ld32(clip+24)==1 && ld32(clip+24+2*clip_stride)==1 && ld32(clip+24+3*clip_stride)==0 &&
+          !pose->source_cache.joints[1].revision && !pose->source_cache.joints[3].revision,
+          "Clip failed to restore an external flag without recomputing unchanged branches");
+    check(retained->at(0,reader).world[3][0]==4 && next->at(0,reader).world[3][0]==9001,
+          "an out-of-order exact reader lost the old root");
+    // The next source topology disconnects the former parent. Its old rows
+    // remain the last values written by Hrchy and survive subsequent authors.
+    store(joints+block_header+2*joint_stride+52,2u);store(joints+8,64u);
+    at1_geometry::world_resource_written(joints+8,4);
+    update_hierarchy(hierarchy,0);
+    const auto disconnected=pose->exact;
+    check(disconnected->at(0,reader).world[3][0]==9001 && disconnected->at(2,reader).world[3][0]==9000 &&
+          disconnected->at(count,reader).world==identity,"topology replacement lost an unreachable Clip row");
+    auto sibling=channels.rows[1].local;sibling.translation[0]=16;channels.replace(1,sibling);
+    update_hierarchy(hierarchy,0);
+    check(pose->at(3).world[3][0]==20 && pose->at(0).world[3][0]==9001 &&
+          disconnected->at(3,reader).world[3][0]==6,"a later author rewrote an old pose or its disconnected rows");
+    at1_geometry::world_resources.clear();
 }
 void check_hierarchy_and_attachment() {
     using hip_pose::store;
@@ -744,19 +803,19 @@ void check_hierarchy_and_attachment() {
     const auto stable=pose->revision;
     hip_pose::update_hierarchy_node(hrchy_node);
     check(pose->revision==stable,"unchanged hierarchy leaves its pose stable");
-    const auto child=pose->rows[0].world, independent=pose->rows[1].world, root=pose->rows[2].world;
+    const auto child=pose->at(0).world, independent=pose->at(1).world, root=pose->at(2).world;
     const auto source_before=hip_pose::read<Matrix>(pose_clips+32);
     const auto &channels=hip_pose::joint_channels(pose_joints);
     auto changed=channels.rows[2].local;
     changed.translation={10.f,20.f,30.f,1.f};
     channels.replace(2,changed);
     hip_pose::update_hierarchy_node(hrchy_node);
-    check(child!=pose->rows[0].world && independent==pose->rows[1].world && root!=pose->rows[2].world,
+    check(child!=pose->at(0).world && independent==pose->at(1).world && root!=pose->at(2).world,
           "a changed root updates exactly its branch");
     check(hip_pose::read<Matrix>(pose_clips+32)==source_before,"a change does not write Clip matrices into RAM");
 
-    const auto expected_world=pose->rows[0].world;
-    const auto expected_normal=pose->rows[0].normal;
+    const auto expected_world=pose->at(0).world;
+    const auto expected_normal=pose->at(0).normal;
     state::Writer checkpoint;
     hip_pose::clip_state(checkpoint);
     state::Writer joint_checkpoint;
@@ -777,19 +836,19 @@ void check_hierarchy_and_attachment() {
     bool refused=false;
     try { hip_pose::clip_state(truncated); }
     catch(const std::runtime_error &) { refused=true; }
-    check(refused && hip_pose::clip_transforms(pose_clips)->rows[0].world==source_before,
+    check(refused && hip_pose::clip_transforms(pose_clips)->at(0).world==source_before,
           "truncated Clip state leaves the source pose intact");
     state::Reader restored(checkpoint.out.data(),checkpoint.out.size());
     hip_pose::clip_state(restored);
     const auto live_pose=hip_pose::clip_transforms(pose_clips);
-    check(live_pose->rows[0].world==expected_world && live_pose->rows[0].normal==expected_normal,
+    check(live_pose->at(0).world==expected_world && live_pose->at(0).normal==expected_normal,
           "Clip restores its last published pose before another hierarchy update");
 
     constexpr auto graph=pose_parent+128, descriptor=graph+64, position=descriptor+64, reference_clip=pose_clips+8192;
     store(reference_clip+12,count);
     for(unsigned i=0;i<count;++i) {
         store(reference_clip+28+144*i,(i+1)*19);
-        store(reference_clip+32+144*i,live_pose->rows[i].world);
+        store(reference_clip+32+144*i,live_pose->at(i).world);
         store(pose_clips+28+144*i,(i+1)*19);
     }
     constexpr unsigned blend=pose_parent+512, bind=blend+32, result=bind+256, indices=result+256;
@@ -896,7 +955,7 @@ void check_hierarchy_and_attachment() {
     check(hip_pose::joint_channels(pose_joints).rows[2].local.translation==authored_joint.translation,
           "reused Joint storage starts from the new resource");
     at1_geometry::world_resources.release(pose_clips,16+144*count);
-    check(hip_pose::clip_transforms(pose_clips)->rows[0].world==source_before,
+    check(hip_pose::clip_transforms(pose_clips)->at(0).world==source_before,
           "reused Clip storage starts from the new resource");
 }
 
@@ -997,7 +1056,7 @@ void check_visual_animation_owner() {
     const auto transforms=hip_pose::clip_transforms(pose_clips);
     check(bool(transforms->animation),"hierarchy publishes its authored visual owner");
     const auto source_local=hip_pose::joint_channels(pose_joints).rows[0].local;
-    const auto source_world=transforms->rows[0].world;
+    const auto source_world=transforms->at(0).world;
     constexpr unsigned output=pose_parent+512,inverse=output+64;
     auto inverse_matrix=hip_pose::identity;inverse_matrix[3][0]=2;
     store(inverse,inverse_matrix);hip_pose::update_blend_matrix(output,pose_clips,0,inverse);
@@ -1018,7 +1077,7 @@ void check_visual_animation_owner() {
           "visual skin anchor preserves authored EE arithmetic exactly");
     check(std::equal(before.begin(),before.end(),g_ram) &&
           hip_pose::joint_channels(pose_joints).rows[0].local.translation==source_local.translation &&
-          transforms->rows[0].world==source_world,"render evaluation changed EE animation state");
+          transforms->at(0).world==source_world,"render evaluation changed EE animation state");
     visual_cycles=2*kEeClock/60;hip_pose::sample_animation(frames_state,2);hip_pose::update_hierarchy(pose_state,0);
     // Keep the old model resource: an omitted raster author must not stop
     // the hierarchy or its weighted palette from receiving numeric updates.
@@ -1072,6 +1131,33 @@ void check_visual_animation_owner() {
               "a repeated render timestamp kept the preceding author publication");
     near_pose(visual_state::evaluate(idle,1'008'333'333).model[3][0],9.f,
               "same-time procedural authors lost the preceding distinct channel key");
+    const auto saved_epoch=scene_source::visual_epoch;
+    ++scene_source::visual_epoch;
+    hip_pose::update_hierarchy(pose_state,pose_parent);
+    const auto reset_pose=hip_pose::clip_transforms(pose_clips);
+    check(reset_pose->animation_time==hip_pose::visual_time(),
+          "a stationary hierarchy retained a binding from an earlier visual epoch");
+    near_pose(visual_state::evaluate(idle,1'016'666'666).model[3][0],0.f,
+              "an old draw acquired the root from a new timeline");
+    scene_source::WorldDraw after_reset;after_reset.animation=reset_pose->animation;
+    local.translation[0]=12;procedural.replace(0,local);
+    visual_cycles=62*(kEeClock/60);hip_pose::update_hierarchy(pose_state,pose_parent);
+    visual_cycles=0;hip_pose::update_hierarchy(pose_state,pose_parent);
+    check(reset_pose->animation_time==hip_pose::visual_time(),"unchanged hierarchy lost the rewound clock");
+    near_pose(visual_state::evaluate(after_reset,1'016'666'666).model[3][0],18.f,
+              "a same-epoch rewind replaced an older draw's captured root");
+    const auto &hierarchy=hip_pose::owner<hip_pose::Hierarchy>(pose_state,16);
+    const auto held_locals=hierarchy.local_channels;
+    root[3][0]=20;store(pose_parent,root);
+    visual_cycles=kEeClock/60;hip_pose::update_hierarchy(pose_state,pose_parent);
+    check(hierarchy.local_channels==held_locals && reset_pose->at(0).world[3][0]==32.f,
+          "a parent-only pose recopied its local joints or missed the world transform");
+    local.translation[0]=3;procedural.replace(0,local);
+    hip_pose::update_hierarchy(pose_state,pose_parent);
+    check(hierarchy.local_channels!=held_locals && held_locals->at(0).translation[0]==12.f &&
+          reset_pose->at(0).world[3][0]==23.f,
+          "a joint edit replaced an older publication's local values");
+    scene_source::visual_epoch=saved_epoch;
     at1_geometry::world_resources.clear();
     visual_cycles=0;
 }
@@ -1302,6 +1388,15 @@ void check_ordered_model(const std::vector<std::uint8_t> &asset,bool retail) {
     if(retail)check_model_bounds_loader(shape);
     check(rebuild_heap_cursor==rebuild_heap && ld32(rebuild_shape_link)+16==shape,
           "native model admission changed the original Shape link or allocated guest memory");
+    // The order owner already decoded the vertices. Reordering the retained
+    // mesh must not join a pending RAM write to its old vertex storage.
+    const auto vertex=hip_scene::ordered_shapes.at(shape).parts.at(0).sections.at(0).descriptor+16;
+    const auto vertex_word=ld32(vertex);
+    bool observed_vertex=false;
+    defer_ram_write(vertex,4,[&](std::uint8_t *out) {
+        std::memcpy(out,&vertex_word,4);
+        observed_vertex=true;
+    });
     const auto initial=publish(shape);
     auto &materials=hip_scene::part_materials(*initial,shape_state);
     check(initial->sections.size()==1 && !materials.get(0,initial->sections.front().address),
@@ -1331,24 +1426,43 @@ void check_ordered_model(const std::vector<std::uint8_t> &asset,bool retail) {
         check(vertices==(retail ? 234u : 12u),"ordered model lost authored vertices");
     };
     compare(*expected.front(),*initial,0);
+    const auto &initial_plan=initial->uv_plan(hip_scene::UvMode::animated,true);
     bool order_changed=false;
     const auto bounds=fixture_bounds(object);
     for(unsigned phase=0;phase<cameras.size();++phase) {
         const auto depth=std::bit_cast<hip_scene::DepthRow>(cameras[phase]);
         hip_scene::update_model_order(object,bounds,depth);
+        const auto &owner=hip_scene::ordered_shapes.at(shape);
+        const auto previous=owner.parts.front().applied_projection;
+        Cpu cache{};cache.r[4].w[0]=shape_state;cache.r[31].w[0]=0x3384a4;cache.budget=2000;
+        hip_scene::author_part(cache);hip_scene::cached_prepare(cache);
+        check(owner.parts.front().applied_projection==previous && !owner.projection && !owner.scale,
+              "Shape registration observed pending depth order before selection");
         const auto ordered=hip_scene::prepare_part(shape_state,0);
         order_changed|=ordered!=initial;
+        check(&ordered->uv_plan(hip_scene::UvMode::animated,true)==&initial_plan,
+              "depth-only revision recreated the Bank8 producer layout");
         compare(*expected[phase+1],*ordered,phase+1);
         hip_scene::update_model_order(object,bounds,depth);
         check(hip_scene::prepare_part(shape_state,0)==ordered,"unchanged logical order prepared a new mesh");
     }
     check(order_changed,"camera witness left the authored triangle order unchanged");
+    check(!observed_vertex && ld32(vertex)==vertex_word && observed_vertex,
+          "HiP reordered a resident vertex by observing its source RAM again");
+    // Saving a skipped camera update must keep its exact range without
+    // rebuilding any mesh or observing more vertex words.
+    const auto &owner=hip_scene::ordered_shapes.at(shape);
+    const auto last=owner.parts.front().applied_projection;
+    hip_scene::update_model_order(object,bounds,std::bit_cast<hip_scene::DepthRow>(cameras.front()));
+    check(!owner.projection,"an undrawn camera already projected the source bounds");
     state::Writer checkpoint;
     hip_scene::source_state(checkpoint);
+    check(owner.projection && !owner.scale && owner.parts.front().applied_projection==last,
+          "checkpoint ordered triangles while serializing their source depth range");
     hip_scene::reset_source(false);
     state::Reader restored(checkpoint.out.data(),checkpoint.out.size());
     hip_scene::source_state(restored);
-    compare(*expected.back(),*hip_scene::prepare_part(shape_state,0),unsigned(cameras.size()));
+    compare(*expected[1],*hip_scene::prepare_part(shape_state,0),1);
     invoke(hip_scene::retire_model_order);
     check(!ld32(object+96),"released model kept its gameplay activation");
     invoke(hip_scene::admit_model_order);
@@ -1980,6 +2094,7 @@ int main(int argc,char**argv) { try {
     }
     check_visual_uv_owner();
     check_appearance_authors();
+    check_demanded_pose_paths();
     check_hierarchy_and_attachment();
     check_keyed_animation();
     check_visual_animation_owner();

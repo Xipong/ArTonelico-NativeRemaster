@@ -16,15 +16,13 @@ struct SurfaceImage {
     ::at1::display_resources::Lease resources;
     ::at1::display_resources::SurfaceId target;
     unsigned width{},height{};
-    std::shared_ptr<const std::vector<std::uint32_t>> pixels;
     bool surround{};
-    ::at1::display_resources::RasterLease raster{};
     ::at1::display_resources::RasterGrid grid{::at1::display_resources::RasterGrid::physical};
-    std::shared_ptr<const ::at1::display_resources::BackdropSnapshot> pending{};
+    std::shared_ptr<const ::at1::display_resources::BackdropSnapshot> source;
     bool valid() const noexcept {
         return resources && target && (target==resources->colors[0] || target==resources->colors[1]) &&
             width==resources->spec.width && height==resources->spec.height &&
-            (pending ? !pixels && !raster : raster ? !pixels : pixels && pixels->size()==std::size_t(width)*height);
+            source && source->complete();
     }
 };
 using SurfaceSubmit=bool (*)(Cpu &,const SurfaceImage &);
@@ -32,55 +30,36 @@ inline std::atomic<SurfaceSubmit> surface_submit{};
 using BandSubmit=bool (*)(const ::at1::display_resources::BandImage &);
 inline std::atomic<BandSubmit> band_submit{};
 
-// A changed bank or a write between capture spans still produces guest tiles,
-// but those mixed versions cannot name a single raster for the menu fade.
-struct BackdropCapture {
-    ::at1::display_resources::Lease resources;
-    ::at1::display_resources::RasterLease raster;
-    std::shared_ptr<const ::at1::display_resources::CapturePixels> tiles;
-    unsigned base{},next{};
-    bool menu_density{};
-    ram_revision::Proof contents{};
-    std::array<std::array<ram_revision::Proof,height/band_height>,2> band_contents{};
+using Snapshot=::at1::display_resources::BackdropSnapshot;
+using SnapshotLease=std::shared_ptr<const Snapshot>;
 
-    void append(const ::at1::display_resources::CaptureSpan &span,unsigned buffer,
-                const ::at1::display_resources::CapturedTiles &capture,bool menu) {
-        if(!span.first_tile)*this={span.resources,capture.raster,capture.storage,buffer,0,menu};
-        if(!capture.raster || !tiles || resources!=span.resources || base!=buffer || raster!=capture.raster ||
-           tiles!=capture.storage || next!=span.first_tile || capture.offset!=next*tile_bytes ||
-           capture.length!=span.count*tile_bytes) {
-            *this={};
-            return;
-        }
-        menu_density=menu_density && menu;
-        next+=span.count;
-    }
-};
-inline BackdropCapture backdrop_capture,previous_capture;
-// Producer-side provenance of the current bank. A subscribed revision is
-// checked before each logical capture write and stamped after that write.
-// Thus neither writes between spans nor later CPU/DMA edits can be hidden
-// by restamping the completed frame. An ambiguous epoch/owner falls back
-// to the existing byte observer, never to an unrelated raster.
+// The EE publishes capture provenance when the source writes its bank. A
+// later RAM read can materialize bytes without changing display ownership.
 struct PendingBackdrop {
-    using Snapshot=::at1::display_resources::BackdropSnapshot;
     ::at1::display_resources::Lease resources;
     std::shared_ptr<Snapshot> snapshot;
     unsigned base{};
     std::uint64_t revision{};
-    bool menu{};
-    bool unchanged(const ::at1::display_resources::Lease &lease,unsigned buffer) const {
-        return snapshot && lease && resources==lease && base==buffer && revision &&
-            lease->epoch==scene_source::world_epoch.load(std::memory_order_acquire) &&
-            ram_revision::stamp(base+current_offset,rgb_bytes,false)==revision;
+    bool menu{},pristine{};
+    SnapshotLease candidate(const ::at1::display_resources::Lease &lease,unsigned buffer) const {
+        if(!snapshot || !snapshot->complete() || !lease || resources!=lease || base!=buffer ||
+           lease->epoch!=scene_source::world_epoch.load(std::memory_order_acquire))return {};
+        return snapshot;
+    }
+    SnapshotLease image(const ::at1::display_resources::Lease &lease,unsigned buffer) const {
+        return pristine && revision && ram_revision::stamp(base+current_offset,rgb_bytes,false)==revision ?
+               candidate(lease,buffer) : nullptr;
     }
     void before(const ::at1::display_resources::CaptureSpan &span,unsigned buffer,bool density) {
         if(!span.first_tile) {
             *this={span.resources,std::make_shared<Snapshot>(),buffer,
-                   ram_revision::stamp(buffer+current_offset,rgb_bytes,true),density};
-        } else if(!unchanged(span.resources,buffer)) {
+                   ram_revision::stamp(buffer+current_offset,rgb_bytes,true),density,true};
+        } else if(resources!=span.resources || base!=buffer) {
             *this={};
-        } else menu=menu && density;
+        } else {
+            pristine=pristine && revision && ram_revision::stamp(base+current_offset,rgb_bytes,false)==revision;
+            menu=menu && density;
+        }
     }
     void after(const ::at1::display_resources::CaptureSpan &span,
                const std::shared_ptr<const ::at1::display_resources::CaptureReceipt> &receipt) {
@@ -88,79 +67,54 @@ struct PendingBackdrop {
         if(!snapshot->append(span.first_tile,span.count,receipt)) {*this={};return;}
         revision=ram_revision::stamp(base+current_offset,rgb_bytes,false);
     }
-    std::shared_ptr<const Snapshot> image(const ::at1::display_resources::Lease &lease,unsigned buffer) const {
-        return unchanged(lease,buffer) && snapshot->complete() ? snapshot : nullptr;
+};
+inline PendingBackdrop pending_backdrop,previous_capture;
+inline void end_current_capture() {
+    if(pending_backdrop.snapshot && pending_backdrop.snapshot->complete())
+        previous_capture=std::move(pending_backdrop);
+    pending_backdrop={};
+}
+struct BankView {
+    ram_revision::Proof proof;
+    std::array<SnapshotLease,2> candidates{};
+    SnapshotLease image;
+    SnapshotLease read(unsigned address,unsigned bytes,unsigned offset,std::array<SnapshotLease,2> owners) {
+        if(owners!=candidates) {proof={};candidates=std::move(owners);}
+        proof.check(address,bytes,[&] {
+            auto logical=snapshot_deferred_ram_region(address,bytes);
+            OwnedRamSnapshot value=logical ? std::move(*logical) :
+                OwnedRamSnapshot(std::span(ram_access_range(address,bytes),bytes));
+            image=std::make_shared<Snapshot>(std::move(value),offset,candidates);
+            return true;
+        });
+        return image;
     }
 };
-inline PendingBackdrop pending_backdrop;
-// Menu teardown retires author-side provenance, not already issued guest
-// writes. A later overlapping CPU read still gets the original bytes, but a
-// late materializer cannot resurrect the abandoned backdrop binding.
-inline std::uint64_t capture_publication_epoch=1;
-inline std::uint64_t capture_ram_frontier{};
+inline BankView current_view;
+inline std::array<std::array<BankView,height/band_height>,2> band_views;
 
-
-// 1348D0 copies current into old before starting another capture. Artwork
-// packing can also replace current. Either bank may then be edited by the EE.
-// The deferred RAM materializer invokes this inner transition in source
-// order. Ordinary callers must first observe the older pending writes.
-inline void finish_current_capture() {
-    if(backdrop_capture.raster && backdrop_capture.next==tile_count)
-        previous_capture=std::move(backdrop_capture);
-    backdrop_capture={};
+inline SnapshotLease surface_view(const ::at1::display_resources::Lease &resources,unsigned base) {
+    if(auto image=pending_backdrop.image(resources,base))return image;
+    return current_view.read(base+current_offset,rgb_bytes,0,{pending_backdrop.candidate(resources,base),{}});
 }
-inline void end_current_capture() {
-    pending_backdrop={};
-    // Freeze provenance only through the last capture that can update it.
-    // Packing still observes its actual RGBA source, not a later unrelated
-    // GPU write or pending captures from a retired menu.
-    ram_observe_through(capture_ram_frontier);
-    capture_ram_frontier=0;
-    finish_current_capture();
-}
-inline ::at1::display_resources::RasterLease captured_band(const ::at1::display_resources::Lease &resources,
-        unsigned base,unsigned band,bool old,std::shared_ptr<const ::at1::display_resources::CapturePixels> *tiles=nullptr) {
-    constexpr auto extent=width*band_height*3;
-    const auto offset=old ? old_offset : current_offset;
-    if(band>=height/band_height || base>kRamSize-offset-rgb_bytes)return {};
-    const auto address=base+offset+band*extent;
-    // The old bank may be read while a capture into the current bank is
-    // pending. Observe this band only; lack of a known raster falls back to
-    // the same guest-grid bytes instead of joining another bank's writer.
-    ram_observe(address,extent);
-    for(auto *capture:{&backdrop_capture,&previous_capture}) {
-        if(!resources || capture->resources!=resources || capture->base!=base || capture->next!=tile_count)continue;
-        if(capture->band_contents[unsigned(old)][band].check(address,extent,[&] {
-            const auto bytes=capture->tiles->read();
-            return bytes.size()==rgb_bytes && !std::memcmp(bytes.data()+band*extent,ram_access_range(address,extent),extent);
-        })) {
-            if(tiles)*tiles=capture->tiles;
-            return capture->raster;
-        }
+inline SnapshotLease band_view(const ::at1::display_resources::Lease &resources,unsigned base,
+                               unsigned band,bool old,bool physical) {
+    if(!old) {
+        if(auto image=pending_backdrop.image(resources,base))return image;
+        // Physical density is only valid if the *entire* current bank
+        // still describes the captured raster, even for one unchanged band.
+        if(physical)return surface_view(resources,base);
     }
-    return {};
+    constexpr unsigned extent=width*band_height*pixel_bytes;
+    const auto offset=band*extent;
+    return band_views[unsigned(old)][band].read(base+(old?old_offset:current_offset)+offset,extent,offset,
+        {pending_backdrop.candidate(resources,base),previous_capture.candidate(resources,base)});
 }
 struct PreparedBand {
     ::at1::display_resources::RasterBand source;
     unsigned stack{},record{};
 };
 inline PreparedBand prepared_band;
-
-inline ::at1::display_resources::RasterLease captured_backdrop(
-    const ::at1::display_resources::Lease &resources,unsigned base) {
-    if(base>kRamSize-current_offset-rgb_bytes)return {};
-    const auto address=base+current_offset;
-    ram_observe(address,rgb_bytes);
-    auto &capture=backdrop_capture;
-    if(!resources || capture.resources!=resources || capture.base!=base || capture.next!=tile_count)return {};
-    // A menu may update the guest RGB after a scheduler boundary or after
-    // capture completes. Admit the native raster only for those exact bytes.
-    const bool match=capture.contents.check(address,rgb_bytes,[&] {
-        const auto captured=capture.tiles->read();
-        return captured.size()==rgb_bytes && !std::memcmp(captured.data(),ram_access_range(address,rgb_bytes),rgb_bytes);
-    });
-    return match ? capture.raster : nullptr;
-}
 
 inline void require_source() {
     constexpr auto proof=source_memory_revision::Proof::backdrop_source;
@@ -279,36 +233,9 @@ inline void initialize(Cpu &c) {
     c.budget-=22+(height/band_height)*32+5;c.pc=c.r[31].w[0];
 }
 
-// Decode directly to the shader's immutable word layout. The guest keeps its
-// tiled RGB bank and may write any part of it between publications. Store and
-// DMA page revisions also cover aliases and timeline replacement.
-struct SurfacePixels {
-    ram_revision::Proof proof;
-    std::shared_ptr<const std::vector<std::uint32_t>> words;
-    auto read(unsigned address) {
-        auto decode=[&] {
-            auto next=std::make_shared<std::vector<std::uint32_t>>(width*height);
-            decode_surface(ram_access_range(address,rgb_bytes),next->data());
-            words=std::move(next);
-            return true;
-        };
-        // All publishers execute on the EE owner. If a concurrent store
-        // invalidated the proof, this publication still owns its decoded
-        // words and the following read revalidates the source.
-        proof.check(address,rgb_bytes,decode);
-        return words;
-    }
-};
-inline SurfacePixels surface_pixels;
-
-// Queued draws retain their own immutable operands. A checkpoint replacement
-// can restore the same stack and source addresses with different pixels.
 inline void retire_capture() {
-    ++capture_publication_epoch;
-    capture_ram_frontier=0;
-    backdrop_capture={};previous_capture={};pending_backdrop={};
-    prepared_band={};
-    surface_pixels={};
+    previous_capture={};pending_backdrop={};
+    prepared_band={};current_view={};band_views={};
 }
 
 inline void release(Cpu &c) {
@@ -341,27 +268,6 @@ inline void pack_rgb(Cpu &c) {
     // Charge the original 13427C pixel packer; removed transport has no work.
     c.budget-=(width*height/(tile*tile))*(64*29+5);c.pc=c.r[31].w[0];
 }
-// Each bank has fourteen independent source bands. Publishing the next
-// descriptor must preserve its ordering, even when the EE has not changed
-// any of the bytes or the sampling chart used by the linear projection.
-struct BandPixels {
-    ram_revision::Proof proof;
-    unsigned stride{},side{};
-    std::vector<std::uint8_t> bytes;
-    std::span<const std::uint8_t> read(unsigned address,unsigned view_width,unsigned padding) {
-        if (stride!=view_width || side!=padding) {
-            proof={};
-            stride=view_width;side=padding;
-        }
-        proof.check(address,width*band_height*3,[&] {
-            bytes=linear_image(ram_access_range(address,width*band_height*3),band_height,stride,side);
-            return true;
-        });
-        return bytes;
-    }
-};
-inline std::array<std::array<BandPixels,height/band_height>,2> band_pixels;
-
 // Replaces only the shared author's IMAGE call. The original sprite writer
 // retains the authored tint, alpha, shift, clipping and ordered blend state.
 // The material at descriptor 1 names this immutable revision; no address
@@ -385,44 +291,17 @@ inline void publish_band(Cpu &c,unsigned band,bool old,bool immediate_draw=false
     constexpr unsigned records=0xc3ee40;
     const auto record=records+band*96;
     const bool adjacent=immediate_draw && ld32(record+80)==1u;
-    if(!old) {
-        if(auto pending=pending_backdrop.image(resources,base)) {
-            const bool physical=adjacent && pending_backdrop.menu && view_width==band_view_width && surrounds_ui(sp);
-            ::at1::display_resources::RasterBand source{nullptr,band*band_height,side,
-                physical ? RasterGrid::physical : RasterGrid::guest,nullptr,std::move(pending)};
-            if(adjacent)prepared_band={std::move(source),sp,record};
-            else {
-                const auto submit=band_submit.load(std::memory_order_acquire);
-                if(!submit || !submit({std::move(source),view_width}))
-                    throw std::runtime_error("Native backdrop pending IMAGE publication failed");
-            }
-            at1_tim2_transfer::publications().objects[descriptor].image=true;
-            c.r[2].d[0]=0;
-            return;
-        }
+    const bool physical=adjacent && !old && pending_backdrop.menu && view_width==band_view_width && surrounds_ui(sp);
+    auto view=band_view(resources,base,band,old,physical);
+    ::at1::display_resources::RasterBand source{nullptr,band*band_height,side,RasterGrid::guest,nullptr,std::move(view)};
+    const auto submit=band_submit.load(std::memory_order_acquire);
+    if(!submit || !submit({source,view_width}))
+        throw std::runtime_error("Native backdrop IMAGE publication failed");
+    if(adjacent) {
+        if(physical)source.grid=RasterGrid::physical;
+        prepared_band={std::move(source),sp,record};
     }
-    auto raster=adjacent && !old && view_width==band_view_width && surrounds_ui(sp) ?
-        captured_backdrop(resources,base) : nullptr;
-    if(!backdrop_capture.menu_density)raster.reset();
-    const auto grid=raster ? RasterGrid::physical : RasterGrid::guest;
-    auto tiles=backdrop_capture.tiles;
-    if(!raster)raster=captured_band(resources,base,band,old,&tiles);
-    if(raster) {
-        ::at1::display_resources::RasterBand source{raster,band*band_height,side,grid,std::move(tiles)};
-        if(adjacent)prepared_band={std::move(source),sp,record};
-        else {
-            const auto submit=band_submit.load(std::memory_order_acquire);
-            if(!submit || !submit({std::move(source),view_width}))
-                throw std::runtime_error("Native backdrop captured IMAGE publication failed");
-        }
-        at1_tim2_transfer::publications().objects[descriptor].image=true;
-        c.r[2].d[0]=0;
-        return;
-    }
-    const auto image=band_pixels[unsigned(old)][band].read(address,view_width,side);
-    const at1_tim2_transfer::Upload value{{descriptor,0,0},view_width,band_height,1,image};
-    if(!at1_tim2_transfer::publish(c,display,value))
-        throw std::runtime_error("Native backdrop image publication failed");
+    at1_tim2_transfer::publications().objects[descriptor].image=true;
     c.r[2].d[0]=0;
 }
 
@@ -445,20 +324,9 @@ inline void publish_surface(Cpu &c) {
     const auto address=pixels(current_offset,width*height*3);
     const bool menu_fade=caller==0x2befd8 || caller==0x2cdd34;
     using ::at1::display_resources::RasterGrid;
-    if(auto pending=pending_backdrop.image(resources,address-current_offset)) {
-        const auto grid=menu_fade && pending_backdrop.menu ? RasterGrid::physical : RasterGrid::guest;
-        const SurfaceImage value{resources,resources->colors[bank],width,height,nullptr,surround,nullptr,grid,
-                                 std::move(pending)};
-        const auto submit=surface_submit.load(std::memory_order_acquire);
-        if(!value.valid() || !submit || !submit(c,value))
-            throw std::runtime_error("Native backdrop pending surface publication failed");
-        c.r[2].d[0]=0;
-        return;
-    }
-    const auto raster=captured_backdrop(resources,address-current_offset);
-    const auto grid=menu_fade && backdrop_capture.menu_density ? RasterGrid::physical : RasterGrid::guest;
-    const auto image=raster ? nullptr : surface_pixels.read(address);
-    const SurfaceImage value{resources,resources->colors[bank],width,height,image,surround,raster,grid};
+    const auto grid=menu_fade && pending_backdrop.menu ? RasterGrid::physical : RasterGrid::guest;
+    const SurfaceImage value{resources,resources->colors[bank],width,height,surround,grid,
+                             surface_view(resources,address-current_offset)};
     const auto submit=surface_submit.load(std::memory_order_acquire);
     if(!value.valid() || !submit || !submit(c,value))
         throw std::runtime_error("Native backdrop surface publication failed");

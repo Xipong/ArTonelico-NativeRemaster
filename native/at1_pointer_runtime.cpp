@@ -6,7 +6,7 @@
 
 namespace ps2::at1_pointer {
 namespace {
-bool descriptor_ok(std::span<const std::uint8_t> ram, std::uint32_t d) {
+bool descriptor_ok(::at1::source_ui::SourceRamView ram, std::uint32_t d) {
     return d && std::uint64_t(d) + 0x5abc <= ram.size() &&
         std::uint64_t(d) + 0x5abc <= 32u * 1024u * 1024u;
 }
@@ -76,7 +76,7 @@ void Runtime::set_modal_owner(bool own) {
     bridge_.cancel();
     if (owns_) { transport_.clear(); rotate_locked(); }
 }
-void Runtime::before_instruction(Cpu &c, std::uint32_t pc, std::span<const std::uint8_t> ram) {
+void Runtime::before_instruction(Cpu &c, std::uint32_t pc, ::at1::source_ui::SourceRamView ram) {
     if (!enabled_) return;
     if (pc == 0x195d74) { // parser a1 = destination D, before any descriptor rewrite
         if (live_.descriptor == c.r[5].w[0]) invalidate_choice();
@@ -141,7 +141,7 @@ bool Runtime::on_frame_presented(std::uint64_t frame, bool success, std::uint32_
     transport_.publish({desktop_input::SurfaceKind::menu, epoch_, frame, false, false});
     return true;
 }
-std::uint32_t Runtime::selector_pressed(Cpu &c, std::span<std::uint8_t> ram, std::uint32_t original) {
+std::uint32_t Runtime::selector_pressed(Cpu &c, ::at1::source_ui::WritableSourceRamView ram, std::uint32_t original) {
     if (!enabled_ || !live_.generation || consumed_generation_ == live_.generation) return original;
     std::lock_guard lock(mutex_);
     const auto selector = c.r[4].w[0]; // exact native Q, before any navigation changes a0

@@ -4,6 +4,8 @@
 // supplies two real native UnitFn functions; production dispatch selects them.
 #include "ps2/system.hpp"
 #include "ps2/memory.hpp"
+#include "ps2/disc.hpp"
+#include "iop/kernel.hpp"
 #include "ps2/state.hpp"
 #include "render/renderer.hpp"
 #include "iop/sif.hpp"
@@ -101,6 +103,7 @@ void reset_source_surfaces(){std::abort();}
 void raise_finish(){std::abort();}
 bool display(std::vector<std::uint32_t>&,unsigned&,unsigned&){std::abort();}
 void flush_and_wait(){std::abort();}
+void profile_frame_boundary(std::uint64_t,std::uint64_t){std::abort();}
 std::uint64_t primitives_drawn(){std::abort();}
 }
 namespace ipu {void decode_event(){std::abort();}}
@@ -127,6 +130,7 @@ void reset(){++fixture::archive_audio_resets;}
 void source_state(ps2::state::Stream &s) { s.tag("afs-audio"); }
 }
 namespace ps2::at1_archive_io {
+bool busy() { return false; }
 void reset() {}
 void source_state(ps2::state::Stream &s) {
     s.tag("rpk-read");
@@ -146,7 +150,17 @@ namespace ps2::at1_card_service {
 void reset() {}
 void state(ps2::state::Stream &s) { s.tag("at1-card"); }
 }
+namespace ps2::disc {
+bool native_read_current(std::uint64_t) { return false; }
+std::optional<std::uint32_t> native_movie_sector(const std::string &) { return {}; }
+}
+namespace ps2::iop::kernel {
+std::vector<Job> scheduled_movie_reads() { return {}; }
+}
 namespace ps2::at1_movie_file {
+bool has_pending_reads() { return false; }
+bool has_source_files() { return false; }
+disc::NativeFile source_file(std::uint32_t, const std::string &, std::uint32_t) { return {}; }
 void reset() {}
 void source_state(ps2::state::Stream &s) { s.tag("movie-io"); }
 }

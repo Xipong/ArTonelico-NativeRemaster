@@ -1,4 +1,5 @@
 #include "at1_effect_recipe_binding.hpp"
+#include "at1_hse_timeline.hpp"
 #include "ps2/generated.hpp"
 #include "ps2/mmi.hpp"
 #include <cassert>
@@ -6,6 +7,7 @@
 namespace ps2 {
 alignas(16) std::uint8_t g_ram[kRamSize],g_spr[kScratchpadSize];
 std::uint8_t slow_ld8(std::uint32_t) { std::abort(); }
+std::uint16_t slow_ld16(std::uint32_t) { std::abort(); }
 std::uint32_t slow_ld32(std::uint32_t) { std::abort(); }
 std::uint64_t slow_ld64(std::uint32_t) { std::abort(); }
 void slow_st8(std::uint32_t,std::uint8_t) { std::abort(); }

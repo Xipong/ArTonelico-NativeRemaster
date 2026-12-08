@@ -77,7 +77,7 @@ def original_unit(name, current):
     elif name == 'unit_0077.cpp' and current.startswith(INCLUDE):
         raw=current[len(INCLUDE):]
         for pc in recipe.SHOP_SITES[name]:
-            hook=f'    ps2::at1_desktop_pointer::session().shop_observe(c, 0x{pc:x}u, std::span<const std::uint8_t>(ps2::PS2_RAM, ps2::kRamSize));\n'
+            hook=f'    ps2::at1_desktop_pointer::session().shop_observe(c, 0x{pc:x}u, ps2::guest_source_ram());\n'
             anchor=f'L_{pc:08X}:\n'+hook
             if raw.count(anchor)!=1:raise ValueError('exact Shop/menu source composition drift')
             raw=raw.replace(anchor,f'L_{pc:08X}:\n',1)
@@ -85,7 +85,7 @@ def original_unit(name, current):
     elif name == 'unit_0070.cpp'  and current.startswith(INCLUDE):
         raw = current[len(INCLUDE):]
         for pc in recipe.TARGET_SITES[name]:
-            hook = f'    ps2::at1_desktop_pointer::session().items_target_observe(c, 0x{pc:x}u, std::span<const std::uint8_t>(ps2::PS2_RAM, ps2::kRamSize));\n'
+            hook = f'    ps2::at1_desktop_pointer::session().items_target_observe(c, 0x{pc:x}u, ps2::guest_source_ram());\n'
             anchor = f'L_{pc:08X}:\n'+hook
             if raw.count(anchor) != 1:
                 raise ValueError('exact target/menu source composition drift')
@@ -93,12 +93,12 @@ def original_unit(name, current):
         expected = recipe.transform_unit(name, raw, desktop_modal=True)
     elif name == 'unit_0071.cpp' and current.startswith(INCLUDE):
         raw = current[len(INCLUDE):]
-        raw = re.sub(r'^    ps2::at1_desktop_pointer::session\(\)\.items_observe\(c, 0x[0-9a-f]+u, std::span<const std::uint8_t>\(ps2::PS2_RAM, ps2::kRamSize\)\);\n', '', raw, flags=re.M)
+        raw = re.sub(r'^    ps2::at1_desktop_pointer::session\(\)\.items_observe\(c, 0x[0-9a-f]+u, ps2::guest_source_ram\(\)\);\n', '', raw, flags=re.M)
         expected = recipe.transform_unit(name, raw, desktop_modal=True)
     elif name == 'unit_0084.cpp' and current.startswith(INCLUDE):
         raw = current[len(INCLUDE):]
         for pc, seam in recipe.SITES[name]:
-            call = f'    ps2::at1_desktop_pointer::session().recipe_observe(c, ps2::at1_recipe_pointer::Seam::{seam}, std::span<const std::uint8_t>(ps2::PS2_RAM, ps2::kRamSize));\n'
+            call = f'    ps2::at1_desktop_pointer::session().recipe_observe(c, ps2::at1_recipe_pointer::Seam::{seam}, ps2::guest_source_ram());\n'
             anchor = f'L_{pc:08X}:\n'+call
             if raw.count(anchor) != 1:
                 raise ValueError('exact recipe observer drift')
