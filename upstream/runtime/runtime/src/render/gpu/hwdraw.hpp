@@ -378,8 +378,9 @@ void scene_close_visual_roster(std::int64_t game_time_ns);
 inline constexpr std::size_t kSceneAuthoredLimit = 32;
 enum class SceneDepthAccess { read_only, may_write };
 using RecordSceneWork = void (*)(At1VkEncoder, std::span<const void *const>) noexcept;
-// Optional authored work must not force a flush just to find a free slot.
-// This is a render-owner preflight only; scene_append still authorizes the target.
+// Check an acquired attachment and its ordered position, without acquiring
+// a surface or changing render state on refusal. Only scene_append owns work.
+bool scene_accepts_authored(std::uint64_t generation) noexcept;
 bool scene_append(std::uint64_t generation, std::shared_ptr<const void> owned, RecordSceneWork record,
                   SceneDepthAccess depth=SceneDepthAccess::may_write,
                   const ::at1::effect_author::Group *recipe=nullptr,

@@ -24,7 +24,8 @@ using EffectRenderer=::at1::vulkan_scene::EffectRenderer;
 bool admits_target(const SceneAttachment &target,const Group &group) {
     if(group.surfaces.empty())return false;
     const auto &clip=group.surfaces.front().clip;
-    return target.generation && clip.width==target.logical_w && clip.height==target.logical_h;
+    return clip.width==target.logical_w && clip.height==target.logical_h &&
+        scene_accepts_authored(target.generation);
 }
 ::at1::vulkan_scene::EffectTarget effect_target(const SceneAttachment &target) {
     return {target.color,target.depth,nullptr,target.width,target.height,0xffffffu,target.x_scale};

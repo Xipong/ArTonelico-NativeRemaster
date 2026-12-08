@@ -2248,6 +2248,17 @@ void scene_fork_liveness_fixture() {
         scene_extent(width,height,width,height);
         scene_position(1);
 
+        if(mode==Case::opaque) {
+            // A present owns this exact color. Its generation is no longer
+            // writable; refusing that old writer must not create a new bank.
+            need(!scene_append(held.generation,std::make_shared<unsigned>(1),
+                +[](At1VkEncoder,std::span<const void *const>) noexcept {std::terminate();}),
+                "refuse an authored writer whose color is held for presentation");
+            const auto still_held=scene_read_color(fixture_color);
+            need(still_held.generation==held.generation && still_held.color==held.color,
+                "refusing authored work must preserve the existing color owner");
+        }
+
         auto next=seed;
         next.ctx[0].zbuf|=1ull<<32;next.ctx[0].test=0;
         if(mode==Case::rebound)next.ctx[0].native_depth+=32;
