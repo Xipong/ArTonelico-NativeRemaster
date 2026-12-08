@@ -1593,8 +1593,9 @@ void shared_placement_inputs() {
         }
     }
 
-    // A non-directory room range is also a shared immutable roster, not a
-    // complete new geometry/material reservation on every fog update.
+    // A non-directory room range retains immutable geometry independently
+    // of texture edits. 600 distinct binding tables must fit while the
+    // renderer is stopped, and each draw must use exactly its own table.
     queue::role()=queue::Role::Emulation;
     using Roster=at1_geometry::WorldRoomRoster;
     std::vector<scene_source::RoomPlacement> placements(2);
@@ -1607,8 +1608,10 @@ void shared_placement_inputs() {
     std::weak_ptr<const Roster> room_owner=room;
     for(unsigned i=0;i<count;++i) {
         scene_source::WorldRoomView view{};
-        view.visibility=room->room;view.fog=float(i);
-        assert(at1_geometry::world_room_submit.load()(ee,{},0,room,camera,0,2,view));
+        auto table=i ? std::make_shared<Roster>(*room) : room;
+        if(i)table->bindings[1]->tex0=20+i;
+        view.visibility=table->room;view.fog=float(i);
+        assert(at1_geometry::world_room_submit.load()(ee,{},0,table,camera,0,2,view));
     }
     const auto visibility=room->room;
     room.reset();
@@ -1618,7 +1621,7 @@ void shared_placement_inputs() {
     assert(ring.empty() && room_owner.expired() && gpu::room_draws.size()==2*count);
     for(unsigned i=0;i<count;++i)for(unsigned j=0;j<2;++j) {
         const auto &draw=gpu::room_draws[i*2+j];
-        assert(draw.instance==80+j && draw.segment_member==j && draw.tex0==10+10*j &&
+        assert(draw.instance==80+j && draw.segment_member==j && draw.tex0==(j ? 20+i : 10) &&
                draw.camera==4 && draw.fog==float(i));
     }
 

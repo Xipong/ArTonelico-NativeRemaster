@@ -635,6 +635,7 @@ struct WorldPlacementInputs {
     // Declared before the payload: destroy the draw and its resource
     // references before returning their transport credits.
     std::shared_ptr<const void> placement_input;
+    std::shared_ptr<const WorldVersion<scene_source::RoomVisibility>> room_geometry;
     QueuedWorldCamera placement_view;
     std::shared_ptr<const QueuedFieldSchedule> cached_schedule;
     std::vector<std::shared_ptr<const WorldPlacementPart>> appended_parts;
@@ -693,6 +694,23 @@ struct WorldWork : WorldPlacementInputs, WorldPayload {
         if(const auto missing=plan.missing())reserved.acquire(missing);
         placement_view=plan.publish(reserved);
     }
+    void reserve_room(const RoomPlacementRun &run) {
+        const auto bindings=run.roster->bindings.capacity();
+        if(bindings>WorldResourceCredit::parameter_limit) {
+            reserve_roster(run.roster,*run.camera);
+            return;
+        }
+        // Texture rebinding publishes a new immutable table but does not
+        // change its RoomVisibility owner or create any animation history.
+        WorldVersionDraft geometry(run.roster->room,WorldResourceCredit::geometry);
+        WorldVersionDraft textures(run.roster,WorldResourceCredit::span*bindings);
+        auto plan=camera_plan(*run.camera);
+        WorldResourceCredit reserved;
+        if(const auto missing=geometry.missing()+textures.missing()+plan.missing())reserved.acquire(missing);
+        room_geometry=geometry.publish(reserved);
+        placement_input=textures.publish(reserved);
+        placement_view=plan.publish(reserved);
+    }
     // A cached schedule retains its complete immutable allocation. Even
     // when an edited suffix later replaces that schedule, keep its lease
     // for the copied prefix until the marker retires.
@@ -722,7 +740,7 @@ struct WorldWork : WorldPlacementInputs, WorldPayload {
         else if(const auto *actor=std::get_if<ActorPlacementRun>(this))
             reserve_field(actor->placements);
         else if(const auto *room=std::get_if<RoomPlacementRun>(this))
-            reserve_roster(room->roster,*room->camera);
+            reserve_room(*room);
     }
 };
 // Emulation-only cursor. The ordered marker owns the run until retirement.
