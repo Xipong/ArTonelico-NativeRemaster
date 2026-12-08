@@ -191,6 +191,7 @@ void upload_surface_pixels(std::uint64_t,unsigned width,unsigned height,
 void upload_surface_rgb24(std::uint64_t,unsigned,unsigned,std::span<const std::uint8_t>,bool,::at1::display_resources::RasterLease){std::abort();}
 ::at1::display_resources::CapturedTiles capture_span(const ::at1::display_resources::CaptureSpan &){std::abort();}
 unsigned capture_attempts{},capture_versions{};
+bool fixture_capture_raster{};
 std::shared_ptr<const ::at1::display_resources::CapturePixels> capture_pixels;
 SourceProgress capture_span_until(const ::at1::display_resources::CaptureSpan &span,
         ::at1::display_resources::RasterLease &,::at1::display_resources::CapturedTiles &result,
@@ -209,7 +210,10 @@ SourceProgress capture_span_until(const ::at1::display_resources::CaptureSpan &s
         std::fill_n(pixels->data.begin()+(i-span.first_tile)*::at1::backdrop::tile_bytes,::at1::backdrop::tile_bytes,
                     static_cast<std::uint8_t>(i+capture_versions));
     capture_pixels=pixels;
-    result={pixels,{},0,span.count*::at1::backdrop::tile_bytes};
+    ::at1::display_resources::RasterLease raster;
+    if(fixture_capture_raster)
+        raster={pixels,reinterpret_cast<const hw::CapturedSceneColor *>(pixels.get())};
+    result={pixels,std::move(raster),0,span.count*::at1::backdrop::tile_bytes};
     return SourceProgress::complete;
 }
 unsigned band_draws{};
@@ -496,6 +500,28 @@ void queued_capture_ram() {
     assert(refused_early);
     first->ready=tail->ready=true;
     assert(shared.shared().raster==raster && shared.shared().storage==storage && shared.mixed().empty());
+
+    // Retire while a render pass is stopped. RAM writes must still complete
+    // on demand, but must not restore old descriptor/raster provenance.
+    gpu::fixture_capture_raster=true;
+    const auto publish_one=[&] {
+        cpu.budget=0;
+        cpu.r[16].w[0]=destination;
+        cpu.r[17].w[0]=0;
+        cpu.r[18].w[0]=0;
+        source::capture_native_span(cpu,binding);
+    };
+    publish_one();
+    assert(deferred_ram::pending.load() && gpu::capture_versions==3);
+    bg::retire_capture();
+    assert(deferred_ram::pending.load() && !bg::backdrop_capture.raster);
+    while(!queue::render().empty())ps2::renderer::render_pending(false,{},1000);
+    queue::role()=queue::Role::Emulation;
+    assert(ld8(destination)==4 && !bg::backdrop_capture.raster);
+    publish_one();
+    while(!queue::render().empty())ps2::renderer::render_pending(false,{},1000);
+    queue::role()=queue::Role::Emulation;
+    assert(ld8(destination)==5 && bg::backdrop_capture.raster);
 }
 
 void source_frames(const char *path) {

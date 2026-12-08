@@ -656,6 +656,9 @@ void preflight_state_load(const std::uint8_t *data, std::size_t size) {
 // Only admitted transitions reach this boundary. A later partial restore and
 // its rollback each retire a host generation; guest time never identifies it.
 void retire_native_timeline(bool replacing_elf) {
+    // An ELF/state replacement, unlike menu teardown, replaces RAM itself.
+    // Finish old logical writes before resetting their device/queue owners.
+    ram_observe_all();
     at1_backdrop_source::retire_capture();
     at1_archive_io::reset();
     at1_movie_file::reset();

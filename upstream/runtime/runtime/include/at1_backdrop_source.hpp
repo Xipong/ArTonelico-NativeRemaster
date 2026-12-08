@@ -93,6 +93,11 @@ struct PendingBackdrop {
     }
 };
 inline PendingBackdrop pending_backdrop;
+// Menu teardown retires author-side provenance, not already issued guest
+// writes. A later overlapping CPU read still gets the original bytes, but a
+// late materializer cannot resurrect the abandoned backdrop binding.
+inline std::uint64_t capture_publication_epoch=1;
+
 
 // 1348D0 copies current into old before starting another capture. Artwork
 // packing can also replace current. Either bank may then be edited by the EE.
@@ -294,7 +299,7 @@ inline SurfacePixels surface_pixels;
 // Queued draws retain their own immutable operands. A checkpoint replacement
 // can restore the same stack and source addresses with different pixels.
 inline void retire_capture() {
-    ram_observe_all();
+    ++capture_publication_epoch;
     backdrop_capture={};previous_capture={};pending_backdrop={};
     prepared_band={};
     surface_pixels={};

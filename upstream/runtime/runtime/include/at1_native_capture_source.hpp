@@ -86,14 +86,17 @@ inline void capture_native_span(Cpu &c,const CaptureBinding &binding) {
         // continue. The first overlapping RAM observation resolves it.
         auto &pending=at1_backdrop_source::pending_backdrop;
         pending.before(request,base,menu);
+        const auto publication=at1_backdrop_source::capture_publication_epoch;
         defer_ram_write(destination,count*tile_bytes,
-            [request,base,menu,receipt](std::uint8_t *output) {
+            [request,base,menu,receipt,publication](std::uint8_t *output) {
                 const auto result=receipt->await();
                 const auto bytes=result.rgb();
                 if(bytes.size()!=request.count*tile_bytes)
                     throw std::runtime_error("native capture was not accepted");
-                if(!request.first_tile)at1_backdrop_source::finish_current_capture();
-                at1_backdrop_source::backdrop_capture.append(request,base,result,menu);
+                if(publication==at1_backdrop_source::capture_publication_epoch) {
+                    if(!request.first_tile)at1_backdrop_source::finish_current_capture();
+                    at1_backdrop_source::backdrop_capture.append(request,base,result,menu);
+                }
                 std::memcpy(output,bytes.data(),bytes.size());
             });
         pending.after(request,receipt);
