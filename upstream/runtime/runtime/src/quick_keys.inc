@@ -690,16 +690,6 @@ bool take_picture(std::vector<std::uint32_t> &pixels, std::uint32_t &w, std::uin
 // A PNG with the pixels as they are: the data is stored in the zlib stream without compression, which needs no library. About
 // 0.9 MB for a normal picture.
 std::vector<std::uint8_t> make_png(const std::uint32_t *rgba, std::uint32_t w, std::uint32_t h) {
-    static std::uint32_t crc_table[256];
-    static bool have_table = false;
-    if (!have_table) {
-        for (std::uint32_t n = 0; n < 256; ++n) {
-            std::uint32_t c = n;
-            for (int k = 0; k < 8; ++k) c = (c & 1u) ? 0xEDB88320u ^ (c >> 1) : c >> 1;
-            crc_table[n] = c;
-        }
-        have_table = true;
-    }
     std::vector<std::uint8_t> raw;
     raw.reserve(static_cast<std::size_t>(h) * (1 + 3u * w));
     for (std::uint32_t y = 0; y < h; ++y) {
@@ -740,9 +730,7 @@ std::vector<std::uint8_t> make_png(const std::uint32_t *rgba, std::uint32_t w, s
         const std::size_t from = png.size();
         png.insert(png.end(), type, type + 4);
         png.insert(png.end(), body.begin(), body.end());
-        std::uint32_t c = 0xFFFFFFFFu;
-        for (std::size_t i = from; i < png.size(); ++i) c = crc_table[(c ^ png[i]) & 0xFFu] ^ (c >> 8);
-        be32(c ^ 0xFFFFFFFFu);
+        be32(crc32(std::span(png).subspan(from)));
     };
     std::vector<std::uint8_t> header;
     for (std::uint32_t v : {w, h})

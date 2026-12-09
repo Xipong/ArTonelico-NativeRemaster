@@ -37,6 +37,7 @@
 #include "iop/spu2.hpp"
 #include "ipu/ipu.hpp"
 #include "ps2/crash.hpp"
+#include "ps2/crc32.hpp"
 #include "ps2/at1_tail_trace.hpp"
 #include "ps2/disc.hpp"
 #include "kernel.hpp"

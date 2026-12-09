@@ -1,4 +1,5 @@
 #include "at1_texture_labels.hpp"
+#include "ps2/crc32.hpp"
 #include "at1_battle_numbers_source.hpp"
 #include "at1_battle_commands.hpp"
 #include "at1_battle_glyphs.hpp"
@@ -84,11 +85,6 @@ bool resident(const Binding &b) {
     return !b.guards.empty();
 }
 constexpr int menu_min_ink_width_per_mille = 700;
-std::uint32_t crc32(std::span<const std::uint8_t> bytes) {
-    std::uint32_t crc=0xffffffffu;
-    for (auto b:bytes) { crc^=b; for (unsigned i=0;i<8;++i) crc=(crc>>1)^(0xedb88320u & (0u-(crc&1u))); }
-    return ~crc;
-}
 int glyph_index(char32_t c) {
     if (c >= 32 && c <= 126) return int(c - 32);
     if (c == U'Ё') return 95;
@@ -1217,7 +1213,7 @@ bool load_catalog(const std::filesystem::path &path, const Binding &b, std::stri
         f.seekg(0); f.read(reinterpret_cast<char *>(bytes.data()), n);
         require(bool(f), "truncated native labels");
         require(std::equal(bytes.begin(), bytes.begin() + 8, "AT1LBL3\0"), "native label format");
-        require(crc32(std::span(bytes).first(bytes.size() - 4)) ==
+        require(ps2::crc32(std::span(bytes).first(bytes.size() - 4)) ==
                 ps2::load<std::uint32_t>(bytes.data() + bytes.size() - 4), "caption package CRC32");
         bytes.resize(bytes.size() - 4);
         require(std::equal(b.elf_sha256.begin(), b.elf_sha256.end(), bytes.begin() + 8) &&

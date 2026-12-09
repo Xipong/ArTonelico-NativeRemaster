@@ -246,6 +246,7 @@ def native_profile_sources() -> dict:
         'native/at1_scene_lists.hpp': 'native/at1_scene_lists.hpp',
         **{'native/' + name: 'native/' + name for name in HOST_SUPPORT_HEADERS},
         **{'upstream/runtime/runtime/include/' + name: 'runtime/include/' + name for name in (
+            'ps2/crc32.hpp',
             'at1_authored_hud.hpp', 'at1_battle_hud.hpp', 'at1_caption_geometry.hpp',
             'at1_encounter_gauge.hpp', 'at1_encounter_hud.hpp', 'at1_encounter_hud_assets.hpp')},
         'native/at1_player_settings.hpp': 'native/at1_player_settings.hpp',
