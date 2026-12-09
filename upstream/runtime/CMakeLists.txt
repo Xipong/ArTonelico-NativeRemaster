@@ -94,7 +94,6 @@ add_library(ps2runtime STATIC
     "${AT1_NATIVE_SOURCE_DIR}/at1_pointer_runtime.cpp"
     "${AT1_NATIVE_SOURCE_DIR}/at1_crafting_pointer.cpp"
     "${AT1_NATIVE_SOURCE_DIR}/at1_dialogue_pointer.cpp"
-    "${AT1_NATIVE_SOURCE_DIR}/at1_desktop_pointer.cpp"
     "${AT1_NATIVE_SOURCE_DIR}/input/desktop/actions.cpp"
     "${AT1_NATIVE_SOURCE_DIR}/input/desktop/battle.cpp"
     "${AT1_NATIVE_SOURCE_DIR}/input/desktop/extras.cpp"

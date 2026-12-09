@@ -20,7 +20,6 @@ SOURCES = (
     ROOT / 'native/at1_system_menu.cpp',
     ROOT / 'native/at1_ui_text.cpp',
     *sorted((ROOT / 'native/ui/text').glob('*.cpp')),
-    ROOT / 'native/at1_desktop_pointer.cpp',
     *sorted((ROOT / 'native/input/desktop').glob('*.cpp')),
 )
 

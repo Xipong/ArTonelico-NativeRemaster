@@ -4,7 +4,6 @@ PC mouse fixtures include the System owner for its private producer state.
 The desktop Coordinator always links as real subsystem translation units.
 """
 DESKTOP_COORDINATOR_LINK_MODULES = (
-    'at1_desktop_pointer',
     'input/desktop/actions',
     'input/desktop/battle',
     'input/desktop/extras',

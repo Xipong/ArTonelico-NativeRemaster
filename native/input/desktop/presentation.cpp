@@ -3,7 +3,6 @@
 #include "desktop_pointer.hpp"
 #include "ps2/cpu.hpp"
 #include "ps2/system.hpp"
-#include "media.hpp"
 #include "at1_source_menu_registry.hpp"
 #include <algorithm>
 #include <limits>

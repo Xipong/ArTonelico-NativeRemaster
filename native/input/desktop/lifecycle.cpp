@@ -3,7 +3,6 @@
 #include "desktop_pointer.hpp"
 #include "ps2/cpu.hpp"
 #include "ps2/system.hpp"
-#include "media.hpp"
 #include "at1_battle_initiative.hpp"
 #include "at1_guest_source_ram.hpp"
 #include "at1_camera_projection.hpp"
@@ -14,6 +13,11 @@
 #include <limits>
 
 namespace ps2::at1_desktop_pointer {
+Coordinator &session() {
+    static Coordinator coordinator(desktop_input::pointer_bridge(),at1_dialogue_pointer::session());
+    return coordinator;
+}
+
 using ::at1::source_ui::native_menu_spec;
 
 Coordinator::Coordinator(desktop_input::PointerBridge &t, at1_dialogue_pointer::Bridge &d)
