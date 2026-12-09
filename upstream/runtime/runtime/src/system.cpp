@@ -1143,7 +1143,7 @@ int run(SessionEnd end) {
             std::fclose(f);
         }
     }
-    if (!renderer::queue::active()) renderer::stats();
+    if (!renderer::queue::active()) report_render_statistics();
     kernel::pace_report();
     ipu::stats();
     iop::spu2::finish_audio_capture();

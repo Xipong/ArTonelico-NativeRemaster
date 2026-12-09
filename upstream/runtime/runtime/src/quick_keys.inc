@@ -677,7 +677,7 @@ bool take_picture(std::vector<std::uint32_t> &pixels, std::uint32_t &w, std::uin
     if (drawing_thread) return g_have_picture && renderer::display(g_last_picture, pixels, w, h);
     if (!renderer::queue::active()) {
         g_shot_wanted = false;
-        return renderer::display(pixels, w, h);
+        return display_frame(pixels, w, h);
     }
     std::unique_lock<std::mutex> hold(g_shot_lock);
     if (!g_shot_cv.wait_for(hold, std::chrono::milliseconds(500), [] { return g_shot_done; }) || !g_shot_ok) return false;
