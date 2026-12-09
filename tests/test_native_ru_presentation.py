@@ -69,8 +69,8 @@ class RuPresentationTests(unittest.TestCase):
         cls.out=Path(os.environ['AGENT_OUT_DIR'])/cls.output_name
         cls.out.mkdir()
         cls.transformed=cls.out/'transformed'
-        cls.binding=instrument.snapshot(cls.baseline,cls.elf)
-        cls.receipt=instrument.instrument(cls.baseline,cls.transformed,cls.elf,cls.binding)
+        from native_compilation_fixture import compile_until
+        cls.receipt=compile_until(cls.transformed,'text',raw=cls.baseline,elf=cls.elf)
         cls.slices=native_slices(cls.transformed,cls.elf,cls.out/'generated_text_slices.hpp',instrumented=True)
         balloon_slices(cls.transformed,cls.out/'generated_balloon_slices.hpp')
 

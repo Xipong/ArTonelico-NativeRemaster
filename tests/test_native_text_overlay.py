@@ -16,6 +16,7 @@ import unittest
 import zlib
 from retail_test_inputs import private_path
 from aot_slices import dispatch_source, external_stubs, unit_source
+from native_compilation_fixture import compilation, transform_stage, assert_raw_mutations_rejected
 
 PROJECT = Path(__file__).resolve().parents[1]
 from native_ui_text_build import ui_text_sources
@@ -707,40 +708,6 @@ class NativeOverlayTests(unittest.TestCase):
         r = command([self.lexe, 'contracts', self.source.executable, self.evdpath])
         self.assertIn('contracts PASS; real_gdi=0', r.stdout)
 
-    def test_real_generated_direct_label_instrumentation(self):
-        generated = self.raw_generated()
-        binding = ins.snapshot(generated, self.source.executable)
-        output = self.out/'instrumented'
-        result = ins.instrument(generated, output, self.source.executable, binding)
-        changed = [n for n, h in result['files'].items() if h != binding['files'][n]]
-        self.assertTrue(changed)
-        observed = {path.name: hashlib.sha256(path.read_bytes()).hexdigest() for path in generated.iterdir()}
-        self.assertEqual(observed, binding['files'])
-        with self.assertRaisesRegex(ValueError, 'existing output'):
-            ins.instrument(generated, output, self.source.executable, binding)
-        # Compile the changed units, not only string match a fake fixture.
-        for name in changed:
-            command([self.cxx, '-std=c++20', '-fsyntax-only', '-Wno-unused-label', '-Wno-unused-variable',
-                     *self.includes, '-I'+str(output), '-I'+str(PROJECT/'native'), output/name])
-
-    def test_instrumenter_drift_missing_duplicate_unknown(self):
-        fixture = self.out/'instrument-fixture'
-        fixture.mkdir()
-        (fixture/'units.hpp').write_text('')
-        good = '#include "units.hpp"\n'+''.join(f'L_{pc:08X}:\n    {first}\n' for pc,(first,_) in ins.HOOKS.items())
-        f = fixture/'unit_0000.cpp'
-        for i, text in enumerate((good.replace('L_00131440:', 'L_00131444:'),
-                                  good+'L_00131440:\n', good.replace(' - 32u', ' - 48u'))):
-            f.write_text(text)
-            binding = ins.snapshot(fixture, self.source.executable)
-            with self.subTest(i=i), self.assertRaisesRegex(ValueError, 'missing/duplicate|unknown hook'):
-                ins.instrument(fixture, self.out/f'bad-instrument-{i}', self.source.executable, binding)
-        f.write_text(good)
-        binding = ins.snapshot(fixture, self.source.executable)
-        f.write_text(good+'// drift\n')
-        with self.assertRaisesRegex(ValueError, 'hash binding drift'):
-            ins.instrument(fixture, self.out/'drift-instrument', self.source.executable, binding)
-
     @unittest.skipUnless(WCXX, 'WINDOWS_CXX required for actual Windows GDI acceptance')
     def test_windows_virtual_ascii_gdi_and_layout(self):
         source = self.probe.read_text().replace((PROJECT/'tests/native_text_overlay_test.cpp').as_posix(),
@@ -880,6 +847,50 @@ class NativeOverlayTests(unittest.TestCase):
         (self.out/'receipt.json').write_text(json.dumps(receipt, ensure_ascii=False, indent=2)+'\n')
         print('Windows GDI: 66/66 nonzero distinct tiles; actual package admission/cache/ABI and configured empty no-op PASS')
 
+
+
+
+class NativeTextCompilationTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.elf=private_path('retail-files/SLPS_256.04','AT1_ELF')
+        raw=os.environ.get('AT1_GENERATED')
+        if cls.elf is None or not cls.elf.is_file() or not raw:
+            raise unittest.SkipTest('authenticated raw AT1_GENERATED and retail AT1_ELF required')
+        cls.generated=Path(raw)
+        cls.cxx=os.environ.get('CXX') or shutil.which('clang++')
+        if not cls.cxx:raise unittest.SkipTest('Clang C++20 or CXX required')
+        cls.temporary=tempfile.TemporaryDirectory(prefix='native-text-compilation-',dir=os.environ.get('AGENT_OUT_DIR'))
+        cls.addClassCleanup(cls.temporary.cleanup)
+        cls.out=Path(cls.temporary.name)
+        cls.includes=['-I'+str(PROJECT/'native'),'-I'+str(RUNTIME/'include')]
+
+    def test_real_generated_direct_label_instrumentation(self):
+        generated = self.generated
+        product = compilation('text',raw=generated,elf=self.elf)
+        observed = {path.name: hashlib.sha256(path.read_bytes()).hexdigest() for path in generated.iterdir()}
+        output = self.out/'instrumented'
+        result = product.write(output)
+        changed = [n for n, h in result['output'].items() if h != result['input'][n]]
+        self.assertTrue(changed)
+        self.assertEqual(observed, {path.name: hashlib.sha256(path.read_bytes()).hexdigest() for path in generated.iterdir()})
+        with self.assertRaisesRegex(ValueError, 'existing output'):
+            product.write(output)
+        # Compile the changed units, not only string match a fake fixture.
+        for name in changed:
+            command([self.cxx, '-std=c++20', '-fsyntax-only', '-Wno-unused-label', '-Wno-unused-variable',
+                     *self.includes, '-I'+str(output), '-I'+str(PROJECT/'native'), output/name])
+
+    def test_instrumenter_drift_missing_duplicate_unknown(self):
+        good = '#include "units.hpp"\n'+''.join(f'L_{pc:08X}:\n    {first}\n' for pc,(first,_) in ins.HOOKS.items())
+        for i, text in enumerate((good.replace('L_00131440:', 'L_00131444:'),
+                                  good+'L_00131440:\n', good.replace(' - 32u', ' - 48u'))):
+            with self.subTest(i=i), self.assertRaisesRegex(ValueError, 'missing/duplicate|unknown hook'):
+                transform_stage(ins,{'units.hpp':b'','unit_0000.cpp':text.encode()},self.elf)
+        raw=self.generated
+        original=(raw/'unit_0000.cpp').read_bytes()
+        assert_raw_mutations_rejected(self.out,[('unit_0000.cpp',original+b'// drift\n')],
+                                     raw=raw,elf=self.elf)
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)

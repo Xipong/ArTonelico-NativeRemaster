@@ -20,6 +20,8 @@ import tempfile
 import unittest
 from retail_test_inputs import private_path
 from aot_slices import dispatch_source, external_stubs, unit_source
+from native_compilation_fixture import compilation, compile_until, transform_stage, assert_raw_mutations_rejected
+from ui_source_oracle import write_ui_text_fixture
 
 PROJECT = Path(__file__).resolve().parents[1]
 from native_ui_text_build import ui_text_sources
@@ -37,7 +39,7 @@ CANONICAL_UI = PROJECT/'localization/ru-opening/basic-ui.at1ui'
 CANONICAL_UI_SHA256 = '0c63d4fcd3976a06fdccbe827e4576c78cf15e863c00c03312b3d9c03b26ab8c'
 SYSTEM_UI_EDITS = PROJECT/'config/ru-system-ui-edits.json'
 WORKBOOK_UI_SHA256 = 'ae26b10c8e7a14a1ed1d0455a112f19d50d963eb3a4efe80d5932febf6b9a43e'
-GENERATED = private_path('generated/retail-2f0a3fe2-text-ascii', 'AT1_WIDE_GENERATED')
+GENERATED = private_path('generated/retail-2f0a3fe2-port-ipu1', 'AT1_GENERATED')
 RUNTIME = PROJECT/'upstream/runtime/runtime/include'
 
 
@@ -442,7 +444,7 @@ class UITests(unittest.TestCase):
         package = out/'choices.at1ru'
         package.write_bytes(payload)
         staged = out/'staged'
-        ins.instrument(GENERATED, staged, ELF, ins.snapshot(GENERATED, ELF))
+        write_ui_text_fixture(staged,raw=GENERATED,elf=ELF)
         slices = out/'ui-slices.cpp'
         receipt = make_slices(staged, slices)
         exe = out/'native-ellipsis'
@@ -516,15 +518,27 @@ class UITests(unittest.TestCase):
             cmap = font.getBestCmap()
             self.assertEqual({ch for ch in ''.join(text) + 'アЖ A' if not cmap.get(ord(ch))}, set())
 
+class NativeUIConsumerTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        if ELF is None or GENERATED is None or not ELF.is_file() or not GENERATED.is_dir():
+            raise unittest.SkipTest('authenticated raw AT1_GENERATED and retail AT1_ELF required')
+        cls.temporary=tempfile.TemporaryDirectory(prefix='native-ui-consumers-',dir=os.environ.get('AGENT_OUT_DIR'))
+        cls.addClassCleanup(cls.temporary.cleanup)
+        cls.out=Path(cls.temporary.name)
+        cls.elf=ELF.read_bytes()
+        cls.package=CANONICAL_UI
+        cls.payload=cls.package.read_bytes()
+
     def test_instrumentation_and_actual_native_consumers(self):
-        if GENERATED is None or not GENERATED.is_dir():
-            self.skipTest('text-stage AT1_WIDE_GENERATED or AT1_PRIVATE_ROOT required')
-        binding=ins.snapshot(GENERATED,ELF)
+        predecessor=compilation('battle_pointer',raw=GENERATED,elf=ELF)
+        product=compilation('ui_text',raw=GENERATED,elf=ELF)
         staged=self.out/'staged'
-        receipt=ins.instrument(GENERATED,staged,ELF,binding)
+        receipt=compile_until(staged,'ui_text',raw=GENERATED,elf=ELF)
         self.assertEqual(receipt['delegated_copies'],['0013F2E8'])
-        card_units = {f'unit_{unit}.cpp': (GENERATED/f'unit_{unit}.cpp').read_text()
+        card_units = {f'unit_{unit}.cpp': predecessor.original[f'unit_{unit}.cpp'].decode()
                       for unit, *_ in ins.ITEM_NAMES_AOT}
+        mutations=[]
         for unit, lo, hi, old, new in (
             ('0070', '002C0624', '002C07C8', '+ 332u), c.r[2].w[0]);', '+ 328u), c.r[2].w[0]);'),
             ('006F', '002BF688', '002BF694', 'c.r[18].w[0] + 1584u', 'c.r[18].w[0] + 1600u'),
@@ -535,43 +549,49 @@ class UITests(unittest.TestCase):
                 begin, end = original.index(f'L_{lo}:'), original.index(f'L_{hi}:')
                 changed = original[:begin] + original[begin:end].replace(old, new, 1) + original[end:]
                 self.assertNotEqual(original, changed)
-                with self.assertRaisesRegex(ValueError, 'native actor card AOT drift at ' + lo):
-                    ins.validate_item_names(card_units | {name: changed})
+                mutations.append((name,changed.encode()))
+        assert_raw_mutations_rejected(self.out,mutations,raw=GENERATED,elf=ELF)
         # Missing/reordered source-copy observer cannot silently produce an AOT
         # stage that only passes synthetic direct-C-string tests.
         marker='    if (ps2::at1_text::observe(c, 0x0013F2E8u)) return;\n'
         store='    st32((c.r[17].w[0] + 64u), c.r[16].w[0]);\n'
         for case in ('missing','after-store'):
-            bad_input=self.out/f'bad-copy-{case}';bad_input.mkdir()
-            for name in ('units.hpp','unit_000C.cpp'):
-                (bad_input/name).write_bytes((GENERATED/name).read_bytes())
-            src=(GENERATED/'unit_000F.cpp').read_text()
+            src=predecessor.files['unit_000F.cpp'].decode()
             changed=src.replace(marker,'',1) if case=='missing' else src.replace(marker+store,store+marker,1)
             self.assertNotEqual(src,changed)
-            (bad_input/'unit_000F.cpp').write_text(changed)
             reason = ('missing/duplicate UI delegated source-copy/metric observer/label' if case == 'missing'
                       else 'requires existing source-copy/metric observer before original instruction')
             with self.assertRaisesRegex(ValueError, reason):
-                ins.instrument(bad_input,self.out/f'bad-copy-out-{case}',ELF,ins.snapshot(bad_input,ELF))
-        # Check all preserved bytes after exact inverse of ONLY our stage. v9's
-        # pointer/widescreen/etc stage must be composed after UI, not overwritten.
-        original=(GENERATED/'unit_000C.cpp').read_bytes()
+                transform_stage(ins,dict(predecessor.files)|{'unit_000F.cpp':changed.encode()},
+                                ELF,original=predecessor.original)
+        # Removing only the specified UI additions must leave every preceding
+        # text, pointer and widescreen statement byte-for-byte intact.
+        original=predecessor.files['unit_000C.cpp']
         transformed=(staged/'unit_000C.cpp').read_text()
-        inverse=ins.inverse_text_layout(transformed).replace('#include "at1_ui_text.hpp"\n','',1)
+        inverse=transformed.replace('#include "at1_text_layout.hpp"\n','',1)
+        inverse=inverse.replace(ins.LAYOUT_CALL,'',1).replace('L_00132E24:\n','',1)
+        inverse=inverse.replace('#include "at1_ui_text.hpp"\n','',1)
         image=ins.PROFILE.validate(self.elf)
-        inverse=ins.inverse_menu_draw(inverse,ins.menu_draw_prefix(ins.PROFILE,image,receipt['system_widgets']['binding']))
+        inverse=inverse.replace(ins.menu_draw_prefix(ins.PROFILE,image,receipt['system_widgets']['binding']),'',1)
+        inverse=inverse.replace(ins.MENU_DRAW,'',1)
+        for _,insertion in ins.DIALOGUE_EDITS.values():
+            self.assertEqual(inverse.count(insertion),1)
+            inverse=inverse.replace(insertion,'',1)
         for pc in ins.HOOKS:
             inverse=inverse.replace(f'    if (ps2::at1_ui_text::observe(c, 0x{pc:08X}u)) return;\n','',1)
         inverse=re.sub(r'^    if \(ps2::at1_input_prompts::observe[^\n]*\n', '', inverse, flags=re.M).replace('#include "at1_input_prompts.hpp"\n','',1)
         self.assertEqual(inverse.encode(),original)
-        with self.assertRaises(ValueError):ins.instrument(GENERATED,staged,ELF,binding)
-        with self.assertRaisesRegex(ValueError,'already'):ins.instrument(staged,self.out/'twice',ELF,ins.snapshot(staged,ELF))
+        with self.assertRaisesRegex(ValueError,'existing output'):product.write(staged)
+        with self.assertRaisesRegex(ValueError,'already'):
+            transform_stage(ins,product.files,ELF,original=product.original)
         command(['clang++','-std=c++20','-fsyntax-only','-w','-I',PROJECT/'native','-I',RUNTIME,staged/'unit_000C.cpp'])
+        consumer=self.out/'ui-consumer'
+        write_ui_text_fixture(consumer,raw=GENERATED,elf=ELF)
         slices=self.out/'ui-slices.cpp'
-        source_receipt=make_slices(staged,slices)
+        source_receipt=make_slices(consumer,slices)
         exe=self.out/'ui-cpu'
         command(['clang++','-std=c++20','-O1','-w','-ffunction-sections','-fdata-sections',
-                 '-I',PROJECT/'native','-I',RUNTIME,'-I',staged,
+                 '-I',PROJECT/'native','-I',RUNTIME,'-I',consumer,
                  PROJECT/'tests/native_ui_text_test.cpp', *ui_text_sources(PROJECT),PROJECT/'native/at1_font_raster.cpp',PROJECT/'native/at1_name_text.cpp',PROJECT/'native/at1_story_controls.cpp',PROJECT/'native/at1_input_prompts.cpp',slices,'-Wl,--gc-sections','-o',exe])
         result=command([exe,ELF,self.package])
         (self.out/'cpu-result.txt').write_text(result.stdout+result.stderr)
