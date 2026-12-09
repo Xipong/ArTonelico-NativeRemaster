@@ -669,11 +669,11 @@ def run_battle_desktop(tmp_path, sdl=None, source_faults=False):
     if os.environ.get('AT1_WIDE_GENERATED'):
         GENERATED = Path(os.environ['AT1_WIDE_GENERATED'])
     elif os.environ.get('AT1_GENERATED'):
-        import instrument_text_units as text
+        from native_compilation_fixture import compile_until
         raw_stage = Path(os.environ['AT1_GENERATED'])
         GENERATED = Path(os.environ.get('AT1_PORTABLE_TEXT_STAGE', tmp_path / 'text-stage'))
-        if not (GENERATED / 'at1-text-instrumentation.json').is_file():
-            text.instrument(raw_stage, GENERATED, ELF, text.snapshot(raw_stage, ELF))
+        if not (GENERATED / 'at1-native-compilation.json').is_file():
+            compile_until(GENERATED, 'text', raw=raw_stage, elf=ELF)
     if GENERATED is None or not GENERATED.is_dir():
         pytest.skip('private exact retail unavailable; NOT native/game PASS')
     cxx = os.environ.get('CXX') or shutil.which('clang++')

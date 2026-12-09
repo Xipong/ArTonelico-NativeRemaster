@@ -7,6 +7,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import unittest
 from retail_test_inputs import private_path
 
@@ -198,13 +199,20 @@ def native_writer(generated,elf,name):
 class BattleTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        global GENERATED
         if not os.environ.get('AGENT_OUT_DIR'):
             raise RuntimeError('run via agent-storage; AGENT_OUT_DIR required')
-        cls.out=Path(os.environ['AGENT_OUT_DIR']);cls.cxx=os.environ.get('CXX') or shutil.which('clang++') or shutil.which('g++')
+        work = tempfile.TemporaryDirectory(prefix='battle-', dir=os.environ['AGENT_OUT_DIR'])
+        cls.addClassCleanup(work.cleanup)
+        cls.out = Path(work.name)
+        cls.cxx=os.environ.get('CXX') or shutil.which('clang++') or shutil.which('g++')
         if not cls.cxx: raise unittest.SkipTest('existing C++20 compiler unavailable')
         sys.path.insert(0,str(PROJECT/'tools'))
         import instrument_battle_pointer_units as instrumenter
         cls.ins=instrumenter;cls.elf=private_path('retail-files/SLPS_256.04', 'AT1_ELF')
+        from native_compilation_fixture import compile_until
+        GENERATED = cls.out / 'text'
+        compile_until(GENERATED, 'text', elf=cls.elf)
 
     def test_transformed_native_chain(self):
         if self.elf is None or GENERATED is None or not self.elf.is_file() or not GENERATED.is_dir():
@@ -280,17 +288,16 @@ void unit_0037(Cpu &c,unsigned e,unsigned){if(e!=180)throw std::runtime_error("s
     def test_instrumentation(self):
         if self.elf is None or GENERATED is None or not self.elf.is_file() or not GENERATED.is_dir():
             self.skipTest('private exact retail unavailable')
+        from native_compilation_fixture import compile_until
+        from native_compilation import compile_native_sources
+        output = self.out / 'battle-instrumented'
+        compile_until(output, 'battle_pointer', elf=self.elf)
         for name in self.ins.UNIT_SHA256:
-            for folder in [GENERATED]:
-                raw=(folder/name).read_text();text=self.ins.transform_unit(name,raw)
-                with self.assertRaises(ValueError):self.ins.transform_unit(name,text)
-                with self.assertRaises(ValueError):self.ins.transform_unit(name,raw+'\n')
-        output=self.out/'battle-instrumented';receipt=self.ins.instrument(GENERATED,output,self.elf)
-        for name,h in receipt['output'].items():self.assertEqual(hashlib.sha256((output/name).read_bytes()).hexdigest(),h)
-        for name in self.ins.UNIT_SHA256:
-            self.run_checked([self.cxx,'-std=c++20','-fsyntax-only','-I'+str(PROJECT/'native'),'-I'+str(RUNTIME/'runtime/include'),output/name])
-        with self.assertRaises(ValueError):self.ins.instrument(GENERATED,output,self.elf)
-        print('complete ELF/raw unit pins; fresh output hashes; direct hook syntax; drift/reinstrumentation refusal PASS')
+            self.run_checked([self.cxx, '-std=c++20', '-fsyntax-only', '-I'+str(PROJECT/'native'),
+                              '-I'+str(RUNTIME/'runtime/include'), output/name])
+        with self.assertRaisesRegex(ValueError, 'raw translation'):
+            compile_native_sources(output, self.elf, RUNTIME)
+        print('authenticated raw compilation; direct hook syntax; repeat admission refusal PASS')
 
     @staticmethod
     def run_checked(args):
