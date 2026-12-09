@@ -39,5 +39,6 @@ def painter_sources(obj):
     bounds.write_text(existing + 'namespace ps2::renderer {std::uint32_t g_setup_generation=0;}\n')
     sources = [bounds]
     sources += [G/(name+'.cpp') for name in ('hwdraw','at1_hd_textures')]
+    sources += sorted((G / 'scene').glob('*.cpp'))
     sources += [R.parent/'engine'/name for name in ('visual_scene.cpp',)]
     return sources

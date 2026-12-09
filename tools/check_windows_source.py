@@ -11,8 +11,10 @@ ROOT = Path(__file__).resolve().parents[1]
 RUNTIME = ROOT / 'upstream/runtime'
 SOURCES = (
     RUNTIME / 'runtime/src/render/gpu/hwdraw.cpp',
-    RUNTIME / 'runtime/src/render/gpu/gpu.cpp',
+    *sorted((RUNTIME / 'runtime/src/render/gpu/scene').glob('*.cpp')),
+    *sorted((RUNTIME / 'runtime/src/render/gpu/display').glob('*.cpp')),
     RUNTIME / 'runtime/src/render/renderer.cpp',
+    *sorted((RUNTIME / 'runtime/src/render/source').glob('*.cpp')),
     RUNTIME / 'runtime/src/graphics_sync.cpp',
     RUNTIME / 'runtime/src/system.cpp',
     ROOT / 'native/at1_system_menu.cpp',

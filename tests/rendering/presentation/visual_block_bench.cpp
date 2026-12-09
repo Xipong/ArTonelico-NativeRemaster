@@ -1,7 +1,7 @@
 // One ordered scene with a CT24/Z16S field, moving World geometry, a
 // framebuffer-reading material and an integer-depth consumer. No swapchain.
 #include "native_scene_consumer_vulkan.cpp"
-#include "render/gpu/hwdraw.cpp"
+#include "render/gpu/scene/internal.hpp"
 #include "render/gpu/visual_scene_output.hpp"
 
 #include <fstream>

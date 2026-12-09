@@ -18,7 +18,7 @@
 #include "../../native_afail_vulkan.cpp"
 #endif
 #undef __wrap_at1VkEncoderBeginRenderPass
-#include "render/gpu/hwdraw.cpp"
+#include "render/gpu/scene/internal.hpp"
 #include "render/gpu/visual_scene_output.hpp"
 #include "../materials/world_pso_warmup_vulkan.inc"
 

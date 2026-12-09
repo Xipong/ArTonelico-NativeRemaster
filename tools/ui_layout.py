@@ -48,7 +48,7 @@ INFO = {
         source='native/at1_hud_source.hpp'),
     'battle.party': dict(title='Боевая группа HP/MP и Burst',
         units='source pixels in ordered native scene',
-        consumer='upstream/runtime/runtime/src/render/gpu/hwdraw.cpp', source='upstream/runtime/runtime/include/at1_battle_hud.hpp'),
+        consumer='upstream/runtime/runtime/src/render/gpu/scene/canvas.cpp', source='upstream/runtime/runtime/include/at1_battle_hud.hpp'),
     'battle.commands': dict(title='Подписи команд кольца', units='source pixels; raster 4x',
         consumer='native/at1_battle_commands.hpp', source='native/at1_battle_materials.hpp',
         source_slot=[91, 23], atlas='AT_RING_MOJI', text_ids='battle.command.*'),

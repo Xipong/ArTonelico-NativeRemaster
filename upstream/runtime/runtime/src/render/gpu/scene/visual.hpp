@@ -1,0 +1,614 @@
+#pragma once
+
+#include "world.hpp"
+
+namespace ps2::renderer::gpu::hw {
+namespace live {
+
+struct HeldFieldWave {
+    using Box=scene_snapshot_batch::Rect;
+    struct Binding {
+        std::size_t offset{}, size{};
+        unsigned index{};
+    };
+    struct Batch { std::size_t action, first, count; Box bounds; Binding binding; };
+    std::vector<Batch> batches;
+    std::vector<std::array<std::uint32_t,8>> shapes;
+    std::uint64_t pixels{};
+    Binding binding;
+};
+
+// Source text owners can resubmit the very same immutable outline while a
+// dialogue remains visible. The projected ink also depends on placement,
+// clipping, alpha policy and drawable size, including edits at scene_prepare.
+struct OutlineCapture {
+    std::weak_ptr<const at1::native_ui::InkGeometry> geometry;
+    std::uint32_t tint{},width{},height{};
+    ScenePartyParam params{};
+    std::shared_ptr<std::atomic_bool> submitted;
+    bool matches(const OutlineCapture &other) const {
+        return submitted && submitted->load(std::memory_order_acquire) &&
+            !geometry.owner_before(other.geometry) && !other.geometry.owner_before(geometry) &&
+            geometry.lock()==other.geometry.lock() && tint==other.tint &&
+            width==other.width && height==other.height && params==other.params;
+    }
+};
+
+struct HeldCanvasInk {
+    std::unique_ptr<OutlineCapture> outline;
+    At1VkTexture texture{};
+    bool preserve_alpha{};
+    At1VkDescriptorSet capture{};
+    std::uint32_t width{},height{};
+    std::uint64_t content_key{};
+    std::uint64_t bytes() const noexcept { return std::uint64_t(width)*height*4; }
+    ~HeldCanvasInk() {
+        if (capture) at1VkDescriptorSetRelease(capture);
+        if (texture) at1VkTextureRelease(texture);
+    }
+};
+
+struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
+    struct Draw {
+        Run run;
+        std::uint32_t setup_index{};
+        std::shared_ptr<DecodedTexture> texture;
+        bool self_source{}, destination{}, blends_previous_sprite{};
+    };
+    struct Copy {
+        scene_snapshot_batch::Rect source;
+        bool operator==(const Copy &) const = default;
+    };
+    struct Authored {
+        std::shared_ptr<const ::at1::effect_author::Group> group;
+        std::shared_ptr<const ::at1::vulkan_scene::EffectRenderer::Recording> resident;
+    };
+    using Buffer=std::shared_ptr<std::remove_pointer_t<At1VkBuffer>>;
+    // UI raster is held at its source pose. Persistent world
+    // meshes and authored effect states never enter this vertex allocation.
+    struct Geometry {
+        Buffer vertices,setups,view,metadata;
+        // These immutable upload operands have their own identity, independent
+        // of the World/Canvas action roster and the indices of its consumers.
+        std::array<float,4> view_words{};
+        std::shared_ptr<const std::vector<std::uint32_t>> metadata_words;
+        std::uint64_t raster_content{};
+        std::vector<std::size_t> sampled_source_copies,canvas_actions;
+        std::vector<std::uint32_t> topology;
+        std::vector<Vtx> source_vertices;
+        std::vector<std::array<std::uint32_t,kHwSetup>> source_setups;
+        std::size_t zero_depth_sprite_end{};
+        scene_snapshot_batch::Rect screen_writes{};
+        std::optional<std::array<std::uint8_t,3>> opening_rgb;
+        std::size_t black_clear_prefix{};
+        struct SpriteSpan { std::size_t first,end;scene_snapshot_batch::Rect area; };
+        std::vector<SpriteSpan> local_sprite_spans;
+        bool bounded_writers{true},pixel_local_screen{},raster_only{};
+        std::vector<scene_snapshot_batch::Rect> bounds;
+        std::vector<HeldFieldWave> fields;
+        std::size_t field_prefix{},prefix_waves{},prefix_draws{};
+        scene_snapshot_batch::Rect prefix_patch{};
+        // Share identity only after comparing the frozen operands of a complete
+        // Screen prefix. The token owns no mesh, descriptor or image.
+        std::shared_ptr<const char> prefix_identity;
+        std::size_t prefix_words{},prefix_vertices{},prefix_setups{};
+        bool same_field_prefix(const Geometry &other) const {
+            if (!prefix_words || prefix_words!=other.prefix_words || prefix_draws!=other.prefix_draws ||
+                prefix_vertices!=other.prefix_vertices || prefix_setups!=other.prefix_setups ||
+                field_prefix!=other.field_prefix || prefix_waves!=other.prefix_waves ||
+                prefix_patch!=other.prefix_patch) return false;
+            if (!std::equal(topology.begin(),topology.begin()+prefix_words,other.topology.begin()) ||
+                !std::equal(bounds.begin(),bounds.begin()+prefix_draws,other.bounds.begin()) ||
+                !std::equal(source_setups.begin(),source_setups.begin()+prefix_setups,other.source_setups.begin()) ||
+                std::memcmp(source_vertices.data(),other.source_vertices.data(),prefix_vertices*sizeof(Vtx)))
+                return false;
+            for (std::size_t i=0;i<prefix_waves;++i) {
+                const auto &a=fields[i], &b=other.fields[i];
+                if (a.shapes!=b.shapes || !std::ranges::equal(a.batches,b.batches,[](const auto &x,const auto &y) {
+                    return x.action==y.action && x.first==y.first && x.count==y.count && x.bounds==y.bounds;
+                })) return false;
+            }
+            return true;
+        }
+        // A bounded CPU description lets the replay recognize returning terrain
+        // after its GPU geometry has retired. Every variable-length range has
+        // its length in the stream. Compare the complete bytes on a cold hit.
+        using PrefixBytes=std::vector<std::byte>;
+        mutable std::shared_ptr<const PrefixBytes> saved_prefix;
+        std::shared_ptr<const PrefixBytes> describe_prefix() const {
+            if (saved_prefix || !prefix_words) return saved_prefix;
+            constexpr std::size_t limit=256*1024;
+            auto bytes=std::make_shared<PrefixBytes>();
+            const auto append=[&](const auto &range) {
+                const auto data=std::as_bytes(std::span(range));
+                const std::uint64_t size=data.size();
+                if (sizeof(size)>limit-bytes->size() || size>limit-bytes->size()-sizeof(size)) return false;
+                const auto length=std::as_bytes(std::span(&size,1));
+                bytes->insert(bytes->end(),length.begin(),length.end());
+                bytes->insert(bytes->end(),data.begin(),data.end());
+                return true;
+            };
+            if (!append(std::array{field_prefix,prefix_waves}) || !append(std::array{prefix_patch}) ||
+                !append(std::span(topology).first(prefix_words)) || !append(std::span(bounds).first(prefix_draws)) ||
+                !append(std::span(source_setups).first(prefix_setups)) ||
+                !append(std::span(source_vertices).first(prefix_vertices))) return {};
+            for (const auto &wave:std::span(fields).first(prefix_waves)) {
+                if (!append(wave.shapes) || !append(std::array{wave.batches.size()})) return {};
+                for (const auto &batch:wave.batches)
+                    if (!append(std::array{batch.action,batch.first,batch.count}) ||
+                        !append(std::array{batch.bounds})) return {};
+            }
+            saved_prefix=bytes;
+            return bytes;
+        }
+    };
+    mutable std::shared_ptr<const Geometry> geometry;
+    mutable bool geometry_current{};
+    mutable std::size_t world_actions{}; // actual roster, not the frozen Screen plan
+    mutable std::vector<std::uint32_t> topology;
+    mutable std::uint64_t static_content_key{};
+    // Geometry/material resources are prepared at publication. Visual time
+    // only changes the parameters supplied by the owning object channels.
+    void prepare_source() const;
+    struct CanvasEvent {
+        std::int64_t activation_ns{};
+        std::shared_ptr<const HeldCanvasInk> ink; // empty is an authored visibility event
+        scene_snapshot_batch::Rect bounds;
+    };
+    using CanvasEvents=std::vector<CanvasEvent>;
+    static std::shared_ptr<const CanvasEvents> canvas_event(
+        const std::shared_ptr<const CanvasEvents> &,std::shared_ptr<const HeldCanvasInk>,
+        scene_snapshot_batch::Rect,std::int64_t);
+    struct Canvas {
+        std::shared_ptr<const HeldCanvasInk> ink;
+        scene_snapshot_batch::Rect bounds;
+        at1::native_ui::VisualOwner owner{};
+        std::shared_ptr<const CanvasEvents> events;
+        bool authored=true;
+        struct Sample {
+            std::shared_ptr<const HeldCanvasInk> ink;
+            scene_snapshot_batch::Rect bounds{};
+            explicit operator bool() const noexcept { return bool(ink); }
+        };
+        Sample sample(std::int64_t time_ns,bool authored_only=false) const noexcept {
+            // Ordered source reads and discrete scanout can record the tape
+            // before the independent visual clock publishes its event roster.
+            // There is no event history to query yet; use the captured ink.
+            if(authored_only)return authored ? Sample{ink,bounds} : Sample{};
+            if(!events)return {ink,bounds};
+            const auto next=std::upper_bound(events->begin(),events->end(),time_ns,
+                [](auto time,const auto &event){return time<event.activation_ns;});
+            if(next==events->begin())return {};
+            const auto &event=*std::prev(next);
+            return {event.ink,event.bounds};
+        }
+    };
+    struct WorldResourceEvent {
+        std::shared_ptr<const WorldInstance> value;
+        std::int64_t activation_ns{};
+        std::shared_ptr<const WorldResourceEvent> previous;
+    };
+    using WorldLifetime=visual_state::WorldLifetime;
+    struct World {
+        std::shared_ptr<const WorldInstance> object;
+        std::shared_ptr<const WorldResourceEvent> resources;
+        // Membership is an independently published owner channel. Every
+        // composition holding this instance observes its exact death event.
+        std::shared_ptr<WorldLifetime> lifetime;
+        struct Membership {
+            std::shared_ptr<WorldLifetime> life;
+            std::shared_ptr<const WorldResourceEvent> resources;
+            std::shared_ptr<const WorldInstance> object;
+        };
+        std::shared_ptr<const std::vector<Membership>> prior_memberships;
+        bool authored=true;
+        World(std::shared_ptr<const WorldInstance> value) :object(std::move(value)) {}
+        const WorldInstance *operator->() const {return object.get();}
+        const WorldInstance &operator*() const {return *object;}
+        const Membership *prior_at(std::int64_t time) const {
+            if(prior_memberships)for(const auto &entry:*prior_memberships)
+                if(visual_state::world_visible(entry.life,time))return &entry;
+            return nullptr;
+        }
+        bool visible(std::int64_t time_ns,bool authored_only=false) const {
+            if(authored_only)return authored;
+            return !lifetime || visual_state::world_visible(lifetime,time_ns) || prior_at(time_ns);
+        }
+        void initialize_lifetime(bool fixed=false) {
+            if(lifetime && (fixed || !lifetime->fixed_source))return;
+            const auto &source=object->source.object;
+            const auto birth=source.birth_time;
+            const auto time=source.placement_visual ? source.placement_visual->time :
+                source.visual ? source.visual->time : source.source.camera.time;
+            lifetime=std::make_shared<WorldLifetime>(birth.epoch ? birth.epoch : time.epoch,
+                birth.time_ns>=0 ? birth.time_ns : 0,lifetime ? lifetime->retirement() : INT64_MAX,
+                fixed,lifetime && lifetime->explicit_retirement);
+        }
+        const WorldInstance &resource_at(std::int64_t time_ns,bool authored_only=false) const {
+            if(authored_only)return *object;
+            auto event=resources.get();
+            const auto *value=object.get();
+            if(lifetime && !visual_state::world_visible(lifetime,time_ns))
+                if(const auto *prior=prior_at(time_ns)) {
+                    event=prior->resources.get();value=prior->object.get();
+                }
+            while(event && time_ns<event->activation_ns && event->previous)event=event->previous.get();
+            return event ? *event->value : *value;
+        }
+    };
+    using Action=std::variant<Draw,Copy,Authored,Canvas,World>;
+    At1VkDevice device{}; // render owner's device; reset retires this tape first
+    std::uint64_t continuity{}, layout_generation{}, picture{};
+    std::int64_t source_time_ns{};
+    std::vector<visual_state::CameraBinding> camera_sources;
+    std::uint64_t roster_revision{};
+    bool events_published{},fixed_lifetimes{};
+    bool authored_only() const noexcept {return fixed_lifetimes && !events_published;}
+    // A fixed source can later enter the live roster. Preserve the fixed
+    // recording's action order and membership while the source is promoted.
+    std::shared_ptr<const OwnedScene> fixed_publication;
+    void publish_events(std::int64_t);
+    bool trace{};
+    std::uint32_t width{},height{},logical_w{},logical_h{},scale{};
+    float projection{};
+    struct Chart {
+        ResourcePrefixStamp owner;
+        std::uint32_t width,height,logical_w,logical_h,scale;
+        float projection;
+        bool operator==(const Chart &) const = default;
+    };
+    Chart chart() const noexcept {
+        return {{continuity,layout_generation},width,height,logical_w,logical_h,scale,projection};
+    }
+    std::array<std::uint8_t,4> clear{};
+    struct Seed {
+        At1VkTexture color{},depth{},exact{};
+        std::uint64_t content_key{},revision{};
+        bool exact_float_view{},z16_range{},z24_range{};
+        DepthAuthority authority=DepthAuthority::paired;
+        std::optional<SeedDepthValue> known_depth;
+        ~Seed() {
+            for (auto t:{color,depth,exact}) if(t) at1VkTextureRelease(t);
+        }
+        struct PlanePlan {
+            std::optional<SeedDepthValue> known;
+            bool derive{};
+            bool exact() const { return !known && !derive; }
+            bool depth() const { return !known || !known->float_known; }
+            unsigned pixel_bytes() const { return 4*(1u+exact()+depth()); }
+        };
+        unsigned pixel_bytes() const { return 4*(bool(color)+bool(exact)+bool(depth)); }
+        // A feedback consumer owns a fresh or uniquely reusable slot. Allocate
+        // all required planes before replacing the previous resource backing.
+        bool prepare(At1VkDevice device,At1VkExtent3D extent,PlanePlan plan) {
+            using Texture=std::unique_ptr<std::remove_pointer_t<At1VkTexture>,decltype(&at1VkTextureRelease)>;
+            auto desc=AT1_VK_TEXTURE_DESCRIPTOR_INIT;
+            desc.size=extent;
+            desc.usage=At1VkTextureUsage_CopySrc|At1VkTextureUsage_CopyDst;
+            const auto allocate=[&](bool missing,At1VkTextureFormat format) {
+                desc.format=format;
+                return Texture{missing ? at1VkDeviceCreateTexture(device,&desc) : nullptr,at1VkTextureRelease};
+            };
+            const bool copy_exact=plan.exact(),copy_depth=plan.depth();
+            Texture next_color(nullptr,at1VkTextureRelease),next_exact(nullptr,at1VkTextureRelease),next_depth(nullptr,at1VkTextureRelease);
+            next_color=allocate(!color,At1VkTextureFormat_RGBA8Unorm);
+            next_exact=allocate(copy_exact && !exact,At1VkTextureFormat_R32Uint);
+            next_depth=allocate(copy_depth && !depth,At1VkTextureFormat_Depth32Float);
+            if(!(color || next_color) || (copy_exact && !(exact || next_exact)) ||
+               (copy_depth && !(depth || next_depth)))
+                return false;
+            if(next_color) color=next_color.release();
+            if(next_exact) exact=next_exact.release();
+            if(next_depth) depth=next_depth.release();
+            if(!copy_exact && exact) at1VkTextureRelease(std::exchange(exact,nullptr));
+            if(!copy_depth && depth) at1VkTextureRelease(std::exchange(depth,nullptr));
+            known_depth=plan.known;
+            // Rewriting a pooled allocation starts a new content version
+            // before any transfer is recorded, even if the encoder is dropped.
+            ++revision;
+            return true;
+        }
+    };
+    std::shared_ptr<Seed> seed;
+    // The seed or clear reconstructs the original Z for independent visual
+    // output. Source Z can already be stored when that prefix is captured
+    // from a physical bank or written by a complete paired clear.
+    bool source_depth_initialized{};
+    bool authored_depth_actions{};
+    bool uses_shared_source_depth() const noexcept {
+        return !source_depth_initialized || authored_depth_actions;
+    }
+    struct FieldPrefix {
+        // An observation must not keep an obsolete atlas, feedback seed or
+        // geometry alive. Compare both address and ownership to exclude
+        // aliased subobjects and allocator address reuse.
+        struct Operand {
+            std::weak_ptr<const void> owner;
+            const void *address{};
+            Operand()=default;
+            template<class T> Operand(const std::shared_ptr<T> &value):owner(value),address(value.get()) {}
+            bool matches(const auto &value) const {
+                return value.get()==address && !owner.owner_before(value) && !value.owner_before(owner);
+            }
+        };
+        const ::at1::vulkan_scene::VisualTarget *recorder{};
+        Operand prefix,initial;
+        std::shared_ptr<const Geometry::PrefixBytes> description;
+        std::array<std::uint8_t,4> clear;
+        std::vector<Operand> textures;
+        // Output receipts borrow this exact capture weakly, so a cache
+        // eviction still releases its storage budget immediately.
+        std::shared_ptr<Seed> planes;
+        std::uint64_t pixels{},seed_revision{};
+        bool speculative{};
+        bool matches(const OwnedScene &scene) {
+            if(clear!=scene.clear || !initial.matches(scene.seed) ||
+                (scene.seed && seed_revision!=scene.seed->revision))return false;
+            const bool same_owner=prefix.matches(scene.geometry->prefix_identity);
+            if(!same_owner) {
+                if(!prefix.owner.expired() || !description) return false;
+                const auto returning=scene.geometry->describe_prefix();
+                if(!returning || *returning!=*description) return false;
+            }
+            std::size_t texture=0;
+            for(const auto &action:std::span(scene.actions).first(scene.geometry->field_prefix))
+                if(const auto *draw=std::get_if<Draw>(&action); draw && !textures[texture++].matches(draw->texture))return false;
+            if(!same_owner)prefix=scene.geometry->prefix_identity;
+            return true;
+        }
+    };
+    void recording_submitted(const ::at1::vulkan_scene::VisualTarget &) const override;
+    std::vector<Action> actions;
+    using RasterSetup=std::array<std::uint32_t,kHwSetup>;
+    std::vector<RasterSetup> held_setups;
+    std::vector<Vtx> held_vertices;
+    const auto &raster_vertices() const { return geometry_current ? geometry->source_vertices : held_vertices; }
+    const auto &raster_setups() const { return geometry_current ? geometry->source_setups : held_setups; }
+    const RasterSetup &setup_for(const Draw &draw) const { return raster_setups()[draw.setup_index]; }
+    void capture_fixed(const OwnedScene &source);
+    void actions_changed() {
+        paint_owner.lifetime.reset();paint_owner.submitted_output.reset();
+        geometry_current=false;
+        fixed_publication.reset();
+        fixed_lifetimes=false;
+    }
+    static bool same_setup(const RasterSetup &stored,const std::uint32_t *words,unsigned source_mode) {
+        return stored[51]==source_mode && std::equal(stored.begin(),stored.begin()+51,words) &&
+            std::equal(stored.begin()+52,stored.end(),words+52);
+    }
+    // The previous sprite wrote its exact source RGB at every covered sample.
+    // Reapplying the same sample with (Cs-Cd)*As/128+Cd leaves every byte
+    // unchanged, including when As is greater than one. No Z or alpha is writable.
+    bool repeats_opaque_sprite(const Draw &draw,const std::uint32_t *setup,std::span<const Vtx> vertices) const {
+        const auto *last=actions.empty() ? nullptr : std::get_if<Draw>(&actions.back());
+        if (!last || !last->run.look.ct24_sprite || !last->run.look.direct_color ||
+            last->texture!=draw.texture || last->run.vertices!=vertices.size() ||
+            !std::ranges::equal(last->run.scissor,draw.run.scissor)) return false;
+        const auto &prior=setup_for(*last);
+        if (!same_setup(prior,setup,2)) return false;
+        const auto painted=std::span(held_vertices).subspan(last->run.first_vertex,vertices.size());
+        return std::ranges::equal(painted,vertices,[](Vtx before,Vtx after) {
+            before.a=after.a;
+            before.si &= 0xc0000000u;after.si &= 0xc0000000u;
+            return !std::memcmp(&before,&after,sizeof(Vtx));
+        });
+    }
+    // Flat CT24 source-over touches RGB at the covered sample and writes both
+    // depth planes even when the source is transparent.
+    static bool ct24_depth_draw(const Draw &draw,const std::uint32_t *s,std::span<const Vtx> vertices) {
+        const auto &look=draw.run.look;
+        if (!look.zwrite || look.ztest || look.sloped_depth || !look.native_compose || look.scene_rgba8 ||
+            !draw.destination || draw.self_source || !draw.texture || draw.run.shapes!=1 || vertices.size()!=6 ||
+            !g_native_color_state || look.mask!=7 || s[3]!=PSMCT24 || s[4] || s[40] || s[49] || s[51] || s[52]) return false;
+        constexpr unsigned fixed_uv_over=2u|8u|16u|512u|2048u|8192u;
+        constexpr unsigned charts=4u|32u|64u|1024u|8192u|16384u;
+        return (s[0]&~(16384u|32768u))==fixed_uv_over && (s[7]&0xf0ffffffu)==0x44100u && !(s[41]&~charts);
+    }
+    bool blends_previous_sprite(const Draw &over,const std::uint32_t *setup,std::span<const Vtx> vertices) const {
+        const auto *under=actions.empty() ? nullptr : std::get_if<Draw>(&actions.back());
+        if (!under || !under->run.look.ct24_sprite || !under->run.look.direct_color ||
+            under->self_source || !under->texture || under->run.shapes!=1 || under->run.vertices!=6 ||
+            vertices.size()!=6 || (setup[0]&16384u) || !same_setup(setup_for(*under),setup,2) ||
+            !std::ranges::equal(under->run.scissor,over.run.scissor))return false;
+        const auto first=std::span(held_vertices).subspan(under->run.first_vertex,6);
+        return std::ranges::equal(first,vertices,[](Vtx a,Vtx b) {
+            a.a=b.a;a.si&=0xc0000000u;b.si&=0xc0000000u;
+            return !std::memcmp(&a,&b,sizeof(Vtx));
+        });
+    }
+    void hold_draw(Draw draw,const std::uint32_t *setup,std::span<const Vtx> vertices) {
+        unsigned source_mode=0;
+        auto &look=draw.run.look;
+        if (look.ct24_sprite && (setup[0]&2u) && !setup[51] && draw.texture && !draw.self_source &&
+            draw.run.shapes==1 && !vertices.empty()) {
+            if (repeats_opaque_sprite(draw,setup,vertices)) return;
+            const auto vertex=vertices.front().a;
+            if (vertex>=0 && vertex<=255 && std::trunc(vertex)==vertex &&
+                std::ranges::all_of(vertices,[&](const Vtx &v){return v.a==vertex;})) {
+                const auto opacity=pc_material::shaded_alpha(pc_material::decode(setup),draw.texture->alpha,
+                    pc_material::AlphaRange::constant(static_cast<unsigned>(vertex)),128);
+                if (opacity==pc_material::AlphaRange::constant(0)) return;
+                if (opacity==pc_material::AlphaRange::constant(128)) source_mode=2;
+                else if (!(setup[0]&16384u) && vertex==128.f && draw.texture->binary_level_zero)
+                    source_mode=5; // a point sample either preserves the destination or replaces RGB
+                if (source_mode) {
+                    draw.destination=false;
+                    look.direct_color=true;
+                    look.blend=false;look.src=kOne;look.dst=kZero;look.op=0;
+                }
+            }
+        }
+        if (look.ct24_sprite && !source_mode && draw.destination && !draw.self_source &&
+            draw.texture && draw.run.shapes==1 && !setup[51])
+            draw.blends_previous_sprite=blends_previous_sprite(draw,setup,vertices);
+        if (ct24_depth_draw(draw,setup,vertices)) {
+            look.ct24_depth_sprite=true;
+            if (draw.texture->alpha==pc_material::AlphaRange::constant(128) &&
+                std::ranges::all_of(vertices,[](const Vtx &v){return v.a==128.f;})) {
+                source_mode=2;
+                draw.destination=false;
+                look.direct_color=true;
+                look.blend=false;look.src=kOne;look.dst=kZero;look.op=0;
+            }
+        }
+        const unsigned effective_mode=source_mode ? source_mode : setup[51];
+        if (held_setups.empty() || !same_setup(held_setups.back(),setup,effective_mode)) {
+            auto &row=held_setups.emplace_back();
+            std::copy_n(setup,kHwSetup,row.begin());
+            row[51]=effective_mode;
+        }
+        draw.setup_index=static_cast<std::uint32_t>(held_setups.size()-1);
+        draw.run.first_vertex=static_cast<std::uint32_t>(held_vertices.size());
+        const auto first=held_vertices.insert(held_vertices.end(),vertices.begin(),vertices.end());
+        for (auto v=first;v!=held_vertices.end();++v)
+            v->si=(v->si&0xc0000000u)|draw.setup_index;
+        authored_depth_actions |= look.ztest || look.zwrite || look.two_pass ||
+            look.sloped_depth || look.live_exact_depth || look.ct24_depth_sprite;
+        actions.emplace_back(std::move(draw));actions_changed();
+    }
+
+    bool has_source_copy{};
+    bool has_parts() const noexcept {return !actions.empty();}
+    // Exact inputs actually painted, not a hash of the old source or a
+    // resample of it. Live coefficient channels can write at the same time.
+    struct LocalInputs {
+        scene_source::Matrix model;
+        scene_source::Vector anchor,uv;
+        scene_source::Basis billboard;
+        scene_source::WorldParticleState particle;
+        std::array<scene_source::Vector,scene_source::floor_clip_capacity> planes;
+        std::uint64_t resource,lifetime,instance;
+        std::uint32_t tint,floor_count;
+        float fog;
+        std::uint32_t programmed;
+        explicit LocalInputs(const scene_source::WorldDraw &o):model(o.model),anchor(o.source.anchor),
+            uv(o.uv_transform),billboard(o.source.billboard),particle(o.particle),planes(o.floor_planes),
+            resource(o.resource),lifetime(o.lifetime),instance(o.instance),tint(o.tint),
+            floor_count(o.floor_plane_count),fog(o.fog),programmed(bool(o.program)) {}
+    };
+    struct CameraInputs {
+        scene_source::Matrix view,projection;
+        scene_source::Vector eye,bias_zoom;
+        scene_source::Basis axes;
+        std::uint64_t identity,generation,available;
+        explicit CameraInputs(const scene_source::Camera &c):view(c.view),projection(c.projection),
+            eye(c.eye),bias_zoom(c.bias_zoom),axes(c.axes),identity(c.identity),generation(c.generation),available(bool(c.sample)) {}
+    };
+    static_assert(sizeof(LocalInputs)==64+32+48+96+scene_source::floor_clip_capacity*16+24+16);
+    static_assert(sizeof(CameraInputs)==128+32+48+24);
+    // Retain the numerical inputs observed at this output. An unchanged
+    // local/program already lives in the immutable node. Adjacent meshes
+    // often share a sampled camera and a single set of HiP coefficients.
+    struct WorldSamples {
+        static constexpr std::size_t source=std::numeric_limits<std::size_t>::max();
+        struct Entry {
+            const WorldInstance *node{};
+            std::size_t camera{},local{source},program{source};
+        };
+        std::vector<Entry> entries;
+        std::vector<CameraInputs> cameras;
+        std::vector<LocalInputs> locals;
+        std::vector<WorldModelUniform> programs;
+        void clear() {
+            entries.clear();cameras.clear();locals.clear();programs.clear();
+        }
+        void append(const WorldInstance &,const scene_source::WorldDraw &,const scene_source::Camera &,
+                    const WorldModelUniform &,bool source_program);
+        bool matches(const Entry &,const scene_source::WorldDraw &,const scene_source::Camera &) const;
+    };
+    struct RoomPaint {
+        std::weak_ptr<const Seed> background;
+        scene_snapshot_batch::Rect suffix;
+        std::uint64_t depth_revision{};
+    };
+    struct RecordingBindings {
+        using Group=std::shared_ptr<std::remove_pointer_t<At1VkDescriptorSet>>;
+        std::weak_ptr<const Geometry> geometry;
+        std::shared_ptr<SceneBindings> materials;
+        std::vector<Group> field_ranges;
+        Group field_inputs;
+        At1VkTexture color{},depth{},field_raster{};
+        void use(const std::shared_ptr<const Geometry> &next);
+    };
+    struct TargetPaint final : ::at1::vulkan_scene::VisualTarget::Recording {
+        RecordingBindings bindings;
+        std::weak_ptr<const void> lifetime;
+        std::int64_t time{};
+        ::at1::vulkan_scene::VisualReuse sample;
+        std::vector<Canvas::Sample> canvases;
+        WorldSamples worlds;
+        std::shared_ptr<const Seed> seed;
+        std::shared_ptr<std::atomic_bool> model_capture;
+        std::optional<std::array<std::uint32_t,4>> bounds;
+        scene_snapshot_batch::Rect damage;
+        std::uint64_t depth_revision{},screen_depth_revision{};
+        RoomPaint room;
+        bool reusable{},submitted{};
+    };
+    // A copied or recycled composition owns new source geometry. Even an
+    // identical scene address cannot claim a previous composition's paint.
+    struct PaintOwner {
+        mutable std::shared_ptr<const void> lifetime;
+        mutable std::weak_ptr<const ::at1::vulkan_scene::VisualTarget> submitted_output;
+        PaintOwner()=default;
+        PaintOwner(const PaintOwner &) noexcept {}
+        PaintOwner &operator=(const PaintOwner &) noexcept { lifetime.reset(); submitted_output.reset(); return *this; }
+    } paint_owner;
+    TargetPaint *paint_for(const ::at1::vulkan_scene::VisualTarget &target) const noexcept {
+        auto *paint=dynamic_cast<TargetPaint *>(target.recording.get());
+        return paint && paint_owner.lifetime && paint->lifetime.lock()==paint_owner.lifetime ? paint : nullptr;
+    }
+    struct SourcePaint {
+        RecordingBindings bindings;
+        std::weak_ptr<const OwnedScene> scene;
+        ::at1::vulkan_scene::VisualTarget::Lease recording;
+        std::uint64_t content{};
+        bool raster_current{};
+    };
+    std::optional<std::array<std::uint32_t,4>> black_content_bounds(
+            const ::at1::vulkan_scene::VisualTarget &target) const noexcept override {
+        if (const auto *paint=paint_for(target)) return paint->bounds;
+        return {};
+    }
+    struct WorldPose {
+        SampledModelCamera model_camera;
+        SceneWorldDraw sampled;
+        scene_source::Camera camera;
+        const scene_source::Camera *view{};
+    };
+    static const SceneWorldDraw &sample_world(WorldPose &,const World &,const WorldInstance &,std::int64_t,bool physical=false);
+    bool reusable_recording(const ::at1::vulkan_scene::VisualTarget &target) const noexcept override {
+        const auto *paint=paint_for(target);
+        return paint && paint->submitted && paint->reusable;
+    }
+    ::at1::vulkan_scene::VisualReuse recorded_sample(const ::at1::vulkan_scene::VisualTarget &target,
+            std::int64_t time) const noexcept override {
+        const auto *paint=paint_for(target);
+        return paint && paint->time==time ? paint->sample : ::at1::vulkan_scene::VisualReuse{};
+    }
+    std::optional<::at1::vulkan_scene::VisualReuse> reuse_recording(const ::at1::vulkan_scene::VisualScene &,
+        const ::at1::vulkan_scene::VisualTarget &,std::int64_t) const override;
+    std::optional<::at1::vulkan_scene::VisualReuse> match_paint(const OwnedScene &,
+        const ::at1::vulkan_scene::VisualTarget &,std::int64_t,bool physical) const;
+    bool restore_source(At1VkEncoder,Gen &,const ::at1::vulkan_scene::VisualTarget &) const;
+    bool record_at(std::int64_t time,At1VkEncoder encoder,
+        const ::at1::vulkan_scene::VisualTarget &output) const override {
+        return record(time,encoder,output,nullptr);
+    }
+    std::optional<std::array<std::uint32_t,4>> changed_bounds(const ::at1::vulkan_scene::VisualTarget &target) const noexcept override {
+        const auto *paint=paint_for(target);
+        if (!paint || !paint->reusable || !paint->damage.area())return {};
+        return std::array{paint->damage.x,paint->damage.y,paint->damage.w,paint->damage.h};
+    }
+    bool record_over(const ::at1::vulkan_scene::VisualScene &prior,std::int64_t time,At1VkEncoder encoder,
+            const ::at1::vulkan_scene::VisualTarget &output) const override {
+        return record(time,encoder,output,nullptr,{},dynamic_cast<const OwnedScene *>(&prior));
+    }
+    scene_snapshot_batch::DisjointRects screen_damage(const OwnedScene &prior,std::int64_t prior_time,std::int64_t time) const;
+    bool record(std::int64_t,At1VkEncoder,const ::at1::vulkan_scene::VisualTarget &,Gen *physical,
+        std::optional<std::size_t> applied={},const OwnedScene *prior=nullptr,SourcePaint *source_paint=nullptr) const;
+
+};
+
+} // namespace live
+} // namespace ps2::renderer::gpu::hw

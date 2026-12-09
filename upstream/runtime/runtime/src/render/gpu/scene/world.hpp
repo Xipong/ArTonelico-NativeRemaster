@@ -1,0 +1,603 @@
+#pragma once
+
+#include "raster.hpp"
+
+namespace ps2::renderer::gpu::hw {
+
+namespace live {
+namespace local {}
+using namespace local;
+struct SurfaceLayout {
+    std::uint64_t color_resource{},depth_resource{};
+    std::uint32_t color_format{},depth_format{};
+    std::uint32_t logical_w{},logical_h{},width{},height{},scale{1},x_projection{};
+    bool color{},depth{};
+    bool valid() const noexcept {return color_resource && depth_resource && logical_w && logical_h && width && height;}
+    auto key() const noexcept {return std::pair{color_resource,depth_resource};}
+};
+extern std::uint64_t g_scene_shadow_bytes;
+
+struct ResourcePrefixStamp {
+    std::uint64_t epoch{},layout{};
+    bool operator==(const ResourcePrefixStamp &) const = default;
+};
+struct SeedDepthValue {
+    std::uint16_t raw{};
+    bool float_known{};
+};
+struct SeedDepthPrefix {
+    ResourcePrefixStamp stamp;
+    std::uint64_t revision{};
+    std::optional<SeedDepthValue> value;
+    std::optional<SeedDepthValue> at(ResourcePrefixStamp current,std::uint64_t version) const noexcept {
+        if(stamp==current && revision==version) return value;
+        return {};
+    }
+};
+std::optional<SeedDepthValue> full_z16s_seed(std::span<const Vtx> vertices,
+        std::span<const std::uint32_t,4> scissor,unsigned w,unsigned h,unsigned lw,unsigned lh,
+        unsigned zpsm,unsigned mask,unsigned origin,bool sloped,bool fragment_z) noexcept;
+// A frozen read owns an independent sampled image. Allocate it only when an
+// ordered copy will populate it, using the extent of its source attachment.
+At1VkTexture feedback_image(At1VkDevice device,unsigned width,unsigned height,At1VkTextureFormat format,bool snapshot=true);
+
+struct Gen;
+enum class DepthAuthority { paired, paired_from_raster, raster, raster_and_raw_ceiling };
+
+constexpr bool raw_depth_pending(DepthAuthority value) noexcept {
+    return value==DepthAuthority::raster || value==DepthAuthority::raster_and_raw_ceiling;
+}
+struct SceneDepth {
+    // Deferred banks that own a shared-Z dependency, in source order.
+    // A color-only continuation can remain dirty independently of this list.
+    std::vector<Gen *> pending_banks;
+    std::shared_ptr<const SceneSurfaceValue> saved;
+    std::array<SceneCheckpointPlane,2> checkpoint_z;
+    bool backdrop_depth_clear{};
+    std::uint64_t resource{},last_writer_color{};
+    // The same physical Z plane can be shared by several color banks.
+    std::uint64_t motion_revision{};
+    ResourcePrefixStamp motion_clean_z; // proved overwrite, before any marked writer
+    SeedDepthPrefix seed_depth_prefix;
+    // Set only by a complete paired import/clear. Reconciliation from an
+    // authored float or fixed-pipeline raster depth does not prove this map.
+    bool exact_float_view = false;
+    bool z16_range = false; // compatible native/raw depth domain, independent of exact float quantization
+    bool z24_range = false;
+    // D32 is authoritative after a native material/effect write. The integer
+    // plane is an export for materials that actually consume integer depth,
+    // not a second output of every native draw.
+    DepthAuthority authority = DepthAuthority::paired;
+    bool sampled_integer_ = false;
+    // Empty while pending means the source may have changed anywhere.
+    scene_snapshot_batch::Rect dirty_integer_{};
+    // With independent raw inputs, the untouched gap between two writers is
+    // still owned by R32. Its samples cannot be exported from a bounding box.
+    std::vector<scene_snapshot_batch::Rect> independent_writes;
+    // A regional export can divide the pending raster-derived area. Keep
+    // its disjoint remainder so another reader can use the exported pixels.
+    std::vector<scene_snapshot_batch::Rect> raster_export_regions;
+    // These samples are all reconstructible from D32. A conservative
+    // envelope bounds the recorder's work if tiny reads fragment it.
+    static constexpr std::size_t raster_export_region_limit=64;
+    bool integer_pending() const noexcept { return raw_depth_pending(authority); }
+    bool integer_pending_in(scene_snapshot_batch::Rect region) const noexcept {
+        if (!integer_pending()) return false;
+        if (!region.area() || !dirty_integer_.area()) return true;
+        if (!scene_snapshot_batch::intersection(dirty_integer_,region).area()) return false;
+        const auto &regions=authority==DepthAuthority::raster ? raster_export_regions : independent_writes;
+        return regions.empty() || std::ranges::any_of(regions,[&](auto pending) {
+            return scene_snapshot_batch::intersection(pending,region).area()!=0;
+        });
+    }
+    void reset_dirty_integer(scene_snapshot_batch::Rect bounds={}) {
+        dirty_integer_=bounds;
+        independent_writes.clear();
+        raster_export_regions.clear();
+    }
+    bool raster_supplies_integer() const noexcept {
+        return authority==DepthAuthority::raster || authority==DepthAuthority::paired_from_raster ||
+            (authority==DepthAuthority::paired && exact_float_view && z24_range);
+    }
+    void adopt_copied_depth(const SceneDepth &source) {
+        checkpoint_z={};
+        backdrop_depth_clear=source.backdrop_depth_clear;
+        authority=source.authority;
+        dirty_integer_=source.dirty_integer_;
+        independent_writes=source.independent_writes;
+        raster_export_regions=source.raster_export_regions;
+        exact_float_view=source.exact_float_view;
+        z16_range=source.z16_range;
+        z24_range=source.z24_range;
+    }
+    std::uint32_t raw_upper_bound() const noexcept {
+        return z16_range ? 0xffffu : z24_range ? 0xffffffu : ~0u;
+    }
+    bool raw_fits_mask(std::uint32_t mask) const noexcept {
+        return mask==~0u || (mask==0xffffu && z16_range) || (mask==0xffffffu && z24_range);
+    }
+    bool supports_native_compare(std::uint32_t mask) const noexcept {
+        // Ordinary materials order the canonical D32 values directly. A
+        // fractional authored depth need not have an equivalent integer.
+        return z16_range || (mask==0xffffffu && z24_range);
+    }
+    bool needs_depth_bounds(scene_snapshot_batch::Rect scissor) const noexcept {
+        // A later raw read must keep independent values outside a bounded writer
+        // even if this depth owner has not yet served its first integer read.
+        if ((authority==DepthAuthority::paired && !raster_supplies_integer()) || !independent_writes.empty())return true;
+        if (!sampled_integer_ || !integer_pending()) return sampled_integer_ && exact_float_view;
+        const auto dirty=dirty_integer_;
+        if (!dirty.area()) return false;
+        return scissor.x<dirty.x || scissor.y<dirty.y ||
+            scissor.x+scissor.w>dirty.x+dirty.w || scissor.y+scissor.h>dirty.y+dirty.h;
+    }
+    void mark_native_depth_write(std::uint32_t mask=0xffffffu,bool quantized=false,
+                                 scene_snapshot_batch::Rect bounds={}) {
+        checkpoint_z={};
+        backdrop_depth_clear=false;
+        if (!integer_pending()) {
+            const bool derive=raster_supplies_integer() || (!bounds.area() && z24_range);
+            authority=derive ? DepthAuthority::raster : DepthAuthority::raster_and_raw_ceiling;
+            reset_dirty_integer(bounds);
+            if (!derive && bounds.area()) independent_writes.push_back(bounds);
+        } else if (dirty_integer_.area()) {
+            if (!raster_export_regions.empty()) {
+                using scene_snapshot_batch::intersection;
+                if (!bounds.area() || intersection(dirty_integer_,bounds)==dirty_integer_)
+                    raster_export_regions.clear();
+                else if (std::ranges::none_of(raster_export_regions,[&](auto region) {
+                    return intersection(region,bounds)==bounds;
+                })) {
+                    auto prior=std::move(raster_export_regions);
+                    raster_export_regions={bounds};
+                    for (const auto region:prior)
+                        scene_snapshot_batch::outside(region,bounds,[&](auto rest){raster_export_regions.push_back(rest);});
+                    if (raster_export_regions.size()>raster_export_region_limit) raster_export_regions.clear();
+                }
+            }
+            dirty_integer_=bounds.area() ? scene_snapshot_batch::unite(dirty_integer_,bounds) : scene_snapshot_batch::Rect{};
+            if (!bounds.area()) independent_writes.clear();
+            else if (!independent_writes.empty()) {
+                auto &last=independent_writes.back();
+                const auto both=scene_snapshot_batch::unite(last,bounds);
+                const auto overlap=scene_snapshot_batch::intersection(last,bounds);
+                if (both.area()==last.area()+bounds.area()-overlap.area()) last=both;
+                else independent_writes.push_back(bounds);
+            }
+        }
+        exact_float_view &= quantized;
+        z16_range &= mask<=0xffffu;
+        z24_range &= mask<=0xffffffu;
+    }
+    // The caller must close attachment passes first. Replay supplies its
+    // private D32 output; the reusable scratch owner has no float texture.
+    void ensure_integer(At1VkEncoder,unsigned width,unsigned height,At1VkTexture floating=nullptr,
+                        scene_snapshot_batch::Rect requested={});
+    // Field writes quantized 16-bit depth to both planes. A deferred 24-bit
+    // export therefore remains valid across the complete ordered fold.
+    bool field_reads_raster(At1VkEncoder encoder,unsigned width,unsigned height,At1VkTexture floating,
+                           scene_snapshot_batch::Rect bounds,bool gather_now) {
+        if (gather_now && authority==DepthAuthority::raster &&
+            (at1VkTextureGetUsage(floating)&At1VkTextureUsage_TextureBinding))return true;
+        ensure_integer(encoder,width,height,floating,bounds);
+        return false;
+    }
+    bool world_attachment_compare(std::uint32_t mask) const noexcept {
+        // Z32 can saturate but still orders above a certified Z16 destination.
+        return exact_float_view && supports_native_compare(mask);
+    }
+    void native_write(bool paired,std::uint32_t upper_bound) noexcept {
+        checkpoint_z={};
+        backdrop_depth_clear=false;
+        if (authority==DepthAuthority::paired_from_raster && (!paired || upper_bound>0xffffffu))
+            authority=DepthAuthority::paired;
+        exact_float_view &= paired;
+        z16_range &= upper_bound<=0xffffu;
+        z24_range &= upper_bound<=0xffffffu;
+    }
+    void native_clear() noexcept {
+        checkpoint_z={};
+        exact_float_view=z16_range=z24_range=true;
+        reset_dirty_integer();
+        authority=DepthAuthority::paired;
+    }
+    At1VkTexture texture{};
+    At1VkTexture integer{}, snapshot{};
+    At1VkTexture snapshot_destination() {
+        if (!snapshot) snapshot=feedback_image(g_gpu.ctx->device,at1VkTextureGetWidth(integer),
+            at1VkTextureGetHeight(integer),At1VkTextureFormat_R32Uint);
+        return snapshot;
+    }
+    At1VkDescriptorSet local_input{};
+    NativeDepthSync::CachedGroup export_binding;
+    ~SceneDepth() {
+        if (local_input)at1VkDescriptorSetRelease(local_input);
+        export_binding.reset();
+        if (snapshot) at1VkTextureRelease(snapshot);
+        if (integer) at1VkTextureRelease(integer);
+        if (texture) at1VkTextureRelease(texture);
+    }
+};
+
+bool screen_writes_zero_depth(const Run &run,const std::uint32_t *setup) noexcept;
+
+inline std::uint32_t screen_depth_upper_bound(const std::uint32_t *setup) noexcept {
+    // A flat Screen primitive writes its clamped integer origin. A wide
+    // Z format alone does not invalidate a previously certified Z16 plane.
+    return setup[49] ? setup[23] : std::min(setup[48],setup[23]);
+}
+
+class SceneBindings;
+struct WorldFloorClip;
+
+using SceneBuffer=std::shared_ptr<std::remove_pointer_t<At1VkBuffer>>;
+
+// Published ranges are immutable. A page may acquire a new suffix while old
+// recordings retain its prefix; rollover releases only the writer's owner.
+// Local words and vertex indices share the same page so a material binding
+// can consume many distinct meshes without rebinding either geometry stream.
+class WorldGeometryPages {
+    At1VkDevice device_{};
+    SceneBuffer page_;
+    std::unique_ptr<std::uint32_t[]> words_;
+    std::size_t used_{},published_{},capacity_{},cpu_capacity_{};
+public:
+    struct Reservation {
+        SceneBuffer storage;
+        std::uint32_t first_word{};
+        std::span<std::uint32_t> words;
+    };
+    void reset() {
+        page_.reset();words_.reset();used_=published_=capacity_=cpu_capacity_=0;
+        device_=nullptr;
+    }
+    void flush() {
+        if(published_==used_)return;
+        at1VkUploadBuffer(device_,page_.get(),published_*sizeof(std::uint32_t),
+            words_.get()+published_,(used_-published_)*sizeof(std::uint32_t));
+        published_=used_;
+    }
+    static std::uint64_t word_limit(At1VkDevice device) {
+        auto limits=AT1_VK_LIMITS_INIT;
+        if(at1VkDeviceGetLimits(device,&limits)!=At1VkStatus_Success)
+            throw std::runtime_error("Cannot query resident world geometry limits");
+        return std::min(limits.maxBufferSize,limits.maxStorageBufferBindingSize)/sizeof(std::uint32_t);
+    }
+    void make_room(At1VkDevice device,std::size_t count) {
+        constexpr auto preferred=1u<<18;
+        if(device_!=device) {reset();device_=device;}
+        if(!page_ || count>capacity_-used_) {
+            flush();
+            const auto maximum=word_limit(device);
+            if(count>maximum)throw std::runtime_error("Resident world geometry exceeds storage binding limit");
+            const auto capacity=std::max<std::uint64_t>(count,std::min<std::uint64_t>(maximum,preferred));
+            auto desc=AT1_VK_BUFFER_DESCRIPTOR_INIT;
+            desc.label=sv("world geometry page");desc.size=capacity*sizeof(std::uint32_t);
+            desc.usage=At1VkBufferUsage_Storage|At1VkBufferUsage_CopyDst;
+            SceneBuffer page(at1VkDeviceCreateBuffer(device,&desc),at1VkBufferRelease);
+            if(!page)throw std::runtime_error("Cannot allocate resident world geometry page");
+            if(cpu_capacity_<capacity) {
+                words_=std::make_unique_for_overwrite<std::uint32_t[]>(capacity);
+                cpu_capacity_=static_cast<std::size_t>(capacity);
+            }
+            page_=std::move(page);capacity_=static_cast<std::size_t>(capacity);
+            used_=published_=0;
+        }
+    }
+    // The render owner packs this reservation completely before another
+    // reservation, rollover or upload can observe it.
+    Reservation reserve(std::size_t count) {
+        assert(count<=capacity_-used_);
+        const auto first=used_;
+        used_+=count;
+        return {page_,static_cast<std::uint32_t>(first),{words_.get()+first,count}};
+    }
+};
+extern WorldGeometryPages world_geometry_pages;
+struct WorldIndexStream {
+    SceneBuffer buffer;
+    unsigned capacity{};
+};
+extern std::array<WorldIndexStream, 4> world_index_streams;
+
+// CPU line rejection owns the exact local positions admitted with the GPU
+// mesh. It does not borrow a vertex array at a later sampled presentation.
+struct WorldLineClip {
+    bool strip{};
+    std::vector<scene_source::Vector> endpoints;
+
+    WorldLineClip()=default;
+    explicit WorldLineClip(const scene_source::WorldGeometry &geometry) {
+        using Topology=scene_source::WorldTopology;
+        strip=geometry.topology==Topology::line_strip;
+        if(!strip && geometry.topology!=Topology::lines)return;
+        if(!scene_source::valid_lease(geometry))return;
+        endpoints.reserve(geometry.count);
+        for(unsigned i=0;i<geometry.count;++i)
+            endpoints.push_back(geometry.vertex(i).local);
+    }
+
+    std::span<const scene_source::Vector> verified(unsigned raster_count) const noexcept {
+        const auto count=endpoints.size();
+        if(count<2 || (!strip && count%2) || raster_count%6 ||
+           raster_count/6!=(strip ? count-1 : count/2))return {};
+        return std::span(endpoints);
+    }
+};
+struct WorldSkinPrefix {
+    std::weak_ptr<const scene_source::WorldNormalPrefixPlan> plan;
+    std::size_t group{};
+    unsigned count{};
+    SceneBuffer storage;
+    std::uint32_t first_vec4{};
+};
+struct WorldMesh : WorldMeshTraits {
+    std::shared_ptr<const scene_source::WorldGeometry> source;
+    WorldLineClip line_clip;
+    std::vector<std::uint32_t> rigid_ordinals;
+    SceneBuffer storage,indices;
+    std::uint32_t count{},local_words{};
+    mutable std::unique_ptr<WorldFloorClip> floor_clip;
+    mutable std::shared_ptr<SceneBindings> uv_bindings;
+    mutable std::shared_ptr<const WorldSkinPrefix> skin;
+
+    unsigned rigid_ordinal(unsigned index) const noexcept {
+        assert(index<rigid_triangles);
+        return remapped_triangles ? rigid_ordinals[index] : index;
+    }
+
+    std::shared_ptr<const WorldSkinPrefix> skin_at(At1VkDevice device,
+            const scene_source::WorldGeometry &geometry) const {
+        if(!geometry.normal_plan)return {};
+        if(skin && skin->plan.lock()==geometry.normal_plan && skin->group==geometry.normal_group &&
+            skin->count==geometry.count)return skin;
+        auto prefix=std::make_shared<WorldSkinPrefix>();
+        prefix->plan=geometry.normal_plan;prefix->group=geometry.normal_group;prefix->count=geometry.count;
+        WorldSkinPrefixPack packed(geometry,source_count);
+        if(packed.size()) {
+            world_geometry_pages.make_room(device,packed.size());
+            auto reservation=world_geometry_pages.reserve(packed.size());
+            packed.pack(reservation.words);
+            prefix->storage=std::move(reservation.storage);
+            prefix->first_vec4=reservation.first_word/4u;
+        }
+        return skin=std::move(prefix);
+    }
+};
+struct WorldImage {
+    SceneReplacement source;
+    bool exact_alpha{};
+    std::shared_ptr<DecodedTexture> texture;
+};
+struct WorldMaterialPlan {
+    pc_material::Material material;
+    std::optional<pc_material::Proof> proof;
+    mutable std::array<std::array<At1VkRenderPipeline,4>,world_path_count> pipelines{};
+    mutable std::array<At1VkRenderPipeline,4> paired_repeat{};
+};
+struct WorldMaterial {
+    std::array<std::uint32_t,kHwSetup> setup{};
+    Look look;
+    pc_material::AuthoredRaster authored;
+    std::optional<std::array<unsigned,4>> atlas_taps;
+    pc_material::AlphaRange atlas_alpha;
+    std::optional<qmap_alpha_support::Chart> qmap_chart;
+    std::shared_ptr<const scene_source::WorldGeometry> qmap_geometry;
+    std::unique_ptr<const qmap_alpha_support::LocalCoverage> qmap_support;
+    SceneBuffer buffer;
+    std::uint32_t setup_words{};
+    // Source-pixel constants are only bound for this exact decoded lease.
+    SceneBuffer uniform_texel_buffer;
+    std::uint32_t uniform_texel_words{};
+    std::shared_ptr<DecodedTexture> texture;
+    native_image::TextureLease native_image;
+    std::shared_ptr<const WorldImage> replacement;
+    // Keep the source and sampled pass layouts resident when a fade crosses
+    // a threshold. A changed proof within the same layout keeps its PSOs.
+    struct Plans {
+        std::array<WorldMaterialPlan,2> variants;
+        unsigned current{};
+    };
+    Plans visual_plans;
+    std::unique_ptr<Plans> physical_plans;
+    Plans &plans(bool physical) {
+        if (!physical)return visual_plans;
+        if (!physical_plans) {
+            physical_plans=std::make_unique<Plans>();
+            if (!authored.pose_dependent())
+                physical_plans->variants[0].material=pc_material::compile(authored);
+        }
+        return *physical_plans;
+    }
+};
+// Immutable descriptors share an append-only storage page. An indirect
+// candidate selects its own descriptor; equivalent raster state does not
+// require a new bucket just because source sampling/coverage data differ.
+// Instances retain the page independently of this bounded weak index.
+using WorldMaterialWords=std::array<std::uint32_t,kHwSetup>;
+struct WorldMaterialSlot {
+    std::weak_ptr<std::remove_pointer_t<At1VkBuffer>> buffer;
+    std::uint32_t words{};
+};
+extern std::map<WorldMaterialWords, WorldMaterialSlot> world_material_buffers;
+extern NativeParameterArena<kHwSetup, At1VkBufferUsage_Storage, At1VkMemory_Upload, 1024> world_materials;
+extern WorldMaterialWords world_material_cursor;
+extern At1VkDevice world_material_device;
+struct WorldUniform {
+    std::array<float,4> rect{};
+    scene_source::Matrix model{},billboard{};
+    std::array<float,4> xy_kind{},tint{},uv_transform{};
+    std::array<float,3> parameters{};
+    std::uint32_t source_count{};
+    // Active planes, source corners, auxiliary vec4 offset (clipped polygon
+    // or skin prefix), and the immutable geometry's local word offset.
+    // Unmodeled billboards can use the third word for constant RGBA.
+    std::array<std::uint32_t,4> floor_info{};
+    bool operator==(const WorldUniform &other) const {return !std::memcmp(this,&other,sizeof(*this));}
+};
+static_assert(sizeof(WorldUniform)==kWorldUniformBytes);
+extern NativeParameterArena<sizeof(WorldUniform) / sizeof(std::uint32_t), At1VkBufferUsage_Uniform | At1VkBufferUsage_Storage> world_parameters;
+struct WorldCameraUniform {
+    scene_source::Matrix view{},projection{};
+    bool operator==(const WorldCameraUniform &other) const {return !std::memcmp(this,&other,sizeof(*this));}
+};
+static_assert(sizeof(WorldCameraUniform)==128);
+struct WorldDrawParameters : WorldUniform {
+    WorldCameraUniform particle_camera;
+    std::array<scene_source::Vector,scene_source::floor_clip_capacity> floor_planes{};
+    bool operator==(const WorldDrawParameters &other) const {
+        return WorldUniform::operator==(other) && particle_camera==other.particle_camera &&
+            !std::memcmp(floor_planes.data(),other.floor_planes.data(),floor_info[0]*sizeof(floor_planes[0]));
+    }
+};
+extern NativeParameterArena<sizeof(WorldCameraUniform) / sizeof(std::uint32_t), At1VkBufferUsage_Uniform | At1VkBufferUsage_Storage> world_cameras;
+struct WorldCameraLease {
+    WorldCameraUniform state;
+    NativeBufferSlice slice;
+    std::shared_ptr<std::remove_pointer_t<At1VkDescriptorSet>> group;
+};
+extern std::array<WorldCameraLease, 8> world_camera_leases;
+extern unsigned int next_world_camera;
+extern unsigned int last_world_camera;
+struct WorldModelUniform {
+    std::array<std::uint32_t,4> info{};
+    scene_source::Matrix camera{},normal{};
+    scene_source::Vector eye{},fog{},clip{},color{};
+    std::array<scene_source::Vector,4> coefficients{};
+    scene_source::Basis lights{};
+    std::array<scene_source::Vector,4> light_color{};
+    std::array<scene_source::Matrix,4> blend{};
+    bool reads_uv_buffer() const { return (info[3]&0x80000000u)!=0; }
+    bool operator==(const WorldModelUniform &other) const {return !std::memcmp(this,&other,sizeof(*this));}
+};
+static_assert(sizeof(WorldModelUniform)==640);
+// Several World instances can sample one camera at the same game time. Only
+// its numeric chart feeds P*V; identity, generation and time stay in receipts.
+struct SampledModelCamera {
+    scene_source::Matrix view{},projection{},product{};
+    bool valid{};
+    const scene_source::Matrix &get(const scene_source::Camera &camera) {
+        if(!valid || std::memcmp(&camera.view,&view,sizeof(view)) ||
+           std::memcmp(&camera.projection,&projection,sizeof(projection))) {
+            view=camera.view;projection=camera.projection;
+            product=scene_camera::multiply(projection,view);
+            valid=true;
+        }
+        return product;
+    }
+};
+
+extern NativeParameterArena<sizeof(WorldModelUniform) / sizeof(std::uint32_t), At1VkBufferUsage_Uniform> world_models;
+inline constexpr unsigned floor_polygon_capacity=scene_source::floor_corner_capacity+scene_source::floor_clip_capacity;
+struct FloorCorner {
+    scene_source::Vector position,stq;
+};
+using FloorPolygon=std::array<FloorCorner,floor_polygon_capacity>;
+static_assert(sizeof(FloorCorner)==32);
+inline constexpr auto floor_polygon_words=sizeof(FloorPolygon)/sizeof(std::uint32_t);
+using FloorPolygonWords=std::array<std::uint32_t,floor_polygon_words>;
+extern NativeParameterArena<floor_polygon_words, At1VkBufferUsage_Storage> world_floor_polygons;
+extern SceneBuffer world_floor_indices;
+extern SceneBuffer world_identity_roster;
+extern SceneBuffer world_single_pose_roster;
+// Only the operation words are immutable CPU data. UV values can be
+// produced by compute and must not be overwritten by a deferred upload.
+extern NativeParameterArena<4, At1VkBufferUsage_Uniform> world_uv_operations;
+extern NativeParameterArena<4, At1VkBufferUsage_Storage | At1VkBufferUsage_CopySrc> world_uv_constants;
+inline void flush_world_parameters() {
+    world_materials.flush();
+    world_parameters.flush();world_models.flush();world_cameras.flush();world_floor_polygons.flush();
+    world_uv_operations.flush();world_uv_constants.flush();world_geometry_pages.flush();
+}
+extern std::array<NativeParameterArena<4, At1VkBufferUsage_Storage | At1VkBufferUsage_CopySrc, At1VkMemory_Device>, 2> world_uv_values;
+struct WorldParameters {
+    NativeBufferSlice slice;
+    SceneBuffer owner;
+    explicit operator bool() const {return bool(owner);}
+};
+struct WorldFloorClip {
+    scene_source::Matrix model;
+    std::array<scene_source::Vector,scene_source::floor_clip_capacity> planes;
+    unsigned plane_count{},count{};
+    WorldParameters polygon;
+    WorldUniform raster_state{};
+    WorldParameters raster_uniform;
+
+    bool matches(const WorldDrawParameters &state) const {
+        return plane_count==state.floor_info[0] &&
+            !std::memcmp(&model,&state.model,sizeof(model)) &&
+            !std::memcmp(planes.data(),state.floor_planes.data(),plane_count*sizeof(planes[0]));
+    }
+};
+// Only source-visible resident UV leases need deferred destruction.
+// A transient sampled encoder value stays entirely on graphics.
+extern GraphicsReleaseQueue world_uv_releases;
+struct WorldUvNumber {
+    unsigned arena{};
+    WorldParameters value;
+};
+struct WorldUvResident final : scene_source::WorldUvLease {
+    At1VkDevice device{};
+    unsigned arena{};
+    WorldParameters value;
+    std::shared_ptr<const WorldUvNumber> number;
+    std::shared_ptr<const scene_source::WorldUvExpression> sampled_source;
+};
+extern std::map<std::array<std::uint32_t, 2>, std::weak_ptr<const WorldUvNumber>> world_uv_literals;
+extern std::array<std::uint32_t, 2> world_uv_literal_cursor;
+extern WorldParameters field_model_parameters;
+struct WorldPreparedNative;
+struct WorldPanoramaSample {
+    scene_source::Matrix view,projection;
+    std::optional<WorldUniform> panel;
+};
+struct WorldDrawPreparation {
+    WorldDrawParameters state;
+    WorldParameters uniform;
+    std::optional<scene_source::Matrix> uploaded_chart;
+    std::unique_ptr<WorldPanoramaSample> panorama;
+    float uploaded_edge{};
+    std::optional<pc_material::Proof> source_pc_proof;
+    std::shared_ptr<WorldPreparedNative> prepared_native;
+    std::optional<bool> held_local;
+    bool pending_source_pose{true};
+    void republish();
+};
+struct WorldDrawPreparations {
+    WorldDrawPreparation visual;
+    std::unique_ptr<WorldDrawPreparation> physical;
+    // An authored copy may replace its texture, chart or scissor.
+    WorldDrawPreparations()=default;
+    WorldDrawPreparations(const WorldDrawPreparations &) {}
+    WorldDrawPreparations &operator=(const WorldDrawPreparations &) {
+        visual={};physical.reset();return *this;
+    }
+};
+struct WorldInstance {
+    SceneWorldDraw source;
+#ifdef _WIN32
+    std::uint64_t player_qa_source{};
+#endif
+    std::shared_ptr<const WorldMesh> mesh;
+    std::shared_ptr<const WorldSkinPrefix> skin_prefix;
+    std::shared_ptr<WorldMaterial> material;
+    // The paint owns exact sampled color; the cached material owns only its chart.
+    SceneColorRead sampled_surface;
+    std::shared_ptr<DecodedTexture> texture;
+    const std::shared_ptr<DecodedTexture> &sampled_texture() const {
+        return texture ? texture : material->texture;
+    }
+    std::array<std::uint32_t,4> scissor{};
+    WorldModelUniform program_state;
+    WorldParameters program_uniform;
+    mutable WorldDrawPreparations preparations;
+    WorldDrawPreparation &preparation(bool physical) const {
+        if (!physical)return preparations.visual;
+        if (!preparations.physical)preparations.physical=std::make_unique<WorldDrawPreparation>();
+        return *preparations.physical;
+    }
+};
+void reset_world_preparation(WorldInstance &);
+
+} // namespace live
+} // namespace ps2::renderer::gpu::hw

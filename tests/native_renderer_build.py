@@ -18,15 +18,13 @@ def link_fixture(binary, sources, library, flags, link_flags, *, jobs, compile_t
                          jobs=jobs, compile_timeout=compile_timeout, link_timeout=link_timeout)
 
 
-def build_painter(binary, fixture, library, headers, *, flags=(), wraps=(), embedded_hwdraw=False,
+def build_painter(binary, fixture, library, headers, *, flags=(), wraps=(),
                   jobs=3, compile_timeout=180, link_timeout=120):
     from vulkan_test_support import G, R, ROOT, painter_sources
 
     engine = R.parent / 'engine'
     sources = [fixture, *painter_sources(binary.parent), G / 'authored_painter.cpp',
                *(engine / name for name in ENGINE_SOURCES)]
-    if embedded_hwdraw:
-        sources.remove(G / 'hwdraw.cpp')
     includes = (binary.parent, G, R / 'src', R / 'include', ROOT / 'native', TESTS, engine / 'include', headers)
     return link_fixture(binary, sources, library, [*flags, *('-I' + str(p) for p in includes)],
                         ['-Wl,--wrap=' + name for name in wraps],
@@ -38,8 +36,9 @@ def build_native_renderer(source_root, work, fixture, sdk, link_flags=(), *, wit
     gpu = runtime / 'src/render/gpu'
     engine = runtime.parent / 'engine'
     sources = [TESTS / fixture, TESTS / 'native_vulkan_boundaries.cpp',
-               runtime / 'src/render/renderer.cpp', runtime / 'src/graphics_sync.cpp',
-               gpu / 'hwdraw.cpp', gpu / 'at1_hd_textures.cpp', gpu / 'authored_painter.cpp',
+               runtime / 'src/render/renderer.cpp', *sorted((runtime / 'src/render/source').glob('*.cpp')),
+               runtime / 'src/graphics_sync.cpp',
+               gpu / 'hwdraw.cpp', *sorted((gpu / 'scene').glob('*.cpp')), gpu / 'at1_hd_textures.cpp', gpu / 'authored_painter.cpp',
                *(engine / name for name in ENGINE_SOURCES), engine / 'visual_scene.cpp']
     flags = ['-DAT1_NATIVE_VULKAN_WITH_RENDERER', '-O0']
     if with_queue:

@@ -25,7 +25,7 @@ def main():
                   'at1VkDeviceCreateTexture', 'at1VkEncoderCopyTextureToTexture',
                   'at1VkEncoderCopyTexturePair', 'at1VkEncoderCopyTextureTriple')
     binary = build_painter(obj / 'native-hw-z', Path(__file__).with_name(fixture), library, sdk / 'include',
-                           flags=('-O0', '-UNDEBUG'), wraps=wraps, embedded_hwdraw=field,
+                           flags=('-O0', '-UNDEBUG'), wraps=wraps,
                            compile_timeout=150, link_timeout=90)
     env = linux_run_env(obj, obj / 'cache', drop_prefixes=('PS2_', 'AT1_'), software=True)
     if field:

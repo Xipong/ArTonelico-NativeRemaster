@@ -3,7 +3,7 @@
 #define AT1_NATIVE_AFAIL_HELPERS
 #include "native_afail_vulkan.cpp"
 #include "ps2/at1_tail_trace.hpp"
-#include "render/gpu/hwdraw.cpp"
+#include "render/gpu/scene/internal.hpp"
 
 namespace {
 std::string_view requested_field_path="device";

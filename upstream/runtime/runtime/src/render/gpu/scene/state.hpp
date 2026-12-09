@@ -1,0 +1,789 @@
+#pragma once
+
+#include "visual.hpp"
+
+namespace ps2::renderer::gpu::hw {
+namespace live {
+
+struct SceneShadow {
+    At1VkTexture texture{};
+    std::uint64_t bytes{};
+    std::uint64_t recording{};
+    SceneShadow() = default;
+    SceneShadow(const SceneShadow &) = delete;
+    void reset() {
+        if (texture) at1VkTextureRelease(std::exchange(texture,nullptr));
+        g_scene_shadow_bytes-=std::exchange(bytes,0);
+    }
+    ~SceneShadow() { reset(); }
+};
+
+using SceneColorStorage=std::shared_ptr<std::remove_pointer_t<At1VkTexture>>;
+struct Gen {
+    std::uint64_t color_resource{};
+    std::shared_ptr<const SceneSurfaceValue> saved_color;
+    SceneCheckpointPlane checkpoint_color;
+    std::optional<std::uint8_t> uniform_alpha;
+    // Canvas can paint a physical color bank while keeping its alpha uniform.
+    bool masked_canvas_ink{};
+    struct MotionHistory {
+        std::shared_ptr<OwnedScene> native;
+        std::uint64_t epoch{},layout{},depth_revision{};
+        std::size_t bytes{};
+    };
+    std::optional<MotionHistory> motion;
+    OwnedScene::SourcePaint source_paint;
+    std::shared_ptr<const OwnedScene> published_scene;
+    std::shared_ptr<const OwnedScene> pending_visual;
+    bool visual_dirty{},color_retired{};
+    void discard_deferred() {
+        if (visual_dirty && depth_owner) std::erase(depth_owner->pending_banks,this);
+        visual_dirty=false;
+    }
+    void defer_visual(std::shared_ptr<const OwnedScene> scene) {
+        if (!scene) throw std::runtime_error("Native deferred surface has no scene owner");
+        auto &banks=depth_owner->pending_banks;
+        const bool uses_depth=scene->uses_shared_source_depth();
+        if (!uses_depth && visual_dirty && pending_visual->uses_shared_source_depth())
+            discard_deferred();
+        if (uses_depth && (banks.empty() || banks.back()!=this)) {
+            discard_deferred();
+            if (!banks.empty() && banks.back()->color_retired)
+                banks.back()->discard_deferred();
+            banks.push_back(this);
+        }
+        source_paint={};
+        pending_visual=std::move(scene);
+        visual_dirty=true;
+    }
+    // Index of the latest queued read, invalidated by a new operation on this
+    // generation. Indices must be revalidated against the current tape.
+    std::size_t visual_read_op = std::size_t(-1);
+    bool requires_visual_scene{};
+    std::uint64_t encounter_field{}; // verified Qmap field view of the current color
+    at1::dialogue_scene::Receipt dialogue_paint;
+    at1::presented_geometry::Roster pointer_roster;
+    std::shared_ptr<const at1::presented_geometry::Source> pointer_author;
+    desktop_input::GeometryReceipt pointer_geometry;
+    std::uint64_t pointer_write_frame{};
+    struct PortraitPaint {
+        at1::dialogue_scene::PortraitLink link;
+        at1::ui_coordinates::DisplayMetrics display;
+    };
+    std::array<PortraitPaint,2> portrait_paint;
+    std::size_t last_motion_op{}; // one-based index of the latest typed draw on the live tape
+    ResourcePrefixStamp motion_clean_color; // follows the actual native color bank, including COW
+    bool motion_alpha_from_mover{};
+    const char *motion_refusal="no-complete-clear";
+    unsigned motion_reseeded{}, motion_no_history{};
+    struct PrefixAudit {
+        const char *frontier{}, *previous_refusal{};
+        std::uint64_t color_resource{},depth_resource{};
+        unsigned command{},color_format{},depth_format{},flags{};
+        unsigned color_reset{}, depth_reset{}, host_import{}, other_import{};
+        unsigned full_solid{}, solid_alpha{}, solid_flags{}, solid_modes{};
+    } motion_prefix_audit;
+    int w = 0, h = 0;
+    std::uint32_t logical_w = 0, logical_h = 0, scale = 0;
+    bool widescreen = false;
+    bool obsolete_extent = false;
+    // The render owner changes the layout epoch at a cut. Untouched banks
+    // keep their last writer, including its immutable visual operands.
+    std::uint64_t admitted_layout=authored_scene::layout.load(std::memory_order_relaxed);
+    bool chart_pending = false;
+    float x_scale = ::at1::camera::classic_x_scale;
+    SurfaceLayout surface_layout{};
+    std::uint64_t source_snapshot_bytes = 0;
+    std::uint64_t id = 0;  // never reused, so a cached bind group can name the picture it samples
+    // A chart/depth generation may change without replacing its color
+    // allocation. Earlier ordered operations keep their original Gen and Z.
+    SceneColorStorage color_storage;
+    At1VkTexture color = nullptr, depth = nullptr;
+    // A physical RGB result survives a logical clear that nobody observed.
+    // Keep the proof with its backing allocation as display banks rotate.
+    struct BackdropPixels {
+        std::weak_ptr<const void> words;
+        float x_scale{};
+        bool surround{};
+        std::array<std::uint8_t,4> clear{};
+    } backdrop_pixels;
+    std::weak_ptr<const void> sealed_color;
+    std::uint64_t sealed_color_serial{};
+    std::shared_ptr<SceneDepth> depth_owner;
+    At1VkTexture source_snapshot = nullptr;
+    std::array<float,4> raster_view{};
+    std::uint64_t raster_view_offset{}; // byte offset in the current prepared scene upload
+    At1VkDescriptorSet ordered_feedback{};
+    std::array<At1VkTexture,2> ordered_feedback_views{};
+    At1VkDescriptorSet field_color_input{};
+    At1VkTexture field_input_view{};
+    At1VkDescriptorSet bind_field_color(At1VkTexture output) {
+        if (field_color_input && output==field_input_view) return field_color_input;
+        if (!(at1VkTextureGetUsage(output)&At1VkTextureUsage_InputAttachment)) return nullptr;
+        auto entry=AT1_VK_DESCRIPTOR_SET_ENTRY_INIT;entry.binding=6;entry.textureView=output;
+        auto next=make_group(g_gpu.ctx->device,g_gpu.local_color_layout,{&entry,1});
+        if (!next) return nullptr;
+        if (field_color_input) at1VkDescriptorSetRelease(field_color_input);
+        field_input_view=output;field_color_input=next;
+        return next;
+    }
+    At1VkDescriptorSet bind_ordered_feedback(At1VkTexture output) {
+        const auto &z=*depth_owner;
+        const std::array views{output,z.integer};
+        if (ordered_feedback && ordered_feedback_views==views) return ordered_feedback;
+        if (ordered_feedback) at1VkDescriptorSetRelease(std::exchange(ordered_feedback,nullptr));
+        const auto usage=g_gpu.map_ordered_local ? At1VkTextureUsage_InputAttachment : At1VkTextureUsage_StorageBinding;
+        if (at1VkTextureGetFormat(output)!=At1VkTextureFormat_RGBA8Unorm ||
+            at1VkTextureGetFormat(z.integer)!=At1VkTextureFormat_R32Uint ||
+            !(at1VkTextureGetUsage(output)&usage) || !(at1VkTextureGetUsage(z.integer)&usage)) return nullptr;
+        At1VkDescriptorSetEntry entries[]{AT1_VK_DESCRIPTOR_SET_ENTRY_INIT,AT1_VK_DESCRIPTOR_SET_ENTRY_INIT};
+        entries[0].textureView=views[0];
+        entries[1].binding=1; entries[1].textureView=views[1];
+        ordered_feedback=make_group(g_gpu.ctx->device,g_gpu.map_ordered_target_layout,entries);
+        ordered_feedback_views=views;
+        return ordered_feedback;
+    }
+    void release_source_snapshot() {
+        if (source_snapshot) at1VkTextureRelease(std::exchange(source_snapshot,nullptr));
+        g_scene_shadow_bytes-=std::exchange(source_snapshot_bytes,0);
+    }
+    ~Gen() {
+        discard_deferred();
+        if (field_color_input) at1VkDescriptorSetRelease(field_color_input);
+        if (ordered_feedback) at1VkDescriptorSetRelease(ordered_feedback);
+        release_source_snapshot();
+    }
+};
+
+void materialize_visual_surface(At1VkEncoder,Gen &,bool observed=false);
+void materialize_shared_depth(At1VkEncoder,SceneDepth &);
+
+void pointer_color_write(Gen &g,std::uint64_t source);
+inline void pointer_color_revoke(Gen &g) {
+    g.checkpoint_color={};
+    g.pointer_author.reset();g.pointer_geometry.reset();g.pointer_roster={};g.pointer_write_frame=0;g.dialogue_paint={};
+}
+
+enum class SceneForkReason : std::uint8_t { target_rebind, world_color, world_motion_depth,
+    raster_color, raster_auxiliary, raster_motion_depth, canvas, rgb24, authored, count };
+
+struct LOp {
+    enum Kind { Draw, World, WorldUv, Copy, SourceCopy, SceneSeal, SceneFork, LayoutCut, SurfaceResize, SurfaceRestore, SceneCanvas, Authored, Absorbed, SurfaceRgb24, VisualResolve } kind = Draw;
+    std::uint32_t after = 0;
+    Gen *g = nullptr, *src = nullptr;
+    Gen *resize_depth = nullptr; // authoritative source, null when the target already owns current Z
+    SurfaceLayout surface_layout{};
+    SceneForkReason fork_reason{};
+    bool full_color_overwrite = false, full_rgb_overwrite = false;
+    bool overwrite_canvas_bank{};
+    bool reads_fork_alpha = false;
+    bool initialize_replaced_color = false;
+    bool source_live_bank{}; // SceneSeal owns current or awaiting source work
+    std::uint64_t picture{}, picture_layout{}; // only SceneSeal, before scene_extent
+    std::uint64_t motion_epoch{};
+    std::optional<std::array<std::uint8_t,4>> motion_clear; // full RGBA + Z=0 overwrite
+    std::uint32_t param = 0, run_first = 0, run_count = 0;
+    bool read_shared_depth = false; // VisualResolve orders a read of both resource identities
+    bool motion_marked = false, motion_owner_written = false;
+    bool motion_seed = false;
+    bool motion_reset_color = false, motion_reset_z = false; // complete original solid coverage
+    bool full_exact_depth_write = false; // paired native raster replaces the entire plane unconditionally
+    bool motion_full_solid = false; // bounded audit of ABE/coverage, not overwrite authority
+    std::uint64_t canvas_content_key{};
+    bool canvas_preserve_alpha{};
+    at1::native_ui::VisualOwner canvas_owner{};
+    bool ui_canvas = false; // authored color-only ink, independent of packed source memory
+    std::uint32_t rect[4] = {};
+    bool clear = false;
+    bool src_frozen = false;
+    bool destination_snapshot = false;
+    std::uint8_t snapshot_consumer_distance{}; // Copy/SourceCopy to its owning Draw
+    bool copy_color = true, copy_exact_depth = false; // Copy only; independent destination planes
+    bool snapshot_shape = false; // Copy for one ordinary, unrelocated composition shape
+    bool backdrop = false, clear_color = false, clear_depth = false;
+    std::uint32_t clear_rgba{}; // RGBA bytes as stored by the color attachment
+    std::uint16_t snapshot_probe = 0;
+    At1VkDescriptorSet canvas_group = nullptr;
+    std::shared_ptr<WorldInstance> world;
+    std::shared_ptr<scene_source::WorldUvValue> world_uv;
+    std::shared_ptr<const SceneSurfaceValue> surface;
+    std::shared_ptr<const std::vector<std::uint32_t>> rgb24;
+    ::at1::display_resources::RasterBand sampled_color;
+    ::at1::display_resources::RasterLease rgb24_raster;
+    bool rgb24_surround=false;
+    ::at1::display_resources::RasterGrid rgb24_grid{};
+};
+
+bool retains_raster_draw(const LOp &op);
+
+inline bool owns_motion_prefix(const LOp &op) noexcept {
+    const auto &g=*op.g;
+    return g.motion && g.motion->native && g.depth_owner && g.motion->epoch==op.motion_epoch &&
+        g.motion->depth_revision==g.depth_owner->motion_revision && g.motion->layout==op.picture_layout;
+}
+
+// Conditions are checked at the ordered cursor, after the operations that
+// establish or revoke the retained owner. An adjacent retained feedback
+// pair appends its copy recipe and consumer as one logical step.
+bool logical_source_step(std::span<const LOp> suffix,std::uint32_t upto) noexcept;
+
+inline void retain_source_copy(OwnedScene &scene,const LOp &op) {
+    scene.actions.emplace_back(OwnedScene::Copy{{op.rect[0],op.rect[1],op.rect[2],op.rect[3]}});
+    scene.actions_changed();
+    scene.has_source_copy=true;
+}
+
+struct SceneForkReplacement {
+    LOp *initialize{};
+    const LOp *barrier{};
+    bool inherit_alpha{};
+};
+
+// Inspect only operations this encode call can execute. A seal, new source
+// copy, sampled draw, or unrecognized operation keeps the preserving copy.
+// An empty depth clear may lead the replacement; initialize its color Load
+// without changing either the depth clear or the source motion recipe.
+SceneForkReplacement fork_replacement(std::span<LOp> suffix,std::uint32_t upto,const Gen &destination);
+
+struct ResizeReplacement {
+    bool color{},depth{};
+    const LOp *writer{};
+};
+
+// Prove replacement independently for each plane. A full color overwrite
+// does not need the old RGB/A just because it still tests the preserved Z.
+// Conversely an unconditional depth clear does not consume historical Z.
+// Stop at any operation that could observe either destination plane.
+ResizeReplacement resize_replacement(std::span<LOp> suffix,std::uint32_t upto,const LOp &resize);
+
+enum class SceneForkBarrier : unsigned { encode_end, encode_boundary, color_reader, snapshot, raster_rgb24,
+    raster, world, other, count };
+
+SceneForkBarrier scene_fork_barrier(const LOp *op,std::uint32_t upto,const Gen &destination);
+
+struct SceneWork {
+    Context ctx{};
+    using ShadowExtent = std::pair<std::uint32_t,std::uint32_t>;
+    std::map<ShadowExtent,SceneShadow> shadows;
+    ShadowExtent last_shadow_extent{};
+    SceneShadow *last_shadow{};
+    std::uint64_t shadow_recording{1};
+    // Free frozen-source storage, independent of presentation/Gen ownership.
+    // Different banks can still hold distinct snapshots on the same tape.
+    struct FrozenSourceSlot {
+        int w{},h{};
+        SceneShadow storage;
+    };
+    std::array<FrozenSourceSlot,4> free_sources;
+    std::vector<std::unique_ptr<Gen>> retired;
+    std::array<std::unique_ptr<Gen>,4> recycled;
+    std::vector<Vtx> vertices;
+    std::vector<std::uint32_t> setups;
+    std::uint64_t raster_setup_bytes{};
+    struct RasterView { std::array<float,4> values;std::uint64_t offset; };
+    std::vector<RasterView> raster_views;
+    using MaterialSource=std::variant<std::monostate,native_image::TextureLease,std::shared_ptr<const ::at1::hd::Image>>;
+    std::vector<MaterialSource> material_sources;
+    std::vector<Run> runs;
+    std::vector<LOp> ops;
+    std::size_t planned_clears{}, device_work_end{};
+    std::uint32_t frozen_frontier=~0u;
+    std::unordered_map<std::uint64_t,std::unordered_map<std::uint32_t,std::shared_ptr<DecodedTexture>>> frozen_sources;
+    struct WorldResourceKey {
+        std::uint64_t lifetime{},resource{},variant{};
+        auto operator<=>(const WorldResourceKey &) const = default;
+    };
+    WorldMeshCache<WorldResourceKey,scene_source::WorldGeometry,WorldMesh> world_resources;
+    struct WorldState {
+        std::uint64_t resource{};
+        WorldModelUniform program_state;WorldParameters program_uniform;
+        std::shared_ptr<WorldMaterial> material;
+        std::array<std::uint32_t,kSetupWords> material_setup{};
+        std::array<std::uint32_t,8> material_mips{};
+        std::optional<std::array<std::int32_t,4>> material_atlas_cell;
+        std::shared_ptr<const scene_source::WorldGeometry> material_geometry;
+        Look admission_look;
+        std::uint32_t material_projection{};
+        bool static_texture{};
+        std::array<std::uint32_t,4> scissor_chart{},scissor{};
+        // Keep overlapping immutable publications until their tape/history
+        // leases expire. Admission reuses one expired pose and drops any
+        // others, so capture reaches steady reuse as old endpoints retire.
+        // At admission, size follows live publications plus at most one idle
+        // writer; pointer capacity keeps that high-water mark until retirement.
+        std::vector<std::shared_ptr<WorldInstance>> instances;
+    };
+    std::map<std::pair<std::uint64_t,std::uint64_t>,WorldState> world_states;
+    // Index immutable replacements independently of mutable world instances.
+    // Only actual material/history leases keep their GPU allocations alive.
+    struct WorldImageKey {
+        std::uintptr_t image{};
+        std::array<std::uint32_t,7> descriptor{};
+        bool exact_alpha{};
+        auto operator<=>(const WorldImageKey &) const = default;
+    };
+    std::map<WorldImageKey,std::weak_ptr<const WorldImage>> world_images;
+    WorldImageKey world_image_cursor{};
+    std::array<SceneBuffer,3> world_sample_pose_pages,world_indirect_input_pages,world_vertex_pages;
+    struct AuthoredWork {
+        std::shared_ptr<const void> owned;
+        RecordSceneWork record;
+        std::shared_ptr<const ::at1::effect_author::Group> motion;
+        std::uint64_t motion_layout{};
+        std::shared_ptr<const ::at1::vulkan_scene::EffectRenderer::Recording> resident;
+    };
+    std::vector<AuthoredWork> authored;
+    // Composition admission and geometry storage outlive submit-local commands.
+    // Epoch changes retire a replaced world or device, never an output frame.
+    std::vector<std::shared_ptr<OwnedScene>> visual_compositions;
+    std::vector<std::weak_ptr<const OwnedScene::Geometry>> visual_geometry;
+    struct VisualRosterEntry {
+        OwnedScene::World world;
+        std::size_t ordinal{};
+        std::uint64_t seen{};
+    };
+    std::map<std::pair<std::uint64_t,std::uint64_t>,VisualRosterEntry> visual_roster;
+    struct CanvasRosterEntry {
+        OwnedScene::Canvas canvas;
+        std::size_t ordinal{};
+        std::uint64_t seen{};
+    };
+    // An authored widget may emit several ordered pieces with the same logical owner.
+    // Each occurrence needs its own visibility/content history, even when it overlaps.
+    std::map<std::pair<at1::native_ui::VisualOwner,std::size_t>,CanvasRosterEntry> canvas_roster;
+    std::uint64_t visual_roster_revision{},closed_roster_revision{};
+    OwnedScene::Chart visual_roster_chart{};
+    std::optional<std::int64_t> visual_roster_end;
+    std::uint64_t motion_epoch{1}, motion_audit{};
+    std::optional<VisualPublication> sealed_motion;
+    std::weak_ptr<const OwnedScene> last_live_visual;
+    // Every recording that borrows the shared integer depth plane invalidates
+    // the preceding proof, including offscreen reads and abandoned encoders.
+    std::uint64_t replay_depth_revision{};
+    struct ReplayFeedback {
+        std::uint32_t width{},height{};
+        SceneShadow color,depth,frozen,qmap_raster;
+        At1VkDescriptorSet qmap_input{};
+        ~ReplayFeedback() {if(qmap_input)at1VkDescriptorSetRelease(qmap_input);}
+        At1VkTexture raster_input() {
+            if (!qmap_raster.texture) {
+                auto d=AT1_VK_TEXTURE_DESCRIPTOR_INIT;
+                d.size={width,height,1};d.format=At1VkTextureFormat_R32Uint;
+                d.usage=At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_InputAttachment|At1VkTextureUsage_StorageBinding;
+                qmap_raster.texture=at1VkDeviceCreateTexture(g_gpu.ctx->device,&d);
+            }
+            return qmap_raster.texture;
+        }
+        At1VkTexture image(SceneShadow &plane,At1VkTextureFormat format,bool snapshot=true) {
+            if (!plane.texture) plane.texture=feedback_image(g_gpu.ctx->device,width,height,format,snapshot);
+            return plane.texture;
+        }
+    };
+    struct ReplayScratch {
+        At1VkDevice device{};
+        std::uint32_t width{},height{};
+        std::unique_ptr<Gen> planes;
+        std::unique_ptr<ReplayFeedback> feedback;
+        struct PrefixCache {
+            using Entry=OwnedScene::FieldPrefix;
+            // Most recently sampled first. Both a first observation and a
+            // completed capture occupy one slot; a novel clear cannot grow
+            // the cache or evict an image merely to allocate backing.
+            std::array<std::unique_ptr<Entry>,4> entries;
+            std::unique_ptr<Entry> pending;
+            const ::at1::vulkan_scene::VisualTarget *restored_by{};
+            bool first_capture_available{true};
+            Entry *find(const OwnedScene &scene) {
+                // Expired image and seed operands cannot recur. A geometry
+                // can be republished with exactly the retained CPU operands.
+                const auto expired=[](const Entry::Operand &operand) {
+                    return operand.address && operand.owner.expired();
+                };
+                for(auto &entry:entries)
+                    if(entry && ((expired(entry->prefix) && !entry->description) || expired(entry->initial) ||
+                       std::ranges::any_of(entry->textures,expired)))entry.reset();
+                const auto at=std::find_if(entries.begin(),entries.end(),[&](const auto &entry) {
+                    return entry && entry->matches(scene);
+                });
+                if(at==entries.end())return nullptr;
+                std::rotate(entries.begin(),at,std::next(at));
+                return entries.front().get();
+            }
+            auto spare_slot() {
+                const auto empty=std::find(entries.begin(),entries.end(),nullptr);
+                if(empty!=entries.end())return empty;
+                const auto retired=std::find_if(entries.rbegin(),entries.rend(),[](const auto &entry){return entry->prefix.owner.expired();});
+                if(retired!=entries.rend())return std::prev(retired.base());
+                const auto observed=std::find_if(entries.rbegin(),entries.rend(),[](const auto &entry){return !entry->planes;});
+                return observed==entries.rend() ? entries.end() : std::prev(observed.base());
+            }
+            bool can_capture_first(std::uint64_t pixels,std::uint64_t limit) {
+                if(!first_capture_available || !pixels || pixels>limit/entries.size() || spare_slot()==entries.end())return false;
+                // A first visit may reclaim retired descriptions' planes;
+                // never evict a live terrain to speculate about its replacement.
+                for(const auto &entry:entries)if(entry)limit-=entry->pixels;
+                for(auto &entry:entries|std::views::reverse) {
+                    if(pixels<=limit)break;
+                    if(entry && entry->prefix.owner.expired()) {limit+=entry->pixels;entry.reset();}
+                }
+                return pixels<=limit;
+            }
+            void reserve(std::uint64_t pixels,std::uint64_t limit) {
+                // Every capture owns exactly three 4-byte planes. Charge
+                // the pending allocation before creating any of its images.
+                auto remaining=limit-pixels;
+                for(auto &entry:entries)if(entry) {
+                    if(entry->pixels>remaining)entry.reset();
+                    else remaining-=entry->pixels;
+                }
+            }
+            void submit(const OwnedScene &scene,const ::at1::vulkan_scene::VisualTarget &target) {
+                if(restored_by==&target) {
+                    restored_by=nullptr;
+                    if(auto *entry=find(scene); entry && entry->speculative) {
+                        entry->speculative=false;
+                        first_capture_available=true;
+                    }
+                }
+                if(!pending || pending->recorder!=&target)return;
+                if(pending->planes) {
+                    // A repeated operand set proves that capture is useful.
+                    // A first-visit capture needs its own submitted restore
+                    // before another first visit may allocate. Older warm
+                    // entries cannot grant this permission repeatedly.
+                    first_capture_available=!pending->speculative;
+                    for(auto &entry:entries)if(entry)entry->speculative=false;
+                }
+                if(!find(scene)) {
+                    auto slot=spare_slot();
+                    if(slot==entries.end())slot=std::prev(entries.end());
+                    std::rotate(entries.begin(),slot,std::next(slot));
+                }
+                entries.front()=std::move(pending);
+            }
+        } prefixes;
+    } replay_scratch;
+    std::unique_ptr<ReplayFeedback> source_replay;
+    // Consecutive Screen reads in one source encoder can extend the three
+    // actual output planes. Any intervening physical write ends the proof.
+    struct AppliedRaster {
+        At1VkEncoder encoder{};
+        Gen *surface{};
+        const OwnedScene *scene{}; // null for a fresh three-plane zero clear
+        std::size_t draws{};
+        std::array<At1VkTexture,3> planes{};
+
+        AppliedRaster()=default;
+        AppliedRaster(At1VkEncoder enc,Gen &g,const OwnedScene *recorded,std::size_t count)
+            : encoder(enc),surface(&g),scene(recorded),draws(count),planes{g.color,g.depth_owner->integer,g.depth} {}
+        bool matches(At1VkEncoder enc,Gen &g) const {
+            return encoder==enc && surface==&g && planes==std::array{g.color,g.depth_owner->integer,g.depth};
+        }
+    } applied_raster;
+    struct FeedbackResources {
+        struct Slot {
+            std::shared_ptr<OwnedScene::Seed> storage;
+            bool handed_off{};
+            std::uint32_t width{},height{};
+            bool reusable() const noexcept { return handed_off && storage.use_count()==1; }
+            std::uint64_t bytes() const noexcept { return storage ? std::uint64_t(width)*height*storage->pixel_bytes() : 0; }
+        };
+        // A real earlier-pixel dependency owns its storage until its readers
+        // retire. Output cadence does not reserve slots or deny that ownership.
+        std::vector<Slot> slots;
+        At1VkDevice device{};
+    } feedback_resources;
+    struct CanvasStorage {
+        struct Slot {
+            std::shared_ptr<HeldCanvasInk> ink;
+            bool handed_off{};
+            bool reusable() const { return handed_off && ink.use_count()==1; }
+        };
+        std::vector<Slot> slots;
+        struct Source { std::shared_ptr<const at1::native_ui::InkGeometry> geometry; std::uint32_t tint; };
+        std::vector<Source> outlines;
+        std::uint64_t epoch{};
+    } canvas_storage;
+    std::shared_ptr<std::atomic_bool> capture_receipt;
+    auto &pending_capture() {
+        if (!capture_receipt) capture_receipt=std::make_shared<std::atomic_bool>(false);
+        return capture_receipt;
+    }
+    std::vector<std::shared_ptr<const void>> sealed_colors;
+    std::size_t cursor = 0;
+    std::uint32_t at = 0;
+    bool prepared = false;
+    bool encoded_work = false;
+    bool source_raster_uploaded = false;
+    std::uint64_t render_gen = 1;
+    At1VkBuffer vbuf = nullptr, sbuf = nullptr, dummy_buf = nullptr;
+    std::uint64_t vcap = 0, scap = 0;
+    At1VkTexture dummy_tex = nullptr, dummy_depth = nullptr;
+    std::uint64_t cap_bytes = 768ull << 20;
+};
+extern SceneWork LV;
+
+extern NativeDepthSync native_depth_sync;
+
+// Authored effects write the scene's canonical D32 attachment. Export is
+// deferred until an explicit integer reader, never eagerly after an effect.
+struct SceneAuthoredDepth {
+    SceneDepth &target;
+    At1VkTexture floating;
+    unsigned width,height;
+    enum class Write { none, deferred };
+    Write write;
+
+    SceneAuthoredDepth(SceneDepth &target,At1VkTexture floating,unsigned width,unsigned height,
+                       bool writes)
+        : target(target),floating(floating),width(width),height(height),
+          write(writes ? Write::deferred : Write::none) {}
+
+    At1VkTexture exact_attachment() const noexcept {
+        return nullptr;
+    }
+    void before(At1VkEncoder encoder) const {
+        // A saturated 32-bit integer can carry information absent from D32.
+        // Publish an intervening change before another authored group could
+        // return that texel to the same float value. Ordinary <=24-bit scene
+        // depth has no such history dependency.
+        if (write!=Write::none && !target.z24_range)
+            target.ensure_integer(encoder,width,height,floating);
+    }
+    void after(At1VkEncoder encoder) const {
+        (void)encoder;
+        if (write==Write::none) return;
+        target.mark_native_depth_write();
+    }
+};
+
+extern SurfaceResampler surface_resampler;
+void release_retired_texture_bindings(const std::shared_ptr<DecodedTexture> &);
+extern TextureDecoder native_texture_decoder;
+
+struct Scene {
+    bool on = false, valid = false, depth = false, widescreen = false;
+    std::uint32_t width = 0, height = 0, logical_w = 0, logical_h = 0;
+    float x_scale = ::at1::camera::classic_x_scale;
+    std::uint32_t color_format{},depth_format{},triangles{},rgba8_draws{};
+    std::uint32_t sprites = 0, canvases = 0;
+    bool non_movie_source = false;
+    std::unique_ptr<Gen> gen;
+    const char *reason = "no full clear";
+    std::uint32_t culprit[6] = {};
+    std::uint64_t boundary = 0;
+    std::uint64_t last_wide_source = 0;
+    bool wide_clear = false;
+    bool classic_scanout = false;
+    bool selection_allows_motion = false;
+    bool selection_allows_pointer = false;
+    bool scanning_current = false;
+    bool selecting_waiting_bank = false;
+    bool wide_scanout = false;
+    bool prepared_back_bank = false;
+    Gen *selection = nullptr;
+    bool prepared_color() const {
+        // Valid work starts with a complete overwrite. With a confirmed wide
+        // source scanning the other bank, even a clear-only bank has valid RGB.
+        return valid && widescreen && prepared_back_bank && non_movie_source &&
+            !(triangles || sprites || canvases);
+    }
+
+};
+extern Scene SC;
+
+struct DeferredScene {
+    std::unique_ptr<Gen> gen;
+    bool depth = false; // current contents of this exact Z plane, independent of RGB
+    std::uint64_t boundary = 0;
+    std::uint32_t color_format{},depth_format{},triangles{},rgba8_draws{};
+    std::uint32_t sprites = 0, canvases = 0;
+    bool non_movie_source = false;
+    bool awaiting_source = false; // ordered bank switch preceded the next source token
+    bool prepared_color = false, wide_clear = false;
+    bool owned() const { return boundary || awaiting_source; }
+    void invalidate() {
+        boundary = 0;
+        depth = false;
+        awaiting_source = prepared_color = wide_clear = false;
+    }
+};
+extern std::map<std::uint64_t, DeferredScene> native_targets;
+// A retained generation is registered under its own color identity. An
+// invalidated slot can still contain a texture leased by older commands.
+inline DeferredScene *retained_color(std::uint64_t resource) {
+    auto entry=native_targets.find(resource);
+    if(entry==native_targets.end() || !entry->second.owned() || !entry->second.gen)return nullptr;
+    return &entry->second;
+}
+// Bulk replacement can withdraw a registration while earlier work still owns
+// its bank. Only those withdrawn identities need a later handoff check.
+extern std::vector<std::uint64_t> withdrawn_targets;
+extern std::vector<SceneSurfaceBinding> source_surfaces;
+extern ::at1::display_resources::Lease registered_display;
+extern std::map<std::uint64_t, std::shared_ptr<const SceneSurfaceValue>> saved_colors;
+extern std::map<std::uint64_t, std::shared_ptr<const SceneSurfaceValue>> saved_depths;
+extern std::map<std::uint64_t, std::weak_ptr<const void>> surface_owners;
+// Borrow the retained owners in the original order. Callers may update a
+// bank, but do not insert or erase targets during the traversal.
+inline auto retained_scenes() { return std::views::values(native_targets); }
+struct SceneOutput {
+    std::uint32_t width{},height{},logical_w{},logical_h{};
+    bool widescreen{};
+    float x_scale = ::at1::camera::classic_x_scale;
+    bool operator==(const SceneOutput &) const = default;
+};
+extern SceneOutput scene_output;
+
+// A committed batch on a shared physical Z owner updates all its color
+// banks, including those not currently selected for draws. This restores
+// only the exact same texture lease and layout, never a coincidental address.
+void publish_shared_depth();
+
+// Retire stale versions of these exact color/depth identities after a write.
+void invalidate_surface_versions(bool color,bool depth);
+
+// Handles index the still-mutable scene recording; the original values stay
+// in LV. Each handle describes only the compatible shifted alternative.
+inline constexpr std::size_t kNoPortraitField = std::size_t(-1);
+constexpr float portrait_shift(at1::hud_source::Family side,unsigned width,float scale) {
+    const auto inset=static_cast<float>(::at1::camera::project_x(0,width,scale));
+    if (side==at1::hud_source::Family::portrait_left) return -inset;
+    if (side==at1::hud_source::Family::portrait_right) return inset;
+    return 0;
+}
+
+constexpr std::uint32_t portrait_sampling_phase(float shift,float scale) {
+    return at1::ui_coordinates::source::sampling_phase(shift,scale).offset;
+}
+struct PortraitPiece {
+    std::size_t vertex = 0, run = 0, draw = 0;
+    std::size_t phase = kNoPortraitField, copy = kNoPortraitField;
+    std::uint32_t sampling_phase{};
+    std::array<float,6> x{};
+    std::array<std::uint32_t,4> copy_rect{};
+};
+using PortraitTarget = SceneSurfaceBinding;
+inline PortraitTarget portrait_target(const Gen *g) {
+    if(!g || !g->depth_owner)return {};
+    return {g->color_resource,g->depth_owner->resource,g->surface_layout.color_format,
+        g->surface_layout.depth_format,g->logical_w,g->logical_h};
+}
+inline PortraitTarget portrait_target() {return portrait_target(SC.gen.get());}
+struct PortraitGroup {
+    at1::hud_source::Vertex source{};
+    std::uint64_t recording = 0, gen = 0;
+    PortraitTarget target{};
+    unsigned count = 0;
+    std::size_t seal = kNoPortraitField;
+    bool retained = false;
+    std::array<PortraitPiece,kScenePortraitLimit> pieces;
+};
+struct ScenePortraits {
+    std::array<PortraitGroup, 8> groups;
+    std::uint64_t recording = 1, newest = 0, epoch = 0;
+    bool closed = false;
+};
+extern ScenePortraits scene_portraits;
+
+namespace party_coords = at1::ui_coordinates::source;
+inline constexpr unsigned kScenePartyParts = 160; // four full cards, gauges and ink
+inline constexpr std::size_t no_party_field = std::size_t(-1);
+struct PartyPiece {
+    party_coords::Rect bounds{}; // GS 12.4, before native projection
+    std::size_t op{}, run{}, vertex{};
+    std::size_t phase = no_party_field, copy = no_party_field;
+    bool canvas{}, card{};
+};
+struct PartyRecording {
+    ScenePartyTicket ticket{};
+    std::uint64_t gen{};
+    PortraitTarget target{};
+    Gen *attachment{};
+    std::size_t end=no_party_field;
+    unsigned width{}, height{};
+    unsigned count{};
+    bool retained{};
+    std::array<PartyPiece, kScenePartyParts> parts{};
+    void discard() { count=0; retained=false; attachment=nullptr; end=no_party_field; }
+};
+struct PartyRecordings {
+    // Current color/depth, up to two handoff banks, and one completed batch.
+    std::array<PartyRecording,4> groups;
+    std::uint64_t epoch{}, newest{};
+    bool closed{};
+    void discard() { for (auto &g:groups) g.discard(); }
+    void discard_unfinished_picture(bool include_retained=false) {
+        for (auto &g:groups) if(!g.attachment && (include_retained || !g.retained)) g.discard();
+    }
+};
+extern PartyRecordings scene_party;
+
+void scene_party_record(const ScenePartyPart &part, const PartyPiece *piece);
+
+struct PartyIntake {
+    std::span<const ScenePartySprite> parts;
+    bool ordinals_valid, accepted=false;
+    std::size_t next{};
+    const ScenePartyPart *at(unsigned i) {
+        if (!ordinals_valid) return nullptr;
+        while (next<parts.size() && parts[next].primitive<i)
+            scene_party_record(parts[next++].part,nullptr);
+        return next<parts.size() && parts[next].primitive==i ? &parts[next].part : nullptr;
+    }
+    void admit(const PartyPiece &piece) { scene_party_record(parts[next++].part,&piece); }
+    ~PartyIntake() {
+        if (!accepted) next=0;
+        while (next<parts.size()) scene_party_record(parts[next++].part,nullptr);
+    }
+};
+
+enum class PortraitDiscard { Current, Unsealed, All };
+inline void scene_portrait_discard(PortraitDiscard which) {
+    for (auto &g : scene_portraits.groups)
+        if (which == PortraitDiscard::All || (g.seal == kNoPortraitField &&
+            (which == PortraitDiscard::Unsealed || !g.retained))) g.count = 0;
+}
+
+bool scene_portrait_retained(const PortraitGroup &g);
+
+inline void scene_portrait_forget_retained(const DeferredScene &s) {
+    if (!s.gen) return;
+    for (auto &g : scene_portraits.groups)
+        if (g.count && g.retained && g.gen == s.gen->id) g.count = 0;
+}
+
+void scene_portrait_record(const ScenePortrait &ticket, const PortraitPiece *piece);
+
+// Refusals and skipped primitives still spend their source intent. On a
+// whole-batch rollback, withdraw any handles previously recorded by the loop.
+struct PortraitIntake {
+    std::span<const ScenePortrait> tickets;
+    std::size_t next = 0;
+    bool ordinals_valid, accepted = false;
+    const ScenePortrait *at(std::uint32_t i) {
+        if (!ordinals_valid) return nullptr;
+        while (next < tickets.size() && tickets[next].primitive < i)
+            scene_portrait_record(tickets[next++], nullptr);
+        return next < tickets.size() && tickets[next].primitive == i ? &tickets[next] : nullptr;
+    }
+    void admit(const PortraitPiece &piece) { scene_portrait_record(tickets[next++], &piece); }
+    ~PortraitIntake() {
+        if (!accepted) next = 0;
+        while (next < tickets.size()) scene_portrait_record(tickets[next++], nullptr);
+    }
+};
+
+// Geometry edits belong exclusively to the renderer. Validate against the
+// display observed at this admission, then edit only the matching target.
+bool scene_portrait_commit(const PortraitGroup &g,const at1::ui_coordinates::DisplayMetrics &display);
+
+void scene_portrait_close(bool prepare);
+
+// Both authenticated story loops emit the portrait before its dialogue.
+// Commit the earlier exact group, or accept its commit on this same color
+// generation if an unrelated upload already prepared it.
+bool scene_portrait_for_dialogue(at1::dialogue_scene::PortraitLink link,std::size_t before);
+
+} // namespace live
+} // namespace ps2::renderer::gpu::hw

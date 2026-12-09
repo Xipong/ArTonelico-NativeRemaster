@@ -25,7 +25,7 @@ def build(root, sdk, work, cxx):
 
     engine = R.parent / "engine"
     sources = [HARNESS, G / "authored_painter.cpp"]
-    sources.extend(p for p in painter_sources(work) if p.name != "hwdraw.cpp")
+    sources.extend(painter_sources(work))
     sources.extend(engine / (n + ".cpp") for n in (
         "vulkan_scene", "material_pipeline", "texture_resource_manager", "vulkan_effect",
         "scene_renderer", "hse_geometry"))

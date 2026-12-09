@@ -171,7 +171,7 @@ def main():
     if not args.pc_material_only:
         wraps += ('at1VkSubmitWithAdmission', 'at1VkEncoderFinish')
     binary = build_painter(obj / 'native-motion-prefix', Path(__file__).with_name('native_motion_prefix_vulkan.cpp'),
-                           library, sdk / 'include', flags=flags, wraps=wraps, embedded_hwdraw=True,
+                           library, sdk / 'include', flags=flags, wraps=wraps,
                            jobs=args.build_jobs, compile_timeout=240 if args.optimize else 150, link_timeout=90)
     if args.build_only:
         print(binary, flush=True)
