@@ -5,6 +5,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+from native_compilation_fixture import assert_raw_mutations_rejected
 ROOT=Path(__file__).resolve().parents[3]
 
 def test_native_scene_registry_actual_aot(tmp_path):
@@ -21,15 +22,13 @@ def test_native_scene_registry_actual_aot(tmp_path):
     image = ElfImage(elf.read_bytes())
     hooks.validate_actor_membership(files, image)
     bad_caller = files[caller].replace(b'L_001C7BC8:\n', b'L_001C7BC8:\n    c.budget -= 1;\n', 1)
-    import pytest
-    with pytest.raises(ValueError, match='indexed lookup caller drift'):
-        hooks.validate_actor_membership({**files, caller: bad_caller}, image)
+    assert bad_caller != files[caller]
+    mutations = [(caller, bad_caller)]
     source = files[hooks.SCENE_OWNER].decode()
     transformed=hooks.instrument_scene_registry(source)
     for bad in (transformed,source.replace('L_001AF104:\n','L_001AF104:\n    c.budget -= 1;\n')):
-        try:hooks.instrument_scene_registry(bad)
-        except ValueError:pass
-        else:raise AssertionError('changed/duplicate scene instrumentation admitted')
+        mutations.append((hooks.SCENE_OWNER, bad.encode()))
+    assert_raw_mutations_rejected(tmp_path, mutations, raw=Path(generated), elf=elf)
     header = ''
     for name,text in [('original_aot',source),('native_aot',transformed)]:
         # Compare actual source registrars and consumers. Guest functions beyond

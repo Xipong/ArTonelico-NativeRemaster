@@ -6,6 +6,7 @@ import re
 import pytest
 
 from aot_slices import entry_pc_function, pc_function
+from native_compilation_fixture import assert_raw_mutations_rejected
 from retail_render_probe import build_probe, check_case, load_stage, retail_inputs
 
 
@@ -47,14 +48,13 @@ def test_source_screen_material(material_source, case):
     check_case(material_source, case)
 
 
-def test_reject_changed_material_author(raw_aot):
+def test_reject_changed_material_author(raw_aot, tmp_path):
     owner = load_stage('instrument_screen_material_units')
     raw = (raw_aot/owner.OWNER).read_text()
     data = Path(os.environ['AT1_ELF']).read_bytes()
     part = owner.block(raw, 0x10e490, 0x10e5ec)
     changed = raw.replace(part, part.replace('<< 14;', '<< 15;', 1), 1)
-    with pytest.raises(ValueError):
-        owner.instrument_unit(owner.OWNER, changed, data)
+    assert changed != raw
     native = owner.instrument_unit(owner.OWNER, raw, data)
-    with pytest.raises(ValueError):
-        owner.instrument_unit(owner.OWNER, native, data)
+    assert_raw_mutations_rejected(tmp_path, [(owner.OWNER, changed.encode()), (owner.OWNER, native.encode())],
+                                  raw=raw_aot)

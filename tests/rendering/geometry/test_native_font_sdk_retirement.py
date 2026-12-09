@@ -7,6 +7,7 @@ import subprocess
 import sys
 
 import pytest
+from native_compilation_fixture import assert_raw_mutations_rejected
 
 ROOT=Path(__file__).resolve().parents[3]
 
@@ -23,13 +24,13 @@ def test_native_font_sdk_retirement(tmp_path):
     changed={name:retirement.instrument_unit(name,text,data) for name,text in source.items()}
     # A changed thread body cannot silently retain its former debug writes.
     altered=source['unit_00A7.cpp'].replace('c.r[18].d[0] | 224ull','c.r[18].d[0] | 240ull',1)
-    with pytest.raises(ValueError,match='profiling thread AOT changed'):
-        retirement.instrument_unit('unit_00A7.cpp',altered,data)
+    assert altered != source['unit_00A7.cpp']
+    mutations = [('unit_00A7.cpp', altered.encode())]
     material=retirement.part(source['unit_008F.cpp'],0x33d6e0,0x33d9d0)
     altered=material.replace('0u + 76u','0u + 77u',1)
     assert altered!=material
-    with pytest.raises(ValueError,match='retired graphics AOT changed'):
-        retirement.instrument_unit('unit_008F.cpp',source['unit_008F.cpp'].replace(material,altered,1),data)
+    mutations.append(('unit_008F.cpp', source['unit_008F.cpp'].replace(material,altered,1).encode()))
+    assert_raw_mutations_rejected(tmp_path, mutations, raw=raw, elf=elf)
     pieces={}
     for name in names[:-1]:
         pieces['retired_'+name[5:9]]=''.join(retirement.part(changed[name],lo,hi)

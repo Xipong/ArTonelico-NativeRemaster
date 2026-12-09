@@ -6,6 +6,7 @@ import subprocess
 import sys
 
 import pytest
+from native_compilation_fixture import assert_raw_mutations_rejected
 
 from retail_render_probe import texture_pc_function
 
@@ -23,12 +24,15 @@ def glyph_cache(tmp_path_factory):
     units={u:(raw/f'unit_{u}.cpp').read_text() for u in ('000B','000C','008F')}
     data=elf.read_bytes()
     native={u:glyph.instrument_unit(f'unit_{u}.cpp',units[u],data) for u in ('000B','000C')}
+    mutations = []
     for u,lo,hi in (('000C',0x131708,0x131a8c),('000C',0x131c2c,0x131f14),
                     ('000B',0x12cd90,0x12d158)):
         block=glyph.body(units[u],lo,hi)
         changed=units[u].replace(block,block.replace('c.budget -=','c.budget +=',1),1)
-        with pytest.raises(ValueError,match='complete source AOT body drift'):
-            glyph.instrument_unit(f'unit_{u}.cpp',changed,data)
+        assert changed != units[u]
+        mutations.append((f'unit_{u}.cpp', changed.encode()))
+    out=tmp_path_factory.mktemp('native-glyph-cache')
+    assert_raw_mutations_rejected(out, mutations, raw=raw, elf=elf)
 
     def wrap(name, text, lo, hi):
         return '\n'.join(texture_pc_function(name, glyph.body(text, lo, hi), 'std::abort();')) + '\n'
@@ -40,7 +44,6 @@ def glyph_cache(tmp_path_factory):
         ('text_draw','000C',0x13233c,0x132510)):
         oracle+=wrap('retail_'+name,units[u],lo,hi)+wrap('native_'+name,native[u],lo,hi)
     oracle+=wrap('retail_setup',units['008F'],0x33e018,0x33e200)
-    out=tmp_path_factory.mktemp('native-glyph-cache')
     (out/'glyph_oracle.inc').write_text(oracle)
     cop=(ROOT/'upstream/runtime/runtime/src/cop.cpp').read_text()
     (out/'glyph_cop.inc').write_text('namespace ps2 { unsigned g_vi24{};\n'+

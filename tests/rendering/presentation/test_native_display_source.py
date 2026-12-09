@@ -6,6 +6,7 @@ import re
 import pytest
 
 from aot_slices import entry_pc_function, pc_function
+from native_compilation_fixture import assert_raw_mutations_rejected
 from retail_render_probe import build_probe, check_case, load_stage, retail_inputs
 
 
@@ -52,23 +53,24 @@ def test_source_display_result(display_source, case):
     check_case(display_source, case)
 
 
-def test_changed_display_author_is_rejected(raw_aot):
+def test_changed_display_author_is_rejected(raw_aot, tmp_path):
     module = load_stage('instrument_display_units')
     sources = {name: (raw_aot/name).read_bytes() for name in {row[0] for row in module.SPANS}}
     data = Path(os.environ['AT1_ELF']).read_bytes()
     module.validate(sources, data)
+    mutations = []
     for name, before, after in (
         ('unit_0001.cpp', b'c.r[15].w[0] + 2048u', b'c.r[15].w[0] + 2049u'),
         ('unit_0020.cpp', b'0u + 640u', b'0u + 641u'),
         ('unit_0003.cpp', b'c.r[16].d[0] ^ 3ull', b'c.r[16].d[0] ^ 2ull'),
         ('unit_008F.cpp', b'c.r[5].d[0] & 1ull', b'c.r[5].d[0] & 0ull'),
     ):
-        changed = dict(sources)
         # Restrict the mutation to the authenticated author span, even when
         # another unrelated routine has an identical arithmetic expression.
         first, last = next((a,b) for n,a,b,*_ in module.SPANS if n == name and before in module.block(sources[n].decode(),a,b).encode())
         source = sources[name].decode()
         body = module.block(source, first, last)
-        changed[name] = source.replace(body, body.replace(before.decode(),after.decode(),1),1).encode()
-        with pytest.raises(ValueError):
-            module.validate(changed, data)
+        changed = source.replace(body, body.replace(before.decode(),after.decode(),1),1).encode()
+        assert changed != sources[name]
+        mutations.append((name, changed))
+    assert_raw_mutations_rejected(tmp_path, mutations, raw=raw_aot)

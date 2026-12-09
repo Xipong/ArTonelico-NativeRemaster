@@ -6,6 +6,7 @@ import subprocess
 import sys
 
 import pytest
+from native_compilation_fixture import assert_raw_mutations_rejected
 
 from retail_render_probe import texture_pc_function
 
@@ -25,18 +26,18 @@ def preload(tmp_path_factory):
     units={u:(raw/f'unit_{u}.cpp').read_text() for u in ('0002','0003','008F')}
     native=effects.instrument_tim2_submit(units['0002'],data)
     native=effects.instrument_tim2_normalize(native)
-    with pytest.raises(ValueError,match='complete body drift'):
-        effects.instrument_tim2_submit(units['0002'].replace(
-            'c.r[18].d[0] & 1ull','c.r[18].d[0] & 3ull',1),data)
-    with pytest.raises(ValueError,match='complete body drift'):
-        original=effects.body(units['0002'],0x10A720,0x10A7C8)
-        effects.instrument_tim2_normalize(units['0002'].replace(original,original.replace(
-            'c.r[4].w[0] + 208u','c.r[4].w[0] + 224u',1),1))
+    out=tmp_path_factory.mktemp('native-texture-preload')
+    original=effects.body(units['0002'],0x10A720,0x10A7C8)
+    mutations = [
+        units['0002'].replace('c.r[18].d[0] & 1ull','c.r[18].d[0] & 3ull',1),
+        units['0002'].replace(original,original.replace('c.r[4].w[0] + 208u','c.r[4].w[0] + 224u',1),1),
+    ]
+    assert all(changed != units['0002'] for changed in mutations)
+    assert_raw_mutations_rejected(out, [('unit_0002.cpp', changed.encode()) for changed in mutations], raw=raw, elf=elf)
 
     def wrap(name, text, lo, hi):
         return '\n'.join(texture_pc_function(name, effects.body(text, lo, hi), 'std::abort();')) + '\n'
 
-    out=tmp_path_factory.mktemp('native-texture-preload')
     (out/'preload_binding.inc').write_text(effects.upload_prefix(data))
     (out/'texture_preload_oracle.inc').write_text(
         wrap('retail_preload',units['0002'],0x10A534,0x10A720)+

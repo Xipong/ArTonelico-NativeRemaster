@@ -5,6 +5,7 @@ import re
 import pytest
 
 from aot_slices import entry_pc_function, pc_dispatch
+from native_compilation_fixture import assert_raw_mutations_rejected
 from retail_render_probe import build_probe, check_case, load_stage, retail_inputs
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -67,15 +68,16 @@ def test_source_hip_texture_result(hip_source, case):
     check_case(hip_source, case, timeout=45)
 
 
-def test_changed_hip_texture_author_is_rejected(hip_author):
+def test_changed_hip_texture_author_is_rejected(hip_author, tmp_path):
     raw, elf = hip_author
     module = load_stage('instrument_hip_texture_units')
     data = elf.read_bytes()
     sources = {name: (raw/name).read_text() for name in module.OWNERS}
     module.validate(sources, data)
+    mutations = []
     for name, first, last, *_ in module.SPANS:
-        changed = dict(sources)
         body = module.block(sources[name], first, last)
-        changed[name] = sources[name].replace(body, body + '\n    c.budget -= 1;\n', 1)
-        with pytest.raises(ValueError):
-            module.validate(changed, data)
+        changed = sources[name].replace(body, body + '\n    c.budget -= 1;\n', 1)
+        assert changed != sources[name]
+        mutations.append((name, changed.encode()))
+    assert_raw_mutations_rejected(tmp_path, mutations, raw=raw, elf=elf)

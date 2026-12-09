@@ -11,6 +11,7 @@ import sys
 import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from install_rpk_assets import ARCHIVE_BYTES
+from native_compilation_fixture import assert_raw_mutations_rejected
 from retail_test_inputs import private_path
 from rendering.effects.test_effect_hse_source import ASSETS, ROOT, ar, fp_tables, load_profile
 from test_native_battle_pointer import wrap
@@ -46,10 +47,6 @@ def test_retail_tim_loader_ingress(tmp_path):
 
     original = {name:(aot/name).read_text() for name in (*SITES,'unit_0027.cpp')}
     hooked = {name:instrument_unit(name, source, elf) for name,source in original.items()}
-    with pytest.raises(ValueError, match='body drift'):
-        instrument_unit('unit_0002.cpp',original['unit_0002.cpp'].replace(
-            'L_0010A3A8:\n    set32(c.r[29], c.r[29].w[0] - 96u);',
-            'L_0010A3A8:\n    set32(c.r[29], c.r[29].w[0] - 80u);',1),elf)
     # Keep all producer instructions, including delay slots and original
     # branches. Substitute only a callee dispatcher at direct calls.
     slices = []
@@ -81,3 +78,12 @@ def test_retail_tim_loader_ingress(tmp_path):
                     str(ROOT/'tests/rendering/effects/effect_asset_ingress_cpu.cpp'),
                     str(rt/'runtime/src/at1_native_effect_assets.cpp'),'-o',str(exe)],check=True,timeout=120)
     subprocess.run([exe,*inputs],check=True,timeout=30)
+
+
+def test_changed_tim_loader_is_rejected(raw_aot, tmp_path):
+    original = (raw_aot / 'unit_0002.cpp').read_text()
+    changed = original.replace(
+        'L_0010A3A8:\n    set32(c.r[29], c.r[29].w[0] - 96u);',
+        'L_0010A3A8:\n    set32(c.r[29], c.r[29].w[0] - 80u);', 1)
+    assert changed != original
+    assert_raw_mutations_rejected(tmp_path, [('unit_0002.cpp', changed.encode())], raw=raw_aot)
