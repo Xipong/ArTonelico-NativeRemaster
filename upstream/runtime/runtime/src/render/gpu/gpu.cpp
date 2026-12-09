@@ -2243,7 +2243,7 @@ bool draw_native_ui(const at1::native_ui::CanvasTarget &target, const at1::nativ
     if (!initialized) return refuse("renderer-not-initialized");
     if (!g_device || !g_pc_scene) return refuse("native-ui-pipeline-unavailable");
     if (const char *why=target.refusal(canvas))return refuse(why);
-    if(at1::hud_source::active)return draw_hud_caption(target,canvas,reason);
+    if(at1::hud_source::window_pair())return draw_hud_caption(target,canvas,reason);
     if(!target.intersects(canvas))return true;
     std::vector<std::uint32_t> glyph_words;
     bool direct_high=false;
@@ -2320,7 +2320,7 @@ bool draw_battle_numbers(const at1::native_ui::CanvasTarget &target, const at1::
     if (!at1::battle_numbers::valid(draw)) return refuse("invalid-number-owner");
     if (draw.frame!=renderer::input_source_frame() || draw.epoch!=at1::hud_source::epoch.load(std::memory_order_acquire))
         return refuse("number-frame-or-epoch");
-    if (at1::hud_source::active) return refuse("number-transfer-active");
+    if (at1::hud_source::window_pair()) return refuse("number-transfer-active");
     const auto atlas=battle_number_atlas(draw.texture);
     if (!atlas) return refuse("number-source-content");
     at1::native_ui::Canvas canvas;
@@ -2611,13 +2611,30 @@ static void append_scene_material(Batch &batch, const std::uint32_t *raster,
     batch.any_mip |= material.mip_policy != 0;
 }
 
-static void record_pointer_sprite(Batch &batch,const Vertex *vertices) {
-    const auto *proof=at1::hud_source::active_pointer;
-    if(!proof || !at1::hud_source::current(*proof))return;
+static void record_sprite_proof(Batch &batch,const Vertex *vertices,bool pointer_only=false) {
+    namespace hud=at1::hud_source;
+    const auto *proof=hud::active_pair;
+    if (!proof) return;
+    const auto &source=proof->first;
+    const auto family=source.family;
+    if (pointer_only && family!=hud::Family::pointer_group) return;
     const auto xyz=[](const Vertex &v) {return std::uint64_t(v.x)|(std::uint64_t(v.y)<<16)|(std::uint64_t(v.z)<<32);};
-    if(xyz(vertices[0])!=proof->first.actual || xyz(vertices[1])!=proof->second.actual)return;
-    if(batch.pointer_count==batch.pointer_parts.size())batch.pointer_overflow=true;
-    else batch.pointer_parts[batch.pointer_count++]={std::uint32_t(batch.prims.size()/kPrimWords),proof->first};
+    if (xyz(vertices[0])!=source.actual || xyz(vertices[1])!=proof->second.actual || !hud::current(*proof)) return;
+    const auto ordinal=std::uint32_t(batch.prims.size()/kPrimWords);
+    if (family==hud::Family::pointer_group) {
+        if (batch.pointer_count==batch.pointer_parts.size()) batch.pointer_overflow=true;
+        else batch.pointer_parts[batch.pointer_count++]={ordinal,source};
+    } else if (hud::portrait_family(family)) {
+        if (!source.portrait.invocation) return;
+        if (batch.portrait_count==batch.portraits.size()) batch.portrait_overflow=true;
+        else batch.portraits[batch.portrait_count++]={ordinal,source};
+    } else if (hud::scene_party(family)) {
+        if (batch.party_count==batch.party.size()) batch.party_overflow=true;
+        else batch.party[batch.party_count++]={ordinal,{{source.scene_invocation,source.frame,source.epoch,source.display},
+            source.reserved,hud::scene_party_card(family)}};
+    } else if (hud::scene_dialogue_tip(family)) {
+        batch.actor_tip={source.frame,source.scene_invocation,source.owner,ordinal};
+    }
 }
 
 // Preserve real source geometry before the fixed GS scissor discards it.
@@ -2659,7 +2676,7 @@ static bool draw_native_unclipped(const State &st, std::uint64_t attr, const Set
     }
     mark_scene_static_material(s,record,vertex_count,bool(source_image.texture));
     record[0]=0; record[2]=0; record[3]=std::uint32_t(b.maxx)|(std::uint32_t(b.maxy)<<16);
-    if((attr&7u)==6 && vertex_count==2)record_pointer_sprite(b,vertices);
+    if((attr&7u)==6 && vertex_count==2)record_sprite_proof(b,vertices,true);
     b.prims.insert(b.prims.end(),std::begin(record),std::end(record));
 
     plan_hd(1);
@@ -2668,19 +2685,6 @@ static bool draw_native_unclipped(const State &st, std::uint64_t attr, const Set
     record_scene_input(b,batch);
     reset_batch(); // discard the temporary shape; canonical queue is unchanged
     return true;
-}
-
-static std::optional<hw::ScenePartySprite> scene_party_sprite(const Vertex *v,unsigned primitive) {
-    namespace packets = at1::hud_source;
-    const auto xyz=[](const Vertex &a) {return std::uint64_t(a.x)|(std::uint64_t(a.y)<<16)|(std::uint64_t(a.z)<<32);};
-    const auto *p=packets::active_scene_party;
-    // Queued DMA can run after EE has advanced. Exact picture admission
-    // compares this immutable source token, not the live EE counter.
-    if (!p || !packets::current(*p) ||
-        xyz(v[0])!=p->first.actual || xyz(v[1])!=p->second.actual) return {};
-    const auto &source=p->first;
-    return hw::ScenePartySprite{primitive,{{source.scene_invocation,source.frame,source.epoch,source.display},
-        source.reserved,packets::scene_party_card(source.family)}};
 }
 
 static bool draw_impl(const State &st, const Vertex *v, int count, const at1::hud_source::TextureSource &image,
@@ -2849,32 +2853,8 @@ static bool draw_impl(const State &st, const Vertex *v, int count, const at1::hu
     rec[0] = material_index;
     rec[2] = static_cast<std::uint32_t>(minx) | (static_cast<std::uint32_t>(miny) << 16);
     rec[3] = static_cast<std::uint32_t>(maxx) | (static_cast<std::uint32_t>(maxy) << 16);
-    if (g_pc_scene && prim==6 && count==2) {
-        record_pointer_sprite(b,v);
-        if (const auto *p=at1::hud_source::active_portrait; p && p->first.portrait.invocation &&
-            at1::hud_source::current(*p)) {
-            const auto xyz=[](const Vertex &a) {return std::uint64_t(a.x)|(std::uint64_t(a.y)<<16)|(std::uint64_t(a.z)<<32);};
-            if (xyz(v[0])==p->first.actual && xyz(v[1])==p->second.actual) {
-                if (b.portrait_count==b.portraits.size()) b.portrait_overflow = true;
-                else b.portraits[b.portrait_count++] = {std::uint32_t(b.prims.size()/kPrimWords),p->first};
-            }
-        }
-    }
-    if (at1::hud_source::active_scene_party && g_pc_scene && prim==6 && count==2) {
-        if (const auto part=scene_party_sprite(v,unsigned(b.prims.size()/kPrimWords))) {
-            // One stock member, not a complete-party finish. Draw unchanged.
-            if (b.party_count==b.party.size()) b.party_overflow=true;
-            else b.party[b.party_count++]=*part;
-        }
-    }
+    if (g_pc_scene && prim==6 && count==2) record_sprite_proof(b,v);
     b.prims.insert(b.prims.end(),std::begin(rec),std::end(rec));
-    if (const auto *tip=at1::hud_source::active_dialogue_tip; tip && g_pc_scene && prim==6 && count==2 &&
-        at1::hud_source::current(*tip)) [[unlikely]] {
-        const auto xyz=[](const Vertex &a) {return std::uint64_t(a.x)|(std::uint64_t(a.y)<<16)|(std::uint64_t(a.z)<<32);};
-        if (xyz(v[0])==tip->first.actual && xyz(v[1])==tip->second.actual)
-            b.actor_tip={tip->first.frame,tip->first.scene_invocation,tip->first.owner,
-                         std::uint32_t(b.prims.size()/kPrimWords-1)};
-    }
     static_assert(kPrimWords==28&&kSetupWords==40);
     b.minx = std::min(b.minx, minx);
     b.miny = std::min(b.miny, miny);

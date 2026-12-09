@@ -48,7 +48,7 @@ void draw(const State &material,const Vertex *vertices,int count,const at1::hud_
     if(fail_draw)throw std::runtime_error("test refusal");
     if(observe_render_turn)observe_render_turn();
     if(effect_raster_order)effect_raster_order->push_back(material.fogcol);
-    if(at1::hud_source::active)hud_draws.push_back(*at1::hud_source::active);
+    if(at1::hud_source::window_pair())hud_draws.push_back(*at1::hud_source::window_pair());
     rendered.push_back({material,{vertices,vertices+count},false,image.image,g_setup_generation});
 }
 bool draw_native_ui(const at1::native_ui::CanvasTarget &,const at1::native_ui::Canvas &canvas,const char **reason) {

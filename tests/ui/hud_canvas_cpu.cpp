@@ -84,7 +84,7 @@ static void unchanged_source_provenance() {
         at1::hud_bridge::Draw draw;
         {
             const packets::Scope scope(&retained);
-            check(at1::hud_bridge::admit(state,vertices.data(),2,*packets::active,draw),"completed source pair reaches material consumer");
+            check(at1::hud_bridge::admit(state,vertices.data(),2,*packets::window_pair(),draw),"completed source pair reaches material consumer");
             check(draw.space==display_space && draw.source_clip==coord::RectD{0,0,640,448},"source scissor survives ownership transfer");
             ui::ImageQuad image;
             check(hud::solid(retained,display_space,draw.rgba,image,draw.source_clip),"source geometry reaches native image");
@@ -92,7 +92,7 @@ static void unchanged_source_provenance() {
             at1::ui_canvas::Hud builder;
             check(hud::append(builder,retained,display_space,image,submit) && admitted.images.size()==1,"source image commits as one owned HUD layer");
         }
-        check(!packets::active,"source scope released");
+        check(!packets::window_pair(),"source scope released");
         for(unsigned failure=0;failure<5;++failure) {
             auto bad=retained;
             if(failure==0)++bad.second.owner;

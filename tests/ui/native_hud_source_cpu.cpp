@@ -168,8 +168,8 @@ void pair(Source s,hud::Family family=hud::Family::party) {
     check(hud::current(p) && p.first.actual==copy.first.actual && p.second.actual==copy.second.actual);
     {hud::Scope scope(&p);
         const bool window_layer=family==hud::Family::encounter || family==hud::Family::dialogue_advance;
-        check((hud::active!=nullptr)==window_layer);}
-    check(!hud::active);hud::reset();check(!hud::current(p));++primitives;
+        check((hud::window_pair()!=nullptr)==window_layer);}
+    check(!hud::window_pair());hud::reset();check(!hud::current(p));++primitives;
 }
 void reject(Source s,hud::Family family=hud::Family::party) {
     Guest before(s.cpu);const auto draw=observe(s);before.unchanged(s.cpu);
@@ -190,9 +190,9 @@ void pointer_group_source() {
     const auto source=roster.pointer;
     check(roster.party.count==1 && source && source->parts==1);
     pg::Roster admitted;
-    {hud::Scope scope(&*draw.hud);check(hud::active_pointer && !hud::active);const auto &p=hud::active_pointer->first;
+    {hud::Scope scope(&*draw.hud);check(hud::active_pair && !hud::window_pair());const auto &p=hud::active_pair->first;
         admitted.accept(p.frame,p.scene_invocation,p.epoch,p.reserved);}
-    check(!hud::active_pointer && admitted.complete(*source));
+    check(!hud::active_pair && admitted.complete(*source));
     auto duplicate=admitted;const auto &t=source->ticket;
     duplicate.accept(t.identity.source,t.identity.serial,t.packet_epoch,0);check(!duplicate.complete(*source));
     auto foreign=*source;++foreign.ticket.identity.serial;check(!admitted.complete(foreign));

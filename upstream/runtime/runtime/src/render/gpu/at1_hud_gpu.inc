@@ -17,7 +17,7 @@ bool stage_hud_canvas(const at1::window_ui::Canvas &canvas) {
     return draw_window_ui(canvas);
 }
 bool draw_original_hud(const State &state,const Vertex *vertices,int count,const at1::hud_source::TextureSource &image_source) {
-    const auto *proof=at1::hud_source::active;
+    const auto *proof=at1::hud_source::window_pair();
     if(!proof)return false;
     const auto &pair=*proof;
     at1::hud_bridge::Draw draw;
@@ -92,7 +92,7 @@ bool draw_original_hud(const State &state,const Vertex *vertices,int count,const
 // frame under its explicit native material and source geometry.
 bool draw_hud_caption(const at1::native_ui::CanvasTarget &target,const at1::native_ui::Canvas &canvas,const char **reason) {
     const auto fail=[&](const char *why){if(reason)*reason=why;g_hud_refused.fetch_add(1,std::memory_order_relaxed);return false;};
-    const auto *proof=at1::hud_source::active;
+    const auto *proof=at1::hud_source::window_pair();
     if(!proof || !at1::hud_source::current(*proof) || !canvas.source_paint || canvas.glyph_mode ||
        !initialized || !g_device || !has_surface())return fail("window-hud-caption-owner");
     const auto &paint=*canvas.source_paint;

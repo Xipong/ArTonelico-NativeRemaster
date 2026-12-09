@@ -5304,7 +5304,7 @@ SceneCanvas scene_canvas(const at1::native_ui::CanvasTarget &target, const at1::
     }
     // A translated label can replace its source rectangle with a canvas.
     // It still occupies the original ordered slot in the battle party.
-    if (const auto *p=hud::active_scene_party; p && canvas.source_paint && hud::current(*p)) {
+    if (const auto *p=hud::active_pair; p && canvas.source_paint && hud::scene_party(p->first.family) && hud::current(*p)) {
         const auto &paint=*canvas.source_paint;
         const auto matches=[&](std::uint64_t xyz,int x,int y) {
             return int(xyz&65535u)==x+live::party_coords::gs_origin_x*live::party_coords::gs_units &&
