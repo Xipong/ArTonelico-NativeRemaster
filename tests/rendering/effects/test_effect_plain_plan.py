@@ -18,7 +18,7 @@ def test_plain_and_layered_plans_retail(tmp_path):
             pytest.fail('effect plan comparison requires pinned retail AOT in CI')
         pytest.skip('requires private pinned JP ELF and original generated units')
     sys.path.insert(0, str(ROOT/'tools'))
-    from instrument_effect_source_units import UNIT_PINS, authenticate_elf
+    from rendering.effects.retail_author import UNIT_PINS, authenticate_elf
     authenticate_elf(Path(elf).read_bytes())
 
     def read(n):

@@ -163,15 +163,19 @@ inline void itof(Vu0Regs &v, unsigned dest, unsigned ft, unsigned fs, int fracti
     apply(v, dest, ft, [&](int i) { return fp::from_fixed(v.vf[fs].sw[i], fraction); });
 }
 
-inline void clip(Vu0Regs &v, unsigned fs, unsigned ft) {
-    const std::int32_t w = fp::key(v.vf[ft].w[3] & fp::kAbs);
+inline std::uint32_t clip_value(const Vu0Regs &v, const Reg128 &source, std::uint32_t limit) {
+    const std::int32_t w = fp::key(limit & fp::kAbs);
     std::uint32_t flags = 0;
     for (int i = 0; i < 3; ++i) {
-        const std::int32_t x = fp::key(v.vf[fs].w[i]);
+        const std::int32_t x = fp::key(source.w[i]);
         if (x > w) flags |= 1u << (i * 2);
         if (x < -w) flags |= 2u << (i * 2);
     }
-    v.clip = ((v.clip << 6) | flags) & 0xFFFFFFu;
+    return ((v.clip << 6) | flags) & 0xFFFFFFu;
+}
+
+inline void clip(Vu0Regs &v, unsigned fs, unsigned ft) {
+    v.clip = clip_value(v, v.vf[fs], v.vf[ft].w[3]);
 }
 
 inline void div(Vu0Regs &v, std::uint32_t s, std::uint32_t t) {

@@ -7,7 +7,9 @@ import json
 from pathlib import Path
 import struct
 from artonelico_resources import decompress_lzr
-from inspect_battle_typography_sources import EXTENT_SHA, NAME_UV
+
+EXTENT_SHA = '2274371ef3cb1ed2f320950b87552738709c7bd284e5c0a2dce9097a8590a15e'
+NAME_UV = ((54, 22), (54, 40), (54, 58), (118, 22), (118, 40), (118, 58), (182, 22), (182, 40))
 
 def require(value, message):
     if not value: raise ValueError(message)

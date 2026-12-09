@@ -11,7 +11,6 @@
 #include "at1_scene_capture.hpp"
 #include "at1_scene_registry.hpp"
 #include "at1_effect_recipe_binding.hpp"
-#include "at1_effect_author.hpp"
 #include "at1_encounter_gauge.hpp"
 #include "at1_hud_source.hpp"
 #include "at1_ui_texture_source.hpp"
@@ -192,10 +191,14 @@ void Patch::observe_projection_2d(const Cpu &) noexcept {
 namespace {
 using at1_effect_recipe_binding::detail::Resources;
 using at1_effect_recipe_binding::detail::hse_owner;
-using at1_effect_author::detail::read;
 using at1_effect_recipe_binding::Refusal;
 using scene_source::Matrix;
 using scene_source::Vector;
+
+template<class T> T read(std::uint64_t address) noexcept {
+    const auto data = at1_effect_recipe_binding::detail::ram(address, sizeof(T));
+    return data.empty() ? T{} : ram_detail::load_unchecked<T>(data.data());
+}
 
 struct BodyEnvelope {
     std::uint32_t registry{};

@@ -126,7 +126,7 @@ def parse_profile(raw: bytes):
         addresses.add(address)
         hooks.append(Hook(name, row['group'], address, word, first))
     menu = value['menu_evidence']
-    _keys(menu, ('label_table', 'widget_template', 'system_menu', 'source_spans', 'unresolved'), 'menu evidence')
+    _keys(menu, ('label_table', 'widget_template', 'system_menu', 'source_spans'), 'menu evidence')
     table = menu['label_table']
     _keys(table, ('address', 'rows', 'stride', 'first_id'), 'label table')
     start = _hex(table['address'], 'label table')
@@ -209,8 +209,6 @@ def parse_profile(raw: bytes):
         if begin % 4 or end % 4 or not 0 <= begin < end <= limit:
             raise ValueError('menu source span bounds')
         span_names.add(span['name'])
-    if not isinstance(menu['unresolved'], list) or not menu['unresolved'] or any(not isinstance(s, str) or not s for s in menu['unresolved']):
-        raise ValueError('menu evidence must state unresolved transitions')
     return SourceProfile(value['id'], value['serial'], value['elf_sha256'], limit,
                          tuple(hooks), menu, hashlib.sha256(raw).hexdigest())
 

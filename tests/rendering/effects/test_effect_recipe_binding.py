@@ -7,7 +7,7 @@ import subprocess
 import pytest
 from rendering.effects.test_effect_hse_source import ROOT, archived_battle_ee, extract_hse_effect_sources
 from native_state_layout import RAM_SIZE
-from instrument_effect_source_units import authenticate_elf, transform_unit
+from rendering.effects.retail_author import authenticate_elf, transform_unit
 
 
 def test_retail_mode17_before_author(tmp_path):

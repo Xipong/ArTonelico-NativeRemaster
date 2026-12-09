@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parents[3]
 RUNTIME = ROOT / 'upstream/runtime/runtime/include'
 ENGINE = ROOT / 'upstream/runtime/engine'
 sys.path.insert(0, str(ROOT/'tools'))
-from instrument_effect_source_units import authenticate_elf, transform_unit
+from rendering.effects.retail_author import authenticate_elf, transform_unit
 
 
 def test_retail_effect_author(tmp_path):

@@ -1,6 +1,6 @@
 #pragma once
 
-#include "../../engine/include/at1/effect_recipe.hpp"
+#include "at1/effect_recipe.hpp"
 #include "ps2/memory.hpp"
 
 #include <algorithm>

@@ -10407,7 +10407,7 @@ public:
     const PackedCorner &project(const scene_source::Vector &v) {
         std::array<std::uint32_t,3> xyz;
         std::memcpy(xyz.data(),v.data(),sizeof(xyz));
-        auto &slot=slots_[XXH32(xyz.data(),sizeof(xyz),0)%slot_count];
+        auto &slot=slots_[XXH32_position(xyz)%slot_count];
         if (slot.generation!=generation_ || slot.xyz!=xyz) {
             slot.xyz=xyz;
             slot.generation=generation_;

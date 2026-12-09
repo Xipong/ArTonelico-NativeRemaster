@@ -1,5 +1,5 @@
 #include "ps2/generated.hpp"
-#include "at1_effect_author.hpp"
+#include "retail_author.hpp"
 #include "at1/effect_wave.hpp"
 #include <cassert>
 #include <cmath>

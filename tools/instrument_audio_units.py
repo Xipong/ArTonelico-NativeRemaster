@@ -7,7 +7,7 @@ import re
 import struct
 from instrument_card_units import CARD_GATE, CONTROLLER_GATE
 from native_sources import AUDIO_PROJECT_ADAPTERS, AUDIO_RUNTIME_ADAPTERS
-from aot_stage import AotStage, bound_stage_cli, file_hashes, read_inputs, sha, ELF_SHA256
+from aot_stage import retire_dispatch_entries, AotStage, bound_stage_cli, file_hashes, read_inputs, sha, ELF_SHA256
 
 ADX_PAIR_AOT_SHA256 = 'bfc80841ee279401972d3ef4e565da307d2326734c0098a56f6199a21d658271'
 
@@ -226,20 +226,12 @@ def instrument_sequences(name, source, elf):
         if function:
             records[f'{start:08X}'] = {'file': name, 'name': function,
                                        'source_instruction': f'{struct.unpack_from("<I", elf, start-0xff000)[0]:08X}'}
-    switch = r'^    case (\d+)u: goto L_([A-F0-9]{8});\n'
-    entries = {m[1] for m in re.finditer(switch, source, re.M) if m[2] in retired}
-    source = re.sub(switch, lambda m: '' if m[2] in retired else m[0], source, flags=re.M)
-    if retired.intersection(re.findall(r'goto L_([A-F0-9]{8});', source)):
-        raise ValueError('live audio branch reaches retired sampled sequence transport')
-    table = re.search(r'(const std::uint16_t entries_' + name[5:9] + r'\[4096\] = \{)(.*?)(\n\};)', source, re.S)
-    if not table or not entries.issubset(re.findall(r'\b\d+\b', table[2])):
-        raise ValueError('native sampled audio continuation table drift')
-    updated = re.sub(r'\b\d+\b', lambda m: '0' if m[0] in entries else m[0], table[2])
+    source = retire_dispatch_entries(source, name[5:9], retired)
     names = {function for _, _, function, _, _ in owners if function}
     include = '#include "at1_sequence_source.hpp"\n' if names - SOUND_CONTROL else ''
     if names & SOUND_CONTROL:
         include += '#include "at1_sound_control.hpp"\n'
-    return include + source[:table.start(2)] + updated + source[table.end(2):], records, retired
+    return include + source, records, retired
 
 
 def mono_volume_lut(elf):
@@ -279,7 +271,7 @@ def instrument_mono(source):
         if not observe and call != 'prefetch(c)':
             current += '    c.pc = c.r[31].w[0];\n'
         current += '    return;\n'
-        expression = r'^L_[A-F0-9]{8}(?=:)'
+        expression = r'^L_([A-F0-9]{8})(?=:)'
         retired.update(set(re.findall(expression, previous, re.M)) -
                        set(re.findall(expression, current, re.M)))
         source = source.replace(previous, current, 1)
@@ -291,17 +283,7 @@ def instrument_mono(source):
     replace(0x148544, 0x1485f0, 'prefetch(c)')
     replace(0x148628, 0x148740, 'volume(c)', observe=True)
     replace(0x148740, 0x1487f0, 'heartbeat()')
-    retired_entries = {m[1] for m in re.finditer(r'^    case (\d+)u: goto (L_[A-F0-9]{8});\n', source, re.M)
-                       if m[2] in retired}
-    source = re.sub(r'^    case (\d+)u: goto (L_[A-F0-9]{8});\n',
-                    lambda m: '' if m[2] in retired else m[0], source, flags=re.M)
-    if retired.intersection(re.findall(r'goto (L_[A-F0-9]{8});', source)):
-        raise ValueError('live audio branch reaches retired mono transport')
-    table = re.search(r'(const std::uint16_t entries_0012\[4096\] = \{)(.*?)(\n\};)', source, re.S)
-    if not table or not retired_entries.issubset(re.findall(r'\b\d+\b', table[2])):
-        raise ValueError('native mono audio continuation table drift')
-    updated = re.sub(r'\b\d+\b', lambda m: '0' if m[0] in retired_entries else m[0], table[2])
-    source = source[:table.start(2)] + updated + source[table.end(2):]
+    source = retire_dispatch_entries(source, '0012', retired)
     return '#include "at1_mono_audio.hpp"\n' + source
 
 

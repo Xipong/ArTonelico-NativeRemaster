@@ -6,7 +6,7 @@ import re
 import struct
 
 from instrument_fastboot_units import ELF_SHA256, plain_path
-from aot_stage import AotStage, sha as digest
+from aot_stage import retire_dispatch_entries, AotStage, sha as digest
 
 
 RECEIPT = 'at1-controller-instrumentation.json'
@@ -147,16 +147,7 @@ def translate_unit(unit, source):
         retired.update(set(re.findall(names, old, re.M)) - set(re.findall(names, new, re.M)))
         source = source.replace(old, new, 1)
 
-    switch = r'^    case (\d+)u: goto L_([A-F0-9]{8});\n'
-    entries = {m[1] for m in re.finditer(switch, source, re.M) if m[2] in retired}
-    source = re.sub(switch, lambda m: '' if m[2] in retired else m[0], source, flags=re.M)
-    if retired.intersection(re.findall(r'goto L_([A-F0-9]{8});', source)):
-        raise ValueError('live controller branch reaches a retired SDK continuation')
-    table = re.search(r'(const std::uint16_t entries_' + unit + r'\[4096\] = \{)(.*?)(\n\};)', source, re.S)
-    if not table or not entries.issubset(re.findall(r'\b\d+\b', table[2])):
-        raise ValueError('controller dispatch table drift')
-    cleaned = re.sub(r'\b\d+\b', lambda m: '0' if m[0] in entries else m[0], table[2])
-    return '#include "at1_native_controller.hpp"\n' + source[:table.start(2)] + cleaned + source[table.end(2):]
+    return '#include "at1_native_controller.hpp"\n' + retire_dispatch_entries(source, unit, retired)
 
 
 def instrument(folder, output, elf, *, runtime=None):

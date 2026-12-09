@@ -100,8 +100,6 @@ struct UpperOut {
     std::uint32_t clip = 0;
 };
 
-constexpr int kAcc = 32;
-
 template <typename F>
 UpperOut lanes(int target, unsigned dest, bool flags, F f) {
     UpperOut o;
@@ -114,99 +112,39 @@ UpperOut lanes(int target, unsigned dest, bool flags, F f) {
 }
 
 UpperOut upper(Vu0Regs &r, std::uint32_t w) {
-    const unsigned dest = (w >> 21) & 15u, ft = (w >> 16) & 31u, fs = (w >> 11) & 31u, fd = (w >> 6) & 31u, bc = w & 3u;
-    const Reg128 s = r.vf[fs], t = r.vf[ft], acc = r.acc;
-    const std::uint32_t b = t.w[bc];
-    const unsigned funct = w & 63u;
-    if (funct < 0x3C) {
-        switch (funct) {
-        case 0x00: case 0x01: case 0x02: case 0x03: return lanes(fd, dest, true, [&](int i) { return fp::add(s.w[i], b); });
-        case 0x04: case 0x05: case 0x06: case 0x07: return lanes(fd, dest, true, [&](int i) { return fp::sub(s.w[i], b); });
-        case 0x08: case 0x09: case 0x0A: case 0x0B: return lanes(fd, dest, true, [&](int i) { return fp::add(acc.w[i], fp::mul(s.w[i], b)); });
-        case 0x0C: case 0x0D: case 0x0E: case 0x0F: return lanes(fd, dest, true, [&](int i) { return fp::sub(acc.w[i], fp::mul(s.w[i], b)); });
-        case 0x10: case 0x11: case 0x12: case 0x13: return lanes(fd, dest, false, [&](int i) { return fp::max(s.w[i], b); });
-        case 0x14: case 0x15: case 0x16: case 0x17: return lanes(fd, dest, false, [&](int i) { return fp::min(s.w[i], b); });
-        case 0x18: case 0x19: case 0x1A: case 0x1B: return lanes(fd, dest, true, [&](int i) { return fp::mul(s.w[i], b); });
-        case 0x1C: return lanes(fd, dest, true, [&](int i) { return fp::mul(s.w[i], r.q); });
-        case 0x1D: return lanes(fd, dest, false, [&](int i) { return fp::max(s.w[i], r.i); });
-        case 0x1E: return lanes(fd, dest, true, [&](int i) { return fp::mul(s.w[i], r.i); });
-        case 0x1F: return lanes(fd, dest, false, [&](int i) { return fp::min(s.w[i], r.i); });
-        case 0x20: return lanes(fd, dest, true, [&](int i) { return fp::add(s.w[i], r.q); });
-        case 0x21: return lanes(fd, dest, true, [&](int i) { return fp::add(acc.w[i], fp::mul(s.w[i], r.q)); });
-        case 0x22: return lanes(fd, dest, true, [&](int i) { return fp::add(s.w[i], r.i); });
-        case 0x23: return lanes(fd, dest, true, [&](int i) { return fp::add(acc.w[i], fp::mul(s.w[i], r.i)); });
-        case 0x24: return lanes(fd, dest, true, [&](int i) { return fp::sub(s.w[i], r.q); });
-        case 0x25: return lanes(fd, dest, true, [&](int i) { return fp::sub(acc.w[i], fp::mul(s.w[i], r.q)); });
-        case 0x26: return lanes(fd, dest, true, [&](int i) { return fp::sub(s.w[i], r.i); });
-        case 0x27: return lanes(fd, dest, true, [&](int i) { return fp::sub(acc.w[i], fp::mul(s.w[i], r.i)); });
-        case 0x28: return lanes(fd, dest, true, [&](int i) { return fp::add(s.w[i], t.w[i]); });
-        case 0x29: return lanes(fd, dest, true, [&](int i) { return fp::add(acc.w[i], fp::mul(s.w[i], t.w[i])); });
-        case 0x2A: return lanes(fd, dest, true, [&](int i) { return fp::mul(s.w[i], t.w[i]); });
-        case 0x2B: return lanes(fd, dest, false, [&](int i) { return fp::max(s.w[i], t.w[i]); });
-        case 0x2C: return lanes(fd, dest, true, [&](int i) { return fp::sub(s.w[i], t.w[i]); });
-        case 0x2D: return lanes(fd, dest, true, [&](int i) { return fp::sub(acc.w[i], fp::mul(s.w[i], t.w[i])); });
-        case 0x2E: {
-            UpperOut o;
-            o.target = static_cast<int>(fd);
-            o.dest = 0xEu;
-            o.flags = true;
-            o.value.w[0] = fp::sub(acc.w[0], fp::mul(s.w[1], t.w[2]));
-            o.value.w[1] = fp::sub(acc.w[1], fp::mul(s.w[2], t.w[0]));
-            o.value.w[2] = fp::sub(acc.w[2], fp::mul(s.w[0], t.w[1]));
-            return o;
+    using enum UpperOp;
+    const auto [opcode, target, dest, fraction, flags] = upper_instruction(w);
+    const auto &s = r.vf[(w >> 11) & 31u];
+    const auto &t = r.vf[(w >> 16) & 31u];
+    const auto rhs = [&](int i) {
+        switch (opcode.source) {
+        case UpperSource::Q: return r.q;
+        case UpperSource::I: return r.i;
+        case UpperSource::Bc: return t.w[w & 3u];
+        default: return t.w[i];
         }
-        case 0x2F: return lanes(fd, dest, false, [&](int i) { return fp::min(s.w[i], t.w[i]); });
-        default: return UpperOut{};
-        }
+    };
+    const auto result = [&](auto value) { return lanes(target, dest, flags, value); };
+    switch (opcode.op) {
+    case Add: return result([&](int i) { return fp::add(s.w[i], rhs(i)); });
+    case Sub: return result([&](int i) { return fp::sub(s.w[i], rhs(i)); });
+    case Mul: return result([&](int i) { return fp::mul(s.w[i], rhs(i)); });
+    case Madd: return result([&](int i) { return fp::add(r.acc.w[i], fp::mul(s.w[i], rhs(i))); });
+    case Msub: return result([&](int i) { return fp::sub(r.acc.w[i], fp::mul(s.w[i], rhs(i))); });
+    case Max: return result([&](int i) { return fp::max(s.w[i], rhs(i)); });
+    case Min: return result([&](int i) { return fp::min(s.w[i], rhs(i)); });
+    case Abs: return result([&](int i) { return s.w[i] & fp::kAbs; });
+    case Ftoi: return result([&](int i) { return fp::to_fixed(s.w[i], fraction); });
+    case Itof: return result([&](int i) { return fp::from_fixed(s.sw[i], fraction); });
+    case Opmula: return result([&](int i) { return fp::mul(s.w[(i + 1) % 3], t.w[(i + 2) % 3]); });
+    case Opmsub: return result([&](int i) { return fp::sub(r.acc.w[i], fp::mul(s.w[(i + 1) % 3], t.w[(i + 2) % 3])); });
+    case Clip: {
+        UpperOut out;
+        out.has_clip = true;
+        out.clip = clip_value(r, s, t.w[3]);
+        return out;
     }
-    const unsigned index = ((w >> 6) & 31u) * 4u + (funct & 3u);
-    switch (index) {
-    case 0x00: case 0x01: case 0x02: case 0x03: return lanes(kAcc, dest, true, [&](int i) { return fp::add(s.w[i], b); });
-    case 0x04: case 0x05: case 0x06: case 0x07: return lanes(kAcc, dest, true, [&](int i) { return fp::sub(s.w[i], b); });
-    case 0x08: case 0x09: case 0x0A: case 0x0B: return lanes(kAcc, dest, true, [&](int i) { return fp::add(acc.w[i], fp::mul(s.w[i], b)); });
-    case 0x0C: case 0x0D: case 0x0E: case 0x0F: return lanes(kAcc, dest, true, [&](int i) { return fp::sub(acc.w[i], fp::mul(s.w[i], b)); });
-    case 0x10: case 0x11: case 0x12: case 0x13: {
-        static const int kFrac[4] = {0, 4, 12, 15};
-        return lanes(ft, dest, false, [&](int i) { return fp::from_fixed(s.sw[i], kFrac[index & 3u]); });
-    }
-    case 0x14: case 0x15: case 0x16: case 0x17: {
-        static const int kFrac[4] = {0, 4, 12, 15};
-        return lanes(ft, dest, false, [&](int i) { return fp::to_fixed(s.w[i], kFrac[index & 3u]); });
-    }
-    case 0x18: case 0x19: case 0x1A: case 0x1B: return lanes(kAcc, dest, true, [&](int i) { return fp::mul(s.w[i], b); });
-    case 0x1C: return lanes(kAcc, dest, true, [&](int i) { return fp::mul(s.w[i], r.q); });
-    case 0x1D: return lanes(ft, dest, false, [&](int i) { return s.w[i] & fp::kAbs; });
-    case 0x1E: return lanes(kAcc, dest, true, [&](int i) { return fp::mul(s.w[i], r.i); });
-    case 0x1F: {
-        UpperOut o;
-        o.has_clip = true;
-        o.clip = vuops::clip_value(r, s, t.w[3]);
-        return o;
-    }
-    case 0x20: return lanes(kAcc, dest, true, [&](int i) { return fp::add(s.w[i], r.q); });
-    case 0x21: return lanes(kAcc, dest, true, [&](int i) { return fp::add(acc.w[i], fp::mul(s.w[i], r.q)); });
-    case 0x22: return lanes(kAcc, dest, true, [&](int i) { return fp::add(s.w[i], r.i); });
-    case 0x23: return lanes(kAcc, dest, true, [&](int i) { return fp::add(acc.w[i], fp::mul(s.w[i], r.i)); });
-    case 0x24: return lanes(kAcc, dest, true, [&](int i) { return fp::sub(s.w[i], r.q); });
-    case 0x25: return lanes(kAcc, dest, true, [&](int i) { return fp::sub(acc.w[i], fp::mul(s.w[i], r.q)); });
-    case 0x26: return lanes(kAcc, dest, true, [&](int i) { return fp::sub(s.w[i], r.i); });
-    case 0x27: return lanes(kAcc, dest, true, [&](int i) { return fp::sub(acc.w[i], fp::mul(s.w[i], r.i)); });
-    case 0x28: return lanes(kAcc, dest, true, [&](int i) { return fp::add(s.w[i], t.w[i]); });
-    case 0x29: return lanes(kAcc, dest, true, [&](int i) { return fp::add(acc.w[i], fp::mul(s.w[i], t.w[i])); });
-    case 0x2A: return lanes(kAcc, dest, true, [&](int i) { return fp::mul(s.w[i], t.w[i]); });
-    case 0x2C: return lanes(kAcc, dest, true, [&](int i) { return fp::sub(s.w[i], t.w[i]); });
-    case 0x2D: return lanes(kAcc, dest, true, [&](int i) { return fp::sub(acc.w[i], fp::mul(s.w[i], t.w[i])); });
-    case 0x2E: {
-        UpperOut o;
-        o.target = kAcc;
-        o.dest = 0xEu;
-        o.flags = true;
-        o.value.w[0] = fp::mul(s.w[1], t.w[2]);
-        o.value.w[1] = fp::mul(s.w[2], t.w[0]);
-        o.value.w[2] = fp::mul(s.w[0], t.w[1]);
-        return o;
-    }
-    default: return UpperOut{};
+    default: return {};
     }
 }
 

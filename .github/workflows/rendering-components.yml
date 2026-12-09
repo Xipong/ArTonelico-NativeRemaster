@@ -338,7 +338,6 @@ jobs:
               tests/ui/test_native_portrait_panel_source.py
               tests/rendering/geometry/test_native_callback_screen.py
               tests/rendering/effects/test_instrument_authored_effect.py
-              tests/rendering/effects/test_hse_effect_inventory.py
           - name: owners-2
             suites: >-
               tests/input/test_desktop_pointer_coordinator.py

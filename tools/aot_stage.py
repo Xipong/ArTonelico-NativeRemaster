@@ -147,6 +147,29 @@ def publish(output, files, receipt_name, receipt):
     return receipt
 
 
+def retire_dispatch_entries(source, unit, retired, *, check_unit_calls=False):
+    """Remove local jumps and entry slots made unreachable by a native replacement."""
+    removed = set()
+
+    def remove_case(match):
+        if match[2] not in retired:
+            return match[0]
+        removed.add(match[1])
+        return ''
+
+    source = re.sub(r'^    case (\d+)u: goto L_([0-9A-F]{8});\n', remove_case, source, flags=re.M)
+    if retired.intersection(re.findall(r'goto L_([0-9A-F]{8});', source)):
+        raise ValueError(f'live branch to a retired continuation in unit {unit}')
+    if check_unit_calls and removed.intersection(re.findall(rf'\bunit_{unit}\(c, (\d+)u,', source)):
+        raise ValueError(f'live dispatch to a retired continuation in unit {unit}')
+    table = re.search(rf'const std::uint16_t entries_{unit}\[4096\] = \{{(.*?)\n\}};', source, re.S)
+    values = re.findall(r'\b\d+\b', table[1]) if table else []
+    if len(values) != 4096 or not removed.issubset(values):
+        raise ValueError(f'continuation table drift in unit {unit}')
+    cleared = re.sub(r'\b\d+\b', lambda match: '0' if match[0] in removed else match[0], table[1])
+    return source[:table.start(1)] + cleared + source[table.end(1):]
+
+
 def source_block(text, first, last):
     """Select a complete half-open interval of labels, or the tail of a unit."""
     def position(pc):

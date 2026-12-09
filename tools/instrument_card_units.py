@@ -7,7 +7,7 @@ import struct
 
 from instrument_controller_units import digest, label, span
 from instrument_fastboot_units import ELF_SHA256, plain_path
-from aot_stage import AotStage
+from aot_stage import retire_dispatch_entries, AotStage
 
 
 RECEIPT = 'at1-card-instrumentation.json'
@@ -72,16 +72,7 @@ def translate_unit(source):
         source = source.replace(before, label(lo) + '    ' + call + ';\n    return;', 1)
         retired.update(re.findall(r'^L_([A-F0-9]{8}):$', before, re.M)[1:])
 
-    switch = r'^    case (\d+)u: goto L_([A-F0-9]{8});\n'
-    entries = {m[1] for m in re.finditer(switch, source, re.M) if m[2] in retired}
-    source = re.sub(switch, lambda m: '' if m[2] in retired else m[0], source, flags=re.M)
-    if retired.intersection(re.findall(r'goto L_([A-F0-9]{8});', source)):
-        raise ValueError('live branch reaches a retired card continuation')
-    table = re.search(r'(const std::uint16_t entries_0094\[4096\] = \{)(.*?)(\n\};)', source, re.S)
-    if not table or not entries.issubset(re.findall(r'\b\d+\b', table[2])):
-        raise ValueError('card dispatch table drift')
-    clean = re.sub(r'\b\d+\b', lambda m: '0' if m[0] in entries else m[0], table[2])
-    return INCLUDE + source[:table.start(2)] + clean + source[table.end(2):]
+    return INCLUDE + retire_dispatch_entries(source, '0094', retired)
 
 
 def omit_driver(source):

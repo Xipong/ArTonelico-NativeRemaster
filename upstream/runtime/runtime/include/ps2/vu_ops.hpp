@@ -42,6 +42,59 @@ struct Program {
 
 void register_programs(const Program *programs, std::uint32_t count);
 
+// Arithmetic instruction fields have the same meaning for compiled and interpreted microprograms.
+enum class UpperOp : std::uint8_t { Nop, Add, Sub, Madd, Msub, Max, Min, Mul, Abs, Ftoi, Itof, Clip, Opmula, Opmsub };
+enum class UpperSource : std::uint8_t { Vec, Bc, Q, I };
+constexpr int kAcc = 32;
+
+struct UpperOpcode {
+    UpperOp op{};
+    UpperSource source{};
+};
+
+struct UpperInstruction {
+    UpperOpcode opcode;
+    int target;
+    unsigned mask;
+    int fraction;
+    bool flags;
+};
+
+constexpr UpperInstruction upper_instruction(std::uint32_t hi) {
+    using enum UpperOp;
+    using enum UpperSource;
+    constexpr UpperOp broadcast[]{Add, Sub, Madd, Msub, Max, Min, Mul};
+    constexpr UpperOpcode arithmetic[]{
+        {Mul,Q}, {Max,I}, {Mul,I}, {Min,I},
+        {Add,Q}, {Madd,Q}, {Add,I}, {Madd,I}, {Sub,Q}, {Msub,Q}, {Sub,I}, {Msub,I},
+        {Add,Vec}, {Madd,Vec}, {Mul,Vec}, {Max,Vec}, {Sub,Vec}, {Msub,Vec}, {Opmsub,Vec}, {Min,Vec},
+    };
+    constexpr int fractions[]{0, 4, 12, 15};
+    const unsigned function = hi & 63u;
+    const bool extended = function >= 0x3c;
+    const unsigned index = extended ? ((hi >> 6) & 31u) * 4 + (function & 3u) : function;
+    int target = extended ? kAcc : int((hi >> 6) & 31u);
+    UpperOpcode opcode{};
+    if (index < 0x1c) opcode = {broadcast[index / 4], Bc};
+    else if (index < 0x30) opcode = arithmetic[index - 0x1c];
+
+    // The accumulator form reuses the ordinary arithmetic encodings except
+    // for the conversions and these vector operations.
+    if (extended) {
+        if (index >= 0x10 && index < 0x18) opcode = {index < 0x14 ? Itof : Ftoi, Vec};
+        else if (index == 0x1d) opcode = {Abs, Vec};
+        else if (index == 0x1f) opcode = {Clip, Vec};
+        else if (index == 0x2e) opcode = {Opmula, Vec};
+        else if (index == 0x2b || index == 0x2f) opcode = {};
+        if (opcode.op == Itof || opcode.op == Ftoi || opcode.op == Abs)
+            target = int((hi >> 16) & 31u);
+    }
+    const auto op = opcode.op;
+    const auto mask = op == Opmula || op == Opmsub ? 14u : (hi >> 21) & 15u;
+    const bool flags = op == Add || op == Sub || op == Mul || op == Madd || op == Msub || op == Opmula || op == Opmsub;
+    return {opcode, target, mask, fractions[index & 3u], flags};
+}
+
 inline std::uint32_t lower_major(std::uint32_t lo) { return lo >> 25; }
 // Flag reads, ILW/ILWR, and XTOP/XITOP bypass the VI delay seen by branch operands.
 inline bool branch_delay_exempt(std::uint32_t lo) {
@@ -649,35 +702,10 @@ PS2_VU_INLINE v4u vload_ptr(const void *p) {
 PS2_VU_INLINE v4u vsplat(std::uint32_t x) { return v4u{x, x, x, x}; }
 PS2_VU_INLINE v4u vsel(v4u old, v4u now, v4u mask) { return (now & mask) | (old & ~mask); }
 PS2_VU_INLINE void flags(Vu0Regs &r, const Reg128 &v, unsigned dest) {
-    std::uint32_t mac = 0;
-    for (int i = 0; i < 4; ++i) {
-        if (!(dest & (8u >> i))) continue;
-        const std::uint32_t bit = 3u - static_cast<std::uint32_t>(i);
-        const std::uint32_t x = v.w[i];
-        if (!(x & 0x7F800000u)) mac |= 1u << bit;
-        if (x & 0x80000000u) mac |= 1u << (bit + 4);
-        if ((x & 0x7FFFFFFFu) == 0x7FFFFFFFu) mac |= 1u << (bit + 12);
-    }
-    r.mac = mac;
-    std::uint32_t status = r.status & 0xFF0u;
-    if (mac & 0x000Fu) status |= 0x1u;
-    if (mac & 0x00F0u) status |= 0x2u;
-    if (mac & 0x0F00u) status |= 0x4u;
-    if (mac & 0xF000u) status |= 0x8u;
-    status |= (status & 0xFu) << 6;
-    r.status = (status & ~0x30u) | (r.status & 0x30u);
+    vu::macro_flags(r, v, dest);
 }
 
-PS2_VU_INLINE std::uint32_t clip_value(const Vu0Regs &r, const Reg128 &s, std::uint32_t w) {
-    const std::int32_t lim = fp::key(w & fp::kAbs);
-    std::uint32_t f = 0;
-    for (int i = 0; i < 3; ++i) {
-        const std::int32_t x = fp::key(s.w[i]);
-        if (x > lim) f |= 1u << (i * 2);
-        if (x < -lim) f |= 2u << (i * 2);
-    }
-    return ((r.clip << 6) | f) & 0xFFFFFFu;
-}
+using vu::clip_value;
 
 // The MAC, status and clip flags an instruction sets can be read four cycles later, and `t` counts cycles, not instructions:
 // it is the cycle the current pair issued at, after the stalls of ps2::vu::issue_cycle (or of the compiled program's plan).

@@ -1,5 +1,4 @@
-"""Inspect an actual menu and apply both UI instrumentation stages through their CLIs."""
-import json
+"""Apply both UI instrumentation stages through their CLIs."""
 import os
 from pathlib import Path
 import shutil
@@ -16,23 +15,6 @@ RETAIL_ELF = Path(os.environ.get('AT1_ELF', ROOT / 'game-data/boot.elf'))
 def command(name, *args):
     return subprocess.run([sys.executable, '-B', ROOT / 'tools' / name, *args],
                           capture_output=True, text=True)
-
-
-def test_menu_inspector_reads_retail_labels_and_refuses_changed_elf(tmp_path):
-    if not RETAIL_ELF.is_file():
-        pytest.skip('requires the retail ELF')
-    output = tmp_path / 'menu.json'
-    result = command('inspect_game_menu.py', '--elf', RETAIL_ELF, '--output', output)
-    assert result.returncode == 0, result.stderr
-    labels = json.loads(output.read_text(encoding='utf-8'))['main_menu_labels']
-    assert any(row['text_cp932'] == 'システム' for row in labels)
-    damaged = bytearray(RETAIL_ELF.read_bytes())
-    damaged[-1] ^= 1
-    elf = tmp_path / 'changed.elf'
-    elf.write_bytes(damaged)
-    refused = tmp_path / 'refused.json'
-    assert command('inspect_game_menu.py', '--elf', elf, '--output', refused).returncode != 0
-    assert not refused.exists()
 
 
 def test_bound_text_stages_apply_and_refuse_stale_input(tmp_path):
