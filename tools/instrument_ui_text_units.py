@@ -737,10 +737,6 @@ def system_page_binding(profile, image):
     flags_offset = operand('selector_reset', 0, 37, 4, 15)
     init_begin = int(spans['system_initializer']['begin'], 16)
     sites = {s['name']: int(s['address'], 16) for s in evidence['system_menu']['instruction_sites']}
-    row_template = evidence['widget_template']
-    text = image.read(int(row_template['address'], 16) + row_template['index'] * row_template['stride'], 48)
-    if sha(text) != proof['text_widget_sha256'] or struct.unpack_from('<H', text, 12)[0] != 15:
-        raise ValueError('System PC page original text widget drift')
     if operand('glyph_packet', 36, 9, 0, 15) != 0x156:
         raise ValueError('System native UI original glyph packet context drift')
     input_address = (operand('system_update', 21, 15, 0, 15) << 16) + operand(
@@ -796,7 +792,6 @@ def system_page_binding(profile, image):
         'native_list_caller': int(spans['widget_pixel_wrapper']['begin'], 16) + 7 * 4,
         'fade': (operand('text_widget_constructor', 21, 15, 0, 15) << 16) +
                 operand('text_widget_constructor', 22, 36, 15, 15, True),
-        'text_widget': list(text),
         # Six caption widgets in the exact source-pinned System template. The
         # snapshot later authenticates bytes AND actual emitted sprite packets.
         'root_label_indices': [0, 7, 14, 21, 30, 39],
@@ -819,17 +814,23 @@ def system_page_binding(profile, image):
             widgets['layout']['extent'])],
         'settings': widgets['settings'],
         'title_wrapper_caller': 0x2d3d4c,
-        'pc_chrome': list(b''.join(chrome)),
+        'pc_skin': [list(struct.unpack('<10h', sprite)) for sprite in (
+            [image.read(struct.unpack_from('<I',record)[0]+20*j,20)
+             for record,count in zip(chrome[:3],(9,9,3)) for j in range(count)] +
+            [image.read(struct.unpack_from('<I',chrome[3])[0],20)] +
+            [frame[j:j+20] for j in range(0,len(frame),20)])],
         'pc_origin_x': info['widget_template']['origin'][0],
         'pc_help': help_layout,
-        'pc_help_frame': list(frame),
     }
 
 
 def system_page_prefix(binding):
     lines = ['namespace {', 'constexpr ps2::at1_system_menu::PageBinding at1_system_page_binding{']
     for name, value in binding.items():
-        rendered = '{{' + ', '.join(f'{x}u' for x in value) + '}}' if isinstance(value, list) else f'{value}u'
+        if name == 'pc_skin':
+            rendered = '{{' + ', '.join('{' + ', '.join(map(str, sprite)) + '}' for sprite in value) + '}}'
+        else:
+            rendered = '{{' + ', '.join(f'{x}u' for x in value) + '}}' if isinstance(value, list) else f'{value}u'
         lines.append(f'    .{name} = {rendered},')
     return '\n'.join(lines + ['};', '}', ''])
 

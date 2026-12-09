@@ -4,6 +4,7 @@
 #include "at1_source_menu_registry.hpp"
 #include "ps2/cpu.hpp"
 #include "ps2/mmi.hpp"
+#include "ps2/fpu.hpp"
 #include "ps2/memory.hpp"
 #include "ps2/system.hpp"
 #include "desktop_pointer.hpp"
@@ -109,11 +110,11 @@ void prepare(Cpu &c, const Binding &binding) {
 // is no global template edit, guest heap reservation, host-rendered overlay, or
 // untracked pointer that survives a guest save-state restore.
 namespace ps2::at1_system_menu {
-// One EE preparation owns the values, derived guest witnesses and action map
+// One EE preparation owns the native values, geometry and action map
 // that will be drawn together. A late host publication affects the next page,
 // never half of a page already travelling toward the presentation ACK. Retail
 // list traversal may yield across VBlank: the draw owns the source frame, while
-// this page remains valid with its admitted owner/epoch and guest witnesses.
+// this page remains valid with its admitted owner and epoch.
 struct PreparedPage {
     ::at1::pc_settings::Page model;
     std::uint32_t owner{},header{};
@@ -123,16 +124,9 @@ namespace {
 using PcSettingsText = ::at1::pc_settings_text::Catalog;
 std::mutex pc_settings_text_mutex;
 std::shared_ptr<const PcSettingsText> pc_settings_text;
-constexpr std::uint32_t extra_bytes = 6144, magic = 0x32504353;
-constexpr std::uint32_t root_offset = 64, widget_bytes = 48, string_bytes = 128;
-// Keep the parent and its existing string slots at their serialized offsets.
-// The child list is private, and rebuilt on entry (including after host reset).
-constexpr std::uint32_t strings_offset = root_offset + (49 + 11) * widget_bytes;
-constexpr std::uint32_t child_offset = strings_offset + 10 * string_bytes;
-constexpr unsigned rows = ::at1::pc_settings::row_count, plates = rows + 1;
-constexpr unsigned highlight_slot = plates, bezel_slot = highlight_slot + 1;
-constexpr unsigned arrow_slot = bezel_slot + plates, text_slot = arrow_slot + 2;
-constexpr std::uint32_t child_text_offset = child_offset + text_slot * widget_bytes;
+constexpr std::uint32_t extra_bytes = 2560, magic = 0x33504353;
+constexpr std::uint32_t root_offset = 64, child_offset = 48, widget_bytes = 48;
+constexpr unsigned rows = ::at1::pc_settings::row_count;
 constexpr unsigned text_lines = rows + 2;
 constexpr unsigned help_index = rows + 1, entry_index = text_lines;
 constexpr unsigned line_glyphs = 30;
@@ -198,13 +192,8 @@ constexpr TextStyle text_style(unsigned i, const PageBinding &b, bool wide = fal
 }
 
 static_assert(line_glyphs==::at1::pc_settings::source_line_glyphs);
-enum Chrome : unsigned { plate, selection, bezel, arrow_left, arrow_right };
-constexpr unsigned sprite_bytes = 20, slice_bytes = 9 * sprite_bytes;
-constexpr auto help_frame_offset = child_text_offset + text_lines * widget_bytes + 4;
-static_assert(help_frame_offset + slice_bytes <= extra_bytes);
 static_assert(help_y + help_caption_inset_y + help_pitch + glyph_pixels <= child_canvas_y + canvas_height);
 static_assert(help_layout_valid(PageBinding{}));
-static_assert(line_glyphs + 1 <= string_bytes);
 // Japanese PC punctuation and ASCII value glyphs use the retail bank-0 ink.
 constexpr std::array<std::uint16_t, 95> page_glyphs{{
     0x8140, 0x8149, 0x8168, 0x8194, 0x8190, 0x8193, 0x8195, 0x8166,
@@ -399,100 +388,16 @@ std::uint32_t header(std::uint32_t owner, const PageBinding &b) {
     if(caller!=b.wrapper_caller && (caller!=b.title_wrapper_caller || !title_options_origin(h+extra_bytes,b)))return 0;
     return h;
 }
-constexpr std::uint32_t string_address(std::uint32_t h, unsigned index) {
-    return h + strings_offset + index * string_bytes;
-}
-void string(std::uint32_t h, unsigned index, std::string_view value) {
-    const auto address = string_address(h,index);
-    for (unsigned i=0; i<=2*line_glyphs; ++i) {
-        const auto ch = i>=line_glyphs || i>=value.size() ? 0 : static_cast<unsigned char>(value[i]);
-        put(address+i,std::uint8_t(ch==0 ? 0 : ch>=32 && ch<127 ? ch : '?'));
-    }
-}
-constexpr std::uint16_t native_text_marker = 0xffff;
-std::array<std::uint8_t,widget_bytes> text_record(std::uint32_t h, unsigned index, const PageBinding &b, bool wide = false) {
-    auto record = b.text_widget;
-    const auto style = text_style(index,b,wide);
-    ps2::store(record.data() + 4, style.x); ps2::store(record.data() + 6, style.y);
-    // Original list still owns order and its terminating zero pointer. These
-    // private records are invisible to that dispatcher even when the native
-    // compositor refuses; neither their type nor their bytes are guest text.
-    ps2::store(record.data() + 8, native_text_marker);
-    ps2::store(record.data() + 12, native_text_marker);
-    ps2::store(record.data() + 20, std::uint32_t(style.size));
-    ps2::store(record.data() + 24, string_address(h,index));
-    ps2::store(record.data() + 28, std::uint32_t(0));
-    return record;
-}
-void text_widget(std::uint32_t address, std::uint32_t h, unsigned index, const PageBinding &b) {
-    const auto record = text_record(h, index, b);
-    copy(address, record.data(), widget_bytes);
-}
-std::uint32_t chrome_source(const PageBinding &b, Chrome art) {
-    return ps2::load<std::uint32_t>(b.pc_chrome.data() + art*widget_bytes);
-}
-constexpr unsigned chrome_bytes(Chrome art) { return art < arrow_left ? slice_bytes : sprite_bytes; }
-bool chrome_descriptor_valid(std::uint32_t source, Chrome art) {
-    return source && span(source,chrome_bytes(art));
-}
-void place_chrome(std::uint32_t addr, Plate p, bool visible) {
-    put(addr + 4, p.x); put(addr + 6, p.y);
-    put(addr + 8, std::uint16_t(visible ? 0 : 0xffff));
-}
-void prepare_root_entry(std::uint32_t h, const PageBinding &b, bool selected) {
-    const auto address=h+root_offset+b.widget_bytes;
-    const auto art=selected ? selection : plate;
-    copy(address,b.pc_chrome.data()+art*widget_bytes,widget_bytes);
-    place_chrome(address,entry_plate,true);
-    put(address+16,std::uint32_t(entry_plate.width));
-    put(address+20,std::uint32_t(entry_plate.height));
-}
-void create_child(std::uint32_t h, const PageBinding &b) {
-    const auto list = h + child_offset;
-    const auto skin_widget = [&](unsigned slot, Chrome art, Plate p, bool visible) {
-        const auto addr = list + slot * widget_bytes;
-        copy(addr, b.pc_chrome.data() + art * widget_bytes, widget_bytes);
-        place_chrome(addr, p, visible);
-        if (art < arrow_left) {
-            put(addr + 16, std::uint32_t(p.width)); put(addr + 20, std::uint32_t(p.height));
-        }
-    };
-    // Render the game sprites first; the checked native hook only replaces
-    // the text suffix. The game's original draw owns blends and packets.
-    for (unsigned i = 0; i < plates; ++i) {
-        const auto p = i == rows ? help_plate(b) : row_plate(i);
-        skin_widget(i, plate, p, true);
-        skin_widget(bezel_slot + i, bezel, p, i != rows);
-    }
-    // Keep the original fill and layer the independently authored Sound
-    // edge above it. The private nine-slice never references speaker art.
-    if (ps2::load<std::uint16_t>(b.pc_help_frame.data())) {
-        const auto address = list + (bezel_slot + rows) * widget_bytes;
-        skin_widget(bezel_slot + rows, plate, help_plate(b), true);
-        copy(h + help_frame_offset, b.pc_help_frame.data(), slice_bytes);
-        put(address, h + help_frame_offset);
-    }
-    skin_widget(highlight_slot, selection, row_plate(0), false);
-    skin_widget(arrow_slot, arrow_left, {}, false);
-    skin_widget(arrow_slot + 1, arrow_right, {}, false);
-    for (unsigned i = 0; i < text_lines; ++i)
-        text_widget(h + child_text_offset + i * widget_bytes, h, i, b);
-    put(h + child_text_offset + text_lines * widget_bytes, std::uint32_t(0));
-    string(h,help_index,{});
+void native_slot(std::uint32_t address) {
+    // The retail list sees one invisible slot if ownership is refused. The
+    // marker carries no model, text, pointers or drawing state.
+    put(address,magic);put(address+8,std::uint16_t(0xffff));
 }
 bool child_adjustable(const HostView &v, unsigned selected, bool waiting) {
     const auto p=::at1::pc_settings::layout(v);
     return v.section != Section::controls && !waiting && !v.preview && !v.recovery && selected+1<p.count &&
         p.actions[selected]!=Command::apply && adjustment_command(p.actions[selected]) &&
         setting_enabled(p.actions[selected],v.fullscreen);
-}
-bool child_chrome_at(std::uint32_t h,unsigned slot,Plate p,bool arrow) {
-    const auto addr=h+child_offset+slot*widget_bytes;
-    if (read<std::uint16_t>(addr+4)!=p.x || read<std::uint16_t>(addr+6)!=p.y || read<std::uint16_t>(addr+8)) return false;
-    if (!arrow) return read<std::uint32_t>(addr+16)==p.width && read<std::uint32_t>(addr+20)==p.height;
-    const auto sprite=read<std::uint32_t>(addr);
-    return chrome_descriptor_valid(sprite,arrow_left) && read<std::uint16_t>(sprite+10)==p.width &&
-        read<std::uint16_t>(sprite+12)==p.height;
 }
 constexpr int presented_x24(std::int64_t x24,bool wide,float x_scale=::at1::camera::active_x_scale()) {
     // Map only the hit edge in fixed96, not the size of the authored widget.
@@ -502,36 +407,39 @@ constexpr std::array<int,4> plate_box(Plate p,int x,int y,bool wide,float x_scal
     return {presented_x24(24*(x+p.x),wide,x_scale),pointer_units*(y+p.y),
             presented_x24(24*(x+p.x+p.width),wide,x_scale),pointer_units*(y+p.y+p.height)};
 }
-void decorate_child_chrome(std::uint32_t h, const PageBinding &b, const HostView &v,
-                           unsigned selected, bool waiting) {
-    const auto list = h + child_offset;
-    const auto place = [&](unsigned slot, Chrome art, Plate p, bool visible) {
-        const auto addr = list + slot * widget_bytes;
-        const auto source = chrome_source(b,art);
-        put(addr,source);
-        if (art < arrow_left) put(addr + 16, std::uint32_t(p.width));
-        place_chrome(addr, p, visible);
+std::vector<::at1::pc_settings::ChromeSprite> chrome_scene(
+    const PageBinding &b,const ::at1::pc_settings::Page &page,int x,int y,const Cpu &cpu) {
+    namespace pc=::at1::pc_settings;
+    std::vector<pc::ChromeSprite> out;
+    out.reserve(112);
+    const auto fixed=[&](Plate p) { return pc::Rect{16*(x+p.x),16*(y+p.y),16*p.width,16*p.height}; };
+    const auto scaled=[&](Plate p) {
+        const auto scale=[&](int size,unsigned at) { return int(fp::cvt_w_s(fp::ee::mul(
+            cpu.fcr31,fp::cvt_s_w(unsigned(size)),read<std::uint32_t>(at)))); };
+        const int w=scale(p.width,0x56e288),h=scale(p.height,0x56e28c);
+        return pc::Rect{16*(x+p.x+(int(p.width)-w)/2),16*(y+p.y+(int(p.height)-h)/2),16*w,16*h};
     };
-    const auto count=::at1::pc_settings::layout(v).count;
-    for (unsigned i = 0; i < rows; ++i) {
-        const auto p = child_plate(i,v.widescreen);
-        place(i,plate,p,i<count);
-        place(bezel_slot+i,bezel,p,i<count);
+    const auto plate=[&](Plate p,bool selected=false) {
+        pc::nine_slice(out,b.pc_skin.data()+(selected?pc::selection_art:pc::plate_art),scaled(p),selected);
+    };
+    if(page.root) { plate(entry_plate,page.selected==6);return out; }
+    const auto &v=page.view;const auto layout=pc::layout(v);
+    for(unsigned i=0;i<layout.count;++i)plate(child_plate(i,v.widescreen));
+    plate(help_plate(b,v.widescreen));
+    if(page.selected<layout.count)plate(child_plate(page.selected,v.widescreen),true);
+    for(unsigned i=0;i<layout.count;++i)
+        pc::horizontal_slice(out,b.pc_skin.data()+pc::bezel_art,fixed(child_plate(i,v.widescreen)));
+    if(b.pc_skin[pc::help_art].texture)
+        pc::nine_slice(out,b.pc_skin.data()+pc::help_art,scaled(help_plate(b,v.widescreen)),false);
+    if(child_adjustable(v,page.selected,page.waiting)) {
+        const auto p=child_plate(page.selected,v.widescreen);const auto s=b.pc_skin[pc::arrow_art];
+        out.push_back({s,fixed(child_arrow(p,false,v.widescreen)),pc::SpriteMode::ordinary,true});
+        auto r=fixed(child_arrow(p,true,v.widescreen));
+        r.width=int(fp::cvt_w_s(fp::ee::mul(cpu.fcr31,fp::cvt_s_w(s.width),read<std::uint32_t>(0x56e288))))*16;
+        r.height=int(fp::cvt_w_s(fp::ee::mul(cpu.fcr31,fp::cvt_s_w(s.height),read<std::uint32_t>(0x56e28c))))*16;
+        out.push_back({s,r,pc::SpriteMode::mirrored,true});
     }
-    const auto help=help_plate(b,v.widescreen);
-    for (const auto slot:{rows,bezel_slot+rows}) {
-        const auto address=list+slot*widget_bytes;
-        const bool visible=slot==rows || ps2::load<std::uint16_t>(b.pc_help_frame.data())!=0;
-        place_chrome(address,help,visible);
-        put(address+16,std::uint32_t(help.width));
-    }
-    const auto p = child_plate(selected < rows ? selected : 0,v.widescreen);
-    place(highlight_slot,selection,p,selected < count);
-    const bool adjust = child_adjustable(v,selected,waiting);
-    place(arrow_slot,arrow_left,child_arrow(p,false,v.widescreen),adjust);
-    place(arrow_slot+1,arrow_right,child_arrow(p,true,v.widescreen),adjust);
-    for (unsigned i=0;i<text_lines;++i)
-        put(h+child_text_offset+i*widget_bytes+4,text_style(i,b,v.widescreen).x);
+    return out;
 }
 void root(std::uint32_t owner, std::uint32_t h, const PageBinding &b) {
     desktop_input::keyboard_navigation().close_settings(h);
@@ -582,7 +490,8 @@ void host_reset() {
 void reserve_page(Cpu &c, const PageBinding &b) {
     const auto sp = c.r[29].w[0];
     const auto state = view();
-    if (!state.view.available || !help_layout_valid(b) || c.r[29].d[0] != sp ||
+    if (!state.view.available || !help_layout_valid(b) ||
+        root_offset+b.widget_bytes+widget_bytes+4>extra_bytes || c.r[29].d[0] != sp ||
         (c.r[31].d[0] != b.wrapper_caller && (c.r[31].d[0]!=b.title_wrapper_caller || !title_options_origin(sp,b))) || c.r[28].d[0] != b.global_pointer ||
         sp < b.owner_bytes + extra_bytes || sp - b.owner_bytes - extra_bytes < b.stack_floor ||
         (sp & 15u) ||
@@ -605,11 +514,9 @@ void initialize_page(Cpu &c, const PageBinding &b) {
         read<std::uint16_t>(owner + b.selected_offset) != 0 ||
         !span(b.widgets, b.widget_bytes)) return;
     copy(h + root_offset, ram_access_range(b.widgets,b.widget_bytes), b.widget_bytes);
-    prepare_root_entry(h,b,false);
-    text_widget(h + root_offset + b.widget_bytes + widget_bytes, h, entry_index, b);
-    put(h + root_offset + b.widget_bytes + 2*widget_bytes, std::uint32_t(0));
-
-    string(h, 0, "PC SETTINGS"); string(h, entry_index, "  PC settings");
+    native_slot(h+root_offset+b.widget_bytes);
+    put(h+root_offset+b.widget_bytes+widget_bytes,std::uint32_t(0));
+    native_slot(h+child_offset);
     put(owner, h + root_offset);
     put(owner + b.rows_offset, std::uint16_t(7));
     // Real selector initializer already established its 1024-cell storage.
@@ -717,7 +624,6 @@ bool update_page(Cpu &c, const PageBinding &b) {
             send(h, Command::begin, 1);
             if (read<std::uint64_t>(h + 24)) {
                 pointer_reset();
-                create_child(h, b);
                 put(h + 12, std::uint32_t(2)); put(owner, h + child_offset);
                 put(owner + b.selected_offset, std::uint16_t(0));
             }
@@ -823,35 +729,14 @@ void decorate_page(Cpu &c, const PageBinding &b) {
             selected=std::uint16_t(layout.count-1);
             put(owner+b.selected_offset,selected);
         }
-        decorate_child_chrome(h,b,state.view,selected,waiting);
-    } else prepare_root_entry(h,b,selected==6);
+    }
     auto next=std::make_shared<PreparedPage>(PreparedPage{
         ::at1::pc_settings::build(state.view,selected,waiting,is_root),
         owner,h,state.epoch,state.completed});
-    const auto &page=next->model;
-    if(is_root)string(h,entry_index,page.entry);
-    else {
-        string(h,0,page.title);
-        for(unsigned i=0;i<page.rows.size();++i)string(h,i+1,page.rows[i]);
-        string(h,help_index,page.note);
-    }
     prepared_page=std::move(next);
 }
 
 namespace {
-std::string_view page_source(const ::at1::pc_settings::Page &page,unsigned index) {
-    if(index==0)return page.title;
-    if(index==help_index)return page.note;
-    if(index==entry_index)return page.entry;
-    return index>=1&&index<=rows?std::string_view(page.rows[index-1]):std::string_view{};
-}
-bool source_matches(std::uint32_t source,std::string_view expected) {
-    for(unsigned i=0;i<=2*line_glyphs;++i) {
-        const auto ch=i<line_glyphs&&i<expected.size()?static_cast<unsigned char>(expected[i]):0;
-        if(read<std::uint8_t>(source+i)!=ch)return false;
-    }
-    return true;
-}
 // Measure rendered ink in the quad stream's fixed24 units, not the trailing
 // transparent part of a storage tile. Preserve the pen's source advance and
 // round the 96px atlas coverage outward, never dropping an edge sample.
@@ -1174,16 +1059,15 @@ int draw_native_list(Cpu &c, const PageBinding &b) {
     root_list_step(c,b);
     namespace ui = at1::native_ui;
     const auto list = c.r[16].w[0], sp = c.r[29].w[0], context = c.r[19].w[0];
-    // Only replace the text suffix. Never cover the retail System artwork:
-    // the background, plates, bezels and arrows use the original sprite path.
-    const auto root_text=root_offset+b.widget_bytes+widget_bytes;
+    // The complete native child and the parent entry are one owned slot.
+    const auto root_text=root_offset+b.widget_bytes;
     const auto root_delta=root_text+b.owner_bytes;
     const auto root_owner=list>=root_delta?list-root_delta:0;
     const auto root_h=root_owner?header(root_owner,b):0;
     const bool is_root=root_h && read<std::uint32_t>(root_h+12)==1 &&
         read<std::uint32_t>(root_owner)==root_h+root_offset;
 
-    const auto list_offset=is_root?root_text:child_text_offset;
+    const auto list_offset=is_root?root_text:child_offset;
     // At most one diagnostic per guard, only for our authenticated child.
     // The normal accepted path does not do extra guest reads for diagnostics.
     const auto refuse = [&](unsigned reason) {
@@ -1259,11 +1143,6 @@ int draw_native_list(Cpu &c, const PageBinding &b) {
         const unsigned i=is_root?entry_index:slot;
         const auto style = text_style(i,b,wide_child);
         const int x = style.x, y = style.y - canvas_y;
-        const auto expected = text_record(h,i,b,wide_child);
-        const auto source = string_address(h,i);
-        if (!std::equal(expected.begin(), expected.end(), ram_access_range(list+slot*widget_bytes,expected.size()))) return refuse(5);
-        if (!is_root && i == help_index && !help_layout_valid(b)) return refuse(5);
-        if (!source_matches(source,page_source(prepared->model,i))) return refuse(6);
         std::u32string text;
         const bool row = style.role==TextRole::row;
         if(row && i-1>=layout.count)continue;
@@ -1303,13 +1182,13 @@ int draw_native_list(Cpu &c, const PageBinding &b) {
         const auto selected=read<std::uint16_t>(owner+b.selected_offset);
         if (child_adjustable(capture_view,selected,prepared->model.waiting)) {
             const auto p=child_plate(selected,wide_child), left=child_arrow(p,false,wide_child), right=child_arrow(p,true,wide_child);
-            if (child_chrome_at(h,arrow_slot,left,true) && child_chrome_at(h,arrow_slot+1,right,true)) {
+            {
                 pointer.arrow_row=selected;
                 pointer.arrows={plate_box(left,origin_x,origin_y,wide_child,x_scale),plate_box(right,origin_x,origin_y,wide_child,x_scale)};
             }
         }
     }
-    if (read<std::uint32_t>(list + (is_root?1u:text_lines) * widget_bytes) || read<std::uint8_t>(b.fade) > 128) return refuse(9);
+    if (read<std::uint32_t>(list)!=magic || (is_root && read<std::uint32_t>(list+widget_bytes)) || read<std::uint8_t>(b.fade)>128) return refuse(9);
 
     canvas.glyphs = std::move(quads);
     canvas.glyph_opacity = read<std::uint8_t>(b.fade);
@@ -1318,6 +1197,10 @@ int draw_native_list(Cpu &c, const PageBinding &b) {
     // Keep original source coordinates in both canonical writes and native
     // submission. The native scene alone applies the display aspect.
     if (!ui::valid(canvas)) return refuse(10);
+    const auto chrome=chrome_submitter.load(std::memory_order_acquire);
+    if(!chrome)throw std::runtime_error("owned native System chrome renderer is unavailable");
+    const auto sprites=chrome_scene(b,prepared->model,int(fx/16),int(fy/16),c);
+    chrome(c,sprites);
     const bool pointer_ready=canvas.glyph_opacity==128;
     const auto submit = ui::submitter.load();
     if (!submit || !submit(std::move(canvas))) {
@@ -1363,7 +1246,8 @@ bool pointer_live(const PointerSnapshot &p,const HostState &state) {
     return p.generation && state.view.available && state.epoch==p.epoch &&
         state.view.widescreen==p.wide && (p.root||(state.view.section==v.section&&state.view.packs_available==v.packs_available&&state.view.controls_page==v.controls_page&&state.view.key_capture==v.key_capture&&state.view.walls_available==v.walls_available&&state.view.soundtrack_available==v.soundtrack_available)) && header(p.owner,pointer_binding)==p.header &&
         read<std::uint32_t>(p.header+12)==(p.root?1u:2u) &&
-        read<std::uint32_t>(p.owner)==p.header+(p.root?root_offset:child_offset);
+        read<std::uint32_t>(p.owner)==p.header+(p.root?root_offset:child_offset) &&
+        read<std::uint32_t>(p.header+(p.root?root_offset+pointer_binding.widget_bytes:child_offset))==magic;
 }
 }
 bool pointer_live() {return pointer_live(pointer_draw,view());}
@@ -1378,23 +1262,8 @@ bool pointer_matches(const PointerSnapshot &p, bool follow_hover=false) {
     if((moved && !(follow_hover && pointer_hover_selection==selected)) || state.completed!=p.page->completed)return false;
     const auto layout=::at1::pc_settings::layout(p.page->model.view);
     if(!p.root && layout!=::at1::pc_settings::layout(state.view))return false;
-    // Equal generations retain the same shown row actions/values. A newer
-    // admitted draw may have moved only the invisible source focus marker;
-    // authenticate its exact guest bytes while p keeps the shown geometry.
-    const auto &admitted=pointer_draw.page->model;
-    for(unsigned i=0;i<(p.root?1u:layout.count);++i) {
-        const auto index=p.root?entry_index:i+1;
-        if(!source_matches(string_address(p.header,index),page_source(admitted,index)))return false;
-    }
-    if (!p.root) {
-        for(unsigned i=0;i<layout.count;++i)if(!child_chrome_at(p.header,i,child_plate(i,p.wide),false))return false;
-        if (!moved && p.arrow_row<rows) {
-            if (selected!=p.arrow_row || !child_adjustable(state.view,selected,false))return false;
-            const auto plate=child_plate(selected,p.wide);
-            if(!child_chrome_at(p.header,arrow_slot,child_arrow(plate,false,p.wide),true) ||
-               !child_chrome_at(p.header,arrow_slot+1,child_arrow(plate,true,p.wide),true))return false;
-        }
-    }
+    if (!p.root && !moved && p.arrow_row<rows &&
+        (selected!=p.arrow_row || !child_adjustable(state.view,selected,false)))return false;
     if(p.root)for(unsigned i=0;i<p.original.size();++i)if(p.original[i].shown) {
         if(moved && i>=6 && i<18)continue; // arrows are exclusive to the previously selected row
         RootTarget now;if(!root_source(p.header,pointer_binding,i,now) || now.source!=p.original[i].source)return false;

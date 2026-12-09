@@ -7,6 +7,7 @@
 #include <memory>
 #include "at1_native_ui.hpp"
 #include "at1_settings_types.hpp"
+#include "at1_pc_settings_scene.hpp"
 
 namespace ps2 { struct Cpu; }
 namespace at1::pc_settings_text { class Catalog; }
@@ -134,7 +135,6 @@ struct PageBinding {
                   prepare_continuation, selector_offset, selected_offset,
                   rows_offset, flags_offset, input, widgets, widget_bytes;
     std::uint32_t native_list_caller{}, fade{};
-    std::array<std::uint8_t, 48> text_widget;
     std::array<std::uint32_t,6> root_label_indices{};
     std::array<std::uint8_t,288> root_label_widgets{};
     std::array<std::uint8_t,120> root_label_sprites{};
@@ -147,14 +147,15 @@ struct PageBinding {
     std::array<std::uint32_t,8> root_meter_layout{}; // central width/height, value origin delta, extent
     std::uint32_t settings{};
     std::uint32_t title_wrapper_caller{}; // exact separately authenticated title Options origin
-    std::array<std::uint8_t,240> pc_chrome{}; // retail plate, selection, bezel, left/right arrows
+    ::at1::pc_settings::Skin pc_skin{}; // immutable authored sprite data
     std::uint32_t pc_origin_x{}; // original System pixel-wrapper anchor
     // Original Sound well: x, width, and caption insets. The instrumenter
     // binds these from the retail records; defaults support CPU-only fixtures.
     std::array<std::uint32_t,4> pc_help{142,262,10,10};
-    // Sound frame's original atlas UVs, split for the type-11 nine-slice.
-    std::array<std::uint8_t,180> pc_help_frame{};
 };
+using ChromeSubmit = void (*)(Cpu &, std::span<const ::at1::pc_settings::ChromeSprite>);
+inline std::atomic<ChromeSubmit> chrome_submitter{};
+
 // EE-owned immutable native PC control geometry. Only the common render
 // ACK coordinator may promote a collected image to an interactive surface.
 struct RootTarget {
@@ -194,7 +195,7 @@ bool prepare_page(Cpu &, const Binding &, const PageBinding &);
 void decorate_page(Cpu &, const PageBinding &); // after real preparation
 void release_page(Cpu &, const PageBinding &); // after original stack restoration
 // Actual list consumer, after the original owner animation and pixel->fixed
-// transform. Two completes the native text suffix; zero leaves a foreign list.
+// transform. Two completes the native page slot; zero leaves a foreign list.
 // A renderer refusal after ownership is fatal.
 int draw_native_list(Cpu &, const PageBinding &);
 void observe_root_sprite(Cpu &,const PageBinding &,const screen_source::Draw &);
