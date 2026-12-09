@@ -755,7 +755,7 @@ int main(int argc,char **argv) {
         need(argc>=2,"missing test case");
         const std::string_view name=argv[1];
         if(name=="queued-ui")ps2::renderer::init();
-        else need(init(),"headless native GPU initialization failed");
+        else need(init(nullptr),"headless native GPU initialization failed");
         if(name=="queued-ui")queued_ui_sampling();
         else if(name=="sorted-effect")sorted_effect_pixels();
         else if(name=="effect-grid")effect_grid_pixels();else if(name=="offscreen")offscreen_surface();else if(name=="formats")formats();else if(name=="palettes")palettes();

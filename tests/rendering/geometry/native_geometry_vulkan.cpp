@@ -397,7 +397,7 @@ void world_attachment_materials() {
     std::cout<<"PASS World native attachment add, reverse subtract, opaque and RGB/Z masks\n";
 }
 int run(const char *folder) {
-    g_options.widescreen=true;need(init(),"headless Vulkan init");
+    g_options.widescreen=true;need(init(nullptr),"headless Vulkan init");
     auto info=AT1_VK_DEVICE_INFO_INIT;need(at1VkDeviceGetInfo(g_device,&info)==At1VkStatus_Success,"adapter identity");
     std::cout<<"adapter="<<std::string(info.device.data,info.device.length)<<" Vulkan"<<'\n';
     need(g_pc_scene,"production native HW init");

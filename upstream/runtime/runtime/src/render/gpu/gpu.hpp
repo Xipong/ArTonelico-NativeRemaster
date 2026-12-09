@@ -47,7 +47,7 @@ struct DisplaySource {
 
 // Published after all native pipelines and resources are ready.
 extern bool initialized;
-bool init(const WindowTarget *target = nullptr);
+bool init(const WindowTarget *target);
 // Render owner after producers stop; also registered after Vulkan startup.
 void shutdown() noexcept;
 void draw(const State &s, const Vertex *v, int count, const at1::hud_source::TextureSource &image, std::uint32_t sample_u=0);

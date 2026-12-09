@@ -344,7 +344,7 @@ void masked_clear_after_canvas(bool paint_ink) {
     seal_reset();
 }
 int seal_run() {
-    need(init()&&g_scale==1,"headless initialization");
+    need(init(nullptr)&&g_scale==1,"headless initialization");
     need(g_pc_scene,"production headless scene initialization");
     masked_clear_after_canvas(false);
     masked_clear_after_canvas(true);

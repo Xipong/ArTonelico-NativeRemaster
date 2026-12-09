@@ -219,7 +219,7 @@ int recording_benchmark(int argc,char **argv) {
     visibility_batches=argc>4 ? unsigned(std::stoul(argv[4])) : 0;
     need(visibility_batches<=64,"bounded isolated visibility repetitions");
     need(samples && samples<=1000 && warmup<=100 && instances && instances<=2200,"bounded recording benchmark inputs");
-    need(gpu::init() && g_pc_scene,"headless benchmark renderer initialization");
+    need(gpu::init(nullptr) && g_pc_scene,"headless benchmark renderer initialization");
     initialize(PSMCT32);
     need(g_gpu.world_indirect && g_gpu.world_indirect_count,"counted indirect benchmark capabilities");
     auto base=shared_recipe(PSMCT32,0x8101,at1_tim2_transfer::kNativeSourceBit|0x50434d8101ull);

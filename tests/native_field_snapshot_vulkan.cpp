@@ -63,7 +63,7 @@ constexpr float authored_z=std::bit_cast<float>(std::bit_cast<unsigned>(grid_z)+
 void run_regional_depth_export() {
     namespace live=hw::live;
     using Rect=hw::scene_snapshot_batch::Rect;
-    need(init() && g_scale==1 && g_pc_scene,"headless depth export initialization");
+    need(init(nullptr) && g_scale==1 && g_pc_scene,"headless depth export initialization");
     ps2::tail_trace::source_frame=1;
     live::SceneDepth owner;
     auto desc=AT1_VK_TEXTURE_DESCRIPTOR_INIT;
@@ -148,7 +148,7 @@ Ink ink(unsigned i) {
 }
 
 void run_field(const char *output,std::string_view route,bool sparse,bool varied) {
-    need(init() && g_scale==1 && g_pc_scene,"headless field initialization");
+    need(init(nullptr) && g_scale==1 && g_pc_scene,"headless field initialization");
     hw::scene_extent(w,h,w,h);
     seed_native_planes(PSMCT24,PSMZ16S,[](unsigned){return initial_raw_z;});
     auto state0=state(0,PSMCT24);
