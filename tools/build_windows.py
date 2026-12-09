@@ -7,7 +7,7 @@ isolated runs; each invocation still publishes its own source-bound output.
 """
 from __future__ import annotations
 import argparse
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from functools import cache
 
 import errno
@@ -80,21 +80,30 @@ def hook_script(mode: str) -> Path:
     return Path(__file__).resolve().with_name('instrument_' + mode + '_units.py')
 
 
-def apply_api_transform(script: Path, source: Path, destination: Path, elf: Path, **options) -> dict:
-    """Apply one mandatory source-bound stage through its public API."""
-    spec = importlib.util.spec_from_file_location('_at1_build_' + script.stem, script)
-    helper = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = helper
-    search_path = sys.path[:]
+@contextmanager
+def native_tool_imports(directory):
+    """Keep a SOURCE checkout's sibling imports inside that source boundary."""
+    names = {path.stem for path in directory.glob('*.py')}
+    previous = {name: sys.modules.pop(name) for name in names if name in sys.modules}
+    search = sys.path[:]
     try:
-        sys.path.insert(0, str(script.parent))
-        spec.loader.exec_module(helper)
-        result = helper.instrument(source, destination, elf, **options)
+        sys.path.insert(0, str(directory))
+        yield
     finally:
-        sys.path[:] = search_path
-    if not isinstance(result, dict):
-        raise ValueError(script.name + ' must return its binding receipt object')
-    return result
+        sys.path[:] = search
+        for name in names:
+            sys.modules.pop(name, None)
+        sys.modules.update(previous)
+
+
+def load_native_producer(script):
+    return load_tool(script).instrument
+
+
+def apply_api_transform(script: Path, source: Path, destination: Path, elf: Path, **options) -> dict:
+    """Apply a standalone transform through the same producer as the full build."""
+    with native_tool_imports(script.parent):
+        return load_native_producer(script)(source, destination, elf, **options)
 
 
 _NATIVE_SOURCES = load_tool(Path(__file__).with_name('native_sources.py'))
@@ -736,10 +745,8 @@ def game_compile_commands(build: Path, generated_windows: str, include_windows: 
 
 
 # Stable composition order for the supported native PC executable. The last
-# stage owns generated/, so no partially instrumented executable is produced.
+# publication owns generated/, so no partially instrumented executable is produced.
 FMV_PRODUCER_HEADERS = ('runtime/include/at1_fmv_hooks.hpp', 'runtime/include/at1_fmv_frame.hpp')
-NATIVE_API_TRANSFORMS = frozenset(('fastboot', 'pointer', 'dialogue_pointer', 'recipe_pointer',
-                                   'controller', 'card', 'movie_file', 'menu_keyboard', 'battle_pointer', 'save_backgrounds', 'screen'))
 NATIVE_TRANSFORMS = (
     ('text', 'at1-text-instrumentation.json'),
     ('fastboot', 'at1-fastboot-instrumentation.json'),
@@ -767,58 +774,52 @@ NATIVE_TRANSFORMS = (
 )
 
 
-def native_stage_paths(raw, final, stages):
-    """Keep only the predecessor and its successor while composing generated code."""
-    previous = raw
-    with tempfile.TemporaryDirectory(prefix='at1-aot-', dir=raw.parent) as scratch:
-        for index, (mode, receipt) in enumerate(stages):
-            destination = final if index + 1 == len(stages) else Path(scratch) / mode
-            yield mode, receipt, previous, destination
-            if previous != raw:
-                shutil.rmtree(previous)
-            previous = destination
+def generate_native_sources(raw, generated, elf, runtime, cache=None, *, stages=None, project=None):
+    """Compose one immutable inventory, then publish sources, receipts and sidecars.
 
+    CLI and cache transitions invoke the same producers. Sidecars are derived
+    from their validated receipts only after composition, so they never become
+    a later transform's source input. No partial stage directory is published.
+    """
+    project = Path(project) if project is not None else Path(__file__).resolve().parents[1]
+    with native_tool_imports(project / 'tools'):
+        from aot_stage import plain_path, publish, read_inputs
 
-def run_native_stage(mode, script, source, output, elf, receipt_name, binding, run, *,
-                     runtime=None, cache=None):
-    """Materialize one mandatory producer's current sources, receipt and CLI binding."""
-    result = output / receipt_name
-
-    def produce():
-        if mode in NATIVE_API_TRANSFORMS:
+        raw, generated = plain_path(raw).resolve(), plain_path(generated).resolve()
+        if generated.exists():
+            raise ValueError('existing output refused: fresh disjoint output required')
+        if raw.is_relative_to(generated) or generated.is_relative_to(raw):
+            raise ValueError('input/output overlap: fresh disjoint output required')
+        original = read_inputs(raw, require_header=False)
+        files = original
+        completed, receipts, sidecars = [], {}, {}
+        for mode, receipt in NATIVE_TRANSFORMS if stages is None else stages:
+            producer = load_native_producer(project / 'tools' / ('instrument_' + mode + '_units.py'))
+            if producer.receipt != receipt:
+                raise ValueError(mode + ' producer receipt name drift')
             options = {'desktop_modal': True} if mode in ('pointer', 'recipe_pointer') else {}
-            if mode in ('controller', 'card', 'movie_file'):
-                options = {'runtime': runtime}
-            record = apply_api_transform(script, source, output, elf, **options)
-            if json.loads(result.read_text()) != record:
-                raise ValueError(mode + ' instrumenter receipt/return mismatch')
-        else:
-            common = ['--input', str(source), '--elf', str(elf), '--binding', str(binding)]
-            run([sys.executable, str(script), 'snapshot', *common])
-            adapter = ['--runtime', str(runtime)] if mode == 'resource' and runtime is not None else []
-            run([sys.executable, str(script), 'apply', *common, '--output', str(output), *adapter])
-
-    if cache is None:
-        produce()
-    else:
-        cache.run(mode, source, output, receipt_name, binding, produce)
-    return json.loads(result.read_text(encoding='utf-8'))
-
-
-def generate_native_sources(raw, generated, elf, runtime, sidecar_for, run, cache=None):
-    """Serve the same ordered receipts to both build drivers, with one warm output tree."""
-    stages = tuple((mode, receipt, None if mode in NATIVE_API_TRANSFORMS else sidecar_for(mode))
-                   for mode, receipt in NATIVE_TRANSFORMS)
-    if cache is not None and cache.restore_chain(raw, generated, stages):
-        for mode, receipt, binding in stages:
-            yield mode, receipt, generated, binding, json.loads((generated / receipt).read_text(encoding='utf-8'))
-    else:
-        bindings = {mode: binding for mode, _, binding in stages}
-        for mode, receipt, prior, result in native_stage_paths(raw, generated, NATIVE_TRANSFORMS):
-            binding = bindings[mode]
-            record = run_native_stage(mode, hook_script(mode), prior, result, elf, receipt, binding,
-                                      run, runtime=runtime, cache=cache)
-            yield mode, receipt, result, binding, record
+            if mode in ('controller', 'card', 'movie_file', 'resource'):
+                options['runtime'] = runtime
+            def produce():
+                return producer.compose(files, elf, **options)
+            files, record = produce() if cache is None else cache.run(mode, files, producer, produce)
+            receipts[receipt] = files[receipt]
+            binding = producer.sidecar_bytes(record)
+            sidecar = None if binding is None else mode + '-hooks-binding.json'
+            if sidecar is not None:
+                sidecars[sidecar] = binding
+            completed.append((mode, receipt, generated, generated / sidecar if sidecar else None, record))
+        if original != read_inputs(raw, require_header=False):
+            raise ValueError('generated input changed during translation')
+        for name, body in receipts.items():
+            if files.get(name) != body:
+                raise ValueError('producer receipt changed in a successor: ' + name)
+        if files.keys() & sidecars.keys():
+            raise ValueError('snapshot binding collides with generated sources')
+        if cache is not None:
+            cache.verify()
+        publish(generated, {**files, **sidecars})
+    yield from completed
 
 
 def publish_player_directory(stage: Path, destination: Path) -> None:
@@ -1043,8 +1044,8 @@ def main() -> int:
         stage_cache = (workspace_tools.TransformCache(workspace.root / 'native-stages', project, runtime, elf)
                        if persistent else None)
         for mode, result_name, result, binding, transformed in generate_native_sources(
-                raw, generated, elf, runtime, lambda mode: out / (mode + '-hooks-binding.json'), run, stage_cache):
-            if mode in NATIVE_API_TRANSFORMS:
+                raw, generated, elf, runtime, stage_cache):
+            if binding is None:
                 if mode == 'controller':
                     modules = ('native/at1_native_controller.cpp', 'native/at1_native_controller.hpp')
                     expected = {name: canonical_sources[name] for name in modules}
@@ -1082,13 +1083,6 @@ def main() -> int:
                                  'Save Backgrounds module source binding')
                     receipt['save_backgrounds_hooks']['staged_module_sources'] = {
                         save_header: canonical_sources[save_header]}
-                if mode in ('pointer', 'recipe_pointer'):
-                    execution = 'instrument(source, destination, elf, desktop_modal=True)'
-                elif mode in ('controller', 'card', 'movie_file'):
-                    execution = 'instrument(source, destination, elf, runtime=runtime)'
-                else:
-                    execution = 'instrument(source, destination, elf)'
-                receipt[mode + '_hooks']['execution'] = execution
             else:
                 receipt[mode + '_hooks']['binding'] = {'path': str(generated / binding.name), **file_binding(binding)}
                 if mode in ('ui_text', 'name_text', 'texture_label'):
@@ -1113,15 +1107,11 @@ def main() -> int:
                         same_binding(transformed.get('source_profile', {}), expected_profile,
                                      'UI source profile')
                         receipt[mode+'_hooks']['source_profile'] = expected_profile
+            receipt[mode + '_hooks']['execution'] = 'AotProducer.compose'
             receipt[mode + '_hooks']['receipt'] = {
                 'path': str(generated / result_name), **file_binding(result / result_name)}
         if stage_cache is not None:
-            stage_cache.verify()
             receipt['native_stage_cache_hits'] = stage_cache.hits
-        # Bindings are sidecars, published only AFTER all fresh-output transforms.
-        for mode, _ in NATIVE_TRANSFORMS:
-            if 'binding' in receipt[mode + '_hooks']:
-                shutil.copy2(out / (mode + '-hooks-binding.json'), generated / (mode + '-hooks-binding.json'))
         receipt['game_inputs'] = game_inputs(generated, runtime)
         receipt['ui_source_profile'] = validate_ui_profile_receipt(generated, receipt)
         receipt['native_slices'], _ = validate_pipeline_receipts(generated, runtime, receipt)

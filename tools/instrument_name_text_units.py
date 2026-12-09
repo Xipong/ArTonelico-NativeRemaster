@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 import re
-from aot_stage import AotStage, ELF_SHA256, require_retail_elf, bound_stage_cli, file_hashes, load_sibling, read_inputs, sha
+from aot_stage import AotProducer, ELF_SHA256, require_retail_elf, bound_stage_cli, file_hashes, load_sibling, read_inputs, sha
 
 input_identity = load_sibling(__file__, 'instrument_input_identity')
 
@@ -96,10 +96,12 @@ def input_binding(inputs, elf):
     return {'format': 'at1-name-unit-input-v1', 'elf_sha256': ELF_SHA256, 'files': files,
             'source_identity': input_identity.capture(Path(__file__).resolve().parents[1], 'name_text')}
 
-def instrument(folder, output, elf, binding):
-    stage = AotStage(folder, output, 'at1-name-instrumentation.json')
+def transform(stage, elf, binding=None):
+    actual = input_binding(stage.inputs, elf)
+    if binding is None:
+        binding = actual
     input_identity.require_current(binding)
-    if binding != input_binding(stage.inputs, elf): raise ValueError('name generated source binding drift')
+    if binding != actual: raise ValueError('name generated source binding drift')
     files = stage.inputs
     sources = {n: b.decode() for n,b in files.items() if n.endswith('.cpp')}
     for pc in (0x13233c,0x1324fc):
@@ -136,6 +138,9 @@ def instrument(folder, output, elf, binding):
                         'fill_rgb555':[0x1918,0x5138,0x592e,0x2a26,0x09f8,0x2a26,0x592e,0x5138,0x65a6,0x39ce,0x09f8]},
              'files':stage.output_hashes(transformed, binding['files'])}
     return stage.publish(transformed, receipt)
+
+
+instrument = AotProducer('at1-name-instrumentation.json', transform, sidecar='input')
 
 def main():
     result = bound_stage_cli(__doc__, snapshot, instrument)

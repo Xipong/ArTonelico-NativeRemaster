@@ -10,7 +10,7 @@ import argparse
 import json
 from pathlib import Path
 import re
-from aot_stage import (AotStage, ELF_SHA256, file_hashes, load_sibling, plain_path,
+from aot_stage import (AotProducer, ELF_SHA256, file_hashes, load_sibling, plain_path,
                        retail_elf_binding, sha)
 
 
@@ -164,8 +164,7 @@ def selector_predecessor(current):
     return candidate
 
 
-def instrument(folder, output, elf):
-    stage = AotStage(folder, output, RECEIPT)
+def transform(stage, elf):
     files = stage.inputs
     if any(b'at1_battle_pointer' in b for n,b in files.items() if n.endswith('.cpp')):
         raise ValueError('already battle-instrumented')
@@ -187,6 +186,9 @@ def instrument(folder, output, elf):
                'unsupported': ['group/self/dead/special target kinds', 'alternate 3D model renderers'],
                'hooks': [f'PRE {pc:08X} {s}' for rows in SITES.values() for pc,s in rows] + ['READ 0011E870', 'READ 001E2710']}
     return stage.publish(transformed, receipt)
+
+
+instrument = AotProducer(RECEIPT, transform)
 
 
 if __name__ == '__main__':

@@ -1,4 +1,4 @@
-"""Read the flat, authenticated EE translation and publish one complete AOT stage."""
+"""Compose authenticated AOT inventories and materialize them at filesystem boundaries."""
 import argparse
 from collections import deque
 from functools import lru_cache
@@ -98,23 +98,23 @@ def file_hashes(files):
 
 
 class AotStage:
-    """One immutable predecessor, its changed units, and a fresh destination."""
+    """One immutable source inventory and its complete successor.
 
-    def __init__(self, folder, output, receipt, *, require_header=True):
-        self.folder = plain_path(folder).resolve()
-        self.output = plain_path(output).resolve()
-        if self.output.exists():
-            raise ValueError('existing output refused: fresh disjoint output required')
-        if self.folder.is_relative_to(self.output) or self.output.is_relative_to(self.folder):
-            raise ValueError('input/output overlap: fresh disjoint output required')
+    Transform algorithms never own directories. CLI, build and cache consumers
+    share this operation; only the outer caller materializes the final tree.
+    """
+
+    def __init__(self, inputs, receipt, *, require_header=True):
+        self.inputs = MappingProxyType(dict(inputs))
         self.receipt = receipt
-        self.inputs = MappingProxyType(read_inputs(self.folder, require_header=require_header))
-        if receipt in self.inputs:
+        if require_header and ('units.hpp' not in inputs or not any(
+                re.fullmatch(r'unit_[0-9A-F]{4}\.cpp', name) for name in inputs)):
+            raise ValueError('missing generated units.hpp/unit sources')
+        if receipt in inputs:
             raise ValueError(f'AOT stage already applied: {receipt}')
 
     def output_hashes(self, files, input_hashes):
-        # Inputs are immutable bytes. An unchanged member keeps the exact object
-        # and its verified digest when a producer replaces the units it owns.
+        # Unchanged immutable bytes retain their independently checked digest.
         return {name: input_hashes[name] if self.inputs.get(name) is data else sha(data)
                 for name, data in files.items()}
 
@@ -129,13 +129,47 @@ class AotStage:
         })
 
     def publish(self, files, record):
-        current = input_members(self.folder)
-        if self.inputs.keys() != {path.name for path in current}:
-            raise ValueError('generated input inventory changed during translation')
-        for path in current:
-            if self.inputs[path.name] != path.read_bytes():
-                raise ValueError(f'generated input changed during translation: {path.name}')
-        return publish(self.output, files, self.receipt, record)
+        if self.receipt in files:
+            raise ValueError(f'AOT receipt collides with an input: {self.receipt}')
+        receipt = (json.dumps(record, indent=2) + '\n').encode('utf-8')
+        return MappingProxyType({**files, self.receipt: receipt}), record
+
+
+class AotProducer:
+    """A transform plus its filesystem entry point and receipt-owned sidecar.
+
+    compose() is the sole execution path. Calling the producer as the existing
+    instrument(folder, output, elf, ...) API only admits and publishes files.
+    """
+
+    def __init__(self, receipt, transform, *, sidecar=None, require_header=True):
+        self.receipt = receipt
+        self.transform = transform
+        self.sidecar = sidecar
+        self.require_header = require_header
+
+    def compose(self, files, elf, *args, **options):
+        stage = AotStage(files, self.receipt, require_header=self.require_header)
+        return self.transform(stage, elf, *args, **options)
+
+    def sidecar_bytes(self, record):
+        if self.sidecar is None:
+            return None
+        binding = record if self.sidecar == 'receipt' else record[self.sidecar]
+        return (json.dumps(binding, indent=2) + '\n').encode('utf-8')
+
+    def __call__(self, folder, output, elf, *args, **options):
+        folder, output = plain_path(folder).resolve(), plain_path(output).resolve()
+        if output.exists():
+            raise ValueError('existing output refused: fresh disjoint output required')
+        if folder.is_relative_to(output) or output.is_relative_to(folder):
+            raise ValueError('input/output overlap: fresh disjoint output required')
+        before = read_inputs(folder, require_header=self.require_header)
+        files, record = self.compose(before, elf, *args, **options)
+        if before != read_inputs(folder, require_header=False):
+            raise ValueError('generated input changed during translation')
+        publish(output, files)
+        return record
 
 
 def load_binding(path):
@@ -155,20 +189,16 @@ def load_binding(path):
                       parse_constant=lambda v: (_ for _ in ()).throw(ValueError('invalid JSON constant: ' + v)))
 
 
-def publish(output, files, receipt_name, receipt):
+def publish(output, files):
     """Claim a fresh directory, write its members, and roll back a partial stage."""
     output.mkdir(parents=True)
     try:
         for name, data in files.items():
             with (output / name).open('xb') as stream:
                 stream.write(data)
-        with (output / receipt_name).open('x', encoding='utf-8') as stream:
-            json.dump(receipt, stream, indent=2)
-            stream.write('\n')
     except BaseException:
         shutil.rmtree(output)
         raise
-    return receipt
 
 
 def retire_dispatch_entries(source, unit, retired, *, check_unit_calls=False):

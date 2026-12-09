@@ -7,7 +7,7 @@ import re
 import struct
 from instrument_card_units import CARD_GATE, CONTROLLER_GATE
 from native_sources import AUDIO_PROJECT_ADAPTERS, AUDIO_RUNTIME_ADAPTERS
-from aot_stage import (AotStage, ELF_SHA256, bound_stage_cli, file_hashes, read_inputs,
+from aot_stage import (AotProducer, ELF_SHA256, bound_stage_cli, file_hashes, read_inputs,
                        require_retail_elf, retire_dispatch_entries, sha, skip_probe, source_sites)
 
 ADX_PAIR_AOT_SHA256 = 'bfc80841ee279401972d3ef4e565da307d2326734c0098a56f6199a21d658271'
@@ -283,9 +283,11 @@ def replace_adx_pair(source, spec):
             f'L_{resume:08X}:\n    ps2::at1_native_music::{continuation}(c);\n' + tail + suffix)
 
 
-def instrument(folder, output, elf, binding):
-    stage = AotStage(folder, output, 'at1-audio-instrumentation.json')
-    if binding != input_binding(stage.inputs, elf):
+def transform(stage, elf, binding=None):
+    actual = input_binding(stage.inputs, elf)
+    if binding is None:
+        binding = actual
+    if binding != actual:
         raise ValueError('source/generated binding drift')
     files = dict(stage.inputs)
     if any(b'at1_native_music' in b for b in files.values()):
@@ -357,6 +359,9 @@ def instrument(folder, output, elf, binding):
               'adapter_sources': {name: sha((project/name).read_bytes()) for name in AUDIO_ADAPTERS},
               'files': stage.output_hashes(files, binding['files'])}
     return stage.publish(files, result)
+
+
+instrument = AotProducer('at1-audio-instrumentation.json', transform, sidecar='input')
 
 
 def main():

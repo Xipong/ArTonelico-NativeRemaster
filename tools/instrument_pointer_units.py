@@ -20,7 +20,7 @@ sha = _stage.sha
 plain_path = _stage.plain_path
 read_inputs = _stage.read_inputs
 load_binding = _stage.load_binding
-AotStage = _stage.AotStage
+AotProducer = _stage.AotProducer
 
 ELF_SHA256 = _stage.ELF_SHA256
 ELF_SIZE = _stage.ELF_SIZE
@@ -190,8 +190,7 @@ def dialogue_original(name, current):
     return dialogue.original_unit(name, dialogue.predecessor(name, upstream))
 
 
-def instrument(folder, output, elf, binding=None, *, desktop_modal=False):
-    stage = AotStage(folder, output, RECEIPT_NAME)
+def transform(stage, elf, binding=None, *, desktop_modal=False):
     files = stage.inputs
     actual = input_binding(files, elf)
     if binding is not None and binding != actual:
@@ -242,6 +241,9 @@ def instrument(folder, output, elf, binding=None, *, desktop_modal=False):
                'desktop_modal': desktop_modal,
                'hooks': dict(actual['hooks'], **desktop_hooks), 'files': stage.output_hashes(transformed, actual['files'])}
     return stage.publish(transformed, receipt)
+
+
+instrument = AotProducer(RECEIPT_NAME, transform)
 
 
 def main():

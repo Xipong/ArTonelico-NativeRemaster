@@ -7,7 +7,7 @@ persistent local meshes and materials and remove the replaced VU/GIF builders.
 """
 from __future__ import annotations
 
-from aot_stage import AotStage, bound_stage_cli, read_inputs, replace_once as exact, sha as digest
+from aot_stage import AotProducer, bound_stage_cli, read_inputs, replace_once as exact, sha as digest
 import re
 from pathlib import Path
 from struct import unpack
@@ -944,17 +944,19 @@ def plan_units(inputs, elf):
             'units':{n:{'before':digest(b),'after':digest(a)} for n,(b,a) in files.items()}},files
 
 
-def apply(source, elf, output, expected):
-    stage = AotStage(source, output, RESULT, require_header=False)
+def transform(stage, elf, binding=None):
     receipt, units = plan_units(stage.inputs, elf)
-    if receipt != expected:
+    if binding is not None and receipt != binding:
         raise ValueError('authored effect AOT input binding drift')
     changed = {name: after for name, (_, after) in units.items()}
     return stage.publish(stage.inputs | changed, receipt)
 
 
-def instrument(source, output, elf, binding):
-    return apply(source, elf, output, binding)
+instrument = AotProducer(RESULT, transform, sidecar='receipt', require_header=False)
+
+
+def apply(source, elf, output, expected):
+    return instrument(source, output, elf, expected)
 
 
 def snapshot(source, elf):

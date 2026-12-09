@@ -13,7 +13,7 @@ import struct
 from build_native_labels import PROFILE, profile, elf_reader, load
 from instrument_text_units import instrument_hymmnos_packets
 from native_sources import TEXTURE_LABEL_NATIVE_SOURCES
-from aot_stage import AotStage, file_hashes, load_sibling, read_inputs, sha
+from aot_stage import AotProducer, file_hashes, load_sibling, read_inputs, sha
 
 input_identity = load_sibling(__file__, 'instrument_input_identity')
 
@@ -112,13 +112,14 @@ def prefix(elf, p, digest):
     lines += ['};', 'constexpr ps2::at1_texture_labels::Binding at1_texture_label_binding{' + f"0x{p['global_pointer']}u," + initializer(bytes.fromhex(p['elf_sha256'])) + ',' + initializer(bytes.fromhex(digest)) + ',at1_label_sources,at1_label_guards,' + ('true' if p.get('shared_title_layout',{}).get('id') == 1 else 'false') + '};', '}']
     return '\n'.join(lines) + '\n'
 
-def instrument(folder, output, elf, binding, binding_path=PROFILE):
-    stage = AotStage(folder, output, 'at1-texture-label-instrumentation.json')
-    input_identity.require_current(binding)
+def transform(stage, elf, binding=None, binding_path=PROFILE):
     p, digest = profile(binding_path)
     raw = Path(elf).read_bytes()
     header = prefix(raw, p, digest)
     current = input_binding(stage.inputs, raw, p, digest)
+    if binding is None:
+        binding = current
+    input_identity.require_current(binding)
     if current != binding: raise ValueError('native label generated input binding drift')
     files = dict(stage.inputs)
     text = files[UNIT].decode()
@@ -142,6 +143,9 @@ def instrument(folder, output, elf, binding, binding_path=PROFILE):
     if Path(elf).read_bytes() != raw or sha(Path(binding_path).read_bytes()) != digest:
         raise ValueError('native label ELF or profile changed during instrumentation')
     return stage.publish(files, receipt)
+
+
+instrument = AotProducer('at1-texture-label-instrumentation.json', transform, sidecar='input')
 
 def main():
     a = argparse.ArgumentParser(description=__doc__)

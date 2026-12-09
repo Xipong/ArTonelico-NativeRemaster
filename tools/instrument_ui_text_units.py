@@ -13,7 +13,7 @@ import struct
 from compile_native_text_overlay import BINDING, exact_keys
 from game_source_bindings import UI_PROFILE_PATH, inspect_system_menu, load_profile
 from native_sources import UI_INSTRUMENTATION_SOURCES
-from aot_stage import AotStage, bound_stage_cli, file_hashes, load_sibling, read_inputs, sha, skip_probe, source_sites
+from aot_stage import AotProducer, bound_stage_cli, file_hashes, load_sibling, read_inputs, sha, skip_probe, source_sites
 
 input_identity = load_sibling(__file__, 'instrument_input_identity')
 
@@ -1218,16 +1218,18 @@ def input_binding(inputs, elf, *, profile=None):
             'source_identity': input_identity.capture(Path(__file__).resolve().parents[1], 'ui_text')}
 
 
-def instrument(folder, output, elf, binding, *, profile=None):
+def transform(stage, elf, binding=None, *, profile=None):
     check_profile_file = profile is None
     profile = active_profile(profile)
     hooks, prompt_hooks = profile.group('ui'), profile.group('prompt')
     copies, metrics = profile.group('copy'), profile.group('metric')
-    stage = AotStage(folder, output, 'at1-ui-instrumentation.json')
+    actual = input_binding(stage.inputs, elf, profile=profile)
+    if binding is None:
+        binding = actual
     input_identity.require_current(binding)
     exact_keys(binding, ('format', 'elf_sha256', 'profile_id', 'profile_sha256', 'files', 'source_identity'),
                'UI generated input binding (regenerate pre-profile snapshots)')
-    if binding != input_binding(stage.inputs, elf, profile=profile):
+    if binding != actual:
         raise ValueError('UI generated source binding drift')
     files = stage.inputs
     sources = {n: b.decode('utf-8') for n, b in files.items() if n.endswith('.cpp')}
@@ -1392,6 +1394,9 @@ def instrument(folder, output, elf, binding, *, profile=None):
     if check_profile_file and load_profile().profile_sha256 != profile.profile_sha256:
         raise ValueError('UI source profile changed during instrumentation')
     return stage.publish(transformed, receipt)
+
+
+instrument = AotProducer('at1-ui-instrumentation.json', transform, sidecar='input')
 
 
 def main():

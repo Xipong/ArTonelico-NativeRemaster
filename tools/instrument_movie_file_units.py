@@ -5,7 +5,7 @@ from pathlib import Path
 import re
 
 from native_sources import DISC_READ_NATIVE_SOURCES, DISC_READ_RUNTIME_ADAPTERS
-from aot_stage import AotStage, ELF_SHA256, plain_path, retail_elf_binding, retire_dispatch_entries, sha as digest
+from aot_stage import AotProducer, ELF_SHA256, plain_path, retail_elf_binding, retire_dispatch_entries, sha as digest
 
 
 UNIT = 'unit_00AC.cpp'
@@ -146,8 +146,7 @@ def binding_sources(project, runtime=None):
     return result
 
 
-def instrument(folder, output, elf, *, runtime=None):
-    stage = AotStage(folder, output, RECEIPT)
+def transform(stage, elf, *, runtime=None):
     authenticate_elf(plain_path(elf).read_bytes())
     files = stage.inputs
     result = {**files,
@@ -157,3 +156,6 @@ def instrument(folder, output, elf, *, runtime=None):
               CATALOG_UNIT: translate_catalog(files[CATALOG_UNIT])}
     return stage.publish_native(result, format_name='at1-movie-file-aot-output-v1', elf_sha256=ELF_SHA256,
                                 producer=__file__, module_sources=binding_sources(Path(__file__).resolve().parents[1], runtime))
+
+
+instrument = AotProducer(RECEIPT, transform)

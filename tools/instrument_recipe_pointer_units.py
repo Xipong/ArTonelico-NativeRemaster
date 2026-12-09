@@ -9,7 +9,7 @@ import argparse
 import json
 from pathlib import Path
 from aot_stage import (
-    AotStage, ELF_SHA256, file_hashes, load_sibling, plain_path, replace_once,
+    AotProducer, ELF_SHA256, file_hashes, load_sibling, plain_path, replace_once,
     retail_elf_binding, sha, source_block,
 )
 import instrument_pointer_units as pointer
@@ -140,8 +140,7 @@ def desktop_selector_original(current):
     return desktop_original('unit_0007.cpp', current)
 
 
-def instrument(folder, output, elf, *, desktop_modal=False):
-    stage = AotStage(folder, output, RECEIPT)
+def transform(stage, elf, *, desktop_modal=False):
     files = stage.inputs
     if any(b'at1_recipe_pointer' in b for n, b in files.items() if n.endswith('.cpp')):
         raise ValueError('already recipe-instrumented')
@@ -168,6 +167,9 @@ def instrument(folder, output, elf, *, desktop_modal=False):
             if method == 'shop_quantity':
                 receipt['hooks'].append('READ original numeric pressed operands x6')
     return stage.publish(transformed, receipt)
+
+
+instrument = AotProducer(RECEIPT, transform)
 
 
 if __name__ == '__main__':

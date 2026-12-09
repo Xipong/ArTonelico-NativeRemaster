@@ -12,7 +12,7 @@ import json
 from pathlib import Path
 import re
 import struct
-from aot_stage import AotStage, ELF_SHA256, file_hashes, plain_path, sha
+from aot_stage import AotProducer, ELF_SHA256, file_hashes, plain_path, sha
 
 UNIT_SHA256 = {
     'unit_000D.cpp':'014759f42a844b1411b339f67d662afd51b8edc9cee649ff7a67ae793d24497e',
@@ -148,8 +148,7 @@ def retire_backdrop_transfers(files):
     files['unit_000D.cpp'] = retire(transfers, 0x134d30, 0x13520c).encode()
 
 
-def instrument(folder, output, elf):
-    stage = AotStage(folder, output, RECEIPT)
+def transform(stage, elf):
     data = plain_path(elf).read_bytes()
     if len(data) != 9974324 or sha(data) != ELF_SHA256:
         raise ValueError('unsupported actual ELF')
@@ -173,6 +172,9 @@ def instrument(folder, output, elf):
                'output': stage.output_hashes(result, before),
                'desktop_modal': True, 'keyboard_only': True, 'native_actions_replaced': False}
     return stage.publish(result, receipt)
+
+
+instrument = AotProducer(RECEIPT, transform)
 
 
 def main():

@@ -614,9 +614,10 @@ class ExportTests(unittest.TestCase):
         self.assertEqual(result['provenance']['personalized_ini_keys'], ['textures'])
         self.assertTrue(port.verify_archive(self.destination)['membership_crc_sha256_verified'])
 
-    def test_source_retains_renderer_crate_without_compiler_outputs(self):
+    def test_source_retains_render_and_settings_dependencies_without_compiler_outputs(self):
         crate = 'upstream/runtime/engine/vulkan/'
         names = [crate + path for path in ('Cargo.toml', 'Cargo.lock', 'build.rs', 'include/at1/vulkan.h', 'src/lib.rs')]
+        names += ['upstream/runtime/runtime/src/render/gpu/visual_publication.hpp']
         expected = {name: (PROJECT / name).read_bytes() for name in (*names, *port.RENDERER_DECLARATION_LICENSES)}
         for name, data in expected.items():
             if name.startswith('upstream/runtime/'):
@@ -632,6 +633,10 @@ class ExportTests(unittest.TestCase):
             for name, data in expected.items():
                 self.assertEqual(archive.read(name), data)
             self.assertNotIn(excluded, archive.namelist())
+            settings = 'native/at1_settings_types.hpp'
+            self.assertEqual(archive.read(settings), (PROJECT / settings).read_bytes())
+            manifest = json.loads(archive.read('package-manifest.json'))
+            self.assertEqual(manifest['provenance']['canonical_native_sources'][settings], port.digest(PROJECT / settings))
 
     def test_source_retains_vendored_license_and_notice_files(self):
         # Retain third-party notices with non-source suffixes.

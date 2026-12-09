@@ -2,7 +2,7 @@
 """Replace the retail movie upload author with owned native image publications."""
 from pathlib import Path
 
-from aot_stage import (AotStage, bound_stage_cli, file_hashes, plain_path, read_inputs,
+from aot_stage import (AotProducer, bound_stage_cli, file_hashes, plain_path, read_inputs,
                        retail_elf_binding, retired_labels, sha, source_block_with_newline as _body)
 
 UNIT = 'unit_0013.cpp'
@@ -95,13 +95,12 @@ def snapshot(folder, elf):
     return _compose(read_inputs(folder), plain_path(elf).read_bytes())[0]
 
 
-def instrument(folder, output, elf, binding):
-    stage = AotStage(folder, output, RECEIPT_NAME)
+def transform(stage, elf, binding=None):
     elf = plain_path(elf)
     files = stage.inputs
     data = elf.read_bytes()
     actual, unit = _compose(files, data)
-    if actual != binding:
+    if binding is not None and actual != binding:
         raise ValueError('FMV source/generated input hash binding drift')
     transformed = {**files, UNIT: unit}
     receipt = {'format': 'at1-fmv-unit-output-v1', 'input': actual,
@@ -110,6 +109,9 @@ def instrument(folder, output, elf, binding):
     if data != elf.read_bytes():
         raise ValueError('FMV input changed during bound copy')
     return stage.publish(transformed, receipt)
+
+
+instrument = AotProducer(RECEIPT_NAME, transform, sidecar='input')
 
 
 def main():

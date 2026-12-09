@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 @pytest.mark.parametrize('role,predecessor', [
     ('ui_text', 'battle_pointer'),
     ('name_text', 'ui_text'),
-    ('texture_label', 'audio'),
+    ('texture_label', 'authored_effect'),
 ])
 def test_actual_snapshot_apply_rejects_changed_sources_and_preserves_aot(tmp_path, role, predecessor):
     stage_root = os.environ.get('AT1_SNAPSHOT_STAGES')

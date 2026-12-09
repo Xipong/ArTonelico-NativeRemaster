@@ -36,7 +36,7 @@ from instrument_vram_retirement_units import RETIRED as VRAM_RANGES
 from instrument_texture_lifecycle_units import RETIRED as PLACEMENT_RANGES
 from instrument_texture_residency_units import FIRST as EVICTION_FIRST, LAST as EVICTION_LAST
 from instrument_retired_graphics_units import FONT_RANGES, MATERIAL_RANGES
-from aot_stage import AotStage, ELF_SHA256, file_hashes, plain_path, require_retail_elf, sha
+from aot_stage import AotProducer, ELF_SHA256, file_hashes, plain_path, require_retail_elf, sha
 
 RECEIPT='at1-screen-instrumentation.json'
 PREDECESSOR='at1-texture-label-instrumentation.json'
@@ -119,8 +119,7 @@ def validate_retired_calls(files):
                 raise ValueError(f'retired {family} still has a source caller: {name}:{pc:#x}')
 
 
-def instrument(folder,output,elf):
-    stage = AotStage(folder, output, RECEIPT)
+def transform(stage, elf):
     data = require_retail_elf(plain_path(elf).read_bytes())
     files = stage.inputs
     if PREDECESSOR not in files:raise ValueError('native screen predecessor missing or stage already applied')
@@ -148,6 +147,9 @@ def instrument(folder,output,elf):
             'module_sources':module_sources(project),
             'files':stage.output_hashes(results, before)}
     return stage.publish(results, record)
+
+
+instrument = AotProducer(RECEIPT, transform)
 
 
 def main():

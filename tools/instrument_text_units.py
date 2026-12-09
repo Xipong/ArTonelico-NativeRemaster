@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 import re
 from compile_native_text_overlay import exact_keys
-from aot_stage import (AotStage, ELF_SHA256, bound_stage_cli, file_hashes, read_inputs,
+from aot_stage import (AotProducer, ELF_SHA256, bound_stage_cli, file_hashes, read_inputs,
                        require_retail_elf, retail_elf_binding, sha, skip_probe, source_sites)
 
 HOOKS = {
@@ -76,10 +76,12 @@ def input_binding(inputs, elf):
     return {'format': 'at1-text-unit-input-v1', 'elf_sha256': ELF_SHA256, 'files': file_hashes(inputs)}
 
 
-def instrument(folder, output, elf, binding):
-    stage = AotStage(folder, output, 'at1-text-instrumentation.json')
+def transform(stage, elf, binding=None):
+    actual = input_binding(stage.inputs, elf)
+    if binding is None:
+        binding = actual
     exact_keys(binding, ('format', 'elf_sha256', 'files'), 'generated input binding')
-    if binding != input_binding(stage.inputs, elf):
+    if binding != actual:
         raise ValueError('source/generated input hash binding drift')
     files = stage.inputs
     texts = {name: data.decode('utf-8') for name, data in files.items() if name.endswith('.cpp')}
@@ -119,6 +121,9 @@ def instrument(folder, output, elf, binding):
                'hooks': {f'{pc:08X}': name for pc, name in sorted(targets.items())},
                'files': stage.output_hashes(transformed, binding['files'])}
     return stage.publish(transformed, receipt)
+
+
+instrument = AotProducer('at1-text-instrumentation.json', transform, sidecar='input')
 
 
 def main():

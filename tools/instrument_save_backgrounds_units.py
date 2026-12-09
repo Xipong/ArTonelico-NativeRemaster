@@ -8,7 +8,7 @@ from pathlib import Path
 import struct
 
 import instrument_menu_keyboard_units as menu
-from aot_stage import (AotStage, ELF_SHA256, ELF_SIZE, file_hashes, plain_path,
+from aot_stage import (AotProducer, ELF_SHA256, ELF_SIZE, file_hashes, plain_path,
                        retail_elf_binding, sha)
 
 UNIT = 'unit_000D.cpp'
@@ -80,8 +80,7 @@ def authenticate_predecessor(files):
     return {'receipt': sha(files[menu.RECEIPT]), 'unit': prior['output'][UNIT]}
 
 
-def instrument(folder, output, elf):
-    stage = AotStage(folder, output, RECEIPT)
+def transform(stage, elf):
     source = authenticate_elf(elf)
     files = stage.inputs
     if UNIT not in files:
@@ -98,6 +97,9 @@ def instrument(folder, output, elf):
                'module_sources': {HEADER: sha(plain_path(project/HEADER).read_bytes())},
                'hooks': {f'{SITE:08x}': UNIT}}
     return stage.publish(result, receipt)
+
+
+instrument = AotProducer(RECEIPT, transform)
 
 
 def main():

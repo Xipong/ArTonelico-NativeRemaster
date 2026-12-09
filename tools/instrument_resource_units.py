@@ -28,7 +28,7 @@ import instrument_battle_initiative as battle_initiative
 import instrument_battle_admission as battle_admission
 import instrument_battle_effect_identity as battle_effect_identity
 import instrument_field_movement as field_movement
-from aot_stage import AotStage, load_binding, plain_path, read_inputs, retire_dispatch_entries, sha, source_sites
+from aot_stage import AotProducer, load_binding, plain_path, read_inputs, retire_dispatch_entries, sha, source_sites
 
 PROFILE = profiles.load_profile()
 LOADER = PROFILE['loader']
@@ -866,8 +866,7 @@ L_0010243C:
     return replace_bound_span(text, '0000', 0x102298, 0x1024f0, body, *entries)
 
 
-def instrument(folder, output, elf, binding=None, *, runtime=None):
-    stage = AotStage(folder, output, RECEIPT)
+def transform(stage, elf, binding=None, *, runtime=None):
     files = stage.inputs
     project=Path(__file__).resolve().parents[1]
     adapter_sources = profiles.adapter_sources(project, runtime)
@@ -984,6 +983,9 @@ def instrument(folder, output, elf, binding=None, *, runtime=None):
     if plain_path(elf).read_bytes() != data:
         raise ValueError('resource ELF changed during instrumentation')
     return stage.publish(transformed, receipt)
+
+
+instrument = AotProducer(RECEIPT, transform, sidecar='input')
 
 
 def main():

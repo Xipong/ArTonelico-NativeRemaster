@@ -92,8 +92,8 @@ def composed():
         for mode, module in modules.items():
             destination = obj/('composition-'+mode)
             if mode in ('fmv', 'authored_effect'):
-                # Exercise the real snapshot/apply entrypoint shared by Windows
-                # build and CI; retain the receipt as the successor will see it.
+                # Exercise the standalone snapshot/apply boundary of the same
+                # producer; retain the receipt as the successor will see it.
                 binding_path = obj/(mode+'-hooks-binding.json')
                 cli = [sys.executable, str(build.hook_script(mode))]
                 args = ['--input', str(stage), '--elf', str(elf), '--binding', str(binding_path)]
@@ -107,8 +107,8 @@ def composed():
             else:
                 options = {'desktop_modal': True} if mode in ('pointer', 'recipe_pointer') else {}
                 receipt = module.instrument(stage, destination, elf, **options)
-            # Mirror the production driver: API helpers may also write their
-            # own receipt name, while the build owns one stable artifact name.
+            # The standalone adapter must publish the same stable receipt as
+            # the in-memory production chain.
             receipt_path = destination / dict(build.NATIVE_TRANSFORMS)[mode]
             if receipt_path.exists():
                 assert json.loads(receipt_path.read_text()) == receipt
@@ -245,7 +245,7 @@ def event_readiness_slice(final, output):
                        f'    throw std::runtime_error("omitted fallthrough {hi:08X}");\n'))
     body = ''.join(pieces)
     desktop = ('ps2::at1_desktop_pointer::session().before_instruction(c, 0x00195D74u, '
-               'std::span<const std::uint8_t>(ps2::PS2_RAM, ps2::kRamSize));')
+               'ps2::guest_source_ram());')
     assert body.count(desktop) == 1
     body = body.replace(desktop, '++desktop_boundaries;')  # No input/presentation state in this fixture.
     labels = set(re.findall(r'^(L_[0-9A-F]+):', body, re.M))

@@ -7,6 +7,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import time
+import zipfile
 
 import pytest
 
@@ -155,58 +156,113 @@ def test_raw_translation_failure_cannot_publish_partial_cache(tmp_path):
     assert not (cache / 'receipt.json').exists()
 
 
-def test_full_native_chain_restores_final_bytes_and_sidecars_without_intermediate_trees(tmp_path):
+@pytest.fixture
+def native_chain(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(ROOT / 'tools'))
+    import build_windows as build
+    from aot_stage import AotProducer, file_hashes, sha
+
     project, runtime, raw, cache = (tmp_path / name for name in ('project', 'runtime', 'raw', 'cache'))
     for path in (project, runtime, raw):
         path.mkdir()
-    module = project / 'native' / 'source.hpp'
-    module.parent.mkdir()
-    module.write_bytes(b'current adapter')
+    native = project / 'native'
+    native.mkdir()
+    for mode in ('one', 'two'):
+        (native / (mode + '.hpp')).write_bytes(mode.encode())
     elf = tmp_path / 'boot.elf'
     elf.write_bytes(b'retail')
     (raw / 'untouched.cpp').write_bytes(b'unchanged')
     (raw / 'edited.cpp').write_bytes(b'before')
     (raw / 'deleted.cpp').write_bytes(b'removed entirely')
-    stages = [('one', 'one.json', tmp_path / 'one-binding.json'), ('two', 'two.json', None)]
-    builder = workspace.TransformCache(cache, project, runtime, elf)
+    events, fault = [], {}
+    def producer(script):
+        mode = script.stem.removeprefix('instrument_').removesuffix('_units')
+        def transform(stage, elf):
+            events.append(mode)
+            if fault.get('fail') == mode:
+                raise ValueError('controlled stage failure')
+            content = (native / (mode + '.hpp')).read_bytes()
+            files = {**stage.inputs, 'edited.cpp': content}
+            if mode == 'two':
+                del files['deleted.cpp']
+            if fault.get('receipt') == mode:
+                files['one.json'] += b' '
+            if fault.get('raw') == mode:
+                (raw / 'edited.cpp').write_bytes(b'racing edit')
+            return stage.publish(files, {
+                'input': {'files': file_hashes(stage.inputs)},
+                'module_sources': {'native/' + mode + '.hpp': sha(content)},
+                'files': file_hashes(files),
+            })
+        return AotProducer(mode + '.json', transform,
+                           sidecar='input' if mode == 'one' else None, require_header=False)
+    monkeypatch.setattr(build, 'load_native_producer', producer)
+    monkeypatch.setattr(build, 'NATIVE_TRANSFORMS', (('one', 'one.json'), ('two', 'two.json')))
+    def generate(name):
+        cached = workspace.TransformCache(cache, project, runtime, elf)
+        output = tmp_path / name
+        list(build.generate_native_sources(raw, output, elf, runtime, cached, project=project))
+        return cached, {p.name: p.read_bytes() for p in output.iterdir()}
+    return generate, events, fault, native, raw, cache
 
-    def publish(source, output, receipt, binding):
-        shutil.copytree(source, output)
-        (output / 'edited.cpp').write_text(receipt)
-        (output / receipt).write_text(json.dumps({
-            'module_sources': {'native/source.hpp': hashlib.sha256(module.read_bytes()).hexdigest()},
-        }))
-        if binding:
-            binding.write_bytes(b'verified sidecar')
-        else:
-            (output / 'deleted.cpp').unlink()
 
-    previous = raw
-    for mode, receipt, binding in stages:
-        stage = tmp_path / mode
-        builder.run(mode, previous, stage, receipt, binding,
-                    lambda: publish(previous, stage, receipt, binding))
-        previous = stage
-    builder.verify()
-    stages[0][2].unlink()
+def test_native_chain_uses_same_inventory_for_cold_warm_and_selective_miss(native_chain, tmp_path):
+    generate, events, fault, native, raw, cache = native_chain
+    cold, first = generate('cold')
+    assert events == ['one', 'two'] and not cold.hits
+    assert 'deleted.cpp' not in first
+    assert first['untouched.cpp'] == b'unchanged'
+    assert json.loads(first['one-hooks-binding.json']) == json.loads(first['one.json'])['input']
+    assert 'one-hooks-binding.json' not in json.loads(first['two.json'])['input']['files']
+    events.clear()
+    warm, second = generate('warm')
+    assert not events and warm.hits == ['one', 'two'] and first == second
+    assert not list(tmp_path.glob('at1-aot-*'))
 
-    restored = tmp_path / 'restored'
-    warm = workspace.TransformCache(cache, project, runtime, elf)
-    assert warm.restore_chain(raw, restored, stages)
-    assert warm.hits == ['one', 'two']
-    assert {p.name: p.read_bytes() for p in restored.iterdir()} == {
-        p.name: p.read_bytes() for p in previous.iterdir()}
-    assert stages[0][2].read_bytes() == b'verified sidecar'
+    (native / 'two.hpp').write_bytes(b'edited adapter')
+    partial, changed = generate('selective')
+    assert events == ['two'] and partial.hits == ['one']
+    assert changed['edited.cpp'] == b'edited adapter'
+    assert changed['one-hooks-binding.json'] == first['one-hooks-binding.json']
+    events.clear()
+    (cache / 'two.zip').write_bytes(b'partial write')
+    repaired, final = generate('repaired')
+    assert events == ['two'] and repaired.hits == ['one'] and final == changed
     assert (raw / 'edited.cpp').read_bytes() == b'before'
 
-    # Neither a changed adapter nor a corrupted delta may publish a partial hit
-    # or reserve sidecars needed by the ordinary regeneration path.
-    stages[0][2].unlink()
-    module.write_bytes(b'edited adapter')
-    miss = tmp_path / 'miss'
-    assert not workspace.TransformCache(cache, project, runtime, elf).restore_chain(raw, miss, stages)
-    assert not miss.exists() and not stages[0][2].exists()
-    module.write_bytes(b'current adapter')
-    (cache / 'two.zip').write_bytes(b'partial write')
-    assert not workspace.TransformCache(cache, project, runtime, elf).restore_chain(raw, miss, stages)
-    assert not miss.exists() and not stages[0][2].exists()
+    events.clear()
+    archive = cache / 'one.zip'
+    with zipfile.ZipFile(archive) as source:
+        members = {name: source.read(name) for name in source.namelist()}
+    assert 'binding' not in members and 'binding' not in json.loads(members['stage.json'])
+    members['delta/one.json'] += b' '
+    with zipfile.ZipFile(archive, 'w') as destination:
+        for name, body in members.items():
+            destination.writestr(name, body)
+    rebound, verified = generate('rebound')
+    assert events == ['one'] and rebound.hits == ['two'] and verified == changed
+
+    events.clear()
+    with zipfile.ZipFile(archive) as source:
+        members = {name: source.read(name) for name in source.namelist()}
+    metadata = json.loads(members['stage.json'])
+    metadata['files']['unbound.cpp'] = None
+    members['stage.json'] = json.dumps(metadata).encode()
+    with zipfile.ZipFile(archive, 'w') as destination:
+        for name, body in members.items():
+            destination.writestr(name, body)
+    malformed, verified = generate('malformed')
+    assert events == ['one'] and malformed.hits == ['two'] and verified == changed
+
+
+@pytest.mark.parametrize('fault_name,message', [('fail', 'controlled stage failure'),
+                                               ('receipt', 'producer receipt changed in a successor'),
+                                               ('raw', 'generated input changed during translation')])
+def test_failed_chain_publishes_neither_final_tree_nor_pending_cache(native_chain, tmp_path, fault_name, message):
+    generate, events, fault, native, raw, cache = native_chain
+    fault[fault_name] = 'two'
+    with pytest.raises(ValueError, match=message):
+        generate('failed')
+    assert events == ['one', 'two']
+    assert not (tmp_path / 'failed').exists()
+    assert not list(cache.glob('*.zip'))

@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 import re
 
-from aot_stage import AotStage, ELF_SHA256, plain_path, retail_elf_binding, retire_dispatch_entries, sha as digest
+from aot_stage import AotProducer, ELF_SHA256, plain_path, retail_elf_binding, retire_dispatch_entries, sha as digest
 
 
 RECEIPT = 'at1-controller-instrumentation.json'
@@ -132,8 +132,7 @@ def translate_unit(unit, source):
     return '#include "at1_native_controller.hpp"\n' + retire_dispatch_entries(source, unit, retired)
 
 
-def instrument(folder, output, elf, *, runtime=None):
-    stage = AotStage(folder, output, RECEIPT)
+def transform(stage, elf, *, runtime=None):
     authenticate_elf(plain_path(elf).read_bytes())
     files = stage.inputs
     result = dict(files)
@@ -142,3 +141,6 @@ def instrument(folder, output, elf, *, runtime=None):
         result[name] = translate_unit(unit, files[name].decode()).encode()
     return stage.publish_native(result, format_name=FORMAT, elf_sha256=ELF_SHA256,
                                 producer=__file__, module_sources=binding_sources(Path(__file__).resolve().parents[1]))
+
+
+instrument = AotProducer(RECEIPT, transform)

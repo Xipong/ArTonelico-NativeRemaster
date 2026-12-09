@@ -11,7 +11,7 @@ import argparse
 import json
 import re
 from pathlib import Path
-from aot_stage import AotStage, ELF_SHA256, file_hashes, plain_path, retail_elf_binding, sha
+from aot_stage import AotProducer, ELF_SHA256, file_hashes, plain_path, retail_elf_binding, sha
 
 UNIT_SHA256 = {
     'unit_000F.cpp': '1906c1a609a5072574c26a225e2b30d93f13a4026809f4ebe65bd25c52229e85',
@@ -134,8 +134,7 @@ def predecessor(name, current):
     return raw
 
 
-def instrument(folder, output, elf):
-    stage = AotStage(folder, output, RECEIPT)
+def transform(stage, elf):
     files = stage.inputs
     if any(b'at1_dialogue_pointer' in b for n,b in files.items() if n.endswith('.cpp')):
         raise ValueError('already dialogue-instrumented')
@@ -155,6 +154,9 @@ def instrument(folder, output, elf):
                           ('at1_dialogue_pointer.hpp', 'at1_dialogue_pointer.cpp',
                            'at1_guest_source_ram.hpp', 'at1_source_ram_view.hpp')}}
     return stage.publish(transformed, receipt)
+
+
+instrument = AotProducer(RECEIPT, transform)
 
 
 if __name__ == '__main__':

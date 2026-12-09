@@ -22,7 +22,7 @@ sha = _stage.sha
 plain_path = _stage.plain_path
 read_inputs = _stage.read_inputs
 load_binding = _stage.load_binding
-AotStage = _stage.AotStage
+AotProducer = _stage.AotProducer
 
 ELF_SHA256 = _stage.ELF_SHA256
 ELF_SIZE = _stage.ELF_SIZE
@@ -830,10 +830,12 @@ def snapshot(folder, elf):
     return input_binding(read_inputs(folder), elf)
 
 
-def instrument(folder, output, elf, binding):
-    stage = AotStage(folder, output, RECEIPT_NAME)
+def transform(stage, elf, binding=None):
     files = stage.inputs
-    if binding != input_binding(files, elf):
+    actual = input_binding(files, elf)
+    if binding is None:
+        binding = actual
+    if binding != actual:
         raise ValueError('source/generated input hash binding drift')
     transformed = dict(files)
     owner = 'unit_0090.cpp'
@@ -860,6 +862,9 @@ def instrument(folder, output, elf, binding):
                'adapter_sources': {name: sha((project / name).read_bytes()) for name in ADAPTER_SOURCES},
                'hooks': binding['hooks'], 'files': stage.output_hashes(transformed, binding['files'])}
     return stage.publish(transformed, receipt)
+
+
+instrument = AotProducer(RECEIPT_NAME, transform, sidecar='input')
 
 
 def main():

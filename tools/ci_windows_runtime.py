@@ -196,11 +196,9 @@ def compile_and_package(src, work, out, elf, head, sdk, workspace, jobs, timings
     stage_cache = (helpers.TransformCache(workspace.root/'native-stages', src, runtime_source, elf)
                    if cache.get('enabled', True) and NATIVE_TRANSFORMS else None)
     for _, _, current, _, _ in generate_native_sources(
-            current, work / 'generated', elf, runtime_source,
-            lambda stage: work / (stage + '.json'), lambda command: run(*command), stage_cache):
+            current, work / 'generated', elf, runtime_source, stage_cache):
         pass
     if stage_cache is not None:
-        stage_cache.verify()
         cache['native_stage_hits'] = stage_cache.hits
     instrumentation={stage:{'script_sha256':digest(src/f'tools/instrument_{stage}_units.py'),
                             'receipt_sha256':digest(current/receipt_name)}
