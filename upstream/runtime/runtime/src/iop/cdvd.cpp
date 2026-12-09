@@ -27,15 +27,6 @@ namespace kernel {
 
 namespace {
 
-// More sectors than fit in the IOP's 2 MiB are cut to 2 MiB: the memory is mirrored, so more would only write over the same bytes
-// again, and a bad count must not ask the host for a buffer of up to 8 TB.
-std::uint32_t iop_sectors(const char *what, std::uint32_t dst, std::uint32_t sectors) {
-    constexpr std::uint32_t kMost = kRamSize / disc::kSector;
-    if (sectors <= kMost) return sectors;
-    bad_span(what, dst, std::uint64_t{sectors} * disc::kSector, "cut to 2 MiB");
-    return kMost;
-}
-
 struct CdState {
     bool busy = false;
     std::uint32_t callback = 0;
@@ -166,23 +157,34 @@ std::uint64_t read_cycles(std::uint32_t sectors) {
     return usec_to_cycles(400) + static_cast<std::uint64_t>(sectors) * usec_to_cycles(250);
 }
 
-// The drive's clock as the S command 0x08 answers it (ps2sdk sceCdCLOCK): status 0 (read fine), second, minute, hour, 0, day, month,
-// year, each a BCD byte, in Japan time (UTC+9) as the console's clock chip keeps it. Month is written without its top bit. The whole date
-// is shifted to Japan time, not only the hour: from 15:00 to 24:00 UTC the day there is already the next one (GTA III's save of
-// 2026-10-29 19:01 UTC was stamped 10-29 04:01 instead of 10-30 04:01).
-void write_clock(std::uint32_t p) {
-    const std::time_t t = static_cast<std::time_t>(rtc_seconds() + 9 * 3600);
-    const std::tm *tm = std::gmtime(&t);
-    write8(p + 0, 0);
-    write8(p + 1, bcd(tm->tm_sec));
-    write8(p + 2, bcd(tm->tm_min));
-    write8(p + 3, bcd(tm->tm_hour));
-    write8(p + 4, 0);
-    write8(p + 5, bcd(tm->tm_mday));
-    write8(p + 6, bcd(tm->tm_mon + 1));
-    write8(p + 7, bcd(tm->tm_year % 100));
+
 }
 
+// More sectors than fit in the IOP's 2 MiB are cut to 2 MiB: the memory is mirrored, so more would only write over the same bytes
+// again, and a bad count must not ask the host for a buffer of up to 8 TB.
+std::uint32_t iop_disc_sector_count(const char *what, std::uint32_t dst, std::uint32_t sectors) {
+    constexpr std::uint32_t kMost = kRamSize / disc::kSector;
+    if (sectors <= kMost) return sectors;
+    bad_span(what, dst, std::uint64_t{sectors} * disc::kSector, "cut to 2 MiB");
+    return kMost;
+}
+
+// Both RPCs expose the complete console calendar in JST, including day rollover.
+std::array<std::uint8_t, 8> disc_clock() {
+    const auto now=static_cast<std::time_t>(rtc_seconds() + 9 * 3600);
+    std::tm date{};
+#ifdef _WIN32
+    if (gmtime_s(&date, &now)) return {};
+#else
+    if (!gmtime_r(&now, &date)) return {};
+#endif
+    return {0, bcd(date.tm_sec), bcd(date.tm_min), bcd(date.tm_hour), 0,
+            bcd(date.tm_mday), bcd(date.tm_mon + 1), bcd(date.tm_year % 100)};
+}
+
+void complete_iop_disc_read(const Job &job) {
+    if (auto data=await_disc_read(job)) publish_read(job.c,data.get(),std::size_t(job.b)*disc::kSector);
+    else read_disc_to_iop(job.a,job.b,job.c);
 }
 
 void stage_disc_read(const Job &job) { g_read_ahead.begin(job); }
@@ -205,7 +207,7 @@ namespace {
 
 bool start_read(std::uint32_t lsn, std::uint32_t sectors, std::uint32_t buffer) {
     if (g_cd.busy) return false;
-    sectors = iop_sectors("sceCdRead", buffer, sectors);
+    sectors = iop_disc_sector_count("sceCdRead", buffer, sectors);
     g_cd.busy = true;
     g_cd.error = 0;
     const Job job{kJobCdRead, lsn, sectors, buffer};
@@ -220,8 +222,7 @@ void install_cdvd() {
     g_read_ahead.reset();
     g_cd = CdState{};
     register_job(kJobCdRead, [](const Job &j) {
-        if (auto data=await_disc_read(j)) publish_read(j.c,data.get(),std::size_t(j.b)*disc::kSector);
-        else read_disc_to_iop(j.a,j.b,j.c);
+        complete_iop_disc_read(j);
         finish_read();
     });
     def("cdvdman", 4, "sceCdInit", [](Cpu &c) { c.r[2] = 1; });
@@ -260,7 +261,9 @@ void install_cdvd() {
         c.r[2] = 1;
     });
     def("cdvdman", 24, "sceCdReadClock", [](Cpu &c) {
-        write_clock(arg(c, 0));
+        const auto clock=disc_clock();
+        auto address=arg(c, 0);
+        for (auto byte:clock) write8(address++, byte);
         c.r[2] = 1;
     });
     // sceCdSC(code, param) is cdvdman's back door for the other IOP modules of the disc system (cdvdstm, cdvdfsv, mcman, a game's own):

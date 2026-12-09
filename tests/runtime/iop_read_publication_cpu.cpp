@@ -35,7 +35,7 @@ std::map<std::uint32_t, ps2::sif::HleServer> servers;
 std::vector<Scheduled> scheduled;
 std::vector<Store> routed;
 std::vector<std::uint8_t> before_read, expected;
-std::uint64_t clock = 10000, stores = 0, last_offset = 0;
+std::uint64_t clock = 10000, rtc = 0, stores = 0, last_offset = 0;
 std::size_t last_size = 0;
 unsigned checks = 0, reads = 0, callbacks = 0, completions = 0, wakes = 0, switches = 0, blocks = 0;
 bool fail = false, short_read = false, have_thread = false;
@@ -106,7 +106,7 @@ std::vector<std::uint8_t> saved(bool fsv) {
 }
 namespace ps2 {
 alignas(64) std::uint8_t g_ram[kRamSize];
-std::uint64_t rtc_seconds() { return 0; }
+std::uint64_t rtc_seconds() { return fixture::rtc; }
 }
 namespace ps2::at1_movie_file {
 disc::NativeFile source_file(std::uint32_t slot,const std::string &name,std::uint32_t first_sector) {
@@ -214,6 +214,26 @@ void complete_call(std::uint32_t id) {
 }
 }
 namespace fixture {
+void disc_clock_reply() {
+    clear(); k::install_cdvd(); k::install_cdvdfsv();
+    rtc=1798744862; // 2026-12-31 19:21:02 UTC -> 2027-01-01 04:21:02 JST
+    constexpr auto mask=ps2::kRamSize-1;
+    constexpr auto ret=0x80000000u | (mask-1);
+    constexpr std::array<std::uint8_t,12> expected{1,0,0,0,0,0x02,0x21,0x04,0,0x01,0x01,0x27};
+
+    check(call("cdvdman",24,{0x100u}).r[2]==1 &&
+          std::equal(expected.begin()+4,expected.end(),iop::g_ram+0x100),
+          "IOP clock encodes the JST calendar rollover and BCD fields");
+    for (auto size:{std::size_t(7),expected.size()}) {
+        for (unsigned i=0;i<expected.size()+1;++i) ps2::g_ram[(ret+i)&mask]=0xA5;
+        check(servers.at(0x80000593u)(1,0,0,ret,size),"EE clock replies synchronously");
+        for (unsigned i=0;i<expected.size()+1;++i)
+            check(ps2::g_ram[(ret+i)&mask]==(i<size?expected[i]:0xA5),
+                  "EE clock reply wraps through physical RAM and honors its buffer extent");
+    }
+    rtc=0;
+}
+
 void file_search_observation() {
     clear();k::install_cdvdfsv();
     constexpr auto mask=ps2::kRamSize-1;
@@ -602,7 +622,7 @@ void named_movie_io() {
 int main(int argc, char **argv) {
     try {
         fixture::boundaries(); fixture::ioman(); fixture::asynchronous(false); fixture::asynchronous(true);
-        fixture::file_search_observation();
+        fixture::disc_clock_reply(); fixture::file_search_observation();
         fixture::ee_cache_publication();
         fixture::overlapping_jobs();
         fixture::host_overlap(argc>1 && std::string_view(argv[1])=="remount",argc>2?argv[2]:"cdvd");

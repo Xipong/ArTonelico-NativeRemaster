@@ -98,7 +98,7 @@ void complete_call(std::uint32_t id) {
 }
 namespace fixture {
 void prepare(const std::string &consumer, const std::vector<std::uint8_t> &source, bool clipped, bool watched) {
-    ee = consumer == "ee";
+    ee = consumer == "ee" || consumer == "stream";
     destination = ee ? (clipped ? ps2::kRamSize - 17 : 0x180000) : iop::kRamSize - 17;
     requested = clipped ? ps2::disc::kSector : 160 * ps2::disc::kSector;
     std::fill_n(ps2::g_ram, ps2::kRamSize, 0xa5);
@@ -112,14 +112,24 @@ void prepare(const std::string &consumer, const std::vector<std::uint8_t> &sourc
     before.resize(memory_size()); expected.resize(memory_size());
     // Include worker allocations, which can happen before the scheduled job.
     measuring = true;
-    if (consumer == "stream") {
-        check(call("cdvdman", 59, {31, 0, 0, 0}).r[2] == 1, "stream starts at original sector");
-    } else if (consumer == "cdvd") {
+    if (consumer == "cdvd") {
         check(call("cdvdman", 6, {31, requested / ps2::disc::kSector, destination, 0}).r[2] == 1, "original CDVD admission");
     } else if (consumer != "ioman") {
-        const std::uint32_t args[4] = {31, requested / ps2::disc::kSector, destination, 0};
+        const bool streaming = consumer == "stream";
+        const auto method = streaming ? 9u : ee ? 1u : 0x0du;
+        const auto &rpc = servers.at(0x80000595u);
+        std::uint32_t args[4] = {31, requested / ps2::disc::kSector, destination, 0};
+        if (streaming) {
+            args[3] = 1;
+            std::memcpy(ps2::g_ram + 0x100, args, sizeof args);
+            check(rpc(method, 0x100, sizeof args, 0x200, 4) && ps2::ld32(0x200) == 1,
+                  "EE stream starts at the requested sector");
+            args[3] = 2;
+        }
         std::memcpy(ps2::g_ram + 0x100, args, sizeof args);
-        check(!servers.at(0x80000595u)(ee ? 0x01 : 0x0d, 0x100, sizeof args, 0x200, 4), "RPC remains pending");
+        check(!rpc(method, 0x100, sizeof args, 0x200, 4), "RPC remains pending");
+        if (streaming)
+            check(ps2::ld32(0x200) == args[1], "the EE stream reports the scheduled sector count");
     }
     std::copy_n(memory(), memory_size(), before.begin());
     std::copy(before.begin(), before.end(), expected.begin());
@@ -131,8 +141,6 @@ void prepare(const std::string &consumer, const std::vector<std::uint8_t> &sourc
 void execute(const std::string &consumer) {
     if (consumer == "ioman")
         check(call("ioman", 6, {static_cast<std::uint32_t>(descriptor), destination, requested, 0}).r[2] == requested, "original file return count");
-    else if (consumer == "stream")
-        check(call("cdvdman", 57, {requested / ps2::disc::kSector, destination, 0, 0}).r[2] == requested / ps2::disc::kSector, "original stream return sectors");
     else {
         check(scheduled.size() == 1, "one original scheduled read");
         const auto job = scheduled.front(); jobs.at(job.kind)(job);
@@ -171,7 +179,7 @@ void run(const std::string &consumer, const std::string &mode, const std::filesy
     } else check(!threw, "successful transfer");
     check(std::equal(expected.begin(), expected.end(), memory()), "all bytes and untouched RAM match original route");
     if (consumer == "ioman") check(iop::io::seek(descriptor, 0, 1) == requested, "fd advances exactly once");
-    check(completions == ((consumer == "fsv" || consumer == "ee") ? 1u : 0u), "original completion count");
+    check(completions == ((consumer == "fsv" || ee) ? 1u : 0u), "original completion count");
     if (mode == "native") check(largest == requested, "component transfer stages one exact request");
     if (mode == "watched") check(stores == requested && largest >= requested, "watched IOP spans retain original staging/byte dispatch");
     std::cout << "{\"case\":\"" << consumer << '-' << mode << "\",\"checks\":" << checks

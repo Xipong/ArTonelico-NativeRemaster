@@ -2,6 +2,7 @@
 
 #include "iop.hpp"
 
+#include <array>
 #include <cstdint>
 #include <functional>
 #include <map>
@@ -90,6 +91,9 @@ void stage_disc_read(const Job &job);
 void stage_disc_read(const Job &job, disc::NativeRead source);
 void discard_disc_read(const Job &job);
 std::unique_ptr<std::uint8_t[]> await_disc_read(const Job &job);
+std::uint32_t iop_disc_sector_count(const char *what, std::uint32_t dst, std::uint32_t count);
+void complete_iop_disc_read(const Job &job);
+std::array<std::uint8_t, 8> disc_clock();
 void set_disc_error(std::uint32_t error);
 std::uint32_t disc_error();
 

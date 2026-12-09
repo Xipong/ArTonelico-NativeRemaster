@@ -44,7 +44,7 @@ def test_production_consumer_transfers(executable, payload, consumer, mode):
         assert report['largest_allocation'] == report['requested_bytes']
 
 
-@pytest.mark.parametrize('consumer', ['ioman', 'cdvd', 'stream', 'fsv'])
+@pytest.mark.parametrize('consumer', ['ioman', 'cdvd', 'fsv'])
 def test_watched_iop_spans_keep_byte_dispatch(executable, payload, consumer):
     run(executable, payload, consumer, 'watched')
 
