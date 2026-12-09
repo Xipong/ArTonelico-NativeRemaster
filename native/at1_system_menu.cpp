@@ -482,7 +482,7 @@ bool child_chrome_at(std::uint32_t h,unsigned slot,Plate p,bool arrow) {
     return chrome_descriptor_valid(sprite,arrow_left) && read<std::uint16_t>(sprite+10)==p.width &&
         read<std::uint16_t>(sprite+12)==p.height;
 }
-constexpr int presented_x24(std::int64_t x24,bool wide,float x_scale=::at1::ui_coordinates::source::source_x_scale()) {
+constexpr int presented_x24(std::int64_t x24,bool wide,float x_scale=::at1::camera::active_x_scale()) {
     // Map only the hit edge in fixed96, not the size of the authored widget.
     return int(wide ? ::at1::ui_coordinates::source::wide_numerator(x24,320*24,x_scale) : 4*x24);
 }

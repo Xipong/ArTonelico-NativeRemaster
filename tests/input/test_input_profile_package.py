@@ -19,6 +19,8 @@ def test_exported_input_tools_start_outside_the_checkout(tmp_path, monkeypatch):
     try:
         shutil.copytree(ROOT / 'tools', case.project / 'tools', dirs_exist_ok=True,
                         ignore=shutil.ignore_patterns('__pycache__'))
+        manifest = 'native/at1_menu_keyboard_sites.inc'
+        shutil.copy2(ROOT / manifest, case.project / manifest)
         case.call(source=True)
         with zipfile.ZipFile(case.destination) as archive:
             archive.extractall(tmp_path / 'relocated')

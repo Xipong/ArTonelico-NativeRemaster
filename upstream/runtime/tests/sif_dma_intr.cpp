@@ -4,6 +4,7 @@
 // packet, and the EE's handler starts it again with isceSifSetDChain. Public report 71 (Over the Hedge) waits for something like this.
 // The IOP side is a synthetic module importing sifman's sceSifSetDma (#7) and sceSifSetDmaIntr (#32) and sifcmd's sceSifSendCmd (#12);
 // the EE side is played with the calls ps2sdk's sifcmd.c makes (INIT_CMD, then isceSifSetDChain at the end of the interrupt handler).
+#include "iop_module_fixture.hpp"
 #include "hw.hpp"
 #include "iop/kernel.hpp"
 #include "iop/sif.hpp"
@@ -34,25 +35,8 @@ constexpr std::uint32_t kIopList = 0x18000, kIopData = 0x18100, kIopPacket = 0x1
 
 // Imports: sifman #7, #32, then sifcmd #12 (two import tables, each `jr ra; addiu zero, zero, index` per function, ending in a zero word).
 std::vector<std::uint8_t> module() {
-    std::vector<std::uint8_t> elf(0x1A0);
-    const auto put = [&](std::size_t at, auto value) { std::memcpy(elf.data() + at, &value, sizeof value); };
-    std::memcpy(elf.data(), "\177ELF\1\1\1", 7);
-    put(16, std::uint16_t{0xFF80}); put(18, std::uint16_t{8}); put(20, 1u);
-    put(28, 52u); put(40, std::uint16_t{52}); put(42, std::uint16_t{32}); put(44, std::uint16_t{2});
-    put(52, 0x70000080u); put(56, 0x80u);
-    put(84, 1u); put(88, 0x100u); put(100, 0xA0u); put(104, 0xA0u);
-    put(0x84, 0x80u); put(0x8C, 0xA0u);                                     // entry +0x80, text size
-    put(0x100, 0x41E00000u); put(0x108, 0x101u);                             // import table 1 at module +0x00
-    std::memcpy(elf.data() + 0x10C, "sifman", 6);
-    put(0x114, 0x03E00008u); put(0x118, 0x24000007u);                       // +0x14 sceSifSetDma
-    put(0x11C, 0x03E00008u); put(0x120, 0x24000020u);                       // +0x1C sceSifSetDmaIntr
-    put(0x124, 0u); put(0x128, 0u);
-    put(0x12C, 0x41E00000u); put(0x134, 0x101u);                             // import table 2 at module +0x2C
-    std::memcpy(elf.data() + 0x138, "sifcmd", 6);
-    put(0x140, 0x03E00008u); put(0x144, 0x2400000Cu);                       // +0x40 sceSifSendCmd
-    put(0x148, 0u); put(0x14C, 0u);
-    put(0x180, 0x03E00008u);                                                 // module start (+0x80): jr ra; nop
-    return elf;
+    const iop_fixture::Imports imports[]{{0, "sifman", {7, 32}}, {0x2C, "sifcmd", {12}}};
+    return iop_fixture::module(0xA0, 0x80, imports);
 }
 
 std::uint32_t g_base = 0;

@@ -6,7 +6,7 @@ from shop_packet_sources import run_panels
 
 
 def main():
-    run_panels('ui/party_frame_witness.cpp', party=True)
+    run_panels('ui/party_frame_witness.cpp', party=True, extra_runs=[("--capture",)])
 
 
 def test_party_frame_witness(wide_stage):

@@ -7,13 +7,11 @@
 #include "ps2/system.hpp"
 
 #include <algorithm>
-#include <array>
 #include <atomic>
 #include <cstdio>
 #include <cstdlib>
 #include <deque>
 #include <map>
-#include <stdexcept>
 #include <vector>
 
 // Guest pointers and sizes that reach past the end of a memory. Real games never pass such values; a bad call or a damaged module
@@ -62,8 +60,6 @@ constexpr int kErrorUnknownEvent = -409;
 constexpr int kErrorSemaZero = -419;
 constexpr int kErrorEventCondition = -421;
 
-std::uint32_t arg(const Cpu &c, int i) { return i < 4 ? c.r[4 + i] : read32(c.r[29] + 16u + static_cast<std::uint32_t>(i - 4) * 4u); }
-
 void copy_ram_string(const char *what, std::uint32_t dst, std::uint32_t src) {
     const auto length = native_memory::find({g_ram, kRamSize}, phys(src) & (kRamSize - 1), 4096, 0);
     if (ram_fits(src, length) && ram_fits(dst, length + 1)) {
@@ -77,13 +73,6 @@ void copy_ram_string(const char *what, std::uint32_t dst, std::uint32_t src) {
     // Wrapped source/destination ranges need a snapshot across both pieces.
     const std::string snapshot = ram_string(src, 4096);
     put_ram(what, dst, snapshot.c_str(), snapshot.size() + 1);
-}
-
-void def(const char *library, std::uint32_t index, const char *name, std::function<void(Cpu &)> body) {
-    register_hle(library, index, [library, name, body = std::move(body)](Cpu &c) {
-        trace_hle(library, name, c);
-        body(c);
-    });
 }
 
 std::string format(Cpu &c, std::uint32_t fmt_address, int first) {
@@ -158,7 +147,6 @@ std::vector<int> g_vblank_start_waiters, g_vblank_end_waiters;
 std::map<std::uint64_t, Alarm> g_alarms;
 std::uint64_t g_next_alarm = 1;
 int g_next_object = 1;
-std::uint64_t g_rotate_order = 1ull << 40;
 std::uint32_t g_strtok_next = 0;
 std::uint32_t g_next_hard_timer = 1;
 
@@ -377,7 +365,6 @@ int sdk_wait_type(WaitKind kind) {
     }
 }
 
-bool waiting(const Thread &t) { return t.status == kWait || t.status == kWaitSuspend; }
 
 void install_thbase() {
     def("thbase", 4, "CreateThread", [](Cpu &c) {
@@ -395,13 +382,7 @@ void install_thbase() {
         start_thread(t->id, arg(c, 1));
         c.r[2] = 0;
     });
-    def("thbase", 7, "StartThreadArgs", [](Cpu &c) {
-        Thread *t = thread(static_cast<int>(arg(c, 0)));
-        if (!t) { c.r[2] = static_cast<std::uint32_t>(kErrorUnknownThread); return; }
-        start_thread(t->id, arg(c, 1), arg(c, 2));
-        c.r[2] = 0;
-    });
-    auto exit_thread = [](Cpu &c) {
+    def("thbase", 8, "ExitThread", [](Cpu &c) {
         Thread *t = current();
         if (!t) return;
         t->context = c;
@@ -410,27 +391,16 @@ void install_thbase() {
         t->on_exit = nullptr;
         if (on_exit) on_exit();
         reschedule();
-    };
-    def("thbase", 8, "ExitThread", exit_thread);
-    def("thbase", 9, "ExitDeleteThread", [exit_thread](Cpu &c) {
-        Thread *t = current();
-        const int id = t ? t->id : 0;
-        exit_thread(c);
-        if (id) schedule(now() + 1, Job{kJobDeleteThread, static_cast<std::uint32_t>(id)});
     });
-    auto terminate = [](Cpu &c) {
+    def("thbase", 10, "TerminateThread", [](Cpu &c) {
         Thread *t = thread(static_cast<int>(arg(c, 0)));
         if (t && t != current()) {
             t->status = kDormant;
             t->wait = kWaitNone;
         }
         c.r[2] = t ? 0u : static_cast<std::uint32_t>(kErrorUnknownThread);
-    };
-    def("thbase", 10, "TerminateThread", terminate);
-    def("thbase", 11, "iTerminateThread", terminate);
-    def("thbase", 12, "DisableDispatchThread", [](Cpu &c) { c.r[2] = 0; });
-    def("thbase", 13, "EnableDispatchThread", [](Cpu &c) { c.r[2] = 0; });
-    auto change_priority = [](Cpu &c) {
+    });
+    def("thbase", 14, "ChangeThreadPriority", [](Cpu &c) {
         Thread *t = thread(static_cast<int>(arg(c, 0)));
         if (!t) { c.r[2] = static_cast<std::uint32_t>(kErrorUnknownThread); return; }
         int prio = static_cast<int>(arg(c, 1));
@@ -438,34 +408,9 @@ void install_thbase() {
         t->priority = prio;
         reschedule();
         c.r[2] = 0;
-    };
-    def("thbase", 14, "ChangeThreadPriority", change_priority);
-    def("thbase", 15, "iChangeThreadPriority", change_priority);
-    auto rotate = [](Cpu &c) {
-        Thread *t = current();
-        if (t && (arg(c, 0) == 0 || static_cast<int>(arg(c, 0)) == t->priority)) {
-            t->order = ++g_rotate_order;
-            reschedule();
-        }
-        c.r[2] = 0;
-    };
-    def("thbase", 16, "RotateThreadReadyQueue", rotate);
-    def("thbase", 17, "iRotateThreadReadyQueue", rotate);
-    auto release_wait = [](Cpu &c) {
-        Thread *t = thread(static_cast<int>(arg(c, 0)));
-        if (t) {
-            for (auto &[id, s] : g_semas) s.waiters.erase(std::remove(s.waiters.begin(), s.waiters.end(), t->id), s.waiters.end());
-            for (auto &[id, e] : g_events) e.waiters.erase(std::remove(e.waiters.begin(), e.waiters.end(), t->id), e.waiters.end());
-            wake(*t, static_cast<std::uint32_t>(-418));
-            reschedule();
-        }
-        c.r[2] = t ? 0u : static_cast<std::uint32_t>(kErrorUnknownThread);
-    };
-    def("thbase", 18, "ReleaseWaitThread", release_wait);
-    def("thbase", 19, "iReleaseWaitThread", release_wait);
+    });
     def("thbase", 20, "GetThreadId", [](Cpu &c) { c.r[2] = current() ? static_cast<std::uint32_t>(current()->id) : 0u; });
-    def("thbase", 21, "CheckThreadStack", [](Cpu &c) { c.r[2] = 0x1000; });
-    auto refer = [](Cpu &c) {
+    def("thbase", 22, "ReferThreadStatus", [](Cpu &c) {
         Thread *t = thread(static_cast<int>(arg(c, 0)));
         const std::uint32_t p = arg(c, 1);
         if (!t) { c.r[2] = static_cast<std::uint32_t>(kErrorUnknownThread); return; }
@@ -479,76 +424,29 @@ void install_thbase() {
             write32(p + 24, t->gp);
             write32(p + 28, static_cast<std::uint32_t>(t->init_priority));
             write32(p + 32, static_cast<std::uint32_t>(t->priority));
-            write32(p + 36, waiting(*t) ? static_cast<std::uint32_t>(sdk_wait_type(t->wait)) : 0u);
+            write32(p + 36, t->status == kWait ? static_cast<std::uint32_t>(sdk_wait_type(t->wait)) : 0u);
             write32(p + 40, static_cast<std::uint32_t>(t->wait_id));
             write32(p + 44, static_cast<std::uint32_t>(t->wakeups));
         }
         c.r[2] = 0;
-    };
-    def("thbase", 22, "ReferThreadStatus", refer);
-    def("thbase", 23, "iReferThreadStatus", refer);
+    });
     def("thbase", 24, "SleepThread", [](Cpu &c) {
         Thread *t = current();
         c.r[2] = 0;
         if (t && t->wakeups > 0) { --t->wakeups; return; }
         block(c, kWaitSleep, 0);
     });
-    auto wakeup = [](Cpu &c) {
+    def("thbase", 26, "iWakeupThread", [](Cpu &c) {
         Thread *t = thread(static_cast<int>(arg(c, 0)));
         if (!t) { c.r[2] = static_cast<std::uint32_t>(kErrorUnknownThread); return; }
-        if (waiting(*t) && t->wait == kWaitSleep) {
+        if (t->status == kWait && t->wait == kWaitSleep) {
             wake(*t, 0);
             reschedule();
         } else {
             ++t->wakeups;
         }
         c.r[2] = 0;
-    };
-    def("thbase", 25, "WakeupThread", wakeup);
-    def("thbase", 26, "iWakeupThread", wakeup);
-    auto cancel_wakeup = [](Cpu &c) {
-        Thread *t = thread(static_cast<int>(arg(c, 0)));
-        c.r[2] = t ? static_cast<std::uint32_t>(t->wakeups) : static_cast<std::uint32_t>(kErrorUnknownThread);
-        if (t) t->wakeups = 0;
-    };
-    def("thbase", 27, "CancelWakeupThread", cancel_wakeup);
-    def("thbase", 28, "iCancelWakeupThread", cancel_wakeup);
-    // SuspendThread / ResumeThread (and the i- variants for interrupt handlers). ps2sdk's own thread manager only has stubs that
-    // return KE_ERROR here, so the behaviour is that of the console's thread manager as its documentation describes it: a ready or
-    // running thread becomes SUSPEND, a waiting one WAIT-SUSPEND (it stays suspended when the wait ends); a dormant thread gives
-    // KE_DORMANT, a thread that is suspended already KE_ERROR; thid 0 (TH_SELF) is not allowed (KE_ILLEGAL_THID, as in
-    // StartThread of thbase.c). ResumeThread on a thread that is not suspended gives KE_NOT_SUSPEND.
-    auto suspend = [](Cpu &c) {
-        const int id = static_cast<int>(arg(c, 0));
-        if (id == 0) { c.r[2] = static_cast<std::uint32_t>(-406); return; }
-        Thread *t = thread(id);
-        if (!t) { c.r[2] = static_cast<std::uint32_t>(kErrorUnknownThread); return; }
-        c.r[2] = 0;
-        switch (t->status) {
-        case kDormant: c.r[2] = static_cast<std::uint32_t>(-413); break;
-        case kSuspend:
-        case kWaitSuspend: c.r[2] = static_cast<std::uint32_t>(-1); break;
-        case kWait: t->status = kWaitSuspend; break;
-        default:
-            t->status = kSuspend;
-            reschedule();
-            break;
-        }
-    };
-    auto resume = [](Cpu &c) {
-        const int id = static_cast<int>(arg(c, 0));
-        if (id == 0) { c.r[2] = static_cast<std::uint32_t>(-406); return; }
-        Thread *t = thread(id);
-        if (!t) { c.r[2] = static_cast<std::uint32_t>(kErrorUnknownThread); return; }
-        c.r[2] = 0;
-        if (t->status == kSuspend) ready(*t);
-        else if (t->status == kWaitSuspend) t->status = kWait;
-        else c.r[2] = static_cast<std::uint32_t>(-415);
-    };
-    def("thbase", 29, "SuspendThread", suspend);
-    def("thbase", 30, "iSuspendThread", suspend);
-    def("thbase", 31, "ResumeThread", resume);
-    def("thbase", 32, "iResumeThread", resume);
+    });
     def("thbase", 33, "DelayThread", [](Cpu &c) {
         Thread *t = current();
         c.r[2] = 0;
@@ -558,15 +456,13 @@ void install_thbase() {
         schedule(now() + std::max<std::uint64_t>(1, usec_to_cycles(arg(c, 0))), Job{kJobDelayWake, static_cast<std::uint32_t>(id)});
     });
     def("thbase", 34, "GetSystemTime", [](Cpu &c) { write_clock(arg(c, 0), now()); c.r[2] = 0; });
-    auto set_alarm = [](Cpu &c) {
+    def("thbase", 36, "iSetAlarm", [](Cpu &c) {
         const std::uint64_t delay = read_clock(arg(c, 0));
         const std::uint64_t key = g_next_alarm++;
         g_alarms[key] = Alarm{arg(c, 1), arg(c, 2), true};
         schedule(now() + std::max<std::uint64_t>(1, delay), Job{kJobAlarm, static_cast<std::uint32_t>(key), static_cast<std::uint32_t>(key >> 32)});
         c.r[2] = 0;
-    };
-    def("thbase", 35, "SetAlarm", set_alarm);
-    def("thbase", 36, "iSetAlarm", set_alarm);
+    });
     auto cancel_alarm = [](Cpu &c) {
         for (auto &[k, a] : g_alarms)
             if (a.handler == arg(c, 0) && a.arg == arg(c, 1)) a.active = false;
@@ -580,112 +476,6 @@ void install_thbase() {
         write32(arg(c, 1), static_cast<std::uint32_t>(usec / 1000000u));
         write32(arg(c, 2), static_cast<std::uint32_t>(usec % 1000000u));
         c.r[2] = 0;
-    });
-    def("thbase", 41, "GetSystemStatusFlag", [](Cpu &c) { c.r[2] = 0; });
-    def("thbase", 43, "GetSystemTimeLow", [](Cpu &c) { c.r[2] = static_cast<std::uint32_t>(now()); });
-
-    // 42 GetThreadCurrentPriority: KE_ILLEGAL_CONTEXT inside an interrupt handler, else the running thread's current priority
-    // (thbase.c). With no thread running the idle thread is meant, whose priority is 127 (CreateThread refuses anything above 126).
-    def("thbase", 42, "GetThreadCurrentPriority", [](Cpu &c) {
-        if (in_interrupt()) { c.r[2] = static_cast<std::uint32_t>(-100); return; }
-        const Thread *t = current();
-        c.r[2] = static_cast<std::uint32_t>(t ? t->priority : 127);
-    });
-
-    // 44 ReferSystemStatus(info, size): size below sizeof(iop_sys_status_t) (0x40) gives KE_ERROR; else `size` bytes are zeroed and
-    // status (0 in a thread, 3 with interrupts disabled, 4 in an interrupt handler), systemLowTimerWidth (32), idleClocks, kernelClocks,
-    // comesOutOfIdleCount and threadSwitchCount are filled (thbase.c). This kernel keeps no clock statistics, so those stay 0.
-    def("thbase", 44, "ReferSystemStatus", [](Cpu &c) {
-        const std::uint32_t p = arg(c, 0), size = arg(c, 1);
-        if (size < 0x40u) { c.r[2] = static_cast<std::uint32_t>(-1); return; }
-        for (std::uint32_t i = 0; i < size; i += 4) write32(p + i, 0);
-        write32(p + 0, in_interrupt() ? 4u : (interrupts_suspended() ? 3u : 0u));
-        write32(p + 4, 32);
-        write32(p + 28, static_cast<std::uint32_t>(switch_count()));
-        c.r[2] = 0;
-    });
-
-    // 45 ReferThreadRunStatus(thid, stat, size): KE_ILLEGAL_CONTEXT in an interrupt handler, KE_UNKNOWN_THID for a bad id (0 means the
-    // running thread), KE_ILLEGAL_SIZE (-432) when size is below sizeof(iop_thread_run_status_t) (0x2C). Layout (thbase.h):
-    // status, currentPriority, waitType, waitId, wakeupCount, regContext, runClocks (lo, hi), intrPreemptCount, threadPreemptCount,
-    // releaseCount. The register context and the run statistics are not kept here and read 0.
-    def("thbase", 45, "ReferThreadRunStatus", [](Cpu &c) {
-        if (in_interrupt()) { c.r[2] = static_cast<std::uint32_t>(-100); return; }
-        const int id = static_cast<int>(arg(c, 0));
-        const std::uint32_t p = arg(c, 1), size = arg(c, 2);
-        Thread *t = id < 0 ? nullptr : thread(id);
-        if (!t) { c.r[2] = static_cast<std::uint32_t>(kErrorUnknownThread); return; }
-        if (size < 0x2Cu) { c.r[2] = static_cast<std::uint32_t>(-432); return; }
-        for (std::uint32_t i = 0; i < size; i += 4) write32(p + i, 0);
-        write32(p + 0, static_cast<std::uint32_t>(t->status));
-        write32(p + 4, static_cast<std::uint32_t>(t->priority));
-        if (waiting(*t)) {
-            write32(p + 8, static_cast<std::uint32_t>(sdk_wait_type(t->wait)));
-            write32(p + 12, static_cast<std::uint32_t>(t->wait_id));
-        }
-        write32(p + 16, static_cast<std::uint32_t>(t->wakeups));
-        c.r[2] = 0;
-    });
-
-    // 46 GetThreadStackFreeSize(thid): KE_ILLEGAL_CONTEXT in an interrupt handler, KE_UNKNOWN_THID for a bad id (0 means the running
-    // thread). The console's thread manager fills a new stack with 0xFF and returns how much of it was never touched. This kernel
-    // does not fill stacks (a game can depend on what is in there), so it returns the room that is left below the thread's stack
-    // pointer: the same figure at the moment of the call, never smaller than the console's lowest-ever figure.
-    def("thbase", 46, "GetThreadStackFreeSize", [](Cpu &c) {
-        if (in_interrupt()) { c.r[2] = static_cast<std::uint32_t>(-100); return; }
-        const int id = static_cast<int>(arg(c, 0));
-        Thread *t = id < 0 ? nullptr : thread(id);
-        if (!t) { c.r[2] = static_cast<std::uint32_t>(kErrorUnknownThread); return; }
-        std::uint32_t free_bytes = t->stack_size;
-        if (t->status != kDormant) {
-            const std::uint32_t sp = t == current() ? c.r[29] : t->context.r[29];
-            if (sp >= t->stack && sp <= t->stack + t->stack_size) free_bytes = sp - t->stack;
-        }
-        c.r[2] = free_bytes;
-    });
-
-    // 47 GetThreadmanIdList(type, buf, bufsize, *count): writes up to bufsize ids to buf and returns how many it wrote; *count (if
-    // not NULL) gets the number that exist. type 1..9 is TMID_Thread, Semaphore, EventFlag, Mbox, Vpl, Fpl, SleepThread, DelayThread,
-    // DormantThread (xthbase.h); any other value is the id of a semaphore or event flag and lists the
-    // threads waiting on it, KE_ILLEGAL_TYPE (-431) when it is none of those (thbase.c). Object ids here are small numbers, so the
-    // first nine objects of a game share their id with a TMID_ type; the type wins, as the ids of the console are far above 9.
-    def("thbase", 47, "GetThreadmanIdList", [](Cpu &c) {
-        if (in_interrupt()) { c.r[2] = static_cast<std::uint32_t>(-100); return; }
-        const int type = static_cast<int>(arg(c, 0));
-        const std::uint32_t buf = arg(c, 1), count_at = arg(c, 3);
-        const int capacity = static_cast<int>(arg(c, 2));
-        std::vector<int> ids;
-        const auto threads_where = [&ids](const std::function<bool(const Thread &)> &pick) {
-            for (const int id : thread_ids())
-                if (const Thread *t = thread(id); t && pick(*t)) ids.push_back(id);
-        };
-        const auto keys = [&ids](const auto &objects) {
-            for (const auto &entry : objects) ids.push_back(entry.first);
-        };
-        switch (type) {
-        case 1: threads_where([](const Thread &) { return true; }); break;
-        case 2: keys(g_semas); break;
-        case 3: keys(g_events); break;
-        case 4: case 5: case 6: break;  // no mailbox or pool objects
-        case 7: threads_where([](const Thread &t) { return waiting(t) && t.wait == kWaitSleep; }); break;
-        case 8: threads_where([](const Thread &t) { return waiting(t) && t.wait == kWaitDelay; }); break;
-        case 9: threads_where([](const Thread &t) { return t.status == kDormant; }); break;
-        default: {
-            WaitKind kind = kWaitNone;
-            if (g_semas.count(type)) kind = kWaitSema;
-            else if (g_events.count(type)) kind = kWaitEvent;
-            if (kind == kWaitNone) { c.r[2] = static_cast<std::uint32_t>(-431); return; }
-            threads_where([kind, type](const Thread &t) { return waiting(t) && t.wait == kind && t.wait_id == type; });
-        }
-        }
-        int written = 0;
-        for (const int id : ids) {
-            if (written >= capacity) break;
-            write32(buf + 4u * static_cast<std::uint32_t>(written), static_cast<std::uint32_t>(id));
-            ++written;
-        }
-        if (count_at) write32(count_at, static_cast<std::uint32_t>(ids.size()));
-        c.r[2] = static_cast<std::uint32_t>(written);
     });
 }
 
@@ -1233,12 +1023,10 @@ void install_libraries() {
     g_hard_timer_start.clear();
     g_next_object = 1;
     g_next_alarm = 1;
-    g_rotate_order = 1ull << 40;
     g_strtok_next = 0;
     g_next_hard_timer = 1;
     register_job(kJobHardTimer, [](const Job &j) { fire_hard_timer(j.a, j.b | (static_cast<std::uint64_t>(j.c) << 32)); });
     register_job(kJobAlarm, [](const Job &j) { fire_alarm(j.a | (static_cast<std::uint64_t>(j.b) << 32)); });
-    register_job(kJobDeleteThread, [](const Job &j) { delete_thread(static_cast<int>(j.a)); });
     register_job(kJobDelayWake, [](const Job &j) {
         Thread *th = thread(static_cast<int>(j.a));
         if (th && th->wait == kWaitDelay) wake(*th, 0);
@@ -1273,9 +1061,7 @@ void libs_state(ps2::state::Stream &s) {
         s.deque(v.waiters);
     });
     // Retail saves have four empty object maps here (mailboxes, fixed and variable pools, heaps).
-    std::array<std::uint32_t, 4> counts{};
-    s.pod(counts);
-    if (counts != std::array<std::uint32_t, 4>{}) throw std::runtime_error("unexpected IOP objects in state");
+    for (unsigned map = 0; map < 4; ++map) s.count(0, 0);
     s.vec(g_vblank_handlers);
     s.vec(g_vblank_start_waiters);
     s.vec(g_vblank_end_waiters);
@@ -1287,7 +1073,8 @@ void libs_state(ps2::state::Stream &s) {
     if (s.loading()) g_hard_timer_start.clear();
     s.pod(g_next_alarm);
     s.pod(g_next_object);
-    s.pod(g_rotate_order);
+    std::uint64_t rotate_order = 1ull << 40;  // reserved in the retail save layout
+    s.pod(rotate_order);
     s.pod(g_strtok_next);
     s.pod(g_next_hard_timer);
     s.pod(g_dma_direction);

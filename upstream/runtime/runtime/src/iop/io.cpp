@@ -162,15 +162,6 @@ namespace ps2::iop::kernel {
 
 namespace {
 
-std::uint32_t arg(const Cpu &c, int i) { return i < 4 ? c.r[4 + i] : read32(c.r[29] + 16u + static_cast<std::uint32_t>(i - 4) * 4u); }
-
-void def(const char *library, std::uint32_t index, const char *name, std::function<void(Cpu &)> body) {
-    register_hle(library, index, [library, name, body = std::move(body)](Cpu &c) {
-        trace_hle(library, name, c);
-        body(c);
-    });
-}
-
 // A driver's init or deinit runs inside the ioman call, as on the console: the HLE call goes on into the driver's function, with the
 // device as its argument, and that returns to `back`, which finishes the ioman call. The caller's return address and the device wait on
 // the guest stack (above the 16 bytes the callee may use for its arguments), so a state saved while the driver runs keeps them.

@@ -5,6 +5,7 @@
 // EE's sceSifSetDma, the loadfile server (a module handed over from memory whose headers lie past the end), the fileio read and
 // the cdvdfsv read to EE memory. The memories' padding bytes are filled with a pattern that must survive.
 // Build: ninja ps2iopboundstest, run build/.../ps2iopboundstest (prints "iop bounds: 0 failed").
+#include "iop_module_fixture.hpp"
 #include "iop/iop.hpp"
 #include "iop/kernel.hpp"
 #include "iop/sif.hpp"
@@ -31,37 +32,13 @@ void check(bool ok, const char *message) {
 
 // ---- a synthetic IOP module whose import tables link to the HLE libraries, as a game's own modules do ----
 
-struct Library { const char *name; std::vector<unsigned> functions; };
-const std::vector<Library> kLibraries{
-    {"sysclib", {12, 14, 15, 17, 20, 23}},
-    {"ioman", {6}},
-    {"sifman", {7}},
-    {"sifcmd", {12, 23}},
-    {"cdvdman", {6, 28}},
+const iop_fixture::Imports kLibraries[]{
+    {0x000, "sysclib", {12, 14, 15, 17, 20, 23}},
+    {0x100, "ioman", {6}},
+    {0x200, "sifman", {7}},
+    {0x300, "sifcmd", {12, 23}},
+    {0x400, "cdvdman", {6, 28}},
 };
-
-std::vector<std::uint8_t> module() {
-    constexpr std::uint32_t kImage = 0x700;
-    std::vector<std::uint8_t> elf(0x100 + kImage);
-    const auto put = [&](std::size_t at, auto value) { std::memcpy(elf.data() + at, &value, sizeof value); };
-    std::memcpy(elf.data(), "\177ELF\1\1\1", 7);
-    put(16, std::uint16_t{0xFF80}); put(18, std::uint16_t{8}); put(20, 1u);
-    put(28, 52u); put(40, std::uint16_t{52}); put(42, std::uint16_t{32}); put(44, std::uint16_t{2});
-    put(52, 0x70000080u); put(56, 0x80u);                                  // the iopmod record at file offset 0x80
-    put(84, 1u); put(88, 0x100u); put(100, kImage); put(104, kImage);      // the loaded image: file 0x100
-    put(0x84, 0x6E0u);                                                     // entry of the module start
-    for (std::size_t t = 0; t < kLibraries.size(); ++t) {
-        const std::size_t at = 0x100 + t * 0x100;
-        put(at, 0x41E00000u); put(at + 8, 0x101u);
-        std::memcpy(elf.data() + at + 12, kLibraries[t].name, std::strlen(kLibraries[t].name));
-        for (std::size_t i = 0; i < kLibraries[t].functions.size(); ++i) {
-            put(at + 0x14 + i * 8, 0x03E00008u);
-            put(at + 0x18 + i * 8, 0x24000000u | kLibraries[t].functions[i]);
-        }
-    }
-    put(0x100 + 0x6E0, 0x03E00008u);  // the module start: jr ra; nop
-    return elf;
-}
 
 std::map<std::string, std::map<unsigned, std::uint32_t>> g_hle;
 
@@ -110,15 +87,15 @@ void ee_call(std::uint32_t server, std::uint32_t method, std::uint32_t args, std
 
 int main() {
     iop::reset();
-    const int module_id = iop::load_module_buffer(module(), "bounds-test.irx", "");
+    const int module_id = iop::load_module_buffer(iop_fixture::module(0x700, 0x6E0, kLibraries), "bounds-test.irx", "");
     check(module_id > 0, "synthetic IOP module loads");
     if (module_id <= 0) return 1;
     const std::uint32_t base = kernel::modules().at(module_id).base;
-    for (std::size_t t = 0; t < kLibraries.size(); ++t)
-        for (std::size_t i = 0; i < kLibraries[t].functions.size(); ++i) {
-            const std::uint32_t op = iop::ram32(base + static_cast<std::uint32_t>(t * 0x100 + 0x14 + i * 8));
+    for (std::size_t t = 0; t < std::size(kLibraries); ++t)
+        for (std::size_t i = 0; i < kLibraries[t].ordinals.size(); ++i) {
+            const std::uint32_t op = iop::ram32(base + static_cast<std::uint32_t>(kLibraries[t].offset + 0x14 + i * 8));
             check(op >> 26 == iop::kHleOpcode, "import links to an HLE function");
-            g_hle[kLibraries[t].name][kLibraries[t].functions[i]] = op & 0x03FFFFFFu;
+            g_hle[std::string(kLibraries[t].library)][kLibraries[t].ordinals[i]] = op & 0x03FFFFFFu;
         }
     iop::run(8192);  // finish the module's start thread
     mark_padding();
@@ -203,7 +180,7 @@ int main() {
     check(static_cast<std::int32_t>(ee_get32(kRecv)) < 0, "a module whose headers lie past the end of IOP memory is refused");
     check(padding_intact(), "the refused module wrote nothing past memory");
     // a good module still loads the same way
-    const std::vector<std::uint8_t> good = module();
+    const std::vector<std::uint8_t> good = iop_fixture::module(0x700, 0x6E0, kLibraries);
     std::memcpy(iop::g_ram + 0x180000, good.data(), good.size());
     ee_put32(kArgs, 0x180000); ee_put32(kRecv, 0x12345678u);
     ee_call(0x80000006u, 6, kArgs, 0x200, kRecv, 8);

@@ -172,7 +172,6 @@ list(APPEND PS2_HW_SOURCES engine/visual_scene.cpp)
 target_sources(ps2runtime PRIVATE engine/vulkan_scene.cpp engine/material_pipeline.cpp engine/texture_resource_manager.cpp engine/scene_renderer.cpp engine/vulkan_effect.cpp runtime/src/render/gpu/authored_painter.cpp runtime/src/render/gpu/at1_hd_textures.cpp runtime/src/render/gpu/gpu.cpp ${PS2_HW_SOURCES})
 target_link_libraries(ps2runtime PUBLIC at1_vulkan)
 
-at1_runtime_test(ps2sifcmdtest tests/sif_cmd_intr.cpp)
 # the four-lane VU0 macro helpers the recompiler calls against the one-lane ones, and the flag liveness that goes with
 # them (headers and the decoder only, no game needed): ninja ps2vu0inlinetest && ./ps2vu0inlinetest [rounds]
 add_executable(ps2vu0inlinetest EXCLUDE_FROM_ALL tests/vu0_inline.cpp recomp/r5900.cpp)

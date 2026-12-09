@@ -15,7 +15,7 @@
 namespace ps2::at1_battle_hud {
 // Screen coordinates are 12.4 GS XYZ, still in the original 640-wide raster.
 // Undo the 4/3 present stretch about its right edge, not the panel's edge.
-constexpr std::uint64_t right_xyz(std::uint64_t xyz) noexcept {
+inline std::uint64_t right_xyz(std::uint64_t xyz) noexcept {
     return ::at1::ui_coordinates::source::wide_gs_xyz(xyz, ::at1::ui_coordinates::source::Anchor::right);
 }
 
@@ -123,7 +123,7 @@ inline bool stretched_frame(std::uint32_t sp, std::uint32_t sprite) noexcept {
 template<class Submit>
 bool submit_harmonics(Cpu &c,const screen_source::Draw &draw,Submit submit) {
     namespace coord=::at1::ui_coordinates::source;
-    const auto scale=coord::source_x_scale();
+    const auto scale=::at1::camera::active_x_scale();
     if(scale<=0.f || scale>=1.f || draw.count!=2 || !draw.textured || !draw.fixed_uv || draw.canvas || draw.paint ||
        draw.topology!=scene_source::WorldTopology::rectangle ||
        draw.hud)return false;

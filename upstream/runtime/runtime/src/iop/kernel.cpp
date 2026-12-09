@@ -38,12 +38,6 @@ constexpr std::uint32_t kInterruptStack = 0x0001F000u;
 constexpr int kDefaultModulePriority = 8;
 constexpr std::int64_t kSlice = 512;
 
-struct HleEntry {
-    std::string library;
-    std::uint32_t index;
-    HleFunction function;
-};
-
 struct Event {
     std::uint64_t at;
     std::uint64_t seq;
@@ -142,7 +136,7 @@ struct Interrupt {
     std::uint32_t mode{};
 };
 
-std::vector<HleEntry> g_hle;
+std::vector<HleFunction> g_hle;
 std::map<std::pair<std::string, std::uint32_t>, std::uint32_t> g_hle_ids;
 std::vector<std::pair<std::uint32_t, std::uint32_t>> g_hle_stubs;
 
@@ -158,7 +152,6 @@ int g_current = 0;
 Thread *g_current_thread = nullptr;
 int g_next_thread = 1;
 std::uint64_t g_order = 0;
-std::uint64_t g_switch_count = 0;  // thread switches so far (statistics for ReferSystemStatus; not part of the save state)
 
 std::map<std::uint32_t, std::uint32_t> g_used;
 std::uint32_t g_kernel_top = kKernelBase;
@@ -190,7 +183,6 @@ void do_switch() {
     Thread *next = best_ready();
     if (next == cur && cur && cur->status == kRun) return;
     g_current_thread = nullptr;
-    ++g_switch_count;
     if (cur && cur->status != kDormant) {
         cur->context = g_cpu;
         cur->suspended = g_suspended;
@@ -413,7 +405,6 @@ std::vector<int> thread_ids() {
     return ids;
 }
 
-std::uint64_t switch_count() { return g_switch_count; }
 
 int create_thread(std::uint32_t entry, std::uint32_t stack_size, int priority, std::uint32_t gp, std::uint32_t attr, std::uint32_t option) {
     Thread t;
@@ -476,11 +467,10 @@ void block(Cpu &c, WaitKind kind, int id) {
 }
 
 void wake(Thread &t, std::uint32_t result) {
-    if (t.status != kWait && t.status != kWaitSuspend) return;
+    if (t.status != kWait) return;
     t.wait = kWaitNone;
     t.context.r[2] = result;
-    if (t.status == kWaitSuspend) t.status = kSuspend;
-    else ready(t);
+    ready(t);
 }
 
 void reschedule() { g_switch = true; }
@@ -682,11 +672,11 @@ std::uint32_t register_hle(const std::string &library, std::uint32_t index, HleF
     auto key = std::make_pair(library, index);
     auto it = kernel::g_hle_ids.find(key);
     if (it != kernel::g_hle_ids.end()) {
-        kernel::g_hle[it->second].function = std::move(function);
+        kernel::g_hle[it->second] = std::move(function);
         return it->second;
     }
     const auto id = static_cast<std::uint32_t>(kernel::g_hle.size());
-    kernel::g_hle.push_back({library, index, std::move(function)});
+    kernel::g_hle.push_back(std::move(function));
     kernel::g_hle_ids[key] = id;
     return id;
 }
@@ -696,7 +686,7 @@ void call_hle(Cpu &c, std::uint32_t id) {
         kernel::fault("bad HLE id");
         return;
     }
-    kernel::g_hle[id].function(c);
+    kernel::g_hle[id](c);
 }
 
 void reset() {

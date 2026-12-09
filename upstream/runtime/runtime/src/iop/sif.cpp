@@ -136,10 +136,6 @@ constexpr std::uint64_t kIopBindRetryUsec = 1000;
 constexpr std::uint64_t kIopBindTimeoutUsec = 4000000;
 constexpr std::uint32_t kIopBindRetryJob = 1;  // Job::a of a kJobSifReply job that sends an IOP bind again (b client, c server)
 
-struct CmdHandler {
-    std::uint32_t handler, data;
-};
-
 // SMFLAG bits the IOP raises when it is up: SIFINIT (sifman), CMDINIT (sifcmd) and BOOTEND (the end of the boot, what SifIopSync
 // looks at); a booted console has all three. A reset takes them down for the time the IOP needs to boot (kIopBootUsec, IOP clock),
 // then they come back. g_boot_end is the IOP clock when that is over, 0 when no boot is running.
@@ -169,7 +165,6 @@ std::map<std::uint32_t, Call> g_held_calls;
 std::deque<Call> g_hle_replies;
 std::map<std::uint32_t, std::deque<Request>> g_requests;
 std::map<std::uint32_t, int> g_queue_threads;
-std::map<std::uint32_t, CmdHandler> g_cmd_handlers;
 // What the EE sent the IOP during the run, for the summary in dump(): SIF commands by id, those no IOP handler took, and binds by
 // server id. Only for the log: not in save states, and an IOP reset does not clear them (the summary covers the whole run).
 std::map<std::uint32_t, std::uint64_t> g_ee_commands;
@@ -279,12 +274,7 @@ bool send_iop_bind(std::uint32_t client, std::uint32_t server) {
     return true;
 }
 
-std::uint32_t g_loop_stub = 0, g_finish_stub = 0, g_exec_stub = 0;
-// A server thread that runs its own loop (sceSifGetNextRequest, then sceSifExecRequest, then SleepThread) instead of sceSifRpcLoop: the
-// requests it has taken but not run yet (by handle), and where each thread goes on after the request it runs.
-std::map<std::uint32_t, Request> g_taken;
-std::map<int, std::uint32_t> g_exec_return;
-std::uint32_t g_next_handle = 0;
+std::uint32_t g_loop_stub = 0, g_finish_stub = 0;
 std::uint32_t g_iop_dma_id = 1, g_ee_dma_id = 1;
 std::uint64_t g_ee_dma_done = 0;
 
@@ -358,8 +348,7 @@ void deliver_request(std::uint32_t queue) {
         iop::kernel::wake(*th, 0);
         iop::kernel::reschedule();
     } else if (th->rpc_queue != queue) {
-        // The thread does not run sceSifRpcLoop: the library wakes it the way WakeupThread would (a thread that is not asleep yet
-        // finds the wake-up when it goes to sleep), and it fetches the request with sceSifGetNextRequest.
+        // Preserve the wakeup if a request arrives before the server enters its RPC loop.
         if (th->status == iop::kernel::kWait && th->wait == iop::kernel::kWaitSleep) {
             iop::kernel::wake(*th, 0);
             iop::kernel::reschedule();
@@ -493,7 +482,7 @@ void other_data(const std::uint8_t *packet) {
     send(&r, sizeof r);
 }
 
-void command(std::uint32_t src, std::uint32_t size) {
+void command(std::uint32_t src) {
     const std::uint8_t *packet = ee_ptr(src,sizeof(Header));
     const auto *h = reinterpret_cast<const Header *>(packet);
     if (g_options.trace_iop_modules) {
@@ -593,27 +582,16 @@ void command(std::uint32_t src, std::uint32_t size) {
     case 0x8000000Au: call(ee_ptr(src,sizeof(Call))); break;
     case 0x8000000Cu: other_data(ee_ptr(src,44)); break;
     default: {
-        auto it = g_cmd_handlers.find(h->cid);
-        if (it == g_cmd_handlers.end()) {
-            // The console's IOP drops a packet whose slot holds no handler (ps2sdk iop/system/sifcmd, _sceSifCmdIntrHdlr; the only
-            // system slots Sony's SIFCMD and SIFRPC fill are 0, 1, 2, 8, 9, 10 and 12). Data sent with it (sceSifSendCmd's extra
-            // transfer, size and IOP address in the header) came in the same DMA list before the packet and is already in IOP memory,
-            // so a command that only carries data needs nothing more. DreamWorks Madagascar: Escape 2 Africa (public issue 70) sends
-            // 0x80000004 before every module it loads and then 30 times a second: said once per command id here, counted in dump().
-            if (g_unhandled_commands[h->cid]++ == 0) {
-                std::uint32_t words[8] = {};
-                std::memcpy(words, ee_ptr(src,sizeof words), sizeof words);
-                std::fprintf(stderr,
-                             "[sif] command 0x%08X from the EE has no handler on the IOP: dropped as on the console (packet %u bytes, "
-                             "%u bytes of data with it to IOP 0x%08X, opt 0x%X, words %08X %08X %08X %08X, ee buffer 0x%08X); "
-                             "later ones are only counted\n",
-                             h->cid, h->packet_size(), h->size_word >> 8, h->dest, h->opt, words[4], words[5], words[6], words[7], src);
-            }
-            break;
+        // Extra data precedes the command in its DMA list and has already reached IOP memory.
+        if (g_unhandled_commands[h->cid]++ == 0) {
+            std::uint32_t words[8] = {};
+            std::memcpy(words, ee_ptr(src,sizeof words), sizeof words);
+            std::fprintf(stderr,
+                         "[sif] command 0x%08X from the EE has no handler on the IOP: dropped as on the console (packet %u bytes, "
+                         "%u bytes of data with it to IOP 0x%08X, opt 0x%X, words %08X %08X %08X %08X, ee buffer 0x%08X); "
+                         "later ones are only counted\n",
+                         h->cid, h->packet_size(), h->size_word >> 8, h->dest, h->opt, words[4], words[5], words[6], words[7], src);
         }
-        const auto copied=std::min<std::uint32_t>(size,0x400u);
-        std::memcpy(iop::ram_ptr(kCmdBuffer),ee_ptr(src,copied),copied);
-        iop::kernel::call_guest(it->second.handler, kCmdBuffer, it->second.data);
         break;
     }
     }
@@ -703,17 +681,11 @@ void reboot(std::uint32_t src) {
     std::fprintf(stderr, "[sif] the IOP starts from its own modules (mode %u): %zu modules and %zu threads of the game are gone\n", mode, modules, threads);
 }
 
-std::uint32_t arg(const iop::Cpu &c, int i) { return i < 4 ? c.r[4 + i] : iop::read32(c.r[29] + 16u + static_cast<std::uint32_t>(i - 4) * 4u); }
+using iop::kernel::arg;
+using iop::kernel::def;
 
-void def(const char *library, std::uint32_t index, const char *name, std::function<void(iop::Cpu &)> body) {
-    iop::register_hle(library, index, [library, name, body = std::move(body)](iop::Cpu &c) {
-        iop::kernel::trace_hle(library, name, c);
-        body(c);
-    });
-}
-
-// Hands a request to its server: the data into the server's buffer, then the server's function is called with `ret` as its return address.
-void start_request(iop::Cpu &c, iop::kernel::Thread &t, const Request &request, std::uint32_t ret) {
+// Copy the request into the server buffer and return through the RPC completion stub.
+void start_request(iop::Cpu &c, iop::kernel::Thread &t, const Request &request) {
     const std::uint32_t server = request.call.server_data;
     const auto endpoint = g_guest_servers.find(server);
     if (endpoint == g_guest_servers.end()) {
@@ -731,7 +703,7 @@ void start_request(iop::Cpu &c, iop::kernel::Thread &t, const Request &request, 
     c.r[4] = request.call.rpc_number;
     c.r[5] = s.buf;
     c.r[6] = request.size;
-    c.r[31] = ret;
+    c.r[31] = g_finish_stub;
     c.pc = s.func;
     c.npc = c.pc + 4;
 }
@@ -774,7 +746,7 @@ void rpc_loop(iop::Cpu &c) {
     }
     const Request request = queue.front();
     queue.pop_front();
-    start_request(c, *t, request, g_finish_stub);
+    start_request(c, *t, request);
 }
 
 void rpc_finish(iop::Cpu &c) {
@@ -782,16 +754,6 @@ void rpc_finish(iop::Cpu &c) {
     if (!t) return;
     finish_request(c, *t);
     c.pc = g_loop_stub;
-    c.npc = c.pc + 4;
-}
-
-// sceSifExecRequest: the server's function runs on the calling thread, and its return goes back to the caller of sceSifExecRequest.
-void exec_finish(iop::Cpu &c) {
-    iop::kernel::Thread *t = iop::kernel::current();
-    if (!t) return;
-    finish_request(c, *t);
-    c.r[2] = 0;
-    c.pc = g_exec_return[t->id];
     c.npc = c.pc + 4;
 }
 
@@ -817,7 +779,7 @@ void install_iop_side() {
     });
     g_loop_stub = iop::kernel::hle_stub(rpc_loop);
     g_finish_stub = iop::kernel::hle_stub(rpc_finish);
-    g_exec_stub = iop::kernel::hle_stub(exec_finish);
+    iop::kernel::kernel_alloc(8);  // preserve the RPC packet addresses stored in retail save states
     // The EE sends completion DMA to the request packet's pkt_addr. It must
     // never alias the caller's SifRpcClientData_t, whose buf field lives at +20.
     g_iop_rpc_packets = iop::kernel::kernel_alloc(kIopRpcPacketCount * kIopRpcPacketSize);
@@ -866,16 +828,7 @@ void install_iop_side() {
     def("sifman", 23, "sceSifGetSMFlag", [](iop::Cpu &c) { c.r[2] = smflag(); });
     def("sifman", 24, "sceSifSetSMFlag", [](iop::Cpu &c) { g_smflag |= arg(c, 0); c.r[2] = 0; });
 
-    def("sifcmd", 4, "sceSifInitCmd", [](iop::Cpu &c) { c.r[2] = 0; });
-    def("sifcmd", 6, "sceSifGetSreg", [](iop::Cpu &c) { c.r[2] = g_sreg[arg(c, 0) & 31u]; });
-    def("sifcmd", 7, "sceSifSetSreg", [](iop::Cpu &c) { g_sreg[arg(c, 0) & 31u] = arg(c, 1); c.r[2] = 0; });
-    def("sifcmd", 8, "sceSifSetCmdBuffer", [](iop::Cpu &c) { c.r[2] = 0; });
-    def("sifcmd", 10, "sceSifAddCmdHandler", [](iop::Cpu &c) {
-        g_cmd_handlers[arg(c, 0)] = CmdHandler{arg(c, 1), arg(c, 2)};
-        c.r[2] = 0;
-    });
-    def("sifcmd", 11, "sceSifRemoveCmdHandler", [](iop::Cpu &c) { g_cmd_handlers.erase(arg(c, 0)); c.r[2] = 0; });
-    auto send_cmd = [](iop::Cpu &c) {
+    def("sifcmd", 12, "sceSifSendCmd", [](iop::Cpu &c) {
         const std::uint32_t cid = arg(c, 0), packet = arg(c, 1);
         const std::uint32_t src = arg(c, 3), dst = arg(c, 4), extra = arg(c, 5);
         // A packet starts with its 16-byte header (written below) and lies in the IOP's memory; anything else is refused or cut.
@@ -892,9 +845,7 @@ void install_iop_side() {
         std::memcpy(bytes.data() + 8, &cid, 4);
         send(bytes.data(), size);
         c.r[2] = 1;
-    };
-    def("sifcmd", 12, "sceSifSendCmd", send_cmd);
-    def("sifcmd", 13, "isceSifSendCmd", send_cmd);
+    });
     def("sifcmd", 14, "sceSifInitRpc", [](iop::Cpu &c) { c.r[2] = 0; });
     def("sifcmd", 15, "sceSifBindRpc", [](iop::Cpu &c) {
         const std::uint32_t client = arg(c, 0), server = arg(c, 1), mode = arg(c, 2);
@@ -1018,26 +969,6 @@ void install_iop_side() {
         g_queue_threads[qd] = static_cast<int>(thread_id);
         c.r[2] = 0;
     });
-    // A server thread that runs its own loop: sceSifGetNextRequest takes the next request of the queue (0 when there is none), a handle
-    // that only sceSifExecRequest looks at, and sceSifExecRequest runs the server's function for it. Tekken 5's file server does this,
-    // sleeping in between; deliver_request wakes it.
-    def("sifcmd", 20, "sceSifGetNextRequest", [](iop::Cpu &c) {
-        auto &queue = g_requests[arg(c, 0)];
-        if (queue.empty()) { c.r[2] = 0; return; }
-        const std::uint32_t handle = 0x00100000u + 0x40u * ++g_next_handle;
-        g_taken[handle] = std::move(queue.front());
-        queue.pop_front();
-        c.r[2] = handle;
-    });
-    def("sifcmd", 21, "sceSifExecRequest", [](iop::Cpu &c) {
-        iop::kernel::Thread *t = iop::kernel::current();
-        const auto it = g_taken.find(arg(c, 0));
-        if (!t || it == g_taken.end()) { c.r[2] = 0; return; }
-        const Request request = std::move(it->second);
-        g_taken.erase(it);
-        g_exec_return[t->id] = c.r[31];
-        start_request(c, *t, request, g_exec_stub);
-    });
     def("sifcmd", 22, "sceSifRpcLoop", [](iop::Cpu &c) {
         iop::kernel::Thread *t = iop::kernel::current();
         if (t) t->rpc_queue = arg(c, 0);
@@ -1072,17 +1003,7 @@ void install_iop_side() {
         c.r[2] = 0;
     });
     def("sifcmd", 25, "sceSifRemoveRpcQueue", [](iop::Cpu &c) { g_queue_threads.erase(arg(c, 0)); c.r[2] = 0; });
-    auto send_cmd_intr = [send_cmd](iop::Cpu &c) {
-        const std::uint32_t callback = arg(c, 6), data = arg(c, 7);
-        send_cmd(c);
-        // PADMAN waits on a semaphore signalled by this DMA completion before
-        // it starts another poll. Use the same deferred interrupt-context job
-        // as sceSifSetDmaIntr; the packet and its extra data are already copied.
-        if (c.r[2] && callback)
-            iop::kernel::schedule(iop::kernel::now() + 32, iop::kernel::Job{iop::kernel::kJobSifDmaCallback, callback, data});
-    };
-    def("sifcmd", 28, "sceSifSendCmdIntr", send_cmd_intr);
-    def("sifcmd", 29, "isceSifSendCmdIntr", send_cmd_intr);
+
 }
 
 // printf in ps2sdk ends in fioWrite(1, ...): echo stdout and stderr to the log.
@@ -1475,10 +1396,7 @@ void reset() {
     g_held_calls.clear();
     g_hle_replies.clear();
     g_requests.clear();
-    g_taken.clear();
-    g_exec_return.clear();
     g_queue_threads.clear();
-    g_cmd_handlers.clear();
     g_iop_clients.clear();
     std::memset(g_sreg, 0, sizeof g_sreg);
     g_iop_dma_id = g_ee_dma_id = 1;
@@ -1522,7 +1440,7 @@ std::uint32_t set_dma(std::uint32_t transfers, std::uint32_t count) {
         bytes += size;
         if (dst == kRpcRecvAddr) g_data_addr = src;
         else if (dst == 0) reboot(src_address);
-        else if (dst == kCmdBuffer) command(src_address, size);
+        else if (dst == kCmdBuffer) command(src_address);
         else {
             iop::watch_copy("EE DMA (sceSifSetDma)", dst, src, size, 0);
             std::uint32_t moved = fit_copy("EE sceSifSetDma", src, dst, size);
@@ -1636,12 +1554,6 @@ void dump() {
     counts("EE calls by server id", g_ee_calls);
     std::string line;
     char item[64];
-    for (const auto &[cid, h] : g_cmd_handlers) {
-        std::snprintf(item, sizeof item, " 0x%08X at 0x%08X", cid, h.handler);
-        line += item;
-    }
-    if (!line.empty()) std::fprintf(stderr, "[sif] command handlers of IOP modules:%s\n", line.c_str());
-    line.clear();
     for (const auto &[sd, s] : g_guest_servers) {
         const auto calls = g_ee_calls.find(s.sid);
         std::snprintf(item, sizeof item, " 0x%08X (function 0x%08X, %llu EE calls)", s.sid, s.func,
@@ -1719,7 +1631,7 @@ void state(ps2::state::Stream &s) {
         });
     });
     s.map(g_queue_threads);
-    s.map(g_cmd_handlers);
+    s.count(0, 0);  // retail IOP modules install no custom SIF command handlers
     s.pod(g_sreg);
     s.map(g_iop_clients);
     s.pod(g_iop_rpc_id);

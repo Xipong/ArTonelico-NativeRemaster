@@ -38,15 +38,6 @@ std::uint32_t iop_sectors(const char *what, std::uint32_t dst, std::uint32_t sec
     return kMost;
 }
 
-std::uint32_t arg(const Cpu &c, int i) { return i < 4 ? c.r[4 + i] : read32(c.r[29] + 16u + static_cast<std::uint32_t>(i - 4) * 4u); }
-
-void def(const char *library, std::uint32_t index, const char *name, std::function<void(Cpu &)> body) {
-    register_hle(library, index, [library, name, body = std::move(body)](Cpu &c) {
-        trace_hle(library, name, c);
-        body(c);
-    });
-}
-
 struct CdState {
     bool busy = false;
     std::uint32_t callback = 0;

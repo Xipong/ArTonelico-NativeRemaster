@@ -8,7 +8,6 @@
 #include <cmath>
 #include <cstdint>
 #include <optional>
-#include <type_traits>
 
 namespace at1::ui_coordinates {
 inline constexpr double reference_height = 1080.0;
@@ -189,11 +188,6 @@ inline bool contains(Rect r, Point p) noexcept {
     return p.x >= r.left && p.x < r.right && p.y >= r.top && p.y < r.bottom;
 }
 enum class Anchor : int { center = width / 2, right = width };
-// Retain the legacy constexpr helpers for source fixtures; live authoring
-// uses the configured chart (or a supplied chart for queued rendering).
-constexpr float source_x_scale() noexcept {
-    return std::is_constant_evaluated() ? camera::wide_x_scale : camera::active_x_scale();
-}
 constexpr std::int64_t floor_fixed(double x) noexcept {
     const auto truncated=static_cast<std::int64_t>(x);
     return truncated-(double(truncated)>x);
@@ -201,20 +195,20 @@ constexpr std::int64_t floor_fixed(double x) noexcept {
 // The legacy pointer maps use quarter units of their input lattice (fixed64
 // or fixed96). Quantize the mapped endpoint only at that transport boundary.
 constexpr std::int64_t wide_numerator(std::int64_t x, std::int64_t anchor,
-                                      float x_scale = source_x_scale()) noexcept {
+                                      float x_scale = camera::active_x_scale()) noexcept {
     return floor_fixed(camera::project_x(4.0*x,8.0*anchor,x_scale));
 }
 constexpr double wide_x(double x, Anchor anchor = Anchor::center,
-                        float x_scale = source_x_scale()) noexcept {
+                        float x_scale = camera::active_x_scale()) noexcept {
     return camera::project_x(x,2.0*int(anchor),x_scale);
 }
 constexpr double original_x(double x, Anchor anchor = Anchor::center,
-                            float x_scale = source_x_scale()) noexcept {
+                            float x_scale = camera::active_x_scale()) noexcept {
     return camera::unproject_x(x,2.0*int(anchor),x_scale);
 }
 // Dock a group at its original left inset in the widened scene. Preserve
 // its logical size and use one integer displacement for sprites, ink and input.
-constexpr int left_dock_delta(float x_scale = source_x_scale()) noexcept {
+constexpr int left_dock_delta(float x_scale = camera::active_x_scale()) noexcept {
     return x_scale>0.f && x_scale<1.f ? int(original_x(0.0,Anchor::center,x_scale)) : 0;
 }
 constexpr std::int64_t floor_div(std::int64_t value, std::int64_t divisor) noexcept {
@@ -226,7 +220,7 @@ constexpr std::int64_t ceil_div(std::int64_t value, std::int64_t divisor) noexce
     return quotient + (remainder > 0);
 }
 constexpr std::uint64_t wide_gs_xyz(std::uint64_t xyz, Anchor anchor = Anchor::center,
-                                    float x_scale = source_x_scale()) noexcept {
+                                    float x_scale = camera::active_x_scale()) noexcept {
     const auto x = xyz & 0xffffu;
     const auto pivot = (gs_origin_x + int(anchor)) * gs_units;
     return (xyz & ~std::uint64_t{0xffff}) |
@@ -234,8 +228,8 @@ constexpr std::uint64_t wide_gs_xyz(std::uint64_t xyz, Anchor anchor = Anchor::c
 }
 // The normalized transport remains [0,65536), including its last fractional
 // sample. A safe-area UI uses the same affine as its visible HUD/text packets.
-constexpr Viewport normalized_viewport(bool wide, std::uint64_t revision) noexcept {
-    const auto x_scale=wide ? source_x_scale() : camera::classic_x_scale;
+inline Viewport normalized_viewport(bool wide, std::uint64_t revision) noexcept {
+    const auto x_scale=wide ? camera::active_x_scale() : camera::classic_x_scale;
     return {camera::project_x(0.0,normalized_extent,x_scale), 0.0,
             double(normalized_extent)*x_scale,
             double(normalized_extent), revision};

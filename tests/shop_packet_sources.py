@@ -26,7 +26,7 @@ def section(source, first, last):
     return source[source.index(f'L_{first:08X}:'):source.index(f'L_{last:08X}:')]
 
 
-def compile_and_run(source, elf, *, traced_widescreen=None, runtime_include=None):
+def compile_and_run(source, elf, *, traced_widescreen=None, runtime_include=None, extra_runs=()):
     with tempfile.TemporaryDirectory() as temporary:
         directory = Path(temporary)
         cpp = directory / 'shop.cpp'
@@ -45,7 +45,13 @@ def compile_and_run(source, elf, *, traced_widescreen=None, runtime_include=None
             '-I', runtime_include or ROOT / 'upstream/runtime/runtime/include', '-I', ROOT / 'upstream/runtime/engine/include',
             cpp, widescreen, '-o', exe,
         ], check=True)
-        subprocess.run([exe, elf], check=True)
+        failures = []
+        for arguments in ((), *extra_runs):
+            result = subprocess.run([exe, elf, *arguments])
+            if result.returncode:
+                failures.append((arguments, result.returncode))
+        assert not failures, f'packet scenarios failed: {failures}'
+
 
 
 def packet_units():
@@ -57,7 +63,7 @@ def packet_units():
     return folder, elf, original, projected
 
 
-def run_numbers(template):
+def run_numbers(template, *, extra_runs=()):
     folder, elf, _, projected = packet_units()
     units = {name: projected[f'unit_{name}.cpp'].decode() for name in ('0005', '0006')}
     units['0004'] = pinned_unit(folder, '0004', 'a599c27afd01a5eabc99716e2e11cf49e3d927c10f35266489c8acfcec498909')
@@ -84,7 +90,7 @@ def run_numbers(template):
         body = re.sub(r'if \(t - 0x[0-9A-F]+u < 16384u\).*?\[\[clang::musttail\]\] return dispatch\(c, 0u, depth\);',
                       'switch(t){' + cases + 'default:throw std::runtime_error("local dispatch");}', body)
         bodies.append(f'void {name}(Cpu&c,unsigned depth){{\n{body}}}\n')
-    compile_and_run(numeric_fixture(TESTS / template, ''.join(bodies)), elf)
+    compile_and_run(numeric_fixture(TESTS / template, ''.join(bodies)), elf, extra_runs=extra_runs)
 
 
 def panel_producers():
@@ -114,7 +120,7 @@ def panel_producers():
     return elf, original, projected, producers
 
 
-def run_panels(template, *, party=False):
+def run_panels(template, *, party=False, extra_runs=()):
     elf, original, projected, producers = panel_producers()
     s5 = projected['unit_0005.cpp'].decode()
     cached = section(projected['unit_000C.cpp'].decode(), 0x131c2c, 0x131f14)
@@ -133,4 +139,4 @@ def run_panels(template, *, party=False):
         producers['geometry_strip'] = prologue + 'goto L_00117DEC;\n' + section(s5, 0x117dec, 0x117e68) + 'c.pc=0x117e68;return;\n'
     bodies = ''.join(f'void {name}(Cpu &c,unsigned depth){{\n{body}}}\n' for name, body in producers.items())
     source = (TESTS / template).read_text().replace('// PRODUCERS', fixture_slices(bodies))
-    compile_and_run(source, elf)
+    compile_and_run(source, elf, extra_runs=extra_runs)

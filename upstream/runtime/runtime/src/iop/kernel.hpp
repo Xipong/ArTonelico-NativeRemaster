@@ -7,6 +7,7 @@
 #include <map>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace ps2::state {
@@ -21,7 +22,7 @@ void libs_state(ps2::state::Stream &s);
 void cdvd_state(ps2::state::Stream &s);
 void cdvdfsv_state(ps2::state::Stream &s);
 
-enum Status { kRun = 1, kReady = 2, kWait = 4, kSuspend = 8, kWaitSuspend = 12, kDormant = 16 };
+enum Status { kRun = 1, kReady = 2, kWait = 4, kDormant = 16 };
 enum WaitKind { kWaitNone, kWaitSleep, kWaitDelay, kWaitSema, kWaitEvent, kWaitVblank = 7, kWaitRpc, kWaitHle };
 
 struct Thread {
@@ -64,8 +65,7 @@ enum JobKind : std::uint32_t {
     kJobNone,
     kJobHardTimer,
     kJobAlarm,
-    kJobDeleteThread,
-    kJobDelayWake,
+    kJobDelayWake = 4,
     kJobSpuTick,
     kJobDmaDone,
     kJobCdRead,
@@ -96,7 +96,6 @@ std::uint32_t disc_error();
 Thread *current();
 Thread *thread(int id);
 std::vector<int> thread_ids();      // every thread id, ascending
-std::uint64_t switch_count();      // how often the scheduler changed the running thread
 int create_thread(std::uint32_t entry, std::uint32_t stack_size, int priority, std::uint32_t gp, std::uint32_t attr, std::uint32_t option);
 void start_thread(int id, std::uint32_t a0, std::uint32_t a1 = 0);
 bool delete_thread(int id);
@@ -141,6 +140,18 @@ void install_io();
 void install_io_stubs();  // after every other install_*: see io.cpp
 
 void trace_hle(const char *library, const char *function, const Cpu &c);
+
+inline std::uint32_t arg(const Cpu &c, unsigned index) {
+    return index < 4 ? c.r[4 + index] : read32(c.r[29] + 4 * index);
+}
+
+inline void def(const char *library, std::uint32_t ordinal, const char *name, HleFunction function) {
+    register_hle(library, ordinal, [library, name, function = std::move(function)](Cpu &c) {
+        trace_hle(library, name, c);
+        function(c);
+    });
+}
+
 extern bool g_trace_hle;
 extern bool g_trace_modules;
 

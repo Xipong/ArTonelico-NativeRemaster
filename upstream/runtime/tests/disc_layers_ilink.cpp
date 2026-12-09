@@ -1,5 +1,6 @@
 // No game data: CDVD model-name ABI and the remaining i.LINK register stub.
 // Optical-disc layer parsing has been removed from PLAYER.
+#include "iop_module_fixture.hpp"
 #include "iop/hw.hpp"
 #include "iop/kernel.hpp"
 #include "ps2/disc.hpp"
@@ -25,21 +26,8 @@ void check(bool ok, const char *message) {
 constexpr std::uint32_t kStack = 0x18400, kName = 0x18200, kStatus = 0x18300;
 
 std::vector<std::uint8_t> module() {
-    std::vector<std::uint8_t> elf(0x1A0);
-    const auto set = [&](std::size_t at, auto value) { std::memcpy(elf.data() + at, &value, sizeof value); };
-    std::memcpy(elf.data(), "\177ELF\1\1\1", 7);
-    set(16, std::uint16_t{0xFF80}); set(18, std::uint16_t{8}); set(20, 1u);
-    set(28, 52u); set(40, std::uint16_t{52}); set(42, std::uint16_t{32}); set(44, std::uint16_t{2});
-    set(52, 0x70000080u); set(56, 0x80u);
-    set(84, 1u); set(88, 0x100u); set(100, 0xA0u); set(104, 0xA0u);
-    set(0x84, 0x80u); set(0x8C, 0xA0u);
-    set(0x100, 0x41E00000u); set(0x108, 0x101u);
-    std::memcpy(elf.data() + 0x10C, "cdvdman", 7);
-    const std::uint32_t indexes[] = {10, 64, 84, 8};
-    for (int i = 0; i < 4; ++i) { set(0x114 + 8 * i, 0x03E00008u); set(0x118 + 8 * i, 0x24000000u | indexes[i]); }
-    set(0x134, 0u); set(0x138, 0u);
-    set(0x180, 0x03E00008u);
-    return elf;
+    const iop_fixture::Imports imports[]{{0, "cdvdman", {10, 64, 84, 8}}};
+    return iop_fixture::module(0xA0, 0x80, imports);
 }
 
 std::uint32_t g_base = 0;

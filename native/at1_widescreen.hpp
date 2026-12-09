@@ -23,12 +23,6 @@ inline constexpr char kElfSha256[] = "2f0a3fe2d10574660ce201ce670d4f6e74568e15be
 inline constexpr std::uint32_t kProjection3dObservationPc = 0x003424c0;
 inline constexpr std::uint32_t kProjection2dObservationPc = 0x001a2520;
 
-// Aspect-responsive presentation still uses the native 640 x 448 domain.
-// Map the UI layer only, never the world/mouse window to an invented 854 width.
-// Parent pointer hit tests must apply this inverse (or map both panel edges).
-inline constexpr double native_ui_to_screen_x(double x) noexcept { return ::at1::ui_coordinates::source::wide_x(x); }
-inline constexpr double screen_to_native_ui_x(double x) noexcept { return ::at1::ui_coordinates::source::original_x(x); }
-
 // The extra apron belongs to early scene culling, not to the visible target
 // or the UI transform. Coordinates below are the GS 1/16-pixel projection
 // domain; x64 is the native logical position expressed in 1/64 pixels.

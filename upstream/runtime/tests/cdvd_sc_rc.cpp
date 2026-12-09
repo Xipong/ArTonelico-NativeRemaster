@@ -3,6 +3,7 @@
 // iop/cdvd/cdvdman (exports.tab, cdvdman.c, cdvdman.h; AFL-2.0): sceCdRC reads the clock chip (S command 0x08) into an sceCdCLOCK of
 // eight BCD bytes and returns 1; sceCdSC(code, param) is a table of values by negative code, unknown codes give 0.
 // The IOP side is a synthetic module importing cdvdman #8 (sceCdGetError), #24 (sceCdReadClock), #50 and #51.
+#include "iop_module_fixture.hpp"
 #include "hw.hpp"
 #include "iop/kernel.hpp"
 #include "ps2/memory.hpp"
@@ -25,21 +26,8 @@ constexpr std::uint32_t kStack = 0x18400, kParam = 0x18100, kClock = 0x18200;
 
 // One import table "cdvdman" (version 0x101) with #8, #24, #50, #51 at module +0x14, +0x1C, +0x24, +0x2C (`jr ra; addiu zero, zero, index`).
 std::vector<std::uint8_t> module() {
-    std::vector<std::uint8_t> elf(0x1A0);
-    const auto put = [&](std::size_t at, auto value) { std::memcpy(elf.data() + at, &value, sizeof value); };
-    std::memcpy(elf.data(), "\177ELF\1\1\1", 7);
-    put(16, std::uint16_t{0xFF80}); put(18, std::uint16_t{8}); put(20, 1u);
-    put(28, 52u); put(40, std::uint16_t{52}); put(42, std::uint16_t{32}); put(44, std::uint16_t{2});
-    put(52, 0x70000080u); put(56, 0x80u);
-    put(84, 1u); put(88, 0x100u); put(100, 0xA0u); put(104, 0xA0u);
-    put(0x84, 0x80u); put(0x8C, 0xA0u);                                     // entry +0x80, text size
-    put(0x100, 0x41E00000u); put(0x108, 0x101u);
-    std::memcpy(elf.data() + 0x10C, "cdvdman", 7);
-    const std::uint32_t indexes[] = {8, 24, 50, 51};
-    for (int i = 0; i < 4; ++i) { put(0x114 + 8 * i, 0x03E00008u); put(0x118 + 8 * i, 0x24000000u | indexes[i]); }
-    put(0x134, 0u); put(0x138, 0u);
-    put(0x180, 0x03E00008u);                                                 // module start (+0x80): jr ra; nop
-    return elf;
+    const iop_fixture::Imports imports[]{{0, "cdvdman", {8, 24, 50, 51}}};
+    return iop_fixture::module(0xA0, 0x80, imports);
 }
 
 std::uint32_t g_base = 0;

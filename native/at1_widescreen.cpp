@@ -1336,7 +1336,7 @@ constexpr MenuBackdropTile menu_backdrop_edges[]{
 
 std::optional<screen_source::Draw> extend_menu_backdrop(const Cpu &c,const screen_source::Draw &draw) {
     namespace coord=::at1::ui_coordinates::source;
-    const auto scale=coord::source_x_scale();
+    const auto scale=::at1::camera::active_x_scale();
     if(!(scale>0.f && scale<1.f) || draw.count!=2 || draw.topology!=scene_source::WorldTopology::rectangle ||
        !draw.textured || !draw.fixed_uv || draw.material_only || draw.paint || draw.canvas)return {};
     const auto sp=c.r[29].w[0],sprite=c.r[17].w[0];
@@ -1466,7 +1466,7 @@ std::uint64_t Patch::camp_timer_x(const Cpu &c) noexcept {
     constexpr auto first=camp_footer_list+2*48, last=camp_footer_list+6*48;
     if(descriptor<first || descriptor>last || (descriptor-first)%48)return x;
     namespace coord=::at1::ui_coordinates::source;
-    const auto scale=coord::source_x_scale();
+    const auto scale=::at1::camera::active_x_scale();
     const auto sp=c.r[29].w[0];
     constexpr unsigned origin=coord::gs_origin_x*coord::gs_units;
     if(!compose_ui() || scale>=1.f || scale<=0.f || x!=origin || c.r[31].d[0]!=0x1163f4 ||
@@ -1496,7 +1496,7 @@ std::uint64_t Patch::camp_timer_x(const Cpu &c) noexcept {
 namespace {
 void spread_camp_footer(const Cpu &c,screen_source::Draw &draw) noexcept {
     namespace coord=::at1::ui_coordinates::source;
-    const auto scale=coord::source_x_scale();
+    const auto scale=::at1::camera::active_x_scale();
     const auto sp=c.r[29].w[0];
     if(scale>=1.f || scale<=0.f || !stack_fits(sp,camp_footer_frame_bytes+80) ||
        ld64(sp+64)!=0x116940 || ld64(sp+40)!=camp_footer_list || !camp_footer_stack(sp+80) ||
