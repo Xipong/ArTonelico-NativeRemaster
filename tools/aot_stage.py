@@ -114,7 +114,9 @@ def original_unit(name, current=None):
         if current is None:
             raise ValueError('raw source requires a native compilation')
         return current
-    return compilation.original[name].decode('ascii')
+    if name not in compilation._original_text:
+        compilation._original_text[name] = compilation.original[name].decode('ascii')
+    return compilation._original_text[name]
 
 
 def original_span(current, first, last, *, owner=None, leading_newline=False):
@@ -136,7 +138,7 @@ def source_inventory(project):
     project = plain_path(project).resolve()
     files = {}
     pending = list((project / 'tools').glob('instrument*.py')) + [
-        project / 'tools' / name for name in ('aot_stage.py', 'compile_native_ui_text.py', 'build_native_resources.py',
+        project / 'tools' / name for name in ('aot_stage.py', 'native_compilation.py', 'compile_native_ui_text.py', 'build_native_resources.py',
                                             'at1_lzr.py', 'at1_iso_root.py')]
     while pending:
         path = pending.pop()
@@ -202,7 +204,10 @@ def validate_compilation_record(record, *, elf_sha=None, source_hashes=None, com
                 metadata['instrumenter_sha256'] != record['sources'][producer]):
             raise ValueError('native compilation instrumenter provenance drift: ' + mode)
         for field in ('module_sources', 'adapter_sources', 'module'):
-            for name, value in metadata.get(field, {}).items():
+            values = metadata.get(field, {})
+            if not isinstance(values, dict):
+                raise ValueError('native compilation invalid consumer metadata: ' + field)
+            for name, value in values.items():
                 path = 'native/' + name if field == 'module' else name
                 if record['sources'].get(path) != value:
                     raise ValueError('native compilation consumer provenance drift: ' + path)
@@ -230,9 +235,11 @@ def write_raw_translation_receipt(output, inputs):
 class Compilation:
     """One original source view, one evolving result, and one publication."""
 
-    def __init__(self, original, raw, sources):
+    def __init__(self, original, raw, sources, *, origin=None):
         self.original = MappingProxyType(dict(original))
+        self._original_text = {}
         self.files = self.original
+        self.origin = origin
         self.raw = raw
         self.sources = sources
         self.stages = {}
@@ -252,8 +259,13 @@ class Compilation:
                 'sources': self.sources, 'stages': self.stages}
 
     def write(self, output):
+        output = plain_path(output).resolve()
+        if self.origin is not None and (output.is_relative_to(self.origin) or self.origin.is_relative_to(output)):
+            raise ValueError('input/output overlap: fresh disjoint output required')
+        if output.exists():
+            raise ValueError('existing output refused: fresh disjoint output required')
         record = validate_compilation_record(self.record, complete=False)
-        publish(plain_path(output), {**self.files, COMPILATION_RECEIPT:
+        publish(output, {**self.files, COMPILATION_RECEIPT:
             (json.dumps(record, indent=2) + '\n').encode()})
         return record
 
@@ -262,21 +274,15 @@ def file_hashes(files):
     return {name: sha(data) for name, data in files.items()}
 
 
-class AotStage:
+class SourceEdit:
     """One immutable source inventory and its complete successor.
 
     Transform algorithms never own directories. CLI, build and cache consumers
     share this operation; only the outer caller materializes the final tree.
     """
 
-    def __init__(self, inputs, receipt, *, require_header=True):
+    def __init__(self, inputs):
         self.inputs = MappingProxyType(dict(inputs))
-        self.receipt = receipt
-        if require_header and ('units.hpp' not in inputs or not any(
-                re.fullmatch(r'unit_[0-9A-F]{4}\.cpp', name) for name in inputs)):
-            raise ValueError('missing generated units.hpp/unit sources')
-        if receipt in inputs:
-            raise ValueError(f'AOT stage already applied: {receipt}')
 
     def output_hashes(self, files, input_hashes):
         # Unchanged immutable bytes retain their independently checked digest.
@@ -294,49 +300,17 @@ class AotStage:
         })
 
     def publish(self, files, record):
-        if self.receipt in files:
-            raise ValueError(f'AOT receipt collides with an input: {self.receipt}')
-        if _current_compilation.get() is not None:
-            return MappingProxyType(dict(files)), record
-        receipt = (json.dumps(record, indent=2) + '\n').encode('utf-8')
-        return MappingProxyType({**files, self.receipt: receipt}), record
-
-
-class AotProducer:
-    """A transform plus its filesystem entry point and receipt-owned sidecar.
-
-    compose() is the sole execution path. Calling the producer as the existing
-    instrument(folder, output, elf, ...) API only admits and publishes files.
-    """
-
-    def __init__(self, receipt, transform, *, sidecar=None, require_header=True):
-        self.receipt = receipt
-        self.transform = transform
-        self.sidecar = sidecar
-        self.require_header = require_header
-
-    def compose(self, files, elf, *args, **options):
-        stage = AotStage(files, self.receipt, require_header=self.require_header)
-        return self.transform(stage, elf, *args, **options)
-
-    def sidecar_bytes(self, record):
-        if self.sidecar is None:
-            return None
-        binding = record if self.sidecar == 'receipt' else record[self.sidecar]
-        return (json.dumps(binding, indent=2) + '\n').encode('utf-8')
-
-    def __call__(self, folder, output, elf, *args, **options):
-        folder, output = plain_path(folder).resolve(), plain_path(output).resolve()
-        if output.exists():
-            raise ValueError('existing output refused: fresh disjoint output required')
-        if folder.is_relative_to(output) or output.is_relative_to(folder):
-            raise ValueError('input/output overlap: fresh disjoint output required')
-        before = read_inputs(folder, require_header=self.require_header)
-        files, record = self.compose(before, elf, *args, **options)
-        if before != read_inputs(folder, require_header=False):
-            raise ValueError('generated input changed during translation')
-        publish(output, files)
-        return record
+        # Inventories and producer identity belong to the compilation. Stage
+        # metadata retains only semantic information used by product checks.
+        record = {key: value for key, value in record.items() if key not in ('files', 'output')}
+        if isinstance(record.get('input'), dict):
+            inputs = record['input']
+            if inputs and all(isinstance(value, str) and re.fullmatch(r'[0-9a-f]{64}', value)
+                              for value in inputs.values()):
+                del record['input']
+            else:
+                record['input'] = {key: value for key, value in inputs.items() if key != 'files'}
+        return MappingProxyType(dict(files)), record
 
 
 def load_binding(path):
@@ -448,30 +422,6 @@ def replace_retired_span(text, first, last, new, statement):
     keep = {int(pc, 16) for pc in re.findall(r'^L_([0-9A-F]{8}):$', new, re.M)}
     return replace_once(text, old, new + retired_labels(old, keep, statement))
 
-
-def bound_stage_cli(description, snapshot, instrument, *, binding_required=True):
-    """Run the snapshot/apply interface shared by the retail AOT producers."""
-    parser = argparse.ArgumentParser(description=description)
-    parser.add_argument('operation', choices=('snapshot', 'apply'))
-    parser.add_argument('--input', type=Path, required=True)
-    parser.add_argument('--elf', type=Path, required=True)
-    parser.add_argument('--binding', type=Path, required=binding_required)
-    parser.add_argument('--output', type=Path)
-    args = parser.parse_args()
-    binding = plain_path(args.binding) if args.binding else None
-    if binding and binding.resolve().is_relative_to(plain_path(args.input).resolve()):
-        parser.error('binding must be outside input')
-    if args.operation == 'apply':
-        if args.output is None:
-            parser.error('apply requires --output')
-        return instrument(args.input, args.output, args.elf, load_binding(binding) if binding else None)
-    if binding is None:
-        parser.error('snapshot requires --binding')
-    record = snapshot(args.input, args.elf)
-    with binding.open('x', encoding='utf-8') as stream:
-        json.dump(record, stream, indent=2)
-        stream.write('\n')
-    return None
 
 
 def load_sibling(owner, module):

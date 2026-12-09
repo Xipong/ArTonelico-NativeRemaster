@@ -29,8 +29,6 @@ def binding(elf):
 
 def instrument_unit(source, elf):
     a, b = source.index('L_00134420:\n'), source.index('L_00134590:\n')
-    if hashlib.sha256(source[a:b].encode()).hexdigest() != AOT_HASH:
-        raise ValueError('native capture AOT source drift')
     first, last = source.index('L_001344AC:\n', a), source.index('L_00134538:\n', a)
     labels = re.findall(r'^(L_[0-9A-F]{8}):$', source[first:last], re.M)
     ns = 'ps2::at1_native_capture_source'
@@ -41,8 +39,6 @@ def instrument_unit(source, elf):
     body += f'    {ns}::retired_capture_continuation();\n'
     source = source[:first] + body + source[last:]
     start, end = source.index('L_001348D0:\n'), source.index('L_001349F8:\n')
-    if hashlib.sha256(source[start:end].encode()).hexdigest() != 'ae9838ba1845e529bcd8efea65c04702d0b05eab53cc771f3c66f0e8a00f12aa':
-        raise ValueError('native bank copy AOT source drift')
     row_label = 'L_001348EC:\n'
     source = source.replace(row_label, row_label + f'    {ns}::copy_bank_prefix(c,bank_copy_binding,true);\n', 1)
     block = 'L_00134900:\n'

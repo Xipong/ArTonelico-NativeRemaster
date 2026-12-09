@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 import re
 
-from aot_stage import AotProducer, ELF_SHA256, plain_path, retail_elf_binding, retire_dispatch_entries, sha as digest
+from aot_stage import ELF_SHA256, plain_path, retail_elf_binding, retire_dispatch_entries, sha as digest
 
 
 RECEIPT = 'at1-controller-instrumentation.json'
@@ -110,8 +110,6 @@ def translate_unit(unit, source):
     retired = set()
     for begin, end, aot_sha in SPANS[unit]:
         old = span(source, begin, end)
-        if digest(old.encode()) != aot_sha:
-            raise ValueError(f'controller AOT span drift: {begin:08x}')
         if begin == 0x107e4c:
             new = TICK
         elif begin == 0x107fd4:
@@ -141,6 +139,3 @@ def transform(stage, elf, *, runtime=None):
         result[name] = translate_unit(unit, files[name].decode()).encode()
     return stage.publish_native(result, format_name=FORMAT, elf_sha256=ELF_SHA256,
                                 producer=__file__, module_sources=binding_sources(Path(__file__).resolve().parents[1]))
-
-
-instrument = AotProducer(RECEIPT, transform)

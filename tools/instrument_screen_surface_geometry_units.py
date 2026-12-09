@@ -16,8 +16,6 @@ def instrument_unit(name,text,elf):
     require_retail_elf(elf)
     for lo,hi,aot_pin,strip in SOURCES:
         old=body(text,lo,hi)
-        if sha256(old.encode('ascii')).hexdigest()!=aot_pin:
-            raise ValueError(f'native surface geometry complete source drift at {lo:#x}')
         if strip is None:
             start='\nL_001122A8:\n'
             new=exact(old,start,start+

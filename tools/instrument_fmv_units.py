@@ -2,8 +2,7 @@
 """Replace the retail movie upload author with owned native image publications."""
 from pathlib import Path
 
-from aot_stage import (AotProducer, bound_stage_cli, file_hashes, plain_path, read_inputs,
-                       retail_elf_binding, retired_labels, sha, source_block_with_newline as _body)
+from aot_stage import file_hashes, plain_path, read_inputs, retail_elf_binding, retired_labels, sha, source_block_with_newline as _body
 
 UNIT = 'unit_0013.cpp'
 SCENE_UNIT_SHA256 = '8c11634d234d9c07cadd18c188b5fdc31f9c4666a37accde0ef4e8ad80a546f9'
@@ -71,7 +70,6 @@ def elf_binding(elf):
                               opcode_error='FMV slot opcode drift: {:08X}')
 
 
-
 def transform_unit(source: bytes) -> bytes:
     if sha(source) != SCENE_UNIT_SHA256:
         raise ValueError('FMV scene composition drift: ' + UNIT)
@@ -91,17 +89,11 @@ def _compose(files, elf):
              'files': file_hashes(files)}, transformed)
 
 
-def snapshot(folder, elf):
-    return _compose(read_inputs(folder), plain_path(elf).read_bytes())[0]
-
-
-def transform(stage, elf, binding=None):
+def transform(stage, elf):
     elf = plain_path(elf)
     files = stage.inputs
     data = elf.read_bytes()
     actual, unit = _compose(files, data)
-    if binding is not None and actual != binding:
-        raise ValueError('FMV source/generated input hash binding drift')
     transformed = {**files, UNIT: unit}
     receipt = {'format': 'at1-fmv-unit-output-v1', 'input': actual,
                'instrumenter_sha256': sha(Path(__file__).read_bytes()),
@@ -109,14 +101,3 @@ def transform(stage, elf, binding=None):
     if data != elf.read_bytes():
         raise ValueError('FMV input changed during bound copy')
     return stage.publish(transformed, receipt)
-
-
-instrument = AotProducer(RECEIPT_NAME, transform, sidecar='input')
-
-
-def main():
-    bound_stage_cli(__doc__, snapshot, instrument)
-
-
-if __name__ == '__main__':
-    main()

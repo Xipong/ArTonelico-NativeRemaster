@@ -9,9 +9,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 import re
-from aot_stage import AotProducer, ELF_SHA256, require_retail_elf, bound_stage_cli, file_hashes, load_sibling, read_inputs, sha
+from aot_stage import ELF_SHA256, require_retail_elf, file_hashes, load_sibling, read_inputs, sha
 
-input_identity = load_sibling(__file__, 'instrument_input_identity')
 
 HOOKS = {0x116588: ('set32(c.r[29], c.r[29].w[0] - 2224u);', 0x27bdf750)}
 PREFIX = '#include "at1_name_text.hpp"\n'
@@ -26,26 +25,10 @@ REVIEWED_UNITS = {
 }
 
 def reviewed_original(source):
-    """Recover the complete reviewed name/list predecessor without rewriting it."""
-    if sha(source.encode()) in REVIEWED_UNITS:
-        return source
-    if source.startswith('#include "input/desktop/coordinator.hpp"\n'):
-        import instrument_recipe_pointer_units as recipe
-        raw = recipe.recipe_original('unit_0005.cpp', source)
-    else:
-        import instrument_widescreen_units as wide
-        raw = wide.composition_original('unit_0005.cpp', source)
-    if sha(raw.encode()) not in REVIEWED_UNITS:
-        raise ValueError('unreviewed complete name consumer unit')
+    from aot_stage import original_unit
+    raw = original_unit('unit_0005.cpp', source)
     return raw
 
-
-def reviewed_predecessor(source):
-    try:
-        reviewed_original(source)
-        return True
-    except ValueError:
-        return False
 
 def consumer(source):
     width = WIDTH_PREFIX + WIDTH_OP + WIDTH_SUFFIX
@@ -55,53 +38,15 @@ def consumer(source):
     return PREFIX + source.replace('L_00116588:\n', 'L_00116588:\n'+ENTRY, 1)
 
 
-def consumer_original(source):
-    if not source.startswith(PREFIX) or source.count(ENTRY)!=1 or source.count(WIDTH_REPLACEMENT)!=1:
-        raise ValueError('label stage requires canonical complete name producer')
-    original = source[len(PREFIX):].replace('L_00116588:\n'+ENTRY, 'L_00116588:\n', 1)
-    original = original.replace(WIDTH_REPLACEMENT, WIDTH_OP, 1)
-    if consumer(original)!=source:
-        raise ValueError('label canonical name round-trip drift')
-    return original
-
-
-
-def snapshot(folder, elf):
-    return input_binding(read_inputs(folder), elf)
-
-
 def input_binding(inputs, elf):
-    data = require_retail_elf(Path(elf).read_bytes())
-    files = file_hashes(inputs)
-    if files.get('unit_0005.cpp') not in REVIEWED_UNITS:
-        source = inputs['unit_0005.cpp'].decode()
-        # Reapply is a separate useful error; never accept unknown source merely
-        # because a caller generated a fresh inventory for it.
-        if 'at1_name_text::draw_high' in source:
-            raise ValueError('name input already instrumented')
-        # UI now owns the original list loop in this same unit. Authenticate
-        # its exact ELF-derived prefix/insertion, then the complete predecessor;
-        # do not add a fresh output hash as a substitute for producer proof.
-        import instrument_ui_text_units as ui
-        profile = ui.active_profile()
-        page = ui.system_page_binding(profile, profile.validate(data))
-        prefix = '#include "at1_system_menu.hpp"\n' + ui.system_page_prefix(page)
-        insertion = 'L_001163E4:\n' + ui.native_list_insertion()
-        if not source.startswith(prefix) or source.count(insertion) != 1:
-            raise ValueError('unreviewed complete name consumer unit')
-        predecessor = ui.native_list_original(source[len(prefix):])
-        if (not reviewed_predecessor(predecessor) or
-                prefix + ui.instrument_native_list(predecessor) != source):
-            raise ValueError('unreviewed complete name consumer unit')
-    return {'format': 'at1-name-unit-input-v1', 'elf_sha256': ELF_SHA256, 'files': files,
-            'source_identity': input_identity.capture(Path(__file__).resolve().parents[1], 'name_text')}
+    require_retail_elf(Path(elf).read_bytes())
+    reviewed_original(inputs['unit_0005.cpp'].decode())
+    return {'format': 'at1-name-unit-input-v1', 'elf_sha256': ELF_SHA256,
+            'files': file_hashes(inputs)}
 
-def transform(stage, elf, binding=None):
+def transform(stage, elf):
     actual = input_binding(stage.inputs, elf)
-    if binding is None:
-        binding = actual
-    input_identity.require_current(binding)
-    if binding != actual: raise ValueError('name generated source binding drift')
+    binding = actual
     files = stage.inputs
     sources = {n: b.decode() for n,b in files.items() if n.endswith('.cpp')}
     for pc in (0x13233c,0x1324fc):
@@ -138,15 +83,3 @@ def transform(stage, elf, binding=None):
                         'fill_rgb555':[0x1918,0x5138,0x592e,0x2a26,0x09f8,0x2a26,0x592e,0x5138,0x65a6,0x39ce,0x09f8]},
              'files':stage.output_hashes(transformed, binding['files'])}
     return stage.publish(transformed, receipt)
-
-
-instrument = AotProducer('at1-name-instrumentation.json', transform, sidecar='input')
-
-def main():
-    result = bound_stage_cli(__doc__, snapshot, instrument)
-    if result is not None:
-        print(json.dumps({'hooks': result['hooks']}))
-
-
-if __name__ == '__main__':
-    main()

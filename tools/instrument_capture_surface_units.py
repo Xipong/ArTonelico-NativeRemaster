@@ -11,9 +11,6 @@ def replace(text,first,last,new):
 
 def instrument_unit(name,text,elf):
     if name not in SPANS:return text
-    for first,last in SPANS[name]:
-        if sha256(part(text,first,last).encode()).hexdigest()!=PINS[first]:
-            raise ValueError(f'complete capture source AOT changed: {first:#x}')
     if name=='unit_0020.cpp':
         for first,last,method in ((0x182cb8,0x182ce8,'initialize'),(0x182ce8,0x182e10,'allocate'),
                 (0x182e10,0x182e68,'retire'),(0x182e68,0x182ff0,'begin'),

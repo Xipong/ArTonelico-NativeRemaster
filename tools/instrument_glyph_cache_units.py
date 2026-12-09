@@ -1,4 +1,5 @@
 """Retire the glyph-cache SDK uploads and bind both authored consumers."""
+from aot_stage import original_unit as _raw_unit
 from aot_stage import replace_once as exact, require_retail_elf, retired_labels
 from hashlib import sha256
 
@@ -12,13 +13,6 @@ AOT=(
 )
 
 
-def original(block):
-    # Compose only the two existing, authenticated coordinate observations and
-    # pointer notifications; keep their execution in the transformed writer.
-    for lane in (72,88):
-        store=f'    st64((c.r[12].w[0] + {lane}u), c.r[14].d[0]);\n'
-        block=block.replace(store+'    (void)ps2::at1_widescreen::session().text_xyz(c.r[14].d[0]);\n',store)
-    return block
 
 
 def retired(old,keep):
@@ -32,14 +26,9 @@ def instrument_unit(name,text,elf):
     if name=='unit_0004.cpp':
         lo,hi=0x111844,0x1119f0
         block=body(text,lo,hi)
-        if sha256(block.encode('ascii')).hexdigest()!='bd14770a7aeaff84cd2c93af7a68a7ac2945213b2ff7cdc60bfbb1d2dc4c5e4f':
-            raise ValueError('record sprite complete source AOT body drift')
         changed=exact(block,'L_00111880:\n','L_00111880:\n'
             '    if (ps2::at1_ui_texture_source::prepare_record_sprite(c)) goto L_00111900;\n')
         return '#include "at1_ui_texture_source.hpp"\n'+exact(text,block,changed)
-    for lo,hi,pin in (AOT[:2] if name=='unit_000C.cpp' else AOT[2:]):
-        if sha256(original(body(text,lo,hi)).encode('ascii')).hexdigest()!=pin:
-            raise ValueError(f'glyph complete source AOT body drift: {lo:#x}')
     if name=='unit_000C.cpp':
         for pc,palette in ((0x131748,True),(0x1317f0,False)):
             label=f'L_{pc:08X}:\n'

@@ -10,8 +10,7 @@ import argparse
 import json
 from pathlib import Path
 import re
-from aot_stage import (AotProducer, ELF_SHA256, file_hashes, load_sibling, plain_path,
-                       retail_elf_binding, sha)
+from aot_stage import ELF_SHA256, file_hashes, load_sibling, plain_path, retail_elf_binding, sha
 
 
 _INPUT_SOURCE_PROFILES = load_sibling(__file__, 'input_source_profiles')
@@ -68,25 +67,9 @@ def elf_binding(path):
     return {'sha256': receipt['sha256'], 'size': receipt['size']}
 
 
-def authenticate(name, text):
-    digest = sha(text.encode())
-    if digest == UNIT_SHA256.get(name):
-        return
-    if name == 'unit_0033.cpp':
-        import instrument_widescreen_units as wide
-        if sha(wide.battle_burst_original(text).encode()) == UNIT_SHA256[name]:
-            return
-    if name == 'unit_0007.cpp':
-        # The exact upstream inverse re-establishes the COMPLETE raw unit pin.
-        # No caller-supplied hash or unverified receipt can bless changed bytes.
-        import instrument_recipe_pointer_units as recipe
-        recipe.desktop_selector_original(text)
-        return
-    raise ValueError('pinned complete AOT unit drift: '+name)
 
 
 def transform_unit(name, text):
-    authenticate(name, text)
     if 'at1_battle_pointer' in text:
         raise ValueError('already battle-instrumented')
     for pc, seam in SITES.get(name, []):
@@ -137,31 +120,6 @@ def transform_unit(name, text):
     return INCLUDE + text
 
 
-def selector_predecessor(current):
-    """Recover the exact pre-battle selector, including current ring operands."""
-    name = 'unit_0007.cpp'
-    if not current.startswith(INCLUDE):
-        raise ValueError('missing battle selector include')
-    predecessor = current[len(INCLUDE):]
-    operand = 'ld32((c.r[15].w[0] - 5584u))'
-    for pc in (0x11edf4, 0x11ee34):
-        wrapped = f'{SESSION}::scoped_ring_read(c, {operand}, 0x{pc:x}u)'
-        if predecessor.count(wrapped) != 1:
-            raise ValueError('exact battle selector ring operand drift')
-        predecessor = predecessor.replace(wrapped, operand, 1)
-    import instrument_pointer_units as pointer
-    desktop = pointer.desktop_selector_read(operand)
-    bare = f'    set32(c.r[15], {SESSION}::scoped_read(c, {operand}));\n'
-    if predecessor.count(bare) == 1:
-        candidate = predecessor.replace(bare, f'    set32(c.r[15], {operand});\n', 1)
-    elif predecessor.count(f'    set32(c.r[15], {desktop});\n') == 1:
-        candidate = predecessor
-    else:
-        raise ValueError('complete battle selector replay drift')
-    authenticate(name, candidate)
-    if transform_unit(name, candidate) != current:
-        raise ValueError('complete battle selector replay drift')
-    return candidate
 
 
 def transform(stage, elf):
@@ -186,17 +144,3 @@ def transform(stage, elf):
                'unsupported': ['group/self/dead/special target kinds', 'alternate 3D model renderers'],
                'hooks': [f'PRE {pc:08X} {s}' for rows in SITES.values() for pc,s in rows] + ['READ 0011E870', 'READ 001E2710']}
     return stage.publish(transformed, receipt)
-
-
-instrument = AotProducer(RECEIPT, transform)
-
-
-if __name__ == '__main__':
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--input', type=Path, required=True)
-    parser.add_argument('--output', type=Path, required=True)
-    parser.add_argument('--elf', type=Path, required=True)
-    args = parser.parse_args()
-    receipt = instrument(args.input, args.output, args.elf)
-    print(json.dumps({'hooks':receipt['hooks'], 'files':len(receipt['output']), 'default_inert':True}))
-

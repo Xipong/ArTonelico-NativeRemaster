@@ -36,8 +36,6 @@ def instrument_unit(name,text,elf):
     validate_elf(elf)
     for first,last,pin in SPANS[name]:
         old=block(text,first,last)
-        if hashlib.sha256(old.encode()).hexdigest()!=pin:
-            raise ValueError(f'complete geometry record source changed: {first:#x}')
         if first in (0x135d78,0x135de8):
             changed,count=re.subn(r'^    \{ c\.r\[31\].*?c\.pc = 0x0010694Cu;.*?\}\n','',old,flags=re.M)
             if count!=1:raise ValueError('source selector drain changed')

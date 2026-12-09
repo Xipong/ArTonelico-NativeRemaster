@@ -8,10 +8,7 @@ from __future__ import annotations
 import argparse
 import json
 from pathlib import Path
-from aot_stage import (
-    AotProducer, ELF_SHA256, file_hashes, load_sibling, plain_path, replace_once,
-    retail_elf_binding, sha, source_block,
-)
+from aot_stage import ELF_SHA256, file_hashes, load_sibling, plain_path, replace_once, retail_elf_binding, sha, source_block
 import instrument_pointer_units as pointer
 
 
@@ -53,29 +50,9 @@ def elf_binding(path):
     return receipt
 
 
-
 def desktop_original(name, current):
-    """Authenticate overlapping COMPLETE upstream transforms, not receipt claims."""
-    import instrument_dialogue_pointer_units as dialogue
-    if name == 'unit_0005.cpp':
-        import instrument_widescreen_units as wide
-        # The complete widescreen inverse owns its own exact seams. Recipe
-        # retains the transformed predecessor, but verifies the original unit
-        # against its independent pin below before publishing any new hooks.
-        raw = wide.composition_original(name, current)
-        expected = current
-    elif name == 'unit_0007.cpp':
-        raw = current.removeprefix(pointer.DESKTOP_INCLUDE)
-        operand = 'ld32((c.r[15].w[0] - 5584u))'
-        replacement = f"    set32(c.r[15], {pointer.desktop_selector_read(operand)});\n"
-        raw = raw.replace(replacement, pointer.READ)
-        expected = pointer.DESKTOP_INCLUDE + raw.replace(pointer.READ_PREFIX+pointer.READ+pointer.AND, pointer.READ_PREFIX+replacement+pointer.AND, 1)
-    elif name in dialogue.UNIT_SHA256:
-        return pointer.dialogue_original(name, current)
-    else:
-        raw = expected = current
-    if sha(raw.encode()) != (UNIT_SHA256 | TARGET_UNIT_SHA256).get(name) or expected != current:
-        raise ValueError('pinned complete desktop AOT unit drift: '+name)
+    from aot_stage import original_unit
+    raw = original_unit(name, current)
     return raw
 
 
@@ -88,25 +65,24 @@ def observer_calls(name, desktop_modal):
                 yield pc, f'{method}_observe(c, 0x{pc:x}u, {pointer.RAM})'
 
 
-def edit_unit(name, text, desktop_modal, *, reverse=False):
+def edit_unit(name, text, desktop_modal):
     for pc, call in observer_calls(name, desktop_modal):
         label = f'L_{pc:08X}:\n'
         bound = label + f'    {pointer.DESKTOP_SESSION}.{call};\n'
-        text = replace_once(text, bound, label) if reverse else replace_once(text, label, bound)
-
+        text = replace_once(text, label, bound)
     if name != 'unit_0007.cpp':
         return text
     pressed = 'ld32((c.r[15].w[0] - 5584u))'
     repeated = 'ld32((c.r[14].w[0] + 8u))'
     if desktop_modal:
-        edits = [(0x11e8f0, 0x11e934, pressed, pointer.desktop_selector_read(pressed, cancelling=True), 1)]
+        edits = [(1173744, 1173812, pressed, pointer.desktop_selector_read(pressed, cancelling=True), 1)]
         for operand, count in ((pressed, 2), (repeated, 4)):
             call = f'{pointer.DESKTOP_SESSION}.shop_quantity_pressed(c, {pointer.RAM}, {operand})'
-            edits.append((0x11f7e4, 0x11fa80, operand, call, count))
+            edits.append((1177572, 1178240, operand, call, count))
     else:
-        edits = [(0x11e830, 0x11e8c0, pressed, pointer.desktop_selector_read(pressed), 1)]
+        edits = [(1173552, 1173696, pressed, pointer.desktop_selector_read(pressed), 1)]
     for start, end, operand, call, count in edits:
-        old, new = (call, operand) if reverse else (operand, call)
+        old, new = (operand, call)
         body = source_block(text, start, end)
         if body.count(old) != count:
             raise ValueError(f'expected {count} selector operands at {start:#x}')
@@ -117,27 +93,12 @@ def edit_unit(name, text, desktop_modal, *, reverse=False):
 def transform_unit(name, text, *, desktop_modal=False):
     if desktop_modal:
         desktop_original(name, text)
-    elif sha(text.encode()) != UNIT_SHA256.get(name):
-        raise ValueError('pinned AOT unit drift: ' + name)
     text = edit_unit(name, text, desktop_modal)
     return text if text.startswith(pointer.DESKTOP_INCLUDE) else pointer.DESKTOP_INCLUDE + text
 
 
-def recipe_original(name, current):
-    """Remove this stage's exact edits and authenticate the complete predecessor."""
-    if not current.startswith(pointer.DESKTOP_INCLUDE):
-        raise ValueError('missing desktop Recipe prefix: ' + name)
-    # The selector already carries the desktop include from the pointer stage.
-    text = current if name == 'unit_0007.cpp' else current[len(pointer.DESKTOP_INCLUDE):]
-    predecessor = edit_unit(name, text, True, reverse=True)
-    return desktop_original(name, predecessor)
 
 
-def desktop_selector_original(current):
-    # The standalone battle producer also accepts pointer output before Recipe.
-    if '.shop_quantity_observe(' in current:
-        return recipe_original('unit_0007.cpp', current)
-    return desktop_original('unit_0007.cpp', current)
 
 
 def transform(stage, elf, *, desktop_modal=False):
@@ -167,17 +128,3 @@ def transform(stage, elf, *, desktop_modal=False):
             if method == 'shop_quantity':
                 receipt['hooks'].append('READ original numeric pressed operands x6')
     return stage.publish(transformed, receipt)
-
-
-instrument = AotProducer(RECEIPT, transform)
-
-
-if __name__ == '__main__':
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--input', type=Path, required=True)
-    parser.add_argument('--output', type=Path, required=True)
-    parser.add_argument('--elf', type=Path, required=True)
-    parser.add_argument('--desktop-modal', action='store_true', help='compose after exact desktop pointer+dialogue output')
-    args = parser.parse_args()
-    receipt = instrument(args.input, args.output, args.elf, desktop_modal=args.desktop_modal)
-    print(json.dumps({'hooks': receipt['hooks'], 'files': len(receipt['output']), 'default_inert': receipt['default_inert']}))

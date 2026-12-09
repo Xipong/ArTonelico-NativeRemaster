@@ -89,8 +89,6 @@ def instrument_unit(name, text, elf):
         authored = old
         if owner == 'surface_descriptor':
             authored = authored.replace('    ps2::at1_display_source::bind_texture_descriptor(c);\n', '', 1)
-        if hashlib.sha256(authored.encode()).hexdigest() != expected:
-            raise ValueError(f'complete graphics SDK author changed: {first:#x}')
         labels = re.findall(r'^(L_[0-9A-F]{8}):$', old, re.M)
         replacement = labels[0]+':\n'
         if owner == 'allocation_entry':

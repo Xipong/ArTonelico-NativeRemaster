@@ -15,8 +15,6 @@ def retire(old,keep=()):
 def instrument_unit(name,text,elf):
     if name!='unit_0004.cpp':return text
     require_retail_elf(elf)
-    for a,b,pin in SPANS:
-        if sha256(part(text,a,b).encode()).hexdigest()!=pin:raise ValueError(f'callback screen AOT changed: {a:#x}')
     for first,last,method in ((0x1115e8,0x1116b8,'false'),(0x1116b8,0x111788,'true')):
         old=part(text,first,last)
         text=text.replace(old,f'L_{first:08X}:\n    ps2::callback_screen_source::line(c,{method}); return;\n'+retire(old,{first}),1)

@@ -87,8 +87,6 @@ def upload_prefix(elf):
 
 def instrument_tim2_submit(text,elf):
     original=body(text,0x10A534,0x10A720)
-    if sha256(original.encode('ascii')).hexdigest()!='ad500d74d3457d91f9e0170e75ec785b0524b856fb200505f4f55036504ddbbf':
-        raise ValueError('native texture-preload complete body drift')
     replacement=('\nL_0010A534:\n'
         '    ps2::at1_texture_manager::preload(c, at1_texture_upload_binding);\n'
         '    c.pc=c.r[31].w[0];return;\n')
@@ -100,8 +98,6 @@ def instrument_tim2_submit(text,elf):
 
 def instrument_tim2_normalize(text):
     original=body(text,0x10A720,0x10A7C8)
-    if sha256(original.encode('ascii')).hexdigest()!='78aa2f53c3a8b5ddfef740fd0a85a665145520adbb9cea75341545c5cb78c0da':
-        raise ValueError('native palette-normalization complete body drift')
     old=body(text,0x10A720,0x10A7A4)
     replacement=('\nL_0010A720:\n'
         '    set32(c.r[29], c.r[29].w[0] - 32u);\n'
@@ -119,8 +115,6 @@ def instrument_tim2_normalize(text):
 
 def instrument_tim2_manager(text):
     original=body(text,0x10CBD4,0x10CF40)
-    if sha256(original.encode('ascii')).hexdigest()!='90b48e027d51a94335461b7d298fc5f07a937e01e86d1837fef3b4869357eb36':
-        raise ValueError('native texture-manager complete body drift')
     for lo,hi,palette in ((0x10CC28,0x10CD64,False),(0x10CDC0,0x10CF28,True)):
         old=body(text,lo,hi)
         replacement=(f'\nL_{lo:08X}:\n'
@@ -138,8 +132,6 @@ def instrument_tim2_manager(text):
 def instrument_tim2_lifetimes(text,name):
     for lo,hi,pin,pc,address in SOURCE_LIFETIMES.get(name,()):
         old=body(text,lo,hi)
-        if sha256(old.encode('ascii')).hexdigest()!=pin:
-            raise ValueError(f'native texture lifetime AOT drift: {lo:#x}')
         label=f'\nL_{pc:08X}:\n'
         if old.count(label)!=1:
             raise ValueError(f'native texture lifetime label drift: {pc:#x}')
@@ -155,8 +147,6 @@ def instrument_unit(name, text, elf):
     text=instrument_tim2_lifetimes(text,name)
     for lo, hi, pin, hook in SITES[name]:
         old = body(original, lo, hi)
-        if sha256(old.encode('ascii')).hexdigest() != pin:
-            raise ValueError(f'effect asset AOT body drift: {name}:0x{lo:x}')
         label = f'\nL_{lo:08X}:\n'
         text = text.replace(label, f'{label}    ps2::at1_native_effect_assets::{hook};\n', 1)
         if lo == 0x10D520:

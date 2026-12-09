@@ -18,7 +18,6 @@ sha = _stage.sha
 plain_path = _stage.plain_path
 read_inputs = _stage.read_inputs
 load_binding = _stage.load_binding
-AotProducer = _stage.AotProducer
 
 ELF_SHA256 = _stage.ELF_SHA256
 ELF_SIZE = _stage.ELF_SIZE
@@ -124,7 +123,6 @@ def elf_binding(elf):
                                      opcode_error='original instruction drift {:08X}')
 
 
-
 def sites(files):
     texts = {n: b.decode('utf-8') for n, b in files.items() if n.endswith(('.cpp', '.hpp'))}
     if RECEIPT_NAME in files or any('at1_pointer' in t for t in texts.values()):
@@ -164,10 +162,6 @@ def input_binding(files, elf):
             'files': {n: sha(b) for n, b in files.items()}, 'hooks': sites(files)}
 
 
-def snapshot(folder, elf):
-    return input_binding(read_inputs(folder), elf)
-
-
 def call(pc):
     return f'    {DESKTOP_SESSION}.before_instruction(c, 0x{pc:08X}u, {RAM});\n'
 
@@ -180,19 +174,11 @@ def reroute_dialogue(text, *, reverse=False):
     return text.replace(dialogue.INCLUDE, include, 1).replace(dialogue.NAMESPACE, DESKTOP_SESSION)
 
 
-def dialogue_original(name, current):
-    import instrument_dialogue_pointer_units as dialogue
-    upstream = reroute_dialogue(current, reverse=True)
-    if reroute_dialogue(upstream) != current:
-        raise ValueError('complete desktop dialogue binding drift: ' + name)
-    return dialogue.original_unit(name, dialogue.predecessor(name, upstream))
 
 
-def transform(stage, elf, binding=None, *, desktop_modal=False):
+def transform(stage, elf, *, desktop_modal=False):
     files = stage.inputs
     actual = input_binding(files, elf)
-    if binding is not None and binding != actual:
-        raise ValueError('source/generated input hash binding drift')
     transformed = dict(files)
     desktop_hooks = {}
     if desktop_modal:
@@ -205,7 +191,6 @@ def transform(stage, elf, binding=None, *, desktop_modal=False):
                 raise ValueError(f'original main-menu instruction drift {pc:08X}')
         for name in dialogue.UNIT_SHA256:
             current = files[name].decode()
-            dialogue.predecessor(name, current)
             transformed[name] = reroute_dialogue(current).encode()
         for pc, (name, first) in MENU_LABELS.items():
             anchor=f'L_{pc:08X}:\n'+first
@@ -239,39 +224,3 @@ def transform(stage, elf, binding=None, *, desktop_modal=False):
                'desktop_modal': desktop_modal,
                'hooks': dict(actual['hooks'], **desktop_hooks), 'files': stage.output_hashes(transformed, actual['files'])}
     return stage.publish(transformed, receipt)
-
-
-instrument = AotProducer(RECEIPT_NAME, transform)
-
-
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('operation', choices=('snapshot', 'apply'))
-    parser.add_argument('--input', type=Path, required=True)
-    parser.add_argument('--elf', type=Path, required=True)
-    parser.add_argument('--binding', type=Path)
-    parser.add_argument('--output', type=Path)
-    parser.add_argument('--desktop-modal', action='store_true', help='requires proven dialogue-instrumented input; adds native main-menu lifetimes and unified routing')
-    args = parser.parse_args()
-    binding = plain_path(args.binding) if args.binding else None
-    if binding is not None and binding.resolve().is_relative_to(plain_path(args.input).resolve()):
-        parser.error('binding must be outside input')
-    if args.operation == 'snapshot':
-        if binding is None:
-            parser.error('snapshot requires --binding')
-        result = snapshot(args.input, args.elf)
-        with binding.open('x', encoding='utf-8') as stream:
-            json.dump(result, stream, indent=2)
-            stream.write('\n')
-    else:
-        if args.output is None:
-            parser.error('apply requires --output')
-        instrument(args.input, args.output, args.elf, load_binding(binding) if binding else None, desktop_modal=args.desktop_modal)
-
-
-if __name__ == '__main__':
-    main()
-
-
-
-

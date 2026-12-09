@@ -5,7 +5,7 @@ from pathlib import Path
 import re
 
 from native_sources import DISC_READ_NATIVE_SOURCES, DISC_READ_RUNTIME_ADAPTERS
-from aot_stage import AotProducer, ELF_SHA256, plain_path, retail_elf_binding, retire_dispatch_entries, sha as digest
+from aot_stage import ELF_SHA256, plain_path, retail_elf_binding, retire_dispatch_entries, sha as digest
 
 
 UNIT = 'unit_00AC.cpp'
@@ -119,8 +119,6 @@ def translate_rpc(unit):
 
 
 def translate_boot(unit):
-    if digest(span(unit.decode(), *BOOT_SPAN).encode()) != BOOT_SHA256:
-        raise ValueError('installed game AOT startup drift')
     result = label(0x101A50) + label(0x101A94) + (
         '    ps2::disc::require_installed_game();\n'
         '    c.r[2].d[0] = 0;\n'
@@ -156,6 +154,3 @@ def transform(stage, elf, *, runtime=None):
               CATALOG_UNIT: translate_catalog(files[CATALOG_UNIT])}
     return stage.publish_native(result, format_name='at1-movie-file-aot-output-v1', elf_sha256=ELF_SHA256,
                                 producer=__file__, module_sources=binding_sources(Path(__file__).resolve().parents[1], runtime))
-
-
-instrument = AotProducer(RECEIPT, transform)

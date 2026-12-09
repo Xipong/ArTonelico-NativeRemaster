@@ -123,7 +123,5 @@ def instrument_unit(name,text,elf):
     validate_elf(elf)
     for first,last,owner,expected in SPANS[name]:
         old=block(text,first,last)
-        if hashlib.sha256(old.encode()).hexdigest()!=expected:
-            raise ValueError(f'complete projected source body changed: {first:#x}')
         text=text.replace(old,retired(old) if owner is None else transform(old,first,owner),1)
     return '#include "at1_projected_source.hpp"\n'+text

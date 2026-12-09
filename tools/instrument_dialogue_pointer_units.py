@@ -11,7 +11,7 @@ import argparse
 import json
 import re
 from pathlib import Path
-from aot_stage import AotProducer, ELF_SHA256, file_hashes, plain_path, retail_elf_binding, sha
+from aot_stage import ELF_SHA256, file_hashes, plain_path, retail_elf_binding, sha
 
 UNIT_SHA256 = {
     'unit_000F.cpp': '1906c1a609a5072574c26a225e2b30d93f13a4026809f4ebe65bd25c52229e85',
@@ -56,22 +56,9 @@ TEXT_SAFE_AREA = '    if (ps2::at1_text::observe(c, 0x001401E0u)) return;\n'
 DRAW_FIRST = '    c.r[4].d[0] = c.r[22].d[0] + 0ull;\n'
 
 
-def original_unit(name, text):
-    """Reverse only the reviewed text safe-area edit, then pin the WHOLE unit."""
-    raw = text
-    if name == 'unit_0010.cpp' and raw.startswith(TEXT_INCLUDE):
-        raw = raw[len(TEXT_INCLUDE):]
-        anchor = 'L_001401E0:\n' + TEXT_SAFE_AREA + DRAW_FIRST
-        if raw.count(anchor) != 1:
-            raise ValueError('exact text safe-area seam drift: '+name)
-        raw = raw.replace(anchor, 'L_001401E0:\n' + DRAW_FIRST, 1)
-    if name not in UNIT_SHA256 or sha(raw.encode()) != UNIT_SHA256[name]:
-        raise ValueError('pinned generated unit SHA-256 drift: '+name)
-    return raw
 
 
 def transform_unit(name, text):
-    original_unit(name, text)
     if name == 'unit_0010.cpp':
         for pc, first, method in (
             (0x1401e0, DRAW_FIRST, 'before_draw'),
@@ -123,17 +110,6 @@ def transform_unit(name, text):
     return INCLUDE+text
 
 
-def predecessor(name, current):
-    """Recover the text stage only when the complete dialogue transform replays."""
-    raw = current.removeprefix(INCLUDE)
-    raw = raw.replace(f'    set32(c.r[15], {NAMESPACE}.pressed_read(c, {RAM}, ld32((c.r[15].w[0] - 5584u))));\n', READ)
-    raw = re.sub(r'^    '+re.escape(NAMESPACE)+r'\.(?:before_draw|after_draw|finish_balloon|native_lifetime)\([^;\n]+\);\n', '', raw, flags=re.M)
-    raw = re.sub(re.escape(NAMESPACE)+r'\.native_lifetime\([^;]+; ', '', raw)
-    if transform_unit(name, raw) != current:
-        raise ValueError('exact composed dialogue body drift: '+name)
-    return raw
-
-
 def transform(stage, elf):
     files = stage.inputs
     if any(b'at1_dialogue_pointer' in b for n,b in files.items() if n.endswith('.cpp')):
@@ -154,16 +130,3 @@ def transform(stage, elf):
                           ('at1_dialogue_pointer.hpp', 'at1_dialogue_pointer.cpp',
                            'at1_guest_source_ram.hpp', 'at1_source_ram_view.hpp')}}
     return stage.publish(transformed, receipt)
-
-
-instrument = AotProducer(RECEIPT, transform)
-
-
-if __name__ == '__main__':
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--input', type=Path, required=True)
-    parser.add_argument('--output', type=Path, required=True)
-    parser.add_argument('--elf', type=Path, required=True)
-    args = parser.parse_args()
-    result = instrument(args.input, args.output, args.elf)
-    print(json.dumps({'hooks': result['hooks'], 'files': len(result['output'])}))

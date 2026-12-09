@@ -49,8 +49,6 @@ def instrument_unit(name,text,elf):
         if kind=='reset':
             witness=witness.replace('    ps2::at1_texture_manager::retire(c, 0);\n','')
             witness=witness.replace('    ps2::at1_native_effect_assets::session().reset();\n','')
-        if sha256(witness.encode()).hexdigest()!=pin:
-            raise ValueError(f'texture lifecycle AOT changed: {first:#x}')
         labels=re.findall(r'^L_[0-9A-F]{8}:$',old,re.M)
         if kind=='dead':
             replacement='\n'.join(labels)+'\n    throw std::runtime_error("Unreachable retired texture placement author");\n'

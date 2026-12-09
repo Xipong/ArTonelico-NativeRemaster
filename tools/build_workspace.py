@@ -391,14 +391,13 @@ class TransformCache:
         self.dependencies.update(observed)
         return True
 
-    def run(self, mode, files, producer, produce):
+    def run(self, mode, files, produce):
         """Apply one verified delta or the same producer to an immutable inventory."""
-        receipt_name = producer.receipt
         before = (self.previous_hashes if files is self.previous_inventory else
                   {name: hashlib.sha256(body).hexdigest() for name, body in files.items()})
-        key = self._stage_key(mode, before, receipt_name)
+        key = self._stage_key(mode, before)
         archive = self.directory / (mode + '.zip')
-        loaded = self._load_stage(mode, archive, key, receipt_name, before)
+        loaded = self._load_stage(mode, archive, key, before)
         if loaded is not None:
             after, changed, record = loaded
             next_files = MappingProxyType({name: changed[name] if name in changed else files[name]
@@ -428,11 +427,11 @@ class TransformCache:
         self.previous_inventory, self.previous_hashes = next_files, after
         return next_files, record
 
-    def _stage_key(self, mode, before, receipt_name):
-        identity = [self.identity, mode, before, receipt_name]
+    def _stage_key(self, mode, before):
+        identity = [self.identity, mode, before]
         return hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
 
-    def _load_stage(self, mode, archive, key, receipt_name, before):
+    def _load_stage(self, mode, archive, key, before):
         """Verify the receipt and source delta before accepting the transition."""
         try:
             with zipfile.ZipFile(archive) as stored:

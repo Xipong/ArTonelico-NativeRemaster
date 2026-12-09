@@ -51,8 +51,6 @@ def validate(files, data):
             for pc in (0x106320, 0x1068c0):
                 anchor = f'L_{pc:08X}:\n'
                 body = body.replace(anchor + '    at1::native_packets::discard_pending();\n', anchor, 1)
-        if sha(body.encode()) != expected:
-            raise ValueError(f'native display complete author changed at {first:08X}')
     owner = files[OWNER].decode() if isinstance(files[OWNER], bytes) else files[OWNER]
     entries = re.search(r'const std::uint16_t entries_008F\[4096\] = \{(.*?)\n\};', owner, re.S)
     table = [int(value) for value in re.findall(r'\d+', entries[1])] if entries else []
@@ -86,8 +84,6 @@ def instrument_unit(source, data):
         raise ValueError('native display already instrumented')
     first, last, expected = PUBLISHER
     original = block(source, first, last)
-    if sha(original.encode()) != expected:
-        raise ValueError('native display complete publisher changed')
     owned = ('L_0033EF60:\n'
              '    ps2::at1_display_source::publish(c,at1_display_binding);\n'
              '    return;\n')
@@ -98,8 +94,6 @@ def instrument_unit(source, data):
 def instrument_texture_descriptors(source):
     _, first, last, expected, _ = SPANS[0]
     original = block(source, first, last)
-    if sha(original.encode()) != expected:
-        raise ValueError('native display texture descriptor author changed')
     anchor = 'L_0010D21C:\n'
     if original.count(anchor) != 1:
         raise ValueError('native display texture descriptor selection changed')

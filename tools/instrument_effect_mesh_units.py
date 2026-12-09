@@ -25,8 +25,6 @@ def replace(text,first,last,new):
 def instrument_unit(name,text,elf):
     if name not in SPANS:return text
     require_retail_elf(elf)
-    for a,b,pin in SPANS[name]:
-        if sha256(part(text,a,b).encode()).hexdigest()!=pin:raise ValueError(f'effect mesh AOT changed: {a:#x}')
     if name=='unit_0020.cpp':
         for first,last,cost,target in ((0x181b88,0x181bd4,15,0x181cbc),(0x181c74,0x181cbc,14,0x181cbc),
                                       (0x181e80,0x181f04,29,0x182028),(0x181fa8,0x182028,28,0x182028)):

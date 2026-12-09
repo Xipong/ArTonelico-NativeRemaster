@@ -48,8 +48,6 @@ def instrument_unit(name,text,elf):
             # The earlier movie stage binds its own explicit record owner.
             # Strip only that known observer for the immutable body proof.
             authored=authored.replace('    if (ps2::at1_ui_texture_source::prepare_record_sprite(c)) goto L_00111900;\n','',1)
-        if sha256(authored.encode()).hexdigest()!=pin:
-            raise ValueError(f'native backdrop complete predecessor drift at {first:#x}')
     if name=='unit_0004.cpp':
         # A published backdrop band owns descriptor 1 directly. It has no
         # guest allocation for the generic image-residency calls to touch.

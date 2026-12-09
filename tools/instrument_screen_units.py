@@ -36,7 +36,7 @@ from instrument_vram_retirement_units import RETIRED as VRAM_RANGES
 from instrument_texture_lifecycle_units import RETIRED as PLACEMENT_RANGES
 from instrument_texture_residency_units import FIRST as EVICTION_FIRST, LAST as EVICTION_LAST
 from instrument_retired_graphics_units import FONT_RANGES, MATERIAL_RANGES
-from aot_stage import AotProducer, ELF_SHA256, file_hashes, plain_path, require_retail_elf, sha
+from aot_stage import ELF_SHA256, file_hashes, plain_path, require_retail_elf, sha
 
 RECEIPT='at1-screen-instrumentation.json'
 PREDECESSOR='at1-texture-label-instrumentation.json'
@@ -144,15 +144,3 @@ def transform(stage, elf):
             'module_sources':module_sources(project),
             'files':stage.output_hashes(results, before)}
     return stage.publish(results, record)
-
-
-instrument = AotProducer(RECEIPT, transform)
-
-
-def main():
-    parser=argparse.ArgumentParser(description=__doc__)
-    for name in ('input','output','elf'):parser.add_argument('--'+name,required=True,type=Path)
-    args=parser.parse_args();record=instrument(args.input,args.output,args.elf)
-    print('Native screen authors:',len(record['files']))
-
-if __name__=='__main__':main()

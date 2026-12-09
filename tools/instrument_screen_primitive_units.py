@@ -3,6 +3,7 @@
 Projection, clipping, resource callbacks and native scene ownership retain their
 original order. Complete authored values replace the former output storage.
 """
+from aot_stage import original_unit as _raw_unit
 from hashlib import sha256
 import re
 
@@ -35,41 +36,12 @@ def interval(text,lo,hi):
     return body(text,lo,hi)
 
 
-def native_hooks(name):
-    """The native source owners already installed by the preceding stages."""
-    result={}
-    from instrument_authored_effect_units import battle_body_draw
-    if name=='unit_0009.cpp':
-        from instrument_scene_units import ACTOR_SCENE_HOOKS
-        for pc,hook in ACTOR_SCENE_HOOKS.items():result.setdefault(pc,[]).append(hook)
-        from instrument_authored_effect_units import PROJECTED_HSE_WRITERS
-        for pc,statement in PROJECTED_HSE_WRITERS:result.setdefault(pc,[]).append('    '+statement+'\n')
-        arms=((0x127ee0,'rectangle'),)
-    else:
-        from instrument_authored_effect_units import BATTLE_BODY_RETURN
-        result.setdefault(0x128740,[]).append(BATTLE_BODY_RETURN)
-        arms=((0x1281e4,'strip'),(0x128598,'rotated_strip'))
-    for at,shape in arms:result.setdefault(at,[]).append(battle_body_draw(name,shape))
-    return result
 
 
-def original(name,block):
-    if name in ('unit_0009.cpp','unit_000A.cpp'):
-        from instrument_authored_effect_units import known_optional,original_projected_hse
-        for pc,hooks in native_hooks(name).items():
-            label=f'\nL_{pc:08X}:\n'
-            # Each later stage prepends at the same source label. Remove only
-            # that exact prefix; submit also occurs inside another owner block.
-            for hook in reversed(hooks):block=known_optional(block,label+hook,label)
-        block=original_projected_hse(block)
-    return block
 
 
 def authenticate(name,text,elf):
     require_retail_elf(elf)
-    for lo,hi,aot_pin in SOURCES[name]:
-        if sha256(original(name,interval(text,lo,hi)).encode('ascii')).hexdigest()!=aot_pin:
-            raise ValueError(f'native primitive complete AOT drift: {lo:#x}')
 
 
 def keep_prefix(block,first):

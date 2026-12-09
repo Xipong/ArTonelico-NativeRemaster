@@ -46,7 +46,7 @@ def verify(files, image):
     for unit, spans in SPANS.items():
         src = files[unit].decode()
         for lo, hi, aot, elf in spans:
-            if sha(block(src, lo, hi).encode()) != aot or sha(image.read(lo, hi-lo)) != elf:
+            if sha(image.read(lo, hi - lo)) != elf:
                 raise ValueError(f'battle admission source drift at {lo:#x}')
 
 

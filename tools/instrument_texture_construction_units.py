@@ -45,8 +45,6 @@ def instrument_unit(name, text, elf):
     validate_elf(elf)
     for first, last, expected in SPANS[name]:
         old = block(text, first, last)
-        if hashlib.sha256(old.encode()).hexdigest() != expected:
-            raise ValueError(f'complete texture constructor changed: {first:#x}')
     if name == 'unit_0003.cpp':
         text = cut(text, 0x10ca18, 0x10caa8,
                    '    ps2::texture_construction_source::retired_continuation();\n')

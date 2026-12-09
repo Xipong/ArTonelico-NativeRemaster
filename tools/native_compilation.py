@@ -1,0 +1,82 @@
+"""The single production compiler from authenticated EE translation to native C++."""
+from contextlib import contextmanager
+import importlib
+from pathlib import Path
+import sys
+
+
+@contextmanager
+def native_tool_imports(directory):
+    """Keep a SOURCE checkout's transform imports within its source boundary."""
+    names = {path.stem for path in directory.glob('*.py')}
+    previous = {name: sys.modules.pop(name) for name in names if name in sys.modules}
+    search = sys.path[:]
+    try:
+        sys.path.insert(0, str(directory))
+        yield
+    finally:
+        sys.path[:] = search
+        for name in names:
+            sys.modules.pop(name, None)
+        sys.modules.update(previous)
+
+
+def compile_native_sources(raw, elf, runtime, *, through=None, project=None, cache=None):
+    """Compile an admitted raw inventory; transforms cannot publish intermediate products."""
+    project = Path(project) if project is not None else Path(__file__).resolve().parents[1]
+    with native_tool_imports(project / 'tools'):
+        from aot_stage import (Compilation, SourceEdit, NATIVE_STAGES, RAW_RECEIPT, file_hashes,
+                               load_binding, plain_path, read_inputs, require_retail_elf,
+                               source_inventory, validate_compilation_record, sha)
+        raw = plain_path(raw).resolve()
+        original = read_inputs(raw)
+        provenance = load_binding(raw / RAW_RECEIPT)
+        raw_proof = original.pop(RAW_RECEIPT)
+        require_retail_elf(plain_path(elf).read_bytes())
+        if (provenance.get('format') != 'at1-raw-ee-translation-v1' or
+                provenance.get('files') != file_hashes(original) or
+                provenance.get('inputs', {}).get('elf') != sha(plain_path(elf).read_bytes())):
+            raise ValueError('raw translation producer/inventory binding drift')
+        if through is not None and through not in NATIVE_STAGES:
+            raise ValueError('unknown native compilation stage: ' + through)
+        compilation = Compilation(original, provenance, source_inventory(project), origin=raw)
+        with compilation.editing():
+            for mode in NATIVE_STAGES:
+                transform = importlib.import_module('instrument_' + mode + '_units').transform
+                options = {'desktop_modal': True} if mode in ('pointer', 'recipe_pointer') else {}
+                if mode in ('controller', 'card', 'movie_file', 'resource'):
+                    options['runtime'] = runtime
+                def produce():
+                    return transform(SourceEdit(compilation.files), elf, **options)
+                compilation.files, compilation.stages[mode] = (produce() if cache is None else
+                    cache.run(mode, compilation.files, produce))
+                if mode == through:
+                    break
+        if {**original, RAW_RECEIPT: raw_proof} != read_inputs(raw):
+            raise ValueError('generated input changed during translation')
+        if source_inventory(project) != compilation.sources:
+            raise ValueError('native compilation source changed during translation')
+        validate_compilation_record(compilation.record, complete=through is None)
+        if cache is not None:
+            cache.verify()
+        return compilation
+
+
+
+def main():
+    import argparse
+    from aot_stage import NATIVE_STAGES
+    parser = argparse.ArgumentParser(description=__doc__)
+    for name in ('input', 'elf', 'output'):
+        parser.add_argument('--' + name, type=Path, required=True)
+    parser.add_argument('--runtime', type=Path, default=Path(__file__).resolve().parents[1] / 'upstream/runtime')
+    parser.add_argument('--through', choices=NATIVE_STAGES,
+                        help='diagnostic prefix of the same production compiler')
+    args = parser.parse_args()
+    result = compile_native_sources(args.input, args.elf, args.runtime, through=args.through)
+    result.write(args.output)
+    print(f'Compiled {len(result.files)} files through {next(reversed(result.stages))}')
+
+
+if __name__ == '__main__':
+    main()

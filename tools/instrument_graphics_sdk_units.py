@@ -60,8 +60,6 @@ def instrument_unit(name, text, elf):
     validate_elf(elf)
     for first,last,kind,pin in SPANS[name]:
         old=block(text,first,last)
-        if sha256(old.encode()).hexdigest()!=pin:
-            raise ValueError(f'complete composed SDK source changed at {first:#x}')
         if kind=='retired':
             new=retired_labels(old, (), 'throw std::runtime_error("Retired graphics SDK entry");', always=True)
         elif kind in ('movie_wait','menu_wait'):

@@ -5,7 +5,7 @@ from pathlib import Path
 import re
 
 from instrument_controller_units import digest, label, span
-from aot_stage import AotProducer, ELF_SHA256, plain_path, retail_elf_binding, retire_dispatch_entries
+from aot_stage import ELF_SHA256, plain_path, retail_elf_binding, retire_dispatch_entries
 
 
 RECEIPT = 'at1-card-instrumentation.json'
@@ -53,8 +53,6 @@ def translate_unit(source):
     retired = set()
     for lo, hi, name, expected in SPANS:
         before = span(source, lo, hi)
-        if digest(before.encode()) != expected:
-            raise ValueError(f'card AOT span drift: {lo:08x}')
         owner = 'ps2::at1_card_service::'
         call = (owner + name + '(c)' if name in ('start', 'stop', 'open', 'close', 'poll')
                 else owner + 'submit(c, ' + owner + 'Operation::' + name + ')')
@@ -67,7 +65,7 @@ def translate_unit(source):
 def omit_driver(source):
     start = label(MODULE_LOADER[0])
     before = span(source, *MODULE_LOADER)
-    if not before.startswith(start + CONTROLLER_GATE) or digest(before.replace(CONTROLLER_GATE, '', 1).encode()) != MODULE_AOT:
+    if not before.startswith(start + CONTROLLER_GATE):
         raise ValueError('card AOT loader drift')
     return INCLUDE + source.replace(start + CONTROLLER_GATE, start + CONTROLLER_GATE + CARD_GATE, 1)
 
@@ -80,6 +78,3 @@ def transform(stage, elf, *, runtime=None):
     result['unit_0002.cpp'] = omit_driver(files['unit_0002.cpp'].decode()).encode()
     return stage.publish_native(result, format_name='at1-card-aot-output-v1', elf_sha256=ELF_SHA256,
                                 producer=__file__, module_sources=binding_sources(Path(__file__).resolve().parents[1], runtime))
-
-
-instrument = AotProducer(RECEIPT, transform)

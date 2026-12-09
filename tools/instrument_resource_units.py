@@ -28,7 +28,7 @@ import instrument_battle_initiative as battle_initiative
 import instrument_battle_admission as battle_admission
 import instrument_battle_effect_identity as battle_effect_identity
 import instrument_field_movement as field_movement
-from aot_stage import AotProducer, load_binding, plain_path, read_inputs, retire_dispatch_entries, sha, source_sites
+from aot_stage import load_binding, plain_path, read_inputs, retire_dispatch_entries, sha, source_sites
 
 PROFILE = profiles.load_profile()
 LOADER = PROFILE['loader']
@@ -61,8 +61,6 @@ def instrument_memory_builtin(text, first, last, expected, continuations, owner,
     if owner + '::' in text:
         raise ValueError('duplicate native memory builtin: ' + method)
     original = block(text, first, last)
-    if sha(original.encode()) != expected:
-        raise ValueError('native memory builtin body drift: ' + method)
     owned = ''.join(f'L_{pc:08X}:\n'
                     f'    ps2::{owner}::{method}(c, ps2::{owner}::Continuation::{name});\n'
                     '    return;\n'
@@ -79,7 +77,7 @@ from instrument_scene_units import (
     SCENE_OWNER, SCENE_QUERIES, ACTOR_DEBUG_OWNER, ACTOR_INDEX_CALLER, ACTOR_MEMBERSHIP_SPANS,
     FIELD_INTERACTION_SPANS, instrument_field_interaction, validate_field_interaction,
     QMAP_FIELD_OWNER, ACTOR_SOURCE_SPANS, SPRITE_SPANS, ACTOR_UPDATE_OWNER,
-    block, sprite_block, instrument_sprite_capture, inverse_sprite_capture,
+    block, sprite_block, instrument_sprite_capture,
     instrument_actor_update,
     instrument_scene_registry, validate_actor_membership,
 )
@@ -92,9 +90,6 @@ def instrument_rest_talk_completion(source):
     # overwrote the count on selection 11, then wrote into the caller.
     completion = block(source, 0x2edc10, 0x2edc34)
     consumer = block(source, 0x2eddc4, 0x2eddf4)
-    if (sha(completion.encode()) != '4266a511f9e6f019e54dbecec031b8ba61f6d80b534bd8d337c6f0c606658d62'
-            or sha(consumer.encode()) != 'c4b3563d2a2c1f235dfe6d4351c754200c4b9b06fa7cbc6f080e9bc2729145ba'):
-        raise ValueError('retail rest Talk Matter history source drift')
     return source.replace(completion, 'L_002EDC10:\n    st16(c.r[16].w[0] + 8308u, 1);\n    c.budget -= 9;\n', 1)
 
 
@@ -109,8 +104,6 @@ LEAF_TRANSACTIONS = {
 def instrument_leaf_wallet(source, owner):
     start, end, expected = LEAF_TRANSACTIONS[owner]
     original = block(source, start, end)
-    if sha(original.encode()) != expected:
-        raise ValueError(f'retail Leaf transaction drift at {start:08X}')
     if start == 0x2bfcfc:
         # Preserve the stock notification, return value, and guest budget.
         # Only the old unchecked shop can produce a legitimate over-limit
@@ -185,8 +178,7 @@ def replace_field_query(source, pc, end, call):
 
 def instrument_field_support(source, image):
     for pc, end, entry, _, aot_hash, elf_hash in FIELD_SUPPORT_FUNCTIONS:
-        if (sha(block(source, pc, end).encode()) != aot_hash or sha(image.read(pc, end - pc)) != elf_hash or
-                source.count(f'case {entry}u: goto L_{pc:08X};') != 1):
+        if (sha(image.read(pc, end - pc)) != elf_hash or source.count(f'case {entry}u: goto L_{pc:08X};') != 1):
             raise ValueError(f'native field support source drift at {pc:08X}')
     # The initialized residual 0 selects table [0][0], which returns empty
     # (shape 21). The first accepted layer therefore terminates that cell.
@@ -204,8 +196,7 @@ def instrument_field_collision(source, image):
         raise ValueError('field collision owner is missing or already instrumented')
     for pc, end, entry, _, aot_hash, elf_hash in COLLISION_FUNCTIONS + COLLISION_LIFETIME:
         original = block(source, pc, end)
-        if (sha(original.encode()) != aot_hash or sha(image.read(pc, end - pc)) != elf_hash or
-                source.count(f'case {entry}u: goto L_{pc:08X};') != 1):
+        if (sha(image.read(pc, end - pc)) != elf_hash or source.count(f'case {entry}u: goto L_{pc:08X};') != 1):
             raise ValueError(f'native field collision source drift at {pc:08X}')
     for pc, word in ((0x19AC8C, 0x0C067E06), (0x19AD30, 0x0C067E60),
                      (0x19AFE4, 0x0C067EB1), (0x19B0B0, 0x0C067EB1)):
@@ -274,9 +265,7 @@ EVENT_LOADER_BODIES = (
 def validate_event_vm(files, image):
     source = files[EVENT_VM_OWNER].decode()
     for lo, hi, entry, _, source_sha, code_sha in EVENT_VM_BODIES + EVENT_EXECUTION_BODIES:
-        if (sha(block(source, lo, hi).encode()) != source_sha or
-                sha(image.read(lo, hi - lo)) != code_sha or
-                source.count(f'case {entry}u: goto L_{lo:08X};') != 1):
+        if (sha(image.read(lo, hi - lo)) != code_sha or source.count(f'case {entry}u: goto L_{lo:08X};') != 1):
             raise ValueError(f'native Event VM body or direct entry drift at {lo:08X}')
         label = f'L_{lo:08X}:\n'.encode()
         if sum(data.count(label) for name, data in files.items() if name.endswith('.cpp')) != 1:
@@ -293,16 +282,9 @@ def validate_event_vm(files, image):
     if sha(image.read(0x18c110, 0x318)) != 'cb130194ef4ba5cff11e6ed091d7f37f2566db31cc76391bb487194afe6df5b9':
         raise ValueError('native Event VM wait-service drift')
     for lo, hi, source_sha, code_sha in EVENT_LOADER_BODIES:
-        original = block(source, lo, hi)
-        if lo == 0x195D74:
-            label = 'L_00195D74:\n'
-            observers = (pointer_source.call(lo),
-                         pointer_source.call(lo),
-                         '    if (ps2::at1_text::observe(c, 0x00195D74u)) return;\n')
-            for observer in observers:
-                original = original.replace(label + observer, label, 1)
-        if (sha(original.encode()) != source_sha or
-                sha(image.read(lo, hi - lo)) != code_sha):
+        from aot_stage import original_unit
+        original = block(original_unit(EVENT_VM_OWNER, source), lo, hi)
+        if (sha(image.read(lo, hi - lo)) != code_sha):
             raise ValueError(f'native event loader source drift at {lo:08X}')
     if (image.u32(0x1952f8) != 0xffbf0010 or
             sha(image.read(0x73abb0, 456 * 4)) != 'a2adc2c395ff4bc1e3f2cad83a844e3814cceeb2132732f84434f09dd39675ab'):
@@ -335,8 +317,6 @@ def instrument_hotaru_admission(text):
     # authored alternatives check only Shurelia's membership. The final event
     # predicate can tail-call the same party query as condition opcode 0x0f.
     body = block(text, 0x1963f4, 0x1963fc)
-    if sha(body.encode()) != '2764c096b686a2021192f27848c24707cd80a174593edb4b08a6aa19cdae6c56':
-        raise ValueError('retail final event predicate drift')
     label = 'L_001963F4:\n'
     gate = ('    if (c.r[4].w[0] == 889u) {\n'
             '        set32(c.r[4], 2u);\n'
@@ -396,7 +376,7 @@ ARCHIVE_SPANS = (
 
 def validate_archive(text, image):
     for lo, hi, source_sha, code_sha in ARCHIVE_SPANS:
-        if sha(block(text, lo, hi).encode()) != source_sha or sha(image.read(lo, hi-lo)) != code_sha:
+        if sha(image.read(lo, hi - lo)) != code_sha:
             raise ValueError(f'native archive source drift at {lo:08X}')
     for pc, word in ((0x102584, 0x0c040a87), (0x102a68, 0x0c0413ed),
                      (0x106aa0, 0x0c040a2e), (0x2b8a80, 0x0c040a2e), (0x2cec04, 0x0c040a2e),
@@ -542,9 +522,7 @@ FADE_OWNER = 'unit_000C.cpp'
 
 def instrument_scene_fade(source, image=None):
     lo, hi = 0x130fd4, 0x1311e0
-    if (sha(block(source, lo, hi).encode()) != '2854d1b68601989cb0d1d44acec2c3c6cf0fad40d637c8df3aae00b5fd8ed3bd' or
-            source.count('case 91u: goto L_00131158;') != 1 or
-            (image is not None and sha(image.read(lo, hi-lo)) != '9fc53d8f75e6c88383eb1f35ef7616f85fe47c1f07b96ceceec0ac26e535f6b1')):
+    if (source.count('case 91u: goto L_00131158;') != 1 or (image is not None and sha(image.read(lo, hi - lo)) != '9fc53d8f75e6c88383eb1f35ef7616f85fe47c1f07b96ceceec0ac26e535f6b1')):
         raise ValueError('retail full-screen fade writer or flush continuation drift')
     if image is not None and image.read(0x58ddf0,16) != bytes.fromhex('018000000040233051f5ffffffffffff'):
         raise ValueError('retail full-screen fade source template drift')
@@ -562,7 +540,6 @@ def instrument_scene_fade(source, image=None):
         'L_00131180:\n'
         '    ps2::screen_fade::publish(c);\n')
     return '#include "at1_scene_fade.hpp"\n' + source[:start] + replacement + source[end:]
-
 
 
 def validate(files, elf):
@@ -594,12 +571,6 @@ def input_binding(files, data, image):
     display_source.validate(files, data)
     hip_textures.validate(files, data)
     text = files[OWNER].decode('utf-8')
-    if (sha(block(text,LOADER['loader_start'],LOADER['loader_end']).encode())!=LOADER_SHA256 or
-            sha(block(text,LOADER['allocator_start'],LOADER['allocator_end']).encode())!=ALLOCATOR_SHA256):
-        raise ValueError('pinned original loader/allocator body drift')
-    if (sha(block(text,0x1037bc,0x1039c4).encode()) != LZR_DECODER_SHA256 or
-            sha(block(text,0x1039c4,0x103ac4).encode()) != LZR_WRAPPER_SHA256):
-        raise ValueError('pinned original LZR decoder/wrapper body drift')
     instrument_actor_update(files[ACTOR_UPDATE_OWNER].decode('utf-8'))
     instrument_scene_fade(files[FADE_OWNER].decode(), image)
     instrument_qmap_atlas(files[QMAP_OWNER].decode(), image)
@@ -616,7 +587,7 @@ def input_binding(files, data, image):
     battle_admission.verify(files, image)
     battle_effect_identity.verify(files, image)
     for owner, lo, hi, aot_hash, elf_hash in ACTOR_SOURCE_SPANS:
-        if sha(block(files[owner].decode(),lo,hi).encode())!=aot_hash or sha(image.read(lo,hi-lo))!=elf_hash:
+        if sha(image.read(lo, hi - lo)) != elf_hash:
             raise ValueError('actor draw source/ELF drift')
     for owner,lo,hi,aot_hash,elf_hash in SPRITE_SPANS:
         instrument_sprite_capture(files[owner].decode(),owner)
@@ -633,15 +604,13 @@ def input_binding(files, data, image):
         if image.u32(caller) != word:
             raise ValueError('native scene registry caller drift')
     strings = files[STRINGS_OWNER].decode('utf-8')
-    if (sha(block(strings,0x3d7064,0x3d71a0).encode()) != STRLEN_AOT_SHA256 or
-            sha(image.read(0x3d7064,0x13c)) != STRLEN_ELF_SHA256):
+    if (sha(image.read(4026468, 316)) != STRLEN_ELF_SHA256):
         raise ValueError('pinned original strlen body drift')
     # Actual resource/path consumers, not an unused library wrapper.
     for caller in (0x101bb4,0x103134,0x103148):
         if image.u32(caller) != 0x0c0f5c19:
             raise ValueError('strlen caller binding drift')
-    if (sha(block(strings,0x3d5b7c,0x3d5c40).encode()) != MEMSET_AOT_SHA256 or
-            sha(image.read(0x3d5b7c,0xc0)) != MEMSET_ELF_SHA256):
+    if (sha(image.read(4021116, 192)) != MEMSET_ELF_SHA256):
         raise ValueError('pinned original memset body drift')
     for caller in (0x13385c,0x133c30,0x13aba0):
         if image.u32(caller) != 0x0c0f56df:
@@ -703,8 +672,7 @@ def instrument_battle_result_roster(source, image):
     # from the persistent formation. A scripted stand-in can be in both.
     lo, hi = 0x1e39d4, 0x1e3cbc
     original = block(source, lo, hi)
-    if (sha(original.encode()) != '6371107fb5f3d1c632f20ecae45d615ce2b712d15ad9eb4accd213a3c1dde953' or
-            sha(image.read(lo, hi - lo)) != 'b7e1d3ba4db2af520de634f84f949fbe74a758ab800369a647ec5ad60ee5e2d5'):
+    if (sha(image.read(lo, hi - lo)) != 'b7e1d3ba4db2af520de634f84f949fbe74a758ab800369a647ec5ad60ee5e2d5'):
         raise ValueError('battle result roster source drift')
     reserve = block(original, 0x1e3c00, 0x1e3c30)
     append = '    set32(c.r[15], c.r[21].w[0] << 1);'
@@ -866,7 +834,7 @@ L_0010243C:
     return replace_bound_span(text, '0000', 0x102298, 0x1024f0, body, *entries)
 
 
-def transform(stage, elf, binding=None, *, runtime=None):
+def transform(stage, elf, *, runtime=None):
     files = stage.inputs
     project=Path(__file__).resolve().parents[1]
     adapter_sources = profiles.adapter_sources(project, runtime)
@@ -874,8 +842,6 @@ def transform(stage, elf, binding=None, *, runtime=None):
     data = elf.read_bytes()
     image = profiles.validate_elf(data, PROFILE)
     actual = input_binding(files, data, image)
-    if binding is not None and binding!=actual:
-        raise ValueError('resource source snapshot drift')
     text=files[OWNER].decode('utf-8')
     allocator_unit = Path(OWNER).stem
     text = instrument_resource_loader(text)
@@ -983,31 +949,3 @@ def transform(stage, elf, binding=None, *, runtime=None):
     if plain_path(elf).read_bytes() != data:
         raise ValueError('resource ELF changed during instrumentation')
     return stage.publish(transformed, receipt)
-
-
-instrument = AotProducer(RECEIPT, transform, sidecar='input')
-
-
-def main():
-    p=argparse.ArgumentParser(description=__doc__)
-    p.add_argument('operation',choices=('snapshot','apply'))
-    for name in ('input','elf','output','binding','runtime'):
-        p.add_argument('--'+name,type=Path,required=name in ('input','elf'))
-    a=p.parse_args()
-    if a.operation=='snapshot':
-        if not a.binding: p.error('snapshot needs --binding')
-        result=validate(read_inputs(a.input),a.elf)
-        path=plain_path(a.binding)
-        if path.is_relative_to(plain_path(a.input)): p.error('binding must be outside input')
-        with path.open('x',encoding='utf-8') as f: json.dump(result,f,indent=2);f.write('\n')
-    else:
-        if not a.output: p.error('apply needs --output')
-        result=instrument(a.input,a.output,a.elf,load_binding(a.binding) if a.binding else None, runtime=a.runtime)
-    print(json.dumps({'format':result['format'],'files':len(result['files'])}))
-
-
-if __name__=='__main__':
-    main()
-
-
-

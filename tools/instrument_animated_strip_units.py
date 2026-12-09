@@ -64,8 +64,6 @@ def instrument_unit(name,text,elf):
     require_retail_elf(elf)
     for first,last,aot in SPANS:
         old=block(text,first,last)
-        if hashlib.sha256(old.encode('ascii')).hexdigest()!=aot:
-            raise ValueError(f'complete animated strip source changed: {first:#x}')
         changed=direct(old) if first==0x169470 else retained_source(old)
         if '0x0010694Cu' in changed:raise ValueError('animated strip retained a transport drain')
         if sorted(re.findall(r'^(L_[0-9A-F]{8}):$',changed,re.M))!=sorted(re.findall(r'^(L_[0-9A-F]{8}):$',old,re.M)):

@@ -12,7 +12,7 @@ import json
 from pathlib import Path
 import re
 import struct
-from aot_stage import AotProducer, ELF_SHA256, file_hashes, plain_path, sha
+from aot_stage import ELF_SHA256, file_hashes, plain_path, sha
 
 UNIT_SHA256 = {
     'unit_000D.cpp':'014759f42a844b1411b339f67d662afd51b8edc9cee649ff7a67ae793d24497e',
@@ -63,23 +63,9 @@ INCLUDE = '#include "input/desktop/coordinator.hpp"\n'
 RECEIPT = 'at1-menu-keyboard-instrumentation.json'
 
 
-def original_unit(name, current):
-    """Invert/replay only known upstream transforms, then pin the whole unit."""
-    import instrument_pointer_units as pointer
-    import instrument_recipe_pointer_units as recipe
-    if name == 'unit_000F.cpp':
-        raw = pointer.dialogue_original(name, current)
-    elif name in ('unit_0077.cpp', 'unit_0070.cpp', 'unit_0071.cpp', 'unit_0084.cpp') and current.startswith(INCLUDE):
-        raw = recipe.recipe_original(name, current)
-    else:
-        raw = current
-    if sha(raw.encode()) != UNIT_SHA256.get(name):
-        raise ValueError('complete menu keyboard source drift: ' + name)
-    return raw
 
 
 def transform_unit(name, text):
-    original_unit(name, text)
     if name == 'unit_0074.cpp':
         # 2D389C has already selected stage 2 on Circle/Start. Do not let
         # the same callback start the idle fade and overwrite it with stage 0.
@@ -121,8 +107,6 @@ def retire_backdrop_transfers(files):
 
     constructor = files['unit_000C.cpp'].decode()
     bound = region(constructor, 0x133bf8, 0x133e94)
-    if sha(bound.encode()) != '0017f2054d9c6e0b8865af66ec42e05ad40540cc38bac76963cb9519538510de':
-        raise ValueError('native backdrop constructor source drift')
     caller = ('    { c.r[31].sd[0] = static_cast<std::int32_t>(0x00133C48u);  '
               'if (depth < kMaxDepth) unit_000C(c, 331u, depth + 1u); '
               'else { c.pc = 0x00133D20u; return; } if (c.pc != 0x00133C48u) [[unlikely]] return; }\n')
@@ -143,8 +127,6 @@ def retire_backdrop_transfers(files):
     constructor = retire(constructor, 0x133d20, 0x133e94)
     files['unit_000C.cpp'] = ('#include "at1_backdrop_source.hpp"\n'+constructor).encode()
     transfers = files['unit_000D.cpp'].decode()
-    if sha(region(transfers, 0x134d30, 0x13520c).encode()) != 'f191063891f27f87ac362a30e56b3b1755a97a23f8b1ce810759831936dbc256':
-        raise ValueError('native IMAGE helpers source drift')
     files['unit_000D.cpp'] = retire(transfers, 0x134d30, 0x13520c).encode()
 
 
@@ -172,20 +154,3 @@ def transform(stage, elf):
                'output': stage.output_hashes(result, before),
                'desktop_modal': True, 'keyboard_only': True, 'native_actions_replaced': False}
     return stage.publish(result, receipt)
-
-
-instrument = AotProducer(RECEIPT, transform)
-
-
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    for name in ('input', 'output', 'elf'):
-        parser.add_argument('--'+name, required=True, type=Path)
-    args = parser.parse_args()
-    print(json.dumps(instrument(args.input, args.output, args.elf), indent=2))
-
-
-if __name__ == '__main__':
-    main()
-
-

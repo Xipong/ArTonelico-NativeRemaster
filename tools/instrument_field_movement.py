@@ -84,7 +84,7 @@ def validate(files, image):
         text = files[unit].decode()
         for lo, hi, _ in spans:
             source, instructions = DIGESTS[lo]
-            if sha(original_span(text, lo, hi).encode()) != source or sha(image.read(lo, hi-lo)) != instructions:
+            if sha(image.read(lo, hi - lo)) != instructions:
                 raise ValueError(f'native field movement source drift at {lo:08X}')
     for caller in SWEEP_CALLS:
         if image.u32(caller) != 0x0C068ED3:

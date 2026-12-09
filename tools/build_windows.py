@@ -96,14 +96,6 @@ def native_tool_imports(directory):
         sys.modules.update(previous)
 
 
-def load_native_producer(script):
-    return load_tool(script).instrument
-
-
-def apply_api_transform(script: Path, source: Path, destination: Path, elf: Path, **options) -> dict:
-    """Apply a standalone transform through the same producer as the full build."""
-    with native_tool_imports(script.parent):
-        return load_native_producer(script)(source, destination, elf, **options)
 
 
 _NATIVE_SOURCES = load_tool(Path(__file__).with_name('native_sources.py'))
@@ -130,7 +122,7 @@ TEXTURE_LABEL_TOOLS = ('tools/instrument_texture_label_units.py', 'tools/build_n
                        'localization/ru-opening/typeface/DaysOne-Regular.ttf',
                        'localization/ru-opening/typeface/OFL.txt')
 TEXTURE_LABEL_DEPENDENCIES = (
-    'tools/aot_stage.py', 'tools/instrument_input_identity.py', 'tools/install_rpk_assets.py',
+    'tools/aot_stage.py', 'tools/native_compilation.py', 'tools/install_rpk_assets.py',
     'tools/asset_filesystem.py', 'tools/asset_registry.py', 'tools/at1_tim2.py',
     'tools/resource_profile.py', 'tools/native_sources.py', 'config/native-resource-profile.json',
     'tools/at1_lzr.py', 'tools/compile_native_text_overlay.py', 'tools/compile_native_ui_text.py',
@@ -539,44 +531,8 @@ NATIVE_TRANSFORMS = (
 
 
 def compile_native_sources(raw, elf, runtime, *, through=None, project=None, cache=None):
-    """Compile an admitted raw inventory; transforms cannot publish intermediate products."""
-    project = Path(project) if project is not None else Path(__file__).resolve().parents[1]
-    with native_tool_imports(project / 'tools'):
-        from aot_stage import (Compilation, NATIVE_STAGES, RAW_RECEIPT, file_hashes,
-                               load_binding, plain_path, read_inputs, require_retail_elf,
-                               source_inventory, validate_compilation_record)
-        raw = plain_path(raw).resolve()
-        original = read_inputs(raw)
-        provenance = load_binding(raw / RAW_RECEIPT)
-        raw_proof = original.pop(RAW_RECEIPT)
-        require_retail_elf(plain_path(elf).read_bytes())
-        if (provenance.get('format') != 'at1-raw-ee-translation-v1' or
-                provenance.get('files') != file_hashes(original) or
-                provenance.get('inputs', {}).get('elf') != digest(elf)):
-            raise ValueError('raw translation producer/inventory binding drift')
-        if through is not None and through not in NATIVE_STAGES:
-            raise ValueError('unknown native compilation stage: ' + through)
-        compilation = Compilation(original, provenance, source_inventory(project))
-        with compilation.editing():
-            for mode in NATIVE_STAGES:
-                producer = load_native_producer(project / 'tools' / ('instrument_' + mode + '_units.py'))
-                options = {'desktop_modal': True} if mode in ('pointer', 'recipe_pointer') else {}
-                if mode in ('controller', 'card', 'movie_file', 'resource'):
-                    options['runtime'] = runtime
-                def produce():
-                    return producer.compose(compilation.files, elf, **options)
-                compilation.files, compilation.stages[mode] = (produce() if cache is None else
-                    cache.run(mode, compilation.files, producer, produce))
-                if mode == through:
-                    break
-        if {**original, RAW_RECEIPT: raw_proof} != read_inputs(raw):
-            raise ValueError('generated input changed during translation')
-        if source_inventory(project) != compilation.sources:
-            raise ValueError('native compilation source changed during translation')
-        validate_compilation_record(compilation.record, complete=through is None)
-        if cache is not None:
-            cache.verify()
-        return compilation
+    compiler = load_tool(Path(__file__).with_name('native_compilation.py'))
+    return compiler.compile_native_sources(raw, elf, runtime, through=through, project=project, cache=cache)
 
 
 def generate_native_sources(raw, generated, elf, runtime, cache=None, *, stages=None, project=None):
@@ -600,6 +556,7 @@ def read_native_compilation(generated, native, project=None):
         raise ValueError('native compilation selected receipt drift')
     record = validate_compilation_record(load_binding(path), elf_sha=native.get('elf_sha256'),
                                          source_hashes=source_inventory(project))
+    same_binding(record['sources'], source_inventory(project), 'native compilation source closure')
     files = read_inputs(generated)
     files.pop(COMPILATION_RECEIPT)
     if file_hashes(files) != record['output']:

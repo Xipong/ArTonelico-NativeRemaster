@@ -14,9 +14,6 @@ def replace(text,first,last,new):
 
 def instrument_unit(name,text,elf):
     if name!='unit_0005.cpp':return text
-    for first,last,pin in SPANS:
-        if sha256(part(text,first,last).encode()).hexdigest()!=pin:
-            raise ValueError(f'complete UI leaf AOT changed: {first:#x}')
     old=part(text,0x114b90,0x114ccc)
     tail=old[old.index('    c.r[16].d[0] = ld64((c.r[29].w[0]));'):]
     text=replace(text,0x114b90,0x114ccc,

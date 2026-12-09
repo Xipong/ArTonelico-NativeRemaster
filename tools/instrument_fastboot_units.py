@@ -19,7 +19,6 @@ sha = _stage.sha
 plain_path = _stage.plain_path
 read_inputs = _stage.read_inputs
 load_binding = _stage.load_binding
-AotProducer = _stage.AotProducer
 
 ELF_SHA256 = _stage.ELF_SHA256
 ELF_SIZE = _stage.ELF_SIZE
@@ -66,7 +65,6 @@ def elf_binding(elf):
         raise ValueError('title-opening filename witness drift')
     receipt.update(opening_address=f'{OPENING_ADDRESS:08X}', opening_sha256=sha(OPENING))
     return receipt
-
 
 
 def sites(files):
@@ -118,19 +116,13 @@ def input_binding(files, elf):
             'files': {n: sha(b) for n, b in files.items()}, 'hooks': sites(files)}
 
 
-def snapshot(folder, elf):
-    return input_binding(read_inputs(folder), elf)
-
-
 def call(pc):
     return f'    ps2::at1_fastboot::session().before_instruction(c, 0x{pc:08X}u, {RAM_SPAN});\n'
 
 
-def transform(stage, elf, binding=None):
+def transform(stage, elf):
     files = stage.inputs
     actual = input_binding(files, elf)
-    if binding is not None and binding != actual:
-        raise ValueError('source/generated input hash binding drift')
     transformed = dict(files)
     text = files[OWNER].decode('utf-8')
     for pc in LABEL_FIRST:
@@ -145,16 +137,3 @@ def transform(stage, elf, binding=None):
                                    ('native/at1_fastboot.hpp', 'native/at1_fastboot.cpp')},
                'hooks': actual['hooks'], 'files': stage.output_hashes(transformed, actual['files'])}
     return stage.publish(transformed, receipt)
-
-
-instrument = AotProducer(RECEIPT_NAME, transform)
-
-
-def main():
-    result = _stage.bound_stage_cli(__doc__, snapshot, instrument, binding_required=False)
-    if result is not None:
-        print(json.dumps({'hooks': result['hooks'], 'output_files': len(result['files'])}))
-
-
-if __name__ == '__main__':
-    main()

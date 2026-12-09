@@ -43,7 +43,7 @@ def validate(files, data):
     validate_elf(data)
     for name, first, last, expected, _ in SPANS:
         source = files[name].decode() if isinstance(files[name], bytes) else files[name]
-        if 'hip_textures::' in source or sha(block(source, first, last).encode()) != expected:
+        if 'hip_textures::' in source:
             raise ValueError(f'HiP complete texture author changed at {first:08X}')
 
 
@@ -74,9 +74,6 @@ def edit(source, first, last, old, new):
 def instrument_unit(source, name, data):
     if name not in OWNERS or 'hip_textures::' in source:
         raise ValueError('HiP texture owner is invalid or already instrumented')
-    for owner, first, last, expected, _ in SPANS:
-        if owner == name and sha(block(source, first, last).encode()) != expected:
-            raise ValueError('HiP texture source body changed before instrumentation')
     if name == 'unit_0013.cpp':
         source=replace(source,0x14f1b0,0x14f1f0,{
             0x14f1b0:'ps2::hip_textures::require_source();\n'

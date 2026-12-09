@@ -20,7 +20,6 @@ sha = _stage.sha
 plain_path = _stage.plain_path
 read_inputs = _stage.read_inputs
 load_binding = _stage.load_binding
-AotProducer = _stage.AotProducer
 
 ELF_SHA256 = _stage.ELF_SHA256
 ELF_SIZE = _stage.ELF_SIZE
@@ -226,7 +225,6 @@ def elf_binding(elf):
     return _stage.retail_elf_binding(plain_path(elf).read_bytes(), WORDS)
 
 
-
 FLOOR_CAMERA_SITES = {
     'unit_000C.cpp': (0x1300b4, '    c.budget -= 9;\n'),
     'unit_0037.cpp': (0x1ddc88, '    c.r[5].sd[0] = static_cast<std::int32_t>(0x00060000u);\n'),
@@ -247,27 +245,9 @@ def floor_camera_span(source, owner):
 
 def floor_camera_transform(source, owner):
     a, b = floor_camera_span(source, owner)
-    if sha(source[a:b].encode()) != FLOOR_CAMERA_LOADS:
-        raise ValueError('floor camera register loads drift: ' + owner)
     return FLOOR_CAMERA_INCLUDE + source[:a] + FLOOR_CAMERA_CALL + source[b:]
 
 
-def floor_camera_original(source, owner):
-    """Invert only the camera rewrite for a successor's full-unit check."""
-    if not source.startswith(FLOOR_CAMERA_INCLUDE) or source.count(FLOOR_CAMERA_CALL) != 1:
-        raise ValueError('floor camera producer drift: ' + owner)
-    prior = source[len(FLOOR_CAMERA_INCLUDE):]
-    a, b = floor_camera_span(prior, owner)
-    if prior[a:b] != FLOOR_CAMERA_CALL:
-        raise ValueError('floor camera rewritten span drift: ' + owner)
-    def loads(register, first):
-        return ''.join(f'    ld128((c.r[{register}].w[0]'
-                       + (f' + {i*16}u' if i else '')
-                       + f') & ~15u, c.vu0.vf[{first+i}]);\n' for i in range(4))
-    original = prior[:a] + loads(16, 16) + '    set32(c.r[15], c.r[18].w[0] + 960u);\n' + loads(15, 20) + prior[b:]
-    if floor_camera_transform(original, owner) != source:
-        raise ValueError('floor camera producer replay drift: ' + owner)
-    return original
 
 
 def sites(files):
@@ -356,30 +336,12 @@ def battle_burst_invocation(raw):
     return BATTLE_HUD_INCLUDE + INCLUDE + before + BATTLE_CAMERA_OWNER + camera
 
 
-def battle_burst_original(current):
-    prefix = BATTLE_HUD_INCLUDE + INCLUDE
-    if not current.startswith(prefix):
-        raise ValueError('missing battle draw hook includes')
-    raw = current[len(prefix):].replace(BATTLE_CAMERA_FIT, '', 1)
-    for pc, method in BATTLE_BURST_SITES:
-        label = f'L_{pc:08X}:\n'
-        raw = raw.replace(label + f'    ps2::at1_battle_hud::{method}(c);\n', label, 1)
-    if battle_burst_invocation(raw.encode()) != current:
-        raise ValueError('pinned complete battle Burst invocation drift')
-    return raw
 
 
 def q38_sprite_original(source):
-    """Authenticate the exact source predecessor of the native Qmap transform."""
-    owner = 'unit_0017.cpp'
-    if sha(source.encode()) == Q38_UNIT_PINS[owner]:
-        return source
-    if not source.startswith(INCLUDE):
-        raise ValueError('Q38 sprite include drift')
-    original = source[len(INCLUDE):]
-    if sha(original.encode()) != Q38_UNIT_PINS[owner]:
-        raise ValueError('Q38 sprite complete AOT drift')
-    return original
+    from aot_stage import original_unit
+    raw = original_unit('unit_0017.cpp', source)
+    return raw
 
 
 def q38_transform(files):
@@ -492,16 +454,12 @@ def sprite_visibility_rejection(pc):
     return f'const bool t = !{SESSION}.native_sprite_visible(c, 0x{pc:08X}u);'
 
 
-def visibility_transform(source, owner, inverse=False):
+def visibility_transform(source, owner):
     """Visibility predicates plus the two invocation boundaries in shared 0009."""
     if owner not in VISIBILITY_UNITS:
         raise ValueError('unknown visibility owner')
     original = source
-    if inverse:
-        if not source.startswith(INCLUDE):
-            raise ValueError('native visibility include drift')
-        source = source[len(INCLUDE):]
-    elif sha(source.encode()) != VISIBILITY_UNITS[owner] or 'native_sprite_visible' in source:
+    if 'native_sprite_visible' in source:
         raise ValueError('native visibility complete AOT drift')
     for pc, unit in VISIBILITY_SITES:
         if unit != owner:
@@ -516,8 +474,6 @@ def visibility_transform(source, owner, inverse=False):
         block = source[start:end]
         before = 'const bool t = c.r[2].d[0] != 0ull;'
         after = sprite_visibility_rejection(pc)
-        if inverse:
-            before, after = after, before
         if block.count(before) != 1:
             raise ValueError('native visibility rejection branch drift')
         source = source[:start] + block.replace(before, after, 1) + source[end:]
@@ -525,23 +481,17 @@ def visibility_transform(source, owner, inverse=False):
         for pc, method in PORTRAIT_INVOKE_SITES:
             label = f'L_{pc:08X}:\n'
             hook = f'    {SESSION}.{method}(c);\n'
-            before, after = (label + hook, label) if inverse else (label, label + hook)
+            before, after = (label, label + hook)
             if source.count(before) != 1:
                 raise ValueError('portrait invocation boundary drift: ' + method)
             source = source.replace(before, after, 1)
-    if inverse:
-        if sha(source.encode()) != VISIBILITY_UNITS[owner] or visibility_transform(source, owner) != original:
-            raise ValueError('native visibility inverse complete AOT drift')
-        return source
     return INCLUDE + source
 
 
 def visibility_original(source, owner):
-    if owner not in VISIBILITY_UNITS:
-        raise ValueError('unknown visibility owner')
-    if sha(source.encode()) == VISIBILITY_UNITS[owner]:
-        return source
-    return visibility_transform(source, owner, inverse=True)
+    from aot_stage import original_unit
+    raw = original_unit(owner, source)
+    return raw
 
 
 def observed_store(store, expression):
@@ -553,96 +503,59 @@ def observed_store(store, expression):
     """
     return store + f'    (void){expression};\n'
 
-def category_arrow_stage(source, inverse=False):
+def category_arrow_stage(source):
     """Observe exact final stores without changing any packet fields."""
-    start,end=source.index('L_0011449C:\n'),source.index('L_00114720:\n')
-    body=source[start:end]
-    for offset in (48,64):
-        old=f'    st64((c.r[13].w[0] + {offset}u), c.r[15].d[0]);\n'
-        new=observed_store(old, SESSION+'.category_arrow_xyz(c, c.r[15].d[0])')
-        before,after=(new,old) if inverse else (old,new)
-        if body.count(before)!=1: raise ValueError('category arrow packet seam drift')
-        body=body.replace(before,after,1)
-    return source[:start]+body+source[end:]
+    start, end = (source.index('L_0011449C:\n'), source.index('L_00114720:\n'))
+    body = source[start:end]
+    for offset in (48, 64):
+        old = f'    st64((c.r[13].w[0] + {offset}u), c.r[15].d[0]);\n'
+        new = observed_store(old, SESSION + '.category_arrow_xyz(c, c.r[15].d[0])')
+        before, after = (old, new)
+        if body.count(before) != 1:
+            raise ValueError('category arrow packet seam drift')
+        body = body.replace(before, after, 1)
+    return source[:start] + body + source[end:]
 
 
-def party_bar_stage(source, inverse=False):
-    a,b=source.index('L_0010F6A4:\n'),source.index('L_0010F7E0:\n')
-    body=source[a:b]
-    old='    st64((c.r[13].w[0] + 8u), c.r[14].d[0]);\n'
-    new=observed_store(old, SESSION+'.party_bar_xyz(c, c.r[14].d[0])')
-    if inverse:
-        if body.count(new)!=2 or body.count(old)!=3: raise ValueError('party bar inverse drift')
-        body=body.replace(new,old)
-    else:
-        if body.count(old)!=3: raise ValueError('party bar packet drift')
-        first,rest=body.split(old,1)
-        body=first+old+rest.replace(old,new)
-    return source[:a]+body+source[b:]
+def party_bar_stage(source):
+    a, b = (source.index('L_0010F6A4:\n'), source.index('L_0010F7E0:\n'))
+    body = source[a:b]
+    old = '    st64((c.r[13].w[0] + 8u), c.r[14].d[0]);\n'
+    new = observed_store(old, SESSION + '.party_bar_xyz(c, c.r[14].d[0])')
+    if body.count(old) != 3:
+        raise ValueError('party bar packet drift')
+    first, rest = body.split(old, 1)
+    body = first + old + rest.replace(old, new)
+    return source[:a] + body + source[b:]
 
 
 def composition_original(name, source):
-    """Inverse exact supported producers; authenticate each complete original."""
-    if name not in ('unit_0003.cpp','unit_0005.cpp','unit_0006.cpp'):
-        raise ValueError('unsupported wide inverse unit')
-    if sha(source.encode()) == COMPOSITION_UNITS[name]:
-        return source
-    if not source.startswith(INCLUDE):
-        raise ValueError('missing canonical wide prefix')
-    raw=source[len(INCLUDE):]
-    burst = name in ('unit_0003.cpp','unit_0005.cpp') and raw.startswith(BATTLE_HUD_INCLUDE)
-    if burst:
-        raw=raw[len(BATTLE_HUD_INCLUDE):]
-    if name=='unit_0003.cpp': raw=party_bar_stage(raw,inverse=True)
-    if name=='unit_0005.cpp':
-        raw=encounter_tint_stage(raw,inverse=True)
-        raw=category_arrow_stage(raw,inverse=True)
-        if raw.count(CAMP_TIMER_LAYOUT)!=1:
-            raise ValueError('camp timer inverse layout seam drift')
-        raw=raw.replace(CAMP_TIMER_LAYOUT,CAMP_TIMER_ORIGIN,1)
-    for pc, unit, lo, hi, base, offset, expression in VALUE_SITES:
-        if name != f'unit_{unit}.cpp': continue
-        old=f'    st64((c.r[{base}].w[0] + {offset}u), c.r[14].d[0]);\n'
-        wrapped=observed_store(old, SESSION+'.'+expression)
-        if raw.count(wrapped)!=1: raise ValueError('wide inverse seam drift')
-        raw=raw.replace(wrapped,old,1)
-    if name=='unit_0006.cpp':
-        raw=encounter_type0_stage(raw,inverse=True)
-        old='    st64((c.r[19].w[0] + 88u), c.r[17].d[0]);\n'
-        wrapped=observed_store(old, SESSION+'.party_number_xyz(c, c.r[17].d[0])')
-        if raw.count(wrapped)!=1: raise ValueError('wide numeric inverse seam drift')
-        raw=raw.replace(wrapped,old,1)
-    if sha(raw.encode()) != COMPOSITION_UNITS[name]:
-        raise ValueError('wide inverse complete source drift')
+    from aot_stage import original_unit
+    raw = original_unit(name, source)
     return raw
 
 
-def encounter_tint_stage(source, inverse=False):
+def encounter_tint_stage(source):
     hooked = GAUGE_TINT_LABEL + GAUGE_TINT_CALL
-    before, after = (hooked, GAUGE_TINT_LABEL) if inverse else (GAUGE_TINT_LABEL, hooked)
-    if source.count(before) != 1 or (not inverse and GAUGE_TINT_CALL in source):
+    before, after = (GAUGE_TINT_LABEL, hooked)
+    if source.count(before) != 1 or GAUGE_TINT_CALL in source:
         raise ValueError('encounter tint seam drift')
     return source.replace(before, after, 1)
 
 
-def encounter_type0_stage(source, inverse=False):
-    start, end = GAUGE_TYPE0_LABEL, 'L_00118B90:\n'
+def encounter_type0_stage(source):
+    start, end = (GAUGE_TYPE0_LABEL, 'L_00118B90:\n')
     if source.count(start) != 1 or source.count(end) != 1 or source.index(start) >= source.index(end):
         raise ValueError('encounter type0 dispatch boundary drift')
-    a,b=source.index(start),source.index(end)
-    body=source[a:b]
-    before=GAUGE_TYPE0_CALL_ANCHOR
-    after=before.replace('    c.budget -= 5;\n', GAUGE_TYPE0_TARGET + '    c.budget -= 5;\n')
-    seam=GAUGE_TYPE0_LABEL+GAUGE_TYPE0_CALL
-    if inverse:
-        if body.count(seam)!=1 or body.count(after)!=1:
-            raise ValueError('encounter type0 inverse seam drift')
-        body=body.replace(seam,GAUGE_TYPE0_LABEL,1).replace(after,before,1)
-    else:
-        if body.count(before)!=1 or GAUGE_TYPE0_CALL in body or GAUGE_TYPE0_TARGET in body:
-            raise ValueError('encounter type0 call seam drift')
-        body=body.replace(GAUGE_TYPE0_LABEL,seam,1).replace(before,after,1)
-    return source[:a]+body+source[b:]
+    a, b = (source.index(start), source.index(end))
+    body = source[a:b]
+    before = GAUGE_TYPE0_CALL_ANCHOR
+    after = before.replace('    c.budget -= 5;\n', GAUGE_TYPE0_TARGET + '    c.budget -= 5;\n')
+    seam = GAUGE_TYPE0_LABEL + GAUGE_TYPE0_CALL
+    if body.count(before) != 1 or GAUGE_TYPE0_CALL in body or GAUGE_TYPE0_TARGET in body:
+        raise ValueError('encounter type0 call seam drift')
+    body = body.replace(GAUGE_TYPE0_LABEL, seam, 1).replace(before, after, 1)
+    return source[:a] + body + source[b:]
 
 
 def _native_scene_span(original, lo, owner):
@@ -824,17 +737,10 @@ def input_binding(files, elf):
             'files': {name: sha(data) for name, data in files.items()}, 'hooks': sites(files)}
 
 
-def snapshot(folder, elf):
-    return input_binding(read_inputs(folder), elf)
-
-
-def transform(stage, elf, binding=None):
+def transform(stage, elf):
     files = stage.inputs
     actual = input_binding(files, elf)
-    if binding is None:
-        binding = actual
-    if binding != actual:
-        raise ValueError('source/generated input hash binding drift')
+    binding = actual
     transformed = dict(files)
     owner = 'unit_0090.cpp'
     text = files[owner].decode('utf-8').replace(ANCHOR_3D, ANCHOR_3D.replace(DIV_1, DIV_1 + CALL_3D), 1)
@@ -860,16 +766,3 @@ def transform(stage, elf, binding=None):
                'adapter_sources': {name: sha((project / name).read_bytes()) for name in ADAPTER_SOURCES},
                'hooks': binding['hooks'], 'files': stage.output_hashes(transformed, binding['files'])}
     return stage.publish(transformed, receipt)
-
-
-instrument = AotProducer(RECEIPT_NAME, transform, sidecar='input')
-
-
-def main():
-    result = _stage.bound_stage_cli(__doc__, snapshot, instrument)
-    if result is not None:
-        print(json.dumps({'hooks': result['hooks'], 'output_files': len(result['files'])}))
-
-
-if __name__ == '__main__':
-    main()

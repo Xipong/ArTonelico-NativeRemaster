@@ -161,7 +161,7 @@ def native_chain(tmp_path, monkeypatch):
     monkeypatch.syspath_prepend(str(ROOT / 'tools'))
     import build_windows as build
     import aot_stage as stage_api
-    from aot_stage import AotProducer, file_hashes, sha
+    from aot_stage import Compilation, SourceEdit, RAW_RECEIPT, file_hashes, read_inputs, sha
 
     project, runtime, raw, cache = (tmp_path / name for name in ('project', 'runtime', 'raw', 'cache'))
     for path in (project, runtime, raw):
@@ -194,9 +194,7 @@ def native_chain(tmp_path, monkeypatch):
                 'module_sources': {'native/' + mode + '.hpp': sha(content)},
                 'files': file_hashes(files),
             })
-        return AotProducer(mode + '.json', transform,
-                           sidecar='input' if mode == 'one' else None, require_header=False)
-    monkeypatch.setattr(build, 'load_native_producer', producer)
+        return transform
     (project / 'tools').mkdir()
     for mode in ('one', 'two'):
         (project / 'tools' / ('instrument_' + mode + '_units.py')).write_text('# test producer')
@@ -210,7 +208,18 @@ def native_chain(tmp_path, monkeypatch):
     def generate(name):
         cached = workspace.TransformCache(cache, project, runtime, elf)
         output = tmp_path / name
-        list(build.generate_native_sources(raw, output, elf, runtime, cached, project=project))
+        before = read_inputs(raw)
+        original = {name: data for name, data in before.items() if name != RAW_RECEIPT}
+        product = Compilation(original, json.loads(before[RAW_RECEIPT]), stage_api.source_inventory(project))
+        with product.editing():
+            for mode in ('one', 'two'):
+                edit = producer(Path('instrument_' + mode + '_units.py'))
+                product.files, product.stages[mode] = cached.run(mode, product.files,
+                    lambda: edit(SourceEdit(product.files), elf))
+        if read_inputs(raw) != before:
+            raise ValueError('generated input changed during translation')
+        cached.verify()
+        product.write(output)
         return cached, {p.name: p.read_bytes() for p in output.iterdir()}
     return generate, events, fault, native, raw, cache
 

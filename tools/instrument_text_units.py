@@ -7,8 +7,7 @@ import json
 from pathlib import Path
 import re
 from compile_native_text_overlay import exact_keys
-from aot_stage import (AotProducer, ELF_SHA256, bound_stage_cli, file_hashes, read_inputs,
-                       require_retail_elf, retail_elf_binding, sha, skip_probe, source_sites)
+from aot_stage import ELF_SHA256, file_hashes, read_inputs, require_retail_elf, retail_elf_binding, sha, skip_probe, source_sites
 
 HOOKS = {
     0x195D74: ('set32(c.r[29], c.r[29].w[0] - 304u);', 0x27bdfed0),
@@ -67,22 +66,14 @@ def instrument_hymmnos_packets(source, elf):
     return source.replace(anchor, HYMMNOS_BATCH + HYMMNOS_SPLIT + subtract, 1)
 
 
-def snapshot(folder, elf):
-    return input_binding(read_inputs(folder), elf)
-
-
 def input_binding(inputs, elf):
     require_retail_elf(Path(elf).read_bytes())
     return {'format': 'at1-text-unit-input-v1', 'elf_sha256': ELF_SHA256, 'files': file_hashes(inputs)}
 
 
-def transform(stage, elf, binding=None):
+def transform(stage, elf):
     actual = input_binding(stage.inputs, elf)
-    if binding is None:
-        binding = actual
-    exact_keys(binding, ('format', 'elf_sha256', 'files'), 'generated input binding')
-    if binding != actual:
-        raise ValueError('source/generated input hash binding drift')
+    binding = actual
     files = stage.inputs
     texts = {name: data.decode('utf-8') for name, data in files.items() if name.endswith('.cpp')}
     if any('at1_text::observe' in text or 'at1_text_overlay.hpp' in text for text in texts.values()):
@@ -121,16 +112,3 @@ def transform(stage, elf, binding=None):
                'hooks': {f'{pc:08X}': name for pc, name in sorted(targets.items())},
                'files': stage.output_hashes(transformed, binding['files'])}
     return stage.publish(transformed, receipt)
-
-
-instrument = AotProducer('at1-text-instrumentation.json', transform, sidecar='input')
-
-
-def main():
-    result = bound_stage_cli(__doc__, snapshot, instrument)
-    if result is not None:
-        print(json.dumps({'hooks': result['hooks'], 'output_files': len(result['files'])}))
-
-
-if __name__ == '__main__':
-    main()

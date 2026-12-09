@@ -92,8 +92,6 @@ def instrument_unit(name,text,elf):
     if name=='unit_0003.cpp':
         first=text.index(f'L_{FIRST:08X}:\n');last=text.index(f'L_{LAST:08X}:\n',first)
         old=text[first:last]
-        if sha256(old.encode()).hexdigest()!=FAMILY_PIN:
-            raise ValueError('complete texture eviction family changed')
         labels=re.findall(r'^L_([0-9A-F]{8}):$',old,re.M)
         new=''.join(f'L_{label}:\n' for label in labels)
         new+='    throw std::runtime_error("Retired texture eviction entry");\n'

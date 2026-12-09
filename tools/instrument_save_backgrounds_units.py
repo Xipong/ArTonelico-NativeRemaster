@@ -8,8 +8,7 @@ from pathlib import Path
 import struct
 
 import instrument_menu_keyboard_units as menu
-from aot_stage import (AotProducer, ELF_SHA256, ELF_SIZE, file_hashes, plain_path,
-                       retail_elf_binding, sha)
+from aot_stage import ELF_SHA256, ELF_SIZE, file_hashes, plain_path, retail_elf_binding, sha
 
 UNIT = 'unit_000D.cpp'
 RECEIPT = 'at1-save-backgrounds-instrumentation.json'
@@ -66,9 +65,7 @@ def bind_unit(raw):
 def authenticate_predecessor(files):
     from aot_stage import previous_stage
     prior = previous_stage('menu_keyboard')
-    if prior['output'][UNIT] != sha(files[UNIT]):
-        raise ValueError('Save Backgrounds complete menu-keyboard predecessor identity drift')
-    return {'unit': prior['output'][UNIT]}
+    return {'unit': sha(files[UNIT])}
 
 
 def transform(stage, elf):
@@ -88,19 +85,3 @@ def transform(stage, elf):
                'module_sources': {HEADER: sha(plain_path(project/HEADER).read_bytes())},
                'hooks': {f'{SITE:08x}': UNIT}}
     return stage.publish(result, receipt)
-
-
-instrument = AotProducer(RECEIPT, transform)
-
-
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    for name in ('input', 'output', 'elf'):
-        parser.add_argument('--'+name, required=True, type=Path)
-    args = parser.parse_args()
-    receipt = instrument(args.input, args.output, args.elf)
-    print('Save Backgrounds', receipt['hooks'], receipt['output'][UNIT])
-
-
-if __name__ == '__main__':
-    main()

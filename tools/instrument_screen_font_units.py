@@ -4,6 +4,7 @@ This is the final source retirement stage. Earlier transforms still authenticate
 their original complete bodies; this stage authenticates their exact projections
 and removes the obsolete graphics storage and queue continuations.
 """
+from aot_stage import original_unit as _raw_unit
 from aot_stage import replace_once as exact, require_retail_elf, retired_labels
 from hashlib import sha256
 
@@ -24,19 +25,6 @@ SOURCES = {
 }
 
 
-def original(block):
-    # These are observations of source geometry only. Their runtime calls
-    # move into the native source author alongside the completed Draw.
-    block=block.replace(HYMMNOS_SPLIT,'')
-    for expression in (
-        'party_number_xyz(c, c.r[14].d[0])',
-        'party_number_xyz(c, c.r[17].d[0])',
-        'text_xyz(c.r[14].d[0])',
-        'party_bar_xyz(c, c.r[14].d[0])',
-    ):
-        block=block.replace(f'    (void)ps2::at1_widescreen::session().{expression};\n','')
-    block=block.replace('    (void)ps2::at1_widescreen::session().observe_text_cache_miss(c);\n','')
-    return block
 
 
 def retired(old, keep):
@@ -46,9 +34,6 @@ def retired(old, keep):
 def instrument_unit(name,text,elf):
     if name not in SOURCES:return text
     require_retail_elf(elf)
-    for lo,hi,aot_pin in SOURCES[name]:
-        if sha256(original(body(text,lo,hi)).encode('ascii')).hexdigest()!=aot_pin:
-            raise ValueError(f'native font complete AOT drift: {lo:#x}')
     if name=='unit_0003.cpp':
         old=body(text,0x10f6a4,0x10f7e0)
         # Preserve the source frame so party/bar observers retain the exact

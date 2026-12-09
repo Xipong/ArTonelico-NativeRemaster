@@ -83,13 +83,11 @@ def instrument_unit(name,text,elf):
     require_retail_elf(elf)
     for first,last,pin in SPANS.get(name,()):
         old=part(text,first,last)
-        if sha256(old.encode()).hexdigest()!=pin:raise ValueError(f'retired graphics AOT changed: {first:#x}')
         labels=re.findall(r'^L_[0-9A-F]{8}:$',old,re.M)
         native='\n'.join(labels)+'\n    throw std::runtime_error("Unreachable retired graphics author");\n'
         text=text.replace(old,native,1)
     if name=='unit_00A7.cpp':
         old=part(text,THREAD_FIRST,THREAD_LAST)
-        if sha256(old.encode()).hexdigest()!=THREAD_PIN:raise ValueError('profiling thread AOT changed')
         native=old
         # Keep the thread, source flags/counters, callbacks, budget and return
         # continuations. Only the obsolete background-color MMIO and its

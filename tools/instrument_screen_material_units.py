@@ -41,9 +41,6 @@ def validate(text, elf):
     validate_elf(elf)
     if 'screen_material_source::' in text:
         raise ValueError('native screen material already instrumented')
-    for first, last, _, expected in SPANS:
-        if hashlib.sha256(block(text, first, last).encode()).hexdigest() != expected:
-            raise ValueError(f'native screen complete material author changed: {first:#x}')
 
 
 def prefix(elf):

@@ -18,8 +18,6 @@ def instrument_unit(name,text,elf):
     if name!='unit_007C.cpp':return text
     require_retail_elf(elf)
     old=block(text)
-    if hashlib.sha256(old.encode('ascii')).hexdigest()!=AOT_SHA256:
-        raise ValueError('complete animated ribbon source changed')
     changed=old.replace('L_002F2944:\n','L_002F2944:\n    ps2::ribbon_source::enter(c);\n',1)
     changed=changed.replace('c.r[29].w[0] - 672u','c.r[29].w[0] - 832u',1)
     changed=changed.replace('c.r[29].w[0] + 672u','c.r[29].w[0] + 832u',1)

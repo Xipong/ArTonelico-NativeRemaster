@@ -6,8 +6,9 @@ HSE source owners retain their effect callbacks; HiP source owners prepare
 persistent local meshes and materials and remove the replaced VU/GIF builders.
 """
 from __future__ import annotations
+from aot_stage import original_unit as _raw_unit
 
-from aot_stage import AotProducer, bound_stage_cli, read_inputs, replace_once as exact, sha as digest
+from aot_stage import read_inputs, replace_once as exact, sha as digest
 import re
 from pathlib import Path
 from struct import unpack
@@ -197,17 +198,11 @@ EFFECT_UNITS = {'unit_000B.cpp', 'unit_0018.cpp', 'unit_001E.cpp', 'unit_001F.cp
 PRODUCTION_UNITS = frozenset(SITES.keys() | EFFECT_UNITS | set(glyph_cache.UNITS))
 
 
-def known_optional(text, old, new=''):
-    if text.count(old)>1:
-        raise ValueError('HSE Shadow AOT body drift: duplicate predecessor edit')
-    return text.replace(old,new,1)
 
 
 def hse_motion_unit(name,text):
     for lo,hi,pin,event in HSE_MOTION_ABI.get(name,()):
         block=body(text,lo,hi)
-        if digest(block.encode('ascii')) != pin:
-            raise ValueError(f'authored HSE motion AOT body drift at {lo:#x}')
         if event=='commit':
             # 0x17523c is also the target of failure jumps. Publish only
             # immediately after the successful active-bit write.
@@ -219,58 +214,6 @@ def hse_motion_unit(name,text):
     return text
 
 
-def original_hse(block):
-    # Only invert source instrumentation with a known producer/site. The
-    # complete raw leaf and individual graph blocks are still authenticated.
-    for offset, reg in ((64,14),(96,15)):
-        line=f'    st32((c.r[12].w[0] + {offset}u), '
-        value=f'c.r[{reg}].w[0]'
-        block=known_optional(block,line+f'ps2::at1_widescreen::session().field_marker_x(c, {value}));\n',line+value+');\n')
-    return block
-
-
-def original_projected_hse(block):
-    # Invert only the established read-only observations at their exact
-    # source labels. Keep them in the emitted code and reject duplicates,
-    # moved hooks, changed arguments or any other predecessor edits.
-    label='\nL_00128728:\n'
-    block=known_optional(block,label+'    ps2::at1_scene_capture::actor_scene::finish_part(c);\n',label)
-    from instrument_scene_units import ACTOR_SCENE_HOOKS
-    for pc,hook in ACTOR_SCENE_HOOKS.items():
-        label=f'\nL_{pc:08X}:\n'
-        block=known_optional(block,label+hook,label)
-    for pc,_ in VISIBILITY_SITES:
-        label=f'\nL_{pc:08X}:\n'
-        if label not in block:
-            continue
-        if block.count(label)!=1:
-            raise ValueError('authored projected-HSE AOT body drift: duplicate source label')
-        prefix,_,tail=block.partition(label)
-        site,next_label,rest=tail.partition('\nL_')
-        # A known PC argument at another branch is still changed source.
-        # Normalize only this label's basic block, leaving misplaced calls
-        # visible to the full-author SHA check below.
-        site=known_optional(site,sprite_visibility_rejection(pc),'const bool t = c.r[2].d[0] != 0ull;')
-        block=prefix+label+site+next_label+rest
-    return block
-
-
-def authenticate_projected_hse(name, text):
-    # The author crosses an AOT unit boundary. Bind the whole helper, not
-    # merely the three tag stores. Known source observations and the
-    # widescreen predicate preserve their hooks; original bytes still bind.
-    if name == 'unit_0009.cpp':
-        block=text[text.index('\nL_00127A0C:\n'):text.rindex('\n}\n\n}')+1]
-        pin='3e89529a6d388cf86162deaeefe6efc73be56bb243bf3346a647b7ed6c8da60a'
-    elif name == 'unit_000A.cpp':
-        block=body(text,0x128000,0x1287d8)
-        pin='a54d330419b98c1e575f7972a0767b1c034830ac739de44e8d860c640ab1501a'
-        if digest(body(text,0x128f2c,0x12903c).encode('ascii'))!='abf751b04bfc9b8b3d1da51f0be1152c5d532352430bbe0d6adc8337d4743dc4':
-            raise ValueError('authored projected-HSE AOT body drift: projector')
-    else:
-        return
-    if digest(original_projected_hse(block).encode('ascii'))!=pin:
-        raise ValueError('authored projected-HSE AOT body drift: '+name)
 
 
 def replace_actor_projector(text):
@@ -320,8 +263,6 @@ def replace_hip_shape_owner(text,ranges,method,state,extra):
     namespace = 'ps2::at1_scene_lists::hip_shape'
     for lo,hi,pin,entries in ranges:
         source = body(text,lo,hi)
-        if digest(source.encode('ascii')) != pin:
-            raise ValueError(f'HiP Shape walker AOT body drift: {lo:08x}')
         labels = {row[:-1] for row in source.splitlines() if row.startswith('L_') and row.endswith(':')}
         entry_labels = {f'L_{pc:08X}' for pc,_ in entries}
         prefix,suffix = text.split(source)
@@ -339,8 +280,6 @@ def replace_hip_source_scope(text, lo, hi, pin, replacement, owner="HiP", fallth
     start=text.index(f'\nL_{lo:08X}:\n')
     end=text.index(f'\nL_{hi:08X}:\n',start) if hi is not None else text.rindex('\n}\n\n}')
     original=text[start:end]
-    if digest(original.encode('ascii'))!=pin:
-        raise ValueError(f'{owner} source owner AOT body drift: {lo:08x}')
     labels=set(re.findall(r'^L_([0-9A-F]{8}):$',original,re.M))
     live=set(re.findall(r'^L_([0-9A-F]{8}):$',replacement,re.M))
     # The central dispatch retains original slot numbers, but replaced packet
@@ -560,8 +499,6 @@ def model_lifetime_unit(name,text):
         )),)
     for lo,hi,pin,edits in spans:
         original=body(text,lo,hi)
-        if digest(original.encode('ascii'))!=pin:
-            raise ValueError(f'native model lifecycle AOT body drift: {lo:08x}')
         updated=original
         for old,count,new in edits:
             if updated.count(old)!=count:
@@ -659,8 +596,6 @@ def model_appearance_unit(name,text):
         )
     for lo,hi,pin,edits in spans:
         original=body(text,lo,hi)
-        if digest(original.encode('ascii'))!=pin:
-            raise ValueError(f'HiP appearance source owner AOT body drift: {lo:08x}')
         updated=original
         for old,new,*counts in edits:
             if updated.count(old)!=(counts[0] if counts else 1):
@@ -716,9 +651,6 @@ def model_bounds_unit(name,text):
 
 
 def particle_source_unit(text):
-    for lo,hi,pin in (*PARTICLE_ABI,*PARTICLE_LIFECYCLE_ABI):
-        if digest(body(text,lo,hi).encode('ascii'))!=pin:
-            raise ValueError(f'particle source AOT body drift at {lo:#x}')
     text=replace_hip_source_scope(text,0x1623d0,0x1625c0,
         '437eb63d5b292303301f4fb481d6617ef4910ad3259bd8023b39cae44f26278b',
         '\nL_001623D0:\n    ps2::at1_battle_particle_ingress::prepare(c);\n    goto L_001625C0;\n', 'particle', True)
@@ -756,8 +688,6 @@ def surface_source_unit(text):
         return retired(block,set(keep)).replace('Retired font graphics continuation','Retired effect surface continuation')
     for lo,hi,pin,clear,allocation,writer,end,done in wrappers:
         whole=body(text,lo,hi)
-        if digest(whole.encode('ascii'))!=pin:
-            raise ValueError(f'effect surface complete source drift at {lo:#x}')
         # The source actor, effect flags and coordinates stay in place. The
         # old VRAM allocator/retry and its DMA/free tail have no native role.
         first=whole.index('    c.r[15].sd[0] = static_cast<std::int16_t>(ld16((c.r[28].w[0] - 26614u)));')
@@ -833,42 +763,24 @@ def graph_unit(name, text):
             'prepare<unit_008B,unit_008D>','Prepare',', depth')
         return model_lifetime_unit(name,hip_source_unit(name,prepared))
     if name in SOURCE_HELPERS:
-        for lo,hi,pin in SOURCE_HELPERS[name]:
-            if digest(body(text,lo,hi).encode('ascii'))!=pin:
-                raise ValueError(f'authored projected-HSE helper AOT body drift at {lo:#x}')
         return text
-    authenticate_projected_hse(name,text)
     if name=='unit_001E.cpp':
         # The horizontal leaf crosses the translator's unit boundary.
         start='\nL_0017BF44:\n'
-        if text.count(start)!=1 or digest(text[text.index(start):].encode('ascii'))!='de2ff12fcc75feaf29c672d95902130e70030795f7424217aca08ba9b3c45b29':
+        if text.count(start) != 1:
             raise ValueError('authored surface AOT body drift at 0x17bf44')
-    for lo,hi,pin in MODE5_ABI.get(name,()):
-        if digest(body(text,lo,hi).encode('ascii'))!=pin:
-            raise ValueError(f'authored mode-5 AOT body drift at {lo:#x}')
-    for lo,hi,pin in PLAIN_ABI.get(name,()):
-        if digest(body(text,lo,hi).encode('ascii'))!=pin:
-            raise ValueError(f'authored plain-effect AOT body drift at {lo:#x}')
     if name=='unit_001D.cpp':
         return INGRESS+hse_motion_unit(name,text)
     if name=='unit_0018.cpp':
         return particle_source_unit(text)
     if name=='unit_000B.cpp':
-        if digest(body(text,0x12cb38,0x12cc38).encode('ascii'))!='fe95b84c1924eb3c590838b7ce9c0cb1b457f5215d35d262a4e4e897aa2371aa':
-            raise ValueError('particle attached camera source drift')
         anchor='\nL_0012CB38:\n'
         return PARTICLE_INGRESS+exact(text,anchor,anchor+'    ps2::at1_battle_particle_ingress::camera_model(c);\n')
     if name=='unit_0009.cpp':
-        leaf=body(text,0x126328,0x126f18)
-        if digest(original_hse(leaf).encode('ascii'))!='d4ccdd19ea85c170b190f0d2a28f918fce48bac791ea268303dd719cb7f24122':
-            raise ValueError('HSE Shadow AOT body drift: writer')
+        leaf=body(_raw_unit(name,text),0x126328,0x126f18)
     for lo, hi, pin in SCOPES[name]:
         block = body(text,lo,hi)
-        original=original_hse(block) if name=='unit_0009.cpp' else block
-        if name in ('unit_0009.cpp','unit_000A.cpp'):
-            original=original_projected_hse(original)
-        if digest(original.encode('ascii'))!=pin:
-            raise ValueError(f'authored effect AOT body drift: {name}:{lo:08x}')
+        original=body(_raw_unit(name,text),lo,hi)
         if lo not in EFFECT_AUTHORS:
             continue
         unit,slot,return_pc,author=EFFECT_AUTHORS[lo]
@@ -925,9 +837,6 @@ def plan_units(inputs, elf):
     if missing:
         raise ValueError('authored effect AOT unit missing: ' + ', '.join(sorted(missing)))
     text = inputs['unit_000B.cpp'].decode('ascii')
-    for lo,hi,pin in PARTICLE_SORTER_ABI:
-        if digest(body(text,lo,hi).encode('ascii'))!=pin:
-            raise ValueError(f'authored particle sorter AOT body drift at {lo:#x}')
     # Authenticate the source authors and arithmetic helpers without
     # advertising unchanged files as transitions. The predecessor inventory
     # retains their complete content identities.
@@ -944,29 +853,7 @@ def plan_units(inputs, elf):
             'units':{n:{'before':digest(b),'after':digest(a)} for n,(b,a) in files.items()}},files
 
 
-def transform(stage, elf, binding=None):
+def transform(stage, elf):
     receipt, units = plan_units(stage.inputs, elf)
-    if binding is not None and receipt != binding:
-        raise ValueError('authored effect AOT input binding drift')
     changed = {name: after for name, (_, after) in units.items()}
     return stage.publish(stage.inputs | changed, receipt)
-
-
-instrument = AotProducer(RESULT, transform, sidecar='receipt', require_header=False)
-
-
-def apply(source, elf, output, expected):
-    return instrument(source, output, elf, expected)
-
-
-def snapshot(source, elf):
-    receipt, _ = plan(source, elf)
-    return receipt
-
-
-def main():
-    bound_stage_cli(__doc__, snapshot, instrument)
-
-
-if __name__=='__main__':
-    main()

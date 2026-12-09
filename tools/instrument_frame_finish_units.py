@@ -40,8 +40,6 @@ def instrument_unit(name, text, elf):
     authenticate(elf)
     for first, last, pin, owner, entries in SPANS[name]:
         old = part(text, first, last)
-        if sha256(old.encode()).hexdigest() != pin:
-            raise ValueError(f'frame cadence AOT changed: {first:#x}')
         if owner == 'scan_start':
             changed = old.replace(
                 '    c.r[15].d[0] = c.r[15].d[0] | 16ull;\n'

@@ -7,8 +7,7 @@ import re
 import struct
 from instrument_card_units import CARD_GATE, CONTROLLER_GATE
 from native_sources import AUDIO_PROJECT_ADAPTERS, AUDIO_RUNTIME_ADAPTERS
-from aot_stage import (AotProducer, ELF_SHA256, bound_stage_cli, file_hashes, read_inputs,
-                       require_retail_elf, retire_dispatch_entries, sha, skip_probe, source_sites)
+from aot_stage import ELF_SHA256, file_hashes, read_inputs, require_retail_elf, retire_dispatch_entries, sha, skip_probe, source_sites
 
 ADX_PAIR_AOT_SHA256 = 'bfc80841ee279401972d3ef4e565da307d2326734c0098a56f6199a21d658271'
 
@@ -156,8 +155,6 @@ def authenticate_sequences(source, owners, elf):
                              if current.startswith(prefix)), None)
             if previous is not None:
                 current = label + current[len(previous):]
-        if sha(current.encode()) != aot:
-            raise ValueError(f'native sampled audio retail owner drift at {lo:08X}')
 
 
 def instrument_sequences(name, source, elf):
@@ -210,9 +207,6 @@ def mono_volume_lut(elf):
 
 def validate_mono(source, elf):
     require_retail_elf(elf)
-    for lo, hi, aot in MONO_SPANS:
-        if sha(mono_span(source, lo, hi).encode()) != aot:
-            raise ValueError(f'native mono audio retail owner drift at {lo:08X}')
 
 
 def instrument_mono(source):
@@ -250,10 +244,6 @@ def first_instruction(word):
     return 'c.r[16].d[0] = ld64((c.r[29].w[0]));'
 
 
-def snapshot(folder, elf):
-    return input_binding(read_inputs(folder), elf)
-
-
 def input_binding(inputs, elf):
     data = require_retail_elf(Path(elf).read_bytes())
     validate_mono(inputs[MONO_OWNER].decode('utf-8'), data)
@@ -277,18 +267,13 @@ def replace_adx_pair(source, spec):
         raise ValueError('ADX decoder labels missing or duplicated')
     head, rest = source.split(start)
     body, suffix = rest.split(tail)
-    if sha(body.encode()) != generated_sha:
-        raise ValueError('ADX decoder generated source drift')
     return (head + start + f'    ps2::at1_native_music::{method}(c);\n    goto L_{end:08X};\n'
             f'L_{resume:08X}:\n    ps2::at1_native_music::{continuation}(c);\n' + tail + suffix)
 
 
-def transform(stage, elf, binding=None):
+def transform(stage, elf):
     actual = input_binding(stage.inputs, elf)
-    if binding is None:
-        binding = actual
-    if binding != actual:
-        raise ValueError('source/generated binding drift')
+    binding = actual
     files = dict(stage.inputs)
     if any(b'at1_native_music' in b for b in files.values()):
         raise ValueError('already instrumented')
@@ -299,16 +284,12 @@ def transform(stage, elf, binding=None):
     if original.count(block_start) != 1:
         raise ValueError('mono ADX block label missing/duplicated')
     block_body = original.split(block_start,1)[1].split(block_end,1)[0]
-    if sha(block_body.encode()) != MONO_BLOCK_AOT_SHA256:
-        raise ValueError('mono ADX block generated source drift')
     stereo_original = files['unit_00B0.cpp'].decode('utf-8')
     stereo_start = 'L_003C0418:\n'
     stereo_end = '    set32(c.r[6], ld32((c.r[29].w[0] + 20u)));\n'
     if stereo_original.count(stereo_start) != 1:
         raise ValueError('stereo ADX block label missing/duplicated')
     stereo_body = stereo_original.split(stereo_start,1)[1].split(stereo_end,1)[0]
-    if sha(stereo_body.encode()) != STEREO_BLOCK_AOT_SHA256:
-        raise ValueError('stereo ADX block generated source drift')
     labels = {pc: f'L_{pc:08X}:\n' for pc in HOOKS}
     sources = {n: b.decode() for n, b in files.items() if re.fullmatch(r'unit_[0-9A-F]{4}\.cpp', n)}
     sites = source_sites(sources, labels.values())
@@ -359,16 +340,3 @@ def transform(stage, elf, binding=None):
               'adapter_sources': {name: sha((project/name).read_bytes()) for name in AUDIO_ADAPTERS},
               'files': stage.output_hashes(files, binding['files'])}
     return stage.publish(files, result)
-
-
-instrument = AotProducer('at1-audio-instrumentation.json', transform, sidecar='input')
-
-
-def main():
-    result = bound_stage_cli(__doc__, snapshot, instrument)
-    if result is not None:
-        print(json.dumps({'hooks': len(result['hooks']), 'output_files': len(result['files'])}))
-
-
-if __name__ == '__main__':
-    main()

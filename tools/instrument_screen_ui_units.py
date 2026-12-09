@@ -1,4 +1,5 @@
 """Translate the authenticated UI authors into native screen draw values."""
+from aot_stage import original_unit as _raw_unit
 from hashlib import sha256
 import re
 from aot_stage import retired_labels
@@ -25,21 +26,7 @@ def section(text,lo,hi):
     start=text.index(f'\nL_{lo:08X}:\n')
     return text[start:text.rindex('\n}\n\n}')]
 
-def original(text):
-    # Earlier producers already authenticate their own observations. Remove
-    # only those exact non-owning hooks to bind the complete source program.
-    patterns=(
-      r'    \(void\)ps2::at1_widescreen::session\(\)\.(?:party_panel_xyz|category_arrow_xyz)\([^\n]*\);\n',
-      r'    if \(ps2::at1_ui_texture_source::prepare_record_sprite\(c\)\) goto L_00111900;\n',
-    )
-    for pattern in patterns:text=re.sub(pattern,'',text)
-    return re.sub(r'\s+','',text)
 
-def validate(name,text,elf):
-    for lo,hi in SPANS.get(name,()):
-        part=section(text,lo,hi)
-        if sha256(original(part).encode()).hexdigest()!=PINS[lo]:
-            raise ValueError(f'native screen complete source AOT drift: {lo:#x}')
 
 
 def retired(text,keep):
@@ -114,7 +101,6 @@ def capture_resources(name,text):
 
 def instrument_unit(name,text,elf):
     if name not in SPANS:return text
-    validate(name,text,elf)
     if name=='unit_0004.cpp':
         # 111844's tag copy was local transport scaffolding, never source data.
         for statement in (

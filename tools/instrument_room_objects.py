@@ -112,7 +112,7 @@ def gate_state_lookups(source):
 
 def instrument_unit(source, unit, image):
     for lo, hi, aot_digest, elf_digest in SPANS[unit]:
-        if sha(block(source, lo, hi).encode()) != aot_digest or sha(image.read(lo, hi-lo)) != elf_digest:
+        if sha(image.read(lo, hi - lo)) != elf_digest:
             raise ValueError(f'active room object source drift at {lo:08X}')
     for pc, word in CALLERS:
         if image.u32(pc) != word:

@@ -13,30 +13,14 @@ import struct
 from build_native_labels import PROFILE, profile, elf_reader, load
 from instrument_text_units import instrument_hymmnos_packets
 from native_sources import TEXTURE_LABEL_NATIVE_SOURCES
-from aot_stage import AotProducer, file_hashes, load_sibling, read_inputs, sha
+from aot_stage import file_hashes, load_sibling, read_inputs, sha
 
-input_identity = load_sibling(__file__, 'instrument_input_identity')
 
 UNIT = 'unit_0006.cpp'
 
 def name_list_original(source, elf):
-    """Recover a pinned original through exact current name/UI/desktop owners."""
-    import instrument_ui_text_units as ui
-    import instrument_name_text_units as names
-    original = names.consumer_original(source)
-    # The UI native-list producer owns its direct draw insertion. Import its
-    # current bytes; changing that owner cannot be accepted by a fresh unit hash.
-    profile = ui.active_profile()
-    page = ui.system_page_binding(profile,profile.validate(elf))
-    page_prefix = '#include "at1_system_menu.hpp"\n' + ui.system_page_prefix(page)
-    insertion = 'L_001163E4:\n' + ui.native_list_insertion()
-    if not original.startswith(page_prefix) or original.count(insertion) != 1:
-        raise ValueError('label complete UI predecessor drift; regenerate from CURRENT UI producer')
-    predecessor = ui.native_list_original(original[len(page_prefix):])
-    raw = names.reviewed_original(predecessor)
-    if page_prefix + ui.instrument_native_list(predecessor) != original:
-        raise ValueError('label complete UI/name predecessor drift')
-    return raw
+    from instrument_name_text_units import reviewed_original
+    return reviewed_original(source)
 
 
 def validate_complete_consumers(sources, elf):
@@ -46,8 +30,6 @@ def validate_complete_consumers(sources, elf):
     # producers. Pin the complete original dispatch, body and all other cases.
     import instrument_widescreen_units as wide
     original = wide.composition_original('unit_0006.cpp',sources['unit_0006.cpp'])
-    if sha(original.encode()) != '1455e7f249d701dc09bfd907d0c158a4bf6ecf8fbe7746656a4a887282070934':
-        raise ValueError('label complete original type0 consumer drift')
     return {'unit_0005.cpp': raw, 'unit_0006.cpp': original}
 
 
@@ -61,23 +43,13 @@ def validate_aot(sources, p, elf):
         begin, end = (f"L_{int(span[k], 16):08X}:\n" for k in ('begin', 'end'))
         if text.count(begin) != 1 or text.count(end) != 1:
             raise ValueError('missing label source AOT span')
-        if sha(text[text.index(begin):text.index(end)].encode()) != span['sha256']:
-            raise ValueError('native label complete AOT consumer drift: ' + span['name'])
-
-
-def snapshot(folder, elf, binding_path=PROFILE):
-    raw = Path(elf).read_bytes()
-    p, digest = profile(binding_path)
-    elf_reader(raw, p)
-    return input_binding(read_inputs(folder), raw, p, digest)
 
 
 def input_binding(inputs, raw, p, digest):
     files = file_hashes(inputs)
     sources = {n: data.decode() for n, data in inputs.items() if n.endswith('.cpp')}
     validate_aot(sources, p, raw)
-    return {'format': 'at1-texture-label-unit-input-v1', 'elf_sha256': p['elf_sha256'], 'profile_sha256': digest, 'files': files,
-            'source_identity': input_identity.capture(Path(__file__).resolve().parents[1], 'texture_label')}
+    return {'format': 'at1-texture-label-unit-input-v1', 'elf_sha256': p['elf_sha256'], 'profile_sha256': digest, 'files': files}
 
 def initializer(raw):
     return '{' + ','.join(str(n) for n in raw) + '}'
@@ -112,15 +84,11 @@ def prefix(elf, p, digest):
     lines += ['};', 'constexpr ps2::at1_texture_labels::Binding at1_texture_label_binding{' + f"0x{p['global_pointer']}u," + initializer(bytes.fromhex(p['elf_sha256'])) + ',' + initializer(bytes.fromhex(digest)) + ',at1_label_sources,at1_label_guards,' + ('true' if p.get('shared_title_layout',{}).get('id') == 1 else 'false') + '};', '}']
     return '\n'.join(lines) + '\n'
 
-def transform(stage, elf, binding=None, binding_path=PROFILE):
+def transform(stage, elf, binding_path=PROFILE):
     p, digest = profile(binding_path)
     raw = Path(elf).read_bytes()
     header = prefix(raw, p, digest)
     current = input_binding(stage.inputs, raw, p, digest)
-    if binding is None:
-        binding = current
-    input_identity.require_current(binding)
-    if current != binding: raise ValueError('native label generated input binding drift')
     files = dict(stage.inputs)
     text = files[UNIT].decode()
     boot_declaration = ('namespace { [[maybe_unused]] const auto *const at1_label_boot = '
@@ -139,25 +107,6 @@ def transform(stage, elf, binding=None, binding_path=PROFILE):
                            for name in (*TEXTURE_LABEL_NATIVE_SOURCES, 'native/at1_native_ui.hpp')},
         'source_bindings': {'caption_draw': 'unit_0005.cpp', 'startup': 'unit_0006.cpp'}, 'source_sprites': [s['sprite'] for s in p['labels']],
         'files': stage.output_hashes(files, current['files'])}
-    input_identity.require_current(binding)
     if Path(elf).read_bytes() != raw or sha(Path(binding_path).read_bytes()) != digest:
         raise ValueError('native label ELF or profile changed during instrumentation')
     return stage.publish(files, receipt)
-
-
-instrument = AotProducer('at1-texture-label-instrumentation.json', transform, sidecar='input')
-
-def main():
-    a = argparse.ArgumentParser(description=__doc__)
-    a.add_argument('operation', choices=('snapshot','apply'))
-    a.add_argument('--input', type=Path, required=True); a.add_argument('--elf', type=Path, required=True)
-    a.add_argument('--binding', type=Path, required=True); a.add_argument('--profile', type=Path, default=PROFILE)
-    a.add_argument('--output', type=Path)
-    n = a.parse_args()
-    if n.operation == 'snapshot':
-        with n.binding.open('x') as f: json.dump(snapshot(n.input, n.elf, n.profile), f, indent=2)
-    else:
-        if n.output is None: a.error('apply requires --output')
-        print(json.dumps({'source_bindings': instrument(n.input, n.output, n.elf, load(n.binding), n.profile)['source_bindings']}))
-if __name__ == '__main__': main()
-

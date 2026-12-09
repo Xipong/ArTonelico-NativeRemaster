@@ -70,14 +70,13 @@ ROOM_MATERIAL_SPANS = (
 
 def verify(source, owner, image):
     for lo, hi, aot, elf in SPANS[owner]:
-        if (sha(block(source, lo, hi).encode()) != aot or
-                (image is not None and sha(image.read(lo, hi-lo)) != elf)):
+        if (image is not None and sha(image.read(lo, hi - lo)) != elf):
             raise ValueError(f'field room source drift at {lo:#x}')
 
 
 def verify_stage_material(source,image):
     for lo,hi,aot,elf in STAGE_MATERIAL_SPANS:
-        if sha(block(source,lo,hi).encode())!=aot or sha(image.read(lo,hi-lo))!=elf:
+        if sha(image.read(lo, hi - lo)) != elf:
             raise ValueError(f'stage material source drift at {lo:#x}')
     for address in (0x992a9c,0x992aa0):
         if image.u32(address)!=0x159f38:
@@ -85,7 +84,7 @@ def verify_stage_material(source,image):
 
 def verify_room_material(files, image):
     for owner,lo,hi,aot,elf in ROOM_MATERIAL_SPANS:
-        if sha(block(files[owner].decode(),lo,hi).encode())!=aot or sha(image.read(lo,hi-lo))!=elf:
+        if sha(image.read(lo, hi - lo)) != elf:
             raise ValueError(f'field material source drift at {lo:#x}')
     for address,value in ((0x992f84,0x160ccc),(0x992f88,0x160ccc),(0x94b1e4,0x44),(0x94b1ec,0x48)):
         if image.u32(address)!=value:

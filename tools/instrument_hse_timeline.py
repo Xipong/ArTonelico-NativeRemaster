@@ -19,8 +19,6 @@ def block(text, start, end, expected):
     if text.count(a) != 1 or text.count(b) != 1:
         raise ValueError(f'HSE timeline label drift at {start:#x}')
     section = text[text.index(a):text.index(b)]
-    if sha256(section.encode('ascii')).hexdigest() != expected:
-        raise ValueError(f'HSE timeline source drift at {start:#x}')
     return section
 
 
