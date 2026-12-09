@@ -719,15 +719,14 @@ void write_voice(Core &k, std::uint32_t off, std::uint32_t value) {
         Voice &v = k.voices[off >> 4];
         switch (off & 0xFu) {
         case 0x0:
-            if (trace_sweep(value)) std::fprintf(stderr, "[spu2] voice volume sweep L 0x%04X (voice %u)\n", value, off >> 4);
-            v.voll = static_cast<std::uint16_t>(value);
-            if (!(value & 0x8000u)) v.vol[0].level = static_cast<std::int16_t>(value << 1);
+        case 0x2: {
+            const auto channel = (off >> 1) & 1u;
+            if (trace_sweep(value))
+                std::fprintf(stderr, "[spu2] voice volume sweep %c 0x%04X (voice %u)\n", channel ? 'R' : 'L', value, off >> 4);
+            (channel ? v.volr : v.voll) = static_cast<std::uint16_t>(value);
+            if (!(value & 0x8000u)) v.vol[channel].level = static_cast<std::int16_t>(value << 1);
             break;
-        case 0x2:
-            if (trace_sweep(value)) std::fprintf(stderr, "[spu2] voice volume sweep R 0x%04X (voice %u)\n", value, off >> 4);
-            v.volr = static_cast<std::uint16_t>(value);
-            if (!(value & 0x8000u)) v.vol[1].level = static_cast<std::int16_t>(value << 1);
-            break;
+        }
         case 0x4: v.pitch = static_cast<std::uint16_t>(value); break;
         case 0x6: v.adsr1 = static_cast<std::uint16_t>(value); break;
         case 0x8: v.adsr2 = static_cast<std::uint16_t>(value); break;
@@ -853,39 +852,20 @@ void write_core(int core, std::uint32_t off, std::uint32_t value) {
     }
 }
 
-std::uint16_t *master_reg(int core, std::uint32_t off) {
-    Core &k = g_cores[core];
+std::uint16_t &master_reg(std::uint32_t offset) {
+    Core &k = g_cores[offset / 0x28u];
+    const auto reg = offset % 0x28u;
+    if (reg >= 0x10) return k.regs[(0x3E0u + reg - 0x10u) >> 1];
+    static constexpr std::uint16_t (Core::*gain[])[2] = {&Core::mvol, &Core::evol, &Core::avol, &Core::bvol};
+    return (k.*gain[reg >> 2])[(reg >> 1) & 1u];
+}
+
+std::uint16_t *spdif_reg(std::uint32_t off) {
     switch (off) {
-    case 0x0: return &k.mvol[0];
-    case 0x2: return &k.mvol[1];
-    case 0x4: return &k.evol[0];
-    case 0x6: return &k.evol[1];
-    case 0x8: return &k.avol[0];
-    case 0xA: return &k.avol[1];
-    case 0xC: return &k.bvol[0];
-    case 0xE: return &k.bvol[1];
-    case 0x10: case 0x12: case 0x14: case 0x16: case 0x18: case 0x1A: case 0x1C: case 0x1E: case 0x20: case 0x22: case 0x24: case 0x26:
-        return &k.regs[(0x3E0 >> 1) + (off - 0x10) / 2];
+    case 0x7C0: return &g_spdif_out;
+    case 0x7C6: return &g_spdif_mode;
+    case 0x7C8: return &g_spdif_media;
     default: return nullptr;
-    }
-}
-
-std::uint32_t read_global(std::uint32_t off) {
-    switch (off) {
-    case 0x7C0: return g_spdif_out;
-    case 0x7C2: return (g_cores[0].irq ? 4u : 0u) | (g_cores[1].irq ? 8u : 0u);
-    case 0x7C6: return g_spdif_mode;
-    case 0x7C8: return g_spdif_media;
-    default: return 0;
-    }
-}
-
-void write_global(std::uint32_t off, std::uint32_t value) {
-    switch (off) {
-    case 0x7C0: g_spdif_out = static_cast<std::uint16_t>(value); break;
-    case 0x7C6: g_spdif_mode = static_cast<std::uint16_t>(value); break;
-    case 0x7C8: g_spdif_media = static_cast<std::uint16_t>(value); break;
-    default: break;
     }
 }
 
@@ -920,10 +900,10 @@ std::uint32_t read(std::uint32_t a, unsigned size) {
     const std::uint32_t off = a & 0x7FEu;
     std::uint32_t value = 0;
     if (off < 0x760u) value = read_core((off & 0x400u) ? 1 : 0, off & 0x3FEu);
-    else if (off < 0x7B0u) {
-        if (const std::uint16_t *reg = master_reg((off - 0x760u) / 0x28, (off - 0x760u) % 0x28)) value = *reg;
-    } else value = read_global(off);
-    if (size == 4) value |= read(a + 2, 2) << 16;
+    else if (off < 0x7B0u) value = master_reg(off - 0x760u);
+    else if (off == 0x7C2u) value = (g_cores[0].irq ? 4u : 0u) | (g_cores[1].irq ? 8u : 0u);
+    else if (const auto *reg = spdif_reg(off)) value = *reg;
+    if (size == 4) value = (value & 0xFFFFu) | (read(a + 2, 2) << 16);
     return value;
 }
 
@@ -938,12 +918,12 @@ void write(std::uint32_t a, std::uint32_t v, unsigned size) {
     v &= 0xFFFFu;
     if (off < 0x760u) write_core((off & 0x400u) ? 1 : 0, off & 0x3FEu, v);
     else if (off < 0x7B0u) {
-        if (std::uint16_t *reg = master_reg((off - 0x760u) / 0x28, (off - 0x760u) % 0x28)) *reg = static_cast<std::uint16_t>(v);
+        master_reg(off - 0x760u) = static_cast<std::uint16_t>(v);
         static const bool trace = std::getenv("PS2_TRACE_SPU2") != nullptr;
         if (trace)
             std::fprintf(stderr, "[spu2] %.3f s core %u master reg 0x%02X = 0x%04X\n", g_first_tick ? static_cast<double>(kernel::now() - g_first_tick) / 36864000.0 : 0.0,
                          (off - 0x760u) / 0x28, (off - 0x760u) % 0x28, v);
-    } else write_global(off, v);
+    } else if (auto *reg = spdif_reg(off)) *reg = static_cast<std::uint16_t>(v);
 }
 
 namespace {

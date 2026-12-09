@@ -54,6 +54,9 @@ void voices(unsigned count, bool negative, unsigned core = 0, bool wet = false) 
 }
 int main() {
     using fixture::check;
+    reset();
+    reg(0x00a, 0x8001);
+    check(spu::read(0x00a, 4) == 0x00008001u, "32-bit SPU2 reads keep adjacent signed and unsigned register halves independent");
     // No external PS2_* diagnostic knob may change this synthetic fixture.
     for (unsigned core : {0u, 1u}) for (bool negative : {false, true}) {
         reset(); voices(3, negative, core); fixture::advance();
