@@ -1334,33 +1334,24 @@ At1VkDescriptorSet make_group(At1VkBuffer params, At1VkBuffer data) {
     return at1VkDeviceCreateDescriptorSet(g_device,&descriptor);
 }
 
-void rebuild_group() {
-    if (g_group) at1VkDescriptorSetRelease(g_group);
-    g_group = make_group(g_params, g_data);
-}
-
-// Stage shader-readable source and material data. Native shape inputs are CPU-only.
-void upload_data() {
-    if(!g_arena.empty())wt::write(g_device,g_data,0,g_arena.data(),g_arena.size()*4);
-}
-
 void ensure_capacity() {
-    bool changed = false;
-    const std::uint64_t data_bytes = std::max<std::uint64_t>(g_arena.size() * 4, 16);
-    if (data_bytes > g_data_size) {
-        if (g_data) at1VkBufferRelease(g_data);
-        g_data_size = std::max<std::uint64_t>(g_data_size * 2, (data_bytes + (4u << 20) - 1) & ~((4ull << 20) - 1));
-        g_data = make_buffer(g_data_size, At1VkBufferUsage_Storage | At1VkBufferUsage_CopyDst);
-        changed = true;
-    }
-    const std::uint64_t param_bytes = std::max<std::uint64_t>(g_param_records.size(), 1) * kParamStride;
-    if (param_bytes > g_params_size) {
-        if (g_params) at1VkBufferRelease(g_params);
-        g_params_size = std::max<std::uint64_t>(g_params_size * 2, std::max<std::uint64_t>(param_bytes, 64 * 1024));
-        g_params = make_buffer(g_params_size, At1VkBufferUsage_Uniform | At1VkBufferUsage_CopyDst);
-        changed = true;
-    }
-    if (changed || !g_group) rebuild_group();
+    const auto grow=[](At1VkBuffer &buffer,std::uint64_t &size,std::uint64_t bytes,At1VkBufferUsage usage) {
+        if (bytes<=size) return false;
+        const auto capacity=std::max(size*2,bytes);
+        const auto next=make_buffer(capacity,usage|At1VkBufferUsage_CopyDst);
+        if (const auto previous=std::exchange(buffer,next)) at1VkBufferRelease(previous);
+        size=capacity;
+        return true;
+    };
+    constexpr std::uint64_t block=4u<<20;
+    const auto data_bytes=(std::max<std::uint64_t>(g_arena.size()*4,16)+block-1)&~(block-1);
+    const auto param_bytes=std::max<std::uint64_t>(g_param_records.size()*kParamStride,64*1024);
+    const bool data_changed=grow(g_data,g_data_size,data_bytes,At1VkBufferUsage_Storage);
+    const bool params_changed=grow(g_params,g_params_size,param_bytes,At1VkBufferUsage_Uniform);
+    if (!data_changed && !params_changed && g_group) return;
+    const auto next=make_group(g_params,g_data);
+    if (!next) initialization_failure("Cannot bind native canvas buffers");
+    if (const auto previous=std::exchange(g_group,next)) at1VkDescriptorSetRelease(previous);
 }
 
 At1VkDescriptorSet make_blit_group(At1VkTexture texture) {
@@ -1816,7 +1807,7 @@ SourceProgress submit_until(PresentationClock::time_point deadline,CaptureWork *
         hw::memlog_tick(g_device,last,render_source_frame());
         g_outline_atlas.upload(g_device,g_cache);
         ensure_capacity();
-        upload_data();
+        if (!g_arena.empty()) wt::write(g_device,g_data,0,g_arena.data(),g_arena.size()*4);
         // Bank changes and clear-only source turns have no party parameters.
         // An empty upload would take the native upload lock without a copy.
         if(!g_param_records.empty())
@@ -2098,10 +2089,7 @@ bool init(const WindowTarget *target) {
         Startup() { g_initializing = true; }
         ~Startup() {
             g_initializing = false;
-            if (!completed) {
-                hw::authored_scene_device_reset();
-                initialized = false;
-            }
+            if (!completed) shutdown_native(false);
         }
     } startup;
     int render_percent = 100;
@@ -2187,6 +2175,7 @@ bool init(const WindowTarget *target) {
     }
     At1VkDescriptorSetLayoutDescriptor ld=AT1_VK_DESCRIPTOR_SET_LAYOUT_DESCRIPTOR_INIT;
     ld.entryCount=3;ld.entries=le;g_layout=at1VkDeviceCreateDescriptorSetLayout(g_device,&ld);
+    if (!g_layout) throw std::runtime_error("Cannot create native canvas layout");
 
     // Explicit caption groups also work without an editable text table.
     // Compile the material lane when any such group can publish a canvas.
@@ -4240,6 +4229,7 @@ static void shutdown_native(bool process_exit) noexcept {
     release(g_overlay.layout,at1VkDescriptorSetLayoutRelease);
     release(g_overlay.pixels,at1VkBufferRelease);
     release(g_overlay.rect,at1VkBufferRelease);
+    g_overlay={};
     release(g_window_layout,at1VkDescriptorSetLayoutRelease);
     release(g_blit_layout,at1VkDescriptorSetLayoutRelease);
     release(g_blit_sampler,at1VkSamplerRelease);
