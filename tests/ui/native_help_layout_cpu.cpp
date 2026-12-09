@@ -346,7 +346,8 @@ int main(int argc,char **argv) {try {
             if(!src)break;
             if(ld16(record+4)==65535u)continue;
             const auto &t=ui::state.targets.at(ui::find_source(src));
-            if(!ui::plain_controls(t))continue; // existing icon owner tested above
+            // Illustrated pages with icons are verified above.
+            if(std::ranges::any_of(t.controls,[](const auto &tag){return tag!="CR";}))continue;
             check(t.help_page<ui::state.help_pages.size(),"plain illustrated Help missing whole-word plan");
             check(select(c,topic,page,table)==illustrated,"illustrated Help selected wrong widget");
             const auto &plan=ui::state.help_pages.at(t.help_page);
