@@ -23,6 +23,20 @@ pub(crate) use queue::{drain, finish_timing};
 use recording::*;
 pub(crate) use transfer::initialize_texture;
 
+#[cfg(test)]
+pub(crate) mod test_api {
+    pub use super::{
+        compute::at1VkEncoderDispatch,
+        queue::{at1VkDevicePoll, at1VkSubmit},
+        recording::{at1VkBeginDeferredEncoding, at1VkBeginEncoding, at1VkCommandBufferRelease,
+            at1VkEncoderFinish, at1VkEncoderRelease, at1VkEncoderSealPendingUploads},
+        render::{at1VkEncoderBeginRenderPass, at1VkRenderPassDraw, at1VkRenderPassEnd,
+            at1VkRenderPassSetPipeline},
+        transfer::{at1VkEncoderClearBuffer, at1VkEncoderCopyBufferToBuffer,
+            at1VkEncoderCopyTextureToBuffer, at1VkUploadTexture},
+    };
+}
+
 const INDIRECT_STRIDE: u32 = std::mem::size_of::<vk::DrawIndirectCommand>() as u32;
 
 #[derive(Default)]

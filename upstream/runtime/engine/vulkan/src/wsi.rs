@@ -25,9 +25,33 @@ const MAX_FRAME_SLOTS: u32 = 8;
 
 /// Kept by swapchain generations as well as the public surface. Outstanding
 /// views may outlive unconfigure, but can never outlive their native surface.
-struct NativeSurface {
-    raw: vk::SurfaceKHR,
-    instance: Arc<Instance>,
+pub(crate) struct NativeSurface {
+    pub raw: vk::SurfaceKHR,
+    pub instance: Arc<Instance>,
+}
+
+impl NativeSurface {
+    unsafe fn capabilities(&self, adapter: &Adapter) -> Result<vk::SurfaceCapabilitiesKHR, vk::Result> {
+        self.instance.surface_loader.get_physical_device_surface_capabilities(adapter.raw, self.raw)
+    }
+
+    unsafe fn options(&self, adapter: &Adapter) -> Result<SurfaceOptions, ConfigureError> {
+        if !adapter.swapchain_enabled {
+            return Err("window rendering requires VK_KHR_swapchain".into());
+        }
+        if !Arc::ptr_eq(&self.instance, &adapter.instance) {
+            return Err("surface and device were created from different Vulkan instances".into());
+        }
+        let loader = &self.instance.surface_loader;
+        if !loader.get_physical_device_surface_support(adapter.raw, adapter.queue_family, self.raw)? {
+            return Err("the selected graphics queue cannot present to this surface".into());
+        }
+        Ok(SurfaceOptions {
+            caps: self.capabilities(adapter)?,
+            formats: srgb_formats(&loader.get_physical_device_surface_formats(adapter.raw, self.raw)?),
+            modes: loader.get_physical_device_surface_present_modes(adapter.raw, self.raw)?,
+        })
+    }
 }
 
 impl Drop for NativeSurface {
@@ -36,11 +60,24 @@ impl Drop for NativeSurface {
     }
 }
 
+struct SurfaceOptions {
+    caps: vk::SurfaceCapabilitiesKHR,
+    formats: Vec<u32>,
+    modes: Vec<vk::PresentModeKHR>,
+}
+
 pub(crate) struct Surface {
-    pub raw: vk::SurfaceKHR,
-    pub instance: Arc<Instance>,
-    native: Arc<NativeSurface>,
+    pub native: Arc<NativeSurface>,
     state: Mutex<SurfaceState>,
+}
+
+impl Surface {
+    fn new(raw: vk::SurfaceKHR, instance: Arc<Instance>) -> Arc<Self> {
+        Arc::new(Self {
+            native: Arc::new(NativeSurface { raw, instance }),
+            state: Mutex::default(),
+        })
+    }
 }
 
 struct SurfaceState {
@@ -85,9 +122,9 @@ enum SwapchainMaintenance {
 
 impl SwapchainMaintenance {
     fn new(instance: &ash::Instance, device: &Device) -> Self {
-        if !device.swapchain_maintenance1 {
+        if !device.adapter.swapchain_maintenance1 {
             Self::Unavailable
-        } else if device.swapchain_maintenance1_khr {
+        } else if device.adapter.swapchain_maintenance1_khr {
             Self::Khr(khr::swapchain_maintenance1::Device::load(
                 instance,
                 &device.raw,
@@ -486,29 +523,9 @@ impl SwapchainGeneration {
         old: Option<&Arc<Self>>,
         preserve_pixels: bool,
     ) -> Result<Arc<Self>, ConfigureError> {
-        if !device.swapchain_enabled {
-            return Err(
-                "window rendering requires VK_KHR_swapchain; headless rendering does not".into(),
-            );
-        }
-        if !Arc::ptr_eq(&surface.instance, &device.adapter.instance) {
-            return Err("surface and device were created from different Vulkan instances".into());
-        }
-        let loader = &surface.instance.surface_loader;
-        let physical = device.adapter.raw;
-        if !loader
-            .get_physical_device_surface_support(physical, device.adapter.queue_family, surface.raw)?
-        {
-            return Err("the selected graphics queue cannot present to this surface".into());
-        }
-        let caps = loader
-            .get_physical_device_surface_capabilities(physical, surface.raw)?;
-        let formats = loader
-            .get_physical_device_surface_formats(physical, surface.raw)?;
-        let modes = loader
-            .get_physical_device_surface_present_modes(physical, surface.raw)?;
+        let SurfaceOptions { caps, formats, modes } = surface.native.options(&device.adapter)?;
         let format = vk::Format::from_raw(config.format as i32);
-        if !srgb_formats(&formats).contains(&config.format) {
+        if !formats.contains(&config.format) {
             return Err("surface format is unavailable in the sRGB nonlinear color space".into());
         }
         let mode = present_mode(config.presentMode).ok_or("unsupported present mode")?;
@@ -545,8 +562,8 @@ impl SwapchainGeneration {
             image_count = image_count.min(caps.max_image_count);
         }
         let slot_count = latency.min(image_count).max(1);
-        let loader = khr::swapchain::Device::load(&surface.instance.raw, &device.raw);
-        let maintenance = SwapchainMaintenance::new(&surface.instance.raw, &device);
+        let loader = khr::swapchain::Device::load(&surface.native.instance.raw, &device.raw);
+        let maintenance = SwapchainMaintenance::new(&surface.native.instance.raw, &device);
         let transform = if caps
             .supported_transforms
             .contains(vk::SurfaceTransformFlagsKHR::IDENTITY)
@@ -559,7 +576,7 @@ impl SwapchainGeneration {
             .filter(|generation| !generation.native_retired.load(Ordering::Acquire))
             .map_or(vk::SwapchainKHR::null(), |generation| generation.raw);
         let create = vk::SwapchainCreateInfoKHR::default()
-            .surface(surface.raw)
+            .surface(surface.native.raw)
             .min_image_count(image_count)
             .image_format(format)
             .image_color_space(vk::ColorSpaceKHR::SRGB_NONLINEAR)
@@ -795,28 +812,20 @@ impl Drop for SwapchainGeneration {
     }
 }
 
-fn enabled(instance: &Instance, extension: &'static CStr) -> bool {
-    instance.enabled_extensions.contains(&extension)
-}
+const PRESENT_MODES: [(u32, vk::PresentModeKHR); 4] = [
+    (At1VkPresentMode_Fifo, vk::PresentModeKHR::FIFO),
+    (At1VkPresentMode_FifoRelaxed, vk::PresentModeKHR::FIFO_RELAXED),
+    (At1VkPresentMode_Immediate, vk::PresentModeKHR::IMMEDIATE),
+    (At1VkPresentMode_Mailbox, vk::PresentModeKHR::MAILBOX),
+];
 
 fn present_mode(value: u32) -> Option<vk::PresentModeKHR> {
-    Some(match value {
-        At1VkPresentMode_Undefined | At1VkPresentMode_Fifo => vk::PresentModeKHR::FIFO,
-        At1VkPresentMode_FifoRelaxed => vk::PresentModeKHR::FIFO_RELAXED,
-        At1VkPresentMode_Immediate => vk::PresentModeKHR::IMMEDIATE,
-        At1VkPresentMode_Mailbox => vk::PresentModeKHR::MAILBOX,
-        _ => return None,
-    })
+    let value = if value == At1VkPresentMode_Undefined { At1VkPresentMode_Fifo } else { value };
+    PRESENT_MODES.iter().find_map(|&(id, mode)| (value == id).then_some(mode))
 }
 
 fn present_c(value: vk::PresentModeKHR) -> Option<u32> {
-    Some(match value {
-        vk::PresentModeKHR::FIFO => At1VkPresentMode_Fifo,
-        vk::PresentModeKHR::FIFO_RELAXED => At1VkPresentMode_FifoRelaxed,
-        vk::PresentModeKHR::IMMEDIATE => At1VkPresentMode_Immediate,
-        vk::PresentModeKHR::MAILBOX => At1VkPresentMode_Mailbox,
-        _ => return None,
-    })
+    PRESENT_MODES.iter().find_map(|&(id, mode)| (value == mode).then_some(id))
 }
 
 fn alpha_mode(
@@ -877,14 +886,14 @@ pub unsafe extern "C" fn at1VkCreateSurface(
         return ptr::null_mut();
     };
     let instance = clone_handle::<Instance, _>(context);
-    if !enabled(&instance, khr::surface::NAME) {
+    if !instance.has_extension(khr::surface::NAME) {
         eprintln!("[at1-vulkan] VK_KHR_surface is not enabled");
         return ptr::null_mut();
     }
     trace_vulkan(format_args!("begin native surface creation kind={}", desc.kind));
     let result = match desc.kind {
         At1VkNativeSurfaceKind_Win32
-            if enabled(&instance, khr::win32_surface::NAME) && !desc.surface.is_null() =>
+            if instance.has_extension(khr::win32_surface::NAME) && !desc.surface.is_null() =>
         {
             khr::win32_surface::Instance::load(&instance.entry, &instance.raw).create_win32_surface(
                 &vk::Win32SurfaceCreateInfoKHR::default()
@@ -894,7 +903,7 @@ pub unsafe extern "C" fn at1VkCreateSurface(
             )
         }
         At1VkNativeSurfaceKind_Xlib
-            if enabled(&instance, khr::xlib_surface::NAME)
+            if instance.has_extension(khr::xlib_surface::NAME)
                 && !desc.display.is_null()
                 && desc.window != 0 =>
         {
@@ -906,7 +915,7 @@ pub unsafe extern "C" fn at1VkCreateSurface(
             )
         }
         At1VkNativeSurfaceKind_Wayland
-            if enabled(&instance, khr::wayland_surface::NAME)
+            if instance.has_extension(khr::wayland_surface::NAME)
                 && !desc.display.is_null()
                 && !desc.surface.is_null() =>
         {
@@ -928,18 +937,7 @@ pub unsafe extern "C" fn at1VkCreateSurface(
     };
     trace_vulkan(format_args!("end native surface creation result={result:?}"));
     match result {
-        Ok(raw) => {
-            let native = Arc::new(NativeSurface {
-                raw,
-                instance: instance.clone(),
-            });
-            arc_handle(Arc::new(Surface {
-                raw,
-                instance,
-                native,
-                state: Mutex::default(),
-            }))
-        }
+        Ok(raw) => arc_handle(Surface::new(raw, instance)),
         Err(error) => {
             eprintln!("[at1-vulkan] creating surface: {error}");
             ptr::null_mut()
@@ -962,36 +960,19 @@ pub unsafe extern "C" fn at1VkSurfaceGetCapabilities(
     }
     let surface = ref_handle::<Surface, _>(surface);
     let adapter = &ref_handle::<Device, _>(device).adapter;
-    if !Arc::ptr_eq(&surface.instance, &adapter.instance) {
-        return At1VkStatus_Error;
-    }
-    if !adapter.swapchain_enabled {
-        eprintln!("[at1-vulkan] window rendering requires VK_KHR_swapchain");
-        return At1VkStatus_Error;
-    }
-    let loader = &surface.instance.surface_loader;
-    let query = || -> Result<_, vk::Result> {
-        if !loader.get_physical_device_surface_support(
-            adapter.raw,
-            adapter.queue_family,
-            surface.raw,
-        )? {
-            return Err(vk::Result::ERROR_INITIALIZATION_FAILED);
+    let SurfaceOptions { caps, formats, modes } = match surface.native.options(adapter) {
+        Ok(options) => options,
+        Err(ConfigureError::Contract(message)) => {
+            eprintln!("[at1-vulkan] surface capabilities: {message}");
+            return At1VkStatus_Error;
         }
-        Ok((
-            loader.get_physical_device_surface_capabilities(adapter.raw, surface.raw)?,
-            loader.get_physical_device_surface_formats(adapter.raw, surface.raw)?,
-            loader.get_physical_device_surface_present_modes(adapter.raw, surface.raw)?,
-        ))
-    };
-    let (caps, formats, modes) = match query() {
-        Ok(result) => result,
-        Err(error) => {
+        Err(ConfigureError::Driver(error)) => {
             eprintln!("[at1-vulkan] surface capabilities: {error}");
             return At1VkStatus_Error;
         }
+        Err(ConfigureError::Minimized) => return At1VkStatus_Error,
     };
-    let formats = srgb_formats(&formats).into_boxed_slice();
+    let formats = formats.into_boxed_slice();
     let modes = modes
         .into_iter()
         .filter_map(present_c)
@@ -1079,24 +1060,17 @@ impl SurfaceState {
         // ordinary rendering completion alone is not presentation completion.
         // Keep the entire chain across resizes before such a reacquisition.
         // See Khronos' swapchain_recreation sample for this core-WSI rule.
-        for index in 0..=self.retired.len() {
-            let successor = if index == self.retired.len() {
-                self.generation.as_ref()
-            } else {
-                self.retired.get(index)
-            };
-            if let Some(successor) = successor {
-                if !successor.maintenance.supported()
-                    && successor.completed_reacquisition().unwrap_or(false)
-                {
-                    for predecessor in &self.retired[..index] {
-                        if Arc::ptr_eq(&predecessor.device, &successor.device) {
-                            predecessor
-                                .presentation_retired
-                                .store(true, Ordering::Release);
-                        }
-                    }
-                }
+        // A device change drains the chain before installing the new device.
+        // Scan newest first so one completed successor marks the whole prefix
+        // without querying the older successors or visiting them repeatedly.
+        let mut presentation_retired = false;
+        for generation in self.generation.iter().chain(self.retired.iter().rev()) {
+            if presentation_retired {
+                generation.presentation_retired.store(true, Ordering::Release);
+            } else if !generation.maintenance.supported()
+                && generation.completed_reacquisition().unwrap_or(false)
+            {
+                presentation_retired = true;
             }
         }
         self.retired
@@ -1279,9 +1253,7 @@ pub unsafe extern "C" fn at1VkSurfaceGetCurrentTexture(
         // SDL can restore a window to exactly its old size without a resize
         // notification. Query WSI on its worker, then let the normal owner
         // configure the replacement generation from its latest settings.
-        let caps = surface.instance.surface_loader.get_physical_device_surface_capabilities(
-            device.adapter.raw, surface.raw,
-        );
+        let caps = surface.native.capabilities(&device.adapter);
         match caps {
             Ok(caps) if caps.current_extent.width == 0 || caps.current_extent.height == 0 ||
                     caps.max_image_extent.width == 0 || caps.max_image_extent.height == 0 => {}
@@ -1560,88 +1532,20 @@ pub unsafe extern "C" fn at1VkSurfaceRelease(surface: At1VkSurface) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::ffi::c_void;
 
-    // Exercise the exported production command path, including its private
-    // recording modules, without changing their Rust visibility for tests.
-    extern "C" {
-        fn at1VkBeginEncoding(
-            device: At1VkDevice) -> At1VkEncoder;
-        fn at1VkEncoderBeginRenderPass(
-            encoder: At1VkEncoder,
-            desc: *const At1VkRenderPassDescriptor,
-        ) -> At1VkRenderPass;
-        fn at1VkRenderPassEnd(pass: At1VkRenderPass);
-
-        fn at1VkEncoderFinish(
-            encoder: At1VkEncoder) -> At1VkCommandBuffer;
-        fn at1VkEncoderRelease(encoder: At1VkEncoder);
-        fn at1VkCommandBufferRelease(command: At1VkCommandBuffer);
-        fn at1VkSubmit(
-            queue: At1VkDevice,
-            count: usize,
-            commands: *const At1VkCommandBuffer,
-        ) -> At1VkSubmissionIndex;
-        fn at1VkUploadTexture(
-            queue: At1VkDevice,
-            destination: *const At1VkTexelCopyTextureInfo,
-            data: *const c_void,
-            data_size: usize,
-            layout: *const At1VkTexelCopyBufferLayout,
-            size: *const At1VkExtent3D,
-        ) -> At1VkBool;
-        fn at1VkDevicePoll(
-            device: At1VkDevice,
-            wait: At1VkBool,
-            index: *const At1VkSubmissionIndex,
-        ) -> At1VkBool;
-    }
-
-    unsafe extern "system" fn validation(
-        severity: vk::DebugUtilsMessageSeverityFlagsEXT,
-        _: vk::DebugUtilsMessageTypeFlagsEXT,
-        data: *const vk::DebugUtilsMessengerCallbackDataEXT<'_>,
-        userdata: *mut std::ffi::c_void,
-    ) -> vk::Bool32 {
-        if severity.contains(vk::DebugUtilsMessageSeverityFlagsEXT::ERROR) {
-            (&*userdata.cast::<AtomicUsize>()).fetch_add(1, Ordering::Relaxed);
-            if let Some(data) = data.as_ref() {
-                if !data.p_message.is_null() {
-                    eprintln!(
-                        "[wsi-test-validation] {}",
-                        CStr::from_ptr(data.p_message).to_string_lossy()
-                    );
-                }
-            }
-        }
-        vk::FALSE
-    }
-
-    struct ValidationOwner {
-        raw: vk::DebugUtilsMessengerEXT,
-        loader: ext::debug_utils::Instance,
-        _instance: Arc<Instance>,
-        _errors: Arc<AtomicUsize>,
-    }
-    impl Drop for ValidationOwner {
-        fn drop(&mut self) {
-            unsafe { self.loader.destroy_debug_utils_messenger(self.raw, None) }
-        }
-    }
+    use crate::commands::test_api::*;
 
     unsafe fn test_surface(
         errors: Arc<AtomicUsize>,
         api_version: u32,
         maintenance: bool,
-    ) -> (Arc<Instance>, At1VkSurface, ValidationOwner) {
+    ) -> (Arc<Instance>, At1VkSurface) {
         let entry =
             ash::Entry::load().expect("Vulkan loader is required for the WSI integration test");
         let mut extensions = vec![
             khr::surface::NAME,
             khr::get_surface_capabilities2::NAME,
             ext::headless_surface::NAME,
-            ext::debug_utils::NAME,
-            ext::validation_features::NAME,
         ];
         let available = entry.enumerate_instance_extension_properties(None).unwrap();
         for name in [
@@ -1658,58 +1562,12 @@ mod tests {
                 extensions.push(name);
             }
         }
-        let names: Vec<_> = extensions.iter().map(|name| name.as_ptr()).collect();
-        let layers = [c"VK_LAYER_KHRONOS_validation".as_ptr()];
-        let features = [vk::ValidationFeatureEnableEXT::SYNCHRONIZATION_VALIDATION];
-        let mut validation_features =
-            vk::ValidationFeaturesEXT::default().enabled_validation_features(&features);
-        let mut debug_info = vk::DebugUtilsMessengerCreateInfoEXT::default()
-            .message_severity(vk::DebugUtilsMessageSeverityFlagsEXT::ERROR)
-            .message_type(
-                vk::DebugUtilsMessageTypeFlagsEXT::GENERAL
-                    | vk::DebugUtilsMessageTypeFlagsEXT::VALIDATION
-                    | vk::DebugUtilsMessageTypeFlagsEXT::PERFORMANCE,
-            )
-            .pfn_user_callback(Some(validation))
-            .user_data(Arc::as_ptr(&errors).cast_mut().cast());
-        let app = vk::ApplicationInfo::default()
-            .application_name(c"at1-native-wsi-test")
-            .api_version(api_version);
-        let raw = entry
-            .create_instance(
-                &vk::InstanceCreateInfo::default()
-                    .application_info(&app)
-                    .enabled_extension_names(&names)
-                    .enabled_layer_names(&layers)
-                    .push(&mut validation_features)
-                    .push(&mut debug_info),
-                None,
-            )
-            .expect("EXT_headless_surface and Khronos validation are required");
-        let loader = ext::debug_utils::Instance::load(&entry, &raw);
-        let messenger = loader
-            .create_debug_utils_messenger(&debug_info, None)
-            .unwrap();
-        let instance = Instance::test_from_raw(entry, raw, extensions, api_version);
+        let instance = Instance::test_validated(entry, extensions, api_version, errors);
         let raw_surface = ext::headless_surface::Instance::load(&instance.entry, &instance.raw)
             .create_headless_surface(&vk::HeadlessSurfaceCreateInfoEXT::default(), None)
             .unwrap();
-        let surface = arc_handle(Arc::new(Surface {
-            raw: raw_surface,
-            instance: instance.clone(),
-            native: Arc::new(NativeSurface {
-                raw: raw_surface,
-                instance: instance.clone(),
-            }),
-            state: Mutex::default(),
-        }));
-        let validation = ValidationOwner {
-            raw: messenger,
-            loader,
-            _instance: instance.clone(),
-            _errors: errors,
-        };
-        (instance, surface, validation)
+        let surface = arc_handle(Surface::new(raw_surface, instance.clone()));
+        (instance, surface)
     }
 
     unsafe fn acquire(surface: At1VkSurface) -> At1VkTexture {
@@ -1786,7 +1644,7 @@ mod tests {
     fn run_native_wsi(api_version: u32, maintenance: bool) {
         unsafe {
             let errors = Arc::new(AtomicUsize::new(0));
-            let (instance, surface, validation) =
+            let (instance, surface) =
                 test_surface(errors.clone(), api_version, maintenance);
             let context = arc_handle(instance.clone());
             let device = at1VkCreateDevice(
@@ -1798,7 +1656,7 @@ mod tests {
             );
             assert!(!device.is_null());
             assert_eq!(
-                ref_handle::<Device, _>(device).swapchain_maintenance1,
+                ref_handle::<Device, _>(device).adapter.swapchain_maintenance1,
                 maintenance,
                 "the integration run must exercise its requested WSI capability path"
             );
@@ -1981,7 +1839,6 @@ mod tests {
 
             at1VkDeviceRelease(device);
             at1VkInstanceRelease(context);
-            drop(validation);
             drop(instance);
             assert_eq!(
                 errors.load(Ordering::Acquire),

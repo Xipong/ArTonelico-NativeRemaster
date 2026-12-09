@@ -393,7 +393,7 @@ pub unsafe extern "C" fn at1VkLoadShaderProgram(
     if !color_inputs.is_empty() && !device.has_feature(At1VkFeatureName_OrderedColorAttachmentRead) {
         return created::<ShaderModule, _>(&device, Err("ordered attachment read unavailable".into()));
     }
-    if program == At1VkShaderProgram_RasterMapOrdered && !device.ordered_fragment_interlock {
+    if program == At1VkShaderProgram_RasterMapOrdered && !device.adapter.ordered_fragment_interlock {
         return created::<ShaderModule, _>(&device, Err("ordered fragment interlock unavailable".into()));
     }
     let binaries = (0..prepared.len()).map(|_| OnceLock::new()).collect();
@@ -824,7 +824,7 @@ fn native_binary(
     shader: &ShaderModule, entry: &PreparedEntry,
 ) -> Result<Arc<ShaderBinary>, String> {
     let words = entry.words;
-    let module = if shader.device.maintenance5 {
+    let module = if shader.device.adapter.maintenance5 {
         None
     } else {
         trace_vulkan(format_args!(
@@ -926,7 +926,7 @@ pub unsafe extern "C" fn at1VkDeviceCreateComputePipeline(
                     label_view(desc.label),
                     shader.entries[index].file,
                     native.words.len(),
-                    device.maintenance5
+                    device.adapter.maintenance5
                 ));
             }
             let result = device.raw.create_compute_pipelines(cache, &[info], None);
@@ -1271,7 +1271,7 @@ pub unsafe extern "C" fn at1VkDeviceCreateRenderPipeline(
                     fragment.map(|(_, shader, index)| shader.entries[index].file),
                     native_vertex.words.len(),
                     native_fragment.as_ref().map_or(0, |b| b.words.len()),
-                    device.maintenance5,
+                    device.adapter.maintenance5,
                     color_formats,
                     depth_format
                 ));
