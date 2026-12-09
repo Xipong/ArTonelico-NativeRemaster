@@ -142,7 +142,7 @@ void common() {
         std::memset(PS2_RAM+object,0,1536);std::memset(PS2_RAM+output,0x6a,832);
         st32(object+28,with_fog?fog:0);st32(config+32,selected);st32(config+40,flags);
         st32(flags,value);st32(flags+4,value);st32(fog+4,0x3f000000);st32(fog+8,0x42c80000);st32(fog+12,0x41200000);
-        st64(proof::context+56,24);
+        st64(proof::context+56,0xf8); // Retail boot at 0x1064cc enables GS PRIM bits 3 through 7.
         auto original=caller(object);set32(original.r[5],config);set32(original.r[6],output);
         const auto before=original;auto native=original;
         proof::native_mode=false;extracted::original_common(original,0x335fb8);
