@@ -117,10 +117,11 @@ const PROGRAMS: &[(&str, &[Entry])] = &[
             (0, 0, "SAMPLED_IMAGE"), (0, 1, "SAMPLED_IMAGE"), (0, 2, "SAMPLED_IMAGE"),
             (0, 3, "UNIFORM_BUFFER"),
         ]),
-        shader("color_only", "surface_resize_color.frag", &[(0, 0, "SAMPLED_IMAGE"), (0, 3, "UNIFORM_BUFFER")]),
+        shader("color_only", "surface_resize_color.frag", &[(0, 0, "SAMPLED_IMAGE"), (0, 3, "UNIFORM_BUFFER")])
+            .from_source("surface_resize.frag", &["AT1_RESIZE_COLOR_ONLY"]),
         shader("depth_only", "surface_resize_depth.frag", &[
             (0, 1, "SAMPLED_IMAGE"), (0, 2, "SAMPLED_IMAGE"), (0, 3, "UNIFORM_BUFFER"),
-        ]),
+        ]).from_source("surface_resize.frag", &["AT1_RESIZE_DEPTH_ONLY"]),
     ]),
     ("SurfaceRgb", &[
         shader("vertex", "surface_rgb.vert", &[(0, 2, "STORAGE_BUFFER")]),
