@@ -1,15 +1,16 @@
 #pragma once
 
 #include "at1_scene_source.hpp"
+#include "source_frame_range.hpp"
 #include <array>
 #include <bit>
-#include <charconv>
 #include <cstdio>
 #include <cstdlib>
 #include <memory>
 #include <string_view>
 
 namespace ps2::scene_trace {
+using Range = diagnostics::SourceFrameRange<>;
 
 enum class Stage {
     authored, sealed, sealed_camera, source_received, source_scene, published, clock, segment,
@@ -120,10 +121,10 @@ class Journal {
         }
     };
     Lane ee_,graphics_;
-    const std::uint64_t first_,last_;
+    const Range range_;
 public:
-    Journal(std::uint64_t first,std::uint64_t last):first_(first),last_(last) {}
-    bool includes(std::uint64_t source) const noexcept {return first_<=source && source<=last_;}
+    explicit Journal(Range range):range_(range) {}
+    bool includes(std::uint64_t source) const noexcept {return range_.includes(source);}
     void ee(std::uint64_t epoch,std::uint64_t source,Stage stage,Fields values,const scene_source::Camera *camera) noexcept {
         if(includes(source))ee_.add(epoch,source,0,stage,values,camera,nullptr);
     }
@@ -149,18 +150,12 @@ inline std::uint64_t authored_source() noexcept {return pending_source ? pending
 inline void start(PendingSource source) {
     const auto *env=std::getenv("AT1_SCENE_TRACE");
     if(!env || !*env)return;
-    const std::string_view range(env);
-    const auto cut=range.find(':');
-    std::uint64_t first{},last{};
-    const auto parse=[](std::string_view text,std::uint64_t &value) {
-        const auto result=std::from_chars(text.data(),text.data()+text.size(),value);
-        return result.ec==std::errc{} && result.ptr==text.data()+text.size();
-    };
-    if(cut==range.npos || !parse(range.substr(0,cut),first) || !parse(range.substr(cut+1),last) || !first || last<first) {
+    const auto range=Range::parse(env);
+    if(!range) {
         std::fputs("[at1-scene-trace] expected AT1_SCENE_TRACE=first:last (source tokens)\n",stderr);
         return;
     }
-    journal=std::make_unique<Journal>(first,last);
+    journal=std::make_unique<Journal>(range);
     pending_source=source;
 }
 

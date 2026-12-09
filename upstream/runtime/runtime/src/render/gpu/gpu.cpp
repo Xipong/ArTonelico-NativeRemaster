@@ -22,6 +22,7 @@
 #include "native_capture_readback.hpp"
 #include "capture_completion.hpp"
 #include "ps2/state.hpp"
+#include "ps2/source_frame_range.hpp"
 #include "overlay.hpp"
 #include "setup.hpp"
 #include "at1_hd_textures.hpp"
@@ -55,7 +56,6 @@
 #include <atomic>
 #include <bit>
 #include <cctype>
-#include <charconv>
 #include <chrono>
 #include <condition_variable>
 #include <cmath>
@@ -1799,27 +1799,12 @@ struct EncodeFrontierTrace {
     using Clock = tail_trace::Clock;
     enum Phase { scene, rgb24, proof, export_planes, dispatch, publish, suffix, phase_count };
     static bool admit(std::uint64_t frame) {
-        static const auto range = [] {
-            std::array<std::uint64_t,2> value{};
-            const char *env = std::getenv("AT1_GPU_FRONTIER_TRACE");
-            if (!env) return value;
-            const std::string_view text(env);
-            const auto colon = text.find(':');
-            if (colon == text.npos) return value;
-            const auto parse = [](std::string_view part, std::uint64_t &out) {
-                const auto [end, ec] = std::from_chars(part.data(),part.data()+part.size(),out);
-                return ec==std::errc{} && end==part.data()+part.size();
-            };
-            std::uint64_t first{}, last{};
-            if (parse(text.substr(0,colon),first) && parse(text.substr(colon+1),last) &&
-                first && last>=first && last-first<=2) return std::array{first,last};
-            return value;
-        }();
-        if (!range[0] || frame<range[0] || frame>range[1]) return false;
+        static const auto range = diagnostics::SourceFrameRange<3>::from_environment("AT1_GPU_FRONTIER_TRACE");
+        if (!range.includes(frame)) return false;
         // The last source marker can remain current during idle or transfer
         // flushes. Bound samples per marker, not just the marker range.
         static std::array<unsigned,3> admitted{}; // render owner
-        auto &count = admitted[frame-range[0]];
+        auto &count = admitted[frame-range.first];
         if (count==8) return false;
         ++count;
         return true;
@@ -3843,37 +3828,16 @@ void note_acquire(unsigned status, double ms) {
 
 // Small, deterministic source-frame trace for retail effect QA. It records
 // the final source choice, not the candidate gate or a successful swap.
-struct SceneAudit {
-    std::uint64_t first = 0, last = 0, previous = 0;
-    unsigned remaining = 4096;
-    static SceneAudit parse(std::string_view text) {
-        SceneAudit a;
-        const auto comma = text.find(',');
-        if (comma == std::string_view::npos || comma == 0 || comma > 20 ||
-            comma + 1 == text.size() || text.size() - comma - 1 > 20) return {};
-        const auto *mid = text.data() + comma;
-        const auto *end = text.data() + text.size();
-        const auto lo = std::from_chars(text.data(), mid, a.first);
-        const auto hi = std::from_chars(mid + 1, end, a.last);
-        if (lo.ec != std::errc{} || hi.ec != std::errc{} || lo.ptr != mid || hi.ptr != end ||
-            !a.first || a.last < a.first || a.last - a.first >= a.remaining) return {};
-        return a;
-    }
-    bool take(std::uint64_t frame) {
-        if (!first || frame < first || frame > last || frame <= previous || !remaining) return false;
-        previous = frame;
-        --remaining;
-        return true;
-    }
-};
-static bool capture_scene_audit(std::uint64_t frame) {
-    static SceneAudit audit = SceneAudit::parse(os::env("PS2_GPU_SCENE_AUDIT"));
-    return audit.take(frame);
-}
 namespace {
 bool scene_audit_includes(std::uint64_t frame) {
-    static const auto audit = SceneAudit::parse(os::env("PS2_GPU_SCENE_AUDIT"));
-    return audit.first && audit.first<=frame && frame<=audit.last;
+    static const auto range = diagnostics::SourceFrameRange<4096>::parse(os::env("PS2_GPU_SCENE_AUDIT"), ',', 20);
+    return range.includes(frame);
+}
+bool capture_scene_audit(std::uint64_t frame) {
+    static std::uint64_t previous = 0;
+    if (!scene_audit_includes(frame) || frame <= previous) return false;
+    previous = frame;
+    return true;
 }
 }
 

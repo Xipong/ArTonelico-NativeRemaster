@@ -87,6 +87,7 @@ namespace port { void complete_embedded_window(int code) noexcept; }
 #include "ps2/hitch.hpp"
 #include "ps2/at1_hitch_history.hpp"
 #include "ps2/os.hpp"
+#include "ps2/pcm_capture.hpp"
 #include "ps2/video.hpp"
 #include "ps2/native_video.hpp"
 #include "stretch.hpp"
@@ -2468,48 +2469,7 @@ void hold_for_menu() {
 
 // PS2_AUDIO_DUMP=<file.wav>: produced PCM before the final output trim and background mute, without underrun padding.
 // PS2_AUDIO_HEARD=<file.wav>: callback PCM after both gains, including silence once playback starts; not a device loopback.
-// Both are 48000 Hz 16-bit stereo. The header is brought up to date
-// about once a second, so a run that is killed keeps a file that plays up to there.
-class WavOut {
-public:
-    ~WavOut() { close(); }
-    bool open(const std::string &path) {
-        file_ = ps2::os::open(path, "wb");
-        if (!file_) std::fprintf(stderr, "[audio] cannot write %s\n", path.c_str());
-        path_ = path;
-        if (file_) header();
-        return file_ != nullptr;
-    }
-    void write(const std::int16_t *samples, std::size_t frames) {
-        if (!file_ || frames_ + frames > (0xFFFFFFFFull - 36) / 4) return;
-        std::fwrite(samples, 4, frames, file_);
-        frames_ += frames;
-        if (frames_ - synced_ >= 48000) header();
-    }
-    void close() {
-        if (!file_) return;
-        header();
-        std::fclose(file_);
-        file_ = nullptr;
-        std::fprintf(stderr, "[audio] wrote %llu samples (%.2f s) to %s\n", static_cast<unsigned long long>(frames_), static_cast<double>(frames_) / 48000.0, path_.c_str());
-    }
-
-private:
-    void header() {
-        const std::uint32_t bytes = static_cast<std::uint32_t>(frames_ * 4);
-        const std::uint32_t words[] = {0x46464952u, 36 + bytes, 0x45564157u, 0x20746D66u, 16, 0x00020001u, 48000, 48000 * 4, 0x00100004u, 0x61746164u, bytes};
-        std::fseek(file_, 0, SEEK_SET);
-        std::fwrite(words, 4, sizeof words / 4, file_);
-        std::fseek(file_, 0, SEEK_END);
-        std::fflush(file_);
-        synced_ = frames_;
-    }
-    std::FILE *file_ = nullptr;
-    std::string path_;
-    std::uint64_t frames_ = 0, synced_ = 0;
-};
-
-WavOut g_dump, g_heard;
+ps2::PcmCapture g_dump, g_heard;
 
 // PS2_AUDIO_PUSHLOG=<file>: when the sound chip pushed its sound and when each video frame ended (time in seconds, kind and size, waiting
 // ms, frame), written at the end. tests/stretch_test.cpp replay <file> runs the sound pipe on the real timing (docs/sound.md).

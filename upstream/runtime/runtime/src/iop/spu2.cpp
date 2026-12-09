@@ -8,6 +8,7 @@
 #include "voice_dsp.hpp"
 #include "../load_stats.hpp"
 #include "ps2/os.hpp"
+#include "ps2/pcm_capture.hpp"
 
 #include "ps2/state.hpp"
 #include "ps2/audio_clock.hpp"
@@ -123,63 +124,10 @@ std::uint64_t g_next_tick = 0;
 bool g_tick_pending = false;
 std::uint64_t g_first_tick = 0, g_last_tick = 0;
 
-// A 48000 Hz 16-bit stereo WAV file written while the sound is made, so a long run needs no memory for it. The header is
-// brought up to date about once a second, so a run that is killed still leaves a file that plays up to that point.
-class WavFile {
-public:
-    ~WavFile() { close(); }
-    bool open(const std::string &path) {
-        if (file_) return false;
-        file_ = os::open(path, "wb");
-        if (!file_) {
-            std::fprintf(stderr, "[spu2] cannot write %s\n", path.c_str());
-            return false;
-        }
-        path_ = path;
-        frames_ = synced_ = 0;
-        header();
-        return true;
-    }
-    explicit operator bool() const { return file_ != nullptr; }
-    void write(const std::int16_t *samples, std::size_t frames) {
-        if (!file_ || frames_ + frames > kMaxFrames) return;
-        std::fwrite(samples, 4, frames, file_);
-        frames_ += frames;
-        if (frames_ - synced_ >= 48000) header();
-    }
-    // closes the file and says how much went in: the chip makes 48000 samples per second of emulated IOP time from its first
-    // sample on, which the second figure checks
-    void close() {
-        if (!file_) return;
-        header();
-        std::fclose(file_);
-        file_ = nullptr;
-        const double emulated = g_first_tick ? static_cast<double>(g_last_tick - g_first_tick) / 36864000.0 + kBatch / 48000.0 : 0.0;
-        std::fprintf(stderr, "[spu2] wrote %llu samples (%.2f s) to %s; the chip ran %.2f s of emulated time\n",
-                     static_cast<unsigned long long>(frames_), static_cast<double>(frames_) / 48000.0, path_.c_str(), emulated);
-    }
-
-private:
-    static constexpr std::uint64_t kMaxFrames = (0xFFFFFFFFull - 36) / 4;
-    void header() {
-        const std::uint32_t bytes = static_cast<std::uint32_t>(frames_ * 4);
-        const std::uint32_t words[] = {0x46464952u, 36 + bytes, 0x45564157u, 0x20746D66u, 16,         0x00020001u,
-                                       48000,       48000 * 4,  0x00100004u, 0x61746164u, bytes};
-        std::fseek(file_, 0, SEEK_SET);
-        std::fwrite(words, 4, sizeof words / 4, file_);
-        std::fseek(file_, 0, SEEK_END);
-        std::fflush(file_);
-        synced_ = frames_;
-    }
-    std::FILE *file_ = nullptr;
-    std::string path_;
-    std::uint64_t frames_ = 0, synced_ = 0;
-};
-
 // PS2_DUMP_AUDIO: everything the sound chip puts out, before the host's sound queue. PS2_AUDIO_DUMP is the sound that goes to
 // the sound device: with a device (a window run) the host writes that file itself (host/window.cpp), without one there is no
 // queue in between and it is the same chip output, written here.
-WavFile g_chip_wav, g_out_wav;
+PcmCapture g_chip_wav, g_out_wav;
 
 void check_irq(std::uint32_t address, std::uint32_t words) {
     for (Core &k : g_cores) {
@@ -1172,11 +1120,13 @@ void dump_voices() {
         }
 }
 
-// Called when the run ends (with PS2_DUMP_AUDIO set): closes the files the sound went into while it ran, the one path names
-// included. A file left open is closed when the program exits normally, or keeps its last header update.
-void dump_audio(const char *) {
-    g_chip_wav.close();
-    g_out_wav.close();
+void finish_audio_capture() {
+    const bool chip = g_chip_wav.close();
+    const bool output = g_out_wav.close();
+    if (chip || output) {
+        const double seconds = g_first_tick ? double(g_last_tick - g_first_tick) / 36864000.0 + kBatch / 48000.0 : 0.0;
+        std::fprintf(stderr, "[spu2] captured %.2f s of emulated chip time\n", seconds);
+    }
 }
 
 }

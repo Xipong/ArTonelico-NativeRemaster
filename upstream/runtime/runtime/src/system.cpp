@@ -1136,7 +1136,7 @@ int run(SessionEnd end) {
     if (!renderer::queue::active()) renderer::stats();
     kernel::pace_report();
     ipu::stats();
-    if (const std::string path = os::env("PS2_DUMP_AUDIO"); !path.empty()) iop::spu2::dump_audio(path.c_str());
+    iop::spu2::finish_audio_capture();
     if (std::getenv("PS2_TRACE_SPU2")) iop::spu2::dump_voices();
     dmac::stats();
     vif::stats();

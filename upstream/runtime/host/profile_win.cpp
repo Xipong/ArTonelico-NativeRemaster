@@ -251,7 +251,7 @@ bool start_at1_ee_cpu_trace() {
     const bool render = config && *config;
     if (!render) config = std::getenv("AT1_EE_CPU_TRACE");
     if (!config || !*config) return false;
-    const auto range = at1::ee_cpu_trace::parse(config);
+    const auto range = at1::ee_cpu_trace::Range::parse(config);
     if (!range) {
         std::fputs("[at1-ee-cpu] invalid range; expected first:last (2 or later, at most 8 sources)\n", stderr);
         return false;
