@@ -7184,26 +7184,17 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
         bool physical_bank_copy=false;
         // A full CT24 identity copy preserves every physical texel, including
         // the wide side bands. General UV sampling maps into the source chart.
-        if (!owned_image && !feedback && (r[1]&~hw::kSceneRenderedTexture)==1 && (s[0] & (2u|16u)) == (2u|16u) &&
-            s[14] == 1 && surface_source && surface_source!=SC.gen->color_resource) {
-            const scene_bank_copy::Chart chart{SC.logical_w, SC.logical_h, SC.width, SC.height, SC.widescreen,SC.x_scale};
-            DeferredScene *best = nullptr;
-            for (auto *retained : retained_scenes()) {
-                if (!retained->owned() || !retained->non_movie_source || !retained->gen ||
-                    (native_source && native_source!=retained->gen.get()) ||
-                    retained->gen.get() == SC.gen.get() ||
-                    retained->color_format != s[14] || retained->gen->w != int(SC.width) || retained->gen->h != int(SC.height)) continue;
-                const auto &g=*retained->gen;
+        if (bank_copy && (r[1]&~hw::kSceneRenderedTexture)==1 && s[14]==PSMCT24) {
+            const auto *retained=retained_color(surface_source);
+            if (retained && retained->gen.get()==bank_copy && retained->non_movie_source) {
+                const auto &g=*bank_copy;
+                const scene_bank_copy::Chart chart{SC.logical_w,SC.logical_h,SC.width,SC.height,SC.widescreen,SC.x_scale};
                 const scene_bank_copy::Chart source_chart{g.logical_w,g.logical_h,unsigned(g.w),unsigned(g.h),g.widescreen,g.x_scale};
-                const scene_bank_copy::Source owned{retained->color_format, source_chart, true,
-                    surface_source!=SC.gen->color_resource,surface_source};
-                if (!scene_bank_copy::plan(r,s,chart,owned,color_initialized,mipmapped,!rgba8.empty(),
-                    hw::kSceneRenderedTexture,l.native_compose || (s[0]&8u),SC.gen->color_resource).admit) continue;
-                if (!best || retained->boundary > best->boundary) best = retained;
+                const scene_bank_copy::Source source{retained->color_format,source_chart,true,
+                    g.color_resource!=SC.gen->color_resource,g.color_resource};
+                physical_bank_copy=scene_bank_copy::plan(r,s,chart,source,color_initialized,mipmapped,false,
+                    hw::kSceneRenderedTexture,l.native_compose || (s[0]&8u),SC.gen->color_resource).admit;
             }
-            // This exact source is read at LV.at, before any later reuse of
-            // its texture; same-submit rendering is already GPU-ordered.
-            if (best) {bank_copy=best->gen.get();physical_bank_copy=true;}
         }
         std::array<std::uint32_t,2> surface_cells{};
         const bool surface_cell_centers=surface_source && charted_source && !physical_bank_copy &&
