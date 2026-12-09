@@ -9,6 +9,8 @@ import sys
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'tools'))
 import instrument_resource_units as hooks
+from native_compilation_fixture import write_stage_fixture, assert_raw_mutations_rejected
+from aot_stage import read_inputs
 
 
 def test_native_memset_actual_aot_and_production_binding(tmp_path):
@@ -19,25 +21,21 @@ def test_native_memset_actual_aot_and_production_binding(tmp_path):
         pytest.skip('AT1_GENERATED and original AT1_ELF required; run_portable.py --aot supplies both')
     raw = Path(raw)
     output = tmp_path / 'instrumented'
-    hooks.instrument(raw, output, elf)
+    write_stage_fixture(hooks, raw, output, elf)
     original = (raw / hooks.STRINGS_OWNER).read_text()
     native = (output / hooks.STRINGS_OWNER).read_text()
     # The executable differential below checks the whole CPU/RAM result,
     # continuation, ordered accesses and rejects changed source input.
-    # Changed original body/cost and repeated installation are refused.
-    files = hooks.read_inputs(raw)
+    # Original body/cost changes and instrumented code cannot enter as raw translation.
+    files = read_inputs(raw)
     bad = dict(files)
     bad[hooks.STRINGS_OWNER] = original.replace('L_003D5BB8:\n', 'L_003D5BB8:\n    c.budget -= 1;\n', 1).encode()
     wrong_entry = dict(files)
     wrong_entry[hooks.STRINGS_OWNER] = original.replace(
         'case 160u: goto L_003D5BDC;', 'case 160u: goto L_003D5BB8;', 1).encode()
-    for candidate in (bad, wrong_entry, hooks.read_inputs(output)):
-        try:
-            hooks.validate(candidate, elf)
-        except ValueError:
-            pass
-        else:
-            raise AssertionError('changed or already-instrumented memset admitted')
+    assert_raw_mutations_rejected(tmp_path,
+        [(hooks.STRINGS_OWNER, candidate[hooks.STRINGS_OWNER])
+         for candidate in (bad, wrong_entry, read_inputs(output))], raw=raw, elf=elf)
     declarations = 'using namespace ps2;\nvoid run(Cpu &c) { switch(c.pc) {'
     declarations += ''.join(f'case 0x{pc:x}:goto L_{pc:08X};' for pc in
                             (0x3d5b7c, 0x3d5bb8, 0x3d5bdc, 0x3d5c18))
@@ -65,7 +63,7 @@ def test_native_memset_actual_aot_and_production_binding(tmp_path):
     assert result['cases'] >= 289 and result['native_entries'] >= result['cases']
     assert result['routed_cases'] >= 40 and result['ordered_effects_equal']
     assert result['serialized_continuations_equal']
-    result['aot_sha256'] = hooks.MEMSET_AOT_SHA256
+    result['aot_sha256'] = hooks.sha(hooks.block(original, 0x3d5b7c, 0x3d5c40).encode())
     result['elf_leaf_sha256'] = hooks.MEMSET_ELF_SHA256
     if output_dir := os.environ.get('AGENT_OUT_DIR'):
         Path(output_dir, 'native-memory.json').write_text(json.dumps(result) + '\n')

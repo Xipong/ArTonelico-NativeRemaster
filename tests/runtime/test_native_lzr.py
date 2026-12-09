@@ -20,6 +20,8 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'tests'))
 sys.path.insert(0, str(ROOT / 'tools'))
 import instrument_resource_units as hooks
+from native_compilation_fixture import write_stage_fixture, assert_raw_mutations_rejected
+from aot_stage import read_inputs, file_hashes
 from aot_slices import dispatch_source, external_stubs, unit_source
 
 
@@ -68,10 +70,10 @@ def test_real_lzr_aot_cpu_ram_allocation_and_continuations(tmp_path):
     if not generated or not elf.is_file():
         pytest.skip('exact ELF and AT1_GENERATED required; use tests/run_portable.py --aot')
     generated = Path(generated)
-    files = hooks.read_inputs(generated)
-    binding = hooks.validate(files, elf)
+    files = read_inputs(generated)
+    binding = {'elf_sha256': hooks.sha(elf.read_bytes()), 'files': file_hashes(files)}
     transformed = tmp_path / 'instrumented'
-    receipt = hooks.instrument(generated, transformed, elf, binding)
+    receipt = write_stage_fixture(hooks, generated, transformed, elf)
     actual, original_bindings = slices(generated, 'original')
     native, native_bindings = slices(transformed, 'native')
     header = tmp_path / 'native_lzr_actual_aot.hpp'
@@ -105,6 +107,7 @@ def test_real_lzr_aot_cpu_ram_allocation_and_continuations(tmp_path):
     assert results['routed_cases'] >= 50 and results['diagnostic_cases'] == 36
     assert results['ordered_memory_and_callbacks_equal'] and results['serialized_continuations_equal']
     assert not results['game_launched']
+    edits = []
     for old, new in [('c.budget -= 7;', 'c.budget -= 8;'),
                      ('case 517u: goto L_001037F0;', 'case 518u: goto L_001037F0;')]:
         bad = dict(files)
@@ -115,10 +118,10 @@ def test_real_lzr_aot_cpu_ram_allocation_and_continuations(tmp_path):
         else:
             body = body.replace(old, new, 1)
         bad['unit_0000.cpp'] = body.encode()
-        with pytest.raises(ValueError, match='drift'):
-            hooks.validate(bad, elf)
-    with pytest.raises(ValueError, match='already'):
-        hooks.validate(hooks.read_inputs(transformed), elf)
+        edits.append(bad)
+    assert_raw_mutations_rejected(tmp_path,
+        [('unit_0000.cpp', candidate['unit_0000.cpp']) for candidate in [*edits, read_inputs(transformed)]],
+        raw=generated, elf=elf)
     if report_dir := os.environ.get('AGENT_OUT_DIR'):
         report = {'format': 'at1-native-lzr-checks-v1', 'status': 'passed',
                   'scope': 'Original AOT differential with controlled preempt/interrupt boundaries; no game or GPU',

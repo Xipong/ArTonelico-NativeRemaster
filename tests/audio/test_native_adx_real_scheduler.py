@@ -4,6 +4,7 @@ import hashlib,json,os,struct,subprocess,sys,tempfile,unittest
 ROOT=Path(__file__).resolve().parents[2]
 sys.path.insert(0,str(ROOT/'tools'))
 import instrument_audio_units as hooks
+from native_compilation_fixture import write_stage_fixture
 from test_adx_original_coefficients import original_coefficients
 from retail_tracks import retail_tracks
 from at1_iso_root import ELF_SHA256
@@ -27,7 +28,7 @@ class RealScheduler(unittest.TestCase):
   ranges=[('unit_00AB','L_003AC170:\n','L_003AC2E8:\n','416c34fd13840f2e8bda1252e15f358726bc6b9900e1fcbea68ac20cbd292ac4'),('unit_00AF','L_003BFDE8:\n','L_003BFFC8:\n','b853a982ecabcb523ac0b6f258a682c79680a988b1e2ef2be89ec451abe9ff97'),('unit_00B0','L_003C0390:\n','L_003C0748:\n','91f0ec674c18c713ee239de931108250728eabe74cc8aa06f49c4e2cd73fcd4d')]
   for unit,start,end,pin in ranges:self.assertEqual(hashlib.sha256(section(raw,unit,start,end).encode()).hexdigest(),pin)
   with tempfile.TemporaryDirectory() as folder:
-   folder=Path(folder);out=folder/'instrumented';hooks.instrument(raw,out,elf,hooks.snapshot(raw,elf));inc=''
+   folder=Path(folder);out=folder/'instrumented';write_stage_fixture(hooks,raw,out,elf);inc=''
    for ns,path in [('original',raw),('native',out)]:
     inc+='namespace '+ns+' {using namespace ps2;constexpr unsigned kMaxDepth=8;\n'
     inc+='void unit_00AB(Cpu&,unsigned,unsigned);void unit_00AF(Cpu&,unsigned,unsigned);void unit_00B0(Cpu&,unsigned,unsigned);\n'

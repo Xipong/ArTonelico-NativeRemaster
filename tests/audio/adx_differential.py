@@ -12,6 +12,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'tools'))
 import instrument_audio_units as hooks
+from native_compilation_fixture import write_stage_fixture, assert_raw_mutations_rejected
 
 
 @dataclass(frozen=True)
@@ -37,10 +38,9 @@ def instrumented(work):
     if not raw or not elf.is_file():
         pytest.skip('requires retail ELF and generated EE units')
     raw = Path(raw)
-    binding = hooks.snapshot(raw, elf)
     output = work / 'instrumented'
-    hooks.instrument(raw, output, elf, binding)
-    return raw, elf, output, binding
+    write_stage_fixture(hooks, raw, output, elf)
+    return raw, elf, output
 
 
 def run_cpu(work, fixture, elf):
@@ -62,7 +62,7 @@ def receipt(fixture, result):
 
 
 def leaf(work, fixture, channel, *, block=False):
-    raw, elf, output, binding = instrumented(work)
+    raw, elf, output = instrumented(work)
     original = (raw / channel.unit).read_text()
     native = (output / channel.unit).read_text()
     start = 'L_' + (channel.block if block else channel.pair) + ':\n'
@@ -84,14 +84,9 @@ def leaf(work, fixture, channel, *, block=False):
             instructions = instructions.replace('ps2::at1_native_music::' + channel.decoder + '(c)', 'ps2::pair(c)')
             stream.write('namespace ' + name + ' {using namespace ps2;void run(Cpu &c){' + instructions + '}}\n')
     result = run_cpu(work, fixture, elf)
+    stop = 'L_' + (channel.block_end if block else channel.pair_end) + ':\n'
+    result['aot_sha256'] = hooks.sha(original[original.index(start):original.index(stop)].encode())
 
-    broken = work / 'broken'
-    broken.mkdir()
-    for name in binding['files']:
-        if name == channel.unit:
-            (broken / name).write_text(original.replace(start, start + '    c.budget -= 1;\n'))
-        else:
-            (broken / name).symlink_to((raw / name).resolve())
-    with pytest.raises(ValueError):
-        hooks.instrument(broken, work / 'refused', elf, hooks.snapshot(broken, elf))
+    assert_raw_mutations_rejected(work, [(channel.unit,
+        original.replace(start, start + '    c.budget -= 1;\n').encode())], raw=raw, elf=elf)
     return result

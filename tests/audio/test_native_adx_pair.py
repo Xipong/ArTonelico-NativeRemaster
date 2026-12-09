@@ -7,7 +7,7 @@ from adx_differential import MONO, hooks, leaf, receipt
 def test_native_adx_pair_production_binding_and_cpu(tmp_path):
     result = leaf(tmp_path, 'native_adx_pair', MONO)
     assert result['cases']==1323 and result['native_pairs']>1307 and result['preemptions']==30
-    result.update(elf_leaf_sha256=hooks.ADX_PAIR_ELF_SHA256,aot_sha256=hooks.ADX_PAIR_AOT_SHA256)
+    result.update(elf_leaf_sha256=hooks.ADX_PAIR_ELF_SHA256)
     receipt('native_adx_pair', result)
 
 
