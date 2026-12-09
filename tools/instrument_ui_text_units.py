@@ -585,7 +585,10 @@ def menu_draw_prefix(profile, image, system):
     return (DIALOGUE_DECLARATIONS + 'namespace {\nconstexpr ps2::at1_ui_text::MenuLabel at1_main_labels[]{\n' + main +
             '};\nconstexpr ps2::at1_ui_text::MenuLabel at1_system_labels[]{\n' + values +
             '};\nconstexpr ps2::at1_ui_text::MenuLabel at1_item_names[]{\n' + names +
-            '};\nconstexpr ps2::at1_ui_text::MenuCodepoint at1_label_pairs[]{\n' + codec + '\n};\n}\n')
+            '};\nconstexpr ps2::at1_ui_text::MenuCodepoint at1_label_pairs[]{\n' + codec + '\n};\n'
+            '[[maybe_unused]] const bool at1_system_labels_registered = [] {\n'
+            '    ps2::at1_ui_text::system_labels = {at1_system_labels, at1_label_pairs};\n'
+            '    return true;\n}();\n}\n')
 
 
 # Bounded original bodies: actor lookup and publication, both card owners,
@@ -688,6 +691,122 @@ PAGE_BODY_NAMES = frozenset((
 ))
 
 
+def system_root_skin(image, widgets):
+    """Compile the original ordered list into immutable paint operands.
+
+    The preparation body's decoded stores own visibility, values and variants.
+    Widget records are read here only; the native page holds no mutable copy.
+    """
+    layout = widgets['layout']
+    stride = layout['stride']
+    records = [image.read(widgets['widgets'] + i * stride, stride)
+               for i in range(widgets['widget_bytes'] // stride)]
+    kinds = {0: 'sprite', 3: 'mirror', 5: 'stretch', 11: 'panel',
+             16: 'value', 20: 'number', 25: 'bezel'}
+    if len(records) != 47:
+        raise ValueError('System root ordered widget count drift')
+
+    def field(offset, member, kind):
+        index, actual = divmod(offset, stride)
+        if (actual != member or not 0 <= index < len(records) or
+                struct.unpack_from('<H', records[index], 12)[0] != kind):
+            raise ValueError('System root prepared field/kind drift')
+        return index
+
+    # The numeric case selects font 2 through these exact address-forming
+    # instructions. Its alphabet, including the minus sign, owns sprite order.
+    high, low = image.u32(0x1176f8), image.u32(0x1176fc)
+    if high >> 16 != 0x3c0f or low >> 16 != 0x25ee:
+        raise ValueError('System numeric font address form drift')
+    font = ((high & 0xffff) << 16) + struct.unpack('<h', struct.pack('<H', low & 0xffff))[0]
+    alphabet = image.cstring(image.u32(font + 20), 32)[:-1]
+    if alphabet != b'0123456789+-*/:. ':
+        raise ValueError('System numeric font alphabet drift')
+
+    sprites, elements, tables = [], [], {}
+    for index, record in enumerate(records):
+        source, = struct.unpack_from('<I', record)
+        x, y, variant, spacing, kind, flags = struct.unpack_from('<6h', record, 4)
+        width, height = struct.unpack_from('<2i', record, 16)
+        if kind not in kinds or variant or spacing or flags or any(record[28:]):
+            raise ValueError('System root widget fields drift')
+        variants = any(offset == index * stride + 8 for offset in layout['modes'])
+        count = (0 if kind == 16 else len(alphabet) if kind == 20 else
+                 9 if kind == 11 else 3 if kind == 25 or variants else 1)
+        first = 0
+        if count:
+            key = (source, count)
+            if key not in tables:
+                tables[key] = len(sprites)
+                sprites.extend(list(struct.unpack('<10h', image.read(source + 20*j, 20)))
+                               for j in range(count))
+            first = tables[key]
+            if any(sprite[5] <= 0 or sprite[6] <= 0 for sprite in sprites[first:first+count]):
+                raise ValueError('System root sprite extent drift')
+        elements.append({'kind': kinds[kind], 'rect': [x, y, width, height], 'hit': [0, 0, 0, 0],
+                         'source': source, 'first_sprite': first, 'sprite_count': count,
+                         'selected_row': -1, 'variant_setting': -1, 'value_setting': -1,
+                         'target': -1, 'value': 'fixed'})
+
+    # These are the six authored caption records, already used by the original
+    # pointer binding. Their pixels and positions come from the same sprite list.
+    captions = (0, 7, 14, 21, 30, 39)
+    for row, index in enumerate(captions):
+        if elements[index]['kind'] != 'sprite':
+            raise ValueError('System root caption kind drift')
+        elements[index]['target'] = row
+    for row, (selection, arrow) in enumerate(zip(layout['selection'], layout['arrows'])):
+        for index in (selection, arrow, arrow + 1):
+            if not 0 <= index < len(elements):
+                raise ValueError('System root selection index drift')
+            elements[index]['selected_row'] = row
+        for side, kind in enumerate(('sprite', 'mirror')):
+            if elements[arrow + side]['kind'] != kind:
+                raise ValueError('System root arrow kind drift')
+            elements[arrow + side]['target'] = 6 + 2*row + side
+    for setting, offset in enumerate(layout['choices']):
+        elements[field(offset, 24, 16)]['value_setting'] = setting
+    for offset in layout['modes']:
+        elements[field(offset, 8, 0)]['variant_setting'] = 5
+
+    def center(index):
+        element = elements[index]
+        if element['kind'] != 'panel':
+            raise ValueError('System root hit panel kind drift')
+        x, y, width, height = element['rect']
+        table = sprites[element['first_sprite']:element['first_sprite']+9]
+        left, top, right, bottom = table[0][5], table[0][6], table[2][5], table[6][6]
+        return [x + left, y + top, width - left - right, height - top - bottom]
+
+    for target, row in enumerate((0, 1, 2, 5), 20):
+        index = captions[row] + 1
+        elements[index].update(target=target, hit=center(index))
+    for target, meter in enumerate(layout['meters'], 18):
+        setting, baseline_offset, baseline, fill_offset, origin_offset, knob_offset, value_offset = meter
+        base = field(baseline_offset, 16, 5)
+        fill = field(fill_offset, 16, 5)
+        origin = field(origin_offset, 4, 5)
+        knob = field(knob_offset, 4, 0)
+        number = field(value_offset, 16, 20)
+        if fill != origin:
+            raise ValueError('System root meter fill/origin ownership drift')
+        elements[base]['rect'][2] = baseline
+        elements[fill].update(value_setting=setting, value='fill')
+        elements[knob].update(value_setting=setting, value='knob')
+        elements[knob]['rect'][0] = elements[origin]['rect'][0]
+        elements[number]['value_setting'] = setting
+        panel = base - 1
+        hit = center(panel)
+        x = elements[origin]['rect'][0]
+        if not hit[0] <= x or x + layout['extent'] > hit[0] + hit[2] or hit[3] <= 0:
+            raise ValueError('System root meter interval leaves its source panel')
+        hit[0], hit[2] = x, layout['extent']
+        elements[panel].update(target=target, hit=hit)
+    return {'elements': elements, 'sprites': sprites, 'choices': widgets['choice_sources'],
+            'extent': layout['extent'], 'divisor': layout['divisor'], 'knob_bias': layout['knob_bias'],
+            'numeric_font': font}
+
+
 def system_page_binding(profile, image):
     # Title Options is a distinct call site of the same original wrapper.
     # Do not derive permission from an arbitrary extra return address.
@@ -776,26 +895,7 @@ def system_page_binding(profile, image):
         'native_list_caller': int(spans['widget_pixel_wrapper']['begin'], 16) + 7 * 4,
         'fade': (operand('text_widget_constructor', 21, 15, 0, 15) << 16) +
                 operand('text_widget_constructor', 22, 36, 15, 15, True),
-        # Six caption widgets in the exact source-pinned System template. The
-        # snapshot later authenticates bytes AND actual emitted sprite packets.
-        'root_label_indices': [0, 7, 14, 21, 30, 39],
-        'root_label_widgets': list(b''.join(image.read(widgets['widgets']+i*48,48)
-                                          for i in (0,7,14,21,30,39))),
-        'root_label_sprites': list(b''.join(image.read(image.u32(widgets['widgets']+i*48),20)
-                                          for i in (0,7,14,21,30,39))),
-        'root_arrow_indices': [i+d for i in widgets['layout']['arrows'] for d in (0,1)],
-        'root_arrow_widgets': list(b''.join(image.read(widgets['widgets']+(i+d)*48,48)
-                                          for i in widgets['layout']['arrows'] for d in (0,1))),
-        'root_arrow_sprites': list(b''.join(image.read(image.u32(widgets['widgets']+(i+d)*48),20)
-                                          for i in widgets['layout']['arrows'] for d in (0,1))),
-        'root_meter_indices': [22,31],
-        'root_meter_widgets': list(b''.join(image.read(widgets['widgets']+i*48,48) for i in (22,31))),
-        'root_meter_sprites': list(b''.join(image.read(image.u32(widgets['widgets']+i*48),180) for i in (22,31))),
-        'root_meter_layout': [component for i in (22,31) for component in (
-            image.u32(widgets['widgets']+i*48+16)-u16(image.u32(widgets['widgets']+i*48)+10)-u16(image.u32(widgets['widgets']+i*48)+50),
-            image.u32(widgets['widgets']+i*48+20)-u16(image.u32(widgets['widgets']+i*48)+12)-u16(image.u32(widgets['widgets']+i*48)+132),
-            u16(widgets['widgets']+(i+2)*48+4)-u16(widgets['widgets']+i*48+4)-u16(image.u32(widgets['widgets']+i*48)+10),
-            widgets['layout']['extent'])],
+        'root_skin': system_root_skin(image, widgets),
         'settings': widgets['settings'],
         'title_wrapper_caller': 0x2d3d4c,
         'pc_skin': [list(struct.unpack('<10h', sprite)) for sprite in (
@@ -809,14 +909,36 @@ def system_page_binding(profile, image):
 
 
 def system_page_prefix(binding):
-    lines = ['namespace {', 'constexpr ps2::at1_system_menu::PageBinding at1_system_page_binding{']
+    def array(values):
+        return '{' + ', '.join(array(value) if isinstance(value, list) else str(value) for value in values) + '}'
+
+    skin = binding['root_skin']
+    # The list and page continuations live in two translation units. Inline
+    # constants give both consumers one static binding and one sprite inventory.
+    lines = ['inline constexpr at1::pc_settings::Sprite at1_system_root_sprites[]{']
+    lines.extend('    ' + array(sprite) + ',' for sprite in skin['sprites'])
+    lines += ['};', 'inline constexpr at1::system_menu::Element at1_system_root_elements[]{']
+    for element in skin['elements']:
+        fields = []
+        for name, value in element.items():
+            rendered = ('at1::system_menu::PaintKind::' + value if name == 'kind' else
+                        'at1::system_menu::ValueKind::' + value if name == 'value' else
+                        array(value) if isinstance(value, list) else str(value))
+            fields.append(f'.{name} = {rendered}')
+        lines.append('    {' + ', '.join(fields) + '},')
+    lines += ['};', 'inline constexpr ps2::at1_system_menu::PageBinding at1_system_page_binding{']
     for name, value in binding.items():
-        if name == 'pc_skin':
-            rendered = '{{' + ', '.join('{' + ', '.join(map(str, sprite)) + '}' for sprite in value) + '}}'
+        if name == 'root_skin':
+            rendered = ('{.elements = at1_system_root_elements, .sprites = at1_system_root_sprites, '
+                        '.choices = {' + array(skin['choices']) + '}, '
+                        f'.extent = {skin["extent"]}u, .divisor = {skin["divisor"]}u, '
+                        f'.knob_bias = {skin["knob_bias"]}, .numeric_font = {skin["numeric_font"]}u' + '}')
+        elif name == 'pc_skin':
+            rendered = '{' + array(value) + '}'
         else:
-            rendered = '{{' + ', '.join(f'{x}u' for x in value) + '}}' if isinstance(value, list) else f'{value}u'
+            rendered = '{' + array(value) + '}' if isinstance(value, list) else f'{value}u'
         lines.append(f'    .{name} = {rendered},')
-    return '\n'.join(lines + ['};', '}', ''])
+    return '\n'.join(lines + ['};', ''])
 
 
 def page_selector_original(source):
