@@ -18,6 +18,7 @@ from retail_test_inputs import private_path
 from aot_slices import dispatch_source, external_stubs, unit_source
 
 PROJECT = Path(__file__).resolve().parents[1]
+from native_ui_text_build import ui_text_sources
 RUNTIME = PROJECT / 'upstream/runtime/runtime'
 sys.path.insert(0, str(PROJECT / 'tools'))
 from windows_toolchain import windows_env, winpath
@@ -267,7 +268,7 @@ class NativeOverlayTests(unittest.TestCase):
         cls.lexe = cls.out / 'contracts'
         cls.includes = ['-I'+str(PROJECT/'native'), '-I'+str(RUNTIME/'include')]
         command([cls.cxx, '-std=c++20', '-O1', '-g0', '-Wall', '-Wextra', *cls.includes,
-                 PROJECT / 'tests/native_text_overlay_test.cpp', PROJECT / 'native/at1_font_raster.cpp', PROJECT / 'native/at1_ui_text.cpp', PROJECT / 'native/at1_name_text.cpp', PROJECT / 'native/at1_story_controls.cpp', '-o', cls.lexe])
+                 PROJECT / 'tests/native_text_overlay_test.cpp', PROJECT / 'native/at1_font_raster.cpp', *ui_text_sources(PROJECT), PROJECT / 'native/at1_name_text.cpp', PROJECT / 'native/at1_story_controls.cpp', '-o', cls.lexe])
     def raw_generated(self):
         path = os.environ.get('AT1_GENERATED')
         if not path:
@@ -659,7 +660,7 @@ class NativeOverlayTests(unittest.TestCase):
 
     def test_virtual_ascii_native_layout_cache_and_original_bank(self):
         exe = self.out/'virtual-probe'
-        command([self.cxx,'-std=c++20','-O1','-g0','-Wall','-Wextra',*self.includes,self.probe,PROJECT/'native/at1_font_raster.cpp',PROJECT/'native/at1_ui_text.cpp',PROJECT/'native/at1_name_text.cpp',PROJECT/'native/at1_story_controls.cpp','-o',exe])
+        command([self.cxx,'-std=c++20','-O1','-g0','-Wall','-Wextra',*self.includes,self.probe,PROJECT/'native/at1_font_raster.cpp',*ui_text_sources(PROJECT),PROJECT/'native/at1_name_text.cpp',PROJECT/'native/at1_story_controls.cpp','-o',exe])
         r = command([exe,'mapping',self.source.executable,self.evdpath])
         self.assertIn('original2279 unchanged + five slots PASS; real_gdi=0',r.stdout)
         (self.out/'virtual-cpu.txt').write_text(r.stdout)
@@ -672,7 +673,7 @@ class NativeOverlayTests(unittest.TestCase):
                  '-Wno-unused-label','-Wno-unused-variable',*self.includes,
                  '-I'+str(generated),'-I'+str(self.out),
                  '-DAT1_KERNEL_CPP="'+str(RUNTIME/'src/kernel.cpp')+'"',
-                 probe,PROJECT/'native/at1_font_raster.cpp',PROJECT/'native/at1_ui_text.cpp',PROJECT/'native/at1_name_text.cpp',PROJECT/'native/at1_story_controls.cpp','-Wl,--gc-sections','-o',native])
+                 probe,PROJECT/'native/at1_font_raster.cpp',*ui_text_sources(PROJECT),PROJECT/'native/at1_name_text.cpp',PROJECT/'native/at1_story_controls.cpp','-Wl,--gc-sections','-o',native])
         result = command([native])
         self.assertIn('actual original AOT virtual95 classifier/measure/fast-forward/completion PASS',result.stdout)
         (self.out/'virtual-native-receipt.json').write_text(json.dumps({'result':result.stdout,'slices_sha256':receipt},indent=2)+'\n')
@@ -692,7 +693,7 @@ class NativeOverlayTests(unittest.TestCase):
                  '-Wno-unused-label','-Wno-unused-variable',*self.includes,
                  '-I'+str(generated),'-I'+str(self.out),
                  '-DAT1_KERNEL_CPP="'+str(RUNTIME/'src/kernel.cpp')+'"',
-                 PROJECT/'tests/native_text_guest_heap_test.cpp',PROJECT/'native/at1_font_raster.cpp',PROJECT/'native/at1_ui_text.cpp',PROJECT/'native/at1_name_text.cpp',PROJECT/'native/at1_story_controls.cpp','-Wl,--gc-sections','-o',exe])
+                 PROJECT/'tests/native_text_guest_heap_test.cpp',PROJECT/'native/at1_font_raster.cpp',*ui_text_sources(PROJECT),PROJECT/'native/at1_name_text.cpp',PROJECT/'native/at1_story_controls.cpp','-Wl,--gc-sections','-o',exe])
         result = command([exe])
         self.assertIn('original generated allocator exact-bin + lock/interrupt success PASS',result.stdout)
         (self.out/'kernel-receipt.json').write_text(json.dumps({'scope':'production kernel + actual AOT bodies with controlled dispatch/clock, not booted game heap',
@@ -749,7 +750,7 @@ class NativeOverlayTests(unittest.TestCase):
         exe = self.out/'virtual-probe.exe'
         env = windows_env(self.out)
         command([WCXX,'-std=c++20','-O1','-g0','-static','-Wall','-Wextra',
-                 '-I'+winpath(PROJECT/'native'), '-I'+winpath(RUNTIME/'include'),winpath(probe),winpath(PROJECT/'native/at1_font_raster.cpp'),winpath(PROJECT/'native/at1_ui_text.cpp'),winpath(PROJECT/'native/at1_name_text.cpp'),winpath(PROJECT/'native/at1_story_controls.cpp'),'-lgdi32','-lbcrypt','-o',winpath(exe)],env=env)
+                 '-I'+winpath(PROJECT/'native'), '-I'+winpath(RUNTIME/'include'),winpath(probe),winpath(PROJECT/'native/at1_font_raster.cpp'),*(winpath(source) for source in ui_text_sources(PROJECT)),winpath(PROJECT/'native/at1_name_text.cpp'),winpath(PROJECT/'native/at1_story_controls.cpp'),'-lgdi32','-lbcrypt','-o',winpath(exe)],env=env)
         exe.chmod(0o700)
         profiles = json.loads((PROJECT/'assets/fonts/profiles.json').read_text())['profiles']
         def font_args(profile):
@@ -811,7 +812,7 @@ class NativeOverlayTests(unittest.TestCase):
         env = windows_env(self.out)
         command([WCXX, '-std=c++20', '-O1', '-g0', '-static', '-Wall', '-Wextra',
                  '-I'+winpath(PROJECT/'native'), '-I'+winpath(RUNTIME/'include'),
-                 winpath(PROJECT/'tests/native_text_overlay_test.cpp'), winpath(PROJECT/'native/at1_font_raster.cpp'), winpath(PROJECT/'native/at1_ui_text.cpp'),winpath(PROJECT/'native/at1_name_text.cpp'), winpath(PROJECT/'native/at1_story_controls.cpp'), '-lgdi32','-lbcrypt', '-o', winpath(exe)], env=env)
+                 winpath(PROJECT/'tests/native_text_overlay_test.cpp'), winpath(PROJECT/'native/at1_font_raster.cpp'), *(winpath(source) for source in ui_text_sources(PROJECT)),winpath(PROJECT/'native/at1_name_text.cpp'), winpath(PROJECT/'native/at1_story_controls.cpp'), '-lgdi32','-lbcrypt', '-o', winpath(exe)], env=env)
         exe.chmod(0o700)  # native Windows producer creates a non-executable WSL inode
         profiles = json.loads((PROJECT/'assets/fonts/profiles.json').read_text())
         profile = profiles['profiles'][0]

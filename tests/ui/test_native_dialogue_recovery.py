@@ -17,6 +17,7 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
+from native_ui_text_build import ui_text_sources
 ELF = Path(os.environ.get("AT1_ELF", ROOT / "game-data/boot.elf"))
 RAW = Path(os.environ.get("AT1_GENERATED", ROOT / "generated"))
 sys.path.insert(0, str(ROOT / "tools"))
@@ -49,7 +50,7 @@ class DialogueRecovery(unittest.TestCase):
                 "-DUI_TEST_DIALOGUE_RECOVERY",
                  "-include", ROOT / "tests/ee_pending_gcc.hpp",
                 "-I", ROOT / "native", "-I", runtime / "include", "-I", staged,
-                ROOT / "tests/native_ui_text_test.cpp", slices,
+                ROOT / "tests/native_ui_text_test.cpp", *ui_text_sources(ROOT), slices,
                 ROOT / "native/at1_font_raster.cpp", ROOT / "native/at1_name_text.cpp",
                 ROOT / "native/at1_story_controls.cpp", ROOT / "native/at1_input_prompts.cpp",
                 "-o", binary,

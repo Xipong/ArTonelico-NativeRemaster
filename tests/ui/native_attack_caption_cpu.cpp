@@ -1,6 +1,6 @@
 // Actual UI observer; controlled glyph metrics and ready immutable publication.
 #include "../../native/at1_text_overlay.cpp"
-#include "../../native/at1_ui_text.cpp"
+#include "../native_ui_text_fixture.hpp"
 #ifdef CAPTION_AOT
 #include "units.hpp"
 #endif

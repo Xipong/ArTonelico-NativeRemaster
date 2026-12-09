@@ -1,7 +1,7 @@
 #include "../native_ink_reference.hpp"
 // Production dialogue painter with controlled guest RAM and font/output boundaries.
 // No game, GDI or GPU is executed: this checks real canvas admission and RAM continuation.
-#include "../../native/at1_ui_text.cpp"
+#include "../native_ui_text_fixture.hpp"
 #include "../../native/at1_name_text.cpp"
 #include <chrono>
 #include <iostream>

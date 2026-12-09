@@ -16,6 +16,7 @@ from retail_test_inputs import private_path
 from aot_slices import dispatch_source, external_stubs, unit_source
 
 PROJECT = Path(__file__).resolve().parents[1]
+from native_ui_text_build import ui_text_sources
 ELF = private_path('retail-files/SLPS_256.04', 'AT1_ELF')
 GENERATED = private_path('generated/retail-2f0a3fe2-text-ascii', 'AT1_GENERATED')
 RETAIL_FILES = private_path('retail-files', 'AT1_RETAIL_FILES')
@@ -196,8 +197,8 @@ class NativeControlTests(unittest.TestCase):
                      '-ffunction-sections', '-fdata-sections', '-I', PROJECT / 'native',
                      '-I', RUNTIME, '-I', GENERATED, PROJECT / 'tests/fixtures/native_story_controls_test.cpp',
                      *(PROJECT / 'native' / name for name in ('at1_story_controls.cpp', 'at1_font_raster.cpp',
-                                                              'at1_ui_text.cpp', 'at1_name_text.cpp')),
-                     slices, '-Wl,--gc-sections', '-o', exe])
+                                                              'at1_name_text.cpp')),
+                     *ui_text_sources(PROJECT), slices, '-Wl,--gc-sections', '-o', exe])
             command([exe, ELF])
 
 

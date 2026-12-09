@@ -14,6 +14,7 @@ from retail_test_inputs import private_path
 from aot_slices import unit_source
 
 ROOT = Path(__file__).resolve().parents[1]
+from native_ui_text_build import ui_text_sources
 sys.path.insert(0, str(ROOT/'tools'))
 from windows_toolchain import windows_env
 import instrument_text_units as instrument
@@ -83,7 +84,7 @@ class RuPresentationTests(unittest.TestCase):
         args=[cxx,'-std=c++20','-O1','-g0','-ffunction-sections','-fdata-sections','-Wno-unused-label','-Wno-unused-variable','-Wno-deprecated-declarations',
               '-I'+path(ROOT/'native'),'-I'+path(include),'-I'+path(self.baseline),'-I'+path(self.out),'-I'+path(ROOT/'tests'),
               path(ROOT/'tests'/fixture),path(ROOT/'native/at1_font_raster.cpp'),
-              path(ROOT/'native/at1_ui_text.cpp'),path(ROOT/'native/at1_name_text.cpp'),path(ROOT/'native/at1_story_controls.cpp'),
+              *(path(source) for source in ui_text_sources(ROOT)),path(ROOT/'native/at1_name_text.cpp'),path(ROOT/'native/at1_story_controls.cpp'),
               '-Wl,--gc-sections']
         env=dict(os.environ)
         if windows:

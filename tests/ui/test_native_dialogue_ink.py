@@ -3,10 +3,13 @@ from pathlib import Path
 import os
 import shlex
 import subprocess
+import sys
 import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / 'tests'))
+from native_ui_text_build import ui_text_sources
 
 
 class NativeDialogueInk(unittest.TestCase):
@@ -20,7 +23,7 @@ class NativeDialogueInk(unittest.TestCase):
             *shlex.split(os.environ.get("CXX", "g++")), "-std=c++20", "-O1", "-g",
             "-ffunction-sections", "-fdata-sections", "-Wl,--gc-sections",
             "-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-no-pie",
-            "-I", str(ROOT / "native"), "-I", str(runtime / "include"), str(ROOT / "tests/ui/native_dialogue_ink_cpu.cpp"),
+            "-I", str(ROOT / "native"), "-I", str(runtime / "include"), str(ROOT / "tests/ui/native_dialogue_ink_cpu.cpp"), *ui_text_sources(ROOT),
             "-o", str(cls.executable),
         ], check=True, timeout=90)
 

@@ -70,7 +70,8 @@ RETIRED_DISC_SUFFIXES = {'.iso', '.at1pak', '.pak'}
 READER_FILES = ('docs/player/README.md', 'docs/player/steam-deck.md', 'docs/build/portable-package.md', 'config/launcher-defaults.ini',
                 'docs/player/native-resource-selection.md', 'config/resource-pack.example.at1pack')
 def source_filenames(mapping, *, excluding=()):
-    return tuple(Path(name).name for name in mapping if Path(name).name not in excluding)
+    return tuple(Path(name).relative_to('native').as_posix()
+                 for name in mapping if Path(name).name not in excluding)
 
 
 TEXT_NATIVE_FILES = source_filenames(_NATIVE_SOURCES.TEXT_NATIVE_SOURCES)

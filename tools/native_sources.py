@@ -33,14 +33,26 @@ TEXT_NATIVE_SOURCES = {
                  'at1_text_overlay.cpp', 'at1_text_flow.hpp')
 }
 
+UI_TEXT_NATIVE_SOURCES = {
+    'native/' + name: 'native/' + name
+    for name in (
+        'at1_ui_text.hpp', 'at1_ui_text.cpp',
+        'ui/text/catalog.cpp', 'ui/text/source.cpp', 'ui/text/composed.cpp',
+        'ui/text/flow.cpp', 'ui/text/labels.cpp', 'ui/text/font.cpp',
+        'ui/text/dialogue.cpp', 'ui/text/state.cpp',
+        'ui/text/internal.hpp', 'ui/text/labels.hpp',
+    )
+}
+
 RU_NATIVE_SOURCES = {
     'native/' + name: 'native/' + name
     for name in (
         'at1_text_source.hpp', 'at1_text_heap.hpp', 'at1_font_raster.hpp', 'at1_font_raster.cpp', 'at1_text_renderer.hpp',
-        'at1_ui_text.hpp', 'at1_ui_text.cpp', 'at1_help_layout.hpp', 'at1_story_controls.hpp', 'at1_story_controls.cpp',
+        'at1_help_layout.hpp', 'at1_story_controls.hpp', 'at1_story_controls.cpp',
         'at1_input_prompts.hpp', 'at1_input_prompts.cpp', 'at1_text_layout.hpp',
     )
 }
+RU_NATIVE_SOURCES.update(UI_TEXT_NATIVE_SOURCES)
 
 SYSTEM_NATIVE_SOURCES = {
     'native/' + name: 'native/' + name
@@ -54,9 +66,10 @@ SYSTEM_NATIVE_SOURCES = {
 
 UI_INSTRUMENTATION_SOURCES = {
     'native/' + name: RU_NATIVE_SOURCES['native/' + name]
-    for name in ('at1_ui_text.cpp', 'at1_ui_text.hpp', 'at1_input_prompts.cpp', 'at1_input_prompts.hpp',
+    for name in ('at1_input_prompts.cpp', 'at1_input_prompts.hpp',
                  'at1_text_layout.hpp', 'at1_help_layout.hpp')
 }
+UI_INSTRUMENTATION_SOURCES.update(UI_TEXT_NATIVE_SOURCES)
 UI_INSTRUMENTATION_SOURCES.update(SYSTEM_NATIVE_SOURCES)
 
 NAME_NATIVE_SOURCES = {

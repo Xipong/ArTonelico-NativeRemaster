@@ -22,6 +22,7 @@ from retail_test_inputs import private_path
 from aot_slices import dispatch_source, external_stubs, unit_source
 
 PROJECT = Path(__file__).resolve().parents[1]
+from native_ui_text_build import ui_text_sources
 sys.path.insert(0, str(PROJECT/'tools'))
 import compile_native_ui_text as comp
 import instrument_ui_text_units as ins
@@ -116,7 +117,7 @@ def make_slices(folder, output, *, elf_path=ELF):
 def compile_nemo_probe(exe):
     command([*shlex.split(os.environ.get('CXX', 'c++')), '-std=c++20', '-O1', '-w',
              '-ffunction-sections', '-fdata-sections', '-DUI_TEST_NEMO_LABELS',
-             '-I', PROJECT/'native', '-I', RUNTIME, PROJECT/'tests/native_ui_text_test.cpp',
+             '-I', PROJECT/'native', '-I', RUNTIME, PROJECT/'tests/native_ui_text_test.cpp', *ui_text_sources(PROJECT),
              PROJECT/'native/at1_font_raster.cpp', PROJECT/'native/at1_story_controls.cpp',
              '-Wl,--gc-sections', '-o', exe])
 
@@ -149,7 +150,7 @@ class DialogueFontAdmissionTests(unittest.TestCase):
             command([cxx, '-std=c++20', '-O1', '-w', '-ffunction-sections', '-fdata-sections',
                      '-DUI_TEST_DIALOGUE_ADMISSION',
                       '-I', PROJECT/'native', '-I', PROJECT/'upstream/runtime/runtime/include',
-                     PROJECT/'tests/native_ui_text_test.cpp', '-Wl,--gc-sections', '-o', exe])
+                     PROJECT/'tests/native_ui_text_test.cpp', *ui_text_sources(PROJECT), '-Wl,--gc-sections', '-o', exe])
             result = command([exe])
             self.assertIn('DIALOGUE_FONT complete_line=PASS', result.stdout)
             self.assertIn('guest_unchanged=PASS next_line=PASS', result.stdout)
@@ -283,7 +284,7 @@ class UITests(unittest.TestCase):
         exe = self.out/'ui-capacity'
         command(['clang++','-std=c++20','-O1','-w','-ffunction-sections','-fdata-sections',
                  '-DUI_TEST_CAPACITY','-I',PROJECT/'native',
-                 '-I',PROJECT/'upstream/runtime/runtime/include',PROJECT/'tests/native_ui_text_test.cpp',
+                 '-I',PROJECT/'upstream/runtime/runtime/include',PROJECT/'tests/native_ui_text_test.cpp', *ui_text_sources(PROJECT),
                  *(PROJECT/'native'/f'at1_{name}.cpp' for name in ('font_raster','name_text','story_controls')),
                  '-Wl,--gc-sections','-o',exe])
         package = self.out/'authored-capacity.at1ui'
@@ -447,7 +448,7 @@ class UITests(unittest.TestCase):
         exe = out/'native-ellipsis'
         command(['clang++', '-std=c++20', '-O1', '-w', '-ffunction-sections', '-fdata-sections',
                  '-I', PROJECT/'native', '-I', RUNTIME, '-I', staged,
-                 PROJECT/'tests/native_ui_ellipsis_test.cpp', PROJECT/'native/at1_name_text.cpp',
+                 PROJECT/'tests/native_ui_ellipsis_test.cpp', *ui_text_sources(PROJECT), PROJECT/'native/at1_name_text.cpp',
                  PROJECT/'native/at1_story_controls.cpp', PROJECT/'native/at1_input_prompts.cpp',
                  slices, '-Wl,--gc-sections', '-o', exe])
         result = command([exe, ELF, ui_package, package, source.rpk])
@@ -571,7 +572,7 @@ class UITests(unittest.TestCase):
         exe=self.out/'ui-cpu'
         command(['clang++','-std=c++20','-O1','-w','-ffunction-sections','-fdata-sections',
                  '-I',PROJECT/'native','-I',RUNTIME,'-I',staged,
-                 PROJECT/'tests/native_ui_text_test.cpp',PROJECT/'native/at1_font_raster.cpp',PROJECT/'native/at1_name_text.cpp',PROJECT/'native/at1_story_controls.cpp',PROJECT/'native/at1_input_prompts.cpp',slices,'-Wl,--gc-sections','-o',exe])
+                 PROJECT/'tests/native_ui_text_test.cpp', *ui_text_sources(PROJECT),PROJECT/'native/at1_font_raster.cpp',PROJECT/'native/at1_name_text.cpp',PROJECT/'native/at1_story_controls.cpp',PROJECT/'native/at1_input_prompts.cpp',slices,'-Wl,--gc-sections','-o',exe])
         result=command([exe,ELF,self.package])
         (self.out/'cpu-result.txt').write_text(result.stdout+result.stderr)
         (self.out/'source-receipt.json').write_text(json.dumps(source_receipt,indent=2))

@@ -5,7 +5,7 @@
 // CPU-only native observer: actual generated instruction slices, controlled
 // memory/font/cache/packet state. No game launch, fake native success or GS ack.
 #include "../native/at1_text_overlay.cpp"
-#include "../native/at1_ui_text.cpp"
+#include "native_ui_text_fixture.hpp"
 #include "ps2/generated.hpp"
 #include "at1_input_prompts.hpp"
 #include <iostream>

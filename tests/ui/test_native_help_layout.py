@@ -163,6 +163,7 @@ class HelpGeometryTest(unittest.TestCase):
             ui.command([*shlex.split(os.environ.get('CXX', 'clang++')), '-std=c++20', '-O1', '-w', '-ffunction-sections', '-fdata-sections',
                          '-I', ui.PROJECT/'native', '-I', ui.RUNTIME, '-I', generated,
                         ui.PROJECT/'tests/ui/native_help_layout_cpu.cpp',
+                        *ui.ui_text_sources(ui.PROJECT),
                         ui.PROJECT/'native/at1_name_text.cpp', ui.PROJECT/'native/at1_story_controls.cpp',
                         ui.PROJECT/'native/at1_input_prompts.cpp', slices, '-Wl,--gc-sections', '-o', executable])
             print(ui.command([executable, ui.ELF, package]).stdout, end='')

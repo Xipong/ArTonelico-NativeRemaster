@@ -1,6 +1,6 @@
 #include "../native_ink_reference.hpp"
 // Source-owning label entry, byte-preserving guest memory, controlled host font.
-#include "../../native/at1_ui_text.cpp"
+#include "../native_ui_text_fixture.hpp"
 #include <iostream>
 
 #include "../fixtures/ee_ram_only.hpp"

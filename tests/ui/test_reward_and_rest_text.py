@@ -9,6 +9,8 @@ import sys
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / 'tests'))
+from native_ui_text_build import ui_text_sources
 UNITS = ('0003', '0005', '0006', '000C', '000F', '0021', '0088',
          '00B4', '00B5', '00B6', '00B7')
 
@@ -62,6 +64,7 @@ def test_reward_and_rest_reach_the_glyph_writer(tmp_path, monkeypatch):
                     '-ffunction-sections', '-fdata-sections', '-I', generated, '-I', native,
                     '-I', ROOT / 'upstream/runtime/runtime/include',
                     Path(__file__).with_name('reward_and_rest_text_cpu.cpp'),
+                    *ui_text_sources(ROOT),
                     *written, stub, native / 'at1_story_controls.cpp', native / 'at1_font_raster.cpp',
                     native / 'at1_name_text.cpp', '-Wl,--gc-sections', '-o', binary], check=True, timeout=120)
     subprocess.run([binary, elf, package], check=True, timeout=30)

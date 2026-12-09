@@ -17,6 +17,7 @@ import unittest
 from retail_test_inputs import private_path
 
 PROJECT = Path(__file__).resolve().parents[1]
+from native_ui_text_build import ui_text_sources
 PRIVATE = private_path('')
 DELIVERY = PRIVATE / 'localization/ru-opening/delivery' if PRIVATE else None
 CANONICAL_UI = PROJECT / 'localization/ru-opening/basic-ui.at1ui'
@@ -80,6 +81,8 @@ class NativeOpeningPayloadTests(unittest.TestCase):
             'tools/compile_native_text_overlay.py', 'tools/compile_native_ui_text.py',
             'tools/artonelico_resources.py', 'tools/at1_lzr.py', 'tests/native_text_overlay_test.cpp',
             'tests/native_opening_payload_test.cpp', 'tests/test_native_opening_payload.py')]
+        sources.extend(sorted((PROJECT / 'native/ui/text').glob('*.[ch]pp')))
+        sources.append(PROJECT / 'tests/native_ui_text_build.py')
         before = {str(p.relative_to(PROJECT)): digest(p) for p in sources}
         immutable = [DELIVERY / 'opening-ru.overlay.json', DELIVERY / 'basic-ui-ru.source-bound.json',
                      PRIVATE / 'localization/retail-catalog.json',
@@ -149,7 +152,7 @@ class NativeOpeningPayloadTests(unittest.TestCase):
                              '-I'+winpath(PROJECT / 'native'), '-I'+winpath(runtime),
                              winpath(PROJECT / 'tests/native_opening_payload_test.cpp'),
                              winpath(PROJECT / 'native/at1_font_raster.cpp'),
-                             winpath(PROJECT / 'native/at1_ui_text.cpp'),
+                             *(winpath(source) for source in ui_text_sources(PROJECT)),
                              winpath(PROJECT / 'native/at1_name_text.cpp'),
                              winpath(PROJECT / 'native/at1_story_controls.cpp'), '-lgdi32','-lbcrypt', '-o', winpath(exe)], env=env)
             receipt['build_stderr'] = build.stderr[-6000:]

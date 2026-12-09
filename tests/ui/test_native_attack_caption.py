@@ -17,6 +17,7 @@ import unittest
 
 PROJECT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(PROJECT / 'tests'))
+from native_ui_text_build import ui_text_sources
 from retail_test_inputs import private_path
 from aot_slices import external_stubs, unit_source
 
@@ -145,7 +146,7 @@ class AttackCaption(unittest.TestCase):
             exe = out / 'caption'
             subprocess.run(['clang++', '-std=c++20', '-O1', '-w', '-ffunction-sections', '-fdata-sections',
                             '-DCAPTION_AOT', '-I', PROJECT/'native', '-I', PROJECT/'upstream/runtime/runtime/include',
-                            '-I', raw, PROJECT/'tests/ui/native_attack_caption_cpu.cpp', code,
+                            '-I', raw, PROJECT/'tests/ui/native_attack_caption_cpu.cpp', *ui_text_sources(PROJECT), code,
                             PROJECT/'native/at1_story_controls.cpp', PROJECT/'native/at1_font_raster.cpp',
                             '-Wl,--gc-sections', '-o', exe], check=True, timeout=90)
             subprocess.run([exe, ELF], check=True, timeout=20)

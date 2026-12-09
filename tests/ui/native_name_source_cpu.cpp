@@ -2,7 +2,7 @@
 // The font and output sink are controlled; this is not a production-font pixel gate.
 #include "../retail_ee_ram.hpp"
 #include "../native_ink_reference.hpp"
-#include "../../native/at1_ui_text.cpp"
+#include "../native_ui_text_fixture.hpp"
 #include "../../native/at1_name_text.cpp"
 #include <fstream>
 #include <iostream>

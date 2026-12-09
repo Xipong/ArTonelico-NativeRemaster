@@ -125,6 +125,7 @@ class PromptTests(unittest.TestCase):
         exe=out/'prompt-cpu'
         args=[*shlex.split(os.environ.get('CXX','g++')),'-std=c++20','-O1','-w','-ffunction-sections','-fdata-sections','-DAT1_PROMPT_SOURCE_WITNESS',
               '-I',project/'native','-I',shared.RUNTIME,'-I',staged,project/'tests/native_input_prompts_test.cpp',
+              *shared.ui_text_sources(project),
               project/'native/at1_font_raster.cpp',project/'native/at1_name_text.cpp',project/'native/at1_story_controls.cpp',
               project/'native/at1_input_prompts.cpp',slices,'-Wl,--gc-sections','-o',exe]
         shared.command(args)
