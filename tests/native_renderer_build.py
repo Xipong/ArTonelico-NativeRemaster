@@ -1,13 +1,12 @@
 """Compile Linux Vulkan fixtures against the production scene and material implementations."""
 from native_fixture_build import build_fixture
 from native_display_build import display_sources
+from native_renderer_sources import ENGINE_SOURCES, painter_boundary, painter_support_sources, scene_sources
 import os
 from pathlib import Path
 import shlex
 
 TESTS = Path(__file__).resolve().parent
-ENGINE_SOURCES = ('vulkan_scene.cpp', 'material_pipeline.cpp', 'texture_resource_manager.cpp',
-                  'vulkan_effect.cpp', 'scene_renderer.cpp', 'hse_geometry.cpp')
 
 
 def link_fixture(binary, sources, library, flags, link_flags, *, jobs, compile_timeout, link_timeout):
@@ -21,11 +20,11 @@ def link_fixture(binary, sources, library, flags, link_flags, *, jobs, compile_t
 
 def build_painter(binary, fixture, library, headers, *, flags=(), wraps=(),
                   jobs=3, compile_timeout=180, link_timeout=120):
-    from vulkan_test_support import G, R, ROOT, painter_sources
+    from vulkan_test_support import G, R, ROOT
 
     engine = R.parent / 'engine'
-    sources = [fixture, *painter_sources(binary.parent), *display_sources(fixture, G), G / 'authored_painter.cpp',
-               *(engine / name for name in ENGINE_SOURCES)]
+    boundary = painter_boundary(ROOT, binary.parent)
+    sources = [fixture, *painter_support_sources(ROOT, fixture, boundary)]
     includes = (binary.parent, G, R / 'src', R / 'include', ROOT / 'native', TESTS, engine / 'include', headers)
     return link_fixture(binary, sources, library, [*flags, *('-I' + str(p) for p in includes)],
                         ['-Wl,--wrap=' + name for name in wraps],
@@ -40,7 +39,7 @@ def build_native_renderer(source_root, work, fixture, sdk, link_flags=(), *, wit
                *display_sources(TESTS / fixture, gpu),
                runtime / 'src/render/renderer.cpp', *sorted((runtime / 'src/render/source').glob('*.cpp')),
                runtime / 'src/graphics_sync.cpp',
-               gpu / 'hwdraw.cpp', *sorted((gpu / 'scene').glob('*.cpp')), gpu / 'at1_hd_textures.cpp', gpu / 'authored_painter.cpp',
+               *scene_sources(source_root), gpu / 'at1_hd_textures.cpp', gpu / 'authored_painter.cpp',
                *(engine / name for name in ENGINE_SOURCES), engine / 'visual_scene.cpp']
     flags = ['-DAT1_NATIVE_VULKAN_WITH_RENDERER', '-O0']
     if with_queue:
