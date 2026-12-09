@@ -1,22 +1,18 @@
 #pragma once
+#include "at1_source_witness.hpp"
 
 #include "at1_display_resources.hpp"
 #include "ps2/cpu.hpp"
 #include "ps2/memory.hpp"
 #include "ps2/state.hpp"
-#include "source_memory_revision.hpp"
-#include <cstring>
 #include <span>
 #include <stdexcept>
 
 namespace ps2::at1_display_source {
 namespace model=::at1::display_resources;
 
-struct Guard {
-    std::uint32_t address{};
-    std::span<const std::uint8_t> bytes;
-};
-struct Binding { std::span<const Guard> guards; };
+using Guard = source_witness::Guard;
+using Binding = source_witness::Binding<source_witness::Proof::display_source>;
 inline model::Owner owner;
 inline model::Snapshot snapshot() noexcept { return owner.snapshot(); }
 inline void restore(const model::Snapshot &saved) {
@@ -44,46 +40,17 @@ inline void state(state::Stream &stream) {
 }
 
 inline bool source_matches(const Binding &binding) noexcept {
-    static source_memory_revision::CachedCheck check;
-    static const Guard *identity=nullptr;
-    static std::size_t count{};
-    if (identity!=binding.guards.data() || count!=binding.guards.size()) {
-        check={};identity=binding.guards.data();count=binding.guards.size();
-    }
-    const auto revision=source_memory_revision::revision(ram_identity(),
-        source_memory_revision::Proof::display_source);
-    return check.matches(revision,[&] {
-        if (binding.guards.empty()) return false;
-        for (const auto &guard:binding.guards) {
-            if (guard.bytes.empty() || guard.bytes.size()>kRamSize || !source_memory_revision::covers_code(
-                    source_memory_revision::Proof::display_source,guard.address,guard.bytes.size()) ||
-                std::memcmp(ram_access_range(guard.address,guard.bytes.size()),guard.bytes.data(),guard.bytes.size())) return false;
-        }
-        return true;
-    });
+    return binding.matches();
 }
 
 // Reserved source descriptors are bound by their authenticated counter
 // author, never reconstructed from a framebuffer or texture address.
 inline bool texture_source_matches() noexcept {
-    constexpr auto proof=source_memory_revision::Proof::display_texture;
-    constexpr std::array<std::array<unsigned,3>,2> spans{{
-        {0x10d1ec,0x1c8,0x76fea735},{0x109f70,0xf4,0x89eeeb51}}};
-    static_assert([=] {
-        for(const auto &[first,bytes,hash]:spans) {
-            (void)hash;
-            if(!source_memory_revision::covers_code(proof,first,bytes))return false;
-        }
-        return true;
-    }());
-    static source_memory_revision::CachedCheck check;
-    return check.matches(source_memory_revision::revision(ram_identity(),proof),[=] {
-        for(const auto &[first,bytes,expected]:spans) {
-            unsigned hash=ram_source_hash(first,bytes);
-            if(hash!=expected)return false;
-        }
-        return true;
-    });
+    static constexpr source_witness::Hash witnesses[]{
+        {0x10d1ec, 0x1c8, 0x76fea735},
+        {0x109f70, 0xf4, 0x89eeeb51},
+    };
+    return source_witness::matches<source_witness::Proof::display_texture, witnesses>();
 }
 inline model::SurfaceId texture_descriptor(unsigned index) noexcept {
     const auto &resources=owner.current();

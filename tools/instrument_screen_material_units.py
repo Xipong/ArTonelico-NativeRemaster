@@ -6,7 +6,7 @@ Uncalled generic SDK authors are removed after the complete ELF caller census.
 """
 from __future__ import annotations
 
-from aot_stage import retail_code_references, source_block as block
+from aot_stage import retail_code_references, verify_retail_callers, source_block as block
 import hashlib
 import re
 import struct
@@ -48,11 +48,7 @@ def validate_elf(elf):
     # Both instruction and data sections participate; aliases cannot retain
     # another SDK route. The runtime has no interpreter fallback at its labels.
     dead = {first for first, _, owner, _ in SPANS if owner is None and first != 0x10de48}
-    jumps = {(opcode << 26) | (first >> 2) for first in dead for opcode in (2, 3)}
-    pointers = {first | alias for first in dead for alias in (0, 0x20000000, 0x30000000, 0x80000000, 0xa0000000)}
-    for (value,) in struct.iter_unpack('<I', elf[:len(elf)//4*4]):
-        if value in jumps or value in pointers:
-            raise ValueError('retired screen SDK author acquired a caller')
+    verify_retail_callers(elf, dict.fromkeys(dead, ()))
     callers = []
     code = memoryview(elf)[0x1000:0x1000 + 0x2df560]
     for pc, value, direct in retail_code_references(code, 0x100000):

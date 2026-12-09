@@ -1,6 +1,7 @@
 #include "ps2/memory.hpp"
 #include <array>
 #include <cassert>
+#include <latch>
 #include <thread>
 
 namespace ps2 {
@@ -19,6 +20,123 @@ struct Bytes final : ps2::DeviceRamBytes {
         std::memcpy(out.data(),contents.data()+at,out.size());
     }
 };
+
+// A thread that drained its own writes may still have allocated RAM bookkeeping.
+// Once another EE thread owns a publication, even disjoint guest accesses on
+// the former owner must fail before reading or overwriting the backing array.
+static void check_owner_handoff(bool callback) {
+    using namespace ps2;
+    constexpr auto address=kRamSize-1;
+    std::latch published{1},checked{1};
+    std::thread owner([&] {
+        if(callback)defer_ram_write(address,1,[](auto *dst){*dst='G';});
+        else {
+            auto pixel=std::make_shared<Bytes>("G");
+            pixel->ready=true;
+            publish_device_ram(address,1,pixel);
+        }
+        published.count_down();
+        checked.wait();
+        // The last byte of this unaligned word is device-owned.
+        assert((load<std::uint32_t>(g_ram+address-3)>>24)=='G');
+    });
+    published.wait();
+    const auto rejects=[](auto access) {
+        try { access(); }
+        catch(const std::logic_error &) {return true;}
+        return false;
+    };
+    assert(rejects([]{(void)ld8(0);}));
+    assert(rejects([]{store(g_ram,std::uint8_t{'!'});}));
+    assert(rejects([&]{(void)ram_access_range(address,1);}));
+    checked.count_down();
+    owner.join();
+    assert(!deferred_ram::pending.load());
+}
+
+static void check_writes_between_captures() {
+    using namespace ps2;
+    constexpr unsigned left=0x30000,middle=left+64,right=left+128;
+    auto word=std::make_shared<Bytes>("RGBA");
+    auto pixel=std::make_shared<Bytes>("P");
+    word->ready=pixel->ready=true;
+    fill_ram(left,0,right-left+1);
+    publish_device_ram(left,4,word);
+    publish_device_ram(right,1,pixel);
+    assert(ld8(middle)==0);
+
+    // Both publishing and moving a projection into a previously CPU-owned
+    // gap must become visible, including to a read beginning in the gap.
+    publish_device_ram(middle,1,pixel);
+    assert(load<std::uint16_t>(g_ram+middle-1)==('P'<<8));
+    assert(ld8(middle)=='P');
+    move_ram(middle,left,4);
+    assert(ram_uncontended_span(middle-1,4).size()==1);
+    assert(ld32(middle)==0x41424752u);
+
+    // A cached gap concerns only device projections. FIFO callbacks in the
+    // same gap still complete in original order on a real guest access.
+    assert(ld8(middle)=='R');
+    bool complete=false;
+    defer_ram_write(middle,1,[&](auto *out){*out='C';complete=true;});
+    assert(ld8(middle+1)=='G' && !complete);
+    assert(ld8(middle)=='C' && complete);
+    ram_observe_all();
+    assert(ld8(left)=='R' && ld8(right)=='P');
+}
+
+// The access cache is a proof about both ownership mechanisms, including
+// two alternating gaps and accesses that start outside but cross a boundary.
+static void check_combined_owner_gaps() {
+    using namespace ps2;
+    constexpr unsigned base=0x40000;
+    fill_ram(base,0,256);
+    std::vector<unsigned> order;
+    defer_ram_write(base,1,[&](auto *out){*out='L';order.push_back(1);});
+    auto pixel=std::make_shared<Bytes>("P");
+    pixel->ready=true;
+    publish_device_ram(base+64,1,pixel);
+    defer_ram_write(base+192,1,[&](auto *out){*out='R';order.push_back(2);});
+    for(unsigned i=0;i<32;++i) {
+        assert(ld32(base+32)==0 && ld32(base+96)==0);
+    }
+    assert(order.empty());
+    assert(load<std::uint16_t>(g_ram+base+63)==('P'<<8));
+    assert(order.empty());
+    assert(ld8(base+32)==0 && ld8(base+96)==0);
+    // A later callback inside a proven gap must retire its ordered prefix.
+    defer_ram_write(base+32,1,[&](auto *out){*out='C';order.push_back(3);});
+    assert(ld8(base+96)==0 && order.empty());
+    assert(ld8(base+32)=='C' && (order==std::vector<unsigned>{1,2,3}));
+    assert(ld8(base)=='L' && ld8(base+192)=='R');
+
+    auto unreadable=std::make_shared<Bytes>("U");
+    publish_device_ram(base+8,1,unreadable);
+    publish_device_ram(base+128,1,unreadable);
+    assert(ld8(base+48)==0);
+    store_ram(base+52,std::uint8_t('Q'));
+    move_ram(base+56,base+52,1);
+    assert(ld8(base+56)=='Q' && !unreadable->readable());
+    // A fresh device publication must invalidate the old combined gap,
+    // including an unaligned read whose first byte is still CPU-owned.
+    publish_device_ram(base+48,1,pixel);
+    assert(load<std::uint16_t>(g_ram+base+47)==('P'<<8));
+    fill_ram(base,0,256);
+    assert(!deferred_ram::pending.load() && !unreadable->readable());
+
+    // Replacing an exact interval changes the receipt, even if its old
+    // source was never ready. The last writer alone supplies the bytes.
+    auto obsolete=std::make_shared<Bytes>("old!");
+    std::weak_ptr<Bytes> held=obsolete;
+    publish_device_ram(base,4,obsolete);
+    obsolete.reset();
+    auto replacement=std::make_shared<Bytes>("new!");
+    replacement->ready=true;
+    publish_device_ram(base,4,replacement);
+    assert(held.expired());
+    assert(std::string_view(reinterpret_cast<char *>(ram_access_range(base,4)),4)=="new!");
+    assert(!deferred_ram::pending.load());
+}
 
 int main() {
     using namespace ps2;
@@ -219,5 +337,8 @@ int main() {
     }
     ram_observe_all();
     assert(std::ranges::equal(std::span(g_ram+base,expected.size()),expected));
-
+    check_owner_handoff(false);
+    check_owner_handoff(true);
+    check_writes_between_captures();
+    check_combined_owner_gaps();
 }

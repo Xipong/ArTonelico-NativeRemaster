@@ -1,4 +1,5 @@
 #pragma once
+#include "at1_source_witness.hpp"
 
 #include "at1_effect_graph_cut.hpp"
 #include "at1_surface_source.hpp"
@@ -15,25 +16,13 @@ inline void require(bool valid,const char *why) {if(!valid)throw std::runtime_er
 // The complete source owners determine the lifetime and sampling routes;
 // the SDK scope binds the exact clear/origin/test policy replaced below.
 inline void authenticate() {
-    constexpr auto proof=source_memory_revision::Proof::effect_surface;
-    constexpr std::array<std::array<unsigned,3>,2> code{{
-        {0x1799b0,0x29ac,0x17cb642f},{0x33d6e0,0x2f0,0x547a48b1}}};
-    static_assert([=] {
-        for(const auto &s:code) {
-            if(!source_memory_revision::covers_code(proof,s[0],s[1]))return false;
-        }
-        return true;
-    }());
-    static_assert(source_memory_revision::covers_data(proof,0x9a0b30,0x48));
-    static source_memory_revision::CachedCheck check;
-    require(check.matches(source_memory_revision::revision(ram_identity(),proof),[&] {
-        for(const auto &[first,bytes,expected]:code) {
-            unsigned hash=ram_source_hash(first,bytes);
-            if(hash!=expected)return false;
-        }
-        unsigned data=ram_source_hash(0x9a0b30,0x48);
-        return data==0x257d0d02;
-    }),"Native effect surface source changed");
+    static constexpr source_witness::Hash witnesses[]{
+        {0x1799b0, 0x29ac, 0x17cb642f},
+        {0x33d6e0, 0x2f0, 0x547a48b1},
+        {0x9a0b30, 0x48, 0x257d0d02},
+    };
+    if (!source_witness::matches<source_witness::Proof::effect_surface, witnesses>())
+        throw std::runtime_error("Native effect surface source changed");
 }
 inline std::uint64_t object(unsigned frame) {
     require(frame && !(frame&15u) && frame<=kRamSize-256,"Native effect surface frame is invalid");

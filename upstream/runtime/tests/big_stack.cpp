@@ -1,7 +1,4 @@
-// BigStackThread (host/big_stack_thread.hpp) gives the emulation thread a stack of 64 MB. This test nests a function deeper than
-// the 1 MB that Windows gives a normal thread (public issue 42, Tekken 5) and proves the thread has the stack it asked for.
-// Usage: big_stack [megabytes of stack to use, default 32]. Built with PS2_SMALL_STACK defined (CMake option PS2_WIN_SMALL_STACK
-// for ps2run; by hand for this test) it must crash on Windows (C00000FD), which shows the test can fail. No game needed.
+// Exercise the EE thread reservation by touching 32 MiB in nested calls.
 #include "../host/big_stack_thread.hpp"
 
 #include <cstdio>

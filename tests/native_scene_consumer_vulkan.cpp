@@ -1,6 +1,5 @@
 // Native scene fixtures: source-owned color/depth and immutable image values.
 #include "render/gpu/gpu.cpp"
-#include "render/gpu/bounded_readback.hpp"
 #include "at1/effect_author.hpp"
 #include <iostream>
 #include <stdexcept>

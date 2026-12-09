@@ -3320,7 +3320,7 @@ void canvas_damage_pixels(DamageFixture fixture) {
         auto d=AT1_VK_TEXTURE_DESCRIPTOR_INIT;
         d.size={bounds.w,bounds.h,1};d.format=At1VkTextureFormat_RGBA8Unorm;
         d.mipLevelCount=1;d.usage=At1VkTextureUsage_TextureBinding|At1VkTextureUsage_CopyDst;
-        tile->texture=memlog::new_texture(g_device,&d);
+        tile->texture=at1VkDeviceCreateTexture(g_device,&d);
         std::vector<unsigned> pixels(bounds.area());
         for (unsigned i=0;i<pixels.size();++i)pixels[i]=color+(i&63u);
         auto dst=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;dst.texture=tile->texture;

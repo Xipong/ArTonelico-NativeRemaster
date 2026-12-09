@@ -1,59 +1,30 @@
 #pragma once
+#include "at1_source_witness.hpp"
 
-#include "at1_capture_source.hpp"
+#include "at1_screen_texture_source.hpp"
 #include "at1_screen_source.hpp"
-#include "at1_texture_manager.hpp"
 #include "ps2/generated.hpp"
 #include <bit>
 
 namespace ps2::geometry_record_source {
 inline void authenticate() {
-    constexpr auto proof=source_memory_revision::Proof::geometry_record;
-    constexpr std::array<std::array<unsigned,3>,7> sources{{
-        {0x135e0c,0x1c0,0x993fc8d4},{0x135fcc,0x1f0,0x99ef6710},
-        {0x1361bc,0xd4,0x2844516d},{0x136290,0xf4,0xb180d8eb},
-        {0x154d84,0x10c,0xba656de7},{0xa770d8,0x38,0xbf6d9a15},
-        {0x9927a8,0x20,0x5a7f5bf5}}};
-    static_assert([=] {
-        for(const auto &[first,bytes,hash]:sources) {
-            (void)hash;
-            if(!(first<0x800000 ? source_memory_revision::covers_code(proof,first,bytes) :
-                                 source_memory_revision::covers_data(proof,first,bytes)))return false;
-        }
-        return true;
-    }());
-    static source_memory_revision::CachedCheck check;
-    if(!check.matches(source_memory_revision::revision(ram_identity(),proof),[=] {
-        for(const auto &[first,bytes,expected]:sources) {
-            unsigned hash=ram_source_hash(first,bytes);
-            if(hash!=expected)return false;
-        }
-        return true;
-    }))throw std::runtime_error("Native projected geometry record changed");
+    static constexpr source_witness::Hash witnesses[]{
+        {0x135e0c, 0x1c0, 0x993fc8d4},
+        {0x135fcc, 0x1f0, 0x99ef6710},
+        {0x1361bc, 0xd4, 0x2844516d},
+        {0x136290, 0xf4, 0xb180d8eb},
+        {0x154d84, 0x10c, 0xba656de7},
+        {0xa770d8, 0x38, 0xbf6d9a15},
+        {0x9927a8, 0x20, 0x5a7f5bf5},
+    };
+    if (!source_witness::matches<source_witness::Proof::geometry_record, witnesses>())
+        throw std::runtime_error("Native projected geometry record changed");
 }
 inline unsigned address(unsigned at,unsigned bytes) {
     at=ram_address::offset(at);
     if(!at || (at&15u) || bytes>kRamSize || at>kRamSize-bytes)
         throw std::runtime_error("Invalid source projected geometry record");
     return at;
-}
-inline void texture(screen_source::Draw &draw,unsigned index) {
-    constexpr auto first=at1_texture_manager::descriptors,stride=at1_texture_manager::stride;
-    if(index>(kRamSize-first-stride)/stride)
-        throw std::runtime_error("Invalid projected geometry image descriptor");
-    if(index==4) {at1_capture_source::texture(draw);return;}
-    const auto descriptor=first+index*stride;
-    const auto policy=ld64(descriptor+32);
-    draw.texture.tex0=policy&scene_source::material_texture_fields;
-    if(index==2 || index==3) {
-        draw.texture.surface=at1_display_source::texture_descriptor(index).value;
-        draw.surface_lease=at1_display_source::owner.current();
-    } else {
-        draw.texture.image=at1_texture_manager::image_source(descriptor);
-        draw.texture.palette=at1_texture_manager::palette_source(descriptor,policy);
-    }
-    if(!::at1::hud_source::valid(draw.texture) || (draw.texture.surface && !draw.surface_lease))
-        throw std::runtime_error("Projected geometry image has no native owner");
 }
 inline void publish(Cpu &c,const screen_source::Draw &draw) {
     const auto consume=screen_source::submit.load(std::memory_order_acquire);
@@ -68,7 +39,7 @@ inline void geometry(Cpu &c,unsigned source,bool textured,bool fan) {
     screen_source::Draw draw;draw.topology=fan?scene_source::WorldTopology::fan:scene_source::WorldTopology::triangles;
     draw.count=count;draw.smooth=true;draw.fog=true;draw.blend=true;draw.fixed_uv=false;
     draw.textured=textured;draw.frame=::at1::hud_source::source_frame();
-    if(textured)texture(draw,ld32(source+8));
+    if(textured)screen_source::bind_texture(draw,ld32(source+8));
     std::array<bool,4> emit{};
     for(unsigned i=0;i<count;++i) {
         const auto first=source+16+i*stride,color=first+(textured?16u:0u),position=color+16;

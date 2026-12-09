@@ -94,83 +94,15 @@ std::uint64_t g_memlog_every = std::strtoull(os::env("PS2_GPU_MEMLOG").c_str(), 
 bool g_memlog = g_memlog_every > 0;
 namespace memlog {
 
-struct Tally {
-    std::uint64_t made = 0, freed = 0, made_bytes = 0, freed_bytes = 0;
+struct Interval {
+    std::uint64_t upload_bytes{}, sub_upload{}, max_upload{};
+    std::uint64_t sub_passes{}, max_passes{}, max_inflight{};
 };
-struct State {
-    std::mutex m;  // pipelines are made on a worker thread
-    Tally tex, buf, grp, rpipe, enc, rp;
-    std::uint64_t upload_bytes = 0;                  // bytes the card path wrote with at1VkUploadBuffer (vertices, setups, parameters) since the last line
-    std::uint64_t max_inflight = 0;                  // the most submits waiting for the card at the end of any submit since the last line
-    std::uint64_t sub_passes = 0, max_passes = 0;    // the card path's render passes in this submit, and the most in any one submit since the last line
-    std::uint64_t sub_upload = 0, max_upload = 0;    // the same for the bytes uploaded
-    std::unordered_map<const void *, std::uint64_t> size;  // bytes of every live texture and buffer made through the wrappers
-} S;
+Interval interval;
 
-std::uint64_t texel_bytes(At1VkTextureFormat f) {
-    switch (f) {
-        case At1VkTextureFormat_R8Unorm: case At1VkTextureFormat_R8Uint: return 1;
-        case At1VkTextureFormat_RG8Unorm: case At1VkTextureFormat_R16Uint: case At1VkTextureFormat_R16Float: case At1VkTextureFormat_Depth16Unorm: return 2;
-        case At1VkTextureFormat_RGBA16Float: case At1VkTextureFormat_RG32Float: case At1VkTextureFormat_RG32Uint: return 8;
-        case At1VkTextureFormat_RGBA32Float: case At1VkTextureFormat_RGBA32Uint: return 16;
-        default: return 4;
-    }
-}
-
-inline void note(Tally &t, const void *obj, std::uint64_t bytes) {
-    std::lock_guard<std::mutex> lock(S.m);
-    ++t.made, t.made_bytes += bytes;
-    if (bytes) S.size[obj] = bytes;
-}
-inline void drop(Tally &t, const void *obj) {
-    std::lock_guard<std::mutex> lock(S.m);
-    ++t.freed;
-    if (const auto it = S.size.find(obj); it != S.size.end()) t.freed_bytes += it->second, S.size.erase(it);
-}
-
-inline At1VkTexture new_texture(At1VkDevice d, const At1VkTextureDescriptor *td) {
-    At1VkTexture t = at1VkDeviceCreateTexture(d, td);
-    if (g_memlog && t) note(S.tex, t, static_cast<std::uint64_t>(td->size.width) * td->size.height * td->size.depthOrArrayLayers * td->mipLevelCount * texel_bytes(td->format));
-    return t;
-}
-inline void del_texture(At1VkTexture t) {
-    if (g_memlog && t) drop(S.tex, t);
-    at1VkTextureRelease(t);
-}
-inline At1VkBuffer new_buffer(At1VkDevice d, const At1VkBufferDescriptor *bd) {
-    At1VkBuffer b = at1VkDeviceCreateBuffer(d, bd);
-    if (g_memlog && b) note(S.buf, b, bd->size);
-    return b;
-}
-inline void del_buffer(At1VkBuffer b) {
-    if (g_memlog && b) drop(S.buf, b);
-    at1VkBufferRelease(b);
-}
-inline At1VkDescriptorSet new_group(At1VkDevice d, const At1VkDescriptorSetDescriptor *gd) {
-    At1VkDescriptorSet g = at1VkDeviceCreateDescriptorSet(d, gd);
-    if (g_memlog && g) note(S.grp, g, 0);
-    return g;
-}
-inline void del_group(At1VkDescriptorSet g) {
-    if (g_memlog && g) drop(S.grp, g);
-    at1VkDescriptorSetRelease(g);
-}
-inline At1VkRenderPipeline new_rpipe(At1VkDevice d, const At1VkRenderPipelineDescriptor *pd) {
-    At1VkRenderPipeline p = at1VkDeviceCreateRenderPipeline(d, pd);
-    if (g_memlog && p) note(S.rpipe, p, 0);
-    return p;
-}
-inline void del_rpipe(At1VkRenderPipeline p) {
-    if (g_memlog && p) drop(S.rpipe, p);
-    at1VkRenderPipelineRelease(p);
-}
-inline At1VkEncoder new_encoder(At1VkDevice d) {
-    if (g_memlog) note(S.enc, nullptr, 0);
-    return at1VkBeginEncoding(d);
-}
-inline At1VkRenderPass begin_render(At1VkEncoder e, const At1VkRenderPassDescriptor *rd) {
-    if (g_memlog) note(S.rp, nullptr, 0), ++S.sub_passes;
-    return at1VkEncoderBeginRenderPass(e, rd);
+inline At1VkRenderPass begin_render(At1VkEncoder encoder, const At1VkRenderPassDescriptor *desc) {
+    if (g_memlog) ++interval.sub_passes;
+    return at1VkEncoderBeginRenderPass(encoder, desc);
 }
 
 // The process's resident memory in MB (the title bar's number, host/window.cpp resident_mb) and the memory it has committed (Windows: the private bytes, Linux: VmData).
@@ -754,7 +686,7 @@ At1VkBuffer make_buffer(Context &c, std::uint64_t size, At1VkBufferUsage usage) 
     At1VkBufferDescriptor d = AT1_VK_BUFFER_DESCRIPTOR_INIT;
     d.size = std::max<std::uint64_t>(size, 16);
     d.usage = usage;
-    return memlog::new_buffer(c.device, &d);
+    return at1VkDeviceCreateBuffer(c.device, &d);
 }
 
 At1VkBlendFactor factor_of(std::uint32_t f) {
@@ -783,7 +715,7 @@ void use_gs_source_over(Look &l) {
     l.blend = l.alpha_out = false;
 }
 
-enum class PipelineUse { Draw, Collect, Program };
+enum class PipelineUse { Draw, Collect };
 
 auto &pipeline_cache(WorldPath path) {
     return path==WorldPath::none ? g_gpu.pipelines : g_gpu.world_pipelines[static_cast<unsigned>(path)];
@@ -869,11 +801,7 @@ At1VkRenderPipeline raster_material(At1VkRenderPipelineDescriptor &desc,
             raster_programs.push_back({key,nullptr,std::make_unique<RasterProgramSource>(desc)});
             return nullptr;
         }
-        if(use!=PipelineUse::Program)
-            throw std::logic_error("native material has an unprepared program signature");
-        const auto program=memlog::new_rpipe(g_gpu.ctx->device,&desc);
-        if(!program)throw std::runtime_error("Cannot create required native raster program");
-        raster_programs.push_back({key,program,{}});found=std::prev(raster_programs.end());
+        throw std::logic_error("native material has an unprepared program signature");
     }
     if(use==PipelineUse::Collect)return nullptr;
     if(!found->pipeline)throw std::logic_error("native material program was not completed before publication");
@@ -887,7 +815,6 @@ At1VkRenderPipeline raster_material(At1VkRenderPipelineDescriptor &desc,
     state.colorCount=desc.fragment->targetCount;state.colors=desc.fragment->targets;
     const auto material=at1VkCreateRasterMaterial(found->pipeline,&state);
     if(!material)throw std::runtime_error("Cannot create required native raster material");
-    if(g_memlog)memlog::note(memlog::S.rpipe,material,0);
     return material;
 }
 
@@ -914,7 +841,6 @@ void compile_raster_programs() {
     }
     for(auto *job:jobs) {
         if(!job->pipeline)throw std::runtime_error("Cannot create required native raster program");
-        if(g_memlog)memlog::note(memlog::S.rpipe,job->pipeline,0);
         job->source.reset();
     }
     std::fprintf(stderr,"[native-programs] programs=%zu lanes=%zu ms=%.2f\n",jobs.size(),lanes,
@@ -1050,7 +976,7 @@ At1VkRenderPipeline build_pipeline(const Look &l, bool depth_only, bool alpha_on
         d.depthStencil=gather ? nullptr : &ds;
         parameters={};parameters[15]=gather_world ? unsigned(WorldPath::model) : 4;
         parameters[9]=field==FieldPipeline::gather_d32 || field==FieldPipeline::fold_d32;
-        return raster_material(d,parameters,PipelineUse::Program);
+        return raster_material(d,parameters,use);
     }
     const bool stock=!world && l.stock_level_zero && (fragment==raw_fragment ||
         (local_color && !l.ct24_sprite && !l.ct24_depth_sprite));
@@ -1247,7 +1173,7 @@ At1VkRenderPipeline pc_pipeline_for(const pc_material::Material &material,
     desc.primitive.cullMode=At1VkCullMode_None;desc.primitive.frontFace=At1VkFrontFace_CCW;
     desc.depthStencil=&depth;desc.fragment=&fragment;
     const auto result=raster_material(desc,parameters,use);
-    if(result && use!=PipelineUse::Program && use!=PipelineUse::Collect)g_gpu.pc_pipelines.emplace(key,result);
+    if(result && use==PipelineUse::Draw)g_gpu.pc_pipelines.emplace(key,result);
 
     return result;
 }
@@ -1275,7 +1201,7 @@ struct FieldMetadataBinding {
     void reset() {
         if (group) {
             if (pinned) at1VkDescriptorSetRelease(group);
-            else memlog::del_group(group);
+            else at1VkDescriptorSetRelease(group);
         }
         *this={};
     }
@@ -1291,7 +1217,7 @@ public:
     FieldMetadataGroups(const FieldMetadataGroups &)=delete;
     ~FieldMetadataGroups() { reset(); }
     void reset() {
-        if (page_group_) memlog::del_group(std::exchange(page_group_,nullptr));
+        if (page_group_) at1VkDescriptorSetRelease(std::exchange(page_group_,nullptr));
         page_=samples_=nullptr;
         layout_=nullptr;
         page_range_=0;
@@ -1318,11 +1244,11 @@ public:
         auto gd=AT1_VK_DESCRIPTOR_SET_DESCRIPTOR_INIT;
         gd.label=sv("native field metadata");
         gd.layout=g_gpu.field_layout; gd.entryCount=std::size(entries); gd.entries=entries;
-        const auto group=memlog::new_group(c.device,&gd);
+        const auto group=at1VkDeviceCreateDescriptorSet(c.device,&gd);
         if (!group || !use_page) return {group,0,false};
         // Cache holds the page's exact buffer reference. An older group is
         // still pinned by an admitted or encoded batch across rollover.
-        if (page_group_) memlog::del_group(page_group_);
+        if (page_group_) at1VkDescriptorSetRelease(page_group_);
         page_=meta.buffer; page_range_=meta.size; page_group_=group;
         samples_=g_gpu.field_samples;layout_=g_gpu.field_layout;
         at1VkDescriptorSetAddRef(group);
@@ -1330,7 +1256,23 @@ public:
     }
 };
 
-bool prepare_field_pipelines() {
+// Keep temporary pipeline inputs alive from signature collection through the
+// compiler join. No startup handles or callable work escape into a game frame.
+struct FixedRasterInputs {
+    At1VkShaderModule ordered{}, signed_color{};
+    At1VkPipelineLayout map_layout{};
+    At1VkShaderModule map_shader{}; // borrowed from ordered or g_gpu.map_local_module
+    ~FixedRasterInputs() {
+        if (map_layout) at1VkPipelineLayoutRelease(map_layout);
+        if (signed_color) at1VkShaderModuleRelease(signed_color);
+        if (ordered) at1VkShaderModuleRelease(ordered);
+    }
+    FixedRasterInputs() = default;
+    FixedRasterInputs(const FixedRasterInputs &) = delete;
+    FixedRasterInputs &operator=(const FixedRasterInputs &) = delete;
+};
+
+bool prepare_field_inputs(FixedRasterInputs &inputs) {
     auto &g=g_gpu;
     auto &c=*g.ctx;
     auto l=AT1_VK_LIMITS_INIT;
@@ -1361,24 +1303,27 @@ bool prepare_field_pipelines() {
     g.field_pl=layout({g.render_layout,g.field_layout,g.field_inputs_layout});
     if (!g.field_pl)return false;
     if (at1VkDeviceHasOrderedFragmentInterlock(c.device)) {
-        const auto shader=at1VkLoadShaderProgram(c.device,At1VkShaderProgram_RasterMapOrdered);
-        if (!shader)return false;
-        g.field_ordered=build_pipeline({},false,false,PipelineUse::Draw,FieldPipeline::ordered,WorldPath::none,false,shader);
-        at1VkShaderModuleRelease(shader);
-        return g.field_ordered!=nullptr;
+        inputs.ordered=at1VkLoadShaderProgram(c.device,At1VkShaderProgram_RasterMapOrdered);
+        return inputs.ordered!=nullptr;
     }
     g.field_fold_pl=layout({g.field_inputs_layout,g.field_layout});
-    if (!g.field_fold_pl)return false;
-    g.field_gather=build_pipeline({},false,false,PipelineUse::Draw,FieldPipeline::gather);
-    g.field_gather_d32=build_pipeline({},false,false,PipelineUse::Draw,FieldPipeline::gather_d32);
-    g.field_fold=build_pipeline({},false,false,PipelineUse::Draw,FieldPipeline::fold);
-    g.field_fold_d32=build_pipeline({},false,false,PipelineUse::Draw,FieldPipeline::fold_d32);
     g.world_feedback_pl=layout({g.world_layout,g.world_camera_layout,g.field_layout});
-    if (g.world_feedback_pl) g.world_feedback_gather=build_pipeline({},false,false,PipelineUse::Program,
-        FieldPipeline::gather_world,WorldPath::model);
-    if (!g.field_gather || !g.field_gather_d32 || !g.field_fold || !g.field_fold_d32 || !g.world_feedback_gather)return false;
+    if (!g.field_fold_pl || !g.world_feedback_pl)return false;
     g.field_samples=make_buffer(c,field_sample_bytes,At1VkBufferUsage_Storage|At1VkBufferUsage_CopyDst);
     return g.field_samples!=nullptr;
+}
+
+void field_materials(const FixedRasterInputs &inputs,PipelineUse use) {
+    auto &g=g_gpu;
+    if (inputs.ordered) {
+        g.field_ordered=build_pipeline({},false,false,use,FieldPipeline::ordered,WorldPath::none,false,inputs.ordered);
+        return;
+    }
+    g.field_gather=build_pipeline({},false,false,use,FieldPipeline::gather);
+    g.field_gather_d32=build_pipeline({},false,false,use,FieldPipeline::gather_d32);
+    g.field_fold=build_pipeline({},false,false,use,FieldPipeline::fold);
+    g.field_fold_d32=build_pipeline({},false,false,use,FieldPipeline::fold_d32);
+    g.world_feedback_gather=build_pipeline({},false,false,use,FieldPipeline::gather_world,WorldPath::model);
 }
 
 At1VkDescriptorSet create_field_inputs(At1VkTexture color,At1VkTexture raw,At1VkTexture raster) {
@@ -1388,7 +1333,7 @@ At1VkDescriptorSet create_field_inputs(At1VkTexture color,At1VkTexture raw,At1Vk
     e[2].binding=11;e[2].textureView=raster;
     auto desc=AT1_VK_DESCRIPTOR_SET_DESCRIPTOR_INIT;
     desc.layout=g_gpu.field_inputs_layout;desc.entryCount=std::size(e);desc.entries=e;
-    return memlog::new_group(g_gpu.ctx->device,&desc);
+    return at1VkDeviceCreateDescriptorSet(g_gpu.ctx->device,&desc);
 }
 
 bool build_layouts(Context &c) {
@@ -1566,7 +1511,7 @@ At1VkTexture feedback_image(At1VkDevice device,unsigned width,unsigned height,At
     desc.format=format;
     desc.usage=At1VkTextureUsage_TextureBinding|At1VkTextureUsage_CopyDst;
     desc.sceneSnapshot=snapshot;
-    const auto image=memlog::new_texture(device,&desc);
+    const auto image=at1VkDeviceCreateTexture(device,&desc);
     if (!image)throw std::runtime_error("Cannot allocate sampled feedback image");
     return image;
 }
@@ -1741,11 +1686,11 @@ struct SceneDepth {
     At1VkDescriptorSet local_input{};
     NativeDepthSync::CachedGroup export_binding;
     ~SceneDepth() {
-        if (local_input)memlog::del_group(local_input);
+        if (local_input)at1VkDescriptorSetRelease(local_input);
         export_binding.reset();
-        if (snapshot) memlog::del_texture(snapshot);
-        if (integer) memlog::del_texture(integer);
-        if (texture) memlog::del_texture(texture);
+        if (snapshot) at1VkTextureRelease(snapshot);
+        if (integer) at1VkTextureRelease(integer);
+        if (texture) at1VkTextureRelease(texture);
     }
 };
 
@@ -1809,7 +1754,7 @@ public:
             auto desc=AT1_VK_BUFFER_DESCRIPTOR_INIT;
             desc.label=sv("world geometry page");desc.size=capacity*sizeof(std::uint32_t);
             desc.usage=At1VkBufferUsage_Storage|At1VkBufferUsage_CopyDst;
-            SceneBuffer page(memlog::new_buffer(device,&desc),memlog::del_buffer);
+            SceneBuffer page(at1VkDeviceCreateBuffer(device,&desc),at1VkBufferRelease);
             if(!page)throw std::runtime_error("Cannot allocate resident world geometry page");
             if(cpu_capacity_<capacity) {
                 words_=std::make_unique_for_overwrite<std::uint32_t[]>(capacity);
@@ -2173,8 +2118,8 @@ struct HeldCanvasInk {
     std::uint64_t content_key{};
     std::uint64_t bytes() const noexcept { return std::uint64_t(width)*height*4; }
     ~HeldCanvasInk() {
-        if (capture) memlog::del_group(capture);
-        if (texture) memlog::del_texture(texture);
+        if (capture) at1VkDescriptorSetRelease(capture);
+        if (texture) at1VkTextureRelease(texture);
     }
 };
 
@@ -2747,7 +2692,7 @@ struct SceneShadow {
     SceneShadow() = default;
     SceneShadow(const SceneShadow &) = delete;
     void reset() {
-        if (texture) memlog::del_texture(std::exchange(texture,nullptr));
+        if (texture) at1VkTextureRelease(std::exchange(texture,nullptr));
         g_scene_shadow_bytes-=std::exchange(bytes,0);
     }
     ~SceneShadow() { reset(); }
@@ -2858,9 +2803,9 @@ struct Gen {
         auto entry=AT1_VK_DESCRIPTOR_SET_ENTRY_INIT;entry.binding=6;entry.textureView=output;
         auto desc=AT1_VK_DESCRIPTOR_SET_DESCRIPTOR_INIT;
         desc.layout=g_gpu.local_color_layout;desc.entryCount=1;desc.entries=&entry;
-        auto next=memlog::new_group(g_gpu.ctx->device,&desc);
+        auto next=at1VkDeviceCreateDescriptorSet(g_gpu.ctx->device,&desc);
         if (!next) return nullptr;
-        if (field_color_input) memlog::del_group(field_color_input);
+        if (field_color_input) at1VkDescriptorSetRelease(field_color_input);
         field_input_view=output;field_color_input=next;
         return next;
     }
@@ -2868,7 +2813,7 @@ struct Gen {
         const auto &z=*depth_owner;
         const std::array views{output,z.integer};
         if (ordered_feedback && ordered_feedback_views==views) return ordered_feedback;
-        if (ordered_feedback) memlog::del_group(std::exchange(ordered_feedback,nullptr));
+        if (ordered_feedback) at1VkDescriptorSetRelease(std::exchange(ordered_feedback,nullptr));
         const auto usage=g_gpu.map_ordered_local ? At1VkTextureUsage_InputAttachment : At1VkTextureUsage_StorageBinding;
         if (at1VkTextureGetFormat(output)!=At1VkTextureFormat_RGBA8Unorm ||
             at1VkTextureGetFormat(z.integer)!=At1VkTextureFormat_R32Uint ||
@@ -2879,18 +2824,18 @@ struct Gen {
         auto group=AT1_VK_DESCRIPTOR_SET_DESCRIPTOR_INIT;
         group.layout=g_gpu.map_ordered_target_layout;
         group.entryCount=std::size(entries); group.entries=entries;
-        ordered_feedback=memlog::new_group(g_gpu.ctx->device,&group);
+        ordered_feedback=at1VkDeviceCreateDescriptorSet(g_gpu.ctx->device,&group);
         ordered_feedback_views=views;
         return ordered_feedback;
     }
     void release_source_snapshot() {
-        if (source_snapshot) memlog::del_texture(std::exchange(source_snapshot,nullptr));
+        if (source_snapshot) at1VkTextureRelease(std::exchange(source_snapshot,nullptr));
         g_scene_shadow_bytes-=std::exchange(source_snapshot_bytes,0);
     }
     ~Gen() {
         discard_deferred();
-        if (field_color_input) memlog::del_group(field_color_input);
-        if (ordered_feedback) memlog::del_group(ordered_feedback);
+        if (field_color_input) at1VkDescriptorSetRelease(field_color_input);
+        if (ordered_feedback) at1VkDescriptorSetRelease(ordered_feedback);
         release_source_snapshot();
     }
 };
@@ -3201,13 +3146,13 @@ struct SceneWork {
         std::uint32_t width{},height{};
         SceneShadow color,depth,frozen,qmap_raster;
         At1VkDescriptorSet qmap_input{};
-        ~ReplayFeedback() {if(qmap_input)memlog::del_group(qmap_input);}
+        ~ReplayFeedback() {if(qmap_input)at1VkDescriptorSetRelease(qmap_input);}
         At1VkTexture raster_input() {
             if (!qmap_raster.texture) {
                 auto d=AT1_VK_TEXTURE_DESCRIPTOR_INIT;
                 d.size={width,height,1};d.format=At1VkTextureFormat_R32Uint;
                 d.usage=At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_InputAttachment|At1VkTextureUsage_StorageBinding;
-                qmap_raster.texture=memlog::new_texture(g_gpu.ctx->device,&d);
+                qmap_raster.texture=at1VkDeviceCreateTexture(g_gpu.ctx->device,&d);
             }
             return qmap_raster.texture;
         }
@@ -4245,7 +4190,7 @@ void make_depth(Gen &g,bool working_float=true,std::uint64_t trace_source=0) {
     if (working_float) {
         const hitch_history::Scope allocate(trace_source ? "display-bank-allocate-float-depth" : nullptr,
                                            "graphics",trace_source,g.w,g.h,std::chrono::microseconds(250));
-        owner->texture = memlog::new_texture(g_gpu.ctx->device,&td);
+        owner->texture = at1VkDeviceCreateTexture(g_gpu.ctx->device,&td);
     }
     g.depth = owner->texture;
     g.depth_owner = std::move(owner);
@@ -4257,7 +4202,7 @@ void make_depth(Gen &g,bool working_float=true,std::uint64_t trace_source=0) {
     {
         const hitch_history::Scope allocate(trace_source ? "display-bank-allocate-integer-depth" : nullptr,
                                            "graphics",trace_source,g.w,g.h,std::chrono::microseconds(250));
-        exact.integer = memlog::new_texture(g_gpu.ctx->device,&td);
+        exact.integer = at1VkDeviceCreateTexture(g_gpu.ctx->device,&td);
     }
 
 }
@@ -4314,8 +4259,8 @@ std::unique_ptr<Gen> make_gen(int w, int h, std::uint32_t logical_w = 0, std::ui
         if (!g->color) {
             const hitch_history::Scope allocate(trace_source ? "display-bank-allocate-color" : nullptr,
                                                "graphics",trace_source,w,h,std::chrono::microseconds(250));
-            if(auto texture=memlog::new_texture(c.device,&td)) {
-                g->color_storage=SceneColorStorage(texture,memlog::del_texture);
+            if(auto texture=at1VkDeviceCreateTexture(c.device,&td)) {
+                g->color_storage=SceneColorStorage(texture,at1VkTextureRelease);
                 g->color=g->color_storage.get();
             }
         }
@@ -4387,7 +4332,7 @@ bool create_shadow(SceneShadow &shadow,int width,int height) {
     td.format = At1VkTextureFormat_RGBA8Unorm;
     td.usage = At1VkTextureUsage_TextureBinding | At1VkTextureUsage_CopyDst;
     td.sceneSnapshot = 1;
-    shadow.texture = memlog::new_texture(g_gpu.ctx->device, &td);
+    shadow.texture = at1VkDeviceCreateTexture(g_gpu.ctx->device, &td);
     return shadow.texture != nullptr;
 }
 
@@ -4477,7 +4422,7 @@ void make_source_snapshot(Gen &g) {
     td.size={static_cast<std::uint32_t>(g.w),static_cast<std::uint32_t>(g.h),1};
     td.mipLevelCount=1;td.format=At1VkTextureFormat_RGBA8Unorm;
     td.usage=At1VkTextureUsage_TextureBinding|At1VkTextureUsage_CopyDst;
-    g.source_snapshot=memlog::new_texture(g_gpu.ctx->device,&td);
+    g.source_snapshot=at1VkDeviceCreateTexture(g_gpu.ctx->device,&td);
     if(g.source_snapshot) {
         const auto bytes=std::uint64_t(g.w)*g.h*4;
         g_scene_shadow_bytes+=bytes;g.source_snapshot_bytes+=bytes;
@@ -5105,7 +5050,7 @@ static bool init_scene(Context &ctx) {
         entry.binding=12;entry.buffer=g_gpu.world_indirect_commands;entry.size=world_indirect_storage_bytes;
         auto group=AT1_VK_DESCRIPTOR_SET_DESCRIPTOR_INIT;
         group.layout=g_gpu.world_indirect_output;group.entryCount=1;group.entries=&entry;
-        g_gpu.world_indirect_output_group=memlog::new_group(ctx.device,&group);
+        g_gpu.world_indirect_output_group=at1VkDeviceCreateDescriptorSet(ctx.device,&group);
         if (!g_gpu.world_indirect_output_group) return false;
     }
     {
@@ -5125,18 +5070,18 @@ static bool init_scene(Context &ctx) {
     td.mipLevelCount = 1;
     td.format = At1VkTextureFormat_RGBA8Unorm;
     td.usage = At1VkTextureUsage_TextureBinding | At1VkTextureUsage_StorageBinding;
-    LV.dummy_tex = memlog::new_texture(ctx.device, &td);
+    LV.dummy_tex = at1VkDeviceCreateTexture(ctx.device, &td);
     td.format = At1VkTextureFormat_R32Uint;
     td.usage = At1VkTextureUsage_TextureBinding;
-    LV.dummy_depth = memlog::new_texture(ctx.device, &td);
+    LV.dummy_depth = at1VkDeviceCreateTexture(ctx.device, &td);
     if (!(LV.dummy_buf && LV.dummy_tex && LV.dummy_depth)) return SC.on = false;
 
     return SC.on = true;
 }
 
 
-static void prepare_map_ordered_pipeline(Context &ctx) {
-    const bool local=!at1VkDeviceHasOrderedFragmentInterlock(ctx.device);
+static void prepare_map_inputs(Context &ctx,FixedRasterInputs &inputs) {
+    const bool local=!inputs.ordered;
     if (local && !g_gpu.covered_field_pl) return;
     auto color=AT1_VK_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT;
     color.visibility=At1VkShaderStage_Fragment;
@@ -5153,104 +5098,104 @@ static void prepare_map_ordered_pipeline(Context &ctx) {
     auto layout_desc=AT1_VK_PIPELINE_LAYOUT_DESCRIPTOR_INIT;layout_desc.pushConstantBytes=AT1_VK_RASTER_PARAMETER_WORDS*sizeof(std::uint32_t);
     layout_desc.descriptorSetLayoutCount=std::size(groups);
     layout_desc.descriptorSetLayouts=groups;
-    const auto layout=at1VkDeviceCreatePipelineLayout(ctx.device,&layout_desc);
-    const auto label=sv("native HiP ordered feedback");
-    const auto entry=sv(local ? "fs_map_local" : "fs_map_ordered");
-    const auto module=layout ? (local ? g_gpu.map_local_module :
-        at1VkLoadShaderProgram(ctx.device,At1VkShaderProgram_RasterMapOrdered)) : nullptr;
-    if (module) {
-        auto attribute=AT1_VK_VERTEX_ATTRIBUTE_INIT;
-        attribute.format=At1VkTextureFormat_R32Uint;
-        auto vertex=AT1_VK_VERTEX_BUFFER_LAYOUT_INIT;
-        vertex.arrayStride=sizeof(std::uint32_t);
-        vertex.stepMode=At1VkVertexStepMode_Vertex;
-        vertex.attributeCount=1;
-        vertex.attributes=&attribute;
-        auto fragment=AT1_VK_FRAGMENT_STATE_INIT;
-        fragment.module=module;
-        fragment.entryPoint=entry;
-        std::array colors{AT1_VK_COLOR_TARGET_STATE_INIT,AT1_VK_COLOR_TARGET_STATE_INIT};
-        if (local) {
-            colors[0].format=At1VkTextureFormat_RGBA8Unorm;
-            colors[0].writeMask=15;
-            colors[1].format=At1VkTextureFormat_R32Uint;
-            colors[1].writeMask=1;
-            fragment.targetCount=colors.size();fragment.targets=colors.data();
-        }
-        auto z=AT1_VK_DEPTH_STENCIL_STATE_INIT;
-        z.format=At1VkTextureFormat_Depth32Float;
-        z.depthWriteEnabled=AT1_VK_TRUE;
-        z.depthCompare=At1VkCompareFunction_Always;
-        auto desc=AT1_VK_RENDER_PIPELINE_DESCRIPTOR_INIT;
-        desc.label=label;
-        desc.layout=layout;
-        desc.vertex.module=g_gpu.raster_utility_module;
-        desc.vertex.bufferCount=1;
-        desc.vertex.buffers=&vertex;
-        desc.primitive.topology=At1VkPrimitiveTopology_TriangleList;
-        desc.primitive.cullMode=At1VkCullMode_None;
-        desc.primitive.frontFace=At1VkFrontFace_CCW;
-        desc.depthStencil=&z;
-        desc.fragment=&fragment;
-        RasterParameters parameters{};parameters[3]=5;parameters[15]=unsigned(WorldPath::model);
-        for (unsigned unlit=0;unlit<2;++unlit) {
-            // Ordered map admission requires an ordinary three-vertex mesh
-            // and one instance. Both entries retain the source HiP program.
-            desc.vertex.entryPoint=sv(unlit ? "vs_world_unlit_model" : "vs_world_map_model");
-            fragment.entryPoint=entry;
-            auto &pipeline=unlit ? g_gpu.unlit_ordered_pipeline : g_gpu.map_ordered_pipeline;
-            pipeline=raster_material(desc,parameters,PipelineUse::Program);
-            if (local) {
-                fragment.entryPoint=sv("fs_map_local_stock");
-                auto &stock=unlit ? g_gpu.unlit_ordered_stock : g_gpu.map_ordered_stock;
-                stock=raster_material(desc,parameters,PipelineUse::Program);
-                if (unlit) {
-                    fragment.entryPoint=sv("fs_map_local_repeat_over");
-                    g_gpu.unlit_ordered_repeat_over=raster_material(desc,parameters,PipelineUse::Program);
-                }
-            }
-        }
-        const auto field_module=g_gpu.covered_field_pl ? at1VkLoadShaderProgram(ctx.device,At1VkShaderProgram_FieldSignedColor) : nullptr;
-        if (field_module) {
-            // The color input belongs to set 2; Field keeps its resident camera in set 1.
-            colors[0].format=At1VkTextureFormat_RGBA8Unorm;colors[0].writeMask=7;
-            fragment.targetCount=1;fragment.targets=colors.data();
-            fragment.module=field_module;fragment.entryPoint=sv("fs_field_signed_color");
-            z.depthWriteEnabled=AT1_VK_FALSE;z.depthCompare=At1VkCompareFunction_GreaterEqual;
-            parameters[6]=std::bit_cast<std::uint32_t>(g_round);parameters[9]=1;
-            parameters[15]=unsigned(WorldPath::field);
-            desc.layout=g_gpu.covered_field_pl;desc.vertex.entryPoint=sv("vs_world");
-            g_gpu.field_ordered_read_only=raster_material(desc,parameters,PipelineUse::Program);
-            at1VkShaderModuleRelease(field_module);
-        }
-        if (!local) at1VkShaderModuleRelease(module);
-    }
-    if (layout) at1VkPipelineLayoutRelease(layout);
-    if (!g_gpu.map_ordered_pipeline) {
+    inputs.map_layout=at1VkDeviceCreatePipelineLayout(ctx.device,&layout_desc);
+    inputs.map_shader=local ? g_gpu.map_local_module : inputs.ordered;
+    if (!inputs.map_layout || !inputs.map_shader) {
         at1VkDescriptorSetLayoutRelease(target);
         return;
     }
     g_gpu.map_ordered_target_layout=target;
     g_gpu.map_ordered_local=local;
+    if (g_gpu.covered_field_pl)
+        inputs.signed_color=at1VkLoadShaderProgram(ctx.device,At1VkShaderProgram_FieldSignedColor);
+}
+
+static void map_materials(const FixedRasterInputs &inputs, PipelineUse use) {
+    if (!g_gpu.map_ordered_target_layout) return;
+    const bool local=g_gpu.map_ordered_local;
+    const auto label=sv("native HiP ordered feedback");
+    const auto entry=sv(local ? "fs_map_local" : "fs_map_ordered");
+    auto attribute=AT1_VK_VERTEX_ATTRIBUTE_INIT;
+    attribute.format=At1VkTextureFormat_R32Uint;
+    auto vertex=AT1_VK_VERTEX_BUFFER_LAYOUT_INIT;
+    vertex.arrayStride=sizeof(std::uint32_t);
+    vertex.stepMode=At1VkVertexStepMode_Vertex;
+    vertex.attributeCount=1;
+    vertex.attributes=&attribute;
+    auto fragment=AT1_VK_FRAGMENT_STATE_INIT;
+    fragment.module=inputs.map_shader;
+    fragment.entryPoint=entry;
+    std::array colors{AT1_VK_COLOR_TARGET_STATE_INIT,AT1_VK_COLOR_TARGET_STATE_INIT};
+    if (local) {
+        colors[0].format=At1VkTextureFormat_RGBA8Unorm;
+        colors[0].writeMask=15;
+        colors[1].format=At1VkTextureFormat_R32Uint;
+        colors[1].writeMask=1;
+        fragment.targetCount=colors.size();fragment.targets=colors.data();
+    }
+    auto z=AT1_VK_DEPTH_STENCIL_STATE_INIT;
+    z.format=At1VkTextureFormat_Depth32Float;
+    z.depthWriteEnabled=AT1_VK_TRUE;
+    z.depthCompare=At1VkCompareFunction_Always;
+    auto desc=AT1_VK_RENDER_PIPELINE_DESCRIPTOR_INIT;
+    desc.label=label;
+    desc.layout=inputs.map_layout;
+    desc.vertex.module=g_gpu.raster_utility_module;
+    desc.vertex.bufferCount=1;
+    desc.vertex.buffers=&vertex;
+    desc.primitive.topology=At1VkPrimitiveTopology_TriangleList;
+    desc.primitive.cullMode=At1VkCullMode_None;
+    desc.primitive.frontFace=At1VkFrontFace_CCW;
+    desc.depthStencil=&z;
+    desc.fragment=&fragment;
+    RasterParameters parameters{};parameters[3]=5;parameters[15]=unsigned(WorldPath::model);
+    for (unsigned unlit=0;unlit<2;++unlit) {
+        // Ordered map admission requires an ordinary three-vertex mesh
+        // and one instance. Both entries retain the source HiP program.
+        desc.vertex.entryPoint=sv(unlit ? "vs_world_unlit_model" : "vs_world_map_model");
+        fragment.entryPoint=entry;
+        auto &pipeline=unlit ? g_gpu.unlit_ordered_pipeline : g_gpu.map_ordered_pipeline;
+        pipeline=raster_material(desc,parameters,use);
+        if (local) {
+            fragment.entryPoint=sv("fs_map_local_stock");
+            auto &stock=unlit ? g_gpu.unlit_ordered_stock : g_gpu.map_ordered_stock;
+            stock=raster_material(desc,parameters,use);
+            if (unlit) {
+                fragment.entryPoint=sv("fs_map_local_repeat_over");
+                g_gpu.unlit_ordered_repeat_over=raster_material(desc,parameters,use);
+            }
+        }
+    }
+    if (inputs.signed_color) {
+        // The color input belongs to set 2; Field keeps its resident camera in set 1.
+        colors[0].format=At1VkTextureFormat_RGBA8Unorm;colors[0].writeMask=7;
+        fragment.targetCount=1;fragment.targets=colors.data();
+        fragment.module=inputs.signed_color;fragment.entryPoint=sv("fs_field_signed_color");
+        z.depthWriteEnabled=AT1_VK_FALSE;z.depthCompare=At1VkCompareFunction_GreaterEqual;
+        parameters[6]=std::bit_cast<std::uint32_t>(g_round);parameters[9]=1;
+        parameters[15]=unsigned(WorldPath::field);
+        desc.layout=g_gpu.covered_field_pl;desc.vertex.entryPoint=sv("vs_world");
+        g_gpu.field_ordered_read_only=raster_material(desc,parameters,use);
+    }
 }
 
 bool scene_init(Context &ctx) {
     live::world_uv_releases.reopen();
     if (!init_scene(ctx)) return false;
     live::surface_resampler.prepare(ctx.device);
-    // Every shader/attachment program exists before source publication.
+    FixedRasterInputs fixed;
+    if (!prepare_field_inputs(fixed)) return false;
+    prepare_map_inputs(ctx,fixed);
+    // Field and ordered-map programs used to occupy a serial tail after
+    // the compiler lanes had joined. Submit their signatures to those same
+    // bounded lanes, then publish only cheap immutable material instances.
+    field_materials(fixed,PipelineUse::Collect);
+    map_materials(fixed,PipelineUse::Collect);
     prepare_scene_pipelines();
     prepare_native_scene_pipelines();
     compile_raster_programs();
-    prepare_map_ordered_pipeline(ctx);
-    {
-        // Screen effects retain their ordered destination fold. Prepare
-        // its fixed variants on the device owner without recording work.
-        const auto start=std::chrono::steady_clock::now();
-        if(!prepare_field_pipelines())return false;
-        std::fprintf(stderr,"[hw-field-startup] ms=%.3f\n",
-            std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count());
-    }
+    field_materials(fixed,PipelineUse::Draw);
+    map_materials(fixed,PipelineUse::Draw);
     return true;
 }
 
@@ -5490,7 +5435,7 @@ LOp *scene_canvas_op(Gen &original,std::uint32_t x0,std::uint32_t y0,std::uint32
     desc.layout = g_gpu.scene_canvas_layout;
     desc.entryCount = 1;
     desc.entries = &color;
-    const auto group = memlog::new_group(ctx.device, &desc);
+    const auto group = at1VkDeviceCreateDescriptorSet(ctx.device, &desc);
     if (!group) return nullptr;
 
     auto &op = push_op(LOp::SceneCanvas, &g);
@@ -5549,13 +5494,13 @@ std::shared_ptr<HeldCanvasInk> canvas_ink(unsigned width,unsigned height,std::ui
     desc.format=At1VkTextureFormat_RGBA8Unorm;
     desc.usage=At1VkTextureUsage_TextureBinding|At1VkTextureUsage_StorageBinding;
     auto &ctx=LV.ctx;
-    next->texture=memlog::new_texture(ctx.device,&desc);
+    next->texture=at1VkDeviceCreateTexture(ctx.device,&desc);
     if (next->texture) {
         At1VkDescriptorSetEntry entries[]{AT1_VK_DESCRIPTOR_SET_ENTRY_INIT};
         entries[0].textureView=next->texture;
         auto binding=AT1_VK_DESCRIPTOR_SET_DESCRIPTOR_INIT;
         binding.layout=g_gpu.canvas_capture_layout;binding.entryCount=std::size(entries);binding.entries=entries;
-        next->capture=memlog::new_group(ctx.device,&binding);
+        next->capture=at1VkDeviceCreateDescriptorSet(ctx.device,&binding);
     }
     if (!next->capture) throw std::runtime_error("cannot allocate native canvas storage");
     *available={next,false};
@@ -6219,7 +6164,7 @@ live::SceneBuffer resident_buffer(std::span<const T> bytes,At1VkBufferUsage usag
     desc.label=sv(label);
     desc.size=std::max<std::size_t>(16,bytes.size_bytes());
     desc.usage=usage; desc.memory=At1VkMemory_Upload;
-    auto buffer=live::SceneBuffer(memlog::new_buffer(live::LV.ctx.device,&desc),memlog::del_buffer);
+    auto buffer=live::SceneBuffer(at1VkDeviceCreateBuffer(live::LV.ctx.device,&desc),at1VkBufferRelease);
     if (!buffer) throw std::runtime_error("Cannot allocate resident world resource");
     auto *mapped=at1VkBufferHostPointer(buffer.get());
     if (!mapped) throw std::runtime_error("Cannot initialize resident world resource");
@@ -6523,9 +6468,9 @@ const live::WorldCameraLease *world_camera_parameters(const scene_source::Camera
         entry.binding=2;entry.buffer=slice.buffer;entry.size=sizeof(state);
         auto desc=AT1_VK_DESCRIPTOR_SET_DESCRIPTOR_INIT;
         desc.layout=g_gpu.world_camera_layout;desc.entryCount=1;desc.entries=&entry;
-        const auto binding=memlog::new_group(g_gpu.ctx->device,&desc);
+        const auto binding=at1VkDeviceCreateDescriptorSet(g_gpu.ctx->device,&desc);
         if(!binding)return nullptr;
-        group={binding,memlog::del_group};
+        group={binding,at1VkDescriptorSetRelease};
     }
     const auto slot=next_world_camera;
     auto &lease=world_camera_leases[slot];
@@ -8708,7 +8653,7 @@ static void ensure_source_raster_upload() {
     Context &c = *g_gpu.ctx;
     const auto grow = [&](At1VkBuffer &buf, std::uint64_t &cap, std::uint64_t need, At1VkBufferUsage usage) {
         if (need <= cap && buf) return false;
-        if (buf) memlog::del_buffer(buf);
+        if (buf) at1VkBufferRelease(buf);
         cap = std::max<std::uint64_t>(std::max<std::uint64_t>(cap * 2, 1u << 16), need);
         buf = make_buffer(c, cap, usage);
         return true;
@@ -8744,7 +8689,7 @@ static void ensure_source_raster_upload() {
     const std::uint64_t sb=LV.setups.size()*sizeof(std::uint32_t);
     const bool changed=grow(LV.sbuf,LV.scap,sb,At1VkBufferUsage_Storage | At1VkBufferUsage_Uniform | At1VkBufferUsage_CopyDst);
     if (changed) ++LV.render_gen;
-    if (g_memlog) memlog::S.upload_bytes += vb + sb, memlog::S.sub_upload += vb + sb;
+    if (g_memlog) memlog::interval.upload_bytes += vb + sb, memlog::interval.sub_upload += vb + sb;
     if (vb) at1VkUploadBuffer(c.device,LV.vbuf,0,LV.vertices.data(),vb);
     if (sb) at1VkUploadBuffer(c.device,LV.sbuf,0,LV.setups.data(),sb);
 }
@@ -8781,7 +8726,7 @@ struct FieldBatch {
     At1VkTexture input_color{},input_depth{},input_raster{};
     bool bind_live(At1VkTexture color,At1VkTexture depth,At1VkTexture raster) {
         if (live_inputs && color==input_color && depth==input_depth && raster==input_raster) return true;
-        if (live_inputs) memlog::del_group(std::exchange(live_inputs,nullptr));
+        if (live_inputs) at1VkDescriptorSetRelease(std::exchange(live_inputs,nullptr));
         live_inputs=create_field_inputs(color,depth,raster);
         input_color=color; input_depth=depth;input_raster=raster;
         return live_inputs!=nullptr;
@@ -8789,7 +8734,7 @@ struct FieldBatch {
     void reset() {
         metadata.reset(); first=nullptr; bounds={}; sample_count=0;
     }
-    ~FieldBatch() { reset(); if (live_inputs) memlog::del_group(live_inputs); }
+    ~FieldBatch() { reset(); if (live_inputs) at1VkDescriptorSetRelease(live_inputs); }
 };
 
 
@@ -9012,7 +8957,7 @@ class SceneBindings {
 public:
     SceneBindings() = default;
     SceneBindings(const SceneBindings &) = delete;
-    ~SceneBindings() { for (auto &entry:entries_) if (entry.group) memlog::del_group(entry.group); }
+    ~SceneBindings() { for (auto &entry:entries_) if (entry.group) at1VkDescriptorSetRelease(entry.group); }
 
     template<class Create>
     At1VkDescriptorSet get(const SceneBindingKey &key, Create create, bool &hit) {
@@ -9031,7 +8976,7 @@ public:
         const auto group=create();
         if (!group) return nullptr;
         auto &entry=entries_[victim];
-        if (entry.group) memlog::del_group(std::exchange(entry.group,nullptr));
+        if (entry.group) at1VkDescriptorSetRelease(std::exchange(entry.group,nullptr));
         entry={key,group,0};
         return use(victim);
     }
@@ -9073,7 +9018,7 @@ public:
     void clear() {
         if(!recent_)return;
         for(auto &entry:entries_) {
-            if(entry.group)memlog::del_group(entry.group);
+            if(entry.group)at1VkDescriptorSetRelease(entry.group);
             entry={};
         }
         recent_=nullptr;serial_=0;has_surface_inputs_=false;
@@ -9081,7 +9026,7 @@ public:
     void release_surface_inputs(At1VkTexture unused_depth) {
         if(!std::exchange(has_surface_inputs_,false))return;
         for(auto &entry:entries_) if(entry.group && entry.key.depth!=unused_depth) {
-            memlog::del_group(entry.group);
+            at1VkDescriptorSetRelease(entry.group);
             entry={};
         }
     }
@@ -9090,7 +9035,7 @@ public:
     }
     void release_texture(const DecodedTexture *texture) {
         for(auto &entry:entries_) if(entry.texture.get()==texture) {
-            memlog::del_group(entry.group);
+            at1VkDescriptorSetRelease(entry.group);
             entry={};
         }
     }
@@ -9117,7 +9062,7 @@ public:
         // release its group twice on a later clear.
         const auto group=create();
         if(!group)return nullptr;
-        if(victim->group)memlog::del_group(victim->group);
+        if(victim->group)at1VkDescriptorSetRelease(victim->group);
         *victim={key,texture,group,0};
         has_surface_inputs_|=surface_input;
         return use(*victim);
@@ -9186,7 +9131,7 @@ At1VkDescriptorSet ordered_rigid_pose(const NativeBufferSlice &pose,SceneBinding
         entries[2].binding=5;entries[2].buffer=LV.dummy_buf;entries[2].size=16;
         auto desc=AT1_VK_DESCRIPTOR_SET_DESCRIPTOR_INIT;
         desc.layout=g_gpu.world_indirect_input;desc.entryCount=entries.size();desc.entries=entries.data();
-        return memlog::new_group(LV.ctx.device,&desc);
+        return at1VkDeviceCreateDescriptorSet(LV.ctx.device,&desc);
     },hit);
 }
 
@@ -9209,7 +9154,7 @@ At1VkDescriptorSet create_scene_material_group(const SceneBindingKey &key) {
     auto desc=AT1_VK_DESCRIPTOR_SET_DESCRIPTOR_INIT;
     desc.layout=key.world ? g_gpu.world_layout : g_gpu.render_layout;
     desc.entryCount=key.world ? 11u : 8u; desc.entries=entries;
-    return memlog::new_group(g_gpu.ctx->device,&desc);
+    return at1VkDeviceCreateDescriptorSet(g_gpu.ctx->device,&desc);
 }
 
 At1VkDescriptorSet create_fork_alpha_group(std::uint64_t view_offset,At1VkTexture retained) {
@@ -9223,7 +9168,7 @@ At1VkDescriptorSet create_fork_alpha_group(std::uint64_t view_offset,At1VkTextur
     auto desc=AT1_VK_DESCRIPTOR_SET_DESCRIPTOR_INIT;
     desc.layout=g_gpu.fork_alpha_layout;
     desc.entryCount=std::size(entries);desc.entries=entries;
-    return memlog::new_group(g_gpu.ctx->device,&desc);
+    return at1VkDeviceCreateDescriptorSet(g_gpu.ctx->device,&desc);
 }
 
 WorldParameters own_world_uv_slice(NativeBufferSlice slice) {
@@ -9308,7 +9253,7 @@ std::shared_ptr<WorldUvResident> materialize_world_uv(At1VkEncoder encoder,
         entries[3].buffer=input.uv_left;entries[4].buffer=input.uv_right;
         auto descriptor=AT1_VK_DESCRIPTOR_SET_DESCRIPTOR_INIT;descriptor.layout=g_gpu.world_uv_inputs;
         descriptor.entryCount=entries.size();descriptor.entries=entries.data();
-        return memlog::new_group(LV.ctx.device,&descriptor);
+        return at1VkDeviceCreateDescriptorSet(LV.ctx.device,&descriptor);
     },hit);
     if(!world_uv_output_bindings)world_uv_output_bindings=std::make_unique<SceneBindings>();
     SceneBindingKey output{};output.arena=result->value.slice.buffer;output.view=operation.buffer;
@@ -9318,7 +9263,7 @@ std::shared_ptr<WorldUvResident> materialize_world_uv(At1VkEncoder encoder,
         entries[1].binding=1;entries[1].buffer=output.view;entries[1].size=16;
         auto descriptor=AT1_VK_DESCRIPTOR_SET_DESCRIPTOR_INIT;descriptor.layout=g_gpu.world_uv_outputs;
         descriptor.entryCount=2;descriptor.entries=entries;
-        return memlog::new_group(LV.ctx.device,&descriptor);
+        return at1VkDeviceCreateDescriptorSet(LV.ctx.device,&descriptor);
     },hit);
     At1VkComputeDispatch dispatch{};
     dispatch.pipeline=g_gpu.world_uv_pipeline;
@@ -10280,7 +10225,7 @@ class ReplayParameterSlab {
 
         auto desc=AT1_VK_BUFFER_DESCRIPTOR_INIT;
         desc.label=sv(label_);desc.size=capacity_;desc.usage=usage_;desc.memory=At1VkMemory_Upload;
-        SceneBuffer page(memlog::new_buffer(device_,&desc),memlog::del_buffer);
+        SceneBuffer page(at1VkDeviceCreateBuffer(device_,&desc),at1VkBufferRelease);
         if (!page || !reserve(page.get()))
             throw std::runtime_error("Cannot reserve a new Vulkan replay upload page");
         // The native reservation already owns this buffer. Retain only the
@@ -10736,7 +10681,7 @@ class SceneRenderPass {
         NativeBufferSlice authored_commands;
         bool owns_spill{},needs_culling{};
         ~PreparedIndirect() {
-            if (owns_spill) memlog::del_group(input);
+            if (owns_spill) at1VkDescriptorSetRelease(input);
             else if (input) at1VkDescriptorSetRelease(input);
         }
     };
@@ -10809,7 +10754,7 @@ class SceneRenderPass {
             entries[2].binding=5;entries[2].buffer=key.program;entries[2].size=AT1_VK_WHOLE_SIZE;
             auto desc=AT1_VK_DESCRIPTOR_SET_DESCRIPTOR_INIT;
             desc.layout=g_gpu.world_indirect_input;desc.entryCount=entries.size();desc.entries=entries.data();
-            return memlog::new_group(LV.ctx.device,&desc);
+            return at1VkDeviceCreateDescriptorSet(LV.ctx.device,&desc);
         };
         // A spill page belongs only to this recording. Keep persistent entries
         // for reusable roster pages and pin each selected set until submission.
@@ -11471,7 +11416,7 @@ At1VkDescriptorSet covered_depth_input(At1VkTexture texture,At1VkDescriptorSet &
         entry.binding=6;entry.textureView=texture;
         auto desc=AT1_VK_DESCRIPTOR_SET_DESCRIPTOR_INIT;
         desc.layout=g_gpu.local_color_layout;desc.entryCount=1;desc.entries=&entry;
-        input=memlog::new_group(LV.ctx.device,&desc);
+        input=at1VkDeviceCreateDescriptorSet(LV.ctx.device,&desc);
     }
     return input;
 }
@@ -13330,7 +13275,7 @@ static bool replay_held_canvas(At1VkEncoder encoder,At1VkTexture color,const Hel
     entries[2].binding=10;
     auto desc=AT1_VK_DESCRIPTOR_SET_DESCRIPTOR_INIT;
     desc.layout=g_gpu.canvas_replay_layout;desc.entryCount=std::size(entries);desc.entries=entries;
-    const auto release=[](At1VkDescriptorSet group) { memlog::del_group(group); };
+    const auto release=[](At1VkDescriptorSet group) { at1VkDescriptorSetRelease(group); };
     using Group=std::unique_ptr<std::remove_pointer_t<At1VkDescriptorSet>,decltype(release)>;
     constexpr auto capacity=scene_snapshot_batch::DisjointRects::capacity;
     std::array<Group,capacity> groups{};
@@ -13340,7 +13285,7 @@ static bool replay_held_canvas(At1VkEncoder encoder,At1VkTexture color,const Hel
         canvas_replay_params.upload(LV.ctx.device,{region.x,region.y,region.w,region.h,
             region.x-bounds.x,region.y-bounds.y,ink.preserve_alpha,0}).bind(entries[2]);
         auto &group=groups[count];
-        group.reset(memlog::new_group(LV.ctx.device,&desc));
+        group.reset(at1VkDeviceCreateDescriptorSet(LV.ctx.device,&desc));
         if (!group) return false;
         auto &dispatch=dispatches[count++];
         dispatch={};
@@ -14061,7 +14006,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             auto desc=AT1_VK_DESCRIPTOR_SET_DESCRIPTOR_INIT;
             desc.layout=g_gpu.field_layout;desc.entryCount=std::size(entries);desc.entries=entries;
             ++binding_creates;
-            group={memlog::new_group(device,&desc),memlog::del_group};
+            group={at1VkDeviceCreateDescriptorSet(device,&desc),at1VkDescriptorSetRelease};
         }
         field_binding=group.get();
         return field_binding!=nullptr;
@@ -14076,15 +14021,15 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
     bool local_scope=false;
     const auto finish_pass=[&] { end_pass(rp); commands.reset();local_scope=false; };
     const bool color_readable=g_gpu.local_color_pl && (at1VkTextureGetUsage(actual.color)&At1VkTextureUsage_InputAttachment);
-    std::unique_ptr<std::remove_pointer_t<At1VkDescriptorSet>,decltype(&memlog::del_group)>
-        local_binding(nullptr,&memlog::del_group);
+    std::unique_ptr<std::remove_pointer_t<At1VkDescriptorSet>,decltype(&at1VkDescriptorSetRelease)>
+        local_binding(nullptr,&at1VkDescriptorSetRelease);
     const auto bind_local=[&]{
         if (!local_binding) {
             auto entry=AT1_VK_DESCRIPTOR_SET_ENTRY_INIT;
             entry.binding=6;entry.textureView=actual.color;
             auto desc=AT1_VK_DESCRIPTOR_SET_DESCRIPTOR_INIT;
             desc.layout=g_gpu.local_color_layout;desc.entryCount=1;desc.entries=&entry;
-            local_binding.reset(memlog::new_group(device,&desc));
+            local_binding.reset(at1VkDeviceCreateDescriptorSet(device,&desc));
         }
         return local_binding.get();
     };
@@ -14525,7 +14470,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             const auto raster_input=raster_depth ? actual.depth : LV.dummy_tex;
             auto &inputs=bindings.field_inputs;
             if(!inputs || bindings.color!=actual.color || bindings.depth!=replay_depth.integer || bindings.field_raster!=raster_input) {
-                inputs={create_field_inputs(actual.color,replay_depth.integer,raster_input),memlog::del_group};
+                inputs={create_field_inputs(actual.color,replay_depth.integer,raster_input),at1VkDescriptorSetRelease};
                 bindings.color=actual.color;
                 bindings.depth=replay_depth.integer;
                 bindings.field_raster=raster_input;
@@ -15152,8 +15097,8 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
     SceneBindings bindings;
     // The proven writer is the next color operation within this encode.
     // Hold its group until then, even if an intervening operation aborts.
-    std::unique_ptr<std::remove_pointer_t<At1VkDescriptorSet>,decltype(&memlog::del_group)>
-        fork_alpha_group(nullptr,&memlog::del_group);
+    std::unique_ptr<std::remove_pointer_t<At1VkDescriptorSet>,decltype(&at1VkDescriptorSetRelease)>
+        fork_alpha_group(nullptr,&at1VkDescriptorSetRelease);
     auto &source_bindings=source_scene_bindings();
     source_bindings.begin_source(LV.render_gen);
     const auto prepare_raster=[&] {
@@ -16091,7 +16036,7 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                 std::shared_ptr<DecodedTexture> motion_texture;
                 bool owned{},retained{};
                 ~DrawItem() {
-                    if (owned) memlog::del_group(group);
+                    if (owned) at1VkDescriptorSetRelease(group);
                     else if (retained) at1VkDescriptorSetRelease(group);
                 }
             };
@@ -16526,7 +16471,7 @@ void scene_submitted() {
     scene_party.closed=false;
     for (const auto &op : LV.ops) {
         if (op.kind != LOp::SceneCanvas) continue;
-        memlog::del_group(op.canvas_group);
+        at1VkDescriptorSetRelease(op.canvas_group);
     }
     // All recorded SourceCopy/Draw pairs are complete. Scratch is not part
     // of a sealed color lease; keep its allocation even if that Gen retires.
@@ -16612,9 +16557,9 @@ void scene_submitted() {
             retired->depth_owner->checkpoint_z={};
         // Ordered feedback groups pin both images. Commands retain their own
         // references after handoff; spare backing must not retain old groups.
-        if (retired->ordered_feedback) memlog::del_group(std::exchange(retired->ordered_feedback,nullptr));
+        if (retired->ordered_feedback) at1VkDescriptorSetRelease(std::exchange(retired->ordered_feedback,nullptr));
         retired->ordered_feedback_views={};
-        if (retired->field_color_input) memlog::del_group(std::exchange(retired->field_color_input,nullptr));
+        if (retired->field_color_input) at1VkDescriptorSetRelease(std::exchange(retired->field_color_input,nullptr));
         retired->field_input_view=nullptr;
         // A color fork shares the working Z plane. Keep only the detached
         // color backing so each retired color does not consume another Z
@@ -16657,7 +16602,7 @@ void scene_shutdown(bool descriptor_caches_alive) noexcept {
         if (handle) destroy(std::exchange(handle,nullptr));
     };
     for (auto &op:LV.ops) if (op.kind==LOp::SceneCanvas) {
-        release(op.canvas_group,memlog::del_group);
+        release(op.canvas_group,at1VkDescriptorSetRelease);
     }
     LV.ops.clear(); LV.authored.clear(); LV.sealed_colors.clear();
     LV.planned_clears=LV.device_work_end=0;LV.frozen_sources.clear();LV.frozen_frontier=~0u;
@@ -16674,8 +16619,8 @@ void scene_shutdown(bool descriptor_caches_alive) noexcept {
     native_targets.clear();withdrawn_targets.clear();
     registered_display.reset();source_surfaces.clear(); surface_owners.clear(); saved_colors.clear(); saved_depths.clear();
     SC.gen.reset(); SC.selection=nullptr; SC.on=SC.valid=false;
-    for (auto *buffer:{&LV.vbuf,&LV.sbuf,&LV.dummy_buf}) release(*buffer,memlog::del_buffer);
-    for (auto *texture:{&LV.dummy_tex,&LV.dummy_depth}) release(*texture,memlog::del_texture);
+    for (auto *buffer:{&LV.vbuf,&LV.sbuf,&LV.dummy_buf}) release(*buffer,at1VkBufferRelease);
+    for (auto *texture:{&LV.dummy_tex,&LV.dummy_depth}) release(*texture,at1VkTextureRelease);
     native_texture_decoder.reset(); native_depth_sync.reset(); surface_resampler.reset();
     world_geometry_pages.reset(); world_index_streams={}; world_material_buffers.clear(); world_materials.reset();
     world_parameters.reset(); world_models.reset(); field_model_parameters={};
@@ -16686,31 +16631,31 @@ void scene_shutdown(bool descriptor_caches_alive) noexcept {
     world_uv_releases.close();
 
     const auto pipelines=[&](auto &cache) {
-        for (auto &[key,pipeline]:cache) release(pipeline,memlog::del_rpipe);
+        for (auto &[key,pipeline]:cache) release(pipeline,at1VkRenderPipelineRelease);
         cache.clear();
     };
     pipelines(g_gpu.pipelines); pipelines(g_gpu.pc_pipelines);
-    for(auto &program:raster_programs)release(program.pipeline,memlog::del_rpipe);
+    for(auto &program:raster_programs)release(program.pipeline,at1VkRenderPipelineRelease);
     raster_programs.clear();
     for (auto &cache:g_gpu.world_pipelines) pipelines(cache);
-    release(g_gpu.field_gather,memlog::del_rpipe);
-    release(g_gpu.world_feedback_gather,memlog::del_rpipe);
-    release(g_gpu.field_gather_d32,memlog::del_rpipe);
-    release(g_gpu.field_fold_d32,memlog::del_rpipe);
-    release(g_gpu.field_fold,memlog::del_rpipe);
-    release(g_gpu.field_ordered,memlog::del_rpipe);
-    release(g_gpu.map_ordered_pipeline,memlog::del_rpipe);
-    release(g_gpu.unlit_ordered_pipeline,memlog::del_rpipe);
-    release(g_gpu.map_ordered_stock,memlog::del_rpipe);
-    release(g_gpu.field_ordered_read_only,memlog::del_rpipe);
-    release(g_gpu.unlit_ordered_repeat_over,memlog::del_rpipe);
-    release(g_gpu.unlit_ordered_stock,memlog::del_rpipe);
+    release(g_gpu.field_gather,at1VkRenderPipelineRelease);
+    release(g_gpu.world_feedback_gather,at1VkRenderPipelineRelease);
+    release(g_gpu.field_gather_d32,at1VkRenderPipelineRelease);
+    release(g_gpu.field_fold_d32,at1VkRenderPipelineRelease);
+    release(g_gpu.field_fold,at1VkRenderPipelineRelease);
+    release(g_gpu.field_ordered,at1VkRenderPipelineRelease);
+    release(g_gpu.map_ordered_pipeline,at1VkRenderPipelineRelease);
+    release(g_gpu.unlit_ordered_pipeline,at1VkRenderPipelineRelease);
+    release(g_gpu.map_ordered_stock,at1VkRenderPipelineRelease);
+    release(g_gpu.field_ordered_read_only,at1VkRenderPipelineRelease);
+    release(g_gpu.unlit_ordered_repeat_over,at1VkRenderPipelineRelease);
+    release(g_gpu.unlit_ordered_stock,at1VkRenderPipelineRelease);
     for (auto *pipeline:{&g_gpu.world_indirect_compute,&g_gpu.world_indirect_compact,&g_gpu.world_uv_pipeline,
                         &g_gpu.scene_canvas,&g_gpu.canvas_capture,&g_gpu.canvas_replay})
         release(*pipeline,at1VkComputePipelineRelease);
-    release(g_gpu.world_indirect_output_group,memlog::del_group);
+    release(g_gpu.world_indirect_output_group,at1VkDescriptorSetRelease);
     for (auto *buffer:{&g_gpu.world_indirect_commands,&g_gpu.field_samples})
-        release(*buffer,memlog::del_buffer);
+        release(*buffer,at1VkBufferRelease);
     for (auto *layout:{&g_gpu.render_pl,&g_gpu.fork_alpha_pl,&g_gpu.world_pl,&g_gpu.paired_roster_layout,&g_gpu.paired_vertex_layout,&g_gpu.world_indirect_pl,
                       &g_gpu.world_indirect_compute_pl,&g_gpu.world_uv_pl,&g_gpu.field_pl,&g_gpu.world_feedback_pl,&g_gpu.field_fold_pl})
         release(*layout,at1VkPipelineLayoutRelease);
@@ -16737,43 +16682,34 @@ void memlog_report(At1VkDevice device, At1VkSubmissionIndex submitted, std::uint
     const auto completed=at1VkDeviceGetCompletedSubmissionIndex(device);
     const auto inflight=submitted-std::min(submitted,completed);
     if (submitted) {
-        memlog::S.max_inflight=std::max(memlog::S.max_inflight,inflight);
-        memlog::S.max_passes = std::max(memlog::S.max_passes, memlog::S.sub_passes);
-        memlog::S.max_upload = std::max(memlog::S.max_upload, memlog::S.sub_upload);
-        memlog::S.sub_passes = memlog::S.sub_upload = 0;
+        memlog::interval.max_inflight=std::max(memlog::interval.max_inflight,inflight);
+        memlog::interval.max_passes = std::max(memlog::interval.max_passes, memlog::interval.sub_passes);
+        memlog::interval.max_upload = std::max(memlog::interval.max_upload, memlog::interval.sub_upload);
+        memlog::interval.sub_passes = memlog::interval.sub_upload = 0;
     }
     static std::uint64_t next = 0;
     static const auto t0 = std::chrono::steady_clock::now();
-    static memlog::Tally p_tex, p_buf, p_grp, p_rpipe, p_enc, p_rp;
     if (frame < next) return;
     next = frame + g_memlog_every;
     const auto ull = [](std::uint64_t v) { return static_cast<unsigned long long>(v); };
     const auto mb = [](std::uint64_t v) { return static_cast<double>(v) / 1048576.0; };
-    memlog::Tally tex, buf, grp, rpipe, enc, rp;
-    std::uint64_t tex_live = 0, buf_live = 0;
-    {
-        std::lock_guard<std::mutex> lock(memlog::S.m);
-        tex = memlog::S.tex, buf = memlog::S.buf, grp = memlog::S.grp, rpipe = memlog::S.rpipe, enc = memlog::S.enc, rp = memlog::S.rp;
-    }
-    tex_live = tex.made_bytes - tex.freed_bytes, buf_live = buf.made_bytes - buf.freed_bytes;
+    std::uint64_t buffer_bytes{}, image_bytes{};
+    at1VkGetAllocationBytes(device, &buffer_bytes, &image_bytes);
     const memlog::Split sp = memlog::split_mb();
     At1VkResourceCounts counts{};
-    if (device) at1VkGetResourceCounts(static_cast<At1VkDevice>(device), &counts);
+    at1VkGetResourceCounts(device, &counts);
     std::fprintf(stderr,
-                 "[memlog] frame=%llu t=%.1f rss=%.1f card_tex=%llu card_tex_mb=%.1f card_buf=%llu card_buf_mb=%.1f card_bg=%llu card_rpipe=%llu"
-                 " made_tex=%llu made_buf=%llu made_bg=%llu made_rpipe=%llu made_enc=%llu made_rp=%llu"
+                 "[memlog] frame=%llu t=%.1f rss=%.1f vk_buf_mb=%.1f vk_image_mb=%.1f"
                  " rss_anon=%.1f rss_file=%.1f rss_shmem=%.1f commit=%.1f upload_mb=%.1f threads=%ld submits=%llu inflight=%llu max_inflight=%llu w_buf=%llu w_tex=%llu w_view=%llu w_bg=%llu w_rpipe=%llu w_cpipe=%llu w_enc=%llu w_shader=%llu w_layout=%llu w_playout=%llu",
-                 ull(frame), std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(), memlog::resident_mb(), ull(tex.made - tex.freed), mb(tex_live), ull(buf.made - buf.freed), mb(buf_live),
-                 ull(grp.made - grp.freed), ull(rpipe.made - rpipe.freed), ull(tex.made - p_tex.made), ull(buf.made - p_buf.made), ull(grp.made - p_grp.made), ull(rpipe.made - p_rpipe.made),
-                 ull(enc.made - p_enc.made), ull(rp.made - p_rp.made), sp.anon, sp.file, sp.shmem, sp.commit, mb(memlog::S.upload_bytes), sp.threads, ull(submitted), ull(inflight), ull(memlog::S.max_inflight), ull(counts.buffers), ull(counts.textures),
+                 ull(frame), std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(), memlog::resident_mb(),
+                 mb(buffer_bytes), mb(image_bytes), sp.anon, sp.file, sp.shmem, sp.commit, mb(memlog::interval.upload_bytes), sp.threads, ull(submitted), ull(inflight), ull(memlog::interval.max_inflight), ull(counts.buffers), ull(counts.textures),
                  ull(counts.textureViews), ull(counts.descriptorSets), ull(counts.renderPipelines), ull(counts.computePipelines),
                  ull(counts.encoders), ull(counts.shaderModules), ull(counts.descriptorSetLayouts), ull(counts.pipelineLayouts));
     std::fprintf(stderr, " scene_retired=%zu scene_pipes=%zu scene_shadow_mb=%.1f max_passes=%llu max_upload_mb=%.1f\n",
-                 LV.retired.size(), g_gpu.pipelines.size(), mb(g_scene_shadow_bytes), ull(memlog::S.max_passes), mb(memlog::S.max_upload));
-    p_tex = tex, p_buf = buf, p_grp = grp, p_rpipe = rpipe, p_enc = enc, p_rp = rp;
-    memlog::S.max_passes = memlog::S.max_upload = 0;
-    memlog::S.max_inflight = 0;
-    memlog::S.upload_bytes = 0;
+                 LV.retired.size(), g_gpu.pipelines.size(), mb(g_scene_shadow_bytes), ull(memlog::interval.max_passes), mb(memlog::interval.max_upload));
+    memlog::interval.max_passes = memlog::interval.max_upload = 0;
+    memlog::interval.max_inflight = 0;
+    memlog::interval.upload_bytes = 0;
 }
 
 } // namespace ps2::renderer::gpu::hw

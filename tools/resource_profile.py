@@ -16,6 +16,8 @@ from game_source_bindings import ElfImage
 from native_sources import DISC_READ_RUNTIME_ADAPTERS
 
 DEFAULT_PROFILE = Path(__file__).resolve().parents[1] / 'config/native-resource-profile.json'
+HEADER = struct.Struct('<8s10I32s32s16s')
+ROW = struct.Struct('<64s64s6I32s32s8s')
 MAX_PACKAGE_BYTES = 128 << 20
 MAX_ASSET_BYTES = 16 << 20
 MAX_ASSETS = 65536
@@ -215,6 +217,25 @@ def validate_elf(data, profile):
     return image
 
 
+def header(receipt):
+    return HEADER.pack(b'AT1RES01', 1, receipt['asset_count'], ROW.size, HEADER.size,
+        HEADER.size + ROW.size * receipt['asset_count'], receipt['blob_bytes'],
+        receipt['root_ordinal'], receipt['root_sector'], receipt['root_size'],
+        receipt['inner_elf_offset'], bytes.fromhex(receipt['elf_sha256']),
+        bytes.fromhex(receipt['pack_sha256']), bytes(16))
+
+
+def row_bytes(row):
+    # Existing binary format admits printable ASCII names only.
+    for key in ('original', 'logical'):
+        if any(not 32 <= ord(c) <= 126 for c in row[key]):
+            raise ValueError('resource name encoding')
+    return ROW.pack(row['original'].encode('ascii'), row['logical'].encode('ascii'),
+        row['ordinal'], row['sector'], row['compressed_size'], row['decoded_size'],
+        row['payload_offset'], 0, bytes.fromhex(row['compressed_sha256']),
+        bytes.fromhex(row['sha256']), bytes(8))
+
+
 def package_binding(receipt, profile):
     fields(receipt, ('format', 'elf_sha256', 'pack_sha256', 'blob_sha256', 'blob_bytes',
                      'asset_count', 'root_ordinal', 'root_name', 'root_sector', 'root_size',
@@ -232,7 +253,7 @@ def package_binding(receipt, profile):
         raise ValueError('invalid package asset count')
     for key in ('blob_bytes', 'root_ordinal', 'root_sector', 'root_size', 'inner_elf_offset'):
         uint(receipt[key], key, nonzero=key in ('blob_bytes', 'root_size'))
-    if not (128 + count * 224 < receipt['blob_bytes'] <= MAX_PACKAGE_BYTES):
+    if not (HEADER.size + count * ROW.size < receipt['blob_bytes'] <= MAX_PACKAGE_BYTES):
         raise ValueError('invalid package byte bound')
     ar.safe_name(receipt['root_name'])
     if not receipt['root_name'].endswith('.fp') or receipt['root_size'] > MAX_PACKAGE_BYTES:
@@ -272,7 +293,7 @@ def package_binding(receipt, profile):
         rows = receipt['assets']
         if not isinstance(rows, list) or len(rows) != count:
             raise ValueError('resource receipt asset count mismatch')
-        end, source_end, last_ordinal, seen = 128 + count * 224, 0, -1, set()
+        end, source_end, last_ordinal, seen = HEADER.size + count * ROW.size, 0, -1, set()
         from asset_registry import asset_id
         for i, row in enumerate(rows):
             fields(row, ('ordinal', 'source_ordinal', 'asset_id', 'original', 'logical',

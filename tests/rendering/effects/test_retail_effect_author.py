@@ -63,5 +63,5 @@ def test_retail_effect_author(tmp_path):
                     '-I'+str(ROOT/'native'), '-I'+str(ENGINE/'include'),
                     str(ROOT/'tests/rendering/effects/retail_effect_author_cpu.cpp'),
                     str(ENGINE/'effect_wave.cpp'), '-o', str(binary)], check=True)
-    for args in ([], ['typed']):
+    for args in ([], ['--wave']):
         subprocess.run([binary, elf, *args], check=True, timeout=20)

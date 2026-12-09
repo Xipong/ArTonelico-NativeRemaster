@@ -3,7 +3,9 @@
 #include "at1/effect_wave.hpp"
 #include <cassert>
 #include <cmath>
+#include <cstdio>
 #include <fstream>
+#include <string_view>
 #include <vector>
 
 namespace ps2 {
@@ -28,23 +30,23 @@ namespace gen {
 using namespace ps2;
 constexpr unsigned queue=0x00ade9c0;
 constexpr unsigned target=0x3800;
-static bool typed;
+static bool wave_only;
 void unit_0004(Cpu&, unsigned, unsigned);
 void unit_001F(Cpu&, unsigned, unsigned);
 void unit_001E(Cpu&, unsigned, unsigned);
 void unit_0009(Cpu&, unsigned, unsigned);
 void unit_0000(Cpu& c, unsigned entry, unsigned) {
-    assert(typed && (entry==124 || entry==135));
+    assert(!wave_only && (entry==124 || entry==135));
     set32(c.r[2],target); // Same original allocation, different logical generations.
     c.pc=c.r[31].w[0];
 }
 void unit_0001(Cpu& c, unsigned entry, unsigned) {
-    assert(typed && entry==259); // Do not submit DMA, leave RAM writer observable.
+    assert(!wave_only && entry==259); // Do not submit DMA, leave RAM writer observable.
     st32(queue+48,0);
     c.pc=c.r[31].w[0];
 }
-void unit_0003(Cpu& c, unsigned, unsigned) { assert(typed); c.pc=c.r[31].w[0]; }
-void unit_008F(Cpu& c, unsigned, unsigned) { assert(typed); c.pc=c.r[31].w[0]; }
+void unit_0003(Cpu& c, unsigned, unsigned) { assert(!wave_only); c.pc=c.r[31].w[0]; }
+void unit_008F(Cpu& c, unsigned, unsigned) { assert(!wave_only); c.pc=c.r[31].w[0]; }
 void unit_0016(Cpu&, unsigned, unsigned);
 void unit_0015(Cpu&, unsigned, unsigned);
 static constexpr auto entries_001E=[] {
@@ -78,7 +80,6 @@ static void typed_test() {
     st32(actor+16,5000); st32(actor+116,0x4000ff00); st8(actor+131,3);
     st32(actor+140,0x3f800000); st32(actor+144,0x3f800000);
     st16(gp-26614,w); st16(gp-26612,h); st8(gp-26615,2);
-    gen::typed=true;
     struct Consumer {
         std::shared_ptr<const at1::hse_source::IndexedImage> source;
         std::vector<model::Group> groups;
@@ -196,7 +197,9 @@ int main(int argc, char** argv) {
     std::ifstream elf(argv[1],std::ios::binary);
     elf.seekg(file_start);
     assert(elf.read(reinterpret_cast<char*>(g_ram+start),9938616));
-    if (argc==3) { typed_test(); return 0; }
+    if (argc==2) { typed_test(); return 0; }
+    assert(std::string_view(argv[2]) == "--wave");
+    gen::wave_only = true;
     st16(gp-26614,width);
     st16(gp-26612,height);
     st8(gp-26615,2);

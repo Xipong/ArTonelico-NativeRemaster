@@ -64,9 +64,6 @@
 #include "../../host/desktop_pointer.hpp"
 
 #include <algorithm>
-#ifdef _WIN32
-#include <io.h>
-#endif
 #ifndef _WIN32
 #include <pthread.h>
 #endif
@@ -384,7 +381,6 @@ void report_load() {
 
 void vblank() {
     g_observed_frame.store(++g_frames, std::memory_order_relaxed);
-    crash::test_poll(crash::Thread::Game);
     // Offline EE cache preparation: capture only explicitly requested frames.
     // Disabled for normal runs; the filenames retain the frame and address so
     // a headless preparer can associate each image with the scripted input.
@@ -659,8 +655,7 @@ void retire_native_timeline(bool replacing_elf) {
     // bytes are independently owned, including their ordered source prefix.
     // Surviving ELF-overlay bytes remain lazy until a guest actually reads them.
     if(replacing_elf) {
-        deferred_ram::check_owner();
-        deferred_ram::observe_callbacks(0,kRamSize);
+        if(auto *owner=deferred_ram::current())deferred_ram::observe_callbacks(*owner,0,kRamSize);
     }
     at1_backdrop_source::retire_capture();
     at1_archive_io::reset();
@@ -1184,7 +1179,6 @@ void enter_render_thread() {
 Rendered render_pending(bool surface, const std::function<void()> &before_present, double budget_ms) {
     enter_render_thread();
     core_sample(Who::Render);
-    crash::test_poll(crash::Thread::Gpu);
     return renderer::render_pending(surface,[&](const renderer::DisplayPicture &picture) {
         const auto source=tail_trace::source_frame;
         {
@@ -1366,16 +1360,14 @@ namespace {
 struct ThreadInfo {
     const char *report;
     const char *system;
-    const char *test;  // the name PS2_CRASH_TEST uses
 };
 constexpr ThreadInfo kThreads[] = {
-    {"main (window)", "ps2 main", "main"},
-    {"emulation (EE)", "ps2 emulation", "game"},
-    {"scene and visual rendering (GPU)", "ps2 gpu", "gpu"},
-    {"sound", "ps2 sound", "sound"},
-    {"log copy", "ps2 log", "tee"},
-    {"watchdog", "ps2 watchdog", "watchdog"},
-    {"drawing helper (tiles)", "ps2 tiles", "tiles"},
+    {"main (window)", "ps2 main"},
+    {"emulation (EE)", "ps2 emulation"},
+    {"scene and visual rendering (GPU)", "ps2 gpu"},
+    {"sound", "ps2 sound"},
+    {"log copy", "ps2 log"},
+    {"watchdog", "ps2 watchdog"},
 };
 static_assert(sizeof kThreads / sizeof kThreads[0] == static_cast<std::size_t>(Thread::Count));
 
@@ -1389,48 +1381,8 @@ thread_local const char *t_name = nullptr;
 #endif
 void (*g_hook)() = nullptr;
 
-enum class Kind { access, read, stack, divide, illegal, abort, thrown, param };
-std::uint64_t g_test_frame = 0;
-Kind g_test_kind = Kind::access;
-std::string g_test_here;  // main, emu or tee: PS2_CRASH_TEST's thread when it is one of the fixed places
-
-[[gnu::noinline]] int recurse(int depth) {
-    // A frame this big is probed from the top down, so the overflow is found while most of a page is still left (under Wine the
-    // handler has no room at all when the last bytes are used up one small frame after the other).
-    volatile char pad[1000000];  // not a power of two: the last level then ends well above the limit
-    pad[0] = static_cast<char>(depth);
-    return recurse(depth + 1) + pad[0];
-}
-
-[[noreturn]] void fail(Kind kind) {
-    switch (kind) {
-    case Kind::access: *reinterpret_cast<volatile int *>(static_cast<std::uintptr_t>(g_test_frame & 0)) = 1; break;
-    case Kind::read: {
-        volatile int value = *reinterpret_cast<volatile int *>(static_cast<std::uintptr_t>(g_test_frame & 0));
-        (void)value;
-        break;
-    }
-    case Kind::stack: std::exit(recurse(0)); break;
-    case Kind::divide: {
-        volatile int zero = 0, some = 7;  // both unknown: 1 / x alone is turned into a comparison by the compiler, without a division
-        std::exit(some / zero);
-        break;
-    }
-    case Kind::illegal: __builtin_trap();
-    case Kind::abort: std::abort();
-    case Kind::thrown: throw std::runtime_error("PS2_CRASH_TEST");
-    case Kind::param:
-#ifdef _WIN32
-        ::_close(12345);  // the C runtime calls its invalid-parameter handler for a file number that is not open
-#endif
-        break;
-    }
-    std::abort();  // a kind that did not end the program here (param outside Windows)
-}
-
 }  // namespace
 
-int g_test_thread = -1;
 std::atomic<std::uint64_t> g_last_syscall{0};
 
 void set_thread_hook(void (*hook)()) { g_hook = hook; }
@@ -1474,58 +1426,5 @@ Where where() {
                  static_cast<std::uint32_t>(call), call != 0};
 }
 
-void test_parse(const char *spec) {
-    if (!spec || !*spec) return;
-    const char *colon = std::strchr(spec, ':');
-    const std::string key = colon ? std::string(spec, colon) : std::string(spec);
-    const char *second = colon ? std::strchr(colon + 1, ':') : nullptr;
-    const std::string what = colon ? (second ? std::string(colon + 1, second) : std::string(colon + 1)) : std::string();
-    g_test_frame = second ? std::strtoull(second + 1, nullptr, 10) : 0;
-    static const std::pair<const char *, Kind> kinds[] = {{"access", Kind::access}, {"write", Kind::access}, {"read", Kind::read},
-                                                          {"stack", Kind::stack},   {"divide", Kind::divide}, {"illegal", Kind::illegal},
-                                                          {"abort", Kind::abort},   {"throw", Kind::thrown},  {"param", Kind::param}};
-    bool known_kind = what.empty();
-    for (const auto &[name, kind] : kinds)
-        if (what == name) {
-            g_test_kind = kind;
-            known_kind = true;
-        }
-    int which = -1;
-    if (key == "main" || key == "emu" || key == "tee") g_test_here = key;
-    else if (key == "window") which = static_cast<int>(Thread::Gpu);
-    else
-        for (std::size_t i = 0; i < sizeof kThreads / sizeof kThreads[0]; ++i)
-            if (key == kThreads[i].test) which = static_cast<int>(i);
-    if ((which < 0 && g_test_here.empty()) || !known_kind) {
-        g_test_here.clear();
-        std::fprintf(stderr, "[crash-test] PS2_CRASH_TEST=%s not understood: <thread>:<kind>[:<frame>], thread main, emu, game, gpu, sound, "
-                             "tee; kind access, read, stack, divide, illegal, abort, throw, param\n", spec);
-        return;
-    }
-    g_test_thread = which;
-    if (which >= 0)
-        std::fprintf(stderr, "[crash-test] the %s thread will fail on purpose at frame %llu or later (PS2_CRASH_TEST=%s)\n", kThreads[which].report,
-                     static_cast<unsigned long long>(g_test_frame), spec);
-}
-
-void test_fire(Thread thread) {
-    if (g_frames < g_test_frame) return;
-    g_test_thread = -1;  // once
-    std::fprintf(stderr, "[crash-test] the %s thread fails on purpose now, frame %llu\n", kThreads[static_cast<std::size_t>(thread)].report,
-                 static_cast<unsigned long long>(g_frames));
-    std::fflush(stderr);
-    fail(g_test_kind);
-}
-
-void test_here(const char *where) {
-    if (g_test_here.empty() || g_test_here != where) return;
-    g_test_here.clear();
-    std::fprintf(stderr, "[crash-test] fails on purpose now at %s\n", where);
-    std::fflush(stderr);
-    fail(g_test_kind);
-}
-
-}
-
-
-}
+} // namespace crash
+} // namespace ps2

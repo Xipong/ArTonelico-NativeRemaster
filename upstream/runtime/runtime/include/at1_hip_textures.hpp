@@ -1,10 +1,10 @@
 #pragma once
+#include "at1_source_witness.hpp"
 
 #include "at1_scene_source.hpp"
 #include "at1_tim2_transfer.hpp"
 #include "at1_geometry.hpp"
 #include "ps2/state.hpp"
-#include "source_memory_revision.hpp"
 #include <algorithm>
 #include <bit>
 #include <cstring>
@@ -52,37 +52,22 @@ inline bool indexed(unsigned format) { return format==0x13 || format==0x14 || fo
 inline bool four_bit(unsigned format) { return format==0x14 || format==0x24 || format==0x2c; }
 
 inline bool source_matches() {
-    constexpr auto proof=source_memory_revision::Proof::hip_textures;
-    struct Span {unsigned first,last,hash;};
-    static constexpr Span spans[]{
-        {0x14f1b0,0x14f1f0,0x422ff37f},
-        {0x14f380,0x14f3c0,0x3727d455},
-        {0x32d5b8,0x32d808,0x2e1a9126},
-        {0x32f710,0x32fa58,0x1efc6a89},
-        {0x336480,0x337098,0x6125380a},
-        {0x33a060,0x33b1f0,0x594b01cc},
-        {0x33b238,0x33b7a8,0x2c8ae130},
-        {0x33b9f8,0x33bba0,0xbb0a2d61},
-        {0x592cd0,0x592cf0,0xbcab5600},
-        {0xa62f40,0xa62f50,0xd6c7bac6},
-        {0xa63030,0xa63050,0x78f7b07a},
-        {0xa634b0,0xa634d4,0xac203f51},
-        {0xa636b0,0xa638ac,0x2cb0ff2d},
+    static constexpr source_witness::Hash witnesses[]{
+        {0x14f1b0, 0x40, 0x422ff37f},
+        {0x14f380, 0x40, 0x3727d455},
+        {0x32d5b8, 0x250, 0x2e1a9126},
+        {0x32f710, 0x348, 0x1efc6a89},
+        {0x336480, 0xc18, 0x6125380a},
+        {0x33a060, 0x1190, 0x594b01cc},
+        {0x33b238, 0x570, 0x2c8ae130},
+        {0x33b9f8, 0x1a8, 0xbb0a2d61},
+        {0x592cd0, 0x20, 0xbcab5600},
+        {0xa62f40, 0x10, 0xd6c7bac6},
+        {0xa63030, 0x20, 0x78f7b07a},
+        {0xa634b0, 0x24, 0xac203f51},
+        {0xa636b0, 0x1fc, 0x2cb0ff2d},
     };
-    static_assert([] {
-        for(const auto span:spans) {
-            if(!source_memory_revision::covers_code(proof,span.first,span.last-span.first) &&
-               !source_memory_revision::covers_data(proof,span.first,span.last-span.first))return false;
-        }
-        return true;
-    }());
-    static source_memory_revision::CachedCheck check;
-    return check.matches(source_memory_revision::revision(ram_identity(),proof),[] {
-        for(const auto span:spans) {
-            if(ram_source_hash(span.first,span.last-span.first)!=span.hash)return false;
-        }
-        return true;
-    });
+    return source_witness::matches<source_witness::Proof::hip_textures, witnesses>();
 }
 inline void require_source() {
     if(!source_matches())unsupported("HiP texture source author changed");

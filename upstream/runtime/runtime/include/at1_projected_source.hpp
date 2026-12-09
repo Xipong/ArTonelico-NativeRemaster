@@ -1,12 +1,11 @@
 #pragma once
+#include "at1_source_witness.hpp"
 
 #include "at1_screen_source.hpp"
 #include "at1_projected_strip.hpp"
 #include "at1_surface_source.hpp"
-#include "at1_capture_source.hpp"
-#include "at1_texture_manager.hpp"
+#include "at1_screen_texture_source.hpp"
 #include "ps2/generated.hpp"
-#include "source_memory_revision.hpp"
 #include <bit>
 #include <stdexcept>
 
@@ -14,37 +13,21 @@ namespace ps2::projected_source {
 // These seven source authors receive geometry records before the output
 // transport exists. Their VU0 projector and upload callbacks still run; the
 // completed positions below become owned native draws immediately.
-struct Witness {unsigned first,last,hash;};
-inline constexpr Witness witnesses[]{
-    {0x155634,0x15573c,0xe20432da},
-    {0x155b64,0x155eb8,0x2cc1657d},
-    {0x156b64,0x156d74,0x5821910b},
-    {0x1571b4,0x157394,0x6f93ef9f},
-    {0x157fc8,0x1582e4,0xb6be7510},
-    {0x15873c,0x15884c,0x45e4394c},
-    {0x9927f0,0x992810,0x9a0b307e},
-    {0x992870,0x9928b0,0x355268ee},
-    {0x992950,0x992960,0xdf67c93c},
-    {0x9929a0,0x9929c0,0x69c4b2b6},
-    {0x992a50,0x992a70,0x9e71ceef},
-};
-static_assert([] {
-    constexpr auto proof=source_memory_revision::Proof::projected_source;
-    for(const auto &source:witnesses)
-        if(!(source.first<0x800000 ? source_memory_revision::covers_code(proof,source.first,source.last-source.first) :
-                                   source_memory_revision::covers_data(proof,source.first,source.last-source.first)))return false;
-    return true;
-}());
 inline bool source_matches() noexcept {
-    static source_memory_revision::CachedCheck check;
-    constexpr auto proof=source_memory_revision::Proof::projected_source;
-    return check.matches(source_memory_revision::revision(ram_identity(),proof),[] {
-        for(const auto &source:witnesses) {
-            unsigned hash=ram_source_hash(source.first,source.last-source.first);
-            if(hash!=source.hash)return false;
-        }
-        return true;
-    });
+    static constexpr source_witness::Hash witnesses[]{
+        {0x155634, 0x108, 0xe20432da},
+        {0x155b64, 0x354, 0x2cc1657d},
+        {0x156b64, 0x210, 0x5821910b},
+        {0x1571b4, 0x1e0, 0x6f93ef9f},
+        {0x157fc8, 0x31c, 0xb6be7510},
+        {0x15873c, 0x110, 0x45e4394c},
+        {0x9927f0, 0x20, 0x9a0b307e},
+        {0x992870, 0x40, 0x355268ee},
+        {0x992950, 0x10, 0xdf67c93c},
+        {0x9929a0, 0x20, 0x69c4b2b6},
+        {0x992a50, 0x20, 0x9e71ceef},
+    };
+    return source_witness::matches<source_witness::Proof::projected_source, witnesses>();
 }
 inline void require_source() {
     if(!source_matches())throw std::runtime_error("Projected source author changed");
@@ -74,24 +57,6 @@ inline screen_source::Vertex position(unsigned source,unsigned rgba) {
 }
 inline void fixed_uv(screen_source::Vertex &out,unsigned source) {
     out.u=ld32(source)&16383u;out.v=ld32(source+4)&16383u;
-}
-inline void descriptor_texture(screen_source::Draw &draw,unsigned index) {
-    constexpr auto first=at1_texture_manager::descriptors,stride=at1_texture_manager::stride;
-    if(index>(kRamSize-first-stride)/stride)
-        throw std::runtime_error("Projected image descriptor is out of range");
-    if(index==4) {at1_capture_source::texture(draw);return;}
-    const auto descriptor=first+index*stride;
-    const auto policy=ld64(descriptor+32);
-    draw.texture.tex0=policy&scene_source::material_texture_fields;
-    if(index==2 || index==3) {
-        draw.texture.surface=at1_display_source::texture_descriptor(index).value;
-        draw.surface_lease=at1_display_source::owner.current();
-    } else {
-        draw.texture.image=at1_texture_manager::image_source(descriptor);
-        draw.texture.palette=at1_texture_manager::palette_source(descriptor,policy);
-    }
-    if(!::at1::hud_source::valid(draw.texture) || (draw.texture.surface && !draw.surface_lease))
-        throw std::runtime_error("Projected image has no native owner");
 }
 inline void publish(Cpu &c,const screen_source::Draw &draw) {
     require_source();
@@ -131,7 +96,7 @@ inline bool projective_strip(Cpu &c,Project project) {
     if(ordinal)progress=projected_strip::take(projected_strip::context(),sp,record,ordinal);
     else {
         screen_source::Draw draw;
-        descriptor_texture(draw,ld32(record+144));
+        screen_source::bind_texture(draw,ld32(record+144));
         progress.stack=sp;progress.record=record;
         progress.texture=draw.texture;progress.lease=std::move(draw.surface_lease);
         // Preserve the source cursor register without publishing a GIF packet.
@@ -168,7 +133,7 @@ inline void textured_rectangle(Cpu &c) {
     const auto record=address(c.r[17].w[0],83),vertices=address(c.r[29].w[0]+32,32);
     auto draw=make(scene_source::WorldTopology::rectangle,2);
     draw.context=context(ld8(record+82));draw.textured=true;draw.blend=true;
-    descriptor_texture(draw,unsigned(std::int32_t(std::int16_t(ld16(record+80)))));
+    screen_source::bind_texture(draw,unsigned(std::int32_t(std::int16_t(ld16(record+80)))));
     const auto rgba=color(record);
     for(unsigned i=0;i<2;++i) {
         draw.vertices[i]=position(vertices+16*i,rgba);

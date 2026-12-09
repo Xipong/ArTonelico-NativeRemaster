@@ -18,8 +18,10 @@ ROOT = Path(__file__).resolve().parents[1]
 def build_cpu_hud(source_root, binary, headers=None):
     runtime = source_root / 'upstream/runtime/runtime'
     gpu = runtime / 'src/render/gpu'
-    includes = [headers or source_root / 'native', gpu, runtime / 'src', runtime / 'include',
+    includes = [source_root / 'native', gpu, runtime / 'src', runtime / 'include',
                 runtime.parent / 'engine/include', source_root / 'upstream/runtime/engine/vulkan/include']
+    if headers:
+        includes.insert(0, headers)
     compiler = shlex.split(os.environ.get('CXX', 'g++'))
     macros = subprocess.check_output([*compiler, '-dM', '-E', '-x', 'c++', '-'], input=b'')
     # GCC's ASan globals table otherwise retains unused Vulkan entry points.

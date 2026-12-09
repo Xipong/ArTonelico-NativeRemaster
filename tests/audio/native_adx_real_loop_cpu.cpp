@@ -11,10 +11,10 @@ int main(int argc,char**argv)try {
  using namespace ps2;using namespace ps2::iop::native_music;
  auto check=[](bool ok,const char*why){if(!ok)throw std::runtime_error(why);};
  check(argc==3,"elf and temporary WAV required");fixture::load_retail_ram(argv[1]);
- unsigned frames,start,end;int h0,h1,h2,h3,coef0,coef1;std::string hex;
- check(bool(std::cin>>frames>>start>>end>>h0>>h1>>h2>>h3>>coef0>>coef1>>hex),"record");
- const unsigned blocks=(frames+31)/32;check(blocks>0&&blocks<=80000&&frames%32==0&&start%32==0&&end%32==0&&start<end&&end<=frames,"geometry");check(hex.size()==blocks*72,"payload bounds");
- constexpr unsigned input=0x1c00000,left=0x1000000,right=0x1600000,stack=0x1b00000,seed=stack+0x100;
+ unsigned member,frames,start,end;int h0,h1,h2,h3,coef0,coef1;std::string hex;
+ check(bool(std::cin>>member>>frames>>start>>end>>h0>>h1>>h2>>h3>>coef0>>coef1>>hex),"record");
+ const unsigned blocks=frames/32+(frames%32!=0);check(blocks>0&&blocks<=100000&&start%32==0&&start<end&&end<=frames&&end>=32&&frames-start>=64,"geometry");check(hex.size()==blocks*72,"payload bounds");
+ constexpr unsigned input=0x1c00000,left=0xc00000,right=0x1300000,stack=0x1a00000,seed=stack+0x100;
  auto nib=[](char c){return c>='0'&&c<='9'?c-'0':c>='a'&&c<='f'?c-'a'+10:-1;};
  for(unsigned i=0;i<blocks*36;++i){auto a=nib(hex[i*2]),b=nib(hex[i*2+1]);check(a>=0&&b>=0,"hex");g_ram[input+i]=a*16+b;}
  std::memset(g_ram+left,0xcd,frames*2);std::memset(g_ram+right,0xdc,frames*2);std::memset(g_ram+stack,0,116);g_ram[seed]=g_ram[seed+1]=0;std::memcpy(g_ram+stack+112,&seed,4);
@@ -27,7 +27,7 @@ int main(int argc,char**argv)try {
  check(!std::memcmp(g_ram,expected.data(),kRamSize),"whole-track PCM/RAM divergence");
  auto sample=[&](unsigned channel,unsigned at){std::int16_t v;std::memcpy(&v,expected.data()+(channel?right:left)+at*2,2);return v;};
  // Replay the original boundary with saved loop-start prediction history.
- Cpu seam=states[end/32-1];seam.r[15].d[0]=input+start/32*36;seam.r[25].d[0]=stack+0x400;seam.r[8].d[0]=stack+0x500;
+ Cpu seam=states[(end+31)/32-1];seam.r[15].d[0]=input+start/32*36;seam.r[25].d[0]=stack+0x400;seam.r[8].d[0]=stack+0x500;
  for(unsigned r:{10u,13u,14u,16u})seam.r[r]=loop_history.r[r];
  std::memcpy(before.data(),g_ram,kRamSize);auto ref=seam;std::array<Cpu,2> seam_states;
  for(unsigned b=0;b<2;++b){original_block::run(ref);seam_states[b]=ref;ref.r[15].sd[0]+=18;}
@@ -41,7 +41,7 @@ int main(int argc,char**argv)try {
  std::ofstream wav(argv[2],std::ios::binary);auto u16=[&](unsigned v){wav.put(v&255);wav.put((v>>8)&255);};auto u32=[&](unsigned v){u16(v);u16(v>>16);};
  wav.write("RIFF",4);u32(36+frames*4);wav.write("WAVEfmt ",8);u32(16);u16(1);u16(2);u32(48000);u32(192000);u16(4);u16(16);wav.write("data",4);u32(frames*4);
  for(unsigned i=0;i<frames;++i){u16(static_cast<std::uint16_t>(sample(0,i)));u16(static_cast<std::uint16_t>(sample(1,i)));}wav.close();check(bool(wav),"reference write failed");
- LosslessMusicCatalog catalog;check(catalog.add({0,85},argv[2],FrameLoop{start,end}),"catalog declined");std::array<std::int16_t,96> l,r;
- for(unsigned wrap=0;wrap<3;++wrap){check(catalog.replace({0,85},std::uint64_t(end)-32+std::uint64_t(wrap)*(end-start),l,r),"catalog seam declined");for(unsigned i=0;i<96;++i){auto at=i<32?end-32+i:start+i-32;check(l[i]==sample(0,at)&&r[i]==sample(1,at),"catalog seam PCM mismatch");}}
- std::cout<<"{\"member\":85,\"frames\":"<<frames<<",\"blocks\":"<<blocks<<",\"full_cpu_and_ram_equal\":true,\"saved_history_seam_equal\":true,\"catalog_seam_wraps\":3,\"zero_history_changed_seam\":"<<(zero_changed?"true":"false")<<"}\n";
+ LosslessMusicCatalog catalog;check(catalog.add({0,member},argv[2],FrameLoop{start,end}),"catalog declined");std::array<std::int16_t,96> l,r;
+ for(unsigned wrap=0;wrap<3;++wrap){check(catalog.replace({0,member},std::uint64_t(end)-32+std::uint64_t(wrap)*(end-start),l,r),"catalog seam declined");for(unsigned i=0;i<96;++i){auto at=i<32?end-32+i:start+i-32;check(l[i]==sample(0,at)&&r[i]==sample(1,at),"catalog seam PCM mismatch");}}
+ std::cout<<"{\"member\":"<<member<<",\"frames\":"<<frames<<",\"blocks\":"<<blocks<<",\"full_cpu_and_ram_equal\":true,\"saved_history_seam_equal\":true,\"catalog_seam_wraps\":3,\"zero_history_changed_seam\":"<<(zero_changed?"true":"false")<<"}\n";
 }catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}

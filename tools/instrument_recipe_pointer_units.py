@@ -8,8 +8,11 @@ from __future__ import annotations
 import argparse
 import json
 from pathlib import Path
-from instrument_fastboot_units import plain_path
-from aot_stage import AotStage, file_hashes, sha, load_sibling, ELF_SHA256, retail_elf_binding
+from aot_stage import (
+    AotStage, ELF_SHA256, file_hashes, load_sibling, plain_path, replace_once,
+    retail_elf_binding, sha, source_block,
+)
+import instrument_pointer_units as pointer
 
 
 _INPUT_SOURCE_PROFILES = load_sibling(__file__, 'input_source_profiles')
@@ -36,10 +39,11 @@ SITES = {
     'unit_0085.cpp': [(0x317488, 'allocation_ready'), (0x317490, 'allocation_retire')],
 }
 WORDS = {0x11e870: 0x8defea30, 0x3132e8: 0x000f7840, 0x142f00: 0x27bdffe0}
+ITEM_SITES = {'unit_0071.cpp': (0x2c54a4, 0x2c4ca8, 0x2c54bc, 0x2c44cc, 0x2c479c, 0x2c4ad0)}
+DESKTOP_SITES = {'items': ITEM_SITES, 'shop': SHOP_SITES, 'shop_quantity': QUANTITY_SITES,
+                 'items_target': TARGET_SITES}
 RECEIPT = 'at1-recipe-pointer-instrumentation.json'
-PREFIX = '    c.r[15].sd[0] = static_cast<std::int32_t>(0x00AE0000u);\n'
-READ = '    set32(c.r[15], ld32((c.r[15].w[0] - 5584u)));\n'
-SUFFIX = '    c.r[15].d[0] = c.r[15].d[0] & 8192ull;\n'
+PREFIX, READ, SUFFIX = pointer.READ_PREFIX, pointer.READ, pointer.AND
 
 
 def elf_binding(path):
@@ -52,7 +56,6 @@ def elf_binding(path):
 
 def desktop_original(name, current):
     """Authenticate overlapping COMPLETE upstream transforms, not receipt claims."""
-    import instrument_pointer_units as pointer
     import instrument_dialogue_pointer_units as dialogue
     if name == 'unit_0005.cpp':
         import instrument_widescreen_units as wide
@@ -68,125 +71,73 @@ def desktop_original(name, current):
         raw = raw.replace(replacement, pointer.READ)
         expected = pointer.DESKTOP_INCLUDE + raw.replace(pointer.READ_PREFIX+pointer.READ+pointer.AND, pointer.READ_PREFIX+replacement+pointer.AND, 1)
     elif name in dialogue.UNIT_SHA256:
-        upstream = current.replace(pointer.DESKTOP_INCLUDE + dialogue.GUEST_RAM_INCLUDE, dialogue.INCLUDE, 1).replace(pointer.DESKTOP_SESSION, dialogue.NAMESPACE)
-        raw = dialogue.original_unit(name, dialogue.predecessor(name, upstream))
-        expected = upstream.replace(dialogue.INCLUDE, pointer.DESKTOP_INCLUDE + dialogue.GUEST_RAM_INCLUDE, 1).replace(dialogue.NAMESPACE, pointer.DESKTOP_SESSION)
+        return pointer.dialogue_original(name, current)
     else:
         raw = expected = current
-    if sha(raw.encode()) != (UNIT_SHA256 | TARGET_UNIT_SHA256)[name] or expected != current:
+    if sha(raw.encode()) != (UNIT_SHA256 | TARGET_UNIT_SHA256).get(name) or expected != current:
         raise ValueError('pinned complete desktop AOT unit drift: '+name)
     return raw
 
 
-def desktop_selector_original(current):
-    """Authenticate pointer-only or complete desktop Recipe selector output.
-
-    The latter also owns cancel/numeric reads and quantity lifetime hooks. Undo
-    only those exact insertions, pin the complete predecessor, then replay the
-    producer byte-for-byte; missing/extra/modified hooks are never accepted.
-    """
-    name = 'unit_0007.cpp'
-    try:
-        return desktop_original(name, current)
-    except ValueError:
-        pass
-    predecessor = current
-    for pc in QUANTITY_SITES[name]:
-        call = f'    ps2::at1_desktop_pointer::session().shop_quantity_observe(c, 0x{pc:x}u, ps2::guest_source_ram());\n'
-        anchor = f'L_{pc:08X}:\n'+call
-        if predecessor.count(anchor) != 1:
-            raise ValueError('exact desktop Recipe selector hook drift')
-        predecessor = predecessor.replace(anchor, f'L_{pc:08X}:\n', 1)
-    import instrument_pointer_units as pointer
-    operand = 'ld32((c.r[15].w[0] - 5584u))'
-    predecessor = predecessor.replace(pointer.desktop_selector_read('selector_cancel_pressed', operand), operand)
-    for expression in (operand, 'ld32((c.r[14].w[0] + 8u))'):
-        wrapped = f'ps2::at1_desktop_pointer::session().shop_quantity_pressed(c, ps2::guest_source_ram(), {expression})'
-        predecessor = predecessor.replace(wrapped, expression)
-    raw = desktop_original(name, predecessor)
-    if transform_unit(name, predecessor, desktop_modal=True) != current:
-        raise ValueError('complete desktop Recipe selector replay drift')
-    return raw
+def observer_calls(name, desktop_modal):
+    for pc, seam in SITES.get(name, ()):
+        yield pc, f'recipe_observe(c, ps2::at1_recipe_pointer::Seam::{seam}, {pointer.RAM})'
+    if desktop_modal:
+        for method, sites in DESKTOP_SITES.items():
+            for pc in sites.get(name, ()):
+                yield pc, f'{method}_observe(c, 0x{pc:x}u, {pointer.RAM})'
 
 
-def desktop_row_original(current):
-    """Authenticate the complete recipe/Items row producer for UI/name consumers."""
-    import instrument_pointer_units as pointer
-    name = 'unit_0005.cpp'
-    if not current.startswith(pointer.DESKTOP_INCLUDE):
-        raise ValueError('missing desktop Recipe row prefix')
-    predecessor = current[len(pointer.DESKTOP_INCLUDE):]
-    calls = [(pc, f'    ps2::at1_desktop_pointer::session().recipe_observe(c, ps2::at1_recipe_pointer::Seam::{seam}, ps2::guest_source_ram());\n')
-             for pc, seam in SITES[name]]
-    calls += [(pc, f'    ps2::at1_desktop_pointer::session().items_target_observe(c, 0x{pc:x}u, ps2::guest_source_ram());\n')
-              for pc in TARGET_SITES[name]]
-    for pc, call in calls:
-        anchor = f'L_{pc:08X}:\n' + call
-        if predecessor.count(anchor) != 1:
-            raise ValueError('exact desktop Recipe row hook drift')
-        predecessor = predecessor.replace(anchor, f'L_{pc:08X}:\n', 1)
-    raw = desktop_original(name, predecessor)
-    if transform_unit(name, predecessor, desktop_modal=True) != current:
-        raise ValueError('complete desktop Recipe row replay drift')
-    return raw
+def edit_unit(name, text, desktop_modal, *, reverse=False):
+    for pc, call in observer_calls(name, desktop_modal):
+        label = f'L_{pc:08X}:\n'
+        bound = label + f'    {pointer.DESKTOP_SESSION}.{call};\n'
+        text = replace_once(text, bound, label) if reverse else replace_once(text, label, bound)
+
+    if name != 'unit_0007.cpp':
+        return text
+    pressed = 'ld32((c.r[15].w[0] - 5584u))'
+    repeated = 'ld32((c.r[14].w[0] + 8u))'
+    if desktop_modal:
+        edits = [(0x11e8f0, 0x11e934, pressed, pointer.desktop_selector_read('selector_cancel_pressed', pressed), 1)]
+        for operand, count in ((pressed, 2), (repeated, 4)):
+            call = f'{pointer.DESKTOP_SESSION}.shop_quantity_pressed(c, {pointer.RAM}, {operand})'
+            edits.append((0x11f7e4, 0x11fa80, operand, call, count))
+    else:
+        edits = [(0x11e830, 0x11e8c0, pressed, pointer.desktop_selector_read('selector_pressed', pressed), 1)]
+    for start, end, operand, call, count in edits:
+        old, new = (call, operand) if reverse else (operand, call)
+        body = source_block(text, start, end)
+        if body.count(old) != count:
+            raise ValueError(f'expected {count} selector operands at {start:#x}')
+        text = replace_once(text, body, body.replace(old, new))
+    return text
 
 
 def transform_unit(name, text, *, desktop_modal=False):
-    pins=UNIT_SHA256 | (TARGET_UNIT_SHA256 if desktop_modal else {})
-    original = desktop_original(name, text) if desktop_modal and name in pins else text
-    if name not in pins or sha(original.encode()) != pins[name]:
-        raise ValueError('pinned AOT unit drift: '+name)
-    for pc, seam in SITES.get(name, []):
-        anchor = f'L_{pc:08X}:\n'
-        if text.count(anchor) != 1:
-            raise ValueError('exact native seam drift')
-        call = f'    ps2::at1_desktop_pointer::session().recipe_observe(c, ps2::at1_recipe_pointer::Seam::{seam}, ps2::guest_source_ram());\n'
-        text = text.replace(anchor, anchor + call, 1)
-    if name == 'unit_0071.cpp' and desktop_modal:
-        for pc in (0x2c54a4, 0x2c4ca8, 0x2c54bc, 0x2c44cc, 0x2c479c, 0x2c4ad0):
-            anchor = f'L_{pc:08X}:\n'
-            if text.count(anchor) != 1:
-                raise ValueError('exact Items native seam drift')
-            text = text.replace(anchor, anchor + f'    ps2::at1_desktop_pointer::session().items_observe(c, 0x{pc:x}u, ps2::guest_source_ram());\n', 1)
     if desktop_modal:
-        for pc in QUANTITY_SITES.get(name, ()):
-            anchor=f'L_{pc:08X}:\n'
-            if text.count(anchor)!=1:raise ValueError('exact Shop quantity seam drift')
-            text=text.replace(anchor,anchor+f'    ps2::at1_desktop_pointer::session().shop_quantity_observe(c, 0x{pc:x}u, ps2::guest_source_ram());\n',1)
-        if name=='unit_0007.cpp':
-            a,b=text.index('L_0011E8F0:\n'),text.index('L_0011E934:\n')
-            body=text[a:b];old='ld32((c.r[15].w[0] - 5584u))'
-            if body.count(old)!=1:raise ValueError('exact Shop selector cancel read drift')
-            import instrument_pointer_units as pointer
-            body=body.replace(old,pointer.desktop_selector_read('selector_cancel_pressed', old))
-            text=text[:a]+body+text[b:]
-            a,b=text.index('L_0011F7E4:\n'),text.index('L_0011FA80:\n')
-            body=text[a:b]
-            for expr,count in [('ld32((c.r[15].w[0] - 5584u))',2),('ld32((c.r[14].w[0] + 8u))',4)]:
-                if body.count(expr)!=count:raise ValueError('exact numeric pressed operand drift')
-                body=body.replace(expr,'ps2::at1_desktop_pointer::session().shop_quantity_pressed(c, ps2::guest_source_ram(), '+expr+')')
-            text=text[:a]+body+text[b:]
-        for pc in SHOP_SITES.get(name, ()):
-            anchor=f'L_{pc:08X}:\n'
-            if text.count(anchor)!=1:raise ValueError('exact Shop source seam drift')
-            text=text.replace(anchor,anchor+f'    ps2::at1_desktop_pointer::session().shop_observe(c, 0x{pc:x}u, ps2::guest_source_ram());\n',1)
-        for pc in TARGET_SITES.get(name, ()):
-            anchor = f'L_{pc:08X}:\n'
-            if text.count(anchor) != 1:
-                raise ValueError('exact Items target source seam drift')
-            text = text.replace(anchor, anchor + f'    ps2::at1_desktop_pointer::session().items_target_observe(c, 0x{pc:x}u, ps2::guest_source_ram());\n', 1)
-    if name == 'unit_0007.cpp' and not desktop_modal:
-        start, end = text.index('L_0011E830:'), text.index('L_0011E8C0:')
-        body = text[start:end]
-        anchor = PREFIX+READ+SUFFIX
-        if body.count(anchor) != 1:
-            raise ValueError('exact local confirm operand drift')
-        import instrument_pointer_units as pointer
-        operand = pointer.desktop_selector_read('selector_pressed', 'ld32((c.r[15].w[0] - 5584u))')
-        body = body.replace(anchor, PREFIX + f'    set32(c.r[15], {operand});\n' + SUFFIX, 1)
-        text = text[:start]+body+text[end:]
-    include = '#include "at1_desktop_pointer.hpp"\n'
-    return text if text.startswith(include) else include + text
+        desktop_original(name, text)
+    elif sha(text.encode()) != UNIT_SHA256.get(name):
+        raise ValueError('pinned AOT unit drift: ' + name)
+    text = edit_unit(name, text, desktop_modal)
+    return text if text.startswith(pointer.DESKTOP_INCLUDE) else pointer.DESKTOP_INCLUDE + text
+
+
+def recipe_original(name, current):
+    """Remove this stage's exact edits and authenticate the complete predecessor."""
+    if not current.startswith(pointer.DESKTOP_INCLUDE):
+        raise ValueError('missing desktop Recipe prefix: ' + name)
+    # The selector already carries the desktop include from the pointer stage.
+    text = current if name == 'unit_0007.cpp' else current[len(pointer.DESKTOP_INCLUDE):]
+    predecessor = edit_unit(name, text, True, reverse=True)
+    return desktop_original(name, predecessor)
+
+
+def desktop_selector_original(current):
+    # The standalone battle producer also accepts pointer output before Recipe.
+    if '.shop_quantity_observe(' in current:
+        return recipe_original('unit_0007.cpp', current)
+    return desktop_original('unit_0007.cpp', current)
 
 
 def instrument(folder, output, elf, *, desktop_modal=False):
@@ -210,7 +161,12 @@ def instrument(folder, output, elf, *, desktop_modal=False):
                'original_setter_adapter_required': False,
                'runtime_setter_header': 'ps2/recipe_pointer_setter.hpp',
                'adapter_sources': adapter_sources,
-               'hooks': [f'PRE {pc:08X} {s}' for rows in SITES.values() for pc, s in rows] + ['READ 0011E870'] + ([f'PRE {pc:08X} items' for pc in (0x2c54a4, 0x2c4ca8, 0x2c54bc, 0x2c44cc, 0x2c479c, 0x2c4ad0)] if desktop_modal else []) + ([f'PRE {pc:08X} shop' for rows in SHOP_SITES.values() for pc in rows] if desktop_modal else []) + ([f'PRE {pc:08X} shop_quantity' for rows in QUANTITY_SITES.values() for pc in rows]+['READ original numeric pressed operands x6'] if desktop_modal else []) + ([f'PRE {pc:08X} items_target' for rows in TARGET_SITES.values() for pc in rows] if desktop_modal else [])}
+               'hooks': [f'PRE {pc:08X} {s}' for rows in SITES.values() for pc, s in rows] + ['READ 0011E870']}
+    if desktop_modal:
+        for method, sites in DESKTOP_SITES.items():
+            receipt['hooks'].extend(f'PRE {pc:08X} {method}' for rows in sites.values() for pc in rows)
+            if method == 'shop_quantity':
+                receipt['hooks'].append('READ original numeric pressed operands x6')
     return stage.publish(transformed, receipt)
 
 

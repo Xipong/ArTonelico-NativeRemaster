@@ -2,6 +2,7 @@
 from hashlib import sha256
 import os
 from pathlib import Path
+import struct
 import subprocess
 import sys
 
@@ -15,7 +16,16 @@ from retail_test_inputs import private_path
 from artonelico_resources import decompress_lzr, read_elf_index
 from asset_registry import fp_tables
 from compare_battle_typography import decode_linear_indexed
-from resource_profile import load_profile
+from resource_profile import load_profile, validate_elf
+
+
+def test_retail_disk_effect_binding():
+    elf = Path(os.environ.get('AT1_ELF', ROOT / 'game-data/boot.elf')).read_bytes()
+    image = validate_elf(elf, load_profile())
+    call, = struct.unpack('<I', image.read(0x1C2408, 4))
+    assert call == (3 << 26) | (0x156B64 >> 2)
+    ordinal, _, name = struct.unpack('<III', image.read(0x4374A8, 12))
+    assert ordinal == 253 and image.cstring(name, 64) == b'res/TIM/effect/disk_5.tm2\0'
 
 
 def test_retail_pipe_material(tmp_path):
@@ -56,10 +66,6 @@ int main(int argc, char **argv) {
     const auto image=std::get<Image::Rgba>(material->pixels);
     assert(image->width==128 && image->height==128 && image->pixels.size()*4==expected.size());
     assert(std::memcmp(image->pixels.data(),expected.data(),expected.size())==0);
-    auto normalized=source::decode_tim2(tim);
-    assert(normalized);
-    for (std::size_t i=0;i<image->pixels.size();++i)
-        assert(normalized->pixels[i][3]==(unsigned(image->pixels[i][3])*255+64)/128);
     assert(!source::decode_tim2_bilinear_material(tim,7,0));
     assert(!source::decode_tim2_bilinear_material(std::span(tim).first(47),7,12));
     const auto filter=tim[48];
@@ -74,7 +80,6 @@ int main(int argc, char **argv) {
     tim[0x4040+4*entry+3]=255;
     const auto raw=source::decode_tim2_bilinear_material(tim,7,13);
     assert(raw && std::get<Image::Rgba>(raw->pixels)->pixels[0][3]==255);
-    assert(!source::decode_tim2(tim)); // old coverage-alpha contract unchanged
     assert(std::memcmp(image->pixels.data(),expected.data(),expected.size())==0); // earlier lease stays immutable
 }
 ''')

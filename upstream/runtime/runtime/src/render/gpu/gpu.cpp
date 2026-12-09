@@ -24,7 +24,6 @@
 #include "ps2/state.hpp"
 #include "overlay.hpp"
 #include "setup.hpp"
-#include "native_shape_buffer.hpp"
 #include "at1_hd_textures.hpp"
 #include "at1_battle_materials.hpp"
 #include "at1_battle_numbers.hpp"
@@ -619,29 +618,7 @@ struct SourceCommands {
     }
 } g_commands;
 std::vector<std::array<std::uint32_t, kParamStride / 4>> g_param_records;
-struct Arena {
-    std::unique_ptr<std::uint32_t[]> words;
-    std::size_t used = 0, capacity = 0;
-
-    std::uint32_t *grow(std::size_t count) {
-        if (used + count > capacity) {
-            std::size_t next = std::max<std::size_t>(capacity * 2, 1u << 20);
-            while (next < used + count) next *= 2;
-            auto bigger = std::make_unique_for_overwrite<std::uint32_t[]>(next);
-            if (used) std::memcpy(bigger.get(), words.get(), used * 4);
-            words = std::move(bigger);
-            capacity = next;
-        }
-        std::uint32_t *at = words.get() + used;
-        used += count;
-        return at;
-    }
-    std::size_t size() const { return used; }
-    bool empty() const { return !used; }
-    void clear() { used = 0; }
-    std::uint32_t *data() { return words.get(); }
-    std::uint32_t &operator[](std::size_t i) { return words[i]; }
-} g_arena;
+std::vector<std::uint32_t> g_arena;
 
 std::uint32_t g_setup_serials = 0;  // numbers the rebuilds of g_setup_cache
 
@@ -714,8 +691,6 @@ void native_scene_extent(std::uint32_t w, std::uint32_t h, std::uint32_t sw, std
     hw::scene_extent(projected.width,projected.height,sw,sh,g_hardware_scene_wide,::at1::camera::x_scale(g_hardware_scene_aspect));
 }
 
-using native_storage::Words;
-
 static constexpr const char *g_shader_backend = "vulkan";
 
 // The submit worker owns the recorded encoder, including its sealed transfers.
@@ -768,7 +743,7 @@ struct SpriteImageMaterial {
     bool operator==(const SpriteImageMaterial &) const = default;
 };
 struct Batch {
-    Words prims;
+    std::vector<std::uint32_t> prims;
     std::vector<hw::SceneMaterial> materials;
     SpriteImageMaterial last_source;
     // Optional source evidence for replacement selection. Scene consumers
@@ -920,16 +895,6 @@ bool cache_insert(std::uint64_t key, const std::uint8_t *bytes, std::size_t n, s
     g_cache_index.emplace(key, &g_cache_ring.back());
     g_cache_head += words;
     return true;
-}
-
-std::uint32_t arena_append(const void *bytes, std::size_t size) {
-    const std::uint32_t offset = static_cast<std::uint32_t>(g_arena.size());
-    const std::size_t words = (size + 3) / 4 + 1;
-    std::uint32_t *to = g_arena.grow(words);
-    to[words - 2] = 0;
-    to[words - 1] = 0;
-    std::memcpy(to, bytes, size);
-    return offset;
 }
 
 #include "at1_hd_gpu.inc"
@@ -2513,7 +2478,9 @@ bool draw_native_ui(const at1::native_ui::CanvasTarget &target, const at1::nativ
 
     const auto count=width*canvas.height;
     const auto &payload=canvas.ink || canvas.glyph_mode ? glyph_words : canvas.pixels();
-    const auto pixels=arena_append(payload.data(),payload.size()*4);
+    const auto pixels=static_cast<std::uint32_t>(g_arena.size());
+    g_arena.insert(g_arena.end(),payload.begin(),payload.end());
+    g_arena.push_back(0); // Keep the trailing word available to the canvas shader.
     push_params({0, 0, std::uint32_t(x), std::uint32_t(canvas.y),
         width, canvas.height, pixels, target.left, target.right, target.top, target.bottom, target.preserve_alpha,
         canvas.raster_scale, canvas.ink ? 9u : direct_high ? 6u : at1::native_ui::high_glyphs(canvas) ? 4u : canvas.glyph_mode ? 2u : unsigned(canvas.tint!=at1::native_ui::neutral_tint), count, canvas.width, std::uint32_t(canvas.x),
@@ -2891,7 +2858,7 @@ static bool draw_native_unclipped(const State &st, std::uint64_t attr, const Set
     mark_scene_static_material(s,record,vertex_count,bool(source_image.texture));
     record[0]=0; record[2]=0; record[3]=std::uint32_t(b.maxx)|(std::uint32_t(b.maxy)<<16);
     if((attr&7u)==6 && vertex_count==2)record_pointer_sprite(b,vertices);
-    b.prims.append(record,kPrimWords);
+    b.prims.insert(b.prims.end(),std::begin(record),std::end(record));
 
     plan_hd(1);
     auto batch=scene_input(b,b.prims.data(),1);
@@ -3106,7 +3073,7 @@ static bool draw_impl(const State &st, const Vertex *v, int count, const at1::hu
             else b.party[b.party_count++]=*part;
         }
     }
-    b.prims.append(rec,kPrimWords);
+    b.prims.insert(b.prims.end(),std::begin(rec),std::end(rec));
     if (const auto *tip=at1::hud_source::active_dialogue_tip; tip && g_pc_scene && prim==6 && count==2 &&
         at1::hud_source::current(*tip)) [[unlikely]] {
         const auto xyz=[](const Vertex &a) {return std::uint64_t(a.x)|(std::uint64_t(a.y)<<16)|(std::uint64_t(a.z)<<32);};

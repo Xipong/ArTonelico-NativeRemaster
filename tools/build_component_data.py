@@ -9,7 +9,6 @@ from __future__ import annotations
 import argparse
 from contextlib import contextmanager
 import hashlib
-import io
 import json
 import os
 from pathlib import Path
@@ -367,7 +366,7 @@ def _verify_roster(root, tree, unused_sources=()):
         raise ValueError('\n'.join(problems))
 
 
-def _validate(root, generated=None):
+def _validate(root):
     stamps = {}
 
     @contextmanager
@@ -418,20 +417,11 @@ def _validate(root, generated=None):
         sidecar = f'{streams.COMPONENT_PATH}/{streams.COMPAT_FILE}'
         bank = streams.InstalledStream(metadata(sidecar, streams.COMPAT_BYTES))
         banks[stream_extent] = streams.COMPONENT_PATH, bank
-        if generated is not None:
-            catalog = f'{streams.COMPONENT_PATH}/{streams.TRACK_CATALOG}'
-            try:
-                with file(catalog):
-                    pass
-            except FileNotFoundError:
-                # Prior imports contain the authenticated name/size records.
-                # Export them to the new PLAYER without writing to the source.
-                generated[catalog] = bank.catalog
     virtual_paths = {row.path for row in banks}
     paths = [r['path'] for r in inventory if r['path'] not in virtual_paths and r['path'] not in gaps]
     for prefix, bank in banks.values():
         paths.extend(f'{prefix}/{name}' for name in bank.files)
-    tree = _tree([*(p for p in paths if not generated or p not in generated), MANIFEST])
+    tree = _tree([*paths, MANIFEST])
     _verify_roster(root, tree, retired)
     raw_manifest = metadata(MANIFEST, MAX_MANIFEST)
     try:
@@ -451,10 +441,6 @@ def _validate(root, generated=None):
     @contextmanager
     def open_child(prefix, name, size):
         path = f'{prefix}/{name}'
-        if generated and path in generated:
-            with io.BytesIO(generated[path]) as stream:
-                yield stream
-            return
         with file(path, size) as (stream, _):
             yield stream
 
@@ -487,12 +473,12 @@ def _validate(root, generated=None):
     return {'schema': 2, 'logical_bytes': ISO_BYTES, 'files': physical}
 
 
-def validate_component_data_dir(root: Path, *, generated=None) -> dict:
-    """Verify installed data. An exporter can collect a missing native cue catalog."""
+def validate_component_data_dir(root: Path) -> dict:
+    """Verify the complete installed component directory."""
     fd = directory_fd(root)
     try:
         start = _stamp(os.fstat(fd))
-        result = _validate(fd, generated)
+        result = _validate(fd)
         check = directory_fd(root)
         try:
             if _stamp(os.fstat(check)) != start:

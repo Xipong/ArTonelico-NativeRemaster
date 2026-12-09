@@ -1,7 +1,10 @@
 fn main() {
+    // SAFETY: claim Cargo's inherited jobserver before opening files or spawning workers.
+    // Unknown/non-Cargo hosts still build serially using the caller's slot.
+    let jobs = unsafe { jobserver::Client::from_env_ext(true) }.client.ok();
     let root = std::path::PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").unwrap());
     let header = root.join("include/at1/vulkan.h");
-    build_shader_programs(&root);
+    build_shader_programs(&root, jobs.as_ref());
     println!("cargo:rerun-if-changed={}", header.display());
     for name in ["LIBCLANG_PATH", "CLANG_PATH", "LLVM_CONFIG_PATH"] {
         println!("cargo:rerun-if-env-changed={name}");
@@ -527,7 +530,48 @@ fn check_shader_bindings(words: &[u32], entry: &Entry) -> Vec<(u32,u32,&'static 
     actual.into_iter().map(|((set,binding),kind)| (set,binding,kind)).collect()
 }
 
-fn build_shader_programs(root: &std::path::Path) {
+// Every job writes one distinct binary and validates it before returning. Only
+// the serial registry owner assigns IDs, reflects the ABI, and publishes output.
+// A worker may run only while holding an additional Cargo jobserver token;
+// our caller's implicit slot always makes progress, including under cargo -j1.
+fn compile_shaders(profiles: &[Entry], shaders: &std::path::Path, out: &std::path::Path,
+                   glslang: &std::path::Path, validator: &std::path::Path,
+                   jobs: Option<&jobserver::Client>) {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let next = AtomicUsize::new(0);
+    let compile_one = || {
+        let id = next.fetch_add(1, Ordering::Relaxed);
+        let Some(entry) = profiles.get(id) else { return false; };
+        let spv = out.join(format!("shader_{id}.spv"));
+        // Vulkan 1.3 devices accept SPIR-V 1.3, independently of the SDK version.
+        run_shader_tool(std::process::Command::new(glslang)
+            .args(["-V", "--target-env", "vulkan1.1", "-Os"])
+            .args(entry.defines.iter().map(|name| format!("-D{name}")))
+            .arg("-o").arg(&spv).arg(shaders.join(entry.source)));
+        run_shader_tool(std::process::Command::new(validator)
+            .args(["--target-env", "vulkan1.3"]).arg(&spv));
+        true
+    };
+    let compile_one = &compile_one;
+    std::thread::scope(|scope| {
+        // Acquire opportunistically, never wait on other Cargo targets and never
+        // reserve slots for queued work once the input has been drained.
+        let mut workers = 0;
+        loop {
+            while workers + next.load(Ordering::Relaxed) + 1 < profiles.len() {
+                let Some(Ok(Some(token))) = jobs.map(|server| server.try_acquire()) else { break; };
+                scope.spawn(move || {
+                    let _token = token;
+                    while compile_one() {}
+                });
+                workers += 1;
+            }
+            if !compile_one() { break; }
+        }
+    });
+}
+
+fn build_shader_programs(root: &std::path::Path, jobs: Option<&jobserver::Client>) {
     use std::fmt::Write;
     let out = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
     let shaders = root.join("shaders");
@@ -539,6 +583,18 @@ fn build_shader_programs(root: &std::path::Path) {
     let mut binaries = std::collections::BTreeMap::new();
     let target_endian = std::env::var("CARGO_CFG_TARGET_ENDIAN").expect("target byte order");
     let fixtures = if std::env::var_os("CARGO_FEATURE_SHADER_FIXTURES").is_some() { FIXTURE_PROGRAMS } else { &[] };
+    let mut profiles = Vec::new();
+    let mut ids = std::collections::BTreeMap::new();
+    for &(_, entries) in PROGRAMS.iter().chain(fixtures.iter()) {
+        for entry in entries {
+            ids.entry((entry.source, entry.defines)).or_insert_with(|| {
+                let id = profiles.len();
+                profiles.push(*entry);
+                id
+            });
+        }
+    }
+    compile_shaders(&profiles, &shaders, &out, &glslang, &validator, jobs);
     for &(program, entries) in PROGRAMS.iter().chain(fixtures.iter()) {
         let mut metadata = String::new();
         for entry in entries {
@@ -547,18 +603,8 @@ fn build_shader_programs(root: &std::path::Path) {
                 assert_eq!(previous.bindings, entry.bindings, "shared descriptor mismatch: {}", entry.file);
                 (*id, Vec::clone(actual))
             } else {
-                let id = binaries.len();
-                let source = shaders.join(entry.source);
+                let id = ids[&(entry.source, entry.defines)];
                 let spv = out.join(format!("shader_{id}.spv"));
-                // Vulkan 1.3 devices accept SPIR-V 1.3; don't introduce a
-                // feature requirement just because the build SDK is newer.
-                run_shader_tool(std::process::Command::new(&glslang)
-                    .args(["-V", "--target-env", "vulkan1.1", "-Os"])
-                    .args(entry.defines.iter().map(|name| format!("-D{name}")))
-                    .arg("-o")
-                    .arg(&spv).arg(&source));
-                run_shader_tool(std::process::Command::new(&validator)
-                    .args(["--target-env", "vulkan1.3"]).arg(&spv));
                 let bytes = std::fs::read(&spv).expect("read compiled shader");
                 assert_eq!(bytes.len() % 4, 0, "SPIR-V word alignment");
                 let words: Vec<u32> = bytes.chunks_exact(4)

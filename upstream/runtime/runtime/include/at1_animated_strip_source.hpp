@@ -1,4 +1,5 @@
 #pragma once
+#include "at1_source_witness.hpp"
 
 #include "at1_projected_source.hpp"
 
@@ -8,27 +9,14 @@ namespace ps2::animated_strip_source {
 // and the current one across game callbacks, preemption and RAM checkpoints.
 inline constexpr unsigned frame_bytes=512,vertices_at=352,vertex_words=10;
 inline constexpr unsigned depth_at=472,emit_at=476,count_at=480;
-inline constexpr auto proof=source_memory_revision::Proof::animated_strip;
 inline void authenticate() {
-    constexpr std::array<std::array<unsigned,3>,3> witnesses{{
-        {0x169470,0x11e8,0xcf8b34f1},{0x16bd04,0x250,0xaaf781ce},
-        {0xa77ff0,16,0xcf1ec393}}};
-    static_assert([=] {
-        for(const auto &[first,size,hash]:witnesses) {
-            (void)hash;
-            if(!(first<0x800000 ? source_memory_revision::covers_code(proof,first,size) :
-                                 source_memory_revision::covers_data(proof,first,size)))return false;
-        }
-        return true;
-    }());
-    static source_memory_revision::CachedCheck check;
-    if(!check.matches(source_memory_revision::revision(ram_identity(),proof),[=] {
-        for(const auto &[first,size,expected]:witnesses) {
-            unsigned hash=ram_source_hash(first,size);
-            if(hash!=expected)return false;
-        }
-        return true;
-    }))throw std::runtime_error("Animated source strip changed");
+    static constexpr source_witness::Hash witnesses[]{
+        {0x169470, 0x11e8, 0xcf8b34f1},
+        {0x16bd04, 0x250, 0xaaf781ce},
+        {0xa77ff0, 0x10, 0xcf1ec393},
+    };
+    if (!source_witness::matches<source_witness::Proof::animated_strip, witnesses>())
+        throw std::runtime_error("Animated source strip changed");
 }
 inline unsigned address(unsigned at,unsigned bytes) {
     at=ram_address::offset(at);
@@ -86,7 +74,7 @@ inline screen_source::Vertex read(const Cpu &c,unsigned index) {
 inline screen_source::Draw make(unsigned index) {
     screen_source::Draw draw;draw.topology=scene_source::WorldTopology::triangles;draw.count=3;
     draw.smooth=draw.textured=draw.blend=true;draw.fixed_uv=false;
-    draw.frame=::at1::hud_source::source_frame();projected_source::descriptor_texture(draw,index);return draw;
+    draw.frame=::at1::hud_source::source_frame();screen_source::bind_texture(draw,index);return draw;
 }
 inline void publish(Cpu &c,const screen_source::Draw &draw) {
     authenticate();

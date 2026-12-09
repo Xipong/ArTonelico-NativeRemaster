@@ -50,30 +50,20 @@ def composed():
     if elf is None or not elf.is_file():
         pytest.skip('explicit retail AT1_ELF or AT1_PRIVATE_ROOT required')
     portable = os.environ.get('AT1_AOT_RECEIPT')
-    if portable:
-        receipt_path = Path(portable)
-        aot = json.loads(receipt_path.read_text())
-        assert aot['status'] == 'passed', 'portable AOT generation was not validated'
-        for name, digest in aot['sources'].items():
-            assert sha(ROOT / name) == digest, 'translator input changed: ' + name
-        prior = {'translator': {'path': str(receipt_path.parent / 'eerecomp'),
-                                'sha256': aot['eerecomp_sha256']},
-                 'elf_sha256': aot['elf_sha256'], 'bootstrap_entries': aot['bootstrap_entries']}
-    else:
-        frozen = os.environ.get('AT1_COMPOSITION_BUILD_RECEIPT')
-        if not frozen or not Path(frozen).is_file():
-            pytest.skip('AT1_AOT_RECEIPT or AT1_COMPOSITION_BUILD_RECEIPT required')
-        frozen = Path(frozen)
-        prior = json.loads(frozen.read_text())
-    translator = Path(prior['translator']['path'])
-    if not translator.is_file():
-        pytest.skip('proven existing translator unavailable')
-    assert sha(translator) == prior['translator']['sha256']
-    assert sha(elf) == prior['elf_sha256']
+    if not portable:
+        pytest.skip('prepare the current translator with tests/run_portable.py --aot')
+    receipt_path = Path(portable)
+    aot = json.loads(receipt_path.read_text())
+    assert aot['status'] == 'passed', 'portable AOT generation was not validated'
+    for name, digest in aot['sources'].items():
+        assert sha(ROOT / name) == digest, 'translator input changed: ' + name
+    translator = receipt_path.parent / 'eerecomp'
+    assert sha(translator) == aot['eerecomp_sha256']
+    assert sha(elf) == aot['elf_sha256']
     sys.path.insert(0, str(ROOT/'tools'))
     build = importlib.import_module('build_windows')
     seeds = build.bootstrap_entries(elf)
-    assert {name: hex(value) for name, value in seeds.items()} == prior['bootstrap_entries']
+    assert {name: hex(value) for name, value in seeds.items()} == aot['bootstrap_entries']
     modules = {mode: importlib.import_module(build.hook_script(mode).stem)
                for mode, _ in build.NATIVE_TRANSFORMS}
     stems = ('at1_text', 'at1_ui_text', 'at1_system_menu', 'at1_name_text', 'at1_input_prompts', 'at1_story_controls',
@@ -85,27 +75,18 @@ def composed():
     obj = Path(tempfile.mkdtemp(prefix='composition-',dir=os.environ['AGENT_OBJ_DIR']))
     out = Path(os.environ['AGENT_OUT_DIR'])
     report = {'scope': 'fresh raw translation + complete production source transforms; no game/GPU',
-              'translator': prior['translator'], 'elf': str(elf), 'elf_sha256': sha(elf), 'stages': [],
+              'translator': {'path': str(translator), 'sha256': aot['eerecomp_sha256']}, 'elf': str(elf), 'elf_sha256': sha(elf), 'stages': [],
               'bootstrap_entries': {name: hex(value) for name, value in seeds.items()},
               'source_before': before}
     stage = obj/'composition-raw'
     stage.mkdir()
     entries = stage/'bootstrap-entries.txt'
     entries.write_text(''.join(f'{value:x}\n' for value in seeds.values()))
-    # Frozen historical translators predate the option; a source-bound fresh
-    # portable translator must exercise the current production profile.
-    aot_args = build.retail_aot_args(report['elf_sha256']) if portable else ()
-    command = [str(translator), str(elf), '--entries', str(entries), *aot_args, '--out', str(stage)]
-    if portable:
-        raw = receipt_path.parent / 'generated-raw'
-        copy_verified_raw(aot, raw, stage, command)
-        report['translation'] = {'status': 'PASS', 'command': aot['commands'][1],
-                                 'source': 'verified portable AOT'}
-    else:
-        p = subprocess.run(command, capture_output=True, text=True, timeout=120)
-        assert p.returncode == 0, p.stdout+p.stderr
-        report['translation'] = {'status': 'PASS', 'command': command,
-                                 'stdout': p.stdout, 'stderr': p.stderr}
+    command = [str(translator), str(elf), '--entries', str(entries),
+               *build.retail_aot_args(aot['elf_sha256']), '--out', str(stage)]
+    copy_verified_raw(aot, receipt_path.parent / 'generated-raw', stage, command)
+    report['translation'] = {'status': 'PASS', 'command': aot['commands'][1],
+                             'source': 'verified portable AOT'}
     receipts, stages = {}, {'raw': stage}
     try:
         for mode, module in modules.items():
@@ -153,8 +134,6 @@ def composed():
 
 def test_discovered_retail_switch_targets_match_elf(composed):
     _, _, stages, report = composed
-    if '--discover-indexed-jump-tables' not in report['translation']['command']:
-        pytest.skip('fresh retail discovery translator required')
     import build_windows
     command = [report['translator']['path'], report['elf'], '--entries',
                str(stages['raw'] / 'bootstrap-entries.txt'),
@@ -174,8 +153,6 @@ def test_discovered_retail_switch_targets_match_elf(composed):
 
 def test_retail_battle_switch_survives_production_composition(composed, tmp_path):
     _, _, stages, report = composed
-    if '--indexed-jump-table' not in report['translation']['command']:
-        pytest.skip('fresh retail translator required (tests/run_portable.py --aot)')
     elf = Path(report['elf']).read_bytes()
     # The pinned retail ELF supplies both battle dispatch tables. The split-guard
     # table starts with the observed retail miss 0x0024F8F0; exercise every case

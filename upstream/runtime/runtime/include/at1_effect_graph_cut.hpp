@@ -74,7 +74,6 @@ enum class Route { none, horizontal, vertical, mode5, plain, layered };
 inline thread_local Route armed=Route::none;
 [[nodiscard]] inline bool synchronous() noexcept { return armed!=Route::none; }
 struct WriterCounts { unsigned clears{}, hse_tags{}, surface_instances{}; };
-inline thread_local WriterCounts writers{};
 struct Continuation {
     const Cpu *cpu{};
     std::uint32_t root_sp{}, owner{};
@@ -93,7 +92,6 @@ struct Continuation {
 inline thread_local Continuation continuation{};
 inline thread_local bool resume_dispatch=false;
 inline void record(unsigned WriterCounts::*counter) noexcept {
-    ++(writers.*counter);
     if (continuation.frame) ++(continuation.proof.*counter);
 }
 [[nodiscard]] inline std::uint64_t saved_at(std::uint32_t sp, unsigned offset) noexcept {
@@ -190,14 +188,12 @@ inline void finish(const Cpu &c, Author author=Author::wave) {
 }
 class Scoped {
     detail::Route prior_;
-    detail::WriterCounts prior_writers_;
 public:
     // Only around the pinned source author whose immutable group was published.
     Scoped(const Cpu &c, at1_authored_effect_ingress::Submission submitted, bool retain_across_yield,
            Author author=Author::wave) noexcept
-        : prior_(detail::armed), prior_writers_(detail::writers) {
+        : prior_(detail::armed) {
         detail::armed=submitted.receipt && prior_==detail::Route::none ? detail::eligible_route(c,author) : detail::Route::none;
-        detail::writers={};
         if (detail::synchronous() && retain_across_yield && can_begin(c,author)) {
             detail::continuation={&c,c.r[29].w[0],c.r[16].w[0],detail::saved(c,8),
                 submitted.guest};
@@ -207,8 +203,7 @@ public:
             detail::continuation.return_pc=c.r[31].w[0];
         }
     }
-    ~Scoped() { detail::armed=prior_; detail::writers=prior_writers_; }
-    [[nodiscard]] detail::WriterCounts counts() const noexcept { return detail::writers; }
+    ~Scoped() { detail::armed=prior_; }
     Scoped(const Scoped &)=delete;
     Scoped &operator=(const Scoped &)=delete;
 };
@@ -261,26 +256,30 @@ inline void hse_entry(const Cpu &c) {
     st32(sp+44,hse_phase^actor);
     return true;
 }
-inline void hse_complete(Cpu &c) {
-    if(!hse_active(c))throw std::runtime_error("Resident HSE continuation lost its source phase");
-    const auto actor=c.r[18].w[0],part=c.r[19].w[0];
-    const auto image=static_cast<unsigned>(static_cast<std::int16_t>(ld16(actor+52+((ld32(part+20)>>13)&62))));
-    const auto descriptor=std::uint64_t{0xadeae0}+std::uint64_t{320}*image;
-    if(image>32767 || descriptor>kRamSize-320u)
+inline void publish_hse_material(Cpu &c,unsigned image,unsigned context_index) {
+    const auto descriptor=at1_texture_manager::descriptors+std::uint64_t{at1_texture_manager::stride}*image;
+    if(image>32767 || descriptor>kRamSize-at1_texture_manager::stride)
         throw std::runtime_error("Resident HSE material descriptor is invalid");
-    const auto angle=(int(ld16(part+16))+static_cast<std::int16_t>(ld16(actor+132)))%4096;
-    const bool rotated=angle!=0 && angle!=4095;
-    const auto context_index=unsigned((ld64(rotated ? 0xa76df8 : 0xa76df0)>>56)&1u);
+    const auto address=static_cast<unsigned>(descriptor);
     scene_source::WorldMaterial material;
     auto &policy=material.values.contexts[context_index];
     policy.fields=scene_source::WorldMaterialContext::texture;
     policy.texture_mask=scene_source::material_texture_fields;
-    policy.texture_value=ld64(static_cast<unsigned>(descriptor+32))&policy.texture_mask;
+    policy.texture_value=ld64(address+32)&policy.texture_mask;
     policy.replaces_image=true;
-    material.image_source=at1_texture_manager::image_source(static_cast<unsigned>(descriptor));
-    material.palette_source=at1_texture_manager::palette_source(static_cast<unsigned>(descriptor),policy.texture_value);
+    material.image_source=at1_texture_manager::image_source(address);
+    material.palette_source=at1_texture_manager::palette_source(address,policy.texture_value);
     const auto publish=at1_geometry::world_material.load(std::memory_order_acquire);
     if(!publish || !publish(c,c.r[16].w[0],material))throw std::runtime_error("Resident hse material publication failed");
+}
+inline void hse_complete(Cpu &c) {
+    if(!hse_active(c))throw std::runtime_error("Resident HSE continuation lost its source phase");
+    const auto actor=c.r[18].w[0],part=c.r[19].w[0];
+    const auto image=static_cast<unsigned>(static_cast<std::int16_t>(ld16(actor+52+((ld32(part+20)>>13)&62))));
+    const auto angle=(int(ld16(part+16))+static_cast<std::int16_t>(ld16(actor+132)))%4096;
+    const bool rotated=angle!=0 && angle!=4095;
+    const auto context_index=unsigned((ld64(rotated ? 0xa76df8 : 0xa76df0)>>56)&1u);
+    publish_hse_material(c,image,context_index);
     st32(c.r[29].w[0]+44,0);
     detail::record(&detail::WriterCounts::hse_tags);
 }
@@ -320,22 +319,11 @@ inline void projected_hse_complete(Cpu &c) {
     const auto *part=at1_actor_projection::current_source(c);
     if(!part)throw std::runtime_error("Resident projected HSE source allocation is invalid");
     const auto image=static_cast<unsigned>(static_cast<std::int16_t>(ld16(actor+52+((part->flags>>13)&62))));
-    const auto descriptor=std::uint64_t{0xadeae0}+std::uint64_t{320}*image;
-    if(image>32767 || descriptor>kRamSize-320u || context>kRamSize-1160)
-        throw std::runtime_error("Resident projected HSE material descriptor is invalid");
+    if(context>kRamSize-1160)throw std::runtime_error("Resident projected HSE context is invalid");
     const auto angle=(int(part->rotation)+static_cast<std::int16_t>(ld16(actor+132)))%4096;
     const bool rotated=angle!=0 && angle!=4095;
     const auto context_index=unsigned((ld64(!rotated && ld32(context+1156) ? 0xa76e28 : 0xa76e30)>>56)&1u);
-    scene_source::WorldMaterial material;
-    auto &policy=material.values.contexts[context_index];
-    policy.fields=scene_source::WorldMaterialContext::texture;
-    policy.texture_mask=scene_source::material_texture_fields;
-    policy.texture_value=ld64(static_cast<unsigned>(descriptor+32))&policy.texture_mask;
-    policy.replaces_image=true;
-    material.image_source=at1_texture_manager::image_source(static_cast<unsigned>(descriptor));
-    material.palette_source=at1_texture_manager::palette_source(static_cast<unsigned>(descriptor),policy.texture_value);
-    const auto publish=at1_geometry::world_material.load(std::memory_order_acquire);
-    if(!publish || !publish(c,c.r[16].w[0],material))throw std::runtime_error("Resident projected_hse material publication failed");
+    publish_hse_material(c,image,context_index);
     at1_actor_projection::material_route(c,at1_actor_projection::MaterialRoute::regular);
     set32(c.r[14],at1_actor_projection::ordinal(c));
     detail::record(&detail::WriterCounts::hse_tags);

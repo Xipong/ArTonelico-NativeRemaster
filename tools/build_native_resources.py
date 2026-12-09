@@ -11,9 +11,9 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
-import struct
 import artonelico_resources as ar
 import resource_profile as rp
+from resource_profile import HEADER, ROW
 import asset_registry as registry
 import fnmatch
 
@@ -27,8 +27,6 @@ PACK_SHA256 = DEFAULT_PACKAGE['pack_sha256']
 BLOB_SHA256 = DEFAULT_PACKAGE['blob_sha256']
 ROOT_ORDINAL, ROOT_TABLE_OFFSET = DEFAULT_PACKAGE['root_ordinal'], DEFAULT_PACKAGE['root_table_offset']
 ROOT_SECTOR, ROOT_SIZE, INNER_TABLE_OFFSET = DEFAULT_PACKAGE['root_sector'], DEFAULT_PACKAGE['root_size'], DEFAULT_PACKAGE['inner_elf_offset']
-HEADER = struct.Struct('<8s10I32s32s16s')
-ROW = struct.Struct('<64s64s6I32s32s8s')
 MAX_BLOB_SIZE = rp.MAX_PACKAGE_BYTES
 
 
@@ -52,15 +50,9 @@ def bound_elf(path):
     return data
 
 
-def encode_package(members, pack, references, *, root, root_ordinal, table_offset,
-                   member_ordinals=None, elf_sha256=ELF_SHA256):
-    """Shared serializer: data-driven rows, one verified FP source, exact bytes.
-
-    references contains independently extracted decoded payloads. It is required
-    even for new selections; this producer never certifies itself by decoding a
-    second copy with the same implementation.
-    """
-    if not 1 <= len(members) <= rp.MAX_ASSETS:
+def package_parts(selected, pack, *, root, root_ordinal, table_offset, elf_sha256, limit):
+    """Produce the AT1RES01 index and decoded members from one named FP."""
+    if not 1 <= len(selected) <= rp.MAX_ASSETS:
         raise ValueError('invalid selected resource count')
     rp.uint(root_ordinal, 'root ordinal')
     rp.uint(root.sector, 'root sector')
@@ -70,21 +62,15 @@ def encode_package(members, pack, references, *, root, root_ordinal, table_offse
     if (not root.name.endswith('.fp') or len(pack) != root.size or
             not 1 <= len(pack) <= MAX_BLOB_SIZE or table_offset % 4):
         raise ValueError('invalid FP source extent/name/table')
-    ar.validate_index(members, len(pack))
-    if member_ordinals is None:
-        member_ordinals = list(range(len(members)))
-    if len(member_ordinals) != len(members):
-        raise ValueError('source ordinal count mismatch')
+    ar.validate_index([member for _, member in selected], len(pack))
     previous_ordinal = -1
-    for source_ordinal in member_ordinals:
+    payloads, assets, names = [], [], set()
+    end = HEADER.size + len(selected) * ROW.size
+    for ordinal, (source_ordinal, member) in enumerate(selected):
         rp.uint(source_ordinal, 'source ordinal')
         if not previous_ordinal < source_ordinal < rp.MAX_ASSETS:
             raise ValueError('source ordinal order/range mismatch')
         previous_ordinal = source_ordinal
-    records, payload, assets = [], bytearray(), []
-    names = set()
-    payload_start = HEADER.size + len(members) * ROW.size
-    for ordinal, (member, source_ordinal) in enumerate(zip(members, member_ordinals)):
         if not member.name.endswith('.tm2.lzr'):
             raise ValueError('unsupported native resource format: ' + member.name)
         logical = ar.safe_name(member.name.removesuffix('.lzr'))
@@ -93,38 +79,48 @@ def encode_package(members, pack, references, *, root, root_ordinal, table_offse
             raise ValueError('overlong/ambiguous native resource name')
         names.add(logical.casefold())
         compressed = pack[member.offset:member.offset + member.size]
-        decoded = ar.decompress_lzr(compressed, maximum_size=rp.MAX_ASSET_BYTES)
+        decoded = ar.decompress_lzr(compressed, maximum_size=min(rp.MAX_ASSET_BYTES, limit - end))
         if len(decoded) < 4 or decoded[:4] != b'TIM2':
             raise ValueError('non-TIM2 payload')
         metadata = registry.tim2_metadata(decoded)
         if metadata['pixel_decode'] == 'unsupported':
             raise ValueError('unsupported native TIM2 envelope: ' + logical)
-        ref = plain(plain(references) / logical)
-        if ref.stat().st_size != len(decoded) or ref.read_bytes() != decoded:
-            raise ValueError('independent TIM2 reference mismatch: ' + logical)
-        offset = payload_start + len(payload)
-        if offset + len(decoded) > MAX_BLOB_SIZE:
-            raise ValueError('native resource package exceeds memory limit')
-        records.append(ROW.pack(member.name.encode(), logical.encode(), ordinal,
-            member.sector, member.size, len(decoded), offset, 0,
-            hashlib.sha256(compressed).digest(), hashlib.sha256(decoded).digest(), bytes(8)))
-        payload.extend(decoded)
+        payloads.append(decoded)
         assets.append(dict(ordinal=ordinal, source_ordinal=source_ordinal,
             asset_id=registry.asset_id(('RPK.BIN', root.name), member.name),
             original=member.name, logical=logical, sector=member.sector,
             compressed_size=member.size, decoded_size=len(decoded),
-            payload_offset=offset, compressed_sha256=sha(compressed), sha256=sha(decoded),
+            payload_offset=end, compressed_sha256=sha(compressed), sha256=sha(decoded),
             gpu=dict(status='unresolved', keys=[])))
-    blob = HEADER.pack(b'AT1RES01', 1, len(members), ROW.size, HEADER.size, payload_start,
-        payload_start + len(payload), root_ordinal, root.sector, root.size,
-        table_offset, bytes.fromhex(elf_sha256), hashlib.sha256(pack).digest(), bytes(16))
-    blob += b''.join(records) + payload
-    return blob, dict(format='at1-native-resources-v1', elf_sha256=elf_sha256,
-        pack_sha256=sha(pack), blob_sha256=sha(blob), blob_bytes=len(blob),
-        asset_count=len(members), rpk_bytes_read=len(pack), root_ordinal=root_ordinal,
-        root_name=root.name, root_sector=root.sector, root_size=root.size,
-        inner_elf_offset=table_offset, assets=assets,
-        scope='verbatim TIM2 through existing guest allocation; GS consumers unchanged')
+        end += len(decoded)
+    record = dict(format='at1-native-resources-v1', elf_sha256=elf_sha256,
+        pack_sha256=sha(pack), blob_sha256=None, blob_bytes=end, asset_count=len(assets), rpk_bytes_read=len(pack),
+        root_ordinal=root_ordinal, root_name=root.name, root_sector=root.sector, root_size=root.size,
+        inner_elf_offset=table_offset, assets=assets)
+    index = rp.header(record) + b''.join(rp.row_bytes(row) for row in assets)
+    digest = hashlib.sha256(index)
+    for payload in payloads:
+        digest.update(payload)
+    record['blob_sha256'] = digest.hexdigest()
+    return record, index, payloads
+
+
+def encode_package(members, pack, references, *, root, root_ordinal, table_offset,
+                   member_ordinals=None, elf_sha256=ELF_SHA256):
+    """Build a packed resource only when its decoded members match the independent references."""
+    if member_ordinals is None:
+        member_ordinals = range(len(members))
+    if len(member_ordinals) != len(members):
+        raise ValueError('source ordinal count mismatch')
+    record, index, payloads = package_parts(list(zip(member_ordinals, members)), pack,
+        root=root, root_ordinal=root_ordinal, table_offset=table_offset, elf_sha256=elf_sha256, limit=MAX_BLOB_SIZE)
+    references = plain(references)
+    for row, decoded in zip(record['assets'], payloads):
+        ref = plain(references / row['logical'])
+        if ref.stat().st_size != len(decoded) or ref.read_bytes() != decoded:
+            raise ValueError('independent TIM2 reference mismatch: ' + row['logical'])
+    record['scope'] = 'verbatim TIM2 through existing guest allocation; GS consumers unchanged'
+    return b''.join([index, *payloads]), record
 
 
 def build(elf, rpk, references, *, root_name=None, includes=(), native_disc=None):
@@ -182,7 +178,7 @@ def build(elf, rpk, references, *, root_name=None, includes=(), native_disc=None
             root=root, root_ordinal=root_ordinal, table_offset=table_offset,
             member_ordinals=[i for i, _ in selected])
         if default_package:
-            if sha(blob) != BLOB_SHA256:
+            if receipt['blob_sha256'] != BLOB_SHA256:
                 raise ValueError('deterministic default blob binding drift')
             receipt['format'] = DEFAULT_PACKAGE['format']
         after = source.stat()

@@ -1,10 +1,10 @@
 #pragma once
+#include "at1_source_witness.hpp"
 
 #include "at1_display_source.hpp"
 #include "at1_screen_source.hpp"
 #include "ps2/mmi.hpp"
 #include <algorithm>
-#include <cstring>
 #include <span>
 #include <stdexcept>
 
@@ -13,32 +13,11 @@ using Values=scene_source::WorldMaterialValues;
 using Context=scene_source::WorldMaterialContext;
 constexpr unsigned material_cache=0xc26520;
 
-struct Guard {
-    unsigned address{};
-    std::span<const std::uint8_t> bytes;
-    bool data{};
-};
-struct Binding {std::span<const Guard> guards;};
+using Guard = source_witness::Guard;
+using Binding = source_witness::Binding<source_witness::Proof::screen_material>;
 
 inline bool source_matches(const Binding &binding) noexcept {
-    static source_memory_revision::CachedCheck check;
-    static const Guard *identity{};
-    static std::size_t count{};
-    if(identity!=binding.guards.data() || count!=binding.guards.size()) {
-        check={};identity=binding.guards.data();count=binding.guards.size();
-    }
-    constexpr auto proof=source_memory_revision::Proof::screen_material;
-    return check.matches(source_memory_revision::revision(ram_identity(),proof),[&] {
-        if(binding.guards.empty())return false;
-        for(const auto &guard:binding.guards) {
-            const auto bytes=guard.bytes.size();
-            if(!bytes || bytes>kRamSize || guard.address>kRamSize-bytes ||
-               !(guard.data ? source_memory_revision::covers_data(proof,guard.address,bytes) :
-                              source_memory_revision::covers_code(proof,guard.address,bytes)) ||
-               std::memcmp(ram_access_range(guard.address,bytes),guard.bytes.data(),bytes))return false;
-        }
-        return true;
-    });
+    return binding.matches();
 }
 inline void require_source(const Binding &binding) {
     if(!source_matches(binding))throw std::runtime_error("Native screen material source changed");

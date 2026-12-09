@@ -103,6 +103,7 @@ impl Drop for Buffer {
             self.device.raw.destroy_buffer(self.raw, None);
         }
         if let Some(allocation) = self.allocation.take() {
+            self.device.counters.buffer_bytes.fetch_sub(allocation.size(), Ordering::Relaxed);
             if let Err(e) = self.device.allocator.lock().free(allocation) {
                 self.device.report_error(
                     At1VkErrorType_Internal,
@@ -192,6 +193,7 @@ impl Drop for Texture {
                 self.device.raw.destroy_image(self.raw, None);
             }
             if let Some(allocation) = allocation.take() {
+                self.device.counters.image_bytes.fetch_sub(allocation.size(), Ordering::Relaxed);
                 if let Err(e) = self.device.image_allocator.lock().free(allocation) {
                     self.device.report_error(
                         At1VkErrorType_Internal,
@@ -469,6 +471,7 @@ pub(crate) fn create_buffer_named(
             return Err("host-visible buffer allocation was not mapped".into());
         }
         device.debug_name(raw, label);
+        device.counters.buffer_bytes.fetch_add(allocation.size(), Ordering::Relaxed);
         device.counters.buffers.fetch_add(1, Ordering::Relaxed);
         let buffer = Arc::new(Buffer {
             raw,
@@ -687,6 +690,7 @@ unsafe fn create_texture(
         return Err(format!("bind image memory: {e}"));
     }
     device.debug_name(raw, &label);
+    device.counters.image_bytes.fetch_add(allocation.size(), Ordering::Relaxed);
     device.counters.textures.fetch_add(1, Ordering::Relaxed);
     let mut texture = Texture {
         raw,

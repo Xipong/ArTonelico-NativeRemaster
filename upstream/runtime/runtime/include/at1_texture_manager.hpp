@@ -1,4 +1,5 @@
 #pragma once
+#include "at1_source_witness.hpp"
 
 #include "at1_tim2_transfer.hpp"
 #include "at1_scene_source.hpp"
@@ -53,16 +54,14 @@ inline unsigned indexed_descriptor(unsigned index) {
     return descriptors+index*stride;
 }
 inline void require_manager_source() {
-    constexpr auto proof=source_memory_revision::Proof::texture_lifecycle;
-    static source_memory_revision::CachedCheck check;
-    if(!check.matches(source_memory_revision::revision(ram_identity(),proof),[] {
-        for(const auto &[first,bytes,expected]:std::array<std::array<unsigned,3>,4>{{
-            {0x10c5d8,0x60,0xd8da3dd2},{0x10c8d4,0x110,0x87ca9276},
-            {0x10cbd4,0x36c,0xf539b596},{0x10d0b0,0x98,0x9ba85e0a}}}) {
-            if(ram_source_hash(first,bytes)!=expected)return false;
-        }
-        return true;
-    }))throw std::runtime_error("Native texture lifecycle source changed");
+    static constexpr source_witness::Hash witnesses[]{
+        {0x10c5d8, 0x60, 0xd8da3dd2},
+        {0x10c8d4, 0x110, 0x87ca9276},
+        {0x10cbd4, 0x36c, 0xf539b596},
+        {0x10d0b0, 0x98, 0x9ba85e0a},
+    };
+    if (!source_witness::matches<source_witness::Proof::texture_lifecycle, witnesses>())
+        throw std::runtime_error("Native texture lifecycle source changed");
 }
 
 inline scene_source::ImageSource image_source(unsigned address) noexcept {

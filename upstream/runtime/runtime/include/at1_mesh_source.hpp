@@ -1,5 +1,6 @@
 #pragma once
-#include "at1_capture_source.hpp"
+#include "at1_source_witness.hpp"
+#include "at1_screen_texture_source.hpp"
 #include "at1_effect_depth.hpp"
 #include "at1_projected_source.hpp"
 #include "at1_screen_source.hpp"
@@ -11,30 +12,16 @@
 namespace ps2::mesh_source {
 // Geometry lives in the source grid, projected polygon arrays or sorted
 // triangle list. Native publication never allocates or reads graphics output.
-struct Witness {unsigned first,last,hash;};
-inline constexpr Witness witnesses[]{
-    {0x181418,0x18213c,0x8b14289e},
-    {0x1cc874,0x1ccfd0,0xf7c9e630},
-    {0x1df3ac,0x1dfa10,0x2ec97153},
-    {0xa78c40,0xa78c60,0x4382406e},
-    {0xa23d80,0xa23d88,0x94742dc9},
-};
-static_assert([] {
-    constexpr auto proof=source_memory_revision::Proof::effect_mesh;
-    for(const auto &w:witnesses)
-        if(!(w.first<0x800000 ? source_memory_revision::covers_code(proof,w.first,w.last-w.first) :
-                               source_memory_revision::covers_data(proof,w.first,w.last-w.first)))return false;
-    return true;
-}());
 inline void authenticate() {
-    static source_memory_revision::CachedCheck check;
-    if(!check.matches(source_memory_revision::revision(ram_identity(),source_memory_revision::Proof::effect_mesh),[]{
-        for(const auto &w:witnesses) {
-            unsigned hash=ram_source_hash(w.first,w.last-w.first);
-            if(hash!=w.hash)return false;
-        }
-        return true;
-    }))throw std::runtime_error("Effect mesh source changed");
+    static constexpr source_witness::Hash witnesses[]{
+        {0x181418, 0xd24, 0x8b14289e},
+        {0x1cc874, 0x75c, 0xf7c9e630},
+        {0x1df3ac, 0x664, 0x2ec97153},
+        {0xa78c40, 0x20, 0x4382406e},
+        {0xa23d80, 0x8, 0x94742dc9},
+    };
+    if (!source_witness::matches<source_witness::Proof::effect_mesh, witnesses>())
+        throw std::runtime_error("Effect mesh source changed");
 }
 [[noreturn]] inline void retired() {throw std::runtime_error("Retired effect mesh continuation");}
 inline unsigned address(unsigned at,unsigned bytes) {
@@ -54,14 +41,10 @@ inline screen_source::Vertex projective(const Reg128 &stq,unsigned tint,const Re
     out.s=std::bit_cast<float>(stq.w[0]);out.t=std::bit_cast<float>(stq.w[1]);out.q=std::bit_cast<float>(stq.w[2]);
     return out;
 }
-inline void texture(screen_source::Draw &draw,unsigned index) {
-    if(index==4)at1_capture_source::texture(draw);
-    else projected_source::descriptor_texture(draw,index);
-}
 inline screen_source::Draw textured(scene_source::WorldTopology topology,unsigned count,unsigned index) {
     screen_source::Draw draw;draw.topology=topology;draw.count=count;
     draw.textured=true;draw.smooth=true;draw.fog=true;draw.blend=true;draw.fixed_uv=false;
-    texture(draw,index);return draw;
+    screen_source::bind_texture(draw,index);return draw;
 }
 inline void publish(Cpu &c,screen_source::Draw &draw) {
     authenticate();draw.frame=::at1::hud_source::source_frame();

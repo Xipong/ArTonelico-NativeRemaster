@@ -177,8 +177,7 @@ def main():
         print(binary, flush=True)
         return
     env = {k: v for k, v in os.environ.items() if not k.startswith(('PS2_', 'AT1_'))}
-    env.update(XDG_RUNTIME_DIR=str(obj), XDG_CACHE_HOME=str(obj / 'cache'),
-               PS2_TILE_THREAD='0')
+    env.update(XDG_RUNTIME_DIR=str(obj), XDG_CACHE_HOME=str(obj / 'cache'))
     if not args.hardware:
         env['AT1_TEST_SOFTWARE_ADAPTER'] = '1'
     if os.environ.get('AT1_VK_VALIDATION') == '1':

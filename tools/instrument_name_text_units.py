@@ -45,7 +45,7 @@ def reviewed_original(source):
         return source
     if source.startswith('#include "at1_desktop_pointer.hpp"\n'):
         import instrument_recipe_pointer_units as recipe
-        raw = recipe.desktop_row_original(source)
+        raw = recipe.recipe_original('unit_0005.cpp', source)
     else:
         import instrument_widescreen_units as wide
         raw = wide.composition_original('unit_0005.cpp', source)

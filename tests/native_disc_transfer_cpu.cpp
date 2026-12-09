@@ -76,7 +76,6 @@ std::uint32_t register_hle(const std::string &lib, std::uint32_t index, HleFunct
 namespace kernel {
 bool g_trace_hle = false;
 void trace_hle(const char *, const char *, const Cpu &) {}
-void register_hle_library(const std::string &, std::uint32_t) {}
 std::uint64_t now() { return 10000; }
 std::uint64_t usec_to_cycles(std::uint64_t us) { return us; }
 void register_job(std::uint32_t kind, JobHandler handler) { fixture::jobs[kind] = handler; }

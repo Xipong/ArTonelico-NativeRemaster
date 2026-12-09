@@ -11,7 +11,7 @@ use std::{
     ffi::{CStr, CString},
     mem::ManuallyDrop,
     ptr,
-    sync::atomic::AtomicUsize,
+    sync::atomic::{AtomicU64, AtomicUsize},
 };
 
 // Match the bounded state tables used by the game's command recorder.
@@ -168,6 +168,8 @@ impl Adapter {
 
 #[derive(Default)]
 pub(crate) struct ResourceCounters {
+    pub buffer_bytes: AtomicU64,
+    pub image_bytes: AtomicU64,
     pub buffers: AtomicUsize,
     pub textures: AtomicUsize,
     pub texture_views: AtomicUsize,
@@ -1201,6 +1203,20 @@ pub unsafe extern "C" fn at1VkGetResourceCounts(
         shaderModules: c.shader_modules.load(Ordering::Relaxed),
         encoders: c.encoders.load(Ordering::Relaxed),
     };
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn at1VkGetAllocationBytes(
+    device: At1VkDevice,
+    buffers: *mut u64,
+    images: *mut u64,
+) {
+    if device.is_null() || buffers.is_null() || images.is_null() {
+        return;
+    }
+    let counters = &ref_handle::<Device, _>(device).counters;
+    *buffers = counters.buffer_bytes.load(Ordering::Relaxed);
+    *images = counters.image_bytes.load(Ordering::Relaxed);
 }
 
 static LOG: Mutex<(At1VkLogCallback, usize)> = Mutex::new((None, 0));

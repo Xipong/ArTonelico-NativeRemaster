@@ -200,7 +200,6 @@ std::uint32_t g_added_back = 0, g_deleted_back = 0;    // where the two return s
 
 void install_io() {
     io::reset();
-    register_hle_library("ioman", 0x0104);
     def("ioman", 4, "open", [](Cpu &c) { c.r[2] = static_cast<std::uint32_t>(io::open(ram_string(arg(c, 0)), arg(c, 1))); });
     def("ioman", 5, "close", [](Cpu &c) { c.r[2] = static_cast<std::uint32_t>(io::close(static_cast<int>(arg(c, 0)))); });
     def("ioman", 6, "read", [](Cpu &c) {

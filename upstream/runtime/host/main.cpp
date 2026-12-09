@@ -308,7 +308,6 @@ private:
     void pump() {
         ps2::crash::enter_thread(ps2::crash::Thread::Log);
         char buffer[8192];
-        ps2::crash::test_here("tee");
         for (;;) {
 #ifdef _WIN32
             const int n = _read(read_fd_, buffer, sizeof buffer);
@@ -573,8 +572,6 @@ static int run_game(int argc, char **argv) {
     start_card_helper();
 #endif
     ps2::crash::enter_thread(ps2::crash::Thread::Main);
-    // PS2_CRASH_TEST=<thread>:<kind>[:<frame>]: a failure on purpose to look at the crash lines, off unless set (ps2/crash.hpp)
-    ps2::crash::test_parse(ps2::os::env("PS2_CRASH_TEST").c_str());
 #ifdef _WIN32
     // The runtime uses short SDL/condition-variable waits; request 1 ms timer granularity for Windows pacing.
     timeBeginPeriod(1);
@@ -681,7 +678,6 @@ static int run_game(int argc, char **argv) {
         std::atexit([] { g_log.stop(); });
     }
     ps2::host::log_build_identity(stderr);
-    ps2::crash::test_here("main");
 
     boot_mark("mount-begin");
     if (!ps2::host::open_game_data(install_dir)) {
@@ -746,7 +742,6 @@ static int run_game(int argc, char **argv) {
         boot_mark("graphics-ready");
         if (subtitle_prepare.valid()) subtitle_prepare.get();
         ps2::crash::enter_thread(ps2::crash::Thread::Game);  // the emulation thread (named again in ps2::run, the same name)
-        ps2::crash::test_here("emu");
         std::uint32_t entry = 0;
         // Load and bind the SAME byte buffer, not a second path read after
         // the image was loaded. Keep this bounded and Unicode-native.

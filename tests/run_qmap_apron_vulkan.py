@@ -6,7 +6,7 @@ from pathlib import Path
 import subprocess
 
 from native_renderer_build import build_painter
-from vulkan_test_support import SDK_ROOT
+from vulkan_fixture import library_path, sdk_root
 
 
 def main():
@@ -31,17 +31,14 @@ def main():
                         help='check pixels of native primitives and framebuffer feedback')
     args = parser.parse_args()
     obj = Path(os.environ['AGENT_OBJ_DIR'])
-    sdk = Path(os.environ.get('AT1_LINUX_VULKAN_ROOT') or
-               SDK_ROOT / 'ps2-native-deps/linux-x64/at1-vulkan').expanduser().resolve()
-    lib = (sdk / 'lib/libat1_vulkan.so').resolve(strict=True)
     wraps = ('at1VkEncoderBeginRenderPass', 'at1VkEncoderDispatch', 'at1VkSubmit',
              'at1VkDeviceCreateBuffer', 'at1VkUploadBuffer', 'at1VkEncoderSealUpload',
              'at1VkDeviceCreateTexture', 'at1VkDeviceCreateComputePipeline')
     binary = build_painter(obj / 'qmap-apron', Path(__file__).with_name('qmap_apron_vulkan.cpp'),
-                           lib, sdk / 'include', flags=('-O1', '-DAT1_NATIVE_VULKAN_WITH_RENDERER'), wraps=wraps)
+                           library_path(), sdk_root() / 'include', flags=('-O1', '-UNDEBUG', '-DAT1_NATIVE_VULKAN_WITH_RENDERER'), wraps=wraps)
     env = {k: v for k, v in os.environ.items() if not k.startswith('PS2_')}
     env.update(XDG_RUNTIME_DIR=str(obj), XDG_CACHE_HOME=str(obj/'cache'),
-               AT1_TEST_SOFTWARE_ADAPTER='1', PS2_TILE_THREAD='0')
+               AT1_TEST_SOFTWARE_ADAPTER='1')
     cases = ['stock-stream', 'world-qmap-motion', 'world-uv-motion', 'particle-motion', 'complete-motion', 'actor-cel-motion', 'ordinary-actor-cel-motion']
     cases += ['mirrored-particle-motion', 'dialogue-motion', 'ordinary-dialogue-motion',
               'center-clip', 'alpha-edge', 'depth-layers', 'ordinary-discrete', 'ordinary-feedback']

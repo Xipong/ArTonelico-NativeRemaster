@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Bind retail effect-author callbacks to a private AOT build for reference comparisons."""
+"""Attach typed observers to a private copy of the retail effect authors.
+
+The CPU reference tests compare the published groups against the original
+writers. Observation is active only while a capture sink is installed.
+"""
 import argparse
 from hashlib import sha256
 import json

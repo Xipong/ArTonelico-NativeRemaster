@@ -253,7 +253,6 @@ void install_cdvd() {
         else read_disc_to_iop(j.a,j.b,j.c);
         finish_read();
     });
-    register_hle_library("cdvdman", 0x0101);
     def("cdvdman", 4, "sceCdInit", [](Cpu &c) { c.r[2] = 1; });
     def("cdvdman", 5, "sceCdStandby", [](Cpu &c) { c.r[2] = 1; });
     def("cdvdman", 6, "sceCdRead", [](Cpu &c) {

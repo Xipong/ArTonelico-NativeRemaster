@@ -1,23 +1,17 @@
 #pragma once
+#include "at1_source_witness.hpp"
 
 #include "at1_texture_manager.hpp"
 
 namespace ps2::texture_construction_source {
 inline void authenticate() {
-    constexpr auto proof=source_memory_revision::Proof::texture_construction;
-    static_assert(source_memory_revision::covers_code(proof,0x109a8c,0x4e4));
-    static_assert(source_memory_revision::covers_code(proof,0x10a064,0x344));
-    static_assert(source_memory_revision::covers_code(proof,0x10ae48,0x330));
-    static source_memory_revision::CachedCheck check;
-    if(!check.matches(source_memory_revision::revision(ram_identity(),proof),[] {
-        for(const auto &[first,bytes,expected]:std::array<std::array<unsigned,3>,3>{{
-            {0x109a8c,0x4e4,0x4a4f85aa},{0x10a064,0x344,0x5efda5e1},
-            {0x10ae48,0x330,0x7ec62584}}}) {
-            unsigned hash=ram_source_hash(first,bytes);
-            if(hash!=expected)return false;
-        }
-        return true;
-    }))throw std::runtime_error("Native texture constructor source changed");
+    static constexpr source_witness::Hash witnesses[]{
+        {0x109a8c, 0x4e4, 0x4a4f85aa},
+        {0x10a064, 0x344, 0x5efda5e1},
+        {0x10ae48, 0x330, 0x7ec62584},
+    };
+    if (!source_witness::matches<source_witness::Proof::texture_construction, witnesses>())
+        throw std::runtime_error("Native texture constructor source changed");
 }
 inline unsigned descriptor(unsigned address) {
     address=ram_address::offset(address);

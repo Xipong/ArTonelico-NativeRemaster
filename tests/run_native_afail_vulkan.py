@@ -19,7 +19,7 @@ def main():
 
     env = {k: v for k, v in os.environ.items() if not k.startswith(('PS2_', 'AT1_'))}
     env.update(XDG_RUNTIME_DIR=str(obj), XDG_CACHE_HOME=str(obj / 'cache'),
-               AT1_TEST_SOFTWARE_ADAPTER='1', PS2_TILE_THREAD='0', PS2_DECODE_CACHE='0')
+               AT1_TEST_SOFTWARE_ADAPTER='1')
     image = out / 'native-afail.rgba-z32-f32'
     result = subprocess.run([binary, image], env=env, capture_output=True, text=True, timeout=120)
     if result.returncode or 'Validation Error' in result.stderr:

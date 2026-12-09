@@ -1,4 +1,4 @@
-"""Resident world-space battle particles and independent retail capture qualification."""
+"""Resident world-space battle particles."""
 from hashlib import sha256
 import os
 from pathlib import Path
@@ -6,7 +6,6 @@ import re
 import struct
 import subprocess
 import sys
-from zipfile import ZipFile
 
 import pytest
 
@@ -50,49 +49,6 @@ def case_input(tmp_path, id_=231):
     texture = tmp_path / f'eff{variant}.tm2'
     texture.write_bytes(tim)
     return data / 'boot.elf', texture, tim
-
-
-def test_qualifying_capture(tmp_path):
-    archive = os.getenv('AT1_HYPNOS_CENSUS_ZIP', '')
-    if not archive:
-        pytest.skip('requires the retained Hypnos live census')
-    _, _, tim = case_input(tmp_path)
-    transfers, words = {}, {}
-    with ZipFile(archive) as z:
-        assert sha256(z.read('present_30525.png')).hexdigest() == 'e429f8e829ceb6764fc3cf46e1a79583d5dc24f32928ee5d7f3fe26b172dd4ec'
-        lines = z.read('native.log').decode().splitlines()
-    assert [x for x in lines if x.startswith('[hypnos-limit]')] == [
-        '[hypnos-limit] ee=30528 records=32300 omitted_qwc=506 coverage_complete=false']
-    for line in lines:
-        if line.startswith('[hypnos-transfer]'):
-            _, f, i, ch, addr, n, *_ = line.split()
-            tid = int(i[3:]); transfers[tid] = (int(f[3:]), int(ch[3:]), int(addr[5:], 16), int(n[4:]))
-            words[tid] = []
-        elif line.startswith('[hypnos-q]'):
-            _, tid, i, raw, lo, hi = line.split()
-            w = words[int(tid)]
-            assert int(i) == len(w)
-            w.append((bytes.fromhex(raw), lo, hi))
-    assert len(transfers) == 70 and sum(t[3] for t in transfers.values()) == 32300
-    assert all(len(words[k]) == x[3] for k, x in transfers.items())
-    assert transfers[6] == (30522, 2, 0xaf0c10, 6) and transfers[9] == (30522, 2, 0xaf0c70, 6)
-    assert b''.join(w[0] for w in words[7]) == tim[0x40:0x4040]
-    assert b''.join(w[0] for w in words[10]) == tim[0x4040:0x4440]
-    strips = 0
-    tag = struct.pack('<QQ', 0xa0ba400000008001, 0xffffff4343434316)
-    for tid in (29, 30, 37, 38):
-        assert transfers[tid][0] == 30525
-        rows = words[tid]
-        for i in range(len(rows)-10):
-            if rows[i][0] != tag or struct.unpack_from('<Q', rows[i+1][0])[0] != 0x20059705dd30b740:
-                continue
-            rgba = struct.unpack('<4I', rows[i+2][0])
-            assert rgba[:3] == (70, 20, 150) and rgba[3] > 0
-            for r, line in zip(rows[i+4:i+11:2], (3273, 3289, 3306, 3320), strict=True):
-                assert r[1] == f'unit_0018.cpp:{line}:5:ff:001626e8:01ff03a0:30525'
-                assert struct.unpack_from('<I', r[0], 12)[0] == 4080
-            strips += 1
-    assert strips == 68
 
 
 def source_fixture(tmp_path):

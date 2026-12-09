@@ -173,6 +173,22 @@ def call(pc):
     return f'    {DESKTOP_SESSION}.before_instruction(c, 0x{pc:08X}u, {RAM});\n'
 
 
+def reroute_dialogue(text, *, reverse=False):
+    import instrument_dialogue_pointer_units as dialogue
+    include = DESKTOP_INCLUDE + dialogue.GUEST_RAM_INCLUDE
+    if reverse:
+        return text.replace(include, dialogue.INCLUDE, 1).replace(DESKTOP_SESSION, dialogue.NAMESPACE)
+    return text.replace(dialogue.INCLUDE, include, 1).replace(dialogue.NAMESPACE, DESKTOP_SESSION)
+
+
+def dialogue_original(name, current):
+    import instrument_dialogue_pointer_units as dialogue
+    upstream = reroute_dialogue(current, reverse=True)
+    if reroute_dialogue(upstream) != current:
+        raise ValueError('complete desktop dialogue binding drift: ' + name)
+    return dialogue.original_unit(name, dialogue.predecessor(name, upstream))
+
+
 def instrument(folder, output, elf, binding=None, *, desktop_modal=False):
     stage = AotStage(folder, output, RECEIPT_NAME)
     files = stage.inputs
@@ -192,7 +208,7 @@ def instrument(folder, output, elf, binding=None, *, desktop_modal=False):
         for name in dialogue.UNIT_SHA256:
             current = files[name].decode()
             dialogue.predecessor(name, current)
-            transformed[name] = current.replace(dialogue.INCLUDE, DESKTOP_INCLUDE + dialogue.GUEST_RAM_INCLUDE, 1).replace(dialogue.NAMESPACE, DESKTOP_SESSION).encode()
+            transformed[name] = reroute_dialogue(current).encode()
         for pc, (name, first) in MENU_LABELS.items():
             anchor=f'L_{pc:08X}:\n'+first
             text=transformed[name].decode()

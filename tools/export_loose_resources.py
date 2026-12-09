@@ -12,8 +12,8 @@ import artonelico_resources as ar
 import asset_registry as registry
 from asset_filesystem import directory_fd, regular_at
 from install_rpk_assets import ARCHIVE_BYTES, PHYSICAL_PATH
-from build_native_resources import PROFILE, ELF_SHA256, HEADER, ROW, bound_elf, sha
-from edit_native_resources import header, row_bytes, json_bytes, publish
+from build_native_resources import PROFILE, ELF_SHA256, bound_elf, package_parts, sha
+from edit_native_resources import json_bytes, publish
 import resource_profile as rp
 
 # Original packed extent and canonical reconstructed AT1RES01 digest.
@@ -34,31 +34,18 @@ BATTLE_ATLAS_SHA256 = '26ad39b9aec4b37b82a0bcdc2634e6e3a7bc44e8105af8e689f7af94b
 def encode(root_ordinal, root, table, selected, pack, decoded_limit):
     if not 1 <= len(selected) <= MAX_MEMBERS:
         raise ValueError('invalid loose TIM2 selection count')
-    end = HEADER.size + ROW.size * len(selected)
-    payloads, assets = [], []
-    for i, (source_ordinal, member) in enumerate(selected):
-        logical = member.name.removesuffix('.lzr')
-        encoded = pack[member.offset:member.offset + member.size]
-        decoded = ar.decompress_lzr(encoded, maximum_size=decoded_limit - end)
-        if registry.tim2_metadata(decoded)['pixel_decode'] == 'unsupported':
-            raise ValueError('unsupported loose TIM2 envelope: ' + logical)
-        digest = sha(decoded)
-        if logical == BATTLE_ATLAS and digest != BATTLE_ATLAS_SHA256:
+    record, index, decoded = package_parts(selected, pack, root=root, root_ordinal=root_ordinal,
+        table_offset=table, elf_sha256=ELF_SHA256, limit=decoded_limit)
+    record.update(root_table_offset=root.table_offset, scope='original TIM2 bytes; no pixel conversion or edit')
+    # The installed loose inventory pins the serialized receipt, including field order.
+    record = {key: record[key] for key in ('format', 'elf_sha256', 'pack_sha256', 'blob_bytes', 'asset_count',
+        'root_ordinal', 'root_name', 'root_sector', 'root_size', 'root_table_offset', 'inner_elf_offset',
+        'assets', 'rpk_bytes_read', 'scope', 'blob_sha256')}
+    payloads = []
+    for row, data in zip(record['assets'], decoded):
+        if row['logical'] == BATTLE_ATLAS and row['sha256'] != BATTLE_ATLAS_SHA256:
             raise ValueError('original AOT battle atlas reference mismatch')
-        assets.append(dict(ordinal=i, source_ordinal=source_ordinal,
-            asset_id=registry.asset_id(('RPK.BIN', root.name), member.name), original=member.name,
-            logical=logical, sector=member.sector, compressed_size=member.size,
-            decoded_size=len(decoded), payload_offset=end, compressed_sha256=sha(encoded),
-            sha256=digest, gpu=dict(status='unresolved', keys=[])))
-        payloads.append((root.name + '/' + logical, decoded))
-        end += len(decoded)
-    record = dict(format='at1-native-resources-v1', elf_sha256=ELF_SHA256,
-        pack_sha256=sha(pack), blob_bytes=end, asset_count=len(assets), root_ordinal=root_ordinal,
-        root_name=root.name, root_sector=root.sector, root_size=root.size,
-        root_table_offset=root.table_offset, inner_elf_offset=table, assets=assets,
-        rpk_bytes_read=len(pack), scope='original TIM2 bytes; no pixel conversion or edit')
-    index = header(record) + b''.join(row_bytes(row) for row in assets)
-    record['blob_sha256'] = sha(index + b''.join(data for _, data in payloads))
+        payloads.append((root.name + '/' + row['logical'], data))
     rp.package_binding(record, PROFILE)
     return record, index, payloads
 

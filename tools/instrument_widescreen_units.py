@@ -431,68 +431,34 @@ def q38_transform(files):
             source = (source[:source.index(selected)] +
                       '    ps2::at1_qmap_atlas::prepare_field_record_basis<true>(c);\n' +
                       source[source.index(call):])
-            quad, quad_end = 'L_00161470:\n', 'L_00161548:\n'
-            finish = 'L_0016180C:\n'
-            sprite, sprite_finish = 'L_001613C0:\n', 'L_00161400:\n'
-            if (any(source.count(x) != 1 for x in (sprite, sprite_finish, quad)) or
-                    source.count('case 73u: goto L_001613C0;') != 1 or
-                    source.count('case 74u: goto L_00161400;') != 1):
-                raise ValueError('Qmap local sprite author drift')
-            begin, resume, end = source.index(sprite)+len(sprite), source.index(sprite_finish), source.index(quad)
-            if not begin < resume < end:
-                raise ValueError('Qmap local sprite author order drift')
-            source = (source[:begin] + '    ps2::at1_qmap_atlas::author_local_sprite(c);\n' +
-                      sprite_finish + '    ps2::at1_qmap_atlas::finish_local_sprite(c);\n'
-                      '    goto L_0016180C;\n' + source[end:])
-            hooks['001613C0'] = {'unit': owner, 'kind': 'native Qmap local sprite corners and atlas UV',
-                                  'end': '00161400', 'legacy_body_executable': False}
-            hooks['00161400'] = {'unit': owner, 'kind': 'native Qmap local sprite atlas UV and material',
-                                  'end': '00161470', 'legacy_body_executable': False}
-            if (any(source.count(x) != 1 for x in (quad, quad_end, finish)) or
-                    source.count('case 75u: goto L_00161470;') != 1):
-                raise ValueError('Qmap local quad author drift')
-            begin, end = source.index(quad)+len(quad), source.index(quad_end)
-            if end <= begin:
-                raise ValueError('Qmap local quad author order drift')
-            source = (source[:begin] + '    ps2::at1_qmap_atlas::author_local_quad(c);\n'
-                      '    goto L_0016180C;\n' + source[end:])
-            hooks['00161470'] = {'unit': owner, 'kind': 'native Qmap asset local corners and atlas UV',
-                                  'end': '00161548', 'legacy_body_executable': False}
-            pair, pair_resume, compact = 'L_00161628:\n', 'L_001616D0:\n', 'L_00161708:\n'
-            if source.count('case 76u: goto L_00161548;') != 1 or source.count(pair) != 1:
-                raise ValueError('Qmap plain compact pair author drift')
-            begin, end = source.index(quad_end) + len(quad_end), source.index(pair)
-            if end <= begin:
-                raise ValueError('Qmap plain compact pair author order drift')
-            source = (source[:begin] + '    ps2::at1_qmap_atlas::author_local_compact_plain_pair(c);\n'
-                      '    goto L_0016180C;\n' + source[end:])
-            hooks['00161548'] = {'unit': owner, 'kind': 'native Qmap asset plain compact local pair and atlas UV',
-                                  'end': '00161628', 'legacy_body_executable': False}
-            init = '    { c.r[31].sd[0] = static_cast<std::int32_t>(0x001616D0u);'
-            if (any(source.count(x) != 1 for x in (pair, pair_resume, compact, init)) or
-                    source.count('case 77u: goto L_00161628;') != 1 or
-                    source.count('case 78u: goto L_001616D0;') != 1):
-                raise ValueError('Qmap compact pair author drift')
-            begin, call_at, resume, end = (source.index(pair) + len(pair), source.index(init),
-                                           source.index(pair_resume) + len(pair_resume), source.index(compact))
-            if not begin < call_at < resume < end:
-                raise ValueError('Qmap compact pair author order drift')
-            source = (source[:begin] + '    ps2::at1_qmap_atlas::author_local_compact_pair(c);\n' +
-                      source[call_at:resume] + '    ps2::at1_qmap_atlas::finish_local_compact_pair(c);\n'
-                      '    goto L_0016180C;\n' + source[end:])
-            hooks['00161628'] = {'unit': owner, 'kind': 'native Qmap asset compact local pair and atlas UV',
-                                  'end': '001616D0', 'legacy_body_executable': False}
-            hooks['001616D0'] = {'unit': owner, 'kind': 'native Qmap compact pair initializer continuation',
-                                  'end': '00161708', 'legacy_body_executable': False}
-            if (source.count(compact) != 1 or source.count('case 79u: goto L_00161708;') != 1):
-                raise ValueError('Qmap compact quad author drift')
-            begin, end = source.index(compact)+len(compact), source.index(finish)
-            if end <= begin:
-                raise ValueError('Qmap compact quad author order drift')
-            source = (source[:begin] + '    ps2::at1_qmap_atlas::author_local_compact_quad(c);\n' +
-                      source[end:])
-            hooks['00161708'] = {'unit': owner, 'kind': 'native Qmap asset compact local corners and atlas UV',
-                                  'end': '0016180C', 'legacy_body_executable': False}
+            # Retail slots 73..79 are the public entries into the local geometry author.
+            shapes = (
+                (0x1613c0, 'author_local_sprite', 'local sprite corners and atlas UV'),
+                (0x161400, 'finish_local_sprite', 'local sprite atlas UV and material'),
+                (0x161470, 'author_local_quad', 'asset local corners and atlas UV'),
+                (0x161548, 'author_local_compact_plain_pair', 'asset plain compact local pair and atlas UV'),
+                (0x161628, 'author_local_compact_pair', 'asset compact local pair and atlas UV'),
+                (0x1616d0, 'finish_local_compact_pair', 'compact pair initializer continuation'),
+                (0x161708, 'author_local_compact_quad', 'asset compact local corners and atlas UV'),
+            )
+            ends = [pc for pc, _, _ in shapes[1:]] + [0x16180c]
+            for slot, ((pc, method, kind), end) in enumerate(zip(shapes, ends), 73):
+                label = f'L_{pc:08X}:\n'
+                if source.count(f'case {slot}u: goto L_{pc:08X};') != 1:
+                    raise ValueError(f'Qmap local geometry dispatch drift: {pc:#x}')
+                old = _stage.source_block(source, pc, end)
+                body = label + f'    ps2::at1_qmap_atlas::{method}(c);\n'
+                if method == 'author_local_compact_pair':
+                    # The game's initializer still runs before its native continuation.
+                    call = '    { c.r[31].sd[0] = static_cast<std::int32_t>(0x001616D0u);'
+                    if old.count(call) != 1:
+                        raise ValueError('Qmap compact pair initializer drift')
+                    body += old[old.index(call):]
+                elif method not in ('author_local_sprite', 'author_local_compact_quad'):
+                    body += '    goto L_0016180C;\n'
+                source = _stage.replace_once(source, old, body)
+                hooks[f'{pc:08X}'] = {'unit': owner, 'kind': 'native Qmap ' + kind,
+                                     'end': f'{end:08X}', 'legacy_body_executable': False}
         if owner in SCENE_LIST_SPANS:
             source=scene_list_stage(source,owner)
             for lo,hi,method in SCENE_LIST_SPANS[owner]:

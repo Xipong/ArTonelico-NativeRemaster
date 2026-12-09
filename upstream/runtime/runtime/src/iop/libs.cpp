@@ -307,7 +307,6 @@ std::uint64_t read_clock(std::uint32_t p) {
 }
 
 void install_sysmem() {
-    register_hle_library("sysmem", 0x0101);
     def("sysmem", 4, "AllocSysMemory", [](Cpu &c) { c.r[2] = alloc(arg(c, 1), static_cast<int>(arg(c, 0)), arg(c, 2)); });
     def("sysmem", 5, "FreeSysMemory", [](Cpu &c) { free(arg(c, 0)); c.r[2] = 0; });
     def("sysmem", 6, "QueryMemSize", [](Cpu &c) { c.r[2] = kRamSize; });
@@ -319,7 +318,6 @@ void install_sysmem() {
 }
 
 void install_loadcore() {
-    register_hle_library("loadcore", 0x0101);
     def("loadcore", 4, "FlushIcache", [](Cpu &c) { c.r[2] = 0; });
     def("loadcore", 5, "FlushDcache", [](Cpu &c) { c.r[2] = 0; });
     def("loadcore", 6, "RegisterLibraryEntries", [](Cpu &c) {
@@ -335,7 +333,6 @@ void install_loadcore() {
 }
 
 void install_intrman() {
-    register_hle_library("intrman", 0x0102);
     def("intrman", 4, "RegisterIntrHandler", [](Cpu &c) {
         register_interrupt(arg(c, 0), arg(c, 2), arg(c, 3), arg(c, 1));
         c.r[2] = 0;
@@ -383,7 +380,6 @@ int sdk_wait_type(WaitKind kind) {
 bool waiting(const Thread &t) { return t.status == kWait || t.status == kWaitSuspend; }
 
 void install_thbase() {
-    register_hle_library("thbase", 0x0101);
     def("thbase", 4, "CreateThread", [](Cpu &c) {
         const std::uint32_t p = arg(c, 0);
         c.r[2] = static_cast<std::uint32_t>(create_thread(read32(p + 8), read32(p + 12), static_cast<int>(read32(p + 16)), c.r[28], read32(p), read32(p + 4)));
@@ -694,7 +690,6 @@ void install_thbase() {
 }
 
 void install_thsemap() {
-    register_hle_library("thsemap", 0x0101);
     def("thsemap", 4, "CreateSema", [](Cpu &c) {
         const std::uint32_t p = arg(c, 0);
         const int id = g_next_object++;
@@ -743,7 +738,6 @@ void install_thsemap() {
 }
 
 void install_thevent() {
-    register_hle_library("thevent", 0x0101);
     def("thevent", 4, "CreateEventFlag", [](Cpu &c) {
         const std::uint32_t p = arg(c, 0);
         const int id = g_next_object++;
@@ -813,7 +807,6 @@ void install_thevent() {
 }
 
 void install_sysclib() {
-    register_hle_library("sysclib", 0x0103);
     def("sysclib", 4, "setjmp", [](Cpu &c) {
         const std::uint32_t p = arg(c, 0);
         const int regs[12] = {31, 29, 30, 16, 17, 18, 19, 20, 21, 22, 23, 28};
@@ -1067,7 +1060,6 @@ void install_sysclib() {
 }
 
 void install_stdio() {
-    register_hle_library("stdio", 0x0102);
     def("stdio", 4, "printf", [](Cpu &c) {
         const std::string s = format(c, arg(c, 0), 1);
         print(s);
@@ -1077,9 +1069,7 @@ void install_stdio() {
     def("stdio", 7, "puts", [](Cpu &c) { print(ram_string(arg(c, 0), 4096) + "\n"); c.r[2] = 0; });
 }
 
-// The start arguments a game hands over as (length, pointer); empty when they do not lie inside IOP memory.
 void install_vblank() {
-    register_hle_library("vblank", 0x0101);
     def("vblank", 4, "WaitVblankStart", [](Cpu &c) {
         c.r[2] = 0;
         if (!current()) return;
@@ -1117,7 +1107,6 @@ void install_vblank() {
 }
 
 void install_timrman() {
-    register_hle_library("timrman", 0x0101);
     def("timrman", 4, "AllocHardTimer", [](Cpu &c) {
         IrqTimer &t = g_irq_timers[g_next_hard_timer];
         t.source = arg(c, 0);
@@ -1194,7 +1183,6 @@ std::uint32_t dma_register(std::uint32_t ch, std::uint32_t reg) {
 std::uint32_t g_dma_direction[16];
 
 void install_dmacman() {
-    register_hle_library("dmacman", 0x0101);
     def("dmacman", 16, "dmac_set_dpcr2", [](Cpu &c) { c.r[2] = 0; });
     def("dmacman", 17, "dmac_get_dpcr2", [](Cpu &c) { c.r[2] = 0; });
     def("dmacman", 28, "sceSetSliceDMA", [](Cpu &c) {
@@ -1215,7 +1203,6 @@ void install_dmacman() {
 }
 
 void install_misc() {
-    register_hle_library("secrman", 0x0101);
     for (std::uint32_t i : {4u, 5u}) def("secrman", i, "secrman", [](Cpu &c) { c.r[2] = 0; });
     def("secrman", 6, "SecrAuthCard", [](Cpu &c) { c.r[2] = 1; });
 }

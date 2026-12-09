@@ -13,6 +13,9 @@ SOURCES = (
     RUNTIME / 'runtime/src/render/gpu/hwdraw.cpp',
     RUNTIME / 'runtime/src/render/gpu/gpu.cpp',
     RUNTIME / 'runtime/src/render/renderer.cpp',
+    RUNTIME / 'runtime/src/graphics_sync.cpp',
+    RUNTIME / 'runtime/src/system.cpp',
+    ROOT / 'native/at1_system_menu.cpp',
     ROOT / 'native/at1_desktop_pointer.cpp',
 )
 

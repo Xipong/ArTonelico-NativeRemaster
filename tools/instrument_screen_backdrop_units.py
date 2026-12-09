@@ -4,9 +4,7 @@ CPU backing allocation, loading, selection, alpha and geometry remain authored.
 Image policy and RGB compaction replace the retired residency/transport leaves.
 """
 from __future__ import annotations
-from aot_stage import verify_retail_callers, retired_labels
-
-from aot_stage import replace_once as exact
+from aot_stage import replace_once as exact, retired_labels, verify_retail_callers
 from hashlib import sha256
 
 from instrument_fastboot_units import ELF_SHA256, ELF_SIZE
@@ -59,7 +57,6 @@ def validate_elf(elf):
     if len(elf)!=ELF_SIZE or sha256(elf).hexdigest()!=ELF_SHA256:
         raise ValueError('native backdrop requires the pinned retail ELF')
     verify_retail_callers(elf, CALLERS)
-
 
 
 def instrument_unit(name,text,elf):

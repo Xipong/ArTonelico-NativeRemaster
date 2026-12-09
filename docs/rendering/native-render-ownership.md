@@ -516,7 +516,7 @@ renderer сообщает об отсутствии ресурса. Чтобы �
 Появление этой последовательности в игровом проходе пока не подтверждено.
 [Регистрация текстуры](../../upstream/runtime/runtime/include/at1_texture_manager.hpp),
 [удалённые участки исходного аллокатора](../../tools/instrument_texture_lifecycle_units.py),
-[привязка эффекта в retail ELF](../../tests/rendering/effects/test_hypnos_quad_source.py).
+[привязка эффекта в retail ELF](../../tests/rendering/materials/test_pipe_source_material.py).
 
 ### Animated ribbon source
 

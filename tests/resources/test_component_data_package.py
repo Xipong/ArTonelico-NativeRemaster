@@ -347,7 +347,7 @@ def test_native_player_writes_split_stream_and_verifies_physical_and_logical_byt
 
 
 @pytest.mark.parametrize('disc', ['split-both'], indirect=True)
-def test_player_upgrades_an_older_import_without_mutating_input(component, monkeypatch):
+def test_player_exports_the_explicitly_upgraded_soundtrack(component, monkeypatch):
     case, data, _ = component
     streams, rpk = importer_fixture.cd.streams, importer_fixture.cd.rpk
     monkeypatch.setattr(port, 'installed_stream_helper', lambda: streams)
@@ -358,9 +358,14 @@ def test_player_upgrades_an_older_import_without_mutating_input(component, monke
     catalog.unlink()
     obsolete = rpk.PHYSICAL_PATH + '/rpk.layout.bin'
     (data / obsolete).write_bytes(b'old import metadata')
+    refused = export_data(case, data, success=False)
+    assert 'tracks.at1' in refused['error']
+    assert not case.destination.exists()
+    assert not catalog.exists()
+    streams.upgrade_catalog(catalog.parent)
     result = export_data(case, data)
     assert result['membership_crc_sha256_verified']
-    assert not catalog.exists()
+    assert catalog.read_bytes() == expected
     with zipfile.ZipFile(case.destination) as player:
         assert player.read('game-data/' + name) == expected
         assert 'game-data/' + obsolete not in player.namelist()

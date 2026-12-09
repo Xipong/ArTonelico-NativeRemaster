@@ -2600,7 +2600,6 @@ void audio_callback(void *, Uint8 *stream, int length) {
         named = true;
         ps2::crash::enter_thread(ps2::crash::Thread::Sound);
     }
-    ps2::crash::test_poll(ps2::crash::Thread::Sound);
     g_pipe->render(reinterpret_cast<std::int16_t *>(stream), static_cast<std::size_t>(length) / 4, audio_seconds(), mix_beep);
 }
 

@@ -1,4 +1,5 @@
 #pragma once
+#include "at1_source_witness.hpp"
 
 #include "at1_game_cadence.hpp"
 
@@ -6,32 +7,15 @@
 #include "at1_screen_source.hpp"
 #include "ps2/memory.hpp"
 #include "source_memory_revision.hpp"
-#include <cstring>
 #include <span>
 #include <stdexcept>
 
 namespace ps2::graphics_boot_source {
-struct Guard { unsigned address{};std::span<const std::uint8_t> bytes; };
-struct Binding { std::span<const Guard> guards; };
+using Guard = source_witness::Guard;
+using Binding = source_witness::Binding<source_witness::Proof::graphics_boot>;
 
 inline bool source_matches(const Binding &binding) noexcept {
-    static source_memory_revision::CachedCheck check;
-    static const Guard *identity{};
-    static std::size_t count{};
-    if(identity!=binding.guards.data() || count!=binding.guards.size()) {
-        check={};identity=binding.guards.data();count=binding.guards.size();
-    }
-    constexpr auto proof=source_memory_revision::Proof::graphics_boot;
-    return check.matches(source_memory_revision::revision(ram_identity(),proof),[&] {
-        if(binding.guards.empty())return false;
-        for(const auto &guard:binding.guards) {
-            const auto bytes=guard.bytes.size();
-            if(!bytes || bytes>kRamSize || guard.address>kRamSize-bytes ||
-               !source_memory_revision::covers_code(proof,guard.address,bytes) ||
-               std::memcmp(ram_access_range(guard.address,bytes),guard.bytes.data(),bytes))return false;
-        }
-        return true;
-    });
+    return binding.matches();
 }
 inline void require_source(const Binding &binding) {
     if(!source_matches(binding))throw std::runtime_error("Native graphics boot source changed");

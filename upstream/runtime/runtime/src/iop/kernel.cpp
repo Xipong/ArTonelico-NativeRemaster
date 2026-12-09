@@ -146,7 +146,6 @@ std::vector<HleEntry> g_hle;
 std::map<std::pair<std::string, std::uint32_t>, std::uint32_t> g_hle_ids;
 std::vector<std::pair<std::uint32_t, std::uint32_t>> g_hle_stubs;
 
-std::map<std::string, std::uint32_t> g_hle_versions;
 std::map<std::string, std::uint32_t> g_libraries;
 std::map<int, Module> g_modules;
 std::map<int, std::string> g_module_paths;  // the path a module was linked from (argv[0] of its start routine); not part of a save state
@@ -211,6 +210,7 @@ void do_switch() {
 std::uint32_t hle_id_for(const std::string &library, std::uint32_t index) {
     auto it = g_hle_ids.find({library, index});
     if (it != g_hle_ids.end()) return it->second;
+    if (g_trace_modules) std::fprintf(stderr, "[iop] unresolved import %s #%u\n", library.c_str(), index);
     return register_hle(library, index, [library, index](Cpu &c) {
         if (g_missing_reported.insert({library, index}).second)
             std::fprintf(stderr, "[iop] missing %s #%u called from 0x%08X\n", library.c_str(), index, c.r[31]);
@@ -234,8 +234,6 @@ void link_imports(std::uint32_t base, std::uint32_t size) {
                 set_ram32(stub, 0x08000000u | ((target >> 2) & 0x03FFFFFFu));
                 set_ram32(stub + 4, 0);
             } else {
-                if (!g_hle_versions.count(library) && g_trace_modules)
-                    std::fprintf(stderr, "[iop] import from unknown library %s #%u\n", library.c_str(), index);
                 set_ram32(stub, (kHleOpcode << 26) | hle_id_for(library, index));
             }
         }
@@ -599,17 +597,12 @@ void register_library(const std::string &name, std::uint32_t table) {
     if (g_trace_modules) std::fprintf(stderr, "[iop] library %s at 0x%08X\n", name.c_str(), table);
 }
 
-void register_hle_library(const std::string &name, std::uint32_t version) { g_hle_versions[name] = version; }
-
-bool library_exists(const std::string &name) { return g_libraries.count(name) || g_hle_versions.count(name); }
-
 std::uint32_t guest_export(const std::string &name, unsigned ordinal) {
     const auto library = g_libraries.find(name);
     return library == g_libraries.end() ? 0u : ram32(library->second + 20 + ordinal * 4);
 }
 
 const std::map<int, Module> &modules() { return g_modules; }
-
 
 void register_interrupt(unsigned line, std::uint32_t handler, std::uint32_t arg, std::uint32_t mode) {
     if (g_trace_modules) std::fprintf(stderr, "[iop] interrupt %u -> 0x%08X (arg 0x%X)\n", line, handler, arg);
@@ -650,7 +643,6 @@ void boot() {
     g_hle.clear();
     g_hle_ids.clear();
     g_hle_stubs.clear();
-    g_hle_versions.clear();
     g_libraries.clear();
     g_modules.clear();
     g_module_paths.clear();

@@ -116,8 +116,6 @@ std::uint32_t hle_stub(const HleFunction &function);
 
 
 void register_library(const std::string &name, std::uint32_t table);
-void register_hle_library(const std::string &name, std::uint32_t version);
-bool library_exists(const std::string &name);
 std::uint32_t guest_export(const std::string &name, unsigned ordinal);
 
 struct Module {

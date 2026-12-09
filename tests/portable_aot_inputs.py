@@ -47,16 +47,5 @@ def wide_stage(tmp_path, monkeypatch):
 
 
 @pytest.fixture
-def desktop_text_inputs(request, monkeypatch):
-    """Desktop branch witnesses also accept the old explicitly supplied private bundle."""
-    if not any(os.environ.get(key) for key in ('AT1_ELF', 'AT1_GENERATED', 'AT1_WIDE_GENERATED')):
-        private = os.environ.get('AT1_PRIVATE_ROOT')
-        if private:
-            elf = Path(private) / 'retail-files/SLPS_256.04'
-            stage = Path(private) / 'generated/retail-2f0a3fe2-text-ascii'
-            if not elf.is_file() or not stage.is_dir():
-                pytest.skip('private exact-retail ELF/text-stage AOT unavailable')
-            monkeypatch.setenv('AT1_ELF', str(elf))
-            monkeypatch.setenv('AT1_WIDE_GENERATED', str(stage))
-    stage = request.getfixturevalue('wide_stage')
-    return Path(os.environ['AT1_ELF']), stage
+def desktop_text_inputs(wide_stage):
+    return Path(os.environ['AT1_ELF']), wide_stage

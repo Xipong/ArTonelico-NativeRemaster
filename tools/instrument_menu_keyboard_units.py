@@ -59,50 +59,16 @@ RECEIPT = 'at1-menu-keyboard-instrumentation.json'
 
 def original_unit(name, current):
     """Invert/replay only known upstream transforms, then pin the whole unit."""
-    import instrument_dialogue_pointer_units as dialogue
     import instrument_pointer_units as pointer
     import instrument_recipe_pointer_units as recipe
     if name == 'unit_000F.cpp':
-        upstream = current.replace(pointer.DESKTOP_INCLUDE + dialogue.GUEST_RAM_INCLUDE, dialogue.INCLUDE, 1).replace(pointer.DESKTOP_SESSION, dialogue.NAMESPACE)
-        raw = upstream.removeprefix(dialogue.INCLUDE)
-        raw = raw.replace(f'    set32(c.r[15], {dialogue.NAMESPACE}.pressed_read(c, {dialogue.RAM}, ld32((c.r[15].w[0] - 5584u))));\n', dialogue.READ)
-        raw = re.sub(r'^    '+re.escape(dialogue.NAMESPACE)+r'\.(?:before_draw|after_draw|finish_balloon|native_lifetime)\([^;\n]+\);\n', '', raw, flags=re.M)
-        raw = re.sub(re.escape(dialogue.NAMESPACE)+r'\.native_lifetime\([^;]+; ', '', raw)
-        expected = dialogue.transform_unit(name, raw).replace(dialogue.INCLUDE, pointer.DESKTOP_INCLUDE + dialogue.GUEST_RAM_INCLUDE, 1).replace(dialogue.NAMESPACE, pointer.DESKTOP_SESSION)
-    elif name == 'unit_0077.cpp' and current.startswith(INCLUDE):
-        raw=current[len(INCLUDE):]
-        for pc in recipe.SHOP_SITES[name]:
-            hook=f'    ps2::at1_desktop_pointer::session().shop_observe(c, 0x{pc:x}u, ps2::guest_source_ram());\n'
-            anchor=f'L_{pc:08X}:\n'+hook
-            if raw.count(anchor)!=1:raise ValueError('exact Shop/menu source composition drift')
-            raw=raw.replace(anchor,f'L_{pc:08X}:\n',1)
-        expected=recipe.transform_unit(name,raw,desktop_modal=True)
-    elif name == 'unit_0070.cpp'  and current.startswith(INCLUDE):
-        raw = current[len(INCLUDE):]
-        for pc in recipe.TARGET_SITES[name]:
-            hook = f'    ps2::at1_desktop_pointer::session().items_target_observe(c, 0x{pc:x}u, ps2::guest_source_ram());\n'
-            anchor = f'L_{pc:08X}:\n'+hook
-            if raw.count(anchor) != 1:
-                raise ValueError('exact target/menu source composition drift')
-            raw = raw.replace(anchor, f'L_{pc:08X}:\n', 1)
-        expected = recipe.transform_unit(name, raw, desktop_modal=True)
-    elif name == 'unit_0071.cpp' and current.startswith(INCLUDE):
-        raw = current[len(INCLUDE):]
-        raw = re.sub(r'^    ps2::at1_desktop_pointer::session\(\)\.items_observe\(c, 0x[0-9a-f]+u, ps2::guest_source_ram\(\)\);\n', '', raw, flags=re.M)
-        expected = recipe.transform_unit(name, raw, desktop_modal=True)
-    elif name == 'unit_0084.cpp' and current.startswith(INCLUDE):
-        raw = current[len(INCLUDE):]
-        for pc, seam in recipe.SITES[name]:
-            call = f'    ps2::at1_desktop_pointer::session().recipe_observe(c, ps2::at1_recipe_pointer::Seam::{seam}, ps2::guest_source_ram());\n'
-            anchor = f'L_{pc:08X}:\n'+call
-            if raw.count(anchor) != 1:
-                raise ValueError('exact recipe observer drift')
-            raw = raw.replace(anchor, f'L_{pc:08X}:\n', 1)
-        expected = recipe.transform_unit(name, raw, desktop_modal=True)
+        raw = pointer.dialogue_original(name, current)
+    elif name in ('unit_0077.cpp', 'unit_0070.cpp', 'unit_0071.cpp', 'unit_0084.cpp') and current.startswith(INCLUDE):
+        raw = recipe.recipe_original(name, current)
     else:
-        raw = expected = current
-    if name not in UNIT_SHA256 or sha(raw.encode()) != UNIT_SHA256[name] or expected != current:
-        raise ValueError('complete menu keyboard source drift: '+name)
+        raw = current
+    if sha(raw.encode()) != UNIT_SHA256.get(name):
+        raise ValueError('complete menu keyboard source drift: ' + name)
     return raw
 
 

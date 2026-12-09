@@ -77,6 +77,22 @@ impl Drop for NativeShaderModule {
         unsafe { self.device.raw.destroy_shader_module(self.raw, None) }
     }
 }
+impl StageRasterState {
+    // INDEPENDENT_SETS_EXT permits a shorter prefix for a stage library.
+    // The union used at final link must *still* contain every public set,
+    // including empty and compute-only ones. Leave these with the vertex
+    // library; a trailing fragment-visible, non-vertex set belongs to fragment.
+    fn set_count(self, mut visibility: impl DoubleEndedIterator<Item = At1VkShaderStage> + ExactSizeIterator) -> usize {
+        visibility.rposition(|stages| {
+            let fragment = stages & At1VkShaderStage_Fragment != 0;
+            match self {
+                Self::Vertex { .. } => !fragment || stages & At1VkShaderStage_Vertex != 0,
+                Self::Fragment => fragment,
+            }
+        }).map_or(0, |index| index + 1)
+    }
+}
+
 impl ShaderBinary {
     // Each binary represents exactly one compiled entry and override set.
     // Retaining the library layout pins each descriptor set layout handle
@@ -87,15 +103,9 @@ impl ShaderBinary {
         state: StageRasterState,
         compile: impl FnOnce(vk::PipelineLayout) -> Result<vk::Pipeline, String>,
     ) -> Result<Arc<StageLibrary>, String> {
-        // The pre-raster library keeps the complete public layout. Its union
-        // with the fragment library therefore retains even empty/compute-only
-        // sets in the caller's binding interface.
-        let count = match state {
-            StageRasterState::Vertex { .. } => layout.sets.len(),
-            StageRasterState::Fragment => layout.sets.iter().rposition(|set| {
-                set.entries.iter().any(|binding| binding.visibility & At1VkShaderStage_Fragment != 0)
-            }).map_or(0, |index| index + 1),
-        };
+        let count = state.set_count(layout.sets.iter().map(|set| {
+            set.entries.iter().fold(0, |stages, binding| stages | binding.visibility)
+        }));
         let sets = &layout.sets[..count];
         let handles = sets.iter().map(|set| set.raw).collect();
         let key = (handles, layout.push_constant_bytes, state);
@@ -1445,6 +1455,28 @@ pub unsafe extern "C" fn at1VkCreateRasterMaterial(
 #[cfg(test)]
 mod profile_stage_tests {
     use super::*;
+
+    #[test]
+    fn linked_library_prefixes_preserve_public_set_identity() {
+        let v = At1VkShaderStage_Vertex;
+        let f = At1VkShaderStage_Fragment;
+        let c = At1VkShaderStage_Compute;
+        let vertex = StageRasterState::Vertex { cull_mode: 0, front_face: 0 };
+        let counts = |sets: &[At1VkShaderStage]| (
+            vertex.set_count(sets.iter().copied()),
+            StageRasterState::Fragment.set_count(sets.iter().copied()),
+        );
+        // Screen/World and local-read routes can share exactly the same
+        // vertex binary/layout prefix, without omitting the new fragment set.
+        assert_eq!(counts(&[v | f]), (1, 1));
+        assert_eq!(counts(&[v | f, f]), (1, 2));
+        assert_eq!(counts(&[v | f, f, f | c]), (1, 3));
+        // Empty and compute-only public tails cannot disappear from the union.
+        assert_eq!(counts(&[f, 0, c]), (3, 1));
+        assert_eq!(counts(&[0, c, f]), (2, 3));
+        assert_eq!(counts(&[f, v | f]), (2, 2));
+        assert_eq!(counts(&[]), (0, 0));
+    }
 
     #[test]
     fn ordered_map_profiles_identify_the_selected_shader_under_a_shared_label() {

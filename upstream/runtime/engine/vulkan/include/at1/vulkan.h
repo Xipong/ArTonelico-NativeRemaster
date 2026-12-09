@@ -11,60 +11,13 @@
  * (BSD-3-Clause) and gfx-rs contributors (MIT). See licenses/renderer.
  */
 
-#define AT1_VK_COMMA ,
-#if defined(__cplusplus)
-#define AT1_VK_ENUM_ZERO_INIT(type) type(0)
-#define AT1_VK_STRUCT_ZERO_INIT {}
-#define AT1_VK_MAKE_INIT_STRUCT(type, value) (type value)
+#ifdef __cplusplus
+#define AT1_VK_ZERO(type) (type{})
+#define AT1_VK_VALUE(type, ...) (type{__VA_ARGS__})
 #else
-#define AT1_VK_ENUM_ZERO_INIT(type) (type)0
-#define AT1_VK_STRUCT_ZERO_INIT {0}
-#define AT1_VK_MAKE_INIT_STRUCT(type, value) ((type) value)
+#define AT1_VK_ZERO(type) ((type){0})
+#define AT1_VK_VALUE(type, ...) ((type){__VA_ARGS__})
 #endif
-
-struct At1VkDeviceInfo;
-struct At1VkDescriptorSetDescriptor;
-struct At1VkDescriptorSetEntry;
-struct At1VkDescriptorSetLayoutDescriptor;
-struct At1VkDescriptorSetLayoutEntry;
-struct At1VkBlendComponent;
-struct At1VkBlendState;
-struct At1VkBufferDescriptor;
-struct At1VkColor;
-struct At1VkColorTargetState;
-struct At1VkComputePipelineDescriptor;
-struct At1VkComputeState;
-struct At1VkDepthStencilState;
-struct At1VkDeviceDescriptor;
-struct At1VkDeviceLostCallbackInfo;
-struct At1VkExtent3D;
-struct At1VkFragmentState;
-struct At1VkInstanceDescriptor;
-struct At1VkLimits;
-struct At1VkMultisampleState;
-struct At1VkOrigin3D;
-struct At1VkPipelineLayoutDescriptor;
-struct At1VkPrimitiveState;
-struct At1VkSubmissionCallbackInfo;
-struct At1VkRenderPassColorAttachment;
-struct At1VkRenderPassDepthStencilAttachment;
-struct At1VkRenderPassDescriptor;
-struct At1VkRenderPipelineDescriptor;
-struct At1VkSamplerDescriptor;
-struct At1VkStencilFaceState;
-struct At1VkStringView;
-struct At1VkSurfaceCapabilities;
-struct At1VkSurfaceConfiguration;
-struct At1VkSurfaceDescriptor;
-struct At1VkSurfaceTexture;
-struct At1VkTexelCopyBufferInfo;
-struct At1VkTexelCopyBufferLayout;
-struct At1VkTexelCopyTextureInfo;
-struct At1VkTextureDescriptor;
-struct At1VkUncapturedErrorCallbackInfo;
-struct At1VkVertexAttribute;
-struct At1VkVertexBufferLayout;
-struct At1VkVertexState;
 
 #define AT1_VK_TRUE (UINT32_C(1))
 
@@ -82,10 +35,8 @@ typedef struct At1VkStringView {
     size_t length;
 } At1VkStringView;
 
-#define AT1_VK_STRING_VIEW_INIT AT1_VK_MAKE_INIT_STRUCT(At1VkStringView, { \
-    NULL AT1_VK_COMMA \
-    AT1_VK_STRLEN AT1_VK_COMMA \
-})
+#define AT1_VK_STRING_VIEW_INIT \
+    AT1_VK_VALUE(At1VkStringView, NULL, AT1_VK_STRLEN)
 
 typedef uint64_t At1VkFlags;
 
@@ -448,30 +399,21 @@ typedef struct At1VkDeviceLostCallbackInfo {
     void* userdata1;
 } At1VkDeviceLostCallbackInfo;
 
-#define AT1_VK_DEVICE_LOST_CALLBACK_INFO_INIT AT1_VK_MAKE_INIT_STRUCT(At1VkDeviceLostCallbackInfo, { \
-    NULL AT1_VK_COMMA \
-    NULL AT1_VK_COMMA \
-})
+#define AT1_VK_DEVICE_LOST_CALLBACK_INFO_INIT AT1_VK_ZERO(At1VkDeviceLostCallbackInfo)
 
 typedef struct At1VkSubmissionCallbackInfo {
     At1VkSubmissionCallback callback;
     void* userdata1;
 } At1VkSubmissionCallbackInfo;
 
-#define AT1_VK_SUBMISSION_CALLBACK_INFO_INIT AT1_VK_MAKE_INIT_STRUCT(At1VkSubmissionCallbackInfo, { \
-    NULL AT1_VK_COMMA \
-    NULL AT1_VK_COMMA \
-})
+#define AT1_VK_SUBMISSION_CALLBACK_INFO_INIT AT1_VK_ZERO(At1VkSubmissionCallbackInfo)
 
 typedef struct At1VkUncapturedErrorCallbackInfo {
     At1VkUncapturedErrorCallback callback;
     void* userdata1;
 } At1VkUncapturedErrorCallbackInfo;
 
-#define AT1_VK_UNCAPTURED_ERROR_CALLBACK_INFO_INIT AT1_VK_MAKE_INIT_STRUCT(At1VkUncapturedErrorCallbackInfo, { \
-    NULL AT1_VK_COMMA \
-    NULL AT1_VK_COMMA \
-})
+#define AT1_VK_UNCAPTURED_ERROR_CALLBACK_INFO_INIT AT1_VK_ZERO(At1VkUncapturedErrorCallbackInfo)
 
 /* Views borrow stable device-owned metadata until the device is released. */
 typedef struct At1VkDeviceInfo {
@@ -483,12 +425,9 @@ typedef struct At1VkDeviceInfo {
     uint32_t apiVersion;
 } At1VkDeviceInfo;
 
-#define AT1_VK_DEVICE_INFO_INIT AT1_VK_MAKE_INIT_STRUCT(At1VkDeviceInfo, { \
-    AT1_VK_STRING_VIEW_INIT AT1_VK_COMMA \
-    AT1_VK_STRING_VIEW_INIT AT1_VK_COMMA \
-    AT1_VK_ENUM_ZERO_INIT(At1VkDeviceType) AT1_VK_COMMA \
-    0 AT1_VK_COMMA 0 AT1_VK_COMMA 0 AT1_VK_COMMA \
-})
+#define AT1_VK_DEVICE_INFO_INIT \
+    AT1_VK_VALUE(At1VkDeviceInfo, AT1_VK_STRING_VIEW_INIT, AT1_VK_STRING_VIEW_INIT, \
+        AT1_VK_ZERO(At1VkDeviceType), 0, 0, 0)
 
 typedef struct At1VkBlendComponent {
     At1VkBlendOperation operation;
@@ -496,11 +435,7 @@ typedef struct At1VkBlendComponent {
     At1VkBlendFactor dstFactor;
 } At1VkBlendComponent;
 
-#define AT1_VK_BLEND_COMPONENT_INIT AT1_VK_MAKE_INIT_STRUCT(At1VkBlendComponent, { \
-    At1VkBlendOperation_Undefined AT1_VK_COMMA \
-    At1VkBlendFactor_Undefined AT1_VK_COMMA \
-    At1VkBlendFactor_Undefined AT1_VK_COMMA \
-})
+#define AT1_VK_BLEND_COMPONENT_INIT AT1_VK_ZERO(At1VkBlendComponent)
 
 /* Placement is an owner decision, independent of Vulkan usage flags. Host
  * pointers stay mapped for the resource lifetime. Synchronize before reusing a
@@ -518,12 +453,8 @@ typedef struct At1VkBufferDescriptor {
     uint64_t size;
 } At1VkBufferDescriptor;
 
-#define AT1_VK_BUFFER_DESCRIPTOR_INIT AT1_VK_MAKE_INIT_STRUCT(At1VkBufferDescriptor, { \
-    AT1_VK_STRING_VIEW_INIT AT1_VK_COMMA \
-    At1VkBufferUsage_None AT1_VK_COMMA \
-    At1VkMemory_Device AT1_VK_COMMA \
-    0 AT1_VK_COMMA \
-})
+#define AT1_VK_BUFFER_DESCRIPTOR_INIT \
+    AT1_VK_VALUE(At1VkBufferDescriptor, AT1_VK_STRING_VIEW_INIT, At1VkBufferUsage_None, At1VkMemory_Device, 0)
 
 typedef struct At1VkColor {
     double r;
@@ -532,12 +463,7 @@ typedef struct At1VkColor {
     double a;
 } At1VkColor;
 
-#define AT1_VK_COLOR_INIT AT1_VK_MAKE_INIT_STRUCT(At1VkColor, { \
-    0. AT1_VK_COMMA \
-    0. AT1_VK_COMMA \
-    0. AT1_VK_COMMA \
-    0. AT1_VK_COMMA \
-})
+#define AT1_VK_COLOR_INIT AT1_VK_ZERO(At1VkColor)
 
 typedef struct At1VkExtent3D {
     uint32_t width;
@@ -545,11 +471,8 @@ typedef struct At1VkExtent3D {
     uint32_t depthOrArrayLayers;
 } At1VkExtent3D;
 
-#define AT1_VK_EXTENT_3D_INIT AT1_VK_MAKE_INIT_STRUCT(At1VkExtent3D, { \
-    0 AT1_VK_COMMA \
-    1 AT1_VK_COMMA \
-    1 AT1_VK_COMMA \
-})
+#define AT1_VK_EXTENT_3D_INIT \
+    AT1_VK_VALUE(At1VkExtent3D, 0, 1, 1)
 
 typedef struct At1VkOrigin3D {
     uint32_t x;
@@ -557,11 +480,7 @@ typedef struct At1VkOrigin3D {
     uint32_t z;
 } At1VkOrigin3D;
 
-#define AT1_VK_ORIGIN_3D_INIT AT1_VK_MAKE_INIT_STRUCT(At1VkOrigin3D, { \
-    0 AT1_VK_COMMA \
-    0 AT1_VK_COMMA \
-    0 AT1_VK_COMMA \
-})
+#define AT1_VK_ORIGIN_3D_INIT AT1_VK_ZERO(At1VkOrigin3D)
 
 typedef struct At1VkPipelineLayoutDescriptor {
     At1VkStringView label;
@@ -570,12 +489,8 @@ typedef struct At1VkPipelineLayoutDescriptor {
     uint32_t pushConstantBytes;
 } At1VkPipelineLayoutDescriptor;
 
-#define AT1_VK_PIPELINE_LAYOUT_DESCRIPTOR_INIT AT1_VK_MAKE_INIT_STRUCT(At1VkPipelineLayoutDescriptor, { \
-    AT1_VK_STRING_VIEW_INIT AT1_VK_COMMA \
-    0 AT1_VK_COMMA \
-    NULL AT1_VK_COMMA \
-    0 AT1_VK_COMMA \
-})
+#define AT1_VK_PIPELINE_LAYOUT_DESCRIPTOR_INIT \
+    AT1_VK_VALUE(At1VkPipelineLayoutDescriptor, AT1_VK_STRING_VIEW_INIT, 0, NULL, 0)
 
 typedef struct At1VkPrimitiveState {
     At1VkPrimitiveTopology topology;
@@ -583,11 +498,7 @@ typedef struct At1VkPrimitiveState {
     At1VkCullMode cullMode;
 } At1VkPrimitiveState;
 
-#define AT1_VK_PRIMITIVE_STATE_INIT AT1_VK_MAKE_INIT_STRUCT(At1VkPrimitiveState, { \
-    At1VkPrimitiveTopology_Undefined AT1_VK_COMMA \
-    At1VkFrontFace_Undefined AT1_VK_COMMA \
-    At1VkCullMode_Undefined AT1_VK_COMMA \
-})
+#define AT1_VK_PRIMITIVE_STATE_INIT AT1_VK_ZERO(At1VkPrimitiveState)
 
 typedef struct At1VkRenderPassDepthStencilAttachment {
     At1VkTexture view;
@@ -601,17 +512,7 @@ typedef struct At1VkRenderPassDepthStencilAttachment {
     At1VkBool stencilReadOnly;
 } At1VkRenderPassDepthStencilAttachment;
 
-#define AT1_VK_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT AT1_VK_MAKE_INIT_STRUCT(At1VkRenderPassDepthStencilAttachment, { \
-    NULL AT1_VK_COMMA \
-    At1VkLoadOp_Undefined AT1_VK_COMMA \
-    At1VkStoreOp_Undefined AT1_VK_COMMA \
-    0.0f AT1_VK_COMMA \
-    AT1_VK_FALSE AT1_VK_COMMA \
-    At1VkLoadOp_Undefined AT1_VK_COMMA \
-    At1VkStoreOp_Undefined AT1_VK_COMMA \
-    0 AT1_VK_COMMA \
-    AT1_VK_FALSE AT1_VK_COMMA \
-})
+#define AT1_VK_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT AT1_VK_ZERO(At1VkRenderPassDepthStencilAttachment)
 
 typedef struct At1VkSamplerDescriptor {
     At1VkStringView label;
@@ -627,19 +528,11 @@ typedef struct At1VkSamplerDescriptor {
     uint16_t maxAnisotropy;
 } At1VkSamplerDescriptor;
 
-#define AT1_VK_SAMPLER_DESCRIPTOR_INIT AT1_VK_MAKE_INIT_STRUCT(At1VkSamplerDescriptor, { \
-    AT1_VK_STRING_VIEW_INIT AT1_VK_COMMA \
-    At1VkAddressMode_Undefined AT1_VK_COMMA \
-    At1VkAddressMode_Undefined AT1_VK_COMMA \
-    At1VkAddressMode_Undefined AT1_VK_COMMA \
-    At1VkFilterMode_Undefined AT1_VK_COMMA \
-    At1VkFilterMode_Undefined AT1_VK_COMMA \
-    At1VkMipmapFilterMode_Undefined AT1_VK_COMMA \
-    0.f AT1_VK_COMMA \
-    32.f AT1_VK_COMMA \
-    At1VkCompareFunction_Undefined AT1_VK_COMMA \
-    1 AT1_VK_COMMA \
-})
+#define AT1_VK_SAMPLER_DESCRIPTOR_INIT \
+    AT1_VK_VALUE(At1VkSamplerDescriptor, AT1_VK_STRING_VIEW_INIT, \
+        At1VkAddressMode_Undefined, At1VkAddressMode_Undefined, At1VkAddressMode_Undefined, \
+        At1VkFilterMode_Undefined, At1VkFilterMode_Undefined, At1VkMipmapFilterMode_Undefined, \
+        0.f, 32.f, At1VkCompareFunction_Undefined, 1)
 
 typedef struct At1VkStencilFaceState {
     At1VkCompareFunction compare;
@@ -648,12 +541,7 @@ typedef struct At1VkStencilFaceState {
     At1VkStencilOperation passOp;
 } At1VkStencilFaceState;
 
-#define AT1_VK_STENCIL_FACE_STATE_INIT AT1_VK_MAKE_INIT_STRUCT(At1VkStencilFaceState, { \
-    At1VkCompareFunction_Undefined AT1_VK_COMMA \
-    At1VkStencilOperation_Undefined AT1_VK_COMMA \
-    At1VkStencilOperation_Undefined AT1_VK_COMMA \
-    At1VkStencilOperation_Undefined AT1_VK_COMMA \
-})
+#define AT1_VK_STENCIL_FACE_STATE_INIT AT1_VK_ZERO(At1VkStencilFaceState)
 
 typedef struct At1VkSurfaceCapabilities {
     At1VkTextureUsage usages;
@@ -665,15 +553,7 @@ typedef struct At1VkSurfaceCapabilities {
     At1VkCompositeAlphaMode const * alphaModes;
 } At1VkSurfaceCapabilities;
 
-#define AT1_VK_SURFACE_CAPABILITIES_INIT AT1_VK_MAKE_INIT_STRUCT(At1VkSurfaceCapabilities, { \
-    At1VkTextureUsage_None AT1_VK_COMMA \
-    0 AT1_VK_COMMA \
-    NULL AT1_VK_COMMA \
-    0 AT1_VK_COMMA \
-    NULL AT1_VK_COMMA \
-    0 AT1_VK_COMMA \
-    NULL AT1_VK_COMMA \
-})
+#define AT1_VK_SURFACE_CAPABILITIES_INIT AT1_VK_ZERO(At1VkSurfaceCapabilities)
 
 typedef struct At1VkSurfaceConfiguration {
     uint32_t maximumFrameLatency;
@@ -686,26 +566,16 @@ typedef struct At1VkSurfaceConfiguration {
     At1VkPresentMode presentMode;
 } At1VkSurfaceConfiguration;
 
-#define AT1_VK_SURFACE_CONFIGURATION_INIT AT1_VK_MAKE_INIT_STRUCT(At1VkSurfaceConfiguration, { \
-    2 AT1_VK_COMMA \
-    NULL AT1_VK_COMMA \
-    At1VkTextureFormat_Undefined AT1_VK_COMMA \
-    At1VkTextureUsage_ColorAttachment AT1_VK_COMMA \
-    0 AT1_VK_COMMA \
-    0 AT1_VK_COMMA \
-    At1VkCompositeAlphaMode_Auto AT1_VK_COMMA \
-    At1VkPresentMode_Undefined AT1_VK_COMMA \
-})
+#define AT1_VK_SURFACE_CONFIGURATION_INIT \
+    AT1_VK_VALUE(At1VkSurfaceConfiguration, 2, NULL, At1VkTextureFormat_Undefined, At1VkTextureUsage_ColorAttachment, \
+        0, 0, At1VkCompositeAlphaMode_Auto, At1VkPresentMode_Undefined)
 
 typedef struct At1VkSurfaceTexture {
     At1VkTexture texture;
     At1VkSurfaceGetCurrentTextureStatus status;
 } At1VkSurfaceTexture;
 
-#define AT1_VK_SURFACE_TEXTURE_INIT AT1_VK_MAKE_INIT_STRUCT(At1VkSurfaceTexture, { \
-    NULL AT1_VK_COMMA \
-    AT1_VK_ENUM_ZERO_INIT(At1VkSurfaceGetCurrentTextureStatus) AT1_VK_COMMA \
-})
+#define AT1_VK_SURFACE_TEXTURE_INIT AT1_VK_ZERO(At1VkSurfaceTexture)
 
 typedef struct At1VkTexelCopyBufferLayout {
     uint64_t offset;
@@ -713,11 +583,8 @@ typedef struct At1VkTexelCopyBufferLayout {
     uint32_t rowsPerImage;
 } At1VkTexelCopyBufferLayout;
 
-#define AT1_VK_TEXEL_COPY_BUFFER_LAYOUT_INIT AT1_VK_MAKE_INIT_STRUCT(At1VkTexelCopyBufferLayout, { \
-    0 AT1_VK_COMMA \
-    AT1_VK_COPY_STRIDE_UNDEFINED AT1_VK_COMMA \
-    AT1_VK_COPY_STRIDE_UNDEFINED AT1_VK_COMMA \
-})
+#define AT1_VK_TEXEL_COPY_BUFFER_LAYOUT_INIT \
+    AT1_VK_VALUE(At1VkTexelCopyBufferLayout, 0, AT1_VK_COPY_STRIDE_UNDEFINED, AT1_VK_COPY_STRIDE_UNDEFINED)
 
 typedef struct At1VkVertexAttribute {
     At1VkTextureFormat format;
@@ -725,11 +592,7 @@ typedef struct At1VkVertexAttribute {
     uint32_t shaderLocation;
 } At1VkVertexAttribute;
 
-#define AT1_VK_VERTEX_ATTRIBUTE_INIT AT1_VK_MAKE_INIT_STRUCT(At1VkVertexAttribute, { \
-    AT1_VK_ENUM_ZERO_INIT(At1VkTextureFormat) AT1_VK_COMMA \
-    0 AT1_VK_COMMA \
-    0 AT1_VK_COMMA \
-})
+#define AT1_VK_VERTEX_ATTRIBUTE_INIT AT1_VK_ZERO(At1VkVertexAttribute)
 
 typedef struct At1VkDescriptorSetEntry {
     uint32_t binding;
@@ -740,14 +603,8 @@ typedef struct At1VkDescriptorSetEntry {
     At1VkTexture textureView;
 } At1VkDescriptorSetEntry;
 
-#define AT1_VK_DESCRIPTOR_SET_ENTRY_INIT AT1_VK_MAKE_INIT_STRUCT(At1VkDescriptorSetEntry, { \
-    0 AT1_VK_COMMA \
-    NULL AT1_VK_COMMA \
-    0 AT1_VK_COMMA \
-    AT1_VK_WHOLE_SIZE AT1_VK_COMMA \
-    NULL AT1_VK_COMMA \
-    NULL AT1_VK_COMMA \
-})
+#define AT1_VK_DESCRIPTOR_SET_ENTRY_INIT \
+    AT1_VK_VALUE(At1VkDescriptorSetEntry, 0, NULL, 0, AT1_VK_WHOLE_SIZE, NULL, NULL)
 
 typedef struct At1VkDescriptorSetLayoutEntry {
     uint32_t binding;
@@ -755,31 +612,22 @@ typedef struct At1VkDescriptorSetLayoutEntry {
     At1VkDescriptorType type;
 } At1VkDescriptorSetLayoutEntry;
 
-#define AT1_VK_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT AT1_VK_MAKE_INIT_STRUCT(At1VkDescriptorSetLayoutEntry, { \
-    0 AT1_VK_COMMA \
-    At1VkShaderStage_None AT1_VK_COMMA \
-    At1VkDescriptor_Sampler AT1_VK_COMMA \
-})
+#define AT1_VK_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT AT1_VK_ZERO(At1VkDescriptorSetLayoutEntry)
 
 typedef struct At1VkBlendState {
     At1VkBlendComponent color;
     At1VkBlendComponent alpha;
 } At1VkBlendState;
 
-#define AT1_VK_BLEND_STATE_INIT AT1_VK_MAKE_INIT_STRUCT(At1VkBlendState, { \
-    AT1_VK_BLEND_COMPONENT_INIT AT1_VK_COMMA \
-    AT1_VK_BLEND_COMPONENT_INIT AT1_VK_COMMA \
-})
+#define AT1_VK_BLEND_STATE_INIT AT1_VK_ZERO(At1VkBlendState)
 
 typedef struct At1VkComputeState {
     At1VkShaderModule module;
     At1VkStringView entryPoint;
 } At1VkComputeState;
 
-#define AT1_VK_COMPUTE_STATE_INIT AT1_VK_MAKE_INIT_STRUCT(At1VkComputeState, { \
-    NULL AT1_VK_COMMA \
-    AT1_VK_STRING_VIEW_INIT AT1_VK_COMMA \
-})
+#define AT1_VK_COMPUTE_STATE_INIT \
+    AT1_VK_VALUE(At1VkComputeState, NULL, AT1_VK_STRING_VIEW_INIT)
 
 typedef struct At1VkDepthStencilState {
     At1VkTextureFormat format;
@@ -791,23 +639,16 @@ typedef struct At1VkDepthStencilState {
     uint32_t stencilWriteMask;
 } At1VkDepthStencilState;
 
-#define AT1_VK_DEPTH_STENCIL_STATE_INIT AT1_VK_MAKE_INIT_STRUCT(At1VkDepthStencilState, { \
-    At1VkTextureFormat_Undefined AT1_VK_COMMA \
-    AT1_VK_FALSE AT1_VK_COMMA \
-    At1VkCompareFunction_Undefined AT1_VK_COMMA \
-    AT1_VK_STENCIL_FACE_STATE_INIT AT1_VK_COMMA \
-    AT1_VK_STENCIL_FACE_STATE_INIT AT1_VK_COMMA \
-    0xFFFFFFFF AT1_VK_COMMA \
-    0xFFFFFFFF AT1_VK_COMMA \
-})
+#define AT1_VK_DEPTH_STENCIL_STATE_INIT \
+    AT1_VK_VALUE(At1VkDepthStencilState, At1VkTextureFormat_Undefined, AT1_VK_FALSE, At1VkCompareFunction_Undefined, \
+        AT1_VK_STENCIL_FACE_STATE_INIT, AT1_VK_STENCIL_FACE_STATE_INIT, \
+        0xFFFFFFFF, 0xFFFFFFFF)
 
 typedef struct At1VkInstanceDescriptor {
     uint64_t flags;
 } At1VkInstanceDescriptor;
 
-#define AT1_VK_INSTANCE_DESCRIPTOR_INIT AT1_VK_MAKE_INIT_STRUCT(At1VkInstanceDescriptor, { \
-    0 AT1_VK_COMMA \
-})
+#define AT1_VK_INSTANCE_DESCRIPTOR_INIT AT1_VK_ZERO(At1VkInstanceDescriptor)
 
 typedef struct At1VkLimits {
     uint64_t nonCoherentAtomSize;
@@ -820,7 +661,7 @@ typedef struct At1VkLimits {
     uint64_t maxBufferSize;
 } At1VkLimits;
 
-#define AT1_VK_LIMITS_INIT AT1_VK_MAKE_INIT_STRUCT(At1VkLimits, AT1_VK_STRUCT_ZERO_INIT)
+#define AT1_VK_LIMITS_INIT AT1_VK_ZERO(At1VkLimits)
 
 typedef struct At1VkRenderPassColorAttachment {
     At1VkTexture view;
@@ -829,12 +670,7 @@ typedef struct At1VkRenderPassColorAttachment {
     At1VkColor clearValue;
 } At1VkRenderPassColorAttachment;
 
-#define AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT AT1_VK_MAKE_INIT_STRUCT(At1VkRenderPassColorAttachment, { \
-    NULL AT1_VK_COMMA \
-    At1VkLoadOp_Undefined AT1_VK_COMMA \
-    At1VkStoreOp_Undefined AT1_VK_COMMA \
-    AT1_VK_COLOR_INIT AT1_VK_COMMA \
-})
+#define AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT AT1_VK_ZERO(At1VkRenderPassColorAttachment)
 
 /* Build-validated programs with immutable SPIR-V and descriptor metadata. */
 typedef enum At1VkShaderProgram {
@@ -902,10 +738,8 @@ typedef struct At1VkTexelCopyBufferInfo {
     At1VkBuffer buffer;
 } At1VkTexelCopyBufferInfo;
 
-#define AT1_VK_TEXEL_COPY_BUFFER_INFO_INIT AT1_VK_MAKE_INIT_STRUCT(At1VkTexelCopyBufferInfo, { \
-    AT1_VK_TEXEL_COPY_BUFFER_LAYOUT_INIT AT1_VK_COMMA \
-    NULL AT1_VK_COMMA \
-})
+#define AT1_VK_TEXEL_COPY_BUFFER_INFO_INIT \
+    AT1_VK_VALUE(At1VkTexelCopyBufferInfo, AT1_VK_TEXEL_COPY_BUFFER_LAYOUT_INIT, NULL)
 
 typedef struct At1VkTexelCopyTextureInfo {
     At1VkTexture texture;
@@ -914,12 +748,7 @@ typedef struct At1VkTexelCopyTextureInfo {
     At1VkTextureAspect aspect;
 } At1VkTexelCopyTextureInfo;
 
-#define AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT AT1_VK_MAKE_INIT_STRUCT(At1VkTexelCopyTextureInfo, { \
-    NULL AT1_VK_COMMA \
-    0 AT1_VK_COMMA \
-    AT1_VK_ORIGIN_3D_INIT AT1_VK_COMMA \
-    At1VkTextureAspect_Undefined AT1_VK_COMMA \
-})
+#define AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT AT1_VK_ZERO(At1VkTexelCopyTextureInfo)
 
 typedef struct At1VkTextureDescriptor {
     At1VkStringView label;
@@ -932,15 +761,9 @@ typedef struct At1VkTextureDescriptor {
     uint32_t trackDisplayPaint;
 } At1VkTextureDescriptor;
 
-#define AT1_VK_TEXTURE_DESCRIPTOR_INIT AT1_VK_MAKE_INIT_STRUCT(At1VkTextureDescriptor, { \
-    AT1_VK_STRING_VIEW_INIT AT1_VK_COMMA \
-    At1VkTextureUsage_None AT1_VK_COMMA \
-    AT1_VK_EXTENT_3D_INIT AT1_VK_COMMA \
-    At1VkTextureFormat_Undefined AT1_VK_COMMA \
-    1 AT1_VK_COMMA \
-    0 AT1_VK_COMMA \
-    0 AT1_VK_COMMA \
-})
+#define AT1_VK_TEXTURE_DESCRIPTOR_INIT \
+    AT1_VK_VALUE(At1VkTextureDescriptor, AT1_VK_STRING_VIEW_INIT, At1VkTextureUsage_None, AT1_VK_EXTENT_3D_INIT, \
+        At1VkTextureFormat_Undefined, 1, 0, 0)
 
 typedef struct At1VkVertexBufferLayout {
     At1VkVertexStepMode stepMode;
@@ -949,12 +772,7 @@ typedef struct At1VkVertexBufferLayout {
     At1VkVertexAttribute const * attributes;
 } At1VkVertexBufferLayout;
 
-#define AT1_VK_VERTEX_BUFFER_LAYOUT_INIT AT1_VK_MAKE_INIT_STRUCT(At1VkVertexBufferLayout, { \
-    At1VkVertexStepMode_Undefined AT1_VK_COMMA \
-    0 AT1_VK_COMMA \
-    0 AT1_VK_COMMA \
-    NULL AT1_VK_COMMA \
-})
+#define AT1_VK_VERTEX_BUFFER_LAYOUT_INIT AT1_VK_ZERO(At1VkVertexBufferLayout)
 
 typedef struct At1VkDescriptorSetDescriptor {
     At1VkStringView label;
@@ -963,12 +781,8 @@ typedef struct At1VkDescriptorSetDescriptor {
     At1VkDescriptorSetEntry const * entries;
 } At1VkDescriptorSetDescriptor;
 
-#define AT1_VK_DESCRIPTOR_SET_DESCRIPTOR_INIT AT1_VK_MAKE_INIT_STRUCT(At1VkDescriptorSetDescriptor, { \
-    AT1_VK_STRING_VIEW_INIT AT1_VK_COMMA \
-    NULL AT1_VK_COMMA \
-    0 AT1_VK_COMMA \
-    NULL AT1_VK_COMMA \
-})
+#define AT1_VK_DESCRIPTOR_SET_DESCRIPTOR_INIT \
+    AT1_VK_VALUE(At1VkDescriptorSetDescriptor, AT1_VK_STRING_VIEW_INIT, NULL, 0, NULL)
 
 typedef struct At1VkDescriptorSetLayoutDescriptor {
     At1VkStringView label;
@@ -976,11 +790,8 @@ typedef struct At1VkDescriptorSetLayoutDescriptor {
     At1VkDescriptorSetLayoutEntry const * entries;
 } At1VkDescriptorSetLayoutDescriptor;
 
-#define AT1_VK_DESCRIPTOR_SET_LAYOUT_DESCRIPTOR_INIT AT1_VK_MAKE_INIT_STRUCT(At1VkDescriptorSetLayoutDescriptor, { \
-    AT1_VK_STRING_VIEW_INIT AT1_VK_COMMA \
-    0 AT1_VK_COMMA \
-    NULL AT1_VK_COMMA \
-})
+#define AT1_VK_DESCRIPTOR_SET_LAYOUT_DESCRIPTOR_INIT \
+    AT1_VK_VALUE(At1VkDescriptorSetLayoutDescriptor, AT1_VK_STRING_VIEW_INIT, 0, NULL)
 
 typedef struct At1VkColorTargetState {
     At1VkTextureFormat format;
@@ -988,11 +799,8 @@ typedef struct At1VkColorTargetState {
     At1VkColorWriteMask writeMask;
 } At1VkColorTargetState;
 
-#define AT1_VK_COLOR_TARGET_STATE_INIT AT1_VK_MAKE_INIT_STRUCT(At1VkColorTargetState, { \
-    At1VkTextureFormat_Undefined AT1_VK_COMMA \
-    NULL AT1_VK_COMMA \
-    At1VkColorWriteMask_All AT1_VK_COMMA \
-})
+#define AT1_VK_COLOR_TARGET_STATE_INIT \
+    AT1_VK_VALUE(At1VkColorTargetState, At1VkTextureFormat_Undefined, NULL, At1VkColorWriteMask_All)
 
 typedef struct At1VkComputePipelineDescriptor {
     At1VkStringView label;
@@ -1000,11 +808,8 @@ typedef struct At1VkComputePipelineDescriptor {
     At1VkComputeState compute;
 } At1VkComputePipelineDescriptor;
 
-#define AT1_VK_COMPUTE_PIPELINE_DESCRIPTOR_INIT AT1_VK_MAKE_INIT_STRUCT(At1VkComputePipelineDescriptor, { \
-    AT1_VK_STRING_VIEW_INIT AT1_VK_COMMA \
-    NULL AT1_VK_COMMA \
-    AT1_VK_COMPUTE_STATE_INIT AT1_VK_COMMA \
-})
+#define AT1_VK_COMPUTE_PIPELINE_DESCRIPTOR_INIT \
+    AT1_VK_VALUE(At1VkComputePipelineDescriptor, AT1_VK_STRING_VIEW_INIT, NULL, AT1_VK_COMPUTE_STATE_INIT)
 
 typedef struct At1VkDeviceDescriptor {
     At1VkStringView label;
@@ -1014,13 +819,9 @@ typedef struct At1VkDeviceDescriptor {
     At1VkUncapturedErrorCallbackInfo uncapturedErrorCallbackInfo;
 } At1VkDeviceDescriptor;
 
-#define AT1_VK_DEVICE_DESCRIPTOR_INIT AT1_VK_MAKE_INIT_STRUCT(At1VkDeviceDescriptor, { \
-    AT1_VK_STRING_VIEW_INIT AT1_VK_COMMA \
-    NULL AT1_VK_COMMA \
-    At1VkDevicePreference_HighPerformance AT1_VK_COMMA \
-    AT1_VK_DEVICE_LOST_CALLBACK_INFO_INIT AT1_VK_COMMA \
-    AT1_VK_UNCAPTURED_ERROR_CALLBACK_INFO_INIT AT1_VK_COMMA \
-})
+#define AT1_VK_DEVICE_DESCRIPTOR_INIT \
+    AT1_VK_VALUE(At1VkDeviceDescriptor, AT1_VK_STRING_VIEW_INIT, NULL, At1VkDevicePreference_HighPerformance, \
+        AT1_VK_DEVICE_LOST_CALLBACK_INFO_INIT, AT1_VK_UNCAPTURED_ERROR_CALLBACK_INFO_INIT)
 
 typedef struct At1VkRect2D {
     uint32_t x, y, width, height;
@@ -1041,14 +842,9 @@ typedef struct At1VkRenderPassDescriptor {
     uint32_t renderArea[4];
 } At1VkRenderPassDescriptor;
 
-#define AT1_VK_RENDER_PASS_DESCRIPTOR_INIT AT1_VK_MAKE_INIT_STRUCT(At1VkRenderPassDescriptor, { \
-    AT1_VK_STRING_VIEW_INIT AT1_VK_COMMA \
-    0 AT1_VK_COMMA \
-    NULL AT1_VK_COMMA \
-    NULL AT1_VK_COMMA \
-    NULL AT1_VK_COMMA NULL AT1_VK_COMMA NULL AT1_VK_COMMA \
-    AT1_VK_FALSE AT1_VK_COMMA AT1_VK_STRUCT_ZERO_INIT AT1_VK_COMMA \
-})
+#define AT1_VK_RENDER_PASS_DESCRIPTOR_INIT \
+    AT1_VK_VALUE(At1VkRenderPassDescriptor, AT1_VK_STRING_VIEW_INIT, 0, NULL, NULL, \
+        NULL, NULL, NULL, AT1_VK_FALSE, {0})
 
 typedef struct At1VkVertexState {
     At1VkShaderModule module;
@@ -1057,12 +853,8 @@ typedef struct At1VkVertexState {
     At1VkVertexBufferLayout const * buffers;
 } At1VkVertexState;
 
-#define AT1_VK_VERTEX_STATE_INIT AT1_VK_MAKE_INIT_STRUCT(At1VkVertexState, { \
-    NULL AT1_VK_COMMA \
-    AT1_VK_STRING_VIEW_INIT AT1_VK_COMMA \
-    0 AT1_VK_COMMA \
-    NULL AT1_VK_COMMA \
-})
+#define AT1_VK_VERTEX_STATE_INIT \
+    AT1_VK_VALUE(At1VkVertexState, NULL, AT1_VK_STRING_VIEW_INIT, 0, NULL)
 
 typedef struct At1VkFragmentState {
     At1VkShaderModule module;
@@ -1071,12 +863,8 @@ typedef struct At1VkFragmentState {
     At1VkColorTargetState const * targets;
 } At1VkFragmentState;
 
-#define AT1_VK_FRAGMENT_STATE_INIT AT1_VK_MAKE_INIT_STRUCT(At1VkFragmentState, { \
-    NULL AT1_VK_COMMA \
-    AT1_VK_STRING_VIEW_INIT AT1_VK_COMMA \
-    0 AT1_VK_COMMA \
-    NULL AT1_VK_COMMA \
-})
+#define AT1_VK_FRAGMENT_STATE_INIT \
+    AT1_VK_VALUE(At1VkFragmentState, NULL, AT1_VK_STRING_VIEW_INIT, 0, NULL)
 
 typedef struct At1VkRenderPipelineDescriptor {
     At1VkStringView label;
@@ -1088,15 +876,9 @@ typedef struct At1VkRenderPipelineDescriptor {
     At1VkBool nativeRaster;
 } At1VkRenderPipelineDescriptor;
 
-#define AT1_VK_RENDER_PIPELINE_DESCRIPTOR_INIT AT1_VK_MAKE_INIT_STRUCT(At1VkRenderPipelineDescriptor, { \
-    AT1_VK_STRING_VIEW_INIT AT1_VK_COMMA \
-    NULL AT1_VK_COMMA \
-    AT1_VK_VERTEX_STATE_INIT AT1_VK_COMMA \
-    AT1_VK_PRIMITIVE_STATE_INIT AT1_VK_COMMA \
-    NULL AT1_VK_COMMA \
-    NULL AT1_VK_COMMA \
-    AT1_VK_FALSE AT1_VK_COMMA \
-})
+#define AT1_VK_RENDER_PIPELINE_DESCRIPTOR_INIT \
+    AT1_VK_VALUE(At1VkRenderPipelineDescriptor, AT1_VK_STRING_VIEW_INIT, NULL, AT1_VK_VERTEX_STATE_INIT, \
+        AT1_VK_PRIMITIVE_STATE_INIT, NULL, NULL, AT1_VK_FALSE)
 
 /* An immutable material value attached to an already compiled Vulkan program.
  * Creation never invokes shader or pipeline compilation. */
@@ -1353,6 +1135,8 @@ void at1VkTextureRelease(At1VkTexture texture);
 At1VkTexture at1VkTakeRetiredSampledTexture(At1VkTexture * owner, At1VkTextureFormat format,
                                            uint32_t width, uint32_t height, uint32_t mipCount);
 void at1VkGetResourceCounts(At1VkDevice device, At1VkResourceCounts *counts);
+// Allocator suballocation sizes of live buffers and owned images, excluding swapchain images.
+void at1VkGetAllocationBytes(At1VkDevice device, uint64_t *buffers, uint64_t *images);
 At1VkSubmissionIndex at1VkSubmit(At1VkDevice device, size_t commandCount, At1VkCommandBuffer const *commands);
 /* The submit thread calls admitted exactly once, with zero on rejection or
  * the reserved timeline value after it detaches this submission's uploads.

@@ -130,7 +130,8 @@ def prepare_notices(root, output, prepare):
 
 def compile_and_package(src, work, out, elf, head, sdk, workspace, jobs, timings, cache, optimization=None):
     helpers=build_helpers()
-    from build_windows import bootstrap_entries,retail_aot_args,native_stage_paths,run_native_stage,NATIVE_TRANSFORMS,NATIVE_API_TRANSFORMS,font_profile_tools,build_optimization_tools
+    from build_windows import (bootstrap_entries, retail_aot_args, generate_native_sources,
+                               NATIVE_TRANSFORMS, font_profile_tools, build_optimization_tools)
     from native_sources import source_file
     from source_tree_binding import capture
     optimization=optimization or build_optimization_tools().Optimization()
@@ -186,11 +187,10 @@ def compile_and_package(src, work, out, elf, head, sdk, workspace, jobs, timings
         cache=workspace.root/'raw-translation' if cache.get('enabled',True) else None)
     stage_cache = (helpers.TransformCache(workspace.root/'native-stages', src, runtime_source, elf)
                    if cache.get('enabled', True) and NATIVE_TRANSFORMS else None)
-    for stage, receipt_name, prior, nxt in native_stage_paths(current, work / 'generated', NATIVE_TRANSFORMS):
-        binding = None if stage in NATIVE_API_TRANSFORMS else work / (stage + '.json')
-        run_native_stage(stage, src / f'tools/instrument_{stage}_units.py', prior, nxt,
-                         elf, receipt_name, binding, lambda command: run(*command), runtime=runtime_source, cache=stage_cache)
-        current = nxt
+    for _, _, current, _, _ in generate_native_sources(
+            current, work / 'generated', elf, runtime_source,
+            lambda stage: work / (stage + '.json'), lambda command: run(*command), stage_cache):
+        pass
     if stage_cache is not None:
         stage_cache.verify()
         cache['native_stage_hits'] = stage_cache.hits

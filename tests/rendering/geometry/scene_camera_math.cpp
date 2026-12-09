@@ -134,17 +134,9 @@ int main() {
     q.billboard=rotation(1,0);
     q.local={Vector{-2,-2,0,1},Vector{2,-2,0,1},Vector{-2,2,0,1},Vector{2,2,0,1}};
     q.camera=make();
-    auto next=q;next.camera=make(1,8,2);
-    const auto envelope=camera::qmap_envelope(q,next);
-    assert(envelope && envelope->flat_depth);
-    auto deformed=next;deformed.local[2][2]=1;
-    assert(!camera::qmap_envelope(q,deformed));
-    auto cut=next;++cut.camera.generation;
-    assert(!camera::qmap_envelope(q,cut));
-
     // World instances retain their local mesh while both camera and object
     // move. A 180-degree turn must retain scale at the interior sample.
-    next=q;
+    auto next=q;
     next.anchor={12,8,60,1};
     next.billboard=rotation(2,180);
     for (unsigned column=0;column<3;++column) {
@@ -202,5 +194,4 @@ int main() {
     }
     const auto halfway=camera::evaluate(q.camera,next.camera,.5f);
     assert(halfway && transform(halfway->view,q.anchor)[2]<0);
-    assert(!camera::qmap_envelope(q,next));
 }

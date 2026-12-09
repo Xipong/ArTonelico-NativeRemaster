@@ -208,13 +208,6 @@
         "end": "0x0011e6d4"
       }
     ],
-    "unresolved": [
-      "Source-bound runtime lifetime/active-state admission for a new System child page",
-      "Layout and navigation for a seventh entry with the existing six-row update/highlight loops",
-      "PC-settings page values and text through the original widgets and font consumer",
-      "Host-thread settings transactions across guest menu enter/cancel/return and focus loss",
-      "Real game visual/input acceptance in Japanese and Russian with a fresh user-data directory"
-    ],
     "system_menu": {
       "action_id": 11,
       "dispatch_table": "0x00a294cc",

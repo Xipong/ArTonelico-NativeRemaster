@@ -11,15 +11,13 @@ import json
 import os
 from pathlib import Path
 import secrets
-import struct
 import resource_profile as rp
+from resource_profile import HEADER, ROW, header, row_bytes
 import artonelico_resources as ar
 from at1_tim2 import inspect_tim2
 from asset_filesystem import parent_fd, regular_at, write_new, rename_new
 
 FORMAT = 'at1-native-resources-edited-v1'
-HEADER = struct.Struct('<8s10I32s32s16s')
-ROW = struct.Struct('<64s64s6I32s32s8s')
 
 
 def digest(data):
@@ -35,25 +33,6 @@ def envelope(payload):
         raise ValueError('replacement TIM2 size bound')
     if inspect_tim2(payload)['pixel_decode'] == 'unsupported':
         raise ValueError('unsupported replacement TIM2 envelope')
-
-
-def header(receipt):
-    return HEADER.pack(b'AT1RES01', 1, receipt['asset_count'], ROW.size, HEADER.size,
-        HEADER.size + ROW.size * receipt['asset_count'], receipt['blob_bytes'],
-        receipt['root_ordinal'], receipt['root_sector'], receipt['root_size'],
-        receipt['inner_elf_offset'], bytes.fromhex(receipt['elf_sha256']),
-        bytes.fromhex(receipt['pack_sha256']), bytes(16))
-
-
-def row_bytes(row):
-    # Existing binary format admits printable ASCII names only.
-    for key in ('original', 'logical'):
-        if any(not 32 <= ord(c) <= 126 for c in row[key]):
-            raise ValueError('resource name encoding')
-    return ROW.pack(row['original'].encode('ascii'), row['logical'].encode('ascii'),
-        row['ordinal'], row['sector'], row['compressed_size'], row['decoded_size'],
-        row['payload_offset'], 0, bytes.fromhex(row['compressed_sha256']),
-        bytes.fromhex(row['sha256']), bytes(8))
 
 
 def validate_baseline(blob, receipt, profile):
@@ -78,42 +57,48 @@ def validate_baseline(blob, receipt, profile):
 
 
 def rebind(blob, receipt, profile, replacements, *, baseline_receipt_sha256,
-           profile_sha256, producer_sha256):
-    """Byte-only operation. Explicit metadata is consistency evidence, not trust."""
+           profile_sha256, producer_sha256, load=None):
+    """Validate the immutable baseline before loading any replacement payload."""
     payloads = validate_baseline(blob, receipt, profile)
     for value in (baseline_receipt_sha256, profile_sha256, producer_sha256):
         rp.hash256(value, 'edit input digest')
-    pairs = list(replacements)
-    if not 1 <= len(pairs) <= len(payloads):
-        raise ValueError('explicit replacement count')
-    seen = set(); changes = []
-    for ordinal, payload in pairs:
+    result = copy.deepcopy(receipt)
+    seen, changes = set(), []
+    replacement_bytes = HEADER.size + ROW.size * len(payloads)
+    for ordinal, source in replacements:
         if type(ordinal) is not int or not 0 <= ordinal < len(payloads) or ordinal in seen:
             raise ValueError('duplicate/unknown replacement ordinal')
-        seen.add(ordinal); envelope(payload)
-        before = payloads[ordinal]
-        if before == payload:
+        seen.add(ordinal)
+        payload = source if load is None else load(source)
+        envelope(payload)
+        replacement_bytes += len(payload)
+        if replacement_bytes > rp.MAX_PACKAGE_BYTES:
+            raise ValueError('edited package exceeds bound')
+        if payloads[ordinal] == payload:
             raise ValueError('replacement does not change payload')
-        changes.append(dict(ordinal=ordinal, before_sha256=digest(before), before_bytes=len(before),
-                            after_sha256=digest(payload), after_bytes=len(payload)))
+        row = result['assets'][ordinal]
+        after = digest(payload)
+        changes.append(dict(ordinal=ordinal, before_sha256=row['sha256'], before_bytes=row['decoded_size'],
+                            after_sha256=after, after_bytes=len(payload)))
+        row.update(decoded_size=len(payload), sha256=after)
         payloads[ordinal] = bytes(payload)
-    result = copy.deepcopy(receipt)
+    if not changes:
+        raise ValueError('explicit replacement count')
     result.update(format=FORMAT, producer_sha256=producer_sha256,
         resource_profile_sha256=profile_sha256,
         scope='explicit edited TIM2; compressed provenance identifies original ancestor, not edited decode',
         edit_provenance=dict(format='at1-resource-edit-history-v1',
-            baseline_blob_sha256=digest(blob), baseline_receipt_sha256=baseline_receipt_sha256,
+            baseline_blob_sha256=receipt['blob_sha256'], baseline_receipt_sha256=baseline_receipt_sha256,
             changes=sorted(changes, key=lambda row: row['ordinal'])))
     end = HEADER.size + len(payloads) * ROW.size
-    for row, payload in zip(result['assets'], payloads):
-        row.update(decoded_size=len(payload), payload_offset=end, sha256=digest(payload))
-        end += len(payload)
+    for row in result['assets']:
+        row['payload_offset'] = end
+        end += row['decoded_size']
         if end > rp.MAX_PACKAGE_BYTES:
             raise ValueError('edited package exceeds bound')
     result['blob_bytes'] = end
     output = header(result) + b''.join(row_bytes(row) for row in result['assets']) + b''.join(payloads)
     result['blob_sha256'] = digest(output)
-    rp.package_binding(result, profile)
     return output, result, rp.manifest_header(result, profile).encode()
 
 
@@ -161,7 +146,6 @@ def default_indexed_package(blob, raw_profile):
             decoded_size=row[5], payload_offset=row[6], compressed_sha256=row[8].hex(),
             sha256=row[9].hex(), gpu=dict(status='unresolved',keys=[])))
     package.update(assets=assets, scope='recovered indexed default package; no RPK read or decompression')
-    validate_baseline(blob, package, profile)
     return package, profile
 
 
@@ -171,22 +155,6 @@ def recovered_record(package, profile):
             elf_sha256=profile['elf_sha256'], blob_sha256=package['blob_sha256'],
             rpk_read=False, decompression_performed=False,
             compressed_hashes='inherited-from-pinned-default-blob'))
-
-
-def recover_default(blob, elf, raw_profile):
-    """Recover only the independently pinned shipped default; no source decode."""
-    package, profile = default_indexed_package(blob, raw_profile)
-    rp.validate_elf(elf, profile)
-    # Actual ELF descriptor traversal, not receipt assertions about source rows.
-    root_bound = package['root_sector'] * ar.SECTOR + package['root_size']
-    root = ar.read_fp_index(elf, package['root_table_offset'], 1, root_bound)[0]
-    if (root.name,root.sector,root.size) != (package['root_name'],package['root_sector'],package['root_size']):
-        raise ValueError('recovered root differs from ELF descriptor')
-    members = ar.read_fp_index(elf,package['inner_elf_offset'],package['asset_count'],package['root_size'])
-    for ordinal,(member,row) in enumerate(zip(members,package['assets'])):
-        if (member.name,member.sector,member.size,ordinal) != (row['original'],row['sector'],row['compressed_size'],row['source_ordinal']):
-            raise ValueError('recovered row differs from ELF descriptor')
-    return recovered_record(package, profile)
 
 
 def recovered_baseline(receipt, blob, raw_profile):
@@ -231,9 +199,20 @@ def recover_to_directory(blob_path, elf_path, profile_path, destination):
     blob = bounded_read(blob_path, rp.MAX_PACKAGE_BYTES)
     raw_profile = bounded_read(profile_path, 1 << 20)
     # Profile pin is checked before trusting its ELF length bound.
-    _, profile = default_indexed_package(blob, raw_profile)
+    package, profile = default_indexed_package(blob, raw_profile)
+    validate_baseline(blob, package, profile)
     elf = bounded_read(elf_path, profile['elf_size'])
-    receipt = recover_default(blob, elf, raw_profile)
+    rp.validate_elf(elf, profile)
+    # Actual ELF descriptor traversal, not receipt assertions about source rows.
+    root_bound = package['root_sector'] * ar.SECTOR + package['root_size']
+    root = ar.read_fp_index(elf, package['root_table_offset'], 1, root_bound)[0]
+    if (root.name,root.sector,root.size) != (package['root_name'],package['root_sector'],package['root_size']):
+        raise ValueError('recovered root differs from ELF descriptor')
+    members = ar.read_fp_index(elf,package['inner_elf_offset'],package['asset_count'],package['root_size'])
+    for ordinal,(member,row) in enumerate(zip(members,package['assets'])):
+        if (member.name,member.sector,member.size,ordinal) != (row['original'],row['sector'],row['compressed_size'],row['source_ordinal']):
+            raise ValueError('recovered row differs from ELF descriptor')
+    receipt = recovered_record(package, profile)
     publish(destination, [('recovered-baseline.json',json_bytes(receipt))], prefix='.at1-baseline-')
     return receipt
 
@@ -248,21 +227,9 @@ def produce(blob_path, receipt_path, profile_path, replacements, destination):
         receipt = recovered_baseline(receipt, blob, raw_profile)
     if receipt.get('resource_profile_sha256') not in (None, digest(raw_profile)):
         raise ValueError('baseline/profile source digest mismatch')
-    validate_baseline(blob, receipt, profile)
-    pairs = []; seen = set(); total = HEADER.size + ROW.size * receipt['asset_count']
-    for ordinal, path in replacements:
-        if (type(ordinal) is not int or not 0 <= ordinal < receipt['asset_count']
-                or ordinal in seen):
-            raise ValueError('duplicate/unknown replacement ordinal')
-        seen.add(ordinal)
-        payload = bounded_read(path, rp.MAX_ASSET_BYTES)
-        total += len(payload)
-        if total > rp.MAX_PACKAGE_BYTES:
-            raise ValueError('edited package exceeds bound')
-        pairs.append((ordinal, payload))
-    output, evidence, manifest = rebind(blob, receipt, profile, pairs,
+    output, evidence, manifest = rebind(blob, receipt, profile, replacements,
         baseline_receipt_sha256=digest(raw_receipt), profile_sha256=digest(raw_profile),
-        producer_sha256=digest(Path(__file__).read_bytes()))
+        producer_sha256=digest(Path(__file__).read_bytes()), load=lambda path: bounded_read(path, rp.MAX_ASSET_BYTES))
     publish(destination, [('fonts.at1res',output), ('native-resource-package.json',json_bytes(evidence)),
                           ('at1_resource_manifest.hpp',manifest)])
     return evidence

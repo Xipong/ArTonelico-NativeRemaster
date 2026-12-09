@@ -183,7 +183,6 @@ std::uint32_t register_hle(const std::string &lib, std::uint32_t index, HleFunct
 namespace kernel {
 bool g_trace_hle = false;
 void trace_hle(const char *, const char *, const Cpu &) {}
-void register_hle_library(const std::string &, std::uint32_t) {}
 std::uint64_t now() { return fixture::clock; }
 // Identity conversion gives the fixture a readable clock unit; production job
 // scheduling still calls the original usec_to_cycles expressions unchanged.

@@ -1,4 +1,3 @@
-#include "at1/scene_transport.hpp"
 #include "queue.hpp"
 #include "authored_scene.hpp"
 
@@ -11,15 +10,9 @@ namespace bus = ps2::renderer::queue;
 namespace transport = at1::scene_transport;
 namespace effect = at1::effect_author;
 using transport::Delivery;
-using transport::Publish;
 using transport::Stamp;
-using transport::Ticket;
-using transport::Work;
-using transport::WorkPool;
-
-constexpr Stamp first{51, 9};
-// Test-only opcodes on isolated real Rings; the production dispatcher is not used.
-constexpr auto native_marker = bus::kAuthoredScene;
+namespace live = ps2::renderer::authored_scene;
+using Payload = std::variant<std::monostate, live::Marker>;
 
 effect::Group group(unsigned id) {
     effect::Group value;
@@ -50,151 +43,18 @@ void check(const effect::Group &group,unsigned id) {
     assert(draw.sprites.at(0).vertices[0].x16 == std::int32_t(id));
 }
 
-void check(const Work &work, Stamp stamp, unsigned id) {
-    assert(work.stamp==stamp);
-    check(work.group,id);
-}
-
-void admission_and_lifetime() {
-    WorkPool<2> pool;
-    auto a = group(1), b = group(2), next = group(3);
-    std::weak_ptr lease = indexed(a.images[0]);
-    Ticket ta, tb;
-    assert(pool.try_publish(first, std::move(a), [&](Ticket t) noexcept { ta = t; return true; }) == Publish::queued);
-    assert(pool.try_publish(first, std::move(b), [&](Ticket t) noexcept { tb = t; return true; }) == Publish::queued);
-    unsigned posts = 0;
-    const auto reject = [&](Ticket) noexcept { ++posts; return false; };
-    assert(pool.try_publish(first, std::move(next), reject) == Publish::full);
-    assert(posts == 0);
-    assert(pool.try_publish({first.scene, 0}, std::move(next), reject) == Publish::invalid_stamp);
-    assert(posts == 0);
-    check(Work{first,next},first,3);
-
-    const auto unexpected = [](const Work &) { assert(false); };
-    assert(pool.consume({}, first, unexpected) == Delivery::unknown_ticket);
-    assert(pool.consume({ta.serial, 2}, first, unexpected) == Delivery::unknown_ticket);
-    assert(pool.consume(ta, first, [&](const Work &work) {
-        check(work, first, 1);
-        assert(!lease.expired());
-        // A slot remains charged until the callback returns.
-        assert(pool.try_publish(first, std::move(next), reject) == Publish::full);
-    }) == Delivery::delivered);
-    assert(lease.expired() && posts == 0);
-    Ticket refused;
-    assert(pool.try_publish(first, std::move(next), [&](Ticket t) noexcept {
-        refused = t;
-        return reject(t);
-    }) == Publish::bus_refused);
-    assert(posts == 1);
-    check(Work{first,next},first,3);
-    Ticket tn;
-    assert(pool.try_publish(first, std::move(next), [&](Ticket t) noexcept { tn = t; return true; }) == Publish::queued);
-    assert(tn.serial != ta.serial && tn.serial != refused.serial);
-    assert(pool.consume(ta, first, unexpected) == Delivery::unknown_ticket);
-    assert(pool.consume(refused, first, unexpected) == Delivery::unknown_ticket);
-
-    assert(pool.consume(tb, {first.scene + 1, first.layout}, unexpected) == Delivery::stale);
-    assert(pool.consume(tn, {first.scene, first.layout + 1}, unexpected) == Delivery::stale);
-    assert(pool.consume(tn, first, unexpected) == Delivery::unknown_ticket);
-}
-
-void source_material_survives_resize() {
-    struct Draw { unsigned palette; };
-    WorkPool<2,Draw> pool;
-    auto post=[&](Stamp stamp,unsigned palette) {
-        Ticket ticket;
-        assert(pool.try_publish(stamp,Draw{palette},[&](Ticket t) noexcept {
-            ticket=t;return true;
-        })==Publish::queued);
-        return ticket;
-    };
-    const Stamp resized{first.scene,first.layout+1};
-    const auto previous=post(first,17);
-    const auto inheriting=post(resized,0);
-    unsigned active_palette=0,rasters=0;
-    const auto visit=[&](const auto &work) {
-        if (work.group.palette) active_palette=work.group.palette;
-        if (work.stamp.layout==resized.layout) {
-            assert(active_palette==17);
-            ++rasters;
-        }
-    };
-    constexpr auto source=transport::StampScope::source;
-    assert(pool.consume(previous,resized,visit,source)==Delivery::delivered);
-    assert(active_palette==17 && rasters==0);
-    assert(pool.consume(inheriting,resized,visit,source)==Delivery::delivered);
-    assert(rasters==1);
-    // A revoked source or replaced game state cannot write a palette.
-    assert(pool.consume(post(resized,99),{},visit,source)==Delivery::stale);
-    assert(pool.consume(post(resized,99),{resized.scene+1,resized.layout},visit,source)==Delivery::stale);
-    assert(active_palette==17 && rasters==1);
-}
-
-void reset_and_exception() {
-    WorkPool<1> pool;
-    Ticket before, after;
-    auto a = group(4), b = group(5);
-    std::weak_ptr lease = indexed(a.images.at(0));
-    assert(pool.try_publish(first, std::move(a), [&](Ticket t) noexcept { before = t; return true; }) == Publish::queued);
-    pool.reset_quiescent();
-    assert(lease.expired());
-    lease = indexed(b.images.at(0));
-    assert(pool.try_publish(first, std::move(b), [&](Ticket t) noexcept { after = t; return true; }) == Publish::queued);
-    assert(pool.consume(before, first, [](const Work &) { assert(false); }) == Delivery::unknown_ticket);
-    bool threw = false;
-    try {
-        (void)pool.consume(after, first, [](const Work &work) { check(work, first, 5); throw 5; });
-    } catch (int x) { threw = x == 5; }
-    assert(threw && lease.expired());
-    auto c = group(6);
-    assert(pool.try_publish(first, std::move(c), [&](Ticket t) noexcept { after = t; return true; }) == Publish::queued);
-    // No current scene (reset or missing target): reclaim, do not record.
-    assert(pool.consume(after, {}, [](const Work &) { assert(false); }) == Delivery::stale);
-}
-
-void bus_capacity() {
-    WorkPool<1> pool;
-    bus::Ring ring;
-    assert(!ring.try_post({native_marker, 0, 0}));
-    ring.start(8);
-    ring.hold();
-    for (unsigned i = 0; i < 8; ++i) assert(ring.try_post({bus::kWorldScene, i, 0}));
-    auto packet = group(8);
-    const auto *image = indexed(packet.images[0]).get();
-    const auto post = [&](Ticket t) noexcept {
-        return ring.try_post({native_marker, 8, 0, t});
-    };
-    assert(pool.try_publish(first, std::move(packet), post) == Publish::bus_refused);
-    assert(indexed(packet.images[0]).get() == image);
-    bus::Header h;
-    const std::uint8_t *bytes;
-    assert(!ring.peek(h, bytes)); // the refused post did not release a held batch
-    ring.flush();
-    for (unsigned i = 0; i < 8; ++i) {
-        assert(ring.peek(h, bytes) && h.type == bus::kWorldScene && h.arg0 == i);
-        ring.pop();
-        if (i == 0) assert(pool.try_publish(first, std::move(packet), post) == Publish::queued);
-    }
-    assert(ring.peek(h, bytes) && h.type == native_marker && h.arg0 == 8 && h.bytes == sizeof(Ticket));
-    Ticket ticket;
-    std::memcpy(&ticket, bytes, sizeof ticket);
-    assert(pool.consume(ticket, first, [](const Work &work) { check(work, first, 8); }) == Delivery::delivered);
-    ring.pop();
-    assert(ring.empty());
-}
-
 void bus_order() {
     constexpr unsigned count = 8192;
-    WorkPool<3> pool;
     auto &render = bus::render();
     std::thread consumer([&] {
+        bus::role() = bus::Role::Render;
         bus::Header h;
         const std::uint8_t *bytes;
         const auto receive = [&](bus::Type type, unsigned id) {
             while (!render.peek(h, bytes)) render.wait_for_work(1);
             assert(h.type == type && h.arg0 == id);
         };
-        Stamp current = first;
+        Stamp current{51, 9};
         for (unsigned i = 1; i <= count; ++i) {
             if (i == count / 2) {
                 receive(bus::kReset, i);
@@ -203,34 +63,29 @@ void bus_order() {
             }
             receive(bus::kWorldScene, i);
             render.pop();
-            receive(native_marker, i);
-            assert(h.bytes == sizeof(Ticket));
-            Ticket ticket;
-            std::memcpy(&ticket, bytes, sizeof ticket);
-            const auto result = pool.consume(ticket, current, [&](const Work &work) {
-                assert(i != count / 2);
-                check(work, current, i);
-            });
+            receive(bus::kAuthoredScene, 0);
+            auto &payload = render.front_operand<Payload>();
+            const auto result = live::receive(payload, current,
+                [&](std::shared_ptr<const effect::Group> work, auto scene, auto, auto) {
+                    assert(scene == current.scene && i != count / 2);
+                    check(*work, i);
+                    return true;
+                });
             assert(result == (i == count / 2 ? Delivery::stale : Delivery::delivered));
             render.pop();
             receive(bus::kPresent, i);
             render.pop();
         }
     });
-    Stamp source = first;
+    bus::role() = bus::Role::Emulation;
+    Stamp source{51, 9};
     for (unsigned i = 1; i <= count; ++i) {
         if (i == count / 2) bus::render().post_boundary({bus::kReset, i, 0});
         render.hold();
         bus::render().post({bus::kWorldScene, i, 0});
         auto packet = group(i);
-        const auto post = [&](Ticket t) noexcept {
-            return render.try_post({native_marker, i, 0, t});
-        };
-        // Only the fixture retries (the live producer must handle admission refusal).
-        Publish state;
-        while ((state = pool.try_publish(source, std::move(packet), post)) == Publish::full || state == Publish::bus_refused)
+        while (!live::publish<Payload>(render, source, std::move(packet)))
             std::this_thread::yield();
-        assert(state == Publish::queued);
         if (i == count / 2) ++source.scene;
         bus::render().post_boundary({bus::kPresent, i, 0});
     }
@@ -242,7 +97,7 @@ void held_boundaries() {
     auto &render = bus::render();
     for (const auto boundary : {bus::kReset, bus::kSoftReset, bus::kVblank, bus::kState, bus::kFlush, bus::kPresent}) {
         // The producer can reuse its source as soon as the marker is posted.
-        std::uint8_t owned[sizeof(Ticket)];
+        std::uint8_t owned[16];
         std::memset(owned, 0x7d, sizeof owned);
         render.hold();
         bus::render().post({bus::kWorldScene, 41, 0, owned});
@@ -262,8 +117,6 @@ void held_boundaries() {
 }
 
 void cutover_admission() {
-    namespace live = ps2::renderer::authored_scene;
-    using Payload=std::variant<std::monostate,live::Marker>;
     auto &render=bus::render();
     const auto stamp=live::source_stamp(551);
     bus::role()=bus::Role::Render;
@@ -332,8 +185,6 @@ void cutover_admission() {
 }
 
 void cutover_after_saturated_prefix() {
-    namespace live=ps2::renderer::authored_scene;
-    using Payload=std::variant<std::monostate,live::Marker>;
     auto &render=bus::render();
     const auto stamp=live::source_stamp(552);
     bus::role()=bus::Role::Emulation;
@@ -453,13 +304,8 @@ void wake_aware_deadline([[maybe_unused]] bool passive) {
 } // namespace
 
 int main() {
-    admission_and_lifetime();
-    source_material_survives_resize();
-    reset_and_exception();
-    bus_capacity();
     bus::render().start(4096,true);
     held_boundaries();
-    bus_order();
     namespace hitch=ps2::hitch_history;
     const bool trace=hitch::enabled();
     if(trace) hitch::history().observe(hitch::Counter::ee,550,hitch::Clock::now()-std::chrono::milliseconds(30),
@@ -470,6 +316,7 @@ int main() {
         hitch::history().write(stdout);
     }
     cutover_after_saturated_prefix(); // outside the trace assertions above
+    bus_order();
     wake_between_poll_and_wait();
     wake_aware_deadline(false);
     wake_aware_deadline(true);

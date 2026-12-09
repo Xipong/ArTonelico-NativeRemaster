@@ -1097,7 +1097,7 @@ def battle_number_originals(sources):
     original = dict(sources)
     for name in ('unit_0003.cpp', 'unit_0005.cpp', 'unit_0006.cpp'):
         current = original[name]
-        original[name] = (recipe.desktop_row_original(current)
+        original[name] = (recipe.recipe_original('unit_0005.cpp', current)
                           if name == 'unit_0005.cpp' and current.startswith('#include "at1_desktop_pointer.hpp"\n')
                           else wide.composition_original(name, current))
     return original
