@@ -28,7 +28,7 @@ void step(unsigned token, Uint64 advance) {
     const auto start = counter;
     const auto count = posted.size();
     Clock::time_point begin, end;
-    const TimedSourcePost post{token, begin, end};
+    const TimedSourcePost post{token, true, begin, end};
     pace(post);
     assert(posted.size() == count + 1 && posted.back().stamp.token == token);
     assert(posted.back().at == start && counter == start + advance);
@@ -60,32 +60,35 @@ void cadence(bool pal, bool audio) {
     g_pipe = nullptr;
 }
 
-void device_wait(bool clock_paced) {
+void device_ceiling() {
     ps2::g_options.pal = false;
     ps2sound::SoundPipe pipe;
     g_pipe = &pipe;
     Device device;
     assert(g_audio.start(0, device));
     drain = true;
-    fill_audio(clock_paced ? 272 : 100);
+    fill_audio(272);
     Clock::time_point begin, end;
-    const TimedSourcePost post{1, begin, end};
+    const TimedSourcePost post{1, true, begin, end};
     auto start = counter;
     pace(post);
     assert(counter > start && counter - start < frequency);
     assert(posted.size() == 1 && posted.back().at == start);
-    if (!clock_paced) {
-        assert(!pipe.full());
-        drain = false;
-        fill_audio(400);
-        start = counter;
-        pace(post);
-        assert(counter - start >= frequency && counter - start < 2 * frequency);
-        start = counter;
-        pace(post);
-        assert(counter - start < frequency / 10 && posted.size() == 3);
-        step(2, frequency / 60);
-    }
+
+    drain = false;
+    fill_audio(400);
+    start = counter;
+    pace(post);
+    assert(counter - start >= frequency && counter - start < 2 * frequency);
+    step(2, 0); // Rebase the source deadline after the device stall.
+    step(3, frequency / 60); // A stopped device does not keep throttling the source.
+
+    pipe.device_discontinuity();
+    std::int16_t sample[2]{};
+    pipe.render(sample, 1, audio_seconds());
+    fill_audio(75);
+    const auto recovered_period = host_simulation::Clock::steered_period(frequency, false, 75);
+    step(4, recovered_period); // Return directly to the steered deadline after the queue drains.
     g_audio.stop(device);
     g_pipe = nullptr;
 }
@@ -112,8 +115,7 @@ int main(int argc, char **argv) {
     assert(argc == 2);
     const std::string_view mode = argv[1];
     if (mode == "unlimited") step(1, 0);
-    else if (mode == "audio") device_wait(false);
-    else if (mode == "ceiling") device_wait(true);
+    else if (mode == "ceiling") device_ceiling();
     else {
         assert(mode == "clock");
         for (bool pal : {false, true})

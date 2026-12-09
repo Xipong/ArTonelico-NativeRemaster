@@ -136,15 +136,21 @@ host_presentation::GraphicsThread g_graphics;
 enum class WindowMode { hidden, visible, animating };
 std::atomic<WindowMode> g_render_window{WindowMode::hidden};
 
-// Where the window thread is in its own loop ("asking the system for events", "drawing") and since when. Always on: two stores per
-// step. The Linux watchdog prints it when no frame comes, so a window thread that is stuck in one call names the call (docs/linux.md,
-// "The window freeze").
+#ifdef __linux__
 std::atomic<const char *> g_window_stage{nullptr};
 std::atomic<std::int64_t> g_window_stage_since_ns{0};
+bool watchdog_enabled() {
+    static const bool enabled = !std::getenv("PS2_NO_WATCHDOG");
+    return enabled;
+}
 void window_stage(const char *name) {
+    if (!watchdog_enabled()) return;
     g_window_stage_since_ns.store(ps2::hitch::now_ns(), std::memory_order_relaxed);
     g_window_stage.store(name, std::memory_order_release);
 }
+#else
+void window_stage(const char *) {}
+#endif
 
 // --- keyboard and mouse (host/keymap.cpp, docs/keys.md) ---
 //
@@ -670,16 +676,14 @@ struct KeyCard {
 KeyCard &g_card = *new KeyCard;
 Uint32 g_focus_gained_ticks = 0;  // when the window last got the keyboard focus, for the log line when the card opens
 
-void close_menu_if_open(const char *why);
-void request_quick(ps2::QuickKey key);
+void close_menu(const char *why);
+void request_quick(ps2::QuickKey key, const char *why = nullptr);
 
 // what happens after the box: restore the cursor and handle the button that was chosen
 void key_card_answer(int chosen) {
     refresh_cursor();
-    if (chosen == kCardSave || chosen == kCardLoad) {
-        close_menu_if_open("a button of the key card");  // the card was opened from the menu, which still holds the game
-        request_quick(chosen == kCardSave ? ps2::QuickKey::save : ps2::QuickKey::load);
-    }
+    if (chosen == kCardSave || chosen == kCardLoad)
+        request_quick(chosen == kCardSave ? ps2::QuickKey::save : ps2::QuickKey::load, "a button of the key card");
 #ifdef _WIN32
     else if (chosen == kCardEdit) edit_keys_file();
 #endif
@@ -1288,7 +1292,8 @@ bool reset_system_settings() {
     ps2::at1_system_menu::host_reset();
     return true;
 }
-void request_quick(ps2::QuickKey key) {
+void request_quick(ps2::QuickKey key, const char *why) {
+    close_menu(why ? why : key == ps2::QuickKey::save ? "Quick save" : key == ps2::QuickKey::load ? "Quick load" : "F9");
     // A load may restore guest page bytes but cannot replay an old host request.
     if (key == ps2::QuickKey::load && !reset_system_settings()) return;
     ps2::quick_request(key);
@@ -1563,7 +1568,6 @@ void close_menu(const char *why) {
     g_menu_hold.store(false, std::memory_order_release);
 }
 
-void close_menu_if_open(const char *why) { close_menu(why); }
 
 // On an ordinary close, retain the live machine and dirty card on failure.
 bool admit_card_shutdown() {
@@ -1687,14 +1691,8 @@ void menu_command(quickmenu::Command c, int step) {
     switch (c) {
     case Command::none: menu_paint(); return;  // (Quit asked once: the entry shows the question)
     case Command::resume: close_menu("Resume"); return;
-    case Command::save:
-        close_menu("Quick save");
-        request_quick(ps2::QuickKey::save);
-        return;
-    case Command::load:
-        close_menu("Quick load");
-        request_quick(ps2::QuickKey::load);
-        return;
+    case Command::save: request_quick(ps2::QuickKey::save); return;
+    case Command::load: request_quick(ps2::QuickKey::load); return;
     case Command::look: cycle_look(step); break;
     case Command::sharp_2d:
         if (g_sharp_locked) {
@@ -1737,6 +1735,23 @@ void menu_command(quickmenu::Command c, int step) {
         return;
     }
     menu_paint();
+}
+
+bool handle_hotkey(SDL_Scancode key) {
+    switch (key) {
+    case SDL_SCANCODE_F2:
+        cycle_look();
+        if (g_menu.is_open()) menu_paint();
+        return true;
+    case SDL_SCANCODE_F5: request_quick(ps2::QuickKey::save); return true;
+    case SDL_SCANCODE_F8: request_quick(ps2::QuickKey::load); return true;
+    case SDL_SCANCODE_F9: request_quick(ps2::QuickKey::report); return true;
+    case SDL_SCANCODE_F11:
+        toggle_fullscreen();
+        if (g_menu.is_open()) menu_paint();
+        return true;
+    default: return false;
+    }
 }
 
 bool is_help_key(SDL_Scancode k) {
@@ -1818,7 +1833,6 @@ void drain_native_actions() {
 
 // Keys, buttons and the mouse for the menu. True when the event was the menu's (while it is open every key and button is).
 bool menu_event(const SDL_Event &e) {
-    using quickmenu::Command;
     using A=at1::input::Action;
     using E=at1::input::Edge;
     const bool desktop = desktop_input::desktop_event(e);
@@ -1877,23 +1891,7 @@ bool menu_event(const SDL_Event &e) {
         case K::cancel: queue(A::cancel, edge); return true;
         case K::none: break;
         }
-        if (!down) return true;
-        switch(k) {
-        // the program's keys keep working; those that need the game running close the menu first
-        case SDL_SCANCODE_F2: if (!e.key.repeat) menu_command(Command::look, 1); break;
-        case SDL_SCANCODE_F5: if (!e.key.repeat) menu_command(Command::save, 1); break;
-        case SDL_SCANCODE_F8: if (!e.key.repeat) menu_command(Command::load, 1); break;
-        case SDL_SCANCODE_F9:
-            if (!e.key.repeat) {
-                close_menu("F9");
-                request_quick(ps2::QuickKey::report);
-            }
-            break;
-        case SDL_SCANCODE_F11: if (!e.key.repeat) { toggle_fullscreen(); menu_paint(); } break;
-        default:
-            if (!e.key.repeat && is_help_key(k)) queue(A::help);
-            break;
-        }
+        if (down && !e.key.repeat && !handle_hotkey(k) && is_help_key(k)) queue(A::help);
         return true;
     }
     case SDL_CONTROLLERBUTTONDOWN:
@@ -2090,17 +2088,11 @@ void poll() {
                 !g_connection_gate[0].blocked() && (g_desktop.focused() || !g_script.empty()));
         }
         drain_native_actions();
-        // F1 the quick menu (menu_event), F5 quick save, F8 quick load, F9 "something is wrong here" (the game's own buttons: keys.ini,
-        // host/keymap.cpp); a help key of the player's own shows the key card at once
         if (keyboard_policy::host_keydown(e, SDL_GetWindowID(g_window), g_desktop.focused())) {
-            if (is_help_key(e.key.keysym.scancode))
-                show_key_card((std::string("key ") + SDL_GetScancodeName(e.key.keysym.scancode) + " went down").c_str());
-            if (e.key.keysym.scancode == SDL_SCANCODE_F11) toggle_fullscreen();
-            if (e.key.keysym.scancode == SDL_SCANCODE_F2) cycle_look();
-            if (e.key.keysym.scancode == SDL_SCANCODE_F5) request_quick(ps2::QuickKey::save);
-            else if (e.key.keysym.scancode == SDL_SCANCODE_F8 || e.key.keysym.scancode == SDL_SCANCODE_F9) {
-                request_quick(e.key.keysym.scancode == SDL_SCANCODE_F8 ? ps2::QuickKey::load : ps2::QuickKey::report);
-            }
+            const auto key = e.key.keysym.scancode;
+            if (is_help_key(key))
+                show_key_card((std::string("key ") + SDL_GetScancodeName(key) + " went down").c_str());
+            handle_hotkey(key);
         }
         if (e.type == SDL_WINDOWEVENT && (e.window.event == SDL_WINDOWEVENT_SIZE_CHANGED || e.window.event == SDL_WINDOWEVENT_EXPOSED) && g_overlay_on)
             menu_paint();  // the panel for the new size
@@ -2161,21 +2153,9 @@ bool no_limit() {
     return on;
 }
 
-// PS2_PACE=audio: the sound device paces the game (the game waits while more than ~80 ms of sound is waiting), as before. A device
-// that takes its sound in large blocks (wireless headsets over WASAPI) then makes the frames uneven: seven of 20 ms, one of 30 ms, one
-// of 3 ms, about six times a second (measured with Urban Reign and a Corsair HS80), which shows as judder in every camera pan even
-// at a steady 50 fps. By default the clock paces the game instead, one frame every 1/50 or 1/60 s, and the sound only steers that
-// clock: frames up to 1% longer while more sound than the clock target is waiting, up to 1% shorter while less. The sound stretcher still
-// covers a game that runs slow.
-bool audio_paced() {
-    static const bool on = ps2::os::env("PS2_PACE") == "audio";
-    return on;
-}
-
 // Keep the SDL performance-counter deadline; avoid the coarse Windows sleep
 // quantum on the long part of the wait when a high-resolution timer is available.
-void wait_until(std::uint64_t target) {
-    const std::uint64_t frequency = SDL_GetPerformanceFrequency();
+void wait_until(std::uint64_t target, std::uint64_t frequency) {
 #ifdef _WIN32
     if (host_simulation::try_wait_for_windows_deadline(target, frequency, SDL_GetPerformanceCounter)) return;
 #endif
@@ -2211,62 +2191,33 @@ void pace(const TimedSourcePost &source) {
         source.post();
         return;
     }
-    const auto pacing=g_simulation_clock.pacing(g_audio.id()!=0, audio_paced(), g_pipe && g_pipe->full());
-    using Pacing=host_simulation::Clock::Pacing;
-    const auto wait_clock = [&](std::uint64_t period, std::uint64_t frequency) {
-        const auto target = g_simulation_clock.deadline(SDL_GetPerformanceCounter(), period);
-        source.post(target, frequency);
+    const bool steer = g_simulation_clock.steer_audio(g_audio.id() != 0, g_pipe && g_pipe->full());
+    const auto frequency = SDL_GetPerformanceFrequency();
+    const auto started = steer ? audio_seconds() : 0.0;
+    if (steer) g_pipe->frame(started);
+    const auto period = steer
+        ? host_simulation::Clock::steered_period(frequency, ps2::g_options.pal, g_pipe->queued_ms())
+        : host_simulation::Clock::period(frequency, ps2::g_options.pal);
+    const auto target = g_simulation_clock.deadline(SDL_GetPerformanceCounter(), period);
+    source.post(target, frequency);
+    {
         const ps2::hitch_history::Scope wait("clock-wait", "ee", source.source, target, frequency);
-        wait_until(target);
-    };
-    if (pacing==Pacing::steered_clock) {
-        g_pipe->frame(audio_seconds());
-        const double started = audio_seconds();
-        const auto frequency = SDL_GetPerformanceFrequency();
-        const auto queued = g_pipe->queued_ms();
-        const auto period = host_simulation::Clock::steered_period(frequency, ps2::g_options.pal, queued);
-        // No additional producer work may extend this source's audio wait.
-        wait_clock(period, frequency);
-        // a device that takes far less than the game makes (or none at all) must still hold the game: the old wait, as a ceiling
-        const double hold = audio_seconds();
-        {
-            const ps2::hitch_history::Scope wait("audio-ceiling", "ee", source.source, 0, 0,
-                                                std::chrono::milliseconds(1));
-            while (g_audio.id() && g_pipe->queued_ms() > host_simulation::Clock::audio_ceiling_ms &&
-                   audio_seconds() - hold < host_simulation::Clock::audio_timeout_seconds) SDL_Delay(1);
-        }
-        const double waited = audio_seconds() - started;
-        g_pipe->note_wait(waited);
-        note_audio();
-        if (g_simulation_clock.audio_wait_finished(audio_seconds() - hold)) {
-            std::fprintf(stderr, "[audio] the sound device took no sound for a second (unplugged?); the clock paces the game until it does\n");
-        }
-        return;
+        wait_until(target, frequency);
     }
-    if (pacing==Pacing::audio_device) {
-        source.post(); // this branch cannot prove an exact future edge
-        // The audio device clock paces emulation: wait while more than ~80 ms of sound is waiting. The pipe times the game between
-        // the frames (how much it slows down decides how much the sound is stretched) and does not count this wait as slowness.
-        g_pipe->frame(audio_seconds());
-        const double started = audio_seconds();
-        {
-            const ps2::hitch_history::Scope wait("audio-device", "ee", source.source, 0, 0,
-                                                std::chrono::milliseconds(1));
-            while (g_audio.id() && g_pipe->full() &&
-                   audio_seconds() - started < host_simulation::Clock::audio_timeout_seconds) SDL_Delay(1);  // at most a second: a stopped device must not hold the game
-        }
-        const double waited = audio_seconds() - started;
-        g_pipe->note_wait(waited);
-        note_audio();
-        if (g_simulation_clock.audio_wait_finished(waited)) std::fprintf(stderr, "[audio] the sound device took no sound for a second (unplugged?); the clock paces the game until it does\n");
-        return;
+    if (!steer) return;
+
+    const double hold = audio_seconds();
+    {
+        const ps2::hitch_history::Scope wait("audio-ceiling", "ee", source.source, 0, 0,
+                                            std::chrono::milliseconds(1));
+        while (g_audio.id() && g_pipe->queued_ms() > host_simulation::Clock::audio_ceiling_ms &&
+               audio_seconds() - hold < host_simulation::Clock::audio_timeout_seconds) SDL_Delay(1);
     }
-    const std::uint64_t frequency = SDL_GetPerformanceFrequency();
-    const std::uint64_t period = host_simulation::Clock::period(frequency, ps2::g_options.pal);
-    // Use the same exact deadline wait without an audio device. SDL_Delay's
-    // integer-ms floor previously returned early, left g_last in the future,
-    // then unsigned now-g_last reset the phase on the next fast frame.
-    wait_clock(period, frequency);
+    const double finished = audio_seconds();
+    g_pipe->note_wait(finished - started);
+    note_audio();
+    if (g_simulation_clock.audio_wait_finished(finished - hold))
+        std::fprintf(stderr, "[audio] the device did not drain its queue for a second; using the nominal game clock until it recovers\n");
 }
 
 double process_cpu_seconds() {
@@ -2338,8 +2289,12 @@ void show_speed() {
 // PS2_PRESENT_LOG=1: source publication and audio waits on EE, plus graphics work and idle time.
 struct WaitLog {
     using Clock = std::chrono::steady_clock;
-    bool on = std::getenv("PS2_PRESENT_LOG") != nullptr;
-    Clock::time_point since = Clock::now();
+    bool on = false;
+    Clock::time_point since;
+    void start() {
+        on = std::getenv("PS2_PRESENT_LOG") != nullptr;
+        if (on) since = Clock::now();
+    }
     double post = 0, sound = 0, seen_working = 0, seen_idle = 0;
     std::atomic<double> working{0}, idle{0};  // written by graphics, read by the emulation thread
     std::uint32_t frames = 0;
@@ -2450,7 +2405,7 @@ struct PushLog {
         unsigned frame;
     };
     std::vector<Row> rows;
-    std::string path = ps2::os::env("PS2_AUDIO_PUSHLOG");
+    std::string path;
     void add(int kind, int frames, double now) {
         if (!path.empty()) rows.push_back({now, kind, frames, static_cast<float>(queued_ms()), static_cast<unsigned>(ps2::frames_run())});
     }
@@ -2472,7 +2427,6 @@ constexpr Tone kBeepSaved[] = {{1047, 90}};
 constexpr Tone kBeepLoaded[] = {{784, 80}, {0, 40}, {1047, 80}};
 constexpr Tone kBeepReport[] = {{1047, 70}, {0, 40}, {784, 70}, {0, 40}, {523, 110}};
 constexpr Tone kBeepTrouble[] = {{196, 300}};
-bool g_beep_running = false;
 
 // Adds the tone that was asked for to the game's sound (48000 Hz stereo), in place. Runs on the sound device's thread.
 void mix_beep(std::int16_t *samples, std::size_t frames) {
@@ -2484,7 +2438,7 @@ void mix_beep(std::int16_t *samples, std::size_t frames) {
     // The callback's applied mode is stable for this whole block. Drop old host
     // notifications while direct; never modify original game sound effects.
     if(g_pipe&&!g_pipe->rendering_adaptive()) {
-        seq=nullptr;count=index=0;left=total=0;phase=0.0;g_beep_running=false;return;
+        seq=nullptr;count=index=0;left=total=0;phase=0.0;return;
     }
     if (kind < 0) { seq = nullptr; count = index = 0; left = total = 0; phase = 0.0; }
     else if (kind > 0) {
@@ -2494,12 +2448,10 @@ void mix_beep(std::int16_t *samples, std::size_t frames) {
         total = left = seq[0].ms * 48;
         phase = 0.0;
     }
-    g_beep_running = seq != nullptr;
     for (std::size_t i = 0; seq && i < frames; ++i) {
         while (left == 0) {
             if (++index >= count) {
                 seq = nullptr;
-                g_beep_running = false;
                 return;
             }
             total = left = seq[index].ms * 48;
@@ -2973,20 +2925,16 @@ bool open_window(bool fullscreen) {
         SetForegroundWindow(static_cast<HWND>(wm_info.info.win.window));
     }
 #endif
-    SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "linear");
     // The pipe/sink stay alive while a device is absent. A recovered callback
     // atomically flushes stale queued audio, never replaying an old scene.
-    static ps2sound::PipeConfig config;
+    ps2sound::PipeConfig config;
     const std::string stretch = ps2::os::env("PS2_AUDIO_STRETCH"), stretch_max = ps2::os::env("PS2_AUDIO_STRETCH_MAX");
     config.stretch = stretch != "0";
     // Compatibility trim for an explicitly configured final output level.
     // The game owns BGM/SE; the PC preview never reads or writes this trim.
-    int output_trim=100;
-    if (const auto volume=ps2::os::env("PS2_MASTER_VOLUME"); !volume.empty()) try {
-        const auto env=at1_player_settings::audio_environment(at1_player_settings::Settings{{"master_volume",volume}});
-        output_trim=std::stoi(env.at("PS2_MASTER_VOLUME"));
-    } catch(...) {} // invalid direct-run environment retains unity
-    config.master_volume=output_trim;
+    if (const auto volume = ps2::os::env("PS2_MASTER_VOLUME"); !volume.empty()) try {
+        config.master_volume = at1_player_settings::master_volume(volume);
+    } catch (const std::runtime_error &) {} // An invalid direct-run override retains unity.
     if (const double limit = std::atof(stretch_max.c_str()); limit >= 1.5 && limit <= 20.0) config.max_ratio = limit;
     static ps2sound::SoundPipe pipe(config);
     g_pipe = &pipe;
@@ -3002,12 +2950,12 @@ bool open_window(bool fullscreen) {
     }
     std::fprintf(stderr, "[audio] %s\n", config.stretch ? "when the game runs slower than real time its sound is played slower, with the same pitch (PS2_AUDIO_STRETCH=0 switches that off)"
                                                       : "stretching is off: the sound is played as it comes, with silence where the game was too slow");
+    g_pushlog.path = ps2::os::env("PS2_AUDIO_PUSHLOG");
     ps2::set_audio_sink(queue_audio);
     ps2::set_audio_discontinuity_sink([] {
         if(g_pipe)g_pipe->flush();
         g_beep_request.store(-1);
     });
-    g_pipe->request_volume(config.master_volume);
     g_audio_ops.buffer_frames=static_cast<std::uint16_t>(g_settings.current.audio_buffer);
     g_audio_ops.requested_name=ps2::os::env("PS2_AUDIO_DEVICE");
     g_pipe->request_muted(g_live_video.audio_background==1&&!g_desktop.focused());
@@ -3140,6 +3088,7 @@ static void report_presentation_settings() {
 
 int run_window(const std::function<int()> &emulate) {
     if (!g_frame_log.start()) return 1;
+    g_waits.start();
     struct CloseTimingLog { ~CloseTimingLog() { g_frame_log.finish(); } } close_timing_log;
     ps2::at1_scene_capture::configure(ps2::frames_run);
     const bool want_native_snapshot = !ps2::os::env("PS2_NATIVE_SNAPSHOT").empty();
@@ -3215,7 +3164,7 @@ int run_window(const std::function<int()> &emulate) {
     if (trace_window) present_trace = std::make_unique<ps2::tail_trace::WindowPresentTrace>();
     ps2::start_render_thread();
 #ifdef __linux__
-    if (!std::getenv("PS2_NO_WATCHDOG")) std::thread(watchdog).detach();
+    if (watchdog_enabled()) std::thread(watchdog).detach();
 #endif
     std::atomic<bool> done{false};
     int result = 0;

@@ -81,6 +81,17 @@ template<class Char> inline void valid_audio_device(const std::basic_string<Char
         require(bytes<=1024,"audio_device UTF-8 name is too long");
     }
 }
+template<class Char>
+int master_volume(const std::basic_string<Char>& value) {
+    require(!value.empty() && value.size() <= 3, "master_volume must be 0..100");
+    int percent = 0;
+    for (Char ch : value) {
+        require(ch >= Char('0') && ch <= Char('9'), "master_volume must be 0..100");
+        percent = percent * 10 + int(ch - Char('0'));
+    }
+    require(percent <= 100, "master_volume must be 0..100");
+    return percent;
+}
 // Native output policy; buffer is requested at the next device startup, not a
 // guarantee of hardware latency. Existing source/game clocks are independent.
 template<class Char>
@@ -91,10 +102,7 @@ inline std::map<std::basic_string<Char>,std::basic_string<Char>> audio_environme
     const auto read=[&](const char*key,const char*fallback){auto i=values.find(text(key));return i==values.end()?text(fallback):i->second;};
     const auto background=read("background_audio","play"),buffer=read("audio_buffer","1024"),device=read("audio_device","");
     const auto volume=read("master_volume","100");
-    unsigned percent=0;
-    require(!volume.empty()&&volume.size()<=3,"master_volume must be 0..100");
-    for(const auto ch:volume){require(ch>=Char('0')&&ch<=Char('9'),"master_volume must be 0..100");percent=percent*10+unsigned(ch-Char('0'));}
-    require(percent<=100,"master_volume must be 0..100");
+    master_volume(volume);
     valid_audio_device(device);
     require(background==text("play")||background==text("mute"),"background_audio must be play or mute");
     require(buffer==text("256")||buffer==text("512")||buffer==text("1024")||buffer==text("2048"),"audio_buffer must be 256, 512, 1024 or 2048 frames");
