@@ -26,8 +26,7 @@ bool identity(const Snapshot&a,const Snapshot&b){return a.binding==b.binding&&a.
 bool active(Ram r,Binding b){Snapshot s{};return state(r,b,s);}
 bool matches(Ram r,const Snapshot&p){Snapshot now{};return state(r,p.binding,now)&&identity(p,now);}
 bool same_surface(const Snapshot&a,const Snapshot&b){
- if(!identity(a,b)||a.viewport.left!=b.viewport.left||a.viewport.top!=b.viewport.top||a.viewport.width!=b.viewport.width||a.viewport.height!=b.viewport.height||a.viewport.revision!=b.viewport.revision)return false;
- for(unsigned i=0;i<8;++i){const auto &x=a.tabs[i],&y=b.tabs[i];if(x.left!=y.left||x.top!=y.top||x.right!=y.right||x.bottom!=y.bottom)return false;}return true;
+ return identity(a,b)&&a.viewport==b.viewport&&a.tabs==b.tabs;
 }
 void Bridge::cancel(){drawing_=failed_=false;staged_={};seen_.fill(false);}
 bool Bridge::begin(Ram r,Binding b,std::uint64_t frame,Viewport viewport,unsigned object,unsigned caller){

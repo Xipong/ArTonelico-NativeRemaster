@@ -47,8 +47,9 @@ bool matches_after_focus(Ram ram, const Snapshot &image, int ordinal) {
     return state(ram, image.binding, now) && now.selected == selected && identity(now, image);
 }
 bool same_surface(const Snapshot&a,const Snapshot&b){
- if(!identity(a,b)||a.viewport.left!=b.viewport.left||a.viewport.top!=b.viewport.top||a.viewport.width!=b.viewport.width||a.viewport.height!=b.viewport.height||a.viewport.revision!=b.viewport.revision)return false;
- for(unsigned i=0;i<8;++i){auto&x=a.cards[i].rect;auto&y=b.cards[i].rect;if(x.left!=y.left||x.top!=y.top||x.right!=y.right||x.bottom!=y.bottom)return false;}return true;
+ if(!identity(a,b)||a.viewport!=b.viewport)return false;
+ for(unsigned i=0;i<8;++i)if(a.cards[i].rect!=b.cards[i].rect)return false;
+ return true;
 }
 void Bridge::cancel(){drawing_=failed_=false;staged_={};seen_.fill(false);}
 void Bridge::reset(){cancel();live_={};}

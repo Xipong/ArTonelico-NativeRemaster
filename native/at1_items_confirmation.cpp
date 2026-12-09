@@ -28,8 +28,7 @@ bool matches_after_focus(Ram ram, const Snapshot &image, int selected) {
     return state(ram, image.binding, now) && now.selected == selected && identity(now, image);
 }
 bool same_surface(const Snapshot&a,const Snapshot&b){
- if(!identity(a,b)||a.viewport.left!=b.viewport.left||a.viewport.top!=b.viewport.top||a.viewport.width!=b.viewport.width||a.viewport.height!=b.viewport.height||a.viewport.revision!=b.viewport.revision)return false;
- for(unsigned i=0;i<2;++i){const auto &x=a.tabs[i],&y=b.tabs[i];if(x.left!=y.left||x.top!=y.top||x.right!=y.right||x.bottom!=y.bottom)return false;}return true;
+ return identity(a,b)&&a.viewport==b.viewport&&a.tabs==b.tabs;
 }
 void Bridge::cancel(){drawing_=failed_=false;staged_={};seen_.fill(false);}
 bool Bridge::begin(Ram r,Binding b,std::uint64_t frame,Viewport viewport,unsigned object,unsigned caller){
