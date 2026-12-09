@@ -135,6 +135,30 @@ static void staged_source_during_visual_submit() {
     const auto pages=owner.initialize(0xade000,1,{w,h,ColorFormat::rgb8,DepthFormat::unsigned16},{w,h,true,false});
     publish_display(owner.turn(0,{true,0x80442810u,0},true));
     wait_idle();
+    // A conservative physical frontier follows an independently owned
+    // numeric source operation. The production bounded path must publish
+    // the logical prefix without allocating an encoder or taking a credit.
+    {
+        auto expr=std::make_shared<scene_source::WorldUvExpression>();
+        expr->literal={0x13572468u,0xabcdef01u};
+        auto value=std::make_shared<scene_source::WorldUvValue>(expr);
+        prepare_world_uv(value);
+        fixture_data::upload_rgb24(pages->colors[0].value,w,h,
+            std::vector<std::uint8_t>(w*h*3,0x2a));
+        const auto before=source_recording_stats;
+        const auto submits=g_submits;
+        const auto progress=submit_until(PresentationClock::now()+std::chrono::seconds(1));
+        need(progress==SourceProgress::more && value->resident() &&
+             value->endpoint()==expr->literal && g_submits==submits &&
+             source_recording_stats.logical_turns==before.logical_turns+1 &&
+             source_recording_stats.empty_encoders==before.empty_encoders &&
+             source_recording_stats.canvas_upload_bytes==before.canvas_upload_bytes &&
+             source_stage==SourceStage::prepared,
+             "consume CPU-only source prefix without a recording credit or canvas upload");
+        wait_idle();
+        need(source_stage==SourceStage::unprepared && g_submits>submits,
+             "physical successor completes on its original ordered frontier");
+    }
     g_live_submissions.admit();
     At1VkBufferDescriptor desc=AT1_VK_BUFFER_DESCRIPTOR_INIT;
     desc.size=4;desc.usage=At1VkBufferUsage_CopyDst;desc.memory=At1VkMemory_Readback;

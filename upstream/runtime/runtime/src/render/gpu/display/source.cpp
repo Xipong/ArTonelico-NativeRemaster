@@ -1166,6 +1166,11 @@ void stats() {
     std::fprintf(stderr, "[gpu] %llu submits, dispatches:", static_cast<unsigned long long>(g_submits));
     for (int i = 0; i < kPipelines; ++i) std::fprintf(stderr, " %s %llu", kEntryPoints[i], static_cast<unsigned long long>(g_dispatches[i]));
     std::fprintf(stderr, "\n");
+    std::fprintf(stderr,"[source-record] logical_turns=%llu device_turns=%llu empty_encoders=%llu canvas_upload_bytes=%llu\n",
+                 static_cast<unsigned long long>(source_recording_stats.logical_turns),
+                 static_cast<unsigned long long>(source_recording_stats.device_turns),
+                 static_cast<unsigned long long>(source_recording_stats.empty_encoders),
+                 static_cast<unsigned long long>(source_recording_stats.canvas_upload_bytes));
     std::fprintf(stderr, "[gpu] live submission limit=%u capture limit=%u oldest-fence waits=%llu partial-completions=%llu\n",
                  LiveSubmissions::limit, LiveSubmissions::capture_limit,
                  static_cast<unsigned long long>(g_live_submissions.waits.load(std::memory_order_relaxed)),

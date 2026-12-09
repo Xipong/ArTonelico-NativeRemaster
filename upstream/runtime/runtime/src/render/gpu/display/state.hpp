@@ -148,6 +148,10 @@ inline constexpr const std::uint32_t kParamStride = 256;
 
 extern std::uint64_t g_dispatches[kPipelines];
 extern std::uint64_t g_submits;
+struct SourceRecordingStats {
+    std::uint64_t logical_turns{}, device_turns{}, empty_encoders{}, canvas_upload_bytes{};
+};
+extern SourceRecordingStats source_recording_stats; // graphics owner only
 extern std::atomic<bool> g_device_lost;
 
 [[noreturn]] void exit_failed_presentation();
