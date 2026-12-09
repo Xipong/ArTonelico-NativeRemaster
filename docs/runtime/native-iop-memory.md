@@ -50,6 +50,3 @@ callback, RPC ACK или wakeup. Настройки диагностическо
 
 [CPU-проверка карты](../../tests/runtime/test_native_card_service.py) работает с временными образами. Для проверки розничного сохранения укажите `AT1_CARD_ORACLE` с изолированной QA-копией. Исходные вызовы проверяются по `AT1_ELF` и `AT1_GENERATED`.
 
-## Журнал диагностики — не источник игрового состояния
-
-[`BoundedJsonlSink`](../../native/at1_bounded_jsonl_sink.hpp) получает путь, интервал, label, limit и lazy producers; нативный source-адаптер выбирает source frame, формат и лимит 4096. Файл создаётся эксклюзивно (`wbx`), интервал включительный, header — при первой записи; не вычислять строку при отказе/вне интервала. Explicit session end обязателен из-за `_Exit`, деструктор лишь резерв. `tests/test_native_art_trace.py` исполняет production trace writer, проверяет source geometry, asset identity, footer, лимит записей и отсутствие файла при disabled/несуществующем интервале. Журнал не доказывает видимость или принадлежность пикселей.

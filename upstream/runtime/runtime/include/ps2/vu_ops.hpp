@@ -3,6 +3,7 @@
 #include "cpu.hpp"
 #include "fpu.hpp"
 #include "vu.hpp"
+#include "vu_decode.hpp"
 
 #if defined(__SSE4_1__)
 #include <smmintrin.h>
@@ -649,46 +650,10 @@ PS2_VU_INLINE v4u vload_ptr(const void *p) {
 PS2_VU_INLINE v4u vsplat(std::uint32_t x) { return v4u{x, x, x, x}; }
 PS2_VU_INLINE v4u vsel(v4u old, v4u now, v4u mask) { return (now & mask) | (old & ~mask); }
 PS2_VU_INLINE void flags(Vu0Regs &r, const Reg128 &v, unsigned dest) {
-    std::uint32_t mac = 0;
-    for (int i = 0; i < 4; ++i) {
-        if (!(dest & (8u >> i))) continue;
-        const std::uint32_t bit = 3u - static_cast<std::uint32_t>(i);
-        const std::uint32_t x = v.w[i];
-        if (!(x & 0x7F800000u)) mac |= 1u << bit;
-        if (x & 0x80000000u) mac |= 1u << (bit + 4);
-        if ((x & 0x7FFFFFFFu) == 0x7FFFFFFFu) mac |= 1u << (bit + 12);
-    }
-    r.mac = mac;
-    std::uint32_t status = r.status & 0xFF0u;
-    if (mac & 0x000Fu) status |= 0x1u;
-    if (mac & 0x00F0u) status |= 0x2u;
-    if (mac & 0x0F00u) status |= 0x4u;
-    if (mac & 0xF000u) status |= 0x8u;
-    status |= (status & 0xFu) << 6;
-    r.status = (status & ~0x30u) | (r.status & 0x30u);
+    vu::macro_flags(r, v, dest);
 }
 
-PS2_VU_INLINE std::uint32_t clip_value(const Vu0Regs &r, const Reg128 &s, std::uint32_t w) {
-    const std::int32_t lim = fp::key(w & fp::kAbs);
-    std::uint32_t f = 0;
-    for (int i = 0; i < 3; ++i) {
-        const std::int32_t x = fp::key(s.w[i]);
-        if (x > lim) f |= 1u << (i * 2);
-        if (x < -lim) f |= 2u << (i * 2);
-    }
-    return ((r.clip << 6) | f) & 0xFFFFFFu;
-}
-
-PS2_VU_INLINE void clip(Vu0Regs &r, const Reg128 &s, std::uint32_t w) {
-    const std::int32_t lim = fp::key(w & fp::kAbs);
-    std::uint32_t f = 0;
-    for (int i = 0; i < 3; ++i) {
-        const std::int32_t x = fp::key(s.w[i]);
-        if (x > lim) f |= 1u << (i * 2);
-        if (x < -lim) f |= 2u << (i * 2);
-    }
-    r.clip = ((r.clip << 6) | f) & 0xFFFFFFu;
-}
+using vu::clip_value;
 
 // The MAC, status and clip flags an instruction sets can be read four cycles later, and `t` counts cycles, not instructions:
 // it is the cycle the current pair issued at, after the stalls of ps2::vu::issue_cycle (or of the compiled program's plan).

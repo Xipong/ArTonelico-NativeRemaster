@@ -12,6 +12,7 @@
 #include <optional>
 #include <vector>
 
+namespace at1::resources { struct SourceAsset; }
 namespace ps2 { struct Cpu; namespace at1_authored_effect_ingress { struct Receipt; } }
 namespace ps2::screen_source {
 // Completed source values, captured before the author would have written a
@@ -36,6 +37,15 @@ struct ImagePaint {
     std::optional<std::array<unsigned,4>> bounds{};
     std::optional<ProjectiveUv> projective_uv{};
 };
+// The source widget selects its artwork and the exact authenticated original.
+// Rendering may verify the immutable image/CLUT, but never infer a caption or
+// consult a later language/catalog publication. The original sprite still owns
+// geometry, tint, blend, alpha/depth tests and filtering.
+struct CaptionPaint {
+    std::shared_ptr<const ::at1::image::Data> image;
+    std::shared_ptr<const ::at1::resources::SourceAsset> original;
+    std::array<unsigned,4> rect{}; // original atlas x, y, width, height
+};
 struct Primitive {
     scene_source::WorldTopology topology=scene_source::WorldTopology::rectangle;
     unsigned context{};
@@ -57,6 +67,7 @@ struct Draw : Primitive, SamplingOverrides {
     std::shared_ptr<const void> surface_lease;
     std::optional<::at1::hud_source::Pair> hud;
     std::optional<::at1::native_ui::Canvas> canvas;
+    std::optional<CaptionPaint> caption;
     ::at1::display_resources::RasterBand raster_band;
 };
 // A source grid stores two quadwords per point; the final word is padding.

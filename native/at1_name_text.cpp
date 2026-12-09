@@ -1,4 +1,5 @@
 #include "at1_name_text.hpp"
+#include "at1_retail_elf.hpp"
 #include "at1_dialogue_scene.hpp"
 #include "at1_native_ui.hpp"
 #include "source_memory_revision.hpp"
@@ -7,7 +8,6 @@
 #include <algorithm>
 #include <array>
 #include <cstdio>
-#include <fstream>
 #include <stdexcept>
 #include <string_view>
 #include <utility>
@@ -236,25 +236,13 @@ bool span(std::uint32_t a,std::size_t n) {return a>=0x100000 && n<=kRamSize && a
 bool equal(std::uint32_t a,std::span<const std::uint8_t> b) {
     return span(a,b.size()) && std::equal(b.begin(),b.end(),ram_access_range(a,b.size()));
 }
-std::uint32_t word(std::span<const std::uint8_t> b,std::size_t p) {
-    require(p<=b.size()&&b.size()-p>=4,"truncated name package/ELF");
-    return b[p]|(std::uint32_t(b[p+1])<<8)|(std::uint32_t(b[p+2])<<16)|(std::uint32_t(b[p+3])<<24);
+std::size_t elf_offset(std::uint32_t address, std::size_t size) {
+    require(RetailElf::contains_initialized(address, size), "name ELF PT_LOAD mapping");
+    return RetailElf::file_offset + (address - RetailElf::guest_base);
 }
-std::size_t elf_offset(std::span<const std::uint8_t> e,std::uint32_t va,std::size_t n) {
-    const auto ph=word(e,28);require(e.size()>=52 && e[42]==32 && !e[43],"name ELF32 program headers");
-    const auto count=e[44]|(unsigned(e[45])<<8);unsigned hits=0;std::size_t out=0;
-    for(unsigned i=0;i<count;++i) {
-        const auto at=std::size_t(ph)+32*i;if(word(e,at)!=1)continue;
-        auto off=word(e,at+4),base=word(e,at+8),size=word(e,at+16);
-        if(va>=base && std::uint64_t(va)+n<=std::uint64_t(base)+size) {++hits;out=off+va-base;}
-    }
-    require(hits==1 && out<=e.size() && n<=e.size()-out,"name ELF PT_LOAD mapping");return out;
-}
-Bytes read(const std::filesystem::path &p) {
-    std::ifstream f(p,std::ios::binary|std::ios::ate);require(bool(f),"cannot open name UI package");
-    auto n=f.tellg();require(n>0 && std::uint64_t(n)<=at1_ui_text::package_max_bytes,"name UI package size");
-    Bytes b(static_cast<std::size_t>(n));f.seekg(0);f.read(reinterpret_cast<char*>(b.data()),n);
-    require(bool(f),"truncated name UI package");return b;
+std::uint32_t guest_word(std::span<const std::uint8_t> elf, std::uint32_t address) {
+    const auto p=elf_offset(address, 4);
+    return elf[p] | (std::uint32_t(elf[p+1])<<8) | (std::uint32_t(elf[p+2])<<16) | (std::uint32_t(elf[p+3])<<24);
 }
 char32_t scalar(std::uint16_t pair) {
     if(pair>=0xf040 && pair<=0xf09f && pair!=0xf07f)return 0x20+pair-0xf040-(pair>0xf07f);
@@ -284,10 +272,10 @@ bool configure(const std::filesystem::path &package,const at1_text::ColdTextElf 
         require(mode==at1_text::Mode::present || mode==at1_text::Mode::observe_only,"name mode");
         require(source_elf.supported(),"actual name ELF hash drift");
         require(at1_ui_text::cold_name_source(package,mode,font),"configure the same UI package before names");
-        for(const auto &w:words)require(word(elf,elf_offset(elf,w[0],4))==w[1],"name source instruction/data drift");
+        for(const auto &w:words)require(guest_word(elf,w[0])==w[1],"name source instruction/data drift");
         const auto append=[&](Name row) {
             const auto va=sprite+(row.id-1)*20;
-            auto so=elf_offset(elf,va,20);
+            auto so=elf_offset(va,20);
             row.image.assign(elf.begin()+so,elf.begin()+so+20);
             namespace rev=source_memory_revision;
             require((!row.source || rev::covers_data(rev::Proof::speaker_name,row.source,row.original.size())) &&
@@ -301,7 +289,7 @@ bool configure(const std::filesystem::path &package,const at1_text::ColdTextElf 
             Name row;row.id=names[i][0];row.source=names[i][1];row.fill=fills[i];
             const auto admitted=at1_ui_text::cold_name_row(row.source);
             if(!admitted)continue;
-            auto off=elf_offset(elf,row.source,1);
+            auto off=elf_offset(row.source,1);
             for(unsigned j=0;j<128 && off+j<elf.size();++j){row.original.push_back(elf[off+j]);if(!elf[off+j])break;}
             require(row.original.size()>1 && row.original.back()==0,"name original C-string bounds");
             require(admitted->format==0 && std::ranges::equal(row.original,admitted->original),"name source row identity");
@@ -321,11 +309,6 @@ bool configure(const std::filesystem::path &package,const at1_text::ColdTextElf 
         state.configured=!state.rows.empty();
         return true;
     } catch(const std::exception &e) {error=e.what();state.configured=false;return false;}
-}
-bool configure(const std::filesystem::path &package,const std::filesystem::path &elf,
-               at1_text::Mode mode,const at1_text::NativeFontConfig &font,std::string &error,bool campaign) {
-    try {auto bytes=read(elf);return configure(package,bytes,mode,font,error,campaign);}
-    catch(const std::exception &e){error=e.what();return false;}
 }
 bool state_requires_cold_boot() {return state.configured;}
 namespace {

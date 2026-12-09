@@ -1,8 +1,9 @@
+#include "../../fixtures/retail_ee_image.hpp"
+#include "../../fixtures/ee_ram_only.hpp"
 #include "at1_screen_material_source.hpp"
 #include "ps2/generated.hpp"
 #include <array>
 #include <cstdio>
-#include <fstream>
 #include <string>
 #include <vector>
 
@@ -25,17 +26,6 @@ bool draw(Cpu &,const screen_source::Draw &value) {
 }
 }
 namespace ps2 {
-alignas(16) std::uint8_t g_ram[kRamSize]{},g_spr[kScratchpadSize]{};
-std::uint64_t slow_ld64(unsigned) {throw std::runtime_error("unexpected material MMIO read");}
-std::uint32_t slow_ld32(unsigned a) {return slow_ld64(a);}
-std::uint16_t slow_ld16(unsigned a) {return slow_ld64(a);}
-std::uint8_t slow_ld8(unsigned a) {return slow_ld64(a);}
-void slow_st64(unsigned,std::uint64_t) {throw std::runtime_error("unexpected material MMIO write");}
-void slow_st32(unsigned a,std::uint32_t v) {slow_st64(a,v);}
-void slow_st16(unsigned a,std::uint16_t v) {slow_st64(a,v);}
-void slow_st8(unsigned a,std::uint8_t v) {slow_st64(a,v);}
-void slow_ld128(unsigned,Reg128&) {throw std::runtime_error("unexpected material MMIO vector read");}
-void slow_st128(unsigned,const Reg128&) {throw std::runtime_error("unexpected material MMIO vector write");}
 bool preempt(Cpu&) {throw std::runtime_error("unexpected material preemption");}
 }
 #include "source_screen_material_oracle.inc"
@@ -213,9 +203,7 @@ void test_wrappers() {
 }
 int main(int argc,char **argv) {try {
     check(argc==3,"ELF and case required");
-    std::ifstream input(argv[1],std::ios::binary);check(bool(input),"retail ELF missing");
-    input.seekg(0x1000);input.read(reinterpret_cast<char*>(ps2::g_ram+0x100000),9938616);
-    check(input.gcount()==9938616,"retail source RAM mapping");source_memory_revision::replace_ram(g_ram);
+    ee_fixture::load_retail_payload(argv[1], ps2::g_ram);source_memory_revision::replace_ram(g_ram);
     screen_source::submit_material.store(material);screen_source::submit.store(draw);
     const std::string mode=argv[2];
     if(mode=="materials")test_materials();else if(mode=="line")test_line();else if(mode=="order")test_order();

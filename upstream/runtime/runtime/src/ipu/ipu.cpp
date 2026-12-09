@@ -6,7 +6,6 @@
 #include "../dmac.hpp"
 #include "../hw.hpp"
 
-#include "ps2/os.hpp"
 #include "ps2/state.hpp"
 #include "ps2/system.hpp"
 
@@ -15,7 +14,6 @@
 #include <bit>
 #include <cmath>
 #include <cstdio>
-#include <cstdlib>
 #include <cstring>
 #include <vector>
 
@@ -43,57 +41,32 @@ constexpr std::uint8_t kDefaultIntra[64] = {
 constexpr std::uint8_t kNonLinearScale[32] = {0,  1,  2,  3,  4,  5,  6,  7,  8,  10, 12, 14, 16, 18, 20, 22,
                                               24, 28, 32, 36, 40, 44, 48, 52, 56, 64, 72, 80, 88, 96, 104, 112};
 
-struct Entry {
-    std::uint8_t length = 0;
-    std::uint32_t value = 0;
-};
-
+// A prefix selects a symbol in the original MPEG table. All tables have
+// fewer than 256 symbols, so even a 16-bit lookahead needs only 64 KiB.
+template <typename Symbol>
 struct Lookup {
+    const Symbol *symbols;
     unsigned bits = 0;
-    std::vector<Entry> entries;
-};
+    std::vector<std::uint8_t> prefixes;
 
-struct DctEntry {
-    std::uint8_t length = 0;
-    std::uint8_t run = 0;
-    std::int16_t level = 0;
-};
-
-struct DctLookup {
-    unsigned bits = 0;
-    std::vector<DctEntry> entries;
-};
-
-template <std::size_t N>
-Lookup build(const Vlc (&table)[N]) {
-    Lookup l;
-    for (const Vlc &e : table) l.bits = std::max<unsigned>(l.bits, e.length);
-    l.entries.resize(std::size_t{1} << l.bits);
-    for (const Vlc &e : table) {
-        const unsigned shift = l.bits - e.length;
-        for (std::uint32_t i = 0; i < (1u << shift); ++i) l.entries[(static_cast<std::uint32_t>(e.code) << shift) | i] = {e.length, e.value};
+    template <std::size_t N>
+    explicit Lookup(const Symbol (&table)[N]) : symbols(table) {
+        static_assert(N <= 255);
+        for (const auto &symbol : table) bits = std::max<unsigned>(bits, symbol.length);
+        prefixes.resize(std::size_t{1} << bits);
+        for (std::size_t i = 0; i < N; ++i) {
+            const unsigned shift = bits - table[i].length;
+            const auto first = std::size_t{table[i].code} << shift;
+            std::fill_n(prefixes.begin() + first, 1u << shift, static_cast<std::uint8_t>(i + 1));
+        }
     }
-    return l;
-}
-
-template <std::size_t N>
-DctLookup build(const Dct (&table)[N]) {
-    DctLookup l;
-    for (const Dct &e : table) l.bits = std::max<unsigned>(l.bits, e.length);
-    l.entries.resize(std::size_t{1} << l.bits);
-    for (const Dct &e : table) {
-        const unsigned shift = l.bits - e.length;
-        for (std::uint32_t i = 0; i < (1u << shift); ++i) l.entries[(static_cast<std::uint32_t>(e.code) << shift) | i] = {e.length, e.run, e.level};
-    }
-    return l;
-}
+};
 
 struct Tables {
-    Lookup mbai = build(kMbAddressIncrement), mb_i = build(kMbTypeI), mb_p = build(kMbTypeP), mb_b = build(kMbTypeB);
-    Lookup motion = build(kMotionCode), dmv = build(kDmVector), dc_luma = build(kDcSizeLuma), dc_chroma = build(kDcSizeChroma);
-    Lookup cbp = build(kCodedBlockPattern);
-    DctLookup dct0 = build(kDctTable0), dct1 = build(kDctTable1);
-
+    Lookup<Vlc> mbai{kMbAddressIncrement}, mb_i{kMbTypeI}, mb_p{kMbTypeP}, mb_b{kMbTypeB};
+    Lookup<Vlc> motion{kMotionCode}, dmv{kDmVector}, dc_luma{kDcSizeLuma}, dc_chroma{kDcSizeChroma};
+    Lookup<Vlc> cbp{kCodedBlockPattern};
+    Lookup<Dct> dct0{kDctTable0}, dct1{kDctTable1};
 };
 
 const Tables &tables() {
@@ -120,27 +93,12 @@ std::uint16_t g_th0 = 0, g_th1 = 0;
 std::int16_t g_dc[3];
 std::uint64_t g_commands[16], g_stalls = 0, g_out_qwords = 0;
 
-// PS2_DUMP_IPU=file writes every byte the IPU takes in (DMA or FIFO writes) to that file, to compare the game's feed with the disc.
-void dump_input(const std::uint8_t *bytes, std::size_t n) {
-    static std::FILE *file = [] {
-        const std::string name = os::env("PS2_DUMP_IPU");
-        return name.empty() ? nullptr : os::open(name, "wb");
-    }();
-    if (file) std::fwrite(bytes, 1, n, file);
-}
-
-// PS2_DUMP_IPU_BITS=file writes only the bytes the decoder commands used up, in order and once (not the raw macroblocks CSC takes
-// from the same FIFO, not data thrown away by BCLR): the film's own bit stream as the player fed it, so it can be parsed offline.
-std::size_t g_dump_pos = 0;
-void dump_bits_to(std::size_t end);
-
 bool refill_to(std::size_t end_bit) {
     const std::size_t end_byte = end_bit / 8 + (end_bit % 8 != 0);
     while (g_in.size() < end_byte) {
         const std::size_t missing = end_byte - g_in.size();
         const auto bytes = dmac::ipu_pull(1 + (missing - 1) / 16);
         if (bytes.empty()) return false;
-        dump_input(bytes.data(), bytes.size());
         g_in.insert(g_in.end(), bytes.begin(), bytes.end());
     }
     return true;
@@ -196,16 +154,53 @@ std::uint32_t peek_soft(unsigned n, std::size_t &avail) {
     return bits_at(g_bit, n);
 }
 
-std::uint32_t decode(const Lookup &l) {
-    std::size_t avail;
-    const Entry &e = l.entries[peek_soft(l.bits, avail)];
-    if (!e.length) {
-        if (avail < l.bits) throw NeedData{};
-        throw BadCode{};
+// A VLC and its MPEG escape payload fit in one lookahead window. Keep the
+// global cursor at the start of the symbol until its last bit is available.
+struct SymbolBits {
+    std::uint64_t data = window(g_bit);
+    std::size_t left = available();
+    unsigned used = 0;
+
+    void refill(unsigned count) {
+        have(count);
+        data = window(g_bit);
+        left = available();
     }
-    if (e.length > avail) throw NeedData{};
-    g_bit += e.length;
-    return e.value;
+
+    std::uint32_t peek(unsigned count) {
+        if (used + count > left) [[unlikely]] {
+            refill(used + count);
+            if (used + count > left) throw NeedData{};
+        }
+        return static_cast<std::uint32_t>((data << used) >> (64 - count));
+    }
+
+    std::uint32_t take(unsigned count) {
+        const auto value = peek(count);
+        used += count;
+        return value;
+    }
+
+    template <typename Symbol>
+    const Symbol &code(const Lookup<Symbol> &table) {
+        if (left < table.bits) [[unlikely]] refill(table.bits);
+        const auto symbol = table.prefixes[data >> (64 - table.bits)];
+        if (!symbol) {
+            if (left < table.bits) throw NeedData{};
+            throw BadCode{};
+        }
+        const auto &entry = table.symbols[symbol - 1];
+        if (entry.length > left) throw NeedData{};
+        used = entry.length;
+        return entry;
+    }
+};
+
+std::uint32_t decode(const Lookup<Vlc> &table) {
+    SymbolBits bits;
+    const auto value = bits.code(table).value;
+    g_bit += bits.used;
+    return value;
 }
 
 std::uint32_t peek_now() {
@@ -213,21 +208,9 @@ std::uint32_t peek_now() {
     return n ? bits_at(g_bit, n) << (32 - n) : 0u;
 }
 
-void dump_bits_to(std::size_t end) {
-    static std::FILE *file = [] {
-        const std::string name = os::env("PS2_DUMP_IPU_BITS");
-        return name.empty() ? nullptr : os::open(name, "wb");
-    }();
-    end = std::min(end, g_in.size());
-    if (file && end > g_dump_pos) std::fwrite(g_in.data() + g_dump_pos, 1, end - g_dump_pos, file);
-    g_dump_pos = std::max(g_dump_pos, end);
-}
-
 void commit() {
     const std::size_t drop = std::min(g_bit / 128 * 16, g_in.size() / 16 * 16);
     if (!drop) return;  // nothing to drop: the rest below would do nothing (most commands use only a few bits)
-    if ((g_command >> 28) != kCsc) dump_bits_to(drop);
-    g_dump_pos = g_dump_pos > drop ? g_dump_pos - drop : 0;
     g_in.erase(g_in.begin(), g_in.begin() + static_cast<std::ptrdiff_t>(drop));
     g_bit -= drop * 8;
 }
@@ -250,32 +233,15 @@ int read_dc_diff(int channel) {
     return v < (1 << (size - 1)) ? v + 1 - (1 << size) : v;
 }
 
-bool read_coefficient(const DctLookup &l, int &run, int &level) {
-    std::size_t avail;
-    const DctEntry &e = l.entries[peek_soft(l.bits, avail)];
-    if (!e.length) {
-        if (avail < l.bits) throw NeedData{};
-        throw BadCode{};
+int escape_level(SymbolBits &bits, bool mpeg_one) {
+    if (mpeg_one) {
+        const int value = bits.take(8);
+        if (value == 0) return bits.take(8);
+        if (value == 128) return static_cast<int>(bits.take(8)) - 256;
+        return value > 128 ? value - 256 : value;
     }
-    if (e.length > avail) throw NeedData{};
-    g_bit += e.length;
-    if (e.run == kEscape) {
-        run = static_cast<int>(get(6));
-        if (mpeg1()) {
-            int v = static_cast<int>(get(8));
-            if (v == 0) v = static_cast<int>(get(8));
-            else if (v == 128) v = static_cast<int>(get(8)) - 256;
-            else if (v > 128) v -= 256;
-            level = v;
-        } else {
-            const int v = static_cast<int>(get(12));
-            level = v & 0x800 ? v - 0x1000 : v;
-        }
-        return true;
-    }
-    run = e.run;
-    level = get(1) ? -e.level : e.level;
-    return true;
+    const int value = bits.take(12);
+    return value & 0x800 ? value - 0x1000 : value;
 }
 
 // Fixed-width commands wait for the complete payload before advancing the cursor.
@@ -302,8 +268,9 @@ const std::uint8_t *take_bytes(std::uint8_t (&shifted)[N]) {
 void decode_block(std::int16_t *out, int channel, bool intra, std::uint32_t qsc) {
     int f[64] = {};
     int sum = 0, index = 0;
-    const DctLookup &table = intra && intra_vlc_one() ? tables().dct1 : tables().dct0;
-    const bool table_one = &table == &tables().dct1;
+    const bool table_one = intra && intra_vlc_one();
+    const auto &table = table_one ? tables().dct1 : tables().dct0;
+    const unsigned eob_bits = table_one ? 4 : 2, eob_code = table_one ? 6 : 2;
     const bool mp1 = mpeg1();
     const std::uint8_t *scan = alternate_scan() ? kAlternate : kZigzag;
     const std::uint8_t *weights = intra ? g_intra_iq : g_nonintra_iq;
@@ -322,64 +289,26 @@ void decode_block(std::int16_t *out, int channel, bool intra, std::uint32_t qsc)
         g_dc[channel] = static_cast<std::int16_t>(g_dc[channel] + read_dc_diff(channel));
         sum = f[0] = std::clamp(g_dc[channel] * (8 >> dc_precision()), -2048, 2047);
         index = 1;
-    } else if (available() >= 16 ? (window(g_bit) >> 63) != 0 : peek(1) != 0) {
+    } else if (peek(1)) {
         store_ac(0, get(2) & 1u ? -1 : 1);
         index = 1;
     }
     for (;;) {
-        const std::size_t left = available();
-        if (left >= std::max<std::size_t>(table.bits, 4)) {
-            const std::uint64_t w = window(g_bit);
-            if (index && (table_one ? (w >> 60) == 6u : (w >> 62) == 2u)) {
-                g_bit += table_one ? 4 : 2;
-                break;
-            }
-            const DctEntry &e = table.entries[w >> (64 - table.bits)];
-            if (!e.length) throw BadCode{};
-            unsigned used = e.length;
-            int run, level;
-            if (e.run == kEscape) {
-                run = static_cast<int>((w << used) >> 58);
-                used += 6;
-                if (mp1) {
-                    int v = static_cast<int>((w << used) >> 56);
-                    used += 8;
-                    if (v == 0) {
-                        v = static_cast<int>((w << used) >> 56);
-                        used += 8;
-                    } else if (v == 128) {
-                        v = static_cast<int>((w << used) >> 56) - 256;
-                        used += 8;
-                    } else if (v > 128) {
-                        v -= 256;
-                    }
-                    level = v;
-                } else {
-                    const int v = static_cast<int>((w << used) >> 52);
-                    used += 12;
-                    level = v & 0x800 ? v - 0x1000 : v;
-                }
-            } else {
-                run = e.run;
-                level = (w << used) >> 63 ? -e.level : e.level;
-                used += 1;
-            }
-            if (used <= left) {
-                g_bit += used;
-                index += run;
-                if (index >= 64) throw BadCode{};
-                store_ac(index++, level);
-                continue;
-            }
+        SymbolBits bits;
+        if (index && bits.peek(eob_bits) == eob_code) {
+            g_bit += eob_bits;
+            break;
         }
-        if (index) {
-            if (table_one ? peek(4) == 6u : peek(2) == 2u) {
-                skip(table_one ? 4 : 2);
-                break;
-            }
+        const auto &entry = bits.code(table);
+        int run = entry.run;
+        int level;
+        if (run == kEscape) {
+            run = bits.take(6);
+            level = escape_level(bits, mp1);
+        } else {
+            level = bits.take(1) ? -entry.level : entry.level;
         }
-        int run = 0, level = 0;
-        read_coefficient(table, run, level);
+        g_bit += bits.used;
         index += run;
         if (index >= 64) throw BadCode{};
         store_ac(index++, level);
@@ -622,10 +551,8 @@ bool run_command() {
     const std::uint32_t cmd = g_command;
     switch (cmd >> 28) {
     case kBclr:
-        dump_bits_to((g_bit + 7) / 8);
         g_in.clear();
         g_bit = cmd & 0x7Fu;
-        g_dump_pos = g_bit / 8;
         return true;
     case kIdec:
         return run_idec();
@@ -647,7 +574,7 @@ bool run_command() {
     case kVdec: {
         const bool ok = atomic([&] {
             skip(cmd & 0x3Fu);
-            const Lookup *table = nullptr;
+            const Lookup<Vlc> *table = nullptr;
             switch ((cmd >> 26) & 3u) {
             case 0: table = &tables().mbai; break;
             case 1:
@@ -696,7 +623,6 @@ bool run_command() {
         commit();
         return true;
     case kCsc:
-        dump_bits_to((g_bit + 7) / 8);
         while (g_count) {
             std::uint8_t shifted[384];
             if (!have(sizeof shifted * 8)) break;
@@ -704,7 +630,6 @@ bool run_command() {
             commit();
             --g_count;
         }
-        g_dump_pos = (g_bit + 7) / 8;
         return !g_count;
     case kSetth:
         g_th0 = static_cast<std::uint16_t>(cmd & 0x1FFu);
@@ -820,8 +745,7 @@ std::uint64_t read64(std::uint32_t a) {
 
 void write32(std::uint32_t a, std::uint32_t v) {
     switch (a) {
-    case 0x10002000u: {
-    }
+    case 0x10002000u:
         g_ctrl &= ~(kEcd | kScd);
         g_starved = false;
         ++g_commands[v >> 28];
@@ -836,13 +760,6 @@ void write32(std::uint32_t a, std::uint32_t v) {
             schedule(hw::kEventIpuDecode, now() + 1, decode_event);
         else
             step();
-        {
-            static const char *trace = std::getenv("PS2_TRACE_IPU");
-            static std::uint64_t traced = 0, from = trace ? std::strtoull(trace, nullptr, 10) : 0;
-            if (trace && ++traced >= from && traced < from + 200000)
-                std::fprintf(stderr, "[ipu] cmd 0x%08X -> result %08X ctrl %08X bit %zu next %08X%08X\n", v, g_result, g_ctrl, g_bit,
-                             bits_at(g_bit, 32), bits_at(g_bit + 32, 32));
-        }
         break;
     case 0x10002010u:
         if (v & kReset) {
@@ -858,7 +775,6 @@ void write32(std::uint32_t a, std::uint32_t v) {
     default:
         if (a >= 0x10007010u && a < 0x10007020u) {
             const std::uint8_t *bytes = reinterpret_cast<const std::uint8_t *>(&v);
-            dump_input(bytes, 4);
             g_in.insert(g_in.end(), bytes, bytes + 4);
             step();
         }
@@ -867,7 +783,6 @@ void write32(std::uint32_t a, std::uint32_t v) {
 }
 
 void write_fifo(const std::uint8_t *qword) {
-    dump_input(qword, 16);
     g_in.insert(g_in.end(), qword, qword + 16);
     step();
 }
@@ -934,7 +849,3 @@ void state(ps2::state::Stream &s) {
 }
 
 }
-
-
-
-

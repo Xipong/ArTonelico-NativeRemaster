@@ -6,17 +6,16 @@ already instrumented shared 1321D4/132CD8 metric labels. Do not double-inject th
 Input is read-only; output must be a fresh, disjoint, owned directory.
 """
 from __future__ import annotations
-import argparse
-import hashlib
 import json
 from pathlib import Path
 import re
-import shutil
 import struct
-from compile_native_text_overlay import BINDING, load_json, exact_keys
-from instrument_text_units import inventory
+from compile_native_text_overlay import BINDING, exact_keys
 from game_source_bindings import UI_PROFILE_PATH, inspect_system_menu, load_profile
 from native_sources import UI_INSTRUMENTATION_SOURCES
+from aot_stage import AotProducer, bound_stage_cli, file_hashes, load_sibling, read_inputs, sha, skip_probe, source_sites
+
+input_identity = load_sibling(__file__, 'instrument_input_identity')
 
 PROFILE = load_profile()
 if PROFILE.elf_sha256 != BINDING['elf_sha256'] or PROFILE.serial != BINDING['serial']:
@@ -353,10 +352,6 @@ def active_profile(profile=None):
            for group, names in required.items()):
         raise ValueError('UI profile does not match the native observer contract')
     return profile
-
-
-def sha(data):
-    return hashlib.sha256(data).hexdigest()
 
 
 def system_widget_binding(profile, image):
@@ -1102,8 +1097,8 @@ def battle_number_originals(sources):
     original = dict(sources)
     for name in ('unit_0003.cpp', 'unit_0005.cpp', 'unit_0006.cpp'):
         current = original[name]
-        original[name] = (recipe.desktop_row_original(current)
-                          if name == 'unit_0005.cpp' and current.startswith('#include "at1_desktop_pointer.hpp"\n')
+        original[name] = (recipe.recipe_original('unit_0005.cpp', current)
+                          if name == 'unit_0005.cpp' and current.startswith('#include "input/desktop/coordinator.hpp"\n')
                           else wide.composition_original(name, current))
     return original
 
@@ -1141,18 +1136,6 @@ def battle_number_list_insertion():
 '''
 
 
-def root_sprite_insertion():
-    return '    ps2::at1_system_menu::observe_root_sprite(c, at1_system_page_binding);\n'
-
-
-def root_meter_insertion():
-    return '    ps2::at1_system_menu::observe_root_meter(c, at1_system_page_binding);\n'
-
-
-def root_arrow_insertion():
-    return '    ps2::at1_system_menu::observe_root_arrow(c, at1_system_page_binding);\n'
-
-
 def native_list_original(source):
     """Undo exact current observer insertions, then require byte-identical replay."""
     raw=source
@@ -1161,22 +1144,31 @@ def native_list_original(source):
         if raw.count('#include "units.hpp"\n'+HELP_INCLUDE)!=1 or raw.count(HELP_LABEL+HELP_MEASURE)!=1:
             raise ValueError('illustrated Help inverse seam drift')
         raw=raw.replace(HELP_INCLUDE,'',1).replace(HELP_LABEL+HELP_MEASURE,HELP_LABEL,1)
-    if raw.count('#include "units.hpp"\n'+BATTLE_NUMBER_INCLUDE)!=1:
-        raise ValueError('battle number native-list include drift')
     include = '#include "units.hpp"\n'+BATTLE_NUMBER_INCLUDE
     if raw.count(include)!=1:
         raise ValueError('dialogue actor list include drift')
     raw=raw.replace(include,'#include "units.hpp"\n',1)
-    for label,insertion in (('L_00114A04:',root_sprite_insertion()),
-                            ('L_001147C8:',root_arrow_insertion()),
-                            ('L_00114F18:',root_meter_insertion()),
-                            ('L_001163E4:',native_list_insertion())):
-        wrapped=label+'\n'+insertion
-        if raw.count(wrapped)!=1: raise ValueError('native-list inverse seam drift')
-        raw=raw.replace(wrapped,label+'\n',1)
+    label = 'L_001163E4:\n'
+    wrapped = label + native_list_insertion()
+    if raw.count(wrapped) != 1:
+        raise ValueError('native-list inverse seam drift')
+    raw = raw.replace(wrapped, label, 1)
     if instrument_native_list(raw, help_layout=has_help)!=source:
         raise ValueError('native-list complete replay drift')
     return raw
+
+
+def retail_panel_source(body, packet_register, wide):
+    """Recover either the original packet author or its complete wide projection."""
+    if wide.SESSION not in body:
+        return body
+    for offset in (48, 64):
+        store = f'    st64((c.r[{packet_register}].w[0] + {offset}u), c.r[14].d[0]);\n'
+        observed = wide.observed_store(store, wide.SESSION + '.party_panel_xyz(c, c.r[17].w[0], c.r[14].d[0])')
+        if body.count(observed) != 1:
+            raise ValueError('System panel wide producer drift')
+        body = body.replace(observed, store, 1)
+    return body
 
 
 def instrument_native_list(source, *, help_layout=True):
@@ -1190,68 +1182,30 @@ def instrument_native_list(source, *, help_layout=True):
     begin,end='L_001147E8:\n','L_00114A28:\n'
     if source.count(begin)!=1 or source.count(end)!=1:
         raise ValueError('System original sprite packet boundary drift')
-    validation=wide.portrait_validation_source(source)
-    body=validation[validation.index(begin):validation.index(end)]
-    if wide.GAUGE_PACKET_CALL in body:
-        body=wide.encounter_packet_stage(body,inverse=True)
-    # Authenticate the known wide producer but leave its packet stores intact.
-    # The observer deliberately reads the resulting actual XYZ, not a second
-    # independently guessed widescreen formula.
-    if 'ps2::at1_widescreen::session().' in body:
-        body=body.replace('.category_panel_xyz(', '.party_panel_xyz(')
-        for offset in (48,64):
-            old=f'    st64((c.r[13].w[0] + {offset}u), c.r[14].d[0]);\n'
-            wrapped=wide.observed_store(old, 'ps2::at1_widescreen::session().panel_xyz(c.r[17].w[0], c.r[14].d[0])')
-            scoped=wrapped.replace('panel_xyz(c.r[17]', 'panel_xyz(c, c.r[17]')
-            stamped=wide.hud_value_store(old,'party_panel_xyz(c, c.r[17].w[0], c.r[14].d[0])',13,offset,
-                                         pc=0x1149ac if offset==48 else 0x114a00)
-            # The wide producer may attach a party receipt after the final XYZ.
-            # Invert the exact attached pair for authentication, not for output.
-            if offset==64:
-                body=body.replace(stamped+wide.BATTLE_SPRITE_STORES[0x114a00],stamped,1)
-            if sum(body.count(v) for v in (wrapped,scoped,stamped))!=1:raise ValueError('System sprite wide producer drift')
-            body=body.replace(wrapped,old,1).replace(scoped,old,1).replace(stamped,old,1)
+    body=source[source.index(begin):source.index(end)]
+    body = retail_panel_source(body, 13, wide)
     if sha(body.encode())!='a5692f1b0b809a0dd764889fb0e979dc41e356ff51f6926f4d03c2d531fd7912':
         raise ValueError('System original sprite packet consumer drift')
-    source=source.replace('L_00114A04:\n','L_00114A04:\n'+root_sprite_insertion(),1)
     begin,end='L_00114788:\n','L_001147E8:\n'
     if source.count(begin)!=1 or source.count(end)!=1 or sha(source[source.index(begin):source.index(end)].encode())!='146cabf79bb5e904eaf25f6ee28d7de8ff1bb3ec61d93f8f07c6a3e9f859ad1e':
         raise ValueError('System flipped-arrow wrapper drift')
-    source=source.replace('L_001147C8:\n','L_001147C8:\n'+root_arrow_insertion(),1)
     begin,end='L_00114CCC:\n','L_00114F44:\n'
     if source.count(begin)!=1 or source.count(end)!=1:
         raise ValueError('System meter scaled-packet boundary drift')
     body=source[source.index(begin):source.index(end)]
-    if 'ps2::at1_widescreen::session().' in body:
-        body=body.replace('.category_panel_xyz(', '.party_panel_xyz(')
-        for offset in (48,64):
-            old=f'    st64((c.r[12].w[0] + {offset}u), c.r[14].d[0]);\n'
-            wrapped=wide.observed_store(old, 'ps2::at1_widescreen::session().panel_xyz(c.r[17].w[0], c.r[14].d[0])')
-            scoped=wrapped.replace('panel_xyz(c.r[17]', 'panel_xyz(c, c.r[17]')
-            stamped=wide.hud_value_store(old,'party_panel_xyz(c, c.r[17].w[0], c.r[14].d[0])',12,offset,
-                                         pc=0x114e98 if offset==48 else 0x114f14)
-            if offset==64:
-                body=body.replace(stamped+wide.BATTLE_SPRITE_STORES[0x114f14],stamped,1)
-            if sum(body.count(v) for v in (wrapped,scoped,stamped))!=1:raise ValueError('System meter wide producer drift')
-            body=body.replace(wrapped,old,1).replace(scoped,old,1).replace(stamped,old,1)
+    body = retail_panel_source(body, 12, wide)
     if sha(body.encode())!='c9506452bc1bac44adba7670c0fb5cf22f60257d5a4c3f755a2cc0e07ac0ebb6':
         raise ValueError('System meter scaled-packet producer drift')
-    source=source.replace('L_00114F18:\n','L_00114F18:\n'+root_meter_insertion(),1)
     source = source.replace(label, label + native_list_insertion(), 1)
     return instrument_help(source) if help_layout else source
 
 
 
-def input_source_identity():
-    # Preserve explicit spec imports: load only the exact adjacent helper.
-    import importlib.util
-    spec = importlib.util.spec_from_file_location(
-        '_at1_instrument_input_identity', Path(__file__).with_name('instrument_input_identity.py'))
-    helper = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(helper)
-    return helper
-
 def snapshot(folder, elf, *, profile=None):
+    return input_binding(read_inputs(folder), elf, profile=profile)
+
+
+def input_binding(inputs, elf, *, profile=None):
     profile = active_profile(profile)
     data = Path(elf).read_bytes()
     image = profile.validate(data)
@@ -1260,62 +1214,57 @@ def snapshot(folder, elf, *, profile=None):
     system_page_binding(profile, image)
     return {'format': 'at1-ui-unit-input-v2', 'elf_sha256': sha(data),
             'profile_id': profile.name, 'profile_sha256': profile.profile_sha256,
-            'files': inventory(folder),
-            'source_identity': input_source_identity().capture(Path(__file__).resolve().parents[1], 'ui_text')}
+            'files': file_hashes(inputs),
+            'source_identity': input_identity.capture(Path(__file__).resolve().parents[1], 'ui_text')}
 
 
-def instrument(folder, output, elf, binding, *, profile=None):
+def transform(stage, elf, binding=None, *, profile=None):
     check_profile_file = profile is None
     profile = active_profile(profile)
     hooks, prompt_hooks = profile.group('ui'), profile.group('prompt')
     copies, metrics = profile.group('copy'), profile.group('metric')
-    folder, output = Path(folder), Path(output)
-    if output.exists() or output.is_symlink():
-        raise ValueError('refusing existing UI output')
-    if output.resolve().is_relative_to(folder.resolve()) or folder.resolve().is_relative_to(output.resolve()):
-        raise ValueError('UI input/output overlap')
-    input_source_identity().require_current(binding)
+    actual = input_binding(stage.inputs, elf, profile=profile)
+    if binding is None:
+        binding = actual
+    input_identity.require_current(binding)
     exact_keys(binding, ('format', 'elf_sha256', 'profile_id', 'profile_sha256', 'files', 'source_identity'),
                'UI generated input binding (regenerate pre-profile snapshots)')
-    if binding != snapshot(folder, elf, profile=profile):
+    if binding != actual:
         raise ValueError('UI generated source binding drift')
-    files = {name: (folder/name).read_bytes() for name in binding['files']}
-    if {n: sha(b) for n, b in files.items()} != binding['files']:
-        raise ValueError('UI input changed during copy')
+    files = stage.inputs
     sources = {n: b.decode('utf-8') for n, b in files.items() if n.endswith('.cpp')}
     if any('at1_ui_text::observe' in text or 'at1_ui_text.hpp' in text for text in sources.values()):
         raise ValueError('UI input already instrumented')
     # Pinned existing metric instructions route through the parent adapter. Its
     # source integration must delegate to UI first; no global dispatch hook.
-    for pc in metrics:
-        marker = f'if (ps2::at1_text::observe(c, 0x{pc:08X}u)) return;'
-        if sum(t.count(marker) for t in sources.values()) != 1:
-            raise ValueError('UI stage requires existing text-ascii metric hooks')
-    for pc, (first, _) in (copies | metrics).items():
-        marker = f'    if (ps2::at1_text::observe(c, 0x{pc:08X}u)) return;\n'
-        label = f'L_{pc:08X}:\n'
-        owners = [text for text in sources.values() if label in text]
-        if len(owners) != 1 or owners[0].count(label) != 1 or sum(t.count(marker) for t in sources.values()) != 1:
+    delegated = copies | metrics
+    labels = {pc: f'L_{pc:08X}:\n' for pc in delegated | hooks | prompt_hooks}
+    observers = {pc: f'if (ps2::at1_text::observe(c, 0x{pc:08X}u)) return;' for pc in delegated}
+    entries = source_sites(sources, labels.values())
+    calls = source_sites(sources, observers.values())
+    for pc, (first, _) in delegated.items():
+        marker = '    ' + observers[pc] + '\n'
+        hits = entries[labels[pc]]
+        if len(hits) != 1 or len(calls[observers[pc]]) != 1:
             raise ValueError('missing/duplicate UI delegated source-copy/metric observer/label')
-        after = owners[0].split(label, 1)[1]
-        if not after.startswith(marker):
+        name, _, offset = hits[0]
+        text = sources[name]
+        if not text.startswith(marker, offset):
             raise ValueError('UI stage requires existing source-copy/metric observer before original instruction')
-        after = after[len(marker):]
-        after = re.sub(r'^    probe\(c, 0x'+f'{pc:08X}'+r'u\);\n', '', after, count=1)
-        if not after.startswith('    '+first+'\n'):
+        if not text.startswith('    ' + first + '\n', skip_probe(text, offset + len(marker), pc)):
             raise ValueError('UI delegated copy/metric instruction/form drift')
     targets = {}
     for pc, (first, _) in (hooks | prompt_hooks).items():
-        label = f'L_{pc:08X}:\n'
-        hits = [name for name, text in sources.items() if re.search('^'+re.escape(label), text, re.M)]
-        if len(hits) != 1 or sources[hits[0]].count(label) != 1:
+        hits = entries[labels[pc]]
+        if len(hits) != 1:
             raise ValueError(f'missing/duplicate UI hook label {pc:08X}')
-        name = hits[0]
+        name, start, offset = hits[0]
+        text = sources[name]
+        if start and text[start - 1] != '\n':
+            raise ValueError(f'unknown UI hook label form {pc:08X}')
         if not re.fullmatch(r'unit_[0-9A-F]{4}\.cpp', name):
             raise ValueError('unknown UI hook owner')
-        after = sources[name].split(label, 1)[1]
-        after = re.sub(r'^    probe\(c, 0x'+f'{pc:08X}'+r'u\);\n', '', after, count=1)
-        if not after.startswith('    '+first+'\n'):
+        if not text.startswith('    ' + first + '\n', skip_probe(text, offset, pc)):
             raise ValueError(f'unknown UI hook instruction/form {pc:08X}')
         targets[pc] = name
     transformed = dict(files)
@@ -1441,44 +1390,20 @@ def instrument(folder, output, elf, binding, *, profile=None):
                'prompt_hooks': {f'{pc:08X}': n for pc, n in sorted(targets.items()) if pc in prompt_hooks},
                'delegated_metrics': [f'{pc:08X}' for pc in metrics],
                'delegated_copies': [f'{pc:08X}' for pc in copies],
-               'files': {n: sha(b) for n, b in transformed.items()}}
+               'files': stage.output_hashes(transformed, binding['files'])}
     if check_profile_file and load_profile().profile_sha256 != profile.profile_sha256:
         raise ValueError('UI source profile changed during instrumentation')
-    output.parent.mkdir(parents=True, exist_ok=True)
-    output.mkdir()
-    try:
-        for n, b in transformed.items():
-            with (output/n).open('xb') as f:
-                f.write(b)
-        (output/'at1-ui-instrumentation.json').write_text(json.dumps(receipt, indent=2)+'\n')
-    except BaseException:
-        shutil.rmtree(output)
-        raise
-    return receipt
+    return stage.publish(transformed, receipt)
+
+
+instrument = AotProducer('at1-ui-instrumentation.json', transform, sidecar='input')
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('operation', choices=('snapshot', 'apply'))
-    parser.add_argument('--input', type=Path, required=True)
-    parser.add_argument('--elf', type=Path, required=True)
-    parser.add_argument('--binding', type=Path, required=True)
-    parser.add_argument('--output', type=Path)
-    args = parser.parse_args()
-    if args.operation == 'snapshot':
-        if args.binding.exists():
-            parser.error('refusing existing UI input snapshot')
-        with args.binding.open('x') as f:
-            json.dump(snapshot(args.input, args.elf), f, indent=2)
-        print('UI input snapshot created')
-    else:
-        if args.output is None:
-            parser.error('apply requires output')
-        receipt = instrument(args.input, args.output, args.elf, load_json(args.binding, 4 << 20))
-        print(json.dumps({'hooks': receipt['hooks'], 'delegated_metrics': receipt['delegated_metrics']}))
+    result = bound_stage_cli(__doc__, snapshot, instrument)
+    if result is not None:
+        print(json.dumps({'hooks': result['hooks'], 'delegated_metrics': result['delegated_metrics']}))
 
 
 if __name__ == '__main__':
     main()
-
-

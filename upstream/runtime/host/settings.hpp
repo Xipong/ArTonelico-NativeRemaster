@@ -1,10 +1,13 @@
 #pragma once
 #include "at1_player_settings.hpp"
+#include "at1_settings_types.hpp"
 #include <functional>
 #include <span>
 #include <utility>
 namespace host_settings {
 using Video=at1_player_settings::Video;
+using StatusMessage=at1::settings::StatusMessage;
+using StatusCode=at1::settings::StatusCode;
 // UI-thread transaction. The setter must apply only live host fields, verify
 // actual dimensions/mode, and restore its previous state on failure.
 class Session {
@@ -14,12 +17,12 @@ public:
     std::filesystem::path path;
     bool russian_available=false;
     at1_player_settings::Settings expected;
-    std::string note;
+    StatusMessage note;
     bool preview=false,recovery=false;
     std::uint32_t deadline=0;
     void edit() { draft=current;note.clear();if(!path.empty())expected=at1_player_settings::read_player(path); }
     bool cancel(const Setter &set) {
-        if(preview){std::string error;if(!set(current,error)){recovery=true;note="REVERT FAILED: "+error;return false;}}
+        if(preview){std::string error;if(!set(current,error)){recovery=true;note={StatusCode::diagnostic,"REVERT FAILED: "+error};return false;}}
         preview=false;recovery=false;draft=current;return true;
     }
     bool restart_only() const {
@@ -34,14 +37,15 @@ public:
                (draft.audio_device_known && (!current.audio_device_known || draft.audio_device!=current.audio_device));
     }
     bool apply(std::uint32_t now,const Setter &set) {
-        if(path.empty()){note="Start with ArTonelico.exe to save settings.";return false;}
+        if(path.empty()){note={StatusCode::diagnostic,"Start with ArTonelico.exe to save settings."};return false;}
         if(preview)return keep(set);
-        try{(void)at1_player_settings::video_patch(draft);}catch(const std::exception &e){note=e.what();return false;}
+        try{(void)at1_player_settings::video_patch(draft);}catch(const std::exception &e){note={StatusCode::diagnostic,e.what()};return false;}
         if(restart_only()) {
             // Nothing changes on screen or on the audio device. Persist the diff,
             // not unrelated command-line overrides; the boot snapshot stays live.
             try{expected=at1_player_settings::save_video(path,expected,draft,&current);}
-            catch(const std::exception &e) {note="Not saved: "+std::string(e.what());return false;}
+            catch(const at1_player_settings::Conflict &) {note=StatusCode::save_conflict;return false;}
+            catch(const std::exception &e) {note={StatusCode::diagnostic,"Not saved: "+std::string(e.what())};return false;}
             return mark_saved();
         }
         std::string error;if(!set(draft,error)){
@@ -50,36 +54,37 @@ public:
             std::string restore_error;
             if(!set(current,restore_error)){
                 preview=true;recovery=true;deadline=now;
-                note="REVERT FAILED: "+restore_error+"; Apply failed: "+error;
-            } else {recovery=false;note="Apply failed: "+error;}
+                note={StatusCode::diagnostic,"REVERT FAILED: "+restore_error+"; Apply failed: "+error};
+            } else {recovery=false;note={StatusCode::diagnostic,"Apply failed: "+error};}
             return false;
         }
-        preview=true;deadline=now+15000;note="Preview: keep changes or cancel within 15 seconds.";return true;
+        preview=true;deadline=now+15000;note=StatusCode::preview;return true;
     }
     bool keep(const Setter &set) {
         if(recovery){
-            if(cancel(set))note="Previous settings restored; edit again.";
+            if(cancel(set))note=StatusCode::restored;
             return false; // Never persist an unverified target after failed Apply.
         }
         try{expected=at1_player_settings::save_video(path,expected,draft,&current);}
-        catch(const std::exception &e){
-            const std::string error=e.what();
-            // Failed rollback leaves the preview live and retryable. Put that
-            // failure first, including in the guest's truncated status line.
-            if(cancel(set))note="Not saved: "+error;
-            else note+="; Not saved: "+error;
-            return false;
-        }
+        catch(const at1_player_settings::Conflict &e){return failed_save(set,e.what(),StatusCode::save_conflict);}
+        catch(const std::exception &e){return failed_save(set,e.what(),StatusCode::diagnostic);}
         return mark_saved();
     }
 private:
+    bool failed_save(const Setter &set,const std::string &error,StatusCode code) {
+        // A failed rollback remains live and retryable. Its diagnostic precedes
+        // the persistence failure even in a short display line.
+        if(cancel(set))note={code,code==StatusCode::diagnostic?"Not saved: "+error:std::string{}};
+        else note.detail+="; Not saved: "+error;
+        return false;
+    }
     bool mark_saved() {
         current=draft;preview=false;deadline=0;
         note=current.widescreen!=boot.widescreen||current.audio_buffer!=boot.audio_buffer||
              current.audio_device!=boot.audio_device||current.language!=boot.language||
              current.wall_textures!=boot.wall_textures||current.soundtrack!=boot.soundtrack||
              current.texture_pack!=boot.texture_pack||current.music_pack!=boot.music_pack
-             ? "Saved. Restart to apply." : "Settings saved.";
+             ? StatusCode::saved_restart : StatusCode::saved;
         return true;
     }
 public:
@@ -89,7 +94,7 @@ public:
         // replace the original error before the player can act. Keep recovery
         // latched until an explicit Apply/Cancel (or shutdown) retries it.
         if(!preview || recovery || (focused&&static_cast<std::int32_t>(now-deadline)<0))return false;
-        if(cancel(set))note=focused?"Preview timed out; previous settings restored.":"Focus lost; previous settings restored.";
+        if(cancel(set))note=focused?StatusCode::timeout_reverted:StatusCode::focus_reverted;
         return true;
     }
     int remaining(std::uint32_t now) const {return preview?std::max(0,int(static_cast<std::int32_t>(deadline-now)+999)/1000):0;}

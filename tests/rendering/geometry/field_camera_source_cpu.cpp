@@ -15,23 +15,14 @@
 #include <type_traits>
 #include <vector>
 
+#define AT1_FIXTURE_ABORT_MMIO
+#include "../../fixtures/ee_ram_only.hpp"
 namespace ps2 {
 std::uint64_t cycles{};
 std::uint64_t now() {return cycles;}
-alignas(16) std::uint8_t g_ram[kRamSize]{},g_spr[kScratchpadSize]{};
 bool preempt(Cpu &) {std::abort();}
 void breakpoint(Cpu &,std::uint32_t) {std::abort();}
 std::uint32_t cfc2(Cpu &c,std::uint32_t reg) {if(reg!=22)std::abort();return c.vu0.q;}
-std::uint8_t slow_ld8(unsigned){std::abort();}
-std::uint16_t slow_ld16(unsigned){std::abort();}
-std::uint32_t slow_ld32(unsigned){std::abort();}
-std::uint64_t slow_ld64(unsigned){std::abort();}
-void slow_ld128(unsigned,Reg128 &){std::abort();}
-void slow_st8(unsigned,std::uint8_t){std::abort();}
-void slow_st16(unsigned,std::uint16_t){std::abort();}
-void slow_st32(unsigned,std::uint32_t){std::abort();}
-void slow_st64(unsigned,std::uint64_t){std::abort();}
-void slow_st128(unsigned,const Reg128 &){std::abort();}
 }
 using namespace ps2;
 namespace {void observe_field_camera(const Cpu &cpu,bool published);}
@@ -291,13 +282,13 @@ void source_switch_event() {
     check(field_camera::visual_updates(*current)==updates,"source switch detached the context's retained owners");
     const auto curve=field_camera::visual_lease(*current);
     const auto activation=current->time.time_ns;
-    const auto before=visual_state::evaluate(retained,activation-1).source.camera;
+    const auto before=visual_state::evaluate(retained,activation-1).camera;
     check(before.identity==first.camera.identity && same_bits(before.view,first.camera.view) &&
           same_bits(before.projection,first.camera.projection),"new camera applied before its source-switch event");
     const auto detached=field_camera::visual_snapshot(first.camera);
     check(detached!=retained.visual && !detached->camera_updates && detached==field_camera::visual_snapshot(first.camera),
           "an old observation attached to the replacement camera");
-    const auto after=visual_state::evaluate(retained,activation).source.camera;
+    const auto after=visual_state::evaluate(retained,activation).camera;
     check(after.identity==current->identity && same_bits(after.view,current->view) &&
           same_bits(after.projection,current->projection),"camera source switch missed its exact activation");
     check(curve->sample(activation-1).identity==first.camera.identity && lease->sample(activation).identity==first.camera.identity,

@@ -1,19 +1,12 @@
 #!/usr/bin/env python3
 """Replace the retail movie upload author with owned native image publications."""
-import argparse
-from hashlib import sha256
-import json
-import re
 from pathlib import Path
-import shutil
-from struct import unpack_from
 
-import instrument_widescreen_units as wide
+from aot_stage import (AotProducer, bound_stage_cli, file_hashes, plain_path, read_inputs,
+                       retail_elf_binding, retired_labels, sha, source_block_with_newline as _body)
 
 UNIT = 'unit_0013.cpp'
 SCENE_UNIT_SHA256 = '8c11634d234d9c07cadd18c188b5fdc31f9c4666a37accde0ef4e8ad80a546f9'
-ELF_SHA256 = '2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15'
-ELF_SIZE = 9974324
 INCLUDE = '#include "at1_fmv_hooks.hpp"\n'
 RECEIPT_NAME = 'at1-fmv-instrumentation.json'
 # These are source-owner boundaries, independent of the movie table/record.
@@ -22,17 +15,9 @@ SITES = {0x14D480: ('initialize_native_descriptor', 0x03C0202D),
          0x14D548: ('bind_native_column', 0x0280202D)}
 
 
-def _body(text,begin,end):
-    first,last=f'\nL_{begin:08X}:\n',f'\nL_{end:08X}:\n'
-    if text.count(first)!=1 or text.count(last)!=1:
-        raise ValueError('FMV source body drift')
-    return text[text.index(first):text.index(last)]
-
-
 def _retired(block,keep=()):
-    labels=re.findall(r'^L_([0-9A-F]{8}):$',block,re.M)
-    retired=''.join(f'\nL_{pc}:\n' for pc in labels if int(pc,16) not in keep)
-    return retired+'    throw std::runtime_error("Retired movie graphics continuation");\n' if retired else ''
+    return retired_labels(block, keep, 'throw std::runtime_error("Retired movie graphics continuation");',
+                          leading_newline=True)
 
 
 def _slots(text):
@@ -80,21 +65,15 @@ def _slots(text):
 
 
 def elf_binding(elf):
-    digest = sha256(elf).hexdigest()
-    if len(elf) != ELF_SIZE or digest != ELF_SHA256:
-        raise ValueError('unsupported retail FMV ELF SHA-256/size')
-    phoff = unpack_from('<I', elf, 28)[0]
-    if unpack_from('<6I', elf, phoff) != (1, 0x1000, 0x100000, 0x100000, 9938616, 12745834):
-        raise ValueError('FMV ELF PT_LOAD mapping drift')
-    for pc, (_, word) in SITES.items():
-        if unpack_from('<I', elf, pc - 0xff000)[0] != word:
-            raise ValueError(f'FMV slot opcode drift: {pc:08X}')
-    return {'sha256': digest, 'size': len(elf),
-            'words': {f'{pc:08X}': f'{word:08X}' for pc, (_, word) in SITES.items()}}
+    return retail_elf_binding(elf, {pc: word for pc, (_, word) in SITES.items()},
+                              invalid='unsupported retail FMV ELF SHA-256/size',
+                              mapping_error='FMV ELF PT_LOAD mapping drift',
+                              opcode_error='FMV slot opcode drift: {:08X}')
+
 
 
 def transform_unit(source: bytes) -> bytes:
-    if sha256(source).hexdigest() != SCENE_UNIT_SHA256:
+    if sha(source) != SCENE_UNIT_SHA256:
         raise ValueError('FMV scene composition drift: ' + UNIT)
     return (INCLUDE + _slots(source.decode('utf-8'))).encode()
 
@@ -109,64 +88,34 @@ def _compose(files, elf):
     hooks = {f'{pc:08X}': {'unit': UNIT, 'label': f'L_{pc:08X}', 'hook': hook}
              for pc, (hook, _) in SITES.items()}
     return ({'format': 'at1-fmv-unit-input-v1', 'elf': retail, 'hooks': hooks,
-             'files': {name: sha256(data).hexdigest() for name, data in files.items()}}, transformed)
+             'files': file_hashes(files)}, transformed)
 
 
 def snapshot(folder, elf):
-    return _compose(wide.read_inputs(folder), wide.plain_path(elf).read_bytes())[0]
+    return _compose(read_inputs(folder), plain_path(elf).read_bytes())[0]
 
 
-def instrument(folder, output, elf, binding):
-    folder, output = (wide.plain_path(path).resolve() for path in (folder, output))
-    if output.exists() or output.is_relative_to(folder) or folder.is_relative_to(output):
-        raise ValueError('FMV output must be a fresh, non-overlapping directory')
-    elf = wide.plain_path(elf)
-    files = wide.read_inputs(folder)
+def transform(stage, elf, binding=None):
+    elf = plain_path(elf)
+    files = stage.inputs
     data = elf.read_bytes()
     actual, unit = _compose(files, data)
-    if actual != binding:
+    if binding is not None and actual != binding:
         raise ValueError('FMV source/generated input hash binding drift')
     transformed = {**files, UNIT: unit}
     receipt = {'format': 'at1-fmv-unit-output-v1', 'input': actual,
-               'instrumenter_sha256': sha256(Path(__file__).read_bytes()).hexdigest(),
-               'files': {name: sha256(body).hexdigest() for name, body in transformed.items()}}
-    if files != wide.read_inputs(folder) or data != elf.read_bytes():
+               'instrumenter_sha256': sha(Path(__file__).read_bytes()),
+               'files': stage.output_hashes(transformed, actual['files'])}
+    if data != elf.read_bytes():
         raise ValueError('FMV input changed during bound copy')
-    output.parent.mkdir(parents=True, exist_ok=True)
-    output.mkdir()
-    try:
-        for name, body in transformed.items():
-            with (output / name).open('xb') as stream:
-                stream.write(body)
-        with (output / RECEIPT_NAME).open('x', encoding='utf-8') as stream:
-            json.dump(receipt, stream, indent=2)
-            stream.write('\n')
-    except BaseException:
-        shutil.rmtree(output)
-        raise
-    return receipt
+    return stage.publish(transformed, receipt)
+
+
+instrument = AotProducer(RECEIPT_NAME, transform, sidecar='input')
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('operation', choices=('snapshot', 'apply'))
-    parser.add_argument('--input', type=Path, required=True)
-    parser.add_argument('--elf', type=Path, required=True)
-    parser.add_argument('--binding', type=Path, required=True)
-    parser.add_argument('--output', type=Path)
-    args = parser.parse_args()
-    binding = wide.plain_path(args.binding)
-    if args.operation == 'snapshot':
-        if binding.resolve().is_relative_to(wide.plain_path(args.input).resolve()):
-            parser.error('binding must be outside input')
-        result = snapshot(args.input, args.elf)
-        with binding.open('x', encoding='utf-8') as stream:
-            json.dump(result, stream, indent=2)
-            stream.write('\n')
-    else:
-        if args.output is None:
-            parser.error('apply requires --output')
-        instrument(args.input, args.output, args.elf, wide.load_binding(binding))
+    bound_stage_cli(__doc__, snapshot, instrument)
 
 
 if __name__ == '__main__':

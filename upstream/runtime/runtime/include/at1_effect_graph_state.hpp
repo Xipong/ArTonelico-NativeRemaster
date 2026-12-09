@@ -1,6 +1,7 @@
 #pragma once
 
 #include "at1_effect_graph_cut.hpp"
+#include "ps2/state.hpp"
 
 namespace ps2::at1_effect_graph_cut {
 // A checkpoint owns the already-rendered graph and this exact suspended
@@ -49,5 +50,12 @@ inline void restore(const Snapshot &s,Cpu &c) {
     detail::continuation.legacy_cut=true;
     detail::continuation.route=route;
     detail::continuation.return_pc=s.return_pc;
+}
+inline void checkpoint(state::Stream &s,Cpu &cpu) {
+    auto effect=s.saving() ? snapshot(cpu) : Snapshot{};
+    s.tag("effect-continuation");
+    s.pod(effect.active);s.pod(effect.root_sp);s.pod(effect.owner);s.pod(effect.caller);s.pod(effect.guest);
+    s.pod(effect.next_pc);s.pod(effect.next_sp);s.pod(effect.next_ra);s.pod(effect.route);s.pod(effect.return_pc);
+    if(s.loading())restore(effect,cpu);
 }
 } // namespace ps2::at1_effect_graph_cut

@@ -1,25 +1,16 @@
 """Real source bank author, retired SDK publication and native surface lifetimes."""
-import importlib.util
 import os
 from pathlib import Path
 import re
-import shlex
-import subprocess
 
 import pytest
 
-ROOT = Path(__file__).resolve().parents[3]
-
-
-def instrumenter():
-    spec = importlib.util.spec_from_file_location('display_author', ROOT / 'tools/instrument_display_units.py')
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+from aot_slices import entry_pc_function, pc_function
+from retail_render_probe import build_probe, check_case, load_stage, retail_inputs
 
 
 def extract(raw, elf, out):
-    module = instrumenter()
+    module = load_stage('instrument_display_units')
     data = elf.read_bytes()
     sources = {name: (raw/name).read_bytes() for name in {row[0] for row in module.SPANS}}
     module.validate(sources, data)
@@ -39,50 +30,30 @@ def extract(raw, elf, out):
     for name, body in (('main_run', main), ('sdk_run', original), ('native_run', native),
                        ('descriptor_run', descriptor), ('native_descriptor_run', native_descriptor),
                        ('dimensions_run', dimensions)):
-        entries = re.findall(r'^L_([0-9A-F]{8}):$', body, re.M)
-        dispatch = 'switch(pc){'+''.join(f'case 0x{pc}u:goto L_{pc};' for pc in entries)
-        dispatch += 'default:throw std::runtime_error("unexpected oracle entry");}'
-        # Preserve the three-argument AOT ABI for the original musttail exits.
-        # Clang rejects a tail call from a two-argument extraction wrapper to
-        # an unchanged generated unit with (Cpu&, entry, depth).
-        lines += [f'void {name}(Cpu&c,unsigned pc,[[maybe_unused]]unsigned depth=0){{', dispatch, body, '}']
-    lines += ['}', 'namespace proof {', 'unsigned sdk_pc(unsigned entry) {switch(entry){']
-    for entry, pc in re.findall(r'case (\d+)u: goto L_([0-9A-F]{8});', sdk):
-        if f'L_{pc}:\n' in original:
-            lines += [f'case {entry}u:return 0x{pc}u;']
-    lines += ['default:return 0;}}', '}']
+        lines += pc_function(name, body, 'throw std::runtime_error("unexpected oracle entry");')
+    lines += ['}', 'namespace proof {']
+    lines += entry_pc_function('sdk_pc', sdk, 'return 0;', admitted_body=original)
+    lines += ['}']
     out.write_text('\n'.join(lines)+'\n')
     return module, sources, data
 
 
 @pytest.fixture(scope='module')
 def display_source(tmp_path_factory):
-    raw, elf = os.environ.get('AT1_GENERATED'), os.environ.get('AT1_ELF')
-    if not raw or not elf:
-        pytest.skip('requires pinned retail AT1_ELF and raw AT1_GENERATED')
+    raw, elf = retail_inputs()
     directory = tmp_path_factory.mktemp('native-display-source')
     extract(Path(raw), Path(elf), directory/'native_display_source_oracle.inc')
     binary = directory/'native-display-source'
-    command = [*shlex.split(os.environ.get('CXX', 'c++')), '-std=c++20', '-O1',
-               '-Wall', '-Wextra', '-Werror', '-Wno-unused-label', '-Wno-attributes',
-               '-I'+str(directory), '-I'+str(ROOT/'native'),
-               '-I'+str(ROOT/'upstream/runtime/runtime/include'),
-               str(Path(__file__).with_name('native_display_source_cpu.cpp')), '-o', str(binary)]
-    if os.environ.get('AT1_UI_SANITIZE') == '1':
-        command += ['-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-no-pie']
-    subprocess.run(command, check=True, timeout=90)
-    return binary, elf
+    return build_probe(binary, elf, Path(__file__).with_name('native_display_source_cpu.cpp'), timeout=90, compiler='c++')
 
 
 @pytest.mark.parametrize('case', ['publisher', 'frame', 'restore', 'guards', 'lifetime', 'descriptors'])
 def test_source_display_result(display_source, case):
-    binary, elf = display_source
-    result = subprocess.run([binary, elf, case], capture_output=True, text=True, timeout=30)
-    assert result.returncode == 0 and f'PASS {case}' in result.stdout, result.stdout+result.stderr
+    check_case(display_source, case)
 
 
 def test_changed_display_author_is_rejected(raw_aot):
-    module = instrumenter()
+    module = load_stage('instrument_display_units')
     sources = {name: (raw_aot/name).read_bytes() for name in {row[0] for row in module.SPANS}}
     data = Path(os.environ['AT1_ELF']).read_bytes()
     module.validate(sources, data)

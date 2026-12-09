@@ -19,6 +19,7 @@ import sys
 from retail_test_inputs import private_path
 
 PROJECT = Path(__file__).resolve().parents[1]
+from native_ui_text_build import ui_text_sources
 ELF = private_path('retail-files/SLPS_256.04', 'AT1_ELF')
 GENERATED = private_path('generated/retail-2f0a3fe2-text-ascii', 'AT1_GENERATED')
 RECIPE = private_path('localization/ru-campaign/candidates/ui-recipe-messages.json', 'AT1_RECIPE_CANDIDATE')
@@ -246,21 +247,21 @@ def main():
     assert cxx, 'Clang C++20 required for original AOT musttail'
     exe = out / 'recipe-format'
     ui_fixture = out/'recipe_ui_fixture.cpp'
-    ui_fixture.write_text('''#include "at1_ui_text.cpp"
+    ui_fixture.write_text('''#include "ui/text/internal.hpp"
 namespace ps2::at1_ui_text {
 bool setup_recipe_fixture(const std::filesystem::path &pkg,const std::filesystem::path &elf,std::string &why) {
     at1_text::NativeFontConfig font{};
     if(!configure(pkg,elf,at1_text::Mode::present,font,why))return false;
-    state.proportional=true; // Linux witness supplies metrics to Core, not through GDI.
+    detail::state.proportional=true; // Linux witness supplies metrics to Core, not through GDI.
     return true;
 }
-bool recipe_pending_fixture() {return state.recipe.owner!=0;}
+bool recipe_pending_fixture() {return detail::state.recipe.owner!=0;}
 }
 ''')
     core_sources = ('at1_font_raster.cpp','at1_name_text.cpp','at1_story_controls.cpp')
     subprocess.run([cxx, '-std=c++20', '-O0', '-ferror-limit=4', '-I'+str(GENERATED), '-I'+str(out),
                     '-I'+str(PROJECT/'upstream/runtime/runtime/include'), '-I'+str(PROJECT/'native'), str(fixture), str(stubs), str(ui_fixture),
-                    *(str(PROJECT/'native'/s) for s in core_sources),
+                    *(str(PROJECT/'native'/s) for s in core_sources), *ui_text_sources(PROJECT),
                     *(str(GENERATED/f'unit_{u}.cpp') for u in formatter_units), '-o', str(exe)], check=True)
     subprocess.run([str(exe), str(ELF), str(package_path)], check=True)
 

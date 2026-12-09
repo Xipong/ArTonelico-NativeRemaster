@@ -1,7 +1,7 @@
 struct FlacCloser { void operator()(drflac* p) const { drflac_close(p); } };
 struct Source {
-    std::unique_ptr<drflac,FlacCloser> flac;
     std::ifstream file;
+    std::unique_ptr<drflac,FlacCloser> flac;
     std::optional<std::uint64_t> next_read_offset;
     std::uint64_t data=0, frames=0, source_begin=0, playback_frames=0;
     bool select_window(std::optional<SourceWindow> window, std::optional<FrameLoop> requested_loop) {
@@ -33,19 +33,35 @@ struct Source {
         modified=std::filesystem::last_write_time(path,ec);if(ec)return false;
         close();return true;
     }
+    bool open_flac() {
+        auto *stream = file.rdbuf();
+        if (stream->pubseekpos(0, std::ios::in) == std::streampos(-1)) return false;
+        const auto read = [](void *user, void *out, std::size_t count) -> std::size_t {
+            return static_cast<std::filebuf *>(user)->sgetn(static_cast<char *>(out), count);
+        };
+        const auto seek = [](void *user, int offset, drflac_seek_origin origin) -> drflac_bool32 {
+            auto direction = std::ios::beg;
+            if (origin == DRFLAC_SEEK_CUR) direction = std::ios::cur;
+            if (origin == DRFLAC_SEEK_END) direction = std::ios::end;
+            return static_cast<std::filebuf *>(user)->pubseekoff(offset, direction, std::ios::in) != std::streampos(-1);
+        };
+        const auto tell = [](void *user, drflac_int64 *offset) -> drflac_bool32 {
+            *offset = static_cast<std::filebuf *>(user)->pubseekoff(0, std::ios::cur, std::ios::in);
+            return *offset >= 0;
+        };
+        flac.reset(drflac_open(read, seek, tell, stream));
+        return bool(flac);
+    }
     bool reopen() {
         std::error_code ec;
         if(std::filesystem::canonical(path,ec)!=path||ec)return false;
         if(std::filesystem::file_size(path,ec)!=physical_bytes||ec)return false;
         if(std::filesystem::last_write_time(path,ec)!=modified||ec)return false;
-        if(is_flac) {
-#ifdef _WIN32
-            flac.reset(drflac_open_file_w(path.c_str(),nullptr));
-#else
-            flac.reset(drflac_open_file(path.c_str(),nullptr));
-#endif
-            if(!flac||flac->channels!=2||flac->sampleRate!=48000||flac->bitsPerSample!=source_bits||flac->totalPCMFrameCount!=frames){close();return false;}
-        } else {file.open(path,std::ios::binary);if(!file){close();return false;}}
+        file.open(path, std::ios::binary);
+        if (!file || (is_flac && (!open_flac() || flac->bitsPerSample != source_bits || flac->totalPCMFrameCount != frames))) {
+            close();
+            return false;
+        }
         return true;
     }
 
@@ -71,8 +87,6 @@ struct Source {
         const auto first=header.pcmFrameNumber?header.pcmFrameNumber:
             std::uint64_t(header.flacFrameNumber)*flac->maxBlockSizeInPCMFrames;
         return size && size<=flac->maxBlockSizeInPCMFrames && frame.pcmFramesRemaining<=size &&
-            header.bitsPerSample==source_bits && header.sampleRate==48000 &&
-            (header.channelAssignment==1 || (header.channelAssignment>=8 && header.channelAssignment<=10)) &&
             first<=frames && size<=frames-first &&
             first+size-frame.pcmFramesRemaining==expected && flac->currentPCMFrame==expected;
     }
@@ -86,14 +100,8 @@ struct Source {
             // Load one sample when crossing a FLAC frame boundary, then verify
             // the physical frame number before accepting it. dr_flac may skip
             // bad-CRC frames: a logical read count alone would silently shift PCM.
-            const auto n=remaining?std::min<std::size_t>({count-done,remaining,source_bits==24?std::size_t(1024):count-done}):1;
-            if(source_bits==16) {
-                if(drflac_read_pcm_frames_s16(flac.get(),n,output+done*2)!=n)return false;
-            } else {
-                std::array<drflac_int32,2048> wide;
-                if(drflac_read_pcm_frames_s32(flac.get(),n,wide.data())!=n)return false;
-                for(std::size_t i=0;i<n*2;++i)output[done*2+i]=mixer16(wide[i]);
-            }
+            const auto n=remaining?std::min(count-done,std::size_t(remaining)):1;
+            if(drflac_read_pcm_frames_s16(flac.get(),n,output+done*2)!=n)return false;
             if(!flac_position(at+done+n))return false;
             done+=n;
         }

@@ -1,11 +1,12 @@
 // One ordered scene with a CT24/Z16S field, moving World geometry, a
 // framebuffer-reading material and an integer-depth consumer. No swapchain.
 #include "native_scene_consumer_vulkan.cpp"
-#include "render/gpu/hwdraw.cpp"
+#include "render/gpu/scene/internal.hpp"
 #include "render/gpu/visual_scene_output.hpp"
 
 #include <fstream>
 #include <set>
+#include <type_traits>
 #include <time.h>
 
 namespace {
@@ -232,7 +233,10 @@ void queue_actors() {
                 for (unsigned j=0;j<effect->count;++j)effect->vertices[j].extra={128,48,92,128};
             } else {
                 source.space=scene_source::WorldSpace::particle;
-                source.source.anchor={0,0,200,1};
+                [&]<class Draw>(Draw &draw) {
+                    if constexpr(requires {draw.anchor;})draw.anchor={0,0,200,1};
+                    else draw.source.anchor={0,0,200,1};
+                }(source);
                 source.particle.extent_rotation={11,9,.8f,.6f};
                 for (unsigned j=0;j<effect->count;++j)
                     effect->vertices[j].local={corners[j][0] ? 1.f : -1.f,corners[j][1] ? 1.f : -1.f,0,1};
@@ -346,21 +350,10 @@ void capture(std::ostream &out,const scene_api::VisualTarget &target,SceneDepth 
     auto copy=make_gen(w,h,w,h);
     surface_resampler.draw(g_device,enc,{target.color(),depth.integer,floating},{w,h,1.f},
                            {copy->color,copy->depth_owner->integer,copy->depth},{w,h,1.f});
-    unsigned plane=0;
-    for(auto texture:{copy->color,copy->depth_owner->integer,copy->depth}) {
-        auto from=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;from.texture=texture;
-        if(plane==2)from.aspect=At1VkTextureAspect_DepthOnly;
-        auto to=AT1_VK_TEXEL_COPY_BUFFER_INFO_INIT;to.buffer=buffer;
-        to.layout={bytes*plane++,w*4,h};
-        const At1VkExtent3D size{w,h,1};
-        at1VkEncoderCopyTextureToBuffer(enc,&from,&to,&size);
-    }
+    copy_planes(enc,buffer,std::array{copy->color,copy->depth_owner->integer,copy->depth},w,h,2);
     if (drawable) {
-        auto from=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;from.texture=drawable;
-        auto to=AT1_VK_TEXEL_COPY_BUFFER_INFO_INIT;to.buffer=buffer;
-        to.layout={bytes*3,g_surface_width*4,g_surface_height};
-        const At1VkExtent3D extent{g_surface_width,g_surface_height,1};
-        at1VkEncoderCopyTextureToBuffer(enc,&from,&to,&extent);
+        copy_to_buffer(enc,drawable,buffer,
+            {g_surface_width,g_surface_height,1},{bytes*3,g_surface_width*4,g_surface_height});
     }
     finish(enc);
     std::vector<char> pixels(bytes*3+display_bytes);
@@ -388,11 +381,22 @@ void capture(std::ostream &out,const scene_api::VisualTarget &target,SceneDepth 
     out.write(pixels.data(),pixels.size());
 }
 
+// The paired benchmark builds this same workload against both renderer revisions.
+template<class Surface>
+bool start_headless(bool (*start)(const Surface *)) {
+    return start(nullptr);
+}
+
+template<class Mode, class... Surface> requires std::is_enum_v<Mode>
+bool start_headless(bool (*start)(Mode, Surface...)) {
+    return start(Mode::primary, Surface{}...);
+}
+
 int bench(unsigned w,unsigned h,unsigned warmup,unsigned samples,const char *path,bool alternate_backdrop,bool moving_field,bool changing_roster,
           unsigned drawable_w,unsigned drawable_h,unsigned look,bool incremental,bool captured_field) {
     if (outlier!=Outlier::none && (w!=logical_w || h!=logical_h))
         throw std::runtime_error("outlier requires a 640x448 scene");
-    need(init(Mode::primary),"initialize native renderer");
+    need(start_headless(init),"initialize native renderer");
     const auto scene=make_scene(w,h,0,captured_field);
     // Successive EE publications can hold the same resource-backed field while
     // World samples move between them. Alternate two such owners at each tick.
@@ -505,42 +509,68 @@ int bench(unsigned w,unsigned h,unsigned warmup,unsigned samples,const char *pat
             }
         }
         const auto &current=moving_field || changing_roster ? published : ((frame/4)%2 ? next : scene);
-        if(!phase || changing_roster)display.publish(current,source);
+        if(!phase || changing_roster)[&]<class Output>(Output &output) {
+            if constexpr(requires { typename Output::Publication; })
+                output.publish({},typename Output::Publication{.target=source,.scene=current},group);
+            else output.publish(current,source);
+        }(display);
         Counts counts;counting=&counts;
         const auto start=std::chrono::steady_clock::now();
-        const auto reuse=display.reuse({1,completed},time);
-        auto *slot=reuse ? reuse->slot : display.prepare({1,completed},group);
-        need(slot && !reuse,"moving World requires a new raster");
-        const auto encoder=begin_visual_recording(g_device);
-        // Keep the original full-record workload available. A separate
-        // paired run exercises the actual completed-output repair contract.
-        if (incremental) display.record(*slot,{1,completed},time,encoder,true);
-        else need(current->record_at(time,encoder,*slot->target),"record complete mixed scene");
+        At1VkEncoder encoder{};
+        const auto image=[&]<class Output>(Output &output) {
+            if constexpr(requires { typename Output::SampledImage; }) {
+                const auto reservation=output.reserve({1,completed},group);
+                need(bool(reservation),"reserve moving World output");
+                encoder=begin_visual_recording(g_device);
+                auto image=output.sample(*reservation,{1,completed},time,incremental,encoder,frame+1);
+                need(image.recording.slot && !image.reused,"moving World requires a new raster");
+                return image;
+            } else {
+                const auto reuse=incremental ? output.reuse({1,completed},time) : std::nullopt;
+                auto *slot=reuse ? reuse->slot : output.prepare({1,completed},group);
+                need(slot && !reuse,"moving World requires a new raster");
+                encoder=begin_visual_recording(g_device);
+                if (incremental) output.record(*slot,{1,completed},time,encoder,true);
+                else need(current->record_at(time,encoder,*slot->target),"record complete mixed scene");
+                const auto content=[&](const auto &owner) {
+                    if constexpr(requires{owner.recorded_sample(*slot->target,time);})
+                        return owner.recorded_sample(*slot->target,time).content;
+                    else return owner.content_key();
+                }(*current);
+                std::optional<PixelBounds> bounds;
+                if constexpr(requires { output.black_content_bounds(*slot,false,w,h); })
+                    bounds=output.black_content_bounds(*slot,false,w,h);
+                struct LegacyImage {
+                    At1VkDescriptorSet group;
+                    typename Output::Reuse sample;
+                    typename Output::Submission recording;
+                    std::optional<PixelBounds> black_bounds;
+                };
+                return LegacyImage{slot->group,{content,{}},output.submission(*slot,false),bounds};
+            }
+        }(display);
+        auto *slot=image.recording.slot;
         auto &depth=*LV.replay_scratch.planes->depth_owner;
         const bool needed_depth_export=depth.integer_pending();
         depth.ensure_integer(encoder,w,h,slot->target->views().depth);
         std::optional<PixelBounds> bounds;
         if (drawable) {
             post::write_picture_uniform(params);
-            auto content=[&](const auto &owner) {
-                if constexpr(requires{owner.recorded_sample(*slot->target,time);})
-                    return owner.recorded_sample(*slot->target,time).content;
-                else return owner.content_key();
-            }(*current);
+            auto content=image.sample.content;
             // Build this same fixture against revisions before and after the
             // recorded scene could certify its untouched black background.
-            [&](const auto &output) {
-                if constexpr(requires { output.black_content_bounds(*slot,false,w,h); }) {
-                    auto certified=output.black_content_bounds(*slot,false,w,h);
-                    encode_picture(encoder,drawable.get(),picture,params,slot->group,content,certified);
-                    bounds=certified;
-                } else
-                    encode_picture(encoder,drawable.get(),picture,params,slot->group,content);
-            }(display);
+            [&](const auto &image) {
+                if constexpr(requires { encode_picture(encoder,drawable.get(),picture,params,image,content); }) {
+                    encode_picture(encoder,drawable.get(),picture,params,image,content);
+                } else if constexpr(requires { encode_picture(encoder,drawable.get(),picture,params,image.group,content,image.black_bounds); })
+                    encode_picture(encoder,drawable.get(),picture,params,image.group,content,image.black_bounds);
+                else encode_picture(encoder,drawable.get(),picture,params,image.group,content);
+            }(image);
+            bounds=image.black_bounds;
         }
         const auto recorded=std::chrono::steady_clock::now();
         completed=finish(encoder);
-        display.submitted(*slot,{1,completed},false);
+        display.submitted(image.recording,{1,completed});
         const auto submitted=std::chrono::steady_clock::now();
         need(at1VkDevicePoll(g_device,true,&completed),"retire whole mixed scene");
         const auto retired=std::chrono::steady_clock::now();

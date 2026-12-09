@@ -8,24 +8,51 @@ import shutil
 import subprocess
 import sys
 
-from overlay import GPU, HEADER, WINDOW, WORKER, install
+from overlay import HEADER, WORKER, gpu_owners, install, window_owners
 from source_audio_overlay import SOURCE_AUDIO, SOURCE_AUDIO_HEADER, install as install_source_audio
 
 TOOLS = Path(__file__).resolve().parent
 REPO = TOOLS.parents[1]
 PLANE_PATCH = TOOLS / 'physical_planes.patch'
 FONT_PATCH = TOOLS / 'freetype_labels.patch'
+FONT_MODULE_PATCH = TOOLS / 'freetype_labels_font.patch'
+FONT_MODULE = Path('native/ui/text/font.cpp')
 FONT_OWNERS = [Path(name) for name in (
-    'native/at1_font_raster.cpp', 'native/at1_ui_text.cpp', 'upstream/runtime/host/main.cpp',
+    'native/at1_font_raster.cpp', FONT_MODULE, 'upstream/runtime/host/main.cpp',
     'upstream/runtime/CMakeLists.txt')]
 PLANE_OWNERS = [Path(name) for name in (
-    'upstream/runtime/runtime/src/system.cpp', 'upstream/runtime/runtime/src/render/renderer.cpp',
-    'upstream/runtime/runtime/src/render/gpu/gpu.hpp', 'upstream/runtime/runtime/src/render/gpu/native_surface_capture.inc')]
+    'upstream/runtime/runtime/src/system.cpp', 'upstream/runtime/runtime/src/render/source/checkpoint.cpp',
+    'upstream/runtime/runtime/src/render/gpu/gpu.hpp', 'upstream/runtime/runtime/src/render/gpu/display/capture.cpp')]
+
+# A comparison may select a revision from before the source modules were split.
+# The patch template stays applicable to that revision; its owners are resolved
+# against the selected tree before either recording inputs or changing files.
+QA_OWNER_HISTORY = {
+    FONT_MODULE: Path('native/at1_ui_text.cpp'),
+    Path('upstream/runtime/runtime/src/render/source/checkpoint.cpp'):
+        Path('upstream/runtime/runtime/src/render/renderer.cpp'),
+    Path('upstream/runtime/runtime/src/render/gpu/display/capture.cpp'):
+        Path('upstream/runtime/runtime/src/render/gpu/native_surface_capture.inc'),
+}
+
+
+def qa_owner(tree, path):
+    return path if (tree / path).is_file() else QA_OWNER_HISTORY.get(path, path)
 
 
 def install_qa_patch(tree, patch):
-    subprocess.run(['git', 'apply', '--check', str(patch)], cwd=tree, check=True)
-    subprocess.run(['git', 'apply', str(patch)], cwd=tree, check=True)
+    text = patch.read_text()
+    if patch == FONT_PATCH and (tree / FONT_MODULE).is_file():
+        # Font helpers now have their own TU, while their shared state has a
+        # separate owner. Retain the old hunk only for historical comparisons.
+        start = text.index('--- a/native/at1_ui_text.cpp\n')
+        end = text.index('--- a/upstream/runtime/host/main.cpp\n', start)
+        text = text[:start] + FONT_MODULE_PATCH.read_text() + text[end:]
+    for current, previous in QA_OWNER_HISTORY.items():
+        if (tree / current).is_file():
+            text = text.replace(previous.as_posix(), current.as_posix())
+    subprocess.run(['git', 'apply', '--check', '-'], input=text, text=True, cwd=tree, check=True)
+    subprocess.run(['git', 'apply', '-'], input=text, text=True, cwd=tree, check=True)
 
 
 def sha256(path):
@@ -67,13 +94,13 @@ def main():
                                         '--end-of-options', args.revision + '^{commit}'], text=True).strip()
     tree_sha = subprocess.check_output(['git','-C',repo,'rev-parse',revision + '^{tree}'], text=True).strip()
     subprocess.run(['git', '-C', repo, 'worktree', 'add', '--detach', tree, revision], check=True)
-    owners = [GPU, WINDOW, SOURCE_AUDIO]
+    owners = [*gpu_owners(tree), *window_owners(tree), SOURCE_AUDIO]
     if (tree / WORKER).is_file():
         owners.append(WORKER)
     if args.physical_planes:
-        owners.extend(PLANE_OWNERS)
+        owners.extend(qa_owner(tree, path) for path in PLANE_OWNERS)
     if args.freetype_labels:
-        owners.extend(FONT_OWNERS)
+        owners.extend(qa_owner(tree, path) for path in FONT_OWNERS)
     patched = [*owners, HEADER, SOURCE_AUDIO_HEADER]
     original = {str(p): sha256(tree / p) for p in owners}
     install(tree, args.software)
@@ -122,10 +149,12 @@ def main():
         'source': revision, 'source_tree': tree_sha, 'binary': exe.name, 'binary_sha256': sha256(exe),
         'software_adapter_probe': args.software, 'cmake_settings': settings,
         'freetype_labels_patch': sha256(FONT_PATCH) if args.freetype_labels else None,
+        'freetype_label_font_patch': sha256(FONT_MODULE_PATCH)
+            if args.freetype_labels and (tree / FONT_MODULE).is_file() else None,
         'physical_planes_patch': sha256(PLANE_PATCH) if args.physical_planes else None,
         'cmake_cache_sha256': sha256(build / 'CMakeCache.txt'), 'vulkan_sdk': sdk_receipt,
         'original': original, 'instrumented': {str(p): sha256(tree / p) for p in patched},
-        'observer': {name: sha256(TOOLS / name) for name in ('overlay.py', 'clock.hpp', 'source_audio_overlay.py', 'source_audio_clock.hpp')},
+        'observer': {name: sha256(TOOLS / name) for name in ('overlay.py', 'gpu_overlay.py', 'clock.hpp', 'source_audio_overlay.py', 'source_audio_clock.hpp')},
         'generated': inputs, 'cursor_assets': tree_files(tree / 'assets/cursors'),
         'cursor_storage': 'embedded' if embedded_cursors else 'loose',
         'font_assets': tree_files(out / 'assets/fonts'),

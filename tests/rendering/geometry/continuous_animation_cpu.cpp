@@ -446,9 +446,9 @@ void simultaneous_scene_palettes() {
             ready.arrive_and_wait();
             const auto out=ps2::visual_state::evaluate(draw,{1,t});
             const auto expected=[&](unsigned joint) {return float(t)*(64.f+4.f*float(joint+1))/1024.f;};
-            if(out.model[3][0]!=expected(draw.animation_joint) || !out.visual_blend)correct=false;
+            if(out.model[3][0]!=expected(draw.animation_joint) || !out.skin)correct=false;
             else for(unsigned k=0;k<skin->joints.size();++k)
-                if((*out.visual_blend)[k][3][0]!=expected(skin->joints[k].joint))correct=false;
+                if((*out.skin)[k][3][0]!=expected(skin->joints[k].joint))correct=false;
         }
     };
     std::thread source(sample,128);
@@ -617,30 +617,30 @@ void same_time_publications() {
         ps2::visual_state::SceneSampleScope output;
         const auto a=ps2::visual_state::evaluate(draw,time);
         near(a.model[3][0],1,"model did not acquire its initial owner publication");
-        near((*a.visual_blend)[0][3][0],11,"a mid-draw publication split the model and skin pose");
-        near((*a.visual_blend)[1][3][0],21,"skin entries acquired different owner publications");
+        near((*a.skin)[0][3][0],11,"a mid-draw publication split the model and skin pose");
+        near((*a.skin)[1][3][0],21,"skin entries acquired different owner publications");
         auto second_part=draw;
         second_part.animation=std::make_shared<SkeletonBinding>(channel,first);
         const auto observed=ps2::visual_state::evaluate(second_part,time);
         near(observed.model[3][0],1,"parts of one output acquired different poses from the same skeleton");
-        retained=a.visual_blend;
+        retained=a.skin;
         second_part.animation.reset();
         auto different_material=std::make_shared<ps2::scene_source::WorldModelState>(*program);
         different_material->color={1,0,0,1};
         second_part.program=different_material;
         for(unsigned i=0;i<32;++i) {
             auto part=ps2::visual_state::evaluate(second_part,time);
-            if(part.visual_blend!=retained)throw std::runtime_error("shared skin rebuilt for another mesh");
+            if(part.skin!=retained)throw std::runtime_error("shared skin rebuilt for another mesh");
         }
         if(before->samples!=4)throw std::runtime_error("skin joints evaluated for each mesh");
         auto anchor=ps2::visual_state::evaluate(second_part,{19,0});
-        if(anchor.visual_blend.get()!=&skin->matrices)throw std::runtime_error("source anchor lost its exact skin");
+        if(anchor.skin.get()!=&skin->matrices)throw std::runtime_error("source anchor lost its exact skin");
     }
     const auto b=ps2::visual_state::evaluate(draw,time);
     near((*retained)[0][3][0],11,"a later source publication overwrote a retained palette");
     near(b.model[3][0],2,"same-time source coalescing retained a stale cached pose");
-    near((*b.visual_blend)[0][3][0],12,"same-time source coalescing retained a stale skin pose");
-    near((*b.visual_blend)[1][3][0],22,"repeated game time did not refresh the complete skin palette");
+    near((*b.skin)[0][3][0],12,"same-time source coalescing retained a stale skin pose");
+    near((*b.skin)[1][3][0],22,"repeated game time did not refresh the complete skin palette");
 }
 }
 int main() {

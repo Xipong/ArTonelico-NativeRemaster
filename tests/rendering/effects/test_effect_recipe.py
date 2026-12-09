@@ -16,7 +16,7 @@ RUNTIME = ENGINE.parent / 'runtime/include'
 
 def recipe_compile_flags():
     return [os.environ.get('AT1_EFFECT_TRACE_CXX', os.environ.get('CXX', 'clang++')),
-            '-std=c++20', '-O1', '-UNDEBUG', '-ffp-contract=off',
+            '-std=c++20', '-iquote', ROOT / 'tests/rendering/effects', '-O1', '-UNDEBUG', '-ffp-contract=off',
             '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
             '-I', ENGINE/'include', '-I', RUNTIME, '-I', ROOT/'native',
             '-I', ROOT/'tests/rendering/effects']
@@ -83,7 +83,7 @@ def test_plain_recipe_retail(tmp_path, recipe_objects):
 def test_plain_cut_ownership(tmp_path):
     binary = tmp_path/'plain-cut-ownership'
     subprocess.run([
-        os.getenv('AT1_EFFECT_TRACE_CXX', os.getenv('CXX', 'clang++')), '-std=c++20', '-O1', '-UNDEBUG',
+        os.getenv('AT1_EFFECT_TRACE_CXX', os.getenv('CXX', 'clang++')), '-std=c++20', '-iquote', ROOT / 'tests/rendering/effects', '-O1', '-UNDEBUG',
         '-Wall', '-Wextra', '-Werror', '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
         '-I', RUNTIME, '-I', ROOT/'native', '-I', ENGINE/'include', ROOT/'tests/rendering/effects/effect_plain_cut_cpu.cpp', '-o', binary,
     ], check=True, timeout=90)
@@ -103,8 +103,8 @@ def test_pooled_hse_motion_retail(tmp_path, recipe_objects):
             pytest.fail('HSE motion lifecycle requires pinned retail ELF/AOT')
         return pytest.skip('requires pinned retail ELF/AOT')
     sys.path.insert(0, str(ROOT/'tools'))
-    from instrument_authored_effect_units import PRODUCTION, body, plan
-    _, transformed = plan(Path(units), Path(elf), profile=PRODUCTION)
+    from instrument_authored_effect_units import body, plan
+    _, transformed = plan(Path(units), Path(elf))
     cases = (
         ('spawn', '001D', 0x175168, 0x175250, 'unsigned depth'),
         ('retire', '001D', 0x175250, 0x175274, ''),
@@ -137,7 +137,7 @@ def prepare_mode17_retail(tmp_path, *, family=False, mode=17, plain=False):
         pytest.skip('requires private pinned JP ELF and original generated units')
         return
     sys.path.insert(0, str(ROOT/'tools'))
-    from instrument_effect_source_units import authenticate_elf, transform_unit
+    from rendering.effects.retail_author import authenticate_elf, transform_unit
 
     authenticate_elf(Path(elf).read_bytes())
     units = Path(units)
@@ -176,7 +176,7 @@ def prepare_mode17_retail(tmp_path, *, family=False, mode=17, plain=False):
     producer = (units/'unit_0015.cpp').read_text('ascii')
     projection_entry = body(producer, 0x157FC8)
     assert sha256(projection_entry.encode('ascii')).hexdigest() == 'da2b1bfae547588c782f653a1e13f7c8497f755176679f36407ba57da21b5b57'
-    trace = (ROOT/'tests/rendering/effects/effect_source_trace_cpu.cpp').read_text('ascii')
+    trace = (ROOT/'tests/rendering/effects/retail_effect_author_cpu.cpp').read_text('ascii')
     harness = trace[:trace.index('\nstatic void typed_test()')]
     hse_tail = ('L_00126410:\nL_00126EDC:\nL_00126EE0:\nL_00126EE4:\n'
                 'for (unsigned i=16;i<=23;++i) c.r[i].d[0]=ld64(c.r[29].w[0]+48+8*(i-16));\n'

@@ -2,6 +2,7 @@
 
 #include "cpu.hpp"
 #include "at1_input_events.hpp"
+#include "scripted_input.hpp"
 
 #include <cstdint>
 #include <chrono>
@@ -18,20 +19,6 @@ inline constexpr std::uint32_t kHandlerReturn = 0x00001000u;
 inline constexpr std::uint32_t kIdle = 0x00001010u;
 
 extern Cpu g_cpu;
-
-struct Press {
-    std::uint64_t frame;
-    std::uint32_t frames;
-    std::uint16_t buttons;
-    std::uint8_t stick = 0;
-};
-
-struct AxisPress {
-    std::uint64_t frame;
-    std::uint32_t frames;
-    int axis;
-    std::uint8_t value;
-};
 
 struct Options {
     bool trace_syscalls = false;
@@ -116,10 +103,8 @@ bool halted();
 const std::string &halt_reason();
 std::uint64_t frame_count();
 
-bool display_frame(std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::uint32_t &height);
-
 struct WindowTarget {
-    enum Kind { X11, Wayland, Win32, Xcb } kind = X11;
+    enum Kind { X11, Wayland, Win32 } kind = X11;
     void *display = nullptr;
     std::uint64_t window = 0;
     void *surface = nullptr;
@@ -149,14 +134,11 @@ inline constexpr auto gpu_fence_poll_interval=std::chrono::microseconds(250);
 // Install the FIFO consumer role and graphics crash attribution on its owner.
 void enter_render_thread();
 Rendered render_pending(bool surface, const std::function<void()> &before_present, double budget_ms);
-void wait_render_work(int timeout_ms);
 std::uint32_t render_wake_ticket();
 void wait_render_work(int timeout_ms, std::uint32_t observed_wake);
 bool wait_render_deadline(std::chrono::steady_clock::time_point deadline,
                           std::uint32_t observed_wake, bool held_marker, bool passive);
 void wake_render_thread();
-bool parse_press(const std::string &spec, Press &press);
-bool parse_axis(const std::string &spec, AxisPress &press);
 std::uint64_t frames_run();
 std::uint64_t primitives_drawn();
 // pad 0 is the first controller port, pad 1 the second, which starts unplugged

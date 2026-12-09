@@ -1,8 +1,8 @@
+#include "../../fixtures/retail_ee_image.hpp"
 #include "at1/effect_plain_recipe.hpp"
 #include "ps2/generated.hpp"
 #include <cassert>
 #include <cstring>
-#include <fstream>
 #include <vector>
 
 #include "effect_plan_memory.inc"
@@ -99,8 +99,7 @@ static void equal_generation(const recipe::PlainGeneration &candidate,const gen:
 int main(int argc,char **argv) {
     using namespace ps2;
     assert(argc==2);
-    std::ifstream file(argv[1],std::ios::binary);
-    file.seekg(0x1000); assert(file.read(reinterpret_cast<char*>(g_ram+0x100000),9938616));
+    ee_fixture::load_retail_payload(argv[1], ps2::g_ram);
     constexpr unsigned owner=0x18000, actor=0x13000, gp=0x40000, sp=0x1000000;
     unsigned cases=0;
     for (const std::uint32_t mode:{0u,1u,2u,6u,7u,8u,9u,10u,11u,13u,14u,15u,16u,33u,34u,35u})

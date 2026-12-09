@@ -23,7 +23,6 @@ struct UnitInfo {
 
 struct ModuleInfo {
     const char *name;
-    // Zero for relocatable modules, which are found in memory by their header.
     // A fixed base is a code window the game itself rewrites: the module is a
     // precompiled image of one content that can occupy it, and the checks say
     // whether it is the one in place now.
@@ -37,8 +36,6 @@ struct ModuleInfo {
 
 void register_units(const UnitInfo *units, std::uint32_t count);
 void register_modules(const ModuleInfo *modules, std::uint32_t count);
-// True when some module of a code window is in place (its checked words are what the memory holds now) where pc is.
-bool window_module_in_place(std::uint32_t pc);
 
 void dispatch(Cpu &c, std::uint32_t entry, std::uint32_t depth);
 void call(Cpu &c, std::uint32_t target, std::uint32_t depth);
@@ -68,7 +65,6 @@ void vu0_wait(Cpu &c);
 std::uint8_t *vu0_data();
 
 inline void set32(Reg128 &r, std::uint32_t v) { r.sd[0] = static_cast<std::int32_t>(v); }
-inline void set64(Reg128 &r, std::uint64_t v) { r.d[0] = v; }
 
 inline void fpu_compare(Cpu &c, bool condition) {
     c.fcr31 = condition ? (c.fcr31 | kFpuCondition) : (c.fcr31 & ~kFpuCondition);

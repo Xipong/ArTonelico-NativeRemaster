@@ -1,4 +1,5 @@
 """Complete the clipped and fogged UI source writers after resource binding."""
+from aot_stage import source_block as part, replace_retired_span
 from hashlib import sha256
 import re
 
@@ -7,19 +8,8 @@ SPANS=((0x114a90,0x114ccc,'e4f41ff5786a2a86047e14b02f19b83131ad4445ecc674ccd0e6b
        (0x11538c,0x1156c0,'2331d82b06a5a64bfa2019c2c4039fd92859ece54008d34f0519faf971105687'))
 
 
-def part(text,first,last):
-    a,b=f'L_{first:08X}:\n',f'L_{last:08X}:\n'
-    if text.count(a)!=1 or text.count(b)!=1:raise ValueError('UI leaf source span missing')
-    return text[text.index(a):text.index(b)]
-
-
 def replace(text,first,last,new):
-    old=part(text,first,last)
-    keep=set(re.findall(r'^(L_[0-9A-F]{8}):$',new,re.M))
-    labels=[x for x in re.findall(r'^(L_[0-9A-F]{8}):$',old,re.M) if x not in keep]
-    dead=''.join(x+':\n' for x in labels)
-    if dead:dead+='    throw std::runtime_error("Retired UI leaf continuation");\n'
-    return text.replace(old,new+dead,1)
+    return replace_retired_span(text,first,last,new,"throw std::runtime_error(\"Retired UI leaf continuation\");")
 
 
 def instrument_unit(name,text,elf):

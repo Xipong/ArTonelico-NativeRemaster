@@ -3,16 +3,15 @@
 from __future__ import annotations
 import argparse
 import json
+import re
 from pathlib import Path
-import shutil
 
-from instrument_fastboot_units import ELF_SHA256,ELF_SIZE,plain_path,read_inputs,sha
 from instrument_graphics_boot_units import instrument_unit as boot
 from instrument_frame_finish_units import instrument_unit as frame_finish
 from instrument_animated_strip_units import instrument_unit as animated_strip
-from instrument_graphics_sdk_units import instrument_unit as sdk, validate_final as validate_sdk
+from instrument_graphics_sdk_units import instrument_unit as sdk
 from instrument_texture_construction_units import instrument_unit as construction
-from instrument_texture_lifecycle_units import instrument_unit as texture_lifecycle, validate_final as validate_texture_lifecycle
+from instrument_texture_lifecycle_units import instrument_unit as texture_lifecycle
 from instrument_projected_units import instrument_unit as projected
 from instrument_capture_surface_units import instrument_unit as capture
 from instrument_screen_ui_units import instrument_unit as ui
@@ -29,13 +28,24 @@ from instrument_screen_ribbon_units import instrument_unit as ribbon
 from instrument_screen_callback_units import instrument_unit as callback_screen
 from instrument_geometry_record_units import instrument_unit as geometry_record
 from instrument_effect_mesh_units import instrument_unit as effect_mesh
-from instrument_retired_graphics_units import instrument_unit as retired_graphics, validate_final as validate_retired_graphics
-from instrument_vram_retirement_units import instrument_unit as vram_retirement, validate_final as validate_vram
-from instrument_texture_residency_units import instrument_unit as residency, validate_final as validate_residency
+from instrument_retired_graphics_units import instrument_unit as retired_graphics
+from instrument_vram_retirement_units import instrument_unit as vram_retirement
+from instrument_texture_residency_units import instrument_unit as residency
+from instrument_graphics_sdk_units import RETIRED as SDK_RANGES
+from instrument_vram_retirement_units import RETIRED as VRAM_RANGES
+from instrument_texture_lifecycle_units import RETIRED as PLACEMENT_RANGES
+from instrument_texture_residency_units import FIRST as EVICTION_FIRST, LAST as EVICTION_LAST
+from instrument_retired_graphics_units import FONT_RANGES, MATERIAL_RANGES
+from aot_stage import AotProducer, ELF_SHA256, file_hashes, plain_path, require_retail_elf, sha
 
 RECEIPT='at1-screen-instrumentation.json'
 PREDECESSOR='at1-texture-label-instrumentation.json'
+AUTHORS = (boot, frame_finish, texture_lifecycle, construction, capture, material, screen_record,
+           ribbon, callback_screen, geometry_record, animated_strip, projected, font, primitive,
+           surface_geometry, ui, ui_leaf, backdrop, effect_mesh, retired_graphics, residency, sdk,
+           vram_retirement)
 MODULES=(
+ 'tools/aot_stage.py','tools/game_source_bindings.py',
  'tools/instrument_vram_retirement_units.py','upstream/runtime/runtime/include/at1_resource_lifecycle_source.hpp',
  'tools/instrument_texture_residency_units.py','upstream/runtime/runtime/include/at1_texture_manager.hpp',
  'upstream/runtime/runtime/include/at1_tim2_transfer.hpp',
@@ -53,8 +63,7 @@ MODULES=(
  'tools/instrument_screen_backdrop_units.py','upstream/runtime/runtime/include/at1_backdrop_source.hpp',
  'tools/instrument_graphics_boot_units.py','upstream/runtime/runtime/include/at1_graphics_boot_source.hpp',
  'tools/instrument_texture_construction_units.py','upstream/runtime/runtime/include/at1_texture_construction_source.hpp',
- 'tools/instrument_texture_lifecycle_units.py','upstream/runtime/runtime/include/at1_texture_manager.hpp',
- 'upstream/runtime/runtime/include/at1_tim2_transfer.hpp',
+ 'tools/instrument_texture_lifecycle_units.py',
  'tools/instrument_projected_units.py','upstream/runtime/runtime/include/at1_projected_source.hpp',
  'tools/instrument_screen_record_units.py','upstream/runtime/runtime/include/at1_screen_record_source.hpp',
  'tools/instrument_screen_ui_leaf_units.py','upstream/runtime/runtime/include/at1_ui_leaf_source.hpp',
@@ -68,7 +77,7 @@ MODULES=(
  'upstream/runtime/engine/include/at1/hse_source.hpp','upstream/runtime/engine/include/at1/effect_hse_projected.hpp',
  'upstream/runtime/engine/include/at1/effect_trig.hpp',
  'upstream/runtime/runtime/include/at1_model_transform.hpp',
- 'native/at1_art_trace.hpp','native/at1_battle_pointer.hpp',
+ 'native/at1_battle_pointer.hpp',
  'tools/instrument_screen_ui_units.py','tools/instrument_screen_font_units.py','tools/instrument_screen_material_units.py',
  'upstream/runtime/runtime/include/at1_screen_source.hpp','upstream/runtime/runtime/include/at1_ui_screen.hpp',
  'upstream/runtime/runtime/include/at1_ui_texture_source.hpp','upstream/runtime/runtime/include/at1_font_source.hpp',
@@ -83,70 +92,64 @@ MODULES=(
 def module_sources(project):
     return {name:sha(plain_path(project/name).read_bytes()) for name in MODULES}
 
-def instrument(folder,output,elf):
-    folder,output,elf=plain_path(folder),plain_path(output),plain_path(elf)
-    if output.exists() or output.resolve().is_relative_to(folder.resolve()) or folder.resolve().is_relative_to(output.resolve()):
-        raise ValueError('native screen stage requires fresh disjoint output')
-    data=elf.read_bytes()
-    if len(data)!=ELF_SIZE or sha(data)!=ELF_SHA256:
-        raise ValueError('native screen stage requires the authenticated retail ELF')
-    files=read_inputs(folder)
-    if RECEIPT in files or PREDECESSOR not in files:raise ValueError('native screen predecessor missing or stage already applied')
-    before={name:sha(value) for name,value in files.items()}
+def validate_retired_calls(files):
+    """Resolve cross-unit dispatch slots and scheduler PCs against retired source ranges."""
+    families = (
+        ('SDK font', FONT_RANGES), ('SDK material', MATERIAL_RANGES),
+        ('SDK entry', SDK_RANGES), ('VRAM owner', VRAM_RANGES),
+        ('texture placement', PLACEMENT_RANGES),
+        ('texture eviction', ((EVICTION_FIRST, EVICTION_LAST),)),
+    )
+    retired = {}
+    for family, ranges in families:
+        for first, last in ranges:
+            for pc in range(first, last, 4):
+                retired.setdefault(pc, family)
+    units = {name: data.decode('ascii') if isinstance(data, bytes) else data
+             for name, data in files.items() if re.fullmatch(r'unit_[0-9A-F]{4}\.cpp', name)}
+    slots = {(name[:-4], slot): int(pc, 16) for name, text in units.items()
+             for slot, pc in re.findall(r'case (\d+)u: goto L_([0-9A-F]{8});', text)}
+    for name, text in units.items():
+        # Source witnesses quote pre-transform calls that no longer execute.
+        code = re.sub(r'^// AT1_SOURCE[^\n]*\n', '', text, flags=re.M) if '// AT1_SOURCE' in text else text
+        targets = {slots.get(call) for call in re.findall(r'\b(unit_[0-9A-F]{4})\(c,\s*(\d+)u', code)}
+        targets.update(int(pc, 16) for pc in re.findall(r'\bc\.pc\s*=\s*0x([0-9a-fA-F]+)', code))
+        for pc in targets - {None}:
+            if (family := retired.get(pc & ~3)) is not None:
+                raise ValueError(f'retired {family} still has a source caller: {name}:{pc:#x}')
+
+
+def transform(stage, elf):
+    data = require_retail_elf(plain_path(elf).read_bytes())
+    files = stage.inputs
+    if PREDECESSOR not in files:raise ValueError('native screen predecessor missing or stage already applied')
+    before = file_hashes(files)
     predecessor=json.loads(files[PREDECESSOR])
     if predecessor.get('format')!='at1-texture-label-unit-output-v3' or predecessor.get('input',{}).get('elf_sha256')!=ELF_SHA256 or \
-       {**predecessor.get('files',{}),PREDECESSOR:sha(files[PREDECESSOR])}!=before:
+       {**predecessor.get('files',{}),PREDECESSOR:before[PREDECESSOR]}!=before:
         raise ValueError('native screen complete predecessor binding drift')
     results=dict(files)
     for name,value in files.items():
         if not name.startswith('unit_') or not name.endswith('.cpp'):continue
-        source=value.decode('ascii')
-        source=boot(name,source,data)
-        source=frame_finish(name,source,data)
-        source=texture_lifecycle(name,source,data)
-        source=construction(name,source,data)
-        source=capture(name,source,data)
-        source=material(name,source,data)
-        source=screen_record(name,source,data)
-        source=ribbon(name,source,data)
-        source=callback_screen(name,source,data)
-        source=geometry_record(name,source,data)
-        source=animated_strip(name,source,data)
-        source=projected(name,source,data)
-        source=font(name,source,data)
-        source=primitive(name,source,data)
-        source=surface_geometry(name,source,data)
-        source=ui(name,source,data)
-        source=ui_leaf(name,source,data)
-        source=backdrop(name,source,data)
-        source=effect_mesh(name,source,data)
-        source=retired_graphics(name,source,data)
-        source=residency(name,source,data)
-        source=sdk(name,source,data)
-        source=vram_retirement(name,source,data)
+        original=value.decode('ascii')
+        source=original
+        for author in AUTHORS:
+            source = author(name, source, data)
         source=hse_transform(name,source)
         source=hse_pose(name,source)
-        results[name]=source.encode('ascii')
-    validate_sdk(results)
-    validate_vram(results)
-    validate_residency(results)
-    validate_texture_lifecycle(results)
-    validate_retired_graphics(results)
+        if source is not original:
+            results[name]=source.encode('ascii')
+    validate_retired_calls(results)
     project=Path(__file__).resolve().parents[1]
     record={'format':'at1-screen-unit-output-v1',
             'input':{'elf_sha256':ELF_SHA256,'files':before},
             'instrumenter_sha256':sha(Path(__file__).read_bytes()),
             'module_sources':module_sources(project),
-            'files':{name:sha(value) for name,value in results.items()}}
-    if files!=read_inputs(folder):raise ValueError('native screen input changed during translation')
-    output.mkdir(parents=True)
-    try:
-        for name,value in results.items():
-            with (output/name).open('xb') as stream:stream.write(value)
-        with (output/RECEIPT).open('x') as stream:json.dump(record,stream,indent=2);stream.write('\n')
-    except BaseException:
-        shutil.rmtree(output);raise
-    return record
+            'files':stage.output_hashes(results, before)}
+    return stage.publish(results, record)
+
+
+instrument = AotProducer(RECEIPT, transform)
 
 
 def main():

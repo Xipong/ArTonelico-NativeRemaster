@@ -1,8 +1,8 @@
 #pragma once
 
+#include "source_frame_range.hpp"
 #include <array>
 #include <atomic>
-#include <charconv>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
@@ -47,26 +47,12 @@ inline bool defer_slow_steps() {
     }();
     return enabled;
 }
-struct Range { std::uint64_t first{}, last{}; };
+using Range = diagnostics::SourceFrameRange<256>;
 inline const Range &range() {
-    static const Range value = [] {
-        const char *env = std::getenv("AT1_RENDER_TAIL_TRACE");
-        if (!env) return Range{};
-        const std::string_view text(env);
-        const auto colon = text.find(':');
-        if (colon == text.npos) return Range{};
-        Range result;
-        const auto parse = [](std::string_view token, std::uint64_t &n) {
-            const auto [end, ec] = std::from_chars(token.data(), token.data()+token.size(), n);
-            return ec == std::errc{} && end == token.data()+token.size();
-        };
-        if (!parse(text.substr(0,colon),result.first) || !parse(text.substr(colon+1),result.last) ||
-            !result.first || result.last < result.first || result.last - result.first > 255) return Range{};
-        return result;
-    }();
+    static const auto value = Range::from_environment("AT1_RENDER_TAIL_TRACE");
     return value;
 }
-inline bool includes(std::uint64_t frame) { const auto &r = range(); return r.first && r.first <= frame && frame <= r.last; }
+inline bool includes(std::uint64_t frame) { return range().includes(frame); }
 // Render owner only. Source posts carry their own frame/queue identity instead.
 inline thread_local std::uint64_t source_frame = 0;
 struct Event {

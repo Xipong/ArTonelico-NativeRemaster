@@ -16,10 +16,9 @@ import hashlib
 import importlib.util
 import json
 import os
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 import re
 import shutil
-import stat
 import subprocess
 import sys
 import time
@@ -38,13 +37,6 @@ def sha(path):
 
 def bound(path):
     return {'size': Path(path).stat().st_size, 'sha256': sha(path)}
-
-
-def relative(name):
-    p = PurePosixPath(name)
-    if not name or p.is_absolute() or '..' in p.parts or p.as_posix() != name or '\\' in name or ':' in name:
-        raise ValueError('unsafe relative name: ' + name)
-    return p
 
 
 def inventory(root):
@@ -75,7 +67,7 @@ def batch_text(directory, commands, temp):
     # No /c command-string quoting tricks: write a real batch file. One pushd
     # owns the CMake drive mapping for BOTH configure and build.
     values = [directory, temp, *(arg for command in commands for arg in command)]
-    if any(any(c in str(value) for c in '\r\n%!^&|<>') for value in values):
+    if any(any(c in str(value) for c in '\r\n"%!^&|<>') for value in values):
         raise ValueError('unsupported batch metacharacter in argument')
     lines = ['@echo off', 'setlocal EnableDelayedExpansion',
              'set "TEMP=' + str(temp) + '"', 'set "TMP=%TEMP%"',
@@ -103,9 +95,15 @@ def snapshot_project(project, target):
     return initial
 
 
-def extract_source(archive, source, verifier):
+def extract_source(archive, source, project, verifier_root):
+    frozen = snapshot_project(project, verifier_root)
     before = bound(archive)
-    checked = verifier.verify_archive(archive)
+    command = [sys.executable, '-B', '-E', '-s', str(verifier_root / 'tools/package_port.py'),
+               '--verify', str(archive)]
+    result = subprocess.run(command, capture_output=True, text=True, check=False)
+    if result.returncode:
+        raise ValueError('SOURCE verification failed: ' + (result.stderr or result.stdout).strip())
+    checked = json.loads(result.stdout)
     if checked['kind'] != 'source':
         raise ValueError('expected SOURCE archive, not PLAYER')
     with zipfile.ZipFile(archive) as z:
@@ -115,9 +113,10 @@ def extract_source(archive, source, verifier):
         z.extractall(source)
     if bound(archive) != before:
         raise ValueError('SOURCE archive changed during extraction')
-    return {'mode': 'verified-source-archive', 'archive': str(archive), **before,
-            'final_source_acceptance': False, 'membership_crc_sha256_verified': True,
-            'archive_files': checked['files']}
+    return {'verification_tool_snapshot_sha256': frozen,
+            'source': {'mode': 'verified-source-archive', 'archive': str(archive), **before,
+                       'final_source_acceptance': False, 'membership_crc_sha256_verified': True,
+                       'archive_files': checked['files']}}
 
 
 def compile_contract(native, runtime, generated):
@@ -134,9 +133,12 @@ def compile_contract(native, runtime, generated):
     # exception. A matching basename in a foreign directory is still rejected.
     embedded = {p.name.casefold(): bound(p) for p in native.glob('*.cpp')}
     game_sources = runtime.parents[1] / 'native'
-    project_units = {win(p).replace('\\', '/').casefold() for p in game_sources.glob('*.cpp')}
+    project_units = {win(p).replace('\\', '/').casefold() for p in game_sources.rglob('*.cpp')}
     entry = win(game_sources / 'port_launcher.cpp').replace('\\', '/').casefold()
-    units, entry_compiled, window_compiled = set(), False, False
+    window_sources = {runwin + 'host/window.cpp'} | {
+        runwin + path.relative_to(runtime).as_posix().casefold()
+        for path in (runtime / 'host/window').glob('*.cpp')}
+    units, entry_compiled, window_compiled = set(), False, set()
     for record in records:
         name = record['file'].replace('\\', '/')
         low = name.casefold()
@@ -147,11 +149,11 @@ def compile_contract(native, runtime, generated):
                 raise ValueError('embedded player compile definition missing')
             entry_compiled = True
         elif low.startswith(runwin):
-            if low == runwin + 'host/window.cpp' and 'AT1_EMBEDDED_PLAYER' in record.get('command', ''):
-                window_compiled = True
+            if low in window_sources and 'AT1_EMBEDDED_PLAYER' in record.get('command', ''):
+                window_compiled.add(low)
         elif low not in project_units and not any(low == prefix + base for prefix in native_prefixes for base in embedded):
             raise ValueError('foreign compile source: ' + name)
-    if not entry_compiled or not window_compiled:
+    if not entry_compiled or window_compiled != window_sources:
         raise ValueError('single embedded native player was not compiled')
     expected = {p.name for p in generated.glob('*.cpp')}
     if units != expected or not expected:
@@ -171,7 +173,7 @@ def compile_contract(native, runtime, generated):
             'cmake_cache': bound(native / 'CMakeCache.txt'), 'ninja_plan': bound(native / 'build.ninja')}
 
 
-def instrument_sources(build, source, runtime, raw, elf, obj, out, native, *, completed=None):
+def instrument_sources(build, source, runtime, raw, elf, obj, native, *, completed=None):
     """Rebuild the mandatory producer chain and retain its authenticated inputs.
 
     Snapshot bindings are published only after the last transform. Inserting
@@ -183,35 +185,20 @@ def instrument_sources(build, source, runtime, raw, elf, obj, out, native, *, co
         raise ValueError('SOURCE transforms require the bound native PC profile')
 
     final = obj / 'generated'
-    sidecars = {}
-    for mode, receipt_name, prior, destination in build.native_stage_paths(raw, final, build.NATIVE_TRANSFORMS):
+    interpreter = {'path': sys.executable, **bound(sys.executable)}
+    for mode, receipt_name, destination, binding, receipt in build.generate_native_sources(
+            raw, final, elf, runtime, project=source):
         script = source / ('tools/instrument_' + mode + '_units.py')
         hooks = {'script': {'path': str(script), **bound(script)},
-                 'interpreter': {'path': sys.executable, **bound(sys.executable)}}
-        binding = None if mode in build.NATIVE_API_TRANSFORMS else out / (mode + '-hooks-binding.json')
-        log = out / ('transform-' + mode + '.log') if binding is not None else None
-
-        def run_command(command):
-            with log.open('ab') as stream:
-                subprocess.run(command, cwd=source, stdout=stream, stderr=subprocess.STDOUT, check=True)
-
-        receipt = build.run_native_stage(mode, script, prior, destination, elf, receipt_name,
-                                         binding, run_command, runtime=runtime)
+                 'interpreter': interpreter}
         if binding is not None:
-            sidecars[mode] = binding
             hooks['binding'] = {'path': str(binding), **bound(binding)}
         if mode in ('pointer', 'recipe_pointer', 'menu_keyboard'):
             build.validate_pointer_sources(runtime, receipt, mode=mode)
         receipt_path = destination / receipt_name
         hooks['receipt'] = {'path': str(receipt_path), **bound(receipt_path)}
-        with receipt_path.open('rb') as src, (out / receipt_name).open('xb') as dst:
-            shutil.copyfileobj(src, dst)
         if mode == 'authored_effect':
-            hooks['asset_instrumenter'] = bound(source / 'tools/instrument_effect_asset_units.py')
-            hooks['glyph_instrumenter'] = bound(source / 'tools/instrument_glyph_cache_units.py')
-            hooks['hse_screen_instrumenter'] = bound(source / 'tools/instrument_hse_screen_writers.py')
-            hooks['hse_timeline_instrumenter'] = bound(source / 'tools/instrument_hse_timeline.py')
-            hooks['hse_pose_instrumenter'] = bound(source / 'tools/instrument_hse_pose.py')
+            hooks.update(build.authored_source_bindings(source))
         if mode == 'ui_text':
             hooks['source_profile'] = build.ui_source_profile(source)
         if mode == 'texture_label':
@@ -222,29 +209,40 @@ def instrument_sources(build, source, runtime, raw, elf, obj, out, native, *, co
                 mirror: native['canonical_native_sources'][name] for name, mirror in mappings.items()}
         native[mode + '_hooks'] = hooks
         if completed:
-            completed(mode, hooks, log)
-    # Recheck the retained binding before copying it. The destination is fresh;
-    # an existing sidecar is a conflicting producer inventory, never reusable.
-    for mode, binding in sidecars.items():
-        hooks = native[mode + '_hooks']
-        expected = {key: value for key, value in hooks['binding'].items() if key != 'path'}
-        if bound(binding) != expected:
-            raise ValueError(mode + ' snapshot binding changed during composition')
-        selected = final / binding.name
-        with binding.open('rb') as src, selected.open('xb') as dst:
-            shutil.copyfileobj(src, dst)
-        if bound(selected) != expected:
-            raise ValueError(mode + ' selected binding copy drift')
-        hooks['binding']['path'] = str(selected)
-    for mode, receipt_name in build.NATIVE_TRANSFORMS:
-        hooks = native[mode + '_hooks']
-        selected = final / receipt_name
-        expected = {key: value for key, value in hooks['receipt'].items() if key != 'path'}
-        if bound(selected) != expected:
-            raise ValueError(mode + ' producer receipt changed in a successor')
-        hooks['receipt']['path'] = str(selected)
+            completed(mode, hooks, None)
     build.validate_transform_inputs(native)
     return final
+
+
+def write_evidence_archive(out, report):
+    """Archive the selected receipts and sidecars directly from the final tree."""
+    producer_evidence = {
+        Path(record[field]['path']): {k: v for k, v in record[field].items() if k != 'path'}
+        for key, record in report.items() if key.endswith('_hooks') and isinstance(record, dict)
+        for field in ('receipt', 'binding') if isinstance(record.get(field), dict) and 'path' in record[field]}
+    with zipfile.ZipFile(out / 'source-verification.zip', 'w', zipfile.ZIP_DEFLATED) as evidence:
+        selected = [out / 'source-verification.json', out / 'frozen-source-hashes.json',
+                    *out.glob('*.tail.txt'), *out.glob('*-input.json'), *out.glob('*-transform.json')]
+        if (out / 'fresh-native').exists():
+            selected += list((out / 'fresh-native').iterdir())
+        for path in selected:
+            if path.is_file():
+                evidence.write(path, path.relative_to(out).as_posix())
+        for path in producer_evidence:
+            evidence.write(path, path.name)
+    with zipfile.ZipFile(out / 'source-verification.zip') as evidence:
+        if evidence.testzip() is not None:
+            raise RuntimeError('evidence ZIP CRC mismatch')
+        if json.loads(evidence.read('source-verification.json')) != report:
+            raise RuntimeError('evidence receipt readback mismatch')
+        for path, wanted in producer_evidence.items():
+            data = evidence.read(path.name)
+            if {'size': len(data), 'sha256': hashlib.sha256(data).hexdigest()} != wanted:
+                raise RuntimeError('evidence producer readback mismatch: ' + path.name)
+        for name, wanted in report.get('fresh_payload', {}).items():
+            data = evidence.read('fresh-native/' + name)
+            if {'size': len(data), 'sha256': hashlib.sha256(data).hexdigest()} != wanted:
+                raise RuntimeError('evidence payload readback mismatch: ' + name)
 
 
 def main():
@@ -274,6 +272,9 @@ def main():
     run, out, obj = (Path(os.environ[k]) for k in ('AGENT_RUN_DIR', 'AGENT_OUT_DIR', 'AGENT_OBJ_DIR'))
     source = obj / 'Relocated SOURCE Check'
     source.mkdir()
+    # The source inventory is checked again after all Python producers have run.
+    sys.dont_write_bytecode = True
+    os.environ['PYTHONDONTWRITEBYTECODE'] = '1'
     report = {'format': 'at1-private-source-build-check-v1', 'status': 'started',
               'game_launched': False, 'build_profile': 'at1-native-pc-v1', 'jobs': args.jobs,
               'runner': bound(Path(__file__)), 'stages': [],
@@ -309,13 +310,8 @@ def main():
         if sha(args.elf) != ELF_SHA:
             raise ValueError('unsupported actual retail ELF SHA')
         report['elf'] = {'sha256': ELF_SHA, 'size': args.elf.stat().st_size, 'copied_or_shipped': False}
-        frozen = snapshot_project(args.project, source)
-        report['verification_tool_snapshot_sha256'] = frozen
+        report.update(extract_source(args.source_archive, source, args.project, obj / 'verification-tools'))
         sys.path.insert(0, str(source / 'tools'))
-        package = module(source / 'tools/package_port.py', '_at1_source_check_package')
-        # Compile only the admitted archive's tools and canonical native sources.
-        shutil.rmtree(source / 'tools')
-        report['source'] = extract_source(args.source_archive, source, package)
         runtime = source / 'upstream/runtime'
         # In archive mode these are the archive's actual compile tools, not the
         # separate current-project verifier snapshot used only for admission.
@@ -391,11 +387,11 @@ def main():
             save()
             print('PASS transform-' + mode, flush=True)
 
-        prior = instrument_sources(build, source, runtime, raw, args.elf, obj, out, slice_native,
+        prior = instrument_sources(build, source, runtime, raw, args.elf, obj, slice_native,
                                    completed=completed_transform)
         report['ui_source_profile'] = build.validate_ui_profile_receipt(prior, slice_native, source)
-        report['texture_label_validation'] = build.validate_texture_label_receipt(prior, runtime, slice_native, source)
-        report['native_slices'] = build.validate_slice_receipts(prior, runtime, slice_native, source)
+        report['native_slices'], report['texture_label_validation'] = build.validate_pipeline_receipts(
+            prior, runtime, slice_native, source)
         native = obj / 'n'
         report['compiled_game_inputs'] = build.game_inputs(prior, runtime)
         batch('source-native', native, [configure + ['-DPS2_GENERATED=' + win(prior)],
@@ -435,32 +431,7 @@ def main():
                     tail = stream.read()
                 log.with_suffix('.tail.txt').write_bytes(tail)
         save()
-        producer_evidence = {
-            Path(record[field]['path']).name: {k: v for k, v in record[field].items() if k != 'path'}
-            for key, record in report.items() if key.endswith('_hooks') and isinstance(record, dict)
-            for field in ('receipt', 'binding') if isinstance(record.get(field), dict) and 'path' in record[field]}
-        with zipfile.ZipFile(out / 'source-verification.zip', 'w', zipfile.ZIP_DEFLATED) as evidence:
-            selected = [out / 'source-verification.json', out / 'frozen-source-hashes.json',
-                        *out.glob('*.tail.txt'), *out.glob('*-input.json'), *out.glob('*-transform.json'),
-                        *(out / name for name in producer_evidence)]
-            if (out / 'fresh-native').exists():
-                selected += list((out / 'fresh-native').iterdir())
-            for path in selected:
-                if path.is_file():
-                    evidence.write(path, path.relative_to(out).as_posix())
-        with zipfile.ZipFile(out / 'source-verification.zip') as evidence:
-            if evidence.testzip() is not None:
-                raise RuntimeError('evidence ZIP CRC mismatch')
-            if json.loads(evidence.read('source-verification.json')) != report:
-                raise RuntimeError('evidence receipt readback mismatch')
-            for name, wanted in producer_evidence.items():
-                data = evidence.read(name)
-                if {'size': len(data), 'sha256': hashlib.sha256(data).hexdigest()} != wanted:
-                    raise RuntimeError('evidence producer readback mismatch: ' + name)
-            for name, wanted in report.get('fresh_payload', {}).items():
-                data = evidence.read('fresh-native/' + name)
-                if {'size': len(data), 'sha256': hashlib.sha256(data).hexdigest()} != wanted:
-                    raise RuntimeError('evidence payload readback mismatch: ' + name)
+        write_evidence_archive(out, report)
         print(json.dumps({'status': report['status'], 'elapsed_seconds': report['elapsed_seconds'],
                           'out': str(out), 'game_launched': False}), flush=True)
     return 0 if report['status'] == 'built-no-game-launch' else 1

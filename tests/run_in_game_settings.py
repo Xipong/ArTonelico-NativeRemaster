@@ -22,7 +22,8 @@ def main():
     args=parser.parse_args()
     out=Path(os.environ['AGENT_OUT_DIR']); obj=Path(os.environ['AGENT_OBJ_DIR'])
     r=args.runtime.resolve(strict=True)
-    files=[P/'native/at1_player_settings.hpp',P/'native/at1_font_raster.cpp',r/'host/settings.hpp',r/'host/quickmenu.cpp',r/'host/quickmenu.hpp',r/'host/window.cpp',P/'native/port_launcher.cpp',P/'tests/in_game_settings_cpu.cpp',Path(__file__)]
+    window_sources = [r/'host/window.cpp', *sorted((r/'host/window').glob('*.cpp'))]
+    files=[P/'native/at1_player_settings.hpp',P/'native/at1_font_raster.cpp',r/'host/settings.hpp',r/'host/quickmenu.cpp',r/'host/quickmenu.hpp',*window_sources,*sorted((r/'host/window').glob('*.hpp')),P/'native/port_launcher.cpp',P/'tests/in_game_settings_cpu.cpp',Path(__file__)]
     hashes={str(p):builder.digest(p) for p in files}
     assert not (r/'host/at1_player_settings.hpp').exists(), 'retired settings copy shadows canonical owner'
     receipt={'scope':'CPU-only; no game, GUI, GPU or OS input','sources':hashes,'commands':[],'status':'started'}
@@ -36,9 +37,16 @@ def main():
         command=['g++','-std=c++20','-Wall','-Wextra','-Werror','-I'+str(P/'native'),'-I'+str(r/'host'),str(P/'tests/in_game_settings_cpu.cpp'),str(r/'host/quickmenu.cpp'),'-o',str(cpu)]
         run(command);receipt['cpu']=run([str(cpu),str(out)])
         cxx=str(builder.require_compiler()); env=builder.windows_env(out)
-        include=['-I'+builder.winpath(r/'host'),'-I'+builder.winpath(r/'runtime/include'),'-I'+builder.winpath(P/'native'),'-I'+builder.winpath(builder.SDK_ROOT/'ps2-native-deps/windows-x64/sdl2/include/SDL2')]
-        for name in ('host/window.cpp','host/quickmenu.cpp'):
-            run([cxx,'-std=c++20','-O1','-g0','-DSDL_MAIN_HANDLED','-Wall','-Wextra','-Werror',*include,'-c',builder.winpath(r/name),'-o',builder.winpath(obj/(Path(name).stem+'.obj'))],env)
+        generated=obj/'generated-cursor'
+        run(['cmake',f'-DAT1_CURSOR_ASSETS={P / "assets/cursors"}',
+             f'-DAT1_CURSOR_HEADER={generated / "at1_cursor_art.hpp"}',
+             '-P',str(r/'cmake/embed-cursors.cmake')])
+        include=['-I'+builder.winpath(path) for path in
+                 (generated,r/'host',r/'runtime/include',r/'engine/include',P/'native',
+                  builder.SDK_ROOT/'ps2-native-deps/windows-x64/sdl2/include/SDL2')]
+
+        for path in [*window_sources, r/'host/quickmenu.cpp']:
+            run([cxx,'-std=c++20','-O1','-g0','-DSDL_MAIN_HANDLED','-Wall','-Wextra','-Werror',*include,'-c',builder.winpath(path),'-o',builder.winpath(obj/('-'.join(path.relative_to(r).with_suffix('').parts)+'.obj'))],env)
         # Same CPU menu assertions with real private RU glyph rasterizer, no HWND.
         native=out/'settings-cpu.exe'
         run([cxx,'-std=c++20','-O1','-static','-DSETTINGS_NATIVE_FONT','-Wall','-Wextra','-Werror',*include,builder.winpath(P/'tests/in_game_settings_cpu.cpp'),builder.winpath(r/'host/quickmenu.cpp'),builder.winpath(P/'native/at1_font_raster.cpp'),'-lgdi32','-o',builder.winpath(native)],env)

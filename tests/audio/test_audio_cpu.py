@@ -7,16 +7,15 @@ import shlex
 import shutil
 import struct
 import subprocess
+import sys
 
 import pytest
 
 P = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(P / 'tools'))
+from windows_toolchain import windows_env, winpath as win
 R = Path(os.environ.get('AT1_RUNTIME', P / 'upstream/runtime'))
 RETAIL_TRANSITION_MEMBER = 60
-
-
-def win(path):
-    return subprocess.check_output(['wslpath', '-w', str(path)], text=True).strip()
 
 
 def retail_transition_prefix(game_data):
@@ -75,8 +74,7 @@ def test_audio_cpu(platform, consumer):
             windows_python = os.environ.get('WINDOWS_PYTHON') or shutil.which('python.exe')
             assert windows_python, 'WINDOWS_PYTHON or python.exe on PATH is required for Windows interop'
             exe = obj / 'audio.exe'
-            env['TEMP'] = env['TMP'] = win(obj)
-            env['WSLENV'] = ':'.join([s for s in env.get('WSLENV', '').split(':') if s and s.split('/')[0] not in {'TEMP', 'TMP'}] + ['TEMP', 'TMP'])
+            env = windows_env(obj, env)
             run([windows_compiler,
                  '-std=c++20', '-O2', '-static', '-Wall', '-Wextra', '-Werror',
                  *['-I' + win(p) for p in includes], win(source), win(production), '-o', win(exe)])

@@ -1,5 +1,5 @@
 #include "at1/vulkan_scene.hpp"
-#include <at1/vulkan.h>
+#include "vulkan_offscreen.hpp"
 
 #include <array>
 #include <atomic>
@@ -52,7 +52,7 @@ void quad(std::vector<scene::Vertex> &vertices, unsigned top, unsigned bottom, f
     for (auto i:{0,1,2,1,3,2}) vertices.push_back(corners[i]);
 }
 
-void exercise(At1VkDevice device, At1VkDevice queue, NearDepth near, bool perspective) {
+void exercise(At1VkDevice device, NearDepth near, bool perspective) {
     scene::Painter painter; assert(painter.init(device,near));
     scene::ImageMaterial back, front, subject, probe;
     const auto upload=[&](scene::ImageMaterial &material, const Color &color) {
@@ -75,7 +75,7 @@ void exercise(At1VkDevice device, At1VkDevice queue, NearDepth near, bool perspe
     quad(vertices,4,height,z(.5f));
     const auto vb=buffer(device,vertices.size()*sizeof(scene::Vertex),At1VkBufferUsage_Vertex|At1VkBufferUsage_CopyDst);
     const auto rb=buffer(device,pitch*height,At1VkBufferUsage_CopyDst,At1VkMemory_Readback);
-    at1VkUploadBuffer(queue,vb,0,vertices.data(),vertices.size()*sizeof(scene::Vertex));
+    at1VkUploadBuffer(device,vb,0,vertices.data(),vertices.size()*sizeof(scene::Vertex));
     const std::array<scene::Draw,2> seed{{{back.group(),0,6},{front.group(),6,6}}};
     const scene::Draw after{probe.group(),18,6};
 
@@ -111,17 +111,9 @@ void exercise(At1VkDevice device, At1VkDevice queue, NearDepth near, bool perspe
             assert(!painter.encode_ordered(encoder,copy_only,vertices.size(),late));
             at1VkBufferRelease(copy_only);
         }
-        auto src=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT; src.texture=target.texture;
-        auto dst=AT1_VK_TEXEL_COPY_BUFFER_INFO_INIT; dst.buffer=rb;
-        dst.layout.bytesPerRow=pitch; dst.layout.rowsPerImage=height;
-        const At1VkExtent3D extent{width,height,1};
-        at1VkEncoderCopyTextureToBuffer(encoder,&src,&dst,&extent);
-        const auto commands=at1VkEncoderFinish(encoder); assert(commands);
-        const auto producing=at1VkSubmit(queue,1,&commands);
-        assert(producing && at1VkDevicePoll(device,true,&producing));
-        assert(at1VkBufferInvalidate(rb,0,pitch*height));
-        const auto *pixels=static_cast<const Color*>(at1VkBufferHostPointer(rb));
-        assert(pixels);
+        vulkan_test::copy_to_buffer(encoder,target.texture,rb,{width,height,1},{0,pitch,height});
+        const auto submission=vulkan_test::submit_commands(device,encoder);
+        const auto *pixels=reinterpret_cast<const Color *>(vulkan_test::readback_data(device,rb,pitch*height,submission));
         for (unsigned y=0;y<height;++y) for (unsigned x=0;x<width;++x) {
             const double screen_u=(x+.5)/width;
             const double sample_u=perspective ? (screen_u/4)/(1-screen_u+screen_u/4) : screen_u;
@@ -143,7 +135,7 @@ void exercise(At1VkDevice device, At1VkDevice queue, NearDepth near, bool perspe
                 std::abort();
             }
         }
-        at1VkCommandBufferRelease(commands); at1VkEncoderRelease(encoder);
+ at1VkEncoderRelease(encoder);
     };
 
     const std::array comparisons{
@@ -201,26 +193,15 @@ void exercise_image_identity(At1VkDevice device) {
 } // namespace
 
 int main() {
-    const auto instance=at1VkCreateInstance(nullptr); assert(instance);
-
-    At1VkDevice device{};
-    auto desc=AT1_VK_DEVICE_DESCRIPTOR_INIT;
-    std::atomic_uint errors{};
-    desc.uncapturedErrorCallbackInfo.userdata1=&errors;
-    desc.uncapturedErrorCallbackInfo.callback=[](At1VkDevice ,At1VkErrorType,At1VkStringView v,void *p) {
-        ++*static_cast<std::atomic_uint*>(p); std::cerr.write(v.data,v.length)<<'\n';
-    };
-    device = at1VkCreateDevice(instance,&desc);
-    assert(device);
+    const vulkan_test::DiagnosticDevice context;
+    const auto device=context.device.get();
     auto info=AT1_VK_DEVICE_INFO_INIT;
     assert(at1VkDeviceGetInfo(device,&info)==At1VkStatus_Success);
     std::cout<<"Vulkan: "<<std::string_view(info.device.data,info.device.length)<<std::endl;
-    auto queue=device; assert(queue);
     for (const auto near:{NearDepth::small,NearDepth::large})
-        for (const bool perspective:{false,true}) exercise(device,queue,near,perspective);
+        for (const bool perspective:{false,true}) exercise(device,near,perspective);
     exercise_image_identity(device);
     at1VkDevicePoll(device,true,nullptr);
-    assert(!errors.load());
-     at1VkDeviceRelease(device);  at1VkInstanceRelease(instance);
+    assert(!context.errors.load());
     std::cout<<"Native Painter: perspective-correct UV, all alpha comparisons, independent color/depth effects, both depth conventions, and legacy paint defaults\n";
 }

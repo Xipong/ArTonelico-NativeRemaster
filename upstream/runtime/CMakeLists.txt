@@ -31,8 +31,7 @@ add_executable(eerecomp
     recomp/elf.cpp
     recomp/analysis.cpp
     recomp/codegen.cpp
-    recomp/eerecomp_gen.cpp
-    recomp/snr2.cpp)
+    recomp/eerecomp_gen.cpp)
 target_include_directories(eerecomp PRIVATE runtime/include)
 target_compile_options(eerecomp PRIVATE -Wall -Wextra)
 
@@ -57,6 +56,14 @@ add_library(ps2runtime STATIC
     "${AT1_NATIVE_SOURCE_DIR}/at1_text_overlay.cpp"
     "${AT1_NATIVE_SOURCE_DIR}/at1_font_raster.cpp"
     "${AT1_NATIVE_SOURCE_DIR}/at1_ui_text.cpp"
+    "${AT1_NATIVE_SOURCE_DIR}/ui/text/catalog.cpp"
+    "${AT1_NATIVE_SOURCE_DIR}/ui/text/source.cpp"
+    "${AT1_NATIVE_SOURCE_DIR}/ui/text/composed.cpp"
+    "${AT1_NATIVE_SOURCE_DIR}/ui/text/flow.cpp"
+    "${AT1_NATIVE_SOURCE_DIR}/ui/text/labels.cpp"
+    "${AT1_NATIVE_SOURCE_DIR}/ui/text/font.cpp"
+    "${AT1_NATIVE_SOURCE_DIR}/ui/text/dialogue.cpp"
+    "${AT1_NATIVE_SOURCE_DIR}/ui/text/state.cpp"
     "${AT1_NATIVE_SOURCE_DIR}/at1_system_menu.cpp"
     "${AT1_NATIVE_SOURCE_DIR}/at1_texture_labels.cpp"
     "${AT1_NATIVE_SOURCE_DIR}/at1_input_prompts.cpp"
@@ -87,7 +94,14 @@ add_library(ps2runtime STATIC
     "${AT1_NATIVE_SOURCE_DIR}/at1_pointer_runtime.cpp"
     "${AT1_NATIVE_SOURCE_DIR}/at1_crafting_pointer.cpp"
     "${AT1_NATIVE_SOURCE_DIR}/at1_dialogue_pointer.cpp"
-    "${AT1_NATIVE_SOURCE_DIR}/at1_desktop_pointer.cpp"
+    "${AT1_NATIVE_SOURCE_DIR}/input/desktop/actions.cpp"
+    "${AT1_NATIVE_SOURCE_DIR}/input/desktop/battle.cpp"
+    "${AT1_NATIVE_SOURCE_DIR}/input/desktop/extras.cpp"
+    "${AT1_NATIVE_SOURCE_DIR}/input/desktop/field.cpp"
+    "${AT1_NATIVE_SOURCE_DIR}/input/desktop/inventory.cpp"
+    "${AT1_NATIVE_SOURCE_DIR}/input/desktop/lifecycle.cpp"
+    "${AT1_NATIVE_SOURCE_DIR}/input/desktop/menus.cpp"
+    "${AT1_NATIVE_SOURCE_DIR}/input/desktop/presentation.cpp"
     "${AT1_NATIVE_SOURCE_DIR}/at1_items_categories.cpp"
     "${AT1_NATIVE_SOURCE_DIR}/at1_items_target.cpp"
     "${AT1_NATIVE_SOURCE_DIR}/at1_shop_pointer.cpp"
@@ -105,6 +119,13 @@ add_library(ps2runtime STATIC
     runtime/src/ipu/idct.cpp
     runtime/src/ipu/ipu.cpp
     runtime/src/render/renderer.cpp
+    runtime/src/render/source/world.cpp
+    runtime/src/render/source/ui.cpp
+    runtime/src/render/source/screen.cpp
+    runtime/src/render/source/material.cpp
+    runtime/src/render/source/capture.cpp
+    runtime/src/render/source/presentation.cpp
+    runtime/src/render/source/checkpoint.cpp
     runtime/src/render/authored_effect_ingress.cpp
     runtime/src/render/battle_particle_ingress.cpp
     runtime/src/graphics_sync.cpp
@@ -147,58 +168,56 @@ if(WIN32)
     target_link_libraries(ps2runtime PUBLIC gdi32 bcrypt)
 endif()
 
+# Runtime fixtures share the player's static-library dependencies, including
+# synchronization through at1_vulkan on Windows.
+function(at1_runtime_test target)
+    add_executable(${target} EXCLUDE_FROM_ALL ${ARGN})
+    target_include_directories(${target} PRIVATE runtime/src)
+    target_link_libraries(${target} PRIVATE ps2runtime)
+endfunction()
+
 # the IOP thread manager tested through a synthetic module, no game needed: ninja ps2thbasetest
-add_executable(ps2thbasetest EXCLUDE_FROM_ALL tests/iop_thbase.cpp)
-target_include_directories(ps2thbasetest PRIVATE runtime/src)
-target_link_libraries(ps2thbasetest PRIVATE ps2runtime)
-if(WIN32)
-    target_link_libraries(ps2thbasetest PRIVATE synchronization)  # the native queue's WaitOnAddress, also required by the native Vulkan target
-endif()
+at1_runtime_test(ps2thbasetest tests/iop_thbase.cpp)
 # the emulation thread's big stack (host/big_stack_thread.hpp), no game and no runtime needed: ninja ps2bigstacktest
 add_executable(ps2bigstacktest EXCLUDE_FROM_ALL tests/big_stack.cpp)
 target_link_libraries(ps2bigstacktest PRIVATE pthread)
 # the memory card file and save state writes, no game needed: ninja ps2savetest
 # Test-local os.cpp satisfies these symbols before the production static library is searched.
-add_executable(ps2savetest EXCLUDE_FROM_ALL tests/save_files.cpp runtime/src/os.cpp)
+at1_runtime_test(ps2savetest tests/save_files.cpp runtime/src/os.cpp)
 target_compile_definitions(ps2savetest PRIVATE PS2_SAVE_FILES_TEST=1)
-target_include_directories(ps2savetest PRIVATE runtime/src)
-target_link_libraries(ps2savetest PRIVATE ps2runtime)
-if(WIN32)
-    target_link_libraries(ps2savetest PRIVATE synchronization)
-endif()
 
 include(engine/vulkan.cmake)
 
 # Native hardware drawing and target caches used by the desktop renderer.
+set(PS2_DISPLAY_SOURCES
+    runtime/src/render/gpu/display/capture.cpp
+    runtime/src/render/gpu/display/device.cpp
+    runtime/src/render/gpu/display/hud.cpp
+    runtime/src/render/gpu/display/images.cpp
+    runtime/src/render/gpu/display/presentation.cpp
+    runtime/src/render/gpu/display/publication.cpp
+    runtime/src/render/gpu/display/source.cpp
+    runtime/src/render/gpu/display/state.cpp
+    runtime/src/render/gpu/display/submission.cpp
+    runtime/src/render/gpu/display/surface.cpp
+    runtime/src/render/gpu/display/window_ui.cpp
+)
+
 set(PS2_HW_SOURCES runtime/src/render/gpu/hwdraw.cpp)
-list(APPEND PS2_HW_SOURCES engine/visual_scene.cpp)
-target_sources(ps2runtime PRIVATE engine/vulkan_scene.cpp engine/material_pipeline.cpp engine/texture_resource_manager.cpp engine/scene_renderer.cpp engine/vulkan_effect.cpp runtime/src/render/gpu/authored_painter.cpp runtime/src/render/gpu/at1_hd_textures.cpp runtime/src/render/gpu/gpu.cpp ${PS2_HW_SOURCES})
+file(GLOB PS2_SCENE_SOURCES CONFIGURE_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/runtime/src/render/gpu/scene/*.cpp")
+list(APPEND PS2_HW_SOURCES ${PS2_SCENE_SOURCES} engine/visual_scene.cpp)
+target_sources(ps2runtime PRIVATE engine/vulkan_scene.cpp engine/material_pipeline.cpp engine/texture_resource_manager.cpp engine/scene_renderer.cpp engine/vulkan_effect.cpp runtime/src/render/gpu/authored_painter.cpp runtime/src/render/gpu/at1_hd_textures.cpp ${PS2_DISPLAY_SOURCES} ${PS2_HW_SOURCES})
 target_link_libraries(ps2runtime PUBLIC at1_vulkan)
 
-add_executable(ps2sifcmdtest EXCLUDE_FROM_ALL tests/sif_cmd_intr.cpp)
-target_include_directories(ps2sifcmdtest PRIVATE runtime/src)
-target_link_libraries(ps2sifcmdtest PRIVATE ps2runtime)
-if(WIN32)
-    target_link_libraries(ps2sifcmdtest PRIVATE synchronization)  # the native queue's WaitOnAddress, also required by the native Vulkan target
-endif()
 # the four-lane VU0 macro helpers the recompiler calls against the one-lane ones, and the flag liveness that goes with
 # them (headers and the decoder only, no game needed): ninja ps2vu0inlinetest && ./ps2vu0inlinetest [rounds]
 add_executable(ps2vu0inlinetest EXCLUDE_FROM_ALL tests/vu0_inline.cpp recomp/r5900.cpp)
 target_include_directories(ps2vu0inlinetest PRIVATE runtime/include recomp)
 # VU control-flow, E-bit return, and ILW/branch-register timing regression fixture: ninja ps2vuregtest
-add_executable(ps2vuregtest EXCLUDE_FROM_ALL tests/test_vu_regression.cpp)
-target_include_directories(ps2vuregtest PRIVATE runtime/src)
-target_link_libraries(ps2vuregtest PRIVATE ps2runtime)
-if(WIN32)
-    target_link_libraries(ps2vuregtest PRIVATE synchronization)
-endif()
+at1_runtime_test(ps2vuregtest tests/test_vu_regression.cpp)
 # the native message ring between two threads (wrap, full ring, held batches, sleeps and wake-ups), no game needed: ninja ps2queuestresstest
-add_executable(ps2queuestresstest EXCLUDE_FROM_ALL tests/render_queue_stress.cpp)
-target_include_directories(ps2queuestresstest PRIVATE runtime/src)
-target_link_libraries(ps2queuestresstest PRIVATE ps2runtime)
-if(WIN32)
-    target_link_libraries(ps2queuestresstest PRIVATE synchronization)
-endif()
+at1_runtime_test(ps2queuestresstest tests/render_queue_stress.cpp)
 # Windows crash reporting can re-enter while the original exception is being described: ninja ps2windowscrashreporttest
 if(WIN32)
     add_executable(ps2windowscrashreporttest EXCLUDE_FROM_ALL tests/windows_crash_report.cpp host/crash.cpp)
@@ -210,151 +229,41 @@ add_executable(ps2drawsetuptest EXCLUDE_FROM_ALL tests/draw_setup.cpp)
 target_include_directories(ps2drawsetuptest PRIVATE runtime/include runtime/src)
 
 # invalid native data mounts, IOP modules and boot ELFs refused cleanly, no game needed: ninja ps2discinputtest
-add_executable(ps2discinputtest EXCLUDE_FROM_ALL tests/disc_input.cpp recomp/elf.cpp)
-target_include_directories(ps2discinputtest PRIVATE runtime/src recomp)
-target_link_libraries(ps2discinputtest PRIVATE ps2runtime)
-if(WIN32)
-    target_link_libraries(ps2discinputtest PRIVATE synchronization)
-endif()
+at1_runtime_test(ps2discinputtest tests/disc_input.cpp recomp/elf.cpp)
+target_include_directories(ps2discinputtest PRIVATE recomp)
 # bad guest pointers and sizes at the IOP's libraries and the SIF cut or refused, no game needed: ninja ps2iopboundstest
-add_executable(ps2iopboundstest EXCLUDE_FROM_ALL tests/iop_bounds.cpp)
-target_include_directories(ps2iopboundstest PRIVATE runtime/src)
-target_link_libraries(ps2iopboundstest PRIVATE ps2runtime)
-if(WIN32)
-    target_link_libraries(ps2iopboundstest PRIVATE synchronization)
-endif()
+at1_runtime_test(ps2iopboundstest tests/iop_bounds.cpp)
 # the IOP interpreter's decode table against the interpreter before it, and code that changes under it (no game needed): ninja ps2iopdecodetest
-add_executable(ps2iopdecodetest EXCLUDE_FROM_ALL tests/iop_decode.cpp)
-target_include_directories(ps2iopdecodetest PRIVATE runtime/src)
-target_link_libraries(ps2iopdecodetest PRIVATE ps2runtime)
-if(WIN32)
-    target_link_libraries(ps2iopdecodetest PRIVATE synchronization)
-endif()
-# modload #9 and cdvdman #44 (Tales of Destiny 2 / Director's Cut, no game needed): ninja ps2talestest
-add_executable(ps2talestest EXCLUDE_FROM_ALL tests/iop_tales.cpp)
-target_include_directories(ps2talestest PRIVATE runtime/src)
-target_link_libraries(ps2talestest PRIVATE ps2runtime)
-if(WIN32)
-    target_link_libraries(ps2talestest PRIVATE synchronization)
-endif()
+at1_runtime_test(ps2iopdecodetest tests/iop_decode.cpp)
 # an EE sceSifSetDma whose transfer list or packet is in the scratchpad (issues 96 and 101, no game needed): ninja ps2sifsprtest
-add_executable(ps2sifsprtest EXCLUDE_FROM_ALL tests/sif_spr_dma.cpp)
-target_include_directories(ps2sifsprtest PRIVATE runtime/src)
-target_link_libraries(ps2sifsprtest PRIVATE ps2runtime)
-if(WIN32)
-    target_link_libraries(ps2sifsprtest PRIVATE synchronization)
-endif()
+at1_runtime_test(ps2sifsprtest tests/sif_spr_dma.cpp)
 # an IOP reset with no image (SifIopReset("", 0), Need for Speed) and the waits after it, no game needed: ninja ps2iopresettest
-add_executable(ps2iopresettest EXCLUDE_FROM_ALL tests/iop_reboot_empty.cpp)
-target_include_directories(ps2iopresettest PRIVATE runtime/src)
-target_link_libraries(ps2iopresettest PRIVATE ps2runtime)
-if(WIN32)
-    target_link_libraries(ps2iopresettest PRIVATE synchronization)
-endif()
+at1_runtime_test(ps2iopresettest tests/iop_reboot_empty.cpp)
 # SMFLAG's SIFINIT, CMDINIT and BOOTEND while the IOP boots after a reset (public issue 61, no game needed): ninja ps2iopbootflagstest
-add_executable(ps2iopbootflagstest EXCLUDE_FROM_ALL tests/iop_boot_flags.cpp)
-target_include_directories(ps2iopbootflagstest PRIVATE runtime/src)
-target_link_libraries(ps2iopbootflagstest PRIVATE ps2runtime)
-if(WIN32)
-    target_link_libraries(ps2iopbootflagstest PRIVATE synchronization)
-endif()
+at1_runtime_test(ps2iopbootflagstest tests/iop_boot_flags.cpp)
 # a SIF command from the EE that no IOP module handles (public issue 70, Madagascar's 0x80000004), no game needed: ninja ps2sifunhandledtest
-add_executable(ps2sifunhandledtest EXCLUDE_FROM_ALL tests/sif_unhandled_cmd.cpp)
-target_include_directories(ps2sifunhandledtest PRIVATE runtime/src)
-target_link_libraries(ps2sifunhandledtest PRIVATE ps2runtime)
-if(WIN32)
-    target_link_libraries(ps2sifunhandledtest PRIVATE synchronization)
-endif()
+at1_runtime_test(ps2sifunhandledtest tests/sif_unhandled_cmd.cpp)
 # Rewritten EE instructions after FlushCache/iFlushCache (no game data).
 add_executable(ps2icachetest EXCLUDE_FROM_ALL tests/ee_icache.cpp)
 target_link_libraries(ps2icachetest PRIVATE ps2runtime)
-if(WIN32)
-    target_link_libraries(ps2icachetest PRIVATE synchronization)
-endif()
 # Pending interrupts are observed at EI/MTC0 Status and syscall return.
-add_executable(ps2eipendingtest EXCLUDE_FROM_ALL tests/ei_pending.cpp)
-target_include_directories(ps2eipendingtest PRIVATE runtime/src)
-target_link_libraries(ps2eipendingtest PRIVATE ps2runtime)
-if(WIN32)
-    target_link_libraries(ps2eipendingtest PRIVATE synchronization)
-endif()
+at1_runtime_test(ps2eipendingtest tests/ei_pending.cpp)
 # Upstream 82b8f2f8: consumed ADMA progress and SPU2 noise (no game data).
-add_executable(ps2admaprogresstest EXCLUDE_FROM_ALL tests/adma_progress.cpp)
-target_include_directories(ps2admaprogresstest PRIVATE runtime/src)
-target_link_libraries(ps2admaprogresstest PRIVATE ps2runtime)
-if(WIN32)
-    target_link_libraries(ps2admaprogresstest PRIVATE synchronization)
-endif()
+at1_runtime_test(ps2admaprogresstest tests/adma_progress.cpp)
 # an IOP sceSifSetDma with SIF_DMA_INT_O raises the EE's SIF0 interrupt, channel 5 (public report 71, no game needed): ninja ps2sifdmatest
-add_executable(ps2sifdmatest EXCLUDE_FROM_ALL tests/sif_dma_intr.cpp)
-target_include_directories(ps2sifdmatest PRIVATE runtime/src)
-target_link_libraries(ps2sifdmatest PRIVATE ps2runtime)
-if(WIN32)
-    target_link_libraries(ps2sifdmatest PRIVATE synchronization)
-endif()
-# the SIF log names the server of an EE call and the run's summary counts the calls per server (public report 71, no game needed): ninja ps2sifcalllogtest
-add_executable(ps2sifcalllogtest EXCLUDE_FROM_ALL tests/sif_call_log.cpp)
-target_include_directories(ps2sifcalllogtest PRIVATE runtime/src)
-target_link_libraries(ps2sifcalllogtest PRIVATE ps2runtime)
-if(WIN32)
-    target_link_libraries(ps2sifcalllogtest PRIVATE synchronization)
-endif()
-# cdvdman's sceCdSC (#50) and sceCdRC (#51) answer like a drive with a disc (issue 57, no game needed): ninja ps2cdvdsctest
-add_executable(ps2cdvdsctest EXCLUDE_FROM_ALL tests/cdvd_sc_rc.cpp)
-target_include_directories(ps2cdvdsctest PRIVATE runtime/src)
-target_link_libraries(ps2cdvdsctest PRIVATE ps2runtime)
-if(WIN32)
-    target_link_libraries(ps2cdvdsctest PRIVATE synchronization)
-endif()
-# cdvdman sceCdRM (#64) and the i.LINK link chip with no cable (no game needed): ninja ps2disclayerstest
-add_executable(ps2disclayerstest EXCLUDE_FROM_ALL tests/disc_layers_ilink.cpp)
-target_include_directories(ps2disclayerstest PRIVATE runtime/src)
-target_link_libraries(ps2disclayerstest PRIVATE ps2runtime)
-if(WIN32)
-    target_link_libraries(ps2disclayerstest PRIVATE synchronization)
-endif()
-# the EE's FILEIO calls in the old and the newer packet layout, rom0:ROMVER (issue 78, no game needed): ninja ps2fileiolayoutstest
-add_executable(ps2fileiolayoutstest EXCLUDE_FROM_ALL tests/fileio_layouts.cpp)
-target_include_directories(ps2fileiolayoutstest PRIVATE runtime/src)
-target_link_libraries(ps2fileiolayoutstest PRIVATE ps2runtime)
-if(WIN32)
-    target_link_libraries(ps2fileiolayoutstest PRIVATE synchronization)
-endif()
-# LOADFILE call 1 (sceSifLoadElf) copies an EE program from the disc into the EE's memory (issue 98, no game needed): ninja ps2loadfileelftest
-add_executable(ps2loadfileelftest EXCLUDE_FROM_ALL tests/loadfile_elf.cpp)
-target_include_directories(ps2loadfileelftest PRIVATE runtime/src)
-target_link_libraries(ps2loadfileelftest PRIVATE ps2runtime)
-if(WIN32)
-    target_link_libraries(ps2loadfileelftest PRIVATE synchronization)
-endif()
+at1_runtime_test(ps2sifdmatest tests/sif_dma_intr.cpp)
+# Retail cdvdman clock and status imports, no game needed: ninja ps2cdvdsctest
+at1_runtime_test(ps2cdvdsctest tests/cdvd_sc_rc.cpp)
+# Retail FILEIO RPC payload and reply delivery, no game needed: ninja ps2fileiolayoutstest
+at1_runtime_test(ps2fileiolayoutstest tests/fileio_layouts.cpp)
 # the stream command sceCdStStat answers the sectors in the stream buffer (issue 44, no game needed): ninja ps2cdvdstreamstattest
-add_executable(ps2cdvdstreamstattest EXCLUDE_FROM_ALL tests/cdvd_stream_stat.cpp)
-target_include_directories(ps2cdvdstreamstattest PRIVATE runtime/src)
-target_link_libraries(ps2cdvdstreamstattest PRIVATE ps2runtime)
-if(WIN32)
-    target_link_libraries(ps2cdvdstreamstattest PRIVATE synchronization)
-endif()
+at1_runtime_test(ps2cdvdstreamstattest tests/cdvd_stream_stat.cpp)
 # ioman AddDrv and DelDrv call the driver's init and deinit and keep a table of its devices (no game needed): ninja ps2iomandrvtest
-add_executable(ps2iomandrvtest EXCLUDE_FROM_ALL tests/ioman_drivers.cpp)
-target_include_directories(ps2iomandrvtest PRIVATE runtime/src)
-target_link_libraries(ps2iomandrvtest PRIVATE ps2runtime)
-if(WIN32)
-    target_link_libraries(ps2iomandrvtest PRIVATE synchronization)
-endif()
+at1_runtime_test(ps2iomandrvtest tests/ioman_drivers.cpp)
 # an UNPACK with CL 0 (or before any STCYCL) takes its data and the stream stays in step, no game needed: ninja ps2viftest
-add_executable(ps2viftest EXCLUDE_FROM_ALL tests/vif_cycle.cpp)
-target_include_directories(ps2viftest PRIVATE runtime/src)
-target_link_libraries(ps2viftest PRIVATE ps2runtime)
-if(WIN32)
-    target_link_libraries(ps2viftest PRIVATE synchronization)
-endif()
+at1_runtime_test(ps2viftest tests/vif_cycle.cpp)
 # every UNPACK form under every STMOD, mask and write cycle equals the lane-by-lane rules, no game needed: ninja ps2vifunpacktest
-add_executable(ps2vifunpacktest EXCLUDE_FROM_ALL tests/vif_unpack_modes.cpp)
-target_include_directories(ps2vifunpacktest PRIVATE runtime/src)
-target_link_libraries(ps2vifunpacktest PRIVATE ps2runtime)
-if(WIN32)
-    target_link_libraries(ps2vifunpacktest PRIVATE synchronization)
-endif()
+at1_runtime_test(ps2vifunpacktest tests/vif_unpack_modes.cpp)
 if(PS2_GENERATED)
     file(GLOB PS2_UNITS CONFIGURE_DEPENDS "${PS2_GENERATED}/*.cpp")
     add_library(ps2game STATIC ${PS2_UNITS})
@@ -382,7 +291,7 @@ if(PS2_GENERATED)
     if(WIN32)
         target_sources(ps2run PRIVATE "${AT1_NATIVE_SOURCE_DIR}/port_launcher.cpp")
         target_compile_definitions(ps2run PRIVATE AT1_EMBEDDED_PLAYER)
-        target_link_libraries(ps2run PRIVATE bcrypt shell32 user32)
+        target_link_libraries(ps2run PRIVATE shell32 user32)
     endif()
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
         target_sources(ps2run PRIVATE host/profile.cpp)
@@ -398,7 +307,17 @@ if(PS2_GENERATED)
         set(SDL2_NO_MWINDOWS ON)
     endif()
     find_package(SDL2 REQUIRED)
-    target_sources(ps2run PRIVATE host/window.cpp host/keymap.cpp host/quickmenu.cpp host/stretch.cpp)
+    set(AT1_WINDOW_SOURCES
+        host/window.cpp
+        host/window/audio.cpp
+        host/window/bindings.cpp
+        host/window/diagnostics.cpp
+        host/window/input.cpp
+        host/window/pacing.cpp
+        host/window/presentation.cpp
+        host/window/quick_menu.cpp
+        host/window/settings.cpp)
+    target_sources(ps2run PRIVATE ${AT1_WINDOW_SOURCES} host/keymap.cpp host/quickmenu.cpp host/stretch.cpp)
     target_link_libraries(ps2run PRIVATE SDL2::SDL2)
     set(AT1_PLAYER_ASSETS "${AT1_NATIVE_SOURCE_DIR}/../assets" CACHE PATH "Player window resources")
     include(cmake/window-assets.cmake)
@@ -425,7 +344,7 @@ if(PS2_GENERATED)
         set_target_properties(ps2run PROPERTIES WIN32_EXECUTABLE ON)
     endif()
     # the game controller path tested with SDL's virtual controllers, no game needed: ninja -C build/native-<game> ps2padtest
-    add_executable(ps2padtest EXCLUDE_FROM_ALL host/pad_test.cpp host/window.cpp host/keymap.cpp host/quickmenu.cpp host/stretch.cpp)
+    add_executable(ps2padtest EXCLUDE_FROM_ALL host/pad_test.cpp ${AT1_WINDOW_SOURCES} host/keymap.cpp host/quickmenu.cpp host/stretch.cpp)
     add_dependencies(ps2padtest at1_cursor_art)
     target_include_directories(ps2padtest PRIVATE runtime/src "${CMAKE_CURRENT_BINARY_DIR}/generated-cursor")
     target_link_libraries(ps2padtest PRIVATE ps2runtime SDL2::SDL2)

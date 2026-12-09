@@ -11,7 +11,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0,str(ROOT/'tools'))
 from build_windows import authored_transition_units
-from instrument_authored_effect_units import EFFECT_UNITS, PRODUCTION, RESULT, SCOPES, SITES, SOURCE_HELPERS, apply, plan, units_for
+from instrument_authored_effect_units import EFFECT_UNITS, PRODUCTION_UNITS, RESULT, SCOPES, SITES, SOURCE_HELPERS, apply, plan
 
 
 def test_authored_effect_binds_and_composes_without_owning_other_writers(tmp_path):
@@ -21,19 +21,19 @@ def test_authored_effect_binds_and_composes_without_owning_other_writers(tmp_pat
     elf,generated=Path(elf),Path(generated)
     source=tmp_path/'predecessor'
     source.mkdir()
-    for name in sorted(units_for(PRODUCTION)|set(SCOPES)|set(SOURCE_HELPERS)|{'unit_0001.cpp','unit_000B.cpp','unit_0016.cpp','unit_008F.cpp'}):
+    for name in sorted(PRODUCTION_UNITS|set(SCOPES)|set(SOURCE_HELPERS)|{'unit_0001.cpp','unit_000B.cpp','unit_0016.cpp','unit_008F.cpp'}):
         shutil.copyfile(generated/name,source/name)
     unrelated=source/'unit_00A0.cpp'
     unrelated.write_text('// unrelated producer must stay intact\n',encoding='ascii')
     # Compose an earlier transform outside the owned code region.
     dispatch=source/'unit_001F.cpp'
     dispatch.write_bytes(b'// independent predecessor observer\n'+dispatch.read_bytes())
-    binding,files=plan(source,elf,profile=PRODUCTION)
+    binding,files=plan(source,elf)
     assert all(before!=after for before,after in files.values())
     before = {name: sha256((source/name).read_bytes()).hexdigest() for name in files}
     assert authored_transition_units(before, binding['units'])['unit_001E.cpp'] == binding['units']['unit_001E.cpp']['after']
     output=tmp_path/'authored'
-    apply(source,elf,output,binding,profile=PRODUCTION)
+    apply(source,elf,output,binding)
     actual={name:(output/name).read_bytes() for name in files}
     assert (output/RESULT).is_file()
     assert b'// independent predecessor observer' in actual['unit_001F.cpp']
@@ -49,7 +49,7 @@ def test_authored_effect_binds_and_composes_without_owning_other_writers(tmp_pat
     wrong=deepcopy(binding)
     wrong['units']['unit_0009.cpp']['before']='0'*64
     with pytest.raises(ValueError,match='input binding drift'):
-        apply(source,elf,refused,wrong,profile=PRODUCTION)
+        apply(source,elf,refused,wrong)
     original=dispatch.read_bytes()
     dispatch.write_bytes(original.replace(b'L_0017F244:\n',b'L_0017F244:\n    /* drift */\n',1))
     with pytest.raises(ValueError,match='AOT body drift'):
@@ -68,7 +68,7 @@ def test_authored_effect_binds_and_composes_without_owning_other_writers(tmp_pat
         assert clean.count(old)==1
         path.write_bytes(clean.replace(old,new,1))
         with pytest.raises(ValueError,match='particle.*AOT body drift'):
-            plan(source,elf,profile=PRODUCTION)
+            plan(source,elf)
         path.write_bytes(clean)
 
     # Compose the native actor owner and its completed source observations.
@@ -103,7 +103,7 @@ def test_authored_effect_binds_and_composes_without_owning_other_writers(tmp_pat
         projected_body=add_visibility(projected_body,pc)
     projected.write_bytes(projected_body)
     hse.write_bytes(body)
-    composed, files=plan(source,elf,profile=PRODUCTION)
+    composed, files=plan(source,elf)
     assert composed != binding
     for path,original,pc in ((hse,body,0x127e40),(projected,projected_body,0x128144),
                             (projected,projected_body,0x1284f8)):
@@ -181,7 +181,7 @@ def test_authored_effect_binds_and_composes_without_owning_other_writers(tmp_pat
     assert original.count(anchor)==1
     vertical.write_bytes(original.replace(anchor,anchor+b'    /* changed author */\n',1))
     with pytest.raises(ValueError,match='mode-5 AOT body drift'):
-        plan(source,elf,profile=PRODUCTION)
+        plan(source,elf)
     with pytest.raises(ValueError,match='mode-5 AOT body drift'):
         plan(source,elf)
     with pytest.raises(ValueError,match='mode-5 AOT body drift'):

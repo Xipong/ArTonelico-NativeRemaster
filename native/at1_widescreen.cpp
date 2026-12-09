@@ -5,14 +5,12 @@
 #include "at1_crafting_pointer.hpp"
 #include "at1_ui_owner.hpp"
 #include "at1_encounter_hud.hpp"
-#include "at1_encounter_hud_qa.hpp"
 #include "at1_battle_numbers.hpp"
 #include "at1_battle_hud.hpp"
 #include "at1_battle_numbers_source.hpp"
 #include "at1_scene_capture.hpp"
 #include "at1_scene_registry.hpp"
 #include "at1_effect_recipe_binding.hpp"
-#include "at1_effect_author.hpp"
 #include "at1_encounter_gauge.hpp"
 #include "at1_hud_source.hpp"
 #include "at1_ui_texture_source.hpp"
@@ -193,10 +191,14 @@ void Patch::observe_projection_2d(const Cpu &) noexcept {
 namespace {
 using at1_effect_recipe_binding::detail::Resources;
 using at1_effect_recipe_binding::detail::hse_owner;
-using at1_effect_author::detail::read;
 using at1_effect_recipe_binding::Refusal;
 using scene_source::Matrix;
 using scene_source::Vector;
+
+template<class T> T read(std::uint64_t address) noexcept {
+    const auto data = at1_effect_recipe_binding::detail::ram(address, sizeof(T));
+    return data.empty() ? T{} : ram_detail::load_unchecked<T>(data.data());
+}
 
 struct BodyEnvelope {
     std::uint32_t registry{};
@@ -413,14 +415,7 @@ FramePresentation Patch::finish_frame(std::uint64_t id) noexcept {
     return result;
 }
 
-namespace {
-// Map about the original native centre before quantizing to GS subpixels.
-// Both endpoints use the configured chart. All upper
-// 48 bits (Y/Z) and all separately emitted UV/colour/PRIM words stay identical.
-std::uint64_t centered_xyz(std::uint64_t xyz) noexcept {
-    return ::at1::ui_coordinates::source::wide_gs_xyz(xyz);
-}
-}
+using ::at1::ui_coordinates::source::wide_gs_xyz;
 
 std::uint64_t Patch::panel_xyz(std::uint32_t sprite, std::uint64_t xyz) noexcept {
     // Exact style-0 template 4177b0: body/fill, three-piece name frame,
@@ -444,7 +439,7 @@ std::uint64_t Patch::panel_xyz(std::uint32_t sprite, std::uint64_t xyz) noexcept
                           records(0x4122c0, 0x4122e8);   // menu selected caps/fill
     if (!selected || !compose_ui()) return xyz;
     ++frame_ui_;
-    return centered_xyz(xyz);
+    return wide_gs_xyz(xyz);
 }
 
 namespace {
@@ -734,8 +729,8 @@ bool Patch::consume_category_row(std::uint32_t x,std::uint32_t y,
     const std::uint32_t ends[]{x+left,x+width-right,x+width};
     for (unsigned part=0;part<3;++part) {
         const auto &pair=captured[part];
-        if (pair.count!=2 || pair.first!=std::uint32_t(centered_xyz((std::uint64_t(y)<<16)|starts[part])) ||
-            pair.second!=std::uint32_t(centered_xyz((std::uint64_t(y+height)<<16)|ends[part]))) return false;
+        if (pair.count!=2 || pair.first!=std::uint32_t(wide_gs_xyz((std::uint64_t(y)<<16)|starts[part])) ||
+            pair.second!=std::uint32_t(wide_gs_xyz((std::uint64_t(y+height)<<16)|ends[part]))) return false;
     }
     return true;
 }
@@ -1117,50 +1112,49 @@ namespace {
 constexpr unsigned encounter_texture=0xae08e0u;
 }
 
-void Patch::bind_prepared_encounter(const Cpu &c,
+Patch::EncounterAdmission Patch::bind_prepared_encounter(const Cpu &c,
     const at1_encounter_gauge::PreparedDraw *draw,bool synchronous) noexcept {
     namespace hud=::at1::hud_source;
     encounter_input_={};
     encounter_window_={};
     const auto frame=hud::source_frame();
     const auto sp=c.r[29].w[0];
-    namespace qa=::at1::encounter_hud_qa;
-    const auto refuse=[&](const char *reason) {qa::refused(frame,sp,"bind",reason);};
-    if(!encounter_native_bound_)return refuse("encounter_source_unbound");
-    if(encounter_movie())return refuse("movie");
-    if(!hud::enabled.load(std::memory_order_acquire))return refuse("hud_transport_disabled");
-    if(!draw || (draw->count!=2 && draw->count!=3))return refuse("prepared_draw");
+    if(!encounter_native_bound_)return EncounterAdmission::encounter_source_unbound;
+    if(encounter_movie())return EncounterAdmission::movie;
+    if(!hud::enabled.load(std::memory_order_acquire))return EncounterAdmission::hud_transport_disabled;
+    if(!draw || (draw->count!=2 && draw->count!=3))return EncounterAdmission::prepared_draw;
     if(!frame || !stack_fits(sp,16) || sp<encounter_tail_frame_bytes || c.r[5].w[0]!=at1_encounter_gauge::kList)
-        return refuse("source_ticket_or_stack");
+        return EncounterAdmission::source_ticket_or_stack;
     encounter_input_={*draw,sp,frame,hud::epoch.load(std::memory_order_acquire)};
 
     // Wide camp and exploration share the window HUD owner. In classic mode
     // the camp keeps the source draw order shared with its footer.
-    if(classic_camp_encounter(sp))return;
+    if(classic_camp_encounter(sp))return EncounterAdmission::classic_camp;
 
     // In the sole retail field wrapper, keep 119060 and all its material
     // bookkeeping. Admit only its published non-allocating texture branch:
     // 1147e8 may otherwise suspend for image publication between source draws.
     namespace win=::at1::window_ui;
-    if(!synchronous)return refuse("call_depth");
-    if(!win::available())return refuse("window_unavailable");
-    if(c.budget<4096)return refuse("call_budget");
+    if(!synchronous)return EncounterAdmission::call_depth;
+    if(!win::available())return EncounterAdmission::window_unavailable;
+    if(c.budget<4096)return EncounterAdmission::call_budget;
     if(!stack_fits(sp,48) || ld64(sp+40)!=0x199a7c ||
        ld32(0x199a74)!=0x0c072b49u || ld32(0x199a78)!=0x24a5dd10u ||
-       ld32(at1_encounter_gauge::kList+3*48))return refuse("retail_wrapper_or_list_end");
+       ld32(at1_encounter_gauge::kList+3*48))return EncounterAdmission::retail_wrapper_or_list_end;
     if(!at1_texture_manager::image_ready(encounter_texture) || ld16(encounter_texture+16)>1 ||
        ld16(encounter_texture+26)>512 || (ld16(encounter_texture+16) &&
        (!at1_texture_manager::palette_ready(encounter_texture) ||
-        ld16(encounter_texture+304)!=ld16(encounter_texture+306))))return refuse("texture_not_published");
+        ld16(encounter_texture+304)!=ld16(encounter_texture+306))))return EncounterAdmission::texture_not_published;
     const auto ctx=c.r[18].w[0]; // original a0 after the retained JAL delay slot
     if(c.r[18].d[0]!=ctx || ctx<0x100000 || (ctx&15u) || ctx>kRamSize-104 ||
-       ld32(ctx+80)!=1)return refuse("field_ui_context"); // ordinary field UI setup (11399C)
+       ld32(ctx+80)!=1)return EncounterAdmission::field_ui_context; // ordinary field UI setup (11399C)
     const auto atlas=at1_encounter_hud::mounted_atlas();
-    if(!atlas)return refuse("installed_atlas_missing");
+    if(!atlas)return EncounterAdmission::installed_atlas_missing;
     if(!at1_encounter_hud::prepare(*draw,*atlas,win::space(),frame,encounter_input_.epoch,
-                                  encounter_window_.canvas))return refuse("authored_canvas");
+                                  encounter_window_.canvas))return EncounterAdmission::authored_canvas;
     encounter_window_.canvas.authored_hud_base=true;
     encounter_window_.cpu=&c;encounter_window_.context=ctx;encounter_window_.count=0;
+    return EncounterAdmission::admitted;
 }
 
 void Patch::finish_prepared_encounter(Cpu &c) {
@@ -1196,18 +1190,8 @@ void Patch::finish_prepared_encounter(Cpu &c) {
     const bool obsolete=!win::same_display(pending.canvas.space.display,display);
     if(!obsolete) {
         pending.canvas.encounter_base_draws=pending.count;
-        pending.canvas.encounter_base_owner=input.caller_stack;
         if(!win::submit(std::move(pending.canvas)))
             throw std::runtime_error("Native encounter canvas submission failed");
-    } else {
-        static unsigned remaining=16; // EE producer only; bounded even during focus churn
-        if(remaining) {
-            --remaining;
-            std::fprintf(stderr,"[native-hud-encounter] obsolete viewport frame=%llu revision=%llu current=%llu\n",
-                static_cast<unsigned long long>(input.frame),
-                static_cast<unsigned long long>(pending.canvas.space.display.revision),
-                static_cast<unsigned long long>(display.revision));
-        }
     }
     for(unsigned i=0;i<pending.count;++i) {
         auto &draw=pending.draws[i];
@@ -1298,7 +1282,6 @@ bool Patch::prepare_encounter_tint(Cpu &c) noexcept {
     }
     c.r[14].d[0]=0; // Ordinal-zero AT_ENCOUNT list admits descriptor kind 0 only.
     c.budget-=2;
-    ++native_encounter_tints_;
     return true;
 }
 
@@ -1325,7 +1308,6 @@ bool Patch::prepare_encounter_type0(Cpu &c) noexcept {
     // The retained 5-instruction budget group charges the final 3 layout
     // instructions and 2 for the original call/delay slot in either path.
     c.budget-=9;
-    ++native_encounter_type0_layouts_;
     return true;
 }
 
@@ -1345,7 +1327,7 @@ constexpr MenuBackdropTile menu_backdrop_edges[]{
 
 std::optional<screen_source::Draw> extend_menu_backdrop(const Cpu &c,const screen_source::Draw &draw) {
     namespace coord=::at1::ui_coordinates::source;
-    const auto scale=coord::source_x_scale();
+    const auto scale=::at1::camera::active_x_scale();
     if(!(scale>0.f && scale<1.f) || draw.count!=2 || draw.topology!=scene_source::WorldTopology::rectangle ||
        !draw.textured || !draw.fixed_uv || draw.material_only || draw.paint || draw.canvas)return {};
     const auto sp=c.r[29].w[0],sprite=c.r[17].w[0];
@@ -1475,7 +1457,7 @@ std::uint64_t Patch::camp_timer_x(const Cpu &c) noexcept {
     constexpr auto first=camp_footer_list+2*48, last=camp_footer_list+6*48;
     if(descriptor<first || descriptor>last || (descriptor-first)%48)return x;
     namespace coord=::at1::ui_coordinates::source;
-    const auto scale=coord::source_x_scale();
+    const auto scale=::at1::camera::active_x_scale();
     const auto sp=c.r[29].w[0];
     constexpr unsigned origin=coord::gs_origin_x*coord::gs_units;
     if(!compose_ui() || scale>=1.f || scale<=0.f || x!=origin || c.r[31].d[0]!=0x1163f4 ||
@@ -1505,7 +1487,7 @@ std::uint64_t Patch::camp_timer_x(const Cpu &c) noexcept {
 namespace {
 void spread_camp_footer(const Cpu &c,screen_source::Draw &draw) noexcept {
     namespace coord=::at1::ui_coordinates::source;
-    const auto scale=coord::source_x_scale();
+    const auto scale=::at1::camera::active_x_scale();
     const auto sp=c.r[29].w[0];
     if(scale>=1.f || scale<=0.f || !stack_fits(sp,camp_footer_frame_bytes+80) ||
        ld64(sp+64)!=0x116940 || ld64(sp+40)!=camp_footer_list || !camp_footer_stack(sp+80) ||
@@ -1657,8 +1639,8 @@ bool Patch::consume_shop_row(std::uint32_t descriptor,std::uint32_t x,std::uint3
     for(unsigned part=0;part<9;++part){
         const auto a=(std::uint64_t(ys[part/3])<<16)|xs[part%3];
         const auto b=(std::uint64_t(ys[part/3+1])<<16)|xs[part%3+1];
-        if(pairs[part].count!=2||pairs[part].first!=std::uint32_t(centered_xyz(a))||
-           pairs[part].second!=std::uint32_t(centered_xyz(b)))return fail();
+        if(pairs[part].count!=2||pairs[part].first!=std::uint32_t(wide_gs_xyz(a))||
+           pairs[part].second!=std::uint32_t(wide_gs_xyz(b)))return fail();
     }
     shop_rows_|=bit;return true;
 }
@@ -1696,8 +1678,8 @@ bool Patch::consume_party_frame(std::uint32_t card,std::uint32_t x,std::uint32_t
         unsigned x0,y0,x1,y1;
         if(part==9){x0=std::int64_t(x)-shadowx;y0=std::int64_t(y)-shadowy;x1=std::int64_t(x)+width+shadowx;y1=std::int64_t(y)+height+shadowy;}
         else {x0=xs[part%3];x1=xs[part%3+1];y0=ys[part/3];y1=ys[part/3+1];}
-        if(pairs[part].count!=2||pairs[part].first!=std::uint32_t(centered_xyz((std::uint64_t(y0)<<16)|x0))||
-           pairs[part].second!=std::uint32_t(centered_xyz((std::uint64_t(y1)<<16)|x1)))return fail();
+        if(pairs[part].count!=2||pairs[part].first!=std::uint32_t(wide_gs_xyz((std::uint64_t(y0)<<16)|x0))||
+           pairs[part].second!=std::uint32_t(wide_gs_xyz((std::uint64_t(y1)<<16)|x1)))return fail();
     }
     party_frames_|=bit;return true;
 }
@@ -1741,8 +1723,8 @@ bool Patch::consume_list_row(std::uint32_t atlas, std::uint32_t x,
     const auto style=(atlas-0x411480)/80;
     for (unsigned part=0;part<3;++part) {
         const auto &pair=captured[style*3+part];
-        const auto first=std::uint32_t(centered_xyz((std::uint64_t(y)<<16)|starts[part]));
-        const auto second=std::uint32_t(centered_xyz((std::uint64_t(y+height)<<16)|ends[part]));
+        const auto first=std::uint32_t(wide_gs_xyz((std::uint64_t(y)<<16)|starts[part]));
+        const auto second=std::uint32_t(wide_gs_xyz((std::uint64_t(y+height)<<16)|ends[part]));
         if (pair.count!=2 || pair.first!=first || pair.second!=second) return false;
     }
     return true;
@@ -1762,7 +1744,7 @@ std::uint64_t Patch::list_number_xyz(const Cpu &c, std::uint64_t xyz) noexcept {
 std::uint64_t Patch::text_xyz(std::uint64_t xyz) noexcept {
     if (!compose_ui()) return xyz;
     ++frame_ui_;
-    return centered_xyz(xyz);
+    return wide_gs_xyz(xyz);
 }
 
 void Patch::observe_text_cache_miss(const Cpu &c) noexcept {

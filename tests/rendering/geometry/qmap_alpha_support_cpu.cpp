@@ -21,7 +21,7 @@ std::vector<std::uint32_t> decode_palette(unsigned foreground,unsigned backgroun
     indices.width=indices.height=extent;
     auto pixels=std::make_shared<native_image::ImagePixels>();
     indices.pixels=pixels;
-    pixels->samples.resize(extent*extent);
+    pixels->packed.resize(extent*extent);
     native_image::Palette palette;
     palette.valid.set(0);
     palette.valid.set(1);
@@ -32,7 +32,7 @@ std::vector<std::uint32_t> decode_palette(unsigned foreground,unsigned backgroun
     for(unsigned y=5;y<27;++y) {
         const unsigned left=y<16 ? 4 : 20;
         for(unsigned x=left;x<left+6;++x)
-            pixels->samples[y*extent+x]=(x==left || x==left+5) ? 1u : 2u;
+            pixels->packed[y*extent+x]=(x==left || x==left+5) ? 1u : 2u;
     }
     auto rgba=native_image::decode(indices,&palette,0,false,extent,extent);
     assert(rgba);

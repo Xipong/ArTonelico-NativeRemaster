@@ -12,7 +12,6 @@
 #include <map>
 
 #define DR_FLAC_IMPLEMENTATION
-#define DR_FLAC_NO_OGG
 #include "vendor/dr_flac.h"
 
 namespace ps2::iop::native_music {
@@ -21,18 +20,10 @@ std::uint32_t le32(const unsigned char* p) { return p[0]|(std::uint32_t(p[1])<<8
 std::uint16_t le16(const unsigned char* p) { return p[0]|(std::uint16_t(p[1])<<8); }
 bool tag(const unsigned char* p,const char* s) { return p[0]==s[0]&&p[1]==s[1]&&p[2]==s[2]&&p[3]==s[3]; }
 std::uint64_t key(TrackKey k) { return (std::uint64_t(k.archive)<<32)|k.member; }
-// PCM24 and FLAC both provide a left-aligned signed sample. Round its low
-// word to nearest even in the same signed domain, including negative ties.
-std::int16_t mixer16(std::int32_t fullscale) {
-    const auto high = fullscale >> 16;
-    const auto low = static_cast<std::uint16_t>(fullscale);
-    const int increment = (low + 0x7fff + (high & 1)) >> 16;
-    return static_cast<std::int16_t>(std::min(high + increment, 32767));
-}
 std::int16_t pcm24(const unsigned char* p) {
     const auto aligned = (std::uint32_t(p[0]) << 8) | (std::uint32_t(p[1]) << 16) |
                          (std::uint32_t(p[2]) << 24);
-    return mixer16(std::bit_cast<std::int32_t>(aligned));
+    return audio::native_pcm::round_to_s16(std::bit_cast<std::int32_t>(aligned));
 }
 #include "native_lossless_reader.inc"
 
@@ -79,13 +70,7 @@ bool LosslessMusicCatalog::add(TrackKey track,const std::filesystem::path& path,
     std::array<unsigned char,40> b{};
     if(!s.read(0,b.data(),12)) return false;
     if(tag(b.data(),"fLaC")) {
-#ifdef _WIN32
-        s.flac.reset(drflac_open_file_w(path.c_str(),nullptr));
-#else
-        s.flac.reset(drflac_open_file(path.c_str(),nullptr));
-#endif
-        if(!s.flac||s.flac->channels!=2||s.flac->sampleRate!=48000||
-           (s.flac->bitsPerSample!=16&&s.flac->bitsPerSample!=24)||!s.flac->totalPCMFrameCount) return false;
+        if(!s.open_flac()) return false;
         s.source_bits=s.flac->bitsPerSample;
         s.frames=s.flac->totalPCMFrameCount;
         if(!s.select_window(window,loop))return false;

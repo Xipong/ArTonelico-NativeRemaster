@@ -1,7 +1,7 @@
 // Executes the production validators without a game, renderer or font rasterizer.
 // The synthetic original alphabet tests membership, not retail source binding.
 #include "../../native/at1_text_overlay.cpp"
-#include "../../native/at1_ui_text.cpp"
+#include "../native_ui_text_fixture.hpp"
 #include <iostream>
 #include <set>
 

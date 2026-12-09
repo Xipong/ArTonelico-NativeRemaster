@@ -1,0 +1,82 @@
+"""Dispatch scaffolding for fixtures that execute excerpts of generated AOT.
+
+Each fixture owns its instruction ranges, witnesses and controlled callees.
+Only labels present in that body are admitted through the original entry table;
+omitted direct branches and external calls remain traps.
+"""
+import re
+
+_ENTRY_TABLE = re.compile(r'case (\d+)u: goto (L_[0-9A-F]+);')
+
+
+def pc_labels(body):
+    return re.findall(r'^L_([0-9A-F]{8}):$', body, re.M)
+
+
+def pc_dispatch(body, on_unknown):
+    cases = ''.join(f'case 0x{pc}u:goto L_{pc};' for pc in pc_labels(body))
+    return f'switch(pc){{{cases}default:{on_unknown}}}'
+
+
+def pc_function(name, body, on_unknown, *, redispatch=False):
+    """Keep AOT's three-argument ABI for original musttail calls."""
+    signature = f'void {name}([[maybe_unused]]Cpu &c,unsigned pc,[[maybe_unused]]unsigned depth=0){{'
+    dispatch = pc_dispatch(body, on_unknown)
+    if redispatch:
+        dispatch = 'dispatch_pc:' + dispatch
+    return [signature, dispatch, body, '}']
+
+
+def entry_pc_function(name, source, on_unknown, *, admitted_body=None):
+    labels = set(pc_labels(admitted_body)) if admitted_body is not None else None
+    return [f'unsigned {name}(unsigned entry){{switch(entry){{',
+            *(f'case {entry}u:return 0x{label[2:]}u;' for entry, label in _ENTRY_TABLE.findall(source)
+              if labels is None or label[2:] in labels),
+            f'default:{on_unknown}}}}}']
+
+
+def retarget_aot_calls(body):
+    return re.sub(r'unit_(\w+)\(c, (\d+)u, depth \+ 1u\)', r'callee(c,0x\1,\2,depth+1)', body)
+
+
+def unit_source(source, unit, body, *, function=None, table=None,
+                extra_entries=(), prologue=''):
+    function = function or f'unit_{unit}'
+    table = table or f'entries_{unit}'
+    manifest = re.search(rf'const std::uint16_t entries_{unit}\[4096\] = \{{.*?\n\}};', source, re.S)
+    if manifest is None:
+        raise AssertionError(f'missing AOT entry table for {unit}')
+    labels = set(re.findall(r'^(L_[0-9A-F]+):', body, re.M))
+    entries = [(entry, label) for entry, label in _ENTRY_TABLE.findall(source) if label in labels]
+    entries.extend(extra_entries)
+    cases = ''.join(f'case {entry}u: goto {label};\n' for entry, label in entries)
+    # Compute admission before adding traps: a missing branch must not become
+    # an allowed entry merely because its label is needed to compile the slice.
+    missing = set(re.findall(r'goto (L_[0-9A-F]+);', body)) - labels
+    traps = ''.join(f'\n{label}: throw std::runtime_error("omitted AOT edge {unit}:{label}");\n'
+                    for label in sorted(missing))
+    return (manifest[0].replace(f'entries_{unit}', table) +
+            f'\nvoid {function}(Cpu &c,std::uint32_t entry,std::uint32_t depth){{\n'
+            f'{prologue}\ndispatch_entry:\nswitch(entry){{\n{cases}'
+            f'default: throw std::runtime_error("omitted AOT entry {unit}:"+'
+            'std::to_string(entry)+" pc="+std::to_string(c.pc));\n}\n' +
+            body.replace(f'entries_{unit}', table) + traps + '}\n')
+
+
+def external_stubs(units, *, provided=()):
+    referenced = {unit for body in units.values()
+                  for unit in re.findall(r'\bunit_([0-9A-F]{4})\(', body)}
+    return ''.join(f'void unit_{unit}(Cpu &,std::uint32_t entry,std::uint32_t){{'
+                   f'throw std::runtime_error("omitted AOT callee {unit}:"+std::to_string(entry));}}\n'
+                   for unit in sorted(referenced - units.keys() - set(provided)))
+
+
+def dispatch_source(sources, *, signature='void sliced_dispatch(ps2::Cpu &c,std::uint32_t depth)',
+                    namespace='gen'):
+    parts = [signature + '{switch(c.pc&~0x3fffu){\n']
+    qualifier = f'{namespace}::' if namespace else ''
+    for unit, source in sources.items():
+        base = int(re.search(r'^L_([0-9A-F]+):', source, re.M)[1], 16) & ~0x3fff
+        parts.append(f'case 0x{base:x}: {qualifier}unit_{unit}(c,{qualifier}entries_{unit}[(c.pc-0x{base:x})>>2],depth);return;\n')
+    parts.append('default: throw std::runtime_error("omitted AOT dispatch PC "+std::to_string(c.pc));}}\n')
+    return ''.join(parts)

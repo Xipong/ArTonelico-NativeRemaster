@@ -5,15 +5,14 @@ stage owns the seven remaining source authors, and removes all eleven unused
 siblings after a whole-ELF direct-call and literal-pointer census.
 """
 from __future__ import annotations
+
+from aot_stage import require_retail_elf as validate_elf, retired_labels, source_block
 import hashlib
 import re
-import struct
 
-ELF_SHA256 = '2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15'
 # The complete data census has three integer collisions inside packed artwork,
 # with no entry-point pointers. Pin their positions as well as the entire ELF;
 # they are never interpreted as addresses or consulted by the runtime.
-ART_INTEGER_COLLISIONS={(0x64c730,0x157100),(0x69126c,0x15599c),(0x6c1404,0x1558f8)}
 SPANS = {
     'unit_0015.cpp': (
         (0x155634,0x15573c,'line','90c0d1d32714169f855dcb9fd9d17885950af1d399b11ceb6f9b28482094fcc3'),
@@ -42,57 +41,11 @@ SPANS = {
 
 
 def block(text, first, last):
-    start=f'L_{first:08X}:\n'
-    if text.count(start)!=1:raise ValueError('projected author start changed')
-    begin=text.index(start)
-    if last==0x158000:
-        end=text.index('\n}\n\n}',begin)
-    else:
-        finish=f'L_{last:08X}:\n'
-        if text.count(finish)!=1:raise ValueError('projected author end changed')
-        end=text.index(finish)
-    if begin>=end:raise ValueError('projected author boundaries reversed')
-    return text[begin:end]
-
-
-def validate_elf(elf):
-    if len(elf)!=9974324 or hashlib.sha256(elf).hexdigest()!=ELF_SHA256:
-        raise ValueError('projected source requires the authenticated retail ELF')
-    dead=[(a,b) for spans in SPANS.values() for a,b,owner,_ in spans if owner is None]
-    addresses={target for first,last in dead for target in range(first,last,4)}
-    pointers={target|alias for target in addresses for alias in (0,0x20000000,0x30000000,0x80000000,0xa0000000)}
-    jumps={(op<<26)|(target>>2) for target in addresses for op in (2,3)}
-    # No outside J/JAL or literal source pointer enters any byte of a dead
-    # author, including internal labels. Self loops disappear with the body.
-    # Interpret executable words as MIPS instructions, never as pointers:
-    # a shift instruction can have the same integer value as a code address.
-    # Literal pointers are checked in every allocated file-backed data section.
-    section_offset=struct.unpack_from('<I',elf,32)[0]
-    section_size,section_count=struct.unpack_from('<HH',elf,46)
-    for section in range(section_count):
-        _,kind,flags,base,offset,size,*_=struct.unpack_from('<10I',elf,section_offset+section*section_size)
-        if not flags&2 or kind==8:continue
-        constants={}
-        for at in range(0,size//4*4,4):
-            word=struct.unpack_from('<I',elf,offset+at)[0];pc=base+at
-            hit=(word in jumps) if flags&4 else (word in pointers and (pc,word) not in ART_INTEGER_COLLISIONS)
-            if flags&4:
-                op,rs,rt=word>>26,(word>>21)&31,(word>>16)&31
-                if op==15:constants[rt]=(word&65535)<<16
-                elif op in (9,25,13) and rs in constants:
-                    low=word&65535
-                    value=(constants[rs]|low) if op==13 else (constants[rs]+(low if low<32768 else low-65536))&0xffffffff
-                    constants[rt]=value;hit|=value in pointers
-                elif op not in (2,3,4,5,6,7,40,41,43,44,45,46,47,55,63):
-                    constants.pop((word>>11)&31 if op==0 else rt,None)
-                if op in (2,3,4,5,6,7) or (op==0 and word&63 in (8,9)):constants.clear()
-            if hit and not any(a<=pc<b for a,b in dead):
-                raise ValueError(f'retired projected source has an outside caller at {pc:#x}')
+    return source_block(text, first, None if last == 0x158000 else last)
 
 
 def retired(old):
-    labels=re.findall(r'^(L_[0-9A-F]{8}):$',old,re.M)
-    return ''.join(label+':\n' for label in labels)+'    ps2::projected_source::retired_continuation();\n'
+    return retired_labels(old, (), 'ps2::projected_source::retired_continuation();', always=True)
 
 
 def replace_tail(body,begin,end,owner,restore=None):

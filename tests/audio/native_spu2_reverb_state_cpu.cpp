@@ -1,46 +1,23 @@
 // Real wet mixer -> PCM sink -> cold save/load, with isolated backing memory.
 #include "iop/spu2.cpp"
+#include "spu2_clock_fixture.hpp"
 #include <array>
 #include <chrono>
 #include <string_view>
 
 namespace fixture {
-std::uint64_t clock{}, next{};
-ps2::iop::kernel::JobHandler handler{};
-std::vector<std::int16_t> pcm;
 unsigned checks{}, failed{};
 void check(bool ok, const char *name) {
     ++checks;
     if (!ok) { ++failed; std::printf("FAIL %s\n", name); }
 }
-void advance(unsigned count) {
-    for (unsigned i = 0; i < count; ++i) {
-        clock = next;
-        handler(ps2::iop::kernel::Job{ps2::iop::kernel::kJobSpuTick});
-    }
-}
-}
-namespace ps2::iop {
-std::uint8_t g_ram[kRamSize + 16]{};
-void bad_span(const char *, std::uint32_t, std::uint64_t, const char *) {}
-}
-namespace ps2::iop::hw {
-void dma_progress(unsigned, std::uint32_t) {} void raise_interrupt(unsigned) {} }
-namespace ps2::iop::kernel {
-std::uint64_t now() { return fixture::clock; }
-void register_job(std::uint32_t kind, JobHandler handler) { if (kind == kJobSpuTick) fixture::handler = handler; }
-void schedule(std::uint64_t at, const Job &job) { if (job.kind == kJobSpuTick) fixture::next = at; }
 }
 namespace {
 namespace spu = ps2::iop::spu2;
-void reg(unsigned off, unsigned value) { spu::write(0x1f900000u + off, value, 2); }
+using fixture::reg;
 void reg32(unsigned off, unsigned value) { reg(off, value >> 16); reg(off + 2, value & 0xffff); }
 void configure() {
-    fixture::clock = fixture::next = 0; fixture::pcm.clear();
-    spu::reset();
-    spu::set_sink([](const std::int16_t *pcm, std::size_t frames) {
-        fixture::pcm.insert(fixture::pcm.end(), pcm, pcm + frames * 2);
-    });
+    fixture::reset();
     for (unsigned core = 0; core < 2; ++core) {
         const auto base = core * 0x400;
         const auto master = 0x760 + core * 0x28;

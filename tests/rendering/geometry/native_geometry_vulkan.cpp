@@ -1,6 +1,6 @@
 // Controlled source geometry, real native GPU/HW recording and pixel readback.
 // No game assets, gameplay, swapchain presents or timing claims are involved.
-#include "geometry_gpu.cpp"
+#include "native_display_fixture.hpp"
 #include <fstream>
 #include <iostream>
 #include <stdexcept>
@@ -13,7 +13,7 @@ using U=std::uint32_t;
 std::uint64_t color_owner=0x701001u,depth_owner=0x702001u;
 void need(bool value,const char *reason){if(!value)throw std::runtime_error(reason);}
 std::vector<U> color_pixels(unsigned row_pitch) {
-    flush();wait_idle();
+    flush_until(PresentationClock::time_point::max());wait_idle();
     const auto source=hw::scene_read_color(color_owner);
     need(bool(source),"native color owner");
     std::vector<U> linear;
@@ -84,8 +84,8 @@ scene_source::WorldDraw world_shape(unsigned id,scene_source::WorldTopology topo
     camera.identity=camera.generation=camera.sample=1;
     for(unsigned axis=0;axis<4;++axis)camera.view[axis][axis]=camera.projection[axis][axis]=1.f;
     camera.projection[3][3]=2.f;camera.eye={0,0,0,1};camera.bias_zoom={0,0,1,0};
-    for(unsigned axis=0;axis<3;++axis)camera.axes[axis][axis]=object.source.billboard[axis][axis]=1.f;
-    object.source.anchor={0,0,0,1};
+    for(unsigned axis=0;axis<3;++axis)camera.axes[axis][axis]=object.billboard[axis][axis]=1.f;
+    object.anchor={0,0,0,1};
     return object;
 }
 void world_surface_pixels(unsigned scale) {
@@ -222,8 +222,8 @@ void indexed_atlas_kicks() {
             for(unsigned i=0;i<4;++i)camera.view[i][i]=camera.projection[i][i]=1.f;
             camera.view[3]={2,4,6,1};camera.projection[3][3]=2.f;
             camera.eye={-2,-4,-6,1};camera.bias_zoom={0,0,1,0};
-            for(unsigned i=0;i<3;++i)camera.axes[i][i]=object.source.billboard[i][i]=1.f;
-            object.source.anchor={4,4,4,1};
+            for(unsigned i=0;i<3;++i)camera.axes[i][i]=object.billboard[i][i]=1.f;
+            object.anchor={4,4,4,1};
             object.tint=rectangle?0x40808080u:0x80808080u;object.fog=rectangle?173.f:255.f;
             for(unsigned i=0;i<mesh->count;++i) {
                 const unsigned ix=rectangle?i:i&1,iy=rectangle?i:i>>1;
@@ -397,7 +397,7 @@ void world_attachment_materials() {
     std::cout<<"PASS World native attachment add, reverse subtract, opaque and RGB/Z masks\n";
 }
 int run(const char *folder) {
-    g_options.widescreen=true;need(init(Mode::primary),"headless Vulkan init");
+    g_options.widescreen=true;need(init(nullptr),"headless Vulkan init");
     auto info=AT1_VK_DEVICE_INFO_INIT;need(at1VkDeviceGetInfo(g_device,&info)==At1VkStatus_Success,"adapter identity");
     std::cout<<"adapter="<<std::string(info.device.data,info.device.length)<<" Vulkan"<<'\n';
     need(g_pc_scene,"production native HW init");
@@ -406,7 +406,7 @@ int run(const char *folder) {
     for(const auto aspect:aspects) {
         const U height=288,width=height*aspect.width/aspect.height;
         const float scale=::at1::camera::x_scale(aspect);
-        native_scene_extent(width,height,640,448,true,{},false,aspect);
+        native_scene_extent(width,height,640,448,true,aspect);
         ::at1::camera::publish_x_scale(scale);
         auto s=target();
         publish_target(s);stock_clear(s,640,448);

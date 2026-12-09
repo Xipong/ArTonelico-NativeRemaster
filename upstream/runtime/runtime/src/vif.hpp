@@ -13,7 +13,6 @@ void state(ps2::state::Stream &s);
 void reset();
 // VIF0 latches this ITOP when it starts a VU0 program.
 std::uint32_t itop(int unit);
-void stats();
 void transfer(int unit, const std::uint8_t *data, std::uint32_t qwc);
 void transfer_words(int unit, const std::uint32_t *words, std::uint32_t count);
 bool stalled(int unit);

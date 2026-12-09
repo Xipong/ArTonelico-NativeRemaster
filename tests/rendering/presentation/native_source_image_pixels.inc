@@ -31,18 +31,8 @@ void native_source_image_pixels() {
         hw::scene_export_depth(encoder,resource);
         const auto surface=hw::scene_read_surface(resource);
         need(surface.color && surface.color.width==width && surface.color.height==height,"native World surface extent");
-        unsigned lane=0;
-        for(const auto texture:{surface.color.color,surface.integer,surface.depth}) {
-            auto from=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;from.texture=texture;
-            if(lane==2)from.aspect=At1VkTextureAspect_DepthOnly;
-            auto to=AT1_VK_TEXEL_COPY_BUFFER_INFO_INIT;to.buffer=output;
-            to.layout={std::uint64_t(lane++)*plane*sizeof(unsigned),width*sizeof(unsigned),height};
-            const At1VkExtent3D extent{width,height,1};
-            at1VkEncoderCopyTextureToBuffer(encoder,&from,&to,&extent);
-        }
-        const auto command=at1VkEncoderFinish(encoder);
-        need(command && at1VkSubmit(g_device,1,&command),"submit source-only World pixels");
-        at1VkCommandBufferRelease(command);at1VkEncoderRelease(encoder);hw::scene_submitted();
+        copy_planes(encoder,output,std::array{surface.color.color,surface.integer,surface.depth},width,height,2);
+        submit_replay(encoder,"submit source-only World pixels");hw::scene_submitted();
         need(read_replay_buffer(output,result.size()*sizeof(unsigned),result.data()),"read source-only World planes");
         at1VkBufferRelease(output);
         return result;

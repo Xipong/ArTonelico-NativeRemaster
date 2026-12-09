@@ -1,7 +1,6 @@
 #pragma once
 #include "at1_source_ram_view.hpp"
-#include "at1_pointer.hpp"
-#include "at1_list_records.hpp"
+#include "at1_list_pointer.hpp"
 namespace ps2::at1_shop_pointer {
 using ::at1::source_ui::SourceRamView;
 using at1_pointer::Rect; using at1_pointer::Viewport; using at1_pointer::Event;
@@ -14,42 +13,32 @@ struct Binding {
  bool active{};
  bool operator==(const Binding&) const = default;
 };
-struct RowDraw {std::uint32_t pc{},stack{},sprite{};};
-struct FinishDraw {std::uint32_t pc{},widget{},stack{};};
+using at1_pointer::RowDraw;
+using at1_pointer::FinishDraw;
 struct Update {std::uint32_t pc{},owner{},stack{},return_pc{};};
-struct Read {std::uint32_t pc{},selector{},stack{},return_pc{};};
-struct Row {Rect rect{};int ordinal{-1},item_id{-1};};
+using at1_pointer::Read;
+using Row = at1_pointer::ListRow;
 struct ListState {
     Binding binding{};
     int count{}, scroll{}, visible{}, selected{};
     std::uint16_t selector_flags{};
     std::array<std::uint32_t, 2> layout{};
 };
-struct Snapshot : ListState {
-    Viewport viewport{};
-    std::uint64_t frame{};
-    ::at1::source_ui::ListRecords records;
-    std::array<Row, 5> rows{};
-};
+struct Snapshot : at1_pointer::ListSnapshot<ListState,5> {};
 bool same_surface(const Snapshot&,const Snapshot&);
 struct Action {ActionKind kind{};int ordinal{-1},item_id{-1};std::uint32_t setter_pc{},widget{};};
-class Bridge {
+class Bridge : public at1_pointer::ListBridge<Snapshot, Action> {
 public:
- explicit Bridge(std::string_view computed_boot_elf_sha256={});
- void bind(Binding);void cancel_actions();void cancel();
+    using ListBridge::ListBridge;
+ void bind(Binding);
  bool active(SourceRamView) const;
- bool begin_draw(Binding,std::uint64_t,Viewport);
  bool row_draw(SourceRamView,RowDraw);
  bool finish_draw(SourceRamView,FinishDraw,Snapshot&);
  Action handle(Event,const Snapshot&,Binding,SourceRamView,Update);
- bool cancel_pending() const {return pending_row_==-2;}
  bool cancel_input(Event,const Snapshot&,Binding,SourceRamView,Update);
  Action scroll(Event,int,const Snapshot&,Binding,SourceRamView,Update, int from=-1);
  std::uint32_t pressed_read(SourceRamView,Binding,Read,std::uint32_t);
-private:
- bool supported_{},drawing_{},draw_failed_{};Binding live_{};
- Snapshot staged_{},armed_{},pending_{};std::array<bool,5> seen_{};
- int armed_row_{-1},pending_row_{-1};
+
 };
 }
 

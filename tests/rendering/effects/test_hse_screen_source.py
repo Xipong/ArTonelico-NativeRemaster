@@ -29,7 +29,7 @@ def test_hse_source_matches_retail_simple_and_rotated_shapes(tmp_path):
     code=code.replace('/* SOURCE_FUNCTIONS */',generated)
     unit=tmp_path/'hse.cpp';unit.write_text(code);binary=tmp_path/'hse'
     rt=ROOT/'upstream/runtime/runtime'
-    subprocess.run([*shlex.split(os.environ.get('CXX','g++')),'-std=c++20','-mavx2','-O1','-g',
+    subprocess.run([*shlex.split(os.environ.get('CXX','g++')),'-std=c++20', '-iquote', ROOT / 'tests/rendering/effects','-mavx2','-O1','-g',
         '-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie',
         '-I'+str(ROOT/'native'),'-I'+str(rt/'include'),'-I'+str(ROOT/'upstream/runtime/engine/include'),
         str(unit),'-o',str(binary)],check=True,timeout=90)

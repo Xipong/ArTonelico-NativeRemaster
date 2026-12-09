@@ -287,6 +287,19 @@ def validate(root, snapshot_or_path):
             raise ValueError('source content drift: ' + name)
     if actual['diff_sha256'] != expected['diff_sha256']:
         raise ValueError('source diff drift')
+    return _identity(actual, modified)
+
+
+def clean_identity(root):
+    """Build the same receipt directly from a clean Git tree."""
+    actual, modified = _capture(root)
+    # Status also detects staged changes cancelled by unstaged edits.
+    if modified or _git(root, 'status', '--porcelain', '--untracked-files=all', '--', '.'):
+        raise ValueError('runtime source is modified; supply its explicit reviewed --source-binding')
+    return _identity(actual, modified)
+
+
+def _identity(actual, modified):
     canonical = json.dumps(actual, sort_keys=True, ensure_ascii=False,
                            separators=(',', ':')).encode('utf-8')
     return {'revision': actual['base_revision'], 'root_prefix': actual['root_prefix'],

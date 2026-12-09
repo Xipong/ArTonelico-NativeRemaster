@@ -4,9 +4,12 @@ import hashlib
 import os
 import shlex
 import subprocess
+import sys
 import pytest
 from retail_test_inputs import private_path
 ROOT=Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / 'tests'))
+from native_ui_text_build import ui_text_sources
 GENERATED=private_path('generated/retail-2f0a3fe2-text-ascii', 'AT1_WIDE_GENERATED', 'AT1_GENERATED')
 
 
@@ -19,7 +22,7 @@ def test_native_name_source(tmp_path):
         '-ffunction-sections','-fdata-sections','-Wl,--gc-sections',
         '-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie',
         '-I'+str(ROOT/'native'),'-I'+str(ROOT/'upstream/runtime/runtime/include'),
-        str(ROOT/'tests/ui/native_name_source_cpu.cpp'),'-o',str(binary)],check=True,timeout=120)
+        str(ROOT/'tests/ui/native_name_source_cpu.cpp'), *ui_text_sources(ROOT),'-o',str(binary)],check=True,timeout=120)
     subprocess.run([str(binary),str(elf)],check=True,timeout=60,
         env=os.environ|{'ASAN_OPTIONS':'detect_leaks=0:halt_on_error=1'})
 

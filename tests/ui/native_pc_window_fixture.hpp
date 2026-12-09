@@ -6,20 +6,13 @@
 #include <cassert>
 #include <iostream>
 
+#define AT1_FIXTURE_ABORT_MMIO
+#include "../fixtures/ee_ram_only.hpp"
 namespace ps2 {
 std::uint64_t pc_frame=10;
 std::uint64_t frame_count(){return pc_frame;}
 std::uint64_t frames_run(){return pc_frame;}
-std::uint8_t g_ram[kRamSize]{},g_spr[kScratchpadSize]{};
 
-std::uint8_t slow_ld8(std::uint32_t){std::abort();}
-std::uint16_t slow_ld16(std::uint32_t){std::abort();}
-std::uint32_t slow_ld32(std::uint32_t){std::abort();}
-std::uint64_t slow_ld64(std::uint32_t){std::abort();}
-void slow_st8(std::uint32_t,std::uint8_t){std::abort();}
-void slow_st16(std::uint32_t,std::uint16_t){std::abort();}
-void slow_st32(std::uint32_t,std::uint32_t){std::abort();}
-void slow_st64(std::uint32_t,std::uint64_t){std::abort();}
 }
 
 namespace {
@@ -61,7 +54,7 @@ struct Fixture {
         binding.owner_bytes=1600;binding.wrapper_return_offset=24;binding.wrapper_caller=0x1230;
         binding.global_pointer=0x30000;binding.native_list_caller=0x4560;
         binding.fade=0x31000;binding.pc_origin_x=179;
-        binding.selected_offset=1100;binding.input=0x32000;
+        binding.selected_offset=1100;binding.rows_offset=1102;binding.input=0x32000;
         binding.update_caller=0xabcd;binding.update_continuation=0xdef0;
         // Distinct source-type descriptors for the retail widget routes. The
         // right arrow shares the texture, but keeps its mirrored widget type.
@@ -88,12 +81,7 @@ struct Fixture {
         page::write<std::uint8_t>(binding.fade,128);
         host.available=true;host.widescreen=wide;host.section=ps2::at1_system_menu::Section::display;
         host.width=320;host.height=240; // draft settings must never size the live UI
-        page::host_publish(host);page::create_child(header,binding);
-        page::decorate_child_chrome(header,binding,host,0,false);
-        const auto captions=at1::pc_settings::build(host,0);
-        page::string(header,0,at1::pc_settings::heading(host));
-        for(unsigned i=0;i<captions.rows.size();++i) page::string(header,i+1,captions.rows[i]);
-        page::string(header,page::help_index,captions.note);
+        page::host_publish(host);page::create_child(header,binding);decorate();
         cpu.budget=1000;cpu.r[16].d[0]=list;cpu.r[19].d[0]=context;cpu.r[29].d[0]=sp;
         cpu.r[28].d[0]=binding.global_pointer;
         cpu.r[18].sd[0]=(1728+179)*16;cpu.r[17].sd[0]=(1824+52)*16;
@@ -105,7 +93,13 @@ struct Fixture {
         desktop_input::pointer_bridge().publish_environment({true,true,host.widescreen,d.revision,
             d.client_width,d.client_height,d.drawable_width,d.drawable_height});
     }
+    void decorate() {
+        ps2::Cpu preparation{};preparation.r[17].d[0]=owner;preparation.r[29].d[0]=owner-32;
+        preparation.r[31].d[0]=binding.prepare_continuation;preparation.r[28].d[0]=binding.global_pointer;
+        page::decorate_page(preparation,binding);
+    }
     void draw() {
+        decorate();
         const auto before=calls;
         assert(page::draw_native_list(cpu,binding)==2&&calls==before+1);
     }

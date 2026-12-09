@@ -1,5 +1,6 @@
 // Production dense font provider consumes completed native source values.
 // Parent frames are explicit fixtures; actual AOT execution has its own oracle.
+#include "../retail_ee_ram.hpp"
 #include "ps2/generated.hpp"
 #include "ps2/memory.hpp"
 #include "ps2/mmi.hpp"
@@ -13,17 +14,7 @@
 #include <stdexcept>
 #include <unordered_map>
 #include <vector>
-namespace ps2 {
-std::uint8_t g_ram[kRamSize]{}, g_spr[kScratchpadSize]{};
-std::uint8_t slow_ld8(std::uint32_t) { throw std::runtime_error("MMIO"); }
-std::uint16_t slow_ld16(std::uint32_t) { throw std::runtime_error("MMIO"); }
-std::uint32_t slow_ld32(std::uint32_t) { throw std::runtime_error("MMIO"); }
-std::uint64_t slow_ld64(std::uint32_t) { throw std::runtime_error("MMIO"); }
-void slow_st8(std::uint32_t, std::uint8_t) { throw std::runtime_error("MMIO"); }
-void slow_st16(std::uint32_t, std::uint16_t) { throw std::runtime_error("MMIO"); }
-void slow_st32(std::uint32_t, std::uint32_t) { throw std::runtime_error("MMIO"); }
-void slow_st64(std::uint32_t, std::uint64_t) { throw std::runtime_error("MMIO"); }
-}
+#include "../fixtures/ee_ram_only.hpp"
 #include "caption_source_binding.hpp"
 namespace {
 using namespace ps2;
@@ -59,7 +50,7 @@ const CaptionImage &caption_image(const screen_source::Draw &draw,unsigned width
 bool sink(at1::native_ui::Canvas canvas) {
     check(at1::native_ui::valid(canvas),"dense canvas bounds");
     if(canvas.caption) {
-        for(auto pixel:canvas.caption->pixels)canvas.rgba.push_back(at1::native_ui::tint_pixel(pixel,canvas.tint));
+        for(auto pixel:canvas.caption->blocks)canvas.rgba.push_back(at1::native_ui::tint_pixel(pixel,canvas.tint));
         canvas.caption.reset();
         canvas.tint=at1::native_ui::neutral_tint;
     }
@@ -405,8 +396,7 @@ void extra_captions(bool enabled) {
 int main(int argc,char **argv) {
     try {
         check(argc==3,"ELF/mode required");
-        std::ifstream f(argv[1],std::ios::binary); std::vector<std::uint8_t> elf((std::istreambuf_iterator<char>(f)),{});
-        check(elf.size()>4096,"ELF missing"); std::memcpy(ps2::g_ram+0x100000,elf.data()+4096,elf.size()-4096);
+        fixture::load_retail_ram(argv[1]);
         source_memory_revision::replace_ram(g_ram);
         at1_tim2_transfer::submit=upload_caption;
         at1::native_ui::install(sink,nullptr); // no GDI/System/font callback at all

@@ -1,9 +1,9 @@
 """Actual nested confirmation draw/input/consumer with production coordinator."""
 from pathlib import Path
-from items_kernel_sources import ITEMS_KERNEL_INCLUDES, ITEMS_KERNEL_SOURCES, controlled_geometry
+from items_kernel_sources import ITEMS_KERNEL_INCLUDES, ITEMS_KERNEL_SOURCES, controlled_geometry, selector_fixture
 import os,shlex,tempfile,subprocess
 import test_items_confirmation as source
-import test_native_items_pointer as old
+import items_list_sources as old
 ROOT=Path(__file__).resolve().parents[1]
 def main():
  prefix,endpoints,bodies=source.source_parts();prefix=prefix[prefix.index('using namespace ps2;'):]
@@ -17,12 +17,12 @@ def main():
  bodies=bodies.replace('set32(c.r[15],fixture_operand);','set32(c.r[15],ps2::at1_desktop_pointer::session().selector_pressed(c,std::span<std::uint8_t>(g_ram,kRamSize),ld32(0xadea30)));')
  cancel_read='    set32(c.r[15], ld32((c.r[15].w[0] - 5584u)));\n    c.r[15].d[0] = c.r[15].d[0] & 16384ull;'
  assert bodies.count(cancel_read)==1
- bodies=bodies.replace(cancel_read,cancel_read.replace('ld32((c.r[15].w[0] - 5584u))','ps2::at1_desktop_pointer::session().selector_cancel_pressed(c,std::span<std::uint8_t>(g_ram,kRamSize),ld32(0xadea30))'))
+ bodies=bodies.replace(cancel_read,cancel_read.replace('ld32((c.r[15].w[0] - 5584u))','ps2::at1_desktop_pointer::session().selector_pressed(c,std::span<std::uint8_t>(g_ram,kRamSize),ld32(0xadea30),true)'))
  endpoints='void input_native(Cpu&,unsigned,unsigned);\n'+endpoints.replace('void unit_0007(Cpu &c,unsigned e,unsigned d) {','void unit_0007(Cpu &c,unsigned e,unsigned d) {if(e==135){input_native(c,0,d);return;}')
  endpoints=endpoints.replace('void unit_000F(Cpu&c,unsigned e,unsigned d){','void unit_000F(Cpu&c,unsigned e,unsigned d){if(e==289||e==245){set32(c.r[2],0);c.pc=c.r[31].w[0];return;}')
  endpoints+='\nunsigned effects=0,effect_item=0;void unit_0086(Cpu&c,unsigned e,unsigned){check(e==305,"confirmation effect endpoint");++effects;effect_item=c.r[4].w[0];check(c.r[5].sd[0]==-1,"original consume quantity");c.pc=c.r[31].w[0];}\n'
  endpoints+='\nvoid confirm_input(Cpu&,unsigned,unsigned);void unit_006F(Cpu&c,unsigned e,unsigned d){check(e==274,"confirmation input endpoint");confirm_input(c,0,d);}\n'
- f=(ROOT/'tests/items_confirmation_kernel_fixture.cpp').read_text().split('// ORIGINAL FIXTURE HERE');support=f[1].split('int main(')[0]
+ f=selector_fixture('confirmation');support=f[1].split('int main(')[0]
  end='''
 void prepare(int selected){
  setup_confirmation(selected);const auto W=R+28224;
@@ -59,7 +59,7 @@ int main(int argc,char**argv){try{
 }catch(const std::exception&e){std::cerr<<e.what()<<'\\n';return 1;}}
 '''
  with tempfile.TemporaryDirectory() as d:
-  d=Path(d);p=d/'confirmation.cpp';p.write_text(controlled_geometry('#include "desktop_pointer.hpp"\n#include "at1_desktop_pointer.hpp"\n#include AT1_KERNEL_CPP\n#include "ps2/generated.hpp"\n#include <fstream>\n#include <iostream>\n#include <cstring>\n#include <vector>\n#include <thread>\n'+f[0]+prefix+endpoints+bodies+support+end));exe=d/'confirm'
+  d=Path(d);p=d/'confirmation.cpp';p.write_text(controlled_geometry('#include "desktop_pointer.hpp"\n#include "input/desktop/coordinator.hpp"\n#include AT1_KERNEL_CPP\n#include "ps2/generated.hpp"\n#include <fstream>\n#include <iostream>\n#include <cstring>\n#include <vector>\n#include <thread>\n'+f[0]+prefix+endpoints+bodies+support+end));exe=d/'confirm'
 
   subprocess.run([*shlex.split(os.environ.get('CXX','g++ -mavx2')),'-std=c++20','-O0','-g','-Wno-attributes','-ffunction-sections','-fdata-sections','-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie','-pthread',*ITEMS_KERNEL_INCLUDES,'-DAT1_KERNEL_CPP="'+str(ROOT/'upstream/runtime/runtime/src/kernel.cpp')+'"',str(p),*ITEMS_KERNEL_SOURCES,'-Wl,--gc-sections','-o',str(exe)],check=True,timeout=180)
   subprocess.run([str(exe),os.environ['AT1_ELF']],check=True,timeout=30)

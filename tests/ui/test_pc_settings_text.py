@@ -9,6 +9,7 @@ def test_editable_pc_settings_text(tmp_path):
     source = tmp_path / "test.cpp"
     source.write_text(r'''
 #include "at1_system_menu.hpp"
+#include "at1_pc_settings_model.hpp"
 #include "at1_player_settings.hpp"
 #include "quickmenu.hpp"
 #include <cassert>
@@ -22,10 +23,10 @@ namespace pc = at1::pc_settings;
 namespace text = at1::pc_settings_text;
 namespace ui = at1::native_ui;
 
-void expect(unsigned index, std::string_view source, std::u32string_view expected,
+void expect(unsigned index, const pc::Page &page, std::u32string_view expected,
             const text::Catalog *catalog = nullptr) {
     std::u32string out;
-    assert(pc::russian_line(index, source, out, catalog));
+    assert(pc::russian_line(index, page, out, catalog));
     assert(out == expected);
 }
 
@@ -54,26 +55,39 @@ int main(int argc, char **argv) {
         "soundtrack.original = Sound: too many letters to fit{pending}\n"
         "soundtrack.installed = Music: active{pending}\n");
     assert(catalog && !catalog->empty());
-    expect(0, "PC SETTINGS", U"PC Lab", &*catalog);
-    expect(9, "> PC settings", U"> PC Lab", &*catalog);
-    expect(1, "> Resolution: 1920 x 1080", U"> Экран: 1080 by 1920", &*catalog);
-    expect(2, "  Render: 75% (upscale) *", U"  Render: 75% *", &*catalog);
-    expect(2, "  Render: 75% (upscale)", U"  Render: 75%", &*catalog);
-    expect(2, "> Render: 100% (output)", U"> Масштаб рендера: 100%", &*catalog);
-    expect(1, "  Cursor size: 150%", U"  Размер курсора: 150%", &*catalog);
-    expect(8, "Revert in 7 s: keep / cancel", U"7s left", &*catalog);
-    expect(8, "Saved. Restart to apply.", U"First: value", &*catalog);
-    expect(6, "> Save for restart", U"> Save {next}", &*catalog);
-    expect(6, "> Keep / save changes", U"> Сохранить изменения", &*catalog);
-    expect(4, "  Output (restart): Named", U"  Выход (рестарт): выбранный", &*catalog);
-    expect(4, "  Output (restart): Default", U"  Выход (рестарт): системный", &*catalog);
-    expect(5, "  Soundtrack: Original", U"  Музыка: оригинальная", &*catalog);
-    expect(5, "  Soundtrack: Installed *", U"  Music: active *", &*catalog);
-    expect(8, "An unrelated host status", U"An unrelated host status", &*catalog);
-    expect(8, "Waiting for host...", U"Ожидание ответа...", &*catalog);
-    auto view = pc::View{};
-    view.width = 1920; view.height = 1080; view.section=ps2::at1_system_menu::Section::display;
-    assert(pc::build(view, 0).rows[0] == "> Resolution: 1920 x 1080");
+    using Section=ps2::at1_system_menu::Section;
+    using Code=at1::settings::StatusCode;
+    pc::View view;
+    expect(0, pc::build(view,0), U"PC Lab", &*catalog);
+    expect(9, pc::build(view,6,false,true), U"  PC Lab", &*catalog);
+    view.width=1920;view.height=1080;view.section=Section::display;
+    expect(1, pc::build(view,0), U"> Экран: 1080 by 1920", &*catalog);
+    view.render_percent=75;
+    expect(3, pc::build(view,0), U"  Render: 75%", &*catalog);
+    view.render_percent=100;
+    expect(3, pc::build(view,2), U"> Масштаб рендера: 100%", &*catalog);
+    view.section=Section::game;view.cursor=150;
+    expect(3, pc::build(view,0), U"  Размер курсора: 150%", &*catalog);
+    view.note=Code::preview;view.preview_seconds=7;
+    expect(8, pc::build(view,0), U"7s left", &*catalog);
+    view.note=Code::saved_restart;
+    expect(8, pc::build(view,0), U"First: value", &*catalog);
+    view.section=Section::main;view.save_for_restart=true;
+    expect(5, pc::build(view,4), U"> Save {next}", &*catalog);
+    view.preview=true;
+    expect(5, pc::build(view,4), U"> Сохранить изменения", &*catalog);
+    view={};view.section=Section::audio;view.soundtrack_available=true;view.audio_output_default=false;
+    expect(1, pc::build(view,3), U"  Выход (рестарт): выбранный", &*catalog);
+    view.audio_output_default=true;
+    expect(1, pc::build(view,3), U"  Выход (рестарт): системный", &*catalog);
+    expect(3, pc::build(view,3), U"  Музыка: оригинальная", &*catalog);
+    view.next_installed_soundtrack=view.soundtrack_pending=true;
+    expect(3, pc::build(view,3), U"  Music: active *", &*catalog);
+    view.note={Code::diagnostic,"An unrelated host status"};
+    expect(8, pc::build(view,0), U"An unrelated host status", &*catalog);
+    expect(8, pc::build(view,0,true), U"Ожидание ответа...", &*catalog);
+    view={};view.width=1920;view.height=1080;view.section=Section::display;
+    assert(pc::build(view,0).rows[0]=="> Resolution: 1920 x 1080");
 
     std::ifstream sample(argv[1], std::ios::binary);
     const std::string sample_bytes{std::istreambuf_iterator<char>(sample), {}};
@@ -87,8 +101,10 @@ int main(int argc, char **argv) {
         const auto entry = parse("AT1-PC-SETTINGS-LANG 1\n" + line + "\n");
         assert(entry && !entry->empty());
     }
-    for (const auto &note : pc::note_translations)
-        expect(8, note.source, note.default_text, &*defaults);
+    for (const auto &note : pc::note_translations) {
+        const auto translated=defaults->format(note.key,note.default_text,{},pc::source_line_glyphs,false);
+        assert(translated.value_or(std::u32string(note.default_text))==note.default_text);
+    }
 
 
 }

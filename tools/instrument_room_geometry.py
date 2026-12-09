@@ -2,6 +2,7 @@
 
 import re
 
+from aot_stage import replace_once as replace
 from instrument_scene_units import block, sha
 
 
@@ -96,12 +97,6 @@ def validate(files, image):
             aot, elf = DIGESTS[lo]
             if sha(block(source, lo, hi).encode()) != aot or sha(image.read(lo, hi-lo)) != elf:
                 raise ValueError(f'room geometry source drift at {lo:08X}')
-
-
-def replace(source, old, new):
-    if source.count(old) != 1:
-        raise ValueError(f'room geometry source mismatch at {old[:80]!r}')
-    return source.replace(old, new)
 
 
 def insert(source, pc, line):

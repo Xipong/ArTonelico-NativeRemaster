@@ -7,12 +7,12 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import re
 import shutil
 import subprocess
 import sys
 import unittest
 from retail_test_inputs import private_path
+from aot_slices import dispatch_source, external_stubs, unit_source
 
 P=Path(__file__).resolve().parents[1]
 G=private_path('generated/retail-2f0a3fe2-text-ascii', 'AT1_GENERATED')
@@ -57,9 +57,10 @@ def slices(folder,out):
         '0090':[(0x343bb0,0x343bc0)],'0093':[(0x34c108,0x34c170)],
     }
     parts=['#include "at1_guest_source_ram.hpp"\n#include "at1_room_objects_source.hpp"\n#include "at1_scene_lists.hpp"\n#include "at1_geometry.hpp"\n#include "at1_pack_members.hpp"\n#include "units.hpp"\nnamespace gen {\nusing namespace ps2;\n']
-    refs=set();bindings={};bases={}
+    bindings={};units={}
+    sources={unit:(folder/f'unit_{unit}.cpp').read_text() for unit in ranges}
     for unit,spans in ranges.items():
-        source=(folder/f'unit_{unit}.cpp').read_text();body=''
+        source=sources[unit];body=''
         for lo,hi in spans:
             start=source.index(f'L_{lo:08X}:')
             end=source.index(f'L_{hi:08X}:') if hi else source.index('\n}',start)
@@ -70,22 +71,9 @@ def slices(folder,out):
                 body+=f'\nthrow std::runtime_error("unexecuted slice fallthrough {hi:08X}");\n'
         for pc in (0x100388,0x1003c0,0x103784):
             body=body.replace(f'L_{pc:08X}:\n',f'L_{pc:08X}:\n    witness(c,0x{pc:x});\n')
-        labels=set(re.findall(r'^(L_[0-9A-F]+):',body,re.M))
-        missing=set(re.findall(r'goto (L_[0-9A-F]+);',body))-labels
-        body+=''.join(f'\n{label}: throw std::runtime_error("unexecuted slice edge {label}");\n' for label in sorted(missing))
-        table=re.search(r'const std::uint16_t entries_'+unit+r'\[4096\] = \{.*?\n\};',source,re.S)[0]
-        cases=[(i,l) for i,l in re.findall(r'case (\d+)u: goto (L_[0-9A-F]+);',source) if l in labels]
-        switch=''.join(f'case {i}u: goto {l};\n' for i,l in cases)
-        refs.update(re.findall(r'\bunit_([0-9A-F]{4})\(c,',body))
-        parts +=[table,f'\nvoid unit_{unit}(Cpu &c,std::uint32_t entry,std::uint32_t depth){{\ndispatch_entry:\nswitch(entry){{\n',
-                 switch,f'default:throw std::runtime_error("unexecuted unit_{unit} entry "+std::to_string(entry));\n}}\n',body,'}\n']
-        bases[unit]=int(re.search(r'^L_([0-9A-F]+):',source,re.M)[1],16)&~0x3fff
-    for unit in sorted(refs-ranges.keys()-{'0001'}):
-        parts.append(f'void unit_{unit}(Cpu &,std::uint32_t entry,std::uint32_t){{throw std::runtime_error("unexecuted unit_{unit}:"+std::to_string(entry));}}\n')
-    parts +=['}\nvoid sliced_dispatch(Cpu &c,unsigned depth){switch(c.pc&~0x3fffu){\n']
-    for unit,base in bases.items():
-        parts.append(f'case 0x{base:x}: gen::unit_{unit}(c,gen::entries_{unit}[(c.pc-0x{base:x})>>2],depth);return;\n')
-    parts +=['default:throw std::runtime_error("unexecuted sliced PC "+std::to_string(c.pc));}}\n']
+        units[unit]=unit_source(source,unit,body)
+    parts.extend(units.values())
+    parts += [external_stubs(units,provided={'0001'}),'}\n',dispatch_source(sources)]
     out.write_text(''.join(parts))
     return bindings
 

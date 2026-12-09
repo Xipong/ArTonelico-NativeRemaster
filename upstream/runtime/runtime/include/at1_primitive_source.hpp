@@ -2,7 +2,8 @@
 #include "at1_actor_projection.hpp"
 #include "at1_effect_graph_cut.hpp"
 
-#include "at1_art_trace.hpp"
+#include "ps2/cpu.hpp"
+#include "ps2/memory.hpp"
 #include "at1_battle_pointer.hpp"
 #include "at1_font_source.hpp"
 #include "at1_texture_labels.hpp"
@@ -207,7 +208,6 @@ inline void projected_hse(Cpu &c,HseShape shape) {
     const bool complete=publish_projected(c,draw,emit);
     const unsigned triangles=rectangle ? (complete ? 3u : 0u) : unsigned(emit[2])|(unsigned(emit[3])<<1);
     if(triangles)at1_battle_pointer::observe_body_draw({stack,sprite,part->offset,draw.count,triangles,projected->pick_points(),alpha});
-    if(complete)at1_art_trace::write(c,draw,draw.frame);
     set32(c.r[14],at1_actor_projection::ordinal(c));c.budget-=rectangle?78:94;
 }
 } // namespace ps2::at1_primitive_source

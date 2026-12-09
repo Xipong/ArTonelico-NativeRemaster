@@ -1,3 +1,4 @@
+#include "qmap_oracle.hpp"
 #include "at1_scene_camera.hpp"
 #include <cassert>
 #include <cstring>
@@ -128,23 +129,15 @@ int main() {
     assert(!std::signbit(cameras.get(a,a,.5f)->view[0][1]));
     assert(std::signbit(cameras.get(signed_zero,signed_zero,.5f)->view[0][1]));
 
-    Qmap q{};
+    qmap_oracle::Qmap q{};
     q.version=qmap_version; q.kind=qmap_quad;
     q.anchor={0,0,40,1};
     q.billboard=rotation(1,0);
     q.local={Vector{-2,-2,0,1},Vector{2,-2,0,1},Vector{-2,2,0,1},Vector{2,2,0,1}};
     q.camera=make();
-    auto next=q;next.camera=make(1,8,2);
-    const auto envelope=camera::qmap_envelope(q,next);
-    assert(envelope && envelope->flat_depth);
-    auto deformed=next;deformed.local[2][2]=1;
-    assert(!camera::qmap_envelope(q,deformed));
-    auto cut=next;++cut.camera.generation;
-    assert(!camera::qmap_envelope(q,cut));
-
     // World instances retain their local mesh while both camera and object
     // move. A 180-degree turn must retain scale at the interior sample.
-    next=q;
+    auto next=q;
     next.anchor={12,8,60,1};
     next.billboard=rotation(2,180);
     for (unsigned column=0;column<3;++column) {
@@ -153,37 +146,37 @@ int main() {
             next.billboard[column][row]*=float(2*(column+1));
         }
     }
-    const auto source_a=camera::evaluate_instance(q,next,0);
-    const auto source_b=camera::evaluate_instance(q,next,1);
+    const auto source_a=qmap_oracle::evaluate_instance(q,next,0);
+    const auto source_b=qmap_oracle::evaluate_instance(q,next,1);
     assert(source_a && *source_a==q && source_b && *source_b==next);
-    const auto instance=camera::evaluate_instance(q,next,.5);
+    const auto instance=qmap_oracle::evaluate_instance(q,next,.5);
     assert(instance && instance->local==q.local && (instance->anchor==Vector{6,4,50,1}));
     auto signed_left=q, signed_right=next;
     signed_left.anchor[0]=signed_right.anchor[0]=-0.f;
-    const auto signed_anchor=camera::evaluate_instance(signed_left,signed_right,.5);
+    const auto signed_anchor=qmap_oracle::evaluate_instance(signed_left,signed_right,.5);
     assert(signed_anchor && std::signbit(signed_anchor->anchor[0]) &&
            signed_anchor->anchor[1]==4.f && signed_anchor->anchor[2]==50.f);
-    const auto batch_first=camera::evaluate_instance(q,next,.5,&cameras);
+    const auto batch_first=qmap_oracle::evaluate_instance(q,next,.5,&cameras);
     auto neighbour=next;
     neighbour.anchor[0]+=16.f;
-    const auto batch_second=camera::evaluate_instance(q,neighbour,.5,&cameras);
+    const auto batch_second=qmap_oracle::evaluate_instance(q,neighbour,.5,&cameras);
     assert(batch_first==instance && batch_second && batch_second->camera==batch_first->camera &&
            batch_second->anchor[0]==batch_first->anchor[0]+8.f);
     auto expected_rotation=rotation(2,90);
     for (unsigned column=0;column<3;++column) for (unsigned row=0;row<3;++row)
         assert(near(instance->billboard[column][row],expected_rotation[column][row]*1.5f*float(column+1)));
     for (auto *p:{&q,&next}) for (auto &v:p->billboard[0]) v=-v;
-    const auto reflected=camera::evaluate_instance(q,next,.5);
+    const auto reflected=qmap_oracle::evaluate_instance(q,next,.5);
     assert(reflected && near(reflected->billboard[0][1],-1.5f));
     auto reflection_cut=next;
     for (auto &v:reflection_cut.billboard[0]) v=-v;
-    assert(!camera::evaluate_instance(q,reflection_cut,.5));
+    assert(!qmap_oracle::evaluate_instance(q,reflection_cut,.5));
     auto mesh_cut=next;mesh_cut.local[0][0]+=1;
-    assert(!camera::evaluate_instance(q,mesh_cut,.5));
+    assert(!qmap_oracle::evaluate_instance(q,mesh_cut,.5));
     auto camera_cut=next;++camera_cut.camera.generation;
-    assert(!camera::evaluate_instance(q,camera_cut,.5));
+    assert(!qmap_oracle::evaluate_instance(q,camera_cut,.5));
     auto shear_cut=next;shear_cut.billboard[1][0]+=1;
-    assert(!camera::evaluate_instance(q,shear_cut,.5));
+    assert(!qmap_oracle::evaluate_instance(q,shear_cut,.5));
     const Matrix transform_a{q.billboard[0],q.billboard[1],q.billboard[2],q.anchor};
     const Matrix transform_b{next.billboard[0],next.billboard[1],next.billboard[2],next.anchor};
     const auto transform_mid=camera::evaluate_transform(transform_a,transform_b,.5);
@@ -202,5 +195,4 @@ int main() {
     }
     const auto halfway=camera::evaluate(q.camera,next.camera,.5f);
     assert(halfway && transform(halfway->view,q.anchor)[2]<0);
-    assert(!camera::qmap_envelope(q,next));
 }

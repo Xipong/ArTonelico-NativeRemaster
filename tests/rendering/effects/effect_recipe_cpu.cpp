@@ -300,7 +300,6 @@ static void retail_test(const char *elf, [[maybe_unused]] const char *artifacts)
     std::memcpy(g_ram+start,res.bytes.data(),res.bytes.size());
     st8(table,3); st32(table+4,start+12); st32(table+12,table+32); st32(table+16,parts);
     for (unsigned i=0;i<3;++i) { st8(table+32+i,1); st32(parts+4*i,start+48+28*i); }
-    gen::typed=true;
 #if defined(AT1_RECIPE_WAVE_FAMILY) || defined(AT1_RECIPE_PLAIN)
     namespace binding=at1_effect_recipe_binding;
     namespace assets=at1_native_effect_assets;

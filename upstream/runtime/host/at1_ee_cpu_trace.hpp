@@ -1,33 +1,12 @@
 #pragma once
 
-#include <charconv>
+#include "../runtime/include/ps2/source_frame_range.hpp"
 #include <cstdint>
-#include <string_view>
 
 namespace at1::ee_cpu_trace {
 // Inclusive *upcoming source* IDs, not scene IDs. For source N sample
 // after the callback for N-1 returns, and stop before the callback for N.
-struct Range {
-    static constexpr std::uint64_t max_width = 8;
-    std::uint64_t first{}, last{};
-    explicit operator bool() const { return first != 0; }
-    bool includes(std::uint64_t source) const { return first && first <= source && source <= last; }
-};
-
-inline Range parse(std::string_view value) {
-    const auto colon = value.find(':');
-    const auto number = [](std::string_view s, std::uint64_t &n) {
-        if (s.empty()) return false;
-        const auto end = s.data() + s.size();
-        const auto parsed = std::from_chars(s.data(), end, n);
-        return parsed.ec == std::errc{} && parsed.ptr == end;
-    };
-    Range r;
-    if (colon == value.npos || !number(value.substr(0, colon), r.first) ||
-        !number(value.substr(colon + 1), r.last) || r.first < 2 ||
-        r.last < r.first || r.last - r.first >= Range::max_width) return {};
-    return r;
-}
+using Range = ps2::diagnostics::SourceFrameRange<8, 2>;
 } // namespace at1::ee_cpu_trace
 
 #ifdef _WIN32

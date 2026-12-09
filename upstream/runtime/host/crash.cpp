@@ -1026,16 +1026,34 @@ void on_signal(int sig, siginfo_t *info, void *context) {
     end_with(sig);
 }
 
-// Every named thread gets a second stack for the handler, so a stack overflow can still be reported.
+// Keep each owned alternate signal stack alive until its thread exits.
 void thread_hook() {
     stack_t current{};
-    if (sigaltstack(nullptr, &current) == 0 && !(current.ss_flags & SS_DISABLE)) return;  // already has one
-    constexpr std::size_t kSize = 256 * 1024;
-    void *memory = mmap(nullptr, kSize, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    if (memory == MAP_FAILED) return;
+    if (sigaltstack(nullptr, &current) == 0 && !(current.ss_flags & SS_DISABLE)) return;
+    constexpr std::size_t stack_size = 256 * 1024;
+    struct AlternateStack {
+        void *memory = nullptr;
+        ~AlternateStack() {
+            if (!memory) return;
+            stack_t registered{};
+            if (sigaltstack(nullptr, &registered) != 0) return;
+            if (registered.ss_sp == memory) {
+                stack_t disable{};
+                disable.ss_flags = SS_DISABLE;
+                if (sigaltstack(&disable, nullptr) != 0) return;
+            }
+            munmap(memory, stack_size);
+        }
+    };
+    thread_local AlternateStack owner;
+    if (!owner.memory) {
+        void *memory = mmap(nullptr, stack_size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (memory == MAP_FAILED) return;
+        owner.memory = memory;
+    }
     stack_t stack{};
-    stack.ss_sp = memory;
-    stack.ss_size = kSize;
+    stack.ss_sp = owner.memory;
+    stack.ss_size = stack_size;
     sigaltstack(&stack, nullptr);
 }
 
@@ -1052,9 +1070,12 @@ void install(After after) {
 #ifdef _WIN32
     s.ask = CreateEventW(nullptr, FALSE, FALSE, nullptr);
     s.done = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-    if (s.ask && s.done) {
-        if (const HANDLE h = CreateThread(nullptr, 512 * 1024, helper, nullptr, 0, nullptr)) CloseHandle(h);
-        else s.ask = nullptr;
+    const HANDLE reporter = s.ask && s.done ? CreateThread(nullptr, 512 * 1024, helper, nullptr, 0, nullptr) : nullptr;
+    if (reporter) CloseHandle(reporter);
+    else {
+        if (s.ask) CloseHandle(s.ask);
+        if (s.done) CloseHandle(s.done);
+        s.ask = s.done = nullptr;
     }
     SetUnhandledExceptionFilter(on_exception);
     std::signal(SIGABRT, on_abort);

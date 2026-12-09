@@ -8,13 +8,10 @@
 #include <iostream>
 using namespace ps2;
 using namespace hdtest;
+#include "fixtures/ee_ram_only.hpp"
 namespace ps2 {
 Cpu g_cpu{};
-std::uint8_t g_ram[kRamSize]{},g_spr[kScratchpadSize]{};
-#define SLOW(T,N) T slow_ld##N(std::uint32_t){throw std::runtime_error("slow read");} void slow_st##N(std::uint32_t,T){throw std::runtime_error("slow write");}
-SLOW(std::uint8_t,8) SLOW(std::uint16_t,16) SLOW(std::uint32_t,32) SLOW(std::uint64_t,64)
-void slow_ld128(std::uint32_t,Reg128&){throw std::runtime_error("slow128");}
-void slow_st128(std::uint32_t,const Reg128&){throw std::runtime_error("slow128");}
+
 bool preempt(Cpu&){throw std::runtime_error("unexpected preempt");}
 void breakpoint(Cpu&,std::uint32_t){throw std::runtime_error("unexpected breakpoint");}
 }

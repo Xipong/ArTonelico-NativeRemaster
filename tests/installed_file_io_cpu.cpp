@@ -1,5 +1,6 @@
 // Production component mount, IOP reboot, and EE/IOP file-descriptor transport.
 #include "game_data_boot.hpp"
+#include "at1_game_data_layout.hpp"
 #include "iop/sif.cpp"
 #include "ps2/disc.hpp"
 #include "ps2/state.hpp"
@@ -31,9 +32,75 @@ template<class Fn> void rejects(Fn operation) {
     assert(threw);
 }
 
+void remount_catalog(const fs::path &first, const fs::path &second) {
+    ps2::at1::data::Layout catalog;
+    std::string why;
+    assert(catalog.open(first / "disc.at1layout", why) && ps2::host::open_game_data(first));
+    const auto old_info = disc::find("cdrom0:\\slps_256.04;1");
+    const auto direct_info = catalog.find("SLPS_256.04");
+    assert(old_info && direct_info && old_info->sector == direct_info->sector &&
+           old_info->size == direct_info->size && old_info->component == direct_info->component &&
+           old_info->mount && !direct_info->mount);
+    const auto held = disc::open_native_file("SLPS_256.04");
+    const auto direct_held = catalog.open_component(direct_info->component - 1);
+    const int fd = io::open("cdrom0:SLPS_256.04", 1);
+    assert(fd >= 3 && io::seek(fd, 7, 0) == 7);
+    ps2::state::Writer saved;
+    io::state(saved);
+    const auto old_bytes = reference(first / "boot.elf", 32, 7);
+    assert(disc::find("MODULES/FIXTURE.IRX"));
+
+    assert(catalog.open(second / "disc.at1layout", why) && ps2::host::open_game_data(second));
+    const auto current = disc::find("SLPS_256.04");
+    const auto direct = catalog.find("cdrom0:\\SLPS_256.04;1");
+    assert(current && direct && current->sector == direct->sector && current->size == direct->size &&
+           current->component == direct->component && current->mount != old_info->mount &&
+           current->sector != old_info->sector && current->component != old_info->component);
+    assert(!disc::find("MODULES/FIXTURE.IRX") && !catalog.find("MODULES/FIXTURE.IRX"));
+    assert(!disc::component_declared_sha256(*old_info));
+    assert(disc::component_declared_sha256(*current) == catalog.component_declared_sha256(direct->component - 1));
+    std::uint32_t mode{}, size{};
+    const auto replacement = disc::find("MODULES/SECOND.IRX");
+    assert(replacement && replacement->sector == 1 &&
+           io::stat("cdrom0:MODULES/SECOND.IRX", mode, size) && mode == 0x17 && size == replacement->size);
+
+    std::array<std::uint8_t, 32> bytes{};
+    rejects([&] { io::read(fd, bytes.data(), bytes.size()); });
+    assert(io::seek(fd, 0, 1) == 7);
+    held.read(7, bytes.data(), bytes.size());
+    assert(std::ranges::equal(bytes, old_bytes));
+    direct_held.read(7, bytes.data(), bytes.size());
+    assert(std::ranges::equal(bytes, old_bytes));
+    const auto new_bytes = reference(second / "boot.elf", bytes.size(), 7);
+    assert(new_bytes != old_bytes);
+    const auto new_source = disc::open_native_file("SLPS_256.04");
+    disc::read_native_file(new_source, 7, bytes.data(), bytes.size());
+    assert(std::ranges::equal(bytes, new_bytes));
+
+    // Restoring a saved descriptor resolves its stable guest name against the
+    // current catalogue, even when its physical ordinal and sector changed.
+    ps2::state::Reader restore(saved.out.data(), saved.out.size());
+    io::state(restore);
+    assert(io::read(fd, bytes.data(), bytes.size()) == static_cast<int>(bytes.size()));
+    assert(std::ranges::equal(bytes, new_bytes) && io::close(fd) == 0);
+
+    assert(!ps2::host::open_game_data(second / "missing"));
+    assert(!disc::is_open() && !disc::find("SLPS_256.04") && !disc::find("MODULES/SECOND.IRX"));
+    rejects([&] { disc::read_native_file(new_source, 7, bytes.data(), bytes.size()); });
+    new_source.read(7, bytes.data(), bytes.size());
+    assert(std::ranges::equal(bytes, new_bytes));
+    assert(!catalog.open(second / "missing.at1layout", why));
+    assert(!catalog.component_count() && !catalog.find("SLPS_256.04"));
+}
+
 int main(int argc, char **argv) {
-    assert(argc == 3);
+    assert(argc == 3 || argc == 4);
     const auto root = fs::path(argv[1]);
+    if (argc == 4) {
+        assert(std::string_view(argv[2]) == "remount");
+        remount_catalog(root, argv[3]);
+        return 0;
+    }
     const bool retail = std::string_view(argv[2]) == "retail";
     assert(ps2::host::open_game_data(root));
     for (const auto invalid : {"host0:MODULES/FIXTURE.IRX", "cdrom0:/../MODULES/FIXTURE.IRX", "cdrom0:MODULES/FIXTURE.IRX;2",
@@ -41,7 +108,6 @@ int main(int argc, char **argv) {
         assert(!disc::find(invalid));
 
     ps2::sif::read_reboot_image("cdrom0:\\modules/IOPRP300.IMG;1");
-    assert(ps2::sif::g_fileio_async);
     assert(std::string_view(ps2::sif::g_loadfile_version, 4) == (retail ? "3000" : "3123"));
 
     const auto stream = [&](const char *guest, const char *host) {
@@ -74,14 +140,14 @@ int main(int argc, char **argv) {
         io::state(reader);
         assert(io::read(fd, out.data(), out.size()) == 7);
         assert(std::ranges::equal(std::span(out).first(7), reference(part, 7, size - 7)));
-        rejects([&] { disc::read_native_file(*file, size - 1, out.data(), 2); });
+        rejects([&] { disc::read_native_file(disc::open_native_file(guest), size - 1, out.data(), 2); });
         assert(io::close(fd) == 0);
     };
     if (!retail) stream("Cdrom0:\\modules/fixture.irx;1", "system/MODULES/FIXTURE.IRX");
     if (!retail) stream("cdrom0:/sound/stream/fixture.afs", "audio/STREAM/FIXTURE.AFS");
     stream("cdrom0:\\vpack\\V0000.AFS;1", "audio/voice/V0000.AFS");
 
-    const auto module = *disc::find("SLPS_256.04");
+    const auto module = disc::open_native_file("SLPS_256.04");
     if (retail) {
         assert(!disc::find("RPK.BIN") && !disc::find("SOUND/STREAM/STREAM.AFS"));
         const auto member = disc::named_resource("fpack/map.fp", 64u << 20);
@@ -113,10 +179,29 @@ int main(int argc, char **argv) {
         // Physical truncation after mount cannot zero-fill or publish a
         // partial archive read. The old descriptor and position stay put.
         const int fd = io::open("cdrom0:MODULES/FIXTURE.IRX", 1);
-        fs::resize_file(root / "system/MODULES/FIXTURE.IRX", 8);
+        const auto path = root / "system/MODULES/FIXTURE.IRX";
+        const auto intact = reference(path, fs::file_size(path));
+        fs::resize_file(path, 8);
         rejects([&] { io::read_to(fd, 64, [](auto, auto *, auto) { assert(false); }); });
         assert(io::seek(fd, 0, 1) == 0 && io::close(fd) == 0);
+        std::ofstream restore(path, std::ios::binary | std::ios::trunc);
+        restore.write(reinterpret_cast<const char *>(intact.data()), intact.size());
+        assert(restore);
     }
+    const int held_fd = io::open("cdrom0:SLPS_256.04", 1);
+    assert(held_fd >= 3);
+    const auto first = reference(root / "boot.elf", 8);
     disc::close();
     rejects([&] { disc::read_native_file(module, 0, nullptr, 0); });
+    rejects([&] { io::read_to(held_fd, 8, [](auto, auto *, auto) { assert(false); }); });
+    assert(io::seek(held_fd, 0, 1) == 0);
+    // Worker reads retain their exact file. Publication still needs the old
+    // generation and cannot be revived by opening the same installation again.
+    std::array<std::uint8_t, 8> kept{};
+    module.read(0, kept.data(), kept.size());
+    assert(std::ranges::equal(kept, first));
+    assert(ps2::host::open_game_data(root));
+    rejects([&] { io::read(held_fd, kept.data(), kept.size()); });
+    assert(io::seek(held_fd, 0, 1) == 0 && io::close(held_fd) == 0);
+    disc::close();
 }

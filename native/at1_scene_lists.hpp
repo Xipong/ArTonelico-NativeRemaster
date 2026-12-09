@@ -72,9 +72,6 @@ inline void model_camera_args(Cpu &c) {
     c.f[14]=ld32(0xa7ec08);
     c.f[15]=ld32(0xa77af0);
 }
-inline void transform_preloaded(Cpu &c) {
-    field_camera::project_column<16,5,true>(c.vu0,c.vu0.vf[4]);
-}
 inline std::shared_ptr<const scene_source::WorldGeometry> floor_geometry(unsigned record) {
     if(!field_camera::span(record,352))return {};
     return at1_geometry::world_resources.get(record+16,321,
@@ -170,7 +167,7 @@ inline scene_source::WorldDraw floor_draw(const Cpu &c,unsigned record) {
     draw.source.version=scene_source::qmap_version;draw.source.kind=scene_source::qmap_quad;
     std::memcpy(&draw.source.camera,ram_access_range(c.r[29].w[0]+64,sizeof draw.source.camera),sizeof draw.source.camera);
     std::memcpy(draw.model.data(),ram_access_range(c.r[29].w[0],sizeof draw.model),sizeof draw.model);
-    draw.frame=draw.source.camera.sample;draw.source.anchor={0,0,0,1};
+    draw.frame=draw.source.camera.sample;draw.anchor={0,0,0,1};
     draw.space=scene_source::WorldSpace::world;draw.tint=0;
     draw.floor_plane_count=ld32(c.r[29].w[0]+304);
     if (draw.floor_plane_count>draw.floor_planes.size()) throw std::runtime_error("Invalid saved floor clipping planes");
@@ -1012,11 +1009,11 @@ struct FieldPoseValue {
     bool matches(const scene_source::WorldDraw &prior) const noexcept {
         return space==prior.space &&
             !std::memcmp(model.data(),prior.model.data(),sizeof model) &&
-            !std::memcmp(anchor.data(),prior.source.anchor.data(),sizeof anchor) &&
-            !std::memcmp(billboard.data(),prior.source.billboard.data(),sizeof billboard);
+            !std::memcmp(anchor.data(),prior.anchor.data(),sizeof anchor) &&
+            !std::memcmp(billboard.data(),prior.billboard.data(),sizeof billboard);
     }
     void apply(scene_source::WorldDraw &draw) const noexcept {
-        draw.space=space;draw.model=model;draw.source.anchor=anchor;draw.source.billboard=billboard;
+        draw.space=space;draw.model=model;draw.anchor=anchor;draw.billboard=billboard;
     }
 };
 inline bool field_surface(int slot) noexcept {return slot>=2 && slot<=4;}

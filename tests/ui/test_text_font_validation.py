@@ -10,6 +10,8 @@ import tempfile
 import unittest
 
 PROJECT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(PROJECT / 'tests'))
+from native_ui_text_build import ui_text_sources
 
 
 class TextFontValidationTests(unittest.TestCase):
@@ -24,7 +26,7 @@ class TextFontValidationTests(unittest.TestCase):
         subprocess.run([cxx, '-std=c++20', '-O2', '-g0', '-ffunction-sections', '-fdata-sections',
                         '-I', str(PROJECT/'native'),
                         '-I', str(PROJECT/'upstream/runtime/runtime/include'),
-                        str(PROJECT/'tests/ui/text_font_validation_cpu.cpp'),
+                        str(PROJECT/'tests/ui/text_font_validation_cpu.cpp'), *ui_text_sources(PROJECT),
                         str(PROJECT/'native/at1_story_controls.cpp'),
                         str(PROJECT/'native/at1_font_raster.cpp'),
                         '-Wl,--gc-sections', '-o', str(cls.exe)], check=True, timeout=180)

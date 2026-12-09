@@ -1,4 +1,5 @@
 #pragma once
+#include "at1_source_witness.hpp"
 
 #include "at1_surface_source.hpp"
 #include "at1_texture_manager.hpp"
@@ -6,7 +7,6 @@
 #include "ps2/fpu.hpp"
 #include "ps2/memory.hpp"
 #include "ps2/vu.hpp"
-#include "source_memory_revision.hpp"
 #include <algorithm>
 #include <bit>
 
@@ -19,22 +19,15 @@ using Values=scene_source::WorldMaterialValues;
 inline void require(bool valid,const char *why) {if(!valid)throw std::runtime_error(why);}
 inline bool span(unsigned address,unsigned size) {return address>=0x100000 && size<=kRamSize && address<=kRamSize-size;}
 inline void authenticate() {
-    constexpr auto proof=source_memory_revision::Proof::capture_surface;
-    constexpr std::array<std::array<unsigned,3>,5> code{{
-        {0x182cb8,0x1044,0xd3b881be},{0x30616c,0xe28,0xb911ee5d},
-        {0x33d6e0,0x2f0,0x547a48b1},{0x10d288,0x12c,0xaa57f488},{0x109fac,0xb8,0x7cae4f23}}};
-    static_assert([=] {
-        for(const auto &s:code)if(!source_memory_revision::covers_code(proof,s[0],s[1]))return false;
-        return true;
-    }());
-    static source_memory_revision::CachedCheck check;
-    require(check.matches(source_memory_revision::revision(ram_identity(),proof),[&] {
-        for(const auto &[first,bytes,expected]:code) {
-            unsigned hash=ram_source_hash(first,bytes);
-            if(hash!=expected)return false;
-        }
-        return true;
-    }),"Native capture source changed");
+    static constexpr source_witness::Hash witnesses[]{
+        {0x182cb8, 0x1044, 0xd3b881be},
+        {0x30616c, 0xe28, 0xb911ee5d},
+        {0x33d6e0, 0x2f0, 0x547a48b1},
+        {0x10d288, 0x12c, 0xaa57f488},
+        {0x109fac, 0xb8, 0x7cae4f23},
+    };
+    if (!source_witness::matches<source_witness::Proof::capture_surface, witnesses>())
+        throw std::runtime_error("Native capture source changed");
 }
 inline unsigned address(unsigned at) {
     require(!(at&3u) && span(at,68),"Native capture object exceeds RAM");return at;

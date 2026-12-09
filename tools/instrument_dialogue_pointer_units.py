@@ -9,12 +9,10 @@ lifetimes. Parent owns boot binding, modal arbitration and actual presentation.
 from __future__ import annotations
 import argparse
 import json
+import re
 from pathlib import Path
-import shutil
-import struct
-from instrument_fastboot_units import plain_path, read_inputs, sha
+from aot_stage import AotProducer, ELF_SHA256, file_hashes, plain_path, retail_elf_binding, sha
 
-ELF_SHA256 = '2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15'
 UNIT_SHA256 = {
     'unit_000F.cpp': '1906c1a609a5072574c26a225e2b30d93f13a4026809f4ebe65bd25c52229e85',
     'unit_0010.cpp': '1e8d3164c7e3be462823609f080ad5c6e70ba72e552fd7f4049e8a383d5407b7',
@@ -49,17 +47,8 @@ RECEIPT = 'at1-dialogue-pointer-instrumentation.json'
 
 
 def elf_binding(path):
-    data = plain_path(path).read_bytes()
-    if len(data) != 9974324 or sha(data) != ELF_SHA256:
-        raise ValueError('unsupported actual ELF SHA-256/size')
-    phoff = struct.unpack_from('<I', data, 28)[0]
-    if struct.unpack_from('<6I', data, phoff) != (1, 0x1000, 0x100000, 0x100000, 9938616, 12745834):
-        raise ValueError('ELF PT_LOAD drift')
-    for pc, word in WORDS.items():
-        if struct.unpack_from('<I', data, pc-0xff000)[0] != word:
-            raise ValueError(f'original instruction drift {pc:08x}')
-    return {'sha256': sha(data), 'size': len(data),
-            'words': {f'{pc:08X}': f'{w:08X}' for pc, w in WORDS.items()}}
+    return retail_elf_binding(plain_path(path).read_bytes(), WORDS, mapping_error='ELF PT_LOAD drift',
+                              opcode_error='original instruction drift {:08x}')
 
 
 TEXT_INCLUDE = '#include "at1_text_overlay.hpp"\n'
@@ -134,20 +123,29 @@ def transform_unit(name, text):
     return INCLUDE+text
 
 
-def instrument(folder, output, elf):
-    folder, output = plain_path(folder), plain_path(output)
-    if output.exists() or output.resolve().is_relative_to(folder.resolve()) or folder.resolve().is_relative_to(output.resolve()):
-        raise ValueError('fresh non-overlapping output required')
-    files = read_inputs(folder)
-    if RECEIPT in files or any(b'at1_dialogue_pointer' in b for n,b in files.items() if n.endswith('.cpp')):
+def predecessor(name, current):
+    """Recover the text stage only when the complete dialogue transform replays."""
+    raw = current.removeprefix(INCLUDE)
+    raw = raw.replace(f'    set32(c.r[15], {NAMESPACE}.pressed_read(c, {RAM}, ld32((c.r[15].w[0] - 5584u))));\n', READ)
+    raw = re.sub(r'^    '+re.escape(NAMESPACE)+r'\.(?:before_draw|after_draw|finish_balloon|native_lifetime)\([^;\n]+\);\n', '', raw, flags=re.M)
+    raw = re.sub(re.escape(NAMESPACE)+r'\.native_lifetime\([^;]+; ', '', raw)
+    if transform_unit(name, raw) != current:
+        raise ValueError('exact composed dialogue body drift: '+name)
+    return raw
+
+
+def transform(stage, elf):
+    files = stage.inputs
+    if any(b'at1_dialogue_pointer' in b for n,b in files.items() if n.endswith('.cpp')):
         raise ValueError('already dialogue-instrumented')
     binding = elf_binding(elf)
     changed = {n: transform_unit(n, files[n].decode()).encode() for n in UNIT_SHA256}
     transformed = dict(files, **changed)
     project = Path(__file__).resolve().parents[1]
+    before = file_hashes(files)
     receipt = {'format': 'at1-dialogue-pointer-output-v2', 'elf': binding,
-               'input': {n: sha(b) for n,b in files.items()},
-               'output': {n: sha(b) for n,b in transformed.items()},
+               'input': before,
+               'output': stage.output_hashes(transformed, before),
                'hooks': ['PRE 001401E0', 'PRE 001401EC (original draw returned)', 'READ 0013EBCC',
                          'PRE 0013E4C0 pool reset', 'PRE 0013EFF8 message birth/reuse']+
                         [f'PRE STORE {pc:08X} message retire' for pc,*_ in LIFETIME],
@@ -155,21 +153,10 @@ def instrument(folder, output, elf):
                'module': {n: sha((project/'native'/n).read_bytes()) for n in
                           ('at1_dialogue_pointer.hpp', 'at1_dialogue_pointer.cpp',
                            'at1_guest_source_ram.hpp', 'at1_source_ram_view.hpp')}}
-    if files != read_inputs(folder):
-        raise ValueError('generated input changed during copy')
-    output.parent.mkdir(parents=True, exist_ok=True)
-    output.mkdir()
-    try:
-        for name, data in transformed.items():
-            with (output/name).open('xb') as stream:
-                stream.write(data)
-        with (output/RECEIPT).open('x') as stream:
-            json.dump(receipt, stream, indent=2)
-            stream.write('\n')
-    except BaseException:
-        shutil.rmtree(output)
-        raise
-    return receipt
+    return stage.publish(transformed, receipt)
+
+
+instrument = AotProducer(RECEIPT, transform)
 
 
 if __name__ == '__main__':

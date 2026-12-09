@@ -29,7 +29,7 @@ class ReplayJournal {
     // Each record contains raw bytes followed by an optional checkpoint.
     class PipeTail {
         struct Segment {
-            std::unique_ptr<std::FILE,int(*)(std::FILE*)> file{PayloadSpool::open_segment(),std::fclose};
+            std::unique_ptr<std::FILE,int(*)(std::FILE*)> file{payload::open_segment(),std::fclose};
             std::uint64_t unread{};
             bool consumed{};
             Segment() {

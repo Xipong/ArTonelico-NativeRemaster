@@ -1,21 +1,12 @@
 // Actual UI observer; controlled glyph metrics and ready immutable publication.
 #include "../../native/at1_text_overlay.cpp"
-#include "../../native/at1_ui_text.cpp"
+#include "../native_ui_text_fixture.hpp"
 #ifdef CAPTION_AOT
 #include "units.hpp"
 #endif
 #include <iostream>
 
-namespace ps2 {
-std::uint8_t g_ram[kRamSize]{},g_spr[kScratchpadSize]{};
-std::uint8_t slow_ld8(std::uint32_t){throw std::runtime_error("MMIO load");}
-std::uint16_t slow_ld16(std::uint32_t){throw std::runtime_error("MMIO load");}
-std::uint32_t slow_ld32(std::uint32_t){throw std::runtime_error("MMIO load");}
-std::uint64_t slow_ld64(std::uint32_t){throw std::runtime_error("MMIO load");}
-void slow_st8(std::uint32_t,std::uint8_t){throw std::runtime_error("MMIO store");}
-void slow_st16(std::uint32_t,std::uint16_t){throw std::runtime_error("MMIO store");}
-void slow_st32(std::uint32_t,std::uint32_t){throw std::runtime_error("MMIO store");}
-}
+#include "../fixtures/ee_ram_only.hpp"
 namespace ps2::kernel {
 bool allocate_text_blob(Cpu&,std::uint32_t,std::uint32_t,std::span<const TextProtectedSpan>,std::uint32_t&,std::string&) {
     throw std::runtime_error("unexpected allocation");
@@ -68,21 +59,6 @@ Cpu pass(unsigned part,unsigned alpha,bool same_owner=true,unsigned box=width) {
     return c;
 }
 
-std::pair<unsigned,unsigned> glyph_span(Cpu &c, bool localized) {
-    const auto count=localized?ui::state.targets.front().ordinary.size():8u;
-    const unsigned w=ld16(object+22);
-    const unsigned left=ld32(object+8)-unsigned(count)*w/2;
-    unsigned right=left+w;
-    if(localized) {
-        for(std::size_t i=0;i+1<count;++i) {
-            st32(sp+36,translated+unsigned(2*i));st16(sp+60,100);
-            c.r[16].w[0]=sp;c.r[17].w[0]=object;c.r[15].w[0]=w;
-            ui::observe(c,0x1321d4);right+=c.r[15].w[0];
-        }
-    } else right=left+unsigned(count)*w;
-    return {left,right};
-}
-
 void finish(Cpu &c,unsigned x) {
     c.r[29].w[0]=sp-2160;c.r[16].w[0]=object;ui::observe(c,0x1324fc);
     check(ld32(object)==source && ld32(object+8)==x && ld16(object+22)==cell && ui::state.scopes.empty(),
@@ -91,8 +67,6 @@ void finish(Cpu &c,unsigned x) {
 
 #ifdef CAPTION_AOT
 namespace ps2 {
-void slow_ld128(std::uint32_t,Reg128&){throw std::runtime_error("MMIO load");}
-void slow_st64(std::uint32_t,std::uint64_t){throw std::runtime_error("MMIO store");}
 bool preempt(Cpu &){throw std::runtime_error("unexecuted scheduler boundary");}
 void breakpoint(Cpu &,std::uint32_t pc){throw std::runtime_error("AOT breakpoint "+std::to_string(pc));}
 void dispatch(Cpu &c, unsigned, unsigned){throw std::runtime_error("unexpected indirect dispatch "+std::to_string(c.pc));}

@@ -2,16 +2,15 @@
 
 This final-stage module uses named native source owners. No register index,
 packet envelope, output cursor or capacity-flush branch survives translation.
-Uncalled generic SDK authors are removed after the complete ELF caller census.
+The whole-image identity binds the retired generic SDK authors.
 """
 from __future__ import annotations
 
+from aot_stage import require_retail_elf as validate_elf
+from aot_stage import retired_labels, source_block as block
 import hashlib
-import re
-import struct
 
 OWNER = 'unit_0003.cpp'
-ELF_SHA256 = '2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15'
 # start, end, native owner (None = retired author), complete AOT SHA256.
 SPANS = (
     (0x10de48, 0x10ded4, None, 'dfe5d8eb8e990a79a242242186dc114bc0aff84b754ac61c5e3cc37fd6cb0edd'),
@@ -36,57 +35,6 @@ SPANS = (
 DATA = ((0x94b1e0, 0x94b2e0),)
 # The image/glyph/movie owners already removed five cache invalidations; the
 # source backdrop stage removes the last three. No callable no-op survives.
-RETIRED_BARRIER_CALLERS = (0x10cd30, 0x10cea8, 0x1319a8, 0x131a30,
-                           0x1346f4, 0x134754, 0x134854, 0x14d51c)
-
-
-def block(text, first, last):
-    start, end = f'L_{first:08X}:\n', f'L_{last:08X}:\n'
-    if text.count(start) != 1 or text.count(end) != 1 or text.index(start) >= text.index(end):
-        raise ValueError('native screen material source boundaries changed')
-    return text[text.index(start):text.index(end)]
-
-
-def validate_elf(elf):
-    if len(elf) != 9974324 or hashlib.sha256(elf).hexdigest() != ELF_SHA256:
-        raise ValueError('native screen material requires the pinned retail ELF')
-    # No J/JAL or literal source pointer reaches an obsolete generic author.
-    # Both instruction and data sections participate; aliases cannot retain
-    # another SDK route. The runtime has no interpreter fallback at its labels.
-    dead = {first for first, _, owner, _ in SPANS if owner is None and first != 0x10de48}
-    jumps = {(opcode << 26) | (first >> 2) for first in dead for opcode in (2, 3)}
-    pointers = {first | alias for first in dead for alias in (0, 0x20000000, 0x30000000, 0x80000000, 0xa0000000)}
-    for (value,) in struct.iter_unpack('<I', elf[:len(elf)//4*4]):
-        if value in jumps or value in pointers:
-            raise ValueError('retired screen SDK author acquired a caller')
-    callers = []
-    constants = {}
-    for offset, (word,) in enumerate(struct.iter_unpack('<I', elf[0x1000:0x1000+0x2df560])):
-        pc = 0x100000+offset*4
-        op, rs, rt = word >> 26, (word >> 21) & 31, (word >> 16) & 31
-        if op in (2, 3) and 0x10de48 <= (word & 0x3ffffff)*4 < 0x10ded4:
-            if (word & 0x3ffffff)*4 != 0x10de48:
-                raise ValueError('retired texture barrier acquired an interior caller')
-            callers.append(pc)
-        value = None
-        if op == 15:
-            constants[rt] = (word & 65535) << 16
-        elif op in (9, 25, 13) and rs in constants:
-            low = word & 65535
-            value = (constants[rs] | low) if op == 13 else (constants[rs]+(low if low < 32768 else low-65536)) & 0xffffffff
-            constants[rt] = value
-        elif op not in (2, 3, 4, 5, 6, 7, 40, 41, 43, 44, 45, 46, 47, 55, 63):
-            constants.pop((word >> 11) & 31 if op == 0 else rt, None)
-        if value is not None and 0x10de48 <= value & 0x1fffffff < 0x10ded4:
-            raise ValueError('retired texture barrier acquired an indirect caller')
-        if op in (2, 3, 4, 5, 6, 7) or (op == 0 and word & 63 in (8, 9)):
-            constants.clear()
-    if tuple(callers) != RETIRED_BARRIER_CALLERS:
-        raise ValueError('retired texture barrier source caller set changed')
-    for first, last in ((0x3e6d30, 0x8fbc68), (0x8fc100, 0xa76a30), (0xa76b80, 0xa7a6b8)):
-        for (word,) in struct.iter_unpack('<I', elf[first-0xff000:last-0xff000]):
-            if 0x10de48 <= word & 0x1fffffff < 0x10ded4:
-                raise ValueError('retired texture barrier acquired a data pointer')
 
 
 def validate(text, elf):
@@ -119,11 +67,9 @@ def instrument_unit(name, text, elf):
     validate(text, elf)
     for first, last, owner, _ in SPANS:
         old = block(text, first, last)
-        labels = re.findall(r'^(L_[0-9A-F]{8}):$', old, re.M)
-        replacement = labels[0]+':\n'
+        replacement = f'L_{first:08X}:\n'
         if owner is not None:
             replacement += f'    ps2::screen_material_source::{owner}(c,at1_screen_material_binding);\n    return;\n'
-        replacement += ''.join(label+':\n' for label in labels[1:])
-        replacement += '    ps2::screen_material_source::retired_continuation();\n'
+        replacement += retired_labels(old, {first}, 'ps2::screen_material_source::retired_continuation();', always=True)
         text = text.replace(old, replacement, 1)
     return prefix(elf)+text

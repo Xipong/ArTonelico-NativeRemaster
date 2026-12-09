@@ -9,17 +9,16 @@ from __future__ import annotations
 import argparse
 from contextlib import contextmanager
 import hashlib
-import io
 import json
 import os
 from pathlib import Path
 import re
-import secrets
-import shutil
 import stat
 from typing import NamedTuple
 
-from asset_filesystem import directory_fd, parent_fd, regular_at, rename_new, sync_directory, write_new
+from asset_filesystem import (directory_fd, new_file_at, parent_fd, regular_at,
+                              staged_directory, sync_directory, synced_output, write_new,
+                              portable_name, portable_tree, file_stamp)
 from at1_iso_root import BOOT_PROGRAM, ELF_SHA256, ISO_BYTES, ISO_SHA256, SOURCE_INDEX_SHA256, SECTOR, read_exact
 import install_rpk_assets as rpk
 import install_stream_audio as streams
@@ -35,8 +34,6 @@ MAX_DIRECTORY_BYTES = 16 << 20
 MAX_CNF = 64 << 10
 MAX_ELF = 64 << 20
 CHUNK = 1 << 20
-_SEGMENT = re.compile(r'[A-Za-z0-9_][A-Za-z0-9_.-]*\Z', re.ASCII)
-_DEVICE = re.compile(r'(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])\Z')
 _SHA = re.compile(r'[0-9a-f]{64}\Z')
 _DECIMAL = re.compile(r'(?:0|[1-9][0-9]{0,10})\Z')
 
@@ -45,16 +42,6 @@ class Extent(NamedTuple):
     offset: int
     size: int
     path: str
-
-
-def _portable_name(name):
-    return (0 < len(name) <= 255 and _SEGMENT.fullmatch(name) and not name.endswith('.')
-            and not _DEVICE.fullmatch(name.split('.')[0].upper()))
-
-
-def _portable_path(path):
-    parts = path.split('/', MAX_DEPTH + 2)
-    return len(parts) <= MAX_DEPTH + 2 and all(_portable_name(name) for name in parts)
 
 
 def _both(data, offset, width):
@@ -153,7 +140,7 @@ def _disc_plan(read, logical):
                         raise ValueError('unsupported ISO9660 file name/version')
                     name = name[:-2]
                 folded = name.lower()
-                if not _portable_name(name) or folded in names:
+                if not portable_name(name) or folded in names:
                     raise ValueError('unsafe, duplicate or case-colliding ISO9660 name')
                 names.add(folded)
                 if len(occupied) >= MAX_ROWS:
@@ -202,32 +189,8 @@ def _disc_plan(read, logical):
         cursor = row.offset + row.size
     if len(extents) > MAX_ROWS:
         raise ValueError('too many component extents')
-    _tree(row.path for row in extents)
+    portable_tree((row.path for row in extents), MAX_DEPTH + 2)
     return extents
-
-
-def _tree(paths):
-    """Expected directory trie, refusing Windows aliases at every depth."""
-    root = {}
-    for path in paths:
-        if not _portable_path(path):
-            raise ValueError('unsafe component path')
-        node = root
-        parts = path.split('/')
-        for i, part in enumerate(parts):
-            key = part.lower()
-            leaf = i == len(parts) - 1
-            if key not in node:
-                node[key] = (part, None if leaf else {})
-            elif leaf or node[key][0] != part or node[key][1] is None:
-                raise ValueError('case-colliding or aliasing component path')
-            if not leaf:
-                node = node[key][1]
-    return root
-
-
-def _stamp(st):
-    return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
 
 
 @contextmanager
@@ -235,12 +198,12 @@ def _source(path):
     parent, name = parent_fd(path)
     try:
         with regular_at(parent, name) as stream:
-            state = _stamp(os.fstat(stream.fileno()))
+            state = file_stamp(os.fstat(stream.fileno()))
             size = state[2]
 
             def unchanged():
-                if (state != _stamp(os.fstat(stream.fileno())) or
-                        state != _stamp(os.stat(name, dir_fd=parent, follow_symlinks=False))):
+                if (state != file_stamp(os.fstat(stream.fileno())) or
+                        state != file_stamp(os.stat(name, dir_fd=parent, follow_symlinks=False))):
                     raise ValueError('disc source changed during import')
 
             def bounded(offset, count):
@@ -281,7 +244,7 @@ def _read_layout(raw):
         raise ValueError('invalid component layout line framing/limit')
     header, *lines = raw[:-1].decode('ascii').split('\n')
     if header != FORMAT or not lines or lines[0] != f'{ISO_BYTES}\t{ISO_SHA256}':
-        raise ValueError('invalid component layout retail identity')
+        raise ValueError('component layout identity differs from the pinned retail file catalog')
     extents, inventory = [], []
     cursor = 0
     names = set()
@@ -368,7 +331,7 @@ def _verify_roster(root, tree, unused_sources=()):
         raise ValueError('\n'.join(problems))
 
 
-def _validate(root, generated=None):
+def _validate(root):
     stamps = {}
 
     @contextmanager
@@ -380,16 +343,28 @@ def _validate(root, generated=None):
         except ValueError as e:
             raise ValueError(f'{e}: {path!r}') from e
         with stream:
-            now = _stamp(os.fstat(stream.fileno()))
+            now = file_stamp(os.fstat(stream.fileno()))
             if stamps.setdefault(path, now) != now:
                 raise ValueError(f'component file changed during validation: {path!r}')
             if expected_size is not None and now[2] != expected_size:
                 raise ValueError(f'component file size differs from layout: {path!r} '
                                  f'(bytes: expected {expected_size}, found {now[2]})')
             yield stream, now[2]
-            if _stamp(os.fstat(stream.fileno())) != now:
+            if file_stamp(os.fstat(stream.fileno())) != now:
                 raise ValueError(f'component file changed during validation: {path!r}')
 
+    def roster(paths, tree, retired):
+        _verify_roster(root, tree, retired)
+
+    result = validate_component_payload(file, roster)
+    for path in stamps:
+        with file(path):
+            pass
+    return result
+
+
+def validate_component_payload(file, verify_roster):
+    """Authenticate the retail index, physical files and reconstructed banks."""
     def metadata(path, limit):
         with file(path) as (stream, size):
             if not 0 < size <= limit:
@@ -401,6 +376,9 @@ def _validate(root, generated=None):
     layout, inventory = _read_layout(raw_layout)
     if _hash(raw_layout) != SOURCE_INDEX_SHA256:
         raise ValueError('installed source index differs from the pinned retail file catalog')
+    portable_tree([*(row.path for row in layout), MANIFEST, LAYOUT, 'fonts.at1res'], MAX_DEPTH + 2)
+    if not any(row.path == 'boot.elf' and row.size <= MAX_ELF for row in layout):
+        raise ValueError('missing or oversized boot ELF in layout')
     # The source index authenticates every named file. A gap can contribute
     # the exact tail of a file's final CDVD sector. Aligned gaps have no reader.
     gaps = {row.path for row in layout if row.path.startswith('_disc/') and not row.offset % SECTOR}
@@ -411,6 +389,10 @@ def _validate(root, generated=None):
                           if streams.matches_component(row.path, row.offset, row.size, rec['sha256'])), None)
     rpk_extent = next((row for row, rec in zip(layout, inventory)
                        if rpk.matches_component(row.path, row.offset, row.size, rec['sha256'])), None)
+    if stream_extent is None and any(row.path == streams.COMPONENT_PATH for row in layout):
+        raise ValueError('unsupported STREAM.AFS layout binding')
+    if rpk_extent is None and ELF_SHA256 == rpk.ELF_SHA256:
+        raise ValueError('pinned boot ELF requires split RPK.BIN')
     banks = {}
     if rpk_extent is not None:
         retired.add(f'{rpk.PHYSICAL_PATH}/rpk.layout.bin')  # obsolete import sidecar
@@ -419,21 +401,16 @@ def _validate(root, generated=None):
         sidecar = f'{streams.COMPONENT_PATH}/{streams.COMPAT_FILE}'
         bank = streams.InstalledStream(metadata(sidecar, streams.COMPAT_BYTES))
         banks[stream_extent] = streams.COMPONENT_PATH, bank
-        if generated is not None:
-            catalog = f'{streams.COMPONENT_PATH}/{streams.TRACK_CATALOG}'
-            try:
-                with file(catalog):
-                    pass
-            except FileNotFoundError:
-                # Prior imports contain the authenticated name/size records.
-                # Export them to the new PLAYER without writing to the source.
-                generated[catalog] = bank.catalog
     virtual_paths = {row.path for row in banks}
     paths = [r['path'] for r in inventory if r['path'] not in virtual_paths and r['path'] not in gaps]
-    for prefix, bank in banks.values():
+    for row, (prefix, bank) in banks.items():
+        if any(other.path.casefold() == prefix.casefold() or other.path.casefold().startswith(prefix.casefold() + '/')
+               for other in layout if other != row):
+            raise ValueError('split component and logical paths overlap: ' + prefix)
         paths.extend(f'{prefix}/{name}' for name in bank.files)
-    tree = _tree([*(p for p in paths if not generated or p not in generated), MANIFEST])
-    _verify_roster(root, tree, retired)
+    paths.append(MANIFEST)
+    tree = portable_tree(paths, MAX_DEPTH + 2)
+    verify_roster(paths, tree, retired)
     raw_manifest = metadata(MANIFEST, MAX_MANIFEST)
     try:
         manifest = json.loads(raw_manifest.decode('utf-8'), object_pairs_hook=_unique_object)
@@ -452,10 +429,6 @@ def _validate(root, generated=None):
     @contextmanager
     def open_child(prefix, name, size):
         path = f'{prefix}/{name}'
-        if generated and path in generated:
-            with io.BytesIO(generated[path]) as stream:
-                yield stream
-            return
         with file(path, size) as (stream, _):
             yield stream
 
@@ -479,46 +452,25 @@ def _validate(root, generated=None):
             raise ValueError(f'component SHA-256 differs from index: {row.path}')
         if row.path == 'boot.elf' and actual != ELF_SHA256:
             raise ValueError('unsupported/prototype actual boot ELF')
-    _verify_roster(root, tree, retired)
-    for path in stamps:
-        with file(path):
-            pass
+    verify_roster(paths, tree, retired)
     physical.extend(inventory[len(layout):])
     physical.append(_inventory_row(MANIFEST, len(raw_manifest), _hash(raw_manifest)))
     return {'schema': 2, 'logical_bytes': ISO_BYTES, 'files': physical}
 
 
-def validate_component_data_dir(root: Path, *, generated=None) -> dict:
-    """Verify installed data. An exporter can collect a missing native cue catalog."""
+def validate_component_data_dir(root: Path) -> dict:
+    """Verify the complete installed component directory."""
     fd = directory_fd(root)
     try:
-        start = _stamp(os.fstat(fd))
-        result = _validate(fd, generated)
+        start = file_stamp(os.fstat(fd))
+        result = _validate(fd)
         check = directory_fd(root)
         try:
-            if _stamp(os.fstat(check)) != start:
+            if file_stamp(os.fstat(check)) != start:
                 raise ValueError('component directory changed during validation')
         finally:
             os.close(check)
         return result
-    finally:
-        os.close(fd)
-
-
-def _new_extent(root, path):
-    parts = path.split('/')
-    fd = os.dup(root)
-    try:
-        for part in parts[:-1]:
-            try:
-                os.mkdir(part, 0o700, dir_fd=fd)
-            except FileExistsError:
-                pass
-            sub = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
-            os.close(fd)
-            fd = sub
-        return os.fdopen(os.open(parts[-1], os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
-                               0o600, dir_fd=fd), 'wb')
     finally:
         os.close(fd)
 
@@ -542,27 +494,21 @@ def _write_components(stage, extents, read):
             if boot.size != rpk.ELF_BYTES:
                 raise ValueError('unsupported RPK boot ELF size')
             elf = b''.join(read(boot.offset + at, min(CHUNK, boot.size - at)) for at in range(0, boot.size, CHUNK))
-            @contextmanager
             def emit(name):
-                with _new_extent(stage, f'{rpk.PHYSICAL_PATH}/{name}') as dest:
-                    yield dest
-                    dest.flush()
-                    os.fsync(dest.fileno())
+                return synced_output(stage, f'{rpk.PHYSICAL_PATH}/{name}')
             rpk.plan_original(read_member, elf, emit, logical_hash)
             sha = rpk.ARCHIVE_SHA256
         elif (row.path, row.offset, row.size) == (streams.COMPONENT_PATH, streams.COMPONENT_OFFSET, streams.ARCHIVE_BYTES):
-            streams.unpack(read_member, lambda name: _new_extent(stage, f'{row.path}/{name}'), logical_hash)
+            streams.unpack(read_member, lambda name: new_file_at(stage, f'{row.path}/{name}'), logical_hash)
             sha = streams.ARCHIVE_SHA256
         else:
             digest = hashlib.sha256()
-            with _new_extent(stage, row.path) as stream:
+            with synced_output(stage, row.path) as stream:
                 for cursor in range(0, row.size, CHUNK):
                     data = read_member(cursor, min(CHUNK, row.size-cursor))
                     digest.update(data)
                     logical_hash.update(data)
                     stream.write(data)
-                stream.flush()
-                os.fsync(stream.fileno())
             sha = digest.hexdigest()
         if row.path == 'boot.elf' and sha != ELF_SHA256:
             raise ValueError('unsupported/prototype actual boot ELF')
@@ -594,26 +540,11 @@ def build_component_data(source: Path, destination: Path) -> dict:
             usage = os.fstatvfs(parent)
             if usage.f_bavail * usage.f_frsize < size + MAX_MANIFEST + MAX_INDEX + len(plan) * usage.f_frsize:
                 raise ValueError('insufficient free space for component data')
-            stage = '.at1-components-' + secrets.token_hex(12)
-            os.mkdir(stage, 0o700, dir_fd=parent)
-            published = False
-            try:
-                fd = os.open(stage, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
-                try:
-                    _write_components(fd, plan, read)
-                    result = _validate(fd)
-                    sync_directory(fd, recursive=True)
-                    unchanged()
-                    if _stamp(os.fstat(fd)) != _stamp(os.stat(stage, dir_fd=parent, follow_symlinks=False)):
-                        raise ValueError('staging directory changed before publication')
-                    rename_new(parent, stage, name)
-                    published = True
-                    sync_directory(parent)
-                finally:
-                    os.close(fd)
-            finally:
-                if not published:
-                    shutil.rmtree(stage, dir_fd=parent)
+            with staged_directory(parent, name, '.at1-components-') as stage:
+                _write_components(stage, plan, read)
+                result = _validate(stage)
+                sync_directory(stage, recursive=True)
+                unchanged()
         return result
     finally:
         os.close(parent)

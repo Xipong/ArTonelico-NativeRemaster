@@ -20,7 +20,7 @@ void main() {
     // behind the stored depth fails the D32 comparison before any write.
     result_depth=update_depth ? z : min(z,subpassLoad(live_depth).r);
     gl_FragDepth=float(result_depth)*(1.0/16777216.0);
-    if(raster.pabe_pass==2u) {
+    if(raster.paired_blend==2u) {
         ivec3 old=ivec3(roundEven(subpassLoad(live_color).rgb*255.0));
         ivec3 blended=clamp(old+(((rgba.rgb-old)*rgba.a)>>7),ivec3(0),ivec3(255));
         result_color=vec4(vec3(blended)/255.0,1.0);

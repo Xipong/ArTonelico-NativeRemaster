@@ -1,9 +1,10 @@
+#include "../../fixtures/retail_ee_image.hpp"
+#include "../../fixtures/ee_ram_only.hpp"
 #include "at1_resource_lifecycle_source.hpp"
 #include "ps2/generated.hpp"
 #include <array>
 #include <cstdio>
 #include <cstring>
-#include <fstream>
 #include <string>
 #include <vector>
 
@@ -15,17 +16,6 @@ void check(bool value,const char *why){++checks;if(!value)throw std::runtime_err
 void callee(Cpu &c,unsigned,unsigned){check(!native_mode,"native caller retained a VRAM allocator");++calls;c.pc=c.r[31].w[0];}
 }
 namespace ps2 {
-alignas(16) std::uint8_t g_ram[kRamSize]{},g_spr[kScratchpadSize]{};
-std::uint64_t slow_ld64(unsigned){throw std::runtime_error("unexpected resource MMIO read");}
-std::uint32_t slow_ld32(unsigned a){return slow_ld64(a);}
-std::uint16_t slow_ld16(unsigned a){return slow_ld64(a);}
-std::uint8_t slow_ld8(unsigned a){return slow_ld64(a);}
-void slow_st64(unsigned,std::uint64_t){throw std::runtime_error("unexpected resource MMIO write");}
-void slow_st32(unsigned a,std::uint32_t v){slow_st64(a,v);}
-void slow_st16(unsigned a,std::uint16_t v){slow_st64(a,v);}
-void slow_st8(unsigned a,std::uint8_t v){slow_st64(a,v);}
-void slow_ld128(unsigned,Reg128&){throw std::runtime_error("unexpected resource FIFO read");}
-void slow_st128(unsigned,const Reg128&){throw std::runtime_error("unexpected resource FIFO write");}
 }
 namespace {
 #include "vram_retirement_oracle.inc"
@@ -73,9 +63,7 @@ void guards_case(){
 }
 int main(int argc,char **argv){
     try{
-        check(argc==3,"requires retail ELF and case");std::ifstream input(argv[1],std::ios::binary);
-        check(bool(input),"missing ELF");input.seekg(0x1000);
-        input.read(reinterpret_cast<char*>(PS2_RAM+0x100000),9938616);check(bool(input),"short ELF");
+        check(argc==3,"requires retail ELF and case");ee_fixture::load_retail_payload(argv[1], PS2_RAM);
         source_memory_revision::replace_ram(PS2_RAM);const std::string mode=argv[2];
         if(mode=="callers")caller_case();else if(mode=="retired")retired_case();else if(mode=="guards")guards_case();else throw std::runtime_error("unknown case");
         std::printf("PASS %s: %u scenarios, %u checks\n",mode.c_str(),cases,checks);return 0;

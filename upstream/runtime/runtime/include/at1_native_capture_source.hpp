@@ -1,4 +1,5 @@
 #pragma once
+#include "at1_source_witness.hpp"
 #include "at1_display_source.hpp"
 #include "at1_native_capture.hpp"
 #include "at1_backdrop_source.hpp"
@@ -8,28 +9,15 @@
 
 namespace ps2::at1_native_capture_source {
 using namespace ::at1::backdrop;
-struct CaptureGuard { unsigned address;std::span<const std::uint8_t> bytes; };
-struct CaptureBinding { std::span<const CaptureGuard> guards; };
+using CaptureGuard = source_witness::Guard;
+using CaptureBinding = source_witness::Binding<source_witness::Proof::native_capture>;
 using Capture=::at1::display_resources::CapturedTiles (*)(const ::at1::display_resources::CaptureSpan &);
 inline std::atomic<Capture> capture{};
 using Issue=std::shared_ptr<const ::at1::display_resources::CaptureReceipt> (*)(const ::at1::display_resources::CaptureSpan &);
 inline std::atomic<Issue> issue{};
 
 inline bool capture_source_matches(const CaptureBinding &binding) {
-    static source_memory_revision::CachedCheck check;
-    static const CaptureGuard *identity{};
-    static std::size_t count{};
-    if(identity!=binding.guards.data() || count!=binding.guards.size()) {
-        check={};identity=binding.guards.data();count=binding.guards.size();
-    }
-    return check.matches(source_memory_revision::revision(ram_identity(),source_memory_revision::Proof::native_capture),[&] {
-        if(binding.guards.empty())return false;
-        for(const auto &guard:binding.guards)
-            if(guard.bytes.empty() || !source_memory_revision::covers_code(
-                source_memory_revision::Proof::native_capture,guard.address,guard.bytes.size()) ||
-                std::memcmp(ram_access_range(guard.address,guard.bytes.size()),guard.bytes.data(),guard.bytes.size()))return false;
-        return true;
-    });
+    return binding.matches();
 }
 
 // 1348D0 copies 840 KiB from the current bank into the old bank before

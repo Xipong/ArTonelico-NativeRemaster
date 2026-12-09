@@ -1,11 +1,13 @@
 // Authenticated original retail writer is the geometry/accounting oracle.
 // A synthetic embedded font is a controlled asset boundary, not a visual gate.
+#include "../retail_ee_ram.hpp"
 #include "at1_widescreen.hpp"
 #include "at1_system_menu.hpp"
 #include "at1_text_overlay.hpp"
 #include "at1_primitive_source.hpp"
 #include "at1_ui_screen.hpp"
 #include "at1_texture_labels.hpp"
+#include "at1_battle_materials.hpp"
 #include "at1_font_source.hpp"
 #include "at1_map_captions.hpp"
 #include "at1_result_captions.hpp"
@@ -18,19 +20,13 @@
 #include <source_location>
 #include <stdexcept>
 #include <vector>
+#include "../fixtures/ee_ram_only.hpp"
 namespace ps2 {
-alignas(64) std::uint8_t g_ram[kRamSize]{},g_spr[kScratchpadSize]{};
 
 std::uint64_t frame_count(){return 42;}
 bool preempt(Cpu&){throw std::runtime_error("unexpected caption timeslice");}
 void breakpoint(Cpu&,unsigned){throw std::runtime_error("unexpected caption division breakpoint");}
-#define LOAD(N,T) T slow_ld##N(std::uint32_t){throw std::runtime_error("unexpected slow load");}
-#define STORE(N,T) void slow_st##N(std::uint32_t,T){throw std::runtime_error("unexpected slow store");}
-LOAD(8,std::uint8_t) LOAD(16,std::uint16_t) LOAD(32,std::uint32_t) LOAD(64,std::uint64_t)
-STORE(8,std::uint8_t) STORE(16,std::uint16_t) STORE(32,std::uint32_t) STORE(64,std::uint64_t)
-#undef LOAD
-#undef STORE
-void slow_ld128(std::uint32_t,Reg128&){throw std::runtime_error("unexpected unaligned STQ source");}
+
 }
 const ps2::at1_system_menu::PageBinding at1_system_page_binding{};
 #include "caption_source_aot.inc"
@@ -231,9 +227,7 @@ Cpu prepare_charge(unsigned widget,unsigned caller,unsigned scale) {
 }
 int main(int argc,char **argv)try {
     check(argc==3 || (argc==4 && std::string_view(argv[3])=="menu-panels"));
-    std::ifstream input(argv[1],std::ios::binary);
-    std::vector<std::uint8_t> elf((std::istreambuf_iterator<char>(input)),{});
-    std::memcpy(g_ram+0x100000,elf.data()+4096,elf.size()-4096);
+    fixture::load_retail_ram(argv[1]);
     source_memory_revision::replace_ram(g_ram);std::string error;
     if (!at1_texture_labels::load_catalog(argv[2],at1_texture_label_binding,error))
         throw std::runtime_error(error);
@@ -287,6 +281,48 @@ int main(int argc,char **argv)try {
             }
         }
     }
+    // Exercise the new source-owned material policy through the same actual
+    // retail writer. The catalog supplies selected identity; the independent
+    // HUD fixture separately authenticates complete indexed bytes and CLUTs.
+    namespace battle=at1::battle_materials;
+    auto catalog=std::make_shared<at1::resources::SourceCatalog>();
+    for(const auto &sheet:battle::sheets)
+        catalog->assets.push_back({"source:retail-widget-fixture",std::string(battle::container),
+            std::string(sheet.path)+".lzr",0,0,0,{}});
+    battle::sources.publish(catalog);battle::battle_resource_served=true;
+    std::vector<screen_source::CaptionPaint> selected;
+    unsigned prepared_row=0;
+    for(const unsigned widget:{0x4a39a8u,0x4a2da8u,0x4a2f58u,0x4a3a38u,0x4a2dd8u,0x4a2f88u,0x4a30a8u}) {
+        const unsigned count=widget==0x4a39a8?10:widget==0x4a2da8||widget==0x4a2f58?8:1;
+        for(unsigned index=0;index<count;++index,++prepared_row)for(unsigned opacity:{128u,64u}) {
+            ++cases;const auto initial=prepare(widget,index,opacity);
+            const auto texture=ld16(initial.r[5].w[0]);
+            const auto atlas=texture==790 ? battle::Atlas::commands : texture==786 ? battle::Atlas::headings : battle::Atlas::names;
+            const auto &sheet=battle::sheets[unsigned(atlas)];
+            st64(0xadeae0+unsigned(texture)*320+32,0x2000050000000000ull|(std::uint64_t(sheet.psm)<<20)|
+                (std::uint64_t(sheet.width_bits)<<26)|(std::uint64_t(sheet.height_bits)<<30));
+            std::memcpy(before.data(),g_ram,kRamSize);auto original=initial;caption_aot::retail(original);
+            std::array<std::uint64_t,10> words;std::memcpy(words.data(),g_spr,sizeof words);
+            std::memcpy(expected.data(),g_ram,kRamSize);std::memcpy(g_ram,before.data(),kRamSize);
+            std::memset(g_spr,0xa5,kScratchpadSize);auto translated=initial;
+            caption_aot::native(translated);
+            check(draws.size()==1 && draws[0].caption && !draws[0].canvas);
+            const auto &draw=draws[0];const auto &paint=*draw.caption;
+            check(draw.count==2 && draw.texture.image.object==0xadeae0+unsigned(texture)*320);
+            check(at1_ui_screen::xyz(draw.vertices[0])==words[6] && at1_ui_screen::xyz(draw.vertices[1])==words[8]);
+            check(at1_ui_screen::uv(draw.vertices[0])==words[5] && at1_ui_screen::uv(draw.vertices[1])==words[7]);
+            check(draw.vertices[0].rgba==std::uint32_t(words[4]) && draw.vertices[1].rgba==draw.vertices[0].rgba);
+            check(paint.image==canvases[prepared_row].caption && paint.original->original_name==std::string(sheet.path)+".lzr");
+            check(std::memcmp(expected.data(),g_ram,context)==0 &&
+                  std::memcmp(expected.data()+context+104,g_ram+context+104,kRamSize-context-104)==0);
+            check(translated.r[29].d[0]==original.r[29].d[0] && translated.pc==original.pc && translated.budget==original.budget);
+            check(std::all_of(g_spr,g_spr+kScratchpadSize,[](auto b){return b==0xa5;}));
+            selected.push_back(paint);
+        }
+    }
+    battle::sources.publish(nullptr);battle::battle_resource_served=false;catalog.reset();
+    check(selected.front().image==canvases.front().caption && selected.front().original &&
+          selected.front().original->original_name.ends_with("AT_RING_MOJI.tm2.lzr"));
     for(bool tight:{false,true}) {
         ++cases;constexpr unsigned widget=0x419760,owner=0x1600100;
         const unsigned opacity=tight?64:128;

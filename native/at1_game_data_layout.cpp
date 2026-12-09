@@ -12,6 +12,7 @@
 #include <array>
 #include <charconv>
 #include <cstring>
+#include <limits>
 #include <map>
 #include <optional>
 #include <stdexcept>
@@ -387,6 +388,35 @@ std::string path_key(std::string_view name) {
     }
 }
 
+// Inverse of tools/build_component_data.py::_component_path. Admission is the
+// only host-to-guest mapping; consumers use the catalogue without rebuilding it.
+std::string guest_name(std::string_view path) {
+    if (path == "boot.elf") return "SLPS_256.04";
+    if (path == "system/SYSTEM.CNF") return "SYSTEM.CNF";
+    for (const auto &[host, guest] : {std::pair{"system/MODULES/", "MODULES/"}, {"movies/", "MOVIE/"},
+                                     {"audio/voice/", "VPACK/"}, {"audio/", "SOUND/"}}) {
+        const std::string_view prefix = host;
+        if (path.starts_with(prefix) && path.size() > prefix.size()) {
+            auto name = guest + std::string(path.substr(prefix.size()));
+            for (char &c : name) if (c >= 'a' && c <= 'z') c -= 'a' - 'A';
+            return name;
+        }
+    }
+    fail("unmapped installed component: " + std::string(path));
+}
+
+std::string installed_key(std::string_view raw) {
+    std::string key(raw);
+    for (char &c : key) if (c >= 'a' && c <= 'z') c -= 'a' - 'A';
+    if (key.starts_with("CDROM0:")) key.erase(0, 7);
+    if (key.ends_with(";1")) key.resize(key.size() - 2);
+    std::replace(key.begin(), key.end(), '\\', '/');
+    key.erase(0, key.find_first_not_of('/'));
+    // Path admission already excludes dot segments, empty pieces, device
+    // names and aliases. Only an exact admitted catalogue key can resolve.
+    return key;
+}
+
 } // namespace
 #endif
 
@@ -399,12 +429,62 @@ struct Layout::State {
         std::array<std::uint8_t,32> declared_sha256{};
         Handle file;
         std::vector<char> last_sector;
-        void read(std::uint64_t at, char *out, std::size_t size) const {
-            if (!file) fail("source address does not name an installed file");
-            read_file(file, at, out, size);
+        void read(std::uint64_t at, char *out, std::size_t bytes) const {
+            if (!file || at > size || bytes > size - at || (bytes && !out))
+                fail("read outside named component");
+            if (bytes) read_file(file, at, out, bytes);
         }
     };
     std::vector<File> files;
+    // Sector order stays in files. Name lookup needs only an ordinal index,
+    // not another set of names, geometry or file owners.
+    std::vector<std::size_t> by_name;
+
+    std::optional<std::size_t> find_component(std::string_view name) const {
+        const auto it = std::lower_bound(by_name.begin(), by_name.end(), name,
+            [&](std::size_t ordinal, std::string_view key) { return files[ordinal].name < key; });
+        if (it != by_name.end() && files[*it].name == name) return *it;
+        return std::nullopt;
+    }
+
+    void index_files() {
+        by_name.reserve(files.size());
+        for (auto &file : files) {
+            constexpr auto max_word = std::numeric_limits<std::uint32_t>::max();
+            if (file.start % sector_bytes || file.start / sector_bytes > max_word || file.size > max_word)
+                fail("invalid installed file geometry: " + file.name);
+            file.name = guest_name(file.name);
+            by_name.push_back(by_name.size());
+        }
+        std::sort(by_name.begin(), by_name.end(),
+            [&](std::size_t a, std::size_t b) { return files[a].name < files[b].name; });
+        // Guest prefixes are disjoint and preserve the relative hierarchy.
+        // The index parser already refused duplicate, case-colliding and
+        // file/directory-aliasing host paths before opening any payload.
+    }
+
+    std::optional<NativeFileInfo> find(std::string_view name) const {
+        if (const auto ordinal = find_component(name)) {
+            const auto &file = files[*ordinal];
+            return NativeFileInfo{static_cast<std::uint32_t>(file.start / sector_bytes),
+                static_cast<std::uint32_t>(file.size), false, *ordinal + 1, 0,
+                retail_index && name.starts_with("MOVIE/") && name.ends_with(".SFD")};
+        }
+        if (retail_index) {
+            // CDVD and IOMAN expose original directory geometry, not host
+            // directory sizes. Only the byte-authenticated index admits it.
+            static constexpr struct { std::string_view name; std::uint32_t sector, bytes; } directories[]{
+                {"MODULES",262,158}, {"MOVIE",265,796}, {"MOVIE/BLST",272,154}, {"MOVIE/CS",270,1140},
+                {"MOVIE/CSL",271,1314}, {"MOVIE/ED",273,282}, {"MOVIE/EFF",268,1176}, {"MOVIE/EVENT",274,1248},
+                {"MOVIE/MBG",269,566}, {"MOVIE/OP",275,652}, {"SOUND",264,200}, {"SOUND/SSE",266,152},
+                {"SOUND/STREAM",267,156}, {"VPACK",263,676}};
+            const auto it = std::lower_bound(std::begin(directories), std::end(directories), name,
+                [](const auto &directory, std::string_view key) { return directory.name < key; });
+            if (it != std::end(directories) && it->name == name)
+                return NativeFileInfo{it->sector, it->bytes, true};
+        }
+        return std::nullopt;
+    }
 
     std::unique_ptr<installed_rpk::Bank<Handle>> named_bank;
     mutable archive_residency::Cache archive{installed_rpk::member_count};
@@ -594,6 +674,7 @@ bool Layout::open(const std::filesystem::path &path, std::string &why) {
             auto file = open_row(i++);
             if (file.file) candidate->files.push_back(std::move(file));
         }
+        candidate->index_files();
         accepted = std::move(candidate);
     } catch (const std::exception &error) {
         why = error.what();
@@ -615,17 +696,23 @@ bool Layout::matches_retail_index() const {
     return state_ && state_->retail_index;
 }
 
-std::vector<Layout::Component> Layout::components() const {
-    std::vector<Component> result;
+std::size_t Layout::component_count() const {
+    const std::shared_lock lock(mutex_);
 #if defined(_WIN32) || defined(__linux__)
-    const auto mount = snapshot();
-    if (mount) {
-        result.reserve(mount->files.size());
-        for (const auto &file : mount->files)
-            result.push_back({file.name, file.start, file.size});
-    }
+    if (state_) return state_->files.size();
 #endif
-    return result;
+    return 0;
+}
+
+std::optional<NativeFileInfo> Layout::find(std::string_view name) const {
+#if defined(_WIN32) || defined(__linux__)
+    const auto key = installed_key(name);
+    const std::shared_lock lock(mutex_);
+    if (state_) return state_->find(key);
+#else
+    (void)name;
+#endif
+    return std::nullopt;
 }
 
 std::optional<std::array<std::uint8_t,32>> Layout::component_declared_sha256(std::size_t ordinal) const {
@@ -684,44 +771,36 @@ Layout::ArchiveLease Layout::archive_resource(ArchiveMember member) const {
     throw std::runtime_error("named RPK member requires the pinned mounted layout");
 }
 
-std::uint32_t Layout::stream_member_size(std::uint32_t ordinal) const {
-    const std::shared_lock lock(mutex_);
-#if defined(_WIN32) || defined(__linux__)
-    return state_ && state_->stream_bank ? state_->stream_bank->member_size(ordinal) : 0;
-#else
-    (void)ordinal;
-    return 0;
-#endif
-}
-
-void Layout::read_stream_member(std::uint32_t ordinal, std::uint64_t offset, void *out, std::size_t size) const {
+NativeFile Layout::open_stream_member(std::uint32_t ordinal) const {
 #if defined(_WIN32) || defined(__linux__)
     const auto mount = snapshot();
-    if (!mount || !mount->stream_bank) fail("stream bank unavailable");
-    mount->stream_bank->read_member(ordinal, offset, out, size);
+    const auto size = mount && mount->stream_bank ? mount->stream_bank->member_size(ordinal) : 0;
+    if (size) {
+        return {0, size, [bank = std::shared_ptr<const installed_stream::Bank<Handle>>(mount, mount->stream_bank.get()), ordinal]
+                (std::uint64_t offset, void *out, std::size_t bytes) {
+            bank->read_member(ordinal, offset, out, bytes);
+        }};
+    }
 #else
     (void)ordinal;
-    (void)offset;
-    (void)out;
-    (void)size;
-    throw std::runtime_error("AT1LAY01 requires Windows or Linux");
 #endif
+    return {};
 }
 
-void Layout::read_component(std::size_t ordinal, std::uint64_t offset, void *out, std::size_t size) {
+NativeFile Layout::open_component(std::size_t ordinal) const {
 #if defined(_WIN32) || defined(__linux__)
     const auto mount = snapshot();
-    if (!mount || ordinal >= mount->files.size()) fail("invalid component ordinal or closed reader");
-    const auto &file = mount->files[ordinal];
-    if (offset > file.size || size > file.size - offset || (size && !out)) fail("read outside named component");
-    if (size) file.read(offset, static_cast<char *>(out), size);
+    if (mount && ordinal < mount->files.size()) {
+        const auto &part = mount->files[ordinal];
+        return {0, part.size, [file = std::shared_ptr<const State::File>(mount, &part)]
+                (std::uint64_t offset, void *out, std::size_t bytes) {
+            file->read(offset, static_cast<char *>(out), bytes);
+        }};
+    }
 #else
     (void)ordinal;
-    (void)offset;
-    (void)out;
-    (void)size;
-    throw std::runtime_error("AT1LAY01 requires Windows or Linux");
 #endif
+    return {};
 }
 
 std::function<void(void *)> Layout::prepare_file_sectors(std::uint32_t sector, std::uint32_t count) const {

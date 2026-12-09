@@ -92,6 +92,8 @@ class NativeResourceManifest(unittest.TestCase):
         fonts = (ROOT / 'game-data/fonts.at1res').read_bytes()
         case('retail-fonts', fonts, cls.profile['default_package'], True, rebind=False)
         base, receipt = cls.two[:2]
+        case('missing-root-ancestry', base, dict(receipt, root_name=''), False)
+        case('invalid-root-ancestry', base, dict(receipt, root_name='../test.fp'), False)
         edited = bytearray(base)
         row = 128 + 224
         size, at = struct.unpack_from('<II', edited, row + 140)
@@ -180,8 +182,8 @@ class NativeResourceManifest(unittest.TestCase):
             strings = ','.join(json.dumps(r[k]) for k in ('elf_sha256', 'blob_sha256', 'pack_sha256'))
             integers = ','.join(str(r[k]) + 'u' for k in ('blob_bytes', 'asset_count', 'root_ordinal',
                                                        'root_sector', 'root_size', 'inner_elf_offset'))
-            rows.append('{%s,%s,{%s,%s},%s}' % (json.dumps(name), json.dumps(name + '.at1res'),
-                                               strings, integers, str(accepted).lower()))
+            rows.append('{%s,%s,{%s,%s,%s},%s}' % (json.dumps(name), json.dumps(name + '.at1res'),
+                                                   strings, integers, json.dumps(r['root_name']), str(accepted).lower()))
         (cls.out / 'resource_manifest_cases.hpp').write_text('static const PackageCase cases[] = {\n' + ',\n'.join(rows) + '\n};\n')
         flags = ['-std=c++20', '-O1', '-g', '-Wall', '-Wextra', '-Werror']
         if os.environ.get('AT1_RESOURCE_SANITIZE') == '1':

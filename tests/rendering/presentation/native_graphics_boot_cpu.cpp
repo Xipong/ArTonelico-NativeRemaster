@@ -1,9 +1,9 @@
+#include "../../fixtures/retail_ee_image.hpp"
 #include "at1_graphics_boot_source.hpp"
 #include "ps2/generated.hpp"
 #include <algorithm>
 #include <array>
 #include <cstdio>
-#include <fstream>
 #include <map>
 #include <string>
 #include <vector>
@@ -209,9 +209,8 @@ void guards() {
 }
 int main(int argc,char **argv) {
     try {
-        check(argc==3,"boot fixture arguments");std::ifstream input(argv[1],std::ios::binary);
-        std::vector<std::uint8_t> elf((std::istreambuf_iterator<char>(input)),{});
-        check(elf.size()==9974324,"retail ELF size");std::memcpy(ps2::g_ram+0x100000,elf.data()+0x1000,9938616);
+        check(argc==3,"boot fixture arguments");
+        ee_fixture::load_retail_payload(argv[1], ps2::g_ram, 9974324);
         ps2::source_memory_revision::replace_ram(ps2::g_ram);const std::string mode=argv[2];
         if(mode=="boot")boot();else if(mode=="frame")frames();else if(mode=="material")material_values();else if(mode=="guards")guards();
         else throw std::runtime_error("unknown boot fixture mode");

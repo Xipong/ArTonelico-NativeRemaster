@@ -7,7 +7,6 @@
 #include "replacement_stream.hpp"
 #include "pcsx2_replacement_key.hpp"
 #include "native_image_binding.hpp"
-#define XXH_INLINE_ALL
 #include "at1_hd_xxhash.h"
 #include <algorithm>
 #include <charconv>
@@ -641,6 +640,39 @@ std::uint64_t tim2_probe(unsigned pixels,Read read) {
     for (unsigned k=0;k<4;++k) key=(key^read(k*(pixels-1)/3))*1099511628211ull;
     return key;
 }
+struct SourcePixels {
+    unsigned psm{},tw{},th{},bits{};
+    std::span<const std::uint8_t> image,clut;
+};
+std::optional<SourcePixels> source_pixels(const at1::resources::SourceAsset &asset) {
+    const auto b=std::span<const std::uint8_t>(asset.tim2);
+    if (asset.asset_id.empty() || b.size()<16 || std::memcmp(b.data(),"TIM2",4) ||
+        (b[4]!=3 && b[4]!=4) || b[5]>1) return {};
+    const auto short_at=[&](std::size_t p) { return std::uint32_t(b[p])|(std::uint32_t(b[p+1])<<8); };
+    const std::size_t at=b[5]?128u:16u;
+    if (short_at(6)!=1 || at>b.size() || b.size()-at<48) return {};
+    const auto total=u32(b,at), clut=u32(b,at+4), image=u32(b,at+8);
+    const auto header=short_at(at+12), colors=short_at(at+14);
+    if (header<48 || total>b.size()-at || total!=std::uint64_t(header)+image+clut) return {};
+    const auto tex0=std::uint64_t(u32(b,at+24))|(std::uint64_t(u32(b,at+28))<<32);
+    const unsigned original=(tex0>>20)&63, psm=tim2_psm_class(original);
+    const unsigned tw=(tex0>>26)&15, th=(tex0>>30)&15;
+    // Indexed source assets must be canonical T4/T8, irrespective of
+    // the request's native lanes. CT16(S) keeps its existing alias.
+    if ((psm!=0 && psm!=1 && psm!=2 && psm!=0x13 && psm!=0x14) ||
+        ((psm==0x13 || psm==0x14) && original!=psm) || tw>10 || th>10) return {};
+    const unsigned width=1u<<tw,height=1u<<th;
+    const unsigned bits=psm==0x14?4u:psm==0x13?8u:psm==2?16u:psm==1?24u:32u;
+    const unsigned count=psm==0x14?16u:psm==0x13?256u:0u;
+    if (b[at+16]!=0 || b[at+17]!=1 || b[at+19]!=(psm==0x14?4u:psm==0x13?5u:psm==2?1u:psm==1?2u:3u) ||
+        short_at(at+20)!=width || short_at(at+22)!=height ||
+        !image || image!=std::uint64_t(width)*height*bits/8 ||
+        (count ? b[at+18]!=3 || colors!=count || clut!=count*4 || ((tex0>>51)&0x3ff)!=0 :
+                 clut!=0 || colors!=0)) return {};
+    const auto pixels=b.subspan(at+header,image);
+    return SourcePixels{psm,tw,th,bits,pixels,b.subspan(at+header+image,clut)};
+}
+
 }
 void Consumer::bind_sources(std::shared_ptr<const at1::resources::SourceCatalog> catalog) {
     if (source_catalog_==catalog) return;
@@ -650,35 +682,12 @@ void Consumer::bind_sources(std::shared_ptr<const at1::resources::SourceCatalog>
     if (!source_catalog_) return;
     try {
         for (const auto &asset:source_catalog_->assets) {
-            const auto b=std::span<const std::uint8_t>(asset.tim2);
-            if (asset.asset_id.empty() || b.size()<16 || std::memcmp(b.data(),"TIM2",4) ||
-                (b[4]!=3 && b[4]!=4) || b[5]>1) continue;
-            const auto short_at=[&](std::size_t p) { return std::uint32_t(b[p])|(std::uint32_t(b[p+1])<<8); };
-            const std::size_t at=b[5]?128u:16u;
-            if (short_at(6)!=1 || at>b.size() || b.size()-at<48) continue;
-            const auto total=u32(b,at), clut=u32(b,at+4), image=u32(b,at+8);
-            const auto header=short_at(at+12), colors=short_at(at+14);
-            if (header<48 || total>b.size()-at || total!=std::uint64_t(header)+image+clut) continue;
-            const auto tex0=std::uint64_t(u32(b,at+24))|(std::uint64_t(u32(b,at+28))<<32);
-            const unsigned original=(tex0>>20)&63, psm=tim2_psm_class(original);
-            const unsigned tw=(tex0>>26)&15, th=(tex0>>30)&15;
-            // Indexed source assets must be canonical T4/T8, irrespective of
-            // the request's native lanes. CT16(S) keeps its existing alias.
-            if ((psm!=0 && psm!=1 && psm!=2 && psm!=0x13 && psm!=0x14) ||
-                ((psm==0x13 || psm==0x14) && original!=psm) || tw>10 || th>10) continue;
-            const unsigned width=1u<<tw,height=1u<<th;
-            const unsigned bits=psm==0x14?4u:psm==0x13?8u:psm==2?16u:psm==1?24u:32u;
-            const unsigned count=psm==0x14?16u:psm==0x13?256u:0u;
-            if (b[at+16]!=0 || b[at+17]!=1 || b[at+19]!=(psm==0x14?4u:psm==0x13?5u:psm==2?1u:psm==1?2u:3u) ||
-                short_at(at+20)!=width || short_at(at+22)!=height ||
-                !image || image!=std::uint64_t(width)*height*bits/8 ||
-                (count ? b[at+18]!=3 || colors!=count || clut!=count*4 || ((tex0>>51)&0x3ff)!=0 :
-                         clut!=0 || colors!=0)) continue;
-            const auto pixels=b.subspan(at+header,image);
-            const auto probe=tim2_probe(width*height,
+            const auto parsed=source_pixels(asset);
+            if(!parsed)continue;
+            const auto &[psm,tw,th,bits,pixels,clut]=*parsed;
+            const auto probe=tim2_probe((1u<<tw)*(1u<<th),
                 [&](unsigned pixel){ return tim2_pixel(pixels,pixel,bits); });
-            source_shapes_[tim2_shape(psm,tw,th)][probe].push_back(
-                {&asset,pixels,b.subspan(at+header+image,clut)});
+            source_shapes_[tim2_shape(psm,tw,th)][probe].push_back({&asset,pixels,clut});
         }
     } catch (const std::bad_alloc &) {
         // A partial index cannot certify uniqueness. Leave the optional
@@ -797,6 +806,35 @@ std::string Consumer::native_hash(const Request &r,const owned_image::Texture &t
     return artonelico::hd::ReplacementKey::from_compatible_hashes(found->digest,palette_hash,
         r.tex0,texa,region.width,region.height).lookup_name();
 }
+namespace {
+bool same_source_pixels(const owned_image::Texture &texture,unsigned width,unsigned height,unsigned bits,
+                        std::span<const std::uint8_t> pixels,std::span<const std::uint8_t> clut) {
+    const auto count=bits==4 ? 16u : bits==8 ? 256u : 0u;
+    for(unsigned k=0;k<count;++k) {
+        const auto logical=texture.palette_first+k;
+        const auto stored=count==256 ? (k&~24u)|((k&8u)<<1)|((k&16u)>>1) : k;
+        if(!texture.palette->valid[logical] || texture.palette->entries[logical]!=u32(clut,stored*4))return false;
+    }
+    const auto &image=*texture.images[0];
+    for(unsigned i=0;i<width*height;++i)
+        if(image.sample(std::size_t(i/width)*image.width+i%width)!=tim2_pixel(pixels,i,bits))return false;
+    return true;
+}
+}
+bool source_matches_native(const Request &r,const owned_image::Texture &texture,
+                           const at1::resources::SourceAsset &expected) {
+    if(r.mipmapped || texture.levels!=1 || !native_shape(r,texture))return false;
+    const auto region=stream::source_region(r.tex0,r.clamp);
+    if(region.x || region.y || region.width || region.height)return false;
+    const auto source=source_pixels(expected);
+    if(!source || tim2_shape(source->psm,source->tw,source->th)!=
+        tim2_shape(tim2_psm_class(unsigned(r.tex0>>20)&63u),unsigned(r.tex0>>26)&15u,unsigned(r.tex0>>30)&15u))return false;
+    const auto count=stream::palette_entries(unsigned(r.tex0>>20)&63u);
+    if(count && (!texture.palette || texture.palette_format!=0 || texture.palette_first>512u-count))return false;
+    // The source author already names the complete asset. Only the complete
+    // original image and latched CLUT can certify the selected artwork.
+    return same_source_pixels(texture,1u<<source->tw,1u<<source->th,source->bits,source->image,source->clut);
+}
 SourceMatch Consumer::native_source_match(const Request &r,const owned_image::Texture &texture) const {
     if (!source_catalog_ || r.mipmapped || texture.levels!=1) return {};
     const auto psm=std::uint32_t((r.tex0>>20)&63),tw=std::uint32_t((r.tex0>>26)&15),th=std::uint32_t((r.tex0>>30)&15);
@@ -817,14 +855,7 @@ SourceMatch Consumer::native_source_match(const Request &r,const owned_image::Te
     const auto bits=count==16 ? 4u : count ? 8u : color16 ? 16u : psm==1 ? 24u : 32u;
     SourceMatch result;
     for (const auto &candidate:shortlist->second) {
-        bool same=true;
-        for (unsigned k=0;same && k<count;++k) {
-            const auto logical=texture.palette_first+k;
-            const auto stored=count==256 ? (k&~24u)|((k&8u)<<1)|((k&16u)>>1) : k;
-            same=texture.palette->valid[logical] && texture.palette->entries[logical]==u32(candidate.clut,stored*4);
-        }
-        for (unsigned i=0;same && i<width*height;++i)
-            same=pixel(i)==tim2_pixel(candidate.image,i,bits);
+        const bool same=same_source_pixels(texture,width,height,bits,candidate.image,candidate.clut);
         if (same) {
             if (result.status!=SourceMatch::Status::unresolved) return {SourceMatch::Status::ambiguous,nullptr,0};
             result={SourceMatch::Status::unique_package_content,candidate.asset,0};

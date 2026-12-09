@@ -6,16 +6,10 @@ The caller lends a directory descriptor only while opening the source.
 import os
 import sys
 import threading
-from asset_filesystem import parent_fd, regular_at
+from asset_filesystem import file_stamp, parent_fd, regular_at
 
 MAX_FILE_BYTES = 16 << 30
 MAX_READ_BYTES = 1 << 20
-
-
-def _stamp(fd):
-    value = os.fstat(fd)
-    return (value.st_dev, value.st_ino, value.st_size,
-            value.st_mtime_ns, value.st_ctime_ns)
 
 
 class FileByteSource:
@@ -33,7 +27,7 @@ class FileByteSource:
         self._file = regular_at(directory, relative)
         self._invalid = False
         try:
-            self._opened = _stamp(self._file.fileno())
+            self._opened = file_stamp(os.fstat(self._file.fileno()))
             if not 0 <= self._opened[2] <= MAX_FILE_BYTES:
                 raise ValueError('byte source exceeds file size bound')
         except BaseException:
@@ -58,7 +52,7 @@ class FileByteSource:
             raise ValueError('byte source is closed')
         if self._invalid:
             raise ValueError('byte source is invalidated')
-        if _stamp(self._file.fileno()) != self._opened:
+        if file_stamp(os.fstat(self._file.fileno())) != self._opened:
             self._invalid = True
             raise ValueError('byte source changed after open')
 

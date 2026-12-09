@@ -9,16 +9,23 @@ Compose AFTER instrument_text_units.py; every unrelated byte/guard is preserved.
 No ELF, runtime, SDK or input source is ever written. Review the snapshot first.
 """
 from __future__ import annotations
-import argparse
-import hashlib
+import importlib.util
 import json
 from pathlib import Path
 import re
-import shutil
-import struct
 
-ELF_SHA256 = '2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15'
-ELF_SIZE = 9974324
+# These standalone producers also support import by filename outside tools/.
+_stage_spec = importlib.util.spec_from_file_location('aot_stage', Path(__file__).with_name('aot_stage.py'))
+_stage = importlib.util.module_from_spec(_stage_spec)
+_stage_spec.loader.exec_module(_stage)
+sha = _stage.sha
+plain_path = _stage.plain_path
+read_inputs = _stage.read_inputs
+load_binding = _stage.load_binding
+AotProducer = _stage.AotProducer
+
+ELF_SHA256 = _stage.ELF_SHA256
+ELF_SIZE = _stage.ELF_SIZE
 # Exact file-backed PT_LOAD witnesses, shared with the proven projection core.
 WORDS = {
     0x1cf5f0: 0x0c049551, 0x125560: 0x0c04957d, 0x1255fc: 0x0c049470,
@@ -109,12 +116,6 @@ BATTLE_CAMERA_OWNER = 'L_001CEF34:\n'
 BATTLE_CAMERA_BOUNDARY = ('    st32((c.r[20].w[0] + 52u), c.f[0]);\n'
                           '    set32(c.r[14], c.r[30].w[0] + 16u);\n')
 BATTLE_CAMERA_FIT = '    ps2::at1_widescreen::session().fit_battle_camera(c);\n'
-BATTLE_BURST_STORE = '    ps2::at1_battle_hud::record_burst_fill(c);\n'
-BATTLE_SPRITE_STORES = {
-    0x115c8c: BATTLE_BURST_STORE,
-    0x114a00: '    ps2::at1_battle_hud::record_party_sprite(c,false);\n',
-    0x114f14: '    ps2::at1_battle_hud::record_party_sprite(c,true);\n',
-}
 # Store PC, unit, enclosing function interval, packet base/offset, value wrapper.
 VALUE_SITES = (
     (0x1149ac, '0005', 0x1147e8, 0x114a28, 13, 48, 'party_panel_xyz(c, c.r[17].w[0], c.r[14].d[0])'),
@@ -165,8 +166,6 @@ CAMP_TIMER_LAYOUT = CAMP_TIMER_ORIGIN.replace(
 GAUGE_UNIT = 'unit_0032.cpp'
 GAUGE_TINT_LABEL = 'L_0011660C:\n'
 GAUGE_TINT_CALL = f'    if ({SESSION}.prepare_encounter_tint(c)) goto L_00116668;\n'
-GAUGE_PACKET_LABEL = 'L_00114914:\n'
-GAUGE_PACKET_CALL = f'    if ({SESSION}.emit_encounter_packet_tail(c)) goto L_00114A04;\n'
 GAUGE_TYPE0_LABEL = 'L_00118B58:\n'
 GAUGE_TYPE0_TARGET = 'L_AT1_ENCOUNTER_TYPE0_CALL:\n'
 GAUGE_TYPE0_CALL = f'    if ({SESSION}.prepare_encounter_type0(c)) goto {GAUGE_TYPE0_TARGET.strip().removesuffix(":")};\n'
@@ -191,7 +190,6 @@ ADAPTER_SOURCES = ('native/at1_ui_coordinates.hpp', 'native/at1_widescreen.hpp',
                    'upstream/runtime/runtime/include/at1_battle_hud.hpp',
                    'upstream/runtime/runtime/include/at1_encounter_gauge.hpp', 'upstream/runtime/runtime/src/at1_encounter_gauge.cpp',
                    'upstream/runtime/runtime/include/at1_authored_hud.hpp', 'upstream/runtime/runtime/include/at1_encounter_hud.hpp', 'upstream/runtime/runtime/include/at1_encounter_hud_assets.hpp',
-                   'upstream/runtime/runtime/include/at1_encounter_hud_qa.hpp',
                    'upstream/runtime/runtime/include/at1_qmap_atlas.hpp',
                    'upstream/runtime/runtime/include/at1_field_camera.hpp',
                    'upstream/runtime/runtime/include/at1_model_collection.hpp',
@@ -226,49 +224,9 @@ TAIL_2D = ('    c.f[0] = fp::ee::mul(c.fcr31, c.f[0], c.f[1]);\n'
 RECEIPT_NAME = 'at1-widescreen-instrumentation.json'
 
 
-def sha(data):
-    return hashlib.sha256(data).hexdigest()
-
-
-def plain_path(path):
-    """Reject symlinks in the whole supplied path, including missing-output parents."""
-    path = Path(path).absolute()
-    if any(p.is_symlink() for p in (path, *path.parents)):
-        raise ValueError('symlink path refused: ' + str(path))
-    return path
-
-
-def read_inputs(folder):
-    folder = plain_path(folder)
-    if not folder.is_dir():
-        raise ValueError('input must be a real generated directory')
-    files = {}
-    for path in sorted(folder.iterdir()):
-        if path.is_symlink() or not path.is_file():
-            raise ValueError('generated input symlink/subdirectory refused')
-        if path.stat().st_size > 16 << 20:
-            raise ValueError('generated file size bound')
-        files[path.name] = path.read_bytes()
-        if len(files) > 4096:
-            raise ValueError('generated file count bound')
-    if 'units.hpp' not in files or not any(re.fullmatch(r'unit_[0-9A-F]{4}\.cpp', n) for n in files):
-        raise ValueError('missing generated units.hpp/unit sources')
-    return files
-
-
 def elf_binding(elf):
-    data = plain_path(elf).read_bytes()
-    if len(data) != ELF_SIZE or sha(data) != ELF_SHA256:
-        raise ValueError('unsupported actual ELF SHA-256/size')
-    # Do not generalize VMA-0xff000 to another ELF, segment, or BSS.
-    phoff = struct.unpack_from('<I', data, 28)[0]
-    if struct.unpack_from('<6I', data, phoff) != (1, 0x1000, 0x100000, 0x100000, 9938616, 12745834):
-        raise ValueError('ELF PT_LOAD mapping drift')
-    for pc, word in WORDS.items():
-        if struct.unpack_from('<I', data, pc - 0xff000)[0] != word:
-            raise ValueError(f'hook source instruction drift: {pc:08X}')
-    return {'sha256': sha(data), 'size': len(data),
-            'words': {f'{pc:08X}': f'{word:08X}' for pc, word in sorted(WORDS.items())}}
+    return _stage.retail_elf_binding(plain_path(elf).read_bytes(), WORDS)
+
 
 
 FLOOR_CAMERA_SITES = {
@@ -473,68 +431,34 @@ def q38_transform(files):
             source = (source[:source.index(selected)] +
                       '    ps2::at1_qmap_atlas::prepare_field_record_basis<true>(c);\n' +
                       source[source.index(call):])
-            quad, quad_end = 'L_00161470:\n', 'L_00161548:\n'
-            finish = 'L_0016180C:\n'
-            sprite, sprite_finish = 'L_001613C0:\n', 'L_00161400:\n'
-            if (any(source.count(x) != 1 for x in (sprite, sprite_finish, quad)) or
-                    source.count('case 73u: goto L_001613C0;') != 1 or
-                    source.count('case 74u: goto L_00161400;') != 1):
-                raise ValueError('Qmap local sprite author drift')
-            begin, resume, end = source.index(sprite)+len(sprite), source.index(sprite_finish), source.index(quad)
-            if not begin < resume < end:
-                raise ValueError('Qmap local sprite author order drift')
-            source = (source[:begin] + '    ps2::at1_qmap_atlas::author_local_sprite(c);\n' +
-                      sprite_finish + '    ps2::at1_qmap_atlas::finish_local_sprite(c);\n'
-                      '    goto L_0016180C;\n' + source[end:])
-            hooks['001613C0'] = {'unit': owner, 'kind': 'native Qmap local sprite corners and atlas UV',
-                                  'end': '00161400', 'legacy_body_executable': False}
-            hooks['00161400'] = {'unit': owner, 'kind': 'native Qmap local sprite atlas UV and material',
-                                  'end': '00161470', 'legacy_body_executable': False}
-            if (any(source.count(x) != 1 for x in (quad, quad_end, finish)) or
-                    source.count('case 75u: goto L_00161470;') != 1):
-                raise ValueError('Qmap local quad author drift')
-            begin, end = source.index(quad)+len(quad), source.index(quad_end)
-            if end <= begin:
-                raise ValueError('Qmap local quad author order drift')
-            source = (source[:begin] + '    ps2::at1_qmap_atlas::author_local_quad(c);\n'
-                      '    goto L_0016180C;\n' + source[end:])
-            hooks['00161470'] = {'unit': owner, 'kind': 'native Qmap asset local corners and atlas UV',
-                                  'end': '00161548', 'legacy_body_executable': False}
-            pair, pair_resume, compact = 'L_00161628:\n', 'L_001616D0:\n', 'L_00161708:\n'
-            if source.count('case 76u: goto L_00161548;') != 1 or source.count(pair) != 1:
-                raise ValueError('Qmap plain compact pair author drift')
-            begin, end = source.index(quad_end) + len(quad_end), source.index(pair)
-            if end <= begin:
-                raise ValueError('Qmap plain compact pair author order drift')
-            source = (source[:begin] + '    ps2::at1_qmap_atlas::author_local_compact_plain_pair(c);\n'
-                      '    goto L_0016180C;\n' + source[end:])
-            hooks['00161548'] = {'unit': owner, 'kind': 'native Qmap asset plain compact local pair and atlas UV',
-                                  'end': '00161628', 'legacy_body_executable': False}
-            init = '    { c.r[31].sd[0] = static_cast<std::int32_t>(0x001616D0u);'
-            if (any(source.count(x) != 1 for x in (pair, pair_resume, compact, init)) or
-                    source.count('case 77u: goto L_00161628;') != 1 or
-                    source.count('case 78u: goto L_001616D0;') != 1):
-                raise ValueError('Qmap compact pair author drift')
-            begin, call_at, resume, end = (source.index(pair) + len(pair), source.index(init),
-                                           source.index(pair_resume) + len(pair_resume), source.index(compact))
-            if not begin < call_at < resume < end:
-                raise ValueError('Qmap compact pair author order drift')
-            source = (source[:begin] + '    ps2::at1_qmap_atlas::author_local_compact_pair(c);\n' +
-                      source[call_at:resume] + '    ps2::at1_qmap_atlas::finish_local_compact_pair(c);\n'
-                      '    goto L_0016180C;\n' + source[end:])
-            hooks['00161628'] = {'unit': owner, 'kind': 'native Qmap asset compact local pair and atlas UV',
-                                  'end': '001616D0', 'legacy_body_executable': False}
-            hooks['001616D0'] = {'unit': owner, 'kind': 'native Qmap compact pair initializer continuation',
-                                  'end': '00161708', 'legacy_body_executable': False}
-            if (source.count(compact) != 1 or source.count('case 79u: goto L_00161708;') != 1):
-                raise ValueError('Qmap compact quad author drift')
-            begin, end = source.index(compact)+len(compact), source.index(finish)
-            if end <= begin:
-                raise ValueError('Qmap compact quad author order drift')
-            source = (source[:begin] + '    ps2::at1_qmap_atlas::author_local_compact_quad(c);\n' +
-                      source[end:])
-            hooks['00161708'] = {'unit': owner, 'kind': 'native Qmap asset compact local corners and atlas UV',
-                                  'end': '0016180C', 'legacy_body_executable': False}
+            # Retail slots 73..79 are the public entries into the local geometry author.
+            shapes = (
+                (0x1613c0, 'author_local_sprite', 'local sprite corners and atlas UV'),
+                (0x161400, 'finish_local_sprite', 'local sprite atlas UV and material'),
+                (0x161470, 'author_local_quad', 'asset local corners and atlas UV'),
+                (0x161548, 'author_local_compact_plain_pair', 'asset plain compact local pair and atlas UV'),
+                (0x161628, 'author_local_compact_pair', 'asset compact local pair and atlas UV'),
+                (0x1616d0, 'finish_local_compact_pair', 'compact pair initializer continuation'),
+                (0x161708, 'author_local_compact_quad', 'asset compact local corners and atlas UV'),
+            )
+            ends = [pc for pc, _, _ in shapes[1:]] + [0x16180c]
+            for slot, ((pc, method, kind), end) in enumerate(zip(shapes, ends), 73):
+                label = f'L_{pc:08X}:\n'
+                if source.count(f'case {slot}u: goto L_{pc:08X};') != 1:
+                    raise ValueError(f'Qmap local geometry dispatch drift: {pc:#x}')
+                old = _stage.source_block(source, pc, end)
+                body = label + f'    ps2::at1_qmap_atlas::{method}(c);\n'
+                if method == 'author_local_compact_pair':
+                    # The game's initializer still runs before its native continuation.
+                    call = '    { c.r[31].sd[0] = static_cast<std::int32_t>(0x001616D0u);'
+                    if old.count(call) != 1:
+                        raise ValueError('Qmap compact pair initializer drift')
+                    body += old[old.index(call):]
+                elif method not in ('author_local_sprite', 'author_local_compact_quad'):
+                    body += '    goto L_0016180C;\n'
+                source = _stage.replace_once(source, old, body)
+                hooks[f'{pc:08X}'] = {'unit': owner, 'kind': 'native Qmap ' + kind,
+                                     'end': f'{end:08X}', 'legacy_body_executable': False}
         if owner in SCENE_LIST_SPANS:
             source=scene_list_stage(source,owner)
             for lo,hi,method in SCENE_LIST_SPANS[owner]:
@@ -622,9 +546,6 @@ def visibility_original(source, owner):
     return visibility_transform(source, owner, inverse=True)
 
 
-ARROW_QUAD_ANCHOR = 'L_00114490:\n'
-ARROW_QUAD_CALL = f'    {SESSION}.category_arrow_quad(c);\n'
-
 def observed_store(store, expression):
     """Keep the source packet byte-for-byte; publish layout evidence beside it.
 
@@ -636,13 +557,6 @@ def observed_store(store, expression):
 
 def category_arrow_stage(source, inverse=False):
     """Observe exact final stores without changing any packet fields."""
-    start,end=source.index('L_00114010:\n'),source.index('L_0011449C:\n')
-    old='    st64((c.r[13].w[0] + 16u), c.r[15].d[0]);\n'
-    new=old+f'    {SESSION}.quad_texture_store(c);\n'
-    before,after=(new,old) if inverse else (old,new)
-    body=source[start:end]
-    if body.count(before)!=1: raise ValueError('type 3 source material seam drift')
-    source=source[:start]+body.replace(before,after,1)+source[end:]
     start,end=source.index('L_0011449C:\n'),source.index('L_00114720:\n')
     body=source[start:end]
     for offset in (48,64):
@@ -651,52 +565,7 @@ def category_arrow_stage(source, inverse=False):
         before,after=(new,old) if inverse else (old,new)
         if body.count(before)!=1: raise ValueError('category arrow packet seam drift')
         body=body.replace(before,after,1)
-    source=source[:start]+body+source[end:]
-    before,after=ARROW_QUAD_ANCHOR,ARROW_QUAD_ANCHOR+ARROW_QUAD_CALL
-    if inverse: before,after=after,before
-    if source.count(before)!=1: raise ValueError('category arrow quad seam drift')
-    return source.replace(before,after,1)
-
-
-def portrait_stage(source, inverse=False):
-    # Add only a read-only observer after each writer's second original XYZ.
-    # Apply last, reverse first; the exact pre-existing arrows and HUD
-    # observers keep their own source-preserving contracts.
-    for kind, lo, hi, after in (
-        (0, '001147E8', '00114A28', f'    {SESSION}.hud_panel_store(c, c.r[17].w[0], (c.r[13].w[0] + 64u), c.r[14].d[0], c.r[18].w[0]);\n'),
-        (3, '0011449C', '00114720', observed_store('    st64((c.r[13].w[0] + 64u), c.r[15].d[0]);\n',
-                                                 f'{SESSION}.category_arrow_xyz(c, c.r[15].d[0])')),
-    ):
-        a, b = source.index(f'L_{lo}:\n'), source.index(f'L_{hi}:\n')
-        new = after + f'    {SESSION}.portrait_packet_store(c, {kind}u);\n'
-        needle, replacement = (new, after) if inverse else (after, new)
-        body = source[a:b]
-        if body.count(needle) != 1:
-            raise ValueError(f'portrait writer seam drift: kind {kind}')
-        source = source[:a] + body.replace(needle, replacement, 1) + source[b:]
-    return source
-
-
-def portrait_validation_source(source):
-    """Validation-only projection for consumers with pre-portrait body pins."""
-    return portrait_stage(source, inverse=True) if '.portrait_packet_store(' in source else source
-
-
-def hud_value_store(old, expression, base, offset, value='c.r[14].d[0]', *, pc=0):
-    """Preserve source bytes, then observe layout and stamp the stored endpoint."""
-    new = observed_store(old, SESSION+'.'+expression)
-    if expression.startswith('party_panel_xyz(c, '):
-        sprite = expression[len('party_panel_xyz(c, '):expression.rfind(', ')]
-        texture = (', c.r[18].w[0]' if pc in (0x1149ac, 0x114a00) else
-                   ', c.r[21].w[0], 1u' if pc in (0x114e98, 0x114f14) else
-                   ', c.r[18].w[0], 6u' if pc in (0x115c58, 0x115c8c) else
-                   ', ~0u, 3u' if pc in (0x120590,0x1205c0) else
-                   ', ~0u, 4u' if pc in (0x1209c8,0x1209d0) else
-                   ', ~0u, 5u' if pc in (0x120c90,0x120c98) else '')
-        new += f'    {SESSION}.hud_panel_store(c, {sprite}, (c.r[{base}].w[0] + {offset}u), {value}{texture});\n'
-    elif expression.startswith('party_number_xyz(c, '):
-        new += f'    {SESSION}.hud_number_store(c, (c.r[{base}].w[0] + {offset}u), {value});\n'
-    return new
+    return source[:start]+body+source[end:]
 
 
 def party_bar_stage(source, inverse=False):
@@ -704,19 +573,13 @@ def party_bar_stage(source, inverse=False):
     body=source[a:b]
     old='    st64((c.r[13].w[0] + 8u), c.r[14].d[0]);\n'
     new=observed_store(old, SESSION+'.party_bar_xyz(c, c.r[14].d[0])')
-    new+=f'    {SESSION}.hud_bar_store(c, (c.r[13].w[0] + 8u), c.r[14].d[0]);\n'
-    tail = ('    st32((c.r[16].w[0]), c.r[15].w[0]);\n'
-            '    c.r[16].d[0] = ld64((c.r[29].w[0] + 16u));\n')
-    observed = tail.replace('\n', '\n    ps2::at1_battle_hud::record_party_bar(c);\n', 1)
     if inverse:
-        if body.count(observed)!=1: raise ValueError('party bar tail inverse drift')
-        body=body.replace(observed,tail,1)
         if body.count(new)!=2 or body.count(old)!=3: raise ValueError('party bar inverse drift')
         body=body.replace(new,old)
     else:
-        if body.count(old)!=3 or body.count(tail)!=1: raise ValueError('party bar packet drift')
+        if body.count(old)!=3: raise ValueError('party bar packet drift')
         first,rest=body.split(old,1)
-        body=first+old+rest.replace(old,new).replace(tail,observed,1)
+        body=first+old+rest.replace(old,new)
     return source[:a]+body+source[b:]
 
 
@@ -732,12 +595,9 @@ def composition_original(name, source):
     burst = name in ('unit_0003.cpp','unit_0005.cpp') and raw.startswith(BATTLE_HUD_INCLUDE)
     if burst:
         raw=raw[len(BATTLE_HUD_INCLUDE):]
-    raw=raw.replace(".category_panel_xyz(", ".party_panel_xyz(").replace(".list_number_xyz(", ".party_number_xyz(")
     if name=='unit_0003.cpp': raw=party_bar_stage(raw,inverse=True)
     if name=='unit_0005.cpp':
-        raw=portrait_stage(raw,inverse=True)
         raw=encounter_tint_stage(raw,inverse=True)
-        raw=encounter_packet_stage(raw,inverse=True)
         raw=category_arrow_stage(raw,inverse=True)
         if raw.count(CAMP_TIMER_LAYOUT)!=1:
             raise ValueError('camp timer inverse layout seam drift')
@@ -745,15 +605,13 @@ def composition_original(name, source):
     for pc, unit, lo, hi, base, offset, expression in VALUE_SITES:
         if name != f'unit_{unit}.cpp': continue
         old=f'    st64((c.r[{base}].w[0] + {offset}u), c.r[14].d[0]);\n'
-        wrapped=hud_value_store(old,expression,base,offset,pc=pc)
-        if burst:
-            wrapped+=BATTLE_SPRITE_STORES.get(pc,'')
+        wrapped=observed_store(old, SESSION+'.'+expression)
         if raw.count(wrapped)!=1: raise ValueError('wide inverse seam drift')
         raw=raw.replace(wrapped,old,1)
     if name=='unit_0006.cpp':
         raw=encounter_type0_stage(raw,inverse=True)
         old='    st64((c.r[19].w[0] + 88u), c.r[17].d[0]);\n'
-        wrapped=hud_value_store(old,'party_number_xyz(c, c.r[17].d[0])',19,88,'c.r[17].d[0]')
+        wrapped=observed_store(old, SESSION+'.party_number_xyz(c, c.r[17].d[0])')
         if raw.count(wrapped)!=1: raise ValueError('wide numeric inverse seam drift')
         raw=raw.replace(wrapped,old,1)
     if sha(raw.encode()) != COMPOSITION_UNITS[name]:
@@ -766,14 +624,6 @@ def encounter_tint_stage(source, inverse=False):
     before, after = (hooked, GAUGE_TINT_LABEL) if inverse else (GAUGE_TINT_LABEL, hooked)
     if source.count(before) != 1 or (not inverse and GAUGE_TINT_CALL in source):
         raise ValueError('encounter tint seam drift')
-    return source.replace(before, after, 1)
-
-
-def encounter_packet_stage(source, inverse=False):
-    hooked = GAUGE_PACKET_LABEL + GAUGE_PACKET_CALL
-    before, after = (hooked, GAUGE_PACKET_LABEL) if inverse else (GAUGE_PACKET_LABEL, hooked)
-    if source.count(before) != 1 or (not inverse and GAUGE_PACKET_CALL in source):
-        raise ValueError('encounter packet tail seam drift')
     return source.replace(before, after, 1)
 
 
@@ -853,13 +703,10 @@ def composition_transform(files, apply):
         a, b = text.index(start), text.index(end)
         body = text[a:b]
         old = f'    st64((c.r[{base}].w[0] + {offset}u), c.r[14].d[0]);\n'
-        new = hud_value_store(old,expression,base,offset,pc=pc)
-        new += BATTLE_SPRITE_STORES.get(pc,'')
+        new = observed_store(old, SESSION+'.'+expression)
         if body.count(old) != 1:
             raise ValueError(f'composition XYZ store drift {pc:08X}')
         hooks[f'{pc:08X}'] = {'unit': name, 'kind': 'native XYZ observation', 'statement_sha256': sha(old.encode())}
-        if pc == 0x115c8c:
-            hooks[f'{pc:08X}']['scene_party'] = 'observe complete retail Burst fill packet'
         if apply:
             texts[name] = text[:a] + body.replace(old, new, 1) + text[b:]
     # Alternate numeric font second endpoint uses r17, not the common r14.
@@ -867,12 +714,12 @@ def composition_transform(files, apply):
     old='    st64((c.r[19].w[0] + 88u), c.r[17].d[0]);\n'
     if texts[name].count(old)!=1: raise ValueError('list numeric second XYZ store drift')
     hooks['0011A1B0']={'unit':name,'kind':'list numeric XYZ value','statement_sha256':sha(old.encode())}
-    if apply: texts[name]=texts[name].replace(old,hud_value_store(old,'party_number_xyz(c, c.r[17].d[0])',19,88,'c.r[17].d[0]'),1)
+    if apply: texts[name]=texts[name].replace(old,observed_store(old, SESSION+'.party_number_xyz(c, c.r[17].d[0])'),1)
     for pc, src, offset in TILED_SITES:
         name = 'unit_0008.cpp'
         old = f'    st64((c.r[15].w[0] + {offset}u), c.r[{src}].d[0]);\n'
         expression = f'party_panel_xyz(c, ld32(ld32((c.r[29].w[0] + 36u))), c.r[{src}].d[0])'
-        new = hud_value_store(old,expression,15,offset,f'c.r[{src}].d[0]',pc=pc)
+        new = observed_store(old, SESSION+'.'+expression)
         text = texts[name]
         a, b = text.index('L_00120C80:\n'), text.index('L_00120CB0:\n')
         body = text[a:b]
@@ -901,11 +748,11 @@ def composition_transform(files, apply):
         hooks[f'{pc:08X}'] = {'unit': name, 'kind': 'scoped battle HUD XYZ',
                               'statement_sha256': sha(old.encode())}
         if apply:
-            new = hud_value_store(old,f'party_panel_xyz(c, 0x49d7c8u, {value})',base,offset,value,pc=pc)
+            new = observed_store(old, f'{SESSION}.party_panel_xyz(c, 0x49d7c8u, {value})')
             if delay_store is not None:
-                observed = hud_value_store(delay_store+'\n',
-                    f'party_panel_xyz(c, 0x49d7c8u, {value})',base,offset,value,pc=pc)
-                new = old.replace(delay_store, observed.rstrip('\n'), 1)
+                observed = observed_store(delay_store+'\n',
+                    f'{SESSION}.party_panel_xyz(c, 0x49d7c8u, {value})')
+                new = old.replace(delay_store, observed, 1)
             texts[name] = text[:a] + body.replace(old, new, 1) + text[b:]
     for pc, src in FALLBACK_SITES:
         name = 'unit_000C.cpp'
@@ -933,18 +780,14 @@ def composition_transform(files, apply):
         if apply: texts[owner]=replacement
     original_arrow=texts['unit_0005.cpp']
     changed_arrow=category_arrow_stage(original_arrow)
-    for pc in ('00114490','001146EC','0011471C'):
+    for pc in ('001146EC','0011471C'):
         hooks[pc]={'unit':'unit_0005.cpp','kind':'source-scoped category arrow XYZ'}
-    prepared_leaf = encounter_packet_stage(changed_arrow)
-    hooks['00114914']={'unit':'unit_0005.cpp','kind':'source-scoped native encounter packet tail'}
-    tinted = encounter_tint_stage(prepared_leaf)
+    tinted = encounter_tint_stage(changed_arrow)
     hooks['0011660C']={'unit':'unit_0005.cpp','kind':'source-scoped native encounter alpha modulation'}
-    for pc in ('00114A00', '0011471C'):
-        hooks[pc]['portrait'] = 'source-bound ordered native-scene packet observation'
     if tinted.count(CAMP_TIMER_ORIGIN)!=1:
         raise ValueError('camp timer layout seam drift')
     hooks['001165BC']={'unit':'unit_0005.cpp','kind':'layout source-owned camp timer and digits'}
-    if apply: texts['unit_0005.cpp']=portrait_stage(tinted.replace(CAMP_TIMER_ORIGIN,CAMP_TIMER_LAYOUT,1))
+    if apply: texts['unit_0005.cpp']=tinted.replace(CAMP_TIMER_ORIGIN,CAMP_TIMER_LAYOUT,1)
     layout = encounter_type0_stage(texts['unit_0006.cpp'])
     hooks['00118B58']={'unit':'unit_0006.cpp','kind':'source-scoped native encounter type0 layout'}
     if apply: texts['unit_0006.cpp']=layout
@@ -987,14 +830,12 @@ def snapshot(folder, elf):
     return input_binding(read_inputs(folder), elf)
 
 
-def instrument(folder, output, elf, binding):
-    folder, output = plain_path(folder), plain_path(output)
-    if output.exists():
-        raise ValueError('refusing existing output; supply fresh OWNED generated destination')
-    if output.resolve().is_relative_to(folder.resolve()) or folder.resolve().is_relative_to(output.resolve()):
-        raise ValueError('input/output overlap')
-    files = read_inputs(folder)
-    if binding != input_binding(files, elf):
+def transform(stage, elf, binding=None):
+    files = stage.inputs
+    actual = input_binding(files, elf)
+    if binding is None:
+        binding = actual
+    if binding != actual:
         raise ValueError('source/generated input hash binding drift')
     transformed = dict(files)
     owner = 'unit_0090.cpp'
@@ -1019,69 +860,18 @@ def instrument(folder, output, elf, binding):
     receipt = {'format': 'at1-widescreen-unit-output-v1', 'input': binding,
                'instrumenter_sha256': sha(Path(__file__).read_bytes()),
                'adapter_sources': {name: sha((project / name).read_bytes()) for name in ADAPTER_SOURCES},
-               'hooks': binding['hooks'], 'files': {n: sha(b) for n, b in transformed.items()}}
-    # Detect source drift before publishing; write only the exclusively created tree.
-    if files != read_inputs(folder):
-        raise ValueError('generated input changed during bound copy')
-    output.parent.mkdir(parents=True, exist_ok=True)
-    output.mkdir()
-    try:
-        for name, data in transformed.items():
-            with (output / name).open('xb') as stream:
-                stream.write(data)
-        with (output / RECEIPT_NAME).open('x', encoding='utf-8') as stream:
-            json.dump(receipt, stream, indent=2)
-            stream.write('\n')
-    except BaseException:
-        shutil.rmtree(output)
-        raise
-    return receipt
+               'hooks': binding['hooks'], 'files': stage.output_hashes(transformed, binding['files'])}
+    return stage.publish(transformed, receipt)
 
 
-def load_binding(path):
-    path = plain_path(path)
-    if path.stat().st_size > 4 << 20:
-        raise ValueError('binding size bound')
-
-    def unique(pairs):
-        result = {}
-        for key, value in pairs:
-            if key in result:
-                raise ValueError('duplicate binding key: ' + key)
-            result[key] = value
-        return result
-
-    return json.loads(path.read_text(encoding='utf-8'), object_pairs_hook=unique,
-                      parse_constant=lambda value: (_ for _ in ()).throw(ValueError('invalid JSON constant: ' + value)))
+instrument = AotProducer(RECEIPT_NAME, transform, sidecar='input')
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('operation', choices=('snapshot', 'apply'))
-    parser.add_argument('--input', type=Path, required=True)
-    parser.add_argument('--elf', type=Path, required=True)
-    parser.add_argument('--binding', type=Path, required=True)
-    parser.add_argument('--output', type=Path)
-    args = parser.parse_args()
-    binding = plain_path(args.binding)
-    # Snapshots must not mutate the input either (including an existing directory's ancestor).
-    folder = plain_path(args.input).resolve()
-    if binding.resolve().is_relative_to(folder):
-        parser.error('binding must be outside input')
-    if args.operation == 'snapshot':
-        data = snapshot(args.input, args.elf)
-        with binding.open('x', encoding='utf-8') as stream:
-            json.dump(data, stream, indent=2)
-            stream.write('\n')
-        print('generated widescreen input snapshot created; review/bind before apply')
-    else:
-        if args.output is None:
-            parser.error('apply requires --output')
-        result = instrument(args.input, args.output, args.elf, load_binding(binding))
+    result = _stage.bound_stage_cli(__doc__, snapshot, instrument)
+    if result is not None:
         print(json.dumps({'hooks': result['hooks'], 'output_files': len(result['files'])}))
 
 
 if __name__ == '__main__':
     main()
-
-

@@ -133,7 +133,7 @@ def test_recorded_items_have_complete_source_bound_russian_bodies(authored):
 def test_skill_editorial_groups_are_short_and_mechanics_read_naturally(authored):
     import re
     rows = authored['targets']
-    runtime = (PROJECT/'native/at1_ui_text.cpp').read_text(encoding='utf-8')
+    runtime = (PROJECT/'native/ui/text/catalog.cpp').read_text(encoding='utf-8')
     roster = runtime.split('skill_description_offsets[]={', 1)[1].split('};', 1)[0]
     offsets = [int(value,16) for value in re.findall(r'0x[0-9a-f]+',roster)]
     assert len(offsets) == 35
@@ -322,7 +322,7 @@ def test_battle_skill_description_and_hp_label_source_rows(authored, retail):
     assert read(0x329fc0, '<3I') == (0x3c0e0043, 0x240f0609, 0xadcf6120)
     assert read(0x436110 + 4, '<2h') == (13, 83)
     import re
-    runtime = (PROJECT/'native/at1_ui_text.cpp').read_text(encoding='utf-8')
+    runtime = (PROJECT/'native/ui/text/catalog.cpp').read_text(encoding='utf-8')
     roster = runtime.split('skill_description_offsets[]={', 1)[1].split('};', 1)[0]
     offsets = [int(value,16) for value in re.findall(r'0x[0-9a-f]+',roster)]
     assert len(offsets)==35 and offsets==sorted(set(offsets))
@@ -345,7 +345,7 @@ def test_skill_semantic_groups(authored, retail, tmp_path):
     with pytest.raises(ValueError, match='collides'):
         ui.lower('А\u00a0Б', set(pairs) | {ui.JOIN_SPACE_PAIR})
     import re
-    runtime = (PROJECT/'native/at1_ui_text.cpp').read_text(encoding='utf-8')
+    runtime = (PROJECT/'native/ui/text/catalog.cpp').read_text(encoding='utf-8')
     roster = runtime.split('skill_description_offsets[]={', 1)[1].split('};', 1)[0]
     offsets = [int(value,16) for value in re.findall(r'0x[0-9a-f]+',roster)]
     selected = {**authored, 'targets': {key(off): authored['targets'][key(off)] for off in offsets}}

@@ -1,4 +1,5 @@
 #include "at1_texture_labels.hpp"
+#include "ps2/crc32.hpp"
 #include "at1_battle_numbers_source.hpp"
 #include "at1_battle_commands.hpp"
 #include "at1_battle_glyphs.hpp"
@@ -84,11 +85,6 @@ bool resident(const Binding &b) {
     return !b.guards.empty();
 }
 constexpr int menu_min_ink_width_per_mille = 700;
-std::uint32_t crc32(std::span<const std::uint8_t> bytes) {
-    std::uint32_t crc=0xffffffffu;
-    for (auto b:bytes) { crc^=b; for (unsigned i=0;i<8;++i) crc=(crc>>1)^(0xedb88320u & (0u-(crc&1u))); }
-    return ~crc;
-}
 int glyph_index(char32_t c) {
     if (c >= 32 && c <= 126) return int(c - 32);
     if (c == U'Ё') return 95;
@@ -491,9 +487,8 @@ bool prepare_command_family(const at1::battle_text::Table &words,std::array<Labe
         Label l;l.text=text;l.preferred=l.minimum=at1::ui_layout::battle_source_em;
         l.width=256;l.height=40;l.align=1;
         ui::Canvas source;int baseline=-1;
-        if(!outline_a(l,state.faces,source,&baseline,CaptionStyle::command) || baseline<0)return false;
-        const auto render=[&](std::u32string_view,ui::Canvas &canvas){canvas=std::move(source);return true;};
-        return at1::battle_commands::prepare(text,render,result,baseline);
+        return !text.empty() && outline_a(l,state.faces,source,&baseline,CaptionStyle::command) &&
+            at1::battle_commands::prepare(source,baseline,result);
     };
     for(unsigned i=0;i<next.size();++i) {
         const auto canonical=at1::battle_commands::captions[i];
@@ -512,26 +507,9 @@ bool prepare_command_family(const at1::battle_text::Table &words,std::array<Labe
     out=std::move(next);
     return true;
 }
-// EE and render owners may finish initialization in either order. Font
-// preparation is one-shot, but material publication must not be lost when
-// the catalog or GPU becomes ready after the font.
-void publish_battle_materials() {
-    if(!material::active || material::materials.lease())return;
-    try {
-        auto ready = std::make_shared<material::Materials>();
-        for (unsigned i=0;i<battle.commands.size();++i)
-            ready->rows[material::commands+i]=battle.commands[i].prepared;
-        for (unsigned i=0;i<battle.names.size();++i)
-            ready->rows[material::names+i]=battle.names[i].prepared;
-        ready->rows[material::headings]=battle.headings.prepared;
-        for (unsigned i=0;i<battle.stats.size();++i)
-            ready->rows[material::stats+i]=battle.stats[i].prepared;
-        material::materials.publish(std::move(ready));
-    } catch (const std::bad_alloc &) { /* Retry publication on the next admitted owner. */ }
-}
 void prepare_battle_captions() {
     if(!state.ready)return;
-    if(battle.attempted){publish_battle_materials();return;}
+    if(battle.attempted)return;
     battle.attempted=true;
     const auto face=std::find_if(state.faces.begin(),state.faces.end(),[](const auto &f){return f.em==at1::ui_layout::battle_source_em;});
     if(face==state.faces.end())return;
@@ -572,7 +550,7 @@ void prepare_battle_captions() {
     }
     if (os::env("PS2_AT1_NATIVE_BATTLE_STATS")=="1") {
         constexpr std::u32string_view labels[] = {U"HP",U"MP"};
-        const auto catalog = material::active ? material::sources.lease() : nullptr;
+        const auto catalog = material::sources.lease();
         const auto glyphs = catalog ? at1::battle_glyphs::find_atlas(*catalog) : std::nullopt;
         for (unsigned i=0; i<2; ++i) {
             const auto text = at1::battle_text::text_or(battle_words.stats[i],labels[i]);
@@ -594,10 +572,9 @@ void prepare_battle_captions() {
     if(os::env("PS2_AT1_NATIVE_BATTLE_COMMANDS")=="1")
         battle.commands_ready=prepare_command_family(battle_words,battle.commands);
     for(auto &row:battle.commands)row.prepared.retain_caption();
-    for(auto &row:battle.names)row.prepared.retain_caption();
+    for(auto &row:battle.names)row.prepared.retain_caption(at1::image::ArtProfile::painted2d);
     battle.headings.prepared.retain_caption();
     for(auto &row:battle.stats)row.prepared.retain_caption();
-    publish_battle_materials();
 }
 bool battle_command_source(std::uint32_t widget,std::uint32_t sp,std::uint32_t seam) {
     if(!battle.commands_ready || seam!=0x118b58 || widget!=0x4a39a8 || !span(sp,2320))return false;
@@ -1218,7 +1195,7 @@ bool load_catalog(const std::filesystem::path &path, const Binding &b, std::stri
         f.seekg(0); f.read(reinterpret_cast<char *>(bytes.data()), n);
         require(bool(f), "truncated native labels");
         require(std::equal(bytes.begin(), bytes.begin() + 8, "AT1LBL3\0"), "native label format");
-        require(crc32(std::span(bytes).first(bytes.size() - 4)) ==
+        require(ps2::crc32(std::span(bytes).first(bytes.size() - 4)) ==
                 ps2::load<std::uint32_t>(bytes.data() + bytes.size() - 4), "caption package CRC32");
         bytes.resize(bytes.size() - 4);
         require(std::equal(b.elf_sha256.begin(), b.elf_sha256.end(), bytes.begin() + 8) &&
@@ -1343,13 +1320,6 @@ static bool draw_prepared(Cpu &c, const Binding &b, std::uint32_t seam, std::uin
     if (!same(b)) return false;
     prepare_battle_captions();
     const auto widget = c.r[21].w[0], context = c.r[23].w[0], sp = c.r[29].w[0];
-    // The source material owner can already provide the translated texture.
-    // Preparing a second caption would duplicate that authored label.
-    if (material::active && material::battle_resource_served &&
-        material::sources.lease() &&
-        (widget==0x4a39a8 || widget==0x4a2da8 || widget==0x4a2f58 ||
-         widget==battle_heading_widget || widget==0x4a2dd8 || widget==0x4a2f88 || widget==0x4a30a8) &&
-        material::materials.lease()) return false;
     const bool command=battle_command_source(widget,sp,seam);
     const bool name=battle_name_source(widget,sp,seam);
     const bool heading=battle_heading_source(widget,sp,seam);
@@ -1476,6 +1446,25 @@ static bool draw_prepared(Cpu &c, const Binding &b, std::uint32_t seam, std::uin
         geometry(at1::caption_geometry::Result::prepared);
         ++stats.matched;
         return true;
+    }
+    if(supplementary && row->prepared.caption) {
+        const auto slot=command ? material::commands+unsigned(index) : name ? material::names+unsigned(index) :
+            heading ? material::headings : material::stats+unsigned(stat);
+        if(const auto original=material::original(slot)) {
+            const auto &rect=material::slots[slot];
+            const auto &sheet=material::sheets[unsigned(rect.atlas)];
+            const auto tex0=draw.texture.tex0;
+            const unsigned psm=(tex0>>20)&63u;
+            const bool format=psm==sheet.psm || (sheet.psm==0x13 && psm==0x1b) ||
+                (sheet.psm==0x14 && (psm==0x24 || psm==0x2c));
+            if(!format || ((tex0>>26)&15u)!=sheet.width_bits || ((tex0>>30)&15u)!=sheet.height_bits ||
+               !caption_texels(sprite,draw,read<std::uint16_t>(sprite),rect.x,rect.y,rect.width,rect.height))return false;
+            draw.caption=screen_source::CaptionPaint{row->prepared.caption,original,
+                {rect.x,rect.y,rect.width,rect.height}};
+            geometry(at1::caption_geometry::Result::prepared);
+            ++stats.matched;
+            return true;
+        }
     }
     // Only the integer Canvas needs whole-pixel placement. A resident sprite
     // keeps the authenticated 12.4 source position and the original scissor.

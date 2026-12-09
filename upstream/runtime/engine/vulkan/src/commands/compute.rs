@@ -26,22 +26,22 @@ impl ComputeBindings {
         }
         let pipeline = self.pipeline.as_ref().unwrap();
         let mut dirty = if changed { pipeline.used_sets } else { 0 };
-        for index in 0..MAX_DESCRIPTOR_SETS as usize {
-            if pipeline.used_sets & (1 << index) == 0 { continue; }
+        let mut used = pipeline.used_sets;
+        while used != 0 {
+            let index = used.trailing_zeros() as usize;
+            used &= used - 1;
             let set = &dispatch.sets[index];
-            match update_set(&mut self.sets, index as u32, set.set,
-                slice(set.offsets, set.offsetCount)) {
-                Some(change) => {
-                    if change { dirty |= 1 << index; }
-                }
-                None => {
-                    encoder.failed = true;
-                    fail(device, "Compute descriptor set index exceeds native contract"); return;
-                }
+            let Some(offsets) = descriptor_offsets(set.offsets, set.offsetCount) else {
+                encoder.failed = true;
+                fail(device, "Invalid compute dynamic offset range");
+                return;
+            };
+            if update_set(&mut self.sets[index], set.set, offsets) {
+                dirty |= 1 << index;
             }
-            if dirty & (1 << index) != 0
-                && !validate_set(device, &pipeline.layout, &self.sets, index) {
-                encoder.failed = true; return;
+            if dirty & (1 << index) != 0 && !validate_set(device, &pipeline.layout, &self.sets, index) {
+                encoder.failed = true;
+                return;
             }
         }
         if changed {
@@ -57,10 +57,10 @@ impl ComputeBindings {
 pub unsafe extern "C" fn at1VkEncoderDispatch(h: At1VkEncoder,
     dispatches: *const At1VkComputeDispatch, count: usize,
     uses: *const At1VkComputeUse, use_count: usize) {
-    if count == 0 { return; }
+    if h.is_null() || count == 0 { return; }
     let encoder = ref_handle::<Encoder, _>(h);
     let Some(state) = encoder.outside_pass() else { return; };
-    if dispatches.is_null() {
+    if dispatches.is_null() || (use_count != 0 && uses.is_null()) {
         state.failed = true;
         fail(&encoder.device, "Missing native compute dispatch batch"); return;
     }

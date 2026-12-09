@@ -4,10 +4,12 @@
 #include <array>
 #include <cstdint>
 #include <filesystem>
+#include <memory>
 #include "at1_native_ui.hpp"
-#include "at1_pc_settings_model.hpp"
+#include "at1_settings_types.hpp"
 
 namespace ps2 { struct Cpu; }
+namespace at1::pc_settings_text { class Catalog; }
 
 namespace at1::system_menu {
 // A recovered six-row game widget model. No CPU, guest addresses, GS state or
@@ -116,8 +118,8 @@ inline constexpr bool setting_enabled(Command c, bool fullscreen) {
 }
 struct HostRequest { std::uint64_t id{}; Command command{}; int step = 1; };
 
-// A cold-start read-only catalog for authored PC labels. The fallback
-// rasterizer belongs to the host UI and supplies its independent ASCII bitmap.
+// A cold-start read-only catalog for authored PC labels. PC menus share
+// the bundled glyph atlas prepared during window startup.
 void host_set_pc_settings_text(::at1::pc_settings_text::Catalog);
 void host_publish(const HostView &);
 bool host_take(HostRequest &);
@@ -163,21 +165,17 @@ struct RootTarget {
     std::uint64_t tex0{};
     bool operator==(const RootTarget &) const = default;
 };
+struct PreparedPage;
 inline constexpr int pointer_units=96; // fine enough for the source fixed24 glyph pen
 struct PointerSnapshot {
     std::uint64_t generation{}, frame{}, viewport{}, epoch{};
     std::uint32_t owner{}, header{};
-    Section section = Section::main;
-    bool wide{}, root{}, fullscreen{}, walls_available{}, soundtrack_available{}, packs_available{};
-    unsigned controls_page{};bool key_capture{};
+    bool wide{}, root{};
     std::array<RootTarget,24> original{}; // labels, arrows, meters, and value panels
     std::array<std::array<int,4>,7> bounds{}; // screen edges in pointer_units per pixel
     std::array<std::array<int,4>,2> arrows{}; // shown wide child decrement/increment
     unsigned arrow_row = ::at1::pc_settings::row_count;
-    unsigned selected{};
-    ::at1::pc_settings::Layout layout{};
-    std::uint64_t completed{};
-    std::array<std::array<std::uint8_t,61>,7> text{};
+    std::shared_ptr<const PreparedPage> page; // same immutable owner as native captions
 };
 bool pointer_live();
 bool pointer_collect(std::uint64_t frame, std::uint64_t viewport, PointerSnapshot &);

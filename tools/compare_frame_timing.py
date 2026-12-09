@@ -18,10 +18,8 @@ from typing import IO, NamedTuple
 import zipfile
 
 COLUMNS = ('frame', 'wall_ms', 'cpu_ms', 'wait_window_ms', 'wait_sound_ms',
-           'shapes', 'audio_ms')
-EE_COLUMNS = (*COLUMNS, 'ee_cpu_ms')
-ARCHIVED_COLUMNS = (*COLUMNS[:-1], 'interpreted', COLUMNS[-1])
-INTEGER_COLUMNS = {'frame', 'shapes', 'interpreted'}
+           'shapes', 'audio_ms', 'ee_cpu_ms')
+INTEGER_COLUMNS = {'frame', 'shapes'}
 STRICT_ROUTE_LIMIT_NS = 18_000_000
 NS_PER_MS = 1_000_000
 STOCK_SOURCE_HZ = 60.0
@@ -40,7 +38,7 @@ def load(path: Path) -> dict[int, dict]:
         text = path.read_text(encoding='utf-8')
     lines = text.splitlines()
     columns = tuple(lines[0].split()) if lines else ()
-    if columns not in (COLUMNS, EE_COLUMNS, ARCHIVED_COLUMNS):
+    if columns != COLUMNS:
         raise ValueError('unexpected frame-log header: '+str(path))
     rows = {}
     for line in lines[1:]:
@@ -49,7 +47,7 @@ def load(path: Path) -> dict[int, dict]:
             raise ValueError('incomplete frame row: '+line)
         row = {key: (int(value) if key in INTEGER_COLUMNS else float(value))
                for key, value in zip(columns, fields)}
-        if row.get('ee_cpu_ms') == -1:  # thread clock unavailable for this interval
+        if row['ee_cpu_ms'] == -1:  # thread clock unavailable for this interval
             del row['ee_cpu_ms']
         if any(not math.isfinite(v) or v < 0 for v in row.values()) or row['frame'] == 0:
             raise ValueError('invalid frame metrics: '+line)
@@ -90,8 +88,6 @@ def summarize(rows: dict[int, dict], start: int, end: int) -> dict:
         'over_50_ms': sum(ms > 50 for ms in wall),
         'over_100_ms': sum(ms > 100 for ms in wall),
         'shapes': sum(row['shapes'] for row in selected),
-        **({'interpreted': sum(row['interpreted'] for row in selected)}
-           if all('interpreted' in row for row in selected) else {}),
     }
 
 

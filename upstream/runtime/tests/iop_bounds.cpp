@@ -1,10 +1,11 @@
 // No game data: pointers and sizes a game (or a damaged module) passes to the IOP's libraries and to the SIF must never write or
 // read past the IOP's 2 MiB or the EE's 32 MiB, nor ask the host for gigabytes. Each bad call is cut or refused (with a log line);
-// each matching good call must still do exactly what it did before. Covers sysclib (memcpy, memset, bcmp, bzero, strcpy, strcat),
-// ioman read, modload ReferModuleStatus, sifman sceSifSetDma, sifcmd sceSifSendCmd / sceSifGetOtherData, cdvdman sceCdRead, the
+// each matching good call must still do exactly what it did before. Covers sysclib (memcpy, memset, memcmp, bzero, strcpy, strcat),
+// ioman read, sifman sceSifSetDma, sifcmd sceSifSendCmd / sceSifGetOtherData, cdvdman sceCdRead, the
 // EE's sceSifSetDma, the loadfile server (a module handed over from memory whose headers lie past the end), the fileio read and
 // the cdvdfsv read to EE memory. The memories' padding bytes are filled with a pattern that must survive.
 // Build: ninja ps2iopboundstest, run build/.../ps2iopboundstest (prints "iop bounds: 0 failed").
+#include "iop_module_fixture.hpp"
 #include "iop/iop.hpp"
 #include "iop/kernel.hpp"
 #include "iop/sif.hpp"
@@ -31,38 +32,13 @@ void check(bool ok, const char *message) {
 
 // ---- a synthetic IOP module whose import tables link to the HLE libraries, as a game's own modules do ----
 
-struct Library { const char *name; std::vector<unsigned> functions; };
-const std::vector<Library> kLibraries{
-    {"sysclib", {12, 14, 15, 17, 20, 23}},
-    {"ioman", {6}},
-    {"modload", {17}},
-    {"sifman", {7}},
-    {"sifcmd", {12, 23}},
-    {"cdvdman", {6, 28}},
+const iop_fixture::Imports kLibraries[]{
+    {0x000, "sysclib", {11, 12, 14, 17, 20, 23}},
+    {0x100, "ioman", {6}},
+    {0x200, "sifman", {7}},
+    {0x300, "sifcmd", {12, 23}},
+    {0x400, "cdvdman", {6, 28}},
 };
-
-std::vector<std::uint8_t> module() {
-    constexpr std::uint32_t kImage = 0x700;
-    std::vector<std::uint8_t> elf(0x100 + kImage);
-    const auto put = [&](std::size_t at, auto value) { std::memcpy(elf.data() + at, &value, sizeof value); };
-    std::memcpy(elf.data(), "\177ELF\1\1\1", 7);
-    put(16, std::uint16_t{0xFF80}); put(18, std::uint16_t{8}); put(20, 1u);
-    put(28, 52u); put(40, std::uint16_t{52}); put(42, std::uint16_t{32}); put(44, std::uint16_t{2});
-    put(52, 0x70000080u); put(56, 0x80u);                                  // the iopmod record at file offset 0x80
-    put(84, 1u); put(88, 0x100u); put(100, kImage); put(104, kImage);      // the loaded image: file 0x100
-    put(0x84, 0x6E0u);                                                     // entry of the module start
-    for (std::size_t t = 0; t < kLibraries.size(); ++t) {
-        const std::size_t at = 0x100 + t * 0x100;
-        put(at, 0x41E00000u); put(at + 8, 0x101u);
-        std::memcpy(elf.data() + at + 12, kLibraries[t].name, std::strlen(kLibraries[t].name));
-        for (std::size_t i = 0; i < kLibraries[t].functions.size(); ++i) {
-            put(at + 0x14 + i * 8, 0x03E00008u);
-            put(at + 0x18 + i * 8, 0x24000000u | kLibraries[t].functions[i]);
-        }
-    }
-    put(0x100 + 0x6E0, 0x03E00008u);  // the module start: jr ra; nop
-    return elf;
-}
 
 std::map<std::string, std::map<unsigned, std::uint32_t>> g_hle;
 
@@ -111,15 +87,25 @@ void ee_call(std::uint32_t server, std::uint32_t method, std::uint32_t args, std
 
 int main() {
     iop::reset();
-    const int module_id = iop::load_module_buffer(module(), "bounds-test.irx", "");
+    const auto module = iop_fixture::module(0x700, 0x6E0, kLibraries);
+    check(kernel::alloc(UINT32_MAX) == 0, "oversized IOP allocation is refused before rounding");
+    check(kernel::alloc(0x1000, 2, 0xFFFFFF00) == 0, "fixed allocation outside IOP RAM is refused");
+    const auto pressure = kernel::alloc(kernel::free_max() - 0x1000);
+    check(pressure != 0, "IOP memory pressure reserved");
+    const auto available = kernel::free_total();
+    check(iop::load_module_buffer(module, "bounds-test.irx", "") == -1, "IRX start fails when its thread stack cannot fit");
+    check(kernel::free_total() == available && kernel::modules().empty() && kernel::thread_ids().empty(),
+          "failed IRX start releases its image and arguments");
+    kernel::free(pressure);
+    const int module_id = iop::load_module_buffer(module, "bounds-test.irx", "");
     check(module_id > 0, "synthetic IOP module loads");
     if (module_id <= 0) return 1;
     const std::uint32_t base = kernel::modules().at(module_id).base;
-    for (std::size_t t = 0; t < kLibraries.size(); ++t)
-        for (std::size_t i = 0; i < kLibraries[t].functions.size(); ++i) {
-            const std::uint32_t op = iop::ram32(base + static_cast<std::uint32_t>(t * 0x100 + 0x14 + i * 8));
+    for (std::size_t t = 0; t < std::size(kLibraries); ++t)
+        for (std::size_t i = 0; i < kLibraries[t].ordinals.size(); ++i) {
+            const std::uint32_t op = iop::ram32(base + static_cast<std::uint32_t>(kLibraries[t].offset + 0x14 + i * 8));
             check(op >> 26 == iop::kHleOpcode, "import links to an HLE function");
-            g_hle[kLibraries[t].name][kLibraries[t].functions[i]] = op & 0x03FFFFFFu;
+            g_hle[std::string(kLibraries[t].library)][kLibraries[t].ordinals[i]] = op & 0x03FFFFFFu;
         }
     iop::run(8192);  // finish the module's start thread
     mark_padding();
@@ -128,7 +114,7 @@ int main() {
     for (std::uint32_t i = 0; i < 256; ++i) iop::g_ram[0x4000 + i] = static_cast<std::uint8_t>(i);
     call("sysclib", 12, {0x3000, 0x4000, 256});
     check(std::memcmp(iop::g_ram + 0x3000, iop::g_ram + 0x4000, 256) == 0, "memcpy copies");
-    check(call("sysclib", 15, {0x3000, 0x4000, 256}) == 0, "bcmp of equal blocks is 0");
+    check(call("sysclib", 11, {0x3000, 0x4000, 256}) == 0, "memcmp of equal blocks is 0");
     call("sysclib", 14, {0x3000, 0x77, 16});
     check(iop::g_ram[0x3000] == 0x77 && iop::g_ram[0x300F] == 0x77 && iop::g_ram[0x3010] == 0x10, "memset fills exactly");
     std::memcpy(iop::g_ram + 0x5000, "hello", 6);
@@ -151,16 +137,13 @@ int main() {
     call("sysclib", 17, {kIop - 8, 64});
     check(padding_intact(), "bzero past the end stays inside memory");
     check(iop::g_ram[kIop - 1] == 0 && iop::g_ram[0] == 0 && iop::g_ram[55] == 0, "bzero past the end goes on at the start");
-    call("sysclib", 15, {kIop - 4, 0x100, 0x1000});
-    check(padding_intact(), "bcmp past the end does not crash");
+    call("sysclib", 11, {kIop - 4, 0x100, 0x1000});
+    check(padding_intact(), "memcmp past the end does not crash");
 
-    // ---- ioman, modload ----
+    // ---- ioman ----
     auto t0 = std::chrono::steady_clock::now();
     check(static_cast<std::int32_t>(call("ioman", 6, {999, 0x6000, 0xFFFFFFFFu})) < 0, "ioman read of a bad fd fails");
     check(seconds_since(t0) < 1.0, "ioman read of 4 GiB does not allocate 4 GiB first");
-    check(call("modload", 17, {static_cast<std::uint32_t>(module_id), kIop - 8}) == 0, "ReferModuleStatus answers");
-    check(padding_intact(), "ReferModuleStatus at the end of memory stays inside it");
-
     // ---- sifman sceSifSetDma (IOP to EE) ----
     std::memset(ps2::g_ram + 0x100000, 0x77, 0x2000);
     for (std::uint32_t i = 0; i < 16; ++i) iop::g_ram[kIop - 16 + i] = 0x11;
@@ -207,7 +190,7 @@ int main() {
     check(static_cast<std::int32_t>(ee_get32(kRecv)) < 0, "a module whose headers lie past the end of IOP memory is refused");
     check(padding_intact(), "the refused module wrote nothing past memory");
     // a good module still loads the same way
-    const std::vector<std::uint8_t> good = module();
+    const std::vector<std::uint8_t> good = iop_fixture::module(0x700, 0x6E0, kLibraries);
     std::memcpy(iop::g_ram + 0x180000, good.data(), good.size());
     ee_put32(kArgs, 0x180000); ee_put32(kRecv, 0x12345678u);
     ee_call(0x80000006u, 6, kArgs, 0x200, kRecv, 8);
@@ -217,17 +200,21 @@ int main() {
     // ---- the fileio read and the cdvdfsv read to EE memory, with sizes of 4 GiB / 4 G sectors (8 TB asked of the host) ----
     std::vector<std::uint8_t> disc_image(iop::kRamSize, 0x5E);
     installed_disc_fixture::open(disc_image);
-    ee_put32(kArgs, 999); ee_put32(kArgs + 4, 0x1000000); ee_put32(kArgs + 8, 0xFFFFFFFFu);
+    const auto source = ps2::disc::find("MODULES/FIXTURE.IRX").value();
+    ee_put32(kArgs, kRecv + 0x1000);
+    ee_call(0x80000001u, 255, kArgs, 4, kRecv, 4);
+    ee_put32(kArgs + 12, 999); ee_put32(kArgs + 16, 0x1000000); ee_put32(kArgs + 20, 0xFFFFFFFFu);
     t0 = std::chrono::steady_clock::now();
-    ee_call(0x80000001u, 2, kArgs, 0x10, kRecv, 4);
-    check(seconds_since(t0) < 1.0 && padding_intact(), "a fileio read of 4 GiB is cut to EE memory");
-    ee_put32(kArgs, 0); ee_put32(kArgs + 4, 0xFFFFFFFFu); ee_put32(kArgs + 8, 0x1F00000);
+    ee_call(0x80000001u, 2, kArgs, 24, kRecv, 4);
+    check(seconds_since(t0) < 1.0 && padding_intact() && ee_get32(kRecv + 0x1010) == static_cast<std::uint32_t>(-9),
+          "a fileio read of 4 GiB is cut to EE memory and answers its invalid descriptor");
+    ee_put32(kArgs, source.sector); ee_put32(kArgs + 4, 0xFFFFFFFFu); ee_put32(kArgs + 8, 0x1F00000);
     ee_call(0x80000595u, 1, kArgs, 0x10, kRecv, 4);
     for (int i = 0; i < 50; ++i) iop::run(4'000'000);
     check(padding_intact() && ps2::g_ram[0x1F00000] == 0x5E, "a cdvdfsv read of 4 G sectors is cut at the end of EE memory");
 
     // ---- the last ones write over the whole IOP memory (the module and the stacks), so nothing runs on the IOP after them ----
-    check(call("cdvdman", 6, {0, 0xFFFFFFFFu, 0x10000, 0}) == 1, "sceCdRead of 4 G sectors starts");
+    check(call("cdvdman", 6, {source.sector, 0xFFFFFFFFu, 0x10000, 0}) == 1, "sceCdRead of 4 G sectors starts");
     for (int i = 0; i < 200 && call("cdvdman", 28, {}) != 0x0Au; ++i) iop::run(4'000'000);
     check(call("cdvdman", 28, {}) == 0x0Au, "sceCdRead of 4 G sectors is cut to 2 MiB and finishes");
     check(padding_intact() && iop::g_ram[0x10000] == 0x5E, "sceCdRead of 4 G sectors stays inside IOP memory");

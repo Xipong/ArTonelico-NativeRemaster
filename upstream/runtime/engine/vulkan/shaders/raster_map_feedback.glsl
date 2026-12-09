@@ -19,7 +19,6 @@ vec4 map_feedback_color(uint b, ivec4 rgba, vec4 previous_color) {
     uint format=setups[b+3u]&15u;
     uvec4 value=native_byte_frame_merge(uvec4(rgb,stored_alpha),previous,setups[b+4u],format);
     float alpha=float(value.a)/255.0;
-    if ((setups[b+40u]&1u)!=0u) alpha=float(min(rgba.a,128))/128.0;
     if (format==1u) alpha=float(previous.a)/255.0;
     return vec4(vec3(value.rgb)/255.0,alpha);
 }

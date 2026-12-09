@@ -67,7 +67,7 @@ def test_installed_campaign_build_verify_and_reject_stale_package(tmp_path):
     receipt = json.loads(built.stdout)
     story_file, ui_file = tmp_path / 'story.at1ru', tmp_path / 'ui.at1ui'
     assert receipt['story_sha256'] == hashlib.sha256(story_file.read_bytes()).hexdigest()
-    assert receipt['story_sha256'] == '52fd3cfa16067aa4ae42497a6fb4030a32ee33815756eb6f6072485ee664bbe0'
+    assert receipt['story_sha256'] == '684899cbe5d9812a4b6f7f451b41cbfeaff181995998574c4026f6af82f49341'
     assert receipt['ui_rows'] > 0 and receipt['story_records'] > 0
     assert receipt['ui_sha256'] == hashlib.sha256(ui_file.read_bytes()).hexdigest()
     verified = compile_campaign(installed, authored, '--check', tmp_path)

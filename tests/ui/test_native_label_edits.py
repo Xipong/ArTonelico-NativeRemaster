@@ -2,10 +2,13 @@
 from pathlib import Path
 import os
 import subprocess
+import sys
 import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / 'tests'))
+from native_ui_text_build import ui_text_sources
 
 
 class NativeLabelEditsCPU(unittest.TestCase):
@@ -17,7 +20,7 @@ class NativeLabelEditsCPU(unittest.TestCase):
             subprocess.run([
                 os.environ.get("CXX", "g++"), "-std=c++20", "-O1",
                 "-ffunction-sections", "-fdata-sections", "-Wl,--gc-sections",
-                "-I", ROOT / "native", "-I", runtime / "include", ROOT / "tests/ui/native_label_edits_cpu.cpp",
+                "-I", ROOT / "native", "-I", runtime / "include", ROOT / "tests/ui/native_label_edits_cpu.cpp", *ui_text_sources(ROOT),
                 "-o", exe,
             ], check=True)
             with tempfile.TemporaryDirectory() as profile:

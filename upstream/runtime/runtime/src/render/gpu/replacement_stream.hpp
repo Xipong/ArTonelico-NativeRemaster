@@ -12,7 +12,7 @@
 
 namespace ps2::renderer::gpu::replacement {
 
-enum class Result { ok, unsupported_psm, invalid_dimensions, invalid_region, invalid_palette };
+enum class Result { ok, unsupported_psm, invalid_dimensions, invalid_region };
 
 struct Region {
     // A zero extent means the full TEX0 axis, not an empty image. Origin is
@@ -128,22 +128,6 @@ Result stream_color32_level(std::uint32_t tw, std::uint32_t th, Region region,
             for (std::uint32_t x = 0; x < width; x += 8)
                 update(std::span<const std::uint8_t, 256>(read_block(x, y)));
     }
-    return Result::ok;
-}
-
-// The palette MUST already be the active 16/256 entries in index order, expanded
-// to 32-bit GS RGBA with CPSM/CSA/CSM/TEXA applied, for this material.
-// An unrelated palette is not a substitute. This serializes little-endian explicitly, including raw alpha.
-template <class Update>
-Result stream_palette(std::uint32_t psm, std::span<const std::uint32_t> expanded, Update update) {
-    const std::uint32_t entries = palette_entries(psm);
-    if (!entries) return Result::unsupported_psm;
-    if (expanded.size() != entries) return Result::invalid_palette;
-    std::array<std::uint8_t, 1024> bytes;
-    for (std::size_t i = 0; i < expanded.size(); ++i)
-        for (unsigned byte = 0; byte < 4; ++byte)
-            bytes[i * 4 + byte] = static_cast<std::uint8_t>(expanded[i] >> (byte * 8));
-    update(std::span<const std::uint8_t>(bytes.data(), entries * 4));
     return Result::ok;
 }
 

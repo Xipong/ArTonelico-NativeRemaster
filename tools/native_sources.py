@@ -23,7 +23,6 @@ def input_source_profiles():
 
 
 _INPUT_SOURCE_PROFILES = input_source_profiles()
-POINTER_NATIVE_SOURCES = _INPUT_SOURCE_PROFILES.staged_sources('evd')
 DESKTOP_NATIVE_SOURCES = _INPUT_SOURCE_PROFILES.staged_sources('desktop')
 RECIPE_DESKTOP_NATIVE_SOURCES = _INPUT_SOURCE_PROFILES.staged_sources('recipe_desktop')
 
@@ -34,29 +33,43 @@ TEXT_NATIVE_SOURCES = {
                  'at1_text_overlay.cpp', 'at1_text_flow.hpp')
 }
 
+UI_TEXT_NATIVE_SOURCES = {
+    'native/' + name: 'native/' + name
+    for name in (
+        'at1_ui_text.hpp', 'at1_ui_text.cpp',
+        'ui/text/catalog.cpp', 'ui/text/source.cpp', 'ui/text/composed.cpp',
+        'ui/text/flow.cpp', 'ui/text/labels.cpp', 'ui/text/font.cpp',
+        'ui/text/dialogue.cpp', 'ui/text/state.cpp',
+        'ui/text/internal.hpp', 'ui/text/labels.hpp',
+    )
+}
+
 RU_NATIVE_SOURCES = {
     'native/' + name: 'native/' + name
     for name in (
         'at1_text_source.hpp', 'at1_text_heap.hpp', 'at1_font_raster.hpp', 'at1_font_raster.cpp', 'at1_text_renderer.hpp',
-        'at1_ui_text.hpp', 'at1_ui_text.cpp', 'at1_help_layout.hpp', 'at1_story_controls.hpp', 'at1_story_controls.cpp',
+        'at1_help_layout.hpp', 'at1_story_controls.hpp', 'at1_story_controls.cpp',
         'at1_input_prompts.hpp', 'at1_input_prompts.cpp', 'at1_text_layout.hpp',
     )
 }
+RU_NATIVE_SOURCES.update(UI_TEXT_NATIVE_SOURCES)
 
 SYSTEM_NATIVE_SOURCES = {
     'native/' + name: 'native/' + name
     for name in (
-        'at1_system_menu.hpp', 'at1_system_menu.cpp', 'at1_native_ui.hpp', 'at1_text_renderer.hpp', 'at1_ui_coordinates.hpp',
-        'at1_window_ui.hpp', 'at1_encounter_hud_carry.hpp', 'at1_pc_settings_model.hpp',
+        'at1_system_menu.hpp', 'at1_system_menu.cpp', 'at1_native_ui.hpp', 'at1_image_data.hpp', 'at1_text_renderer.hpp', 'at1_ui_coordinates.hpp',
+        'at1_window_ui.hpp', 'at1_encounter_hud_carry.hpp', 'at1_pc_settings_model.hpp', 'at1_settings_types.hpp',
+        'at1_source_menu_registry.hpp', 'at1_ui_owner.hpp',
         'at1_battle_numbers_source.hpp', 'at1_dialogue_scene.hpp', 'at1_dialogue_anchor_intent.hpp',
     )
 }
 
 UI_INSTRUMENTATION_SOURCES = {
     'native/' + name: RU_NATIVE_SOURCES['native/' + name]
-    for name in ('at1_ui_text.cpp', 'at1_ui_text.hpp', 'at1_input_prompts.cpp', 'at1_input_prompts.hpp',
+    for name in ('at1_input_prompts.cpp', 'at1_input_prompts.hpp',
                  'at1_text_layout.hpp', 'at1_help_layout.hpp')
 }
+UI_INSTRUMENTATION_SOURCES.update(UI_TEXT_NATIVE_SOURCES)
 UI_INSTRUMENTATION_SOURCES.update(SYSTEM_NATIVE_SOURCES)
 
 NAME_NATIVE_SOURCES = {
@@ -81,13 +94,14 @@ BATTLE_NATIVE_SOURCES = _INPUT_SOURCE_PROFILES.staged_sources('battle_module')
 
 HD_NATIVE_SOURCES = {
     'upstream/runtime/runtime/src/render/gpu/' + name: 'runtime/src/render/gpu/' + name
-    for name in ('at1_hd_textures.hpp', 'at1_hd_textures.cpp', 'at1_hd_gpu.inc',
+    for name in ('at1_hd_textures.hpp', 'at1_hd_textures.cpp', 'display/source.cpp', 'display/source.hpp', 'display/state.hpp',
                  'at1_hd_xxhash.h', 'at1_dds_file.hpp', 'at1_dds.hpp',
                  'pcsx2_replacement_key.hpp', 'replacement_stream.hpp')
 }
 HD_NATIVE_SOURCES['upstream/runtime/runtime/src/render/at1_asset_input.hpp'] = 'runtime/src/render/at1_asset_input.hpp'
-HD_SAMPLING_SOURCE = 'upstream/runtime/engine/vulkan/shaders/raster_sampling.glsl'
-HD_NATIVE_SOURCES[HD_SAMPLING_SOURCE] = HD_SAMPLING_SOURCE.removeprefix('upstream/runtime/')
+for shader in ('raster_sampling.glsl', 'decoded_texture.glsl', 'indexed_sprite_cell.glsl', 'texture_address.glsl'):
+    relative = 'engine/vulkan/shaders/' + shader
+    HD_NATIVE_SOURCES['upstream/runtime/' + relative] = relative
 # World scene/camera producers owned by the runtime, not project adapters.
 SCENE_CAMERA_HEADERS = ('runtime/include/at1_qmap_atlas.hpp',
                         'runtime/include/at1_qmap_material.hpp',
@@ -168,12 +182,12 @@ DISC_READ_NATIVE_SOURCES = ('native/at1_movie_file.cpp', 'native/at1_movie_file.
                             'native/at1_movie_read_source.hpp',
                             'native/at1_archive_io.cpp', 'native/at1_archive_io.hpp')
 DISC_READ_RUNTIME_ADAPTERS = (
-    'runtime/include/ps2/disc.hpp', 'runtime/src/disc.cpp',
+    'runtime/include/ps2/disc.hpp', 'runtime/include/ps2/native_file.hpp', 'runtime/src/disc.cpp',
     'runtime/src/iop/read_deadline.hpp', 'runtime/src/iop/cdvdfsv.cpp',
     'runtime/src/iop/kernel.hpp', 'runtime/src/iop/kernel.cpp', 'runtime/include/ps2/state.hpp',
 )
 
-AUDIO_RUNTIME_ADAPTERS = ('runtime/include/ps2/disc.hpp', 'runtime/include/ps2/native_lossless_game.hpp',
+AUDIO_RUNTIME_ADAPTERS = ('runtime/include/ps2/disc.hpp', 'runtime/include/ps2/native_file.hpp', 'runtime/include/ps2/native_lossless_game.hpp',
                           'runtime/src/iop/at1_mono_audio.cpp', 'runtime/src/iop/native_adx.cpp',
                           'runtime/src/iop/native_adx.hpp', 'runtime/src/iop/native_lossless_game.cpp',
                           'runtime/include/at1_sequence_source.hpp', 'runtime/src/iop/voice_dsp.hpp',
@@ -193,6 +207,7 @@ AUDIO_RUNTIME_ADAPTERS = ('runtime/include/ps2/disc.hpp', 'runtime/include/ps2/n
 ADX_SOURCES = ('runtime/include/ps2/audio_clock.hpp',
                *AUDIO_RUNTIME_ADAPTERS,
                'runtime/src/iop/native_lossless_music.hpp', 'runtime/src/iop/native_lossless_music.cpp',
+               'runtime/src/iop/native_pcm.hpp',
                'runtime/src/iop/native_lossless_reader.inc',
                'runtime/src/iop/native_lossless_manifest.inc',
                'runtime/src/iop/vendor/dr_flac.h')
@@ -246,9 +261,9 @@ def native_profile_sources() -> dict:
         'native/at1_scene_lists.hpp': 'native/at1_scene_lists.hpp',
         **{'native/' + name: 'native/' + name for name in HOST_SUPPORT_HEADERS},
         **{'upstream/runtime/runtime/include/' + name: 'runtime/include/' + name for name in (
+            'ps2/crc32.hpp',
             'at1_authored_hud.hpp', 'at1_battle_hud.hpp', 'at1_caption_geometry.hpp',
-            'at1_encounter_gauge.hpp', 'at1_encounter_hud.hpp', 'at1_encounter_hud_assets.hpp',
-            'at1_encounter_hud_qa.hpp')},
+            'at1_encounter_gauge.hpp', 'at1_encounter_hud.hpp', 'at1_encounter_hud_assets.hpp')},
         'native/at1_player_settings.hpp': 'native/at1_player_settings.hpp',
     }
 

@@ -5,13 +5,12 @@ real allocator records, CRT and vblank integration; renderer state and frame
 clears are native work, with no mutable display envelope or SDK context.
 """
 from __future__ import annotations
-from functools import lru_cache
+from aot_stage import require_retail_elf as validate_elf
+from aot_stage import source_block as block
 
 import hashlib
 import re
-import struct
 
-ELF_SHA256 = '2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15'
 OWNER = 'unit_0001.cpp'
 # Complete authored spans; all old continuation labels reject entry.
 SPANS = {
@@ -64,61 +63,6 @@ SPANS = {
     ),
 }
 GUARDS = ((0x106320, 0x10694c), (0x3351a8, 0x335e78))
-CALLERS = {
-    0x33d2a8: (0x106598,0x1065d0,0x33da4c,0x33da68,0x33ecf4,0x33ed10),
-    0x33d620: (0x3308e0,0x3308f0,0x33ef80),
-    0x33d9d0: (0x330218,),
-    0x33ec78: (0x106568,),
-    0x33f088: (0x33ef90,0x33efa0),
-    0x33e200: (0x10c1ec,0x10c2b0,0x1344f8),
-    0x33e4c0: (0x10c20c,0x10c2d0,0x134530),
-    0x330100: (0x330484,0x3304a4),
-    0x330188: (0x330790,),
-    0x330588: (0x1063ac,),
-    0x330698: (0x1063dc,),
-    0x330948: (0x106414,),
-    0x3309e8: (0x10641c,),
-    0x330a30: (0x106424,),
-    0x330e78: (),
-    0x331300: (),
-    0x3351a8: (0x1064c4,),
-    0x335520: (0x10648c,),
-    0x335628: (0x106470,),
-    0x335758: (0x10644c,),
-    0x335c00: (0x106434,),
-    0x335c98: (0x1064a4,),
-    0x335d08: (0x1064e8,),
-    0x335e30: (0x106494,),
-}
-
-
-def block(text, first, last):
-    begin, end = f'L_{first:08X}:\n', f'L_{last:08X}:\n'
-    if text.count(begin) != 1 or text.count(end) != 1 or text.index(begin) >= text.index(end):
-        raise ValueError('native graphics boot boundaries changed')
-    return text[text.index(begin):text.index(end)]
-
-
-def validate_elf(elf):
-    # All generated units share the same immutable ELF image in a build.
-    _validate_image(bytes(elf))
-
-
-@lru_cache(maxsize=1)
-def _validate_image(elf):
-    if len(elf) != 9974324 or hashlib.sha256(elf).hexdigest() != ELF_SHA256:
-        raise ValueError('native graphics boot requires the pinned retail ELF')
-    callers = {target: [] for target in CALLERS}
-    pointers = {target | alias for target in CALLERS
-                for alias in (0, 0x20000000, 0x30000000, 0x80000000, 0xa0000000)}
-    for offset, (word,) in enumerate(struct.iter_unpack('<I', elf[:len(elf)//4*4])):
-        if word in pointers:
-            raise ValueError('retired graphics SDK acquired an indirect owner')
-        target = (word & 0x3ffffff) * 4
-        if word >> 26 in (2, 3) and target in callers:
-            callers[target].append(offset*4+0xff000)
-    if {target: tuple(sites) for target, sites in callers.items()} != CALLERS:
-        raise ValueError('native graphics SDK caller census changed')
 
 
 def prefix(elf):

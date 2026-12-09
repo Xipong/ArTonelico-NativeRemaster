@@ -129,8 +129,7 @@ void battle_party_pixels() {
             need(bool(publication)==(color==fixture_color),"only the party bank publishes a visual scene");
             const auto buffer=gpu::make_buffer(std::uint64_t(pitch)*height,At1VkBufferUsage_CopyDst|At1VkBufferUsage_CopySrc);
             const auto encoder=at1VkBeginEncoding(g_device);
-            auto from=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;
-            from.texture=owned.color;
+            auto source=owned.color;
             std::unique_ptr<live::Gen> output;
             ::at1::vulkan_scene::VisualTarget::Lease target;
             if (publication) {
@@ -141,16 +140,11 @@ void battle_party_pixels() {
                 target=::at1::vulkan_scene::VisualTarget::retain(publication->target->layout(),output->id,
                     output->color,output->depth,0xffffffu,scale);
                 need(target && publication->scene->record_at(time,encoder,*target),"render the published party scene");
-                from.texture=target->color();
+                source=target->color();
             }
-            auto to=AT1_VK_TEXEL_COPY_BUFFER_INFO_INIT;to.buffer=buffer;to.layout.bytesPerRow=pitch;
-            to.layout.rowsPerImage=height;
-            const At1VkExtent3D size{width,height,1};
-            at1VkEncoderCopyTextureToBuffer(encoder,&from,&to,&size);
-            const auto commands=at1VkEncoderFinish(encoder);
-            need(commands && at1VkSubmit(g_device,1,&commands),"copy battle party color");
+            copy_to_buffer(encoder,source,buffer,{width,height,1},{0,pitch,height});
+            submit_replay(encoder,"copy battle party color");
             if (publication) publication->scene->recording_submitted(*target);
-            at1VkCommandBufferRelease(commands);at1VkEncoderRelease(encoder);
             std::vector<unsigned> pixels(pitch/4*height);
             need(read_replay_buffer(buffer,std::uint64_t(pitch)*height,pixels.data()),"battle party color readback");
             at1VkBufferRelease(buffer);
@@ -303,17 +297,10 @@ void qhd_portrait_dialogue_pixels() {
         make_sprite(r.data()+kPrimWords,float(body_x-32+chrome_x),float(body_y-24),32,24,0x80000000u|body_rgb);
         chrome.prims=r.data();chrome.prim_count=2;chrome.materials=std::span(materials).first(1);chrome.portraits={};
         scene_batch(chrome,false);
-        dispatch_linear(kSceneDraw,1); // position of the ordinary native chrome
+        g_commands.add(kSceneDraw); // position of the ordinary native chrome
         State text=s;
         text.ctx[0].xyoffset=std::uint64_t(1728*16)|(std::uint64_t(1824*16)<<32);
         using Canvas=at1::native_ui::Canvas;
-        const auto ink_canvas=[&](int x,int y,unsigned rgba,at1::native_ui::InkMode mode,unsigned coverage) {
-            auto ink=std::make_shared<at1::native_ui::Ink>();
-            ink->width=8;ink->height=8;ink->mode=mode;
-            ink->samples.assign(8*8*16,coverage);
-            Canvas value{x,y,8,8,{},4};value.ink_layers.push_back({ink,x,y,rgba});return value;
-        };
-        using InkMode=at1::native_ui::InkMode;
         auto glyph=std::make_shared<at1::native_ui::HighGlyph>();glyph->fill(255);
         const auto text_canvas=[&](int y,unsigned rgb,bool outline) {
             Canvas result{body_x+16,y,8,8,{},4};
@@ -325,7 +312,9 @@ void qhd_portrait_dialogue_pixels() {
         };
         Canvas name=text_canvas(body_y-20,name_rgb,true);
         Canvas text_body=text_canvas(body_y+6,ink_rgb,false);
-        const auto emphasis=ink_canvas(body_x+64,body_y+6,0x40000000u|name_rgb,InkMode::outlined_label,(68u<<8)|43u);
+        auto emphasis=text_canvas(body_y+6,name_rgb,true);
+        emphasis.x=body_x+64;
+        emphasis.ink_opacity=64;
         const char *reason=nullptr;
         if (name_visible && !draw_native_ui(ps2::renderer::gpu::canvas_target(text.ctx[0]),name,&reason))
             throw std::runtime_error(std::string("ordinary native ink: ")+(reason?reason:"unknown"));
@@ -362,7 +351,7 @@ void qhd_portrait_dialogue_pixels() {
             const hud::Scope proof(actor ? &source : nullptr);
             ++g_setup_generation;
             gpu::draw(pal,tip.data(),tip.size(),sample);
-            gpu::emit_all();
+            gpu::flush_all();
         }
         if (body_visible && !draw_native_ui(ps2::renderer::gpu::canvas_target(text.ctx[0]),text_body,&reason))
             throw std::runtime_error(std::string("ordinary native body: ")+(reason?reason:"unknown"));
@@ -428,12 +417,9 @@ void qhd_portrait_dialogue_pixels() {
         const auto tail_b = at(tail_x + 34 + tip_offset, body_y + 40);
         if (actor)
             need(at(tail_x + 8,body_y + 40)==base_rgb,"actor tip did not follow the body-only shift");
-        const auto ink_over=[&](const Canvas &canvas,unsigned background) {
-            return at1::native_ui::blend(at1::native_ui::ink_pixel(canvas,16,16),background)&0xffffffu;
-        };
         need(at(body_x + 20, body_y + 9) == (body_visible ? ink_rgb : body_rgb) &&
              at(body_x + 20, body_y - 17) == (name_visible ? name_rgb : base_rgb) &&
-             at(body_x + 68, body_y + 9) == (body_visible ? ink_over(emphasis,body_rgb) : body_rgb) &&
+             at(body_x + 68, body_y + 9) == (body_visible ? (at1::native_ui::blend(name_rgb|0x40000000u,body_rgb)&0xffffffu) : body_rgb) &&
              at(body_x - 16, body_y - 18) == body_rgb && at(body_x + 90, body_y + 20) == body_rgb &&
              tail_a == (left ? tail_l : tail_r) && tail_b == (left ? tail_r : tail_l),
              "native body, speaker ink, chrome and directional tail follow the authorized placement");
@@ -502,7 +488,7 @@ void retained_pointer_geometry_pixels() {
         const ScenePortrait part{1,vertex};
         batch.frame=source;batch.input_source=source;batch.pointer_parts=std::span(&part,1);
         scene_position(static_cast<unsigned>(g_commands.size()));scene_batch(batch,false);
-        dispatch_linear(kSceneDraw,1);
+        g_commands.add(kSceneDraw);
         batch.pointer_parts={};
         return select(source);
     };
@@ -513,10 +499,7 @@ void retained_pointer_geometry_pixels() {
         const auto y=136u*height/448;
         const auto read=ps2::renderer::gpu::make_buffer(256,At1VkBufferUsage_CopyDst|At1VkBufferUsage_CopySrc);
         const auto encoder=at1VkBeginEncoding(g_device);
-        auto from=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;from.texture=sealed.color;from.origin={x,y,0};
-        auto to=AT1_VK_TEXEL_COPY_BUFFER_INFO_INIT;to.buffer=read;to.layout.bytesPerRow=256;to.layout.rowsPerImage=1;
-        const At1VkExtent3D extent{1,1,1};
-        at1VkEncoderCopyTextureToBuffer(encoder,&from,&to,&extent);
+        copy_to_buffer(encoder,sealed.color,read,{1,1,1},{0,256,1},At1VkTextureAspect_Undefined,{x,y,0});
         const auto commands=at1VkEncoderFinish(encoder);
         at1VkEncoderRelease(encoder);at1VkSubmit(g_device,1,&commands);at1VkCommandBufferRelease(commands);
         std::array<unsigned,64> words{};
@@ -545,7 +528,7 @@ void retained_pointer_geometry_pixels() {
     auto z=s;z.ctx[0].frame|=0xffffffffull<<32;z.ctx[0].zbuf=0xa000118u;z.ctx[0].test=0x30000u;
     SceneMaterial depth_material{};make_setup(z,6,depth_material.raster.data());
     auto depth=batch;depth.materials={&depth_material,1};depth.frame=frame+7;depth.input_source=frame+7;
-    scene_position(static_cast<unsigned>(g_commands.size()));scene_batch(depth,false);dispatch_linear(kSceneDraw,1);
+    scene_position(static_cast<unsigned>(g_commands.size()));scene_batch(depth,false);g_commands.add(kSceneDraw);
     const auto depth_only=select(frame+7);
     need(depth_only.geometry &&
          depth_only.geometry->identity==original->identity && depth_only.geometry->image==depth_only.generation &&
@@ -559,7 +542,7 @@ void retained_pointer_geometry_pixels() {
     constexpr unsigned replacement=0x0088bb22u;
     auto image=std::make_shared<const std::vector<std::uint32_t>>(640*448,replacement);
     scene_position(static_cast<unsigned>(g_commands.size()));
-    scene_surface_rgb24(fixture_color,640,448,std::move(image));dispatch_linear(kSceneDraw,1);
+    scene_surface_rgb24(fixture_color,640,448,std::move(image));g_commands.add(kSceneDraw);
     const auto replaced=select(frame+10);
     need(!replaced.geometry && pixel(replaced)==replacement && pixel(fresh)==fill,
          "new RGB producer revokes only the new image receipt and keeps the held pixels");

@@ -41,6 +41,12 @@ int witness(const std::string &test, const fs::path &input, const fs::path &raw,
         return 0;
     }
     if (test == "reject" || test == "reject-installed") {
+        if (test == "reject-installed") {
+            ps2::at1::data::Layout candidate;
+            std::string why;
+            assert(!candidate.open(input, why));
+            assert(!candidate.component_count() && !candidate.find("MODULES/FIXTURE.IRX"));
+        }
         assert(mount_fixture());
         assert(disc::find("MODULES/FIXTURE.IRX"));
         assert(!disc::open(ps2::os::utf8(input)));
@@ -64,6 +70,8 @@ int witness(const std::string &test, const fs::path &input, const fs::path &raw,
         ps2::at1::data::Layout positioned;
         std::string why;
         assert(positioned.open(input,why));
+        const auto opened = positioned.open_component(module->component-1);
+        assert(opened.read && opened.size == module->size);
         std::barrier start(6);
         std::array<std::jthread,6> readers;
         for (unsigned worker=0; worker<readers.size(); ++worker) {
@@ -73,7 +81,7 @@ int witness(const std::string &test, const fs::path &input, const fs::path &raw,
                 for (unsigned n=0; n<192; ++n) {
                     const auto at = (n*257u+worker*331u) % (module->size-bytes.size()+1);
                     if (worker<4) {
-                        positioned.read_component(module->component-1, at, bytes.data(), bytes.size());
+                        opened.read(at, bytes.data(), bytes.size());
                         assert(std::equal(bytes.begin(), bytes.end(), expected.begin()+base+at));
                     } else {
                         std::array<char, disc::kSector> sector{};
@@ -105,12 +113,13 @@ int witness(const std::string &test, const fs::path &input, const fs::path &raw,
     if (test == "short") {
         const auto module = disc::find("MODULES/FIXTURE.IRX");
         assert(module);
+        const auto opened = disc::open_native_file("MODULES/FIXTURE.IRX");
         constexpr std::uint64_t prefix = 77, request = 256;
         const auto content = reinterpret_cast<const std::uint8_t *>(expected.data() + module->sector * disc::kSector);
         // True partial ReadFile/pread, then EOF, in an already admitted file.
         fs::resize_file(part, prefix);
         try {
-            disc::read_native_file(*module, 0, request, [](auto, auto, auto) { assert(false); });
+            disc::read_native_file(opened, 0, request, [](auto, auto, auto) { assert(false); });
             assert(false);
         } catch (const std::runtime_error &) {}
         {
@@ -120,7 +129,7 @@ int witness(const std::string &test, const fs::path &input, const fs::path &raw,
         }
         // Reuse the same backing handle and staging size after failure.
         unsigned calls = 0;
-        disc::read_native_file(*module, 0, request, [&](auto at, const auto *data, auto size) {
+        disc::read_native_file(opened, 0, request, [&](auto at, const auto *data, auto size) {
             assert(at == 0 && size == request && std::equal(data, data + size, content));
             ++calls;
         });
@@ -165,7 +174,7 @@ int witness(const std::string &test, const fs::path &input, const fs::path &raw,
         if (!at) {
             const auto module = disc::find("MODULES/FIXTURE.IRX");
             assert(module);
-            disc::read_native_file(*module, 0, 256, [&](auto inner_at, const auto *inner, auto inner_size) {
+            disc::read_native_file(disc::open_native_file("MODULES/FIXTURE.IRX"), 0, 256, [&](auto inner_at, const auto *inner, auto inner_size) {
                 assert(inner_at == 0 && inner_size == 256 &&
                        std::equal(inner, inner + inner_size,
                                   reinterpret_cast<const std::uint8_t *>(expected.data() + 22 * disc::kSector)));

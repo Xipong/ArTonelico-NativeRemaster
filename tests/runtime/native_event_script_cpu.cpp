@@ -9,15 +9,9 @@
 #include <iostream>
 #include <string>
 
+#include "../fixtures/ee_ram_only.hpp"
 namespace ps2 {
-alignas(16) std::uint8_t g_ram[kRamSize]{};
-alignas(16) std::uint8_t g_spr[kScratchpadSize]{};
-#define LOAD(N, T) T slow_ld##N(std::uint32_t) { throw std::runtime_error("unexpected IO load"); }
-LOAD(8, std::uint8_t) LOAD(16, std::uint16_t) LOAD(32, std::uint32_t) LOAD(64, std::uint64_t)
-#undef LOAD
-#define STORE(N, T) void slow_st##N(std::uint32_t, T) { throw std::runtime_error("unexpected IO store"); }
-STORE(8, std::uint8_t) STORE(16, std::uint16_t) STORE(32, std::uint32_t) STORE(64, std::uint64_t)
-#undef STORE
+
 bool preempt(Cpu &) { throw std::runtime_error("unexpected preemption"); }
 void at1_event_vm::publish_labels(std::uint32_t, const ::at1::event::LabelIndex &) {
     throw std::runtime_error("unexpected event link during resource loading");

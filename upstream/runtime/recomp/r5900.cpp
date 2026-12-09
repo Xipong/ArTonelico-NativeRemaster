@@ -1,5 +1,7 @@
 #include "r5900.hpp"
 
+#include "ps2/vu_decode.hpp"
+
 #include <array>
 #include <cstdio>
 
@@ -246,21 +248,15 @@ bool has_delay_slot(Op op) {
 }
 
 Vu0Flags vu0_flag_effect(const Insn &insn) {
-    switch (insn.op) {
-    case Vaddbc: case Vsubbc: case Vmaddbc: case Vmsubbc: case Vmulbc: case Vmulq: case Vmuli:
-    case Vaddq: case Vmaddq: case Vaddi: case Vmaddi: case Vsubq: case Vmsubq: case Vsubi: case Vmsubi:
-    case Vadd: case Vmadd: case Vmul: case Vsub: case Vmsub: case Vopmsub:
-    case Vaddabc: case Vsubabc: case Vmaddabc: case Vmsubabc: case Vmulabc: case Vmulaq: case Vmulai:
-    case Vaddaq: case Vmaddaq: case Vaddai: case Vmaddai: case Vsubaq: case Vmsubaq: case Vsubai: case Vmsubai:
-    case Vadda: case Vmadda: case Vmula: case Vsuba: case Vmsuba: case Vopmula:
-        return Vu0Flags::Sets;
+    const auto upper = ps2::vu::macro_instruction(insn.word);
+    if (upper.opcode.op != ps2::vu::UpperOp::Nop)
+        return upper.flags ? Vu0Flags::Sets : Vu0Flags::Keeps;
 
+    switch (insn.op) {
     // The vector unit's instructions that work on its registers only. VDIV, VSQRT and VRSQRT change the two division
     // bits of the status register and leave the others as they are; VCLIP has its own register.
-    case Vmaxbc: case Vminibc: case Vmaxi: case Vminii: case Vmax: case Vmini:
     case Viadd: case Visub: case Viaddi: case Viand: case Vior:
-    case Vitof0: case Vitof4: case Vitof12: case Vitof15: case Vftoi0: case Vftoi4: case Vftoi12: case Vftoi15:
-    case Vabs: case Vclip: case Vnop: case Vmove: case Vmr32: case Vdiv: case Vsqrt: case Vrsqrt: case Vwaitq:
+    case Vnop: case Vmove: case Vmr32: case Vdiv: case Vsqrt: case Vrsqrt: case Vwaitq:
     case Vmtir: case Vmfir: case Vrnext: case Vrget: case Vrinit: case Vrxor:
         return Vu0Flags::Keeps;
     // With the interlock bit they wait for a running vector program, which can read the flags.

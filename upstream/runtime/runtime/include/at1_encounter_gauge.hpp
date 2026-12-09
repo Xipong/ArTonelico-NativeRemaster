@@ -19,10 +19,10 @@ inline constexpr std::int32_t kGsOriginY = 1824;
 inline constexpr int kGsFractionBits = 4;
 inline constexpr std::int32_t kViewportWidth = 640;
 
-constexpr std::uint32_t wide_x(std::uint32_t x) noexcept {
+inline std::uint32_t wide_x(std::uint32_t x) noexcept {
     constexpr auto right = (kGsOriginX + kViewportWidth) << kGsFractionBits;
     return static_cast<std::uint32_t>(::at1::ui_coordinates::source::floor_fixed(
-        ::at1::camera::project_x(x,2.0*right,::at1::ui_coordinates::source::source_x_scale())));
+        ::at1::camera::project_x(x,2.0*right,::at1::camera::active_x_scale())));
 }
 
 // Non-yielding spans in the field widget draw. The generated caller still

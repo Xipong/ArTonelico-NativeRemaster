@@ -1,3 +1,4 @@
+#include "../fixtures/ee_ram_only.hpp"
 #include "at1_host_input.hpp"
 #include "controller_button_state.hpp"
 #include "input_dispatcher.hpp"
@@ -12,13 +13,6 @@ std::uint64_t frames_run(){return 1;}
 bool native_input_replaying(){return false;}
 void submit_native_input(at1::input::Event event){input.submit(event);}
 void revoke_native_input(at1::input::Source source,int port){input.revoke(source,unsigned(port));}
-std::uint8_t g_ram[kRamSize]{},g_spr[kScratchpadSize]{};
-std::uint8_t slow_ld8(std::uint32_t){throw std::runtime_error("slow");}
-std::uint32_t slow_ld32(std::uint32_t){throw std::runtime_error("slow");}
-void slow_st8(std::uint32_t,std::uint8_t){throw std::runtime_error("slow");}
-void slow_st16(std::uint32_t,std::uint16_t){throw std::runtime_error("slow");}
-void slow_st32(std::uint32_t,std::uint32_t){throw std::runtime_error("slow");}
-void slow_st64(std::uint32_t,std::uint64_t){throw std::runtime_error("slow");}
 }
 at1_host_input::InputDispatcher g_input_dispatcher;
 at1_host_input::ControllerButtons g_pad_buttons[2];

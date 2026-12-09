@@ -30,7 +30,6 @@ public:
 
     std::optional<std::uint32_t> word(std::uint32_t address, bool initialized_only = false) const;
     bool executable(std::uint32_t address) const;
-    void add_symbol(std::uint32_t address, std::string name) { symbols_[address] = std::move(name); }
 
 private:
     std::uint32_t entry_{};

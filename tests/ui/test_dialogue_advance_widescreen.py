@@ -73,7 +73,7 @@ def test_retail_dialogue_advance_packets(tmp_path):
     source, binary = tmp_path / 'advance.cpp', tmp_path / 'advance-packets'
     source.write_text(code)
     cxx = shlex.split(os.environ.get('CXX', 'g++'))
-    subprocess.run([*cxx, '-std=c++20', '-O1', '-g', '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
+    subprocess.run([*cxx, '-std=c++20', '-iquote', ROOT / 'tests/ui', '-O1', '-g', '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
                     '-Wno-attributes', '-no-pie', '-I' + str(ROOT / 'native'), '-I' + str(include),
                     str(source), str(ROOT / 'native/at1_widescreen.cpp'), '-o', str(binary)], check=True, timeout=120)
     subprocess.run([str(binary), str(elf)], check=True, timeout=30)

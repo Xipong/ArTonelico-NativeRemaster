@@ -71,28 +71,31 @@ existing text file and keys also control these rendered sprites. The game
 loads the text at startup.
 
 The authenticated loose resources from `fpack/battle.fp` supply the three
-original sheets. Each original command, name, heading, or stat sprite is
-identified by its exact fixed-point UV bounds and by its original indexed
-image and latched palette. The two raster paths use the same generated
-material for the admitted sprite, with its original geometry, scissor,
-tint, alpha tests, blending, and draw order. Other sprites continue to read
-their original image and palette. Missing or unverified source evidence leaves
-the original sprite in place.
+original sheets. The original widget selects a caption from its verified sprite
+record and retail caller. When those resources have been delivered, its ordered
+Screen draw retains the chosen pixels, atlas rectangle and exact original
+package record. Both scene and window HUD consumers verify the actual indexed
+image and latched palette against that record. They preserve the original
+geometry, scissor, tint, alpha tests, blending and draw order. A contradictory
+image or palette retains the ordinary original/HD material.
 
 The component-data PLAYER with `Russian.at1pack` selects the bundled Unicode
-caption face and `battle.at1text`. With the loose retail battle resources served,
-the renderer matches the original source slots, including the default party
-names. A component-data PLAYER without those resources renders the captions at
-the original widget boundary. Japanese uses the original sprites.
+caption face and `battle.at1text`. The source widget owns that selection with or
+without loose battle resources. With a delivered original package, names keep
+nearest sampling and other caption materials keep the original filter. Without
+it, the source keeps its established area-filtered Canvas policy. Both use the
+same immutable pixels; graphics startup and a later catalog publication cannot
+change an already submitted caption. Japanese uses the original sprites.
 
 The asset-backed test in `tests/ui/test_native_battle_captions.py` exercises the
-material dimensions and alpha, the original-language path, and UTF-8 edits.
-With the same retail assets, `tests/test_native_hud_gpu.py` checks the native
-window HUD selection across indexed formats. For rendering acceptance,
-capture the displayed first command ring and the full and collapsed party
-HUD. `PS2_AT1_BATTLE_MATERIAL_TRACE=1` reports the first admitted source for each
-scene caption. `PS2_AT1_TEXT_GEOMETRY_TRACE=1` reports captions prepared at the
-original widget boundary.
+original widgets, material dimensions and alpha, original-language path, UTF-8
+edits, and source choices across resource publication. The production HUD
+fixture also checks indexed aliases, changed image/CLUT refusal, delayed leases
+and caption precedence over actual file overrides. The Vulkan window fixture
+compares both caption sampling policies against an independent pixel oracle.
+For full rendering acceptance, capture the displayed first command ring and
+full/collapsed party HUD. `PS2_AT1_TEXT_GEOMETRY_TRACE=1` reports caption selection
+at the original widget boundary for both policies.
 
 
 The turn queue shows `БОСС` and `ХОД` in Russian. At native image publication,

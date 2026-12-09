@@ -20,7 +20,7 @@ constexpr int kBadFd = -9;
 constexpr int kTooMany = -24;
 
 struct File {
-    disc::Entry entry{};
+    disc::NativeFile source;
     std::uint64_t position = 0;
     std::string name;
 };
@@ -54,11 +54,14 @@ constexpr std::string_view romver_name = "rom0:ROMVER";
 constexpr std::string_view romver = "0220JC20060210\n"; // SLPS-25604
 constexpr std::uint32_t max_path = 4096;
 
-std::optional<disc::Entry> resolve(const std::string &path) {
+disc::NativeFile resolve(const std::string &path) {
     if (path == romver_name)
-        return disc::Entry{0, static_cast<std::uint32_t>(romver.size()), false};
-    const auto entry = disc::find(path);
-    return entry && !entry->directory ? entry : std::nullopt;
+        return {0, romver.size(), [](std::uint64_t offset, void *out, std::size_t bytes) {
+            if (offset > romver.size() || bytes > romver.size() - offset || (bytes && !out))
+                throw std::runtime_error("read outside ROMVER");
+            if (bytes) std::memcpy(out, romver.data() + offset, bytes);
+        }};
+    return disc::open_native_file(path);
 }
 
 int allocate() {
@@ -75,11 +78,11 @@ int open(const std::string &path, std::uint32_t flags) {
     const bool version = device == "rom" && path.substr(path.find(':') + 1) == "ROMVER";
     if (!version && device != "cdrom") return kNoEntry;
     const auto name = version ? std::string(romver_name) : path;
-    const auto entry = resolve(name);
-    if (!entry) return kNoEntry;
+    auto source = resolve(name);
+    if (!source.read) return kNoEntry;
     const int fd = allocate();
     if (fd < 0) return fd;
-    g_files.emplace(fd, File{*entry, 0, name});
+    g_files.emplace(fd, File{std::move(source), 0, name});
     if (kernel::g_trace_hle) std::fprintf(stderr, "[io] open %s (flags 0x%X) -> %d\n", path.c_str(), flags, fd);
     return fd;
 }
@@ -92,7 +95,7 @@ int read_extent(int fd, std::uint32_t requested, Read read) {
     const auto it = g_files.find(fd);
     if (it == g_files.end()) return kBadFd;
     auto &file = it->second;
-    const auto count = static_cast<std::uint32_t>(std::min<std::uint64_t>(requested, file.entry.size - file.position));
+    const auto count = static_cast<std::uint32_t>(std::min<std::uint64_t>(requested, file.source.size - file.position));
     if (count) {
         read(file, count);
         file.position += count;
@@ -103,20 +106,13 @@ int read_extent(int fd, std::uint32_t requested, Read read) {
 
 int read(int fd, std::uint8_t *out, std::uint32_t size) {
     return read_extent(fd, size, [out](const File &file, std::uint32_t n) {
-        if (file.entry.component) disc::read_native_file(file.entry, file.position, out, n);
-        else std::memcpy(out, romver.data() + file.position, n);
+        disc::read_native_file(file.source, file.position, out, n);
     });
-}
-
-int write(int fd, const std::uint8_t *, std::uint32_t size) {
-    if (fd == 1 || fd == 2) return static_cast<int>(size);
-    return g_files.count(fd) ? static_cast<int>(size) : kBadFd;
 }
 
 int read_to(int fd, std::uint32_t size, const disc::ByteSink &sink) {
     return read_extent(fd, size, [&](const File &file, std::uint32_t n) {
-        if (file.entry.component) disc::read_native_file(file.entry, file.position, n, sink);
-        else sink(0, reinterpret_cast<const std::uint8_t *>(romver.data()) + file.position, n);
+        disc::read_native_file(file.source, file.position, n, sink);
     });
 }
 
@@ -130,8 +126,8 @@ std::int64_t seek(int fd, std::int64_t offset, int whence) {
     auto it = g_files.find(fd);
     if (it == g_files.end()) return kBadFd;
     File &f = it->second;
-    const std::int64_t base = whence == 1 ? f.position : whence == 2 ? f.entry.size : 0;
-    const auto target = base + std::clamp<std::int64_t>(offset, -base, f.entry.size - base);
+    const std::int64_t base = whence == 1 ? f.position : whence == 2 ? f.source.size : 0;
+    const auto target = base + std::clamp<std::int64_t>(offset, -base, f.source.size - base);
     f.position = static_cast<std::uint64_t>(target);
     return target;
 }
@@ -155,21 +151,11 @@ void reset() {
 namespace ps2::iop {
 // libs.cpp: a guest size that reaches past the end of memory is said (rate-limited), and a fill stays inside the IOP's memory.
 void bad_span(const char *what, std::uint32_t address, std::uint64_t size, const char *outcome);
-void fill_ram(const char *what, std::uint32_t dst, std::uint8_t value, std::uint64_t n);
 }
 
 namespace ps2::iop::kernel {
 
 namespace {
-
-std::uint32_t arg(const Cpu &c, int i) { return i < 4 ? c.r[4 + i] : read32(c.r[29] + 16u + static_cast<std::uint32_t>(i - 4) * 4u); }
-
-void def(const char *library, std::uint32_t index, const char *name, std::function<void(Cpu &)> body) {
-    register_hle(library, index, [library, name, body = std::move(body)](Cpu &c) {
-        trace_hle(library, name, c);
-        body(c);
-    });
-}
 
 // A driver's init or deinit runs inside the ioman call, as on the console: the HLE call goes on into the driver's function, with the
 // device as its argument, and that returns to `back`, which finishes the ioman call. The caller's return address and the device wait on
@@ -200,7 +186,6 @@ std::uint32_t g_added_back = 0, g_deleted_back = 0;    // where the two return s
 
 void install_io() {
     io::reset();
-    register_hle_library("ioman", 0x0104);
     def("ioman", 4, "open", [](Cpu &c) { c.r[2] = static_cast<std::uint32_t>(io::open(ram_string(arg(c, 0)), arg(c, 1))); });
     def("ioman", 5, "close", [](Cpu &c) { c.r[2] = static_cast<std::uint32_t>(io::close(static_cast<int>(arg(c, 0)))); });
     def("ioman", 6, "read", [](Cpu &c) {
@@ -209,21 +194,8 @@ void install_io() {
         if (size > kRamSize) { bad_span("ioman read", arg(c, 1), size, "cut to 2 MiB"); size = kRamSize; }
         c.r[2] = static_cast<std::uint32_t>(io::read_to_iop(static_cast<int>(arg(c, 0)), arg(c, 1), size));
     });
-    def("ioman", 7, "write", [](Cpu &c) {
-        if (arg(c, 0) == 1 || arg(c, 0) == 2) std::fprintf(stderr, "[iop-tty] %s", ram_string(arg(c, 1), arg(c, 2)).c_str());
-        c.r[2] = static_cast<std::uint32_t>(io::write(static_cast<int>(arg(c, 0)), nullptr, arg(c, 2)));
-    });
     def("ioman", 8, "lseek", [](Cpu &c) {
         c.r[2] = static_cast<std::uint32_t>(io::seek(static_cast<int>(arg(c, 0)), static_cast<std::int32_t>(arg(c, 1)), static_cast<int>(arg(c, 2))));
-    });
-    def("ioman", 16, "getstat", [](Cpu &c) {
-        std::uint32_t mode = 0, size = 0;
-        if (!io::stat(ram_string(arg(c, 0)), mode, size)) { c.r[2] = static_cast<std::uint32_t>(-2); return; }
-        const std::uint32_t p = arg(c, 1);
-        fill_ram("ioman getstat", p, 0, 40);
-        write32(p, mode);
-        write32(p + 8, size);
-        c.r[2] = 0;
     });
     // AddDrv(device) and DelDrv(name) as ps2sdk's iomanX does them: a free place (16) or the name, then the driver's init (deinit), whose
     // result below 0 makes the call fail and keeps the table as it was. Every call is shown: a game adds few drivers, and a driver that is
@@ -247,26 +219,7 @@ void install_io() {
         io::g_devices.erase(it);
         c.r[2] = 0;
     });
-    // The rest is not done: each answers -1 and says so the first time a game calls it, by default, so a tester's normal log shows a
-    // driver or a game that needs it. Names from ps2sdk's ioman 1.4 export table (iomanX exports.tab).
-    struct Missing {
-        std::uint32_t index;
-        const char *name;
-        bool path; // the first argument is a path or a name (else a file or directory descriptor)
-    };
-    static const Missing kMissing[] = {{9, "ioctl", false},  {10, "remove", true}, {11, "mkdir", true}, {12, "rmdir", true},
-                                       {13, "dopen", true},  {14, "dclose", false}, {15, "dread", false}, {17, "chstat", true},
-                                       {25, "rename", true}, {27, "sync", true},   {31, "devctl", true}};
-    for (const Missing &m : kMissing)
-        def("ioman", m.index, m.name, [&m](Cpu &c) {
-            static bool said[64] = {};
-            if (!said[m.index]) {
-                said[m.index] = true;
-                if (m.path) std::fprintf(stderr, "[io] ioman %s(%s) is not supported, answered -1 (shown once, ra 0x%08X)\n", m.name, ram_string(arg(c, 0)).c_str(), c.r[31]);
-                else std::fprintf(stderr, "[io] ioman %s(%d) is not supported, answered -1 (shown once, ra 0x%08X)\n", m.name, static_cast<int>(arg(c, 0)), c.r[31]);
-            }
-            c.r[2] = static_cast<std::uint32_t>(-1);
-        });
+
 }
 
 // The return stubs of AddDrv and DelDrv. The boot hands out the kernel area's stubs one after the other, and a saved state keeps
@@ -303,16 +256,16 @@ void state(ps2::state::Stream &s) {
     s.keyed_map(g_files, [&s](int fd, File &f) {
         if (fd < kFirstFile || fd >= kFileLimit) throw std::runtime_error("invalid file descriptor");
         s.str(f.name, max_path);
-        auto size = f.entry.size;
+        auto size = static_cast<std::uint32_t>(f.source.size);
         s.pod(size);
         s.pod(f.position);
         if (s.loading()) {
             if (f.name != romver_name && device_of(f.name) != "cdrom")
                 throw std::runtime_error("invalid checkpoint file name");
-            const auto entry = resolve(f.name);
-            if (!entry || entry->size != size || f.position > size)
+            auto source = resolve(f.name);
+            if (!source.read || source.size != size || f.position > size)
                 throw std::runtime_error("checkpoint file missing or changed");
-            f.entry = *entry;
+            f.source = std::move(source);
         }
     }, kFileLimit - kFirstFile);
 }

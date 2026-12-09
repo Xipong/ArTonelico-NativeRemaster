@@ -1,25 +1,20 @@
+#include "../retail_ee_ram.hpp"
 #include "at1_widescreen.hpp"
 #include "at1_battle_numbers_source.hpp"
 #include "ps2/generated.hpp"
 #include <algorithm>
 #include <array>
 #include <cstring>
-#include <fstream>
 #include <iostream>
 #include <stdexcept>
 #include <vector>
 
+#include "../fixtures/ee_ram_only.hpp"
 namespace ps2 {
-alignas(16) std::uint8_t g_ram[kRamSize]{};
-alignas(16) std::uint8_t g_spr[kScratchpadSize]{};
 
 bool preempt(Cpu &) { throw std::runtime_error("unexpected EE preemption"); }
 void breakpoint(Cpu&,std::uint32_t) { throw std::runtime_error("unexpected EE breakpoint"); }
-#define LOAD(N,T) T slow_ld##N(std::uint32_t) { throw std::runtime_error("unexpected IO load"); }
-LOAD(8,std::uint8_t) LOAD(16,std::uint16_t) LOAD(32,std::uint32_t) LOAD(64,std::uint64_t)
-void slow_ld128(std::uint32_t, Reg128 &) { throw std::runtime_error("unexpected IO load128"); }
-#define STORE(N,T) void slow_st##N(std::uint32_t,T) { throw std::runtime_error("unexpected IO store"); }
-STORE(8,std::uint8_t) STORE(16,std::uint16_t) STORE(32,std::uint32_t) STORE(64,std::uint64_t)
+
 }
 using namespace ps2;
 void battle_charge_list(Cpu&, unsigned);
@@ -160,10 +155,7 @@ void verify_charge_source(bool placed) {
 
 int main(int argc,char **argv) try {
     check(argc==2,"retail ELF required");
-    std::ifstream f(argv[1],std::ios::binary);
-    const std::vector<std::uint8_t> elf((std::istreambuf_iterator<char>(f)),{});
-    check(elf.size()==9974324,"retail size");
-    std::copy(elf.begin()+0x1000,elf.end(),g_ram+0x100000);
+    const auto elf = fixture::load_retail_ram(argv[1]);
     verify_charge_source(false);
     auto &wide=at1_widescreen::session();
     check(!wide.enabled(),"classic witness runs with widescreen disabled");

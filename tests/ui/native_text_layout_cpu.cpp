@@ -8,17 +8,12 @@
 #include <random>
 #include <stdexcept>
 #include <vector>
+#include "../fixtures/ee_ram_only.hpp"
 namespace ps2 {
-std::uint8_t g_ram[kRamSize]{},g_spr[kScratchpadSize]{};
 
 unsigned polls=0,native_chunks=0;
 bool preempt(Cpu&){++polls;return true;}
-std::uint16_t slow_ld16(unsigned){throw std::runtime_error("unexpected device read");}
-void slow_st16(unsigned,std::uint16_t){throw std::runtime_error("unexpected device write");}
 void breakpoint(Cpu&,unsigned){throw std::runtime_error("unexpected breakpoint");}
-void slow_st8(unsigned,std::uint8_t){throw std::runtime_error("unexpected device byte");}
-void slow_st64(unsigned,std::uint64_t){throw std::runtime_error("unexpected device word");}
-void slow_st128(unsigned,const Reg128&){throw std::runtime_error("unexpected device vector");}
 inline void set32(Reg128&r,std::uint32_t v){r.sd[0]=static_cast<std::int32_t>(v);}
 bool reduce(Cpu &c){bool yes=at1_text_layout::reduce(c);native_chunks+=yes;return yes;}
 }

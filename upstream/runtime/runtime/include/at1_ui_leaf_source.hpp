@@ -1,9 +1,8 @@
 #pragma once
 
-#include "at1_capture_source.hpp"
+#include "at1_screen_texture_source.hpp"
 #include "at1_display_source.hpp"
 #include "at1_screen_source.hpp"
-#include "at1_texture_manager.hpp"
 #include "ps2/cpu.hpp"
 #include "ps2/memory.hpp"
 #include "source_memory_revision.hpp"
@@ -32,22 +31,8 @@ inline std::uint64_t signed32(unsigned value) {return std::uint64_t(std::int64_t
 inline unsigned half(unsigned address) {return unsigned(std::int32_t(std::int16_t(ld16(address))));}
 inline screen_source::Draw make(unsigned index) {
     authenticate();
-    constexpr auto first=at1_texture_manager::descriptors,stride=at1_texture_manager::stride;
-    require(index<=(kRamSize-first-stride)/stride,"Native UI leaf image descriptor exceeds RAM");
     screen_source::Draw draw;draw.textured=true;draw.blend=true;draw.count=2;
-    if(index==4)at1_capture_source::texture(draw);
-    else {
-        const auto descriptor=first+index*stride;const auto policy=ld64(descriptor+32);
-        draw.texture.tex0=policy&scene_source::material_texture_fields;
-        if(index==2 || index==3){
-            draw.texture.surface=at1_display_source::texture_descriptor(index).value;
-            draw.surface_lease=at1_display_source::owner.current();
-        }else{
-            draw.texture.image=at1_texture_manager::image_source(descriptor);
-            draw.texture.palette=at1_texture_manager::palette_source(descriptor,policy);
-        }
-    }
-    require(::at1::hud_source::valid(draw.texture),"Native UI leaf image has no source owner");
+    screen_source::bind_texture(draw,index);
     draw.frame=::at1::hud_source::source_frame();return draw;
 }
 inline void publish(Cpu &c,const screen_source::Draw &draw) {

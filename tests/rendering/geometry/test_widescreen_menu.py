@@ -12,6 +12,11 @@ def main():
     elf = Path(os.environ['AT1_RETAIL_ELF'])
     raw = elf.read_bytes()
     assert hashlib.sha256(raw).hexdigest() == '2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15'
+    phoff, = struct.unpack_from('<I', raw, 28)
+    stride, count = struct.unpack_from('<HH', raw, 42)
+    segments = [struct.unpack_from('<8I', raw, phoff + i * stride) for i in range(count)]
+    assert [(off, va, filesz, memsz) for kind, off, va, _, filesz, memsz, _, _ in segments
+            if kind == 1] == [(0x1000, 0x100000, 0x97a6b8, 0xc27c6a)]
     def word(addr): return struct.unpack_from('<I', raw, addr-0xff000)[0]
     def half(addr): return struct.unpack_from('<H', raw, addr-0xff000)[0]
     # Template operation type is at +12, not the atlas resource's first word.
@@ -30,6 +35,7 @@ def main():
                         '-ffunction-sections','-fdata-sections','-Wl,--gc-sections',
                         '-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie',
                         '-I'+str(ROOT/'native'),'-I'+str(include),
+                        '-I'+str(ROOT/'upstream/runtime/engine/include'),
                         str(ROOT/'native/at1_widescreen.cpp'),
                         str(ROOT/'tests/rendering/geometry/widescreen_menu_cpu.cpp'),'-o',str(exe)],check=True)
         subprocess.run([str(exe),str(elf)],check=True,

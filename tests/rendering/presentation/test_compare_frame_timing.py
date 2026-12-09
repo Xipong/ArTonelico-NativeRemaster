@@ -35,7 +35,7 @@ class CompareFrameTiming(unittest.TestCase):
             archive = Path(folder) / 'probe.zip'
             with ZipFile(archive, 'w') as zipfile:
                 zipfile.writestr('frame-timing.txt', ' '.join(timing.COLUMNS) + '\n' +
-                                 ''.join(f'{frame} 16 0 0 0 1 0\n' for frame in range(first, last + 1)))
+                                 ''.join(f'{frame} 16 0 0 0 1 0 -1\n' for frame in range(first, last + 1)))
                 zipfile.writestr('native.log', ''.join(
                     f'[native-source-ack] frame={frame} nanoseconds={stamp}\n' for frame, stamp in events))
             flags = ['--source-acks', '--require-source-budget']
@@ -43,21 +43,10 @@ class CompareFrameTiming(unittest.TestCase):
                 flags.append('--strict-20ms')
             return self.compare(archive, first, last, *flags)
 
-    def test_native_frame_log_and_archived_baseline_share_timing(self):
-        with tempfile.TemporaryDirectory() as folder:
-            path=Path(folder)/'timing.txt'
-            path.write_text(' '.join(timing.COLUMNS)+'\n1 16.7 3 1 1 100 20\n')
-            native=self.compare(path, 1, 1)['after']
-            self.assertNotIn('interpreted',native)
-            path.write_text(' '.join(timing.ARCHIVED_COLUMNS)+'\n1 16.7 3 1 1 100 8 20\n')
-            archived=self.compare(path, 1, 1)['after']
-            self.assertEqual(archived.pop('interpreted'),8)
-            self.assertEqual(native,archived)
-
     def test_ee_cpu_total_requires_thread_clocks_for_the_entire_range(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder)/'timing.txt'
-            path.write_text(' '.join(timing.EE_COLUMNS)+'\n1 16 8 1 2 3 20 1.25\n2 16 9 1 2 3 20 -1\n')
+            path.write_text(' '.join(timing.COLUMNS)+'\n1 16 8 1 2 3 20 1.25\n2 16 9 1 2 3 20 -1\n')
             self.assertEqual(self.compare(path, 1, 1)['after']['ee_cpu_total_ms'],1.25)
             both = self.compare(path, 1, 2)['after']
             self.assertEqual(both['process_cpu_total_ms'],17)
@@ -158,7 +147,7 @@ class CompareFrameTiming(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             source = Path(folder) / 'timing.txt'
             source.write_text(' '.join(timing.COLUMNS) + '\n' + ''.join(
-                f'{frame} {frame} 0.1 0 0 1 10\n' for frame in range(1, 101)))
+                f'{frame} {frame} 0.1 0 0 1 10 -1\n' for frame in range(1, 101)))
             summary = self.compare(source, 1, 100)['after']
         self.assertEqual(summary['wall_median_ms'], 50.5)
         self.assertEqual(summary['wall_p95_ms'], 95.)
@@ -172,8 +161,8 @@ class CompareFrameTiming(unittest.TestCase):
             directory = Path(folder)
             sources = [directory / name for name in ('before.txt', 'after.txt')]
             for path in sources:
-                path.write_text(' '.join(timing.ARCHIVED_COLUMNS) + '\n' + ''.join(
-                    f'{frame} 16.7 3.0 1.0 1.0 100 0 20\n' for frame in range(400, 405)))
+                path.write_text(' '.join(timing.COLUMNS) + '\n' + ''.join(
+                    f'{frame} 16.7 3.0 1.0 1.0 100 20 -1\n' for frame in range(400, 405)))
             output = directory / 'result.json'
             result = subprocess.run([sys.executable, str(TOOL), '--before', str(sources[0]),
                                      '--after', str(sources[1]), '--output', str(output)],
@@ -198,8 +187,8 @@ class CompareFrameTiming(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix='source-budget-') as folder:
             directory = Path(folder)
             before, after, out = (directory / name for name in ('before.zip', 'after.zip', 'result.json'))
-            rows = ' '.join(timing.ARCHIVED_COLUMNS) + '\n' + ''.join(
-                f'{frame} 16 3 1 1 100 0 20\n' for frame in range(1, 7))
+            rows = ' '.join(timing.COLUMNS) + '\n' + ''.join(
+                f'{frame} 16 3 1 1 100 20 -1\n' for frame in range(1, 7))
 
             def write(path, events):
                 with ZipFile(path, 'w') as z:
@@ -233,8 +222,8 @@ class CompareFrameTiming(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix='source-p99-') as folder:
             directory = Path(folder)
             before, after, output = (directory / name for name in ('before.zip', 'after.zip', 'result.json'))
-            rows = ' '.join(timing.ARCHIVED_COLUMNS) + '\n' + ''.join(
-                f'{frame} 16 3 1 1 100 0 20\n' for frame in range(1, 4))
+            rows = ' '.join(timing.COLUMNS) + '\n' + ''.join(
+                f'{frame} 16 3 1 1 100 20 -1\n' for frame in range(1, 4))
 
             def write(path, step, *, complete=True, overflow=False, duplicate=False):
                 events = [f'[native-source-ack] frame={frame} nanoseconds={frame * step}\n'
@@ -274,7 +263,7 @@ class CompareFrameTiming(unittest.TestCase):
             directory = Path(folder)
             sources = [directory / name for name in ('before.txt', 'after.txt')]
             for path, first in zip(sources, (1, 2)):
-                path.write_text(' '.join(timing.ARCHIVED_COLUMNS) + f'\n{first} 16 3 1 1 100 0 20\n')
+                path.write_text(' '.join(timing.COLUMNS) + f'\n{first} 16 3 1 1 100 20 -1\n')
             output = directory / 'result.json'
             result = subprocess.run([sys.executable, str(TOOL), '--before', str(sources[0]),
                                      '--after', str(sources[1]), '--output', str(output)],
@@ -305,8 +294,8 @@ class CompareFrameTiming(unittest.TestCase):
                         for i in range(1,count+1) if i!=missing]
                 log+='[native-source-ack-route] begin\n'+''.join(events)
                 log+=f'[native-source-ack-route] end records={len(events)}\n'
-                rows=' '.join(timing.ARCHIVED_COLUMNS)+'\n'+''.join(
-                    f'{i} 16.666 3 1 1 100 0 90\n' for i in range(1,count+1))
+                rows=' '.join(timing.COLUMNS)+'\n'+''.join(
+                    f'{i} 16.666 3 1 1 100 90 -1\n' for i in range(1,count+1))
                 with ZipFile(path,'w') as archive:
                     archive.writestr('frame-timing.txt',rows)
                     archive.writestr('native.log',log)
@@ -401,8 +390,8 @@ class StrictSourceAckRoute(unittest.TestCase):
 
     @staticmethod
     def write(path, events, *, extra_log='', last_ee=17, journal='complete'):
-        rows = ' '.join(timing.ARCHIVED_COLUMNS) + '\n' + ''.join(
-            f'{frame} 16 3 1 1 100 0 20\n' for frame in range(2, last_ee + 1))
+        rows = ' '.join(timing.COLUMNS) + '\n' + ''.join(
+            f'{frame} 16 3 1 1 100 20 -1\n' for frame in range(2, last_ee + 1))
         log = ''.join(f'[native-source-ack] frame={frame} nanoseconds={ns}\r\n' for frame, ns in events)
         if journal != 'absent':
             log = '[native-source-ack-route] begin\r\n' + log + extra_log

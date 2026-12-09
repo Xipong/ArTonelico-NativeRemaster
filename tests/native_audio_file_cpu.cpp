@@ -49,7 +49,6 @@ std::uint32_t register_hle(const std::string &library, std::uint32_t index, HleF
 }
 namespace kernel {
 bool g_trace_hle = false;
-void register_hle_library(const std::string &, std::uint32_t) {}
 void trace_hle(const char *, const char *, const Cpu &) {}
 }
 }

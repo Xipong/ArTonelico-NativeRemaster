@@ -1,4 +1,4 @@
-"""Both production FILEIO RPC packet layouts use verified native transfers."""
+"""Retail FILEIO RPC uses verified native transfers."""
 
 import sys
 from pathlib import Path
@@ -20,16 +20,15 @@ def executable(tmp_path_factory):
                                 [base.RUNTIME / 'src/iop/io.cpp'])
 
 
-@pytest.mark.parametrize('layout', ['old', 'async', 'old-under-async'])
 @pytest.mark.parametrize('mode', ['native', 'truncated', 'clipped',
                                   'eof', 'empty', 'badfd', 'alias', 'memory'])
-def test_fileio_native_publication_and_reply_contract(executable, payload, layout, mode):
+def test_fileio_native_publication_and_reply_contract(executable, payload, mode):
     image, component, _ = payload
     environment = {k: v for k, v in os.environ.items() if not k.startswith('PS2_')}
-    result = subprocess.run([str(executable), layout, mode,
+    result = subprocess.run([str(executable), mode,
                              str(component), str(image)],
                             env=environment, capture_output=True, text=True, timeout=60)
     assert result.returncode == 0, result.stdout + result.stderr
     report = json.loads(result.stdout)
-    assert report['case'] == layout + '-' + mode and report['checks'] >= 10
+    assert report['case'] == mode and report['checks'] >= 10
     print(result.stdout.strip())

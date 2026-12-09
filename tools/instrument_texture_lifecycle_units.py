@@ -6,11 +6,11 @@ read at 10C084 inside that same closure; the 10C000 value at 3EE728 is an
 asset-size field. The pinned ELF binds this full direct/data/indirect census.
 10C8D4 remains a live source lifetime: it retires the native descriptor owner.
 """
+from aot_stage import require_retail_elf
 from hashlib import sha256
 import re
 from instrument_retired_graphics_units import part
 
-ELF_SHA256='2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15'
 SPANS={
     'unit_0002.cpp': (
         (0x10b248,0x0,'dead','e36a9fda3e1ca79ecb51bcf654ea1cd4b5ae53bc11835c0ce962a893193afb72'),
@@ -42,7 +42,7 @@ RETIRED=((0x10b248,0x10c5d8),(0x10c7a0,0x10c8d4),(0x10c9e4,0x10ca18),
 
 def instrument_unit(name,text,elf):
     if name not in SPANS:return text
-    if sha256(elf).hexdigest()!=ELF_SHA256:raise ValueError('texture lifecycle source ELF changed')
+    require_retail_elf(elf)
     for first,last,kind,pin in SPANS[name]:
         old=part(text,first,last)
         witness=old
@@ -82,19 +82,3 @@ def instrument_unit(name,text,elf):
         # lifetime now replaces the previous late observer at 10D12C.
         text=text.replace('    ps2::at1_texture_manager::retire(c, c.r[16].w[0]);\n','')
     return '#include "at1_texture_manager.hpp"\n'+text
-
-
-def validate_final(files):
-    units={name:value.decode('ascii') if isinstance(value,bytes) else value
-           for name,value in files.items() if re.fullmatch(r'unit_[0-9A-F]{4}\.cpp',name)}
-    slots={name[:-4]:{int(slot):int(pc,16) for slot,pc in
-                    re.findall(r'case (\d+)u: goto L_([0-9A-F]{8});',text)}
-           for name,text in units.items()}
-    for name,text in units.items():
-        source=re.sub(r'^// AT1_SOURCE[^\n]*\n','',text,flags=re.M)
-        targets={slots.get(unit,{}).get(int(slot),0) for unit,slot in
-                 re.findall(r'\b(unit_[0-9A-F]{4})\(c,\s*(\d+)u',source)}
-        targets.update(int(pc,16) for pc in re.findall(r'c\.pc\s*=\s*0x([0-9A-F]{8})u',source))
-        for pc in targets:
-            if any(first<=pc<last for first,last in RETIRED):
-                raise ValueError(f'retired texture placement still has a source caller: {name}:{pc:#x}')

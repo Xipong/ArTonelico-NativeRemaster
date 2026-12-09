@@ -3,6 +3,7 @@
 #include "at1_widescreen.hpp"
 #include "at1_scene_capture.hpp"
 #include "at1_effect_surface_source.hpp"
+#include "at1_effect_graph_state.hpp"
 #include "at1_hse_screen.hpp"
 #include "ps2/generated.hpp"
 #include "at1/effect_hse_projected.hpp"
@@ -15,21 +16,11 @@
 #include <vector>
 
 namespace { std::uint64_t motion_number(); }
+#include "../../fixtures/ee_ram_only.hpp"
 namespace ps2 {
 std::uint64_t now() {return ::motion_number()*(kEeClock/60);}
 int kernel_thread=1;
 namespace kernel { int current_thread() { return kernel_thread; } }
-alignas(16) std::uint8_t g_ram[kRamSize]{}, g_spr[kScratchpadSize]{};
-std::uint8_t slow_ld8(unsigned) { throw std::runtime_error("slow read8"); }
-std::uint16_t slow_ld16(unsigned) { throw std::runtime_error("slow read16"); }
-std::uint32_t slow_ld32(unsigned) { throw std::runtime_error("slow read32"); }
-std::uint64_t slow_ld64(unsigned) { throw std::runtime_error("slow read64"); }
-void slow_ld128(unsigned, Reg128&) { throw std::runtime_error("slow read128"); }
-void slow_st8(unsigned, std::uint8_t) { throw std::runtime_error("slow write8"); }
-void slow_st16(unsigned, std::uint16_t) { throw std::runtime_error("slow write16"); }
-void slow_st32(unsigned, std::uint32_t) { throw std::runtime_error("slow write32"); }
-void slow_st64(unsigned, std::uint64_t) { throw std::runtime_error("slow write64"); }
-void slow_st128(unsigned, const Reg128&) { throw std::runtime_error("slow write128"); }
 bool preempt(Cpu&) { throw std::runtime_error("preempt"); }
 void breakpoint(Cpu&,unsigned) {throw std::runtime_error("breakpoint");}
 float tick_position{},tick_scale{1};
@@ -594,11 +585,23 @@ void verify_battle_camera_fit() {
     ::at1::camera::publish_x_scale(.75f);
 }
 
-ps2::at1_authored_effect_ingress::Submission admitted_effect() {
-    namespace ingress=ps2::at1_authored_effect_ingress;
-    auto receipt=std::make_shared<ingress::Receipt>(1,1,1);
-    receipt->complete(ingress::Admission::staged);
-    return {1,0,std::move(receipt)};
+// v61 stored a committed effect and the exact suspended retail writer. The
+// host retired material tails only when resuming this saved continuation.
+at1_effect_graph_cut::Snapshot committed_root(const Cpu &c, at1_effect_graph_cut::Author author) {
+    namespace cut = at1_effect_graph_cut;
+    check(cut::can_begin(c, author), "invalid source owner for saved effect");
+    const auto stack = c.r[29].w[0];
+    return {true, stack, c.r[16].w[0], ld64(stack+8), 1, 0, 0, 0,
+            unsigned(cut::detail::eligible_route(c, author)), c.r[31].w[0]};
+}
+void resume_committed(at1_effect_graph_cut::Snapshot checkpoint, Cpu &c) {
+    namespace cut = at1_effect_graph_cut;
+    checkpoint.next_pc = c.pc;
+    checkpoint.next_sp = c.r[29].w[0];
+    checkpoint.next_ra = c.r[31].d[0];
+    cut::restore(checkpoint, c);
+    cut::before_dispatch(c, checkpoint.guest, false);
+    check(cut::pending(), "saved effect owner did not resume");
 }
 
 void verify_effect_sources() {
@@ -624,6 +627,34 @@ void verify_effect_sources() {
     set32(original.r[4],object);set32(original.r[29],sp);set32(original.r[31],0xdeadbeef);
     original_hse::run(original);check(original.pc==0xdeadbeef,"original HSE source returned");
     const auto expected_policy=ld64(scratch+16)&scene_source::material_texture_fields;
+    const auto packet = ld32(writer) - 112; // retail two-vertex HSE rectangle
+    std::array<std::uint32_t, 28> words{};
+    for (unsigned i=0; i<words.size(); ++i) words[i] = ld32(packet + i*4);
+    setup();
+    static std::vector<screen_source::Draw> shapes;
+    shapes.clear();
+    const auto previous = screen_source::submit.exchange(+[](Cpu &, const screen_source::Draw &draw) {
+        shapes.push_back(draw);
+        return true;
+    });
+    Cpu live{};
+    live.pc = 0x126328; live.budget = 1000000;
+    set32(live.r[4], object); set32(live.r[29], sp); set32(live.r[31], 0xdeadbeef);
+    std::fill(g_spr, g_spr+kScratchpadSize, 0xa5);
+    resident_hse::run(live);
+    screen_source::submit.store(previous);
+    check(live.pc==original.pc && shapes.size()==1, "live HSE did not return one completed draw");
+    const auto &draw = shapes.front();
+    check(draw.topology==scene_source::WorldTopology::rectangle && draw.count==2 && draw.textured &&
+          draw.texture.tex0==ld64(0xadeae0+320*slot+32), "live HSE source material or topology changed");
+    const auto rgba = (words[8]&255) | ((words[9]&255)<<8) | ((words[10]&255)<<16) | ((words[11]&255)<<24);
+    for (unsigned i=0; i<draw.count; ++i) {
+        const auto &v=draw.vertices[i]; const auto *retail=words.data()+12+8*i;
+        check(v.u==(retail[0]&16383) && v.v==(retail[1]&16383) && v.x==(retail[4]&65535) &&
+              v.y==(retail[5]&65535) && v.z==((retail[6]>>4)&0xffffff) &&
+              v.fog==std::uint8_t(retail[7]>>4) && v.rgba==rgba, "live HSE geometry differs from retail packet");
+    }
+    check(std::all_of(g_spr,g_spr+kScratchpadSize,[](auto b){return b==0xa5;}), "live HSE wrote a retired packet");
     for(bool projected:{false,true})for(bool yielding:{false,true}) {
         setup();const auto root=projected ? sp+560 : sp+128;
         st32(owner+8,object);st32(owner+20,0);st32(owner+24,0);st32(owner+36,0);st64(owner+256,0x500);
@@ -632,8 +663,7 @@ void verify_effect_sources() {
         set32(c.r[29],root);set32(c.r[31],0x17f190);
         cut::cancel();at1_geometry::world_material.store(&world_material);
         {
-            cut::Scoped native(c,admitted_effect(),true,cut::Author::plain);
-            check(cut::pending(),"native HSE must own its source graph");
+            const auto checkpoint = committed_root(c, cut::Author::plain);
             const auto wrapper=projected ? sp+432 : sp;
             st64(wrapper+32,owner);st64(wrapper+104,0x17f190);
             set32(c.r[29],sp);set32(c.r[4],object);set32(c.r[31],0x179bc4);
@@ -649,6 +679,7 @@ void verify_effect_sources() {
             }
             std::fill(g_spr,g_spr+1024,0xa5);st32(writer,scratch+16);pause_material=yielding;
             c.pc=projected ? 0x127ca4 : 0x126328;
+            resume_committed(checkpoint, c);
             if(projected)resident_effect::run(c);else resident_hse::run(c);
             if(yielding) {
                 check(c.pc==(0x10d954u|kUnwind) && material_tails.empty(),"HSE must wait for its source image");
@@ -704,20 +735,16 @@ void verify_surface_sources() {
         Cpu c{};prepare(c,kind,half);
         const auto caller=kind==0 ? 0x179d14 : kind==1 ? 0x179d30 : kind==2 ? 0x17b07c : 0x17b0c0;
         const auto entry=kind==0 ? 0x17b454 : kind==1 ? 0x17b6cc : kind==2 ? 0x17bb2c : 0x17bf44;
-        {
-            cut::Scoped native(c,admitted_effect(),true,kind<2 ? cut::Author::plain : cut::Author::wave);
-            check(cut::pending(),"resident surface must own source author");
-            st64(sp+32,owner);st64(sp+104,kind<2 ? 0x17f190 : 0x17e7ac);
-            if(kind>=2) { st64(sp+128+1440,0x17f24c);st64(sp+128+1408,owner); }
-            set32(c.r[29],sp);set32(c.r[5],object);c.r[6].d[0]=0x2000000400200000ull;
-            set32(c.r[7],kind==1 ? 19 : 0);set32(c.r[31],caller);c.pc=entry|kUnwind;
-            cut::after_dispatch(c,1,false);
-        }
+        const auto checkpoint = committed_root(c, kind<2 ? cut::Author::plain : cut::Author::wave);
+        st64(sp+32,owner);st64(sp+104,kind<2 ? 0x17f190 : 0x17e7ac);
+        if(kind>=2) { st64(sp+128+1440,0x17f24c);st64(sp+128+1408,owner); }
+        set32(c.r[29],sp);set32(c.r[5],object);c.r[6].d[0]=0x2000000400200000ull;
+        set32(c.r[7],kind==1 ? 19 : 0);set32(c.r[31],caller);
         if(half) renderer::authored_scene::invalidate_layout();
         c.pc=entry;
         const auto vu=c.vu0;const auto selected=at1_surface_source::snapshot();
         std::fill(g_spr,g_spr+kScratchpadSize,0xa5);
-        cut::before_dispatch(c,1,false);
+        resume_committed(checkpoint, c);
         resident_surface::run(c);
         check(c.pc==unsigned(caller) && c.r[29].w[0]==sp,"private graph must preserve caller continuation");
         check(material_tails.empty(),"private graph must not publish a nonexistent public texture");
@@ -728,10 +755,11 @@ void verify_surface_sources() {
     }
     {
         Cpu c{};prepare(c,0,false);st32(writer,scratch);st32(writer+48,0);
-        cut::Scoped native(c,admitted_effect(),true,cut::Author::plain);
+        const auto checkpoint = committed_root(c, cut::Author::plain);
         st64(sp+32,owner);st64(sp+104,0x17f190);
         set32(c.r[29],sp);set32(c.r[4],writer);set32(c.r[5],0x1234);set32(c.r[31],0x179b38);c.pc=0x17b1dc;
         const auto saved16=c.r[16].d[0],saved17=c.r[17].d[0],saved18=c.r[18].d[0];
+        resume_committed(checkpoint, c);
         std::fill(g_spr,g_spr+kScratchpadSize,0xa5);resident_clear::run(c);
         check(c.pc==0x179b38 && c.r[29].w[0]==sp && c.r[16].d[0]==saved16 && c.r[17].d[0]==saved17 && c.r[18].d[0]==saved18,
               "clear must preserve source callee state");
@@ -756,7 +784,7 @@ void verify_motion() {
     // Slot zero belongs to the singleton glyph cache; this actor owns a
     // normal texture-manager image and its independently uploaded palette.
     constexpr unsigned image_slot=23,image_descriptor=0xadeae0+320*image_slot;
-    at1_scene_capture::configure(false,motion_number);
+    at1_scene_capture::configure(motion_number);
     at1_geometry::world_submit.store(world_submit);at1_geometry::world_retire.store(world_retire);
     std::memcpy(g_ram,initial.data(),kRamSize);
     std::memset(g_spr,0x65,kScratchpadSize);
@@ -843,7 +871,7 @@ void verify_motion() {
     const auto first=run(80),moved=run(83,true);
     check(first.geometry==moved.geometry && first.instance==moved.instance && first.lifetime==moved.lifetime,
           "camera/actor movement must retain the same mesh and allocation identity");
-    check(first.source.anchor[0]+3==moved.source.anchor[0] && first.model==moved.model &&
+    check(first.anchor[0]+3==moved.anchor[0] && first.model==moved.model &&
           first.uv_transform==moved.uv_transform,"movement changes only instance placement");
     check(first.tex0==0x20157c85ddb09d00ull && first.prim==0x156,"original HSE material and primitive");
     check(first.image_source==scene_source::ImageSource{image_descriptor,0,0} && moved.image_source==first.image_source,
@@ -896,7 +924,7 @@ void verify_motion() {
     const auto restored=run(89,true,true);
     check(restored.geometry==reused.geometry && restored.lifetime!=reused.lifetime && restored.instance!=reused.instance,
           "saved material continuation must republish source into the restored scene lifetime");
-    check(restored.source.anchor[0]==89 && restored.model==reused.model,
+    check(restored.anchor[0]==89 && restored.model==reused.model,
           "restored material continuation must retain exact source transforms");
     // Execute the authenticated multi-part owner and its real epilogue.
     // The movie/effect and paused cold-resource paths above use the original
@@ -975,7 +1003,7 @@ void verify_motion() {
         const auto &unbatched=unbatched_pose[i];
         check(batched.instance==unbatched.instance && batched.resource==unbatched.resource &&
               batched.geometry==unbatched.geometry && batched.model==unbatched.model &&
-              batched.source.anchor==unbatched.source.anchor && batched.source.billboard==unbatched.source.billboard &&
+              batched.anchor==unbatched.anchor && batched.billboard==unbatched.billboard &&
               batched.tint==unbatched.tint && batched.tex0==unbatched.tex0 &&
               batched.palette_source==unbatched.palette_source,
               "native pose publication differs from the original per-part native output");
@@ -1002,7 +1030,7 @@ void verify_motion() {
     scene_source::apply_actor_pose(moved_front,moved_placement);
     scene_source::apply_actor_pose(moved_back,moved_placement);
     check(moved_front.tint==moved_color && moved_back.tint==0x48112233u &&
-          moved_front.source.anchor==moved_anchor && moved_back.source.billboard==moved_billboard,
+          moved_front.anchor==moved_anchor && moved_back.billboard==moved_billboard,
           "actor-level tint and body basis changed part opacity or orientation");
     st16(component+2*part_size,15);
     run_actor(true);
@@ -1066,7 +1094,7 @@ void verify_motion() {
     at1_tim2_transfer::submit.store(nullptr);
     at1_scene_capture::retire_for_guest_reset();check(!scene::pending.stack,"reset retires unfinished actor source state");
     at1_actor_projection::reset();
-    at1_geometry::world_submit.store(nullptr);at1_geometry::world_retire.store(nullptr);at1_scene_capture::configure(false);
+    at1_geometry::world_submit.store(nullptr);at1_geometry::world_retire.store(nullptr);at1_scene_capture::configure();
 }
 
 void verify_field_billboard() {
@@ -1200,7 +1228,7 @@ void verify_actor_simulation_updates() {
     namespace capture=at1_scene_capture;
     namespace scene=capture::actor_scene;
     namespace registry=at1_scene_registry;
-    capture::configure(false,motion_number);
+    capture::configure(motion_number);
     registry::actors={};registry::set_source(1,actor);
     std::memset(g_ram+actor,0,capture::kActorBytes);
     std::memset(g_ram+capture::kOriginAddress,0,12);
@@ -1234,14 +1262,14 @@ void verify_actor_simulation_updates() {
     ++motion_frame;
     const auto turn=tick(12,2,0x40404040);
     const auto halfway=visual_state::evaluate(retained,start+(turn-start)/2);
-    check(std::abs(halfway.source.anchor[0]-6)<.0001f,"retained actor lost simulation movement without a draw");
+    check(std::abs(halfway.anchor[0]-6)<.0001f,"retained actor lost simulation movement without a draw");
     check(std::abs(halfway.model[0][0]-width*1.5f)<.0001f,"retained actor lost simulation scale without a draw");
     check(halfway.tint==0x60606060,"retained actor lost simulation tint without a draw");
     auto immutable=retained;retained.visual->object->sample(immutable,turn);
     check(immutable.model==retained.model,"native updates mutated an older coefficient lease");
     ++motion_frame;
     const auto end=tick(0,1,0x80808080);
-    check(std::abs(visual_state::evaluate(retained,turn+(end-turn)/2).source.anchor[0]-6)<.0001f,
+    check(std::abs(visual_state::evaluate(retained,turn+(end-turn)/2).anchor[0]-6)<.0001f,
           "retained actor joined two drawn endpoints and lost the simulated turn");
 
     // Keep the model stationary for a second without rebuilding a raster
@@ -1251,9 +1279,9 @@ void verify_actor_simulation_updates() {
     ++motion_frame;const auto moved=tick(4,3,0x80808080);
     const auto after_rest=visual_state::evaluate(retained,rest+(moved-rest)/2);
     check(std::abs(after_rest.model[0][0]-2*width)<.0001f,"actor local transform interpolated through a long rest");
-    check(std::abs(after_rest.source.anchor[0]-2)<.0001f,"actor placement interpolated through a long rest");
+    check(std::abs(after_rest.anchor[0]-2)<.0001f,"actor placement interpolated through a long rest");
     check(world_draws.empty(),"simulation owner updates entered a raster writer");
-    capture::configure(false);
+    capture::configure();
 }
 }
 
@@ -1389,7 +1417,7 @@ int main(int argc,char **argv) { try {
     // A battle camera can move a whole body part past the original 640px
     // chart while it is still visible in the wider viewport. Keep that part
     // in the actual body writer, including each retail projection branch.
-    at1_scene_capture::configure(false,motion_number);
+    at1_scene_capture::configure(motion_number);
     at1_geometry::world_ordered_part_submit.store(battle_part_submit);
     at1_geometry::finish_world_placements.store(battle_finish);
     at1_geometry::world_retire.store(world_retire);
@@ -1486,7 +1514,7 @@ int main(int argc,char **argv) { try {
     at1_geometry::world_ordered_part_submit.store(nullptr);
     at1_geometry::finish_world_placements.store(nullptr);
     at1_geometry::world_retire.store(nullptr);
-    at1_scene_capture::configure(false);
+    at1_scene_capture::configure();
     verify_source_transform();
     verify_normalized_pose();
     verify_battle_camera_fit();

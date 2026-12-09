@@ -5,11 +5,11 @@ from __future__ import annotations
 import argparse
 import json
 from pathlib import Path
-import shutil
 import struct
 
-from instrument_fastboot_units import ELF_SHA256, ELF_SIZE, plain_path, read_inputs, sha
 import instrument_menu_keyboard_units as menu
+from aot_stage import (AotProducer, ELF_SHA256, ELF_SIZE, file_hashes, plain_path,
+                       retail_elf_binding, sha)
 
 UNIT = 'unit_000D.cpp'
 RECEIPT = 'at1-save-backgrounds-instrumentation.json'
@@ -28,19 +28,14 @@ def authenticate_elf(elf):
     if not elf.is_file() or elf.stat().st_size != ELF_SIZE:
         raise ValueError('Save Backgrounds requires exact SLPS-25604 retail ELF size')
     data = elf.read_bytes()
-    if len(data) != ELF_SIZE or sha(data) != ELF_SHA256:
-        raise ValueError('Save Backgrounds requires exact SLPS-25604 retail ELF SHA-256')
-    phoff = struct.unpack_from('<I', data, 28)[0]
-    if phoff > len(data)-32 or struct.unpack_from('<8I', data, phoff) != (
-            1, 0x1000, 0x100000, 0x100000, 9938616, 12745834, 7, 4096):
-        raise ValueError('Save Backgrounds PT_LOAD drift')
+    call_words = {pc: 0x0c000000 | target >> 2 for pc, target in CALLS}
+    retail_elf_binding(data, call_words, invalid='Save Backgrounds requires exact SLPS-25604 retail ELF SHA-256',
+                       mapping_error='Save Backgrounds PT_LOAD drift',
+                       opcode_error='Save Backgrounds ELF callsite drift: {:08x}')
 
     def word(pc):
         return struct.unpack_from('<I', data, pc-0xff000)[0]
 
-    for pc, target in CALLS:
-        if word(pc) != (0x0c000000 | target >> 2):
-            raise ValueError(f'Save Backgrounds ELF callsite drift: {pc:08x}')
     if word(0x13424c) != 0x02e0202d:
         raise ValueError('Save Backgrounds decoded buffer delay slot drift')
     for i, name in enumerate(FILES, 6):
@@ -85,38 +80,26 @@ def authenticate_predecessor(files):
     return {'receipt': sha(files[menu.RECEIPT]), 'unit': prior['output'][UNIT]}
 
 
-def instrument(folder, output, elf):
-    folder, output = plain_path(folder), plain_path(output)
-    if output.exists() or output.resolve().is_relative_to(folder.resolve()) or folder.resolve().is_relative_to(output.resolve()):
-        raise ValueError('Save Backgrounds requires fresh non-overlapping output')
+def transform(stage, elf):
     source = authenticate_elf(elf)
-    files = read_inputs(folder)
-    if RECEIPT in files or UNIT not in files:
+    files = stage.inputs
+    if UNIT not in files:
         raise ValueError('Save Backgrounds stage already applied or target unit missing')
     previous = authenticate_predecessor(files)
     result = {**files, UNIT: bind_unit(files[UNIT])}
     project = Path(__file__).resolve().parents[1]
+    before = file_hashes(files)
     receipt = {'format': 'at1-save-backgrounds-instrumentation-v1', 'elf': source,
-               'input': {name: sha(data) for name, data in files.items()},
-               'output': {name: sha(data) for name, data in result.items()},
+               'input': before,
+               'output': stage.output_hashes(result, before),
                'predecessor': previous, 'owned_span_sha256': SPAN_SHA,
                'instrumenter_sha256': sha(Path(__file__).read_bytes()),
                'module_sources': {HEADER: sha(plain_path(project/HEADER).read_bytes())},
                'hooks': {f'{SITE:08x}': UNIT}}
-    if files != read_inputs(folder):
-        raise ValueError('Save Backgrounds generated input changed during copy')
-    output.mkdir(parents=True)
-    try:
-        for name, data in result.items():
-            with (output/name).open('xb') as f:
-                f.write(data)
-        with (output/RECEIPT).open('x', encoding='utf-8') as f:
-            json.dump(receipt, f, indent=2)
-            f.write('\n')
-    except BaseException:
-        shutil.rmtree(output)
-        raise
-    return receipt
+    return stage.publish(result, receipt)
+
+
+instrument = AotProducer(RECEIPT, transform)
 
 
 def main():

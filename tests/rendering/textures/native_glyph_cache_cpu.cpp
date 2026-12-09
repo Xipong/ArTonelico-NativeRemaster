@@ -1,3 +1,4 @@
+#include "../../fixtures/retail_ee_image.hpp"
 #include "at1_glyph_cache.hpp"
 #include "at1_texture_manager.hpp"
 #include "ps2/generated.hpp"
@@ -7,20 +8,15 @@
 #include <cassert>
 #include <cmath>
 #include <cstdio>
-#include <fstream>
 #include <string>
 #include <vector>
 
+#define AT1_FIXTURE_ABORT_MMIO
+#include "../../fixtures/ee_ram_only.hpp"
 namespace ps2 {
-alignas(16) std::uint8_t g_ram[kRamSize]{},g_spr[kScratchpadSize]{};
 
 bool preempt(Cpu&){return false;}
-#define LOAD(N,T) T slow_ld##N(unsigned){std::abort();}
-LOAD(8,std::uint8_t) LOAD(16,std::uint16_t) LOAD(32,std::uint32_t) LOAD(64,std::uint64_t)
-#define STORE(N,T) void slow_st##N(unsigned,T){std::abort();}
-STORE(8,std::uint8_t) STORE(16,std::uint16_t) STORE(32,std::uint32_t) STORE(64,std::uint64_t)
-void slow_ld128(unsigned,Reg128&){std::abort();}
-void slow_st128(unsigned,const Reg128&){std::abort();}
+
 void bad_entry(Cpu&,unsigned){std::abort();}
 void breakpoint(Cpu&,unsigned){std::abort();}
 void dispatch(Cpu&,unsigned,unsigned){std::abort();}
@@ -212,23 +208,6 @@ void guards() {
     seed(true);initialize();assert(images.size()==2 && images.front().format==0 && !graphics_calls);
     palette_failed=false;
     seed(true);initialize();clear_events();
-    const auto live=cache::image(true);
-    auto copy=std::vector<std::uint8_t>(live.pixels.begin(),live.pixels.end());
-    at1_tim2_transfer::Upload saved{live.source,live.width,live.height,live.format,copy};
-    assert(cache::matches_saved_image(saved));
-    copy[3]^=0x11;
-    assert(!cache::matches_saved_image(saved));
-    copy[3]^=0x11;
-    auto other=saved;other.source.object=descriptor;
-    assert(!cache::matches_saved_image(other));
-    st32(descriptor+100,palettes+16);
-    assert(!cache::matches_saved_image(saved));st32(descriptor+100,palettes);
-    auto old_font=cache::image(false);
-    std::vector<std::uint8_t> snapshot(old_font.pixels.begin(),old_font.pixels.end());
-    old_font.pixels=snapshot;
-    assert(cache::matches_saved_image(old_font));
-    st8(pixels+33,ld8(pixels+33)^0x7f);
-    assert(!cache::matches_saved_image(old_font) && cache::matches_saved_image(saved));
     for(const auto &source:cache::sources) {
         const auto original=ld8(source.first);st8(source.first,original^1);
         refuses([&]{cache::require_source(static_cast<cache::Author>(&source-cache::sources));});
@@ -272,8 +251,7 @@ void lifetime() {
 }
 }
 int main(int argc,char **argv) {
-    assert(argc==3);std::ifstream elf(argv[1],std::ios::binary);
-    elf.seekg(0x1000);elf.read(reinterpret_cast<char*>(PS2_RAM+0x100000),9938616);assert(elf);
+    assert(argc==3);ee_fixture::load_retail_payload(argv[1], PS2_RAM);
     source_memory_revision::replace_ram(PS2_RAM);at1_tim2_transfer::submit.store(publish);at1_tim2_transfer::retire.store(retire);
     const std::string mode=argv[2];
     if(mode=="constructors")constructors();

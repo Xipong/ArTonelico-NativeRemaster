@@ -1,3 +1,5 @@
+#include "shop_list_setup.hpp"
+
 constexpr unsigned Q=O+73360,N=Q+48;
 void quantity_setup(unsigned phase,unsigned count=5){
  birth(3);st16(O,phase);st16(O+2,phase);st16(O+1044,119);

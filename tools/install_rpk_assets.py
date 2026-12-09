@@ -8,11 +8,10 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import re
-import secrets
-import shutil
 import stat
 import struct
+
+from asset_filesystem import file_stamp as _stamp, portable_tree
 
 COMPONENT_PATH = 'assets/RPK.BIN'
 PHYSICAL_PATH = 'assets/rpk'
@@ -28,34 +27,8 @@ COUNT = 2_805
 SECTOR = 2_048
 CHUNK_BYTES = 1 << 20
 GAP_BYTES = 2_182_512
-SEGMENT = re.compile(r'[A-Za-z0-9_][A-Za-z0-9_.-]{0,254}\Z')
-DEVICE = re.compile(r'(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])\Z')
-
-
 def matches_component(path, offset, size, sha256):
     return (path, offset, size, sha256) == (COMPONENT_PATH, COMPONENT_OFFSET, ARCHIVE_BYTES, ARCHIVE_SHA256)
-
-
-def _tree(paths):
-    root = {}
-    for path in paths:
-        parts = path.split('/')
-        if len(parts) > 18:
-            raise ValueError('RPK source name too deep')
-        node = root
-        for i, part in enumerate(parts):
-            if (not SEGMENT.fullmatch(part) or part.endswith('.')
-                    or DEVICE.fullmatch(part.partition('.')[0].upper())):
-                raise ValueError(f'unsafe RPK source name: {path!r}')
-            key = part.lower()
-            leaf = i == len(parts) - 1
-            if key not in node:
-                node[key] = (part, None if leaf else {})
-            elif leaf or node[key][0] != part or node[key][1] is None:
-                raise ValueError(f'duplicate, case-colliding or aliasing RPK path: {path!r}')
-            if not leaf:
-                node = node[key][1]
-    return root
 
 
 def _check_rows(rows):
@@ -69,7 +42,7 @@ def _check_rows(rows):
         covered += size
     if covered + GAP_BYTES != ARCHIVE_BYTES:
         raise ValueError('wrong RPK gap geometry')
-    _tree(name for _, _, name in rows)
+    portable_tree((name for _, _, name in rows), 18)
 
 
 def _elf_rows(elf):
@@ -183,31 +156,8 @@ class InstalledRpk:
             raise ValueError('installed RPK files do not reconstruct the retail archive digest')
         return _receipt(files)
 
-def _stamp(info):
-    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
-
-
-def _new_member(root, path):
-    # path came from the fully checked, digest-pinned ELF projection.
-    parts = path.split('/')
-    parent = os.dup(root)
-    try:
-        for part in parts[:-1]:
-            try:
-                os.mkdir(part, 0o700, dir_fd=parent)
-            except FileExistsError:
-                pass
-            child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
-            os.close(parent)
-            parent = child
-        return os.fdopen(os.open(parts[-1], os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
-                               0o600, dir_fd=parent), 'wb')
-    finally:
-        os.close(parent)
-
-
 def install(source_path, elf_path, destination):
-    from asset_filesystem import parent_fd, regular_at, rename_new, sync_directory
+    from asset_filesystem import parent_fd, regular_at, staged_directory, sync_directory, synced_output
 
     @contextmanager
     def source_file(path):
@@ -223,47 +173,15 @@ def install(source_path, elf_path, destination):
             os.close(parent)
 
     parent, name = parent_fd(destination)
-    stage_name = '.at1-rpk-' + secrets.token_hex(12)
-    stage = None
-    published = created = False
     try:
-        try:
-            os.stat(name, dir_fd=parent, follow_symlinks=False)
-        except FileNotFoundError:
-            pass
-        else:
-            raise FileExistsError(f'output already exists: {name}')
-        os.mkdir(stage_name, 0o700, dir_fd=parent)
-        created = True
-        stage = os.open(stage_name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
-
-        @contextmanager
-        def emit(path):
-            with _new_member(stage, path) as dest:
-                yield dest
-                dest.flush()
-                os.fsync(dest.fileno())
-
-        with source_file(source_path) as source, source_file(elf_path) as elf:
-            receipt = scan_original(source, elf.read(ELF_BYTES + 1), output=emit)
-        sync_directory(stage, recursive=True)
-        if not os.path.samestat(os.stat(stage_name, dir_fd=parent, follow_symlinks=False), os.fstat(stage)):
-            raise ValueError('RPK staging identity changed')
-        rename_new(parent, stage_name, name)
-        published = True
-        if not os.path.samestat(os.stat(name, dir_fd=parent, follow_symlinks=False), os.fstat(stage)):
-            raise ValueError('RPK publication identity changed')
-        sync_directory(parent)
+        with staged_directory(parent, name, '.at1-rpk-') as stage:
+            with source_file(source_path) as source, source_file(elf_path) as elf:
+                receipt = scan_original(source, elf.read(ELF_BYTES + 1),
+                                        output=lambda path: synced_output(stage, path))
+            sync_directory(stage, recursive=True)
         return receipt
     finally:
-        try:
-            if created and not published and stage is not None and os.path.samestat(
-                    os.stat(stage_name, dir_fd=parent, follow_symlinks=False), os.fstat(stage)):
-                shutil.rmtree(stage_name, dir_fd=parent)
-        finally:
-            if stage is not None:
-                os.close(stage)
-            os.close(parent)
+        os.close(parent)
 
 
 def _check_roster(root, tree):
@@ -286,7 +204,7 @@ def validate_directory(path, bank):
     from asset_filesystem import directory_fd, regular_at
     root = directory_fd(path)
     try:
-        _check_roster(root, _tree(bank.files))
+        _check_roster(root, portable_tree(bank.files, 18))
 
         @contextmanager
         def open_member(name, size):

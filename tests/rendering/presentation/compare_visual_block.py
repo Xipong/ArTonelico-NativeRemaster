@@ -15,32 +15,25 @@ HERE = Path(__file__).resolve().parent
 HARNESS = HERE / "visual_block_bench.cpp"
 sys.path.insert(0, str(HERE.parents[2] / "tools"))
 from build_vulkan import fixture_library_digest
+sys.path.insert(0, str(HERE.parents[1]))
+from native_fixture_build import compile_objects
+from native_renderer_sources import painter_boundary, painter_support_sources
 
 
 def build(root, sdk, work, cxx):
-    # Each build imports and compiles the selected revision's shader embedder.
-    # Keep its module state local to this process.
-    sys.path.insert(0, str(root / "tests"))
-    from vulkan_test_support import G, R, painter_sources
-
+    # Production owners come from the selected tree; the harness owns observers.
+    R = root / 'upstream/runtime/runtime'
+    G = R / 'src/render/gpu'
     engine = R.parent / "engine"
-    sources = [HARNESS, G / "authored_painter.cpp"]
-    sources.extend(p for p in painter_sources(work) if p.name != "hwdraw.cpp")
-    sources.extend(engine / (n + ".cpp") for n in (
-        "vulkan_scene", "material_pipeline", "texture_resource_manager", "vulkan_effect",
-        "scene_renderer", "hse_geometry"))
+    sources = [HARNESS, *painter_support_sources(root, HARNESS, painter_boundary(root, work))]
     flags = ["-std=c++20", "-O1", "-g0", "-ffp-contract=off", "-ffunction-sections",
              "-fdata-sections", "-pthread", "-UNDEBUG"]
-    if "g++" in Path(cxx).name:
+    if "g++" in Path(cxx).stem.split("-"):
         flags.extend(["--param=ggc-min-expand=10", "--param=ggc-min-heapsize=32768"])
     includes = [work, G, R / "src", R / "include", root / "native", root / "tests",
                 engine / "include", sdk / "include"]
     flags.extend("-I" + str(path) for path in includes)
-    objects = []
-    for source in sources:
-        obj = work / (source.stem + ".o")
-        subprocess.run([cxx, *flags, "-c", source, "-o", obj], check=True)
-        objects.append(obj)
+    objects = compile_objects(sources, [cxx], flags, work, jobs=1)
     observers = re.findall(r"\b__real_(at1Vk\w+)", subprocess.check_output(
         ["nm", "-u", objects[0]], text=True))
     subprocess.run([cxx, *objects, "-Wl,--gc-sections",

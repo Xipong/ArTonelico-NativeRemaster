@@ -190,9 +190,9 @@ int main(int argc, char **argv) { try {
         g_cpu.pc=0x10243c;
         for(auto [p,v]: {std::pair{0x102298u,0x27bdfed0u},{0x100388u,0x27bdfff0u},{0x10243cu,0x0040882du},{0x1024d8u,0xdfb00110u}}) st32(p,v);
         for(unsigned i=0;i<count;++i) {
-            const auto &name=package.assets()[i % package.assets().size()].logical_name;
+            const auto name=package.assets()[i % package.assets().size()].logical_name();
             const auto n=0x180000+i*128;
-            std::memcpy(g_ram+n,name.c_str(),name.size()+1);
+            std::memcpy(g_ram+n,name.data(),name.size());g_ram[n+name.size()]=0;
             g_cpu.r[4].w[0]=n; g_cpu.r[5].w[0]=0x190000+i*4;
             g_cpu.r[29].w[0]=0x1800000-i*0x10000; g_cpu.r[31].w[0]=0xface000;
             check(at1_native_resources::session().prepare(g_cpu)>0,"prepare pending");

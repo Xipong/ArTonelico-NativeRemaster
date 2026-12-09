@@ -20,7 +20,7 @@ int main(int argc,char **argv) {
         append(6+i,4);append(1,4);append(5,4);append(art::guard[i],8);
         append(0x4433220000,5);
     }
-    append(art::crc(data),4);
+    append(ps2::crc32(data),4);
     std::ofstream out(argv[1],std::ios::binary);
     out.write(reinterpret_cast<const char *>(data.data()),data.size());
     out.close();

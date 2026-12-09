@@ -46,17 +46,11 @@ void native_surface_feedback_pixels(bool measure_frames=false) {
             const auto buffer=gpu::make_buffer(result.size()*4,At1VkBufferUsage_CopyDst|At1VkBufferUsage_CopySrc);
             const auto encoder=at1VkBeginEncoding(g_device);
             hw::scene_encode(encoder,~0u);
-            auto from=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;
             if(plane==1)SC.gen->depth_owner->ensure_integer(encoder,width,height);
-            from.texture=plane==1 ? SC.gen->depth_owner->integer : plane==2 ? SC.gen->depth : SC.gen->color;
-            if(plane==2)from.aspect=At1VkTextureAspect_DepthOnly;
-            auto to=AT1_VK_TEXEL_COPY_BUFFER_INFO_INIT;to.buffer=buffer;
-            to.layout={0,width*4,height};
-            const At1VkExtent3D extent{width,height,1};
-            at1VkEncoderCopyTextureToBuffer(encoder,&from,&to,&extent);
-            const auto command=at1VkEncoderFinish(encoder);
-            need(command && at1VkSubmit(g_device,1,&command),"submit native feedback pixels");
-            at1VkCommandBufferRelease(command);at1VkEncoderRelease(encoder);hw::scene_submitted();
+            const auto texture=plane==1 ? SC.gen->depth_owner->integer : plane==2 ? SC.gen->depth : SC.gen->color;
+            copy_to_buffer(encoder,texture,buffer,{width,height,1},{0,width*4,height},
+                plane==2 ? At1VkTextureAspect_DepthOnly : At1VkTextureAspect_Undefined);
+            submit_replay(encoder,"submit native feedback pixels");hw::scene_submitted();
             need(read_replay_buffer(buffer,result.size()*4,result.data()),"read native feedback pixels");
             at1VkBufferRelease(buffer);return result;
         };

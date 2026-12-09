@@ -17,8 +17,10 @@ import sys
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / 'tests'))
 sys.path.insert(0, str(ROOT / 'tools'))
 import instrument_resource_units as hooks
+from aot_slices import dispatch_source, external_stubs, unit_source
 
 
 def slices(folder, namespace):
@@ -31,9 +33,10 @@ def slices(folder, namespace):
         '00B6': [(0x3dbf38, None)], '00B7': [(0x3dc000, 0x3dc218)],
         '0090': [(0x343bb0, 0x343bc0)], '0093': [(0x34c108, 0x34c170)],
     }
-    declarations, bodies, bindings, bases, refs = [], [], {}, {}, set()
+    units, bindings = {}, {}
+    sources = {unit: (folder/f'unit_{unit}.cpp').read_text() for unit in spans}
     for unit, ranges in spans.items():
-        source = (folder / f'unit_{unit}.cpp').read_text()
+        source = sources[unit]
         body = ''
         for lo, hi in ranges:
             start = source.index(f'L_{lo:08X}:\n')
@@ -47,30 +50,16 @@ def slices(folder, namespace):
         # Keep the actual diagnostic-call instruction/frame boundary. The
         # fixture records that callback instead of running unrelated printf.
         body = body.replace('unit_00B5(c, 179u, depth + 1u)', 'report_diagnostic(c)')
-        labels = set(re.findall(r'^(L_[0-9A-F]+):', body, re.M))
-        missing = set(re.findall(r'goto (L_[0-9A-F]+);', body)) - labels
-        body += ''.join(f'\n{label}: throw std::runtime_error("unexecuted slice {label}");\n'
-                        for label in sorted(missing))
-        table = re.search(r'const std::uint16_t entries_' + unit + r'\[4096\] = \{.*?\n\};', source, re.S)[0]
-        cases = ''.join(f'case {entry}u: goto {label};\n' for entry, label in
-                        re.findall(r'case (\d+)u: goto (L_[0-9A-F]+);', source) if label in labels)
+        extra_entries = []
         if unit == '00B5':
-            cases += 'case 179u: report_diagnostic(c); return;\n'
-        refs.update(re.findall(r'\bunit_([0-9A-F]{4})\(c,', body))
-        bodies += [table, f'\nvoid unit_{unit}(Cpu &c, unsigned entry, unsigned depth) {{\n'
-                   'dispatch_entry:\nswitch(entry) {\n' + cases +
-                   f'default: throw std::runtime_error("unexecuted unit_{unit} entry");\n}}\n' + body + '}\n']
-        bases[unit] = int(re.search(r'^L_([0-9A-F]+):', source, re.M)[1], 16) & ~0x3fff
-    for unit in sorted(refs | spans.keys()):
-        declarations.append(f'void unit_{unit}(Cpu &, unsigned, unsigned);\n')
-    for unit in sorted(refs - spans.keys()):
-        bodies.append(f'void unit_{unit}(Cpu &, unsigned, unsigned) {{'
-                      f'throw std::runtime_error("unexecuted unit_{unit}");}}\n')
-    dispatch = 'void dispatch(Cpu &c, unsigned depth) { switch(c.pc & ~0x3fffu) {\n'
-    for unit, base in bases.items():
-        dispatch += f'case 0x{base:x}: unit_{unit}(c, entries_{unit}[(c.pc-0x{base:x})>>2], depth); return;\n'
-    dispatch += 'default: throw std::runtime_error("unexecuted dispatch");\n}}\n'
-    return f'namespace {namespace} {{\nusing namespace ps2;\n' + ''.join(declarations + bodies) + dispatch + '}\n', bindings
+            extra_entries.append((179, 'diagnostic_call'))
+            body += 'diagnostic_call: report_diagnostic(c); return;\n'
+        units[unit] = unit_source(source, unit, body, extra_entries=extra_entries)
+    code = ''.join(units.values()) + external_stubs(units)
+    declarations = ''.join(f'void {name}(Cpu &, unsigned, unsigned);\n'
+                           for name in re.findall(r'void (unit_[0-9A-F]{4})\(', code))
+    dispatch = dispatch_source(sources, signature='void dispatch(Cpu &c,unsigned depth)', namespace=namespace)
+    return f'namespace {namespace} {{\nusing namespace ps2;\n' + declarations + code + dispatch + '}\n', bindings
 
 
 def test_real_lzr_aot_cpu_ram_allocation_and_continuations(tmp_path):

@@ -15,9 +15,7 @@
 #include <future>
 #include <mutex>
 #include <thread>
-#include <cstdlib>
 #include <ctime>
-#include <map>
 #include <memory>
 
 namespace ps2::iop {
@@ -29,32 +27,11 @@ namespace kernel {
 
 namespace {
 
-// More sectors than fit in the IOP's 2 MiB are cut to 2 MiB: the memory is mirrored, so more would only write over the same bytes
-// again, and a bad count must not ask the host for a buffer of up to 8 TB.
-std::uint32_t iop_sectors(const char *what, std::uint32_t dst, std::uint32_t sectors) {
-    constexpr std::uint32_t kMost = kRamSize / disc::kSector;
-    if (sectors <= kMost) return sectors;
-    bad_span(what, dst, std::uint64_t{sectors} * disc::kSector, "cut to 2 MiB");
-    return kMost;
-}
-
-std::uint32_t arg(const Cpu &c, int i) { return i < 4 ? c.r[4 + i] : read32(c.r[29] + 16u + static_cast<std::uint32_t>(i - 4) * 4u); }
-
-void def(const char *library, std::uint32_t index, const char *name, std::function<void(Cpu &)> body) {
-    register_hle(library, index, [library, name, body = std::move(body)](Cpu &c) {
-        trace_hle(library, name, c);
-        body(c);
-    });
-}
-
 struct CdState {
     bool busy = false;
     std::uint32_t callback = 0;
     std::uint32_t error = 0;
     std::vector<int> sync_waiters;
-    // The running read, for sceCdGetReadPos only (not in save states: after loading one, the position of a read in flight reads as 0).
-    std::uint64_t read_start = 0;
-    std::uint32_t read_sectors = 0;
     // What sceCdSC (#50) keeps for its callers, with the values cdvdman starts with (ps2sdk cdvdman.c, AFL-2.0).
     std::uint32_t stream_flag = 0;
     std::int32_t sync_timeout = 15000;    // milliseconds
@@ -165,28 +142,10 @@ private:
     Job job_{};
 } g_read_ahead;
 
-// The disc stream of the IOP library (sceCdSt*). A game's own IOP module (Robotech: Battlecry's vcIOPFile) streams music and
-// files with it: sceCdStInit, sceCdStStart at a sector, then sceCdStRead into its own buffer. Here the stream is virtual: a
-// read takes the next sectors straight from the disc, and the "ring buffer" always counts as full.
-struct StreamState {
-    std::uint32_t buffer_sectors = 0;  // sceCdStInit: the ring buffer's size
-    std::uint32_t bank_sectors = 0;
-    std::uint32_t buffer_address = 0;
-    std::uint32_t position = 0;        // the next sector sceCdStRead delivers
-    bool active = false;
-} g_st;
-
-// PS2_TRACE_CD=1 prints every stream call (sceCdSt*) of the IOP.
-bool trace_cd() {
-    static const bool on = std::getenv("PS2_TRACE_CD") != nullptr;
-    return on;
-}
-
 std::uint8_t bcd(int v) { return static_cast<std::uint8_t>(((v / 10) << 4) | (v % 10)); }
 
 void finish_read() {
     g_cd.busy = false;
-    g_cd.read_sectors = 0;
     for (int id : g_cd.sync_waiters)
         if (Thread *t = thread(id)) wake(*t, 0);
     if (!g_cd.sync_waiters.empty()) reschedule();
@@ -198,23 +157,34 @@ std::uint64_t read_cycles(std::uint32_t sectors) {
     return usec_to_cycles(400) + static_cast<std::uint64_t>(sectors) * usec_to_cycles(250);
 }
 
-// The drive's clock as the S command 0x08 answers it (ps2sdk sceCdCLOCK): status 0 (read fine), second, minute, hour, 0, day, month,
-// year, each a BCD byte, in Japan time (UTC+9) as the console's clock chip keeps it. Month is written without its top bit. The whole date
-// is shifted to Japan time, not only the hour: from 15:00 to 24:00 UTC the day there is already the next one (GTA III's save of
-// 2026-10-29 19:01 UTC was stamped 10-29 04:01 instead of 10-30 04:01).
-void write_clock(std::uint32_t p) {
-    const std::time_t t = static_cast<std::time_t>(rtc_seconds() + 9 * 3600);
-    const std::tm *tm = std::gmtime(&t);
-    write8(p + 0, 0);
-    write8(p + 1, bcd(tm->tm_sec));
-    write8(p + 2, bcd(tm->tm_min));
-    write8(p + 3, bcd(tm->tm_hour));
-    write8(p + 4, 0);
-    write8(p + 5, bcd(tm->tm_mday));
-    write8(p + 6, bcd(tm->tm_mon + 1));
-    write8(p + 7, bcd(tm->tm_year % 100));
+
 }
 
+// More sectors than fit in the IOP's 2 MiB are cut to 2 MiB: the memory is mirrored, so more would only write over the same bytes
+// again, and a bad count must not ask the host for a buffer of up to 8 TB.
+std::uint32_t iop_disc_sector_count(const char *what, std::uint32_t dst, std::uint32_t sectors) {
+    constexpr std::uint32_t kMost = kRamSize / disc::kSector;
+    if (sectors <= kMost) return sectors;
+    bad_span(what, dst, std::uint64_t{sectors} * disc::kSector, "cut to 2 MiB");
+    return kMost;
+}
+
+// Both RPCs expose the complete console calendar in JST, including day rollover.
+std::array<std::uint8_t, 8> disc_clock() {
+    const auto now=static_cast<std::time_t>(rtc_seconds() + 9 * 3600);
+    std::tm date{};
+#ifdef _WIN32
+    if (gmtime_s(&date, &now)) return {};
+#else
+    if (!gmtime_r(&now, &date)) return {};
+#endif
+    return {0, bcd(date.tm_sec), bcd(date.tm_min), bcd(date.tm_hour), 0,
+            bcd(date.tm_mday), bcd(date.tm_mon + 1), bcd(date.tm_year % 100)};
+}
+
+void complete_iop_disc_read(const Job &job) {
+    if (auto data=await_disc_read(job)) publish_read(job.c,data.get(),std::size_t(job.b)*disc::kSector);
+    else read_disc_to_iop(job.a,job.b,job.c);
 }
 
 void stage_disc_read(const Job &job) { g_read_ahead.begin(job); }
@@ -237,11 +207,9 @@ namespace {
 
 bool start_read(std::uint32_t lsn, std::uint32_t sectors, std::uint32_t buffer) {
     if (g_cd.busy) return false;
-    sectors = iop_sectors("sceCdRead", buffer, sectors);
+    sectors = iop_disc_sector_count("sceCdRead", buffer, sectors);
     g_cd.busy = true;
     g_cd.error = 0;
-    g_cd.read_start = now();
-    g_cd.read_sectors = sectors;
     const Job job{kJobCdRead, lsn, sectors, buffer};
     schedule(now() + read_cycles(sectors), job);
     stage_disc_read(job);
@@ -253,13 +221,10 @@ bool start_read(std::uint32_t lsn, std::uint32_t sectors, std::uint32_t buffer) 
 void install_cdvd() {
     g_read_ahead.reset();
     g_cd = CdState{};
-    g_st = StreamState{};
     register_job(kJobCdRead, [](const Job &j) {
-        if (auto data=await_disc_read(j)) publish_read(j.c,data.get(),std::size_t(j.b)*disc::kSector);
-        else read_disc_to_iop(j.a,j.b,j.c);
+        complete_iop_disc_read(j);
         finish_read();
     });
-    register_hle_library("cdvdman", 0x0101);
     def("cdvdman", 4, "sceCdInit", [](Cpu &c) { c.r[2] = 1; });
     def("cdvdman", 5, "sceCdStandby", [](Cpu &c) { c.r[2] = 1; });
     def("cdvdman", 6, "sceCdRead", [](Cpu &c) {
@@ -296,21 +261,11 @@ void install_cdvd() {
         c.r[2] = 1;
     });
     def("cdvdman", 24, "sceCdReadClock", [](Cpu &c) {
-        write_clock(arg(c, 0));
+        const auto clock=disc_clock();
+        auto address=arg(c, 0);
+        for (auto byte:clock) write8(address++, byte);
         c.r[2] = 1;
     });
-    // #44 sceCdGetReadPos (ps2sdk iop/cdvd/cdvdman/src/exports.tab and cdvdman.c, AFL-2.0): how many bytes of the running sceCdRead have
-    // reached memory; 0 when no read runs. The disc here is read in one piece when the read's time is up, so the answer grows evenly with
-    // the time the read takes (whole sectors of 0x800 bytes, always below the total while it runs).
-    def("cdvdman", 44, "sceCdGetReadPos", [](Cpu &c) {
-        c.r[2] = 0;
-        if (!g_cd.busy || !g_cd.read_sectors) return;
-        const std::uint64_t whole = read_cycles(g_cd.read_sectors), spent = now() > g_cd.read_start ? now() - g_cd.read_start : 0;
-        const std::uint64_t done = std::min<std::uint64_t>(g_cd.read_sectors - 1, spent * g_cd.read_sectors / std::max<std::uint64_t>(whole, 1));
-        c.r[2] = static_cast<std::uint32_t>(done * disc::kSector);
-    });
-    // #50 sceCdSC and #51 sceCdRC (ps2sdk iop/cdvd/cdvdman/src/exports.tab and cdvdman.c, AFL-2.0; the retail modules of the games keep the
-    // same two entries).
     // sceCdSC(code, param) is cdvdman's back door for the other IOP modules of the disc system (cdvdstm, cdvdfsv, mcman, a game's own):
     // `code` is a negative number that picks a value to read or set, `param` is a pointer to an int for some of them. The answers of the
     // codes a disc in a working drive gives are here; a code that cdvdman does not know answers 0, as it does. Not answered (they hand out
@@ -347,86 +302,11 @@ void install_cdvd() {
         default: break;
         }
     });
-    // sceCdRC(clock) is sceCdReadClock without the top bit of the month cleared (ps2sdk cdvdman.h: both send S command 0x08; in the newer
-    // modules sceCdReadClock cleans that bit and sceCdRC gives the drive's bytes as they are). The clock chip's month byte has it clear, so
-    // both answer alike. Returns 1 when the clock was read. mcman calls it (mcman_getmcrtime, ps2sdk mcman main.c) for the time it stamps
-    // on every directory entry it writes: up to 64 times until the answer is not 0, then it reads the bytes. With the call missing (answer
-    // 0) the card got a time from whatever the stack held (GTA III's save and Robotech's card format).
-    def("cdvdman", 51, "sceCdRC", [](Cpu &c) {
-        if (!arg(c, 0)) { c.r[2] = 0; return; }
-        write_clock(arg(c, 0));
-        c.r[2] = 1;
-    });
-    // #64 sceCdRM(name, status) reads the console's model name, e.g. "SCPH-39001", into 16 bytes (two S commands 0x17 of 8 bytes each),
-    // sets *status to 0 and returns 1 (ps2sdk iop/cdvd/cdvdman exports.tab, cdvdman.c, libcdvd-common.h; AFL-2.0). Unreal Tournament's
-    // i.LINK module PSX2ILI calls it when it starts (public issue 91). The answer is one fixed retail model.
-    def("cdvdman", 64, "sceCdRM", [](Cpu &c) {
-        static const char kModel[16] = "SCPH-39001";
-        for (std::uint32_t i = 0; i < 16; ++i) write8(arg(c, 0) + i, static_cast<std::uint8_t>(kModel[i]));
-        if (arg(c, 1)) write32(arg(c, 1), 0);
-        c.r[2] = 1;
-    });
     def("cdvdman", 28, "sceCdStatus", [](Cpu &c) { c.r[2] = g_cd.busy ? 0x06u : 0x0Au; });
     def("cdvdman", 37, "sceCdCallback", [](Cpu &c) { c.r[2] = g_cd.callback; g_cd.callback = arg(c, 0); });
     def("cdvdman", 38, "sceCdPause", [](Cpu &c) { c.r[2] = 1; });
     def("cdvdman", 39, "sceCdBreak", [](Cpu &c) { c.r[2] = 1; });
-    // The stream functions, numbered in the alphabetical order of the library's export table (Init, Read, Seek, Start, Stat, Stop).
-    def("cdvdman", 56, "sceCdStInit", [](Cpu &c) {
-        g_st = StreamState{};
-        if (trace_cd()) std::fprintf(stderr, "[cd] StInit buffer %u bank %u at 0x%08X\n", arg(c, 0), arg(c, 1), arg(c, 2));
-        g_st.buffer_sectors = arg(c, 0);
-        g_st.bank_sectors = arg(c, 1);
-        g_st.buffer_address = arg(c, 2);
-        c.r[2] = 1;
-    });
-    def("cdvdman", 57, "sceCdStRead", [](Cpu &c) {
-        // (sectors, destination in IOP memory, mode 0 = wait / 1 = do not wait, error out): returns the sectors delivered
-        const std::uint32_t dst = arg(c, 1), error = arg(c, 3);
-        const std::uint32_t sectors = iop_sectors("sceCdStRead", dst, arg(c, 0));
-        if (trace_cd()) std::fprintf(stderr, "[cd] StRead %u sectors from %u to 0x%08X mode %u\n", sectors, g_st.position, dst, arg(c, 2));
-        if (error) write32(error, 0);
-        if (!g_st.active || sectors == 0 || (dst & 0x1FFFFFFFu) >= kRamSize) { c.r[2] = 0; return; }
-        read_disc_to_iop(g_st.position, sectors, dst);
-        g_st.position += sectors;
-        c.r[2] = sectors;
-    });
-    def("cdvdman", 58, "sceCdStSeek", [](Cpu &c) {
-        if (trace_cd()) std::fprintf(stderr, "[cd] StSeek %u (was at %u)\n", arg(c, 0), g_st.position);
-        g_st.position = arg(c, 0);
-        c.r[2] = 1;
-    });
-    def("cdvdman", 59, "sceCdStStart", [](Cpu &c) {
-        if (trace_cd()) std::fprintf(stderr, "[cd] StStart %u (was at %u)\n", arg(c, 0), g_st.position);
-        g_st.position = arg(c, 0);
-        g_st.active = true;
-        c.r[2] = 1;
-    });
-    def("cdvdman", 60, "sceCdStStat", [](Cpu &c) {
-        c.r[2] = g_st.active ? g_st.buffer_sectors : 0u;
-        if (trace_cd()) std::fprintf(stderr, "[cd] StStat -> %u (position %u)\n", c.r[2], g_st.position);
-    });
-    def("cdvdman", 61, "sceCdStStop", [](Cpu &c) {
-        if (trace_cd()) std::fprintf(stderr, "[cd] StStop at %u\n", g_st.position);
-        g_st.active = false;
-        c.r[2] = 1;
-    });
-    def("cdvdman", 74, "sceCdPowerOff", [](Cpu &c) { c.r[2] = 1; });
-    def("cdvdman", 75, "sceCdMmode", [](Cpu &c) { c.r[2] = 1; });
-    def("cdvdman", 78, "sceCdPOffCallback", [](Cpu &c) { c.r[2] = 0; });
-    // The installed game reports a single logical layer.
-    def("cdvdman", 83, "sceCdReadDvdDualInfo", [](Cpu &c) {
-        write32(arg(c, 0), 0);
-        write32(arg(c, 1), 0);
-        c.r[2] = 1;
-    });
-    def("cdvdman", 84, "sceCdLayerSearchFile", [](Cpu &c) {  // (file, path, layer)
-        const std::string name = ram_string(arg(c, 1), 256);
-        const auto entry = disc::find(name);
-        if (!entry) { c.r[2] = 0; return; }
-        write32(arg(c, 0), entry->sector);
-        write32(arg(c, 0) + 4, entry->size);
-        c.r[2] = 1;
-    });
+    def("cdvdman", 61, "sceCdStStop", [](Cpu &c) { c.r[2] = 1; });
 }
 
 bool cd_busy() { return g_cd.busy; }
@@ -455,7 +335,8 @@ void cdvd_state(ps2::state::Stream &s) {
     s.pod(g_cd.callback);
     s.pod(g_cd.error);
     s.vec(g_cd.sync_waiters);
-    s.pod(g_st);
+    std::uint32_t unused_stream[5]{};  // reserved in version 61 retail checkpoints
+    s.pod(unused_stream);
 }
 
 }

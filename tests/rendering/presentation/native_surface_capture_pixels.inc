@@ -15,13 +15,9 @@ void native_surface_capture_pixels() {
     const auto read_sample=[&](At1VkTexture texture,unsigned x,unsigned y,bool depth=false) {
         const auto output=gpu::make_buffer(256,At1VkBufferUsage_CopyDst|At1VkBufferUsage_CopySrc);
         const auto encoder=at1VkBeginEncoding(g_device);
-        auto from=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;from.texture=texture;from.origin={x,y,0};
-        if(depth)from.aspect=At1VkTextureAspect_DepthOnly;
-        auto to=AT1_VK_TEXEL_COPY_BUFFER_INFO_INIT;to.buffer=output;to.layout={0,256,1};
-        const At1VkExtent3D extent{1,1,1};at1VkEncoderCopyTextureToBuffer(encoder,&from,&to,&extent);
-        const auto command=at1VkEncoderFinish(encoder);
-        need(command && at1VkSubmit(g_device,1,&command),"submit held capture color read");
-        at1VkCommandBufferRelease(command);at1VkEncoderRelease(encoder);
+        copy_to_buffer(encoder,texture,output,{1,1,1},{0,256,1},
+            depth ? At1VkTextureAspect_DepthOnly : At1VkTextureAspect_Undefined,{x,y,0});
+        submit_replay(encoder,"submit held capture color read");
         unsigned word{};need(read_replay_buffer(output,sizeof word,&word),"read held capture color");
         at1VkBufferRelease(output);return word;
     };
@@ -144,21 +140,20 @@ void native_surface_capture_pixels() {
             (*guest)[y*logical_w+x]=rgb[0]|(unsigned(rgb[1])<<8)|(unsigned(rgb[2])<<16);
         }
         const auto target=resources->colors[0].value;
-        DisplaySource guest_display{};guest_display.native_color=target;
         std::vector<std::uint32_t> uploaded,retained;
         unsigned image_w{},image_h{};
         for(bool surround:{false,true}) {
             gpu::upload_surface_pixels(target,logical_w,logical_h,guest,surround,{});
-            need(gpu::display(guest_display,uploaded,image_w,image_h),"read guest RGB oracle");
+            need(gpu::read_surface_color(target,uploaded,image_w,image_h),"read guest RGB oracle");
             // Change the interior so a skipped raster write cannot pass.
             gpu::upload_surface_pixels(target,logical_w,logical_h,
                 std::make_shared<const std::vector<std::uint32_t>>(guest->size(),0x441120u),surround,{});
             gpu::upload_surface_pixels(target,logical_w,logical_h,{},surround,all.raster,display::RasterGrid::guest);
-            need(gpu::display(guest_display,retained,image_w,image_h) && uploaded==retained,
+            need(gpu::read_surface_color(target,retained,image_w,image_h) && uploaded==retained,
                  "retained capture changed guest RGB sampling, alpha or surround");
         }
         const auto cleared=hw::scene_read_color(resources->colors[0].value);
-        gpu::upload_surface_rgb24(resources->colors[0].value,logical_w,logical_h,{},true,snapshot);
+        gpu::upload_surface_pixels(resources->colors[0].value,logical_w,logical_h,{},true,snapshot);
         gpu::wait_idle();
         const auto fade=hw::scene_read_color(resources->colors[0].value);
         for(const auto point:{std::pair{0u,0u},std::pair{held_x,held_y},std::pair{held_x+1,held_y}})
@@ -235,7 +230,7 @@ void native_surface_capture_pixels() {
             }
         }
         constexpr unsigned band_object=0xadec20;
-        DisplaySource band_display{};band_display.native_color=resources->colors[1].value;
+        const auto band_color_id=resources->colors[1].value;
         const auto reset=std::make_shared<const std::vector<std::uint32_t>>(logical_w*logical_h,0x5f3b17u);
         for(bool linear:{false,true}) {
             const unsigned view_width=!wide && linear ? 2048u : 1024u;
@@ -250,7 +245,7 @@ void native_surface_capture_pixels() {
             band_context.clamp=1u|(1u<<2);
             ++renderer::g_setup_generation;
             for(bool native:{false,true}) {
-                gpu::upload_surface_pixels(band_display.native_color,logical_w,logical_h,reset,true,{});
+                gpu::upload_surface_pixels(band_color_id,logical_w,logical_h,reset,true,{});
                 const auto v=gpu::make_sprite({1728.25,1826.5,639.5,37.25,.5+padding,.5,640.,32.},0x80408072u);
                 if(native) {
                     gpu::publish_image({{band_object,0,0},view_width,32,PSMCT24,poison});
@@ -258,7 +253,7 @@ void native_surface_capture_pixels() {
                 }
                 else gpu::draw(band_state,v.data(),2,{band_context.tex0,{band_object,0,0},{}},0);
                 auto &out=native ? retained : uploaded;
-                need(gpu::display(band_display,out,image_w,image_h),"cannot read tinted backdrop band");
+                need(gpu::read_surface_color(band_color_id,out,image_w,image_h),"cannot read tinted backdrop band");
             }
             need(uploaded==retained,"guest-grid captured band differs from ordinary GS texture sampling");
             // A scheduler boundary can separate the IMAGE and its sprite.
@@ -275,10 +270,10 @@ void native_surface_capture_pixels() {
             counted->original=all.storage;
             gpu::publish_image({{band_object,0,0},view_width,32,PSMCT24,poison});
             gpu::publish_band_image({{all.raster,source_top,padding,display::RasterGrid::guest,counted},view_width});
-            gpu::upload_surface_pixels(band_display.native_color,logical_w,logical_h,reset,true,{});
+            gpu::upload_surface_pixels(band_color_id,logical_w,logical_h,reset,true,{});
             const auto independent=gpu::make_sprite({1728.25,1826.5,639.5,37.25,.5+padding,.5,640.,32.},0x80408072u);
             gpu::draw(band_state,independent.data(),2,{band_context.tex0,{band_object,0,0},{}},0);
-            need(gpu::display(band_display,retained,image_w,image_h) && retained==uploaded && !counted->reads,
+            need(gpu::read_surface_color(band_color_id,retained,image_w,image_h) && retained==uploaded && !counted->reads,
                  "standalone band publication lost GPU ownership or its source bytes");
             if(linear) {
                 // Frame restores discard the producer capture. Saving needs
@@ -290,12 +285,12 @@ void native_surface_capture_pixels() {
                 ps2::state::Reader restored(saved.out.data(),saved.out.size());
                 gpu::image_state(restored);
             }
-            gpu::upload_surface_pixels(band_display.native_color,logical_w,logical_h,reset,true,{});
-            need(gpu::display(band_display,retained,image_w,image_h) && retained!=uploaded,
+            gpu::upload_surface_pixels(band_color_id,logical_w,logical_h,reset,true,{});
+            need(gpu::read_surface_color(band_color_id,retained,image_w,image_h) && retained!=uploaded,
                  "the tinted band did not draw over the control image");
             const auto v=gpu::make_sprite({1728.25,1826.5,639.5,37.25,.5+padding,.5,640.,32.},0x80408072u);
             gpu::draw(band_state,v.data(),2,{band_context.tex0,{band_object,0,0},{}},0);
-            need(gpu::display(band_display,retained,image_w,image_h) && retained==uploaded,
+            need(gpu::read_surface_color(band_color_id,retained,image_w,image_h) && retained==uploaded,
                  "later descriptor reader lost the captured band");
         }
         // The same image identity can be looked up through the palette
@@ -341,9 +336,7 @@ void native_surface_capture_pixels() {
         auto depth_descriptor=AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;depth_descriptor.depthStencilAttachment=&depth_attachment;
         const auto depth_pass=at1VkEncoderBeginRenderPass(depth_encoder,&depth_descriptor);
         at1VkRenderPassEnd(depth_pass);
-        const auto depth_command=at1VkEncoderFinish(depth_encoder);
-        need(depth_command && at1VkSubmit(g_device,1,&depth_command),"seed independent native float depth");
-        at1VkCommandBufferRelease(depth_command);at1VkEncoderRelease(depth_encoder);
+        submit_replay(depth_encoder,"seed independent native float depth");
         SC.gen->depth_owner->native_write(false,raw_depth.front());
 
         // A resize preserves both published banks even before either has a
@@ -405,13 +398,6 @@ void native_surface_capture_pixels() {
             need(at1VkDeviceGetCompletedSubmissionIndex(g_device)==before,
                  "unchanged checkpoint submitted another GPU readback");
         }
-        ps2::state::Writer legacy;
-        legacy.format_version=54;
-        gpu::surface_state(legacy);
-        const auto archived=hw::scene_read_color(resources->colors[0].value);
-        const auto repeated_depth_bytes=2ull*(sizeof(std::uint32_t)+std::uint64_t(archived.width)*archived.height*4);
-        need(legacy.out.size()==saved.out.size()+repeated_depth_bytes,
-             "checkpoint did not store shared depth exactly once");
         const auto saved_owner=owner.snapshot();
         const auto saved_turn=owner.turn(6,{false,0,0});
         gpu::publish_display(owner.turn(6,{true,0x80eeddccu,0}));
@@ -424,10 +410,10 @@ void native_surface_capture_pixels() {
             {logical_w,logical_h,display::ColorFormat::rgb8,display::DepthFormat::unsigned16},
             {logical_w,logical_h,true,false});
         gpu::publish_display(owner.turn(0,{true,0x80651392u,0},true));
-        const DisplaySource obsolete{replacement->colors[0].value,logical_w,logical_h,false};
+        const auto obsolete=replacement->colors[0].value;
         std::vector<std::uint32_t> screenshot;
         std::uint32_t screenshot_width{},screenshot_height{};
-        need(gpu::display(obsolete,screenshot,screenshot_width,screenshot_height) &&
+        need(gpu::read_surface_color(obsolete,screenshot,screenshot_width,screenshot_height) &&
              screenshot_width==restored_width && screenshot_height==restored_height &&
              (screenshot[std::size_t(screenshot_height/2)*screenshot_width+screenshot_width/2]&0xffffffu)==0x651392u,
              "last display capture lost the current native picture");
@@ -437,11 +423,6 @@ void native_surface_capture_pixels() {
         owner.restore(saved_owner,2);
         auto restored_turn=saved_turn;restored_turn.resources=owner.current();
         gpu::restore_display(&restored_turn);
-        ps2::state::Reader older(legacy.out.data(),legacy.out.size());
-        older.format_version=54;
-        gpu::surface_state(older);older.require_end();
-        ps2::state::Writer migrated;gpu::surface_state(migrated);
-        need(migrated.out==saved.out,"legacy shared depth changed on migration");
         ps2::state::Reader restore(saved.out.data(),saved.out.size());gpu::surface_state(restore);
         {
             const auto before=at1VkDeviceGetCompletedSubmissionIndex(g_device);
@@ -451,7 +432,7 @@ void native_surface_capture_pixels() {
             need(at1VkDeviceGetCompletedSubmissionIndex(g_device)==before,
                  "saving unused restored banks submitted GPU materialization");
         }
-        need(!gpu::display(obsolete,screenshot,screenshot_width,screenshot_height) &&
+        need(!gpu::read_surface_color(obsolete,screenshot,screenshot_width,screenshot_height) &&
              screenshot.empty() && !screenshot_width && !screenshot_height,
              "capture of a retired display returned stale pixels after state replacement");
         check_solid(0,0x6b2517u);check_solid(1,0x29a4d3u);
@@ -512,9 +493,7 @@ void native_surface_capture_pixels() {
             z.depthClearValue=3.5f/16777216.f;
             pass=at1VkEncoderBeginRenderPass(encoder,&desc);
             need(pass,"begin a raster-only depth write");at1VkRenderPassEnd(pass);
-            auto command=at1VkEncoderFinish(encoder);
-            need(command && at1VkSubmit(g_device,1,&command),"submit a raster-only depth write");
-            at1VkCommandBufferRelease(command);at1VkEncoderRelease(encoder);
+            submit_replay(encoder,"submit a raster-only depth write");
             paired.depth_owner->mark_native_depth_write();
             ps2::state::Writer raster;gpu::surface_state(raster);
             const auto captured=hw::scene_checkpoint_planes(paired);
@@ -527,9 +506,6 @@ void native_surface_capture_pixels() {
                 <<" pending="<<paired.depth_owner->integer_pending()<<" raw="<<physical_raw
                 <<" expected sentinel="<<sentinel<<'\n';
             need(preserved,"raster-only checkpoint exports and reads no integer plane");
-            ps2::state::Writer v55;v55.format_version=55;gpu::surface_state(v55);
-            need(v55.out.size()==raster.out.size()+std::uint64_t(paired.color.width)*paired.color.height*4,
-                 "checkpoint stores one depth payload for both color owners");
             ps2::state::Reader truncated(raster.out.data(),raster.out.size()-1);
             bool rejected=false;
             try { gpu::surface_state(truncated); } catch (const std::runtime_error &) { rejected=true; }
@@ -539,10 +515,6 @@ void native_surface_capture_pixels() {
             gpu::surface_state(restore_raster);restore_raster.require_end();
             ps2::state::Writer cold;gpu::surface_state(cold);
             need(cold.out==raster.out,"cold save preserves the compact depth representation");
-            ps2::state::Reader restore_v55(v55.out.data(),v55.out.size());restore_v55.format_version=55;
-            gpu::surface_state(restore_v55);restore_v55.require_end();
-            ps2::state::Writer migrated_v55;gpu::surface_state(migrated_v55);
-            need(migrated_v55.out==raster.out,"v55's complete equivalent pair has the same canonical encoding");
             ps2::state::Reader restore_again(raster.out.data(),raster.out.size());
             gpu::surface_state(restore_again);
             const auto restored=hw::scene_read_surface(resource);
@@ -551,9 +523,7 @@ void native_surface_capture_pixels() {
                  read_sample(restored.depth,0,0,true)==std::bit_cast<unsigned>(3.5f/16777216.f),
                  "restore uploads D32 without reconstructing the unused raw plane");
             encoder=at1VkBeginEncoding(g_device);restored.export_depth(encoder);
-            command=at1VkEncoderFinish(encoder);
-            need(command && at1VkSubmit(g_device,1,&command),"submit the first integer consumer after restore");
-            at1VkCommandBufferRelease(command);at1VkEncoderRelease(encoder);
+            submit_replay(encoder,"submit the first integer consumer after restore");
             need(read_sample(restored.integer,0,0)==4 && !restored.depth_owner->integer_pending() &&
                  restored.depth_owner->raster_supplies_integer(),
                  "a completed raw export keeps its rounded D32 provenance at the half-step");
@@ -561,7 +531,7 @@ void native_surface_capture_pixels() {
             need(exported.out==raster.out && !hw::scene_checkpoint_planes(restored).planes[1],
                  "checkpoint after a raw reader still downloads only the canonical depth");
 
-            // Legacy files and direct imports supply this proof as a flag.
+            // Direct imports supply this proof as a flag.
             // Two banks can name a low raw plane independent of fractional D32.
             ps2::state::Reader load_template(raster.out.data(),raster.out.size());gpu::surface_state(load_template);
             std::vector<hw::SceneSurfaceValue> imported;
@@ -576,14 +546,15 @@ void native_surface_capture_pixels() {
             hw::scene_restore_surface_values(std::move(imported));
             const auto cold_pair=hw::scene_saved_surface(resource);
             need(cold_pair && !cold_pair.depth->exact_float && cold_pair.depth->integer.front()==7u,
-                 "a claimed legacy exact-grid flag cannot discard the independently supplied raw value");
+                 "a claimed exact-grid flag cannot discard the independently supplied raw value");
             const auto independent=hw::scene_read_surface(resource);gpu::wait_idle();
             need(!independent.depth_owner->raster_supplies_integer() &&
                  read_sample(independent.integer,0,0)==7u &&
                  read_sample(independent.depth,0,0,true)==std::bit_cast<unsigned>(3.5f/16777216.f),
                  "the admitted import preserves both independently supplied samples");
             ps2::state::Writer full_pair;gpu::surface_state(full_pair);
-            need(full_pair.out.size()==v55.out.size(),"v56 keeps the independent R32 payload for the shared owner");
+            need(full_pair.out.size()==raster.out.size()+std::uint64_t(paired.color.width)*paired.color.height*4,
+                 "checkpoint keeps the independent R32 payload exactly once for the shared owner");
         }
     }
     std::cout<<"Native surface capture at "<<g_scale<<"x: both banks, sample zero, wide chart, interleaved writes, held leases, resize and restore preserve RGB and depth.\n";

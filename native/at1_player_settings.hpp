@@ -32,6 +32,9 @@
 namespace at1_player_settings {
 namespace fs = std::filesystem;
 using Settings = std::map<std::string, std::string>;
+struct Conflict : std::runtime_error {
+    Conflict() : std::runtime_error("player settings changed externally; reopen the menu") {}
+};
 // Shared suggestions for every settings UI. Custom nonnegative rates remain
 // valid; 0 removes only the presentation cap, never the game/audio limiter.
 inline const std::vector<std::string> presentation_modes{"auto","fifo","mailbox","immediate","relaxed"};
@@ -81,6 +84,17 @@ template<class Char> inline void valid_audio_device(const std::basic_string<Char
         require(bytes<=1024,"audio_device UTF-8 name is too long");
     }
 }
+template<class Char>
+int master_volume(const std::basic_string<Char>& value) {
+    require(!value.empty() && value.size() <= 3, "master_volume must be 0..100");
+    int percent = 0;
+    for (Char ch : value) {
+        require(ch >= Char('0') && ch <= Char('9'), "master_volume must be 0..100");
+        percent = percent * 10 + int(ch - Char('0'));
+    }
+    require(percent <= 100, "master_volume must be 0..100");
+    return percent;
+}
 // Native output policy; buffer is requested at the next device startup, not a
 // guarantee of hardware latency. Existing source/game clocks are independent.
 template<class Char>
@@ -91,10 +105,7 @@ inline std::map<std::basic_string<Char>,std::basic_string<Char>> audio_environme
     const auto read=[&](const char*key,const char*fallback){auto i=values.find(text(key));return i==values.end()?text(fallback):i->second;};
     const auto background=read("background_audio","play"),buffer=read("audio_buffer","1024"),device=read("audio_device","");
     const auto volume=read("master_volume","100");
-    unsigned percent=0;
-    require(!volume.empty()&&volume.size()<=3,"master_volume must be 0..100");
-    for(const auto ch:volume){require(ch>=Char('0')&&ch<=Char('9'),"master_volume must be 0..100");percent=percent*10+unsigned(ch-Char('0'));}
-    require(percent<=100,"master_volume must be 0..100");
+    master_volume(volume);
     valid_audio_device(device);
     require(background==text("play")||background==text("mute"),"background_audio must be play or mute");
     require(buffer==text("256")||buffer==text("512")||buffer==text("1024")||buffer==text("2048"),"audio_buffer must be 256, 512, 1024 or 2048 frames");
@@ -225,7 +236,7 @@ inline void replace_settings_file(const fs::path &path, std::string_view bytes, 
 }
 inline void atomic_ini(const fs::path &path,const Settings &values,const Settings *expected=nullptr) {
     replace_settings_file(path, serialize(values), [&] {
-        if (expected) require(read_player(path) == *expected, "player settings changed externally; reopen the menu");
+        if (expected && read_player(path) != *expected) throw Conflict{};
     });
 }
 enum class Language { unspecified, japanese, russian_opening };
@@ -290,7 +301,7 @@ inline Settings video_patch(const Video &v) {
 }
 // Snapshot comparison prevents a menu opened earlier from replacing new settings.
 inline Settings save_video(const fs::path &path,const Settings &expected,const Video &v,const Video *previous=nullptr) {
-    auto next=read_player(path);require(next==expected,"player settings changed externally; reopen the menu");
+    auto next=read_player(path);if(next!=expected)throw Conflict{};
     auto patch=video_patch(v);
     // Preserve unrelated overrides and the named profile. Explicit client-size
     // edits are the exception: the launcher requires both axes and custom.

@@ -7,6 +7,7 @@ class MasterVolume(unittest.TestCase):
   code=r'''
 #include "stretch.hpp"
 #include "at1_system_menu.hpp"
+#include "at1_pc_settings_model.hpp"
 #include <algorithm>
 #include <cassert>
 #include <array>

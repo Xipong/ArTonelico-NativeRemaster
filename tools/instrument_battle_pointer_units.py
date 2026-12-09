@@ -2,35 +2,21 @@
 """Pinned retail battle command and Attack target seams. Outputs private AOT only.
 
 Default-inert callbacks; parent owns modal/presentation/EE setter integration.
-Supports raw text-ascii, pinned V14 and authenticated desktop/recipe composition.
+Supports raw text-ascii and authenticated desktop/recipe composition.
 No ELF/runtime/source input edits, no private generated code in public sources.
 """
 from __future__ import annotations
 import argparse
-import hashlib
-import importlib.util
 import json
 from pathlib import Path
 import re
-import shutil
-import struct
-from instrument_fastboot_units import plain_path, read_inputs
-def _input_source_profiles():
-    # Do not add a new search-path dependency beyond the existing fastboot
-    # import contract. Load the adjacent manifest, not a global module.
-    script = Path(__file__).with_name('input_source_profiles.py')
-    if not script.is_file() or script.is_symlink():
-        raise ValueError('input source profile helper missing/symlink')
-    spec = importlib.util.spec_from_file_location('_at1_battle_pointer_source_profiles', script)
-    helper = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(helper)
-    return helper
+from aot_stage import (AotProducer, ELF_SHA256, file_hashes, load_sibling, plain_path,
+                       retail_elf_binding, sha)
 
 
-_INPUT_SOURCE_PROFILES = _input_source_profiles()
+_INPUT_SOURCE_PROFILES = load_sibling(__file__, 'input_source_profiles')
 BATTLE_MODULE = _INPUT_SOURCE_PROFILES.BATTLE_MODULE
 
-ELF_SHA256 = '2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15'
 UNIT_SHA256 = {
     'unit_0007.cpp': '18d9161be631d24d2bd5c30e5f4937ea8fecb7ace482be49b85b33bfdc1b1ce6',
     'unit_0033.cpp': 'd36526c68f08a6fa264dcddd356117d9a25625274070050664c96ffd548d078b',
@@ -42,7 +28,6 @@ UNIT_SHA256 = {
     'unit_0034.cpp': '913dd966659daa2d449519cd0a84bffb055dd9a98f76cedfd7b2dc01d059e874',
     'unit_006E.cpp': '4e96a9774630ffba18829dd173b6c76ffd492202af1cbe6e3a65dfcb6ccb23d4',
 }
-V14_SELECTOR_SHA256 = '966659ec18261874af3675f493228872bfc87a6d2af9f85d82feb8bf9adb0805'
 SITES = {
     'unit_000B.cpp': [],
     'unit_0033.cpp': [(0x1ced54, 'target_draw_begin'), (0x1cf648, 'target_draw_end')],
@@ -77,18 +62,10 @@ SESSION = 'ps2::at1_battle_pointer'
 RECEIPT = 'at1-battle-pointer-instrumentation.json'
 
 
-def sha(data):
-    return hashlib.sha256(data).hexdigest()
-
-
 def elf_binding(path):
-    data = plain_path(path).read_bytes()
-    if len(data) != 9974324 or sha(data) != ELF_SHA256:
-        raise ValueError('unsupported actual ELF SHA-256/size')
-    for pc, word in WORDS.items():
-        if struct.unpack_from('<I', data, pc-0xff000)[0] != word:
-            raise ValueError(f'original instruction drift {pc:08x}')
-    return {'sha256': sha(data), 'size': len(data)}
+    receipt = retail_elf_binding(plain_path(path).read_bytes(), WORDS,
+                                 opcode_error='original instruction drift {:08x}')
+    return {'sha256': receipt['sha256'], 'size': receipt['size']}
 
 
 def authenticate(name, text):
@@ -100,21 +77,11 @@ def authenticate(name, text):
         if sha(wide.battle_burst_original(text).encode()) == UNIT_SHA256[name]:
             return
     if name == 'unit_0007.cpp':
-        if digest == V14_SELECTOR_SHA256:
-            return
         # The exact upstream inverse re-establishes the COMPLETE raw unit pin.
         # No caller-supplied hash or unverified receipt can bless changed bytes.
         import instrument_recipe_pointer_units as recipe
-        try:
-            recipe.desktop_selector_original(text)
-            return
-        except ValueError:
-            # Standalone exact recipe transform also owns this same operand.
-            raw = text.removeprefix('#include "at1_recipe_pointer.hpp"\n').replace(
-                'ps2::at1_recipe_pointer::scoped_read(c, ld32((c.r[15].w[0] - 5584u)))',
-                'ld32((c.r[15].w[0] - 5584u))')
-            if sha(raw.encode()) == UNIT_SHA256[name] and recipe.transform_unit(name, raw) == text:
-                return
+        recipe.desktop_selector_original(text)
+        return
     raise ValueError('pinned complete AOT unit drift: '+name)
 
 
@@ -132,7 +99,7 @@ def transform_unit(name, text):
         body = text[lo:hi]
         pattern = r'    set32\(c.r\[15\], ([^\n]+)\);\n(?=    c.r\[15\].d\[0\] = c.r\[15\].d\[0\] & 8192ull;)'
         import instrument_pointer_units as pointer
-        desktop = pointer.desktop_selector_read('selector_pressed', 'ld32((c.r[15].w[0] - 5584u))')
+        desktop = pointer.desktop_selector_read('ld32((c.r[15].w[0] - 5584u))')
         # The composed desktop operand already dispatches to the same coordinator
         # as the retail host's battle hook. Keep the scope for standalone input only.
         body, count = re.subn(pattern, lambda m: m[0] if m[1] == desktop else
@@ -183,7 +150,7 @@ def selector_predecessor(current):
             raise ValueError('exact battle selector ring operand drift')
         predecessor = predecessor.replace(wrapped, operand, 1)
     import instrument_pointer_units as pointer
-    desktop = pointer.desktop_selector_read('selector_pressed', operand)
+    desktop = pointer.desktop_selector_read(operand)
     bare = f'    set32(c.r[15], {SESSION}::scoped_read(c, {operand}));\n'
     if predecessor.count(bare) == 1:
         candidate = predecessor.replace(bare, f'    set32(c.r[15], {operand});\n', 1)
@@ -197,21 +164,19 @@ def selector_predecessor(current):
     return candidate
 
 
-def instrument(folder, output, elf):
-    folder, output = plain_path(folder), plain_path(output)
-    if output.exists() or output.resolve().is_relative_to(folder.resolve()) or folder.resolve().is_relative_to(output.resolve()):
-        raise ValueError('fresh non-overlapping output required')
-    files = read_inputs(folder)
-    if RECEIPT in files or any(b'at1_battle_pointer' in b for n,b in files.items() if n.endswith('.cpp')):
+def transform(stage, elf):
+    files = stage.inputs
+    if any(b'at1_battle_pointer' in b for n,b in files.items() if n.endswith('.cpp')):
         raise ValueError('already battle-instrumented')
     binding = elf_binding(elf)
     transformed = dict(files)
     for name in UNIT_SHA256:
         transformed[name] = transform_unit(name, files[name].decode()).encode()
     project = Path(__file__).resolve().parents[1]
+    before = file_hashes(files)
     receipt = {'format': 'at1-battle-pointer-output-v1', 'elf': binding,
-               'input': {n: sha(b) for n,b in files.items()},
-               'output': {n: sha(b) for n,b in transformed.items()},
+               'input': before,
+               'output': stage.output_hashes(transformed, before),
                'module': {n: sha((project/'native'/n).read_bytes()) for n in BATTLE_MODULE},
                'instrumenter_sha256': sha(Path(__file__).read_bytes()),
                'default_inert': True, 'native_setter_required': '002BAA74(W, ordinal)',
@@ -220,21 +185,10 @@ def instrument(folder, output, elf):
                              'drawn single-enemy Attack target -> original confirm/commit'],
                'unsupported': ['group/self/dead/special target kinds', 'alternate 3D model renderers'],
                'hooks': [f'PRE {pc:08X} {s}' for rows in SITES.values() for pc,s in rows] + ['READ 0011E870', 'READ 001E2710']}
-    if files != read_inputs(folder):
-        raise ValueError('input changed during copy')
-    output.parent.mkdir(parents=True, exist_ok=True)
-    output.mkdir()
-    try:
-        for name,data in transformed.items():
-            with (output/name).open('xb') as stream:
-                stream.write(data)
-        with (output/RECEIPT).open('x') as stream:
-            json.dump(receipt, stream, indent=2)
-            stream.write('\n')
-    except BaseException:
-        shutil.rmtree(output)
-        raise
-    return receipt
+    return stage.publish(transformed, receipt)
+
+
+instrument = AotProducer(RECEIPT, transform)
 
 
 if __name__ == '__main__':

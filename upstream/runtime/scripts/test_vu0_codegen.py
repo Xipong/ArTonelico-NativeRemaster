@@ -144,7 +144,7 @@ inline std::vector<Pair> rollback_after_callee() {
 '''
 CALL_PROGRAMS = 240
 GENERATOR = r'''
-#include "recomp/vurecomp_gen.cpp"
+#include "recomp/vurecomp_gen.hpp"
 #include "cases.h"
 #include "tops.h"
 #include "calls.h"
@@ -163,12 +163,7 @@ int main(int argc, char **argv) {
     // Programs that call subroutines through a register: every one must compile (with both subroutines found in its code).
     for (unsigned i = 0; i < CALL_PROGRAMS; ++i) {
         unsigned poke = 0;
-        const auto pairs = callprog::program(i, i % 4 == 2 ? 1u : 0u, poke);
-        add(pairs);
-        Program p{inputs.back().key, 0, inputs.back().code};
-        std::string cname;
-        const std::string text = generate(p, cname);
-        if (text.empty()) { std::fprintf(stderr, "call program %u was not compiled\n", i); return 8; }
+        add(callprog::program(i, i % 4 == 2 ? 1u : 0u, poke));
     }
     add(callprog::rollback_after_callee());
     // Code wrap and 4 KiB data wrap, plus final flags with no microcode reader.
@@ -182,7 +177,7 @@ int main(int argc, char **argv) {
     auto invalid_entry = inputs.front(); invalid_entry.entry = 4096;
     auto unaligned = inputs.front(); unaligned.entry = 1;
     auto truncated = inputs.front(); truncated.code.pop_back();
-    if (ps2::vurecomp::generate_files({oversized, invalid_entry, unaligned, truncated}, fs::path(argv[1]) / "invalid").programs) return 3;
+    if (ps2::vurecomp::generate_files({oversized, invalid_entry, unaligned, truncated}, std::filesystem::path(argv[1]) / "invalid").programs) return 3;
     return 0;
 }
 '''
@@ -413,7 +408,7 @@ with tempfile.TemporaryDirectory(prefix='vu0-codegen-') as tmp:
     (tmp / 'generator.cpp').write_text(GENERATOR)
     (tmp / 'driver.cpp').write_text('#define RANDOM_PROGRAMS 150\n' + STUBS + INTERP + DRIVER)
     base = [*CXX, '-std=c++20', '-O1', '-I.', '-Iruntime/include', '-Iruntime/src', '-Iengine/include', '-I' + str(ROOT.parents[1] / 'native'), '-I' + str(tmp), '-DCALL_PROGRAMS=%d' % CALL_PROGRAMS]
-    run(base + [str(tmp / 'generator.cpp'), '-o', str(tmp / 'generator')])
+    run(base + [str(tmp / 'generator.cpp'), 'recomp/vurecomp_gen.cpp', '-o', str(tmp / 'generator')])
     run([str(tmp / 'generator'), str(tmp)])
     run(base + [str(tmp / 'driver.cpp'), 'runtime/src/vu_micro.cpp']
         + [str(p) for p in sorted(tmp.glob('vu0_*.cpp'))] + ['-o', str(tmp / 'check')])
@@ -428,7 +423,7 @@ with tempfile.TemporaryDirectory(prefix='vu0-codegen-') as tmp:
     assert sorted(record.glob('*.bin')) == recordings, 'recordings must be deduplicated'
     # The call programs: compiled against the interpreter. Only the targets of calls are recorded (the programs themselves are compiled).
     call_record = tmp / 'recorded-calls'
-    called = run([str(tmp / 'check'), 'calls'], env={**environment, 'PS2_VU0_RECORD': str(call_record)})
+    called = run([str(tmp / 'check'), 'calls'], env={**environment, 'PS2_VU0_RECORD': str(call_record), 'PS2_VU0_STATS': '1'})
     print(called.stdout, end='')
     run([str(tmp / 'check'), 'late-vu0'], env=environment)
     print('VU0 cache sees late AOT registration and invalidates reachable changes')

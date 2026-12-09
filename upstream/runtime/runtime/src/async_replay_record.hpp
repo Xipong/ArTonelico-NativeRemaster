@@ -1,5 +1,6 @@
 #pragma once
 
+#include "ordered_job_inbox.hpp"
 #include "replay_digest.hpp"
 #include "replay_journal.hpp"
 #include <algorithm>
@@ -35,7 +36,6 @@ private:
         std::shared_ptr<Receipt> receipt;
         std::size_t charge{};
     };
-    static_assert(std::atomic<Job *>::is_always_lock_free);
     static constexpr std::size_t default_budget=128u<<20;
     static constexpr std::size_t job_limit=4096;
     std::FILE *file_; // transferred to the worker before any publication
@@ -44,9 +44,8 @@ private:
     const std::size_t budget_;
     ReplayJournal journal_;
     DigestSequence digests_;
-    std::atomic<Job *> inbox_{};
-    std::atomic<unsigned> wake_{};
-    std::atomic<bool> stopping_{},failed_{};
+    OrderedJobInbox<Job> inbox_;
+    std::atomic<bool> failed_{};
     std::atomic<std::size_t> pending_bytes_{},pending_jobs_{};
     Failure failure_; // published once, before failed_ release
     std::thread worker_;
@@ -87,42 +86,14 @@ private:
         }
     }
     void work() noexcept {
-        for(;;) {
-            const auto ticket=wake_.load(std::memory_order_acquire);
-            auto *batch=inbox_.exchange(nullptr,std::memory_order_acquire);
-            if(!batch) {
-                if(stopping_.load(std::memory_order_acquire)) {
-                    // close follows the producer's last publication. Recheck
-                    // after acquiring the stop flag so that final job is seen.
-                    batch=inbox_.exchange(nullptr,std::memory_order_acquire);
-                    if(!batch)break;
-                } else {
-                    wake_.wait(ticket,std::memory_order_acquire);
-                    continue;
-                }
-            }
-            Job *ordered=nullptr;
-            while(batch) {
-                auto *next=batch->next;
-                batch->next=ordered;ordered=batch;batch=next;
-            }
-            while(ordered) {
-                std::unique_ptr<Job> job(ordered);
-                ordered=job->next;process(*job);
-            }
-        }
+        inbox_.consume([this](Job &job) {process(job);});
         if(std::fclose(file_))fail("close",std::error_code(errno ? errno : EIO,std::generic_category()));
         file_=nullptr;
     }
     void enqueue(std::unique_ptr<Job> job) noexcept {
         pending_bytes_.fetch_add(job->charge,std::memory_order_relaxed);
         pending_jobs_.fetch_add(1,std::memory_order_relaxed);
-        auto *node=job.release();
-        auto *prior=inbox_.load(std::memory_order_relaxed);
-        do {node->next=prior;}
-        while(!inbox_.compare_exchange_weak(prior,node,std::memory_order_release,std::memory_order_relaxed));
-        wake_.fetch_add(1,std::memory_order_release);
-        wake_.notify_one();
+        inbox_.post(std::move(job));
     }
 public:
     // The caller retains file ownership if construction throws.
@@ -160,9 +131,7 @@ public:
     }
     void close() noexcept {
         if(!worker_.joinable())return;
-        stopping_.store(true,std::memory_order_release);
-        wake_.fetch_add(1,std::memory_order_release);
-        wake_.notify_one();
+        inbox_.close();
         worker_.join();
     }
 };

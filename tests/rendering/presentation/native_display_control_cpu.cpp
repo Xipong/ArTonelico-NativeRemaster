@@ -41,19 +41,12 @@
 
 // The renderer owns the display, scene and restore logic. This fixture only
 // supplies the EE clock and observes callbacks at the GPU boundary.
+#define AT1_FIXTURE_ABORT_MMIO
+#include "../../fixtures/ee_ram_only.hpp"
 namespace ps2 {
 Options g_options{};
-alignas(16) std::uint8_t g_ram[kRamSize]{},g_spr[kScratchpadSize]{};
-std::uint16_t slow_ld16(std::uint32_t) {std::abort();}
-std::uint32_t slow_ld32(std::uint32_t) {std::abort();}
-std::uint8_t slow_ld8(std::uint32_t) {std::abort();}
-std::uint64_t slow_ld64(std::uint32_t) {std::abort();}
-void slow_st32(std::uint32_t,std::uint32_t) {std::abort();}
-void slow_st64(std::uint32_t,std::uint64_t) {std::abort();}
 
 #ifdef AT1_RETAIL_EFFECT_LEAF
-void slow_st16(unsigned,std::uint16_t) {std::abort();}
-void slow_st8(unsigned,std::uint8_t) {std::abort();}
 #endif
 std::uint64_t fixture_frame=1;
 std::uint64_t frame_count(){return fixture_frame;}
@@ -71,7 +64,7 @@ namespace at1_scene_capture {void reset_battle_hse(){std::abort();}}
 }
 
 namespace ps2::renderer::gpu {
-Mode g_current_mode=Mode::off;
+bool initialized=false;
 unsigned publications{},source_palettes{};
 bool allow_palette=true;
 std::optional<::at1::display_resources::Turn> published,restored;
@@ -96,12 +89,11 @@ enum class RestoreStep { images, display, surfaces };
 std::vector<RestoreStep> restored_in_order;
 unsigned registry_state=57;
 
-bool init(Mode mode,const SurfaceTarget *) {g_current_mode=mode;return true;}
+bool init(const WindowTarget *) {initialized=true;return true;}
 unsigned idle_waits{};
 void wait_idle() {++idle_waits;}
 void service_capture_readbacks() {} // No Vulkan mappings in this source-only fixture.
 bool capture_source_pending() {return false;}
-void flush() {std::abort();}
 std::vector<std::uint64_t> flush_frames;
 SourceProgress flush_progress = SourceProgress::complete;
 std::vector<std::uint64_t> flush_intervals;
@@ -159,8 +151,13 @@ void draw_world_geometry(const MaterialState &state,scene_source::WorldDraw draw
         actor_draws.push_back(drawn);
     }
 }
-bool display(const DisplaySource &source,std::vector<std::uint32_t>&,unsigned&,unsigned&) {
-    scanned=source;return true;
+std::uint64_t readback_color{};
+bool read_surface_color(std::uint64_t color,std::vector<std::uint32_t>&,unsigned &width,unsigned &height) {
+    assert(published);
+    readback_color=color;
+    width=published->resources->scanout.width*2;
+    height=published->resources->scanout.height*2;
+    return true;
 }
 bool surface_available=true;
 unsigned blanks{};
@@ -176,7 +173,7 @@ SourceProgress publish_source_until(const DisplaySource &source,scene_source::Fr
     scanned_aspect=aspect;
     scanned=source;presented_source=frame;return SourceProgress::complete;
 }
-void image_state(state::Stream &stream,at1_tim2_transfer::Publications *,bool (*)(const at1_tim2_transfer::Upload &)) {
+void image_state(state::Stream &stream,at1_tim2_transfer::Publications *) {
     if(stream.loading())restored_in_order.push_back(RestoreStep::images);
     stream.pod(registry_state);
 }
@@ -196,20 +193,20 @@ bool publish_image_step(const at1_tim2_transfer::Upload &upload,std::vector<std:
     return true;
 }
 
-// These endpoints only satisfy registrations made by renderer::init.
+// These endpoints only satisfy registrations made by init_graphics.
 // Reject unexpected work instead of simulating a renderer operation.
 void prepare_world_uv(const std::shared_ptr<scene_source::WorldUvValue> &){std::abort();}
 void retire_world_geometry(std::uint32_t,unsigned,scene_source::VisualTime){std::abort();}
 bool check_pending_backdrop{};
 unsigned pending_bands{},pending_surfaces{};
-void publish_image(const at1_tim2_transfer::Upload &upload){
+void publish_image(const at1_tim2_transfer::Upload &upload,std::vector<std::uint32_t> *words){
+    assert(!words);
     using namespace ::at1::backdrop;
     assert(check_pending_backdrop && upload.source.object==descriptor && upload.width==band_view_width &&
            upload.height==band_height && upload.pixels.size()==band_view_width*band_height*pixel_bytes);
     assert(upload.pixels[0]==3 && upload.pixels[16*pixel_bytes]==4);
     ++pending_bands;
 }
-void publish_image(const at1_tim2_transfer::Upload &,std::vector<std::uint32_t> *){std::abort();}
 void upload_surface_pixels(std::uint64_t,unsigned width,unsigned height,
                            std::shared_ptr<const std::vector<std::uint32_t>> words,bool,
                            ::at1::display_resources::RasterLease raster,::at1::display_resources::RasterGrid){
@@ -217,7 +214,6 @@ void upload_surface_pixels(std::uint64_t,unsigned width,unsigned height,
     assert((*words)[0]==0x030303 && (*words)[16]==0x040404 && (*words)[width*16]==0x2b2b2b);
     ++pending_surfaces;
 }
-void upload_surface_rgb24(std::uint64_t,unsigned,unsigned,std::span<const std::uint8_t>,bool,::at1::display_resources::RasterLease){std::abort();}
 ::at1::display_resources::CapturedTiles capture_span(const ::at1::display_resources::CaptureSpan &){std::abort();}
 unsigned capture_attempts{},capture_versions{};
 bool fixture_capture_raster{},capture_fog_bytes{};
@@ -276,12 +272,12 @@ bool dialogue_scope(at1::dialogue_scene::Edge edge,const at1::dialogue_scene::Ti
     ++cancelled_dialogues;
     return false;
 }
-bool draw_window_ui(const at1::window_ui::Canvas &canvas,const char **) {
+bool draw_window_ui(const at1::window_ui::Canvas &canvas) {
+    assert(!canvas.authored_hud_base); // this source-only probe submits ordinary window layers
     if (!at1::window_ui::same_display(canvas.space.display,at1::window_ui::display())) return false;
     ui_draws.emplace_back("window");
     return true;
 }
-bool prepend_authored_hud(const at1::window_ui::Canvas &){std::abort();}
 }
 
 namespace {
@@ -350,7 +346,7 @@ void retire(std::uint64_t object) {
 
 bool present_source() {
     queue::role()=queue::Role::Emulation;
-    ps2::renderer::post_present();
+    ps2::post_present();
     bool shown=false;
     const auto result=ps2::renderer::render_pending(true,[&](const DisplayPicture &picture) {
         shown=bool(picture) && gpu::surface_available;
@@ -372,7 +368,7 @@ void queued_effects() {
     const at1::effect_author::Pass *source_passes{};
     std::vector<std::uint64_t> order;
     gpu::effect_raster_order=&order;
-    const auto raster_before=ps2::renderer::primitives_drawn();
+    const auto raster_before=ps2::primitives_drawn();
     const auto source_draw=[&](std::shared_ptr<const authored_scene::Receipt> alternative,unsigned fog) {
         screen_source::Draw draw;draw.count=2;draw.vertices[1]={16,16,17,0x80808080};
         draw.effect_alternative=std::move(alternative);
@@ -406,12 +402,12 @@ void queued_effects() {
     // unrelated writer can all be queued before graphics takes its first turn.
     source_draw(receipts[1],1);source_draw(receipts[2],2);source_draw({},3);
     source_draw(receipts[0],4);
-    assert(ps2::renderer::primitives_drawn()==raster_before && gpu::effect_turns.empty());
+    assert(ps2::primitives_drawn()==raster_before && gpu::effect_turns.empty());
     while(!ring.empty())ps2::renderer::render_pending(false,{},1000);
     assert(receipts[0]->accepted());
     assert((order==std::vector<std::uint64_t>{11,12,13,20,21,14,15,16,17,1,2,3}));
     gpu::effect_raster_order=nullptr;
-    assert(ps2::renderer::primitives_drawn()==raster_before+12 && g_state.fogcol==4);
+    assert(ps2::primitives_drawn()==raster_before+12 && g_state.fogcol==4);
     // A canonical scratch writer and a display pair with a different depth
     // owner remain visible even when they belong to this accepted invocation.
     queue::role()=queue::Role::Emulation;
@@ -419,11 +415,11 @@ void queued_effects() {
     publish(at1::surface_resources::Turn{scratch,1,{0,0,640,448},{},true,false});
     source_draw(receipts[0],5);
     while(!ring.empty())ps2::renderer::render_pending(false,{},1000);
-    assert(ps2::renderer::primitives_drawn()==raster_before+13 && g_state.ctx[0].native_color==scratch->color.value);
+    assert(ps2::primitives_drawn()==raster_before+13 && g_state.ctx[0].native_color==scratch->color.value);
     g_state.ctx[0].native_color=receipts[0]->target.color;
     queue::role()=queue::Role::Emulation;source_draw(receipts[0],6);
     while(!ring.empty())ps2::renderer::render_pending(false,{},1000);
-    assert(ps2::renderer::primitives_drawn()==raster_before+14 && g_state.ctx[0].native_depth!=receipts[0]->target.depth);
+    assert(ps2::primitives_drawn()==raster_before+14 && g_state.ctx[0].native_depth!=receipts[0]->target.depth);
     for(unsigned i=1;i<receipts.size();++i)assert(!receipts[i]->accepted());
     assert(gpu::effect_turns.size()==receipts.size()-3);
     unsigned turn=0;
@@ -473,10 +469,10 @@ void retail_effect_batch() {
         at1::effect_author::Group group;group.owner=1;group.passes.emplace_back(at1::effect_author::Clear{});
         const auto offered=authored_scene::publish_for_cutover(authored_scene::source_stamp(551),std::move(group));
         assert(offered);
-        const auto raster=ps2::renderer::primitives_drawn();
+        const auto raster=ps2::primitives_drawn();
         const auto accepted=gpu::effect_turns.size();
         {
-            cut::Scoped active(c,{1,551,offered},true,cut::Author::plain);
+            cut::Scoped active(c,{1,551,offered},cut::Author::plain);
             const auto wrapper=root-128;
             set32(c.r[29],wrapper);st64(wrapper+104,0x17f190);st64(wrapper+32,effect);
             set32(c.r[31],0x179b38);at1_effect_surface_source::clear(c);
@@ -496,7 +492,7 @@ void retail_effect_batch() {
         assert(!cut::pending() && gpu::effect_turns.size()==accepted);
         while(!ring.empty())ps2::renderer::render_pending(false,{},1000);
         assert(offered->accepted()==!overlap && gpu::effect_turns.size()==accepted+unsigned(!overlap));
-        assert(ps2::renderer::primitives_drawn()==raster+(overlap?3:0));
+        assert(ps2::primitives_drawn()==raster+(overlap?3:0));
         queue::role()=queue::Role::Emulation;
     }
 }
@@ -586,7 +582,7 @@ void capture_across_world_epochs() {
     publish(picture_owner.turn(0,{true,0x80112233,0},true));
     reset_source_timeline(fixture_frame);
     set_fog(0x75);
-    ps2::renderer::post_present();
+    ps2::post_present();
     set_fog(0xaa);
     ps2::renderer::advance_world_epoch();
     assert(!gpu::capture_versions && !deferred_ram::pending.load());
@@ -898,12 +894,13 @@ void source_frames(const char *path) {
     const auto stamped=gpu::presented_source;
     std::vector<unsigned> pixels;unsigned width{},height{};
     assert(ps2::renderer::display(retained,pixels,width,height));
-    assert(gpu::scanned.native_color==first.present_color().value);
+    assert(gpu::readback_color==first.present_color().value &&
+           gpu::scanned.native_color==second.present_color().value);
     assert(gpu::presented_source.token==stamped.token && gpu::presented_source.epoch==stamped.epoch &&
            gpu::presented_source.time_ns==stamped.time_ns);
     assert(gpu::presented_source.token==fixture_frame && gpu::presented_source.epoch==epoch);
     ++fixture_frame;
-    ps2::renderer::post_present();
+    ps2::post_present();
     gpu::source_progress=gpu::SourceProgress::more;
     unsigned captures=0;
     const auto capture=[&](const DisplayPicture &){++captures;};
@@ -926,12 +923,12 @@ void source_frames(const char *path) {
     // ticket is still blocked at that exact frame. Both sources keep their
     // authored scanout and are delivered exactly once in FIFO order.
     ++fixture_frame;
-    ps2::renderer::post_present();
+    ps2::post_present();
     gpu::source_progress=gpu::SourceProgress::waiting_gpu;
     assert(render_pending(true,capture,0)==ps2::Rendered::waiting_gpu);
     queue::role()=queue::Role::Emulation;
     const auto restarted=reset_source_timeline(fixture_frame);
-    ps2::renderer::post_present();
+    ps2::post_present();
     gpu::source_progress=gpu::SourceProgress::complete;
     assert(render_pending(true,capture,0)==ps2::Rendered::presented);
     assert(captures==2 && gpu::presented_source.epoch==epoch && gpu::presented_source.token==fixture_frame);
@@ -1224,7 +1221,7 @@ void blank_sources() {
         source.ticket=pg::active;source.actions=std::make_shared<const unsigned>(i);
         pg::add(source,{10,20,110,70});
         assert(pg::publish(std::move(source)));
-        ps2::renderer::post_present();
+        ps2::post_present();
     }
     assert(gpu::received_hud.empty());
     for(unsigned i=0;i<12;++i) {
@@ -1249,7 +1246,7 @@ void saturated_source_edges() {
         for (std::uint64_t i = 0; i < ring.capacity(); ++i)
             ring.post({queue::kImageRetire, 0, 0, i});
         assert(!ring.try_post({queue::kReset, 0, 0}));
-        ps2::renderer::post_present();
+        ps2::post_present();
         ps2::renderer::vblank(true);
         assert(ps2::renderer::render_pending(true, {}, 1000) == Rendered::presented);
         assert(gpu::retirements.size() == turn * ring.capacity());
@@ -1276,9 +1273,9 @@ void saturated_source_edges() {
     assert(ring.empty());
 }
 
-// Window and headless PLAYER both initialize their real journal through start_thread().
+// Window and headless PLAYER both initialize their real journal through start_render_thread().
 void stalled_presentation() {
-    ps2::renderer::start_thread();
+    ps2::start_render_thread();
     auto &ring=queue::render();
     assert(ring.capacity()==4096);
     const unsigned turns=unsigned(ring.capacity())+513;
@@ -1290,7 +1287,7 @@ void stalled_presentation() {
         const auto turn=owner.turn(n,{true,0x80000000u+n,0});
         colors[n&1]=turn.present_color().value;
         publish(turn);
-        ps2::renderer::post_present();
+        ps2::post_present();
         ps2::renderer::vblank(true);
     };
     queue::role()=queue::Role::Emulation;
@@ -1352,7 +1349,7 @@ void display_control() {
            selected.worst[0].image.lifetime==second.resources->lifetime);
     std::vector<unsigned> pixels;unsigned width{},height{};
     assert(ps2::renderer::display(picture,pixels,width,height));
-    assert(gpu::scanned.native_color==first.present_color().value && width==spec.width && height==spec.height);
+    assert(gpu::readback_color==first.present_color().value && width==2*spec.width && height==2*spec.height);
 
     owner.initialize(display_owner,scene_source::world_epoch.load(),spec,scanout);
     const auto replacement=owner.turn(1,{true,0x80445566,0},true);
@@ -2178,16 +2175,16 @@ void actor_placements() {
     assert(recorded.size()==4 && recorded[0].instance==21 && recorded[1].instance==22 &&
            recorded[2].instance==21 && recorded[3].instance==22);
     assert(recorded[0].frame==0 && recorded[2].frame==91 && recorded[3].source.camera.sample==sample.sample);
-    assert(recorded[0].source.anchor[0]==5 && recorded[2].source.anchor[0]==14 &&
-           recorded[0].source.billboard==pose.billboard);
+    assert(recorded[0].anchor[0]==5 && recorded[2].anchor[0]==14 &&
+           recorded[0].billboard==pose.billboard);
     assert(recorded[0].tint==0x5f102030u && recorded[1].tint==0x3b102030u &&
            recorded[2].tint==0x48112233u && recorded[3].tint==0x2d112233u);
     assert(recorded[2].image_source==image_a && recorded[2].geometry==geometry &&
-           first->source.anchor==scene_source::Vector{} && first->tint==0x80808080u);
+           first->anchor==scene_source::Vector{} && first->tint==0x80808080u);
     pose.anchor[0]=std::numeric_limits<float>::quiet_NaN();
     assert(!submit(ee,0,roster,camera,92,pose) && recorded.size()==4);
     assert(at1_geometry::world_placement_batch_submit.load()(ee,0,roster,camera,93));
-    assert(gpu::drawn.tint==second->tint && gpu::drawn.source.anchor==second->source.anchor && recorded.size()==4);
+    assert(gpu::drawn.tint==second->tint && gpu::drawn.anchor==second->anchor && recorded.size()==4);
 }
 
 void shared_placement_inputs() {
@@ -2253,7 +2250,7 @@ void shared_placement_inputs() {
         }
         for(unsigned j=0;j<2;++j) {
             const auto &draw=gpu::actor_draws[2*i+j];
-            assert(draw.source.anchor[0]==float(i) && draw.frame==i+100 &&
+            assert(draw.anchor[0]==float(i) && draw.frame==i+100 &&
                    draw.geometry==geometry && draw.source.camera.sample==sample);
         }
     }
@@ -2619,7 +2616,7 @@ void check_inline_screen_and_numbers();
 void check_inline_screen_atlas();
 int main(int argc,char **argv) {
     assert(argc==2);
-    ps2::renderer::init();
+    ps2::init_graphics();
 #ifdef AT1_RETAIL_EFFECT_LEAF
     if(std::string_view(argv[1])=="retail-effect") {retail_effect_batch();return 0;}
 #endif

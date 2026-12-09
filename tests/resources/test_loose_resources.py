@@ -22,6 +22,9 @@ def test_export_selection_and_source_binding(tmp_path, monkeypatch):
     unknown = loose.ar.Entry('res/TIM/test/opaque.tim.lzr', 2, 16)
     pack += bytes(loose.ar.SECTOR)
     receipt, index, _ = loose.encode(17, root, 0x200, list(enumerate(members)), pack, loose.MAX_DECODED)
+    # The released loose inventory includes the exact serialized index and receipt.
+    assert loose.sha(index) == '8f0acbf1d7c52aaf88aa7ff357d97bdbd29bb89f53e2481f2ce758329b829a14'
+    assert loose.sha(loose.json_bytes(receipt)) == 'ad0619fb50350bf14e7e032e5f2cfac108826c5e5c1bc55faf50637df3d1623f'
     assert receipt['assets'] == binding['assets']
     assert index[128:] == blob[128:128 + 2 * 224]
     monkeypatch.setattr(loose, 'ROOTS', {root.name: (loose.sha(pack), receipt['blob_sha256'])})

@@ -2,7 +2,8 @@
 // No generated AOT, GDI, game or GPU is exercised by this component fixture.
 #include "../../native/at1_system_menu.cpp"
 #include <iostream>
-#include "../../native/at1_desktop_pointer.cpp"
+#include "input/desktop/coordinator.hpp"
+#include "desktop_pointer.hpp"
 #include <thread>
 #include <tuple>
 #include <source_location>
@@ -10,17 +11,11 @@
 #include "desktop_input.hpp"
 #endif
 
+#include "../fixtures/ee_ram_only.hpp"
 namespace ps2 {
 std::uint64_t pc_frame=10;
 std::uint64_t frame_count(){return pc_frame;}
 std::uint64_t frames_run(){return pc_frame;}
-std::uint8_t slow_ld8(std::uint32_t){throw std::runtime_error("slow load");}
-std::uint32_t slow_ld32(std::uint32_t){throw std::runtime_error("slow load");}
-std::uint8_t g_ram[kRamSize] = {}, g_spr[kScratchpadSize] = {};
-void slow_st8(std::uint32_t, std::uint8_t) { throw std::runtime_error("unexpected slow store"); }
-void slow_st16(std::uint32_t, std::uint16_t) { throw std::runtime_error("unexpected slow store"); }
-void slow_st32(std::uint32_t, std::uint32_t) { throw std::runtime_error("unexpected slow store"); }
-void slow_st64(std::uint32_t, std::uint64_t) { throw std::runtime_error("unexpected slow store"); }
 }
 namespace {
 unsigned checks = 0, submissions = 0;
@@ -55,7 +50,7 @@ int main() {
     ps2::store(b.pc_chrome.data()+3*48,arrow_art);
     ps2::store(b.pc_chrome.data()+4*48,arrow_art);
     ps2::st16(arrow_art+10,16);ps2::st16(arrow_art+12,20);
-    b.selected_offset=1100;b.input=0x32000;b.update_caller=0xabcd;b.update_continuation=0xdef0;
+    b.selected_offset=1100;b.rows_offset=1102;b.input=0x32000;b.update_caller=0xabcd;b.update_continuation=0xdef0;
     const unsigned h = owner + b.owner_bytes, list = h + page::child_text_offset;
     page::write(h, page::magic); page::write(h + 4, owner);
     page::write(h + 8, h + page::extra_bytes); page::write(h + 12, 2u);
@@ -65,12 +60,7 @@ int main() {
     page::write(owner, h+page::child_offset); page::write<std::uint64_t>(sp + 32, b.native_list_caller);
     page::write(context, ps2::kScratchpadBase); page::write(context + 4, ps2::kScratchpadBase + 0x2000);
     page::write<std::uint8_t>(b.fade, 128);
-    const auto source_page=at1::pc_settings::build({.width=1920,.height=1080,.section=ps2::at1_system_menu::Section::display},0);
-    std::array<std::string,9> lines;
-    lines[0]="PC SETTINGS";std::copy(source_page.rows.begin(),source_page.rows.end(),lines.begin()+1);
-    lines[8]=source_page.note;
     page::create_child(h,b);
-    for (unsigned i = 0; i < 9; ++i) page::string(h, i, lines[i]);
     ps2::Cpu c{}; c.budget = 1000;
     c.r[16].d[0] = list; c.r[19].d[0] = context; c.r[29].d[0] = sp; c.r[28].d[0] = b.global_pointer;
     c.r[18].sd[0] = (1728 + 179) * 16; c.r[17].sd[0] = (1824 + 52) * 16;
@@ -82,18 +72,60 @@ int main() {
     check(co.bind_cold_boot("2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15"));
     co.frame_boundary(std::span<const std::uint8_t>(ps2::g_ram,ps2::kRamSize));
     ui::install(submit,raster);
-    auto draw=[&]{check(page::draw_native_list(c,b)==2);};
+    const auto write_page=[&]{
+        ps2::Cpu preparation{};preparation.r[17].d[0]=owner;preparation.r[29].d[0]=owner-32;
+        preparation.r[31].d[0]=b.prepare_continuation;preparation.r[28].d[0]=b.global_pointer;
+        page::decorate_page(preparation,b);
+    };
+    auto draw=[&]{write_page();check(page::draw_native_list(c,b)==2);};
     const auto edits=at1::pc_settings_text::Catalog::parse(
-        "AT1-PC-SETTINGS-LANG 1\nsettings.title = Lab options\n",
+        "AT1-PC-SETTINGS-LANG 1\nmenu.screen = Lab options\n",
         at1::pc_settings::text_fields);
     check(edits && !edits->empty());
     page::host_set_pc_settings_text(*edits);
+    write_page();
     const auto title_address=h+page::strings_offset;
     const std::vector title_before(ps2::g_ram+title_address, ps2::g_ram+title_address+61);
     draw();
     check(captured.glyphs.front().glyph.alpha4[0]=='L'); // localized title from the prepared face
     check(std::equal(title_before.begin(),title_before.end(),ps2::g_ram+title_address));
     page::host_set_pc_settings_text({});
+    // Host outcomes may arrive after preparation. Every rendered caption,
+    // layout and eventual action must still belong to that one source page.
+    write_page();check(page::draw_native_list(c,b)==2);
+    const auto prepared=page::prepared_page;
+    const auto drawn=captured.glyphs;
+    auto late=host;late.width=800;late.height=600;late.fps=117;
+    late.section=page::Section::controls;late.key_capture=true;late.japanese=true;
+    late.note=at1::settings::StatusCode::binding_cancelled;
+    page::host_publish(late);
+    check(page::draw_native_list(c,b)==2 && page::pointer_draw.page==prepared);
+    check(captured.glyphs.size()==drawn.size());
+    for(unsigned i=0;i<drawn.size();++i)
+        check(captured.glyphs[i].x==drawn[i].x && captured.glyphs[i].y==drawn[i].y &&
+              captured.glyphs[i].glyph.alpha4==drawn[i].glyph.alpha4);
+    check(!page::pointer_live()); // a changed host action scope cannot consume it
+    write_page();
+    check(page::prepared_page!=prepared && page::prepared_page->model.view==late);
+    check(prepared->model.view==host); // a retained displayed page stays immutable
+    for(const auto status:{at1::settings::StatusCode::preview,at1::settings::StatusCode::saved,
+                          at1::settings::StatusCode::focus_reverted,at1::settings::StatusCode::timeout_reverted}) {
+        late=host;late.note=status;late.preview=status==at1::settings::StatusCode::preview;late.preview_seconds=7;
+        page::host_publish(late);write_page();
+        check(page::prepared_page->model.view.note.code==status);
+        check(page::source_matches(page::string_address(h,page::help_index),page::prepared_page->model.note));
+    }
+    page::host_publish(host);write_page();
+    page::write<std::uint64_t>(h+24,123);
+    check(page::draw_native_list(c,b)==0); // pending changed since preparation
+    write_page();check(page::draw_native_list(c,b)==2);
+    check(page::pointer_draw.page->model.waiting && page::pointer_draw.arrow_row==at1::pc_settings::row_count);
+    page::write<std::uint64_t>(h+24,0);write_page();
+    const auto across_vblank=page::prepared_page;
+    ++ps2::pc_frame;
+    check(page::draw_native_list(c,b)==2 && page::pointer_draw.page==across_vblank);
+    check(page::pointer_draw.frame==ps2::pc_frame+1); // frame belongs to the resumed draw
+    --ps2::pc_frame;
     auto seal=[&](bool success=true){
         ++ps2::pc_frame;
         co.on_frame_submitted(std::span<const std::uint8_t>(ps2::g_ram,ps2::kRamSize),ps2::pc_frame);
@@ -110,13 +142,6 @@ int main() {
         ps2::Cpu u{};u.r[16].w[0]=owner;u.r[29].w[0]=owner-32;u.r[31].w[0]=b.update_continuation;u.r[28].w[0]=b.global_pointer;
         page::write<std::uint64_t>(owner-16,b.update_caller);
         check(page::update_page(u,b));check(u.r[2].d[0]==0);
-    };
-    const auto write_page=[&]{
-        const auto model=at1::pc_settings::build(host,0);
-        page::string(h,0,at1::pc_settings::heading(host));
-        for(unsigned i=0;i<model.rows.size();++i)page::string(h,i+1,model.rows[i].c_str());
-        page::string(h,page::help_index,model.note);
-        page::decorate_child_chrome(h,b,host,page::read<std::uint16_t>(owner+b.selected_offset),false);
     };
     draw();check(!transport.click(10,20000,20000,false).owned); // draw is not presentation
     seal();check(co.owner()==ps2::at1_desktop_pointer::Owner::pc_page);
@@ -238,7 +263,7 @@ int main() {
     check(page::host_complete(request,host,true));update();
     draw();seal();
     page::string(h,1,"> Resolution: 800 x 600");click(0);update();check(!page::host_take(request));
-    page::string(h,1,lines[1]);
+    write_page();
     // Changed viewport revokes the acknowledged hit surface before accepting a click.
     transport.publish_environment({true,true,false,2});co.frame_boundary(std::span<const std::uint8_t>(ps2::g_ram,ps2::kRamSize));
     check(!transport.click(ps2::pc_frame,20000,20000,false).owned);
@@ -257,6 +282,7 @@ int main() {
     }
     // An owned render failure terminates the draw and cannot publish a new hit surface.
     accept=false;bool refused=false;
+    write_page();
     try{(void)page::draw_native_list(c,b);}catch(const std::runtime_error &){refused=true;}
     check(refused);accept=true;seal();
     check(!transport.click(ps2::pc_frame,20000,20000,false).owned);
@@ -400,7 +426,7 @@ int main() {
         // A non-null suffix must preserve the complete original list.
         page::write<std::uint32_t>(rootlabel+48,15);
         const auto before_sentinel=submissions;
-        check(page::draw_native_list(c,b)==0 && submissions==before_sentinel);
+        write_page();check(page::draw_native_list(c,b)==0 && submissions==before_sentinel);
         page::write<std::uint32_t>(rootlabel+48,0);
         seal();check(!transport.click(ps2::pc_frame,30000,40000,false).owned);
         draw();seal();

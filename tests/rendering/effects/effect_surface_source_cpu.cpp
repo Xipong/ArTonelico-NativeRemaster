@@ -6,17 +6,12 @@
 #include <random>
 #include <vector>
 
+#include "../../fixtures/ee_ram_only.hpp"
 namespace ps2 {
-alignas(16) std::uint8_t g_ram[kRamSize]{},g_spr[kScratchpadSize]{};
 
 bool preempt(Cpu&){throw std::runtime_error("unexpected surface preemption");}
 void breakpoint(Cpu&,unsigned){throw std::runtime_error("unexpected surface breakpoint");}
-#define LOAD(N,T) T slow_ld##N(unsigned){throw std::runtime_error("surface load outside RAM");}
-LOAD(8,std::uint8_t) LOAD(16,std::uint16_t) LOAD(32,std::uint32_t) LOAD(64,std::uint64_t)
-#define STORE(N,T) void slow_st##N(unsigned,T){throw std::runtime_error("surface store outside RAM");}
-STORE(8,std::uint8_t) STORE(16,std::uint16_t) STORE(32,std::uint32_t) STORE(64,std::uint64_t)
-void slow_ld128(unsigned,Reg128&){throw std::runtime_error("surface load outside RAM");}
-void slow_st128(unsigned,const Reg128&){throw std::runtime_error("surface store outside RAM");}
+
 }
 using namespace ps2;
 namespace {

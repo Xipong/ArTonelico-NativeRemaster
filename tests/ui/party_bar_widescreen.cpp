@@ -1,9 +1,9 @@
+#include "retail_ee_ram.hpp"
 #include "at1_battle_hud.hpp"
 #include "at1_widescreen.hpp"
 #include "ps2/generated.hpp"
 #include <algorithm>
 #include <cstring>
-#include <fstream>
 #include <iostream>
 #include <limits>
 #include <stdexcept>
@@ -36,9 +36,10 @@ void unit_0008(Cpu&c,unsigned e,unsigned d){check(e==287,"init endpoint");initia
 void unit_0009(Cpu&c,unsigned e,unsigned d){switch(e){case 3:style(c,d);break;case 11:update(c,d);break;case 12:draw(c,d);break;case 15:bar(c,d);break;default:throw std::runtime_error("unexpected bar number/entry");}}
 void unit_000D(Cpu&c,unsigned e,unsigned d){check(e==151,"color endpoint");color(c,d);}
 void unit_000F(Cpu&,unsigned,unsigned){throw std::runtime_error("unexpected rotated mode-0 bar");}
+#include "packet_layout_capture.hpp"
 // PRODUCERS
 int main(int argc,char**argv){try{
- check(argc==2,"ELF");std::ifstream f(argv[1],std::ios::binary);std::vector<std::uint8_t> elf((std::istreambuf_iterator<char>(f)),{});check(elf.size()==9974324,"retail size");std::copy(elf.begin()+0x1000,elf.end(),g_ram+0x100000);
+ check(argc==2,"ELF");const auto elf = fixture::load_retail_ram(argv[1]);
  constexpr unsigned ctx=0x1c00000,buffer=0x1c01000,card=0x1b00000,sp=0x1d00000;
  active_descriptor=card+212+7*48;descriptor_sp=sp;
  auto &patch=at1_widescreen::session();std::string error;
@@ -55,7 +56,7 @@ int main(int argc,char**argv){try{
   descriptor(c,0);check(c.pc==0x118f84&&c.r[29].w[0]==sp,"type42 completion ABI");
   check(solid_calls>0&&solid_calls<=16,"bounded bar producers");check(ld8(sp+1984+145)==0,"party bar numeric overlay disabled by original source");
   const auto bytes=ld32(ctx)-buffer;check(bytes==solid_calls*48,"exact complete bar packet count");
-  std::vector<std::uint64_t> packet(bytes/8);std::memcpy(packet.data(),g_ram+buffer,bytes);
+  const auto packet=packet_layout::read(buffer,bytes,7,current);
   if(pass==0)originals.push_back(packet);
   else{
    const auto &old=originals.at(case_index);check(packet.size()==old.size(),"unchanged size");

@@ -6,17 +6,12 @@
 #include <fstream>
 #include <iterator>
 #include <vector>
+#include "../../fixtures/ee_ram_only.hpp"
 namespace ps2 {
-alignas(64) std::uint8_t g_ram[kRamSize]{},g_spr[kScratchpadSize]{};
 void breakpoint(Cpu&,unsigned){throw std::runtime_error("unexpected breakpoint");}
 bool should_yield{};unsigned yields{};
 bool preempt(Cpu&){if(should_yield){should_yield=false;++yields;return true;}return false;}
-#define LOAD(N,T) T slow_ld##N(unsigned){throw std::runtime_error("unexpected slow load");}
-#define STORE(N,T) void slow_st##N(unsigned,T){throw std::runtime_error("unexpected slow store");}
-LOAD(8,std::uint8_t) LOAD(16,std::uint16_t) LOAD(32,std::uint32_t) LOAD(64,std::uint64_t)
-STORE(8,std::uint8_t) STORE(16,std::uint16_t) STORE(32,std::uint32_t) STORE(64,std::uint64_t)
-void slow_ld128(unsigned,Reg128&){throw std::runtime_error("unexpected slow load");}
-void slow_st128(unsigned,const Reg128&){throw std::runtime_error("unexpected slow store");}
+
 }
 using namespace ps2;
 namespace {

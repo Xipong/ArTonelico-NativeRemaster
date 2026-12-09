@@ -9,13 +9,8 @@
 #include <ctime>
 #include <string_view>
 
-namespace ps2 {
-alignas(64) std::uint8_t g_ram[kRamSize+64], g_spr[kScratchpadSize+64];
-std::uint32_t slow_ld32(std::uint32_t) {std::abort();}
-std::uint64_t slow_ld64(std::uint32_t) {std::abort();}
-void slow_st32(std::uint32_t,std::uint32_t) {std::abort();}
-void slow_ld128(std::uint32_t,Reg128 &) {std::abort();}
-}
+#define AT1_FIXTURE_ABORT_MMIO
+#include "../fixtures/ee_ram_only.hpp"
 
 namespace {
 using namespace ps2;

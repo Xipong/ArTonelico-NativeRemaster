@@ -1,23 +1,19 @@
+#include "../../fixtures/retail_ee_image.hpp"
 #include "at1_texture_manager.hpp"
 #include <algorithm>
 #include <array>
 #include <cassert>
 #include <cstdio>
-#include <fstream>
 #include <string>
 #include <vector>
 #include "preload_binding.inc"
 
+#define AT1_FIXTURE_ABORT_MMIO
+#include "../../fixtures/ee_ram_only.hpp"
 namespace ps2 {
-alignas(16) std::uint8_t g_ram[kRamSize]{},g_spr[kScratchpadSize]{};
 
 bool preempt(Cpu&){return false;}
-#define LOAD(N,T) T slow_ld##N(unsigned){std::abort();}
-LOAD(8,std::uint8_t) LOAD(16,std::uint16_t) LOAD(32,std::uint32_t) LOAD(64,std::uint64_t)
-#define STORE(N,T) void slow_st##N(unsigned,T){std::abort();}
-STORE(8,std::uint8_t) STORE(16,std::uint16_t) STORE(32,std::uint32_t) STORE(64,std::uint64_t)
-void slow_ld128(unsigned,Reg128&){std::abort();}
-void slow_st128(unsigned,const Reg128&){std::abort();}
+
 void bad_entry(Cpu&,unsigned){std::abort();}
 void breakpoint(Cpu&,unsigned){std::abort();}
 void dispatch(Cpu&,unsigned,unsigned){std::abort();}
@@ -213,8 +209,7 @@ void normalization() {
 }
 }
 int main(int argc,char **argv) {
-    assert(argc==3);std::ifstream elf(argv[1],std::ios::binary);
-    elf.seekg(0x1000);elf.read(reinterpret_cast<char*>(PS2_RAM+0x100000),9938616);assert(elf);
+    assert(argc==3);ee_fixture::load_retail_payload(argv[1], PS2_RAM);
     source_memory_revision::replace_ram(PS2_RAM);at1_tim2_transfer::submit.store(publish);
     const std::string mode=argv[2];
     const Case indexed{0x13,64,16,0,4,false};

@@ -1,8 +1,9 @@
+#include "../../fixtures/ee_ram_only.hpp"
+#include "../../fixtures/retail_ee_image.hpp"
 #include "at1_projected_source.hpp"
 #include "../../native_image_source_fixture.hpp"
 #include <array>
 #include <cstdio>
-#include <fstream>
 #include <random>
 #include <string>
 #include <vector>
@@ -22,17 +23,6 @@ bool publish(Cpu&,const screen_source::Draw &draw) {if(!accept)return false;draw
 }
 namespace ps2::kernel {int current_thread(){return thread_id;}bool in_handler(){return false;}}
 namespace ps2 {
-alignas(16) std::uint8_t g_ram[kRamSize]{},g_spr[kScratchpadSize]{};
-std::uint64_t slow_ld64(unsigned) {throw std::runtime_error("unexpected source MMIO read");}
-std::uint32_t slow_ld32(unsigned a) {return slow_ld64(a);}
-std::uint16_t slow_ld16(unsigned a) {return slow_ld64(a);}
-std::uint8_t slow_ld8(unsigned a) {return slow_ld64(a);}
-void slow_st64(unsigned,std::uint64_t) {throw std::runtime_error("source attempted raw graphics transfer");}
-void slow_st32(unsigned a,std::uint32_t v) {slow_st64(a,v);}
-void slow_st16(unsigned a,std::uint16_t v) {slow_st64(a,v);}
-void slow_st8(unsigned a,std::uint8_t v) {slow_st64(a,v);}
-void slow_ld128(unsigned,Reg128&) {throw std::runtime_error("source attempted raw FIFO read");}
-void slow_st128(unsigned,const Reg128&) {throw std::runtime_error("source attempted raw FIFO write");}
 bool preempt(Cpu &c) {
     if(stop_stq && c.r[13].w[0]>=output && c.r[13].w[0]<output+224) {
         stop_stq=false;return true;
@@ -310,10 +300,10 @@ void stq_continuation() {
               draws.front().surface_lease==old_lease.lock(),"rebinding redirected the partial strip");
         draws.clear();check(old_lease.expired(),"completed strip retained the old bank");
     }
-    state::Writer old;old.format_version=state::image_receipt_version;projected_strip::state(old);
-    check(old.out.empty(),"legacy strip checkpoint offset changed");
-    state::Reader legacy(old.out.data(),old.out.size());legacy.format_version=old.format_version;
-    projected_strip::state(legacy);legacy.require_end();
+    state::Writer empty;projected_strip::state(empty);
+    state::Reader roundtrip(empty.out.data(),empty.out.size());
+    projected_strip::state(roundtrip);roundtrip.require_end();
+    check(projected_strip::parked.empty(),"empty checkpoint restored a strip");
 }
 template<class F> void rejects(F action) {bool failed{};try{action();}catch(const std::runtime_error&){failed=true;}check(failed,"unowned projected work accepted");}
 void guards() {
@@ -332,8 +322,8 @@ void guards() {
 }
 int main(int argc,char **argv) {
     try {
-        check(argc==3,"arguments");std::ifstream input(argv[1],std::ios::binary);std::vector<char> elf((std::istreambuf_iterator<char>(input)),{});
-        check(elf.size()==9974324,"retail ELF input");std::memcpy(ps2::g_ram+0x100000,elf.data()+0x1000,9938616);
+        check(argc==3,"arguments");
+        ee_fixture::load_retail_payload(argv[1], ps2::g_ram, 9974324);
         const std::string action=argv[2];if(action=="stq")stq_continuation();else if(action=="shapes")shapes();else if(action=="resources")resources();else if(action=="suspend")suspend();else if(action=="guards")guards();else check(false,"unknown case");
         std::printf("PASS %s\n",argv[2]);return 0;
     } catch(const std::exception &error) {std::fprintf(stderr,"FAIL %s\n",error.what());return 1;}

@@ -18,6 +18,7 @@
 #include "at1_window_ui.hpp"
 
 namespace at1::hd { struct Image; }
+namespace ps2::screen_source { struct CaptionPaint; }
 namespace ps2::at1_tim2_transfer { struct Publications; struct SourceIdentity; struct Upload; }
 namespace at1::surface_resources { struct Turn; }
 namespace at1::display_resources { struct Turn; struct CaptureSpan; }
@@ -38,8 +39,6 @@ inline at1::native_ui::CanvasTarget canvas_target(const Context &c) {
         std::min(unsigned(c.scissor>>48)&2047u,c.native_height-1),encoding==PSMCT24};
 }
 
-enum class Mode { off, primary };
-
 struct DisplaySource {
     std::uint64_t native_color{};
     std::uint32_t width{},height{};
@@ -47,20 +46,13 @@ struct DisplaySource {
     bool projected_scene=false;
 };
 
-struct SurfaceTarget {
-    enum Kind { X11, Wayland, Win32, Xcb } kind;
-    void *display;
-    std::uint64_t window;
-    void *surface;
-    std::uint32_t width, height;
-};
-
-extern Mode g_current_mode;  // set by init(); read through mode() on every shape, so it is not a call
-inline Mode mode() { return g_current_mode; }
-bool init(Mode m, const SurfaceTarget *target = nullptr);
+// Published after all native pipelines and resources are ready.
+extern bool initialized;
+bool init(const WindowTarget *target);
 // Render owner after producers stop; also registered after Vulkan startup.
 void shutdown() noexcept;
-void draw(const State &s, const Vertex *v, int count, const at1::hud_source::TextureSource &image, std::uint32_t sample_u=0);
+void draw(const State &s, const Vertex *v, int count, const at1::hud_source::TextureSource &image, std::uint32_t sample_u=0,
+          const screen_source::CaptionPaint *caption=nullptr);
 void publish_band_image(const ::at1::display_resources::BandImage &);
 void draw_raster_band(const State &,const Vertex *,const ::at1::display_resources::RasterBand &);
 std::optional<scene_source::RoomViewport> room_viewport(const Context &);
@@ -78,17 +70,12 @@ bool dialogue_scope(at1::dialogue_scene::Edge edge,const at1::dialogue_scene::Ti
 bool draw_native_ui(const at1::native_ui::CanvasTarget &, const at1::native_ui::Canvas &, const char **reason = nullptr);
 bool draw_battle_numbers(const at1::native_ui::CanvasTarget &, const at1::battle_numbers::Draw &, const char **reason = nullptr);
 // Render owner: owned full-window layer, sealed only with its exact source frame.
-bool draw_window_ui(const at1::window_ui::Canvas &, const char **reason = nullptr);
-bool prepend_authored_hud(const at1::window_ui::Canvas &);
+bool draw_window_ui(const at1::window_ui::Canvas &);
 namespace hw::native_image { class Publication; }
 bool publish_image_step(const at1_tim2_transfer::Upload &,std::vector<std::uint32_t> *owned_words,
                         hw::native_image::Publication &,std::vector<std::uint8_t> *owned_bytes=nullptr);
-void publish_image(const at1_tim2_transfer::Upload &);
-void publish_image(const at1_tim2_transfer::Upload &,std::vector<std::uint32_t> *owned_words);
+void publish_image(const at1_tim2_transfer::Upload &,std::vector<std::uint32_t> *owned_words=nullptr);
 // Full logical surface update; the native owner preserves its alpha and depth.
-void upload_surface_rgb24(std::uint64_t resource,unsigned width,unsigned height,
-                          std::span<const std::uint8_t> rgb,bool surround=false,
-                          ::at1::display_resources::RasterLease raster={});
 void upload_surface_pixels(std::uint64_t resource,unsigned width,unsigned height,
                            std::shared_ptr<const std::vector<std::uint32_t>> pixels,bool surround,
                            ::at1::display_resources::RasterLease raster,
@@ -100,8 +87,7 @@ void publish_surface(const ::at1::surface_resources::Turn &);
 void restore_display(const ::at1::display_resources::Turn *);
 ::at1::display_resources::CapturedTiles capture_span(const ::at1::display_resources::CaptureSpan &);
 bool select_palette(const scene_source::PaletteSource &);
-void image_state(ps2::state::Stream &,at1_tim2_transfer::Publications *receipts=nullptr,
-                 bool (*legacy)(const at1_tim2_transfer::Upload &)=nullptr);
+void image_state(ps2::state::Stream &,at1_tim2_transfer::Publications *receipts=nullptr);
 void surface_state(ps2::state::Stream &);
 enum class SourceProgress { complete, more, waiting_worker, waiting_gpu };
 // The FIFO head retains its selected source across visual deadlines and credit waits.
@@ -110,14 +96,11 @@ SourceProgress capture_span_until(const ::at1::display_resources::CaptureSpan &,
                                   ::at1::display_resources::CapturedTiles &,
                                   std::chrono::steady_clock::time_point deadline);
 SourceProgress flush_until(std::chrono::steady_clock::time_point deadline,std::uint64_t intervals=1);
-void flush();
 void service_capture_readbacks();
 void wait_idle();
-bool display(const DisplaySource &src, std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::uint32_t &height);
-bool attach_surface(const SurfaceTarget &target);
-void resize_surface(std::uint32_t width, std::uint32_t height);
-const char *configure_window_video(std::uint32_t width, std::uint32_t height,
-                                   int render_percent, int present_mode, int frame_latency);
+// Read the current physical pixels of an exact color owner, not a scanout description.
+bool read_surface_color(std::uint64_t color, std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::uint32_t &height);
+bool attach_surface(const WindowTarget &target);
 bool has_surface();
 void finish_source_hud(const at1::hud_source::FrameRoster &,bool wide);
 void advance_blank_source(::at1::camera::AspectRatio next_aspect);

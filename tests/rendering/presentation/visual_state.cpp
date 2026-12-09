@@ -23,8 +23,8 @@ static Camera camera(std::int64_t ns,std::uint64_t sample=1,std::uint64_t genera
 static WorldDraw object(std::int64_t ns) {
     WorldDraw value;
     value.model=identity;value.model[3][0]=float(double(ns)*120/1e9);
-    value.source.billboard={identity[0],identity[1],identity[2]};
-    value.source.anchor={float(double(ns)*90/1e9),0,0,1};
+    value.billboard={identity[0],identity[1],identity[2]};
+    value.anchor={float(double(ns)*90/1e9),0,0,1};
     value.particle.translation={0,0,0,1};value.particle.camera_transform=identity;
     value.source.camera=camera(ns,std::uint64_t(ns+1));
     return value;
@@ -98,7 +98,7 @@ static void coalesced_discontinuities() {
         visual_state::ObjectOwner owner;
         auto at=[&](VisualTime time,float x) {
             auto value=object(time.time_ns);
-            value.model[3][0]=x;value.source.anchor[0]=x;value.fog=x;
+            value.model[3][0]=x;value.anchor[0]=x;value.fog=x;
             return value;
         };
         owner.publish(at(start,0),start,false,1,fields);
@@ -108,7 +108,7 @@ static void coalesced_discontinuities() {
         const auto check=[&](const auto &curve,std::int64_t time,float x) {
             auto draw=object(time);curve->sample(draw,time);
             if(fields&visual_state::ObjectCurve::model)close(draw.model[3][0],x);
-            if(fields&visual_state::ObjectCurve::placement)close(draw.source.anchor[0],x);
+            if(fields&visual_state::ObjectCurve::placement)close(draw.anchor[0],x);
             if(fields&visual_state::ObjectCurve::fog)close(draw.fog,x);
         };
         check(edited,middle,0);check(edited,tick-1,0);check(edited,tick,120);
@@ -130,7 +130,7 @@ static void coalesced_discontinuities() {
         const auto edited=owner.publish(pose,event);
         const auto check=[&](const auto &curve,std::int64_t time,float x) {
             auto draw=object(time);curve->sample(draw,time);
-            close(draw.source.anchor[0],x);
+            close(draw.anchor[0],x);
         };
         check(edited,middle,0);check(edited,tick-1,0);check(edited,tick,120);
         check(sealed,middle,0);check(sealed,tick,100);
@@ -163,10 +163,10 @@ static void independent_scene_readers() {
         auto first=visual_state::evaluate(retained,early);
         paused.count_down();
         sampled.wait();
-        assert(held==expected && first.source.camera==expected);
+        assert(held==expected && first.camera==expected);
         const auto next=visual_state::evaluate(retained,early);
-        assert(next.source.camera==expected);
-        close(next.source.anchor[0],2);
+        assert(next.camera==expected);
+        close(next.anchor[0],2);
         assert(next.tint==first.tint);
     });
     paused.wait();
@@ -176,9 +176,9 @@ static void independent_scene_readers() {
             auto part=retained;
             part.actor_opacity=static_cast<std::uint8_t>(opacity);
             const auto visual=visual_state::evaluate(part,late);
-            assert(visual.source.camera==camera_curve->sample(late));
-            close(visual.source.camera.eye[0],.72);
-            close(visual.source.anchor[0],6);
+            assert(visual.camera==camera_curve->sample(late));
+            close(visual.camera.eye[0],.72);
+            close(visual.anchor[0],6);
             assert(visual.tint>>24==opacity);
         }
     }
@@ -203,7 +203,7 @@ static void authored_camera_reads() {
     owner.publish(edit);
     const auto check=[&](auto &expected) {
         const auto evaluated=visual_state::evaluate(draw,time);
-        assert(evaluated.source.camera==expected);
+        assert(evaluated.camera==expected);
     };
     for(auto recording:{std::span<const visual_state::CameraBinding>{&binding,1},
                         std::span<const visual_state::CameraBinding>{}}) {
@@ -250,7 +250,34 @@ static void membership_during_retirement() {
     }
 }
 
+static void sampled_pose_ownership() {
+    std::weak_ptr<const WorldGeometry> geometry;
+    std::weak_ptr<const WorldModelState> program;
+    std::weak_ptr<const VisualWorldState> motion;
+    WorldSample sampled;
+    WorldPose exact;
+    Camera view;
+    {
+        auto source=object(0);
+        source.anchor[1]=-0.f;
+        source.geometry=std::make_shared<const WorldGeometry>();geometry=source.geometry;
+        source.program=std::make_shared<const WorldModelState>();program=source.program;
+        visual_state::ObjectOwner owner;
+        source.visual=std::make_shared<const VisualWorldState>(VisualWorldState{
+            {1,0},owner.publish(source,{1,0}),{},{}});
+        motion=source.visual;exact=source;view=source.source.camera;
+        sampled=visual_state::evaluate(source,0);
+    }
+    // The observation survives retirement of its source while retaining no
+    // mesh, material program or animation channel. Signed source endpoints
+    // remain bit-exact in the same canonical pose used by GPU reuse checks.
+    assert(geometry.expired() && program.expired() && motion.expired());
+    assert(std::memcmp(&exact,static_cast<const WorldPose *>(&sampled),sizeof exact)==0);
+    assert(sampled.camera==view);
+}
+
 int main() {
+    sampled_pose_ownership();
     authored_camera_reads();
     independent_scene_readers();
     membership_during_retirement();
@@ -270,13 +297,13 @@ int main() {
     retained_view.placement_visual=std::make_shared<const VisualWorldState>(VisualWorldState{
         {1,0},{},{},moving_camera.current()});
     moving_camera.publish(camera(16'666'666,2));
-    close(visual_state::evaluate(retained_view,8'333'333).source.camera.eye[0],.5);
+    close(visual_state::evaluate(retained_view,8'333'333).camera.eye[0],.5);
     close(retained_view.visual->camera->sample(8'333'333).eye[0],0);
     for(unsigned tick=2;tick<10;++tick)moving_camera.publish(camera(std::int64_t(tick)*16'666'666,tick+1));
-    close(visual_state::evaluate(retained_view,8'333'333).source.camera.eye[0],0); // producer ran ahead
+    close(visual_state::evaluate(retained_view,8'333'333).camera.eye[0],0); // producer ran ahead
     auto reset_camera=camera(33'333'333,3);reset_camera.time.epoch=2;
     moving_camera.publish(reset_camera,true);
-    close(visual_state::evaluate(retained_view,8'333'333).source.camera.eye[0],0);
+    close(visual_state::evaluate(retained_view,8'333'333).camera.eye[0],0);
 
     // Retained draws share a camera owner. Publishing while an image is
     // recorded cannot change its camera halfway through the action stream.
@@ -293,7 +320,7 @@ int main() {
         sealed.bindings[sealed.count++]=moving.seal(16'666'666);
         {
             visual_state::SceneSampleScope scope(&sampler,true,sealed.view());
-            close(visual_state::evaluate(draw,8'333'333).source.camera.eye[0],.5);
+            close(visual_state::evaluate(draw,8'333'333).camera.eye[0],.5);
             auto edit=camera(16'666'666,3);
             edit.eye[0]=2;
             edit.view=scene_camera::view_from_pose(edit.axes,edit.eye,edit.bias_zoom);
@@ -301,7 +328,7 @@ int main() {
             auto second_draw=draw;
             second_draw.visual=std::make_shared<const VisualWorldState>(VisualWorldState{
                 {1,16'666'666},{},{},moving.current(),moving.updates()});
-            close(visual_state::evaluate(second_draw,8'333'333).source.camera.eye[0],.5);
+            close(visual_state::evaluate(second_draw,8'333'333).camera.eye[0],.5);
         }
         for(unsigned tick=2;tick<10;++tick)
             moving.publish(camera(std::int64_t(tick)*16'666'666,tick+2));
@@ -316,13 +343,13 @@ int main() {
             visual_state::SceneSampleScope scope(&fresh,true,sealed.view());
             const auto &first=reverse ? later_draw : draw;
             const auto &second=reverse ? draw : later_draw;
-            close(visual_state::evaluate(first,12'500'000).source.camera.eye[0],.75);
-            close(visual_state::evaluate(second,12'500'000).source.camera.eye[0],.75);
+            close(visual_state::evaluate(first,12'500'000).camera.eye[0],.75);
+            close(visual_state::evaluate(second,12'500'000).camera.eye[0],.75);
         }
         sealed.bindings[0]=moving.seal(149'999'994);
         {
             visual_state::SceneSampleScope scope(&sampler,true,sealed.view());
-            close(visual_state::evaluate(draw,145'833'327).source.camera.eye[0],8.75);
+            close(visual_state::evaluate(draw,145'833'327).camera.eye[0],8.75);
         }
         sampler.reset();
         auto cut=camera(0,1,2);
@@ -333,7 +360,7 @@ int main() {
             {2,0},{},{},moving.current(),moving.updates()});
         {
             visual_state::SceneSampleScope scope(&sampler);
-            close(visual_state::evaluate(draw,0).source.camera.eye[0],0);
+            close(visual_state::evaluate(draw,0).camera.eye[0],0);
         }
     }
 
@@ -357,7 +384,7 @@ int main() {
             moving.publish(camera(std::int64_t(tick)*16'666'666,tick+3));
         visual_state::SceneSampler sampler;
         visual_state::SceneSampleScope scope(&sampler,true,sealed.view(),{},20'000'000);
-        close(visual_state::evaluate(draw,20'000'000).source.camera.eye[0],1.2);
+        close(visual_state::evaluate(draw,20'000'000).camera.eye[0],1.2);
     }
 
     // Independent output rates sample the same owner timeline. Neither a
@@ -379,9 +406,9 @@ int main() {
             while(source_tick*1'000'000'000/60<time) {++source_tick;publish();}
             const auto sampled=visual_state::evaluate(current,VisualTime{1,time});
             close(sampled.model[3][0],double(time)*120/1e9);
-            close(sampled.source.anchor[0],double(time)*90/1e9);
-            close(sampled.source.camera.eye[0],double(time)*60/1e9);
-            close(sampled.source.camera.view[3][0],-double(time)*60/1e9);
+            close(sampled.anchor[0],double(time)*90/1e9);
+            close(sampled.camera.eye[0],double(time)*60/1e9);
+            close(sampled.camera.view[3][0],-double(time)*60/1e9);
         }
     }
 
@@ -401,7 +428,7 @@ int main() {
             const auto time=tick*second/60;
             const VisualTime game{1,game_origin+time};
             current=object(game.time_ns);
-            const WorldActorPose actor{current.source.anchor,current.source.billboard,0x80808080};
+            const WorldActorPose actor{current.anchor,current.billboard,0x80808080};
             current.visual=std::make_shared<const VisualWorldState>(VisualWorldState{
                 game,object_owner.publish(current,game),actor_owner.publish(actor,game),
                 camera_owner.publish(current.source.camera)});
@@ -415,8 +442,8 @@ int main() {
             const auto sampled=visual_state::evaluate(current,sampled_time.time_ns);
             const auto expected=game_origin+elapsed-period;
             close(sampled.model[3][0],double(expected)*120/second);
-            close(sampled.source.anchor[0],double(expected)*90/second);
-            close(sampled.source.camera.eye[0],double(expected)*60/second);
+            close(sampled.anchor[0],double(expected)*90/second);
+            close(sampled.camera.eye[0],double(expected)*60/second);
         }
         assert(next_tick==121); // output rate did not execute additional EE ticks
     }
@@ -489,7 +516,7 @@ int main() {
         const auto expect=[&](float x) {
             const auto part=visual_state::evaluate(draw,time);
             close(part.model[3][0],x);
-            close(part.source.anchor[0],x+1);
+            close(part.anchor[0],x+1);
         };
         visual_state::SceneSampler sampler;
         publish(2);
@@ -725,14 +752,14 @@ int main() {
         value.actor_opacity=std::uint8_t(16+part);
         value.placement_visual=placement;
         const auto sampled=visual_state::evaluate(value,8'333'333);
-        close(sampled.source.anchor[0],3);close(sampled.model[3][0],part);
+        close(sampled.anchor[0],3);close(sampled.model[3][0],part);
         assert(sampled.tint>>24==value.actor_opacity);
     }
     from.billboard[0][1]=.001f;from.billboard[1][0]=-0.f;
     auto signed_zero=from;signed_zero.billboard[1][0]=0.f;
     visual_state::ActorSegment exact({1,0},from,{1,10},signed_zero,false,visual_state::ActorSegment::orientation);
     auto endpoint=object(10);exact.sample(endpoint,10);
-    assert(std::signbit(endpoint.source.billboard[1][0]) && endpoint.source.billboard[0][1]==.001f);
+    assert(std::signbit(endpoint.billboard[1][0]) && endpoint.billboard[0][1]==.001f);
 
     // Authored skeletal sampling and weighted inverse-bind composition do
     // not quantize to the source publication or modify shared program state.
@@ -746,9 +773,9 @@ int main() {
     animated.program=program;
     const auto sampled=visual_state::evaluate(animated,123'456'789);
     close(sampled.model[3][0],123'456'789.*42/1e9+1);
-    assert(sampled.visual_normal && sampled.visual_blend);
-    close((*sampled.visual_blend)[2][3][0],123'456'789.*42/1e9+5);
-    assert(!animated.visual_normal && !animated.visual_blend && skin->matrices[2][3][0]==0);
+    assert(sampled.normal && sampled.skin);
+    close((*sampled.skin)[2][3][0],123'456'789.*42/1e9+5);
+    assert(animated.model==object(0).model && skin->matrices[2][3][0]==0);
     animated.animation_joint=9;
     bool rejected=false;
     try {visual_state::evaluate(animated,0);}catch(const std::runtime_error &) {rejected=true;}

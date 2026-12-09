@@ -1,5 +1,4 @@
 #include "kernel.hpp"
-#include "read_publication.hpp"
 #include "sif.hpp"
 #include "at1_movie_read_source.hpp"
 
@@ -10,7 +9,6 @@
 #include "ps2/system.hpp"
 
 #include <cstdio>
-#include <ctime>
 
 namespace ps2::iop {
 // libs.cpp: a guest size that reaches past the end of memory is said there (rate-limited).
@@ -28,13 +26,6 @@ std::uint32_t ee_sectors(std::uint32_t dst, std::uint32_t count) {
     if (count <= most) return count;
     bad_span("cdvdfsv read to EE", dst, std::uint64_t{count} * disc::kSector, "cut at the end of EE memory");
     return most;
-}
-
-std::uint32_t iop_sectors(std::uint32_t dst, std::uint32_t count) {
-    constexpr std::uint32_t kMost = kRamSize / disc::kSector;
-    if (count <= kMost) return count;
-    bad_span("cdvdfsv read to IOP", dst, std::uint64_t{count} * disc::kSector, "cut to 2 MiB");
-    return kMost;
 }
 
 // A name in EE memory, read byte by byte round the 32 MiB and at most `limit` long, so one without its 0 cannot run past g_ram.
@@ -57,15 +48,14 @@ std::uint32_t ee32(std::uint32_t a) {
         std::memcpy(reinterpret_cast<std::uint8_t *>(&v)+first,ps2::ram_access_range(0,sizeof v-first),sizeof v-first);
     return v;
 }
-void set_ee32(std::uint32_t a, std::uint32_t v) {
-    const auto at=a&(ps2::kRamSize-1);
-    const auto first=std::min<std::size_t>(sizeof v,ps2::kRamSize-at);
-    const auto *bytes=reinterpret_cast<const std::uint8_t *>(&v);
+void write_ee(std::uint32_t address, const void *value, std::size_t size) {
+    const auto at=address&(ps2::kRamSize-1);
+    const auto first=std::min<std::size_t>(size,ps2::kRamSize-at);
+    const auto *bytes=static_cast<const std::uint8_t *>(value);
     copy_to_ram(at,bytes,first);
-    if(first!=sizeof v)copy_to_ram(0,bytes+first,sizeof v-first);
+    if(first!=size)copy_to_ram(0,bytes+first,size-first);
 }
-
-std::uint8_t bcd(int v) { return static_cast<std::uint8_t>(((v / 10) << 4) | (v % 10)); }
+void set_ee32(std::uint32_t a, std::uint32_t v) {write_ee(a,&v,sizeof v);}
 
 bool g_streaming = false;
 std::uint32_t g_stream_pos = 0;
@@ -137,8 +127,7 @@ void install_cdvdfsv() {
     });
     register_job(kJobFsvComplete, [](const Job &) { sif::complete_call(0x80000595u); });
     register_job(kJobFsvIopRead, [](const Job &j) {
-        if (auto data=await_disc_read(j)) publish_read(j.c,data.get(),std::size_t(j.b)*disc::kSector);
-        else read_disc_to_iop(j.a,j.b,j.c);
+        complete_iop_disc_read(j);
         sif::complete_call(0x80000595u);
     });
     sif::register_hle_server(0x80000592u, [](std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t ret, std::uint32_t ret_size) {
@@ -148,20 +137,10 @@ void install_cdvdfsv() {
     sif::register_hle_server(0x80000593u, [](std::uint32_t method, std::uint32_t args, std::uint32_t, std::uint32_t ret, std::uint32_t ret_size) {
         switch (method) {
         case 0x01: {
-            // in Japan time (UTC+9) as the console's clock chip keeps it, the whole date shifted (cdvd.cpp write_clock)
-            const std::time_t t = static_cast<std::time_t>(rtc_seconds() + 9 * 3600);
-            const std::tm *tm = std::gmtime(&t);
-            set_ee32(ret, 1);
-            std::uint8_t clock[8];
-            clock[0] = 0;
-            clock[1] = bcd(tm->tm_sec);
-            clock[2] = bcd(tm->tm_min);
-            clock[3] = bcd(tm->tm_hour);
-            clock[4] = 0;
-            clock[5] = bcd(tm->tm_mday);
-            clock[6] = bcd(tm->tm_mon + 1);
-            clock[7] = bcd(tm->tm_year % 100);
-            copy_to_ram(ret + 4, clock, sizeof clock);
+            std::array<std::uint8_t, 12> reply{1};
+            const auto clock=disc_clock();
+            std::copy(clock.begin(),clock.end(),reply.begin()+4);
+            write_ee(ret,reply.data(),std::min<std::size_t>(ret_size,reply.size()));
             break;
         }
         case 0x03: set_ee32(ret, 0x14); break;
@@ -224,7 +203,7 @@ void install_cdvdfsv() {
         }
         case 0x0D:
             if (ret_size >= 4) set_ee32(ret, 0);
-            count = iop_sectors(dst, count);
+            count = iop_disc_sector_count("cdvdfsv read to IOP", dst, count);
             schedule_read(Job{kJobFsvIopRead, sector, count, dst});
             return false;
         case 0x0E: set_ee32(ret, 2); return true;

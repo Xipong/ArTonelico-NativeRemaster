@@ -58,17 +58,4 @@ inline bool prepare(const at1_encounter_gauge::PreparedDraw &draw,const Atlas &a
     if(alpha<0 || alpha>128)return false;
     return canvas(draw,{ld32(0xa7a778u),alpha},atlas,space,frame,epoch,out);
 }
-inline bool capture_before_call(const Cpu &c, const Atlas &atlas, const ::at1::ui_coordinates::CanvasSpace &space,
-                                std::uint64_t frame, std::uint64_t epoch, win::Canvas &out) noexcept {
-    at1_encounter_gauge::PreparedDraw draw;
-    if (!at1_encounter_gauge::capture_prepared_draw_before_call(c,draw)) return false;
-    return prepare(draw,atlas,space,frame,epoch,out);
-}
-
-inline bool stage_before_call(const Cpu &c, const Atlas &atlas, const ::at1::ui_coordinates::CanvasSpace &space,
-                              std::uint64_t frame, std::uint64_t epoch) {
-    if (!win::available() || win::display()!=space.display) return false;
-    win::Canvas group;
-    return capture_before_call(c,atlas,space,frame,epoch,group) && win::submit(std::move(group));
-}
 } // namespace ps2::at1_encounter_hud

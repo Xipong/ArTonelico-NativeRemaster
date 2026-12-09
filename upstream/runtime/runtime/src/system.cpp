@@ -1,5 +1,4 @@
 #include "at1_geometry.hpp"
-#include "at1_glyph_cache.hpp"
 #include "at1_display_source.hpp"
 #include "at1_backdrop_source.hpp"
 #include "at1_scene_capture.hpp"
@@ -38,6 +37,7 @@
 #include "iop/spu2.hpp"
 #include "ipu/ipu.hpp"
 #include "ps2/crash.hpp"
+#include "ps2/crc32.hpp"
 #include "ps2/at1_tail_trace.hpp"
 #include "ps2/disc.hpp"
 #include "kernel.hpp"
@@ -59,15 +59,12 @@
 #include "at1_fastboot.hpp"
 #include "at1_native_resources.hpp"
 #include "at1_native_effect_assets.hpp"
-#include "at1_desktop_pointer.hpp"
+#include "input/desktop/coordinator.hpp"
 #include "at1_guest_source_ram.hpp"
 #include "ps2/native_pointer.hpp"
 #include "../../host/desktop_pointer.hpp"
 
 #include <algorithm>
-#ifdef _WIN32
-#include <io.h>
-#endif
 #ifndef _WIN32
 #include <pthread.h>
 #endif
@@ -220,31 +217,6 @@ void dump_frame(const renderer::DisplayPicture &picture, std::uint32_t source_fr
     std::fclose(f);
 }
 
-void apply_presses() {
-    // Once the last press is over the pad is left alone, so the web page's live input works after a scripted start.
-    std::uint64_t last = 0;
-    for (const Press &p : g_options.presses) last = std::max<std::uint64_t>(last, p.frame + p.frames);
-    if (!g_options.presses.empty() && g_frames <= last) {
-        std::uint16_t mask = 0;
-        std::uint8_t stick = 0;
-        for (const Press &p : g_options.presses)
-            if (g_frames >= p.frame && g_frames < p.frame + p.frames) {
-                mask |= p.buttons;
-                stick |= p.stick;
-            }
-        set_pad_buttons(mask, 0);
-        set_pad_axis(2, (stick & 4u) ? 0x00 : (stick & 8u) ? 0xFF : 0x80, 0);
-        set_pad_axis(3, (stick & 1u) ? 0x00 : (stick & 2u) ? 0xFF : 0x80, 0);
-    }
-    if (!g_options.axis_presses.empty()) {
-        // Outside a hold the stick rests; within one it takes the given tilt.
-        std::uint8_t axes[4] = {0x80, 0x80, 0x80, 0x80};
-        for (const AxisPress &p : g_options.axis_presses)
-            if (g_frames >= p.frame && g_frames < p.frame + p.frames) axes[p.axis] = p.value;
-        for (int a = 0; a < 4; ++a) set_pad_axis(a, axes[a], 0);
-    }
-}
-
 std::mutex g_pad_lock;
 PadSample g_pad_in[2]{PadSample{.connected = true}, PadSample{}};
 at1::input::Timeline<> g_input_events;
@@ -254,6 +226,45 @@ at1::input::Frame g_input_frame;
 bool g_input_replaying = false;
 std::uint16_t g_replay_buttons[2]{};
 unsigned g_pad_dirty = 0;  // ports whose state the host changed since the last frame
+
+void set_axis_locked(int port, int axis, std::uint8_t value) {
+    auto &previous = g_pad_in[port].axes[axis];
+    if (previous != value) g_pad_dirty |= 1u << port;
+    previous = value;
+}
+
+void apply_presses() {
+    // Buttons and left-stick directions release on the last hold's end frame.
+    bool buttons_active = false;
+    std::uint16_t buttons = 0;
+    std::uint8_t stick = 0;
+    for (const Press &p : g_options.presses) {
+        const auto end = p.frame + p.frames;
+        if (g_frames > end) continue;
+        buttons_active = true;
+        if (g_frames >= p.frame && g_frames < end) {
+            buttons |= p.buttons;
+            stick |= p.stick;
+        }
+    }
+    const bool axes_active = !g_options.axis_presses.empty();
+    if (!buttons_active && !axes_active) return;
+    const auto tilt = [stick](unsigned low, unsigned high) -> std::uint8_t {
+        return stick & low ? 0x00 : stick & high ? 0xFF : 0x80;
+    };
+    std::uint8_t axes[4] = {0x80, 0x80, tilt(4, 8), tilt(1, 2)};
+    if (axes_active) {
+        // Explicit axes own all four stick positions and center outside a hold.
+        std::fill_n(axes, 4, std::uint8_t{0x80});
+        for (const AxisPress &p : g_options.axis_presses)
+            if (g_frames >= p.frame && g_frames < p.frame + p.frames) axes[p.axis] = p.value;
+    }
+    std::lock_guard hold(g_pad_lock);
+    if (g_input_replaying) return;
+    if (buttons_active)
+        g_input_events.replace(at1::input::Source::automation, 0, at1::input::native_actions(buttons));
+    for (int axis = axes_active ? 0 : 2; axis < 4; ++axis) set_axis_locked(0, axis, axes[axis]);
+}
 
 void clear_native_input_locked() {
     // The pointer mailbox shares the same timeline lifetime as button events.
@@ -385,7 +396,6 @@ void report_load() {
 
 void vblank() {
     g_observed_frame.store(++g_frames, std::memory_order_relaxed);
-    crash::test_poll(crash::Thread::Game);
     // Offline EE cache preparation: capture only explicitly requested frames.
     // Disabled for normal runs; the filenames retain the frame and address so
     // a headless preparer can associate each image with the scripted input.
@@ -481,7 +491,7 @@ void vblank() {
     track_words();
     if (g_options.on_vblank) g_options.on_vblank();
     iop::sio2::flush_cards();
-    if (g_options.trace_iop_modules && g_frames % 25 == 0) std::fprintf(stderr, "[frame] %llu prims %llu\n", static_cast<unsigned long long>(g_frames), static_cast<unsigned long long>(renderer::primitives_drawn()));
+    if (g_options.trace_iop_modules && g_frames % 25 == 0) std::fprintf(stderr, "[frame] %llu prims %llu\n", static_cast<unsigned long long>(g_frames), static_cast<unsigned long long>(primitives_drawn()));
     hw::vblank_start();
     iop::vblank(true);
     schedule(hw::kEventVblankEnd + 100, now() + hblank_cycles() * 22u, [] { iop::vblank(false); });
@@ -589,7 +599,6 @@ std::uint32_t video_options() { return g_video_options.load(std::memory_order_re
 namespace {
 
 constexpr char kStateMagic[8] = {'P', 'S', '2', 'S', 'T', 'A', 'T', 'E'};
-constexpr std::uint32_t oldest_state_version = 54;
 
 enum class TimelineOperation { state, elf, boot };
 
@@ -610,7 +619,7 @@ const char *timeline_admission_error(TimelineOperation operation) {
 
 const char *state_header_error(const char *magic, std::uint32_t version) {
     if (std::memcmp(magic, kStateMagic, sizeof kStateMagic) != 0) return "not a state file";
-    if (version < oldest_state_version || version > state::current_version) return "checkpoint version is unsupported by this player";
+    if (version != state::current_version) return "checkpoint version is unsupported by this player";
     return nullptr;
 }
 
@@ -638,8 +647,9 @@ void machine_state_prefix(state::Stream &s, bool restore) {
     char magic[8];
     std::memcpy(magic, kStateMagic, sizeof magic);
     s.bytes(magic, sizeof magic);
-    s.pod(s.format_version);
-    if (const auto *error = state_header_error(magic, s.format_version)) throw std::runtime_error(error);
+    auto version = state::current_version;
+    s.pod(version);
+    if (const auto *error = state_header_error(magic, version)) throw std::runtime_error(error);
     // Authenticate the optional package / pending allocator continuations BEFORE
     // restoring CPU, RAM and kernel threads. All quick/replay/file paths use this.
     at1_native_resources::session().state(s, restore);
@@ -698,16 +708,6 @@ void retire_native_timeline(bool replacing_elf) {
 
 void machine_state(state::Stream &s) {
     if (const auto *error = timeline_admission_error(TimelineOperation::state)) throw std::runtime_error(error);
-    // Keep older layouts when the corresponding continuation is absent.
-    if (s.saving() && s.format_version == state::movie_source_request_version &&
-        !at1_movie_file::has_source_files() && !at1_movie_read_source::busy())
-        s.format_version = state::archive_read_clock_version;
-    if(s.saving() && s.format_version==state::archive_read_clock_version && !at1_archive_io::busy())
-        s.format_version=state::movie_read_clock_version;
-    if(s.saving() && s.format_version==state::movie_read_clock_version && !at1_movie_file::has_pending_reads())
-        s.format_version=state::projected_strip_version;
-    if(s.saving() && s.format_version==state::projected_strip_version && projected_strip::parked.empty())
-        s.format_version=state::image_receipt_version;
     machine_state_prefix(s, true);
     at1_scene_capture::retire_for_guest_reset(s.loading());
     if (s.loading()) {
@@ -759,7 +759,7 @@ void machine_state(state::Stream &s) {
     ipu::state(s);
     projected_strip::state(s);
     kernel::validate_projected_strips();
-    renderer::state(s,&at1_tim2_transfer::publications(),at1_glyph_cache::matches_saved_image);
+    renderer::state(s,&at1_tim2_transfer::publications());
     graphics_sync::state(s);
     iop::state(s); // Restore the device clock before archive and movie deadlines.
     at1_mono_audio::source_state(s);
@@ -769,11 +769,7 @@ void machine_state(state::Stream &s) {
     at1_card_service::state(s);
     at1_movie_file::source_state(s);
     at1_movie_read_source::state(s);
-    auto effect=s.saving() ? at1_effect_graph_cut::snapshot(g_cpu) : at1_effect_graph_cut::Snapshot{};
-    s.tag("effect-continuation");
-    s.pod(effect.active);s.pod(effect.root_sp);s.pod(effect.owner);s.pod(effect.caller);s.pod(effect.guest);
-    s.pod(effect.next_pc);s.pod(effect.next_sp);s.pod(effect.next_ra);s.pod(effect.route);s.pod(effect.return_pc);
-    if(s.loading())at1_effect_graph_cut::restore(effect,g_cpu);
+    at1_effect_graph_cut::checkpoint(s,g_cpu);
     at1_room_objects_source::state(s);
     at1_scene_registry::actors.state(s);
     at1_field_rooms::source_state(s);
@@ -1147,13 +1143,12 @@ int run(SessionEnd end) {
             std::fclose(f);
         }
     }
-    if (!renderer::queue::active()) renderer::stats();
+    if (!renderer::queue::active()) report_render_statistics();
     kernel::pace_report();
     ipu::stats();
-    if (const std::string path = os::env("PS2_DUMP_AUDIO"); !path.empty()) iop::spu2::dump_audio(path.c_str());
+    iop::spu2::finish_audio_capture();
     if (std::getenv("PS2_TRACE_SPU2")) iop::spu2::dump_voices();
     dmac::stats();
-    vif::stats();
     if (const std::uint64_t skipped = hw::spin_skipped_cycles())
         std::fprintf(stderr, "[spin] %llu cycles of waiting loops skipped (%.1f %% of the time since this run started)\n", static_cast<unsigned long long>(skipped),
                      100.0 * static_cast<double>(skipped) / static_cast<double>(std::max<std::uint64_t>(now() - started_at, 1)));
@@ -1167,19 +1162,7 @@ int run(SessionEnd end) {
     return quick_files_ok ? 0 : 2;
 }
 
-bool display_frame(std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::uint32_t &height) { return renderer::display(rgba, width, height); }
-bool attach_window(const WindowTarget &t) { return renderer::attach_window(static_cast<int>(t.kind), t.display, t.window, t.surface, t.width, t.height); }
-void resize_window(std::uint32_t width, std::uint32_t height) { renderer::resize_window(width, height); }
-const char *configure_window_video(std::uint32_t width, std::uint32_t height,
-                                   int render_percent, int present_mode, int frame_latency) {
-    return renderer::configure_window_video(width, height, render_percent, present_mode, frame_latency);
-}
-void init_graphics() { renderer::init(); }
-void start_render_thread() { renderer::start_thread(); }
 void publish_render_work() { renderer::queue::render().flush(); }
-void report_render_statistics() { renderer::stats(); }
-void post_present() { renderer::post_present(); }
-std::uint32_t picture_frame() { return renderer::present_frame(); }
 
 void enter_render_thread() {
     renderer::queue::role()=renderer::queue::Role::Render;
@@ -1194,7 +1177,6 @@ void enter_render_thread() {
 Rendered render_pending(bool surface, const std::function<void()> &before_present, double budget_ms) {
     enter_render_thread();
     core_sample(Who::Render);
-    crash::test_poll(crash::Thread::Gpu);
     return renderer::render_pending(surface,[&](const renderer::DisplayPicture &picture) {
         const auto source=tail_trace::source_frame;
         {
@@ -1205,11 +1187,10 @@ Rendered render_pending(bool surface, const std::function<void()> &before_presen
             const tail_trace::Scope prepare("render-seal-before-present",source);
             before_present();
         }
-        dump_frame(picture, renderer::present_frame());
+        dump_frame(picture, picture_frame());
     }, budget_ms);
 }
 
-void wait_render_work(int timeout_ms) { renderer::queue::render().wait_for_work(timeout_ms); }
 std::uint32_t render_wake_ticket() { return renderer::queue::render().wake_ticket(); }
 void wait_render_work(int timeout_ms, std::uint32_t observed_wake) { renderer::queue::render().wait_for_work(timeout_ms, observed_wake); }
 bool wait_render_deadline(std::chrono::steady_clock::time_point deadline,
@@ -1218,69 +1199,7 @@ bool wait_render_deadline(std::chrono::steady_clock::time_point deadline,
 }
 void wake_render_thread() { renderer::queue::render().wake(); }
 
-bool parse_press(const std::string &spec, Press &press) {
-    static const char *const kNames[16] = {"select", "l3", "r3", "start", "up", "right", "down", "left",
-                                           "l2", "r2", "l1", "r1", "triangle", "circle", "cross", "square"};
-    const auto colon = spec.find(':');
-    if (colon == std::string::npos) return false;
-    press.frame = std::strtoull(spec.c_str(), nullptr, 10);
-    std::string rest = spec.substr(colon + 1);
-    press.frames = 6;
-    const auto second = rest.find(':');
-    if (second != std::string::npos) {
-        press.frames = static_cast<std::uint32_t>(std::strtoul(rest.c_str() + second + 1, nullptr, 10));
-        rest = rest.substr(0, second);
-    }
-    press.buttons = 0;
-    press.stick = 0;
-    static const char *const kStick[4] = {"lup", "ldown", "lleft", "lright"};
-    std::size_t start = 0;
-    while (start <= rest.size()) {
-        const auto plus = rest.find('+', start);
-        const std::string name = rest.substr(start, plus == std::string::npos ? std::string::npos : plus - start);
-        int bit = -1;
-        for (int i = 0; i < 16; ++i)
-            if (name == kNames[i]) bit = i;
-        int axis = -1;
-        for (int i = 0; i < 4; ++i)
-            if (name == kStick[i]) axis = i;
-        if (bit < 0 && axis < 0) return false;
-        if (bit >= 0) press.buttons |= static_cast<std::uint16_t>(1u << bit);
-        else press.stick |= static_cast<std::uint8_t>(1u << axis);
-        if (plus == std::string::npos) break;
-        start = plus + 1;
-    }
-    return true;
-}
-
-bool parse_axis(const std::string &spec, AxisPress &press) {
-    static const char *const kNames[4] = {"rx", "ry", "lx", "ly"};
-    std::size_t at = 0;
-    const auto field = [&](std::string &out) {
-        const auto colon = spec.find(':', at);
-        if (colon == std::string::npos) return false;
-        out = spec.substr(at, colon - at);
-        at = colon + 1;
-        return true;
-    };
-    std::string frame, axis, value;
-    if (!field(frame) || !field(axis)) return false;
-    const auto tail = spec.find(':', at);
-    value = spec.substr(at, tail == std::string::npos ? std::string::npos : tail - at);
-    press.frame = std::strtoull(frame.c_str(), nullptr, 10);
-    press.axis = -1;
-    for (int i = 0; i < 4; ++i)
-        if (axis == kNames[i]) press.axis = i;
-    if (press.axis < 0) return false;
-    press.value = static_cast<std::uint8_t>(std::strtoul(value.c_str(), nullptr, 0));
-    press.frames = 6;
-    if (tail != std::string::npos) press.frames = static_cast<std::uint32_t>(std::strtoul(spec.c_str() + tail + 1, nullptr, 10));
-    return press.frame || press.frames;
-}
-
-
 std::uint64_t frames_run() { return g_observed_frame.load(std::memory_order_relaxed); }
-std::uint64_t primitives_drawn() { return renderer::primitives_drawn(); }
 // All button producers use the same ordered timeline. Analog/connection values
 // remain frame-latched alongside it; native consumers can inspect both edges.
 void submit_native_input(at1::input::Event event) {
@@ -1328,8 +1247,7 @@ void set_pad_axis(int axis, std::uint8_t value, int pad) {
     if (pad < 0 || pad > 1 || axis < 0 || axis > 3) return;
     std::lock_guard<std::mutex> hold(g_pad_lock);
     if (g_input_replaying) return;
-    if (g_pad_in[pad].axes[axis] != value) g_pad_dirty |= 1u << pad;
-    g_pad_in[pad].axes[axis] = value;
+    set_axis_locked(pad, axis, value);
 }
 void set_pad_pressure(int button, std::uint8_t value, int pad) {
     if (pad < 0 || pad > 1 || (button != 8 && button != 9)) return;
@@ -1376,16 +1294,14 @@ namespace {
 struct ThreadInfo {
     const char *report;
     const char *system;
-    const char *test;  // the name PS2_CRASH_TEST uses
 };
 constexpr ThreadInfo kThreads[] = {
-    {"main (window)", "ps2 main", "main"},
-    {"emulation (EE)", "ps2 emulation", "game"},
-    {"scene and visual rendering (GPU)", "ps2 gpu", "gpu"},
-    {"sound", "ps2 sound", "sound"},
-    {"log copy", "ps2 log", "tee"},
-    {"watchdog", "ps2 watchdog", "watchdog"},
-    {"drawing helper (tiles)", "ps2 tiles", "tiles"},
+    {"main (window)", "ps2 main"},
+    {"emulation (EE)", "ps2 emulation"},
+    {"scene and visual rendering (GPU)", "ps2 gpu"},
+    {"sound", "ps2 sound"},
+    {"log copy", "ps2 log"},
+    {"watchdog", "ps2 watchdog"},
 };
 static_assert(sizeof kThreads / sizeof kThreads[0] == static_cast<std::size_t>(Thread::Count));
 
@@ -1399,48 +1315,8 @@ thread_local const char *t_name = nullptr;
 #endif
 void (*g_hook)() = nullptr;
 
-enum class Kind { access, read, stack, divide, illegal, abort, thrown, param };
-std::uint64_t g_test_frame = 0;
-Kind g_test_kind = Kind::access;
-std::string g_test_here;  // main, emu or tee: PS2_CRASH_TEST's thread when it is one of the fixed places
-
-[[gnu::noinline]] int recurse(int depth) {
-    // A frame this big is probed from the top down, so the overflow is found while most of a page is still left (under Wine the
-    // handler has no room at all when the last bytes are used up one small frame after the other).
-    volatile char pad[1000000];  // not a power of two: the last level then ends well above the limit
-    pad[0] = static_cast<char>(depth);
-    return recurse(depth + 1) + pad[0];
-}
-
-[[noreturn]] void fail(Kind kind) {
-    switch (kind) {
-    case Kind::access: *reinterpret_cast<volatile int *>(static_cast<std::uintptr_t>(g_test_frame & 0)) = 1; break;
-    case Kind::read: {
-        volatile int value = *reinterpret_cast<volatile int *>(static_cast<std::uintptr_t>(g_test_frame & 0));
-        (void)value;
-        break;
-    }
-    case Kind::stack: std::exit(recurse(0)); break;
-    case Kind::divide: {
-        volatile int zero = 0, some = 7;  // both unknown: 1 / x alone is turned into a comparison by the compiler, without a division
-        std::exit(some / zero);
-        break;
-    }
-    case Kind::illegal: __builtin_trap();
-    case Kind::abort: std::abort();
-    case Kind::thrown: throw std::runtime_error("PS2_CRASH_TEST");
-    case Kind::param:
-#ifdef _WIN32
-        ::_close(12345);  // the C runtime calls its invalid-parameter handler for a file number that is not open
-#endif
-        break;
-    }
-    std::abort();  // a kind that did not end the program here (param outside Windows)
-}
-
 }  // namespace
 
-int g_test_thread = -1;
 std::atomic<std::uint64_t> g_last_syscall{0};
 
 void set_thread_hook(void (*hook)()) { g_hook = hook; }
@@ -1484,58 +1360,5 @@ Where where() {
                  static_cast<std::uint32_t>(call), call != 0};
 }
 
-void test_parse(const char *spec) {
-    if (!spec || !*spec) return;
-    const char *colon = std::strchr(spec, ':');
-    const std::string key = colon ? std::string(spec, colon) : std::string(spec);
-    const char *second = colon ? std::strchr(colon + 1, ':') : nullptr;
-    const std::string what = colon ? (second ? std::string(colon + 1, second) : std::string(colon + 1)) : std::string();
-    g_test_frame = second ? std::strtoull(second + 1, nullptr, 10) : 0;
-    static const std::pair<const char *, Kind> kinds[] = {{"access", Kind::access}, {"write", Kind::access}, {"read", Kind::read},
-                                                          {"stack", Kind::stack},   {"divide", Kind::divide}, {"illegal", Kind::illegal},
-                                                          {"abort", Kind::abort},   {"throw", Kind::thrown},  {"param", Kind::param}};
-    bool known_kind = what.empty();
-    for (const auto &[name, kind] : kinds)
-        if (what == name) {
-            g_test_kind = kind;
-            known_kind = true;
-        }
-    int which = -1;
-    if (key == "main" || key == "emu" || key == "tee") g_test_here = key;
-    else if (key == "window") which = static_cast<int>(Thread::Gpu);
-    else
-        for (std::size_t i = 0; i < sizeof kThreads / sizeof kThreads[0]; ++i)
-            if (key == kThreads[i].test) which = static_cast<int>(i);
-    if ((which < 0 && g_test_here.empty()) || !known_kind) {
-        g_test_here.clear();
-        std::fprintf(stderr, "[crash-test] PS2_CRASH_TEST=%s not understood: <thread>:<kind>[:<frame>], thread main, emu, game, gpu, sound, "
-                             "tee; kind access, read, stack, divide, illegal, abort, throw, param\n", spec);
-        return;
-    }
-    g_test_thread = which;
-    if (which >= 0)
-        std::fprintf(stderr, "[crash-test] the %s thread will fail on purpose at frame %llu or later (PS2_CRASH_TEST=%s)\n", kThreads[which].report,
-                     static_cast<unsigned long long>(g_test_frame), spec);
-}
-
-void test_fire(Thread thread) {
-    if (g_frames < g_test_frame) return;
-    g_test_thread = -1;  // once
-    std::fprintf(stderr, "[crash-test] the %s thread fails on purpose now, frame %llu\n", kThreads[static_cast<std::size_t>(thread)].report,
-                 static_cast<unsigned long long>(g_frames));
-    std::fflush(stderr);
-    fail(g_test_kind);
-}
-
-void test_here(const char *where) {
-    if (g_test_here.empty() || g_test_here != where) return;
-    g_test_here.clear();
-    std::fprintf(stderr, "[crash-test] fails on purpose now at %s\n", where);
-    std::fflush(stderr);
-    fail(g_test_kind);
-}
-
-}
-
-
-}
+} // namespace crash
+} // namespace ps2

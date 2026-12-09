@@ -2,11 +2,12 @@
 
 #include "queue.hpp"
 #include "at1_authored_effect_ingress.hpp"
+#include <functional>
 #include <variant>
 #include "ps2/at1_hitch_history.hpp"
 #include "at1_scene_epoch.hpp"
 #include "../../../engine/include/at1/scene_transport.hpp"
-#include "../../../engine/include/at1/scene_stream.hpp"
+#include "../../../engine/include/at1/effect_author.hpp"
 
 namespace ps2::renderer::authored_scene {
 namespace transport = ::at1::scene_transport;

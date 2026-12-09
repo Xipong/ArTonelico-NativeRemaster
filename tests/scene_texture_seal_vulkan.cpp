@@ -89,15 +89,11 @@ std::vector<unsigned> seal_depth_read(std::uint64_t resource=fixture_color,bool 
     auto output=make_buffer(bytes,At1VkBufferUsage_CopyDst|At1VkBufferUsage_CopySrc);
     const auto encoder=at1VkBeginEncoding(g_device);
     if (!floating) hw::scene_export_depth(encoder,resource);
-    auto from=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;
-    from.texture=floating ? source.depth : hw::scene_read_surface(resource).integer;
-    if (floating) from.aspect=At1VkTextureAspect_DepthOnly;
-    auto to=AT1_VK_TEXEL_COPY_BUFFER_INFO_INIT;to.buffer=output;to.layout={0,row,source.color.height};
+    const auto texture=floating ? source.depth : hw::scene_read_surface(resource).integer;
     const At1VkExtent3D size{source.color.width,source.color.height,1};
-    at1VkEncoderCopyTextureToBuffer(encoder,&from,&to,&size);
-    const auto command=at1VkEncoderFinish(encoder);
-    need(command && at1VkSubmit(g_device,1,&command),"copy native exact depth");
-    at1VkCommandBufferRelease(command);at1VkEncoderRelease(encoder);
+    copy_to_buffer(encoder,texture,output,size,{0,row,source.color.height},
+        floating ? At1VkTextureAspect_DepthOnly : At1VkTextureAspect_Undefined);
+    submit_replay(encoder,"copy native exact depth");
     std::vector<unsigned> padded(bytes/4),result(std::size_t(size.width)*size.height);
     need(read_replay_buffer(output,bytes,padded.data()),"read native exact depth");
     at1VkBufferRelease(output);
@@ -139,9 +135,7 @@ void seal_submit() {
     hw::scene_prepare();
     auto encoder=at1VkBeginEncoding(g_device);
     hw::scene_encode(encoder,UINT32_MAX);
-    auto commands=at1VkEncoderFinish(encoder);
-    at1VkSubmit(g_device,1,&commands);
-    at1VkCommandBufferRelease(commands); at1VkEncoderRelease(encoder);
+    submit_replay(encoder);
     hw::scene_submitted();
 }
 std::vector<unsigned> seal_read(const hw::SceneTexture &image) {
@@ -149,14 +143,8 @@ std::vector<unsigned> seal_read(const hw::SceneTexture &image) {
     const auto bytes=std::uint64_t(row)*image.height;
     auto output=make_buffer(bytes,At1VkBufferUsage_CopyDst|At1VkBufferUsage_CopySrc);
     auto encoder=at1VkBeginEncoding(g_device);
-    auto source=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT; source.texture=image.color;
-    auto target=AT1_VK_TEXEL_COPY_BUFFER_INFO_INIT; target.buffer=output;
-    target.layout.bytesPerRow=row; target.layout.rowsPerImage=image.height;
-    const At1VkExtent3D size{image.width,image.height,1};
-    at1VkEncoderCopyTextureToBuffer(encoder,&source,&target,&size);
-    auto commands=at1VkEncoderFinish(encoder);
-    at1VkSubmit(g_device,1,&commands);
-    at1VkCommandBufferRelease(commands); at1VkEncoderRelease(encoder);
+    copy_to_buffer(encoder,image.color,output,{image.width,image.height,1},{0,row,image.height});
+    submit_replay(encoder);
     std::vector<unsigned> result(std::size_t(row/4)*image.height);
     need(read_replay_buffer(output,bytes,result.data()),"pinned image readback");
     at1VkBufferRelease(output); return result;
@@ -238,9 +226,7 @@ void dense_scene_order() {
         const auto output=seal_selected(210);
         hw::scene_prepare();
         const auto finish=[](At1VkEncoder encoder) {
-            const auto commands=at1VkEncoderFinish(encoder);
-            at1VkSubmit(g_device,1,&commands);
-            at1VkCommandBufferRelease(commands);at1VkEncoderRelease(encoder);
+            submit_replay(encoder);
         };
         auto encoder=at1VkBeginEncoding(g_device);
         if(multiple_frontiers) {
@@ -275,9 +261,7 @@ void cached_texture_pixels() {
     const auto output=seal_selected(211);
     hw::scene_prepare();
     const auto finish=[](At1VkEncoder enc) {
-        const auto cmd=at1VkEncoderFinish(enc);
-        at1VkSubmit(g_device,1,&cmd);
-        at1VkCommandBufferRelease(cmd);at1VkEncoderRelease(enc);
+        submit_replay(enc);
     };
     auto enc=at1VkBeginEncoding(g_device);
     hw::scene_encode(enc,~0u);
@@ -324,7 +308,7 @@ void masked_clear_after_canvas(bool paint_ink) {
     const auto vertices=make_sprite({0,0,width,height},0x203050);
     ++g_setup_generation;
     draw(source,vertices.data(),vertices.size(),{});
-    emit_all();
+    flush_all();
     need(hw::scene_picture({fixture_color,width,height,1},!paint_ink,true).width==width,"select masked clear");
     const auto image=hw::scene_seal_texture();
     need(bool(image),"seal masked clear");
@@ -344,7 +328,7 @@ void masked_clear_after_canvas(bool paint_ink) {
     seal_reset();
 }
 int seal_run() {
-    need(init(Mode::primary)&&g_scale==1,"headless initialization");
+    need(init(nullptr)&&g_scale==1,"headless initialization");
     need(g_pc_scene,"production headless scene initialization");
     masked_clear_after_canvas(false);
     masked_clear_after_canvas(true);
@@ -492,7 +476,7 @@ int seal_run() {
         const auto color=x<width/2?green:red;
         for(unsigned lane=0;lane<3;++lane)rgb[(y*width+x)*3+lane]=std::uint8_t(color>>(lane*8));
     }
-    gpu::upload_surface_rgb24(fixture_color,width,height,rgb);gpu::wait_idle();
+    gpu::fixture_data::upload_rgb24(fixture_color,width,height,rgb);gpu::wait_idle();
     const auto edited=seal_selected(208);
     const auto untouched=hw::scene_picture({fixture_color+1,width,height,209},true);
     need(untouched.width==pw,"disjoint bank not available after native RGB edit");

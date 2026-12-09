@@ -3,14 +3,12 @@
 Never changes input, runtime, SDK or existing output. Review snapshot before apply.
 """
 from __future__ import annotations
-import argparse
-import hashlib
 import json
 from pathlib import Path
 import re
-import shutil
-import struct
-from compile_native_text_overlay import BINDING, load_json, exact_keys
+from compile_native_text_overlay import exact_keys
+from aot_stage import (AotProducer, ELF_SHA256, bound_stage_cli, file_hashes, read_inputs,
+                       require_retail_elf, retail_elf_binding, sha, skip_probe, source_sites)
 
 HOOKS = {
     0x195D74: ('set32(c.r[29], c.r[29].w[0] - 304u);', 0x27bdfed0),
@@ -61,8 +59,7 @@ HYMMNOS_SPLIT = '''    { // TIM #0 dialogue only; preserve the original packet w
 
 def instrument_hymmnos_packets(source, elf):
     """Compose after consumers that pin the complete original unit_0006."""
-    if sha(elf) != BINDING['elf_sha256']:
-        raise ValueError('unsupported Hymmnos packet ELF')
+    retail_elf_binding(elf, {}, invalid='unsupported Hymmnos packet ELF')
     subtract = '    set32(c.r[13], c.r[13].w[0] - c.r[21].w[0]);\n'
     anchor = HYMMNOS_BATCH + subtract
     if source.count(anchor) != 1 or HYMMNOS_SPLIT in source:
@@ -70,68 +67,41 @@ def instrument_hymmnos_packets(source, elf):
     return source.replace(anchor, HYMMNOS_BATCH + HYMMNOS_SPLIT + subtract, 1)
 
 
-def sha(b):
-    return hashlib.sha256(b).hexdigest()
-
-
-def inventory(folder):
-    folder = Path(folder)
-    if folder.is_symlink() or not folder.is_dir():
-        raise ValueError('input must be a real generated directory')
-    result = {}
-    for p in sorted(folder.rglob('*')):
-        if p.is_symlink() or not p.is_file():
-            raise ValueError('generated input symlink/subdirectory refused')
-        if p.stat().st_size > 16 << 20:
-            raise ValueError('generated file size bound')
-        result[p.name] = sha(p.read_bytes())
-    if 'units.hpp' not in result or not any(re.fullmatch(r'unit_[0-9A-F]{4}\.cpp', n) for n in result):
-        raise ValueError('missing generated units.hpp/unit sources')
-    if len(result) > 4096:
-        raise ValueError('generated file count bound')
-    return result
-
-
 def snapshot(folder, elf):
-    data = Path(elf).read_bytes()
-    if sha(data) != BINDING['elf_sha256']:
-        raise ValueError('unsupported actual ELF')
-    for pc, (_, word) in HOOKS.items():
-        if struct.unpack_from('<I', data, pc-0xff000)[0] != word:
-            raise ValueError('hook source instruction drift')
-    return {'format': 'at1-text-unit-input-v1', 'elf_sha256': sha(data), 'files': inventory(folder)}
+    return input_binding(read_inputs(folder), elf)
 
 
-def instrument(folder, output, elf, binding):
-    folder, output = Path(folder), Path(output)
-    if output.exists() or output.is_symlink():
-        raise ValueError('refusing existing output; supply fresh OWNED generated destination')
-    if output.resolve().is_relative_to(folder.resolve()) or folder.resolve().is_relative_to(output.resolve()):
-        raise ValueError('input/output overlap')
+def input_binding(inputs, elf):
+    require_retail_elf(Path(elf).read_bytes())
+    return {'format': 'at1-text-unit-input-v1', 'elf_sha256': ELF_SHA256, 'files': file_hashes(inputs)}
+
+
+def transform(stage, elf, binding=None):
+    actual = input_binding(stage.inputs, elf)
+    if binding is None:
+        binding = actual
     exact_keys(binding, ('format', 'elf_sha256', 'files'), 'generated input binding')
-    if binding != snapshot(folder, elf):
+    if binding != actual:
         raise ValueError('source/generated input hash binding drift')
-    files = {n: (folder/n).read_bytes() for n in binding['files']}
-    if {n: sha(data) for n, data in files.items()} != binding['files']:
-        raise ValueError('generated input changed during bound copy')
+    files = stage.inputs
     texts = {name: data.decode('utf-8') for name, data in files.items() if name.endswith('.cpp')}
     if any('at1_text::observe' in text or 'at1_text_overlay.hpp' in text for text in texts.values()):
         raise ValueError('input already instrumented')
+    labels = {pc: f'L_{pc:08X}:\n' for pc in HOOKS}
+    sites = source_sites(texts, labels.values())
     targets = {}
     for pc, (first, _) in HOOKS.items():
-        label = f'L_{pc:08X}:'
-        hits = [(name, match) for name, text in texts.items() if label in text
-                for match in re.finditer(r'^' + re.escape(label) + r'\n', text, re.M)]
+        label = labels[pc]
+        hits = [(name, end) for name, start, end in sites[label]
+                if not start or texts[name][start - 1] == '\n']
         if len(hits) != 1:
-            raise ValueError('missing/duplicate hook label: '+label)
-        name, m = hits[0]
+            raise ValueError('missing/duplicate hook label: ' + label.rstrip())
+        name, offset = hits[0]
         if not re.fullmatch(r'unit_[0-9A-F]{4}\.cpp', name):
             raise ValueError('unknown hook label owner: '+name)
-        after = texts[name][m.end():]
-        # Optional original void probe stays after our guard; never considered a skip.
-        after = re.sub(r'^    probe\(c, 0x'+f'{pc:08X}'+r'u\);\n', '', after, count=1)
-        if not after.startswith('    '+first+'\n'):
-            raise ValueError('unknown hook instruction/label form: '+label)
+        text = texts[name]
+        if not text.startswith('    ' + first + '\n', skip_probe(text, offset, pc)):
+            raise ValueError('unknown hook instruction/label form: ' + label.rstrip())
         targets[pc] = name
     transformed = dict(files)
     for pc, name in targets.items():
@@ -149,39 +119,16 @@ def instrument(folder, output, elf, binding):
                'adapter_sources': {n: sha((project/n).read_bytes()) for n in
                                    ('native/at1_text_overlay.hpp', 'native/at1_text_overlay.cpp', 'native/at1_text_flow.hpp')},
                'hooks': {f'{pc:08X}': name for pc, name in sorted(targets.items())},
-               'files': {name: sha(b) for name, b in transformed.items()}}
-    output.parent.mkdir(parents=True, exist_ok=True)
-    output.mkdir()  # exclusively owned after all validation, never mutate input
-    try:
-        for name, data in transformed.items():
-            with (output/name).open('xb') as f:
-                f.write(data)
-        (output/'at1-text-instrumentation.json').write_text(json.dumps(receipt, indent=2)+'\n')
-    except BaseException:
-        shutil.rmtree(output)  # only the directory exclusively created above
-        raise
-    return receipt
+               'files': stage.output_hashes(transformed, binding['files'])}
+    return stage.publish(transformed, receipt)
+
+
+instrument = AotProducer('at1-text-instrumentation.json', transform, sidecar='input')
 
 
 def main():
-    p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument('operation', choices=('snapshot', 'apply'))
-    p.add_argument('--input', type=Path, required=True)
-    p.add_argument('--elf', type=Path, required=True)
-    p.add_argument('--binding', type=Path, required=True)
-    p.add_argument('--output', type=Path)
-    a = p.parse_args()
-    if a.operation == 'snapshot':
-        if a.binding.exists():
-            p.error('refusing existing snapshot')
-        data = snapshot(a.input, a.elf)
-        with a.binding.open('x', encoding='utf-8') as f:
-            json.dump(data, f, indent=2)
-        print('generated input snapshot created; review/bind it before apply')
-    else:
-        if a.output is None:
-            p.error('apply requires --output')
-        result = instrument(a.input, a.output, a.elf, load_json(a.binding, 4 << 20))
+    result = bound_stage_cli(__doc__, snapshot, instrument)
+    if result is not None:
         print(json.dumps({'hooks': result['hooks'], 'output_files': len(result['files'])}))
 
 

@@ -7,12 +7,9 @@ persistent local meshes and materials and remove the replaced VU/GIF builders.
 """
 from __future__ import annotations
 
-import argparse
-from hashlib import sha256
-import json
+from aot_stage import AotProducer, bound_stage_cli, read_inputs, replace_once as exact, sha as digest
 import re
 from pathlib import Path
-import shutil
 from struct import unpack
 
 from instrument_effect_asset_units import SITES, authenticate_elf, body, instrument_unit
@@ -69,6 +66,21 @@ HIP_POSE_UNITS = {'unit_008F.cpp', HIP_REBUILT_SHAPE_UNIT, HIP_JOINT_UNIT}
 # Three scene collection callers share the model layout but have independent
 # source events for their stage, battle and inventory activation gates.
 MODEL_EVENT_UNITS = {'unit_0073.cpp', 'unit_0088.cpp'}
+
+# Source dispatch call, generated callee, continuation and recipe family.
+EFFECT_AUTHORS = {
+    0x17f244: ('001F',160,0x17f24c,'wave'),
+    0x17f1a0: ('001F',169,0x17f1a8,'mode5'),
+    0x17f15c: ('001E',210,0x17f190,'plain'),
+    0x17f1bc: ('001E',210,0x17f214,'plain'),
+    0x17f22c: ('001F',150,0x17f234,'layered'),
+}
+
+PROJECTED_HSE_WRITERS = (
+    (0x127ca4,'if (ps2::at1_effect_graph_cut::projected_hse_prepare(c)) goto L_00127E40;'),
+    (0x127ee0,'if (ps2::at1_effect_graph_cut::projected_hse_complete(c)) { [[clang::musttail]] return unit_000A(c, 26u, depth); }'),
+    (0x127efc,'if (ps2::at1_effect_graph_cut::projected_hse_complete(c)) { [[clang::musttail]] return unit_000A(c, 26u, depth); }'),
+)
 
 SCOPES = {
     **{name: () for name in RETIRED_VU1_WRITERS},
@@ -182,21 +194,7 @@ FORMAT = 'at1-authored-effect-source-v1'
 PRODUCTION = 'effect-families'
 EFFECT_UNITS = {'unit_000B.cpp', 'unit_0018.cpp', 'unit_001E.cpp', 'unit_001F.cpp', 'unit_001D.cpp', 'unit_0009.cpp', 'unit_000A.cpp', *RETIRED_VU1_WRITERS, HIP_SHAPE_UNIT, HIP_PREPARE_UNIT, *HIP_POSE_UNITS, *MODEL_EVENT_UNITS}
 
-
-def units_for(profile):
-    if profile == PRODUCTION:
-        return set(SITES) | EFFECT_UNITS | glyph_cache.UNITS
-    raise ValueError('unknown authored effect slice: '+str(profile))
-
-
-def digest(data):
-    return sha256(data).hexdigest()
-
-
-def exact(block, old, new):
-    if block.count(old) != 1:
-        raise ValueError('authored effect AOT writer drift: '+old.strip())
-    return block.replace(old,new,1)
+PRODUCTION_UNITS = frozenset(SITES.keys() | EFFECT_UNITS | set(glyph_cache.UNITS))
 
 
 def known_optional(text, old, new=''):
@@ -812,7 +810,7 @@ def ordered_shape_owner(text):
     return '#include "at1_hip_scene.hpp"\n'+text
 
 
-def graph_unit(name, text, profile=PRODUCTION):
+def graph_unit(name, text):
     if name == HIP_REBUILT_SHAPE_UNIT:
         return model_appearance_unit(name,model_bounds_unit(name,model_lifetime_unit(name,ordered_shape_owner(text))))
     if name == HIP_JOINT_UNIT:
@@ -871,58 +869,34 @@ def graph_unit(name, text, profile=PRODUCTION):
             original=original_projected_hse(original)
         if digest(original.encode('ascii'))!=pin:
             raise ValueError(f'authored effect AOT body drift: {name}:{lo:08x}')
-        if lo == 0x17f244:
-            changed = exact(block,'if (depth < kMaxDepth) unit_001F(c, 160u, depth + 1u);',
-                'if (depth < kMaxDepth) { ps2::at1_effect_graph_cut::Scoped effect_cut(c, '
-                'ps2::at1_authored_effect_ingress::stage_wave(c), true); unit_001F(c, 160u, depth + 1u); '
-                'if (c.pc == 0x0017F24Cu) ps2::at1_effect_graph_cut::finish(c); }')
-        elif lo == 0x17f1a0:
-            changed = exact(block,'if (depth < kMaxDepth) unit_001F(c, 169u, depth + 1u);',
-                'if (depth < kMaxDepth) { ps2::at1_effect_graph_cut::Scoped effect_cut(c, '
-                'ps2::at1_authored_effect_ingress::stage_mode5(c), true, ps2::at1_effect_graph_cut::Author::mode5); '
-                'unit_001F(c, 169u, depth + 1u); '
-                'if (c.pc == 0x0017F1A8u) ps2::at1_effect_graph_cut::finish(c, ps2::at1_effect_graph_cut::Author::mode5); }')
-        elif lo in (0x17f15c,0x17f1bc,0x17f22c):
-            layered=lo==0x17f22c
-            author='layered' if layered else 'plain'
-            unit,slot=('001F',150) if layered else ('001E',210)
-            return_pc=0x17f234 if layered else 0x17f190 if lo==0x17f15c else 0x17f214
-            changed=exact(block,f'if (depth < kMaxDepth) unit_{unit}(c, {slot}u, depth + 1u);',
-                'if (depth < kMaxDepth) { ps2::at1_effect_graph_cut::Scoped effect_cut(c, '
-                f'ps2::at1_authored_effect_ingress::stage_{author}(c), true, ps2::at1_effect_graph_cut::Author::{author}); '
-                f'unit_{unit}(c, {slot}u, depth + 1u); '
-                f'if (c.pc == 0x{return_pc:08X}u) ps2::at1_effect_graph_cut::finish(c, ps2::at1_effect_graph_cut::Author::{author}); }}')
-            # Both recursive execution and return through the central AOT
-            # dispatcher reach the same authenticated completion boundary.
-            anchor=f'\nL_{return_pc:08X}:\n'
-            changed=exact(changed,anchor,anchor+
-                f'    ps2::at1_effect_graph_cut::finish(c, ps2::at1_effect_graph_cut::Author::{author});\n')
-        elif lo in (0x15806c,0x15873c):
-            changed=block  # admitted surface owners bypass both complete leaves
-        elif lo in (0x127f08,0x128210,0x1285c0):
-            changed=block  # the admitted source owner bypasses the complete writers
-
-        elif lo == 0x33d8c8:
-            changed=block  # resident clear owns the complete effect clear leaf
-        else:
-            changed=block  # native HSE source owner bypasses the complete leaf
+        if lo not in EFFECT_AUTHORS:
+            continue
+        unit,slot,return_pc,author=EFFECT_AUTHORS[lo]
+        call=f'unit_{unit}(c, {slot}u, depth + 1u);'
+        route=f'ps2::at1_effect_graph_cut::Author::{author}'
+        finish=f'ps2::at1_effect_graph_cut::finish(c, {route});'
+        changed=exact(block,'if (depth < kMaxDepth) '+call,
+            'if (depth < kMaxDepth) { ps2::at1_effect_graph_cut::Scoped effect_cut(c, '
+            f'ps2::at1_authored_effect_ingress::stage_{author}(c), {route}); {call} '
+            f'if (c.pc == 0x{return_pc:08X}u) {finish} }}')
         text=text.replace(block,changed,1)
     if name=='unit_001F.cpp':
-        text=exact(text,'\nL_0017F24C:\n    c.budget -= 2;\n',
-                   '\nL_0017F24C:\n    ps2::at1_effect_graph_cut::finish(c);\n    c.budget -= 2;\n')
-        text=exact(text,'\nL_0017F1A8:\n    c.budget -= 2;\n',
-                   '\nL_0017F1A8:\n    ps2::at1_effect_graph_cut::finish(c, ps2::at1_effect_graph_cut::Author::mode5);\n    c.budget -= 2;\n')
+        # The same completion runs when the guest resumes at its return label.
+        for _,_,return_pc,author in EFFECT_AUTHORS.values():
+            label=f'\nL_{return_pc:08X}:\n'
+            finish=f'    ps2::at1_effect_graph_cut::finish(c, ps2::at1_effect_graph_cut::Author::{author});\n'
+            # The two short calls end immediately before their pinned return.
+            suffix='    c.budget -= 2;\n' if author in ('wave','mode5') else ''
+            text=exact(text,label+suffix,label+finish+suffix)
     if name=='unit_0009.cpp':
         from instrument_hse_screen_writers import transform as native_hse_screen
         text=native_hse_screen(text)
         for pc,statement in (
             (0x126328,'ps2::at1_effect_graph_cut::hse_entry(c);'),
             (0x1264d8,'if (ps2::at1_effect_graph_cut::hse_prepare(c)) goto L_001266D0;'),
-            (0x126768,'if (ps2::at1_effect_graph_cut::hse_active(c)) { ps2::at1_effect_graph_cut::hse_complete(c); goto L_00126EA0; }'),
-            (0x126784,'if (ps2::at1_effect_graph_cut::hse_active(c)) { ps2::at1_effect_graph_cut::hse_complete(c); goto L_00126EA0; }'),
-            (0x127ca4,'if (ps2::at1_effect_graph_cut::projected_hse_prepare(c)) goto L_00127E40;'),
-            (0x127ee0,'if (ps2::at1_effect_graph_cut::projected_hse_active(c)) { ps2::at1_effect_graph_cut::projected_hse_complete(c); [[clang::musttail]] return unit_000A(c, 26u, depth); }'),
-            (0x127efc,'if (ps2::at1_effect_graph_cut::projected_hse_active(c)) { ps2::at1_effect_graph_cut::projected_hse_complete(c); [[clang::musttail]] return unit_000A(c, 26u, depth); }'),
+            (0x126768,'if (ps2::at1_effect_graph_cut::hse_complete(c)) goto L_00126EA0;'),
+            (0x126784,'if (ps2::at1_effect_graph_cut::hse_complete(c)) goto L_00126EA0;'),
+            *PROJECTED_HSE_WRITERS,
         ):
             anchor=f'\nL_{pc:08X}:\n'
             text=exact(text,anchor,anchor+'    '+statement+'\n')
@@ -936,16 +910,21 @@ def graph_unit(name, text, profile=PRODUCTION):
     return OWNER+(INGRESS if name in HSE_MOTION_ABI else '')+text
 
 
-def plan(source, elf, *, profile=PRODUCTION):
+def plan(source, elf):
+    return plan_units(read_inputs(source, require_header=False), elf)
+
+
+def plan_units(inputs, elf):
     raw = elf.read_bytes()
     image = authenticate_elf(raw)  # also binds every byte of the dispatch/writer ELF
     for pc, word in PARTICLE_ELF_WORDS.items():
         if unpack('<I',image.read(pc,4))[0] != word:
             raise ValueError(f'authored particle ELF word drift at {pc:#x}')
-    sorter=source/'unit_000B.cpp'
-    if sorter.is_symlink() or not sorter.is_file():
-        raise ValueError('authored particle sorter AOT unit missing or symlinked')
-    text=sorter.read_bytes().decode('ascii')
+    required = PRODUCTION_UNITS | SOURCE_HELPERS.keys()
+    missing = required - inputs.keys()
+    if missing:
+        raise ValueError('authored effect AOT unit missing: ' + ', '.join(sorted(missing)))
+    text = inputs['unit_000B.cpp'].decode('ascii')
     for lo,hi,pin in PARTICLE_SORTER_ABI:
         if digest(body(text,lo,hi).encode('ascii'))!=pin:
             raise ValueError(f'authored particle sorter AOT body drift at {lo:#x}')
@@ -953,65 +932,40 @@ def plan(source, elf, *, profile=PRODUCTION):
     # advertising unchanged files as transitions. The predecessor inventory
     # retains their complete content identities.
     for name in SOURCE_HELPERS:
-        readonly=source/name
-        if readonly.is_symlink() or not readonly.is_file():
-            raise ValueError('authored effect AOT unit missing or symlinked: '+name)
-        graph_unit(name,readonly.read_bytes().decode('ascii'),profile)
+        graph_unit(name, inputs[name].decode('ascii'))
     files = {}
-    for name in sorted(units_for(profile)):
-        path=source/name
-        if path.is_symlink() or not path.is_file():
-            raise ValueError('authored effect AOT unit missing or symlinked: '+name)
-        before=path.read_bytes()
+    for name in sorted(PRODUCTION_UNITS):
+        before = inputs[name]
         text=before.decode('ascii')
-        after=graph_unit(name,text,profile) if name in SCOPES else instrument_unit(name,text,raw)
+        after=graph_unit(name,text) if name in SCOPES else instrument_unit(name,text,raw)
         after=glyph_cache.instrument_unit(name,after,raw).encode('ascii')
         files[name]=(before,after)
-    return {'format':FORMAT,'slice':profile,'elf_sha256':digest(raw),
+    return {'format':FORMAT,'slice':PRODUCTION,'elf_sha256':digest(raw),
             'units':{n:{'before':digest(b),'after':digest(a)} for n,(b,a) in files.items()}},files
 
 
-def apply(source, elf, output, expected, *, profile=PRODUCTION):
-    receipt,files=plan(source,elf,profile=profile)
-    if receipt!=expected:
+def transform(stage, elf, binding=None):
+    receipt, units = plan_units(stage.inputs, elf)
+    if binding is not None and receipt != binding:
         raise ValueError('authored effect AOT input binding drift')
-    members=sorted(source.iterdir())
-    if any(not m.is_file() or m.is_symlink() or m.name==RESULT for m in members):
-        raise ValueError('invalid authored effect predecessor inventory')
-    output.mkdir()
-    for member in members:
-        dst=output/member.name
-        if member.name in files:
-            dst.write_bytes(files[member.name][1])
-        else:
-            shutil.copy2(member,dst)
-    (output/RESULT).write_text(json.dumps(receipt,indent=2)+'\n',encoding='utf-8')
+    changed = {name: after for name, (_, after) in units.items()}
+    return stage.publish(stage.inputs | changed, receipt)
+
+
+instrument = AotProducer(RESULT, transform, sidecar='receipt', require_header=False)
+
+
+def apply(source, elf, output, expected):
+    return instrument(source, output, elf, expected)
+
+
+def snapshot(source, elf):
+    receipt, _ = plan(source, elf)
     return receipt
 
 
-def instrument(source, output, elf):
-    binding,_=plan(source,elf)
-    return apply(source,elf,output,binding)
-
-
 def main():
-    p=argparse.ArgumentParser(description=__doc__)
-    p.add_argument('mode',choices=('snapshot','apply'))
-    p.add_argument('--input',dest='source',required=True,type=Path)
-    p.add_argument('--elf',required=True,type=Path)
-    p.add_argument('--binding',required=True,type=Path)
-    p.add_argument('--output',type=Path)
-    a=p.parse_args()
-    profile=PRODUCTION
-    if a.mode=='snapshot':
-        binding,_=plan(a.source,a.elf,profile=profile)
-        with a.binding.open('x',encoding='utf-8') as stream:
-            json.dump(binding,stream,indent=2)
-            stream.write('\n')
-    elif a.output is None:
-        p.error('apply requires --output')
-    else:
-        apply(a.source,a.elf,a.output,json.loads(a.binding.read_text(encoding='utf-8')),profile=profile)
+    bound_stage_cli(__doc__, snapshot, instrument)
 
 
 if __name__=='__main__':

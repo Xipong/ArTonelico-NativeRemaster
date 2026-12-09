@@ -1,6 +1,6 @@
 #pragma once
 
-#include "at1/visual_scene.hpp"
+#include "visual_publication.hpp"
 #include <limits>
 #include <stdexcept>
 #include <string>
@@ -13,6 +13,18 @@ class VisualSceneOutput {
 public:
     using Scene=::at1::vulkan_scene::VisualScene;
     using Fence=::at1::vulkan_scene::VisualFence;
+    using Reuse=::at1::vulkan_scene::VisualReuse;
+    using Publication=VisualPublication;
+
+    // The seal owns the native bank's reader, not just its Vulkan image.
+    // A later source writer must detach while this image can still be sampled.
+    struct SourceImage {
+        At1VkTexture color{};
+        std::shared_ptr<const void> seal;
+        std::uint64_t generation{},color_serial{};
+        bool requires_scene{};
+        explicit operator bool() const noexcept { return color && seal && generation; }
+    };
 
     struct Slot {
         Target::Lease target;
@@ -29,24 +41,55 @@ public:
 
     VisualSceneOutput(At1VkDevice device,unsigned submission_limit)
         :device_(device),slots_(submission_limit) {}
-    void publish(Scene::Lease scene,const Target::Lease &source) {
-        if (!scene || !source) throw std::invalid_argument("incomplete visual scene publication");
-        scene_=std::move(scene);
-        layout_=source->layout();
-        depth_max_=source->views().depth_max;
-        x_scale_=source->views().x_scale;
+    void publish(SourceImage source,std::optional<Publication> publication,auto &&make_group) {
+        Target::Lease source_recording;
+        if (publication && publication->scene) {
+            if (!publication->target) throw std::invalid_argument("incomplete visual scene publication");
+            const bool direct=publication->can_present_source();
+            scene_=std::move(publication->scene);
+            layout_=publication->target->layout();
+            depth_max_=publication->target->views().depth_max;
+            x_scale_=publication->target->views().x_scale;
+            fixed_time_=publication->fixed_sample_ns;
+            // A continuous scene can borrow an existing physical paint only
+            // after its recorder proves the requested sample has equal pixels.
+            if (!direct)source_recording=std::move(publication->source_recording);
+            if (!source || (!direct && !source_recording) || publication->target->color()!=source.color ||
+                    publication->target->generation()!=source.generation) {
+                source.seal.reset();
+                source_recording.reset();
+            }
+        } else {
+            if (publication) {
+                if (!publication->source_pixels_current || !publication->target || !source ||
+                    publication->target->color()!=source.color || publication->target->generation()!=source.generation)
+                    throw std::runtime_error("Native physical surface publication does not match the selected image");
+            } else if (source.requires_scene) {
+                throw std::runtime_error("native world surface has no visual owner publication");
+            }
+            reset_scene();
+        }
+        if (!source || source.color!=source_.image.color)source_.group.reset();
+        source_.image=std::move(source);
+        source_.recording=std::move(source_recording);
+        source_.content=publication ? publication->source_content : 0;
+        if (source_.image && !source_.group) {
+            source_.group.reset(make_group(source_.image.color));
+            if (!source_.group)throw std::runtime_error("cannot sample sealed native surface");
+        }
     }
     void reset() noexcept {
-        ++reset_epoch_;
-        for (auto &slot:slots_) {
-            slot.recording.reset();
-            if (slot.target)slot.target->recording.reset();
-        }
-        last_slot_=nullptr;scene_.reset();
+        reset_scene();source_={};
     }
     const Scene::Lease &scene() const noexcept { return scene_; }
+    bool has_source() const noexcept { return bool(source_.group); }
+    bool needs_sample() const noexcept { return scene_ && (!has_source() || source_.recording); }
+    const std::optional<std::int64_t> &fixed_time() const noexcept { return fixed_time_; }
+    std::int64_t sample_time(std::int64_t time) const noexcept { return fixed_time_.value_or(time); }
+    std::uint64_t source_generation() const noexcept { return source_.image.generation; }
+    std::uint64_t source_color_serial() const noexcept { return source_.image.color_serial; }
 
-    using Reuse=::at1::vulkan_scene::VisualReuse;
+private:
     struct Cached {
         Slot *slot{};
         Reuse sample;
@@ -67,14 +110,6 @@ public:
         return {};
     }
 
-    std::optional<std::array<std::uint32_t,4>> black_content_bounds(const Slot &slot,bool reused,
-            std::uint32_t width,std::uint32_t height) const noexcept {
-        const auto &owner=reused ? slot.recording : scene_;
-        if (!owner || !slot.target || slot.target->layout().width!=width || slot.target->layout().height!=height)
-            return {};
-        return owner->black_content_bounds(*slot.target);
-    }
-
     void record(Slot &slot,Fence completed,std::int64_t time,At1VkEncoder encoder,bool incremental) const {
         if (!scene_ || !matches(slot)) throw std::logic_error("Visual output slot does not own the published chart");
         const bool over_previous=incremental && slot.recording && slot.submitted.reached_by(completed);
@@ -84,18 +119,18 @@ public:
             std::to_string(slot.target->generation())+" for layout "+std::to_string(layout_.generation));
     }
 
+public:
     // FIFO publication may select another scene before Vulkan admits this
     // recording. Retain the exact owner, including across a display reset.
     struct Submission {
         Slot *slot{};
         Scene::Lease scene;
+        std::shared_ptr<const void> source_seal;
         std::uint64_t reset_epoch{};
         bool reused{};
     };
-    Submission submission(Slot &slot,bool reused) const {
-        return {&slot,scene_,reset_epoch_,reused};
-    }
     void submitted(const Submission &recording,Fence fence) {
+        if (!recording.slot)return;
         auto &slot=*recording.slot;
         slot.submitted=fence;
         if (recording.reset_epoch!=reset_epoch_) return;
@@ -105,10 +140,63 @@ public:
         slot.recording=recording.scene->reusable_recording(*slot.target) ? recording.scene : nullptr;
     }
 
-    void submitted(Slot &slot,Fence fence,bool reused) {
-        submitted(submission(slot,reused),fence);
+    // Preparation reserves writable capacity before drawable acquisition;
+    // sampling chooses the image only after the presentation clock is read.
+    struct Reservation { Slot *target{}; };
+    std::optional<Reservation> reserve(Fence completed,auto &&make_group) {
+        if (!scene_ && !has_source())return {};
+        if (!needs_sample())return Reservation{};
+        if (auto *slot=prepare(completed,make_group))return Reservation{slot};
+        return {};
+    }
+    struct SampledImage {
+        At1VkDescriptorSet group{};
+        Reuse sample;
+        std::uint64_t generation{},paint_serial{},base_paint_serial{};
+        std::uint32_t width{},height{};
+        std::optional<std::array<std::uint32_t,4>> black_bounds,changed_pixels;
+        std::optional<std::int64_t> time_ns;
+        bool source_pixels{},source_submitted{},reused{};
+        Submission recording;
+    };
+    SampledImage sample(Reservation reservation,Fence completed,std::int64_t time,bool allow_reuse,
+                        At1VkEncoder encoder,std::uint64_t paint_serial) {
+        std::optional<Reuse> source_sample;
+        if (allow_reuse && scene_ && source_.recording)
+            source_sample=scene_->reuse_recording(*scene_,*source_.recording,time);
+        if (has_source() && (!source_.recording || source_sample)) {
+            // A new recipe need not write the physical color plane. Use its
+            // actual Vulkan paint, or the immutable seal before admission.
+            const auto submitted=at1VkTextureDisplayPaint(source_.image.color);
+            SampledImage image;
+            image.group=source_.group.get();
+            image.sample=source_sample.value_or(Reuse{source_.content,{}});
+            image.generation=source_.image.generation;
+            image.paint_serial=submitted ? submitted : source_.image.color_serial;
+            image.source_pixels=true;image.source_submitted=bool(submitted);image.reused=bool(source_sample);
+            if (source_sample || fixed_time_)image.time_ns=time;
+            image.recording.source_seal=source_.image.seal;
+            return image;
+        }
+        auto *slot=reservation.target;
+        if (!slot)throw std::logic_error("visual presentation has no reserved output image");
+        const auto previous=allow_reuse ? reuse(completed,time) : std::nullopt;
+        if (previous)slot=previous->slot;
+        else {
+            record(*slot,completed,time,encoder,allow_reuse);
+            slot->base_paint_serial=slot->paint_serial;
+            slot->paint_serial=paint_serial;
+            slot->changed_pixels=scene_->changed_bounds(*slot->target);
+        }
+        const auto extent=slot->target->layout();
+        const auto &painted_by=previous ? slot->recording : scene_;
+        return {slot->group,previous ? previous->sample : scene_->recorded_sample(*slot->target,time),
+            slot->target->generation(),slot->paint_serial,slot->base_paint_serial,extent.width,extent.height,
+            painted_by->black_content_bounds(*slot->target),slot->changed_pixels,time,
+            false,false,bool(previous),{slot,scene_,{},reset_epoch_,bool(previous)}};
     }
 
+private:
     // The render owner selects a slot before acquiring a drawable. It owns
     // this pointer through the matching submission, including the FIFO wait.
     Slot *prepare(Fence completed, auto &&make_group) {
@@ -159,7 +247,23 @@ public:
         return free_slot;
     }
 
-private:
+    void reset_scene() noexcept {
+        ++reset_epoch_;
+        for (auto &slot:slots_) {
+            slot.recording.reset();
+            if (slot.target)slot.target->recording.reset();
+        }
+        last_slot_=nullptr;scene_.reset();fixed_time_.reset();
+    }
+    struct ReleaseDescriptor {
+        void operator()(At1VkDescriptorSet group) const noexcept { at1VkDescriptorSetRelease(group); }
+    };
+    struct SourcePaint {
+        SourceImage image;
+        Target::Lease recording;
+        std::uint64_t content{};
+        std::unique_ptr<std::remove_pointer_t<At1VkDescriptorSet>,ReleaseDescriptor> group;
+    } source_;
     void replace_target(Slot &slot,Target::Lease target) noexcept {
         slot.recording.reset();
         if (slot.target)slot.target->recording.reset();
@@ -177,6 +281,7 @@ private:
     }
     At1VkDevice device_;
     Scene::Lease scene_;
+    std::optional<std::int64_t> fixed_time_;
     Slot *last_slot_{};
     std::uint64_t reset_epoch_{};
     ::at1::vulkan_scene::VisualLayout layout_{};

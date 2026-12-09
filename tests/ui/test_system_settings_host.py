@@ -12,9 +12,9 @@ ROOT = Path(__file__).resolve().parents[2]
 
 @pytest.fixture(scope="module")
 def host_binary(tmp_path_factory):
-    from sdl_host_build import build
+    from sdl_host_build import build, window_sources
     binary = tmp_path_factory.mktemp('window-host') / 'window-host'
-    build(binary, ROOT / 'tests/ui/system_settings_host_cpu.cpp',
+    build(binary, ROOT / 'tests/ui/system_settings_host_cpu.cpp', *window_sources(),
           ROOT / 'upstream/runtime/host/quickmenu.cpp', ROOT / 'upstream/runtime/host/stretch.cpp',
           ROOT / 'native/at1_input_prompts.cpp',
           wraps=['SDL_GetTicks', 'SDL_GetTicks64', 'SDL_GetWindowSizeInPixels',
@@ -42,28 +42,37 @@ def test_native_preview_countdown_caption(tmp_path):
 #include "at1_pc_settings_model.hpp"
 using at1::pc_settings::russian_line;
 int main() {
+    namespace pc=at1::pc_settings;
+    using Code=at1::settings::StatusCode;
+    pc::View view;view.preview=true;view.note=Code::preview;
     for (int seconds=0;seconds<=15;++seconds) {
+        view.preview_seconds=seconds;
+        const auto page=pc::build(view,0);
         const auto digits=std::to_string(seconds);
-        const auto note="Revert in "+digits+" s: keep / cancel";
-        assert(note.size()<=30); // original guest line never cuts the deadline
+        assert(page.note=="Revert in "+digits+" s: keep / cancel");
+        assert(page.note.size()<=30);
         std::u32string text;
-        assert(russian_line(8,note,text));
+        assert(russian_line(8,page,text));
         assert(text==U"До отмены: "+std::u32string(digits.begin(),digits.end())+U" с. Сохранить?");
         assert(text.size()<=30);
-        assert(at1::pc_settings::localized_line(8,note,text,nullptr,true));
+        assert(pc::localized_line(8,page,text,nullptr,true));
         assert(text==U"あと"+std::u32string(digits.begin(),digits.end())+U"秒で元に戻ります");
     }
     std::u32string text;
-    assert(russian_line(1,"  Area map: M",text) && text==U"  Карта: M");
-    assert(russian_line(2,"> Jump/Back: Left Ctrl",text) && text==U"> Прыжок/назад: Left Ctrl");
-    assert(at1::pc_settings::localized_line(1,"  Area map: K",text,nullptr,true) && text==U"  マップ: K");
-    assert(russian_line(8,"REVERT FAILED: error",text));
-    assert(text==U"REVERT FAILED: error");
-    assert(russian_line(8,"Waiting for host...",text));
-    assert(text==U"Ожидание ответа...");
-    assert(!russian_line(8,"Revert in 16 s: keep / cancel",text));
-    assert(!russian_line(8,"Revert in -1 s: keep / cancel",text));
-    assert(!russian_line(8,"Revert in  s: keep / cancel",text));
+    view={};view.section=pc::Section::controls;
+    view.key_rows[0].action=19;view.key_rows[1].action=12;
+    std::snprintf(view.key_rows[0].keys.data(),view.key_rows[0].keys.size(),"M");
+    std::snprintf(view.key_rows[1].keys.data(),view.key_rows[1].keys.size(),"Left Ctrl");
+    assert(russian_line(1,pc::build(view,1),text) && text==U"  Карта: M");
+    assert(russian_line(2,pc::build(view,1),text) && text==U"> Прыжок/назад: Left Ctrl");
+    std::snprintf(view.key_rows[0].keys.data(),view.key_rows[0].keys.size(),"K");
+    assert(pc::localized_line(1,pc::build(view,1),text,nullptr,true) && text==U"  マップ: K");
+    view.note={Code::diagnostic,"REVERT FAILED: error"};
+    assert(russian_line(8,pc::build(view,0),text) && text==U"REVERT FAILED: error");
+    assert(russian_line(8,pc::build(view,0,true),text) && text==U"Ожидание ответа...");
+    // Countdown-looking diagnostics stay opaque; no English text is a command.
+    view.note={Code::diagnostic,"Revert in 16 s: keep / cancel"};
+    assert(russian_line(8,pc::build(view,0),text) && text==U"Revert in 16 s: keep / cancel");
     std::cout<<"PASS native preview countdown captions\n";
 }
 '''

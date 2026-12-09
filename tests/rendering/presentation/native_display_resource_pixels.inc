@@ -35,14 +35,7 @@ void native_display_resource_pixels() {
             raw=hw::scene_read_surface(resource).integer;
         }
         const std::array textures{color,raw,depth};
-        for(unsigned i=0;i<planes;++i) {
-            auto from=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;from.texture=textures[i];
-            if(i==2)from.aspect=At1VkTextureAspect_DepthOnly;
-            auto to=AT1_VK_TEXEL_COPY_BUFFER_INFO_INIT;to.buffer=buffer;
-            to.layout={std::uint64_t(i)*plane*sizeof(unsigned),width*sizeof(unsigned),height};
-            const At1VkExtent3D extent{width,height,1};
-            at1VkEncoderCopyTextureToBuffer(encoder,&from,&to,&extent);
-        }
+        copy_planes(encoder,buffer,std::span(textures).first(planes),width,height,2);
         finish(encoder);
         need(read_replay_buffer(buffer,result.size()*sizeof(unsigned),result.data()),
              "read native display surface planes");
@@ -66,37 +59,34 @@ void native_display_resource_pixels() {
         hw::scene_surface_bindings({});
     };
     {
-        const auto gen=make_gen(width,height,width,height);
-        gpu::VisualSceneOutput::Slot slot;
-        slot.target=::at1::vulkan_scene::VisualTarget::retain({1,width,height},gen->id,
-            gen->color,gen->depth,0xffffffu);
-        need(slot.target!=nullptr,"allocate a tracked paint target");
+        gpu::VisualSceneOutput::SampledImage slot;
+        slot.width=width;slot.height=height;
         gpu::WindowPlan window{};
         window.drawable={width,height};
         window.content=1;
         ps2::native_video::BlitParams params{width,height,width,height,ps2::native_video::kOutputDriven};
         slot.paint_serial=0x100000001ull;
-        const auto first=gpu::visual::blit_tag(&slot,params,window);
+        const auto first=gpu::visual::blit_tag(slot,params,window);
         ++slot.paint_serial;
-        const auto second=gpu::visual::blit_tag(&slot,params,window);
+        const auto second=gpu::visual::blit_tag(slot,params,window);
         --slot.paint_serial;
-        need(first && second!=first && gpu::visual::blit_tag(&slot,params,window)==first,
+        need(first && second!=first && gpu::visual::blit_tag(slot,params,window)==first,
              "alternating scene recordings preserve the identity of each previous paint");
         slot.base_paint_serial=slot.paint_serial;
         slot.paint_serial+=2;
         slot.changed_pixels=std::array<unsigned,4>{0,0,8,8};
-        const auto partial=gpu::visual::blit_tag(&slot,params,window);
+        const auto partial=gpu::visual::blit_tag(slot,params,window);
         using gpu::visual::damage_since;
         need(partial!=first && partial!=second && damage_since(partial,first)==ps2::native_video::PixelRect::from_array(*slot.changed_pixels),
              "damage uses its exact older paint");
         slot.base_paint_serial=slot.paint_serial++;
         slot.changed_pixels=std::array<unsigned,4>{5,9,10,7};
-        const auto latest=gpu::visual::blit_tag(&slot,params,window);
+        const auto latest=gpu::visual::blit_tag(slot,params,window);
         need(damage_since(latest,first)==ps2::native_video::PixelRect{0,0,15,16},
              "a swapchain image two paints behind needs both changed rectangles");
         need(!damage_since(latest,second),"an unrelated paint cannot supply preserved pixels");
         params.options^=ps2::native_video::kCubicLook;
-        need(!damage_since(gpu::visual::blit_tag(&slot,params,window),latest),
+        need(!damage_since(gpu::visual::blit_tag(slot,params,window),latest),
              "changing the filter invalidates pixel and damage identities");
     }
     std::array<Pixels,clears.size()> expected;

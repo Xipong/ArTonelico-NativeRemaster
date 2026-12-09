@@ -164,15 +164,6 @@ struct DriveRead {
     }
 
     void state(state::Stream &stream, std::uint32_t total) {
-        // v59 and older kept only the borrower. Its first restored service
-        // may publish the reissued member immediately.
-        if (stream.format_version < state::archive_read_clock_version) {
-            if (stream.loading()) {
-                issued = total;
-                phase = DevicePhase::granted;
-            }
-            return;
-        }
         stream.pod(issued);
         stream.pod(phase);
         if (phase > DevicePhase::granted || issued > total || (phase != DevicePhase::cri && issued != total) ||
@@ -180,7 +171,7 @@ struct DriveRead {
             throw std::runtime_error("invalid pending archive read progress");
         const auto chunk = phase == DevicePhase::direct || !issued ? issued : 1 + (issued - 1) % cri_chunk_sectors;
         const auto duration = chunk && phase != DevicePhase::granted ? iop::kernel::cdvdfsv_read_cycles(chunk) : 0;
-        deadline.state(stream, duration, state::archive_read_clock_version);
+        deadline.state(stream, duration);
     }
 };
 

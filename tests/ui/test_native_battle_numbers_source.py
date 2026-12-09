@@ -20,7 +20,7 @@ import instrument_ui_text_units as ui
 
 def test_battle_number_font_revisions(tmp_path):
     binary = tmp_path / 'battle-font'
-    subprocess.run([*shlex.split(os.environ.get('CXX', 'g++')), '-std=c++20', '-O1',
+    subprocess.run([*shlex.split(os.environ.get('CXX', 'g++')), '-std=c++20', '-iquote', ROOT / 'tests/ui', '-O1',
                     '-Wall', '-Wextra', '-Werror', '-fsanitize=address,undefined',
                     '-fno-sanitize-recover=all', '-no-pie',
                     '-I' + str(ROOT / 'native'), '-I' + str(ROOT / 'upstream/runtime/runtime/include'),
@@ -125,7 +125,7 @@ def test_native_battle_number_source(raw_aot, tmp_path):
     cpp, binary = tmp_path / 'battle-source.cpp', tmp_path / 'battle-source'
     cpp.write_text(source)
     flags = ['-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-no-pie'] if os.environ.get('AT1_SYSTEM_MENU_SANITIZE') == '1' else []
-    subprocess.run([*shlex.split(os.environ.get('CXX', 'clang++')), '-std=c++20', '-mavx2', '-O1', '-g',
+    subprocess.run([*shlex.split(os.environ.get('CXX', 'clang++')), '-std=c++20', '-iquote', ROOT / 'tests/ui', '-mavx2', '-O1', '-g',
                     *flags, '-I' + str(ROOT / 'upstream/runtime/runtime/src/render/gpu'),
                     '-I' + str(ROOT / 'tests'),
                     '-I' + str(ROOT / 'upstream/runtime/runtime/src'),

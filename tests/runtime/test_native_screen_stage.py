@@ -9,6 +9,7 @@ import pytest
 
 ROOT=Path(__file__).resolve().parents[2]
 sys.path.insert(0,str(ROOT/'tools'))
+from aot_stage import read_inputs
 import build_windows as build
 import instrument_screen_units as screen
 
@@ -27,7 +28,7 @@ def test_bound_source_screen_transition(tmp_path):
         'script':build.file_binding(ROOT/'tools/instrument_screen_units.py'),
         'receipt':build.file_binding(path)}}
     assert build.qualify_screen_transition(output,native,inputs,ROOT)=={
-        name:sha256(data).hexdigest() for name,data in screen.read_inputs(output).items()}
+        name:sha256(data).hexdigest() for name,data in read_inputs(output).items()}
     with pytest.raises(ValueError,match='fresh disjoint'):
         screen.instrument(folder,output,elf)
     with pytest.raises(ValueError,match='without producer metadata'):

@@ -1,3 +1,4 @@
+#include "../../fixtures/retail_ee_image.hpp"
 #include "at1_display_source.hpp"
 #include "at1_ui_texture_source.hpp"
 #include "at1_capture_source.hpp"
@@ -6,7 +7,6 @@
 #include <array>
 #include <cstdio>
 #include <cstdlib>
-#include <fstream>
 #include <map>
 #include <string>
 #include <vector>
@@ -310,9 +310,7 @@ void lifetime() {
 }
 int main(int argc,char **argv) { try {
     check(argc==3,"ELF and case required");
-    std::ifstream input(argv[1],std::ios::binary);check(bool(input),"retail ELF missing");
-    input.seekg(0x1000);input.read(reinterpret_cast<char*>(ps2::g_ram+0x100000),9938616);
-    check(input.gcount()==9938616,"retail source RAM mapping");
+    ee_fixture::load_retail_payload(argv[1], ps2::g_ram);
     ps2::source_memory_revision::replace_ram(ps2::g_ram);
     at1::display_resources::consumer.store(receive);
     const std::string mode=argv[2];

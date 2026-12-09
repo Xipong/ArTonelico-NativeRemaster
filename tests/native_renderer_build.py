@@ -1,39 +1,51 @@
-"""Compile a Linux Vulkan fixture with the production renderer and shader sources."""
-from concurrent.futures import ThreadPoolExecutor
+"""Compile Linux Vulkan fixtures against the production scene and material implementations."""
+from native_fixture_build import build_fixture
+from native_display_build import display_sources
+from native_renderer_sources import ENGINE_SOURCES, painter_boundary, painter_support_sources, scene_sources
 import os
 from pathlib import Path
 import shlex
-import subprocess
+
+TESTS = Path(__file__).resolve().parent
+
+
+def link_fixture(binary, sources, library, flags, link_flags, *, jobs, compile_timeout, link_timeout):
+    compiler = shlex.split(os.environ.get('CXX', 'clang++'))
+    common = ['-std=c++20', '-ffp-contract=off', '-ffunction-sections', '-fdata-sections', '-pthread']
+
+    return build_fixture(binary, sources, compiler, [*common, *flags],
+                         ['-Wl,--gc-sections', *link_flags, '-pthread', library, '-Wl,-rpath,' + str(library.parent)],
+                         jobs=jobs, compile_timeout=compile_timeout, link_timeout=link_timeout)
+
+
+def build_painter(binary, fixture, library, headers, *, flags=(), wraps=(),
+                  jobs=3, compile_timeout=180, link_timeout=120):
+    from vulkan_test_support import G, R, ROOT
+
+    engine = R.parent / 'engine'
+    boundary = painter_boundary(ROOT, binary.parent)
+    sources = [fixture, *painter_support_sources(ROOT, fixture, boundary)]
+    includes = (binary.parent, G, R / 'src', R / 'include', ROOT / 'native', TESTS, engine / 'include', headers)
+    return link_fixture(binary, sources, library, [*flags, *('-I' + str(p) for p in includes)],
+                        ['-Wl,--wrap=' + name for name in wraps],
+                        jobs=jobs, compile_timeout=compile_timeout, link_timeout=link_timeout)
 
 
 def build_native_renderer(source_root, work, fixture, sdk, link_flags=(), *, with_queue=False):
-    tests = Path(__file__).resolve().parent
     runtime = source_root / 'upstream/runtime/runtime'
     gpu = runtime / 'src/render/gpu'
     engine = runtime.parent / 'engine'
-    sources = [tests / fixture, tests / 'native_vulkan_boundaries.cpp',
-               runtime / 'src/render/renderer.cpp', runtime / 'src/graphics_sync.cpp',
-               *(gpu / (name + '.cpp') for name in ('hwdraw', 'at1_hd_textures', 'authored_painter')),
-               *(engine / (name + '.cpp') for name in ('vulkan_scene', 'material_pipeline',
-                 'texture_resource_manager', 'vulkan_effect', 'scene_renderer', 'hse_geometry', 'visual_scene'))]
-    compiler = shlex.split(os.environ.get('CXX', 'clang++'))
-    flags = ['-std=c++20', '-DAT1_NATIVE_VULKAN_WITH_RENDERER', '-O0',
-             '-ffp-contract=off', '-ffunction-sections', '-fdata-sections', '-pthread']
+    sources = [TESTS / fixture, TESTS / 'native_vulkan_boundaries.cpp',
+               *display_sources(TESTS / fixture, gpu),
+               runtime / 'src/render/renderer.cpp', *sorted((runtime / 'src/render/source').glob('*.cpp')),
+               runtime / 'src/graphics_sync.cpp',
+               *scene_sources(source_root), gpu / 'at1_hd_textures.cpp', gpu / 'authored_painter.cpp',
+               *(engine / name for name in ENGINE_SOURCES), engine / 'visual_scene.cpp']
+    flags = ['-DAT1_NATIVE_VULKAN_WITH_RENDERER', '-O0']
     if with_queue:
         sources.append(runtime / 'src/render/queue.cpp')
         flags.append('-DAT1_NATIVE_VULKAN_WITH_QUEUE')
     for directory in (runtime / 'src', runtime / 'include', engine / 'include', source_root / 'native', sdk / 'include'):
         flags.extend(['-I', directory])
-
-    def compile_one(source):
-        target = work / (source.stem + '.o')
-        subprocess.run([*compiler, *flags, '-c', source, '-o', target], check=True, timeout=180)
-        return target
-
-    with ThreadPoolExecutor(4) as pool:
-        objects = list(pool.map(compile_one, sources))
-    lib = (sdk / 'lib/libat1_vulkan.so').resolve(strict=True)
-    binary = work / Path(fixture).stem
-    subprocess.run([*compiler, *objects, *link_flags, '-Wl,--gc-sections', '-pthread', lib,
-                    '-Wl,-rpath,' + str(lib.parent), '-o', binary], check=True, timeout=90)
-    return binary
+    return link_fixture(work / Path(fixture).stem, sources, (sdk / 'lib/libat1_vulkan.so').resolve(strict=True),
+                        flags, link_flags, jobs=4, compile_timeout=180, link_timeout=90)

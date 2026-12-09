@@ -1,9 +1,9 @@
 #pragma once
 // Host presentation only. Never used by EE/SPU pacing or source-queue fences.
+#include "../runtime/include/ps2/source_frame_range.hpp"
 #include <algorithm>
 #include <array>
 #include <atomic>
-#include <charconv>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -209,23 +209,7 @@ private:
 inline Boundary boundary;
 inline bool begin() { return boundary.begin(); }
 
-struct SourceAckWindow {
-    std::uint64_t first{}, last{};
-    bool includes(std::uint64_t source) const noexcept { return first && first<=source && source<=last; }
-    static SourceAckWindow parse(std::string_view s) noexcept {
-        SourceAckWindow result;
-        const auto sep=s.find(':');
-        if (!sep || sep==s.npos || sep+1==s.size()) return {};
-        const auto parse_id=[](std::string_view text,std::uint64_t &id) {
-            const auto end=text.data()+text.size();
-            const auto [ptr,ec]=std::from_chars(text.data(),end,id);
-            return ptr==end && ec==std::errc{};
-        };
-        if (!parse_id(s.substr(0,sep),result.first) || !parse_id(s.substr(sep+1),result.last) ||
-            !result.first || result.last<result.first || result.last-result.first>=4096) return {};
-        return result;
-    }
-};
+using SourceAckWindow = ps2::diagnostics::SourceFrameRange<4096>;
 
 struct SourceAckSelection {
     std::array<SourceAckWindow,8> windows{};

@@ -9,7 +9,6 @@
 
 #include <algorithm>
 #include <cstdio>
-#include <cstdlib>
 #include <cstring>
 #include <stdexcept>
 #include <vector>
@@ -35,83 +34,9 @@ constexpr std::uint32_t kStatMrk = 0x40u, kStatVis = 0x400u, kStatInt = 0x800u;
 constexpr std::uint32_t kFifoWords[2] = {16u, 32u};
 
 Unit g_units[2];
-std::uint64_t g_commands[2][128];
+bool g_reported_unknown[2]{};
 
 Unit &state(int unit) { return g_units[unit]; }
-
-// The last 8 commands a unit decoded, for the log when a unit loses its place in the stream (a float or a vertex read as a command).
-// One history per EE unit. Not part of the save state.
-struct Seen {
-    std::uint32_t cmd = 0, words = 0;
-    std::uint64_t at = 0;  // the command's place in the stream, counted in words from the last reset
-};
-struct History {
-    Seen last[8];
-    std::uint32_t head = 0;
-    std::uint64_t received = 0, unknown = 0;
-};
-History g_hist[2];
-constexpr const char *kLabel[2] = {"vif0", "vif1"};
-
-const char *command_name(std::uint32_t cmd) {
-    const std::uint32_t op = (cmd >> 24) & 0x7Fu;
-    switch (op) {
-    case 0x00: return "NOP";
-    case 0x01: return "STCYCL";
-    case 0x02: return "OFFSET";
-    case 0x03: return "BASE";
-    case 0x04: return "ITOP";
-    case 0x05: return "STMOD";
-    case 0x06: return "MSKPATH3";
-    case 0x07: return "MARK";
-    case 0x10: return "FLUSHE";
-    case 0x11: return "FLUSH";
-    case 0x13: return "FLUSHA";
-    case 0x14: return "MSCAL";
-    case 0x15: return "MSCALF";
-    case 0x17: return "MSCNT";
-    case 0x20: return "STMASK";
-    case 0x30: return "STROW";
-    case 0x31: return "STCOL";
-    case 0x4A: return "MPG";
-    case 0x50: return "DIRECT";
-    case 0x51: return "DIRECTHL";
-    default: return (op & 0x60u) == 0x60u ? "UNPACK" : "unknown";
-    }
-}
-
-// The first unknown command of a unit prints the commands before it and the DMA channel's registers, a few more print short,
-// then only a count: a unit that lost its place reads every following word as a command, thousands of lines.
-void note_unknown(int unit, std::uint32_t cmd) {
-    const int idx = unit;
-    History &h = g_hist[idx];
-    const char *who = kLabel[idx];
-    const std::uint64_t n = ++h.unknown;
-    const Seen &now = h.last[(h.head - 1) & 7u];
-    if (n == 1) {
-        float as_float;
-        std::memcpy(&as_float, &cmd, 4);
-        std::fprintf(stderr, "[%s] lost the stream at word %llu: 0x%08X is not a command (as a float: %g). The commands before it, oldest first:\n",
-                     who, static_cast<unsigned long long>(now.at), cmd, static_cast<double>(as_float));
-        const std::uint32_t before = std::min<std::uint32_t>(h.head - 1, 7u);
-        for (std::uint32_t i = before; i >= 1; --i) {
-            const Seen &s = h.last[(h.head - 1 - i) & 7u];
-            std::fprintf(stderr, "[%s]   word %llu: 0x%08X %s, %u data words\n", who, static_cast<unsigned long long>(s.at), s.cmd, command_name(s.cmd), s.words);
-        }
-        if (!before) std::fprintf(stderr, "[%s]   (none: it is the first command since the reset)\n", who);
-        if (idx < 2) {
-            const std::uint32_t base = idx ? 0x10009000u : 0x10008000u;
-            const std::uint32_t chcr = dmac::read(base);
-            std::fprintf(stderr, "[%s]   DMA channel %d now: CHCR 0x%08X (last tag id %u) MADR 0x%08X QWC %u TADR 0x%08X; the data may also have come through the direct FIFO port\n",
-                         who, idx, chcr, (chcr >> 28) & 7u, dmac::read(base + 0x10), dmac::read(base + 0x20), dmac::read(base + 0x30));
-        }
-    } else if (n <= 5) {
-        std::fprintf(stderr, "[%s] unknown command 0x%08X at word %llu\n", who, cmd, static_cast<unsigned long long>(now.at));
-        if (n == 5) std::fprintf(stderr, "[%s] more unknown commands are counted, not printed\n", who);
-    } else if (n == 100 || n == 10000 || n == 1000000 || n == 100000000) {
-        std::fprintf(stderr, "[%s] %llu unknown commands so far\n", who, static_cast<unsigned long long>(n));
-    }
-}
 
 std::uint32_t element_bits(std::uint32_t vl) {
     switch (vl) {
@@ -445,7 +370,6 @@ std::uint32_t data_words(std::uint32_t cmd, const Unit &u) {
 void execute(int unit, std::uint32_t cmd, const std::uint32_t *data, Unit &u) {
     const std::uint32_t op = (cmd >> 24) & 0x7Fu, imm = cmd & 0xFFFFu, num = (cmd >> 16) & 0xFFu;
     u.code = cmd;
-    ++g_commands[unit][op];
     switch (op) {
     case 0x00: break;
     case 0x01:
@@ -516,7 +440,10 @@ void execute(int unit, std::uint32_t cmd, const std::uint32_t *data, Unit &u) {
     }
     default:
         if ((op & 0x60u) == 0x60u) unpack(cmd, data, u);
-        else note_unknown(unit, cmd);
+        else if (!g_reported_unknown[unit]) {
+            g_reported_unknown[unit] = true;
+            std::fprintf(stderr, "[vif%d] unknown command 0x%08X ignored (shown once)\n", unit, cmd);
+        }
         break;
     }
     if ((cmd & 0x80000000u) && !(u.err & 1u)) {
@@ -540,10 +467,8 @@ void decode(int unit, std::uint32_t cmd) {
     }
 }
 
-// `base` is the stream position of words[0], for the history.
-std::size_t run(int unit, const std::uint32_t *words, std::size_t count, std::uint64_t base) {
+std::size_t run(int unit, const std::uint32_t *words, std::size_t count) {
     Unit &u = g_units[unit];
-    History &h = g_hist[unit];
     std::size_t pos = 0;
     while (pos < count && !u.stalled) {
         const std::uint32_t cmd = words[pos];
@@ -559,7 +484,6 @@ std::size_t run(int unit, const std::uint32_t *words, std::size_t count, std::ui
             decode(unit, cmd);
             break;
         }
-        h.last[h.head++ & 7u] = {cmd, need, base + pos};
         execute(unit, cmd, words + start, u);
         pos = start + need;
     }
@@ -568,7 +492,7 @@ std::size_t run(int unit, const std::uint32_t *words, std::size_t count, std::ui
 
 void process(int unit) {
     Unit &u = state(unit);
-    const std::size_t pos = run(unit, u.pending.data(), u.pending.size(), g_hist[unit].received - u.pending.size());
+    const std::size_t pos = run(unit, u.pending.data(), u.pending.size());
     u.pending.erase(u.pending.begin(), u.pending.begin() + static_cast<std::ptrdiff_t>(pos));
 }
 
@@ -576,29 +500,15 @@ void process(int unit) {
 
 void reset() {
     for (Unit &u : g_units) u = Unit{};
-    for (unsigned i=0;i<2;++i) g_hist[i]=History{};
+    std::fill(std::begin(g_reported_unknown), std::end(g_reported_unknown), false);
 }
 
 std::uint32_t itop(int unit) { return g_units[unit].itop; }
 
-void stats() {
-    for (int u = 0; u < 2; ++u) {
-        std::fprintf(stderr, "[vif%d]", u);
-        for (int op = 0; op < 128; ++op)
-            if (g_commands[u][op]) std::fprintf(stderr, " %02X:%llu", op, static_cast<unsigned long long>(g_commands[u][op]));
-        std::fprintf(stderr, "\n");
-    }
-    for (int i = 0; i < 2; ++i)
-        if (g_hist[i].unknown) std::fprintf(stderr, "[%s] %llu unknown commands in this run\n", kLabel[i], static_cast<unsigned long long>(g_hist[i].unknown));
-}
-
 // `count` words, not quadwords: the 64 bits of a DMA tag that a chain with the tag transfer enabled sends ahead of its data are two
 // words, and a command waiting for data (an UNPACK that spans several tags) takes exactly those two.
-static void transfer_local_words(int unit, const std::uint32_t *words, std::uint32_t count) {
+void transfer_words(int unit, const std::uint32_t *words, std::uint32_t count) {
     Unit &u = state(unit);
-    History &h = g_hist[unit];
-    std::uint64_t base = h.received;
-    h.received += count;
     if (!u.pending.empty() && !u.stalled) {
         // An unstalled run keeps only its final, incomplete command.
         // Finish that command in owned storage, not the rest of this DMA feed.
@@ -614,23 +524,18 @@ static void transfer_local_words(int unit, const std::uint32_t *words, std::uint
         const std::size_t take = std::min<std::size_t>(count, missing);
         if (take) u.pending.insert(u.pending.end(), words, words + take);
         if (take < missing) return;
-        run(unit, u.pending.data(), u.pending.size(), base - old);
+        run(unit, u.pending.data(), u.pending.size());
         u.pending.clear();
         words += take;
         count -= static_cast<std::uint32_t>(take);
-        base += take;
     }
     if (!count) return;
     if (!u.stalled) {
-        const std::size_t pos = run(unit, words, count, base);
+        const std::size_t pos = run(unit, words, count);
         if (pos < count) u.pending.assign(words + pos, words + count);
     } else {
         u.pending.insert(u.pending.end(), words, words + count);
     }
-}
-
-void transfer_words(int unit, const std::uint32_t *words, std::uint32_t count) {
-    transfer_local_words(unit, words, count);
 }
 
 void transfer(int unit, const std::uint8_t *data, std::uint32_t qwc) {

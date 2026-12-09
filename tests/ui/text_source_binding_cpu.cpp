@@ -1,13 +1,10 @@
-// Exercise the production cold-start path with a synthetic ELF identity.
-#include "fixture_text_overlay.cpp"
+// Exercise the production cold-start path with the bundled retail ELF and controlled EVD reads.
+#include "at1_text_overlay.cpp"
 #include <iostream>
 #include <cstdlib>
 
-namespace ps2 {
-alignas(64) std::uint8_t g_ram[kRamSize];
-alignas(64) std::uint8_t g_spr[kScratchpadSize];
-std::uint8_t slow_ld8(std::uint32_t) { std::abort(); }
-}
+#define AT1_FIXTURE_ABORT_MMIO
+#include "../fixtures/ee_ram_only.hpp"
 
 namespace ps2::at1_text::font_backend {
 bool rasterize(char32_t,const NativeFontConfig &,Tile &,std::string &,NativeGlyphMetrics *,int) {
@@ -57,13 +54,14 @@ std::shared_ptr<const std::vector<std::uint8_t>> named(std::string_view name, st
 }
 int main(int argc, char **argv) try {
     using namespace ps2::at1_text;
-    require(argc==5,"MODE PACKAGE ELF EVENT required");
+    require(argc>=2,"mode required");
     mode=argv[1];
     if(mode=="guest-bytes") {
         guest_byte_validation();
         std::cout<<"PASS "<<mode<<'\n';
         return 0;
     }
+    require(argc==5,"MODE PACKAGE ELF EVENT required");
     const auto elf=read_file(argv[3],16u<<20);
     auto evd=read_file(argv[4],1u<<20);
     member=evd;

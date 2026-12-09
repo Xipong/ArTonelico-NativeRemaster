@@ -3,11 +3,11 @@ import sys,os,subprocess,tempfile,shlex,hashlib
 from pathlib import Path
 BASE=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(BASE/'tests'))
-import test_native_items_pointer as old
+import items_list_sources as old
 ROOT=Path(__file__).resolve().parents[1]
 def source_parts():
  elf=Path(os.environ['AT1_ELF']);raw=Path(os.environ['AT1_SYSTEM_MENU_GENERATED'])
- case=old.Items('test_original_list_consumers');case.source_only=True;bodies=case.test_original_list_consumers()
+ bodies=old.original_list_bodies(Path(os.environ['AT1_ELF']), Path(os.environ['AT1_SYSTEM_MENU_GENERATED']))
  src={n:(raw/f'unit_{n}.cpp').read_text() for n in ('0006','0007','000F','0071')}
  assert hashlib.sha256(src['000F'].encode()).hexdigest()=='5f840dbd0db39c198329204287e5ef3f76c89d33241f94f7bc4f5a1700555c91'
  prefix=(BASE/'tests/items_pointer_fixture.cpp').read_text().split('int main(')[0]

@@ -26,14 +26,15 @@ def test_stream_bank_through_layout(tmp_path):
     h = 'ed962ae86c218cc2dfa572e029557d144a1079f6e95eb4d1ac5fd3a0853a1def'
     # Sparse fixture to exercise the exact admitted extent without private media duplication.
     layout = (f'AT1LAY01\n{start+length+2048}\t'+('0'*64)+f'\n0\t{start}\t'+('0'*64)+
-              f'\tprefix\n{start}\t{length}\t{h}\t{path}\n{start+length}\t2048\t'+
-              hashlib.sha256(suffix).hexdigest()+'\tsuffix\n')
+              f'\t_disc/prefix.bin\n{start}\t{length}\t{h}\t{path}\n{start+length}\t2048\t'+
+              hashlib.sha256(suffix).hexdigest()+'\taudio/suffix.bin\n')
     raw_archive = raw / path
     raw_archive.parent.mkdir(parents=True)
     for root in (split, raw):
-        with (root/'prefix').open('wb') as f:
+        (root / '_disc').mkdir()
+        with (root/'_disc/prefix.bin').open('wb') as f:
             f.truncate(start)
-        (root/'suffix').write_bytes(suffix)
+        (root/'audio/suffix.bin').write_bytes(suffix)
         (root/'disc.at1layout').write_text(layout)
 
     members = (0, 17, 114, 120)
@@ -61,17 +62,18 @@ int main(int argc,char **argv) {
  oracle.read(reinterpret_cast<char *>(table.data()), table.size()); assert(oracle);
  for(const std::uint32_t member:{MEMBER_ORDINALS}) {
   const auto start=u32(table.data()+8+member*8), size=u32(table.data()+12+member*8);
-  assert(l.stream_member_size(member)==size);
+  const auto source=l.open_stream_member(member);
+  assert(source.read && source.size==size);
   std::array<char,61> actual{}, expected{};
   for(auto offset:{0u,size/2,size-61}) {
    oracle.seekg(start+offset); oracle.read(expected.data(),expected.size()); assert(oracle);
-   l.read_stream_member(member,offset,actual.data(),actual.size()); assert(actual==expected);
+   source.read(offset,actual.data(),actual.size()); assert(actual==expected);
   }
-  l.read_stream_member(member,size,nullptr,0);
-  try {l.read_stream_member(member,size,actual.data(),1); assert(false);}
+  source.read(size,nullptr,0);
+  try {source.read(size,actual.data(),1); assert(false);}
   catch(const std::runtime_error &) {}
  }
- assert(l.stream_member_size(121)==0);
+ assert(!l.open_stream_member(121).read);
 }'''.replace('MEMBER_ORDINALS', ','.join(map(str, members))))
     exe = tmp_path/'check'
     subprocess.run(['g++','-std=c++20','-O2','-I'+str(ROOT/'native'), unit, ROOT/'native/at1_game_data_layout.cpp','-o',exe], check=True)
@@ -108,11 +110,18 @@ int main(int argc, char **argv) {
     if (argc == 3) { assert(!game.open(argv[1], error)); return 0; }
     assert(game.open(argv[1], error));
     for (unsigned member = 0; member < 121; ++member) {
-        assert(game.stream_member_size(member) == member + 1);
+        const auto source = game.open_stream_member(member);
+        assert(source.read && source.size == member + 1);
         unsigned char last{};
-        game.read_stream_member(member, member, &last, 1);
+        source.read(member, &last, 1);
         assert(last == member);
     }
+    const auto held = game.open_stream_member(37);
+    assert(!game.open(std::string(argv[1]) + ".missing", error));
+    assert(!game.open_stream_member(37).read);
+    unsigned char last{};
+    held.read(37, &last, 1);
+    assert(last == 37);
 }''')
     exe = tmp_path / 'check'
     subprocess.run(['g++', '-std=c++20', '-I', ROOT/'native', unit, ROOT/'native/at1_game_data_layout.cpp',

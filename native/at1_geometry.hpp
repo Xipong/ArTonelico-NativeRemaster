@@ -219,7 +219,7 @@ struct WorldRoomRoster {
         draw.prim=p.primitive;
         draw.source.version=scene_source::qmap_version;
         draw.source.kind=p.kind;
-        draw.source.anchor=p.anchor;
+        draw.anchor=p.anchor;
         draw.tint=(draw.tint&0xffffffu)|(unsigned(p.alpha)<<24);
         draw.atlas_cell=p.atlas_cell;
         draw.tex0=binding.tex0;

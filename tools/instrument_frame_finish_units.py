@@ -1,11 +1,10 @@
 """Bind native game cadence to the original frame, scanline and wait owners."""
 
-from functools import lru_cache
+from aot_stage import require_retail_elf as authenticate
+from aot_stage import source_block as part
 from hashlib import sha256
 import re
-from struct import iter_unpack
 
-from resource_profile import load_profile, validate_elf
 
 SPANS = {
     'unit_0001.cpp': (
@@ -33,37 +32,6 @@ SPANS = {
         (0x343570, 0x3436a8, '40200c5a32aaf27927c8d5fcb9dba84d56c4d74fc351fe92c80bb9256ce8103f', 'retired', ()),
     ),
 }
-
-# The only calls to these inner waits and SetVSyncFlag are replaced as a group.
-CALLERS = {
-    0x106a0c: (0x106b58,),
-    0x33dc68: (0x101858, 0x1018c8, 0x106770, 0x106c90, 0x10d440, 0x10d4c8, 0x1cd060, 0x1cd0b0),
-    0x343450: (0x343610,),
-    0x343570: (0x33dc8c,),
-    0x343600: (0x33dcc8,),
-}
-
-
-@lru_cache(maxsize=1)
-def authenticate(elf):
-    validate_elf(elf, load_profile())
-    found = {pc: [] for pc in CALLERS}
-    addresses = {pc | alias for pc in CALLERS for alias in (0, 0x20000000, 0x30000000, 0x80000000, 0xa0000000)}
-    for index, (word,) in enumerate(iter_unpack('<I', elf[:len(elf) // 4 * 4])):
-        if word in addresses:
-            raise ValueError('frame cadence inner wait has an indirect caller')
-        target = (word & 0x3ffffff) * 4
-        if word >> 26 in (2, 3) and target in found:
-            found[target].append(index * 4 + 0xff000)
-    if {pc: tuple(sites) for pc, sites in found.items()} != CALLERS:
-        raise ValueError('frame cadence ELF caller set changed')
-
-
-def part(text, first, last):
-    a, b = f'L_{first:08X}:\n', f'L_{last:08X}:\n'
-    if text.count(a) != 1 or text.count(b) != 1 or text.index(a) >= text.index(b):
-        raise ValueError('frame cadence source boundaries changed')
-    return text[text.index(a):text.index(b)]
 
 
 def instrument_unit(name, text, elf):

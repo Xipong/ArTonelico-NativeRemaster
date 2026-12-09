@@ -35,9 +35,9 @@ impl Command {
                 std::slice::from_ref(buffer), std::slice::from_ref(offset)),
             Material(pipeline, previous) => render::record_material(cb, pipeline, previous.as_ref()),
             Draw(v, i, first, instance) => raw.cmd_draw(cb, *v, *i, *first, *instance),
-            DrawIndirect(b, offset, count) => raw.cmd_draw_indirect(cb, *b, *offset, *count, 16),
+            DrawIndirect(b, offset, count) => raw.cmd_draw_indirect(cb, *b, *offset, *count, INDIRECT_STRIDE),
             DrawCount(b, offset, c, count_offset, max) =>
-                raw.cmd_draw_indirect_count(cb, *b, *offset, *c, *count_offset, *max, 16),
+                raw.cmd_draw_indirect_count(cb, *b, *offset, *c, *count_offset, *max, INDIRECT_STRIDE),
             Dispatch([x, y, z]) => raw.cmd_dispatch(cb, *x, *y, *z),
             EndRendering => raw.cmd_end_rendering(cb),
             Fill(buffer, offset, size) => raw.cmd_fill_buffer(cb, *buffer, *offset, *size, 0),

@@ -96,7 +96,7 @@ class DigestSequence {
             run=&std::get<ReadyRun>(pending_.emplace_back(ReadyRun{frame,{},{},false}));
         run->terms.push_back(term);
         if(run->terms.size()==run_size) {
-            run->storage=spool_.capture(run->terms,[](auto,auto write){write();});
+            run->storage=spool_.capture(run->terms);
             run->sealed=true;
         }
     }

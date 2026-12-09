@@ -129,9 +129,10 @@ struct MusicReference {
     explicit MusicReference(unsigned cue) {
         auto encoded = fixture_music;
         if (encoded.empty()) {
-            encoded.resize(installed.stream_member_size(cue));
-            check(!encoded.empty(), "fixture lacks installed music cue");
-            installed.read_stream_member(cue, 0, encoded.data(), encoded.size());
+            const auto source = installed.open_stream_member(cue);
+            check(source.read != nullptr, "fixture lacks installed music cue");
+            encoded.resize(source.size);
+            source.read(0, encoded.data(), encoded.size());
         }
         const auto be16 = [&](std::size_t n) { return unsigned(encoded[n]) * 256 + encoded[n + 1]; };
         const auto be32 = [&](std::size_t n) { return (be16(n) << 16) | be16(n + 2); };
@@ -409,12 +410,14 @@ disc::NativeFile disc::open_native_stream_member(std::uint32_t index) {
             ++music_reads;
         }};
     }
-    const auto size = installed.stream_member_size(index);
-    if (!size) return {};
-    return {::mount, size, [index](std::uint64_t at, void *memory, std::size_t bytes) {
-        installed.read_stream_member(index, at, memory, bytes);
+    auto source = installed.open_stream_member(index);
+    if (!source.read) return {};
+    source.mount = ::mount;
+    source.read = [read = std::move(source.read)](std::uint64_t at, void *memory, std::size_t bytes) {
+        read(at, memory, bytes);
         ++music_reads;
-    }};
+    };
+    return source;
 }
 }
 

@@ -1,10 +1,10 @@
 
+#include "retail_ee_ram.hpp"
 #include "at1_battle_hud.hpp"
 #include "at1_widescreen.hpp"
 #include "ps2/generated.hpp"
 #include <algorithm>
 #include <cstring>
-#include <fstream>
 #include <iostream>
 #include <limits>
 #include <stdexcept>
@@ -44,8 +44,7 @@ std::vector<std::uint64_t> render(unsigned atlas,int x,int y){
  std::vector<std::uint64_t> out(size/8);std::memcpy(out.data(),g_ram+buffer,size);return out;
 }
 int main(int argc,char**argv){try{
- check(argc==2,"ELF");std::ifstream f(argv[1],std::ios::binary);std::vector<std::uint8_t> elf((std::istreambuf_iterator<char>(f)),{});
- check(elf.size()==9974324,"retail size");std::copy(elf.begin()+0x1000,elf.end(),g_ram+0x100000);
+ check(argc==2,"ELF");const auto elf = fixture::load_retail_ram(argv[1]);
  std::vector<std::vector<std::uint64_t>> normal;
  for(auto atlas:{0x411480u,0x4114d0u,0x411520u})for(int x:{0,17,300,367})for(int y:{0,42,258,428})normal.push_back(render(atlas,x,y));
  std::string error;auto&p=at1_widescreen::session();check(p.bind_cold_boot(elf,error),error.c_str());check(p.begin_frame(1),"frame");unsigned n=0;

@@ -7,13 +7,11 @@ whether the required image/palette has actually been published.
 """
 from __future__ import annotations
 
-from collections import deque
-from functools import lru_cache
+from aot_stage import require_retail_elf as authenticate
+from aot_stage import replace_once
 from hashlib import sha256
 import re
-import struct
 
-from instrument_fastboot_units import ELF_SHA256,ELF_SIZE
 
 SITES = {
     'unit_0003.cpp': (0x10f834,0x10fadc,0x10fde0),
@@ -38,47 +36,6 @@ SITES = {
 }
 FIRST,LAST=0x10d804,0x10dd30
 FAMILY_PIN='b92345808ad0b6c8fc58eab3316c0d7868f0be84140aa28cf1ed4739a75f9b42'
-CALLERS={
-    0x10d804:(0x1067f8,0x1068fc),
-    0x10d840:(0x10d9d0,),
-    0x10d908:(0x10d96c,0x10dab4,0x10dafc),
-    0x10d954:tuple(sorted(pc for sites in SITES.values() for pc in sites)),
-    0x10d980:(0x10a67c,0x10cc78,0x133b8c,0x15097c,0x179af8,0x179f8c,0x17a504,0x17aa20,0x17acc0,0x182d74),
-    0x10db38:(0x10a594,0x10cde4),
-}
-
-
-@lru_cache(maxsize=1)
-def authenticate(elf):
-    if len(elf)!=ELF_SIZE or sha256(elf).hexdigest()!=ELF_SHA256:
-        raise ValueError('texture source retirement requires the pinned retail ELF')
-    calls={pc:[] for pc in CALLERS}
-    high=[deque() for _ in range(32)]
-    for pc in range(0x100000,0x3df560,4):
-        word=struct.unpack_from('<I',elf,pc-0xff000)[0]
-        op,rs,rt=word>>26,(word>>21)&31,(word>>16)&31
-        target=(word&0x3ffffff)*4
-        if op in (2,3) and FIRST<=target<LAST:
-            if target not in calls:raise ValueError('texture eviction acquired an interior owner')
-            calls[target].append(pc)
-        if op==15:high[rt].append((pc,(word&65535)<<16))
-        if op in (8,9,13,24,25):
-            while high[rs] and high[rs][0][0]<pc-1024:high[rs].popleft()
-            low=word&65535
-            for _,base in high[rs]:
-                value=(base|low) if op==13 else base+(low if low<32768 else low-65536)
-                if FIRST<=value&0x1fffffff<LAST:
-                    raise ValueError('texture eviction acquired a constructed callback')
-    if {target:tuple(sites) for target,sites in calls.items()}!=CALLERS:
-        raise ValueError('texture eviction source caller census changed')
-    for (word,) in struct.iter_unpack('<I',elf[0x3e6d30-0xff000:0xa7a6b8-0xff000]):
-        if FIRST<=word&0x1fffffff<LAST:
-            raise ValueError('texture eviction acquired a data pointer')
-
-
-def replace_once(text,old,new):
-    if text.count(old)!=1:raise ValueError('texture source seam changed: '+old[:100])
-    return text.replace(old,new,1)
 
 
 def remove_touch(text,pc):
@@ -145,23 +102,3 @@ def instrument_unit(name,text,elf):
     if re.search(r'\bunit_0003\(c,\s*175u',source):
         raise ValueError('unowned source texture residency call survived')
     return '#include "at1_texture_manager.hpp"\n'+text
-
-
-def validate_final(files):
-    units={name:value.decode('ascii') if isinstance(value,bytes) else value
-           for name,value in files.items() if re.fullmatch(r'unit_[0-9A-F]{4}\.cpp',name)}
-    slots={name[:-4]:{int(slot):int(pc,16) for slot,pc in
-                    re.findall(r'case (\d+)u: goto L_([0-9A-F]{8});',text)}
-           for name,text in units.items()}
-    surviving=[]
-    for name,text in units.items():
-        source=re.sub(r'^// AT1_SOURCE[^\n]*\n','',text,flags=re.M)
-        for target,entry in re.findall(r'\b(unit_[0-9A-F]{4})\(c,\s*(\d+)u',source):
-            pc=slots.get(target,{}).get(int(entry),0)
-            if FIRST<=pc<LAST:surviving.append((name,pc))
-        for target in re.findall(r'\bc\.pc\s*=\s*(0x[0-9a-fA-F]+)u',source):
-            pc=int(target,16)
-            if FIRST<=pc<LAST:surviving.append((name,pc))
-    if surviving:
-        detail=', '.join(f'{name}->{pc:#x}' for name,pc in sorted(set(surviving)))
-        raise ValueError('live source calls retired texture eviction: '+detail)

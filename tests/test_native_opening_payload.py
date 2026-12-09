@@ -17,6 +17,7 @@ import unittest
 from retail_test_inputs import private_path
 
 PROJECT = Path(__file__).resolve().parents[1]
+from native_ui_text_build import ui_text_sources
 PRIVATE = private_path('')
 DELIVERY = PRIVATE / 'localization/ru-opening/delivery' if PRIVATE else None
 CANONICAL_UI = PROJECT / 'localization/ru-opening/basic-ui.at1ui'
@@ -27,7 +28,7 @@ EXPECTED_UI = '0c63d4fcd3976a06fdccbe827e4576c78cf15e863c00c03312b3d9c03b26ab8c'
 SYSTEM_UI_EDITS = PROJECT/'config/ru-system-ui-edits.json'
 FONT = PROJECT / 'assets/fonts/mplusrounded1c/MPLUSRounded1c-Medium.ttf'
 sys.path.insert(0, str(PROJECT / 'tools'))
-from windows_toolchain import DEFAULT_CXX
+from windows_toolchain import DEFAULT_CXX, windows_env, winpath
 import compile_native_text_overlay as story
 import compile_native_ui_text as ui
 COMPILER = Path(os.environ.get('WINDOWS_CXX') or DEFAULT_CXX)
@@ -47,10 +48,6 @@ def command(args, **kwargs):
     if result.returncode:
         raise AssertionError(f'exit={result.returncode}: {args}\n{result.stdout}\n{result.stderr}')
     return result
-
-
-def winpath(path):
-    return command(['wslpath', '-w', str(Path(path).resolve())]).stdout.strip()
 
 
 from export_native_text_edits import story_rows
@@ -84,6 +81,8 @@ class NativeOpeningPayloadTests(unittest.TestCase):
             'tools/compile_native_text_overlay.py', 'tools/compile_native_ui_text.py',
             'tools/artonelico_resources.py', 'tools/at1_lzr.py', 'tests/native_text_overlay_test.cpp',
             'tests/native_opening_payload_test.cpp', 'tests/test_native_opening_payload.py')]
+        sources.extend(sorted((PROJECT / 'native/ui/text').glob('*.[ch]pp')))
+        sources.append(PROJECT / 'tests/native_ui_text_build.py')
         before = {str(p.relative_to(PROJECT)): digest(p) for p in sources}
         immutable = [DELIVERY / 'opening-ru.overlay.json', DELIVERY / 'basic-ui-ru.source-bound.json',
                      PRIVATE / 'localization/retail-catalog.json',
@@ -147,15 +146,13 @@ class NativeOpeningPayloadTests(unittest.TestCase):
             receipt['compiler'] = {'path': str(COMPILER), 'sha256': digest(COMPILER)}
             receipt['font'] = {'file': str(FONT), 'sha256': digest(FONT), 'family': 'Rounded Mplus 1c Medium',
                                'weight': 500, 'em_height_px': 20, 'baseline_from_tile_top_px': 19, 'proportional': True}
-            env = dict(os.environ)
-            env['TEMP'] = env['TMP'] = winpath(out)
-            env['WSLENV'] = ':'.join(filter(None, [env.get('WSLENV', ''), 'TEMP', 'TMP']))
+            env = windows_env(out)
             exe = out / 'native-opening.exe'
             build = command([COMPILER, '-std=c++20', '-O1', '-g0', '-static', '-Wall', '-Wextra', '-Wno-deprecated-declarations',
                              '-I'+winpath(PROJECT / 'native'), '-I'+winpath(runtime),
                              winpath(PROJECT / 'tests/native_opening_payload_test.cpp'),
                              winpath(PROJECT / 'native/at1_font_raster.cpp'),
-                             winpath(PROJECT / 'native/at1_ui_text.cpp'),
+                             *(winpath(source) for source in ui_text_sources(PROJECT)),
                              winpath(PROJECT / 'native/at1_name_text.cpp'),
                              winpath(PROJECT / 'native/at1_story_controls.cpp'), '-lgdi32','-lbcrypt', '-o', winpath(exe)], env=env)
             receipt['build_stderr'] = build.stderr[-6000:]

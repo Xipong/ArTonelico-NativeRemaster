@@ -8,12 +8,14 @@ import importlib.util
 import os
 from pathlib import Path
 import re
-import shlex
 import shutil
 import subprocess
 import sys
 import pytest
 from retail_test_inputs import private_path
+
+from sdl_host_build import sdl_flags, source_function
+from native_input_link_profiles import PC_DESKTOP_LINK_MODULES
 
 ROOT = Path(__file__).resolve().parents[2]
 RUNTIME = ROOT/'upstream/runtime'  # Compile the coordinator against the headers shipped with it.
@@ -73,7 +75,7 @@ unsigned checked_guest_selector(Cpu &c,unsigned original,bool cancel){
  constexpr auto unrelated=kRamSize-32;
  bool completed=false;
  const auto pending=defer_ram_write(unrelated,1,[&](std::uint8_t *guest){*guest=0x6a;completed=true;});
- const auto operand=cancel?co.selector_cancel_pressed(c,original):co.selector_pressed(c,original);
+ const auto operand=co.selector_pressed(c,ps2::writable_guest_source_ram(),original,cancel);
  const bool joined=completed;
  ram_observe_through(pending);
  check(!joined&&completed,"battle selector joined an unrelated deferred RAM write");
@@ -631,21 +633,13 @@ def test_battle_source_notifications_refuse_changed_instructions(tmp_path):
 
 
 def test_sdl_battle_desktop(tmp_path):
-    if os.environ.get('SDL2_INCLUDE_DIR'):
-        flags = ['-I'+os.environ['SDL2_INCLUDE_DIR']]
-        libs = [os.environ.get('SDL2_LIBRARY', '-lSDL2')]
-    elif shutil.which('sdl2-config'):
-        flags = shlex.split(subprocess.check_output(['sdl2-config', '--cflags'], text=True))
-        libs = shlex.split(subprocess.check_output(['sdl2-config', '--libs'], text=True))
-    else:
-        return pytest.skip('SDL2 development headers unavailable; NOT SDL/battle PASS')
-    output = run_battle_desktop(tmp_path, (flags, libs))
+    output = run_battle_desktop(tmp_path, sdl_flags())
     assert 'SDL queued LMB -> original Attack0 -> original target commit enemy202/count1 PASS' in output
     print(output.strip())
 
 
 def sdl_host_fixture():
-    window = (RUNTIME/'host/window.cpp').read_text()
+    window = (RUNTIME/'host/window/input.cpp').read_text()
     def section(start, stop, after=0):
         lo = window.index(start, after)
         return window[lo:window.index(stop, lo)]
@@ -653,9 +647,9 @@ def sdl_host_fixture():
     fixture = (ROOT/'tests/input/battle_sdl_host.cpp').read_text()
     routes = {
         'REVOKE': section('void revoke_gameplay_actions() {', 'at1_host_input::PortGate g_port_gate'),
-        'DRAIN': section('void drain_native_actions() {', '// Keys, buttons and the mouse for the menu.'),
+        'DRAIN': source_function(window, 'void drain_native_actions() {'),
         'WINDOW': section('        if ((desktop_input::desktop_event(e)', '        if (e.type == SDL_QUIT)', poll),
-        'ROUTE': section('        const bool menu_owned = system_controls_event(e)', '        const auto pad_id =', poll),
+        'ROUTE': section('        const bool menu_owned = system_controls_event(e)', '        if (e.type == SDL_CONTROLLERAXISMOTION)', poll),
     }
     for marker, code in routes.items():
         token = '/* '+marker+' */'
@@ -750,12 +744,12 @@ def run_battle_desktop(tmp_path, sdl=None, source_faults=False):
     source = tmp_path/'battle-desktop.cpp'
     sdl_headers = ('#include "at1_host_input.hpp"\n#include "input_dispatcher.hpp"\n#include "presentation.hpp"\n' if sdl else '')
     harness = HARNESS.replace('/* SDL BATTLE HOST */', sdl_host_fixture()) if sdl else HARNESS
-    source.write_text(sdl_headers+'#include "at1_primitive_source.hpp"\n#include "desktop_pointer.hpp"\n#include "at1_desktop_pointer.hpp"\n#include AT1_KERNEL_CPP\n#include "ps2/generated.hpp"\n#include <fstream>\n#include <iostream>\n#include <cstring>\n#include <vector>\n#include <thread>\n'+prefix+
+    source.write_text(sdl_headers+'#include "at1_primitive_source.hpp"\n#include "desktop_pointer.hpp"\n#include "input/desktop/coordinator.hpp"\n#include AT1_KERNEL_CPP\n#include "ps2/generated.hpp"\n#include <fstream>\n#include <iostream>\n#include <cstring>\n#include <vector>\n#include <thread>\n'+prefix+
                       '\nnamespace ps2{'+extras+'}\nusing namespace ps2;namespace bp=ps2::at1_battle_pointer;\nvoid check(bool b,const char*m){if(!b)throw std::runtime_error(m);}\n'+
                       constants+decls+'\nint native_stage=-1,draw_x=-1,draw_y=-1;\nauto ram(){return std::span<const std::uint8_t>(g_ram,kRamSize);}\n'+definitions+headers+bodies+harness)
     binary = tmp_path/'battle-desktop'
     inc = ['-I'+str(RUNTIME/path) for path in ('runtime/include', 'engine/include', 'host')]
-    inc.append('-I'+str(ROOT/'native'))
+    inc.extend('-I' + str(ROOT / directory) for directory in ('native', 'tests'))
     flags, libs = sdl if sdl else ([], [])
     sdl_sources = [RUNTIME/'host/keymap.cpp'] if sdl else []
     # GCC diagnoses Clang's AOT tail attribute and the fixture's byte snapshot
@@ -765,8 +759,7 @@ def run_battle_desktop(tmp_path, sdl=None, source_faults=False):
              '-Wno-unused-function', '-ffunction-sections', '-fdata-sections', '-pthread', *inc, *flags,
              *(['-DAT1_BATTLE_SDL_HOST'] if sdl else []),
              '-DAT1_KERNEL_CPP="'+str(RUNTIME/'runtime/src/kernel.cpp')+'"', source,
-             *[ROOT/'native'/(n+'.cpp') for n in ('at1_pointer','at1_pointer_runtime','at1_crafting_pointer',
-                                                 'at1_dialogue_pointer','at1_recipe_pointer', 'at1_items_pointer','at1_items_categories','at1_items_confirmation','at1_items_target','at1_shop_pointer','at1_battle_pointer','at1_input_prompts','at1_desktop_pointer','at1_system_menu','at1_widescreen')],
+             *[ROOT/'native'/(n+'.cpp') for n in PC_DESKTOP_LINK_MODULES],
              *sdl_sources, *libs, '-Wl,--gc-sections', '-o', binary])
     if source_faults:
         for case in range(18):

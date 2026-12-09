@@ -90,7 +90,7 @@ inline bool write_ppm(const std::filesystem::path &path, const std::vector<std::
     return ok;
 }
 // Call on the SDL/render owner only, after EE join and queue drain and BEFORE
-// graphics teardown. display_frame reads this source synchronously.
+// graphics teardown. The supplied reader reads this source synchronously.
 template<class ReadFrame>
 bool capture(const std::string &utf8, ReadFrame read_frame, std::string &error,
              std::uint32_t &width, std::uint32_t &height) {
@@ -98,7 +98,7 @@ bool capture(const std::string &utf8, ReadFrame read_frame, std::string &error,
     if (!path_for(utf8, path, error)) return false;
     std::vector<std::uint32_t> pixels;
     width = height = 0;
-    if (!read_frame(pixels, width, height)) { error = "native display_frame GPU readback failed (no image written)"; return false; }
+    if (!read_frame(pixels, width, height)) { error = "native display GPU readback failed (no image written)"; return false; }
     return write_ppm(path, pixels, width, height, error);
 }
 } // namespace native_snapshot

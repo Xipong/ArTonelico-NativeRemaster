@@ -1,30 +1,21 @@
 name: Mixed-scene output comparison
 
-# A separate evidence run for PR 326. Manual runs can select any accessible
-# baseline; ordinary PRs do not pay for this paired benchmark.
 on:
-  pull_request:
-    paths:
-      - 'upstream/runtime/**'
-      - 'tests/rendering/presentation/**'
-      - '.github/workflows/visual-tail-comparison.yml'
   workflow_dispatch:
     inputs:
       baseline:
         description: Exact baseline revision
         required: true
-        default: '7bd9fc776f3625e12fb7198185d96478e78de2c7'
 
 permissions:
   contents: read
 
 concurrency:
-  group: visual-tail-${{ github.event.pull_request.number || github.ref }}
+  group: visual-tail-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
   compare:
-    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.number == 326
     runs-on: ubuntu-26.04
     timeout-minutes: 40
     env:
@@ -32,7 +23,6 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
         with:
@@ -41,7 +31,7 @@ jobs:
       - uses: ./.github/actions/native-vulkan
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: ${{ inputs.baseline || '7bd9fc776f3625e12fb7198185d96478e78de2c7' }}
+          ref: ${{ inputs.baseline }}
           path: comparison-baseline
           persist-credentials: false
       - name: Build baseline with the same pinned tools

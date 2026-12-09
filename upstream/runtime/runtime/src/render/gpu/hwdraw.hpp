@@ -16,6 +16,7 @@
 #include <type_traits>
 #include <vector>
 #include "at1/visual_scene.hpp"
+#include "visual_publication.hpp"
 #include "at1_hud_source.hpp"
 #include "at1_native_capture.hpp"
 #include "at1_scene_source.hpp"
@@ -24,11 +25,12 @@
 
 namespace at1::native_ui { struct Canvas; }
 namespace at1::effect_author { struct Group; }
-namespace at1::hd { struct Image; }
+namespace at1::image { struct Data; }
 #include "at1_dialogue_scene.hpp"
 namespace at1::native_ui { struct CanvasTarget; }
 
 namespace ps2::renderer::gpu::hw {
+using ::ps2::renderer::gpu::VisualPublication;
 namespace native_image { struct Texture; }
 struct Context {
     At1VkDevice device;
@@ -37,7 +39,6 @@ struct Context {
     void (*drain_pending_submit)() = nullptr; // synchronous callers have no worker to drain
     bool discrete_adapter = false;
 };
-bool try_motion_allocation(const std::function<bool()> &allocate);
 
 inline constexpr unsigned kWorldUniformBytes = 224;
 inline constexpr unsigned kScenePortraitLimit = at1::hud_source::capacity / 2;
@@ -77,7 +78,7 @@ struct SceneSurfaceBinding {
 // and sampling policy, and the renderer binds the resident sampled image.
 struct SceneReplacement {
     using Buffer = std::shared_ptr<std::remove_pointer_t<At1VkBuffer>>;
-    std::shared_ptr<const ::at1::hd::Image> image;
+    std::shared_ptr<const ::at1::image::Data> image;
     // Width, height, source origin and extent, and format/sampling.
     std::array<std::uint32_t,7> descriptor{};
     bool operator==(const SceneReplacement &) const = default;
@@ -202,9 +203,9 @@ struct SceneCanvas {
     std::uint32_t physical_w{},physical_h{};
 };
 SceneCanvas scene_canvas(const at1::native_ui::CanvasTarget &target, const at1::native_ui::Canvas &canvas,
-                         std::uint32_t param_offset, At1VkBuffer ink_atlas=nullptr);
+                         std::uint32_t param_offset);
 SceneCanvas scene_canvas(const at1::native_ui::CanvasTarget &target, const at1::native_ui::Canvas &canvas,
-                         std::uint32_t param_offset, const ScenePartyPart *party, At1VkBuffer ink_atlas=nullptr);
+                         std::uint32_t param_offset, const ScenePartyPart *party);
 void scene_party_finish(const ScenePartyTicket &ticket, unsigned count);
 void scene_finish_hud(const at1::hud_source::FrameRoster &, bool wide);
 // Begin/end follow the complete authenticated AOT draw. Canonical commands
@@ -353,25 +354,9 @@ std::uint64_t scene_encounter_field(std::uint64_t color_resource);
 SceneAttachment scene_attachment_for_color(std::uint64_t color_resource);
 bool authored_scene_init(At1VkDevice device);
 void authored_scene_device_reset();
-bool append_authored_scene(const SceneAttachment &target,const ::at1::effect_author::Group &group);
 bool append_authored_scene(const SceneAttachment &target,std::shared_ptr<const ::at1::effect_author::Group> group,
                            std::uint64_t source,std::uint64_t ticket);
 ::at1::vulkan_scene::EffectRenderer &visual_effect_renderer() noexcept;
-struct VisualPublication {
-    std::uint64_t picture{}, layout{}, continuity{};
-    ::at1::vulkan_scene::VisualTarget::Lease target;
-    // Null only for an ordered physical color receipt with current pixels.
-    // Its target owns the exact sealed generation; no motion may be sampled.
-    ::at1::vulkan_scene::VisualScene::Lease scene;
-    bool source_pixels_current{};
-    std::optional<std::int64_t> fixed_sample_ns;
-    std::uint64_t source_content{}; // exact fingerprint captured by the physical recorder
-    ::at1::vulkan_scene::VisualTarget::Lease source_recording;
-    bool source_pixels_sample_invariant{};
-    bool can_present_source() const noexcept {
-        return source_pixels_current && (!scene || fixed_sample_ns || source_pixels_sample_invariant);
-    }
-};
 // Visual evaluation is always active. Reset only at an owner/device boundary.
 void scene_visual_reset() noexcept;
 void scene_visual_audit(std::uint64_t picture) noexcept;
@@ -399,7 +384,6 @@ bool scene_has_logical_prefix(std::uint32_t upto=~0u) noexcept;
 // True only if this prepared source update encoded resource work. CPU-only
 // scene publication requires no GPU submission. Query before scene_submitted.
 bool scene_encoded_work() noexcept;
-std::size_t pending_world_draws();
 bool scene_before(std::uint32_t command);
 // Borrow mutable native party parameters only during synchronous preparation.
 void scene_prepare(std::span<ScenePartyParam> params={});

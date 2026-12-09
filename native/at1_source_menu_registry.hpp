@@ -10,6 +10,19 @@
 namespace at1::source_ui {
 using ps2::at1_desktop_pointer::Owner;
 struct NativeMenuStage { std::uint32_t initialize, update; };
+template<class ReadWord>
+bool title_object(unsigned object,ReadWord word) {
+    constexpr std::array<unsigned,4> callbacks{0x2d333c,0x2d3448,0,0x2d3504};
+    constexpr NativeMenuStage stages[]={{0x2d379c,0x2d37f4},{0x2d3834,0x2d3868},
+                                        {0x2d3940,0x2d395c},{0x2d3a00,0x2d3bec}};
+    if (word(object+8)!=object || word(object+28)!=callbacks.size() ||
+        word(object+1032)!=1) return false;
+    for (unsigned i=0;i<callbacks.size();++i)
+        if (word(object+12+4*i)!=callbacks[i] || word(object+32+4*i)!=stages[i].initialize ||
+            word(object+432+4*i)!=stages[i].update) return false;
+    return true;
+}
+
 struct NativeMenuDraw {
     std::uint32_t complete_pc;
     unsigned reference_register, stack_bytes, saved_return;

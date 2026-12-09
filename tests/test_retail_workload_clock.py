@@ -9,29 +9,33 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tools/retail_workload'))
-from overlay import GPU, WORKER, install, transform
+from overlay import GPU, WORKER, gpu_owners, install, transform, window_owners
+from gpu_overlay import DISPLAY, transform_display
 
 
 @unittest.skipUnless(shutil.which('c++') and sys.platform == 'linux', 'requires a native C++20 compiler')
 class RetailClockTest(unittest.TestCase):
     def test_visual_clock_consumes_the_same_post_acquire_instant(self):
-        source = (ROOT / GPU).read_text()
+        owners = {path: (ROOT / path).read_text() for path in gpu_owners(ROOT)}
+        presentation = DISPLAY / 'presentation.cpp'
+        source = owners[presentation]
+        def observed(text):
+            return transform_display(owners | {presentation: text}, False, transform)[presentation]
         saved = 'const auto sample_host=PresentationClock::now();'
         sample = 'const auto sample=visual::clock.sample(sample_host,!exact_time);'
         self.assertIn(saved + '\n    ' + sample, source)
-        self.assertIn(sample.removeprefix('const '), transform('gpu', source, False))
+        self.assertIn(sample.removeprefix('const '), observed(source))
         inline = sample.replace('sample_host', 'PresentationClock::now()')
         historical = source.replace(saved + '\n    ' + sample, inline)
-        self.assertIn(inline.removeprefix('const '), transform('gpu', historical, False))
+        self.assertIn(inline.removeprefix('const '), observed(historical))
         with self.assertRaisesRegex(ValueError, 'Unsupported gpu owner'):
-            transform('gpu', source.replace(saved, 'const auto sample_host=unknown_clock();'), False)
+            observed(source.replace(saved, 'const auto sample_host=unknown_clock();'))
 
     def test_record_and_replay_observes_real_callback_content(self):
         with tempfile.TemporaryDirectory() as tmp:
             tree = Path(tmp)
             # Exercise the installed header location used by both game owners.
-            for path in (WORKER, 'native/at1_sha256.hpp', 'upstream/runtime/host/window.cpp',
-                         'upstream/runtime/runtime/src/render/gpu/gpu.cpp'):
+            for path in (WORKER, 'native/at1_sha256.hpp', *window_owners(ROOT), *gpu_owners(ROOT)):
                 dest = tree / path
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(ROOT / path, dest)

@@ -44,7 +44,7 @@ int main(int argc,char **argv) try {
         auto &draw=owners[i].draw;
         draw.instance=i+1;
         draw.space=WorldSpace::particle;
-        draw.source.billboard={identity[0],identity[1],identity[2]};
+        draw.billboard={identity[0],identity[1],identity[2]};
         draw.particle.camera_transform=identity;
         draw.particle.extent_rotation={8.f,6.f,1.f,0.f};
     }

@@ -597,7 +597,7 @@ submit: {
             draw.geometry=geometry;draw.resource=resource;draw.instance=instance;draw.lifetime=lifetime;
             draw.source.version=scene_source::qmap_version;
             draw.source.kind=rectangle ? scene_source::qmap_rectangle : scene_source::qmap_quad;
-            draw.source.anchor=anchor;draw.source.billboard=billboard;
+            draw.anchor=anchor;draw.billboard=billboard;
             draw.tint=color;draw.fog=fog;draw.prim=prim;
             return draw;
         };
@@ -627,8 +627,8 @@ submit: {
             const bool same_atlas=prior && geometry==prior->geometry && cell==placement->atlas_input;
             if(!same_atlas || color!=prior->tint || fog!=prior->fog || prim!=prior->prim ||
                tex0!=prior->tex0 || image!=prior->image_source || palette!=prior->palette_source ||
-               std::memcmp(anchor.data(),prior->source.anchor.data(),sizeof anchor) ||
-               std::memcmp(billboard.data(),prior->source.billboard.data(),sizeof billboard)) {
+               std::memcmp(anchor.data(),prior->anchor.data(),sizeof anchor) ||
+               std::memcmp(billboard.data(),prior->billboard.data(),sizeof billboard)) {
                 auto draw=make_placement(lifetime);
                 if(same_atlas)draw.atlas_cell=prior->atlas_cell;
                 else if(cell)draw.atlas_cell=atlas_bounds(*geometry,*cell,rectangle);
@@ -1192,8 +1192,8 @@ struct LocalQmapDrawRun {
            draw->image_source!=at1_texture_manager::image_source(texture) ||
            draw->palette_source!=at1_texture_manager::palette_source(texture,tex0) ||
            attachment->atlas_input!=cell ||
-           std::memcmp(draw->source.anchor.data(),ram_access_range(slot+16,sizeof draw->source.anchor),sizeof draw->source.anchor) ||
-           std::memcmp(draw->source.billboard.data(),billboard.data(),sizeof billboard))return {};
+           std::memcmp(draw->anchor.data(),ram_access_range(slot+16,sizeof draw->anchor),sizeof draw->anchor) ||
+           std::memcmp(draw->billboard.data(),billboard.data(),sizeof billboard))return {};
         std::shared_ptr<const scene_source::WorldGeometry> geometry;
         switch(kind) {
         case 0: geometry=world_geometry<0>(data);break;

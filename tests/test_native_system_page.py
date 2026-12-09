@@ -142,6 +142,7 @@ class NativeSystemPageTests(unittest.TestCase):
             self.assertEqual(result['japanese_views'], 6)
             self.assertGreaterEqual(result['japanese_native_canvases'], 6)
             self.assertGreater(result['native_canvases'], 30)
+            self.assertGreater(result['resumed_pc_captions'], 0)
             self.assertTrue(result['original_font_unchanged'])
 
             self.assertFalse(result['game_launched'])
@@ -149,7 +150,7 @@ class NativeSystemPageTests(unittest.TestCase):
                 paths = ('native/at1_system_menu.cpp', 'native/at1_system_menu.hpp', 'native/at1_native_ui.hpp',
                          'native/at1_text_renderer.hpp',
                          'native/at1_battle_numbers_source.hpp', 'native/at1_widescreen.cpp',
-                         'native/at1_pc_settings_model.hpp', 'native/at1_pc_settings_text.hpp',
+                         'native/at1_pc_settings_model.hpp', 'native/at1_pc_settings_text.hpp', 'native/at1_settings_types.hpp',
                          'tests/native_system_page_test.cpp', 'tests/test_native_system_page.py',
                          'tools/instrument_ui_text_units.py', 'tools/game_source_bindings.py')
                 report = {'status': 'passed', 'results': result, 'compile_command': command,

@@ -28,22 +28,6 @@ inline std::size_t find(std::span<const std::uint8_t> ram, std::size_t offset,
     return count;
 }
 
-inline std::size_t find_last(std::span<const std::uint8_t> ram, std::size_t offset,
-                             std::size_t count, std::uint8_t value) {
-    if (ram.empty()) return count;
-    offset %= ram.size();
-    std::size_t done = 0, result = count;
-    while (done < count) {
-        const auto n = std::min(count - done, ram.size() - offset);
-        for (auto i = n; i-- > 0;) {
-            if (ram[offset + i] == value) { result = done + i; break; }
-        }
-        done += n;
-        offset = 0;
-    }
-    return result;
-}
-
 inline int compare(std::span<const std::uint8_t> ram, std::size_t left,
                    std::size_t right, std::size_t count) {
     if (ram.empty()) return 0;
@@ -62,30 +46,6 @@ inline int compare(std::span<const std::uint8_t> ram, std::size_t left,
         right = (right + n) % ram.size();
     }
     return 0;
-}
-
-// Returns haystack_size when absent, or zero for an empty needle. The owning
-// string handler supplies the already-bounded lengths, excluding terminators.
-inline std::size_t find_sequence(std::span<const std::uint8_t> ram,
-                                 std::size_t haystack, std::size_t haystack_size,
-                                 std::size_t needle, std::size_t needle_size) {
-    if (!needle_size) return 0;
-    if (ram.empty() || needle_size > haystack_size) return haystack_size;
-    haystack %= ram.size(); needle %= ram.size();
-    std::size_t position = 0;
-    while (position <= haystack_size - needle_size) {
-        const auto candidates = haystack_size - needle_size - position + 1;
-        const auto skipped = find(ram, haystack, candidates, ram[needle]);
-        if (skipped == candidates) return haystack_size;
-        position += skipped;
-        // Add modulo the RAM extent without overflowing for large spans.
-        const auto step = skipped % ram.size();
-        haystack = haystack >= ram.size() - step ? haystack - (ram.size() - step) : haystack + step;
-        if (!compare(ram, haystack, needle, needle_size)) return position;
-        ++position;
-        haystack = haystack == ram.size() - 1 ? 0 : haystack + 1;
-    }
-    return haystack_size;
 }
 
 inline int compare_strings(std::span<const std::uint8_t> ram, std::size_t left,

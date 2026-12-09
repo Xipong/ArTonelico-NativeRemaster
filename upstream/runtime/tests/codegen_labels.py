@@ -5,9 +5,9 @@ A branch whose delay slot is also a jump target skips that slot with a goto to t
 needs a label. The labels were collected in one pass, so a slot that became a target only later in the pass (a branch further
 down, in the delay slot of another branch, going back to it) did not give that instruction its label, and the C++ compiler
 stopped the build of the whole game with "use of undeclared label". No game data is used: the inputs are made up, one of them
-a relocatable module of the SNR2 kind (the kind of module of Cold Winter's DNAS library).
+a fixed-address code window.
 
-Every generated program must compile; the relocatable fixture also executes through its emitted registry.
+Every generated program must compile; the code-window fixture also executes through its emitted registry.
 A last part feeds random programs to the translator and holds it to the same.
 """
 from pathlib import Path
@@ -28,8 +28,7 @@ args = parser.parse_args()
 compiler = shlex.split(os.environ.get('CXX') or shutil.which('clang++') or '')
 if not compiler:
     raise RuntimeError('Clang C++20 is required to compile generated output')
-from ee_generated_fixture import execute
-BASE = 0x100000
+from ee_generated_fixture import BASE, elf, execute
 
 # --- instruction words
 NOP = 0
@@ -38,29 +37,6 @@ def addiu(reg): return 0x24000001 | reg << 21 | reg << 16
 def beq(rs, rt, off): return 0x10000000 | rs << 21 | rt << 16 | off & 0xFFFF
 def bne(rs, rt, off): return 0x14000000 | rs << 21 | rt << 16 | off & 0xFFFF
 def rel(frm, to): return (to - (frm + 4)) // 4            # branch offset in words
-
-def elf(words):
-    data = bytearray(0x100 + 4 * len(words))
-    data[:7] = b'\x7fELF\x01\x01\x01'
-    struct.pack_into('<HHIIIIIHHHHHH', data, 16, 2, 8, 1, BASE, 52, 0, 0, 52, 32, 1, 40, 0, 0)
-    struct.pack_into('<8I', data, 52, 1, 0x100, BASE, 0, 4 * len(words), 4 * len(words), 5, 4)
-    struct.pack_into(f'<{len(words)}I', data, 0x100, *words)
-    return bytes(data)
-
-def snr2(words, name=b'DNAS.IRX'):
-    """A relocatable module the way scripts read it: 0x40 bytes of header, the code, then the name. The code starts at 0x40."""
-    code = 0x40
-    name_at = code + 4 * len(words)
-    size = name_at + len(name) + 1
-    size = (size + 3) & ~3
-    data = bytearray(size)
-    struct.pack_into('<4s', data, 0, b'SNR2')
-    struct.pack_into('<I', data, 0x14, name_at)     # the name, which the code ends at
-    struct.pack_into('<I', data, 0x18, code)        # the entry point
-    struct.pack_into('<I', data, 0x2C, size)
-    struct.pack_into(f'<{len(words)}I', data, code, *words)
-    data[name_at:name_at + len(name)] = name
-    return bytes(data)
 
 def run(*argv):
     return subprocess.run([str(args.recompiler.resolve()), *map(str, argv)], capture_output=True, text=True)
@@ -97,20 +73,27 @@ with tempfile.TemporaryDirectory(prefix='ps2-labels-test-') as temp:
     work = Path(temp)
     problems = []
 
-    # 1. the made-up module, next to a main program that only returns
-    (work / 'main.elf').write_bytes(elf([JR_RA, NOP]))
-    (work / 'modules').mkdir()
-    (work / 'modules' / 'DNAS.bin').write_bytes(snr2(shape(0x40)))
-    result = run(work / 'main.elf', '--modules', work / 'modules', '--out', work / 'module-out')
+    # 1. The main executable enters a fixed-address overlay with the same branch shape.
+    window = 0x300000
+    (work / 'main.elf').write_bytes(elf([0x08000000 | (window >> 2), NOP]))
+    missing = run(work / 'main.elf', '--overlays', work / 'overlays', '--out', work / 'missing-out')
+    assert missing.returncode != 0 and not (work / 'missing-out').exists()
+    (work / 'overlays').mkdir()
+    words = shape(window)
+    (work / 'overlays' / '00300000_branch.bin').write_bytes(struct.pack(f'<{len(words)}I', *words).ljust(0x400, b'\0'))
+    result = run(work / 'main.elf', '--overlays', work / 'overlays', '--out', work / 'module-out')
     assert result.returncode == 0, result.stderr
     execute(work/'module-out', r'''
 namespace ps2 {bool preempt(Cpu &){return false;}}
 int main(){
  register_generated_code();assert(fixture::modules.size()==1);
  const auto &module=fixture::modules.front();
- fixture::units.assign(module.units,module.units+module.count);
+ assert(module.fixed_base==0x300000);
+ for(unsigned i=0;i<module.count;++i){
+    auto unit=module.units[i];unit.base+=module.fixed_base;fixture::units.push_back(unit);
+ }
  ps2::Cpu c{};c.budget=100;c.r[31].w[0]=0x200000;
- assert(fixture::invoke(c,0x40)&&c.pc==0x200000&&c.r[9].w[0]==1);
+ assert(fixture::invoke(c,0x100000)&&c.pc==0x200000&&c.r[9].w[0]==1);
 }
 ''')
     problems += [f'module: clang++: {e.split("error:")[-1].strip()}' for e in compile_check(work / 'module-out')]

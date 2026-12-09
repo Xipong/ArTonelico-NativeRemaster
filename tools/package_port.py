@@ -13,7 +13,7 @@ from __future__ import annotations
 import argparse
 import ast
 import configparser
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 import errno
 from functools import cache
 import hashlib
@@ -33,34 +33,24 @@ import zipfile
 
 PROJECT = Path(__file__).resolve().parents[1]
 
-def native_source_tools():
-    """Use the same source inventory for direct and absolute-path imports."""
-    script = Path(__file__).with_name('native_sources.py')
-    if not script.is_file() or script.is_symlink():
-        raise ValueError('native source mapping helper missing/symlink')
-    spec = importlib.util.spec_from_file_location('_at1_native_sources', script)
+
+@cache
+def build_helper():
+    spec = importlib.util.spec_from_file_location('_at1_export_builder', Path(__file__).with_name('build_windows.py'))
     helper = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(helper)
     return helper
 
 
-_NATIVE_SOURCES = native_source_tools()
+_NATIVE_SOURCES = build_helper()._NATIVE_SOURCES
 
 RUNTIME_FILES = ('ArTonelico.exe', 'SDL2.dll', 'libc++.dll', 'libunwind.dll', 'libwinpthread-1.dll')
 RENDERER_HEADER = 'upstream/runtime/engine/vulkan/include/at1/vulkan.h'
 RENDERER_DECLARATION_LICENSES = ('licenses/renderer/LICENSE.MIT', 'licenses/renderer/LICENSE.BSD-3-Clause')
-EMBEDDED_PLAYER_ENTRY = {'format': 'at1-embedded-windows-v1', 'public': 'ArTonelico.exe'}
+EMBEDDED_PLAYER_ENTRY = build_helper().EMBEDDED_PLAYER_ENTRY
+EMBEDDED_ENTRY_SOURCES = frozenset(build_helper().EMBEDDED_ENTRY_SOURCES)
 ASSET_INPUT = 'runtime/src/render/at1_asset_input.hpp'
-ASSET_INPUT_SOURCE = 'upstream/runtime/' + ASSET_INPUT
-# The last standalone DDS reader before the AT1DDS01 range reader.
-LOOSE_DDS_READER_SHA256 = '4eba5820aa0455eecfdbc277044f5534fcf51825681a47db4e3fc4e3b3a7bba6'
-EMBEDDED_ENTRY_SOURCES = {
-    'native/port_launcher.cpp', 'native/at1_battle_text.hpp',
-    'native/at1_player_settings.hpp', 'native/at1_resource_selection.hpp', 'native/at1_utf8.hpp', 'native/at1_named_text.hpp',
-    ASSET_INPUT_SOURCE,
-    'upstream/runtime/runtime/src/render/gpu/at1_dds.hpp', 'upstream/runtime/runtime/src/render/gpu/at1_dds_file.hpp',
-}
-CURSOR_FILES = tuple('assets/cursors/at1-crystal-' + str(size) + '.rgba' for size in (32, 48, 64))
+CURSOR_FILES = build_helper().CURSOR_FILES
 COMPONENT_LAYOUT = 'disc.at1layout'
 COMPONENT_FORMAT = 'at1-native-component-data-v1'
 COMPONENT_BUILDER = 'tools/build_component_data.py'
@@ -72,11 +62,7 @@ RPK_NATIVE = 'at1_installed_rpk.hpp'
 RPK_READER = 'native/' + RPK_NATIVE
 # Offline importer closure, not a list of runtime data formats.
 COMPONENT_TOOLS = (COMPONENT_BUILDER, 'tools/asset_filesystem.py', 'tools/at1_iso_root.py', STREAM_TOOL, RPK_TOOL)
-SPLIT_NATIVE_FILES = (STREAM_NATIVE, RPK_NATIVE)
-COMPONENT_MAX_ROWS = 4096
 COMPONENT_MAX_LOGICAL = 16 << 30
-COMPONENT_MAX_INDEX = 1 << 20
-COMPONENT_MAX_MANIFEST = 2 << 20
 COMPONENT_LAUNCHER_MAGIC = 'AT1LAY01'
 COMPONENT_BOOT_FILES = ['boot.elf', COMPONENT_LAYOUT]
 RETIRED_DISC_SUFFIXES = {'.iso', '.at1pak', '.pak'}
@@ -84,7 +70,8 @@ RETIRED_DISC_SUFFIXES = {'.iso', '.at1pak', '.pak'}
 READER_FILES = ('docs/player/README.md', 'docs/player/steam-deck.md', 'docs/build/portable-package.md', 'config/launcher-defaults.ini',
                 'docs/player/native-resource-selection.md', 'config/resource-pack.example.at1pack')
 def source_filenames(mapping, *, excluding=()):
-    return tuple(Path(name).name for name in mapping if Path(name).name not in excluding)
+    return tuple(Path(name).relative_to('native').as_posix()
+                 for name in mapping if Path(name).name not in excluding)
 
 
 TEXT_NATIVE_FILES = source_filenames(_NATIVE_SOURCES.TEXT_NATIVE_SOURCES)
@@ -106,7 +93,6 @@ NATIVE_LABEL_MAGIC = b'AT1LBL3\0'
 NATIVE_LABEL_BOUNDS = (84, 512 << 10)
 NATIVE_LABEL_PROVENANCE = 'at1-native-label-package-v3'
 BATTLE_NATIVE_FILES = source_filenames(_NATIVE_SOURCES.BATTLE_NATIVE_SOURCES)
-COMPONENT_NATIVE_FILES = source_filenames(_NATIVE_SOURCES.GAME_DATA_NATIVE_SOURCES, excluding=SPLIT_NATIVE_FILES)
 COMPONENT_CONSUMERS = ('CMakeLists.txt', 'host/game_data_boot.hpp', 'runtime/src/disc.cpp', 'runtime/include/ps2/disc.hpp')
 SLICE_NATIVE_FILES = source_filenames(_NATIVE_SOURCES.SLICE_NATIVE_SOURCES)
 SLICE_TOOLS = ('tools/instrument_display_units.py', 'tools/instrument_hip_texture_units.py', 'tools/instrument_native_capture_units.py', 'tools/instrument_resource_units.py', 'tools/instrument_event_waits.py', 'tools/instrument_room_objects.py', 'tools/instrument_room_geometry.py', 'tools/instrument_room_tick.py', 'tools/instrument_field_movement.py', 'tools/instrument_audio_units.py', 'tools/instrument_card_units.py', 'tools/instrument_controller_units.py', 'tools/instrument_effect_asset_units.py', 'tools/instrument_glyph_cache_units.py', 'tools/build_native_resources.py',
@@ -135,39 +121,33 @@ def resource_producer_tool(receipt):
 
 
 ADX_SOURCES = _NATIVE_SOURCES.ADX_SOURCES
-SLICE_RECEIPTS = {'resource': 'at1-resource-instrumentation.json', 'audio': 'at1-audio-instrumentation.json'}
+SLICE_RECEIPTS = build_helper().SLICE_RECEIPTS
 @cache
 def resource_hook_pcs() -> frozenset[str]:
-    return frozenset(build_helper().authored_instrumenter('resource').RESOURCE_HOOKS)
+    return frozenset(build_helper().load_native_transform('resource').RESOURCE_HOOKS)
 
 
 @cache
 def audio_hook_pcs() -> frozenset[str]:
     """Resolve the admitted audio owners and resumable ADX decoders."""
-    producer = build_helper().authored_instrumenter('audio')
+    producer = build_helper().load_native_transform('audio')
     pcs = {*producer.HOOKS, *producer.MONO_HOOKS,
            *(spec[0] for spec in producer.ADX_PAIRS.values())}
     pcs.update(begin for spans in producer.SEQUENCE_SPANS.values()
-               for begin, _, owner, _, _ in spans if owner)
+               for begin, _, owner, _ in spans if owner)
     return frozenset(f'{pc:08X}' for pc in pcs)
 
 
 RESOURCE_ELF_SHA = '2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15'
-RESOURCE_BLOB = {'size': 159008, 'sha256': 'b743513dafc1b53a23cd0bc374d7ff2d274bd7a60b595c70ac8589c5878d0071'}
 TEXTURE_LOCALE_MANIFEST = 'localization/ru-opening/texture-localization.json'
 TEXTURE_LOCALE_BANK = 'localization/ru-opening/textures/locale.at1dds'
 HD_NATIVE_SOURCES = _NATIVE_SOURCES.HD_NATIVE_SOURCES
-HD_SAMPLING_SOURCE = _NATIVE_SOURCES.HD_SAMPLING_SOURCE
 # Match the runtime readers' bounds. Package semantics/source bytes are checked
 # by the compiler/runtime, not reinterpreted or blessed by this ZIP writer.
 RU_PACKAGES = (
     ('ru_opening_package', 'localization/ru-opening/opening.at1ru', b'AT1RU04\0', 64 << 20),
     ('ru_ui_package', 'localization/ru-opening/basic-ui.at1ui', b'AT1UI01\0', 32 << 20),
 )
-# Windows 10/11 components, not an arbitrary '*.dll' exemption. API sets are OS contracts.
-SYSTEM_DLLS = set(('advapi32 bcrypt bcryptprimitives combase comdlg32 d3d11 d3d12 d3dcompiler_47 dxgi gdi32 '
-                   'imm32 kernel32 msvcrt ntdll ole32 oleaut32 opengl32 rpcrt4 setupapi shell32 user32 userenv '
-                   'version winmm ws2_32').split())
 RU_OPENING_EDITS = 'localization/ru-opening/opening.at1text'
 RU_OPENING_EDITS_LIMIT = 4 << 20
 RU_OPENING_EDITS_DOC = 'localization/EDITABLE_DIALOGUE.md'
@@ -239,16 +219,8 @@ def contained(root: Path, name: str) -> Path:
     return path
 
 
-def digest(path: Path) -> str:
-    h = hashlib.sha256()
-    with path.open('rb') as stream:
-        for chunk in iter(lambda: stream.read(4 << 20), b''):
-            h.update(chunk)
-    return h.hexdigest()
-
-
-def binding(path: Path) -> dict:
-    return {'size': path.stat().st_size, 'sha256': digest(path)}
+digest = build_helper().digest
+binding = build_helper().file_binding
 
 
 def check_binding(path: Path, expected: dict, label: str):
@@ -275,21 +247,6 @@ def decode_json(data, label):
 
 def load_json(path: Path):
     return decode_json(path.read_text(encoding='utf-8'), path)
-
-
-def git(root: Path, *args: str) -> bytes:
-    return subprocess.check_output(['git', '-C', str(root), *args], stderr=subprocess.PIPE)
-
-
-def source_identity(root: Path, binding_path: Path | None, project: Path) -> dict:
-    return build_helper().source_identity(root, binding_path)
-
-
-def build_helper():
-    spec = importlib.util.spec_from_file_location('_at1_export_builder', Path(__file__).with_name('build_windows.py'))
-    helper = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(helper)
-    return helper
 
 
 def verified_source_files(identity: dict) -> dict:
@@ -322,89 +279,6 @@ def verified_source_files(identity: dict) -> dict:
     if hashlib.sha256(encoded).hexdigest() != identity['manifest_sha256']:
         fail('complete source-tree identity manifest mismatch')
     return files
-
-
-def pe_imports(path: Path) -> dict:
-    """Strict PE32+ import and delay-import reader; does not load any executable."""
-    def image_imports(stream):
-        extent = os.fstat(stream.fileno()).st_size
-
-        def read(offset, size):
-            if offset + size > extent:
-                fail('PE range outside file')
-            stream.seek(offset)
-            data = stream.read(size)
-            if len(data) != size:
-                fail('short PE read')
-            return data
-
-        dos = read(0, 64)
-        if dos[:2] != b'MZ':
-            fail('not a PE image')
-        pe = struct.unpack_from('<I', dos, 0x3c)[0]
-        header = read(pe, 24)
-        if header[:4] != b'PE\0\0':
-            fail('invalid PE signature')
-        machine, count = struct.unpack_from('<HH', header, 4)
-        optsize = struct.unpack_from('<H', header, 20)[0]
-        if machine != 0x8664 or optsize < 240 or count > 96:
-            fail('expected x64 PE32+ image')
-        optional = read(pe + 24, optsize)
-        if struct.unpack_from('<H', optional)[0] != 0x20b:
-            fail('expected x64 PE32+ image')
-        table = read(pe + 24 + optsize, 40 * count)
-        sections = []
-        for i in range(count):
-            _, rva, size, raw = struct.unpack_from('<4I', table, 40 * i + 8)
-            if raw + size > extent:
-                fail('PE section outside file')
-            sections.append((rva, size, raw))
-
-        def at(rva, size):
-            for start, length, raw in sections:
-                if start <= rva and rva + size <= start + length:
-                    return raw + rva - start
-            fail('unmapped PE RVA')
-
-        def name(rva):
-            start = at(rva, 1)
-            data = read(start, min(256, extent - start))
-            end = data.find(b'\0')
-            if end < 0:
-                fail('unterminated PE import name')
-            value = data[:end].decode('ascii').lower()
-            if not re.fullmatch(r'[a-z0-9_.+\-]+\.dll', value):
-                fail('invalid PE import name')
-            at(rva, end + 1)
-            return value
-
-        result = {}
-        for kind, index, width in [('imports', 1, 20), ('delay_imports', 13, 32)]:
-            rva, size = struct.unpack_from('<II', optional, 112 + 8 * index)
-            names = set()
-            if bool(rva) != bool(size):
-                fail('invalid PE directory')
-            if rva:
-                if size > 1 << 20:
-                    fail('oversized PE import directory')
-                directory = read(at(rva, size), size)
-                for offset in range(0, size - width + 1, width):
-                    fields = struct.unpack_from('<' + 'I' * (width // 4), directory, offset)
-                    if not any(fields):
-                        break
-                    if kind == 'delay_imports' and fields[0] != 1:
-                        fail('unsupported non-RVA delay imports')
-                    names.add(name(fields[3] if kind == 'imports' else fields[1]))
-                else:
-                    fail('unterminated PE import directory')
-            result[kind] = sorted(names)
-        return result
-
-    try:
-        with path.open('rb') as stream:
-            return image_imports(stream)
-    except (struct.error, UnicodeError, ValueError) as error:
-        raise ValueError('PE dependency inventory failed for ' + path.name + ': ' + str(error)) from error
 
 
 class Payload:
@@ -507,7 +381,7 @@ def add_runtime_payload(payload: Payload, root: Path, receipt: dict, runtime_fil
     if set(values) != set(runtime_files).union(staged_fonts):
         fail('required payload inventory mismatch: ' + str(root))
     # Fonts ship from their canonical project sources. Check their staged build
-    # copies independently. Runtime binaries/cursors ship from the build itself.
+    # copies independently. Runtime binaries ship from the build itself.
     for name in staged_fonts:
         check_binding(contained(root, name), values[name], name)
     for name in runtime_files:
@@ -645,23 +519,10 @@ package_native_sources = _NATIVE_SOURCES.package_native_sources
 
 
 def validate_native_sources(args, bound: dict) -> dict:
-    build_helper().ui_layout_tools().check_generated(args.project, args.runtime_source)
-    result = {}
+    builder = build_helper()
     cmake = contained(args.runtime_source, 'CMakeLists.txt').read_text()
     mappings = package_native_sources()
-    direct = (*_NATIVE_SOURCES.DIRECT_NATIVE_SOURCES, *(p for p, path in mappings.items() if p == path))
-    for public, staged in mappings.items():
-        if public == staged:
-            continue
-        canonical = digest(contained(args.project, public))
-        if digest(contained(args.runtime_source, staged)) != canonical:
-            fail('canonical native/runtime source mismatch: ' + staged)
-        if bound.get(staged) != canonical:
-            fail('canonical native source missing from runtime binding: ' + staged)
-        result[public] = canonical
-    for public in direct:
-        result[public] = digest(_NATIVE_SOURCES.source_file(args.project, public))
-    builder = build_helper()
+    result = builder.bind_native_sources(args.project, args.runtime_source, mappings)
     for name in (*(staged for public, staged in mappings.items() if public != staged),
                  *ADX_SOURCES, *builder.FMV_PRODUCER_HEADERS, *_NATIVE_SOURCES.SCENE_CAMERA_HEADERS):
         source = contained(args.runtime_source, name)
@@ -672,10 +533,8 @@ def validate_native_sources(args, bound: dict) -> dict:
     for name in COMPONENT_CONSUMERS:
         if digest(contained(args.runtime_source, name)) != bound.get(name):
             fail('native component game-data consumer absent from runtime binding: ' + name)
-    builder.resource_profile(args.project).validate_manifest(args.project)
     builder.texture_label_source_files(args.project)
-    source_tools = SLICE_TOOLS
-    for name in ('tools/native_sources.py', *source_tools, *COMPONENT_TOOLS,
+    for name in ('tools/native_sources.py', *SLICE_TOOLS, *COMPONENT_TOOLS,
                  *('tools/instrument_' + mode + '_units.py' for mode, _ in builder.NATIVE_TRANSFORMS)):
         contained(args.project, name)
     for name in screen_source_paths(args.project):
@@ -717,11 +576,6 @@ def system_hook_sources(hooks: dict, record: dict, canonical: dict, bound: dict)
     if not isinstance(hooks, dict) or not isinstance(record, dict):
         fail('System UI producer metadata must be an object')
     modules, staged = record.get('module_sources', {}), hooks.get('staged_module_sources', {})
-    owned = ('system_widgets' in record
-             or any((isinstance(modules, dict) and 'native/' + n in modules)
-                    or (isinstance(staged, dict) and runtime_native_path(n) in staged) for n in SYSTEM_NATIVE_FILES))
-    if not owned:
-        return {}
     expected = {}
     for name in SYSTEM_NATIVE_FILES:
         value = canonical.get('native/' + name)
@@ -881,21 +735,9 @@ def add_notices(payload: Payload, args):
 
 def inventory_dependencies(payload: Payload) -> dict:
     images = {name: path for name, path in payload.files.items() if Path(name).suffix.lower() in {'.exe', '.dll'}}
-    roots = {name.casefold(): name for name in images if '/' not in name}
-    result = {}
-    for name, path in images.items():
-        info = pe_imports(path)
-        resolutions = {}
-        for kind, deps in info.items():
-            for dep in deps:
-                if dep in roots:
-                    resolution = roots[dep]
-                elif dep.removesuffix('.dll') in SYSTEM_DLLS or dep.startswith(('api-ms-win-', 'ext-ms-win-')):
-                    resolution = 'Windows 10/11 system component'
-                else:
-                    fail('unbundled runtime dependency: ' + name + ' -> ' + dep)
-                resolutions[kind + ':' + dep] = resolution
-        result[name] = {**info, 'resolutions': resolutions}
+    tool = build_helper().load_tool(Path(__file__).with_name('windows_toolchain.py'))
+    result = {name: {**info, 'resolutions': resolutions}
+              for name, info, resolutions in tool.dependency_records(images)}
     result['dynamic_loads'] = {'vulkan': 'Vulkan 1.3+ loader; ash/gpu-allocator linked in the native renderer',
                                'live_compilers': 'EE/VU live compilation disabled at game startup',
                                'limits': 'PE closure is not a GPU/audio/gameplay/Proton acceptance test'}
@@ -912,8 +754,8 @@ def require_component_data_input(root: Path):
     contained(root, COMPONENT_LAYOUT)
 
 
-def validate_component_data_dir(root: Path, project: Path, generated) -> dict:
-    """Delegate format admission to the exact importer included in this source."""
+def component_tools(project: Path):
+    """Load the selected importer and resolve all of its dependencies from the same project."""
     previous = {}
 
     def load(name, relative):
@@ -931,14 +773,23 @@ def validate_component_data_dir(root: Path, project: Path, generated) -> dict:
         # not the exporter's own tools/ or an ambient module of the same name.
         for path in COMPONENT_TOOLS[1:]:
             load(Path(path).stem, path)
-        return load('_at1_package_game_data_validator', COMPONENT_BUILDER).validate_component_data_dir(
-            root, generated=generated)
+        return load('_at1_package_game_data_validator', COMPONENT_BUILDER)
     finally:
         for name, old in previous.items():
             if old is None:
                 sys.modules.pop(name, None)
             else:
                 sys.modules[name] = old
+
+
+def validate_component_data_dir(root: Path, project: Path) -> dict:
+    return component_tools(project).validate_component_data_dir(root)
+
+
+@cache
+def component_verifier():
+    """Only trusted local tooling may interpret an archive."""
+    return component_tools(PROJECT)
 
 
 def valid_positive_binding(value):
@@ -950,30 +801,6 @@ def valid_positive_binding(value):
 def component_launcher_record(record):
     return (isinstance(record, dict) and record.get('magic') == COMPONENT_LAUNCHER_MAGIC
             and record.get('requires') == COMPONENT_BOOT_FILES)
-
-
-def _installed_format_helper(path):
-    # Use the verifier's own pinned format parser, never execute bundled code.
-    name = Path(path).stem
-    spec = importlib.util.spec_from_file_location('_at1_package_' + name, Path(__file__).with_name(name + '.py'))
-    if spec is None or spec.loader is None:
-        fail('missing installed component format parser: ' + path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-def installed_stream_helper():
-    return _installed_format_helper(STREAM_TOOL)
-
-
-def installed_rpk_helper():
-    return _installed_format_helper(RPK_TOOL)
-
-
-def component_disc_identity():
-    disc = _installed_format_helper('tools/at1_iso_root.py')
-    return disc.ISO_BYTES, disc.ISO_SHA256, disc.SOURCE_INDEX_SHA256
 
 
 LOOSE_PREFIX = 'game-data/assets/loose-resources/'
@@ -991,15 +818,14 @@ def loose_inventory(files):
 
 
 def add_component_data(payload: Payload, provenance: dict, root: Path, project: Path, elf_sha256: str):
-    generated = {}
-    record = validate_component_data_dir(root, project, generated)
-    streams, rpk = installed_stream_helper(), installed_rpk_helper()
+    record = validate_component_data_dir(root, project)
+    verifier = component_verifier()
     logical = record.get('logical_bytes')
     rows = record.get('files')
     if (type(record.get('schema')) is not int or record['schema'] != 2
             or type(logical) is not int or logical <= 0 or logical % 2048
             or not isinstance(rows, list)
-            or not (3 <= len(rows) <= COMPONENT_MAX_ROWS + 2 + streams.COUNT + rpk.COUNT)):
+            or not (3 <= len(rows) <= verifier.MAX_ROWS + 2 + verifier.streams.COUNT + verifier.rpk.COUNT)):
         fail('invalid game-data producer inventory')
     sources = {}
     for row in rows:
@@ -1019,12 +845,7 @@ def add_component_data(payload: Payload, provenance: dict, root: Path, project: 
         if PurePosixPath(name).suffix.casefold() in RETIRED_DISC_SUFFIXES:
             fail('retired PAK/ISO game-data payload: ' + name)
         target = 'game-data/' + name
-        if name in generated:
-            payload.add(target, generated[name])
-            if payload.inventory[target] != sources[name]:
-                fail('generated game-data file differs from producer inventory: ' + name)
-        else:
-            payload.add(target, contained(root, name), verified_binding=sources[name])
+        payload.add(target, contained(root, name), verified_binding=sources[name])
     provenance['game_data'] = {'format': COMPONENT_FORMAT, 'logical_bytes': logical,
         'files': {'game-data/' + name: row for name, row in sources.items()},
         'producer_sources': {name: binding(contained(project, name))
@@ -1115,8 +936,7 @@ def stream_texture_member(row, source, bank_hash, output=None):
     chunk = header
     while chunk:
         digest.update(chunk)
-        if bank_hash is not None:
-            bank_hash.update(chunk)
+        bank_hash.update(chunk)
         if output is not None:
             output.write(chunk)
         remaining -= len(chunk)
@@ -1194,7 +1014,7 @@ def prepare(args, archive=None):
             fail('--game-data is native PLAYER-only')
         require_component_data_input(game_data)
     payload = Payload(archive)
-    runtime = source_identity(args.runtime_source, args.runtime_binding, args.project)
+    runtime = build_helper().source_identity(args.runtime_source, args.runtime_binding)
     native_receipt = contained(args.runtime_build, 'build-receipt.json') if args.player else None
     native = load_json(native_receipt) if args.player else {}
     if args.player and native.get('build_profile') != 'at1-native-pc-v1':
@@ -1209,29 +1029,25 @@ def prepare(args, archive=None):
         fail('complete native producer/source inventory mismatch')
     provenance: dict = {'build_profile': 'at1-native-pc-v1', 'runtime_source': runtime, 'producer_receipts': {},
                   'canonical_native_sources': canonical_sources}
-    if not args.player and ('native/' + COMPONENT_NATIVE_FILES[0] in canonical_sources
-                            or (args.project / COMPONENT_BUILDER).is_file()):
+    if not args.player:
         provenance['component_data_tools'] = {name: binding(contained(args.project, name)) for name in COMPONENT_TOOLS}
-    if not args.player and (args.project/'tools/instrument_ui_text_units.py').exists():
         builder = build_helper()
         provenance['ui_source_profile'] = {
             'profile': builder.ui_source_profile(args.project),
             'sources': {name: binding(contained(args.project,name)) for name in
                         (builder.UI_PROFILE_SOURCE,builder.UI_PROFILE_VALIDATOR)}}
-    if any('native/'+n in canonical_sources for n in SLICE_NATIVE_FILES):
-        provenance['resource_manifest'] = build_helper().resource_manifest_binding(args.project)
-        selected = ('config/native-resource-package.json',) if (args.project/'config/native-resource-package.json').exists() else ()
-        tool_paths = slice_tool_inventory(build_helper().resource_profile(), provenance['resource_manifest']['package'], selected)
-        provenance['native_slice_tools'] = {n: binding(contained(args.project, n)) for n in sorted(tool_paths)}
-    if any('native/' + n in canonical_sources for n in TEXTURE_LABEL_NATIVE_FILES
-           if n not in build_helper().HOST_SUPPORT_HEADERS):
-        provenance['texture_label_source_files'] = build_helper().texture_label_source_files(args.project)
+    provenance['resource_manifest'] = build_helper().resource_manifest_binding(args.project)
+    selected = ('config/native-resource-package.json',) if (args.project/'config/native-resource-package.json').exists() else ()
+    tool_paths = slice_tool_inventory(build_helper().resource_profile(), provenance['resource_manifest']['package'], selected)
+    provenance['native_slice_tools'] = {n: binding(contained(args.project, n)) for n in sorted(tool_paths)}
+    provenance['texture_label_source_files'] = build_helper().texture_label_source_files(args.project)
     if args.player:
         provenance['entrypoint'] = EMBEDDED_PLAYER_ENTRY
         provenance['native_pipeline'] = native_pipeline(args, native, payload)
     cursor_files = CURSOR_FILES if 'host/at1_cursor.hpp' in bound else ()
-    loose_cursors = () if 'cmake/embed-cursors.cmake' in bound else cursor_files
     if cursor_files:
+        if 'cmake/embed-cursors.cmake' not in bound:
+            fail('native cursor source requires the embedded cursor producer')
         provenance['cursor_assets'] = {name: binding(contained(args.project, name)) for name in cursor_files}
         if not args.player:
             for name in (*cursor_files, 'assets/cursors/at1-crystal.svg'):
@@ -1241,120 +1057,83 @@ def prepare(args, archive=None):
         provenance['runtime_binding'] = binding(args.runtime_binding)
     font_assets = validate_fonts(args.project, payload)
     font_tools = build_helper().font_profile_tools()
-    font_reader_sha = canonical_sources.get(font_tools.READER)
-    if font_reader_sha:
-        provenance['font_assets'] = font_assets
-        if not args.player:
-            payload.file(args.project, font_tools.TOOL)
+    font_reader_sha = canonical_sources[font_tools.READER]
+    provenance['font_assets'] = font_assets
+    if not args.player:
+        payload.file(args.project, font_tools.TOOL)
     validate_defaults(args.project)
     provenance['canonical_launcher_defaults'] = binding(contained(args.project, 'config/launcher-defaults.ini'))
     for name in READER_FILES:
         if name == 'config/launcher-defaults.ini' and args.player and textures is not None:
             payload.add(name, player_defaults(args.project, textures))
-            provenance['personalized_ini_keys'] = ['textures'] if textures is not None else []
+            provenance['personalized_ini_keys'] = ['textures']
         else:
             payload.file(args.project, name)
-    if PC_SETTINGS_TEXT_HEADER in canonical_sources:
-        for name in PC_SETTINGS_TEXT_SAMPLE, PC_SETTINGS_TEXT_GUIDE, 'localization/README.md':
-            payload.file(args.project, name)
+    for name in PC_SETTINGS_TEXT_SAMPLE, PC_SETTINGS_TEXT_GUIDE, 'localization/README.md':
+        payload.file(args.project, name)
     add_notices(payload, args)
     if args.player:
         if native.get('platform') != 'windows-x64' or native.get('runtime_revision') != runtime['revision'] or native.get('runtime_source') != runtime:
             fail('runtime receipt/source mismatch')
         elf_hash = native.get('elf_sha256', '')
-        if not isinstance(elf_hash, str) or not SHA.fullmatch(elf_hash):
-            fail('invalid runtime ELF identity')
-        if args.player and elf_hash != RESOURCE_ELF_SHA:
+        if elf_hash != RESOURCE_ELF_SHA:
             fail('embedded Windows startup requires the exact retail ELF')
-        if font_reader_sha:
-            if native.get('font_assets') != font_assets:
-                fail('font profile producer/canonical asset binding mismatch')
-        add_runtime_payload(payload, args.runtime_build, native, (*RUNTIME_FILES, *loose_cursors),
-                            font_assets if font_reader_sha else ())
+        if native.get('font_assets') != font_assets:
+            fail('font profile producer/canonical asset binding mismatch')
+        add_runtime_payload(payload, args.runtime_build, native, RUNTIME_FILES, font_assets)
         if cursor_files and native.get('cursor_assets') != provenance['cursor_assets']:
             fail('cursor producer/canonical asset binding mismatch')
         # The driver digest records how the binary was built. Editing the build
         # helper later does not change the already-bound source or payload.
-        if 'ui_text_hooks' in native:
-            ui_profile = build_helper().validate_ui_profile_receipt(Path(native.get('generated', '')), native, args.project)
-            if ui_profile != native.get('ui_source_profile'):
-                fail('UI source profile producer binding mismatch')
-            provenance['ui_source_profile'] = ui_profile
-            record = load_json(Path(native['generated']) / 'at1-ui-instrumentation.json')
-            system = system_hook_sources(native['ui_text_hooks'], record, canonical_sources, bound)
-            if not system:
-                fail('native PC profile requires System UI producer ownership')
-            if system:
-                if any(native.get('canonical_native_sources', {}).get('native/' + n) != canonical_sources['native/' + n]
-                       for n in SYSTEM_NATIVE_FILES):
-                    fail('System UI canonical producer source mismatch')
-                provenance['system_menu_hooks'] = {'staged_module_sources': system}
-        labels = build_helper().validate_texture_label_receipt(
-            Path(native.get('generated', '')), args.runtime_source, native, args.project)
-        if labels:
-            provenance['texture_label_hooks'] = labels
-            if CAPTION_RASTERIZER_HEADER in canonical_sources:
-                header = contained(args.project, CAPTION_RASTERIZER_HEADER).read_bytes()
-                source_sha = canonical_sources[CAPTION_RASTERIZER_HEADER]
-                if hashlib.sha256(header).hexdigest() != source_sha:
-                    fail('stb_truetype license source binding mismatch')
-                payload.add(CAPTION_RASTERIZER_NOTICE, caption_rasterizer_notice(header))
-                provenance['caption_rasterizer_notice'] = {
-                    'source_sha256': source_sha, 'file': payload.inventory[CAPTION_RASTERIZER_NOTICE]}
-        if any('native/'+n in canonical_sources for n in SLICE_NATIVE_FILES):
-            spec = importlib.util.spec_from_file_location('_at1_export_builder', Path(__file__).with_name('build_windows.py'))
-            builder = importlib.util.module_from_spec(spec)
-            spec.loader.exec_module(builder)
-            slices = builder.validate_slice_receipts(Path(native.get('generated', '')), args.runtime_source, native, args.project)
-            if not slices or slices!=native.get('native_slices'):
-                fail('native slices producer/generated binding mismatch')
-            if native.get('resource_manifest') != provenance['resource_manifest']:
-                fail('native resource manifest producer binding mismatch')
-            if any(native.get('canonical_native_sources', {}).get('native/'+n)!=canonical_sources['native/'+n]
-                   for n in SLICE_NATIVE_FILES if 'native/'+n in canonical_sources):
-                fail('native slices canonical producer mismatch')
-            provenance['native_slices'] = slices
-        if HD_SAMPLING_SOURCE in canonical_sources:
-            expected_hd = {'environment': 'PS2_NATIVE_TEXTURES', 'backend': 'native-vulkan',
-                           'source_files': {name: canonical_sources[name]
-                                            for name in HD_NATIVE_SOURCES}}
-            if native.get('native_hd') != expected_hd:
-                fail('native HD producer receipt/source mismatch')
-            provenance['native_hd'] = expected_hd
-        if 'name_text_hooks' in native:
-            provenance['name_text_hooks'] = validate_name_hooks(args, native, bound, canonical_sources)
-        if 'battle_pointer_hooks' in native:
-            hooks = native['battle_pointer_hooks']
-            if not isinstance(hooks, dict) or not {'pointer_hooks', 'dialogue_pointer_hooks'} <= native.keys():
-                fail('battle pointer requires unified desktop producer')
-            expected = {runtime_native_path(n): canonical_sources.get('native/' + n) for n in BATTLE_NATIVE_FILES}
-            if None in expected.values() or hooks.get('staged_module_sources') != expected:
-                fail('battle pointer canonical/runtime producer mismatch')
-            setters = hooks.get('setter_sources', {})
-            if set(setters) != {'runtime/src/kernel.cpp', 'runtime/include/ps2/battle_pointer_setter.hpp'}:
-                fail('battle pointer setter source inventory mismatch')
-            for name, source in setters.items():
-                check_binding(contained(args.runtime_source, name), source, 'battle pointer setter')
-            provenance['battle_pointer_hooks'] = {'staged_module_sources': expected, 'setter_sources': setters}
-        for mode in ('text', 'ui_text', 'widescreen', 'fastboot', 'dialogue_pointer', 'pointer', 'recipe_pointer', 'menu_keyboard', 'battle_pointer'):
-            if mode + '_hooks' in native:
-                validate_project_binding(args.project, native[mode + '_hooks']['script'], 'tools/instrument_' + mode + '_units.py')
+        ui_profile = build_helper().validate_ui_profile_receipt(Path(native['generated']), native, args.project)
+        if ui_profile != native.get('ui_source_profile'):
+            fail('UI source profile producer binding mismatch')
+        provenance['ui_source_profile'] = ui_profile
+        record = load_json(Path(native['generated']) / 'at1-ui-instrumentation.json')
+        system = system_hook_sources(native['ui_text_hooks'], record, canonical_sources, bound)
+        provenance['system_menu_hooks'] = {'staged_module_sources': system}
+        slices, labels = build_helper().validate_pipeline_receipts(
+            Path(native['generated']), args.runtime_source, native, args.project)
+        provenance['texture_label_hooks'] = labels
+        header = contained(args.project, CAPTION_RASTERIZER_HEADER).read_bytes()
+        source_sha = canonical_sources[CAPTION_RASTERIZER_HEADER]
+        if hashlib.sha256(header).hexdigest() != source_sha:
+            fail('stb_truetype license source binding mismatch')
+        payload.add(CAPTION_RASTERIZER_NOTICE, caption_rasterizer_notice(header))
+        provenance['caption_rasterizer_notice'] = {
+            'source_sha256': source_sha, 'file': payload.inventory[CAPTION_RASTERIZER_NOTICE]}
+        if slices != native.get('native_slices'):
+            fail('native slices producer/generated binding mismatch')
+        if native.get('resource_manifest') != provenance['resource_manifest']:
+            fail('native resource manifest producer binding mismatch')
+        provenance['native_slices'] = slices
+        expected_hd = {'environment': 'PS2_NATIVE_TEXTURES', 'backend': 'native-vulkan',
+                       'source_files': {name: canonical_sources[name] for name in HD_NATIVE_SOURCES}}
+        if native.get('native_hd') != expected_hd:
+            fail('native HD producer receipt/source mismatch')
+        provenance['native_hd'] = expected_hd
+        provenance['name_text_hooks'] = validate_name_hooks(args, native, bound, canonical_sources)
+        hooks = native['battle_pointer_hooks']
+        expected = {runtime_native_path(n): canonical_sources['native/' + n] for n in BATTLE_NATIVE_FILES}
+        if hooks.get('staged_module_sources') != expected:
+            fail('battle pointer canonical/runtime producer mismatch')
+        setters = hooks.get('setter_sources', {})
+        if set(setters) != {'runtime/src/kernel.cpp', 'runtime/include/ps2/battle_pointer_setter.hpp'}:
+            fail('battle pointer setter source inventory mismatch')
+        for name, source in setters.items():
+            check_binding(contained(args.runtime_source, name), source, 'battle pointer setter')
+        provenance['battle_pointer_hooks'] = {'staged_module_sources': expected, 'setter_sources': setters}
         sources = native.get('entrypoint_source_files')
-        required_sources = EMBEDDED_ENTRY_SOURCES
-        if not isinstance(sources, dict) or not required_sources <= set(sources):
+        if not isinstance(sources, dict) or not EMBEDDED_ENTRY_SOURCES <= set(sources):
             fail('public startup source inventory incomplete')
-        if font_reader_sha and (sources.get(font_tools.READER) != font_reader_sha or font_tools.TOOL not in sources):
+        if sources.get(font_tools.READER) != font_reader_sha or font_tools.TOOL not in sources:
             fail('font profile launcher producer/source inventory mismatch')
-        settings_sha = canonical_sources.get('native/at1_player_settings.hpp')
-        if settings_sha is not None and (sources.get('native/at1_player_settings.hpp') != settings_sha
-                or native.get('canonical_native_sources', {}).get('native/at1_player_settings.hpp') != settings_sha):
+        if sources.get('native/at1_player_settings.hpp') != canonical_sources['native/at1_player_settings.hpp']:
             fail('in-game settings producer/source inventory mismatch')
         for name, expected in sources.items():
             if digest(contained(args.project, name)) != expected:
                 fail('launcher source binding drift: ' + name)
-        producers = [('runtime', native_receipt)]
-        for label, path in producers:
-            provenance['producer_receipts'][label] = binding(path)
+        provenance['producer_receipts']['runtime'] = binding(native_receipt)
         provenance['accepted_elf_sha256'] = native['elf_sha256']
         add_texture_localization(payload,provenance,args,native,canonical_sources)
         if native_resources is not None:
@@ -1368,18 +1147,6 @@ def prepare(args, archive=None):
                 'blob': blob_binding, 'producer': binding(contained(args.project, resource_producer_tool(selected)))}
             payload.add('game-data/fonts.at1res', blob, verified_binding=blob_binding)
             provenance['native_resources'] = resource
-        component_runtime = 'native/' + COMPONENT_NATIVE_FILES[0] in canonical_sources
-        entry_game_data = native.get('entrypoint_game_data')
-        if not component_launcher_record(entry_game_data):
-            fail('component game-data startup producer support missing')
-        if component_runtime:
-            expected_data = {'native/' + n: canonical_sources['native/' + n] for n in COMPONENT_NATIVE_FILES}
-            for name in ('native/' + n for n in SPLIT_NATIVE_FILES):
-                if name in canonical_sources:
-                    expected_data[name] = canonical_sources[name]
-            missing = [n for n, value in expected_data.items() if native.get('canonical_native_sources', {}).get(n) != value]
-            if missing:
-                fail('native game-data producer/source support missing: ' + ', '.join(missing))
         if component_data:
             add_component_data(payload, provenance, game_data, args.project, native['elf_sha256'])
         if loose is not None:
@@ -1404,8 +1171,6 @@ def prepare(args, archive=None):
                 payload.file(args.project, RU_OPENING_EDITS_DOC)
                 provenance['ru_opening_edits'] = payload.inventory[RU_OPENING_EDITS]
         if getattr(args, 'native_labels_package', None) is not None:
-            if not labels:
-                fail('native labels package requires texture_label_hooks producer')
             path = native_labels_package(args.native_labels_package)
             payload.add(TEXTURE_LABEL_PACKAGE, path)
             payload.file(args.project, TEXTURE_LABEL_FONT_LICENSE, TEXTURE_LABEL_PLAYER_LICENSE)
@@ -1511,37 +1276,26 @@ def verify_native_profile(archive, manifest, names, required, bound, cmake, mapp
     if provenance.get('build_profile') != 'at1-native-pc-v1':
         fail('archive requires the complete native PC build profile')
     canonical = provenance.get('canonical_native_sources', {})
-    direct = (*_NATIVE_SOURCES.DIRECT_NATIVE_SOURCES, *(p for p, path in mappings.items() if p == path))
-    if not isinstance(canonical, dict) or set(canonical) != {*mappings, *direct}:
+    if not isinstance(canonical, dict) or set(canonical) != {*mappings, *_NATIVE_SOURCES.DIRECT_NATIVE_SOURCES}:
         fail('archive complete native source inventory mismatch')
-    for public, staged in mappings.items():
-        if public == staged:
-            continue
-        value = canonical[public]
-        if not isinstance(value, str) or not SHA.fullmatch(value) or bound.get(staged) != value:
+    for public, value in canonical.items():
+        staged = mappings.get(public, public)
+        if (not isinstance(value, str) or not SHA.fullmatch(value)
+                or (staged != public and bound.get(staged) != value)):
             fail('archive canonical native source binding mismatch: ' + public)
         if manifest['kind'] == 'source':
-            for member in (public, 'upstream/runtime/' + staged):
-                required.add(member)
-                if member in names and manifest['files'][member]['sha256'] != value:
-                    fail('archive canonical native source binding mismatch: ' + member)
-    for public in direct:
-        if not isinstance(canonical[public], str) or not SHA.fullmatch(canonical[public]):
-            fail('archive direct native source binding mismatch: ' + public)
-        if manifest['kind'] == 'source':
+            if staged != public:
+                required.add('upstream/runtime/' + staged)
             required.add(public)
-            if public in names and manifest['files'][public]['sha256'] != canonical[public]:
-                fail('archive direct native source binding mismatch: ' + public)
+            if public in names and manifest['files'][public]['sha256'] != value:
+                fail('archive canonical native source binding mismatch: ' + public)
     builder = build_helper()
     for name in (*builder.FMV_PRODUCER_HEADERS, *_NATIVE_SOURCES.SCENE_CAMERA_HEADERS):
         value = bound.get(name)
         if not isinstance(value, str) or not SHA.fullmatch(value):
             fail('archive producer runtime source binding missing: ' + name)
         if manifest['kind'] == 'source':
-            member = 'upstream/runtime/' + name
-            required.add(member)
-            if member in names and manifest['files'][member]['sha256'] != value:
-                fail('archive producer runtime source binding mismatch: ' + member)
+            required.add('upstream/runtime/' + name)
     if manifest['kind'] == 'source':
         # Validate authoring inputs with this verifier's trusted implementation;
         # never import or execute the helper bundled inside an untrusted ZIP.
@@ -1592,7 +1346,7 @@ def verify_native_profile(archive, manifest, names, required, bound, cmake, mapp
             fail('archive native producer provenance mismatch: ' + mode)
 
 
-def verify_texture_labels(archive, manifest, names, required, previous, bound, cmake):
+def verify_texture_labels(archive, manifest, names, required, previous, cmake):
     """Read-only SOURCE/PLAYER contract, including self-consistently rehashed ZIPs."""
     provenance = manifest['provenance']
     canonical = provenance.get('canonical_native_sources', {})
@@ -1601,81 +1355,69 @@ def verify_texture_labels(archive, manifest, names, required, previous, bound, c
     asset = provenance.get('native_labels_package')
     rasterizer_notice = provenance.get('caption_rasterizer_notice')
     member = 'diagnostics/build/' + builder.TEXTURE_LABEL_RECEIPT
-    source_ref = manifest['kind'] == 'source' and (
-        (cmake is not None and b'${AT1_NATIVE_SOURCE_DIR}/at1_texture_labels.cpp' in cmake) or
-        ('upstream/runtime/runtime/src/system.cpp' in names and
-         b'at1_texture_labels' in archive.read('upstream/runtime/runtime/src/system.cpp')))
     native_payload = {member, TEXTURE_LABEL_PACKAGE, TEXTURE_LABEL_PLAYER_LICENSE, CAPTION_RASTERIZER_NOTICE}
-    active = source_ref or hooks is not None or asset is not None or rasterizer_notice is not None or bool(native_payload & names) or any(
-        'native/' + n in canonical or runtime_native_path(n) in bound or 'native/' + n in names
-        or 'upstream/runtime/' + runtime_native_path(n) in names for n in TEXTURE_LABEL_NATIVE_FILES
-        if n not in builder.HOST_SUPPORT_HEADERS)
-    if not active and 'texture_label_source_files' not in provenance:
-        return
     sources = provenance.get('texture_label_source_files')
     expected_tools = builder.texture_label_tools()
     if not isinstance(sources, dict) or set(sources) != set(expected_tools):
         fail('texture-label source producer inventory missing')
     for name, value in sources.items():
-        if (not isinstance(value, dict) or set(value) != {'size', 'sha256'} or type(value['size']) is not int
-                or value['size'] <= 0 or not isinstance(value['sha256'], str) or not SHA.fullmatch(value['sha256'])):
+        if not valid_positive_binding(value):
             fail('texture-label source binding malformed: ' + name)
     mappings = {**builder.TEXTURE_LABEL_NATIVE_SOURCES, 'native/at1_native_ui.hpp': 'native/at1_native_ui.hpp'}
-    expected = {name: canonical.get(name) for name in mappings}
+    # verify_native_profile has already authenticated both ends of each mapping.
+    expected = {name: canonical[name] for name in mappings}
     staged = {mirror: expected[name] for name, mirror in mappings.items()}
-    if any(not isinstance(v, str) or not SHA.fullmatch(v) for v in expected.values()) or any(
-            bound.get(mirror) != expected[name] for name, mirror in mappings.items() if name != mirror):
-        fail('texture-label canonical/runtime source inventory mismatch')
     if manifest['kind'] == 'source':
-        required.update((*sources, *mappings, *('upstream/runtime/' + mirror for name, mirror in mappings.items()
-                                               if name != mirror)))
+        required.update(sources)
         if cmake is not None and b'${AT1_NATIVE_SOURCE_DIR}/at1_texture_labels.cpp' not in cmake:
             fail('texture-label SOURCE CMake consumer missing')
         for name, value in sources.items():
             if name in names and manifest['files'][name] != value:
                 fail('texture-label SOURCE tool/profile binding mismatch: ' + name)
-        for name, mirror in mappings.items():
-            for n in ((name,) if name == mirror else (name, 'upstream/runtime/' + mirror)):
-                if n in names and manifest['files'][n]['sha256'] != expected[name]:
-                    fail('texture-label SOURCE canonical binding mismatch: ' + n)
         if hooks is not None or asset is not None or rasterizer_notice is not None or native_payload & names:
             fail('texture-label runtime payload/producer is PLAYER-only')
         return
-    if hooks is not None or member in names:
-        if not {'name_text_hooks', 'ui_source_profile'} <= provenance.keys():
-            fail('texture-label archive requires name/UI producer provenance')
-        if (not isinstance(hooks, dict) or set(hooks) != {'script', 'receipt', 'source_files', 'staged_module_sources'}
-                or hooks.get('source_files') != sources
-                or hooks.get('script') != sources['tools/instrument_texture_label_units.py']
-                or hooks.get('staged_module_sources') != staged
-                or manifest['files'].get(member) != hooks.get('receipt')):
-            fail('texture-label archive producer inventory/binding mismatch')
-        required.add(member)
-        if member in names:
-            record = json.loads(archive.read(member))
-            profile_sha = sources[builder.TEXTURE_LABEL_PROFILE]['sha256']
-            inputs = record.get('input', {}).get('files')
-            outputs = record.get('files')
-            if (not builder.valid_texture_label_hooks(record)
-                    or record.get('instrumenter_sha256') != hooks['script']['sha256']
-                    or record.get('module_sources') != expected or record.get('profile_sha256') != profile_sha
-                    or record.get('input', {}).get('profile_sha256') != profile_sha
-                    or record.get('input', {}).get('elf_sha256') != provenance.get('accepted_elf_sha256')
-                    or not isinstance(inputs, dict) or not inputs or not isinstance(outputs, dict)
-                    or set(inputs) != set(outputs) or (previous is not None and inputs != previous)):
-                fail('texture-label archive transform/profile/chain mismatch')
-    if CAPTION_RASTERIZER_HEADER in canonical or rasterizer_notice is not None or CAPTION_RASTERIZER_NOTICE in names:
-        source_sha = canonical.get(CAPTION_RASTERIZER_HEADER)
-        notice_file = manifest['files'].get(CAPTION_RASTERIZER_NOTICE)
-        if (hooks is None or not source_sha or not notice_file
-                or notice_file.get('sha256') != CAPTION_RASTERIZER_NOTICE_SHA256
-                or rasterizer_notice != {'source_sha256': source_sha, 'file': notice_file}):
-            fail('stb_truetype license archive source/payload inventory mismatch')
-        required.add(CAPTION_RASTERIZER_NOTICE)
+    if not {'name_text_hooks', 'ui_source_profile'} <= provenance.keys():
+        fail('texture-label archive requires name/UI producer provenance')
+    if (not isinstance(hooks, dict) or set(hooks) != {'script', 'receipt', 'source_files', 'staged_module_sources'}
+            or hooks.get('source_files') != sources
+            or hooks.get('script') != sources['tools/instrument_texture_label_units.py']
+            or hooks.get('staged_module_sources') != staged
+            or manifest['files'].get(member) != hooks.get('receipt')):
+        fail('texture-label archive producer inventory/binding mismatch')
+    required.add(member)
+    if member in names:
+        record = json.loads(archive.read(member))
+        profile_sha = sources[builder.TEXTURE_LABEL_PROFILE]['sha256']
+        inputs = record.get('input', {}).get('files')
+        outputs = record.get('files')
+        if (not builder.valid_texture_label_hooks(record)
+                or record.get('instrumenter_sha256') != hooks['script']['sha256']
+                or record.get('module_sources') != expected or record.get('profile_sha256') != profile_sha
+                or record.get('input', {}).get('profile_sha256') != profile_sha
+                or record.get('input', {}).get('elf_sha256') != provenance.get('accepted_elf_sha256')
+                or not isinstance(inputs, dict) or not inputs or not isinstance(outputs, dict)
+                or set(inputs) != set(outputs) or (previous is not None and inputs != previous)):
+            fail('texture-label archive transform/profile/chain mismatch')
+        screen_member = 'diagnostics/build/at1-screen-instrumentation.json'
+        if screen_member in names:
+            screen = decode_json(archive.read(screen_member), 'native screen receipt')
+            previous = {**outputs, builder.TEXTURE_LABEL_RECEIPT: hooks['receipt']['sha256']}
+            builder.screen_transition_files(
+                screen, previous, elf_sha=provenance['accepted_elf_sha256'],
+                script_sha=provenance['native_pipeline']['screen']['script']['sha256'],
+                module_paths=screen_source_paths())
+    source_sha = canonical[CAPTION_RASTERIZER_HEADER]
+    notice_file = manifest['files'].get(CAPTION_RASTERIZER_NOTICE)
+    if (not notice_file
+            or notice_file.get('sha256') != CAPTION_RASTERIZER_NOTICE_SHA256
+            or rasterizer_notice != {'source_sha256': source_sha, 'file': notice_file}):
+        fail('stb_truetype license archive source/payload inventory mismatch')
+    required.add(CAPTION_RASTERIZER_NOTICE)
     if asset is not None or TEXTURE_LABEL_PACKAGE in names or TEXTURE_LABEL_PLAYER_LICENSE in names:
         ru_names = {name for _, name, *_ in RU_PACKAGES}
         if (not isinstance(asset, dict) or set(asset) != {'format', 'file', 'producer'}
-                or asset.get('format') != NATIVE_LABEL_PROVENANCE or hooks is None
+                or asset.get('format') != NATIVE_LABEL_PROVENANCE
                 or asset.get('file') != manifest['files'].get(TEXTURE_LABEL_PACKAGE)
                 or manifest['files'].get(TEXTURE_LABEL_PLAYER_LICENSE) != sources[TEXTURE_LABEL_FONT_LICENSE]
                 or asset.get('producer') != sources['tools/build_native_labels.py'] or not ru_names <= names
@@ -1687,140 +1429,41 @@ def verify_texture_labels(archive, manifest, names, required, previous, bound, c
                 check_native_labels_prefix(stream.read(8), archive.getinfo(TEXTURE_LABEL_PACKAGE).file_size)
 
 
-def verify_component_game_data(archive, manifest, record, data_names, launcher):
-    """Check ZIP projection without extracting or executing bundled code."""
+def verify_component_game_data(archive, manifest, record, data_names):
     producers = record.get('producer_sources')
+    readers = (STREAM_READER, RPK_READER)
+    if (not isinstance(producers, dict) or set(producers) != {*COMPONENT_TOOLS, *readers}
+            or not all(valid_positive_binding(value) for value in producers.values())):
+        fail('component game-data archive producer binding mismatch')
     canonical = manifest['provenance'].get('canonical_native_sources', {})
-    if not isinstance(producers, dict) or not all(valid_positive_binding(v) for v in producers.values()):
-        fail('component game-data archive producer binding mismatch')
-    readers = {STREAM_READER, RPK_READER}
-    tools = set(producers) - readers
-    if tools != set(COMPONENT_TOOLS) or not readers <= producers.keys():
-        fail('component game-data archive producer binding mismatch')
     for reader in readers:
         if producers[reader]['sha256'] != canonical.get(reader):
             fail('archive canonical native source binding mismatch: ' + reader)
-    files = manifest['files']
-    streams, rpk = installed_stream_helper(), installed_rpk_helper()
-    split_formats = {
-        'game-data/' + streams.COMPONENT_PATH: ('STREAM.AFS', streams, streams.InstalledStream, STREAM_TOOL,
-                                                STREAM_READER, streams.COMPONENT_PATH),
-        'game-data/' + rpk.COMPONENT_PATH: ('RPK.BIN', rpk, rpk.InstalledRpk, RPK_TOOL, RPK_READER, rpk.PHYSICAL_PATH),
-    }
-    banks = {}
-    layout = 'game-data/' + COMPONENT_LAYOUT
-    imported_manifest = 'game-data/manifest.json'
-    if not {layout, imported_manifest, 'game-data/boot.elf'} <= data_names:
-        fail('component game-data archive inventory mismatch')
-    for member, limit in ((layout, COMPONENT_MAX_INDEX), (imported_manifest, COMPONENT_MAX_MANIFEST)):
-        if not 0 < archive.getinfo(member).file_size <= limit:
-            fail('component game-data archive size bound: ' + member)
-    raw = archive.read(layout)
-    if not raw.endswith(b'\n') or b'\r' in raw or not 3 <= raw.count(b'\n') <= COMPONENT_MAX_ROWS + 2:
-        fail('component game-data layout framing/limit')
-    magic, identity, *lines = raw[:-1].decode('ascii').split('\n')
-    logical = record['logical_bytes']
-    geometry, sep, source_sha = identity.partition('\t')
-    if (magic != 'AT1LAY01' or not sep or not SHA.fullmatch(source_sha)
-            or logical > COMPONENT_MAX_LOGICAL or geometry != str(logical)):
+
+    @contextmanager
+    def file(path, expected_size=None):
+        member = 'game-data/' + path
+        if member not in data_names:
+            fail('component game-data archive missing member: ' + member)
+        size = archive.getinfo(member).file_size
+        if expected_size is not None and size != expected_size:
+            fail('component game-data archive member size mismatch: ' + member)
+        with archive.open(member) as stream:
+            yield stream, size
+
+    def roster(paths, _tree, _retired):
+        expected = {'game-data/' + name for name in paths}
+        if expected != data_names:
+            different = sorted(expected ^ data_names)[:8]
+            fail('component game-data archive inventory mismatch: ' + ', '.join(different))
+
+    verified = component_verifier().validate_component_payload(file, roster)
+    if verified['logical_bytes'] != record['logical_bytes']:
         fail('component game-data layout identity/geometry mismatch')
-    source_size, original_sha, index_sha = component_disc_identity()
-    if (logical, source_sha) != (source_size, original_sha) or hashlib.sha256(raw).hexdigest() != index_sha:
-        fail('component game-data archive differs from the pinned retail file catalog')
-    cursor, extents, rows = 0, {}, []
-    # Track directory aliases too: differently cased parents and file/dir
-    # collisions cannot be reproduced by an ordinary Windows ZIP extraction.
-    paths = {'manifest.json': ('manifest.json', False), COMPONENT_LAYOUT: (COMPONENT_LAYOUT, False),
-             'fonts.at1res': ('fonts.at1res', False)}
-    for line in lines:
-        match = re.fullmatch(r'(0|[1-9][0-9]{0,10})\t([1-9][0-9]{0,10})\t([a-f0-9]{64})\t(.+)', line)
-        if not match:
-            fail('component game-data layout extent syntax')
-        start, length, sha, name = match.groups()
-        size = int(length)
-        if int(start) != cursor or size > logical - cursor:
-            fail('component game-data layout extent coverage')
-        cursor += size
-        parts = safe_name(name).split('/')
-        if len(parts) > 18 or any(not re.fullmatch(r'[A-Za-z0-9_][A-Za-z0-9_.-]{0,254}', part) for part in parts):
-            fail('component game-data layout path syntax: ' + name)
-        for i in range(1, len(parts) + 1):
-            path = '/'.join(parts[:i])
-            is_dir = i < len(parts)
-            key = path.casefold()
-            if key in paths and (not is_dir or paths[key] != (path, True)):
-                fail('component game-data layout path collision: ' + name)
-            paths[key] = (path, is_dir)
-        member = 'game-data/' + name
-        expected = {'size': size, 'sha256': sha}
-        if name.startswith('_disc/') and not int(start) % 2048:
-            rows.append({'path': name, **expected})
-            continue
-        if member in split_formats:
-            label, helper, bank_type, tool, reader, physical_path = split_formats[member]
-            prefix = 'game-data/' + physical_path + '/'
-            split_names = {path for path in data_names if path.startswith(prefix)}
-            matches = helper.matches_component(name, int(start), size, sha)
-            if split_names:
-                if tool not in tools or reader not in producers or member in data_names or not matches:
-                    fail(f'component game-data archive split {label} binding mismatch')
-                if helper is rpk:
-                    boot = 'game-data/boot.elf'
-                    if archive.getinfo(boot).file_size != rpk.ELF_BYTES:
-                        fail('component game-data archive split RPK.BIN boot ELF binding mismatch')
-                    bank = bank_type(archive.read(boot))
-                else:
-                    catalog = prefix + helper.COMPAT_FILE
-                    if catalog not in split_names or archive.getinfo(catalog).file_size != helper.COMPAT_BYTES:
-                        fail(f'component game-data archive split {label} complement missing or wrong size')
-                    bank = bank_type(archive.read(catalog))
-                if split_names != {prefix + child for child in bank.files}:
-                    fail(f'component game-data archive split {label} inventory mismatch')
-                for child, length in bank.files.items():
-                    target = prefix + child
-                    if files[target]['size'] != length or archive.getinfo(target).file_size != length:
-                        fail(f'component game-data archive split {label} member size mismatch: {child}')
-                banks[member] = (prefix, bank)
-            elif tool in tools and (helper is streams or matches or files['game-data/boot.elf']['sha256'] == rpk.ELF_SHA256):
-                fail(f'component game-data archive must ship split {label}, not the original archive')
-        if member not in banks and (files.get(member) != expected or member not in data_names
-                                    or archive.getinfo(member).file_size != size):
-            fail('component game-data layout member binding mismatch: ' + name)
-        extents[member] = expected
-        rows.append({'path': name, **expected})
-    if cursor != logical or 'game-data/boot.elf' not in extents:
-        fail('component game-data layout extent coverage/boot ELF missing')
-    boot = extents['game-data/boot.elf']
-    if boot['size'] > 64 << 20:
-        fail('component game-data archive boot ELF size bound')
-    rpk_member = 'game-data/' + rpk.COMPONENT_PATH
-    if RPK_TOOL in tools and boot['sha256'] == rpk.ELF_SHA256 and rpk_member not in banks:
-        fail('component game-data archive must ship split RPK.BIN for the pinned boot ELF')
-    if rpk_member in banks:
-        if boot != {'size': rpk.ELF_BYTES, 'sha256': rpk.ELF_SHA256}:
-            fail('component game-data archive split RPK.BIN boot ELF binding mismatch')
-    disk_names = {*extents, layout, imported_manifest}
-    for member, (prefix, bank) in banks.items():
-        folded_prefix = prefix.casefold()
-        if any(path.casefold().startswith(folded_prefix) or path.casefold() == folded_prefix[:-1]
-               for path in extents if path != member):
-            fail('component game-data archive split and logical paths overlap: ' + prefix)
-        disk_names.remove(member)
-        disk_names.update(prefix + child for child in bank.files)
-    if data_names != disk_names:
-        fail('component game-data archive inventory mismatch')
-    rows.append({'path': COMPONENT_LAYOUT, 'size': len(raw), 'sha256': hashlib.sha256(raw).hexdigest()})
-    try:
-        original = decode_json(archive.read(imported_manifest).decode('utf-8'), imported_manifest)
-    except RecursionError as error:
-        raise ValueError('component game-data manifest nesting limit') from error
-    fixed = {'schema': 2, 'kind': 'at1-native-game-data', 'format': 'AT1LAY01', 'sector_bytes': 2048,
-             'logical_bytes': logical, 'source_sha256': source_sha, 'boot_program': 'cdrom0:\\SLPS_256.04;1'}
-    if (set(original) != {*fixed, 'files'} or any(type(original[k]) is not type(v) or original[k] != v for k, v in fixed.items())
-            or not isinstance(original['files'], list) or original['files'] != rows
-            or any(type(row['size']) is not int for row in original['files'])):
-        fail('component game-data imported manifest/layout mismatch')
-    return banks
+    for row in verified['files']:
+        name = 'game-data/' + row['path']
+        if record['files'][name] != {'size': row['size'], 'sha256': row['sha256']}:
+            fail('archive content hash mismatch: ' + name)
 
 
 def verify_archive(path: Path) -> dict:
@@ -1875,14 +1518,6 @@ def verify_archive(path: Path) -> dict:
         # ZIP's member hashes must not detach it from the reviewed inventory.
         bound = verified_source_files(provenance['runtime_source'])
         mappings = package_native_sources()
-        hd_sources = HD_NATIVE_SOURCES
-        entry_sources = EMBEDDED_ENTRY_SOURCES
-        if (ASSET_INPUT not in bound and
-                bound.get('runtime/src/render/gpu/at1_dds_file.hpp') == LOOSE_DDS_READER_SHA256):
-            # Older PLAYER and SOURCE receipts predate the common asset-input header.
-            del mappings[ASSET_INPUT_SOURCE]
-            hd_sources = {name: path for name, path in hd_sources.items() if path != ASSET_INPUT}
-            entry_sources = entry_sources - {ASSET_INPUT_SOURCE}
         if kind == 'source':
             prefix = 'upstream/runtime/'
             expected = {prefix + name: value for name, value in bound.items()
@@ -1900,13 +1535,12 @@ def verify_archive(path: Path) -> dict:
                     or set(provenance.get('producer_receipts', {})) != {'runtime'}
                     or not valid_positive_binding(provenance['producer_receipts']['runtime'])
                     or provenance.get('accepted_elf_sha256') != RESOURCE_ELF_SHA
-                    or not isinstance(startup_sources, dict) or not entry_sources <= set(startup_sources)
+                    or not isinstance(startup_sources, dict) or not EMBEDDED_ENTRY_SOURCES <= set(startup_sources)
                     or any(not isinstance(sha, str) or not SHA.fullmatch(sha) for sha in startup_sources.values())
                     or any(startup_sources.get('upstream/runtime/' + name) != bound.get(name)
                            for name in (ASSET_INPUT, 'runtime/src/render/gpu/at1_dds.hpp', 'runtime/src/render/gpu/at1_dds_file.hpp'))
                     or {name for name in names if Path(name).suffix.casefold() == '.exe'} != {'ArTonelico.exe'}):
                 fail('embedded Windows startup archive inventory mismatch')
-        split_components = {}
         if component_data and 'game-data' in folded:
             fail('component game-data archive root is not a directory')
         data_names = {n for n in names if n.casefold().startswith('game-data/')}
@@ -1941,7 +1575,7 @@ def verify_archive(path: Path) -> dict:
             if (kind != 'player' or not isinstance(game_record, dict)
                     or set(game_record) != {'format', 'logical_bytes', 'files', 'producer_sources'}
                     or type(game_record.get('logical_bytes')) is not int
-                    or game_record['logical_bytes'] <= 0 or game_record['logical_bytes'] % 2048
+                    or not 0 < game_record['logical_bytes'] <= COMPONENT_MAX_LOGICAL or game_record['logical_bytes'] % 2048
                     or 'game-data/boot.elf' not in data_names
                     or not isinstance(game_record.get('files'), dict) or set(game_record['files']) != data_names):
                 fail('game-data archive inventory mismatch')
@@ -1951,7 +1585,7 @@ def verify_archive(path: Path) -> dict:
                     fail('game-data archive source binding mismatch: ' + name)
             if game_record['files']['game-data/boot.elf']['sha256'] != manifest['provenance'].get('accepted_elf_sha256'):
                 fail('game-data archive boot ELF/runtime mismatch')
-            split_components = verify_component_game_data(archive, manifest, game_record, data_names, launcher)
+            verify_component_game_data(archive, manifest, game_record, data_names)
         font_tools = build_helper().font_profile_tools()
         if (font_tools.CATALOG not in names or archive.getinfo(font_tools.CATALOG).file_size > font_tools.MAX_BYTES):
             fail('missing or oversized font profile catalog')
@@ -1964,17 +1598,15 @@ def verify_archive(path: Path) -> dict:
                 pin is not None and present_fonts[name].get('sha256') != pin for name, pin in font_members.items()):
             fail('font payload archive inventory/content mismatch')
         font_reader_sha = provenance.get('canonical_native_sources', {}).get(font_tools.READER)
-        if font_reader_sha is not None or 'font_assets' in provenance:
-            if not font_reader_sha or provenance.get('font_assets') != present_fonts:
-                fail('font profile archive binding mismatch')
-            if kind == 'source':
-                required.add(font_tools.TOOL)
-            elif startup_sources.get(font_tools.READER) != font_reader_sha or font_tools.TOOL not in startup_sources:
-                fail('font profile archive launcher source binding mismatch')
+        if not font_reader_sha or provenance.get('font_assets') != present_fonts:
+            fail('font profile archive binding mismatch')
+        if kind == 'source':
+            required.add(font_tools.TOOL)
+        elif startup_sources.get(font_tools.READER) != font_reader_sha or font_tools.TOOL not in startup_sources:
+            fail('font profile archive launcher source binding mismatch')
         cmake_path = 'upstream/runtime/CMakeLists.txt'
         cmake = archive.read(cmake_path) if kind == 'source' and cmake_path in names else None
         verify_native_profile(archive, manifest, names, required, bound, cmake, mappings)
-        verified_texture_payloads=set()
         localized=manifest['provenance'].get('texture_localization')
         locale_names={n for n in names if n==TEXTURE_LOCALE_MANIFEST or n.startswith('localization/ru-opening/textures/')}
         if any(PurePosixPath(n).suffix.casefold() == '.dds' for n in names - locale_names):
@@ -1982,78 +1614,55 @@ def verify_archive(path: Path) -> dict:
         if localized is not None or locale_names:
             if (manifest['kind']!='player' or not isinstance(localized,dict)
                     or set(localized)!={'format','locale','elf_sha256','files','coverage_verified'}
-                    or localized.get('format') not in ('at1-texture-localization-v1','at1-texture-localization-v2') or localized.get('locale')!='ru'
+                    or localized.get('format')!='at1-texture-localization-v2' or localized.get('locale')!='ru'
                     or localized.get('elf_sha256')!=RESOURCE_ELF_SHA or localized.get('coverage_verified') is not False
                     or manifest['provenance'].get('accepted_elf_sha256')!=RESOURCE_ELF_SHA
                     or 'native_hd' not in manifest['provenance'] or TEXTURE_LOCALE_MANIFEST not in names):
                 fail('texture localization archive provenance/inventory missing')
             if archive.getinfo(TEXTURE_LOCALE_MANIFEST).file_size>8<<20:fail('texture localization manifest size bound')
             doc=texture_locale_manifest(archive.read(TEXTURE_LOCALE_MANIFEST))
-            packed=localized['format']=='at1-texture-localization-v2'
-            if packed and ASSET_INPUT not in bound:
+            if ASSET_INPUT not in bound:
                 fail('localized texture bank requires the range reader')
-            expected={TEXTURE_LOCALE_MANIFEST,TEXTURE_LOCALE_BANK} if packed else {
-                TEXTURE_LOCALE_MANIFEST,*('localization/ru-opening/'+r['path'] for r in doc['textures'])}
+            expected = {TEXTURE_LOCALE_MANIFEST, TEXTURE_LOCALE_BANK}
             required.update(expected)
             if locale_names!=expected or localized['files']!={n:manifest['files'][n] for n in locale_names}:
                 fail('texture localization archive required payload mismatch')
-            if packed:
-                rows=sorted(doc['textures'],key=lambda row:row['key'])
-                directory=texture_bank_directory(rows)
-                size=len(directory)+sum(row['size'] for row in rows)
-                if archive.getinfo(TEXTURE_LOCALE_BANK).file_size!=size:fail('localized texture bank extent')
-                with archive.open(TEXTURE_LOCALE_BANK) as source:
-                    if source.read(len(directory))!=directory:fail('localized texture bank directory mismatch')
-                    bank_hash=hashlib.sha256(directory)
-                    for row in rows:
-                        stream_texture_member(row,source,bank_hash)
-                if manifest['files'][TEXTURE_LOCALE_BANK]!={'size':size,'sha256':bank_hash.hexdigest()}:
-                    fail('archive content hash mismatch: '+TEXTURE_LOCALE_BANK)
-                verified_texture_payloads.add(TEXTURE_LOCALE_BANK)
-            else:
-                for row in doc['textures']:
-                    name='localization/ru-opening/'+row['path']
-                    if manifest['files'].get(name)!={k:row[k] for k in ('size','sha256')}:
-                        fail('texture localization archive source binding mismatch')
-                    with archive.open(name) as source:
-                        stream_texture_member(row,source,None)
-                        if source.read(1):fail('localized texture content/receipt drift: '+row['key'])
-                    verified_texture_payloads.add(name)
+            rows=sorted(doc['textures'],key=lambda row:row['key'])
+            directory=texture_bank_directory(rows)
+            size=len(directory)+sum(row['size'] for row in rows)
+            if archive.getinfo(TEXTURE_LOCALE_BANK).file_size!=size:fail('localized texture bank extent')
+            with archive.open(TEXTURE_LOCALE_BANK) as source:
+                if source.read(len(directory))!=directory:fail('localized texture bank directory mismatch')
+                bank_hash=hashlib.sha256(directory)
+                for row in rows:
+                    stream_texture_member(row,source,bank_hash)
+            if manifest['files'][TEXTURE_LOCALE_BANK]!={'size':size,'sha256':bank_hash.hexdigest()}:
+                fail('archive content hash mismatch: '+TEXTURE_LOCALE_BANK)
         if 'frontend_sources' in provenance or any(name in names for name in
                 ('native/at1_launcher_frontend.hpp', 'native/at1_launcher_frontend.cpp', 'ArTonelicoLauncher.exe')):
             fail('retired sidecar frontend in native PC package')
         canonical_settings = manifest['provenance'].get('canonical_native_sources', {}).get('native/at1_player_settings.hpp')
-        settings_ref = (manifest['kind'] == 'source' and 'native/port_launcher.cpp' in names
-                        and b'at1_player_settings.hpp' in archive.read('native/port_launcher.cpp'))
-        if (canonical_settings is not None or settings_ref or 'host/at1_player_settings.hpp' in bound
-                or 'host/settings.hpp' in bound or 'native/at1_player_settings.hpp' in names):
-            if (not isinstance(canonical_settings, str) or not SHA.fullmatch(canonical_settings)
-                    or 'host/at1_player_settings.hpp' in bound
-                    or not {'host/settings.hpp', 'host/quickmenu.hpp'} <= set(bound)):
-                fail('in-game settings canonical/runtime inventory mismatch')
-            if manifest['kind'] == 'source':
-                required.update(('native/at1_player_settings.hpp',
-                                 'upstream/runtime/host/settings.hpp', 'upstream/runtime/host/quickmenu.hpp'))
-                member = 'native/at1_player_settings.hpp'
-                if member in names and manifest['files'][member]['sha256'] != canonical_settings:
-                    fail('in-game settings source binding mismatch: ' + member)
-            elif manifest['provenance'].get('project_build_inputs', {}).get('launcher_sources', {}).get('native/at1_player_settings.hpp') != canonical_settings:
-                fail('in-game settings launcher producer inventory mismatch')
+        if 'host/at1_player_settings.hpp' in bound or not {'host/settings.hpp', 'host/quickmenu.hpp'} <= bound.keys():
+            fail('in-game settings canonical/runtime inventory mismatch')
+        if kind == 'source':
+            required.update(('upstream/runtime/host/settings.hpp', 'upstream/runtime/host/quickmenu.hpp'))
+        elif startup_sources.get('native/at1_player_settings.hpp') != canonical_settings:
+            fail('in-game settings launcher producer inventory mismatch')
         cursors = manifest['provenance'].get('cursor_assets')
         if 'host/at1_cursor.hpp' in bound or cursors is not None:
             if not isinstance(cursors, dict) or set(cursors) != set(CURSOR_FILES):
                 fail('cursor archive inventory mismatch')
             if any(not valid_positive_binding(value) for value in cursors.values()):
                 fail('invalid cursor source binding')
-            if manifest['kind'] == 'source' or 'cmake/embed-cursors.cmake' not in bound:
-                required.update(CURSOR_FILES)
+            if 'cmake/embed-cursors.cmake' not in bound:
+                fail('native cursor source requires the embedded cursor producer')
+            if manifest['kind'] == 'source':
+                required.update((*CURSOR_FILES, 'assets/cursors/at1-crystal.svg', 'tools/build_input_cursor.py'))
                 for name in CURSOR_FILES:
                     if name in names and manifest['files'][name] != cursors[name]:
                         fail('cursor archive source binding mismatch: ' + name)
             elif any(name.startswith('assets/cursors/') for name in names):
                 fail('embedded cursor PLAYER must not contain loose cursor assets')
-            if manifest['kind'] == 'source':
-                required.update(('assets/cursors/at1-crystal.svg', 'tools/build_input_cursor.py'))
         if manifest['kind'] == 'player':
             required |= {*RUNTIME_FILES, 'licenses/vulkan/LICENSE.MIT', 'licenses/vulkan/LICENSE.APACHE', 'licenses/vulkan/NOTICE'}
             ru_names = {name for _, name, *_ in RU_PACKAGES}
@@ -2092,34 +1701,14 @@ def verify_archive(path: Path) -> dict:
                 required.add(RU_BATTLE_TEXT_DOC)
                 with archive.open(RU_BATTLE_TEXT) as stream:
                     validate_ru_battle_text(stream.read(RU_BATTLE_TEXT_LIMIT + 1))
-            canonical = manifest['provenance'].get('canonical_native_sources', {})
-            component_modules = (*COMPONENT_NATIVE_FILES, *(n for n in SPLIT_NATIVE_FILES
-                                 if runtime_native_path(n) in bound or 'native/' + n in canonical))
-            for hook, label, group in (('name_text_hooks', 'name', NAME_NATIVE_FILES),
-                                       ('system_menu_hooks', 'System UI', SYSTEM_NATIVE_FILES),
-                                       ('battle_pointer_hooks', 'battle pointer', BATTLE_NATIVE_FILES),
-                                       ('component_game_data', 'component game data', component_modules)):
-                if ((hook == 'component_game_data' and (component_data or any(n in bound for n in COMPONENT_CONSUMERS[1:])))
-                        or hook in provenance or any(
-                        'native/' + n in canonical or runtime_native_path(n) in bound for n in group)):
-                    for name in group:
-                        public, staged = 'native/' + name, runtime_native_path(name)
-                        expected = canonical.get(public)
-                        if (not isinstance(expected, str) or not SHA.fullmatch(expected)
-                                or (staged != public and expected != bound.get(staged))):
-                            fail('archive ' + label + ' canonical/runtime source binding mismatch: ' + name)
-                    if hook == 'component_game_data' and any(not isinstance(bound.get(name), str)
-                            or not SHA.fullmatch(bound[name]) for name in COMPONENT_CONSUMERS):
-                        fail('archive component game data runtime consumer binding mismatch')
+            if not set(COMPONENT_CONSUMERS) <= bound.keys():
+                fail('archive component game data runtime consumer binding mismatch')
         else:
             required |= {'SOURCE-BUILD.md', 'tools/package_port.py', 'upstream/runtime/CMakeLists.txt', *SOURCE_AGENT_DOCS}
-            required.update(('tools/native_sources.py', 'tools/input_source_profiles.py'))
-            canonical = manifest['provenance'].get('canonical_native_sources', {})
-            authored_catalogs = {PC_SETTINGS_TEXT_SAMPLE} if PC_SETTINGS_TEXT_HEADER in canonical else set()
-            if 'texture_label_source_files' in manifest['provenance']:
-                authored_catalogs.update(n for n in build_helper().texture_label_tools() if n.startswith('localization/'))
+            required.update(('tools/native_sources.py', 'tools/input_source_profiles.py', 'tools/windows_toolchain.py'))
+            authored_catalogs = {PC_SETTINGS_TEXT_SAMPLE, *CAMPAIGN_TARGETS}
+            authored_catalogs.update(n for n in build_helper().texture_label_tools() if n.startswith('localization/'))
             campaign = campaign_source_files(names.__contains__, archive.read)
-            authored_catalogs.update(CAMPAIGN_TARGETS)
             required.update(campaign)
             if any(non_source_member(n) or (n.casefold().startswith('localization/') and Path(n).suffix != '.md'
                                             and n not in authored_catalogs) for n in names):
@@ -2138,235 +1727,185 @@ def verify_archive(path: Path) -> dict:
                     fail('archive component game-data tool binding mismatch: ' + name)
         provenance = manifest['provenance']
         canonical = provenance.get('canonical_native_sources', {})
-        if PC_SETTINGS_TEXT_HEADER in canonical:
-            required.update((PC_SETTINGS_TEXT_SAMPLE, PC_SETTINGS_TEXT_GUIDE, 'localization/README.md'))
+        required.update((PC_SETTINGS_TEXT_SAMPLE, PC_SETTINGS_TEXT_GUIDE, 'localization/README.md'))
         ui_profile = provenance.get('ui_source_profile')
-        ui_required = ('tools/instrument_ui_text_units.py' in names
-                       or 'diagnostics/build/at1-ui-instrumentation.json' in names
-                       or 'name_text_hooks' in provenance
-                       or 'system_menu_hooks' in provenance
-                       or (provenance['runtime_source'].get('binding_format') == 'at1-source-tree-v1'
-                           and any('native/' + n in canonical for n in ('at1_ui_text.hpp', 'at1_ui_text.cpp'))))
-        if ui_profile is not None or ui_required:
-            builder = build_helper()
-            expected_paths = {builder.UI_PROFILE_SOURCE,builder.UI_PROFILE_VALIDATOR}
-            if (not isinstance(ui_profile,dict) or set(ui_profile)!={'profile','sources'} or
-                    not isinstance(ui_profile['sources'],dict) or set(ui_profile['sources'])!=expected_paths):
-                fail('UI source profile archive inventory mismatch')
-            profile = ui_profile['profile']
+        builder = build_helper()
+        expected_paths = {builder.UI_PROFILE_SOURCE,builder.UI_PROFILE_VALIDATOR}
+        if (not isinstance(ui_profile,dict) or set(ui_profile)!={'profile','sources'} or
+                not isinstance(ui_profile['sources'],dict) or set(ui_profile['sources'])!=expected_paths):
+            fail('UI source profile archive inventory mismatch')
+        profile = ui_profile['profile']
+        for name, value in ui_profile['sources'].items():
+            if not valid_positive_binding(value):
+                fail('UI source profile archive source binding malformed: '+name)
+        if (not isinstance(profile,dict) or set(profile)!={'id','sha256','path','validator_sha256'} or
+                profile['path']!=builder.UI_PROFILE_SOURCE or
+                ui_profile['sources'][builder.UI_PROFILE_SOURCE].get('sha256')!=profile['sha256'] or
+                ui_profile['sources'][builder.UI_PROFILE_VALIDATOR].get('sha256')!=profile['validator_sha256']):
+            fail('UI source profile archive binding mismatch')
+        if manifest['kind']=='source':
+            required.update((*expected_paths,'tools/instrument_ui_text_units.py'))
             for name, value in ui_profile['sources'].items():
-                if (not isinstance(value,dict) or set(value)!={'size','sha256'} or
-                        type(value['size']) is not int or value['size']<=0 or
-                        not isinstance(value['sha256'],str) or not SHA.fullmatch(value['sha256'])):
-                    fail('UI source profile archive source binding malformed: '+name)
-            if (not isinstance(profile,dict) or set(profile)!={'id','sha256','path','validator_sha256'} or
-                    profile['path']!=builder.UI_PROFILE_SOURCE or
-                    ui_profile['sources'][builder.UI_PROFILE_SOURCE].get('sha256')!=profile['sha256'] or
-                    ui_profile['sources'][builder.UI_PROFILE_VALIDATOR].get('sha256')!=profile['validator_sha256']):
-                fail('UI source profile archive binding mismatch')
-            if manifest['kind']=='source':
-                required.update((*expected_paths,'tools/instrument_ui_text_units.py'))
-                for name, value in ui_profile['sources'].items():
-                    if name in names and manifest['files'][name]!=value:
-                        fail('UI source profile SOURCE binding mismatch: '+name)
-                if profile['path'] in names:
-                    if archive.getinfo(profile['path']).file_size > 128 * 1024:
-                        fail('UI source profile archive size bound')
-                    parsed = builder.ui_profile_validator().parse_profile(archive.read(profile['path']))
-                    if parsed.name != profile['id'] or parsed.profile_sha256 != profile['sha256']:
-                        fail('UI source profile SOURCE identity mismatch')
-            else:
-                member = 'diagnostics/build/at1-ui-instrumentation.json'
-                required.add(member)
-                if member in names:
-                    record = json.loads(archive.read(member))
-                    if (record.get('source_profile')!=profile or
-                            record.get('input',{}).get('profile_sha256')!=profile['sha256'] or
-                            record.get('input',{}).get('profile_id')!=profile['id']):
-                        fail('UI source profile archive transform mismatch')
-                    system = system_hook_sources(provenance.get('system_menu_hooks', {}), record,
-                                                 canonical, bound)
-                    expected_system = {'staged_module_sources': system} if system else None
-                    if provenance.get('system_menu_hooks') != expected_system:
-                        fail('System UI archive producer inventory mismatch')
+                if name in names and manifest['files'][name]!=value:
+                    fail('UI source profile SOURCE binding mismatch: '+name)
+            if profile['path'] in names:
+                if archive.getinfo(profile['path']).file_size > 128 * 1024:
+                    fail('UI source profile archive size bound')
+                parsed = builder.ui_profile_validator().parse_profile(archive.read(profile['path']))
+                if parsed.name != profile['id'] or parsed.profile_sha256 != profile['sha256']:
+                    fail('UI source profile SOURCE identity mismatch')
+        else:
+            member = 'diagnostics/build/at1-ui-instrumentation.json'
+            required.add(member)
+            if member in names:
+                record = json.loads(archive.read(member))
+                if (record.get('source_profile')!=profile or
+                        record.get('input',{}).get('profile_sha256')!=profile['sha256'] or
+                        record.get('input',{}).get('profile_id')!=profile['id']):
+                    fail('UI source profile archive transform mismatch')
+                system = system_hook_sources(provenance.get('system_menu_hooks', {}), record,
+                                             canonical, bound)
+                expected_system = {'staged_module_sources': system}
+                if provenance.get('system_menu_hooks') != expected_system:
+                    fail('System UI archive producer inventory mismatch')
         previous = None
-        slices = ('native_slices' in provenance or 'native_slice_tools' in provenance or resource is not None or any(
-            'native/'+n in canonical or 'native/'+n in names or runtime_native_path(n) in bound
-            or 'upstream/runtime/'+runtime_native_path(n) in names for n in SLICE_NATIVE_FILES))
-        if slices:
-            tools = provenance.get('native_slice_tools')
-            resource_manifest = provenance.get('resource_manifest')
-            if (not isinstance(resource_manifest,dict) or
-                    set(resource_manifest)!={'format','profile','package','sources'} or
-                    resource_manifest['format']!='at1-resource-manifest-v1'):
-                fail('native resource manifest inventory missing')
-            resource_helper = build_helper().resource_profile()
-            header = resource_helper.manifest_header(resource_manifest['package'], resource_manifest['profile']).encode()
-            pins = resource_manifest['sources']
-            selected_path = 'config/native-resource-package.json'
-            selected = (selected_path,) if isinstance(pins,dict) and selected_path in pins else ()
-            pin_names = {'native/at1_resource_manifest.hpp','tools/resource_profile.py',
-                         'config/native-resource-profile.json',*selected}
-            if (not isinstance(pins,dict) or set(pins)!=pin_names or
-                    any(not isinstance(h,str) or not SHA.fullmatch(h) for h in pins.values()) or
-                    hashlib.sha256(header).hexdigest()!=pins['native/at1_resource_manifest.hpp'] or
-                    canonical.get('native/at1_resource_manifest.hpp')!=pins['native/at1_resource_manifest.hpp']):
-                fail('native resource generated manifest binding mismatch')
-            if not selected and resource_manifest['package']!=resource_manifest['profile']['default_package']:
-                fail('native resource package has no reviewed selection receipt')
-            if (selected and resource_manifest['package'].get('resource_profile_sha256')!=pins['config/native-resource-profile.json']):
-                fail('native resource selected profile binding mismatch')
-            tool_inventory = slice_tool_inventory(resource_helper, resource_manifest['package'], selected)
-            if not isinstance(tools,dict) or set(tools)!=tool_inventory:
-                fail('native slice tool inventory missing')
-            for name, b in tools.items():
-                if (not isinstance(b,dict) or set(b)!={'size','sha256'} or type(b['size']) is not int
-                        or b['size']<=0 or not isinstance(b['sha256'],str) or not SHA.fullmatch(b['sha256'])):
-                    fail('native slice tool binding missing: '+name)
-            for name in ('tools/resource_profile.py','config/native-resource-profile.json',*selected):
-                if tools[name]['sha256']!=pins[name]:
-                    fail('native resource profile/tool inventory mismatch: '+name)
-            # The complete native profile above authenticates every slice owner,
-            # including direct project TUs and retained header mirrors.
-            if any(not isinstance(bound.get(n),str) or not SHA.fullmatch(bound[n]) for n in ADX_SOURCES):
-                fail('native ADX decoder source inventory missing')
-            if manifest['kind']=='source':
-                required.update((*tool_inventory, *selected, *('upstream/runtime/'+n for n in ADX_SOURCES),
-                                 'upstream/runtime/host/main.cpp','upstream/runtime/host/music_capture_file.hpp','upstream/runtime/runtime/src/system.cpp'))
-                for name,b in tools.items():
-                    if name in names and manifest['files'][name]!=b:
-                        fail('native slice SOURCE tool binding mismatch: '+name)
-                if 'config/native-resource-profile.json' in names and json.loads(archive.read('config/native-resource-profile.json'))!=resource_manifest['profile']:
-                    fail('native resource SOURCE profile content mismatch')
-                if selected and selected_path in names and json.loads(archive.read(selected_path))!=resource_manifest['package']:
-                    fail('native resource SOURCE package selection mismatch')
-                for name in ADX_SOURCES:
-                    member = 'upstream/runtime/'+name
-                    if member in names and manifest['files'][member]['sha256']!=bound[name]:
-                        fail('native ADX SOURCE binding mismatch')
-                if cmake is not None and any(n.encode() not in cmake for n in ADX_SOURCES if n.endswith('.cpp')):
-                    fail('native slice CMake consumer missing')
-            else:
-                record = provenance.get('native_slices')
-                if not isinstance(record,dict) or set(record)!={'format','resource','audio','authored_effect','decoder_sources'} or record['format']!='at1-native-slices-v1':
-                    fail('native slice producer inventory missing')
-                if set(record.get('decoder_sources',{}))!=set(ADX_SOURCES) or any(
-                    record['decoder_sources'][n].get('sha256')!=bound[n] for n in ADX_SOURCES):
-                    fail('native ADX producer binding mismatch')
-                resource_inputs = (*resource_helper.BUILD_INPUTS, *resource_helper.DISC_INPUTS,
-                                   *edited_resource_tools(resource_manifest['package']), *selected)
-                slice_source_pins = {**canonical, **{name: bound[name.removeprefix('upstream/runtime/')]
-                                     for name in resource_helper.RESOURCE_RUNTIME_ADAPTERS},
-                                     **{'upstream/runtime/' + name: bound[name]
-                                        for name in _NATIVE_SOURCES.AUDIO_RUNTIME_ADAPTERS}}
-                previous = None
-                for mode,filename in SLICE_RECEIPTS.items():
-                    member = 'diagnostics/build/'+filename
-                    required.add(member)
-                    hook = record.get(mode)
-                    adapters = archive_slice_adapters(mode, slice_source_pins, tools, resource_inputs)
-                    if (not isinstance(hook,dict) or set(hook)!={'script','receipt','adapter_sources'}
-                            or hook.get('script')!=tools['tools/instrument_'+mode+'_units.py']
-                            or hook.get('adapter_sources')!=adapters or manifest['files'].get(member)!=hook.get('receipt')):
-                        fail('native slice archive producer binding mismatch: '+mode)
-                    if member not in names: continue
-                    transform = json.loads(archive.read(member))
-                    if (transform.get('format')!=('at1-resource-aot-output-v2' if mode=='resource' else 'at1-audio-native-v9')
-                            or transform.get('instrumenter_sha256')!=hook['script']['sha256']
-                            or transform.get('adapter_sources')!=adapters
-                            or transform.get('input',{}).get('elf_sha256')!=provenance.get('accepted_elf_sha256')
-                            or not isinstance(transform.get('hooks'), dict)
-                            or transform['hooks'].keys() != (resource_hook_pcs() if mode == 'resource' else audio_hook_pcs())
-                            or (previous is not None and transform.get('input',{}).get('files')!=previous)):
-                        fail('native slice archive transform receipt mismatch: '+mode)
-                    previous = {**transform['files'],filename:manifest['files'][member]['sha256']}
-                builder = build_helper()
-                authored = builder.authored_instrumenter()
-                member = 'diagnostics/build/' + authored.RESULT
-                if previous is not None and member in names:
-                    transform = decode_json(archive.read(member), 'authored effect receipt')
-                    units = transform.get('units')
-                    if (transform.get('format') != authored.FORMAT or transform.get('slice') != authored.PRODUCTION
-                            or transform.get('elf_sha256') != provenance.get('accepted_elf_sha256')
-                            or not isinstance(units, dict) or set(units) != authored.units_for(authored.PRODUCTION)
-                            or record['authored_effect'].get('units') != units):
-                        fail('native authored effect archive transform receipt mismatch')
-                    previous = {**builder.authored_transition_units(previous, units),
-                                authored.RESULT: manifest['files'][member]['sha256']}
-        verify_texture_labels(archive, manifest, names, required, previous, bound, cmake)
-        hd = 'native_hd' in provenance or HD_SAMPLING_SOURCE in canonical or any(
-            public in canonical or public in names or staged in bound
-            or 'upstream/runtime/' + staged in names for public, staged in hd_sources.items()
-            if '/at1_hd_' in public)
-        if hd:
-            hd_public = set(hd_sources)
-            if any(not isinstance(canonical.get(n), str) or not SHA.fullmatch(canonical[n]) for n in hd_public):
-                fail('archive native HD canonical source inventory missing')
-            expected_hd = {'environment': 'PS2_NATIVE_TEXTURES', 'backend': 'native-vulkan',
-                           'source_files': {n: canonical[n] for n in hd_public}}
-            if manifest['kind'] == 'player' and provenance.get('native_hd') != expected_hd:
-                fail('archive native HD producer/source mismatch')
-            if any(bound.get(staged) != canonical[public] for public, staged in hd_sources.items()):
-                fail('archive native HD canonical/runtime source binding mismatch')
-            notice = 'licenses/runtime/xxhash-LICENSE.txt'
-            required.add(notice)
-            if manifest['kind'] == 'source':
-                required |= hd_public | {'upstream/runtime/' + n for n in hd_sources.values()}
-                shader = HD_SAMPLING_SOURCE
-                required.add(shader)
-                for public, staged in hd_sources.items():
-                    for member in (public, 'upstream/runtime/' + staged):
-                        if member in names and manifest['files'][member]['sha256'] != canonical[public]:
-                            fail('archive native HD source binding mismatch: ' + member)
-                if cmake is not None and b'runtime/src/render/gpu/at1_hd_textures.cpp' not in cmake:
-                    fail('archive native HD CMake consumer missing')
-                registry = 'upstream/runtime/engine/vulkan/build.rs'
-                required.add(registry)
-                if registry in names and b'raster_color.frag' not in archive.read(registry):
-                    fail('archive native raster shader registry missing')
-                header = 'upstream/runtime/runtime/src/render/gpu/at1_hd_xxhash.h'
-                if notice in names and header in names:
-                    data = archive.read(header)
-                    end = data.find(b'*/')
-                    if end < 0 or archive.read(notice) != data[:end + 2] + b'\n':
-                        fail('archive xxHash notice/source mismatch')
-            if notice in names and not all(value in archive.read(notice) for value in
-                                          (b'xxHash', b'BSD 2-Clause License', b'Copyright', b'AS IS')):
-                fail('archive xxHash BSD notice missing or incomplete')
+        tools = provenance.get('native_slice_tools')
+        resource_manifest = provenance.get('resource_manifest')
+        if (not isinstance(resource_manifest,dict) or
+                set(resource_manifest)!={'format','profile','package','sources'} or
+                resource_manifest['format']!='at1-resource-manifest-v1'):
+            fail('native resource manifest inventory missing')
+        resource_helper = build_helper().resource_profile()
+        header = resource_helper.manifest_header(resource_manifest['package'], resource_manifest['profile']).encode()
+        pins = resource_manifest['sources']
+        selected_path = 'config/native-resource-package.json'
+        selected = (selected_path,) if isinstance(pins,dict) and selected_path in pins else ()
+        pin_names = {'native/at1_resource_manifest.hpp','tools/resource_profile.py',
+                     'config/native-resource-profile.json',*selected}
+        if (not isinstance(pins,dict) or set(pins)!=pin_names or
+                any(not isinstance(h,str) or not SHA.fullmatch(h) for h in pins.values()) or
+                hashlib.sha256(header).hexdigest()!=pins['native/at1_resource_manifest.hpp'] or
+                canonical.get('native/at1_resource_manifest.hpp')!=pins['native/at1_resource_manifest.hpp']):
+            fail('native resource generated manifest binding mismatch')
+        if not selected and resource_manifest['package']!=resource_manifest['profile']['default_package']:
+            fail('native resource package has no reviewed selection receipt')
+        if (selected and resource_manifest['package'].get('resource_profile_sha256')!=pins['config/native-resource-profile.json']):
+            fail('native resource selected profile binding mismatch')
+        tool_inventory = slice_tool_inventory(resource_helper, resource_manifest['package'], selected)
+        if not isinstance(tools,dict) or set(tools)!=tool_inventory:
+            fail('native slice tool inventory missing')
+        for name, b in tools.items():
+            if not valid_positive_binding(b):
+                fail('native slice tool binding missing: '+name)
+        for name in ('tools/resource_profile.py','config/native-resource-profile.json',*selected):
+            if tools[name]['sha256']!=pins[name]:
+                fail('native resource profile/tool inventory mismatch: '+name)
+        # The complete native profile above authenticates every slice owner,
+        # including direct project TUs and retained header mirrors.
+        if any(not isinstance(bound.get(n),str) or not SHA.fullmatch(bound[n]) for n in ADX_SOURCES):
+            fail('native ADX decoder source inventory missing')
+        if manifest['kind']=='source':
+            required.update((*tool_inventory, *selected, *('upstream/runtime/'+n for n in ADX_SOURCES),
+                             'upstream/runtime/host/main.cpp','upstream/runtime/host/music_capture_file.hpp','upstream/runtime/runtime/src/system.cpp'))
+            for name,b in tools.items():
+                if name in names and manifest['files'][name]!=b:
+                    fail('native slice SOURCE tool binding mismatch: '+name)
+            if 'config/native-resource-profile.json' in names and json.loads(archive.read('config/native-resource-profile.json'))!=resource_manifest['profile']:
+                fail('native resource SOURCE profile content mismatch')
+            if selected and selected_path in names and json.loads(archive.read(selected_path))!=resource_manifest['package']:
+                fail('native resource SOURCE package selection mismatch')
+            for name in ADX_SOURCES:
+                member = 'upstream/runtime/'+name
+                if member in names and manifest['files'][member]['sha256']!=bound[name]:
+                    fail('native ADX SOURCE binding mismatch')
+            if cmake is not None and any(n.encode() not in cmake for n in ADX_SOURCES if n.endswith('.cpp')):
+                fail('native slice CMake consumer missing')
+        else:
+            record = provenance.get('native_slices')
+            if not isinstance(record,dict) or set(record)!={'format','resource','audio','authored_effect','decoder_sources'} or record['format']!='at1-native-slices-v1':
+                fail('native slice producer inventory missing')
+            if set(record.get('decoder_sources',{}))!=set(ADX_SOURCES) or any(
+                record['decoder_sources'][n].get('sha256')!=bound[n] for n in ADX_SOURCES):
+                fail('native ADX producer binding mismatch')
+            resource_inputs = (*resource_helper.BUILD_INPUTS, *resource_helper.DISC_INPUTS,
+                               *edited_resource_tools(resource_manifest['package']), *selected)
+            slice_source_pins = {**canonical, **{name: bound[name.removeprefix('upstream/runtime/')]
+                                 for name in resource_helper.RESOURCE_RUNTIME_ADAPTERS},
+                                 **{'upstream/runtime/' + name: bound[name]
+                                    for name in _NATIVE_SOURCES.AUDIO_RUNTIME_ADAPTERS}}
+            previous = None
+            for mode,filename in SLICE_RECEIPTS.items():
+                member = 'diagnostics/build/'+filename
+                required.add(member)
+                hook = record.get(mode)
+                adapters = archive_slice_adapters(mode, slice_source_pins, tools, resource_inputs)
+                if (not isinstance(hook,dict) or set(hook)!={'script','receipt','adapter_sources'}
+                        or hook.get('script')!=tools['tools/instrument_'+mode+'_units.py']
+                        or hook.get('adapter_sources')!=adapters or manifest['files'].get(member)!=hook.get('receipt')):
+                    fail('native slice archive producer binding mismatch: '+mode)
+                if member not in names: continue
+                transform = json.loads(archive.read(member))
+                if (transform.get('format')!=('at1-resource-aot-output-v2' if mode=='resource' else 'at1-audio-native-v9')
+                        or transform.get('instrumenter_sha256')!=hook['script']['sha256']
+                        or transform.get('adapter_sources')!=adapters
+                        or transform.get('input',{}).get('elf_sha256')!=provenance.get('accepted_elf_sha256')
+                        or not isinstance(transform.get('hooks'), dict)
+                        or transform['hooks'].keys() != (resource_hook_pcs() if mode == 'resource' else audio_hook_pcs())
+                        or (previous is not None and transform.get('input',{}).get('files')!=previous)):
+                    fail('native slice archive transform receipt mismatch: '+mode)
+                previous = {**transform['files'],filename:manifest['files'][member]['sha256']}
+            builder = build_helper()
+            authored = builder.load_native_transform('authored_effect')
+            member = 'diagnostics/build/' + authored.RESULT
+            if previous is not None and member in names:
+                transform = decode_json(archive.read(member), 'authored effect receipt')
+                units = transform.get('units')
+                if (transform.get('format') != authored.FORMAT or transform.get('slice') != authored.PRODUCTION
+                        or transform.get('elf_sha256') != provenance.get('accepted_elf_sha256')
+                        or not isinstance(units, dict) or set(units) != authored.PRODUCTION_UNITS
+                        or record['authored_effect'].get('units') != units):
+                    fail('native authored effect archive transform receipt mismatch')
+                previous = {**builder.authored_transition_units(previous, units),
+                            authored.RESULT: manifest['files'][member]['sha256']}
+        verify_texture_labels(archive, manifest, names, required, previous, cmake)
+        expected_hd = {'environment': 'PS2_NATIVE_TEXTURES', 'backend': 'native-vulkan',
+                       'source_files': {name: canonical[name] for name in HD_NATIVE_SOURCES}}
+        if kind == 'player' and provenance.get('native_hd') != expected_hd:
+            fail('archive native HD producer/source mismatch')
+        notice = 'licenses/runtime/xxhash-LICENSE.txt'
+        required.add(notice)
+        if manifest['kind'] == 'source':
+            registry = 'upstream/runtime/engine/vulkan/build.rs'
+            required.add(registry)
+            if registry in names and b'raster_color.frag' not in archive.read(registry):
+                fail('archive native raster shader registry missing')
+            header = 'upstream/runtime/runtime/src/render/gpu/at1_hd_xxhash.h'
+            if notice in names and header in names:
+                data = archive.read(header)
+                end = data.find(b'*/')
+                if end < 0 or archive.read(notice) != data[:end + 2] + b'\n':
+                    fail('archive xxHash notice/source mismatch')
+        if notice in names and not all(value in archive.read(notice) for value in
+                                      (b'xxHash', b'BSD 2-Clause License', b'Copyright', b'AS IS')):
+            fail('archive xxHash BSD notice missing or incomplete')
         hooks = manifest['provenance'].get('name_text_hooks')
-        if 'name_text_hooks' in manifest['provenance']:
+        if kind == 'player' or 'name_text_hooks' in provenance:
             if not isinstance(hooks, dict) or not isinstance(hooks.get('script'), dict):
                 fail('invalid archive name_text_hooks metadata')
             script = hooks['script']
-            if (set(script) != {'size', 'sha256'} or not isinstance(script['size'], int) or script['size'] < 0
-                    or not isinstance(script['sha256'], str) or not SHA.fullmatch(script['sha256'])):
+            if not valid_positive_binding(script):
                 fail('invalid archive name_text_hooks script binding')
             staged = hooks.get('staged_module_sources')
             if not isinstance(staged, dict) or set(staged) != {runtime_native_path(n) for n in NAME_NATIVE_FILES}:
                 fail('archive name_text_hooks staged_module_sources inventory mismatch')
             for name in NAME_NATIVE_FILES:
-                staged_path = runtime_native_path(name)
-                expected = staged[staged_path]
-                if (not isinstance(expected, str) or not SHA.fullmatch(expected)
-                        or (staged_path != 'native/' + name and expected != bound.get(staged_path))
-                        or expected != manifest['provenance'].get('canonical_native_sources', {}).get('native/' + name)):
-                    fail('archive name_text_hooks canonical/runtime source binding mismatch: ' + staged_path)
+                if staged[runtime_native_path(name)] != canonical['native/' + name]:
+                    fail('archive name_text_hooks canonical/runtime source binding mismatch: ' + name)
         if not required <= names:
             fail('required archive inventory missing: ' + ', '.join(sorted(required - names)))
-        # ZipExtFile verifies the stored CRC on EOF. The manifest was read in
-        # full above. Localized entries were authenticated during format
-        # validation. Drain each remaining member once.
-        children = {prefix + child for prefix, bank in split_components.values() for child in bank.files}
-        for name in (*split_components, *manifest['files']):
-            if name in children or name in verified_texture_payloads:
-                continue  # checked as a texture or during the virtual extent pass below
-            if name in split_components:
-                prefix, bank = split_components[name]
-                receipt = bank.verify(lambda child, _: archive.open(prefix + child))
-                for row in receipt['files']:
-                    child = prefix + row['path']
-                    if manifest['files'][child] != {'size': row['size'], 'sha256': row['sha256']}:
-                        fail('archive content hash mismatch: ' + child)
+        # Component reads above check the CRC and content of every physical member.
+        for name in manifest['files']:
+            if name in data_names or (localized is not None and name == TEXTURE_LOCALE_BANK):
                 continue
             expected = manifest['files'][name]
             h = hashlib.sha256()

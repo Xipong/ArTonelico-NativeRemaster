@@ -46,14 +46,8 @@ void projected_dialogue_ink() {
         need(replay_held_canvas(enc,target->color,*held.ink,held.bounds,std::span(&held.bounds,1)),"replay projected ink");
         canvas_replay_params.flush();
         auto out=gpu::make_buffer(w*h*4,At1VkBufferUsage_CopyDst|At1VkBufferUsage_CopySrc);
-        auto src=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;src.texture=target->color;
-        auto dst=AT1_VK_TEXEL_COPY_BUFFER_INFO_INIT;
-        dst.buffer=out;dst.layout={0,w*4,h};
-        const At1VkExtent3D extent{w,h,1};
-        at1VkEncoderCopyTextureToBuffer(enc,&src,&dst,&extent);
-        const auto command=at1VkEncoderFinish(enc);
-        need(command && at1VkSubmit(g_device,1,&command),"submit projected ink readback");
-        at1VkCommandBufferRelease(command);at1VkEncoderRelease(enc);
+        copy_to_buffer(enc,target->color,out,{w,h,1},{0,w*4,h});
+        submit_replay(enc,"submit projected ink readback");
         std::vector<unsigned> pixels(w*h);
         need(read_replay_buffer(out,w*h*4,pixels.data()),"read projected ink");
         at1VkBufferRelease(out);

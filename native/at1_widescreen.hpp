@@ -23,12 +23,6 @@ inline constexpr char kElfSha256[] = "2f0a3fe2d10574660ce201ce670d4f6e74568e15be
 inline constexpr std::uint32_t kProjection3dObservationPc = 0x003424c0;
 inline constexpr std::uint32_t kProjection2dObservationPc = 0x001a2520;
 
-// Aspect-responsive presentation still uses the native 640 x 448 domain.
-// Map the UI layer only, never the world/mouse window to an invented 854 width.
-// Parent pointer hit tests must apply this inverse (or map both panel edges).
-inline constexpr double native_ui_to_screen_x(double x) noexcept { return ::at1::ui_coordinates::source::wide_x(x); }
-inline constexpr double screen_to_native_ui_x(double x) noexcept { return ::at1::ui_coordinates::source::original_x(x); }
-
 // The extra apron belongs to early scene culling, not to the visible target
 // or the UI transform. Coordinates below are the GS 1/16-pixel projection
 // domain; x64 is the native logical position expressed in 1/64 pixels.
@@ -166,7 +160,12 @@ public:
     // of the widescreen preference; placement belongs to the native renderer.
     // The pinned encounter caller prepares the whole family before entering
     // the old list renderer. Bind that immutable input to its own endpoints.
-    void bind_prepared_encounter(const Cpu &,const at1_encounter_gauge::PreparedDraw *,bool synchronous) noexcept;
+    enum class EncounterAdmission {
+        encounter_source_unbound, movie, hud_transport_disabled, prepared_draw, source_ticket_or_stack,
+        classic_camp, call_depth, window_unavailable, call_budget, retail_wrapper_or_list_end,
+        texture_not_published, field_ui_context, installed_atlas_missing, authored_canvas, admitted
+    };
+    EncounterAdmission bind_prepared_encounter(const Cpu &,const at1_encounter_gauge::PreparedDraw *,bool synchronous) noexcept;
     // End of the synchronous list call, while all of its tail stores are
     // still unsubmitted; a yielded or incomplete invocation cannot commit.
     void finish_prepared_encounter(Cpu &);
@@ -175,9 +174,7 @@ public:
     void submit_screen(Cpu &,screen_source::Draw &);
     // Native layout for one prepared type-0 record; original call stays put.
     bool prepare_encounter_tint(Cpu &) noexcept;
-    std::uint64_t native_encounter_tints() const noexcept {return native_encounter_tints_;}
     bool prepare_encounter_type0(Cpu &) noexcept;
-    std::uint64_t native_encounter_type0_layouts() const noexcept {return native_encounter_type0_layouts_;}
     using TitleRows = std::array<::at1::ui_coordinates::RectD,4>;
     void begin_title_rows(std::uint32_t object,bool press_start=false) noexcept;
     TitleRows finish_title_rows(std::uint32_t object) noexcept;
@@ -251,8 +248,7 @@ private:
     EncounterWindow encounter_window_{};
     bool encounter_native_bound_{};
     bool encounter_movie() const noexcept { return enabled_ ? frame_movies_ != 0 : movie_observed_; }
-    std::uint64_t native_encounter_draws_{}, native_encounter_type0_layouts_{};
-    std::uint64_t native_encounter_tints_{};
+    std::uint64_t native_encounter_draws_{};
     const at1_encounter_gauge::PreparedSprite *encounter_type0_source(const Cpu &) const noexcept;
     bool prepared_encounter_pair(std::uint32_t stack,std::uint32_t sprite,
                                  std::uint64_t first,std::uint64_t second) const noexcept;

@@ -13,8 +13,8 @@
 #include <stdexcept>
 #include <vector>
 
+#include "../fixtures/ee_ram_only.hpp"
 namespace ps2 {
-std::uint8_t g_ram[kRamSize]{}, g_spr[kScratchpadSize]{};
 
 bool allow_preemption = false;
 unsigned preemptions = 0;
@@ -24,13 +24,6 @@ bool preempt(Cpu &) {
     return true;
 }
 void breakpoint(Cpu &, std::uint32_t) { throw std::runtime_error("unexpected reference breakpoint"); }
-std::uint8_t slow_ld8(std::uint32_t) { throw std::runtime_error("MMIO ld8"); }
-std::uint16_t slow_ld16(std::uint32_t) { throw std::runtime_error("MMIO ld16"); }
-std::uint32_t slow_ld32(std::uint32_t) { throw std::runtime_error("MMIO ld32"); }
-void slow_st8(std::uint32_t, std::uint8_t) { throw std::runtime_error("MMIO st8"); }
-void slow_st64(std::uint32_t, std::uint64_t) { throw std::runtime_error("MMIO st64"); }
-void slow_st16(std::uint32_t, std::uint16_t) { throw std::runtime_error("MMIO st16"); }
-void slow_st32(std::uint32_t, std::uint32_t) { throw std::runtime_error("MMIO st32"); }
 }
 
 #include "system_menu_actual_aot.hpp"

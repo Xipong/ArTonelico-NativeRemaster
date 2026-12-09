@@ -1,5 +1,5 @@
 #include "at1/vulkan_effect.hpp"
-#include <at1/vulkan.h>
+#include "../../vulkan_offscreen.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -47,31 +47,13 @@ extern "C" void __wrap_at1VkEncoderCopyTextureToTexture(At1VkEncoder e,const At1
 }
 namespace {
 constexpr unsigned width=8,height=8;
-struct Context {
-    At1VkInstance instance=at1VkCreateInstance(nullptr);
-
-    At1VkDevice device{};
-    At1VkDevice queue{};
-    std::atomic_uint errors{};
+struct Context : vulkan_test::DiagnosticDevice {
+    const At1VkDevice device = DiagnosticDevice::device.get();
     gpu::Painter clear;
-    Context() {
-        assert(instance);
-
-        auto desc=AT1_VK_DEVICE_DESCRIPTOR_INIT;
-        desc.uncapturedErrorCallbackInfo.userdata1=&errors;
-        desc.uncapturedErrorCallbackInfo.callback=[](At1VkDevice ,At1VkErrorType,At1VkStringView msg,void *p) {
-            ++*static_cast<std::atomic_uint *>(p); std::cerr.write(msg.data,msg.length)<<'\n';
-        };
-        device = at1VkCreateDevice(instance,&desc);
-        assert(device);
-        queue=device; assert(queue);
-        assert(clear.init(device,gpu::NearDepth::large));
-    }
+    Context() { assert(clear.init(device,gpu::NearDepth::large)); }
     ~Context() {
         clear.reset();
-        at1VkDevicePoll(device,true,nullptr); assert(!errors);
-         at1VkDeviceRelease(device);
-         at1VkInstanceRelease(instance);
+        assert(at1VkDevicePoll(device,true,nullptr) && !errors);
     }
 };
 struct Target {
@@ -95,32 +77,9 @@ struct Target {
     }
     gpu::EffectTarget view() const { return {cv,dv,nullptr,w,h,255}; }
 };
-struct Pixels { std::vector<Pixel> color; std::vector<float> depth; };
-Pixels read(Context &c,const Target &t,At1VkEncoder encoder) {
-    constexpr unsigned pitch=256,plane=pitch*height;
-    auto d=AT1_VK_BUFFER_DESCRIPTOR_INIT;
-    d.size=2*plane; d.usage=At1VkBufferUsage_CopyDst;d.memory=At1VkMemory_Readback;
-    const auto b=at1VkDeviceCreateBuffer(c.device,&d); assert(b);
-    auto from=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;
-    auto to=AT1_VK_TEXEL_COPY_BUFFER_INFO_INIT;
-    to.buffer=b; to.layout.bytesPerRow=pitch;
-    const At1VkExtent3D extent{width,height,1};
-    from.texture=t.color;
-    at1VkEncoderCopyTextureToBuffer(encoder,&from,&to,&extent);
-    from.texture=t.depth; from.aspect=At1VkTextureAspect_DepthOnly; to.layout.offset=plane;
-    at1VkEncoderCopyTextureToBuffer(encoder,&from,&to,&extent);
-    const auto commands=at1VkEncoderFinish(encoder); assert(commands);
-    const auto producing=at1VkSubmit(c.queue,1,&commands);
-    assert(producing && at1VkDevicePoll(c.device,true,&producing));
-    assert(at1VkBufferInvalidate(b,0,d.size));
-    const auto *raw=static_cast<const std::byte *>(at1VkBufferHostPointer(b)); assert(raw);
-    Pixels result{std::vector<Pixel>(width*height),std::vector<float>(width*height)};
-    for (unsigned y=0;y<height;++y) {
-        std::memcpy(result.color.data()+y*width,raw+y*pitch,width*sizeof(Pixel));
-        std::memcpy(result.depth.data()+y*width,raw+plane+y*pitch,width*sizeof(float));
-    }
-    at1VkBufferRelease(b); at1VkCommandBufferRelease(commands);
-    return result;
+using Pixels = vulkan_test::AttachmentPixels<Pixel>;
+Pixels read(const Context &context, const Target &target, At1VkEncoder encoder) {
+    return vulkan_test::read_attachments<Pixel>(context.device, encoder, target.w, target.h, target.color, target.depth);
 }
 std::array<author::SpriteVertex,4> corners(unsigned texture_width=1) {
     return {{{0,0,100,0,0},{width*16,0,100,int(texture_width*16),0},
@@ -166,7 +125,7 @@ Pixels run(Context &c,gpu::EffectRenderer &renderer,const author::Group &g,Pixel
         const auto encoder=at1VkBeginEncoding(c.device); assert(encoder);
         initialize(encoder);
         const auto commands=at1VkEncoderFinish(encoder); assert(commands);
-        at1VkSubmit(c.queue,1,&commands);
+        at1VkSubmit(c.device,1,&commands);
         at1VkCommandBufferRelease(commands); at1VkEncoderRelease(encoder);
     }
     if (refuse_snapshot) refuse_texture=textures+1; // fail the next real texture request

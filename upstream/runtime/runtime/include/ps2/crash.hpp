@@ -3,14 +3,10 @@
 #include <atomic>
 #include <cstdint>
 
-// What the crash report (host/crash.cpp) needs to know about the running game, and the test switch that makes it appear on purpose.
-// Nothing here costs anything while the game runs: naming a thread happens once per thread,
-// noting a system call is one store, and the test switch is one comparison of a global per frame (per sound block, per loop of a
-// worker) that is false unless PS2_CRASH_TEST is set.
 namespace ps2::crash {
 
 // The threads of the program, named where each one starts. The names are what the crash lines and a debugger show.
-enum class Thread : std::uint8_t { Main, Game, Gpu, Sound, Log, Watchdog, Tiles, Count };
+enum class Thread : std::uint8_t { Main, Game, Gpu, Sound, Log, Watchdog, Count };
 
 // Names the calling thread (kept for the crash report, and given to the system for debuggers and profilers) and, when the crash report
 // is installed, gives it what a crash needs on its own thread (a second stack for a stack overflow).
@@ -41,19 +37,4 @@ inline void note_syscall(std::uint32_t number, std::uint32_t pc) {
 // The crash report installs a function here that is called by enter_thread() for each thread.
 void set_thread_hook(void (*hook)());
 
-// PS2_CRASH_TEST=<thread>:<kind>[:<frame>] makes <thread> fail on purpose (at <frame> of the game or later, default 0), so the crash
-// lines can be looked at. thread: main (the window thread), emu or game (the emulation thread), gpu, sound, tee
-// (the thread that copies the log). kind: access (a write to address 0), read (a read of address 0), stack (endless recursion), divide
-// (an integer division by zero), illegal (an illegal instruction), abort, throw (an exception nobody catches), param (Windows: a C
-// runtime call with an argument it refuses). Off unless set; false and one comparison per call when off.
-void test_parse(const char *spec);
-extern int g_test_thread;
-void test_fire(Thread thread);
-inline void test_poll(Thread thread) {
-    if (__builtin_expect(g_test_thread == static_cast<int>(thread), 0)) test_fire(thread);
-}
-// The same at fixed places that are not per frame (the start of the window thread, of the emulation thread, of the log copy):
-// fires at once when PS2_CRASH_TEST names `where` (main, emu or tee).
-void test_here(const char *where);
-
-}
+} // namespace ps2::crash

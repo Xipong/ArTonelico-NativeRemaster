@@ -105,9 +105,11 @@ class ExportTests(unittest.TestCase):
         cls.addClassCleanup(delattr, cls, '_template')
 
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory(prefix='port seam ', dir=os.environ.get('AGENT_RUN_DIR'))
-        self.addCleanup(self.temp.cleanup)
-        self.root = Path(self.temp.name)
+        workspace = Path(self.enterContext(tempfile.TemporaryDirectory(
+            prefix='port seam ', dir=os.environ.get('AGENT_RUN_DIR'))))
+        self.enterContext(mock.patch.dict(os.environ, AGENT_RUN_DIR=str(workspace), AGENT_OUT_DIR=str(workspace)))
+        self.root = workspace / 'case'
+        self.root.mkdir()
         self.project = self.root / 'project'
         self.runtime = self.root / 'runtime source'
         self.nb = self.root / 'native build'
@@ -138,7 +140,7 @@ class ExportTests(unittest.TestCase):
         for name in ('.github/AGENTS.md', 'game-data/AGENTS.md'):
             put(self.project, name, (PROJECT / name).read_bytes())
         put(self.project, 'config/launcher-defaults.ini', '[launcher]\ntextures=\nlanguage=japanese\ntext_package=\nui_text_package=\nprofile=desktop-fhd\nuser_data=user-data\n')
-        for name in ['tools/package_port.py', 'tools/build_windows.py', 'tools/instrument_text_units.py',
+        for name in ['tools/package_port.py', 'tools/build_windows.py', 'tools/windows_toolchain.py', 'tools/instrument_text_units.py',
                      'native/port_launcher.cpp']:
             put(self.project, name, 'original owned source\n')
         catalog = json.loads((PROJECT / 'assets/fonts/profiles.json').read_bytes())
@@ -612,33 +614,10 @@ class ExportTests(unittest.TestCase):
         self.assertEqual(result['provenance']['personalized_ini_keys'], ['textures'])
         self.assertTrue(port.verify_archive(self.destination)['membership_crc_sha256_verified'])
 
-    def test_source_retains_optional_native_irx_dependency(self):
-        # CMake's AT1_NATIVE_CRI_CONTROL and exported qualification tools refer
-        # to this project-level subtree, not a sibling checkout or runtime vendor.
-        expected = {
-            'third_party/bozo_native_irx/CMakeLists.txt': b'# qualification library\n',
-            'third_party/bozo_native_irx/runtime/audio/mixer.cpp': b'// native mixer\n',
-            'third_party/bozo_native_irx/include/bozo/native/compiled_irx.h': b'#pragma once\n',
-            'third_party/bozo_native_irx/recompile.py': b'# native IRX compiler\n',
-            'third_party/bozo_native_irx/LICENSE': b'invented MIT license\n',
-        }
-        for name, data in expected.items():
-            put(self.project, name, data)
-        excluded = ('third_party/bozo_native_irx/generated/unit_0000.cpp',
-                    'third_party/bozo_native_irx/cache.irx',
-                    'third_party/bozo_native_irx/module.elf')
-        for name in excluded:
-            put(self.project, name, b'not source distribution input')
-        self.call(source=True)
-        with zipfile.ZipFile(self.destination) as archive:
-            for name, data in expected.items():
-                self.assertEqual(archive.read(name), data)
-            self.assertFalse(set(excluded) & set(archive.namelist()))
-        self.assertTrue(port.verify_archive(self.destination)['membership_crc_sha256_verified'])
-
-    def test_source_retains_renderer_crate_without_compiler_outputs(self):
+    def test_source_retains_render_and_settings_dependencies_without_compiler_outputs(self):
         crate = 'upstream/runtime/engine/vulkan/'
         names = [crate + path for path in ('Cargo.toml', 'Cargo.lock', 'build.rs', 'include/at1/vulkan.h', 'src/lib.rs')]
+        names += ['upstream/runtime/runtime/src/render/gpu/visual_publication.hpp']
         expected = {name: (PROJECT / name).read_bytes() for name in (*names, *port.RENDERER_DECLARATION_LICENSES)}
         for name, data in expected.items():
             if name.startswith('upstream/runtime/'):
@@ -654,6 +633,10 @@ class ExportTests(unittest.TestCase):
             for name, data in expected.items():
                 self.assertEqual(archive.read(name), data)
             self.assertNotIn(excluded, archive.namelist())
+            settings = 'native/at1_settings_types.hpp'
+            self.assertEqual(archive.read(settings), (PROJECT / settings).read_bytes())
+            manifest = json.loads(archive.read('package-manifest.json'))
+            self.assertEqual(manifest['provenance']['canonical_native_sources'][settings], port.digest(PROJECT / settings))
 
     def test_source_retains_vendored_license_and_notice_files(self):
         # Retain third-party notices with non-source suffixes.
@@ -665,6 +648,8 @@ class ExportTests(unittest.TestCase):
             put(self.project, relative, expected[relative])
         excluded = ('third_party/dr_flac/LICENSE.elf',
                     'third_party/dr_flac/NOTICE.dds',
+                    'third_party/dr_flac/generated/unit_0000.cpp',
+                    'third_party/dr_flac/cache.irx',
                     'tests/private/LICENSE.MIT', 'localization/NOTICE')
         for name in excluded:
             put(self.project, name, b'private or non-source fixture')
@@ -883,6 +868,20 @@ class ExportTests(unittest.TestCase):
             with self.subTest(stage=mode), self.assertRaisesRegex(ValueError, 'complete native producer inventory mismatch'):
                 port.verify_archive(changed)
 
+    def test_player_archive_requires_contiguous_screen_stage_inputs(self):
+        self.call()
+        name = 'diagnostics/build/at1-screen-instrumentation.json'
+        with zipfile.ZipFile(self.destination) as archive:
+            record = json.loads(archive.read(name))
+        record['input']['files'].clear()
+
+        def update_receipt_binding(manifest):
+            manifest['provenance']['native_pipeline']['screen']['receipt'] = manifest['files'][name]
+
+        changed = self.rewrite_archive({name: json.dumps(record).encode()}, update_receipt_binding)
+        with self.assertRaisesRegex(ValueError, 'native screen source/ELF/transition binding drift'):
+            port.verify_archive(changed)
+
     def test_every_native_producer_is_required_for_player_export(self):
         original = json.loads(json.dumps(self.native_receipt))
         for mode, _ in port.build_helper().NATIVE_TRANSFORMS:
@@ -909,10 +908,14 @@ class ExportTests(unittest.TestCase):
                 put(self.runtime, staged, data)
         self.bind_source(self.runtime, 'runtime-text-binding')
         self.call(source=True)
-        port.verify_archive(self.destination)
         relocated = self.root / 'relocated SOURCE with spaces'
-        with zipfile.ZipFile(self.destination) as archive:
-            archive.extractall(relocated)
+        verifier = port.build_helper().load_tool(PROJECT / 'tools/verify_ru_source_build.py')
+        # This small relocation fixture only extracts sources, with no native object build.
+        with mock.patch.object(verifier.shutil, 'disk_usage', return_value=mock.Mock(free=3 << 30)):
+            evidence = verifier.extract_source(self.destination, relocated, PROJECT, self.root / 'frozen-tools')
+        self.assertTrue(evidence['source']['membership_crc_sha256_verified'])
+        self.assertEqual(evidence['verification_tool_snapshot_sha256']['package_port.py'],
+                         port.digest(PROJECT / 'tools/package_port.py'))
         # Isolated Python and absolute module origins prevent silently borrowing
         # missing imports from the live project's tools or an inherited PYTHONPATH.
         check = """import importlib, pathlib, sys

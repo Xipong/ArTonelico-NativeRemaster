@@ -176,25 +176,6 @@ def test_probe_rejects_missing_powershell_before_launch(public_probe, monkeypatc
     assert not (Path(module.os.environ['AGENT_RUN_DIR'])/'isolated-user-data').exists()
 
 
-@pytest.mark.parametrize('bound,ok', [('7980:8020', True), ('7980:8100', False), ('8000:9999', False), (None, True)])
-def test_encounter_diagnostic_in_owned_windows_environment(public_probe, monkeypatch, bound, ok):
-    name = 'AT1_QA_ENCOUNTER_SOURCE'
-    if bound is None:
-        monkeypatch.delenv(name, raising=False)
-    else:
-        monkeypatch.setenv(name, bound)
-    monkeypatch.delenv('WSLENV', raising=False)
-    cfg = Path(module.os.environ['AGENT_OUT_DIR'])/'private-launch.json'
-    if not ok:
-        with pytest.raises(SystemExit):
-            public_probe('--frames', '8120')
-        assert not cfg.exists()
-    else:
-        code, _ = public_probe('--frames', '8120')
-        assert code == 0
-        assert json.loads(cfg.read_text())['environment'].get(name) == bound
-
-
 @pytest.mark.parametrize('fault', [
     '[gpu] terminal surface present failure: refusing further native GPU work',
     '[ee] session aborted: Unterminated authored stage roster',

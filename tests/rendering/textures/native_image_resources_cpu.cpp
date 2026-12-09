@@ -328,6 +328,12 @@ static void ordered_upload() {
           owner.find({2,0,0})==unrelated && second->sample(0)==5,"retirement crossed an owner or invalidated a recorded lease");
     check(!owner.release_if_ordered([](SourceKey source){return source.object==1;},before_retire) && barriers==2,
           "empty filtered retirement closed an ordered draw batch");
+    const auto before_reject=[&] {
+        ++barriers;
+        check(owner.find({2,0,0})==unrelated,"invalid upload retired its image before the ordering barrier");
+    };
+    check(!owner.upload_ordered({2,0,0},{1,1,0x7f},bytes,before_reject) && barriers==3 &&
+          !owner.find({2,0,0}) && unrelated->sample(0)==5,"invalid upload lost ordered retirement");
 }
 
 static void resumable_upload() {

@@ -4,8 +4,8 @@
 
 // Diagnostic journal owned by the EE thread, not by the render/window owner.
 // Keep clocks on the native source ACK's steady-clock axis; flush only after run.
+#include "ps2/source_frame_range.hpp"
 #include <array>
-#include <charconv>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
@@ -17,25 +17,16 @@ namespace ps2::at1_io_tail {
 using Clock = std::chrono::steady_clock;
 using Frame = std::uint64_t (*)();
 constexpr unsigned max_windows = 4, max_width = 16;
-struct Range { std::uint64_t first{}, last{}; };
+using Range = diagnostics::SourceFrameRange<max_width>;
 using Selection = std::array<Range, max_windows>;
 
 inline Selection parse(std::string_view text) {
-    const auto number = [](std::string_view s, std::uint64_t &n) {
-        if (s.empty()) return false;
-        const auto end = s.data() + s.size();
-        const auto result = std::from_chars(s.data(), end, n);
-        return result.ec == std::errc{} && result.ptr == end;
-    };
     Selection chosen{};
     for (unsigned i = 0; i < chosen.size(); ++i) {
         const auto comma = text.find(',');
         const auto token = text.substr(0, comma);
-        const auto colon = token.find(':');
-        auto &[first, last] = chosen[i];
-        if (colon == token.npos || !number(token.substr(0, colon), first) ||
-            !number(token.substr(colon + 1), last) || !first || last < first ||
-            last - first >= max_width || (i && first <= chosen[i - 1].last)) return {};
+        chosen[i] = Range::parse(token);
+        if (!chosen[i] || (i && chosen[i].first <= chosen[i - 1].last)) return {};
         if (comma == text.npos) return chosen;
         text.remove_prefix(comma + 1);
     }

@@ -36,8 +36,22 @@ concurrency:
   group: rendering-components-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
+env:
+  MOTION_INDIRECT_CASES: >-
+    native-pc-indirect native-pc-limited-storage native-pc-no-dynamic-storage
+    native-pc-no-indirect native-pc-indirect-minimum native-pc-batching
+    native-pc-sections native-draw-frame native-draw-physical native-draw-sample
+  MOTION_SURFACE_CASES: >-
+    scheduled-picture world-uv-endpoints native-source-sprites native-screen-damage
+    native-surface-capture native-surface-capture-2x
+  MOTION_MATERIAL_CASES: >-
+    native-pc-materials native-pc-field-local-feedback native-map-interlock
+    native-unlit-triangles native-hip-snapshot-bounds native-pc-depth-domain
+  MOTION_PROGRAM_CASES: >-
+    native-program-closure native-program-immutable-color native-program-init-failure
+
 jobs:
-  ui-source-xrefs:
+  validation-scope:
     if: github.event_name != 'push'
     outputs:
       code: ${{ steps.scope.outputs.code }}
@@ -71,19 +85,19 @@ jobs:
               print('code=' + str(not docs_only).lower(), file=out)
               print('full=false', file=out)
           PY_SCOPE
-      - name: Resolve skill-cost source cross-references (read only)
-        run: python3 -B tools/inspect_ui_consumer.py --offset 0084e7a8
 
   components:
-    needs: ui-source-xrefs
-    if: github.event_name != 'push' && needs.ui-source-xrefs.outputs.code == 'true'
+    needs: validation-scope
+    if: github.event_name != 'push' && needs.validation-scope.outputs.code == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - &checkout
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
-      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+      - &python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: '3.12'
       - name: Install test runner
@@ -96,9 +110,10 @@ jobs:
           fi
       - name: Check texture evidence and native text
         env:
-          FULL: ${{ needs.ui-source-xrefs.outputs.full }}
+          FULL: ${{ needs.validation-scope.outputs.full }}
         run: |
           suites=(
+            tests/build_tools/test_ci_vulkan_runtime.py
             tests/ui/test_native_dialogue_ink.py
             tests/ui/test_native_text_flow.py
             tests/ui/test_native_utf8.py
@@ -140,17 +155,13 @@ jobs:
 
   editor-acceptance:
     name: Resource commands and offline editor
-    needs: ui-source-xrefs
-    if: github.event_name != 'push' && needs.ui-source-xrefs.outputs.code == 'true'
+    needs: validation-scope
+    if: github.event_name != 'push' && needs.validation-scope.outputs.code == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 12
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
-        with:
-          python-version: '3.12'
+      - *checkout
+      - *python
       - name: Install test runner and Chromium
         run: |
           python -m pip install 'pytest==8.4.2' 'Pillow==13.0.0' 'numpy==2.2.6' 'playwright==1.62.0'
@@ -161,22 +172,18 @@ jobs:
         run: |
           python -m pytest -q tests/ui/test_texture_label_editor.py \
             tests/resources/test_asset_workspace_cli.py tests/test_artonelico_resources.py \
-            tests/test_author_hd_art_profiles.py tests/test_texture_authoring.py tests/test_inspect_art_trace.py \
+            tests/test_author_hd_art_profiles.py tests/test_texture_authoring.py \
             tests/build_tools/test_compile_campaign_targets.py tests/audio/test_player_music_pack.py
 
   no-game:
     name: Source-only acceptance (no game)
-    needs: ui-source-xrefs
-    if: github.event_name != 'push' && needs.ui-source-xrefs.outputs.code == 'true'
+    needs: validation-scope
+    if: github.event_name != 'push' && needs.validation-scope.outputs.code == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
-        with:
-          python-version: '3.12'
+      - *checkout
+      - *python
       - name: Install source-only dependencies
         run: |
           python -m pip install 'pytest==8.4.2' 'Pillow==13.0.0' 'numpy==2.2.6'
@@ -199,8 +206,8 @@ jobs:
 
   native-boundaries-shards:
     name: native-boundaries / ${{ matrix.name }}
-    needs: ui-source-xrefs
-    if: github.event_name != 'push' && needs.ui-source-xrefs.outputs.full == 'true'
+    needs: validation-scope
+    if: github.event_name != 'push' && needs.validation-scope.outputs.full == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     strategy:
@@ -236,12 +243,8 @@ jobs:
               tests/build_tools/test_build_optimization.py
               tests/rendering/presentation/test_video_options.py
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
-        with:
-          python-version: '3.12'
+      - *checkout
+      - *python
       - name: Install test runner
         run: python -m pip install 'pytest==8.4.2'
       - name: Install SDL2 for host timing and settings
@@ -269,21 +272,17 @@ jobs:
           retention-days: 7
 
   native-prepare-aot:
-    needs: ui-source-xrefs
-    if: github.event_name != 'push' && needs.ui-source-xrefs.outputs.full == 'true'
+    needs: validation-scope
+    if: github.event_name != 'push' && needs.validation-scope.outputs.full == 'true'
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
-        with:
-          python-version: '3.12'
+      - *checkout
+      - *python
       - name: Restore translation for a retry of the same run
         id: aot-cache
         uses: actions/cache/restore@0400d5f644dc74513175e3cd8d07132dd4860809
-        with:
+        with: &aot-cache
           path: |
             ${{ runner.temp }}/at1-prepared/aot/eerecomp
             ${{ runner.temp }}/at1-prepared/aot/generated-raw
@@ -296,17 +295,12 @@ jobs:
       - name: Share verified raw translation with this run's workers
         if: steps.aot-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@0400d5f644dc74513175e3cd8d07132dd4860809
-        with:
-          path: |
-            ${{ runner.temp }}/at1-prepared/aot/eerecomp
-            ${{ runner.temp }}/at1-prepared/aot/generated-raw
-            ${{ runner.temp }}/at1-prepared/aot/receipt.json
-          key: at1-aot-run-v2-${{ github.run_id }}
+        with: *aot-cache
 
   native-aot-shards:
     name: native-aot / ${{ matrix.name }}
-    needs: [ui-source-xrefs, native-prepare-aot]
-    if: github.event_name != 'push' && needs.ui-source-xrefs.outputs.full == 'true'
+    needs: [validation-scope, native-prepare-aot]
+    if: github.event_name != 'push' && needs.validation-scope.outputs.full == 'true'
     runs-on: ubuntu-26.04
     timeout-minutes: 25
     strategy:
@@ -334,11 +328,9 @@ jobs:
               tests/test_new_game_native_capture.py
               tests/rendering/presentation/test_native_graphics_boot.py
               tests/rendering/textures/test_native_texture_construction.py
-              tests/rendering/geometry/test_native_fog_callbacks.py
               tests/ui/test_native_portrait_panel_source.py
               tests/rendering/geometry/test_native_callback_screen.py
               tests/rendering/effects/test_instrument_authored_effect.py
-              tests/rendering/effects/test_hse_effect_inventory.py
           - name: owners-2
             suites: >-
               tests/input/test_desktop_pointer_coordinator.py
@@ -346,7 +338,7 @@ jobs:
               tests/test_native_system_page.py
               tests/ui/test_native_dialogue_recovery.py
               tests/ui/test_native_name_source.py
-              tests/rendering/effects/test_effect_source_trace.py
+              tests/rendering/effects/test_retail_effect_author.py
               tests/rendering/textures/test_native_hip_textures.py
               tests/rendering/effects/test_effect_surface_source.py
               tests/rendering/textures/test_native_glyph_cache.py
@@ -407,15 +399,11 @@ jobs:
             suites: >-
               tests/test_native_slice_pipeline.py
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
-        with:
-          python-version: '3.12'
+      - *checkout
+      - *python
       - name: Restore this workflow's raw translation
         uses: actions/cache/restore@0400d5f644dc74513175e3cd8d07132dd4860809
-        with:
+        with: &aot-cache-required
           path: |
             ${{ runner.temp }}/at1-prepared/aot/eerecomp
             ${{ runner.temp }}/at1-prepared/aot/generated-raw
@@ -445,42 +433,36 @@ jobs:
           retention-days: 7
 
   native-prepare-renderer:
-    needs: ui-source-xrefs
-    if: always() && (github.event_name == 'push' || (needs.ui-source-xrefs.result == 'success' && needs.ui-source-xrefs.outputs.full == 'true'))
+    needs: validation-scope
+    if: always() && (github.event_name == 'push' || (needs.validation-scope.result == 'success' && needs.validation-scope.outputs.full == 'true'))
     runs-on: ubuntu-26.04
     timeout-minutes: 15
     outputs:
       sdk-key: ${{ steps.vulkan.outputs.sdk-key }}
       apt-key: ${{ steps.vulkan.outputs.apt-key }}
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
-        with:
-          python-version: '3.12'
+      - *checkout
+      - *python
       - uses: ./.github/actions/renderer-fixture
         id: vulkan
 
   native-save:
-    needs: [ui-source-xrefs, native-prepare-renderer]
-    if: github.event_name != 'push' && needs.ui-source-xrefs.outputs.full == 'true'
+    needs: [validation-scope, native-prepare-renderer]
+    if: github.event_name != 'push' && needs.validation-scope.outputs.full == 'true'
     runs-on: ubuntu-26.04
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
-        with:
-          python-version: '3.12'
-      - name: Restore source-bound Vulkan SDK
+      - *checkout
+      - *python
+      - &restore-vulkan-sdk
+        name: Restore source-bound Vulkan SDK
         uses: actions/cache/restore@0400d5f644dc74513175e3cd8d07132dd4860809
         with:
           path: ${{ runner.temp }}/at1-vulkan
           key: ${{ needs.native-prepare-renderer.outputs.sdk-key }}
           fail-on-cache-miss: true
-      - name: Revalidate Vulkan SDK
+      - &validate-vulkan-sdk
+        name: Revalidate Vulkan SDK
         run: python -B .github/scripts/ci_renderer_fixture.py "$RUNNER_TEMP/at1-vulkan"
       - name: Exercise native save publication
         run: |
@@ -492,8 +474,8 @@ jobs:
           python -B upstream/runtime/tests/pc_card_oracle.py "$RUNNER_TEMP/at1-save-build/ps2savetest"
 
   native-gpu-shards:
-    needs: [ui-source-xrefs, native-prepare-renderer, native-prepare-aot]
-    if: github.event_name != 'push' && needs.ui-source-xrefs.outputs.full == 'true'
+    needs: [validation-scope, native-prepare-renderer, native-prepare-aot]
+    if: github.event_name != 'push' && needs.validation-scope.outputs.full == 'true'
     runs-on: ubuntu-26.04
     timeout-minutes: 30
     strategy:
@@ -504,20 +486,10 @@ jobs:
       CXX: clang++-22
       LP_NUM_THREADS: 2
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
-        with:
-          python-version: '3.12'
-      - name: Restore source-bound Vulkan SDK
-        uses: actions/cache/restore@0400d5f644dc74513175e3cd8d07132dd4860809
-        with:
-          path: ${{ runner.temp }}/at1-vulkan
-          key: ${{ needs.native-prepare-renderer.outputs.sdk-key }}
-          fail-on-cache-miss: true
-      - name: Revalidate Vulkan SDK
-        run: python -B .github/scripts/ci_renderer_fixture.py "$RUNNER_TEMP/at1-vulkan"
+      - *checkout
+      - *python
+      - *restore-vulkan-sdk
+      - *validate-vulkan-sdk
       - name: Restore unpacked Vulkan dependencies
         uses: actions/cache/restore@0400d5f644dc74513175e3cd8d07132dd4860809
         with:
@@ -552,7 +524,14 @@ jobs:
           VK_VALIDATION_VALIDATE_SYNC: 1
         run: |
           mkdir -p "$RUNNER_TEMP/at1-portrait-dialogue"
-          AGENT_OBJ_DIR="$RUNNER_TEMP/at1-portrait-dialogue" python -B tests/rendering/presentation/run_native_motion_prefix_vulkan.py scene-fork-liveness retained-feedback-prefix visual-scene-reuse scene-fork-recycled-color qhd-portrait-dialogue battle-party-layout world-persistent-source world-native-images native-display-surfaces native-surface-feedback world-source-images scheduled-picture world-uv-endpoints native-source-sprites native-screen-damage native-surface-capture native-surface-capture-2x native-pc-materials native-pc-field-local-feedback native-map-interlock native-unlit-triangles native-hip-snapshot-bounds native-pc-depth-domain native-pc-transitions native-pc-translation native-pc-indirect native-pc-limited-storage native-pc-no-dynamic-storage native-pc-no-indirect native-pc-indirect-minimum native-pc-batching native-pc-sections native-draw-frame native-draw-physical native-draw-sample native-program-closure native-program-immutable-color native-program-init-failure world-floor-clip split-z16s-seed native-depth-owner partial-replay-snapshots authored-depth recycled-motion-history recycled-color-scratch resident-materials projected-dialogue-ink
+          AGENT_OBJ_DIR="$RUNNER_TEMP/at1-portrait-dialogue" python -B tests/rendering/presentation/run_native_motion_prefix_vulkan.py \
+            scene-fork-liveness retained-feedback-prefix visual-scene-reuse scene-fork-recycled-color \
+            qhd-portrait-dialogue battle-party-layout world-persistent-source world-native-images \
+            native-display-surfaces native-surface-feedback world-source-images $MOTION_SURFACE_CASES \
+            $MOTION_MATERIAL_CASES native-pc-transitions native-pc-translation $MOTION_INDIRECT_CASES \
+            $MOTION_PROGRAM_CASES world-floor-clip split-z16s-seed native-depth-owner \
+            partial-replay-snapshots authored-depth recycled-motion-history recycled-color-scratch \
+            resident-materials projected-dialogue-ink
           mkdir -p "$RUNNER_TEMP/at1-field"
           AGENT_OBJ_DIR="$RUNNER_TEMP/at1-field" AGENT_OUT_DIR="$RUNNER_TEMP/at1-field" python -B tests/run_native_hw_z_vulkan.py --field
       - name: Verify Qmap, HD aliasing and native blit
@@ -571,13 +550,7 @@ jobs:
       - name: Restore this workflow's raw translation
         if: matrix.group == 'effects'
         uses: actions/cache/restore@0400d5f644dc74513175e3cd8d07132dd4860809
-        with:
-          path: |
-            ${{ runner.temp }}/at1-prepared/aot/eerecomp
-            ${{ runner.temp }}/at1-prepared/aot/generated-raw
-            ${{ runner.temp }}/at1-prepared/aot/receipt.json
-          key: at1-aot-run-v2-${{ github.run_id }}
-          fail-on-cache-miss: true
+        with: *aot-cache-required
       - name: Validate source for effect pixel comparisons
         if: matrix.group == 'effects'
         run: |
@@ -625,8 +598,8 @@ jobs:
           retention-days: 7
 
   native-boundaries:
-    needs: [ui-source-xrefs, native-boundaries-shards, native-save, no-game]
-    if: always() && !cancelled() && github.event_name != 'push' && (needs.ui-source-xrefs.result != 'success' || needs.ui-source-xrefs.outputs.code == 'true')
+    needs: [validation-scope, native-boundaries-shards, native-save, no-game]
+    if: always() && !cancelled() && github.event_name != 'push' && (needs.validation-scope.result != 'success' || needs.validation-scope.outputs.code == 'true')
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -634,40 +607,44 @@ jobs:
         env:
           RESULT: ${{ needs.no-game.result }}
         run: test "$RESULT" = success
-      - name: Require all full-suite checks to pass
-        if: needs.ui-source-xrefs.result != 'success' || needs.ui-source-xrefs.outputs.full == 'true'
+      - &full-suite-gate
+        name: Require all full-suite checks to pass
+        if: needs.validation-scope.result != 'success' || needs.validation-scope.outputs.full == 'true'
         env:
-          SCOPE_RESULT: ${{ needs.ui-source-xrefs.result }}
+          SCOPE_RESULT: ${{ needs.validation-scope.result }}
           RESULTS: ${{ toJSON(needs) }}
         run: |
           python - <<'PY_GATE'
           import json, os
           assert os.environ['SCOPE_RESULT'] == 'success', 'scope check failed'
           for name, job in json.loads(os.environ['RESULTS']).items():
-              if name == 'ui-source-xrefs':
+              if name == 'validation-scope':
                   continue
               assert job['result'] == 'success', (name, job['result'])
           PY_GATE
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-        if: needs.ui-source-xrefs.outputs.full == 'false'
+      - &smoke-checkout
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        if: needs.validation-scope.outputs.full == 'false'
         with:
           persist-credentials: false
-      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
-        if: needs.ui-source-xrefs.outputs.full == 'false'
+      - &smoke-python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        if: needs.validation-scope.outputs.full == 'false'
         with:
           python-version: '3.12'
-      - name: Install test runner
-        if: needs.ui-source-xrefs.outputs.full == 'false'
+      - &install-smoke-pytest
+        name: Install test runner
+        if: needs.validation-scope.outputs.full == 'false'
         run: python -m pip install 'pytest==8.4.2'
       - name: Run native-boundaries smoke tests
-        if: needs.ui-source-xrefs.outputs.full == 'false'
+        if: needs.validation-scope.outputs.full == 'false'
         run: |
           python -B tests/run_portable.py --compiler clang++-18 --jobs 4 \
             --suite tests/rendering/presentation/test_simulation_clock.py \
             --suite tests/rendering/presentation/test_native_display_control.py \
             --output "$RUNNER_TEMP/at1-native-boundaries-smoke"
       - name: Preserve smoke results
-        if: always() && needs.ui-source-xrefs.outputs.full == 'false'
+        if: always() && needs.validation-scope.outputs.full == 'false'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: native-boundaries-smoke-${{ github.sha }}
@@ -676,38 +653,17 @@ jobs:
           retention-days: 7
 
   native-aot:
-    needs: [ui-source-xrefs, native-prepare-aot, native-aot-shards]
-    if: always() && !cancelled() && github.event_name != 'push' && (needs.ui-source-xrefs.result != 'success' || needs.ui-source-xrefs.outputs.code == 'true')
+    needs: [validation-scope, native-prepare-aot, native-aot-shards]
+    if: always() && !cancelled() && github.event_name != 'push' && (needs.validation-scope.result != 'success' || needs.validation-scope.outputs.code == 'true')
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     steps:
-      - name: Require all full-suite checks to pass
-        if: needs.ui-source-xrefs.result != 'success' || needs.ui-source-xrefs.outputs.full == 'true'
-        env:
-          SCOPE_RESULT: ${{ needs.ui-source-xrefs.result }}
-          RESULTS: ${{ toJSON(needs) }}
-        run: |
-          python - <<'PY_GATE'
-          import json, os
-          assert os.environ['SCOPE_RESULT'] == 'success', 'scope check failed'
-          for name, job in json.loads(os.environ['RESULTS']).items():
-              if name == 'ui-source-xrefs':
-                  continue
-              assert job['result'] == 'success', (name, job['result'])
-          PY_GATE
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-        if: needs.ui-source-xrefs.outputs.full == 'false'
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
-        if: needs.ui-source-xrefs.outputs.full == 'false'
-        with:
-          python-version: '3.12'
-      - name: Install test runner
-        if: needs.ui-source-xrefs.outputs.full == 'false'
-        run: python -m pip install 'pytest==8.4.2'
+      - *full-suite-gate
+      - *smoke-checkout
+      - *smoke-python
+      - *install-smoke-pytest
       - name: Run native-aot smoke tests
-        if: needs.ui-source-xrefs.outputs.full == 'false'
+        if: needs.validation-scope.outputs.full == 'false'
         run: |
           python -B tests/run_portable.py --compiler clang++-22 --jobs 4 --aot \
             --suite tests/build_tools/test_game_source_bindings.py \
@@ -731,7 +687,7 @@ jobs:
             --suite tests/ui/test_native_system_menu.py \
             --output "$RUNNER_TEMP/at1-native-aot-smoke"
       - name: Preserve smoke results
-        if: always() && needs.ui-source-xrefs.outputs.full == 'false'
+        if: always() && needs.validation-scope.outputs.full == 'false'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: native-aot-smoke-${{ github.sha }}
@@ -740,48 +696,29 @@ jobs:
           retention-days: 7
 
   native-gpu:
-    needs: [ui-source-xrefs, native-prepare-renderer, native-prepare-aot, native-gpu-shards]
-    if: always() && !cancelled() && github.event_name != 'push' && (needs.ui-source-xrefs.result != 'success' || needs.ui-source-xrefs.outputs.code == 'true')
+    needs: [validation-scope, native-prepare-renderer, native-prepare-aot, native-gpu-shards]
+    if: always() && !cancelled() && github.event_name != 'push' && (needs.validation-scope.result != 'success' || needs.validation-scope.outputs.code == 'true')
     runs-on: ubuntu-26.04
-    timeout-minutes: 10
+    timeout-minutes: 30
     steps:
-      - name: Require all full-suite checks to pass
-        if: needs.ui-source-xrefs.result != 'success' || needs.ui-source-xrefs.outputs.full == 'true'
-        env:
-          SCOPE_RESULT: ${{ needs.ui-source-xrefs.result }}
-          RESULTS: ${{ toJSON(needs) }}
-        run: |
-          python - <<'PY_GATE'
-          import json, os
-          assert os.environ['SCOPE_RESULT'] == 'success', 'scope check failed'
-          for name, job in json.loads(os.environ['RESULTS']).items():
-              if name == 'ui-source-xrefs':
-                  continue
-              assert job['result'] == 'success', (name, job['result'])
-          PY_GATE
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-        if: needs.ui-source-xrefs.outputs.full == 'false'
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
-        if: needs.ui-source-xrefs.outputs.full == 'false'
-        with:
-          python-version: '3.12'
+      - *full-suite-gate
+      - *smoke-checkout
+      - *smoke-python
       - uses: ./.github/actions/renderer-fixture
-        if: needs.ui-source-xrefs.outputs.full == 'false'
+        if: needs.validation-scope.outputs.full == 'false'
       - uses: ./.github/actions/native-vulkan
-        if: needs.ui-source-xrefs.outputs.full == 'false'
+        if: needs.validation-scope.outputs.full == 'false'
       - name: Install HUD oracle dependency
-        if: needs.ui-source-xrefs.outputs.full == 'false'
+        if: needs.validation-scope.outputs.full == 'false'
         run: python -m pip install 'numpy==2.2.6' 'pytest==8.4.2'
       - name: Check Vulkan ordering, pipelines and HUD pixels
-        if: needs.ui-source-xrefs.outputs.full == 'false'
+        if: needs.validation-scope.outputs.full == 'false'
         env:
           CXX: clang++-22
           LP_NUM_THREADS: 2
         run: bash .github/scripts/ci_renderer_smoke.sh
       - name: Verify GPU-generated World draw lists and motion pixels
-        if: needs.ui-source-xrefs.outputs.full == 'false'
+        if: needs.validation-scope.outputs.full == 'false'
         env:
           CXX: clang++-22
           LP_NUM_THREADS: 2
@@ -791,14 +728,17 @@ jobs:
         run: |
           status=0
           python -B -m pytest -q tests/rendering/presentation/test_native_rgb_surface_vulkan.py tests/rendering/effects/test_surface_compositor_vulkan.py || status=1
-          AGENT_OBJ_DIR="$RUNNER_TEMP/at1-world-indirect" python -B tests/rendering/presentation/run_native_motion_prefix_vulkan.py native-pc-indirect native-pc-limited-storage native-pc-no-dynamic-storage native-pc-no-indirect native-pc-indirect-minimum native-pc-batching native-pc-sections native-draw-frame native-draw-physical native-draw-sample scheduled-picture world-uv-endpoints native-source-sprites native-screen-damage native-surface-capture native-surface-capture-2x native-pc-translation native-pc-materials native-pc-field-local-feedback native-map-interlock native-unlit-triangles native-hip-snapshot-bounds native-pc-depth-domain native-depth-owner partial-replay-snapshots native-pc-transitions scene-fork-liveness visual-scene-reuse world-persistent-source world-native-images native-program-closure native-program-immutable-color native-program-init-failure || status=1
+          AGENT_OBJ_DIR="$RUNNER_TEMP/at1-world-indirect" python -B tests/rendering/presentation/run_native_motion_prefix_vulkan.py \
+            $MOTION_INDIRECT_CASES $MOTION_SURFACE_CASES native-pc-translation $MOTION_MATERIAL_CASES \
+            native-depth-owner partial-replay-snapshots native-pc-transitions scene-fork-liveness \
+            visual-scene-reuse world-persistent-source world-native-images $MOTION_PROGRAM_CASES || status=1
           mkdir -p "$RUNNER_TEMP/at1-field"
           AGENT_OBJ_DIR="$RUNNER_TEMP/at1-field" AGENT_OUT_DIR="$RUNNER_TEMP/at1-field" python -B tests/run_native_hw_z_vulkan.py --field || status=1
-          mkdir -p "$RUNNER_TEMP/at1-uv-motion"
-          AGENT_OBJ_DIR="$RUNNER_TEMP/at1-uv-motion" python -B tests/run_qmap_apron_vulkan.py --world-uv-only || status=1
+          mkdir -p "$RUNNER_TEMP/at1-qmap"
+          AGENT_OBJ_DIR="$RUNNER_TEMP/at1-qmap" python -B tests/run_qmap_apron_vulkan.py || status=1
           exit "$status"
       - name: Preserve smoke results
-        if: always() && needs.ui-source-xrefs.outputs.full == 'false'
+        if: always() && needs.validation-scope.outputs.full == 'false'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: native-gpu-smoke-${{ github.sha }}

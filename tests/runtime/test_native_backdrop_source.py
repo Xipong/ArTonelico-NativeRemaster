@@ -12,17 +12,20 @@ ROOT=Path(__file__).resolve().parents[2]
 sys.path.insert(0,str(ROOT/'tools'))
 import instrument_menu_keyboard_units as menu
 import instrument_screen_backdrop_units as backdrop
-import inspect_title_strip_sources as retail
 
 
 def test_retail_backdrop_source(raw_aot,tmp_path):
-    elf=Path(os.environ['AT1_ELF']);source=retail.Source(elf.read_bytes())
+    elf=Path(os.environ['AT1_ELF'])
     raw={n:(raw_aot/f'unit_{n}.cpp').read_text() for n in ('000C','000D')}
     menu.original_unit('unit_000D.cpp',raw['000D'])
     assert hashlib.sha256(raw['000C'].encode()).hexdigest()=='0cdb320001361f4c284a4b169fb4998122697429742410763670cd10bacae09f'
     def body(unit,spans,extra='',text=None):
         text=raw[unit] if text is None else text
-        chunks=[text[text.index(f'L_{a:08X}:\n'):text.index(f'L_{b:08X}:\n')] for a,b in spans]
+        chunks = []
+        for first, last in spans:
+            start = text.index(f'L_{first:08X}:\n')
+            stop = text.index(f'L_{last:08X}:\n', start) if last else text.index('\n}', start)
+            chunks.append(text[start:stop])
         code='\nthrow std::runtime_error("source fell through");\n'.join(chunks)
         labels=set(re.findall(r'^L_([0-9A-F]+):',code,re.M))
         cases=[m[0] for m in re.finditer(r'^    case \d+u: goto L_([0-9A-F]+);$',text,re.M) if m[1] in labels]
@@ -42,16 +45,9 @@ def test_retail_backdrop_source(raw_aot,tmp_path):
         entry=re.search(rf'^    case (\d+)u: goto L_{label};$',raw['000D'],re.M)[1]
         resume.append(f'case 0x{label}u:unit_000D(c,{entry},0);return;')
     tail='void resume_backdrop(Cpu &c){switch(c.pc){'+''.join(resume)+'default:throw std::runtime_error("foreign resume");}}'
-    desc='void initialize_descriptors(bool shifted){\n'
-    for shift in (False,True):
-        desc+=f'if(shifted=={str(shift).lower()}){{\n'
-        for row in retail.descriptors(source,(11,7) if shift else (0,0))[0]:
-            d=int(row['descriptor'],16)
-            for off,key in [(16,'uv0_12_4'),(32,'xy0_12_4'),(48,'uv1_12_4'),(64,'xy1_12_4')]:
-                for i,v in enumerate(row[key]):desc+=f'st32({d+off+i*4}u,{v}u);\n'
-            desc+=f'st32({d+80}u,1u);\n'
-        desc+='}\n'
-    desc+='}\n'
+    # Both draw paths consume descriptors produced by the actual retail initializer.
+    desc = ('namespace descriptor_source {\nvoid unit_000D(Cpu &,unsigned,unsigned);\n' +
+            body('000C', [(0x133f4c, None)]) + body('000D', [(0x134000, 0x134040)]) + '}\n')
     bins=[]
     for native in (False,True):
         implementation=native_paint if native else baseline

@@ -6,10 +6,9 @@
 #include <ctime>
 #include <string_view>
 
+#define AT1_FIXTURE_ABORT_MMIO
+#include "../../fixtures/ee_ram_only.hpp"
 namespace ps2 {
-alignas(16) std::uint8_t g_ram[kRamSize]{}, g_spr[kScratchpadSize]{};
-std::uint32_t slow_ld32(std::uint32_t) { std::abort(); }
-std::uint16_t slow_ld16(std::uint32_t) { std::abort(); }
 std::uint64_t cycles{};
 std::uint64_t now() { return cycles; }
 }
@@ -219,7 +218,7 @@ void field_actors() {
     namespace capture=at1_scene_capture;
     namespace scene=capture::actor_scene;
     auto start=cpu_us();
-    capture::configure(false,[] {return tick;});
+    capture::configure([] {return tick;});
     for(tick=1;tick<=100;++tick) {
         const bool transition=tick==1 || tick%10==0;
         if(transition)capture::reset_actor_scene();
@@ -248,14 +247,14 @@ void field_actors() {
                     if(!scene::prepare_part(actor,part,source,values,1))
                         throw std::runtime_error("missing part");
                 }
-                auto draw=actor.parts[part].draw;
-                visual_state::evaluate_into(draw,{1,time});
-                hash_vector(draw.source.anchor);
+                const auto &source=actor.parts[part].draw;
+                auto draw=visual_state::evaluate(source,{1,time});
+                hash_vector(draw.anchor);
                 hash_matrix(draw.model);
-                digest^=draw.instance;
+                digest^=source.instance;
             }
         }
-        if(tick==100)capture::configure(false);
+        if(tick==100)capture::configure();
         sample_time(transition,start);
         start=cpu_us();
     }

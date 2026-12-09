@@ -14,8 +14,7 @@ int main(int argc, char **argv) {
     ps2::at1::data::Layout layout;
     std::string why;
     if (!layout.open(argv[1], why)) { std::cerr << why << '\n'; return 1; }
-    auto files = layout.components();
-    for (const auto &file : files) if (file.path == "assets/RPK.BIN") return 1;
+    if (layout.find("RPK.BIN") || layout.find("assets/RPK.BIN")) return 1;
     const auto event = layout.named_resource("Event/1.evd", 1u << 20);
     if (!event || event->empty()) return 1;
     const auto size = event->size();

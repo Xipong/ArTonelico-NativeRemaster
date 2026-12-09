@@ -74,23 +74,8 @@ bool Session::configure(const std::filesystem::path &path,std::string_view boot,
         if (packages_[i+1].load(std::move(bytes),ignored,pin.package)) installed_|=1u<<(i+1);
         else packages_[i+1]=Package{};
     } catch(const std::exception &) { /* Missing/invalid optional root: original AOT. */ }
-    if (installed_ & 2u) try {
-        const auto &battle = packages_[1];
-        auto catalog = std::make_shared<at1::resources::SourceCatalog>();
-        catalog->package_sha256 = battle.digest();
-        catalog->root_ordinal = loose[0].package.root_ordinal;
-        catalog->root_sector = loose[0].package.root_sector;
-        catalog->member_table_offset = loose[0].package.member_table_offset;
-        for (const auto &sheet : ::at1::battle_materials::sheets) {
-            const auto *asset = battle.find(sheet.path);
-            if (!asset) continue;
-            catalog->assets.push_back({asset->asset_id, asset->source_container, asset->source_name,
-                                       asset->ordinal, asset->sector, asset->compressed_size,
-                                       battle.retained_payload(asset->ordinal)});
-        }
-        if (catalog->assets.size() == ::at1::battle_materials::sheets.size())
-            battle_sources.publish(std::move(catalog));
-    } catch (const std::bad_alloc &) { /* Optional evidence cannot disable retail resource delivery. */ }
+    if (installed_ & 2u)
+        battle_sources.publish(packages_[1].source_catalog());
     reset();
     if (ready()) error.clear();
     return ready();
@@ -137,7 +122,7 @@ void Session::state(ps2::state::Stream &s, bool restore) {
            (slot && (p.caller!=texture_return || p.out!=std::uint64_t(p.frame)+kResourceLoader.frame_bytes)) ||
            p.frame<kResourceLoader.stack_guard_bytes-kResourceLoader.frame_bytes ||
            !ram(p.frame-(kResourceLoader.stack_guard_bytes-kResourceLoader.frame_bytes),kResourceLoader.stack_guard_bytes) || (p.frame&15) || (p.out&3) ||
-           !ram(p.out,4) || p.name_size!=packages_[slot].assets()[ordinal].logical_name.size()+1 ||
+           !ram(p.out,4) || p.name_size!=packages_[slot].assets()[ordinal].logical_name().size()+1 ||
            !ram(p.name,p.name_size) || overlap(p.out,4,p.frame-(kResourceLoader.stack_guard_bytes-kResourceLoader.frame_bytes),kResourceLoader.stack_guard_bytes) ||
            overlap(p.name,p.name_size,p.frame-(kResourceLoader.stack_guard_bytes-kResourceLoader.frame_bytes),kResourceLoader.stack_guard_bytes) || overlap(p.name,p.name_size,p.out,4))
             throw std::runtime_error("AT1RES malformed pending state");
@@ -172,8 +157,8 @@ std::uint32_t Session::prepare(Cpu &c) {
     for (std::uint32_t i=0; i<package_count; ++i) {
         if (!(active_&(1u<<i)) || (i && !owned_texture_call(c))) continue;
         if (const auto *a=packages_[i].find(name)) {
-            *empty={sp-kResourceLoader.frame_bytes,n,out,c.r[31].w[0],i*kMaximumResourceCount+a->ordinal,size};
-            return a->decoded_size;
+            *empty={sp-kResourceLoader.frame_bytes,n,out,c.r[31].w[0],i*kMaximumResourceCount+a->package_ordinal,size};
+            return static_cast<std::uint32_t>(a->tim2.size());
         }
     }
     return 0;
@@ -194,9 +179,9 @@ bool Session::finish(Cpu &c) {
     // One witness per loose root per process, after the actual guest copy.
     // Admission at startup does not prove that the game requested a texture.
     const auto root_slot=p.ordinal/kMaximumResourceCount;
-    // The authenticated loose battle FP is slot 1. Arm before returning to the
-    // original consumer so its first CLUT or image transfer can be observed.
-    // Keep the observer armed thereafter for later draws and battles.
+    // The source widget may now require this exact immutable package artwork
+    // before replacing a caption. It carries the selected asset in the draw;
+    // graphics initialization and later publications cannot change that choice.
     if (root_slot==1 && !::at1::battle_materials::battle_resource_served)
         ::at1::battle_materials::battle_resource_served=true;
     if (root_slot) {
@@ -204,7 +189,7 @@ bool Session::finish(Cpu &c) {
         const auto bit=1u<<root_slot;
         if (!(reported&bit)) {
             reported|=bit;
-            const auto name=packages_[root_slot].assets()[p.ordinal%kMaximumResourceCount].logical_name;
+            const auto name=packages_[root_slot].assets()[p.ordinal%kMaximumResourceCount].logical_name();
             std::fprintf(stderr,"[at1-resource] served loose %.*s (%zu bytes)\n",int(name.size()),name.data(),data.size());
         }
     }

@@ -45,52 +45,42 @@ void watch_copy(const char *what, std::uint32_t dst, std::uint32_t src, std::uin
                  phys(src), caller, g_cpu.pc);
 }
 
-std::uint8_t read8(std::uint32_t a) {
-    const std::uint32_t p = phys(a);
-    if (is_ram(p)) return g_ram[p & (kRamSize - 1)];
-    if (is_scratchpad(p)) return g_scratchpad[p & 0x3FFu];
-    return static_cast<std::uint8_t>(hw::read(p, 1));
+namespace {
+
+template <typename T>
+std::uint8_t *memory_pointer(std::uint32_t p) {
+    if (is_ram(p)) return g_ram + (p & (kRamSize - 1));
+    if (is_scratchpad(p)) return g_scratchpad + (p & (sizeof g_scratchpad - sizeof(T)));
+    return nullptr;
 }
 
-std::uint16_t read16(std::uint32_t a) {
-    const std::uint32_t p = phys(a);
-    std::uint16_t v;
-    if (is_ram(p)) { std::memcpy(&v, g_ram + (p & (kRamSize - 1)), 2); return v; }
-    if (is_scratchpad(p)) { std::memcpy(&v, g_scratchpad + (p & 0x3FEu), 2); return v; }
-    return static_cast<std::uint16_t>(hw::read(p, 2));
+template <typename T>
+T load_memory(std::uint32_t a) {
+    const auto p = phys(a);
+    if (const auto *host = memory_pointer<T>(p)) {
+        T value;
+        std::memcpy(&value, host, sizeof value);
+        return value;
+    }
+    return static_cast<T>(hw::read(p, sizeof(T)));
 }
 
-std::uint32_t read32(std::uint32_t a) {
-    const std::uint32_t p = phys(a);
-    std::uint32_t v;
-    if (is_ram(p)) { std::memcpy(&v, g_ram + (p & (kRamSize - 1)), 4); return v; }
-    if (is_scratchpad(p)) { std::memcpy(&v, g_scratchpad + (p & 0x3FCu), 4); return v; }
-    return hw::read(p, 4);
+template <typename T>
+void store_memory(std::uint32_t a, T value) {
+    const auto p = phys(a);
+    if (g_watch_hi) watch_store(p, sizeof(T), value);
+    if (auto *host = memory_pointer<T>(p)) std::memcpy(host, &value, sizeof value);
+    else hw::write(p, value, sizeof(T));
 }
 
-void write8(std::uint32_t a, std::uint8_t v) {
-    const std::uint32_t p = phys(a);
-    if (g_watch_hi) watch_store(p, 1, v);
-    if (is_ram(p)) { g_ram[p & (kRamSize - 1)] = v; return; }
-    if (is_scratchpad(p)) { g_scratchpad[p & 0x3FFu] = v; return; }
-    hw::write(p, v, 1);
 }
 
-void write16(std::uint32_t a, std::uint16_t v) {
-    const std::uint32_t p = phys(a);
-    if (g_watch_hi) watch_store(p, 2, v);
-    if (is_ram(p)) { std::memcpy(g_ram + (p & (kRamSize - 1)), &v, 2); return; }
-    if (is_scratchpad(p)) { std::memcpy(g_scratchpad + (p & 0x3FEu), &v, 2); return; }
-    hw::write(p, v, 2);
-}
-
-void write32(std::uint32_t a, std::uint32_t v) {
-    const std::uint32_t p = phys(a);
-    if (g_watch_hi) watch_store(p, 4, v);
-    if (is_ram(p)) { std::memcpy(g_ram + (p & (kRamSize - 1)), &v, 4); return; }
-    if (is_scratchpad(p)) { std::memcpy(g_scratchpad + (p & 0x3FCu), &v, 4); return; }
-    hw::write(p, v, 4);
-}
+std::uint8_t read8(std::uint32_t a) { return load_memory<std::uint8_t>(a); }
+std::uint16_t read16(std::uint32_t a) { return load_memory<std::uint16_t>(a); }
+std::uint32_t read32(std::uint32_t a) { return load_memory<std::uint32_t>(a); }
+void write8(std::uint32_t a, std::uint8_t v) { store_memory(a, v); }
+void write16(std::uint32_t a, std::uint16_t v) { store_memory(a, v); }
+void write32(std::uint32_t a, std::uint32_t v) { store_memory(a, v); }
 
 namespace hw {
 
@@ -108,7 +98,6 @@ struct Dma {
     std::uint32_t madr, bcr, chcr, tadr;
 };
 Dma g_dma[14];
-std::uint32_t g_ohci[0x18];
 
 int dma_channel(std::uint32_t a, std::uint32_t &reg) {
     if (a >= 0x1F801080u && a < 0x1F8010F0u) {
@@ -161,14 +150,12 @@ void reset() {
     }
     spu2::reset();
     sio2::reset();
-    std::memset(g_ohci, 0, sizeof g_ohci);
 }
 
 void soft_reset() {
     g_istat = g_imask = g_dicr = g_dicr2 = 0;
     g_ictrl = 1;
     std::memset(g_dma, 0, sizeof g_dma);
-    std::memset(g_ohci, 0, sizeof g_ohci);
     spu2::restart_ticks();
 }
 
@@ -234,77 +221,9 @@ void dma_progress(unsigned ch, std::uint32_t madr) {
     if (ch < 14 && (g_dma[ch].chcr & 0x01000000u)) g_dma[ch].madr = madr;
 }
 
-std::uint32_t ohci_read(std::uint32_t a) {
-    const std::uint32_t reg = (a - 0x1F801600u) >> 2;
-    switch (reg) {
-    case 0x00: return 0x110u;
-    case 0x02: return g_ohci[reg] & ~1u;
-    case 0x0E: return static_cast<std::uint32_t>(kernel::now() / 36864u) & 0xFFFFu;
-    case 0x12: return 0x00000202u;
-    default: return reg < 0x18 ? g_ohci[reg] : 0u;
-    }
-}
-
-void ohci_write(std::uint32_t a, std::uint32_t v) {
-    const std::uint32_t reg = (a - 0x1F801600u) >> 2;
-    if (reg >= 0x18) return;
-    if (reg == 0x03) g_ohci[reg] &= ~v;
-    else if (reg == 0x05) g_ohci[0x04] &= ~v;
-    else if (reg == 0x04) g_ohci[reg] |= v;
-    else g_ohci[reg] = v;
-}
-
-// The i.LINK (IEEE 1394) link chip at 0x1F808400, as it answers with no cable plugged in. Register names and bits from ps2sdk's
-// iLinkman (iop/iLink/iLinkman/src/include/iLink_internal.h, iLink_internal.c, iLink_PHY.c; AFL-2.0). A driver switches the link
-// on by writing LPSEn (bit 1) to ctrl2 (+0x10) and then waits for SOK (bit 3, "the clock is stable"); it resets the transmitter and
-// receiver through ctrl0 (+0x08) bits 24 and 25 and waits for them to clear; it reads a PHY register by writing its number and
-// RdPhy (bit 31) to PHYAccess (+0x14), waits for PhyRRx (bit 30) in intr0 (+0x20) and takes the byte from PHYAccess bits 0 to 7.
-// The interrupt registers intr0/1/2 (+0x20/+0x28/+0x30) clear the bits written as 1. Every other register keeps what was written.
-// Unreal Tournament's PSX2ILI module waited for SOK for ever when it started, so the game stayed on its first picture (public issue 91).
-constexpr std::uint32_t kIlink = 0x1F808400u, kIlinkEnd = 0x1F808600u;
-constexpr std::uint32_t kIlinkCtrl0 = kIlink + 0x08u, kIlinkCtrl2 = kIlink + 0x10u, kIlinkPhy = kIlink + 0x14u, kIlinkIntr0 = kIlink + 0x20u;
-constexpr std::uint32_t kCtrl0Resets = 0x03000000u, kCtrl2LpsEn = 0x2u, kCtrl2Sok = 0x8u, kPhyRead = 0x80000000u, kPhyWrite = 0x40000000u,
-                        kIntr0PhyRRx = 0x40000000u;
-
-std::uint32_t ilink_reg(std::uint32_t a) {
-    const auto it = g_regs.find(a);
-    return it == g_regs.end() ? 0u : it->second;
-}
-
-std::uint32_t ilink_read(std::uint32_t a) {
-    const std::uint32_t v = ilink_reg(a);
-    if (a == kIlinkCtrl0) return v & ~kCtrl0Resets;
-    if (a == kIlinkCtrl2) return (v & kCtrl2LpsEn) ? (v | kCtrl2Sok) : v;
-    if (a == kIlinkPhy) return v & ~(kPhyRead | kPhyWrite);
-    return v;
-}
-
-void ilink_write(std::uint32_t a, std::uint32_t v) {
-    if (a == kIlinkIntr0 || a == kIlink + 0x28u || a == kIlink + 0x30u) {
-        g_regs[a] = ilink_reg(a) & ~v;
-        return;
-    }
-    if (a == kIlinkPhy && (v & kPhyRead)) {
-        g_regs[a] = ((v >> 24) & 0xFu) << 8;  // the register number comes back in bits 8 to 11, its value (0: nothing attached) in 0 to 7
-        g_regs[kIlinkIntr0] = ilink_reg(kIlinkIntr0) | kIntr0PhyRRx;
-        return;
-    }
-    if (a == kIlinkPhy) {
-        g_regs[a] = 0;  // a PHY write finishes at once
-        return;
-    }
-    g_regs[a] = v;
-}
-
 std::uint32_t read(std::uint32_t a, unsigned size) {
     if (a >= 0x1F900000u && a < 0x1F900800u) return spu2::read(a, size);
-    if (a >= 0x1F801600u && a < 0x1F801660u) return ohci_read(a);
     if (a >= 0x1F808200u && a < 0x1F808280u) return sio2::read(a);
-    if (a >= kIlink && a < kIlinkEnd) {
-        const std::uint32_t v = ilink_read(a & ~3u) >> ((a & 3u) * 8);
-        report("read", a, v);
-        return v;
-    }
     if (a == kIStat) return g_istat;
     if (a == kIMask) return g_imask;
     if (a == kICtrl) {
@@ -339,13 +258,7 @@ std::uint32_t read(std::uint32_t a, unsigned size) {
 
 void write(std::uint32_t a, std::uint32_t v, unsigned size) {
     if (a >= 0x1F900000u && a < 0x1F900800u) { spu2::write(a, v, size); return; }
-    if (a >= 0x1F801600u && a < 0x1F801660u) { ohci_write(a, v); return; }
     if (a >= 0x1F808200u && a < 0x1F808280u) { sio2::write(a, v); return; }
-    if (a >= kIlink && a < kIlinkEnd) {
-        report("write", a, v);
-        ilink_write(a & ~3u, v);
-        return;
-    }
     if (a == kIStat) { g_istat &= v; return; }
     if (a == kIMask) { g_imask = v; return; }
     if (a == kICtrl) { g_ictrl = v & 1u; return; }
@@ -399,7 +312,8 @@ void state(ps2::state::Stream &s) {
     s.pod(g_dicr2);
     s.map(g_regs);
     s.pod(g_dma);
-    s.pod(g_ohci);
+    std::uint32_t unused_usb[0x18]{};  // reserved in version 61 retail checkpoints
+    s.pod(unused_usb);
     s.pod(g_scratchpad);
 }
 

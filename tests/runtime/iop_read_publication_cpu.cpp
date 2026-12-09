@@ -35,7 +35,7 @@ std::map<std::uint32_t, ps2::sif::HleServer> servers;
 std::vector<Scheduled> scheduled;
 std::vector<Store> routed;
 std::vector<std::uint8_t> before_read, expected;
-std::uint64_t clock = 10000, stores = 0, last_offset = 0;
+std::uint64_t clock = 10000, rtc = 0, stores = 0, last_offset = 0;
 std::size_t last_size = 0;
 unsigned checks = 0, reads = 0, callbacks = 0, completions = 0, wakes = 0, switches = 0, blocks = 0;
 bool fail = false, short_read = false, have_thread = false;
@@ -106,7 +106,7 @@ std::vector<std::uint8_t> saved(bool fsv) {
 }
 namespace ps2 {
 alignas(64) std::uint8_t g_ram[kRamSize];
-std::uint64_t rtc_seconds() { return 0; }
+std::uint64_t rtc_seconds() { return fixture::rtc; }
 }
 namespace ps2::at1_movie_file {
 disc::NativeFile source_file(std::uint32_t slot,const std::string &name,std::uint32_t first_sector) {
@@ -154,10 +154,17 @@ bool native_read_current(std::uint64_t mount) { return mount==fixture::async_rea
 std::optional<Entry> find(const std::string &path) {
     return path == "cdrom0:DATA.BIN" ? std::optional<Entry>{{31, ps2::iop::kRamSize + 37, false, 1, fixture::async_read.mount}} : std::nullopt;
 }
-void read_native_file(const Entry &entry, std::uint64_t offset, void *out, std::size_t n) {
-    fixture::stage(std::uint64_t(entry.sector) * kSector + offset, out, n);
+NativeFile open_native_file(const std::string &name) {
+    const auto entry = find(name);
+    if (!entry) return {};
+    return {entry->mount, entry->size, [sector = entry->sector](std::uint64_t offset, void *out, std::size_t n) {
+        fixture::stage(std::uint64_t(sector) * kSector + offset, out, n);
+    }};
 }
-void read_native_file(const Entry &entry, std::uint64_t offset, std::size_t n, const ByteSink &sink) {
+void read_native_file(const NativeFile &file, std::uint64_t offset, void *out, std::size_t n) {
+    file.read(offset, out, n);
+}
+void read_native_file(const NativeFile &entry, std::uint64_t offset, std::size_t n, const ByteSink &sink) {
     std::vector<std::uint8_t> bytes(n);
     read_native_file(entry, offset, bytes.data(), n);
     sink(0, bytes.data(), n);
@@ -183,7 +190,6 @@ std::uint32_t register_hle(const std::string &lib, std::uint32_t index, HleFunct
 namespace kernel {
 bool g_trace_hle = false;
 void trace_hle(const char *, const char *, const Cpu &) {}
-void register_hle_library(const std::string &, std::uint32_t) {}
 std::uint64_t now() { return fixture::clock; }
 // Identity conversion gives the fixture a readable clock unit; production job
 // scheduling still calls the original usec_to_cycles expressions unchanged.
@@ -215,6 +221,26 @@ void complete_call(std::uint32_t id) {
 }
 }
 namespace fixture {
+void disc_clock_reply() {
+    clear(); k::install_cdvd(); k::install_cdvdfsv();
+    rtc=1798744862; // 2026-12-31 19:21:02 UTC -> 2027-01-01 04:21:02 JST
+    constexpr auto mask=ps2::kRamSize-1;
+    constexpr auto ret=0x80000000u | (mask-1);
+    constexpr std::array<std::uint8_t,12> expected{1,0,0,0,0,0x02,0x21,0x04,0,0x01,0x01,0x27};
+
+    check(call("cdvdman",24,{0x100u}).r[2]==1 &&
+          std::equal(expected.begin()+4,expected.end(),iop::g_ram+0x100),
+          "IOP clock encodes the JST calendar rollover and BCD fields");
+    for (auto size:{std::size_t(7),expected.size()}) {
+        for (unsigned i=0;i<expected.size()+1;++i) ps2::g_ram[(ret+i)&mask]=0xA5;
+        check(servers.at(0x80000593u)(1,0,0,ret,size),"EE clock replies synchronously");
+        for (unsigned i=0;i<expected.size()+1;++i)
+            check(ps2::g_ram[(ret+i)&mask]==(i<size?expected[i]:0xA5),
+                  "EE clock reply wraps through physical RAM and honors its buffer extent");
+    }
+    rtc=0;
+}
+
 void file_search_observation() {
     clear();k::install_cdvdfsv();
     constexpr auto mask=ps2::kRamSize-1;
@@ -534,6 +560,14 @@ void named_movie_io() {
         movie::bind(slot,request,"TEST.SFD",named_movie,100,101,count,dst);
     };
     bind(2);
+    constexpr auto competing_slot = slot + 72;
+    std::memcpy(ps2::g_ram+competing_slot+28,&request,sizeof request);
+    bool second_owner_rejected = false;
+    try { movie::bind(competing_slot,request,"TEST.SFD",named_movie,100,101,2,dst); }
+    catch(const std::runtime_error &) { second_owner_rejected = true; }
+    check(second_owner_rejected,"one retail CRI descriptor cannot be borrowed by two movie slots");
+    movie::cancel(competing_slot);
+    movie::discard(competing_slot);
     check(issue(101,1,dst,0)==0,"identical generic command cannot steal movie ownership");
     deliver();
     check(reads==1,"generic command uses ordinary disc");
@@ -560,6 +594,7 @@ void named_movie_io() {
     rejected=false;
     try {restore();}catch(const std::runtime_error &){rejected=true;}
     check(rejected,"checkpoint cannot alias another named file at the same optical sector");
+    check(!movie::busy(),"rejected checkpoint binding leaves no partial movie owner");
     std::copy(original.begin(),original.end(),name);
     restore();
     deliver();
@@ -599,31 +634,15 @@ void named_movie_io() {
           "remount reports a drive error without substituting generic disc bytes");
     named_movie={};
 }
-void stream() {
-    clear(); k::install_cdvd();
-    check(call("cdvdman", 57, {1, 0x40001, 0, 0}).r[2] == 0 && reads == 0, "inactive stream unchanged");
-    call("cdvdman", 59, {31, 0, 0, 0});
-    check(call("cdvdman", 57, {1, 0x803ffff1, 0, 0}).r[2] == 0 && reads == 0, "stream retains its narrower destination admission");
-    constexpr std::uint32_t dst = 0x801ffff1, offset = 31u * ps2::disc::kSector;
-    want(dst, offset, 2 * ps2::disc::kSector); fail = true; bool threw = false;
-    try { call("cdvdman", 57, {2, dst, 0, 0}); } catch (const std::runtime_error &) { threw = true; }
-    check(threw && std::equal(before_read.begin(), before_read.end(), iop::g_ram), "stream failure does not publish");
-    fail = false; check(call("cdvdman", 57, {2, dst, 0, 0}).r[2] == 2, "stream returns delivered sectors");
-    check(last_offset == offset && scheduled.empty(), "failed stream did not advance position or introduce jobs");
-    published(dst, offset, 2 * ps2::disc::kSector);
-    clear(); iop::g_watch_hi = 1; want(dst, offset + 2 * ps2::disc::kSector, ps2::disc::kSector);
-    check(call("cdvdman", 57, {1, dst, 0, 0}).r[2] == 1, "watched stream succeeds");
-    published(dst, offset + 2 * ps2::disc::kSector, ps2::disc::kSector);
-}
 }
 int main(int argc, char **argv) {
     try {
-        fixture::boundaries(); fixture::ioman(); fixture::asynchronous(false); fixture::asynchronous(true); fixture::stream();
-        fixture::file_search_observation();
+        fixture::boundaries(); fixture::ioman(); fixture::asynchronous(false); fixture::asynchronous(true);
+        fixture::disc_clock_reply(); fixture::file_search_observation();
         fixture::ee_cache_publication();
         fixture::overlapping_jobs();
         fixture::host_overlap(argc>1 && std::string_view(argv[1])=="remount",argc>2?argv[2]:"cdvd");
         fixture::named_movie_io();
-        std::cout << "{\"case\":\"iop-read-publication\",\"consumers\":4,\"checks\":" << fixture::checks << "}\n";
+        std::cout << "{\"case\":\"iop-read-publication\",\"consumers\":3,\"checks\":" << fixture::checks << "}\n";
     } catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
 }

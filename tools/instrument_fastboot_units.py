@@ -8,16 +8,23 @@ optionally widescreen instrumentation: all other files/bytes remain unchanged.
 Only cold-boot host binding enables the process session. No input/runtime writes.
 """
 from __future__ import annotations
-import argparse
-import hashlib
+import importlib.util
 import json
 from pathlib import Path
 import re
-import shutil
-import struct
 
-ELF_SHA256 = '2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15'
-ELF_SIZE = 9974324
+# These standalone producers also support import by filename outside tools/.
+_stage_spec = importlib.util.spec_from_file_location('aot_stage', Path(__file__).with_name('aot_stage.py'))
+_stage = importlib.util.module_from_spec(_stage_spec)
+_stage_spec.loader.exec_module(_stage)
+sha = _stage.sha
+plain_path = _stage.plain_path
+read_inputs = _stage.read_inputs
+load_binding = _stage.load_binding
+AotProducer = _stage.AotProducer
+
+ELF_SHA256 = _stage.ELF_SHA256
+ELF_SIZE = _stage.ELF_SIZE
 # Proven retail-2f0a3fe2-text-ascii units. Neither text nor widescreen touches
 # these units. Pin complete bodies, not a caller-supplied snapshot of arbitrary C++.
 UNIT_SHA256 = {
@@ -53,57 +60,15 @@ BRANCH = ('    c.budget -= 5;\n'
 RECEIPT_NAME = 'at1-fastboot-instrumentation.json'
 
 
-def sha(data):
-    return hashlib.sha256(data).hexdigest()
-
-
-def plain_path(path):
-    """Reject symlinks in every supplied component, even nonexistent output."""
-    path = Path(path).absolute()
-    if any(p.is_symlink() for p in (path, *path.parents)):
-        raise ValueError('symlink path refused: ' + str(path))
-    return path
-
-
-def read_inputs(folder):
-    folder = plain_path(folder)
-    if not folder.is_dir():
-        raise ValueError('input must be a real generated directory')
-    files = {}
-    for path in sorted(folder.iterdir()):
-        if path.is_symlink() or not path.is_file():
-            raise ValueError('generated input symlink/subdirectory refused')
-        if path.stat().st_size > 16 << 20:
-            raise ValueError('generated file size bound')
-        files[path.name] = path.read_bytes()
-        if len(files) > 4096:
-            raise ValueError('generated file count bound')
-    if 'units.hpp' not in files or not any(re.fullmatch(r'unit_[0-9A-F]{4}\.cpp', n) for n in files):
-        raise ValueError('missing generated units.hpp/unit sources')
-    return files
-
-
 def elf_binding(elf):
-    elf = plain_path(elf)
-    if not elf.is_file() or elf.stat().st_size != ELF_SIZE:
-        raise ValueError('unsupported actual ELF SHA-256/size')
-    data = elf.read_bytes()
-    if len(data) != ELF_SIZE or sha(data) != ELF_SHA256:
-        raise ValueError('unsupported actual ELF SHA-256/size')
-    phoff = struct.unpack_from('<I', data, 28)[0]
-    # This VMA-to-offset mapping is valid ONLY for this proven file-backed load.
-    if phoff > len(data) - 32 or struct.unpack_from('<8I', data, phoff) != (
-            1, 0x1000, 0x100000, 0x100000, 9938616, 12745834, 7, 4096):
-        raise ValueError('ELF PT_LOAD mapping drift')
-    for pc, word in WORDS.items():
-        if struct.unpack_from('<I', data, pc - 0xff000)[0] != word:
-            raise ValueError(f'hook source instruction drift: {pc:08X}')
-    offset = OPENING_ADDRESS - 0xff000
+    data = plain_path(elf).read_bytes()
+    receipt = _stage.retail_elf_binding(data, WORDS)
+    offset = OPENING_ADDRESS - _stage.ELF_VMA_BIAS
     if data[offset:offset + len(OPENING)] != OPENING:
         raise ValueError('title-opening filename witness drift')
-    return {'sha256': sha(data), 'size': len(data),
-            'words': {f'{pc:08X}': f'{word:08X}' for pc, word in sorted(WORDS.items())},
-            'opening_address': f'{OPENING_ADDRESS:08X}', 'opening_sha256': sha(OPENING)}
+    receipt.update(opening_address=f'{OPENING_ADDRESS:08X}', opening_sha256=sha(OPENING))
+    return receipt
+
 
 
 def sites(files):
@@ -163,13 +128,8 @@ def call(pc):
     return f'    ps2::at1_fastboot::session().before_instruction(c, 0x{pc:08X}u, {RAM_SPAN});\n'
 
 
-def instrument(folder, output, elf, binding=None):
-    folder, output = plain_path(folder), plain_path(output)
-    if output.exists():
-        raise ValueError('refusing existing output; supply fresh OWNED generated destination')
-    if output.resolve().is_relative_to(folder.resolve()) or folder.resolve().is_relative_to(output.resolve()):
-        raise ValueError('input/output overlap')
-    files = read_inputs(folder)
+def transform(stage, elf, binding=None):
+    files = stage.inputs
     actual = input_binding(files, elf)
     if binding is not None and binding != actual:
         raise ValueError('source/generated input hash binding drift')
@@ -185,64 +145,16 @@ def instrument(folder, output, elf, binding=None):
                'instrumenter_sha256': sha(Path(__file__).read_bytes()),
                'adapter_sources': {n: sha((project / n).read_bytes()) for n in
                                    ('native/at1_fastboot.hpp', 'native/at1_fastboot.cpp')},
-               'hooks': actual['hooks'], 'files': {n: sha(b) for n, b in transformed.items()}}
-    if files != read_inputs(folder):
-        raise ValueError('generated input changed during bound copy')
-    output.parent.mkdir(parents=True, exist_ok=True)
-    output.mkdir()  # exclusively ours, only after every validation passes
-    try:
-        for name, data in transformed.items():
-            with (output / name).open('xb') as stream:
-                stream.write(data)
-        with (output / RECEIPT_NAME).open('x', encoding='utf-8') as stream:
-            json.dump(receipt, stream, indent=2)
-            stream.write('\n')
-    except BaseException:
-        shutil.rmtree(output)  # never delete an input or pre-existing destination
-        raise
-    return receipt
+               'hooks': actual['hooks'], 'files': stage.output_hashes(transformed, actual['files'])}
+    return stage.publish(transformed, receipt)
 
 
-def load_binding(path):
-    path = plain_path(path)
-    if path.stat().st_size > 4 << 20:
-        raise ValueError('binding size bound')
-
-    def unique(pairs):
-        result = {}
-        for key, value in pairs:
-            if key in result:
-                raise ValueError('duplicate binding key: ' + key)
-            result[key] = value
-        return result
-
-    return json.loads(path.read_text(encoding='utf-8'), object_pairs_hook=unique,
-                      parse_constant=lambda v: (_ for _ in ()).throw(ValueError('invalid JSON constant: ' + v)))
+instrument = AotProducer(RECEIPT_NAME, transform)
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('operation', choices=('snapshot', 'apply'))
-    parser.add_argument('--input', type=Path, required=True)
-    parser.add_argument('--elf', type=Path, required=True)
-    parser.add_argument('--binding', type=Path)
-    parser.add_argument('--output', type=Path)
-    args = parser.parse_args()
-    binding = plain_path(args.binding) if args.binding is not None else None
-    if binding is not None and binding.resolve().is_relative_to(plain_path(args.input).resolve()):
-        parser.error('binding must be outside input')
-    if args.operation == 'snapshot':
-        if binding is None:
-            parser.error('snapshot requires --binding')
-        data = snapshot(args.input, args.elf)
-        with binding.open('x', encoding='utf-8') as stream:
-            json.dump(data, stream, indent=2)
-            stream.write('\n')
-        print('generated fastboot input snapshot created; review/bind before apply')
-    else:
-        if args.output is None:
-            parser.error('apply requires --output')
-        result = instrument(args.input, args.output, args.elf, load_binding(binding) if binding else None)
+    result = _stage.bound_stage_cli(__doc__, snapshot, instrument, binding_required=False)
+    if result is not None:
         print(json.dumps({'hooks': result['hooks'], 'output_files': len(result['files'])}))
 
 

@@ -1,0 +1,141 @@
+#include "source.hpp"
+
+namespace ps2::renderer::gpu::detail {
+
+at1::ui_canvas::Hud g_hud_builder;
+
+std::atomic<std::uint64_t> g_hud_accepted{0};
+
+std::atomic<std::uint64_t> g_hud_refused{0};
+
+SpriteImageMaterial scene_sprite_image(const at1::hud_source::TextureSource &source,
+                                      const std::uint32_t *setup,const std::uint32_t *mip,
+                                      const at1::hd::Request &request,const screen_source::CaptionPaint *caption) {
+    if (!(setup[0]&2u) || !source) return {};
+    if (source.surface) return {{},{},{},{},source.surface};
+    const auto texture=bind_native_image(setup,mip,source.image,source.palette);
+    return {source.image,source.palette,texture,caption_replacement(request,texture,caption),0};
+}
+
+bool draw_original_hud(const State &state,const Vertex *vertices,int count,const at1::hud_source::TextureSource &image_source,
+                       const screen_source::CaptionPaint *caption) {
+    const auto *proof=at1::hud_source::window_pair();
+    if(!proof)return false;
+    const auto &pair=*proof;
+    at1::hud_bridge::Draw draw;
+    const auto refused=[](){g_hud_refused.fetch_add(1,std::memory_order_relaxed);return false;};
+    if(!initialized || !g_device || !has_surface() ||
+       !at1::hud_bridge::admit(state,vertices,count,pair,draw))return refused();
+
+    // Commit preceding ordered work before publishing this window layer.
+    // Source-owned materials resolve only their selected image and palette.
+    flush_all();
+    try {
+        at1::window_ui::ImageQuad image;
+        if(!draw.textured) {
+            if(!at1::hud_canvas::solid(pair,draw.space,draw.rgba,image,draw.source_clip))return refused();
+        } else {
+            at1::ui_coordinates::RectD uv;
+            if(!at1::hud_canvas::gs_uv_to_window(pair,draw.uv,uv))return refused();
+            const auto request=hd_request(state,state.prim);
+            std::uint32_t setup[kSetupWords]{},mip[kMipWords]{};
+            make_setup(state,state.prim,setup);make_mip(state,state.prim,mip);
+            const auto source_image=scene_sprite_image(image_source,setup,mip,request,caption);
+            if(!source_image.texture)return refused();
+            const auto clamp_axis=[](unsigned mode,unsigned lo,unsigned hi,double a,double b) {
+                if(mode==3)return false; // region-repeat needs a different sampler
+                return mode!=2 || (std::min(a,b)>=lo && std::max(a,b)<=hi+1.0);
+            };
+            if(!clamp_axis(unsigned(request.clamp)&3u,unsigned(request.clamp>>4)&1023u,
+                    unsigned(request.clamp>>14)&1023u,uv.left,uv.right) ||
+               !clamp_axis(unsigned(request.clamp>>2)&3u,unsigned(request.clamp>>24)&1023u,
+                    unsigned(request.clamp>>34)&1023u,uv.top,uv.bottom))return refused();
+            hd_bind_sources();
+            const at1::hud_canvas::Material material{draw.rgba,draw.tfx,draw.tcc};
+            if(const auto &replacement=source_image.replacement) {
+                const auto &r=replacement.descriptor;
+                const auto &pixels=replacement.image->blocks;
+                const at1::hud_canvas::TextureView texture{{pixels.data(),pixels.size()},r[0],r[1],
+                    {double(r[2]),double(r[3]),double(r[2]+r[4]),double(r[3]+r[5])}};
+                if(!at1::hud_canvas::image(pair,draw.space,texture,uv,material,image,draw.source_clip))return refused();
+            } else {
+                const auto left=std::floor(std::min(uv.left,uv.right));
+                const auto top=std::floor(std::min(uv.top,uv.bottom));
+                const auto right=std::ceil(std::max(uv.left,uv.right));
+                const auto bottom=std::ceil(std::max(uv.top,uv.bottom));
+                if(left<0 || top<0 || right>1024 || bottom>1024 || left>=right || top>=bottom)return refused();
+                const at1::hd::TextureRect required{unsigned(left),unsigned(top),unsigned(right-left),unsigned(bottom-top)};
+                const auto snapshot=g_hd.snapshot_native(request,*source_image.texture,required);
+                if(!snapshot)return refused();
+                const auto &r=snapshot->source_rect;
+                const at1::hud_canvas::TextureView texture{snapshot->pixels,snapshot->width,snapshot->height,
+                    {double(r.x),double(r.y),double(r.x+r.width),double(r.y+r.height)}};
+                if(!at1::hud_canvas::image(pair,draw.space,texture,uv,material,image,draw.source_clip))return refused();
+            }
+        }
+        // Allocation/admission succeeds before the caller suppresses its GS
+        // primitive. A failed append preserves every earlier accepted image.
+        if(!at1::hud_canvas::append(g_hud_builder,pair,draw.space,image,stage_window_packet))return refused();
+        g_hud_accepted.fetch_add(1,std::memory_order_relaxed);return true;
+    } catch(const std::bad_alloc &) {return refused();}
+}
+
+// A prepared translation has already been tinted by its original owner.
+// Carry those exact high-density pixels into the same ordered HUD as its
+// frame under its explicit native material and source geometry.
+
+bool draw_hud_caption(const at1::native_ui::CanvasTarget &target,const at1::native_ui::Canvas &canvas,const char **reason) {
+    const auto fail=[&](const char *why){if(reason)*reason=why;g_hud_refused.fetch_add(1,std::memory_order_relaxed);return false;};
+    const auto *proof=at1::hud_source::window_pair();
+    if(!proof || !at1::hud_source::current(*proof) || !canvas.source_paint || canvas.glyph_mode ||
+       !initialized || !g_device || !has_surface())return fail("window-hud-caption-owner");
+    const auto &paint=*canvas.source_paint;
+    const auto owns=[&](std::uint64_t source,int x,int y) {
+        return int(source&65535u)-1728*16==x && int((source>>16)&65535u)-1824*16==y &&
+            unsigned(source>>32)==paint.depth;
+    };
+    if(!owns(proof->first.actual,paint.x0,paint.y0) || !owns(proof->second.actual,paint.x1,paint.y1))
+        return fail("window-hud-caption-source");
+    const auto space=at1::ui_coordinates::make_canvas(proof->first.display);
+    if(!at1::hud_canvas::metadata(*proof,space))return fail("window-hud-caption-space");
+    const at1::ui_coordinates::RectD ink{double(canvas.x),double(canvas.y),
+        double(canvas.x)+canvas.width,double(canvas.y)+canvas.height};
+    const at1::ui_coordinates::RectD scissor{double(target.left),double(target.top),
+        double(target.right+1),double(target.bottom+1)};
+    at1::hud_canvas::Mapping geometry;
+    if(!at1::hud_canvas::caption_geometry(*proof,space,ink,scissor,geometry))
+        return fail("window-hud-caption-geometry");
+    try {
+        at1::window_ui::ImageQuad image;image.bounds=geometry.bounds;
+        image.width=canvas.width*canvas.raster_scale;image.height=canvas.height*canvas.raster_scale;
+        image.pixels.reserve(std::size_t(image.width)*image.height);
+        for(const auto pixel:canvas.pixels()) {
+            image.pixels.push_back(at1::hud_canvas::conventional_alpha(at1::native_ui::tint_pixel(pixel,canvas.tint)));
+        }
+        const auto uv=geometry.fraction;
+        image.source_uv=at1::ui_coordinates::RectD{uv.left*image.width,uv.top*image.height,
+            uv.right*image.width,uv.bottom*image.height};
+        image.sampling=at1::window_ui::ImageSampling::area;
+        image.hud_anchor=at1::hud_canvas::placement(proof->first.family).anchor;
+        image.aperture_clip=geometry.aperture_clip;
+        if(!at1::hud_canvas::append(g_hud_builder,*proof,space,image,stage_window_packet))return fail("window-hud-caption-admission");
+        g_hud_accepted.fetch_add(1,std::memory_order_relaxed);return true;
+    } catch(const std::bad_alloc &){return fail("window-hud-caption-allocation");}
+}
+
+} // namespace ps2::renderer::gpu::detail
+
+namespace ps2::renderer::gpu {
+
+using namespace detail;
+
+bool draw_window_ui(const at1::window_ui::Canvas &canvas) {
+    if(canvas.authored_hud_base)
+        return at1::hud_canvas::prepend_authored(g_hud_builder,canvas,stage_window_packet);
+    try {
+        at1::window_ui::Packet packet;
+        return at1::window_ui::encode(canvas,packet) && stage_window_packet(std::move(packet));
+    } catch(const std::bad_alloc &) {return false;}
+}
+
+} // namespace ps2::renderer::gpu

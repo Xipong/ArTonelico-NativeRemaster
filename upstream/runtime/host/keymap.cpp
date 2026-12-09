@@ -9,6 +9,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <map>
+#include <string_view>
 
 namespace keymap {
 namespace {
@@ -57,11 +58,27 @@ std::string squash(const std::string &text) {
     return out;
 }
 
-std::string trim(const std::string &s) {
+std::string trim(std::string_view s) {
     std::size_t a = 0, b = s.size();
     while (a < b && std::isspace(static_cast<unsigned char>(s[a]))) ++a;
     while (b > a && std::isspace(static_cast<unsigned char>(s[b - 1]))) --b;
-    return s.substr(a, b - a);
+    return std::string(s.substr(a, b - a));
+}
+
+// Keep aliases readable for existing keys.ini files. An editor resolves
+// the same names so a late alias cannot shadow the newly saved binding.
+int action_number(const std::string &name) {
+    static const auto actions = [] {
+        std::map<std::string, int> values{{"jump", Cross}, {"x", Cross}, {"pause", Start}, {"keycard", Help}};
+        for (int action = 0; action < ActionCount; ++action) values.emplace(kInfo[action].name, action);
+        return values;
+    }();
+    std::string normalized = trim(name);
+    for (char &ch : normalized)
+        ch = ch == ' ' || ch == '-' ? '_' : static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+    auto found = actions.find(normalized);
+    if (found == actions.end()) found = actions.find(squash(name));
+    return found == actions.end() ? -1 : found->second;
 }
 
 // every name a key or mouse button may be written with, squashed (lower case, letters and digits only) -> input
@@ -128,41 +145,49 @@ const char *look_word(int look) {
 }
 
 namespace {
-// keys.ini text with its `name` line set to `line` (other lines untouched; the line is added at the end when missing). When the name
-// stands on several lines the last one is replaced, because the reader lets a later line win.
-std::string with_line(const std::string &file_text, const std::string &name, const std::string &line) {
-    std::vector<std::string> rows;
-    std::size_t pos = 0;
-    while (pos < file_text.size()) {
-        const std::size_t end = file_text.find('\n', pos);
-        rows.push_back(file_text.substr(pos, end == std::string::npos ? std::string::npos : end - pos));
-        pos = end == std::string::npos ? file_text.size() : end + 1;
+// The last matching assignment wins. Preserve the surrounding file and its line endings.
+template<class Match>
+std::string with_line(const std::string &file, Match matches, const std::string &line) {
+    std::size_t start = std::string::npos, length = 0;
+    for (std::size_t pos = 0; pos < file.size();) {
+        auto end = file.find('\n', pos);
+        if (end == std::string::npos) end = file.size();
+        const auto row = std::string_view(file).substr(pos, end - pos);
+        auto text = trim(row);
+        if (const auto comment = text.find(" #"); comment != std::string::npos) text.resize(comment);
+        const auto eq = text.find('=');
+        if (eq != std::string::npos && text.front() != '#' && text.front() != ';' && text.front() != '[' &&
+            matches(text.substr(0, eq))) {
+            start = pos;
+            length = row.size() - (row.back() == '\r');
+        }
+        pos = end + 1;
     }
-    const bool final_newline = file_text.empty() || file_text.back() == '\n';
-    int found = -1;
-    for (int i = 0; i < static_cast<int>(rows.size()); ++i) {
-        const std::string t = trim(rows[i]);
-        const std::size_t eq = t.find('=');
-        if (eq != std::string::npos && t[0] != '#' && t[0] != ';' && squash(t.substr(0, eq)) == name) found = i;
+    auto result = file;
+    if (start != std::string::npos) result.replace(start, length, line);
+    else {
+        if (!result.empty() && result.back() != '\n') result += '\n';
+        result += line + '\n';
     }
-    if (found >= 0) rows[found] = line + (!rows[found].empty() && rows[found].back() == '\r' ? "\r" : "");
-    else rows.push_back(line);
-    std::string out;
-    for (std::size_t i = 0; i < rows.size(); ++i) out += rows[i] + (i + 1 < rows.size() || final_newline || found < 0 ? "\n" : "");
-    return out;
+    return result;
 }
 
 }  // namespace
 
-std::string with_look(const std::string &file_text, int look) { return with_line(file_text, "look", std::string("look = ") + look_word(look)); }
-
+std::string with_look(const std::string &file_text, int look) {
+    return with_line(file_text, [](const auto &name) { return squash(name) == "look"; },
+                     std::string("look = ") + look_word(look));
+}
 
 const char *sharp_2d_word(int sharp) {
     static const char *const kWords[] = {"soft", "sharp", "sharpest"};
     return kWords[sharp >= 0 && sharp <= 2 ? sharp : 1];
 }
 
-std::string with_sharp_2d(const std::string &file_text, int sharp) { return with_line(file_text, "sharp2d", std::string("sharp_2d = ") + sharp_2d_word(sharp)); }
+std::string with_sharp_2d(const std::string &file_text, int sharp) {
+    return with_line(file_text, [](const auto &name) { return squash(name) == "sharp2d"; },
+                     std::string("sharp_2d = ") + sharp_2d_word(sharp));
+}
 
 bool is_reserved(int input) {
     return input == SDL_SCANCODE_ESCAPE || input == SDL_SCANCODE_F1 || input == SDL_SCANCODE_F2 || input == SDL_SCANCODE_F5 || input == SDL_SCANCODE_F8 || input == SDL_SCANCODE_F9 || input == SDL_SCANCODE_F11;
@@ -215,10 +240,6 @@ std::string input_name(int input) {
 }
 
 void parse(const std::string &text, Config &config, std::vector<std::string> &problems) {
-    std::map<std::string, int> actions;
-    for (int a = 0; a < ActionCount; ++a) actions[kInfo[a].name] = a;
-    // a few spellings people will try
-    actions["jump"] = Cross, actions["x"] = Cross, actions["pause"] = Start, actions["keycard"] = Help;
     int number = 0;
     std::size_t pos = 0;
     while (pos <= text.size()) {
@@ -236,9 +257,8 @@ void parse(const std::string &text, Config &config, std::vector<std::string> &pr
             bad("not 'name = keys', ignored");
             continue;
         }
-        const std::string name = squash(line.substr(0, eq));
-        std::string name_with_underscore;
-        for (char c : trim(line.substr(0, eq))) name_with_underscore += c == ' ' || c == '-' ? '_' : static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        const auto key = line.substr(0, eq);
+        const auto name = squash(key);
         const std::string value = trim(line.substr(eq + 1));
         if (name == "look") {
             const std::string v = squash(value);
@@ -259,10 +279,9 @@ void parse(const std::string &text, Config &config, std::vector<std::string> &pr
             else config.sharp_2d = found;
             continue;
         }
-        auto it = actions.find(name_with_underscore);
-        if (it == actions.end()) it = actions.find(name);
-        if (it == actions.end()) {
-            bad("unknown name '" + trim(line.substr(0, eq)) + "', ignored");
+        const int action = action_number(key);
+        if (action < 0) {
+            bad("unknown name '" + trim(key) + "', ignored");
             continue;
         }
         std::vector<int> inputs;
@@ -284,10 +303,10 @@ void parse(const std::string &text, Config &config, std::vector<std::string> &pr
             }
         }
         if (inputs.empty() && !none) {
-            problems.push_back("line " + std::to_string(number) + ": nothing usable for " + kInfo[it->second].name + ", the default stays");
+            problems.push_back("line " + std::to_string(number) + ": nothing usable for " + kInfo[action].name + ", the default stays");
             continue;
         }
-        config.inputs[it->second] = inputs;
+        config.inputs[action] = std::move(inputs);
     }
 }
 
@@ -304,39 +323,18 @@ std::string list(const Config &c, int action) {
 std::string default_file_text() {
     const Config c = defaults();
     std::string t =
-        "# keys.ini: which key or mouse button works which button of the game's controller.\n"
-        "# Ar tonelico: Ctrl jumps in the field, M toggles the area map, Enter/Space/E confirms, Tab/T opens the game menu.\n"
-        "# Esc goes back in menus and finishes PC settings. P is Start, F3 is Select.\n"
-        "# Existing bindings are read as written; restoring defaults selects this PC layout.\n"
-        "#\n"
-        "# Change a line, save the file, click back into the game window: the new keys are used at once.\n"
-        "# Delete the file to get the original keys back (it is written again the next time the game starts).\n"
-        "#\n"
-        "# A line is   name = key, key, key   (several keys for one button are fine; 'none' means no key).\n"
-        "# Keys are written the English way: Space, Enter, Esc, Tab, Left Shift, Left Ctrl, Backspace, Up, Down, A, B, 1, 2, ...\n"
-        "# and mean the place on the keyboard, whatever is printed there: on a German keyboard 'Z' is the key labelled Y.\n"
-        "# Mouse: Left Mouse, Right Mouse, Middle Mouse, Mouse X1 and Mouse X2 (the two side buttons), Wheel Up, Wheel Down.\n"
-        "# Esc is reserved for menus. F1, F2, F5, F8, F9 and F11 belong to the program (quick menu, picture look, quick save, quick load, problem report,\n"
-        "# full screen). On some laptops they need the Fn key: Fn + F1 opens the quick menu.\n"
-        "# A line that cannot be read is ignored and written to the log (logs folder); the rest still works.\n"
-        "\n";
+        "# Edit a binding, save, then return focus to the game. Delete this file to restore defaults on restart.\n"
+        "# Use comma-separated SDL key names or 'none'. Names refer to physical key positions.\n"
+        "# Mouse inputs include Left Mouse, Right Mouse, Middle Mouse, Mouse X1, Mouse X2, Wheel Up and Wheel Down.\n"
+        "# Esc, F1, F2, F5, F8, F9 and F11 are reserved. Invalid entries are logged.\n\n";
     for (int a = 0; a < ActionCount; ++a) {
         if (kInfo[a].comment[0]) t += std::string(a ? "\n" : "") + "# " + kInfo[a].comment + "\n";
         t += std::string(kInfo[a].name) + std::string(12 - std::min<std::size_t>(11, std::strlen(kInfo[a].name)), ' ') + "= " + list(c, a) + "\n";
     }
-    t +=
-        "\n# How the picture is enlarged to the window (F2 in the game goes through these and writes the choice here):\n"
-        "#   sharp_edges   sharp, and the jagged stairs along edges are smoothed (the default)\n"
-        "#   sharp         a cubic enlargement plus light sharpening: text and the health bar keep their edges\n"
-        "#   crisp         hard pixels, only their borders blend\n"
-        "#   crisp_edges   crisp, and the jagged stairs along edges are smoothed\n"
-        "#   soft          a smooth blend, like an old TV\n"
-        "#   soft_edges    soft, and the jagged stairs along edges are smoothed\n"
-        "look = " + std::string(look_word(kDefaultLook)) + "\n"
-        "\n# Text, icons and menus drawn at the console's own size, when the inner resolution is above 1: soft (plain bilinear, as\n"
-        "# before), sharp (the default: each texel keeps its colour, its edges stay smooth) or sharpest. Used when the game starts;\n"
-        "# the quick menu (F1) writes it here. PS2_SHARP_2D (0, 1, 2), when it is set, wins over this line.\n"
-        "# sharp_2d = sharp\n";
+    t += "\n# F2 cycles crisp, soft and sharp, with or without smooth edges.\n"
+         "look = " + std::string(look_word(kDefaultLook)) + "\n"
+         "\n# Text and menu filtering on restart. Choose soft, sharp or sharpest in F1.\n"
+         "# sharp_2d = sharp\n";
     return t;
 }
 
@@ -357,9 +355,10 @@ std::string card_text(const Config &c) {
     line("Select", list(c, Select));
     line("D-pad (menus)", list(c, DpadUp) + ", " + list(c, DpadDown) + ", " + list(c, DpadLeft) + ", " + list(c, DpadRight));
     line("L3, R3 (sticks pressed in)", list(c, L3) + ", " + list(c, R3));
-    t += "\nF1: the quick menu (save, load, picture look, resolution, full screen, show or change keys, quit)";
-    if (!c.inputs[Menu].empty()) t += "; also " + list(c, Menu);
-    t += "\nOn a controller: hold Select, then press Start (or press the Guide button)\n";
+    t += "\nF1 opens the quick menu";
+    if (!c.inputs[Menu].empty()) t += " or use " + list(c, Menu);
+    t += ". Use the in-game System menu for display settings.\n"
+         "On a controller, hold Select and press Start, or press Guide.\n";
     t += "F5 quick save   F8 quick load   F9 something is wrong   F11 full screen\n";
     t += "F2 picture look, now: " + std::string(look_name(c.look < 0 ? kDefaultLook : c.look)) + " (sharp + smooth edges, sharp, crisp, crisp + smooth edges, soft, soft + smooth edges)\n";
     t += "On some laptops the F keys need the Fn key held down: Fn + F1 opens the quick menu. The buttons below work without Fn.\n";
@@ -394,7 +393,8 @@ std::string with_inputs(const std::string &file_text, int action, const std::vec
     for (int input : inputs) keys += (keys.empty() ? "" : ", ") + file_name(input);
     if (keys.empty()) keys = "none";
     const std::string name = kInfo[action].name;
-    return with_line(file_text, squash(name), name + std::string(12 - std::min<std::size_t>(11, name.size()), ' ') + "= " + keys);
+    return with_line(file_text, [action](const auto &key) { return action_number(key) == action; },
+                     name + std::string(12 - std::min<std::size_t>(11, name.size()), ' ') + "= " + keys);
 }
 
 bool assign_input(Config &config, int action, int input, std::vector<int> &changed, std::string &message) {

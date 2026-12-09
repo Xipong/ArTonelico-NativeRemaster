@@ -4,6 +4,7 @@
 #include <bit>
 #include <cstdint>
 #include <span>
+#include <string>
 
 #if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
 #include <cpuid.h>
@@ -13,6 +14,12 @@
 // SHA-256 for exact asset and executable identity; no platform provider.
 namespace at1::identity {
 using Hash = std::array<std::uint8_t, 32>;
+inline std::string hex(const Hash &h) {
+    static constexpr char digits[]="0123456789abcdef";
+    std::string s; s.reserve(64);
+    for (auto b:h) { s+=digits[b>>4]; s+=digits[b&15]; }
+    return s;
+}
 class Sha256 {
     std::uint32_t h[8] = {0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19};
     std::array<std::uint8_t,64> pending{};

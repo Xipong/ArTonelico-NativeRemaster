@@ -1,4 +1,4 @@
-"""Byte-only TIM2 envelope inspection. No files, catalog, decoder or renderer state."""
+"""Byte-only inspection and indexed image decoding for TIM2 pictures."""
 import struct
 
 
@@ -37,3 +37,45 @@ def inspect_tim2(data: bytes, *, error_type=ValueError):
         if ordinal + 1 < count:
             cursor = (cursor + alignment - 1) // alignment * alignment
     return {'format': 'TIM2', 'pictures': pictures, 'pixel_decode': 'not_requested'}
+
+_LOW = bytes(value & 15 for value in range(256))
+_HIGH = bytes(value >> 4 for value in range(256))
+
+
+def unpack_indices(data, packed):
+    if not packed:
+        return data
+    # T4 indices run low nibble first across row boundaries.
+    indices = bytearray(len(data) * 2)
+    indices[::2] = data.translate(_LOW)
+    indices[1::2] = data.translate(_HIGH)
+    return bytes(indices)
+
+
+def palette_slots(colors, clut_type):
+    if colors == 256 and not clut_type & 128:
+        # Compound CSM1 CLUTs exchange bits 3 and 4 of the palette index.
+        return [(i & ~24) | ((i & 8) << 1) | ((i & 16) >> 1) for i in range(colors)]
+    return range(colors)
+
+
+def indexed_picture(data):
+    """Read one unpadded linear T4/T8 image with a single RGBA32 palette."""
+    if len(data) < 64 or data[5] != 0 or struct.unpack_from('<H', data, 6)[0] != 1:
+        raise ValueError('unsupported TIM2 count/alignment')
+    pictures = inspect_tim2(data).get('pictures')
+    if not pictures:
+        raise ValueError('unsupported TIM2 version')
+    p = pictures[0]
+    width, height = p['width'], p['height']
+    colors, clut_type = p['clut_colors'], p['clut_type']
+    packed = p['image_type'] == 4
+    if (p['image_type'] not in (4, 5) or p['mipmaps'] != 1 or clut_type & 63 != 3
+            or colors != (16 if packed else 256) or p['clut_bytes'] != 4 * colors
+            or width > 1024 or height > 1024
+            or p['image_bytes'] * (2 if packed else 1) != width * height):
+        raise ValueError('unsupported indexed TIM2 image/CLUT layout')
+    end = p['offset'] + p['size'] - p['clut_bytes']
+    raw = data[end - p['image_bytes']:end]
+    palette = [data[end + 4*i:end + 4*i + 4] for i in palette_slots(colors, clut_type)]
+    return p, raw, palette

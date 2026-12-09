@@ -30,8 +30,6 @@ RUNTIME = Path('upstream/runtime')
 GPU = RUNTIME / 'runtime/src/render/gpu'
 SOURCE_DIRS = (RUNTIME / 'runtime/src', RUNTIME / 'runtime/include', RUNTIME / 'engine',
                RUNTIME / 'host', Path('native'))
-SHADERS = {'kNativeCanvasShader': 'native_canvas.wgsl', 'kHwShader': 'hwdraw.wgsl',
-           'kBlitShader': 'blit.wgsl', 'kWindowUiShader': 'window_ui.wgsl'}
 PROGRAM = Path(__file__).with_name('native_qhd_draw_bench.cpp')
 SETTINGS = {'PS2_RENDER_PERCENT': '100', 'PS2_TILE_THREAD': '0'}
 
@@ -69,15 +67,19 @@ def build(ref, data, args, sdk, work, bench, boundary):
     subprocess.run(['tar', '-xf', '-', '-C', bound], input=data, check=True, timeout=60)
     source = work / PROGRAM.name
     source.write_bytes(bench)
+    # Current fixtures use private declarations and ordinary production TUs.
+    # A historical comparison snapshot still embeds its original single owner.
+    display = bound / GPU / 'display'
+    (work / 'native_display_fixture.hpp').write_text(
+        (PROGRAM.parent / 'native_display_fixture.hpp').read_text() if display.is_dir()
+        else '#include "render/gpu/gpu.cpp"\n')
     bounds = work / 'boundaries.cpp'
     bounds.write_bytes(boundary)
-    shader = work / 'shaders.cpp'
-    shader.write_bytes(b'\n'.join(f'extern const char {sym}[]=R"AT1('.encode() + (bound / GPU / name).read_bytes()
-                                 + b')AT1";' for sym, name in SHADERS.items() if (bound / GPU / name).is_file()))
     engine = bound / RUNTIME / 'engine'
     runtime = bound / RUNTIME / 'runtime'
-    sources = [source, bounds, shader,
+    sources = [source, bounds,
                *(bound / GPU / f'{name}.cpp' for name in ('hwdraw', 'at1_hd_textures', 'authored_painter')),
+               *sorted((bound / GPU / 'scene').glob('*.cpp')), *sorted(display.glob('*.cpp')),
                *(engine / f'{name}.cpp' for name in ('vulkan_scene', 'material_pipeline', 'texture_resource_manager',
                                                      'vulkan_effect', 'scene_renderer', 'hse_geometry', 'visual_scene'))]
     windows = args.platform == 'windows'
@@ -95,7 +97,7 @@ def build(ref, data, args, sdk, work, bench, boundary):
         flags.append('-pthread')
     # Translate paths before spawning the two compilers; the build itself is
     # deliberately small and bounded to the host's two WSL workers.
-    jobs = [(src, work / (src.stem + '.o')) for src in sources]
+    jobs = [(src, work / f'{index}-{src.stem}.o') for index, src in enumerate(sources)]
     commands = [(src.name, [*compiler, *flags, '-c', path(src), '-o', path(obj)]) for src, obj in jobs]
 
     def compile_one(job):

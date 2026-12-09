@@ -1,63 +1,29 @@
 #pragma once
 // Pure model for the native PC settings page. No guest memory, CPU, graphics or
-// host transaction calls; strings can also feed a separate native UI renderer.
+// host transaction calls. Semantic fields feed every locale directly; derived
+// ASCII bytes exist only for the authenticated retail widget boundary.
 #include "at1_pc_settings_text.hpp"
+#include "at1_settings_types.hpp"
 #include <algorithm>
 #include <array>
 #include <cstdio>
 #include <cstdint>
 #include <string>
 #include <string_view>
-
-namespace ps2::at1_system_menu {
-enum class Section { main, display, game, audio, controls, packs };
-enum class Command : std::uint32_t {
-    begin, resolution, fullscreen, fps, cursor, render_percent, apply, cancel,
-    advanced, basic, audio, background_audio, audio_output, display, aspect,
-    language, wall_textures, soundtrack, controls, key_edit, key_page, key_save,
-    controls_back, packs, packs_back, choose_textures, clear_textures, choose_music,
-    clear_music, finish
-};
-struct HostView {
-    bool available = false, preview = false, recovery = false;
-    // These compare the draft to the last kept selection, not to the boot raster.
-    bool save_for_restart = false, unchanged = false;
-    int width = 0, height = 0, fps = 60, cursor = 100;
-    // Actual fullscreen drawable, not the saved windowed restore size.
-    int desktop_width = 0, desktop_height = 0;
-    int render_percent = 100;
-    bool next_widescreen = false, aspect_pending = false;
-    bool language_managed = false, next_russian = false, language_pending = false, russian_available = false;
-    // Display locale is a cold-start property, not the pending Language choice.
-    bool japanese = false;
-    bool walls_available = false, next_installed_walls = false, walls_pending = false;
-    bool packs_available=false, texture_pack_set=false, music_pack_set=false, texture_pack_pending=false, music_pack_pending=false;
-    bool soundtrack_available = false, next_installed_soundtrack = false, soundtrack_pending = false;
-    bool fullscreen = false;
-    Section section = Section::main;
-    bool key_capture = false;
-    unsigned controls_page = 0;
-    std::array<std::array<char,61>,4> key_rows{};
-    int audio_background = -1;
-    bool audio_output_default=true;
-    std::array<char,31> audio_output_name{}; // printable ASCII preview, exact UTF-8 stays host-owned
-    // Active game aspect, independent of the next-boot request above. The
-    // PC child composes wide columns and keeps the affine for glyph shape.
-    bool widescreen = false;
-    // Host status protocol is printable ASCII; only the native page text
-    // compositor translates and shapes it for the active language.
-    // Native display is bounded to 30 glyphs; longer diagnostics are truncated.
-    std::array<char, 96> note{};
-};
-}
+#include <stdexcept>
 
 namespace at1::pc_settings {
 using ::ps2::at1_system_menu::Section;
 using View=::ps2::at1_system_menu::HostView;
-inline constexpr unsigned row_count=7,source_line_glyphs=30;
+inline constexpr unsigned source_line_glyphs=30;
 struct Page {
+    View view;
+    unsigned selected{};
+    bool waiting{},root{};
+    // These are the derived bytes required by the retail widget boundary.
+    // Native captions consume view/actions directly and never parse these.
     std::array<std::string,row_count> rows;
-    std::string note;
+    std::string title,note,entry;
 };
 template<std::size_t N> inline std::string bounded(const std::array<char,N> &text) {
     return {text.begin(),std::find(text.begin(),text.end(),'\0')};
@@ -72,14 +38,14 @@ struct Layout {
     constexpr bool operator==(const Layout &) const = default;
     constexpr void add(Command c) { actions[count++]=c; }
 };
-struct BackAction { Command command; const char *label, *hint; };
+struct BackAction { Command command; std::string_view label, hint; };
 inline constexpr BackAction back_action(const View &v) {
-    if(v.recovery)return {Command::cancel,"Back / retry restore","Retry restore; back on success"};
-    if(v.preview)return {Command::cancel,"Cancel / restore","Restore previous settings"};
-    if(v.section == Section::controls)return {Command::controls_back,"Back to basic","Return to basic settings"};
-    if(v.section == Section::packs)return {Command::packs_back,"Back to basic","Return to basic settings"};
-    if(v.section != Section::main)return {Command::basic,"Back to basic","Return to basic settings"};
-    return {Command::cancel,"Back / cancel","Back; discard unapplied edits"};
+    if(v.recovery)return {Command::cancel,"action.back_retry","recovery.retry_then_back"};
+    if(v.preview)return {Command::cancel,"action.cancel_restore","restore.previous"};
+    if(v.section == Section::controls)return {Command::controls_back,"controls.basic","menu.return_to_basic"};
+    if(v.section == Section::packs)return {Command::packs_back,"controls.basic","menu.return_to_basic"};
+    if(v.section != Section::main)return {Command::basic,"controls.basic","menu.return_to_basic"};
+    return {Command::cancel,"action.back_cancel","cancel.discard"};
 }
 inline constexpr Layout layout(const View &v) {
     Layout p;
@@ -106,98 +72,6 @@ inline constexpr Layout layout(const View &v) {
     p.add(back_action(v).command);
     return p;
 }
-inline constexpr const char *heading(const View &v) {
-    return v.section == Section::controls?"Controls":v.section == Section::packs?"Content packs":v.section == Section::display?"Screen":
-           v.section == Section::audio?"Audio settings":v.section == Section::game?"Game":"PC SETTINGS";
-}
-inline std::string context_note(const View &v,unsigned selected) {
-    const auto p=layout(v);
-    if(selected>=p.count)return {};
-    if(selected==p.count-1 && !v.key_capture)return back_action(v).hint;
-    if(v.recovery)return "Restore failed: retry restore";
-    if(v.preview)return "Keep saves; cancel restores";
-    switch(p.actions[selected]) {
-    case Command::display:return "Resolution, scale and motion";
-    case Command::advanced:return "Aspect, language and cursor";
-    case Command::resolution:return v.fullscreen?"Turn off fullscreen to resize":"Sets the window size";
-    case Command::fullscreen:return v.fullscreen?"Borderless desktop fullscreen":"Windowed; size is adjustable";
-    case Command::render_percent:return v.render_percent>100?"Larger image, scaled down":v.render_percent<100?"Smaller image, scaled up":"Matches the game view";
-    case Command::fps:return v.fps?"Output cap; game speed fixed":"No cap; game speed unchanged";
-    case Command::audio:return "Playback and output settings";
-    case Command::controls: case Command::key_edit:return v.key_capture?"Press a key; Esc cancels":"Select a binding to change";
-    case Command::key_page:return "Left/right: next key page";
-    case Command::key_save:return "Retry saving bindings";
-    case Command::packs:return "Choose external graphics/music";
-    case Command::choose_textures:return v.texture_pack_pending?"Texture change: next launch":v.texture_pack_set?"Custom texture folder saved":"Choose a texture pack folder";
-    case Command::clear_textures:return "Use original textures";
-    case Command::choose_music:return v.music_pack_pending?"Music change: next launch":v.music_pack_set?"Custom music manifest saved":"Choose a V3 music manifest";
-    case Command::clear_music:return "Use original soundtrack";
-    case Command::wall_textures:return "Wall textures: next launch";
-    case Command::aspect:return v.next_widescreen?"Match window; restart only":"Original 4:3; restart only";
-    case Command::language:return !v.language_managed?"Language unavailable":(v.next_russian||v.russian_available)?"Language: next launch":"Russian package unavailable";
-    case Command::cursor:return v.cursor?"Size also follows display DPI":"Auto: window size and DPI";
-    case Command::audio_output:return v.audio_output_default?"System default on next launch":bounded(v.audio_output_name);
-    case Command::background_audio:return v.audio_background==1?"Mute: source keeps running":"Play: sound while unfocused";
-    case Command::soundtrack:return "Soundtrack: next launch";
-    case Command::apply:return v.save_for_restart?"Applies on next launch":"15 s to keep; else restore";
-    default:return {};
-    }
-}
-inline Page build(const View &view,unsigned selected,bool waiting=false) {
-    Page page;
-    const auto p=layout(view);
-    for(unsigned i=0;i<p.count;++i) {
-        std::array<char,128> row{};
-        const auto label=[&](const char *v){std::snprintf(row.data(),row.size(),"%s",v);};
-        const auto fmt=[&](const char *v,auto... args){std::snprintf(row.data(),row.size(),v,args...);};
-        if(i==p.count-1)label(back_action(view).label);
-        else switch(p.actions[i]) {
-        case Command::display:label("Screen");break;
-        case Command::audio:label("Audio settings");break;
-        case Command::advanced:label("Game");break;
-        case Command::controls:label("Controls");break;
-        case Command::packs:label("Content packs");break;
-        case Command::resolution:
-            if(!view.fullscreen)fmt("Resolution: %d x %d",view.width,view.height);
-            else if(view.desktop_width>0&&view.desktop_height>0)fmt("Desktop: %d x %d",view.desktop_width,view.desktop_height);
-            else label("Desktop: Auto");
-            break;
-        case Command::fullscreen:fmt("Fullscreen: %s",view.fullscreen?"ON":"OFF");break;
-        case Command::fps:if(view.fps)fmt("Present cap: %d FPS",view.fps);else label("Present cap: Unlimited");break;
-        case Command::render_percent:fmt("Render: %d%% (%s)",view.render_percent,view.render_percent>100?"SS target":view.render_percent<100?"upscale":"output");break;
-        case Command::aspect:fmt("Aspect: %s%s",view.next_widescreen?"Match window":"4:3 (classic)",view.aspect_pending?" *":"");break;
-        case Command::language:fmt("Language: %s%s",!view.language_managed?"unavailable":view.next_russian?"Russian opening":"Japanese",view.language_pending?" *":"");break;
-        case Command::cursor:if(view.cursor)fmt("Cursor size: %d%%",view.cursor);else label("Cursor size: Auto");break;
-        case Command::audio_output:fmt("Output (restart): %s",view.audio_output_default?"Default":"Named");break;
-        case Command::background_audio:fmt("Background: %s",view.audio_background==1?"Mute":"Play");break;
-        case Command::soundtrack:fmt("Soundtrack: %s%s",view.next_installed_soundtrack?"Installed":"Original",view.soundtrack_pending?" *":"");break;
-        case Command::choose_textures:fmt("Choose textures...%s",view.texture_pack_pending?" *":"");break;
-        case Command::clear_textures:label("Use original textures");break;
-        case Command::choose_music:fmt("Choose soundtrack...%s",view.music_pack_pending?" *":"");break;
-        case Command::clear_music:label("Use original soundtrack");break;
-        case Command::wall_textures:fmt("Wall textures: %s%s",view.next_installed_walls?"Installed":"Original",view.walls_pending?" *":"");break;
-        case Command::key_edit:label(bounded(view.key_rows[i]).c_str());break;
-        case Command::key_page:fmt("Keys page: %u / 6",view.controls_page+1);break;
-        case Command::key_save:label("Save bindings");break;
-        case Command::apply:label(view.recovery?"Retry restore":view.preview?"Keep / save changes":view.save_for_restart?"Save for restart":"Preview for 15 s");break;
-        default:break;
-        }
-        page.rows[i]=(selected==i?"> ":"  ")+std::string(row.data());
-    }
-    std::string note=bounded(view.note);
-    // Preserve host errors, persistence results and the live auto-revert
-    // countdown. Selection help must never turn a failed operation into success.
-    // The panel truncates at 30 glyphs before localization. Match
-    // complete host outcomes here; never shorten an unknown restoration error.
-    if(note=="Focus lost; previous settings restored.")note="Focus lost: changes reverted";
-    else if(note=="Preview timed out; previous settings restored.")note="Time expired: changes reverted";
-    else if(note=="Previous settings restored; edit again.")note="Previous settings restored";
-    else if(note=="Not saved: player settings changed externally; reopen the menu")note="Not saved; reopen PC settings";
-    if(note.empty())note=context_note(view,selected);
-    page.note=waiting?"Waiting for host...":note;
-    return page;
-}
-
 struct Message {
     std::string_view source, key;
     std::u32string_view default_text, japanese_text;
@@ -247,6 +121,8 @@ inline constexpr Message note_translations[]{
     {"Wall textures: next launch", "walls.next_launch", U"Стены меняются при запуске", U"次回起動時に壁の絵柄を変更"},
     {"Soundtrack: next launch", "soundtrack.next_launch", U"Музыка меняется при запуске", U"次回起動時に曲を変更"},
     {"Soundtrack pack unavailable", "soundtrack.unavailable", U"Музыкальный пакет недоступен", U"追加曲を使用できません"},
+    {"Open game settings first.", "menu.open_game", U"Откройте настройки игры", U"先にゲーム設定を開きます"},
+    {"Open Display settings first.", "menu.open_display", U"Откройте настройки экрана", U"先に画面設定を開きます"},
     {"Open Audio settings first.", "soundtrack.open_audio", U"Откройте настройки звука", U"先に音声設定を開きます"},
     {"Wall textures unavailable", "walls.unavailable", U"Текстуры стен недоступны", U"追加画像を使用できません"},
     {"Russian package unavailable", "language.package_unavailable", U"Русский пакет недоступен", U"ロシア語データを使用できません"},
@@ -276,6 +152,9 @@ static_assert([] {
 }(), "Settings help must fit the source line and text canvas");
 
 inline constexpr Message settings_labels[]{
+    {"Controls","controls.title",U"Управление",U"操作設定"},
+    {"Save bindings","controls.save",U"Сохранить кнопки",U"キー設定を保存"},
+    {"Back to basic","controls.basic",U"Назад",U"基本設定へ戻る"},
     {"Screen","menu.screen",U"Экран",U"画面設定"},
     {"Game","menu.game",U"Игра",U"ゲーム設定"},
     {"Output (restart): Default", "audio.output.default", U"Выход (рестарт): системный", U"出力（要再起動）: 標準"},
@@ -314,7 +193,6 @@ inline constexpr std::array value_fields{"value"sv};
 inline std::optional<at1::pc_settings_text::Fields> text_fields(std::string_view key) {
     using at1::pc_settings_text::Fields;
     if(key=="controls.page")return Fields(value_fields);
-    if(key=="controls.title"||key=="controls.save"||key=="controls.basic")return Fields{};
     if (key == "display.resolution" || key == "display.resolution.desktop") return Fields(resolution_fields);
     if (key == "display.render.supersample" || key == "display.render.upscale" ||
         key == "display.render.output") return Fields(render_fields);
@@ -330,128 +208,247 @@ inline std::optional<at1::pc_settings_text::Fields> text_fields(std::string_view
     return std::nullopt;
 }
 
-inline bool localized_line(unsigned index, std::string_view source, std::u32string &out,
-                           const at1::pc_settings_text::Catalog *catalog, bool japanese) {
-    const auto ascii = [](std::string_view s) { return std::u32string(s.begin(), s.end()); };
-    out.clear();
-    const auto append = [&](std::string_view key, std::u32string_view fallback,
-                            std::u32string_view jp, std::initializer_list<std::u32string_view> values = {}) {
-        // Title and status are plain lines. An editable value row must keep
-        // the delimiter that gives the renderer its two-column alignment.
-        if (catalog) {
-            if (const auto translated = catalog->format(key, fallback, values,
-                    source_line_glyphs - out.size(), index >= 1 && index <= 7)) {
-                out += *translated;
-                return true;
-            }
-        }
-        out += japanese ? jp : fallback;
-        return true;
-    };
-    if (index == 0) {
-        if(source=="Controls")return append("controls.title",U"Управление",U"操作設定");
-        for(const auto &label:settings_labels)
-            if(source==label.source)return append(label.key,label.default_text,label.japanese_text);
-        return false;
-    }
-    if (index == 8) {
-        for (const auto &note : note_translations)
-            if (source == note.source) return append(note.key, note.default_text, note.japanese_text);
-        constexpr auto prefix = "Revert in "sv, suffix = " s: keep / cancel"sv;
-        if (source.size() >= prefix.size() + suffix.size() && source.starts_with(prefix) && source.ends_with(suffix)) {
-            const auto seconds = source.substr(prefix.size(), source.size() - prefix.size() - suffix.size());
-            // Keep unrelated host diagnostics separate from countdown state.
-            unsigned value = 0;
-            if (seconds.empty() || seconds.size() > 2) return false;
-            for (const char ch : seconds) {
-                if (ch < '0' || ch > '9') return false;
-                value = value * 10 + unsigned(ch - '0');
-            }
-            if (value > 15) return false;
-            const auto number = ascii(seconds);
-            return append("preview.countdown", U"До отмены: " + number + U" с. Сохранить?",
-                          U"あと" + number + U"秒で元に戻ります", {number});
-        }
-        out = ascii(source);
-        return true;
-    }
-    if (source.size() < 2 || (source[0] != ' ' && source[0] != '>') || source[1] != ' ') return false;
-    const auto body = source.substr(2);
-    out = ascii(source.substr(0, 2));
-    if (index == 9) return body == "PC settings" && append("settings.entry", U"Настройки ПК", U"PC設定");
-    for (const auto &label : settings_labels)
-        if (body == label.source && body != "PC SETTINGS" && body != "PC settings")
-            return append(label.key, label.default_text, label.japanese_text);
 
-    if(body=="Back to basic")return append("controls.basic",U"Назад",U"基本設定へ戻る");
-    if(body=="Controls")return append("controls.title",U"Управление",U"操作設定");
-    if(body=="Save bindings")return append("controls.save",U"Сохранить кнопки",U"キー設定を保存");
-    if(body.starts_with("Keys page: "))return append("controls.page",U"Кнопки: "+ascii(body.substr(11)),U"キーページ: "+ascii(body.substr(11)),{ascii(body.substr(11))});
-    // Action labels are bounded host identifiers; SDL key names remain physical
-    // keyboard labels, not strings interpreted as resource/control syntax.
-    constexpr std::array<std::string_view,24> names{"Up","Down","Left","Right","LS Up","LS Down","LS Left","LS Right","RS Up","RS Down","RS Left","RS Right","Jump/Back","Talk/OK","Square","Game menu","L1","R1","L2","Area map","L3","R3","Start","Select"};
-    constexpr std::array<std::u32string_view,24> ru{U"Вверх",U"Вниз",U"Влево",U"Вправо",U"ЛС вверх",U"ЛС вниз",U"ЛС влево",U"ЛС вправо",U"ПС вверх",U"ПС вниз",U"ПС влево",U"ПС вправо",U"Прыжок/назад",U"Действие/ОК",U"Квадрат",U"Меню игры",U"L1",U"R1",U"L2",U"Карта",U"L3",U"R3",U"Start",U"Select"};
-    constexpr std::array<std::u32string_view,24> jp{U"上",U"下",U"左",U"右",U"左スティック上",U"左スティック下",U"左スティック左",U"左スティック右",U"右スティック上",U"右スティック下",U"右スティック左",U"右スティック右",U"ジャンプ/戻る",U"話す/決定",U"□",U"メニュー",U"L1",U"R1",U"L2",U"マップ",U"L3",U"R3",U"Start",U"Select"};
-    for(unsigned i=0;i<names.size();++i)if(body.starts_with(std::string(names[i])+": ")) {
-        out+=japanese?jp[i]:ru[i];out+=U": ";out+=ascii(body.substr(names[i].size()+2));return true;
-    }
-    const auto pending = body.ends_with(" *") ? U" *"sv : U""sv;
-    const auto displayed = pending.empty() ? body : body.substr(0, body.size() - 2);
-    const auto pending_label = [&](std::string_view key, std::u32string_view label, std::u32string_view jp_label) {
-        return append(key, std::u32string(label) + std::u32string(pending), std::u32string(jp_label) + std::u32string(pending), {pending});
-    };
-    if (displayed == "Choose textures...") return pending_label("packs.texture_choose",U"Выбрать текстуры...",U"画像を選択…");
-    if (displayed == "Choose soundtrack...") return pending_label("packs.music_choose",U"Выбрать музыку...",U"曲を選択…");
-    if (displayed == "Soundtrack: Installed") return pending_label("soundtrack.installed", U"Музыка: установленная",U"曲: 追加データ");
-    if (displayed == "Soundtrack: Original") return pending_label("soundtrack.original", U"Музыка: оригинальная",U"曲: オリジナル");
-    if (displayed == "Wall textures: Installed") return pending_label("walls.installed", U"Стены: установленные",U"壁の絵柄: 追加データ");
-    if (displayed == "Wall textures: Original") return pending_label("walls.original", U"Стены: оригинальные",U"壁の絵柄: オリジナル");
-    if (displayed == "Language: Japanese") return pending_label("language.japanese", U"Язык: японский",U"言語: 日本語");
-    if (displayed == "Language: Russian opening") return pending_label("language.russian", U"Язык: русский пролог",U"言語: ロシア語（序章）");
-    if (displayed == "Language: unavailable") return pending_label("language.no_package", U"Язык: недоступен",U"言語: 変更不可");
-    if (displayed == "Aspect: Match window") return pending_label("display.aspect.wide", U"Формат: по окну",U"画面比率: ウィンドウに合わせる");
-    if (displayed == "Aspect: 4:3 (classic)") return pending_label("display.aspect.classic", U"Формат: 4:3 (классика)",U"画面比率: 4:3（原寸比）");
-    if (displayed.starts_with("Render: ")) {
-        const auto render = displayed.substr(8);
-        const auto space = render.find(' ');
-        if (space == render.npos || !space) return false;
-        const auto kind = render.substr(space + 1);
-        const auto number = render.substr(0, space);
-        // Preserve the editable keys without putting a second rendering glossary in each value.
-        std::string_view key;
-        if (kind == "(SS target)") key = "display.render.supersample";
-        else if (kind == "(upscale)") key = "display.render.upscale";
-        else if (kind == "(output)") key = "display.render.output";
-        else return false;
-        const auto original = ascii(number);
-        const auto magnitude = ascii(number.substr(0, number.size() - 1));
-        return append(key, U"Масштаб рендера: " + original + std::u32string(pending),
-                      U"描画サイズ: " + original + std::u32string(pending),
-                      {magnitude, pending});
-    }
-    const bool desktop = body.starts_with("Desktop: ");
-    const auto resolution_prefix = desktop ? "Desktop: "sv : "Resolution: "sv;
-    if (body.starts_with(resolution_prefix)) {
-        const auto resolution = body.substr(resolution_prefix.size());
-        const auto split = resolution.find(" x ");
-        const auto fallback = (desktop ? U"Экран: " : U"Разрешение: ") + ascii(resolution);
-        const auto jp_label = (desktop ? U"画面: " : U"解像度: ") + ascii(resolution);
-        if (split == resolution.npos) { out += japanese ? jp_label : fallback; return true; }
-        return append(desktop ? "display.resolution.desktop" : "display.resolution", fallback, jp_label,
-                      {ascii(resolution.substr(0, split)), ascii(resolution.substr(split + 3))});
-    }
-    if (body.size() > 17 && body.starts_with("Present cap: ") && body.ends_with(" FPS")) {
-        const auto fps = ascii(body.substr(13, body.size() - 17));
-        return append("display.fps.cap", U"Лимит FPS: " + fps, U"表示上限: " + fps + U" FPS", {fps});
-    }
-    constexpr auto prefix = "Cursor size: "sv;
-    if (!body.starts_with(prefix) || !body.ends_with('%')) return false;
-    const auto percent = ascii(body.substr(prefix.size(), body.size() - prefix.size() - 1));
-    return append("cursor.size.percent", U"Размер курсора: " + percent + U"%",
-                  U"カーソルの大きさ: " + percent + U"%", {percent});
+enum class Locale { source, russian, japanese };
+inline std::u32string ascii(std::string_view text) {
+    std::u32string out;
+    for(const unsigned char c:text)out.push_back(c>=32&&c<127?char32_t(c):U'?');
+    return out;
 }
-inline bool russian_line(unsigned index, std::string_view source, std::u32string &out,
-                         const at1::pc_settings_text::Catalog *catalog = nullptr) {
-    return localized_line(index, source, out, catalog, false);
+inline std::string source_text(std::u32string_view text) {
+    text=text.substr(0,source_line_glyphs);
+    std::string out;out.reserve(text.size());
+    for(const auto c:text)out.push_back(c>=32&&c<127?char(c):'?');
+    return out;
+}
+inline std::string_view heading_key(const View &v) {
+    switch(v.section) {
+    case Section::controls:return "controls.title";
+    case Section::packs:return "packs.entry";
+    case Section::display:return "menu.screen";
+    case Section::audio:return "menu.audio";
+    case Section::game:return "menu.game";
+    default:return "settings.title";
+    }
+}
+inline std::string_view status_key(::at1::settings::StatusCode code) {
+    using Code=::at1::settings::StatusCode;
+    switch(code) {
+    case Code::preview:return "preview.keep_or_cancel";
+    case Code::restored:return "restore.done";
+    case Code::saved:return "save.done";
+    case Code::saved_restart:return "save.restart_done";
+    case Code::focus_reverted:return "preview.focus_reverted";
+    case Code::timeout_reverted:return "preview.time_reverted";
+    case Code::save_conflict:return "save.conflict";
+    case Code::capture:return "controls.capture";
+    case Code::binding_cancelled:return "controls.cancelled";
+    case Code::binding_saved:return "controls.saved";
+    case Code::binding_reserved:return "controls.reserved";
+    case Code::binding_unsaved:return "controls.unsaved";
+    case Code::picker_error:return "packs.picker_error";
+    case Code::invalid_pack:return "packs.invalid";
+    case Code::open_audio:return "soundtrack.open_audio";
+    case Code::open_game:return "menu.open_game";
+    case Code::open_display:return "menu.open_display";
+    case Code::unavailable_soundtrack:return "soundtrack.unavailable";
+    case Code::open_packs:return "walls.open_packs";
+    case Code::unavailable_walls:return "walls.unavailable";
+    case Code::unavailable_language:return "language.unavailable_hint";
+    case Code::unavailable_russian:return "language.package_unavailable";
+    default:return {};
+    }
+}
+inline std::string_view context_key(const View &v,unsigned selected) {
+    const auto p=layout(v);
+    if(selected>=p.count)return {};
+    if(selected==p.count-1 && !v.key_capture)return back_action(v).hint;
+    if(v.recovery)return "recovery.failed";
+    if(v.preview)return "preview.keep_or_cancel";
+    switch(p.actions[selected]) {
+    case Command::display:return "menu.screen_hint";
+    case Command::advanced:return "menu.game_hint";
+    case Command::resolution:return v.fullscreen?"display.resolution.fullscreen_hint":"display.resolution.window_hint";
+    case Command::fullscreen:return v.fullscreen?"display.fullscreen.hint_borderless":"display.fullscreen.hint_windowed";
+    case Command::render_percent:return v.render_percent>100?"display.render.hint_supersample":v.render_percent<100?"display.render.hint_upscale":"display.render.hint_target";
+    case Command::fps:return v.fps?"display.fps.hint_capped":"display.fps.hint_unlimited";
+    case Command::audio:return "menu.audio_hint";
+    case Command::controls: case Command::key_edit:return v.key_capture?"controls.capture":"controls.edit_hint";
+    case Command::key_page:return "controls.page_hint";
+    case Command::key_save:return "controls.save_hint";
+    case Command::packs:return "packs.entry_hint";
+    case Command::choose_textures:return v.texture_pack_pending?"packs.texture_pending":v.texture_pack_set?"packs.texture_saved":"packs.texture_hint";
+    case Command::clear_textures:return "packs.texture_original";
+    case Command::choose_music:return v.music_pack_pending?"packs.music_pending":v.music_pack_set?"packs.music_saved":"packs.music_hint";
+    case Command::clear_music:return "packs.music_original";
+    case Command::wall_textures:return "walls.next_launch";
+    case Command::aspect:return v.next_widescreen?"display.aspect.hint_wide":"display.aspect.hint_classic";
+    case Command::language:return !v.language_managed?"language.unavailable_hint":(v.next_russian||v.russian_available)?"language.next_launch":"language.package_unavailable";
+    case Command::cursor:return v.cursor?"cursor.dpi":"cursor.auto_hint";
+    case Command::audio_output:return v.audio_output_default?"audio.output.hint_default":std::string_view{};
+    case Command::background_audio:return v.audio_background==1?"audio.background.hint_mute":"audio.background.hint_play";
+    case Command::soundtrack:return "soundtrack.next_launch";
+    case Command::apply:return v.save_for_restart?"save.next_launch":"preview.timeout";
+    default:return {};
+    }
+}
+inline bool caption(unsigned index,const Page &page,std::u32string &out,Locale locale,
+                    const at1::pc_settings_text::Catalog *catalog=nullptr) {
+    const auto &v=page.view;
+    const auto p=layout(v);
+    out.clear();
+    const bool row=index>=1&&index<=row_count;
+    const auto pick=[&](std::u32string_view source,std::u32string_view ru,std::u32string_view jp) {
+        return locale==Locale::source?source:locale==Locale::japanese?jp:ru;
+    };
+    const auto emit=[&](std::string_view key,std::u32string text,
+                        std::initializer_list<std::u32string_view> values={}) {
+        if(locale!=Locale::source&&catalog)
+            if(auto translated=catalog->format(key,text,values,source_line_glyphs-out.size(),row)) {
+                out+=*translated;return true;
+            }
+        out+=text;return true;
+    };
+    const auto label=[&](std::string_view key) {
+        const Message *m=nullptr;
+        for(const auto &candidate:settings_labels)if(candidate.key==key){m=&candidate;break;}
+        if(!m)for(const auto &candidate:note_translations)if(candidate.key==key){m=&candidate;break;}
+        if(!m)return false;
+        return emit(key,locale==Locale::source?ascii(m->source):std::u32string(locale==Locale::japanese?m->japanese_text:m->default_text));
+    };
+    if(index==0)return label(heading_key(v));
+    if(index==row_count+1) {
+        using Code=::at1::settings::StatusCode;
+        if(page.waiting)return label("host.waiting");
+        if(v.note.code==Code::preview&&v.preview_seconds>=0&&v.preview_seconds<=15) {
+            const auto number=ascii(std::to_string(v.preview_seconds));
+            return emit("preview.countdown",std::u32string(pick(U"Revert in ",U"До отмены: ",U"あと"))+number+
+                std::u32string(pick(U" s: keep / cancel",U" с. Сохранить?",U"秒で元に戻ります")),{number});
+        }
+        if(v.note.code==Code::diagnostic) {out=ascii(v.note.detail.substr(0,source_line_glyphs));return true;}
+        if(const auto key=status_key(v.note.code);!key.empty())return label(key);
+        if(const auto key=context_key(v,page.selected);!key.empty())return label(key);
+        if(page.selected<p.count&&p.actions[page.selected]==Command::audio_output&&!v.audio_output_default)
+            out=ascii(bounded(v.audio_output_name).substr(0,source_line_glyphs));
+        return true;
+    }
+    if(index==row_count+2) {out=U"  ";return label("settings.entry");}
+    if(!row)return false;
+    const unsigned i=index-1;
+    if(i>=p.count)return true;
+    out=page.selected==i?U"> ":U"  ";
+    if(i==p.count-1)return label(back_action(v).label);
+    const auto pending=[&](std::string_view key,std::u32string_view source,std::u32string_view ru,std::u32string_view jp,bool changed) {
+        const std::u32string_view suffix=changed?U" *":U"";
+        return emit(key,std::u32string(pick(source,ru,jp))+std::u32string(suffix),{suffix});
+    };
+    switch(p.actions[i]) {
+    case Command::display:return label("menu.screen");
+    case Command::audio:return label("menu.audio");
+    case Command::advanced:return label("menu.game");
+    case Command::controls:return label("controls.title");
+    case Command::packs:return label("packs.entry");
+    case Command::resolution: {
+        if(v.fullscreen&&(v.desktop_width<=0||v.desktop_height<=0))return label("display.resolution.desktop_auto");
+        const auto w=ascii(std::to_string(v.fullscreen?v.desktop_width:v.width));
+        const auto h=ascii(std::to_string(v.fullscreen?v.desktop_height:v.height));
+        return emit(v.fullscreen?"display.resolution.desktop":"display.resolution",
+            std::u32string(v.fullscreen?pick(U"Desktop: ",U"Экран: ",U"画面: "):pick(U"Resolution: ",U"Разрешение: ",U"解像度: "))+w+U" x "+h,{w,h});
+    }
+    case Command::fullscreen:return label(v.fullscreen?"display.fullscreen.on":"display.fullscreen.off");
+    case Command::fps: {
+        if(!v.fps)return label("display.fps.unlimited");
+        const auto number=ascii(std::to_string(v.fps));
+        return emit("display.fps.cap",std::u32string(pick(U"Present cap: ",U"Лимит FPS: ",U"表示上限: "))+number+
+            std::u32string(locale==Locale::russian?U"":U" FPS"),{number});
+    }
+    case Command::render_percent: {
+        const auto number=ascii(std::to_string(v.render_percent));
+        auto text=std::u32string(pick(U"Render: ",U"Масштаб рендера: ",U"描画サイズ: "))+number+U"%";
+        if(locale==Locale::source)text+=v.render_percent>100?U" (SS target)":v.render_percent<100?U" (upscale)":U" (output)";
+        return emit(v.render_percent>100?"display.render.supersample":v.render_percent<100?"display.render.upscale":"display.render.output",std::move(text),{number,U""});
+    }
+    case Command::aspect:return v.next_widescreen?
+        pending("display.aspect.wide",U"Aspect: Match window",U"Формат: по окну",U"画面比率: ウィンドウに合わせる",v.aspect_pending):
+        pending("display.aspect.classic",U"Aspect: 4:3 (classic)",U"Формат: 4:3 (классика)",U"画面比率: 4:3（原寸比）",v.aspect_pending);
+    case Command::language:
+        if(!v.language_managed)return pending("language.no_package",U"Language: unavailable",U"Язык: недоступен",U"言語: 変更不可",v.language_pending);
+        return v.next_russian?
+            pending("language.russian",U"Language: Russian opening",U"Язык: русский пролог",U"言語: ロシア語（序章）",v.language_pending):
+            pending("language.japanese",U"Language: Japanese",U"Язык: японский",U"言語: 日本語",v.language_pending);
+    case Command::cursor: {
+        if(!v.cursor)return label("cursor.size.auto");
+        const auto number=ascii(std::to_string(v.cursor));
+        return emit("cursor.size.percent",std::u32string(pick(U"Cursor size: ",U"Размер курсора: ",U"カーソルの大きさ: "))+number+U"%",{number});
+    }
+    case Command::audio_output:return label(v.audio_output_default?"audio.output.default":"audio.output.named");
+    case Command::background_audio:return label(v.audio_background==1?"audio.background.mute":"audio.background.play");
+    case Command::soundtrack:return v.next_installed_soundtrack?
+        pending("soundtrack.installed",U"Soundtrack: Installed",U"Музыка: установленная",U"曲: 追加データ",v.soundtrack_pending):
+        pending("soundtrack.original",U"Soundtrack: Original",U"Музыка: оригинальная",U"曲: オリジナル",v.soundtrack_pending);
+    case Command::choose_textures:return pending("packs.texture_choose",U"Choose textures...",U"Выбрать текстуры...",U"画像を選択…",v.texture_pack_pending);
+    case Command::clear_textures:return label("packs.texture_reset");
+    case Command::choose_music:return pending("packs.music_choose",U"Choose soundtrack...",U"Выбрать музыку...",U"曲を選択…",v.music_pack_pending);
+    case Command::clear_music:return label("packs.music_reset");
+    case Command::wall_textures:return v.next_installed_walls?
+        pending("walls.installed",U"Wall textures: Installed",U"Стены: установленные",U"壁の絵柄: 追加データ",v.walls_pending):
+        pending("walls.original",U"Wall textures: Original",U"Стены: оригинальные",U"壁の絵柄: オリジナル",v.walls_pending);
+    case Command::key_edit: {
+        constexpr std::array<std::string_view,24> names{"Up","Down","Left","Right","LS Up","LS Down","LS Left","LS Right","RS Up","RS Down","RS Left","RS Right","Jump/Back","Talk/OK","Square","Game menu","L1","R1","L2","Area map","L3","R3","Start","Select"};
+        constexpr std::array<std::u32string_view,24> ru{U"Вверх",U"Вниз",U"Влево",U"Вправо",U"ЛС вверх",U"ЛС вниз",U"ЛС влево",U"ЛС вправо",U"ПС вверх",U"ПС вниз",U"ПС влево",U"ПС вправо",U"Прыжок/назад",U"Действие/ОК",U"Квадрат",U"Меню игры",U"L1",U"R1",U"L2",U"Карта",U"L3",U"R3",U"Start",U"Select"};
+        constexpr std::array<std::u32string_view,24> jp{U"上",U"下",U"左",U"右",U"左スティック上",U"左スティック下",U"左スティック左",U"左スティック右",U"右スティック上",U"右スティック下",U"右スティック左",U"右スティック右",U"ジャンプ/戻る",U"話す/決定",U"□",U"メニュー",U"L1",U"R1",U"L2",U"マップ",U"L3",U"R3",U"Start",U"Select"};
+        if(i>=v.key_rows.size()||v.key_rows[i].action>=names.size())return false;
+        const auto &binding=v.key_rows[i];
+        out+=locale==Locale::source?ascii(names[binding.action]):std::u32string(locale==Locale::japanese?jp[binding.action]:ru[binding.action]);
+        auto keys=bounded(binding.keys);
+        if(locale!=Locale::source)keys.resize(std::min(keys.size(),source_line_glyphs-4-names[binding.action].size()));
+        out+=U": ";out+=ascii(keys);return true;
+    }
+    case Command::key_page: {
+        const auto value=ascii(std::to_string(v.controls_page+1)+" / 6");
+        return emit("controls.page",std::u32string(pick(U"Keys page: ",U"Кнопки: ",U"キーページ: "))+value,{value});
+    }
+    case Command::key_save:return label("controls.save");
+    case Command::apply:return label(v.recovery?"action.retry_restore":v.preview?"action.keep":v.save_for_restart?"action.save_restart":"action.preview");
+    default:return false;
+    }
+}
+inline Page build(const View &view,unsigned selected,bool waiting=false,bool root=false) {
+    Page page{view,selected,waiting,root,{},{},{},{}};
+    std::u32string line;
+    const auto source=[&](unsigned index) {
+        if(!caption(index,page,line,Locale::source))throw std::runtime_error("invalid PC settings display model");
+        return source_text(line);
+    };
+    page.entry=source(row_count+2);
+    if(!root) {
+        page.title=source(0);
+        for(unsigned i=0;i<row_count;++i)page.rows[i]=source(i+1);
+        page.note=source(row_count+1);
+    }
+    return page;
+}
+// Focus is painted by the retail chrome; native rows discard the two source
+// prefix characters. Moving that marker does not change a shown row's action
+// or value. Help/status are independent of the retained row targets too.
+inline bool same_controls(const Page &left,const Page &right) {
+    if(left.root!=right.root)return false;
+    if(left.root)return left.entry==right.entry;
+    const auto &a=left.view,&b=right.view;
+    if(a.section!=b.section || a.packs_available!=b.packs_available ||
+       a.controls_page!=b.controls_page || a.key_capture!=b.key_capture ||
+       a.walls_available!=b.walls_available || a.soundtrack_available!=b.soundtrack_available ||
+       a.fullscreen!=b.fullscreen || layout(a)!=layout(b))return false;
+    const auto body=[](std::string_view row){return row.substr(std::min(std::size_t(2),row.size()));};
+    return std::equal(left.rows.begin(),left.rows.end(),right.rows.begin(),
+        [&](const auto &x,const auto &y){return body(x)==body(y);});
+}
+inline bool localized_line(unsigned index,const Page &page,std::u32string &out,
+                           const at1::pc_settings_text::Catalog *catalog,bool japanese) {
+    return caption(index,page,out,japanese?Locale::japanese:Locale::russian,catalog);
+}
+inline bool russian_line(unsigned index,const Page &page,std::u32string &out,
+                         const at1::pc_settings_text::Catalog *catalog=nullptr) {
+    return localized_line(index,page,out,catalog,false);
 }
 }

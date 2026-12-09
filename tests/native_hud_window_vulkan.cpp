@@ -1,8 +1,9 @@
 // Exercise the production HUD admission, window compositor and shaders together.
 // Surface acquisition is replaced by offscreen RGBA/BGRA attachments for readback.
-#include "render/gpu/gpu.cpp"
+#include "native_display_fixture.hpp"
 #include "native_hud_sample.hpp"
 #include "ui/battle_number_pixels.inc"
+#include "ui/window_packet_oracle.hpp"
 #include <fstream>
 #include <iomanip>
 #include <iostream>
@@ -49,8 +50,7 @@ void verify_suspended_present() {
                    "late WSI success must not resurrect a suspended source or image");
 }
 
-void reference(const char *directory) {
-    const auto &canvas=ps2::renderer::gpu::g_hud_builder.pending();
+void reference(const char *directory,const at1::window_ui::Canvas &canvas) {
     std::ofstream out(std::string(directory)+"/reference.json");out<<std::setprecision(17);
     out<<"{\"logical\":["<<canvas.space.width<<','<<canvas.space.height<<"],\"draws\":[";
     bool first=true;
@@ -59,10 +59,13 @@ void reference(const char *directory) {
         first=false;
         const auto b=image.bounds;
         const auto uv=image.source_uv.value_or(at1::ui_coordinates::RectD{0,0,double(image.width),double(image.height)});
-        out<<"{\"kind\":\"image\",\"bounds\":["<<b.left<<','<<b.top<<','<<b.right<<','<<b.bottom
+        // The public Packet stores source-space geometry as float. Round our
+        // independently authored coordinates before physical projection, just
+        // as a client of that contract must; never decode the produced packet.
+        out<<"{\"kind\":\"image\",\"bounds\":["<<float(b.left)<<','<<float(b.top)<<','<<float(b.right)<<','<<float(b.bottom)
             <<"],\"rgba\":"<<image.rgba<<",\"size\":["<<image.width<<','<<image.height
             <<"],\"nearest\":"<<(image.sampling==at1::window_ui::ImageSampling::nearest?"true":"false")
-            <<",\"uv\":["<<uv.left<<','<<uv.top<<','<<uv.right<<','<<uv.bottom<<"],\"pixels\":[";
+            <<",\"uv\":["<<float(uv.left)<<','<<float(uv.top)<<','<<float(uv.right)<<','<<float(uv.bottom)<<"],\"pixels\":[";
         for(unsigned i=0;i<image.pixels.size();++i){if(i)out<<',';out<<image.pixels[i];}
         out<<"]}";
     }
@@ -71,9 +74,10 @@ void reference(const char *directory) {
 }
 
 bool draw(const ps2::renderer::State &state,const std::array<ps2::renderer::Vertex,2> &vertices,
-          const fixture::Pair &pair,const at1::hud_source::TextureSource &sample={}) {
+          const fixture::Pair &pair,const at1::hud_source::TextureSource &sample={},
+          const ps2::screen_source::CaptionPaint *paint=nullptr) {
     at1::hud_source::Scope owner(&pair);
-    return draw_original_hud(state,vertices.data(),vertices.size(),sample);
+    return draw_original_hud(state,vertices.data(),vertices.size(),sample,paint);
 }
 
 bool caption(const ps2::renderer::State &state,const at1::native_ui::Canvas &canvas,const fixture::Pair &pair) {
@@ -85,6 +89,24 @@ void stage_samples(const char *directory) {
     at1::hud_source::epoch=7;
     const at1::ui_coordinates::DisplayMetrics display{int(width),int(height),int(width),int(height),41};
     at1::window_ui::publish_display(display);
+    // Independent source-space oracle: it never decodes the production
+    // packet, so packing/order/offset regressions still fail pixel readback.
+    at1::window_ui::Canvas expected;
+    expected.space=at1::ui_coordinates::make_canvas(display);
+    const auto expect=[&](double x0,double y0,double x1,double y1,unsigned w,unsigned h,
+                          const fixture::Pixels &pixels,bool nearest) {
+        at1::window_ui::ImageQuad q;
+        q.bounds={expected.space.width-1440+x0*2.25,y0*1080/448,
+                  expected.space.width-1440+x1*2.25,y1*1080/448};
+        q.width=w;q.height=h;
+        q.source_uv=at1::ui_coordinates::RectD{0,0,double(w),double(h)};
+        q.sampling=nearest?at1::window_ui::ImageSampling::nearest:at1::window_ui::ImageSampling::area;
+        for(unsigned i=0;i<w*h;++i) {
+            const auto pixel=pixels[i];
+            q.pixels.push_back((pixel&0xffffffu)|((((pixel>>24)*255u+64u)/128u)<<24));
+        }
+        expected.images.push_back(std::move(q));
+    };
     const auto owner=[&](double x0,double y0,double x1,double y1) {
         auto p=fixture::pair(x0,y0,x1,y1,x0,x1);
         p.first.display=p.second.display=display;return p;
@@ -102,9 +124,11 @@ void stage_samples(const char *directory) {
     const at1::hud_source::TextureSource sample{state.ctx[0].tex0,{image_id,0,0},{}};
     fixture::check(draw(state,fixture::vertices(image,.5,.5,32.5,39.5),image,sample),
                    "real window stage rejected source-owned image without packed upload");
+    expect(582,385,614,424,32,39,texels,true);
     const auto bar=owner(500.25,110.25,564.25,116.25);
     fixture::check(draw(fixture::state(false),fixture::vertices(bar,.5,.5,8.5,4.5,0x401234e7),bar),
                    "real window stage rejected source bar");
+    expect(500.25,110.25,564.25,116.25,1,1,{0x401234e7},true);
     const auto label=owner(500,125,564,143);
     auto canvas=fixture::dense(label);canvas.x=500;canvas.y=125;canvas.width=64;canvas.height=18;
     canvas.rgba.resize(256*72);
@@ -113,17 +137,72 @@ void stage_samples(const char *directory) {
         canvas.rgba[y*256+x]=(alpha<<24)|((x%251)<<16)|((y*3)<<8)|0xb7;
     }
     fixture::check(caption(fixture::state(),canvas,label),"real window stage rejected dense translated caption");
+    expect(500,125,564,143,256,72,canvas.rgba,false);
+    // A source-selected caption uses the exact original indexed image and
+    // CLUT, then shares its immutable high-density raster with the real HUD
+    // material consumer. No catalog/global material publication participates.
+    const auto translated=owner(500,160,516,168);
+    const auto caption_id=ps2::at1_tim2_transfer::kNativeSourceBit|32u;
+    fixture::Bytes indices(32*16/2);
+    for(unsigned i=0;i<32*16;++i)indices[i/2]|=std::uint8_t((i%16)<<((i&1)*4));
+    fixture::Pixels colors(16);
+    for(unsigned i=0;i<16;++i)colors[i]=0x80000000u|(i*13u<<16)|(i*7u<<8)|i*11u;
+    auto caption_state=fixture::state();caption_state.ctx[0].tex0=fixture::tex0(ps2::renderer::PSMT4,5,4);
+    const auto original=std::make_shared<at1::resources::SourceAsset>();
+    original->asset_id="at1:window-caption-source";
+    fixture::Bytes tim2(64+indices.size()+colors.size()*4);
+    const auto word=[&](unsigned at,std::uint64_t value,unsigned bytes) {
+        for(unsigned i=0;i<bytes;++i)tim2[at+i]=std::uint8_t(value>>(i*8));
+    };
+    std::memcpy(tim2.data(),"TIM2",4);tim2[4]=4;word(6,1,2);
+    word(16,tim2.size()-16,4);word(20,colors.size()*4,4);word(24,indices.size(),4);word(28,48,2);word(30,16,2);
+    tim2[33]=1;tim2[34]=3;tim2[35]=4;word(36,32,2);word(38,16,2);word(40,caption_state.ctx[0].tex0,8);
+    std::copy(indices.begin(),indices.end(),tim2.begin()+64);
+    for(unsigned i=0;i<16;++i)word(64+indices.size()+i*4,colors[i],4);
+    original->tim2=std::move(tim2);
+    fixture::check(bool(g_native_images.upload({caption_id,0,0},{32,16,ps2::renderer::PSMT4},indices)),
+                   "caption original indices rejected");
+    fixture::check(bool(g_native_images.upload({caption_id,1,0},{16,1,ps2::renderer::PSMCT32},
+        {reinterpret_cast<const std::uint8_t *>(colors.data()),colors.size()*4})),"caption original CLUT rejected");
+    at1::native_ui::Canvas ink;ink.width=16;ink.height=8;ink.raster_scale=4;
+    ink.rgba.resize(64*32);
+    for(unsigned y=0;y<32;++y)for(unsigned x=0;x<64;++x)
+        ink.rgba[y*64+x]=((x%7?64u:128u)<<24)|((x*3u)<<16)|((y*5u)<<8)|0x73u;
+    const auto caption_pixels=ink.rgba;
+    ink.retain_caption(at1::image::ArtProfile::painted2d);
+    const ps2::screen_source::CaptionPaint paint{ink.caption,original,{0,0,16,8}};
+    const at1::hud_source::TextureSource original_texture{caption_state.ctx[0].tex0,{caption_id,0,0},
+        {{caption_id,1,0},0,16,0,0,ps2::scene_source::PaletteSource::Order::linear}};
+    fixture::check(draw(caption_state,fixture::vertices(translated,.5,.5,16.5,8.5),translated,original_texture,&paint),
+                   "explicit caption artwork was not accepted by its original material");
+    expect(500,160,516,168,64,32,caption_pixels,true);
     const auto &accepted=g_hud_builder.pending();
-    fixture::check(accepted.images.size()==3,"connected layer lost source order");
-    fixture::near(accepted.images[0].bounds.left,accepted.space.width-1440+582*2.25,"original image stayed in GS buffer coordinates");
-    fixture::near(accepted.images[2].bounds.right,accepted.space.width-1440+564*2.25,"caption used old source affine");
+    fixture::check(accepted.draws.size()==4,"connected layer lost source order");
+    fixture::near(accepted.draws[0].left,accepted.space.width-1440+582*2.25,"original image stayed in GS buffer coordinates");
+    fixture::near(accepted.draws[2].right,accepted.space.width-1440+564*2.25,"caption used old source affine");
     auto stale_bar=bar;
     ++stale_bar.first.display.revision;
     ++stale_bar.second.display.revision;
     fixture::check(!draw(fixture::state(false),fixture::vertices(stale_bar),stale_bar),"stale HUD suppressed the fallback draw");
-    fixture::check(g_hud_builder.pending().images.size()==3,"stale draw discarded accepted HUD");
+    fixture::check(g_hud_builder.pending().draws.size()==4,"stale draw discarded accepted HUD");
     fixture::check(!at1::window_ui::presented(11,41,7,at1::window_ui::Layer::hud),"offscreen draw forged a present receipt");
-    reference(directory);
+    // A field HUD base can arrive after overlays. The public entry must
+    // compose it below those overlays, rather than replace the staged layer.
+    at1::window_ui::Canvas base;
+    base.space=accepted.space;base.frame=accepted.frame;base.layer=accepted.layer;
+    base.owner_epoch=accepted.owner_epoch-1;
+    base.authored_hud_base=true;base.images={expected.images[1]};
+    fixture::check(!draw_window_ui(base) && accepted.draws.size()==4,
+                   "revoked HUD base changed the staged overlay");
+    ++base.owner_epoch;
+    fixture::check(draw_window_ui(base) && accepted.draws.size()==5 &&
+                   accepted.authored_hud_base &&
+                   window_packet_oracle::image(accepted,0).pixels==base.images.front().pixels,
+                   "authored HUD base did not precede the accepted overlay");
+    fixture::check(!draw_window_ui(base) && accepted.draws.size()==5,
+                   "duplicate HUD base changed the staged layer");
+    expected.images.insert(expected.images.begin(),base.images.front());
+    reference(directory,expected);
 }
 
 struct Rendered { std::uint64_t frame; std::vector<std::uint8_t> pixels; };
@@ -135,7 +214,7 @@ Rendered render(std::uint64_t frame,int x,int y,int w,int h,bool &replaced,
     auto &pictures=g_window_pictures;
     if(frame==12 && !replaced) {
         auto next=g_hud_builder.pending();next.frame=12;next.owner_epoch=8;
-        fixture::check(draw_window_ui(next),"next HUD frame rejected");
+        fixture::check(stage_window_packet(std::move(next)),"next composed HUD frame rejected");
         replaced=true;
     }
     pictures.seal(frame);
@@ -163,25 +242,20 @@ Rendered render(std::uint64_t frame,int x,int y,int w,int h,bool &replaced,
         fixture::check(bool(pass),"offscreen pass");
         const auto plan=plan_window_ui(window,{x,y,w,h},{width,height});
         if (plan.count) {
-            VisualSceneOutput::Slot slot;
-            auto source_desc=AT1_VK_TEXTURE_DESCRIPTOR_INIT;
-            source_desc.size={16,16,1};source_desc.format=At1VkTextureFormat_RGBA8Unorm;
-            source_desc.usage=At1VkTextureUsage_ColorAttachment;
-            auto source=own<at1VkTextureRelease>(at1VkDeviceCreateTexture(g_device,&source_desc));
-            slot.target=at1::vulkan_scene::VisualTarget::retain_source({1,16,16},1,source.get(),0xffffff);
-            fixture::check(bool(slot.target),"create bounded scene target");
+            VisualSceneOutput::SampledImage slot;
+            slot.width=slot.height=16;
             slot.paint_serial=1;
             const ps2::native_video::BlitParams params{16,16,unsigned(w),unsigned(h),0};
-            const auto tag=visual::blit_tag(&slot,params,plan);
+            const auto tag=visual::blit_tag(slot,params,plan);
             auto later=plan;
             ++later.receipts[0].frame;
-            fixture::check(tag && visual::blit_tag(&slot,params,later)==tag,"new ticket preserves identical visible UI");
+            fixture::check(tag && visual::blit_tag(slot,params,later)==tag,"new ticket preserves identical visible UI");
             ++later.draws[0].first_instance;
-            fixture::check(visual::blit_tag(&slot,params,later)!=tag,"changed HUD placement invalidates window pixels");
+            fixture::check(visual::blit_tag(slot,params,later)!=tag,"changed HUD placement invalidates window pixels");
             WindowPlan empty;
             empty.drawable=plan.drawable;
             empty.content=1;
-            const auto base=visual::blit_tag(&slot,params,empty);
+            const auto base=visual::blit_tag(slot,params,empty);
             slot.base_paint_serial=slot.paint_serial++;
             slot.changed_pixels=std::array<unsigned,4>{8,7,5,4};
             const WindowRect fitted{x,y,w,h};
@@ -190,11 +264,11 @@ Rendered render(std::uint64_t frame,int x,int y,int w,int h,bool &replaced,
             const auto damage=[&](std::uint64_t previous,std::uint64_t next) {
                 return visual::changed_window_layers(previous,next,fitted,slot.base_paint_serial,region);
             };
-            fixture::check(damage(base,visual::blit_tag(&slot,params,empty))==delta,
+            fixture::check(damage(base,visual::blit_tag(slot,params,empty))==delta,
                 "bounded scene damage restores the matching background");
-            fixture::check(damage(tag,visual::blit_tag(&slot,params,plan))==delta,
+            fixture::check(damage(tag,visual::blit_tag(slot,params,plan))==delta,
                 "an unchanged HUD can be replayed only inside the scene damage");
-            fixture::check(!visual::changed_window_layers(tag,visual::blit_tag(&slot,params,plan),fitted,
+            fixture::check(!visual::changed_window_layers(tag,visual::blit_tag(slot,params,plan),fitted,
                 slot.paint_serial,region),"a different visual base requires a full repaint");
         }
         plan.record(pass,{x,y,w,h},clip);
@@ -255,8 +329,8 @@ void verify_changed_quads() {
         WindowPicture picture{display,g_window_pictures.shown(display),{}};
         const auto plan=plan_window_ui(picture,fit,{320,180});
         const ps2::native_video::BlitParams params{240,180,240,180,0};
-        VisualSceneOutput::Slot slot;slot.paint_serial=9;
-        return visual::blit_tag(&slot,params,plan);
+        VisualSceneOutput::SampledImage slot;slot.paint_serial=9;
+        return visual::blit_tag(slot,params,plan);
     };
     bool replaced=true;
     const auto raster=[&](std::optional<WindowRect> clip={}) {
@@ -309,7 +383,7 @@ int main(int argc,char **argv) {
     OffscreenRenderer renderer;
     try {
         fixture::check(argc==2,"usage: native_hud_window_vulkan OUTPUT_DIRECTORY");
-        fixture::check(init(Mode::primary),"initialize native Vulkan renderer");
+        fixture::check(init(nullptr),"initialize native Vulkan renderer");
         const std::string_view mode=argv[1];
         if (mode=="--battle-numbers") {number_pixels::verify();return 0;}
         g_surface=reinterpret_cast<At1VkSurface>(1);
@@ -320,7 +394,7 @@ int main(int argc,char **argv) {
             });
             driver.join();
             if (mode=="--loss-on-idle") wait_idle();
-            else resize_surface(width,height);
+            else ps2::resize_window(width,height);
             return 0;
         }
 

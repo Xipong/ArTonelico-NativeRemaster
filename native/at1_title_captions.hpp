@@ -1,8 +1,7 @@
 #pragma once
 #include "at1_input_prompts.hpp"
-#include "at1_screen_source.hpp"
+#include "at1_caption_image.hpp"
 #include "at1_text_renderer.hpp"
-#include "at1_tim2_transfer.hpp"
 #include <bit>
 #include <cstdlib>
 #include <stdexcept>
@@ -34,12 +33,7 @@ inline constexpr std::array captions{
 };
 inline thread_local ui::LabelRaster raster{};
 
-struct Image {
-    unsigned width{},height{};
-    std::vector<std::uint8_t> pixels;
-};
-
-inline Image make_image(const Caption &caption,ui::LabelRaster face) {
+inline at1_caption_image::Image make_image(const Caption &caption,ui::LabelRaster face) {
     constexpr int unit=ui::label_font_units;
     std::array<PlacedGlyph,21> glyphs;
     int pen=0,left=4096,top=unit,right=0,bottom=0;
@@ -79,13 +73,19 @@ inline Image make_image(const Caption &caption,ui::LabelRaster face) {
     constexpr int density=ui::label_raster_density;
     const unsigned scale=caption.width==256 ? 2 : density;
     const unsigned width=caption.width*scale,height=caption.height*scale;
-    Image out{std::bit_ceil(width+1),std::bit_ceil(height+1),{}};
+    at1_caption_image::Image out{std::bit_ceil(width+1),std::bit_ceil(height+1),scale,{}};
     out.pixels.resize(std::size_t(out.width)*out.height*4);
-    const auto sample=[&](int x,int y) {
-        x-=ink.x*density;y-=ink.y*density;
-        if(x<0 || y<0 || x>=int(ink.width)*density || y>=int(ink.height)*density)return 0u;
-        return ink.rgba[std::size_t(y)*ink.width*density+x]>>24;
-    };
+    // The effect's radius plus the half sample step fit inside this zero border.
+    constexpr int radius=6, border=radius+1;
+    const int stride=int(caption.width)*density+2*border;
+    std::vector<std::uint8_t> coverage(std::size_t(stride)*(caption.height*density+2*border));
+    auto *origin=coverage.data()+border*stride+border;
+    const auto ink_stride=ink.width*density;
+    for (unsigned row=0; row<ink.height*density; ++row) {
+        const auto first=ink.rgba.begin()+std::size_t(row)*ink_stride;
+        std::transform(first,first+ink_stride,origin+(ink.y*density+row)*stride+ink.x*density,
+            [](std::uint32_t color) { return std::uint8_t(color>>24); });
+    }
     const unsigned x0=unsigned(std::max(0,ink.x-2))*scale,y0=unsigned(std::max(0,ink.y-2))*scale;
     const unsigned x1=std::min(width,(unsigned(ink.x)+ink.width+2)*scale);
     const unsigned y1=std::min(height,(unsigned(ink.y)+ink.height+2)*scale);
@@ -93,12 +93,14 @@ inline Image make_image(const Caption &caption,ui::LabelRaster face) {
         const int px=int(col)*density/int(scale),py=int(row)*density/int(scale);
         unsigned fill=0,rim=0,glow=0;
         const int step=density/int(scale);
-        for(int dy=0;dy<step;++dy)for(int dx=0;dx<step;++dx)fill+=sample(px+dx,py+dy);
+        const auto *sample=origin+py*stride+px;
+        for(int dy=0;dy<step;++dy)for(int dx=0;dx<step;++dx)fill+=sample[dy*stride+dx];
         fill=(fill+unsigned(step*step/2))/unsigned(step*step);
-        for(int dy=-6;dy<=6;++dy)for(int dx=-6;dx<=6;++dx) {
+        const auto *center=sample+(step/2)*(stride+1);
+        for(int dy=-radius;dy<=radius;++dy)for(int dx=-radius;dx<=radius;++dx) {
             const int d=dx*dx+dy*dy;
-            if(d>36)continue;
-            const auto value=sample(px+step/2+dx,py+step/2+dy);
+            if(d>radius*radius)continue;
+            const unsigned value=center[dy*stride+dx];
             glow=std::max(glow,value*unsigned(48-d)/48);
             if(d<=6)rim=std::max(rim,value);
         }
@@ -158,10 +160,7 @@ inline void paint(Cpu &cpu,unsigned index,screen_source::Draw &draw) {
             throw std::runtime_error("Native title caption publication failed");
         if (index==0) previous_title_key=title_key;
     }
-    constexpr auto texture_function=(1ull<<34)|(3ull<<35);
-    const auto tex0=(draw.texture.tex0&texture_function)|(std::uint64_t((width+63)/64)<<14)|
-        (std::uint64_t(std::countr_zero(width))<<26)|(std::uint64_t(std::countr_zero(height))<<30);
-    draw.paint=screen_source::ImagePaint{{tex0,{source.object,source.part,source.bank},{},0},
+    draw.paint=screen_source::ImagePaint{at1_caption_image::texture_source(width,height,source,draw),
         {8,8,caption.width*scale*16+8,caption.height*scale*16+8}};
 }
 } // namespace ps2::at1_title_captions

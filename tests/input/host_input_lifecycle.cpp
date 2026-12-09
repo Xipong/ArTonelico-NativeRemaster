@@ -68,6 +68,14 @@ int main() {
     for(const auto* name:{"mouse_stick","mouse_speed","mouse_invert","mouse_deadzone"})
         assert(keymap::default_file_text().find(name)==std::string::npos);
 
+    const std::string alias_file = "cross=F\r\njump=J\r\n# preserve\r\n";
+    const auto alias_edit = keymap::with_inputs(alias_file, keymap::Cross, {keymap::kWheelDown});
+    auto alias_config = keymap::defaults();
+    std::vector<std::string> alias_problems;
+    keymap::parse(alias_edit, alias_config, alias_problems);
+    assert(alias_problems.empty() && alias_config.inputs[keymap::Cross] == std::vector<int>{keymap::kWheelDown});
+    assert(alias_edit.starts_with("cross=F\r\n") && alias_edit.ends_with("\r\n# preserve\r\n"));
+
     assert(key_label(config,keymap::Circle).mark==prompts::Mark::enter);
     assert(key_label(config,keymap::Circle).text=="ENTER");
     assert(key_label(config,keymap::Cross).mark==prompts::Mark::keycap);

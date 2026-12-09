@@ -7,11 +7,10 @@ by at1_display_source. No input folder or retail data is modified.
 """
 from __future__ import annotations
 
-import hashlib
+from aot_stage import require_retail_elf as validate_elf
+from aot_stage import retired_labels, sha, source_block as block
 import re
-import struct
 
-ELF_SHA256 = '2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15'
 OWNER = 'unit_008F.cpp'
 TEXTURE_OWNER = 'unit_0003.cpp'
 SPANS = (
@@ -36,37 +35,6 @@ SPANS = (
 )
 PUBLISHER = (0x33ef60, 0x33efc0,
              '8daacb60ab19744a54bf4e3f60989374667d9796fb02f7354b58fba9896eef2d')
-CALLERS = (0x1067cc, 0x1067d8, 0x1068b4)
-
-
-def sha(data):
-    return hashlib.sha256(data).hexdigest()
-
-
-def block(source, begin, end):
-    a, b = f'L_{begin:08X}:\n', f'L_{end:08X}:\n'
-    if source.count(a) != 1 or source.count(b) != 1 or source.index(a) >= source.index(b):
-        raise ValueError('native display source boundaries changed')
-    return source[source.index(a):source.index(b)]
-
-
-def validate_elf(data):
-    if len(data) != 9974324 or sha(data) != ELF_SHA256:
-        raise ValueError('native display requires the pinned retail ELF')
-    for _, first, last, _, expected in SPANS:
-        if sha(data[first-0xff000:last-0xff000]) != expected:
-            raise ValueError('native display original instruction span changed')
-    # The publisher has exactly these original JALs and no literal function
-    # pointers, including cached/uncached aliases. Entry still rejects an
-    # unknown computed caller rather than retaining a hidden legacy route.
-    calls = tuple(i+0xff000 for i in range(0x1000, len(data)-3, 4)
-                  if struct.unpack_from('<I', data, i)[0] == 0x0c000000 | (0x33ef60 >> 2))
-    if calls != CALLERS:
-        raise ValueError('native display publisher caller census changed')
-    for address in (0x33ef60, 0x2033ef60, 0x3033ef60, 0x8033ef60, 0xa033ef60):
-        needle = struct.pack('<I', address)
-        if any(data[i:i+4] == needle for i in range(0, len(data)-3, 4)):
-            raise ValueError('native display publisher has an indirect pointer owner')
 
 
 def validate(files, data):
@@ -123,9 +91,7 @@ def instrument_unit(source, data):
     owned = ('L_0033EF60:\n'
              '    ps2::at1_display_source::publish(c,at1_display_binding);\n'
              '    return;\n')
-    for label in re.findall(r'^(L_[0-9A-F]{8}):$', original, re.M)[1:]:
-        owned += label + ':\n'
-    owned += '    ps2::at1_display_source::retired_continuation();\n'
+    owned += retired_labels(original, {first}, 'ps2::at1_display_source::retired_continuation();', always=True)
     return prefix(data) + source.replace(original, owned, 1)
 
 

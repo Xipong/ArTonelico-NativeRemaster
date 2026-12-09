@@ -1,8 +1,11 @@
 // Exercise source-owned HUD materials without starting a graphics device. The
 // adapter below uses production material selection and records accepted canvases.
 // The Vulkan fixture exercises the real window compositor and reads its pixels.
-#include "render/gpu/gpu.cpp"
+#include "render/gpu/display/source.hpp"
 #include "native_hud_sample.hpp"
+#include "native_hd_fixture.hpp"
+#include "at1_battle_materials.hpp"
+#include "ui/window_packet_oracle.hpp"
 #include <iostream>
 // These releases belong to process-static renderer owners. A CPU-only replay
 // must never acquire a Vulkan handle or wake the render queue.
@@ -14,6 +17,7 @@ void at1VkDescriptorSetRelease(At1VkDescriptorSet) {std::abort();}
 void at1VkDescriptorSetLayoutRelease(At1VkDescriptorSetLayout) {std::abort();}
 void at1VkComputePipelineRelease(At1VkComputePipeline) {std::abort();}
 }
+namespace ps2::renderer::gpu::detail {void plan_hd(std::uint32_t);}
 namespace ps2::renderer::queue {void notify(std::atomic<unsigned>&) {std::abort();}}
 
 // An attached surface is an opaque identity at the CPU HUD boundary.
@@ -22,58 +26,45 @@ namespace boundary {
 At1VkSurfaceImpl surface;
 bool accepting=true;
 at1::window_ui::Canvas accepted;
+at1::window_ui::Packet encoded;
 }
-namespace ps2::renderer::replay {
-using gpu::Mode;
-using gpu::has_surface;
-using gpu::SpriteImageMaterial;
-using gpu::bind_native_image;
-using gpu::hd_request;
-using gpu::hd_bind_sources;
-using gpu::kMipWords;
-using gpu::kSetupWords;
-using gpu::make_setup;
-using gpu::make_mip;
-using gpu::g_hd;
-using gpu::g_battle_probe;
-using gpu::g_native_images;
-namespace battle=at1::battle_materials;
-namespace battle_numbers=at1::battle_numbers;
-namespace {
-Mode g_mode=Mode::primary;
-bool g_device=false;
-void flush_all() {}
-}
-bool draw_window_ui(const at1::window_ui::Canvas &canvas,const char ** = nullptr) {
-    if(!boundary::accepting || !at1::window_ui::valid(canvas) ||
-       canvas.space.display!=at1::window_ui::display())return false;
-    boundary::accepted=canvas;
+// Keep the real HUD admission and material consumers in separate TUs. Only
+// queue retirement and the outgoing encoded packet are replaced by the link.
+extern "C" void hud_flush_boundary() asm("__wrap__ZN3ps28renderer3gpu6detail9flush_allEv");
+extern "C" void hud_flush_boundary() {}
+extern "C" bool hud_packet_boundary(at1::window_ui::Packet)
+    asm("__wrap__ZN3ps28renderer3gpu6detail19stage_window_packetEN3at19window_ui6PacketE");
+extern "C" bool hud_packet_boundary(at1::window_ui::Packet packet) {
+    if(!boundary::accepting || packet.space.display!=at1::window_ui::display())return false;
+    boundary::accepted=window_packet_oracle::canvas(packet);
+    boundary::encoded=std::move(packet);
     return true;
 }
-#include "at1_hud_gpu.inc"
-
+namespace ps2::renderer::replay {
+using namespace gpu::detail;
+using gpu::initialized;
 }
+
 namespace fixture {
 using namespace ps2::renderer::gpu;
 using namespace ps2::renderer::replay;
 namespace battle=at1::battle_materials;
 using ps2::renderer::replay::g_hud_builder;
-using ps2::renderer::replay::g_mode;
+using ps2::renderer::replay::initialized;
 using ps2::renderer::replay::g_device;
 using ps2::renderer::gpu::g_surface;
 using ps2::renderer::replay::draw_original_hud;
+// Assertions observe the same f32 geometry sent to the window shader.
+void near_encoded(double actual,double expected,const char *message) {
+    near(actual,double(float(expected)),message);
+}
 
 void reset() {
     g_hud_builder.reset();
-    boundary::accepted={};boundary::accepting=true;
-    g_mode=Mode::primary;g_device=true;g_surface=&boundary::surface;
-    battle::active=false;battle::battle_resource_served=false;
-    battle::materials.publish(std::shared_ptr<const battle::Materials>{});
-    battle::sources.publish(std::shared_ptr<const at1::resources::SourceCatalog>{});
-    g_battle_probe.bind_sources(nullptr);g_battle_probe.reset();
+    boundary::accepted={};boundary::encoded={};boundary::accepting=true;
+    initialized=true;g_device=reinterpret_cast<At1VkDevice>(std::uintptr_t(1));g_surface=&boundary::surface;
     g_hd.configure("");g_hd.bind_sources(nullptr);g_hd.reset();
-    g_native_images.clear();g_image_bindings.clear();
-    g_palette_views.clear();
+    reset_native_images();
     provenance::enabled=true;provenance::epoch=7;ui::publish_display(display);
     ps2::renderer::g_state={};ps2::renderer::g_state.ctx[0].scissor=scissor(0,0,1,1);
 }
@@ -101,14 +92,14 @@ Pixels source_pixels() {
     return pixels;
 }
 void upload_original(const Pixels &pixels=source_pixels()) {publish(PSMCT32,8,pixels);}
-bool draw(const State &s,const std::array<Vertex,2> &v,const Pair &p,provenance::TextureSource sample={}) {
+bool draw(const State &s,const std::array<Vertex,2> &v,const Pair &p,provenance::TextureSource sample={},const ps2::screen_source::CaptionPaint *paint=nullptr) {
     if((s.prim&16u) && !sample && g_native_images.find({image_object,0,0})) {
         const auto format=unsigned(s.ctx[0].tex0>>20)&63;
         const bool indexed=format==PSMT8 || format==PSMT8H || format==PSMT4 || format==PSMT4HL || format==PSMT4HH;
         sample={s.ctx[0].tex0,{image_object,0,0},indexed?palette_source:ps2::scene_source::PaletteSource{}};
     }
     provenance::Scope owner(&p);
-    return draw_original_hud(s,v.data(),int(v.size()),sample);
+    return draw_original_hud(s,v.data(),int(v.size()),sample,paint);
 }
 bool caption(const State &s,const at1::native_ui::Canvas &canvas,const Pair &p,const char **reason=nullptr) {
     const char *local=nullptr;
@@ -129,8 +120,8 @@ void original_material() {
     const auto pixels=source_pixels();
     for(unsigned i=0;i<pixels.size();++i)
         check(image.pixels[i]==at1::hud_canvas::conventional_alpha(pixels[i]),"source RGBA/GS alpha changed");
-    near(image.bounds.left,1605,"original pre-wide anchor ignored");near(image.bounds.right,1623,"source width changed");
-    near(image.bounds.top,100*1080.0/448,"source Y changed");
+    near_encoded(image.bounds.left,1605,"original pre-wide anchor ignored");near_encoded(image.bounds.right,1623,"source width changed");
+    near_encoded(image.bounds.top,100*1080.0/448,"source Y changed");
     check(image.source_uv==coordinates::RectD{0,0,8,4} && image.sampling==ui::ImageSampling::nearest,"GS halftexel normalization lost");
     check(boundary::accepted.layer==ui::Layer::hud && boundary::accepted.frame==11 &&
           boundary::accepted.owner_epoch==7 && boundary::accepted.space.display==display,"source frame/layer ownership lost");
@@ -228,7 +219,7 @@ void atomicity() {
     check(boundary::accepted.frame==12 && boundary::accepted.images.size()==1,"stale display failure damaged prior layer");
     ui::publish_display(display);provenance::epoch=8;
     check(!draw(s,vertices(next),next),"stale session proof admitted");
-    g_hud_builder.reset();check(g_hud_builder.pending().images.empty(),"builder reset retained frame");
+    g_hud_builder.reset();check(g_hud_builder.pending().draws.empty(),"builder reset retained frame");
     check(boundary::accepted.images.size()==1,"builder reset wrongly owns compositor lifecycle");
 
     begin("source retirement refuses a new use while retaining earlier window images");reset();upload_original();
@@ -306,10 +297,10 @@ void gate_refusals() {
     {provenance::Scope owner(&p);check(!draw_original_hud(s,v.data(),1,{}),"wrong vertex count admitted");
         check(!draw_original_hud(s,nullptr,2,{}),"null vertex span admitted");}
     for(unsigned unavailable=0;unavailable<3;++unavailable){
-        if(unavailable==0)g_mode=Mode::off;
-        if(unavailable==1)g_device=false;
+        if(unavailable==0)initialized=false;
+        if(unavailable==1)g_device=nullptr;
         if(unavailable==2)g_surface=nullptr;
-        refuses(s,v,p,"renderer availability gate ignored");g_mode=Mode::primary;g_device=true;g_surface=&boundary::surface;
+        refuses(s,v,p,"renderer availability gate ignored");initialized=true;g_device=reinterpret_cast<At1VkDevice>(std::uintptr_t(1));g_surface=&boundary::surface;
     }
     auto always=s;always.ctx[0].test=3|(1u<<16)|(1u<<17);
     check(draw(always,v,p),"ALWAYS alpha/depth test changed source-over semantics");
@@ -321,9 +312,9 @@ void clipping() {
     auto s=state();s.ctx[0].scissor=scissor(457,101,459,102);
     check(draw(s,vertices(p),p),"fractional clipped material refused");
     const auto &image=last();
-    near(image.bounds.left,480+(500.25+(457-455.1875)*8/6)*2.25,"scissor X treated as original X");
-    near(image.bounds.right,480+(500.25+(460-455.1875)*8/6)*2.25,"inclusive GS scissor lost right edge");
-    near(image.bounds.top,101*1080.0/448,"scissor top changed");near(image.bounds.bottom,103*1080.0/448,"scissor bottom changed");
+    near_encoded(image.bounds.left,480+(500.25+(457-455.1875)*8/6)*2.25,"scissor X treated as original X");
+    near_encoded(image.bounds.right,480+(500.25+(460-455.1875)*8/6)*2.25,"inclusive GS scissor lost right edge");
+    near_encoded(image.bounds.top,101*1080.0/448,"scissor top changed");near_encoded(image.bounds.bottom,103*1080.0/448,"scissor bottom changed");
     check(image.width==5 && image.height==3,"minimal outward crop lost fractional endpoint");
 
     begin("mirrored UV signed source slope");reset();upload_original();p=pair();
@@ -343,9 +334,9 @@ void modern_anchors() {
             p.first.display=p.second.display=metric;p.first.family=p.second.family=family;
             const auto v=vertices(p,.5,.5,8.5,4.5,0x80123456);
             check(draw(state(false),v,p),"valid named family/window aspect refused");
-            near(last().bounds.left,width-1440+500.25*2.25,"native right anchor changed with window aspect");
-            near(last().bounds.right,width-1440+508.25*2.25,"fractional width changed with window aspect");
-            near(last().bounds.top,100.125*1080.0/448,"vertical scale became aspect dependent");
+            near_encoded(last().bounds.left,width-1440+500.25*2.25,"native right anchor changed with window aspect");
+            near_encoded(last().bounds.right,width-1440+508.25*2.25,"fractional width changed with window aspect");
+            near_encoded(last().bounds.top,100.125*1080.0/448,"vertical scale became aspect dependent");
             check(boundary::accepted.space.width==width && boundary::accepted.space.height==1080,"source buffer became native canvas");
         }
 }
@@ -374,68 +365,164 @@ void atlas_region() {
 }
 
 struct SourceSheet {std::shared_ptr<at1::resources::SourceCatalog> catalog;Pixels indices,palette;std::uint64_t texture;};
-SourceSheet sheet() {
-    SourceSheet result;result.texture=tex0(PSMT8,8,7);
-    result.indices.resize(256*128);result.palette.resize(256);
-    for(unsigned i=0;i<result.indices.size();++i)result.indices[i]=(i*17+i/256*7)%256;
-    for(unsigned i=0;i<256;++i)result.palette[i]=0x80000000u|(i<<16)|((255-i)<<8)|i;
-    Pixels storage(256);for(unsigned i=0;i<256;++i)storage[(i&~24u)|((i&8u)<<1)|((i&16u)>>1)]=result.palette[i];
-    Bytes tim2(64+result.indices.size()+1024);
+SourceSheet sheet(battle::Atlas atlas=battle::Atlas::names) {
+    const auto &shape=battle::sheets[unsigned(atlas)];
+    const auto width=1u<<shape.width_bits,height=1u<<shape.height_bits;
+    const auto bpp=bits(shape.psm),count=1u<<bpp;
+    SourceSheet result;result.texture=tex0(shape.psm,shape.width_bits,shape.height_bits);
+    result.indices.resize(width*height);result.palette.resize(count);
+    for(unsigned i=0;i<result.indices.size();++i)result.indices[i]=(i*17+i/width*7)%count;
+    for(unsigned i=0;i<count;++i)result.palette[i]=0x80000000u|(i<<16)|((255-i)<<8)|i;
+    Pixels storage(count);
+    for(unsigned i=0;i<count;++i)storage[bpp==8 ? (i&~24u)|((i&8u)<<1)|((i&16u)>>1) : i]=result.palette[i];
+    const unsigned image_bytes=width*height*bpp/8;
+    Bytes tim2(64+image_bytes+count*4);
     const auto put=[&](unsigned at,std::uint64_t value,unsigned size){for(unsigned i=0;i<size;++i)tim2[at+i]=std::uint8_t(value>>(8*i));};
     std::memcpy(tim2.data(),"TIM2",4);tim2[4]=4;put(6,1,2);
-    put(16,tim2.size()-16,4);put(20,1024,4);put(24,result.indices.size(),4);put(28,48,2);put(30,256,2);
-    tim2[33]=1;tim2[34]=3;tim2[35]=5;put(36,256,2);put(38,128,2);put(40,result.texture,8);
-    for(unsigned i=0;i<result.indices.size();++i)tim2[64+i]=std::uint8_t(result.indices[i]);
-    for(unsigned i=0;i<storage.size();++i)put(64+unsigned(result.indices.size())+i*4,storage[i],4);
+    put(16,tim2.size()-16,4);put(20,count*4,4);put(24,image_bytes,4);put(28,48,2);put(30,count,2);
+    tim2[33]=1;tim2[34]=3;tim2[35]=bpp==8?5:4;put(36,width,2);put(38,height,2);put(40,result.texture,8);
+    for(unsigned i=0;i<result.indices.size();++i)
+        if(bpp==8)tim2[64+i]=std::uint8_t(result.indices[i]);
+        else tim2[64+i/2]|=std::uint8_t(result.indices[i]<<((i&1)*4));
+    for(unsigned i=0;i<storage.size();++i)put(64+image_bytes+i*4,storage[i],4);
     result.catalog=std::make_shared<at1::resources::SourceCatalog>();
-    at1::resources::SourceAsset asset;asset.asset_id="at1:fixture-battle-sheet";asset.container="fpack/battle.fp";
-    asset.original_name="res/TIM/battle/AT_BATTLE.tm2.lzr";asset.tim2=std::move(tim2);
+    at1::resources::SourceAsset asset;asset.asset_id="at1:fixture-battle-sheet";asset.container=battle::container;
+    asset.original_name=std::string(shape.path)+".lzr";asset.tim2=std::move(tim2);
     result.catalog->assets.push_back(std::move(asset));
     return result;
 }
 void bind_sheet(const SourceSheet &source) {
-    battle::active=true;battle::battle_resource_served=true;
-    battle::sources.publish(std::shared_ptr<const at1::resources::SourceCatalog>(source.catalog));
-    hd_bind_sources();
-    publish(PSMT8,256,source.indices);publish(PSMCT32,16,source.palette,true);
+    publish(unsigned(source.texture>>20)&63u,1u<<((source.texture>>26)&15u),source.indices);
+    publish(PSMCT32,16,source.palette,true);
 }
-std::shared_ptr<battle::Materials> localized() {
-    auto material=std::make_shared<battle::Materials>();auto &row=material->rows[battle::names];
+at1::native_ui::Canvas localized() {
+    at1::native_ui::Canvas row;
     row.width=64;row.height=18;row.raster_scale=4;row.rgba=Pixels(256*72,0x40665544);
     row.rgba.front()=0x00112233;row.rgba.back()=0x80887766;
-    return material;
+    return row;
+}
+ps2::screen_source::CaptionPaint selected_caption(unsigned slot,at1::native_ui::Canvas row,
+        const std::shared_ptr<at1::resources::SourceCatalog> &catalog) {
+    row.retain_caption(slot>=battle::names && slot<battle::headings ?
+        at1::image::ArtProfile::painted2d : at1::image::ArtProfile::original_filter);
+    for(const auto &asset:catalog->assets)if(battle::owns(slot,asset)) {
+        const auto &r=battle::slots[slot];
+        return {row.caption,{catalog,&asset},{r.x,r.y,r.width,r.height}};
+    }
+    return {};
 }
 void localized_material() {
-    begin("authenticated translated battle material and latched CLUT");reset();const auto source=sheet();bind_sheet(source);
+    begin("source-selected translated battle material and latched CLUT");reset();const auto source=sheet();bind_sheet(source);
     auto s=state();s.ctx[0].tex0=source.texture;
     const auto p=pair(500,100,564,118,455,503);const auto v=vertices(p,54.5,22.5,118.5,40.5);
     std::uint32_t proof_setup[kSetupWords]{},proof_mip[kMipWords]{};make_setup(s,s.prim,proof_setup);make_mip(s,s.prim,proof_mip);
     const auto owned=bind_native_image(proof_setup,proof_mip,{image_object,0,0},palette_source);
-    const auto proof=g_battle_probe.source_match_native(hd_request(s,s.prim),*owned);
-    check(proof.status==at1::hd::SourceMatch::Status::unique_package_content && proof.asset &&
-          battle::owns(battle::names,*proof.asset),"synthetic TIM2 has no exact production source match");
-    const auto rows=localized();battle::materials.publish(std::shared_ptr<const battle::Materials>(rows));
-    check(draw(s,v,p),"verified translated source material refused");
+    const auto paint=selected_caption(battle::names,localized(),source.catalog);
+    check(at1::hd::source_matches_native(hd_request(s,s.prim),*owned,*paint.original),
+          "synthetic TIM2 has no exact production source match");
+    check(draw(s,v,p,{},&paint),"verified translated source material refused");
     check(last().width==256 && last().height==72,"translated raster density flattened");
     check(last().pixels.front()==0x00112233 && last().pixels[1]==0x80665544 &&
           last().pixels.back()==0xff887766,"translated material pixels/alpha changed");
     check(last().source_uv==coordinates::RectD{0,0,256,72},"slot +halftexel right boundary misnormalized");
-    auto bad=localized();bad->rows[battle::names].rgba[3]=0xff112233;
-    battle::materials.publish(std::shared_ptr<const battle::Materials>(bad));
+    const auto retained=last().pixels;
+    auto invalid=localized();invalid.rgba[3]=0xff112233;
+    const auto bad=selected_caption(battle::names,std::move(invalid),source.catalog);
     const auto before=boundary::accepted.images.size();
-    check(!draw(s,v,p) && boundary::accepted.images.size()==before,"selected unrepresentable translation fell through to another wording");
-    battle::materials.publish(std::shared_ptr<const battle::Materials>(rows));
-    // Source ownership is a package+sheet proof, not a dimensions/UV guess.
-    auto unrelated=sheet();unrelated.catalog->assets[0].original_name="res/TIM/unrelated.tm2.lzr";
-    bind_sheet(unrelated);check(draw(s,v,p),"unrelated source lost original fallback");
-    check(last().width==64 && last().height==18 && last().pixels[1]!=0x80665544,"same-size unowned source selected Russian caption");
-    auto ambiguous=sheet();ambiguous.catalog->assets.push_back(ambiguous.catalog->assets.front());
-    ambiguous.catalog->assets.back().asset_id="at1:duplicate";bind_sheet(ambiguous);
+    check(!draw(s,v,p,{},&bad) && boundary::accepted.images.size()==before,
+          "selected unrepresentable translation fell through to another wording");
+    // Matching dimensions and UV never select a caption. Only its source draw
+    // supplies that decision; a catalog remount cannot alter an admitted one.
+    check(draw(s,v,p) && last().width==64,"graphics inferred a caption from TEX0/UV");
+    battle::sources.publish(nullptr);battle::battle_resource_served=false;
+    check(draw(s,v,p,{},&paint) && last().pixels==retained,"later resource publication changed queued artwork");
+    auto changed=source.palette;changed[5]^=0x00010101;
+    publish(PSMCT32,16,changed,true);
+    check(draw(s,v,p,{},&paint) && last().width==64,"changed latched CLUT accepted old caption proof");
+    publish(PSMCT32,16,source.palette,true);
+    auto indices=source.indices;indices.back()^=1;publish(PSMT8,256,indices);
+    check(draw(s,v,p,{},&paint) && last().width==64,"changed indexed image accepted old caption proof");
+    bind_sheet(source);
+    check(draw(s,v,p,{},&paint) && last().pixels==retained,"restored original revision retained a failed proof");
+    // Extra catalog records no longer make an explicit source identity
+    // ambiguous: this draw already names its exact expected package record.
+    auto duplicate=sheet();duplicate.catalog->assets.push_back(duplicate.catalog->assets.front());
+    check(draw(s,v,p,{},&paint) && last().pixels==retained,"unrelated catalog inventory affected selected artwork");
+}
+void caption_override_priority() {
+    begin("source-selected caption precedes real file overrides in scene and HUD");
+    reset();const auto source=sheet();bind_sheet(source);
+    auto s=state();s.ctx[0].tex0=source.texture;
     std::uint32_t setup[kSetupWords]{},mip[kMipWords]{};make_setup(s,s.prim,setup);make_mip(s,s.prim,mip);
-    const auto texture=bind_native_image(setup,mip,{image_object,0,0},palette_source);
-    check(g_battle_probe.source_match_native(hd_request(s,s.prim),*texture).status==at1::hd::SourceMatch::Status::ambiguous,
-          "duplicate package retained unique proof");
-    check(draw(s,v,p) && last().width==64,"ambiguous source selected localized slot");
+    const auto owned=bind_native_image(setup,mip,{image_object,0,0},palette_source);
+    const auto request=hd_request(s,s.prim);
+    const auto root=std::filesystem::temp_directory_path()/
+        ("at1-caption-priority-"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    check(std::filesystem::create_directory(root),"cannot create isolated HD fixture directory");
+    struct Remove {std::filesystem::path path;~Remove(){std::filesystem::remove_all(path);}} remove{root};
+    hdtest::save(root/"1-00000000.dds",hdtest::dds(4,4));
+    g_hd.configure(root.string());
+    std::string key;g_hd.lookup_native(request,*owned,&key);
+    check(!key.empty(),"actual original source produced no HD lookup key");
+    hdtest::save(root/(key+".dds"),hdtest::dds(256,128));
+    g_hd.configure(root.string());
+    const auto override=g_hd.lookup_native(request,owned);
+    check(bool(override),"HD precedence fixture never admitted its conflicting override");
+    const auto paint=selected_caption(battle::names,localized(),source.catalog);
+    g_batch={};g_batch.materials.resize(1);g_batch.material_evidence.push_back({request});
+    g_batch.prims.resize(kPrimWords);
+    auto &material=g_batch.materials.front();material.raster.words[0]=2;material.image=owned;
+    material.replacement=caption_replacement(request,owned,&paint);
+    const auto lookups=g_hd.stats().lookup,draws=g_hd.stats().draw;
+    plan_hd(1);
+    check(material.replacement.image==paint.image && g_hd.stats().lookup==lookups && g_hd.stats().draw==draws,
+          "scene replacement planning overrode source-selected caption or counted it as file art");
+    material.replacement={};plan_hd(1);
+    check(material.replacement.image==override && g_hd.stats().draw==draws+1,
+          "ordinary scene material lost the actual file override or draw accounting");
+    g_batch={};
+    const auto p=pair(500,100,564,118,500,564);const auto v=vertices(p,54.5,22.5,118.5,40.5);
+    check(draw(s,v,p,{},&paint) && last().width==256 && last().pixels[1]==0x80665544,
+          "HUD file lookup replaced explicit caption artwork");
+    check(draw(s,v,p) && last().width==64 && last().pixels[1]!=0x80665544,
+          "ordinary HUD material did not retain its file override");
+    g_hd.configure("");
+}
+void source_artwork_formats() {
+    begin("source artwork exact indexed aliases, mip/crop refusal and shared scene/HUD material");
+    for(auto atlas:{battle::Atlas::names,battle::Atlas::headings,battle::Atlas::commands}) {
+        const auto source=sheet(atlas);
+        const auto &shape=battle::sheets[unsigned(atlas)];
+        const unsigned slot=atlas==battle::Atlas::names?battle::names : atlas==battle::Atlas::headings?battle::headings : battle::commands;
+        const auto &rect=battle::slots[slot];
+        for(unsigned psm:{0x13u,0x1bu,0x14u,0x24u,0x2cu}) {
+            if(bits(psm)!=bits(shape.psm))continue;
+            reset();publish(psm,1u<<shape.width_bits,source.indices);publish(PSMCT32,16,source.palette,true);
+            auto s=state();s.ctx[0].tex0=tex0(psm,shape.width_bits,shape.height_bits);
+            std::uint32_t setup[kSetupWords]{},mip[kMipWords]{};make_setup(s,s.prim,setup);make_mip(s,s.prim,mip);
+            const auto texture=bind_native_image(setup,mip,{image_object,0,0},palette_source);
+            auto request=hd_request(s,s.prim);
+            const auto &asset=source.catalog->assets.front();
+            check(at1::hd::source_matches_native(request,*texture,asset),"indexed native alias lost exact asset proof");
+            request.mipmapped=true;
+            check(!at1::hd::source_matches_native(request,*texture,asset),"mipmapped source acquired level-zero-only proof");
+            request.mipmapped=false;request.clamp=2u|(1ull<<4)|(7ull<<14);
+            check(!at1::hd::source_matches_native(request,*texture,asset),"cropped source masqueraded as whole asset");
+            at1::native_ui::Canvas row;row.width=rect.width;row.height=rect.height;row.raster_scale=4;
+            row.rgba.assign(row.width*row.height*16,0x40665544);
+            const auto paint=selected_caption(slot,std::move(row),source.catalog);
+            // The real draw keeps its region CLAMP; only the full-image proof
+            // removes it, preserving the original shader's sampling policy.
+            const auto replacement=caption_replacement(request,texture,&paint);
+            check(replacement && replacement.image==paint.image,"caption did not share its original immutable pixels");
+            check(((replacement.descriptor[6]&at1::image::art_nearest_bit)!=0) == (atlas==battle::Atlas::names),
+                  "caption family sampling policy changed");
+            const auto p=pair(500,100,500+rect.width,100+rect.height,500,500+rect.width);
+            const auto v=vertices(p,rect.x+.5,rect.y+.5,rect.x+rect.width+.5,rect.y+rect.height+.5);
+            check(draw(s,v,p,{},&paint) && last().width==rect.width*4 && last().pixels[1]==0x80665544,
+                  "indexed alias selected a different HUD material");
+        }
+    }
 }
 void retail_battle_formats(const std::filesystem::path &loose) {
     begin("original battle atlases across live indexed formats");
@@ -475,18 +562,6 @@ void retail_battle_formats(const std::filesystem::path &loose) {
                               unsigned(PSMT8),unsigned(PSMT8H)}) {
             if (bits(psm)!=bpp) continue;
             reset();
-            battle::active=true;
-            battle::battle_resource_served=true;
-            battle::sources.publish(std::shared_ptr<const at1::resources::SourceCatalog>(sources));
-            const auto materials=std::make_shared<battle::Materials>();
-            for (unsigned i=0;i<battle::stats;++i) {
-                const auto &slot=battle::slots[i];
-                if (unsigned(slot.atlas)!=sheet_index) continue;
-                auto &row=materials->rows[i];
-                row.width=slot.width;row.height=slot.height;row.raster_scale=4;
-                row.rgba=Pixels(row.width*row.height*16,native_color);
-            }
-            battle::materials.publish(std::shared_ptr<const battle::Materials>(materials));
             publish(psm,width,indices);
             publish(PSMCT32,palette_count,palette,true);
             auto s=state();s.ctx[0].tex0=tex0(psm,sheet.width_bits,sheet.height_bits);
@@ -495,7 +570,11 @@ void retail_battle_formats(const std::filesystem::path &loose) {
                 if (unsigned(slot.atlas)!=sheet_index) continue;
                 const auto p=pair(500,100,500+slot.width,100+slot.height,455,455+slot.width);
                 const auto v=vertices(p,slot.x+.5,slot.y+.5,slot.x+slot.width+.5,slot.y+slot.height+.5);
-                check(draw(s,v,p),"authenticated retail caption draw refused");
+                at1::native_ui::Canvas row;
+                row.width=slot.width;row.height=slot.height;row.raster_scale=4;
+                row.rgba=Pixels(row.width*row.height*16,native_color);
+                const auto paint=selected_caption(i,std::move(row),sources);
+                check(draw(s,v,p,{},&paint),"authenticated retail caption draw refused");
                 check(last().width==slot.width*4 && last().height==slot.height*4 &&
                       last().pixels.front()==presented_color,"retail caption did not select native text");
             }
@@ -507,28 +586,21 @@ void dense_caption() {
     auto s=state();auto c=dense(p);check(at1::native_ui::valid(c),"dense fixture itself invalid");
     check(caption(s,c,p),"valid dense translation refused");
     check(last().width==192 && last().height==72 && last().sampling==ui::ImageSampling::area,"dense source resolution/sampling changed");
-    near(last().bounds.left,1605,"dense source x did not undo GS affine");near(last().bounds.right,1749,"dense width did not use original owner");
+    near_encoded(last().bounds.left,1605,"dense source x did not undo GS affine");near_encoded(last().bounds.right,1749,"dense width did not use original owner");
     check(last().pixels[1]==0x80553311 && last().pixels[0]==0x00112233,"dense tint applied twice or zero-alpha RGB lost");
     s.ctx[0].scissor=scissor(460,104,479,109);
     check(caption(s,c,p),"clipped translated caption refused");
-    near(last().bounds.left,1620,"caption uses global GS state instead of passed state");
-    near(last().bounds.right,1680,"caption inclusive scissor end wrong");
+    near_encoded(last().bounds.left,1620,"caption uses global GS state instead of passed state");
+    near_encoded(last().bounds.right,1680,"caption inclusive scissor end wrong");
     check(bool(last().source_uv),"caption crop omitted source UV");
-    near(last().source_uv->left,20,"caption clip stretched dense source left");
-    near(last().source_uv->top,16,"caption clip stretched dense source top");
-    near(last().source_uv->right,100,"caption clip stretched dense source right");
-    near(last().source_uv->bottom,40,"caption clip stretched dense source bottom");
+    near_encoded(last().source_uv->left,20,"caption clip stretched dense source left");
+    near_encoded(last().source_uv->top,16,"caption clip stretched dense source top");
+    near_encoded(last().source_uv->right,100,"caption clip stretched dense source right");
+    near_encoded(last().source_uv->bottom,40,"caption clip stretched dense source bottom");
     const auto count=boundary::accepted.images.size();const char *why=nullptr;
     c.source_paint->x0++;check(!caption(s,c,p,&why) && why,"caption paint did not bind exact original owner");c=dense(p);
     c.rgba[3]=0xff112233;check(!caption(s,c,p,&why),"dense GS alpha overflow admitted");c=dense(p);
     c.rgba.pop_back();check(!caption(s,c,p,&why),"short dense material admitted");c=dense(p);
-    auto coverage=std::make_shared<at1::native_ui::Ink>();
-    coverage->width=c.width;coverage->height=c.height;
-    coverage->samples.resize(std::size_t(c.width)*c.height*16,15);
-    c.rgba.clear();c.ink_layers.push_back({coverage,c.x,c.y,0x80112233});
-    check(at1::native_ui::valid(c),"coverage refusal control is not a valid native canvas");
-    check(!caption(s,c,p,&why) && std::string_view(why)=="window-hud-caption-representation",
-          "window image bridge recomposed native immutable coverage");c=dense(p);
     const auto reference=last().pixels;
     auto preceding=s;
     preceding.ctx[0].test=0x54001;
@@ -578,28 +650,27 @@ void edited_layout_consumers() {
             auto p=pair(500,100,508,104,500,508);
             p.first.family=p.second.family=family;p.first.display=p.second.display=metrics;
             check(draw(state(),vertices(p),p),"edited artwork placement not admitted");
-            near(last().bounds.left,tx+1125,"artwork ignored generated X/anchor");
-            near(last().bounds.top,ty+100*1080.0/448,"artwork ignored generated Y");
+            near_encoded(last().bounds.left,tx+1125,"artwork ignored generated X/anchor");
+            near_encoded(last().bounds.top,ty+100*1080.0/448,"artwork ignored generated Y");
             check(last().hud_anchor==anchor,"artwork lost fitted anchor");
             auto label=pair(500,100,564,118,455,503);
             label.first.family=label.second.family=family;label.first.display=label.second.display=metrics;
             auto s=state();auto c=dense(label);
             check(caption(s,c,label),"edited native caption placement not admitted");
-            near(last().bounds.left,tx+1125,"caption did not share artwork X/anchor");
-            near(last().bounds.top,ty+100*1080.0/448,"caption did not share artwork Y");
-            near(last().bounds.right,tx+1269,"caption changed width while moving");
+            near_encoded(last().bounds.left,tx+1125,"caption did not share artwork X/anchor");
+            near_encoded(last().bounds.top,ty+100*1080.0/448,"caption did not share artwork Y");
+            near_encoded(last().bounds.right,tx+1269,"caption changed width while moving");
             check(last().hud_anchor==anchor,"caption lost fitted anchor");
             s.ctx[0].scissor=scissor(460,104,479,109);
             check(caption(s,c,label),"edited caption source scissor not admitted");
-            near(last().bounds.left,tx+1140,"caption clip did not move with its owner");
-            near(last().bounds.right,tx+1200,"caption clip did not retain source extent");
-            near(last().source_uv->left,20,"caption move changed dense source left");
-            near(last().source_uv->right,100,"caption move changed dense source right");
-            near(last().source_uv->top,16,"caption move changed dense source top");
-            near(last().source_uv->bottom,40,"caption move changed dense source bottom");
-            ui::Packet encoded;
-            check(ui::encode(boundary::accepted,encoded),"edited artwork/caption not encodable");
-            for(const auto &row:encoded.draws)
+            near_encoded(last().bounds.left,tx+1140,"caption clip did not move with its owner");
+            near_encoded(last().bounds.right,tx+1200,"caption clip did not retain source extent");
+            near_encoded(last().source_uv->left,20,"caption move changed dense source left");
+            near_encoded(last().source_uv->right,100,"caption move changed dense source right");
+            near_encoded(last().source_uv->top,16,"caption move changed dense source top");
+            near_encoded(last().source_uv->bottom,40,"caption move changed dense source bottom");
+            check(boundary::encoded.draws.size()==3,"edited artwork/caption lost an encoded draw");
+            for(const auto &row:boundary::encoded.draws)
                 check(((row.side>>28u)&3u)==(encounter?2u:1u),"mixed artwork/caption anchors in shipping draw ABI");
             auto resized=metrics;++resized.revision;ui::publish_display(resized);
             check(!caption(s,c,label),"edited caption reused a stale resize/DPI snapshot");
@@ -610,19 +681,34 @@ void offscreen_layout_consumers() {
     begin("fully offscreen profile retires valid source only after complete admission");
     for(const auto family:{provenance::Family::encounter,provenance::Family::dialogue_advance}) {
         reset();upload_original();
+        const bool encounter=family==provenance::Family::encounter;
+        // These placements come from the edited JSON fixture. aperture_clip
+        // admits offscreen source quads but is not part of the GPU ABI. Check
+        // the complete shipped geometry and layer instead of inventing that
+        // source-only flag when decoding a retained packet.
+        const double tx=encounter?2400:240,ty=encounter?0:1080;
+        const auto anchor=encounter?at1::ui_layout::Anchor::right:at1::ui_layout::Anchor::center;
+        const auto bounds=[&](double right,double bottom) {
+            return coordinates::RectD{float(tx+1125),float(ty+100*1080.0/448),
+                                      float(tx+right*2.25),float(ty+bottom*1080.0/448)};
+        };
         auto p=pair(500,100,508,104,500,508);p.first.family=p.second.family=family;
         check(draw(state(),vertices(p),p),"fully offscreen artwork restored original raster");
         const auto &image=last();
-        check(image.aperture_clip && (image.bounds.left>=1920 || image.bounds.top>=1080),
+        check(boundary::encoded.layer==ui::Layer::hud && boundary::encoded.draws.size()==1 &&
+              image.bounds==bounds(508,104) && image.hud_anchor==anchor,
               "offscreen artwork did not preserve complete transformed quad");
         check(image.source_uv==coordinates::RectD{0,0,8,4},"offscreen placement discarded original material proof");
         auto label=pair(500,100,564,118,455,503);label.first.family=label.second.family=family;
         auto c=dense(label);const auto s=state();
         check(caption(s,c,label),"fully offscreen native caption restored original raster");
-        check(last().aperture_clip && (last().bounds.left>=1920 || last().bounds.top>=1080),
+        check(last().bounds==bounds(564,118) && last().source_uv==coordinates::RectD{0,0,192,72} &&
+              last().hud_anchor==anchor,
               "offscreen caption did not preserve complete transformed quad");
-        ui::Packet packet;check(ui::encode(boundary::accepted,packet) && packet.draws.size()==2,
-              "offscreen owned rows could not be encoded as a normal nonempty layer");
+        check(boundary::encoded.layer==ui::Layer::hud && boundary::encoded.draws.size()==2 &&
+              (boundary::encoded.draws[0].side&0xc0000000u)==0xc0000000u &&
+              (boundary::encoded.draws[1].side&0xc0000000u)==0x80000000u,
+              "offscreen layer lost an owned image or changed its sampler");
         const auto count=boundary::accepted.images.size();
         c.rgba[3]=0xff112233;check(!caption(s,c,label),"invisible caption bypassed source alpha validation");
         c=dense(label);c.source_paint->x0++;
@@ -657,7 +743,7 @@ int main(int argc,char **argv) {
         }
         if(argc!=1)throw std::runtime_error("unknown native HUD fixture mode");
         fixture::party_status_shared_owner();fixture::original_material();fixture::native_image_material();fixture::atomicity();fixture::encounter_fallback();fixture::gate_refusals();fixture::clipping();fixture::modern_anchors();fixture::atlas_region();
-        fixture::localized_material();fixture::dense_caption();
+        fixture::localized_material();fixture::caption_override_priority();fixture::source_artwork_formats();fixture::dense_caption();
         std::cout<<"NATIVE_HUD_GPU PASS checks="<<fixture::checks<<" scenarios="<<fixture::scenarios
             <<"\n";
         return 0;

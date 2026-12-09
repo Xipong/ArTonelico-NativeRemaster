@@ -27,14 +27,8 @@ void check(bool condition, const char *why) {
 }
 }
 
+#include "../fixtures/ee_ram_only.hpp"
 namespace ps2 {
-alignas(16) std::uint8_t g_ram[kRamSize]{};
-alignas(16) std::uint8_t g_spr[kScratchpadSize]{};
-std::uint16_t slow_ld16(std::uint32_t) { throw std::runtime_error("unexpected event MMIO halfword read"); }
-std::uint32_t slow_ld32(std::uint32_t) { throw std::runtime_error("unexpected event MMIO read"); }
-void slow_st8(std::uint32_t, std::uint8_t) { throw std::runtime_error("unexpected event MMIO byte write"); }
-void slow_st16(std::uint32_t, std::uint16_t) { throw std::runtime_error("unexpected event MMIO halfword write"); }
-void slow_st32(std::uint32_t, std::uint32_t) { throw std::runtime_error("unexpected event MMIO write"); }
 bool preempt(Cpu &) { ++scheduler_calls; return true; }
 void at1_event_vm::publish_labels(std::uint32_t address, const ::at1::event::LabelIndex &index) {
     check(address == descriptor, "linked labels were published to another event");

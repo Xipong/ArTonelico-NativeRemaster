@@ -2,6 +2,7 @@
 // Only SDL's input queue, game routing and battle consumer are under test here;
 // this window cannot receive physical input and nothing is rendered to it.
 #include "controller_button_state.hpp"
+#include "at1_settings_types.hpp"
 namespace ps2 {
 bool native_input_replaying() { return false; }
 void revoke_native_input(at1::input::Source, int) {}
@@ -16,7 +17,8 @@ at1_host_input::ControllerButtons g_pad_buttons[2];
 SDL_GameController *g_pads[2]{};
 keymap::Config g_keys=keymap::defaults();
 int g_controls_capture=-1;
-std::string g_controls_note, g_key_note;
+at1::settings::StatusMessage g_controls_note;
+std::string g_key_note;
 struct Menu {
     bool is_open() const { return false; }
     bool capturing() const { return false; }

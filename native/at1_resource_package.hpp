@@ -11,11 +11,6 @@
 #include <vector>
 
 namespace ps2::at1_native_resources {
-struct Asset {
-    std::string source_name, logical_name, asset_id, source_container;
-    std::uint32_t ordinal{}, sector{}, compressed_size{}, decoded_size{}, offset{};
-};
-
 std::string package_sha256(std::span<const std::uint8_t> bytes);
 class Package {
 public:
@@ -24,19 +19,19 @@ public:
     bool load(std::vector<std::uint8_t> bytes, std::string &error,
               const PackageBinding &binding = kResourcePackage);
     std::span<const std::uint8_t> payload(std::size_t ordinal) const;
-    at1::resources::Tim2Bytes retained_payload(std::size_t ordinal) const;
-    const std::vector<Asset> &assets() const { return assets_; }
-    const Asset *find(std::string_view logical_name) const;
-    std::string_view digest() const { return digest_; }
-    // Cold-boot owner only, like load: reuse the immutable snapshot rather than
-    // clone every decoded TIM2 again. Published snapshots survive Package reload.
-    std::shared_ptr<const at1::resources::SourceCatalog> source_catalog() const;
-    bool ready() const { return bytes_ && !assets_.empty(); }
+    std::span<const at1::resources::SourceAsset> assets() const {
+        return catalog_ ? std::span<const at1::resources::SourceAsset>(catalog_->assets) :
+            std::span<const at1::resources::SourceAsset>{};
+    }
+    const at1::resources::SourceAsset *find(std::string_view logical_name) const;
+    std::string_view digest() const { return catalog_ ? catalog_->package_sha256 : std::string_view{}; }
+    // One immutable admitted inventory serves both guest delivery and render
+    // provenance. A retained catalog survives Package reload without rebuilding
+    // metadata or retaining a mutable loader.
+    std::shared_ptr<const at1::resources::SourceCatalog> source_catalog() const { return catalog_; }
+    bool ready() const { return bool(catalog_); }
 private:
-    std::shared_ptr<const std::vector<std::uint8_t>> bytes_;
-    std::vector<Asset> assets_;
     std::vector<std::uint32_t> name_index_;
-    std::string digest_;
-    mutable std::shared_ptr<const at1::resources::SourceCatalog> catalog_;
+    std::shared_ptr<const at1::resources::SourceCatalog> catalog_;
 };
 }

@@ -1,5 +1,6 @@
 // Controlled guest RAM, actual v9 AOT measure/CPU draw and native planner.
 // The draw starts with a cached glyph; no game launch, font service or GS.
+#include "ee_ram_only.hpp"
 #include "../../native/at1_text_overlay.cpp"
 #include "at1_story_controls.hpp"
 #include "ps2/generated.hpp"
@@ -14,17 +15,6 @@
 using namespace ps2;
 namespace story = ps2::at1_story_controls;
 namespace ps2 {
-std::uint8_t g_ram[kRamSize]{},g_spr[kScratchpadSize]{};
-std::uint8_t slow_ld8(std::uint32_t){throw std::runtime_error("unexpected MMIO ld8");}
-std::uint16_t slow_ld16(std::uint32_t){throw std::runtime_error("unexpected MMIO ld16");}
-std::uint32_t slow_ld32(std::uint32_t){throw std::runtime_error("unexpected MMIO ld32");}
-std::uint64_t slow_ld64(std::uint32_t){throw std::runtime_error("unexpected MMIO ld64");}
-void slow_ld128(std::uint32_t,Reg128&){throw std::runtime_error("unexpected MMIO ld128");}
-void slow_st8(std::uint32_t,std::uint8_t){throw std::runtime_error("unexpected MMIO st8");}
-void slow_st16(std::uint32_t,std::uint16_t){throw std::runtime_error("unexpected MMIO st16");}
-void slow_st32(std::uint32_t,std::uint32_t){throw std::runtime_error("unexpected MMIO st32");}
-void slow_st64(std::uint32_t,std::uint64_t){throw std::runtime_error("unexpected MMIO st64");}
-void slow_st128(std::uint32_t,const Reg128&){throw std::runtime_error("unexpected MMIO st128");}
 bool preempt(Cpu&){throw std::runtime_error("unexpected scheduler");}
 void breakpoint(Cpu&,std::uint32_t){throw std::runtime_error("unexpected native breakpoint");}
 std::uint32_t cfc2(Cpu&,std::uint32_t){throw std::runtime_error("unexecuted VU boundary");}

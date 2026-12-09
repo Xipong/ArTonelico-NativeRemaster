@@ -39,7 +39,7 @@ const uint MATERIAL_AF = 0x80000000u;
 const uint TRUNCATE_TEST_ALPHA = 0x40000000u;
 const uint AF_MAX_TAPS = 8u;
 struct Tex { uint tpsm; uint ta0; uint ta1; bool aem; };
-struct Shaded { vec3 rgb; float alpha; float factor; float awrite; bool keep_depth; };
+struct Shaded { vec4 color; bool keep_depth; };
 struct SceneTexture {
     uint format; uvec2 size; ivec2 source; ivec2 origin; ivec2 scale;
     uvec2 mode; uvec2 mn; uvec2 mx;
@@ -47,56 +47,12 @@ struct SceneTexture {
 struct Footprint { uint count; vec2 step; };
 struct NativeMip { uint level; float fraction; bool linear; };
 
-int wrap_coord(int v, int size, uint m, uint mn, uint mx) {
-    switch (m) {
-        case 0u: {
-            return v & (size - 1);
-         break; }
-        case 1u: {
-            return clamp(v, 0, size - 1);
-         break; }
-        case 2u: {
-            return clamp(v, int(mn), int(mx));
-         break; }
-        default: {
-            return int((uint(v) & mn) | mx);
-         break; }
-    }
+int projected_sprite_cell_x(int sample_x, int width, uint xform, uint projection) {
+    precise float placement = xform == 1u ? 0.0 : uintBitsToFloat(xform);
+    precise float target_x = float(sample_x - width) * view.x / (2.0 * float(width)) - placement;
+    return int(floor(target_x / uintBitsToFloat(projection) + 0.5 * view.x));
 }
-
-ivec2 indexed_composite_cell(vec2 pos, uint setup) {
-    // Recover the integer GS cell at the host sample centre, including the
-    // inverse of scene_project_x. Integer arithmetic keeps exact boundaries
-    // independent of interpolator rounding, including odd target extents.
-    ivec2 p = 2 * ivec2(pos) + ivec2(1);
-    int width = int(setups[setup + 46u]);
-    uint xform = setups[setup + 47u];
-    uint sampling = setups[setup + 41u];
-    int x;
-    uint projection = setups[setup + 50u];
-    if (projection > 1u) {
-        // Custom charts store the projected placement delta, not the
-        // historical 16:9 integer phase. 1u still denotes no relocation.
-        precise float placement = ((xform == 1u)?(0.0):(uintBitsToFloat(xform)));
-        precise float target_x = float(p.x-width) * view.x / (2.0 * float(width)) - placement;
-        x = int(floor(target_x / uintBitsToFloat(projection) + 0.5 * view.x));
-    } else {
-        bool wide = (xform & 1u) != 0u;
-        int shift = int(xform) >> 1u;
-        int n = ((wide)?(4 * p.x - width):(p.x)) * int(view.x) - 8 * shift * width;
-        int d = ((wide)?(6):(2)) * width;
-        x = ((n < 0)?(n - d + 1):(n)) / d;
-    }
-    int ny = p.y * int(view.y);
-    int dy = 2 * int(view.z);
-    int y = ny / dy;
-    // Reflect the integer source cell after undoing projection/placement.
-    // Reflecting the continuous UV would still read the next V row too soon.
-    bool mirror_u = (sampling & 1024u) != 0u;
-    bool mirror_v = (sampling & 8192u) != 0u;
-    ivec2 cell=ivec2(((mirror_u)?(-x):(x)), ((mirror_v)?(-y):(y))) + ivec2(int(setups[setup + 44u]), int(setups[setup + 45u]));
-    return cell/(((sampling&16384u)!=0u)?(2):(1));
-}
+#include "indexed_sprite_cell.glsl"
 
 vec4 unpack(uint c) {
     return vec4(uvec4(c & 0xFFu, (c >> 8u) & 0xFFu, (c >> 16u) & 0xFFu, c >> 24u));
@@ -132,34 +88,29 @@ uint expand16(uint c, Tex t) {
 
 uint convert(Tex t, uint raw) {
     switch (t.tpsm) {
-        case 0x00u: case 0x30u: {
-            return raw;
-         break; }
-        case 0x01u: case 0x31u: {
-            uint a = t.ta0;
-            if (t.aem && (raw & 0xFFFFFFu) == 0u) {
-                a = 0u;
-            }
-            return (raw & 0xFFFFFFu) | (a << 24u);
-         break; }
-        case 0x02u: case 0x0Au: case 0x32u: case 0x3Au: {
-            return expand16(raw, t);
-         break; }
-        default: {
-            return raw;
-         break; }
+    case 0x00u: case 0x30u:
+        return raw;
+    case 0x01u: case 0x31u: {
+        uint a = t.ta0;
+        if (t.aem && (raw & 0xFFFFFFu) == 0u) a = 0u;
+        return (raw & 0xFFFFFFu) | (a << 24u);
+    }
+    case 0x02u: case 0x0Au: case 0x32u: case 0x3Au:
+        return expand16(raw, t);
+    default:
+        return raw;
     }
 }
 
 int pc_hd_wrap(int p, int scale, int size, uint m, uint mn, uint mx) {
     switch (m) {
-        case 0u: { return ((p % (size * scale)) + size * scale) % (size * scale);  break; }
-        case 1u: { return clamp(p, 0, size * scale - 1);  break; }
-        case 2u: { return clamp(p, int(mn) * scale, max(int(mn) * scale, (int(mx) + 1) * scale - 1));  break; }
+        case 0u: return ((p % (size * scale)) + size * scale) % (size * scale);
+        case 1u: return clamp(p, 0, size * scale - 1);
+        case 2u: return clamp(p, int(mn) * scale, max(int(mn) * scale, (int(mx) + 1) * scale - 1));
         default: {
             int t = ((p < 0)?((p - scale + 1) / scale):(p / scale));
             return int((uint(t) & mn) | mx) * scale + p - t * scale;
-         break; }
+        }
     }
 }
 
@@ -294,40 +245,21 @@ vec4 pc_hd_material(uint b, vec2 uv, vec2 dx, vec2 dy, bool exact) {
 }
 
 #ifndef AT1_HD_SAMPLE_ONLY
-vec4 decoded_tap(ivec2 xy, uint mip, ivec2 extent) {
-    ivec2 p=clamp(xy,ivec2(0),extent-ivec2(1));
-    return roundEven(texelFetch(decoded_tex,p,int(int(mip)))*255.0);
+#define AT1_DECODED_PRECISION precise
+#include "decoded_texture.glsl"
+#undef AT1_DECODED_PRECISION
+
+uint native_mip_level(uint level) {
+    return min(level,uint(textureQueryLevels(decoded_tex))-1u);
 }
 
 vec4 native_decoded_tap(uint level, ivec2 xy) {
-    uint mip=min(level,uint(textureQueryLevels(decoded_tex))-1u);
-    return decoded_tap(xy,mip,ivec2(uvec2(textureSize(decoded_tex,int(mip)))));
+    uint mip=native_mip_level(level);
+    return decoded_tap(xy,mip,textureSize(decoded_tex,int(mip)));
 }
 
 vec4 native_decoded_linear(uint level, vec2 uv, ivec2 size, uvec2 mode, uvec2 mn, uvec2 mx, bool exact) {
-    uint mip=min(level,uint(textureQueryLevels(decoded_tex))-1u);
-    ivec2 extent=ivec2(uvec2(textureSize(decoded_tex,int(mip))));
-    bvec2 region=equal(mode,uvec2(2));
-    bool valid_region=(!region.x || (mn.x<=mx.x && mx.x<uint(size.x))) && (!region.y || (mn.y<=mx.y && mx.y<uint(size.y)));
-    if(!exact && all(lessThan(mode,uvec2(3))) && valid_region && all(equal(extent,size))) {
-        // A region-clamp axis can use one filtered fetch once both neighbors
-        // are guaranteed to remain inside its authored texel-center range.
-        precise vec2 position=clamp(uv,mix(vec2(-1e30),vec2(mn)+0.5,region),
-            mix(vec2(1e30),vec2(mx)+0.5,region));
-        return textureLod(sampler2D(decoded_tex,decoded_sampler),position/vec2(size),float(mip))*255.0;
-    }
-    precise vec2 center=uv-vec2(0.5);
-    ivec2 cell=ivec2(floor(center));
-    precise vec2 f=center-vec2(cell);
-    int xa=wrap_coord(cell.x,size.x,mode.x,mn.x,mx.x);
-    int xb=wrap_coord(cell.x+1,size.x,mode.x,mn.x,mx.x);
-    int ya=wrap_coord(cell.y,size.y,mode.y,mn.y,mx.y);
-    int yb=wrap_coord(cell.y+1,size.y,mode.y,mn.y,mx.y);
-    precise vec4 a=decoded_tap(ivec2(xa,ya),mip,extent);
-    precise vec4 c=decoded_tap(ivec2(xa,yb),mip,extent);
-    precise vec4 top=a+(decoded_tap(ivec2(xb,ya),mip,extent)-a)*f.x;
-    precise vec4 bottom=c+(decoded_tap(ivec2(xb,yb),mip,extent)-c)*f.x;
-    return top+(bottom-top)*f.y;
+    return decoded_linear(native_mip_level(level),uv,size,mode,mn,mx,exact);
 }
 
 float gather_linear(vec4 taps, vec2 f) {
@@ -359,19 +291,6 @@ vec4 covered_linear(vec2 uv, ivec2 size, uvec2 mode, uvec2 mn, uvec2 mx) {
         return native_decoded_linear(0u,uv,size,mode,mn,mx,true);
     }
     return covered_gather(cell,extent,center-vec2(cell));
-}
-
-ivec2 decoded_point_cell(uint b, uint source, vec2 pos, vec2 uv, ivec2 size, uvec2 mode, uvec2 mn, uvec2 mx, vec4 world_bounds) {
-    ivec2 xy=ivec2(floor(uv));
-    if ((source&64u)!=0u) { xy=indexed_composite_cell(pos,b); }
-    if ((source&4u)!=0u) {
-        uvec2 bounds=uvec2(setups[b+42u],setups[b+43u]);
-        ivec2 low=(((source&262144u)!=0u)?(ivec2(world_bounds.xy)):(ivec2(bounds&uvec2(65535u))));
-        ivec2 high=(((source&262144u)!=0u)?(ivec2(world_bounds.zw)):(ivec2(bounds>>uvec2(16u))));
-        xy=clamp(xy,low,high);
-    }
-    return ivec2(wrap_coord(xy.x,size.x,mode.x,mn.x,mx.x),
-                 wrap_coord(xy.y,size.y,mode.y,mn.y,mx.y));
 }
 
 vec4 decoded_point(uint b, uint source, vec2 pos, vec2 uv, ivec2 size, uvec2 mode, uvec2 mn, uvec2 mx, vec4 world_bounds) {
@@ -668,15 +587,19 @@ vec4 ordered_surface_texel(Tex tex, uint b, vec2 position, bool linear) {
     precise vec4 c00=unpack(convert(tex,target_raw(p.x,p.y)));
     if (!linear) return c00;
     uvec2 rem=uvec2(setups[b+46u],setups[b+47u]);
+    bvec2 centered=equal(rem,uvec2(0));
+    if (all(centered)) return c00;
     precise vec2 f=vec2(rem)*(1.0/256.0);
-    // Zero phase needs no adjacent tap, including at the frame edges.
-    ivec2 step=ivec2((rem.x!=0u)?1:0,(rem.y!=0u)?1:0);
-    precise vec4 c10=unpack(convert(tex,target_raw(p.x+step.x,p.y)));
-    precise vec4 c01=unpack(convert(tex,target_raw(p.x,p.y+step.y)));
+    // A translated footprint can land exactly on a texel center in either
+    // axis. Do not fetch the same image locations twice in that case.
+    ivec2 step=ivec2(not(centered));
     precise vec4 c11=unpack(convert(tex,target_raw(p.x+step.x,p.y+step.y)));
+    if (any(centered)) return pc_round_sample(c00+(c11-c00)*(f.x+f.y));
+    precise vec4 c10=unpack(convert(tex,target_raw(p.x+1,p.y)));
+    precise vec4 c01=unpack(convert(tex,target_raw(p.x,p.y+1)));
     precise vec4 top=c00+(c10-c00)*f.x;
     precise vec4 bottom=c01+(c11-c01)*f.x;
-    return floor(clamp(top+(bottom-top)*f.y+vec4(0.5),vec4(0.0),vec4(255.0)));
+    return pc_round_sample(top+(bottom-top)*f.y);
 }
 
 vec4 decoded_level_zero_bilinear(ivec2 a, ivec2 b1, vec2 f) {

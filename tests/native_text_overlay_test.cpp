@@ -7,15 +7,9 @@
 #include <cstdio>
 #include <iostream>
 #include <set>
+#define AT1_FIXTURE_ABORT_MMIO
+#include "fixtures/ee_ram_only.hpp"
 namespace ps2 {
-std::uint8_t g_ram[kRamSize]{};std::uint8_t g_spr[kScratchpadSize]{};
-std::uint8_t slow_ld8(std::uint32_t){std::abort();}
-std::uint16_t slow_ld16(std::uint32_t){std::abort();}
-std::uint32_t slow_ld32(std::uint32_t){std::abort();}
-std::uint64_t slow_ld64(std::uint32_t){std::abort();}
-void slow_st8(std::uint32_t,std::uint8_t){std::abort();}
-void slow_st16(std::uint32_t,std::uint16_t){std::abort();}
-void slow_st32(std::uint32_t,std::uint32_t){std::abort();}
 static int scheduler_calls{};static bool scheduler_unwind{};
 bool preempt(Cpu &c){++scheduler_calls;if(c.pc!=c.r[31].w[0])std::abort();return scheduler_unwind;}
 }
@@ -127,9 +121,8 @@ void proportional_contracts(bool actual_gdi){
 int main(int argc,char **argv){try{
     check(argc>=2,"mode required");std::string mode=argv[1];
     if(mode=="glyph"){
-        check(argc==3||argc==8||argc==9,"glyph OUTDIR [TTF FACE WEIGHT EM BASELINE [proportional]]");std::array<Tile,66> tiles;std::set<Hash> hashes;
-        NativeFontConfig font{{},"Arial",400,22,20};
-        if(argc>=8)font={std::filesystem::u8path(argv[3]),argv[4],std::stoi(argv[5]),std::stoi(argv[6]),std::stoi(argv[7])};
+        check(argc==8||argc==9,"glyph OUTDIR TTF FACE WEIGHT EM BASELINE [proportional]");std::array<Tile,66> tiles;std::set<Hash> hashes;
+        NativeFontConfig font{std::filesystem::u8path(argv[3]),argv[4],std::stoi(argv[5]),std::stoi(argv[6]),std::stoi(argv[7])};
         font.proportional=argc==9;
         for(int i=0;i<66;++i){std::string error;if(!rasterize_russian(scalar(i),font,tiles[i],error))throw std::runtime_error(error);check(hashes.insert(hash(tiles[i].data(),tiles[i].size())).second,"distinct glyph tiles required");}
         Tile rejected;std::string error;check(!rasterize_russian(U'Ж'+0x1000,font,rejected,error),"unsupported scalar admitted");
@@ -225,7 +218,7 @@ int main(int argc,char **argv){try{
         choose(c,0,0);c.r[30].w[0]+=4;nochange(c,0x13f2e8);
         check(stats.substitutions==0,"observe/wrong pointer unexpectedly substituted");
         for(unsigned i=0;i<2;++i){choose(c,i,0);check(!observe(c,0x13f2e8),"retail writer must still run");}
-        check(stats.substitutions==2,"expected two valid publications");return 0;
+        check(stats.substitutions==2,"expected two valid publications");std::cout<<"Nemo publication PASS\n";return 0;
     }
     if(mode=="story-edits"){
         check(argc==6,"story-edits PACKAGE ELF RPK EDITS");

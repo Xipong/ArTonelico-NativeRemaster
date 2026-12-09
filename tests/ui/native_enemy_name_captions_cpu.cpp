@@ -1,3 +1,4 @@
+#include "../retail_ee_ram.hpp"
 #include "at1_enemy_name_captions.hpp"
 #include "at1_battle_hud.hpp"
 #include "at1_scene_visibility.hpp"
@@ -10,13 +11,7 @@
 #include <stdexcept>
 #include <vector>
 
-namespace ps2 {
-alignas(16) std::uint8_t g_ram[kRamSize]{},g_spr[kScratchpadSize]{};
-#define LOAD(N,T) T slow_ld##N(std::uint32_t) { throw std::runtime_error("unexpected IO read"); }
-LOAD(8,std::uint8_t) LOAD(16,std::uint16_t) LOAD(32,std::uint32_t) LOAD(64,std::uint64_t)
-#define STORE(N,T) void slow_st##N(std::uint32_t,T) { throw std::runtime_error("unexpected IO write"); }
-STORE(8,std::uint8_t) STORE(16,std::uint16_t) STORE(32,std::uint32_t) STORE(64,std::uint64_t)
-}
+#include "../fixtures/ee_ram_only.hpp"
 
 #include "enemy-caption-source.inc"
 
@@ -267,10 +262,7 @@ void run(bool localized) {
 int main(int argc,char **argv) {
     try {
         check(argc==3,"ELF and localized flag required");
-        std::ifstream input(argv[1],std::ios::binary);
-        const std::vector<std::uint8_t> elf((std::istreambuf_iterator<char>(input)),{});
-        check(elf.size()==9974324,"exact retail ELF required");
-        std::memcpy(ps2::g_ram+0x100000,elf.data()+4096,elf.size()-4096);
+        fixture::load_retail_ram(argv[1]);
         run(std::string_view(argv[2])=="localized");
     } catch (const std::exception &error) {
         std::cerr << error.what() << '\n';

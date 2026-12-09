@@ -8,18 +8,10 @@
 #include <cstdio>
 #include <random>
 
+#define AT1_FIXTURE_ABORT_MMIO
+#include "../../fixtures/ee_ram_only.hpp"
 namespace ps2 {
-alignas(16) std::uint8_t g_ram[kRamSize], g_spr[kScratchpadSize];
 bool preempt(Cpu &) { __builtin_trap(); }
-std::uint8_t slow_ld8(std::uint32_t) { __builtin_trap(); }
-std::uint16_t slow_ld16(std::uint32_t) { __builtin_trap(); }
-std::uint32_t slow_ld32(std::uint32_t) { __builtin_trap(); }
-std::uint64_t slow_ld64(std::uint32_t) { __builtin_trap(); }
-void slow_st64(std::uint32_t, std::uint64_t) { __builtin_trap(); }
-void slow_st32(std::uint32_t, std::uint32_t) { __builtin_trap(); }
-void slow_st16(std::uint32_t, std::uint16_t) { __builtin_trap(); }
-void slow_ld128(std::uint32_t, Reg128 &) { __builtin_trap(); }
-void slow_st128(std::uint32_t, const Reg128 &) { __builtin_trap(); }
 void unit_0009(Cpu &c, unsigned entry, unsigned depth) {
     switch (entry) {
     case 129: goto L_00125E80;

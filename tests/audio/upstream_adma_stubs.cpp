@@ -1,6 +1,7 @@
 // Only unrelated peripherals/HLE installers are stubbed. DMA registers,
 // SPU2 mixer, IOP event clock and interpreter are the production sources.
 #include "iop/iop.hpp"
+#include "kernel.hpp"
 #include <cstdlib>
 namespace ps2::iop {
 void bad_span(const char*, std::uint32_t, std::uint64_t, const char*) {}
@@ -16,5 +17,12 @@ void install_io() {}
 void install_cdvd() {}
 void install_sif() {}
 void install_io_stubs() {}
+}
+}
+
+// This fixture has no EE scheduler; IOP DMA completion may still notify it.
+namespace ps2::kernel {
+void wake_game_audio(GameAudioEvent event) {
+    if (event != GameAudioEvent::voice_transfer_complete) std::abort();
 }
 }

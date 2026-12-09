@@ -1,4 +1,4 @@
-"""Native fog RGB filters versus their unmodified, exact-retail AOT bodies."""
+"""Exercise Qmap fog dispatch with the unmodified retail RGB filters."""
 import hashlib
 import os
 from pathlib import Path
@@ -37,7 +37,8 @@ def test_native_fog_rgb_matches_retail_aot(tmp_path):
     subprocess.run([*shlex.split(os.environ.get('CXX', 'clang++')), '-std=c++20', '-O1', '-g',
                     '-mavx2', '-ffp-contract=off', '-fsanitize=address,undefined',
                     '-fno-sanitize-recover=all', '-no-pie', '-Wall', '-Wextra', '-Werror',
-                    '-Wno-unused-label', '-I'+str(RUNTIME / 'include'), '-I'+str(tmp_path),
+                    '-Wno-unused-label', '-I'+str(RUNTIME / 'include'), '-I'+str(ROOT / 'native'),
+                    '-I'+str(RUNTIME.parent / 'engine/include'), '-I'+str(tmp_path),
                     str(ROOT / 'tests/rendering/geometry/native_fog_callbacks_cpu.cpp'), '-o', str(binary)],
                    check=True, timeout=120)
     result = subprocess.run([str(binary), str(elf)], text=True, capture_output=True,

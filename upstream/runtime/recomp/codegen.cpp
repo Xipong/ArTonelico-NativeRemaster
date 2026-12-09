@@ -1,15 +1,16 @@
 #include "codegen.hpp"
+#include "generated_output.hpp"
 
 #include "ps2/os.hpp"
+#include "ps2/vu_decode.hpp"
 
 #include <bit>
+#include <cctype>
 #include <cstdlib>
 #include <filesystem>
 #include <format>
-#include <fstream>
 #include <iterator>
 #include <map>
-#include <optional>
 #include <regex>
 #include <set>
 #include <sstream>
@@ -33,6 +34,13 @@ std::string reg(std::uint32_t r) { return std::format("c.r[{}]", r); }
 std::string f(std::uint32_t r) { return std::format("c.f[{}]", r); }
 std::string vf(std::uint32_t r) { return std::format("c.vu0.vf[{}]", r); }
 std::string vi(std::uint32_t r) { return std::format("c.vu0.vi[{}]", r); }
+
+// Integer helpers use the instruction mnemonic with its leading letter lowered.
+std::string helper_name(Op op) {
+    std::string result = name(op);
+    result[0] = static_cast<char>(std::tolower(static_cast<unsigned char>(result[0])));
+    return result;
+}
 
 std::string offset(std::int32_t imm) {
     if (imm < 0) return std::format(" - {}u", -static_cast<std::int64_t>(imm));
@@ -59,15 +67,6 @@ private:
     std::uint32_t count_{};
 };
 
-void write_if_changed(const fs::path &path, const std::string &text) {
-    std::ifstream in(path, std::ios::binary);
-    if (in) {
-        std::string old((std::istreambuf_iterator<char>(in)), {});
-        if (old == text) return;
-    }
-    std::ofstream(path, std::ios::binary) << text;
-}
-
 struct UnitRow {
     std::uint32_t base;
     std::uint32_t size;
@@ -80,8 +79,8 @@ constexpr unsigned kMaxNesting = 8;
 class Generator {
 public:
     Generator(const Translation &t, const CodegenOptions &options)
-        : image_(*t.image), p_(*t.program), links_(t.links), prefix_(t.prefix), relocatable_(t.relocatable), options_(options),
-          layout_(*t.program, options.unit_bits) {}
+        : image_(*t.image), p_(*t.program), prefix_(t.prefix), options_(options),
+          layout_(p_, options.unit_bits), ids_(layout_.count()), has_code_(layout_.count()) {}
 
     std::vector<UnitRow> run() {
         add_required_entries();
@@ -101,37 +100,9 @@ public:
 private:
     std::string unit_name(std::uint32_t u) const { return std::format("{}unit_{:04X}", prefix_, u); }
     std::string table_name(std::uint32_t u) const { return std::format("{}entries_{:04X}", prefix_, u); }
-    std::string pc(std::uint32_t a) const { return relocatable_ ? std::format("(B + {})", hex(a)) : hex(a); }
-    std::string rebase() const { return relocatable_ ? "c.base = B; " : ""; }
-
-    const Link *link_at(std::uint32_t a) const {
-        if (!links_) return nullptr;
-        const auto it = links_->find(a);
-        return it == links_->end() ? nullptr : &it->second;
-    }
-
-    bool dynamic_jump(std::uint32_t a) const {
-        const Link *l = link_at(a);
-        return l && l->kind == Fix::Jump && (l->external || !relocatable_);
-    }
-
-    std::optional<std::string> field(const Insn &i) const {
-        const Link *l = link_at(i.pc);
-        if (!l || (l->kind != Fix::High && l->kind != Fix::Low)) return std::nullopt;
-        if (l->external || !relocatable_) return std::format("static_cast<std::uint32_t>(ld16({}))", pc(i.pc));
-        if (l->kind == Fix::High) return std::format("((B + {}) >> 16)", hex(l->value + 0x8000u));
-        return std::format("(B + {})", hex(i.uimm()));
-    }
-
-    std::string imm(const Insn &i) const {
-        if (const auto e = field(i)) return " + static_cast<std::uint32_t>(static_cast<std::int16_t>(" + *e + "))";
-        return offset(i.simm());
-    }
-
-    std::string address(const Insn &i) const { return "(" + w(i.rs()) + imm(i) + ")"; }
+    std::string address(const Insn &i) const { return "(" + w(i.rs()) + offset(i.simm()) + ")"; }
 
     std::string uimm(const Insn &i) const {
-        if (const auto e = field(i)) return "(static_cast<std::uint64_t>(" + *e + ") & 0xFFFFull)";
         return std::format("{}ull", i.uimm());
     }
 
@@ -149,20 +120,22 @@ private:
     void add_required_entries() {
         for (std::uint32_t a = p_.base; a < p_.end; a += 4) {
             if (!p_.is_code(a)) continue;
+            const auto unit = layout_.unit_of(a);
+            has_code_[unit] = true;
             const Insn i = at(a);
             const Flow fl = flow(i.op);
-            if ((fl == Flow::Branch || fl == Flow::BranchLikely || fl == Flow::Jump || i.op == Jal) && !dynamic_jump(a)) {
+            if (fl == Flow::Branch || fl == Flow::BranchLikely || fl == Flow::Jump || i.op == Jal) {
                 const std::uint32_t t = i.branch_target_of();
-                if (p_.is_code(t) && layout_.unit_of(t) != layout_.unit_of(a)) p_.entries.insert(t);
+                if (p_.is_code(t) && layout_.unit_of(t) != unit) p_.entries.insert(t);
             }
             const std::uint32_t next = a + 4;
-            if (layout_.unit_of(next) != layout_.unit_of(a) && p_.is_code(next)) p_.entries.insert(next);
-            if (has_delay_slot(i.op) && layout_.unit_of(a + 8) != layout_.unit_of(a) && p_.is_code(a + 8))
+            if (layout_.unit_of(next) != unit && p_.is_code(next)) p_.entries.insert(next);
+            if (has_delay_slot(i.op) && layout_.unit_of(a + 8) != unit && p_.is_code(a + 8))
                 p_.entries.insert(a + 8);
             if (has_delay_slot(i.op) && p_.is_code(a + 4) && complex_slot(at(a + 4))) {
                 reach_of(i);
                 for (const std::uint32_t t : reached_)
-                    if (p_.is_code(t) && layout_.unit_of(t) != layout_.unit_of(a)) p_.entries.insert(t);
+                    if (p_.is_code(t) && layout_.unit_of(t) != unit) p_.entries.insert(t);
                 for (const std::uint32_t t : called_)
                     if (p_.is_code(t)) p_.entries.insert(t);
                 for (const std::uint32_t t : resumes_)
@@ -172,10 +145,6 @@ private:
     }
 
     void assign_ids() {
-        ids_.assign(layout_.count(), {});
-        has_code_.assign(layout_.count(), false);
-        for (std::uint32_t a = p_.base; a < p_.end; a += 4)
-            if (p_.is_code(a)) has_code_[layout_.unit_of(a)] = true;
         for (std::uint32_t a : p_.entries) {
             if (!p_.is_code(a)) continue;
             auto &unit = ids_[layout_.unit_of(a)];
@@ -202,7 +171,7 @@ private:
             if (!p_.is_code(a)) continue;
             const Insn i = at(a);
             const Flow fl = flow(i.op);
-            if ((fl == Flow::Branch || fl == Flow::BranchLikely || fl == Flow::Jump) && !dynamic_jump(a)) {
+            if (fl == Flow::Branch || fl == Flow::BranchLikely || fl == Flow::Jump) {
                 const std::uint32_t t = i.branch_target_of();
                 if (in_unit(t) && p_.is_code(t)) labels_.insert(t);
             }
@@ -223,10 +192,9 @@ private:
         for (std::size_t k = 0; k < dense.size(); ++k) out_ << (k % 32 ? " " : "\n    ") << dense[k] << ",";
         out_ << "\n};\n\n";
         out_ << "void " << unit_name(u) << "(Cpu &c, std::uint32_t entry, std::uint32_t depth) {\n";
-        if (relocatable_) out_ << "    [[maybe_unused]] const std::uint32_t B = c.base;\n";
         out_ << "dispatch_entry:\n    switch (entry) {\n";
         for (const auto &[a, id] : ids_[u]) out_ << "    case " << id << "u: goto " << label(a) << ";\n";
-        out_ << "    default: bad_entry(c, " << pc(base_) << "); return;\n    }\n";
+        out_ << "    default: bad_entry(c, " << hex(base_) << "); return;\n    }\n";
 
         pending_ = 0;
         bool falls = false, skip = false;
@@ -246,7 +214,7 @@ private:
                 flush();
                 out_ << label(a) << ":\n";
             }
-            if (options_.probes.count(a)) line(std::format("probe(c, {});", pc(a)));
+            if (options_.probes.count(a)) line(std::format("probe(c, {});", hex(a)));
             const Insn i = at(a);
             const Flow fl = flow(i.op);
             if (fl == Flow::None) {
@@ -261,7 +229,7 @@ private:
                 falls = false;
             } else if (fl == Flow::Stop) {
                 flush();
-                line(std::format("stop(c, {}, \"{}\"); return;", pc(a), name(i.op)));
+                line(std::format("stop(c, {}, \"{}\"); return;", hex(a), name(i.op)));
                 falls = false;
             } else {
                 const Insn ds = p_.is_code(a + 4) ? at(a + 4) : Insn{a + 4, 0, Invalid};
@@ -278,25 +246,19 @@ private:
         }
         if (falls) exit_to(end);
         out_ << "}\n\n}\n";
-        write_if_changed(ps2::os::path(options_.output) / std::format("{}.cpp", unit_name(u)), out_.str());
+        write_generated(ps2::os::path(options_.output) / std::format("{}.cpp", unit_name(u)), out_.str());
     }
 
-    // A labelled delay slot is something the code can be entered at, so the branch in front of it skips it with a goto to the
-    // instruction after it (see write_unit). That instruction needs its label even when the slot only got its label later in the
-    // scan, from a branch further down that goes back to the slot: the first pass over the unit has passed the branch by then.
-    // A label that is new here can be the label of another delay slot, so the pass runs until nothing is added.
+    // Branches skip separately addressable delay slots. Each added label
+    // follows the slot that required it, so one forward scan closes the chain.
     void label_after_slots() {
         const std::uint32_t end = base_ + layout_.size();
-        for (bool added = true; added;) {
-            added = false;
-            for (std::uint32_t a = base_; a < end; a += 4) {
-                if (!p_.is_code(a) || !p_.is_code(a + 4) || !labels_.count(a + 4) || labels_.count(a + 8) || !in_unit(a + 8) || !p_.is_code(a + 8)) continue;
-                const Insn i = at(a);
-                const Flow fl = flow(i.op);
-                if (!has_delay_slot(i.op) || fl == Flow::Jump || fl == Flow::JumpRegister || complex_slot(at(a + 4))) continue;
-                labels_.insert(a + 8);
-                added = true;
-            }
+        for (std::uint32_t a = base_; a < end; a += 4) {
+            if (!p_.is_code(a) || !p_.is_code(a + 4) || !labels_.count(a + 4) || labels_.count(a + 8) || !in_unit(a + 8) || !p_.is_code(a + 8)) continue;
+            const Insn i = at(a);
+            const Flow fl = flow(i.op);
+            if (!has_delay_slot(i.op) || fl == Flow::Jump || fl == Flow::JumpRegister || complex_slot(at(a + 4))) continue;
+            labels_.insert(a + 8);
         }
     }
 
@@ -314,9 +276,9 @@ private:
     void exit_to(std::uint32_t a) {
         flush();
         if (p_.is_code(a)) {
-            line(std::format("{}[[clang::musttail]] return {}(c, {}u, depth);", rebase(), unit_name(layout_.unit_of(a)), id_of(a)));
+            line(std::format("[[clang::musttail]] return {}(c, {}u, depth);", unit_name(layout_.unit_of(a)), id_of(a)));
         } else {
-            line(std::format("c.pc = {}; [[clang::musttail]] return dispatch(c, 0u, depth);", pc(a)));
+            line(std::format("c.pc = {}; [[clang::musttail]] return dispatch(c, 0u, depth);", hex(a)));
         }
     }
 
@@ -327,7 +289,7 @@ private:
 
     std::string unserved(std::uint32_t t) {
         ++unserved_;
-        return std::format("c.pc = {}; [[clang::musttail]] return dispatch(c, 0u, depth);", pc(t));
+        return std::format("c.pc = {}; [[clang::musttail]] return dispatch(c, 0u, depth);", hex(t));
     }
 
     void leave_by_dispatch(std::uint32_t t) {
@@ -336,26 +298,24 @@ private:
     }
 
     std::string jump(std::uint32_t t, std::uint32_t from) {
-        std::string check = t <= from ? std::format("if (c.budget < 0 && preempt(c)) {{ c.pc = {} | kUnwind; return; }} ", pc(t)) : "";
+        std::string check = t <= from ? std::format("if (c.budget < 0 && preempt(c)) {{ c.pc = {} | kUnwind; return; }} ", hex(t)) : "";
         if (in_unit(t) && p_.is_code(t)) {
             if (have_label(t)) return check + "goto " + label(t) + ";";
             return check + unserved(t);
         }
         if (p_.is_code(t))
-            return check + std::format("{}[[clang::musttail]] return {}(c, {}u, depth);", rebase(), unit_name(layout_.unit_of(t)), id_of(t));
-        return std::format("c.pc = {}; [[clang::musttail]] return dispatch(c, 0u, depth);", pc(t));
+            return check + std::format("[[clang::musttail]] return {}(c, {}u, depth);", unit_name(layout_.unit_of(t)), id_of(t));
+        return std::format("c.pc = {}; [[clang::musttail]] return dispatch(c, 0u, depth);", hex(t));
     }
 
     std::string call_to(std::uint32_t t, std::uint32_t ret) {
         std::string invoke;
         if (p_.is_code(t))
-            invoke = relocatable_ ? std::format("if (depth < kMaxDepth) {{ c.base = B; {}(c, {}u, depth + 1u); }} else {{ c.pc = {}; return; }}",
-                                                unit_name(layout_.unit_of(t)), id_of(t), pc(t))
-                                  : std::format("if (depth < kMaxDepth) {}(c, {}u, depth + 1u); else {{ c.pc = {}; return; }}",
-                                                unit_name(layout_.unit_of(t)), id_of(t), pc(t));
+            invoke = std::format("if (depth < kMaxDepth) {}(c, {}u, depth + 1u); else {{ c.pc = {}; return; }}",
+                                 unit_name(layout_.unit_of(t)), id_of(t), hex(t));
         else
-            invoke = std::format("call(c, {}, depth + 1u);", pc(t));
-        return invoke + std::format(" if (c.pc != {}) [[unlikely]] return;", pc(ret));
+            invoke = std::format("call(c, {}, depth + 1u);", hex(t));
+        return invoke + std::format(" if (c.pc != {}) [[unlikely]] return;", hex(ret));
     }
 
     std::string condition(const Insn &i) {
@@ -377,7 +337,7 @@ private:
     }
 
     std::string delay(const Insn &ds) {
-        if (ds.op == Invalid) return std::format("stop(c, {}, \"unsupported delay slot\"); return;", pc(ds.pc));
+        if (ds.op == Invalid) return std::format("stop(c, {}, \"unsupported delay slot\"); return;", hex(ds.pc));
         std::string text;
         capture_ = &text;
         simple(ds);
@@ -399,7 +359,7 @@ private:
         bool known() const { return kind == Jump || kind == Call; }
     };
 
-    std::string where(const Next &n) const { return n.known() ? pc(n.pc) : n.var; }
+    std::string where(const Next &n) const { return n.known() ? hex(n.pc) : n.var; }
 
     // Collects the addresses slot_flow() reaches from a branch with a complex slot: labels and entries to provide.
     void reach_of(const Insn &branch) {
@@ -431,10 +391,10 @@ private:
             break;
         case Next::Indirect:
             line(std::format("c.pc = {0}; if ({0} - {1} < {2}u) {{ entry = {3}[({0} - {1}) >> 2]; if (entry) goto dispatch_entry; }} [[clang::musttail]] return dispatch(c, 0u, depth);",
-                             n.var, pc(base_), layout_.size(), table_name(layout_.unit_of(base_))));
+                             n.var, hex(base_), layout_.size(), table_name(layout_.unit_of(base_))));
             break;
         case Next::IndirectCall:
-            line(std::format("c.pc = {0}; call(c, {0}, depth + 1u); if (c.pc != {1}) [[unlikely]] return;", n.var, pc(n.ret)));
+            line(std::format("c.pc = {0}; call(c, {0}, depth + 1u); if (c.pc != {1}) [[unlikely]] return;", n.var, hex(n.ret)));
             line(jump(n.ret, from));
             break;
         }
@@ -448,9 +408,9 @@ private:
     // as if each one replaced the earlier target and took the instruction after it in memory as its delay slot.
     // A syscall in a delay slot resumes at the destination of the branch.
     void slot_flow(std::uint32_t p, const Next &next, unsigned depth) {
-        const std::string unsupported = std::format("stop(c, {}, \"unsupported delay slot\"); return;", pc(p));
+        const std::string unsupported = std::format("stop(c, {}, \"unsupported delay slot\"); return;", hex(p));
         const Insn x = fetch(p);
-        if (x.op == Invalid || depth > kMaxNesting || dynamic_jump(p)) {
+        if (x.op == Invalid || depth > kMaxNesting) {
             line(unsupported);
             return;
         }
@@ -460,7 +420,7 @@ private:
             } else if (collecting_) {
                 if (next.known()) resumes_.insert(next.pc);
             } else {
-                line(std::format("c.pc = {0}; syscall(c, {1}); if (c.pc != {0}) return;", where(next), pc(p)));
+                line(std::format("c.pc = {0}; syscall(c, {1}); if (c.pc != {0}) return;", where(next), hex(p)));
             }
             transfer(next, p);
             return;
@@ -468,7 +428,7 @@ private:
 
         const std::uint32_t ret = p + 8, target = x.branch_target_of();
         const std::string go = std::format("go{}", depth), dst = std::format("dst{}", depth);
-        const std::string link = std::format("c.r[31].sd[0] = static_cast<std::int32_t>({});", pc(ret));
+        const std::string link = std::format("c.r[31].sd[0] = static_cast<std::int32_t>({});", hex(ret));
         const bool likely = flow(x.op) == Flow::BranchLikely || x.op == Bltzall || x.op == Bgezall;
         std::string cond, head;
         Next to{Next::Jump, target, 0, {}};
@@ -485,7 +445,7 @@ private:
             break;
         case Jalr:
             head = std::format("const std::uint32_t {} = {};", dst, w(x.rs()));
-            if (x.rd()) head += std::format(" c.r[{}].sd[0] = static_cast<std::int32_t>({});", x.rd(), pc(ret));
+            if (x.rd()) head += std::format(" c.r[{}].sd[0] = static_cast<std::int32_t>({});", x.rd(), hex(ret));
             to = Next{Next::IndirectCall, 0, ret, dst};
             break;
         case Bltzal: case Bgezal: case Bltzall: case Bgezall:
@@ -559,16 +519,8 @@ private:
             return;
         }
         const std::string slot = delay(ds);
-        const std::string link = std::format("c.r[31].sd[0] = static_cast<std::int32_t>({});", pc(ret));
+        const std::string link = std::format("c.r[31].sd[0] = static_cast<std::int32_t>({});", hex(ret));
         const std::uint32_t t = i.branch_target_of();
-        if (dynamic_jump(a)) {
-            const std::string target = std::format("const std::uint32_t t = (({} + 4u) & 0xF0000000u) | ((ld32({}) & 0x03FFFFFFu) << 2);", pc(a), pc(a));
-            if (i.op == Jal)
-                line(std::format("{{ {} {} {} call(c, t, depth + 1u); if (c.pc != {}) [[unlikely]] return; }}", target, link, slot, pc(ret)));
-            else
-                line(std::format("{{ {} {} c.pc = t; [[clang::musttail]] return dispatch(c, 0u, depth); }}", target, slot));
-            return;
-        }
         switch (i.op) {
         case Jal:
             line(std::format("{{ {} {} {} }}", link, slot, call_to(t, ret)));
@@ -597,13 +549,13 @@ private:
                 line(std::format("{{ const std::uint32_t t = {}; {} c.pc = t; return; }}", w(31), slot));
             } else {
                 line(std::format("{{ const std::uint32_t t = {}; {} c.pc = t; if (t - {} < {}u) {{ entry = {}[(t - {}) >> 2]; if (entry) goto dispatch_entry; }} [[clang::musttail]] return dispatch(c, 0u, depth); }}",
-                                 w(i.rs()), slot, pc(base_), layout_.size(), table_name(layout_.unit_of(base_)), pc(base_)));
+                                 w(i.rs()), slot, hex(base_), layout_.size(), table_name(layout_.unit_of(base_)), hex(base_)));
             }
             break;
         case Flow::CallRegister: {
-            const std::string set = i.rd() ? std::format("c.r[{}].sd[0] = static_cast<std::int32_t>({});", i.rd(), pc(ret)) : "";
+            const std::string set = i.rd() ? std::format("c.r[{}].sd[0] = static_cast<std::int32_t>({});", i.rd(), hex(ret)) : "";
             line(std::format("{{ const std::uint32_t t = {}; {} {} c.pc = t; call(c, t, depth + 1u); if (c.pc != {}) [[unlikely]] return; }}",
-                             w(i.rs()), set, slot, pc(ret)));
+                             w(i.rs()), set, slot, hex(ret)));
             break;
         }
         default:
@@ -619,12 +571,12 @@ private:
         if (r) line(std::format("set32(c.r[{}], {});", r, value));
     }
 
-    void mmi3(const char *op, const Insn &i) {
-        if (i.rd()) line(std::format("mmi::{}({}, {}, {});", op, reg(i.rd()), reg(i.rs()), reg(i.rt())));
+    void mmi3(const Insn &i) {
+        if (i.rd()) line(std::format("mmi::{}({}, {}, {});", helper_name(i.op), reg(i.rd()), reg(i.rs()), reg(i.rt())));
     }
 
-    void mmi2(const char *op, const Insn &i) {
-        if (i.rd()) line(std::format("mmi::{}({}, {});", op, reg(i.rd()), reg(i.rt())));
+    void mmi2(const Insn &i) {
+        if (i.rd()) line(std::format("mmi::{}({}, {});", helper_name(i.op), reg(i.rd()), reg(i.rt())));
     }
 
     std::string dest_reg(const Insn &i) { return i.rd() ? reg(i.rd()) : "scratch"; }
@@ -635,7 +587,7 @@ private:
     // and at a probe. Only write_unit asks, for an instruction it writes in its place: a delay
     // slot keeps its flags, the branch it belongs to comes between it and whatever follows.
     bool vu0_flags_unseen(const Insn &i) {
-        if (vu0_old_ || vu0_flag_effect(i) != Vu0Flags::Sets) return false;
+        if (vu0_flag_effect(i) != Vu0Flags::Sets) return false;
         return vu0_flags_dead(i.pc, [&](std::uint32_t a, Insn &next) {
             if (!in_unit(a) || !p_.is_code(a) || labels_.count(a) || options_.probes.count(a)) return false;
             next = at(a);
@@ -644,38 +596,64 @@ private:
     }
 
     // The name of a helper of the first vector unit (runtime/include/ps2/vu.hpp). The four-lane forms end in 4; the ones
-    // that set flags take whether the flags are wanted as a template argument. PS2_VU0_HELPERS=old in the environment
-    // writes the calls of the one-lane helpers as before (to compare the two, or to rule the new ones out).
-    std::string vu_name(const char *op, bool sets_flags = true) const {
-        if (vu0_old_) return op;
-        const std::string_view o = op;
-        const std::string name = o == "mr32" ? "mr32_4" : std::string(o) + "4";
+    // that set flags take whether the flags are wanted as a template argument.
+    std::string vu_name(std::string_view op, bool sets_flags = true) const {
+        const std::string name = op == "mr32" ? "mr32_4" : std::string(op) + "4";
         return sets_flags ? name + (flags_dead_ ? "<0>" : "<1>") : name;
     }
-    static bool vu_sets_flags(const char *op) {
-        const std::string_view o = op;
-        return !o.starts_with("max") && !o.starts_with("mini");
-    }
 
-    void vec(const char *op, const Insn &i) {
-        line(std::format("vu::{}(c.vu0, {}u, {}u, {}u, {}u);", vu_name(op, vu_sets_flags(op)), i.dest(), i.fd(), i.fs(), i.ft()));
-    }
+    void vector_arithmetic(const Insn &i, const ps2::vu::UpperInstruction &insn) {
+        using enum ps2::vu::UpperOp;
+        using enum ps2::vu::UpperSource;
+        const auto [op, source] = insn.opcode;
+        std::string helper;
+        switch (op) {
+        case Add: helper = "add"; break;
+        case Sub: helper = "sub"; break;
+        case Mul: helper = "mul"; break;
+        case Madd: helper = "madd"; break;
+        case Msub: helper = "msub"; break;
+        case Max: helper = "max"; break;
+        case Min: helper = "mini"; break;
+        case Opmula:
+            line(std::format("vu::{}(c.vu0, {}u, {}u);", vu_name("opmula"), i.fs(), i.ft()));
+            return;
+        case Opmsub:
+            line(std::format("vu::{}(c.vu0, {}u, {}u, {}u);", vu_name("opmsub"), i.fd(), i.fs(), i.ft()));
+            return;
+        case Itof: case Ftoi:
+            line(std::format("vu::{}(c.vu0, {}u, {}u, {}u, {});", op == Itof ? "itof" : "ftoi4",
+                             insn.mask, insn.target, i.fs(), insn.fraction));
+            return;
+        case Abs:
+            line(std::format("vu::abs4(c.vu0, {}u, {}u, {}u);", insn.mask, insn.target, i.fs()));
+            return;
+        case Clip:
+            line(std::format("vu::clip(c.vu0, {}u, {}u);", i.fs(), i.ft()));
+            return;
+        case Nop: return;
+        }
 
-    void vecbc(const char *op, const Insn &i, const std::string &t) {
-        line(std::format("vu::{}(c.vu0, {}u, {}u, {}u, {});", vu_name(op, vu_sets_flags(op)), i.dest(), i.fd(), i.fs(), t));
+        const bool accumulator = insn.target == ps2::vu::kAcc;
+        if (accumulator) helper += 'a';
+        if (source != Vec) helper += "bc";
+        std::string operand;
+        switch (source) {
+        case Vec: operand = std::format("{}u", i.ft()); break;
+        case Bc: operand = std::format("{}.w[{}]", vf(i.ft()), i.bc()); break;
+        case I: operand = "c.vu0.i"; break;
+        case Q: operand = "c.vu0.q"; break;
+        }
+        const auto dst = accumulator ? std::string{} : std::format("{}u, ", insn.target);
+        line(std::format("vu::{}(c.vu0, {}u, {}{}u, {});", vu_name(helper, insn.flags), insn.mask, dst, i.fs(), operand));
     }
-
-    void vacc(const char *op, const Insn &i) {
-        line(std::format("vu::{}(c.vu0, {}u, {}u, {}u);", vu_name(op), i.dest(), i.fs(), i.ft()));
-    }
-
-    void vaccbc(const char *op, const Insn &i, const std::string &t) {
-        line(std::format("vu::{}(c.vu0, {}u, {}u, {});", vu_name(op), i.dest(), i.fs(), t));
-    }
-
-    std::string bcv(const Insn &i) { return std::format("{}.w[{}]", vf(i.ft()), i.bc()); }
 
     void simple(const Insn &i) {
+        const auto upper = ps2::vu::macro_instruction(i.word);
+        if (upper.opcode.op != ps2::vu::UpperOp::Nop) {
+            vector_arithmetic(i, upper);
+            return;
+        }
         const std::uint32_t rs = i.rs(), rt = i.rt(), rd = i.rd(), sa = i.sa();
         const std::uint32_t fsf = (i.word >> 21) & 3u, ftf = (i.word >> 23) & 3u;
         switch (i.op) {
@@ -689,9 +667,9 @@ private:
         case Movn: if (rd) line(std::format("if ({} != 0) c.r[{}].d[0] = {};", d(rt), rd, d(rs))); break;
         case Syscall:
             flush();
-            line(std::format("c.pc = {}; syscall(c, {}); if (c.pc != {}) return;", pc(i.pc + 4), pc(i.pc), pc(i.pc + 4)));
+            line(std::format("c.pc = {}; syscall(c, {}); if (c.pc != {}) return;", hex(i.pc + 4), hex(i.pc), hex(i.pc + 4)));
             break;
-        case Break: line(std::format("breakpoint(c, {});", pc(i.pc))); break;
+        case Break: line(std::format("breakpoint(c, {});", hex(i.pc))); break;
         case Sync: case Cache: case Pref: break;
         case Mfhi: set_d(rd, "c.hi.d[0]"); break;
         case Mflo: set_d(rd, "c.lo.d[0]"); break;
@@ -730,25 +708,25 @@ private:
         case Sltu: set_d(rd, std::format("{} < {} ? 1ull : 0ull", d(rs), d(rt))); break;
         case Dadd: case Daddu: set_d(rd, d(rs) + " + " + d(rt)); break;
         case Dsub: case Dsubu: set_d(rd, d(rs) + " - " + d(rt)); break;
-        case Tge: line(std::format("if ({} >= {}) trap(c, {});", sd(rs), sd(rt), pc(i.pc))); break;
-        case Tgeu: line(std::format("if ({} >= {}) trap(c, {});", d(rs), d(rt), pc(i.pc))); break;
-        case Tlt: line(std::format("if ({} < {}) trap(c, {});", sd(rs), sd(rt), pc(i.pc))); break;
-        case Tltu: line(std::format("if ({} < {}) trap(c, {});", d(rs), d(rt), pc(i.pc))); break;
-        case Teq: line(std::format("if ({} == {}) trap(c, {});", d(rs), d(rt), pc(i.pc))); break;
-        case Tne: line(std::format("if ({} != {}) trap(c, {});", d(rs), d(rt), pc(i.pc))); break;
-        case Tgei: line(std::format("if ({} >= {}ll) trap(c, {});", sd(rs), i.simm(), pc(i.pc))); break;
-        case Tgeiu: line(std::format("if ({} >= static_cast<std::uint64_t>({}ll)) trap(c, {});", d(rs), i.simm(), pc(i.pc))); break;
-        case Tlti: line(std::format("if ({} < {}ll) trap(c, {});", sd(rs), i.simm(), pc(i.pc))); break;
-        case Tltiu: line(std::format("if ({} < static_cast<std::uint64_t>({}ll)) trap(c, {});", d(rs), i.simm(), pc(i.pc))); break;
-        case Teqi: line(std::format("if ({} == {}ll) trap(c, {});", sd(rs), i.simm(), pc(i.pc))); break;
-        case Tnei: line(std::format("if ({} != {}ll) trap(c, {});", sd(rs), i.simm(), pc(i.pc))); break;
+        case Tge: line(std::format("if ({} >= {}) trap(c, {});", sd(rs), sd(rt), hex(i.pc))); break;
+        case Tgeu: line(std::format("if ({} >= {}) trap(c, {});", d(rs), d(rt), hex(i.pc))); break;
+        case Tlt: line(std::format("if ({} < {}) trap(c, {});", sd(rs), sd(rt), hex(i.pc))); break;
+        case Tltu: line(std::format("if ({} < {}) trap(c, {});", d(rs), d(rt), hex(i.pc))); break;
+        case Teq: line(std::format("if ({} == {}) trap(c, {});", d(rs), d(rt), hex(i.pc))); break;
+        case Tne: line(std::format("if ({} != {}) trap(c, {});", d(rs), d(rt), hex(i.pc))); break;
+        case Tgei: line(std::format("if ({} >= {}ll) trap(c, {});", sd(rs), i.simm(), hex(i.pc))); break;
+        case Tgeiu: line(std::format("if ({} >= static_cast<std::uint64_t>({}ll)) trap(c, {});", d(rs), i.simm(), hex(i.pc))); break;
+        case Tlti: line(std::format("if ({} < {}ll) trap(c, {});", sd(rs), i.simm(), hex(i.pc))); break;
+        case Tltiu: line(std::format("if ({} < static_cast<std::uint64_t>({}ll)) trap(c, {});", d(rs), i.simm(), hex(i.pc))); break;
+        case Teqi: line(std::format("if ({} == {}ll) trap(c, {});", sd(rs), i.simm(), hex(i.pc))); break;
+        case Tnei: line(std::format("if ({} != {}ll) trap(c, {});", sd(rs), i.simm(), hex(i.pc))); break;
         case Dsll: set_d(rd, std::format("{} << {}", d(rt), sa)); break;
         case Dsrl: set_d(rd, std::format("{} >> {}", d(rt), sa)); break;
         case Dsra: set_d(rd, std::format("static_cast<std::uint64_t>({} >> {})", sd(rt), sa)); break;
         case Dsll32: set_d(rd, std::format("{} << {}", d(rt), sa + 32)); break;
         case Dsrl32: set_d(rd, std::format("{} >> {}", d(rt), sa + 32)); break;
         case Dsra32: set_d(rd, std::format("static_cast<std::uint64_t>({} >> {})", sd(rt), sa + 32)); break;
-        case Addi: case Addiu: set_w(rt, w(rs) + imm(i)); break;
+        case Addi: case Addiu: set_w(rt, w(rs) + offset(i.simm())); break;
         case Slti: set_d(rt, std::format("{} < {}ll ? 1ull : 0ull", sd(rs), i.simm())); break;
         case Sltiu: set_d(rt, std::format("{} < static_cast<std::uint64_t>({}ll) ? 1ull : 0ull", d(rs), i.simm())); break;
         case Andi: set_d(rt, std::format("{} & {}", d(rs), uimm(i))); break;
@@ -756,21 +734,17 @@ private:
         case Xori: set_d(rt, std::format("{} ^ {}", d(rs), uimm(i))); break;
         case Lui:
             if (!rt) break;
-            if (const auto e = field(i)) line(std::format("c.r[{}].sd[0] = static_cast<std::int32_t>({} << 16);", rt, *e));
-            else line(std::format("c.r[{}].sd[0] = static_cast<std::int32_t>({});", rt, hex(i.uimm() << 16)));
+            line(std::format("c.r[{}].sd[0] = static_cast<std::int32_t>({});", rt, hex(i.uimm() << 16)));
             break;
         case Daddi: case Daddiu:
-            if (const auto e = field(i)) set_d(rt, std::format("{} + static_cast<std::uint64_t>(static_cast<std::int64_t>(static_cast<std::int16_t>({})))", d(rs), *e));
-            else set_d(rt, std::format("{} + static_cast<std::uint64_t>({}ll)", d(rs), i.simm()));
+            set_d(rt, std::format("{} + static_cast<std::uint64_t>({}ll)", d(rs), i.simm()));
             break;
-        case Ldl: if (rt) line(std::format("ldl({}, {});", reg(rt), address(i))); break;
-        case Ldr: if (rt) line(std::format("ldr({}, {});", reg(rt), address(i))); break;
-        case Lwl: if (rt) line(std::format("lwl({}, {});", reg(rt), address(i))); break;
-        case Lwr: if (rt) line(std::format("lwr({}, {});", reg(rt), address(i))); break;
-        case Sdl: line(std::format("sdl({}, {});", reg(rt), address(i))); break;
-        case Sdr: line(std::format("sdr({}, {});", reg(rt), address(i))); break;
-        case Swl: line(std::format("swl({}, {});", reg(rt), address(i))); break;
-        case Swr: line(std::format("swr({}, {});", reg(rt), address(i))); break;
+        case Ldl: case Ldr: case Lwl: case Lwr:
+            if (rt) line(std::format("{}({}, {});", helper_name(i.op), reg(rt), address(i)));
+            break;
+        case Sdl: case Sdr: case Swl: case Swr:
+            line(std::format("{}({}, {});", helper_name(i.op), reg(rt), address(i)));
+            break;
         case Lq:
             if (rt) line(std::format("ld128({} & ~15u, {});", address(i), reg(rt)));
             else line(std::format("{{ Reg128 scratch; ld128({} & ~15u, scratch); }}", address(i)));
@@ -798,92 +772,49 @@ private:
         case Plzcw: if (rd) line(std::format("mmi::plzcw({}, {});", reg(rd), reg(rs))); break;
         case Pmfhl: if (rd) line(std::format("mmi::pmfhl(c, {}, {}u);", reg(rd), sa)); break;
         case Pmthl: line(std::format("mmi::pmthl(c, {});", reg(rs))); break;
-        case Psllh: if (rd) line(std::format("mmi::psllh({}, {}, {}u);", reg(rd), reg(rt), sa)); break;
-        case Psrlh: if (rd) line(std::format("mmi::psrlh({}, {}, {}u);", reg(rd), reg(rt), sa)); break;
-        case Psrah: if (rd) line(std::format("mmi::psrah({}, {}, {}u);", reg(rd), reg(rt), sa)); break;
-        case Psllw: if (rd) line(std::format("mmi::psllw({}, {}, {}u);", reg(rd), reg(rt), sa)); break;
-        case Psrlw: if (rd) line(std::format("mmi::psrlw({}, {}, {}u);", reg(rd), reg(rt), sa)); break;
-        case Psraw: if (rd) line(std::format("mmi::psraw({}, {}, {}u);", reg(rd), reg(rt), sa)); break;
-        case Paddw: mmi3("paddw", i); break;
-        case Psubw: mmi3("psubw", i); break;
-        case Pcgtw: mmi3("pcgtw", i); break;
-        case Pmaxw: mmi3("pmaxw", i); break;
-        case Paddh: mmi3("paddh", i); break;
-        case Psubh: mmi3("psubh", i); break;
-        case Pcgth: mmi3("pcgth", i); break;
-        case Pmaxh: mmi3("pmaxh", i); break;
-        case Paddb: mmi3("paddb", i); break;
-        case Psubb: mmi3("psubb", i); break;
-        case Pcgtb: mmi3("pcgtb", i); break;
-        case Paddsw: mmi3("paddsw", i); break;
-        case Psubsw: mmi3("psubsw", i); break;
-        case Pextlw: mmi3("pextlw", i); break;
-        case Ppacw: mmi3("ppacw", i); break;
-        case Paddsh: mmi3("paddsh", i); break;
-        case Psubsh: mmi3("psubsh", i); break;
-        case Pextlh: mmi3("pextlh", i); break;
-        case Ppach: mmi3("ppach", i); break;
-        case Paddsb: mmi3("paddsb", i); break;
-        case Psubsb: mmi3("psubsb", i); break;
-        case Pextlb: mmi3("pextlb", i); break;
-        case Ppacb: mmi3("ppacb", i); break;
-        case Pext5: mmi2("pext5", i); break;
-        case Ppac5: mmi2("ppac5", i); break;
-        case Pabsw: mmi2("pabsw", i); break;
-        case Pceqw: mmi3("pceqw", i); break;
-        case Pminw: mmi3("pminw", i); break;
-        case Padsbh: mmi3("padsbh", i); break;
-        case Pabsh: mmi2("pabsh", i); break;
-        case Pceqh: mmi3("pceqh", i); break;
-        case Pminh: mmi3("pminh", i); break;
-        case Pceqb: mmi3("pceqb", i); break;
-        case Padduw: mmi3("padduw", i); break;
-        case Psubuw: mmi3("psubuw", i); break;
-        case Pextuw: mmi3("pextuw", i); break;
-        case Padduh: mmi3("padduh", i); break;
-        case Psubuh: mmi3("psubuh", i); break;
-        case Pextuh: mmi3("pextuh", i); break;
-        case Paddub: mmi3("paddub", i); break;
-        case Psubub: mmi3("psubub", i); break;
-        case Pextub: mmi3("pextub", i); break;
+        case Psllh: case Psrlh: case Psrah: case Psllw: case Psrlw: case Psraw:
+            if (rd) line(std::format("mmi::{}({}, {}, {}u);", helper_name(i.op), reg(rd), reg(rt), sa));
+            break;
+        case Paddw: case Psubw: case Pcgtw: case Pmaxw:
+        case Paddh: case Psubh: case Pcgth: case Pmaxh:
+        case Paddb: case Psubb: case Pcgtb:
+        case Paddsw: case Psubsw: case Pextlw: case Ppacw:
+        case Paddsh: case Psubsh: case Pextlh: case Ppach:
+        case Paddsb: case Psubsb: case Pextlb: case Ppacb:
+        case Pceqw: case Pminw: case Padsbh: case Pceqh: case Pminh: case Pceqb:
+        case Padduw: case Psubuw: case Pextuw:
+        case Padduh: case Psubuh: case Pextuh:
+        case Paddub: case Psubub: case Pextub:
+        case Psllvw: case Psrlvw: case Psravw:
+        case Pinth: case Pinteh: case Pcpyld: case Pcpyud:
+        case Pand: case Pxor: case Por: case Pnor:
+            mmi3(i);
+            break;
+        case Pext5: case Ppac5: case Pabsw: case Pabsh:
+        case Pexeh: case Prevh: case Pexew: case Prot3w:
+        case Pexch: case Pcpyh: case Pexcw:
+            mmi2(i);
+            break;
         case Qfsrv: if (rd) line(std::format("mmi::qfsrv({}, {}, {}, c.sa);", reg(rd), reg(rs), reg(rt))); break;
-        case Psllvw: mmi3("psllvw", i); break;
-        case Psrlvw: mmi3("psrlvw", i); break;
-        case Psravw: mmi3("psravw", i); break;
         case Pmaddw: case Pmsubw:
             line(std::format("{{ Reg128 scratch; mmi::pmaddw(c, {}, {}, {}, {}); }}", dest_reg(i), reg(rs), reg(rt), i.op == Pmsubw ? "true" : "false"));
             break;
-        case Pmadduw: line(std::format("{{ Reg128 scratch; mmi::pmadduw(c, {}, {}, {}); }}", dest_reg(i), reg(rs), reg(rt))); break;
-        case Pmultw: line(std::format("{{ Reg128 scratch; mmi::pmultw(c, {}, {}, {}); }}", dest_reg(i), reg(rs), reg(rt))); break;
-        case Pmultuw: line(std::format("{{ Reg128 scratch; mmi::pmultuw(c, {}, {}, {}); }}", dest_reg(i), reg(rs), reg(rt))); break;
+        case Pmadduw: case Pmultw: case Pmultuw:
+            line(std::format("{{ Reg128 scratch; mmi::{}(c, {}, {}, {}); }}", helper_name(i.op), dest_reg(i), reg(rs), reg(rt)));
+            break;
         case Pmulth: case Pmaddh: case Pmsubh:
             line(std::format("{{ Reg128 scratch; mmi::pmulth(c, {}, {}, {}, {}); }}", dest_reg(i), reg(rs), reg(rt), i.op == Pmulth ? 0 : i.op == Pmaddh ? 1 : 2));
             break;
         case Phmadh: case Phmsbh:
             line(std::format("{{ Reg128 scratch; mmi::phmadh(c, {}, {}, {}, {}); }}", dest_reg(i), reg(rs), reg(rt), i.op == Phmsbh ? "true" : "false"));
             break;
-        case Pdivw: line(std::format("mmi::pdivw(c, {}, {});", reg(rs), reg(rt))); break;
-        case Pdivuw: line(std::format("mmi::pdivuw(c, {}, {});", reg(rs), reg(rt))); break;
-        case Pdivbw: line(std::format("mmi::pdivbw(c, {}, {});", reg(rs), reg(rt))); break;
+        case Pdivw: case Pdivuw: case Pdivbw:
+            line(std::format("mmi::{}(c, {}, {});", helper_name(i.op), reg(rs), reg(rt)));
+            break;
         case Pmfhi: if (rd) line(std::format("{} = c.hi;", reg(rd))); break;
         case Pmflo: if (rd) line(std::format("{} = c.lo;", reg(rd))); break;
         case Pmthi: line(std::format("c.hi = {};", reg(rs))); break;
         case Pmtlo: line(std::format("c.lo = {};", reg(rs))); break;
-        case Pinth: mmi3("pinth", i); break;
-        case Pinteh: mmi3("pinteh", i); break;
-        case Pcpyld: mmi3("pcpyld", i); break;
-        case Pcpyud: mmi3("pcpyud", i); break;
-        case Pand: mmi3("pand", i); break;
-        case Pxor: mmi3("pxor", i); break;
-        case Por: mmi3("por", i); break;
-        case Pnor: mmi3("pnor", i); break;
-        case Pexeh: mmi2("pexeh", i); break;
-        case Prevh: mmi2("prevh", i); break;
-        case Pexew: mmi2("pexew", i); break;
-        case Prot3w: mmi2("prot3w", i); break;
-        case Pexch: mmi2("pexch", i); break;
-        case Pcpyh: mmi2("pcpyh", i); break;
-        case Pexcw: mmi2("pexcw", i); break;
 
         case Mfc0:
             if (rd == 25) flush();
@@ -896,7 +827,7 @@ private:
         case Ei: line("set_interrupts(c, true);"); break;
         case Di: line("set_interrupts(c, false);"); break;
         case Tlbr: case Tlbwi: case Tlbwr: case Tlbp:
-            line(std::format("stop(c, {}, \"{}\");", pc(i.pc), name(i.op)));
+            line(std::format("stop(c, {}, \"{}\");", hex(i.pc), name(i.op)));
             break;
 
         case Mfc1: set_w(rt, f(i.fs())); break;
@@ -944,33 +875,6 @@ private:
             if (i.fs() < 16) line(std::format("vu::set_vi(c.vu0, {}u, {});", i.fs(), w(rt)));
             else line(std::format("ctc2(c, {}u, {});", i.fs(), w(rt)));
             break;
-        case Vaddbc: vecbc("addbc", i, bcv(i)); break;
-        case Vsubbc: vecbc("subbc", i, bcv(i)); break;
-        case Vmaddbc: vecbc("maddbc", i, bcv(i)); break;
-        case Vmsubbc: vecbc("msubbc", i, bcv(i)); break;
-        case Vmaxbc: vecbc("maxbc", i, bcv(i)); break;
-        case Vminibc: vecbc("minibc", i, bcv(i)); break;
-        case Vmulbc: vecbc("mulbc", i, bcv(i)); break;
-        case Vmulq: vecbc("mulbc", i, "c.vu0.q"); break;
-        case Vmaxi: vecbc("maxbc", i, "c.vu0.i"); break;
-        case Vmuli: vecbc("mulbc", i, "c.vu0.i"); break;
-        case Vminii: vecbc("minibc", i, "c.vu0.i"); break;
-        case Vaddq: vecbc("addbc", i, "c.vu0.q"); break;
-        case Vmaddq: vecbc("maddbc", i, "c.vu0.q"); break;
-        case Vaddi: vecbc("addbc", i, "c.vu0.i"); break;
-        case Vmaddi: vecbc("maddbc", i, "c.vu0.i"); break;
-        case Vsubq: vecbc("subbc", i, "c.vu0.q"); break;
-        case Vmsubq: vecbc("msubbc", i, "c.vu0.q"); break;
-        case Vsubi: vecbc("subbc", i, "c.vu0.i"); break;
-        case Vmsubi: vecbc("msubbc", i, "c.vu0.i"); break;
-        case Vadd: vec("add", i); break;
-        case Vmadd: vec("madd", i); break;
-        case Vmul: vec("mul", i); break;
-        case Vmax: vec("max", i); break;
-        case Vsub: vec("sub", i); break;
-        case Vmsub: vec("msub", i); break;
-        case Vmini: vec("mini", i); break;
-        case Vopmsub: line(std::format("vu::{}(c.vu0, {}u, {}u, {}u);", vu_name("opmsub"), i.fd(), i.fs(), i.ft())); break;
         case Viadd: line(std::format("vu::set_vi(c.vu0, {}u, {} + {});", i.fd(), vi(i.fs()), vi(i.ft()))); break;
         case Visub: line(std::format("vu::set_vi(c.vu0, {}u, {} - {});", i.fd(), vi(i.fs()), vi(i.ft()))); break;
         case Viaddi: line(std::format("vu::set_vi(c.vu0, {}u, {} + {});", i.ft(), vi(i.fs()), i.imm5())); break;
@@ -978,41 +882,8 @@ private:
         case Vior: line(std::format("vu::set_vi(c.vu0, {}u, {} | {});", i.fd(), vi(i.fs()), vi(i.ft()))); break;
         case Vcallms: line(std::format("vcallms(c, {}u);", i.imm15() * 8u)); break;
         case Vcallmsr: line("vcallms(c, c.vu0.cmsar0 * 8u);"); break;
-        case Vaddabc: vaccbc("addabc", i, bcv(i)); break;
-        case Vsubabc: vaccbc("subabc", i, bcv(i)); break;
-        case Vmaddabc: vaccbc("maddabc", i, bcv(i)); break;
-        case Vmsubabc: vaccbc("msubabc", i, bcv(i)); break;
-        case Vmulabc: vaccbc("mulabc", i, bcv(i)); break;
-        case Vmulaq: vaccbc("mulabc", i, "c.vu0.q"); break;
-        case Vmulai: vaccbc("mulabc", i, "c.vu0.i"); break;
-        case Vaddaq: vaccbc("addabc", i, "c.vu0.q"); break;
-        case Vmaddaq: vaccbc("maddabc", i, "c.vu0.q"); break;
-        case Vaddai: vaccbc("addabc", i, "c.vu0.i"); break;
-        case Vmaddai: vaccbc("maddabc", i, "c.vu0.i"); break;
-        case Vsubaq: vaccbc("subabc", i, "c.vu0.q"); break;
-        case Vmsubaq: vaccbc("msubabc", i, "c.vu0.q"); break;
-        case Vsubai: vaccbc("subabc", i, "c.vu0.i"); break;
-        case Vmsubai: vaccbc("msubabc", i, "c.vu0.i"); break;
-        case Vadda: vacc("adda", i); break;
-        case Vmadda: vacc("madda", i); break;
-        case Vmula: vacc("mula", i); break;
-        case Vsuba: vacc("suba", i); break;
-        case Vmsuba: vacc("msuba", i); break;
-        case Vopmula: line(std::format("vu::{}(c.vu0, {}u, {}u);", vu_name("opmula"), i.fs(), i.ft())); break;
-        case Vitof0: case Vitof4: case Vitof12: case Vitof15: {
-            const int frac = i.op == Vitof0 ? 0 : i.op == Vitof4 ? 4 : i.op == Vitof12 ? 12 : 15;
-            line(std::format("vu::itof(c.vu0, {}u, {}u, {}u, {});", i.dest(), i.ft(), i.fs(), frac));
-            break;
-        }
-        case Vftoi0: case Vftoi4: case Vftoi12: case Vftoi15: {
-            const int frac = i.op == Vftoi0 ? 0 : i.op == Vftoi4 ? 4 : i.op == Vftoi12 ? 12 : 15;
-            line(std::format("vu::{}(c.vu0, {}u, {}u, {}u, {});", vu0_old_ ? "ftoi" : "ftoi4", i.dest(), i.ft(), i.fs(), frac));
-            break;
-        }
-        case Vabs: line(std::format("vu::{}(c.vu0, {}u, {}u, {}u);", vu_name("abs", false), i.dest(), i.ft(), i.fs())); break;
         case Vmove: line(std::format("vu::{}(c.vu0, {}u, {}u, {}u);", vu_name("move", false), i.dest(), i.ft(), i.fs())); break;
         case Vmr32: line(std::format("vu::{}(c.vu0, {}u, {}u, {}u);", vu_name("mr32", false), i.dest(), i.ft(), i.fs())); break;
-        case Vclip: line(std::format("vu::clip(c.vu0, {}u, {}u);", i.fs(), i.ft())); break;
         case Vnop: case Vwaitq: break;
         case Vlqi: line(std::format("lqc2_vu(c, {}u, {}u, {}); vu::set_vi(c.vu0, {}u, {} + 1u);", i.dest(), i.ft(), vi(i.fs()), i.fs(), vi(i.fs()))); break;
         case Vsqi: line(std::format("sqc2_vu(c, {}u, {}u, {}); vu::set_vi(c.vu0, {}u, {} + 1u);", i.dest(), i.fs(), vi(i.ft()), i.ft(), vi(i.ft()))); break;
@@ -1039,16 +910,14 @@ private:
         case Vrxor: line(std::format("c.vu0.r = (c.vu0.r ^ {}.w[{}]) & 0x7FFFFFu;", vf(i.fs()), fsf)); break;
 
         default:
-            line(std::format("stop(c, {}, \"{}\"); return;", pc(i.pc), name(i.op)));
+            line(std::format("stop(c, {}, \"{}\"); return;", hex(i.pc), name(i.op)));
             break;
         }
     }
 
     const Image &image_;
     Program &p_;
-    const Links *links_;
     std::string prefix_;
-    bool relocatable_;
     const CodegenOptions &options_;
     Layout layout_;
     std::vector<std::map<std::uint32_t, std::uint16_t>> ids_;
@@ -1056,7 +925,6 @@ private:
     std::uint32_t base_{};
     std::set<std::uint32_t> labels_;
     bool flags_dead_{};  // the instruction simple() is writing sets vector-unit flags that nothing can see (vu0_flags_unseen)
-    const bool vu0_old_ = [] { const char *e = std::getenv("PS2_VU0_HELPERS"); return e && std::string_view(e) == "old"; }();
     const bool countdown_off_ = [] { const char *e = std::getenv("PS2_EE_COUNTDOWN"); return e && std::string_view(e) == "0"; }();
     std::size_t unserved_{};  // branch targets without a label that left through the dispatcher (see unserved())
     std::string *capture_{};
@@ -1083,11 +951,11 @@ void generate(const std::vector<Translation> &translations, const CodegenOptions
             header << "void " << r.function << "(ps2::Cpu &c, std::uint32_t entry, std::uint32_t depth);\n";
             header << "extern const std::uint16_t " << r.table << "[];\n";
         }
-        table << "const ps2::UnitInfo " << (t.relocatable || t.fixed_module ? t.prefix + "units" : "kUnits") << "[] = {\n";
+        table << "const ps2::UnitInfo " << (t.fixed_module ? t.prefix + "units" : "kUnits") << "[] = {\n";
         for (const UnitRow &r : rows)
             table << std::format("    {{{}, {}u, &{}, {}}},\n", hex(t.fixed_module ? r.base - t.fixed_base : r.base), r.size, r.function, r.table);
         table << "};\n\n";
-        if (!t.relocatable && !t.fixed_module) {
+        if (!t.fixed_module) {
             main_units = rows.size();
             continue;
         }
@@ -1102,8 +970,8 @@ void generate(const std::vector<Translation> &translations, const CodegenOptions
     table << "}\n\nvoid register_generated_code() { ps2::register_units(gen::kUnits, " << main_units << "u);";
     if (module_count) table << " ps2::register_modules(gen::kModules, " << module_count << "u);";
     table << " }\n";
-    write_if_changed(ps2::os::path(options.output) / "units.hpp", header.str());
-    write_if_changed(ps2::os::path(options.output) / "table.cpp", table.str());
+    write_generated(ps2::os::path(options.output) / "units.hpp", header.str());
+    write_generated(ps2::os::path(options.output) / "table.cpp", table.str());
     // Units of an earlier translation that this one no longer has (a module
     // regrouped under a new name, a smaller image) would still be built.
     std::set<std::string> kept;

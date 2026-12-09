@@ -1,27 +1,20 @@
 """Publish compact geometry reached by display/menu function pointers."""
+from aot_stage import source_block as part, retired_labels
 from hashlib import sha256
-import re
-from resource_profile import load_profile,validate_elf
+from aot_stage import require_retail_elf
 
 SPANS=((0x110080,0x1102f4,'de022caee9c4bdf24809f9a91c73cd7c8577d1d758f10bf966c11db1827191f7'),
        (0x1115e8,0x1116b8,'28c5a4376449f53595f9f04a37f928cdfb0fb146875b4ffa23c4153c09a0151a'),
        (0x1116b8,0x111788,'07017f417b2eff829681054e3c347a36bf8fbc755ae5b78afedafbdba4a51e86'))
 
 
-def part(text,first,last):
-    a,b=f'L_{first:08X}:\n',f'L_{last:08X}:\n'
-    if text.count(a)!=1 or text.count(b)!=1:raise ValueError('callback screen source boundaries changed')
-    return text[text.index(a):text.index(b)]
-
-
 def retire(old,keep=()):
-    labels=[pc for pc in re.findall(r'^L_([0-9A-F]{8}):$',old,re.M) if int(pc,16) not in keep]
-    return ''.join(f'L_{pc}:\n' for pc in labels)+'    ps2::callback_screen_source::retired();\n'
+    return retired_labels(old, keep, "ps2::callback_screen_source::retired();", always=True)
 
 
 def instrument_unit(name,text,elf):
     if name!='unit_0004.cpp':return text
-    validate_elf(elf,load_profile())
+    require_retail_elf(elf)
     for a,b,pin in SPANS:
         if sha256(part(text,a,b).encode()).hexdigest()!=pin:raise ValueError(f'callback screen AOT changed: {a:#x}')
     for first,last,method in ((0x1115e8,0x1116b8,'false'),(0x1116b8,0x111788,'true')):

@@ -3,13 +3,14 @@ from pathlib import Path
 import hashlib
 import os
 import sys
+from native_renderer_sources import painter_boundary, scene_sources
 
 ROOT = Path(__file__).resolve().parents[1]
 R = ROOT / 'upstream/runtime/runtime'
 G = R / 'src/render/gpu'
 
 sys.path.insert(0, str(ROOT / 'tools'))
-from windows_toolchain import DEFAULT_CXX as COMPILER, SDK_ROOT, powershell_command, require_compiler
+from windows_toolchain import DEFAULT_CXX as COMPILER, SDK_ROOT, powershell_command, require_compiler, windows_env
 from windows_toolchain import winpath as _winpath
 
 VULKAN = Path(os.environ.get('AT1_VULKAN_ROOT', SDK_ROOT / 'ps2-native-deps/windows-x64/at1-vulkan')).expanduser().resolve()
@@ -34,10 +35,6 @@ def winpath(path):
 
 
 def painter_sources(obj):
-    bounds = obj/'boundaries.cpp'
-    existing = (ROOT/'tests/native_vulkan_boundaries.cpp').read_text()
-    bounds.write_text(existing + 'namespace ps2::renderer {std::uint32_t g_setup_generation=0;}\n')
-    sources = [bounds]
-    sources += [G/(name+'.cpp') for name in ('hwdraw','at1_hd_textures')]
+    sources = [painter_boundary(ROOT, obj), *scene_sources(ROOT), G / 'at1_hd_textures.cpp']
     sources += [R.parent/'engine'/name for name in ('visual_scene.cpp',)]
     return sources

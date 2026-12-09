@@ -1,22 +1,14 @@
-# dr_flac vendored decoder
+# dr_flac decoder
 
-Official upstream: https://github.com/mackron/dr_libs
-Pinned commit: `c2d31fed078120f67263fd36237c0dcaae6bc07b`
-Pinned file: https://github.com/mackron/dr_libs/blob/c2d31fed078120f67263fd36237c0dcaae6bc07b/dr_flac.h
-Unmodified `dr_flac.h` SHA-256: `bd569c910a7c465e481fd50af84e2871e81e2154e30ac510d98f953cc0d5a546`
-Header version: 0.13.5 (upstream labels release date TBD).
+The [runtime reader](../../upstream/runtime/runtime/src/iop/vendor/dr_flac.h)
+derives from [dr_flac 0.13.5 at c2d31fed](https://github.com/mackron/dr_libs/blob/c2d31fed078120f67263fd36237c0dcaae6bc07b/dr_flac.h).
 
-License choice: **MIT No Attribution (MIT-0)**, upstream alternative 2. Full
-original notices remain in the header; the selected license is copied to LICENSE.
-This is not the differently worded traditional MIT license.
+- Original SHA-256 `bd569c910a7c465e481fd50af84e2871e81e2154e30ac510d98f953cc0d5a546`
+- Runtime SHA-256 `72e67e0c4dbf74a256cf2854866e9c72f92691d9e3b7286bcee9d926b763c945`
 
-Only dr_flac is imported. No encoded music or game assets are vendored. The
-implementation is compiled exactly once, in native_lossless_music.cpp. Native
-FLAC only (`DR_FLAC_NO_OGG`), with default CRC verification enabled. The catalog
-accepts only stereo 16-bit 48000-Hz source, making s16 decoding bit-exact rather
-than truncating a higher-bit-depth source. Other formats fail explicitly.
+The catalog admits 16- or 24-bit stereo FLAC at 48 kHz with a known sample count.
+Decode and seek validate each frame with the same header and CRC parser. Scalar,
+SSE2 and NEON write PCM16 directly, rounding PCM24 to nearest even. Wide LPC
+prediction remains available when the coefficients require it.
 
-The sole decoder header is [runtime/src/iop/vendor/dr_flac.h](../../upstream/runtime/runtime/src/iop/vendor/dr_flac.h)
-in the runtime tree. The native audio source/provenance inventory and tests pin
-that same header, including in standalone runtime builds. This directory retains
-the upstream provenance and license, not a second copy of the decoder.
+Use the upstream MIT-0 option. The header preserves both license notices. [LICENSE](LICENSE)

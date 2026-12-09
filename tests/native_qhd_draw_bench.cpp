@@ -1,6 +1,6 @@
-// Offscreen component only: include the production TU to access its device and
-// the attachment/seal seam without adding a benchmark API to the runtime.
-#include "render/gpu/gpu.cpp"
+// Offscreen component only: private contracts expose the attachment/seal seam
+// while the production display owners remain independent translation units.
+#include "native_display_fixture.hpp"
 
 #include <array>
 #include <charconv>
@@ -133,15 +133,14 @@ hw::SceneTexture frame(U phase, bool stream, std::uint64_t id) {
     hw::SceneDisplay display{};display.color_resource=101;display.width=gs_w;display.height=gs_h;display.source_frame=id;
     const auto picture = hw::scene_picture(display, true);
     if (picture.width != qhd_w || picture.height != qhd_h || picture.triangles < 96 || picture.sprites < 24)
-        std::fprintf(stderr, "native picture: %ux%u, triangles=%u sprites=%u (%s)\n", picture.width,
-                     picture.height, picture.triangles, picture.sprites,
-                     hw::scene_picture(display, true, true).reason);
+        std::fprintf(stderr, "native picture: %ux%u, triangles=%u sprites=%u\n",
+                     picture.width, picture.height, picture.triangles, picture.sprites);
     need(picture.width == qhd_w && picture.height == qhd_h && picture.triangles >= 96 && picture.sprites >= 24,
          "expected native QHD triangle/sprite attachment");
     hw::scene_position(static_cast<U>(g_commands.size()));
     auto seal = hw::scene_seal_texture();
     need(bool(seal) && seal.color && seal.width == qhd_w && seal.height == qhd_h, "invalid QHD texture seal");
-    flush();
+    flush_until(PresentationClock::time_point::max());
     // A sealed picture may still have deferred visual draws. Materialize this
     // frame even in the timed loop, where we do not copy pixels back to the CPU.
     need(bool(hw::scene_read_surface(display.color_resource)), "resolve QHD scene");
@@ -230,7 +229,7 @@ int main(int argc, char **argv) try {
     using Dur = std::chrono::duration<double, std::milli>;
     const auto init_begin = Clock::now();
     const auto init_cpu_begin = thread_cpu_ms();
-    need(init(Mode::primary, nullptr), "headless GPU init failed");
+    need(init(nullptr), "headless GPU init failed");
     const auto init_end = Clock::now();
     const auto init_cpu = thread_cpu_ms() - init_cpu_begin;
     prove_adapter();

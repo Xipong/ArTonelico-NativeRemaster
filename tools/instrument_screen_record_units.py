@@ -1,10 +1,10 @@
 """Own the remaining colored-strip, textured-strip, panel and point records."""
 from __future__ import annotations
 
+from aot_stage import source_block as block, retired_labels
+from aot_stage import require_retail_elf
 import hashlib
-import re
 
-ELF_SHA256='2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15'
 SPANS={
     'unit_0004.cpp':(
         (0x1104e8,0x11074c,'0f27b3d8fd18f4d4ff2ae4018c6f4ed1ddeb6555bdbe57c9a0c3f4147441d979'),
@@ -17,22 +17,13 @@ SPANS={
 }
 
 
-def block(text,first,last):
-    begin,end=f'L_{first:08X}:\n',f'L_{last:08X}:\n'
-    if text.count(begin)!=1 or text.count(end)!=1 or text.index(begin)>=text.index(end):
-        raise ValueError('native screen record source boundaries changed')
-    return text[text.index(begin):text.index(end)]
-
-
 def retired(text,keep=()):
-    labels=[label for label in re.findall(r'^(L_[0-9A-F]{8}):$',text,re.M) if int(label[2:],16) not in keep]
-    return ''.join(label+':\n' for label in labels)+'    ps2::screen_record_source::retired_continuation();\n'
+    return retired_labels(text, keep, "ps2::screen_record_source::retired_continuation();", always=True)
 
 
 def instrument_unit(name,text,elf):
     if name not in SPANS:return text
-    if len(elf)!=9974324 or hashlib.sha256(elf).hexdigest()!=ELF_SHA256:
-        raise ValueError('native screen records require the pinned retail ELF')
+    require_retail_elf(elf)
     for first,last,pin in SPANS[name]:
         old=block(text,first,last)
         if hashlib.sha256(old.encode()).hexdigest()!=pin:

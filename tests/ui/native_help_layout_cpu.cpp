@@ -346,7 +346,8 @@ int main(int argc,char **argv) {try {
             if(!src)break;
             if(ld16(record+4)==65535u)continue;
             const auto &t=ui::state.targets.at(ui::find_source(src));
-            if(!ui::plain_controls(t))continue; // existing icon owner tested above
+            // Illustrated pages with icons are verified above.
+            if(std::ranges::any_of(t.controls,[](const auto &tag){return tag!="CR";}))continue;
             check(t.help_page<ui::state.help_pages.size(),"plain illustrated Help missing whole-word plan");
             check(select(c,topic,page,table)==illustrated,"illustrated Help selected wrong widget");
             const auto &plan=ui::state.help_pages.at(t.help_page);
@@ -365,7 +366,7 @@ int main(int argc,char **argv) {try {
                 if(pair==0x4352 && pair!=expected) {
                     check(at>=2,"unexpected leading Help line break");
                     const auto previous=std::uint16_t(plan.layout.bytes[at-2]*256u+plan.layout.bytes[at-1]);
-                    const auto scalar=ui::scalar(previous);
+                    const auto scalar=ps2::at1_text::translated_glyph_scalar(previous);
                     check(previous==blank || previous==0x8140 || scalar==U'-' || scalar==U'‐',
                           "illustrated Help automatic wrap split a word");
                 } else {check(pair==expected,"illustrated Help changed authored bytes");source_at+=2;}

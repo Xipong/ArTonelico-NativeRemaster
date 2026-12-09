@@ -21,7 +21,6 @@ constexpr bool scene_party(Family f) {
 }
 constexpr bool scene_party_card(Family f) {return f==Family::party_card || f==Family::party_bar;}
 constexpr bool scene_dialogue_tip(Family f) {return f==Family::dialogue_actor_tip;}
-constexpr bool exact_scene_sprite(Family f) {return scene_party(f) || scene_dialogue_tip(f);}
 inline constexpr unsigned party_capacity=160;
 constexpr bool portrait_family(Family f) noexcept {
     return f==Family::portrait_left || f==Family::portrait_right;
@@ -165,30 +164,21 @@ inline bool current(const Pair &p) {
 // strips. The window layer cannot composite those strips; lending it only
 // the eligible artwork (or a prepared caption) splits one card over two
 // targets. Keep the entire owner on the ordered original-target route.
-// This scope surrounds one completed native primitive or prepared caption.
-inline thread_local const Pair *active=nullptr;
-// Separate scope because the portrait is an ordered scene primitive, never
-// window HUD. Both endpoints retain the source invocation.
-inline thread_local const Pair *active_portrait=nullptr;
-inline thread_local const Pair *active_scene_party=nullptr;
-inline thread_local const Pair *active_dialogue_tip=nullptr;
-inline thread_local const Pair *active_pointer=nullptr;
+// A scope carries the one exact source pair for this primitive or caption.
+inline thread_local const Pair *active_pair=nullptr;
+inline const Pair *window_pair() {
+    if (!active_pair) return nullptr;
+    const auto family=active_pair->first.family;
+    if (portrait_family(family) || scene_party(family) || scene_dialogue_tip(family) ||
+        family==Family::pointer_group || family==Family::party || family==Family::encounter_retired) return nullptr;
+    return active_pair;
+}
 class Scope {
     const Pair *previous_;
-    const Pair *previous_portrait_;
-    const Pair *previous_scene_party_;
-    const Pair *previous_dialogue_tip_;
-    const Pair *previous_pointer_;
 public:
-    explicit Scope(const Pair *p):previous_(active),previous_portrait_(active_portrait),previous_scene_party_(active_scene_party),previous_dialogue_tip_(active_dialogue_tip),previous_pointer_(active_pointer){
-        if(p&&!current(*p))p=nullptr;
-        active_portrait=p&&portrait_family(p->first.family)?p:nullptr;
-        active_scene_party=p&&scene_party(p->first.family)?p:nullptr;
-        active_dialogue_tip=p&&scene_dialogue_tip(p->first.family)?p:nullptr;
-        active_pointer=p&&p->first.family==Family::pointer_group?p:nullptr;
-        active=p&&!active_portrait&&!active_scene_party&&!active_dialogue_tip&&!active_pointer&&p->first.family!=Family::party&&p->first.family!=Family::encounter_retired?p:nullptr;
-    }
-    ~Scope(){active=previous_;active_portrait=previous_portrait_;active_scene_party=previous_scene_party_;active_dialogue_tip=previous_dialogue_tip_;active_pointer=previous_pointer_;}
+    explicit Scope(const Pair *pair)
+        :previous_(std::exchange(active_pair,pair && current(*pair) ? pair : nullptr)) {}
+    ~Scope() {active_pair=previous_;}
 };
 } // namespace at1::hud_source
 

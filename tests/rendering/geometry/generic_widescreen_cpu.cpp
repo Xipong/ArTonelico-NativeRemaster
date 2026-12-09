@@ -1,22 +1,12 @@
+#include "../../retail_ee_ram.hpp"
 #include "at1_widescreen.hpp"
 #include "units.hpp"
 #include <cstring>
-#include <fstream>
-#include <iterator>
 #include <iostream>
 #include <vector>
 #include <stdexcept>
 #include <source_location>
-namespace ps2 {
-alignas(16) std::uint8_t g_ram[kRamSize]{}, g_spr[kScratchpadSize]{};
-std::uint8_t slow_ld8(std::uint32_t) {throw std::runtime_error("out of range read8");}
-std::uint64_t slow_ld64(std::uint32_t) {throw std::runtime_error("out of range read64");}
-void slow_st16(std::uint32_t,std::uint16_t) {throw std::runtime_error("out of range write16");}
-std::uint16_t slow_ld16(std::uint32_t) {throw std::runtime_error("out of range read16");}
-std::uint32_t slow_ld32(std::uint32_t) {throw std::runtime_error("out of range read");}
-void slow_st32(std::uint32_t,std::uint32_t) {throw std::runtime_error("out of range write");}
-void slow_st64(std::uint32_t,std::uint64_t) {throw std::runtime_error("out of range write64");}
-}
+#include "../../fixtures/ee_ram_only.hpp"
 void check(bool ok, std::source_location at = std::source_location::current()) {
     if (!ok) throw std::runtime_error("menu geometry mismatch at line " + std::to_string(at.line()));
 }
@@ -87,34 +77,11 @@ Cpu icon_draw(unsigned record) {
 int main(int argc,char**argv) {
  using namespace ps2; using namespace ps2::at1_widescreen;
  if(argc!=2)return 2;
- std::ifstream f(argv[1],std::ios::binary);
- std::vector<std::uint8_t> elf((std::istreambuf_iterator<char>(f)),{});
- check(elf.size()==9974324);
- // Exact retail file-backed PT_LOAD, also independently checked by bind.
- std::copy(elf.begin()+0x1000,elf.end(),g_ram+0x100000);
+ const auto elf = fixture::load_retail_ram(argv[1]);
  Patch p; std::string error;
- constexpr std::uint32_t bases[]{0x412220,0x412270,0x4122c0};
  constexpr std::uint64_t yz=0x123456787a000000ull;
- check(p.panel_xyz(bases[0],yz|28000)==(yz|28000));
  check(p.bind_cold_boot(elf,error));
- check(p.panel_xyz(bases[0],yz|28000)==(yz|28000));
  check(p.begin_frame(1));
- // Entire 16-bit fixed-point X domain: cap/fill/right-cap all align exactly
- // with text, including subpixel rounding; Y/Z bits remain untouched.
- for(auto base:bases) for(unsigned part=0;part<3;++part)
-  for(unsigned x=0;x<65536;++x) {
-   auto xyz=yz|x, result=p.panel_xyz(base+20*part,xyz);
-   check(result==p.text_xyz(xyz));
-   check(result==(yz|((3*x+32768)/4)));
-  }
- for(auto base:bases) for(unsigned off=0;off<80;++off)
-  if(off%20 || off>40) check(p.panel_xyz(base+off,yz|28000)==(yz|28000));
- for(unsigned row=0;row<8;++row) {
-  const unsigned left=(1728+34)*16,right=(1728+224)*16;
-  const auto y=std::uint64_t((1824+50+26*row)*16)<<16;
-  check((p.panel_xyz(bases[0],y|left)&65535)==(1728+105)*16+8);
-  check((p.panel_xyz(bases[1],y|right)&65535)==(1728+248)*16);
- }
  // Every generic decorative family and every live descriptor slot.
  Cpu c{};constexpr unsigned sp=0x1800000;c.r[29].w[0]=sp;
  constexpr std::uint32_t groups[]{0x411020,0x411480,0x4114d0,0x411520,0x411890,0x4118e0};
@@ -152,10 +119,5 @@ int main(int argc,char**argv) {
  }
  c.r[29].w[0]=sp;
  check(p.finish_frame(1).aspect==DisplayAspect::hor_plus_16_9);
- check(p.panel_xyz(bases[0],yz|28000)==(yz|28000));
- check(p.begin_frame(2));p.movie_packet();
- check(p.panel_xyz(bases[0],yz|28000)==(yz|28000));
- check(p.finish_frame(2).aspect==DisplayAspect::native_4_3);
- check(!p.begin_frame(2));
- std::cout<<"PASS: generic frame/scroll/highlight/icon/number geometry + caller/stack refusal + movie/frame gates\n";
+ std::cout<<"PASS: generic frame/scroll/highlight/icon/number geometry + caller/stack refusal\n";
 }

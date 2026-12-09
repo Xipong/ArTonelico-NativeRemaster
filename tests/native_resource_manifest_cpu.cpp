@@ -13,11 +13,7 @@
 #include <type_traits>
 #include <utility>
 
-namespace ps2 {
-alignas(16) std::uint8_t g_ram[kRamSize]{}, g_spr[kScratchpadSize]{};
-std::uint32_t slow_ld32(std::uint32_t) { throw std::runtime_error("unexpected MMIO read"); }
-void slow_st32(std::uint32_t,std::uint32_t) { throw std::runtime_error("unexpected MMIO write"); }
-}
+#include "fixtures/ee_ram_only.hpp"
 using namespace ps2;
 using namespace ps2::at1_native_resources;
 struct PackageCase { const char *name; const char *file; PackageBinding binding; bool accepted; };
@@ -62,13 +58,15 @@ void package_cases(const std::filesystem::path &root) {
               package.digest()==test.binding.blob_sha256,"accepted package has wrong manifest");
         check(package.payload(package.assets().size()).empty(),"out-of-bounds ordinal admitted");
         check(!package.find("missing"),"unknown name unexpectedly resolved");
+        std::size_t expected_offset=128+224*test.binding.asset_count;
         for (const auto &asset:package.assets()) {
-            const auto *named=package.find(asset.logical_name);
-            check(named && named->ordinal==asset.ordinal,"logical index disagrees with ordinal");
-            check(!package.find(asset.source_name),"raw LZR name intercepted as decoded TIM2");
-            const auto payload=package.payload(asset.ordinal);
-            check(payload.size()==asset.decoded_size &&
-                  std::equal(payload.begin(),payload.end(),data.begin()+asset.offset),"decoded bytes changed");
+            const auto *named=package.find(asset.logical_name());
+            check(named && named->package_ordinal==asset.package_ordinal,"logical index disagrees with ordinal");
+            check(!package.find(asset.original_name),"raw LZR name intercepted as decoded TIM2");
+            const auto payload=package.payload(asset.package_ordinal);
+            check(payload.size()==asset.tim2.size() &&
+                  std::equal(payload.begin(),payload.end(),data.begin()+expected_offset),"decoded bytes changed");
+            expected_offset+=payload.size();
         }
     }
 }
@@ -95,11 +93,11 @@ void session_cases(const std::filesystem::path &root,const PackageCase &test) {
     Package package;check(package.load(read(file),error,test.binding),"session package load failed");
     Session session;check(session.configure(file,kElfSha256,error,test.binding),"session configure failed");
     const auto &asset=package.assets().back();
-    auto cpu=request(asset.logical_name);const auto before=cpu;
+    auto cpu=request(asset.logical_name());const auto before=cpu;
     constexpr unsigned unrelated_pixels=0x1d00000;
     bool observed_pixels=false;
     defer_ram_write(unrelated_pixels,1,[&](std::uint8_t *pixel){observed_pixels=true;*pixel=83;});
-    check(session.prepare(cpu)==asset.decoded_size && session.pending_count()==1,"prepare failed for variable-count last asset");
+    check(session.prepare(cpu)==asset.tim2.size() && session.pending_count()==1,"prepare failed for variable-count last asset");
     check(!observed_pixels && deferred_ram::pending.load(),"asset name lookup waited for unrelated pixels");
     check(*ram_access_range(unrelated_pixels,1)==83 && observed_pixels,"real pixel observation lost its write");
     unchanged(before,cpu);
@@ -108,10 +106,10 @@ void session_cases(const std::filesystem::path &root,const PackageCase &test) {
     state::Writer saved;session.state(saved);
     completion(cpu);const auto finish_before=cpu;
     check(session.finish(cpu) && !session.pending_count(),"allocator continuation was not handled exactly once");
-    check(ld32(out_at)==asset.decoded_size &&
-          std::memcmp(g_ram+dest_at,package.payload(asset.ordinal).data(),asset.decoded_size)==0,
+    check(ld32(out_at)==asset.tim2.size() &&
+          std::memcmp(g_ram+dest_at,package.payload(asset.package_ordinal).data(),asset.tim2.size())==0,
           "completion did not preserve original payload/size");
-    check(cpu.budget==finish_before.budget-std::int32_t((asset.decoded_size+15)/16) && cpu.pc==finish_before.pc,
+    check(cpu.budget==finish_before.budget-std::int32_t((asset.tim2.size()+15)/16) && cpu.pc==finish_before.pc,
           "completion changed PC or lost copy timing accounting");
     check(!session.finish(cpu),"completed frame was handled again");
     // Restored/exhausted CPU budgets must stay exhausted after native copying.
@@ -119,10 +117,10 @@ void session_cases(const std::filesystem::path &root,const PackageCase &test) {
     for (const auto budget : {std::numeric_limits<std::int32_t>::min(),
                               std::numeric_limits<std::int32_t>::min()+1,
                               std::int32_t(-1), std::int32_t(0), std::int32_t(1)}) {
-        cpu=request(asset.logical_name);
-        check(session.prepare(cpu)==asset.decoded_size,"budget regression prepare failed");
+        cpu=request(asset.logical_name());
+        check(session.prepare(cpu)==asset.tim2.size(),"budget regression prepare failed");
         completion(cpu);cpu.budget=budget;
-        const auto expected=std::max(std::int64_t(budget)-std::int64_t((asset.decoded_size+15)/16),
+        const auto expected=std::max(std::int64_t(budget)-std::int64_t((asset.tim2.size()+15)/16),
                                     std::int64_t(std::numeric_limits<std::int32_t>::min()));
         check(session.finish(cpu) && !session.pending_count(),"budget regression finish failed");
         check(cpu.budget==expected,"native resource copy budget underflowed");
@@ -130,7 +128,7 @@ void session_cases(const std::filesystem::path &root,const PackageCase &test) {
 
     Session restored;check(restored.configure(file,kElfSha256,error,test.binding),"restore configure failed");
     state::Reader reader(saved.out.data(),saved.out.size());restored.state(reader);
-    cpu=request(asset.logical_name);completion(cpu);
+    cpu=request(asset.logical_name());completion(cpu);
     check(restored.finish(cpu) && !restored.pending_count(),"matching package pending state did not resume");
     auto malformed=saved.out;
     const std::uint32_t bad_ordinal=std::uint32_t(package.assets().size());
@@ -139,25 +137,25 @@ void session_cases(const std::filesystem::path &root,const PackageCase &test) {
     state::Reader bad(malformed.data(),malformed.size());
     rejected([&]{restored.state(bad);},"state accepted an out-of-bounds package ordinal");
     check(!restored.pending_count(),"rejected state partially published pending frames");
-    for (const auto &name:{asset.source_name,std::string("res/TIM/test/missing.tm2")}) {
+    for (const auto &name:{asset.original_name,std::string("res/TIM/test/missing.tm2")}) {
         cpu=request(name);const auto fallback=cpu;
         check(session.prepare(cpu)==0 && !session.pending_count(),"unknown/compressed request did not fall through");
         unchanged(fallback,cpu);
     }
-    cpu=request(asset.logical_name);cpu.r[5].w[0]=cpu.r[29].w[0]-4;
+    cpu=request(asset.logical_name());cpu.r[5].w[0]=cpu.r[29].w[0]-4;
     check(session.prepare(cpu)==0,"output alias inside guarded stack admitted");
-    cpu=request(asset.logical_name);cpu.r[4].w[0]=kRamSize-2;g_ram[kRamSize-2]='x';g_ram[kRamSize-1]='y';
+    cpu=request(asset.logical_name());cpu.r[4].w[0]=kRamSize-2;g_ram[kRamSize-2]='x';g_ram[kRamSize-1]='y';
     check(session.prepare(cpu)==0,"unterminated name crossed EE RAM boundary");
-    cpu=request(asset.logical_name);check(session.prepare(cpu)>0,"failed to prepare fatal ABI case");
+    cpu=request(asset.logical_name());check(session.prepare(cpu)>0,"failed to prepare fatal ABI case");
     completion(cpu);cpu.r[18].w[0]^=4;
     rejected([&]{session.finish(cpu);},"post-allocation ABI drift silently retried");
     check(session.pending_count()==1 && ld32(out_at)==0xcafebabe,"fatal completion changed output/pending ownership");
     session.reset();check(!session.pending_count() && session.ready(),"cold reset lost verified package");
     for (unsigned i=0;i<64;++i) {
-        cpu=request(asset.logical_name,stack_at+i*kResourceLoader.stack_guard_bytes);
-        check(session.prepare(cpu)==asset.decoded_size,"bounded pending capacity too small");
+        cpu=request(asset.logical_name(),stack_at+i*kResourceLoader.stack_guard_bytes);
+        check(session.prepare(cpu)==asset.tim2.size(),"bounded pending capacity too small");
     }
-    cpu=request(asset.logical_name,stack_at+64*kResourceLoader.stack_guard_bytes);
+    cpu=request(asset.logical_name(),stack_at+64*kResourceLoader.stack_guard_bytes);
     check(session.prepare(cpu)==0 && session.pending_count()==64,"pending capacity overflow");
     session.reset();
     Session inactive;

@@ -18,6 +18,7 @@ import unittest
 from retail_test_inputs import private_path
 
 PROJECT = Path(__file__).resolve().parents[1]
+from native_ui_text_build import ui_text_sources
 ELF = private_path('retail-files/SLPS_256.04', 'AT1_ELF')
 UI = PROJECT / 'localization/ru-opening/basic-ui.at1ui'
 STORY = PROJECT / 'localization/ru-opening/opening.at1ru'
@@ -25,7 +26,7 @@ FONT = PROJECT / 'assets/fonts/mplusrounded1c/MPLUSRounded1c-Medium.ttf'
 CXX = os.environ.get('CXX') or shutil.which('c++')
 INCLUDES = PROJECT / 'upstream/runtime/runtime/include'
 sys.path.insert(0, str(PROJECT/'tools'))
-from windows_toolchain import DEFAULT_CXX
+from windows_toolchain import DEFAULT_CXX, windows_env, winpath
 from export_native_text_edits import read_events, PACKAGE_HEADER
 WCXX = Path(os.environ.get('WINDOWS_CXX') or DEFAULT_CXX)
 
@@ -37,13 +38,6 @@ def digest(path):
 def command(args, **kw):
     return subprocess.run(list(map(str, args)), capture_output=True, text=True,
                           encoding='utf-8', errors='replace', timeout=240, **kw)
-
-
-def winpath(path):
-    result = command(['wslpath', '-w', Path(path).resolve()])
-    if result.returncode:
-        raise AssertionError(result.stderr)
-    return result.stdout.strip()
 
 
 class ExternalDialogueTests(unittest.TestCase):
@@ -63,6 +57,8 @@ class ExternalDialogueTests(unittest.TestCase):
             'native/at1_story_controls.hpp', 'native/at1_font_raster.cpp', 'native/at1_font_raster.hpp',
             'tests/native_external_dialogue_test.cpp', 'tests/test_native_external_dialogue.py',
             'tests/native_text_overlay_test.cpp')]
+        cls.sources.extend(sorted((PROJECT / 'native/ui/text').glob('*.[ch]pp')))
+        cls.sources.append(PROJECT / 'tests/native_ui_text_build.py')
         cls.before = {str(p.relative_to(PROJECT)): digest(p) for p in cls.sources}
         cls.inputs = {str(p): digest(p) for p in (ELF, UI, FONT, STORY)}
         cls.receipt = {'format': 'at1-external-dialogue-focused-v1', 'source_sha256': cls.before,
@@ -75,8 +71,8 @@ class ExternalDialogueTests(unittest.TestCase):
         if cls.inputs[str(UI)] != '0c63d4fcd3976a06fdccbe827e4576c78cf15e863c00c03312b3d9c03b26ab8c':
             raise AssertionError('canonical UI payload drift')
         cls.backends = {}
-        support = [PROJECT / 'native' / n for n in ('at1_font_raster.cpp', 'at1_ui_text.cpp', 'at1_name_text.cpp', 'at1_story_controls.cpp')]
-        sources = [PROJECT / 'tests/native_external_dialogue_test.cpp', *support]
+        support = [PROJECT / 'native' / n for n in ('at1_font_raster.cpp', 'at1_name_text.cpp', 'at1_story_controls.cpp')]
+        sources = [PROJECT / 'tests/native_external_dialogue_test.cpp', *support, *ui_text_sources(PROJECT)]
         cls.exe = cls.out / 'external-dialogue'
         result = command([CXX, '-std=c++20', '-O1', '-g0', '-Wall', '-Wextra', '-I'+str(PROJECT/'native'), '-I'+str(INCLUDES), *sources, '-o', cls.exe])
         cls.receipt['builds'].append({'backend': 'linux-controlled', 'exit': result.returncode, 'stderr': result.stderr[-6000:]})
@@ -101,9 +97,7 @@ class ExternalDialogueTests(unittest.TestCase):
             raise AssertionError('retained Event/1 EVD missing')
         if WCXX.is_file() and os.environ.get('EXTERNAL_DIALOGUE_SKIP_WINDOWS') != '1':
             exe = cls.out / 'external-dialogue.exe'
-            env = dict(os.environ)
-            env['TEMP'] = env['TMP'] = winpath(cls.out)
-            env['WSLENV'] = ':'.join(filter(None, [env.get('WSLENV', ''), 'TEMP', 'TMP']))
+            env = windows_env(cls.out)
             result = command([WCXX, '-std=c++20', '-O1', '-g0', '-static', '-Wall', '-Wextra', '-Wno-deprecated-declarations',
                               '-I'+winpath(PROJECT/'native'), '-I'+winpath(INCLUDES), *[winpath(p) for p in sources], '-lgdi32', '-lbcrypt', '-o', winpath(exe)], env=env)
             cls.receipt['builds'].append({'backend': 'windows-gdi', 'exit': result.returncode, 'stderr': result.stderr[-6000:]})

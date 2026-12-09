@@ -8,6 +8,6 @@ layout(location=0) out vec4 result_color;
 void main() {
     RasterVertex frag=discrete_fragment(raster_fragment());
     Shaded shaded=shade_screen(frag,true,subpassLoad(live_color));
-    result_color=color(frag,shaded);
+    result_color=shaded.color;
     gl_FragDepth=sample_depth(source_depth(frag));
 }

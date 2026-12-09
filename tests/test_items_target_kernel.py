@@ -1,14 +1,15 @@
 """Checked production target selector against original two-dimensional mover."""
-import os,shlex,tempfile,subprocess,hashlib
+import os, hashlib
 from pathlib import Path
-import test_native_items_pointer as old
+from items_kernel_sources import run_items_kernel
+import items_list_sources as old
 ROOT=Path(__file__).resolve().parents[1]
 def main():
  src=(Path(os.environ['AT1_SYSTEM_MENU_GENERATED'])/'unit_0007.cpp').read_text()
  assert hashlib.sha256(src.encode()).hexdigest()==old.PINS['0007']
  body=old.wrap('category_move_native',old.part(src,0x11efbc,0x11f238))
  prefix='#include AT1_KERNEL_CPP\n#include "ps2/generated.hpp"\n#include <fstream>\n#include <iostream>\n#include <cstring>\n#include <vector>\n#include <thread>\n'
- prefix+=(ROOT/'tests/items_confirmation_kernel_fixture.cpp').read_text().split('// ORIGINAL FIXTURE HERE')[0]
+ prefix+=(ROOT/'tests/items_kernel_host.hpp').read_text()
  prefix+='''
 using namespace ps2;constexpr unsigned P=0x1900000,T=P-55072,G=T+1584,S=G+42912;
 void check(bool v,const char*s){if(!v)throw std::runtime_error(s);}
@@ -33,10 +34,7 @@ int main(int argc,char**argv){try{
  std::cout<<"target original 2D setter 64 ABI / 14 guards / 4 fatal PASS\\n";
 }catch(const std::exception&e){std::cerr<<e.what()<<'\\n';return 1;}}
 '''
- with tempfile.TemporaryDirectory() as d:
-  d=Path(d);p=d/'kernel.cpp';p.write_text(prefix+body+end);exe=d/'kernel'
-  subprocess.run([*shlex.split(os.environ.get('CXX','g++ -mavx2')),'-std=c++20','-O1','-g','-Wno-attributes','-ffunction-sections','-fdata-sections','-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie','-pthread','-I'+str(ROOT/'native'),'-I'+str(ROOT/'upstream/runtime/runtime/include'),'-DAT1_KERNEL_CPP="'+str(ROOT/'upstream/runtime/runtime/src/kernel.cpp')+'"',str(p),'-Wl,--gc-sections','-o',str(exe)],check=True,timeout=240)
-  subprocess.run([str(exe),os.environ['AT1_ELF']],check=True,timeout=30)
+ run_items_kernel(prefix + body + end, os.environ['AT1_ELF'], optimization='-O1', owners=())
 
 def test_items_target_kernel(raw_aot):
     main()

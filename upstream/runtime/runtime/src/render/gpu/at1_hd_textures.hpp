@@ -13,6 +13,7 @@
 #include <unordered_map>
 #include <vector>
 #include "at1_resource_identity.hpp"
+#include "at1_image_data.hpp"
 
 namespace ps2::renderer::gpu::hw::native_image { struct ImagePixels; struct Palette; struct Texture; }
 
@@ -59,44 +60,10 @@ private:
     std::bitset<signature_count> compatible_keys_;
     bool source_keys_ = false;
 };
-// Per selected replacement, never inferred from dimensions, PSM or draw kind.
-// Both profiles preserve exact DDS texels/alpha; only painted2d overrides taps.
-enum class ArtProfile : std::uint8_t { original_filter, painted2d, model };
-// Only the immutable words can be shared; the selected Image owns its own
-// header/geometry, source and sampling policy even for byte-identical payloads.
-class BlockPayload {
-    std::shared_ptr<const std::uint32_t> words_;
-    std::size_t count_{};
-    std::span<const std::uint32_t> view() const { return {words_.get(),words_ ? count_ : 0}; }
-public:
-    BlockPayload() = default;
-    explicit BlockPayload(std::vector<std::uint32_t> words)
-        : BlockPayload(std::make_shared<const std::vector<std::uint32_t>>(std::move(words))) {}
-    explicit BlockPayload(std::shared_ptr<const std::vector<std::uint32_t>> words)
-        : words_(words,words ? words->data() : nullptr), count_(words ? words->size() : 0) {}
-    BlockPayload(const std::shared_ptr<const std::uint32_t[]> &words,std::size_t count)
-        : words_(words,words.get()), count_(count) {}
-    BlockPayload &operator=(std::vector<std::uint32_t> words) { return *this=BlockPayload(std::move(words)); }
-    std::weak_ptr<const void> storage_identity() const { return words_; }
-    auto size() const { return view().size(); }
-    auto data() const { return view().data(); }
-    auto empty() const { return view().empty(); }
-    auto begin() const { return view().begin(); }
-    auto end() const { return view().end(); }
-    auto operator[](std::size_t index) const { return view()[index]; }
-    auto back() const { return view().back(); }
-    auto front() const { return view().front(); }
-    bool operator==(std::span<const std::uint32_t> other) const {
-        return std::equal(begin(),end(),other.begin(),other.end());
-    }
-    bool operator==(const BlockPayload &other) const { return (words_==other.words_ && size()==other.size()) || *this==other.view(); }
-};
-struct Image {
-    std::string key;
-    std::uint32_t width = 0, height = 0, format = 0; // 1=BC1, 2=BC2, 3=BC3, 4=RGBA8, 5=BGRA8, unorm (not sRGB)
-    BlockPayload blocks; // exact base level, little endian
+using image::ArtProfile;
+using image::BlockPayload;
+struct Image : image::Data {
     OverrideSource source; // assigned by lookup, unknown for a bare parse_dds
-    ArtProfile art_profile = ArtProfile::original_filter;
 };
 struct TextureRect {
     std::uint32_t x = 0, y = 0, width = 0, height = 0;
@@ -121,9 +88,9 @@ enum class SnapshotStatus : std::uint8_t {
 };
 // Word 7 of the native HD descriptor keeps format in its low byte. Sampling
 // policy belongs to this replacement descriptor, NOT the original GS setup.
-inline constexpr std::uint32_t art_nearest_bit = 0x100u;
+inline constexpr auto art_nearest_bit = image::art_nearest_bit;
 inline std::uint32_t art_descriptor_format(ArtProfile profile, std::uint32_t format) {
-    return format | (profile == ArtProfile::painted2d ? art_nearest_bit : 0u);
+    return image::descriptor_format(profile,format);
 }
 // This proves exact owned image/palette content equivalence inside the
 // selected package, NOT EE pointer lineage or uniqueness across the whole disc.
@@ -133,6 +100,10 @@ struct SourceMatch {
     const at1::resources::SourceAsset *asset = nullptr;
     std::uint32_t picture = 0;
 };
+// Direct evidence for artwork already selected by its source owner. This does
+// not infer semantic identity or select a replacement from a global catalog.
+bool source_matches_native(const Request &,const ps2::renderer::gpu::hw::native_image::Texture &,
+                           const at1::resources::SourceAsset &);
 struct Stats {
     // Filename-only misses are not refusals. Incoherent/unsupported count
     // attempted compatible hashes, not requests prefiltered by the names.

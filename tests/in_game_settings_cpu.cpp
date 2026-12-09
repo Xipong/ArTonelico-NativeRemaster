@@ -74,7 +74,6 @@ int main(int argc,char **argv){
         for(auto pixel:picture.rgba){const char rgb[]{char(pixel&255),char((pixel>>8)&255),char((pixel>>16)&255)};image.write(rgb,3);}
         assert(image.good());
     };
-    write_image("controls-panel-en.ppm"); // English developer controls
     assert(argc==3);
     ps2::at1_text::NativeFontConfig font;font.file=argv[2];font.face="Rounded Mplus 1c Medium";font.weight=500;font.em=20;font.baseline=19;
     static std::map<char32_t,at1::native_ui::Glyph> glyphs;
@@ -85,12 +84,15 @@ int main(int argc,char **argv){
         assert(ps2::at1_text::font_backend::rasterize(ch,font,glyph.alpha4,error,&metrics,1));
         glyph.advance=metrics.advance;
     }
-    quickmenu::use_font([](char32_t ch) -> const at1::native_ui::Glyph * {
+    const auto glyph=[](char32_t ch) -> const at1::native_ui::Glyph * {
         const auto found=glyphs.find(ch);
         return found==glyphs.end()?nullptr:&found->second;
-    }, true);
-    menu.draw(1280,800,values,picture);
-    write_image("controls-panel-ru.ppm"); // RU, real project font, no HWND
+    };
+    for (bool russian : {false,true}) {
+        quickmenu::use_font(glyph, russian);
+        menu.draw(1280,800,values,picture);
+        write_image(russian ? "controls-panel-ru.ppm" : "controls-panel-en.ppm");
+    }
 #endif
     assert(menu.back()&&!menu.on_keys_page());
     menu.move(1);assert(menu.choose()==quickmenu::Command::none&&menu.quit_armed());

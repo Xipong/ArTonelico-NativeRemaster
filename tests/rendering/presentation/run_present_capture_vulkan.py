@@ -13,7 +13,7 @@ import subprocess
 import numpy as np
 from PIL import Image
 
-from vulkan_test_support import COMPILER, VULKAN, require_windows_fixture, sha, winpath
+from vulkan_test_support import COMPILER, VULKAN, require_windows_fixture, sha, windows_env, winpath
 
 ROOT = Path(__file__).resolve().parents[3]
 RUNTIME = ROOT / 'upstream/runtime/runtime'
@@ -27,7 +27,8 @@ def main():
     binary, fixture = obj / 'present-capture.exe', Path(__file__).with_name('present_capture_vulkan.cpp')
     renderer = RUNTIME / 'src/render/gpu'
     private_launch = ROOT / 'tools/windows_private_launch.ps1'
-    files = [renderer / name for name in ('gpu.cpp', 'present_capture.hpp')]
+    files = [renderer / 'present_capture.hpp', *sorted((renderer / 'display').glob('*.cpp')),
+             *sorted((renderer / 'display').glob('*.hpp'))]
     files += sorted((ROOT / 'upstream/runtime/engine/vulkan/shaders').glob('blit*'))
     files += [RUNTIME / 'include/ps2/native_video.hpp', RUNTIME / 'include/ps2/presentation_blit.hpp',
               RUNTIME / 'include/ps2/os.hpp',
@@ -35,10 +36,7 @@ def main():
               VULKAN / 'lib/at1_vulkan.dll', VULKAN / 'lib/libat1_vulkan.dll.a',
               fixture, Path(__file__), private_launch]
     binding = {str(p.relative_to(ROOT) if p.is_relative_to(ROOT) else p): sha(p) for p in files}
-    env = os.environ.copy()
-    env['TEMP'] = env['TMP'] = winpath(obj)
-    env['WSLENV'] = ':'.join([k for k in env.get('WSLENV', '').split(':')
-                              if k and k.split('/')[0] not in {'TEMP', 'TMP'}] + ['TEMP', 'TMP'])
+    env = windows_env(obj)
     subprocess.run([str(COMPILER), '-std=c++20', '-O2', '-static-libgcc', '-static-libstdc++',
                     '-Wall', '-Wextra', '-Werror', '-I' + winpath(RUNTIME / 'src'), '-I' + winpath(RUNTIME / 'include'),
                     '-I' + winpath(ROOT / 'native'), '-I' + winpath(VULKAN / 'include'),

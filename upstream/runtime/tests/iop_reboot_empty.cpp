@@ -1,6 +1,7 @@
 // No game data: an IOP reset with no image, as the Need for Speed games issue it (ps2sdk's SifIopReset("", 0)), and the waits that follow.
 // The EE side is played here with the same calls ps2sdk's iopcontrol.c, sifcmd.c and sifrpc.c make into the runtime; the IOP side is a
 // synthetic module that sends SIF commands to the EE (the way a sound, pad or network module of a game does all the time).
+#include "iop_module_fixture.hpp"
 #include "iop/kernel.hpp"
 #include "iop/sif.hpp"
 #include "ps2/memory.hpp"
@@ -24,24 +25,9 @@ constexpr std::uint32_t kRecv1 = 0x00100000, kRecv2 = 0x00110000;               
 constexpr std::uint32_t kPacket = 0x00120000, kList = 0x00121000;                       // an outgoing packet and its DMA list
 constexpr std::uint32_t kIopPacket = 0x18000, kStack = 0x18200;                         // IOP memory for the synthetic sender
 
-// The same module as tests/sif_cmd_intr.cpp: it imports four sifcmd functions (indexes 12, 13, 28, 29), nothing else.
 std::vector<std::uint8_t> module() {
-    std::vector<std::uint8_t> elf(0x180);
-    const auto put = [&](std::size_t at, auto value) { std::memcpy(elf.data() + at, &value, sizeof value); };
-    std::memcpy(elf.data(), "\177ELF\1\1\1", 7);
-    put(16, std::uint16_t{0xFF80}); put(18, std::uint16_t{8}); put(20, 1u);
-    put(28, 52u); put(40, std::uint16_t{52}); put(42, std::uint16_t{32}); put(44, std::uint16_t{2});
-    put(52, 0x70000080u); put(56, 0x80u);
-    put(84, 1u); put(88, 0x100u); put(100, 0x80u); put(104, 0x80u);
-    put(0x84, 0x60u); put(0x8C, 0x80u);
-    put(0x100, 0x41E00000u); put(0x108, 0x101u);
-    std::memcpy(elf.data() + 0x10C, "sifcmd", 6);
-    for (unsigned i = 0; i < 4; ++i) {
-        put(0x114 + i * 8, 0x03E00008u);
-        put(0x118 + i * 8, 0x24000000u | (i < 2 ? 12u + i : 26u + i));
-    }
-    put(0x160, 0x03E00008u); // module start: jr ra; nop
-    return elf;
+    const iop_fixture::Imports imports[]{{0, "sifcmd", {12}}};
+    return iop_fixture::module(0x80, 0x60, imports);
 }
 
 // The IOP module sends a 16-byte command `cid` to the EE (sceSifSendCmd, import 0 of the module at `base`).

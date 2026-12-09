@@ -1,4 +1,5 @@
 #pragma once
+#include "at1_source_witness.hpp"
 
 #include "at1_effect_graph_cut.hpp"
 #include "at1_surface_source.hpp"
@@ -15,25 +16,13 @@ inline void require(bool valid,const char *why) {if(!valid)throw std::runtime_er
 // The complete source owners determine the lifetime and sampling routes;
 // the SDK scope binds the exact clear/origin/test policy replaced below.
 inline void authenticate() {
-    constexpr auto proof=source_memory_revision::Proof::effect_surface;
-    constexpr std::array<std::array<unsigned,3>,2> code{{
-        {0x1799b0,0x29ac,0x17cb642f},{0x33d6e0,0x2f0,0x547a48b1}}};
-    static_assert([=] {
-        for(const auto &s:code) {
-            if(!source_memory_revision::covers_code(proof,s[0],s[1]))return false;
-        }
-        return true;
-    }());
-    static_assert(source_memory_revision::covers_data(proof,0x9a0b30,0x48));
-    static source_memory_revision::CachedCheck check;
-    require(check.matches(source_memory_revision::revision(ram_identity(),proof),[&] {
-        for(const auto &[first,bytes,expected]:code) {
-            unsigned hash=ram_source_hash(first,bytes);
-            if(hash!=expected)return false;
-        }
-        unsigned data=ram_source_hash(0x9a0b30,0x48);
-        return data==0x257d0d02;
-    }),"Native effect surface source changed");
+    static constexpr source_witness::Hash witnesses[]{
+        {0x1799b0, 0x29ac, 0x17cb642f},
+        {0x33d6e0, 0x2f0, 0x547a48b1},
+        {0x9a0b30, 0x48, 0x257d0d02},
+    };
+    if (!source_witness::matches<source_witness::Proof::effect_surface, witnesses>())
+        throw std::runtime_error("Native effect surface source changed");
 }
 inline std::uint64_t object(unsigned frame) {
     require(frame && !(frame&15u) && frame<=kRamSize-256,"Native effect surface frame is invalid");
@@ -86,14 +75,13 @@ inline scene_source::WorldMaterial target_material(display::SurfaceSpec s,bool o
 // retained: the source setup explicitly disables writes to that plane.
 inline void clear(Cpu &c) {
     using namespace detail;authenticate();
-    if(at1_effect_graph_cut::clear_owned(c)) {
+    if(at1_effect_graph_cut::restored_surface_turn(c,false)) {
         // The admitted graph already owns its private target and clear.
         // Its public inherited policies survive, without exposing a private
         // attachment as a global resource or repeating a clear/draw.
         auto material=inherited_policy(true);
         material.values.contexts[0].fields=Context::test;
         material.values.contexts[0].test_value=0x30000;publish(c,material);
-        at1_effect_graph_cut::detail::record(&at1_effect_graph_cut::detail::WriterCounts::clears);
     } else {
         const auto shape=spec(c);
         const auto lease=resources::create(object(c.r[29].w[0]),
@@ -108,7 +96,7 @@ inline void clear(Cpu &c) {
 // texture is the just-painted effect lease, independently of r6's policy.
 inline void restore_display(Cpu &c) {
     using namespace detail;authenticate();
-    if(!at1_effect_graph_cut::restore_owned(c))
+    if(!at1_effect_graph_cut::restored_surface_turn(c,true))
         at1_surface_source::select_texture(existing(c,c.r[29].w[0]));
     const auto &display=at1_display_source::owner.current();
     require(display && display->epoch==scene_source::world_epoch.load(std::memory_order_acquire) &&
@@ -125,7 +113,6 @@ inline bool begin(Cpu &c,unsigned kind) {
     require(kind<4,"Native effect surface kind is invalid");
     if(at1_effect_graph_cut::surface_owned(c,kind)) {
         c.pc=c.r[31].w[0];
-        at1_effect_graph_cut::detail::record(&at1_effect_graph_cut::detail::WriterCounts::surface_instances);
         return true;
     }
     auto frame=c.r[29].w[0];

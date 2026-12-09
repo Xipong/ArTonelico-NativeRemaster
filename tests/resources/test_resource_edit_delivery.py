@@ -13,7 +13,6 @@ import json
 import os
 import re
 import shutil
-import subprocess
 import zipfile
 
 import pytest
@@ -82,12 +81,10 @@ def edited_delivery(tmp_path_factory):
         start = next(i+1 for i,(mode,_) in enumerate(stages) if mode=='name_text')
         name_stage = work/'name-stage'
         shutil.copytree(predecessor, name_stage)
-        for mode, filename, source, output in build.native_stage_paths(name_stage, generated, stages[start:]):
-            script = case.project/'tools'/('instrument_'+mode+'_units.py')
-            binding = None if mode in build.NATIVE_API_TRANSFORMS else work/(mode+'-hooks-binding.json')
-            build.run_native_stage(mode, script, source, output, elf, filename, binding,
-                                   lambda command: subprocess.run(command, cwd=case.project, check=True),
-                                   runtime=case.runtime)
+        for mode, _, _, binding, _ in build.generate_native_sources(
+                name_stage, generated, elf, case.runtime, stages=stages[start:], project=case.project):
+            if binding is not None:
+                receipt[mode + '_hooks']['binding'] = {'path': str(binding), **port.binding(binding)}
         for mode, filename in stages:
             hook = receipt[mode+'_hooks']
             path = generated/filename
@@ -95,11 +92,12 @@ def edited_delivery(tmp_path_factory):
             if 'binding' in hook:
                 sidecar = Path(hook['binding']['path']).name
                 target = generated/sidecar
-                shutil.copyfile(work/sidecar, target)
+                if not target.exists():
+                    shutil.copyfile(work/sidecar, target)
                 hook['binding'] = {'path': str(target), **port.binding(target)}
         receipt['generated'] = str(generated)
         receipt['ui_source_profile'] = build.validate_ui_profile_receipt(generated, receipt, case.project)
-        receipt['native_slices'] = build.validate_slice_receipts(generated, case.runtime, receipt, case.project)
+        receipt['native_slices'], _ = build.validate_pipeline_receipts(generated, case.runtime, receipt, case.project)
         case.rebind_runtime_receipt()
         yield case,work/'edited'
     finally:

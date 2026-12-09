@@ -16,6 +16,14 @@ class SourceRamView {
     void observe(std::size_t at,std::size_t size) const {
         if(observe_)observe_(static_cast<std::uint32_t>(at),size);
     }
+    template<unsigned Width,class T>
+    bool read_le(std::uint64_t address,T &value) const {
+        if(!range(address,Width))return false;
+        observe(address,Width);
+        value=0;
+        for(unsigned i=0;i<Width;++i)value|=T(bytes_[address+i])<<(8*i);
+        return true;
+    }
 public:
     SourceRamView(std::span<const std::uint8_t> bytes) noexcept:bytes_(bytes){}
     template<class Bytes> requires std::ranges::contiguous_range<Bytes> &&
@@ -41,16 +49,25 @@ public:
         observe(address,size);
         return bytes_.subspan(address,size);
     }
-    std::uint32_t u32(std::uint32_t address) const {
-        if(!range(address,4))return 0xffffffffu;
-        observe(address,4);
-        return bytes_[address]|(std::uint32_t(bytes_[address+1])<<8)|
-            (std::uint32_t(bytes_[address+2])<<16)|(std::uint32_t(bytes_[address+3])<<24);
+    bool read_u16(std::uint64_t address,unsigned &value) const {
+        return read_le<2>(address,value);
     }
-    unsigned u16(std::uint32_t address) const {
-        if(!range(address,2))return 0xffffu;
-        observe(address,2);
-        return bytes_[address]|(unsigned(bytes_[address+1])<<8);
+    bool read_u32(std::uint64_t address,std::uint32_t &value) const {
+        return read_le<4>(address,value);
+    }
+    unsigned u16(std::uint64_t address) const {
+        unsigned value=0xffffu;read_u16(address,value);return value;
+    }
+    std::uint32_t u32(std::uint64_t address) const {
+        std::uint32_t value=0xffffffffu;read_u32(address,value);return value;
+    }
+    int s16(std::uint64_t address) const {return static_cast<std::int16_t>(u16(address));}
+    int s32(std::uint64_t address) const {return static_cast<std::int32_t>(u32(address));}
+    bool eq16(std::uint64_t address,unsigned expected) const {
+        unsigned value;return read_u16(address,value)&&value==expected;
+    }
+    bool eq32(std::uint64_t address,std::uint32_t expected) const {
+        std::uint32_t value;return read_u32(address,value)&&value==expected;
     }
 };
 

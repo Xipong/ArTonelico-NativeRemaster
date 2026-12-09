@@ -39,6 +39,22 @@ class SourceTreeBindingTests(unittest.TestCase):
         return subprocess.run(['git', '-C', str(self.repo), *args], check=True,
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE).stdout
 
+    def test_clean_build_identity_matches_a_reviewed_tree_and_rejects_staged_edits(self):
+        sys.path.insert(0, str(PROJECT / 'tools'))
+        try:
+            from source_tree_binding import capture, clean_identity, validate
+        finally:
+            sys.path.pop(0)
+        self.assertEqual(clean_identity(self.root), validate(self.root, capture(self.root)))
+
+        path = self.root / 'src/main.cpp'
+        original = path.read_bytes()
+        path.write_text('int staged;')
+        self.git('add', str(path))
+        path.write_bytes(original)
+        with self.assertRaisesRegex(ValueError, 'runtime source is modified'):
+            clean_identity(self.root)
+
     def test_staged_and_untracked_sources_are_verified_after_relocation(self):
         source = self.root / 'src/дополнение.cpp'
         source.write_text('int value = 2;\n')

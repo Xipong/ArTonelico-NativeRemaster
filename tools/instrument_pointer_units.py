@@ -6,16 +6,24 @@ No original inputs, runtime, global pad or result/VM instructions are rewritten.
 """
 from __future__ import annotations
 import argparse
-import hashlib
 import importlib.util
 import json
 from pathlib import Path
 import re
-import shutil
 import struct
 
-ELF_SHA256 = '2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15'
-ELF_SIZE = 9974324
+# These standalone producers also support import by filename outside tools/.
+_stage_spec = importlib.util.spec_from_file_location('aot_stage', Path(__file__).with_name('aot_stage.py'))
+_stage = importlib.util.module_from_spec(_stage_spec)
+_stage_spec.loader.exec_module(_stage)
+sha = _stage.sha
+plain_path = _stage.plain_path
+read_inputs = _stage.read_inputs
+load_binding = _stage.load_binding
+AotProducer = _stage.AotProducer
+
+ELF_SHA256 = _stage.ELF_SHA256
+ELF_SIZE = _stage.ELF_SIZE
 UNIT_SHA256 = {
     'unit_0007.cpp': {'18d9161be631d24d2bd5c30e5f4937ea8fecb7ace482be49b85b33bfdc1b1ce6'},
     # Exact raw body, or that body plus the reviewed text choice-entry guard.
@@ -42,15 +50,13 @@ READ_PREFIX = '    c.r[15].sd[0] = static_cast<std::int32_t>(0x00AE0000u);\n'
 READ = '    set32(c.r[15], ld32((c.r[15].w[0] - 5584u)));\n'
 AND = '    c.r[15].d[0] = c.r[15].d[0] & 8192ull;\n'
 RAM = 'ps2::guest_source_ram()'
-MUTABLE_RAM = 'ps2::writable_guest_source_ram()'
-SESSION = 'ps2::at1_pointer::session()'
-INCLUDE = '#include "at1_pointer_runtime.hpp"\n'
 RECEIPT_NAME = 'at1-pointer-instrumentation.json'
 DESKTOP_SESSION = 'ps2::at1_desktop_pointer::session()'
-DESKTOP_INCLUDE = '#include "at1_desktop_pointer.hpp"\n'
+DESKTOP_INCLUDE = '#include "input/desktop/coordinator.hpp"\n'
 
-def desktop_selector_read(method, operand):
-    return f'{DESKTOP_SESSION}.{method}(c, {operand})'
+def desktop_selector_read(operand, *, cancelling=False):
+    cancel = ', true' if cancelling else ''
+    return f'{DESKTOP_SESSION}.selector_pressed(c, ps2::writable_guest_source_ram(), {operand}{cancel})'
 
 MENU_LABELS = {
     0x2bec78: ('unit_006F.cpp', '    set32(c.r[29], c.r[29].w[0] - 96u);\n'),
@@ -111,69 +117,14 @@ def instrument_field(files, data):
     return result,hooks
 
 
-def _input_source_profiles():
-    # This producer historically supports spec_from_file_location without adding
-    # its directory to sys.path. Load the adjacent manifest, not a global module.
-    script = Path(__file__).with_name('input_source_profiles.py')
-    if not script.is_file() or script.is_symlink():
-        raise ValueError('input source profile helper missing/symlink')
-    spec = importlib.util.spec_from_file_location('_at1_pointer_source_profiles', script)
-    helper = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(helper)
-    return helper
-
-
-_INPUT_SOURCE_PROFILES = _input_source_profiles()
-EVD_SOURCES = _INPUT_SOURCE_PROFILES.EVD_SOURCES
+_INPUT_SOURCE_PROFILES = _stage.load_sibling(__file__, 'input_source_profiles')
 DESKTOP_SOURCES = _INPUT_SOURCE_PROFILES.DESKTOP_SOURCES
 
 
-def sha(data):
-    return hashlib.sha256(data).hexdigest()
-
-
-def plain_path(path):
-    """Reject symlinks in every supplied component, even nonexistent output."""
-    path = Path(path).absolute()
-    if any(p.is_symlink() for p in (path, *path.parents)):
-        raise ValueError('symlink path refused: ' + str(path))
-    return path
-
-
-def read_inputs(folder):
-    folder = plain_path(folder)
-    if not folder.is_dir():
-        raise ValueError('input must be a real generated directory')
-    files = {}
-    for path in sorted(folder.iterdir()):
-        if path.is_symlink() or not path.is_file():
-            raise ValueError('generated input symlink/subdirectory refused')
-        if path.stat().st_size > 16 << 20:
-            raise ValueError('generated file size bound')
-        files[path.name] = path.read_bytes()
-        if len(files) > 4096:
-            raise ValueError('generated file count bound')
-    if 'units.hpp' not in files or not any(re.fullmatch(r'unit_[0-9A-F]{4}\.cpp', n) for n in files):
-        raise ValueError('missing generated units.hpp/unit sources')
-    return files
-
-
 def elf_binding(elf):
-    elf = plain_path(elf)
-    if not elf.is_file() or elf.stat().st_size != ELF_SIZE:
-        raise ValueError('unsupported actual ELF SHA-256/size')
-    data = elf.read_bytes()
-    if sha(data) != ELF_SHA256:
-        raise ValueError('unsupported actual ELF SHA-256/size')
-    phoff = struct.unpack_from('<I', data, 28)[0]
-    if phoff > len(data) - 32 or struct.unpack_from('<8I', data, phoff) != (
-            1, 0x1000, 0x100000, 0x100000, 9938616, 12745834, 7, 4096):
-        raise ValueError('ELF PT_LOAD mapping drift')
-    for pc, word in WORDS.items():
-        if struct.unpack_from('<I', data, pc - 0xff000)[0] != word:
-            raise ValueError(f'original instruction drift {pc:08X}')
-    return {'sha256': sha(data), 'size': len(data),
-            'words': {f'{pc:08X}': f'{w:08X}' for pc, w in sorted(WORDS.items())}}
+    return _stage.retail_elf_binding(plain_path(elf).read_bytes(), WORDS,
+                                     opcode_error='original instruction drift {:08X}')
+
 
 
 def sites(files):
@@ -220,16 +171,27 @@ def snapshot(folder, elf):
 
 
 def call(pc):
-    return f'    {SESSION}.before_instruction(c, 0x{pc:08X}u, {RAM});\n'
+    return f'    {DESKTOP_SESSION}.before_instruction(c, 0x{pc:08X}u, {RAM});\n'
 
 
-def instrument(folder, output, elf, binding=None, *, desktop_modal=False):
-    folder, output = plain_path(folder), plain_path(output)
-    if output.exists():
-        raise ValueError('refusing existing output; supply fresh OWNED generated destination')
-    if output.resolve().is_relative_to(folder.resolve()) or folder.resolve().is_relative_to(output.resolve()):
-        raise ValueError('input/output overlap')
-    files = read_inputs(folder)
+def reroute_dialogue(text, *, reverse=False):
+    import instrument_dialogue_pointer_units as dialogue
+    include = DESKTOP_INCLUDE + dialogue.GUEST_RAM_INCLUDE
+    if reverse:
+        return text.replace(include, dialogue.INCLUDE, 1).replace(DESKTOP_SESSION, dialogue.NAMESPACE)
+    return text.replace(dialogue.INCLUDE, include, 1).replace(dialogue.NAMESPACE, DESKTOP_SESSION)
+
+
+def dialogue_original(name, current):
+    import instrument_dialogue_pointer_units as dialogue
+    upstream = reroute_dialogue(current, reverse=True)
+    if reroute_dialogue(upstream) != current:
+        raise ValueError('complete desktop dialogue binding drift: ' + name)
+    return dialogue.original_unit(name, dialogue.predecessor(name, upstream))
+
+
+def transform(stage, elf, binding=None, *, desktop_modal=False):
+    files = stage.inputs
     actual = input_binding(files, elf)
     if binding is not None and binding != actual:
         raise ValueError('source/generated input hash binding drift')
@@ -244,23 +206,15 @@ def instrument(folder, output, elf, binding=None, *, desktop_modal=False):
             if struct.unpack_from('<I', data, pc-0xff000)[0] != word:
                 raise ValueError(f'original main-menu instruction drift {pc:08X}')
         for name in dialogue.UNIT_SHA256:
-            # Reverse the redirect to reconstruct the exact accepted upstream
-            # transform, then reverse upstream's known insertions, not arbitrary C++.
             current = files[name].decode()
-            raw = current.removeprefix(dialogue.INCLUDE)
-            raw = raw.replace(f'    set32(c.r[15], {dialogue.NAMESPACE}.pressed_read(c, {dialogue.RAM}, ld32((c.r[15].w[0] - 5584u))));\n', dialogue.READ)
-            raw = re.sub(r'^    '+re.escape(dialogue.NAMESPACE)+r'\.(?:before_draw|after_draw|finish_balloon|native_lifetime)\([^;\n]+\);\n', '', raw, flags=re.M)
-            raw = re.sub(re.escape(dialogue.NAMESPACE)+r'\.native_lifetime\([^;]+; ', '', raw)
-            expected = dialogue.transform_unit(name, raw)
-            if current != expected:
-                raise ValueError('exact composed dialogue body drift: '+name)
-            transformed[name] = current.replace(dialogue.INCLUDE, DESKTOP_INCLUDE + dialogue.GUEST_RAM_INCLUDE, 1).replace(dialogue.NAMESPACE, DESKTOP_SESSION).encode()
+            dialogue.predecessor(name, current)
+            transformed[name] = reroute_dialogue(current).encode()
         for pc, (name, first) in MENU_LABELS.items():
             anchor=f'L_{pc:08X}:\n'+first
             text=transformed[name].decode()
             if text.count(anchor)!=1:
                 raise ValueError('main-menu direct lifetime seam drift')
-            transformed[name]=text.replace(anchor,f'L_{pc:08X}:\n'+call(pc).replace(SESSION,DESKTOP_SESSION)+first,1).encode()
+            transformed[name]=text.replace(anchor,f'L_{pc:08X}:\n'+call(pc)+first,1).encode()
             desktop_hooks[f'{pc:08X}']={'unit':name,'placement':'pre_direct_native_lifetime_label',
                                       'word':f'{MENU_WORDS[pc]:08X}'}
         field_transformed, field_hooks = instrument_field(files,data)
@@ -274,54 +228,22 @@ def instrument(folder, output, elf, binding=None, *, desktop_modal=False):
     # The original ld32 still executes, with unchanged address and all subsequent
     # guest AND/branch/delay/budget/permission/return instructions intact.
     operand = 'ld32((c.r[15].w[0] - 5584u))'
-    read = (desktop_selector_read('selector_pressed', operand) if desktop_modal else
-            f'{SESSION}.selector_pressed(c, {MUTABLE_RAM}, {operand})')
+    read = desktop_selector_read(operand)
     replacement = f'    set32(c.r[15], {read});\n'
     text = text.replace(READ_PREFIX+READ+AND, READ_PREFIX+replacement+AND, 1)
     transformed['unit_0007.cpp'] = text.encode()
     for name in UNIT_SHA256:
-        transformed[name] = INCLUDE.encode()+transformed[name]
-    if desktop_modal:
-        for name in UNIT_SHA256:
-            transformed[name] = transformed[name].replace(INCLUDE.encode(), DESKTOP_INCLUDE.encode(), 1).replace(SESSION.encode(), DESKTOP_SESSION.encode())
+        transformed[name] = DESKTOP_INCLUDE.encode()+transformed[name]
     project = Path(__file__).resolve().parents[1]
     receipt = {'format': 'at1-pointer-unit-output-v1', 'input': actual,
                'instrumenter_sha256': sha(Path(__file__).read_bytes()),
-               'adapter_sources': {n: sha((project/n).read_bytes()) for n in (DESKTOP_SOURCES if desktop_modal else EVD_SOURCES)},
+               'adapter_sources': {n: sha((project/n).read_bytes()) for n in DESKTOP_SOURCES},
                'desktop_modal': desktop_modal,
-               'hooks': dict(actual['hooks'], **desktop_hooks), 'files': {n: sha(b) for n, b in transformed.items()}}
-    if files != read_inputs(folder):
-        raise ValueError('generated input changed during bound copy')
-    output.parent.mkdir(parents=True, exist_ok=True)
-    output.mkdir()
-    try:
-        for name, data in transformed.items():
-            with (output/name).open('xb') as stream:
-                stream.write(data)
-        with (output/RECEIPT_NAME).open('x', encoding='utf-8') as stream:
-            json.dump(receipt, stream, indent=2)
-            stream.write('\n')
-    except BaseException:
-        shutil.rmtree(output)
-        raise
-    return receipt
+               'hooks': dict(actual['hooks'], **desktop_hooks), 'files': stage.output_hashes(transformed, actual['files'])}
+    return stage.publish(transformed, receipt)
 
 
-def load_binding(path):
-    path = plain_path(path)
-    if path.stat().st_size > 4 << 20:
-        raise ValueError('binding size bound')
-
-    def unique(pairs):
-        result = {}
-        for key, value in pairs:
-            if key in result:
-                raise ValueError('duplicate binding key: ' + key)
-            result[key] = value
-        return result
-
-    return json.loads(path.read_text(encoding='utf-8'), object_pairs_hook=unique,
-                      parse_constant=lambda v: (_ for _ in ()).throw(ValueError('invalid JSON constant: ' + v)))
+instrument = AotProducer(RECEIPT_NAME, transform)
 
 
 def main():

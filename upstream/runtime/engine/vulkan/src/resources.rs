@@ -30,9 +30,6 @@ pub(crate) struct Buffer {
 unsafe impl Sync for Buffer {}
 impl Buffer {
     pub fn boundary(&self) -> BufferState { self.boundary }
-    pub fn raw(&self) -> vk::Buffer {
-        self.raw
-    }
     pub fn mapped_ptr(&self) -> Option<NonNull<u8>> {
         self.allocation.as_ref()?.mapped_ptr().map(NonNull::cast)
     }
@@ -106,6 +103,7 @@ impl Drop for Buffer {
             self.device.raw.destroy_buffer(self.raw, None);
         }
         if let Some(allocation) = self.allocation.take() {
+            self.device.counters.buffer_bytes.fetch_sub(allocation.size(), Ordering::Relaxed);
             if let Err(e) = self.device.allocator.lock().free(allocation) {
                 self.device.report_error(
                     At1VkErrorType_Internal,
@@ -167,9 +165,6 @@ impl Texture {
             .level_count(self.mip_count).layer_count(self.layers())
     }
     pub fn image_view(&self) -> vk::ImageView { self.view.unwrap() }
-    pub fn raw(&self) -> vk::Image {
-        self.raw
-    }
     pub fn is_surface(&self) -> bool {
         matches!(self.storage, TextureStorage::Surface(_))
     }
@@ -179,10 +174,6 @@ impl Texture {
         } else {
             None
         }
-    }
-    pub fn surface_is_retired(&self) -> bool {
-        self.surface_frame()
-            .is_some_and(|frame| frame.retired.load(Ordering::Acquire))
     }
     pub fn layers(&self) -> u32 {
         self.size.depth
@@ -202,6 +193,7 @@ impl Drop for Texture {
                 self.device.raw.destroy_image(self.raw, None);
             }
             if let Some(allocation) = allocation.take() {
+                self.device.counters.image_bytes.fetch_sub(allocation.size(), Ordering::Relaxed);
                 if let Err(e) = self.device.image_allocator.lock().free(allocation) {
                     self.device.report_error(
                         At1VkErrorType_Internal,
@@ -219,11 +211,6 @@ impl Drop for Texture {
 pub(crate) struct Sampler {
     pub raw: vk::Sampler,
     pub device: Arc<Device>,
-}
-impl Sampler {
-    pub fn raw(&self) -> vk::Sampler {
-        self.raw
-    }
 }
 impl Drop for Sampler {
     fn drop(&mut self) {
@@ -423,6 +410,20 @@ pub(crate) fn create_buffer_named(
                 None,
             )
             .map_err(|e| format!("vkCreateBuffer: {e}"))?;
+        // The resource owns its native handle as soon as creation succeeds.
+        // Allocation, binding and mapping failures use the ordinary destructor.
+        device.counters.buffers.fetch_add(1, Ordering::Relaxed);
+        let mut buffer = Buffer {
+            raw,
+            device: device.clone(),
+            size,
+            allocation_size: actual_size,
+            usage,
+            memory,
+            allocation: None,
+            boundary: buffer_read_scope(usage, memory),
+            upload_reserved: AtomicBool::new(false),
+        };
         let mut dedicated = vk::MemoryDedicatedRequirements::default();
         let mut requirements2 = vk::MemoryRequirements2::default().push(&mut dedicated);
         device.raw.get_buffer_memory_requirements2(
@@ -437,7 +438,6 @@ pub(crate) fn create_buffer_named(
             memory,
         );
         if memory_types == 0 {
-            device.raw.destroy_buffer(raw, None);
             return Err("no compatible memory type for this buffer's host/GPU access".into());
         }
         requirements.memory_type_bits = memory_types;
@@ -457,46 +457,22 @@ pub(crate) fn create_buffer_named(
         } else {
             AllocationScheme::GpuAllocatorManaged
         };
-        let allocation = match device.allocator.lock().allocate(&AllocationCreateDesc {
+        let allocation = device.allocator.lock().allocate(&AllocationCreateDesc {
             name: label,
             requirements,
             location,
             linear: true,
             allocation_scheme: scheme,
-        }) {
-            Ok(value) => value,
-            Err(e) => {
-                device.raw.destroy_buffer(raw, None);
-                return Err(format!("allocate buffer memory: {e}"));
-            }
-        };
-        if let Err(e) = device
-            .raw
-            .bind_buffer_memory(raw, allocation.memory(), allocation.offset())
-        {
-            device.raw.destroy_buffer(raw, None);
-            let _ = device.allocator.lock().free(allocation);
-            return Err(format!("bind buffer memory: {e}"));
-        }
+        }).map_err(|error| format!("allocate buffer memory: {error}"))?;
+        device.counters.buffer_bytes.fetch_add(allocation.size(), Ordering::Relaxed);
+        let allocation = buffer.allocation.insert(allocation);
+        device.raw.bind_buffer_memory(raw, allocation.memory(), allocation.offset())
+            .map_err(|error| format!("bind buffer memory: {error}"))?;
         if host && allocation.mapped_ptr().is_none() {
-            device.raw.destroy_buffer(raw, None);
-            let _ = device.allocator.lock().free(allocation);
             return Err("host-visible buffer allocation was not mapped".into());
         }
         device.debug_name(raw, label);
-        device.counters.buffers.fetch_add(1, Ordering::Relaxed);
-        let buffer = Arc::new(Buffer {
-            raw,
-            device,
-            size,
-            allocation_size: actual_size,
-            usage,
-            memory,
-            allocation: Some(allocation),
-            boundary: buffer_read_scope(usage, memory),
-            upload_reserved: AtomicBool::new(false),
-        });
-        Ok(buffer)
+        Ok(Arc::new(buffer))
     }
 }
 
@@ -511,19 +487,7 @@ pub unsafe extern "C" fn at1VkDeviceCreateBuffer(
     let device = clone_handle::<Device, _>(device);
     let d = &*desc;
     let label = label_view(d.label).unwrap_or_else(|| "AT1 buffer".into());
-    match create_buffer_named(
-        device.clone(),
-        d.size,
-        d.usage,
-        d.memory,
-        &label,
-    ) {
-        Ok(buffer) => arc_handle(buffer),
-        Err(e) => {
-            device.report_error(At1VkErrorType_Validation, &e);
-            ptr::null_mut()
-        }
-    }
+    created(&device, create_buffer_named(device.clone(), d.size, d.usage, d.memory, &label))
 }
 
 #[no_mangle]
@@ -664,6 +628,19 @@ unsafe fn create_texture(
         .raw
         .create_image(&info, None)
         .map_err(|e| format!("vkCreateImage: {e}"))?;
+    device.counters.textures.fetch_add(1, Ordering::Relaxed);
+    let mut texture = Texture {
+        raw,
+        storage: TextureStorage::Owned(None),
+        display_paint: (d.trackDisplayPaint != 0).then(DisplayPaint::default),
+        device: device.clone(),
+        size,
+        mip_count: d.mipLevelCount,
+        format,
+        usage,
+        view: None,
+        boundary,
+    };
     let mut dedicated = vk::MemoryDedicatedRequirements::default();
     let mut requirements = vk::MemoryRequirements2::default().push(&mut dedicated);
     device.raw.get_image_memory_requirements2(
@@ -677,44 +654,18 @@ unsafe fn create_texture(
     } else {
         AllocationScheme::GpuAllocatorManaged
     };
-    let allocation = match device
-        .image_allocator
-        .lock()
-        .allocate(&AllocationCreateDesc {
-            name: &label,
-            requirements: memory_requirements,
-            location: MemoryLocation::GpuOnly,
-            linear: false,
-            allocation_scheme: scheme,
-        }) {
-        Ok(value) => value,
-        Err(e) => {
-            device.raw.destroy_image(raw, None);
-            return Err(format!("allocate image memory: {e}"));
-        }
-    };
-    if let Err(e) = device
-        .raw
-        .bind_image_memory(raw, allocation.memory(), allocation.offset())
-    {
-        device.raw.destroy_image(raw, None);
-        let _ = device.image_allocator.lock().free(allocation);
-        return Err(format!("bind image memory: {e}"));
-    }
+    let allocation = device.image_allocator.lock().allocate(&AllocationCreateDesc {
+        name: &label,
+        requirements: memory_requirements,
+        location: MemoryLocation::GpuOnly,
+        linear: false,
+        allocation_scheme: scheme,
+    }).map_err(|error| format!("allocate image memory: {error}"))?;
+    device.counters.image_bytes.fetch_add(allocation.size(), Ordering::Relaxed);
+    let bound = device.raw.bind_image_memory(raw, allocation.memory(), allocation.offset());
+    texture.storage = TextureStorage::Owned(Some(allocation));
+    bound.map_err(|error| format!("bind image memory: {error}"))?;
     device.debug_name(raw, &label);
-    device.counters.textures.fetch_add(1, Ordering::Relaxed);
-    let mut texture = Texture {
-        raw,
-        storage: TextureStorage::Owned(Some(allocation)),
-        display_paint: (d.trackDisplayPaint != 0).then(DisplayPaint::default),
-        device: device.clone(),
-        size,
-        mip_count: d.mipLevelCount,
-        format,
-        usage,
-        view: None,
-        boundary,
-    };
     if usage & (At1VkTextureUsage_ColorAttachment | At1VkTextureUsage_DepthStencilAttachment | At1VkTextureUsage_TextureBinding
         | At1VkTextureUsage_StorageBinding) != 0 {
         let view_type = if texture.layers() == 1 { vk::ImageViewType::TYPE_2D }
@@ -738,13 +689,7 @@ pub unsafe extern "C" fn at1VkDeviceCreateTexture(
         return ptr::null_mut();
     }
     let device = clone_handle::<Device, _>(device);
-    match create_texture(device.clone(), &*desc) {
-        Ok(texture) => arc_handle(texture),
-        Err(e) => {
-            device.report_error(At1VkErrorType_Validation, &e);
-            ptr::null_mut()
-        }
-    }
+    created(&device, create_texture(device.clone(), &*desc))
 }
 
 unsafe fn create_sampler(
@@ -818,13 +763,7 @@ pub unsafe extern "C" fn at1VkDeviceCreateSampler(
         return ptr::null_mut();
     }
     let device = clone_handle::<Device, _>(device);
-    match create_sampler(device.clone(), desc) {
-        Ok(sampler) => arc_handle(sampler),
-        Err(e) => {
-            device.report_error(At1VkErrorType_Validation, &e);
-            ptr::null_mut()
-        }
-    }
+    created(&device, create_sampler(device.clone(), desc))
 }
 reference_api!(Buffer, at1VkBufferRelease, At1VkBuffer, at1VkBufferAddRef);
 reference_api!(Sampler, at1VkSamplerRelease, At1VkSampler);

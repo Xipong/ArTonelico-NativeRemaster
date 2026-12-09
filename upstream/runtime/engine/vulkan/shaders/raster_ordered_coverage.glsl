@@ -40,7 +40,7 @@ void main() {
     bool neutral=rgba.a==0;
 #else
     ivec4 rgba=source_rgba(frag,b,dx,dy,false,true);
-    bool accepted=pc_coverage(uint(rgba.a),b);
+    bool accepted=alpha_passes(uint(rgba.a),b);
     PcSource blended=pc_source_blend(rgba,b);
     result_color=pc_material_color(blended);
     bool neutral=blended.weight==0.0 && raster.pc_premultiply==1u;

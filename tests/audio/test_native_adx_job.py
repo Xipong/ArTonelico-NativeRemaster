@@ -1,26 +1,14 @@
 """Production ADX decode-job acceptance using real generated caller/callee code."""
 
-import sys
-from pathlib import Path
-
 import hashlib
-import os
-import shlex
-import subprocess
-ROOT=Path(__file__).resolve().parents[2]
-sys.path.insert(0,str(ROOT/'tools'))
-import instrument_audio_units as hooks
+
+from adx_differential import instrumented, receipt, run_cpu
+
 HASHES=['79fecc004e1c4b385d176e5b2f1ba26589247ef109995851a88c6fa78b41fe9d', 'b853a982ecabcb523ac0b6f258a682c79680a988b1e2ef2be89ec451abe9ff97', '91f0ec674c18c713ee239de931108250728eabe74cc8aa06f49c4e2cd73fcd4d']
 
 
 def test_actual_decode_job_with_native_blocks(tmp_path):
-    raw=os.environ.get('AT1_GENERATED')
-    elf=Path(os.environ.get('AT1_ELF',ROOT/'game-data/boot.elf'))
-    if not raw or not elf.is_file():
-        import pytest
-        pytest.skip('actual generated code and retail ELF required')
-    raw=Path(raw);out=tmp_path/'native'
-    hooks.instrument(raw,out,elf,hooks.snapshot(raw,elf))
+    raw, elf, out, _ = instrumented(tmp_path)
     def slice(source,start,end):
         return source[source.index(start):source.index(end,source.index(start))]
     job=slice((raw/'unit_00AB.cpp').read_text(),'L_003AC170:\n','L_003AC278:\n')
@@ -39,17 +27,6 @@ def test_actual_decode_job_with_native_blocks(tmp_path):
             inc+='void '+name+'(Cpu &c,unsigned entry,[[maybe_unused]] unsigned depth){'+entry+body+'}\n'
         inc+='}\n'
     (tmp_path/'native_adx_job_aot.inc').write_text(inc)
-    binary=tmp_path/'job'
-    cmd=[*shlex.split(os.environ.get('CXX','g++')),'-std=c++20','-O2','-Wall','-Wextra','-Werror','-Wno-unused-label',
-         '-I'+str(tmp_path),'-I'+str(ROOT/'native'),'-I'+str(ROOT/'upstream/runtime/runtime/include'),
-         str(ROOT/'tests/audio/native_adx_job_cpu.cpp'),str(ROOT/'native/at1_adx_decoder.cpp'),'-o',str(binary)]
-    if os.environ.get('AT1_ADX_SANITIZE')=='1':cmd+=['-fsanitize=undefined','-fno-sanitize-recover=all']
-    build=subprocess.run(cmd,capture_output=True,text=True,timeout=90)
-    assert build.returncode==0,build.stdout+build.stderr
-    run=subprocess.run([str(binary),str(elf)],capture_output=True,text=True,timeout=180)
-    assert run.returncode==0,run.stdout+run.stderr
-    import json
-    result=json.loads(run.stdout)
+    result = run_cpu(tmp_path, 'native_adx_job', elf)
     assert result['cases']==232 and result['native_mono_pairs']>0 and result['native_stereo_pairs']>0 and result['preemptions']>0
-    if os.environ.get('AGENT_OUT_DIR'):
-        Path(os.environ['AGENT_OUT_DIR'],'native-adx-job.json').write_text(json.dumps(result)+'\n')
+    receipt('native_adx_job', result)

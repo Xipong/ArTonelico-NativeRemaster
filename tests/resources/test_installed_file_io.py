@@ -21,11 +21,39 @@ def executable(tmp_path_factory):
                            ['-I' + str(RUNTIME.parent / 'host')])
 
 
-def observe(executable, root, mode):
+def observe(executable, root, mode, *extra):
     env = {k: v for k, v in os.environ.items() if not k.startswith('PS2_')}
-    result = subprocess.run([executable, root, mode], capture_output=True, text=True, env=env, timeout=60)
+    result = subprocess.run([executable, root, mode, *extra], capture_output=True, text=True, env=env, timeout=60)
     assert result.returncode == 0, result.stdout + result.stderr
     print(result.stdout.strip())
+
+
+def test_catalog_remount_and_checkpoint_resolve_current_files(executable, tmp_path):
+    first, second = tmp_path / 'first', tmp_path / 'second'
+    first.mkdir()
+    named_package(first)
+    # Same stable boot name and size, different bytes, sector and retained-file
+    # ordinal. The second mount also removes one name and introduces another.
+    boot = (first / 'boot.elf').read_bytes()[:7].ljust(61, b'B')
+    rows = []
+    offset = 0
+    for name, payload in [('system/SYSTEM.CNF', (first / 'system/SYSTEM.CNF').read_bytes()),
+                          ('system/MODULES/SECOND.IRX', b'S' * SECTOR), ('boot.elf', boot)]:
+        path = second / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(payload)
+        rows.append([offset, len(payload), hashlib.sha256(payload).hexdigest(), name])
+        offset += len(payload)
+        if tail := -offset % SECTOR:
+            name = f'_disc/gap-{offset}.bin'
+            path = second / name
+            path.parent.mkdir(exist_ok=True)
+            padding = bytes(tail)
+            path.write_bytes(padding)
+            rows.append([offset, tail, hashlib.sha256(padding).hexdigest(), name])
+            offset += tail
+    (second / 'disc.at1layout').write_bytes(layout_bytes(offset, rows))
+    observe(executable, first, 'remount', second)
 
 
 def test_installed_boot_reboot_and_streams_without_iso_metadata(executable, tmp_path):

@@ -18,6 +18,13 @@ module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
 
 
+@pytest.mark.parametrize('argument', ['bad%name%', 'bad\nname', 'bad\rname'])
+def test_mapped_windows_command_rejects_expansion_and_line_breaks(tmp_path, monkeypatch, argument):
+    monkeypatch.setattr(module, 'winpath', str)
+    with pytest.raises(ValueError, match='shell metacharacters'):
+        module.mapped_windows_command(tmp_path, [['cmake.exe', argument]], 'cmd.exe')
+
+
 def elf_with_sections():
     names = b'\0.text\0.init\0.fini\0.vutext\0.shstrtab\0'
     data = bytearray(1024)
@@ -112,6 +119,20 @@ def test_unresolved_include_dependencies_fail_closed(build_inputs, directive, me
         module.game_inputs(build_inputs['generated'], build_inputs['runtime'])
 
 
+def test_native_relative_include_binds_the_project_copy(build_inputs, tmp_path):
+    native = tmp_path / 'project/native'
+    native.mkdir(parents=True)
+    (native / 'resource.hpp').write_text('#include "../upstream/runtime/runtime/include/lease.hpp"\n')
+    member = 'upstream/runtime/runtime/include/lease.hpp'
+    owner = native.parent / member
+    owner.parent.mkdir(parents=True)
+    owner.write_text('struct Lease {};\n')
+    (build_inputs['runtime'] / 'runtime/include/lease.hpp').write_text('// separate checkout\n')
+    (build_inputs['generated'] / 'user.cpp').write_text('#include "resource.hpp"\n')
+    result = module.game_inputs(build_inputs['generated'], build_inputs['runtime'], native_root=native)
+    assert result['runtime_headers'][member] == module.file_binding(owner)
+
+
 def write_compile_database(build, generated, include, compiler, flags=None):
     entries = []
     for source in sorted(generated.glob('*.cpp')):
@@ -165,8 +186,7 @@ def install_fake_windows_boundary(cache, tmp_path, monkeypatch, *, tamper_on_bui
     if not real_transforms:
         stage_complete_native_runtime(cache['runtime'])
         monkeypatch.setattr(module, 'validate_ui_profile_receipt', lambda *a, **k: {})
-        monkeypatch.setattr(module, 'validate_slice_receipts', lambda *a, **k: {})
-        monkeypatch.setattr(module, 'validate_texture_label_receipt', lambda *a, **k: {})
+        monkeypatch.setattr(module, 'validate_pipeline_receipts', lambda *a, **k: ({}, {}))
     sdk = cache['sdk']
     cmd = sdk / 'cmd.exe'
     cmd.write_bytes(b'synthetic Windows command interpreter')
@@ -211,40 +231,6 @@ def install_fake_windows_boundary(cache, tmp_path, monkeypatch, *, tamper_on_bui
             translated = Path(command[command.index('--out') + 1])
             for source in (translation_source or cache['old']).iterdir():
                 shutil.copy2(source, translated / source.name)
-        elif len(command) > 2 and Path(command[1]).name in [
-                'instrument_text_units.py', 'instrument_widescreen_units.py', 'instrument_fmv_units.py',
-                'instrument_ui_text_units.py', 'instrument_name_text_units.py',
-                'instrument_resource_units.py', 'instrument_audio_units.py', 'instrument_authored_effect_units.py',
-                'instrument_texture_label_units.py']:
-            mode = Path(command[1]).stem.removeprefix('instrument_').removesuffix('_units')
-            events.append(mode + '-' + command[2])
-            if real_transforms:
-                return real_run(command, **kwargs)
-            binding = Path(command[command.index('--binding') + 1])
-            if command[2] == 'snapshot':
-                binding.write_text('{"fixture_binding":true}')
-            else:
-                source = Path(command[command.index('--input') + 1])
-                target = Path(command[command.index('--output') + 1])
-                shutil.copytree(source, target)
-                result_name = dict(module.NATIVE_TRANSFORMS)[mode]
-                result = {'fixture_receipt': True}
-                if mode in ('ui_text', 'name_text', 'texture_label'):
-                    owners = (('at1_ui_text','at1_input_prompts','at1_system_menu') if mode == 'ui_text'
-                              else ('at1_texture_labels',) if mode == 'texture_label' else ('at1_name_text',))
-                    result['module_sources'] = {'native/'+owner+ext: module.digest(ROOT/('native/'+owner+ext))
-                                                for owner in owners for ext in ('.hpp','.cpp')}
-                    if mode == 'ui_text':
-                        for public in (*module.SYSTEM_NATIVE_SOURCES,
-                                       'native/at1_text_layout.hpp', 'native/at1_help_layout.hpp'):
-                            result['module_sources'][public] = module.digest(ROOT / public)
-                        result['source_profile'] = module.ui_source_profile(ROOT)
-                        result['input'] = {'profile_id': result['source_profile']['id'],
-                                           'profile_sha256': result['source_profile']['sha256']}
-                if mode == 'texture_label':
-                    result['module_sources'] = {name: module.digest(ROOT / name) for name in
-                        (*module.TEXTURE_LABEL_NATIVE_SOURCES, 'native/at1_native_ui.hpp')}
-                (target / result_name).write_text(json.dumps(result))
         elif command[0].endswith('/cmd.exe'):
             shell = command[-1]
             # Model the actual mapped cwd, including disposable preflight trees,
@@ -271,46 +257,62 @@ def install_fake_windows_boundary(cache, tmp_path, monkeypatch, *, tamper_on_bui
         return subprocess.CompletedProcess(command, 0)
 
     if not real_transforms:
-        def api(script, source, target, elf, **options):
+        AotProducer = module.load_tool(ROOT / 'tools/aot_stage.py').AotProducer
+        def producer(script):
             mode = script.stem.removeprefix('instrument_').removesuffix('_units')
-            events.append(mode + '-api')
-            shutil.copytree(source, target)
-            result: dict = {'fixture_receipt': True}
-            if mode in ('pointer', 'recipe_pointer', 'menu_keyboard'):
-                mappings = module.RECIPE_DESKTOP_NATIVE_SOURCES if mode == 'recipe_pointer' else module.DESKTOP_NATIVE_SOURCES
-                result.update(adapter_sources={name: module.digest(ROOT / name) for name in mappings}, desktop_modal=True)
-                if mode == 'recipe_pointer': result['format'] = 'at1-recipe-pointer-output-v1'
-            if mode == 'battle_pointer':
-                result['module'] = {Path(name).name: module.digest(ROOT / name) for name in module.BATTLE_NATIVE_SOURCES}
-            if mode == 'save_backgrounds':
-                name = 'native/at1_save_phase_art.hpp'
-                result['module_sources'] = {name: module.digest(ROOT / name)}
-            if mode in ('controller', 'card'):
-                runtime = options['runtime']
-                assert runtime == cache['runtime']
-                owner = 'at1_native_controller' if mode == 'controller' else 'at1_card_service'
-                adapters = ('sio2.cpp', 'sio2.hpp', 'card_filesystem.cpp', 'card_filesystem.hpp') if mode == 'card' else ()
-                result['module_sources'] = {
-                    'native/' + name: module.digest(ROOT / 'native' / name)
-                    for name in (owner + '.cpp', owner + '.hpp')
-                }
-                result['module_sources'].update({
-                    'upstream/runtime/runtime/src/iop/' + name:
-                    module.digest(runtime / 'runtime/src/iop' / name)
-                    for name in adapters
-                })
-            if mode == 'movie_file':
-                runtime = options['runtime']
-                assert runtime == cache['runtime']
-                result['module_sources'] = {name: module.digest(ROOT / name) for name in
-                                            module._NATIVE_SOURCES.DISC_READ_NATIVE_SOURCES}
-                result['module_sources'].update({
-                    'upstream/runtime/' + name: module.digest(runtime / name)
-                    for name in module._NATIVE_SOURCES.DISC_READ_RUNTIME_ADAPTERS
-                })
-            (target / dict(module.NATIVE_TRANSFORMS)[mode]).write_text(json.dumps(result))
-            return result
-        monkeypatch.setattr(module, 'apply_api_transform', api)
+            def transform(stage, elf, **options):
+                events.append(mode + '-compose')
+                result: dict = {'fixture_receipt': True}
+                if mode in ('pointer', 'recipe_pointer', 'menu_keyboard'):
+                    mappings = module.RECIPE_DESKTOP_NATIVE_SOURCES if mode == 'recipe_pointer' else module.DESKTOP_NATIVE_SOURCES
+                    result.update(adapter_sources={name: module.digest(ROOT / name) for name in mappings}, desktop_modal=True)
+                    if mode == 'recipe_pointer': result['format'] = 'at1-recipe-pointer-output-v1'
+                if mode == 'battle_pointer':
+                    result['module'] = {Path(name).name: module.digest(ROOT / name) for name in module.BATTLE_NATIVE_SOURCES}
+                if mode == 'save_backgrounds':
+                    name = 'native/at1_save_phase_art.hpp'
+                    result['module_sources'] = {name: module.digest(ROOT / name)}
+                if mode in ('controller', 'card'):
+                    runtime = options['runtime']
+                    assert runtime == cache['runtime']
+                    owner = 'at1_native_controller' if mode == 'controller' else 'at1_card_service'
+                    adapters = ('sio2.cpp', 'sio2.hpp', 'card_filesystem.cpp', 'card_filesystem.hpp') if mode == 'card' else ()
+                    result['module_sources'] = {
+                        'native/' + name: module.digest(ROOT / 'native' / name)
+                        for name in (owner + '.cpp', owner + '.hpp')
+                    }
+                    result['module_sources'].update({
+                        'upstream/runtime/runtime/src/iop/' + name:
+                        module.digest(runtime / 'runtime/src/iop' / name)
+                        for name in adapters
+                    })
+                if mode == 'movie_file':
+                    runtime = options['runtime']
+                    assert runtime == cache['runtime']
+                    result['module_sources'] = {name: module.digest(ROOT / name) for name in
+                                                module._NATIVE_SOURCES.DISC_READ_NATIVE_SOURCES}
+                    result['module_sources'].update({
+                        'upstream/runtime/' + name: module.digest(runtime / name)
+                        for name in module._NATIVE_SOURCES.DISC_READ_RUNTIME_ADAPTERS
+                    })
+                if mode in ('ui_text', 'name_text', 'texture_label'):
+                    sources = (module.UI_INSTRUMENTATION_SOURCES if mode == 'ui_text' else
+                               module.NAME_NATIVE_SOURCES if mode == 'name_text' else
+                               (*module.TEXTURE_LABEL_NATIVE_SOURCES, 'native/at1_native_ui.hpp'))
+                    result['module_sources'] = {name: module.digest(ROOT / name) for name in sources}
+                    if mode == 'ui_text':
+                        result['source_profile'] = module.ui_source_profile(ROOT)
+                        result['input'] = {'profile_id': result['source_profile']['id'],
+                                           'profile_sha256': result['source_profile']['sha256']}
+                result.setdefault('input', {'fixture_binding': True})
+                return stage.publish(stage.inputs, result)
+            sidecar = 'input' if mode in ('text', 'widescreen', 'fmv', 'ui_text', 'name_text',
+                                          'resource', 'audio', 'texture_label') else None
+            if mode == 'authored_effect':
+                sidecar = 'receipt'
+            return AotProducer(dict(module.NATIVE_TRANSFORMS)[mode], transform,
+                               sidecar=sidecar, require_header=False)
+        monkeypatch.setattr(module, 'load_native_producer', producer)
 
     monkeypatch.setattr(module.subprocess, 'check_output', output)
     monkeypatch.setattr(module.subprocess, 'run', run)
@@ -419,14 +421,14 @@ def test_persistent_workspace_stages_current_inputs_and_separates_compilers(buil
 
 
 @pytest.mark.parametrize('mode', ['fastboot', 'menu_keyboard'])
-def test_mandatory_api_refusal_prevents_compilation_and_publication(build_inputs, tmp_path, monkeypatch, mode):
+def test_mandatory_transform_refusal_prevents_compilation_and_publication(build_inputs, tmp_path, monkeypatch, mode):
     _, events, destination, out = install_fake_windows_boundary(build_inputs, tmp_path, monkeypatch)
-    apply = module.apply_api_transform
+    load = module.load_native_producer
     def refuse(script, *args, **kwargs):
         if script.name == 'instrument_' + mode + '_units.py':
             raise ValueError('controlled mandatory transform refusal')
-        return apply(script, *args, **kwargs)
-    monkeypatch.setattr(module, 'apply_api_transform', refuse)
+        return load(script, *args, **kwargs)
+    monkeypatch.setattr(module, 'load_native_producer', refuse)
     with pytest.raises(ValueError, match='mandatory transform refusal'):
         module.main()
     assert 'build' not in events and not destination.exists()

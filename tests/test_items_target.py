@@ -5,7 +5,7 @@ GS submission/effect endpoints are recording boundaries, not simulated gameplay.
 """
 import hashlib,os,shlex,subprocess,tempfile
 from pathlib import Path
-import test_native_items_pointer as old
+import items_list_sources as old
 ROOT=Path(__file__).resolve().parents[1]
 def source_parts():
  raw=Path(os.environ['AT1_SYSTEM_MENU_GENERATED'])

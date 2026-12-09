@@ -24,6 +24,9 @@ using scene_source::Matrix;
 using scene_source::Vector;
 using scene_source::VisualTime;
 using scene_source::WorldDraw;
+using scene_source::WorldPose;
+using scene_source::WorldMotion;
+using scene_source::WorldSample;
 
 inline constexpr std::int64_t tick_ns=scene_source::nominal_tick_ns;
 
@@ -331,7 +334,7 @@ struct CameraFrame {
     std::span<const CameraBinding> view() const noexcept {return std::span(bindings).first(count);}
 };
 
-struct ObjectValues {
+struct ObjectValues : WorldPose {
     struct UvMapping {
         std::shared_ptr<const scene_source::WorldGeometry> geometry;
         scene_source::ImageSource image;
@@ -339,23 +342,11 @@ struct ObjectValues {
         std::uint64_t surface{};
         bool operator==(const UvMapping &) const=default;
     } uv_mapping;
-    Matrix model{};
-    Vector anchor{};
-    Basis billboard{};
-    scene_source::WorldParticleState particle{};
-    std::uint32_t tint{};
-    float fog{};
-    Vector uv_transform{};
-    std::array<Vector,scene_source::floor_clip_capacity> floor_planes{};
-    unsigned floor_plane_count{};
     bool operator==(const ObjectValues &) const=default;
     explicit ObjectValues(const WorldDraw &draw)
-        :uv_mapping{draw.geometry,draw.image_source.object ? draw.image_source :
+        :WorldPose(draw),uv_mapping{draw.geometry,draw.image_source.object ? draw.image_source :
             draw.material ? draw.material->image_source : scene_source::ImageSource{},draw.atlas_cell,
-            draw.material ? draw.material->surface_source : 0},
-         model(draw.model),anchor(draw.source.anchor),billboard(draw.source.billboard),
-         particle(draw.particle),tint(draw.tint),fog(draw.fog),uv_transform(draw.uv_transform),
-         floor_planes(draw.floor_planes),floor_plane_count(draw.floor_plane_count) {}
+            draw.material ? draw.material->surface_source : 0} {}
 };
 struct ObjectSegment {
     enum Field :unsigned {model=1,placement=2,particle=4,appearance=8,clipping=16,fog=32,all=63};
@@ -380,14 +371,14 @@ struct ObjectSegment {
     ObjectSegment(VisualTime first,VisualTime last,bool cut,unsigned selected)
         :begin(first),end(last),continuous(!cut && ordered(first,last)),fields(selected) {}
     virtual ~ObjectSegment()=default;
-    virtual void sample(WorldDraw &,std::int64_t) const noexcept=0;
+    virtual void sample(WorldPose &,std::int64_t) const noexcept=0;
 };
 
 struct FogSegment final : ObjectSegment {
     float from,to;
     FogSegment(VisualTime first,float a,VisualTime last,float b,bool cut)
         :ObjectSegment(first,last,cut,fog),from(a),to(b) {}
-    void sample(WorldDraw &draw,std::int64_t time) const noexcept override {
+    void sample(WorldPose &draw,std::int64_t time) const noexcept override {
         draw.fog=std::lerp(from,to,continuous_phase(begin,end,time,continuous));
     }
 };
@@ -398,7 +389,7 @@ struct ModelSegment final : ObjectSegment {
         :ObjectSegment(first,last,cut,model),held(a) {
         if(a!=b)motion.emplace(a,b);
     }
-    void sample(WorldDraw &draw,std::int64_t time) const noexcept override {
+    void sample(WorldPose &draw,std::int64_t time) const noexcept override {
         draw.model=motion ? motion->at(continuous_phase(begin,end,time,continuous)) : held;
     }
 };
@@ -412,15 +403,15 @@ struct ObjectChannels final : ObjectSegment {
         if((fields&particle) && a.particle.camera_transform!=b.particle.camera_transform)
             attachment_motion.emplace(a.particle.camera_transform,b.particle.camera_transform);
     }
-    void sample(WorldDraw &draw,std::int64_t time_ns) const noexcept override {
+    void sample(WorldPose &draw,std::int64_t time_ns) const noexcept override {
         const auto t=continuous_phase(begin,end,time_ns,continuous);
         if(fields&model)draw.model=model_motion ? model_motion->at(t) : from.model;
         if(fields&placement) {
-            draw.source.anchor=mix(from.anchor,to.anchor,t);
+            draw.anchor=mix(from.anchor,to.anchor,t);
             if(billboard_motion) {
                 const auto basis=billboard_motion->at(t);
-                draw.source.billboard={basis[0],basis[1],basis[2]};
-            } else draw.source.billboard=from.billboard;
+                draw.billboard={basis[0],basis[1],basis[2]};
+            } else draw.billboard=from.billboard;
         }
         if(fields&particle) {
         draw.particle.translation=mix(from.particle.translation,to.particle.translation,t);
@@ -465,7 +456,7 @@ struct ObjectCurve {
     unsigned fields{};
     ObjectCurve(std::shared_ptr<const ObjectSegment> leaf,const ObjectCurve *previous)
         :fields(leaf->fields),segments_(std::move(leaf),previous ? &previous->segments_ : nullptr) {}
-    void sample(WorldDraw &draw,std::int64_t time_ns) const noexcept {
+    void sample(WorldPose &draw,std::int64_t time_ns) const noexcept {
         coefficient_at<ObjectSegment>(segments_.view(),time_ns).sample(draw,time_ns);
     }
     bool held() const noexcept {
@@ -544,11 +535,11 @@ struct ActorSegment {
     struct Sample {
         unsigned fields{};
         scene_source::WorldActorPose pose{};
-        void apply(WorldDraw &draw) const noexcept {
-            if(fields&placement)draw.source.anchor=pose.anchor;
-            if(fields&orientation)draw.source.billboard=pose.billboard;
+        void apply(WorldPose &draw,unsigned opacity) const noexcept {
+            if(fields&placement)draw.anchor=pose.anchor;
+            if(fields&orientation)draw.billboard=pose.billboard;
             if(fields&appearance)
-                draw.tint=(pose.rgba&0xffffffu)|((((pose.rgba>>24)*draw.actor_opacity)/128u)<<24);
+                draw.tint=(pose.rgba&0xffffffu)|((((pose.rgba>>24)*opacity)/128u)<<24);
         }
     };
 
@@ -573,7 +564,7 @@ struct ActorSegment {
         if(fields&appearance)value.pose.rgba=mix_tint(from.rgba,to.rgba,t);
         return value;
     }
-    void sample(WorldDraw &draw,std::int64_t time_ns) const noexcept {at(time_ns).apply(draw);}
+    void sample(WorldPose &draw,std::int64_t time_ns,unsigned opacity=128) const noexcept {at(time_ns).apply(draw,opacity);}
 };
 struct ActorCurve {
     static constexpr unsigned placement=ActorSegment::placement,orientation=ActorSegment::orientation,
@@ -583,7 +574,7 @@ struct ActorCurve {
     ActorSegment::Sample at(std::int64_t time_ns) const noexcept {
         return coefficient_at<ActorSegment>(segments_.view(),time_ns).at(time_ns);
     }
-    void sample(WorldDraw &draw,std::int64_t time_ns) const noexcept {at(time_ns).apply(draw);}
+    void sample(WorldPose &draw,std::int64_t time_ns,unsigned opacity=128) const noexcept {at(time_ns).apply(draw,opacity);}
     bool held() const noexcept {
         const auto leaves=segments_.view();
         return leaves.size()==1 && !ordered(leaves.front()->begin,leaves.front()->end);
@@ -895,7 +886,7 @@ public:
         return sample.words;
     }
 
-    void sample_actor(WorldDraw &draw,const std::shared_ptr<const ActorCurve> &curve,std::int64_t time) {
+    void sample_actor(WorldPose &draw,const std::shared_ptr<const ActorCurve> &curve,std::int64_t time,unsigned opacity) {
         auto [at,inserted]=actors_.try_emplace(curve);
         auto &actor=at->second;
         if(inserted || actor.time!=time) {
@@ -903,7 +894,7 @@ public:
             actor.time=time;
         }
         actor.used=true;
-        actor.value.apply(draw);
+        actor.value.apply(draw,opacity);
     }
 
     template<class Channel>
@@ -976,16 +967,18 @@ inline bool evaluate_camera(Camera &out,const scene_source::VisualWorldState &st
     out=state.camera->sample(time);
     return true;
 }
-inline void evaluate_into(WorldDraw &draw,VisualTime time) {
-    const auto current=draw.visual_updates ? observe_channel(draw.visual_updates) : nullptr;
-    const auto *primary=draw.visual.get();
+inline void evaluate_into(WorldSample &draw,const WorldMotion &motion,VisualTime time,
+                          const WorldMotion *placement=nullptr) {
+    const auto current=motion.visual_updates ? observe_channel(motion.visual_updates) : nullptr;
+    const auto *primary=motion.visual.get();
     const auto epoch=time.epoch ? time.epoch : primary ? primary->time.epoch : 0;
-    const auto *part_curve=current && draw.actor_local_revision ?
-        current->part_at(draw.actor_local_revision,{epoch,time.time_ns}) : nullptr;
-    if(current && !draw.actor_local_revision && current->covers({epoch,time.time_ns}))primary=current.get();
-    const auto parent=draw.placement_updates ? observe_channel(draw.placement_updates) : nullptr;
+    const auto *part_curve=current && motion.actor_local_revision ?
+        current->part_at(motion.actor_local_revision,{epoch,time.time_ns}) : nullptr;
+    if(current && !motion.actor_local_revision && current->covers({epoch,time.time_ns}))primary=current.get();
+    const auto &parent_motion=placement ? *placement : motion;
+    const auto parent=parent_motion.placement_updates ? observe_channel(parent_motion.placement_updates) : nullptr;
     const auto parent_epoch=time.epoch ? time.epoch : primary ? primary->time.epoch :
-        draw.placement_visual ? draw.placement_visual->time.epoch : 0;
+        parent_motion.placement_visual ? parent_motion.placement_visual->time.epoch : 0;
     const auto *live_parent=parent && parent->covers({parent_epoch,time.time_ns}) ? parent.get() : nullptr;
     bool has_camera=false;
     // Each pointer stays pinned by the draw or by this operation's live lease.
@@ -993,23 +986,23 @@ inline void evaluate_into(WorldDraw &draw,VisualTime time) {
         if(!state || (time.epoch && state->time.epoch!=time.epoch))return;
         if(state->object)state->object->sample(draw,time.time_ns);
         if(state->actor) {
-            if(active_scene_sampler)active_scene_sampler->sample_actor(draw,state->actor,time.time_ns);
-            else state->actor->sample(draw,time.time_ns);
+            if(active_scene_sampler)active_scene_sampler->sample_actor(draw,state->actor,time.time_ns,motion.actor_opacity);
+            else state->actor->sample(draw,time.time_ns,motion.actor_opacity);
         }
         // The native camera owner takes precedence over a generic placement
         // channel's older camera observation. A reset cannot change epochs
         // underneath an already retained scene.
-        if(!has_camera)has_camera=evaluate_camera(draw.source.camera,*state,time.time_ns);
+        if(!has_camera)has_camera=evaluate_camera(draw.camera,*state,time.time_ns);
     };
-    const auto *captured_parent=draw.placement_visual.get();
+    const auto *captured_parent=parent_motion.placement_visual.get();
     apply(primary);
     if(part_curve && (!primary || part_curve!=primary->object.get()))
         part_curve->sample(draw,time.time_ns);
     if(captured_parent!=primary)apply(captured_parent);
     // Retain the captured parent as the base for a partial live override.
     if(live_parent!=captured_parent && (live_parent!=primary || captured_parent))apply(live_parent);
-    const bool animated=draw.program && draw.program->skin && draw.program->skin->animated();
-    if(!draw.animation && !animated)return;
+    const bool animated=motion.program && motion.program->skin && motion.program->skin->animated();
+    if(!motion.animation && !animated)return;
     // One render operation pins each distinct skeleton once. Source authors
     // may publish another value at the same game timestamp, so the next
     // operation must acquire anew rather than memoizing by timestamp alone.
@@ -1030,15 +1023,15 @@ inline void evaluate_into(WorldDraw &draw,VisualTime time) {
         if(active_scene_sampler)entry.reader=active_scene_sampler->reader(entry.value);
         return entry;
     };
-    if(draw.animation) {
+    if(motion.animation) {
         Matrix normal;
-        if(!lease(draw.animation).sample(time.time_ns,draw.animation_joint,draw.model,normal))
+        if(!lease(motion.animation).sample(time.time_ns,motion.animation_joint,draw.model,normal))
             throw std::runtime_error("Invalid visual animation joint");
-        draw.visual_normal=normal;
+        draw.normal=normal;
     }
     if(animated) {
         const auto build=[&](std::shared_ptr<scene_source::SkinPalette> &palette) {
-            const auto &skin=*draw.program->skin;
+            const auto &skin=*motion.program->skin;
             const auto active=[&](const auto &joint) {return joint.animation && joint.time.time_ns!=time.time_ns;};
             if(std::ranges::none_of(skin.joints,active)) {palette.reset();return;}
             // Every slot is assigned below. A retained mesh keeps its prior
@@ -1055,26 +1048,26 @@ inline void evaluate_into(WorldDraw &draw,VisualTime time) {
             }
         };
         SceneSampler::SampledSkin standalone;
-        auto &skin=active_scene_sampler ? active_scene_sampler->skin(draw.program->skin) : standalone;
-        draw.visual_blend=skin.at(draw.program->skin,time.time_ns,build);
+        auto &skin=active_scene_sampler ? active_scene_sampler->skin(motion.program->skin) : standalone;
+        draw.skin=skin.at(motion.program->skin,time.time_ns,build);
     }
 }
-inline WorldDraw evaluate(const WorldDraw &source,VisualTime time) {
-    auto draw=source;
+inline WorldSample evaluate(const WorldDraw &source,VisualTime time) {
+    WorldSample draw(source,source.source.camera);
     if(active_scene_sampler) {
-        evaluate_into(draw,time);
+        evaluate_into(draw,source,time);
     } else {
         // A standalone evaluation is a complete one-draw recording. It has
         // the captured bindings of that draw even without a display seal.
         std::vector<CameraBinding> recording;
-        if(draw.visual)remember_camera(recording,*draw.visual);
-        if(draw.placement_visual)remember_camera(recording,*draw.placement_visual);
+        if(source.visual)remember_camera(recording,*source.visual);
+        if(source.placement_visual)remember_camera(recording,*source.placement_visual);
         SceneSampleScope scope(nullptr,true,{},recording,time.time_ns);
-        evaluate_into(draw,time);
+        evaluate_into(draw,source,time);
     }
     return draw;
 }
-inline WorldDraw evaluate(const WorldDraw &source,std::int64_t game_time_ns) {
+inline WorldSample evaluate(const WorldDraw &source,std::int64_t game_time_ns) {
     return evaluate(source,VisualTime{0,game_time_ns});
 }
 } // namespace ps2::visual_state

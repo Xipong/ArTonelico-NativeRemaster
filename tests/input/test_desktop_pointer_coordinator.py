@@ -15,6 +15,8 @@ import subprocess
 import sys
 import pytest
 
+from native_input_link_profiles import PC_DESKTOP_LINK_MODULES
+
 ROOT = Path(__file__).resolve().parents[2]
 
 sys.path.insert(0,str(ROOT/'tools'))
@@ -62,9 +64,9 @@ def test_exact_composition_reversible_and_drift_refused(transformed,tmp_path,des
             text=(last/path.name).read_text().removeprefix(pointer.DESKTOP_INCLUDE)
             for pc,(unit,_) in {**pointer.LABELS,**pointer.MENU_LABELS}.items():
                 if unit==path.name:
-                    text=text.replace(pointer.call(pc).replace(pointer.SESSION,pointer.DESKTOP_SESSION),'')
+                    text=text.replace(pointer.call(pc),'')
             operand = 'ld32((c.r[15].w[0] - 5584u))'
-            read = pointer.desktop_selector_read('selector_pressed', operand)
+            read = pointer.desktop_selector_read(operand)
             text=text.replace(f'    set32(c.r[15], {read});\n',pointer.READ)
             assert text.encode()==path.read_bytes()
         elif path.name in pointer.FIELD_UNITS:
@@ -130,7 +132,7 @@ def test_actual_cpu_modal_lifetimes_and_presented_mailbox(transformed,tmp_path,d
     method=next(n for n in ast.walk(tree) if isinstance(n,ast.FunctionDef) and n.name=='test_actual_transformed_native_and_host_contract')
     source=next(n.value.value for n in method.body if isinstance(n,ast.Assign) and any(isinstance(t,ast.Name) and t.id=='source' for t in n.targets))
     source=source.replace('#include "at1_dialogue_pointer.hpp"',
-        '#include "at1_desktop_pointer.hpp"\n#include "at1_backdrop_source.hpp"')
+        '#include "input/desktop/coordinator.hpp"\n#include "at1_backdrop_source.hpp"')
     # The prerequisite text transform is present in the pinned AOT. Text
     # replacement is an explicit fixture boundary, not the subject of this
     # coordinator test; allow only its one exercised draw-site observer.
@@ -180,7 +182,7 @@ namespace ps2 { void slow_ld128(std::uint32_t,Reg128&){throw std::runtime_error(
     cancel_read='    set32(c.r[15], ld32((c.r[15].w[0] - 5584u)));\n    c.r[15].d[0] = c.r[15].d[0] & 16384ull;'
     assert selector.count(cancel_read)==1
     operand = 'ld32((c.r[15].w[0] - 5584u))'
-    selector=selector.replace(cancel_read,cancel_read.replace(operand,pointer.desktop_selector_read('selector_cancel_pressed', operand)))
+    selector=selector.replace(cancel_read,cancel_read.replace(operand,pointer.desktop_selector_read(operand, cancelling=True)))
     source+=wrap('native_confirm',selector)
     source+=wrap('native_main_result',part((out/'unit_006F.cpp').read_text(),0x2bf5b0,0x2bf5dc))
     # Actual result=2 branch and native cleanup/unwind; cleanup callees are explicit boundaries.
@@ -325,12 +327,12 @@ void gallery_native_image() {
     std::memset(PS2_RAM+storage+backdrop::current_offset,0x27,backdrop::rgb_bytes);
     std::memset(PS2_RAM+storage+backdrop::old_offset,0x63,backdrop::rgb_bytes);
     st64(backdrop::descriptor+32,(1ull<<20)|(10ull<<26)|(5ull<<30));
-    at1_tim2_transfer::submit.store(+[](Cpu&,unsigned display,const at1_tim2_transfer::Upload &image) {
-        if(!gallery_capture || display!=backdrop::display || !image.valid() ||
-           image.source!=at1_tim2_transfer::SourceIdentity{backdrop::descriptor,0,0} ||
-           image.width!=1024 || image.height!=backdrop::band_height || image.format!=1)
+    at1_backdrop_source::band_submit.store(+[](const ::at1::display_resources::BandImage &image) {
+        if(!gallery_capture || image.width!=1024 || !image.band.pending ||
+           image.band.top>=backdrop::height || image.band.top%backdrop::band_height)
             throw std::runtime_error("unexpected Gallery native image publication");
-        return true;
+        const auto pixels=image.band.pending->linear_band(image.band.top,image.width,image.band.padding);
+        return pixels.size()==image.width*backdrop::band_height*3;
     });
 }
 '''
@@ -396,7 +398,7 @@ void gallery_native_image() {
     ]:source+=wrap(name,part((out/unit).read_text(),lo,hi))
     # Reyvateil root: actual popup init/bind/update and complete draw/image path.
     # Actor resources, statistic helpers and nested menu execution are capture-only.
-    source=source.replace('using namespace ps2;', 'using namespace ps2;\nbool reyv_capture=false,reyv_assert_child_suspended=false,reyv_hold_stage4=false;bool reyv_lease_active();unsigned reyv_available=7,reyv_child_calls=0,reyv_next_stage=0,reyv_details=2,reyv_song_calls=0,reyv_song_actor=99;\n',1)
+    source=source.replace('using namespace ps2;', 'using namespace ps2;\nbool reyv_capture=false,reyv_assert_child_suspended=false,reyv_hold_stage4=false;bool keyboard_lease_active();unsigned reyv_available=7,reyv_child_calls=0,reyv_next_stage=0,reyv_details=2,reyv_song_calls=0,reyv_song_actor=99;\n',1)
     grath_adapt('void unit_006F(Cpu&c,std::uint32_t e,std::uint32_t d){',
         'void reyv_popup_draw(Cpu&,std::uint32_t,std::uint32_t);\nvoid unit_006F(Cpu&c,std::uint32_t e,std::uint32_t d){if(reyv_capture&&e==276){reyv_popup_draw(c,0,d);return;}if(reyv_capture&&(e==469||e==472||e==476||e==487)){c.pc=c.r[31].w[0];return;}')
     grath_adapt('void unit_0071(Cpu&c,std::uint32_t e,std::uint32_t d){',
@@ -406,11 +408,11 @@ void gallery_native_image() {
     grath_adapt('void unit_0010(Cpu &c,std::uint32_t e,std::uint32_t d){',
         'void unit_0010(Cpu &c,std::uint32_t e,std::uint32_t d){if(reyv_capture&&e==239){c.pc=c.r[31].w[0];return;}')
     grath_adapt('void unit_000F(Cpu &c,std::uint32_t e,std::uint32_t d){',
-        'void unit_000F(Cpu &c,std::uint32_t e,std::uint32_t d){if(reyv_capture&&e==124){if(reyv_assert_child_suspended&&reyv_lease_active())throw std::runtime_error("Reyvateil nested destination retained lease");++reyv_child_calls;reyv_next_stage=c.r[5].w[0];if(reyv_hold_stage4&&reyv_next_stage==4){c.pc=0x13cc38;return;}c.pc=c.r[31].w[0];return;}')
+        'void unit_000F(Cpu &c,std::uint32_t e,std::uint32_t d){if(reyv_capture&&e==124){if(reyv_assert_child_suspended&&keyboard_lease_active())throw std::runtime_error("Reyvateil nested destination retained lease");++reyv_child_calls;reyv_next_stage=c.r[5].w[0];if(reyv_hold_stage4&&reyv_next_stage==4){c.pc=0x13cc38;return;}c.pc=c.r[31].w[0];return;}')
     grath_adapt('void unit_000F(Cpu &c,std::uint32_t e,std::uint32_t d){','void reyv_popup_fade(Cpu&,std::uint32_t,std::uint32_t);\nvoid unit_000F(Cpu &c,std::uint32_t e,std::uint32_t d){if(reyv_capture&&e==158){reyv_popup_fade(c,0,d);return;}')
     grath_adapt('void unit_0007(Cpu &c,std::uint32_t e,std::uint32_t d){','void unit_0007(Cpu &c,std::uint32_t e,std::uint32_t d){if(reyv_capture&&e==81){st16(c.r[4].w[0]+2,0);st16(c.r[4].w[0]+6,15);c.pc=c.r[31].w[0];return;}if(reyv_capture&&e==98){c.pc=c.r[31].w[0];return;}')
     grath_adapt('void unit_0004(Cpu &c,std::uint32_t e,std::uint32_t){','void unit_0004(Cpu &c,std::uint32_t e,std::uint32_t){if(reyv_capture&&(e==263||e==255)){c.pc=c.r[31].w[0];return;}')
-    grath_adapt('void unit_0072(Cpu&c,std::uint32_t e,std::uint32_t d){','void unit_0072(Cpu&c,std::uint32_t e,std::uint32_t d){if(reyv_capture&&e==361){if(reyv_assert_child_suspended&&reyv_lease_active())throw std::runtime_error("Reyvateil Song Magic destination retained lease");++reyv_song_calls;reyv_song_actor=c.r[4].w[0];c.pc=c.r[31].w[0];return;}')
+    grath_adapt('void unit_0072(Cpu&c,std::uint32_t e,std::uint32_t d){','void unit_0072(Cpu&c,std::uint32_t e,std::uint32_t d){if(reyv_capture&&e==361){if(reyv_assert_child_suspended&&keyboard_lease_active())throw std::runtime_error("Reyvateil Song Magic destination retained lease");++reyv_song_calls;reyv_song_actor=c.r[4].w[0];c.pc=c.r[31].w[0];return;}')
     grath_adapt('void unit_0071(Cpu&c,std::uint32_t e,std::uint32_t d){','void reyv_actor_bind(Cpu&,std::uint32_t,std::uint32_t);void reyv_actor_visibility(Cpu&,std::uint32_t,std::uint32_t);\nvoid unit_0071(Cpu&c,std::uint32_t e,std::uint32_t d){if(reyv_capture&&e==14){reyv_actor_bind(c,0,d);return;}if(reyv_capture&&e==29){reyv_actor_visibility(c,0,d);return;}')
     source+=wrap('reyv_actor_bind',part((out/'unit_0071.cpp').read_text(),0x2c40fc,0x2c4178))
     source+=wrap('reyv_actor_visibility',part((out/'unit_0071.cpp').read_text(),0x2c4270,0x2c42b8))
@@ -458,7 +460,7 @@ void unit_00B4(Cpu&c,std::uint32_t entry,std::uint32_t){
     slices=tmp_path/'actual-slices.cpp';slices.write_text(source)
     harness=old.HARNESS[:old.HARNESS.index('int main(')]
     harness=harness.replace('desktop_input::PointerBridge transport;','auto &transport=desktop_input::pointer_bridge();')
-    harness+='#include "at1_desktop_pointer.hpp"\n#include <thread>\n'
+    harness+='#include "input/desktop/coordinator.hpp"\n#include <thread>\n'
     # Existing source-certified fixture initializers with only the storage adapter
     # changed from private vectors to actual ps2::g_ram. Proven bridge tests retain
     # the full admission matrix; this test covers the new owner/scheduler seam.
@@ -479,8 +481,8 @@ void unit_00B4(Cpu&c,std::uint32_t entry,std::uint32_t){
     ramfile=tmp_path/'ram.bin';ramfile.write_bytes(image)
     binary=tmp_path/'coordinator'
     flags = ['-std=c++20','-O1','-Wall','-Wextra','-Werror','-Wno-unused-label','-Wno-unused-parameter','-pthread',*inc]
-    sources = [*[ROOT/'native'/n for n in ['at1_pointer.cpp','at1_pointer_runtime.cpp','at1_crafting_pointer.cpp','at1_dialogue_pointer.cpp','at1_recipe_pointer.cpp','at1_items_pointer.cpp','at1_items_categories.cpp','at1_items_confirmation.cpp','at1_items_target.cpp','at1_shop_pointer.cpp','at1_battle_pointer.cpp','at1_input_prompts.cpp','at1_desktop_pointer.cpp','at1_system_menu.cpp','at1_widescreen.cpp']],
-               cpp, slices]
+    sources = [ROOT / 'native' / (name + '.cpp') for name in PC_DESKTOP_LINK_MODULES]
+    sources.extend([cpp, slices])
 
     def compile_source(src):
         obj = tmp_path / (src.stem + '.o')
@@ -492,6 +494,7 @@ void unit_00B4(Cpu&c,std::uint32_t entry,std::uint32_t){
     checked([cxx, '-pthread', *objects, '-o', binary])
     assert 'unified desktop coordinator PASS' in checked([binary,ramfile])
     assert 'dialogue side ACK PASS' in checked([binary,ramfile,'dialogue-side'])
+    assert 'retained menu ACK PASS' in checked([binary,ramfile,'retained-menu'])
     assert 'source field input PASS' in checked([binary,ramfile,'field'])
     assert 'menu dispatch refusal PASS' in checked([binary,ramfile,'dispatch'])
     assert 'wide field menu artwork PASS' in checked([binary,ramfile,'menu-art',ELF])

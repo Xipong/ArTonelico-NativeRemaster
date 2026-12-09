@@ -4,12 +4,8 @@
 #include "../native/at1_text_overlay.cpp"
 #include <cassert>
 #include <iostream>
-namespace ps2 {
-std::uint8_t g_ram[kRamSize]{},g_spr[kScratchpadSize]{};
-std::uint8_t slow_ld8(std::uint32_t){std::abort();}
-std::uint16_t slow_ld16(std::uint32_t){std::abort();}
-std::uint32_t slow_ld32(std::uint32_t){std::abort();}
-}
+#define AT1_FIXTURE_ABORT_MMIO
+#include "fixtures/ee_ram_only.hpp"
 int main() {
     using namespace ps2;using namespace ps2::at1_text;
     constexpr unsigned text=0x150000;

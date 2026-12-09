@@ -57,10 +57,6 @@ inline constexpr bool overlaps_apron(std::int32_t xmin,std::int32_t xmax,
 }
 struct Bounds {
     std::int32_t xmin{},xmax{},ymin{},ymax{};
-    constexpr Decision early_decision(float x_scale=::at1::camera::wide_x_scale) const noexcept {
-        if(xmin>xmax || ymin>ymax) return Decision::unavailable;
-        return overlaps_apron(xmin,xmax,ymin,ymax,x_scale)?Decision::visible:Decision::outside;
-    }
     constexpr bool has_area() const noexcept { return xmin<xmax && ymin<ymax; }
     constexpr bool visible(float x_scale=::at1::camera::wide_x_scale) const noexcept {
         return has_area() && horizontal(xmin,xmax,false,x_scale) && vertical(ymin,ymax);

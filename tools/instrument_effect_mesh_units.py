@@ -1,8 +1,10 @@
 """Complete source grids, projected polygons and sorted effect triangles."""
+from aot_stage import replace_once as once, retired_labels
+from aot_stage import source_block as part
+from aot_stage import require_retail_elf
 from hashlib import sha256
 import re
 
-ELF_SHA256='2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15'
 SPANS={
  'unit_0020.cpp':((0x181418,0x18213c,'395b28ae222b15df5efdb8582c85942e605027e1ef25c6918039b59935336107'),),
  'unit_0033.cpp':((0x1cc874,0x1ccfd0,'d515c120c335e482549d15d2569b4d7c3b71ad4e88bd7d6a7727e007ef4d2443'),),
@@ -10,15 +12,8 @@ SPANS={
 }
 
 
-def part(text,first,last):
-    a,b=f'L_{first:08X}:\n',f'L_{last:08X}:\n'
-    if text.count(a)!=1 or text.count(b)!=1:raise ValueError('effect mesh source boundaries changed')
-    return text[text.index(a):text.index(b)]
-
-
 def retire(old,keep=()):
-    labels=[pc for pc in re.findall(r'^L_([0-9A-F]{8}):$',old,re.M) if int(pc,16) not in keep]
-    return ''.join(f'L_{pc}:\n' for pc in labels)+'    ps2::mesh_source::retired();\n'
+    return retired_labels(old, keep, "ps2::mesh_source::retired();", always=True)
 
 
 def replace(text,first,last,new):
@@ -27,14 +22,9 @@ def replace(text,first,last,new):
     return text.replace(old,new+retire(old,keep),1)
 
 
-def once(text,old,new):
-    if text.count(old)!=1:raise ValueError('effect mesh source store changed')
-    return text.replace(old,new,1)
-
-
 def instrument_unit(name,text,elf):
     if name not in SPANS:return text
-    if sha256(elf).hexdigest()!=ELF_SHA256:raise ValueError('effect mesh source ELF changed')
+    require_retail_elf(elf)
     for a,b,pin in SPANS[name]:
         if sha256(part(text,a,b).encode()).hexdigest()!=pin:raise ValueError(f'effect mesh AOT changed: {a:#x}')
     if name=='unit_0020.cpp':

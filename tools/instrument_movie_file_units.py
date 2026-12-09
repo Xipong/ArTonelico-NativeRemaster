@@ -1,14 +1,11 @@
 #!/usr/bin/env python3
 """Bind retail game-data admission and the DVCI file device to installed data."""
-from hashlib import sha256
 import json
 from pathlib import Path
 import re
-import shutil
-import struct
 
-from instrument_fastboot_units import ELF_SHA256, plain_path, read_inputs
 from native_sources import DISC_READ_NATIVE_SOURCES, DISC_READ_RUNTIME_ADAPTERS
+from aot_stage import AotProducer, ELF_SHA256, plain_path, retail_elf_binding, retire_dispatch_entries, sha as digest
 
 
 UNIT = 'unit_00AC.cpp'
@@ -23,53 +20,9 @@ BOOT_SHA256 = 'e5d6012d74d8e50a012652ac4e072af52326caca6c19d8cfa066fb68fe7da02a'
 RECEIPT = 'at1-movie-file-instrumentation.json'
 NATIVE_SOURCES = DISC_READ_NATIVE_SOURCES
 
-TABLE = (
-    0x3B3550, 0x3B35C8, 0x3B36E0, 0, 0x3B37F8, 0x3B3970, 0x3B39C8, 0x3B3A60,
-    0x3B3A98, 0, 0x3B3C40, 0x3B3D28, 0x3B3D60, 0, 0x3B3D68, 0, 0x3B3658,
-    0, 0, 0, 0, 0, 0, 0, 0x3B3EF0,
-)
-
-HOOKS = {
-    0x3B3550: ('pump', 48),
-    0x3B3658: ('exists', 80),
-    0x3B36E0: ('size', 80),
-    0x3B37F8: ('open', 48),
-    0x3B3970: ('close', 16),
-    0x3B39C8: ('seek', 16),
-    0x3B3A60: ('tell', 16),
-    0x3B3A98: ('read', 48),
-    0x3B3C40: ('stop', 48),
-    0x3B3D28: ('status', 16),
-    0x3B3D68: ('completed_bytes', 16),
-    0x3B3EF0: ('control', 16),
-}
-
-SOURCE_CALLS = {
-    0x108DCC: 0x0C040694,  # Game boot invokes medium preparation.
-    0x101A58: 0x0C0D6C46, 0x101A68: 0x0C0D6F9E, 0x101A80: 0x0C0406A5, 0x101A9C: 0x0C0D6D86,
-    0x3B3BA0: 0x0C0EC604,  # DVCI read is the caller of the CRI request activation.
-    0x3B3594: 0x0C0ECD22,  # The device pump's only per-record callback.
-    0x102200: 0x0C0E9A56, 0x102204: 0x0000202D,  # CRI init with a null config pointer.
-    0x3A6A38: 0x0C0ED2FE, 0x3A6A50: 0x080ED306,
-    0x3B49DC: 0x0C0ED0C8, 0x3B4430: 0x0C0D6E1A,
-}
-
-
-def digest(value):
-    return sha256(value).hexdigest()
-
 
 def authenticate_elf(elf):
-    if digest(elf) != ELF_SHA256:
-        raise ValueError('unsupported retail movie file ELF')
-    if struct.unpack_from('<25I', elf, 0x8e90e8 - 0xff000) != TABLE:
-        raise ValueError('DVCI callback table drift')
-    for pc, instruction in SOURCE_CALLS.items():
-        if struct.unpack_from('<I', elf, pc - 0xff000)[0] != instruction:
-            raise ValueError(f'game-data source call drift: {pc:08x}')
-    for pc, (_, frame) in HOOKS.items():
-        if struct.unpack_from('<I', elf, pc - 0xff000)[0] != (0x27bd0000 | (-frame & 0xffff)):
-            raise ValueError(f'DVCI entry opcode drift: {pc:08x}')
+    retail_elf_binding(elf, {}, invalid='unsupported retail movie file ELF')
 
 
 def label(pc):
@@ -92,17 +45,7 @@ def replace_spans(unit, suffix, replacements):
         old = span(source, begin, end)
         retired.update(set(re.findall(labels, old, re.M)) - set(re.findall(labels, new, re.M)))
         source = source.replace(old, new, 1)
-    switch = r'^    case (\d+)u: goto L_([A-F0-9]{8});\n'
-    removed = {match[1] for match in re.finditer(switch, source, re.M) if match[2] in retired}
-    source = re.sub(switch, lambda match: '' if match[2] in retired else match[0], source, flags=re.M)
-    if (retired.intersection(re.findall(r'goto L_([A-F0-9]{8});', source)) or
-            removed.intersection(re.findall(rf'\bunit_{suffix}\(c, (\d+)u,', source))):
-        raise ValueError(f'live transfer reaches a retired game-data continuation in {suffix}')
-    table = re.search(rf'(const std::uint16_t entries_{suffix}\[4096\] = \{{)(.*?)(\n\}};)', source, re.S)
-    if not table or not removed.issubset(re.findall(r'\b\d+\b', table[2])):
-        raise ValueError(f'game-data dispatch table drift in {suffix}')
-    contents = re.sub(r'\b\d+\b', lambda match: '0' if match[0] in removed else match[0], table[2])
-    return (source[:table.start(2)] + contents + source[table.end(2):]).encode()
+    return retire_dispatch_entries(source, suffix, retired, check_unit_calls=True).encode()
 
 
 def translate_unit(unit):
@@ -203,37 +146,16 @@ def binding_sources(project, runtime=None):
     return result
 
 
-def instrument(folder, output, elf, *, runtime=None):
-    folder, output, elf = map(plain_path, (folder, output, elf))
-    if output.exists() or output.resolve().is_relative_to(folder.resolve()) or folder.resolve().is_relative_to(output.resolve()):
-        raise ValueError('movie file stage requires fresh disjoint output')
-    authenticate_elf(elf.read_bytes())
-    files = read_inputs(folder)
-    if RECEIPT in files:
-        raise ValueError('movie file stage already applied')
+def transform(stage, elf, *, runtime=None):
+    authenticate_elf(plain_path(elf).read_bytes())
+    files = stage.inputs
     result = {**files,
               UNIT: translate_unit(files[UNIT]),
               RPC_UNIT: translate_rpc(files[RPC_UNIT]),
               BOOT_UNIT: translate_boot(files[BOOT_UNIT]),
               CATALOG_UNIT: translate_catalog(files[CATALOG_UNIT])}
-    record = {
-        'format': 'at1-movie-file-aot-output-v1',
-        'input': {'elf_sha256': ELF_SHA256, 'files': {name: digest(data) for name, data in files.items()}},
-        'instrumenter_sha256': digest(Path(__file__).read_bytes()),
-        'module_sources': binding_sources(Path(__file__).resolve().parents[1], runtime),
-        'files': {name: digest(data) for name, data in result.items()},
-    }
-    if read_inputs(folder) != files:
-        raise ValueError('movie file stage input changed during translation')
-    output.mkdir(parents=True)
-    try:
-        for name, data in result.items():
-            with (output / name).open('xb') as stream:
-                stream.write(data)
-        with (output / RECEIPT).open('x') as stream:
-            json.dump(record, stream, indent=2)
-            stream.write('\n')
-    except BaseException:
-        shutil.rmtree(output)
-        raise
-    return record
+    return stage.publish_native(result, format_name='at1-movie-file-aot-output-v1', elf_sha256=ELF_SHA256,
+                                producer=__file__, module_sources=binding_sources(Path(__file__).resolve().parents[1], runtime))
+
+
+instrument = AotProducer(RECEIPT, transform)

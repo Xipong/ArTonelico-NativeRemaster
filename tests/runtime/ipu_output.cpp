@@ -2,6 +2,7 @@
 #include "dmac.hpp"
 #include "hw.hpp"
 #include "ipu/ipu.hpp"
+#include "ipu/idct.hpp"
 #include "ps2/memory.hpp"
 #include "ps2/system.hpp"
 #include "vu_micro.hpp"
@@ -153,7 +154,56 @@ void check_studio_black() {
     }
 }
 
+// Start the first AC escape on either side of the FIFO boundary and verify
+// its decoded pixels against the inverse transform of the known coefficients.
+void check_escape(unsigned offset, bool mpeg_one, int level) {
+    using namespace ps2;
+    constexpr unsigned command = 0x10002000;
+    std::array<std::uint8_t, 32> stream{};
+    unsigned at = offset;
+    auto put = [&](unsigned value, unsigned width) {
+        while (width--) {
+            stream[at / 8] |= ((value >> width) & 1u) << (7 - at % 8);
+            ++at;
+        }
+    };
+    for (unsigned block = 0; block < 6; ++block) {
+        put(block < 4 ? 4 : 0, block < 4 ? 3 : 2); // DC difference zero.
+        if (block == 0) {
+            put(1, 6); // Escape with zero run, the first horizontal AC term.
+            put(0, 6);
+            if (mpeg_one) {
+                put(level > 0 ? 0 : 128, 8);
+                put(level, 8);
+            } else {
+                put(level, 12);
+            }
+        }
+        put(2, 2); // End of block.
+    }
+    ipu::reset();
+    st32(command, offset);
+    st32(command + 0x10, unsigned(mpeg_one) << 23);
+    st32(command, 0x2c010000u); // Intra BDEC, reset DC, quantizer scale code 1.
+    ipu::write_fifo(stream.data());
+    assert(ld64(command) >> 63 && !(ld32(command + 0x10) & 0xF0));
+    ipu::write_fifo(stream.data() + 16);
+    std::array<std::int16_t, 384> raw{};
+    for (unsigned i = 0; i < raw.size(); i += 8)
+        ipu::read_fifo(reinterpret_cast<std::uint8_t *>(&raw[i]));
+    assert(!(ld64(command) >> 63));
+    int coefficients[64] = {1024, 2 * level};
+    if (mpeg_one) coefficients[1] += level > 0 ? -1 : 1;
+    else coefficients[63] = 1; // MPEG-2 mismatch control.
+    std::int16_t expected[64];
+    ipu::idct_plain(coefficients, expected);
+    for (unsigned i = 0; i < 64; ++i) assert(raw[(i / 8) * 16 + i % 8] == expected[i]);
+}
+
 int main() {
+    for (unsigned offset = 100; offset <= 127; ++offset)
+        for (int level : {-194, 183})
+            for (bool mpeg_one : {false, true}) check_escape(offset, mpeg_one, level);
     check_studio_black();
     check_table_cursor(0x50000000u, 64);
     check_table_cursor(0x60000000u, 32);

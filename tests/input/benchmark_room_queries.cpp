@@ -11,10 +11,9 @@
 #include <random>
 #include <string_view>
 
+#define AT1_FIXTURE_ABORT_MMIO
+#include "../fixtures/ee_ram_only.hpp"
 namespace ps2 {
-alignas(16) std::uint8_t g_ram[kRamSize]{};
-alignas(16) std::uint8_t g_spr[kScratchpadSize]{};
-std::uint32_t slow_ld32(std::uint32_t) { std::abort(); }
 bool preempt(Cpu&) { std::abort(); }
 }
 

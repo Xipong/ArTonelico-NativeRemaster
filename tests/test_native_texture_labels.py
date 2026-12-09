@@ -68,19 +68,17 @@ class NativeLabelTests(unittest.TestCase):
 
     def test_existing_identity_and_native_style_domains(self):
         p, _ = labels.profile()
-        self.assertEqual(len(p['labels']), 56)
+        self.assertEqual(len(p['labels']), 57)
         self.assertEqual(len({row['sprite'] for row in p['labels']}), len(p['labels']))
         source = next(s for s in p['labels'] if s['ja'] == 'ヘルプ')
-        r = dict(ja=source['ja'], rect=source['rect'], ru='Справка', render='Справка',
-                 fill_rgba=[228,234,248,128], outline_rgba=[42,51,83,128], align='center', padding=1, letter_spacing=0)
-        text, values, fill, outline = labels.fields(r, source)
-        self.assertEqual(text, 'Справка'); self.assertEqual(values[3], 1)
-        self.assertEqual(fill >> 24, 128); self.assertEqual(outline & 255, 42)
-        self.assertEqual(labels.fields(dict(r, stroke_width=0.5), source)[1][2], 1)
-        for key, value in [('fill_rgba',[1,2,3,255]), ('stroke_width',0.3), ('align','justify'), ('ru','Справка\t')]:
+        r = dict(ja=source['ja'], rect=source['rect'], ru='Помощь', render='Справка',
+                 native_preset=labels.PRESET, align='center', padding=1)
+        text, values, layout = labels.caption_fields(r, source, {})
+        self.assertEqual((text, values, layout), ('Справка', (24, 24, 1, 1, *source['size']), 0))
+        for key, value in [('fill_rgba',[1,2,3,128]), ('stroke_width',0.5), ('align','justify'), ('ru','Справка\t')]:
             with self.subTest(key=key), self.assertRaises(ValueError):
                 changed = dict(r); changed.pop('render', None); changed[key] = value
-                labels.fields(changed, source)
+                labels.caption_fields(changed, source, {})
 
     def test_real_catalog_compiler_keeps_source_inputs(self):
         recipes=ROOT/'localization/ru-opening/menu-labels.json'

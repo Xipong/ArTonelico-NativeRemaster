@@ -11,6 +11,8 @@ namespace {
 // These dependencies are linked by the REAL general syscall handler. The checked
 // query must not enter it. Unrelated HW/IO/scheduling boundaries trap if reached.
 namespace ps2 {
+// Kernel thread teardown has no event-VM owner in this isolated heap fixture.
+namespace at1_event_vm { void discard_thread(int) {} }
 void save_context(const Cpu &, ThreadContext &) { unexpected_boundary(); }
 void load_context(Cpu &, const ThreadContext &) { unexpected_boundary(); }
 std::uint64_t frame_count() { unexpected_boundary(); }

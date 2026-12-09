@@ -14,8 +14,6 @@ import argparse
 import json
 from pathlib import Path
 import re
-import shutil
-import build_native_resources as resources
 import resource_profile as profiles
 import instrument_display_units as display_source
 import instrument_hip_texture_units as hip_textures
@@ -30,7 +28,7 @@ import instrument_battle_initiative as battle_initiative
 import instrument_battle_admission as battle_admission
 import instrument_battle_effect_identity as battle_effect_identity
 import instrument_field_movement as field_movement
-from instrument_fastboot_units import plain_path, read_inputs, load_binding, sha
+from aot_stage import AotProducer, load_binding, plain_path, read_inputs, retire_dispatch_entries, sha, source_sites
 
 PROFILE = profiles.load_profile()
 LOADER = PROFILE['loader']
@@ -38,7 +36,6 @@ OWNER = LOADER['owner']
 RECEIPT = 'at1-resource-instrumentation.json'
 LOADER_SHA256 = LOADER['loader_sha256']
 ALLOCATOR_SHA256 = LOADER['allocator_sha256']
-WORDS = dict(LOADER['instruction_words'])
 LZR_DECODER_SHA256 = '0bb25edfa165f4460827b99883391244bf94a394a6e8f79e9c326615ed4ef100'
 STRINGS_OWNER = 'unit_00B5.cpp'
 STRLEN_AOT_SHA256 = '5ef2cf891b5f28b518012fd8e29562a154100ebc755ab287a6a22f5a0bbca138'
@@ -60,31 +57,16 @@ MEMSET_CONTINUATIONS = {
 }
 
 
-def instrument_strlen(text):
-    if 'at1_native_strings::' in text:
-        raise ValueError('duplicate native strlen instrumentation')
-    original = block(text, 0x3d7064, 0x3d71a0)
-    if sha(original.encode()) != STRLEN_AOT_SHA256:
-        raise ValueError('native strlen complete body drift')
+def instrument_memory_builtin(text, first, last, expected, continuations, owner, method):
+    if owner + '::' in text:
+        raise ValueError('duplicate native memory builtin: ' + method)
+    original = block(text, first, last)
+    if sha(original.encode()) != expected:
+        raise ValueError('native memory builtin body drift: ' + method)
     owned = ''.join(f'L_{pc:08X}:\n'
-                    '    ps2::at1_native_strings::length(c, '
-                    f'ps2::at1_native_strings::Continuation::{name});\n'
+                    f'    ps2::{owner}::{method}(c, ps2::{owner}::Continuation::{name});\n'
                     '    return;\n'
-                    for pc, (_, name) in STRLEN_CONTINUATIONS.items())
-    return text.replace(original, owned, 1)
-
-
-def instrument_memset(text):
-    if 'at1_native_memory::' in text:
-        raise ValueError('duplicate native memset instrumentation')
-    original = block(text, 0x3d5b7c, 0x3d5c40)
-    if sha(original.encode()) != MEMSET_AOT_SHA256:
-        raise ValueError('native memset complete body drift')
-    owned = ''.join(f'L_{pc:08X}:\n'
-                    '    ps2::at1_native_memory::fill(c, '
-                    f'ps2::at1_native_memory::Continuation::{name});\n'
-                    '    return;\n'
-                    for pc, (_, name) in MEMSET_CONTINUATIONS.items())
+                    for pc, (_, name) in continuations.items())
     return text.replace(original, owned, 1)
 
 
@@ -96,9 +78,9 @@ from instrument_scene_units import (
     instrument_field_camera, instrument_look_at_camera, validate_field_camera,
     SCENE_OWNER, SCENE_QUERIES, ACTOR_DEBUG_OWNER, ACTOR_INDEX_CALLER, ACTOR_MEMBERSHIP_SPANS,
     FIELD_INTERACTION_SPANS, instrument_field_interaction, validate_field_interaction,
-    CAPTURE_OWNER, CAPTURE_SPANS, SPRITE_SPANS, ACTOR_UPDATE_OWNER,
+    QMAP_FIELD_OWNER, ACTOR_SOURCE_SPANS, SPRITE_SPANS, ACTOR_UPDATE_OWNER,
     block, sprite_block, instrument_sprite_capture, inverse_sprite_capture,
-    instrument_scene_capture, inverse_scene_capture, instrument_actor_update,
+    instrument_actor_update,
     instrument_scene_registry, validate_actor_membership,
 )
 
@@ -314,7 +296,7 @@ def validate_event_vm(files, image):
         original = block(source, lo, hi)
         if lo == 0x195D74:
             label = 'L_00195D74:\n'
-            observers = (pointer_source.call(lo).replace(pointer_source.SESSION, pointer_source.DESKTOP_SESSION),
+            observers = (pointer_source.call(lo),
                          pointer_source.call(lo),
                          '    if (ps2::at1_text::observe(c, 0x00195D74u)) return;\n')
             for observer in observers:
@@ -329,27 +311,9 @@ def validate_event_vm(files, image):
 
 def replace_bound_span(text, unit, lo, hi, replacement, *public_entries):
     original = block(text, lo, hi)
-    retired = set(re.findall(r'^(L_[0-9A-F]{8}):', original, re.M)) - {f'L_{pc:08X}' for pc in public_entries}
-    text = text.replace(original, replacement, 1)
-    retired_entries = set()
-
-    def remove_case(match):
-        if match[2] not in retired:
-            return match[0]
-        retired_entries.add(match[1])
-        return ''
-
-    text = re.sub(r'^    case (\d+)u: goto (L_[0-9A-F]{8});\n', remove_case, text, flags=re.M)
-    if retired.intersection(re.findall(r'goto (L_[0-9A-F]{8});', text)):
-        raise ValueError('native migration leaves a caller to a retired label')
-    table = re.search(r'(const std::uint16_t entries_'+unit+r'\[4096\] = \{)(.*?)(\n\};)', text, re.S)
-    if not table:
-        raise ValueError('native owner dispatch table missing')
-    values = re.findall(r'\b\d+\b', table[2])
-    if len(values) != 4096 or not retired_entries.issubset(values):
-        raise ValueError('native owner continuation table drift')
-    updated = re.sub(r'\b\d+\b', lambda match: '0' if match[0] in retired_entries else match[0], table[2])
-    return text[:table.start(2)] + updated + text[table.end(2):]
+    labels = set(re.findall(r'^L_([0-9A-F]{8}):', original, re.M))
+    retired = labels - {f'{pc:08X}' for pc in public_entries}
+    return retire_dispatch_entries(text.replace(original, replacement, 1), unit, retired)
 
 
 def instrument_event_vm(text):
@@ -602,17 +566,21 @@ def instrument_scene_fade(source, image=None):
 
 
 def validate(files, elf):
+    data = plain_path(elf).read_bytes()
+    return input_binding(files, data, profiles.validate_elf(data, PROFILE))
+
+
+def input_binding(files, data, image):
     if profiles.load_profile()!=PROFILE:
         raise ValueError('resource profile changed; reload instrumenter')
     profiles.validate_manifest(Path(__file__).resolve().parents[1])
-    data = resources.bound_elf(elf)
-    image = profiles.validate_elf(data, PROFILE)
-    for pc, word in WORDS.items():
-        if image.u32(pc)!=word:
-            raise ValueError('resource ELF instruction binding')
     if RECEIPT in files or any(any(marker in b for marker in (b'at1_native_resources', b'at1_native_lzr', b'at1_native_strings', b'at1_native_memory', b'at1_event_vm', b'at1_scene_registry', b'at1_scene_capture'))
                               for n,b in files.items() if n.endswith(('.cpp','.hpp'))):
         raise ValueError('already resource-instrumented')
+    loader_labels = (LOADER['loader_start'], LOADER['continuation'], LOADER['epilogue'], 0x1037f0, 0x1039ac)
+    labels = {pc: f'L_{pc:08X}:\n'.encode() for pc in
+              (*SCENE_QUERIES, *MEMSET_CONTINUATIONS, *STRLEN_CONTINUATIONS, *loader_labels)}
+    sites = source_sites({name: body for name, body in files.items() if name.endswith('.cpp')}, labels.values())
     validate_event_vm(files, image)
     event_waits.validate(files, image)
     validate_archive(files[OWNER].decode(), image)
@@ -632,14 +600,13 @@ def validate(files, elf):
     if (sha(block(text,0x1037bc,0x1039c4).encode()) != LZR_DECODER_SHA256 or
             sha(block(text,0x1039c4,0x103ac4).encode()) != LZR_WRAPPER_SHA256):
         raise ValueError('pinned original LZR decoder/wrapper body drift')
-    instrument_scene_capture(files[CAPTURE_OWNER].decode('utf-8'))
     instrument_actor_update(files[ACTOR_UPDATE_OWNER].decode('utf-8'))
     instrument_scene_fade(files[FADE_OWNER].decode(), image)
     instrument_qmap_atlas(files[QMAP_OWNER].decode(), image)
     instrument_world_free(files[WORLD_FREE_OWNER].decode(),image)
     validate_field_camera(files,image)
     validate_qmap_field_projection(files[SCENE_OWNER].decode(),image)
-    instrument_qmap_field_basis(files[CAPTURE_OWNER].decode(),image)
+    instrument_qmap_field_basis(files[QMAP_FIELD_OWNER].decode(),image)
     for owner in field_rooms.SPANS:
         field_rooms.verify(files[owner].decode(),owner,image)
     field_rooms.verify_stage_material(files['unit_0016.cpp'].decode(),image)
@@ -648,9 +615,9 @@ def validate(files, elf):
     battle_initiative.verify(files, image)
     battle_admission.verify(files, image)
     battle_effect_identity.verify(files, image)
-    for owner, lo, hi, aot_hash, elf_hash in CAPTURE_SPANS:
+    for owner, lo, hi, aot_hash, elf_hash in ACTOR_SOURCE_SPANS:
         if sha(block(files[owner].decode(),lo,hi).encode())!=aot_hash or sha(image.read(lo,hi-lo))!=elf_hash:
-            raise ValueError('scene capture complete source/ELF drift')
+            raise ValueError('actor draw source/ELF drift')
     for owner,lo,hi,aot_hash,elf_hash in SPRITE_SPANS:
         instrument_sprite_capture(files[owner].decode(),owner)
         if sha(image.read(lo,hi-lo))!=elf_hash:raise ValueError('sprite complete ELF drift')
@@ -659,8 +626,7 @@ def validate(files, elf):
     for pc, (end, _, _, _, elf_hash) in SCENE_QUERIES.items():
         if sha(image.read(pc, end-pc)) != elf_hash:
             raise ValueError('native scene registry ELF body drift')
-        label = f'L_{pc:08X}:\n'.encode()
-        if sum(data.count(label) for name, data in files.items() if name.endswith('.cpp')) != 1:
+        if len(sites[labels[pc]]) != 1:
             raise ValueError('duplicate native scene registry label')
     # Dialogue actor-position and script secondary-key consumers remain real JALs.
     for caller, word in ((0x13e610, 0x0c06bc41), (0x13f048, 0x0c06bc41), (0x1935a0, 0x0c06bc53)):
@@ -683,14 +649,12 @@ def validate(files, elf):
     for pc, (entry, _) in MEMSET_CONTINUATIONS.items():
         if strings.count(f'case {entry}u: goto L_{pc:08X};') != 1:
             raise ValueError('memset direct-entry mapping drift')
-        label = f'L_{pc:08X}:\n'.encode()
-        if sum(data.count(label) for name, data in files.items() if name.endswith('.cpp')) != 1:
+        if len(sites[labels[pc]]) != 1:
             raise ValueError('duplicate memset continuation across units')
     for pc, (entry, _) in STRLEN_CONTINUATIONS.items():
         if strings.count(f'case {entry}u: goto L_{pc:08X};') != 1:
             raise ValueError('strlen direct-entry mapping drift')
-        label=f'L_{pc:08X}:\n'.encode()
-        if sum(data.count(label) for name,data in files.items() if name.endswith('.cpp')) != 1:
+        if len(sites[labels[pc]]) != 1:
             raise ValueError('duplicate strlen label across units')
     for pc, entry in ((LOADER['loader_start'],LOADER['loader_entry']),
                       (LOADER['allocator_start'],LOADER['allocator_entry']),
@@ -703,17 +667,15 @@ def validate(files, elf):
                       (0x103974,522), (0x1039c4,523), (0x103a4c,525), (0x103a80,526)):
         if text.count(f'case {entry}u: goto L_{pc:08X};') != 1:
             raise ValueError('LZR direct-entry mapping drift')
-    for pc in (LOADER['loader_start'],LOADER['continuation'],LOADER['epilogue'],0x1037f0,0x1039ac):
-        label=f'L_{pc:08X}:\n'
-        if sum(b.count(label.encode()) for n,b in files.items() if n.endswith('.cpp'))!=1:
-            raise ValueError('duplicate resource label across units')
-    return dict(format='at1-resource-aot-input-v1',elf_sha256=resources.ELF_SHA256,
+    if any(len(sites[labels[pc]]) != 1 for pc in loader_labels):
+        raise ValueError('duplicate resource label across units')
+    return dict(format='at1-resource-aot-input-v1',elf_sha256=PROFILE['elf_sha256'],
         files={n:sha(b) for n,b in files.items()},loader_sha256=LOADER_SHA256,
         allocator_sha256=ALLOCATOR_SHA256,
         lzr_decoder_sha256=LZR_DECODER_SHA256,lzr_wrapper_sha256=LZR_WRAPPER_SHA256,
         strlen_aot_sha256=STRLEN_AOT_SHA256,strlen_elf_sha256=STRLEN_ELF_SHA256,
         memset_aot_sha256=MEMSET_AOT_SHA256,memset_elf_sha256=MEMSET_ELF_SHA256,
-        scene_capture={f'{v[1]:08X}': {'aot_sha256':v[3], 'elf_sha256':v[4]} for v in CAPTURE_SPANS+SPRITE_SPANS},
+        scene_capture={f'{v[1]:08X}': {'aot_sha256':v[3], 'elf_sha256':v[4]} for v in ACTOR_SOURCE_SPANS+SPRITE_SPANS},
         world_free={'aot_sha256':WORLD_FREE_SPAN[2], 'elf_sha256':WORLD_FREE_SPAN[3]},
         qmap_field_basis={'aot_sha256':QMAP_FIELD_BASIS[2], 'elf_sha256':QMAP_FIELD_BASIS[3]},
         field_collision={f'{pc:08X}': {'aot_sha256':aot, 'elf_sha256':code}
@@ -904,14 +866,14 @@ L_0010243C:
     return replace_bound_span(text, '0000', 0x102298, 0x1024f0, body, *entries)
 
 
-def instrument(folder, output, elf, binding=None, *, runtime=None):
-    folder, output = plain_path(folder), plain_path(output)
-    if output.exists() or output.is_relative_to(folder) or folder.is_relative_to(output):
-        raise ValueError('fresh non-overlapping OWNED output required')
-    files = read_inputs(folder)
+def transform(stage, elf, binding=None, *, runtime=None):
+    files = stage.inputs
     project=Path(__file__).resolve().parents[1]
     adapter_sources = profiles.adapter_sources(project, runtime)
-    actual = validate(files,elf)
+    elf = plain_path(elf)
+    data = elf.read_bytes()
+    image = profiles.validate_elf(data, PROFILE)
+    actual = input_binding(files, data, image)
     if binding is not None and binding!=actual:
         raise ValueError('resource source snapshot drift')
     text=files[OWNER].decode('utf-8')
@@ -941,16 +903,17 @@ def instrument(folder, output, elf, binding=None, *, runtime=None):
             '    }\n')
     text = text[:decoder_start] + native_lzr + text[diagnostic:token_tail] + text[complete:]
     transformed=dict(files)
-    transformed['at1_pack_members.hpp'] = packed_index(profiles.validate_elf(resources.bound_elf(elf), PROFILE))
+    transformed['at1_pack_members.hpp'] = packed_index(image)
     text = instrument_packed_lookup(text)
     transformed[OWNER]=instrument_archive('#include "at1_native_resources.hpp"\n#include "at1_native_lzr.hpp"\n'+text).encode()
     strings=files[STRINGS_OWNER].decode('utf-8')
-    strings=instrument_strlen(strings)
-    strings=instrument_memset(strings)
+    strings=instrument_memory_builtin(strings, 0x3d7064, 0x3d71a0, STRLEN_AOT_SHA256,
+                                      STRLEN_CONTINUATIONS, 'at1_native_strings', 'length')
+    strings=instrument_memory_builtin(strings, 0x3d5b7c, 0x3d5c40, MEMSET_AOT_SHA256,
+                                      MEMSET_CONTINUATIONS, 'at1_native_memory', 'fill')
     transformed[STRINGS_OWNER]=('#include "at1_native_strings.hpp"\n#include "at1_native_memory.hpp"\n'+strings).encode()
     transformed[FADE_OWNER]=instrument_scene_fade(files[FADE_OWNER].decode()).encode()
-    transformed[CAPTURE_OWNER]=instrument_qmap_field_basis(
-        instrument_scene_capture(files[CAPTURE_OWNER].decode())).encode()
+    transformed[QMAP_FIELD_OWNER]=instrument_qmap_field_basis(files[QMAP_FIELD_OWNER].decode()).encode()
     transformed[ACTOR_UPDATE_OWNER]=instrument_actor_update(transformed[ACTOR_UPDATE_OWNER].decode()).encode()
     for owner in field_rooms.SPANS:
         transformed[owner]=field_rooms.instrument(
@@ -960,25 +923,24 @@ def instrument(folder, output, elf, binding=None, *, runtime=None):
     transformed[FIELD_CAMERA_OWNER]=instrument_field_camera(files[FIELD_CAMERA_OWNER].decode()).encode()
     transformed[LOOK_AT_CAMERA_OWNER]=instrument_look_at_camera(files[LOOK_AT_CAMERA_OWNER].decode()).encode()
     transformed[display_source.OWNER]=display_source.instrument_unit(
-        files[display_source.OWNER].decode(),resources.bound_elf(elf)).encode()
+        files[display_source.OWNER].decode(),data).encode()
     transformed[display_source.TEXTURE_OWNER]=display_source.instrument_texture_descriptors(
         transformed[display_source.TEXTURE_OWNER].decode()).encode()
     for owner in hip_textures.OWNERS:
-        transformed[owner]=hip_textures.instrument_unit(transformed[owner].decode(),owner,resources.bound_elf(elf)).encode()
+        transformed[owner]=hip_textures.instrument_unit(transformed[owner].decode(),owner,data).encode()
     for owner,*_ in SPRITE_SPANS:
         transformed[owner]=instrument_sprite_capture(files[owner].decode(),owner).encode()
     event_source = instrument_event_loader(transformed[EVENT_VM_OWNER].decode())
     event_source = instrument_hotaru_admission(event_source)
     transformed[EVENT_VM_OWNER] = instrument_event_vm(event_source).encode()
-    collision_image = profiles.validate_elf(resources.bound_elf(elf), PROFILE)
     transformed[EVENT_VM_OWNER] = instrument_shurelia_school(
-        transformed[EVENT_VM_OWNER].decode(), collision_image).encode()
+        transformed[EVENT_VM_OWNER].decode(), image).encode()
     transformed[COLLISION_OWNER] = instrument_field_collision(
-        transformed[COLLISION_OWNER].decode(), collision_image).encode()
+        transformed[COLLISION_OWNER].decode(), image).encode()
     transformed[FIELD_SUPPORT_OWNER] = instrument_field_support(
-        transformed[FIELD_SUPPORT_OWNER].decode(), collision_image).encode()
+        transformed[FIELD_SUPPORT_OWNER].decode(), image).encode()
     for unit in room_objects.SPANS:
-        transformed[unit] = room_objects.instrument_unit(transformed[unit].decode(), unit, collision_image).encode()
+        transformed[unit] = room_objects.instrument_unit(transformed[unit].decode(), unit, image).encode()
     # The room-object proof covers the debug range in unit 002A before the
     # distinct NPC author is replaced. Keep both substitutions on that unit.
     for owner in (SCENE_OWNER, ACTOR_DEBUG_OWNER):
@@ -988,7 +950,7 @@ def instrument(folder, output, elf, binding=None, *, runtime=None):
     transformed['unit_007B.cpp'] = instrument_rest_talk_completion(transformed['unit_007B.cpp'].decode()).encode()
     for owner in LEAF_TRANSACTIONS:
         transformed[owner] = instrument_leaf_wallet(transformed[owner].decode(), owner).encode()
-    movement_rules = field_movement.coverage_rules(collision_image)
+    movement_rules = field_movement.coverage_rules(image)
     for unit in field_movement.SPANS:
         transformed[unit] = field_movement.instrument_unit(transformed[unit].decode(), unit, movement_rules).encode()
     for unit in room_tick.SPANS:
@@ -1005,32 +967,25 @@ def instrument(folder, output, elf, binding=None, *, runtime=None):
         transformed[unit] = battle_effect_identity.instrument(transformed[unit].decode(), unit).encode()
     battle_result_owner = 'unit_0038.cpp'
     transformed[battle_result_owner] = instrument_battle_result_roster(
-        transformed[battle_result_owner].decode(), collision_image).encode()
+        transformed[battle_result_owner].decode(), image).encode()
     for unit in event_waits.SPANS:
         transformed[unit] = event_waits.instrument_unit(transformed[unit].decode(), unit).encode()
     receipt=dict(format='at1-resource-aot-output-v2',input=actual,
         instrumenter_sha256=sha(Path(__file__).read_bytes()),
         adapter_sources=adapter_sources,
-        files={n:sha(b) for n,b in transformed.items()},
+        files=stage.output_hashes(transformed, actual['files']),
         hooks=RESOURCE_HOOKS,
         allocator={'pc':f"{LOADER['allocator_start']:08X}",'unit':allocator_unit,
                    'entry':LOADER['allocator_entry'],'continuation':f"{LOADER['continuation']:08X}"},
         scope='manifest-bound logical TIM2, complete native LZR token execution, source-owned display and HiP image resources, live actor geometry and scene queries, item effect state, event stream preparation and native strlen/memset loops; original CPU allocation, preemption checkpoints and raw .lzr ownership retained')
     if profiles.adapter_sources(project, runtime)!=adapter_sources:
         raise ValueError('resource manifest/source changed while binding')
-    if files!=read_inputs(folder):
-        raise ValueError('resource AOT input changed while binding')
-    output.parent.mkdir(parents=True,exist_ok=True)
-    output.mkdir()
-    try:
-        for name,data in transformed.items():
-            with (output/name).open('xb') as f: f.write(data)
-        with (output/RECEIPT).open('x',encoding='utf-8') as f:
-            json.dump(receipt,f,indent=2); f.write('\n')
-    except BaseException:
-        shutil.rmtree(output)
-        raise
-    return receipt
+    if plain_path(elf).read_bytes() != data:
+        raise ValueError('resource ELF changed during instrumentation')
+    return stage.publish(transformed, receipt)
+
+
+instrument = AotProducer(RECEIPT, transform, sidecar='input')
 
 
 def main():

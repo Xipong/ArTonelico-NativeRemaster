@@ -159,7 +159,19 @@ int main(int argc,char **argv) try {
     st64(layout::descriptor+32,0x3000u|(10ull<<14)|(1ull<<20)|(10ull<<26)|(5ull<<30));
     st32(globals,4096);st32(globals+4,4096);st32(globals+8,alpha);st32(globals+12,0);
     st32(globals+16,tint?0x71352bu:0x808080u);st32(globals+20,tint?11u:0u);st32(globals+24,tint?7u:0u);
-    gen::initialize_descriptors(tint!=0);
+    Cpu initializer{};
+    initializer.r[16].w[0]=layout::descriptor;
+    initializer.r[29].w[0]=sp;
+    initializer.budget=1'000'000;
+    gen::descriptor_source::unit_000C(initializer,340,0);
+    for(unsigned band=0;band<14;++band) {
+        const unsigned record=globals+32+96*band;
+        const unsigned x=(1728+ld32(globals+20))*16, y=(1824+ld32(globals+24)+32*band)*16;
+        check(ld32(record+32)==x && ld32(record+36)==y && ld32(record+64)==x+640*16 &&
+              ld32(record+68)==y+32*16 && ld32(record+16)==8 && ld32(record+20)==8 &&
+              ld32(record+48)==10248 && ld32(record+52)==520 && ld32(record+80)==1,
+              "retail title strip bounds, UVs and material");
+    }
     Cpu builder{};builder.r[29].w[0]=sp;builder.r[31].w[0]=0xf00000;builder.budget=1'000'000;
     if(!native) {
         gen::unit_000C(builder,331,0);

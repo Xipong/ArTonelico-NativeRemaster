@@ -129,31 +129,18 @@ def test_locale_bank_receipt_checks_the_aggregate_of_verified_members(texture_ex
         p.verify_archive(archive)
 
 
-@pytest.mark.parametrize('reader', ['standalone', 'range', 'range_missing_header'])
-def test_previous_loose_locale_player_still_verifies(texture_export, reader):
-    t,root,doc=texture_export;p=ep.port
-    t.call('--texture-localization',str(root))
-    row=doc['textures'][0]
-    old_name='localization/ru-opening/'+row['path']
+def test_archive_refuses_pre_bank_localization_layout(texture_export):
+    t, root, doc = texture_export
+    p = ep.port
+    t.call('--texture-localization', str(root))
+    row = doc['textures'][0]
+    loose = 'localization/ru-opening/' + row['path']
+
     def previous(manifest):
-        profile = manifest['provenance']
-        if reader != 'range':
-            staged = profile['runtime_source']['source_files']
-            dds = 'runtime/src/render/gpu/at1_dds_file.hpp'
-            del staged[p.ASSET_INPUT]
-            if reader == 'standalone':
-                staged[dds] = p.LOOSE_DDS_READER_SHA256
-            for sources in (profile['native_hd']['source_files'], profile['canonical_native_sources'],
-                            profile['project_build_inputs']['launcher_sources']):
-                del sources[p.ASSET_INPUT_SOURCE]
-                sources['upstream/runtime/' + dds] = staged[dds]
-            ep.rebind_archive_runtime(manifest)
-        provenance=profile['texture_localization']
-        provenance['format']='at1-texture-localization-v1'
-        provenance['files']={key:manifest['files'][key] for key in (old_name,p.TEXTURE_LOCALE_MANIFEST)}
-    rewritten=t.rewrite_archive({p.TEXTURE_LOCALE_BANK:None,old_name:(root/row['path']).read_bytes()},previous)
-    if reader == 'range_missing_header':
-        with pytest.raises(ValueError, match='startup archive inventory'):
-            p.verify_archive(rewritten)
-    else:
-        assert p.verify_archive(rewritten)['kind']=='player'
+        locale = manifest['provenance']['texture_localization']
+        locale['format'] = 'at1-texture-localization-v1'
+        locale['files'] = {name: manifest['files'][name] for name in (loose, p.TEXTURE_LOCALE_MANIFEST)}
+
+    archive = t.rewrite_archive({p.TEXTURE_LOCALE_BANK: None, loose: (root / row['path']).read_bytes()}, previous)
+    with pytest.raises(ValueError, match='texture localization archive provenance'):
+        p.verify_archive(archive)

@@ -93,7 +93,7 @@ std::shared_ptr<ScopedDepthWrite> authored_write(At1VkTexture depth) {
 
 void run_paired_depth(const char *output,bool paired,bool saturated,bool mesh_only=false) {
     namespace author=::at1::effect_author;
-    need(init(Mode::primary) && g_scale==1 && g_pc_scene,"production headless paired depth initialization");
+    need(init(nullptr) && g_scale==1 && g_pc_scene,"production headless paired depth initialization");
     hw::scene_extent(w,h,w,h);
     constexpr unsigned ceiling=0xffffffu,old=0x1234u;
     const auto initial=[saturated](unsigned y) { return saturated && y>=32 ? far_z : old; };
@@ -183,7 +183,7 @@ void run_paired_depth(const char *output,bool paired,bool saturated,bool mesh_on
         if (reject) material.alpha.compare=author::Material::AlphaCompare::never;
         group.passes.emplace_back(author::ImageQuad{0,1,
             {v(l,t,left_z,0,0),v(r,t,right_z,16,0),v(l,b,left_z,0,16),v(r,b,right_z,16,16)},material,{}});
-        need(hw::append_authored_scene(attachment,group),"paired depth author rejected");
+        need(hw::append_authored_scene(attachment,std::make_shared<const ::at1::effect_author::Group>(group),0,0),"paired depth author rejected");
     };
     append(1,4,0,60,h,0x345678,0x789abc,{1,0,0,1});
     append(1,20,0,32,h,0x987654,0x987654,{0,1,0,1},true,true); // alpha rejects both planes
@@ -255,7 +255,7 @@ void run_paired_depth(const char *output,bool paired,bool saturated,bool mesh_on
 }
 
 void run_z(const char *output,std::string_view layout) {
-    need(init(Mode::primary) && g_scale==1 && g_pc_scene,"production headless scene initialization");
+    need(init(nullptr) && g_scale==1 && g_pc_scene,"production headless scene initialization");
     hw::scene_extent(w,h,w,h);
     const bool wide=layout.ends_with("-wide");
     if (wide) layout.remove_suffix(5);

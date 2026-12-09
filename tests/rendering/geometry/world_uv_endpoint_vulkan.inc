@@ -191,8 +191,7 @@ void world_uv_endpoint_parity(At1VkDevice device) {
         // Its literal slots are deliberately empty. The shader receives the
         // same exact pose as the first vertex and the CPU endpoint follows it.
         if(vertex==1){p->joint=joint;p->normal={};expression.model={};}
-        WorldDraw object;object.program=p;
-        auto uniforms=world_model_uniform(object);
+        auto uniforms=world_model_uniform({expression,expression.camera});
         if(uniforms.normal!=normal)throw std::runtime_error("UV shader received the wrong joint normals");
         if(dependency) {uniforms.info[3]=0x80000000u;uniforms.eye[3]=0.f;}
         const auto parameters=buffer(At1VkBufferUsage_Uniform,sizeof(uniforms),&uniforms);

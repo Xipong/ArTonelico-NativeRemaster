@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Run native prefix retention and independent attachment pixel oracles on headless Vulkan."""
 import argparse
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import os
 from pathlib import Path
 import subprocess
@@ -9,7 +9,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from vulkan_test_support import G, R, ROOT, painter_sources
+from native_renderer_build import build_painter
 
 
 FRAME_KEY = ('route', 'source', 'next', 'serial')
@@ -158,28 +158,10 @@ def main():
     obj.mkdir(parents=True, exist_ok=True)
     sdk = Path(os.environ['AT1_LINUX_VULKAN_ROOT'])
     library = (sdk / 'lib/libat1_vulkan.so').resolve(strict=True)
-    engine = R.parent / 'engine'
-    sources = [Path(__file__).with_name('native_motion_prefix_vulkan.cpp'), G / 'authored_painter.cpp',
-               *(p for p in painter_sources(obj) if p != G / 'hwdraw.cpp'),
-               *(engine / f'{name}.cpp' for name in ('vulkan_scene', 'material_pipeline', 'texture_resource_manager',
-                                                    'vulkan_effect', 'scene_renderer', 'hse_geometry'))]
-    cxx = os.environ.get('CXX', 'clang++')
-    flags = ['-std=c++20', '-O2' if args.optimize else '-O0', '-UNDEBUG', '-ffp-contract=off', '-ffunction-sections',
-             '-fdata-sections', '-pthread', *['-I' + str(p) for p in
-             (obj, G, R / 'src', R / 'include', ROOT / 'native', ROOT / 'tests', engine / 'include', sdk / 'include')]]
-
+    flags = ['-O2' if args.optimize else '-O0', '-UNDEBUG']
     if args.pc_material_only:
         flags.append('-DAT1_NATIVE_PC_ONLY')
-
-    def compile_one(source):
-        target = obj / f'{source.stem}.o'
-        subprocess.run([cxx, *flags, '-c', source, '-o', target], check=True, timeout=240 if args.optimize else 150)
-        return target
-
-    with ThreadPoolExecutor(args.build_jobs) as pool:
-        objects = list(pool.map(compile_one, sources))
-    binary = obj / 'native-motion-prefix'
-    wraps = ('at1VkEncoderBeginRenderPass', 'at1VkEncoderBeginColorInputPass', 'at1VkEncoderBeginColorInputsPass',
+    wraps = ('at1VkDeviceRelease', 'at1VkEncoderBeginRenderPass', 'at1VkEncoderBeginColorInputPass', 'at1VkEncoderBeginColorInputsPass',
              'at1VkSubmit', 'at1VkEncoderCopyTextureToTexture', 'at1VkEncoderCopyTexturePair', 'at1VkEncoderCopyTextureTriple',
              'at1VkDeviceGetLimits', 'at1VkDeviceHasFeature',
              'at1VkEncoderDispatch', 'at1VkRenderPassDraw', 'at1VkRenderPassDrawWithState',
@@ -188,18 +170,24 @@ def main():
              'at1VkDeviceCreateRenderPipeline','at1VkCreateRasterMaterial')
     if not args.pc_material_only:
         wraps += ('at1VkSubmitWithAdmission', 'at1VkEncoderFinish')
-    subprocess.run([cxx, *objects, '-Wl,--gc-sections', *['-Wl,--wrap=' + name for name in wraps],
-                    '-pthread', library, '-Wl,-rpath,' + str(library.parent), '-o', binary], check=True, timeout=90)
+    binary = build_painter(obj / 'native-motion-prefix', Path(__file__).with_name('native_motion_prefix_vulkan.cpp'),
+                           library, sdk / 'include', flags=flags, wraps=wraps,
+                           jobs=args.build_jobs, compile_timeout=240 if args.optimize else 150, link_timeout=90)
     if args.build_only:
         print(binary, flush=True)
         return
     env = {k: v for k, v in os.environ.items() if not k.startswith(('PS2_', 'AT1_'))}
-    env.update(XDG_RUNTIME_DIR=str(obj), XDG_CACHE_HOME=str(obj / 'cache'),
-               PS2_TILE_THREAD='0')
+    env.update(XDG_RUNTIME_DIR=str(obj), XDG_CACHE_HOME=str(obj / 'cache'))
     if not args.hardware:
         env['AT1_TEST_SOFTWARE_ADAPTER'] = '1'
     if os.environ.get('AT1_VK_VALIDATION') == '1':
         env['AT1_VK_VALIDATION'] = '1'
+    def execute(command, environment):
+        return subprocess.run(command, env=environment, capture_output=True, text=True, timeout=120)
+
+    def validation_error(output):
+        return 'Validation Error' in output or '[at1-vulkan-validation] ERROR:' in output
+
     def run_fixture(fixture):
         output = []
         args = [binary, fixture] if fixture is not None else [binary]
@@ -208,36 +196,34 @@ def main():
             selected = env | {'AT1_VK_QUEUE_TIMING': '1'}
         if fixture == 'native-surface-capture-2x':
             selected = env | {'PS2_SCALE': '2'}
-        if fixture in ('native-draw-frame', 'native-draw-physical', 'native-draw-sample'):
+        trace_draw = fixture in ('native-draw-frame', 'native-draw-physical', 'native-draw-sample')
+        if trace_draw:
             source = '531'
             args.append(source)
             selected = env | {'AT1_RENDER_TAIL_TRACE': f'{source}:{source}', 'AT1_WORLD_DRAW_SPLIT_TRACE': '1'}
-        run = subprocess.run(args, env=selected, capture_output=True, text=True, timeout=120)
+        run = execute(args, selected)
         log = run.stdout + run.stderr
-        if (run.returncode or 'Validation Error' in log or '[at1-vulkan-validation] ERROR:' in log
+        if (run.returncode or validation_error(log)
                 or '[gpu] graphics API: Vulkan' not in log):
             raise RuntimeError(f'prefix ({fixture or "all"}) '
                                f'exit {run.returncode}\n{run.stdout}{run.stderr}')
         if fixture == 'native-pc-materials' and 'RIGID_ROWS route=ordinary draws=0' in run.stdout.splitlines():
             # The interlock device uses ordinary rigid vertices. Start a new device
             # to exercise the local-read layouts and their two real Vulkan draws.
-            local = subprocess.run(args, env=selected | {'AT1_VK_PIXEL_INTERLOCK': '0'},
-                                   capture_output=True, text=True, timeout=120)
+            local = execute(args, selected | {'AT1_VK_PIXEL_INTERLOCK': '0'})
             local_log = local.stdout + local.stderr
-            if (local.returncode or 'Validation Error' in local_log or '[at1-vulkan-validation] ERROR:' in local_log or
+            if (local.returncode or validation_error(local_log) or
                     'RIGID_ROWS route=local draws=2' not in local.stdout.splitlines()):
                 raise RuntimeError(f'local-read rigid rows exit {local.returncode}\n{local_log}')
             output.append('RIGID_ROWS route=local draws=2 (interlock disabled)\n')
-        if fixture in ('native-draw-frame', 'native-draw-physical', 'native-draw-sample'):
+        if trace_draw:
             verify_draw_frame(run.stdout, run.stderr)
         if fixture == 'native-unlit-triangles':
-            reference = subprocess.run([binary, 'native-unlit-triangles-reference'], env=selected,
-                                       capture_output=True, text=True, timeout=120)
+            reference = execute([binary, 'native-unlit-triangles-reference'], selected)
             def planes(result):
                 return [line for line in result.stdout.splitlines() if line.startswith('UNLIT_TRIANGLE ')]
             observed = planes(run)
-            if (reference.returncode or 'Validation Error' in reference.stderr or
-                    '[at1-vulkan-validation] ERROR:' in reference.stderr or
+            if (reference.returncode or validation_error(reference.stderr) or
                     len(observed) not in (12, 24) or observed != planes(reference)):
                 raise RuntimeError(f'rigid and general Model shaders differ\n{log}\n{reference.stdout}{reference.stderr}')
         if fixture == 'native-map-feedback-bench':
@@ -254,12 +240,15 @@ def main():
     workers = min(2, max(1, int(os.environ.get('AT1_TEST_CASE_JOBS', '1'))))
     failures = []
     with ThreadPoolExecutor(max_workers=workers) as pool:
-        cases = [(fixture, pool.submit(run_fixture, fixture)) for fixture in args.fixtures or [None]]
-        for fixture, future in cases:
+        cases = {pool.submit(run_fixture, fixture): fixture for fixture in args.fixtures or [None]}
+        for future in as_completed(cases):
+            fixture = cases[future]
             try:
                 print(future.result(), end='', flush=True)
             except (RuntimeError, subprocess.SubprocessError) as error:
-                failures.append(f'{fixture or "all"}: {error}')
+                failure = f'{fixture or "all"}: {error}'
+                print(f'FAIL {failure}', file=sys.stderr, flush=True)
+                failures.append(failure)
     if failures:
         raise RuntimeError(f'{len(failures)} Vulkan fixtures failed:\n' + '\n'.join(failures))
 

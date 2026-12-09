@@ -38,12 +38,6 @@ constexpr std::uint32_t kInterruptStack = 0x0001F000u;
 constexpr int kDefaultModulePriority = 8;
 constexpr std::int64_t kSlice = 512;
 
-struct HleEntry {
-    std::string library;
-    std::uint32_t index;
-    HleFunction function;
-};
-
 struct Event {
     std::uint64_t at;
     std::uint64_t seq;
@@ -142,15 +136,12 @@ struct Interrupt {
     std::uint32_t mode{};
 };
 
-std::vector<HleEntry> g_hle;
+std::vector<HleFunction> g_hle;
 std::map<std::pair<std::string, std::uint32_t>, std::uint32_t> g_hle_ids;
 std::vector<std::pair<std::uint32_t, std::uint32_t>> g_hle_stubs;
 
-std::map<std::string, std::uint32_t> g_hle_versions;
 std::map<std::string, std::uint32_t> g_libraries;
-std::map<std::string, HleModuleStart> g_hle_modules;
 std::map<int, Module> g_modules;
-std::map<int, std::string> g_module_paths;  // the path a module was linked from (argv[0] of its start routine); not part of a save state
 int g_next_module = 1;
 
 std::map<int, Thread> g_threads;
@@ -160,7 +151,6 @@ int g_current = 0;
 Thread *g_current_thread = nullptr;
 int g_next_thread = 1;
 std::uint64_t g_order = 0;
-std::uint64_t g_switch_count = 0;  // thread switches so far (statistics for ReferSystemStatus; not part of the save state)
 
 std::map<std::uint32_t, std::uint32_t> g_used;
 std::uint32_t g_kernel_top = kKernelBase;
@@ -192,7 +182,6 @@ void do_switch() {
     Thread *next = best_ready();
     if (next == cur && cur && cur->status == kRun) return;
     g_current_thread = nullptr;
-    ++g_switch_count;
     if (cur && cur->status != kDormant) {
         cur->context = g_cpu;
         cur->suspended = g_suspended;
@@ -212,6 +201,7 @@ void do_switch() {
 std::uint32_t hle_id_for(const std::string &library, std::uint32_t index) {
     auto it = g_hle_ids.find({library, index});
     if (it != g_hle_ids.end()) return it->second;
+    if (g_trace_modules) std::fprintf(stderr, "[iop] unresolved import %s #%u\n", library.c_str(), index);
     return register_hle(library, index, [library, index](Cpu &c) {
         if (g_missing_reported.insert({library, index}).second)
             std::fprintf(stderr, "[iop] missing %s #%u called from 0x%08X\n", library.c_str(), index, c.r[31]);
@@ -219,24 +209,30 @@ std::uint32_t hle_id_for(const std::string &library, std::uint32_t index) {
     });
 }
 
-void link_imports(std::uint32_t base, std::uint32_t size) {
-    for (std::uint32_t a = base; a + 20 <= base + size; a += 4) {
+enum class ImportLink { load, restore };
+
+void link_imports(std::uint32_t base, std::uint32_t size, ImportLink mode) {
+    const bool restoring = mode == ImportLink::restore;
+    const std::uint32_t end = base + size;
+    const std::uint32_t expected = restoring ? kHleOpcode << 26 : 0x03E00008u;
+    for (std::uint32_t a = base; a + 20 <= end; a += 4) {
         if (ram32(a) != 0x41E00000u) continue;
         char raw[9] = {};
         std::memcpy(raw, ram_ptr(a + 12), 8);
         const std::string library(raw);
-        const auto guest = g_libraries.find(library);
-        for (std::uint32_t stub = a + 20; stub + 8 <= base + size; stub += 8) {
+        const auto guest = restoring ? g_libraries.end() : g_libraries.find(library);
+        for (std::uint32_t stub = a + 20; stub + 8 <= end; stub += 8) {
             const std::uint32_t w0 = ram32(stub), w1 = ram32(stub + 4);
-            if (w0 != 0x03E00008u || (w1 & 0xFFFF0000u) != 0x24000000u) break;
+            // Guest jumps survive a checkpoint. Only HLE IDs are rebuilt.
+            if (restoring && (w0 >> 26) == 2u && w1 == 0) continue;
+            const auto opcode = restoring ? w0 & 0xFC000000u : w0;
+            if (opcode != expected || (w1 & 0xFFFF0000u) != 0x24000000u) break;
             const std::uint32_t index = w1 & 0xFFFFu;
             if (guest != g_libraries.end()) {
                 const std::uint32_t target = ram32(guest->second + 20 + index * 4);
                 set_ram32(stub, 0x08000000u | ((target >> 2) & 0x03FFFFFFu));
                 set_ram32(stub + 4, 0);
             } else {
-                if (!g_hle_versions.count(library) && g_trace_modules)
-                    std::fprintf(stderr, "[iop] import from unknown library %s #%u\n", library.c_str(), index);
                 set_ram32(stub, (kHleOpcode << 26) | hle_id_for(library, index));
             }
         }
@@ -244,20 +240,7 @@ void link_imports(std::uint32_t base, std::uint32_t size) {
 }
 
 void relink_hle_imports() {
-    for (const auto &[id, m] : g_modules) {
-        for (std::uint32_t a = m.base; a + 20 <= m.base + m.size; a += 4) {
-            if (ram32(a) != 0x41E00000u) continue;
-            char raw[9] = {};
-            std::memcpy(raw, ram_ptr(a + 12), 8);
-            const std::string library(raw);
-            for (std::uint32_t stub = a + 20; stub + 8 <= m.base + m.size; stub += 8) {
-                const std::uint32_t w0 = ram32(stub), w1 = ram32(stub + 4);
-                if ((w0 >> 26) == 2u && w1 == 0) continue;
-                if ((w0 >> 26) != kHleOpcode || (w1 & 0xFFFF0000u) != 0x24000000u) break;
-                set_ram32(stub, (kHleOpcode << 26) | hle_id_for(library, w1 & 0xFFFFu));
-            }
-        }
-    }
+    for (const auto &[id, m] : g_modules) link_imports(m.base, m.size, ImportLink::restore);
     for (const auto &[at, id] : g_hle_stubs) set_ram32(at, (kHleOpcode << 26) | id);
 }
 
@@ -416,14 +399,15 @@ std::vector<int> thread_ids() {
     return ids;
 }
 
-std::uint64_t switch_count() { return g_switch_count; }
 
 int create_thread(std::uint32_t entry, std::uint32_t stack_size, int priority, std::uint32_t gp, std::uint32_t attr, std::uint32_t option) {
+    const auto stack = alloc(stack_size, 1);
+    if (!stack) return -1;
     Thread t;
     t.id = g_next_thread++;
     t.entry = entry;
-    t.stack_size = (stack_size + 0xFFu) & ~0xFFu;
-    t.stack = alloc(t.stack_size, 1);
+    t.stack_size = g_used.at(stack);
+    t.stack = stack;
     t.priority = t.init_priority = priority;
     t.gp = gp;
     t.attr = attr;
@@ -479,11 +463,10 @@ void block(Cpu &c, WaitKind kind, int id) {
 }
 
 void wake(Thread &t, std::uint32_t result) {
-    if (t.status != kWait && t.status != kWaitSuspend) return;
+    if (t.status != kWait) return;
     t.wait = kWaitNone;
     t.context.r[2] = result;
-    if (t.status == kWaitSuspend) t.status = kSuspend;
-    else ready(t);
+    ready(t);
 }
 
 void reschedule() { g_switch = true; }
@@ -523,10 +506,10 @@ std::uint32_t call_guest(std::uint32_t address, std::uint32_t a0, std::uint32_t 
 }
 
 std::uint32_t alloc(std::uint32_t size, int mode, std::uint32_t at) {
-    size = (size + 0xFFu) & ~0xFFu;
-    if (!size) size = 0x100u;
+    if (size > kRamSize - kUserBase) return 0;
+    size = (std::max(size, 1u) + 0xFFu) & ~0xFFu;
     auto fits = [&](std::uint32_t start) {
-        if (start < kUserBase || start + size > kRamSize) return false;
+        if (start < kUserBase || start > kRamSize - size) return false;
         auto it = g_used.lower_bound(start);
         if (it != g_used.end() && it->first < start + size) return false;
         if (it != g_used.begin()) {
@@ -600,18 +583,12 @@ void register_library(const std::string &name, std::uint32_t table) {
     if (g_trace_modules) std::fprintf(stderr, "[iop] library %s at 0x%08X\n", name.c_str(), table);
 }
 
-void register_hle_library(const std::string &name, std::uint32_t version) { g_hle_versions[name] = version; }
-
-bool library_exists(const std::string &name) { return g_libraries.count(name) || g_hle_versions.count(name); }
-
 std::uint32_t guest_export(const std::string &name, unsigned ordinal) {
     const auto library = g_libraries.find(name);
     return library == g_libraries.end() ? 0u : ram32(library->second + 20 + ordinal * 4);
 }
 
 const std::map<int, Module> &modules() { return g_modules; }
-
-void register_hle_module(const std::string &name, HleModuleStart start) { g_hle_modules[name] = std::move(start); }
 
 void register_interrupt(unsigned line, std::uint32_t handler, std::uint32_t arg, std::uint32_t mode) {
     if (g_trace_modules) std::fprintf(stderr, "[iop] interrupt %u -> 0x%08X (arg 0x%X)\n", line, handler, arg);
@@ -652,11 +629,8 @@ void boot() {
     g_hle.clear();
     g_hle_ids.clear();
     g_hle_stubs.clear();
-    g_hle_versions.clear();
     g_libraries.clear();
-    g_hle_modules.clear();
     g_modules.clear();
-    g_module_paths.clear();
     g_current_thread = nullptr;
     g_threads.clear();
     g_used.clear();
@@ -693,11 +667,11 @@ std::uint32_t register_hle(const std::string &library, std::uint32_t index, HleF
     auto key = std::make_pair(library, index);
     auto it = kernel::g_hle_ids.find(key);
     if (it != kernel::g_hle_ids.end()) {
-        kernel::g_hle[it->second].function = std::move(function);
+        kernel::g_hle[it->second] = std::move(function);
         return it->second;
     }
     const auto id = static_cast<std::uint32_t>(kernel::g_hle.size());
-    kernel::g_hle.push_back({library, index, std::move(function)});
+    kernel::g_hle.push_back(std::move(function));
     kernel::g_hle_ids[key] = id;
     return id;
 }
@@ -707,7 +681,7 @@ void call_hle(Cpu &c, std::uint32_t id) {
         kernel::fault("bad HLE id");
         return;
     }
-    kernel::g_hle[id].function(c);
+    kernel::g_hle[id](c);
 }
 
 void reset() {
@@ -779,26 +753,9 @@ void dump() {
 
 void raise_interrupt(unsigned line) { hw::raise_interrupt(line); }
 
-std::int32_t load_module_buffer(const std::vector<std::uint8_t> &data, const std::string &path, const std::string &args,
-                                std::function<void(int, int)> done) {
-    using namespace kernel;
-    const std::string name = module_name_of(path);
-    auto hle = g_hle_modules.find(name);
-    if (hle != g_hle_modules.end()) {
-        if (g_trace_modules) std::fprintf(stderr, "[iop] %s handled natively\n", name.c_str());
-        const int id = g_next_module++;
-        g_modules[id] = Module{id, name, 0, 0, 0, 0};
-        if (hle->second) hle->second();
-        if (done) done(id, 0);
-        return id;
-    }
-    const std::int32_t id = link_module(data, path);
-    if (id < 0) return id;
-    start_module(id, args, std::move(done));
-    return id;
-}
+namespace {
 
-// Link a module into IOP memory without running it (modload's LoadModuleBuffer links, StartModule runs it later); -1 when it is refused.
+// Link a retail IRX into IOP memory.
 std::int32_t link_module(const std::vector<std::uint8_t> &data, const std::string &path) {
     using namespace kernel;
     const std::string name = module_name_of(path);
@@ -849,31 +806,26 @@ std::int32_t link_module(const std::vector<std::uint8_t> &data, const std::strin
         kernel::free(base);
         return refuse("a section header or relocation table lies past the end of the file");
     }
-    link_imports(base, total);
+    link_imports(base, total, ImportLink::load);
 
-    // A module the EE sent as a buffer has no file name: it is known by the name in its own header (the iopmod record, version first,
-    // then the name), which is what SearchModuleByName looks for (Tekken 5 asks the IOP for "mcserv" before it starts the memory card).
+    // SearchModuleByName uses the iopmod name for modules sent by the EE.
     std::string module_name = name;
     if (path == "buffer" && iopmod + 26 < data.size()) {
         const char *text = reinterpret_cast<const char *>(data.data() + iopmod + 26);
         module_name.assign(text, strnlen(text, std::min<std::size_t>(data.size() - iopmod - 26, 56)));
     }
-    const int id = g_next_module++;
+    const int id = g_next_module;
     g_modules[id] = Module{id, module_name, base, total, base + entry, base + gp};
-    g_module_paths[id] = path;
     if (g_trace_modules) std::fprintf(stderr, "[iop] module %d %s at 0x%08X size 0x%X entry 0x%08X\n", id, module_name.c_str(), base, total, base + entry);
     return id;
 }
 
-// Run the start routine of a linked module on a thread of its own; `done(module, result)` is called when it returns. False when there
-// is no such module or it has nothing to run (a module handled natively).
-bool start_module(int id, const std::string &args, std::function<void(int, int)> done) {
+// Run the linked module on its own thread and report the start routine's result when it returns.
+bool start_module(int id, const std::string &path, const std::string &args, std::function<void(int, int)> done) {
     using namespace kernel;
-    const auto found = g_modules.find(id);
-    if (found == g_modules.end() || !found->second.entry) return false;
-    const std::uint32_t entry = found->second.entry, gp = found->second.gp;
-    const auto known = g_module_paths.find(id);
-    std::vector<std::string> argv{known != g_module_paths.end() ? known->second : found->second.name};
+    const Module &module = g_modules.at(id);
+    const std::uint32_t entry = module.entry, gp = module.gp;
+    std::vector<std::string> argv{path};
     std::size_t start = 0;
     while (start < args.size()) {
         const auto end = args.find('\0', start);
@@ -884,6 +836,12 @@ bool start_module(int id, const std::string &args, std::function<void(int, int)>
     std::uint32_t argv_size = 4u * static_cast<std::uint32_t>(argv.size() + 1);
     for (const auto &s : argv) argv_size += static_cast<std::uint32_t>(s.size() + 1);
     const std::uint32_t argv_at = alloc(argv_size);
+    if (!argv_at) return false;
+    const int tid = create_thread(entry, 0x4000u, kDefaultModulePriority, gp, 0x02000000u, 0);
+    if (tid < 0) {
+        free(argv_at);
+        return false;
+    }
     std::uint32_t text = argv_at + 4u * static_cast<std::uint32_t>(argv.size() + 1);
     for (std::size_t i = 0; i < argv.size(); ++i) {
         set_ram32(argv_at + 4u * static_cast<std::uint32_t>(i), text);
@@ -892,9 +850,8 @@ bool start_module(int id, const std::string &args, std::function<void(int, int)>
     }
     set_ram32(argv_at + 4u * static_cast<std::uint32_t>(argv.size()), 0);
 
-    const int tid = create_thread(entry, 0x4000u, kDefaultModulePriority, gp, 0x02000000u, 0);
     Thread *t = thread(tid);
-    t->on_exit = [id, tid, argv_at, done]() {
+    t->on_exit = [id, tid, argv_at, done = std::move(done)]() {
         const std::uint32_t result = thread(tid)->context.r[2];
         if (done) done(id, static_cast<int>(result));
         free(argv_at);
@@ -906,6 +863,21 @@ bool start_module(int id, const std::string &args, std::function<void(int, int)>
     };
     start_thread(tid, static_cast<std::uint32_t>(argv.size()), argv_at);
     return true;
+}
+
+}  // namespace
+
+std::int32_t load_module_buffer(const std::vector<std::uint8_t> &data, const std::string &path, const std::string &args,
+                                std::function<void(int, int)> done) {
+    const std::int32_t id = link_module(data, path);
+    if (id < 0) return id;
+    if (start_module(id, path, args, std::move(done))) {
+        ++kernel::g_next_module;
+        return id;
+    }
+    kernel::free(kernel::g_modules.at(id).base);
+    kernel::g_modules.erase(id);
+    return -1;
 }
 
 void set_trace(bool modules_on, bool hle_on) {
@@ -943,7 +915,8 @@ void state(ps2::state::Stream &s) {
         s.pod(t.event_bits);
         s.pod(t.event_mode);
         s.pod(t.event_result);
-        s.pod(t.message_out);
+        std::uint32_t mailbox_output = 0;  // reserved in the thread state layout
+        s.pod(mailbox_output);
         s.pod(t.suspended);
     });
     s.map(g_modules, [&s](Module &m) {

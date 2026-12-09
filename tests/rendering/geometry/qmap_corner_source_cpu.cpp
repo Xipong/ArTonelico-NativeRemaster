@@ -11,8 +11,9 @@
 #include <stdexcept>
 #include <vector>
 
+#define AT1_FIXTURE_ABORT_MMIO
+#include "../../fixtures/ee_ram_only.hpp"
 namespace ps2 {
-alignas(16) std::uint8_t g_ram[kRamSize]{},g_spr[kScratchpadSize]{};
 // These source calls share one EE instant; camera publication must use the
 // game's clock without advancing time while the native and retail paths run.
 std::uint64_t now() {return kEeClock;}
@@ -23,12 +24,7 @@ bool preempt(Cpu &) {
     ++roster_preemptions;
     return pause_roster;
 }
-#define LOAD(N,T) T slow_ld##N(unsigned){std::abort();}
-LOAD(8,std::uint8_t) LOAD(16,std::uint16_t) LOAD(32,std::uint32_t) LOAD(64,std::uint64_t)
-#define STORE(N,T) void slow_st##N(unsigned,T){std::abort();}
-STORE(8,std::uint8_t) STORE(16,std::uint16_t) STORE(32,std::uint32_t) STORE(64,std::uint64_t)
-void slow_ld128(unsigned,Reg128&){std::abort();}
-void slow_st128(unsigned,const Reg128&){std::abort();}
+
 void bad_entry(Cpu&,unsigned pc){throw std::runtime_error("unexpected native continuation "+std::to_string(pc));}
 }
 using namespace ps2;
@@ -415,7 +411,7 @@ static void check_room_visibility(const scene_source::RoomVisibility &bounds,
             for(unsigned i=0;i<member.geometry->count;++i) {
                 const auto &vertex=member.geometry->vertices[i].local;
                 for(unsigned axis=0;axis<2;++axis) {
-                    const auto gs=(vertex[axis]+member.source.anchor[axis]+camera.view[3][axis])*1.25f+2048.f;
+                    const auto gs=(vertex[axis]+member.anchor[axis]+camera.view[3][axis])*1.25f+2048.f;
                     auto logical=(std::trunc(gs*16.f)-float(origin[axis]))/16.f;
                     if(!axis)logical=std::fma(logical-320.f,scale,320.f);
                     lo[axis]=std::min(lo[axis],logical);
@@ -721,6 +717,8 @@ static void exercise_static_qmap_section(unsigned kind,bool mixed=false) {
         for(unsigned i=0;i<draws.size();++i) {
             check(draws[i].instance==expected_draws[i].instance &&
                   draws[i].source==expected_draws[i].source &&
+                  static_cast<const scene_source::WorldPose &>(draws[i])==
+                      static_cast<const scene_source::WorldPose &>(expected_draws[i]) &&
                   draws[i].geometry==expected_draws[i].geometry &&
                   draws[i].tex0==expected_draws[i].tex0 && draws[i].tint==expected_draws[i].tint,
                   "static section preserves order, placement and material");
@@ -738,8 +736,8 @@ static void exercise_static_qmap_section(unsigned kind,bool mixed=false) {
     st32(roster+16,std::bit_cast<unsigned>(4.f));
     compare(false);
     compare(true);
-    check(static_roster!=held && held->front()->source.anchor[0]==0.f &&
-          static_roster->front()->source.anchor[0]==4.f && static_roster->at(1)==held->at(1),
+    check(static_roster!=held && held->front()->anchor[0]==0.f &&
+          static_roster->front()->anchor[0]==4.f && static_roster->at(1)==held->at(1),
           "static transform mutation updates the affected member and preserves other versions");
     compare(false,950);
     if(kind==4) {
@@ -770,7 +768,7 @@ static void exercise_static_qmap_section(unsigned kind,bool mixed=false) {
     at1_geometry::world_allocation_freed(roster,std::span<const std::uint8_t>(PS2_RAM,kRamSize));
     compare(false);
     compare(true);
-    check(static_roster!=old_room && old_room->front()->source.anchor[0]==4.f,
+    check(static_roster!=old_room && old_room->front()->anchor[0]==4.f,
           "reusing a room address creates a section while recorded draws keep their leases");
     scene_source::world_epoch.fetch_add(1);
     compare(false);

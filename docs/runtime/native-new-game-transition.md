@@ -106,7 +106,7 @@ CLUT, материал с заменой текстуры или checkpoint вл
 первого спрайта. Следующая запись IMAGE или освобождение ресурса заменяет
 версию дескриптора. Уже отправленные команды удерживают свой источник.
 При загрузке checkpoint восстанавливаются байты и признак готовности.
-[Владелец полос на EE](../../upstream/runtime/runtime/include/at1_backdrop_source.hpp) · [Версии Vulkan](../../upstream/runtime/runtime/src/render/gpu/hwdraw.cpp) · [Чтение дескрипторов](../../upstream/runtime/runtime/src/render/gpu/native_image_ingress.inc)
+[Владелец полос на EE](../../upstream/runtime/runtime/include/at1_backdrop_source.hpp) · [Версии Vulkan](../../upstream/runtime/runtime/src/render/gpu/scene/surfaces.cpp) · [Чтение дескрипторов](../../upstream/runtime/runtime/src/render/gpu/display/images.cpp)
 
 Генерация цепочек загрузки, захват исходных IMAGE, их replay, packed
 compositor, дублирующий title compositor и staging в GS удалены.

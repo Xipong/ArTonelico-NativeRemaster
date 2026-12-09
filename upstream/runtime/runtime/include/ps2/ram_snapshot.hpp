@@ -50,7 +50,7 @@ public:
     OwnedRamSnapshot &operator=(OwnedRamSnapshot &&) = default;
 
     template<class Store> auto retain_cpu(Store &store) {
-        return store.capture(bytes_,[](auto,auto write){write();});
+        return store.capture(bytes_);
     }
     template<class Storage> void restore_cpu(const Storage &storage) {storage.restore(bytes_);}
 

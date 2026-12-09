@@ -6,8 +6,7 @@ from PIL import Image,ImageDraw
 P=Path(__file__).resolve().parents[1]
 R=P/'upstream/runtime'
 sys.path.insert(0,str(P/'tools'))
-from windows_toolchain import SDK_ROOT, require_compiler
-def win(p):return subprocess.check_output(['wslpath','-w',str(p.resolve())],text=True).strip()
+from windows_toolchain import SDK_ROOT, require_compiler, windows_env, winpath as win
 def run(args,**kwargs):
     result=subprocess.run(list(map(str,args)),capture_output=True,text=True,timeout=240,**kwargs)
     if result.returncode:raise RuntimeError(f'{result.returncode}: {result.stdout} {result.stderr}')
@@ -34,8 +33,7 @@ def main():
                         f'-DAT1_CURSOR_HEADER={out / "at1_cursor_art.hpp"}', '-P',
                         R/'cmake/embed-cursors.cmake'], check=True)
         shutil.copy2(sdk/'bin/SDL2.dll',out/'SDL2.dll')
-        env=os.environ.copy();env['TEMP']=env['TMP']=win(Path(os.environ['AGENT_RUN_DIR']))
-        env['WSLENV']=':'.join([s for s in env.get('WSLENV','').split(':') if s and s.split('/')[0] not in ('TEMP','TMP')]+['TEMP','TMP'])
+        env=windows_env(Path(os.environ['AGENT_RUN_DIR']))
         flags=['-std=c++20','-O2','-static','-municode','-DSDL_MAIN_HANDLED','-Wall','-Wextra','-Werror','-ffunction-sections','-fdata-sections',
                '-I'+win(P/'native'),'-I'+win(R/'host'),'-I'+win(out),'-I'+win(R/'runtime/include'),
                '-I'+win(R/'engine/include'),'-I'+win(sdk/'include/SDL2')]

@@ -1,6 +1,6 @@
-// No game data: the IOP interpreter runs from a table of decoded instructions (runtime/src/iop/cpu.cpp). This test
+// Differential test for threaded blocks and single-instruction slice boundaries. This test
 // runs random R3000 programs (register, multiply/divide, load/store with RAM mirrors and kseg addresses, branches and jumps with
-// their delay slots, loops) through the interpreter and through the interpreter as it was before the table (kept here as the
+// their delay slots, loops) through the interpreter and through an independent word-at-a-time interpreter (the
 // reference), in slices of random budgets, and compares registers, hi/lo, pc/npc, the budget left and all of IOP RAM after every
 // slice. Then the cases where code changes under the table: the program stores over one of its own later instructions, the host
 // writes code into RAM as a module load or a DMA does, a save state puts older RAM back, and code is run through a RAM mirror.
@@ -37,7 +37,7 @@ void bad(Cpu &c, std::uint32_t pc, std::uint32_t w) {
     kernel::fault("unknown instruction");
 }
 
-// the interpreter before the decode table, unchanged but for the name and the PS2_IOP_PROBE lines
+// Independent reference for the guest instruction effects and delay slots.
 void ref_execute(Cpu &c, std::int64_t &budget) {
     while (budget-- > 0) {
         const std::uint32_t pc = c.pc;
@@ -389,6 +389,37 @@ void block_changes() {
     for (std::int64_t b = 1; b < 9; ++b) run_both(p, b, "a budget smaller than the block");
 }
 
+// A store in a taken delay slot must resume at the branch target even when it
+// leaves the cached block to access the IOP scratchpad.
+void mapped_delay_slot() {
+    constexpr std::uint32_t scratch = 0x1f800040u;
+    set_ram32(kCode - 4, 0);
+    set_ram32(kCode, i_type(0x04, 0, 0, 3));           // beq zero, zero, target
+    set_ram32(kCode + 4, i_type(0x2b, 1, 2, 0));      // sw r2, 0(r1)
+    set_ram32(kCode + 16, i_type(0x23, 1, 3, 0));     // target: lw r3, 0(r1)
+    set_ram32(kCode + 20, 0x02u << 26 | ((kCode + 20) >> 2));
+    set_ram32(kCode + 24, 0);
+    for (bool split : {false, true}) {
+        Cpu c{};
+        c.r[1] = scratch;
+        c.r[2] = 0x5c3742;
+        c.pc = split ? kCode : kCode - 4;
+        c.npc = c.pc + 4;
+        write32(scratch, 0);
+        std::int64_t budget = split ? 1 : 70;
+        execute(c, budget);
+        if (split) {
+            check(c.pc == kCode + 4 && c.npc == kCode + 16, "slice ends before the mapped delay slot");
+            budget = 1;
+            execute(c, budget);
+            check(c.pc == kCode + 16 && c.npc == kCode + 20, "mapped delay slot resumes at branch target");
+            budget = 1;
+            execute(c, budget);
+        }
+        check(c.r[3] == c.r[2] && read32(scratch) == c.r[2], "mapped store and load reach the scratchpad");
+    }
+}
+
 void bench() {
     std::mt19937 rng(7);
     std::vector<std::uint32_t> prog = random_program(rng, 256);
@@ -406,7 +437,7 @@ void bench() {
             (which ? ref_execute : execute)(g_cpu, budget);
         }
         const double ns = std::chrono::duration<double, std::nano>(std::chrono::steady_clock::now() - t0).count() / (20000.0 * 512);
-        std::printf("%s: %.2f ns per instruction\n", which ? "before (decode every time)" : "now (decode table)", ns);
+        std::printf("%s: %.2f ns per instruction\n", which ? "before (decode every time)" : "threaded IOP", ns);
     }
 }
 
@@ -416,6 +447,7 @@ int main(int argc, char **argv) {
     random_programs(300);
     code_changes();
     block_changes();
+    mapped_delay_slot();
     if (argc > 1 && std::string(argv[1]) == "bench") bench();
     std::printf("iop decode: %d failed (of %d checks)\n", failed, checks);
     return failed ? 1 : 0;

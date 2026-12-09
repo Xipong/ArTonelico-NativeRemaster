@@ -11,7 +11,7 @@ SELF = 'tools/instrument_input_identity.py'
 # Reviewed, deliberately conservative local dependencies for these three
 # producers. No user-controlled paths, generic import resolver or runtime IO.
 UI = (
-    'instrument_ui_text_units', 'instrument_text_units', 'compile_native_text_overlay',
+    'aot_stage', 'instrument_ui_text_units', 'instrument_text_units', 'compile_native_text_overlay',
     'artonelico_resources', 'at1_lzr', 'game_source_bindings',
     'instrument_battle_pointer_units', 'instrument_recipe_pointer_units',
     'instrument_pointer_units', 'input_source_profiles',

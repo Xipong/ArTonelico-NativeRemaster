@@ -23,6 +23,34 @@ pub(crate) use queue::{drain, finish_timing};
 use recording::*;
 pub(crate) use transfer::initialize_texture;
 
+#[cfg(test)]
+pub(crate) mod test_api {
+    pub use super::{
+        compute::at1VkEncoderDispatch,
+        queue::{at1VkDevicePoll, at1VkSubmit},
+        recording::{at1VkBeginDeferredEncoding, at1VkBeginEncoding, at1VkCommandBufferRelease,
+            at1VkEncoderFinish, at1VkEncoderRelease, at1VkEncoderSealPendingUploads},
+        render::{at1VkEncoderBeginRenderPass, at1VkRenderPassDraw, at1VkRenderPassEnd,
+            at1VkRenderPassSetPipeline},
+        transfer::{at1VkEncoderClearBuffer, at1VkEncoderCopyBufferToBuffer,
+            at1VkEncoderCopyTextureToBuffer, at1VkUploadTexture},
+    };
+
+    pub(super) unsafe fn device(desc: *const crate::ffi::At1VkDeviceDescriptor)
+        -> crate::ffi::At1VkDevice
+    {
+        use crate::device::*;
+        let instance = at1VkCreateInstance(std::ptr::null());
+        assert!(!instance.is_null());
+        let device = at1VkCreateDevice(instance, desc);
+        at1VkInstanceRelease(instance);
+        assert!(!device.is_null());
+        device
+    }
+}
+
+const INDIRECT_STRIDE: u32 = std::mem::size_of::<vk::DrawIndirectCommand>() as u32;
+
 #[derive(Default)]
 struct FxHasher(u64);
 impl Hasher for FxHasher {
@@ -103,6 +131,7 @@ fn same_device(device: &Device, other: &Device) -> bool {
     std::ptr::eq(device, other)
 }
 
+#[allow(dead_code, reason = "recorded commands retain their Vulkan resources until completion")]
 enum Keep {
     Image(Arc<Texture>),
     Group(Arc<DescriptorSet>),
@@ -295,8 +324,8 @@ type SubmittedLists = smallvec::SmallVec<[Recorded; 2]>;
 
 struct Submission {
     index: u64,
-    lists: SubmittedLists,
-    tail: Option<Recorded>,
+    _lists: SubmittedLists,
+    _tail: Option<Recorded>,
 }
 struct UploadPage {
     buffer: Arc<Buffer>,
@@ -336,7 +365,6 @@ impl UploadBatch {
 /// Committed receipts only. Completion readers never join native recording or WSI.
 #[derive(Default)]
 pub(crate) struct QueueState {
-    pub last: u64,
     inflight: VecDeque<Submission>,
     callbacks: VecDeque<DoneCallback>,
 }

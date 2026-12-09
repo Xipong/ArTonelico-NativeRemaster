@@ -18,7 +18,7 @@ def test_plain_and_layered_plans_retail(tmp_path):
             pytest.fail('effect plan comparison requires pinned retail AOT in CI')
         pytest.skip('requires private pinned JP ELF and original generated units')
     sys.path.insert(0, str(ROOT/'tools'))
-    from instrument_effect_source_units import UNIT_PINS, authenticate_elf
+    from rendering.effects.retail_author import UNIT_PINS, authenticate_elf
     authenticate_elf(Path(elf).read_bytes())
 
     def read(n):
@@ -40,12 +40,12 @@ def test_plain_and_layered_plans_retail(tmp_path):
     source += 'default: std::abort();\n}\n' + blocks + 'std::abort();\n}\n'
     source += 'void source_layout(Cpu &c,unsigned,unsigned) {\n' + body(e, 0x17995c, 0x1799b0) + '}\n'
     (tmp_path/'effect_plain_plan_retail.inc').write_text(source, encoding='ascii')
-    harness = (ROOT/'tests/rendering/effects/effect_source_trace_cpu.cpp').read_text('ascii')
+    harness = (ROOT/'tests/rendering/effects/retail_effect_author_cpu.cpp').read_text('ascii')
     (tmp_path/'effect_plan_memory.inc').write_text(
         harness[harness.index('namespace ps2 {'):harness.index('\nnamespace gen {')], encoding='ascii')
     binary = tmp_path/'effect-plain-plans'
     subprocess.run([
-        os.getenv('AT1_EFFECT_TRACE_CXX', os.getenv('CXX', 'clang++')), '-std=c++20', '-O1', '-UNDEBUG',
+        os.getenv('AT1_EFFECT_TRACE_CXX', os.getenv('CXX', 'clang++')), '-std=c++20', '-iquote', ROOT / 'tests/rendering/effects', '-O1', '-UNDEBUG',
         '-ffp-contract=off', '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
         '-I', ROOT/'upstream/runtime/engine/include', '-I', ROOT/'upstream/runtime/runtime/include',
         '-I', tmp_path, ROOT/'tests/rendering/effects/effect_plain_plan_cpu.cpp', '-o', binary,

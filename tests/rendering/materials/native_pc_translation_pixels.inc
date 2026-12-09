@@ -37,8 +37,8 @@ void shared_actor_placement() {
                     auto explicit_part=part.source;
                     explicit_part.frame=picture;
                     explicit_part.source.camera=camera;
-                    explicit_part.source.anchor=sample.anchor;
-                    explicit_part.source.billboard=sample.billboard;
+                    explicit_part.anchor=sample.anchor;
+                    explicit_part.billboard=sample.billboard;
                     explicit_part.tint=(sample.rgba&0xffffffu)|
                         ((((sample.rgba>>24)*part.source.actor_opacity)/128u)<<24);
                     gpu::draw_world_geometry(part.state,explicit_part);

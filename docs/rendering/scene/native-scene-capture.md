@@ -1,7 +1,5 @@
 # Наблюдение сцены: от игрового объекта до команды GPU
 
-`--scene-capture user-data/scene.json` сохраняет локальный отчёт и не меняет модель рендеринга. Нужен **новый** `.json` внутри изолированного user-data с уже существующей родительской папкой, без reparse points. После выхода EE сохраняется последняя завершённая транзакция и счётчики отказов; не принимайте её за последнюю попытку. Отчёт может содержать игровые данные — не публикуйте его.
-
 ## Источник движения полевых актёров и Qmap
 
 Штатные актёры отдают [позу до проекции](../hse/ordered-pose-handoff.md)
@@ -28,7 +26,7 @@ PACKED tag больше не нужна. `gpu.cpp::draw_world_geometry` полу
 передаётся только готовая группа. Остаток ждёт соседние команды на той же
 цели, пока совпадают вложения и порядок работы с цветом и глубиной.
 
-## Кто создаёт объект и что попадает в отчёт
+## Регистрация полевых актёров
 
 [`at1_scene_registry.hpp`](../../../native/at1_scene_registry.hpp) владеет
 регистрацией полевых актёров. Слот 0 отведён основному игроку. Новые NPC
@@ -62,11 +60,7 @@ PACKED tag больше не нужна. `gpu.cpp::draw_world_geometry` полу
 читает опубликованные неизменяемые коэффициенты, не память EE.
 
 [`instrument_scene_units.py`](../../../tools/instrument_scene_units.py)
-привязывает писателей, обработчики и диагностический обход к целым диапазонам
-ELF/AOT. [`at1_scene_capture.hpp`](../../../native/at1_scene_capture.hpp)
-на границах `0x1b248c`/`0x1b24b0` сохраняет записи занятых слотов и
-контекст 1184 байта. Диагностический draw `0x1af380` использует слоты
-1–29. Memory card хранит игровое сохранение, а диагностический checkpoint
+проверяет диапазоны ELF/AOT для авторов полевых актёров. Memory card хранит игровое сохранение, а диагностический checkpoint
 сохраняет также нативный состав сцены и поколения регистраций.
 
 ## Поза обычного полевого HSE
@@ -128,7 +122,6 @@ yield, изменение состава во время тика и восст�
 
 ## Нативные публикации и результат показа
 
-Capture наблюдает исходные объекты и упорядоченные нативные публикации.
 Геометрия, материал, изображение, frame и epoch принадлежат конкретной
 публикации. Запись CPU сама по себе не подтверждает завершение GPU или
 показ окна. Для проверки результата нужны readback и подтверждение
@@ -137,8 +130,7 @@ Capture наблюдает исходные объекты и упорядоче
 
 ## Проверка визуальной выборки
 
-`--scene-capture` наблюдает исходные публикации и не переключает модель
-рендеринга. Камера, анимация и ресурсы выбираются у своих владельцев на
+Камера, анимация и ресурсы выбираются у своих владельцев на
 игровом времени каждого вывода. Для проверки темпа используйте
 `probe_portable.py --frame-timing --fps-limit 170` на изолированной карте и
 `compare_visual_timing.py` для журналов CPU/GPU/Present. Не соединяйте
@@ -152,8 +144,8 @@ Capture наблюдает исходные объекты и упорядоче
 [Контракт визуального времени](../presentation/presentation-timing.md).
 
 ```sh
-AT1_GENERATED=/path/to/raw AT1_ELF=/path/to/boot.elf python -m pytest -q tests/rendering/geometry/test_native_scene_registry.py tests/test_scene_capture.py
-python -m pytest -q tests/test_scene_capture.py tests/rendering/presentation/test_present_capture.py
+AT1_GENERATED=/path/to/raw AT1_ELF=/path/to/boot.elf python -m pytest -q tests/rendering/geometry/test_native_scene_registry.py
+python -m pytest -q tests/rendering/presentation/test_present_capture.py
 # Отдельно с закреплённым AT1_LINUX_VULKAN_ROOT и отдельными рабочими каталогами:
 python -B tests/run_qmap_apron_vulkan.py --world-motion-only
 ```

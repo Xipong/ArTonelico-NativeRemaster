@@ -1,6 +1,7 @@
 """Translate the authenticated UI authors into native screen draw values."""
 from hashlib import sha256
 import re
+from aot_stage import retired_labels
 from instrument_effect_asset_units import body
 
 # Complete authored portions, split only at the generated 16-KiB unit seam.
@@ -29,12 +30,7 @@ def original(text):
     # only those exact non-owning hooks to bind the complete source program.
     patterns=(
       r'    \(void\)ps2::at1_widescreen::session\(\)\.(?:party_panel_xyz|category_arrow_xyz)\([^\n]*\);\n',
-      r'    ps2::at1_widescreen::session\(\)\.(?:hud_panel_store|portrait_packet_store|quad_texture_store|category_arrow_quad)\([^\n]*?\);(?:\n|(?=  if \(t\)))',
-      r'    ps2::at1_battle_hud::(?:record_party_sprite|record_burst_fill)\([^\n]*\);\n',
-      r'    ps2::at1_system_menu::observe_root_(?:sprite|meter)\([^\n]*\);\n',
-      r'    ps2::at1_ui_texture_source::stage_record_sprite\(c\);\n',
       r'    if \(ps2::at1_ui_texture_source::prepare_record_sprite\(c\)\) goto L_00111900;\n',
-      r'    if \(ps2::at1_widescreen::session\(\)\.emit_encounter_packet_tail\(c\)\) goto L_00114A04;\n',
     )
     for pattern in patterns:text=re.sub(pattern,'',text)
     return re.sub(r'\s+','',text)
@@ -47,9 +43,7 @@ def validate(name,text,elf):
 
 
 def retired(text,keep):
-    labels=re.findall(r'^L_([0-9A-F]{8}):$',text,re.M)
-    labels=[pc for pc in labels if int(pc,16) not in keep]
-    return ''.join(f'\nL_{pc}:\n' for pc in labels)+('    throw std::runtime_error("Retired screen transport continuation");\n' if labels else '')
+    return retired_labels(text, keep, "throw std::runtime_error(\"Retired screen transport continuation\");", leading_newline=True)
 
 def replace(text,lo,hi,new,keep=()):
     old=section(text,lo,hi)
@@ -166,8 +160,6 @@ def instrument_unit(name,text,elf):
     goto L_00115C90;
 '''
         text=replace(text,0x115b3c,0x115c90,new,(0x115b3c,0x115b64))
-        # Every observer now consumes completed source values at emission.
-        text=re.sub(r'    ps2::at1_system_menu::observe_root_(?:sprite|meter|arrow)\(c, at1_system_page_binding\);\n','',text)
     else:
         text=tiled(text)
     text=capture_resources(name,text)
@@ -193,7 +185,6 @@ def tiled(text):
     tail=old[cut:]
     tail=tail.replace('st64((c.r[13].w[0] + 88u), c.r[14].d[0]);','')
     tail=re.sub(r'    \(void\)ps2::at1_widescreen::session\(\)\.party_panel_xyz\([^\n]*\);\n','',tail)
-    tail=re.sub(r'    ps2::at1_widescreen::session\(\)\.hud_panel_store\([^\n]*?\);','',tail)
     new='\nL_00120570:\n'+draw_source('tile(c,3u)','0x49d7c8u',8)+tail
     text=text.replace(old,new,1)
     for lo,hi,kind,step in ((0x1209b8,0x1209e8,4,0),(0x120c80,0x120cb0,5,0)):

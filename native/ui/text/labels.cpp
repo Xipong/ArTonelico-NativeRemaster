@@ -1,0 +1,424 @@
+#include "labels.hpp"
+#include "../../at1_crafting_pointer.hpp"
+#include "../../at1_story_controls.hpp"
+#include "../../at1_utf8.hpp"
+#include "ps2/memory.hpp"
+#include <charconv>
+#include <cstdio>
+#include <cstring>
+#include <stdexcept>
+
+namespace ps2::at1_ui_text::detail {
+std::size_t speaker_edit_index(unsigned id) {
+    if(id>=1 && id<=10) return id-1;
+    if(id==49) return 10;
+    return label_edits.speaker.size();
+}
+
+std::u32string &label_edit_row(LabelEdits &edits,std::string_view key) {
+    if (key.starts_with("system.")) {
+        for (std::size_t i=0;i<std::size(system_label_keys);++i)
+            if (system_label_keys[i].key==key) return edits.system[i];
+        require(false,"unknown native System label edit key");
+    }
+    const bool field=key.starts_with("field."), speaker=key.starts_with("speaker.");
+    require(field || speaker || key.starts_with("actor."),"unknown native label edit group");
+    key.remove_prefix(speaker?8:6);
+    unsigned id=0;
+    const auto parsed=std::from_chars(key.data(),key.data()+key.size(),id);
+    require(parsed.ec==std::errc{} && parsed.ptr==key.data()+key.size() &&
+            (key.size()==1 || key.front()!='0'),"invalid native label edit ID");
+    if(speaker) {
+        const auto at=speaker_edit_index(id);
+        require(at<edits.speaker.size(),"unknown native speaker edit ID");
+        return edits.speaker[at];
+    }
+    auto rows=field ? std::span<std::u32string>(edits.field) : std::span<std::u32string>(edits.actor);
+    const unsigned base=field?4:0;
+    require(id>=base && id-base<rows.size(),"unknown native label edit ID");
+    return rows[id-base];
+}
+
+std::u32string_view system_label_edit(std::uint32_t source) {
+    for (std::size_t i=0;i<std::size(system_label_keys);++i)
+        if (system_label_keys[i].source==source) return label_edits.system[i];
+    return {};
+}
+
+void parse_label_edits(std::string_view input) {
+    if(input.starts_with("\xef\xbb\xbf")) input.remove_prefix(3);
+    require(::at1::utf8::valid(input) && input.find('\0')==std::string_view::npos,"invalid native label edit UTF-8");
+    const auto line=[&]() {
+        const auto end=input.find('\n');
+        auto part=input.substr(0,end);
+        input.remove_prefix(end==std::string_view::npos?input.size():end+1);
+        if(part.ends_with('\r'))part.remove_suffix(1);
+        return part;
+    };
+    require(line()=="AT1-NATIVE-LABELS-1","native label edit header");
+    LabelEdits next;
+    while(!input.empty()) {
+        auto row=line();
+        if(row.empty() || row.starts_with('#')) continue;
+        const auto eq=row.find('=');
+        require(eq!=std::string_view::npos,"native label edit requires key=value");
+        auto &value=label_edit_row(next,row.substr(0,eq));
+        require(value.empty(),"duplicate native label edit ID");
+        require(::at1::utf8::decode(row.substr(eq+1),21,value)==::at1::utf8::Error::none &&
+                std::any_of(value.begin(),value.end(),[](char32_t ch){return ch!=U' ' && ch!=0x3000;}),
+                "invalid UTF-8, empty or overlong native label edit");
+        require(std::all_of(value.begin(),value.end(),[](char32_t ch) {
+            return (ch>=0x20 && ch<0x7f) || ch==U'…' || ch==U'—' || ch==U'«' || ch==U'»' ||
+                   (ch>=0x0400 && ch<=0x045f) || (ch>=0x3000 && ch<=0x30ff) ||
+                   (ch>=0x3400 && ch<=0x9fff) || (ch>=0xff01 && ch<=0xffef);
+        }),"unsupported native label edit character");
+    }
+    label_edits=std::move(next);
+}
+
+void load_label_edits() {
+    label_edits={};
+    // PLAYER enters the selected user-data folder before starting the EE.
+    const std::filesystem::path file="native-labels.at1text";
+    std::error_code ec;
+    const auto status=std::filesystem::symlink_status(file,ec);
+    if(status.type()==std::filesystem::file_type::not_found && (!ec || ec==std::errc::no_such_file_or_directory))
+        return;
+    try {
+        require(!ec && std::filesystem::is_regular_file(status),"native label edits must be a regular file");
+        const auto bytes=read(file,8192);
+        require(!bytes.empty(),"empty native label edit file");
+        parse_label_edits({reinterpret_cast<const char*>(bytes.data()),bytes.size()});
+    } catch(const std::exception &e) {
+        std::fprintf(stderr,"[at1-ui] native-labels.at1text rejected: %s\n",e.what());
+    }
+}
+const ui::Canvas *prepare_label(std::u32string_view text,ui::LabelRole role,int x,int y,
+                                coordinates::Rect clip,std::uint32_t color,unsigned opacity,
+                                ui::Canvas &scratch,int cell,bool *speaker_width_exceeded,bool speaker_extended) {
+    if(color>0xffffffu || !opacity || opacity>128)return nullptr;
+    const bool reusable=label_font==bundled_label_glyph && label_renderer.ready();
+    const int origin_x=int(coordinates::floor_div(x,16)),origin_y=int(coordinates::floor_div(y,16));
+    const auto phase_x=x-origin_x*16,phase_y=y-origin_y*16;
+    const auto clip_key=speaker_extended
+        ? std::array{clip.left-origin_x,clip.top-origin_y,clip.right-origin_x,clip.bottom-origin_y}
+        : std::array<int,4>{};
+    const auto visible=[&]{
+        if(!scratch.ink || !scratch.ink->max_label_alpha4 ||
+           scratch.x<clip.left || scratch.y<clip.top ||
+           scratch.x+int(scratch.width)>clip.right || scratch.y+int(scratch.height)>clip.bottom)return false;
+        const auto a=scratch.ink->max_label_alpha4;
+        return (scratch.ink->mode==ui::OutlineMode::speaker?
+            (((a*128+7)/15)*opacity+64)/128:(a*opacity+7)/15)!=0;
+    };
+    if(reusable) {
+        const auto found=std::find_if(prepared_labels.begin(),prepared_labels.end(),[&](const auto &entry){
+            return entry.matches(text,role,phase_x,phase_y,cell,clip_key);
+        });
+        if(found!=prepared_labels.end()) {
+            scratch=found->local;scratch.x+=origin_x;scratch.y+=origin_y;
+            scratch.ink_rgb=color;scratch.ink_opacity=opacity;
+            prepared_labels.splice(prepared_labels.begin(),prepared_labels,found);
+            return visible()?&scratch:nullptr;
+        }
+    }
+    if(!::at1::text_renderer::make_label_ink(text,role,x,y,clip,color,label_font,scratch,cell,reusable,speaker_width_exceeded) ||
+       !visible())return nullptr;
+    scratch.ink_opacity=opacity;
+    if(reusable) {
+        auto local=scratch;local.x-=origin_x;local.y-=origin_y;local.ink_rgb=0;local.ink_opacity=128;
+        prepared_labels.emplace_front(PreparedLabel{std::u32string(text),role,phase_x,phase_y,cell,clip_key,
+            std::move(local),label_renderer.generation()});
+        while(prepared_labels.size()>32)prepared_labels.pop_back();
+    }
+    return &scratch;
+}
+
+bool menu_canvas(const MenuLabel &label,std::span<const MenuCodepoint> pairs,std::uint32_t o,std::uint32_t owner,
+                 ui::LabelRole role,coordinates::Rect clip,std::u32string_view edit={},int wide_dx=0) try {
+    const auto submit=ui::submitter.load();
+    if (!submit || ld16(o+20) || ld16(o+26) || ld16(o+28) || ld8(o+31)!=255 ||
+        ld8(o+4)!=(ui::label_style(role).centered?17:16)) return false;
+    std::array<std::uint8_t,17> original{};
+    std::size_t size=0;
+    for (auto p:label.pairs) if (p) { original[size++]=p>>8;original[size++]=p&255; }
+    const auto source_bytes=std::span(original).first(size+1);
+    if (!equal(label.source,source_bytes)) return false;
+    const auto x=ld32(o+8),y=ld32(o+12);
+    constexpr auto ox=coordinates::gs_origin_x*16,oy=coordinates::gs_origin_y*16;
+    if (x<ox || x>=ox+coordinates::width*16 || y<oy || y>=oy+coordinates::height*16) return false;
+    const auto opacity=ld8(o+19);
+    if (!opacity) return true; // Intentional hide, not a failed visible draw.
+    const auto rgb=[](unsigned v){return std::min(255u,(v*255u+64u)/128u);};
+    const auto color=rgb(ld8(o+16))|(rgb(ld8(o+17))<<8)|(rgb(ld8(o+18))<<16);
+    ui::Canvas canvas;
+    const auto paint=[&](std::u32string_view value) {
+        const auto *prepared=prepare_label(value,role,int(x-ox),int(y-oy),clip,color,opacity,canvas);
+        canvas.visual_owner={ui::VisualProducer::menu_label,owner,0};
+        if(prepared && wide_dx) canvas.wide_origin={{canvas.x+wide_dx,canvas.y}};
+        return prepared;
+    };
+    // An invalid text edit uses the configured native label. Submission is
+    // attempted once; its caller treats an owned renderer refusal as fatal.
+    if (!edit.empty() && edit.size()<=ld8(o+30))
+        if (const auto *prepared=paint(edit)) return submit(*prepared);
+    const auto i=find_source(label.source);
+    const auto text=state.configured && state.mode==at1_text::Mode::present && i<state.targets.size()
+        ? std::span<const std::uint8_t>(state.targets[i].target) : std::span<const std::uint8_t>(source_bytes);
+    if (text.size()<3 || text.size()>43 || !(text.size()&1) || text.back() || text.size()/2>ld8(o+30)) return false;
+    std::array<char32_t,21> decoded{};
+    for (std::size_t at=0;at+1<text.size();at+=2) {
+        const auto pair=std::uint16_t(text[at]*256+text[at+1]);
+        auto ch=at1_text::translated_glyph_scalar(pair);
+        if (!ch) {
+            const auto row=std::lower_bound(pairs.begin(),pairs.end(),pair,
+                [](const auto &v,std::uint16_t p){ return v.pair<p; });
+            if (row==pairs.end() || row->pair!=pair) return false;
+            ch=row->scalar;
+        }
+        decoded[at/2]=ch;
+    }
+    const auto *prepared=paint({decoded.data(),text.size()/2});
+    return prepared && submit(*prepared);
+} catch(const std::bad_alloc &) {
+    // The owner turns this refusal into a fatal draw error; it never replays
+    // the label through another renderer.
+    return false;
+}
+
+} // namespace ps2::at1_ui_text::detail
+
+namespace ps2::at1_ui_text {
+using namespace detail;
+
+const ui::Canvas *prepare_speaker_name(unsigned id,std::u32string_view translated,int x16,int y16,
+                                       std::uint32_t rgb,unsigned opacity,ui::Canvas &scratch,bool *width_exceeded,
+                                       int extend_left,int extend_right,::at1::ui_coordinates::Edge dock) {
+    constexpr int width=ui::speaker_box_width;
+    if(width_exceeded)*width_exceeded=false;
+    if(!label_font_ready() || x16<0 || x16>(coordinates::width-width)*16 ||
+       y16<0 || y16>(coordinates::height-31)*16 || !opacity || opacity>128 ||
+       extend_left<0 || extend_right<0 || extend_left>coordinates::width || extend_right>coordinates::width) return nullptr;
+    const auto left=int(coordinates::floor_div(x16,16));
+    const auto top=int(coordinates::floor_div(y16,16));
+    const coordinates::Rect clip{std::max(0,left-extend_left),top+7,
+                                 std::min(int(coordinates::width),left+width+extend_right),top+31};
+    const auto paint=[&](std::u32string_view value,bool *out=nullptr) {
+        const auto *canvas=prepare_label(value,ui::LabelRole::speaker_name,x16+width*8,y16+6*16,clip,rgb,opacity,
+            scratch,0,out,extend_left||extend_right);
+        using ::at1::ui_coordinates::Edge;
+        if (canvas && dock!=Edge::center) {
+            // Leard and Lyner's original outlined names start/end 38 source
+            // pixels from the speech-frame edge. The retail slot starts 21
+            // pixels in. Keep that bearing when Russian ink is narrower.
+            constexpr int inset=17;
+            const int ink_width=int(scratch.width);
+            const int aligned=dock==Edge::start ? left+inset : left+width-inset-ink_width;
+            scratch.x=std::clamp(aligned,clip.left,clip.right-ink_width);
+        }
+        return canvas;
+    };
+    const auto at=speaker_edit_index(id);
+    if(at<label_edits.speaker.size() && !label_edits.speaker[at].empty())
+        if(const auto *prepared=paint(label_edits.speaker[at])) return prepared;
+    return paint(translated,width_exceeded);
+}
+constexpr unsigned menu_draw_caller=0x117640;
+
+// Plain field Items row names. The same type-15 leaf is used by other lists;
+// only accept the ranged draw from this item menu and its live row command.
+int draw_inventory_name(Cpu &c,std::span<const MenuCodepoint> pairs,
+                        unsigned sp,unsigned w,unsigned ctx) {
+    constexpr unsigned caller=menu_draw_caller, object_offset=464;
+    const auto object=sp+object_offset;
+    if(!span(sp,2408) || ld16(w+12)!=15 || ld32(w)!=0xc265b0 ||
+       ld32(w+16) || ld32(w+20) || (c.r[4].d[0]!=ctx || c.r[5].d[0]!=object) ||
+       (ld64(sp+2280)!=0x142658 && ld64(sp+2280)!=0x1426b8) ||
+       ld64(sp+2352)!=0x14278c || ld64(sp+2384)!=0x31ae04 || ld64(sp+2400)!=0x2c497c)
+        return 0;
+    // 31BF00 passes the mode-3 layout to 142CA8/142D70. The command
+    // arena ends at the next parent member, the row-to-item map at +20416.
+    constexpr unsigned base=0x4207b0, visible=10, first_slot=6, slots_per_row=4, widget_size=48;
+    constexpr unsigned list_offset=16, commands_offset=2304-list_offset, commands_per_row=5;
+    constexpr unsigned row_bytes=commands_per_row*8, row_capacity=(20416-2304)/row_bytes;
+    const auto list=ld64(sp+2232),owner=ld64(sp+2368);
+    if(owner>=kRamSize || list>=kRamSize || !span(std::uint32_t(list),commands_offset) || list!=owner+2704)
+        return 0;
+    if(ld16(list-12)!=3) return 0; // mode 4 has another numeric field
+    const auto source=ld32(w+24);
+    const auto refuse=[&](const char *why) {
+        static bool reported=false;
+        if(!reported) {
+            reported=true;
+            std::fprintf(stderr,"[at1-ui] native Items name refused: source=%08x reason=%s\n",source,why);
+        }
+        return 0;
+    };
+    if(ld8(0xa76fb2) || ld8(0xa76fb3)) return refuse("retail-font-reload");
+    constexpr unsigned first=base+first_slot*widget_size, widget_row_bytes=slots_per_row*widget_size;
+    if(ld32(list)!=base || ld32(list+12)!=visible || ld32(list+16)!=first_slot ||
+       ld32(list+20)!=slots_per_row || ld32(list+28)!=commands_per_row || w<first ||
+       (w-first)%widget_row_bytes || (w-first)/widget_row_bytes>=visible)
+        return refuse("widget-layout");
+    const auto row=(w-first)/widget_row_bytes, count=ld32(list+24), start=ld32(list+2144);
+    const auto command_base=ld32(list+36);
+    if(count>row_capacity || start>=count || row>=count-start || command_base!=list+commands_offset ||
+       !span(command_base,count*row_bytes))
+        return refuse("command-arena");
+    const auto command=command_base+(start+row)*row_bytes;
+    const auto max_glyphs=std::min(21u,unsigned(ld8(object+30)));
+    if(ld16(command) || ld16(command+2)!=3 || ld32(command+4)!=source ||
+       ld32(object)!=source || !span(source,max_glyphs*2+1)) return refuse("name-command");
+    // Original 0x1321b4..0x1321fc advances by (+22 * runScale/100 +
+    // tracking +26) * (+174)/100. Plain mode-3 names have a 100% run,
+    // zero tracking and unscaled square cells, as built by 0x117164.
+    const auto cell16=ld16(object+22);
+    if((ctx&15u) || !span(ctx,104) ||
+       static_cast<std::int32_t>(ld32(ctx+100))<0 || ld8(object+4)!=16 || ld16(object+20) || cell16!=18*16 || ld16(object+24)!=cell16 ||
+       ld16(object+26) || ld16(object+28) || ld16(object+174)!=100 || ld16(object+176)!=100 ||
+       ld8(object+31)!=255 || !ld8(object+19))
+        return refuse("draw-context");
+    const Target *localized=nullptr;
+    if(state.configured && state.mode==at1_text::Mode::present && binding()) {
+        const auto at=find_source(source);
+        if(at<state.targets.size()) {
+            const auto &t=state.targets[at];
+            if(!t.format && !t.external && t.controls.empty())localized=&t;
+        }
+    }
+    constexpr auto stock_role=ui::LabelRole::menu_item;
+    constexpr auto ru_role=ui::LabelRole::inventory_translation;
+    std::array<char32_t,ui::label_glyph_limit(ru_role)> text{};
+    unsigned n=0;
+    const auto byte=[&](unsigned i){return localized?localized->target[i]:ld8(source+i);};
+    const auto limit=localized?unsigned(localized->ordinary.size()):max_glyphs;
+    if(limit>text.size() || (localized && localized->target.size()!=limit*2+1))return refuse("name-length");
+    for(;n<limit && byte(n*2);++n) {
+        const auto pair=std::uint16_t(byte(n*2)*256u+byte(n*2+1));
+        if(localized)if(const auto ch=at1_text::translated_glyph_scalar(pair)){text[n]=ch;continue;}
+        const auto found=std::lower_bound(pairs.begin(),pairs.end(),pair,
+            [](const auto &entry,std::uint16_t code){return entry.pair<code;});
+        if(pair<0x8000 || !byte(n*2+1) || found==pairs.end() || found->pair!=pair)
+            return refuse("non-literal-name"); // controls or a non-retail glyph code
+        text[n]=found->scalar;
+    }
+    if(!n || byte(n*2)) return refuse("name-length");
+    const auto x=ld32(object+8),y=ld32(object+12);
+    constexpr unsigned ox=coordinates::gs_origin_x*16,oy=coordinates::gs_origin_y*16;
+    if(x<ox || x>=ox+coordinates::width*16 || y<oy || y>=oy+coordinates::height*16)
+        return refuse("name-position");
+    const auto submit=ui::submitter.load();
+    require(submit && label_font_ready(),"owned native Items renderer is unavailable");
+    // Leave enough room for the adjacent right-aligned stock quantity. Use
+    // original logical coordinates; no label scaling or partial clipping.
+    const int left=int(x-ox)/16, top=int(y-oy)/16;
+    const auto quantity=w+widget_size, amount=ld32(command+12);
+    // 31B044/31B4E0 publish a signed-byte amount and packed stock tint.
+    // 117648 decodes that tint; it is not a second decimal quantity.
+    constexpr unsigned quantity_tint=0x433dde80;
+    if(ld32(quantity)!=0x40ce90 || ld16(quantity+12)!=20 ||
+       ld32(command+8)!=0x00010001 || amount>127 || ld32(quantity+16)!=amount ||
+       ld32(command+32)!=0x00020001 || ld32(command+36)!=quantity_tint || ld32(quantity+20)!=quantity_tint)
+        return refuse("quantity-command");
+    // 119a94 font 2 measures U1-U0+1 for the live nonnegative decimal;
+    // each of the ten bound 40ce90 digit descriptors is exactly 12 px.
+    unsigned digits=1;
+    for(auto value=amount;value>=10;value/=10) ++digits;
+    const int right=left+int(std::int16_t(ld16(quantity+4)))-int(std::int16_t(ld16(w+4)))-int(12*digits);
+    const int bottom=top+24;
+    ui::Canvas canvas;
+    const auto rgb=[](unsigned v){return std::min(255u,(v*255u+64u)/128u);};
+    const auto color=rgb(ld8(object+16))|(rgb(ld8(object+17))<<8)|(rgb(ld8(object+18))<<16);
+    const auto *prepared=prepare_label({text.data(),n},localized?ru_role:stock_role,int(x-ox),int(y-oy),
+                                      {left,top,right,bottom},color,ld8(object+19),canvas,localized?0:cell16);
+    require(prepared,"owned native Items layout refused");
+    canvas.visual_owner={ui::VisualProducer::inventory_label,w,0};
+    require(submit(*prepared),"owned native Items submission refused");
+    static bool reported=false;
+    if(!reported) {
+        reported=true;
+        std::fprintf(stderr,"[at1-ui] native Items name drawn: source=%08x row=%u commands=%u\n",
+                     source,row,commands_per_row);
+    }
+    c.r[31].d[0]=caller;c.pc=caller;return 2;
+}
+
+int draw_menu_label(Cpu &c,std::span<const MenuLabel> main,std::span<const MenuLabel> system,
+                    std::span<const MenuLabel> items_names,std::span<const MenuCodepoint> pairs) {
+    constexpr unsigned caller=menu_draw_caller, widget_frame=2224, list_frame=48, pixel_frame=16;
+    if(c.r[31].d[0]!=caller) return 0;
+    const auto sp=c.r[29].w[0], w=c.r[21].w[0], ctx=c.r[23].w[0];
+    if(c.r[28].d[0]!=0xa7ea70 || c.r[29].d[0]!=sp || c.r[21].d[0]!=w || c.r[23].d[0]!=ctx ||
+       !span(sp,widget_frame+list_frame+pixel_frame+72) || !span(w,48)) return 0;
+    const auto widget_return=ld64(sp+2216);
+    if(widget_return==0x116480) return draw_inventory_name(c,pairs,sp,w,ctx);
+    if(widget_return!=0x1163f4) return 0;
+    const bool context_ok=!(ctx&15u) && span(ctx,104);
+    if(ld64(sp+2256)==0x2c09b8) {
+        // The field menu's party grid and the Items target grid share the same
+        // mode-0 card producer. Keep the distinct owners above the grid frame.
+        // Each frame saves its caller's r17: list -> card -> grid -> context.
+        const auto object=sp+464;
+        if(!span(sp,2528) || ld64(sp+2464)!=0x2c18f4) return 0;
+        const auto card=ld64(sp+2232), grid=ld64(sp+2408);
+        if(grid>=kRamSize || !span(std::uint32_t(grid),42900) || (grid&15) ||
+           card<grid+16 || card>=grid+16+8*5360 || (card-grid-16)%5360 ||
+           w!=card+308 || !ld8(card+13) || ld16(card+104)!=0 || ld16(w+12)!=15 ||
+           ld32(card+212)!=0x411020 || ld32(card+228)!=192 || ld32(card+232)!=94 ||
+           ld32(w+4)!=0x00090011 || ld32(w+16) || ld32(w+20) ||
+           (c.r[5].d[0]!=object || c.r[4].d[0]!=ctx)) return 0;
+        const auto grid_return=ld64(sp+2520);
+        if(grid_return==0x2bf694) {
+            // 0x2bf4ec stores its 44848-byte field owner at its own SP, using
+            // the embedded grid at +1584 and the original field draw context.
+            const auto field=sp+2528;
+            const auto count=ld16(grid+42896);
+            if(!span(field,44848) || grid!=field+1584 || ld64(sp+2496)!=field ||
+               ctx!=0xade9c0 || ld64(sp+2488)!=ctx || count>8 || card>=grid+16+count*5360)
+                return 0;
+        } else if(grid_return!=0x2c22d4 || !span(sp,2552) || ld64(sp+2544)!=0x327d34) {
+            return 0;
+        }
+        const unsigned actor=ld16(card+112),source=ld32(w+24);
+        if(actor>=items_names.size() || ld32(0x6f2028+actor*4)!=source || items_names[actor].source!=source ||
+           ld32(object)!=source || !context_ok || static_cast<std::int32_t>(ld32(ctx+100))<0) return 0;
+        const auto x=ld32(card+52), y=ld32(card+56);
+        if(x<1728*16 || x>(1728+640-192)*16 || y<1824*16 || y>(1824+448-94)*16 ||
+           ld32(object+8)!=x+17*16 || ld32(object+12)!=y+9*16 ||
+           ld8(object+4)!=16 || ld16(object+22)!=18*16 || ld16(object+24)!=18*16 ||
+           !ld8(object+19)) return 0;
+        require(ui::submitter.load() && label_font_ready(),"owned native actor label renderer is unavailable");
+        const int left=int(x/16)-1728,top=int(y/16)-1824;
+        require(menu_canvas(items_names[actor],pairs,object,w,ui::LabelRole::actor_name,
+                                       {left,top,left+192,top+94}, actor<label_edits.actor.size()
+                                           ? std::u32string_view(label_edits.actor[actor]) : std::u32string_view{}),
+                "owned native actor label draw refused");
+        c.r[31].d[0]=caller;c.pc=caller;return 2;
+    }
+    if(ld64(sp+widget_frame+32)!=0x11907c) return 0;
+    const auto outer=ld64(sp+widget_frame+list_frame);
+    const bool field=outer==0x2bedf4 && ld16(w+12)==15;
+    const bool base_system=outer==0x11e4e8 && ld16(w+12)==16 &&
+        ld64(sp+widget_frame+list_frame+pixel_frame+16)==0x11e430 &&
+        ld64(sp+widget_frame+list_frame+pixel_frame+32+16)==0x2cda90;
+    if(!field && !base_system) return 0;
+    const auto labels=field?main:system;
+    const auto object=sp+(field?464:656), source=ld32(w+24);
+    const auto label=std::find_if(labels.begin(),labels.end(),[=](const auto &v){return v.source==source;});
+    if(label==labels.end() || ld32(object)!=source ||
+       (c.r[5].d[0]!=object || c.r[4].d[0]!=ctx)) return 0;
+    if(!context_ok || static_cast<std::int32_t>(ld32(ctx+100))<0) return 0;
+    require(ui::submitter.load() && label_font_ready(),"owned native menu renderer is unavailable");
+    const auto row=std::size_t(label-labels.begin());
+    const auto edit=field ? (row<label_edits.field.size() ? std::u32string_view(label_edits.field[row])
+                                                         : std::u32string_view{}) : system_label_edit(source);
+    const int wide_dx=field && at1_crafting_pointer::field_menu_row(
+        guest_source_ram(),sp,w)
+        ? ::at1::ui_coordinates::source::left_dock_delta() : 0;
+    require(menu_canvas(*label,pairs,object,w,field?ui::LabelRole::menu_item:ui::LabelRole::setting_value,
+                                   {0,0,coordinates::width,coordinates::height},edit,wide_dx),
+            "owned native menu draw refused");
+    c.r[31].d[0]=caller;c.pc=caller;return 2;
+}
+
+} // namespace ps2::at1_ui_text

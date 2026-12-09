@@ -9,11 +9,7 @@
 #include <stdexcept>
 #include <vector>
 
-namespace ps2 {
-alignas(16) std::uint8_t g_ram[kRamSize]{};
-alignas(16) std::uint8_t g_spr[kScratchpadSize]{};
-std::uint32_t slow_ld32(std::uint32_t) { throw std::runtime_error("unexpected source read"); }
-}
+#include "../../fixtures/ee_ram_only.hpp"
 namespace {
 void check(bool value, const char *reason) { if (!value) throw std::runtime_error(reason); }
 }

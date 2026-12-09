@@ -6,15 +6,8 @@
 #include <cmath>
 #include <cstring>
 #include <vector>
-namespace ps2 {
-alignas(16) std::uint8_t g_ram[kRamSize]{},g_spr[kScratchpadSize]{};
-#define LOAD(N,T) T slow_ld##N(unsigned){std::abort();}
-LOAD(8,std::uint8_t) LOAD(16,std::uint16_t) LOAD(32,std::uint32_t) LOAD(64,std::uint64_t)
-#define STORE(N,T) void slow_st##N(unsigned,T){std::abort();}
-STORE(8,std::uint8_t) STORE(16,std::uint16_t) STORE(32,std::uint32_t) STORE(64,std::uint64_t)
-void slow_ld128(unsigned,Reg128&){std::abort();}
-void slow_st128(unsigned,const Reg128&){std::abort();}
-}
+#define AT1_FIXTURE_ABORT_MMIO
+#include "../../fixtures/ee_ram_only.hpp"
 using namespace ps2;
 namespace {
 constexpr unsigned display=0x200000,actor=0x200100,part=0x200300,stack=0x300000;

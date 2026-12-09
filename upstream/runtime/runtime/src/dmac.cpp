@@ -503,76 +503,64 @@ void enable_write(std::uint32_t v) {
 
 bool owns(std::uint32_t a) { return (a >= 0x10008000u && a < 0x1000E000u) || (a >= 0x1000E000u && a < 0x1000E070u); }
 
-std::uint32_t read(std::uint32_t a) {
+namespace {
+
+template <bool Write>
+std::uint32_t register_access(std::uint32_t a, std::uint32_t v = 0) {
+    const auto value = [&](std::uint32_t &reg, std::uint32_t mask = ~0u) {
+        if constexpr (Write) reg = v & mask;
+        return reg;
+    };
     switch (a) {
-    case 0x1000E000u: return g_ctrl;
-    case 0x1000E020u: return g_pcr;
-    case 0x1000E030u: return g_sqwc;
-    case 0x1000E040u: return g_rbsr;
-    case 0x1000E050u: return g_rbor;
-    case 0x1000E060u: return g_stadr;
+    case 0x1000E000u: return value(g_ctrl);
+    case 0x1000E020u: return value(g_pcr);
+    case 0x1000E030u: return value(g_sqwc);
+    case 0x1000E040u: return value(g_rbsr);
+    case 0x1000E050u: return value(g_rbor);
+    case 0x1000E060u: return value(g_stadr);
     default: break;
     }
     for (int ch = 0; ch < 10; ++ch) {
         if (a < kBase[ch] || a >= kBase[ch] + 0x100u) continue;
-        const Channel &c = g_ch[ch];
-        static const bool trace = std::getenv("PS2_TRACE_DMA") != nullptr;
-        if (trace && ch == 4)
-            std::fprintf(stderr, "[dma] ch4 read 0x%02X chcr 0x%08X madr 0x%08X qwc %u tadr 0x%08X\n", a - kBase[ch], c.chcr, c.madr, c.qwc, c.tadr);
+        Channel &c = g_ch[ch];
+        if constexpr (!Write) {
+            static const bool trace = std::getenv("PS2_TRACE_DMA") != nullptr;
+            if (trace && ch == 4)
+                std::fprintf(stderr, "[dma] ch4 read 0x%02X chcr 0x%08X madr 0x%08X qwc %u tadr 0x%08X\n", a - kBase[ch], c.chcr, c.madr, c.qwc, c.tadr);
+        }
         switch (a - kBase[ch]) {
-        case 0x00: return c.chcr;
-        case 0x10: return c.madr;
-        case 0x20: return c.qwc;
-        case 0x30: return c.tadr;
-        case 0x40: return c.asr[0];
-        case 0x50: return c.asr[1];
-        case 0x80: return c.sadr;
+        case 0x00:
+            if constexpr (Write) {
+                const bool was = c.chcr & 0x100u;
+                c.chcr = v;
+                if (!(v & 0x100u)) {
+                    c.paused = false;
+                    g_start_pending &= ~(1u << ch);
+                    if (ch == 1) g_mfifo_waiting = false;
+                }
+                if (!was && (v & 0x100u)) {
+                    if (g_enable & kHold) g_start_pending |= 1u << ch;
+                    else start(ch);
+                }
+            }
+            return c.chcr;
+        // Scratchpad DMA channels have no SPR bit in MADR.
+        case 0x10: return value(c.madr, ch == 8 || ch == 9 ? 0x7FFFFFFFu : ~0u);
+        case 0x20: return value(c.qwc, 0xFFFFu);
+        case 0x30: return value(c.tadr);
+        case 0x40: return value(c.asr[0]);
+        case 0x50: return value(c.asr[1]);
+        case 0x80: return value(c.sadr, kScratchpadSize - 16);
         default: return 0;
         }
     }
     return 0;
 }
 
-void write(std::uint32_t a, std::uint32_t v) {
-    switch (a) {
-    case 0x1000E000u: g_ctrl = v; return;
-    case 0x1000E020u: g_pcr = v; return;
-    case 0x1000E030u: g_sqwc = v; return;
-    case 0x1000E040u: g_rbsr = v; return;
-    case 0x1000E050u: g_rbor = v; return;
-    case 0x1000E060u: g_stadr = v; return;
-    default: break;
-    }
-    for (int ch = 0; ch < 10; ++ch) {
-        if (a < kBase[ch] || a >= kBase[ch] + 0x100u) continue;
-        Channel &c = g_ch[ch];
-        switch (a - kBase[ch]) {
-        case 0x00: {
-            const bool was = c.chcr & 0x100u;
-            c.chcr = v;
-            if (!(v & 0x100u)) {
-                c.paused = false;
-                g_start_pending &= ~(1u << ch);
-                if (ch == 1) g_mfifo_waiting = false;
-            }
-            if (!was && (v & 0x100u)) {
-                if (g_enable & kHold) g_start_pending |= 1u << ch;
-                else start(ch);
-            }
-            break;
-        }
-        // The scratchpad channels have no SPR bit in MADR: it does not read back and the transfer uses main memory.
-        case 0x10: c.madr = ch == 8 || ch == 9 ? v & 0x7FFFFFFFu : v; break;
-        case 0x20: c.qwc = v & 0xFFFFu; break;
-        case 0x30: c.tadr = v; break;
-        case 0x40: c.asr[0] = v; break;
-        case 0x50: c.asr[1] = v; break;
-        case 0x80: c.sadr = v & (kScratchpadSize - 16); break;
-        default: break;
-        }
-        return;
-    }
 }
+
+std::uint32_t read(std::uint32_t a) { return register_access<false>(a); }
+void write(std::uint32_t a, std::uint32_t v) { register_access<true>(a, v); }
 
 }
 

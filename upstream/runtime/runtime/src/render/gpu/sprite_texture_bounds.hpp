@@ -193,24 +193,4 @@ inline bool point_cells(const std::uint32_t *s, const std::uint32_t *r,
     return true;
 }
 
-// The rectangle is supplied by the producer, not inferred from naked UV+
-// texture identity. Match all three vertices before restricting U taps.
-template<class Cell,class Vertex>
-inline bool atlas_cell_u(const std::uint32_t *s, const Cell &cell, const Vertex *v,
-                         std::array<std::uint32_t,2> &result) noexcept {
-    const unsigned left=cell.left, top=cell.top, right=cell.right, bottom=cell.bottom;
-    std::uint32_t bounds{};
-    if(!atlas_u_bounds(s,{left,top,right,bottom},bounds))return false;
-    unsigned seen=0;
-    for (unsigned i=0;i<3;++i) {
-        if ((v[i].u != left*16 && v[i].u != (right+1)*16) ||
-            (v[i].v != top*16 && v[i].v != (bottom+1)*16)) return false;
-        const unsigned bit=1u<<((v[i].u != left*16) | ((v[i].v != top*16)<<1));
-        if (seen&bit) return false;
-        seen|=bit;
-    }
-    result={(s[7]&~(3u<<24))|(2u<<24),bounds};
-    return true;
-}
-
 } // namespace native_sprite_sampling

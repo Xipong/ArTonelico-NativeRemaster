@@ -1,6 +1,7 @@
 #pragma once
 // Opt-in RGB edits to exactly three SLPS-25604 Save/Load backgrounds, before
 // the original 134304 macroblock pack/strip setup. No new draw or motion path.
+#include "ps2/crc32.hpp"
 #include "ps2/memory.hpp"
 #include "ps2/os.hpp"
 #include <algorithm>
@@ -23,15 +24,10 @@ struct Package { std::array<std::vector<Pixel>,3> phases; bool valid{}; };
 inline constexpr std::uint32_t u16(const std::uint8_t *b) { return b[0]|(std::uint32_t{b[1]}<<8); }
 inline constexpr std::uint32_t u32(const std::uint8_t *b) { return u16(b)|(u16(b+2)<<16); }
 inline constexpr std::uint64_t u64(const std::uint8_t *b) { return u32(b)|(std::uint64_t{u32(b+4)}<<32); }
-inline std::uint32_t crc(std::span<const std::uint8_t> data) {
-    std::uint32_t r=0xffffffffu;
-    for (auto b:data) { r^=b; for (int k=0;k<8;++k) r=(r>>1)^(0xedb88320u & (0u-(r&1))); }
-    return r^0xffffffffu;
-}
 inline Package parse(std::span<const std::uint8_t> data) {
     if (data.size()<84 || data.size()>max_package ||
         std::memcmp(data.data(),"AT1SAVB1",8)!=0 ||
-        u32(data.data()+data.size()-4)!=crc(data.first(data.size()-4))) return {};
+        u32(data.data()+data.size()-4)!=ps2::crc32(data.first(data.size()-4))) return {};
     const auto *p=data.data()+8, *end=data.data()+data.size()-4;
     if (u16(p)!=width || u16(p+2)!=height || u16(p+4)!=x0 || u16(p+6)!=y0 ||
         u16(p+8)!=x1 || u16(p+10)!=y1) return {};

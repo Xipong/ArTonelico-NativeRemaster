@@ -1,23 +1,19 @@
 #!/usr/bin/env python3
-"""Execute VU0 macro programs through current and scalar translator modes.
+"""Execute VU0 macro programs against recorded scalar results.
 
 Register results, flag reads, interlocks, memory boundary observations, yields
-and completed CPU state must agree. Program syntax and helper selection are
+and completed CPU state from 128 trials enter each reference digest. Program syntax and helper selection are
 free to change as long as those results are preserved.
 """
 from pathlib import Path
 import argparse
-import os
-import struct
-import subprocess
 import tempfile
 
 root = Path(__file__).resolve().parents[1]
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--recompiler', type=Path, default=root / 'build/tools/eerecomp')
 args = parser.parse_args()
-from ee_generated_fixture import execute
-BASE = 0x100000
+from ee_generated_fixture import execute, translate
 
 # --- instruction words
 NOP = 0
@@ -39,47 +35,32 @@ VMULAX, VMADDAY, VMADDAZ = special2(0x18), special2(0x09), special2(0x0A)
 VMOVE = special2(0x30)
 STATUS = 16                                   # the control register with the status flags
 
-def elf(words):
-    data = bytearray(0x100 + 4 * len(words))
-    data[:7] = b'\x7fELF\x01\x01\x01'
-    struct.pack_into('<HHIIIIIHHHHHH', data, 16, 2, 8, 1, BASE, 52, 0, 0, 52, 32, 1, 40, 0, 0)
-    struct.pack_into('<8I', data, 52, 1, 0x100, BASE, 0, 4 * len(words), 4 * len(words), 5, 4)
-    struct.pack_into(f'<{len(words)}I', data, 0x100, *words)
-    return bytes(data)
-
-def translate(work, name, words, env=None):
-    (work / f'{name}.elf').write_bytes(elf(words))
-    out = work / f'{name}-out'
-    result = subprocess.run([str(args.recompiler.resolve()), str(work / f'{name}.elf'), '--out', str(out)], capture_output=True, text=True,
-                            env={**os.environ, **(env or {})})
-    assert result.returncode == 0, result.stderr
-    return out, '\n'.join(unit.read_text() for unit in sorted(out.glob('*unit*.cpp')))
-
 END = [JR_RA, NOP]
-# Synthetic programs place potential flag observers at every important boundary.
+# The one-lane translator supplied each digest over all 128 trials. The
+# instruction-level scalar comparisons and invalid-flag controls live in vu0_inline.cpp.
 cases = [
-    ('next sets them again', [VADD, VSUB, cfc2(T0, STATUS)] + END, [('add', '0'), ('sub', '1')]),
-    ('register work in between', [VADD, VMOVE, addiu(A0), qmfc2(T0, 1), cfc2(T0, 3), VMULAX] + END, [('add', '0'), ('mulabc', '1')]),
+    ('next sets them again', [VADD, VSUB, cfc2(T0, STATUS)] + END, '0dbff8c868b1d9a5'),
+    ('register work in between', [VADD, VMOVE, addiu(A0), qmfc2(T0, 1), cfc2(T0, 3), VMULAX] + END, 'bd492e5498432a60'),
     ('a matrix times a vector', [VMULAX, VMADDAY, VMADDAZ, VMADDW, sqc2(3, A0)] + END,
-     [('mulabc', '0'), ('maddabc', '0'), ('maddabc', '0'), ('maddbc', '1')]),
-    ('cfc2 of the status register', [VADD, cfc2(T0, STATUS), VSUB] + END, [('add', '1'), ('sub', '1')]),
-    ('a load', [VADD, lw(T0, A0), VSUB] + END, [('add', '1'), ('sub', '1')]),
-    ('a store', [VADD, sw(T0, A0), VSUB] + END, [('add', '1'), ('sub', '1')]),
-    ('a vector program is called', [VADD, VCALLMS, VSUB] + END, [('add', '1'), ('sub', '1')]),
-    ('qmfc2 with the interlock bit', [VADD, qmfc2(T0, 1, 1), VSUB] + END, [('add', '1'), ('sub', '1')]),
-    ('the end of the function', [VADD, JR_RA, NOP], [('add', '1')]),
+     'a61a0254d4c924be'),
+    ('cfc2 of the status register', [VADD, cfc2(T0, STATUS), VSUB] + END, '0bf72bc467556ae1'),
+    ('a load', [VADD, lw(T0, A0), VSUB] + END, 'b98bb868568c60d6'),
+    ('a store', [VADD, sw(T0, A0), VSUB] + END, '49e2b5c1bbd96108'),
+    ('a vector program is called', [VADD, VCALLMS, VSUB] + END, 'b983e744e7a14bc6'),
+    ('qmfc2 with the interlock bit', [VADD, qmfc2(T0, 1, 1), VSUB] + END, 'd598c81bb65aaa0c'),
+    ('the end of the function', [VADD, JR_RA, NOP], 'df84a4f47ca1a403'),
     # the branch goes to the vsub, so the code can be entered there: the vadd in front of the label keeps its flags
-    ('a label', [beq(T0, 0, 2), NOP, VADD, VSUB] + END, [('add', '1'), ('sub', '1')]),
+    ('a label', [beq(T0, 0, 2), NOP, VADD, VSUB] + END, 'cdb58a18a901cf65'),
 ]
 
-cases.append(('branch and its delay slot', [VADD, beq(T0, 0, 2), VSUB, VMUL, NOP] + END, None))
+cases.append(('branch and its delay slot', [VADD, beq(T0, 0, 2), VSUB, VMUL, NOP] + END, 'd02308f51d638ad4'))
 # Exercise all macro opcodes both with explicit flag readers and in straight
 # line sequences where intermediate flags are not otherwise observed.
 every = [special1(f) for f in range(0x30)] + [special2(i) for i in range(0x32) if i != 0x2B]
 words = []
 for word in every:
     words += [word, cfc2(T0, STATUS)]
-cases.append(('all macro instructions', words + every + END, None))
+cases.append(('all macro instructions', words + every + END, '197733831501f939'))
 
 HARNESS = r'''
 namespace ps2 {
@@ -111,10 +92,8 @@ int main() {
 
 with tempfile.TemporaryDirectory(prefix='ps2-vu0-flags-test-') as temp:
     work = Path(temp)
-    for number, (name, words, _) in enumerate(cases):
-        native, _ = translate(work, f'case{number}', words)
-        scalar, _ = translate(work, f'scalar{number}', words, env={'PS2_VU0_HELPERS': 'old'})
-        got = execute(native, HARNESS, f'case{number}-run')
-        expected = execute(scalar, HARNESS, f'scalar{number}-run')
+    for number, (name, words, expected) in enumerate(cases):
+        native = translate(args.recompiler, work, f'case{number}', words)
+        got = execute(native, HARNESS, f'case{number}-run').strip()
         assert got == expected, f'{name}: observable vector/flag state differs: {got} != {expected}'
-        print(f'PASS {name}: 128 vector/flag/branch inputs agree with scalar execution')
+        print(f'PASS {name}: 128 vector/flag/branch inputs match the scalar reference')

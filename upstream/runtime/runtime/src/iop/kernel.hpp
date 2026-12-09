@@ -2,11 +2,13 @@
 
 #include "iop.hpp"
 
+#include <array>
 #include <cstdint>
 #include <functional>
 #include <map>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace ps2::state {
@@ -21,8 +23,8 @@ void libs_state(ps2::state::Stream &s);
 void cdvd_state(ps2::state::Stream &s);
 void cdvdfsv_state(ps2::state::Stream &s);
 
-enum Status { kRun = 1, kReady = 2, kWait = 4, kSuspend = 8, kWaitSuspend = 12, kDormant = 16 };
-enum WaitKind { kWaitNone, kWaitSleep, kWaitDelay, kWaitSema, kWaitEvent, kWaitMbx, kWaitFpl, kWaitVblank, kWaitRpc, kWaitHle, kWaitVpl };
+enum Status { kRun = 1, kReady = 2, kWait = 4, kDormant = 16 };
+enum WaitKind { kWaitNone, kWaitSleep, kWaitDelay, kWaitSema, kWaitEvent, kWaitVblank = 7, kWaitRpc, kWaitHle };
 
 struct Thread {
     int id{};
@@ -38,7 +40,6 @@ struct Thread {
     std::uint32_t rpc_queue{};
     std::uint32_t rpc_server{};
     std::uint32_t event_bits{}, event_mode{}, event_result{};
-    std::uint32_t message_out{};
     bool suspended{};
     std::function<void()> on_exit;
 };
@@ -65,8 +66,7 @@ enum JobKind : std::uint32_t {
     kJobNone,
     kJobHardTimer,
     kJobAlarm,
-    kJobDeleteThread,
-    kJobDelayWake,
+    kJobDelayWake = 4,
     kJobSpuTick,
     kJobDmaDone,
     kJobCdRead,
@@ -91,13 +91,15 @@ void stage_disc_read(const Job &job);
 void stage_disc_read(const Job &job, disc::NativeRead source);
 void discard_disc_read(const Job &job);
 std::unique_ptr<std::uint8_t[]> await_disc_read(const Job &job);
+std::uint32_t iop_disc_sector_count(const char *what, std::uint32_t dst, std::uint32_t count);
+void complete_iop_disc_read(const Job &job);
+std::array<std::uint8_t, 8> disc_clock();
 void set_disc_error(std::uint32_t error);
 std::uint32_t disc_error();
 
 Thread *current();
 Thread *thread(int id);
 std::vector<int> thread_ids();      // every thread id, ascending
-std::uint64_t switch_count();      // how often the scheduler changed the running thread
 int create_thread(std::uint32_t entry, std::uint32_t stack_size, int priority, std::uint32_t gp, std::uint32_t attr, std::uint32_t option);
 void start_thread(int id, std::uint32_t a0, std::uint32_t a1 = 0);
 bool delete_thread(int id);
@@ -117,8 +119,6 @@ std::uint32_t hle_stub(const HleFunction &function);
 
 
 void register_library(const std::string &name, std::uint32_t table);
-void register_hle_library(const std::string &name, std::uint32_t version);
-bool library_exists(const std::string &name);
 std::uint32_t guest_export(const std::string &name, unsigned ordinal);
 
 struct Module {
@@ -127,8 +127,6 @@ struct Module {
     std::uint32_t base, size, entry, gp;
 };
 const std::map<int, Module> &modules();
-using HleModuleStart = std::function<void()>;
-void register_hle_module(const std::string &name, HleModuleStart start);
 
 void register_interrupt(unsigned line, std::uint32_t handler, std::uint32_t arg, std::uint32_t mode);
 void release_interrupt(unsigned line);
@@ -146,6 +144,18 @@ void install_io();
 void install_io_stubs();  // after every other install_*: see io.cpp
 
 void trace_hle(const char *library, const char *function, const Cpu &c);
+
+inline std::uint32_t arg(const Cpu &c, unsigned index) {
+    return index < 4 ? c.r[4 + index] : read32(c.r[29] + 4 * index);
+}
+
+inline void def(const char *library, std::uint32_t ordinal, const char *name, HleFunction function) {
+    register_hle(library, ordinal, [library, name, function = std::move(function)](Cpu &c) {
+        trace_hle(library, name, c);
+        function(c);
+    });
+}
+
 extern bool g_trace_hle;
 extern bool g_trace_modules;
 

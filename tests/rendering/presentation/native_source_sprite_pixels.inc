@@ -13,7 +13,7 @@ static void physical_world_operands() {
     target.w=64;target.h=48;target.logical_w=64;target.logical_h=48;
     OwnedScene::WorldPose pose;
     const auto operand=[&](const OwnedScene::World &world,std::int64_t time) {
-        return physical_world_operand(pose,world,target,time,[](const auto &,const auto &,const auto &){return false;});
+        return physical_world_operand(pose,world,target,time,[](const auto &,const auto &){return false;});
     };
     const OwnedScene::World first(node);
     const auto original=operand(first,1);
@@ -122,11 +122,11 @@ static void hse_chart_events() {
         const auto &next=i ? new_body : new_head;
         for(auto time:{100,150,199,200,201}) {
             const auto &selected=world.resource_at(time);
-            const auto &sample=OwnedScene::sample_world(pose,world,selected,time).object;
+            const auto sample=OwnedScene::sample_world(pose,world,selected,time);
             const auto &expected=(time<200 ? old : next)->source.object;
             need(&selected==(time<200 ? old : next).get() &&
-                 sample.model==expected.model && sample.uv_transform==expected.uv_transform &&
-                 sample.actor_opacity==expected.actor_opacity,
+                 sample.pose.model==expected.model && sample.pose.uv_transform==expected.uv_transform &&
+                 sample.author.actor_opacity==expected.actor_opacity,
                  "HSE source seal must select one compatible local chart, including atlas coordinates and opacity");
         }
     }
@@ -148,10 +148,10 @@ static void hse_chart_events() {
          "rapid omission and reappearance must preserve both visibility intervals");
     for(auto time:{250,400}) {
         const auto &selected=reappeared.resource_at(time);
-        const auto &sample=OwnedScene::sample_world(pose,reappeared,selected,time).object;
+        const auto sample=OwnedScene::sample_world(pose,reappeared,selected,time);
         const auto &expected=(time==250 ? new_extra : returned)->source.object;
-        need(sample.model==expected.model && sample.uv_transform==expected.uv_transform &&
-             sample.actor_opacity==expected.actor_opacity,"reappeared part must use the chart of its visible interval");
+        need(sample.pose.model==expected.model && sample.pose.uv_transform==expected.uv_transform &&
+             sample.author.actor_opacity==expected.actor_opacity,"reappeared part must use the chart of its visible interval");
     }
 
     LV.visual_roster.clear();LV.canvas_roster.clear();LV.visual_roster_chart={};LV.visual_roster_revision=0;
@@ -279,15 +279,7 @@ static void retained_sprite_damage_pixels() {
     const auto target=visual::VisualTarget::retain({layout,width,height},1,planes->color,planes->depth,0xffffffu);
     const auto read_planes=[&](At1VkEncoder enc,At1VkTexture color,At1VkTexture exact,At1VkTexture depth) {
         const auto buffer=gpu::make_buffer(3*width*height*4,At1VkBufferUsage_CopyDst|At1VkBufferUsage_CopySrc);
-        const std::array images{color,exact,depth};
-        for (unsigned i=0;i<images.size();++i) {
-            auto src=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;src.texture=images[i];
-            if (i==2) src.aspect=At1VkTextureAspect_DepthOnly;
-            auto dst=AT1_VK_TEXEL_COPY_BUFFER_INFO_INIT;
-            dst.buffer=buffer;dst.layout={i*width*height*4,width*4,height};
-            const At1VkExtent3D extent{width,height,1};
-            at1VkEncoderCopyTextureToBuffer(enc,&src,&dst,&extent);
-        }
+        copy_planes(enc,buffer,std::array{color,exact,depth},width,height,2);
         return buffer;
     };
     const auto paint=[&](const OwnedScene &scene,const OwnedScene *previous,bool ordered=true,std::int64_t time=1) {
@@ -303,7 +295,7 @@ static void retained_sprite_damage_pixels() {
                 "opaque, masked and blended sprites share the attachment clear and one ordered color pass");
             Look over;
             over.native_compose=over.ct24_sprite=over.blend=true;over.mask=7;
-            need(hw::g_gpu.pipelines.contains(hw::pipe_key(over,false,false,true)),
+            need(hw::g_gpu.pipelines.contains(hw::pipe_key(over,false,true)),
                  "retained sprite stack selects the ordered attachment pipeline");
         }
         const auto buffer=read_planes(enc,target->color(),LV.replay_scratch.planes->depth_owner->integer,target->depth());
@@ -407,13 +399,8 @@ static void retained_sprite_damage_pixels() {
         const auto painted=publication();
         need(painted && painted->source_pixels_current,"an observed Screen presents its immutable source pixels");
         const auto buffer=gpu::make_buffer(width*height*4,At1VkBufferUsage_CopyDst|At1VkBufferUsage_CopySrc);
-        auto src=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;src.texture=painted->target->color();
-        auto dst=AT1_VK_TEXEL_COPY_BUFFER_INFO_INIT;dst.buffer=buffer;dst.layout={0,width*4,height};
-        const At1VkExtent3D extent{width,height,1};
-        at1VkEncoderCopyTextureToBuffer(enc,&src,&dst,&extent);
-        const auto command=at1VkEncoderFinish(enc);
-        need(command && at1VkSubmit(g_device,1,&command),"submit observed Screen source");
-        at1VkCommandBufferRelease(command);at1VkEncoderRelease(enc);hw::scene_submitted();
+        copy_to_buffer(enc,painted->target->color(),buffer,{width,height,1},{0,width*4,height});
+        submit_replay(enc,"submit observed Screen source");hw::scene_submitted();
         std::array<unsigned,width*height> physical;
         need(read_replay_buffer(buffer,sizeof physical,physical.data()) &&
              std::equal(physical.begin(),physical.end(),reference.begin()),
@@ -421,17 +408,13 @@ static void retained_sprite_damage_pixels() {
         at1VkBufferRelease(buffer);
 
         need(gpu::prepare_surface_resources(),"prepare the production source sampling descriptor layout");
-        auto saved_texture=std::move(gpu::g_scene_texture);
-        auto saved_output=std::move(gpu::visual::output);
-        const auto saved_time=gpu::visual::fixed_scene_time;
+        gpu::VisualSceneOutput output(g_device,2);
         const auto check_present_route=[&](const VisualPublication &source,bool direct,bool same_bank=true) {
             const auto generation=source.target->generation()+!same_bank;
-            gpu::g_scene_texture.texture={source.target->color(),source.target,generation,width,height};
-            gpu::visual::publish(source);
+            output.publish({source.target->color(),source.target,generation},source,gpu::make_blit_group);
             const auto candidate=!direct && same_bank ? source.source_recording : nullptr;
             const bool bound=same_bank && (direct || candidate);
-            need(bool(gpu::g_scene_texture.texture.owner)==bound && bool(gpu::g_scene_texture.group)==bound &&
-                 gpu::g_scene_texture.source_recording==candidate,
+            need(output.has_source()==bound && output.needs_sample()==bool(source.scene && (!bound || candidate)),
                  "present binds only matching source pixels and retains timed source paint as a reuse candidate");
         };
         check_present_route(*painted,true);
@@ -450,19 +433,15 @@ static void retained_sprite_damage_pixels() {
              seeded_picture->source_recording,
              "a real source read painted the continuous tape with a frozen seed");
         check_present_route(*seeded_picture,false);
-        const auto &receipt=gpu::g_scene_texture.source_recording;
-        const auto &sampled=*gpu::visual::output->scene();
-        const auto first=sampled.reuse_recording(sampled,*receipt,1);
-        const auto second=sampled.reuse_recording(sampled,*receipt,2);
-        need(first && second && first->content==second->content,
+        const auto reservation=output.reserve({7,at1VkDeviceGetCompletedSubmissionIndex(g_device)},gpu::make_blit_group);
+        need(bool(reservation),"reserve a destination if the source proof does not match the sampled time");
+        const auto first=output.sample(*reservation,{7,0},1,true,seeded_encoder,1);
+        const auto second=output.sample(*reservation,{7,0},2,true,seeded_encoder,2);
+        need(first.source_pixels && first.reused && second.source_pixels && second.reused &&
+             first.sample.content==second.sample.content,
              "the verified seed and frozen Screen operands produce the same pixels at both sample times");
         check_present_route(*seeded_picture,false,false);
-        const auto seeded_commands=at1VkEncoderFinish(seeded_encoder);
-        need(seeded_commands && at1VkSubmit(g_device,1,&seeded_commands),"submit the seeded source read");
-        at1VkCommandBufferRelease(seeded_commands);at1VkEncoderRelease(seeded_encoder);hw::scene_submitted();
-        gpu::g_scene_texture=std::move(saved_texture);
-        gpu::visual::output=std::move(saved_output);
-        gpu::visual::fixed_scene_time=saved_time;
+        submit_replay(seeded_encoder,"submit the seeded source read");hw::scene_submitted();
     }
     {
         auto first=make_scene(8);
@@ -685,9 +664,7 @@ static void retained_sprite_damage_pixels() {
              timed->reuse_recording(*timed,*receipt,3) && !timed->reuse_recording(*timed,*receipt,2),
              "source color reuse follows Canvas visibility at the requested sample");
         const auto buffer=read_planes(enc,bank->color,bank->depth_owner->integer,bank->depth);
-        const auto commands=at1VkEncoderFinish(enc);
-        need(commands && at1VkSubmit(g_device,1,&commands),"submit ordered physical scene transfer");
-        at1VkCommandBufferRelease(commands);at1VkEncoderRelease(enc);
+        submit_replay(enc,"submit ordered physical scene transfer");
         std::array<unsigned,3*width*height> actual;
         need(read_replay_buffer(buffer,sizeof actual,actual.data()) && actual==expected,
              "the source reader receives the submitted RGBA, R32 and D32 samples");
@@ -710,9 +687,7 @@ static void retained_sprite_damage_pixels() {
              timed->reuse_recording(*next_source,*new_receipt,2) && !timed->reuse_recording(*next_source,*new_receipt,3),
              "the independently painted physical sample presents only its actual operands");
         const auto changed_pixels=read_planes(changed,bank->color,bank->depth_owner->integer,bank->depth);
-        const auto updated=at1VkEncoderFinish(changed);
-        need(updated && at1VkSubmit(g_device,1,&updated),"submit the changed physical operands");
-        at1VkCommandBufferRelease(updated);at1VkEncoderRelease(changed);hw::scene_submitted();
+        submit_replay(changed,"submit the changed physical operands");hw::scene_submitted();
         need(read_replay_buffer(changed_pixels,sizeof actual,actual.data()) && actual==paint(*timed,nullptr,false,2),
              "the changed physical bank matches all color and depth samples of its live equivalent");
         at1VkBufferRelease(changed_pixels);
@@ -935,15 +910,10 @@ void native_source_sprite_pixels() {
                 const auto buffer=gpu::make_buffer(512,At1VkBufferUsage_CopyDst|At1VkBufferUsage_CopySrc);
                 hw::scene_export_depth(encoder,bank);
                 for(unsigned plane=0;plane<2;++plane) {
-                    auto src=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;
-                    src.texture=plane ? surface.depth : surface.integer;src.origin={8,8,0};
-                    if(plane)src.aspect=At1VkTextureAspect_DepthOnly;
-                    auto dst=AT1_VK_TEXEL_COPY_BUFFER_INFO_INIT;dst.buffer=buffer;dst.layout={plane*256u,256,1};
-                    const At1VkExtent3D one{1,1,1};at1VkEncoderCopyTextureToBuffer(encoder,&src,&dst,&one);
+                    copy_to_buffer(encoder,plane ? surface.depth : surface.integer,buffer,{1,1,1},{plane*256u,256,1},
+                        plane ? At1VkTextureAspect_DepthOnly : At1VkTextureAspect_Undefined,{8,8,0});
                 }
-                const auto command=at1VkEncoderFinish(encoder);
-                need(command && at1VkSubmit(g_device,1,&command),"submit flat sprite depth read");
-                at1VkCommandBufferRelease(command);at1VkEncoderRelease(encoder);
+                submit_replay(encoder,"submit flat sprite depth read");
                 std::array<unsigned,65> words{};
                 need(read_replay_buffer(buffer,sizeof words,words.data()) && words.front()==0x497au &&
                      words.back()==std::bit_cast<unsigned>(float(0x497a)/16777216.f),

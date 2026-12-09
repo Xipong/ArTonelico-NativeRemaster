@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <fstream>
 #include <set>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -18,36 +19,19 @@ namespace {
 // Keep the main executable's dense slot directory separate from mutable
 // overlay lookup. A slot owns its hot metadata instead of pointing to a row.
 std::vector<UnitInfo> g_index;
-std::size_t g_slot_count = 0;
 std::uint32_t g_origin = 0;
 unsigned g_unit_shift = 0;
-std::uint32_t g_unit_divisor = 0; // only for non-power-of-two inventories
 std::set<std::uint32_t> g_misses;
 std::set<std::string> g_module_misses;
 
-constexpr std::uint32_t kModuleMagic = 0x32524E53u;
-// The "xff2" objects of Shadow of the Colossus: same search, the size sits at 0x14
-constexpr std::uint32_t kXffMagic = 0x32666678u;
-
-struct Instance {
-    std::uint32_t base;
-    const ModuleInfo *module;
-};
-
-// The complete module inventory is registered by the offline AOT build.
-// It remains stable while instances refer to its entries.
+// The inventory is replaced as a unit. Matching windows point into it until
+// the next registration or instruction cache invalidation.
 std::vector<ModuleInfo> g_modules;
-std::uint32_t g_module_span = 0;
-std::vector<Instance> g_instances;
+std::vector<const ModuleInfo *> g_instances;
 
-bool loaded_at(const ModuleInfo &m, std::uint32_t base) {
-    if (m.fixed_base) {
-        if (base != m.fixed_base) return false;
-    } else if (ld32(base + (ld32(base) == kXffMagic ? 0x14u : 0x2Cu)) != m.size) {
-        return false;
-    }
+bool loaded(const ModuleInfo &m) {
     for (std::uint32_t k = 0; k < m.check_count; ++k)
-        if (ld32(base + m.checks[2 * k]) != m.checks[2 * k + 1]) return false;
+        if (ld32(m.fixed_base + m.checks[2 * k]) != m.checks[2 * k + 1]) return false;
     return true;
 }
 
@@ -56,17 +40,12 @@ bool loaded_at(const ModuleInfo &m, std::uint32_t base) {
 // cheap while even a one word change of the image is caught in time.
 std::uint32_t g_spot_cursor = 0;
 
-const Instance *in_place(const Instance &i) {
+bool in_place(const ModuleInfo &m) {
     static const bool full = std::getenv("PS2_WINDOW_FULL") != nullptr;
-    if (full || !i.module->fixed_base) return loaded_at(*i.module, i.base) ? &i : nullptr;
-    if (!i.module->check_count) return &i;
-    const std::uint32_t c = g_spot_cursor++ % i.module->check_count;
-    return ld32(i.base + i.module->checks[2 * c]) == i.module->checks[2 * c + 1] ? &i : nullptr;
-}
-
-Instance *add_instance(std::uint32_t base, const ModuleInfo *m) {
-    g_instances.push_back({base, m});
-    return &g_instances.back();
+    if (full) return loaded(m);
+    if (!m.check_count) return true;
+    const std::uint32_t c = g_spot_cursor++ % m.check_count;
+    return ld32(m.fixed_base + m.checks[2 * c]) == m.checks[2 * c + 1];
 }
 
 const UnitInfo *module_unit(const ModuleInfo &m, std::uint32_t offset) {
@@ -76,76 +55,60 @@ const UnitInfo *module_unit(const ModuleInfo &m, std::uint32_t offset) {
 }
 
 // The translated code of a module at pc: its unit and the entry number there, zero when the module does not have that entry.
-std::uint16_t module_entry(const Instance &i, std::uint32_t pc, const UnitInfo *&unit) {
-    unit = module_unit(*i.module, pc - i.base);
-    const std::uint16_t entry = unit ? unit->entries[(pc - i.base - unit->base) >> 2] : 0;
-    return entry;
+std::uint16_t module_entry(const ModuleInfo &m, std::uint32_t pc, const UnitInfo *&unit) {
+    unit = module_unit(m, pc - m.fixed_base);
+    return unit ? unit->entries[(pc - m.fixed_base - unit->base) >> 2] : 0;
 }
 
 // Find the first authenticated precompiled module covering this call.
 // Different captured contents of one code window share its fixed address.
-const Instance *instance_for(std::uint32_t pc, bool needs_entry = false) {
+const ModuleInfo *instance_for(std::uint32_t pc, bool needs_entry = false) {
     const UnitInfo *unit = nullptr;
-    bool serving = false;  // a module in place covers pc, but has no code for it
-    for (std::size_t k = 0; k < g_instances.size(); ++k) {
-        const Instance &i = g_instances[k];
-        if (pc - i.base >= i.module->size) continue;
-        if (!in_place(i)) {
-            g_instances.erase(g_instances.begin() + static_cast<std::ptrdiff_t>(k));
-            --k;
-            continue;
+    for (auto it = g_instances.begin(); it != g_instances.end();) {
+        const auto *module = *it;
+        if (pc - module->fixed_base < module->size) {
+            if (!in_place(*module)) {
+                it = g_instances.erase(it);
+                continue;
+            }
+            if (!needs_entry || module_entry(*module, pc, unit)) return module;
         }
-        if (!needs_entry || module_entry(i, pc, unit)) return &i;
-        serving = true;
+        ++it;
     }
-    if (g_modules.empty() || pc >= kRamSize) return nullptr;
-    for (const ModuleInfo &m : g_modules) {
-        if (m.fixed_base && pc - m.fixed_base < m.size && loaded_at(m, m.fixed_base)) {
-            if (std::any_of(g_instances.begin(), g_instances.end(), [&](const Instance &i) { return i.module == &m; })) continue;
-            const Instance *added = add_instance(m.fixed_base, &m);
-            if (!needs_entry || module_entry(*added, pc, unit)) return added;
-            serving = true;
-        }
-    }
-    if (serving) return nullptr;
-    for (std::uint32_t at = pc & ~15u; pc - at < g_module_span; at -= 16) {
-        if (const std::uint32_t magic = ld32(at); magic == kModuleMagic || magic == kXffMagic) {
-            for (const ModuleInfo &m : g_modules)
-                if (pc - at < m.size && loaded_at(m, at)) {
-                    return add_instance(at, &m);
-                }
-            // A stray "xff2" word (a string, data) is not a header: look further back
-            if (magic == kModuleMagic) return nullptr;
-        }
-        if (at < 16) break;
+    if (pc >= kRamSize) return nullptr;
+    for (const auto &module : g_modules) {
+        if (pc - module.fixed_base >= module.size ||
+            std::find(g_instances.begin(), g_instances.end(), &module) != g_instances.end() ||
+            !loaded(module)) continue;
+        g_instances.push_back(&module);
+        if (!needs_entry || module_entry(module, pc, unit)) return &module;
     }
     return nullptr;
 }
 
 const UnitInfo *unit_for(std::uint32_t pc) {
     if (pc < g_origin) return nullptr;
-    const std::uint32_t offset = pc - g_origin;
-    std::uint32_t slot = offset >> g_unit_shift;
-    if (g_unit_divisor) [[unlikely]] slot = offset / g_unit_divisor;
-    return slot < g_slot_count ? &g_index[slot] : nullptr;
+    const auto slot = (pc - g_origin) >> g_unit_shift;
+    return slot < g_index.size() ? &g_index[slot] : nullptr;
 }
 
 void record_miss(std::uint32_t pc) {
-    if (const Instance *m = instance_for(pc)) {
+    if (g_options.misses_path.empty()) return;
+    if (const ModuleInfo *m = instance_for(pc)) {
         char token[96];
-        std::snprintf(token, sizeof token, "%s:%x", m->module->name, pc - m->base);
-        if (!g_module_misses.insert(token).second || g_options.misses_path.empty()) return;
+        std::snprintf(token, sizeof token, "%s:%x", m->name, pc - m->fixed_base);
+        if (!g_module_misses.insert(token).second) return;
         std::ofstream(os::path(g_options.misses_path), std::ios::app | std::ios::binary) << token << "\n";
         return;
     }
-    if (!g_misses.insert(pc).second || g_options.misses_path.empty()) return;
+    if (!g_misses.insert(pc).second) return;
     std::ofstream out(os::path(g_options.misses_path), std::ios::app | std::ios::binary);
     out << std::hex << pc << "\n";
 }
 
 [[gnu::cold, gnu::noinline]] void dispatch_non_main(Cpu &c, std::uint32_t pc, std::uint32_t depth) {
-    if (const Instance *m = instance_for(pc, true)) {
-        const std::uint32_t base = m->base;
+    if (const ModuleInfo *m = instance_for(pc, true)) {
+        const std::uint32_t base = m->fixed_base;
         const UnitInfo *mu = nullptr;
         const std::uint16_t entry = module_entry(*m, pc, mu);
         c.base = base;
@@ -167,32 +130,31 @@ void record_miss(std::uint32_t pc) {
 void register_units(const UnitInfo *units, std::uint32_t count) {
     if (!count) {
         g_index.clear();
-        g_slot_count = 0;
         return;
     }
-    std::vector<UnitInfo> sorted(units, units + count);
-    std::sort(sorted.begin(), sorted.end(), [](const UnitInfo &a, const UnitInfo &b) { return a.base < b.base; });
-    g_origin = sorted.front().base;
-    const std::uint32_t stride = sorted.front().size;
-    // The AOT generator's Layout uses 1u << unit_bits. Resolve that stride
-    // only at registration, without locking the runtime to a specific build.
-    g_unit_shift = std::has_single_bit(stride) ? std::countr_zero(stride) : 0;
-    g_unit_divisor = std::has_single_bit(stride) ? 0 : stride;
-    g_slot_count = (sorted.back().base - g_origin) / stride + std::size_t{1};
-    g_index.assign(g_slot_count, {});
-    for (const UnitInfo &u : sorted) g_index[(u.base - g_origin) / stride] = u;
+    const auto [first, last] = std::minmax_element(units, units + count,
+                                                  [](const UnitInfo &a, const UnitInfo &b) { return a.base < b.base; });
+    const auto origin = first->base, stride = first->size;
+    // Codegen emits uniform power-of-two units, with holes for unserved ranges.
+    if (!std::has_single_bit(stride)) throw std::invalid_argument("invalid EE AOT unit size");
+    const auto shift = std::countr_zero(stride);
+    std::vector<UnitInfo> index(((last->base - origin) >> shift) + std::size_t{1});
+    for (const auto *u = units; u != units + count; ++u) {
+        const auto offset = u->base - origin;
+        if (u->size != stride || (offset & (stride - 1))) throw std::invalid_argument("inconsistent EE AOT unit layout");
+        index[offset >> shift] = *u;
+    }
+    g_index = std::move(index);
+    g_origin = origin;
+    g_unit_shift = shift;
 }
 
 void register_modules(const ModuleInfo *modules, std::uint32_t count) {
     g_modules.assign(modules, modules + count);
     g_instances.clear();
-    g_module_span = 0;
-    for (std::uint32_t k = 0; k < count; ++k) g_module_span = std::max(g_module_span, modules[k].size);
 }
 
 void invalidate_window_instances() { g_instances.clear(); }
-
-bool window_module_in_place(std::uint32_t pc) { return instance_for(pc) != nullptr; }
 
 bool has_code(std::uint32_t pc) {
     const UnitInfo *u = unit_for(pc);

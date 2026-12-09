@@ -1,5 +1,7 @@
 #pragma once
 
+#include "../upstream/runtime/runtime/include/ps2/native_file.hpp"
+
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -16,25 +18,24 @@
 
 namespace ps2::at1::data {
 
-// Owns the open installed files. The historical sector coordinates identify
-// the file backing a CDVD request. Import and export authenticate its content.
+// Owns the admitted installed catalogue and its open files. The historical
+// sector coordinates identify the file backing a CDVD request. Import and
+// export authenticate its content; lookup never resolves a guest name on disk.
 class Layout {
 public:
-    struct Component {
-        std::string path;
-        std::uint64_t offset, size;
-    };
-
     Layout();
     ~Layout();
     bool open(const std::filesystem::path &path, std::string &why);
     // Actual index-byte identity, not the self-declared logical/payload hashes.
     bool matches_retail_index() const;
+    std::size_t component_count() const;
+    // Exact admitted guest names, including the pinned retail directories.
+    // Metadata carries no publication revision until its owner stamps mount.
+    std::optional<NativeFileInfo> find(std::string_view name) const;
     // Ordinals select the validated held files, without crossing extents.
-    std::vector<Component> components() const;
     // Identity declared by the admitted install index, not a new payload scan.
     std::optional<std::array<std::uint8_t, 32>> component_declared_sha256(std::size_t ordinal) const;
-    void read_component(std::size_t ordinal, std::uint64_t offset, void *out, std::size_t size);
+    NativeFile open_component(std::size_t ordinal) const;
     void read_resource_range(std::string_view name, std::uint64_t offset, std::span<std::uint8_t> output) const;
     struct ArchiveMember { std::uint32_t ordinal, bytes; };
     std::optional<ArchiveMember> archive_member(std::string_view name) const;
@@ -44,8 +45,7 @@ public:
     ArchiveLease named_resource(std::string_view name, std::size_t limit) const;
     ArchiveLease archive_resource(ArchiveMember member) const;
     // Archive 0 track ordinals address the individual installed ADX files.
-    std::uint32_t stream_member_size(std::uint32_t ordinal) const;
-    void read_stream_member(std::uint32_t ordinal, std::uint64_t offset, void *out, std::size_t size) const;
+    NativeFile open_stream_member(std::uint32_t ordinal) const;
     // The IOP can request the last full sector of a source file.
     std::function<void(void *)> prepare_file_sectors(std::uint32_t sector, std::uint32_t count) const;
 

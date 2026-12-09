@@ -1,21 +1,14 @@
 // Actual retail source identities and production native name/painter owners.
 // The font and output sink are controlled; this is not a production-font pixel gate.
+#include "../retail_ee_ram.hpp"
 #include "../native_ink_reference.hpp"
-#include "../../native/at1_ui_text.cpp"
+#include "../native_ui_text_fixture.hpp"
 #include "../../native/at1_name_text.cpp"
 #include <fstream>
 #include <iostream>
 #include <iterator>
 #include <source_location>
-namespace ps2 {
-alignas(64) std::uint8_t g_ram[kRamSize]{},g_spr[kScratchpadSize]{};
-#define LOAD(N,T) T slow_ld##N(std::uint32_t){throw std::runtime_error("unexpected MMIO read");}
-#define STORE(N,T) void slow_st##N(std::uint32_t,T){throw std::runtime_error("unexpected MMIO write");}
-LOAD(8,std::uint8_t) LOAD(16,std::uint16_t) LOAD(32,std::uint32_t) LOAD(64,std::uint64_t)
-STORE(8,std::uint8_t) STORE(16,std::uint16_t) STORE(32,std::uint32_t) STORE(64,std::uint64_t)
-#undef LOAD
-#undef STORE
-}
+#include "../fixtures/ee_ram_only.hpp"
 namespace {
 using namespace ps2;
 namespace names=at1_name_text;
@@ -100,9 +93,7 @@ void accepted(unsigned index,bool right,unsigned opacity,bool fixed=false) {
 }
 }
 int main(int argc,char **argv)try {
-    check(argc==2);std::ifstream input(argv[1],std::ios::binary);
-    const std::vector<std::uint8_t> elf((std::istreambuf_iterator<char>(input)),{});
-    check(elf.size()==9974324);std::memcpy(g_ram+0x100000,elf.data()+4096,elf.size()-4096);
+    check(argc==2);fixture::load_retail_ram(argv[1]);
     source_memory_revision::replace_ram(g_ram);std::memset(g_spr,0xa5,kScratchpadSize);
     // Configuration is controlled here. Every source instruction, C-string and
     // descriptor is copied from the independently authenticated retail ELF.

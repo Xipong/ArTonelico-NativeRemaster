@@ -1,5 +1,6 @@
 #pragma once
 
+#include "ordered_job_inbox.hpp"
 #include "payload_spool.hpp"
 
 #include <algorithm>
@@ -32,11 +33,6 @@ class AsyncRasterSpool {
 public:
     using Write=std::function<void(std::size_t,const std::function<void()> &)>;
 private:
-    struct Segment {
-        std::unique_ptr<std::FILE,int(*)(std::FILE*)> file{PayloadSpool::open_segment(),std::fclose};
-        std::mutex cursor;
-        long end{}; // storage owner only
-    };
     struct Memory {
         std::shared_ptr<Counters> counters;
         Pixels pixels;
@@ -51,18 +47,7 @@ private:
         }
         ~Memory() {counters->pending.fetch_sub(charged,std::memory_order_relaxed);}
     };
-    struct Range {
-        std::shared_ptr<Segment> segment;
-        long offset{};
-        void read(Pixels &values,std::size_t bytes) const {
-            values.resize(bytes/sizeof(Pixels::value_type));
-            std::lock_guard lock(segment->cursor);
-            std::clearerr(segment->file.get());
-            if(std::fseek(segment->file.get(),offset,SEEK_SET) ||
-               std::fread(values.data(),1,bytes,segment->file.get())!=bytes)
-                throw std::system_error(errno ? errno : EIO,std::generic_category(),"read queued payload");
-        }
-    };
+    using Range=payload::SegmentWriter::Range;
     struct Pending {
         // Only the storage and graphics owners lock this state. Neither
         // holds this mutex during a file operation or a raster copy.
@@ -76,37 +61,12 @@ private:
         std::weak_ptr<Pending> pending;
         Write trace;
     };
-    static_assert(std::atomic<Job *>::is_always_lock_free);
     const std::size_t resident_limit_;
-    const long segment_bytes_;
+    payload::SegmentWriter writer_;
     std::shared_ptr<Counters> counters_=std::make_shared<Counters>();
-    std::weak_ptr<Segment> writing_; // storage owner only
-    std::atomic<Job *> inbox_{};
-    std::atomic<unsigned> wake_{};
-    std::atomic<bool> stopping_{};
+    OrderedJobInbox<Job> inbox_;
     std::thread worker_;
 
-    Range store(const Pixels &pixels) {
-        const auto bytes=pixels.size()*sizeof(Pixels::value_type);
-        auto segment=writing_.lock();
-        std::unique_lock<std::mutex> lock;
-        if(segment && bytes<=std::size_t(segment_bytes_-std::min(segment_bytes_,segment->end)))
-            lock=std::unique_lock(segment->cursor,std::try_to_lock);
-        if(!lock.owns_lock()) {
-            segment=std::make_shared<Segment>();
-            if(!segment->file)throw std::system_error(errno ? errno : EIO,std::generic_category(),"create queued payload");
-            lock=std::unique_lock(segment->cursor);
-            writing_=segment;
-        }
-        auto *file=segment->file.get();
-        std::clearerr(file);
-        if(std::fseek(file,segment->end,SEEK_SET) || std::fwrite(pixels.data(),1,bytes,file)!=bytes ||
-           std::fflush(file))throw std::system_error(errno ? errno : EIO,std::generic_category(),"store queued payload");
-        const auto offset=segment->end;
-        segment->end+=static_cast<long>(bytes);
-        counters_->written.fetch_add(bytes,std::memory_order_relaxed);
-        return {std::move(segment),offset};
-    }
     void spill(Job &job) noexcept {
         const auto pending=job.pending.lock();
         if(!pending)return;
@@ -118,10 +78,14 @@ private:
         if(!memory)return; // already consumed or discarded
         try {
             Range range;
-            const auto write=[&] {range=store(memory->pixels);};
-            if(job.trace)job.trace(memory->pixels.size()*sizeof(Pixels::value_type),write);
+            const auto bytes=memory->pixels.size()*sizeof(Pixels::value_type);
+            const auto write=[&] {
+                range=writer_.store(memory->pixels.data(),bytes);
+                counters_->written.fetch_add(bytes,std::memory_order_relaxed);
+            };
+            if(job.trace)job.trace(bytes,write);
             else write();
-            if(!range.segment)throw std::logic_error("queued payload storage callback did not write");
+            if(!range)throw std::logic_error("queued payload storage callback did not write");
             std::lock_guard lock(pending->mutex);
             if(pending->memory) {
                 pending->range=std::move(range);
@@ -134,36 +98,6 @@ private:
                 counters_->failures.fetch_add(1,std::memory_order_release);
             }
         }
-    }
-    void work() noexcept {
-        for(;;) {
-            const auto ticket=wake_.load(std::memory_order_acquire);
-            auto *batch=inbox_.exchange(nullptr,std::memory_order_acquire);
-            if(!batch) {
-                if(stopping_.load(std::memory_order_acquire))return;
-                wake_.wait(ticket,std::memory_order_acquire);
-                continue;
-            }
-            // Publication is a lock-free push; the worker restores FIFO order.
-            Job *ordered=nullptr;
-            while(batch) {
-                auto *next=batch->next;
-                batch->next=ordered;ordered=batch;batch=next;
-            }
-            while(ordered) {
-                std::unique_ptr<Job> job(ordered);
-                ordered=job->next;
-                if(!stopping_.load(std::memory_order_acquire))spill(*job);
-            }
-        }
-    }
-    void enqueue(std::unique_ptr<Job> job) noexcept {
-        auto *node=job.release();
-        auto *prior=inbox_.load(std::memory_order_relaxed);
-        do {node->next=prior;}
-        while(!inbox_.compare_exchange_weak(prior,node,std::memory_order_release,std::memory_order_relaxed));
-        wake_.fetch_add(1,std::memory_order_release);
-        wake_.notify_one();
     }
 public:
     class Snapshot {
@@ -213,24 +147,24 @@ public:
                 // No other owner can acquire the allocation after the move.
                 if(memory.use_count()==1)values=std::move(memory->pixels);
                 else values=memory->pixels;
-            } else if(range.segment) {
-                trace_read(bytes_,[&] {range.read(values,bytes_);});
+            } else if(range) {
+                trace_read(bytes_,[&] {range.restore(values);});
             }
             else throw std::logic_error("queued raster lost its storage owner");
         }
     };
 
     AsyncRasterSpool(std::size_t resident_limit,long segment_bytes)
-        :resident_limit_(resident_limit),segment_bytes_(segment_bytes) {
-        if(!resident_limit || segment_bytes<=0)throw std::invalid_argument("invalid payload storage size");
-        worker_=std::thread([this] {work();});
+        :resident_limit_(resident_limit),writer_(segment_bytes) {
+        if(!resident_limit)throw std::invalid_argument("invalid payload resident limit");
+        worker_=std::thread([this] {
+            inbox_.consume([this](Job &job) {if(!inbox_.closing())spill(job);});
+        });
     }
     AsyncRasterSpool(const AsyncRasterSpool &)=delete;
     AsyncRasterSpool &operator=(const AsyncRasterSpool &)=delete;
     ~AsyncRasterSpool() {
-        stopping_.store(true,std::memory_order_release);
-        wake_.fetch_add(1,std::memory_order_release);
-        wake_.notify_one();
+        inbox_.close();
         worker_.join();
     }
     std::size_t resident_bytes() const noexcept {return counters_->resident.load(std::memory_order_relaxed);}
@@ -262,7 +196,7 @@ public:
         pending->memory=std::move(memory);
         result.pending_=std::move(pending);
         result.bytes_=bytes;
-        enqueue(std::move(job));
+        inbox_.post(std::move(job));
         return result;
     }
 };

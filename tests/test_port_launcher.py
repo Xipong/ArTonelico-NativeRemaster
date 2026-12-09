@@ -61,14 +61,14 @@ def native_json(exe, *args, env=None, cwd=None):
     return result, payload
 
 
-SOURCE_BINDINGS = ('native/port_launcher.cpp', 'native/at1_player_settings.hpp',
+SOURCE_BINDINGS = ('native/port_launcher.cpp', 'native/at1_sha256.hpp', 'native/at1_player_settings.hpp',
                    'upstream/runtime/host/presentation.hpp',
                    'upstream/runtime/runtime/src/render/at1_asset_input.hpp',
                    'upstream/runtime/runtime/src/render/gpu/at1_dds.hpp', 'upstream/runtime/runtime/src/render/gpu/at1_dds_file.hpp',
                    'native/at1_font_profiles.hpp', 'assets/fonts/profiles.json',
                    'native/at1_battle_text.hpp', 'native/at1_named_text.hpp',
                    'native/at1_utf8.hpp', 'config/launcher-defaults.ini')
-LIBRARIES = ('-lbcrypt', '-lshell32', '-luser32')
+LIBRARIES = ('-lshell32', '-luser32')
 EXPECTED_ELF = '2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15'
 CALLBACK_SOURCE = r"""
 #define AT1_EMBEDDED_PLAYER
@@ -804,23 +804,6 @@ class LauncherTests(LauncherFixture):
                 self.assertEqual(sorted(p.relative_to(data).as_posix() for p in data.rglob('*')), before)
         self.assertFalse((self.fixture / 'user-data').exists())
 
-    def test_scene_capture_targets_are_validated_before_launch(self):
-        data = self.root / 'scene capture targets'
-        data.mkdir()
-        path = data / 'capture.json'
-        args = ('--dry-run', '--user-data', builder.winpath(data), '--scene-capture')
-        status, plan = self.call(*args, builder.winpath(path))
-        self.assertEqual(status.returncode, 0, plan)
-        self.assertEqual(plan['environment']['PS2_SCENE_CAPTURE'], builder.winpath(path))
-        self.assertFalse(path.exists())
-        path.write_bytes(b'existing capture')
-        for invalid in (path, data / 'wrong.ppm', data / 'missing' / 'file.json', self.root / 'outside.json'):
-            with self.subTest(target=invalid):
-                status, plan = self.call(*args, builder.winpath(invalid))
-                self.assertEqual(status.returncode, 2, plan)
-                self.assertFalse(plan['launched'])
-        self.assertEqual(path.read_bytes(), b'existing capture')
-
     def test_retired_replay_flags_do_not_launch_or_write(self):
         # The old packed GS isolated-replay runtime was removed. Do not
         # advertise a successful dry-run for a diagnostic with no consumer.
@@ -828,8 +811,10 @@ class LauncherTests(LauncherFixture):
         data.mkdir()
         scene = builder.winpath(data / 'scene.json')
         base = ('--dry-run', '--user-data', builder.winpath(data),
-                '--scene-capture', scene, '--no-hd', '--frames', '1300')
+                '--no-hd', '--frames', '1300')
         for args in (
+            ('--scene-capture', scene),
+            ('--qa-clut-observe',),
             ('--qa-scene-replay', '1200'),
             ('--qa-midpoint-present',),
             ('--qa-midpoint-output', builder.winpath(data / 'midpoint.ppm')),
@@ -1008,13 +993,7 @@ class LauncherTests(LauncherFixture):
         result, payload = self.call(*opts, '--frames', '1200', '--frame-timing', path, '--hitch-ms', '50')
         self.assertEqual(result.returncode, 0, payload)
         self.assertEqual(payload['environment']['PS2_HITCH_LOG'], '50')
-        self.assertNotIn('PS2_CLUT_OBSERVE_REUSE', payload['environment'])
-        result, payload = self.call(*opts, '--frames', '1200', '--frame-timing', path, '--hitch-ms', '50', '--qa-clut-observe')
-        self.assertEqual(result.returncode, 0, payload)
-        self.assertEqual(payload['environment']['PS2_CLUT_OBSERVE_REUSE'], '1')
         for diagnostic in [('--frame-timing', path),
-                           ('--frames', '1200', '--frame-timing', path, '--qa-clut-observe'),
-                           ('--frames', '36001', '--frame-timing', path, '--hitch-ms', '50', '--qa-clut-observe'),
                            ('--frames', '1200', '--frame-timing', path, '--scene-audit', '10,20'),
                            ('--frames', '1200', '--hitch-ms', '50'),
                            ('--frames', '1200', '--frame-timing', path, '--hitch-ms', '39'),
@@ -1653,7 +1632,7 @@ class LauncherTests(LauncherFixture):
         self.assertEqual(result.returncode, 2)
         self.assertIn('render_percent', payload['error'])
 
-    def test_missing_input_payload_paths_and_overflow_no_windows(self):
+    def test_source_paths_and_renamed_embedded_player_without_windows(self):
         result, payload = native_json(self.exe, '--validate', '--game-data', 'absent directory', env=self.winenv)
         self.assertEqual(result.returncode, 2)
         self.assertIn('game-data must be an existing directory', payload['error'])
@@ -1664,17 +1643,19 @@ class LauncherTests(LauncherFixture):
             result, payload = native_json(self.exe, '--validate', '--game-data', value, env=self.winenv)
             self.assertEqual(result.returncode, 2)
             self.assertIn(message, payload['error'])
-        # Same synthetic source validates even with no game payload; dry-run must refuse it.
-        isolated = self.root / 'without payload'
+        # The executable already contains the game entrypoint. Its filename can change.
+        isolated = self.root / 'renamed player'
         isolated.mkdir(exist_ok=True)
-        shutil.copy2(self.exe, isolated / 'diagnostic.exe')
+        executable = isolated / 'diagnostic.exe'
+        shutil.copy2(self.exe, executable)
         source = ('--game-data', builder.winpath(self.bundle))
-        result, payload = native_json(isolated / 'diagnostic.exe', '--validate', *source, env=self.winenv)
-        self.assertEqual(result.returncode, 0, payload)
-        result, payload = native_json(isolated / 'diagnostic.exe', '--dry-run', *source, env=self.winenv)
-        self.assertEqual(result.returncode, 2)
-        self.assertIn('payload missing', payload['error'])
+        for mode in ('--validate', '--dry-run'):
+            result, payload = native_json(executable, mode, *source, env=self.winenv)
+            self.assertEqual(result.returncode, 0, payload)
+        self.assertEqual(payload['argv'][0], builder.winpath(executable))
         self.assertFalse((isolated / 'user-data').exists())
+        result, payload = native_json(executable, *source, env=self.winenv)
+        self.assertEqual(result.returncode, 37, payload)
         result, payload = self.call('--dry-run', '--user-data', builder.winpath(self.fixture))
         self.assertEqual(result.returncode, 2)
         self.assertIn('game-data and user-data must not overlap', payload['error'])

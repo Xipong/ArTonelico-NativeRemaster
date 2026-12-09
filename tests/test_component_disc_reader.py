@@ -9,10 +9,13 @@ from pathlib import Path
 import shlex
 import shutil
 import subprocess
+import sys
 
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'tools'))
+from windows_toolchain import windows_env as run_win_env
 RUNTIME = ROOT / 'upstream/runtime/runtime'
 SECTOR = 2048
 ZERO_SHA = '0' * 64
@@ -21,14 +24,6 @@ def native(path):
     if WIN_CXX and os.name != 'nt':
         return subprocess.check_output(['wslpath', '-w', str(path.absolute())], text=True).strip()
     return str(path)
-
-
-def run_win_env(tmp):
-    env = os.environ.copy()
-    env['TEMP'] = env['TMP'] = native(tmp)
-    env['WSLENV'] = ':'.join([s for s in env.get('WSLENV', '').split(':')
-                             if s and s.split('/')[0] not in {'TEMP', 'TMP'}] + ['TEMP', 'TMP'])
-    return env
 
 
 def invoke(args, **kw):

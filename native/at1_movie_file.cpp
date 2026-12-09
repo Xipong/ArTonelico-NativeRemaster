@@ -503,8 +503,7 @@ void source_state(ps2::state::Stream &stream) {
                 file.completed % disc::kSector || file.completed > std::uint64_t{INT32_MAX} * disc::kSector)
                 throw std::runtime_error("invalid movie file checkpoint");
         }
-        if (stream.format_version >= state::movie_source_request_version)
-            stream.pod(file.source_transport);
+        stream.pod(file.source_transport);
         if (file.source_transport) {
             if (stream.loading()) {
                 const auto sector = disc::native_movie_sector(file.name);
@@ -525,8 +524,7 @@ void source_state(ps2::state::Stream &stream) {
         stream.pod(range.destination);
         stream.pod(range.requested);
         auto deadline = stream.saving() ? file.pending->deadline : DiscReadDeadline{};
-        deadline.state(stream, iop::kernel::cdvdfsv_read_cycles(range.size / disc::kSector),
-                       state::movie_read_clock_version);
+        deadline.state(stream, iop::kernel::cdvdfsv_read_cycles(range.size / disc::kSector));
         if (stream.loading()) {
             if (!valid(file, range)) throw std::runtime_error("invalid movie read checkpoint");
             begin_read(index, range, deadline);

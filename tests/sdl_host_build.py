@@ -5,10 +5,25 @@ import shlex
 import shutil
 import subprocess
 
-import pytest
+from unittest import SkipTest
 
 ROOT = Path(__file__).resolve().parents[1]
 RUNTIME = ROOT / 'upstream/runtime'
+
+
+def window_sources():
+    host = RUNTIME / 'host'
+    return [host / 'window.cpp', *sorted((host / 'window').glob('*.cpp'))]
+
+
+def source_function(source, signature):
+    start = source.index(signature)
+    opening = source.index('{', start)
+    depth, end = 1, opening + 1
+    while depth:
+        depth += (source[end] == '{') - (source[end] == '}')
+        end += 1
+    return source[start:end] + '\n'
 
 
 def sdl_flags():
@@ -23,8 +38,21 @@ def sdl_flags():
         cflags = shlex.split(subprocess.check_output([config, '--cflags'], text=True))
         libs = shlex.split(subprocess.check_output([config, '--libs'], text=True))
     else:
-        pytest.skip('SDL2 development files required for the window host')
+        raise SkipTest('SDL2 development files required for the window host')
     return cflags, libs
+
+
+def run_keymap_fixture(cpp, directory):
+    compiler = os.environ.get('CXX') or shutil.which('c++')
+    if not compiler:
+        raise SkipTest('C++20 compiler unavailable')
+    flags, libraries = sdl_flags()
+    binary = Path(directory) / cpp.stem
+    includes = [directory, RUNTIME / 'host', ROOT / 'native', RUNTIME / 'runtime/include']
+    subprocess.run([*shlex.split(compiler), '-std=c++20', '-O2', *flags,
+                    *('-I' + str(path) for path in includes), cpp, RUNTIME / 'host/keymap.cpp',
+                    *libraries, '-o', binary], check=True)
+    subprocess.run([binary], check=True, timeout=30)
 
 
 def build(exe, fixture, *extra, wraps=(), sanitize=False):

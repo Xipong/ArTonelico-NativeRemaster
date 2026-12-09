@@ -1,3 +1,4 @@
+#include "../fixtures/ee_ram_only.hpp"
 #include "at1_field_interaction.hpp"
 
 #include <algorithm>
@@ -10,18 +11,7 @@
 #include <vector>
 
 namespace ps2 {
-alignas(16) std::uint8_t g_ram[kRamSize]{}, g_spr[kScratchpadSize]{};
 bool preempt(Cpu &) { throw std::runtime_error("unexpected interaction oracle yield"); }
-std::uint8_t slow_ld8(unsigned) { throw std::runtime_error("device byte read"); }
-std::uint16_t slow_ld16(unsigned) { throw std::runtime_error("device short read"); }
-std::uint32_t slow_ld32(unsigned) { throw std::runtime_error("device word read"); }
-std::uint64_t slow_ld64(unsigned) { throw std::runtime_error("device long read"); }
-void slow_ld128(unsigned, Reg128 &) { throw std::runtime_error("device vector read"); }
-void slow_st8(unsigned, std::uint8_t) { throw std::runtime_error("device byte write"); }
-void slow_st16(unsigned, std::uint16_t) { throw std::runtime_error("device short write"); }
-void slow_st32(unsigned, std::uint32_t) { throw std::runtime_error("device word write"); }
-void slow_st64(unsigned, std::uint64_t) { throw std::runtime_error("device long write"); }
-void slow_st128(unsigned, const Reg128 &) { throw std::runtime_error("device vector write"); }
 void breakpoint(Cpu &, unsigned) { throw std::runtime_error("source math breakpoint"); }
 void ctc2(Cpu &c, std::uint32_t i, std::uint32_t value) {
     if (i != 22) throw std::runtime_error("unexpected VU register");

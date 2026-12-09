@@ -1,6 +1,6 @@
 """Execute the production HUD draw adapter with real GS/material consumers.
 
-Only queue retirement and window Canvas submission are controlled boundaries.
+Only queue retirement and encoded window submission are controlled boundaries.
 No original game producer, raster, Vulkan presentation or visual acceptance is
 claimed. The separate source/transport and shader/readback fixtures cover those
 boundaries. AT1_HUD_SOURCE_ROOT allows an integration worktree to supply the
@@ -18,8 +18,16 @@ ROOT = Path(__file__).resolve().parents[1]
 def build_cpu_hud(source_root, binary, headers=None):
     runtime = source_root / 'upstream/runtime/runtime'
     gpu = runtime / 'src/render/gpu'
-    includes = [headers or source_root / 'native', gpu, runtime / 'src', runtime / 'include',
+    includes = [source_root / 'native', gpu, runtime / 'src', runtime / 'include',
                 runtime.parent / 'engine/include', source_root / 'upstream/runtime/engine/vulkan/include']
+    if headers:
+        includes.insert(0, headers)
+    renderer = runtime / 'src/render'
+    # Follow the HUD/material producer chain. Queue consumption, scene capture
+    # and presentation are covered by the connected Vulkan fixture below it.
+    renderer_sources = [renderer / 'renderer.cpp', renderer / 'source/material.cpp']
+    display_sources = [gpu / 'display' / name for name in
+                       ('device.cpp', 'hud.cpp', 'images.cpp', 'source.cpp', 'state.cpp', 'surface.cpp')]
     compiler = shlex.split(os.environ.get('CXX', 'g++'))
     macros = subprocess.check_output([*compiler, '-dM', '-E', '-x', 'c++', '-'], input=b'')
     # GCC's ASan globals table otherwise retains unused Vulkan entry points.
@@ -29,7 +37,10 @@ def build_cpu_hud(source_root, binary, headers=None):
                '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-no-pie',
                '-pthread', '-Wl,--gc-sections,-z,start-stop-gc',
                *('-I' + str(path) for path in includes),
-               str(ROOT / 'tests/native_hud_gpu_cpu.cpp'), str(runtime / 'src/render/renderer.cpp'),
+               str(ROOT / 'tests/native_hud_gpu_cpu.cpp'), *(str(path) for path in renderer_sources),
+               *(str(path) for path in display_sources),
+               '-Wl,--wrap=_ZN3ps28renderer3gpu6detail9flush_allEv',
+               '-Wl,--wrap=_ZN3ps28renderer3gpu6detail19stage_window_packetEN3at19window_ui6PacketE',
                str(gpu / 'at1_hd_textures.cpp'), '-o', str(binary)]
     subprocess.run(command, check=True, timeout=240)
 

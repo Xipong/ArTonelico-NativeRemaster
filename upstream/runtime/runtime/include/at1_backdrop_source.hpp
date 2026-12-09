@@ -1,4 +1,5 @@
 #pragma once
+#include "at1_source_witness.hpp"
 
 #include "at1_display_source.hpp"
 #include "at1_backdrop_layout.hpp"
@@ -117,37 +118,33 @@ struct PreparedBand {
 inline PreparedBand prepared_band;
 
 inline void require_source() {
-    constexpr auto proof=source_memory_revision::Proof::backdrop_source;
-    struct Span {unsigned first,bytes,hash;};
-    static constexpr Span spans[]{
-        {0x109f70,0xf4,0x89eeeb51},
-        {0x133b5c,0x4e4,0x1a1d13e7}, {0x13427c,0x104,0x7693cc7b},
-        {0x134590,0x340,0x6cfad859}, {0x134c34,0xfc,0xade2e3f3},
-        {0x13520c,0x268,0x947f08b1},
-        {0x2beeec,8,0xfbef18da}, {0x2befd0,8,0xbc3e65fa},
-        {0x2cda64,8,0xfbef18da}, {0x2cdd2c,8,0xbc3e65fa},
-        {0x2d34e8,8,0xbc3e65fa}, {0x2d3708,8,0xaaac9c20},
-        {0x30bfc4,8,0xfbef18da}, {0x30c73c,8,0x3b9fcbba},
-        {0x2c2800,8,0x3cdd003a}, {0x2c6528,8,0xbc3e65fa},
-        {0x2c8300,8,0x6d2a9c89}, {0x30db34,8,0x7c8db31a},
-        {0x2d4184,8,0xbc3e65fa}, {0x2d4944,8,0x2b4857dc},
-        {0x2d6658,8,0xbc3e65fa}, {0x2d69b8,8,0xbc3e65fa},
-        {0x2d6d80,8,0xbc3e65fa},
+    static constexpr source_witness::Hash witnesses[]{
+        {0x109f70, 0xf4, 0x89eeeb51},
+        {0x133b5c, 0x4e4, 0x1a1d13e7},
+        {0x13427c, 0x104, 0x7693cc7b},
+        {0x134590, 0x340, 0x6cfad859},
+        {0x134c34, 0xfc, 0xade2e3f3},
+        {0x13520c, 0x268, 0x947f08b1},
+        {0x2beeec, 0x8, 0xfbef18da},
+        {0x2befd0, 0x8, 0xbc3e65fa},
+        {0x2cda64, 0x8, 0xfbef18da},
+        {0x2cdd2c, 0x8, 0xbc3e65fa},
+        {0x2d34e8, 0x8, 0xbc3e65fa},
+        {0x2d3708, 0x8, 0xaaac9c20},
+        {0x30bfc4, 0x8, 0xfbef18da},
+        {0x30c73c, 0x8, 0x3b9fcbba},
+        {0x2c2800, 0x8, 0x3cdd003a},
+        {0x2c6528, 0x8, 0xbc3e65fa},
+        {0x2c8300, 0x8, 0x6d2a9c89},
+        {0x30db34, 0x8, 0x7c8db31a},
+        {0x2d4184, 0x8, 0xbc3e65fa},
+        {0x2d4944, 0x8, 0x2b4857dc},
+        {0x2d6658, 0x8, 0xbc3e65fa},
+        {0x2d69b8, 0x8, 0xbc3e65fa},
+        {0x2d6d80, 0x8, 0xbc3e65fa},
     };
-    static_assert([] {
-        for (const auto s:spans) {
-            if(!source_memory_revision::covers_code(proof,s.first,s.bytes))return false;
-        }
-        return true;
-    }());
-    static source_memory_revision::CachedCheck check;
-    if(!check.matches(source_memory_revision::revision(ram_identity(),proof),[] {
-        for(const auto s:spans) {
-            unsigned hash=ram_source_hash(s.first,s.bytes);
-            if(hash!=s.hash)return false;
-        }
-        return true;
-    }))throw std::runtime_error("Native backdrop source changed");
+    if (!source_witness::matches<source_witness::Proof::backdrop_source, witnesses>())
+        throw std::runtime_error("Native backdrop source changed");
 }
 // Return slots relative to 1345E8's frame. The parent at 134C34 has
 // saved the screen-specific return, and 134CA0 connects the two frames.

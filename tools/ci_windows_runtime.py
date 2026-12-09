@@ -24,8 +24,15 @@ DEPS = {
  'sdl': ('https://github.com/libsdl-org/SDL/releases/download/release-2.32.10/SDL2-devel-2.32.10-mingw.zip','f15cff5fca62ec9381a016ef1d42a95c638cd72d2f226ba5781c76fe43dbd1ac'),
 }
 ELF_SHA='2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15'
-BINARIES={'ArTonelico.exe','SDL2.dll','libc++.dll','libunwind.dll','libwinpthread-1.dll'}
-def digest(path): return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+COMPILER_DLLS = ('libc++.dll', 'libunwind.dll', 'libwinpthread-1.dll')
+BINARIES = {'ArTonelico.exe', 'SDL2.dll', *COMPILER_DLLS}
+
+
+def digest(path):
+    with Path(path).open('rb') as stream:
+        return hashlib.file_digest(stream, 'sha256').hexdigest()
+
+
 def run(*args, **kwargs):
     print('+', ' '.join(map(str,args)),flush=True)
     return subprocess.run(list(map(str,args)),check=True,**kwargs)
@@ -79,6 +86,7 @@ def sdk_paths(root):
 def sdk_complete(root):
     paths=sdk_paths(root)
     required=[paths[name] for name in ('cc','cmake','ninja')]
+    required.extend(paths['cc'].with_name(name) for name in COMPILER_DLLS)
     required.extend([paths['sdl']/'bin/SDL2.dll',
                      paths['sdl']/'include/SDL2/SDL.h',
                      paths['sdl']/'lib/cmake/SDL2/sdl2-config.cmake'])
@@ -188,11 +196,9 @@ def compile_and_package(src, work, out, elf, head, sdk, workspace, jobs, timings
     stage_cache = (helpers.TransformCache(workspace.root/'native-stages', src, runtime_source, elf)
                    if cache.get('enabled', True) and NATIVE_TRANSFORMS else None)
     for _, _, current, _, _ in generate_native_sources(
-            current, work / 'generated', elf, runtime_source,
-            lambda stage: work / (stage + '.json'), lambda command: run(*command), stage_cache):
+            current, work / 'generated', elf, runtime_source, stage_cache):
         pass
     if stage_cache is not None:
-        stage_cache.verify()
         cache['native_stage_hits'] = stage_cache.hits
     instrumentation={stage:{'script_sha256':digest(src/f'tools/instrument_{stage}_units.py'),
                             'receipt_sha256':digest(current/receipt_name)}
@@ -219,19 +225,12 @@ def compile_and_package(src, work, out, elf, head, sdk, workspace, jobs, timings
         raise RuntimeError('font profiles changed while building the staged native player')
     started=time.perf_counter()
     shutil.copy2(build/'ps2run.exe',out/'ArTonelico.exe');shutil.copy2(sdl/'bin/SDL2.dll',out/'SDL2.dll')
-    for name in ['libc++.dll','libunwind.dll','libwinpthread-1.dll']:
-        if (cc.parent/name).is_file():shutil.copy2(cc.parent/name,out/name)
-    from package_port import (CAPTION_RASTERIZER_HEADER, CAPTION_RASTERIZER_NOTICE,
-                              SYSTEM_DLLS, caption_rasterizer_notice, pe_imports)
-    pe_closure={}
-    available={p.name.lower() for p in out.iterdir()}
-    for binary in out.iterdir():
-        if binary.suffix.lower() not in {'.exe','.dll'}:continue
-        imports=pe_imports(binary);pe_closure[binary.name]=imports
-        for deps in imports.values():
-            for dep in deps:
-                if dep.lower() not in available and dep.lower().removesuffix('.dll') not in SYSTEM_DLLS and not dep.lower().startswith(('api-ms-win-','ext-ms-win-')):
-                    raise ValueError('unbundled PE dependency: '+binary.name+' -> '+dep)
+    for name in COMPILER_DLLS:
+        shutil.copy2(cc.with_name(name), out / name)
+    from package_port import CAPTION_RASTERIZER_HEADER, CAPTION_RASTERIZER_NOTICE, caption_rasterizer_notice
+    from windows_toolchain import dependency_records
+    images = {p.name: p for p in out.iterdir() if p.suffix.lower() in {'.exe', '.dll'}}
+    pe_closure = {name: imports for name, imports, _ in dependency_records(images)}
     # Exercise the actual embedded player entrypoint without opening the game.
     help_result=run(out/'ArTonelico.exe','--help',capture_output=True,text=True)
     for flag in ['--game-data','--render-percent']:
@@ -240,8 +239,9 @@ def compile_and_package(src, work, out, elf, head, sdk, workspace, jobs, timings
     test_env={**os.environ,'PATH':str(cc.parent)+os.pathsep+os.environ.get('PATH','')}
     run(build/'ps2windowscrashreporttest.exe',env=test_env,timeout=10)
     os.environ['CXX']='"'+str(cc)+'"'
-    for test in ['test_ci_windows_runtime.py','test_ci_vulkan_notices.py','test_native_battle_captions.py']:
-        run(sys.executable,'-m','unittest','discover','-s',src/'tests','-p',test,cwd=src)
+    for test in ('build_tools/test_ci_windows_runtime.py', 'build_tools/test_ci_vulkan_notices.py',
+                 'ui/test_native_battle_captions.py'):
+        run(sys.executable, src / 'tests' / test, cwd=src)
     notices=out/'notices'
     shutil.copy2(runtime/'LICENSE',notices/'runtime-LICENSE.txt')
     shutil.copy2(runtime/'runtime/src/ipu/NOTICE',notices/'ipu-NOTICE.txt')

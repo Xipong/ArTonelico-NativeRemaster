@@ -16,6 +16,7 @@ class ContentPackSettings(unittest.TestCase):
             self.skipTest("C++20 compiler unavailable")
         source = r'''
 #include "at1_system_menu.hpp"
+#include "at1_pc_settings_model.hpp"
 #include "settings.hpp"
 #include <cassert>
 #include <filesystem>
@@ -47,7 +48,7 @@ int main(int argc, char **argv) {
     assert(page.rows[4]=="  Back to basic");
     assert(page.note=="Texture change: next launch");
     std::u32string ru;
-    assert(ui::russian_line(1,page.rows[0],ru) && ru.ends_with(U" *"));
+    assert(ui::russian_line(1,page,ru) && ru.ends_with(U" *"));
 
     namespace prefs=at1_player_settings;
     host_settings::Session session;
@@ -63,7 +64,7 @@ int main(int argc, char **argv) {
     assert(session.current.texture_pack==texture && session.current.music_pack==music);
     auto saved=prefs::read_player(session.path);
     assert(saved.at("textures")==texture && saved.at("music_pack")==music);
-    assert(session.note=="Saved. Restart to apply.");
+    assert(session.note.code==at1::settings::StatusCode::saved_restart);
 
     session.edit();session.draft.texture_pack="/other/not-kept";
     assert(session.cancel(setter) && setters==0 && session.draft.texture_pack==texture);

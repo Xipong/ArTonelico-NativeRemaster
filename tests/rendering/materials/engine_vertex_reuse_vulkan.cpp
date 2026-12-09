@@ -1,5 +1,5 @@
 #include "at1/vulkan_effect.hpp"
-#include <at1/vulkan.h>
+#include "../../vulkan_offscreen.hpp"
 
 #include <algorithm>
 #include <array>
@@ -34,7 +34,7 @@ extern "C" At1VkBuffer __wrap_at1VkDeviceCreateBuffer(At1VkDevice d,const At1VkB
 namespace {
 namespace gpu=at1::vulkan_scene;
 namespace author=at1::effect_author;
-constexpr unsigned width=64,height=48,pitch=256;
+constexpr unsigned width=64,height=48;
 using Color=std::array<std::uint8_t,4>;
 constexpr Color red{255,0,0,255},green{0,255,0,255},blue{0,0,255,255};
 
@@ -76,30 +76,15 @@ author::Group group() {
     return g;
 }
 
-std::vector<Color> readback(At1VkDevice device,At1VkDevice queue,const Texture &target,
-                          const std::function<void(At1VkEncoder)> &record) {
-    auto bd=AT1_VK_BUFFER_DESCRIPTOR_INIT;
-    bd.size=pitch*height; bd.usage=At1VkBufferUsage_CopyDst; bd.memory=At1VkMemory_Readback;
-    const auto rb=at1VkDeviceCreateBuffer(device,&bd); assert(rb);
-    const auto enc=at1VkBeginEncoding(device); assert(enc);
-    record(enc);
-    auto from=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT; from.texture=target.image;
-    auto to=AT1_VK_TEXEL_COPY_BUFFER_INFO_INIT; to.buffer=rb;
-    to.layout.bytesPerRow=pitch; to.layout.rowsPerImage=height;
-    const At1VkExtent3D extent{width,height,1};
-    at1VkEncoderCopyTextureToBuffer(enc,&from,&to,&extent);
-    const auto cmd=at1VkEncoderFinish(enc); assert(cmd);
-    const auto submission=at1VkSubmit(queue,1,&cmd);
-    assert(submission && at1VkDevicePoll(device,true,&submission));
-    assert(at1VkBufferInvalidate(rb,0,bd.size));
-    const auto *pixels=static_cast<const Color *>(at1VkBufferHostPointer(rb)); assert(pixels);
-    std::vector<Color> result(pixels,pixels+width*height);
-    at1VkBufferRelease(rb);
-    at1VkCommandBufferRelease(cmd); at1VkEncoderRelease(enc);
-    return result;
+std::vector<Color> readback(At1VkDevice device, At1VkTexture target,
+                            const std::function<void(At1VkEncoder)> &record) {
+    vulkan_test::Owned<At1VkEncoder, at1VkEncoderRelease> encoder(at1VkBeginEncoding(device));
+    vulkan_test::require(bool(encoder), "create fixture readback encoder");
+    record(encoder.get());
+    return vulkan_test::read_attachments<Color>(device, encoder.get(), width, height, target).color;
 }
 
-void exercise(At1VkDevice device,At1VkDevice queue) {
+void exercise(At1VkDevice device) {
     const Texture color(device,gpu::Painter::color_format),other(device,gpu::Painter::color_format);
     const Texture depth(device,gpu::Painter::depth_format),other_depth(device,gpu::Painter::depth_format);
     const gpu::EffectTarget target{color.view,depth.view,nullptr,width,height,999};
@@ -110,7 +95,7 @@ void exercise(At1VkDevice device,At1VkDevice queue) {
     auto first=renderer.prepare(input,target,{0,255,255}); assert(first);
 
     const auto draw=[&](const auto &work,const Texture &color,const gpu::EffectTarget &target) {
-        return readback(device,queue,color,[&](auto enc) {
+        return readback(device,color.image,[&](auto enc) {
             assert(clear.encode(enc,{target.color,target.depth,At1VkLoadOp_Clear,{0,0,1,1}},nullptr,0,{}));
             assert(renderer.record(enc,*work));
         });
@@ -203,7 +188,7 @@ void exercise(At1VkDevice device,At1VkDevice queue) {
     std::cout<<"Native geometry lifetime: exact bytes, independent material/scissor/targets, depth, eviction and reset passed\n";
 }
 
-void benchmark(At1VkDevice device,At1VkDevice queue,unsigned draws) {
+void benchmark(At1VkDevice device,unsigned draws) {
     assert(draws && draws<=128);
     const Texture color(device,gpu::Painter::color_format),depth(device,gpu::Painter::depth_format);
     const gpu::EffectTarget target{color.view,depth.view,nullptr,width,height,999};
@@ -230,11 +215,11 @@ void benchmark(At1VkDevice device,At1VkDevice queue,unsigned draws) {
                 q.vertices[0].x16=128+i%257;
             }
             assert(renderer.prepare(input,target,{0,255,255}));
-            if (i%128==127) { at1VkSubmit(queue,0,nullptr); at1VkDevicePoll(device,true,nullptr); }
+            if (i%128==127) { at1VkSubmit(device,0,nullptr); at1VkDevicePoll(device,true,nullptr); }
         }
         const auto elapsed=std::chrono::duration<double,std::micro>(std::chrono::steady_clock::now()-start).count();
         measuring=false;
-        at1VkSubmit(queue,0,nullptr); at1VkDevicePoll(device,true,nullptr);
+        at1VkSubmit(device,0,nullptr); at1VkDevicePoll(device,true,nullptr);
         std::cout<<(changing?"changing":"repeated")<<" prepare: "<<elapsed/iterations<<" us/group, "
                  <<writes<<" uploads, "<<uploaded<<" B, "<<buffers<<" buffers\n";
 #ifdef CLOCK_THREAD_CPUTIME_ID
@@ -245,20 +230,9 @@ void benchmark(At1VkDevice device,At1VkDevice queue,unsigned draws) {
 }
 
 int main(int argc,char **argv) {
-    const auto instance=at1VkCreateInstance(nullptr); assert(instance);
-
-    At1VkDevice device{};
-    std::atomic_uint errors{};
-    auto desc=AT1_VK_DEVICE_DESCRIPTOR_INIT;
-    desc.uncapturedErrorCallbackInfo.userdata1=&errors;
-    desc.uncapturedErrorCallbackInfo.callback=[](At1VkDevice ,At1VkErrorType,At1VkStringView message,void *p) {
-        ++*static_cast<std::atomic_uint *>(p); std::cerr.write(message.data,message.length)<<'\n';
-    };
-    device = at1VkCreateDevice(instance,&desc);
-    assert(device);
-    const auto queue=device; assert(queue);
-    if (argc>1) benchmark(device,queue,argc>2?std::stoul(argv[2]):16);
-    else exercise(device,queue);
-    at1VkDevicePoll(device,true,nullptr); assert(!errors.load());
-     at1VkDeviceRelease(device);  at1VkInstanceRelease(instance);
+    const vulkan_test::DiagnosticDevice context;
+    const auto device=context.device.get();
+    if (argc>1) benchmark(device,argc>2?std::stoul(argv[2]):16);
+    else exercise(device);
+    at1VkDevicePoll(device,true,nullptr); assert(!context.errors.load());
 }

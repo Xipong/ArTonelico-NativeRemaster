@@ -11,7 +11,7 @@ use std::{
     ffi::{CStr, CString},
     mem::ManuallyDrop,
     ptr,
-    sync::atomic::AtomicUsize,
+    sync::atomic::{AtomicU64, AtomicUsize},
 };
 
 // Match the bounded state tables used by the game's command recorder.
@@ -78,42 +78,50 @@ pub(crate) struct Instance {
     pub debug: Option<ash::ext::debug_utils::Instance>,
     messenger: vk::DebugUtilsMessengerEXT,
     gpu_profile: bool,
+    #[cfg(test)]
+    _validation_errors: Option<Arc<AtomicUsize>>,
 }
 impl Instance {
     pub fn has_extension(&self, name: &CStr) -> bool {
         self.enabled_extensions.contains(&name)
     }
 
-    /// Unit tests can supply a headless native surface without exposing a
-    /// synthetic window kind or test switches in the production C interface.
     #[cfg(test)]
-    pub(crate) unsafe fn test_from_raw(
+    pub(crate) unsafe fn test_validated(
         entry: ash::Entry,
-        raw: ash::Instance,
-        enabled_extensions: Vec<&'static CStr>,
-    ) -> Arc<Self> {
-        Self::test_from_raw_with_api(entry, raw, enabled_extensions, vk::API_VERSION_1_4)
-    }
-
-    #[cfg(test)]
-    pub(crate) unsafe fn test_from_raw_with_api(
-        entry: ash::Entry,
-        raw: ash::Instance,
-        enabled_extensions: Vec<&'static CStr>,
+        mut enabled_extensions: Vec<&'static CStr>,
         api_version: u32,
+        errors: Arc<AtomicUsize>,
     ) -> Arc<Self> {
+        enabled_extensions.extend([ash::ext::debug_utils::NAME, ash::ext::validation_features::NAME]);
+        let extensions: Vec<_> = enabled_extensions.iter().map(|name| name.as_ptr()).collect();
+        let layers = [c"VK_LAYER_KHRONOS_validation".as_ptr()];
+        let features = [vk::ValidationFeatureEnableEXT::SYNCHRONIZATION_VALIDATION];
+        let mut validation =
+            vk::ValidationFeaturesEXT::default().enabled_validation_features(&features);
+        let mut debug_info = vk::DebugUtilsMessengerCreateInfoEXT::default()
+            .message_severity(vk::DebugUtilsMessageSeverityFlagsEXT::ERROR)
+            .message_type(vk::DebugUtilsMessageTypeFlagsEXT::GENERAL
+                | vk::DebugUtilsMessageTypeFlagsEXT::VALIDATION
+                | vk::DebugUtilsMessageTypeFlagsEXT::PERFORMANCE)
+            .pfn_user_callback(Some(count_validation_errors))
+            .user_data(Arc::as_ptr(&errors).cast_mut().cast());
+        let app = vk::ApplicationInfo::default().application_name(c"AT1 Vulkan tests").api_version(api_version);
+        let raw = entry.create_instance(&vk::InstanceCreateInfo::default()
+            .application_info(&app)
+            .enabled_extension_names(&extensions)
+            .enabled_layer_names(&layers)
+            .push(&mut validation)
+            .push(&mut debug_info), None).expect("requested Vulkan API and Khronos validation are required");
+        let debug = ash::ext::debug_utils::Instance::load(&entry, &raw);
+        let messenger = debug.create_debug_utils_messenger(&debug_info, None).unwrap();
         let surface_loader = ash::khr::surface::Instance::load(&entry, &raw);
         Arc::new(Self {
-            entry,
-            raw,
-            api_version,
-            surface_loader,
-            enabled_extensions,
-            debug: None,
-            messenger: vk::DebugUtilsMessengerEXT::null(),
-            gpu_profile: false,
+            entry, raw, api_version, surface_loader, enabled_extensions,
+            debug: Some(debug), messenger, gpu_profile: false, _validation_errors: Some(errors),
         })
     }
+
 }
 impl Drop for Instance {
     fn drop(&mut self) {
@@ -152,8 +160,6 @@ pub(crate) struct Adapter {
     pub max_buffer_size: u64,
     driver_name: String,
     driver_info: String,
-    subgroup_min: u32,
-    subgroup_max: u32,
 }
 impl Adapter {
     pub(crate) fn image_limits(&self, format: vk::Format, usage: vk::ImageUsageFlags)
@@ -179,6 +185,8 @@ impl Adapter {
 
 #[derive(Default)]
 pub(crate) struct ResourceCounters {
+    pub buffer_bytes: AtomicU64,
+    pub image_bytes: AtomicU64,
     pub buffers: AtomicUsize,
     pub textures: AtomicUsize,
     pub texture_views: AtomicUsize,
@@ -218,12 +226,7 @@ pub(crate) struct Device {
     pub image_allocator: Mutex<ManuallyDrop<Allocator>>,
     description: String,
     pub vk_features: vk::PhysicalDeviceFeatures,
-    pub ordered_fragment_interlock: bool,
     pub dynamic_color: Option<ash::ext::extended_dynamic_state3::Device>,
-    pub swapchain_enabled: bool,
-    pub swapchain_maintenance1: bool,
-    pub swapchain_maintenance1_khr: bool,
-    pub maintenance5: bool,
     pub pipeline_cache: Mutex<Option<pipeline_cache::PipelineCache>>,
     pub counters: ResourceCounters,
     pub debug: Option<ash::ext::debug_utils::Device>,
@@ -286,9 +289,6 @@ impl Device {
         let _present = (!Arc::ptr_eq(&self.graphics_queue, &self.present_queue))
             .then(|| self.present_queue.lock());
         self.raw.device_wait_idle()
-    }
-    pub fn raw(&self) -> &ash::Device {
-        &self.raw
     }
     pub fn has_feature(&self, name: u32) -> bool {
         self.adapter.has_feature(name)
@@ -368,6 +368,27 @@ impl Drop for Device {
     }
 }
 
+#[cfg(test)]
+unsafe extern "system" fn count_validation_errors(
+    severity: vk::DebugUtilsMessageSeverityFlagsEXT,
+    _: vk::DebugUtilsMessageTypeFlagsEXT,
+    data: *const vk::DebugUtilsMessengerCallbackDataEXT<'_>,
+    userdata: *mut std::ffi::c_void,
+) -> vk::Bool32 {
+    if severity.contains(vk::DebugUtilsMessageSeverityFlagsEXT::ERROR) {
+        (&*userdata.cast::<AtomicUsize>()).fetch_add(1, Ordering::Relaxed);
+        if let Some(data) = data.as_ref() {
+            if !data.p_message.is_null() {
+                eprintln!(
+                    "[at1-test-validation] {}",
+                    CStr::from_ptr(data.p_message).to_string_lossy()
+                );
+            }
+        }
+    }
+    vk::FALSE
+}
+
 unsafe extern "system" fn debug_callback(
     severity: vk::DebugUtilsMessageSeverityFlagsEXT,
     _kind: vk::DebugUtilsMessageTypeFlagsEXT,
@@ -414,7 +435,6 @@ unsafe fn create_instance(
         ash::khr::surface::NAME,
         ash::khr::win32_surface::NAME,
         ash::khr::xlib_surface::NAME,
-        ash::khr::xcb_surface::NAME,
         ash::khr::wayland_surface::NAME,
         ash::khr::surface_maintenance1::NAME,
         ash::ext::surface_maintenance1::NAME,
@@ -499,6 +519,8 @@ unsafe fn create_instance(
         debug,
         messenger,
         gpu_profile,
+        #[cfg(test)]
+        _validation_errors: None,
     }))
 }
 
@@ -680,7 +702,7 @@ unsafe fn inspect_adapter(
             if let Some(surface) = surface {
                 if !instance
                     .surface_loader
-                    .get_physical_device_surface_support(physical, i as u32, surface.raw)
+                    .get_physical_device_surface_support(physical, i as u32, surface.native.raw)
                     .unwrap_or(false)
                 {
                     return None;
@@ -754,8 +776,6 @@ unsafe fn inspect_adapter(
         driver_info: CStr::from_ptr(driver.driver_info.as_ptr())
             .to_string_lossy()
             .into_owned(),
-        subgroup_min: v13props.min_subgroup_size,
-        subgroup_max: v13props.max_subgroup_size,
     }))
 }
 
@@ -764,7 +784,7 @@ unsafe fn select_adapter(
     desc: &At1VkDeviceDescriptor,
 ) -> Result<Arc<Adapter>, String> {
     let surface = (!desc.surface.is_null()).then(|| ref_handle::<Surface, _>(desc.surface));
-    if surface.is_some_and(|s| !Arc::ptr_eq(&s.instance, instance)) {
+    if surface.is_some_and(|s| !Arc::ptr_eq(&s.native.instance, instance)) {
         return Err("surface belongs to another Vulkan instance".into());
     }
     let physical = match instance.raw.enumerate_physical_devices() {
@@ -1073,12 +1093,7 @@ unsafe fn open_device(
             adapter.ordered_fragment_interlock,
         ),
         vk_features,
-        ordered_fragment_interlock: adapter.ordered_fragment_interlock,
         dynamic_color,
-        swapchain_enabled: adapter.swapchain_enabled,
-        swapchain_maintenance1: adapter.swapchain_maintenance1,
-        swapchain_maintenance1_khr: adapter.swapchain_maintenance1_khr,
-        maintenance5: adapter.maintenance5,
         pipeline_cache: Mutex::new(None),
         counters: Default::default(),
         debug,
@@ -1114,7 +1129,7 @@ pub unsafe extern "C" fn at1VkCreateDevice(
 pub unsafe extern "C" fn at1VkDeviceHasOrderedFragmentInterlock(
     device: At1VkDevice,
 ) -> At1VkBool {
-    (!device.is_null() && ref_handle::<Device, _>(device).ordered_fragment_interlock) as At1VkBool
+    (!device.is_null() && ref_handle::<Device, _>(device).adapter.ordered_fragment_interlock) as At1VkBool
 }
 
 #[no_mangle]
@@ -1219,6 +1234,20 @@ pub unsafe extern "C" fn at1VkGetResourceCounts(
     };
 }
 
+#[no_mangle]
+pub unsafe extern "C" fn at1VkGetAllocationBytes(
+    device: At1VkDevice,
+    buffers: *mut u64,
+    images: *mut u64,
+) {
+    if device.is_null() || buffers.is_null() || images.is_null() {
+        return;
+    }
+    let counters = &ref_handle::<Device, _>(device).counters;
+    *buffers = counters.buffer_bytes.load(Ordering::Relaxed);
+    *images = counters.image_bytes.load(Ordering::Relaxed);
+}
+
 static LOG: Mutex<(At1VkLogCallback, usize)> = Mutex::new((None, 0));
 struct VulkanLogger;
 static VK_LOGGER: VulkanLogger = VulkanLogger;
@@ -1277,6 +1306,7 @@ pub extern "C" fn at1VkSetLogLevel(level: u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::commands::test_api::*;
 
     #[test]
     fn require_vulkan_13_and_accept_newer_core_versions() {
@@ -1317,78 +1347,6 @@ mod tests {
         assert!(!select_pixel_interlock(false, mesa, false, None));
     }
 
-    extern "C" {
-        fn at1VkBeginEncoding(
-            device: At1VkDevice) -> At1VkEncoder;
-        fn at1VkBeginDeferredEncoding(device: At1VkDevice) -> At1VkEncoder;
-        fn at1VkEncoderSealPendingUploads(encoder: At1VkEncoder) -> At1VkBool;
-        fn at1VkEncoderDispatch(encoder: At1VkEncoder, dispatch: *const At1VkComputeDispatch,
-                                 count: usize, uses: *const At1VkComputeUse, use_count: usize);
-        fn at1VkEncoderBeginRenderPass(
-            encoder: At1VkEncoder,
-            desc: *const At1VkRenderPassDescriptor,
-        ) -> At1VkRenderPass;
-        fn at1VkRenderPassSetPipeline(pass: At1VkRenderPass, pipeline: At1VkRenderPipeline);
-        fn at1VkRenderPassDraw(
-            pass: At1VkRenderPass,
-            vertex_count: u32,
-            instance_count: u32,
-            first_vertex: u32,
-            first_instance: u32,
-        );
-        fn at1VkRenderPassEnd(pass: At1VkRenderPass);
-
-        fn at1VkEncoderClearBuffer(encoder: At1VkEncoder, buffer: At1VkBuffer, offset: u64, size: u64);
-        fn at1VkEncoderCopyBufferToBuffer(
-            encoder: At1VkEncoder,
-            source: At1VkBuffer,
-            source_offset: u64,
-            destination: At1VkBuffer,
-            destination_offset: u64,
-            size: u64,
-        );
-        fn at1VkEncoderCopyTextureToBuffer(
-            encoder: At1VkEncoder,
-            source: *const At1VkTexelCopyTextureInfo,
-            destination: *const At1VkTexelCopyBufferInfo,
-            size: *const At1VkExtent3D,
-        );
-        fn at1VkEncoderFinish(
-            encoder: At1VkEncoder) -> At1VkCommandBuffer;
-        fn at1VkEncoderRelease(encoder: At1VkEncoder);
-        fn at1VkCommandBufferRelease(command: At1VkCommandBuffer);
-        fn at1VkSubmit(
-            queue: At1VkDevice,
-            count: usize,
-            commands: *const At1VkCommandBuffer,
-        ) -> At1VkSubmissionIndex;
-        fn at1VkDevicePoll(
-            device: At1VkDevice,
-            wait: At1VkBool,
-            index: *const At1VkSubmissionIndex,
-        ) -> At1VkBool;
-    }
-
-    unsafe extern "system" fn count_validation_errors(
-        severity: vk::DebugUtilsMessageSeverityFlagsEXT,
-        _: vk::DebugUtilsMessageTypeFlagsEXT,
-        data: *const vk::DebugUtilsMessengerCallbackDataEXT<'_>,
-        userdata: *mut std::ffi::c_void,
-    ) -> vk::Bool32 {
-        if severity.contains(vk::DebugUtilsMessageSeverityFlagsEXT::ERROR) {
-            (&*userdata.cast::<AtomicUsize>()).fetch_add(1, Ordering::Relaxed);
-            if let Some(data) = data.as_ref() {
-                if !data.p_message.is_null() {
-                    eprintln!(
-                        "[baseline-validation] {}",
-                        CStr::from_ptr(data.p_message).to_string_lossy()
-                    );
-                }
-            }
-        }
-        vk::FALSE
-    }
-
     unsafe extern "C" fn count_expected_capability_error(
         _: At1VkDevice,
         kind: At1VkErrorType,
@@ -1405,7 +1363,7 @@ mod tests {
     }
 
     unsafe fn test_readback(device: At1VkDevice, buffer: At1VkBuffer, bytes: usize) -> Vec<u8> {
-        let index = ref_handle::<Device,_>(device).state.lock().last;
+        let index = ref_handle::<Device,_>(device).committed.load(Ordering::Acquire);
         assert_ne!(index, 0);
         assert_ne!(at1VkDevicePoll(device, 1, &index), 0);
         assert_ne!(at1VkBufferInvalidate(buffer, 0, bytes as u64), 0);
@@ -1764,44 +1722,10 @@ mod tests {
     }
 
     unsafe fn shader_layout_validation(api_version: u32, inline_spirv: bool) {
-        let errors = AtomicUsize::new(0);
+        let errors = Arc::new(AtomicUsize::new(0));
         let capability_errors = AtomicUsize::new(0);
         let entry = ash::Entry::load().expect("Vulkan loader is required");
-        let extensions = [
-            ash::ext::debug_utils::NAME,
-            ash::ext::validation_features::NAME,
-        ];
-        let names: Vec<_> = extensions.iter().map(|name| name.as_ptr()).collect();
-        let layers = [c"VK_LAYER_KHRONOS_validation".as_ptr()];
-        let features = [vk::ValidationFeatureEnableEXT::SYNCHRONIZATION_VALIDATION];
-        let mut validation =
-            vk::ValidationFeaturesEXT::default().enabled_validation_features(&features);
-        let mut debug = vk::DebugUtilsMessengerCreateInfoEXT::default()
-            .message_severity(vk::DebugUtilsMessageSeverityFlagsEXT::ERROR)
-            .message_type(
-                vk::DebugUtilsMessageTypeFlagsEXT::VALIDATION
-                    | vk::DebugUtilsMessageTypeFlagsEXT::GENERAL,
-            )
-            .pfn_user_callback(Some(count_validation_errors))
-            .user_data((&errors as *const AtomicUsize).cast_mut().cast());
-        let app = vk::ApplicationInfo::default().api_version(api_version);
-        let raw = entry
-            .create_instance(
-                &vk::InstanceCreateInfo::default()
-                    .application_info(&app)
-                    .enabled_extension_names(&names)
-                    .enabled_layer_names(&layers)
-                    .push(&mut validation)
-                    .push(&mut debug),
-                None,
-            )
-            .expect("Vulkan 1.3 and Khronos validation are required");
-        let debug_loader = ash::ext::debug_utils::Instance::load(&entry, &raw);
-        let messenger = debug_loader
-            .create_debug_utils_messenger(&debug, None)
-            .unwrap();
-        let instance =
-            Instance::test_from_raw_with_api(entry, raw, extensions.to_vec(), api_version);
+        let instance = Instance::test_validated(entry, vec![], api_version, errors.clone());
         let mut adapter = instance
             .raw
             .enumerate_physical_devices()
@@ -1847,7 +1771,6 @@ mod tests {
         let retired = Arc::downgrade(&device);
         drop(device);
         assert!(retired.upgrade().is_none(), "cancelled and retired packets must release their device");
-        debug_loader.destroy_debug_utils_messenger(messenger, None);
         drop(instance);
         assert_eq!(
             capability_errors.load(Ordering::Acquire),

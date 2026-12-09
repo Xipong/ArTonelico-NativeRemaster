@@ -179,20 +179,10 @@ def install(source_path, destination):
 
 
 def publish(source, parent, name):
-    from asset_filesystem import rename_new, sync_directory
+    from asset_filesystem import staged_directory, sync_directory
 
-    try:
-        os.stat(name, dir_fd=parent, follow_symlinks=False)
-    except FileNotFoundError:
-        pass
-    else:
-        raise FileExistsError(f'output already exists: {name}')
-    stage_name = '.at1-stream-' + secrets.token_hex(16)
-    os.mkdir(stage_name, 0o700, dir_fd=parent)
-    stage = os.open(stage_name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
     created = []
-    published = False
-    try:
+    with staged_directory(parent, name, '.at1-stream-', flat_files=created) as stage:
         if os.fstat(source.fileno()).st_size != ARCHIVE_BYTES:
             raise ValueError('unsupported STREAM.AFS size')
         def read(offset, count):
@@ -200,24 +190,7 @@ def publish(source, parent, name):
             return exact(source, count)
         _, answer = unpack(read, lambda filename: create_file(stage, filename, created))
         sync_directory(stage)
-        if not os.path.samestat(os.stat(stage_name, dir_fd=parent, follow_symlinks=False), os.fstat(stage)):
-            raise ValueError('stream staging identity changed')
-        rename_new(parent, stage_name, name)
-        published = True
-        if not os.path.samestat(os.stat(name, dir_fd=parent, follow_symlinks=False), os.fstat(stage)):
-            raise ValueError('stream publication identity changed')
-        sync_directory(parent)
-        return answer
-    finally:
-        try:
-            if not published and os.path.samestat(os.stat(stage_name, dir_fd=parent, follow_symlinks=False), os.fstat(stage)):
-                # Only files created in this fresh private directory; never
-                # recurse into unrecognized paths or touch an existing install.
-                for path in reversed(created):
-                    os.unlink(path, dir_fd=stage)
-                os.rmdir(stage_name, dir_fd=parent)
-        finally:
-            os.close(stage)
+    return answer
 
 
 class InstalledStream:

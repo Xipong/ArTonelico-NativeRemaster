@@ -181,12 +181,6 @@ public:
             return visit(slot.header,slot.operand);
         });
     }
-    template<class Payload,class Visit>
-    bool all_after(HeldMarker marker,Visit visit) const {
-        return all_after_operands(marker,[&](const Header &header,const Operand &operand) {
-            return visit(header,operand.get<Payload>());
-        });
-    }
     void post_boundary(Message message) { post(message); flush(); }
     // A batch on the producer side: posts after hold() are written at once but published together, at flush() (or when kBatchMessages
     // have gathered, or before the producer waits for space). Only the producer calls these; a ring nobody holds publishes every post.
@@ -200,7 +194,6 @@ public:
     // Take before checking external work. Unlike ring publication, wake()
     // does not change head_; the ticket carries it through to the wait.
     std::uint32_t wake_ticket() const { return posted_.load(std::memory_order_acquire); }
-    void wait_for_work(int timeout_ms);
     void wait_for_work(int timeout_ms, std::uint32_t observed_wake);
     // One precise render-owner wait, interrupted by the same wake ticket as
     // ordinary work. A held marker may stay in the ring until its source turn.

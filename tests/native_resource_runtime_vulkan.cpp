@@ -1,6 +1,7 @@
 // Actual source material owner, completed screen draws and native GPU pixels.
-#include "render/gpu/gpu.cpp"
+#include "native_display_fixture.hpp"
 #include "render/queue.hpp"
+#include "ps2/memory.hpp"
 #include "at1_effect_depth.hpp"
 #include "rendering/resources/retail_screen_draw_wire.hpp"
 #include <array>
@@ -9,6 +10,9 @@
 #include <fstream>
 #include <stdexcept>
 #include <string_view>
+
+// The queue consumer can read guest RAM while sealing a retail scene.
+#include "fixtures/ee_ram_only.hpp"
 
 static std::atomic<unsigned> render_passes{};
 extern "C" At1VkRenderPass __real_at1VkEncoderBeginRenderPass(At1VkEncoder,const At1VkRenderPassDescriptor *);
@@ -60,7 +64,7 @@ void vertices(U color,U x,U y,U w,U h,bool textured,U z=0,const at1::hud_source:
 void reset() {
     wait_idle();retire_images(object);retire_images(object+320);
     restore_display(nullptr);
-    native_scene_extent(width*g_scale,height*g_scale,width,height,false,{});
+    native_scene_extent(width*g_scale,height*g_scale,width,height,false);
     surfaces=owner.initialize(0xade9c0,1,
         {width,height,resources::ColorFormat::rgb8,resources::DepthFormat::unsigned16},
         {width,height,true,false});
@@ -91,7 +95,7 @@ void image(source::ImageSource id,U format,U x,U y=0,std::uint64_t alpha=0x80000
     vertices(0x80808080u,x,y,8,4,true,0,{material.ctx[0].tex0,id,palette});
 }
 std::vector<U> pixels(unsigned bank=1) {
-    flush();wait_idle();
+    flush_until(PresentationClock::time_point::max());wait_idle();
     const auto read=hw::scene_read_color(surfaces->colors[bank].value);
     need(bool(read),"owned target unavailable");
     std::vector<U> result;
@@ -118,7 +122,7 @@ void rectangle(std::span<const U> actual,std::span<const U> expected,U x,U y=0,U
 #include "rendering/materials/native_pabe_pixels.inc"
 
 std::vector<U> effect_target_rgba() {
-    flush();wait_idle();
+    flush_until(PresentationClock::time_point::max());wait_idle();
     const auto read=hw::scene_read_color(surfaces->colors[1].value);
     std::vector<U> rgba;
     need(read && read_native_surface_pixels(read.color,read.width,read.height,At1VkTextureAspect_All,rgba),
@@ -235,7 +239,7 @@ void sorted_effect_pixels() {
     };
     run.indices={{4,2,0},{6,1,3},{0,5,3},{2,6,4}};
     const auto planes=[] {
-        flush();wait_idle();
+        flush_until(PresentationClock::time_point::max());wait_idle();
         const auto surface=hw::scene_read_surface(surfaces->colors[1].value);
         need(bool(surface),"sorted effect lost its depth plane");
         const auto w=surface.color.width,h=surface.color.height;
@@ -315,7 +319,7 @@ void offscreen_surface() {
     fill.vertices[0].x=(2048-16)*16;fill.vertices[0].y=(2048-8)*16;
     fill.vertices[1].x=(2048+16)*16;fill.vertices[1].y=(2048+8)*16;
     ps2::renderer::render_screen(fill);
-    flush();wait_idle();
+    flush_until(PresentationClock::time_point::max());wait_idle();
     auto read=hw::scene_read_color(lease->color.value);
     need(read && read.logical_w==32 && read.logical_h==16 && read.x_scale==1.f,"offscreen extent or camera chart changed");
     std::vector<U> before;
@@ -437,7 +441,7 @@ void offscreen_surface() {
                 v.x=16*xs[i];v.y=16*ys[i];v.z=depths[draw][i];v.rgba=tints[draw][i];
             }
             ps2::renderer::render_screen(triangle);
-            if(split)emit_all();
+            if(split)flush_all();
         }
     };
     const auto read_crossed_depth=[&] {
@@ -469,7 +473,7 @@ void offscreen_surface() {
     ps2::state::Writer saved;surface_state(saved);
     restore_display(nullptr);
     ps2::state::Reader input(saved.out.data(),saved.out.size());surface_state(input);
-    flush();wait_idle();
+    flush_until(PresentationClock::time_point::max());wait_idle();
     read=hw::scene_read_color(lease->color.value);
     std::vector<U> restored;
     need(read && read_native_surface_pixels(read.color,read.width,read.height,At1VkTextureAspect_All,restored),"restored offscreen pixels unavailable");
@@ -754,8 +758,8 @@ int main(int argc,char **argv) {
     try {
         need(argc>=2,"missing test case");
         const std::string_view name=argv[1];
-        if(name=="queued-ui")ps2::renderer::init();
-        else need(init(Mode::primary),"headless native GPU initialization failed");
+        if(name=="queued-ui")ps2::init_graphics();
+        else need(init(nullptr),"headless native GPU initialization failed");
         if(name=="queued-ui")queued_ui_sampling();
         else if(name=="sorted-effect")sorted_effect_pixels();
         else if(name=="effect-grid")effect_grid_pixels();else if(name=="offscreen")offscreen_surface();else if(name=="formats")formats();else if(name=="palettes")palettes();

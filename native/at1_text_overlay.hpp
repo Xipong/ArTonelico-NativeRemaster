@@ -13,20 +13,19 @@ namespace ps2::at1_text {
 using Tile = std::array<std::uint8_t, 24 * 12>; // low nibble = left pixel
 // Configure once BEFORE cold boot on the EE thread; no hot toggle/savestates.
 enum class Mode { observe_only, present };
-enum class FontRegistration { memory_private, file_private };
 struct NativeFontConfig {
     std::filesystem::path file; // bundled TTF for translated text rendering
     std::string face;           // exact UTF-8 GDI face (no substitution)
     int weight = 400, em = 22, baseline = 20;
-    FontRegistration registration = FontRegistration::memory_private;
     bool proportional = false; // opt-in, strict left/100%-scale/zero-gap slot domain
+    bool operator==(const NativeFontConfig &) const = default;
 };
 struct Counters {
     std::uint64_t parser_entries{}, source_matches{}, substitutions{}, dialogues{}, glyphs{}, refusals{};
 };
 // Gate startup state-load, quicksave/load AND warm reset before any EE/RAM change.
 bool state_requires_cold_boot();
-// Bind ISO-only boot bytes to the same retail ELF before enabling presentation.
+// Authenticate the loaded executable before enabling translated text.
 bool supports_elf(std::span<const std::uint8_t> elf);
 // Synchronous, thread-confined localization bootstrap. Borrow the exact loaded
 // buffer: its owner must keep it alive and unchanged through the last consumer.

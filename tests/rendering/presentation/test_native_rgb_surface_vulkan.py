@@ -1,30 +1,18 @@
 """RGB surface updates preserve alpha, exact/float depth and immutable sources."""
-import os
 from pathlib import Path
 import subprocess
 
-import pytest
+from vulkan_fixture import ROOT, build_linux_fixture, linux_run_env
 
-ROOT = Path(__file__).resolve().parents[3]
-GPU = ROOT / 'upstream/runtime/runtime/src/render/gpu'
+RUNTIME = ROOT / 'upstream/runtime/runtime'
 
 
-def test_native_rgb_surface(tmp_path):
-    sdk_root = os.environ.get('AT1_LINUX_VULKAN_ROOT')
-    if not sdk_root:
-        pytest.skip('set AT1_LINUX_VULKAN_ROOT for the native RGB surface Vulkan witness')
-    sdk = Path(sdk_root).resolve()
-    library = (sdk / 'lib/libat1_vulkan.so').resolve(strict=True)
-    binary = tmp_path / 'native-rgb-surface'
-    subprocess.run([
-        os.environ.get('CXX', 'clang++'), '-std=c++20', '-O2', '-Wall', '-Wextra', '-Werror',
-        '-I', GPU, '-I', ROOT / 'native', '-I', ROOT / 'upstream/runtime/runtime/include',
-        '-I', ROOT / 'upstream/runtime/engine/include',
-        '-I', sdk / 'include', Path(__file__).with_name('native_rgb_surface_vulkan.cpp'),
-        f'-Wl,-rpath,{library.parent}', library, '-pthread', '-o', binary,
-    ], check=True, timeout=60)
-    runtime = tmp_path / 'runtime'
-    runtime.mkdir(mode=0o700)
-    subprocess.run([binary], check=True, timeout=60, env={
-        **os.environ, 'XDG_RUNTIME_DIR': str(runtime), 'XDG_CACHE_HOME': str(tmp_path / 'cache'),
-    })
+def test_native_rgb_surface(tmp_path, linux_vulkan_sdk):
+    binary = build_linux_fixture(
+        tmp_path / 'native-rgb-surface', linux_vulkan_sdk,
+        [Path(__file__).with_name('native_rgb_surface_vulkan.cpp')],
+        includes=(RUNTIME / 'src/render/gpu', ROOT / 'native', RUNTIME / 'include',
+                  RUNTIME.parent / 'engine/include'),
+        flags=('-Wall', '-Wextra', '-Werror'), timeout=60)
+    subprocess.run([binary], check=True, timeout=60,
+                   env=linux_run_env(tmp_path / 'runtime', tmp_path / 'cache'))

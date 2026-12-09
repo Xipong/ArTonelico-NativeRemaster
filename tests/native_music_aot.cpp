@@ -10,16 +10,10 @@
 #include <iterator>
 #include <stdexcept>
 #include <vector>
+#include "fixtures/ee_ram_only.hpp"
 namespace ps2 {
-alignas(16) std::uint8_t g_ram[kRamSize]{}; std::uint8_t g_spr[kScratchpadSize]{};
 bool preempt(Cpu &) { throw std::runtime_error("preemption unexpected"); }
 void bad_entry(Cpu &,std::uint32_t) { throw std::runtime_error("bad entry"); }
-std::uint32_t slow_ld32(std::uint32_t) { throw std::runtime_error("MMIO unexpected"); }
-std::uint16_t slow_ld16(std::uint32_t) { throw std::runtime_error("MMIO unexpected"); }
-std::uint8_t slow_ld8(std::uint32_t) { throw std::runtime_error("MMIO unexpected"); }
-std::uint64_t slow_ld64(std::uint32_t) { throw std::runtime_error("MMIO unexpected"); }
-void slow_st32(std::uint32_t,std::uint32_t) { throw std::runtime_error("MMIO unexpected"); }
-void slow_st64(std::uint32_t,std::uint64_t) { throw std::runtime_error("MMIO unexpected"); }
 }
 namespace {
 std::array<std::uint32_t,3> play{}; unsigned starts{};

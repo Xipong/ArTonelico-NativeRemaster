@@ -4,12 +4,10 @@ CPU backing allocation, loading, selection, alpha and geometry remain authored.
 Image policy and RGB compaction replace the retired residency/transport leaves.
 """
 from __future__ import annotations
-
+from aot_stage import require_retail_elf as validate_elf
+from aot_stage import replace_once as exact, retired_labels, source_block as block
 from hashlib import sha256
-import re
-import struct
 
-from instrument_fastboot_units import ELF_SHA256, ELF_SIZE
 
 PINS = {
     'unit_000C.cpp': (
@@ -29,51 +27,16 @@ PINS = {
         (0x111880,0x111900,'8e1181417540b9eb2f7a015f6b1440a83eef5c2bc418a7d26853bd9d37484b5e'),
     ),
 }
-CALLERS={
-    0x133b5c:(0x133c38,), 0x133bbc:(0x133c74,), 0x133e94:(0x133ba4,0x134ce4),
-    0x13520c:(0x134324,), 0x13531c:(0x134330,),
-    0x1353a4:(0x134350,), 0x135434:(0x134368,),
-}
 NS='ps2::at1_backdrop_source'
 
 
-def block(text,first,last):
-    marker=f'L_{first:08X}:\n'
-    if text.count(marker)!=1:raise ValueError('native backdrop start drift')
-    a=text.index(marker)
-    end=f'L_{last:08X}:\n' if last is not None else '\n}'
-    b=text.index(end,a+len(marker))
-    return text[a:b]
-
-
-def exact(text,old,new):
-    if text.count(old)!=1:raise ValueError('native backdrop seam drift: '+old[:100])
-    return text.replace(old,new,1)
-
-
 def retired(old,keep=()):
-    labels=[int(x,16) for x in re.findall(r'^L_([0-9A-F]{8}):$',old,re.M)]
-    labels=[x for x in labels if x not in keep]
-    return ''.join(f'L_{x:08X}:\n' for x in labels)+(
-        '    throw std::runtime_error("Retired backdrop transport continuation");\n' if labels else '')
+    return retired_labels(old, keep, "throw std::runtime_error(\"Retired backdrop transport continuation\");")
 
 
 def replace(text,first,last,new,keep=()):
     old=block(text,first,last)
     return exact(text,old,new+retired(old,keep))
-
-
-def validate_elf(elf):
-    if len(elf)!=ELF_SIZE or sha256(elf).hexdigest()!=ELF_SHA256:
-        raise ValueError('native backdrop requires the pinned retail ELF')
-    calls={pc:[] for pc in CALLERS}
-    pointers={pc|alias for pc in calls for alias in (0,0x20000000,0x30000000,0x80000000,0xa0000000)}
-    for offset,(word,) in enumerate(struct.iter_unpack('<I',elf[:len(elf)//4*4])):
-        if word in pointers:raise ValueError('retired backdrop leaf acquired an indirect owner')
-        target=(word&0x3ffffff)*4
-        if word>>26 in (2,3) and target in calls:calls[target].append(offset*4+0xff000)
-    if {pc:tuple(sites) for pc,sites in calls.items()}!=CALLERS:
-        raise ValueError('native backdrop caller census changed')
 
 
 def instrument_unit(name,text,elf):

@@ -1,4 +1,5 @@
 #pragma once
+#include "at1_source_witness.hpp"
 
 #include "at1_projected_source.hpp"
 
@@ -8,15 +9,13 @@ namespace ps2::ribbon_source {
 // checkpoints own every value across resource callbacks and loop preemption.
 // These are native Vertex fields, with no tag, register list or output cursor.
 inline constexpr unsigned source_frame=672,vertex_words=10,frame_bytes=832;
-inline constexpr auto proof=source_memory_revision::Proof::ribbon_source;
-static_assert(source_memory_revision::covers_code(proof,0x2f2944,0xf00));
 
 inline void authenticate() {
-    static source_memory_revision::CachedCheck check;
-    if(!check.matches(source_memory_revision::revision(ram_identity(),proof),[] {
-        unsigned hash=ram_source_hash(0x2f2944,0x2f3844-0x2f2944);
-        return hash==0x7c3d1c44u;
-    }))throw std::runtime_error("Ribbon source author changed");
+    static constexpr source_witness::Hash witnesses[]{
+        {0x2f2944, 0xf00, 0x7c3d1c44},
+    };
+    if (!source_witness::matches<source_witness::Proof::ribbon_source, witnesses>())
+        throw std::runtime_error("Ribbon source author changed");
 }
 inline unsigned address(unsigned at,unsigned bytes) {
     const auto offset=ram_address::offset(at);
@@ -76,7 +75,7 @@ inline void complete_pair(Cpu &c) {
         draw.frame=::at1::hud_source::source_frame();
         for(unsigned i=0;i<4;++i)draw.vertices[i]=read(c,i);
         const auto record=address(ld32(c.r[29].w[0]+552),20);
-        projected_source::descriptor_texture(draw,unsigned(std::int32_t(std::int16_t(ld16(record)))));
+        screen_source::bind_texture(draw,unsigned(std::int32_t(std::int16_t(ld16(record)))));
         const auto submit=screen_source::submit.load(std::memory_order_acquire);
         if(!submit || !submit(c,draw))throw std::runtime_error("Ribbon draw was not accepted");
     }
