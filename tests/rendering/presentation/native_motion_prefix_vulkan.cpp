@@ -6,6 +6,12 @@
 // Native Vulkan prefix copies and the renderer's retained endpoint leases.
 #include "at1_display_resources.hpp"
 #include "at1_native_capture.hpp"
+#include "ps2/memory.hpp"
+
+namespace ps2 {
+alignas(64) std::uint8_t g_ram[kRamSize + 64];
+}
+
 #define __wrap_at1VkEncoderBeginRenderPass source_field_begin_pass
 #ifdef AT1_NATIVE_PC_ONLY
 #include "../../native_scene_consumer_vulkan.cpp"
