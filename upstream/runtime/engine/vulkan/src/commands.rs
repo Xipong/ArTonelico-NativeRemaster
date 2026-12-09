@@ -23,6 +23,8 @@ pub(crate) use queue::{drain, finish_timing};
 use recording::*;
 pub(crate) use transfer::initialize_texture;
 
+const INDIRECT_STRIDE: u32 = std::mem::size_of::<vk::DrawIndirectCommand>() as u32;
+
 #[derive(Default)]
 struct FxHasher(u64);
 impl Hasher for FxHasher {

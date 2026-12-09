@@ -17,6 +17,32 @@ struct DepthAttachment<'a> {
     depth_readonly: bool,
     stencil_readonly: bool,
 }
+impl DepthAttachment<'_> {
+    fn access(&self) -> TextureState {
+        let readonly = self.depth_readonly && (self.stencil_readonly
+            || !self.view.range().aspect_mask.contains(vk::ImageAspectFlags::STENCIL));
+        let stage = vk::PipelineStageFlags2::EARLY_FRAGMENT_TESTS | vk::PipelineStageFlags2::LATE_FRAGMENT_TESTS;
+        let read = vk::AccessFlags2::DEPTH_STENCIL_ATTACHMENT_READ;
+        if readonly {
+            image_access(stage, read, vk::ImageLayout::DEPTH_STENCIL_READ_ONLY_OPTIMAL)
+        } else {
+            image_access(stage, read | vk::AccessFlags2::DEPTH_STENCIL_ATTACHMENT_WRITE,
+                vk::ImageLayout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL)
+        }
+    }
+
+    fn attachments(&self, layout: vk::ImageLayout) -> [Option<vk::RenderingAttachmentInfo<'static>>; 2] {
+        let aspects = self.view.range().aspect_mask;
+        [
+            (vk::ImageAspectFlags::DEPTH, self.depth_load, self.depth_store),
+            (vk::ImageAspectFlags::STENCIL, self.stencil_load, self.stencil_store),
+        ].map(|(aspect, load, store)| aspects.contains(aspect).then(|| {
+            vk::RenderingAttachmentInfo::default().image_view(self.view.image_view()).image_layout(layout)
+                .load_op(load_op(load)).store_op(store_op(store))
+                .clear_value(vk::ClearValue { depth_stencil: self.clear })
+        }))
+    }
+}
 struct VertexRange {
     buffer: Arc<Buffer>,
     offset: u64,
@@ -378,13 +404,12 @@ unsafe fn set_group(
     handle: At1VkDescriptorSet,
     offsets: &[u32],
 ) {
-    match update_set(&mut state.sets, index, handle, offsets) {
-        Some(changed) => {
-            if changed {
-                state.sets_dirty |= 1u64 << index;
-            }
-        }
-        None => render_error(device, encoder, "Render bind group index out of bounds"),
+    let Some(slot) = state.sets.get_mut(index as usize) else {
+        render_error(device, encoder, "Render bind group index out of bounds");
+        return;
+    };
+    if update_set(slot, handle, offsets) {
+        state.sets_dirty |= 1 << index;
     }
 }
 unsafe fn set_vertex(
@@ -472,7 +497,13 @@ pub unsafe extern "C" fn at1VkRenderPassSetDescriptorSet(
     n: usize,
     offsets: *const u32,
 ) {
-    with_render(h, |d, e, s| set_group(d, e, s, i, g, slice(offsets, n)));
+    with_render(h, |d, e, s| {
+        if let Some(offsets) = descriptor_offsets(offsets, n) {
+            set_group(d, e, s, i, g, offsets);
+        } else {
+            render_error(d, e, "Invalid graphics dynamic offset range");
+        }
+    });
 }
 #[no_mangle]
 pub unsafe extern "C" fn at1VkRenderPassSetVertexBuffer(
@@ -613,34 +644,11 @@ impl RenderTargets<'_> {
                 color.layout,
             ));
         }
-        if let Some(depth) = &self.depth {
-            let readonly = depth.depth_readonly
-                && (!depth
-                    .view
-                    .range()
-                    .aspect_mask
-                    .contains(vk::ImageAspectFlags::STENCIL)
-                    || depth.stencil_readonly);
-            let usage = image_access(
-                vk::PipelineStageFlags2::EARLY_FRAGMENT_TESTS
-                    | vk::PipelineStageFlags2::LATE_FRAGMENT_TESTS,
-                vk::AccessFlags2::DEPTH_STENCIL_ATTACHMENT_READ
-                    | if readonly {
-                        vk::AccessFlags2::empty()
-                    } else {
-                        vk::AccessFlags2::DEPTH_STENCIL_ATTACHMENT_WRITE
-                    },
-                if readonly {
-                    vk::ImageLayout::DEPTH_STENCIL_READ_ONLY_OPTIMAL
-                } else {
-                    vk::ImageLayout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL
-                },
-            );
-            encoder.use_texture(
-                &depth.view,
-                depth.view.range(),
-                usage);
-        }
+        let [depth, stencil] = self.depth.as_ref().map_or([None; 2], |depth| {
+            let access = depth.access();
+            encoder.use_texture(depth.view, depth.view.range(), access);
+            depth.attachments(access.layout)
+        });
         let mut colors = [vk::RenderingAttachmentInfo::default(); COLOR_PLANES];
         for (native, color) in colors.iter_mut().zip(&self.colors[..color_count]) {
             *native = match color {
@@ -682,52 +690,8 @@ impl RenderTargets<'_> {
         // attachment or a resource dependency to the depth-only pass.
         let native_colors = if color_count == 0 && pad_colorless { 1 }
             else { color_count };
-        let mut pass = packet::PassBegin { area: scissor, colors, count: native_colors,
-            profile_label, ..Default::default() };
-        if let Some(depth) = &self.depth {
-            let readonly = depth.depth_readonly
-                && (!depth
-                    .view
-                    .range()
-                    .aspect_mask
-                    .contains(vk::ImageAspectFlags::STENCIL)
-                    || depth.stencil_readonly);
-            let layout = if readonly {
-                vk::ImageLayout::DEPTH_STENCIL_READ_ONLY_OPTIMAL
-            } else {
-                vk::ImageLayout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL
-            };
-            if depth
-                .view
-                .range()
-                .aspect_mask
-                .contains(vk::ImageAspectFlags::DEPTH)
-            {
-                pass.depth = Some(vk::RenderingAttachmentInfo::default()
-                    .image_view(depth.view.image_view())
-                    .image_layout(layout)
-                    .load_op(load_op(depth.depth_load))
-                    .store_op(store_op(depth.depth_store))
-                    .clear_value(vk::ClearValue {
-                        depth_stencil: depth.clear,
-                    }));
-            }
-            if depth
-                .view
-                .range()
-                .aspect_mask
-                .contains(vk::ImageAspectFlags::STENCIL)
-            {
-                pass.stencil = Some(vk::RenderingAttachmentInfo::default()
-                    .image_view(depth.view.image_view())
-                    .image_layout(layout)
-                    .load_op(load_op(depth.stencil_load))
-                    .store_op(store_op(depth.stencil_store))
-                    .clear_value(vk::ClearValue {
-                        depth_stencil: depth.clear,
-                    }));
-            }
-        }
+        let pass = packet::PassBegin { area: scissor, colors, count: native_colors,
+            profile_label, depth, stencil };
         encoder.emit_access_barriers(domain);
         encoder.begin_rendering(pass, clear_rects);
     }
@@ -771,11 +735,12 @@ impl RenderState {
             render_error(device, encoder, "Missing vertex stream");
             return false;
         }
-        for index in 0..MAX_DESCRIPTOR_SETS as usize {
-            if pipeline.used_sets & (1 << index) == 0 { continue; }
-            if (self.sets_dirty | !self.applied_sets) & (1 << index) != 0
-                && !validate_set(device, &pipeline.layout, &self.sets, index)
-            {
+        let dirty = pipeline.used_sets & (self.sets_dirty | !self.applied_sets);
+        let mut pending = dirty;
+        while pending != 0 {
+            let index = pending.trailing_zeros() as usize;
+            pending &= pending - 1;
+            if !validate_set(device, &pipeline.layout, &self.sets, index) {
                 encoder.failed = true;
                 return false;
             }
@@ -797,7 +762,6 @@ impl RenderState {
             }
             self.material_dirty = false;
         }
-        let dirty = pipeline.used_sets & (self.sets_dirty | !self.applied_sets);
         bind_sets(encoder, vk::PipelineBindPoint::GRAPHICS, pipeline.layout.raw, &mut self.sets, dirty);
         self.applied_sets |= dirty;
         self.sets_dirty &= !dirty;
@@ -968,16 +932,14 @@ pub unsafe extern "C" fn at1VkRenderPassDrawWithState(
         }
     });
 }
-unsafe fn indirect_valid(device: &Device, buffer: At1VkBuffer, offset: u64, bytes: u64) -> bool {
+unsafe fn indirect_buffer(device: &Device, buffer: At1VkBuffer, offset: u64, bytes: u64)
+    -> Option<&'static Buffer> {
     if buffer.is_null() || offset % 4 != 0 {
-        return false;
+        return None;
     }
     let buffer = ref_handle::<Buffer, _>(buffer);
-    same_device(device, &buffer.device)
-        && buffer.usage & At1VkBufferUsage_Indirect != 0
-        && offset
-            .checked_add(bytes)
-            .is_some_and(|end| end <= buffer.size)
+    (same_device(device, &buffer.device) && buffer.usage & At1VkBufferUsage_Indirect != 0
+        && offset.checked_add(bytes).is_some_and(|end| end <= buffer.size)).then_some(buffer)
 }
 #[no_mangle]
 pub unsafe extern "C" fn at1VkRenderPassDrawIndirectWithState(
@@ -991,20 +953,21 @@ pub unsafe extern "C" fn at1VkRenderPassDrawIndirectWithState(
         if count == 0 {
             return;
         }
-        if !indirect_valid(d, b, offset, u64::from(count) * 16) {
+        let Some(buffer) = indirect_buffer(d, b, offset, u64::from(count) * u64::from(INDIRECT_STRIDE)) else {
             render_error(d, e, "Invalid indirect draw range");
             return;
-        }
+        };
         apply_state(d, e, s, p);
-        e.retain_input(ref_handle::<Buffer, _>(b));
+        e.retain_input(buffer);
         if !e.failed && s.ready(d, e) {
-            let buffer = ref_handle::<Buffer, _>(b);
-            if d.has_feature(At1VkFeatureName_MultiDrawIndirectCount) {
-                e.emit(Command::DrawIndirect(buffer.raw, offset, count));
-            } else {
-                for n in 0..count {
-                    e.emit(Command::DrawIndirect(buffer.raw, offset + u64::from(n) * 16, 1));
-                }
+            let limit = if d.adapter.vk_features.multi_draw_indirect != 0 {
+                d.adapter.properties.limits.max_draw_indirect_count
+            } else { 1 };
+            let mut first = 0;
+            while first < count {
+                let batch = (count - first).min(limit);
+                e.emit(Command::DrawIndirect(buffer.raw, offset + u64::from(first) * u64::from(INDIRECT_STRIDE), batch));
+                first += batch;
             }
         }
     });
@@ -1023,19 +986,18 @@ pub unsafe extern "C" fn at1VkRenderPassDrawIndirectCountWithState(
         if max == 0 {
             return;
         }
-        if !d.has_feature(At1VkFeatureName_MultiDrawIndirectCount)
-            || !indirect_valid(d, b, offset, u64::from(max) * 16)
-            || !indirect_valid(d, c, count_offset, 4)
-        {
+        let buffers = indirect_buffer(d, b, offset, u64::from(max) * u64::from(INDIRECT_STRIDE))
+            .zip(indirect_buffer(d, c, count_offset, 4));
+        let Some((draws, count)) = buffers.filter(|_| d.has_feature(At1VkFeatureName_MultiDrawIndirectCount)
+            && max <= d.adapter.properties.limits.max_draw_indirect_count) else {
             render_error(d, e, "Invalid indirect count draw");
             return;
-        }
+        };
         apply_state(d, e, s, p);
-        e.retain_input(ref_handle::<Buffer, _>(b));
-        if c != b { e.retain_input(ref_handle::<Buffer, _>(c)); }
+        e.retain_input(draws);
+        if c != b { e.retain_input(count); }
         if !e.failed && s.ready(d, e) {
-            e.emit(Command::DrawCount(ref_handle::<Buffer, _>(b).raw, offset,
-                ref_handle::<Buffer, _>(c).raw, count_offset, max));
+            e.emit(Command::DrawCount(draws.raw, offset, count.raw, count_offset, max));
         }
     });
 }

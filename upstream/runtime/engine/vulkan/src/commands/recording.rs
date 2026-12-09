@@ -448,22 +448,29 @@ pub(super) fn validate_set(
     }
     true
 }
+pub(super) unsafe fn descriptor_offsets<'a>(offsets: *const u32, count: usize) -> Option<&'a [u32]> {
+    if count > isize::MAX as usize / std::mem::size_of::<u32>()
+        || (count != 0 && (offsets.is_null() || !offsets.is_aligned()))
+    {
+        return None;
+    }
+    Some(slice(offsets, count))
+}
+
 pub(super) unsafe fn update_set(
-    sets: &mut [Option<BoundDescriptorSet>],
-    index: u32,
+    slot: &mut Option<BoundDescriptorSet>,
     handle: At1VkDescriptorSet,
     offsets: &[u32],
-) -> Option<bool> {
-    let slot = sets.get_mut(index as usize)?;
+) -> bool {
     if handle.is_null() {
-        return Some(slot.take().is_some());
+        return slot.take().is_some();
     }
     if let Some(old) = slot {
         if Arc::as_ptr(&old.set) != handle.cast() {
             old.set = clone_handle::<DescriptorSet, _>(handle);
             old.retained = false;
         } else if old.offsets == offsets {
-            return Some(false);
+            return false;
         }
         old.offsets.clear();
         old.offsets.extend_from_slice(offsets);
@@ -474,5 +481,5 @@ pub(super) unsafe fn update_set(
             retained: false,
         });
     }
-    Some(true)
+    true
 }
