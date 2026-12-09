@@ -418,36 +418,28 @@ void WindowPlan::record(At1VkRenderPass pass,WindowRect fitted,std::optional<Win
     }
 }
 
-} // namespace ps2::renderer::gpu::detail
-
-namespace ps2::renderer::gpu {
-
-using namespace detail;
-
-bool draw_window_ui(const at1::window_ui::Canvas &canvas,const char **reason) {
-    if(reason)*reason=nullptr;
-    const auto refuse=[&](const char *why){if(reason)*reason=why;return false;};
-    if(!initialized || !g_device || !has_surface() || g_device_lost.load(std::memory_order_acquire))return refuse("window-renderer-unavailable");
-    if(!g_window_pipeline)return refuse("window-pipeline-unavailable");
-    if(!at1::window_ui::valid(canvas))return refuse("invalid-window-canvas");
-    if(!g_window_pictures.can_stage(canvas.layer,canvas.frame))return refuse("window-source-retired");
+bool stage_window_canvas(const at1::window_ui::Canvas &canvas) {
+    if(!initialized || !g_device || !has_surface() || g_device_lost.load(std::memory_order_acquire))return false;
+    if(!g_window_pipeline)return false;
+    if(!at1::window_ui::valid(canvas))return false;
+    if(!g_window_pictures.can_stage(canvas.layer,canvas.frame))return false;
     const auto current=at1::window_ui::display();
     if(!at1::window_ui::same_display(canvas.space.display,current) ||
-       current.drawable_width!=int(g_surface_width) || current.drawable_height!=int(g_surface_height))return refuse("stale-window-geometry");
+       current.drawable_width!=int(g_surface_width) || current.drawable_height!=int(g_surface_height))return false;
     try {
         at1::window_ui::Packet packet;
-        if(!at1::window_ui::encode(canvas,packet))return refuse("window-payload-invalid");
+        if(!at1::window_ui::encode(canvas,packet))return false;
         const auto draw_bytes=packet.draws.size()*sizeof(at1::window_ui::Draw);
         const auto atlas_bytes=packet.atlas.size()*sizeof(std::uint32_t);
         const auto limit=std::min(g_video_limits.maxBufferSize,g_video_limits.maxStorageBufferBindingSize)&~std::uint64_t(3);
-        if(draw_bytes>limit || atlas_bytes>limit)return refuse("window-payload-device-limit");
+        if(draw_bytes>limit || atlas_bytes>limit)return false;
         const auto shown=g_window_pictures.shown(current)[packet.layer==at1::window_ui::Layer::hud?0:1];
         if(shown && shown->packet.space==packet.space && shown->packet.draws==packet.draws && shown->packet.atlas==packet.atlas) {
             auto layer=std::make_shared<WindowLayer>();
             layer->packet=std::move(packet);layer->gpu=shown->gpu;
             layer->content_revision=shown->content_revision;
             layer->quad_revisions=shown->quad_revisions;
-            return g_window_pictures.stage(std::move(layer)) || refuse("window-source-retired");
+            return g_window_pictures.stage(std::move(layer));
         }
         if(auto *pending=g_window_pictures.pending_hud(packet);
            pending && g_window_payload_pool.exclusive(pending->gpu) && draw_bytes<=pending->gpu->draw_capacity && atlas_bytes<=pending->gpu->atlas_capacity) {
@@ -488,13 +480,13 @@ bool draw_window_ui(const at1::window_ui::Canvas &canvas,const char **reason) {
             gpu.surface=buffer(16,At1VkBufferUsage_Uniform);
             gpu.draws=buffer(gpu.draw_capacity,At1VkBufferUsage_Storage);
             gpu.atlas=buffer(gpu.atlas_capacity,At1VkBufferUsage_Storage);
-            if(!gpu.surface || !gpu.draws || !gpu.atlas)return refuse("window-buffer-allocation");
+            if(!gpu.surface || !gpu.draws || !gpu.atlas)return false;
             At1VkDescriptorSetEntry entries[3]={AT1_VK_DESCRIPTOR_SET_ENTRY_INIT,AT1_VK_DESCRIPTOR_SET_ENTRY_INIT,AT1_VK_DESCRIPTOR_SET_ENTRY_INIT};
             const At1VkBuffer buffers[]{gpu.surface,gpu.draws,gpu.atlas};
             for(unsigned i=0;i<3;++i){entries[i].binding=i;entries[i].buffer=buffers[i];entries[i].size=AT1_VK_WHOLE_SIZE;}
             At1VkDescriptorSetDescriptor desc=AT1_VK_DESCRIPTOR_SET_DESCRIPTOR_INIT;desc.layout=g_window_layout;desc.entryCount=3;desc.entries=entries;
             gpu.group=at1VkDeviceCreateDescriptorSet(g_device,&desc);
-            if(!gpu.group)return refuse("window-group-allocation");
+            if(!gpu.group)return false;
             if(pooled)g_window_payload_pool.remember(payload,completed);
         }
         auto &gpu=*payload;
@@ -508,14 +500,10 @@ bool draw_window_ui(const at1::window_ui::Canvas &canvas,const char **reason) {
         // a layer is immutable; an encoded async job owns its references.
         layer->gpu=std::move(payload);
         layer->update_quad_revisions(layer->packet,shown.get(),++g_window_content_revision);
-        if(!g_window_pictures.stage(std::move(layer)))return refuse("window-source-retired");
+        if(!g_window_pictures.stage(std::move(layer)))return false;
         return true;
-    } catch(const std::bad_alloc &) {return refuse("window-payload-allocation");}
+    } catch(const std::bad_alloc &) {return false;}
 }
-
-} // namespace ps2::renderer::gpu
-
-namespace ps2::renderer::gpu::detail {
 
 // A panel resize publishes its new buffer and descriptor together.
 

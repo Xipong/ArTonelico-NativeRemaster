@@ -123,6 +123,21 @@ void stage_samples(const char *directory) {
     fixture::check(!draw(fixture::state(false),fixture::vertices(stale_bar),stale_bar),"stale HUD suppressed the fallback draw");
     fixture::check(g_hud_builder.pending().images.size()==3,"stale draw discarded accepted HUD");
     fixture::check(!at1::window_ui::presented(11,41,7,at1::window_ui::Layer::hud),"offscreen draw forged a present receipt");
+    // A field HUD base can arrive after overlays. The public entry must
+    // compose it below those overlays, rather than replace the staged layer.
+    at1::window_ui::Canvas base;
+    base.space=accepted.space;base.frame=accepted.frame;base.layer=accepted.layer;
+    base.owner_epoch=accepted.owner_epoch-1;
+    base.authored_hud_base=true;base.images={accepted.images[1]};
+    fixture::check(!draw_window_ui(base) && accepted.images.size()==3,
+                   "revoked HUD base changed the staged overlay");
+    ++base.owner_epoch;
+    fixture::check(draw_window_ui(base) && accepted.images.size()==4 &&
+                   accepted.authored_hud_base &&
+                   accepted.images.front().pixels==base.images.front().pixels,
+                   "authored HUD base did not precede the accepted overlay");
+    fixture::check(!draw_window_ui(base) && accepted.images.size()==4,
+                   "duplicate HUD base changed the staged layer");
     reference(directory);
 }
 
@@ -135,7 +150,7 @@ Rendered render(std::uint64_t frame,int x,int y,int w,int h,bool &replaced,
     auto &pictures=g_window_pictures;
     if(frame==12 && !replaced) {
         auto next=g_hud_builder.pending();next.frame=12;next.owner_epoch=8;
-        fixture::check(draw_window_ui(next),"next HUD frame rejected");
+        fixture::check(stage_window_canvas(next),"next composed HUD frame rejected");
         replaced=true;
     }
     pictures.seal(frame);

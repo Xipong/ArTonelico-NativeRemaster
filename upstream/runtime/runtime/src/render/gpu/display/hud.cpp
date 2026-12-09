@@ -15,10 +15,6 @@ SpriteImageMaterial scene_sprite_image(const at1::hud_source::TextureSource &sou
     return {source.image,source.palette,bind_native_image(setup,mip,source.image,source.palette),0};
 }
 
-bool stage_hud_canvas(const at1::window_ui::Canvas &canvas) {
-    return draw_window_ui(canvas);
-}
-
 bool draw_original_hud(const State &state,const Vertex *vertices,int count,const at1::hud_source::TextureSource &image_source) {
     const auto *proof=at1::hud_source::window_pair();
     if(!proof)return false;
@@ -85,7 +81,7 @@ bool draw_original_hud(const State &state,const Vertex *vertices,int count,const
         }
         // Allocation/admission succeeds before the caller suppresses its GS
         // primitive. A failed append preserves every earlier accepted image.
-        if(!at1::hud_canvas::append(g_hud_builder,pair,draw.space,std::move(image),stage_hud_canvas))return refused();
+        if(!at1::hud_canvas::append(g_hud_builder,pair,draw.space,std::move(image),stage_window_canvas))return refused();
         g_hud_accepted.fetch_add(1,std::memory_order_relaxed);return true;
     } catch(const std::bad_alloc &) {return refused();}
 }
@@ -128,7 +124,7 @@ bool draw_hud_caption(const at1::native_ui::CanvasTarget &target,const at1::nati
         image.sampling=at1::window_ui::ImageSampling::area;
         image.hud_anchor=at1::hud_canvas::placement(proof->first.family).anchor;
         image.aperture_clip=geometry.aperture_clip;
-        if(!at1::hud_canvas::append(g_hud_builder,*proof,space,std::move(image),stage_hud_canvas))return fail("window-hud-caption-admission");
+        if(!at1::hud_canvas::append(g_hud_builder,*proof,space,std::move(image),stage_window_canvas))return fail("window-hud-caption-admission");
         g_hud_accepted.fetch_add(1,std::memory_order_relaxed);return true;
     } catch(const std::bad_alloc &){return fail("window-hud-caption-allocation");}
 }
@@ -139,8 +135,10 @@ namespace ps2::renderer::gpu {
 
 using namespace detail;
 
-bool prepend_authored_hud(const at1::window_ui::Canvas &canvas) {
-    return at1::hud_canvas::prepend_authored(g_hud_builder,canvas,stage_hud_canvas);
+bool draw_window_ui(const at1::window_ui::Canvas &canvas) {
+    if(canvas.authored_hud_base)
+        return at1::hud_canvas::prepend_authored(g_hud_builder,canvas,stage_window_canvas);
+    return stage_window_canvas(canvas);
 }
 
 } // namespace ps2::renderer::gpu

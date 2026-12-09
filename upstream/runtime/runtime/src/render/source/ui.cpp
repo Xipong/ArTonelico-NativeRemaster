@@ -115,7 +115,7 @@ bool submit_native_ui(at1::native_ui::Canvas canvas) {
 
 enum class WindowUiResult { staged, obsolete, refused };
 WindowUiResult render_window_ui(const at1::window_ui::Canvas &canvas) {
-    const bool staged=canvas.authored_hud_base ? gpu::prepend_authored_hud(canvas) : gpu::draw_window_ui(canvas);
+    const bool staged=gpu::draw_window_ui(canvas);
     if(!staged) {
         // The drawable can change during staging. Check after a refusal so a
         // raced resize retires only this layer; source material stays ordered.

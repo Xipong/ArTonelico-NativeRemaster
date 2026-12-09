@@ -268,12 +268,12 @@ bool dialogue_scope(at1::dialogue_scene::Edge edge,const at1::dialogue_scene::Ti
     ++cancelled_dialogues;
     return false;
 }
-bool draw_window_ui(const at1::window_ui::Canvas &canvas,const char **) {
+bool draw_window_ui(const at1::window_ui::Canvas &canvas) {
+    assert(!canvas.authored_hud_base); // this source-only probe submits ordinary window layers
     if (!at1::window_ui::same_display(canvas.space.display,at1::window_ui::display())) return false;
     ui_draws.emplace_back("window");
     return true;
 }
-bool prepend_authored_hud(const at1::window_ui::Canvas &){std::abort();}
 }
 
 namespace {

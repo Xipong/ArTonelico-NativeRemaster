@@ -622,42 +622,15 @@ public:
     At1VkTextureUsage usages() const {return value_.usages;}
 };
 
-bool init(const WindowTarget *target);
-
 } // namespace ps2::renderer::gpu
 
 namespace ps2::renderer::gpu::detail {
-
-std::shared_ptr<const owned_image::Palette> native_palette_view(
-    const std::shared_ptr<const owned_image::Image> &,const scene_source::PaletteSource &);
 
 At1VkDescriptorSetLayout create_window_layout();
-
-} // namespace ps2::renderer::gpu::detail
-
-namespace ps2::renderer::gpu {
-
-using namespace detail;
-
-bool draw_window_ui(const at1::window_ui::Canvas &canvas,const char **reason);
-
-} // namespace ps2::renderer::gpu
-
-namespace ps2::renderer::gpu::detail {
-
 extern at1::ui_canvas::Hud g_hud_builder;
 
-} // namespace ps2::renderer::gpu::detail
-
-namespace ps2::renderer::gpu {
-
-using namespace detail;
-
-void draw(const State &st, const Vertex *v, int count, const at1::hud_source::TextureSource &image, std::uint32_t sample_u);
-
-} // namespace ps2::renderer::gpu
-
-namespace ps2::renderer::gpu::detail {
+// Commit a complete composed canvas; do not re-enter authored-base admission.
+bool stage_window_canvas(const at1::window_ui::Canvas &);
 
 void reset_native_images();
 

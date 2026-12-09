@@ -68,8 +68,7 @@ bool dialogue_scope(at1::dialogue_scene::Edge edge,const at1::dialogue_scene::Ti
 bool draw_native_ui(const at1::native_ui::CanvasTarget &, const at1::native_ui::Canvas &, const char **reason = nullptr);
 bool draw_battle_numbers(const at1::native_ui::CanvasTarget &, const at1::battle_numbers::Draw &, const char **reason = nullptr);
 // Render owner: owned full-window layer, sealed only with its exact source frame.
-bool draw_window_ui(const at1::window_ui::Canvas &, const char **reason = nullptr);
-bool prepend_authored_hud(const at1::window_ui::Canvas &);
+bool draw_window_ui(const at1::window_ui::Canvas &);
 namespace hw::native_image { class Publication; }
 bool publish_image_step(const at1_tim2_transfer::Upload &,std::vector<std::uint32_t> *owned_words,
                         hw::native_image::Publication &,std::vector<std::uint8_t> *owned_bytes=nullptr);
