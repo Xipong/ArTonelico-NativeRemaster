@@ -85,6 +85,59 @@ static void check_writes_between_captures() {
     assert(ld8(left)=='R' && ld8(right)=='P');
 }
 
+// The access cache is a proof about both ownership mechanisms, including
+// two alternating gaps and accesses that start outside but cross a boundary.
+static void check_combined_owner_gaps() {
+    using namespace ps2;
+    constexpr unsigned base=0x40000;
+    fill_ram(base,0,256);
+    std::vector<unsigned> order;
+    defer_ram_write(base,1,[&](auto *out){*out='L';order.push_back(1);});
+    auto pixel=std::make_shared<Bytes>("P");
+    pixel->ready=true;
+    publish_device_ram(base+64,1,pixel);
+    defer_ram_write(base+192,1,[&](auto *out){*out='R';order.push_back(2);});
+    for(unsigned i=0;i<32;++i) {
+        assert(ld32(base+32)==0 && ld32(base+96)==0);
+    }
+    assert(order.empty());
+    assert(load<std::uint16_t>(g_ram+base+63)==('P'<<8));
+    assert(order.empty());
+    assert(ld8(base+32)==0 && ld8(base+96)==0);
+    // A later callback inside a proven gap must retire its ordered prefix.
+    defer_ram_write(base+32,1,[&](auto *out){*out='C';order.push_back(3);});
+    assert(ld8(base+96)==0 && order.empty());
+    assert(ld8(base+32)=='C' && (order==std::vector<unsigned>{1,2,3}));
+    assert(ld8(base)=='L' && ld8(base+192)=='R');
+
+    auto unreadable=std::make_shared<Bytes>("U");
+    publish_device_ram(base+8,1,unreadable);
+    publish_device_ram(base+128,1,unreadable);
+    assert(ld8(base+48)==0);
+    store_ram(base+52,std::uint8_t('Q'));
+    move_ram(base+56,base+52,1);
+    assert(ld8(base+56)=='Q' && !unreadable->readable());
+    // A fresh device publication must invalidate the old combined gap,
+    // including an unaligned read whose first byte is still CPU-owned.
+    publish_device_ram(base+48,1,pixel);
+    assert(load<std::uint16_t>(g_ram+base+47)==('P'<<8));
+    fill_ram(base,0,256);
+    assert(!deferred_ram::pending.load() && !unreadable->readable());
+
+    // Replacing an exact interval changes the receipt, even if its old
+    // source was never ready. The last writer alone supplies the bytes.
+    auto obsolete=std::make_shared<Bytes>("old!");
+    std::weak_ptr<Bytes> held=obsolete;
+    publish_device_ram(base,4,obsolete);
+    obsolete.reset();
+    auto replacement=std::make_shared<Bytes>("new!");
+    replacement->ready=true;
+    publish_device_ram(base,4,replacement);
+    assert(held.expired());
+    assert(std::string_view(reinterpret_cast<char *>(ram_access_range(base,4)),4)=="new!");
+    assert(!deferred_ram::pending.load());
+}
+
 int main() {
     using namespace ps2;
     constexpr unsigned base=0x2000;
@@ -287,4 +340,5 @@ int main() {
     check_owner_handoff(false);
     check_owner_handoff(true);
     check_writes_between_captures();
+    check_combined_owner_gaps();
 }

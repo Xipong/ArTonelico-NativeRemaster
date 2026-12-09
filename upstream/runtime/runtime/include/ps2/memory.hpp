@@ -60,6 +60,17 @@ struct Bounds {
 // thread has a pointer while they are live. Ordinary accesses need neither
 // a TLS initializer for the containers nor a search through their contents.
 struct Owner {
+    struct Gap {
+        std::uint32_t first{},end{};
+        bool contains(std::uint32_t at,std::uint32_t stop) const noexcept {
+            return first<=at && stop<=end;
+        }
+    };
+    // A conservative envelope for both kinds of writes, followed by two
+    // exact CPU-owned gaps. Accesses outside the envelope never inspect
+    // either container, and alternating stack/heap gaps need no search.
+    std::uint32_t first_pending=kRamSize,end_pending{};
+    Gap cpu_gap[2]{};
     Bounds callback_bounds;
     ProjectedRam projected;
     std::deque<Write> writes;
@@ -80,6 +91,12 @@ inline Owner &for_publication() {
     return storage;
 }
 inline void refresh_pending(Owner &owner) {
+    owner.first_pending=std::min(owner.callback_bounds.first,owner.projected.first_pending(kRamSize));
+    owner.end_pending=std::max(owner.callback_bounds.end,owner.projected.end_pending());
+    // A newly published or relocated write can occupy either cached gap.
+    // Retiring only part of the callback FIFO cannot invalidate a gap.
+    owner.cpu_gap[0]={};
+    owner.cpu_gap[1]={};
     active=owner.writes.empty() && owner.projected.empty() ? nullptr : &owner;
     pending.store(active!=nullptr,std::memory_order_release);
 }
@@ -115,13 +132,39 @@ inline void observe_callbacks(Owner &owner,std::uint32_t at,std::size_t bytes) {
     else owner.projected.observe(at,end,g_ram);
     refresh_pending(owner);
 }
+// Intersect the device's exact free interval with the callback FIFO's
+// free interval. A callback scan on a miss proves the entire gap, not just
+// the current access. Never skip an actual overlapping callback or alter
+// the ordered prefix that resolve() must complete.
+inline bool remember_cpu_gap(Owner &owner,std::uint32_t at,std::uint32_t end) {
+    auto [first,stop]=owner.projected.cpu_gap(at,kRamSize);
+    if(stop<end)return false;
+    const auto &bounds=owner.callback_bounds;
+    if(at<bounds.first)stop=std::min(stop,bounds.first);
+    else if(at>=bounds.end)first=std::max(first,bounds.end);
+    else for(const auto &write:owner.writes) {
+        const auto write_end=write.at+static_cast<std::uint32_t>(write.bytes);
+        if(write_end<=at)first=std::max(first,write_end);
+        else if(write.at>=end)stop=std::min(stop,write.at);
+        else return false;
+    }
+    if(stop<end)return false;
+    owner.cpu_gap[1]=owner.cpu_gap[0];
+    owner.cpu_gap[0]={first,stop};
+    return true;
+}
+// Keep miss handling out of the hot function, including its register saves.
+[[gnu::noinline]] inline void resolve_or_cache(Owner &owner,std::uint32_t at,std::uint32_t end,bool overwrite) {
+    if(!remember_cpu_gap(owner,at,end))resolve(owner,at,end,overwrite);
+}
 [[gnu::noinline]] inline void access(std::uint32_t at,std::size_t bytes,bool overwrite) {
     if(!bytes || at>=kRamSize)return;
     auto *owner=current();
     if(!owner)return;
     const auto end=at+static_cast<std::uint32_t>(std::min(bytes,std::size_t(kRamSize-at)));
-    if(owner->projected.intersects(at,end) || owner->callback_bounds.intersects(at,bytes))
-        resolve(*owner,at,end,overwrite);
+    if(at>=owner->end_pending || end<=owner->first_pending ||
+       owner->cpu_gap[0].contains(at,end) || owner->cpu_gap[1].contains(at,end))return;
+    resolve_or_cache(*owner,at,end,overwrite);
 }
 }
 
@@ -364,7 +407,10 @@ inline void move_ram(std::uint32_t to,std::uint32_t from,std::uint32_t bytes) {
     if(auto *owner=current()) {
         observe_callbacks(*owner,from,bytes);
         observe_callbacks(*owner,to,bytes);
-        if(!owner->projected.empty()) {
+        // A CPU-only memmove does not change device ownership. Preserve
+        // the cached gaps and avoid constructing a projection copy plan.
+        if(owner->projected.intersects(from,from+bytes) ||
+           owner->projected.intersects(to,to+bytes)) {
             gaps=owner->projected.copy_range(to,from,bytes);
             refresh_pending(*owner);
         }
