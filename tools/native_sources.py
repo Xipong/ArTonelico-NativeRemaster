@@ -23,7 +23,6 @@ def input_source_profiles():
 
 
 _INPUT_SOURCE_PROFILES = input_source_profiles()
-POINTER_NATIVE_SOURCES = _INPUT_SOURCE_PROFILES.staged_sources('evd')
 DESKTOP_NATIVE_SOURCES = _INPUT_SOURCE_PROFILES.staged_sources('desktop')
 RECIPE_DESKTOP_NATIVE_SOURCES = _INPUT_SOURCE_PROFILES.staged_sources('recipe_desktop')
 

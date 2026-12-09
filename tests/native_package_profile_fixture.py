@@ -55,8 +55,7 @@ def install(test, port, project, put, json_put):
     test.addCleanup(restore_project_imports)
     build = port.build_helper()
     runtime = project / 'upstream/runtime'
-    mappings = {**build.native_profile_sources(), **build.POINTER_NATIVE_SOURCES,
-                **build.DESKTOP_NATIVE_SOURCES, **build.RECIPE_DESKTOP_NATIVE_SOURCES}
+    mappings = port.package_native_sources()
     direct = (*build._NATIVE_SOURCES.DIRECT_NATIVE_SOURCES,
               *(p for p, path in mappings.items() if p == path))
     for public in direct:

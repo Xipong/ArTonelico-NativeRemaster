@@ -120,7 +120,6 @@ def native_source_tools():
 
 _NATIVE_SOURCES = native_source_tools()
 input_source_profiles = _NATIVE_SOURCES.input_source_profiles
-POINTER_NATIVE_SOURCES = _NATIVE_SOURCES.POINTER_NATIVE_SOURCES
 DESKTOP_NATIVE_SOURCES = _NATIVE_SOURCES.DESKTOP_NATIVE_SOURCES
 RECIPE_DESKTOP_NATIVE_SOURCES = _NATIVE_SOURCES.RECIPE_DESKTOP_NATIVE_SOURCES
 TEXT_NATIVE_SOURCES = _NATIVE_SOURCES.TEXT_NATIVE_SOURCES
@@ -192,7 +191,7 @@ def validate_pointer_sources(runtime: Path, transformed: dict, *, mode: str = 'p
             raise ValueError('recipe desktop adapter profile drift')
         expected = RECIPE_DESKTOP_NATIVE_SOURCES
     else:
-        expected = DESKTOP_NATIVE_SOURCES if transformed.get('desktop_modal') else POINTER_NATIVE_SOURCES
+        expected = DESKTOP_NATIVE_SOURCES
     if set(sources) != set(expected):
         raise ValueError('pointer adapter source binding set drift')
     for public, staged in expected.items():
