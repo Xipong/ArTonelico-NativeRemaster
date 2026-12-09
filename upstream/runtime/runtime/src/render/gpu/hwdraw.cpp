@@ -3707,10 +3707,9 @@ void scene_portrait_discard(PortraitDiscard which) {
 
 bool scene_portrait_retained(const PortraitGroup &g) {
     if (!g.retained) return false;
-    for (const auto *s : retained_scenes())
-        if (s->owned() && (s->awaiting_source || s->non_movie_source) && s->gen && s->gen->id == g.gen &&
-            g.target == portrait_target(s->gen.get())) return true;
-    return false;
+    const auto *bank=retained_color(g.target.color);
+    return bank && (bank->awaiting_source || bank->non_movie_source) && bank->gen->id==g.gen &&
+        g.target==portrait_target(bank->gen.get());
 }
 
 void scene_portrait_forget_retained(const DeferredScene &s) {
@@ -4357,8 +4356,10 @@ Gen *writable_scene(Gen *old, SceneForkReason reason,std::uint64_t trace_source=
     const hitch_history::Scope fork_trace(trace_source ? "display-bank-fork-sealed-color" : nullptr,"graphics",
                                          trace_source,old->color_resource,old->id,std::chrono::microseconds(250));
     std::unique_ptr<Gen> *owner = SC.gen.get() == old ? &SC.gen : nullptr;
-    if (!owner) for (auto *bank : retained_scenes())
-        if (bank->gen.get() == old) { owner = &bank->gen; break; }
+    if (!owner) {
+        auto slot=native_targets.find(old->color_resource);
+        if(slot!=native_targets.end() && slot->second.gen.get()==old)owner=&slot->second.gen;
+    }
     if (!owner) return nullptr;
     LV.retired.reserve(LV.retired.size()+1);
     LV.ops.reserve(LV.ops.size()+1);
@@ -5707,9 +5708,8 @@ SceneCanvas scene_canvas(const at1::native_ui::CanvasTarget &target, const at1::
     const auto [x0,x1] = xbounds;
     const auto [y0,y1] = axis(y,y+canvas.height,target.top,target.bottom,logical_h,physical_h);
     const auto invalidate_aliases = [&] {
-        for(auto *bank:retained_scenes())
-            if(bank!=retained && bank->owned() && bank->gen->color_resource==target.color_resource)
-                bank->invalidate();
+        if(auto *bank=retained_color(target.color_resource); bank && bank!=retained)
+            bank->invalidate();
     };
     if (x1<=x0 || y1<=y0) {
         invalidate_aliases();
@@ -8115,8 +8115,10 @@ static void scene_seal_selection() {
     op.source_live_bank=SC.scanning_current || SC.selecting_waiting_bank;
     if (op.motion_epoch) {
         bool depth_owned=SC.scanning_current && SC.depth;
-        if (!SC.scanning_current) for (const auto *bank:retained_scenes())
-            if (bank->owned() && bank->gen.get()==SC.selection) { depth_owned=bank->depth; break; }
+        if (!SC.scanning_current && SC.selection) {
+            const auto *bank=retained_color(SC.selection->color_resource);
+            depth_owned=bank && bank->gen.get()==SC.selection && bank->depth;
+        }
         if (!SC.selection_allows_motion || !depth_owned) op.motion_epoch=0;
     }
 }
@@ -8172,8 +8174,9 @@ void scene_surface_rgb24(std::uint64_t resource,unsigned width,unsigned height,
     if(SC.gen.get()==generation) {
         SC.prepared_back_bank=false;
         invalidate_surface_versions(true,false);
-    } else for(auto *bank:retained_scenes())
-        if(bank->gen.get()==generation) {bank->prepared_color=false;break;}
+    } else if(auto *bank=retained_color(resource); bank && bank->gen.get()==generation) {
+        bank->prepared_color=false;
+    }
 }
 
 static void queue_visual_read(live::Gen &g,bool depth=false) {
