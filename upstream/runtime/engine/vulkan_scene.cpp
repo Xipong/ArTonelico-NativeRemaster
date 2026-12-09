@@ -88,10 +88,14 @@ bool Painter::encode_validated_passes(At1VkEncoder encoder, Streams streams,
             copy_snapshot(encoder,entry.target);
             continue;
         }
-        const auto render=begin_pass(encoder,entry.target);
+        using LocalInput=std::unique_ptr<std::remove_pointer_t<At1VkDescriptorSet>,decltype(&at1VkDescriptorSetRelease)>;
+        const bool local=entry.target.local_color;
+        LocalInput input(local ? materials_.bind_local_color(entry.target.color) : nullptr,at1VkDescriptorSetRelease);
+        if (local && !input) return false;
+        const auto render=begin_pass(encoder,entry.target,nullptr,local);
         if (!render) return false;
         DrawState state;
-        record_draws(render,streams,size,entry.draws,state);
+        record_draws(render,streams,size,entry.draws,state,false,nullptr,input.get());
         at1VkRenderPassEnd(render);
     }
     return true;
@@ -110,6 +114,8 @@ bool Painter::valid_passes(Streams streams, std::uint32_t vertex_count, std::spa
     for (std::size_t i=0;i<passes.size();++i) {
         const auto &entry=passes[i];
         const auto &target=entry.target;
+        if (target.local_color && (target.snapshot_source || target.load!=At1VkLoadOp_Load ||
+            entry.draws.size()!=1 || !reads_backdrop(entry.draws.front().paint))) return false;
         if (target.snapshot_local_candidate) {
             if (!target.snapshot_source || i+1==passes.size()) return false;
             const auto &consumer=passes[i+1];
@@ -131,7 +137,7 @@ bool Painter::valid_passes(Streams streams, std::uint32_t vertex_count, std::spa
             if (!draw.material || !draw.count || draw.count%3 || (!resident && (draw.first>vertex_count ||
                 draw.count>vertex_count-draw.first)) || draw.paint>=Paint::count ||
                 !draw.policy.valid() ||
-                bool(draw.backdrop)!=reads_backdrop(draw.paint)) return false;
+                bool(draw.backdrop)!=(reads_backdrop(draw.paint) && !target.local_color)) return false;
         }
     }
     return !has_draws || has_vertex_range(streams.vertices,streams.vertex_offset);
@@ -149,6 +155,13 @@ bool Painter::encode_recordings(At1VkEncoder encoder,std::span<const RecordingVi
     using LocalBinding=std::unique_ptr<std::remove_pointer_t<At1VkDescriptorSet>,decltype(&at1VkDescriptorSetRelease)>;
     LocalBinding local_input(nullptr,at1VkDescriptorSetRelease);
     At1VkTexture local_color{};
+    const auto bind_local=[&](At1VkTexture target) {
+        if (local_color!=target) {
+            local_input.reset(materials_.bind_local_color(target));
+            local_color=target;
+        }
+        return bool(local_input);
+    };
     const auto close=[&] {
         if (!render || scene_pass) return;
         at1VkRenderPassEnd(render);
@@ -159,15 +172,9 @@ bool Painter::encode_recordings(At1VkEncoder encoder,std::span<const RecordingVi
         if (target.color==r.source_color) target.color=r.output_color;
         if (target.depth==r.source_depth) target.depth=r.output_depth;
         if (target.snapshot_source && target.snapshot_source==r.source_color) target.snapshot_source=r.output_color;
-        if (target.snapshot_local_candidate && !scene_pass && !exact_depth) {
-            if (local_color!=target.snapshot_source) {
-                local_input.reset(materials_.bind_local_color(target.snapshot_source));
-                local_color=target.snapshot_source;
-            }
-            if (local_input) {
-                next_local=true;
-                continue;
-            }
+        if (target.snapshot_local_candidate && !scene_pass && !exact_depth && bind_local(target.snapshot_source)) {
+            next_local=true;
+            continue;
         }
         if (can_transfer_snapshot(target)) {
             if (scene_pass) return false;
@@ -178,8 +185,12 @@ bool Painter::encode_recordings(At1VkEncoder encoder,std::span<const RecordingVi
         const auto exact=target.depth==scene_depth ? exact_depth : nullptr;
         // Exact view identity fixes subresource, dimensions and usages.
         // Scissor changes have their own dynamic commands inside the pass.
-        const bool local=next_local;
+        const bool local=next_local || target.local_color;
         next_local=false;
+        if (target.local_color && (scene_pass || exact || !bind_local(target.color))) {
+            close();
+            return false;
+        }
         const bool shares=scene_pass || (render && local==previous_local &&
             target.load==At1VkLoadOp_Load && previous.color==target.color && previous.depth==target.depth);
         if (!shares) {

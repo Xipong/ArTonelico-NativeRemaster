@@ -36,6 +36,54 @@ inline Rect intersection(Rect a,Rect b) {
     return right>x && bottom>y ? Rect{x,y,right-x,bottom-y} : Rect{};
 }
 
+// Damage for pixel-local recordings. Overlapping boxes can be conservatively
+// enlarged, but a pixel never appears in two independently replayed regions.
+class DisjointRects {
+public:
+    static constexpr std::size_t capacity=8;
+    std::span<const Rect> parts() const { return std::span(boxes_).first(count_); }
+    Rect bounds() const {
+        Rect bounds{};
+        for (auto box:parts()) bounds=unite(bounds,box);
+        return bounds;
+    }
+    std::uint64_t area() const {
+        std::uint64_t pixels=0;
+        for (auto box:parts()) pixels+=box.area();
+        return pixels;
+    }
+    void include(Rect box) {
+        if (!box.area()) return;
+        for (std::size_t i=0;i<count_;) {
+            const auto part=boxes_[i];
+            const auto overlap=intersection(part,box);
+            const auto combined=unite(part,box);
+            if (!overlap.area() && combined.area()!=part.area()+box.area()) {
+                ++i;
+                continue;
+            }
+            box=combined;
+            boxes_[i]=boxes_[--count_];
+            // A bounding box can now intersect a part that was tested before.
+            i=0;
+        }
+        if (count_==capacity) {
+            box=unite(bounds(),box);
+            count_=0;
+        }
+        boxes_[count_++]=box;
+    }
+
+    template<class Emit>
+    void clip(Rect box,Emit emit) const {
+        for (auto part:parts())
+            if (auto clipped=intersection(box,part);clipped.area()) emit(clipped);
+    }
+private:
+    std::array<Rect,capacity> boxes_{};
+    std::size_t count_{};
+};
+
 template<class Emit>
 void outside(Rect whole,Rect covered,Emit emit) {
     if(!whole.area())return;

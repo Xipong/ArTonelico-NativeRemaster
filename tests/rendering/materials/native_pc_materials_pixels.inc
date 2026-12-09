@@ -1020,6 +1020,7 @@ void repeat_modulate_pixels(unsigned depth_format) {
             }
             item.source.program=m;item.source.instance=0x524500+id;
             const auto before=repeat_modulate_draws,shared_before=paired_repeat_draws[0],prepared_before=prepared_vertex_draws[0];
+            const auto masks_before=opaque_repeat_attachment_draws;
             const auto node=queue(item);measure_world=true;
             const auto encoder=encode();
             measure_world=false;
@@ -1039,9 +1040,19 @@ void repeat_modulate_pixels(unsigned depth_format) {
             // The original rigid chart also selects the device model path when
             // this recording thread uses a different rounding direction.
             const bool rigid=std::fegetround()==FE_TONEAREST;
-            if (g_gpu.paired_roster_layout && g_gpu.world_indirect && g_gpu.pc_dual_source && g_gpu.map_ordered_local)
-                need((paired_repeat_draws[0]!=shared_before)==(rigid && id!=8 && depth_format==PSMZ16),
+            if (g_gpu.paired_roster_layout && g_gpu.world_indirect && g_gpu.pc_dual_source && g_gpu.map_ordered_local) {
+                const bool paired=rigid && id!=8 && depth_format==PSMZ16;
+                need((paired_repeat_draws[0]!=shared_before)==paired,
                      "shared paired pipeline is limited to the certified ordinary Z16 domain");
+                if (paired && blend==Blend::replace) {
+                    const bool writes_depth=!(item.state.ctx[0].zbuf&(1ull<<32));
+                    const auto expected=writes_depth ? 3u : 0u;
+                    need(opaque_repeat_attachment_draws[expected]>masks_before[expected] &&
+                         opaque_repeat_attachment_draws[writes_depth ? 0u : 3u]==masks_before[writes_depth ? 0u : 3u] &&
+                         opaque_repeat_attachment_draws[1]==masks_before[1] && opaque_repeat_attachment_draws[2]==masks_before[2],
+                         "ordinary repeat replaces RGB directly and only writes the configured depth planes");
+                }
+            }
             if (g_gpu.paired_vertex_layout && g_gpu.world_indirect && g_gpu.pc_dual_source && g_gpu.map_ordered_local)
                 need((prepared_vertex_draws[0]!=prepared_before)==(rigid && !expect_fallback && !ambiguous_color && id!=8 && depth_format==PSMZ16),
                      "the prepared vertex buffer executes the admitted material mode");
@@ -1056,6 +1067,16 @@ void repeat_modulate_pixels(unsigned depth_format) {
              std::ranges::equal(std::as_bytes(std::span(actual.depth)),std::as_bytes(std::span(ref.depth))) &&
              std::ranges::count(actual.color,background)<int(width*height-16),
              "repeated 128x128 indexed model and untextured tint match general RGBA8/R32/D32");
+        if (depth_format==PSMZ16 && texture==Texture::mixed && blend==Blend::replace) {
+            item.state.ctx[0].zbuf|=1ull<<32;
+            const auto readonly_ref=draw(8),readonly_repeat=draw(6);
+            item.state.ctx[0].zbuf&=~(1ull<<32);
+            need(readonly_ref.color==readonly_repeat.color && readonly_ref.exact==readonly_repeat.exact &&
+                 readonly_ref.depth==readonly_repeat.depth && readonly_repeat.color==actual.color &&
+                 std::ranges::all_of(readonly_repeat.exact,[](auto z){return z==0;}) &&
+                 std::ranges::all_of(readonly_repeat.depth,[](auto z){return z==0;}),
+                 "paired read-only repeat preserves both depth planes while comparing and painting the same samples");
+        }
         if (g_gpu.paired_vertex_layout && depth_format==PSMZ16 && texture==Texture::mixed && blend==Blend::replace) {
             const auto group_program=item.source.program; // program 6 on both device routes
             for (unsigned id:{7u,9u,10u}) {
@@ -1925,9 +1946,13 @@ void map_ordered_feedback(bool benchmark_tiled=false) {
                     vertex.local[1]+=layers[primitive].dy;
                 }
                 vertex.local[2]=layers[primitive].z;
-                // Program 5 takes its third skin weight from ST.Z. Give the
-                // first bone full weight and translate every covered pixel.
-                if (masked_reverse) vertex.q=0.f;
+                // Half weight on the first joint translates the model. The
+                // other half exercises its separately bound normal prefix.
+                if (masked_reverse) {
+                    vertex.q=0.f;
+                    vertex.local[3]=.5f;
+                    vertex.normal={1,0,0,0};
+                }
                 if (fixed_difference) {
                     const int slope=(primitive%2) ? -11 : 11;
                     vertex.local[2]+=65092+(i==1 ? 48*slope : 0);
@@ -1945,9 +1970,14 @@ void map_ordered_feedback(bool benchmark_tiled=false) {
                 model->program=5;
                 auto skin=std::make_shared<scene_source::WorldSkin>();
                 skin->matrices[0]=identity;
-                skin->matrices[0][3]={2,1,64,1};
+                skin->matrices[0][3]={4,2,128,1};
                 model->skin=std::move(skin);
-                model->light_color[3]={1,1,1,0};
+                model->normal={};
+                model->lights[0]={1,0,0,0};
+                model->light_color[0]={1,1,1,0};
+                const scene_source::WorldNormalPrefix row{0.f,{1,0,0,0}};
+                geometry->normal_plan=scene_source::WorldNormalPrefixPlan::explicit_rows(
+                    std::vector<scene_source::WorldNormalPrefix>(geometry->count,row));
             }
             item.source.program=std::move(model); item.source.geometry=std::move(geometry);
             const auto draw_screen_layers=[&](unsigned x,unsigned depth) {
@@ -3269,7 +3299,10 @@ void screen_level_zero_pixels() {
 
 // A changed label underneath translucent full-screen ink must repaint the
 // overlapping samples exactly once, including non-workgroup-aligned edges.
-void canvas_damage_pixels(bool raw_screen=false) {
+enum class DamageFixture { Canvas, Screen, DistantScreen };
+void canvas_damage_pixels(DamageFixture fixture) {
+    const bool raw_screen=fixture!=DamageFixture::Canvas;
+    const bool distant=fixture==DamageFixture::DistantScreen;
     const unsigned w=raw_screen ? 2560 : width,h=raw_screen ? 1440 : height;
     const unsigned logical_w=raw_screen ? 640 : w,logical_h=raw_screen ? 360 : h;
     scene_reset(true);
@@ -3278,7 +3311,7 @@ void canvas_damage_pixels(bool raw_screen=false) {
     initialize_fixture_target(state);
     gpu::wait_idle();
     using Box=scene_snapshot_batch::Rect;
-    constexpr Box patch{19,13,5,3},raster_damage{52,348,40,24};
+    constexpr Box patch{19,13,5,3},raster_damage{52,348,40,24},distant_bounds{52,348,2464,800};
     const Box screen{0,0,w,h};
     const auto ink=[&](Box bounds,unsigned color,bool preserve) {
         auto tile=std::make_shared<HeldCanvasInk>();
@@ -3296,27 +3329,37 @@ void canvas_damage_pixels(bool raw_screen=false) {
         return tile;
     };
     const auto overlay=ink(screen,0x60311320,true);
+    const auto raster=[&](OwnedScene &scene,std::array<float,4> rect,unsigned rgb,unsigned z,bool blend=false) {
+        OwnedScene::RasterSetup setup{};
+        setup[0]=blend ? 0xaa29u : 512u|2048u;
+        setup[3]=PSMCT24;setup[6]=PSMZ16S;setup[23]=0xffffu;setup[48]=z;
+        setup[7]=blend ? 0x44100u : 1u<<8;
+        OwnedScene::Draw tile{};
+        tile.destination=blend;
+        tile.run.look.native_compose=blend;
+        tile.run.look.zwrite=!blend;tile.run.look.mask=7;
+        tile.run.shapes=1;tile.run.vertices=6;
+        tile.run.scissor[2]=w;tile.run.scissor[3]=h;
+        const auto v=[&](float x,float y) {
+            return Vtx{x,y,z*depth_unit,float(rgb&255u),
+                float(rgb>>8&255u),float(rgb>>16&255u),blend ? 64.f : 128.f,0,0,1,0,0};
+        };
+        const auto [left,top,right,bottom]=rect;
+        const auto a=v(left,top),b=v(right,top),c=v(left,bottom),d=v(right,bottom);
+        const std::array corners{a,b,c,b,d,c};
+        scene.hold_draw(tile,setup.data(),corners);
+    };
     const auto fill=[&](OwnedScene &scene,unsigned rgb,bool moved) {
         scene.device=g_device;scene.width=w;scene.height=h;
         scene.logical_w=logical_w;scene.logical_h=logical_h;
         scene.projection=1.f;scene.continuity=1;scene.clear={21,39,57,93};
         if (raw_screen) {
-            const unsigned z=moved ? 149 : 101;
-            OwnedScene::RasterSetup setup{};
-            setup[0]=512u|2048u;setup[3]=PSMCT24;setup[6]=PSMZ16S;
-            setup[7]=1u<<8;setup[23]=0xffffu;setup[48]=z;
-            OwnedScene::Draw tile{};
-            tile.run.look.zwrite=true;tile.run.look.mask=7;
-            tile.run.shapes=1;tile.run.vertices=6;
-            tile.run.scissor[2]=w;tile.run.scissor[3]=h;
-            const float shift=moved ? 1.f : 0.f;
-            const auto v=[&](float x,float y) {
-                return Vtx{x+shift,y+shift,z*depth_unit,float(rgb&255u),
-                    float(rgb>>8&255u),float(rgb>>16&255u),128,0,0,1,0,0};
-            };
-            const auto a=v(13.25f,87.25f),b=v(21.75f,87.25f),c=v(13.25f,91.75f),d=v(21.75f,91.75f);
-            const std::array corners{a,b,c,b,d,c};
-            scene.hold_draw(tile,setup.data(),corners);
+            constexpr std::array backdrop{0.f,0.f,640.f,360.f};
+            if (distant) raster(scene,backdrop,0x001d7246u,17);
+            const float x=moved ? (distant ? 607.f : 1.f) : 0.f;
+            const float y=moved ? (distant ? 195.f : 1.f) : 0.f;
+            raster(scene,{13.25f+x,87.25f+y,21.75f+x,91.75f+y},rgb,moved ? 149 : 101);
+            if (distant) raster(scene,backdrop,0x00512d90u,0,true);
         } else {
             scene.actions.emplace_back(OwnedScene::Canvas{ink(patch,rgb,false),patch,
                 {at1::native_ui::VisualProducer::dialogue,1,0}});
@@ -3328,6 +3371,10 @@ void canvas_damage_pixels(bool raw_screen=false) {
     fill(old,0x80a43112,false);fill(current,0x80ca7551,true);
     auto window=make_gen(w,h,logical_w,logical_h);
     const auto target=::at1::vulkan_scene::VisualTarget::retain({1,w,h},1,window->color,window->depth,0xffffffu);
+    // The full-size blend forces a real destination snapshot on the portable
+    // route. Its samples should be copied only in the two repaired regions.
+    const auto local=g_gpu.local_color_pl;
+    if (distant) g_gpu.local_color_pl=nullptr;
     const auto paint=[&](OwnedScene &scene,const OwnedScene *prior) {
         const auto encoder=at1VkBeginEncoding(g_device);
         need(prior ? scene.record_over(*prior,1,encoder,*target) : scene.record_at(1,encoder,*target),
@@ -3346,21 +3393,30 @@ void canvas_damage_pixels(bool raw_screen=false) {
     battle_gpu_work=&full;
     const auto reference=paint(current,nullptr);
     battle_gpu_work=nullptr;
-    const auto expected=raw_screen ? raster_damage : patch;
+    g_gpu.local_color_pl=local;
+    const auto expected=distant ? distant_bounds : raw_screen ? raster_damage : patch;
     const auto same_depth=std::ranges::equal(repaired.depth,reference.depth,[](float a,float b) {
         return std::bit_cast<unsigned>(a)==std::bit_cast<unsigned>(b);
     });
     need(repaired.color==reference.color && same_depth && repaired.exact==reference.exact &&
          repaired.color!=original.color,"clipped replay matches the full translucent stack on all planes");
     if (raw_screen) {
-        const auto removed=350*w+54,covered=360*w+64;
-        need(original.exact[removed]==101 && repaired.exact[removed]==0 && repaired.exact[covered]==149,
+        const auto removed=350*w+54,covered=distant ? 1133*w+2483 : 360*w+64;
+        need(original.exact[removed]==101 && repaired.exact[removed]==(distant ? 17u : 0u) && repaired.exact[covered]==149,
             "moving a raw Screen primitive removes old Z and writes new Z");
     }
-    std::printf("Retained %s damage %llu -> %llu workgroups\n",raw_screen ? "QHD Screen" : "canvas",
+    if (distant) {
+        const auto gap=720*w+1280;
+        need(repaired.color[gap]==original.color[gap] && repaired.exact[gap]==17 &&
+            partial.rectangle_clears==2 && partial.copied_texels==1440 && full.copied_texels==w*h,
+            "two sparse clears and feedback snapshots preserve the occupied gap on all planes");
+        std::printf("Retained disjoint Screen snapshots %llu -> %llu texels\n",
+            (unsigned long long)full.copied_texels,(unsigned long long)partial.copied_texels);
+    }
+    std::printf("Retained %s damage %llu -> %llu workgroups\n",distant ? "disjoint QHD Screen" : raw_screen ? "QHD Screen" : "canvas",
         (unsigned long long)full.workgroups,(unsigned long long)partial.workgroups);
     need(damage==std::array{expected.x,expected.y,expected.w,expected.h} &&
-         partial.workgroups==(raw_screen ? 15 : 2) && full.workgroups==(raw_screen ? 57600 : 49),
+         partial.workgroups==(distant ? 30 : raw_screen ? 15 : 2) && full.workgroups==(raw_screen ? 57600 : 49),
          "ordered replay dispatches only the guarded rectangle under the full Canvas");
 }
 

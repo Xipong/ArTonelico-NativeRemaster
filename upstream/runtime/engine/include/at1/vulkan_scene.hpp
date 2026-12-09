@@ -43,8 +43,8 @@ struct Draw {
     std::uint32_t first{}, count{};
     Paint paint{};
     MaterialPolicy policy{};
-    // Required only for coverage paints. This is an immutable
-    // snapshot of this draw's destination, supplied by the ordered owner.
+    // Supplied by the ordered owner when the coverage paint uses a snapshot.
+    // A pass with local_color reads its live attachment directly.
     At1VkDescriptorSet backdrop{};
     std::shared_ptr<const SpriteParameters> sprite{};
     std::uint32_t sprite_index=UINT32_MAX; // provisional plan index, resolved before publication
@@ -61,6 +61,7 @@ struct Pass {
     // The following coverage draw has at most one fragment per pixel. Its
     // same-pixel backdrop can be read locally if the output owns that usage.
     bool snapshot_local_candidate{};
+    bool local_color{}; // ordered same-pixel reads with no snapshot backing
     constexpr bool valid_scissor() const noexcept {
         const auto [x,y,w,h] = scissor;
         return (w && h) || !(x || y || w || h);

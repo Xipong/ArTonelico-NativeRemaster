@@ -24,6 +24,13 @@ constexpr std::size_t vertex_cache_entry_bytes=64*1024;
 static_assert(sizeof(Vertex)%4==0);
 constexpr unsigned triangles[]{0,1,2,1,3,2};
 using Rect = std::array<std::uint32_t,4>;
+
+bool axis_aligned(const std::array<SpriteVertex,4> &quad) noexcept {
+    // Identical edge coordinates also quantize identically in the viewport.
+    return quad[0].x16==quad[2].x16 && quad[1].x16==quad[3].x16 &&
+        quad[0].y16==quad[1].y16 && quad[2].y16==quad[3].y16;
+}
+
 bool valid_scissor(const std::optional<Scissor> &s) noexcept {
     return !s || (s->left<=s->right && s->top<=s->bottom);
 }
@@ -342,6 +349,13 @@ bool SceneRenderer::accepts_direct(const Group &source) {
         });
 }
 
+bool SceneRenderer::rectangular_coverage(const SurfaceDraw &draw) noexcept {
+    if (draw.resident) return draw.resident->transform.rectangle && draw.resident->wave[3]<=0.f;
+    return std::ranges::all_of(draw.quads,[](const auto &quad) {
+        return quad.culled || axis_aligned(quad.vertices);
+    });
+}
+
 static std::optional<EffectPlan> compile_scene_impl(const effect_author::Group &source,
         std::span<const EffectTarget> targets, std::span<const EffectImage> images,
         hse_geometry::Trig trig, std::span<std::size_t> author_indices={},
@@ -591,9 +605,11 @@ static std::optional<EffectPlan> compile_scene_impl(const effect_author::Group &
         if (draw.material.uses_surface_coverage()) {
             if (snapshots.size()!=targets.size()) return {};
             snapshot=&snapshots[index];
-            if (!snapshot->color || !snapshot->sampled || bool(snapshot->depth)!=bool(snapshot->original)) return {};
-            for (const auto &target:targets)
-                if (snapshot->color==target.color || (snapshot->depth && snapshot->depth==target.depth)) return {};
+            if (!snapshot->local_color) {
+                if (!snapshot->color || !snapshot->sampled || bool(snapshot->depth)!=bool(snapshot->original)) return {};
+                for (const auto &target:targets)
+                    if (snapshot->color==target.color || (snapshot->depth && snapshot->depth==target.depth)) return {};
+            }
             if (snapshot->original && !snapshot_quad) {
                 // The optional sampled-only display import uses one fixed quad, shared by every capture.
                 snapshot_quad=static_cast<unsigned>(plan.vertices.size());
@@ -604,11 +620,12 @@ static std::optional<EffectPlan> compile_scene_impl(const effect_author::Group &
             }
         }
         const auto capture=[&](Rect region,bool local_candidate) {
+            previous=targets.size();
+            if (snapshot->local_color) return;
             auto &batch=plan.batches.emplace_back(EffectPlan::Batch{
                 {snapshot->color,snapshot->depth,At1VkLoadOp_Clear,{},region,dest.color,local_candidate},{}});
             if (snapshot->original) batch.draws.push_back({snapshot->original,*snapshot_quad,6,Paint::solid,
                 {{},DepthWrite::disabled}});
-            previous=targets.size();
         };
         if(draw.resident) {
             if(!draw.sprites.empty() || !draw.quads.empty())return {};
@@ -624,7 +641,10 @@ static std::optional<EffectPlan> compile_scene_impl(const effect_author::Group &
             // The rectangle vertex program projects two endpoints and
             // combines their X/Y coordinates. This holds at sampled poses too.
             const bool local_candidate=snapshot && instance.rectangle && !wave;
-            if (snapshot) capture((*clipped)[2] ? *clipped : Rect{0,0,dest.width,dest.height},local_candidate);
+            if (snapshot) {
+                if (snapshot->local_color && !local_candidate) return {};
+                capture((*clipped)[2] ? *clipped : Rect{0,0,dest.width,dest.height},local_candidate);
+            }
             SpriteState state;state.x=instance.x;state.y=instance.y;state.tint=draw.material.tint;
             state.uv={instance.uv16[0]/float(size.width*16),instance.uv16[1]/float(size.height*16),
                 (instance.uv16[2]-instance.uv16[0])/float(size.width*16),
@@ -644,7 +664,10 @@ static std::optional<EffectPlan> compile_scene_impl(const effect_author::Group &
             Draw item{targets[draw.source].sampled,0,6,shading->paint,shading->policy,backdrop};
             item.sprite_index=slot;item.instances=wave ? static_cast<unsigned>(resident.wave[3]) : 0;
             batch.draws.push_back(std::move(item));
-            if (local_candidate) previous=targets.size();
+            if (local_candidate) {
+                batch.target.local_color=snapshot->local_color;
+                previous=targets.size();
+            }
             continue;
         }
         if (snapshot) {
@@ -672,14 +695,14 @@ static std::optional<EffectPlan> compile_scene_impl(const effect_author::Group &
                     t=std::max(t,(*clipped)[1]); b=std::min(b,(*clipped)[1]+(*clipped)[3]);
                 }
                 if (l>=r || t>=b) { plan.vertices.resize(first); return true; }
-                // Identical coordinates on opposite edges survive viewport
-                // quantization identically, including a subpixel collapse.
-                // Folded quads can shade a pixel twice against one snapshot.
-                const bool local_candidate=quad[0].x16==quad[2].x16 && quad[1].x16==quad[3].x16 &&
-                    quad[0].y16==quad[1].y16 && quad[2].y16==quad[3].y16;
+                const bool local_candidate=axis_aligned(quad);
+                if (snapshot->local_color && !local_candidate) return false;
                 capture({l,t,r-l,b-t},local_candidate);
                 emit(index,*clipped,targets[draw.source].sampled,shading->paint,first,shading->policy,snapshot->sampled);
-                if (local_candidate) previous=targets.size();
+                if (local_candidate) {
+                    plan.batches.back().target.local_color=snapshot->local_color;
+                    previous=targets.size();
+                }
                 return true;
             };
             for (const auto &sprite:draw.sprites) {
