@@ -2,13 +2,17 @@
 
 #include <at1/vulkan.h>
 
+#include <atomic>
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <iostream>
 #include <memory>
 #include <stdexcept>
 #include <string>
 #include <string_view>
 #include <type_traits>
+#include <vector>
 
 namespace vulkan_test {
 template<auto Release>
@@ -50,6 +54,89 @@ inline At1VkSubmissionIndex submit_commands(At1VkDevice device, At1VkEncoder enc
     return index;
 }
 
+inline auto make_buffer(At1VkDevice device, std::size_t size, At1VkBufferUsage usage,
+                        const void *data = nullptr, At1VkMemory memory = At1VkMemory_Device) {
+    auto desc = AT1_VK_BUFFER_DESCRIPTOR_INIT;
+    desc.size = size;
+    desc.usage = usage;
+    desc.memory = data ? At1VkMemory_Upload : memory;
+    Owned<At1VkBuffer, at1VkBufferRelease> handle(at1VkDeviceCreateBuffer(device, &desc));
+    require(bool(handle), "allocate Vulkan buffer");
+    if (data) {
+        auto *mapped = at1VkBufferHostPointer(handle.get());
+        require(mapped, "host upload buffer address");
+        std::memcpy(mapped, data, size);
+        require(at1VkBufferFlush(handle.get(), 0, size), "publish Vulkan buffer contents");
+    }
+    return handle;
+}
+
+
+inline const std::uint8_t *readback_data(At1VkDevice device, At1VkBuffer buffer, std::size_t bytes,
+                                         At1VkSubmissionIndex producing) {
+    require(producing && at1VkDevicePoll(device, true, &producing), "wait for readback submission");
+    require(at1VkBufferInvalidate(buffer, 0, bytes), "invalidate completed readback");
+    const auto *data = static_cast<const std::uint8_t *>(at1VkBufferHostPointer(buffer));
+    require(data, "access Vulkan readback");
+    return data;
+}
+
+inline void copy_rows(void *output, const std::uint8_t *source, unsigned row, unsigned pitch, unsigned height) {
+    auto *bytes = static_cast<std::uint8_t *>(output);
+    for (unsigned y = 0; y < height; ++y)
+        std::memcpy(bytes + std::size_t(row) * y, source + std::size_t(pitch) * y, row);
+}
+
+template<class Pixel>
+struct AttachmentPixels {
+    std::vector<Pixel> color;
+    std::vector<float> depth;
+    bool operator==(const AttachmentPixels &) const = default;
+};
+
+template<class Pixel>
+AttachmentPixels<Pixel> read_attachments(At1VkDevice device, At1VkEncoder encoder, unsigned width,
+                                         unsigned height, At1VkTexture color, At1VkTexture depth = nullptr) {
+    static_assert(sizeof(Pixel) == 4 && sizeof(float) == 4);
+    const auto row = width * sizeof(Pixel);
+    const auto pitch = (width * 4 + 255) & ~255u;
+    const auto plane = std::size_t(pitch) * height;
+    const auto bytes = depth ? 2 * plane : plane;
+    auto buffer = make_buffer(device, bytes, At1VkBufferUsage_CopyDst, nullptr, At1VkMemory_Readback);
+    const At1VkExtent3D extent{width, height, 1};
+    copy_to_buffer(encoder, color, buffer.get(), extent, {0, pitch, height});
+    if (depth)
+        copy_to_buffer(encoder, depth, buffer.get(), extent, {plane, pitch, height}, At1VkTextureAspect_DepthOnly);
+    const auto *data = readback_data(device, buffer.get(), bytes, submit_commands(device, encoder));
+    AttachmentPixels<Pixel> pixels;
+    pixels.color.resize(std::size_t(width) * height);
+    copy_rows(pixels.color.data(), data, row, pitch, height);
+    if (depth) {
+        pixels.depth.resize(pixels.color.size());
+        copy_rows(pixels.depth.data(), data + plane, row, pitch, height);
+    }
+    return pixels;
+}
+
+struct DiagnosticDevice {
+    std::atomic_uint errors{};
+    Owned<At1VkInstance, at1VkInstanceRelease> instance;
+    Owned<At1VkDevice, at1VkDeviceRelease> device;
+
+    DiagnosticDevice() {
+        instance.reset(at1VkCreateInstance(nullptr));
+        require(bool(instance), "initialize Vulkan instance");
+        auto desc = AT1_VK_DEVICE_DESCRIPTOR_INIT;
+        desc.uncapturedErrorCallbackInfo.userdata1 = &errors;
+        desc.uncapturedErrorCallbackInfo.callback = [](At1VkDevice, At1VkErrorType, At1VkStringView message, void *data) {
+            ++*static_cast<std::atomic_uint *>(data);
+            std::cerr.write(message.data, message.length) << '\n';
+        };
+        device.reset(at1VkCreateDevice(instance.get(), &desc));
+        require(bool(device), "create Vulkan device");
+    }
+};
+
 struct Gpu {
     Owned<At1VkInstance, at1VkInstanceRelease> context;
     Owned<At1VkDevice, at1VkDeviceRelease> device;
@@ -70,21 +157,9 @@ struct Gpu {
         name.assign(info.device.data, info.device.length);
     }
 
-    Owned<At1VkBuffer, at1VkBufferRelease> buffer(std::size_t size, At1VkBufferUsage usage,
-                                                    const void *data = nullptr, At1VkMemory memory = At1VkMemory_Device) const {
-        auto desc = AT1_VK_BUFFER_DESCRIPTOR_INIT;
-        desc.size = size;
-        desc.usage = usage;
-        desc.memory = data ? At1VkMemory_Upload : memory;
-        Owned<At1VkBuffer, at1VkBufferRelease> handle(at1VkDeviceCreateBuffer(device.get(), &desc));
-        require(bool(handle), "allocate Vulkan buffer");
-        if (data) {
-            auto *mapped = at1VkBufferHostPointer(handle.get());
-            require(mapped, "host upload buffer address");
-            std::memcpy(mapped, data, size);
-            require(at1VkBufferFlush(handle.get(), 0, size), "publish Vulkan buffer contents");
-        }
-        return handle;
+    auto buffer(std::size_t size, At1VkBufferUsage usage, const void *data = nullptr,
+                At1VkMemory memory = At1VkMemory_Device) const {
+        return make_buffer(device.get(), size, usage, data, memory);
     }
 
     Owned<At1VkTexture, at1VkTextureRelease> texture(At1VkExtent3D size, At1VkTextureFormat format,
@@ -103,7 +178,7 @@ struct Gpu {
     }
 
     void read_buffer(At1VkBuffer source, std::size_t bytes, void *out, At1VkSubmissionIndex producing) const {
-        const auto *data = readback_data(source, bytes, producing);
+        const auto *data = readback_data(device.get(), source, bytes, producing);
         std::memcpy(out, data, bytes);
     }
 
@@ -115,19 +190,8 @@ struct Gpu {
         auto readback = buffer(bytes, At1VkBufferUsage_CopyDst, nullptr, At1VkMemory_Readback);
         copy_to_buffer(encoder, source, readback.get(), {width, height, 1}, {0, pitch, height});
         const auto producing = submit(encoder);
-        const auto *data = readback_data(readback.get(), bytes, producing);
-        for (unsigned y = 0; y < height; ++y)
-            std::memcpy(out + std::size_t(row) * y, data + std::size_t(pitch) * y, row);
-    }
-
-private:
-    const std::uint8_t *readback_data(At1VkBuffer source, std::size_t bytes, At1VkSubmissionIndex producing) const {
-        require(producing, "readback requires a producing submission");
-        at1VkDevicePoll(device.get(), true, &producing);
-        require(at1VkBufferInvalidate(source, 0, bytes), "invalidate completed readback");
-        const auto *data = static_cast<const std::uint8_t *>(at1VkBufferHostPointer(source));
-        require(data, "access Vulkan readback");
-        return data;
+        const auto *data = readback_data(device.get(), readback.get(), bytes, producing);
+        copy_rows(out, data, row, pitch, height);
     }
 };
 }

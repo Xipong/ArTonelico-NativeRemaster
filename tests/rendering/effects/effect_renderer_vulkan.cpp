@@ -1,6 +1,6 @@
 #include "at1/vulkan_effect.hpp"
 #include "at1/effect_trig.hpp"
-#include <at1/vulkan.h>
+#include "../../vulkan_offscreen.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -51,45 +51,21 @@ auto group() {
     return g;
 }
 
-void read_pixels(At1VkDevice device,At1VkDevice queue,const Texture &color,At1VkEncoder encoder,
+void read_pixels(At1VkDevice device,const Texture &color,At1VkEncoder encoder,
                  Pixel left=red,Pixel right=red,const Texture *depth=nullptr,std::array<float,2> z={},
                  std::optional<Pixel> last_column={},std::span<const Pixel> exact={}) {
-    constexpr std::size_t pitch=256, plane=pitch*side;
-    auto desc=AT1_VK_BUFFER_DESCRIPTOR_INIT;
-    desc.size=depth ? 2*plane : plane;
-    desc.usage=At1VkBufferUsage_CopyDst;desc.memory=At1VkMemory_Readback;
-    const auto readback=at1VkDeviceCreateBuffer(device,&desc); assert(readback);
-    auto src=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT; src.texture=color.texture;
-    auto dst=AT1_VK_TEXEL_COPY_BUFFER_INFO_INIT; dst.buffer=readback; dst.layout.bytesPerRow=pitch;
-    const At1VkExtent3D extent{side,side,1};
-    at1VkEncoderCopyTextureToBuffer(encoder,&src,&dst,&extent);
-    if (depth) {
-        src.texture=depth->texture;
-        src.aspect=At1VkTextureAspect_DepthOnly;
-        dst.layout.offset=plane;
-        at1VkEncoderCopyTextureToBuffer(encoder,&src,&dst,&extent);
-    }
-    const auto commands=at1VkEncoderFinish(encoder); assert(commands);
-    const auto producing=at1VkSubmit(queue,1,&commands);
-    assert(producing && at1VkDevicePoll(device,true,&producing));
-    assert(at1VkBufferInvalidate(readback,0,desc.size));
-    const auto *raw=static_cast<const std::byte *>(at1VkBufferHostPointer(readback));
-    assert(raw);
-    const auto *pixels=reinterpret_cast<const Pixel *>(raw);
+    const auto pixels = vulkan_test::read_attachments<Pixel>(device, encoder, side, side, color.texture,
+                                                            depth ? depth->texture : nullptr);
     for (unsigned y=0;y<side;++y) for (unsigned x=0;x<side;++x) {
-        const auto expected=!exact.empty() ? exact[y*side+x] :
+        const auto i=y*side+x;
+        const auto expected=!exact.empty() ? exact[i] :
             (last_column && x==side-1) ? *last_column : x<side/2 ? left : right;
-        assert(pixels[y*(pitch/sizeof(Pixel))+x]==expected);
-        if (depth) {
-            const auto *depths=reinterpret_cast<const float *>(raw+plane+y*pitch);
-            assert(depths[x]==z[x>=side/2]);
-        }
+        assert(pixels.color[i]==expected);
+        if (depth) assert(pixels.depth[i]==z[x>=side/2]);
     }
-    at1VkBufferRelease(readback);
-    at1VkCommandBufferRelease(commands);
 }
 
-void exercise_effect_chart_change(At1VkDevice device,At1VkDevice queue) {
+void exercise_effect_chart_change(At1VkDevice device) {
     gpu::EffectRenderer renderer;
     gpu::Painter clear;
     assert(renderer.init(device,gpu::NearDepth::large));
@@ -114,7 +90,7 @@ void exercise_effect_chart_change(At1VkDevice device,At1VkDevice queue) {
         std::array<Pixel,side*side> expected;expected.fill({0,0,0,255});
         for(unsigned y=0;y<side;++y)for(unsigned x=margin;x<side-margin;++x)
             expected[y*side+x]=expected_color;
-        read_pixels(device,queue,color,encoder,{}, {},nullptr,{}, {},expected);
+        read_pixels(device,color,encoder,{}, {},nullptr,{}, {},expected);
         at1VkEncoderRelease(encoder);
     };
     verify(*second,narrowed,tick_ns/2,red,2);
@@ -127,7 +103,7 @@ void exercise_effect_chart_change(At1VkDevice device,At1VkDevice queue) {
     at1VkEncoderRelease(encoder);
 }
 
-void exercise_image_ordinals(At1VkDevice device,At1VkDevice queue) {
+void exercise_image_ordinals(At1VkDevice device) {
     gpu::Painter painter;assert(painter.init(device,gpu::NearDepth::large));
     gpu::TextureResourceManager resources(painter.materials(),device);
     gpu::SceneRenderer renderer(device);
@@ -163,7 +139,7 @@ void exercise_image_ordinals(At1VkDevice device,At1VkDevice queue) {
         std::memcpy(at1VkBufferHostPointer(vertices),plan->vertices.data(),size);at1VkBufferFlush(vertices,0,bd.size);
         const auto encoder=at1VkBeginEncoding(device);assert(encoder);
         assert(plan->record(painter,encoder,vertices));
-        read_pixels(device,queue,color,encoder,blue,red);
+        read_pixels(device,color,encoder,blue,red);
         at1VkEncoderRelease(encoder);at1VkBufferRelease(vertices);
         auto missing=group;
         std::get<author::ImageQuad>(missing.passes.back()).image=65534;
@@ -173,7 +149,7 @@ void exercise_image_ordinals(At1VkDevice device,At1VkDevice queue) {
     }
 }
 
-void exercise_world_aperture(At1VkDevice device,At1VkDevice queue) {
+void exercise_world_aperture(At1VkDevice device) {
     gpu::EffectRenderer renderer;
     assert(renderer.init(device,gpu::NearDepth::large));
     gpu::Painter clear;
@@ -197,12 +173,12 @@ void exercise_world_aperture(At1VkDevice device,At1VkDevice queue) {
         const auto encoder=at1VkBeginEncoding(device); assert(encoder);
         assert(clear.encode(encoder,{color.view,depth.view,At1VkLoadOp_Clear,{0,0,0,1}},nullptr,0,{}));
         assert(renderer.record(encoder,g,{color.view,depth.view,nullptr,side,side,0xffffu,scale},{}));
-        read_pixels(device,queue,color,encoder,black,red,nullptr,{},(explicit_clip && scale<1) ? black : red);
+        read_pixels(device,color,encoder,black,red,nullptr,{},(explicit_clip && scale<1) ? black : red);
         at1VkEncoderRelease(encoder);
     }
 }
 
-void exercise(At1VkDevice device,At1VkDevice queue) {
+void exercise(At1VkDevice device) {
     gpu::EffectRenderer renderer;
     assert(renderer.init(device,gpu::NearDepth::large));
 
@@ -230,7 +206,7 @@ void exercise(At1VkDevice device,At1VkDevice queue) {
     assert(renderer.record(encoder,*work)); // acquired before reconfirming the owner
     assert(renderer.record(encoder,*gap));
     assert(renderer.record(encoder,*after_gap));
-    read_pixels(device,queue,color,encoder);
+    read_pixels(device,color,encoder);
     at1VkEncoderRelease(encoder);
 
     const auto fresh=at1VkBeginEncoding(device); assert(fresh);
@@ -244,7 +220,7 @@ void exercise(At1VkDevice device,At1VkDevice queue) {
     at1VkEncoderRelease(fresh);
 }
 
-void exercise_internal_coverage_snapshot(At1VkDevice device,At1VkDevice queue) {
+void exercise_internal_coverage_snapshot(At1VkDevice device) {
     gpu::EffectRenderer renderer;
     gpu::Painter clear;
     assert(renderer.init(device,gpu::NearDepth::large));
@@ -282,14 +258,14 @@ void exercise_internal_coverage_snapshot(At1VkDevice device,At1VkDevice queue) {
     assert(clear.encode(encoder,{color.view,depth.view,At1VkLoadOp_Clear,{}},nullptr,0,{}));
     assert(renderer.record(encoder,*warm));
     const Pixel expected{0,191,16,255};
-    read_pixels(device,queue,color,encoder,expected,expected);
+    read_pixels(device,color,encoder,expected,expected);
 
     std::cout<<"overlapping coverage samples preserve expected RGBA pixels"<<std::endl;
 
     at1VkEncoderRelease(encoder);
 }
 
-void exercise_typed_material(At1VkDevice device,At1VkDevice queue) {
+void exercise_typed_material(At1VkDevice device) {
     constexpr Pixel black{0,0,0,255};
     using Material = author::Material;
     using enum Material::AlphaCompare;
@@ -336,7 +312,7 @@ void exercise_typed_material(At1VkDevice device,At1VkDevice queue) {
         const auto encoder=at1VkBeginEncoding(device); assert(encoder);
         assert(clear.encode(encoder,{color.view,depth.view,At1VkLoadOp_Clear,{0,0,32/255.,1}},nullptr,0,{}));
         assert(renderer.record(encoder,*work));
-        read_pixels(device,queue,color,encoder,left,right);
+        read_pixels(device,color,encoder,left,right);
         at1VkEncoderRelease(encoder);
     };
     run({62,0,32,255},{0,124,32,255}); // tint, alpha test, additive RGB, and depth writes
@@ -419,7 +395,7 @@ void exercise_typed_material(At1VkDevice device,At1VkDevice queue) {
         const int first=-4+int(step)*2;
         for(unsigned y=0;y<side;++y)for(unsigned x=0;x<side;++x)
             expected[y*side+x]=int(x)>=first && int(x)<first+4 ? indexed_red : black;
-        read_pixels(device,queue,sampled_color,encoder,indexed_red,indexed_red,nullptr,{}, {},expected);
+        read_pixels(device,sampled_color,encoder,indexed_red,indexed_red,nullptr,{}, {},expected);
         at1VkEncoderRelease(encoder);
     }
 
@@ -451,7 +427,7 @@ void exercise_typed_material(At1VkDevice device,At1VkDevice queue) {
         assert(renderer.record_at(encoder,*billboard_right,3*tick_ns+step*tick_ns/4,sampled));
         for(unsigned y=0;y<side;++y)for(unsigned x=0;x<side;++x)
             expected[y*side+x]=y>=2+step && y<6+step ? indexed_red : black;
-        read_pixels(device,queue,sampled_color,encoder,indexed_red,indexed_red,nullptr,{}, {},expected);
+        read_pixels(device,sampled_color,encoder,indexed_red,indexed_red,nullptr,{}, {},expected);
         at1VkEncoderRelease(encoder);
     }
 
@@ -485,7 +461,7 @@ void exercise_typed_material(At1VkDevice device,At1VkDevice queue) {
             for(unsigned x=0;x<side;++x)expected[y*side+x]=int(x)>=first && int(x)<first+4 ? red : black;
         }
         unique.insert(expected);
-        read_pixels(device,queue,sampled_color,sample_encoder,red,red,nullptr,{}, {},expected);
+        read_pixels(device,sampled_color,sample_encoder,red,red,nullptr,{}, {},expected);
         at1VkEncoderRelease(sample_encoder);
     }
     assert(unique.size()==5);
@@ -493,7 +469,7 @@ void exercise_typed_material(At1VkDevice device,At1VkDevice queue) {
     std::cout<<"resident HSE/wave: five sampled poses match independent pixel masks\n";
 }
 
-void exercise_sprite_publication(At1VkDevice device,At1VkDevice queue) {
+void exercise_sprite_publication(At1VkDevice device) {
     gpu::EffectRenderer renderer;
     gpu::Painter clear;
     assert(renderer.init(device,gpu::NearDepth::large));
@@ -569,16 +545,16 @@ void exercise_sprite_publication(At1VkDevice device,At1VkDevice queue) {
     assert(renderer.record(recovered_encoder,*recovered));
     renderer.reset(); // recorded commands retain the exact ranges after reset
 
-    read_pixels(device,queue,original_color,old_encoder,{}, {},nullptr,{}, {},expected(0));
-    read_pixels(device,queue,current_color,new_encoder,{}, {},nullptr,{}, {},expected(2));
-    read_pixels(device,queue,sample_color,sample_encoder,{}, {},nullptr,{}, {},expected(1));
-    read_pixels(device,queue,current_color,retry_encoder,{}, {},nullptr,{}, {},expected(1));
-    read_pixels(device,queue,original_color,recovered_encoder,{}, {},nullptr,{}, {},expected(2));
+    read_pixels(device,original_color,old_encoder,{}, {},nullptr,{}, {},expected(0));
+    read_pixels(device,current_color,new_encoder,{}, {},nullptr,{}, {},expected(2));
+    read_pixels(device,sample_color,sample_encoder,{}, {},nullptr,{}, {},expected(1));
+    read_pixels(device,current_color,retry_encoder,{}, {},nullptr,{}, {},expected(1));
+    read_pixels(device,original_color,recovered_encoder,{}, {},nullptr,{}, {},expected(2));
     for (const auto encoder:{old_encoder,new_encoder,sample_encoder,retry_encoder,recovered_encoder}) at1VkEncoderRelease(encoder);
     std::cout<<"PASS retained sprite pixels across sampling, cancellation and reset\n";
 }
 
-void exercise_sprite_identity(At1VkDevice device,At1VkDevice queue) {
+void exercise_sprite_identity(At1VkDevice device) {
     gpu::EffectRenderer renderer;
     gpu::Painter clear;
     assert(renderer.init(device,gpu::NearDepth::large));
@@ -614,7 +590,7 @@ void exercise_sprite_identity(At1VkDevice device,At1VkDevice queue) {
         std::array<Pixel,side*side> expected;expected.fill(black);
         for(const auto part:parts)for(unsigned y=0;y<side;++y)
             for(unsigned x=part.first;x<std::min(part.first+2,side);++x)expected[y*side+x]=part.color;
-        read_pixels(device,queue,color,encoder,{}, {},nullptr,{}, {},expected);
+        read_pixels(device,color,encoder,{}, {},nullptr,{}, {},expected);
         at1VkEncoderRelease(encoder);
     };
     const auto left=prepare(left_pose,0);assert(left);
@@ -702,7 +678,7 @@ void exercise_sprite_identity(At1VkDevice device,At1VkDevice queue) {
     std::cout<<"sprite owner events: exact birth, retirement, reordering and atlas activation pixels\n";
 }
 
-void exercise_arbitrary_output(At1VkDevice device,At1VkDevice queue) {
+void exercise_arbitrary_output(At1VkDevice device) {
     gpu::EffectRenderer renderer;
     gpu::Painter clear;
     assert(renderer.init(device,gpu::NearDepth::large));
@@ -747,14 +723,14 @@ void exercise_arbitrary_output(At1VkDevice device,At1VkDevice queue) {
             std::array<Pixel,side*side> expected;
             for(unsigned y=0;y<side;++y)for(unsigned x=0;x<side;++x)
                 expected[y*side+x]=double(x)+.5>=first && double(x)+.5<first+2 ? indexed_red : black;
-            read_pixels(device,queue,color,encoder,{}, {},nullptr,{}, {},expected);
+            read_pixels(device,color,encoder,{}, {},nullptr,{}, {},expected);
             at1VkEncoderRelease(encoder);++outputs;
         }
     }
     std::cout<<"arbitrary output: "<<outputs<<" Vulkan readbacks at 70/117/170 Hz against 60 Hz author\n";
 }
 
-void exercise_resident_working_set(At1VkDevice device,At1VkDevice queue) {
+void exercise_resident_working_set(At1VkDevice device) {
     gpu::Painter painter;
     assert(painter.init(device,gpu::NearDepth::large));
     const Texture color(device,gpu::Painter::color_format,At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_CopySrc);
@@ -770,7 +746,7 @@ void exercise_resident_working_set(At1VkDevice device,At1VkDevice queue) {
         const gpu::Draw draw{material->group(),0,6,gpu::Paint::solid,{}};
         const auto encoder=at1VkBeginEncoding(device);assert(encoder);
         assert(painter.encode(encoder,{color.view,depth.view,At1VkLoadOp_Clear,{}},vertices,6,std::span(&draw,1)));
-        read_pixels(device,queue,color,encoder,expected,expected);
+        read_pixels(device,color,encoder,expected,expected);
         at1VkEncoderRelease(encoder);
     };
     for (const auto [count,extent]:std::array<std::array<unsigned,2>,2>{{{64,1},{8,1024}}}) {
@@ -802,7 +778,7 @@ void exercise_resident_working_set(At1VkDevice device,At1VkDevice queue) {
 
 }
 
-void exercise_indexed_upload(At1VkDevice device,At1VkDevice queue) {
+void exercise_indexed_upload(At1VkDevice device) {
     namespace src=at1::hse_source;
     gpu::Painter painter;
     assert(painter.init(device,gpu::NearDepth::large));
@@ -872,7 +848,7 @@ void exercise_indexed_upload(At1VkDevice device,At1VkDevice queue) {
         const auto encoder=at1VkBeginEncoding(device); assert(encoder);
         assert(painter.encode(encoder,{color.view,depth.view,At1VkLoadOp_Clear,{0,0,0,0}},nullptr,0,{}));
         assert(renderer.record(encoder,*work));
-        read_pixels(device,queue,color,encoder,left,right);
+        read_pixels(device,color,encoder,left,right);
         at1VkEncoderRelease(encoder);
     };
     render(second,{186,186,186,191},{0,124,0,127});
@@ -912,7 +888,7 @@ void exercise_shared_texture_budget(At1VkDevice device) {
     std::cout<<"shared texture budget: 8 textures with 9 bindings; last-binding eviction passed\n";
 }
 
-void exercise_sampler_images(At1VkDevice device,At1VkDevice queue) {
+void exercise_sampler_images(At1VkDevice device) {
     gpu::Painter painter;assert(painter.init(device,gpu::NearDepth::large));
     gpu::TextureResourceManager resources(painter.materials(),device);
     auto pixels=std::make_shared<author::RgbaImage>(author::RgbaImage{2,1,{{255,0,0,255},{0,0,255,255}}});
@@ -957,7 +933,7 @@ void exercise_sampler_images(At1VkDevice device,At1VkDevice queue) {
             const gpu::Draw draw{material,0,6,gpu::Paint::solid,{}};
             const auto encoder=at1VkBeginEncoding(device);assert(encoder);
             assert(painter.encode(encoder,{color.view,depth.view,At1VkLoadOp_Clear,{}},vertices,6,std::span(&draw,1)));
-            read_pixels(device,queue,color,encoder,expected,expected);
+            read_pixels(device,color,encoder,expected,expected);
             at1VkEncoderRelease(encoder);
         }
         sampled[linear].reset();
@@ -965,12 +941,12 @@ void exercise_sampler_images(At1VkDevice device,At1VkDevice queue) {
     const gpu::Draw revised{revision->group(),0,6,gpu::Paint::solid,{}};
     const auto encoder=at1VkBeginEncoding(device);assert(encoder);
     assert(painter.encode(encoder,{color.view,depth.view,At1VkLoadOp_Clear,{}},vertices,6,std::span(&revised,1)));
-    read_pixels(device,queue,color,encoder,Pixel{0,255,0,255},Pixel{0,255,0,255});
+    read_pixels(device,color,encoder,Pixel{0,255,0,255},Pixel{0,255,0,255});
     at1VkEncoderRelease(encoder);
     at1VkBufferRelease(vertices);
 }
 
-void exercise_recording_batch(At1VkDevice device,At1VkDevice queue) {
+void exercise_recording_batch(At1VkDevice device) {
     gpu::EffectRenderer renderer;
     gpu::Painter clear;
     assert(renderer.init(device,gpu::NearDepth::large));
@@ -1007,7 +983,7 @@ void exercise_recording_batch(At1VkDevice device,At1VkDevice queue) {
          // changing scissor is a boundary
         // Left would contain green if the order, depth retention or vertex
         // buffer handoff changed; blue must affect only the right scissor.
-        read_pixels(device,queue,color,encoder,red,{0,255,255,255},&depth,{.5f,.25f});
+        read_pixels(device,color,encoder,red,{0,255,255,255},&depth,{.5f,.25f});
         at1VkEncoderRelease(encoder);
     }
 
@@ -1026,7 +1002,7 @@ void exercise_recording_batch(At1VkDevice device,At1VkDevice queue) {
         assert(renderer.record(batch_encoder,*second));
 
         const Pixel want_left=repeated?Pixel{0,255,0,255}:Pixel{255,255,0,255};
-        read_pixels(device,queue,color,batch_encoder,want_left,{0,255,0,255},&depth,{repeated?.25f:.5f,.25f});
+        read_pixels(device,color,batch_encoder,want_left,{0,255,0,255},&depth,{repeated?.25f:.5f,.25f});
         at1VkEncoderRelease(batch_encoder);
     }
 
@@ -1052,7 +1028,7 @@ void exercise_recording_batch(At1VkDevice device,At1VkDevice queue) {
     assert(clear.encode(encoder,{color.view,depth.view,At1VkLoadOp_Clear},nullptr,0,{}));
     assert(renderer.record_batch(encoder,after_surface));
      // two clears above, external clear, intermediate clear+write, sample, independent load
-    read_pixels(device,queue,color,encoder,{255,255,0,255},{255,255,0,255});
+    read_pixels(device,color,encoder,{255,255,0,255},{255,255,0,255});
     at1VkEncoderRelease(encoder);
 
     // Color identity alone is insufficient: a new depth view with the
@@ -1067,12 +1043,12 @@ void exercise_recording_batch(At1VkDevice device,At1VkDevice queue) {
 
     const std::array different_targets{first.get(),different_view.get()};
     assert(renderer.record_batch(changed,different_targets));
-    read_pixels(device,queue,color,changed,{255,255,0,255},{0,255,0,255});
+    read_pixels(device,color,changed,{255,255,0,255},{0,255,0,255});
     at1VkEncoderRelease(changed);
     std::cout<<"ordered color/depth fixture: exact scissor, target and surface pixels\n";
 }
 
-void exercise_straight_sampling(At1VkDevice device,At1VkDevice queue) {
+void exercise_straight_sampling(At1VkDevice device) {
     gpu::EffectRenderer renderer;
     assert(renderer.init(device,gpu::NearDepth::large));
     const Texture color(device,gpu::Painter::color_format,At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_CopySrc);
@@ -1107,7 +1083,7 @@ void exercise_straight_sampling(At1VkDevice device,At1VkDevice queue) {
         const auto contribution=[&](unsigned c,unsigned d) { return std::uint8_t(d+(c*factor/256)*168/128); };
         return Pixel{contribution(112,11),contribution(80,13),contribution(80,17),31};
     };
-    read_pixels(device,queue,color,encoder,expected(255),expected(128));
+    read_pixels(device,color,encoder,expected(255),expected(128));
     at1VkEncoderRelease(encoder);
 
     // Both quads sample straight RGB even when opacity is less than one.
@@ -1128,11 +1104,11 @@ void exercise_straight_sampling(At1VkDevice device,At1VkDevice queue) {
     const auto darken=at1VkBeginEncoding(device); assert(darken);
     assert(clear.encode(darken,{color.view,depth.view,At1VkLoadOp_Clear,{130/255.,90/255.,30/255.,200/255.}},nullptr,0,{}));
     assert(renderer.record(darken,*subtract));
-    read_pixels(device,queue,color,darken,{74,50,0,200},{130,90,30,200});
+    read_pixels(device,color,darken,{74,50,0,200},{130,90,30,200});
     at1VkEncoderRelease(darken);
 }
 
-void exercise_vertex_stream(At1VkDevice device,At1VkDevice queue) {
+void exercise_vertex_stream(At1VkDevice device) {
     gpu::EffectRenderer renderer;
     gpu::Painter clear;
     assert(renderer.init(device,gpu::NearDepth::large));
@@ -1176,7 +1152,7 @@ void exercise_vertex_stream(At1VkDevice device,At1VkDevice queue) {
     std::latch later_writes{1};
     std::thread submitter([&] {
         later_writes.wait();
-        read_pixels(device,queue,color,concurrent,black,green);
+        read_pixels(device,color,concurrent,black,green);
         at1VkEncoderRelease(concurrent);
     });
     // Prepare distinguishable geometry before signaling the submitter, then
@@ -1214,10 +1190,10 @@ void exercise_vertex_stream(At1VkDevice device,At1VkDevice queue) {
     const auto large_encoder=begin();
     assert(renderer.record(large_encoder,*oversize));
 
-    read_pixels(device,queue,snapshot,old,black,green);
-    read_pixels(device,queue,color,batch,red,green);
-    read_pixels(device,queue,color,fresh,red,green);
-    read_pixels(device,queue,color,large_encoder,red,black);
+    read_pixels(device,snapshot,old,black,green);
+    read_pixels(device,color,batch,red,green);
+    read_pixels(device,color,fresh,red,green);
+    read_pixels(device,color,large_encoder,red,black);
     for (const auto encoder:{old,batch,fresh,large_encoder}) at1VkEncoderRelease(encoder);
 }
 } // namespace
@@ -1264,48 +1240,35 @@ void benchmark_effect_publication(At1VkDevice device,unsigned groups,unsigned pa
 #endif
 
 int main([[maybe_unused]] int argc,[[maybe_unused]] char **argv) {
-    const auto instance=at1VkCreateInstance(nullptr); assert(instance);
-
-    At1VkDevice device{};
-    std::atomic_uint errors{};
-    auto desc=AT1_VK_DEVICE_DESCRIPTOR_INIT;
-    desc.uncapturedErrorCallbackInfo.userdata1=&errors;
-    desc.uncapturedErrorCallbackInfo.callback=[](At1VkDevice ,At1VkErrorType,At1VkStringView msg,void *p) {
-        ++*static_cast<std::atomic_uint *>(p);
-        std::cerr.write(msg.data,msg.length)<<'\n';
-    };
-    device = at1VkCreateDevice(instance,&desc);
-    assert(device);
+    const vulkan_test::DiagnosticDevice context;
+    const auto device=context.device.get();
     auto info=AT1_VK_DEVICE_INFO_INIT;
     assert(at1VkDeviceGetInfo(device,&info)==At1VkStatus_Success);
     std::cout<<"Vulkan adapter: "<<std::string_view(info.description.data,info.description.length)<<'\n';
-    const auto queue=device; assert(queue);
 #ifdef CLOCK_THREAD_CPUTIME_ID
     if(argc==6 && std::string_view(argv[1])=="owner-bench") {
         benchmark_effect_publication(device,std::stoul(argv[2]),std::stoul(argv[3]),
             std::stoul(argv[4]),std::stoul(argv[5]));
-        at1VkDevicePoll(device,true,nullptr);assert(!errors.load());
-        at1VkDeviceRelease(device);at1VkInstanceRelease(instance);
+        at1VkDevicePoll(device,true,nullptr);assert(!context.errors.load());
         return 0;
     }
 #endif
-    exercise(device,queue);
-    exercise_typed_material(device,queue);
-    exercise_sprite_publication(device,queue);
-    exercise_sprite_identity(device,queue);
-    exercise_arbitrary_output(device,queue);
-    exercise_internal_coverage_snapshot(device,queue);
-    exercise_resident_working_set(device,queue);
-    exercise_sampler_images(device,queue);
+    exercise(device);
+    exercise_typed_material(device);
+    exercise_sprite_publication(device);
+    exercise_sprite_identity(device);
+    exercise_arbitrary_output(device);
+    exercise_internal_coverage_snapshot(device);
+    exercise_resident_working_set(device);
+    exercise_sampler_images(device);
     exercise_shared_texture_budget(device);
-    exercise_indexed_upload(device,queue);
-    exercise_recording_batch(device,queue);
-    exercise_straight_sampling(device,queue);
-    exercise_world_aperture(device,queue);
-    exercise_effect_chart_change(device,queue);
-    exercise_image_ordinals(device,queue);
-    exercise_vertex_stream(device,queue);
+    exercise_indexed_upload(device);
+    exercise_recording_batch(device);
+    exercise_straight_sampling(device);
+    exercise_world_aperture(device);
+    exercise_effect_chart_change(device);
+    exercise_image_ordinals(device);
+    exercise_vertex_stream(device);
     at1VkDevicePoll(device,true,nullptr);
-    assert(!errors.load());
-     at1VkDeviceRelease(device);  at1VkInstanceRelease(instance);
+    assert(!context.errors.load());
 }

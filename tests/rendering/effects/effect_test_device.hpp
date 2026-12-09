@@ -1,6 +1,7 @@
 #pragma once
 
 #include "at1/vulkan_effect.hpp"
+#include "../../vulkan_offscreen.hpp"
 
 #include <atomic>
 #include <string_view>
@@ -22,23 +23,16 @@ struct Attachment {
     ~Attachment();
 };
 
-struct Readback {
-    std::vector<Pixel> color;
-    std::vector<float> depth;
-    bool operator==(const Readback &) const = default;
-};
+using Readback = vulkan_test::AttachmentPixels<Pixel>;
 
-class EffectDevice {
-    At1VkInstance instance{};
-
+class EffectDevice : private vulkan_test::DiagnosticDevice {
 protected:
-    At1VkDevice device{};
-    std::atomic_uint errors{};
+    using vulkan_test::DiagnosticDevice::errors;
+    const At1VkDevice device = vulkan_test::DiagnosticDevice::device.get();
     gpu::EffectRenderer renderer;
     gpu::Painter clear;
 
     explicit EffectDevice(std::string_view label);
-    ~EffectDevice();
     At1VkEncoder begin(const Attachment &target);
     Readback read(At1VkEncoder encoder, const Attachment &target);
     static model::Group marker(const model::ClipTransform &clip, int center, int depth);

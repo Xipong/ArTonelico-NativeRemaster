@@ -1,5 +1,5 @@
 #pragma once
-#include <at1/vulkan.h>
+#include "vulkan_offscreen.hpp"
 #include <initializer_list>
 #include <stdexcept>
 #include <vector>
@@ -17,18 +17,22 @@ struct NativePipelineLayout {
     NativePipelineLayout(At1VkDevice device,
             std::initializer_list<std::initializer_list<At1VkDescriptorSetLayoutEntry>> sets,
             unsigned push_bytes=0) {
+        std::vector<Owned<At1VkDescriptorSetLayout, at1VkDescriptorSetLayoutRelease>> owners;
+        owners.reserve(sets.size());
+        groups.reserve(sets.size());
         for(const auto entries:sets) {
             auto set=AT1_VK_DESCRIPTOR_SET_LAYOUT_DESCRIPTOR_INIT;
             set.entryCount=entries.size();set.entries=entries.begin();
-            const auto group=at1VkDeviceCreateDescriptorSetLayout(device,&set);
-            if(!group)throw std::runtime_error("test descriptor layout creation failed");
-            groups.push_back(group);
+            owners.emplace_back(at1VkDeviceCreateDescriptorSetLayout(device,&set));
+            require(bool(owners.back()), "test descriptor layout creation failed");
+            groups.push_back(owners.back().get());
         }
         auto layout=AT1_VK_PIPELINE_LAYOUT_DESCRIPTOR_INIT;
         layout.descriptorSetLayoutCount=groups.size();layout.descriptorSetLayouts=groups.data();
         layout.pushConstantBytes=push_bytes;
         value=at1VkDeviceCreatePipelineLayout(device,&layout);
-        if(!value)throw std::runtime_error("test pipeline layout creation failed");
+        require(bool(value), "test pipeline layout creation failed");
+        for (auto &group : owners) group.release();
     }
     ~NativePipelineLayout() {
         if(value)at1VkPipelineLayoutRelease(value);

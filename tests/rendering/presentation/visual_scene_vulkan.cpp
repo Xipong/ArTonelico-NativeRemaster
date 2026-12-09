@@ -22,7 +22,7 @@ namespace gpu = at1::vulkan_scene;
 using Color = std::array<std::uint8_t,4>;
 
 namespace {
-constexpr std::uint32_t width=127, height=73, pitch=512;
+constexpr std::uint32_t width=127, height=73;
 constexpr Color blue{0,0,255,255}, green{0,255,0,255}, red{255,0,0,255};
 
 struct Texture {
@@ -54,24 +54,12 @@ At1VkBuffer buffer(At1VkDevice d, std::size_t bytes, At1VkBufferUsage usage,At1V
     auto b=at1VkDeviceCreateBuffer(d,&bd); assert(b); return b;
 }
 
-std::vector<Color> readback(At1VkDevice device,  At1VkTexture target,
+std::vector<Color> readback(At1VkDevice device, At1VkTexture target,
                             const std::function<void(At1VkEncoder)> &record) {
-    auto rb=buffer(device,pitch*height,At1VkBufferUsage_CopyDst,At1VkMemory_Readback);
-    auto enc=at1VkBeginEncoding(device); assert(enc);
-    record(enc);
-    vulkan_test::copy_to_buffer(enc,target,rb,{width,height,1},{0,pitch,height});
-    auto commands=at1VkEncoderFinish(enc); assert(commands);
-    const auto submission=at1VkSubmit(device,1,&commands);
-    assert(submission);
-    at1VkDevicePoll(device,true,&submission);
-    assert(at1VkBufferInvalidate(rb,0,pitch*height));
-    const auto *bytes=static_cast<const Color*>(at1VkBufferHostPointer(rb)); assert(bytes);
-    std::vector<Color> image;
-    for (unsigned y=0;y<height;++y)
-        image.insert(image.end(),bytes+y*(pitch/4),bytes+y*(pitch/4)+width);
-    at1VkBufferRelease(rb);
-    at1VkCommandBufferRelease(commands); at1VkEncoderRelease(enc);
-    return image;
+    vulkan_test::Owned<At1VkEncoder, at1VkEncoderRelease> encoder(at1VkBeginEncoding(device));
+    vulkan_test::require(bool(encoder), "create fixture readback encoder");
+    record(encoder.get());
+    return vulkan_test::read_attachments<Color>(device, encoder.get(), width, height, target).color;
 }
 
 std::vector<Color> render_scene(At1VkDevice device,  const gpu::Painter &p,
