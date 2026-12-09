@@ -217,31 +217,6 @@ void dump_frame(const renderer::DisplayPicture &picture, std::uint32_t source_fr
     std::fclose(f);
 }
 
-void apply_presses() {
-    // Once the last press is over the pad is left alone, so the web page's live input works after a scripted start.
-    std::uint64_t last = 0;
-    for (const Press &p : g_options.presses) last = std::max<std::uint64_t>(last, p.frame + p.frames);
-    if (!g_options.presses.empty() && g_frames <= last) {
-        std::uint16_t mask = 0;
-        std::uint8_t stick = 0;
-        for (const Press &p : g_options.presses)
-            if (g_frames >= p.frame && g_frames < p.frame + p.frames) {
-                mask |= p.buttons;
-                stick |= p.stick;
-            }
-        set_pad_buttons(mask, 0);
-        set_pad_axis(2, (stick & 4u) ? 0x00 : (stick & 8u) ? 0xFF : 0x80, 0);
-        set_pad_axis(3, (stick & 1u) ? 0x00 : (stick & 2u) ? 0xFF : 0x80, 0);
-    }
-    if (!g_options.axis_presses.empty()) {
-        // Outside a hold the stick rests; within one it takes the given tilt.
-        std::uint8_t axes[4] = {0x80, 0x80, 0x80, 0x80};
-        for (const AxisPress &p : g_options.axis_presses)
-            if (g_frames >= p.frame && g_frames < p.frame + p.frames) axes[p.axis] = p.value;
-        for (int a = 0; a < 4; ++a) set_pad_axis(a, axes[a], 0);
-    }
-}
-
 std::mutex g_pad_lock;
 PadSample g_pad_in[2]{PadSample{.connected = true}, PadSample{}};
 at1::input::Timeline<> g_input_events;
@@ -251,6 +226,45 @@ at1::input::Frame g_input_frame;
 bool g_input_replaying = false;
 std::uint16_t g_replay_buttons[2]{};
 unsigned g_pad_dirty = 0;  // ports whose state the host changed since the last frame
+
+void set_axis_locked(int port, int axis, std::uint8_t value) {
+    auto &previous = g_pad_in[port].axes[axis];
+    if (previous != value) g_pad_dirty |= 1u << port;
+    previous = value;
+}
+
+void apply_presses() {
+    // Buttons and left-stick directions release on the last hold's end frame.
+    bool buttons_active = false;
+    std::uint16_t buttons = 0;
+    std::uint8_t stick = 0;
+    for (const Press &p : g_options.presses) {
+        const auto end = p.frame + p.frames;
+        if (g_frames > end) continue;
+        buttons_active = true;
+        if (g_frames >= p.frame && g_frames < end) {
+            buttons |= p.buttons;
+            stick |= p.stick;
+        }
+    }
+    const bool axes_active = !g_options.axis_presses.empty();
+    if (!buttons_active && !axes_active) return;
+    const auto tilt = [stick](unsigned low, unsigned high) -> std::uint8_t {
+        return stick & low ? 0x00 : stick & high ? 0xFF : 0x80;
+    };
+    std::uint8_t axes[4] = {0x80, 0x80, tilt(4, 8), tilt(1, 2)};
+    if (axes_active) {
+        // Explicit axes own all four stick positions and center outside a hold.
+        std::fill_n(axes, 4, std::uint8_t{0x80});
+        for (const AxisPress &p : g_options.axis_presses)
+            if (g_frames >= p.frame && g_frames < p.frame + p.frames) axes[p.axis] = p.value;
+    }
+    std::lock_guard hold(g_pad_lock);
+    if (g_input_replaying) return;
+    if (buttons_active)
+        g_input_events.replace(at1::input::Source::automation, 0, at1::input::native_actions(buttons));
+    for (int axis = axes_active ? 0 : 2; axis < 4; ++axis) set_axis_locked(0, axis, axes[axis]);
+}
 
 void clear_native_input_locked() {
     // The pointer mailbox shares the same timeline lifetime as button events.
@@ -1247,8 +1261,7 @@ void set_pad_axis(int axis, std::uint8_t value, int pad) {
     if (pad < 0 || pad > 1 || axis < 0 || axis > 3) return;
     std::lock_guard<std::mutex> hold(g_pad_lock);
     if (g_input_replaying) return;
-    if (g_pad_in[pad].axes[axis] != value) g_pad_dirty |= 1u << pad;
-    g_pad_in[pad].axes[axis] = value;
+    set_axis_locked(pad, axis, value);
 }
 void set_pad_pressure(int button, std::uint8_t value, int pad) {
     if (pad < 0 || pad > 1 || (button != 8 && button != 9)) return;
