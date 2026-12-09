@@ -114,6 +114,7 @@ struct Stats {
                   cache_pressure = 0, over_budget = 0, dds_read_bytes = 0;
     // Completed serializations of an owned pixel region for an external filename.
     std::uint64_t streamed = 0, queue_full = 0, pixel_digest_scans = 0;
+    std::uint64_t source_shape_filtered = 0; // no compatible filename or AssetId of this shape
     std::size_t cachebytes = 0; // resident payload bytes, not the sum over logical keys
 };
 std::string normalize_name(const std::string &name); // empty for unsupported/malformed base names
@@ -304,6 +305,11 @@ private:
     };
     using Tim2Shortlist=std::unordered_map<std::uint64_t,std::vector<Tim2Candidate>>;
     std::unordered_map<std::uint32_t,Tim2Shortlist> source_shapes_;
+    // This is a conservative admission filter, not an identity index. Keep
+    // every original candidate in source_shapes_ to prove ambiguity.
+    std::bitset<1u<<14> source_override_shapes_;
+    void refresh_source_override_shapes();
+    bool may_have_source_override(std::uint64_t tex0) const noexcept;
     // No strong image/CLUT references: queued draws own their lifetimes.
     // Pixel digests survive palette changes; complete selections also cache
     // negative and ambiguous source-catalogue evidence for the same leases.
