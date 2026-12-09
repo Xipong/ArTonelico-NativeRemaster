@@ -475,8 +475,26 @@ void scene_submitted() {
     const auto bytes = [](const Gen &g) {
         return std::uint64_t(g.w)*g.h*(4u+(g.depth_owner?12u:0u))+g.source_snapshot_bytes;
     };
+    // A recycled backing never reuses a prior author recipe, captured
+    // paint, checkpoint value or input geometry. Keeping these owners in
+    // the pool pins textures, descriptors and old scene seeds outside the
+    // backing budget. Selected generations and live shared-Z writers are
+    // excluded; actual queued/display readers own their independent leases.
+    const auto release_history=[](Gen &g) {
+        g.motion.reset();
+        g.published_scene.reset();
+        g.pending_visual.reset();
+        g.source_paint={};
+        g.saved_color.reset();
+        g.pointer_author.reset();
+        g.pointer_geometry.reset();
+        g.pointer_roster={};
+    };
     std::uint64_t pooled_bytes=0;
-    for (const auto &spare:LV.recycled) if (spare) pooled_bytes+=bytes(*spare);
+    for (const auto &spare:LV.recycled) if (spare) {
+        if (spare.get()!=SC.selection) release_history(*spare);
+        pooled_bytes+=bytes(*spare);
+    }
     std::vector<std::unique_ptr<Gen>> depth_writers;
     for (auto &retired:LV.retired) {
         if (!retired) continue;
@@ -492,6 +510,7 @@ void scene_submitted() {
         if (retired->obsolete_extent) continue;
         // A spare allocation is not the former checkpoint owner.
         retired->discard_deferred();
+        if (retired.get()!=SC.selection) release_history(*retired);
         retired->checkpoint_color={};
         if(retired->depth_owner && retired->depth_owner.use_count()==1)
             retired->depth_owner->checkpoint_z={};

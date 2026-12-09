@@ -2822,8 +2822,16 @@ void scene_fork_recycled_color_fixture() {
     write(SC.gen->color,colors[0]);
     const auto present=scene_read_color(fixture_color);
     need(bool(present),"hold the first published color");
+    auto recorded=::at1::vulkan_scene::VisualTarget::retain_source(
+        {77,width,height},SC.gen->id,SC.gen->color,0xffffffu,SC.gen->x_scale);
+    need(bool(recorded),"retain a historical physical paint for the old generation");
+    std::weak_ptr<const ::at1::vulkan_scene::VisualTarget> old_recording=recorded;
+    SC.gen->source_paint.recording=std::move(recorded);
     const auto second=fork();
     finish();
+    need(old_recording.expired(),
+         "a spare backing must release the retired recording and keep only live reader leases");
+    need(bool(present),"releasing a retired recipe must preserve the independent display reader");
     write(second,colors[1]);
     auto alias=scene_read_color(fixture_color);
     need(bool(alias),"hold the second color as a readback alias");
