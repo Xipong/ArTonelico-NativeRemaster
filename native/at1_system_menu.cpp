@@ -1281,6 +1281,7 @@ int draw_native_list(Cpu &c, const PageBinding &b) {
     const bool same=pointer_draw.root==pointer.root && pointer_draw.owner==pointer.owner && pointer_draw.epoch==pointer.epoch &&
         pointer_draw.viewport==pointer.viewport && pointer_draw.wide==pointer.wide && pointer_draw.bounds==pointer.bounds &&
         pointer_draw.page && pointer_draw.page->completed==prepared->completed &&
+        (!is_root || pointer_draw.page->settings==prepared->settings) &&
         ::at1::pc_settings::same_controls(pointer_draw.page->model,prepared->model) &&
         (focus_moved || (pointer_draw.page->model.selected==prepared->model.selected && pointer_draw.original==pointer.original &&
                          pointer_draw.arrows==pointer.arrows && pointer_draw.arrow_row==pointer.arrow_row));
@@ -1326,6 +1327,9 @@ bool pointer_matches(const PointerSnapshot &p, bool follow_hover=false) {
     const auto selected=read<std::uint16_t>(p.owner+pointer_binding.selected_offset);
     const bool moved=selected!=p.page->model.selected;
     if((moved && !(follow_hover && pointer_hover_selection==selected)) || state.completed!=p.page->completed)return false;
+    if(p.root && !p.page->root_skin.elements.empty())
+        for(unsigned i=0;i<p.page->settings.size();++i)
+            if(read<std::int8_t>(pointer_binding.settings+i)!=p.page->settings[i])return false;
     const auto layout=::at1::pc_settings::layout(p.page->model.view);
     if(!p.root && layout!=::at1::pc_settings::layout(state.view))return false;
     if (!p.root && !moved && p.arrow_row<rows &&

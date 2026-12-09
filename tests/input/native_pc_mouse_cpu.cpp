@@ -1,6 +1,7 @@
 // Actual native PC-page producer, with controlled admitted RAM/font/sink.
 // No generated AOT, GDI, game or GPU is exercised by this component fixture.
 #include "../../native/at1_system_menu.cpp"
+#include "../fixtures/system_value_font_boundary.hpp"
 #include <iostream>
 #include "input/desktop/coordinator.hpp"
 #include "desktop_pointer.hpp"
@@ -359,11 +360,10 @@ int main() {
     check(page::read<std::uint32_t>(h+12)==1 && !page::pointer_live());
     co.frame_boundary(std::span<const std::uint8_t>(ps2::g_ram,ps2::kRamSize));
     check(!transport.click(ps2::pc_frame,20000,20000,false).owned);
-    // The original list reaches the final appended label after rendering all
-    // original rows. Only that suffix is replaced; the sentinel ends the list.
+    // The root has one native marker. Its immutable page prepares the six
+    // original rows and appended PC entry in the original draw order.
     b.widget_bytes=47*48;
-    const unsigned rootplate=h+page::root_offset+b.widget_bytes;
-    const unsigned rootlabel=rootplate;
+    const unsigned rootlabel=h+page::root_offset;
     page::native_slot(rootlabel);
     page::write<std::uint32_t>(rootlabel+48,0);
     c.r[16].d[0]=rootlabel;
@@ -406,7 +406,7 @@ int main() {
         check(!page::pointer_take(refused_row,refused_cancel));
             check(!page::pointer_take(refused_row,refused_cancel));
         page::native_slot(rootlabel);draw();seal();
-        // A non-null suffix must preserve the complete original list.
+        // A non-null suffix refuses the complete native marker atomically.
         page::write<std::uint32_t>(rootlabel+48,15);
         const auto before_sentinel=submissions;
         write_page();check(page::draw_native_list(c,b)==0 && submissions==before_sentinel);

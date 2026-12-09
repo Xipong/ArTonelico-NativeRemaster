@@ -27,6 +27,12 @@ def system_sprite_player(tmp_path_factory):
     ui.validate_page_aot(profile,sources)
     header=('#include "ps2/generated.hpp"\n#include "at1_ui_screen.hpp"\n'
             '#include "at1_text_overlay.hpp"\n#include "at1_texture_labels.hpp"\n')+ui.system_page_prefix(page)
+    widget=ui.system_widget_binding(profile,image)
+    # Historical source oracle only: production owns no guest widget table.
+    for name,values in (('root_labels',(0,7,14,21,30,39)),
+                        ('root_arrows',tuple(i+d for i in widget['layout']['arrows'] for d in (0,1))),
+                        ('root_meters',(22,31))):
+        header+='constexpr std::array<unsigned,'+str(len(values))+'> '+name+'{'+','.join(map(str,values))+'};\n'
     header+='\nnamespace gen { using namespace ps2;\n'
     header+='constexpr at1_texture_labels::Binding at1_texture_label_binding{};\n'
     header+='void fixture_external(Cpu&,unsigned,unsigned,unsigned);\n'
