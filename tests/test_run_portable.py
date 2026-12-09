@@ -300,6 +300,8 @@ def test_missing_prepared_aot_fails_without_running_source_tests(portable, tmp_p
 @pytest.fixture
 def prepared_aot(tmp_path, monkeypatch):
     from types import SimpleNamespace
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / 'tools'))
+    from aot_stage import write_raw_translation_receipt
     compiler = shutil.which(os.environ.get('CXX', 'clang++')) or shutil.which('c++')
     if compiler is None:
         pytest.skip('compiler dependency scan requires a C++ compiler')
@@ -339,15 +341,21 @@ def prepared_aot(tmp_path, monkeypatch):
     entries.write_text('100000\n')
     unit = generated / 'unit_0000.cpp'
     unit.write_text('verified raw source')
+    declarations = generated / 'units.hpp'
+    declarations.write_text('// controlled declarations\n')
     sha = run_portable.digest
     receipt = {'status': 'passed', 'sources': {str(p.relative_to(project)): sha(p) for p in bound},
                'elf_sha256': sha(elf), 'compiler_sha256': sha(Path(compiler)),
                'compile_options': run_portable.aot_compile_options(),
                'eerecomp_sha256': sha(translator), 'bootstrap_entries': {'entry': '0x100000'},
                'commands': [[], [str(translator), str(elf), '--entries', str(entries), '--out', str(generated)]],
-               'generated_sha256': {p.name: sha(p) for p in (entries, unit)},
+               'generated_sha256': {p.name: sha(p) for p in (entries, unit, declarations)},
                'resource_source_binding': {'adapter': sha(unrelated['adapter'])}}
     (directory / 'receipt.json').write_text(json.dumps(receipt))
+    write_raw_translation_receipt(generated, {
+        'translator': receipt['eerecomp_sha256'], 'elf': receipt['elf_sha256'],
+        'entries': sha(entries), 'flags': [], 'compiler': receipt['compiler_sha256'],
+        'sources': receipt['sources'], 'compile_options': receipt['compile_options']})
     seeds, flags, calls = {'entry': 0x100000}, [], []
     monkeypatch.setitem(sys.modules, 'build_windows', SimpleNamespace(
         bootstrap_entries=lambda _: seeds, retail_aot_args=lambda _: flags))
@@ -408,6 +416,11 @@ def test_prepared_aot_current_consumer_rejects_rehashed_invalid_output(prepared_
     case.unit.write_text('unknown generated source shape')
     case.receipt['generated_sha256'][case.unit.name] = run_portable.digest(case.unit)
     (case.directory / 'receipt.json').write_text(json.dumps(case.receipt))
+    # Reissue the controlled producer inventory to isolate current consumer checks.
+    raw_path = case.unit.parent / 'at1-raw-ee-translation.json'
+    raw = json.loads(raw_path.read_text())
+    raw['files'][case.unit.name] = run_portable.digest(case.unit)
+    raw_path.write_text(json.dumps(raw))
     with pytest.raises(ValueError, match='current resource consumer rejects source'):
         run_portable.validate_prepared_aot(case.directory, case.compiler, case.elf)
     assert len(case.calls) == 1
@@ -433,10 +446,14 @@ def test_prepared_retail_reuse_rechecks_current_resource_semantics(tmp_path):
     run_portable.validate_prepared_aot(directory, compiler, elf)
     unit = generated / 'unit_0000.cpp'
     body = unit.read_bytes()
-    anchor = b'L_00102298:\n'
+    anchor = b'case 299u: goto L_00102298;'
     assert body.count(anchor) == 1
-    unit.write_bytes(body.replace(anchor, anchor + b'    // altered loader body\n', 1))
+    unit.write_bytes(body.replace(anchor, b'case 299u: goto L_0010229C;', 1))
     receipt['generated_sha256'][unit.name] = run_portable.digest(unit)
     receipt_path.write_text(json.dumps(receipt))
-    with pytest.raises(ValueError, match='loader/allocator body drift'):
+    raw_path = generated / 'at1-raw-ee-translation.json'
+    raw = json.loads(raw_path.read_text())
+    raw['files'][unit.name] = run_portable.digest(unit)
+    raw_path.write_text(json.dumps(raw))
+    with pytest.raises(ValueError, match='resource direct-entry mapping drift'):
         run_portable.validate_prepared_aot(directory, compiler, elf)
