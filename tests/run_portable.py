@@ -42,8 +42,6 @@ EXCLUDED = {
 }
 # Fixture and vendored sources are not active suite directories.
 NON_SUITE_DIRECTORIES = frozenset(('fixtures', 'vendor', '__pycache__'))
-# Node IDs here use the same repo-relative paths as pytest.
-DESELECTED = {}
 SUITE_TIMEOUT = 600
 LOG_LIMIT = 16_384
 EXCERPT_LIMIT = 4_096
@@ -398,7 +396,6 @@ def run_suite(path: Path, output: Path, compiler: str, aot: dict, elf: Path, *,
                 '-c', os.devnull, '--rootdir=.', '--confcutdir=.',
                 '-o', 'junit_logging=out-err', '-o', 'junit_log_passing_tests=false',
                 relative, '--junitxml=' + str(xml)]
-    command.extend('--deselect=' + node for node in DESELECTED if node.startswith(name + '::'))
     entry = {'suite': name, 'driver': 'pytest', 'command': [Path(sys.executable).name,
              *(redact(arg, output, elf) for arg in command[1:])],
              'status': 'failed', 'returncode': None}
@@ -495,7 +492,7 @@ def main() -> int:
     report = {'scope': 'Portable CPU, source bindings and build/export fixtures; no full game/GPU/Windows acceptance.',
               'selected': list(selected), 'excluded_suites': {n: EXCLUDED[n] for n in discovered if n in EXCLUDED},
               'drivers': dict.fromkeys(selected, 'pytest'),
-              'deselected_tests': DESELECTED, 'suites': [], 'status': 'started'}
+              'deselected_tests': {}, 'suites': [], 'status': 'started'}
     if args.case_shard:
         report['case_shard'] = f'{args.case_shard[0]}/{args.case_shard[1]}'
     if args.list:
