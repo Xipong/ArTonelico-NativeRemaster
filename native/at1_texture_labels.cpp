@@ -516,7 +516,7 @@ bool prepare_command_family(const at1::battle_text::Table &words,std::array<Labe
 // preparation is one-shot, but material publication must not be lost when
 // the catalog or GPU becomes ready after the font.
 void publish_battle_materials() {
-    if(!material::active || std::atomic_load(&material::materials))return;
+    if(!material::active || material::materials.lease())return;
     try {
         auto ready = std::make_shared<material::Materials>();
         for (unsigned i=0;i<battle.commands.size();++i)
@@ -526,7 +526,7 @@ void publish_battle_materials() {
         ready->rows[material::headings]=battle.headings.prepared;
         for (unsigned i=0;i<battle.stats.size();++i)
             ready->rows[material::stats+i]=battle.stats[i].prepared;
-        std::atomic_store(&material::materials,std::shared_ptr<const material::Materials>(std::move(ready)));
+        material::materials.publish(std::move(ready));
     } catch (const std::bad_alloc &) { /* Retry publication on the next admitted owner. */ }
 }
 void prepare_battle_captions() {
@@ -572,7 +572,7 @@ void prepare_battle_captions() {
     }
     if (os::env("PS2_AT1_NATIVE_BATTLE_STATS")=="1") {
         constexpr std::u32string_view labels[] = {U"HP",U"MP"};
-        const auto catalog = material::active ? std::atomic_load(&material::sources) : nullptr;
+        const auto catalog = material::active ? material::sources.lease() : nullptr;
         const auto glyphs = catalog ? at1::battle_glyphs::find_atlas(*catalog) : std::nullopt;
         for (unsigned i=0; i<2; ++i) {
             const auto text = at1::battle_text::text_or(battle_words.stats[i],labels[i]);
@@ -1346,10 +1346,10 @@ static bool draw_prepared(Cpu &c, const Binding &b, std::uint32_t seam, std::uin
     // The source material owner can already provide the translated texture.
     // Preparing a second caption would duplicate that authored label.
     if (material::active && material::battle_resource_served &&
-        std::atomic_load(&material::sources) &&
+        material::sources.lease() &&
         (widget==0x4a39a8 || widget==0x4a2da8 || widget==0x4a2f58 ||
          widget==battle_heading_widget || widget==0x4a2dd8 || widget==0x4a2f88 || widget==0x4a30a8) &&
-        std::atomic_load(&material::materials)) return false;
+        material::materials.lease()) return false;
     const bool command=battle_command_source(widget,sp,seam);
     const bool name=battle_name_source(widget,sp,seam);
     const bool heading=battle_heading_source(widget,sp,seam);

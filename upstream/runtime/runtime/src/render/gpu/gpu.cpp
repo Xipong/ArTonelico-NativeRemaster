@@ -3319,7 +3319,7 @@ void draw_world_geometry(const MaterialState &state,scene_source::WorldDraw obje
         draw.static_texture=bool(draw.native_image);
     }
     if (draw.native_image && g_hd.may_replace(material.tex0)) try {
-        if (g_hd.source_keys()) g_hd.bind_sources(std::atomic_load(&at1::resources::source_catalog));
+        if (g_hd.source_keys()) g_hd.bind_sources(at1::resources::source_catalog.lease());
         const at1::hd::Request request{material.tex0,state.texa,material.clamp,
             ((material.tex1>>2)&7u)!=0 && ((material.tex1>>6)&7u)>=2};
         if (auto image=g_hd.lookup_native(request,draw.native_image)) {

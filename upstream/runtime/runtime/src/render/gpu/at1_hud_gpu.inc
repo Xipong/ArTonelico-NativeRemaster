@@ -49,7 +49,7 @@ bool draw_original_hud(const State &state,const Vertex *vertices,int count,const
                !clamp_axis(unsigned(request.clamp>>2)&3u,unsigned(request.clamp>>24)&1023u,
                     unsigned(request.clamp>>34)&1023u,uv.top,uv.bottom))return refused();
             hd_bind_sources();
-            const auto captions=std::atomic_load(&battle::materials);
+            const auto captions=battle::materials.lease();
             const auto slot=battle::caption(request.tex0,vertices[0].u,vertices[0].v,vertices[1].u,vertices[1].v);
             const auto *caption=captions?captions->find(slot):nullptr;
             const at1::hud_canvas::Material material{draw.rgba,draw.tfx,draw.tcc};

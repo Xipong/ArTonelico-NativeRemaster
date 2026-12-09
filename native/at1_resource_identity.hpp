@@ -2,7 +2,7 @@
 // Authenticated package candidates, not a claim that a GIF pointer came from EE RAM.
 // The render thread receives immutable source bytes; neither texture IDs nor VRAM
 // addresses establish identity. Publication is at cold-boot package configuration.
-#include <atomic>
+#include "../upstream/runtime/runtime/include/at1_published_lease.hpp"
 #include <cstdint>
 #include <memory>
 #include <span>
@@ -47,13 +47,6 @@ struct SourceCatalog {
 };
 // Boot/EE and render owners can exchange candidates without borrowing Package
 // storage or adding serialized state. State load still invalidates GS knowledge.
-// Keep atomic_load/store's default sequential consistency on both library
-// generations. On C++20 libraries these calls use the generic atomic overloads,
-// avoiding the deprecated shared_ptr overloads. Windows libc++ versions without
-// this specialization retain their original supported publication mechanism.
-#if defined(__cpp_lib_atomic_shared_ptr) && __cpp_lib_atomic_shared_ptr >= 201711L
-inline std::atomic<std::shared_ptr<const SourceCatalog>> source_catalog;
-#else
-inline std::shared_ptr<const SourceCatalog> source_catalog;
-#endif
+// A stopped graphics lookup cannot hold up an EE remount or another reader.
+inline ps2::PublishedLease<SourceCatalog> source_catalog;
 }

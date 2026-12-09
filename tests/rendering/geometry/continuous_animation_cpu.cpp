@@ -25,6 +25,79 @@ Track translation(Interpolation mode) {
     if(!out.cubic())out.set_keys({{0,0,0,1},{8,-4,12,1}});
     return out;
 }
+void independent_coefficient_publication() {
+    ps2::visual_state::CoefficientChannel<int> channel;
+    auto first=std::make_shared<const int>(1);
+    std::weak_ptr<const int> original=first;
+    channel.publish(std::move(first));
+    std::latch pinned(1),prepared(1),release_reader(1),release_writer(1);
+    std::shared_ptr<const int> snapshot;
+    std::thread reader([&] {
+        snapshot=channel.lease([&]() noexcept {pinned.count_down();release_reader.wait();});
+    });
+    pinned.wait();
+    std::thread writer([&] {
+        channel.publish(std::make_shared<const int>(2),[&]() noexcept {prepared.count_down();release_writer.wait();});
+    });
+    prepared.wait();
+    near(*channel.lease(),1,"stopped writer hid the current coefficients");
+    channel.publish(nullptr);
+    near(!channel.lease() && !original.expired(),1,"retirement waited for a paused reader or dropped its pin");
+    for(int i=3;i<256;++i) {
+        std::weak_ptr<const int> previous=channel.lease();
+        channel.publish(std::make_shared<const int>(i));
+        near(*channel.lease()==i && previous.expired(),1,"a stopped peer retained unrelated coefficient generations");
+    }
+    release_writer.count_down();writer.join();
+    near(*channel.lease(),2,"concurrent writers did not publish in exchange order");
+    release_reader.count_down();reader.join();
+    near(*snapshot,1,"reader lost the exact publication pinned before a reset");
+    snapshot.reset();
+    near(original.expired(),1,"retired coefficients survived the final lease");
+
+    // Destruction can itself run arbitrary owner code. It may not keep the
+    // exchange, or a slot already in use for a newer value, locked.
+    std::latch deleting(1),release_deleter(1);
+    channel.publish(std::shared_ptr<const int>(new int(257),[&](const int *value) {
+        deleting.count_down();release_deleter.wait();delete value;
+    }));
+    std::thread retiring([&]{channel.publish(std::make_shared<const int>(258));});
+    deleting.wait();
+    near(*channel.lease(),258,"a stopped deleter blocked admission of the new version");
+    channel.publish(std::make_shared<const int>(259));
+    near(*channel.lease(),259,"a stopped deleter blocked a second writer");
+    release_deleter.count_down();retiring.join();
+
+    auto owner=std::make_shared<const int>(260);
+    std::weak_ptr<const int> aliased=owner;
+    channel.publish(std::shared_ptr<const int>(owner,nullptr));owner.reset();
+    auto null_alias=channel.lease();
+    near(!null_alias && !aliased.expired(),1,"an owning null alias lost its control block");
+    channel.publish(nullptr);null_alias.reset();
+    near(aliased.expired(),1,"empty publication retained an owning null alias");
+}
+void concurrent_coefficient_readers() {
+    struct Value {
+        std::atomic<unsigned> &retired;
+        unsigned sequence,complement;
+        Value(std::atomic<unsigned> &count,unsigned i):retired(count),sequence(i),complement(~i) {}
+        ~Value(){retired.fetch_add(1,std::memory_order_relaxed);}
+    };
+    std::atomic<unsigned> retired{},errors{};
+    ps2::PublishedLease<Value> channel;
+    std::barrier start(6);
+    std::array<std::thread,6> threads;
+    for(unsigned n=0;n<threads.size();++n)threads[n]=std::thread([&,n] {
+        start.arrive_and_wait();
+        for(unsigned i=0;i<2000;++i) {
+            if(n<2)channel.publish(std::make_shared<const Value>(retired,2000*n+i));
+            else if(auto value=channel.lease();value && value->sequence!=~value->complement)++errors;
+        }
+    });
+    for(auto &thread:threads)thread.join();
+    channel.publish(nullptr);
+    near(errors.load()==0 && retired.load()==4000,1,"concurrent slot reuse corrupted or retained a version");
+}
 void curves() {
     auto linear=translation(Interpolation::linear);
     auto step=translation(Interpolation::step);
@@ -551,7 +624,7 @@ void same_time_publications() {
 }
 }
 int main() {
-    curves();cubic_publication_without_reader_join();sparse_visual_channel_ownership();
+    independent_coefficient_publication();concurrent_coefficient_readers();curves();cubic_publication_without_reader_join();sparse_visual_channel_ownership();
     arbitrary_rates();source_order();hierarchy();parent_coefficients();partial_skin_palettes();simultaneous_scene_palettes();clip_events();early_publication();same_time_publications();
     std::cout<<checks<<" authored fractional animation checks passed\n";
 }

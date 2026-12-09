@@ -17,9 +17,9 @@ bool battle_material_trace() {
 }
 void hd_bind_sources() {
     // No extra shadow/scan for ordinary no-pack or GS-key-only configurations.
-    g_hd.bind_sources(source_material_trace() || g_hd.source_keys()?std::atomic_load(&at1::resources::source_catalog):nullptr);
+    g_hd.bind_sources(source_material_trace() || g_hd.source_keys()?at1::resources::source_catalog.lease():nullptr);
     if (battle::battle_resource_served)
-        g_battle_probe.bind_sources(std::atomic_load(&battle::sources));
+        g_battle_probe.bind_sources(battle::sources.lease());
 }
 at1::hd::Request hd_request(const State &st,std::uint64_t attr) {
     const auto &c=st.ctx[(attr>>9)&1u];
@@ -135,7 +135,7 @@ void plan_hd(std::uint32_t prims) try {
     if (!hd_material_tracking()) return;
     auto &b=g_batch;
     if (b.material_evidence.size()!=b.materials.size()) return;
-    const auto captions = battle::active ? std::atomic_load(&battle::materials) : nullptr;
+    const auto captions = battle::active ? battle::materials.lease() : nullptr;
     const bool trace_source = source_material_trace() && g_source_messages<16;
     if (!captions && !g_hd.enabled() && !trace_source) return;
     hd_bind_sources();

@@ -124,10 +124,10 @@ int main(int argc,char**argv){
    catalog_source->assets.push_back({"source:test:checked-retail","fpack/battle.fp",
        "res/TIM/battle/AT_BATTLE.tm2.lzr",11,0,0,std::move(bytes)});
   }
-  std::atomic_store(&bm::sources,std::shared_ptr<const at1::resources::SourceCatalog>(catalog_source));
+  bm::sources.publish(std::shared_ptr<const at1::resources::SourceCatalog>(catalog_source));
   prepare_battle_captions();
   const auto atlas=at1::battle_glyphs::find_atlas(*catalog_source);
-  const auto materials=std::atomic_load(&bm::materials);
+  const auto materials=bm::materials.lease();
   if (bm::active) {
    // Both retail name widgets share these exact sprite records. Exercise the
    // production material selector for T8 and T8H, not just the table index.

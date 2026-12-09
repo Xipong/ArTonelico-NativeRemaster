@@ -49,8 +49,8 @@ bool Session::configure(const std::filesystem::path &path,std::string_view boot,
     packages_={}; installed_=active_=0; error.clear();
     auto &battle_sources=::at1::battle_materials::sources;
     ::at1::battle_materials::battle_resource_served=false;
-    std::atomic_store(&battle_sources, std::shared_ptr<const at1::resources::SourceCatalog>{});
-    std::atomic_store(&at1::resources::source_catalog, std::shared_ptr<const at1::resources::SourceCatalog>{});
+    battle_sources.publish(nullptr);
+    at1::resources::source_catalog.publish(nullptr);
     if(boot!=kResourceLoader.elf_sha256 || boot!=binding.elf_sha256) {
         error="AT1RES unsupported actual boot ELF binding"; return false;
     }
@@ -59,7 +59,7 @@ bool Session::configure(const std::filesystem::path &path,std::string_view boot,
         if (packages_[0].load(std::move(b),error,binding)) installed_=1;
         // Optional evidence allocation cannot disable a valid native load.
         if (installed_) try {
-            std::atomic_store(&at1::resources::source_catalog, packages_[0].source_catalog());
+            at1::resources::source_catalog.publish(packages_[0].source_catalog());
         } catch (const std::bad_alloc &) {}
     } catch(const std::exception &e) { error=e.what(); }
     for (std::size_t i=0; i<std::size(loose); ++i) try {
@@ -89,7 +89,7 @@ bool Session::configure(const std::filesystem::path &path,std::string_view boot,
                                        battle.retained_payload(asset->ordinal)});
         }
         if (catalog->assets.size() == ::at1::battle_materials::sheets.size())
-            std::atomic_store(&battle_sources, std::shared_ptr<const at1::resources::SourceCatalog>(std::move(catalog)));
+            battle_sources.publish(std::move(catalog));
     } catch (const std::bad_alloc &) { /* Optional evidence cannot disable retail resource delivery. */ }
     reset();
     if (ready()) error.clear();

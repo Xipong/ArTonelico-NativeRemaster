@@ -340,18 +340,20 @@ inline void store(void *p,T v) {
 inline void move_ram(std::uint32_t to,std::uint32_t from,std::uint32_t bytes) {
     assert(to<=kRamSize && from<=kRamSize && bytes<=kRamSize-std::max(to,from));
     if(!bytes)return;
+    std::optional<ProjectedRam::CpuGaps> gaps;
     using namespace deferred_ram;
     if(pending.load(std::memory_order_relaxed)) {
         check_owner();
         observe_callbacks(from,bytes);
         observe_callbacks(to,bytes);
         if(has_projection()) {
-            projected->copy_range(to,from,bytes);
+            gaps=projected->copy_range(to,from,bytes);
             refresh_pending();
         }
     }
     scene_registry_revision::written_ram(to,bytes);
-    std::memmove(g_ram+to,g_ram+from,bytes);
+    if(!gaps)std::memmove(g_ram+to,g_ram+from,bytes);
+    else for(const auto &[offset,length]:*gaps)std::memmove(g_ram+to+offset,g_ram+from+offset,length);
 }
 // A producer keeps its original admission, clipping, scheduling and completion
 // policy. Publish only the physical span it is actually about to write, after

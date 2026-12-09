@@ -136,6 +136,64 @@ int main() {
     ram_observe_all();
     fill_ram(base,'S',128);
 
+    // A native capture bank can move before its GPU producer runs. Host RAM
+    // under both projections is stale and must not be copied to the new bank.
+    constexpr unsigned source_bank=0x10000, target_bank=0x110000, bank_size=640*448*3;
+    fill_ram(source_bank,'S',bank_size);
+    fill_ram(target_bank,'D',bank_size);
+    auto bank=std::make_shared<Bytes>(std::string(bank_size,'P'));
+    publish_device_ram(source_bank,bank_size,bank);
+    move_ram(target_bank,source_bank,bank_size);
+    assert(std::all_of(g_ram+target_bank,g_ram+target_bank+bank_size,[](auto b){return b=='D';}));
+    auto held_bank=snapshot_deferred_ram_region(target_bank,bank_size);
+    assert(held_bank && !held_bank->ready());
+    fill_ram(source_bank,'N',bank_size);
+    store_ram(target_bank+9,std::uint8_t('x'));
+    bank->ready=true;
+    const auto frozen=held_bank->resolve();
+    assert(std::all_of(frozen.begin(),frozen.end(),[](auto b){return b=='P';}));
+    assert(ld8(target_bank+8)=='P' && ld8(target_bank+9)=='x' && ld8(source_bank+8)=='N');
+    ram_observe_all();
+
+    // A real write observer runs after publishing device slices and before
+    // storing CPU gaps. Its read must survive the subsequent physical move.
+    fill_ram(target_bank,'D',16);
+    auto observed_source=std::make_shared<Bytes>("projected-pixels");
+    observed_source->ready=true;
+    publish_device_ram(source_bank,16,observed_source);
+    store_ram(source_bank+7,std::uint8_t('G'));
+    static unsigned notified=0;
+    scene_registry_revision::watch_world_page(target_bank>>ram_write_pages::shift,true);
+    scene_source::world_write_observer=+[](unsigned at,unsigned size) {
+        assert(at==target_bank && size==16);
+        assert(ld8(at)=='p' && ld8(at+7)=='D');
+        ++notified;
+    };
+    move_ram(target_bank,source_bank,16);
+    scene_source::world_write_observer=nullptr;
+    scene_registry_revision::watch_world_page(target_bank>>ram_write_pages::shift,false);
+    assert(notified==1 && ld8(target_bank)=='p' && ld8(target_bank+7)=='G');
+    ram_observe_all();
+
+    // Two uncovered spans alias each other's input when a mixed bank moves.
+    // The global memmove direction must be retained across gaps as well.
+    for(const bool backward : {false,true}) {
+        const unsigned from=source_bank+(backward?0:3), to=source_bank+(backward?3:0);
+        std::array<std::uint8_t,20> logical;
+        for(unsigned i=0;i<logical.size();++i)logical[i]=std::uint8_t(i);
+        copy_to_ram(source_bank,logical.data(),logical.size());
+        for(unsigned offset : {0u,4u,9u,14u}) {
+            auto version=std::make_shared<Bytes>(std::string(2,char(0x40+offset)));
+            version->ready=true;
+            publish_device_ram(from+offset,2,version);
+            std::fill_n(logical.data()+(from-source_bank)+offset,2,std::uint8_t(0x40+offset));
+        }
+        std::memmove(logical.data()+(to-source_bank),logical.data()+(from-source_bank),16);
+        move_ram(to,from,16);
+        ram_observe_all(); // save-state/full-image observation after the move
+        assert(std::ranges::equal(logical,std::span(g_ram+source_bank,logical.size())));
+    }
+
     std::array<std::uint8_t,128> expected;
     expected.fill('S');
     unsigned seed=11;

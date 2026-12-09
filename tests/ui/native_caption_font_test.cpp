@@ -384,7 +384,8 @@ void extra_captions(bool enabled) {
         } else {
             check(native.canvas && at1::native_ui::valid(*native.canvas) && native.canvas->x==x && native.canvas->y==y &&
                   native.canvas->width==width && native.canvas->height==height,"extra caption source geometry");
-            ink=native.canvas->rgba;
+            check(native.canvas->tint==at1::native_ui::neutral_tint,"extra caption tint");
+            ink=native.canvas->pixels();
         }
         const unsigned color=texture==66 ? 0xf3dcd4 : texture==71 ? 0x987d7c : 0xffffff;
         check(std::any_of(ink.begin(),ink.end(),[color](unsigned value){
