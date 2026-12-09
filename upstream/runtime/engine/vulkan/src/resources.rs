@@ -180,10 +180,6 @@ impl Texture {
             None
         }
     }
-    pub fn surface_is_retired(&self) -> bool {
-        self.surface_frame()
-            .is_some_and(|frame| frame.retired.load(Ordering::Acquire))
-    }
     pub fn layers(&self) -> u32 {
         self.size.depth
     }
