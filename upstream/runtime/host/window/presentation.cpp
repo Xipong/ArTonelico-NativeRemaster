@@ -4,6 +4,7 @@
 #include "controls.hpp"
 #include "../quickmenu.hpp"
 #include "ps2/system.hpp"
+#include "ps2/disc.hpp"
 #include "ps2/os.hpp"
 #include "ps2/hitch.hpp"
 #include "ps2/video.hpp"
@@ -394,6 +395,7 @@ int run_window(const std::function<int()> &emulate,
     if (!write_closing_native_snapshot() && result == 0) result = 1;
     ps2::renderer::gpu::stop_presentation();
     ps2::renderer::gpu::finish_visual_output();
+    ps2::disc::report_archive_stats();
     ps2::report_render_statistics();
 
     // The EE can complete another card operation after the close request.

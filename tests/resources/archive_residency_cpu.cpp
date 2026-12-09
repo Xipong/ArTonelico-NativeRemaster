@@ -24,6 +24,10 @@ int main() try {
     auto first = cache.acquire(0, 8, validate, read);
     auto repeat = cache.acquire(0, 8, validate, read);
     check(first == repeat && reads == 1 && checks == 3, "reacquire reread or skipped validation");
+    const auto warm=cache.stats();
+    check(warm.requests==2 && warm.loads==1 && warm.hits==1 && warm.joined==0 &&
+          warm.read_bytes==8 && warm.resident_bytes==8 && warm.budget==16,
+          "archive statistics conflate validation, cache hits and physical loads");
     check((*first)[0] == 1 && (*first)[7] == 8, "wrong immutable payload");
     auto second = cache.acquire(1, 8, validate, read);
     cache.acquire(0, 8, validate, read); // member 1 is the least recently used
@@ -43,6 +47,10 @@ int main() try {
     check(reads == 6, "failed read poisoned later request");
     cache.acquire(3, 32, validate, [](auto *out) { std::fill_n(out, 32, 0x7f); });
     check(cache.resident_bytes() == 16, "oversize transient escaped residency budget");
+    const auto mixed=cache.stats();
+    check(mixed.validation_failures==1 && mixed.load_failures==1 &&
+          mixed.evictions>0 && mixed.read_bytes==6*8+32 &&
+          mixed.resident_bytes==16,"archive counters lost eviction, failure or transient reads");
 
     Cache changing(1, 8);
     bool unchanged = true;
@@ -54,6 +62,8 @@ int main() try {
         });
     });
     check(changing.resident_bytes() == 0, "first read published bytes before final source validation");
+    check(changing.stats().read_bytes==8 && changing.stats().load_failures==1 &&
+          changing.stats().validation_failures==0,"post-read validation failure reported as a successful load");
     unchanged = true;
     const auto admitted = changing.acquire(0, 8, validate_source, [](auto *out) { std::fill_n(out, 8, 0x22); });
     check((*admitted)[0] == 0x22, "failed first-read validation poisoned a later admission");

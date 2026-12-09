@@ -566,6 +566,7 @@ static int run_threads_headless(const std::function<int()> &emulate) {
         }
     }
     emulation.join();
+    ps2::disc::report_archive_stats();
     ps2::report_render_statistics();
     ps2::renderer::gpu::shutdown();
     ps2::tail_trace::finish_events(stderr);
@@ -1106,6 +1107,7 @@ static int run_game(int argc, char **argv) {
         return run_threads_headless(emulate);
     }
     const auto result=emulate();
+    ps2::disc::report_archive_stats();
     ps2::renderer::gpu::shutdown();
     // Threaded/window owners already use _Exit. Do not enter static
     // destruction with a writer that may still be blocked in a system call.

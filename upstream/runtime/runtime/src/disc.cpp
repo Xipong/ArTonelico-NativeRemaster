@@ -147,6 +147,9 @@ void require_installed_game() {
         throw std::runtime_error("[disc] the installed game data is unavailable");
 }
 std::uint64_t mount_revision() { return g_mount; }
+void report_archive_stats() {
+    if (g_native_layout) g_native_layout->report_archive_stats();
+}
 
 NativeRead prepare_sector_read(std::uint32_t sector, std::uint32_t count) {
     if (!g_native_layout) return {};

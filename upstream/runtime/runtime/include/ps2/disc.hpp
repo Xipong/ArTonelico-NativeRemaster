@@ -47,6 +47,7 @@ void close();
 bool is_open();
 void require_installed_game();
 std::uint64_t mount_revision();
+void report_archive_stats();
 using AssetBytes = std::shared_ptr<const std::vector<std::uint8_t>>;
 AssetBytes named_resource(std::string_view name, std::size_t limit);
 using ::ps2::NativeFile;

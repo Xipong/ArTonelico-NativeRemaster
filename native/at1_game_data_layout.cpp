@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <charconv>
 #include <cstring>
 #include <limits>
@@ -115,7 +116,28 @@ public:
         // The authenticated boot catalog bounds its own set of distinct parents.
         // A caller-supplied layout can name many more and keeps its transient cap.
         bool can_pin() const { return source_ == Source::retail_catalog || directories.size() < 32; }
+        // A pinned parent needs only the directory/reparse attributes, not
+        // a second file-ID/size/timestamp query. Some UNC providers do not
+        // implement the narrow query; remember that and use the exact
+        // existing full metadata check instead.
+        void check_directory(const Handle &pinned) {
+            if (attribute_query.load(std::memory_order_relaxed)) {
+                FILE_ATTRIBUTE_TAG_INFO info{};
+                if (GetFileInformationByHandleEx(pinned.get(),FileAttributeTagInfo,&info,sizeof info)) {
+                    if (!(info.FileAttributes&FILE_ATTRIBUTE_DIRECTORY) ||
+                        (info.FileAttributes&FILE_ATTRIBUTE_REPARSE_POINT))
+                        fail("missing, unsafe or unreadable directory");
+                    return;
+                }
+                const auto error=GetLastError();
+                if (error==ERROR_INVALID_FUNCTION || error==ERROR_NOT_SUPPORTED ||
+                    error==ERROR_INVALID_PARAMETER || error==ERROR_CALL_NOT_IMPLEMENTED)
+                    attribute_query.store(false,std::memory_order_relaxed);
+            }
+            checked_file_info(pinned,true);
+        }
         const Source source_;
+        std::atomic<bool> attribute_query{true};
         std::mutex mutex;
         std::map<fs::path, Handle> directories;
     };
@@ -167,7 +189,7 @@ public:
                 if (pinned) {
                     // Never erased during the owner's lifetime. The handle pins
                     // the name; every traversal still checks its attributes.
-                    checked_file_info(*pinned, true);
+                    admission->check_directory(*pinned);
                     continue;
                 }
                 if (room) {
@@ -769,6 +791,23 @@ Layout::ArchiveLease Layout::archive_resource(ArchiveMember member) const {
     (void)member;
 #endif
     throw std::runtime_error("named RPK member requires the pinned mounted layout");
+}
+
+void Layout::report_archive_stats() const {
+#if defined(_WIN32) || defined(__linux__)
+    const auto mount=snapshot();
+    if (!mount || !mount->named_bank) return;
+    const auto s=mount->archive.stats();
+    const auto u=[](std::uint64_t n) {return static_cast<unsigned long long>(n);};
+    const auto ms=[](std::uint64_t n) {return double(n)/1e6;};
+    std::fprintf(stderr,
+        "[rpk-residency] requests=%llu hits=%llu joined=%llu loads=%llu evictions=%llu "
+        "validation_failures=%llu load_failures=%llu read_bytes=%llu resident_bytes=%zu budget=%zu "
+        "validate_ms=%.3f read_ms=%.3f revalidate_ms=%.3f join_ms=%.3f\n",
+        u(s.requests),u(s.hits),u(s.joined),u(s.loads),u(s.evictions),u(s.validation_failures),
+        u(s.load_failures),u(s.read_bytes),s.resident_bytes,s.budget,
+        ms(s.validate_ns),ms(s.read_ns),ms(s.revalidate_ns),ms(s.join_ns));
+#endif
 }
 
 NativeFile Layout::open_stream_member(std::uint32_t ordinal) const {
