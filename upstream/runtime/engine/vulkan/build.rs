@@ -27,246 +27,315 @@ fn main() {
 #[derive(Clone, Copy)]
 struct Entry {
     name: &'static str,
-    stage: &'static str,
     file: &'static str,
-    bindings: &'static [(u32, u32, &'static str)],
+    bindings: Bindings,
 }
+
+type Bindings = &'static [(u32, u32, &'static str)];
+
+const fn shader(name: &'static str, file: &'static str, bindings: Bindings) -> Entry {
+    Entry { name, file, bindings }
+}
+
+impl Entry {
+    fn stage(&self) -> &'static str {
+        match self.file.rsplit_once('.') {
+            Some((_, "vert")) => "Vertex",
+            Some((_, "frag")) => "Fragment",
+            Some((_, "comp")) => "Compute",
+            _ => panic!("unknown shader stage: {}", self.file),
+        }
+    }
+}
+
+const MATERIAL_TEXTURE: Bindings = &[
+    (0, 0, "SAMPLED_IMAGE"), (0, 1, "SAMPLER"),
+];
+
+const RASTER_MATERIAL: Bindings = &[
+    (0, 0, "STORAGE_BUFFER"), (0, 2, "UNIFORM_BUFFER"),
+    (0, 4, "SAMPLED_IMAGE"), (0, 5, "SAMPLER"),
+    (0, 6, "SAMPLED_IMAGE"), (0, 7, "SAMPLED_IMAGE"),
+    (0, 8, "SAMPLED_IMAGE"),
+];
+
+const RASTER_SURFACE: Bindings = &[
+    (0, 0, "STORAGE_BUFFER"), (0, 2, "UNIFORM_BUFFER"),
+    (0, 4, "SAMPLED_IMAGE"), (0, 6, "SAMPLED_IMAGE"),
+    (0, 7, "SAMPLED_IMAGE"), (0, 8, "SAMPLED_IMAGE"),
+];
+
+const WORLD_DIRECT: Bindings = &[
+    (0, 0, "STORAGE_BUFFER"), (0, 1, "STORAGE_BUFFER"),
+    (0, 2, "UNIFORM_BUFFER"), (0, 9, "UNIFORM_BUFFER"),
+    (0, 10, "STORAGE_BUFFER"), (0, 11, "STORAGE_BUFFER"),
+    (1, 2, "UNIFORM_BUFFER"),
+];
+
+const WORLD_MAP: Bindings = &[
+    (0, 0, "STORAGE_BUFFER"), (0, 1, "STORAGE_BUFFER"),
+    (0, 2, "UNIFORM_BUFFER"), (0, 9, "UNIFORM_BUFFER"),
+    (0, 10, "STORAGE_BUFFER"), (0, 11, "STORAGE_BUFFER"),
+];
+
+const WORLD_INDIRECT: Bindings = &[
+    (0, 0, "STORAGE_BUFFER"), (0, 1, "STORAGE_BUFFER"),
+    (0, 9, "UNIFORM_BUFFER"), (0, 10, "STORAGE_BUFFER"),
+    (0, 11, "STORAGE_BUFFER"), (1, 3, "STORAGE_BUFFER"),
+    (1, 4, "STORAGE_BUFFER"), (1, 5, "STORAGE_BUFFER"),
+];
 
 include!("shader_fixtures.rs");
 
-const FULLSCREEN: Entry = Entry {
-    name: "vertex", stage: "Vertex", file: "fullscreen.vert", bindings: &[],
-};
+const FULLSCREEN: Entry = shader("vertex", "fullscreen.vert", &[]);
 
 const PROGRAMS: &[(&str, &[Entry])] = &[
-    ("CaptureRgb", &[Entry { name: "capture", stage: "Compute", file: "capture_rgb.comp",
-        bindings: &[(0, 0, "SAMPLED_IMAGE"), (0, 1, "STORAGE_BUFFER"), (0, 2, "STORAGE_BUFFER")] }]),
-    ("DepthExport", &[Entry { name: "main", stage: "Compute", file: "depth_export.comp",
-        bindings: &[(0, 0, "SAMPLED_IMAGE"), (0, 1, "UNIFORM_BUFFER"), (0, 2, "STORAGE_IMAGE")] }]),
-    ("DepthPreserve", &[Entry { name: "main", stage: "Compute", file: "depth_preserve.comp",
-        bindings: &[(0, 0, "SAMPLED_IMAGE"), (0, 1, "UNIFORM_BUFFER"), (0, 2, "STORAGE_IMAGE")] }]),
+    ("CaptureRgb", &[shader("capture", "capture_rgb.comp", &[
+            (0, 0, "SAMPLED_IMAGE"), (0, 1, "STORAGE_BUFFER"), (0, 2, "STORAGE_BUFFER"),
+        ])]),
+    ("DepthExport", &[shader("main", "depth_export.comp", &[
+            (0, 0, "SAMPLED_IMAGE"), (0, 1, "UNIFORM_BUFFER"), (0, 2, "STORAGE_IMAGE"),
+        ])]),
+    ("DepthPreserve", &[shader("main", "depth_preserve.comp", &[
+            (0, 0, "SAMPLED_IMAGE"), (0, 1, "UNIFORM_BUFFER"), (0, 2, "STORAGE_IMAGE"),
+        ])]),
     ("SurfaceResize", &[
         FULLSCREEN,
-        Entry { name: "fragment", stage: "Fragment", file: "surface_resize.frag",
-            bindings: &[(0, 0, "SAMPLED_IMAGE"), (0, 1, "SAMPLED_IMAGE"), (0, 2, "SAMPLED_IMAGE"), (0, 3, "UNIFORM_BUFFER")] },
-        Entry { name: "color_only", stage: "Fragment", file: "surface_resize_color.frag",
-            bindings: &[(0, 0, "SAMPLED_IMAGE"), (0, 3, "UNIFORM_BUFFER")] },
-        Entry { name: "depth_only", stage: "Fragment", file: "surface_resize_depth.frag",
-            bindings: &[(0, 1, "SAMPLED_IMAGE"), (0, 2, "SAMPLED_IMAGE"), (0, 3, "UNIFORM_BUFFER")] },
+        shader("fragment", "surface_resize.frag", &[
+            (0, 0, "SAMPLED_IMAGE"), (0, 1, "SAMPLED_IMAGE"), (0, 2, "SAMPLED_IMAGE"),
+            (0, 3, "UNIFORM_BUFFER"),
+        ]),
+        shader("color_only", "surface_resize_color.frag", &[(0, 0, "SAMPLED_IMAGE"), (0, 3, "UNIFORM_BUFFER")]),
+        shader("depth_only", "surface_resize_depth.frag", &[
+            (0, 1, "SAMPLED_IMAGE"), (0, 2, "SAMPLED_IMAGE"), (0, 3, "UNIFORM_BUFFER"),
+        ]),
     ]),
     ("SurfaceRgb", &[
-        Entry { name: "vertex", stage: "Vertex", file: "surface_rgb.vert",
-            bindings: &[(0, 2, "STORAGE_BUFFER")] },
-        Entry { name: "fragment", stage: "Fragment", file: "surface_rgb.frag",
-            bindings: &[(0, 1, "SAMPLED_IMAGE"), (0, 2, "STORAGE_BUFFER")] },
-        Entry { name: "words", stage: "Fragment", file: "surface_rgb_words.frag",
-            bindings: &[(0, 1, "STORAGE_BUFFER"), (0, 2, "STORAGE_BUFFER")] },
+        shader("vertex", "surface_rgb.vert", &[(0, 2, "STORAGE_BUFFER")]),
+        shader("fragment", "surface_rgb.frag", &[(0, 1, "SAMPLED_IMAGE"), (0, 2, "STORAGE_BUFFER")]),
+        shader("words", "surface_rgb_words.frag", &[(0, 1, "STORAGE_BUFFER"), (0, 2, "STORAGE_BUFFER")]),
     ]),
     ("WindowUi", &[
-        Entry { name: "vs", stage: "Vertex", file: "window_ui.vert",
-            bindings: &[(0, 0, "UNIFORM_BUFFER"), (0, 1, "STORAGE_BUFFER")] },
-        Entry { name: "fs", stage: "Fragment", file: "window_ui.frag",
-            bindings: &[(0, 0, "UNIFORM_BUFFER"), (0, 1, "STORAGE_BUFFER"), (0, 2, "STORAGE_BUFFER")] },
+        shader("vs", "window_ui.vert", &[(0, 0, "UNIFORM_BUFFER"), (0, 1, "STORAGE_BUFFER")]),
+        shader("fs", "window_ui.frag", &[
+            (0, 0, "UNIFORM_BUFFER"), (0, 1, "STORAGE_BUFFER"), (0, 2, "STORAGE_BUFFER"),
+        ]),
     ]),
     ("Blit", &[
-        Entry { name: "vs", stage: "Vertex", file: "blit.vert", bindings: &[] },
-        Entry { name: "vs_area", stage: "Vertex", file: "blit_area.vert",
-            bindings: &[(0, 1, "UNIFORM_BUFFER")] },
-        Entry { name: "fs", stage: "Fragment", file: "blit.frag",
-            bindings: &[(0, 1, "UNIFORM_BUFFER"), (0, 2, "SAMPLED_IMAGE")] },
-        Entry { name: "fs_native_size", stage: "Fragment", file: "blit_native_size.frag",
-            bindings: &[(0, 0, "SAMPLER"), (0, 2, "SAMPLED_IMAGE")] },
-        Entry { name: "fs_area", stage: "Fragment", file: "blit_area.frag",
-            bindings: &[(0, 0, "SAMPLER"), (0, 2, "SAMPLED_IMAGE")] },
+        shader("vs", "blit.vert", &[]),
+        shader("vs_area", "blit_area.vert", &[(0, 1, "UNIFORM_BUFFER")]),
+        shader("fs", "blit.frag", &[(0, 1, "UNIFORM_BUFFER"), (0, 2, "SAMPLED_IMAGE")]),
+        shader("fs_native_size", "blit_native_size.frag", &[(0, 0, "SAMPLER"), (0, 2, "SAMPLED_IMAGE")]),
+        shader("fs_area", "blit_area.frag", &[(0, 0, "SAMPLER"), (0, 2, "SAMPLED_IMAGE")]),
     ]),
     ("Overlay", &[
-        Entry { name: "vs", stage: "Vertex", file: "fullscreen.vert", bindings: &[] },
-        Entry { name: "fs", stage: "Fragment", file: "overlay.frag",
-            bindings: &[(0, 0, "STORAGE_BUFFER"), (0, 1, "UNIFORM_BUFFER")] },
+        shader("vs", "fullscreen.vert", &[]),
+        shader("fs", "overlay.frag", &[(0, 0, "STORAGE_BUFFER"), (0, 1, "UNIFORM_BUFFER")]),
     ]),
     ("Materials", &[
-        Entry { name: "vs", stage: "Vertex", file: "material.vert", bindings: &[] },
-        Entry { name: "vs_sprite", stage: "Vertex", file: "material_sprite.vert",
-            bindings: &[(2,0,"UNIFORM_BUFFER")] },
-        Entry { name: "fs", stage: "Fragment", file: "material.frag",
-            bindings: &[(0,0,"SAMPLED_IMAGE"), (0,1,"SAMPLER")] },
-        Entry { name: "fs_paired_depth", stage: "Fragment", file: "material_paired_depth.frag",
-            bindings: &[(0,0,"SAMPLED_IMAGE"), (0,1,"SAMPLER")] },
-        Entry { name: "fs_surface", stage: "Fragment", file: "material_surface.frag",
-            bindings: &[(0,0,"SAMPLED_IMAGE"), (0,1,"SAMPLER")] },
-        Entry { name: "fs_modulated_add_rgb", stage: "Fragment", file: "material_add.frag",
-            bindings: &[(0,0,"SAMPLED_IMAGE"), (0,1,"SAMPLER")] },
-        Entry { name: "fs_subtractive_rgb", stage: "Fragment", file: "material_subtract.frag",
-            bindings: &[(0,0,"SAMPLED_IMAGE"), (0,1,"SAMPLER")] },
-        Entry { name: "fs_coverage_source_over_rgb", stage: "Fragment", file: "material_coverage.frag",
-            bindings: &[(0,0,"SAMPLED_IMAGE"), (0,1,"SAMPLER"), (1,0,"SAMPLED_IMAGE")] },
-        Entry { name: "fs_nonzero_source_over_rgb", stage: "Fragment", file: "material_nonzero.frag",
-            bindings: &[(0,0,"SAMPLED_IMAGE"), (0,1,"SAMPLER"), (1,0,"SAMPLED_IMAGE")] },
+        shader("vs", "material.vert", &[]),
+        shader("vs_sprite", "material_sprite.vert", &[(2, 0, "UNIFORM_BUFFER")]),
+        shader("fs", "material.frag", MATERIAL_TEXTURE),
+        shader("fs_paired_depth", "material_paired_depth.frag", MATERIAL_TEXTURE),
+        shader("fs_surface", "material_surface.frag", MATERIAL_TEXTURE),
+        shader("fs_modulated_add_rgb", "material_add.frag", MATERIAL_TEXTURE),
+        shader("fs_subtractive_rgb", "material_subtract.frag", MATERIAL_TEXTURE),
+        shader("fs_coverage_source_over_rgb", "material_coverage.frag", &[
+            (0, 0, "SAMPLED_IMAGE"), (0, 1, "SAMPLER"), (1, 0, "SAMPLED_IMAGE"),
+        ]),
+        shader("fs_nonzero_source_over_rgb", "material_nonzero.frag", &[
+            (0, 0, "SAMPLED_IMAGE"), (0, 1, "SAMPLER"), (1, 0, "SAMPLED_IMAGE"),
+        ]),
     ]),
     ("MaterialColorLocal", &[
-        Entry { name: "fs_coverage_source_over_rgb", stage: "Fragment", file: "material_coverage_local.frag",
-            bindings: &[(0,0,"SAMPLED_IMAGE"), (0,1,"SAMPLER"), (1,0,"INPUT_ATTACHMENT")] },
-        Entry { name: "fs_nonzero_source_over_rgb", stage: "Fragment", file: "material_nonzero_local.frag",
-            bindings: &[(0,0,"SAMPLED_IMAGE"), (0,1,"SAMPLER"), (1,0,"INPUT_ATTACHMENT")] },
+        shader("fs_coverage_source_over_rgb", "material_coverage_local.frag", &[
+            (0, 0, "SAMPLED_IMAGE"), (0, 1, "SAMPLER"), (1, 0, "INPUT_ATTACHMENT"),
+        ]),
+        shader("fs_nonzero_source_over_rgb", "material_nonzero_local.frag", &[
+            (0, 0, "SAMPLED_IMAGE"), (0, 1, "SAMPLER"), (1, 0, "INPUT_ATTACHMENT"),
+        ]),
     ]),
     ("Ct24Local", &[
-        Entry { name: "fs_ct24_local", stage: "Fragment", file: "ct24_local.frag",
-            bindings: &[(0,0,"STORAGE_BUFFER"), (0,2,"UNIFORM_BUFFER"), (0,4,"SAMPLED_IMAGE"),
-                        (0,5,"SAMPLER"), (1,6,"INPUT_ATTACHMENT")] },
+        shader("fs_ct24_local", "ct24_local.frag", &[
+            (0, 0, "STORAGE_BUFFER"), (0, 2, "UNIFORM_BUFFER"), (0, 4, "SAMPLED_IMAGE"),
+            (0, 5, "SAMPLER"), (1, 6, "INPUT_ATTACHMENT"),
+        ]),
     ]),
     ("RasterMaterial", &[
-        Entry { name: "fs", stage: "Fragment", file: "raster_rgba_depth.frag", bindings: &[(0,0,"STORAGE_BUFFER"),(0,2,"UNIFORM_BUFFER"),(0,4,"SAMPLED_IMAGE"),(0,5,"SAMPLER"),(0,6,"SAMPLED_IMAGE"),(0,7,"SAMPLED_IMAGE"),(0,8,"SAMPLED_IMAGE")] },
-        Entry { name: "fs_stock", stage: "Fragment", file: "raster_rgba_depth_stock.frag", bindings: &[(0,0,"STORAGE_BUFFER"),(0,2,"UNIFORM_BUFFER"),(0,4,"SAMPLED_IMAGE"),(0,5,"SAMPLER"),(0,6,"SAMPLED_IMAGE"),(0,7,"SAMPLED_IMAGE"),(0,8,"SAMPLED_IMAGE")] },
-        Entry { name: "fs_color", stage: "Fragment", file: "raster_color.frag", bindings: &[(0,0,"STORAGE_BUFFER"),(0,2,"UNIFORM_BUFFER"),(0,4,"SAMPLED_IMAGE"),(0,5,"SAMPLER"),(0,6,"SAMPLED_IMAGE"),(0,7,"SAMPLED_IMAGE"),(0,8,"SAMPLED_IMAGE")] },
-        Entry { name: "fs_color_stock", stage: "Fragment", file: "raster_color_stock.frag", bindings: &[(0,0,"STORAGE_BUFFER"),(0,2,"UNIFORM_BUFFER"),(0,4,"SAMPLED_IMAGE"),(0,5,"SAMPLER"),(0,6,"SAMPLED_IMAGE"),(0,7,"SAMPLED_IMAGE"),(0,8,"SAMPLED_IMAGE")] },
-        Entry { name: "fs_color_depth", stage: "Fragment", file: "raster_color_d32.frag", bindings: &[(0,0,"STORAGE_BUFFER"),(0,2,"UNIFORM_BUFFER"),(0,4,"SAMPLED_IMAGE"),(0,5,"SAMPLER"),(0,6,"SAMPLED_IMAGE"),(0,7,"SAMPLED_IMAGE"),(0,8,"SAMPLED_IMAGE")] },
-        Entry { name: "fs_color_depth_stock", stage: "Fragment", file: "raster_color_d32_stock.frag", bindings: &[(0,0,"STORAGE_BUFFER"),(0,2,"UNIFORM_BUFFER"),(0,4,"SAMPLED_IMAGE"),(0,5,"SAMPLER"),(0,6,"SAMPLED_IMAGE"),(0,7,"SAMPLED_IMAGE"),(0,8,"SAMPLED_IMAGE")] },
-        Entry { name: "fs_depth", stage: "Fragment", file: "raster_rgba_d32.frag", bindings: &[(0,0,"STORAGE_BUFFER"),(0,2,"UNIFORM_BUFFER"),(0,4,"SAMPLED_IMAGE"),(0,5,"SAMPLER"),(0,6,"SAMPLED_IMAGE"),(0,7,"SAMPLED_IMAGE"),(0,8,"SAMPLED_IMAGE")] },
-        Entry { name: "fs_depth_stock", stage: "Fragment", file: "raster_rgba_d32_stock.frag", bindings: &[(0,0,"STORAGE_BUFFER"),(0,2,"UNIFORM_BUFFER"),(0,4,"SAMPLED_IMAGE"),(0,5,"SAMPLER"),(0,6,"SAMPLED_IMAGE"),(0,7,"SAMPLED_IMAGE"),(0,8,"SAMPLED_IMAGE")] },
-        Entry { name: "fs_surface", stage: "Fragment", file: "raster_rgba_depth_surface.frag", bindings: &[(0,0,"STORAGE_BUFFER"),(0,2,"UNIFORM_BUFFER"),(0,4,"SAMPLED_IMAGE"),(0,6,"SAMPLED_IMAGE"),(0,7,"SAMPLED_IMAGE"),(0,8,"SAMPLED_IMAGE")] },
-        Entry { name: "fs_surface_point", stage: "Fragment", file: "raster_rgba_depth_surface_point.frag", bindings: &[(0,0,"STORAGE_BUFFER"),(0,2,"UNIFORM_BUFFER"),(0,4,"SAMPLED_IMAGE"),(0,6,"SAMPLED_IMAGE"),(0,7,"SAMPLED_IMAGE"),(0,8,"SAMPLED_IMAGE")] },
-        Entry { name: "fs_color_surface", stage: "Fragment", file: "raster_color_surface.frag", bindings: &[(0,0,"STORAGE_BUFFER"),(0,2,"UNIFORM_BUFFER"),(0,4,"SAMPLED_IMAGE"),(0,6,"SAMPLED_IMAGE"),(0,7,"SAMPLED_IMAGE"),(0,8,"SAMPLED_IMAGE")] },
-        Entry { name: "fs_color_surface_point", stage: "Fragment", file: "raster_color_surface_point.frag", bindings: &[(0,0,"STORAGE_BUFFER"),(0,2,"UNIFORM_BUFFER"),(0,4,"SAMPLED_IMAGE"),(0,6,"SAMPLED_IMAGE"),(0,7,"SAMPLED_IMAGE"),(0,8,"SAMPLED_IMAGE")] },
-        Entry { name: "fs_color_depth_surface", stage: "Fragment", file: "raster_color_d32_surface.frag", bindings: &[(0,0,"STORAGE_BUFFER"),(0,2,"UNIFORM_BUFFER"),(0,4,"SAMPLED_IMAGE"),(0,6,"SAMPLED_IMAGE"),(0,7,"SAMPLED_IMAGE"),(0,8,"SAMPLED_IMAGE")] },
-        Entry { name: "fs_color_depth_surface_point", stage: "Fragment", file: "raster_color_d32_surface_point.frag", bindings: &[(0,0,"STORAGE_BUFFER"),(0,2,"UNIFORM_BUFFER"),(0,4,"SAMPLED_IMAGE"),(0,6,"SAMPLED_IMAGE"),(0,7,"SAMPLED_IMAGE"),(0,8,"SAMPLED_IMAGE")] },
-        Entry { name: "fs_depth_surface", stage: "Fragment", file: "raster_rgba_d32_surface.frag", bindings: &[(0,0,"STORAGE_BUFFER"),(0,2,"UNIFORM_BUFFER"),(0,4,"SAMPLED_IMAGE"),(0,6,"SAMPLED_IMAGE"),(0,7,"SAMPLED_IMAGE"),(0,8,"SAMPLED_IMAGE")] },
-        Entry { name: "fs_depth_surface_point", stage: "Fragment", file: "raster_rgba_d32_surface_point.frag", bindings: &[(0,0,"STORAGE_BUFFER"),(0,2,"UNIFORM_BUFFER"),(0,4,"SAMPLED_IMAGE"),(0,6,"SAMPLED_IMAGE"),(0,7,"SAMPLED_IMAGE"),(0,8,"SAMPLED_IMAGE")] },
-        Entry { name: "fs_pc_material", stage: "Fragment", file: "raster_pc_d32.frag", bindings: &[(0,0,"STORAGE_BUFFER"),(0,2,"UNIFORM_BUFFER"),(0,4,"SAMPLED_IMAGE"),(0,5,"SAMPLER"),(0,6,"SAMPLED_IMAGE"),(0,7,"SAMPLED_IMAGE"),(0,8,"SAMPLED_IMAGE")] },
-        Entry { name: "fs_pc_material_stock", stage: "Fragment", file: "raster_pc_d32_stock.frag", bindings: &[(0,0,"STORAGE_BUFFER"),(0,2,"UNIFORM_BUFFER"),(0,4,"SAMPLED_IMAGE"),(0,5,"SAMPLER"),(0,6,"SAMPLED_IMAGE"),(0,7,"SAMPLED_IMAGE"),(0,8,"SAMPLED_IMAGE")] },
-        Entry { name: "fs_pc_color_only", stage: "Fragment", file: "raster_pc_color.frag", bindings: &[(0,0,"STORAGE_BUFFER"),(0,2,"UNIFORM_BUFFER"),(0,4,"SAMPLED_IMAGE"),(0,5,"SAMPLER"),(0,6,"SAMPLED_IMAGE"),(0,7,"SAMPLED_IMAGE"),(0,8,"SAMPLED_IMAGE")] },
-        Entry { name: "fs_pc_color_only_stock", stage: "Fragment", file: "raster_pc_color_stock.frag", bindings: &[(0,0,"STORAGE_BUFFER"),(0,2,"UNIFORM_BUFFER"),(0,4,"SAMPLED_IMAGE"),(0,5,"SAMPLER"),(0,6,"SAMPLED_IMAGE"),(0,7,"SAMPLED_IMAGE"),(0,8,"SAMPLED_IMAGE")] },
-        Entry { name: "fs_pc_dual", stage: "Fragment", file: "raster_pc_dual_d32.frag", bindings: &[(0,0,"STORAGE_BUFFER"),(0,2,"UNIFORM_BUFFER"),(0,4,"SAMPLED_IMAGE"),(0,5,"SAMPLER"),(0,6,"SAMPLED_IMAGE"),(0,7,"SAMPLED_IMAGE"),(0,8,"SAMPLED_IMAGE")] },
-        Entry { name: "fs_pc_repeat_modulate", stage: "Fragment", file: "raster_pc_repeat_modulate.frag", bindings: &[(0,4,"SAMPLED_IMAGE"),(0,5,"SAMPLER")] },
-        Entry { name: "fs_pc_repeat_attachment", stage: "Fragment", file: "raster_pc_repeat_attachment.frag", bindings: &[(0,4,"SAMPLED_IMAGE"),(0,5,"SAMPLER")] },
-        Entry { name: "fs_pc_unlit_dual_stock", stage: "Fragment", file: "raster_pc_unlit_dual_d32_stock.frag", bindings: &[(0,0,"STORAGE_BUFFER"),(0,4,"SAMPLED_IMAGE"),(0,5,"SAMPLER")] },
-        Entry { name: "fs_pc_dual_stock", stage: "Fragment", file: "raster_pc_dual_d32_stock.frag", bindings: &[(0,0,"STORAGE_BUFFER"),(0,2,"UNIFORM_BUFFER"),(0,4,"SAMPLED_IMAGE"),(0,5,"SAMPLER"),(0,6,"SAMPLED_IMAGE"),(0,7,"SAMPLED_IMAGE"),(0,8,"SAMPLED_IMAGE")] },
-        Entry { name: "fs_pc_dual_color_only", stage: "Fragment", file: "raster_pc_dual_color.frag", bindings: &[(0,0,"STORAGE_BUFFER"),(0,2,"UNIFORM_BUFFER"),(0,4,"SAMPLED_IMAGE"),(0,5,"SAMPLER"),(0,6,"SAMPLED_IMAGE"),(0,7,"SAMPLED_IMAGE"),(0,8,"SAMPLED_IMAGE")] },
-        Entry { name: "fs_pc_dual_color_only_stock", stage: "Fragment", file: "raster_pc_dual_color_stock.frag", bindings: &[(0,0,"STORAGE_BUFFER"),(0,2,"UNIFORM_BUFFER"),(0,4,"SAMPLED_IMAGE"),(0,5,"SAMPLER"),(0,6,"SAMPLED_IMAGE"),(0,7,"SAMPLED_IMAGE"),(0,8,"SAMPLED_IMAGE")] },
-        Entry { name: "fs_color_band", stage: "Fragment", file: "raster_color_band.frag", bindings: &[(0,0,"STORAGE_BUFFER"),(0,2,"UNIFORM_BUFFER"),(0,4,"SAMPLED_IMAGE"),(0,5,"SAMPLER"),(0,6,"SAMPLED_IMAGE"),(0,7,"SAMPLED_IMAGE"),(0,8,"SAMPLED_IMAGE")] },
+        shader("fs", "raster_rgba_depth.frag", RASTER_MATERIAL),
+        shader("fs_stock", "raster_rgba_depth_stock.frag", RASTER_MATERIAL),
+        shader("fs_color", "raster_color.frag", RASTER_MATERIAL),
+        shader("fs_color_stock", "raster_color_stock.frag", RASTER_MATERIAL),
+        shader("fs_color_depth", "raster_color_d32.frag", RASTER_MATERIAL),
+        shader("fs_color_depth_stock", "raster_color_d32_stock.frag", RASTER_MATERIAL),
+        shader("fs_depth", "raster_rgba_d32.frag", RASTER_MATERIAL),
+        shader("fs_depth_stock", "raster_rgba_d32_stock.frag", RASTER_MATERIAL),
+        shader("fs_surface", "raster_rgba_depth_surface.frag", RASTER_SURFACE),
+        shader("fs_surface_point", "raster_rgba_depth_surface_point.frag", RASTER_SURFACE),
+        shader("fs_color_surface", "raster_color_surface.frag", RASTER_SURFACE),
+        shader("fs_color_surface_point", "raster_color_surface_point.frag", RASTER_SURFACE),
+        shader("fs_color_depth_surface", "raster_color_d32_surface.frag", RASTER_SURFACE),
+        shader("fs_color_depth_surface_point", "raster_color_d32_surface_point.frag", RASTER_SURFACE),
+        shader("fs_depth_surface", "raster_rgba_d32_surface.frag", RASTER_SURFACE),
+        shader("fs_depth_surface_point", "raster_rgba_d32_surface_point.frag", RASTER_SURFACE),
+        shader("fs_pc_material", "raster_pc_d32.frag", RASTER_MATERIAL),
+        shader("fs_pc_material_stock", "raster_pc_d32_stock.frag", RASTER_MATERIAL),
+        shader("fs_pc_color_only", "raster_pc_color.frag", RASTER_MATERIAL),
+        shader("fs_pc_color_only_stock", "raster_pc_color_stock.frag", RASTER_MATERIAL),
+        shader("fs_pc_dual", "raster_pc_dual_d32.frag", RASTER_MATERIAL),
+        shader("fs_pc_repeat_modulate", "raster_pc_repeat_modulate.frag", &[(0, 4, "SAMPLED_IMAGE"), (0, 5, "SAMPLER")]),
+        shader("fs_pc_repeat_attachment", "raster_pc_repeat_attachment.frag", &[(0, 4, "SAMPLED_IMAGE"), (0, 5, "SAMPLER")]),
+        shader("fs_pc_unlit_dual_stock", "raster_pc_unlit_dual_d32_stock.frag", &[
+            (0, 0, "STORAGE_BUFFER"), (0, 4, "SAMPLED_IMAGE"), (0, 5, "SAMPLER"),
+        ]),
+        shader("fs_pc_dual_stock", "raster_pc_dual_d32_stock.frag", RASTER_MATERIAL),
+        shader("fs_pc_dual_color_only", "raster_pc_dual_color.frag", RASTER_MATERIAL),
+        shader("fs_pc_dual_color_only_stock", "raster_pc_dual_color_stock.frag", RASTER_MATERIAL),
+        shader("fs_color_band", "raster_color_band.frag", RASTER_MATERIAL),
     ]),
     ("RasterScreenLocal", &[
-        Entry { name: "fs_screen_local", stage: "Fragment", file: "raster_screen_local.frag", bindings: &[(0,0,"STORAGE_BUFFER"),(0,2,"UNIFORM_BUFFER"),(0,4,"SAMPLED_IMAGE"),(0,5,"SAMPLER"),(0,6,"SAMPLED_IMAGE"),(0,7,"SAMPLED_IMAGE"),(0,8,"SAMPLED_IMAGE"),(1,6,"INPUT_ATTACHMENT")] },
-        Entry { name: "fs_screen_local_stock", stage: "Fragment", file: "raster_screen_local_stock.frag", bindings: &[(0,0,"STORAGE_BUFFER"),(0,2,"UNIFORM_BUFFER"),(0,4,"SAMPLED_IMAGE"),(0,5,"SAMPLER"),(0,6,"SAMPLED_IMAGE"),(0,7,"SAMPLED_IMAGE"),(0,8,"SAMPLED_IMAGE"),(1,6,"INPUT_ATTACHMENT")] },
+        shader("fs_screen_local", "raster_screen_local.frag", &[
+            (0, 0, "STORAGE_BUFFER"), (0, 2, "UNIFORM_BUFFER"), (0, 4, "SAMPLED_IMAGE"),
+            (0, 5, "SAMPLER"), (0, 6, "SAMPLED_IMAGE"), (0, 7, "SAMPLED_IMAGE"),
+            (0, 8, "SAMPLED_IMAGE"), (1, 6, "INPUT_ATTACHMENT"),
+        ]),
+        shader("fs_screen_local_stock", "raster_screen_local_stock.frag", &[
+            (0, 0, "STORAGE_BUFFER"), (0, 2, "UNIFORM_BUFFER"), (0, 4, "SAMPLED_IMAGE"),
+            (0, 5, "SAMPLER"), (0, 6, "SAMPLED_IMAGE"), (0, 7, "SAMPLED_IMAGE"),
+            (0, 8, "SAMPLED_IMAGE"), (1, 6, "INPUT_ATTACHMENT"),
+        ]),
     ]),
     ("FieldSignedColor", &[
-        Entry { name: "fs_field_signed_color", stage: "Fragment", file: "field_signed_color.frag",
-            bindings: &[(0,0,"STORAGE_BUFFER"),(0,2,"UNIFORM_BUFFER"),(0,4,"SAMPLED_IMAGE"),(0,5,"SAMPLER"),(0,7,"SAMPLED_IMAGE"),(0,8,"SAMPLED_IMAGE"),(2,6,"INPUT_ATTACHMENT")] },
+        shader("fs_field_signed_color", "field_signed_color.frag", &[
+            (0, 0, "STORAGE_BUFFER"), (0, 2, "UNIFORM_BUFFER"), (0, 4, "SAMPLED_IMAGE"),
+            (0, 5, "SAMPLER"), (0, 7, "SAMPLED_IMAGE"), (0, 8, "SAMPLED_IMAGE"),
+            (2, 6, "INPUT_ATTACHMENT"),
+        ]),
     ]),
     ("RasterCoveredField", &[
-        Entry { name: "fs_covered_field", stage: "Fragment", file: "raster_covered_field.frag", bindings: &[(0,0,"STORAGE_BUFFER"),(0,2,"UNIFORM_BUFFER"),(0,4,"SAMPLED_IMAGE"),(0,5,"SAMPLER"),(0,6,"SAMPLED_IMAGE"),(0,7,"SAMPLED_IMAGE"),(0,8,"SAMPLED_IMAGE"),(2,6,"INPUT_ATTACHMENT")] },
-        Entry { name: "fs_covered_unlit_repeat", stage: "Fragment", file: "raster_covered_unlit_repeat.frag", bindings: &[(0,0,"STORAGE_BUFFER"),(0,4,"SAMPLED_IMAGE"),(2,6,"INPUT_ATTACHMENT")] },
-        Entry { name: "fs_covered_unlit_stock", stage: "Fragment", file: "raster_covered_unlit_stock.frag", bindings: &[(0,0,"STORAGE_BUFFER"),(0,4,"SAMPLED_IMAGE"),(0,5,"SAMPLER"),(2,6,"INPUT_ATTACHMENT")] },
-        Entry { name: "fs_covered_field_stock", stage: "Fragment", file: "raster_covered_field_stock.frag", bindings: &[(0,0,"STORAGE_BUFFER"),(0,2,"UNIFORM_BUFFER"),(0,4,"SAMPLED_IMAGE"),(0,5,"SAMPLER"),(0,6,"SAMPLED_IMAGE"),(0,7,"SAMPLED_IMAGE"),(0,8,"SAMPLED_IMAGE"),(2,6,"INPUT_ATTACHMENT")] },
+        shader("fs_covered_field", "raster_covered_field.frag", &[
+            (0, 0, "STORAGE_BUFFER"), (0, 2, "UNIFORM_BUFFER"), (0, 4, "SAMPLED_IMAGE"),
+            (0, 5, "SAMPLER"), (0, 6, "SAMPLED_IMAGE"), (0, 7, "SAMPLED_IMAGE"),
+            (0, 8, "SAMPLED_IMAGE"), (2, 6, "INPUT_ATTACHMENT"),
+        ]),
+        shader("fs_covered_unlit_repeat", "raster_covered_unlit_repeat.frag", &[
+            (0, 0, "STORAGE_BUFFER"), (0, 4, "SAMPLED_IMAGE"), (2, 6, "INPUT_ATTACHMENT"),
+        ]),
+        shader("fs_covered_unlit_stock", "raster_covered_unlit_stock.frag", &[
+            (0, 0, "STORAGE_BUFFER"), (0, 4, "SAMPLED_IMAGE"), (0, 5, "SAMPLER"),
+            (2, 6, "INPUT_ATTACHMENT"),
+        ]),
+        shader("fs_covered_field_stock", "raster_covered_field_stock.frag", &[
+            (0, 0, "STORAGE_BUFFER"), (0, 2, "UNIFORM_BUFFER"), (0, 4, "SAMPLED_IMAGE"),
+            (0, 5, "SAMPLER"), (0, 6, "SAMPLED_IMAGE"), (0, 7, "SAMPLED_IMAGE"),
+            (0, 8, "SAMPLED_IMAGE"), (2, 6, "INPUT_ATTACHMENT"),
+        ]),
     ]),
     ("RasterMapOrdered", &[
-        Entry { name: "fs_field_ordered", stage: "Fragment", file: "raster_field_ordered.frag",
-            bindings: &[(0,0,"STORAGE_BUFFER"),(0,2,"UNIFORM_BUFFER"),(0,4,"SAMPLED_IMAGE"),(0,5,"SAMPLER"),
-                        (0,6,"SAMPLED_IMAGE"),(2,9,"STORAGE_IMAGE"),(2,10,"STORAGE_IMAGE")] },
-        Entry { name: "fs_map_ordered", stage: "Fragment", file: "raster_map_ordered.frag", bindings: &[(0,0,"STORAGE_BUFFER"),(0,4,"SAMPLED_IMAGE"),(0,5,"SAMPLER"),(2,0,"STORAGE_IMAGE"),(2,1,"STORAGE_IMAGE")] },
+        shader("fs_field_ordered", "raster_field_ordered.frag", &[
+            (0, 0, "STORAGE_BUFFER"), (0, 2, "UNIFORM_BUFFER"), (0, 4, "SAMPLED_IMAGE"),
+            (0, 5, "SAMPLER"), (0, 6, "SAMPLED_IMAGE"), (2, 9, "STORAGE_IMAGE"),
+            (2, 10, "STORAGE_IMAGE"),
+        ]),
+        shader("fs_map_ordered", "raster_map_ordered.frag", &[
+            (0, 0, "STORAGE_BUFFER"), (0, 4, "SAMPLED_IMAGE"), (0, 5, "SAMPLER"),
+            (2, 0, "STORAGE_IMAGE"), (2, 1, "STORAGE_IMAGE"),
+        ]),
     ]),
     ("RasterMapLocal", &[
-        Entry { name: "fs_pc_repeat_paired", stage: "Fragment", file: "raster_pc_repeat_paired.frag", bindings: &[(0,0,"STORAGE_BUFFER"),(0,4,"SAMPLED_IMAGE"),(2,0,"INPUT_ATTACHMENT"),(2,1,"INPUT_ATTACHMENT")] },
-        Entry { name: "fs_map_local", stage: "Fragment", file: "raster_map_local.frag", bindings: &[(0,0,"STORAGE_BUFFER"),(0,4,"SAMPLED_IMAGE"),(0,5,"SAMPLER"),(2,0,"INPUT_ATTACHMENT"),(2,1,"INPUT_ATTACHMENT")] },
-        Entry { name: "fs_map_local_stock", stage: "Fragment", file: "raster_map_local_stock.frag", bindings: &[(0,0,"STORAGE_BUFFER"),(0,4,"SAMPLED_IMAGE"),(2,0,"INPUT_ATTACHMENT"),(2,1,"INPUT_ATTACHMENT")] },
-        Entry { name: "fs_map_local_repeat_over", stage: "Fragment", file: "raster_map_local_repeat_over.frag", bindings: &[(0,0,"STORAGE_BUFFER"),(0,4,"SAMPLED_IMAGE"),(2,0,"INPUT_ATTACHMENT"),(2,1,"INPUT_ATTACHMENT")] },
+        shader("fs_pc_repeat_paired", "raster_pc_repeat_paired.frag", &[
+            (0, 0, "STORAGE_BUFFER"), (0, 4, "SAMPLED_IMAGE"), (2, 0, "INPUT_ATTACHMENT"),
+            (2, 1, "INPUT_ATTACHMENT"),
+        ]),
+        shader("fs_map_local", "raster_map_local.frag", &[
+            (0, 0, "STORAGE_BUFFER"), (0, 4, "SAMPLED_IMAGE"), (0, 5, "SAMPLER"),
+            (2, 0, "INPUT_ATTACHMENT"), (2, 1, "INPUT_ATTACHMENT"),
+        ]),
+        shader("fs_map_local_stock", "raster_map_local_stock.frag", &[
+            (0, 0, "STORAGE_BUFFER"), (0, 4, "SAMPLED_IMAGE"), (2, 0, "INPUT_ATTACHMENT"),
+            (2, 1, "INPUT_ATTACHMENT"),
+        ]),
+        shader("fs_map_local_repeat_over", "raster_map_local_repeat_over.frag", &[
+            (0, 0, "STORAGE_BUFFER"), (0, 4, "SAMPLED_IMAGE"), (2, 0, "INPUT_ATTACHMENT"),
+            (2, 1, "INPUT_ATTACHMENT"),
+        ]),
     ]),
     ("RasterUtility", &[
-        Entry { name: "fs_field_capture", stage: "Fragment", file: "field_capture.frag",
-            bindings: &[(0,0,"STORAGE_BUFFER"), (0,2,"UNIFORM_BUFFER"), (0,4,"SAMPLED_IMAGE"),
-                        (0,5,"SAMPLER"), (0,6,"SAMPLED_IMAGE"), (1,0,"STORAGE_BUFFER"), (1,1,"STORAGE_BUFFER"), (2,11,"SAMPLED_IMAGE")] },
-        Entry { name: "fs_world_feedback_capture", stage: "Fragment", file: "raster_world_feedback_capture.frag",
-            bindings: &[(0,0,"STORAGE_BUFFER"),  (0,4,"SAMPLED_IMAGE"),
-                        (0,5,"SAMPLER"), (2,0,"STORAGE_BUFFER"), (2,1,"STORAGE_BUFFER")] },
-        Entry { name: "vs_world", stage: "Vertex", file: "world.vert",
-            bindings: &[(0,0,"STORAGE_BUFFER"), (0,1,"STORAGE_BUFFER"), (0,2,"UNIFORM_BUFFER"), (0,9,"UNIFORM_BUFFER"),
-                        (0,10,"STORAGE_BUFFER"), (0,11,"STORAGE_BUFFER"), (1,2,"UNIFORM_BUFFER")] },
-        Entry { name: "vs_world_model", stage: "Vertex", file: "world_model.vert",
-            bindings: &[(0,0,"STORAGE_BUFFER"), (0,1,"STORAGE_BUFFER"), (0,2,"UNIFORM_BUFFER"), (0,9,"UNIFORM_BUFFER"),
-                        (0,10,"STORAGE_BUFFER"), (0,11,"STORAGE_BUFFER"), (1,2,"UNIFORM_BUFFER")] },
-        Entry { name: "vs_world_unlit_model", stage: "Vertex", file: "world_unlit_model.vert",
-            bindings: &[(0,0,"STORAGE_BUFFER"), (0,1,"STORAGE_BUFFER"), (0,2,"UNIFORM_BUFFER"), (0,9,"UNIFORM_BUFFER"),
-                        (0,10,"STORAGE_BUFFER"), (0,11,"STORAGE_BUFFER"), (1,2,"UNIFORM_BUFFER")] },
-        Entry { name: "vs_world_map_model", stage: "Vertex", file: "world_map_model.vert",
-            bindings: &[(0,0,"STORAGE_BUFFER"), (0,1,"STORAGE_BUFFER"), (0,2,"UNIFORM_BUFFER"), (0,9,"UNIFORM_BUFFER"),
-                        (0,10,"STORAGE_BUFFER"), (0,11,"STORAGE_BUFFER")] },
-        Entry { name: "vs_world_feedback_capture", stage: "Vertex", file: "world_feedback_capture.vert",
-            bindings: &[(0,0,"STORAGE_BUFFER"), (0,1,"STORAGE_BUFFER"), (0,2,"UNIFORM_BUFFER"), (0,9,"UNIFORM_BUFFER"),
-                        (0,10,"STORAGE_BUFFER"), (0,11,"STORAGE_BUFFER")] },
-        Entry { name: "vs_world_field", stage: "Vertex", file: "world_field.vert",
-            bindings: &[(0,0,"STORAGE_BUFFER"), (0,1,"STORAGE_BUFFER"), (0,2,"UNIFORM_BUFFER"), (0,9,"UNIFORM_BUFFER"),
-                        (0,10,"STORAGE_BUFFER"), (0,11,"STORAGE_BUFFER"), (1,2,"UNIFORM_BUFFER")] },
-        Entry { name: "vs_world_particle", stage: "Vertex", file: "world_particle.vert",
-            bindings: &[(0,0,"STORAGE_BUFFER"), (0,1,"STORAGE_BUFFER"), (0,2,"UNIFORM_BUFFER"), (0,9,"UNIFORM_BUFFER"),
-                        (0,10,"STORAGE_BUFFER"), (0,11,"STORAGE_BUFFER"), (1,2,"UNIFORM_BUFFER")] },
-        Entry { name: "vs_world_indirect", stage: "Vertex", file: "world_indirect.vert",
-            bindings: &[(0,0,"STORAGE_BUFFER"), (0,1,"STORAGE_BUFFER"), (0,9,"UNIFORM_BUFFER"),
-                        (0,10,"STORAGE_BUFFER"), (0,11,"STORAGE_BUFFER"), (1,3,"STORAGE_BUFFER"), (1,4,"STORAGE_BUFFER"), (1,5,"STORAGE_BUFFER")] },
-        Entry { name: "vs_world_indirect_model", stage: "Vertex", file: "world_indirect_model.vert",
-            bindings: &[(0,0,"STORAGE_BUFFER"), (0,1,"STORAGE_BUFFER"), (0,9,"UNIFORM_BUFFER"),
-                        (0,10,"STORAGE_BUFFER"), (0,11,"STORAGE_BUFFER"), (1,3,"STORAGE_BUFFER"), (1,4,"STORAGE_BUFFER"), (1,5,"STORAGE_BUFFER")] },
-        Entry { name: "vs_paired_world", stage: "Vertex", file: "paired_world.vert",
-            bindings: &[(0,2,"UNIFORM_BUFFER"),(0,9,"UNIFORM_BUFFER"),(0,10,"STORAGE_BUFFER")] },
-        Entry { name: "vs_world_indirect_unlit_model", stage: "Vertex", file: "world_indirect_unlit_model.vert",
-            bindings: &[(0,0,"STORAGE_BUFFER"), (0,1,"STORAGE_BUFFER"), (0,9,"UNIFORM_BUFFER"),
-                        (0,10,"STORAGE_BUFFER"), (0,11,"STORAGE_BUFFER"), (1,3,"STORAGE_BUFFER"), (1,4,"STORAGE_BUFFER"), (1,5,"STORAGE_BUFFER")] },
-        Entry { name: "vs_world_indirect_field", stage: "Vertex", file: "world_indirect_field.vert",
-            bindings: &[(0,0,"STORAGE_BUFFER"), (0,1,"STORAGE_BUFFER"), (0,9,"UNIFORM_BUFFER"),
-                        (0,10,"STORAGE_BUFFER"), (0,11,"STORAGE_BUFFER"), (1,3,"STORAGE_BUFFER"), (1,4,"STORAGE_BUFFER"), (1,5,"STORAGE_BUFFER")] },
-        Entry { name: "vs_world_indirect_particle", stage: "Vertex", file: "world_indirect_particle.vert",
-            bindings: &[(0,0,"STORAGE_BUFFER"), (0,1,"STORAGE_BUFFER"), (0,9,"UNIFORM_BUFFER"),
-                        (0,10,"STORAGE_BUFFER"), (0,11,"STORAGE_BUFFER"), (1,3,"STORAGE_BUFFER"), (1,4,"STORAGE_BUFFER"), (1,5,"STORAGE_BUFFER")] },
-        Entry { name: "vs_covered_field", stage: "Vertex", file: "world_covered_field.vert",
-            bindings: &[(0,0,"STORAGE_BUFFER"), (0,1,"STORAGE_BUFFER"), (0,2,"UNIFORM_BUFFER"), (0,9,"UNIFORM_BUFFER"),
-                        (0,10,"STORAGE_BUFFER"), (0,11,"STORAGE_BUFFER"), (1,2,"UNIFORM_BUFFER")] },
-        Entry { name: "resolve_world_uv", stage: "Compute", file: "world_uv.comp",
-            bindings: &[(0,1,"STORAGE_BUFFER"), (0,2,"UNIFORM_BUFFER"), (0,9,"UNIFORM_BUFFER"),
-                        (0,10,"STORAGE_BUFFER"), (0,11,"STORAGE_BUFFER"), (1,0,"STORAGE_BUFFER"), (1,1,"UNIFORM_BUFFER")] },
-        Entry { name: "generate_world_indirect", stage: "Compute", file: "world_indirect.comp",
-            bindings: &[(0,12,"STORAGE_BUFFER"), (1,3,"STORAGE_BUFFER"), (1,4,"STORAGE_BUFFER"), (1,5,"STORAGE_BUFFER")] },
-        Entry { name: "compact_world_indirect", stage: "Compute", file: "world_indirect_compact.comp",
-            bindings: &[(0,12,"STORAGE_BUFFER"), (1,3,"STORAGE_BUFFER")] },
-        Entry { name: "vs", stage: "Vertex", file: "screen.vert",
-            bindings: &[(0,2,"UNIFORM_BUFFER")] },
-        Entry { name: "vs_depth", stage: "Vertex", file: "screen_depth.vert",
-            bindings: &[(0,2,"UNIFORM_BUFFER")] },
-        Entry { name: "vs_field", stage: "Vertex", file: "screen_field.vert",
-            bindings: &[(0,2,"UNIFORM_BUFFER")] },
-        Entry { name: "vs_ct24_sprite", stage: "Vertex", file: "ct24_sprite.vert",
-            bindings: &[(0,2,"UNIFORM_BUFFER")] },
-        Entry { name: "fs_ct24_pair", stage: "Fragment", file: "ct24_pair.frag",
-            bindings: &[(0,0,"STORAGE_BUFFER"), (0,2,"UNIFORM_BUFFER"), (0,4,"SAMPLED_IMAGE"),
-                        (0,7,"SAMPLED_IMAGE")] },
-        Entry { name: "fs_ct24_sprite", stage: "Fragment", file: "ct24_sprite.frag",
-            bindings: &[(0,0,"STORAGE_BUFFER"), (0,2,"UNIFORM_BUFFER"), (0,4,"SAMPLED_IMAGE"),
-                        (0,5,"SAMPLER"), (0,7,"SAMPLED_IMAGE")] },
-        Entry { name: "fs_ct24_depth_sprite", stage: "Fragment", file: "ct24_depth_sprite.frag",
-            bindings: &[(0,0,"STORAGE_BUFFER"), (0,2,"UNIFORM_BUFFER"), (0,4,"SAMPLED_IMAGE"),
-                        (0,5,"SAMPLER"), (0,7,"SAMPLED_IMAGE")] },
-        Entry { name: "fs_surface_rgb", stage: "Fragment", file: "ct24_surface_rgb.frag",
-            bindings: &[(0,0,"STORAGE_BUFFER"), (0,6,"SAMPLED_IMAGE")] },
-        Entry { name: "vs_solid_screen", stage: "Vertex", file: "solid_screen.vert",
-            bindings: &[(0,0,"STORAGE_BUFFER"), (0,2,"UNIFORM_BUFFER")] },
-        Entry { name: "vs_ct24_fork", stage: "Vertex", file: "solid_fork.vert",
-            bindings: &[(0,0,"STORAGE_BUFFER"), (0,2,"UNIFORM_BUFFER")] },
-        Entry { name: "fs_solid_screen", stage: "Fragment", file: "solid_screen.frag", bindings: &[] },
-        Entry { name: "fs_solid_screen_color", stage: "Fragment", file: "solid_color.frag", bindings: &[] },
-        Entry { name: "fs_ct24_fork", stage: "Fragment", file: "solid_fork.frag",
-            bindings: &[(0,7,"SAMPLED_IMAGE")] },
-        Entry { name: "vs_field_write", stage: "Vertex", file: "field_fullscreen.vert", bindings: &[] },
-        Entry { name: "fs_field_fold", stage: "Fragment", file: "field_fold.frag",
-            bindings: &[(0,9,"STORAGE_IMAGE"), (0,10,"STORAGE_IMAGE"),
-                        (1,0,"STORAGE_BUFFER"), (1,1,"STORAGE_BUFFER")] },
+        shader("fs_field_capture", "field_capture.frag", &[
+            (0, 0, "STORAGE_BUFFER"), (0, 2, "UNIFORM_BUFFER"), (0, 4, "SAMPLED_IMAGE"),
+            (0, 5, "SAMPLER"), (0, 6, "SAMPLED_IMAGE"), (1, 0, "STORAGE_BUFFER"),
+            (1, 1, "STORAGE_BUFFER"), (2, 11, "SAMPLED_IMAGE"),
+        ]),
+        shader("fs_world_feedback_capture", "raster_world_feedback_capture.frag", &[
+            (0, 0, "STORAGE_BUFFER"), (0, 4, "SAMPLED_IMAGE"), (0, 5, "SAMPLER"),
+            (2, 0, "STORAGE_BUFFER"), (2, 1, "STORAGE_BUFFER"),
+        ]),
+        shader("vs_world", "world.vert", WORLD_DIRECT),
+        shader("vs_world_model", "world_model.vert", WORLD_DIRECT),
+        shader("vs_world_unlit_model", "world_unlit_model.vert", WORLD_DIRECT),
+        shader("vs_world_map_model", "world_map_model.vert", WORLD_MAP),
+        shader("vs_world_feedback_capture", "world_feedback_capture.vert", WORLD_MAP),
+        shader("vs_world_field", "world_field.vert", WORLD_DIRECT),
+        shader("vs_world_particle", "world_particle.vert", WORLD_DIRECT),
+        shader("vs_world_indirect", "world_indirect.vert", WORLD_INDIRECT),
+        shader("vs_world_indirect_model", "world_indirect_model.vert", WORLD_INDIRECT),
+        shader("vs_paired_world", "paired_world.vert", &[
+            (0, 2, "UNIFORM_BUFFER"), (0, 9, "UNIFORM_BUFFER"), (0, 10, "STORAGE_BUFFER"),
+        ]),
+        shader("vs_world_indirect_unlit_model", "world_indirect_unlit_model.vert", WORLD_INDIRECT),
+        shader("vs_world_indirect_field", "world_indirect_field.vert", WORLD_INDIRECT),
+        shader("vs_world_indirect_particle", "world_indirect_particle.vert", WORLD_INDIRECT),
+        shader("vs_covered_field", "world_covered_field.vert", WORLD_DIRECT),
+        shader("resolve_world_uv", "world_uv.comp", &[
+            (0, 1, "STORAGE_BUFFER"), (0, 2, "UNIFORM_BUFFER"), (0, 9, "UNIFORM_BUFFER"),
+            (0, 10, "STORAGE_BUFFER"), (0, 11, "STORAGE_BUFFER"), (1, 0, "STORAGE_BUFFER"),
+            (1, 1, "UNIFORM_BUFFER"),
+        ]),
+        shader("generate_world_indirect", "world_indirect.comp", &[
+            (0, 12, "STORAGE_BUFFER"), (1, 3, "STORAGE_BUFFER"), (1, 4, "STORAGE_BUFFER"),
+            (1, 5, "STORAGE_BUFFER"),
+        ]),
+        shader("compact_world_indirect", "world_indirect_compact.comp", &[(0, 12, "STORAGE_BUFFER"), (1, 3, "STORAGE_BUFFER")]),
+        shader("vs", "screen.vert", &[(0, 2, "UNIFORM_BUFFER")]),
+        shader("vs_depth", "screen_depth.vert", &[(0, 2, "UNIFORM_BUFFER")]),
+        shader("vs_field", "screen_field.vert", &[(0, 2, "UNIFORM_BUFFER")]),
+        shader("vs_ct24_sprite", "ct24_sprite.vert", &[(0, 2, "UNIFORM_BUFFER")]),
+        shader("fs_ct24_pair", "ct24_pair.frag", &[
+            (0, 0, "STORAGE_BUFFER"), (0, 2, "UNIFORM_BUFFER"), (0, 4, "SAMPLED_IMAGE"),
+            (0, 7, "SAMPLED_IMAGE"),
+        ]),
+        shader("fs_ct24_sprite", "ct24_sprite.frag", &[
+            (0, 0, "STORAGE_BUFFER"), (0, 2, "UNIFORM_BUFFER"), (0, 4, "SAMPLED_IMAGE"),
+            (0, 5, "SAMPLER"), (0, 7, "SAMPLED_IMAGE"),
+        ]),
+        shader("fs_ct24_depth_sprite", "ct24_depth_sprite.frag", &[
+            (0, 0, "STORAGE_BUFFER"), (0, 2, "UNIFORM_BUFFER"), (0, 4, "SAMPLED_IMAGE"),
+            (0, 5, "SAMPLER"), (0, 7, "SAMPLED_IMAGE"),
+        ]),
+        shader("fs_surface_rgb", "ct24_surface_rgb.frag", &[(0, 0, "STORAGE_BUFFER"), (0, 6, "SAMPLED_IMAGE")]),
+        shader("vs_solid_screen", "solid_screen.vert", &[(0, 0, "STORAGE_BUFFER"), (0, 2, "UNIFORM_BUFFER")]),
+        shader("vs_ct24_fork", "solid_fork.vert", &[(0, 0, "STORAGE_BUFFER"), (0, 2, "UNIFORM_BUFFER")]),
+        shader("fs_solid_screen", "solid_screen.frag", &[]),
+        shader("fs_solid_screen_color", "solid_color.frag", &[]),
+        shader("fs_ct24_fork", "solid_fork.frag", &[(0, 7, "SAMPLED_IMAGE")]),
+        shader("vs_field_write", "field_fullscreen.vert", &[]),
+        shader("fs_field_fold", "field_fold.frag", &[
+            (0, 9, "STORAGE_IMAGE"), (0, 10, "STORAGE_IMAGE"), (1, 0, "STORAGE_BUFFER"),
+            (1, 1, "STORAGE_BUFFER"),
+        ]),
     ]),
     ("Canvas", &[
-        Entry { name: "pc_scene_canvas", stage: "Compute", file: "canvas.comp",
-            bindings: &[(0,2,"UNIFORM_BUFFER"), (0,3,"STORAGE_BUFFER"), (0,6,"STORAGE_BUFFER"),
-                        (1,0,"STORAGE_IMAGE"), (1,2,"STORAGE_BUFFER")] },
-        Entry { name: "pc_scene_canvas_capture", stage: "Compute", file: "canvas_capture.comp",
-            bindings: &[(0,2,"UNIFORM_BUFFER"), (0,3,"STORAGE_BUFFER"), (0,6,"STORAGE_BUFFER"),
-                        (1,2,"STORAGE_BUFFER"),
-                        (2,0,"STORAGE_IMAGE")] },
-        Entry { name: "pc_scene_canvas_replay", stage: "Compute", file: "canvas_replay.comp",
-            bindings: &[(0,7,"STORAGE_IMAGE"), (0,8,"SAMPLED_IMAGE"), (0,10,"UNIFORM_BUFFER")] },
+        shader("pc_scene_canvas", "canvas.comp", &[
+            (0, 2, "UNIFORM_BUFFER"), (0, 3, "STORAGE_BUFFER"), (0, 6, "STORAGE_BUFFER"),
+            (1, 0, "STORAGE_IMAGE"), (1, 2, "STORAGE_BUFFER"),
+        ]),
+        shader("pc_scene_canvas_capture", "canvas_capture.comp", &[
+            (0, 2, "UNIFORM_BUFFER"), (0, 3, "STORAGE_BUFFER"), (0, 6, "STORAGE_BUFFER"),
+            (1, 2, "STORAGE_BUFFER"), (2, 0, "STORAGE_IMAGE"),
+        ]),
+        shader("pc_scene_canvas_replay", "canvas_replay.comp", &[
+            (0, 7, "STORAGE_IMAGE"), (0, 8, "SAMPLED_IMAGE"), (0, 10, "UNIFORM_BUFFER"),
+        ]),
     ]),
 ];
 
@@ -311,11 +380,11 @@ fn check_shader_bindings(words: &[u32], entry: &Entry) -> Vec<(u32,u32,&'static 
         (BTreeMap::new(), BTreeMap::new(), BTreeMap::new(), BTreeMap::new());
     let (mut block, mut buffer_block) = (BTreeSet::new(), BTreeSet::new());
     let mut entry_points = 0;
-    let execution_model = match entry.stage {
+    let execution_model = match entry.stage() {
         "Vertex" => 0,
         "Fragment" => 4,
         "Compute" => 5,
-        _ => panic!("unsupported stage: {}", entry.stage),
+        _ => panic!("unsupported stage: {}", entry.stage()),
     };
     let mut i = 5;
     while i < words.len() {
@@ -375,7 +444,7 @@ fn check_shader_bindings(words: &[u32], entry: &Entry) -> Vec<(u32,u32,&'static 
     // The World vertex profiles share a host layout. Compile-time
     // specialization can erase model-only descriptors. Emit the real
     // optimized interface, but never admit a slot outside that layout.
-    if entry.stage == "Vertex" && (entry.name.starts_with("vs_world") || entry.name == "vs_covered_field") {
+    if entry.stage() == "Vertex" && (entry.name.starts_with("vs_world") || entry.name == "vs_covered_field") {
         assert!(actual.iter().all(|(slot, kind)| expected.get(slot) == Some(kind)),
             "world vertex descriptor outside host ABI: {}: {:?}", entry.file, actual);
         for slot in [(0,0), (0,1)] {
@@ -392,7 +461,7 @@ fn check_shader_bindings(words: &[u32], entry: &Entry) -> Vec<(u32,u32,&'static 
         for slot in required {
             assert!(actual.contains_key(slot), "missing world pose descriptor: {}: {:?}", entry.file, slot);
         }
-    } else if entry.file.starts_with("raster_") && entry.stage == "Fragment" && expected.contains_key(&(0,0)) {
+    } else if entry.file.starts_with("raster_") && entry.stage() == "Fragment" && expected.contains_key(&(0,0)) {
         assert!(actual.iter().all(|(slot,kind)| expected.get(slot)==Some(kind)),
             "raster descriptor outside host ABI: {}: {:?}", entry.file,actual);
         assert!(actual.contains_key(&(0,0)), "missing raster setup descriptor: {}", entry.file);
@@ -430,7 +499,6 @@ fn build_shader_programs(root: &std::path::Path) {
         for entry in entries {
             let (id, actual) = if let Some((id, previous, actual)) = binaries.get(entry.file) {
                 let previous: &&Entry = previous;
-                assert_eq!(previous.stage, entry.stage, "shared stage mismatch: {}", entry.file);
                 assert_eq!(previous.bindings, entry.bindings, "shared descriptor mismatch: {}", entry.file);
                 (*id, Vec::clone(actual))
             } else {
@@ -470,7 +538,7 @@ fn build_shader_programs(root: &std::path::Path) {
             let bindings = actual.iter().map(|(set, binding, kind)|
                 format!("({set},{binding},vk::DescriptorType::{kind})")).collect::<Vec<_>>().join(",");
             writeln!(metadata, "PreparedEntry {{ name: {:?}, file: {:?}, stage: ShaderStage::{}, bindings: &[{}], words: SHADER_{} }},",
-                entry.name, entry.file, entry.stage, bindings, id).unwrap();
+                entry.name, entry.file, entry.stage(), bindings, id).unwrap();
         }
         writeln!(generated, "static PROGRAM_{program}: &[PreparedEntry] = &[{metadata}];").unwrap();
         writeln!(arms, "At1VkShaderProgram_{program} => Some(PROGRAM_{program}),").unwrap();
