@@ -66,10 +66,13 @@ struct Owner {
 };
 inline constinit thread_local Owner *active{};
 
+[[noreturn,gnu::noinline]] inline void wrong_owner() {
+    throw std::logic_error("guest RAM publication or observation crossed its EE owner");
+}
 inline Owner *current() {
-    if(!active && pending.load(std::memory_order_acquire))
-        throw std::logic_error("guest RAM publication or observation crossed its EE owner");
-    return active;
+    auto *owner=active;
+    if(!owner && pending.load(std::memory_order_acquire)) [[unlikely]] wrong_owner();
+    return owner;
 }
 inline Owner &for_publication() {
     if(auto *owner=current())return *owner;
@@ -105,16 +108,20 @@ inline void observe_callbacks(Owner &owner,std::uint32_t at,std::size_t bytes) {
     // publication by a completed capture follows exactly the same order.
     if(through)materialize(owner,through);
 }
+[[gnu::noinline]] inline void resolve(Owner &owner,std::uint32_t at,std::uint32_t end,bool overwrite) {
+    observe_callbacks(owner,at,end-at);
+    if(!owner.projected.intersects(at,end))return;
+    if(overwrite)owner.projected.replace(at,end);
+    else owner.projected.observe(at,end,g_ram);
+    refresh_pending(owner);
+}
 [[gnu::noinline]] inline void access(std::uint32_t at,std::size_t bytes,bool overwrite) {
     if(!bytes || at>=kRamSize)return;
     auto *owner=current();
     if(!owner)return;
-    observe_callbacks(*owner,at,bytes);
     const auto end=at+static_cast<std::uint32_t>(std::min(bytes,std::size_t(kRamSize-at)));
-    if(!owner->projected.intersects(at,end))return;
-    if(overwrite)owner->projected.replace(at,end);
-    else owner->projected.observe(at,end,g_ram);
-    refresh_pending(*owner);
+    if(owner->projected.intersects(at,end) || owner->callback_bounds.intersects(at,bytes))
+        resolve(*owner,at,end,overwrite);
 }
 }
 

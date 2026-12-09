@@ -16,14 +16,24 @@ class ProjectedRam {
     using Map=std::map<std::uint32_t,Slice>;
     Map slices_;
     std::uint32_t begin_=0,end_=0;
+    // A search between two live slices proves the entire gap is CPU-owned.
+    // Repeated accesses there need no tree walk. All topology changes that
+    // can publish new bytes call update_bounds before returning to the EE.
+    mutable std::uint32_t gap_begin_{},gap_end_{};
     void update_bounds() {
+        gap_end_=0;
         begin_=empty()?0:slices_.begin()->first;
         end_=empty()?0:slices_.rbegin()->second.end;
     }
 
     auto first_overlap(std::uint32_t at) const {
         auto it=slices_.lower_bound(at);
-        if(it!=slices_.begin() && std::prev(it)->second.end>at) --it;
+        const auto previous_end=it==slices_.begin() ? 0u : std::prev(it)->second.end;
+        if(previous_end>at)return std::prev(it);
+        if(it!=slices_.end() && at<it->first) {
+            gap_begin_=previous_end;
+            gap_end_=it->first;
+        }
         return it;
     }
     Map::const_iterator split(std::uint32_t at) {
@@ -39,7 +49,7 @@ class ProjectedRam {
 public:
     bool empty() const {return slices_.empty();}
     bool intersects(std::uint32_t at,std::uint32_t end) const {
-        return at<end_ && begin_<end;
+        return at<end_ && begin_<end && !(gap_begin_<=at && end<=gap_end_);
     }
     template<class F>
     void visit(std::uint32_t at,std::uint32_t end,F consume) const {

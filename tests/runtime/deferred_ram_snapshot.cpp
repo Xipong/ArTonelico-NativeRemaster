@@ -54,6 +54,37 @@ static void check_owner_handoff(bool callback) {
     assert(!deferred_ram::pending.load());
 }
 
+static void check_writes_between_captures() {
+    using namespace ps2;
+    constexpr unsigned left=0x30000,middle=left+64,right=left+128;
+    auto word=std::make_shared<Bytes>("RGBA");
+    auto pixel=std::make_shared<Bytes>("P");
+    word->ready=pixel->ready=true;
+    fill_ram(left,0,right-left+1);
+    publish_device_ram(left,4,word);
+    publish_device_ram(right,1,pixel);
+    assert(ld8(middle)==0);
+
+    // Both publishing and moving a projection into a previously CPU-owned
+    // gap must become visible, including to a read beginning in the gap.
+    publish_device_ram(middle,1,pixel);
+    assert(load<std::uint16_t>(g_ram+middle-1)==('P'<<8));
+    assert(ld8(middle)=='P');
+    move_ram(middle,left,4);
+    assert(ram_uncontended_span(middle-1,4).size()==1);
+    assert(ld32(middle)==0x41424752u);
+
+    // A cached gap concerns only device projections. FIFO callbacks in the
+    // same gap still complete in original order on a real guest access.
+    assert(ld8(middle)=='R');
+    bool complete=false;
+    defer_ram_write(middle,1,[&](auto *out){*out='C';complete=true;});
+    assert(ld8(middle+1)=='G' && !complete);
+    assert(ld8(middle)=='C' && complete);
+    ram_observe_all();
+    assert(ld8(left)=='R' && ld8(right)=='P');
+}
+
 int main() {
     using namespace ps2;
     constexpr unsigned base=0x2000;
@@ -255,4 +286,5 @@ int main() {
     assert(std::ranges::equal(std::span(g_ram+base,expected.size()),expected));
     check_owner_handoff(false);
     check_owner_handoff(true);
+    check_writes_between_captures();
 }
