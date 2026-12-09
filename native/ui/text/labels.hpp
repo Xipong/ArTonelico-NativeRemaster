@@ -92,11 +92,12 @@ struct PreparedLabel {
     ui::LabelRole role;
     int phase_x,phase_y,cell16;
     std::array<int,4> speaker_clip{};
+    bool fit_speaker{};
     ui::Canvas local;
     std::uint64_t font_generation{};
-    bool matches(std::u32string_view value,ui::LabelRole r,int x,int y,int cell,std::array<int,4> clip_key) const {
+    bool matches(std::u32string_view value,ui::LabelRole r,int x,int y,int cell,std::array<int,4> clip_key,bool fit) const {
         return role==r && phase_x==x && phase_y==y && cell16==cell && text==value &&
-            speaker_clip==clip_key && font_generation==label_renderer.generation();
+            speaker_clip==clip_key && fit_speaker==fit && font_generation==label_renderer.generation();
     }
 };
 extern thread_local std::list<PreparedLabel> prepared_labels;
@@ -106,7 +107,7 @@ void parse_label_edits(std::string_view input);
 void load_label_edits();
 const ui::Canvas *prepare_label(std::u32string_view text,ui::LabelRole role,int x,int y,
                                 coordinates::Rect clip,std::uint32_t color,unsigned opacity,
-                                ui::Canvas &scratch,int cell=0,bool *speaker_width_exceeded=nullptr,bool speaker_extended=false);
+                                ui::Canvas &scratch,int cell=0,bool *speaker_width_exceeded=nullptr,bool speaker_extended=false,bool fit_speaker=false);
 bool bundled_label_glyph(char32_t ch,ui::LabelGlyph &out);
 #ifdef _WIN32
 bool selected_dialogue_glyph(char32_t ch,ui::LabelGlyph &out);

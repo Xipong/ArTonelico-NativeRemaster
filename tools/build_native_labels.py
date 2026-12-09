@@ -62,6 +62,7 @@ NATIVE_CAPTION_SHEETS = frozenset({
     'res/TIM/wm_window/WM_PLACE2_2.tm2.lzr',
     'res/TIM/title/AT_TITLE_MOJI1.tim.lzr',
     'res/TIM/title/AT_TITLE_MOJI2.tim.lzr',
+    *(f'res/TIM/chara_name/AT_NAME{i:02}.tim.lzr' for i in range(1,10)),
 })
 # The 80 retail texture registries rooted at 56E148 omit both members.
 # 19ECFC can load a texture by FP index, but none of its 770 field records

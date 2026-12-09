@@ -284,7 +284,6 @@ bool configure(const std::filesystem::path &package,const at1_text::ColdTextElf 
             state.rows.push_back(std::move(row));
         };
         state.mode=mode;
-        if(mode==at1_text::Mode::present && !font.proportional)return true;
         for(unsigned i=0;i<std::size(names);++i) {
             Name row;row.id=names[i][0];row.source=names[i][1];row.fill=fills[i];
             const auto admitted=at1_ui_text::cold_name_row(row.source);
@@ -470,18 +469,8 @@ int draw_high(Cpu &c) {
     require(at1_ui_text::label_font_ready(),"native speaker font is unavailable");
     const auto rgb=name_rgb(*row);
     ui::Canvas scratch;
-    bool width_exceeded=false;
     const auto *canvas=at1_ui_text::prepare_speaker_name(row->id,row->text,int(x),int(y),rgb,opacity,scratch,
-        &width_exceeded,selection.extend_left,selection.extend_right,selection.dock);
-    if(width_exceeded) {
-        // This name still belongs to the source atlas. The fixed-size native
-        // label is admitted only when the exact glyphs fit the authored box.
-        if(!row->reported) {
-            row->reported=true;
-            std::fprintf(stderr,"[at1-name] speaker id=%u requires wider slot at 24px\n",row->id);
-        }
-        return 0;
-    }
+        nullptr,selection.extend_left,selection.extend_right,selection.dock,at1_ui_text::SpeakerFit::fit_width);
     require(canvas,"owned native speaker layout refused");
     const auto submit=ui::submitter.load();
     require(bool(submit),"owned native speaker renderer is unavailable");
