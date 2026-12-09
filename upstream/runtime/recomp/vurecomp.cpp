@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
+#include <exception>
 #include <filesystem>
 #include <fstream>
 #include <string>
@@ -72,8 +73,13 @@ int main(int argc, char **argv) {
         return true;
     };
     if (!load(ps2::os::path(argv[1]))) return 1;
-    const ps2::vurecomp::Result result = ps2::vurecomp::generate_files(std::move(inputs), out_dir);
-    std::printf("%zu VU0 programs%s\n", result.programs, result.skipped ? ", the rest left to the interpreter" : "");
+    try {
+        const auto result = ps2::vurecomp::generate_files(std::move(inputs), out_dir);
+        std::printf("%zu VU0 programs%s\n", result.programs, result.skipped ? ", the rest left to the interpreter" : "");
+    } catch (const std::exception &error) {
+        std::fprintf(stderr, "vurecomp: %s\n", error.what());
+        return 1;
+    }
     return 0;
 }
 

@@ -1,4 +1,5 @@
 #include "codegen.hpp"
+#include "generated_output.hpp"
 
 #include "ps2/os.hpp"
 #include "ps2/vu_decode.hpp"
@@ -8,7 +9,6 @@
 #include <cstdlib>
 #include <filesystem>
 #include <format>
-#include <fstream>
 #include <iterator>
 #include <map>
 #include <regex>
@@ -66,15 +66,6 @@ private:
     std::uint32_t origin_{};
     std::uint32_t count_{};
 };
-
-void write_if_changed(const fs::path &path, const std::string &text) {
-    std::ifstream in(path, std::ios::binary);
-    if (in) {
-        std::string old((std::istreambuf_iterator<char>(in)), {});
-        if (old == text) return;
-    }
-    std::ofstream(path, std::ios::binary) << text;
-}
 
 struct UnitRow {
     std::uint32_t base;
@@ -255,7 +246,7 @@ private:
         }
         if (falls) exit_to(end);
         out_ << "}\n\n}\n";
-        write_if_changed(ps2::os::path(options_.output) / std::format("{}.cpp", unit_name(u)), out_.str());
+        write_generated(ps2::os::path(options_.output) / std::format("{}.cpp", unit_name(u)), out_.str());
     }
 
     // Branches skip separately addressable delay slots. Each added label
@@ -979,8 +970,8 @@ void generate(const std::vector<Translation> &translations, const CodegenOptions
     table << "}\n\nvoid register_generated_code() { ps2::register_units(gen::kUnits, " << main_units << "u);";
     if (module_count) table << " ps2::register_modules(gen::kModules, " << module_count << "u);";
     table << " }\n";
-    write_if_changed(ps2::os::path(options.output) / "units.hpp", header.str());
-    write_if_changed(ps2::os::path(options.output) / "table.cpp", table.str());
+    write_generated(ps2::os::path(options.output) / "units.hpp", header.str());
+    write_generated(ps2::os::path(options.output) / "table.cpp", table.str());
     // Units of an earlier translation that this one no longer has (a module
     // regrouped under a new name, a smaller image) would still be built.
     std::set<std::string> kept;
