@@ -4,7 +4,7 @@ from __future__ import annotations
 import hashlib
 import re
 
-from resource_profile import load_profile, validate_elf
+from aot_stage import retail_image
 
 FIRST,LAST=0x2f2944,0x2f3844
 AOT_SHA256='becaeba3b3893fb1c229394fe3de34e4605194364d317e9cf166ce9db7173991'
@@ -20,7 +20,7 @@ def block(text):
 
 def instrument_unit(name,text,elf):
     if name!='unit_007C.cpp':return text
-    image=validate_elf(elf,load_profile())
+    image=retail_image(elf)
     old=block(text)
     if (hashlib.sha256(image.read(FIRST,LAST-FIRST)).hexdigest()!=ELF_SHA256 or
             hashlib.sha256(old.encode('ascii')).hexdigest()!=AOT_SHA256):

@@ -2,17 +2,16 @@
 
 This final-stage module uses named native source owners. No register index,
 packet envelope, output cursor or capacity-flush branch survives translation.
-Uncalled generic SDK authors are removed after the complete ELF caller census.
+The whole-image identity binds the retired generic SDK authors.
 """
 from __future__ import annotations
 
-from aot_stage import retail_code_references, verify_retail_callers, source_block as block
+from aot_stage import require_retail_elf as validate_elf
+from aot_stage import source_block as block
 import hashlib
 import re
-import struct
 
 OWNER = 'unit_0003.cpp'
-ELF_SHA256 = '2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15'
 # start, end, native owner (None = retired author), complete AOT SHA256.
 SPANS = (
     (0x10de48, 0x10ded4, None, 'dfe5d8eb8e990a79a242242186dc114bc0aff84b754ac61c5e3cc37fd6cb0edd'),
@@ -37,31 +36,6 @@ SPANS = (
 DATA = ((0x94b1e0, 0x94b2e0),)
 # The image/glyph/movie owners already removed five cache invalidations; the
 # source backdrop stage removes the last three. No callable no-op survives.
-RETIRED_BARRIER_CALLERS = (0x10cd30, 0x10cea8, 0x1319a8, 0x131a30,
-                           0x1346f4, 0x134754, 0x134854, 0x14d51c)
-
-
-def validate_elf(elf):
-    if len(elf) != 9974324 or hashlib.sha256(elf).hexdigest() != ELF_SHA256:
-        raise ValueError('native screen material requires the pinned retail ELF')
-    # No J/JAL or literal source pointer reaches an obsolete generic author.
-    # Both instruction and data sections participate; aliases cannot retain
-    # another SDK route. The runtime has no interpreter fallback at its labels.
-    dead = {first for first, _, owner, _ in SPANS if owner is None and first != 0x10de48}
-    verify_retail_callers(elf, dict.fromkeys(dead, ()))
-    callers = []
-    code = memoryview(elf)[0x1000:0x1000 + 0x2df560]
-    for pc, value, direct in retail_code_references(code, 0x100000):
-        if 0x10de48 <= value & 0x1fffffff < 0x10ded4:
-            if not direct or value != 0x10de48:
-                raise ValueError(f'retired texture barrier has an unexpected caller at {pc:#x}')
-            callers.append(pc)
-    if tuple(callers) != RETIRED_BARRIER_CALLERS:
-        raise ValueError('retired texture barrier source caller set changed')
-    for first, last in ((0x3e6d30, 0x8fbc68), (0x8fc100, 0xa76a30), (0xa76b80, 0xa7a6b8)):
-        for (word,) in struct.iter_unpack('<I', elf[first-0xff000:last-0xff000]):
-            if 0x10de48 <= word & 0x1fffffff < 0x10ded4:
-                raise ValueError('retired texture barrier acquired a data pointer')
 
 
 def validate(text, elf):

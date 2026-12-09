@@ -9,7 +9,7 @@ from hashlib import sha256
 
 from instrument_effect_asset_units import body
 from instrument_text_units import HYMMNOS_SPLIT
-from resource_profile import load_profile, validate_elf
+from aot_stage import retail_image
 
 SOURCES = {
     'unit_0003.cpp': ((0x10f6a4, 0x10f7e0,
@@ -51,7 +51,7 @@ def retired(old, keep):
 
 
 def authenticate(name,text,elf):
-    image=validate_elf(elf,load_profile())
+    image=retail_image(elf)
     if name=='unit_0006.cpp':
         for lo,hi,pin in (
             (0x3d25e8,0x3d2680,'c5d678c35326a0b2a0787aab9c92197f04bff0018b7074a1d46c998f950d8aba'),

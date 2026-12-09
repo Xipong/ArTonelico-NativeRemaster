@@ -7,10 +7,10 @@ by at1_display_source. No input folder or retail data is modified.
 """
 from __future__ import annotations
 
-from aot_stage import RETAIL_ADDRESS_ALIASES, retail_word_sites, sha, source_block as block
+from aot_stage import require_retail_elf as validate_elf
+from aot_stage import sha, source_block as block
 import re
 
-ELF_SHA256 = '2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15'
 OWNER = 'unit_008F.cpp'
 TEXTURE_OWNER = 'unit_0003.cpp'
 SPANS = (
@@ -35,26 +35,6 @@ SPANS = (
 )
 PUBLISHER = (0x33ef60, 0x33efc0,
              '8daacb60ab19744a54bf4e3f60989374667d9796fb02f7354b58fba9896eef2d')
-CALLERS = (0x1067cc, 0x1067d8, 0x1068b4)
-
-
-def validate_elf(data):
-    if len(data) != 9974324 or sha(data) != ELF_SHA256:
-        raise ValueError('native display requires the pinned retail ELF')
-    for _, first, last, _, expected in SPANS:
-        if sha(data[first-0xff000:last-0xff000]) != expected:
-            raise ValueError('native display original instruction span changed')
-    # The publisher has exactly these original JALs and no literal function
-    # pointers, including cached/uncached aliases. Entry still rejects an
-    # unknown computed caller rather than retaining a hidden legacy route.
-    target = 0x33ef60
-    jump = 0x0c000000 | (target >> 2)
-    pointers = {target | alias for alias in RETAIL_ADDRESS_ALIASES}
-    sites = retail_word_sites(data, pointers | {jump})
-    if tuple(pc for pc in sites[jump] if pc >= 0x100000) != CALLERS:
-        raise ValueError('native display publisher caller census changed')
-    if any(sites[pointer] for pointer in pointers):
-        raise ValueError('native display publisher has an indirect pointer owner')
 
 
 def validate(files, data):

@@ -8,7 +8,7 @@ import re
 
 from instrument_effect_asset_units import body
 from instrument_screen_font_units import exact, retired
-from resource_profile import load_profile, validate_elf
+from aot_stage import retail_image
 
 UNITS={'unit_0003.cpp','unit_0004.cpp','unit_0009.cpp','unit_000A.cpp','unit_000B.cpp'}
 SOURCES={
@@ -67,7 +67,7 @@ def original(name,block):
 
 
 def authenticate(name,text,elf):
-    image=validate_elf(elf,load_profile())
+    image=retail_image(elf)
     for lo,hi,elf_pin,aot_pin in SOURCES[name]:
         if sha256(image.read(lo,hi-lo)).hexdigest()!=elf_pin:
             raise ValueError(f'native primitive complete ELF drift: {lo:#x}')

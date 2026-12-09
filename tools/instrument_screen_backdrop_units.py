@@ -4,7 +4,8 @@ CPU backing allocation, loading, selection, alpha and geometry remain authored.
 Image policy and RGB compaction replace the retired residency/transport leaves.
 """
 from __future__ import annotations
-from aot_stage import (ELF_SHA256, ELF_SIZE, replace_once as exact, retired_labels, verify_retail_callers,
+from aot_stage import require_retail_elf as validate_elf
+from aot_stage import (replace_once as exact, retired_labels,
                        )
 from hashlib import sha256
 
@@ -27,11 +28,6 @@ PINS = {
         (0x111880,0x111900,'8e1181417540b9eb2f7a015f6b1440a83eef5c2bc418a7d26853bd9d37484b5e'),
     ),
 }
-CALLERS={
-    0x133b5c:(0x133c38,), 0x133bbc:(0x133c74,), 0x133e94:(0x133ba4,0x134ce4),
-    0x13520c:(0x134324,), 0x13531c:(0x134330,),
-    0x1353a4:(0x134350,), 0x135434:(0x134368,),
-}
 NS='ps2::at1_backdrop_source'
 
 
@@ -51,12 +47,6 @@ def retired(old,keep=()):
 def replace(text,first,last,new,keep=()):
     old=block(text,first,last)
     return exact(text,old,new+retired(old,keep))
-
-
-def validate_elf(elf):
-    if len(elf)!=ELF_SIZE or sha256(elf).hexdigest()!=ELF_SHA256:
-        raise ValueError('native backdrop requires the pinned retail ELF')
-    verify_retail_callers(elf, CALLERS)
 
 
 def instrument_unit(name,text,elf):

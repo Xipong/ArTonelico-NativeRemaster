@@ -1,6 +1,7 @@
 """Read the flat, authenticated EE translation and publish one complete AOT stage."""
 import argparse
 from collections import deque
+from functools import lru_cache
 import hashlib
 import importlib.util
 import json
@@ -19,6 +20,28 @@ ELF_SHA256 = '2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15'
 ELF_SIZE = 9974324
 ELF_VMA_BIAS = 0xff000
 ELF_PT_LOAD = (1, 0x1000, 0x100000, 0x100000, 9938616, 12745834, 7, 4096)
+
+
+def require_retail_elf(data):
+    """Admit the exact immutable retail image used by all native transforms.
+
+    Call targets and source tables are fixed by this whole-image identity.
+    Generated C++ remains independently checked by each transform. Normalize
+    mutable inputs before caching so later edits cannot reuse an old admission.
+    """
+    return _retail_elf(bytes(data))
+
+
+@lru_cache(maxsize=1)
+def _retail_elf(data):
+    if len(data) != ELF_SIZE or sha(data) != ELF_SHA256:
+        raise ValueError('unsupported actual ELF SHA-256/size')
+    return data
+
+
+def retail_image(data):
+    from game_source_bindings import ElfImage
+    return ElfImage(require_retail_elf(data))
 
 
 def retail_elf_binding(data, words, *, invalid='unsupported actual ELF SHA-256/size',
@@ -296,41 +319,3 @@ def verify_retired_range(image, first, last, allowed):
     for (word,) in struct.iter_unpack('<I', memoryview(image)[0x2E7D30:0x97B6B8]):
         if first <= word & 0x1FFFFFFF < last:
             raise ValueError(f'retail data contains a pointer into retired range at {first:#x}')
-
-
-def retail_code_references(code, base):
-    """Yield (PC, address, direct jump) for branch targets and register-built pointers."""
-    constants = {}
-    for index, (word,) in enumerate(struct.iter_unpack('<I', code)):
-        pc = base + index * 4
-        op, rs, rt, low = word >> 26, (word >> 21) & 31, (word >> 16) & 31, word & 65535
-        if op in (2, 3):
-            yield pc, (word & 0x3FFFFFF) * 4, True
-        if op == 15:
-            constants[rt] = low << 16
-        elif op in (9, 25, 13) and rs in constants:
-            high = constants[rs]
-            value = (high | low) if op == 13 else (high + (low if low < 32768 else low - 65536)) & 0xFFFFFFFF
-            constants[rt] = value
-            yield pc, value, False
-        elif op not in (2, 3, 4, 5, 6, 7, 40, 41, 43, 44, 45, 46, 47, 55, 63):
-            constants.pop((word >> 11) & 31 if op == 0 else rt, None)
-        if op in (2, 3, 4, 5, 6, 7) or (op == 0 and word & 63 in (8, 9)):
-            constants.clear()
-
-
-def allocated_references(image):
-    """Yield code references and literal words from file-backed SHF_ALLOC sections."""
-    headers, = struct.unpack_from('<I', image, 32)
-    stride, count = struct.unpack_from('<HH', image, 46)
-    for index in range(count):
-        _, kind, flags, base, offset, size, *_ = struct.unpack_from('<10I', image, headers + index * stride)
-        if not flags & 2 or kind == 8:
-            continue
-        data = memoryview(image)[offset:offset + (size & ~3)]
-        if flags & 4:
-            for pc, value, _ in retail_code_references(data, base):
-                yield pc, value, False
-        else:
-            for at, (word,) in enumerate(struct.iter_unpack('<I', data)):
-                yield base + at * 4, word, True

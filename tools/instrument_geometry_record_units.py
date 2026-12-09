@@ -2,18 +2,17 @@
 
 12ED1C retains all source projection, clipping and ordering. These leaves own
 the finished geometry; neither a packet cursor nor generic register execution
-is involved. The unused older projector is retired with a full ELF census.
+is involved. The retired projector belongs to the pinned retail image.
 """
 from __future__ import annotations
 
-from aot_stage import allocated_references, retired_labels
-from functools import lru_cache
+from aot_stage import require_retail_elf as validate_elf
+from aot_stage import retired_labels
 
 from aot_stage import source_block as block
 import hashlib
 import re
 
-ELF_SHA256='2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15'
 SPANS={
     'unit_000D.cpp':(
         (0x135d78,0x135db0,'25b71988e18aee33a7c2aad57e015def9477dc746a6add55a22f0701a21a9b5a'),
@@ -28,35 +27,6 @@ SPANS={
         (0x154d84,0x154e90,'ba57a8e3e9f7bdc85d9f5f12f8666e5112db0e71b93cbc07df49c73c4297d434'),
     ),
 }
-# These integers are file sizes (the first three) and embedded bitmap pixels,
-# not pointers. The source file tables identify M000_010.sfd/main_fade_va.bin;
-# every value/location is pinned by the complete retail image above.
-DATA_INTEGERS={
-    (0x3e6e74,0x137800),(0x409978,0x13753d),(0x409cc0,0x13753d),
-    (0x65eca0,0x137100),(0x674484,0x136dff),(0x674e10,0x137100),
-    (0x68b6bc,0x136ffd),(0x693770,0x137310),(0x6a6998,0x137bef),
-    (0x6a734c,0x137cff),(0x6b79b0,0x137310),(0x6bb9e0,0x137555),
-    (0x6c1aac,0x137511),(0x6d3524,0x13716f),(0x6df464,0x137100),
-    (0x6e0718,0x136bff),
-}
-
-
-def validate_elf(elf):
-    _validate_image(bytes(elf))
-
-
-@lru_cache(maxsize=1)
-def _validate_image(elf):
-    if len(elf)!=9974324 or hashlib.sha256(elf).hexdigest()!=ELF_SHA256:
-        raise ValueError('geometry records require the pinned retail ELF')
-    first,last=0x136aa0,0x137eec
-    for pc, value, is_data in allocated_references(elf):
-        if first <= value & 0x1fffffff < last and not first <= pc < last:
-            if not (is_data and (pc, value) in DATA_INTEGERS):
-                raise ValueError(f'retired source projector acquired a caller at {pc:#x}')
-
-
-
 def retired(old,keep=()):
     return retired_labels(old, keep, "ps2::geometry_record_source::retired_continuation();", always=True)
 

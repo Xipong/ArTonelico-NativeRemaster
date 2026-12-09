@@ -6,16 +6,13 @@ siblings after a whole-ELF direct-call and literal-pointer census.
 """
 from __future__ import annotations
 
-from aot_stage import allocated_references
-from functools import lru_cache
+from aot_stage import require_retail_elf as validate_elf
 import hashlib
 import re
 
-ELF_SHA256 = '2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15'
 # The complete data census has three integer collisions inside packed artwork,
 # with no entry-point pointers. Pin their positions as well as the entire ELF;
 # they are never interpreted as addresses or consulted by the runtime.
-ART_INTEGER_COLLISIONS={(0x64c730,0x157100),(0x69126c,0x15599c),(0x6c1404,0x1558f8)}
 SPANS = {
     'unit_0015.cpp': (
         (0x155634,0x15573c,'line','90c0d1d32714169f855dcb9fd9d17885950af1d399b11ceb6f9b28482094fcc3'),
@@ -55,29 +52,6 @@ def block(text, first, last):
         end=text.index(finish)
     if begin>=end:raise ValueError('projected author boundaries reversed')
     return text[begin:end]
-
-
-def validate_elf(elf):
-    _validate_image(bytes(elf))
-
-
-@lru_cache(maxsize=1)
-def _validate_image(elf):
-    if len(elf)!=9974324 or hashlib.sha256(elf).hexdigest()!=ELF_SHA256:
-        raise ValueError('projected source requires the authenticated retail ELF')
-    dead=[(a,b) for spans in SPANS.values() for a,b,owner,_ in spans if owner is None]
-    addresses={target for first,last in dead for target in range(first,last,4)}
-    pointers={target|alias for target in addresses for alias in (0,0x20000000,0x30000000,0x80000000,0xa0000000)}
-    # No outside J/JAL or literal source pointer enters any byte of a dead
-    # author, including internal labels. Self loops disappear with the body.
-    # Interpret executable words as MIPS instructions, never as pointers:
-    # a shift instruction can have the same integer value as a code address.
-    # Literal pointers are checked in every allocated file-backed data section.
-    for pc, value, is_data in allocated_references(elf):
-        if value in pointers and not (is_data and (pc, value) in ART_INTEGER_COLLISIONS):
-            if not any(first <= pc < last for first, last in dead):
-                raise ValueError(f'retired projected source has an outside caller at {pc:#x}')
-
 
 
 def retired(old):

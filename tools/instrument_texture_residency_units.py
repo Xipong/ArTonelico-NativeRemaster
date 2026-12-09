@@ -7,8 +7,8 @@ whether the required image/palette has actually been published.
 """
 from __future__ import annotations
 
-from aot_stage import ELF_SHA256, ELF_SIZE, replace_once, verify_retired_range
-from functools import lru_cache
+from aot_stage import require_retail_elf as authenticate
+from aot_stage import replace_once
 from hashlib import sha256
 import re
 
@@ -36,21 +36,6 @@ SITES = {
 }
 FIRST,LAST=0x10d804,0x10dd30
 FAMILY_PIN='b92345808ad0b6c8fc58eab3316c0d7868f0be84140aa28cf1ed4739a75f9b42'
-CALLERS={
-    0x10d804:(0x1067f8,0x1068fc),
-    0x10d840:(0x10d9d0,),
-    0x10d908:(0x10d96c,0x10dab4,0x10dafc),
-    0x10d954:tuple(sorted(pc for sites in SITES.values() for pc in sites)),
-    0x10d980:(0x10a67c,0x10cc78,0x133b8c,0x15097c,0x179af8,0x179f8c,0x17a504,0x17aa20,0x17acc0,0x182d74),
-    0x10db38:(0x10a594,0x10cde4),
-}
-
-
-@lru_cache(maxsize=1)
-def authenticate(elf):
-    if len(elf)!=ELF_SIZE or sha256(elf).hexdigest()!=ELF_SHA256:
-        raise ValueError('texture source retirement requires the pinned retail ELF')
-    verify_retired_range(elf, FIRST, LAST, CALLERS)
 
 
 def remove_touch(text,pc):

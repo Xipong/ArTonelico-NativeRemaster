@@ -2,7 +2,7 @@
 from hashlib import sha256
 from instrument_effect_asset_units import body
 from instrument_screen_font_units import exact,retired
-from resource_profile import load_profile,validate_elf
+from aot_stage import retail_image
 
 SOURCES=(
     (0x1119f0,0x111b00,'49a84b28437dd929d6413ad70261e7a1ed80f264c2a7030ec295100dc5f2c835',
@@ -16,7 +16,7 @@ SOURCES=(
 
 def instrument_unit(name,text,elf):
     if name!='unit_0004.cpp':return text
-    image=validate_elf(elf,load_profile())
+    image=retail_image(elf)
     for lo,hi,elf_pin,aot_pin,strip in SOURCES:
         old=body(text,lo,hi)
         if sha256(image.read(lo,hi-lo)).hexdigest()!=elf_pin or sha256(old.encode('ascii')).hexdigest()!=aot_pin:

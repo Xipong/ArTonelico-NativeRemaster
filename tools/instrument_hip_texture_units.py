@@ -6,10 +6,10 @@ retirement belong to at1_hip_textures. No graphics packet is synthesized there.
 """
 from __future__ import annotations
 
-from aot_stage import retail_word_sites, sha, source_block as block
+from aot_stage import require_retail_elf as validate_elf
+from aot_stage import sha, source_block as block
 import re
 
-ELF_SHA256 = '2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15'
 SPANS = (
     ('unit_0013.cpp', 0x14f1b0, 0x14f1f0,
      '3bafbe2e5c1dce50d312a59665e9e491406b0232373383ca61b4b46423c886e0',
@@ -36,39 +36,7 @@ SPANS = (
      '908a2d9ed464a4dc8a7c182314beaf306cd9b804137394d364244c7854944be1',
      '49fe07714778d701e35fbf1e12602ba7ed9fc8f4e1b15524f9fb5021a77ce95a'),
 )
-DATA = (
-    (0x592cd0, 0x592cf0, 'b3b6c5bec739eecd113067bea40db1b2d1485e7eefe9865de98f339a3d0cd063'),
-    (0xa62f40, 0xa62f50, 'b134792908b0c7882cca1d9ed13549006d0acda1042c462e4a0ce464d57afab7'),
-    (0xa63030, 0xa63050, '1b23c20aec3d054e860940cd0dab39544870ca0252d428e4e285a44199a0e137'),
-    (0xa634b0, 0xa634d4, 'df4d59044b823397ca46f5765e752f2a076cd24294446d2b357b2c983d353714'),
-    (0xa636b0, 0xa638ac, '9a055ab7231d8d13a8e8e86a6f77bd9fd22cd7261f39dcf886c7389b24910666'),
-)
-CALLERS = {
-    0x3364d0: (0x336e94,), 0x336c30: (0x336ea8,), 0x336f88: (0x336e58,),
-    0x33a1e8: (0x33a654, 0x33a824, 0x33aca4, 0x33ad00),
-    0x33a4b0: (0x33af80,), 0x33aa98: (0x33af94,), 0x33ae38: (0x33b0d0,),
-    0x33b360: (), 0x336d70: (), 0x33afe8: (),
-}
 OWNERS = tuple(sorted({row[0] for row in SPANS}))
-
-
-def validate_elf(data):
-    if len(data) != 9974324 or sha(data) != ELF_SHA256:
-        raise ValueError('native HiP textures require the pinned retail ELF')
-    for _, first, last, _, expected in SPANS:
-        if sha(data[first-0xff000:last-0xff000]) != expected:
-            raise ValueError('HiP texture instruction proof changed')
-    for first, last, expected in DATA:
-        if sha(data[first-0xff000:last-0xff000]) != expected:
-            raise ValueError('HiP texture static source table changed')
-    jumps = {0x0c000000 | (pc >> 2) for pc in CALLERS}
-    sites = retail_word_sites(data, jumps | CALLERS.keys(), offset=0x1000)
-    registered = {0x336d70: [0x592cd8], 0x33afe8: [0x592ce8]}
-    for entry, expected in CALLERS.items():
-        if tuple(sites[0x0c000000 | (entry >> 2)]) != expected:
-            raise ValueError('HiP texture source caller census changed')
-        if sites[entry] != registered.get(entry, []):
-            raise ValueError('HiP texture source indirect owner changed')
 
 
 def validate(files, data):

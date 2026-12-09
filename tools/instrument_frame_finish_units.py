@@ -1,11 +1,10 @@
 """Bind native game cadence to the original frame, scanline and wait owners."""
 
-from aot_stage import verify_retail_callers, source_block as part
-from functools import lru_cache
+from aot_stage import require_retail_elf as authenticate
+from aot_stage import source_block as part
 from hashlib import sha256
 import re
 
-from resource_profile import load_profile, validate_elf
 
 SPANS = {
     'unit_0001.cpp': (
@@ -33,22 +32,6 @@ SPANS = {
         (0x343570, 0x3436a8, '40200c5a32aaf27927c8d5fcb9dba84d56c4d74fc351fe92c80bb9256ce8103f', 'retired', ()),
     ),
 }
-
-# The only calls to these inner waits and SetVSyncFlag are replaced as a group.
-CALLERS = {
-    0x106a0c: (0x106b58,),
-    0x33dc68: (0x101858, 0x1018c8, 0x106770, 0x106c90, 0x10d440, 0x10d4c8, 0x1cd060, 0x1cd0b0),
-    0x343450: (0x343610,),
-    0x343570: (0x33dc8c,),
-    0x343600: (0x33dcc8,),
-}
-
-
-@lru_cache(maxsize=1)
-def authenticate(elf):
-    validate_elf(elf, load_profile())
-    verify_retail_callers(elf, CALLERS)
-
 
 
 def instrument_unit(name, text, elf):

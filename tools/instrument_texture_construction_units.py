@@ -6,12 +6,11 @@ video-memory allocation, address or SDK envelope in a source descriptor.
 """
 from __future__ import annotations
 
+from aot_stage import require_retail_elf as validate_elf
 from aot_stage import source_block as block
 import hashlib
 import re
-import struct
 
-ELF_SHA256 = '2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15'
 SPANS = {
     'unit_0002.cpp': (
         (0x109a8c, 0x109c24, '93b33e155e687b1850635ee8d04edeb7db2ed9889719fc059df15c298d5b1054'),
@@ -28,25 +27,6 @@ SPANS = {
 }
 # All other original callers belong to preceding preload, normalization and
 # glyph migrations. There is no independent renderer entry behind TEXFLUSH.
-FLUSH_CALLERS = (0x109bd0, 0x109e4c, 0x10a1e8, 0x10a610, 0x10a6d8,
-                 0x10a778, 0x1317a8, 0x13194c)
-
-
-def validate_elf(elf):
-    if len(elf) != 9974324 or hashlib.sha256(elf).hexdigest() != ELF_SHA256:
-        raise ValueError('native texture construction requires the pinned retail ELF')
-    calls = []
-    for offset, (word,) in enumerate(struct.iter_unpack('<I', elf[0x1000:0x1000+0x2df560])):
-        if word >> 26 in (2, 3) and (word & 0x3ffffff)*4 == 0x10ca18:
-            calls.append(0x100000+offset*4)
-    if tuple(calls) != FLUSH_CALLERS:
-        raise ValueError('source texture flush acquired another direct caller')
-    # Actual source pointers live in allocated data; instruction integers are
-    # not function pointers. The source loader never materializes this address.
-    for first, last in ((0x3e6d30, 0x8fbc68), (0x8fc100, 0xa76a30), (0xa76b80, 0xa7a6b8)):
-        for (word,) in struct.iter_unpack('<I', elf[first-0xff000:last-0xff000]):
-            if word & 0x1fffffff == 0x10ca18:
-                raise ValueError('source texture flush acquired an indirect caller')
 
 
 def cut(text, first, last, replacement):

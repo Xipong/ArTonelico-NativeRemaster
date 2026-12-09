@@ -19,10 +19,10 @@ Their remaining page-count calls are internal to that closed component.
 The live CSR/Vblank callback machinery and general CPU DMA are outside it.
 """
 from aot_stage import source_block as part
+from aot_stage import require_retail_elf
 from hashlib import sha256
 import re
 
-ELF_SHA256='2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15'
 SPANS={
  'unit_0004.cpp':(
     (0x1102f4,0x1104e8,'ca2cd723490d570739e12e0df3bcd038f45498190861c136d1467c1dd97520b2'),
@@ -80,7 +80,7 @@ THREAD_PIN='a230435323dc7af83ea62af72cbe5233d80ba24d61aed1a466bdf3795882ba06'
 
 def instrument_unit(name,text,elf):
     if name not in SPANS and name!='unit_00A7.cpp':return text
-    if sha256(elf).hexdigest()!=ELF_SHA256:raise ValueError('retired graphics source ELF changed')
+    require_retail_elf(elf)
     for first,last,pin in SPANS.get(name,()):
         old=part(text,first,last)
         if sha256(old.encode()).hexdigest()!=pin:raise ValueError(f'retired graphics AOT changed: {first:#x}')

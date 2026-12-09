@@ -1,6 +1,6 @@
 // No game data: pointers and sizes a game (or a damaged module) passes to the IOP's libraries and to the SIF must never write or
 // read past the IOP's 2 MiB or the EE's 32 MiB, nor ask the host for gigabytes. Each bad call is cut or refused (with a log line);
-// each matching good call must still do exactly what it did before. Covers sysclib (memcpy, memset, bcmp, bzero, strcpy, strcat),
+// each matching good call must still do exactly what it did before. Covers sysclib (memcpy, memset, memcmp, bzero, strcpy, strcat),
 // ioman read, sifman sceSifSetDma, sifcmd sceSifSendCmd / sceSifGetOtherData, cdvdman sceCdRead, the
 // EE's sceSifSetDma, the loadfile server (a module handed over from memory whose headers lie past the end), the fileio read and
 // the cdvdfsv read to EE memory. The memories' padding bytes are filled with a pattern that must survive.
@@ -33,7 +33,7 @@ void check(bool ok, const char *message) {
 // ---- a synthetic IOP module whose import tables link to the HLE libraries, as a game's own modules do ----
 
 const iop_fixture::Imports kLibraries[]{
-    {0x000, "sysclib", {12, 14, 15, 17, 20, 23}},
+    {0x000, "sysclib", {11, 12, 14, 17, 20, 23}},
     {0x100, "ioman", {6}},
     {0x200, "sifman", {7}},
     {0x300, "sifcmd", {12, 23}},
@@ -104,7 +104,7 @@ int main() {
     for (std::uint32_t i = 0; i < 256; ++i) iop::g_ram[0x4000 + i] = static_cast<std::uint8_t>(i);
     call("sysclib", 12, {0x3000, 0x4000, 256});
     check(std::memcmp(iop::g_ram + 0x3000, iop::g_ram + 0x4000, 256) == 0, "memcpy copies");
-    check(call("sysclib", 15, {0x3000, 0x4000, 256}) == 0, "bcmp of equal blocks is 0");
+    check(call("sysclib", 11, {0x3000, 0x4000, 256}) == 0, "memcmp of equal blocks is 0");
     call("sysclib", 14, {0x3000, 0x77, 16});
     check(iop::g_ram[0x3000] == 0x77 && iop::g_ram[0x300F] == 0x77 && iop::g_ram[0x3010] == 0x10, "memset fills exactly");
     std::memcpy(iop::g_ram + 0x5000, "hello", 6);
@@ -127,8 +127,8 @@ int main() {
     call("sysclib", 17, {kIop - 8, 64});
     check(padding_intact(), "bzero past the end stays inside memory");
     check(iop::g_ram[kIop - 1] == 0 && iop::g_ram[0] == 0 && iop::g_ram[55] == 0, "bzero past the end goes on at the start");
-    call("sysclib", 15, {kIop - 4, 0x100, 0x1000});
-    check(padding_intact(), "bcmp past the end does not crash");
+    call("sysclib", 11, {kIop - 4, 0x100, 0x1000});
+    check(padding_intact(), "memcmp past the end does not crash");
 
     // ---- ioman ----
     auto t0 = std::chrono::steady_clock::now();

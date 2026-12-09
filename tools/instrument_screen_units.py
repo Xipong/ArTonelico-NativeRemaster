@@ -36,12 +36,12 @@ from instrument_vram_retirement_units import RETIRED as VRAM_RANGES
 from instrument_texture_lifecycle_units import RETIRED as PLACEMENT_RANGES
 from instrument_texture_residency_units import FIRST as EVICTION_FIRST, LAST as EVICTION_LAST
 from instrument_retired_graphics_units import FONT_RANGES, MATERIAL_RANGES
-from aot_stage import AotStage, ELF_SHA256, ELF_SIZE, plain_path, read_inputs, sha
+from aot_stage import AotStage, ELF_SHA256, plain_path, read_inputs, require_retail_elf, sha
 
 RECEIPT='at1-screen-instrumentation.json'
 PREDECESSOR='at1-texture-label-instrumentation.json'
 MODULES=(
- 'tools/aot_stage.py',
+ 'tools/aot_stage.py','tools/game_source_bindings.py',
  'tools/instrument_vram_retirement_units.py','upstream/runtime/runtime/include/at1_resource_lifecycle_source.hpp',
  'tools/instrument_texture_residency_units.py','upstream/runtime/runtime/include/at1_texture_manager.hpp',
  'upstream/runtime/runtime/include/at1_tim2_transfer.hpp',
@@ -118,9 +118,7 @@ def validate_retired_calls(files):
 
 def instrument(folder,output,elf):
     stage = AotStage(folder, output, RECEIPT)
-    data = plain_path(elf).read_bytes()
-    if len(data)!=ELF_SIZE or sha(data)!=ELF_SHA256:
-        raise ValueError('native screen stage requires the authenticated retail ELF')
+    data = require_retail_elf(plain_path(elf).read_bytes())
     files = stage.inputs
     if PREDECESSOR not in files:raise ValueError('native screen predecessor missing or stage already applied')
     before={name:sha(value) for name,value in files.items()}

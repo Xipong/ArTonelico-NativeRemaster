@@ -6,11 +6,11 @@ read at 10C084 inside that same closure; the 10C000 value at 3EE728 is an
 asset-size field. The pinned ELF binds this full direct/data/indirect census.
 10C8D4 remains a live source lifetime: it retires the native descriptor owner.
 """
+from aot_stage import require_retail_elf
 from hashlib import sha256
 import re
 from instrument_retired_graphics_units import part
 
-ELF_SHA256='2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15'
 SPANS={
     'unit_0002.cpp': (
         (0x10b248,0x0,'dead','e36a9fda3e1ca79ecb51bcf654ea1cd4b5ae53bc11835c0ce962a893193afb72'),
@@ -42,7 +42,7 @@ RETIRED=((0x10b248,0x10c5d8),(0x10c7a0,0x10c8d4),(0x10c9e4,0x10ca18),
 
 def instrument_unit(name,text,elf):
     if name not in SPANS:return text
-    if sha256(elf).hexdigest()!=ELF_SHA256:raise ValueError('texture lifecycle source ELF changed')
+    require_retail_elf(elf)
     for first,last,kind,pin in SPANS[name]:
         old=part(text,first,last)
         witness=old

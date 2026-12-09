@@ -6,7 +6,7 @@ from aot_stage import source_block as block
 import hashlib
 import re
 
-from resource_profile import load_profile, validate_elf
+from aot_stage import retail_image
 
 SPANS=(
     (0x169470,0x16a658,'a07c5b66a6fa27273cef1d8bfeca6220af0b08ea4c6dd55b3af83f56a3a2ad03',
@@ -67,7 +67,7 @@ def retained_source(old):
 
 def instrument_unit(name,text,elf):
     if name!='unit_001A.cpp':return text
-    image=validate_elf(elf,load_profile())
+    image=retail_image(elf)
     for first,last,aot,code in SPANS:
         old=block(text,first,last)
         if hashlib.sha256(old.encode('ascii')).hexdigest()!=aot or hashlib.sha256(image.read(first,last-first)).hexdigest()!=code:

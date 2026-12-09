@@ -57,8 +57,6 @@ namespace {
 constexpr int kErrorUnknownThread = -407;
 constexpr int kErrorUnknownSema = -408;
 constexpr int kErrorUnknownEvent = -409;
-constexpr int kErrorSemaZero = -419;
-constexpr int kErrorEventCondition = -421;
 
 void copy_ram_string(const char *what, std::uint32_t dst, std::uint32_t src) {
     const auto length = native_memory::find({g_ram, kRamSize}, phys(src) & (kRamSize - 1), 4096, 0);
@@ -130,11 +128,6 @@ struct EventFlag {
     std::deque<int> waiters;
 };
 
-struct VblankHandler {
-    int edge;
-    std::uint32_t handler, arg;
-};
-
 struct Alarm {
     std::uint32_t handler, arg;
     bool active;
@@ -142,12 +135,10 @@ struct Alarm {
 
 std::map<int, Sema> g_semas;
 std::map<int, EventFlag> g_events;
-std::vector<VblankHandler> g_vblank_handlers;
 std::vector<int> g_vblank_start_waiters, g_vblank_end_waiters;
 std::map<std::uint64_t, Alarm> g_alarms;
 std::uint64_t g_next_alarm = 1;
 int g_next_object = 1;
-std::uint32_t g_strtok_next = 0;
 std::uint32_t g_next_hard_timer = 1;
 
 void signal_sema(Cpu &c, int id, bool from_interrupt) {
@@ -200,7 +191,6 @@ struct HardTimer {
     std::uint64_t generation = 0;
 };
 std::map<std::uint32_t, HardTimer> g_hard_timers;
-std::map<std::uint32_t, std::uint64_t> g_hard_timer_start;
 
 std::uint64_t timer_cycles(const HardTimer &t, std::uint32_t ticks) {
     const std::uint64_t per_tick = (t.source & 4u) ? 2343u : std::max<std::uint32_t>(t.prescale, 1u);
@@ -209,49 +199,16 @@ std::uint64_t timer_cycles(const HardTimer &t, std::uint32_t ticks) {
 
 void arm_hard_timer(std::uint32_t id);
 
-// A hardware timer a game sets up with the low-level calls (AllocHardTimer, SetTimerCompare, SetTimerMode, then an interrupt handler
-// on the timer's line) counts at once and raises its interrupt when the counter reaches the compare value (mode bit 4), again and
-// again with the repeat bit (bit 6). Lines: the 16-bit timers use 4 to 6, the 32-bit ones 14 to 16 (the IOP's root counters).
-// The call numbers and mode bits are those of ps2sdk's timrman (iop/kernel/include/timrman.h, AFL-2.0); Zone of the Enders' IOP_MAIN.IRX
-// uses a 5 ms timer this way (compare 0x2D000, mode 0x158) to wake its worker thread.
-struct IrqTimer {
+// Allocation metadata is part of version 61 checkpoints. Retail timers run
+// through SetupHardTimer/SetTimerHandler and the callback scheduler below.
+struct TimerAllocation {
     std::uint32_t compare = 0, mode = 0, source = 1, prescale = 1, line = 14;
     std::uint64_t generation = 0;
 };
-std::map<std::uint32_t, IrqTimer> g_irq_timers;
-// The "compare value reached" flag (0x800) of the timers' mode register, which GetTimerStatus returns and clears. Kept apart from
-// IrqTimer so that struct, and with it the save-state layout, stays as it was; a flag that was set at the moment of a save is lost.
-std::map<std::uint32_t, std::uint32_t> g_irq_timer_reached;
+std::map<std::uint32_t, TimerAllocation> g_timer_allocations;
 std::uint32_t g_irq_timers_16 = 0, g_irq_timers_32 = 0;
 
-void arm_irq_timer(std::uint32_t id) {
-    IrqTimer &t = g_irq_timers[id];
-    const std::uint64_t generation = ++t.generation;
-    if (!(t.mode & 0x10u) || !t.compare) return;
-    const std::uint64_t per_tick = (t.source & 4u) ? 2343u : std::max<std::uint32_t>(t.prescale, 1u);
-    schedule(now() + static_cast<std::uint64_t>(t.compare) * per_tick, Job{kJobHardTimer, id | 0x80000000u, static_cast<std::uint32_t>(generation), static_cast<std::uint32_t>(generation >> 32)});
-}
-
-void fire_irq_timer(std::uint32_t id, std::uint64_t generation) {
-    const auto it = g_irq_timers.find(id);
-    if (it == g_irq_timers.end() || it->second.generation != generation) return;
-    g_irq_timer_reached[id] |= 0x800u;
-    hw::raise_interrupt(it->second.line);
-    if (it->second.mode & 0x40u) arm_irq_timer(id);
-}
-
-std::uint32_t hard_timer_counter(std::uint32_t id) {
-    const auto it = g_hard_timers.find(id);
-    if (it == g_hard_timers.end()) return 0;
-    const std::uint64_t start = g_hard_timer_start.try_emplace(id, now()).first->second;
-    return static_cast<std::uint32_t>((now() - start) / timer_cycles(it->second, 1));
-}
-
 void fire_hard_timer(std::uint32_t id, std::uint64_t generation) {
-    if (id & 0x80000000u) {
-        fire_irq_timer(id & 0x7FFFFFFFu, generation);
-        return;
-    }
     auto it = g_hard_timers.find(id);
     if (it == g_hard_timers.end() || !it->second.running || it->second.generation != generation || !it->second.handler) return;
     const std::uint32_t next = call_guest(it->second.handler, it->second.common);
@@ -297,16 +254,10 @@ std::uint64_t read_clock(std::uint32_t p) {
 void install_sysmem() {
     def("sysmem", 4, "AllocSysMemory", [](Cpu &c) { c.r[2] = alloc(arg(c, 1), static_cast<int>(arg(c, 0)), arg(c, 2)); });
     def("sysmem", 5, "FreeSysMemory", [](Cpu &c) { free(arg(c, 0)); c.r[2] = 0; });
-    def("sysmem", 6, "QueryMemSize", [](Cpu &c) { c.r[2] = kRamSize; });
-    def("sysmem", 7, "QueryMaxFreeMemSize", [](Cpu &c) { c.r[2] = free_max(); });
-    def("sysmem", 8, "QueryTotalFreeMemSize", [](Cpu &c) { c.r[2] = free_total(); });
-    def("sysmem", 9, "QueryBlockTopAddress", [](Cpu &c) { c.r[2] = arg(c, 0); });
-    def("sysmem", 10, "QueryBlockSize", [](Cpu &c) { c.r[2] = 0; });
     def("sysmem", 14, "Kprintf", [](Cpu &c) { print(format(c, arg(c, 0), 1)); c.r[2] = 0; });
 }
 
 void install_loadcore() {
-    def("loadcore", 4, "FlushIcache", [](Cpu &c) { c.r[2] = 0; });
     def("loadcore", 5, "FlushDcache", [](Cpu &c) { c.r[2] = 0; });
     def("loadcore", 6, "RegisterLibraryEntries", [](Cpu &c) {
         const std::uint32_t table = arg(c, 0);
@@ -316,8 +267,6 @@ void install_loadcore() {
         c.r[2] = 0;
     });
     def("loadcore", 7, "ReleaseLibraryEntries", [](Cpu &c) { c.r[2] = 0; });
-    def("loadcore", 12, "QueryBootMode", [](Cpu &c) { c.r[2] = 0; });
-    def("loadcore", 27, "SetRebootTimeLibraryHandlingMode", [](Cpu &c) { c.r[2] = 0; });
 }
 
 void install_intrman() {
@@ -505,26 +454,6 @@ void install_thsemap() {
         it->second.waiters.push_back(current() ? current()->id : 0);
         block(c, kWaitSema, it->first);
     });
-    def("thsemap", 9, "PollSema", [](Cpu &c) {
-        auto it = g_semas.find(static_cast<int>(arg(c, 0)));
-        if (it == g_semas.end()) { c.r[2] = static_cast<std::uint32_t>(kErrorUnknownSema); return; }
-        if (it->second.count > 0) { --it->second.count; c.r[2] = 0; }
-        else c.r[2] = static_cast<std::uint32_t>(kErrorSemaZero);
-    });
-    auto refer = [](Cpu &c) {
-        auto it = g_semas.find(static_cast<int>(arg(c, 0)));
-        if (it == g_semas.end()) { c.r[2] = static_cast<std::uint32_t>(kErrorUnknownSema); return; }
-        const std::uint32_t p = arg(c, 1);
-        write32(p + 0, it->second.attr);
-        write32(p + 4, it->second.option);
-        write32(p + 8, 0);
-        write32(p + 12, static_cast<std::uint32_t>(it->second.max));
-        write32(p + 16, static_cast<std::uint32_t>(it->second.count));
-        write32(p + 20, static_cast<std::uint32_t>(it->second.waiters.size()));
-        c.r[2] = 0;
-    };
-    def("thsemap", 11, "ReferSemaStatus", refer);
-    def("thsemap", 12, "iReferSemaStatus", refer);
 }
 
 void install_thevent() {
@@ -569,19 +498,7 @@ void install_thevent() {
         e.waiters.push_back(t->id);
         block(c, kWaitEvent, it->first);
     });
-    auto poll = [](Cpu &c) {
-        auto it = g_events.find(static_cast<int>(arg(c, 0)));
-        if (it == g_events.end()) { c.r[2] = static_cast<std::uint32_t>(kErrorUnknownEvent); return; }
-        if (event_matches(it->second, arg(c, 1), arg(c, 2))) {
-            event_take(it->second, arg(c, 1), arg(c, 2), arg(c, 3));
-            c.r[2] = 0;
-        } else {
-            c.r[2] = static_cast<std::uint32_t>(kErrorEventCondition);
-        }
-    };
-    def("thevent", 11, "PollEventFlag", poll);
-    def("thevent", 12, "iPollEventFlag", poll);
-    auto refer = [](Cpu &c) {
+    def("thevent", 13, "ReferEventFlagStatus", [](Cpu &c) {
         auto it = g_events.find(static_cast<int>(arg(c, 0)));
         if (it == g_events.end()) { c.r[2] = static_cast<std::uint32_t>(kErrorUnknownEvent); return; }
         const std::uint32_t p = arg(c, 1);
@@ -591,28 +508,10 @@ void install_thevent() {
         write32(p + 12, it->second.bits);
         write32(p + 16, static_cast<std::uint32_t>(it->second.waiters.size()));
         c.r[2] = 0;
-    };
-    def("thevent", 13, "ReferEventFlagStatus", refer);
-    def("thevent", 14, "iReferEventFlagStatus", refer);
+    });
 }
 
 void install_sysclib() {
-    def("sysclib", 4, "setjmp", [](Cpu &c) {
-        const std::uint32_t p = arg(c, 0);
-        const int regs[12] = {31, 29, 30, 16, 17, 18, 19, 20, 21, 22, 23, 28};
-        for (int i = 0; i < 12; ++i) write32(p + 4u * static_cast<std::uint32_t>(i), c.r[regs[i]]);
-        c.r[2] = 0;
-    });
-    def("sysclib", 5, "longjmp", [](Cpu &c) {
-        const std::uint32_t p = arg(c, 0), value = arg(c, 1);
-        const int regs[12] = {31, 29, 30, 16, 17, 18, 19, 20, 21, 22, 23, 28};
-        for (int i = 0; i < 12; ++i) c.r[regs[i]] = read32(p + 4u * static_cast<std::uint32_t>(i));
-        c.pc = c.r[31];
-        c.npc = c.pc + 4;
-        c.r[2] = value ? value : 1u;
-    });
-    def("sysclib", 6, "_toupper", [](Cpu &c) { c.r[2] = static_cast<std::uint32_t>(std::toupper(static_cast<int>(arg(c, 0) & 0xFF))); });
-    def("sysclib", 7, "_tolower", [](Cpu &c) { c.r[2] = static_cast<std::uint32_t>(std::tolower(static_cast<int>(arg(c, 0) & 0xFF))); });
     def("sysclib", 8, "look_ctype_table", [](Cpu &c) {
         const int ch = static_cast<int>(arg(c, 0) & 0xFF);
         std::uint32_t t = 0;
@@ -624,18 +523,6 @@ void install_sysclib() {
         if (std::iscntrl(ch)) t |= 32;
         if (std::isxdigit(ch)) t |= 64;
         c.r[2] = t;
-    });
-    def("sysclib", 10, "memchr", [](Cpu &c) {
-        const auto address = arg(c, 0), count = arg(c, 2);
-        if (std::uint64_t{phys(address)} + count <= 0x00800000u) {
-            const auto found = native_memory::find({g_ram, kRamSize}, phys(address) & (kRamSize - 1),
-                                                   count, static_cast<std::uint8_t>(arg(c, 1)));
-            c.r[2] = found == count ? 0u : address + static_cast<std::uint32_t>(found);
-            return;
-        }
-        for (std::uint32_t i = 0; i < arg(c, 2); ++i)
-            if (read8(arg(c, 0) + i) == (arg(c, 1) & 0xFF)) { c.r[2] = arg(c, 0) + i; return; }
-        c.r[2] = 0;
     });
     def("sysclib", 11, "memcmp", [](Cpu &c) {
         const auto left = arg(c, 0), right = arg(c, 1), count = arg(c, 2);
@@ -660,7 +547,6 @@ void install_sysclib() {
         else for (std::uint32_t i = n; i-- > 0;) write8(dst + i, read8(src + i));
     };
     def("sysclib", 12, "memcpy", [copy](Cpu &c) { watch_copy("memcpy", arg(c, 0), arg(c, 1), arg(c, 2), c.r[31]); copy(arg(c, 0), arg(c, 1), arg(c, 2)); c.r[2] = arg(c, 0); });
-    def("sysclib", 13, "memmove", [copy](Cpu &c) { watch_copy("memmove", arg(c, 0), arg(c, 1), arg(c, 2), c.r[31]); copy(arg(c, 0), arg(c, 1), arg(c, 2)); c.r[2] = arg(c, 0); });
     def("sysclib", 14, "memset", [](Cpu &c) {
         watch_copy("memset", arg(c, 0), arg(c, 1), arg(c, 2), c.r[31]);
         if (std::uint64_t{phys(arg(c, 0))} + arg(c, 2) <= kRamSize) std::memset(ram_ptr(arg(c, 0)), static_cast<int>(arg(c, 1) & 0xFF), arg(c, 2));
@@ -671,15 +557,6 @@ void install_sysclib() {
         }
         c.r[2] = arg(c, 0);
     });
-    def("sysclib", 15, "bcmp", [](Cpu &c) {
-        const std::uint32_t a = arg(c, 0), b = arg(c, 1), n = arg(c, 2);
-        if (ram_fits(a, n) && ram_fits(b, n)) { c.r[2] = std::memcmp(ram_ptr(a), ram_ptr(b), n) ? 1u : 0u; return; }
-        bad_span("sysclib bcmp", a, n, "compared round to the start");
-        c.r[2] = 0;
-        for (std::uint32_t i = 0; i < std::min(n, kRamSize); ++i)
-            if (*ram_ptr(a + i) != *ram_ptr(b + i)) { c.r[2] = 1; return; }
-    });
-    def("sysclib", 16, "bcopy", [copy](Cpu &c) { copy(arg(c, 1), arg(c, 0), arg(c, 2)); });
     def("sysclib", 17, "bzero", [](Cpu &c) { fill_ram("sysclib bzero", arg(c, 0), 0, arg(c, 1)); });
     def("sysclib", 19, "sprintf", [](Cpu &c) {
         const std::string s = format(c, arg(c, 1), 2);
@@ -691,56 +568,13 @@ void install_sysclib() {
         copy_ram_string("sysclib strcat", arg(c, 0) + static_cast<std::uint32_t>(length), arg(c, 1));
         c.r[2] = arg(c, 0);
     });
-    def("sysclib", 21, "strchr", [](Cpu &c) {
-        const auto value = static_cast<std::uint8_t>(arg(c, 1));
-        for (std::uint32_t p = arg(c, 0);;) {
-            if (phys(p) < 0x00800000u) {
-                const auto offset = phys(p) & (kRamSize - 1);
-                // Bound lookahead so an early match/terminator does not scan
-                // the rest of a multi-megabyte RAM mirror in either memchr.
-                const auto count = std::min({256u, kRamSize - offset, 0x00800000u - phys(p)});
-                const auto end = native_memory::find({g_ram, kRamSize}, offset, count, 0);
-                const auto found = value ? native_memory::find({g_ram, kRamSize}, offset, end, value) : end;
-                if (found < end || (!value && end < count)) {
-                    c.r[2] = p + static_cast<std::uint32_t>(found);
-                    return;
-                }
-                if (end < count) { c.r[2] = 0; return; }
-                p += count;
-                continue;
-            }
-            // Unlike the other string searches, strchr is unbounded and uses
-            // bus reads outside ordinary RAM. Preserve their order/early stop.
-            const std::uint8_t ch = read8(p);
-            if (ch == value) { c.r[2] = p; return; }
-            if (!ch) { c.r[2] = 0; return; }
-            ++p;
-        }
-    });
-    def("sysclib", 22, "strcmp", [](Cpu &c) {
-        // Match the existing RAM-only, 4096-byte string contract, including
-        // truncated strings, without allocating either temporary std::string.
-        c.r[2] = static_cast<std::uint32_t>(native_memory::compare_strings({g_ram, kRamSize},
-            phys(arg(c, 0)) & (kRamSize - 1), phys(arg(c, 1)) & (kRamSize - 1), 4096));
-    });
     def("sysclib", 23, "strcpy", [](Cpu &c) {
         copy_ram_string("sysclib strcpy", arg(c, 0), arg(c, 1));
         c.r[2] = arg(c, 0);
     });
-    def("sysclib", 25, "index", [](Cpu &c) {
-        const auto offset = phys(arg(c, 0)) & (kRamSize - 1);
-        const auto size = native_memory::find({g_ram, kRamSize}, offset, 4096, 0);
-        const auto pos = native_memory::find({g_ram, kRamSize}, offset, size, static_cast<std::uint8_t>(arg(c, 1)));
-        c.r[2] = pos == size ? 0u : arg(c, 0) + static_cast<std::uint32_t>(pos);
-    });
     def("sysclib", 27, "strlen", [](Cpu &c) {
         c.r[2] = static_cast<std::uint32_t>(native_memory::find({g_ram, kRamSize},
             phys(arg(c, 0)) & (kRamSize - 1), 65536, 0));
-    });
-    def("sysclib", 28, "strncat", [](Cpu &c) {
-        const std::string a = ram_string(arg(c, 0), 4096), b = ram_string(arg(c, 1), arg(c, 2));
-        put_ram("sysclib strncat", arg(c, 0) + static_cast<std::uint32_t>(a.size()), b.c_str(), b.size() + 1);
-        c.r[2] = arg(c, 0);
     });
     def("sysclib", 29, "strncmp", [](Cpu &c) {
         c.r[2] = static_cast<std::uint32_t>(native_memory::compare_strings({g_ram, kRamSize},
@@ -767,85 +601,12 @@ void install_sysclib() {
         }
         c.r[2] = dst;
     });
-    def("sysclib", 32, "strrchr", [](Cpu &c) {
-        const auto offset = phys(arg(c, 0)) & (kRamSize - 1);
-        const auto size = native_memory::find({g_ram, kRamSize}, offset, 4096, 0);
-        // The previous bounded std::string excluded its terminator: searching
-        // for NUL remains absent here (in contrast to this runtime's strchr).
-        const auto pos = native_memory::find_last({g_ram, kRamSize}, offset, size, static_cast<std::uint8_t>(arg(c, 1)));
-        c.r[2] = pos == size ? 0u : arg(c, 0) + static_cast<std::uint32_t>(pos);
-    });
-    def("sysclib", 34, "strstr", [](Cpu &c) {
-        const auto haystack = phys(arg(c, 0)) & (kRamSize - 1), needle = phys(arg(c, 1)) & (kRamSize - 1);
-        const auto size = native_memory::find({g_ram, kRamSize}, haystack, 4096, 0);
-        const auto needle_size = native_memory::find({g_ram, kRamSize}, needle, 4096, 0);
-        const auto pos = native_memory::find_sequence({g_ram, kRamSize}, haystack, size, needle, needle_size);
-        c.r[2] = needle_size && pos == size ? 0u : arg(c, 0) + static_cast<std::uint32_t>(pos);
-    });
-    def("sysclib", 35, "strtok", [](Cpu &c) {
-        std::uint32_t p = arg(c, 0) ? arg(c, 0) : g_strtok_next;
-        const std::string delim = ram_string(arg(c, 1), 256);
-        const auto is_delim = [&delim](std::uint8_t ch) { return ch && delim.find(static_cast<char>(ch)) != std::string::npos; };
-        while (p && is_delim(read8(p))) ++p;
-        if (!p || !read8(p)) {
-            g_strtok_next = 0;
-            c.r[2] = 0;
-            return;
-        }
-        const std::uint32_t token = p;
-        while (read8(p) && !is_delim(read8(p))) ++p;
-        if (read8(p)) {
-            write8(p, 0);
-            g_strtok_next = p + 1;
-        } else {
-            g_strtok_next = p;
-        }
-        c.r[2] = token;
-    });
     def("sysclib", 36, "strtol", [](Cpu &c) {
         const std::string s = ram_string(arg(c, 0), 256);
         char *end = nullptr;
         const long long v = std::strtoll(s.c_str(), &end, static_cast<int>(arg(c, 2)));
         if (arg(c, 1)) write32(arg(c, 1), arg(c, 0) + static_cast<std::uint32_t>(end - s.c_str()));
         c.r[2] = static_cast<std::uint32_t>(v);
-    });
-    def("sysclib", 38, "strtoul", [](Cpu &c) {
-        const std::string s = ram_string(arg(c, 0), 256);
-        char *end = nullptr;
-        const unsigned long long v = std::strtoull(s.c_str(), &end, static_cast<int>(arg(c, 2)));
-        if (arg(c, 1)) write32(arg(c, 1), arg(c, 0) + static_cast<std::uint32_t>(end - s.c_str()));
-        c.r[2] = static_cast<std::uint32_t>(v);
-    });
-    def("sysclib", 40, "_wmemcopy", [copy](Cpu &c) { copy(arg(c, 0), arg(c, 1), arg(c, 2)); c.r[2] = arg(c, 0); });
-    def("sysclib", 41, "_wmemset", [](Cpu &c) {
-        for (std::uint32_t i = 0; i < arg(c, 2); i += 4) write32(arg(c, 0) + i, arg(c, 1));
-        c.r[2] = arg(c, 0);
-    });
-    def("sysclib", 42, "vsprintf", [](Cpu &c) {
-        const std::uint32_t list = arg(c, 2);
-        std::string out;
-        const std::string fmt = ram_string(arg(c, 1), 1024);
-        std::uint32_t ap = list;
-        for (std::size_t i = 0; i < fmt.size(); ++i) {
-            if (fmt[i] != '%') { out += fmt[i]; continue; }
-            std::string spec = "%";
-            ++i;
-            while (i < fmt.size() && std::strchr("-+ #0.0123456789", fmt[i])) spec += fmt[i++];
-            while (i < fmt.size() && (fmt[i] == 'l' || fmt[i] == 'h')) ++i;
-            if (i >= fmt.size()) break;
-            char buf[512];
-            const char conv = fmt[i];
-            if (conv == '%') { out += '%'; continue; }
-            const std::uint32_t v = read32(ap);
-            ap += 4;
-            if (conv == 's') std::snprintf(buf, sizeof buf, (spec + "s").c_str(), ram_string(v).c_str());
-            else if (conv == 'd' || conv == 'i') std::snprintf(buf, sizeof buf, (spec + "d").c_str(), static_cast<int>(v));
-            else if (conv == 'c') std::snprintf(buf, sizeof buf, (spec + "c").c_str(), static_cast<int>(v));
-            else std::snprintf(buf, sizeof buf, (spec + conv).c_str(), v);
-            out += buf;
-        }
-        put_ram("sysclib vsprintf", arg(c, 0), out.c_str(), out.size() + 1);
-        c.r[2] = static_cast<std::uint32_t>(out.size());
     });
 }
 
@@ -855,8 +616,6 @@ void install_stdio() {
         print(s);
         c.r[2] = static_cast<std::uint32_t>(s.size());
     });
-    def("stdio", 6, "putchar", [](Cpu &c) { print(std::string(1, static_cast<char>(arg(c, 0)))); c.r[2] = arg(c, 0); });
-    def("stdio", 7, "puts", [](Cpu &c) { print(ram_string(arg(c, 0), 4096) + "\n"); c.r[2] = 0; });
 }
 
 void install_vblank() {
@@ -872,72 +631,17 @@ void install_vblank() {
         g_vblank_end_waiters.push_back(current()->id);
         block(c, kWaitVblank, 1);
     });
-    def("vblank", 6, "WaitVblank", [](Cpu &c) {
-        c.r[2] = 0;
-        if (!current()) return;
-        g_vblank_start_waiters.push_back(current()->id);
-        block(c, kWaitVblank, 0);
-    });
-    def("vblank", 7, "WaitNonVblank", [](Cpu &c) {
-        c.r[2] = 0;
-        if (!current()) return;
-        g_vblank_end_waiters.push_back(current()->id);
-        block(c, kWaitVblank, 1);
-    });
-    def("vblank", 8, "RegisterVblankHandler", [](Cpu &c) {
-        g_vblank_handlers.push_back(VblankHandler{static_cast<int>(arg(c, 0)), arg(c, 2), arg(c, 3)});
-        c.r[2] = 0;
-    });
-    def("vblank", 9, "ReleaseVblankHandler", [](Cpu &c) {
-        g_vblank_handlers.erase(std::remove_if(g_vblank_handlers.begin(), g_vblank_handlers.end(), [&](const VblankHandler &h) {
-            return h.edge == static_cast<int>(arg(c, 0)) && h.handler == arg(c, 1);
-        }), g_vblank_handlers.end());
-        c.r[2] = 0;
-    });
 }
 
 void install_timrman() {
     def("timrman", 4, "AllocHardTimer", [](Cpu &c) {
-        IrqTimer &t = g_irq_timers[g_next_hard_timer];
+        TimerAllocation &t = g_timer_allocations[g_next_hard_timer];
         t.source = arg(c, 0);
         t.prescale = arg(c, 2);
         t.line = arg(c, 1) == 16 ? 4 + (g_irq_timers_16++ % 3) : 14 + (g_irq_timers_32++ % 3);
         c.r[2] = g_next_hard_timer++;
     });
-    def("timrman", 5, "ReferHardTimer", [](Cpu &c) { c.r[2] = 1; });
     def("timrman", 6, "FreeHardTimer", [](Cpu &c) { c.r[2] = 0; });
-    def("timrman", 7, "SetTimerMode", [](Cpu &c) {
-        if (const auto it = g_irq_timers.find(arg(c, 0)); it != g_irq_timers.end()) {
-            it->second.mode = arg(c, 1);
-            g_hard_timer_start[arg(c, 0)] = now();
-            arm_irq_timer(arg(c, 0));
-        }
-        c.r[2] = 0;
-    });
-    // GetTimerStatus: the mode register, with the flag that the counter reached the compare value; reading clears the flag
-    // (follows upstream 309e03f; the mode bits are those of ps2sdk's timrman.h, AFL-2.0)
-    def("timrman", 8, "GetTimerStatus", [](Cpu &c) {
-        const auto it = g_irq_timers.find(arg(c, 0));
-        c.r[2] = it == g_irq_timers.end() ? 0u : it->second.mode | g_irq_timer_reached[arg(c, 0)];
-        g_irq_timer_reached[arg(c, 0)] = 0;
-    });
-    def("timrman", 9, "SetTimerCounter", [](Cpu &c) {
-        const auto it = g_hard_timers.find(arg(c, 0));
-        if (it != g_hard_timers.end()) g_hard_timer_start[arg(c, 0)] = now() - std::min<std::uint64_t>(now(), static_cast<std::uint64_t>(arg(c, 1)) * timer_cycles(it->second, 1));
-        c.r[2] = 0;
-    });
-    def("timrman", 10, "GetTimerCounter", [](Cpu &c) { c.r[2] = hard_timer_counter(arg(c, 0)); });
-    def("timrman", 11, "SetTimerCompare", [](Cpu &c) {
-        if (const auto it = g_irq_timers.find(arg(c, 0)); it != g_irq_timers.end()) {
-            it->second.compare = arg(c, 1);
-            arm_irq_timer(arg(c, 0));
-        }
-        c.r[2] = 0;
-    });
-    def("timrman", 16, "GetHardTimerIntrCode", [](Cpu &c) {
-        const auto it = g_irq_timers.find(arg(c, 0));
-        c.r[2] = it == g_irq_timers.end() ? 14u : it->second.line;
-    });
     def("timrman", 20, "SetTimerHandler", [](Cpu &c) {
         HardTimer &t = g_hard_timers[arg(c, 0)];
         t.compare = arg(c, 1);
@@ -954,7 +658,6 @@ void install_timrman() {
     });
     def("timrman", 23, "StartHardTimer", [](Cpu &c) {
         g_hard_timers[arg(c, 0)].running = true;
-        g_hard_timer_start[arg(c, 0)] = now();
         arm_hard_timer(arg(c, 0));
         c.r[2] = 0;
     });
@@ -973,8 +676,6 @@ std::uint32_t dma_register(std::uint32_t ch, std::uint32_t reg) {
 std::uint32_t g_dma_direction[16];
 
 void install_dmacman() {
-    def("dmacman", 16, "dmac_set_dpcr2", [](Cpu &c) { c.r[2] = 0; });
-    def("dmacman", 17, "dmac_get_dpcr2", [](Cpu &c) { c.r[2] = 0; });
     def("dmacman", 28, "sceSetSliceDMA", [](Cpu &c) {
         const std::uint32_t ch = arg(c, 0) & 15u;
         write32(dma_register(ch, 0), arg(c, 1));
@@ -1005,25 +706,19 @@ void vblank_edge(bool start) {
         if (Thread *t = thread(id)) wake(*t, 0);
     if (!waiters.empty()) reschedule();
     waiters.clear();
-    for (const VblankHandler h : std::vector<VblankHandler>(g_vblank_handlers))
-        if ((h.edge == 0) == start) call_guest(h.handler, h.arg);
 }
 
 void install_libraries() {
     g_semas.clear();
     g_events.clear();
-    g_vblank_handlers.clear();
     g_vblank_start_waiters.clear();
     g_vblank_end_waiters.clear();
     g_alarms.clear();
     g_hard_timers.clear();
-    g_irq_timers.clear();
-    g_irq_timer_reached.clear();
+    g_timer_allocations.clear();
     g_irq_timers_16 = g_irq_timers_32 = 0;
-    g_hard_timer_start.clear();
     g_next_object = 1;
     g_next_alarm = 1;
-    g_strtok_next = 0;
     g_next_hard_timer = 1;
     register_job(kJobHardTimer, [](const Job &j) { fire_hard_timer(j.a, j.b | (static_cast<std::uint64_t>(j.c) << 32)); });
     register_job(kJobAlarm, [](const Job &j) { fire_alarm(j.a | (static_cast<std::uint64_t>(j.b) << 32)); });
@@ -1062,25 +757,20 @@ void libs_state(ps2::state::Stream &s) {
     });
     // Retail saves have four empty object maps here (mailboxes, fixed and variable pools, heaps).
     for (unsigned map = 0; map < 4; ++map) s.count(0, 0);
-    s.vec(g_vblank_handlers);
+    s.count(0, 0);  // retail modules install no IOP VBlank handlers
     s.vec(g_vblank_start_waiters);
     s.vec(g_vblank_end_waiters);
     s.map(g_alarms);
     s.map(g_hard_timers);
-    // The times the hardware timers were started at are not part of a state (the layout stays as it is), and they count from the
-    // IOP's clock, which a load sets back. A load into a program that has run on leaves the old ones behind: the counter would
-    // read wrong. Cleared, they start again at the first read, as in a program that was started to load the state.
-    if (s.loading()) g_hard_timer_start.clear();
     s.pod(g_next_alarm);
     s.pod(g_next_object);
     std::uint64_t rotate_order = 1ull << 40;  // reserved in the retail save layout
     s.pod(rotate_order);
-    s.pod(g_strtok_next);
+    std::uint32_t strtok_next = 0;  // reserved in the retail save layout
+    s.pod(strtok_next);
     s.pod(g_next_hard_timer);
     s.pod(g_dma_direction);
-    // The event queue names each low-level timer and its generation.
-    if (s.loading()) g_irq_timer_reached.clear();
-    s.map(g_irq_timers);
+    s.map(g_timer_allocations);
     s.pod(g_irq_timers_16);
     s.pod(g_irq_timers_32);
 }

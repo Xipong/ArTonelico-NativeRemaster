@@ -3,7 +3,7 @@ from aot_stage import source_block as part
 from hashlib import sha256
 import re
 
-from resource_profile import load_profile, validate_elf
+from aot_stage import require_retail_elf
 
 # Complete source bodies, including unused diagnostics. The original boot and
 # pool-release bodies are retired by the boot stage; all other source callers
@@ -32,7 +32,7 @@ CALLERS = {
 
 def instrument_unit(name,text,elf):
     if name not in SPANS and name not in CALLERS:return text
-    validate_elf(elf,load_profile())
+    require_retail_elf(elf)
     for first,last,pin in SPANS.get(name,()):
         old=part(text,first,last)
         if sha256(old.encode()).hexdigest()!=pin:raise ValueError(f'VRAM allocator AOT changed: {first:#x}')

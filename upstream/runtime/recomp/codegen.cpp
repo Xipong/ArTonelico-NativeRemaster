@@ -1,6 +1,7 @@
 #include "codegen.hpp"
 
 #include "ps2/os.hpp"
+#include "ps2/vu_decode.hpp"
 
 #include <bit>
 #include <cstdlib>
@@ -605,35 +606,63 @@ private:
 
     // The name of a helper of the first vector unit (runtime/include/ps2/vu.hpp). The four-lane forms end in 4; the ones
     // that set flags take whether the flags are wanted as a template argument.
-    std::string vu_name(const char *op, bool sets_flags = true) const {
-        const std::string_view o = op;
-        const std::string name = o == "mr32" ? "mr32_4" : std::string(o) + "4";
+    std::string vu_name(std::string_view op, bool sets_flags = true) const {
+        const std::string name = op == "mr32" ? "mr32_4" : std::string(op) + "4";
         return sets_flags ? name + (flags_dead_ ? "<0>" : "<1>") : name;
     }
-    static bool vu_sets_flags(const char *op) {
-        const std::string_view o = op;
-        return !o.starts_with("max") && !o.starts_with("mini");
-    }
 
-    void vec(const char *op, const Insn &i) {
-        line(std::format("vu::{}(c.vu0, {}u, {}u, {}u, {}u);", vu_name(op, vu_sets_flags(op)), i.dest(), i.fd(), i.fs(), i.ft()));
-    }
+    void vector_arithmetic(const Insn &i, const ps2::vu::UpperInstruction &insn) {
+        using enum ps2::vu::UpperOp;
+        using enum ps2::vu::UpperSource;
+        const auto [op, source] = insn.opcode;
+        std::string helper;
+        switch (op) {
+        case Add: helper = "add"; break;
+        case Sub: helper = "sub"; break;
+        case Mul: helper = "mul"; break;
+        case Madd: helper = "madd"; break;
+        case Msub: helper = "msub"; break;
+        case Max: helper = "max"; break;
+        case Min: helper = "mini"; break;
+        case Opmula:
+            line(std::format("vu::{}(c.vu0, {}u, {}u);", vu_name("opmula"), i.fs(), i.ft()));
+            return;
+        case Opmsub:
+            line(std::format("vu::{}(c.vu0, {}u, {}u, {}u);", vu_name("opmsub"), i.fd(), i.fs(), i.ft()));
+            return;
+        case Itof: case Ftoi:
+            line(std::format("vu::{}(c.vu0, {}u, {}u, {}u, {});", op == Itof ? "itof" : "ftoi4",
+                             insn.mask, insn.target, i.fs(), insn.fraction));
+            return;
+        case Abs:
+            line(std::format("vu::abs4(c.vu0, {}u, {}u, {}u);", insn.mask, insn.target, i.fs()));
+            return;
+        case Clip:
+            line(std::format("vu::clip(c.vu0, {}u, {}u);", i.fs(), i.ft()));
+            return;
+        case Nop: return;
+        }
 
-    void vecbc(const char *op, const Insn &i, const std::string &t) {
-        line(std::format("vu::{}(c.vu0, {}u, {}u, {}u, {});", vu_name(op, vu_sets_flags(op)), i.dest(), i.fd(), i.fs(), t));
+        const bool accumulator = insn.target == ps2::vu::kAcc;
+        if (accumulator) helper += 'a';
+        if (source != Vec) helper += "bc";
+        std::string operand;
+        switch (source) {
+        case Vec: operand = std::format("{}u", i.ft()); break;
+        case Bc: operand = std::format("{}.w[{}]", vf(i.ft()), i.bc()); break;
+        case I: operand = "c.vu0.i"; break;
+        case Q: operand = "c.vu0.q"; break;
+        }
+        const auto dst = accumulator ? std::string{} : std::format("{}u, ", insn.target);
+        line(std::format("vu::{}(c.vu0, {}u, {}{}u, {});", vu_name(helper, insn.flags), insn.mask, dst, i.fs(), operand));
     }
-
-    void vacc(const char *op, const Insn &i) {
-        line(std::format("vu::{}(c.vu0, {}u, {}u, {}u);", vu_name(op), i.dest(), i.fs(), i.ft()));
-    }
-
-    void vaccbc(const char *op, const Insn &i, const std::string &t) {
-        line(std::format("vu::{}(c.vu0, {}u, {}u, {});", vu_name(op), i.dest(), i.fs(), t));
-    }
-
-    std::string bcv(const Insn &i) { return std::format("{}.w[{}]", vf(i.ft()), i.bc()); }
 
     void simple(const Insn &i) {
+        const auto upper = ps2::vu::macro_instruction(i.word);
+        if (upper.opcode.op != ps2::vu::UpperOp::Nop) {
+            vector_arithmetic(i, upper);
+            return;
+        }
         const std::uint32_t rs = i.rs(), rt = i.rt(), rd = i.rd(), sa = i.sa();
         const std::uint32_t fsf = (i.word >> 21) & 3u, ftf = (i.word >> 23) & 3u;
         switch (i.op) {
@@ -900,33 +929,6 @@ private:
             if (i.fs() < 16) line(std::format("vu::set_vi(c.vu0, {}u, {});", i.fs(), w(rt)));
             else line(std::format("ctc2(c, {}u, {});", i.fs(), w(rt)));
             break;
-        case Vaddbc: vecbc("addbc", i, bcv(i)); break;
-        case Vsubbc: vecbc("subbc", i, bcv(i)); break;
-        case Vmaddbc: vecbc("maddbc", i, bcv(i)); break;
-        case Vmsubbc: vecbc("msubbc", i, bcv(i)); break;
-        case Vmaxbc: vecbc("maxbc", i, bcv(i)); break;
-        case Vminibc: vecbc("minibc", i, bcv(i)); break;
-        case Vmulbc: vecbc("mulbc", i, bcv(i)); break;
-        case Vmulq: vecbc("mulbc", i, "c.vu0.q"); break;
-        case Vmaxi: vecbc("maxbc", i, "c.vu0.i"); break;
-        case Vmuli: vecbc("mulbc", i, "c.vu0.i"); break;
-        case Vminii: vecbc("minibc", i, "c.vu0.i"); break;
-        case Vaddq: vecbc("addbc", i, "c.vu0.q"); break;
-        case Vmaddq: vecbc("maddbc", i, "c.vu0.q"); break;
-        case Vaddi: vecbc("addbc", i, "c.vu0.i"); break;
-        case Vmaddi: vecbc("maddbc", i, "c.vu0.i"); break;
-        case Vsubq: vecbc("subbc", i, "c.vu0.q"); break;
-        case Vmsubq: vecbc("msubbc", i, "c.vu0.q"); break;
-        case Vsubi: vecbc("subbc", i, "c.vu0.i"); break;
-        case Vmsubi: vecbc("msubbc", i, "c.vu0.i"); break;
-        case Vadd: vec("add", i); break;
-        case Vmadd: vec("madd", i); break;
-        case Vmul: vec("mul", i); break;
-        case Vmax: vec("max", i); break;
-        case Vsub: vec("sub", i); break;
-        case Vmsub: vec("msub", i); break;
-        case Vmini: vec("mini", i); break;
-        case Vopmsub: line(std::format("vu::{}(c.vu0, {}u, {}u, {}u);", vu_name("opmsub"), i.fd(), i.fs(), i.ft())); break;
         case Viadd: line(std::format("vu::set_vi(c.vu0, {}u, {} + {});", i.fd(), vi(i.fs()), vi(i.ft()))); break;
         case Visub: line(std::format("vu::set_vi(c.vu0, {}u, {} - {});", i.fd(), vi(i.fs()), vi(i.ft()))); break;
         case Viaddi: line(std::format("vu::set_vi(c.vu0, {}u, {} + {});", i.ft(), vi(i.fs()), i.imm5())); break;
@@ -934,41 +936,8 @@ private:
         case Vior: line(std::format("vu::set_vi(c.vu0, {}u, {} | {});", i.fd(), vi(i.fs()), vi(i.ft()))); break;
         case Vcallms: line(std::format("vcallms(c, {}u);", i.imm15() * 8u)); break;
         case Vcallmsr: line("vcallms(c, c.vu0.cmsar0 * 8u);"); break;
-        case Vaddabc: vaccbc("addabc", i, bcv(i)); break;
-        case Vsubabc: vaccbc("subabc", i, bcv(i)); break;
-        case Vmaddabc: vaccbc("maddabc", i, bcv(i)); break;
-        case Vmsubabc: vaccbc("msubabc", i, bcv(i)); break;
-        case Vmulabc: vaccbc("mulabc", i, bcv(i)); break;
-        case Vmulaq: vaccbc("mulabc", i, "c.vu0.q"); break;
-        case Vmulai: vaccbc("mulabc", i, "c.vu0.i"); break;
-        case Vaddaq: vaccbc("addabc", i, "c.vu0.q"); break;
-        case Vmaddaq: vaccbc("maddabc", i, "c.vu0.q"); break;
-        case Vaddai: vaccbc("addabc", i, "c.vu0.i"); break;
-        case Vmaddai: vaccbc("maddabc", i, "c.vu0.i"); break;
-        case Vsubaq: vaccbc("subabc", i, "c.vu0.q"); break;
-        case Vmsubaq: vaccbc("msubabc", i, "c.vu0.q"); break;
-        case Vsubai: vaccbc("subabc", i, "c.vu0.i"); break;
-        case Vmsubai: vaccbc("msubabc", i, "c.vu0.i"); break;
-        case Vadda: vacc("adda", i); break;
-        case Vmadda: vacc("madda", i); break;
-        case Vmula: vacc("mula", i); break;
-        case Vsuba: vacc("suba", i); break;
-        case Vmsuba: vacc("msuba", i); break;
-        case Vopmula: line(std::format("vu::{}(c.vu0, {}u, {}u);", vu_name("opmula"), i.fs(), i.ft())); break;
-        case Vitof0: case Vitof4: case Vitof12: case Vitof15: {
-            const int frac = i.op == Vitof0 ? 0 : i.op == Vitof4 ? 4 : i.op == Vitof12 ? 12 : 15;
-            line(std::format("vu::itof(c.vu0, {}u, {}u, {}u, {});", i.dest(), i.ft(), i.fs(), frac));
-            break;
-        }
-        case Vftoi0: case Vftoi4: case Vftoi12: case Vftoi15: {
-            const int frac = i.op == Vftoi0 ? 0 : i.op == Vftoi4 ? 4 : i.op == Vftoi12 ? 12 : 15;
-            line(std::format("vu::ftoi4(c.vu0, {}u, {}u, {}u, {});", i.dest(), i.ft(), i.fs(), frac));
-            break;
-        }
-        case Vabs: line(std::format("vu::{}(c.vu0, {}u, {}u, {}u);", vu_name("abs", false), i.dest(), i.ft(), i.fs())); break;
         case Vmove: line(std::format("vu::{}(c.vu0, {}u, {}u, {}u);", vu_name("move", false), i.dest(), i.ft(), i.fs())); break;
         case Vmr32: line(std::format("vu::{}(c.vu0, {}u, {}u, {}u);", vu_name("mr32", false), i.dest(), i.ft(), i.fs())); break;
-        case Vclip: line(std::format("vu::clip(c.vu0, {}u, {}u);", i.fs(), i.ft())); break;
         case Vnop: case Vwaitq: break;
         case Vlqi: line(std::format("lqc2_vu(c, {}u, {}u, {}); vu::set_vi(c.vu0, {}u, {} + 1u);", i.dest(), i.ft(), vi(i.fs()), i.fs(), vi(i.fs()))); break;
         case Vsqi: line(std::format("sqc2_vu(c, {}u, {}u, {}); vu::set_vi(c.vu0, {}u, {} + 1u);", i.dest(), i.fs(), vi(i.ft()), i.ft(), vi(i.ft()))); break;

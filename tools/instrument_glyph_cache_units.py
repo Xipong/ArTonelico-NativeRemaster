@@ -4,7 +4,7 @@ from hashlib import sha256
 import re
 
 from instrument_effect_asset_units import body
-from resource_profile import load_profile, validate_elf
+from aot_stage import retail_image
 
 UNITS={'unit_0004.cpp','unit_000B.cpp','unit_000C.cpp'}
 SOURCES=(
@@ -20,7 +20,7 @@ AOT=(
 
 
 def authenticate_elf(elf):
-    image=validate_elf(elf,load_profile())
+    image=retail_image(elf)
     for lo,hi,pin in SOURCES:
         if sha256(image.read(lo,hi-lo)).hexdigest()!=pin:
             raise ValueError(f'glyph source ELF drift: {lo:#x}')

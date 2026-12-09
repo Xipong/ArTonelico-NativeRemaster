@@ -1,7 +1,7 @@
 """Publish compact geometry reached by display/menu function pointers."""
 from aot_stage import source_block as part, retired_labels
 from hashlib import sha256
-from resource_profile import load_profile,validate_elf
+from aot_stage import require_retail_elf
 
 SPANS=((0x110080,0x1102f4,'de022caee9c4bdf24809f9a91c73cd7c8577d1d758f10bf966c11db1827191f7'),
        (0x1115e8,0x1116b8,'28c5a4376449f53595f9f04a37f928cdfb0fb146875b4ffa23c4153c09a0151a'),
@@ -14,7 +14,7 @@ def retire(old,keep=()):
 
 def instrument_unit(name,text,elf):
     if name!='unit_0004.cpp':return text
-    validate_elf(elf,load_profile())
+    require_retail_elf(elf)
     for a,b,pin in SPANS:
         if sha256(part(text,a,b).encode()).hexdigest()!=pin:raise ValueError(f'callback screen AOT changed: {a:#x}')
     for first,last,method in ((0x1115e8,0x1116b8,'false'),(0x1116b8,0x111788,'true')):

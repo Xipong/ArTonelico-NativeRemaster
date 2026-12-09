@@ -2,9 +2,9 @@
 from __future__ import annotations
 
 from aot_stage import source_block as block, retired_labels
+from aot_stage import require_retail_elf
 import hashlib
 
-ELF_SHA256='2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15'
 SPANS={
     'unit_0004.cpp':(
         (0x1104e8,0x11074c,'0f27b3d8fd18f4d4ff2ae4018c6f4ed1ddeb6555bdbe57c9a0c3f4147441d979'),
@@ -23,8 +23,7 @@ def retired(text,keep=()):
 
 def instrument_unit(name,text,elf):
     if name not in SPANS:return text
-    if len(elf)!=9974324 or hashlib.sha256(elf).hexdigest()!=ELF_SHA256:
-        raise ValueError('native screen records require the pinned retail ELF')
+    require_retail_elf(elf)
     for first,last,pin in SPANS[name]:
         old=block(text,first,last)
         if hashlib.sha256(old.encode()).hexdigest()!=pin:
