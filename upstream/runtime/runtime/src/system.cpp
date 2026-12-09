@@ -59,7 +59,7 @@
 #include "at1_fastboot.hpp"
 #include "at1_native_resources.hpp"
 #include "at1_native_effect_assets.hpp"
-#include "at1_desktop_pointer.hpp"
+#include "input/desktop/coordinator.hpp"
 #include "at1_guest_source_ram.hpp"
 #include "ps2/native_pointer.hpp"
 #include "../../host/desktop_pointer.hpp"

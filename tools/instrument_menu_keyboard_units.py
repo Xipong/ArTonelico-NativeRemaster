@@ -59,7 +59,7 @@ def keyboard_sites():
 
 
 SITES, WORDS = keyboard_sites()
-INCLUDE = '#include "at1_desktop_pointer.hpp"\n'
+INCLUDE = '#include "input/desktop/coordinator.hpp"\n'
 RECEIPT = 'at1-menu-keyboard-instrumentation.json'
 
 

@@ -132,7 +132,7 @@ def test_actual_cpu_modal_lifetimes_and_presented_mailbox(transformed,tmp_path,d
     method=next(n for n in ast.walk(tree) if isinstance(n,ast.FunctionDef) and n.name=='test_actual_transformed_native_and_host_contract')
     source=next(n.value.value for n in method.body if isinstance(n,ast.Assign) and any(isinstance(t,ast.Name) and t.id=='source' for t in n.targets))
     source=source.replace('#include "at1_dialogue_pointer.hpp"',
-        '#include "at1_desktop_pointer.hpp"\n#include "at1_backdrop_source.hpp"')
+        '#include "input/desktop/coordinator.hpp"\n#include "at1_backdrop_source.hpp"')
     # The prerequisite text transform is present in the pinned AOT. Text
     # replacement is an explicit fixture boundary, not the subject of this
     # coordinator test; allow only its one exercised draw-site observer.
@@ -460,7 +460,7 @@ void unit_00B4(Cpu&c,std::uint32_t entry,std::uint32_t){
     slices=tmp_path/'actual-slices.cpp';slices.write_text(source)
     harness=old.HARNESS[:old.HARNESS.index('int main(')]
     harness=harness.replace('desktop_input::PointerBridge transport;','auto &transport=desktop_input::pointer_bridge();')
-    harness+='#include "at1_desktop_pointer.hpp"\n#include <thread>\n'
+    harness+='#include "input/desktop/coordinator.hpp"\n#include <thread>\n'
     # Existing source-certified fixture initializers with only the storage adapter
     # changed from private vectors to actual ps2::g_ram. Proven bridge tests retain
     # the full admission matrix; this test covers the new owner/scheduler seam.

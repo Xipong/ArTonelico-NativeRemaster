@@ -40,7 +40,7 @@ def main():
  end=Path(__file__).with_name('items_category_desktop.cpp').read_text()
  with tempfile.TemporaryDirectory() as d:
   d=Path(d);p=d/'category-desktop.cpp';exe=d/'tabs'
-  p.write_text(controlled_geometry('#include "at1_battle_hud.hpp"\n#include "at1_widescreen.hpp"\n#include "desktop_pointer.hpp"\n#include "at1_desktop_pointer.hpp"\n#include AT1_KERNEL_CPP\n#include "ps2/generated.hpp"\n#include <fstream>\n#include <iostream>\n#include <cstring>\n#include <vector>\n#include <thread>\n'+fixture[0]+prefix+endpoints+bodies+support+end, wide_geometry='true'))
+  p.write_text(controlled_geometry('#include "at1_battle_hud.hpp"\n#include "at1_widescreen.hpp"\n#include "desktop_pointer.hpp"\n#include "input/desktop/coordinator.hpp"\n#include AT1_KERNEL_CPP\n#include "ps2/generated.hpp"\n#include <fstream>\n#include <iostream>\n#include <cstring>\n#include <vector>\n#include <thread>\n'+fixture[0]+prefix+endpoints+bodies+support+end, wide_geometry='true'))
 
   subprocess.run([*shlex.split(os.environ.get('CXX','g++ -mavx2')),'-std=c++20','-O0','-g','-Wno-attributes','-ffunction-sections','-fdata-sections','-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie','-pthread',*ITEMS_KERNEL_INCLUDES,'-DAT1_KERNEL_CPP="'+str(ROOT/'upstream/runtime/runtime/src/kernel.cpp')+'"',str(p),*WIDE_LIST_KERNEL_SOURCES,'-Wl,--gc-sections','-o',str(exe)],check=True,timeout=180)
   subprocess.run([str(exe),os.environ['AT1_ELF']],check=True,timeout=30)

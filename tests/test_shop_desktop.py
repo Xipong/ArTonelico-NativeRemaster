@@ -22,7 +22,7 @@ def main():
  draw=draw.replace('L_00142704:\n','L_00142704:\n co.recipe_observe(c,ps2::at1_recipe_pointer::Seam::list_rendered,ram());\n')
  cpp+=old.wrap('draw_native',draw)+old.wrap('tail_native',old.part(b,0x1163b0,0x116420))
  support=(ROOT/'tests/shop_desktop_fixture.cpp').read_text()
- cpp='#include "desktop_pointer.hpp"\n#include "at1_desktop_pointer.hpp"\n#include AT1_KERNEL_CPP\n#include <thread>\n#define main bridge_unit_main\n'+cpp+'\n#undef main\n'+support
+ cpp='#include "desktop_pointer.hpp"\n#include "input/desktop/coordinator.hpp"\n#include AT1_KERNEL_CPP\n#include <thread>\n#define main bridge_unit_main\n'+cpp+'\n#undef main\n'+support
  cancel_read='    set32(c.r[15], ld32((c.r[15].w[0] - 5584u)));\n    c.r[15].d[0] = c.r[15].d[0] & 16384ull;'
  assert cpp.count(cancel_read)==1
  cpp=cpp.replace(cancel_read,cancel_read.replace('ld32((c.r[15].w[0] - 5584u))','co.selector_cancel_pressed(c,std::span<std::uint8_t>(g_ram,kRamSize),ld32(0xadea30))'))

@@ -287,7 +287,7 @@ def desktop_program(bodies: str, *, wide_packets=False) -> str:
     from items_kernel_sources import controlled_geometry
     before, after = (PROJECT / 'tests/input/recipe_desktop_fixture.cpp').read_text().split('// REUSED FIXTURE HERE')
     includes = '\n'.join((
-        '#include "desktop_pointer.hpp"', '#include "at1_desktop_pointer.hpp"',
+        '#include "desktop_pointer.hpp"', '#include "input/desktop/coordinator.hpp"',
         '#include AT1_KERNEL_CPP', '#include "ps2/generated.hpp"',
         '#include <iostream>', '#include <cstring>', '#include <vector>', '#include <thread>',
     )) + '\n'

@@ -88,7 +88,7 @@ def run_target(*, all_party, widescreen):
         prefix, bodies, setup = wide_frame(prefix, bodies, setup, all_party)
         name = 'wide_' + name
         includes = '#include "at1_battle_hud.hpp"\n#include "at1_widescreen.hpp"\n'
-    includes += '#include "desktop_pointer.hpp"\n#include "at1_desktop_pointer.hpp"\n#include AT1_KERNEL_CPP\n#include "ps2/generated.hpp"\n#include <fstream>\n#include <iostream>\n#include <cstring>\n#include <vector>\n#include <thread>\n'
+    includes += '#include "desktop_pointer.hpp"\n#include "input/desktop/coordinator.hpp"\n#include AT1_KERNEL_CPP\n#include "ps2/generated.hpp"\n#include <fstream>\n#include <iostream>\n#include <cstring>\n#include <vector>\n#include <thread>\n'
     kernel = (TESTS / 'items_kernel_host.hpp').read_text()
     case = (TESTS / (name + '_case.inc')).read_text()
     source = controlled_geometry(includes + kernel + prefix + bodies + setup + case,

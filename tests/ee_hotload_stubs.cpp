@@ -21,7 +21,7 @@ std::uint32_t physical(std::uint32_t a) { if (a >= kRamSize) std::abort(); retur
 // Unrelated optional native subsystems/device state are disabled in this
 // synthetic machine; real EE RAM/CPU, kernel and hardware sections are kept.
 #include "at1_native_effect_assets.hpp"
-#include "at1_desktop_pointer.hpp"
+#include "input/desktop/coordinator.hpp"
 #include "desktop_pointer.hpp"
 #include "at1_fastboot.hpp"
 #include "at1_widescreen.hpp"

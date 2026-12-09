@@ -1,5 +1,5 @@
 #include "../fixtures/ee_ram_only.hpp"
-#include "at1_desktop_pointer.hpp"
+#include "input/desktop/coordinator.hpp"
 #include "at1_host_input.hpp"
 #include "ps2/generated.hpp"
 #include <fstream>

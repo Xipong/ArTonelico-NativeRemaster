@@ -24,7 +24,7 @@
 
 `renderer.cpp` управляет жизненным циклом рендерера и диспетчеризует очередь.
 Приватные заголовки остаются рядом с реализацией; внешние потребители используют
-`renderer.hpp`, `gpu.hpp`, `hwdraw.hpp`, `window.hpp`, `at1_desktop_pointer.hpp`
+`renderer.hpp`, `gpu.hpp`, `hwdraw.hpp`, `window.hpp`, `input/desktop/coordinator.hpp`
 и `at1_ui_text.hpp`.
 
 ## Контракты между владельцами

@@ -52,7 +52,7 @@ AND = '    c.r[15].d[0] = c.r[15].d[0] & 8192ull;\n'
 RAM = 'ps2::guest_source_ram()'
 RECEIPT_NAME = 'at1-pointer-instrumentation.json'
 DESKTOP_SESSION = 'ps2::at1_desktop_pointer::session()'
-DESKTOP_INCLUDE = '#include "at1_desktop_pointer.hpp"\n'
+DESKTOP_INCLUDE = '#include "input/desktop/coordinator.hpp"\n'
 
 def desktop_selector_read(method, operand):
     return f'{DESKTOP_SESSION}.{method}(c, {operand})'

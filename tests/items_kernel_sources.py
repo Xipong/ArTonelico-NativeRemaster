@@ -91,7 +91,7 @@ def desktop_items_source(head, tail, bodies, *, endpoints=None, wide=False):
     support = (tests / 'items_pointer_fixture.cpp').read_text()
     support = support[support.index('using namespace ps2;'):support.index('int main(')]
     includes = '''#include "desktop_pointer.hpp"
-#include "at1_desktop_pointer.hpp"
+#include "input/desktop/coordinator.hpp"
 #include AT1_KERNEL_CPP
 #include "ps2/generated.hpp"
 #include <fstream>
@@ -130,7 +130,7 @@ def controlled_geometry(source: str, *, wide_geometry: str = "false") -> str:
     source = source.replace("co.on_frame_presented(", "fixture_render::presented(co,")
     return r'''
 #include "desktop_pointer.hpp"
-#include "at1_desktop_pointer.hpp"
+#include "input/desktop/coordinator.hpp"
 namespace fixture_render {
 namespace pg=at1::presented_geometry;
 inline bool renderer_geometry=true; // explicit missing/partial-image fault

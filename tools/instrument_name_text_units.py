@@ -29,7 +29,7 @@ def reviewed_original(source):
     """Recover the complete reviewed name/list predecessor without rewriting it."""
     if sha(source.encode()) in REVIEWED_UNITS:
         return source
-    if source.startswith('#include "at1_desktop_pointer.hpp"\n'):
+    if source.startswith('#include "input/desktop/coordinator.hpp"\n'):
         import instrument_recipe_pointer_units as recipe
         raw = recipe.recipe_original('unit_0005.cpp', source)
     else:

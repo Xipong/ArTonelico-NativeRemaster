@@ -2,7 +2,7 @@
 // No generated AOT, GDI, game or GPU is exercised by this component fixture.
 #include "../../native/at1_system_menu.cpp"
 #include <iostream>
-#include "at1_desktop_pointer.hpp"
+#include "input/desktop/coordinator.hpp"
 #include "desktop_pointer.hpp"
 #include <thread>
 #include <tuple>

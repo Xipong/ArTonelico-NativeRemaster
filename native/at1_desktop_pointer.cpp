@@ -1,4 +1,4 @@
-#include "at1_desktop_pointer.hpp"
+#include "input/desktop/coordinator.hpp"
 #include "desktop_pointer.hpp"
 
 namespace ps2::at1_desktop_pointer {

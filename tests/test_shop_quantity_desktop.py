@@ -30,7 +30,7 @@ def main():
  cpp+='void unit_000F(Cpu&c,unsigned e,unsigned){check(e==139||e==158,"settled animation boundary");c.pc=c.r[31].w[0];}\nvoid unit_0004(Cpu&c,unsigned e,unsigned){check(e==255,"alpha boundary");c.pc=c.r[31].w[0];}\nnamespace ps2 {void breakpoint(Cpu&,unsigned){throw std::runtime_error("unexpected quantity division");}}\n'
  cpp+=''.join(old.wrap(n,old.part(src[u],a,b)) for u,n,a,b in specs)
  support=(ROOT/'tests/shop_quantity_desktop.cpp').read_text()
- cpp='#include "desktop_pointer.hpp"\n#include "at1_desktop_pointer.hpp"\n#include AT1_KERNEL_CPP\n#include <thread>\n#define main bridge_unit_main\n'+cpp+'\n#undef main\n'+support
+ cpp='#include "desktop_pointer.hpp"\n#include "input/desktop/coordinator.hpp"\n#include AT1_KERNEL_CPP\n#include <thread>\n#define main bridge_unit_main\n'+cpp+'\n#undef main\n'+support
  run_items_kernel(cpp, elf)
 
 

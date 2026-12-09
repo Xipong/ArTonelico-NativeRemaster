@@ -2,7 +2,7 @@
 // No live game, GDI or GPU.
 #include "../../native/at1_system_menu.cpp"
 #include <iostream>
-#include "at1_desktop_pointer.hpp"
+#include "input/desktop/coordinator.hpp"
 #include "desktop_pointer.hpp"
 #include <source_location>
 #include <fstream>

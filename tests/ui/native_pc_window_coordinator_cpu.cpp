@@ -2,7 +2,7 @@
 // -> page command. Only guest RAM, raster, and presentation are fixtures.
 #include "native_pc_window_fixture.hpp"
 #include "at1_guest_source_ram.hpp"
-#include "at1_desktop_pointer.hpp"
+#include "input/desktop/coordinator.hpp"
 #include "desktop_pointer.hpp"
 #include "ps2/native_video.hpp"
 #include <thread>

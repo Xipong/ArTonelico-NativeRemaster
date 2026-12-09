@@ -22,7 +22,7 @@
 #include "ps2/audio_clock.hpp"
 #include <iostream>
 #include "music_capture_file.hpp"
-#include "at1_desktop_pointer.hpp"
+#include "input/desktop/coordinator.hpp"
 #include "at1_battle_pointer.hpp"
 #include "at1_guest_source_ram.hpp"
 #include "at1_scene_capture.hpp"

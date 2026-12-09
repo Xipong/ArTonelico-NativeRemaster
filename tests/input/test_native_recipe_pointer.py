@@ -60,7 +60,7 @@ class RecipeTests(unittest.TestCase):
         (standalone/unit).write_text(dialogue.original_unit(unit,(self.generated/unit).read_text()))
         for name in helper.UNIT_SHA256:
             text=(standalone/name).read_text();out=helper.transform_unit(name,text)
-            self.assertIn('#include "at1_desktop_pointer.hpp"',out)
+            self.assertIn('#include "input/desktop/coordinator.hpp"',out)
             with self.assertRaises(ValueError):helper.transform_unit(name,out)
             with self.assertRaises(ValueError):helper.transform_unit(name,text+'\n')
         output=self.out/'recipe-instrumented'
