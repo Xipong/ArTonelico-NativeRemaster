@@ -1,6 +1,5 @@
 #pragma once
 
-#include "at1_native_ui.hpp"
 #include "at1_resource_identity.hpp"
 #include <array>
 #include <atomic>
@@ -22,7 +21,7 @@ inline constexpr std::array sheets{
 inline constexpr std::string_view container = "fpack/battle.fp";
 
 struct Slot { Atlas atlas; unsigned x, y, width, height; };
-inline constexpr unsigned commands = 0, names = 10, headings = 18, stats = 19, no_caption = ~0u;
+inline constexpr unsigned commands = 0, names = 10, headings = 18, stats = 19;
 // Original 20-byte sprite records at 49de30, 49d970, 49e118, 49da10, and 49da24.
 inline constexpr std::array<Slot, 21> slots = [] {
     std::array<Slot, 21> out{};
@@ -36,23 +35,6 @@ inline constexpr std::array<Slot, 21> slots = [] {
     return out;
 }();
 
-inline unsigned caption(std::uint64_t tex0, unsigned u0, unsigned v0, unsigned u1, unsigned v1) {
-    // Dimensions and format shortlist source candidates. The uploaded image and
-    // latched CLUT must separately match the corresponding authenticated sheet.
-    const unsigned psm = (tex0 >> 20) & 63u, w = (tex0 >> 26) & 15u, h = (tex0 >> 30) & 15u;
-    for (unsigned i = 0; i < slots.size(); ++i) {
-        const auto &s = slots[i];
-        const auto &sheet = sheets[unsigned(s.atlas)];
-        const bool index_format = psm == sheet.psm ||
-            (sheet.psm == 0x13 && psm == 0x1b) ||
-            (sheet.psm == 0x14 && (psm == 0x24 || psm == 0x2c));
-        if (index_format && w == sheet.width_bits && h == sheet.height_bits &&
-            u0 == s.x*16+8 && v0 == s.y*16+8 &&
-            u1 == (s.x+s.width)*16+8 && v1 == (s.y+s.height)*16+8) return i;
-    }
-    return no_caption;
-}
-
 inline bool owns(unsigned slot, const resources::SourceAsset &asset) {
     if (slot >= slots.size() || asset.container != container || asset.asset_id.empty()) return false;
     const auto path = sheets[unsigned(slots[slot].atlas)].path;
@@ -60,25 +42,17 @@ inline bool owns(unsigned slot, const resources::SourceAsset &asset) {
            asset.original_name.ends_with(".lzr");
 }
 
-struct Materials {
-    std::array<native_ui::Canvas, slots.size()> rows;
-    const native_ui::Canvas *find(unsigned slot) const {
-        if (slot >= rows.size()) return nullptr;
-        const auto &c = rows[slot];
-        const auto &s = slots[slot];
-        return c.width == s.width && c.height == s.height && native_ui::valid(c) &&
-            !c.glyph_mode && !c.source_paint ? &c : nullptr;
-    }
-};
-// Each process may opt in at cold boot. Resource delivery arms the graphics
-// observer before the first battle TIM2 image is passed to its retail consumer.
-inline bool requested(std::string_view catalog,std::string_view table,
-                      std::string_view names,std::string_view commands,
-                      std::string_view headings,std::string_view stats) {
-    return !catalog.empty() && (!table.empty() || names=="1" || commands=="1" ||
-                                headings=="1" || stats=="1");
-}
-inline std::atomic_bool active{false}, battle_resource_served{false};
+// Cold-boot resources are immutable. Only the source/EE owner consults this
+// receipt; a submitted caption retains its selected asset across later remounts.
+inline std::atomic_bool battle_resource_served{false};
 inline ps2::PublishedLease<resources::SourceCatalog> sources;
-inline ps2::PublishedLease<Materials> materials;
+
+inline std::shared_ptr<const resources::SourceAsset> original(unsigned slot) {
+    if(!battle_resource_served)return {};
+    const auto catalog=sources.lease();
+    if(!catalog)return {};
+    for(const auto &asset:catalog->assets)
+        if(owns(slot,asset))return {catalog,&asset};
+    return {};
+}
 }

@@ -31,7 +31,7 @@
 #include "../overlay.hpp"
 #include "../setup.hpp"
 #include "../at1_hd_textures.hpp"
-#include "at1_battle_materials.hpp"
+#include "at1_screen_source.hpp"
 #include "at1_battle_numbers.hpp"
 #include "at1_hud_canvas.hpp"
 #include "at1_encounter_hud_carry.hpp"
@@ -441,8 +441,6 @@ extern OutlineAtlas g_outline_atlas;
 extern At1VkBuffer g_cache;
 extern std::uint64_t g_serial;
 extern at1::hd::Consumer g_hd;
-
-namespace battle = ::at1::battle_materials;
 
 void reset_batch();
 

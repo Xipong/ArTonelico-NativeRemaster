@@ -74,21 +74,8 @@ bool Session::configure(const std::filesystem::path &path,std::string_view boot,
         if (packages_[i+1].load(std::move(bytes),ignored,pin.package)) installed_|=1u<<(i+1);
         else packages_[i+1]=Package{};
     } catch(const std::exception &) { /* Missing/invalid optional root: original AOT. */ }
-    if (installed_ & 2u) try {
-        const auto &battle = packages_[1];
-        auto catalog = std::make_shared<at1::resources::SourceCatalog>();
-        catalog->package_sha256 = battle.digest();
-        catalog->root_ordinal = loose[0].package.root_ordinal;
-        catalog->root_sector = loose[0].package.root_sector;
-        catalog->member_table_offset = loose[0].package.member_table_offset;
-        for (const auto &sheet : ::at1::battle_materials::sheets) {
-            const auto *asset = battle.find(sheet.path);
-            if (!asset) continue;
-            catalog->assets.push_back(*asset);
-        }
-        if (catalog->assets.size() == ::at1::battle_materials::sheets.size())
-            battle_sources.publish(std::move(catalog));
-    } catch (const std::bad_alloc &) { /* Optional evidence cannot disable retail resource delivery. */ }
+    if (installed_ & 2u)
+        battle_sources.publish(packages_[1].source_catalog());
     reset();
     if (ready()) error.clear();
     return ready();
@@ -192,9 +179,9 @@ bool Session::finish(Cpu &c) {
     // One witness per loose root per process, after the actual guest copy.
     // Admission at startup does not prove that the game requested a texture.
     const auto root_slot=p.ordinal/kMaximumResourceCount;
-    // The authenticated loose battle FP is slot 1. Arm before returning to the
-    // original consumer so its first CLUT or image transfer can be observed.
-    // Keep the observer armed thereafter for later draws and battles.
+    // The source widget may now require this exact immutable package artwork
+    // before replacing a caption. It carries the selected asset in the draw;
+    // graphics initialization and later publications cannot change that choice.
     if (root_slot==1 && !::at1::battle_materials::battle_resource_served)
         ::at1::battle_materials::battle_resource_served=true;
     if (root_slot) {

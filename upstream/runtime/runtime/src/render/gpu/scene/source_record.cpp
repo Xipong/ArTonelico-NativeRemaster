@@ -1231,7 +1231,7 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                     // recorder that samples it needs the Vulkan image.
                     std::shared_ptr<DecodedTexture> texture;
                     if (run.look.scene_rgba8) {
-                        const auto &image=std::get<std::shared_ptr<const ::at1::hd::Image>>(LV.material_sources[si]);
+                        const auto &image=std::get<std::shared_ptr<const ::at1::image::Data>>(LV.material_sources[si]);
                         texture=native_texture_decoder.prepare_replacement(image,replacement_requires_exact_alpha(setup));
                     } else if (source_needs_decode(setup,false)) texture=native_texture_decoder.prepare(image_source(setup));
                     const auto vertices=std::span(LV.vertices).subspan(run.first_vertex,run.vertices);
@@ -1365,7 +1365,7 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                     const bool guest_band=draw.sampled_color && draw.sampled_color.grid==::at1::display_resources::RasterGrid::guest;
                     if(guest_band)texture=guest_band_texture(enc,draw.sampled_color,setup);
                     else if (run.look.scene_rgba8) {
-                        const auto &replacement=std::get<std::shared_ptr<const ::at1::hd::Image>>(LV.material_sources[si]);
+                        const auto &replacement=std::get<std::shared_ptr<const ::at1::image::Data>>(LV.material_sources[si]);
                         texture=native_texture_decoder.acquire_replacement(replacement,replacement_requires_exact_alpha(setup));
                     } else if (source_needs_decode(setup,run.look.scene_rgba8)) {
                         if (draw.src && draw.src_frozen) {

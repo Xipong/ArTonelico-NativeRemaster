@@ -16,7 +16,7 @@ bool valid_screen(const screen_source::Draw &draw) {
     using T=scene_source::WorldTopology;
     if(draw.context>=2 || draw.count>draw.vertices.size())return false;
     if(draw.material_only && !draw.count) {
-        if(draw.canvas || draw.paint || draw.linear_cell || draw.raster_band)return false;
+        if(draw.canvas || draw.caption || draw.paint || draw.linear_cell || draw.raster_band)return false;
     } else {
         switch(draw.topology) {
         case T::points: if(draw.count<1)return false;break;
@@ -35,18 +35,31 @@ bool valid_screen(const screen_source::Draw &draw) {
         if(!width || (grid!=Grid::guest && grid!=Grid::physical) ||
            ((grid==Grid::physical || draw.raster_band.padding) && width!=::at1::backdrop::band_view_width) ||
            !draw.raster_band.valid() || !draw.textured || draw.texture || draw.texture.palette ||
-           !draw.fixed_uv || draw.topology!=T::rectangle || draw.material_only || draw.canvas || draw.paint ||
+           !draw.fixed_uv || draw.topology!=T::rectangle || draw.material_only || draw.canvas || draw.caption || draw.paint ||
            draw.sample_u[0] || draw.sample_u[1] || draw.linear_cell)return false;
     } else if(draw.textured && !at1::hud_source::valid(draw.texture))return false;
     const auto [first_u,past_u]=draw.sample_u;
-    if((first_u || past_u) && (!draw.textured || !draw.texture.image || !draw.fixed_uv || draw.canvas || draw.paint ||
+    if((first_u || past_u) && (!draw.textured || !draw.texture.image || !draw.fixed_uv || draw.canvas || draw.caption || draw.paint ||
                   draw.topology!=T::rectangle || first_u>=past_u ||
                   std::min(draw.vertices[0].v,draw.vertices[1].v)<8))return false;
     if(draw.linear_cell) {
         const auto [left,top,right,bottom]=*draw.linear_cell;
-        if(!draw.textured || !draw.texture.image || !draw.fixed_uv || draw.canvas || draw.paint || first_u || past_u ||
+        if(!draw.textured || !draw.texture.image || !draw.fixed_uv || draw.canvas || draw.caption || draw.paint || first_u || past_u ||
            draw.topology!=T::rectangle || left>right || top>bottom || right>1023 || bottom>1023 ||
            draw.vertices[0].u<8 || draw.vertices[0].v<8 || draw.vertices[1].u<8 || draw.vertices[1].v<8)return false;
+    }
+    if(draw.caption) {
+        const auto &paint=*draw.caption;
+        const auto &image=paint.image;
+        const auto [x,y,width,height]=paint.rect;
+        if(!draw.textured || !draw.texture.image || !draw.fixed_uv || draw.topology!=T::rectangle ||
+           draw.canvas || draw.paint || draw.linear_cell || !paint.original || !image || image->format!=4 ||
+           !width || !height || !image->width || !image->height ||
+           x>1024 || y>1024 || width>1024-x || height>1024-y ||
+           image->width%width || image->height%height ||
+           image->blocks.size()!=std::uint64_t(image->width)*image->height ||
+           draw.vertices[0].u!=x*16+8 || draw.vertices[0].v!=y*16+8 ||
+           draw.vertices[1].u!=(x+width)*16+8 || draw.vertices[1].v!=(y+height)*16+8)return false;
     }
     if(draw.paint) {
         const auto &paint=*draw.paint;
@@ -76,7 +89,7 @@ bool valid_screen(const screen_source::Draw &draw) {
 
 bool valid_screen_run(const screen_source::TriangleRun &run) {
     auto &draw=run.draw;
-    if(draw.topology!=scene_source::WorldTopology::triangles || draw.material_only || draw.hud || draw.canvas ||
+    if(draw.topology!=scene_source::WorldTopology::triangles || draw.material_only || draw.hud || draw.canvas || draw.caption ||
        draw.paint || draw.linear_cell || draw.raster_band || !valid_screen(draw))return false;
     if(run.topology==screen_source::TriangleRun::Topology::depth)return run.depth_mesh && !run.suppressed.any() &&
         run.vertices.empty() && run.grid.empty() && run.indices.empty() &&
@@ -246,7 +259,7 @@ void draw_screen_vertices(const screen_source::Draw &draw,std::span<const screen
             }
         } else if(draw.raster_band) gpu::draw_raster_band(state,v,draw.raster_band);
         else gpu::draw(state,v,int(count),draw.paint ? draw.paint->texture : draw.texture,
-                       std::uint32_t(first_u)|(std::uint32_t(past_u)<<16));
+                       std::uint32_t(first_u)|(std::uint32_t(past_u)<<16),draw.caption ? &*draw.caption : nullptr);
         ++g_primitives;
     };
     if(draw.paint) {

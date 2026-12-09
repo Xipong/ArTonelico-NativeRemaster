@@ -10,20 +10,24 @@ struct SpriteImageMaterial {
     scene_source::ImageSource image;
     scene_source::PaletteSource palette;
     owned_image::TextureLease texture;
+    hw::SceneReplacement replacement;
     std::uint64_t surface{};
     std::uint32_t sample_u{};
     ::at1::display_resources::RasterBand raster_band{};
     bool operator==(const SpriteImageMaterial &) const = default;
 };
 
-extern at1::hd::Consumer g_battle_probe;
 extern std::atomic<std::uint64_t> g_hud_accepted, g_hud_refused;
 std::uint32_t make_setup(const MaterialState &, std::uint64_t, std::uint32_t *, const Context * = nullptr);
 std::uint32_t make_mip(const MaterialState &, std::uint64_t, std::uint32_t *, const Context * = nullptr);
 at1::hd::Request hd_request(const State &, std::uint64_t);
 void hd_bind_sources();
-SpriteImageMaterial scene_sprite_image(const at1::hud_source::TextureSource &, const std::uint32_t *, const std::uint32_t *);
-bool draw_original_hud(const State &, const Vertex *, int, const at1::hud_source::TextureSource &);
+SpriteImageMaterial scene_sprite_image(const at1::hud_source::TextureSource &,const std::uint32_t *,const std::uint32_t *,
+                                      const at1::hd::Request &request={},const screen_source::CaptionPaint *caption=nullptr);
+hw::SceneReplacement caption_replacement(const at1::hd::Request &,const owned_image::TextureLease &,
+                                         const screen_source::CaptionPaint *);
+bool draw_original_hud(const State &,const Vertex *,int,const at1::hud_source::TextureSource &,
+                       const screen_source::CaptionPaint *caption=nullptr);
 bool draw_hud_caption(const at1::native_ui::CanvasTarget &, const at1::native_ui::Canvas &, const char **);
 
 inline constexpr std::uint32_t kPrimWords = 28;
@@ -36,7 +40,7 @@ struct Batch {
     // receive only the effective material, even while the observer is armed.
     struct MaterialEvidence {
         at1::hd::Request request{}; // retains raw source selectors
-        unsigned caption = ~0u;
+        bool counted_override{}; // HD diagnostics only; never caption selection
     };
     std::vector<MaterialEvidence> material_evidence;
     std::array<hw::ScenePortrait, hw::kScenePortraitLimit> portraits;
@@ -63,7 +67,7 @@ struct Batch {
 extern Batch g_batch;
 hw::SceneBatch scene_input(const Batch &,const std::uint32_t *,std::uint32_t);
 void record_scene_input(const Batch &,hw::SceneBatch);
-hw::SceneReplacement hd_replacement(const std::shared_ptr<const at1::hd::Image> &,unsigned,unsigned,unsigned,unsigned);
+hw::SceneReplacement hd_replacement(const std::shared_ptr<const at1::image::Data> &,unsigned,unsigned,unsigned,unsigned);
 
 } // namespace ps2::renderer::gpu::detail
 

@@ -6,6 +6,7 @@
 #include "at1_surface_resources.hpp"
 #include "at1_qmap_atlas.hpp"
 #include "at1_battle_numbers.hpp"
+#include "at1_resource_identity.hpp"
 #include "ps2/cpu.hpp"
 #include "render/gpu/gpu.hpp"
 #include "render/queue.hpp"
@@ -35,6 +36,7 @@ extern std::vector<std::string> ui_draws;
 extern unsigned cancelled_dialogues;
 extern std::vector<std::uint64_t> retirements;
 std::vector<std::uint32_t> canvas_pixels;
+std::vector<screen_source::CaptionPaint> selected_captions;
 std::vector<at1::hud_source::Pair> hud_draws;
 std::vector<std::pair<int,unsigned>> outline_draws;
 std::vector<std::uint32_t> one_pixel_draws;
@@ -44,8 +46,9 @@ bool allow_canvas=true;
 bool fail_draw=false;
 void (*observe_render_turn)(){};
 std::vector<std::uint64_t> *effect_raster_order{};
-void draw(const State &material,const Vertex *vertices,int count,const at1::hud_source::TextureSource &image,std::uint32_t) {
+void draw(const State &material,const Vertex *vertices,int count,const at1::hud_source::TextureSource &image,std::uint32_t,const ps2::screen_source::CaptionPaint *caption) {
     if(fail_draw)throw std::runtime_error("test refusal");
+    if(caption)selected_captions.push_back(*caption);
     if(observe_render_turn)observe_render_turn();
     if(effect_raster_order)effect_raster_order->push_back(material.fogcol);
     if(at1::hud_source::window_pair())hud_draws.push_back(*at1::hud_source::window_pair());
@@ -598,6 +601,37 @@ void check_inline_screen_atlas() {
         if(i) assert(gpu::rendered[3*i-1].setup_generation!=cell.setup_generation);
     }
     assert(source_texture(1)==source.texture);
+
+    // Both source choices outlive their producer and cross the real FIFO.
+    // This would fail if compact primitive admission dropped caption leases
+    // or if the consumer consulted a newer catalog/language publication.
+    queue::role()=queue::Role::Emulation;
+    std::array<std::weak_ptr<const at1::image::Data>,2> artwork;
+    std::array<std::weak_ptr<const at1::resources::SourceAsset>,2> originals;
+    for(unsigned version=0;version<2;++version) {
+        auto authored=source;
+        at1::native_ui::Canvas row;
+        row.width=row.height=24;row.raster_scale=4;
+        row.rgba.assign(96*96,0x80403020u+version);
+        row.retain_caption(at1::image::ArtProfile::painted2d);
+        auto original=std::make_shared<at1::resources::SourceAsset>();
+        original->asset_id="source-version-"+std::to_string(version);
+        authored.caption=screen_source::CaptionPaint{row.caption,original,{0,184,24,24}};
+        artwork[version]=row.caption;originals[version]=original;
+        assert(submit(cpu,authored));
+    }
+    assert(gpu::selected_captions.empty() && !artwork[0].expired() && !originals[0].expired());
+    while(!queue::render().empty())ps2::renderer::render_pending(false,{},10);
+    assert(gpu::selected_captions.size()==2);
+    for(unsigned version=0;version<2;++version) {
+        const auto &paint=gpu::selected_captions[version];
+        assert(paint.image==artwork[version].lock() && paint.original==originals[version].lock());
+        assert(paint.image->blocks.front()==0x80403020u+version &&
+               paint.original->asset_id=="source-version-"+std::to_string(version));
+        assert(paint.image->art_profile==at1::image::ArtProfile::painted2d);
+    }
+    gpu::selected_captions.clear();
+    assert(artwork[0].expired() && artwork[1].expired() && originals[0].expired() && originals[1].expired());
 }
 
 void check_shared_ui_ink() {

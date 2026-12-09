@@ -2,6 +2,7 @@
 // Owned native UI assets and geometry. Source replacements carry explicit
 // paint bounds, depth and opacity; the renderer never replays source commands.
 #include "at1_ui_coordinates.hpp"
+#include "at1_image_data.hpp"
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -81,11 +82,12 @@ inline constexpr std::uint32_t neutral_tint=0x80808080u;
 
 // Catalog raster data is immutable after preparation. Every draw retains the
 // same allocation, including when a later scene replaces the whole catalog.
-struct CaptionRaster {
-    explicit CaptionRaster(std::vector<std::uint32_t> source) : pixels(std::move(source)) {
-        for(auto pixel:pixels)max_alpha=std::max(max_alpha,pixel>>24);
+struct CaptionRaster : image::Data {
+    CaptionRaster(std::vector<std::uint32_t> source,unsigned w,unsigned h,image::ArtProfile sampling) {
+        width=w;height=h;format=4;art_profile=sampling;
+        for(auto pixel:source)max_alpha=std::max(max_alpha,pixel>>24);
+        blocks=std::move(source);
     }
-    std::vector<std::uint32_t> pixels;
     unsigned max_alpha{};
 };
 
@@ -129,9 +131,12 @@ struct Canvas {
     std::shared_ptr<const CaptionRaster> caption{};
     std::uint32_t tint=neutral_tint;
 
-    const std::vector<std::uint32_t> &pixels() const { return caption ? caption->pixels : rgba; }
-    void retain_caption() {
-        if(!rgba.empty())caption=std::make_shared<const CaptionRaster>(std::exchange(rgba,{}));
+    std::span<const std::uint32_t> pixels() const {
+        return caption ? std::span(caption->blocks.data(),caption->blocks.size()) : std::span(rgba);
+    }
+    void retain_caption(image::ArtProfile sampling=image::ArtProfile::original_filter) {
+        if(!rgba.empty())caption=std::make_shared<const CaptionRaster>(std::exchange(rgba,{}),
+            width*raster_scale,height*raster_scale,sampling);
     }
 };
 // The source transfers the completed canvas to the ordered renderer.

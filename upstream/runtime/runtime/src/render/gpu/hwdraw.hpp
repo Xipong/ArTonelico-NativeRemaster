@@ -25,7 +25,7 @@
 
 namespace at1::native_ui { struct Canvas; }
 namespace at1::effect_author { struct Group; }
-namespace at1::hd { struct Image; }
+namespace at1::image { struct Data; }
 #include "at1_dialogue_scene.hpp"
 namespace at1::native_ui { struct CanvasTarget; }
 
@@ -78,7 +78,7 @@ struct SceneSurfaceBinding {
 // and sampling policy, and the renderer binds the resident sampled image.
 struct SceneReplacement {
     using Buffer = std::shared_ptr<std::remove_pointer_t<At1VkBuffer>>;
-    std::shared_ptr<const ::at1::hd::Image> image;
+    std::shared_ptr<const ::at1::image::Data> image;
     // Width, height, source origin and extent, and format/sampling.
     std::array<std::uint32_t,7> descriptor{};
     bool operator==(const SceneReplacement &) const = default;

@@ -50,7 +50,7 @@ const CaptionImage &caption_image(const screen_source::Draw &draw,unsigned width
 bool sink(at1::native_ui::Canvas canvas) {
     check(at1::native_ui::valid(canvas),"dense canvas bounds");
     if(canvas.caption) {
-        for(auto pixel:canvas.caption->pixels)canvas.rgba.push_back(at1::native_ui::tint_pixel(pixel,canvas.tint));
+        for(auto pixel:canvas.caption->blocks)canvas.rgba.push_back(at1::native_ui::tint_pixel(pixel,canvas.tint));
         canvas.caption.reset();
         canvas.tint=at1::native_ui::neutral_tint;
     }

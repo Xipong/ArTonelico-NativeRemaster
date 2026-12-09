@@ -59,10 +59,13 @@ void reference(const char *directory,const at1::window_ui::Canvas &canvas) {
         first=false;
         const auto b=image.bounds;
         const auto uv=image.source_uv.value_or(at1::ui_coordinates::RectD{0,0,double(image.width),double(image.height)});
-        out<<"{\"kind\":\"image\",\"bounds\":["<<b.left<<','<<b.top<<','<<b.right<<','<<b.bottom
+        // The public Packet stores source-space geometry as float. Round our
+        // independently authored coordinates before physical projection, just
+        // as a client of that contract must; never decode the produced packet.
+        out<<"{\"kind\":\"image\",\"bounds\":["<<float(b.left)<<','<<float(b.top)<<','<<float(b.right)<<','<<float(b.bottom)
             <<"],\"rgba\":"<<image.rgba<<",\"size\":["<<image.width<<','<<image.height
             <<"],\"nearest\":"<<(image.sampling==at1::window_ui::ImageSampling::nearest?"true":"false")
-            <<",\"uv\":["<<uv.left<<','<<uv.top<<','<<uv.right<<','<<uv.bottom<<"],\"pixels\":[";
+            <<",\"uv\":["<<float(uv.left)<<','<<float(uv.top)<<','<<float(uv.right)<<','<<float(uv.bottom)<<"],\"pixels\":[";
         for(unsigned i=0;i<image.pixels.size();++i){if(i)out<<',';out<<image.pixels[i];}
         out<<"]}";
     }
@@ -71,9 +74,10 @@ void reference(const char *directory,const at1::window_ui::Canvas &canvas) {
 }
 
 bool draw(const ps2::renderer::State &state,const std::array<ps2::renderer::Vertex,2> &vertices,
-          const fixture::Pair &pair,const at1::hud_source::TextureSource &sample={}) {
+          const fixture::Pair &pair,const at1::hud_source::TextureSource &sample={},
+          const ps2::screen_source::CaptionPaint *paint=nullptr) {
     at1::hud_source::Scope owner(&pair);
-    return draw_original_hud(state,vertices.data(),vertices.size(),sample);
+    return draw_original_hud(state,vertices.data(),vertices.size(),sample,paint);
 }
 
 bool caption(const ps2::renderer::State &state,const at1::native_ui::Canvas &canvas,const fixture::Pair &pair) {
@@ -134,15 +138,53 @@ void stage_samples(const char *directory) {
     }
     fixture::check(caption(fixture::state(),canvas,label),"real window stage rejected dense translated caption");
     expect(500,125,564,143,256,72,canvas.rgba,false);
+    // A source-selected caption uses the exact original indexed image and
+    // CLUT, then shares its immutable high-density raster with the real HUD
+    // material consumer. No catalog/global material publication participates.
+    const auto translated=owner(500,160,516,168);
+    const auto caption_id=ps2::at1_tim2_transfer::kNativeSourceBit|32u;
+    fixture::Bytes indices(32*16/2);
+    for(unsigned i=0;i<32*16;++i)indices[i/2]|=std::uint8_t((i%16)<<((i&1)*4));
+    fixture::Pixels colors(16);
+    for(unsigned i=0;i<16;++i)colors[i]=0x80000000u|(i*13u<<16)|(i*7u<<8)|i*11u;
+    auto caption_state=fixture::state();caption_state.ctx[0].tex0=fixture::tex0(ps2::renderer::PSMT4,5,4);
+    const auto original=std::make_shared<at1::resources::SourceAsset>();
+    original->asset_id="at1:window-caption-source";
+    fixture::Bytes tim2(64+indices.size()+colors.size()*4);
+    const auto word=[&](unsigned at,std::uint64_t value,unsigned bytes) {
+        for(unsigned i=0;i<bytes;++i)tim2[at+i]=std::uint8_t(value>>(i*8));
+    };
+    std::memcpy(tim2.data(),"TIM2",4);tim2[4]=4;word(6,1,2);
+    word(16,tim2.size()-16,4);word(20,colors.size()*4,4);word(24,indices.size(),4);word(28,48,2);word(30,16,2);
+    tim2[33]=1;tim2[34]=3;tim2[35]=4;word(36,32,2);word(38,16,2);word(40,caption_state.ctx[0].tex0,8);
+    std::copy(indices.begin(),indices.end(),tim2.begin()+64);
+    for(unsigned i=0;i<16;++i)word(64+indices.size()+i*4,colors[i],4);
+    original->tim2=std::move(tim2);
+    fixture::check(bool(g_native_images.upload({caption_id,0,0},{32,16,ps2::renderer::PSMT4},indices)),
+                   "caption original indices rejected");
+    fixture::check(bool(g_native_images.upload({caption_id,1,0},{16,1,ps2::renderer::PSMCT32},
+        {reinterpret_cast<const std::uint8_t *>(colors.data()),colors.size()*4})),"caption original CLUT rejected");
+    at1::native_ui::Canvas ink;ink.width=16;ink.height=8;ink.raster_scale=4;
+    ink.rgba.resize(64*32);
+    for(unsigned y=0;y<32;++y)for(unsigned x=0;x<64;++x)
+        ink.rgba[y*64+x]=((x%7?64u:128u)<<24)|((x*3u)<<16)|((y*5u)<<8)|0x73u;
+    const auto caption_pixels=ink.rgba;
+    ink.retain_caption(at1::image::ArtProfile::painted2d);
+    const ps2::screen_source::CaptionPaint paint{ink.caption,original,{0,0,16,8}};
+    const at1::hud_source::TextureSource original_texture{caption_state.ctx[0].tex0,{caption_id,0,0},
+        {{caption_id,1,0},0,16,0,0,ps2::scene_source::PaletteSource::Order::linear}};
+    fixture::check(draw(caption_state,fixture::vertices(translated,.5,.5,16.5,8.5),translated,original_texture,&paint),
+                   "explicit caption artwork was not accepted by its original material");
+    expect(500,160,516,168,64,32,caption_pixels,true);
     const auto &accepted=g_hud_builder.pending();
-    fixture::check(accepted.draws.size()==3,"connected layer lost source order");
+    fixture::check(accepted.draws.size()==4,"connected layer lost source order");
     fixture::near(accepted.draws[0].left,accepted.space.width-1440+582*2.25,"original image stayed in GS buffer coordinates");
     fixture::near(accepted.draws[2].right,accepted.space.width-1440+564*2.25,"caption used old source affine");
     auto stale_bar=bar;
     ++stale_bar.first.display.revision;
     ++stale_bar.second.display.revision;
     fixture::check(!draw(fixture::state(false),fixture::vertices(stale_bar),stale_bar),"stale HUD suppressed the fallback draw");
-    fixture::check(g_hud_builder.pending().draws.size()==3,"stale draw discarded accepted HUD");
+    fixture::check(g_hud_builder.pending().draws.size()==4,"stale draw discarded accepted HUD");
     fixture::check(!at1::window_ui::presented(11,41,7,at1::window_ui::Layer::hud),"offscreen draw forged a present receipt");
     // A field HUD base can arrive after overlays. The public entry must
     // compose it below those overlays, rather than replace the staged layer.
@@ -150,14 +192,14 @@ void stage_samples(const char *directory) {
     base.space=accepted.space;base.frame=accepted.frame;base.layer=accepted.layer;
     base.owner_epoch=accepted.owner_epoch-1;
     base.authored_hud_base=true;base.images={expected.images[1]};
-    fixture::check(!draw_window_ui(base) && accepted.draws.size()==3,
+    fixture::check(!draw_window_ui(base) && accepted.draws.size()==4,
                    "revoked HUD base changed the staged overlay");
     ++base.owner_epoch;
-    fixture::check(draw_window_ui(base) && accepted.draws.size()==4 &&
+    fixture::check(draw_window_ui(base) && accepted.draws.size()==5 &&
                    accepted.authored_hud_base &&
                    window_packet_oracle::image(accepted,0).pixels==base.images.front().pixels,
                    "authored HUD base did not precede the accepted overlay");
-    fixture::check(!draw_window_ui(base) && accepted.draws.size()==4,
+    fixture::check(!draw_window_ui(base) && accepted.draws.size()==5,
                    "duplicate HUD base changed the staged layer");
     expected.images.insert(expected.images.begin(),base.images.front());
     reference(directory,expected);

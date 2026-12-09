@@ -923,7 +923,7 @@ bool submit_screen(Cpu &cpu,const screen_source::Draw &source) {
     if (queue::role()!=queue::Role::Emulation) return false;
     const auto &hud=source.hud;
     const bool inline_hud=!hud || (!source.paint && at1::hud_source::same_sprite(hud->first,hud->second));
-    if (!source.effect_alternative && !source.surface_lease && !source.texture.surface && inline_hud && !source.canvas && !source.raster_band) {
+    if (!source.effect_alternative && !source.surface_lease && !source.texture.surface && inline_hud && !source.canvas && !source.caption && !source.raster_band) {
         finish_field_placements();
         const auto stamp=world_stamp(0);
         auto *prefix=pending_material(stamp);

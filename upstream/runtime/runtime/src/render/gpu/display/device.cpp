@@ -253,11 +253,6 @@ bool init(const WindowTarget *target) {
     ld.entryCount=3;ld.entries=le;g_layout=at1VkDeviceCreateDescriptorSetLayout(g_device,&ld);
     if (!g_layout) throw std::runtime_error("Cannot create native canvas layout");
 
-    // Explicit caption groups also work without an editable text table.
-    // Compile the material lane when any such group can publish a canvas.
-    battle::active = battle::requested(os::env("PS2_AT1_NATIVE_LABELS"),os::env("PS2_AT1_BATTLE_TEXT"),
-        os::env("PS2_AT1_NATIVE_BATTLE_NAMES"),os::env("PS2_AT1_NATIVE_BATTLE_COMMANDS"),
-        os::env("PS2_AT1_NATIVE_BATTLE_HEADINGS"),os::env("PS2_AT1_NATIVE_BATTLE_STATS"));
     ensure_capacity();
 
     hw::Context hc{g_device, g_layout, g_scale, post::drain, g_discrete_adapter};

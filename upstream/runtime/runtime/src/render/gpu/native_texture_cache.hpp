@@ -230,7 +230,7 @@ class TextureDecoder {
     };
     std::map<native_image::Texture::Key,OwnedEntry> owned_;
     native_image::Texture::Key owned_cursor_{};
-    using HdImage=std::shared_ptr<const ::at1::hd::Image>;
+    using HdImage=std::shared_ptr<const ::at1::image::Data>;
     std::map<ReplacementKey,OwnedEntry> replacements_;
     ReplacementKey replacement_cursor_{};
     OwnedEntry *oldest_{},*newest_{};

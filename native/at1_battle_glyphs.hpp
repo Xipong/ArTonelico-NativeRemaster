@@ -1,6 +1,7 @@
 #pragma once
 
 #include "at1_battle_materials.hpp"
+#include "at1_native_ui.hpp"
 #include <algorithm>
 #include <array>
 #include <cstring>

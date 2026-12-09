@@ -65,8 +65,6 @@ std::uint64_t g_serial = 1;
 
 at1::hd::Consumer g_hd;
 
-at1::hd::Consumer g_battle_probe;
-
 namespace battle_numbers = ::at1::battle_numbers;
 
 bool source_material_trace() {
@@ -78,19 +76,12 @@ bool source_material_trace() {
 // ordinary GS batch into a replacement/source-catalogue planning job.
 
 bool hd_material_tracking() {
-    return g_hd.enabled() || source_material_trace() || battle::active;
-}
-
-bool battle_material_trace() {
-    static const bool enabled = os::env("PS2_AT1_BATTLE_MATERIAL_TRACE")=="1";
-    return enabled;
+    return g_hd.enabled() || source_material_trace();
 }
 
 void hd_bind_sources() {
     // No extra shadow/scan for ordinary no-pack or GS-key-only configurations.
     g_hd.bind_sources(source_material_trace() || g_hd.source_keys()?at1::resources::source_catalog.lease():nullptr);
-    if (battle::battle_resource_served)
-        g_battle_probe.bind_sources(battle::sources.lease());
 }
 
 at1::hd::Request hd_request(const State &st,std::uint64_t attr) {
@@ -103,38 +94,35 @@ bool hd_same(const at1::hd::Request &a,const at1::hd::Request &b) {
     return a.tex0==b.tex0 && a.texa==b.texa && a.clamp==b.clamp && a.mipmapped==b.mipmapped;
 }
 
-std::array<std::uint64_t, battle::slots.size()> g_battle_hits{};
-
-std::array<std::uint64_t, battle::slots.size()> g_battle_misses{};
-
-hw::SceneReplacement hd_replacement(const std::shared_ptr<const at1::hd::Image> &image,
+hw::SceneReplacement hd_replacement(const std::shared_ptr<const at1::image::Data> &image,
                                     unsigned x,unsigned y,unsigned width,unsigned height) {
-    const auto format=at1::hd::art_descriptor_format(image->art_profile,image->format);
+    const auto format=at1::image::descriptor_format(image->art_profile,image->format);
     return {image,{image->width,image->height,x,y,width,height,format}};
 }
 
-std::shared_ptr<const at1::hd::Image> battle_caption_image(
-        const std::shared_ptr<const battle::Materials> &owner,unsigned slot,
-        const at1::native_ui::Canvas &canvas) {
-    static std::weak_ptr<const battle::Materials> previous;
-    static std::array<std::shared_ptr<const at1::hd::Image>,battle::slots.size()> images;
-    if (previous.lock()!=owner) {
-        previous=owner;
-        images={};
+hw::SceneReplacement caption_replacement(const at1::hd::Request &request,const owned_image::TextureLease &texture,
+                                         const screen_source::CaptionPaint *paint) {
+    if(!paint || !paint->original || !paint->image || !texture)return {};
+    struct Proof {
+        std::weak_ptr<const owned_image::Texture> texture;
+        std::weak_ptr<const at1::resources::SourceAsset> asset;
+        at1::hd::Request request;
+        bool matches{};
+    };
+    // Only the numerical content proof is memoized. The source draw remains
+    // the sole owner of caption choice, pixels, sampling and original asset.
+    static std::array<Proof,64> proofs;
+    const auto address=reinterpret_cast<std::uintptr_t>(texture.get());
+    const auto asset=reinterpret_cast<std::uintptr_t>(paint->original.get());
+    auto &proof=proofs[(address>>4 ^ asset>>4) % proofs.size()];
+    auto full=request;full.clamp=0;
+    if(proof.request!=full || proof.texture.lock()!=texture || proof.asset.lock()!=paint->original) {
+        proof={texture,paint->original,full,
+            at1::hd::source_matches_native(full,*texture,*paint->original)};
     }
-    auto &image=images[slot];
-    if (!image) {
-        auto prepared=std::make_shared<at1::hd::Image>();
-        prepared->width=canvas.width*canvas.raster_scale;
-        prepared->height=canvas.height*canvas.raster_scale;
-        prepared->format=4;
-        if (slot>=battle::names && slot<battle::headings)
-            prepared->art_profile=at1::hd::ArtProfile::painted2d;
-        prepared->blocks=at1::hd::BlockPayload(
-            std::shared_ptr<const std::vector<std::uint32_t>>(owner,&canvas.pixels()));
-        image=std::move(prepared);
-    }
-    return image;
+    if(!proof.matches)return {};
+    const auto [x,y,width,height]=paint->rect;
+    return hd_replacement(paint->image,x,y,width,height);
 }
 
 const ::at1::battle_text::Formats &battle_number_formats() {
@@ -214,42 +202,18 @@ void plan_hd(std::uint32_t prims) try {
     if (!hd_material_tracking()) return;
     auto &b=g_batch;
     if (b.material_evidence.size()!=b.materials.size()) return;
-    const auto captions = battle::active ? battle::materials.lease() : nullptr;
     const bool trace_source = source_material_trace() && g_source_messages<16;
-    if (!captions && !g_hd.enabled() && !trace_source) return;
+    if (!g_hd.enabled() && !trace_source) return;
     hd_bind_sources();
 
     bool replaced=false;
     for (std::size_t i=0;i<b.materials.size();++i) {
         auto &material=b.materials[i];
         const auto &evidence=b.material_evidence[i];
-        if (!material.raster.textured()) continue;
-        const auto slot = captions ? evidence.caption : battle::no_caption;
-        const auto *canvas = captions ? captions->find(slot) : nullptr;
+        if (!material.raster.textured() || material.replacement) continue;
         const auto &r=evidence.request;
         const auto &native=material.image;
         if (!native) continue;
-        if(canvas) {
-            // Match the complete original base image even if the draw uses
-            // restricted CLAMP. Original wrapping/filtering stays in the draw.
-            auto source_request=r;
-            source_request.clamp=0;
-            const auto source=g_battle_probe.source_match_native(source_request,*native);
-            if(source.status==at1::hd::SourceMatch::Status::unique_package_content &&
-               battle::owns(slot,*source.asset)) {
-                const auto &rect=battle::slots[slot];
-                material.replacement=hd_replacement(battle_caption_image(captions,slot,*canvas),
-                    rect.x,rect.y,rect.width,rect.height);
-                if(battle_material_trace() && ++g_battle_hits[slot]==1)
-                    std::fprintf(stderr,"[at1-battle-material] prepared slot=%u frame=%llu evidence=%s tex0=%016llx\n",
-                        slot,static_cast<unsigned long long>(render_source_frame()),source.asset->original_name.c_str(),
-                        static_cast<unsigned long long>(r.tex0));
-                continue;
-            }
-            if(battle_material_trace() && ++g_battle_misses[slot]==1)
-                std::fprintf(stderr,"[at1-battle-material] unresolved slot=%u frame=%llu tex0=%016llx\n",
-                    slot,static_cast<unsigned long long>(render_source_frame()),static_cast<unsigned long long>(r.tex0));
-        }
         if (trace_source && g_source_messages<16) {
             const auto source=g_hd.source_match_native(r,*native);
             if (source.status==at1::hd::SourceMatch::Status::unique_package_content) {
@@ -268,13 +232,13 @@ void plan_hd(std::uint32_t prims) try {
         // Reject instead of coercing a partial/odd-sized replacement.
         if (im->width<sw || im->height<sh || im->width%sw || im->height%sh) { g_hd.refuse(); continue; }
         material.replacement=hd_replacement(im,sr.x,sr.y,sw,sh);
+        b.material_evidence[i].counted_override=true;
         replaced=true;
     }
     if (replaced) {
         std::uint64_t draws=0;
         for (std::uint32_t i=0;i<prims;++i) {
-            const auto &image=b.materials[b.prims[i*kPrimWords]].replacement.image;
-            draws+=image && image->source.layer!=at1::hd::OverrideLayer::none;
+            draws+=b.material_evidence[b.prims[i*kPrimWords]].counted_override;
         }
         g_hd.count_draw(draws);
     }
@@ -585,7 +549,7 @@ bool draw_native_ui(const at1::native_ui::CanvasTarget &target, const at1::nativ
     if (!scene.logical_w) return refuse("native-canvas-target-unavailable");
 
     const auto count=width*canvas.height;
-    const auto &payload=canvas.ink || canvas.glyph_mode ? glyph_words : canvas.pixels();
+    const auto payload=canvas.ink || canvas.glyph_mode ? std::span<const std::uint32_t>(glyph_words) : canvas.pixels();
     const auto pixels=static_cast<std::uint32_t>(g_arena.size());
     g_arena.insert(g_arena.end(),payload.begin(),payload.end());
     g_arena.push_back(0); // Keep the trailing word available to the canvas shader.
@@ -676,13 +640,6 @@ void mark_scene_static_material(const std::uint32_t *setup,std::uint32_t *rec,
         native_sprite_sampling::doubled_point_texel_centers(setup,rec,bounds)))rec[1]|=hw::kSceneStaticSprite;
 }
 
-unsigned scene_battle_caption(const at1::hd::Request &request,
-                                     const std::uint32_t *setup,const Vertex *v,int count,
-                                     unsigned primitive) {
-    return primitive==6 && (setup[0]&(2u|16u))==(2u|16u) && count>=2
-        ? battle::caption(request.tex0,v[0].u,v[0].v,v[1].u,v[1].v) : battle::no_caption;
-}
-
 void append_scene_material(Batch &batch, const std::uint32_t *raster,
                                                 const std::uint32_t *mipmaps,
                                                 const SpriteImageMaterial &source) {
@@ -690,6 +647,7 @@ void append_scene_material(Batch &batch, const std::uint32_t *raster,
     std::copy_n(raster, kSetupWords, material.raster.data());
     material.mip_policy = mipmaps[0];
     material.image = source.texture;
+    material.replacement = source.replacement;
     material.surface = source.surface;
     material.sample_u = source.sample_u;
     material.raster_band = source.raster_band;
@@ -756,10 +714,7 @@ bool draw_native_unclipped(const State &st, std::uint64_t attr, const SetupCache
     append_scene_material(b,s,cache.mip,source_image);
     if (hd_material_tracking()) {
         const auto request=hd_request(st,attr);
-        const auto caption=battle::active
-            ? scene_battle_caption(request,s,vertices,vertex_count,unsigned(st.prim&7u))
-            : battle::no_caption;
-        b.material_evidence.push_back({request,caption});
+        b.material_evidence.push_back({request});
     }
     mark_scene_static_material(s,record,vertex_count,bool(source_image.texture));
     record[0]=0; record[2]=0; record[3]=std::uint32_t(b.maxx)|(std::uint32_t(b.maxy)<<16);
@@ -776,8 +731,9 @@ bool draw_native_unclipped(const State &st, std::uint64_t attr, const SetupCache
 
 bool draw_impl(const State &st, const Vertex *v, int count, const at1::hud_source::TextureSource &image,
                       std::uint32_t sample_u,
-                      const ::at1::display_resources::RasterBand &band={}) {
-    if (draw_original_hud(st,v,count,image))return true;
+                      const ::at1::display_resources::RasterBand &band={},
+                      const screen_source::CaptionPaint *caption=nullptr) {
+    if (draw_original_hud(st,v,count,image,caption))return true;
     std::uint64_t attr = st.prim;
     const std::uint32_t prim = static_cast<std::uint32_t>(st.prim) & 7u;
     const Context &c = st.ctx[(attr >> 9) & 1u];
@@ -808,7 +764,7 @@ bool draw_impl(const State &st, const Vertex *v, int count, const at1::hud_sourc
             sampled=g_band_image.band;
     }
     sampled.tiles.reset();
-    auto source_image=sampled ? SpriteImageMaterial{} : scene_sprite_image(image,setup,cache.mip);
+    auto source_image=sampled ? SpriteImageMaterial{} : scene_sprite_image(image,setup,cache.mip,hd_request(st,attr),caption);
     source_image.sample_u=sample_u;source_image.raster_band=std::move(sampled);
     const bool fst = flags & 16u, iip = flags & 1u;
     const int ofx = static_cast<int>(c.xyoffset & 0xFFFFu), ofy = static_cast<int>((c.xyoffset >> 32) & 0xFFFFu);
@@ -917,12 +873,8 @@ bool draw_impl(const State &st, const Vertex *v, int count, const at1::hud_sourc
     const bool track_texture = hd_material_tracking();
     if (track_texture && b.material_evidence.empty()) b.material_evidence.resize(materials);
     const auto request = track_texture ? hd_request(st, attr) : at1::hd::Request{};
-    const auto caption = track_texture && battle::active
-        ? scene_battle_caption(request,setup,v,count,prim) : battle::no_caption;
-    const bool same_caption = !track_texture || (!b.material_evidence.empty() &&
-        b.material_evidence.back().caption == caption);
     const bool same_source = materials && b.last_source == source_image;
-    const bool same_material = same_source && same_caption &&
+    const bool same_material = same_source &&
         (b.setup_serial == cache.serial ||
          (std::equal(b.materials.back().raster.words.begin(),b.materials.back().raster.words.end(),setup) &&
           b.materials.back().mip_policy == cache.mip[0] &&
@@ -930,7 +882,7 @@ bool draw_impl(const State &st, const Vertex *v, int count, const at1::hud_sourc
     const auto material_index = static_cast<std::uint32_t>(same_material ? materials - 1 : materials);
     if (!same_material) {
         append_scene_material(b,setup,cache.mip,source_image);
-        if (track_texture || !b.material_evidence.empty()) b.material_evidence.push_back({request,caption});
+        if (track_texture || !b.material_evidence.empty()) b.material_evidence.push_back({request});
         if (cache.mip[0]) ++(cache.mip_top ? g_mip_setups : g_filter_setups);
     }
     b.setup_serial = cache.serial;
@@ -953,8 +905,9 @@ bool draw_impl(const State &st, const Vertex *v, int count, const at1::hud_sourc
     return true; // the ordered batch owns this primitive
 }
 
-void draw(const State &st, const Vertex *v, int count, const at1::hud_source::TextureSource &image, std::uint32_t sample_u) {
-    draw_impl(st,v,count,image,sample_u);
+void draw(const State &st,const Vertex *v,int count,const at1::hud_source::TextureSource &image,std::uint32_t sample_u,
+          const screen_source::CaptionPaint *caption) {
+    draw_impl(st,v,count,image,sample_u,{},caption);
 }
 
 void publish_band_image(const ::at1::display_resources::BandImage &image) {

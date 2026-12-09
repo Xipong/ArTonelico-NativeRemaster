@@ -282,7 +282,7 @@ struct SceneWork {
     std::uint64_t raster_setup_bytes{};
     struct RasterView { std::array<float,4> values;std::uint64_t offset; };
     std::vector<RasterView> raster_views;
-    using MaterialSource=std::variant<std::monostate,native_image::TextureLease,std::shared_ptr<const ::at1::hd::Image>>;
+    using MaterialSource=std::variant<std::monostate,native_image::TextureLease,std::shared_ptr<const ::at1::image::Data>>;
     std::vector<MaterialSource> material_sources;
     std::vector<Run> runs;
     std::vector<LOp> ops;

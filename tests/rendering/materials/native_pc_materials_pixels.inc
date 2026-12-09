@@ -3421,8 +3421,8 @@ void retained_canvas_backdrop_pixels() {
         constexpr std::uint32_t tint=0x65b18373u;
         const auto label_pixels=[&](std::uint32_t pixel) {
             if (catalog) {
-                label.caption=std::make_shared<const at1::native_ui::CaptionRaster>(
-                    std::vector<std::uint32_t>(64,pixel));
+                label.rgba.assign(64,pixel);
+                label.retain_caption();
                 label.tint=tint;
             } else {
                 label.rgba.assign(64,at1::native_ui::tint_pixel(pixel,tint));

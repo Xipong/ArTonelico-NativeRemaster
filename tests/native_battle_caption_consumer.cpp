@@ -106,9 +106,31 @@ int main(int argc,char**argv){
  c.r[28].d[0]=binding.global_pointer;c.r[23].d[0]=ctx;c.r[29].d[0]=sp;c.r[22].d[0]=1828*16;c.r[30].d[0]=1924*16;
  put(0x56e288,0x3f800000u);put(0x56e28c,0x3f800000u);put(0xa7a778,std::uint64_t(0x3f80000080808080ull));
  put(sp+2216,std::uint64_t(0x1163f4));put(sp+2256,std::uint64_t(0x11907c));
+ const auto source_draw=[&](unsigned widget,unsigned index,unsigned alpha=128) {
+  put(widget+8,std::uint16_t(index));
+  const auto table=ps2::load<std::uint32_t>(ps2::g_ram+widget),sprite=table+index*20;
+  const auto word=[&](unsigned offset){return ps2::load<std::uint16_t>(ps2::g_ram+sprite+offset);};
+  c.r[16].d[0]=ctx;c.r[17].d[0]=sprite;c.r[29].d[0]=sp-96;c.r[21].d[0]=widget;
+  put(sp-56,std::uint64_t(widget));put(sp-48,std::uint64_t(0x114a70));put(sp-16,std::uint64_t(0x118b90));
+  put(0xa7a778,std::uint64_t(0x3f80000000808080ull)|(std::uint64_t(alpha)<<24));
+  ps2::screen_source::Draw draw;draw.count=2;draw.textured=true;draw.blend=true;
+  const auto atlas=word(0)==790 ? at1::battle_materials::Atlas::commands :
+      word(0)==786 ? at1::battle_materials::Atlas::headings : at1::battle_materials::Atlas::names;
+  const auto &sheet=at1::battle_materials::sheets[unsigned(atlas)];
+  draw.texture.tex0=(std::uint64_t(sheet.psm)<<20)|(std::uint64_t(sheet.width_bits)<<26)|
+      (std::uint64_t(sheet.height_bits)<<30)|(1ull<<34);
+  draw.texture.image={0xadeae0+unsigned(word(0))*320,0,0};
+  const auto x=std::int64_t(c.r[22].d[0])+std::int16_t(ps2::load<std::uint16_t>(ps2::g_ram+widget+4))*16;
+  const auto y=std::int64_t(c.r[30].d[0])+std::int16_t(ps2::load<std::uint16_t>(ps2::g_ram+widget+6))*16;
+  auto &a=draw.vertices[0];auto &z=draw.vertices[1];
+  a.x=unsigned(x);a.y=unsigned(y);a.z=0x1234;a.rgba=0x808080|(alpha<<24);
+  a.u=word(2)*16+8;a.v=word(4)*16+8;z=a;
+  z.x+=word(10)*16;z.y+=word(12)*16;z.u=word(6)*16+24;z.v=word(8)*16+24;
+  return draw;
+ };
  if (mode.starts_with("material-")) {
   namespace bm = at1::battle_materials;
-  bm::active = mode=="material-ru" || mode=="material-original-edit";
+  const bool translated=mode=="material-ru" || mode=="material-original-edit";
   auto catalog_source=std::make_shared<at1::resources::SourceCatalog>();
   if (const char *atlas_path=std::getenv("AT1_TEST_STOCK_BATTLE_TIM2")) {
    auto bytes=file(atlas_path);
@@ -116,41 +138,80 @@ int main(int argc,char**argv){
    catalog_source->assets.push_back({"source:test:checked-retail","fpack/battle.fp",
        "res/TIM/battle/AT_BATTLE.tm2.lzr",11,0,0,std::move(bytes)});
   }
+  // The actual retail widget path below needs a selected source record. Pixel
+  // and CLUT content are exercised independently by the production HUD oracle.
+  for(const auto &sheet:bm::sheets) {
+   const auto path=std::string(sheet.path)+".lzr";
+   if(std::ranges::none_of(catalog_source->assets,[&](const auto &asset){return asset.original_name==path;}))
+    catalog_source->assets.push_back({"source:test:selected-asset",std::string(bm::container),path,0,0,0,{}});
+  }
   bm::sources.publish(std::shared_ptr<const at1::resources::SourceCatalog>(catalog_source));
   prepare_battle_captions();
   const auto atlas=at1::battle_glyphs::find_atlas(*catalog_source);
-  const auto materials=bm::materials.lease();
-  if (bm::active) {
-   // Both retail name widgets share these exact sprite records. Exercise the
-   // production material selector for T8 and T8H, not just the table index.
-   for (const auto widget : {0x4a2da8u, 0x4a2f58u}) {
-    const auto names_table=ps2::load<std::uint32_t>(ps2::g_ram+widget);
-    assert(names_table==0x49d970);
-    for (const auto tex0 : {0x20058f85e1312100ull, 0x20058f85e1b12100ull}) {
-     for (const unsigned index : {0u, 6u, 7u, 10u}) {
-      const auto *sprite=ps2::g_ram+names_table+20*index;
-      const auto uv=[&](unsigned offset){return unsigned(ps2::load<std::uint16_t>(sprite+offset))*16+8;};
-      assert(ps2::load<std::uint16_t>(sprite)==785);
-      const auto slot=bm::caption(tex0,uv(2),uv(4),uv(6)+16,uv(8)+16);
-      assert(slot==(index==10 ? bm::no_caption : bm::names+index));
-     }
-    }
+  const auto prepared=[](unsigned slot) -> const at1::native_ui::Canvas * {
+   const auto &canvas=slot<bm::names ? battle.commands[slot].prepared : slot<bm::headings ?
+       battle.names[slot-bm::names].prepared : slot==bm::headings ? battle.headings.prepared : battle.stats[slot-bm::stats].prepared;
+   return canvas.caption ? &canvas : nullptr;
+  };
+  if(!translated) {
+   for(unsigned slot=0;slot<bm::slots.size();++slot)assert(!prepared(slot));
+   std::cout << "0\n";return 0;
+  }
+  // The actual retail widgets choose captions before the renderer. Exact
+  // source records and raw T8/T8H selectors are preserved in both policies.
+  for(const auto widget:{0x4a2da8u,0x4a2f58u}) {
+   put(sp+2272,std::uint64_t(0x2b8d70));put(sp+2296,std::uint64_t(0x2b9264));
+   for(const auto tex0:{0x20058f85e1312100ull,0x20058f85e1b12100ull})for(unsigned index:{0u,6u,7u,10u}) {
+    auto draw=source_draw(widget,index);draw.texture.tex0=tex0;
+    bm::battle_resource_served=true;
+    const bool ready=index<8 && prepared(bm::names+index);
+    assert(draw_source(c,binding,draw)==ready);
+    if(!ready)continue;
+    const auto expected=bm::original(bm::names+index);
+    if(expected) {
+     assert(draw.caption && !draw.canvas && draw.caption->original==expected);
+     assert(draw.caption->image==prepared(bm::names+index)->caption);
+     const auto retained=*draw.caption;
+     bm::sources.publish(nullptr);
+     assert(retained.original->original_name==expected->original_name && retained.image==draw.caption->image);
+     bm::sources.publish(catalog_source);
+    } else assert(draw.canvas && !draw.caption);
    }
   }
-  if (!bm::active) {
-   assert(!materials);std::cout << "0\n";return 0;
+  put(sp+2272,std::uint64_t(0x2ba510));put(sp+2312,std::uint64_t(0x1cf1d0));
+  for(unsigned psm:{0x14u,0x24u,0x2cu})for(unsigned index=0;index<10;++index) {
+   auto draw=source_draw(0x4a39a8,index);
+   draw.texture.tex0=(draw.texture.tex0&~(63ull<<20))|(std::uint64_t(psm)<<20);
+   assert(draw_source(c,binding,draw) && draw.caption && !draw.canvas);
+   assert(draw.caption->image==battle.commands[index].prepared.caption);
+   const auto held=*draw.caption;
+   auto fade=source_draw(0x4a39a8,index,64);
+   assert(draw_source(c,binding,fade) && fade.caption && fade.caption->image==held.image);
+   assert(fade.vertices[0].rgba==0x40808080u && fade.caption->rect==held.rect);
+   auto shifted=source_draw(0x4a39a8,index);++shifted.vertices[0].u;
+   assert(!draw_source(c,binding,shifted) && !shifted.caption && !shifted.canvas);
   }
-  assert(materials);
+  put(sp+2272,std::uint64_t(0x1e6eb0));
+  auto heading=source_draw(0x4a3a38,0);
+  assert(draw_source(c,binding,heading) && heading.caption && !heading.canvas);
+  // New draws see remounts; an already queued object keeps the old pixels and
+  // selected original, without consulting the phase of renderer startup.
+  const auto held=*heading.caption;
+  bm::sources.publish(nullptr);bm::battle_resource_served=false;
+  auto later=source_draw(0x4a3a38,0);
+  assert(draw_source(c,binding,later) && later.canvas && !later.caption);
+  assert(held.image==later.canvas->caption && held.original->original_name.ends_with("AT_BATTLE2.tm2.lzr"));
+  bm::sources.publish(catalog_source);bm::battle_resource_served=true;
   if (mode=="material-original-edit") {
    assert(atlas);
    at1::native_ui::Canvas expected;
    assert(at1::battle_glyphs::render_stat(*atlas,U"PH",bm::stats,expected));
-   const auto *edited=materials->find(bm::stats);
-   assert(edited && edited->raster_scale==expected.raster_scale && edited->pixels()==expected.rgba);
-   assert(!materials->find(bm::stats+1));
+   const auto *edited=prepared(bm::stats);
+   assert(edited && edited->raster_scale==expected.raster_scale && std::ranges::equal(edited->pixels(),expected.rgba));
+   assert(!prepared(bm::stats+1));
   }
   for (unsigned i=0;i<bm::slots.size();++i) {
-   const auto *canvas=materials->find(i);
+   const auto *canvas=prepared(i);
    if (!canvas) {
     assert(i>=bm::stats || (i>=bm::names && i<bm::headings));
     std::cout << "original\n";
@@ -174,27 +235,8 @@ int main(int argc,char**argv){
  }
  unsigned count=0;
  std::memset(ps2::g_spr,0xa5,ps2::kScratchpadSize);
- const auto source_draw=[&](unsigned widget,unsigned index,unsigned alpha=128) {
-  put(widget+8,std::uint16_t(index));
-  const auto table=ps2::load<std::uint32_t>(ps2::g_ram+widget),sprite=table+index*20;
-  const auto word=[&](unsigned offset){return ps2::load<std::uint16_t>(ps2::g_ram+sprite+offset);};
-  c.r[16].d[0]=ctx;c.r[17].d[0]=sprite;c.r[29].d[0]=sp-96;c.r[21].d[0]=widget;
-  put(sp-56,std::uint64_t(widget));put(sp-48,std::uint64_t(0x114a70));put(sp-16,std::uint64_t(0x118b90));
-  put(0xa7a778,std::uint64_t(0x3f80000000808080ull)|(std::uint64_t(alpha)<<24));
-  ps2::screen_source::Draw draw;draw.count=2;draw.textured=true;draw.blend=true;
-  draw.texture.tex0=0x2000050000000000ull;
-  draw.texture.image={0xadeae0+unsigned(word(0))*320,0,0};
-  const auto x=std::int64_t(c.r[22].d[0])+std::int16_t(ps2::load<std::uint16_t>(ps2::g_ram+widget+4))*16;
-  const auto y=std::int64_t(c.r[30].d[0])+std::int16_t(ps2::load<std::uint16_t>(ps2::g_ram+widget+6))*16;
-  auto &a=draw.vertices[0];auto &z=draw.vertices[1];
-  a.x=unsigned(x);a.y=unsigned(y);a.z=0x1234;a.rgba=0x808080|(alpha<<24);
-  a.u=word(2)*16+8;a.v=word(4)*16+8;z=a;
-  z.x+=word(10)*16;z.y+=word(12)*16;z.u=word(6)*16+24;z.v=word(8)*16+24;
-  return draw;
- };
- // The component PLAYER can enable its material planner without serving
- // a loose retail battle.fp. The original widget seam then owns the text.
- at1::battle_materials::active=true;
+ // Without a delivered original package, the same source owner selects its
+ // established area-filtered Canvas policy, independent of renderer startup.
  if (mode=="source-heading") {
   put(sp+2272,std::uint64_t(0x1e6eb0));
   auto draw=source_draw(0x4a3a38,0);

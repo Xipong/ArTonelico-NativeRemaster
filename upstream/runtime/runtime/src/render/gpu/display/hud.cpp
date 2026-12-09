@@ -9,13 +9,16 @@ std::atomic<std::uint64_t> g_hud_accepted{0};
 std::atomic<std::uint64_t> g_hud_refused{0};
 
 SpriteImageMaterial scene_sprite_image(const at1::hud_source::TextureSource &source,
-                                      const std::uint32_t *setup,const std::uint32_t *mip) {
+                                      const std::uint32_t *setup,const std::uint32_t *mip,
+                                      const at1::hd::Request &request,const screen_source::CaptionPaint *caption) {
     if (!(setup[0]&2u) || !source) return {};
-    if (source.surface) return {{},{},{},source.surface};
-    return {source.image,source.palette,bind_native_image(setup,mip,source.image,source.palette),0};
+    if (source.surface) return {{},{},{},{},source.surface};
+    const auto texture=bind_native_image(setup,mip,source.image,source.palette);
+    return {source.image,source.palette,texture,caption_replacement(request,texture,caption),0};
 }
 
-bool draw_original_hud(const State &state,const Vertex *vertices,int count,const at1::hud_source::TextureSource &image_source) {
+bool draw_original_hud(const State &state,const Vertex *vertices,int count,const at1::hud_source::TextureSource &image_source,
+                       const screen_source::CaptionPaint *caption) {
     const auto *proof=at1::hud_source::window_pair();
     if(!proof)return false;
     const auto &pair=*proof;
@@ -37,7 +40,7 @@ bool draw_original_hud(const State &state,const Vertex *vertices,int count,const
             const auto request=hd_request(state,state.prim);
             std::uint32_t setup[kSetupWords]{},mip[kMipWords]{};
             make_setup(state,state.prim,setup);make_mip(state,state.prim,mip);
-            const auto source_image=scene_sprite_image(image_source,setup,mip);
+            const auto source_image=scene_sprite_image(image_source,setup,mip,request,caption);
             if(!source_image.texture)return refused();
             const auto clamp_axis=[](unsigned mode,unsigned lo,unsigned hi,double a,double b) {
                 if(mode==3)return false; // region-repeat needs a different sampler
@@ -48,23 +51,14 @@ bool draw_original_hud(const State &state,const Vertex *vertices,int count,const
                !clamp_axis(unsigned(request.clamp>>2)&3u,unsigned(request.clamp>>24)&1023u,
                     unsigned(request.clamp>>34)&1023u,uv.top,uv.bottom))return refused();
             hd_bind_sources();
-            const auto captions=battle::materials.lease();
-            const auto slot=battle::caption(request.tex0,vertices[0].u,vertices[0].v,vertices[1].u,vertices[1].v);
-            const auto *caption=captions?captions->find(slot):nullptr;
             const at1::hud_canvas::Material material{draw.rgba,draw.tfx,draw.tcc};
-            bool prepared=false;
-            if(caption) {
-                auto source_request=request;source_request.clamp=0;
-                const auto source=g_battle_probe.source_match_native(source_request,*source_image.texture);
-                if(source.status==at1::hd::SourceMatch::Status::unique_package_content && battle::owns(slot,*source.asset)) {
-                    const auto &r=battle::slots[slot];
-                    const at1::hud_canvas::TextureView texture{caption->rgba,caption->width*caption->raster_scale,
-                        caption->height*caption->raster_scale,{double(r.x),double(r.y),double(r.x+r.width),double(r.y+r.height)}};
-                    prepared=at1::hud_canvas::image(pair,draw.space,texture,uv,material,image,draw.source_clip);
-                    if(!prepared)return refused();
-                }
-            }
-            if(!prepared) {
+            if(const auto &replacement=source_image.replacement) {
+                const auto &r=replacement.descriptor;
+                const auto &pixels=replacement.image->blocks;
+                const at1::hud_canvas::TextureView texture{{pixels.data(),pixels.size()},r[0],r[1],
+                    {double(r[2]),double(r[3]),double(r[2]+r[4]),double(r[3]+r[5])}};
+                if(!at1::hud_canvas::image(pair,draw.space,texture,uv,material,image,draw.source_clip))return refused();
+            } else {
                 const auto left=std::floor(std::min(uv.left,uv.right));
                 const auto top=std::floor(std::min(uv.top,uv.bottom));
                 const auto right=std::ceil(std::max(uv.left,uv.right));

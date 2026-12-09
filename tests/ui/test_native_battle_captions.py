@@ -80,7 +80,10 @@ class BattleCaptions(unittest.TestCase):
             env=dict(os.environ)
             for family in ('NAMES','COMMANDS','HEADINGS','STATS'):
                 env[f'PS2_AT1_NATIVE_BATTLE_{family}']='1'
-            blank=subprocess.check_output([str(binary),elf,catalog,'material-jpn'],env=env,text=True)
+            jpn=dict(env)
+            for family in ('NAMES','COMMANDS','HEADINGS','STATS'):
+                jpn[f'PS2_AT1_NATIVE_BATTLE_{family}']='0'
+            blank=subprocess.check_output([str(binary),elf,catalog,'material-jpn'],env=jpn,text=True)
             self.assertEqual(blank.strip(),'0')
             table=ROOT/'localization/ru-opening/battle.at1text'
             env['PS2_AT1_BATTLE_TEXT']=str(table)
