@@ -1404,7 +1404,7 @@ mod tests {
     }
 
     unsafe fn test_readback(device: At1VkDevice, buffer: At1VkBuffer, bytes: usize) -> Vec<u8> {
-        let index = ref_handle::<Device,_>(device).state.lock().last;
+        let index = ref_handle::<Device,_>(device).committed.load(Ordering::Acquire);
         assert_ne!(index, 0);
         assert_ne!(at1VkDevicePoll(device, 1, &index), 0);
         assert_ne!(at1VkBufferInvalidate(buffer, 0, bytes as u64), 0);

@@ -107,7 +107,7 @@ unsafe fn submit_with(
     if let Some(detail) = claims.writer.detail.as_mut() {
         detail.harvest_if_needed(device);
     }
-    let previous = device.state.lock().last;
+    let previous = device.committed.load(Ordering::Relaxed);
     let index = match previous.checked_add(1) {
         Some(index) => index,
         None => {
@@ -320,7 +320,6 @@ unsafe fn submit_with(
         }
     }
     let mut queue = device.state.lock();
-    queue.last = index;
     for texture in &surfaces {
         texture.surface_frame().unwrap().mark_submitted(index);
     }
@@ -375,7 +374,7 @@ pub unsafe extern "C" fn at1VkOnSubmissionComplete(
 ) {
     let device = ref_handle::<Device, _>(h);
     let mut queue = device.state.lock();
-    if index > queue.last || device.lost.load(Ordering::Acquire) {
+    if index > device.committed.load(Ordering::Relaxed) || device.lost.load(Ordering::Acquire) {
         drop(queue);
         if let Some(callback) = info.callback {
             callback(At1VkSubmissionStatus_Error,
@@ -389,7 +388,7 @@ pub unsafe extern "C" fn at1VkOnSubmissionComplete(
     poll(device, false, None);
 }
 pub(crate) unsafe fn poll(device: &Device, wait: bool, target: Option<u64>) -> bool {
-    let last = device.state.lock().last;
+    let last = device.committed.load(Ordering::Acquire);
     let wait_index = target.unwrap_or(last);
     if wait_index > last {
         fail(device, "Submission receipt has not been submitted to this device");
@@ -415,7 +414,8 @@ pub(crate) unsafe fn poll(device: &Device, wait: bool, target: Option<u64>) -> b
     // A fast GPU can already have signalled the submission whose driver
     // call has not returned. Only published receipts may retire their pages,
     // invoke callbacks or become visible to readers.
-    let completed = device.completed.load(Ordering::Relaxed).max(value.min(queue.last));
+    let committed = device.committed.load(Ordering::Relaxed);
+    let completed = device.completed.load(Ordering::Relaxed).max(value.min(committed));
     device.completed.store(completed, Ordering::Release);
     let mut retired = SmallVec::<[Submission; 2]>::new();
     while queue.inflight.front().is_some_and(|s| s.index <= completed) {
@@ -429,7 +429,7 @@ pub(crate) unsafe fn poll(device: &Device, wait: bool, target: Option<u64>) -> b
     {
         callbacks.push(queue.callbacks.pop_front().unwrap());
     }
-    let ready = completed >= target.unwrap_or(queue.last);
+    let ready = completed >= target.unwrap_or(committed);
     drop(queue);
     drop(retired);
     for done in callbacks {
@@ -512,7 +512,7 @@ pub(crate) unsafe fn drain(device: &Arc<Device>) {
 pub(crate) unsafe fn finish_timing(device: &Device) {
     // Keep a pending driver's timestamp pair alive through its receipt commit.
     let mut writer = device.submission.lock();
-    if device.completed.load(Ordering::Acquire) < device.state.lock().last {
+    if device.completed.load(Ordering::Acquire) < device.committed.load(Ordering::Acquire) {
         return;
     }
     let detail = writer.detail.take();
@@ -894,7 +894,7 @@ mod tests {
                 assert!(batch.pending.is_some());
                 assert_eq!(batch.pages.len(), 2);
                 assert_eq!(batch.active_pages, 1);
-                assert_eq!(device.state.lock().last, 0);
+                assert_eq!(device.committed.load(Ordering::Acquire), 0);
             }
             staged.send(()).unwrap();
             signalling.recv_timeout(limit).unwrap();
@@ -1004,7 +1004,7 @@ mod tests {
                 // Releasing the consumer cannot discard the published texture's
                 // initial layout or pixels. A later sealed or unsealed reader
                 // inherits the writes, without a native submit in Release.
-                assert_eq!(device.state.lock().last, iteration as u64 + 2);
+                assert_eq!(device.committed.load(Ordering::Acquire), iteration as u64 + 2);
                 assert!(Arc::strong_count(&device.uploads.lock().pages[0].buffer) > 1);
                 let reader = at1VkBeginEncoding(handle);
                 if finish { assert_eq!(at1VkEncoderSealPendingUploads(reader), 1); }
@@ -1076,7 +1076,7 @@ mod tests {
             // Exhaust the counter only in this test. The next call exercises
             // the production terminal-submit path without a driver fault or
             // a production-only failure-injection switch.
-            device.state.lock().last = u64::MAX;
+            device.committed.store(u64::MAX, Ordering::Release);
             let mut admissions = Vec::<u64>::new();
             let userdata = (&mut admissions as *mut Vec<u64>).cast();
             for _ in 0..2 {
@@ -1085,7 +1085,7 @@ mod tests {
                 assert_eq!(callbacks.load(Ordering::Acquire), 1);
             }
             assert_eq!(admissions, [0, 0]);
-            device.state.lock().last = 0;
+            device.committed.store(0, Ordering::Release);
             drop(device);
             at1VkDeviceRelease(handle);
             at1VkInstanceRelease(context);

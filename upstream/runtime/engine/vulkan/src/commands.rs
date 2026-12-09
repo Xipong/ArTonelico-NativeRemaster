@@ -339,7 +339,6 @@ impl UploadBatch {
 /// Committed receipts only. Completion readers never join native recording or WSI.
 #[derive(Default)]
 pub(crate) struct QueueState {
-    pub last: u64,
     inflight: VecDeque<Submission>,
     callbacks: VecDeque<DoneCallback>,
 }
