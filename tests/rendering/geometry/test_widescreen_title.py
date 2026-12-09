@@ -82,18 +82,6 @@ def test_title_packets(tmp_path):
     code += wrap('0004', [(0x1138b4, 0x113900)])
     def observe_completed_sprite(body):
         body = dispatch_type_zero(body)
-        # Keep the instrumented XY observations. The retail comparison still
-        # executes the packet author and omits the retired transport hooks.
-        body, retired_stores = re.subn(r'^    ps2::at1_widescreen::session\(\)\.hud_panel_store\([^\n]*\n',
-                                      '', body, flags=re.M)
-        assert retired_stores == 2
-        for retired in (
-            '    if (ps2::at1_widescreen::session().emit_encounter_packet_tail(c)) goto L_00114A04;\n',
-            '    ps2::at1_widescreen::session().portrait_packet_store(c, 0u);\n',
-            '    ps2::at1_battle_hud::record_party_sprite(c,false);\n',
-        ):
-            assert body.count(retired) == 1
-            body = body.replace(retired, '')
         edge = 'L_00114A04:\n'
         assert body.count(edge) == 1
         return body.replace(edge, edge + '    observe_title_paint(c);\n')

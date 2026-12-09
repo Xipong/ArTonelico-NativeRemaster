@@ -1179,6 +1179,19 @@ def native_list_original(source):
     return raw
 
 
+def retail_panel_source(body, packet_register, wide):
+    """Recover either the original packet author or its complete wide projection."""
+    if wide.SESSION not in body:
+        return body
+    for offset in (48, 64):
+        store = f'    st64((c.r[{packet_register}].w[0] + {offset}u), c.r[14].d[0]);\n'
+        observed = wide.observed_store(store, wide.SESSION + '.party_panel_xyz(c, c.r[17].w[0], c.r[14].d[0])')
+        if body.count(observed) != 1:
+            raise ValueError('System panel wide producer drift')
+        body = body.replace(observed, store, 1)
+    return body
+
+
 def instrument_native_list(source, *, help_layout=True):
     import instrument_widescreen_units as wide
     if source.count('#include "units.hpp"\n')!=1 or BATTLE_NUMBER_INCLUDE in source:
@@ -1190,27 +1203,8 @@ def instrument_native_list(source, *, help_layout=True):
     begin,end='L_001147E8:\n','L_00114A28:\n'
     if source.count(begin)!=1 or source.count(end)!=1:
         raise ValueError('System original sprite packet boundary drift')
-    validation=wide.portrait_validation_source(source)
-    body=validation[validation.index(begin):validation.index(end)]
-    if wide.GAUGE_PACKET_CALL in body:
-        body=wide.encounter_packet_stage(body,inverse=True)
-    # Authenticate the known wide producer but leave its packet stores intact.
-    # The observer deliberately reads the resulting actual XYZ, not a second
-    # independently guessed widescreen formula.
-    if 'ps2::at1_widescreen::session().' in body:
-        body=body.replace('.category_panel_xyz(', '.party_panel_xyz(')
-        for offset in (48,64):
-            old=f'    st64((c.r[13].w[0] + {offset}u), c.r[14].d[0]);\n'
-            wrapped=wide.observed_store(old, 'ps2::at1_widescreen::session().panel_xyz(c.r[17].w[0], c.r[14].d[0])')
-            scoped=wrapped.replace('panel_xyz(c.r[17]', 'panel_xyz(c, c.r[17]')
-            stamped=wide.hud_value_store(old,'party_panel_xyz(c, c.r[17].w[0], c.r[14].d[0])',13,offset,
-                                         pc=0x1149ac if offset==48 else 0x114a00)
-            # The wide producer may attach a party receipt after the final XYZ.
-            # Invert the exact attached pair for authentication, not for output.
-            if offset==64:
-                body=body.replace(stamped+wide.BATTLE_SPRITE_STORES[0x114a00],stamped,1)
-            if sum(body.count(v) for v in (wrapped,scoped,stamped))!=1:raise ValueError('System sprite wide producer drift')
-            body=body.replace(wrapped,old,1).replace(scoped,old,1).replace(stamped,old,1)
+    body=source[source.index(begin):source.index(end)]
+    body = retail_panel_source(body, 13, wide)
     if sha(body.encode())!='a5692f1b0b809a0dd764889fb0e979dc41e356ff51f6926f4d03c2d531fd7912':
         raise ValueError('System original sprite packet consumer drift')
     source=source.replace('L_00114A04:\n','L_00114A04:\n'+root_sprite_insertion(),1)
@@ -1222,18 +1216,7 @@ def instrument_native_list(source, *, help_layout=True):
     if source.count(begin)!=1 or source.count(end)!=1:
         raise ValueError('System meter scaled-packet boundary drift')
     body=source[source.index(begin):source.index(end)]
-    if 'ps2::at1_widescreen::session().' in body:
-        body=body.replace('.category_panel_xyz(', '.party_panel_xyz(')
-        for offset in (48,64):
-            old=f'    st64((c.r[12].w[0] + {offset}u), c.r[14].d[0]);\n'
-            wrapped=wide.observed_store(old, 'ps2::at1_widescreen::session().panel_xyz(c.r[17].w[0], c.r[14].d[0])')
-            scoped=wrapped.replace('panel_xyz(c.r[17]', 'panel_xyz(c, c.r[17]')
-            stamped=wide.hud_value_store(old,'party_panel_xyz(c, c.r[17].w[0], c.r[14].d[0])',12,offset,
-                                         pc=0x114e98 if offset==48 else 0x114f14)
-            if offset==64:
-                body=body.replace(stamped+wide.BATTLE_SPRITE_STORES[0x114f14],stamped,1)
-            if sum(body.count(v) for v in (wrapped,scoped,stamped))!=1:raise ValueError('System meter wide producer drift')
-            body=body.replace(wrapped,old,1).replace(scoped,old,1).replace(stamped,old,1)
+    body = retail_panel_source(body, 12, wide)
     if sha(body.encode())!='c9506452bc1bac44adba7670c0fb5cf22f60257d5a4c3f755a2cc0e07ac0ebb6':
         raise ValueError('System meter scaled-packet producer drift')
     source=source.replace('L_00114F18:\n','L_00114F18:\n'+root_meter_insertion(),1)

@@ -40,19 +40,14 @@ def original(block):
     # These are observations of source geometry only. Their runtime calls
     # move into the native source author alongside the completed Draw.
     block=block.replace(HYMMNOS_SPLIT,'')
-    for register,offset,expression in (
-        (19,72,'party_number_xyz(c, c.r[14].d[0])'),
-        (19,88,'party_number_xyz(c, c.r[17].d[0])'),
-        (12,72,'text_xyz(c.r[14].d[0])'),
-        (12,88,'text_xyz(c.r[14].d[0])'),
-        (13,8,'party_bar_xyz(c, c.r[14].d[0])'),
+    for expression in (
+        'party_number_xyz(c, c.r[14].d[0])',
+        'party_number_xyz(c, c.r[17].d[0])',
+        'text_xyz(c.r[14].d[0])',
+        'text_xyz(c.r[14].d[0])',
+        'party_bar_xyz(c, c.r[14].d[0])',
     ):
         block=block.replace(f'    (void)ps2::at1_widescreen::session().{expression};\n','')
-        value='c.r[17].d[0]' if offset==88 and register==19 else 'c.r[14].d[0]'
-        name='number' if register==19 else 'bar'
-        block=block.replace(f'    ps2::at1_widescreen::session().hud_{name}_store(c, '
-                            f'(c.r[{register}].w[0] + {offset}u), {value});\n','')
-    block=block.replace('    ps2::at1_battle_hud::record_party_bar(c);\n','')
     block=block.replace('    (void)ps2::at1_widescreen::session().observe_text_cache_miss(c);\n','')
     block=block.replace('    ps2::at1_glyph_cache::stage_text(c.r[8].w[0], c.r[15].d[0]);\n','')
     return block

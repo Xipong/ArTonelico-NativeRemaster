@@ -29,12 +29,9 @@ def original(text):
     # only those exact non-owning hooks to bind the complete source program.
     patterns=(
       r'    \(void\)ps2::at1_widescreen::session\(\)\.(?:party_panel_xyz|category_arrow_xyz)\([^\n]*\);\n',
-      r'    ps2::at1_widescreen::session\(\)\.(?:hud_panel_store|portrait_packet_store|quad_texture_store|category_arrow_quad)\([^\n]*?\);(?:\n|(?=  if \(t\)))',
-      r'    ps2::at1_battle_hud::(?:record_party_sprite|record_burst_fill)\([^\n]*\);\n',
       r'    ps2::at1_system_menu::observe_root_(?:sprite|meter)\([^\n]*\);\n',
       r'    ps2::at1_ui_texture_source::stage_record_sprite\(c\);\n',
       r'    if \(ps2::at1_ui_texture_source::prepare_record_sprite\(c\)\) goto L_00111900;\n',
-      r'    if \(ps2::at1_widescreen::session\(\)\.emit_encounter_packet_tail\(c\)\) goto L_00114A04;\n',
     )
     for pattern in patterns:text=re.sub(pattern,'',text)
     return re.sub(r'\s+','',text)
@@ -193,7 +190,6 @@ def tiled(text):
     tail=old[cut:]
     tail=tail.replace('st64((c.r[13].w[0] + 88u), c.r[14].d[0]);','')
     tail=re.sub(r'    \(void\)ps2::at1_widescreen::session\(\)\.party_panel_xyz\([^\n]*\);\n','',tail)
-    tail=re.sub(r'    ps2::at1_widescreen::session\(\)\.hud_panel_store\([^\n]*?\);','',tail)
     new='\nL_00120570:\n'+draw_source('tile(c,3u)','0x49d7c8u',8)+tail
     text=text.replace(old,new,1)
     for lo,hi,kind,step in ((0x1209b8,0x1209e8,4,0),(0x120c80,0x120cb0,5,0)):

@@ -118,12 +118,6 @@ BATTLE_CAMERA_OWNER = 'L_001CEF34:\n'
 BATTLE_CAMERA_BOUNDARY = ('    st32((c.r[20].w[0] + 52u), c.f[0]);\n'
                           '    set32(c.r[14], c.r[30].w[0] + 16u);\n')
 BATTLE_CAMERA_FIT = '    ps2::at1_widescreen::session().fit_battle_camera(c);\n'
-BATTLE_BURST_STORE = '    ps2::at1_battle_hud::record_burst_fill(c);\n'
-BATTLE_SPRITE_STORES = {
-    0x115c8c: BATTLE_BURST_STORE,
-    0x114a00: '    ps2::at1_battle_hud::record_party_sprite(c,false);\n',
-    0x114f14: '    ps2::at1_battle_hud::record_party_sprite(c,true);\n',
-}
 # Store PC, unit, enclosing function interval, packet base/offset, value wrapper.
 VALUE_SITES = (
     (0x1149ac, '0005', 0x1147e8, 0x114a28, 13, 48, 'party_panel_xyz(c, c.r[17].w[0], c.r[14].d[0])'),
@@ -174,8 +168,6 @@ CAMP_TIMER_LAYOUT = CAMP_TIMER_ORIGIN.replace(
 GAUGE_UNIT = 'unit_0032.cpp'
 GAUGE_TINT_LABEL = 'L_0011660C:\n'
 GAUGE_TINT_CALL = f'    if ({SESSION}.prepare_encounter_tint(c)) goto L_00116668;\n'
-GAUGE_PACKET_LABEL = 'L_00114914:\n'
-GAUGE_PACKET_CALL = f'    if ({SESSION}.emit_encounter_packet_tail(c)) goto L_00114A04;\n'
 GAUGE_TYPE0_LABEL = 'L_00118B58:\n'
 GAUGE_TYPE0_TARGET = 'L_AT1_ENCOUNTER_TYPE0_CALL:\n'
 GAUGE_TYPE0_CALL = f'    if ({SESSION}.prepare_encounter_type0(c)) goto {GAUGE_TYPE0_TARGET.strip().removesuffix(":")};\n'
@@ -601,9 +593,6 @@ def visibility_original(source, owner):
     return visibility_transform(source, owner, inverse=True)
 
 
-ARROW_QUAD_ANCHOR = 'L_00114490:\n'
-ARROW_QUAD_CALL = f'    {SESSION}.category_arrow_quad(c);\n'
-
 def observed_store(store, expression):
     """Keep the source packet byte-for-byte; publish layout evidence beside it.
 
@@ -615,13 +604,6 @@ def observed_store(store, expression):
 
 def category_arrow_stage(source, inverse=False):
     """Observe exact final stores without changing any packet fields."""
-    start,end=source.index('L_00114010:\n'),source.index('L_0011449C:\n')
-    old='    st64((c.r[13].w[0] + 16u), c.r[15].d[0]);\n'
-    new=old+f'    {SESSION}.quad_texture_store(c);\n'
-    before,after=(new,old) if inverse else (old,new)
-    body=source[start:end]
-    if body.count(before)!=1: raise ValueError('type 3 source material seam drift')
-    source=source[:start]+body.replace(before,after,1)+source[end:]
     start,end=source.index('L_0011449C:\n'),source.index('L_00114720:\n')
     body=source[start:end]
     for offset in (48,64):
@@ -630,52 +612,7 @@ def category_arrow_stage(source, inverse=False):
         before,after=(new,old) if inverse else (old,new)
         if body.count(before)!=1: raise ValueError('category arrow packet seam drift')
         body=body.replace(before,after,1)
-    source=source[:start]+body+source[end:]
-    before,after=ARROW_QUAD_ANCHOR,ARROW_QUAD_ANCHOR+ARROW_QUAD_CALL
-    if inverse: before,after=after,before
-    if source.count(before)!=1: raise ValueError('category arrow quad seam drift')
-    return source.replace(before,after,1)
-
-
-def portrait_stage(source, inverse=False):
-    # Add only a read-only observer after each writer's second original XYZ.
-    # Apply last, reverse first; the exact pre-existing arrows and HUD
-    # observers keep their own source-preserving contracts.
-    for kind, lo, hi, after in (
-        (0, '001147E8', '00114A28', f'    {SESSION}.hud_panel_store(c, c.r[17].w[0], (c.r[13].w[0] + 64u), c.r[14].d[0], c.r[18].w[0]);\n'),
-        (3, '0011449C', '00114720', observed_store('    st64((c.r[13].w[0] + 64u), c.r[15].d[0]);\n',
-                                                 f'{SESSION}.category_arrow_xyz(c, c.r[15].d[0])')),
-    ):
-        a, b = source.index(f'L_{lo}:\n'), source.index(f'L_{hi}:\n')
-        new = after + f'    {SESSION}.portrait_packet_store(c, {kind}u);\n'
-        needle, replacement = (new, after) if inverse else (after, new)
-        body = source[a:b]
-        if body.count(needle) != 1:
-            raise ValueError(f'portrait writer seam drift: kind {kind}')
-        source = source[:a] + body.replace(needle, replacement, 1) + source[b:]
-    return source
-
-
-def portrait_validation_source(source):
-    """Validation-only projection for consumers with pre-portrait body pins."""
-    return portrait_stage(source, inverse=True) if '.portrait_packet_store(' in source else source
-
-
-def hud_value_store(old, expression, base, offset, value='c.r[14].d[0]', *, pc=0):
-    """Preserve source bytes, then observe layout and stamp the stored endpoint."""
-    new = observed_store(old, SESSION+'.'+expression)
-    if expression.startswith('party_panel_xyz(c, '):
-        sprite = expression[len('party_panel_xyz(c, '):expression.rfind(', ')]
-        texture = (', c.r[18].w[0]' if pc in (0x1149ac, 0x114a00) else
-                   ', c.r[21].w[0], 1u' if pc in (0x114e98, 0x114f14) else
-                   ', c.r[18].w[0], 6u' if pc in (0x115c58, 0x115c8c) else
-                   ', ~0u, 3u' if pc in (0x120590,0x1205c0) else
-                   ', ~0u, 4u' if pc in (0x1209c8,0x1209d0) else
-                   ', ~0u, 5u' if pc in (0x120c90,0x120c98) else '')
-        new += f'    {SESSION}.hud_panel_store(c, {sprite}, (c.r[{base}].w[0] + {offset}u), {value}{texture});\n'
-    elif expression.startswith('party_number_xyz(c, '):
-        new += f'    {SESSION}.hud_number_store(c, (c.r[{base}].w[0] + {offset}u), {value});\n'
-    return new
+    return source[:start]+body+source[end:]
 
 
 def party_bar_stage(source, inverse=False):
@@ -683,19 +620,13 @@ def party_bar_stage(source, inverse=False):
     body=source[a:b]
     old='    st64((c.r[13].w[0] + 8u), c.r[14].d[0]);\n'
     new=observed_store(old, SESSION+'.party_bar_xyz(c, c.r[14].d[0])')
-    new+=f'    {SESSION}.hud_bar_store(c, (c.r[13].w[0] + 8u), c.r[14].d[0]);\n'
-    tail = ('    st32((c.r[16].w[0]), c.r[15].w[0]);\n'
-            '    c.r[16].d[0] = ld64((c.r[29].w[0] + 16u));\n')
-    observed = tail.replace('\n', '\n    ps2::at1_battle_hud::record_party_bar(c);\n', 1)
     if inverse:
-        if body.count(observed)!=1: raise ValueError('party bar tail inverse drift')
-        body=body.replace(observed,tail,1)
         if body.count(new)!=2 or body.count(old)!=3: raise ValueError('party bar inverse drift')
         body=body.replace(new,old)
     else:
-        if body.count(old)!=3 or body.count(tail)!=1: raise ValueError('party bar packet drift')
+        if body.count(old)!=3: raise ValueError('party bar packet drift')
         first,rest=body.split(old,1)
-        body=first+old+rest.replace(old,new).replace(tail,observed,1)
+        body=first+old+rest.replace(old,new)
     return source[:a]+body+source[b:]
 
 
@@ -711,12 +642,9 @@ def composition_original(name, source):
     burst = name in ('unit_0003.cpp','unit_0005.cpp') and raw.startswith(BATTLE_HUD_INCLUDE)
     if burst:
         raw=raw[len(BATTLE_HUD_INCLUDE):]
-    raw=raw.replace(".category_panel_xyz(", ".party_panel_xyz(").replace(".list_number_xyz(", ".party_number_xyz(")
     if name=='unit_0003.cpp': raw=party_bar_stage(raw,inverse=True)
     if name=='unit_0005.cpp':
-        raw=portrait_stage(raw,inverse=True)
         raw=encounter_tint_stage(raw,inverse=True)
-        raw=encounter_packet_stage(raw,inverse=True)
         raw=category_arrow_stage(raw,inverse=True)
         if raw.count(CAMP_TIMER_LAYOUT)!=1:
             raise ValueError('camp timer inverse layout seam drift')
@@ -724,15 +652,13 @@ def composition_original(name, source):
     for pc, unit, lo, hi, base, offset, expression in VALUE_SITES:
         if name != f'unit_{unit}.cpp': continue
         old=f'    st64((c.r[{base}].w[0] + {offset}u), c.r[14].d[0]);\n'
-        wrapped=hud_value_store(old,expression,base,offset,pc=pc)
-        if burst:
-            wrapped+=BATTLE_SPRITE_STORES.get(pc,'')
+        wrapped=observed_store(old, SESSION+'.'+expression)
         if raw.count(wrapped)!=1: raise ValueError('wide inverse seam drift')
         raw=raw.replace(wrapped,old,1)
     if name=='unit_0006.cpp':
         raw=encounter_type0_stage(raw,inverse=True)
         old='    st64((c.r[19].w[0] + 88u), c.r[17].d[0]);\n'
-        wrapped=hud_value_store(old,'party_number_xyz(c, c.r[17].d[0])',19,88,'c.r[17].d[0]')
+        wrapped=observed_store(old, SESSION+'.party_number_xyz(c, c.r[17].d[0])')
         if raw.count(wrapped)!=1: raise ValueError('wide numeric inverse seam drift')
         raw=raw.replace(wrapped,old,1)
     if sha(raw.encode()) != COMPOSITION_UNITS[name]:
@@ -745,14 +671,6 @@ def encounter_tint_stage(source, inverse=False):
     before, after = (hooked, GAUGE_TINT_LABEL) if inverse else (GAUGE_TINT_LABEL, hooked)
     if source.count(before) != 1 or (not inverse and GAUGE_TINT_CALL in source):
         raise ValueError('encounter tint seam drift')
-    return source.replace(before, after, 1)
-
-
-def encounter_packet_stage(source, inverse=False):
-    hooked = GAUGE_PACKET_LABEL + GAUGE_PACKET_CALL
-    before, after = (hooked, GAUGE_PACKET_LABEL) if inverse else (GAUGE_PACKET_LABEL, hooked)
-    if source.count(before) != 1 or (not inverse and GAUGE_PACKET_CALL in source):
-        raise ValueError('encounter packet tail seam drift')
     return source.replace(before, after, 1)
 
 
@@ -832,13 +750,10 @@ def composition_transform(files, apply):
         a, b = text.index(start), text.index(end)
         body = text[a:b]
         old = f'    st64((c.r[{base}].w[0] + {offset}u), c.r[14].d[0]);\n'
-        new = hud_value_store(old,expression,base,offset,pc=pc)
-        new += BATTLE_SPRITE_STORES.get(pc,'')
+        new = observed_store(old, SESSION+'.'+expression)
         if body.count(old) != 1:
             raise ValueError(f'composition XYZ store drift {pc:08X}')
         hooks[f'{pc:08X}'] = {'unit': name, 'kind': 'native XYZ observation', 'statement_sha256': sha(old.encode())}
-        if pc == 0x115c8c:
-            hooks[f'{pc:08X}']['scene_party'] = 'observe complete retail Burst fill packet'
         if apply:
             texts[name] = text[:a] + body.replace(old, new, 1) + text[b:]
     # Alternate numeric font second endpoint uses r17, not the common r14.
@@ -846,12 +761,12 @@ def composition_transform(files, apply):
     old='    st64((c.r[19].w[0] + 88u), c.r[17].d[0]);\n'
     if texts[name].count(old)!=1: raise ValueError('list numeric second XYZ store drift')
     hooks['0011A1B0']={'unit':name,'kind':'list numeric XYZ value','statement_sha256':sha(old.encode())}
-    if apply: texts[name]=texts[name].replace(old,hud_value_store(old,'party_number_xyz(c, c.r[17].d[0])',19,88,'c.r[17].d[0]'),1)
+    if apply: texts[name]=texts[name].replace(old,observed_store(old, SESSION+'.party_number_xyz(c, c.r[17].d[0])'),1)
     for pc, src, offset in TILED_SITES:
         name = 'unit_0008.cpp'
         old = f'    st64((c.r[15].w[0] + {offset}u), c.r[{src}].d[0]);\n'
         expression = f'party_panel_xyz(c, ld32(ld32((c.r[29].w[0] + 36u))), c.r[{src}].d[0])'
-        new = hud_value_store(old,expression,15,offset,f'c.r[{src}].d[0]',pc=pc)
+        new = observed_store(old, SESSION+'.'+expression)
         text = texts[name]
         a, b = text.index('L_00120C80:\n'), text.index('L_00120CB0:\n')
         body = text[a:b]
@@ -880,11 +795,11 @@ def composition_transform(files, apply):
         hooks[f'{pc:08X}'] = {'unit': name, 'kind': 'scoped battle HUD XYZ',
                               'statement_sha256': sha(old.encode())}
         if apply:
-            new = hud_value_store(old,f'party_panel_xyz(c, 0x49d7c8u, {value})',base,offset,value,pc=pc)
+            new = observed_store(old, f'{SESSION}.party_panel_xyz(c, 0x49d7c8u, {value})')
             if delay_store is not None:
-                observed = hud_value_store(delay_store+'\n',
-                    f'party_panel_xyz(c, 0x49d7c8u, {value})',base,offset,value,pc=pc)
-                new = old.replace(delay_store, observed.rstrip('\n'), 1)
+                observed = observed_store(delay_store+'\n',
+                    f'{SESSION}.party_panel_xyz(c, 0x49d7c8u, {value})')
+                new = old.replace(delay_store, observed, 1)
             texts[name] = text[:a] + body.replace(old, new, 1) + text[b:]
     for pc, src in FALLBACK_SITES:
         name = 'unit_000C.cpp'
@@ -912,18 +827,14 @@ def composition_transform(files, apply):
         if apply: texts[owner]=replacement
     original_arrow=texts['unit_0005.cpp']
     changed_arrow=category_arrow_stage(original_arrow)
-    for pc in ('00114490','001146EC','0011471C'):
+    for pc in ('001146EC','0011471C'):
         hooks[pc]={'unit':'unit_0005.cpp','kind':'source-scoped category arrow XYZ'}
-    prepared_leaf = encounter_packet_stage(changed_arrow)
-    hooks['00114914']={'unit':'unit_0005.cpp','kind':'source-scoped native encounter packet tail'}
-    tinted = encounter_tint_stage(prepared_leaf)
+    tinted = encounter_tint_stage(changed_arrow)
     hooks['0011660C']={'unit':'unit_0005.cpp','kind':'source-scoped native encounter alpha modulation'}
-    for pc in ('00114A00', '0011471C'):
-        hooks[pc]['portrait'] = 'source-bound ordered native-scene packet observation'
     if tinted.count(CAMP_TIMER_ORIGIN)!=1:
         raise ValueError('camp timer layout seam drift')
     hooks['001165BC']={'unit':'unit_0005.cpp','kind':'layout source-owned camp timer and digits'}
-    if apply: texts['unit_0005.cpp']=portrait_stage(tinted.replace(CAMP_TIMER_ORIGIN,CAMP_TIMER_LAYOUT,1))
+    if apply: texts['unit_0005.cpp']=tinted.replace(CAMP_TIMER_ORIGIN,CAMP_TIMER_LAYOUT,1)
     layout = encounter_type0_stage(texts['unit_0006.cpp'])
     hooks['00118B58']={'unit':'unit_0006.cpp','kind':'source-scoped native encounter type0 layout'}
     if apply: texts['unit_0006.cpp']=layout
