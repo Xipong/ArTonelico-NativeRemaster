@@ -259,10 +259,6 @@ def translate_raw(translator: Path, elf: Path, entries: Path, flags: Iterable[st
     flags = list(flags)
     command = [str(translator), str(elf), '--entries', str(entries), *flags,
                '--out', str(output)]
-    if cache is None:
-        run(command)
-        return {'mode': 'disabled'}
-
     initial = _raw_inventory(output) if output.exists() else {}
 
     def identity():
@@ -280,6 +276,22 @@ def translate_raw(translator: Path, elf: Path, entries: Path, flags: Iterable[st
         }
 
     inputs = identity()
+
+    def admit(files):
+        from aot_stage import write_raw_translation_receipt
+        record = write_raw_translation_receipt(output, inputs)
+        if record['files'] != files:
+            raise RuntimeError('raw translation changed during admission')
+        return record
+
+    if cache is None:
+        run(command)
+        files = _raw_inventory(output)
+        if not any(name.endswith('.cpp') for name in files) or identity() != inputs:
+            raise RuntimeError('raw translation produced no C++ sources or inputs changed')
+        admit(files)
+        return {'mode': 'disabled'}
+
     cache.mkdir(parents=True, exist_ok=True)
     stored = cache / 'generated'
     manifest = cache / 'receipt.json'
@@ -295,6 +307,7 @@ def translate_raw(translator: Path, elf: Path, entries: Path, flags: Iterable[st
         sync_tree(stored, output, names=record['files'])
         if _raw_inventory(output) != record['files'] or identity() != inputs:
             raise RuntimeError('raw translation inputs changed during cache restore')
+        admit(record['files'])
         return {'mode': 'hit'}
 
     # Invalidate the previous receipt before replacing its snapshot. A failed
@@ -324,6 +337,7 @@ def translate_raw(translator: Path, elf: Path, entries: Path, flags: Iterable[st
         os.replace(temporary, manifest)
     finally:
         temporary.unlink(missing_ok=True)
+    admit(files)
     return {'mode': 'miss'}
 
 
@@ -380,8 +394,6 @@ class TransformCache:
     def run(self, mode, files, producer, produce):
         """Apply one verified delta or the same producer to an immutable inventory."""
         receipt_name = producer.receipt
-        if receipt_name in files:
-            raise ValueError('native stage already applied: ' + receipt_name)
         before = (self.previous_hashes if files is self.previous_inventory else
                   {name: hashlib.sha256(body).hexdigest() for name, body in files.items()})
         key = self._stage_key(mode, before, receipt_name)
@@ -406,7 +418,10 @@ class TransformCache:
                 for name, digest in after.items():
                     if digest != before.get(name):
                         stored.writestr('delta/' + name, next_files[name])
-                stored.writestr('stage.json', json.dumps({'key': key, 'files': after}))
+                metadata = json.dumps(record).encode()
+                stored.writestr('metadata.json', metadata)
+                stored.writestr('stage.json', json.dumps({'key': key, 'files': after,
+                    'metadata_sha256': hashlib.sha256(metadata).hexdigest()}))
             pending = archive.with_suffix('.pending')
             os.replace(candidate, pending)
             self.pending[pending] = archive
@@ -436,7 +451,10 @@ class TransformCache:
                         if hashlib.sha256(body).hexdigest() != digest:
                             return None
                         changed[name] = body
-                receipt = json.loads(changed[receipt_name])
+                metadata = stored.read('metadata.json')
+                if hashlib.sha256(metadata).hexdigest() != record['metadata_sha256']:
+                    return None
+                receipt = json.loads(metadata)
                 if not self._dependencies_match(mode, receipt):
                     return None
                 return files, changed, receipt

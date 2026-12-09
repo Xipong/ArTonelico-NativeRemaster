@@ -122,12 +122,9 @@ def validate_retired_calls(files):
 def transform(stage, elf):
     data = require_retail_elf(plain_path(elf).read_bytes())
     files = stage.inputs
-    if PREDECESSOR not in files:raise ValueError('native screen predecessor missing or stage already applied')
+    from aot_stage import previous_stage
+    previous_stage('texture_label')
     before = file_hashes(files)
-    predecessor=json.loads(files[PREDECESSOR])
-    if predecessor.get('format')!='at1-texture-label-unit-output-v3' or predecessor.get('input',{}).get('elf_sha256')!=ELF_SHA256 or \
-       {**predecessor.get('files',{}),PREDECESSOR:before[PREDECESSOR]}!=before:
-        raise ValueError('native screen complete predecessor binding drift')
     results=dict(files)
     for name,value in files.items():
         if not name.startswith('unit_') or not name.endswith('.cpp'):continue

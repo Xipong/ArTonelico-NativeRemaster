@@ -1,6 +1,9 @@
 """Compose authenticated AOT inventories and materialize them at filesystem boundaries."""
 import argparse
+import ast
 from collections import deque
+from contextlib import contextmanager
+from contextvars import ContextVar
 from functools import lru_cache
 import hashlib
 import importlib.util
@@ -93,6 +96,168 @@ def read_inputs(folder, *, require_header=True):
     return {path.name: path.read_bytes() for path in members}
 
 
+COMPILATION_RECEIPT = 'at1-native-compilation.json'
+RAW_RECEIPT = 'at1-raw-ee-translation.json'
+NATIVE_STAGES = (
+    'text', 'fastboot', 'widescreen', 'fmv', 'movie_file', 'controller', 'card',
+    'dialogue_pointer', 'pointer', 'recipe_pointer', 'menu_keyboard', 'battle_pointer',
+    'ui_text', 'name_text', 'save_backgrounds', 'resource', 'audio', 'authored_effect',
+    'texture_label', 'screen',
+)
+_current_compilation = ContextVar('at1_native_compilation', default=None)
+
+
+def original_unit(name, current=None):
+    """The admitted translator output, independent of all preceding edits."""
+    compilation = _current_compilation.get()
+    if compilation is None:
+        if current is None:
+            raise ValueError('raw source requires a native compilation')
+        return current
+    return compilation.original[name].decode('ascii')
+
+
+def original_span(current, first, last, *, owner=None, leading_newline=False):
+    if owner is None:
+        owner = f'unit_{(first - 0x100000) // 0x4000:04X}.cpp'
+    return source_block(original_unit(owner, current), first, last,
+                        leading_newline=leading_newline)
+
+
+def previous_stage(mode):
+    compilation = _current_compilation.get()
+    if compilation is None or mode not in compilation.stages:
+        raise ValueError('missing native compilation predecessor: ' + mode)
+    return compilation.stages[mode]
+
+
+def source_inventory(project):
+    """One dependency owner for code generation and its native consumers."""
+    project = plain_path(project).resolve()
+    files = {}
+    pending = list((project / 'tools').glob('instrument*.py')) + [
+        project / 'tools' / name for name in ('aot_stage.py', 'compile_native_ui_text.py', 'build_native_resources.py',
+                                            'at1_lzr.py', 'at1_iso_root.py')]
+    while pending:
+        path = pending.pop()
+        name = path.relative_to(project).as_posix()
+        if name in files:
+            continue
+        data = plain_path(path).read_bytes()
+        files[name] = sha(data)
+        dependencies = set()
+        for node in ast.walk(ast.parse(data)):
+            if isinstance(node, ast.Import):
+                dependencies.update(alias.name.split('.')[0] for alias in node.names)
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                dependencies.add(node.module.split('.')[0])
+            elif isinstance(node, ast.Call) and getattr(node.func, 'id', '') == 'load_sibling':
+                if len(node.args) > 1 and isinstance(node.args[1], ast.Constant):
+                    dependencies.add(node.args[1].value)
+        pending.extend(candidate for module in dependencies
+                       if (candidate := project / 'tools' / (module + '.py')).is_file())
+    for pattern in ('config/**/*.json', 'native/**/*',
+                    'upstream/runtime/runtime/include/**/*', 'upstream/runtime/runtime/src/**/*',
+                    'upstream/runtime/engine/**/*'):
+        for path in project.glob(pattern):
+            if path.suffix not in ('.json', '.hpp', '.h', '.cpp', '.inc', '.rs', '.toml') or not path.is_file():
+                continue
+            plain_path(path)
+            files[path.relative_to(project).as_posix()] = sha(path.read_bytes())
+    return dict(sorted(files.items()))
+
+
+def validate_compilation_record(record, *, elf_sha=None, source_hashes=None, complete=True):
+    """Validate the same portable receipt in a build tree and a SOURCE archive."""
+    if not isinstance(record, dict) or set(record) != {
+            'format', 'raw', 'input', 'output', 'sources', 'stages'} or record['format'] != 'at1-native-compilation-v1':
+        raise ValueError('native compilation format/fields drift')
+    for field in ('input', 'output', 'sources'):
+        values = record[field]
+        if not isinstance(values, dict) or not values:
+            raise ValueError('native compilation missing ' + field)
+        for name, value in values.items():
+            if (not isinstance(name, str) or not name or Path(name).is_absolute()
+                    or '..' in Path(name).parts or '\\' in name
+                    or (field != 'sources' and '/' in name)
+                    or not isinstance(value, str) or not re.fullmatch(r'[0-9a-f]{64}', value)):
+                raise ValueError('native compilation invalid ' + field + ' member')
+        if COMPILATION_RECEIPT in values or RAW_RECEIPT in values:
+            raise ValueError('native compilation recursive inventory')
+    stages = record['stages']
+    if not isinstance(stages, dict) or not stages or list(stages) != list(NATIVE_STAGES[:len(stages)]):
+        raise ValueError('native compilation stage order/inventory drift')
+    if complete and len(stages) != len(NATIVE_STAGES):
+        raise ValueError('incomplete native compilation')
+    if any(not isinstance(value, dict) for value in stages.values()):
+        raise ValueError('native compilation stage metadata drift')
+    raw = record['raw']
+    if (not isinstance(raw, dict) or raw.get('format') != 'at1-raw-ee-translation-v1'
+            or raw.get('files') != record['input'] or not isinstance(raw.get('inputs'), dict)
+            or raw['inputs'].get('elf') != (elf_sha or ELF_SHA256)):
+        raise ValueError('native compilation raw producer/inventory drift')
+    for mode, metadata in stages.items():
+        producer = 'tools/instrument_' + mode + '_units.py'
+        if producer not in record['sources'] or ('instrumenter_sha256' in metadata and
+                metadata['instrumenter_sha256'] != record['sources'][producer]):
+            raise ValueError('native compilation instrumenter provenance drift: ' + mode)
+        for field in ('module_sources', 'adapter_sources', 'module'):
+            for name, value in metadata.get(field, {}).items():
+                path = 'native/' + name if field == 'module' else name
+                if record['sources'].get(path) != value:
+                    raise ValueError('native compilation consumer provenance drift: ' + path)
+    if source_hashes is not None:
+        expected = {name: value.get('sha256') if isinstance(value, dict) else value
+                    for name, value in source_hashes.items()}
+        if any(expected.get(name) != value for name, value in record['sources'].items()):
+            raise ValueError('native compilation source provenance drift')
+    return record
+
+
+def write_raw_translation_receipt(output, inputs):
+    """Record the stable translator invocation at its actual production boundary."""
+    output = plain_path(output)
+    files = read_inputs(output)
+    if RAW_RECEIPT in files:
+        raise ValueError('raw translation already admitted')
+    record = {'format': 'at1-raw-ee-translation-v1', 'inputs': dict(inputs),
+              'files': file_hashes(files)}
+    with (output / RAW_RECEIPT).open('x', encoding='utf-8') as stream:
+        stream.write(json.dumps(record, indent=2) + '\n')
+    return record
+
+
+class Compilation:
+    """One original source view, one evolving result, and one publication."""
+
+    def __init__(self, original, raw, sources):
+        self.original = MappingProxyType(dict(original))
+        self.files = self.original
+        self.raw = raw
+        self.sources = sources
+        self.stages = {}
+
+    @contextmanager
+    def editing(self):
+        token = _current_compilation.set(self)
+        try:
+            yield self
+        finally:
+            _current_compilation.reset(token)
+
+    @property
+    def record(self):
+        return {'format': 'at1-native-compilation-v1', 'raw': self.raw,
+                'input': file_hashes(self.original), 'output': file_hashes(self.files),
+                'sources': self.sources, 'stages': self.stages}
+
+    def write(self, output):
+        record = validate_compilation_record(self.record, complete=False)
+        publish(plain_path(output), {**self.files, COMPILATION_RECEIPT:
+            (json.dumps(record, indent=2) + '\n').encode()})
+        return record
+
+
 def file_hashes(files):
     return {name: sha(data) for name, data in files.items()}
 
@@ -131,6 +296,8 @@ class AotStage:
     def publish(self, files, record):
         if self.receipt in files:
             raise ValueError(f'AOT receipt collides with an input: {self.receipt}')
+        if _current_compilation.get() is not None:
+            return MappingProxyType(dict(files)), record
         receipt = (json.dumps(record, indent=2) + '\n').encode('utf-8')
         return MappingProxyType({**files, self.receipt: receipt}), record
 

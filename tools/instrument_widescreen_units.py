@@ -15,9 +15,7 @@ from pathlib import Path
 import re
 
 # These standalone producers also support import by filename outside tools/.
-_stage_spec = importlib.util.spec_from_file_location('aot_stage', Path(__file__).with_name('aot_stage.py'))
-_stage = importlib.util.module_from_spec(_stage_spec)
-_stage_spec.loader.exec_module(_stage)
+import aot_stage as _stage
 sha = _stage.sha
 plain_path = _stage.plain_path
 read_inputs = _stage.read_inputs

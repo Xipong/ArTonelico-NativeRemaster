@@ -160,6 +160,7 @@ def test_raw_translation_failure_cannot_publish_partial_cache(tmp_path):
 def native_chain(tmp_path, monkeypatch):
     monkeypatch.syspath_prepend(str(ROOT / 'tools'))
     import build_windows as build
+    import aot_stage as stage_api
     from aot_stage import AotProducer, file_hashes, sha
 
     project, runtime, raw, cache = (tmp_path / name for name in ('project', 'runtime', 'raw', 'cache'))
@@ -171,7 +172,8 @@ def native_chain(tmp_path, monkeypatch):
         (native / (mode + '.hpp')).write_bytes(mode.encode())
     elf = tmp_path / 'boot.elf'
     elf.write_bytes(b'retail')
-    (raw / 'untouched.cpp').write_bytes(b'unchanged')
+    (raw / 'units.hpp').write_bytes(b'header')
+    (raw / 'unit_0000.cpp').write_bytes(b'unchanged')
     (raw / 'edited.cpp').write_bytes(b'before')
     (raw / 'deleted.cpp').write_bytes(b'removed entirely')
     events, fault = [], {}
@@ -185,8 +187,6 @@ def native_chain(tmp_path, monkeypatch):
             files = {**stage.inputs, 'edited.cpp': content}
             if mode == 'two':
                 del files['deleted.cpp']
-            if fault.get('receipt') == mode:
-                files['one.json'] += b' '
             if fault.get('raw') == mode:
                 (raw / 'edited.cpp').write_bytes(b'racing edit')
             return stage.publish(files, {
@@ -197,7 +197,16 @@ def native_chain(tmp_path, monkeypatch):
         return AotProducer(mode + '.json', transform,
                            sidecar='input' if mode == 'one' else None, require_header=False)
     monkeypatch.setattr(build, 'load_native_producer', producer)
-    monkeypatch.setattr(build, 'NATIVE_TRANSFORMS', (('one', 'one.json'), ('two', 'two.json')))
+    (project / 'tools').mkdir()
+    for mode in ('one', 'two'):
+        (project / 'tools' / ('instrument_' + mode + '_units.py')).write_text('# test producer')
+    monkeypatch.setattr(stage_api, 'NATIVE_STAGES', ('one', 'two'))
+    monkeypatch.setattr(stage_api, 'ELF_SHA256', sha(elf.read_bytes()))
+    monkeypatch.setattr(stage_api, 'require_retail_elf', lambda data: data)
+    monkeypatch.setattr(stage_api, 'source_inventory', lambda project: {
+        path.relative_to(project).as_posix(): sha(path.read_bytes())
+        for path in project.rglob('*') if path.is_file()})
+    stage_api.write_raw_translation_receipt(raw, {'elf': sha(elf.read_bytes())})
     def generate(name):
         cached = workspace.TransformCache(cache, project, runtime, elf)
         output = tmp_path / name
@@ -211,9 +220,10 @@ def test_native_chain_uses_same_inventory_for_cold_warm_and_selective_miss(nativ
     cold, first = generate('cold')
     assert events == ['one', 'two'] and not cold.hits
     assert 'deleted.cpp' not in first
-    assert first['untouched.cpp'] == b'unchanged'
-    assert json.loads(first['one-hooks-binding.json']) == json.loads(first['one.json'])['input']
-    assert 'one-hooks-binding.json' not in json.loads(first['two.json'])['input']['files']
+    assert first['unit_0000.cpp'] == b'unchanged'
+    record = json.loads(first['at1-native-compilation.json'])
+    assert list(record['stages']) == ['one', 'two']
+    assert not any(name.endswith('-hooks-binding.json') for name in first)
     events.clear()
     warm, second = generate('warm')
     assert not events and warm.hits == ['one', 'two'] and first == second
@@ -223,7 +233,7 @@ def test_native_chain_uses_same_inventory_for_cold_warm_and_selective_miss(nativ
     partial, changed = generate('selective')
     assert events == ['two'] and partial.hits == ['one']
     assert changed['edited.cpp'] == b'edited adapter'
-    assert changed['one-hooks-binding.json'] == first['one-hooks-binding.json']
+    assert json.loads(changed['at1-native-compilation.json'])['stages']['one'] == record['stages']['one']
     events.clear()
     (cache / 'two.zip').write_bytes(b'partial write')
     repaired, final = generate('repaired')
@@ -235,7 +245,7 @@ def test_native_chain_uses_same_inventory_for_cold_warm_and_selective_miss(nativ
     with zipfile.ZipFile(archive) as source:
         members = {name: source.read(name) for name in source.namelist()}
     assert 'binding' not in members and 'binding' not in json.loads(members['stage.json'])
-    members['delta/one.json'] += b' '
+    members['metadata.json'] += b' '
     with zipfile.ZipFile(archive, 'w') as destination:
         for name, body in members.items():
             destination.writestr(name, body)
@@ -256,7 +266,6 @@ def test_native_chain_uses_same_inventory_for_cold_warm_and_selective_miss(nativ
 
 
 @pytest.mark.parametrize('fault_name,message', [('fail', 'controlled stage failure'),
-                                               ('receipt', 'producer receipt changed in a successor'),
                                                ('raw', 'generated input changed during translation')])
 def test_failed_chain_publishes_neither_final_tree_nor_pending_cache(native_chain, tmp_path, fault_name, message):
     generate, events, fault, native, raw, cache = native_chain

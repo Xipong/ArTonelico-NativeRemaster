@@ -64,20 +64,11 @@ def bind_unit(raw):
 
 
 def authenticate_predecessor(files):
-    # Menu keyboard is the one earlier stage which changes this complete unit.
-    # The producer itself authenticates the full retail unit before editing it.
-    try:
-        prior = json.loads(files[menu.RECEIPT])
-        valid = (prior['format'] == 'at1-menu-keyboard-v1' and
-                 prior['elf_sha256'] == ELF_SHA256 and
-                 prior['instrumenter_sha256'] == sha(Path(menu.__file__).read_bytes()) and
-                 prior['input'][UNIT] == menu.UNIT_SHA256[UNIT] and
-                 prior['output'][UNIT] == sha(files[UNIT]))
-    except (KeyError, TypeError, ValueError):
-        raise ValueError('Save Backgrounds missing or invalid menu-keyboard predecessor receipt') from None
-    if not valid:
+    from aot_stage import previous_stage
+    prior = previous_stage('menu_keyboard')
+    if prior['output'][UNIT] != sha(files[UNIT]):
         raise ValueError('Save Backgrounds complete menu-keyboard predecessor identity drift')
-    return {'receipt': sha(files[menu.RECEIPT]), 'unit': prior['output'][UNIT]}
+    return {'unit': prior['output'][UNIT]}
 
 
 def transform(stage, elf):
