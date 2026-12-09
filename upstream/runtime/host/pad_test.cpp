@@ -1,6 +1,7 @@
 // Tests the game controller path without a controller: SDL virtual controllers go through host/window.cpp (the code a window
 // run uses) into the console's controller ports (runtime/src/iop/sio2.cpp), and the test reads back the bytes a game's pad
-// driver gets, the way the IOP asks for them. No game is needed.
+// driver gets, the way the IOP asks for them. No game is needed. A focused dummy SDL window supplies the normal input
+// admission lifecycle; set SDL_VIDEODRIVER to exercise a different backend.
 //
 //   ninja -C build/native-<game> ps2padtest && build/native-<game>/ps2padtest
 //
@@ -10,6 +11,8 @@
 #include "iop/sio2.hpp"
 #include "ps2/system.hpp"
 #include "window.hpp"
+#include "window/controls_internal.hpp"
+#include "window/session.hpp"
 #include "virtual_pad.hpp"
 
 #include <SDL.h>
@@ -105,9 +108,34 @@ void plug(int n) {
 
 void unplug(int n) { at1_host_input::detach_virtual_pad(g_virtual[n].joystick); }
 
+struct GuideRelease {
+    SDL_JoystickID controller;
+    bool seen = false;
+};
+
+int SDLCALL on_guide_release(void *user, SDL_Event *event) {
+    auto &release = *static_cast<GuideRelease *>(user);
+    if (event->type == SDL_CONTROLLERBUTTONUP && event->cbutton.button == SDL_CONTROLLER_BUTTON_GUIDE &&
+        event->cbutton.which == release.controller) release.seen = true;
+    return 1;
+}
+
 void button(int n, SDL_GameControllerButton b, bool down) {
+    const bool wait_for_guide = b == SDL_CONTROLLER_BUTTON_GUIDE && !down;
+    GuideRelease release{SDL_JoystickInstanceID(g_virtual[n].joystick)};
+    if (wait_for_guide) SDL_AddEventWatch(on_guide_release, &release);
     SDL_JoystickSetVirtualButton(g_virtual[n].joystick, b, down ? SDL_PRESSED : SDL_RELEASED);
     pump();
+    if (wait_for_guide) {
+        // SDL delays Guide-up after a short tap. Observe its real release while production poll_input consumes the queue.
+        const Uint32 started = SDL_GetTicks();
+        while (!release.seen && SDL_GetTicks() - started < 1000) {
+            SDL_Delay(1);
+            pump();
+        }
+        SDL_DelEventWatch(on_guide_release, &release);
+        check(release.seen, "SDL delivered Guide release before the next press");
+    }
 }
 
 void axis(int n, SDL_GameControllerAxis a, int value) {
@@ -126,8 +154,8 @@ struct Expect {
 };
 
 constexpr Expect kButtons[] = {
-    {SDL_CONTROLLER_BUTTON_A, "A -> cross", 14, 6},
-    {SDL_CONTROLLER_BUTTON_B, "B -> circle", 13, 5},
+    {SDL_CONTROLLER_BUTTON_A, "A -> circle (confirm)", 13, 5},
+    {SDL_CONTROLLER_BUTTON_B, "B -> cross (cancel)", 14, 6},
     {SDL_CONTROLLER_BUTTON_X, "X -> square", 15, 7},
     {SDL_CONTROLLER_BUTTON_Y, "Y -> triangle", 12, 4},
     {SDL_CONTROLLER_BUTTON_LEFTSHOULDER, "LB -> L1", 10, 8},
@@ -147,7 +175,8 @@ constexpr Expect kButtons[] = {
 int main() {
     std::setvbuf(stdout, nullptr, _IONBF, 0);
     SDL_SetMainReady();
-    if (SDL_Init(SDL_INIT_GAMECONTROLLER) != 0) {
+    SDL_setenv("SDL_VIDEODRIVER", "dummy", 0);
+    if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMECONTROLLER) != 0) {
         std::printf("SDL: %s\n", SDL_GetError());
         return 1;
     }
@@ -157,6 +186,16 @@ int main() {
     for (int i = 0; i < SDL_NumJoysticks(); ++i)
         std::printf("note: a real controller is connected (%s); the checks below assume it is idle\n", SDL_JoystickNameForIndex(i));
     initialize_input();
+    host_window::g_window = SDL_CreateWindow("pad test", SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED,
+                                            640, 448, SDL_WINDOW_SHOWN);
+    if (!host_window::g_window) {
+        std::printf("SDL window: %s\n", SDL_GetError());
+        SDL_Quit();
+        return 1;
+    }
+    host_window::g_desktop.bind(host_window::g_window);
+    check(SDL_GetKeyboardFocus() == host_window::g_window && host_window::g_desktop.focused(),
+          "the SDL window owns keyboard focus before controller input");
     ps2::iop::sio2::reset();
     pump();
 
@@ -206,12 +245,15 @@ int main() {
     // the Guide / Xbox / PS button has no PS2 button; it opens the quick menu (since 2026-10-26), which keeps every button from the game
     // until it is closed, and pressing Guide again closes it
     check(buttons(poll_state(0)) == 0, "Guide/Xbox/PS button: no PS2 button (it has none; it opens the quick menu)");
+    check(host_window::g_menu.is_open(), "Guide opens the quick menu");
     button(0, SDL_CONTROLLER_BUTTON_GUIDE, false);
-    button(0, SDL_CONTROLLER_BUTTON_A, true);
-    check(buttons(poll_state(0)) == 0, "quick menu open: the game gets no button");
-    button(0, SDL_CONTROLLER_BUTTON_A, false);
+    // X is a gameplay button with no menu command; A would confirm Resume and close the menu.
+    button(0, SDL_CONTROLLER_BUTTON_X, true);
+    check(host_window::g_menu.is_open() && buttons(poll_state(0)) == 0, "quick menu open: the game gets no button");
+    button(0, SDL_CONTROLLER_BUTTON_X, false);
     button(0, SDL_CONTROLLER_BUTTON_GUIDE, true);
     button(0, SDL_CONTROLLER_BUTTON_GUIDE, false);
+    check(!host_window::g_menu.is_open(), "Guide closes the quick menu before gameplay resumes");
 
     std::printf("triggers (L2, R2) with pressure\n");
     for (const auto &[sdl, name, bit, index] : {std::tuple{SDL_CONTROLLER_AXIS_TRIGGERLEFT, "LT -> L2", 8, 19}, std::tuple{SDL_CONTROLLER_AXIS_TRIGGERRIGHT, "RT -> R2", 9, 20}}) {
@@ -277,7 +319,7 @@ int main() {
         plug(0);
         pump();
         button(0, SDL_CONTROLLER_BUTTON_A, true);
-        check(buttons(poll_state(0)) == (1u << 14), "plugged in again while running: A -> cross works");
+        check(buttons(poll_state(0)) == (1u << 13), "plugged in again while running: A -> circle (confirm) works");
         unplug(0);
         pump();
         const auto a = poll_state(0);
@@ -300,7 +342,7 @@ int main() {
         set_up_pad(1);
         button(1, SDL_CONTROLLER_BUTTON_B, true);
         const auto a = poll_state(1), b = poll_state(0);
-        check(buttons(a) == (1u << 13) && buttons(b) == 0, "B on controller B: port 2 circle (%04X), port 1 nothing (%04X)", buttons(a), buttons(b));
+        check(buttons(a) == (1u << 14) && buttons(b) == 0, "B on controller B: port 2 cross (cancel) (%04X), port 1 nothing (%04X)", buttons(a), buttons(b));
         button(1, SDL_CONTROLLER_BUTTON_B, false);
         button(0, SDL_CONTROLLER_BUTTON_Y, true);
         check(buttons(poll_state(0)) == (1u << 12) && buttons(poll_state(1)) == 0, "Y on controller A: port 1 triangle, port 2 nothing");
@@ -319,6 +361,9 @@ int main() {
     unplug(0);
     pump();
     std::printf("pad test: %d checks, %d failed\n", g_checks, g_failed);
+    host_window::g_desktop.bind(nullptr);
+    host_window::release_window_cursor();
+    SDL_DestroyWindow(std::exchange(host_window::g_window, nullptr));
     SDL_Quit();
     return g_failed ? 1 : 0;
 }
