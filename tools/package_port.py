@@ -1101,7 +1101,7 @@ def prepare(args, archive=None):
         payload.add(CAPTION_RASTERIZER_NOTICE, caption_rasterizer_notice(header))
         provenance['caption_rasterizer_notice'] = {
             'source_sha256': source_sha, 'file': payload.inventory[CAPTION_RASTERIZER_NOTICE]}
-        if not slices or slices != native.get('native_slices'):
+        if slices != native.get('native_slices'):
             fail('native slices producer/generated binding mismatch')
         if native.get('resource_manifest') != provenance['resource_manifest']:
             fail('native resource manifest producer binding mismatch')
@@ -1398,6 +1398,14 @@ def verify_texture_labels(archive, manifest, names, required, previous, cmake):
                 or not isinstance(inputs, dict) or not inputs or not isinstance(outputs, dict)
                 or set(inputs) != set(outputs) or (previous is not None and inputs != previous)):
             fail('texture-label archive transform/profile/chain mismatch')
+        screen_member = 'diagnostics/build/at1-screen-instrumentation.json'
+        if screen_member in names:
+            screen = decode_json(archive.read(screen_member), 'native screen receipt')
+            previous = {**outputs, builder.TEXTURE_LABEL_RECEIPT: hooks['receipt']['sha256']}
+            builder.screen_transition_files(
+                screen, previous, elf_sha=provenance['accepted_elf_sha256'],
+                script_sha=provenance['native_pipeline']['screen']['script']['sha256'],
+                module_paths=screen_source_paths())
     source_sha = canonical[CAPTION_RASTERIZER_HEADER]
     notice_file = manifest['files'].get(CAPTION_RASTERIZER_NOTICE)
     if (not notice_file

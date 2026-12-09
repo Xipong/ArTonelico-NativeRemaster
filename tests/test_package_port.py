@@ -863,6 +863,20 @@ class ExportTests(unittest.TestCase):
             with self.subTest(stage=mode), self.assertRaisesRegex(ValueError, 'complete native producer inventory mismatch'):
                 port.verify_archive(changed)
 
+    def test_player_archive_requires_contiguous_screen_stage_inputs(self):
+        self.call()
+        name = 'diagnostics/build/at1-screen-instrumentation.json'
+        with zipfile.ZipFile(self.destination) as archive:
+            record = json.loads(archive.read(name))
+        record['input']['files'].clear()
+
+        def update_receipt_binding(manifest):
+            manifest['provenance']['native_pipeline']['screen']['receipt'] = manifest['files'][name]
+
+        changed = self.rewrite_archive({name: json.dumps(record).encode()}, update_receipt_binding)
+        with self.assertRaisesRegex(ValueError, 'native screen source/ELF/transition binding drift'):
+            port.verify_archive(changed)
+
     def test_every_native_producer_is_required_for_player_export(self):
         original = json.loads(json.dumps(self.native_receipt))
         for mode, _ in port.build_helper().NATIVE_TRANSFORMS:

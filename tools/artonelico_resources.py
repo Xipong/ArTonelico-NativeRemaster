@@ -621,7 +621,7 @@ def compare_catalogs(left: dict, right: dict) -> dict:
             "unpaired_right_ids": [r["id"] for r in right["records"] if r["id"] not in paired_right]}
 
 
-def load_json(path: Path):
+def decode_json(data: bytes):
     def unique(pairs):
         result = {}
         for key, value in pairs:
@@ -629,7 +629,11 @@ def load_json(path: Path):
                 raise FormatError(f"Duplicate JSON key: {key}")
             result[key] = value
         return result
-    return json.loads(path.read_text("utf-8"), object_pairs_hook=unique)
+    return json.loads(data.decode("utf-8"), object_pairs_hook=unique)
+
+
+def load_json(path: Path):
+    return decode_json(path.read_bytes())
 
 
 def new_output(path: Path, source: Path | None = None) -> Path:

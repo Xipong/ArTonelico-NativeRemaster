@@ -202,11 +202,7 @@ def resource_profile(project: Path | None = None):
 
 def resource_manifest_binding(project: Path | None = None) -> dict:
     project = project or Path(__file__).resolve().parents[1]
-    helper = resource_profile(project)
-    profile = helper.load_profile(project / 'config/native-resource-profile.json')
-    return {'format': 'at1-resource-manifest-v1', 'profile': profile,
-            'package': helper.selected_package(project, profile),
-            'sources': helper.validate_manifest(project)}
+    return resource_profile(project).manifest_binding(project)
 
 
 UI_PROFILE_SOURCE = 'config/game-bindings/slps-25604-ui.json'
@@ -233,8 +229,8 @@ def ui_source_profile(project: Path | None = None) -> dict:
 def validate_ui_profile_receipt(generated: Path, native: dict, project: Path | None = None) -> dict:
     """Keep data/validator identity attached to the real UI transform consumer."""
     hooks = native.get('ui_text_hooks')
-    if hooks is None:
-        return {}
+    if not isinstance(hooks, dict):
+        raise ValueError('UI source profile requires its producer metadata')
     project = project or Path(__file__).resolve().parents[1]
     expected = ui_source_profile(project)
     path = generated / 'at1-ui-instrumentation.json'
@@ -404,34 +400,46 @@ def valid_texture_label_hooks(record):
     }
 
 
+def screen_transition_files(record: dict, previous: dict, *, elf_sha: str,
+                            script_sha: str, module_paths) -> dict:
+    """Use the same final AOT transition contract in build and archive checks."""
+    inputs, outputs = record.get('input'), record.get('files')
+    modules = record.get('module_sources')
+    if (record.get('format') != 'at1-screen-unit-output-v1' or
+            record.get('instrumenter_sha256') != script_sha or
+            not isinstance(inputs, dict) or inputs.get('elf_sha256') != elf_sha or
+            inputs.get('files') != previous or not isinstance(outputs, dict) or outputs.keys() != previous.keys() or
+            not isinstance(modules, dict) or modules.keys() != set(module_paths) or any(
+                not isinstance(value, str) or not re.fullmatch(r'[0-9a-f]{64}', value)
+                for value in (*outputs.values(), *modules.values()))):
+        raise ValueError('native screen source/ELF/transition binding drift')
+    return outputs
+
+
 def qualify_screen_transition(generated: Path, native: dict, previous: dict, project: Path) -> dict:
     """Authenticate the final source-value transition over the full prior tree."""
     filename = 'at1-screen-instrumentation.json'
     path = generated / filename
     hooks = native.get('screen_hooks')
-    if hooks is None:
-        if native.get('build_profile') == 'at1-native-pc-v1':
-            raise ValueError('native screen source stage is mandatory for the native PC profile')
-        if path.exists() or path.is_symlink():
-            raise ValueError('native screen receipt without producer metadata')
-        return previous
-    script = project / 'tools/instrument_screen_units.py'
-    if not isinstance(hooks, dict) or not path.is_file() or path.is_symlink():
+    if not isinstance(hooks, dict):
+        raise ValueError('native screen receipt without producer metadata')
+    if path.is_symlink() or not path.is_file():
         raise ValueError('native screen producer missing or invalid')
-    same_binding({k:v for k,v in hooks.get('script',{}).items() if k!='path'}, file_binding(script),
-                 'native screen instrumenter')
-    same_binding({k:v for k,v in hooks.get('receipt',{}).items() if k!='path'}, file_binding(path),
-                 'native screen receipt')
+    script = project / 'tools/instrument_screen_units.py'
+    script_binding = file_binding(script)
+    same_binding({k: v for k, v in hooks.get('script', {}).items() if k != 'path'},
+                 script_binding, 'native screen instrumenter')
+    data = path.read_bytes()
+    receipt_sha = hashlib.sha256(data).hexdigest()
+    same_binding({k: v for k, v in hooks.get('receipt', {}).items() if k != 'path'},
+                 {'size': len(data), 'sha256': receipt_sha}, 'native screen receipt')
     helper = load_tool(script)
-    record = json.loads(path.read_text())
-    inputs, outputs = record.get('input',{}).get('files'), record.get('files')
-    if (record.get('format')!='at1-screen-unit-output-v1' or
-            record.get('instrumenter_sha256')!=digest(script) or
-            record.get('input',{}).get('elf_sha256')!=native.get('elf_sha256') or
-            record.get('module_sources')!=helper.module_sources(project) or
-            inputs!=previous or not isinstance(outputs,dict) or set(outputs)!=set(inputs)):
-        raise ValueError('native screen source/ELF/transition binding drift')
-    return {**outputs,filename:digest(path)}
+    record = json.loads(data)
+    outputs = screen_transition_files(record, previous, elf_sha=native.get('elf_sha256'),
+                                      script_sha=script_binding['sha256'], module_paths=helper.MODULES)
+    if record['module_sources'] != helper.module_sources(project):
+        raise ValueError('native screen source/ELF/transition binding drift: module contents')
+    return {**outputs, filename: receipt_sha}
 
 
 def qualify_texture_label_transition(generated, runtime, native, previous, project):
@@ -1118,12 +1126,8 @@ def main() -> int:
             if 'binding' in receipt[mode + '_hooks']:
                 shutil.copy2(out / (mode + '-hooks-binding.json'), generated / (mode + '-hooks-binding.json'))
         receipt['game_inputs'] = game_inputs(generated, runtime)
-        ui_binding = validate_ui_profile_receipt(generated, receipt)
-        if ui_binding:
-            receipt['ui_source_profile'] = ui_binding
-        slices, _ = validate_pipeline_receipts(generated, runtime, receipt)
-        if slices:
-            receipt['native_slices'] = slices
+        receipt['ui_source_profile'] = validate_ui_profile_receipt(generated, receipt)
+        receipt['native_slices'], _ = validate_pipeline_receipts(generated, runtime, receipt)
         receipt['timings']['generation_seconds'] = round(time.monotonic() - generation_started, 3)
         compile_runtime, compile_generated, compile_project = runtime, generated, project
         if persistent:

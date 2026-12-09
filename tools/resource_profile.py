@@ -15,7 +15,11 @@ import artonelico_resources as ar
 from game_source_bindings import ElfImage
 from native_sources import DISC_READ_RUNTIME_ADAPTERS
 
-DEFAULT_PROFILE = Path(__file__).resolve().parents[1] / 'config/native-resource-profile.json'
+PROFILE_FILE = 'config/native-resource-profile.json'
+PACKAGE_FILE = 'config/native-resource-package.json'
+HEADER_FILE = 'native/at1_resource_manifest.hpp'
+PRODUCER_FILE = 'tools/resource_profile.py'
+DEFAULT_PROFILE = Path(__file__).resolve().parents[1] / PROFILE_FILE
 HEADER = struct.Struct('<8s10I32s32s16s')
 ROW = struct.Struct('<64s64s6I32s32s8s')
 MAX_PACKAGE_BYTES = 128 << 20
@@ -23,21 +27,17 @@ MAX_ASSET_BYTES = 16 << 20
 MAX_ASSETS = 65536
 RAM_BYTES = 32 << 20
 BUILD_INPUTS = (
-    'native/at1_resource_manifest.hpp', 'tools/build_native_resources.py',
+    HEADER_FILE, 'tools/build_native_resources.py',
     'native/at1_resource_identity.hpp', 'native/at1_resource_package.hpp', 'native/at1_resource_package.cpp', 'native/at1_resource_file.hpp', 'native/at1_resource_file.cpp',
     'tools/artonelico_resources.py', 'tools/at1_lzr.py', 'tools/asset_registry.py', 'tools/at1_tim2.py',
-    'tools/aot_stage.py', 'tools/resource_profile.py', 'tools/game_source_bindings.py', 'tools/native_sources.py',
+    'tools/aot_stage.py', PRODUCER_FILE, 'tools/game_source_bindings.py', 'tools/native_sources.py',
     'tools/instrument_scene_units.py', 'tools/instrument_field_rooms.py', 'tools/instrument_display_units.py', 'tools/instrument_hip_texture_units.py', 'tools/instrument_native_capture_units.py',
     'tools/instrument_battle_targets.py',
     'tools/instrument_battle_initiative.py',
     'tools/instrument_battle_admission.py', 'tools/instrument_battle_effect_identity.py',
     'tools/instrument_battle_pointer_units.py', 'tools/instrument_fastboot_units.py', 'tools/input_source_profiles.py',
-    'config/native-resource-profile.json',
+    PROFILE_FILE,
 )
-SCENE_OBSERVER_INPUTS = ('tools/instrument_battle_pointer_units.py', 'tools/instrument_fastboot_units.py',
-                         'tools/input_source_profiles.py')
-
-
 DISC_INPUTS = ('tools/at1_iso_root.py', 'tools/install_rpk_assets.py', 'tools/asset_filesystem.py')
 
 
@@ -85,15 +85,6 @@ RESOURCE_RUNTIME_ADAPTERS = ('upstream/runtime/runtime/include/at1_scene_source.
                              *('upstream/runtime/' + name for name in DISC_READ_RUNTIME_ADAPTERS))
 
 
-def build_inputs(project):
-    edited = ((Path(project) / 'config/native-resource-package.json').exists() and
-              selected_package(project)['format'] == 'at1-native-resources-edited-v1')
-    # The single native profile always consumes scene observers, split resource
-    # implementations and offline disc importers. Source text cannot downgrade
-    # that producer inventory to a historical standalone implementation.
-    return (*BUILD_INPUTS, *(EDIT_INPUTS if edited else ()), *DISC_INPUTS)
-
-
 def uint(value, name, *, nonzero=False):
     if type(value) is not int or not (int(nonzero) <= value <= 0xffffffff):
         raise ValueError('invalid resource profile integer: ' + name)
@@ -112,13 +103,18 @@ def fields(value, required, optional=(), *, label):
         raise ValueError(label + ': unexpected/missing fields')
 
 
-def load_profile(path=DEFAULT_PROFILE):
-    path = Path(path)
-    if not 1 <= path.stat().st_size <= 128 << 10:
+def _load_profile(path):
+    with Path(path).open('rb') as stream:
+        data = stream.read((128 << 10) + 1)
+    if not 1 <= len(data) <= 128 << 10:
         raise ValueError('resource profile size bound')
-    profile = ar.load_json(path)  # rejects duplicate fields, including nested ones
+    profile = ar.decode_json(data)
     validate_profile(profile)
-    return profile
+    return profile, ar.digest(data)
+
+
+def load_profile(path=DEFAULT_PROFILE):
+    return _load_profile(path)[0]
 
 
 def validate_profile(profile):
@@ -404,51 +400,63 @@ inline constexpr std::uint32_t kMaximumResourceCount = {MAX_ASSETS}u;
 '''
 
 
-def selected_package(project, profile=None):
-    """Choose a reviewed build input, never a runtime sidecar trust assertion."""
-    project = Path(project)
-    profile = profile if profile is not None else load_profile(project / 'config/native-resource-profile.json')
-    validate_profile(profile)
-    path = project / 'config/native-resource-package.json'
-    if not path.exists() and not path.is_symlink():
-        return profile['default_package']
-    if path.is_symlink() or not path.is_file() or not 1 <= path.stat().st_size <= 64 << 20:
+def _select_package(path, profile, profile_sha):
+    if path.is_symlink() or (path.exists() and not path.is_file()):
         raise ValueError('selected resource receipt must be a bounded regular file')
-    receipt = ar.load_json(path)
-    package_binding(receipt, profile)
-    if 'assets' not in receipt or 'producer_sha256' not in receipt:
+    try:
+        with path.open('rb') as stream:
+            data = stream.read((64 << 20) + 1)
+    except FileNotFoundError:
+        return profile['default_package'], None
+    if not 1 <= len(data) <= 64 << 20:
+        raise ValueError('selected resource receipt must be a bounded regular file')
+    package = ar.decode_json(data)
+    package_binding(package, profile)
+    if 'assets' not in package or 'producer_sha256' not in package:
         raise ValueError('selected resource package requires a complete producer receipt')
-    if receipt.get('resource_profile_sha256') != ar.digest((project / 'config/native-resource-profile.json').read_bytes()):
+    if package.get('resource_profile_sha256') != profile_sha:
         raise ValueError('selected resource package profile digest mismatch')
-    return receipt
+    return package, ar.digest(data)
+
+
+def selected_package(project, profile=None):
+    """Choose the reviewed package pinned by the build profile."""
+    project = Path(project)
+    current, profile_sha = _load_profile(project / PROFILE_FILE)
+    if profile is not None and profile != current:
+        raise ValueError('selected resource profile differs from its source')
+    return _select_package(project / PACKAGE_FILE, current, profile_sha)[0]
+
+
+def manifest_binding(project):
+    """Pin the exact reviewed profile, package receipt and compiled header bytes."""
+    project = Path(project)
+    profile, profile_sha = _load_profile(project / PROFILE_FILE)
+    package, package_sha = _select_package(project / PACKAGE_FILE, profile, profile_sha)
+    header = (project / HEADER_FILE).read_bytes()
+    if header != manifest_header(package, profile).encode():
+        raise ValueError('resource manifest differs from reviewed package/profile')
+    sources = {HEADER_FILE: ar.digest(header), PRODUCER_FILE: ar.digest((project / PRODUCER_FILE).read_bytes()),
+               PROFILE_FILE: profile_sha}
+    if package_sha is not None:
+        sources[PACKAGE_FILE] = package_sha
+    return {'format': 'at1-resource-manifest-v1', 'profile': profile, 'package': package, 'sources': sources}
 
 
 def validate_manifest(project):
-    """Check the selected build header; return its source/profile/receipt pins.
-
-    Explicit package selection requires installing its producer receipt and
-    generated header together. Runtime never reads either JSON build input.
-    """
-    project = Path(project)
-    profile = load_profile(project / 'config/native-resource-profile.json')
-    receipt = selected_package(project, profile)
-    header = project / 'native/at1_resource_manifest.hpp'
-    if header.read_bytes() != manifest_header(receipt, profile).encode():
-        raise ValueError('resource manifest differs from reviewed package/profile')
-    paths = ['native/at1_resource_manifest.hpp', 'tools/resource_profile.py',
-             'config/native-resource-profile.json']
-    if (project / 'config/native-resource-package.json').exists():
-        paths.append('config/native-resource-package.json')
-    return {name: ar.digest((project / name).read_bytes()) for name in paths}
+    return manifest_binding(project)['sources']
 
 
 def adapter_sources(project, runtime=None):
     """Single build/instrument/export dependency inventory for the real loader."""
     project = Path(project)
     runtime = project / 'upstream/runtime' if runtime is None else Path(runtime)
-    sources = validate_manifest(project)
-    for name in (*build_inputs(project), *RESOURCE_PROJECT_ADAPTERS):
-        sources[name] = ar.digest((project / name).read_bytes())
+    manifest = manifest_binding(project)
+    sources = manifest['sources']
+    edits = EDIT_INPUTS if manifest['package']['format'] == 'at1-native-resources-edited-v1' else ()
+    for name in (*BUILD_INPUTS, *edits, *DISC_INPUTS, *RESOURCE_PROJECT_ADAPTERS):
+        if name not in sources:
+            sources[name] = ar.digest((project / name).read_bytes())
     for name in RESOURCE_RUNTIME_ADAPTERS:
         sources[name] = ar.digest((runtime / name.removeprefix('upstream/runtime/')).read_bytes())
     return sources
@@ -457,7 +465,7 @@ def adapter_sources(project, runtime=None):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--profile', type=Path, default=DEFAULT_PROFILE)
-    parser.add_argument('--receipt', type=Path, help='New producer receipt; default is reviewed legacy package')
+    parser.add_argument('--receipt', type=Path, help='New producer receipt; default comes from the build profile')
     parser.add_argument('--blob', type=Path, help='Required with --receipt; verify the generated bytes before binding')
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--check', action='store_true', help='Compare generated bytes, never write')
