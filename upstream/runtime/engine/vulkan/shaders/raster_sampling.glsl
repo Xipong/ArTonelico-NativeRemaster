@@ -245,40 +245,21 @@ vec4 pc_hd_material(uint b, vec2 uv, vec2 dx, vec2 dy, bool exact) {
 }
 
 #ifndef AT1_HD_SAMPLE_ONLY
-vec4 decoded_tap(ivec2 xy, uint mip, ivec2 extent) {
-    ivec2 p=clamp(xy,ivec2(0),extent-ivec2(1));
-    return roundEven(texelFetch(decoded_tex,p,int(int(mip)))*255.0);
+#define AT1_DECODED_PRECISION precise
+#include "decoded_texture.glsl"
+#undef AT1_DECODED_PRECISION
+
+uint native_mip_level(uint level) {
+    return min(level,uint(textureQueryLevels(decoded_tex))-1u);
 }
 
 vec4 native_decoded_tap(uint level, ivec2 xy) {
-    uint mip=min(level,uint(textureQueryLevels(decoded_tex))-1u);
-    return decoded_tap(xy,mip,ivec2(uvec2(textureSize(decoded_tex,int(mip)))));
+    uint mip=native_mip_level(level);
+    return decoded_tap(xy,mip,textureSize(decoded_tex,int(mip)));
 }
 
 vec4 native_decoded_linear(uint level, vec2 uv, ivec2 size, uvec2 mode, uvec2 mn, uvec2 mx, bool exact) {
-    uint mip=min(level,uint(textureQueryLevels(decoded_tex))-1u);
-    ivec2 extent=ivec2(uvec2(textureSize(decoded_tex,int(mip))));
-    bvec2 region=equal(mode,uvec2(2));
-    bool valid_region=(!region.x || (mn.x<=mx.x && mx.x<uint(size.x))) && (!region.y || (mn.y<=mx.y && mx.y<uint(size.y)));
-    if(!exact && all(lessThan(mode,uvec2(3))) && valid_region && all(equal(extent,size))) {
-        // A region-clamp axis can use one filtered fetch once both neighbors
-        // are guaranteed to remain inside its authored texel-center range.
-        precise vec2 position=clamp(uv,mix(vec2(-1e30),vec2(mn)+0.5,region),
-            mix(vec2(1e30),vec2(mx)+0.5,region));
-        return textureLod(sampler2D(decoded_tex,decoded_sampler),position/vec2(size),float(mip))*255.0;
-    }
-    precise vec2 center=uv-vec2(0.5);
-    ivec2 cell=ivec2(floor(center));
-    precise vec2 f=center-vec2(cell);
-    int xa=wrap_coord(cell.x,size.x,mode.x,mn.x,mx.x);
-    int xb=wrap_coord(cell.x+1,size.x,mode.x,mn.x,mx.x);
-    int ya=wrap_coord(cell.y,size.y,mode.y,mn.y,mx.y);
-    int yb=wrap_coord(cell.y+1,size.y,mode.y,mn.y,mx.y);
-    precise vec4 a=decoded_tap(ivec2(xa,ya),mip,extent);
-    precise vec4 c=decoded_tap(ivec2(xa,yb),mip,extent);
-    precise vec4 top=a+(decoded_tap(ivec2(xb,ya),mip,extent)-a)*f.x;
-    precise vec4 bottom=c+(decoded_tap(ivec2(xb,yb),mip,extent)-c)*f.x;
-    return top+(bottom-top)*f.y;
+    return decoded_linear(native_mip_level(level),uv,size,mode,mn,mx,exact);
 }
 
 float gather_linear(vec4 taps, vec2 f) {

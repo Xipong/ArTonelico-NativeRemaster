@@ -7,31 +7,9 @@ int projected_sprite_cell_x(int sample_x, int width, uint xform, uint projection
     return int(floor(target_x / uintBitsToFloat(projection) + 0.5 * view.x));
 }
 #include "indexed_sprite_cell.glsl"
-vec4 decoded_tap(ivec2 p,ivec2 extent) {
-    return roundEven(texelFetch(decoded_tex,clamp(p,ivec2(0),extent-1),0)*255.0);
-}
-vec4 decoded_linear(vec2 uv,ivec2 size,uvec2 mode,uvec2 mn,uvec2 mx) {
-    ivec2 extent=textureSize(decoded_tex,0);
-    bvec2 region=equal(mode,uvec2(2));
-    bool valid_region=(!region.x||(mn.x<=mx.x&&mx.x<uint(size.x)))&&
-                      (!region.y||(mn.y<=mx.y&&mx.y<uint(size.y)));
-    if(all(lessThan(mode,uvec2(3)))&&valid_region&&all(equal(extent,size))) {
-        vec2 position=clamp(uv,mix(vec2(-1e30),vec2(mn)+0.5,region),
-                              mix(vec2(1e30),vec2(mx)+0.5,region));
-        return textureLod(sampler2D(decoded_tex,decoded_sampler),position/vec2(size),0.0)*255.0;
-    }
-    vec2 center=uv-0.5;
-    ivec2 cell=ivec2(floor(center));
-    vec2 f=center-vec2(cell);
-    int xa=wrap_coord(cell.x,size.x,mode.x,mn.x,mx.x);
-    int xb=wrap_coord(cell.x+1,size.x,mode.x,mn.x,mx.x);
-    int ya=wrap_coord(cell.y,size.y,mode.y,mn.y,mx.y);
-    int yb=wrap_coord(cell.y+1,size.y,mode.y,mn.y,mx.y);
-    vec4 a=decoded_tap(ivec2(xa,ya),extent),c=decoded_tap(ivec2(xa,yb),extent);
-    vec4 top=a+(decoded_tap(ivec2(xb,ya),extent)-a)*f.x;
-    vec4 bottom=c+(decoded_tap(ivec2(xb,yb),extent)-c)*f.x;
-    return top+(bottom-top)*f.y;
-}
+#define AT1_DECODED_PRECISION
+#include "decoded_texture.glsl"
+#undef AT1_DECODED_PRECISION
 struct SpriteAddress {
     uint source;
     ivec2 size;
@@ -58,8 +36,8 @@ ivec4 ct24_sprite_rgba() {
     SpriteAddress a=address();
     vec4 texel;
     if((setups[setup]&16384u)!=0u)
-        texel=floor(clamp(decoded_linear(a.uv,a.size,a.mode,a.mn,a.mx)+0.5,vec4(0),vec4(255)));
-    else texel=decoded_tap(point_cell(a),textureSize(decoded_tex,0));
+        texel=floor(clamp(decoded_linear(0u,a.uv,a.size,a.mode,a.mn,a.mx,false)+0.5,vec4(0),vec4(255)));
+    else texel=decoded_tap(point_cell(a),0u,textureSize(decoded_tex,0));
     return clamp((ivec4(texel)*tint)>>7,ivec4(0),ivec4(255));
 }
 vec4 ct24_over(ivec4 rgba,vec3 destination) {
