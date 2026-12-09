@@ -3,6 +3,7 @@
 // The Vulkan fixture exercises the real window compositor and reads its pixels.
 #include "render/gpu/display/source.hpp"
 #include "native_hud_sample.hpp"
+#include "ui/window_packet_oracle.hpp"
 #include <iostream>
 // These releases belong to process-static renderer owners. A CPU-only replay
 // must never acquire a Vulkan handle or wake the render queue.
@@ -22,17 +23,18 @@ namespace boundary {
 At1VkSurfaceImpl surface;
 bool accepting=true;
 at1::window_ui::Canvas accepted;
+at1::window_ui::Packet encoded;
 }
 // Keep the real HUD admission and material consumers in separate TUs. Only
-// queue retirement and the outgoing Canvas boundary are replaced by the link.
+// queue retirement and the outgoing encoded packet are replaced by the link.
 extern "C" void hud_flush_boundary() asm("__wrap__ZN3ps28renderer3gpu6detail9flush_allEv");
 extern "C" void hud_flush_boundary() {}
-extern "C" bool hud_canvas_boundary(const at1::window_ui::Canvas &,const char **)
-    asm("__wrap__ZN3ps28renderer3gpu14draw_window_uiERKN3at19window_ui6CanvasEPPKc");
-extern "C" bool hud_canvas_boundary(const at1::window_ui::Canvas &canvas,const char **) {
-    if(!boundary::accepting || !at1::window_ui::valid(canvas) ||
-       canvas.space.display!=at1::window_ui::display())return false;
-    boundary::accepted=canvas;
+extern "C" bool hud_packet_boundary(at1::window_ui::Packet)
+    asm("__wrap__ZN3ps28renderer3gpu6detail19stage_window_packetEN3at19window_ui6PacketE");
+extern "C" bool hud_packet_boundary(at1::window_ui::Packet packet) {
+    if(!boundary::accepting || packet.space.display!=at1::window_ui::display())return false;
+    boundary::accepted=window_packet_oracle::canvas(packet);
+    boundary::encoded=std::move(packet);
     return true;
 }
 namespace ps2::renderer::replay {
@@ -49,10 +51,14 @@ using ps2::renderer::replay::initialized;
 using ps2::renderer::replay::g_device;
 using ps2::renderer::gpu::g_surface;
 using ps2::renderer::replay::draw_original_hud;
+// Assertions observe the same f32 geometry sent to the window shader.
+void near_encoded(double actual,double expected,const char *message) {
+    near(actual,double(float(expected)),message);
+}
 
 void reset() {
     g_hud_builder.reset();
-    boundary::accepted={};boundary::accepting=true;
+    boundary::accepted={};boundary::encoded={};boundary::accepting=true;
     initialized=true;g_device=reinterpret_cast<At1VkDevice>(std::uintptr_t(1));g_surface=&boundary::surface;
     battle::active=false;battle::battle_resource_served=false;
     battle::materials.publish(std::shared_ptr<const battle::Materials>{});
@@ -115,8 +121,8 @@ void original_material() {
     const auto pixels=source_pixels();
     for(unsigned i=0;i<pixels.size();++i)
         check(image.pixels[i]==at1::hud_canvas::conventional_alpha(pixels[i]),"source RGBA/GS alpha changed");
-    near(image.bounds.left,1605,"original pre-wide anchor ignored");near(image.bounds.right,1623,"source width changed");
-    near(image.bounds.top,100*1080.0/448,"source Y changed");
+    near_encoded(image.bounds.left,1605,"original pre-wide anchor ignored");near_encoded(image.bounds.right,1623,"source width changed");
+    near_encoded(image.bounds.top,100*1080.0/448,"source Y changed");
     check(image.source_uv==coordinates::RectD{0,0,8,4} && image.sampling==ui::ImageSampling::nearest,"GS halftexel normalization lost");
     check(boundary::accepted.layer==ui::Layer::hud && boundary::accepted.frame==11 &&
           boundary::accepted.owner_epoch==7 && boundary::accepted.space.display==display,"source frame/layer ownership lost");
@@ -214,7 +220,7 @@ void atomicity() {
     check(boundary::accepted.frame==12 && boundary::accepted.images.size()==1,"stale display failure damaged prior layer");
     ui::publish_display(display);provenance::epoch=8;
     check(!draw(s,vertices(next),next),"stale session proof admitted");
-    g_hud_builder.reset();check(g_hud_builder.pending().images.empty(),"builder reset retained frame");
+    g_hud_builder.reset();check(g_hud_builder.pending().draws.empty(),"builder reset retained frame");
     check(boundary::accepted.images.size()==1,"builder reset wrongly owns compositor lifecycle");
 
     begin("source retirement refuses a new use while retaining earlier window images");reset();upload_original();
@@ -307,9 +313,9 @@ void clipping() {
     auto s=state();s.ctx[0].scissor=scissor(457,101,459,102);
     check(draw(s,vertices(p),p),"fractional clipped material refused");
     const auto &image=last();
-    near(image.bounds.left,480+(500.25+(457-455.1875)*8/6)*2.25,"scissor X treated as original X");
-    near(image.bounds.right,480+(500.25+(460-455.1875)*8/6)*2.25,"inclusive GS scissor lost right edge");
-    near(image.bounds.top,101*1080.0/448,"scissor top changed");near(image.bounds.bottom,103*1080.0/448,"scissor bottom changed");
+    near_encoded(image.bounds.left,480+(500.25+(457-455.1875)*8/6)*2.25,"scissor X treated as original X");
+    near_encoded(image.bounds.right,480+(500.25+(460-455.1875)*8/6)*2.25,"inclusive GS scissor lost right edge");
+    near_encoded(image.bounds.top,101*1080.0/448,"scissor top changed");near_encoded(image.bounds.bottom,103*1080.0/448,"scissor bottom changed");
     check(image.width==5 && image.height==3,"minimal outward crop lost fractional endpoint");
 
     begin("mirrored UV signed source slope");reset();upload_original();p=pair();
@@ -329,9 +335,9 @@ void modern_anchors() {
             p.first.display=p.second.display=metric;p.first.family=p.second.family=family;
             const auto v=vertices(p,.5,.5,8.5,4.5,0x80123456);
             check(draw(state(false),v,p),"valid named family/window aspect refused");
-            near(last().bounds.left,width-1440+500.25*2.25,"native right anchor changed with window aspect");
-            near(last().bounds.right,width-1440+508.25*2.25,"fractional width changed with window aspect");
-            near(last().bounds.top,100.125*1080.0/448,"vertical scale became aspect dependent");
+            near_encoded(last().bounds.left,width-1440+500.25*2.25,"native right anchor changed with window aspect");
+            near_encoded(last().bounds.right,width-1440+508.25*2.25,"fractional width changed with window aspect");
+            near_encoded(last().bounds.top,100.125*1080.0/448,"vertical scale became aspect dependent");
             check(boundary::accepted.space.width==width && boundary::accepted.space.height==1080,"source buffer became native canvas");
         }
 }
@@ -493,17 +499,17 @@ void dense_caption() {
     auto s=state();auto c=dense(p);check(at1::native_ui::valid(c),"dense fixture itself invalid");
     check(caption(s,c,p),"valid dense translation refused");
     check(last().width==192 && last().height==72 && last().sampling==ui::ImageSampling::area,"dense source resolution/sampling changed");
-    near(last().bounds.left,1605,"dense source x did not undo GS affine");near(last().bounds.right,1749,"dense width did not use original owner");
+    near_encoded(last().bounds.left,1605,"dense source x did not undo GS affine");near_encoded(last().bounds.right,1749,"dense width did not use original owner");
     check(last().pixels[1]==0x80553311 && last().pixels[0]==0x00112233,"dense tint applied twice or zero-alpha RGB lost");
     s.ctx[0].scissor=scissor(460,104,479,109);
     check(caption(s,c,p),"clipped translated caption refused");
-    near(last().bounds.left,1620,"caption uses global GS state instead of passed state");
-    near(last().bounds.right,1680,"caption inclusive scissor end wrong");
+    near_encoded(last().bounds.left,1620,"caption uses global GS state instead of passed state");
+    near_encoded(last().bounds.right,1680,"caption inclusive scissor end wrong");
     check(bool(last().source_uv),"caption crop omitted source UV");
-    near(last().source_uv->left,20,"caption clip stretched dense source left");
-    near(last().source_uv->top,16,"caption clip stretched dense source top");
-    near(last().source_uv->right,100,"caption clip stretched dense source right");
-    near(last().source_uv->bottom,40,"caption clip stretched dense source bottom");
+    near_encoded(last().source_uv->left,20,"caption clip stretched dense source left");
+    near_encoded(last().source_uv->top,16,"caption clip stretched dense source top");
+    near_encoded(last().source_uv->right,100,"caption clip stretched dense source right");
+    near_encoded(last().source_uv->bottom,40,"caption clip stretched dense source bottom");
     const auto count=boundary::accepted.images.size();const char *why=nullptr;
     c.source_paint->x0++;check(!caption(s,c,p,&why) && why,"caption paint did not bind exact original owner");c=dense(p);
     c.rgba[3]=0xff112233;check(!caption(s,c,p,&why),"dense GS alpha overflow admitted");c=dense(p);
@@ -557,28 +563,27 @@ void edited_layout_consumers() {
             auto p=pair(500,100,508,104,500,508);
             p.first.family=p.second.family=family;p.first.display=p.second.display=metrics;
             check(draw(state(),vertices(p),p),"edited artwork placement not admitted");
-            near(last().bounds.left,tx+1125,"artwork ignored generated X/anchor");
-            near(last().bounds.top,ty+100*1080.0/448,"artwork ignored generated Y");
+            near_encoded(last().bounds.left,tx+1125,"artwork ignored generated X/anchor");
+            near_encoded(last().bounds.top,ty+100*1080.0/448,"artwork ignored generated Y");
             check(last().hud_anchor==anchor,"artwork lost fitted anchor");
             auto label=pair(500,100,564,118,455,503);
             label.first.family=label.second.family=family;label.first.display=label.second.display=metrics;
             auto s=state();auto c=dense(label);
             check(caption(s,c,label),"edited native caption placement not admitted");
-            near(last().bounds.left,tx+1125,"caption did not share artwork X/anchor");
-            near(last().bounds.top,ty+100*1080.0/448,"caption did not share artwork Y");
-            near(last().bounds.right,tx+1269,"caption changed width while moving");
+            near_encoded(last().bounds.left,tx+1125,"caption did not share artwork X/anchor");
+            near_encoded(last().bounds.top,ty+100*1080.0/448,"caption did not share artwork Y");
+            near_encoded(last().bounds.right,tx+1269,"caption changed width while moving");
             check(last().hud_anchor==anchor,"caption lost fitted anchor");
             s.ctx[0].scissor=scissor(460,104,479,109);
             check(caption(s,c,label),"edited caption source scissor not admitted");
-            near(last().bounds.left,tx+1140,"caption clip did not move with its owner");
-            near(last().bounds.right,tx+1200,"caption clip did not retain source extent");
-            near(last().source_uv->left,20,"caption move changed dense source left");
-            near(last().source_uv->right,100,"caption move changed dense source right");
-            near(last().source_uv->top,16,"caption move changed dense source top");
-            near(last().source_uv->bottom,40,"caption move changed dense source bottom");
-            ui::Packet encoded;
-            check(ui::encode(boundary::accepted,encoded),"edited artwork/caption not encodable");
-            for(const auto &row:encoded.draws)
+            near_encoded(last().bounds.left,tx+1140,"caption clip did not move with its owner");
+            near_encoded(last().bounds.right,tx+1200,"caption clip did not retain source extent");
+            near_encoded(last().source_uv->left,20,"caption move changed dense source left");
+            near_encoded(last().source_uv->right,100,"caption move changed dense source right");
+            near_encoded(last().source_uv->top,16,"caption move changed dense source top");
+            near_encoded(last().source_uv->bottom,40,"caption move changed dense source bottom");
+            check(boundary::encoded.draws.size()==3,"edited artwork/caption lost an encoded draw");
+            for(const auto &row:boundary::encoded.draws)
                 check(((row.side>>28u)&3u)==(encounter?2u:1u),"mixed artwork/caption anchors in shipping draw ABI");
             auto resized=metrics;++resized.revision;ui::publish_display(resized);
             check(!caption(s,c,label),"edited caption reused a stale resize/DPI snapshot");
@@ -589,19 +594,34 @@ void offscreen_layout_consumers() {
     begin("fully offscreen profile retires valid source only after complete admission");
     for(const auto family:{provenance::Family::encounter,provenance::Family::dialogue_advance}) {
         reset();upload_original();
+        const bool encounter=family==provenance::Family::encounter;
+        // These placements come from the edited JSON fixture. aperture_clip
+        // admits offscreen source quads but is not part of the GPU ABI. Check
+        // the complete shipped geometry and layer instead of inventing that
+        // source-only flag when decoding a retained packet.
+        const double tx=encounter?2400:240,ty=encounter?0:1080;
+        const auto anchor=encounter?at1::ui_layout::Anchor::right:at1::ui_layout::Anchor::center;
+        const auto bounds=[&](double right,double bottom) {
+            return coordinates::RectD{float(tx+1125),float(ty+100*1080.0/448),
+                                      float(tx+right*2.25),float(ty+bottom*1080.0/448)};
+        };
         auto p=pair(500,100,508,104,500,508);p.first.family=p.second.family=family;
         check(draw(state(),vertices(p),p),"fully offscreen artwork restored original raster");
         const auto &image=last();
-        check(image.aperture_clip && (image.bounds.left>=1920 || image.bounds.top>=1080),
+        check(boundary::encoded.layer==ui::Layer::hud && boundary::encoded.draws.size()==1 &&
+              image.bounds==bounds(508,104) && image.hud_anchor==anchor,
               "offscreen artwork did not preserve complete transformed quad");
         check(image.source_uv==coordinates::RectD{0,0,8,4},"offscreen placement discarded original material proof");
         auto label=pair(500,100,564,118,455,503);label.first.family=label.second.family=family;
         auto c=dense(label);const auto s=state();
         check(caption(s,c,label),"fully offscreen native caption restored original raster");
-        check(last().aperture_clip && (last().bounds.left>=1920 || last().bounds.top>=1080),
+        check(last().bounds==bounds(564,118) && last().source_uv==coordinates::RectD{0,0,192,72} &&
+              last().hud_anchor==anchor,
               "offscreen caption did not preserve complete transformed quad");
-        ui::Packet packet;check(ui::encode(boundary::accepted,packet) && packet.draws.size()==2,
-              "offscreen owned rows could not be encoded as a normal nonempty layer");
+        check(boundary::encoded.layer==ui::Layer::hud && boundary::encoded.draws.size()==2 &&
+              (boundary::encoded.draws[0].side&0xc0000000u)==0xc0000000u &&
+              (boundary::encoded.draws[1].side&0xc0000000u)==0x80000000u,
+              "offscreen layer lost an owned image or changed its sampler");
         const auto count=boundary::accepted.images.size();
         c.rgba[3]=0xff112233;check(!caption(s,c,label),"invisible caption bypassed source alpha validation");
         c=dense(label);c.source_paint->x0++;

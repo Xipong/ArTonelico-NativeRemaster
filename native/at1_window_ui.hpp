@@ -202,6 +202,22 @@ inline bool valid_hud_bounds(const ui_coordinates::CanvasSpace &s,ui_coordinates
     return ui_coordinates::valid(r) && r.left>=-margin && r.top>=-margin &&
         r.right<=s.width+margin && r.bottom<=s.height+margin;
 }
+inline bool valid_image(const ImageQuad &q,const ui_coordinates::CanvasSpace &space,Layer layer) {
+    if(!q.width || !q.height || q.width>4096 || q.height>4096 ||
+       std::uint64_t(q.width)*q.height!=q.pixels.size())return false;
+    if(q.aperture_clip ? (layer!=Layer::hud || !valid_hud_bounds(space,q.bounds))
+                       : !valid_bounds(space,q.bounds))return false;
+    if(q.sampling!=ImageSampling::area && q.sampling!=ImageSampling::nearest)return false;
+    if(hud_anchor_bits(q.hud_anchor)==(3u<<image_anchor_shift))return false;
+    if(q.source_uv) {
+        const auto uv=*q.source_uv;
+        if(!std::isfinite(uv.left) || !std::isfinite(uv.top) || !std::isfinite(uv.right) || !std::isfinite(uv.bottom) ||
+           uv.left==uv.right || uv.top==uv.bottom ||
+           std::min(uv.left,uv.right)<0 || std::max(uv.left,uv.right)>q.width ||
+           std::min(uv.top,uv.bottom)<0 || std::max(uv.top,uv.bottom)>q.height)return false;
+    }
+    return true;
+}
 inline bool valid(const Canvas &c) {
     if(!ui_coordinates::valid(c.space) || !c.frame || !c.owner_epoch ||
        (c.layer!=Layer::hud && c.layer!=Layer::modal) ||
@@ -216,25 +232,12 @@ inline bool valid(const Canvas &c) {
            !valid_bounds(c.space,{q.x,q.y,q.x+q.tile_size,q.y+q.tile_size}))return false;
     std::uint64_t image_pixels=0;
     for(const auto &q:c.images) {
-        if(!q.width || !q.height || q.width>4096 || q.height>4096 ||
-           std::uint64_t(q.width)*q.height!=q.pixels.size())return false;
-        if(q.aperture_clip ? (c.layer!=Layer::hud || !valid_hud_bounds(c.space,q.bounds))
-                           : !valid_bounds(c.space,q.bounds))return false;
-        if(q.sampling!=ImageSampling::area && q.sampling!=ImageSampling::nearest)return false;
-        if(hud_anchor_bits(q.hud_anchor)==(3u<<image_anchor_shift))return false;
-        if(q.source_uv) {
-            const auto uv=*q.source_uv;
-            if(!std::isfinite(uv.left) || !std::isfinite(uv.top) || !std::isfinite(uv.right) || !std::isfinite(uv.bottom) ||
-               uv.left==uv.right || uv.top==uv.bottom ||
-               std::min(uv.left,uv.right)<0 || std::max(uv.left,uv.right)>q.width ||
-               std::min(uv.top,uv.bottom)<0 || std::max(uv.top,uv.bottom)>q.height)return false;
-        }
+        if(!valid_image(q,c.space,c.layer))return false;
         image_pixels+=q.pixels.size();
     }
     if(image_pixels>4*1024*1024)return false;
     return true;
 }
-using Submit = bool (*)(const Canvas &); // render-owned HUD accumulation
 using Publish = bool (*)(Canvas);
 inline std::atomic<Publish> submitter{nullptr};
 inline void install(Publish fn) { submitter.store(fn,std::memory_order_release); }
@@ -300,6 +303,15 @@ public:
         blocks_.push_back({words_,std::move(block)});words_+=count;
     }
     void append(Words block) {append(std::make_shared<const Words>(std::move(block)));}
+    void append(const Atlas &tail) {
+        blocks_.reserve(blocks_.size()+tail.blocks_.size());
+        for(const auto &block:tail.blocks_)blocks_.push_back({words_+block.offset,block.words});
+        words_+=tail.words_;
+    }
+    void pop_back() noexcept {
+        words_=blocks_.back().offset;
+        blocks_.pop_back();
+    }
     bool prefix_of(const Atlas &next) const {
         if(words_>next.words_)return false;
         // The encoder's block order is deterministic. A block identity is an
@@ -350,26 +362,33 @@ struct Packet {
     std::vector<Draw> draws;
     Atlas atlas;
     Layer layer=Layer::modal;
+    bool authored_hud_base=false;
     unsigned encounter_base_draws=0;
 };
+// Rendering takes an owned encoded candidate. HUD accumulation and retained
+// pictures use this same representation; source Canvases are not retained.
+using Submit = bool (*)(Packet);
+inline void append_image(Packet &packet,const ImageQuad &q) {
+    const auto offset=unsigned(packet.atlas.size());
+    const auto uv=q.source_uv.value_or(ui_coordinates::RectD{0,0,double(q.width),double(q.height)});
+    packet.draws.push_back({float(q.bounds.left),float(q.bounds.top),float(q.bounds.right),float(q.bounds.bottom),
+        q.rgba,0x80000000u|(q.sampling==ImageSampling::nearest?0x40000000u:0u)|
+            hud_anchor_bits(q.hud_anchor)|q.width,offset,q.height,
+        float(uv.left),float(uv.top),float(uv.right),float(uv.bottom)});
+    try {packet.atlas.append(q.pixels.owner());}
+    catch (...) {packet.draws.pop_back();throw;}
+}
 // Share image allocations with the source canvas; snapshot glyph words once
 // per distinct tile, since an external font provider may own mutable bytes.
 inline bool encode(const Canvas &c,Packet &out) {
     if(!valid(c))return false;
     Packet next;next.space=c.space;next.frame=c.frame;next.owner_epoch=c.owner_epoch;next.layer=c.layer;
+    next.authored_hud_base=c.authored_hud_base;
     next.encounter_base_draws=c.encounter_base_draws;
     next.draws.reserve(c.fills.size()+c.images.size()+c.glyphs.size());
     for(const auto &f:c.fills)next.draws.push_back({float(f.bounds.left),float(f.bounds.top),
         float(f.bounds.right),float(f.bounds.bottom),f.rgba,0,0,0});
-    for(const auto &q:c.images) {
-        const auto offset=unsigned(next.atlas.size());
-        next.atlas.append(q.pixels.owner());
-        const auto uv=q.source_uv.value_or(ui_coordinates::RectD{0,0,double(q.width),double(q.height)});
-        next.draws.push_back({float(q.bounds.left),float(q.bounds.top),float(q.bounds.right),float(q.bounds.bottom),
-            q.rgba,0x80000000u|(q.sampling==ImageSampling::nearest?0x40000000u:0u)|
-                hud_anchor_bits(q.hud_anchor)|q.width,offset,q.height,
-            float(uv.left),float(uv.top),float(uv.right),float(uv.bottom)});
-    }
+    for(const auto &q:c.images)append_image(next,q);
     native_ui::GlyphIndex interner(c.glyphs.size());
     std::vector<unsigned> offsets;
     offsets.reserve(c.glyphs.size());

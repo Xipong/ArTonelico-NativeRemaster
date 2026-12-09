@@ -3,6 +3,7 @@
 #include "native_display_fixture.hpp"
 #include "native_hud_sample.hpp"
 #include "ui/battle_number_pixels.inc"
+#include "ui/window_packet_oracle.hpp"
 #include <fstream>
 #include <iomanip>
 #include <iostream>
@@ -49,8 +50,7 @@ void verify_suspended_present() {
                    "late WSI success must not resurrect a suspended source or image");
 }
 
-void reference(const char *directory) {
-    const auto &canvas=ps2::renderer::gpu::g_hud_builder.pending();
+void reference(const char *directory,const at1::window_ui::Canvas &canvas) {
     std::ofstream out(std::string(directory)+"/reference.json");out<<std::setprecision(17);
     out<<"{\"logical\":["<<canvas.space.width<<','<<canvas.space.height<<"],\"draws\":[";
     bool first=true;
@@ -85,6 +85,24 @@ void stage_samples(const char *directory) {
     at1::hud_source::epoch=7;
     const at1::ui_coordinates::DisplayMetrics display{int(width),int(height),int(width),int(height),41};
     at1::window_ui::publish_display(display);
+    // Independent source-space oracle: it never decodes the production
+    // packet, so packing/order/offset regressions still fail pixel readback.
+    at1::window_ui::Canvas expected;
+    expected.space=at1::ui_coordinates::make_canvas(display);
+    const auto expect=[&](double x0,double y0,double x1,double y1,unsigned w,unsigned h,
+                          const fixture::Pixels &pixels,bool nearest) {
+        at1::window_ui::ImageQuad q;
+        q.bounds={expected.space.width-1440+x0*2.25,y0*1080/448,
+                  expected.space.width-1440+x1*2.25,y1*1080/448};
+        q.width=w;q.height=h;
+        q.source_uv=at1::ui_coordinates::RectD{0,0,double(w),double(h)};
+        q.sampling=nearest?at1::window_ui::ImageSampling::nearest:at1::window_ui::ImageSampling::area;
+        for(unsigned i=0;i<w*h;++i) {
+            const auto pixel=pixels[i];
+            q.pixels.push_back((pixel&0xffffffu)|((((pixel>>24)*255u+64u)/128u)<<24));
+        }
+        expected.images.push_back(std::move(q));
+    };
     const auto owner=[&](double x0,double y0,double x1,double y1) {
         auto p=fixture::pair(x0,y0,x1,y1,x0,x1);
         p.first.display=p.second.display=display;return p;
@@ -102,9 +120,11 @@ void stage_samples(const char *directory) {
     const at1::hud_source::TextureSource sample{state.ctx[0].tex0,{image_id,0,0},{}};
     fixture::check(draw(state,fixture::vertices(image,.5,.5,32.5,39.5),image,sample),
                    "real window stage rejected source-owned image without packed upload");
+    expect(582,385,614,424,32,39,texels,true);
     const auto bar=owner(500.25,110.25,564.25,116.25);
     fixture::check(draw(fixture::state(false),fixture::vertices(bar,.5,.5,8.5,4.5,0x401234e7),bar),
                    "real window stage rejected source bar");
+    expect(500.25,110.25,564.25,116.25,1,1,{0x401234e7},true);
     const auto label=owner(500,125,564,143);
     auto canvas=fixture::dense(label);canvas.x=500;canvas.y=125;canvas.width=64;canvas.height=18;
     canvas.rgba.resize(256*72);
@@ -113,32 +133,34 @@ void stage_samples(const char *directory) {
         canvas.rgba[y*256+x]=(alpha<<24)|((x%251)<<16)|((y*3)<<8)|0xb7;
     }
     fixture::check(caption(fixture::state(),canvas,label),"real window stage rejected dense translated caption");
+    expect(500,125,564,143,256,72,canvas.rgba,false);
     const auto &accepted=g_hud_builder.pending();
-    fixture::check(accepted.images.size()==3,"connected layer lost source order");
-    fixture::near(accepted.images[0].bounds.left,accepted.space.width-1440+582*2.25,"original image stayed in GS buffer coordinates");
-    fixture::near(accepted.images[2].bounds.right,accepted.space.width-1440+564*2.25,"caption used old source affine");
+    fixture::check(accepted.draws.size()==3,"connected layer lost source order");
+    fixture::near(accepted.draws[0].left,accepted.space.width-1440+582*2.25,"original image stayed in GS buffer coordinates");
+    fixture::near(accepted.draws[2].right,accepted.space.width-1440+564*2.25,"caption used old source affine");
     auto stale_bar=bar;
     ++stale_bar.first.display.revision;
     ++stale_bar.second.display.revision;
     fixture::check(!draw(fixture::state(false),fixture::vertices(stale_bar),stale_bar),"stale HUD suppressed the fallback draw");
-    fixture::check(g_hud_builder.pending().images.size()==3,"stale draw discarded accepted HUD");
+    fixture::check(g_hud_builder.pending().draws.size()==3,"stale draw discarded accepted HUD");
     fixture::check(!at1::window_ui::presented(11,41,7,at1::window_ui::Layer::hud),"offscreen draw forged a present receipt");
     // A field HUD base can arrive after overlays. The public entry must
     // compose it below those overlays, rather than replace the staged layer.
     at1::window_ui::Canvas base;
     base.space=accepted.space;base.frame=accepted.frame;base.layer=accepted.layer;
     base.owner_epoch=accepted.owner_epoch-1;
-    base.authored_hud_base=true;base.images={accepted.images[1]};
-    fixture::check(!draw_window_ui(base) && accepted.images.size()==3,
+    base.authored_hud_base=true;base.images={expected.images[1]};
+    fixture::check(!draw_window_ui(base) && accepted.draws.size()==3,
                    "revoked HUD base changed the staged overlay");
     ++base.owner_epoch;
-    fixture::check(draw_window_ui(base) && accepted.images.size()==4 &&
+    fixture::check(draw_window_ui(base) && accepted.draws.size()==4 &&
                    accepted.authored_hud_base &&
-                   accepted.images.front().pixels==base.images.front().pixels,
+                   window_packet_oracle::image(accepted,0).pixels==base.images.front().pixels,
                    "authored HUD base did not precede the accepted overlay");
-    fixture::check(!draw_window_ui(base) && accepted.images.size()==4,
+    fixture::check(!draw_window_ui(base) && accepted.draws.size()==4,
                    "duplicate HUD base changed the staged layer");
-    reference(directory);
+    expected.images.insert(expected.images.begin(),base.images.front());
+    reference(directory,expected);
 }
 
 struct Rendered { std::uint64_t frame; std::vector<std::uint8_t> pixels; };
@@ -150,7 +172,7 @@ Rendered render(std::uint64_t frame,int x,int y,int w,int h,bool &replaced,
     auto &pictures=g_window_pictures;
     if(frame==12 && !replaced) {
         auto next=g_hud_builder.pending();next.frame=12;next.owner_epoch=8;
-        fixture::check(stage_window_canvas(next),"next composed HUD frame rejected");
+        fixture::check(stage_window_packet(std::move(next)),"next composed HUD frame rejected");
         replaced=true;
     }
     pictures.seal(frame);

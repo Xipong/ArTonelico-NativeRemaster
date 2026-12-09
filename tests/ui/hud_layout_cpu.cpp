@@ -135,11 +135,11 @@ static void clipping(Placement encounter) {
           canvas.images.size()==1 && canvas.images.front().pixels==previous,"invalid late member partially moved the HUD");
 }
 
-static ui::Canvas accepted;
+static ui::Packet accepted;
 static bool submit_allowed=true;
-static bool accept(const ui::Canvas &canvas) {
+static bool accept(ui::Packet canvas) {
     if(!submit_allowed)return false;
-    accepted=canvas;return true;
+    accepted=std::move(canvas);return true;
 }
 static void offscreen_authored() {
     const auto space=coords::make_canvas({1920,1080,1920,1080,25});
@@ -155,7 +155,7 @@ static void offscreen_authored() {
               "offscreen fixture still visible before fit");
         check(canvas.images.front().source_uv==coords::RectD{0,0,16,14},"invisible sprite lost its complete material proof");
         canvas.authored_hud_base=true;at1::ui_canvas::Hud builder;
-        check(hud::prepend_authored(builder,canvas,accept) && accepted.images.size()==1,
+        check(hud::prepend_authored(builder,canvas,accept) && accepted.draws.size()==1,
               "invisible authored group could not retire the source draw atomically");
         auto next=canvas;++next.frame;submit_allowed=false;
         check(!hud::prepend_authored(builder,next,accept) && builder.pending().frame==8,

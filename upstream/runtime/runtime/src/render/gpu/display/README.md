@@ -29,5 +29,9 @@ keep only their CPU caches and counters. Explicit shutdown still drains the
 post worker before clearing retained readers and releasing the device. Window
 payload pooling and outline-atlas ownership stay with their existing owners.
 
+Window admission encodes modal canvases once. The HUD composition owner appends
+encoded image records and immutable atlas blocks directly; retained layers use
+that same packet format. A failed stage leaves the accepted candidate intact.
+
 Fixtures include `tests/native_display_fixture.hpp` and link these same
 production translation units. They do not embed a second display backend.

@@ -1,5 +1,6 @@
 #include "at1_hud_canvas.hpp"
 #include "at1_hud_bridge.hpp"
+#include "window_packet_oracle.hpp"
 #include "render/renderer.hpp"
 #include <cmath>
 #include <iostream>
@@ -28,10 +29,16 @@ static bool same(const ui::ImageQuad &a,const ui::ImageQuad &b) {
     return a.bounds==b.bounds && a.width==b.width && a.height==b.height && a.pixels==b.pixels &&
         a.rgba==b.rgba && a.source_uv==b.source_uv && a.sampling==b.sampling;
 }
-static bool same(const ui::Canvas &a,const ui::Canvas &b) {
-    if(a.space!=b.space || a.frame!=b.frame || a.owner_epoch!=b.owner_epoch || a.layer!=b.layer || a.images.size()!=b.images.size())return false;
-    for(unsigned i=0;i<a.images.size();++i)if(!same(a.images[i],b.images[i]))return false;
-    return true;
+static bool same(const ui::Packet &a,const ui::Packet &b) {
+    return a.space==b.space && a.frame==b.frame && a.owner_epoch==b.owner_epoch && a.layer==b.layer &&
+        a.authored_hud_base==b.authored_hud_base && a.encounter_base_draws==b.encounter_base_draws &&
+        a.draws==b.draws && a.atlas==b.atlas;
+}
+static bool same_image(const ui::Packet &packet,unsigned at,ui::ImageQuad expected) {
+    const auto round=[](coord::RectD r) {return coord::RectD{float(r.left),float(r.top),float(r.right),float(r.bottom)};};
+    expected.bounds=round(expected.bounds);
+    expected.source_uv=round(expected.source_uv.value_or(coord::RectD{0,0,double(expected.width),double(expected.height)}));
+    return same(window_packet_oracle::image(packet,at),expected);
 }
 static std::uint64_t xyz(double x,double y,unsigned z=37) {
     const auto px=unsigned(std::lround(x*16))+1728*16;
@@ -54,11 +61,11 @@ static coord::CanvasSpace space(unsigned width,unsigned height=1080) {
 }
 static bool allow=true;
 static unsigned submits;
-static ui::Canvas admitted;
-static bool submit(const ui::Canvas &candidate) {
+static ui::Packet admitted;
+static bool submit(ui::Packet candidate) {
     ++submits;
     if(!allow)return false;
-    admitted=candidate;return true;
+    admitted=std::move(candidate);return true;
 }
 
 // Completed source endpoints retain fractional geometry and explicit material
@@ -90,7 +97,7 @@ static void unchanged_source_provenance() {
             check(hud::solid(retained,display_space,draw.rgba,image,draw.source_clip),"source geometry reaches native image");
             check(near(image.bounds.left,480+400.125*2.25) && near(image.bounds.right,480+420.875*2.25),"fractional source placement applied once");
             at1::ui_canvas::Hud builder;
-            check(hud::append(builder,retained,display_space,image,submit) && admitted.images.size()==1,"source image commits as one owned HUD layer");
+            check(hud::append(builder,retained,display_space,image,submit) && admitted.draws.size()==1,"source image commits as one owned HUD layer");
         }
         check(!packets::window_pair(),"source scope released");
         for(unsigned failure=0;failure<5;++failure) {
@@ -293,40 +300,45 @@ int main(int argc,char **argv) {
         at1::ui_canvas::Hud builder;ui::ImageQuad one,two;
         check(hud::solid(p,s,0x80010203,one) && hud::solid(p,s,0x40040506,two),"builder source images constructed");
         check(hud::append(builder,p,s,one,submit),"first accepted candidate");
-        check(admitted.layer==ui::Layer::hud && admitted.frame==61 && admitted.owner_epoch==7 && admitted.space==s && admitted.images.size()==1,"exact layer frame epoch display captured");
+        check(admitted.layer==ui::Layer::hud && admitted.frame==61 && admitted.owner_epoch==7 && admitted.space==s && admitted.draws.size()==1,"exact layer frame epoch display captured");
         const auto first_frame=admitted;
         auto other=p;other.first.owner=other.second.owner=0x9999;other.first.family=other.second.family=packets::Family::encounter;
-        check(hud::append(builder,other,s,two,submit) && admitted.images.size()==2 && same(admitted.images[0],one) && same(admitted.images[1],two),"different HUD owners keep original source order in one frame");
-        check(same(first_frame.images[0],one) && same(builder.pending().images[0],one),
+        check(hud::append(builder,other,s,two,submit) && admitted.draws.size()==2 && same_image(admitted,0,one) && same_image(admitted,1,two),"different HUD owners keep original source order in one frame");
+        check(same_image(first_frame,0,one) && same_image(builder.pending(),0,one),
               "later append changed an already accepted image");
         at1::ui_canvas::Hud transfer;
         auto first_owned=one;
         check(hud::append(transfer,p,s,std::move(first_owned),submit) &&
-              same(transfer.pending().images[0],one),"new owned HUD frame adopts producer pixels");
+              same_image(transfer.pending(),0,one),"new owned HUD frame adopts producer pixels");
+        first_owned.pixels[0]=0xffabcdef;
+        check(same_image(transfer.pending(),0,one) && same_image(admitted,0,one),
+              "producer writes changed encoded or retained pixel ownership");
         first_owned=two;first_owned.pixels.clear();
-        check(same(transfer.pending().images[0],one),"producer reuse changed transferred pixels");
+        check(same_image(transfer.pending(),0,one),"producer reuse changed transferred pixels");
         auto second_owned=two;
         check(hud::append(transfer,p,s,std::move(second_owned),submit) &&
-              same(transfer.pending().images[0],one) && same(transfer.pending().images[1],two),
+              same_image(transfer.pending(),0,one) && same_image(transfer.pending(),1,two),
               "same-frame owned append preserves both images in source order");
         const auto transferred=admitted;
         second_owned=one;second_owned.pixels.clear();
         allow=false;
         auto declined=one;
         check(!hud::append(transfer,p,s,std::move(declined),submit) &&
-              transfer.pending().images.size()==2 &&
+              transfer.pending().draws.size()==2 &&
               same(transfer.pending(),transferred) && same(admitted,transferred),
               "refused owned append keeps both accepted images");
         transfer.reset();
-        check(transferred.images.size()==2 && same(transferred.images[0],one) && same(transferred.images[1],two),
+        check(transferred.draws.size()==2 && same_image(transferred,0,one) && same_image(transferred,1,two),
               "retiring the producer invalidated already accepted image data");
         allow=true;admitted=builder.pending();
         const auto retained=builder.pending();const auto previous_submit=submits;
         allow=false;check(!hud::append(builder,p,s,one,submit) && same(builder.pending(),retained) && same(admitted,retained) && submits==previous_submit+1,"rejected same-frame GPU candidate is atomic");
-        const auto no_storage=[](const ui::Canvas &)->bool {throw std::bad_alloc{};};
+        const auto no_storage=[](ui::Packet)->bool {throw std::bad_alloc{};};
         check(!hud::append(builder,p,s,one,no_storage) && same(builder.pending(),retained) && same(admitted,retained),
               "allocation failure preserves accepted image data");
-        auto base=retained;base.authored_hud_base=true;base.images={two};
+        ui::Canvas base;
+        base.space=retained.space;base.frame=retained.frame;base.owner_epoch=retained.owner_epoch;
+        base.layer=ui::Layer::hud;base.authored_hud_base=true;base.images={two};
         const auto preserved=[&] {
             return same(builder.pending(),retained) && !builder.pending().authored_hud_base && same(admitted,retained);
         };
@@ -339,12 +351,12 @@ int main(int argc,char **argv) {
         check(!hud::prepend_authored(builder,overfull,submit) && preserved() && submits==before_full,
               "oversized merge is rejected without losing prior overlay ownership");
         allow=true;
-        check(hud::prepend_authored(builder,base,submit) && admitted.images.size()==3 &&
-              admitted.authored_hud_base && same(admitted.images[0],two) &&
-              same(admitted.images[1],one) && same(admitted.images[2],two),
+        check(hud::prepend_authored(builder,base,submit) && admitted.draws.size()==3 &&
+              admitted.authored_hud_base && same_image(admitted,0,two) &&
+              same_image(admitted,1,one) && same_image(admitted,2,two),
               "late authored base remains beneath ordered overlays");
-        check(same(builder.pending().images[1],one) &&
-              same(builder.pending().images[2],two) && base.images.size()==1 &&
+        check(same_image(builder.pending(),1,one) &&
+              same_image(builder.pending(),2,two) && base.images.size()==1 &&
               base.images[0].pixels==two.pixels,
               "accepted authored base preserves overlay pixels and its supplied base");
         check(!hud::prepend_authored(builder,base,submit), "duplicate authored base still refused");
@@ -352,7 +364,7 @@ int main(int argc,char **argv) {
         allow=false;
         auto next=p;next.first.frame=next.second.frame=62;
         check(!hud::append(builder,next,s,one,submit) && same(builder.pending(),merged),"rejected next frame retains previous builder state");
-        allow=true;check(hud::append(builder,next,s,two,submit) && builder.pending().images.size()==1 && builder.pending().frame==62,"new source starts complete new canvas");
+        allow=true;check(hud::append(builder,next,s,two,submit) && builder.pending().draws.size()==1 && builder.pending().frame==62,"new source starts complete new canvas");
         check(!hud::append(builder,p,s,one,submit),"older source of same epoch cannot supersede pending");
         auto invalid=one;invalid.pixels.clear();const auto before_invalid=builder.pending();const auto before_calls=submits;
         check(!hud::append(builder,next,s,invalid,submit) && same(builder.pending(),before_invalid) && submits==before_calls,"invalid image never reaches renderer");
@@ -365,11 +377,17 @@ int main(int argc,char **argv) {
         next.first.epoch=next.second.epoch=8;next.first.frame=next.second.frame=1;
         check(hud::append(builder,next,s,one,submit) && builder.pending().frame==1 && builder.pending().owner_epoch==8,"new lifetime allows restarted source counter");
         ui::commit_presented({ui::PresentTicket{1,s.display.revision,8,ui::Layer::hud},{}},true);
-        builder.reset();check(builder.pending().frame==0 && builder.pending().images.empty(),"builder reset clears only its accumulator");
+        builder.reset();check(builder.pending().frame==0 && builder.pending().draws.empty(),"builder reset clears only its accumulator");
         check(ui::presented(1,s.display.revision,8,ui::Layer::hud),"builder reset cannot forge or clear renderer receipts");
         for(unsigned i=0;i<256;++i)check(hud::append(builder,next,s,one,submit),"bounded complete HUD candidate admitted");
         const auto at_limit=builder.pending();const auto calls_at_limit=submits;
         check(!hud::append(builder,next,s,two,submit) && submits==calls_at_limit && same(builder.pending(),at_limit),"257th image refused before submit and without mutation");
+        builder.reset();
+        auto large=one;large.width=large.height=2048;large.pixels.assign(2048*2048,0xff123456);
+        check(hud::append(builder,next,s,large,submit),"exact pixel budget refused");
+        const auto full_atlas=builder.pending();const auto calls_at_pixel_limit=submits;
+        check(!hud::append(builder,next,s,one,submit) && submits==calls_at_pixel_limit &&
+              same(builder.pending(),full_atlas),"pixel budget overflow reached the renderer or lost the prior packet");
         std::cout<<"HUD canvas CPU PASS: "<<checks<<" checks\n";
     } catch(const std::exception &error) {std::cerr<<"HUD canvas CPU FAIL: "<<error.what()<<'\n';return 1;}
 }

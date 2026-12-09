@@ -418,17 +418,14 @@ void WindowPlan::record(At1VkRenderPass pass,WindowRect fitted,std::optional<Win
     }
 }
 
-bool stage_window_canvas(const at1::window_ui::Canvas &canvas) {
+bool stage_window_packet(at1::window_ui::Packet packet) {
     if(!initialized || !g_device || !has_surface() || g_device_lost.load(std::memory_order_acquire))return false;
     if(!g_window_pipeline)return false;
-    if(!at1::window_ui::valid(canvas))return false;
-    if(!g_window_pictures.can_stage(canvas.layer,canvas.frame))return false;
+    if(!g_window_pictures.can_stage(packet.layer,packet.frame))return false;
     const auto current=at1::window_ui::display();
-    if(!at1::window_ui::same_display(canvas.space.display,current) ||
+    if(!at1::window_ui::same_display(packet.space.display,current) ||
        current.drawable_width!=int(g_surface_width) || current.drawable_height!=int(g_surface_height))return false;
     try {
-        at1::window_ui::Packet packet;
-        if(!at1::window_ui::encode(canvas,packet))return false;
         const auto draw_bytes=packet.draws.size()*sizeof(at1::window_ui::Draw);
         const auto atlas_bytes=packet.atlas.size()*sizeof(std::uint32_t);
         const auto limit=std::min(g_video_limits.maxBufferSize,g_video_limits.maxStorageBufferBindingSize)&~std::uint64_t(3);
@@ -458,7 +455,7 @@ bool stage_window_canvas(const at1::window_ui::Canvas &canvas) {
             return true;
         }
         auto layer=std::make_shared<WindowLayer>();layer->packet=std::move(packet);
-        const bool pooled=canvas.layer==at1::window_ui::Layer::hud;
+        const bool pooled=layer->packet.layer==at1::window_ui::Layer::hud;
         // Read Vulkan's completed prefix directly. Staging may overlap a post
         // handoff and must not mutate the LiveSubmissions owner's counters.
         const auto completed=pooled ? at1VkDeviceGetCompletedSubmissionIndex(g_device) : 0;
@@ -490,7 +487,7 @@ bool stage_window_canvas(const at1::window_ui::Canvas &canvas) {
             if(pooled)g_window_payload_pool.remember(payload,completed);
         }
         auto &gpu=*payload;
-        const float surface[]{float(current.drawable_width),float(current.drawable_height),float(canvas.space.width),float(canvas.space.height)};
+        const float surface[]{float(current.drawable_width),float(current.drawable_height),float(layer->packet.space.width),float(layer->packet.space.height)};
         at1VkUploadBuffer(g_device,gpu.surface,0,surface,sizeof surface);
         at1VkUploadBuffer(g_device,gpu.draws,0,layer->packet.draws.data(),draw_bytes);
         layer->packet.atlas.visit(0,[&](std::size_t offset,std::span<const std::uint32_t> block){

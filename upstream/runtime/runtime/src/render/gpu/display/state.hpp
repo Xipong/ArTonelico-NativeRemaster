@@ -630,7 +630,8 @@ At1VkDescriptorSetLayout create_window_layout();
 extern at1::ui_canvas::Hud g_hud_builder;
 
 // Commit a complete composed canvas; do not re-enter authored-base admission.
-bool stage_window_canvas(const at1::window_ui::Canvas &);
+// Input was encoded by window_ui::encode or the incremental HUD owner.
+bool stage_window_packet(at1::window_ui::Packet);
 
 void reset_native_images();
 
