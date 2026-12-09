@@ -894,6 +894,22 @@ def run_native_stage(mode, script, source, output, elf, receipt_name, binding, r
     return json.loads(result.read_text(encoding='utf-8'))
 
 
+def generate_native_sources(raw, generated, elf, runtime, sidecar_for, run, cache=None):
+    """Serve the same ordered receipts to both build drivers, with one warm output tree."""
+    stages = tuple((mode, receipt, None if mode in NATIVE_API_TRANSFORMS else sidecar_for(mode))
+                   for mode, receipt in NATIVE_TRANSFORMS)
+    if cache is not None and cache.restore_chain(raw, generated, stages):
+        for mode, receipt, binding in stages:
+            yield mode, receipt, generated, binding, json.loads((generated / receipt).read_text(encoding='utf-8'))
+    else:
+        bindings = {mode: binding for mode, _, binding in stages}
+        for mode, receipt, prior, result in native_stage_paths(raw, generated, NATIVE_TRANSFORMS):
+            binding = bindings[mode]
+            record = run_native_stage(mode, hook_script(mode), prior, result, elf, receipt, binding,
+                                      run, runtime=runtime, cache=cache)
+            yield mode, receipt, result, binding, record
+
+
 def publish_player_directory(stage: Path, destination: Path) -> None:
     # Even an empty destination claimed after preflight belongs to its creator.
     # This driver runs under Linux/WSL; use the same no-replace operation as the
@@ -1134,11 +1150,8 @@ def main() -> int:
             cache=workspace.root / 'raw-translation' if persistent else None)
         stage_cache = (workspace_tools.TransformCache(workspace.root / 'native-stages', project, runtime, elf)
                        if persistent else None)
-        for mode, result_name, stage, result in native_stage_paths(raw, generated, NATIVE_TRANSFORMS):
-            script = hook_script(mode)
-            binding = None if mode in NATIVE_API_TRANSFORMS else out / (mode + '-hooks-binding.json')
-            transformed = run_native_stage(mode, script, stage, result, elf, result_name, binding,
-                                           run, runtime=runtime, cache=stage_cache)
+        for mode, result_name, result, binding, transformed in generate_native_sources(
+                raw, generated, elf, runtime, lambda mode: out / (mode + '-hooks-binding.json'), run, stage_cache):
             if mode in NATIVE_API_TRANSFORMS:
                 if mode == 'controller':
                     modules = ('native/at1_native_controller.cpp', 'native/at1_native_controller.hpp')

@@ -362,6 +362,12 @@ if(PS2_GENERATED)
     target_link_libraries(ps2game PUBLIC ps2runtime)
     target_compile_options(ps2game PRIVATE -Wno-unused-label -Wno-unused-variable)
     at1_apply_player_optimization(ps2game)
+    # All generated units compile the same EE/VU definitions. Share only the
+    # stable runtime header, not generated declarations or per-unit adapters,
+    # so editing one translated unit doesn't invalidate unrelated objects.
+    target_precompile_headers(ps2game PRIVATE <ps2/generated.hpp>)
+    # Reuse parsed definitions, but let each unit instantiate its own templates.
+    set_property(TARGET ps2game PROPERTY PCH_INSTANTIATE_TEMPLATES OFF)
 
     add_executable(ps2run host/main.cpp host/crash.cpp)  # crash.cpp: the lines a crash writes to the log
     if(WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux")

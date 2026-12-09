@@ -1,4 +1,5 @@
 """Exercise persistent builds with actual compiler dependencies, without retail data."""
+import hashlib
 import importlib.util
 import json
 import os
@@ -138,3 +139,60 @@ def test_raw_translation_failure_cannot_publish_partial_cache(tmp_path):
     with pytest.raises(RuntimeError, match='translation failed'):
         workspace.translate_raw(translator, elf, entries, [], tmp_path / 'raw', fail, cache=cache)
     assert not (cache / 'receipt.json').exists()
+
+
+def test_full_native_chain_restores_final_bytes_and_sidecars_without_intermediate_trees(tmp_path):
+    project, runtime, raw, cache = (tmp_path / name for name in ('project', 'runtime', 'raw', 'cache'))
+    for path in (project, runtime, raw):
+        path.mkdir()
+    module = project / 'native' / 'source.hpp'
+    module.parent.mkdir()
+    module.write_bytes(b'current adapter')
+    elf = tmp_path / 'boot.elf'
+    elf.write_bytes(b'retail')
+    (raw / 'untouched.cpp').write_bytes(b'unchanged')
+    (raw / 'edited.cpp').write_bytes(b'before')
+    (raw / 'deleted.cpp').write_bytes(b'removed entirely')
+    stages = [('one', 'one.json', tmp_path / 'one-binding.json'), ('two', 'two.json', None)]
+    builder = workspace.TransformCache(cache, project, runtime, elf)
+
+    def publish(source, output, receipt, binding):
+        shutil.copytree(source, output)
+        (output / 'edited.cpp').write_text(receipt)
+        (output / receipt).write_text(json.dumps({
+            'module_sources': {'native/source.hpp': hashlib.sha256(module.read_bytes()).hexdigest()},
+        }))
+        if binding:
+            binding.write_bytes(b'verified sidecar')
+        else:
+            (output / 'deleted.cpp').unlink()
+
+    previous = raw
+    for mode, receipt, binding in stages:
+        stage = tmp_path / mode
+        builder.run(mode, previous, stage, receipt, binding,
+                    lambda: publish(previous, stage, receipt, binding))
+        previous = stage
+    builder.verify()
+    stages[0][2].unlink()
+
+    restored = tmp_path / 'restored'
+    warm = workspace.TransformCache(cache, project, runtime, elf)
+    assert warm.restore_chain(raw, restored, stages)
+    assert warm.hits == ['one', 'two']
+    assert {p.name: p.read_bytes() for p in restored.iterdir()} == {
+        p.name: p.read_bytes() for p in previous.iterdir()}
+    assert stages[0][2].read_bytes() == b'verified sidecar'
+    assert (raw / 'edited.cpp').read_bytes() == b'before'
+
+    # Neither a changed adapter nor a corrupted delta may publish a partial hit
+    # or reserve sidecars needed by the ordinary regeneration path.
+    stages[0][2].unlink()
+    module.write_bytes(b'edited adapter')
+    miss = tmp_path / 'miss'
+    assert not workspace.TransformCache(cache, project, runtime, elf).restore_chain(raw, miss, stages)
+    assert not miss.exists() and not stages[0][2].exists()
+    module.write_bytes(b'current adapter')
+    (cache / 'two.zip').write_bytes(b'partial write')
+    assert not workspace.TransformCache(cache, project, runtime, elf).restore_chain(raw, miss, stages)
+    assert not miss.exists() and not stages[0][2].exists()

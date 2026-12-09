@@ -373,8 +373,7 @@ class TransformCache:
 
     def run(self, mode, source, output, receipt_name, binding, produce):
         before = _raw_inventory(source)
-        identity = [self.identity, mode, before, receipt_name, binding is not None]
-        key = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
+        key = self._stage_key(mode, before, receipt_name, binding)
         archive = self.directory / (mode + '.zip')
         if os.path.lexists(output) or (binding is not None and os.path.lexists(binding)):
             raise FileExistsError('native stage requires fresh output')
@@ -404,39 +403,60 @@ class TransformCache:
             os.replace(candidate, pending)
             self.pending[pending] = archive
 
+    def _stage_key(self, mode, before, receipt_name, binding):
+        identity = [self.identity, mode, before, receipt_name, binding is not None]
+        return hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
+
+    def _load_stage(self, mode, archive, key, receipt_name, binding, before):
+        """Verify the existing cache format and return only the changed bytes."""
+        try:
+            with zipfile.ZipFile(archive) as stored:
+                record = json.loads(stored.read('stage.json'))
+                if record['key'] != key:
+                    return None
+                files = record['files']
+                changed = {}
+                for name, digest in files.items():
+                    if (not name or name in ('.', '..') or '/' in name or '\\' in name
+                            or ':' in name or PureWindowsPath(name).is_reserved()):
+                        return None
+                    if before.get(name) != digest:
+                        body = stored.read('delta/' + name)
+                        if hashlib.sha256(body).hexdigest() != digest:
+                            return None
+                        changed[name] = body
+                sidecar = None
+                if binding is not None:
+                    sidecar = stored.read('binding')
+                    if hashlib.sha256(sidecar).hexdigest() != record['binding']:
+                        return None
+                if not self._dependencies_match(mode, json.loads(changed[receipt_name])):
+                    return None
+                return files, changed, sidecar
+        except (OSError, EOFError, ValueError, KeyError, TypeError, AttributeError,
+                zipfile.BadZipFile):
+            return None
+
+    @staticmethod
+    def _write_tree(tree, files, changed, source):
+        for name, digest in files.items():
+            body = changed.get(name)
+            if body is None:
+                body = (source / name).read_bytes()
+                if hashlib.sha256(body).hexdigest() != digest:
+                    raise RuntimeError('native transform inputs changed during restore')
+            (tree / name).write_bytes(body)
+
     def _restore(self, mode, archive, key, source, output, receipt_name, binding, before):
-        if not archive.is_file():
+        loaded = self._load_stage(mode, archive, key, receipt_name, binding, before)
+        if loaded is None:
             return False
+        files, changed, sidecar = loaded
         output.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(dir=output.parent) as scratch:
             tree = Path(scratch) / 'tree'
             tree.mkdir()
-            try:
-                with zipfile.ZipFile(archive) as stored:
-                    record = json.loads(stored.read('stage.json'))
-                    if record['key'] != key:
-                        return False
-                    files = record['files']
-                    receipt = stored.read('delta/' + receipt_name)
-                    if (hashlib.sha256(receipt).hexdigest() != files[receipt_name]
-                            or not self._dependencies_match(mode, json.loads(receipt))):
-                        return False
-                    for name, digest in files.items():
-                        if (not name or name in ('.', '..') or '/' in name or '\\' in name
-                                or ':' in name or PureWindowsPath(name).is_reserved()):
-                            return False
-                        body = ((source / name).read_bytes() if before.get(name) == digest
-                                else stored.read('delta/' + name))
-                        if hashlib.sha256(body).hexdigest() != digest:
-                            return False
-                        (tree / name).write_bytes(body)
-                    if binding is not None:
-                        sidecar = stored.read('binding')
-                        if hashlib.sha256(sidecar).hexdigest() != record['binding']:
-                            return False
-            except (OSError, EOFError, ValueError, KeyError, TypeError, AttributeError,
-                    zipfile.BadZipFile):
-                return False
+            self._write_tree(tree, files, changed, source)
             if _raw_inventory(source) != before:
                 raise RuntimeError('native transform inputs changed during restore: ' + mode)
             tree.rename(output)
@@ -448,6 +468,65 @@ class TransformCache:
                     shutil.rmtree(output)
                     raise
             return True
+
+    def restore_chain(self, source, output, stages):
+        """On a complete hit, apply the verified deltas and materialize only once.
+
+        A selective miss still uses the normal stage path with independent cache
+        hits. Neither path compiles against cache-owned files or trusts mtimes.
+        """
+        stages = tuple(stages)
+        if not stages or os.path.lexists(output) or any(
+                binding is not None and os.path.lexists(binding) for _, _, binding in stages):
+            return False
+        if not all((self.directory / (mode + '.zip')).is_file() for mode, _, _ in stages):
+            return False
+        previous_dependencies = self.dependencies.copy()
+        raw = files = _raw_inventory(source)
+        changed = {}
+        sidecars = {}
+        receipts = {}
+        for mode, receipt, binding in stages:
+            key = self._stage_key(mode, files, receipt, binding)
+            loaded = self._load_stage(mode, self.directory / (mode + '.zip'), key, receipt, binding, files)
+            if loaded is None:
+                self.dependencies = previous_dependencies
+                return False
+            files, delta, sidecar = loaded
+            changed.update(delta)
+            # Omitted members have been deleted. If a later stage adds the same
+            # name back, it must appear as a new verified delta.
+            if changed.keys() - files.keys():
+                changed = {name: body for name, body in changed.items() if name in files}
+            receipts[receipt] = files[receipt]
+            if binding is not None:
+                sidecars[binding] = sidecar
+        # The callers validate individual stage receipts too. Only pass the
+        # final tree as their source when each receipt survives unmodified.
+        if any(files.get(name) != digest for name, digest in receipts.items()):
+            self.dependencies = previous_dependencies
+            return False
+        output.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=output.parent) as scratch:
+            tree = Path(scratch) / 'tree'
+            tree.mkdir()
+            self._write_tree(tree, files, changed, source)
+            if _raw_inventory(source) != raw:
+                raise RuntimeError('native transform inputs changed during chain restore')
+            self.verify()
+            published = []
+            try:
+                for path, body in sidecars.items():
+                    with path.open('xb') as stream:
+                        published.append(path)
+                        stream.write(body)
+                tree.rename(output)
+            except BaseException:
+                for path in published:
+                    path.unlink(missing_ok=True)
+                raise
+        self.hits.extend(mode for mode, _, _ in stages)
+        return True
 
     def verify(self):
         if (_transform_identity(self.project, self.elf) != self.identity
