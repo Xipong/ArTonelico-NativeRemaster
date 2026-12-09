@@ -2,6 +2,7 @@
 
 #include "cpu.hpp"
 #include "at1_input_events.hpp"
+#include "scripted_input.hpp"
 
 #include <cstdint>
 #include <chrono>
@@ -18,20 +19,6 @@ inline constexpr std::uint32_t kHandlerReturn = 0x00001000u;
 inline constexpr std::uint32_t kIdle = 0x00001010u;
 
 extern Cpu g_cpu;
-
-struct Press {
-    std::uint64_t frame;
-    std::uint32_t frames;
-    std::uint16_t buttons;
-    std::uint8_t stick = 0;
-};
-
-struct AxisPress {
-    std::uint64_t frame;
-    std::uint32_t frames;
-    int axis;
-    std::uint8_t value;
-};
 
 struct Options {
     bool trace_syscalls = false;
@@ -155,8 +142,6 @@ void wait_render_work(int timeout_ms, std::uint32_t observed_wake);
 bool wait_render_deadline(std::chrono::steady_clock::time_point deadline,
                           std::uint32_t observed_wake, bool held_marker, bool passive);
 void wake_render_thread();
-bool parse_press(const std::string &spec, Press &press);
-bool parse_axis(const std::string &spec, AxisPress &press);
 std::uint64_t frames_run();
 std::uint64_t primitives_drawn();
 // pad 0 is the first controller port, pad 1 the second, which starts unplugged

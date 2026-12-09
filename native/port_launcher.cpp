@@ -25,6 +25,7 @@
 #include "at1_font_profiles.hpp"
 #include "../upstream/runtime/runtime/src/render/gpu/at1_dds_file.hpp"
 #include "at1_resource_selection.hpp"
+#include "../upstream/runtime/runtime/include/ps2/scripted_input.hpp"
 
 namespace port {
 using W = std::wstring;
@@ -242,21 +243,8 @@ uint64_t validate_source_range(const W &s, const char *option, unsigned minimum)
     return last;
 }
 void validate_press(const W &s) {
-    const char *format = "invalid --press: expected frame:button[+button][:frames]";
-    auto colon = s.find(L':'); require(colon != W::npos, format);
-    uint64_t frame = decimal(s.substr(0, colon), 0, UINT64_MAX, "--press frame");
-    auto second = s.find(L':', colon + 1);
-    uint64_t duration = second == W::npos ? 6 : decimal(s.substr(second + 1), 1, UINT32_MAX, "--press frames");
-    require(frame <= UINT64_MAX - duration, "--press frame + duration overflow");
-    W buttons = s.substr(colon + 1, second == W::npos ? W::npos : second - colon - 1);
-    const std::set<W> names{L"select", L"l3", L"r3", L"start", L"up", L"right", L"down", L"left", L"l2", L"r2", L"l1", L"r1",
-        L"triangle", L"circle", L"cross", L"square", L"lup", L"ldown", L"lleft", L"lright"};
-    for (size_t at = 0;;) {
-        auto plus = buttons.find(L'+', at);
-        require(names.count(buttons.substr(at, plus == W::npos ? W::npos : plus - at)), format);
-        if (plus == W::npos) break;
-        at = plus + 1;
-    }
+    ps2::Press press{};
+    require(ps2::parse_press(utf8(s), press), "invalid --press: expected frame:button[+button][:frames]");
 }
 struct Plan {
     W disc_layout, boot_elf, data, textures, temp, card, logs, profile, command, snapshot;

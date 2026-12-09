@@ -1198,67 +1198,6 @@ bool wait_render_deadline(std::chrono::steady_clock::time_point deadline,
 }
 void wake_render_thread() { renderer::queue::render().wake(); }
 
-bool parse_press(const std::string &spec, Press &press) {
-    static const char *const kNames[16] = {"select", "l3", "r3", "start", "up", "right", "down", "left",
-                                           "l2", "r2", "l1", "r1", "triangle", "circle", "cross", "square"};
-    const auto colon = spec.find(':');
-    if (colon == std::string::npos) return false;
-    press.frame = std::strtoull(spec.c_str(), nullptr, 10);
-    std::string rest = spec.substr(colon + 1);
-    press.frames = 6;
-    const auto second = rest.find(':');
-    if (second != std::string::npos) {
-        press.frames = static_cast<std::uint32_t>(std::strtoul(rest.c_str() + second + 1, nullptr, 10));
-        rest = rest.substr(0, second);
-    }
-    press.buttons = 0;
-    press.stick = 0;
-    static const char *const kStick[4] = {"lup", "ldown", "lleft", "lright"};
-    std::size_t start = 0;
-    while (start <= rest.size()) {
-        const auto plus = rest.find('+', start);
-        const std::string name = rest.substr(start, plus == std::string::npos ? std::string::npos : plus - start);
-        int bit = -1;
-        for (int i = 0; i < 16; ++i)
-            if (name == kNames[i]) bit = i;
-        int axis = -1;
-        for (int i = 0; i < 4; ++i)
-            if (name == kStick[i]) axis = i;
-        if (bit < 0 && axis < 0) return false;
-        if (bit >= 0) press.buttons |= static_cast<std::uint16_t>(1u << bit);
-        else press.stick |= static_cast<std::uint8_t>(1u << axis);
-        if (plus == std::string::npos) break;
-        start = plus + 1;
-    }
-    return true;
-}
-
-bool parse_axis(const std::string &spec, AxisPress &press) {
-    static const char *const kNames[4] = {"rx", "ry", "lx", "ly"};
-    std::size_t at = 0;
-    const auto field = [&](std::string &out) {
-        const auto colon = spec.find(':', at);
-        if (colon == std::string::npos) return false;
-        out = spec.substr(at, colon - at);
-        at = colon + 1;
-        return true;
-    };
-    std::string frame, axis, value;
-    if (!field(frame) || !field(axis)) return false;
-    const auto tail = spec.find(':', at);
-    value = spec.substr(at, tail == std::string::npos ? std::string::npos : tail - at);
-    press.frame = std::strtoull(frame.c_str(), nullptr, 10);
-    press.axis = -1;
-    for (int i = 0; i < 4; ++i)
-        if (axis == kNames[i]) press.axis = i;
-    if (press.axis < 0) return false;
-    press.value = static_cast<std::uint8_t>(std::strtoul(value.c_str(), nullptr, 0));
-    press.frames = 6;
-    if (tail != std::string::npos) press.frames = static_cast<std::uint32_t>(std::strtoul(spec.c_str() + tail + 1, nullptr, 10));
-    return press.frame || press.frames;
-}
-
-
 std::uint64_t frames_run() { return g_observed_frame.load(std::memory_order_relaxed); }
 std::uint64_t primitives_drawn() { return renderer::primitives_drawn(); }
 // All button producers use the same ordered timeline. Analog/connection values
