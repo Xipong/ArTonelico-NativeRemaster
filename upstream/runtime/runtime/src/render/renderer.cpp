@@ -1109,13 +1109,15 @@ bool submit_screen_resource(T owned) {
 void submit_movie_column(QueuedPrimitive column,bool replace_prefix,bool last) {
     static std::uint64_t receipt;
     auto &ring=queue::render();
-    auto *prior=ring.can_extend(receipt)
-        ? std::get_if<QueuedPrimitive>(&ring.deferred_operand<FifoPayload>(receipt)) : nullptr;
+    const queue::Message message{queue::kScreenPrimitive,0,0};
     if(replace_prefix) {
+        if(!ring.replace_deferred_operand(pending_material_receipt,message,std::move(column)))
+            throw std::logic_error("unpublished movie material lost its ordered marker");
         receipt=std::exchange(pending_material_receipt,0);
-        ring.deferred_operand<FifoPayload>(receipt).emplace<QueuedPrimitive>(std::move(column));
-    } else if(!prior || prior->stamp!=column.stamp || !at1_fmv::extend_rectangle(prior->primitive,column.primitive)) {
-        receipt=reserve_fifo_payload({queue::kScreenPrimitive,0,0},std::move(column));
+    } else {
+        auto *prior=ring.can_extend(receipt) ? &ring.deferred_operand<QueuedPrimitive>(receipt) : nullptr;
+        if(!prior || prior->stamp!=column.stamp || !at1_fmv::extend_rectangle(prior->primitive,column.primitive))
+            receipt=reserve_fifo_payload(message,std::move(column));
     }
     if(last) {
         ring.finish_deferred(receipt);
