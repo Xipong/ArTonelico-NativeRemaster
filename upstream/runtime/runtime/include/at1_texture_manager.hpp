@@ -12,7 +12,7 @@ inline constexpr unsigned descriptors=0xadeae0,stride=320,count=4181;
 
 // The cold caption catalogue can supply a process-lifetime indexed plane.
 inline constexpr unsigned battle_turn_descriptor=descriptors+810u*stride;
-using BattleTurnPaint=std::span<const std::uint8_t> (*)(const at1_tim2_transfer::Upload &);
+using BattleTurnPaint=std::span<const std::uint8_t> (*)(const at1_tim2_transfer::RamUpload &);
 inline std::atomic<BattleTurnPaint> battle_turn_paint{};
 
 struct UploadBinding {
@@ -108,11 +108,11 @@ inline scene_source::PaletteSource palette_source(unsigned address,std::uint64_t
     return source;
 }
 
-inline at1_tim2_transfer::Upload image(unsigned address,bool palette,unsigned bank) {
+inline at1_tim2_transfer::RamUpload image_payload(unsigned address,bool palette,unsigned bank) {
     using namespace at1_tim2_transfer;
     if(address==at1_glyph_cache::descriptor) {
         if(bank)throw std::runtime_error("Invalid glyph palette bank");
-        return at1_glyph_cache::image(palette);
+        return {at1_glyph_cache::image(palette)};
     }
     Upload upload;
     upload.source={address,unsigned(palette),palette ? bank : 0u};
@@ -141,11 +141,11 @@ inline at1_tim2_transfer::Upload image(unsigned address,bool palette,unsigned ba
     if(bytes&15u)throw std::runtime_error("Incomplete source texture-manager image");
     if(pixels>kRamSize || !span(unsigned(pixels),bytes))
         throw std::runtime_error("Source texture-manager payload exceeds RAM");
-    // The sink copies this payload before returning. Observe only its byte
-    // range, not unrelated asynchronous GPU writes elsewhere in EE RAM.
-    upload.pixels={ram_access_range(unsigned(pixels),std::size_t(bytes)),std::size_t(bytes)};
-    if(!upload.valid())throw std::runtime_error("Invalid source texture-manager image");
-    return upload;
+    if(!upload.valid(bytes))throw std::runtime_error("Invalid source texture-manager image");
+    return {upload,unsigned(pixels),std::size_t(bytes)};
+}
+inline at1_tim2_transfer::Upload image(unsigned address,bool palette,unsigned bank) {
+    return image_payload(address,palette,bank).observe();
 }
 inline at1_tim2_transfer::Upload image(unsigned address,bool palette) {
     return image(address,palette,palette ? unsigned(ld16(address+304)) : 0u);
@@ -155,13 +155,16 @@ inline void ensure(Cpu &c,unsigned address,bool palette,unsigned bank,unsigned d
     const auto owner=image_source(address);
     const at1_tim2_transfer::SourceIdentity identity{owner.object,unsigned(palette),palette?bank:0u};
     if(!at1_tim2_transfer::published(identity)) {
-        auto value=image(address,palette,bank);
-        if(address==battle_turn_descriptor && !palette) {
-            if(const auto paint=battle_turn_paint.load(std::memory_order_acquire)) {
-                if(const auto pixels=paint(value);!pixels.empty())value.pixels=pixels;
+        auto payload=image_payload(address,palette,bank);
+        const auto paint=address==battle_turn_descriptor && !palette ?
+            battle_turn_paint.load(std::memory_order_acquire) : nullptr;
+        if(paint) {
+            if(const auto replacement=paint(payload);!replacement.empty()) {
+                payload={payload.value};
+                payload.value.pixels=replacement;
             }
         }
-        if(!at1_tim2_transfer::publish(c,display,value))
+        if(!payload.publish(c,display))
             throw std::runtime_error("Source texture publication failed");
     }
     const auto shift=palette?51u:20u;
@@ -195,9 +198,8 @@ inline void normalize_palette(Cpu &c,const UploadBinding &binding) {
     const auto height=ld16(address+16);
     const auto bytes=std::size_t(height)*32;
     if(!span(pixels,bytes))throw std::runtime_error("Source normalized palette exceeds RAM");
-    const at1_tim2_transfer::Upload value{{address,1,0},16,height,2,
-        {ram_access_range(pixels,bytes),bytes}};
-    if(!at1_tim2_transfer::publish(c,0,value))
+    const at1_tim2_transfer::RamUpload value{{{address,1,0},16,height,2,{}},pixels,bytes};
+    if(!value.publish(c,0))
         throw std::runtime_error("Source normalized palette publication failed");
     set32(c.r[2],0);
 }

@@ -53,16 +53,19 @@ struct Upload {
     SourceIdentity source{};
     std::uint32_t width{},height{},format{};
     std::span<const std::uint8_t> pixels;
-    bool valid() const {
+    bool valid(std::size_t extent) const {
         const auto bits=transfer_bits(format);
         const auto bytes=(std::uint64_t(width)*height*bits+7u)/8u;
         return source && source.valid() && width && height && width<=4095 && height<=4095 &&
             bits &&
-            bytes==pixels.size() && (!source.part || format==0 || format==1 || format==2 || format==0x0a);
+            bytes==extent && (!source.part || format==0 || format==1 || format==2 || format==0x0a);
     }
+    bool valid() const {return valid(pixels.size());}
 };
 using Submit=bool (*)(Cpu &,unsigned,const Upload &);
 inline std::atomic<Submit> submit{};
+using SubmitSnapshot=bool (*)(Cpu &,unsigned,const Upload &,OwnedRamSnapshot &&);
+inline std::atomic<SubmitSnapshot> submit_snapshot{};
 
 inline std::atomic<std::uint64_t> publication_epoch{1};
 // Descriptor retirements leave the renderer epoch intact. The EE owner
@@ -109,17 +112,20 @@ struct BattleAtlasProof {
         }
         return true;
     }
-    void publish(const Upload &value) {
+    void publish(const Upload &value,std::uint32_t guest_address=0) {
+        const auto read=[&](unsigned at,unsigned bytes) -> const std::uint8_t * {
+            return guest_address ? ram_access_range(guest_address+at,bytes) : value.pixels.data()+at;
+        };
         if (!value.source.part) {
             image_ready=value.width==256 && value.height==128 &&
                 (value.format==0x13 || value.format==0x1b);
             if (image_ready)
                 for (unsigned y=0;y<columns.size();++y) {
                     auto &row=columns[y];
-                    row[0]=value.pixels[(battle_stats_slash_v+y)*256+battle_stats_slash_u+8];
+                    row[0]=*read((battle_stats_slash_v+y)*256+battle_stats_slash_u+8,1);
                     for (unsigned digit=0;digit<10;++digit) {
                         const auto [u,v]=battle_stats_digit_uv(digit);
-                        row[digit+1]=value.pixels[(v+y)*256+u];
+                        row[digit+1]=*read((v+y)*256+u,1);
                     }
                 }
             for (auto &[bank,palette]:palettes) palette.compatible=accepts(palette);
@@ -131,7 +137,7 @@ struct BattleAtlasProof {
         for (unsigned index=0;index<256;++index) {
             // Texture manager uploads a 16x16 physical CSM1 CLUT bank.
             const auto phys=(index&~0x18u)|((index&8u)<<1u)|((index&16u)>>1u);
-            const auto sample=value.pixels.subspan(4*phys,4);
+            const auto sample=read(4*phys,4);
             if (sample[3]>128) return;
             palette.covered.set(index,sample[3]!=0);
             palette.non_outline.set(index,sample[0]!=50 || sample[1]!=50 || sample[2]!=50);
@@ -161,11 +167,11 @@ struct Publications {
         return found!=objects.end() && (source.part==0 ? !source.bank && found->second.image :
             source.part==1 && found->second.palettes.contains(source.bank));
     }
-    void remember(const Upload &value) {
+    void remember(const Upload &value,std::uint32_t guest_address=0) {
         auto &entry=objects[value.source.object];
         if(value.source.part)entry.palettes.insert(value.source.bank);
         else entry.image=true;
-        if(value.source.object==battle_atlas_descriptor)battle_atlas.publish(value);
+        if(value.source.object==battle_atlas_descriptor)battle_atlas.publish(value,guest_address);
     }
 };
 inline auto &publications() {
@@ -193,18 +199,50 @@ inline bool battle_atlas_ready(SourceIdentity image,SourceIdentity palette) {
     return proof!=palettes.end() && proof->second.compatible;
 }
 template<class Sink>
-inline bool publish_with(Cpu &c,unsigned display,const Upload &value,Sink consume) {
+inline bool accept(Cpu &c,unsigned display,const Upload &value,std::size_t bytes,Sink consume,std::uint32_t guest_address=0) {
     const auto epoch=publication_epoch.load(std::memory_order_acquire);
-    if(!value.valid() || !consume(c,display,value))return false;
+    if(!value.valid(bytes) || !consume(c,display,value))return false;
     auto &values=publications();
     if(source_memory_revision::ram_generation && epoch && epoch==publication_epoch.load(std::memory_order_acquire))
-        values.remember(value);
+        values.remember(value,guest_address);
     return true;
+}
+template<class Sink>
+inline bool publish_with(Cpu &c,unsigned display,const Upload &value,Sink consume) {
+    return accept(c,display,value,value.pixels.size(),consume);
 }
 inline bool publish(Cpu &c,unsigned display,const Upload &value) {
     const auto consume=submit.load(std::memory_order_acquire);
     return consume && publish_with(c,display,value,consume);
 }
+
+// Guest descriptors name an exact RAM region. Keep render-only pixels as
+// an immutable snapshot when their last writer is a pending device capture.
+struct RamUpload {
+    Upload value;
+    std::uint32_t address{};
+    std::size_t bytes{};
+    Upload observe() const {
+        auto result=value;
+        if(address)result.pixels={ram_access_range(address,bytes),bytes};
+        return result;
+    }
+    bool publish(Cpu &cpu,unsigned display) const {
+        const auto sink=submit.load(std::memory_order_acquire);
+        if(!sink)return false;
+        // The EE battle-stat proof reads its selected bytes from the same
+        // guest revision after the receiver accepts the complete image.
+        if(address) {
+            if(const auto consume=submit_snapshot.load(std::memory_order_acquire)) {
+                if(auto snapshot=snapshot_deferred_ram_region(address,bytes))
+                    return accept(cpu,display,value,bytes,[&](auto &c,auto d,const auto &layout) {
+                        return consume(c,d,layout,std::move(*snapshot));
+                    },address);
+            }
+        }
+        return publish_with(cpu,display,observe(),sink);
+    }
+};
 inline void invalidate(std::uint64_t object,unsigned part=2) {
     auto &values=publications();
     bool descriptors_retired=false;

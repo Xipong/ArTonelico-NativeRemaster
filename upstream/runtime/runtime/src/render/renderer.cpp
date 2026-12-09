@@ -311,7 +311,7 @@ struct QueuedScreenDraw {
     }
 };
 using WorldPayload=std::variant<WorldDrawSubmission,
-    FieldPlacementRun,ActorPlacementRun,RoomPlacementRun,QueuedScreenDraw,
+    ActorPlacementRun,RoomPlacementRun,QueuedScreenDraw,
     screen_source::TriangleRun,scene_source::WorldMaterial>;
 // Ordered World draws carry the full authored camera in their FIFO operand.
 // A fresh matrix registration has no preceding key. Until a
@@ -385,8 +385,7 @@ struct WorldWork : WorldPayload {
 
     void capture_camera() {
         const scene_source::Camera *camera=nullptr;
-        if(const auto *field=std::get_if<FieldPlacementRun>(this))camera=field->camera.get();
-        else if(const auto *actor=std::get_if<ActorPlacementRun>(this))camera=actor->placements.camera.get();
+        if(const auto *actor=std::get_if<ActorPlacementRun>(this))camera=actor->placements.camera.get();
         else if(const auto *room=std::get_if<RoomPlacementRun>(this))camera=room->camera.get();
         if(camera) {
             field_camera::Publication *owner=nullptr;
@@ -454,6 +453,7 @@ struct ImageUploadWork {
     // Store CT32 natively aligned so borrowed guest memory needs only this copy.
     mutable std::vector<std::uint8_t> pixels;
     mutable std::vector<std::uint32_t> words;
+    mutable std::optional<OwnedRamSnapshot> snapshot;
     explicit ImageUploadWork(const at1_tim2_transfer::Upload &value)
         :source(value.source),width(value.width),height(value.height),format(value.format) {
         if (format==0 && std::endian::native==std::endian::little) {
@@ -463,6 +463,18 @@ struct ImageUploadWork {
     }
     ImageUploadWork(const at1_tim2_transfer::Upload &value,std::vector<std::uint32_t> &&rgba)
         :source(value.source),width(value.width),height(value.height),format(value.format),words(std::move(rgba)) {}
+    ImageUploadWork(const at1_tim2_transfer::Upload &value,OwnedRamSnapshot &&pending)
+        :source(value.source),width(value.width),height(value.height),format(value.format),snapshot(std::move(pending)) {}
+    bool resolve() const {
+        if(!snapshot)return true;
+        if(!snapshot->ready())return false;
+        if(format==0 && std::endian::native==std::endian::little) {
+            words.resize(snapshot->size()/sizeof(std::uint32_t));
+            snapshot->copy_to({reinterpret_cast<std::uint8_t *>(words.data()),snapshot->size()});
+        } else pixels=std::move(*snapshot).take();
+        snapshot.reset();
+        return true;
+    }
     at1_tim2_transfer::Upload view() const {
         if(!words.empty())return {source,width,height,format,
             {reinterpret_cast<const std::uint8_t *>(words.data()),words.size()*sizeof(std::uint32_t)}};
@@ -480,6 +492,7 @@ template<class Work> struct QueuedWorld {
     Work group;
     std::size_t next{};
 };
+void apply_world_globals(const scene_source::WorldMaterialGlobals &);
 void apply_world_material(const scene_source::WorldMaterial &);
 void draw_world(const scene_source::WorldDraw &,bool raster=true,const scene_source::Camera *camera=nullptr,
                 std::optional<std::uint64_t> frame={},std::shared_ptr<const scene_source::VisualWorldState> visual={});
@@ -521,13 +534,9 @@ authored_scene::transport::Stamp graphics_world_stamp(unsigned kind) {
 
 void finish_field_placements();
 
-template<class Work> struct DeferredWorldWork {
-    Work *item{};
-    std::uint64_t receipt{};
-};
-
 template<class Work>
-bool submit_world_work(unsigned kind,Work &&owned,DeferredWorldWork<Work> *deferred=nullptr);
+bool submit_world_work(unsigned kind,Work &&owned);
+bool submit_field_placements(FieldPlacementRun run,bool extend=false);
 
 bool submit_world_geometry(Cpu &,unsigned,const scene_source::WorldDraw &source) {
     if (!gpu_on() || !scene_source::valid(source)) return false;
@@ -593,7 +602,8 @@ bool submit_placement_run(Run run) {
         for(std::size_t i=0;i<member_count(run);++i)draw_member(run,i,true);
         return true;
     }
-    return submit_world_work(0,WorldWork{std::move(run)});
+    if constexpr(std::is_same_v<Run,FieldPlacementRun>)return submit_field_placements(std::move(run));
+    else return submit_world_work(0,WorldWork{std::move(run)});
 }
 
 bool submit_world_placement_batch(Cpu &,unsigned,
@@ -657,7 +667,7 @@ bool submit_ordered_placement(const std::shared_ptr<const scene_source::WorldDra
         return true;
     }
     if (!coalesce)
-        return submit_world_work(0,WorldWork{FieldPlacementRun{camera,instance,{},1,frame,owner,{}}});
+        return submit_field_placements({camera,instance,{},1,frame,owner,{}});
     if (queue::role()!=queue::Role::Emulation) return false;
     auto &ring=queue::render();
     const auto stamp=world_stamp(0);
@@ -668,13 +678,7 @@ bool submit_ordered_placement(const std::shared_ptr<const scene_source::WorldDra
         extend_field_placements(pending,instance);
         return true;
     }
-    finish_field_placements();
-    g_field_schedules.admit(stamp.scene);
-    DeferredWorldWork<WorldWork> deferred;
-    FieldPlacementRun run{camera,instance,{},1,frame,owner,{}};
-    if (!submit_world_work(0,WorldWork{std::move(run)},&deferred)) return false;
-    g_field_placements={&ring,std::get_if<FieldPlacementRun>(deferred.item),stamp,deferred.receipt,{}};
-    return true;
+    return submit_field_placements({camera,instance,{},1,frame,owner,{}},true);
 }
 
 bool submit_world_placement(Cpu &,unsigned,const std::shared_ptr<const scene_source::WorldDraw> &instance,
@@ -817,6 +821,13 @@ struct QueuedMaterial {
     authored_scene::transport::Stamp stamp;
     scene_source::WorldMaterial material;
 };
+struct QueuedFieldPlacements {
+    authored_scene::transport::Stamp stamp;
+    QueuedWorldCamera camera;
+    FieldPlacementRun run;
+    std::size_t next{};
+};
+constexpr unsigned field_placements_marker=0xfffffffcu;
 struct QueuedRoomSelection {
     QueuedWorldCamera camera;
     RoomSelection value;
@@ -857,10 +868,10 @@ constexpr unsigned room_range_marker=0xffffffffu;
 // A scalar prefix can share the first ordered draw that observes it. Plain
 // draws keep their smaller operand. Only an unpublished adjacent setter
 // can become this prefix, so it cannot cross another draw or source seal.
-template<class Draw>
+template<class Draw,class Values>
 struct WithMaterial {
     Draw draw;
-    scene_source::WorldMaterialValues values;
+    Values values;
     bool applied{};
 };
 // Every marker owns its actual typed cell. The authored-effect receipt
@@ -887,27 +898,15 @@ void post_fifo_payload(queue::Message message,T &&value) {
 }
 
 template<class Work>
-bool submit_world_work(unsigned kind,Work &&owned,DeferredWorldWork<Work> *deferred) {
+bool submit_world_work(unsigned kind,Work &&owned) {
     if(queue::role()!=queue::Role::Emulation)return false;
-    if(!deferred && g_field_placements.ring)finish_field_placements();
+    if(g_field_placements.ring)finish_field_placements();
     const auto stamp=world_stamp(kind);
     if(!stamp)throw std::runtime_error("invalid world publication stamp");
     if constexpr(std::is_same_v<Work,WorldWork>)
         owned.capture_camera();
-    using Pointer=std::unique_ptr<QueuedWorld<Work>>;
     auto work=std::make_unique<QueuedWorld<Work>>(QueuedWorld<Work>{stamp,std::move(owned)});
-    auto *item=&work->group;
-    // The World object already owns its discriminated payload. Its marker
-    // retains only the typed pointer.
-    auto &ring=queue::render();
-    auto &slot=ring.prepare_operand<Pointer>();
-    const auto receipt=ring.defer_post({queue::kWorldScene,0,kind});
-    if(!receipt)throw std::logic_error("native world queue has not started");
-    slot=std::move(work);
-    if(deferred) {
-        deferred->item=item;
-        deferred->receipt=receipt;
-    } else queue::render().finish_deferred(receipt);
+    post_fifo_payload({queue::kWorldScene,0,kind},std::move(work));
     return true;
 }
 
@@ -921,19 +920,49 @@ QueuedMaterial *pending_material(authored_scene::transport::Stamp stamp) {
     return pending.stamp==stamp ? &pending : nullptr;
 }
 template<class T>
-void post_world_operand(unsigned marker,T draw) {
+std::pair<T *,std::uint64_t> defer_world_operand(unsigned marker,T draw) {
+    auto &ring=queue::render();
     const queue::Message message{queue::kWorldScene,0,marker};
     if(const auto *prefix=pending_material(draw.stamp)) {
-        auto &ring=queue::render();
-        // Complete the typed replacement before releasing the old material.
-        WithMaterial<T> joined{std::move(draw),prefix->material.values};
-        if(!ring.replace_deferred_operand(pending_material_receipt,message,std::move(joined)))
-            throw std::logic_error("unpublished scalar material lost its ordered marker");
-        ring.finish_deferred(pending_material_receipt);
-        pending_material_receipt=0;
-    } else {
-        post_fifo_payload(message,std::move(draw));
+        const auto join=[&]<class Values>(const Values &values) {
+            WithMaterial<T,Values> joined{std::move(draw),values};
+            const auto receipt=pending_material_receipt;
+            if(!ring.replace_deferred_operand(receipt,message,std::move(joined)))
+                throw std::logic_error("unpublished scalar material lost its ordered marker");
+            pending_material_receipt=0;
+            return std::pair{&ring.deferred_operand<WithMaterial<T,Values>>(receipt).draw,receipt};
+        };
+        const auto &values=prefix->material.values;
+        if(values.writes_contexts())return join(values);
+        return join(static_cast<const scene_source::WorldMaterialGlobals &>(values));
     }
+    const auto receipt=reserve_fifo_payload(message,std::move(draw));
+    return {&ring.deferred_operand<T>(receipt),receipt};
+}
+template<class T>
+void post_world_operand(unsigned marker,T draw) {
+    const auto submitted=defer_world_operand(marker,std::move(draw));
+    queue::render().finish_deferred(submitted.second);
+}
+
+// A field publication owns its camera and visited instance leases. It never
+// allocates a full WorldDraw or screen canvas just to retain a placement.
+bool submit_field_placements(FieldPlacementRun run,bool extend) {
+    if(queue::role()!=queue::Role::Emulation)return false;
+    finish_field_placements();
+    const auto stamp=world_stamp(0);
+    if(!stamp)throw std::runtime_error("invalid field placement stamp");
+    field_camera::Publication *owner=nullptr;
+    auto visual=source_camera_view(*run.camera,&owner);
+    auto camera=queue_world_camera(*run.camera,std::move(visual),owner);
+    auto [queued,receipt]=defer_world_operand(field_placements_marker,
+        QueuedFieldPlacements{stamp,std::move(camera),std::move(run)});
+    auto &ring=queue::render();
+    if(extend) {
+        g_field_schedules.admit(stamp.scene);
+        g_field_placements={&ring,&queued->run,stamp,receipt,{}};
+    } else ring.finish_deferred(receipt);
+    return true;
 }
 
 bool submit_world_batch(Cpu &,unsigned,at1_geometry::WorldModelBatch &&draws) {
@@ -1146,6 +1175,17 @@ bool submit_source_image(Cpu &,unsigned,const at1_tim2_transfer::Upload &source)
     return submit_preparation(ImageUploadWork{source});
 }
 
+bool submit_image_snapshot(Cpu &,unsigned,const at1_tim2_transfer::Upload &layout,OwnedRamSnapshot &&pixels) {
+    if(!gpu_on())return false;
+    if(!queue::active()) {
+        auto source=layout;
+        source.pixels=pixels.resolve();
+        gpu::publish_image(source);
+        return true;
+    }
+    return submit_preparation(ImageUploadWork{layout,std::move(pixels)});
+}
+
 bool submit_movie_pixels(Cpu &,unsigned,const at1_tim2_transfer::Upload &source,std::vector<std::uint32_t> &&rgba) {
     if(!gpu_on() || !source.valid())return false;
     if(!queue::active()) {gpu::publish_image(source,&rgba);return true;}
@@ -1284,14 +1324,38 @@ bool submit_screen_run(Cpu &,screen_source::TriangleRun run) {
 template<class T>
 T &world_operand(queue::Ring &ring,authored_scene::transport::Stamp stamp) {
     if(auto *plain=ring.front_operand_if<T>())return *plain;
-    auto &joined=ring.front_operand<WithMaterial<T>>();
-    if(!joined.applied && joined.draw.stamp.scene==stamp.scene) {
-        scene_source::WorldMaterial material;
-        material.values=joined.values;
-        apply_world_material(material);
-        joined.applied=true;
+    const auto apply=[&](auto &joined) -> T & {
+        if(!joined.applied && joined.draw.stamp.scene==stamp.scene) {
+            if constexpr(std::is_same_v<decltype(joined.values),scene_source::WorldMaterialGlobals>) {
+                apply_world_globals(joined.values);
+                ++g_setup_generation;
+            } else {
+                scene_source::WorldMaterial material;
+                material.values=joined.values;
+                apply_world_material(material);
+            }
+            joined.applied=true;
+        }
+        return joined.draw;
+    };
+    if(auto *globals=ring.front_operand_if<WithMaterial<T,scene_source::WorldMaterialGlobals>>())
+        return apply(*globals);
+    return apply(ring.front_operand<WithMaterial<T,scene_source::WorldMaterialValues>>());
+}
+
+Delivery consume_field_placements(const queue::Header &header,SourceDeadline deadline) {
+    if(header.bytes || header.arg0)throw std::logic_error("invalid field placement marker");
+    const auto stamp=graphics_world_stamp(0);
+    auto &work=world_operand<QueuedFieldPlacements>(queue::render(),stamp);
+    if(work.stamp.scene!=stamp.scene)return Delivery::stale;
+    auto &run=work.run;
+    const bool raster=work.stamp.layout==stamp.layout;
+    if(raster && !run.visual)run.visual=work.camera.resolve(*run.camera);
+    if(auto *trace=draw_trace::current;trace && !work.next) {
+        if(run.frame){++trace->placement_rosters;trace->placement_roster_draws+=run.count;}
+        else {++trace->field_placement_runs;trace->field_placement_run_draws+=run.count;}
     }
-    return joined.draw;
+    return draw_members(run.count,work.next,deadline,[&](auto i){draw_member(run,i,raster);});
 }
 
 Delivery consume_model_batch(const queue::Header &header,SourceDeadline deadline) {
@@ -1392,6 +1456,7 @@ Delivery resume_world_operand(authored_scene::transport::Stamp current,Visit &&v
 
 Delivery consume_world_geometry(const queue::Header &header,[[maybe_unused]] const std::uint8_t *payload,SourceDeadline deadline) {
     using namespace authored_scene::transport;
+    if(header.arg1==field_placements_marker)return consume_field_placements(header,deadline);
     if(header.arg1==room_range_marker)return consume_room_range(header,deadline);
     if(header.arg1==model_batch_marker)return consume_model_batch(header,deadline);
     if(header.arg1==retained_batch_marker)return consume_retained_batch(header,deadline);
@@ -1407,31 +1472,26 @@ Delivery consume_world_geometry(const queue::Header &header,[[maybe_unused]] con
                 g_visual_owners.publish(world->draws,world->time,work.stamp.scene);
                 draw_world(world->draws,raster);
             } else {
-                const auto placements=[&](const auto &run,bool field) {
+                const auto placements=[&](const auto &run) {
                     const auto count=member_count(run);
                     if(trace && !next) {
-                        if(field){++trace->field_placement_runs;trace->field_placement_run_draws+=count;}
-                        else {++trace->placement_rosters;trace->placement_roster_draws+=count;}
+                        ++trace->placement_rosters;trace->placement_roster_draws+=count;
                     }
                     return draw_members(count,next,deadline,[&](auto i) {draw_member(run,i,raster);});
                 };
                 const auto resolve=[&](const auto &run) {
                     if(!run.visual)run.visual=work.group.placement_view.resolve(*run.camera);
                 };
-                if(const auto *run=std::get_if<FieldPlacementRun>(&work.group)) {
-                    if(raster)resolve(*run);
-                    return placements(*run,!run->frame);
-                }
                 if(const auto *actor=std::get_if<ActorPlacementRun>(&work.group)) {
                     if(!next) {
                         resolve(actor->placements);
                         prepare_actor(*actor,work.stamp.scene);
                     }
-                    return placements(*actor,false);
+                    return placements(*actor);
                 }
                 if(const auto *room=std::get_if<RoomPlacementRun>(&work.group)) {
                     if(raster)resolve(*room);
-                    return placements(*room,false);
+                    return placements(*room);
                 }
                 if(auto *screen=std::get_if<QueuedScreenDraw>(&work.group)) {
                     if(raster && screen->draw.canvas)restore_ui_raster(*screen->draw.canvas,screen->raster);
@@ -1448,6 +1508,7 @@ Delivery consume_world_geometry(const queue::Header &header,[[maybe_unused]] con
             if (const auto *value=std::get_if<std::shared_ptr<scene_source::WorldUvValue>>(&work.group))
                 gpu::prepare_world_uv(*value);
             else if(const auto *value=std::get_if<ImageUploadWork>(&work.group)) {
+                if(!value->resolve())return Delivery::waiting;
                 const auto source=value->view();
                 do {
                     if(gpu::publish_image_step(source,&value->words,value->publication,&value->pixels))return Delivery::delivered;
@@ -2166,11 +2227,9 @@ void draw_world(const scene_source::WorldDraw &draw,bool raster,const scene_sour
 // Decoded once from the authored material record, separately from local
 // geometry. This only updates the shared material binding; it is not a GS
 // command-list replay and cannot contain transfers, signals or vertices.
-void apply_world_material(const scene_source::WorldMaterial &material) {
-    using V=scene_source::WorldMaterialValues;
-    using C=scene_source::WorldMaterialContext;
+void apply_world_globals(const scene_source::WorldMaterialGlobals &v) {
+    using V=scene_source::WorldMaterialGlobals;
     auto &s=g_state;
-    const auto &v=material.values;
     if(v.second_context.has_value())g_second_material_context=*v.second_context;
     if(v.fields&V::scan_mask)s.scanmsk=v.scan_mask_value;
     if(v.fields&V::texture_alpha)s.texa=v.texture_alpha_value;
@@ -2179,6 +2238,13 @@ void apply_world_material(const scene_source::WorldMaterial &material) {
     if(v.fields&V::dither)s.dthe=v.dither_value;
     if(v.fields&V::color_clamp)s.colclamp=v.color_clamp_value;
     if(v.fields&V::alpha_blend)s.pabe=v.alpha_blend_value;
+}
+
+void apply_world_material(const scene_source::WorldMaterial &material) {
+    using C=scene_source::WorldMaterialContext;
+    auto &s=g_state;
+    const auto &v=material.values;
+    apply_world_globals(v);
     bool selected_binding=false;
     for(unsigned i=0;i<v.contexts.size();++i) {
         const auto &from=v.contexts[i];
@@ -2310,6 +2376,7 @@ static void init_for_window([[maybe_unused]] const WindowTarget *target) {
     at1_geometry::world_retire.store(retire_world_geometry,std::memory_order_release);
     at1_geometry::world_uv_prepare.store(prepare_world_uv,std::memory_order_release);
     at1_tim2_transfer::submit.store(submit_source_image,std::memory_order_release);
+    at1_tim2_transfer::submit_snapshot.store(submit_image_snapshot,std::memory_order_release);
     at1_fmv::native::submit_pixels.store(submit_movie_pixels,std::memory_order_release);
     at1_tim2_transfer::retire.store(retire_source_images,std::memory_order_release);
     at1_backdrop_source::band_submit.store(submit_band_image,std::memory_order_release);
@@ -2901,7 +2968,7 @@ static Rendered consume_pending(bool surface,const std::function<void(const Disp
         case gpu::SourceProgress::more: return Rendered::busy;
         case gpu::SourceProgress::complete: break;
         }
-        if (delivery==Delivery::waiting) return Rendered::waiting;
+        if (delivery==Delivery::waiting) return Rendered::waiting_gpu;
         if (delivery==Delivery::partial) return Rendered::busy;
         queue::render().pop();
     }

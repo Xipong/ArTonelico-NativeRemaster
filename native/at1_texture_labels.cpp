@@ -1140,7 +1140,8 @@ void draw_projected_save_caption(Cpu &c,const Binding &binding,screen_source::Dr
     ++stats.matched;++stats.submitted;
 }
 
-std::span<const std::uint8_t> localize_battle_turn_image(const at1_tim2_transfer::Upload &source) {
+std::span<const std::uint8_t> localize_battle_turn_image(const at1_tim2_transfer::RamUpload &payload) {
+    const auto &layout=payload.value;
     // Retail registry 810 names fpack/battle.fp member 56, TURNICON2.tim.
     // 108e58 copies its power-of-two T8 rows unchanged into the upload.
     constexpr auto descriptor=at1_texture_manager::battle_turn_descriptor;
@@ -1149,11 +1150,12 @@ std::span<const std::uint8_t> localize_battle_turn_image(const at1_tim2_transfer
         0xdc,0x90,0x06,0x14,0x16,0xef,0x53,0xbd,0x4c,0x74,0xec,0x06,0x2a,0x9d,0xc1,0x3d,
         0x39,0x8d,0x45,0xed,0x48,0xa0,0xa5,0x46,0x14,0x60,0x6e,0x48,0xb0,0x56,0x36,0xd0
     };
-    if (source.source!=at1_tim2_transfer::SourceIdentity{descriptor,0,0} ||
+    if (layout.source!=at1_tim2_transfer::SourceIdentity{descriptor,0,0} ||
         !state.ready || state.faces.empty() ||
-        source.width!=size || source.height!=size || source.pixels.size()!=size*size ||
-        (source.format!=0x13 && source.format!=0x1b) || at1::identity::sha256(source.pixels)!=original)
-        return {};
+        layout.width!=size || layout.height!=size || payload.bytes!=size*size ||
+        (layout.format!=0x13 && layout.format!=0x1b)) return {};
+    const auto source=payload.observe();
+    if (at1::identity::sha256(source.pixels)!=original) return {};
 
     struct Marker {
         unsigned x,y,width,height;

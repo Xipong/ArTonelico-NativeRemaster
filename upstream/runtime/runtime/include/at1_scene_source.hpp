@@ -297,7 +297,7 @@ struct WorldMaterialContext {
         fields|=next.fields;
     }
 };
-struct WorldMaterialValues {
+struct WorldMaterialGlobals {
     enum Field : std::uint32_t {
         scan_mask=2u, texture_alpha=4u, fog_color=8u,
         dither_matrix=16u, dither=32u, color_clamp=64u, alpha_blend=128u,
@@ -306,10 +306,7 @@ struct WorldMaterialValues {
     std::optional<bool> second_context;
     std::uint64_t scan_mask_value{},texture_alpha_value{},
         fog_color_value{},dither_matrix_value{},dither_value{},color_clamp_value{},alpha_blend_value{};
-    std::array<WorldMaterialContext,2> contexts{};
-    bool empty() const noexcept {return !second_context.has_value() && !fields && !contexts[0].fields && !contexts[1].fields;}
-    bool replaces_image() const noexcept {return contexts[0].selects_image() || contexts[1].selects_image();}
-    void overlay(const WorldMaterialValues &next) noexcept {
+    void overlay(const WorldMaterialGlobals &next) noexcept {
         if(next.second_context.has_value())second_context=next.second_context;
         if(next.fields&scan_mask)scan_mask_value=next.scan_mask_value;
         if(next.fields&texture_alpha)texture_alpha_value=next.texture_alpha_value;
@@ -318,8 +315,17 @@ struct WorldMaterialValues {
         if(next.fields&dither)dither_value=next.dither_value;
         if(next.fields&color_clamp)color_clamp_value=next.color_clamp_value;
         if(next.fields&alpha_blend)alpha_blend_value=next.alpha_blend_value;
-        for(unsigned i=0;i<contexts.size();++i)contexts[i].overlay(next.contexts[i]);
         fields|=next.fields;
+    }
+};
+struct WorldMaterialValues : WorldMaterialGlobals {
+    std::array<WorldMaterialContext,2> contexts{};
+    bool writes_contexts() const noexcept {return contexts[0].fields || contexts[1].fields;}
+    bool empty() const noexcept {return !second_context.has_value() && !fields && !writes_contexts();}
+    bool replaces_image() const noexcept {return contexts[0].selects_image() || contexts[1].selects_image();}
+    void overlay(const WorldMaterialValues &next) noexcept {
+        WorldMaterialGlobals::overlay(next);
+        for(unsigned i=0;i<contexts.size();++i)contexts[i].overlay(next.contexts[i]);
     }
 };
 inline constexpr std::uint64_t material_texture_fields=~(0xfffffull|(0x3fffull<<37)|(7ull<<61));

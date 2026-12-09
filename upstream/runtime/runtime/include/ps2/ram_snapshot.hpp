@@ -5,6 +5,7 @@
 #include <memory>
 #include <optional>
 #include <span>
+#include <stdexcept>
 #include <vector>
 
 namespace ps2 {
@@ -61,9 +62,14 @@ public:
         return std::all_of(parts_.begin(), parts_.end(), [](const Part &p) { return p.source->readable(); });
     }
 
-    std::span<const std::uint8_t> resolve() & {
-        if(parts_.empty())return bytes_;
-        std::vector<std::uint8_t> resolved(length_);
+    std::size_t size() const {return parts_.empty() ? bytes_.size() : length_;}
+
+    void copy_to(std::span<std::uint8_t> resolved) const {
+        if(resolved.size()!=size())throw std::invalid_argument("RAM snapshot destination has the wrong size");
+        if(parts_.empty()) {
+            std::copy(bytes_.begin(),bytes_.end(),resolved.begin());
+            return;
+        }
         std::size_t at=0,packed=0;
         for(const auto &p:parts_) {
             const auto gap=p.destination-at;
@@ -73,6 +79,12 @@ public:
             at=p.destination+p.bytes;
         }
         if(at<length_)std::copy_n(bytes_.data()+packed,length_-at,resolved.data()+at);
+    }
+
+    std::span<const std::uint8_t> resolve() & {
+        if(parts_.empty())return bytes_;
+        std::vector<std::uint8_t> resolved(length_);
+        copy_to(resolved);
         bytes_=std::move(resolved);
         parts_.clear();
         return bytes_;
