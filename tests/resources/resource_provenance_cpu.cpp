@@ -18,16 +18,18 @@ Bytes read(const std::filesystem::path &path) {
 }
 std::uint32_t u16(const Bytes &b,std::size_t p) { return b.at(p)|(std::uint32_t(b.at(p+1))<<8); }
 std::uint32_t u32(const Bytes &b,std::size_t p) { return u16(b,p)|(u16(b,p+2)<<16); }
-Bytes guest_copy(Session &session,const Asset &asset) {
+Bytes guest_copy(Session &session,const at1::resources::SourceAsset &asset) {
     constexpr std::uint32_t name=0x200000,out=0x200100,sp=0x1800000,dest=0x1000000,caller=0x102000;
-    std::memcpy(ps2::g_ram+name,asset.logical_name.c_str(),asset.logical_name.size()+1);
+    const auto logical=asset.logical_name();
+    std::memcpy(ps2::g_ram+name,logical.data(),logical.size());
+    ps2::g_ram[name+logical.size()]=0;
     ps2::Cpu cpu{}; cpu.r[4].w[0]=name;cpu.r[5].w[0]=out;cpu.r[29].w[0]=sp;cpu.r[31].w[0]=caller;
-    check(session.prepare(cpu)==asset.decoded_size,"source loader prepare");
+    check(session.prepare(cpu)==asset.tim2.size(),"source loader prepare");
     cpu.r[29].w[0]-=kResourceLoader.frame_bytes;
     cpu.r[17].w[0]=name;cpu.r[18].w[0]=out;cpu.r[2].w[0]=dest;
     ps2::st32(cpu.r[29].w[0]+kResourceLoader.saved_caller_offset,caller);
     check(session.finish(cpu),"source loader finish");
-    return {ps2::g_ram+dest,ps2::g_ram+dest+asset.decoded_size};
+    return {ps2::g_ram+dest,ps2::g_ram+dest+asset.tim2.size()};
 }
 
 struct Material {at1::hd::Request request;owned::Texture texture;};
@@ -119,7 +121,12 @@ void direct_color(const std::filesystem::path &directory) {
     const auto &test=source_cases[0];Package package;Session session;std::string error;
     check(package.load(read(directory/test.file),error,test.binding),"owned package load failed");
     const auto catalog=package.source_catalog();
-    check(catalog && catalog->assets.size()==package.assets().size(),"admitted catalog lost assets");
+    check(catalog && catalog->assets.size()==package.assets().size() &&
+          catalog->assets.data()==package.assets().data(),"guest and graphics do not share the admitted inventory");
+    check(package.source_catalog()==catalog,"source publication rebuilt the admitted inventory");
+    const Package held=package;
+    check(held.source_catalog()==catalog && held.assets().data()==package.assets().data(),
+          "retained package copied the admitted inventory");
     check(session.configure(directory/test.file,kElfSha256,error,test.binding),"direct color session failed");bind();
     for (const auto &asset:package.assets()) {
         const auto bytes=guest_copy(session,asset);const auto format=unsigned((u32(bytes,40)>>20)&63);
@@ -167,7 +174,12 @@ void direct_color(const std::filesystem::path &directory) {
     auto bad=read(directory/test.file);bad.back()^=1;
     check(!package.load(std::move(bad),error,test.binding) && !package.ready() && !package.source_catalog(),
           "failed package admission retained a catalog");
-    check(catalog->assets[0].tim2.size()>64,"retained package snapshot was mutated by reload");
+    check(held.find(first.logical_name())==&first && held.payload(first.package_ordinal).data()==first.tim2.data(),
+          "failed reload invalidated a retained guest or graphics record");
+    check(package.load(read(directory/test.file),error,test.binding),"replacement package failed admission");
+    check(package.source_catalog()!=catalog && package.assets().data()!=catalog->assets.data() &&
+          held.source_catalog()==catalog && std::ranges::equal(package.payload(0),held.payload(0)),
+          "successful reload mutated a retained package generation");
     std::cout<<"DIRECT_COLOR_SOURCE PASS checks="<<checks<<" gpu=NOT_RUN\n";
 }
 void cases(const std::filesystem::path &directory,const std::filesystem::path &font) {

@@ -122,8 +122,8 @@ def test_producer_generated_header_actual_session(baseline,tmp_path,recover_reta
     (tmp_path/'old-binding-refusal.at1res').write_bytes(current)
     strings=','.join(json.dumps(receipt[k]) for k in ('elf_sha256','blob_sha256','pack_sha256'))
     ints=','.join(str(receipt[k])+'u' for k in ('blob_bytes','asset_count','root_ordinal','root_sector','root_size','inner_elf_offset'))
-    old='{'+strings+','+ints+'}'
-    one_binding='{'+','.join(json.dumps(one_receipt[k]) for k in ('elf_sha256','blob_sha256','pack_sha256'))+','+','.join(str(one_receipt[k])+'u' for k in ('blob_bytes','asset_count','root_ordinal','root_sector','root_size','inner_elf_offset'))+'}'
+    old='{'+strings+','+ints+','+json.dumps(receipt['root_name'])+'}'
+    one_binding='{'+','.join(json.dumps(one_receipt[k]) for k in ('elf_sha256','blob_sha256','pack_sha256'))+','+','.join(str(one_receipt[k])+'u' for k in ('blob_bytes','asset_count','root_ordinal','root_sector','root_size','inner_elf_offset'))+','+json.dumps(one_receipt['root_name'])+'}'
     (tmp_path/'resource_manifest_cases.hpp').write_text('static const PackageCase cases[] = {\n'
         '{"one","one.at1res",'+one_binding+',true},\n'
         '{"two","two.at1res",'+old+',true},\n'

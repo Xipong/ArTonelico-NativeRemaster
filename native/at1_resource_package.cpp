@@ -99,7 +99,15 @@ bool Package::load(std::vector<std::uint8_t> bytes, std::string &error, const Pa
             throw std::runtime_error("AT1RES ELF/source binding");
         std::uint32_t end=payload_start;
         std::uint64_t source_end=0;
-        std::vector<Asset> parsed; parsed.reserve(count);
+        // The moved allocation remains the source of every admitted TIM2.
+        // Publish its single inventory only after all rows and names validate.
+        const auto storage=std::make_shared<const std::vector<std::uint8_t>>(std::move(bytes));
+        auto catalog=std::make_shared<at1::resources::SourceCatalog>();
+        catalog->package_sha256=binding.blob_sha256;
+        catalog->root_ordinal=binding.root_ordinal;
+        catalog->root_sector=binding.root_sector;
+        catalog->member_table_offset=binding.member_table_offset;
+        catalog->assets.reserve(count);
         std::unordered_set<std::string> seen;
         const auto safe=[](std::string_view value) {
             if (value.empty() || value.front()=='/' || value.find_first_of("\\:")!=value.npos) return false;
@@ -117,69 +125,54 @@ bool Package::load(std::vector<std::uint8_t> bytes, std::string &error, const Pa
             throw std::runtime_error("AT1RES source ancestry");
         for (std::uint32_t i=0;i<count;++i) {
             const auto p=header_bytes+i*row_bytes;
-            Asset a; a.source_name=name(b,p); a.logical_name=name(b,p+64);
-            a.ordinal=u32(b,p+128); a.sector=u32(b,p+132); a.compressed_size=u32(b,p+136);
-            a.decoded_size=u32(b,p+140); a.offset=u32(b,p+144);
-            auto folded=a.logical_name;
+            at1::resources::SourceAsset a;
+            a.original_name=name(b,p);
+            const auto logical_name=name(b,p+64);
+            a.package_ordinal=u32(b,p+128);a.source_sector=u32(b,p+132);a.compressed_bytes=u32(b,p+136);
+            const auto decoded_size=u32(b,p+140),offset=u32(b,p+144);
+            auto folded=logical_name;
             for (auto &c:folded) if (c>='A' && c<='Z') c=char(c-'A'+'a');
-            const std::uint64_t source_offset=std::uint64_t(a.sector)*sector_bytes;
-            if (a.ordinal!=i || !safe(a.source_name) || !safe(a.logical_name) ||
-                a.source_name!=a.logical_name+".lzr" || !a.logical_name.ends_with(".tm2") ||
+            const std::uint64_t source_offset=std::uint64_t(a.source_sector)*sector_bytes;
+            if (a.package_ordinal!=i || !safe(a.original_name) || !safe(logical_name) ||
+                a.original_name!=logical_name+".lzr" || !logical_name.ends_with(".tm2") ||
                 !seen.insert(folded).second || source_offset<source_end ||
-                source_offset>binding.root_bytes || !a.compressed_size ||
-                a.compressed_size>binding.root_bytes-source_offset ||
-                a.decoded_size<16 || a.decoded_size>kMaximumAssetBytes || a.offset!=end ||
-                a.offset>b.size() || a.decoded_size>b.size()-a.offset ||
+                source_offset>binding.root_bytes || !a.compressed_bytes ||
+                a.compressed_bytes>binding.root_bytes-source_offset ||
+                decoded_size<16 || decoded_size>kMaximumAssetBytes || offset!=end ||
+                offset>b.size() || decoded_size>b.size()-offset ||
                 u32(b,p+148)!=0 || std::any_of(b.begin()+p+216,b.begin()+p+224,[](auto v){return v!=0;}) ||
-                std::memcmp(b.data()+a.offset,"TIM2",4))
+                std::memcmp(b.data()+offset,"TIM2",4))
                 throw std::runtime_error("AT1RES indexed extent/name/format");
             Hash decoded_hash{}; std::copy_n(b.begin()+p+184,32,decoded_hash.begin());
-            if (sha256(b.subspan(a.offset,a.decoded_size))!=decoded_hash)
+            if (sha256(b.subspan(offset,decoded_size))!=decoded_hash)
                 throw std::runtime_error("AT1RES decoded payload digest");
-            tim2_bounds(b.subspan(a.offset,a.decoded_size));
-            a.asset_id=source_id(binding.root_name,a.source_name);
-            source_end=source_offset+a.compressed_size;
-            end+=a.decoded_size;
-            parsed.push_back(std::move(a));
+            tim2_bounds(b.subspan(offset,decoded_size));
+            a.container=binding.root_name;
+            a.asset_id=source_id(binding.root_name,a.original_name);
+            a.tim2={storage,offset,decoded_size};
+            source_end=source_offset+a.compressed_bytes;
+            end+=decoded_size;
+            catalog->assets.push_back(std::move(a));
         }
         if (end!=b.size()) throw std::runtime_error("AT1RES payload end");
-        bytes_=std::make_shared<const std::vector<std::uint8_t>>(std::move(bytes));
-        assets_=std::move(parsed);
         name_index_.resize(count); std::iota(name_index_.begin(),name_index_.end(),0u);
         std::sort(name_index_.begin(),name_index_.end(),[&](auto a,auto c){
-            return assets_[a].logical_name<assets_[c].logical_name;
+            return catalog->assets[a].logical_name()<catalog->assets[c].logical_name();
         });
-        digest_=binding.blob_sha256;
-        root_name_=binding.root_name;
+        catalog_=std::move(catalog);
         return true;
     } catch (const std::exception &e) {
         *this=Package{}; error=e.what(); return false;
     }
 }
-const Asset *Package::find(std::string_view logical_name) const {
+const at1::resources::SourceAsset *Package::find(std::string_view logical_name) const {
     const auto found=std::lower_bound(name_index_.begin(),name_index_.end(),logical_name,
-        [&](auto i,std::string_view value){return assets_[i].logical_name<value;});
-    return found!=name_index_.end() && assets_[*found].logical_name==logical_name ? &assets_[*found] : nullptr;
-}
-std::shared_ptr<const at1::resources::SourceCatalog> Package::source_catalog() const {
-    if (!ready()) return {};
-    if (catalog_) return catalog_;
-    auto result=std::make_shared<at1::resources::SourceCatalog>();
-    result->package_sha256=digest_;
-    result->root_ordinal=u32(*bytes_,32);result->root_sector=u32(*bytes_,36);
-    result->member_table_offset=u32(*bytes_,44);
-    result->assets.reserve(assets_.size());
-    for (const auto &a:assets_) result->assets.push_back(source_asset(a.ordinal));
-    catalog_=std::move(result);
-    return catalog_;
-}
-at1::resources::SourceAsset Package::source_asset(std::size_t ordinal) const {
-    const auto &asset = assets_.at(ordinal);
-    return {asset.asset_id, root_name_, asset.source_name, asset.ordinal, asset.sector,
-            asset.compressed_size, {bytes_, asset.offset, asset.decoded_size}};
+        [&](auto i,std::string_view value){return catalog_->assets[i].logical_name()<value;});
+    return found!=name_index_.end() && catalog_->assets[*found].logical_name()==logical_name ?
+        &catalog_->assets[*found] : nullptr;
 }
 std::span<const std::uint8_t> Package::payload(std::size_t ordinal) const {
-    if(!ready() || ordinal>=assets_.size()) return {};
-    const auto &a=assets_[ordinal]; return std::span<const std::uint8_t>(*bytes_).subspan(a.offset,a.decoded_size);
+    if(!ready() || ordinal>=catalog_->assets.size()) return {};
+    return catalog_->assets[ordinal].tim2;
 }
 }

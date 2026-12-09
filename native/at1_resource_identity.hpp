@@ -8,6 +8,7 @@
 #include <span>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <vector>
 namespace at1::resources {
 // An authenticated package owns the allocation. Copying a catalog or retaining
@@ -39,6 +40,14 @@ struct SourceAsset {
     std::string asset_id, container, original_name;
     std::uint32_t package_ordinal{}, source_sector{}, compressed_bytes{};
     Tim2Bytes tim2;
+
+    // The admitted package verifies this exact archive-to-decoded name pair.
+    // EE lookup and render provenance share the same record; neither owns a
+    // second name, decoded extent, or inventory of the package.
+    std::string_view logical_name() const noexcept {
+        const std::string_view source=original_name;
+        return source.ends_with(".lzr") ? source.substr(0,source.size()-4) : std::string_view{};
+    }
 };
 struct SourceCatalog {
     std::string package_sha256;

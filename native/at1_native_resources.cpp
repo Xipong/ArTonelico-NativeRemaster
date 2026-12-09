@@ -84,7 +84,7 @@ bool Session::configure(const std::filesystem::path &path,std::string_view boot,
         for (const auto &sheet : ::at1::battle_materials::sheets) {
             const auto *asset = battle.find(sheet.path);
             if (!asset) continue;
-            catalog->assets.push_back(battle.source_asset(asset->ordinal));
+            catalog->assets.push_back(*asset);
         }
         if (catalog->assets.size() == ::at1::battle_materials::sheets.size())
             battle_sources.publish(std::move(catalog));
@@ -135,7 +135,7 @@ void Session::state(ps2::state::Stream &s, bool restore) {
            (slot && (p.caller!=texture_return || p.out!=std::uint64_t(p.frame)+kResourceLoader.frame_bytes)) ||
            p.frame<kResourceLoader.stack_guard_bytes-kResourceLoader.frame_bytes ||
            !ram(p.frame-(kResourceLoader.stack_guard_bytes-kResourceLoader.frame_bytes),kResourceLoader.stack_guard_bytes) || (p.frame&15) || (p.out&3) ||
-           !ram(p.out,4) || p.name_size!=packages_[slot].assets()[ordinal].logical_name.size()+1 ||
+           !ram(p.out,4) || p.name_size!=packages_[slot].assets()[ordinal].logical_name().size()+1 ||
            !ram(p.name,p.name_size) || overlap(p.out,4,p.frame-(kResourceLoader.stack_guard_bytes-kResourceLoader.frame_bytes),kResourceLoader.stack_guard_bytes) ||
            overlap(p.name,p.name_size,p.frame-(kResourceLoader.stack_guard_bytes-kResourceLoader.frame_bytes),kResourceLoader.stack_guard_bytes) || overlap(p.name,p.name_size,p.out,4))
             throw std::runtime_error("AT1RES malformed pending state");
@@ -170,8 +170,8 @@ std::uint32_t Session::prepare(Cpu &c) {
     for (std::uint32_t i=0; i<package_count; ++i) {
         if (!(active_&(1u<<i)) || (i && !owned_texture_call(c))) continue;
         if (const auto *a=packages_[i].find(name)) {
-            *empty={sp-kResourceLoader.frame_bytes,n,out,c.r[31].w[0],i*kMaximumResourceCount+a->ordinal,size};
-            return a->decoded_size;
+            *empty={sp-kResourceLoader.frame_bytes,n,out,c.r[31].w[0],i*kMaximumResourceCount+a->package_ordinal,size};
+            return static_cast<std::uint32_t>(a->tim2.size());
         }
     }
     return 0;
@@ -202,7 +202,7 @@ bool Session::finish(Cpu &c) {
         const auto bit=1u<<root_slot;
         if (!(reported&bit)) {
             reported|=bit;
-            const auto name=packages_[root_slot].assets()[p.ordinal%kMaximumResourceCount].logical_name;
+            const auto name=packages_[root_slot].assets()[p.ordinal%kMaximumResourceCount].logical_name();
             std::fprintf(stderr,"[at1-resource] served loose %.*s (%zu bytes)\n",int(name.size()),name.data(),data.size());
         }
     }

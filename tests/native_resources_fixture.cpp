@@ -42,13 +42,13 @@ static void setup(const std::vector<std::uint8_t> &elf) {
     captures = 0;
     capture_caller = false;
 }
-static void begin(Cpu &c,unsigned pc,const std::string &name,unsigned out=0x180100){
-    std::memcpy(g_ram+0x180000,name.c_str(),name.size()+1);st32(out,0xcafebabe);
+static void begin(Cpu &c,unsigned pc,std::string_view name,unsigned out=0x180100){
+    std::memcpy(g_ram+0x180000,name.data(),name.size());g_ram[0x180000+name.size()]=0;st32(out,0xcafebabe);
     c.r[4].sd[0]=0x180000;c.r[5].sd[0]=out;c.r[29].sd[0]=0x1800000;c.r[31].sd[0]=0xface000;
     for(unsigned i=16;i<=23;++i){c.r[i].d[0]=0x1234000000000000ull+i;c.r[i].d[1]=0xaabb000000000000ull+i;}
     c.pc=pc;c.budget=20000000;
 }
-static void invoke(Cpu &c,unsigned pc,const std::string &name){begin(c,pc,name);resume(c);}
+static void invoke(Cpu &c,unsigned pc,std::string_view name){begin(c,pc,name);resume(c);}
 static void release(Cpu &c,unsigned pointer){
     c.r[4].sd[0]=pointer;c.pc=0x1003c0;c.r[31].sd[0]=0xface000;resume(c);
     if(frees==allocations)check(ld32(0x8fb808)==0xe00008 && ld32(0xe0000c)==0x100001,"original free did not restore top chunk");
@@ -71,10 +71,10 @@ int main(int argc,char **argv){try{
         const auto &asset = package.assets()[0];
         std::array<std::uint8_t, 21> stream{'L', 'Z', 'R', 0, 8,0,0,0, 4,0,0,0, 4,0,0,0, 0, 0,2,123,255};
         font_pack.assign(43008, 0);
-        const auto offset = asset.sector * 2048;
+        const auto offset = asset.source_sector * 2048;
         std::copy(stream.begin(), stream.end(), font_pack.begin() + offset);
         for (const bool unwind : {false, true}) {
-            begin(g_cpu, 0x102298, asset.logical_name);
+            begin(g_cpu, 0x102298, asset.logical_name());
             if (unwind) {
                 gen::unit_0000(g_cpu, 299u, kMaxDepth);
                 check(g_cpu.pc == 0x10257c && g_cpu.r[31].w[0] == 0x102388, "logical read lost its cache continuation");
@@ -85,7 +85,7 @@ int main(int argc,char **argv){try{
                   "logical FP member decode bytes or length");
             release(g_cpu, decoded);
         }
-        invoke(g_cpu, 0x102298, asset.source_name);
+        invoke(g_cpu, 0x102298, asset.original_name);
         check(g_cpu.r[2].w[0] == 0x1100000 + offset && ld32(0x180100) == font_pack.size(),
               "raw FP did not borrow the original cache range");
         invoke(g_cpu, 0x102298, "res/missing");
@@ -102,7 +102,7 @@ int main(int argc,char **argv){try{
     if(disabled)check(!session().ready(),"disabled fallback remained ready");
     if(mode=="guards"){
         setup(elf);for(unsigned test=0;test<7;++test){
-            begin(g_cpu,0x102298,package.assets()[0].logical_name);
+            begin(g_cpu,0x102298,package.assets()[0].logical_name());
             switch(test){case 0:g_cpu.r[4].w[0]=kRamSize-2;break;case 1:g_cpu.r[5].w[0]=kRamSize-2;break;
             case 2:g_cpu.r[29].w[0]=128;break;case 3:g_cpu.r[5].w[0]=0;break;case 4:g_cpu.r[5].w[0]=0x17fff00;break;
             case 5:g_cpu.r[4].w[0]=0x180100;break;
@@ -115,7 +115,7 @@ int main(int argc,char **argv){try{
         std::cout<<"pre-allocation span/name/raw-lzr guards state-preserving PASS\n";return 0;
     }
     if(mode=="state"){
-        setup(elf);forbid_io=true;begin(g_cpu,0x102298,package.assets()[0].logical_name);const auto before=g_cpu;
+        setup(elf);forbid_io=true;begin(g_cpu,0x102298,package.assets()[0].logical_name());const auto before=g_cpu;
         gen::unit_0000(g_cpu,299u,kMaxDepth);
         Cpu second=g_cpu;second.r[29].w[0]=0x17e0000;second.r[4].w[0]=0x180000;second.r[5].w[0]=0x180200;
         second.r[31].w[0]=0xface000;second.pc=0x102298;second.budget=20000000;
@@ -152,7 +152,7 @@ int main(int argc,char **argv){try{
         std::cout<<"Two pending AOT threads/heap repeated quick-load/reset/original free; missing/corrupt/inactive state guards PASS\n";return 0;
     }
     if(mode=="yield" || mode=="fatal"){
-        setup(elf);forbid_io=true;begin(g_cpu,0x102298,package.assets()[0].logical_name);const auto before=g_cpu;
+        setup(elf);forbid_io=true;begin(g_cpu,0x102298,package.assets()[0].logical_name());const auto before=g_cpu;
         gen::unit_0000(g_cpu,299u,kMaxDepth);
         check(g_cpu.pc==0x100388 && session().pending_count()==1 && allocations==0,"depth-limit continuation did not suspend before allocator");
         bool blocked=false;try{session().configure(blobpath,kElfSha256,error);}catch(...){blocked=true;}check(blocked,"pending configure allowed");
@@ -175,7 +175,7 @@ int main(int argc,char **argv){try{
     check(mode=="handled" || disabled,"unknown fixture mode");
     for(unsigned i=0;i<9;++i){
         setup(elf);forbid_io=!disabled;const auto &asset=package.assets()[i];const auto expected=package.payload(i);
-        begin(g_cpu,0x102298,asset.logical_name);const auto before=g_cpu;resume(g_cpu);check_restored(before,g_cpu);
+        begin(g_cpu,0x102298,asset.logical_name());const auto before=g_cpu;resume(g_cpu);check_restored(before,g_cpu);
         check(g_cpu.r[2].w[0]==0xe00010 && ld32(0x180100)==expected.size() && allocations==1 && alloc_size==expected.size(),"allocator pointer/size/out-size mismatch");
         check(io_reads==(disabled?1u:0u),"resource IO count");check(!std::memcmp(g_ram+g_cpu.r[2].w[0],expected.data(),expected.size()),"TIM2 byte identity");
         auto pointer=g_cpu.r[2].w[0];g_ram[pointer+100]^=0x7f; // guest owns a mutable, non-shared allocation
@@ -183,14 +183,14 @@ int main(int argc,char **argv){try{
         release(g_cpu,pointer);check(frees==1,"original free wrapper not executed");
         // Reallocation and the actual original load-and-release caller.
         setup(elf);capture_caller=true;expected_capture.assign(expected.begin(),expected.end());
-        begin(g_cpu,0x103774,asset.logical_name);const auto cbefore=g_cpu;resume(g_cpu);check_restored(cbefore,g_cpu);
+        begin(g_cpu,0x103774,asset.logical_name());const auto cbefore=g_cpu;resume(g_cpu);check_restored(cbefore,g_cpu);
         check(captures==1 && captured_pointer==0xe00010 && allocations==1 && frees==1,"actual caller->loader->allocator->free not executed");
         check(ld32(0x8fb808)==0xe00008 && ld32(0xe0000c)==0x100001,"caller lifetime free");
     }
     if(!disabled){
         // Explicit compressed member stays borrowed from the original FP source.
-        setup(elf);forbid_io=false;invoke(g_cpu,0x102298,package.assets()[1].source_name);
-        check(io_reads==1 && !allocations && g_cpu.r[2].w[0]==0x1100000+package.assets()[1].sector*2048 && ld32(0x180100)==43008,"raw original member lifetime/size changed");
+        setup(elf);forbid_io=false;invoke(g_cpu,0x102298,package.assets()[1].original_name);
+        check(io_reads==1 && !allocations && g_cpu.r[2].w[0]==0x1100000+package.assets()[1].source_sector*2048 && ld32(0x180100)==43008,"raw original member lifetime/size changed");
         setup(elf);forbid_io=true;invoke(g_cpu,0x102298,"res/TIM/font/NO_SUCH_FONT.tm2");
         check(!g_cpu.r[2].w[0]&&!ld32(0x180100)&&!allocations&&!io_reads,"unknown original fallback return");
     }
