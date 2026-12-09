@@ -220,7 +220,7 @@ const PROGRAMS: &[(&str, &[Entry])] = &[
         shader("fs_ct24_local", "ct24_local.frag", &[
             (0, 0, "STORAGE_BUFFER"), (0, 2, "UNIFORM_BUFFER"), (0, 4, "SAMPLED_IMAGE"),
             (0, 5, "SAMPLER"), (1, 6, "INPUT_ATTACHMENT"),
-        ]),
+        ]).from_source("ct24_sprite.frag", &["AT1_CT24_LOCAL"]),
     ]),
     ("RasterMaterial", &[
         raster("fs", "raster_rgba_depth.frag", RASTER_MATERIAL, &[INTEGER_Z]),
@@ -245,7 +245,8 @@ const PROGRAMS: &[(&str, &[Entry])] = &[
         pc_raster("fs_pc_color_only_stock", "raster_pc_color_stock.frag", &[STOCK_LOD]),
         pc_raster("fs_pc_dual", "raster_pc_dual_d32.frag", &[DUAL, D32]),
         shader("fs_pc_repeat_modulate", "raster_pc_repeat_modulate.frag", PC_REPEAT),
-        shader("fs_pc_repeat_attachment", "raster_pc_repeat_attachment.frag", PC_REPEAT),
+        shader("fs_pc_repeat_attachment", "raster_pc_repeat_attachment.frag", PC_REPEAT)
+            .from_source("raster_pc_repeat_modulate.frag", &["AT1_REPEAT_ATTACHMENT"]),
         shader("fs_pc_unlit_dual_stock", "raster_pc_unlit_dual_d32_stock.frag", &[
             (0, 0, "STORAGE_BUFFER"), (0, 4, "SAMPLED_IMAGE"), (0, 5, "SAMPLER"),
         ]).from_source("raster_pc_color.frag", &[DUAL, D32, STOCK_LOD, "AT1_STOCK_MODEL_TRIANGLES"]),
@@ -358,7 +359,8 @@ const PROGRAMS: &[(&str, &[Entry])] = &[
             (0, 7, "SAMPLED_IMAGE"),
         ]),
         shader("fs_ct24_sprite", "ct24_sprite.frag", CT24_SPRITE),
-        shader("fs_ct24_depth_sprite", "ct24_depth_sprite.frag", CT24_SPRITE),
+        shader("fs_ct24_depth_sprite", "ct24_depth_sprite.frag", CT24_SPRITE)
+            .from_source("ct24_sprite.frag", &["AT1_CT24_DEPTH"]),
         shader("fs_surface_rgb", "ct24_surface_rgb.frag", &[(0, 0, "STORAGE_BUFFER"), (0, 6, "SAMPLED_IMAGE")]),
         shader("vs_solid_screen", "solid_screen.vert", SOLID_SCREEN_TRANSFORM),
         shader("vs_ct24_fork", "solid_fork.vert", SOLID_SCREEN_TRANSFORM),
