@@ -2,6 +2,7 @@
 // Actual authenticated PC child producer and pointer consumer. RAM/font/render
 // endpoints are synthetic; no original assets, generated game or GUI required.
 #include "../../native/at1_system_menu.cpp"
+#include "../fixtures/system_value_font_boundary.hpp"
 #include "../../native/at1_window_ui.hpp"
 #include <cassert>
 #include <iostream>

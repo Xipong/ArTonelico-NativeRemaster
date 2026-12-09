@@ -22,4 +22,4 @@ def test_source_meter_geometry_maps_at_native_publication(tmp_path):
     result = subprocess.run([str(executable)], capture_output=True, text=True, timeout=30,
                             env=dict(os.environ, ASAN_OPTIONS='detect_leaks=0:halt_on_error=1'))
     assert result.returncode == 0, result.stdout + result.stderr
-    assert 'PASS source meter admission and exact native fixed64 pointer geometry' in result.stdout
+    assert 'PASS native page meter admission and exact fixed64 pointer geometry' in result.stdout

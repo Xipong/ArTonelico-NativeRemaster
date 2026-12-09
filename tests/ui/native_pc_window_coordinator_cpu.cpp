@@ -82,37 +82,23 @@ struct CoordinatedPage {
     }
 };
 
-// Feed the actual root-list and nine-slice meter observers with source-shaped
-// guest records and a completed native draw for each of the two meters.
+// Synthetic immutable recipe exercises the same page-to-ACK meter geometry.
 void draw_root_meters(Fixture &f) {
-    auto &b=f.binding;b.widget_bytes=47*48;
-    b.root_meter_indices={22,31};b.root_meter_layout={100,10,7,82,100,10,7,82};
+    using namespace at1::system_menu;
+    static const std::array<at1::pc_settings::Sprite,9> sprites=[] {
+        std::array<at1::pc_settings::Sprite,9> value{};
+        for(auto &s:value){s.texture=108;s.width=s.height=4;}
+        return value;
+    }();
+    static constexpr std::array<Element,2> elements{{
+        {PaintKind::panel,{17,94,108,18},{28,98,82,10},0,0,9,-1,-1,-1,18},
+        {PaintKind::panel,{17,124,108,18},{28,128,82,10},0,0,9,-1,-1,-1,19}}};
+    auto &b=f.binding;b.root_skin={elements,sprites};page::write(0xa7a778,0x80808080u);
     const auto root=f.header+page::root_offset;
     page::write(f.header+12,1u);page::write(Fixture::owner,root);
-    f.cpu.r[16].d[0]=root;assert(page::draw_native_list(f.cpu,b)==0);
-    for(unsigned i=0;i<2;++i) {
-        const auto widget=root+b.root_meter_indices[i]*48,sprite=0x34000+i*0x100;
-        auto *const record=b.root_meter_widgets.data()+i*48;
-        auto *const descriptors=b.root_meter_sprites.data()+i*180;
-        ps2::store(record,sprite);ps2::store<std::uint16_t>(record+12,11);
-        for(unsigned j=0;j<180;++j)descriptors[j]=std::uint8_t(j*29+7+i);
-        page::copy(widget,record,48);page::copy(sprite,descriptors,180);
-        f.cpu.r[16].d[0]=widget;assert(page::draw_native_list(f.cpu,b)==0);
-        constexpr unsigned stack=Fixture::sp-2560;
-        page::write<std::uint64_t>(stack+96,0x120d88);page::write<std::uint64_t>(stack+328,0x11715c);
-        ps2::screen_source::Draw draw;draw.count=2;draw.textured=true;draw.blend=true;
-        draw.texture.tex0=0x1001ull+i;draw.texture.image.object=sprite;
-        for(unsigned endpoint=0;endpoint<2;++endpoint) {
-            draw.vertices[endpoint].x=(1728+200+100*endpoint)*16;
-            draw.vertices[endpoint].y=(1824+150+30*i+10*endpoint)*16;
-            draw.vertices[endpoint].rgba=128u<<24;
-        }
-        auto c=f.cpu;c.r[16].d[0]=Fixture::context;c.r[17].d[0]=sprite+80;c.r[29].d[0]=stack;
-        page::observe_root_meter(c,b,draw);
-    }
-    const auto label=root+b.widget_bytes;
-    page::native_slot(label);page::write(label+48,0u);f.cpu.r[16].d[0]=label;
+    page::native_slot(root);f.cpu.r[16].d[0]=root;
 }
+
 }
 
 int main() {
@@ -265,12 +251,12 @@ int main() {
         const auto fresh=h.submit();assert(h.ack(fresh));h.drain();h.activate(fresh,0,page::Command::resolution);
     }
 
-    // The root still publishes its stock meter positions from authenticated
-    // guest draw packets, and the added PC entry remains source-aligned.
+    // The root publishes meter positions from its immutable native page, and
+    // the added PC entry remains aligned with the source scene.
     for(bool wide:{false,true}) {
         CoordinatedPage h({1920,1080,1920,1080,1},wide);draw_root_meters(h.f);
         const auto p=h.submit();assert(p.root);assert(h.ack(p));h.drain();
-        const auto button=h.f.header+page::root_offset+h.f.binding.widget_bytes;
+        const auto button=h.f.header+page::root_offset;
         assert(page::read<std::uint32_t>(button)==button);
         const auto display_x=[&](int x){return wide ? 80*96+72*x : 96*x;};
         const int left=179+page::entry_plate.x,top=52+page::entry_plate.y;
@@ -278,7 +264,7 @@ int main() {
         assert(p.bounds[0]==(std::array{display_x(left),top*page::pointer_units,
                                        display_x(left+132),(top+26)*page::pointer_units}));
         for(unsigned i=0;i<2;++i) {
-            const auto &meter=p.original[18+i];assert(meter.shown&&meter.tex0==0x1001ull+i);
+            const auto &meter=p.original[18+i];assert(meter.shown);
             const auto x=[&](int gs){return wide?(80*64+gs*48):gs*64;};
             assert(meter.bounds64==(std::array{x(207),int(150+i*30)*64,x(289),int(160+i*30)*64}));
         }

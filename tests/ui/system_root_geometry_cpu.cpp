@@ -1,6 +1,7 @@
-// Synthetic native System draws exercise the production source observers.
+// Synthetic native System recipe exercises the actual page geometry owner.
 // No retail ELF/AOT, live game, font, GPU or presentation claim.
 #include "../../native/at1_system_menu.cpp"
+#include "../fixtures/system_value_font_boundary.hpp"
 #include <iostream>
 #include <source_location>
 
@@ -17,75 +18,51 @@ void check(bool ok, std::source_location at = std::source_location::current()) {
     ++checks;
     if (!ok) throw std::runtime_error("root geometry check at line " + std::to_string(at.line()));
 }
-constexpr std::uint32_t owner=0x10000, sprite=0x14000, context=0x16000,
-    stack=0x17000;
+constexpr std::uint32_t owner=0x10000;
 page::PageBinding binding() {
-    page::PageBinding b{};
-    b.owner_bytes=256; b.wrapper_return_offset=8; b.wrapper_caller=0x11715c;
-    b.global_pointer=0x123400; b.widget_bytes=48; b.root_meter_layout={100,10,7,82,100,10,7,82};
-    ps2::store(b.root_meter_widgets.data(),sprite);
-    ps2::store<std::uint16_t>(b.root_meter_widgets.data()+12,11);
-    for(unsigned i=0;i<180;++i)b.root_meter_sprites[i]=std::uint8_t(i*29+7);
-    return b;
+    using namespace at1::system_menu;
+    static constexpr std::array<at1::pc_settings::Sprite,9> sprites{{
+        {108,0,0,3,3,4,4},{108,4,0,7,3,4,4},{108,8,0,11,3,4,4},
+        {108,0,4,3,7,4,4},{108,4,4,7,7,4,4},{108,8,4,11,7,4,4},
+        {108,0,8,3,11,4,4},{108,4,8,7,11,4,4},{108,8,8,11,11,4,4}}};
+    static constexpr std::array<Element,1> elements{{
+        {PaintKind::panel,{196,96,108,18},{207,100,82,10},0,0,9,-1,-1,-1,18}}};
+    page::PageBinding b{};b.fade=0x12000;b.root_skin={elements,sprites};return b;
 }
-ps2::Cpu prepare(const page::PageBinding &b) {
-    const auto h=owner+b.owner_bytes;
-    page::write(owner,h+page::root_offset);
-    page::write<std::uint64_t>(owner+b.wrapper_return_offset,b.wrapper_caller);
-    page::write(h,page::magic); page::write(h+4,owner); page::write(h+8,h+page::extra_bytes);
-    page::write(h+12,1u); page::write<std::uint64_t>(h+40,b.wrapper_caller);
-    std::copy_n(b.root_meter_widgets.begin(),48,ps2::g_ram+h+page::root_offset);
-    std::copy_n(b.root_meter_sprites.begin(),180,ps2::g_ram+sprite);
-    page::write<std::uint64_t>(stack+96,0x120d88);
-    page::write<std::uint64_t>(stack+328,0x11715c);
-    page::write<std::int32_t>(context+100,0);
-    page::root_draw={};
-    page::root_draw.snapshot.owner=owner; page::root_draw.snapshot.header=h;
-    page::root_draw.snapshot.frame=11; page::root_draw.context=context;
-    page::root_draw.stack=stack+2560; page::root_draw.widget=h+page::root_offset;
-    page::root_draw.slot=18;
-    ps2::Cpu c{};
-    c.r[16].d[0]=context; c.r[17].d[0]=sprite+80;
-    c.r[28].d[0]=b.global_pointer; c.r[29].d[0]=stack;
-    return c;
-}
-ps2::screen_source::Draw draw(const std::array<int,4> &r, unsigned alpha=128) {
-    ps2::screen_source::Draw value;
-    value.count=2;value.textured=true;value.blend=true;
-    value.texture.tex0=0x12345678;value.texture.image.object=sprite;
-    for(unsigned i=0;i<2;++i) {
-        value.vertices[i].x=std::uint32_t(r[2*i]+1728*16);
-        value.vertices[i].y=std::uint32_t(r[2*i+1]+1824*16);
-        value.vertices[i].rgba=alpha<<24;
-    }
-    return value;
-}
-void observe(ps2::Cpu &c,const page::PageBinding &b,const ps2::screen_source::Draw &value) {
-    const auto cpu=c;
+page::RootTarget prepare(const page::PageBinding &b,int residue=0,int y=3) {
+    ps2::Cpu c{};const auto cpu=c;
+    page::PreparedPage prepared{};prepared.model.root=true;prepared.root_skin=b.root_skin;
+    page::PointerSnapshot pointer;page::PageScene scene;
     std::array<std::uint8_t,0x9000> before{};
     std::copy_n(ps2::g_ram+owner,before.size(),before.begin());
     std::array<std::uint8_t,ps2::kScratchpadSize> scratch{};
     std::copy_n(ps2::g_spr,scratch.size(),scratch.begin());
-    page::observe_root_meter(c,b,value);
+    page::prepare_root_scene(c,b,prepared,pointer,1728*16+residue,1824*16+y,scene);
     check(std::memcmp(&cpu,&c,sizeof c)==0);
     check(std::equal(before.begin(),before.end(),ps2::g_ram+owner));
     check(std::equal(scratch.begin(),scratch.end(),ps2::g_spr));
+    if(pointer.original[18].shown) {
+        const auto &middle=scene.sprites.front().fixed16;
+        check(pointer.original[18].bounds16==std::array{middle.x-1728*16+7*16,middle.y-1824*16,
+            middle.x-1728*16+89*16,middle.y-1824*16+middle.height});
+    }
+    return pointer.original[18];
 }
+
 }
 int main() try {
     const auto b=binding();
+    page::write(0x56e288,0x3f800000u);page::write(0x56e28c,0x3f800000u);
+    page::write<std::uint8_t>(b.fade,128);page::write(0xa7a778,0x80808080u);
     for(int residue=0;residue<4;++residue) {
-        auto c=prepare(b);
         const std::array raw{200*16+residue,100*16+3,300*16+residue,110*16+3};
-        observe(c,b,draw(raw));
-        const auto original=page::root_draw.snapshot.original[18];
-        check(original.shown && original.tex0==0x12345678);
+        const auto original=prepare(b,residue);
+        check(original.shown);
         check(original.bounds16==std::array{raw[0]+7*16,raw[1],raw[0]+89*16,raw[3]});
-        check(original.bounds64==std::array<int,4>{});
         for(const bool wide:{false,true}) {
             const auto displayed=page::root_display_target(original,wide);
             const auto &r=original.bounds16;
-            check(displayed.bounds16==r && displayed.source==original.source && displayed.tex0==original.tex0);
+            check(displayed.bounds16==r);
             check(displayed.bounds64==std::array{wide?3*r[0]+5120:4*r[0],4*r[1],wide?3*r[2]+5120:4*r[2],4*r[3]});
             // Re-publication always starts from source bounds; it cannot apply
             // the native affine a second time to a previous displayed image.
@@ -97,21 +74,17 @@ int main() try {
             check(!coords::normalized_hit(n[2],n[1],displayed.bounds64,64));
             check(!coords::normalized_hit(n[0],n[3],displayed.bounds64,64));
         }
-        check(page::root_draw.snapshot.original[18]==original);
+        check(prepare(b,residue)==original);
     }
-    // Original source-width admission happens before the display width shrinks
-    // to 75 pixels. Animated draws, hidden alpha and stale source stay closed.
+    // Scale/fade and clipping are checked against the same authored rectangle
+    // used to paint the panel. Neither aspect projection nor a stale guest
+    // descriptor can create a second range owner.
     for(unsigned fault=0;fault<5;++fault) {
-        auto c=prepare(b);
-        auto value=draw({3201,1603,4801,1763},fault==1?127:128);
-        if(fault==0)value=draw({3201,1603,4785,1763});
-        if(fault==2)ps2::g_ram[sprite+179]^=1;
-        if(fault==3)value.texture={};
-        if(fault==4)page::root_draw.snapshot.frame=10;
-
-        observe(c,b,value);
-        check(!page::root_draw.snapshot.original[18].shown);
-        check(!page::root_display_target(page::root_draw.snapshot.original[18],true).shown);
+        page::write(0x56e288,fault==0?0x3f7f0000u:0x3f800000u);
+        page::write(0x56e28c,fault==2?0x3f000000u:0x3f800000u);
+        page::write<std::uint8_t>(b.fade,fault==1?127:128);
+        const auto target=prepare(b,fault==3?-400*16:0,fault==4?400*16:3);
+        check(!target.shown && !page::root_display_target(target,true).shown);
     }
-    std::cout << "PASS source meter admission and exact native fixed64 pointer geometry; " << checks << " checks; NO GAME\n";
+    std::cout << "PASS native page meter admission and exact fixed64 pointer geometry; " << checks << " checks; NO GAME\n";
 } catch(const std::exception &e) { std::cerr<<e.what()<<'\n'; return 1; }

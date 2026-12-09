@@ -1,4 +1,5 @@
 #include "../../native/at1_text_renderer.hpp"
+#include "../fixtures/system_value_font_boundary.hpp"
 // Actual native PC-page producer, with controlled admitted RAM/font/sink.
 // No generated AOT, GDI, game or GPU is exercised by this component fixture.
 #define STB_TRUETYPE_IMPLEMENTATION
