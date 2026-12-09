@@ -1206,23 +1206,18 @@ def prepare(args, archive=None):
         fail('complete native producer/source inventory mismatch')
     provenance: dict = {'build_profile': 'at1-native-pc-v1', 'runtime_source': runtime, 'producer_receipts': {},
                   'canonical_native_sources': canonical_sources}
-    if not args.player and ('native/' + COMPONENT_NATIVE_FILES[0] in canonical_sources
-                            or (args.project / COMPONENT_BUILDER).is_file()):
+    if not args.player:
         provenance['component_data_tools'] = {name: binding(contained(args.project, name)) for name in COMPONENT_TOOLS}
-    if not args.player and (args.project/'tools/instrument_ui_text_units.py').exists():
         builder = build_helper()
         provenance['ui_source_profile'] = {
             'profile': builder.ui_source_profile(args.project),
             'sources': {name: binding(contained(args.project,name)) for name in
                         (builder.UI_PROFILE_SOURCE,builder.UI_PROFILE_VALIDATOR)}}
-    if any('native/'+n in canonical_sources for n in SLICE_NATIVE_FILES):
-        provenance['resource_manifest'] = build_helper().resource_manifest_binding(args.project)
-        selected = ('config/native-resource-package.json',) if (args.project/'config/native-resource-package.json').exists() else ()
-        tool_paths = slice_tool_inventory(build_helper().resource_profile(), provenance['resource_manifest']['package'], selected)
-        provenance['native_slice_tools'] = {n: binding(contained(args.project, n)) for n in sorted(tool_paths)}
-    if any('native/' + n in canonical_sources for n in TEXTURE_LABEL_NATIVE_FILES
-           if n not in build_helper().HOST_SUPPORT_HEADERS):
-        provenance['texture_label_source_files'] = build_helper().texture_label_source_files(args.project)
+    provenance['resource_manifest'] = build_helper().resource_manifest_binding(args.project)
+    selected = ('config/native-resource-package.json',) if (args.project/'config/native-resource-package.json').exists() else ()
+    tool_paths = slice_tool_inventory(build_helper().resource_profile(), provenance['resource_manifest']['package'], selected)
+    provenance['native_slice_tools'] = {n: binding(contained(args.project, n)) for n in sorted(tool_paths)}
+    provenance['texture_label_source_files'] = build_helper().texture_label_source_files(args.project)
     if args.player:
         provenance['entrypoint'] = EMBEDDED_PLAYER_ENTRY
         provenance['native_pipeline'] = native_pipeline(args, native, payload)
@@ -1239,120 +1234,87 @@ def prepare(args, archive=None):
         provenance['runtime_binding'] = binding(args.runtime_binding)
     font_assets = validate_fonts(args.project, payload)
     font_tools = build_helper().font_profile_tools()
-    font_reader_sha = canonical_sources.get(font_tools.READER)
-    if font_reader_sha:
-        provenance['font_assets'] = font_assets
-        if not args.player:
-            payload.file(args.project, font_tools.TOOL)
+    font_reader_sha = canonical_sources[font_tools.READER]
+    provenance['font_assets'] = font_assets
+    if not args.player:
+        payload.file(args.project, font_tools.TOOL)
     validate_defaults(args.project)
     provenance['canonical_launcher_defaults'] = binding(contained(args.project, 'config/launcher-defaults.ini'))
     for name in READER_FILES:
         if name == 'config/launcher-defaults.ini' and args.player and textures is not None:
             payload.add(name, player_defaults(args.project, textures))
-            provenance['personalized_ini_keys'] = ['textures'] if textures is not None else []
+            provenance['personalized_ini_keys'] = ['textures']
         else:
             payload.file(args.project, name)
-    if PC_SETTINGS_TEXT_HEADER in canonical_sources:
-        for name in PC_SETTINGS_TEXT_SAMPLE, PC_SETTINGS_TEXT_GUIDE, 'localization/README.md':
-            payload.file(args.project, name)
+    for name in PC_SETTINGS_TEXT_SAMPLE, PC_SETTINGS_TEXT_GUIDE, 'localization/README.md':
+        payload.file(args.project, name)
     add_notices(payload, args)
     if args.player:
         if native.get('platform') != 'windows-x64' or native.get('runtime_revision') != runtime['revision'] or native.get('runtime_source') != runtime:
             fail('runtime receipt/source mismatch')
         elf_hash = native.get('elf_sha256', '')
-        if not isinstance(elf_hash, str) or not SHA.fullmatch(elf_hash):
-            fail('invalid runtime ELF identity')
-        if args.player and elf_hash != RESOURCE_ELF_SHA:
+        if elf_hash != RESOURCE_ELF_SHA:
             fail('embedded Windows startup requires the exact retail ELF')
-        if font_reader_sha:
-            if native.get('font_assets') != font_assets:
-                fail('font profile producer/canonical asset binding mismatch')
-        add_runtime_payload(payload, args.runtime_build, native, RUNTIME_FILES,
-                            font_assets if font_reader_sha else ())
+        if native.get('font_assets') != font_assets:
+            fail('font profile producer/canonical asset binding mismatch')
+        add_runtime_payload(payload, args.runtime_build, native, RUNTIME_FILES, font_assets)
         if cursor_files and native.get('cursor_assets') != provenance['cursor_assets']:
             fail('cursor producer/canonical asset binding mismatch')
         # The driver digest records how the binary was built. Editing the build
         # helper later does not change the already-bound source or payload.
-        if 'ui_text_hooks' in native:
-            ui_profile = build_helper().validate_ui_profile_receipt(Path(native.get('generated', '')), native, args.project)
-            if ui_profile != native.get('ui_source_profile'):
-                fail('UI source profile producer binding mismatch')
-            provenance['ui_source_profile'] = ui_profile
-            record = load_json(Path(native['generated']) / 'at1-ui-instrumentation.json')
-            system = system_hook_sources(native['ui_text_hooks'], record, canonical_sources, bound)
-            if not system:
-                fail('native PC profile requires System UI producer ownership')
-            if system:
-                if any(native.get('canonical_native_sources', {}).get('native/' + n) != canonical_sources['native/' + n]
-                       for n in SYSTEM_NATIVE_FILES):
-                    fail('System UI canonical producer source mismatch')
-                provenance['system_menu_hooks'] = {'staged_module_sources': system}
+        ui_profile = build_helper().validate_ui_profile_receipt(Path(native['generated']), native, args.project)
+        if ui_profile != native.get('ui_source_profile'):
+            fail('UI source profile producer binding mismatch')
+        provenance['ui_source_profile'] = ui_profile
+        record = load_json(Path(native['generated']) / 'at1-ui-instrumentation.json')
+        system = system_hook_sources(native['ui_text_hooks'], record, canonical_sources, bound)
+        if not system:
+            fail('native PC profile requires System UI producer ownership')
+        provenance['system_menu_hooks'] = {'staged_module_sources': system}
         labels = build_helper().validate_texture_label_receipt(
             Path(native.get('generated', '')), args.runtime_source, native, args.project)
         if labels:
             provenance['texture_label_hooks'] = labels
-            if CAPTION_RASTERIZER_HEADER in canonical_sources:
-                header = contained(args.project, CAPTION_RASTERIZER_HEADER).read_bytes()
-                source_sha = canonical_sources[CAPTION_RASTERIZER_HEADER]
-                if hashlib.sha256(header).hexdigest() != source_sha:
-                    fail('stb_truetype license source binding mismatch')
-                payload.add(CAPTION_RASTERIZER_NOTICE, caption_rasterizer_notice(header))
-                provenance['caption_rasterizer_notice'] = {
-                    'source_sha256': source_sha, 'file': payload.inventory[CAPTION_RASTERIZER_NOTICE]}
-        if any('native/'+n in canonical_sources for n in SLICE_NATIVE_FILES):
-            spec = importlib.util.spec_from_file_location('_at1_export_builder', Path(__file__).with_name('build_windows.py'))
-            builder = importlib.util.module_from_spec(spec)
-            spec.loader.exec_module(builder)
-            slices = builder.validate_slice_receipts(Path(native.get('generated', '')), args.runtime_source, native, args.project)
-            if not slices or slices!=native.get('native_slices'):
-                fail('native slices producer/generated binding mismatch')
-            if native.get('resource_manifest') != provenance['resource_manifest']:
-                fail('native resource manifest producer binding mismatch')
-            if any(native.get('canonical_native_sources', {}).get('native/'+n)!=canonical_sources['native/'+n]
-                   for n in SLICE_NATIVE_FILES if 'native/'+n in canonical_sources):
-                fail('native slices canonical producer mismatch')
-            provenance['native_slices'] = slices
-        if HD_SAMPLING_SOURCE in canonical_sources:
-            expected_hd = {'environment': 'PS2_NATIVE_TEXTURES', 'backend': 'native-vulkan',
-                           'source_files': {name: canonical_sources[name]
-                                            for name in HD_NATIVE_SOURCES}}
-            if native.get('native_hd') != expected_hd:
-                fail('native HD producer receipt/source mismatch')
-            provenance['native_hd'] = expected_hd
-        if 'name_text_hooks' in native:
-            provenance['name_text_hooks'] = validate_name_hooks(args, native, bound, canonical_sources)
-        if 'battle_pointer_hooks' in native:
-            hooks = native['battle_pointer_hooks']
-            if not isinstance(hooks, dict) or not {'pointer_hooks', 'dialogue_pointer_hooks'} <= native.keys():
-                fail('battle pointer requires unified desktop producer')
-            expected = {runtime_native_path(n): canonical_sources.get('native/' + n) for n in BATTLE_NATIVE_FILES}
-            if None in expected.values() or hooks.get('staged_module_sources') != expected:
-                fail('battle pointer canonical/runtime producer mismatch')
-            setters = hooks.get('setter_sources', {})
-            if set(setters) != {'runtime/src/kernel.cpp', 'runtime/include/ps2/battle_pointer_setter.hpp'}:
-                fail('battle pointer setter source inventory mismatch')
-            for name, source in setters.items():
-                check_binding(contained(args.runtime_source, name), source, 'battle pointer setter')
-            provenance['battle_pointer_hooks'] = {'staged_module_sources': expected, 'setter_sources': setters}
-        for mode in ('text', 'ui_text', 'widescreen', 'fastboot', 'dialogue_pointer', 'pointer', 'recipe_pointer', 'menu_keyboard', 'battle_pointer'):
-            if mode + '_hooks' in native:
-                validate_project_binding(args.project, native[mode + '_hooks']['script'], 'tools/instrument_' + mode + '_units.py')
+            header = contained(args.project, CAPTION_RASTERIZER_HEADER).read_bytes()
+            source_sha = canonical_sources[CAPTION_RASTERIZER_HEADER]
+            if hashlib.sha256(header).hexdigest() != source_sha:
+                fail('stb_truetype license source binding mismatch')
+            payload.add(CAPTION_RASTERIZER_NOTICE, caption_rasterizer_notice(header))
+            provenance['caption_rasterizer_notice'] = {
+                'source_sha256': source_sha, 'file': payload.inventory[CAPTION_RASTERIZER_NOTICE]}
+        slices = build_helper().validate_slice_receipts(Path(native['generated']), args.runtime_source, native, args.project)
+        if not slices or slices != native.get('native_slices'):
+            fail('native slices producer/generated binding mismatch')
+        if native.get('resource_manifest') != provenance['resource_manifest']:
+            fail('native resource manifest producer binding mismatch')
+        provenance['native_slices'] = slices
+        expected_hd = {'environment': 'PS2_NATIVE_TEXTURES', 'backend': 'native-vulkan',
+                       'source_files': {name: canonical_sources[name] for name in HD_NATIVE_SOURCES}}
+        if native.get('native_hd') != expected_hd:
+            fail('native HD producer receipt/source mismatch')
+        provenance['native_hd'] = expected_hd
+        provenance['name_text_hooks'] = validate_name_hooks(args, native, bound, canonical_sources)
+        hooks = native['battle_pointer_hooks']
+        expected = {runtime_native_path(n): canonical_sources['native/' + n] for n in BATTLE_NATIVE_FILES}
+        if hooks.get('staged_module_sources') != expected:
+            fail('battle pointer canonical/runtime producer mismatch')
+        setters = hooks.get('setter_sources', {})
+        if set(setters) != {'runtime/src/kernel.cpp', 'runtime/include/ps2/battle_pointer_setter.hpp'}:
+            fail('battle pointer setter source inventory mismatch')
+        for name, source in setters.items():
+            check_binding(contained(args.runtime_source, name), source, 'battle pointer setter')
+        provenance['battle_pointer_hooks'] = {'staged_module_sources': expected, 'setter_sources': setters}
         sources = native.get('entrypoint_source_files')
-        required_sources = EMBEDDED_ENTRY_SOURCES
-        if not isinstance(sources, dict) or not required_sources <= set(sources):
+        if not isinstance(sources, dict) or not EMBEDDED_ENTRY_SOURCES <= set(sources):
             fail('public startup source inventory incomplete')
-        if font_reader_sha and (sources.get(font_tools.READER) != font_reader_sha or font_tools.TOOL not in sources):
+        if sources.get(font_tools.READER) != font_reader_sha or font_tools.TOOL not in sources:
             fail('font profile launcher producer/source inventory mismatch')
-        settings_sha = canonical_sources.get('native/at1_player_settings.hpp')
-        if settings_sha is not None and (sources.get('native/at1_player_settings.hpp') != settings_sha
-                or native.get('canonical_native_sources', {}).get('native/at1_player_settings.hpp') != settings_sha):
+        if sources.get('native/at1_player_settings.hpp') != canonical_sources['native/at1_player_settings.hpp']:
             fail('in-game settings producer/source inventory mismatch')
         for name, expected in sources.items():
             if digest(contained(args.project, name)) != expected:
                 fail('launcher source binding drift: ' + name)
-        producers = [('runtime', native_receipt)]
-        for label, path in producers:
-            provenance['producer_receipts'][label] = binding(path)
+        provenance['producer_receipts']['runtime'] = binding(native_receipt)
         provenance['accepted_elf_sha256'] = native['elf_sha256']
         add_texture_localization(payload,provenance,args,native,canonical_sources)
         if native_resources is not None:
@@ -1366,18 +1328,6 @@ def prepare(args, archive=None):
                 'blob': blob_binding, 'producer': binding(contained(args.project, resource_producer_tool(selected)))}
             payload.add('game-data/fonts.at1res', blob, verified_binding=blob_binding)
             provenance['native_resources'] = resource
-        component_runtime = 'native/' + COMPONENT_NATIVE_FILES[0] in canonical_sources
-        entry_game_data = native.get('entrypoint_game_data')
-        if not component_launcher_record(entry_game_data):
-            fail('component game-data startup producer support missing')
-        if component_runtime:
-            expected_data = {'native/' + n: canonical_sources['native/' + n] for n in COMPONENT_NATIVE_FILES}
-            for name in ('native/' + n for n in SPLIT_NATIVE_FILES):
-                if name in canonical_sources:
-                    expected_data[name] = canonical_sources[name]
-            missing = [n for n, value in expected_data.items() if native.get('canonical_native_sources', {}).get(n) != value]
-            if missing:
-                fail('native game-data producer/source support missing: ' + ', '.join(missing))
         if component_data:
             add_component_data(payload, provenance, game_data, args.project, native['elf_sha256'])
         if loose is not None:
