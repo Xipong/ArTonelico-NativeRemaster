@@ -4,8 +4,6 @@ namespace ps2::renderer::gpu::detail {
 
 owned_image::Registry g_native_images;
 
-::at1::display_resources::BandImage g_band_image;
-
 void materialize_band_image();
 
 bool is_band_image(const scene_source::ImageSource &key) {

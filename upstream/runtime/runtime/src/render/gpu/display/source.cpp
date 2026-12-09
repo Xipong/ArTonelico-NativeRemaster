@@ -24,8 +24,6 @@ std::vector<std::uint32_t> g_arena;
 
 std::uint32_t g_setup_serials = 0;
 
-struct Batch g_batch;
-
 struct SetupCache {
     std::uint32_t generation = ~0u, serial = 0;
     std::uint64_t color_resource{},depth_resource{};

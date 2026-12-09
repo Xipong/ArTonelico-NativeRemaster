@@ -1,4 +1,5 @@
 #include "presentation.hpp"
+#include "source.hpp"
 
 // Device-owned resources retain their original construction and destruction
 // order. init/shutdown in device.cpp performs their explicit lifetime handoff.
@@ -9,11 +10,11 @@ struct PendingEncounterBase g_pending_encounter_base;
 
 struct RetainedPicture g_picture;
 
-DisplayReceipt display_receipt;
-
 std::unique_ptr<SurfaceWorker> surface_worker;
 
 std::unique_ptr< ::at1::vulkan::UploadStream> visual_uploads;
+
+DisplayReceipt display_receipt;
 
 std::atomic<bool> g_device_lost{false};
 
@@ -67,9 +68,13 @@ At1VkDescriptorSetLayout g_layout = nullptr;
 
 At1VkDescriptorSet g_group = nullptr;
 
+::at1::display_resources::BandImage g_band_image;
+
 std::array<SurfaceReadback, 2> g_surface_readbacks;
 
 CaptureReadback g_capture_readback;
+
+Batch g_batch;
 
 At1VkBuffer g_cache = nullptr;
 
