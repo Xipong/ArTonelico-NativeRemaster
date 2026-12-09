@@ -1,4 +1,6 @@
+#include <algorithm>
 #include <fstream>
+#include <string_view>
 #include <random>
 #include <ctime>
 #include <semaphore>
@@ -2889,7 +2891,111 @@ void scene_fork_recycled_color_fixture() {
 #ifndef AT1_NATIVE_PC_ONLY
 #include "../textures/resident_texture_alias_vulkan.cpp"
 #include "../geometry/world_uv_endpoint_vulkan.inc"
+
+static void recycled_color_scratch() {
+    ps2::renderer::gpu::hw::recycled_color_scratch_fixture(2400, 1350, true);
+    ps2::renderer::gpu::hw::recycled_color_scratch_fixture(3200, 1800, false);
+}
 #endif
+
+namespace {
+using namespace ps2::renderer::gpu;
+namespace pc = hw::pc_material_test;
+struct PixelFixture { std::string_view name; void (*run)(); };
+constexpr PixelFixture pixel_fixtures[]{
+    {"native-pc-atlas-coverage", [] {
+        pc::atlas_framebuffer_only_coverage();
+        pc::clipped_direct_field_coverage();
+    }},
+    {"native-map-interlock", [] { pc::map_ordered_feedback(false); }},
+    {"native-map-feedback-bench", [] { pc::map_ordered_feedback(true); }},
+    {"native-hip-snapshot-bounds", pc::hip_snapshot_bounds},
+    {"native-qmap-raster-depth", pc::qmap_raster_depth},
+    {"native-pc-point-masks", pc::point_mask_pixels},
+    {"native-screen-damage", [] {
+        for (auto fixture : {pc::DamageFixture::Canvas, pc::DamageFixture::Screen, pc::DamageFixture::DistantScreen})
+            pc::canvas_damage_pixels(fixture);
+    }},
+    {"native-pc-materials", [] {
+        pc::pixels();
+        pc::overbright();
+        pc::texture_motion();
+        pc::atlas_framebuffer_only_coverage();
+        pc::clipped_direct_field_coverage();
+        pc::qmap_raster_depth();
+    }},
+    {"hip-fade-bench", [] { pc::hip_fade_bench(false, false, false); }},
+    {"hip-held-bench", [] { pc::hip_fade_bench(true, false, false); }},
+    {"hip-visual-held-bench", [] { pc::hip_fade_bench(true, true, false); }},
+    {"hip-visual-faded-prefix", [] { pc::hip_fade_bench(true, true, true); }},
+    {"field-bounds-bench", pc::field_bounds_bench},
+    {"field-coverage-bench", [] { pc::field_coverage_bench(false, false); }},
+    {"field-coverage-moving", [] { pc::field_coverage_bench(true, false); }},
+    {"field-coverage-masks", [] { pc::field_coverage_bench(false, true); }},
+    {"native-pc-field-local-feedback", pc::field_local_feedback_pixels},
+    {"native-pc-rectangle-feedback", pc::rectangle_feedback_pixels},
+#ifndef AT1_NATIVE_PC_ONLY
+    {"native-pc-batching", hw::pc_batching_test::pixels},
+    {"native-pc-indirect", pc::indirect_pixels},
+    {"native-pc-sections", pc::indirect_sections_pixels},
+    {"native-pc-depth-domain", [] {
+        pc::depth_domain();
+        pc::authored_uv_during_camera_motion();
+        pc::flat_screen_depth_before_world();
+        pc::narrow_depth_pixels();
+        pc::filtered_coverage_pixels();
+    }},
+    {"native-pc-transitions", hw::pc_transition_test::coverage_motion},
+    {"native-pc-translation", hw::pc_translation_test::instance_motion},
+    {"projected-dialogue-ink", hw::projected_dialogue_ink},
+    {"resident-materials", resident_material_pixels},
+    {"battle-party-layout", hw::battle_party_pixels},
+    {"qhd-portrait-dialogue", hw::qhd_portrait_dialogue_pixels},
+    {"retained-pointer-geometry", hw::retained_pointer_geometry_pixels},
+    {"scene-fork-recycled-color", hw::scene_fork_recycled_color_fixture},
+    {"scene-fork-liveness", hw::scene_fork_liveness_fixture},
+    {"retained-feedback-qhd-ties", [] { hw::repeated_feedback_qhd(false, true); }},
+    {"retained-feedback-qhd", [] { hw::retained_feedback_prefix_pixels(false, 2560, 1440); }},
+    {"retained-feedback-qhd-resident", [] { hw::repeated_feedback_qhd(true); }},
+    {"retained-feedback-qhd-render", [] { hw::repeated_feedback_qhd(false); }},
+    {"retained-feedback-prefix", [] {
+        hw::retained_feedback_prefix_pixels();
+        hw::retained_feedback_prefix_pixels(true);
+        retained_screen_overwrite_pixels();
+    }},
+    {"visual-scene-reuse", [] { hw::persistent_world_source_fixture(false, 0x30u, true); }},
+    {"world-persistent-source", [] { hw::persistent_world_source_fixture(); }},
+    {"world-native-images", [] {
+        for (unsigned format : {0x30u, 0x32u, 0x3au}) hw::persistent_world_source_fixture(true, format);
+    }},
+    {"native-surface-feedback", [] { hw::native_surface_feedback_pixels(false); }},
+    {"screen-feedback-bench", [] { hw::native_surface_feedback_pixels(true); }},
+    {"native-display-surfaces", hw::native_display_resource_pixels},
+    {"world-source-images", hw::native_source_image_pixels},
+    {"scheduled-picture", scheduled_picture_pixels},
+    {"world-uv-endpoints", [] {
+        world_uv_endpoint_parity(g_device);
+        std::fputs("[uv-endpoints] fixture resources released, shutting down\n", stderr);
+    }},
+    {"native-source-sprites", [] {
+        staged_source_during_visual_submit();
+        hw::native_source_sprite_pixels();
+        pc::opaque_screen_depth();
+        pc::screen_level_zero_pixels();
+        pc::retained_canvas_backdrop_pixels();
+    }},
+    {"native-surface-capture", hw::native_surface_capture_pixels},
+    {"native-surface-capture-2x", hw::native_surface_capture_pixels},
+    {"native-depth-owner", hw::native_depth_owner_fixture},
+    {"authored-depth", hw::pc_geometry_test::authored_depth},
+    {"world-floor-clip", hw::pc_geometry_test::floor_clips},
+    {"recycled-motion-history", hw::seed_pool_fixture},
+    {"partial-replay-snapshots", hw::partial_replay_snapshot_pixels},
+    {"split-z16s-seed", hw::split_z16s_seed_fixture},
+    {"recycled-color-scratch", recycled_color_scratch},
+#endif
+};
+} // namespace
 
 int main(int argc,char **argv) try {
     // Match the production host's explicit GPU lifetime, including early
@@ -2899,300 +3005,98 @@ int main(int argc,char **argv) try {
         ~RendererLifetime() { ps2::renderer::gpu::shutdown(); }
     } renderer_lifetime;
     using namespace ps2::renderer::gpu;
+    namespace pc = hw::pc_material_test;
+    const std::string_view mode = argc > 1 ? argv[1] : "";
 #if defined(CLOCK_THREAD_CPUTIME_ID) && !defined(AT1_NATIVE_PC_ONLY)
-    if(argc==5 && std::string_view(argv[1])=="visual-roster-bench") {
+    if(argc==5 && mode=="visual-roster-bench") {
         hw::visual_roster_bench(std::stoul(argv[2]),std::stoul(argv[3]),std::stoul(argv[4]));
         return 0;
     }
 #endif
     if (argc==2) {
-        const std::string_view fixture=argv[1];
-        if(fixture=="native-pc-limited-storage")limited_world_caps=LimitedWorldCaps::storage_buffers;
-        if(fixture=="native-pc-no-dynamic-storage")limited_world_caps=LimitedWorldCaps::dynamic_storage;
-        if(fixture=="native-pc-no-indirect")limited_world_caps=LimitedWorldCaps::indirect_feature;
-        if(fixture=="native-pc-indirect-minimum")limited_world_caps=LimitedWorldCaps::indirect_minimum;
-        reference_unlit_triangles=fixture=="native-unlit-triangles-reference";
-        check_unlit_triangles=reference_unlit_triangles || fixture=="native-unlit-triangles";
+        if(mode=="native-pc-limited-storage")limited_world_caps=LimitedWorldCaps::storage_buffers;
+        if(mode=="native-pc-no-dynamic-storage")limited_world_caps=LimitedWorldCaps::dynamic_storage;
+        if(mode=="native-pc-no-indirect")limited_world_caps=LimitedWorldCaps::indirect_feature;
+        if(mode=="native-pc-indirect-minimum")limited_world_caps=LimitedWorldCaps::indirect_minimum;
+        reference_unlit_triangles=mode=="native-unlit-triangles-reference";
+        check_unlit_triangles=reference_unlit_triangles || mode=="native-unlit-triangles";
         namespace pso=hw::world_pso_test;
-        if(fixture=="native-program-closure")return pso::exercise(false);
-        if(fixture=="native-program-immutable-color")return pso::exercise(true);
-        if(fixture=="native-program-init-failure")return pso::required_failure();
+        if(mode=="native-program-closure")return pso::exercise(false);
+        if(mode=="native-program-immutable-color")return pso::exercise(true);
+        if(mode=="native-program-init-failure")return pso::required_failure();
     }
     need(init(nullptr) && g_pc_scene,"headless renderer initialization");
     if (check_unlit_triangles) {
-        hw::pc_material_test::unlit_triangle_planes();
+        pc::unlit_triangle_planes();
         return 0;
     }
     if(limited_world_caps!=LimitedWorldCaps::none) {
         need(__real_at1VkDeviceHasFeature(g_device,At1VkFeatureName_IndirectFirstInstance),
              "limited-device fixture requires an indirect-capable backing device");
-        hw::pc_material_test::limited_device_pixels();
+        pc::limited_device_pixels();
         return 0;
     }
-    if (argc == 2 && std::string_view(argv[1]) == "native-pc-atlas-coverage") {
-        hw::pc_material_test::atlas_framebuffer_only_coverage();
-        hw::pc_material_test::clipped_direct_field_coverage();
+    if (argc==4 && (mode=="battle-effects-work" ||
+                    mode=="battle-effects-work-control")) {
+        pc::battle_effects_bench(argv[2],argv[3],0,0,true,
+            mode=="battle-effects-work-control");
         return 0;
     }
-    if (argc == 2 && (std::string_view(argv[1]) == "native-map-interlock" ||
-                      std::string_view(argv[1]) == "native-map-feedback-bench")) {
-        hw::pc_material_test::map_ordered_feedback(std::string_view(argv[1]) == "native-map-feedback-bench");
-        return 0;
-    }
-    if (argc == 2 && std::string_view(argv[1]) == "native-hip-snapshot-bounds") {
-        hw::pc_material_test::hip_snapshot_bounds();
-        return 0;
-    }
-    if (argc == 2 && std::string_view(argv[1]) == "native-qmap-raster-depth") {
-        hw::pc_material_test::qmap_raster_depth();
-        return 0;
-    }
-    if (argc==2 && std::string_view(argv[1])=="native-pc-point-masks") {
-        hw::pc_material_test::point_mask_pixels();
-        return 0;
-    }
-    if (argc==2 && std::string_view(argv[1])=="native-screen-damage") {
-        namespace pc=hw::pc_material_test;
-        for (auto fixture:{pc::DamageFixture::Canvas,pc::DamageFixture::Screen,pc::DamageFixture::DistantScreen})
-            pc::canvas_damage_pixels(fixture);
-        return 0;
-    }
-    if (argc == 2 && std::string_view(argv[1]) == "native-pc-materials") {
-        hw::pc_material_test::pixels();
-        hw::pc_material_test::overbright();
-        hw::pc_material_test::texture_motion();
-        hw::pc_material_test::atlas_framebuffer_only_coverage();
-        hw::pc_material_test::clipped_direct_field_coverage();
-        hw::pc_material_test::qmap_raster_depth();
-        return 0;
-    }
-    if (argc==2 && (std::string_view(argv[1])=="hip-fade-bench" ||
-                    std::string_view(argv[1])=="hip-held-bench" || std::string_view(argv[1])=="hip-visual-held-bench" ||
-                    std::string_view(argv[1])=="hip-visual-faded-prefix")) {
-        const auto name=std::string_view(argv[1]);
-        const bool faded=name=="hip-visual-faded-prefix";
-        hw::pc_material_test::hip_fade_bench(name!="hip-fade-bench",faded || name=="hip-visual-held-bench",faded);
-        return 0;
-    }
-    if (argc==2 && std::string_view(argv[1])=="field-bounds-bench") {
-        hw::pc_material_test::field_bounds_bench();
-        return 0;
-    }
-    if (argc==2 && (std::string_view(argv[1])=="field-coverage-bench" ||
-                    std::string_view(argv[1])=="field-coverage-moving" ||
-                    std::string_view(argv[1])=="field-coverage-masks")) {
-        hw::pc_material_test::field_coverage_bench(std::string_view(argv[1])=="field-coverage-moving",
-            std::string_view(argv[1])=="field-coverage-masks");
-        return 0;
-    }
-    if (argc==2 && std::string_view(argv[1])=="native-pc-field-local-feedback") {
-        hw::pc_material_test::field_local_feedback_pixels();
-        return 0;
-    }
-    if (argc==2 && std::string_view(argv[1])=="native-pc-rectangle-feedback") {
-        hw::pc_material_test::rectangle_feedback_pixels();
-        return 0;
-    }
-    if (argc==4 && (std::string_view(argv[1])=="battle-effects-work" ||
-                    std::string_view(argv[1])=="battle-effects-work-control")) {
-        hw::pc_material_test::battle_effects_bench(argv[2],argv[3],0,0,true,
-            std::string_view(argv[1])=="battle-effects-work-control");
-        return 0;
-    }
-    if ((argc==4 || argc==6) && std::string_view(argv[1])=="battle-effects-bench") {
+    if ((argc==4 || argc==6) && mode=="battle-effects-bench") {
         const auto warmup=argc==6 ? std::stoul(argv[4]) : 0ul;
         const auto samples=argc==6 ? std::stoul(argv[5]) : 0ul;
         need(argc==4 || (warmup && warmup<=20 && samples && samples<=100),"bounded battle benchmark sample counts");
-        hw::pc_material_test::battle_effects_bench(argv[2],argv[3],warmup,samples);
+        pc::battle_effects_bench(argv[2],argv[3],warmup,samples);
         return 0;
     }
-    if (argc==3 && std::string_view(argv[1])=="native-pc-world-pixels") {
+    if (argc==3 && mode=="native-pc-world-pixels") {
         const auto instances=unsigned(std::stoul(argv[2]));
         need(instances && instances<=2200,"bounded World mesh count");
-        hw::pc_material_test::benchmark(0,0,instances,true);
+        pc::benchmark(0,0,instances,true);
         return 0;
     }
-    if (argc >= 2 && argc <= 5 && std::string_view(argv[1]) == "native-pc-world-bench") {
+    if (argc >= 2 && argc <= 5 && mode == "native-pc-world-bench") {
         const auto warmup=argc>2 ? unsigned(std::stoul(argv[2])) : 1u;
         const auto samples=argc>3 ? unsigned(std::stoul(argv[3])) : 3u;
         need(warmup && warmup<=20 && samples && samples<=100,"bounded World benchmark sample counts");
         const auto instances=argc>4 ? unsigned(std::stoul(argv[4])) : 32u;
         need(instances && instances<=2200,"bounded World mesh count");
-        hw::pc_material_test::benchmark(warmup,samples,instances);
+        pc::benchmark(warmup,samples,instances);
         return 0;
     }
 #ifndef AT1_NATIVE_PC_ONLY
-    if (argc == 2 && std::string_view(argv[1]) == "native-pc-batching") {
-        hw::pc_batching_test::pixels();
+    if (argc == 3 && mode == "native-draw-sample") {
+        pc::draw_sample_telemetry(std::stoul(argv[2]));
         return 0;
     }
-    if (argc == 3 && std::string_view(argv[1]) == "native-draw-sample") {
-        hw::pc_material_test::draw_sample_telemetry(std::stoul(argv[2]));
+    if (argc == 3 && (mode == "native-draw-frame" || mode == "native-draw-physical")) {
+        pc::draw_frame_telemetry(std::stoul(argv[2]),mode == "native-draw-physical");
         return 0;
     }
-    if (argc == 3 && (std::string_view(argv[1]) == "native-draw-frame" || std::string_view(argv[1]) == "native-draw-physical")) {
-        hw::pc_material_test::draw_frame_telemetry(std::stoul(argv[2]),std::string_view(argv[1]) == "native-draw-physical");
-        return 0;
+    if (argc == 2) {
+        if (mode == "native-cold-states") return cold_states();
+        if (mode == "authored-batch") return authored_batch();
+        if (mode == "authored-capacity") return authored_capacity();
     }
-    if (argc == 2 && std::string_view(argv[1]) == "native-pc-indirect") {
-        hw::pc_material_test::indirect_pixels();
-        return 0;
+#endif
+    if (argc == 2) {
+        const auto fixture = std::ranges::find(pixel_fixtures, mode, &PixelFixture::name);
+        if (fixture != std::end(pixel_fixtures)) {
+            fixture->run();
+            return 0;
+        }
     }
-    if (argc == 2 && std::string_view(argv[1]) == "native-pc-sections") {
-        hw::pc_material_test::indirect_sections_pixels();
-        return 0;
-    }
-    if (argc == 2 && std::string_view(argv[1]) == "native-pc-depth-domain") {
-        hw::pc_material_test::depth_domain();
-        hw::pc_material_test::authored_uv_during_camera_motion();
-        hw::pc_material_test::flat_screen_depth_before_world();
-        hw::pc_material_test::narrow_depth_pixels();
-        hw::pc_material_test::filtered_coverage_pixels();
-        return 0;
-    }
-    if (argc == 2 && std::string_view(argv[1]) == "native-pc-transitions") {
-        hw::pc_transition_test::coverage_motion();
-        return 0;
-    }
-    if (argc == 2 && std::string_view(argv[1]) == "native-pc-translation") {
-        hw::pc_translation_test::instance_motion();
-        return 0;
-    }
-    if (argc==2 && std::string_view(argv[1])=="projected-dialogue-ink") {
-        hw::projected_dialogue_ink();
-        return 0;
-    }
-    if (argc == 2 && std::string_view(argv[1]) == "resident-materials") {
-        resident_material_pixels();
-        return 0;
-    }
-    if(argc==2 && std::string_view(argv[1])=="native-cold-states") return cold_states();
-    if(argc==2 && std::string_view(argv[1])=="authored-batch") return authored_batch();
-    if(argc==2 && std::string_view(argv[1])=="authored-capacity") return authored_capacity();
-    if (argc == 2 && std::string_view(argv[1]) == "battle-party-layout") {
-        hw::battle_party_pixels();
-        return 0;
-    }
-    if (argc == 2 && std::string_view(argv[1]) == "qhd-portrait-dialogue") {
-        hw::qhd_portrait_dialogue_pixels();
-        return 0;
-    }
-    if (argc == 2 && std::string_view(argv[1]) == "retained-pointer-geometry") {
-        hw::retained_pointer_geometry_pixels();
-        return 0;
-    }
-    if(argc==2 && std::string_view(argv[1])=="scene-fork-recycled-color") {
-        hw::scene_fork_recycled_color_fixture();
-        return 0;
-    }
-    if(argc==2 && std::string_view(argv[1])=="scene-fork-liveness") {
-        hw::scene_fork_liveness_fixture();
-        return 0;
-    }
-    if(argc==2 && std::string_view(argv[1])=="retained-feedback-qhd-ties") {
-        hw::repeated_feedback_qhd(false,true);
-        return 0;
-    }
-    if(argc==2 && std::string_view(argv[1])=="retained-feedback-qhd") {
-        hw::retained_feedback_prefix_pixels(false,2560,1440);
-        return 0;
-    }
-    if(argc==2 && (std::string_view(argv[1])=="retained-feedback-qhd-resident" ||
-                   std::string_view(argv[1])=="retained-feedback-qhd-render")) {
-        hw::repeated_feedback_qhd(std::string_view(argv[1])=="retained-feedback-qhd-resident");
-        return 0;
-    }
-    if(argc==2 && std::string_view(argv[1])=="retained-feedback-prefix") {
-        hw::retained_feedback_prefix_pixels();
-        hw::retained_feedback_prefix_pixels(true);
-        retained_screen_overwrite_pixels();
-        return 0;
-    }
-    if(argc==2 && std::string_view(argv[1])=="visual-scene-reuse") {
-        hw::persistent_world_source_fixture(false,0x30u,true);
-        return 0;
-    }
-    if(argc==2 && std::string_view(argv[1])=="world-persistent-source") {
-        hw::persistent_world_source_fixture();
-        return 0;
-    }
-    if(argc==2 && std::string_view(argv[1])=="world-native-images") {
-        for(unsigned format:{0x30u,0x32u,0x3au})hw::persistent_world_source_fixture(true,format);
-        return 0;
-    }
-    if(argc==2 && (std::string_view(argv[1])=="native-surface-feedback" ||
-                   std::string_view(argv[1])=="screen-feedback-bench")) {
-        hw::native_surface_feedback_pixels(std::string_view(argv[1])=="screen-feedback-bench");
-        return 0;
-    }
-    if(argc==2 && std::string_view(argv[1])=="native-display-surfaces") {
-        hw::native_display_resource_pixels();
-        return 0;
-    }
-    if(argc==2 && std::string_view(argv[1])=="world-source-images") {
-        hw::native_source_image_pixels();
-        return 0;
-    }
-    if(argc==2 && std::string_view(argv[1])=="scheduled-picture") {
-        scheduled_picture_pixels();
-        return 0;
-    }
-    if(argc==2 && std::string_view(argv[1])=="world-uv-endpoints") {
-        world_uv_endpoint_parity(g_device);
-        std::fputs("[uv-endpoints] fixture resources released, shutting down\n",stderr);
-        return 0;
-    }
-    if(argc==2 && std::string_view(argv[1])=="native-source-sprites") {
-        staged_source_during_visual_submit();
-        hw::native_source_sprite_pixels();
-        hw::pc_material_test::opaque_screen_depth();
-        hw::pc_material_test::screen_level_zero_pixels();
-        hw::pc_material_test::retained_canvas_backdrop_pixels();
-        return 0;
-    }
-    if(argc==2 && (std::string_view(argv[1])=="native-surface-capture" ||
-                  std::string_view(argv[1])=="native-surface-capture-2x")) {
-        hw::native_surface_capture_pixels();
-        return 0;
-    }
-    if(argc==2 && std::string_view(argv[1])=="native-depth-owner") {
-        hw::native_depth_owner_fixture();
-        return 0;
-    }
-    if(argc==2 && std::string_view(argv[1])=="authored-depth") {
-        hw::pc_geometry_test::authored_depth();
-        return 0;
-    }
-    if(argc==2 && std::string_view(argv[1])=="world-floor-clip") {
-        hw::pc_geometry_test::floor_clips();
-        return 0;
-    }
-    if(argc==2 && std::string_view(argv[1])=="recycled-motion-history") {
-        hw::seed_pool_fixture();
-        return 0;
-    }
-    if(argc==2 && std::string_view(argv[1])=="partial-replay-snapshots") {
-        hw::partial_replay_snapshot_pixels();
-        return 0;
-    }
-    if(argc==2 && std::string_view(argv[1])=="split-z16s-seed") {
-        hw::split_z16s_seed_fixture();
-        return 0;
-    }
-    const bool color_scratch=argc==2 && std::string_view(argv[1])=="recycled-color-scratch";
-    if (argc!=1 && !color_scratch)
-        throw std::invalid_argument(std::string("unknown fixture or invalid arguments: ")+argv[1]);
-    if (!color_scratch) hw::split_z16s_seed_fixture();
-    hw::recycled_color_scratch_fixture(2400,1350,true);
-    hw::recycled_color_scratch_fixture(3200,1800,false);
-    if (color_scratch) return 0;
-    hw::pc_material_test::pixels();
-    hw::pc_material_test::overbright();
-    hw::pc_material_test::texture_motion();
+#ifndef AT1_NATIVE_PC_ONLY
+    if (argc != 1) throw std::invalid_argument(std::string("unknown fixture or invalid arguments: ") + argv[1]);
+    hw::split_z16s_seed_fixture();
+    recycled_color_scratch();
+    pc::pixels();
+    pc::overbright();
+    pc::texture_motion();
     hw::pc_geometry_test::floor_clips();
     hw::pc_geometry_test::authored_depth();
-    hw::pc_material_test::depth_domain();
-    hw::pc_material_test::flat_screen_depth_before_world();
+    pc::depth_domain();
+    pc::flat_screen_depth_before_world();
     hw::pc_transition_test::coverage_motion();
     hw::pc_translation_test::instance_motion();
     hw::persistent_world_source_fixture(true);

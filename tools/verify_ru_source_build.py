@@ -16,10 +16,9 @@ import hashlib
 import importlib.util
 import json
 import os
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 import re
 import shutil
-import stat
 import subprocess
 import sys
 import time
@@ -38,13 +37,6 @@ def sha(path):
 
 def bound(path):
     return {'size': Path(path).stat().st_size, 'sha256': sha(path)}
-
-
-def relative(name):
-    p = PurePosixPath(name)
-    if not name or p.is_absolute() or '..' in p.parts or p.as_posix() != name or '\\' in name or ':' in name:
-        raise ValueError('unsafe relative name: ' + name)
-    return p
 
 
 def inventory(root):
@@ -103,9 +95,15 @@ def snapshot_project(project, target):
     return initial
 
 
-def extract_source(archive, source, verifier):
+def extract_source(archive, source, project, verifier_root):
+    frozen = snapshot_project(project, verifier_root)
     before = bound(archive)
-    checked = verifier.verify_archive(archive)
+    command = [sys.executable, '-B', '-E', '-s', str(verifier_root / 'tools/package_port.py'),
+               '--verify', str(archive)]
+    result = subprocess.run(command, capture_output=True, text=True, check=False)
+    if result.returncode:
+        raise ValueError('SOURCE verification failed: ' + (result.stderr or result.stdout).strip())
+    checked = json.loads(result.stdout)
     if checked['kind'] != 'source':
         raise ValueError('expected SOURCE archive, not PLAYER')
     with zipfile.ZipFile(archive) as z:
@@ -115,9 +113,10 @@ def extract_source(archive, source, verifier):
         z.extractall(source)
     if bound(archive) != before:
         raise ValueError('SOURCE archive changed during extraction')
-    return {'mode': 'verified-source-archive', 'archive': str(archive), **before,
-            'final_source_acceptance': False, 'membership_crc_sha256_verified': True,
-            'archive_files': checked['files']}
+    return {'verification_tool_snapshot_sha256': frozen,
+            'source': {'mode': 'verified-source-archive', 'archive': str(archive), **before,
+                       'final_source_acceptance': False, 'membership_crc_sha256_verified': True,
+                       'archive_files': checked['files']}}
 
 
 def compile_contract(native, runtime, generated):
@@ -270,6 +269,9 @@ def main():
     run, out, obj = (Path(os.environ[k]) for k in ('AGENT_RUN_DIR', 'AGENT_OUT_DIR', 'AGENT_OBJ_DIR'))
     source = obj / 'Relocated SOURCE Check'
     source.mkdir()
+    # The source inventory is checked again after all Python producers have run.
+    sys.dont_write_bytecode = True
+    os.environ['PYTHONDONTWRITEBYTECODE'] = '1'
     report = {'format': 'at1-private-source-build-check-v1', 'status': 'started',
               'game_launched': False, 'build_profile': 'at1-native-pc-v1', 'jobs': args.jobs,
               'runner': bound(Path(__file__)), 'stages': [],
@@ -305,13 +307,8 @@ def main():
         if sha(args.elf) != ELF_SHA:
             raise ValueError('unsupported actual retail ELF SHA')
         report['elf'] = {'sha256': ELF_SHA, 'size': args.elf.stat().st_size, 'copied_or_shipped': False}
-        frozen = snapshot_project(args.project, source)
-        report['verification_tool_snapshot_sha256'] = frozen
+        report.update(extract_source(args.source_archive, source, args.project, obj / 'verification-tools'))
         sys.path.insert(0, str(source / 'tools'))
-        package = module(source / 'tools/package_port.py', '_at1_source_check_package')
-        # Compile only the admitted archive's tools and canonical native sources.
-        shutil.rmtree(source / 'tools')
-        report['source'] = extract_source(args.source_archive, source, package)
         runtime = source / 'upstream/runtime'
         # In archive mode these are the archive's actual compile tools, not the
         # separate current-project verifier snapshot used only for admission.

@@ -4,10 +4,10 @@ CPU backing allocation, loading, selection, alpha and geometry remain authored.
 Image policy and RGB compaction replace the retired residency/transport leaves.
 """
 from __future__ import annotations
-from aot_stage import replace_once as exact, retired_labels, verify_retail_callers
+from aot_stage import (ELF_SHA256, ELF_SIZE, replace_once as exact, retired_labels, verify_retail_callers,
+                       )
 from hashlib import sha256
 
-from instrument_fastboot_units import ELF_SHA256, ELF_SIZE
 
 PINS = {
     'unit_000C.cpp': (

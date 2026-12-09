@@ -38,7 +38,7 @@ def source_export() -> Path:
     # through the exporter's normal admission path, just as a SOURCE build does.
     binding = workspace / "runtime-binding.json"
     binding.write_text(json.dumps(package.build_helper().source_tree_binding().capture(runtime)))
-    identity = package.source_identity(runtime, binding, ROOT)
+    identity = package.build_helper().source_identity(runtime, binding)
     package.add_source_tree(payload, runtime, identity, "upstream/runtime")
     destination = workspace / "source"
     for name, value in payload.files.items():

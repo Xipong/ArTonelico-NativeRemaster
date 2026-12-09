@@ -29,8 +29,7 @@ import instrument_battle_initiative as battle_initiative
 import instrument_battle_admission as battle_admission
 import instrument_battle_effect_identity as battle_effect_identity
 import instrument_field_movement as field_movement
-from instrument_fastboot_units import plain_path, read_inputs, load_binding, sha
-from aot_stage import retire_dispatch_entries, AotStage
+from aot_stage import AotStage, load_binding, plain_path, read_inputs, retire_dispatch_entries, sha
 
 PROFILE = profiles.load_profile()
 LOADER = PROFILE['loader']

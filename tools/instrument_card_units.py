@@ -6,8 +6,7 @@ import re
 import struct
 
 from instrument_controller_units import digest, label, span
-from instrument_fastboot_units import ELF_SHA256, plain_path
-from aot_stage import retire_dispatch_entries, AotStage
+from aot_stage import AotStage, ELF_SHA256, plain_path, retire_dispatch_entries
 
 
 RECEIPT = 'at1-card-instrumentation.json'

@@ -6,7 +6,6 @@ import json
 import re
 from pathlib import Path
 
-from instrument_fastboot_units import ELF_SHA256,ELF_SIZE,plain_path,read_inputs,sha
 from instrument_graphics_boot_units import instrument_unit as boot
 from instrument_frame_finish_units import instrument_unit as frame_finish
 from instrument_animated_strip_units import instrument_unit as animated_strip
@@ -37,7 +36,7 @@ from instrument_vram_retirement_units import RETIRED as VRAM_RANGES
 from instrument_texture_lifecycle_units import RETIRED as PLACEMENT_RANGES
 from instrument_texture_residency_units import FIRST as EVICTION_FIRST, LAST as EVICTION_LAST
 from instrument_retired_graphics_units import FONT_RANGES, MATERIAL_RANGES
-from aot_stage import AotStage
+from aot_stage import AotStage, ELF_SHA256, ELF_SIZE, plain_path, read_inputs, sha
 
 RECEIPT='at1-screen-instrumentation.json'
 PREDECESSOR='at1-texture-label-instrumentation.json'

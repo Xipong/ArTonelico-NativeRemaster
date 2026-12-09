@@ -142,21 +142,33 @@ SLICE_STEMS = {'resource': 'at1_native_resources', 'audio': 'at1_native_music'}
 CURSOR_FILES = tuple('assets/cursors/at1-crystal-' + str(size) + '.rgba' for size in (32, 48, 64))
 
 
-def validate_native_sources(runtime: Path) -> dict:
-    """Bind the one retail player profile for compilation and publication."""
-    project = Path(__file__).resolve().parents[1]
-    sources = {**native_profile_sources(), **{p: p for p in _NATIVE_SOURCES.DIRECT_NATIVE_SOURCES}}
+EMBEDDED_PLAYER_ENTRY = {'format': 'at1-embedded-windows-v1', 'public': 'ArTonelico.exe'}
+EMBEDDED_ENTRY_SOURCES = (
+    'native/port_launcher.cpp', 'native/at1_battle_text.hpp', 'native/at1_player_settings.hpp',
+    'native/at1_resource_selection.hpp', 'native/at1_utf8.hpp', 'native/at1_named_text.hpp',
+    'upstream/runtime/runtime/src/render/at1_asset_input.hpp',
+    'upstream/runtime/runtime/src/render/gpu/at1_dds.hpp', 'upstream/runtime/runtime/src/render/gpu/at1_dds_file.hpp',
+)
+
+
+def bind_native_sources(project: Path, runtime: Path, mappings: dict) -> dict:
+    """Bind canonical sources to the runtime mirrors selected by the consumer."""
+    sources = {**mappings, **{p: p for p in _NATIVE_SOURCES.DIRECT_NATIVE_SOURCES}}
     result = {}
     for public, staged in sources.items():
         expected = digest(_NATIVE_SOURCES.source_file(project, public))
         if public != staged and digest(_NATIVE_SOURCES.source_file(runtime, staged)) != expected:
             raise ValueError('canonical native/runtime source mismatch: ' + staged)
         result[public] = expected
-    for name in (*_NATIVE_SOURCES.SCENE_CAMERA_HEADERS, *ADX_SOURCES, 'host/game_data_boot.hpp'):
-        _NATIVE_SOURCES.source_file(runtime, name)
     ui_layout_tools().check_generated(project, runtime)
     resource_profile(project).validate_manifest(project)
     return result
+
+
+def validate_native_sources(runtime: Path) -> dict:
+    for name in (*_NATIVE_SOURCES.SCENE_CAMERA_HEADERS, *ADX_SOURCES, 'host/game_data_boot.hpp'):
+        _NATIVE_SOURCES.source_file(runtime, name)
+    return bind_native_sources(Path(__file__).resolve().parents[1], runtime, native_profile_sources())
 
 
 def validate_pointer_sources(runtime: Path, transformed: dict, *, mode: str = 'pointer',
@@ -927,13 +939,8 @@ def main() -> int:
                            'cargo_lock_sha256': digest(project / 'upstream/runtime/engine/vulkan/Cargo.lock'),
                            'sources': vulkan.source_binding(project)}
     font_tools = font_profile_tools()
-    entrypoint_files = (
-        'native/port_launcher.cpp', 'native/at1_battle_text.hpp', font_tools.READER, font_tools.TOOL,
-        'native/at1_player_settings.hpp', 'native/at1_resource_selection.hpp', 'native/at1_utf8.hpp', 'native/at1_named_text.hpp',
-        'upstream/runtime/runtime/src/render/at1_asset_input.hpp',
-        'upstream/runtime/runtime/src/render/gpu/at1_dds.hpp', 'upstream/runtime/runtime/src/render/gpu/at1_dds_file.hpp',
-    )
-    receipt['entrypoint'] = {'format': 'at1-embedded-windows-v1', 'public': 'ArTonelico.exe'}
+    entrypoint_files = (*EMBEDDED_ENTRY_SOURCES, font_tools.READER, font_tools.TOOL)
+    receipt['entrypoint'] = EMBEDDED_PLAYER_ENTRY
     receipt['entrypoint_source_files'] = {name: digest(project / name) for name in entrypoint_files}
     receipt['font_assets'] = font_tools.admit(project)
     receipt['entrypoint_game_data'] = {'magic': 'AT1LAY01', 'requires': ['boot.elf', 'disc.at1layout']}

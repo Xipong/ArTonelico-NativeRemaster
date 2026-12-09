@@ -5,8 +5,7 @@ from pathlib import Path
 import re
 import struct
 
-from instrument_fastboot_units import ELF_SHA256, plain_path
-from aot_stage import retire_dispatch_entries, AotStage, sha as digest
+from aot_stage import AotStage, ELF_SHA256, plain_path, retire_dispatch_entries, sha as digest
 
 
 RECEIPT = 'at1-controller-instrumentation.json'

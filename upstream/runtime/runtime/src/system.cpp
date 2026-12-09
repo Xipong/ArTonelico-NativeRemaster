@@ -755,11 +755,7 @@ void machine_state(state::Stream &s) {
     at1_card_service::state(s);
     at1_movie_file::source_state(s);
     at1_movie_read_source::state(s);
-    auto effect=s.saving() ? at1_effect_graph_cut::snapshot(g_cpu) : at1_effect_graph_cut::Snapshot{};
-    s.tag("effect-continuation");
-    s.pod(effect.active);s.pod(effect.root_sp);s.pod(effect.owner);s.pod(effect.caller);s.pod(effect.guest);
-    s.pod(effect.next_pc);s.pod(effect.next_sp);s.pod(effect.next_ra);s.pod(effect.route);s.pod(effect.return_pc);
-    if(s.loading())at1_effect_graph_cut::restore(effect,g_cpu);
+    at1_effect_graph_cut::checkpoint(s,g_cpu);
     at1_room_objects_source::state(s);
     at1_scene_registry::actors.state(s);
     at1_field_rooms::source_state(s);

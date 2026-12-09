@@ -92,7 +92,7 @@ int main() {
         bool failed=false;
         try {
             {
-                cut::Scoped scope(c,{guest,200,receipt},true);
+                cut::Scoped scope(c,{guest,200,receipt});
                 assert(cut::pending() && !cut::can_begin(c));
                 prologue(c);
                 if(pause)cut::after_dispatch(c,guest,false);

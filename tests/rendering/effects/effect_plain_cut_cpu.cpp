@@ -65,7 +65,7 @@ int main() {
             assert(cut::can_begin(c,author));
             auto receipt=std::make_shared<at1_authored_effect_ingress::Receipt>(1,1,1,at1_authored_effect_ingress::Target{10,11});
             {
-                cut::Scoped active(c,{7,0,receipt},true,author);
+                cut::Scoped active(c,{7,0,receipt},author);
                 assert(cut::pending());make_leaf(c);
                 // Independent prologue and a foreign stack must never await the marker.
                 auto other=c;assert(!cut::surface_owned(other,0));
@@ -82,6 +82,12 @@ int main() {
             }
             receipt->complete(at1_authored_effect_ingress::Admission::staged);
             assert(!cut::snapshot(c).active);
+            cut::before_dispatch(c,7,false);
+            const auto suspended=c;
+            hse_leaf(c);
+            assert(cut::hse_alternative(c,false)==receipt);
+            auto foreign_hse=c;assert(!cut::hse_alternative(foreign_hse,false));
+            c=suspended;
             // Published v61 saved precisely this suspended stack after its
             // graph committed. The canonical scratch was never allocated.
             const cut::Snapshot checkpoint{true,root,owner,caller,7,c.pc,c.r[29].w[0],
@@ -107,11 +113,11 @@ int main() {
             assert(cut::surface_owned(c,0));  // resize does not replace guest state
             auto nested=root_cpu();
             assert(!cut::can_begin(nested,author));
-            const auto saved=cut::snapshot(c);
-            assert(saved.active);
+            state::Writer saved;cut::checkpoint(saved,c);
+            assert(saved.out.size()==53 && saved.out[8]==1);
             cut::cancel();
             unchanged(c);  // source replacement really retires host ownership
-            cut::restore(saved,c);
+            state::Reader restored(saved.out.data(),saved.out.size());cut::checkpoint(restored,c);
             unchanged(c);  // restoration is not a dispatch receipt
             cut::before_dispatch(c,7,false);
             assert(cut::surface_owned(c,0));
@@ -119,7 +125,7 @@ int main() {
             // The same resumed ownership retires clear/HSE kicks, preserving
             // register headers and side effects for the following producer.
             c.r[29].d[0]=wrapper;c.r[31].d[0]=middle ? 0x179b38 : 0x17ad00;
-            assert(cut::clear_owned(c));
+            assert(cut::restored_surface_turn(c,false));
             hse_leaf(c);
             assert(cut::hse_prepare(c));
             assert(ld32(wrapper-144+44)==(cut::hse_phase^actor));
@@ -145,7 +151,7 @@ int main() {
             c=root_cpu();
             auto rejected=std::make_shared<at1_authored_effect_ingress::Receipt>(2,2,2);
             {
-                cut::Scoped submitted(c,{7,0,rejected},true,author);
+                cut::Scoped submitted(c,{7,0,rejected},author);
                 hse_leaf(c);
                 rejected->complete(at1_authored_effect_ingress::Admission::refused);
                 assert(!cut::hse_prepare(c));
@@ -161,7 +167,7 @@ int main() {
             c.pc=0x1799b0;
             const auto offer=std::make_shared<at1_authored_effect_ingress::Receipt>(1,1,541);
             {
-                cut::Scoped submitted(c,{7,48,offer},true,author);
+                cut::Scoped submitted(c,{7,48,offer},author);
                 cut::finish(c,cut::Author::layered); // wrong author
                 assert(cut::pending());
                 cut::after_dispatch(c,7,false);
@@ -170,20 +176,20 @@ int main() {
             cut::finish(c,author);
             cut::finish(c,author); // no duplicate completion
             const auto cancelled=std::make_shared<at1_authored_effect_ingress::Receipt>(1,1,542);
-            cut::Scoped unfinished(c,{7,48,cancelled},true,author);
+            cut::Scoped unfinished(c,{7,48,cancelled},author);
             cut::cancel(); // no completion row for a cancelled source
         }
         auto c=root_cpu();cut::cancel();
         auto unobserved=std::make_shared<at1_authored_effect_ingress::Receipt>(3,3,3);
         {
-            cut::Scoped submitted(c,{7,0,unobserved},true,author);
+            cut::Scoped submitted(c,{7,0,unobserved},author);
             cut::finish(c,author);
             assert(!cut::pending());
         }
         unobserved->complete(at1_authored_effect_ingress::Admission::refused);
-        { cut::Scoped refused(c,{},true,author);assert(!cut::pending()); }
+        { cut::Scoped refused(c,{},author);assert(!cut::pending()); }
         auto retired=std::make_shared<at1_authored_effect_ingress::Receipt>(4,4,4);
-        { cut::Scoped submitted(c,{7,0,retired},true,author);assert(cut::pending()); }
+        { cut::Scoped submitted(c,{7,0,retired},author);assert(cut::pending()); }
         cut::discard_thread(8);
         assert(cut::pending());
         cut::discard_thread(7);

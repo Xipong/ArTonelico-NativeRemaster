@@ -75,14 +75,13 @@ inline scene_source::WorldMaterial target_material(display::SurfaceSpec s,bool o
 // retained: the source setup explicitly disables writes to that plane.
 inline void clear(Cpu &c) {
     using namespace detail;authenticate();
-    if(at1_effect_graph_cut::clear_owned(c)) {
+    if(at1_effect_graph_cut::restored_surface_turn(c,false)) {
         // The admitted graph already owns its private target and clear.
         // Its public inherited policies survive, without exposing a private
         // attachment as a global resource or repeating a clear/draw.
         auto material=inherited_policy(true);
         material.values.contexts[0].fields=Context::test;
         material.values.contexts[0].test_value=0x30000;publish(c,material);
-        at1_effect_graph_cut::detail::record(&at1_effect_graph_cut::detail::WriterCounts::clears);
     } else {
         const auto shape=spec(c);
         const auto lease=resources::create(object(c.r[29].w[0]),
@@ -97,7 +96,7 @@ inline void clear(Cpu &c) {
 // texture is the just-painted effect lease, independently of r6's policy.
 inline void restore_display(Cpu &c) {
     using namespace detail;authenticate();
-    if(!at1_effect_graph_cut::restore_owned(c))
+    if(!at1_effect_graph_cut::restored_surface_turn(c,true))
         at1_surface_source::select_texture(existing(c,c.r[29].w[0]));
     const auto &display=at1_display_source::owner.current();
     require(display && display->epoch==scene_source::world_epoch.load(std::memory_order_acquire) &&
@@ -114,7 +113,6 @@ inline bool begin(Cpu &c,unsigned kind) {
     require(kind<4,"Native effect surface kind is invalid");
     if(at1_effect_graph_cut::surface_owned(c,kind)) {
         c.pc=c.r[31].w[0];
-        at1_effect_graph_cut::detail::record(&at1_effect_graph_cut::detail::WriterCounts::surface_instances);
         return true;
     }
     auto frame=c.r[29].w[0];

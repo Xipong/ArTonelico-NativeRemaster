@@ -6,14 +6,13 @@ policy for Micro records. Generic SDK DMA used by file-I/O Scratchpad
 save/restore (channels 8/9) remains CPU functionality.
 """
 from __future__ import annotations
-from aot_stage import verify_retail_callers, verify_retired_range
+from aot_stage import ELF_SHA256, ELF_SIZE, verify_retail_callers, verify_retired_range
 from aot_stage import replace_once as exact
 from functools import lru_cache
 
 from hashlib import sha256
 import re
 
-from instrument_fastboot_units import ELF_SHA256, ELF_SIZE
 
 # Complete composed predecessors: no dormant graphic implementation
 # remains behind a runtime condition or a successful no-op.

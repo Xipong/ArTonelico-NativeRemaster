@@ -7,12 +7,11 @@ whether the required image/palette has actually been published.
 """
 from __future__ import annotations
 
-from aot_stage import replace_once, verify_retired_range
+from aot_stage import ELF_SHA256, ELF_SIZE, replace_once, verify_retired_range
 from functools import lru_cache
 from hashlib import sha256
 import re
 
-from instrument_fastboot_units import ELF_SHA256,ELF_SIZE
 
 SITES = {
     'unit_0003.cpp': (0x10f834,0x10fadc,0x10fde0),

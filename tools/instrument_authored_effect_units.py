@@ -67,6 +67,21 @@ HIP_POSE_UNITS = {'unit_008F.cpp', HIP_REBUILT_SHAPE_UNIT, HIP_JOINT_UNIT}
 # source events for their stage, battle and inventory activation gates.
 MODEL_EVENT_UNITS = {'unit_0073.cpp', 'unit_0088.cpp'}
 
+# Source dispatch call, generated callee, continuation and recipe family.
+EFFECT_AUTHORS = {
+    0x17f244: ('001F',160,0x17f24c,'wave'),
+    0x17f1a0: ('001F',169,0x17f1a8,'mode5'),
+    0x17f15c: ('001E',210,0x17f190,'plain'),
+    0x17f1bc: ('001E',210,0x17f214,'plain'),
+    0x17f22c: ('001F',150,0x17f234,'layered'),
+}
+
+PROJECTED_HSE_WRITERS = (
+    (0x127ca4,'if (ps2::at1_effect_graph_cut::projected_hse_prepare(c)) goto L_00127E40;'),
+    (0x127ee0,'if (ps2::at1_effect_graph_cut::projected_hse_complete(c)) { [[clang::musttail]] return unit_000A(c, 26u, depth); }'),
+    (0x127efc,'if (ps2::at1_effect_graph_cut::projected_hse_complete(c)) { [[clang::musttail]] return unit_000A(c, 26u, depth); }'),
+)
+
 SCOPES = {
     **{name: () for name in RETIRED_VU1_WRITERS},
     HIP_SHAPE_UNIT: (),
@@ -858,58 +873,34 @@ def graph_unit(name, text):
             original=original_projected_hse(original)
         if digest(original.encode('ascii'))!=pin:
             raise ValueError(f'authored effect AOT body drift: {name}:{lo:08x}')
-        if lo == 0x17f244:
-            changed = exact(block,'if (depth < kMaxDepth) unit_001F(c, 160u, depth + 1u);',
-                'if (depth < kMaxDepth) { ps2::at1_effect_graph_cut::Scoped effect_cut(c, '
-                'ps2::at1_authored_effect_ingress::stage_wave(c), true); unit_001F(c, 160u, depth + 1u); '
-                'if (c.pc == 0x0017F24Cu) ps2::at1_effect_graph_cut::finish(c); }')
-        elif lo == 0x17f1a0:
-            changed = exact(block,'if (depth < kMaxDepth) unit_001F(c, 169u, depth + 1u);',
-                'if (depth < kMaxDepth) { ps2::at1_effect_graph_cut::Scoped effect_cut(c, '
-                'ps2::at1_authored_effect_ingress::stage_mode5(c), true, ps2::at1_effect_graph_cut::Author::mode5); '
-                'unit_001F(c, 169u, depth + 1u); '
-                'if (c.pc == 0x0017F1A8u) ps2::at1_effect_graph_cut::finish(c, ps2::at1_effect_graph_cut::Author::mode5); }')
-        elif lo in (0x17f15c,0x17f1bc,0x17f22c):
-            layered=lo==0x17f22c
-            author='layered' if layered else 'plain'
-            unit,slot=('001F',150) if layered else ('001E',210)
-            return_pc=0x17f234 if layered else 0x17f190 if lo==0x17f15c else 0x17f214
-            changed=exact(block,f'if (depth < kMaxDepth) unit_{unit}(c, {slot}u, depth + 1u);',
-                'if (depth < kMaxDepth) { ps2::at1_effect_graph_cut::Scoped effect_cut(c, '
-                f'ps2::at1_authored_effect_ingress::stage_{author}(c), true, ps2::at1_effect_graph_cut::Author::{author}); '
-                f'unit_{unit}(c, {slot}u, depth + 1u); '
-                f'if (c.pc == 0x{return_pc:08X}u) ps2::at1_effect_graph_cut::finish(c, ps2::at1_effect_graph_cut::Author::{author}); }}')
-            # Both recursive execution and return through the central AOT
-            # dispatcher reach the same authenticated completion boundary.
-            anchor=f'\nL_{return_pc:08X}:\n'
-            changed=exact(changed,anchor,anchor+
-                f'    ps2::at1_effect_graph_cut::finish(c, ps2::at1_effect_graph_cut::Author::{author});\n')
-        elif lo in (0x15806c,0x15873c):
-            changed=block  # admitted surface owners bypass both complete leaves
-        elif lo in (0x127f08,0x128210,0x1285c0):
-            changed=block  # the admitted source owner bypasses the complete writers
-
-        elif lo == 0x33d8c8:
-            changed=block  # resident clear owns the complete effect clear leaf
-        else:
-            changed=block  # native HSE source owner bypasses the complete leaf
+        if lo not in EFFECT_AUTHORS:
+            continue
+        unit,slot,return_pc,author=EFFECT_AUTHORS[lo]
+        call=f'unit_{unit}(c, {slot}u, depth + 1u);'
+        route=f'ps2::at1_effect_graph_cut::Author::{author}'
+        finish=f'ps2::at1_effect_graph_cut::finish(c, {route});'
+        changed=exact(block,'if (depth < kMaxDepth) '+call,
+            'if (depth < kMaxDepth) { ps2::at1_effect_graph_cut::Scoped effect_cut(c, '
+            f'ps2::at1_authored_effect_ingress::stage_{author}(c), {route}); {call} '
+            f'if (c.pc == 0x{return_pc:08X}u) {finish} }}')
         text=text.replace(block,changed,1)
     if name=='unit_001F.cpp':
-        text=exact(text,'\nL_0017F24C:\n    c.budget -= 2;\n',
-                   '\nL_0017F24C:\n    ps2::at1_effect_graph_cut::finish(c);\n    c.budget -= 2;\n')
-        text=exact(text,'\nL_0017F1A8:\n    c.budget -= 2;\n',
-                   '\nL_0017F1A8:\n    ps2::at1_effect_graph_cut::finish(c, ps2::at1_effect_graph_cut::Author::mode5);\n    c.budget -= 2;\n')
+        # The same completion runs when the guest resumes at its return label.
+        for _,_,return_pc,author in EFFECT_AUTHORS.values():
+            label=f'\nL_{return_pc:08X}:\n'
+            finish=f'    ps2::at1_effect_graph_cut::finish(c, ps2::at1_effect_graph_cut::Author::{author});\n'
+            # The two short calls end immediately before their pinned return.
+            suffix='    c.budget -= 2;\n' if author in ('wave','mode5') else ''
+            text=exact(text,label+suffix,label+finish+suffix)
     if name=='unit_0009.cpp':
         from instrument_hse_screen_writers import transform as native_hse_screen
         text=native_hse_screen(text)
         for pc,statement in (
             (0x126328,'ps2::at1_effect_graph_cut::hse_entry(c);'),
             (0x1264d8,'if (ps2::at1_effect_graph_cut::hse_prepare(c)) goto L_001266D0;'),
-            (0x126768,'if (ps2::at1_effect_graph_cut::hse_active(c)) { ps2::at1_effect_graph_cut::hse_complete(c); goto L_00126EA0; }'),
-            (0x126784,'if (ps2::at1_effect_graph_cut::hse_active(c)) { ps2::at1_effect_graph_cut::hse_complete(c); goto L_00126EA0; }'),
-            (0x127ca4,'if (ps2::at1_effect_graph_cut::projected_hse_prepare(c)) goto L_00127E40;'),
-            (0x127ee0,'if (ps2::at1_effect_graph_cut::projected_hse_active(c)) { ps2::at1_effect_graph_cut::projected_hse_complete(c); [[clang::musttail]] return unit_000A(c, 26u, depth); }'),
-            (0x127efc,'if (ps2::at1_effect_graph_cut::projected_hse_active(c)) { ps2::at1_effect_graph_cut::projected_hse_complete(c); [[clang::musttail]] return unit_000A(c, 26u, depth); }'),
+            (0x126768,'if (ps2::at1_effect_graph_cut::hse_complete(c)) goto L_00126EA0;'),
+            (0x126784,'if (ps2::at1_effect_graph_cut::hse_complete(c)) goto L_00126EA0;'),
+            *PROJECTED_HSE_WRITERS,
         ):
             anchor=f'\nL_{pc:08X}:\n'
             text=exact(text,anchor,anchor+'    '+statement+'\n')

@@ -10,15 +10,13 @@ import argparse
 import json
 from pathlib import Path
 import re
-import struct
-from instrument_fastboot_units import plain_path
-from aot_stage import AotStage, file_hashes, load_sibling, sha
+from aot_stage import (AotStage, ELF_SHA256, file_hashes, load_sibling, plain_path,
+                       retail_elf_binding, sha)
 
 
 _INPUT_SOURCE_PROFILES = load_sibling(__file__, 'input_source_profiles')
 BATTLE_MODULE = _INPUT_SOURCE_PROFILES.BATTLE_MODULE
 
-ELF_SHA256 = '2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15'
 UNIT_SHA256 = {
     'unit_0007.cpp': '18d9161be631d24d2bd5c30e5f4937ea8fecb7ace482be49b85b33bfdc1b1ce6',
     'unit_0033.cpp': 'd36526c68f08a6fa264dcddd356117d9a25625274070050664c96ffd548d078b',
@@ -65,13 +63,9 @@ RECEIPT = 'at1-battle-pointer-instrumentation.json'
 
 
 def elf_binding(path):
-    data = plain_path(path).read_bytes()
-    if len(data) != 9974324 or sha(data) != ELF_SHA256:
-        raise ValueError('unsupported actual ELF SHA-256/size')
-    for pc, word in WORDS.items():
-        if struct.unpack_from('<I', data, pc-0xff000)[0] != word:
-            raise ValueError(f'original instruction drift {pc:08x}')
-    return {'sha256': sha(data), 'size': len(data)}
+    receipt = retail_elf_binding(plain_path(path).read_bytes(), WORDS,
+                                 opcode_error='original instruction drift {:08x}')
+    return {'sha256': receipt['sha256'], 'size': receipt['size']}
 
 
 def authenticate(name, text):

@@ -476,7 +476,7 @@ void retail_effect_batch() {
         const auto raster=ps2::renderer::primitives_drawn();
         const auto accepted=gpu::effect_turns.size();
         {
-            cut::Scoped active(c,{1,551,offered},true,cut::Author::plain);
+            cut::Scoped active(c,{1,551,offered},cut::Author::plain);
             const auto wrapper=root-128;
             set32(c.r[29],wrapper);st64(wrapper+104,0x17f190);st64(wrapper+32,effect);
             set32(c.r[31],0x179b38);at1_effect_surface_source::clear(c);

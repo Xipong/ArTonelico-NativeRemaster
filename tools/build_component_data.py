@@ -244,7 +244,7 @@ def _read_layout(raw):
         raise ValueError('invalid component layout line framing/limit')
     header, *lines = raw[:-1].decode('ascii').split('\n')
     if header != FORMAT or not lines or lines[0] != f'{ISO_BYTES}\t{ISO_SHA256}':
-        raise ValueError('invalid component layout retail identity')
+        raise ValueError('component layout identity differs from the pinned retail file catalog')
     extents, inventory = [], []
     cursor = 0
     names = set()
@@ -353,6 +353,18 @@ def _validate(root):
             if file_stamp(os.fstat(stream.fileno())) != now:
                 raise ValueError(f'component file changed during validation: {path!r}')
 
+    def roster(paths, tree, retired):
+        _verify_roster(root, tree, retired)
+
+    result = validate_component_payload(file, roster)
+    for path in stamps:
+        with file(path):
+            pass
+    return result
+
+
+def validate_component_payload(file, verify_roster):
+    """Authenticate the retail index, physical files and reconstructed banks."""
     def metadata(path, limit):
         with file(path) as (stream, size):
             if not 0 < size <= limit:
@@ -364,6 +376,9 @@ def _validate(root):
     layout, inventory = _read_layout(raw_layout)
     if _hash(raw_layout) != SOURCE_INDEX_SHA256:
         raise ValueError('installed source index differs from the pinned retail file catalog')
+    portable_tree([*(row.path for row in layout), MANIFEST, LAYOUT, 'fonts.at1res'], MAX_DEPTH + 2)
+    if not any(row.path == 'boot.elf' and row.size <= MAX_ELF for row in layout):
+        raise ValueError('missing or oversized boot ELF in layout')
     # The source index authenticates every named file. A gap can contribute
     # the exact tail of a file's final CDVD sector. Aligned gaps have no reader.
     gaps = {row.path for row in layout if row.path.startswith('_disc/') and not row.offset % SECTOR}
@@ -374,6 +389,10 @@ def _validate(root):
                           if streams.matches_component(row.path, row.offset, row.size, rec['sha256'])), None)
     rpk_extent = next((row for row, rec in zip(layout, inventory)
                        if rpk.matches_component(row.path, row.offset, row.size, rec['sha256'])), None)
+    if stream_extent is None and any(row.path == streams.COMPONENT_PATH for row in layout):
+        raise ValueError('unsupported STREAM.AFS layout binding')
+    if rpk_extent is None and ELF_SHA256 == rpk.ELF_SHA256:
+        raise ValueError('pinned boot ELF requires split RPK.BIN')
     banks = {}
     if rpk_extent is not None:
         retired.add(f'{rpk.PHYSICAL_PATH}/rpk.layout.bin')  # obsolete import sidecar
@@ -384,10 +403,14 @@ def _validate(root):
         banks[stream_extent] = streams.COMPONENT_PATH, bank
     virtual_paths = {row.path for row in banks}
     paths = [r['path'] for r in inventory if r['path'] not in virtual_paths and r['path'] not in gaps]
-    for prefix, bank in banks.values():
+    for row, (prefix, bank) in banks.items():
+        if any(other.path.casefold() == prefix.casefold() or other.path.casefold().startswith(prefix.casefold() + '/')
+               for other in layout if other != row):
+            raise ValueError('split component and logical paths overlap: ' + prefix)
         paths.extend(f'{prefix}/{name}' for name in bank.files)
-    tree = portable_tree([*paths, MANIFEST], MAX_DEPTH + 2)
-    _verify_roster(root, tree, retired)
+    paths.append(MANIFEST)
+    tree = portable_tree(paths, MAX_DEPTH + 2)
+    verify_roster(paths, tree, retired)
     raw_manifest = metadata(MANIFEST, MAX_MANIFEST)
     try:
         manifest = json.loads(raw_manifest.decode('utf-8'), object_pairs_hook=_unique_object)
@@ -429,10 +452,7 @@ def _validate(root):
             raise ValueError(f'component SHA-256 differs from index: {row.path}')
         if row.path == 'boot.elf' and actual != ELF_SHA256:
             raise ValueError('unsupported/prototype actual boot ELF')
-    _verify_roster(root, tree, retired)
-    for path in stamps:
-        with file(path):
-            pass
+    verify_roster(paths, tree, retired)
     physical.extend(inventory[len(layout):])
     physical.append(_inventory_row(MANIFEST, len(raw_manifest), _hash(raw_manifest)))
     return {'schema': 2, 'logical_bytes': ISO_BYTES, 'files': physical}

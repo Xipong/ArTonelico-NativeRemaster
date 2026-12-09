@@ -11,11 +11,8 @@ import argparse
 import json
 import re
 from pathlib import Path
-import struct
-from instrument_fastboot_units import plain_path, sha
-from aot_stage import AotStage, file_hashes
+from aot_stage import AotStage, ELF_SHA256, file_hashes, plain_path, retail_elf_binding, sha
 
-ELF_SHA256 = '2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15'
 UNIT_SHA256 = {
     'unit_000F.cpp': '1906c1a609a5072574c26a225e2b30d93f13a4026809f4ebe65bd25c52229e85',
     'unit_0010.cpp': '1e8d3164c7e3be462823609f080ad5c6e70ba72e552fd7f4049e8a383d5407b7',
@@ -50,17 +47,8 @@ RECEIPT = 'at1-dialogue-pointer-instrumentation.json'
 
 
 def elf_binding(path):
-    data = plain_path(path).read_bytes()
-    if len(data) != 9974324 or sha(data) != ELF_SHA256:
-        raise ValueError('unsupported actual ELF SHA-256/size')
-    phoff = struct.unpack_from('<I', data, 28)[0]
-    if struct.unpack_from('<6I', data, phoff) != (1, 0x1000, 0x100000, 0x100000, 9938616, 12745834):
-        raise ValueError('ELF PT_LOAD drift')
-    for pc, word in WORDS.items():
-        if struct.unpack_from('<I', data, pc-0xff000)[0] != word:
-            raise ValueError(f'original instruction drift {pc:08x}')
-    return {'sha256': sha(data), 'size': len(data),
-            'words': {f'{pc:08X}': f'{w:08X}' for pc, w in WORDS.items()}}
+    return retail_elf_binding(plain_path(path).read_bytes(), WORDS, mapping_error='ELF PT_LOAD drift',
+                              opcode_error='original instruction drift {:08x}')
 
 
 TEXT_INCLUDE = '#include "at1_text_overlay.hpp"\n'

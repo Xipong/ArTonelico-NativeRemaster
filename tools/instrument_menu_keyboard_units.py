@@ -12,10 +12,8 @@ import json
 from pathlib import Path
 import re
 import struct
-from instrument_fastboot_units import plain_path
-from aot_stage import AotStage, file_hashes, sha
+from aot_stage import AotStage, ELF_SHA256, file_hashes, plain_path, sha
 
-ELF_SHA256 = '2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15'
 UNIT_SHA256 = {
     'unit_000D.cpp':'014759f42a844b1411b339f67d662afd51b8edc9cee649ff7a67ae793d24497e',
     'unit_0075.cpp':'864668269284fe1ff103b2bfacbf6dcb7b8511442f4fd1400062add87e5547a6',

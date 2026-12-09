@@ -182,6 +182,12 @@ def main():
         env['AT1_TEST_SOFTWARE_ADAPTER'] = '1'
     if os.environ.get('AT1_VK_VALIDATION') == '1':
         env['AT1_VK_VALIDATION'] = '1'
+    def execute(command, environment):
+        return subprocess.run(command, env=environment, capture_output=True, text=True, timeout=120)
+
+    def validation_error(output):
+        return 'Validation Error' in output or '[at1-vulkan-validation] ERROR:' in output
+
     def run_fixture(fixture):
         output = []
         args = [binary, fixture] if fixture is not None else [binary]
@@ -190,36 +196,34 @@ def main():
             selected = env | {'AT1_VK_QUEUE_TIMING': '1'}
         if fixture == 'native-surface-capture-2x':
             selected = env | {'PS2_SCALE': '2'}
-        if fixture in ('native-draw-frame', 'native-draw-physical', 'native-draw-sample'):
+        trace_draw = fixture in ('native-draw-frame', 'native-draw-physical', 'native-draw-sample')
+        if trace_draw:
             source = '531'
             args.append(source)
             selected = env | {'AT1_RENDER_TAIL_TRACE': f'{source}:{source}', 'AT1_WORLD_DRAW_SPLIT_TRACE': '1'}
-        run = subprocess.run(args, env=selected, capture_output=True, text=True, timeout=120)
+        run = execute(args, selected)
         log = run.stdout + run.stderr
-        if (run.returncode or 'Validation Error' in log or '[at1-vulkan-validation] ERROR:' in log
+        if (run.returncode or validation_error(log)
                 or '[gpu] graphics API: Vulkan' not in log):
             raise RuntimeError(f'prefix ({fixture or "all"}) '
                                f'exit {run.returncode}\n{run.stdout}{run.stderr}')
         if fixture == 'native-pc-materials' and 'RIGID_ROWS route=ordinary draws=0' in run.stdout.splitlines():
             # The interlock device uses ordinary rigid vertices. Start a new device
             # to exercise the local-read layouts and their two real Vulkan draws.
-            local = subprocess.run(args, env=selected | {'AT1_VK_PIXEL_INTERLOCK': '0'},
-                                   capture_output=True, text=True, timeout=120)
+            local = execute(args, selected | {'AT1_VK_PIXEL_INTERLOCK': '0'})
             local_log = local.stdout + local.stderr
-            if (local.returncode or 'Validation Error' in local_log or '[at1-vulkan-validation] ERROR:' in local_log or
+            if (local.returncode or validation_error(local_log) or
                     'RIGID_ROWS route=local draws=2' not in local.stdout.splitlines()):
                 raise RuntimeError(f'local-read rigid rows exit {local.returncode}\n{local_log}')
             output.append('RIGID_ROWS route=local draws=2 (interlock disabled)\n')
-        if fixture in ('native-draw-frame', 'native-draw-physical', 'native-draw-sample'):
+        if trace_draw:
             verify_draw_frame(run.stdout, run.stderr)
         if fixture == 'native-unlit-triangles':
-            reference = subprocess.run([binary, 'native-unlit-triangles-reference'], env=selected,
-                                       capture_output=True, text=True, timeout=120)
+            reference = execute([binary, 'native-unlit-triangles-reference'], selected)
             def planes(result):
                 return [line for line in result.stdout.splitlines() if line.startswith('UNLIT_TRIANGLE ')]
             observed = planes(run)
-            if (reference.returncode or 'Validation Error' in reference.stderr or
-                    '[at1-vulkan-validation] ERROR:' in reference.stderr or
+            if (reference.returncode or validation_error(reference.stderr) or
                     len(observed) not in (12, 24) or observed != planes(reference)):
                 raise RuntimeError(f'rigid and general Model shaders differ\n{log}\n{reference.stdout}{reference.stderr}')
         if fixture == 'native-map-feedback-bench':

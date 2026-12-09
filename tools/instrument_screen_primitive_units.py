@@ -43,11 +43,8 @@ def native_hooks(name):
     if name=='unit_0009.cpp':
         from instrument_scene_units import ACTOR_SCENE_HOOKS
         for pc,hook in ACTOR_SCENE_HOOKS.items():result.setdefault(pc,[]).append(hook)
-        for pc,statement in (
-            (0x127ca4,'if (ps2::at1_effect_graph_cut::projected_hse_prepare(c)) goto L_00127E40;'),
-            (0x127ee0,'if (ps2::at1_effect_graph_cut::projected_hse_active(c)) { ps2::at1_effect_graph_cut::projected_hse_complete(c); [[clang::musttail]] return unit_000A(c, 26u, depth); }'),
-            (0x127efc,'if (ps2::at1_effect_graph_cut::projected_hse_active(c)) { ps2::at1_effect_graph_cut::projected_hse_complete(c); [[clang::musttail]] return unit_000A(c, 26u, depth); }'),
-        ):result.setdefault(pc,[]).append('    '+statement+'\n')
+        from instrument_authored_effect_units import PROJECTED_HSE_WRITERS
+        for pc,statement in PROJECTED_HSE_WRITERS:result.setdefault(pc,[]).append('    '+statement+'\n')
         arms=((0x127ee0,'rectangle'),)
     else:
         from instrument_authored_effect_units import BATTLE_BODY_RETURN

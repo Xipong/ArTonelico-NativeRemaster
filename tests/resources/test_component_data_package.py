@@ -78,8 +78,7 @@ def component(disc, monkeypatch):
         # All policy and hash checks stay live; only the exact retail identity
         # is replaced at this component-format seam with the invented input.
         monkeypatch.setattr(port, 'RESOURCE_ELF_SHA', elf)
-        monkeypatch.setattr(port, 'component_disc_identity', lambda: (importer_fixture.cd.ISO_BYTES,
-            importer_fixture.cd.ISO_SHA256, importer_fixture.cd.SOURCE_INDEX_SHA256))
+        monkeypatch.setattr(port, 'component_verifier', lambda: importer_fixture.cd)
         monkeypatch.setattr(case, 'call', lambda *a, **kw: component_call(case, *a, **kw))
         yield case, input_dir, {'game-data/' + row['path']: {'size': row['size'], 'sha256': row['sha256']}
                                 for row in produced['files']}
@@ -144,7 +143,7 @@ def test_player_does_not_publish_if_verified_component_changes(component, monkey
         return result
     monkeypatch.setattr(port, method, mutate_after)
     result = export_data(case, data, success=False)
-    assert ('archive content hash mismatch' if when == 'after-input-validation' else 'SHA-256 differs from index') in result['error']
+    assert 'SHA-256 differs from index' in result['error']
     assert not case.destination.exists()
 
 
@@ -244,7 +243,7 @@ def test_mixed_and_unlisted_component_inputs_fail_closed(component):
 def test_archive_refuses_missing_or_extra_components_despite_matching_outer_inventory(component):
     case, data, _ = component
     export_data(case, data)
-    for member, value, message in (('game-data/assets/RPK.BIN', None, 'layout member binding mismatch'),
+    for member, value, message in (('game-data/assets/RPK.BIN', None, 'archive inventory mismatch'),
                                    ('game-data/disc.at1pak', b'AT1PAK01 unlisted', 'retired PAK/ISO archive member'),
                                    ('game-data/system/foreign.bin', b'extra', 'archive inventory mismatch')):
         def rebind(manifest):
@@ -284,7 +283,6 @@ def test_archive_rehash_of_all_file_bindings_does_not_bypass_logical_sha(compone
 def test_native_player_writes_split_stream_and_verifies_physical_and_logical_bytes(component, monkeypatch):
     case, data, original_files = component
     streams = importer_fixture.cd.streams
-    monkeypatch.setattr(port, 'installed_stream_helper', lambda: streams)
     raw, tracks, compat = importer_fixture.invented_stream()
     stream_name = 'game-data/' + streams.COMPONENT_PATH
     index = streams.track_catalog(streams.from_complement(compat))
@@ -330,9 +328,9 @@ def test_native_player_writes_split_stream_and_verifies_physical_and_logical_byt
     first = stream_name + '/first.adx'
     compat_name = stream_name + '/' + streams.COMPAT_FILE
     for changes, message in (
-        ({stream_name: raw}, 'split STREAM.AFS binding mismatch'),
-        ({stream_name: raw, **dict.fromkeys(expected)}, 'must ship split STREAM.AFS'),
-        ({first: None}, 'split STREAM.AFS inventory mismatch'),
+        ({stream_name: raw}, 'archive inventory mismatch'),
+        ({stream_name: raw, **dict.fromkeys(expected)}, 'archive missing member'),
+        ({first: None}, 'archive inventory mismatch'),
         ({stream_name + '/' + streams.TRACK_CATALOG: index[::-1]}, 'track catalog differs'),
         ({compat_name: b'!' + compat[1:]}, 'complement SHA-256 mismatch'),
         ({first: b'!' + expected[first][1:]}, 'do not reconstruct the retail STREAM.AFS digest'),
@@ -350,8 +348,6 @@ def test_native_player_writes_split_stream_and_verifies_physical_and_logical_byt
 def test_player_exports_the_explicitly_upgraded_soundtrack(component, monkeypatch):
     case, data, _ = component
     streams, rpk = importer_fixture.cd.streams, importer_fixture.cd.rpk
-    monkeypatch.setattr(port, 'installed_stream_helper', lambda: streams)
-    monkeypatch.setattr(port, 'installed_rpk_helper', lambda: rpk)
     name = streams.COMPONENT_PATH + '/' + streams.TRACK_CATALOG
     catalog = data / name
     expected = catalog.read_bytes()
@@ -377,8 +373,6 @@ def test_player_exports_both_virtual_extents_and_verifies_rpk(component, disc, m
     case, data, original_files = component
     cd = importer_fixture.cd
     streams, rpk = cd.streams, cd.rpk
-    monkeypatch.setattr(port, 'installed_stream_helper', lambda: streams)
-    monkeypatch.setattr(port, 'installed_rpk_helper', lambda: rpk)
     _, raw, members, _ = importer_fixture.invented_rpk(disc[2]['boot.elf'][1][:96])
     original_rpk = 'game-data/' + rpk.COMPONENT_PATH
     prefix = 'game-data/' + rpk.PHYSICAL_PATH + '/'
@@ -430,10 +424,10 @@ def test_player_exports_both_virtual_extents_and_verifies_rpk(component, disc, m
         manifest['provenance']['game_data']['files'] = {n: v for n, v in manifest['files'].items() if n.startswith('game-data/')}
 
     for changes, message in (
-        ({original_rpk: raw}, 'split RPK.BIN binding mismatch'),
-        ({original_rpk: raw, **dict.fromkeys(expected)}, 'must ship split RPK.BIN'),
-        ({first: None}, 'split RPK.BIN inventory mismatch'),
-        ({prefix + 'foreign.bin': b'extra'}, 'split RPK.BIN inventory mismatch'),
+        ({original_rpk: raw}, 'archive inventory mismatch'),
+        ({original_rpk: raw, **dict.fromkeys(expected)}, 'archive inventory mismatch'),
+        ({first: None}, 'archive inventory mismatch'),
+        ({prefix + 'foreign.bin': b'extra'}, 'archive inventory mismatch'),
         ({first: b'!' + expected[first][1:]}, 'do not reconstruct the retail archive digest'),
         ({'game-data/disc.at1layout': (data / 'disc.at1layout').read_bytes().replace(cd.ISO_SHA256.encode(), b'1' * 64)},
          'pinned retail file catalog'),

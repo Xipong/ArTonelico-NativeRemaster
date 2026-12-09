@@ -889,10 +889,14 @@ class ExportTests(unittest.TestCase):
                 put(self.runtime, staged, data)
         self.bind_source(self.runtime, 'runtime-text-binding')
         self.call(source=True)
-        port.verify_archive(self.destination)
         relocated = self.root / 'relocated SOURCE with spaces'
-        with zipfile.ZipFile(self.destination) as archive:
-            archive.extractall(relocated)
+        verifier = port.build_helper().load_tool(PROJECT / 'tools/verify_ru_source_build.py')
+        # This small relocation fixture only extracts sources, with no native object build.
+        with mock.patch.object(verifier.shutil, 'disk_usage', return_value=mock.Mock(free=3 << 30)):
+            evidence = verifier.extract_source(self.destination, relocated, PROJECT, self.root / 'frozen-tools')
+        self.assertTrue(evidence['source']['membership_crc_sha256_verified'])
+        self.assertEqual(evidence['verification_tool_snapshot_sha256']['package_port.py'],
+                         port.digest(PROJECT / 'tools/package_port.py'))
         # Isolated Python and absolute module origins prevent silently borrowing
         # missing imports from the live project's tools or an inherited PYTHONPATH.
         check = """import importlib, pathlib, sys
