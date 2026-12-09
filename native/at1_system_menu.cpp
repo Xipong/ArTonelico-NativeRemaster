@@ -699,12 +699,23 @@ bool update_page(Cpu &c, const PageBinding &b) {
 
 bool prepare_page(Cpu &c, const Binding &original, const PageBinding &b) {
     const auto owner = c.r[4].w[0], h = header(owner, b);
+    const auto refuse=[&] {
+        // An admitted page has only a marker, never space for the original
+        // 47 mutable records. Losing its caller/header proof must not send
+        // that marker to the original table writer.
+        const auto candidate=owner+b.owner_bytes;
+        const bool marker=span(owner,b.owner_bytes+extra_bytes) &&
+            read<std::uint32_t>(owner)>=candidate && read<std::uint32_t>(owner)<candidate+extra_bytes;
+        const bool original_initialization=h && !read<std::uint32_t>(h+12) && read<std::uint32_t>(owner)==b.widgets;
+        if(marker || (h && !original_initialization))throw std::runtime_error("owned native System preparation refused");
+        return false;
+    };
     if (!h || c.r[4].d[0] != owner || c.r[29].d[0] + 32 != owner ||
-        c.r[31].d[0] != b.prepare_continuation || c.r[28].d[0] != b.global_pointer) return false;
+        c.r[31].d[0] != b.prepare_continuation || c.r[28].d[0] != b.global_pointer) return refuse();
     const auto phase = read<std::uint32_t>(h + 12);
-    navigation_renew(owner,h,b);
     if ((phase != 1 && phase != 2) ||
-        read<std::uint32_t>(owner) != h + (phase==1?root_offset:child_offset)) return false;
+        read<std::uint32_t>(owner) != h + (phase==1?root_offset:child_offset)) return refuse();
+    navigation_renew(owner,h,b);
     // The original selector and handlers retain their state. Native paint
     // consumes those settings directly; no guest widget values are produced.
     c.pc = b.prepare_continuation;

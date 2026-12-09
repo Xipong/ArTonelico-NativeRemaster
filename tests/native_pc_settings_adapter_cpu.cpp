@@ -1,4 +1,5 @@
 #include "../native/at1_system_menu.cpp"
+#include "fixtures/system_value_font_boundary.hpp"
 #include <cassert>
 #include <iostream>
 #define AT1_FIXTURE_ABORT_MMIO
@@ -116,9 +117,9 @@ int main() {
     const auto before=std::vector<std::uint8_t>(g_ram+h,g_ram+h+menu::extra_bytes);
     c.r[31].d[0]^=4;menu::decorate_page(c,binding);assert(std::equal(before.begin(),before.end(),g_ram+h));
 
-    // Selecting the appended PC entry still prepares the six retail rows.
-    // None is selected: hide every original highlight and arrow natively,
-    // while updating the original labels/meters and preserving the PC entry.
+    // Selecting the appended PC entry keeps the original preparation charge,
+    // but the immutable native page owns all six root rows. Neither the
+    // retained template nor the small page marker may become a widget copy.
     menu::Binding values{};
     values.continuation=binding.prepare_continuation;values.global_pointer=binding.global_pointer;
     values.owner_bytes=bytes;values.caller_stack_bytes=32;values.selected_offset=binding.selected_offset;
@@ -138,20 +139,53 @@ int main() {
     }
     st8(values.settings+3,75);st8(values.settings+4,50);st8(values.settings+5,2);
     put32(owner,h+menu::root_offset);
-    const auto entry=h+menu::root_offset+49*48;
-    const auto entry_before=std::vector(g_ram+entry,g_ram+entry+48);
+    const auto page_before=std::vector(g_ram+h,g_ram+h+menu::extra_bytes);
     const auto template_before=std::vector(g_ram+values.widgets,g_ram+values.widgets+values.widget_bytes);
     Cpu prep{};prep.r[4].d[0]=owner;prep.r[29].d[0]=owner-32;
     prep.r[31].d[0]=values.continuation;prep.r[28].d[0]=values.global_pointer;
     prep.budget=values.instruction_budget-1;
     assert(menu::prepare_page(prep,values,binding));
     assert(prep.pc==values.continuation && prep.budget==0);
-    for(unsigned i=0;i<18;++i)assert(ld16(h+menu::root_offset+i*48+8)==0xffff);
-    for(unsigned i=0;i<3;++i)assert(ld32(h+menu::root_offset+values.layout.choices[i])==0x6000+8*i+4*(i&1));
-    assert(ld32(h+menu::root_offset+values.layout.meters[0].fill_offset)==125);
-    assert(ld32(h+menu::root_offset+values.layout.meters[1].fill_offset)==187);
-    assert(std::equal(entry_before.begin(),entry_before.end(),g_ram+entry));
+    assert(std::equal(page_before.begin(),page_before.end(),g_ram+h));
     assert(std::equal(template_before.begin(),template_before.end(),g_ram+values.widgets));
+    // A lost ownership proof cannot fall through to the original 47-record
+    // writer: the native extension now contains only the marker and mailbox.
+    for(unsigned fault=0;fault<10;++fault) {
+        auto rejected=prep;
+        rejected.budget=1000;
+        const unsigned at=fault<3?h+4*fault:fault==3?h+12:fault==4?owner:owner+binding.wrapper_return_offset;
+        const auto saved=ld64(at);
+        if(fault<6)st32(at,ld32(at)^4u);
+        if(fault==6)rejected.r[4].d[0]|=1ull<<32;
+        if(fault==7)rejected.r[29].d[0]+=16;
+        if(fault==8)rejected.r[31].d[0]+=4;
+        if(fault==9)rejected.r[28].d[0]+=4;
+        const auto before=rejected;
+        const auto memory=std::vector(g_ram,g_ram+kRamSize);
+        bool refused=false;
+        try {if(!menu::prepare_page(rejected,values,binding))menu::prepare(rejected,values);}
+        catch(const std::runtime_error &e) {refused=std::string_view(e.what())=="owned native System preparation refused";}
+        assert(refused && !std::memcmp(&before,&rejected,sizeof before));
+        assert(std::equal(memory.begin(),memory.end(),g_ram));
+        st64(at,saved);
+    }
+    // Before native initialization, the original template is still a valid
+    // owner. Refusal keeps its previous table preparation behavior.
+    const auto original_widgets=binding.widgets;binding.widgets=values.widgets;
+    st32(h+12,0);st32(owner,values.widgets);
+    auto original_page=prep;original_page.budget=1000;
+    const auto original_cpu=original_page;
+    assert(!menu::prepare_page(original_page,values,binding));
+    assert(!std::memcmp(&original_page,&original_cpu,sizeof original_cpu));
+    const auto reserved=std::vector(g_ram+h,g_ram+h+menu::extra_bytes);
+    menu::prepare(original_page,values);
+    for(unsigned i=0;i<18;++i)assert(ld16(values.widgets+i*48+8)==0xffff);
+    for(unsigned i=0;i<3;++i)assert(ld32(values.widgets+values.layout.choices[i])==0x6000+8*i+4*(i&1));
+    assert(ld32(values.widgets+values.layout.meters[0].fill_offset)==125);
+    assert(ld32(values.widgets+values.layout.meters[1].fill_offset)==187);
+    assert(std::equal(reserved.begin(),reserved.end(),g_ram+h));
+    std::copy(template_before.begin(),template_before.end(),g_ram+values.widgets);
+    binding.widgets=original_widgets;st32(h+12,1);st32(owner,h+menu::root_offset);
 
     // Run the real page update and pointer mailbox against a controlled
     // acknowledged child surface. Holding an original navigation direction
