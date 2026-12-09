@@ -398,7 +398,7 @@ void gallery_native_image() {
     ]:source+=wrap(name,part((out/unit).read_text(),lo,hi))
     # Reyvateil root: actual popup init/bind/update and complete draw/image path.
     # Actor resources, statistic helpers and nested menu execution are capture-only.
-    source=source.replace('using namespace ps2;', 'using namespace ps2;\nbool reyv_capture=false,reyv_assert_child_suspended=false,reyv_hold_stage4=false;bool reyv_lease_active();unsigned reyv_available=7,reyv_child_calls=0,reyv_next_stage=0,reyv_details=2,reyv_song_calls=0,reyv_song_actor=99;\n',1)
+    source=source.replace('using namespace ps2;', 'using namespace ps2;\nbool reyv_capture=false,reyv_assert_child_suspended=false,reyv_hold_stage4=false;bool keyboard_lease_active();unsigned reyv_available=7,reyv_child_calls=0,reyv_next_stage=0,reyv_details=2,reyv_song_calls=0,reyv_song_actor=99;\n',1)
     grath_adapt('void unit_006F(Cpu&c,std::uint32_t e,std::uint32_t d){',
         'void reyv_popup_draw(Cpu&,std::uint32_t,std::uint32_t);\nvoid unit_006F(Cpu&c,std::uint32_t e,std::uint32_t d){if(reyv_capture&&e==276){reyv_popup_draw(c,0,d);return;}if(reyv_capture&&(e==469||e==472||e==476||e==487)){c.pc=c.r[31].w[0];return;}')
     grath_adapt('void unit_0071(Cpu&c,std::uint32_t e,std::uint32_t d){',
@@ -408,11 +408,11 @@ void gallery_native_image() {
     grath_adapt('void unit_0010(Cpu &c,std::uint32_t e,std::uint32_t d){',
         'void unit_0010(Cpu &c,std::uint32_t e,std::uint32_t d){if(reyv_capture&&e==239){c.pc=c.r[31].w[0];return;}')
     grath_adapt('void unit_000F(Cpu &c,std::uint32_t e,std::uint32_t d){',
-        'void unit_000F(Cpu &c,std::uint32_t e,std::uint32_t d){if(reyv_capture&&e==124){if(reyv_assert_child_suspended&&reyv_lease_active())throw std::runtime_error("Reyvateil nested destination retained lease");++reyv_child_calls;reyv_next_stage=c.r[5].w[0];if(reyv_hold_stage4&&reyv_next_stage==4){c.pc=0x13cc38;return;}c.pc=c.r[31].w[0];return;}')
+        'void unit_000F(Cpu &c,std::uint32_t e,std::uint32_t d){if(reyv_capture&&e==124){if(reyv_assert_child_suspended&&keyboard_lease_active())throw std::runtime_error("Reyvateil nested destination retained lease");++reyv_child_calls;reyv_next_stage=c.r[5].w[0];if(reyv_hold_stage4&&reyv_next_stage==4){c.pc=0x13cc38;return;}c.pc=c.r[31].w[0];return;}')
     grath_adapt('void unit_000F(Cpu &c,std::uint32_t e,std::uint32_t d){','void reyv_popup_fade(Cpu&,std::uint32_t,std::uint32_t);\nvoid unit_000F(Cpu &c,std::uint32_t e,std::uint32_t d){if(reyv_capture&&e==158){reyv_popup_fade(c,0,d);return;}')
     grath_adapt('void unit_0007(Cpu &c,std::uint32_t e,std::uint32_t d){','void unit_0007(Cpu &c,std::uint32_t e,std::uint32_t d){if(reyv_capture&&e==81){st16(c.r[4].w[0]+2,0);st16(c.r[4].w[0]+6,15);c.pc=c.r[31].w[0];return;}if(reyv_capture&&e==98){c.pc=c.r[31].w[0];return;}')
     grath_adapt('void unit_0004(Cpu &c,std::uint32_t e,std::uint32_t){','void unit_0004(Cpu &c,std::uint32_t e,std::uint32_t){if(reyv_capture&&(e==263||e==255)){c.pc=c.r[31].w[0];return;}')
-    grath_adapt('void unit_0072(Cpu&c,std::uint32_t e,std::uint32_t d){','void unit_0072(Cpu&c,std::uint32_t e,std::uint32_t d){if(reyv_capture&&e==361){if(reyv_assert_child_suspended&&reyv_lease_active())throw std::runtime_error("Reyvateil Song Magic destination retained lease");++reyv_song_calls;reyv_song_actor=c.r[4].w[0];c.pc=c.r[31].w[0];return;}')
+    grath_adapt('void unit_0072(Cpu&c,std::uint32_t e,std::uint32_t d){','void unit_0072(Cpu&c,std::uint32_t e,std::uint32_t d){if(reyv_capture&&e==361){if(reyv_assert_child_suspended&&keyboard_lease_active())throw std::runtime_error("Reyvateil Song Magic destination retained lease");++reyv_song_calls;reyv_song_actor=c.r[4].w[0];c.pc=c.r[31].w[0];return;}')
     grath_adapt('void unit_0071(Cpu&c,std::uint32_t e,std::uint32_t d){','void reyv_actor_bind(Cpu&,std::uint32_t,std::uint32_t);void reyv_actor_visibility(Cpu&,std::uint32_t,std::uint32_t);\nvoid unit_0071(Cpu&c,std::uint32_t e,std::uint32_t d){if(reyv_capture&&e==14){reyv_actor_bind(c,0,d);return;}if(reyv_capture&&e==29){reyv_actor_visibility(c,0,d);return;}')
     source+=wrap('reyv_actor_bind',part((out/'unit_0071.cpp').read_text(),0x2c40fc,0x2c4178))
     source+=wrap('reyv_actor_visibility',part((out/'unit_0071.cpp').read_text(),0x2c4270,0x2c42b8))

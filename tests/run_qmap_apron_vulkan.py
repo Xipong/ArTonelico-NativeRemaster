@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Check ordinary field raster, depth, clear/scanout and authored source ownership on Vulkan."""
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import os
 from pathlib import Path
 import subprocess

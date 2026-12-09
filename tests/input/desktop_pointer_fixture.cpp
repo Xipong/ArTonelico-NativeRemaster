@@ -243,7 +243,7 @@ void selector(ps2::Cpu &c,unsigned n=mf::N){
  c.budget=1000000;c.r[4].w[0]=n+28;c.r[29].w[0]=n-16;c.r[31].w[0]=0x2bec6c;ps2::st32(n-16,0x2bf5b0);
  native_confirm(c,0,0);check(ps2::ld32(0xadea30)==0,"global pressed RAM mutated");
 }
-bool reyv_lease_active(){return desktop_input::keyboard_navigation().active(ps2::frame_count(),desktop_input::pointer_bridge().environment());}
+bool keyboard_lease_active(){return desktop_input::keyboard_navigation().active(ps2::frame_count(),desktop_input::pointer_bridge().environment());}
 void field_stock_pad(ps2::Cpu&,std::uint32_t,std::uint32_t);
 void field_stock_move(ps2::Cpu&,std::uint32_t,std::uint32_t);
 void field_source_input(){
@@ -687,6 +687,93 @@ void docked_menu_art(const char *elf_path){
  ::at1::hud_source::enabled.store(hud_enabled);
  menu_backdrop_art(patch,frame+1);
 }
+// The two retail Cards wrappers share an indexed popup root and four child lists.
+struct CardsFixture {
+ ps2::Cpu &cpu;
+ unsigned object;
+ static constexpr unsigned root_input = 0x2c666c;
+
+ void draw(unsigned frame) {
+  cpu.r[5].w[0]=object;cpu.r[29].w[0]=frame-48;cpu.r[31].w[0]=0x13cd50;
+  equipment_hook_002C6500(cpu);
+  ps2::st32(frame-64,0x13cd50);cpu.r[16].w[0]=object;cpu.r[17].w[0]=0xade9c0;
+  equipment_hook_002C65AC(cpu);
+ }
+
+ void present(unsigned frame) {
+  draw(frame);
+  const auto next=ps2::frame_count()+1;
+  clock_at(next);co.on_frame_submitted(ram,next,false);ack(next);flush();
+ }
+
+ void enter_child(unsigned phase, unsigned caller) {
+  cpu.r[4].w[0]=object;cpu.r[5].w[0]=phase;cpu.r[31].w[0]=caller;cpu.r[29].w[0]=object-80;
+  equipment_hook_0013CC38(cpu);
+  ps2::st16(object,phase);ps2::st32(object+1032,2);
+  ps2::st32(object-64,0x13cd18);ps2::st32(object-96,0x2c66b0);
+ }
+
+ void leave_child() {
+  cpu.r[16].w[0]=object;cpu.r[29].w[0]=object-128;equipment_hook_0013CD68(cpu);
+  ps2::st16(object,0);ps2::st32(object+1032,1);
+ }
+
+ void exercise_root_and_children() {
+  constexpr unsigned init[]={0x2c65c0,0x2c66e4,0x2c68c4,0x2c69fc,0x2c6b34};
+  constexpr unsigned input[]={root_input,0x2c67a0,0x2c6974,0x2c6aac,0x2c6be4};
+  ps2::st32(object+8,object);ps2::st32(object+12,0x2c63d0);ps2::st32(object+16,0x2c64d8);
+  ps2::st32(object+24,0x2c6500);ps2::st32(object+28,5);
+  for(unsigned i=0;i<5;++i){ps2::st32(object+32+i*4,init[i]);ps2::st32(object+432+i*4,input[i]);}
+  cpu.r[29].w[0]=object;equipment_hook_002C6CBC(cpu);
+  cpu.r[4].w[0]=object;cpu.r[5].w[0]=0;cpu.r[29].w[0]=object;cpu.r[31].w[0]=0x2c6d40;
+  equipment_hook_0013CC38(cpu);ps2::st32(object+1032,1);flush();
+  check(co.owner()==Owner::cards&&!keyboard_lease_active(),"indexed root inherited keyboard");
+  present(object);check(keyboard_lease_active(),"indexed root source ACK missing");
+  check(!transport.click(ps2::frame_count(),10000,10000,false).owned,"indexed root invented pointer geometry");
+
+  const auto popup=object+1524;
+  for(unsigned button:{0u,0x10u,0x40u,0x4000u}){
+   mf::fixture();std::copy_n(ram.begin()+mf::N+28,1060,ram.begin()+popup+28);
+   ps2::st32(popup+1076,0x3f800000);ps2::st16(popup+1052,4);ps2::st16(popup+1054,1);
+   ps2::st16(popup+1064,0x5700);ps2::st16(popup+1058,1);ps2::st32(0xadea30,button);
+   cpu={};cpu.budget=1000000;cpu.r[4].w[0]=object;cpu.r[29].w[0]=object-512;cpu.r[31].w[0]=0x765432;
+   indexed_root_native(cpu,0,0);
+   check(cpu.pc==0x765432&&cpu.r[2].sw[0]==(button==0x4000?1:-1),"indexed root original cancel/result");
+   check(ps2::ld16(popup+1058)==(button==0x10?0u:button==0x40?2u:1u),"indexed original root navigation");
+   check(ps2::ld32(0xadea30)==button,"indexed root rewrote pad");
+  }
+  ps2::st32(0xadea30,0);
+  for(unsigned phase:{1u,2u,3u,4u,65535u}){
+   ps2::st16(object,phase);flush();check(co.owner()==Owner::none,"indexed recursive phase admitted");
+   ps2::st16(object,0);flush();check(!keyboard_lease_active(),"indexed root phase return reused ACK");present(object);
+  }
+
+  const auto child_frame=object-80, list=object+4048;
+  constexpr decltype(&cards_child_1) handlers[]={cards_child_1,cards_child_2,cards_child_3,cards_child_4};
+  for(unsigned phase=1;phase<=4;++phase){
+   enter_child(phase,0x765432);present(child_frame);check(!keyboard_lease_active(),"Cards forged child caller admitted");
+   leave_child();present(object);
+
+   enter_child(phase,0x2c66b0);flush();check(!keyboard_lease_active(),"Cards child inherited parent ACK");
+   present(child_frame);check(keyboard_lease_active(),"Cards exact child ACK rejected");
+   ps2::st16(object,phase==4?1:phase+1);flush();check(!keyboard_lease_active(),"Cards child stage mismatch admitted");
+   ps2::st16(object,phase);present(child_frame);
+   ps2::st32(object-64,0);flush();check(!keyboard_lease_active(),"Cards mutated parent return admitted");
+   ps2::st32(object-64,0x13cd18);present(child_frame);
+
+   // Run the complete native stage cancel, list selector and hide/fade helpers.
+   mf::fixture();std::copy_n(ram.begin()+mf::N+28,1060,ram.begin()+list+58);
+   ps2::st32(list+12,1);ps2::st32(list+2144,0);ps2::st16(list+1092,0);ps2::st32(0xadea30,0x4000);
+   cpu={};cpu.budget=1000000;cpu.r[4].w[0]=object;cpu.r[29].w[0]=object-512;cpu.r[31].w[0]=0x765432;
+   handlers[phase-1](cpu,0,0);
+   check(cpu.pc==0x765432&&cpu.r[2].w[0]==1,"Cards original child cancel failed");
+   check(ps2::ld16(list+2174)==2&&ps2::ld16(list+2172)==1,"Cards original child hide missing");
+   check(ps2::ld32(0xadea30)==0x4000,"Cards child rewrote pad");ps2::st32(0xadea30,0);
+   leave_child();flush();check(!keyboard_lease_active(),"Cards child exit leaked ACK");present(object);
+  }
+ }
+};
+
 int main(int argc,char **argv){try{
  check(argc==2 || argc==3 || argc==4,"image argument");std::ifstream input(argv[1],std::ios::binary);
  image.resize(ps2::kRamSize);input.read(reinterpret_cast<char*>(image.data()),image.size());check(bool(input),"RAM image");
@@ -972,18 +1059,18 @@ int main(int argc,char **argv){try{
  for(unsigned i=0;i<5;++i){ps2::st32(SO+32+i*4,si[i]);ps2::st32(SO+432+i*4,su[i]);}
  ps2::st32(SO+28,5);c.r[29].w[0]=SO;equipment_hook_002C3D98(c);
  c.r[4].w[0]=SO;c.r[29].w[0]=SO;equipment_hook_0013CC38(c);ps2::st32(SO+1032,1);flush();
- check(co.owner()==Owner::status&&!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"status inherited navigation");
+ check(co.owner()==Owner::status&&!keyboard_lease_active(),"status inherited navigation");
  auto status_draw=[&](){c.r[5].w[0]=SO;c.r[29].w[0]=SO-48;c.r[31].w[0]=0x13cd50;equipment_hook_002C2784(c);
   ps2::st32(SO-112+40,0x13cd50);c.r[18].w[0]=SO;equipment_hook_002C2A5C(c);};
  auto status_ack=[&](){auto f=ps2::frame_count()+1;status_draw();clock_at(f);co.on_frame_submitted(ram,f,false);ack(f);flush();};
- status_ack();check(desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"status source draw ACK missing");
+ status_ack();check(keyboard_lease_active(),"status source draw ACK missing");
  check(!transport.click(ps2::frame_count(),10000,10000,false).owned,"status invented pointer surface");
  transport.publish_environment({true,false,wide,wide?14u:13u});flush();
- check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"status focus loss kept lease");
+ check(!keyboard_lease_active(),"status focus loss kept lease");
  transport.publish_environment({true,true,wide,wide?14u:13u});flush();
- check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"status focus regain invented ACK");status_ack();
+ check(!keyboard_lease_active(),"status focus regain invented ACK");status_ack();
  status_draw();submit(ps2::frame_count()+1);ack(ps2::frame_count(),false);flush();
- check(desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"failed status Present revoked the still-visible lease");status_ack();
+ check(keyboard_lease_active(),"failed status Present revoked the still-visible lease");status_ack();
  // Exact Status horizontal tab consumer, actual left/right/cancel native pad bits.
  for(unsigned button:{0x80u,0x20u,0x4000u}){
   ps2::st32(ST,1|2|4|8);ps2::st32(ST+4,3);ps2::st32(ST+8,1);ps2::st32(0xadea30,button);
@@ -994,15 +1081,15 @@ int main(int argc,char **argv){try{
   check(ps2::ld32(0xadea30)==button,"status rewrote native input");
  }
  ps2::st32(0xadea30,0);
- for(unsigned i=0;i<120;++i){clock_at(ps2::frame_count()+1);flush();check(desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"status held lease expired");}
+ for(unsigned i=0;i<120;++i){clock_at(ps2::frame_count()+1);flush();check(keyboard_lease_active(),"status held lease expired");}
  c.r[4].w[0]=0x1600000;c.r[29].w[0]=SO-1024;equipment_hook_0013CC38(c);flush();
- check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"status unknown modal inherited lease");
+ check(!keyboard_lease_active(),"status unknown modal inherited lease");
  c.r[16].w[0]=0x1600000;c.r[29].w[0]=SO-1072;equipment_hook_0013CD68(c);flush();
- check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"status modal return invented ACK");status_ack();
- ps2::st32(SO+432,0);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"status mutated callback kept lease");
- ps2::st32(SO+432,su[0]);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"status restored callback invented ACK");status_ack();
+ check(!keyboard_lease_active(),"status modal return invented ACK");status_ack();
+ ps2::st32(SO+432,0);flush();check(!keyboard_lease_active(),"status mutated callback kept lease");
+ ps2::st32(SO+432,su[0]);flush();check(!keyboard_lease_active(),"status restored callback invented ACK");status_ack();
  c.r[16].w[0]=SO;c.r[29].w[0]=SO-48;equipment_hook_0013CD68(c);flush();
- check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"status framework exit kept lease");
+ check(!keyboard_lease_active(),"status framework exit kept lease");
  c.r[29].w[0]=SO;equipment_hook_002C3E24(c);
  (void)SW;
  }
@@ -1026,16 +1113,16 @@ int main(int argc,char **argv){try{
  c.r[29].w[0]=LOOP-16;equipment_hook_0030C0F0(c);flush();
  check(co.owner()!=Owner::save_slots,"wrong slot loop stack acquired owner");
  c.r[29].w[0]=LOOP;equipment_hook_0030C0F0(c);flush();
- check(co.owner()==Owner::save_slots&&!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Save inherited keyboard");
+ check(co.owner()==Owner::save_slots&&!keyboard_lease_active(),"Save inherited keyboard");
  auto save_draw=[&](){c.r[29].w[0]=LOOP;c.r[28].w[0]=GP;c.r[18].w[0]=0xade9c0;equipment_hook_0030C314(c);equipment_hook_0030C334(c);};
  auto save_ack=[&](){save_draw();auto f=ps2::frame_count()+1;clock_at(f);co.on_frame_submitted(ram,f,false);ack(f);flush();};
- save_ack();check(desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Save slot ACK missing");
+ save_ack();check(keyboard_lease_active(),"Save slot ACK missing");
  check(!transport.click(ps2::frame_count(),10000,10000,false).owned,"Save invented pointer geometry");
- ps2::st32(GP-20544,SAVE+16);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"mutated Save singleton kept lease");
- ps2::st32(GP-20544,SAVE);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"restored Save singleton reused ACK");save_ack();
- c.r[4].w[0]=0x1600000;c.r[29].w[0]=ES-1024;equipment_hook_0013CC38(c);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Save leaked to unknown modal");
- c.r[16].w[0]=0x1600000;c.r[29].w[0]=ES-1072;equipment_hook_0013CD68(c);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Save unknown modal return invented ACK");save_ack();
- save_draw();submit(ps2::frame_count()+1);ack(ps2::frame_count(),false);flush();check(desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"failed Save Present revoked the still-visible lease");save_ack();
+ ps2::st32(GP-20544,SAVE+16);flush();check(!keyboard_lease_active(),"mutated Save singleton kept lease");
+ ps2::st32(GP-20544,SAVE);flush();check(!keyboard_lease_active(),"restored Save singleton reused ACK");save_ack();
+ c.r[4].w[0]=0x1600000;c.r[29].w[0]=ES-1024;equipment_hook_0013CC38(c);flush();check(!keyboard_lease_active(),"Save leaked to unknown modal");
+ c.r[16].w[0]=0x1600000;c.r[29].w[0]=ES-1072;equipment_hook_0013CD68(c);flush();check(!keyboard_lease_active(),"Save unknown modal return invented ACK");save_ack();
+ save_draw();submit(ps2::frame_count()+1);ack(ps2::frame_count(),false);flush();check(keyboard_lease_active(),"failed Save Present revoked the still-visible lease");save_ack();
  // Original 12-slot native input handler, including real busy getter/setter.
  // Confirm returns a native result only; no save writer or filesystem is invoked.
  for(unsigned occupied:{0u,1u})for(unsigned selected=0;selected<12;++selected)for(unsigned button:{0x10u,0x40u,0x2000u,0x4000u}){
@@ -1050,10 +1137,10 @@ int main(int argc,char **argv){try{
   check(ps2::ld32(0xadea30)==button,"Save rewrote native pad");
  }
  ps2::st32(0xadea30,0);
- for(unsigned i=0;i<120;++i){clock_at(ps2::frame_count()+1);flush();check(desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Save held keyboard expired");}
+ for(unsigned i=0;i<120;++i){clock_at(ps2::frame_count()+1);flush();check(keyboard_lease_active(),"Save held keyboard expired");}
  for(unsigned phase:{0u,1u,3u,5u,14u,65535u}){
-  ps2::st16(SAVE+63076,phase);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Save unknown phase inherited lease");
-  ps2::st16(SAVE+63076,2);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Save return invented ACK");save_ack();
+  ps2::st16(SAVE+63076,phase);flush();check(!keyboard_lease_active(),"Save unknown phase inherited lease");
+  ps2::st16(SAVE+63076,2);flush();check(!keyboard_lease_active(),"Save return invented ACK");save_ack();
  }
  // Only Save phase10/message17 admits its initialized two-choice overwrite popup.
  {constexpr unsigned W=SAVE+308;
@@ -1063,8 +1150,8 @@ int main(int argc,char **argv){try{
    c.r[4].w[0]=W;popup_activate(c,0,0);ps2::st8(W+1070,128);
    for(unsigned row=0;row<2;++row){ps2::st16(SAVE+1388+row*8,3);ps2::st16(SAVE+1390+row*8,3);ps2::st32(SAVE+1392+row*8,0xa80000-26056+row*8);}
    ps2::st16(SAVE+63076,10);ps2::st16(SAVE+63080,17);};
-  popup();flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"overwrite inherited slot ACK");
-  save_ack();check(desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment())==(mode==3),"overwrite mode/ACK gate");
+  popup();flush();check(!keyboard_lease_active(),"overwrite inherited slot ACK");
+  save_ack();check(keyboard_lease_active()==(mode==3),"overwrite mode/ACK gate");
   if(mode==3){
    for(unsigned selection:{0u,1u})for(unsigned button:{0u,0x10u,0x40u,0x2000u,0x4000u}){
     popup();ps2::st16(W+1058,selection);ps2::st32(0xadea28,button);ps2::st32(0xadea30,button);c={};c.budget=1000000;c.r[4].w[0]=W;c.r[29].w[0]=ES-1024;c.r[31].w[0]=0x765432;
@@ -1074,82 +1161,39 @@ int main(int argc,char **argv){try{
    }
    ps2::st32(0xadea28,0);ps2::st32(0xadea30,0);popup();save_ack();
    for(unsigned offset:{63080u,320u,324u,332u,1360u,1362u,1372u,1378u,1388u,1392u,1400u}){
-    unsigned original=ps2::ld32(SAVE+offset);ps2::st32(SAVE+offset,0);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"overwrite malformed source retained lease");
-    ps2::st32(SAVE+offset,original);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"overwrite repair reused ACK");save_ack();
+    unsigned original=ps2::ld32(SAVE+offset);ps2::st32(SAVE+offset,0);flush();check(!keyboard_lease_active(),"overwrite malformed source retained lease");
+    ps2::st32(SAVE+offset,original);flush();check(!keyboard_lease_active(),"overwrite repair reused ACK");save_ack();
    }
-   save_draw();ps2::st16(SAVE+63076,2);auto f=ps2::frame_count()+1;clock_at(f);co.on_frame_submitted(ram,f,false);ack(f);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"overwrite stale phase draw ACK accepted");
+   save_draw();ps2::st16(SAVE+63076,2);auto f=ps2::frame_count()+1;clock_at(f);co.on_frame_submitted(ram,f,false);ack(f);flush();check(!keyboard_lease_active(),"overwrite stale phase draw ACK accepted");
   }
-  ps2::st16(SAVE+63076,2);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"slot inherited overwrite ACK");save_ack();
+  ps2::st16(SAVE+63076,2);flush();check(!keyboard_lease_active(),"slot inherited overwrite ACK");save_ack();
  }
- ps2::st16(SAVE+63078,mode==2?3:2);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Load borrowed Save lease");ps2::st16(SAVE+63078,mode);save_ack();
- transport.publish_environment({true,false,wide,wide?16u:15u});flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Save focus loss kept lease");
- transport.publish_environment({true,true,wide,wide?16u:15u});flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Save focus regain invented ACK");save_ack();
- c.r[29].w[0]=LOOP;equipment_hook_0030C34C(c);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Save native loop exit kept lease");
+ ps2::st16(SAVE+63078,mode==2?3:2);flush();check(!keyboard_lease_active(),"Load borrowed Save lease");ps2::st16(SAVE+63078,mode);save_ack();
+ transport.publish_environment({true,false,wide,wide?16u:15u});flush();check(!keyboard_lease_active(),"Save focus loss kept lease");
+ transport.publish_environment({true,true,wide,wide?16u:15u});flush();check(!keyboard_lease_active(),"Save focus regain invented ACK");save_ack();
+ c.r[29].w[0]=LOOP;equipment_hook_0030C34C(c);flush();check(!keyboard_lease_active(),"Save native loop exit kept lease");
  c.r[29].w[0]=ES-(mode==2?32:16);if(mode==2)equipment_hook_0030C4D4(c);else equipment_hook_0030C578(c);flush();
  }
- // Main ID9: only its phase0 root, never its recursive child framework.
+ // Main ID9 enters Cards through the in-game mode0 wrapper.
  for(bool wide:{false,true}){
  transport.publish_environment({true,true,wide,wide?20u:19u});flush();
- constexpr unsigned ENTRY=ES-16,O=ENTRY-32704,W=O+1524;
+ constexpr unsigned ENTRY=ES-16,O=ENTRY-32704;
  c={};c.r[4].w[0]=0;c.r[29].w[0]=ENTRY;c.r[31].w[0]=0x2c6d64;ps2::st32(ENTRY,0);equipment_hook_002C6C6C(c);flush();
  check(co.owner()!=Owner::cards,"indexed menu unknown wrapper acquired owner");
  ps2::st32(ENTRY,0x2bf3d4);c.r[29].w[0]=ENTRY;equipment_hook_002C6C6C(c);
  std::fill(ram.begin()+O,ram.begin()+ENTRY,0);ps2::st32(ENTRY-16,0x2c6d64);
- ps2::st32(O+8,O);ps2::st32(O+12,0x2c63d0);ps2::st32(O+16,0x2c64d8);ps2::st32(O+24,0x2c6500);ps2::st32(O+28,5);
- constexpr unsigned ini[]={0x2c65c0,0x2c66e4,0x2c68c4,0x2c69fc,0x2c6b34};
- constexpr unsigned inp[]={0x2c666c,0x2c67a0,0x2c6974,0x2c6aac,0x2c6be4};
- for(unsigned i=0;i<5;++i){ps2::st32(O+32+i*4,ini[i]);ps2::st32(O+432+i*4,inp[i]);}
- c.r[29].w[0]=O;equipment_hook_002C6CBC(c);c.r[4].w[0]=O;c.r[5].w[0]=0;c.r[29].w[0]=O;c.r[31].w[0]=0x2c6d40;equipment_hook_0013CC38(c);ps2::st32(O+1032,1);flush();
- check(co.owner()==Owner::cards&&!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"indexed root inherited keyboard");
- unsigned cards_frame=O;
- auto indexed_draw=[&](){c.r[5].w[0]=O;c.r[29].w[0]=cards_frame-48;c.r[31].w[0]=0x13cd50;equipment_hook_002C6500(c);
-  ps2::st32(cards_frame-80+16,0x13cd50);c.r[16].w[0]=O;c.r[17].w[0]=0xade9c0;equipment_hook_002C65AC(c);};
- auto indexed_ack=[&](){indexed_draw();auto f=ps2::frame_count()+1;clock_at(f);co.on_frame_submitted(ram,f,false);ack(f);flush();};
- indexed_ack();check(desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"indexed root source ACK missing");
- check(!transport.click(ps2::frame_count(),10000,10000,false).owned,"indexed root invented pointer geometry");
- // Original phase handler -> popup -> native selector. No recursive confirm branch is invoked.
- for(unsigned button:{0u,0x10u,0x40u,0x4000u}){
-  mf::fixture();std::copy(ram.begin()+mf::N+28,ram.begin()+mf::N+28+1060,ram.begin()+W+28);
-  ps2::st32(W+1076,0x3f800000);ps2::st16(W+1052,4);ps2::st16(W+1054,1);ps2::st16(W+1064,0x5700);ps2::st16(W+1058,1);ps2::st32(0xadea30,button);
-  c={};c.budget=1000000;c.r[4].w[0]=O;c.r[29].w[0]=O-512;c.r[31].w[0]=0x765432;indexed_root_native(c,0,0);
-  check(c.pc==0x765432&&c.r[2].sw[0]==(button==0x4000?1:-1),"indexed root original cancel/result");
-  check(ps2::ld16(W+1058)==(button==0x10?0u:button==0x40?2u:1u),"indexed original root navigation");
-  check(ps2::ld32(0xadea30)==button,"indexed root rewrote pad");
- }
- ps2::st32(0xadea30,0);
- for(unsigned phase:{1u,2u,3u,4u,65535u}){ps2::st16(O,phase);flush();check(co.owner()==Owner::none,"indexed recursive phase admitted");ps2::st16(O,0);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"indexed root phase return reused ACK");indexed_ack();}
- // Authenticate only the exact root callback's nested phase1..4 frame.
- for(unsigned phase=1;phase<=4;++phase){
-  c.r[4].w[0]=O;c.r[5].w[0]=phase;c.r[31].w[0]=0x765432;c.r[29].w[0]=O-80;equipment_hook_0013CC38(c);
-  ps2::st16(O,phase);ps2::st32(O+1032,2);ps2::st32(O-64,0x13cd18);ps2::st32(O-96,0x2c66b0);cards_frame=O-80;
-  indexed_ack();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Cards forged child caller admitted");
-  c.r[16].w[0]=O;c.r[29].w[0]=O-128;equipment_hook_0013CD68(c);ps2::st16(O,0);ps2::st32(O+1032,1);cards_frame=O;indexed_ack();
-  c.r[4].w[0]=O;c.r[5].w[0]=phase;c.r[31].w[0]=0x2c66b0;c.r[29].w[0]=O-80;equipment_hook_0013CC38(c);
-  ps2::st16(O,phase);ps2::st32(O+1032,2);ps2::st32(O-64,0x13cd18);ps2::st32(O-96,0x2c66b0);cards_frame=O-80;flush();
-  check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Cards child inherited parent ACK");indexed_ack();
-  check(desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Cards exact child ACK rejected");
-  ps2::st16(O,phase==4?1:phase+1);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Cards child stage mismatch admitted");ps2::st16(O,phase);indexed_ack();
-  ps2::st32(O-64,0);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Cards mutated parent return admitted");ps2::st32(O-64,0x13cd18);indexed_ack();
-  // Full original stage cancel -> original list selector -> original hide/fade helpers.
-  constexpr unsigned G=O+4048;mf::fixture();std::copy(ram.begin()+mf::N+28,ram.begin()+mf::N+28+1060,ram.begin()+G+58);
-  ps2::st32(G+12,1);ps2::st32(G+2144,0);ps2::st16(G+1092,0);ps2::st32(0xadea30,0x4000);
-  c={};c.budget=1000000;c.r[4].w[0]=O;c.r[29].w[0]=O-512;c.r[31].w[0]=0x765432;
-  switch(phase){case 1:cards_child_1(c,0,0);break;case 2:cards_child_2(c,0,0);break;case 3:cards_child_3(c,0,0);break;case 4:cards_child_4(c,0,0);break;}
-  check(c.pc==0x765432&&c.r[2].w[0]==1,"Cards original child cancel failed");
-  check(ps2::ld16(G+2174)==2&&ps2::ld16(G+2172)==1,"Cards original child hide missing");check(ps2::ld32(0xadea30)==0x4000,"Cards child rewrote pad");ps2::st32(0xadea30,0);
-  c.r[16].w[0]=O;c.r[29].w[0]=O-128;equipment_hook_0013CD68(c);ps2::st16(O,0);ps2::st32(O+1032,1);cards_frame=O;flush();
-  check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Cards child exit leaked ACK");indexed_ack();
- }
- ps2::st32(O+32672,1);flush();check(co.owner()==Owner::none,"indexed alternate entry admitted");ps2::st32(O+32672,0);indexed_ack();
+ CardsFixture cards{c,O};
+ cards.exercise_root_and_children();
+ ps2::st32(O+32672,1);flush();check(co.owner()==Owner::none,"indexed alternate entry admitted");ps2::st32(O+32672,0);cards.present(O);
  c.r[4].w[0]=O;c.r[29].w[0]=O-1024;equipment_hook_0013CC38(c);ps2::st32(O+1032,2);flush();
- check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"recursive framework inherited root ACK");
- indexed_ack();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"recursive same-object frame acquired fresh root ACK");
+ check(!keyboard_lease_active(),"recursive framework inherited root ACK");
+ cards.present(O);check(!keyboard_lease_active(),"recursive same-object frame acquired fresh root ACK");
  c.r[16].w[0]=O;c.r[29].w[0]=O-1072;equipment_hook_0013CD68(c);ps2::st32(O+1032,1);flush();
- check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"recursive return invented root ACK");indexed_ack();
- indexed_draw();submit(ps2::frame_count()+1);ack(ps2::frame_count(),false);flush();check(desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"failed indexed Present revoked the still-visible lease");indexed_ack();
- ps2::st32(O+432,0);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"indexed callback drift retained lease");ps2::st32(O+432,inp[0]);indexed_ack();
+ check(!keyboard_lease_active(),"recursive return invented root ACK");cards.present(O);
+ cards.draw(O);submit(ps2::frame_count()+1);ack(ps2::frame_count(),false);flush();check(keyboard_lease_active(),"failed indexed Present revoked the still-visible lease");cards.present(O);
+ ps2::st32(O+432,0);flush();check(!keyboard_lease_active(),"indexed callback drift retained lease");ps2::st32(O+432,CardsFixture::root_input);cards.present(O);
  c.r[16].w[0]=O;c.r[29].w[0]=O-48;equipment_hook_0013CD68(c);c.r[29].w[0]=O;equipment_hook_002C6D48(c);flush();
- check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"indexed source teardown retained lease");
+ check(!keyboard_lease_active(),"indexed source teardown retained lease");
  }
  // Formation: bounded native root and its three exact recursive stages.
  for(bool wide:{false,true}){
@@ -1162,21 +1206,21 @@ int main(int argc,char **argv){try{
  constexpr unsigned ini[]={0x2c842c,0x2c866c,0x2c87f8,0x2c8910},inp[]={0x2c8468,0x2c86c0,0x2c8848,0x2c8a0c},callers[]={0,0x2c85e0,0x2c8610,0x2c8638};
  for(unsigned i=0;i<4;++i){ps2::st32(O+32+i*4,ini[i]);ps2::st32(O+432+i*4,inp[i]);}
  c.r[29].w[0]=O;equipment_hook_002C8B00(c);c.r[4].w[0]=O;c.r[5].w[0]=0;c.r[29].w[0]=O;c.r[31].w[0]=0x2c8b6c;equipment_hook_0013CC38(c);ps2::st32(O+1032,1);flush();
- check(co.owner()==Owner::formation&&!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Formation inherited ACK");
+ check(co.owner()==Owner::formation&&!keyboard_lease_active(),"Formation inherited ACK");
  unsigned frame=O;
  auto draw=[&](){c.r[5].w[0]=O;c.r[29].w[0]=frame-48;c.r[31].w[0]=0x13cd50;equipment_hook_002C82D8(c);ps2::st32(frame-64,0x13cd50);c.r[16].w[0]=O;equipment_hook_002C8380(c);};
  auto present=[&](){draw();auto f=ps2::frame_count()+1;clock_at(f);co.on_frame_submitted(ram,f,false);ack(f);flush();};
- present();check(desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Formation root ACK missing");
+ present();check(keyboard_lease_active(),"Formation root ACK missing");
  check(!transport.click(ps2::frame_count(),10000,10000,false).owned,"Formation invented pointer");
  for(unsigned phase=0;phase<4;++phase){
   if(phase){
-   ps2::st16(O,phase);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Formation unscoped child admitted");
-   c.r[4].w[0]=O;c.r[5].w[0]=phase;c.r[31].w[0]=0x765432;c.r[29].w[0]=O-96;equipment_hook_0013CC38(c);ps2::st32(O+1032,2);ps2::st32(O-56,0x13cd18);ps2::st32(O-112,callers[phase]);frame=O-96;present();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Formation forged child caller admitted");
+   ps2::st16(O,phase);flush();check(!keyboard_lease_active(),"Formation unscoped child admitted");
+   c.r[4].w[0]=O;c.r[5].w[0]=phase;c.r[31].w[0]=0x765432;c.r[29].w[0]=O-96;equipment_hook_0013CC38(c);ps2::st32(O+1032,2);ps2::st32(O-56,0x13cd18);ps2::st32(O-112,callers[phase]);frame=O-96;present();check(!keyboard_lease_active(),"Formation forged child caller admitted");
    c.r[16].w[0]=O;c.r[29].w[0]=O-144;equipment_hook_0013CD68(c);ps2::st32(O+1032,1);frame=O;
    c.r[4].w[0]=O;c.r[5].w[0]=phase;c.r[31].w[0]=callers[phase];c.r[29].w[0]=O-96;equipment_hook_0013CC38(c);ps2::st32(O+1032,2);ps2::st32(O-56,0x13cd18);ps2::st32(O-112,callers[phase]);frame=O-96;
-   flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Formation child inherited ACK");present();check(desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Formation child ACK missing");
-   ps2::st32(O-56,0);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Formation bad return admitted");ps2::st32(O-56,0x13cd18);present();
-   ps2::st16(O,phase==3?1:phase+1);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Formation wrong phase admitted");ps2::st16(O,phase);present();
+   flush();check(!keyboard_lease_active(),"Formation child inherited ACK");present();check(keyboard_lease_active(),"Formation child ACK missing");
+   ps2::st32(O-56,0);flush();check(!keyboard_lease_active(),"Formation bad return admitted");ps2::st32(O-56,0x13cd18);present();
+   ps2::st16(O,phase==3?1:phase+1);flush();check(!keyboard_lease_active(),"Formation wrong phase admitted");ps2::st16(O,phase);present();
   }
   // Exact original input wrappers, without party mutation/preview/game-data handlers.
   for(unsigned button:{0u,0x2000u,0x4000u}){
@@ -1188,13 +1232,13 @@ int main(int argc,char **argv){try{
    check(c.pc==0x765432&&c.r[2].w[0]==(button==0x2000?1u:button==0x4000?2u:5u),"Formation original selector result");check(ps2::ld32(0xadea30)==button,"Formation rewrote pad");
   }
   ps2::st32(0xadea30,0);
-  if(phase){c.r[16].w[0]=O;c.r[29].w[0]=O-144;equipment_hook_0013CD68(c);ps2::st16(O,0);ps2::st32(O+1032,1);frame=O;flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Formation child exit retained ACK");present();}
+  if(phase){c.r[16].w[0]=O;c.r[29].w[0]=O-144;equipment_hook_0013CD68(c);ps2::st16(O,0);ps2::st32(O+1032,1);frame=O;flush();check(!keyboard_lease_active(),"Formation child exit retained ACK");present();}
  }
- for(unsigned phase:{4u,65535u}){ps2::st16(O,phase);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Formation unknown phase admitted");ps2::st16(O,0);present();}
- draw();auto failed=ps2::frame_count()+1;clock_at(failed);co.on_frame_submitted(ram,failed,false);ack(failed,false);flush();check(desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"failed Formation Present revoked the still-visible lease");present();
- transport.publish_environment({true,false,wide,wide?24u:23u});flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Formation focus loss retained ACK");transport.publish_environment({true,true,wide,wide?24u:23u});flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Formation focus regain invented ACK");present();
- ps2::st32(O+432,0);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Formation callback drift admitted");ps2::st32(O+432,inp[0]);present();
- c.r[16].w[0]=O;c.r[29].w[0]=O-48;equipment_hook_0013CD68(c);c.r[29].w[0]=O;equipment_hook_002C8B74(c);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Formation exit retained ACK");
+ for(unsigned phase:{4u,65535u}){ps2::st16(O,phase);flush();check(!keyboard_lease_active(),"Formation unknown phase admitted");ps2::st16(O,0);present();}
+ draw();auto failed=ps2::frame_count()+1;clock_at(failed);co.on_frame_submitted(ram,failed,false);ack(failed,false);flush();check(keyboard_lease_active(),"failed Formation Present revoked the still-visible lease");present();
+ transport.publish_environment({true,false,wide,wide?24u:23u});flush();check(!keyboard_lease_active(),"Formation focus loss retained ACK");transport.publish_environment({true,true,wide,wide?24u:23u});flush();check(!keyboard_lease_active(),"Formation focus regain invented ACK");present();
+ ps2::st32(O+432,0);flush();check(!keyboard_lease_active(),"Formation callback drift admitted");ps2::st32(O+432,inp[0]);present();
+ c.r[16].w[0]=O;c.r[29].w[0]=O-48;equipment_hook_0013CD68(c);c.r[29].w[0]=O;equipment_hook_002C8B74(c);flush();check(!keyboard_lease_active(),"Formation exit retained ACK");
  }
  // Song Magic main wrapper only, never the targeted alternate wrapper.
  for(bool wide:{false,true}){
@@ -1205,12 +1249,12 @@ int main(int argc,char **argv){try{
  std::fill(ram.begin()+O,ram.begin()+ES,0);ps2::st32(ES-16,0x2bf3b4);ps2::st32(O-8,0x2cadc0);ps2::st32(O+15488,0xffffffff);
  ps2::st32(O+8,O);ps2::st32(O+12,0x2ca6f8);ps2::st32(O+16,0x2ca7a8);ps2::st32(O+24,0x2ca7ec);ps2::st32(O+28,1);ps2::st32(O+32,0x2ca980);ps2::st32(O+432,0x2caaa0);
  c.r[29].w[0]=F;c.r[16].w[0]=O;equipment_hook_002CAD84(c);c.r[4].w[0]=O;c.r[5].w[0]=0;c.r[29].w[0]=F;c.r[31].w[0]=0x2cad90;equipment_hook_0013CC38(c);ps2::st32(O+1032,1);flush();
- check(co.owner()==Owner::song_magic&&!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Song inherited ACK");
+ check(co.owner()==Owner::song_magic&&!keyboard_lease_active(),"Song inherited ACK");
  auto draw=[&](){c.r[5].w[0]=O;c.r[29].w[0]=F-48;c.r[31].w[0]=0x13cd50;equipment_hook_002CA7EC(c);ps2::st32(F-64,0x13cd50);c.r[17].w[0]=O;equipment_hook_002CA870(c);};
  auto present=[&](){draw();auto f=ps2::frame_count()+1;clock_at(f);co.on_frame_submitted(ram,f,false);ack(f);flush();};
- present();check(desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Song source ACK missing");check(!transport.click(ps2::frame_count(),10000,10000,false).owned,"Song invented pointer");
- for(unsigned mode:{0u,1u,7u}){ps2::st32(O+15488,mode);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Song alternate targeted mode admitted");ps2::st32(O+15488,0xffffffff);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Song mode return reused ACK");present();}
- for(unsigned phase:{1u,65535u}){ps2::st16(O,phase);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Song unknown stage admitted");ps2::st16(O,0);present();}
+ present();check(keyboard_lease_active(),"Song source ACK missing");check(!transport.click(ps2::frame_count(),10000,10000,false).owned,"Song invented pointer");
+ for(unsigned mode:{0u,1u,7u}){ps2::st32(O+15488,mode);flush();check(!keyboard_lease_active(),"Song alternate targeted mode admitted");ps2::st32(O+15488,0xffffffff);flush();check(!keyboard_lease_active(),"Song mode return reused ACK");present();}
+ for(unsigned phase:{1u,65535u}){ps2::st16(O,phase);flush();check(!keyboard_lease_active(),"Song unknown stage admitted");ps2::st16(O,0);present();}
  for(bool list:{false,true})for(unsigned button:{0u,0x2000u,0x4000u}){
   const auto W=O+(list?2800:1632),S=W+(list?282:0);mf::fixture();std::copy(ram.begin()+mf::N+28,ram.begin()+mf::N+28+1060,ram.begin()+S);
   if(list){ps2::st32(W+236,1);ps2::st32(W+2368,0);ps2::st16(W+1316,0);}
@@ -1219,12 +1263,12 @@ int main(int argc,char **argv){try{
   check(c.pc==0x765432&&c.r[2].w[0]==(button==0x2000?1u:button==0x4000?2u:5u),"Song original input result");check(ps2::ld32(0xadea30)==button,"Song rewrote pad");
  }
  ps2::st32(0xadea30,0);
- c.r[4].w[0]=O;c.r[5].w[0]=0;c.r[29].w[0]=O-1024;c.r[31].w[0]=0x2cad90;equipment_hook_0013CC38(c);ps2::st32(O+1032,2);flush();present();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Song unknown nested frame admitted");
- c.r[16].w[0]=O;c.r[29].w[0]=O-1072;equipment_hook_0013CD68(c);ps2::st32(O+1032,1);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Song parent return inherited ACK");present();
- transport.publish_environment({true,false,wide,wide?26u:25u});flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Song focus loss retained ACK");transport.publish_environment({true,true,wide,wide?26u:25u});flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Song focus return inherited ACK");present();
- ps2::st32(O+432,0);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Song callback drift admitted");ps2::st32(O+432,0x2caaa0);present();
- draw();auto fail=ps2::frame_count()+1;clock_at(fail);co.on_frame_submitted(ram,fail,false);ack(fail,false);flush();check(desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"failed Song Present revoked the still-visible lease");present();
- c.r[16].w[0]=O;c.r[29].w[0]=F-48;equipment_hook_0013CD68(c);c.r[29].w[0]=O;equipment_hook_002CADC0(c);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Song exit retained ACK");
+ c.r[4].w[0]=O;c.r[5].w[0]=0;c.r[29].w[0]=O-1024;c.r[31].w[0]=0x2cad90;equipment_hook_0013CC38(c);ps2::st32(O+1032,2);flush();present();check(!keyboard_lease_active(),"Song unknown nested frame admitted");
+ c.r[16].w[0]=O;c.r[29].w[0]=O-1072;equipment_hook_0013CD68(c);ps2::st32(O+1032,1);flush();check(!keyboard_lease_active(),"Song parent return inherited ACK");present();
+ transport.publish_environment({true,false,wide,wide?26u:25u});flush();check(!keyboard_lease_active(),"Song focus loss retained ACK");transport.publish_environment({true,true,wide,wide?26u:25u});flush();check(!keyboard_lease_active(),"Song focus return inherited ACK");present();
+ ps2::st32(O+432,0);flush();check(!keyboard_lease_active(),"Song callback drift admitted");ps2::st32(O+432,0x2caaa0);present();
+ draw();auto fail=ps2::frame_count()+1;clock_at(fail);co.on_frame_submitted(ram,fail,false);ack(fail,false);flush();check(keyboard_lease_active(),"failed Song Present revoked the still-visible lease");present();
+ c.r[16].w[0]=O;c.r[29].w[0]=F-48;equipment_hook_0013CD68(c);c.r[29].w[0]=O;equipment_hook_002CADC0(c);flush();check(!keyboard_lease_active(),"Song exit retained ACK");
  }
  // Help heap owner, tied to original allocation/dispatch rather than RAM shape.
  for(bool wide:{false,true}){
@@ -1233,22 +1277,22 @@ int main(int argc,char **argv){try{
  c={};c.r[29].w[0]=ES;c.r[31].w[0]=0x765432;equipment_hook_002CD268(c);c.r[29].w[0]=F;c.r[31].w[0]=0x2cd280;c.r[2].w[0]=O;ps2::st32(F+8,0x2bf404);equipment_hook_002CD280(c);flush();check(co.owner()!=Owner::help,"Help allocation without source entry admitted");
  c.r[29].w[0]=ES;c.r[31].w[0]=0x2bf404;equipment_hook_002CD268(c);flush();check(co.owner()==Owner::none,"Help pending allocation exposed main owner");c.r[29].w[0]=F;c.r[31].w[0]=0x2cd280;c.r[2].w[0]=O;ps2::st32(F+8,0x2bf404);equipment_hook_002CD280(c);
  std::fill(ram.begin()+O,ram.begin()+O+9840,0);ps2::st32(O+8,O);ps2::st32(O+12,0x2ccad0);ps2::st32(O+16,0x2ccbec);ps2::st32(O+20,0x2ccc00);ps2::st32(O+24,0x2ccc08);ps2::st32(O+28,2);ps2::st32(O+32,0x2cce10);ps2::st32(O+36,0x2ccf7c);ps2::st32(O+432,0x2ccecc);ps2::st32(O+436,0x2cd160);
- c.r[29].w[0]=F;c.r[16].w[0]=O;equipment_hook_002CD2FC(c);c.r[4].w[0]=O;c.r[5].w[0]=0;c.r[29].w[0]=F;c.r[31].w[0]=0x2cd308;equipment_hook_0013CC38(c);ps2::st32(O+1032,1);flush();check(co.owner()==Owner::help&&!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Help inherited ACK");
+ c.r[29].w[0]=F;c.r[16].w[0]=O;equipment_hook_002CD2FC(c);c.r[4].w[0]=O;c.r[5].w[0]=0;c.r[29].w[0]=F;c.r[31].w[0]=0x2cd308;equipment_hook_0013CC38(c);ps2::st32(O+1032,1);flush();check(co.owner()==Owner::help&&!keyboard_lease_active(),"Help inherited ACK");
  unsigned frame=F;
  auto draw=[&](){c.r[5].w[0]=O;c.r[29].w[0]=frame-48;c.r[31].w[0]=0x13cd50;equipment_hook_002CCC08(c);ps2::st32(frame-64,0x13cd50);c.r[16].w[0]=O;equipment_hook_002CCDFC(c);};
  auto present=[&](){draw();auto f=ps2::frame_count()+1;clock_at(f);co.on_frame_submitted(ram,f,false);ack(f);flush();};
- present();check(desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Help root ACK missing");check(!transport.click(ps2::frame_count(),10000,10000,false).owned,"Help invented pointer");
+ present();check(keyboard_lease_active(),"Help root ACK missing");check(!transport.click(ps2::frame_count(),10000,10000,false).owned,"Help invented pointer");
  for(unsigned button:{0u,0x4000u}){mf::fixture();std::copy(ram.begin()+mf::N+28,ram.begin()+mf::N+28+1060,ram.begin()+O+7552);ps2::st32(0xadea30,button);c={};c.budget=1000000;c.r[4].w[0]=O;c.r[29].w[0]=F-512;c.r[31].w[0]=0x765432;help_root_native(c,0,0);check(c.pc==0x765432&&c.r[2].sw[0]==(button?1:-1),"Help original root cancel");check(ps2::ld32(0xadea30)==button,"Help rewrote pad");}
- ps2::st32(0xadea30,0);ps2::st16(O,1);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Help unscoped child admitted");
- c.r[4].w[0]=O;c.r[5].w[0]=1;c.r[29].w[0]=F-64;c.r[31].w[0]=0x2ccf34;equipment_hook_0013CC38(c);ps2::st32(O+1032,2);ps2::st32(F-56,0x13cd18);ps2::st32(F-80,0x2ccf34);frame=F-64;flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Help child inherited ACK");present();check(desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Help child ACK missing");
- ps2::st32(F-56,0);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Help forged parent return admitted");ps2::st32(F-56,0x13cd18);present();
+ ps2::st32(0xadea30,0);ps2::st16(O,1);flush();check(!keyboard_lease_active(),"Help unscoped child admitted");
+ c.r[4].w[0]=O;c.r[5].w[0]=1;c.r[29].w[0]=F-64;c.r[31].w[0]=0x2ccf34;equipment_hook_0013CC38(c);ps2::st32(O+1032,2);ps2::st32(F-56,0x13cd18);ps2::st32(F-80,0x2ccf34);frame=F-64;flush();check(!keyboard_lease_active(),"Help child inherited ACK");present();check(keyboard_lease_active(),"Help child ACK missing");
+ ps2::st32(F-56,0);flush();check(!keyboard_lease_active(),"Help forged parent return admitted");ps2::st32(F-56,0x13cd18);present();
  // Original entire child cancel: list selector, page selector, native hide/fade.
  mf::fixture();std::copy(ram.begin()+mf::N+28,ram.begin()+mf::N+28+1060,ram.begin()+O+1690);std::copy(ram.begin()+mf::N+28,ram.begin()+mf::N+28+1060,ram.begin()+O+8620);ps2::st32(O+1644,1);ps2::st32(O+3776,0);ps2::st16(O+2724,0);ps2::st16(O+9814,ps2::ld16(O+2720));ps2::st32(0xadea30,0x4000);
  c={};c.budget=1000000;c.r[4].w[0]=O;c.r[29].w[0]=F-512;c.r[31].w[0]=0x765432;help_child_native(c,0,0);check(c.pc==0x765432&&c.r[2].w[0]==0,"Help original child cancel");check(ps2::ld16(O+3806)==2&&ps2::ld16(O+3804)==1,"Help original child hide missing");ps2::st32(0xadea30,0);
- c.r[16].w[0]=O;c.r[29].w[0]=F-112;equipment_hook_0013CD68(c);ps2::st16(O,0);ps2::st32(O+1032,1);frame=F;flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Help parent return inherited ACK");present();
- for(unsigned phase:{1u,2u,65535u}){ps2::st16(O,phase);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Help wrong root phase admitted");ps2::st16(O,0);present();}
- transport.publish_environment({true,false,wide,wide?28u:27u});flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Help focus loss retained ACK");transport.publish_environment({true,true,wide,wide?28u:27u});flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Help focus regain inherited ACK");present();
- c.r[16].w[0]=O;c.r[29].w[0]=F-48;equipment_hook_0013CD68(c);c.r[16].w[0]=O;c.r[29].w[0]=F;equipment_hook_002CD308(c);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Help free retained ACK");
+ c.r[16].w[0]=O;c.r[29].w[0]=F-112;equipment_hook_0013CD68(c);ps2::st16(O,0);ps2::st32(O+1032,1);frame=F;flush();check(!keyboard_lease_active(),"Help parent return inherited ACK");present();
+ for(unsigned phase:{1u,2u,65535u}){ps2::st16(O,phase);flush();check(!keyboard_lease_active(),"Help wrong root phase admitted");ps2::st16(O,0);present();}
+ transport.publish_environment({true,false,wide,wide?28u:27u});flush();check(!keyboard_lease_active(),"Help focus loss retained ACK");transport.publish_environment({true,true,wide,wide?28u:27u});flush();check(!keyboard_lease_active(),"Help focus regain inherited ACK");present();
+ c.r[16].w[0]=O;c.r[29].w[0]=F-48;equipment_hook_0013CD68(c);c.r[16].w[0]=O;c.r[29].w[0]=F;equipment_hook_002CD308(c);flush();check(!keyboard_lease_active(),"Help free retained ACK");
  }
  // Install: source main entry and exact recursive browsing stages 0..4.
  for(bool wide:{false,true}){
@@ -1256,13 +1300,13 @@ int main(int argc,char **argv){try{
  c={};c.r[29].w[0]=ES;c.r[31].w[0]=0x765432;equipment_hook_00312400(c);flush();check(co.owner()!=Owner::install,"Install foreign entry admitted");c.r[29].w[0]=ES;c.r[31].w[0]=0x2bf468;equipment_hook_00312400(c);
  std::fill(ram.begin()+O,ram.begin()+ES,0);ps2::st32(ES-16,0x2bf468);ps2::st32(O+8,O);ps2::st32(O+12,0x310754);ps2::st32(O+16,0x3109f8);ps2::st32(O+20,0x310a70);ps2::st32(O+24,0x310a8c);ps2::st32(O+28,6);
  constexpr unsigned ini[]={0x310cc4,0x311290,0x31164c,0x311a08,0x311fe0,0x312138},inp[]={0x310e6c,0x3113c4,0x3116f8,0x311c18,0x3120a4,0x312290};for(unsigned i=0;i<6;++i){ps2::st32(O+32+i*4,ini[i]);ps2::st32(O+432+i*4,inp[i]);}
- c.r[29].w[0]=O;equipment_hook_0031246C(c);c.r[4].w[0]=O;c.r[5].w[0]=0;c.r[29].w[0]=O;c.r[31].w[0]=0x312478;equipment_hook_0013CC38(c);ps2::st32(O+1032,1);flush();check(co.owner()==Owner::install&&!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Install inherited ACK");
+ c.r[29].w[0]=O;equipment_hook_0031246C(c);c.r[4].w[0]=O;c.r[5].w[0]=0;c.r[29].w[0]=O;c.r[31].w[0]=0x312478;equipment_hook_0013CC38(c);ps2::st32(O+1032,1);flush();check(co.owner()==Owner::install&&!keyboard_lease_active(),"Install inherited ACK");
  constexpr unsigned offsets[]={0,80,176,272,384},returns[]={0,0x311170,0x3114ec,0x3118a8,0x311e58},saved[]={0,16,32,32,48};unsigned frame=O;
  auto draw=[&](){c.r[5].w[0]=O;c.r[29].w[0]=frame-48;c.r[31].w[0]=0x13cd50;equipment_hook_00310A8C(c);ps2::st32(frame-64,0x13cd50);c.r[17].w[0]=O;equipment_hook_00310BB0(c);};
  auto present=[&](){draw();auto f=ps2::frame_count()+1;clock_at(f);co.on_frame_submitted(ram,f,false);ack(f);flush();};
- present();check(desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Install root ACK missing");check(!transport.click(ps2::frame_count(),10000,10000,false).owned,"Install invented pointer");
+ present();check(keyboard_lease_active(),"Install root ACK missing");check(!transport.click(ps2::frame_count(),10000,10000,false).owned,"Install invented pointer");
  for(unsigned phase=0;phase<5;++phase){
-  if(phase){frame=O-offsets[phase];c.r[4].w[0]=O;c.r[5].w[0]=phase;c.r[29].w[0]=frame;c.r[31].w[0]=returns[phase];equipment_hook_0013CC38(c);ps2::st16(O,phase);ps2::st32(O+1032,phase+1);ps2::st32(frame+saved[phase],0x13cd18);ps2::st32(frame-16,returns[phase]);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Install child inherited ACK");present();check(desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Install child ACK missing");ps2::st32(frame+saved[phase],0);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Install bad parent return admitted");ps2::st32(frame+saved[phase],0x13cd18);present();}
+  if(phase){frame=O-offsets[phase];c.r[4].w[0]=O;c.r[5].w[0]=phase;c.r[29].w[0]=frame;c.r[31].w[0]=returns[phase];equipment_hook_0013CC38(c);ps2::st16(O,phase);ps2::st32(O+1032,phase+1);ps2::st32(frame+saved[phase],0x13cd18);ps2::st32(frame-16,returns[phase]);flush();check(!keyboard_lease_active(),"Install child inherited ACK");present();check(keyboard_lease_active(),"Install child ACK missing");ps2::st32(frame+saved[phase],0);flush();check(!keyboard_lease_active(),"Install bad parent return admitted");ps2::st32(frame+saved[phase],0x13cd18);present();}
   for(unsigned button:{0u,0x2000u,0x4000u}){
    constexpr unsigned widgets[]={130256,134016,146144,146144,168940};unsigned W=O+widgets[phase],offset=(phase==0||phase==4)?28:phase==1?282:74;mf::fixture();std::copy(ram.begin()+mf::N+28,ram.begin()+mf::N+28+1060,ram.begin()+W+offset);
    if(phase>0 && phase<4){unsigned G=W+(phase==1?224:16);ps2::st32(G+12,1);ps2::st32(G+2144,0);ps2::st16(G+1092,0);}
@@ -1275,11 +1319,11 @@ int main(int argc,char **argv){try{
   ps2::st32(0xadea30,0);
  }
  // Phase 4 must not inherit a different recursion depth; targeted phase 5 stays closed.
- for(unsigned phase:{3u,5u,65535u}){ps2::st16(O,phase);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Install unsupported stage admitted");ps2::st16(O,4);present();}
- ps2::st32(O+171224,512);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Install alternate mode admitted");ps2::st32(O+171224,0);present();
- for(unsigned phase=4;phase;--phase){c.r[16].w[0]=O;c.r[29].w[0]=O-offsets[phase]-48;equipment_hook_0013CD68(c);ps2::st16(O,phase-1);ps2::st32(O+1032,phase);frame=O-offsets[phase-1];flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Install parent return inherited ACK");present();}
- transport.publish_environment({true,false,wide,wide?30u:29u});flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Install focus loss retained ACK");transport.publish_environment({true,true,wide,wide?30u:29u});flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Install focus regain inherited ACK");present();
- c.r[16].w[0]=O;c.r[29].w[0]=O-48;equipment_hook_0013CD68(c);c.r[29].w[0]=O;equipment_hook_00312480(c);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Install exit retained ACK");
+ for(unsigned phase:{3u,5u,65535u}){ps2::st16(O,phase);flush();check(!keyboard_lease_active(),"Install unsupported stage admitted");ps2::st16(O,4);present();}
+ ps2::st32(O+171224,512);flush();check(!keyboard_lease_active(),"Install alternate mode admitted");ps2::st32(O+171224,0);present();
+ for(unsigned phase=4;phase;--phase){c.r[16].w[0]=O;c.r[29].w[0]=O-offsets[phase]-48;equipment_hook_0013CD68(c);ps2::st16(O,phase-1);ps2::st32(O+1032,phase);frame=O-offsets[phase-1];flush();check(!keyboard_lease_active(),"Install parent return inherited ACK");present();}
+ transport.publish_environment({true,false,wide,wide?30u:29u});flush();check(!keyboard_lease_active(),"Install focus loss retained ACK");transport.publish_environment({true,true,wide,wide?30u:29u});flush();check(!keyboard_lease_active(),"Install focus regain inherited ACK");present();
+ c.r[16].w[0]=O;c.r[29].w[0]=O-48;equipment_hook_0013CD68(c);c.r[29].w[0]=O;equipment_hook_00312480(c);flush();check(!keyboard_lease_active(),"Install exit retained ACK");
  }
  // Shop is entered by a different native framework, never by main-menu ID.
  c.r[29].w[0]=mf::N;hook_002BF6AC(c);c.r[29].w[0]=mf::N;hook_002BF6CC(c);
@@ -1387,13 +1431,13 @@ int main(int argc,char **argv){try{
   ps2::st8(0xa7720c,1);ps2::st8(0xc3f917,1);
   c={};c.budget=1000000;c.r[4].w[0]=W;c.r[29].w[0]=TO-1024;c.r[31].w[0]=0x765432;popup_initialize(c,0,0);
   c.r[4].w[0]=TO;title_stage_initialize(c,0,0);c.r[4].w[0]=TO;title_choices_initialize(c,0,0);flush();
-  check(co.owner()==Owner::title&&!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"title acquired keys without ACK");
+  check(co.owner()==Owner::title&&!keyboard_lease_active(),"title acquired keys without ACK");
   auto begin=[&](){c={};c.r[4].w[0]=0xade9c0;c.r[5].w[0]=TO;c.r[29].w[0]=TO-48;c.r[31].w[0]=0x13cd50;equipment_hook_002D3504(c);};
   auto end=[&](){c.r[16].w[0]=TO;c.r[29].w[0]=TO-80;ps2::st32(TO-64,0x13cd50);equipment_hook_002D358C(c);};
   auto submit=[&](){auto f=ps2::frame_count()+1;clock_at(f);co.on_frame_submitted(ram,f,false);ack(f);flush();};
   auto present=[&](){begin();end();submit();};
-  begin();submit();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"title partial draw accepted");
-  present();check(desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"title complete ACK missing");check(!transport.click(ps2::frame_count(),10000,10000,false).owned,"title invented pointer");
+  begin();submit();check(!keyboard_lease_active(),"title partial draw accepted");
+  present();check(keyboard_lease_active(),"title complete ACK missing");check(!transport.click(ps2::frame_count(),10000,10000,false).owned,"title invented pointer");
   // Supply the original type-0 endpoint at the controlled renderer boundary,
   // then use the actual submitted geometry and retail selector callback.
   auto paint_label=[&](unsigned row,bool start) {
@@ -1447,16 +1491,16 @@ int main(int argc,char **argv){try{
   check(transport.click(sf,32768,hit_y(0),false).buttons==0x2000,"Press Start caption did not deliver Circle");
   ps2::st16(TO,3);ps2::st16(TO+2,3);present();
   for(unsigned offset:{0u,8u,24u,28u,432u,1032u,2372u,2374u,2384u,2392u,2408u,2448u}) {
-   const auto old=ps2::ld32(TO+offset);ps2::st32(TO+offset,old^(offset==2384?256u:1u));flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"title source drift kept lease");ps2::st32(TO+offset,old);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"title repaired fields reused ACK");present();
+   const auto old=ps2::ld32(TO+offset);ps2::st32(TO+offset,old^(offset==2384?256u:1u));flush();check(!keyboard_lease_active(),"title source drift kept lease");ps2::st32(TO+offset,old);flush();check(!keyboard_lease_active(),"title repaired fields reused ACK");present();
   }
-  ps2::st32(TO+2416,1800);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"title timeout retained lease");ps2::st32(TO+2416,0);present();
-  ps2::st8(0xc3f917,0);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"title availability drift retained lease");
-  c={};c.budget=1000000;c.r[4].w[0]=TO;c.r[29].w[0]=TO-1024;c.r[31].w[0]=0x765432;title_choices_initialize(c,0,0);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"title changed map reused ACK");present();
+  ps2::st32(TO+2416,1800);flush();check(!keyboard_lease_active(),"title timeout retained lease");ps2::st32(TO+2416,0);present();
+  ps2::st8(0xc3f917,0);flush();check(!keyboard_lease_active(),"title availability drift retained lease");
+  c={};c.budget=1000000;c.r[4].w[0]=TO;c.r[29].w[0]=TO-1024;c.r[31].w[0]=0x765432;title_choices_initialize(c,0,0);flush();check(!keyboard_lease_active(),"title changed map reused ACK");present();
   // Selecting a child revokes before dispatch, including children without a framework.
-  c={};c.r[16].w[0]=TO;c.r[17].w[0]=1;c.r[29].w[0]=UPDATE;ps2::st32(UPDATE+16,0x13cd18);equipment_hook_002D3C18(c);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"title child inherited keys");
-  begin();end();submit();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"title child obtained parent draw");
-  c.r[16].w[0]=TO;c.r[29].w[0]=UPDATE;ps2::st32(UPDATE+16,0x13cd18);equipment_hook_002D3D9C(c);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"title child return reused ACK");present();
-  c.r[4].w[0]=0x1600000;c.r[5].w[0]=0;c.r[29].w[0]=TO-1024;c.r[31].w[0]=0x765432;equipment_hook_0013CC38(c);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"title nested framework inherited keys");c.r[16].w[0]=0x1600000;c.r[29].w[0]=TO-1072;equipment_hook_0013CD68(c);present();
+  c={};c.r[16].w[0]=TO;c.r[17].w[0]=1;c.r[29].w[0]=UPDATE;ps2::st32(UPDATE+16,0x13cd18);equipment_hook_002D3C18(c);flush();check(!keyboard_lease_active(),"title child inherited keys");
+  begin();end();submit();check(!keyboard_lease_active(),"title child obtained parent draw");
+  c.r[16].w[0]=TO;c.r[29].w[0]=UPDATE;ps2::st32(UPDATE+16,0x13cd18);equipment_hook_002D3D9C(c);flush();check(!keyboard_lease_active(),"title child return reused ACK");present();
+  c.r[4].w[0]=0x1600000;c.r[5].w[0]=0;c.r[29].w[0]=TO-1024;c.r[31].w[0]=0x765432;equipment_hook_0013CC38(c);flush();check(!keyboard_lease_active(),"title nested framework inherited keys");c.r[16].w[0]=0x1600000;c.r[29].w[0]=TO-1072;equipment_hook_0013CD68(c);present();
   // Enter the exact Extra child; its lease is separate from suspended Title.
   ps2::st8(0xc3f917,1);c={};c.budget=1000000;c.r[4].w[0]=TO;c.r[29].w[0]=TO-1024;c.r[31].w[0]=0x765432;title_choices_initialize(c,0,0);
   ps2::st16(TO+2378,2); // Load is available in this fixture: New, Load, Extra, Options.
@@ -1471,12 +1515,12 @@ int main(int argc,char **argv){try{
   c={};c.r[29].w[0]=E;equipment_hook_002D43E8(c);
   c.r[4].w[0]=E;c.r[5].w[0]=0;c.r[29].w[0]=E;c.r[31].w[0]=0x2d43f4;equipment_hook_0013CC38(c);ps2::st32(E-16,0x2d43f4);
   c={};c.budget=1000000;c.r[4].w[0]=E;c.r[29].w[0]=E-512;c.r[31].w[0]=0x765432;extra_initialize(c,0,0);flush();
-  check(co.owner()==Owner::title_extra&&!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Extra missing source owner or premature lease");
+  check(co.owner()==Owner::title_extra&&!keyboard_lease_active(),"Extra missing source owner or premature lease");
   auto eb=[&](){c={};c.r[5].w[0]=E;c.r[29].w[0]=E-48;c.r[31].w[0]=0x13cd50;equipment_hook_002D4168(c);};
   auto ee=[&](){c.r[16].w[0]=E+1452;c.r[29].w[0]=E-80;ps2::st32(E-64,0x13cd50);equipment_hook_002D41B4(c);};
   auto ep=[&](){eb();ee();submit();};
-  eb();submit();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Extra partial draw");ep();
-  check(desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Extra complete ACK missing");check(!transport.click(ps2::frame_count(),10000,10000,false).owned,"Extra invented pointer");
+  eb();submit();check(!keyboard_lease_active(),"Extra partial draw");ep();
+  check(keyboard_lease_active(),"Extra complete ACK missing");check(!transport.click(ps2::frame_count(),10000,10000,false).owned,"Extra invented pointer");
   {
    unsigned delivered=0;
    ps2::defer_ram_write(unrelated,1,[&](std::uint8_t *out){*out=0x61;++delivered;});
@@ -1510,75 +1554,32 @@ int main(int argc,char **argv){try{
    ps2::st16(popup+1058,0);ep();
   }
   for(unsigned off:{0u,8u,12u,28u,32u,432u,1032u,1452u,1464u,1468u,1476u,2504u,2508u,2516u,2532u,2536u,2592u}){
-   const auto old=ps2::ld32(E+off);ps2::st32(E+off,old^(off==2516?256u:1u));flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Extra source drift retained lease");ps2::st32(E+off,old);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Extra restored field inherited ACK");ep();
+   const auto old=ps2::ld32(E+off);ps2::st32(E+off,old^(off==2516?256u:1u));flush();check(!keyboard_lease_active(),"Extra source drift retained lease");ps2::st32(E+off,old);flush();check(!keyboard_lease_active(),"Extra restored field inherited ACK");ep();
   }
-  ps2::st16(TO+2378,3);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Extra wrong parent action");ps2::st16(TO+2378,2);ep();
+  ps2::st16(TO+2378,3);flush();check(!keyboard_lease_active(),"Extra wrong parent action");ps2::st16(TO+2378,2);ep();
   // Unknown nested frameworks cannot inherit the Extra root lease.
-  c={};c.r[4].w[0]=E-1024;c.r[5].w[0]=0;c.r[29].w[0]=E-1024;c.r[31].w[0]=0x765432;equipment_hook_0013CC38(c);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Extra unknown nested framework");c.r[16].w[0]=E-1024;c.r[29].w[0]=E-1072;equipment_hook_0013CD68(c);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Extra nested return inherited ACK");ep();
+  c={};c.r[4].w[0]=E-1024;c.r[5].w[0]=0;c.r[29].w[0]=E-1024;c.r[31].w[0]=0x765432;equipment_hook_0013CC38(c);flush();check(!keyboard_lease_active(),"Extra unknown nested framework");c.r[16].w[0]=E-1024;c.r[29].w[0]=E-1072;equipment_hook_0013CD68(c);flush();check(!keyboard_lease_active(),"Extra nested return inherited ACK");ep();
   // A fully valid but changed Title availability map also requires a fresh ACK.
-  ps2::st8(0xa7720c,0);c={};c.budget=1000000;c.r[4].w[0]=TO;c.r[29].w[0]=E-2048;c.r[31].w[0]=0x765432;title_choices_initialize(c,0,0);ps2::st16(TO+2378,1);flush();check(co.owner()==Owner::title_extra&&!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Extra changed parent map reused ACK");ep();check(desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Extra map without Load rejected");
-  ps2::st8(0xa7720c,1);c={};c.budget=1000000;c.r[4].w[0]=TO;c.r[29].w[0]=E-2048;c.r[31].w[0]=0x765432;title_choices_initialize(c,0,0);ps2::st16(TO+2378,2);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Extra restored parent map reused ACK");ep();
-  c={};c.r[16].w[0]=E;c.r[29].w[0]=E-64;c.r[2].w[0]=1;ps2::st32(E-56,0x13cd18);equipment_hook_002D42B4(c);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Extra child inherited lease");ep();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Extra child obtained parent draw");
-  // Exact Extra -> Cards mode1 wrapper; existing mode0 path above is unchanged.
-  {constexpr unsigned ENTRY=E-80,O=ENTRY-32704,W=O+1524;
+  ps2::st8(0xa7720c,0);c={};c.budget=1000000;c.r[4].w[0]=TO;c.r[29].w[0]=E-2048;c.r[31].w[0]=0x765432;title_choices_initialize(c,0,0);ps2::st16(TO+2378,1);flush();check(co.owner()==Owner::title_extra&&!keyboard_lease_active(),"Extra changed parent map reused ACK");ep();check(keyboard_lease_active(),"Extra map without Load rejected");
+  ps2::st8(0xa7720c,1);c={};c.budget=1000000;c.r[4].w[0]=TO;c.r[29].w[0]=E-2048;c.r[31].w[0]=0x765432;title_choices_initialize(c,0,0);ps2::st16(TO+2378,2);flush();check(!keyboard_lease_active(),"Extra restored parent map reused ACK");ep();
+  c={};c.r[16].w[0]=E;c.r[29].w[0]=E-64;c.r[2].w[0]=1;ps2::st32(E-56,0x13cd18);equipment_hook_002D42B4(c);flush();check(!keyboard_lease_active(),"Extra child inherited lease");ep();check(!keyboard_lease_active(),"Extra child obtained parent draw");
+  // Title Extra enters Cards through the mode1 wrapper.
+  {constexpr unsigned ENTRY=E-80,O=ENTRY-32704;
    ps2::st16(E+2510,0);ps2::st32(ENTRY,0x2d42fc);ps2::st32(ENTRY+24,0x13cd18);
    c={};c.r[4].w[0]=1;c.r[29].w[0]=ENTRY;c.r[31].w[0]=0x2c6d64;equipment_hook_002C6C6C(c);flush();check(co.owner()!=Owner::cards,"Extra Cards borrowed in-game caller");
    c.r[4].w[0]=0;c.r[29].w[0]=ENTRY;c.r[31].w[0]=0x2c6d80;equipment_hook_002C6C6C(c);flush();check(co.owner()!=Owner::cards,"Extra Cards borrowed mode0");
    c.r[4].w[0]=1;c.r[29].w[0]=ENTRY;c.r[31].w[0]=0x2c6d80;equipment_hook_002C6C6C(c);
  std::fill(ram.begin()+O,ram.begin()+ENTRY,0);ps2::st32(ENTRY-16,0x2c6d80);ps2::st32(O+32672,1);
- ps2::st32(O+8,O);ps2::st32(O+12,0x2c63d0);ps2::st32(O+16,0x2c64d8);ps2::st32(O+24,0x2c6500);ps2::st32(O+28,5);
- constexpr unsigned ini[]={0x2c65c0,0x2c66e4,0x2c68c4,0x2c69fc,0x2c6b34};
- constexpr unsigned inp[]={0x2c666c,0x2c67a0,0x2c6974,0x2c6aac,0x2c6be4};
- for(unsigned i=0;i<5;++i){ps2::st32(O+32+i*4,ini[i]);ps2::st32(O+432+i*4,inp[i]);}
- c.r[29].w[0]=O;equipment_hook_002C6CBC(c);c.r[4].w[0]=O;c.r[5].w[0]=0;c.r[29].w[0]=O;c.r[31].w[0]=0x2c6d40;equipment_hook_0013CC38(c);ps2::st32(O+1032,1);flush();
- check(co.owner()==Owner::cards&&!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"indexed root inherited keyboard");
- unsigned cards_frame=O;
- auto indexed_draw=[&](){c.r[5].w[0]=O;c.r[29].w[0]=cards_frame-48;c.r[31].w[0]=0x13cd50;equipment_hook_002C6500(c);
-  ps2::st32(cards_frame-80+16,0x13cd50);c.r[16].w[0]=O;c.r[17].w[0]=0xade9c0;equipment_hook_002C65AC(c);};
- auto indexed_ack=[&](){indexed_draw();auto f=ps2::frame_count()+1;clock_at(f);co.on_frame_submitted(ram,f,false);ack(f);flush();};
- indexed_ack();check(desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"indexed root source ACK missing");
- check(!transport.click(ps2::frame_count(),10000,10000,false).owned,"indexed root invented pointer geometry");
- // Original phase handler -> popup -> native selector. No recursive confirm branch is invoked.
- for(unsigned button:{0u,0x10u,0x40u,0x4000u}){
-  mf::fixture();std::copy(ram.begin()+mf::N+28,ram.begin()+mf::N+28+1060,ram.begin()+W+28);
-  ps2::st32(W+1076,0x3f800000);ps2::st16(W+1052,4);ps2::st16(W+1054,1);ps2::st16(W+1064,0x5700);ps2::st16(W+1058,1);ps2::st32(0xadea30,button);
-  c={};c.budget=1000000;c.r[4].w[0]=O;c.r[29].w[0]=O-512;c.r[31].w[0]=0x765432;indexed_root_native(c,0,0);
-  check(c.pc==0x765432&&c.r[2].sw[0]==(button==0x4000?1:-1),"indexed root original cancel/result");
-  check(ps2::ld16(W+1058)==(button==0x10?0u:button==0x40?2u:1u),"indexed original root navigation");
-  check(ps2::ld32(0xadea30)==button,"indexed root rewrote pad");
- }
- ps2::st32(0xadea30,0);
- for(unsigned phase:{1u,2u,3u,4u,65535u}){ps2::st16(O,phase);flush();check(co.owner()==Owner::none,"indexed recursive phase admitted");ps2::st16(O,0);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"indexed root phase return reused ACK");indexed_ack();}
- // Authenticate only the exact root callback's nested phase1..4 frame.
- for(unsigned phase=1;phase<=4;++phase){
-  c.r[4].w[0]=O;c.r[5].w[0]=phase;c.r[31].w[0]=0x765432;c.r[29].w[0]=O-80;equipment_hook_0013CC38(c);
-  ps2::st16(O,phase);ps2::st32(O+1032,2);ps2::st32(O-64,0x13cd18);ps2::st32(O-96,0x2c66b0);cards_frame=O-80;
-  indexed_ack();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Cards forged child caller admitted");
-  c.r[16].w[0]=O;c.r[29].w[0]=O-128;equipment_hook_0013CD68(c);ps2::st16(O,0);ps2::st32(O+1032,1);cards_frame=O;indexed_ack();
-  c.r[4].w[0]=O;c.r[5].w[0]=phase;c.r[31].w[0]=0x2c66b0;c.r[29].w[0]=O-80;equipment_hook_0013CC38(c);
-  ps2::st16(O,phase);ps2::st32(O+1032,2);ps2::st32(O-64,0x13cd18);ps2::st32(O-96,0x2c66b0);cards_frame=O-80;flush();
-  check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Cards child inherited parent ACK");indexed_ack();
-  check(desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Cards exact child ACK rejected");
-  ps2::st16(O,phase==4?1:phase+1);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Cards child stage mismatch admitted");ps2::st16(O,phase);indexed_ack();
-  ps2::st32(O-64,0);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Cards mutated parent return admitted");ps2::st32(O-64,0x13cd18);indexed_ack();
-  // Full original stage cancel -> original list selector -> original hide/fade helpers.
-  constexpr unsigned G=O+4048;mf::fixture();std::copy(ram.begin()+mf::N+28,ram.begin()+mf::N+28+1060,ram.begin()+G+58);
-  ps2::st32(G+12,1);ps2::st32(G+2144,0);ps2::st16(G+1092,0);ps2::st32(0xadea30,0x4000);
-  c={};c.budget=1000000;c.r[4].w[0]=O;c.r[29].w[0]=O-512;c.r[31].w[0]=0x765432;
-  switch(phase){case 1:cards_child_1(c,0,0);break;case 2:cards_child_2(c,0,0);break;case 3:cards_child_3(c,0,0);break;case 4:cards_child_4(c,0,0);break;}
-  check(c.pc==0x765432&&c.r[2].w[0]==1,"Cards original child cancel failed");
-  check(ps2::ld16(G+2174)==2&&ps2::ld16(G+2172)==1,"Cards original child hide missing");check(ps2::ld32(0xadea30)==0x4000,"Cards child rewrote pad");ps2::st32(0xadea30,0);
-  c.r[16].w[0]=O;c.r[29].w[0]=O-128;equipment_hook_0013CD68(c);ps2::st16(O,0);ps2::st32(O+1032,1);cards_frame=O;flush();
-  check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Cards child exit leaked ACK");indexed_ack();
- }
-   ps2::st8(0xa7720c,0);c={};c.budget=1000000;c.r[4].w[0]=TO;c.r[29].w[0]=O-2048;c.r[31].w[0]=0x765432;title_choices_initialize(c,0,0);ps2::st16(TO+2378,1);flush();check(co.owner()==Owner::cards&&!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Extra Cards changed Title map reused ACK");indexed_ack();
-   ps2::st8(0xa7720c,1);c={};c.budget=1000000;c.r[4].w[0]=TO;c.r[29].w[0]=O-2048;c.r[31].w[0]=0x765432;title_choices_initialize(c,0,0);ps2::st16(TO+2378,2);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Extra Cards restored Title map reused ACK");indexed_ack();
-   ps2::st16(E+2510,1);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Extra Cards wrong parent row");ps2::st16(E+2510,0);indexed_ack();
-   ps2::st32(ENTRY,0);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Extra Cards forged parent caller");ps2::st32(ENTRY,0x2d42fc);indexed_ack();
-   ps2::st32(O+32672,0);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Extra Cards mode changed");ps2::st32(O+32672,1);indexed_ack();
-   c.r[16].w[0]=O;c.r[29].w[0]=O-48;equipment_hook_0013CD68(c);c.r[29].w[0]=O;equipment_hook_002C6D48(c);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Extra Cards exit leaked lease");
+   CardsFixture cards{c,O};
+   cards.exercise_root_and_children();
+   ps2::st8(0xa7720c,0);c={};c.budget=1000000;c.r[4].w[0]=TO;c.r[29].w[0]=O-2048;c.r[31].w[0]=0x765432;title_choices_initialize(c,0,0);ps2::st16(TO+2378,1);flush();check(co.owner()==Owner::cards&&!keyboard_lease_active(),"Extra Cards changed Title map reused ACK");cards.present(O);
+   ps2::st8(0xa7720c,1);c={};c.budget=1000000;c.r[4].w[0]=TO;c.r[29].w[0]=O-2048;c.r[31].w[0]=0x765432;title_choices_initialize(c,0,0);ps2::st16(TO+2378,2);flush();check(!keyboard_lease_active(),"Extra Cards restored Title map reused ACK");cards.present(O);
+   ps2::st16(E+2510,1);flush();check(!keyboard_lease_active(),"Extra Cards wrong parent row");ps2::st16(E+2510,0);cards.present(O);
+   ps2::st32(ENTRY,0);flush();check(!keyboard_lease_active(),"Extra Cards forged parent caller");ps2::st32(ENTRY,0x2d42fc);cards.present(O);
+   ps2::st32(O+32672,0);flush();check(!keyboard_lease_active(),"Extra Cards mode changed");ps2::st32(O+32672,1);cards.present(O);
+   c.r[16].w[0]=O;c.r[29].w[0]=O-48;equipment_hook_0013CD68(c);c.r[29].w[0]=O;equipment_hook_002C6D48(c);flush();check(!keyboard_lease_active(),"Extra Cards exit leaked lease");
   }
-  c.r[16].w[0]=E;c.r[29].w[0]=E-64;ps2::st32(E-56,0x13cd18);equipment_hook_002D4378(c);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Extra child return inherited ACK");ep();
+  c.r[16].w[0]=E;c.r[29].w[0]=E-64;ps2::st32(E-56,0x13cd18);equipment_hook_002D4378(c);flush();check(!keyboard_lease_active(),"Extra child return inherited ACK");ep();
   // A separate exact Extra row6 lifetime, never borrowed from Cards or Title.
   {constexpr unsigned ENTRY=E-64,O=ENTRY-4768,G=O+1040;
    ps2::st16(E+2510,6);c={};c.r[16].w[0]=E;c.r[29].w[0]=ENTRY;c.r[2].w[0]=1;ps2::st32(ENTRY+8,0x13cd18);equipment_hook_002D42B4(c);
@@ -1597,27 +1598,27 @@ int main(int argc,char **argv){try{
     c={};c.r[16].w[0]=O;c.r[29].w[0]=O-64;ps2::st32(O-56,0x13cca4);equipment_hook_002D6B44(c);flush();
    };
    std::fill(ram.begin()+0xc3f8a8,ram.begin()+0xc3f8a8+99,0);for(unsigned i:{0u,12u,98u})ram[0xc3f8a8+i]=1;init_music();
-   check(co.owner()==Owner::music_hall&&!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Music missing owner or early lease");
+   check(co.owner()==Owner::music_hall&&!keyboard_lease_active(),"Music missing owner or early lease");
    auto mb=[&](){c={};c.r[5].w[0]=O;c.r[29].w[0]=O-48;c.r[31].w[0]=0x13cd50;equipment_hook_002D699C(c);};
    auto me=[&](){c.r[16].w[0]=G;c.r[29].w[0]=O-80;ps2::st32(O-64,0x13cd50);equipment_hook_002D69F0(c);};
    auto mp=[&](){mb();me();submit();};
-   mb();submit();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Music partial draw");mp();check(desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Music complete ACK");check(!transport.click(ps2::frame_count(),10000,10000,false).owned,"Music invented mouse");
+   mb();submit();check(!keyboard_lease_active(),"Music partial draw");mp();check(keyboard_lease_active(),"Music complete ACK");check(!transport.click(ps2::frame_count(),10000,10000,false).owned,"Music invented mouse");
    for(unsigned off:{0u,8u,12u,28u,32u,432u,1032u,1040u,1052u,1068u,1076u,3328u,3332u,4540u,4740u,4752u}){
-    const auto old=ps2::ld32(O+off);ps2::st32(O+off,old^1);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Music source drift retained lease");ps2::st32(O+off,old);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Music repair reused ACK");mp();
+    const auto old=ps2::ld32(O+off);ps2::st32(O+off,old^1);flush();check(!keyboard_lease_active(),"Music source drift retained lease");ps2::st32(O+off,old);flush();check(!keyboard_lease_active(),"Music repair reused ACK");mp();
    }
-   const auto track=ps2::ld32(0x8963d4);ps2::st32(0x8963d4,track+1);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Music changed track retained ACK");ps2::st32(0x8963d4,track);mp();
+   const auto track=ps2::ld32(0x8963d4);ps2::st32(0x8963d4,track+1);flush();check(!keyboard_lease_active(),"Music changed track retained ACK");ps2::st32(0x8963d4,track);mp();
    // Same-count availability replacement cannot reuse an earlier immutable map.
-   ram[0xc3f8a8]=0;ram[0xc3f8a9]=1;flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Music same-count unlock drift");init_music();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Music reinit inherited ACK");mp();
+   ram[0xc3f8a8]=0;ram[0xc3f8a9]=1;flush();check(!keyboard_lease_active(),"Music same-count unlock drift");init_music();check(!keyboard_lease_active(),"Music reinit inherited ACK");mp();
    for(unsigned row=0;row<3;++row)for(unsigned button:{0u,0x10u,0x40u,0x2000u,0x4000u}){
-    init_music();ps2::st16(G+1088,row);ps2::st16(G+58+1030,row);mp();check(desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Music action missing ACK");
+    init_music();ps2::st16(G+1088,row);ps2::st16(G+58+1030,row);mp();check(keyboard_lease_active(),"Music action missing ACK");
     ps2::st32(0xadea30,button);ps2::st32(0xadea28,button);music_command=-1;c={};c.budget=1000000;c.r[4].w[0]=O;c.r[29].w[0]=O-512;c.r[31].w[0]=0x765432;music_hall_update(c,0,0);
     const auto id=ps2::ld16(O+4540+2*row);check(c.pc==0x765432&&c.r[2].sw[0]==(button==0x4000?1:-1),"Music actual update return");check(music_command==(button==0x2000?int(ps2::ld32(0x8963d4+16*id)):-1),"Music actual command track ID");
    }
    ps2::st32(0xadea30,0);ps2::st32(0xadea28,0);init_music();mp();
-   c={};c.r[4].w[0]=O-1024;c.r[5].w[0]=0;c.r[29].w[0]=O-1024;c.r[31].w[0]=0x765432;equipment_hook_0013CC38(c);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Music unknown nested child");c.r[16].w[0]=O-1024;c.r[29].w[0]=O-1072;equipment_hook_0013CD68(c);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Music nested return reused ACK");mp();
-   transport.publish_environment({true,false,wide,wide?36u:35u});flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Music focus loss");transport.publish_environment({true,true,wide,wide?36u:35u});flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Music focus return reused ACK");mp();
-   c.r[16].w[0]=O;c.r[29].w[0]=O-48;equipment_hook_0013CD68(c);c.r[29].w[0]=O;equipment_hook_002D6C54(c);flush();check(co.owner()!=Owner::music_hall&&!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Music exit lease");
-   c.r[16].w[0]=E;c.r[29].w[0]=ENTRY;ps2::st32(ENTRY+8,0x13cd18);equipment_hook_002D4378(c);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Music return lent Extra ACK");ep();
+   c={};c.r[4].w[0]=O-1024;c.r[5].w[0]=0;c.r[29].w[0]=O-1024;c.r[31].w[0]=0x765432;equipment_hook_0013CC38(c);flush();check(!keyboard_lease_active(),"Music unknown nested child");c.r[16].w[0]=O-1024;c.r[29].w[0]=O-1072;equipment_hook_0013CD68(c);flush();check(!keyboard_lease_active(),"Music nested return reused ACK");mp();
+   transport.publish_environment({true,false,wide,wide?36u:35u});flush();check(!keyboard_lease_active(),"Music focus loss");transport.publish_environment({true,true,wide,wide?36u:35u});flush();check(!keyboard_lease_active(),"Music focus return reused ACK");mp();
+   c.r[16].w[0]=O;c.r[29].w[0]=O-48;equipment_hook_0013CD68(c);c.r[29].w[0]=O;equipment_hook_002D6C54(c);flush();check(co.owner()!=Owner::music_hall&&!keyboard_lease_active(),"Music exit lease");
+   c.r[16].w[0]=E;c.r[29].w[0]=ENTRY;ps2::st32(ENTRY+8,0x13cd18);equipment_hook_002D4378(c);flush();check(!keyboard_lease_active(),"Music return lent Extra ACK");ep();
   }
   {constexpr unsigned ENTRY=E-64,O=ENTRY-4000,G=O+1040;
    ps2::st16(E+2510,5);c={};c.r[16].w[0]=E;c.r[29].w[0]=ENTRY;c.r[2].w[0]=1;ps2::st32(ENTRY+8,0x13cd18);equipment_hook_002D42B4(c);
@@ -1636,31 +1637,31 @@ int main(int argc,char **argv){try{
     c={};c.r[16].w[0]=O;c.r[29].w[0]=O-64;ps2::st32(O-56,0x13cca4);equipment_hook_002D6F00(c);flush();
    };
    std::fill(ram.begin()+0xc3f887,ram.begin()+0xc3f887+23,0);ram[0xc3f887+3]=1;ram[0xc3f887+14]=255;init_movie();
-   check(co.owner()==Owner::movie_theater&&!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Movie missing separate owner or early ACK");
+   check(co.owner()==Owner::movie_theater&&!keyboard_lease_active(),"Movie missing separate owner or early ACK");
    auto mb=[&](){c={};c.r[5].w[0]=O;c.r[29].w[0]=O-48;c.r[31].w[0]=0x13cd50;equipment_hook_002D6D64(c);};
    auto me=[&](){c.r[16].w[0]=G;c.r[29].w[0]=O-80;ps2::st32(O-64,0x13cd50);equipment_hook_002D6DB0(c);};
    auto mp=[&](){mb();me();submit();};
-   mb();submit();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Movie partial draw");mp();check(desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Movie complete ACK");check(!transport.click(ps2::frame_count(),10000,10000,false).owned,"Movie invented pointer");
-   for(unsigned off:{0u,8u,12u,28u,32u,432u,1032u,1040u,1052u,1068u,1076u,3328u,3332u,3928u,3976u,3984u}){const auto old=ps2::ld32(O+off);ps2::st32(O+off,old^1);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Movie source drift");ps2::st32(O+off,old);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Movie repair reused ACK");mp();}
-   for(unsigned off:{0u,4u,8u,12u}){const auto old=ps2::ld32(0x896a00+off);ps2::st32(0x896a00+off,old^1);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Movie changed source command identity");ps2::st32(0x896a00+off,old);mp();}
+   mb();submit();check(!keyboard_lease_active(),"Movie partial draw");mp();check(keyboard_lease_active(),"Movie complete ACK");check(!transport.click(ps2::frame_count(),10000,10000,false).owned,"Movie invented pointer");
+   for(unsigned off:{0u,8u,12u,28u,32u,432u,1032u,1040u,1052u,1068u,1076u,3328u,3332u,3928u,3976u,3984u}){const auto old=ps2::ld32(O+off);ps2::st32(O+off,old^1);flush();check(!keyboard_lease_active(),"Movie source drift");ps2::st32(O+off,old);flush();check(!keyboard_lease_active(),"Movie repair reused ACK");mp();}
+   for(unsigned off:{0u,4u,8u,12u}){const auto old=ps2::ld32(0x896a00+off);ps2::st32(0x896a00+off,old^1);flush();check(!keyboard_lease_active(),"Movie changed source command identity");ps2::st32(0x896a00+off,old);mp();}
    // Simulate the exact selector/return seams while a media call is in progress.
-   c={};c.r[17].w[0]=O;c.r[29].w[0]=O-80;c.r[2].w[0]=1;ps2::st32(O-56,0x13cd18);equipment_hook_002D6F30(c);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Movie playback inherited list ACK");mp();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Movie hidden playback accepted list draw");
-   c={};c.r[17].w[0]=O;c.r[29].w[0]=O-80;ps2::st32(O-56,0x765432);equipment_hook_002D7018(c);mp();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Movie forged media return");
-   c={};c.r[17].w[0]=O;c.r[29].w[0]=O-80;ps2::st32(O-56,0x13cd18);equipment_hook_002D7018(c);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Movie return reused ACK");mp();
+   c={};c.r[17].w[0]=O;c.r[29].w[0]=O-80;c.r[2].w[0]=1;ps2::st32(O-56,0x13cd18);equipment_hook_002D6F30(c);flush();check(!keyboard_lease_active(),"Movie playback inherited list ACK");mp();check(!keyboard_lease_active(),"Movie hidden playback accepted list draw");
+   c={};c.r[17].w[0]=O;c.r[29].w[0]=O-80;ps2::st32(O-56,0x765432);equipment_hook_002D7018(c);mp();check(!keyboard_lease_active(),"Movie forged media return");
+   c={};c.r[17].w[0]=O;c.r[29].w[0]=O-80;ps2::st32(O-56,0x13cd18);equipment_hook_002D7018(c);flush();check(!keyboard_lease_active(),"Movie return reused ACK");mp();
    // Real transformed update executes both suspension and return hooks; endpoints capture only.
    for(unsigned row=0;row<3;++row)for(unsigned button:{0u,0x10u,0x40u,0x2000u,0x4000u}){
     init_movie();ps2::st16(G+1088,row);ps2::st16(G+58+1030,row);mp();ps2::st32(0xadea30,button);ps2::st32(0xadea28,button);movie_calls.clear();
-    c={};c.budget=1000000;c.r[4].w[0]=O;c.r[29].w[0]=O-48;c.r[31].w[0]=0x13cd18;movie_playback_checks=0;movie_playback_probe=[](){++movie_playback_checks;check(co.owner()==Owner::none&&!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Movie real playback endpoint owns hidden list keys");};movie_capture=true;movie_owned_update(c,0,0);movie_capture=false;movie_playback_probe=nullptr;check(movie_playback_checks==(button==0x2000?1u:0u),"Movie playback observer boundary count");
-    check(c.pc==0x13cd18&&c.r[2].sw[0]==(button==0x4000?1:-1),"Movie owned native handler return");flush();if(button==0x2000)check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Movie actual media return reused ACK");
+    c={};c.budget=1000000;c.r[4].w[0]=O;c.r[29].w[0]=O-48;c.r[31].w[0]=0x13cd18;movie_playback_checks=0;movie_playback_probe=[](){++movie_playback_checks;check(co.owner()==Owner::none&&!keyboard_lease_active(),"Movie real playback endpoint owns hidden list keys");};movie_capture=true;movie_owned_update(c,0,0);movie_capture=false;movie_playback_probe=nullptr;check(movie_playback_checks==(button==0x2000?1u:0u),"Movie playback observer boundary count");
+    check(c.pc==0x13cd18&&c.r[2].sw[0]==(button==0x4000?1:-1),"Movie owned native handler return");flush();if(button==0x2000)check(!keyboard_lease_active(),"Movie actual media return reused ACK");
     check((button==0x2000)==!movie_calls.empty(),"Movie owned command capture");
    }
    ps2::st32(0xadea30,0);ps2::st32(0xadea28,0);init_movie();mp();
    // Index zero remains available even when every unlock byte is zero.
-   ram[0xc3f887+3]=ram[0xc3f887+14]=0;flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Movie availability drift");init_movie();check(ps2::ld32(O+3976)==1,"Movie first entry missing");mp();check(desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Movie always-available first entry lease");
-   c={};c.r[4].w[0]=O-1024;c.r[5].w[0]=0;c.r[29].w[0]=O-1024;c.r[31].w[0]=0x765432;equipment_hook_0013CC38(c);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Movie unknown nested child");c.r[16].w[0]=O-1024;c.r[29].w[0]=O-1072;equipment_hook_0013CD68(c);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Movie nested return reused ACK");mp();
-   transport.publish_environment({true,false,wide,wide?36u:35u});flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Movie focus loss");transport.publish_environment({true,true,wide,wide?36u:35u});flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Movie focus return reused ACK");mp();
-   c.r[16].w[0]=O;c.r[29].w[0]=O-48;equipment_hook_0013CD68(c);c.r[29].w[0]=O;equipment_hook_002D70AC(c);flush();check(co.owner()!=Owner::movie_theater&&!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Movie destruction leaked lease");
-   c.r[16].w[0]=E;c.r[29].w[0]=ENTRY;ps2::st32(ENTRY+8,0x13cd18);equipment_hook_002D4378(c);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Movie exit lent Extra ACK");ep();
+   ram[0xc3f887+3]=ram[0xc3f887+14]=0;flush();check(!keyboard_lease_active(),"Movie availability drift");init_movie();check(ps2::ld32(O+3976)==1,"Movie first entry missing");mp();check(keyboard_lease_active(),"Movie always-available first entry lease");
+   c={};c.r[4].w[0]=O-1024;c.r[5].w[0]=0;c.r[29].w[0]=O-1024;c.r[31].w[0]=0x765432;equipment_hook_0013CC38(c);flush();check(!keyboard_lease_active(),"Movie unknown nested child");c.r[16].w[0]=O-1024;c.r[29].w[0]=O-1072;equipment_hook_0013CD68(c);flush();check(!keyboard_lease_active(),"Movie nested return reused ACK");mp();
+   transport.publish_environment({true,false,wide,wide?36u:35u});flush();check(!keyboard_lease_active(),"Movie focus loss");transport.publish_environment({true,true,wide,wide?36u:35u});flush();check(!keyboard_lease_active(),"Movie focus return reused ACK");mp();
+   c.r[16].w[0]=O;c.r[29].w[0]=O-48;equipment_hook_0013CD68(c);c.r[29].w[0]=O;equipment_hook_002D70AC(c);flush();check(co.owner()!=Owner::movie_theater&&!keyboard_lease_active(),"Movie destruction leaked lease");
+   c.r[16].w[0]=E;c.r[29].w[0]=ENTRY;ps2::st32(ENTRY+8,0x13cd18);equipment_hook_002D4378(c);flush();check(!keyboard_lease_active(),"Movie exit lent Extra ACK");ep();
   }
   {constexpr unsigned ENTRY=E-64,O=ENTRY-7168,P=O+1452,W=P+28,CTX=::at1::backdrop::display;
    ps2::st16(E+2510,1);c={};c.r[16].w[0]=E;c.r[29].w[0]=ENTRY;c.r[2].w[0]=1;ps2::st32(ENTRY+8,0x13cd18);equipment_hook_002D42B4(c);
@@ -1677,55 +1678,55 @@ int main(int argc,char **argv){try{
    // Authored template buffers and actor-stat records; resource loads remain captured.
    ps2::st32(O+3660,0x1400000);ps2::st32(O+3760,0x1401000);ps2::st32(O+3860,0x1402000);
    for(unsigned id:{1u,2u,7u})ps2::st8(0x1300000+256*id+73,5);
-   flush();check(co.owner()==Owner::reyvateil&&!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Reyvateil separate lifetime");
+   flush();check(co.owner()==Owner::reyvateil&&!keyboard_lease_active(),"Reyvateil separate lifetime");
    auto rp=[&](bool ok=true,bool image=true){reyv_capture=gallery_capture=true;gallery_skip_image=!image;gallery_image_packets=0;c={};c.budget=1000000;c.r[4].w[0]=CTX;c.r[5].w[0]=O;c.r[29].w[0]=O-(ps2::ld16(O+2)==4?208u:ps2::ld16(O+2)==1?128u:48u);c.r[31].w[0]=0x13cd50;reyv_draw(c,0,0);reyv_capture=gallery_capture=false;gallery_skip_image=false;check(c.pc==0x13cd50&&gallery_image_packets==(image?1u:0u),"Reyvateil actual image path");auto f=ps2::frame_count()+1;clock_at(f);co.on_frame_submitted(ram,f,false);ack(f,ok);flush();};
-   rp();check(desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Reyvateil actual image ACK");check(!transport.click(ps2::frame_count(),10000,10000,false).owned,"Reyvateil invented pointer");
-   rp(false);check(desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"failed Reyvateil Present revoked the still-visible lease");rp();rp(true,false);check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Reyvateil skipped image");rp();
-   for(unsigned off:{0u,8u,12u,28u,32u,432u,1032u,1452u,1464u,1468u,1476u,2504u,2508u,2516u,2522u,2528u,3612u,3616u,3624u,3632u,7076u,7136u,7152u}){auto v=ps2::ld32(O+off);ps2::st32(O+off,v^(off==2516?256:1));flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Reyvateil source drift");ps2::st32(O+off,v);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Reyvateil repair inherited ACK");rp();}
-   for(unsigned address:{0xc3ee20u,0xc3ee24u,0xc3ee28u}){auto v=ps2::ld32(address);ps2::st32(address,0);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Reyvateil image identity/visibility drift");ps2::st32(address,v);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Reyvateil image repair reused ACK");rp();}
-   constexpr unsigned actor_ids[]={1,2,7};for(unsigned i=0;i<3;++i){const auto table=0x6f2028+4*actor_ids[i],record=O+3616+8*i,v=ps2::ld32(table);ps2::st32(table,v+4);ps2::st32(record,v+4);flush();rp();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Reyvateil coordinated label-table drift");ps2::st32(table,v);ps2::st32(record,v);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Reyvateil label repair reused ACK");rp();}
+   rp();check(keyboard_lease_active(),"Reyvateil actual image ACK");check(!transport.click(ps2::frame_count(),10000,10000,false).owned,"Reyvateil invented pointer");
+   rp(false);check(keyboard_lease_active(),"failed Reyvateil Present revoked the still-visible lease");rp();rp(true,false);check(!keyboard_lease_active(),"Reyvateil skipped image");rp();
+   for(unsigned off:{0u,8u,12u,28u,32u,432u,1032u,1452u,1464u,1468u,1476u,2504u,2508u,2516u,2522u,2528u,3612u,3616u,3624u,3632u,7076u,7136u,7152u}){auto v=ps2::ld32(O+off);ps2::st32(O+off,v^(off==2516?256:1));flush();check(!keyboard_lease_active(),"Reyvateil source drift");ps2::st32(O+off,v);flush();check(!keyboard_lease_active(),"Reyvateil repair inherited ACK");rp();}
+   for(unsigned address:{0xc3ee20u,0xc3ee24u,0xc3ee28u}){auto v=ps2::ld32(address);ps2::st32(address,0);flush();check(!keyboard_lease_active(),"Reyvateil image identity/visibility drift");ps2::st32(address,v);flush();check(!keyboard_lease_active(),"Reyvateil image repair reused ACK");rp();}
+   constexpr unsigned actor_ids[]={1,2,7};for(unsigned i=0;i<3;++i){const auto table=0x6f2028+4*actor_ids[i],record=O+3616+8*i,v=ps2::ld32(table);ps2::st32(table,v+4);ps2::st32(record,v+4);flush();rp();check(!keyboard_lease_active(),"Reyvateil coordinated label-table drift");ps2::st32(table,v);ps2::st32(record,v);flush();check(!keyboard_lease_active(),"Reyvateil label repair reused ACK");rp();}
    for(unsigned mask=0;mask<7;++mask){reyv_available=mask;initialize();sync();flush();check(co.owner()!=Owner::reyvateil,"Reyvateil sparse map reinterpreted");}
    reyv_available=7;initialize();sync();flush();rp();
-   for(unsigned stage:{1u,2u,3u,4u,5u}){ps2::st16(O+2,stage);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Reyvateil unqualified stage");ps2::st16(O+2,0);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Reyvateil stage return reused ACK");rp();}
-   ps2::st32(0xadea28,32768);rp();check(desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Reyvateil root Square wrongly hidden");ps2::st32(0xadea28,0);
+   for(unsigned stage:{1u,2u,3u,4u,5u}){ps2::st16(O+2,stage);flush();check(!keyboard_lease_active(),"Reyvateil unqualified stage");ps2::st16(O+2,0);flush();check(!keyboard_lease_active(),"Reyvateil stage return reused ACK");rp();}
+   ps2::st32(0xadea28,32768);rp();check(keyboard_lease_active(),"Reyvateil root Square wrongly hidden");ps2::st32(0xadea28,0);
    for(unsigned key:{64u,64u,16u,8192u,16384u}){
     ps2::st16(0xadea42,0);ps2::st16(0xadea46,0);ps2::st32(0xadea30,key);ps2::st32(0xadea28,key);auto row=ps2::ld16(W+1030);reyv_child_calls=0;reyv_capture=gallery_capture=true;c={};c.budget=1000000;c.r[4].w[0]=O;c.r[29].w[0]=O-48;c.r[31].w[0]=0x13cd18;reyv_update(c,0,0);reyv_capture=gallery_capture=false;
     check(c.pc==0x13cd18&&c.r[2].sw[0]==(key==16384?1:-1),"Reyvateil original Cancel");if(key==64)check(ps2::ld16(W+1030)==row+1,"Reyvateil original Down");if(key==16)check(ps2::ld16(W+1030)==row-1,"Reyvateil original Up");check(reyv_child_calls==(key==8192?1u:0u),"Reyvateil original child dispatch");sync();flush();rp();
    }
    ps2::st32(0xadea30,0);ps2::st32(0xadea28,0);
-   transport.publish_environment({true,false,wide,wide?36u:35u});flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Reyvateil focus lost");transport.publish_environment({true,true,wide,wide?36u:35u});flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Reyvateil focus return reused ACK");rp();
+   transport.publish_environment({true,false,wide,wide?36u:35u});flush();check(!keyboard_lease_active(),"Reyvateil focus lost");transport.publish_environment({true,true,wide,wide?36u:35u});flush();check(!keyboard_lease_active(),"Reyvateil focus return reused ACK");rp();
    {constexpr unsigned Q=O+2532,V=Q+28;
     // Exact nested framework frame, then actual option initializer/opening draw.
     ps2::st32(O-56,0x13cd18);c={};c.r[4].w[0]=O;c.r[5].w[0]=1;c.r[29].w[0]=O-80;c.r[31].w[0]=0x2d4ee0;equipment_hook_0013CC38(c);
     ps2::st32(O-96,0x2d4ee0);ps2::st16(O+834,0);ps2::st16(O,1);ps2::st16(O+2,1);ps2::st32(O+1032,2);
-    reyv_capture=true;c={};c.budget=1000000;c.r[4].w[0]=O;c.r[29].w[0]=O-128;c.r[31].w[0]=0x13cca4;reyv_child_initialize(c,0,0);reyv_capture=false;check(c.pc==0x13cca4,"Reyvateil option initializer return");flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Reyvateil option opening inherited root ACK");
+    reyv_capture=true;c={};c.budget=1000000;c.r[4].w[0]=O;c.r[29].w[0]=O-128;c.r[31].w[0]=0x13cca4;reyv_child_initialize(c,0,0);reyv_capture=false;check(c.pc==0x13cca4,"Reyvateil option initializer return");flush();check(!keyboard_lease_active(),"Reyvateil option opening inherited root ACK");
     for(unsigned tick=0;tick<16;++tick){reyv_capture=true;c={};c.budget=1000000;c.r[4].w[0]=CTX;c.r[5].w[0]=Q;c.r[29].w[0]=O-320;c.r[31].w[0]=0x765432;reyv_popup_draw(c,0,0);reyv_capture=false;}
-    rp();check(desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Reyvateil options image ACK");
-    for(unsigned address:{O-56,O-96,O+834}){const auto old=ps2::ld32(address);ps2::st32(address,old^1);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Reyvateil nested return chain drift");ps2::st32(address,old);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Reyvateil nested repair reused ACK");rp();}
-    rp(false);check(desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"failed Reyvateil options Present revoked the still-visible lease");rp();rp(true,false);check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Reyvateil options missing image");rp();
-    ps2::st32(0xadea28,32768);rp();check(desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Reyvateil options Square wrongly hides overlay");ps2::st32(0xadea28,0);
-    for(unsigned off:{0u,2u,1032u,2532u,2544u,2548u,2552u,2556u,3584u,3588u,3596u,3602u,3608u,3636u,3640u,3648u,3656u}){auto v=ps2::ld32(O+off);ps2::st32(O+off,v^(off==3596?256:1));flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Reyvateil option source drift");ps2::st32(O+off,v);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Reyvateil option repair reused ACK");rp();}
-    for(unsigned i=0;i<3;++i){const auto table=0xa3ad50+4*i,record=O+3640+8*i,v=ps2::ld32(table);ps2::st32(table,v+4);ps2::st32(record,v+4);flush();rp();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Reyvateil option coordinated label drift");ps2::st32(table,v);ps2::st32(record,v);rp();}
-    for(unsigned key:{64u,64u,16u,16u}){const auto before=ps2::ld16(V+1030);ps2::st16(0xadea42,0);ps2::st16(0xadea46,0);ps2::st32(0xadea30,key);ps2::st32(0xadea28,key);reyv_capture=gallery_capture=true;c={};c.budget=1000000;c.r[4].w[0]=O;c.r[29].w[0]=O-128;c.r[31].w[0]=0x13cd18;reyv_child_update(c,0,0);reyv_capture=gallery_capture=false;check(c.pc==0x13cd18&&c.r[2].sw[0]==-1&&ps2::ld16(V+1030)==before+(key==64?1:-1),"Reyvateil option actual navigation");flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Reyvateil option changed selection reused ACK");rp();}
-    for(unsigned option=0;option<3;++option){ps2::st16(V+1030,option);rp();reyv_assert_child_suspended=true;reyv_child_calls=reyv_song_calls=0;reyv_details=2;ps2::st32(0xadea30,8192);ps2::st32(0xadea28,8192);reyv_capture=gallery_capture=true;c={};c.budget=1000000;c.r[4].w[0]=O;c.r[29].w[0]=O-128;c.r[31].w[0]=0x13cd18;reyv_child_update(c,0,0);reyv_capture=gallery_capture=false;check(c.pc==0x13cd18&&c.r[2].sw[0]==-1,"Reyvateil option original confirm return");check(option==2?(reyv_song_calls==1&&reyv_song_actor==ps2::ld32(O+7076)):(reyv_child_calls==1&&reyv_next_stage==(option==0?2u:5u)),"Reyvateil option original destination");reyv_assert_child_suspended=false;sync();flush();check(!reyv_lease_active(),"Reyvateil child return reused predispatch ACK");rp();check(reyv_lease_active(),"Reyvateil child return fresh ACK missing");}
+    rp();check(keyboard_lease_active(),"Reyvateil options image ACK");
+    for(unsigned address:{O-56,O-96,O+834}){const auto old=ps2::ld32(address);ps2::st32(address,old^1);flush();check(!keyboard_lease_active(),"Reyvateil nested return chain drift");ps2::st32(address,old);flush();check(!keyboard_lease_active(),"Reyvateil nested repair reused ACK");rp();}
+    rp(false);check(keyboard_lease_active(),"failed Reyvateil options Present revoked the still-visible lease");rp();rp(true,false);check(!keyboard_lease_active(),"Reyvateil options missing image");rp();
+    ps2::st32(0xadea28,32768);rp();check(keyboard_lease_active(),"Reyvateil options Square wrongly hides overlay");ps2::st32(0xadea28,0);
+    for(unsigned off:{0u,2u,1032u,2532u,2544u,2548u,2552u,2556u,3584u,3588u,3596u,3602u,3608u,3636u,3640u,3648u,3656u}){auto v=ps2::ld32(O+off);ps2::st32(O+off,v^(off==3596?256:1));flush();check(!keyboard_lease_active(),"Reyvateil option source drift");ps2::st32(O+off,v);flush();check(!keyboard_lease_active(),"Reyvateil option repair reused ACK");rp();}
+    for(unsigned i=0;i<3;++i){const auto table=0xa3ad50+4*i,record=O+3640+8*i,v=ps2::ld32(table);ps2::st32(table,v+4);ps2::st32(record,v+4);flush();rp();check(!keyboard_lease_active(),"Reyvateil option coordinated label drift");ps2::st32(table,v);ps2::st32(record,v);rp();}
+    for(unsigned key:{64u,64u,16u,16u}){const auto before=ps2::ld16(V+1030);ps2::st16(0xadea42,0);ps2::st16(0xadea46,0);ps2::st32(0xadea30,key);ps2::st32(0xadea28,key);reyv_capture=gallery_capture=true;c={};c.budget=1000000;c.r[4].w[0]=O;c.r[29].w[0]=O-128;c.r[31].w[0]=0x13cd18;reyv_child_update(c,0,0);reyv_capture=gallery_capture=false;check(c.pc==0x13cd18&&c.r[2].sw[0]==-1&&ps2::ld16(V+1030)==before+(key==64?1:-1),"Reyvateil option actual navigation");flush();check(!keyboard_lease_active(),"Reyvateil option changed selection reused ACK");rp();}
+    for(unsigned option=0;option<3;++option){ps2::st16(V+1030,option);rp();reyv_assert_child_suspended=true;reyv_child_calls=reyv_song_calls=0;reyv_details=2;ps2::st32(0xadea30,8192);ps2::st32(0xadea28,8192);reyv_capture=gallery_capture=true;c={};c.budget=1000000;c.r[4].w[0]=O;c.r[29].w[0]=O-128;c.r[31].w[0]=0x13cd18;reyv_child_update(c,0,0);reyv_capture=gallery_capture=false;check(c.pc==0x13cd18&&c.r[2].sw[0]==-1,"Reyvateil option original confirm return");check(option==2?(reyv_song_calls==1&&reyv_song_actor==ps2::ld32(O+7076)):(reyv_child_calls==1&&reyv_next_stage==(option==0?2u:5u)),"Reyvateil option original destination");reyv_assert_child_suspended=false;sync();flush();check(!keyboard_lease_active(),"Reyvateil child return reused predispatch ACK");rp();check(keyboard_lease_active(),"Reyvateil child return fresh ACK missing");}
     ps2::st32(0xadea30,0);ps2::st32(0xadea28,0);
     // Stop the real options update at its stage-4 framework dispatch boundary.
     ps2::st16(V+1030,0);ps2::st32(O+7136,0);rp();reyv_hold_stage4=reyv_assert_child_suspended=reyv_capture=gallery_capture=true;
     ps2::st32(0xadea30,8192);ps2::st32(0xadea28,8192);c={};c.budget=1000000;c.r[4].w[0]=O;c.r[29].w[0]=O-128;c.r[31].w[0]=0x13cd18;reyv_child_update(c,0,0);reyv_hold_stage4=reyv_assert_child_suspended=reyv_capture=gallery_capture=false;
     check(c.pc==0x13cc38&&c.r[29].w[0]==O-160&&c.r[31].w[0]==0x2d50b0&&c.r[5].w[0]==4&&ps2::ld8(Q+1070)==0,"Reyvateil exact stage4 dispatch");
-    equipment_hook_0013CC38(c);ps2::st32(O-176,0x2d50b0);ps2::st16(O+836,1);ps2::st16(O,4);ps2::st16(O+2,4);ps2::st32(O+1032,3);ps2::st32(0xadea30,0);ps2::st32(0xadea28,0);flush();rp();check(!reyv_lease_active(),"Reyvateil stage4 before initializer witness");
-    reyv_capture=true;c={};c.budget=1000000;c.r[4].w[0]=O;c.r[29].w[0]=O-208;c.r[31].w[0]=0x13cca4;reyv_stage4_initialize(c,0,0);reyv_capture=false;check(c.pc==0x13cca4,"Reyvateil actual stage4 initialization");flush();check(!reyv_lease_active(),"Reyvateil stage4 initializer inherited ACK");rp();check(reyv_lease_active(),"Reyvateil stage4 image ACK");
-    for(unsigned address:{O-144,O-176,O+836,O+3590,O+7136,O+4372}){const auto old=ps2::ld32(address);ps2::st32(address,old^1);flush();check(!reyv_lease_active(),"Reyvateil stage4 source drift");ps2::st32(address,old);flush();check(!reyv_lease_active(),"Reyvateil stage4 repair reused ACK");rp();}
-    for(unsigned key:{0u,16u,64u,8192u,4096u,32768u}){ps2::st32(0xadea30,key);ps2::st32(0xadea28,key);reyv_capture=true;c={};c.budget=1000000;c.r[4].w[0]=O;c.r[29].w[0]=O-208;c.r[31].w[0]=0x13cd18;reyv_stage4_update(c,0,0);reyv_capture=false;check(c.r[2].sw[0]==-1&&ps2::ld16(O)==4,"Reyvateil stage4 non-Cancel ignored");rp();check(reyv_lease_active(),"Reyvateil stage4 neutral input revoked initialized scope");}
-    ps2::st32(0xadea30,16384);ps2::st32(0xadea28,16384);reyv_capture=true;c={};c.budget=1000000;c.r[4].w[0]=O;c.r[29].w[0]=O-208;c.r[31].w[0]=0x13cd18;reyv_stage4_update(c,0,0);reyv_capture=false;check(c.r[2].sw[0]==1&&!reyv_lease_active(),"Reyvateil stage4 Cancel revoke");
+    equipment_hook_0013CC38(c);ps2::st32(O-176,0x2d50b0);ps2::st16(O+836,1);ps2::st16(O,4);ps2::st16(O+2,4);ps2::st32(O+1032,3);ps2::st32(0xadea30,0);ps2::st32(0xadea28,0);flush();rp();check(!keyboard_lease_active(),"Reyvateil stage4 before initializer witness");
+    reyv_capture=true;c={};c.budget=1000000;c.r[4].w[0]=O;c.r[29].w[0]=O-208;c.r[31].w[0]=0x13cca4;reyv_stage4_initialize(c,0,0);reyv_capture=false;check(c.pc==0x13cca4,"Reyvateil actual stage4 initialization");flush();check(!keyboard_lease_active(),"Reyvateil stage4 initializer inherited ACK");rp();check(keyboard_lease_active(),"Reyvateil stage4 image ACK");
+    for(unsigned address:{O-144,O-176,O+836,O+3590,O+7136,O+4372}){const auto old=ps2::ld32(address);ps2::st32(address,old^1);flush();check(!keyboard_lease_active(),"Reyvateil stage4 source drift");ps2::st32(address,old);flush();check(!keyboard_lease_active(),"Reyvateil stage4 repair reused ACK");rp();}
+    for(unsigned key:{0u,16u,64u,8192u,4096u,32768u}){ps2::st32(0xadea30,key);ps2::st32(0xadea28,key);reyv_capture=true;c={};c.budget=1000000;c.r[4].w[0]=O;c.r[29].w[0]=O-208;c.r[31].w[0]=0x13cd18;reyv_stage4_update(c,0,0);reyv_capture=false;check(c.r[2].sw[0]==-1&&ps2::ld16(O)==4,"Reyvateil stage4 non-Cancel ignored");rp();check(keyboard_lease_active(),"Reyvateil stage4 neutral input revoked initialized scope");}
+    ps2::st32(0xadea30,16384);ps2::st32(0xadea28,16384);reyv_capture=true;c={};c.budget=1000000;c.r[4].w[0]=O;c.r[29].w[0]=O-208;c.r[31].w[0]=0x13cd18;reyv_stage4_update(c,0,0);reyv_capture=false;check(c.r[2].sw[0]==1&&!keyboard_lease_active(),"Reyvateil stage4 Cancel revoke");
     c.r[16].w[0]=O;c.r[29].w[0]=O-208;equipment_hook_0013CD68(c);ps2::st16(O,1);ps2::st16(O+2,1);ps2::st32(O+1032,2);
     // Resume the real suspended options handler after the captured framework return.
-    reyv_capture=gallery_capture=true;c={};c.budget=1000000;c.r[17].w[0]=O;c.r[29].w[0]=O-160;reyv_child_resume(c,0,0);reyv_capture=gallery_capture=false;check(c.pc==0x13cd18&&c.r[29].w[0]==O-128&&ps2::ld8(Q+1070)==128,"Reyvateil actual options continuation");ps2::st32(0xadea30,0);ps2::st32(0xadea28,0);sync();flush();check(!reyv_lease_active(),"Reyvateil stage4 return inherited options ACK");rp();check(reyv_lease_active(),"Reyvateil stage4 return fresh options ACK");
-    for(unsigned stage:{2u,4u,5u}){c={};c.r[4].w[0]=O;c.r[5].w[0]=stage;c.r[29].w[0]=O-160;c.r[31].w[0]=0x2d50b0;equipment_hook_0013CC38(c);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Reyvateil deeper child inherited option lease");c.r[16].w[0]=O;c.r[29].w[0]=O-208;equipment_hook_0013CD68(c);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Reyvateil deeper return reused option ACK");rp();}
-    ps2::st32(0xadea30,16384);ps2::st32(0xadea28,16384);reyv_capture=true;c={};c.budget=1000000;c.r[4].w[0]=O;c.r[29].w[0]=O-128;c.r[31].w[0]=0x13cd18;reyv_child_update(c,0,0);reyv_capture=false;check(c.r[2].sw[0]==1,"Reyvateil options actual Cancel");flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Reyvateil dimmed options retained lease");
-    ps2::st32(0xadea30,0);ps2::st32(0xadea28,0);c.r[16].w[0]=O;c.r[29].w[0]=O-128;equipment_hook_0013CD68(c);ps2::st16(O,0);ps2::st16(O+2,0);ps2::st32(O+1032,1);ps2::st8(P+1070,ps2::ld8(P+1073));ps2::st8(P+1072,0);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Reyvateil root return reused option ACK");rp();check(desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Reyvateil root restored fresh image ACK");
+    reyv_capture=gallery_capture=true;c={};c.budget=1000000;c.r[17].w[0]=O;c.r[29].w[0]=O-160;reyv_child_resume(c,0,0);reyv_capture=gallery_capture=false;check(c.pc==0x13cd18&&c.r[29].w[0]==O-128&&ps2::ld8(Q+1070)==128,"Reyvateil actual options continuation");ps2::st32(0xadea30,0);ps2::st32(0xadea28,0);sync();flush();check(!keyboard_lease_active(),"Reyvateil stage4 return inherited options ACK");rp();check(keyboard_lease_active(),"Reyvateil stage4 return fresh options ACK");
+    for(unsigned stage:{2u,4u,5u}){c={};c.r[4].w[0]=O;c.r[5].w[0]=stage;c.r[29].w[0]=O-160;c.r[31].w[0]=0x2d50b0;equipment_hook_0013CC38(c);flush();check(!keyboard_lease_active(),"Reyvateil deeper child inherited option lease");c.r[16].w[0]=O;c.r[29].w[0]=O-208;equipment_hook_0013CD68(c);flush();check(!keyboard_lease_active(),"Reyvateil deeper return reused option ACK");rp();}
+    ps2::st32(0xadea30,16384);ps2::st32(0xadea28,16384);reyv_capture=true;c={};c.budget=1000000;c.r[4].w[0]=O;c.r[29].w[0]=O-128;c.r[31].w[0]=0x13cd18;reyv_child_update(c,0,0);reyv_capture=false;check(c.r[2].sw[0]==1,"Reyvateil options actual Cancel");flush();check(!keyboard_lease_active(),"Reyvateil dimmed options retained lease");
+    ps2::st32(0xadea30,0);ps2::st32(0xadea28,0);c.r[16].w[0]=O;c.r[29].w[0]=O-128;equipment_hook_0013CD68(c);ps2::st16(O,0);ps2::st16(O+2,0);ps2::st32(O+1032,1);ps2::st8(P+1070,ps2::ld8(P+1073));ps2::st8(P+1072,0);flush();check(!keyboard_lease_active(),"Reyvateil root return reused option ACK");rp();check(keyboard_lease_active(),"Reyvateil root restored fresh image ACK");
    }
-   c={};c.r[4].w[0]=O;c.r[5].w[0]=1;c.r[29].w[0]=O-80;c.r[31].w[0]=0x2d4ee0;equipment_hook_0013CC38(c);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Reyvateil child retained root lease");c.r[16].w[0]=O;c.r[29].w[0]=O-128;equipment_hook_0013CD68(c);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Reyvateil child return inherited ACK");rp();
+   c={};c.r[4].w[0]=O;c.r[5].w[0]=1;c.r[29].w[0]=O-80;c.r[31].w[0]=0x2d4ee0;equipment_hook_0013CC38(c);flush();check(!keyboard_lease_active(),"Reyvateil child retained root lease");c.r[16].w[0]=O;c.r[29].w[0]=O-128;equipment_hook_0013CD68(c);flush();check(!keyboard_lease_active(),"Reyvateil child return inherited ACK");rp();
    c.r[16].w[0]=O;c.r[29].w[0]=O-48;equipment_hook_0013CD68(c);c.r[29].w[0]=O;equipment_hook_002D5A74(c);flush();check(co.owner()!=Owner::reyvateil,"Reyvateil destroy retained lease");
    c.r[16].w[0]=E;c.r[29].w[0]=ENTRY;ps2::st32(ENTRY+8,0x13cd18);equipment_hook_002D4378(c);flush();ep();
   }
@@ -1745,13 +1746,13 @@ int main(int argc,char **argv){try{
    ps2::st16(G+1094,ps2::ld16(G+1094)|0x600);ps2::st16(L+4,3);ps2::st16(L+21550,3);
    ps2::st32(G,0x4207b0);ps2::st32(G+12,10);ps2::st32(G+16,4);ps2::st32(G+20,4);ps2::st32(G+24,3);ps2::st32(G+32,3);ps2::st32(G+36,L+2304);ps2::st32(G+2144,0);ps2::st16(G+1092,0);
    for(unsigned i=0;i<3;++i)ps2::st16(L+20416+2*i,100+i);ps2::st32(O+27888,4);ps2::st32(O+27892,100);
-   flush();check(co.owner()==Owner::grathnode&&!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Grathnode missing separate owner or inherited ACK");
+   flush();check(co.owner()==Owner::grathnode&&!keyboard_lease_active(),"Grathnode missing separate owner or inherited ACK");
    auto gp=[&](bool ok=true){grath_capture=true;grath_draw_calls=0;c={};c.budget=1000000;c.r[4].w[0]=0x1110000;c.r[5].w[0]=O;c.r[29].w[0]=O-48;c.r[31].w[0]=0x13cd50;grath_draw(c,0,0);grath_capture=false;check(c.pc==0x13cd50&&grath_draw_calls==7,"Grathnode incomplete original draw");auto f=ps2::frame_count()+1;clock_at(f);co.on_frame_submitted(ram,f,false);ack(f,ok);flush();};
-   c={};c.r[4].w[0]=0x1110000;c.r[5].w[0]=O;c.r[29].w[0]=O-48;c.r[31].w[0]=0x13cd50;equipment_hook_002D663C(c);submit();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Grathnode partial draw admitted");
-   gp();check(desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Grathnode missing full draw ACK");check(!transport.click(ps2::frame_count(),10000,10000,false).owned,"Grathnode invented pointer");
-   gp(false);check(desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"failed Grathnode Present revoked the still-visible lease");gp();
+   c={};c.r[4].w[0]=0x1110000;c.r[5].w[0]=O;c.r[29].w[0]=O-48;c.r[31].w[0]=0x13cd50;equipment_hook_002D663C(c);submit();check(!keyboard_lease_active(),"Grathnode partial draw admitted");
+   gp();check(keyboard_lease_active(),"Grathnode missing full draw ACK");check(!transport.click(ps2::frame_count(),10000,10000,false).owned,"Grathnode invented pointer");
+   gp(false);check(keyboard_lease_active(),"failed Grathnode Present revoked the still-visible lease");gp();
    for(unsigned off:{0u,8u,12u,28u,32u,432u,1032u,1036u,2068u,2076u,2084u,2184u,2196u,2208u,2220u,2224u,2228u,2232u,2240u,2244u,3290u,3292u,3294u,3296u,22608u,23742u,27888u,27892u,27904u}){
-    const auto v=ps2::ld32(O+off);ps2::st32(O+off,v^(off==2076?256:1));flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Grathnode source shape drift");ps2::st32(O+off,v);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Grathnode repair reused ACK");gp();
+    const auto v=ps2::ld32(O+off);ps2::st32(O+off,v^(off==2076?256:1));flush();check(!keyboard_lease_active(),"Grathnode source shape drift");ps2::st32(O+off,v);flush();check(!keyboard_lease_active(),"Grathnode repair reused ACK");gp();
    }
    for(unsigned key:{0u,32u,128u,64u,16u,8192u,16384u}){
     ps2::st32(0xadea30,key);ps2::st32(0xadea28,key);const auto category=ps2::ld16(W+1028),row=ps2::ld16(G+1088);
@@ -1759,12 +1760,12 @@ int main(int argc,char **argv){try{
     check(c.pc==0x13cd18&&c.r[2].sw[0]==(key==16384?1:-1),"Grathnode original list Cancel result");
     if(key==32)check(ps2::ld16(W+1028)==category+1,"Grathnode actual Right");if(key==128)check(ps2::ld16(W+1028)==category-1,"Grathnode actual Left");
     if(key==64)check(ps2::ld16(G+1088)==row+1,"Grathnode actual Down");if(key==16)check(ps2::ld16(G+1088)==row-1,"Grathnode actual Up");
-    flush();if(key&&key!=16384&&key!=8192)check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Grathnode selection reused old ACK");gp();
+    flush();if(key&&key!=16384&&key!=8192)check(!keyboard_lease_active(),"Grathnode selection reused old ACK");gp();
    }
    ps2::st32(0xadea30,0);ps2::st32(0xadea28,0);
-   transport.publish_environment({true,false,wide,wide?36u:35u});flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Grathnode focus loss");transport.publish_environment({true,true,wide,wide?36u:35u});flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Grathnode focus return reused ACK");gp();
-   c={};c.r[4].w[0]=O-1024;c.r[5].w[0]=0;c.r[29].w[0]=O-1024;c.r[31].w[0]=0x765432;equipment_hook_0013CC38(c);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Grathnode nested child");c.r[16].w[0]=O-1024;c.r[29].w[0]=O-1072;equipment_hook_0013CD68(c);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Grathnode child return reused ACK");gp();
-   c.r[16].w[0]=O;c.r[29].w[0]=O-48;equipment_hook_0013CD68(c);c.r[29].w[0]=O;equipment_hook_002D68D4(c);flush();check(co.owner()!=Owner::grathnode&&!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Grathnode leaked lifetime");
+   transport.publish_environment({true,false,wide,wide?36u:35u});flush();check(!keyboard_lease_active(),"Grathnode focus loss");transport.publish_environment({true,true,wide,wide?36u:35u});flush();check(!keyboard_lease_active(),"Grathnode focus return reused ACK");gp();
+   c={};c.r[4].w[0]=O-1024;c.r[5].w[0]=0;c.r[29].w[0]=O-1024;c.r[31].w[0]=0x765432;equipment_hook_0013CC38(c);flush();check(!keyboard_lease_active(),"Grathnode nested child");c.r[16].w[0]=O-1024;c.r[29].w[0]=O-1072;equipment_hook_0013CD68(c);flush();check(!keyboard_lease_active(),"Grathnode child return reused ACK");gp();
+   c.r[16].w[0]=O;c.r[29].w[0]=O-48;equipment_hook_0013CD68(c);c.r[29].w[0]=O;equipment_hook_002D68D4(c);flush();check(co.owner()!=Owner::grathnode&&!keyboard_lease_active(),"Grathnode leaked lifetime");
    c.r[16].w[0]=E;c.r[29].w[0]=ENTRY;ps2::st32(ENTRY+8,0x13cd18);equipment_hook_002D4378(c);flush();ep();
   }
   {constexpr unsigned ENTRY=E-64,O=ENTRY-4160,G=O+1040,CTX=::at1::backdrop::display;
@@ -1784,36 +1785,36 @@ int main(int argc,char **argv){try{
     c={};c.r[16].w[0]=O+3916;c.r[29].w[0]=O-64;ps2::st32(O-56,0x13cca4);equipment_hook_002D7414(c);flush();
    };
    std::fill(ram.begin()+0xc3f823,ram.begin()+0xc3f823+60,0);ram[0xc3f823]=1;init_gallery();
-   check(co.owner()==Owner::gallery&&!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Gallery premature admission");
+   check(co.owner()==Owner::gallery&&!keyboard_lease_active(),"Gallery premature admission");
    auto gb=[&](){c={};c.r[4].w[0]=CTX;c.r[5].w[0]=O;c.r[29].w[0]=O-48;c.r[31].w[0]=0x13cd50;equipment_hook_002D7340(c);};
    auto ge=[&](){c.r[29].w[0]=O-80;ps2::st32(O-64,0x13cd50);equipment_hook_002D73D0(c);};
    auto gp=[&](bool ok=true,bool image=true,unsigned primitives=1){gallery_capture=true;gallery_skip_image=!image;gallery_image_packets=0;c={};c.budget=1000000;c.r[4].w[0]=CTX;c.r[5].w[0]=O;c.r[29].w[0]=O-48;c.r[31].w[0]=0x13cd50;gallery_draw_native(c,0,0);gallery_capture=false;check(c.pc==0x13cd50&&gallery_image_packets==(image?primitives:0),"Gallery native image callback boundary");gallery_skip_image=false;auto f=ps2::frame_count()+1;clock_at(f);co.on_frame_submitted(ram,f,false);ack(f,ok);flush();};
-   gb();ge();submit();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Gallery callback without image forged ACK");
+   gb();ge();submit();check(!keyboard_lease_active(),"Gallery callback without image forged ACK");
    for(bool hidden:{false,true}) {
-    ps2::st32(0xadea28,hidden?32768:0);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Gallery overlay transition reused ACK");gp();check(desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Gallery actual image ACK missing");
+    ps2::st32(0xadea28,hidden?32768:0);flush();check(!keyboard_lease_active(),"Gallery overlay transition reused ACK");gp();check(keyboard_lease_active(),"Gallery actual image ACK missing");
     check(!transport.click(ps2::frame_count(),10000,10000,false).owned,"Gallery invented pointer");
-    ps2::st32(0xc3ee28,0);flush();gp(true,true,28);check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Gallery invisible selected image admitted");
-    ps2::st32(0xc3ee28,64);flush();gp(true,true,28);check(desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Gallery blended selected image missing ACK");
+    ps2::st32(0xc3ee28,0);flush();gp(true,true,28);check(!keyboard_lease_active(),"Gallery invisible selected image admitted");
+    ps2::st32(0xc3ee28,64);flush();gp(true,true,28);check(keyboard_lease_active(),"Gallery blended selected image missing ACK");
     ps2::st32(0xc3ee28,128);gp();
-    gp(false);check(desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"failed Gallery Present revoked the still-visible lease");gp();gp(true,false);check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Gallery skipped image accepted overlay ACK");gp();
-    for(unsigned off:{0u,8u,12u,28u,32u,432u,1032u,1040u,1052u,1064u,1068u,1076u,3328u,3332u,4020u,4140u,4144u}){const auto old=ps2::ld32(O+off);ps2::st32(O+off,old^1);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Gallery source drift");ps2::st32(O+off,old);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Gallery repair reused ACK");gp();}
-    for(unsigned a:{0xc3ee20u,0xc3ee24u}){const auto old=ps2::ld32(a);ps2::st32(a,old+1);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Gallery wrong image ID");ps2::st32(a,old);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Gallery image repair reused ACK");gp();}
+    gp(false);check(keyboard_lease_active(),"failed Gallery Present revoked the still-visible lease");gp();gp(true,false);check(!keyboard_lease_active(),"Gallery skipped image accepted overlay ACK");gp();
+    for(unsigned off:{0u,8u,12u,28u,32u,432u,1032u,1040u,1052u,1064u,1068u,1076u,3328u,3332u,4020u,4140u,4144u}){const auto old=ps2::ld32(O+off);ps2::st32(O+off,old^1);flush();check(!keyboard_lease_active(),"Gallery source drift");ps2::st32(O+off,old);flush();check(!keyboard_lease_active(),"Gallery repair reused ACK");gp();}
+    for(unsigned a:{0xc3ee20u,0xc3ee24u}){const auto old=ps2::ld32(a);ps2::st32(a,old+1);flush();check(!keyboard_lease_active(),"Gallery wrong image ID");ps2::st32(a,old);flush();check(!keyboard_lease_active(),"Gallery image repair reused ACK");gp();}
     for(unsigned edge:{32u,128u,1024u,2048u,16384u}) {
      ps2::st16(0xadea42,0);ps2::st16(0xadea46,0);ps2::st32(0xadea30,edge);gallery_resources.clear();gallery_capture=true;c={};c.budget=1000000;c.r[4].w[0]=O;c.r[29].w[0]=O-48;c.r[31].w[0]=0x13cd18;gallery_update_native(c,0,0);gallery_capture=false;
      check(c.pc==0x13cd18&&c.r[2].sw[0]==(edge==16384?1:-1),"Gallery native handler result");
      if(edge!=16384){check(gallery_resources.size()==1,"Gallery actual resource request");const auto i=ps2::ld16(O+4020+2*ps2::ld32(O+4016));check(gallery_resources[0]==int(ps2::ld16(0x896b74+12*i)),"Gallery resource ordinal mixup");}
      flush();sync_image();ps2::st32(0xc3ee28,128);ps2::st32(0xc3ee2c,0);gp();
     }
-    ps2::st32(0xadea30,0);transport.publish_environment({true,false,wide,wide?36u:35u});flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Gallery focus loss");transport.publish_environment({true,true,wide,wide?36u:35u});flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Gallery focus return reused ACK");gp();
+    ps2::st32(0xadea30,0);transport.publish_environment({true,false,wide,wide?36u:35u});flush();check(!keyboard_lease_active(),"Gallery focus loss");transport.publish_environment({true,true,wide,wide?36u:35u});flush();check(!keyboard_lease_active(),"Gallery focus return reused ACK");gp();
    }
-   c={};c.r[4].w[0]=O-1024;c.r[5].w[0]=0;c.r[29].w[0]=O-1024;c.r[31].w[0]=0x765432;equipment_hook_0013CC38(c);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Gallery nested child inherited keys");c.r[16].w[0]=O-1024;c.r[29].w[0]=O-1072;equipment_hook_0013CD68(c);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Gallery child return reused ACK");gp();
-   ps2::st32(0xadea28,0);c.r[16].w[0]=O;c.r[29].w[0]=O-48;equipment_hook_0013CD68(c);c.r[29].w[0]=O;equipment_hook_002D7674(c);flush();check(co.owner()!=Owner::gallery&&!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Gallery lifetime leaked");
+   c={};c.r[4].w[0]=O-1024;c.r[5].w[0]=0;c.r[29].w[0]=O-1024;c.r[31].w[0]=0x765432;equipment_hook_0013CC38(c);flush();check(!keyboard_lease_active(),"Gallery nested child inherited keys");c.r[16].w[0]=O-1024;c.r[29].w[0]=O-1072;equipment_hook_0013CD68(c);flush();check(!keyboard_lease_active(),"Gallery child return reused ACK");gp();
+   ps2::st32(0xadea28,0);c.r[16].w[0]=O;c.r[29].w[0]=O-48;equipment_hook_0013CD68(c);c.r[29].w[0]=O;equipment_hook_002D7674(c);flush();check(co.owner()!=Owner::gallery&&!keyboard_lease_active(),"Gallery lifetime leaked");
    c.r[16].w[0]=E;c.r[29].w[0]=ENTRY;ps2::st32(ENTRY+8,0x13cd18);equipment_hook_002D4378(c);flush();ep();
   }
-  transport.publish_environment({true,false,wide,wide?36u:35u});flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Extra focus loss");transport.publish_environment({true,true,wide,wide?36u:35u});flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Extra focus return ACK");ep();
-  c.r[16].w[0]=E;c.r[29].w[0]=E-48;equipment_hook_0013CD68(c);c.r[29].w[0]=E;equipment_hook_002D43FC(c);flush();check(co.owner()!=Owner::title_extra&&!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Extra leaked lifetime");
+  transport.publish_environment({true,false,wide,wide?36u:35u});flush();check(!keyboard_lease_active(),"Extra focus loss");transport.publish_environment({true,true,wide,wide?36u:35u});flush();check(!keyboard_lease_active(),"Extra focus return ACK");ep();
+  c.r[16].w[0]=E;c.r[29].w[0]=E-48;equipment_hook_0013CD68(c);c.r[29].w[0]=E;equipment_hook_002D43FC(c);flush();check(co.owner()!=Owner::title_extra&&!keyboard_lease_active(),"Extra leaked lifetime");
   c.r[16].w[0]=TO;c.r[29].w[0]=UPDATE;ps2::st32(UPDATE+16,0x13cd18);equipment_hook_002D3D9C(c);present();
-  transport.publish_environment({true,false,wide,wide?36u:35u});flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"title focus loss");transport.publish_environment({true,true,wide,wide?36u:35u});flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"title focus return inherited ACK");present();
+  transport.publish_environment({true,false,wide,wide?36u:35u});flush();check(!keyboard_lease_active(),"title focus loss");transport.publish_environment({true,true,wide,wide?36u:35u});flush();check(!keyboard_lease_active(),"title focus return inherited ACK");present();
   c.r[16].w[0]=TO;c.r[29].w[0]=TO-48;equipment_hook_0013CD68(c);c.r[29].w[0]=TO;equipment_hook_002D3E60(c);flush();check(co.owner()!=Owner::title,"title wrapper lifetime leaked");
  }
  // Title Load uses a distinct source origin, not an in-game main-menu bypass.
@@ -1833,10 +1834,10 @@ int main(int argc,char **argv){try{
   ps2::st32(GP-20544,SAVE);ps2::st32(ENTRY-16,0x2d3ca4);ps2::st32(LOOP+24,0x30c438);ps2::st16(SAVE+63078,2);ps2::st16(SAVE+63076,2);
   enter(0x2bf34c);loop();flush();check(co.owner()!=Owner::save_slots,"title accepted in-game caller");
   ps2::st32(TO+2448,0);enter(0x2d3ca4);loop();flush();check(co.owner()!=Owner::save_slots,"title accepted unproven outer caller");ps2::st32(TO+2448,0x14377c);
-  enter(0x2d3ca4);loop();flush();check(co.owner()==Owner::save_slots&&!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"title Load inherited ACK");
-  present();check(desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"title Load ACK missing");check(!transport.click(ps2::frame_count(),10000,10000,false).owned,"title Load invented pointer");
+  enter(0x2d3ca4);loop();flush();check(co.owner()==Owner::save_slots&&!keyboard_lease_active(),"title Load inherited ACK");
+  present();check(keyboard_lease_active(),"title Load ACK missing");check(!transport.click(ps2::frame_count(),10000,10000,false).owned,"title Load invented pointer");
   for(unsigned offset:{0u,8u,12u,24u,28u,32u,444u,1032u,2396u,2412u,2448u}){
-   unsigned old=ps2::ld32(TO+offset);ps2::st32(TO+offset,0);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"title Load drift retained lease");ps2::st32(TO+offset,old);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"title Load repair reused ACK");present();
+   unsigned old=ps2::ld32(TO+offset);ps2::st32(TO+offset,0);flush();check(!keyboard_lease_active(),"title Load drift retained lease");ps2::st32(TO+offset,old);flush();check(!keyboard_lease_active(),"title Load repair reused ACK");present();
   }
   for(unsigned selected=0;selected<12;++selected)for(unsigned button:{0x10u,0x40u,0x2000u,0x4000u}){
    ps2::st8(0xc3f958+selected*48,1);ps2::st8(0xc3f959+selected*48,0);ps2::st16(SAVE+63090,selected);ps2::st16(SAVE+63040,0);ps2::st32(0xadea30,button);ps2::st16(0xadea40,0);ps2::st16(0xadea44,0);
@@ -1844,9 +1845,9 @@ int main(int argc,char **argv){try{
    check(c.pc==0x765432&&ps2::ld16(SAVE+63090)==(button==0x10?(selected+11)%12:button==0x40?(selected+1)%12:selected),"title Load native navigation");
    check(c.r[2].w[0]==(button==0x2000?1u:button==0x4000?2u:0u),"title Load native result");
   }
-  ps2::st32(0xadea30,0);c.r[4].w[0]=0x1600000;c.r[5].w[0]=0;c.r[29].w[0]=LOOP-1024;c.r[31].w[0]=0x765432;equipment_hook_0013CC38(c);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"title Load admitted nested framework");c.r[16].w[0]=0x1600000;c.r[29].w[0]=LOOP-1072;equipment_hook_0013CD68(c);present();
-  transport.publish_environment({true,false,wide,wide?34u:33u});flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"title Load retained focus lease");transport.publish_environment({true,true,wide,wide?34u:33u});flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"title Load focus reused ACK");present();
-  c.r[29].w[0]=LOOP;equipment_hook_0030C34C(c);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"title Load loop exit retained ACK");c.r[29].w[0]=ENTRY-32;equipment_hook_0030C4D4(c);
+  ps2::st32(0xadea30,0);c.r[4].w[0]=0x1600000;c.r[5].w[0]=0;c.r[29].w[0]=LOOP-1024;c.r[31].w[0]=0x765432;equipment_hook_0013CC38(c);flush();check(!keyboard_lease_active(),"title Load admitted nested framework");c.r[16].w[0]=0x1600000;c.r[29].w[0]=LOOP-1072;equipment_hook_0013CD68(c);present();
+  transport.publish_environment({true,false,wide,wide?34u:33u});flush();check(!keyboard_lease_active(),"title Load retained focus lease");transport.publish_environment({true,true,wide,wide?34u:33u});flush();check(!keyboard_lease_active(),"title Load focus reused ACK");present();
+  c.r[29].w[0]=LOOP;equipment_hook_0030C34C(c);flush();check(!keyboard_lease_active(),"title Load loop exit retained ACK");c.r[29].w[0]=ENTRY-32;equipment_hook_0030C4D4(c);
   c.r[16].w[0]=TO;c.r[29].w[0]=TO-48;equipment_hook_0013CD68(c);flush();check(co.owner()!=Owner::save_slots,"title Load lifetime leaked");
  }
  for(bool wide:{false,true}){
@@ -1864,11 +1865,11 @@ int main(int argc,char **argv){try{
  for(unsigned i=0;i<17;++i){ps2::st32(SHOP+32+i*4,shi[i]);ps2::st32(SHOP+432+i*4,shu[i]);}
  ps2::st32(SHOP+28,17);ps2::st16(SHOP+1038,7);ps2::st16(SHOP,3);c.r[29].w[0]=SHOP;equipment_hook_002DD4F8(c);
  c.r[4].w[0]=SHOP;c.r[29].w[0]=SHOP;equipment_hook_0013CC38(c);ps2::st32(SHOP+1032,1);flush();
- check(co.owner()==Owner::shop&&!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Shop inherited lease");
+ check(co.owner()==Owner::shop&&!keyboard_lease_active(),"Shop inherited lease");
  auto shop_draw=[&](){c.r[5].w[0]=SHOP;c.r[29].w[0]=SHOP-48;c.r[31].w[0]=0x13cd50;equipment_hook_002DBBA8(c);
   ps2::st32(SHOP-80+16,0x13cd50);c.r[17].w[0]=0xade9c0;equipment_hook_002DBD68(c);};
  auto shop_ack=[&](){shop_draw();auto f=ps2::frame_count()+1;clock_at(f);co.on_frame_submitted(ram,f,false);ack(f);flush();};
- shop_ack();check(desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Shop draw ACK missing");
+ shop_ack();check(keyboard_lease_active(),"Shop draw ACK missing");
  check(!transport.click(ps2::frame_count(),10000,10000,false).owned,"Shop invented pointer surface");
  // Actual root Buy/Sell/Back menu, including native cross-unit continuation.
  for(unsigned selected:{0u,1u})for(unsigned button:{0x2000u,0x4000u}){
@@ -1876,13 +1877,13 @@ int main(int argc,char **argv){try{
   ps2::st32(SHOP+2124,0x3f800000);ps2::st16(SHOP+2106,selected);ps2::st16(SHOP+2192,0);ps2::st16(SHOP+2194,1);
   ps2::st32(0xadea30,button);c={};c.budget=1000000;c.r[4].w[0]=SHOP;c.r[29].w[0]=SHOP-512;c.r[31].w[0]=0x765432;shop_root_native(c,0,0);
   check(c.pc==0x765432&&c.r[2].sw[0]==-1&&ps2::ld16(SHOP)==(button==0x4000?16u:selected==0?2u:9u),"Shop root original selection");
-  flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Shop root transition inherited ACK");
+  flush();check(!keyboard_lease_active(),"Shop root transition inherited ACK");
  }
  // Quantity mutations use the real native control, not synthesized results.
  constexpr unsigned Q=SHOP+73360,NUM=Q+48;
  for(unsigned phase:{6u,13u})for(unsigned count:{1u,5u,9u})for(unsigned button:{0x10u,0x40u,0x2000u,0x4000u}){
   ps2::st16(SHOP,phase);ps2::st32(Q+84,0x10000);ps2::st32(NUM,1|2|8|16);ps2::st32(NUM+4,count);ps2::st32(NUM+8,1);ps2::st32(NUM+12,9);ps2::st32(NUM+16,1);ps2::st32(NUM+20,0);shop_ack();
-  check(desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Shop quantity source ACK missing");
+  check(keyboard_lease_active(),"Shop quantity source ACK missing");
   ps2::st32(0xadea28,0);ps2::st32(0xadea30,button);ps2::st16(0xadea40,0);ps2::st16(0xadea44,0);
   c={};c.budget=1000000;c.r[4].w[0]=SHOP;c.r[29].w[0]=SHOP-512;c.r[31].w[0]=0x765432;
   if(phase==6)shop_buy_quantity(c,0,0);else shop_sell_quantity(c,0,0);
@@ -1890,9 +1891,9 @@ int main(int argc,char **argv){try{
   check(c.pc==0x765432&&c.r[2].sw[0]==-1&&ps2::ld32(NUM+4)==expected&&ps2::ld16(Q+80)==expected,"Shop original quantity clamp/result");
   check(ps2::ld16(SHOP)==(button==0x2000?(phase==6?7u:14u):button==0x4000?(phase==6?3u:10u):phase),"Shop quantity original transition");
   check(ps2::ld32(0xadea30)==button,"Shop quantity rewrote pad");flush();
-  if(button==0x2000||button==0x4000)check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Shop quantity ACK crossed phase");
+  if(button==0x2000||button==0x4000)check(!keyboard_lease_active(),"Shop quantity ACK crossed phase");
  }
- ps2::st32(0xadea30,0);ps2::st16(SHOP,6);ps2::st32(Q+84,0);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"inactive quantity retained lease");
+ ps2::st32(0xadea30,0);ps2::st16(SHOP,6);ps2::st32(Q+84,0);flush();check(!keyboard_lease_active(),"inactive quantity retained lease");
  ps2::st16(SHOP,3);shop_ack();
  // Original Yes/No prompt handlers stop at the next phase; transaction
  // routines are never invoked. Currency/inventory storage is not touched.
@@ -1904,14 +1905,14 @@ int main(int argc,char **argv){try{
   unsigned expected=button==0x2000&&selected==0?(phase==7?8u:15u):(phase==7?5u:12u);
   check(c.pc==0x765432&&c.r[2].sw[0]==-1&&ps2::ld16(SHOP)==expected,"Shop native Yes/No transition");
   check(ps2::ld32(0xadea30)==button,"Shop confirmation rewrote pad");flush();
-  check(co.owner()==Owner::none&&!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Shop prompt authorized transaction phase");
+  check(co.owner()==Owner::none&&!keyboard_lease_active(),"Shop prompt authorized transaction phase");
  }
  ps2::st32(0xadea30,0);ps2::st16(SHOP,3);shop_ack();
  // A phase change between draw begin/end cannot reuse the previous image.
  ps2::st16(SHOP,3);c.r[5].w[0]=SHOP;c.r[29].w[0]=SHOP-48;c.r[31].w[0]=0x13cd50;equipment_hook_002DBBA8(c);
  ps2::st16(SHOP,10);ps2::st32(SHOP-80+16,0x13cd50);c.r[17].w[0]=0xade9c0;equipment_hook_002DBD68(c);
- submit(ps2::frame_count()+1);ack(ps2::frame_count());flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Shop mixed-phase draw admitted");
- shop_ack();shop_draw();submit(ps2::frame_count()+1);ack(ps2::frame_count(),false);flush();check(desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"failed Shop Present revoked the still-visible lease");shop_ack();
+ submit(ps2::frame_count()+1);ack(ps2::frame_count());flush();check(!keyboard_lease_active(),"Shop mixed-phase draw admitted");
+ shop_ack();shop_draw();submit(ps2::frame_count()+1);ack(ps2::frame_count(),false);flush();check(keyboard_lease_active(),"failed Shop Present revoked the still-visible lease");shop_ack();
  for(unsigned phase:{3u,10u})for(unsigned button:{0x2000u,0x4000u}){
   ps2::st16(SHOP,phase);flush();shop_ack();
   mf::fixture();std::copy(ram.begin()+mf::N+28,ram.begin()+mf::N+28+1060,ram.begin()+G+58);
@@ -1921,21 +1922,21 @@ int main(int argc,char **argv){try{
   check(c.pc==0x765432&&c.r[2].sw[0]==-1,"Shop original stage return");
   check(ps2::ld16(SHOP)==(button==0x4000?1u:phase==3?4u:11u),"Shop original list action transition");
   check(ps2::ld32(0xadea30)==button,"Shop adapter changed pad");flush();
-  check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Shop transaction phase inherited lease");
+  check(!keyboard_lease_active(),"Shop transaction phase inherited lease");
  }
  ps2::st32(0xadea30,0);ps2::st16(SHOP,3);shop_ack();
- ps2::st16(SHOP,10);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Shop buy ACK authorized sell phase");shop_ack();
- for(unsigned i=0;i<120;++i){clock_at(ps2::frame_count()+1);flush();check(desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Shop held lease expired");}
+ ps2::st16(SHOP,10);flush();check(!keyboard_lease_active(),"Shop buy ACK authorized sell phase");shop_ack();
+ for(unsigned i=0;i<120;++i){clock_at(ps2::frame_count()+1);flush();check(keyboard_lease_active(),"Shop held lease expired");}
  for(unsigned phase:{0u,2u,4u,5u,8u,9u,11u,12u,15u,16u,17u,65535u}){
-  ps2::st16(SHOP,phase);flush();check(co.owner()==Owner::none&&!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"unsupported Shop phase borrowed owner");
-  ps2::st16(SHOP,3);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Shop phase resume invented ACK");shop_ack();
+  ps2::st16(SHOP,phase);flush();check(co.owner()==Owner::none&&!keyboard_lease_active(),"unsupported Shop phase borrowed owner");
+  ps2::st16(SHOP,3);flush();check(!keyboard_lease_active(),"Shop phase resume invented ACK");shop_ack();
  }
  c.r[4].w[0]=0x1600000;c.r[29].w[0]=SHOP-1024;equipment_hook_0013CC38(c);flush();check(co.owner()==Owner::none,"Shop leaked into unknown modal");
- c.r[16].w[0]=0x1600000;c.r[29].w[0]=SHOP-1072;equipment_hook_0013CD68(c);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Shop modal resume invented ACK");shop_ack();
- ps2::st32(SHOP+432+3*4,0);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Shop changed callback kept lease");ps2::st32(SHOP+432+3*4,shu[3]);shop_ack();
- transport.publish_environment({true,false,wide,wide?18u:17u});flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Shop focus loss kept lease");
- transport.publish_environment({true,true,wide,wide?18u:17u});flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Shop focus regain invented ACK");shop_ack();
- c.r[16].w[0]=SHOP;c.r[29].w[0]=SHOP-48;equipment_hook_0013CD68(c);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Shop framework exit kept lease");
+ c.r[16].w[0]=0x1600000;c.r[29].w[0]=SHOP-1072;equipment_hook_0013CD68(c);flush();check(!keyboard_lease_active(),"Shop modal resume invented ACK");shop_ack();
+ ps2::st32(SHOP+432+3*4,0);flush();check(!keyboard_lease_active(),"Shop changed callback kept lease");ps2::st32(SHOP+432+3*4,shu[3]);shop_ack();
+ transport.publish_environment({true,false,wide,wide?18u:17u});flush();check(!keyboard_lease_active(),"Shop focus loss kept lease");
+ transport.publish_environment({true,true,wide,wide?18u:17u});flush();check(!keyboard_lease_active(),"Shop focus regain invented ACK");shop_ack();
+ c.r[16].w[0]=SHOP;c.r[29].w[0]=SHOP-48;equipment_hook_0013CD68(c);flush();check(!keyboard_lease_active(),"Shop framework exit kept lease");
  c.r[29].w[0]=SHOP;equipment_hook_002DD6C0(c);
  c.r[16].w[0]=PARENT;c.r[29].w[0]=PSTACK-48;equipment_hook_0013CD68(c);flush();
  }

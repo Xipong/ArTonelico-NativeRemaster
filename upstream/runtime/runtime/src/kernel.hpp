@@ -30,7 +30,6 @@ void wake_game_audio(GameAudioEvent event);
 struct Incarnation { std::uint64_t machine{}, thread{}; };
 Incarnation current_incarnation() noexcept;
 void on_vblank_start();
-void on_hblank();
 void wake_idle();
 void dump();
 

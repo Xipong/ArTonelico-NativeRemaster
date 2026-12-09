@@ -18,7 +18,12 @@ struct Layer {
     std::uint64_t image{};
     bool linear{}, upper_left_triangle{};
 };
-struct Pixels { std::vector<unsigned> color;std::vector<float> depth;std::vector<unsigned> exact; };
+struct Pixels {
+    std::vector<unsigned> color;
+    std::vector<float> depth;
+    std::vector<unsigned> exact;
+    bool operator==(const Pixels &) const = default;
+};
 struct Recipe {
     Layer layer;
     State state;
@@ -175,6 +180,11 @@ At1VkEncoder encode(bool clear_target=true,unsigned clear_color=background,bool 
     hw::scene_encode(encoder,~0u);
     return encoder;
 }
+Pixels read_exact_planes(At1VkEncoder encoder, live::Gen &target, unsigned w=width, unsigned h=height) {
+    target.depth_owner->ensure_integer(encoder,w,h,target.depth);
+    return read(encoder,target.color,target.depth,w,h,target.depth_owner->integer);
+}
+
 Pixels render(const std::vector<Recipe> &recipes) {
     for (const auto &item:recipes) gpu::draw_world_geometry(item.state,item.source);
     const auto encoder=encode();
@@ -938,8 +948,7 @@ void stock_model_address_pixels(bool ordered=false) {
             }
             if (ordered || g_gpu.pc_dual_source) need((stock_unlit_draws!=before)==(id==6),
                 "the two model programs executed their distinct stock fragment paths");
-            SC.gen->depth_owner->ensure_integer(encoder,width,height,SC.gen->depth);
-            return read(encoder,SC.gen->color,SC.gen->depth,width,height,SC.gen->depth_owner->integer);
+            return read_exact_planes(encoder,*SC.gen);
         };
         const auto reference=draw(8),actual=draw(6);
         need(actual.color==reference.color && actual.exact==reference.exact &&
@@ -1059,8 +1068,7 @@ void repeat_modulate_pixels(unsigned depth_format) {
             if (g_gpu.world_indirect && g_gpu.pc_dual_source)
                 need((repeat_modulate_draws!=before)==(rigid && id!=8 && depth_format!=PSMZ32),
                      "repeat material uses its native depth domain and keeps full Z32 on the exact path");
-            SC.gen->depth_owner->ensure_integer(encoder,width,height,SC.gen->depth);
-            return read(encoder,SC.gen->color,SC.gen->depth,width,height,SC.gen->depth_owner->integer);
+            return read_exact_planes(encoder,*SC.gen);
         };
         const auto ref=draw(8),actual=draw(6);
         need(actual.color==ref.color && actual.exact==ref.exact &&
@@ -1071,8 +1079,7 @@ void repeat_modulate_pixels(unsigned depth_format) {
             item.state.ctx[0].zbuf|=1ull<<32;
             const auto readonly_ref=draw(8),readonly_repeat=draw(6);
             item.state.ctx[0].zbuf&=~(1ull<<32);
-            need(readonly_ref.color==readonly_repeat.color && readonly_ref.exact==readonly_repeat.exact &&
-                 readonly_ref.depth==readonly_repeat.depth && readonly_repeat.color==actual.color &&
+            need(readonly_ref==readonly_repeat && readonly_repeat.color==actual.color &&
                  std::ranges::all_of(readonly_repeat.exact,[](auto z){return z==0;}) &&
                  std::ranges::all_of(readonly_repeat.depth,[](auto z){return z==0;}),
                  "paired read-only repeat preserves both depth planes while comparing and painting the same samples");
@@ -1084,7 +1091,7 @@ void repeat_modulate_pixels(unsigned depth_format) {
                 const auto old=draw(id);
                 g_gpu.paired_vertex_layout=layout;
                 const auto expanded=draw(id);
-                need(old.color==expanded.color && old.depth==expanded.depth && old.exact==expanded.exact &&
+                need(old==expanded &&
                      std::ranges::count(expanded.color,background)<int(width*height-16),
                      "prepared vertices preserve clip W, Gouraud color gain and dynamic UV dependencies");
             }
@@ -1116,8 +1123,7 @@ void repeat_modulate_pixels(unsigned depth_format) {
                     const auto resident=draw(6);
                     g_gpu.paired_vertex_layout=layout;
                     const auto before=prepared_vertex_draws[0];const auto prepared=draw(6);
-                    need(prepared_vertex_draws[0]>before && resident.color==prepared.color &&
-                         resident.exact==prepared.exact && resident.depth==prepared.depth &&
+                    need(prepared_vertex_draws[0]>before && resident==prepared &&
                          std::ranges::count(prepared.color,background)<int(width*height-16),
                          "prepared vertices preserve visible original list, strip and fan ordinals in all three planes");
                 }
@@ -1153,12 +1159,11 @@ void repeat_modulate_pixels(unsigned depth_format) {
                 if (batched) std::printf("RIGID_ROWS route=%s draws=%u\n",
                                          g_gpu.map_ordered_local ? "local" : "ordinary",rows);
                 g_gpu.paired_vertex_layout=saved;
-                SC.gen->depth_owner->ensure_integer(encoder,width,height,SC.gen->depth);
-                return read(encoder,SC.gen->color,SC.gen->depth,width,height,SC.gen->depth_owner->integer);
+                return read_exact_planes(encoder,*SC.gen);
             };
             if (g_gpu.world_indirect && g_gpu.pc_dual_source) {
                 const auto expected=draw_group(false),grouped=draw_group(true);
-                need(grouped.color==expected.color && grouped.depth==expected.depth && grouped.exact==expected.exact,
+                need(grouped==expected,
                     "merged material groups retain RGBA8, R32 and D32 at each of the two poses");
             }
             if (g_gpu.world_indirect && g_gpu.pc_dual_source) {
@@ -1176,7 +1181,7 @@ void repeat_modulate_pixels(unsigned depth_format) {
                 if (g_gpu.map_ordered_local)
                     need(sizes==std::vector<unsigned>{6},"local-read rows omit the rejected winding");
                 else need(sizes.empty(),"the ordinary route uses resident vertices");
-                need(all.color==culled.color && all.depth==culled.depth && all.exact==culled.exact,
+                need(all==culled,
                      "winding preserves all three attachment planes on the selected route");
             }
             if (g_gpu.world_indirect && g_gpu.pc_dual_source) {
@@ -1187,7 +1192,7 @@ void repeat_modulate_pixels(unsigned depth_format) {
                 const auto reference=draw(9);
                 g_gpu.paired_vertex_layout=original;
                 const auto fallback=draw(9);
-                need(reference.color==fallback.color && reference.depth==fallback.depth && reference.exact==fallback.exact,
+                need(reference==fallback,
                      "a gain crossing the signed-byte conversion step keeps the original device arithmetic");
                 ambiguous_color=false;
             }
@@ -1199,7 +1204,7 @@ void repeat_modulate_pixels(unsigned depth_format) {
                 const auto reference=draw(6);
                 g_gpu.paired_vertex_layout=original;
                 const auto fallback=draw(6);
-                need(reference.color==fallback.color && reference.depth==fallback.depth && reference.exact==fallback.exact,
+                need(reference==fallback,
                      "out-of-domain GS fixed-point conversion retains the original device arithmetic");
                 expect_fallback=false;
             }
@@ -1213,7 +1218,7 @@ void repeat_modulate_pixels(unsigned depth_format) {
                     const auto actual=draw(7);
                     expect_fallback=false;
                     std::fesetround(original_rounding);
-                    need(expected.color==actual.color && expected.depth==actual.depth && expected.exact==actual.exact,
+                    need(expected==actual,
                          "non-default host rounding retains the device projection and all depth samples");
                 }
             }
@@ -1233,7 +1238,7 @@ void repeat_modulate_pixels(unsigned depth_format) {
                 const auto expected=draw(7);
                 g_gpu.paired_vertex_layout=saved;
                 const auto actual=draw(7);
-                need(expected.color==actual.color && expected.depth==actual.depth && expected.exact==actual.exact,
+                need(expected==actual,
                      "sparse geometry bounds per-corner storage and keeps the original three attachment planes");
             }
             item.source.geometry=large;item.source.resource+=100;
@@ -1241,7 +1246,7 @@ void repeat_modulate_pixels(unsigned depth_format) {
             const auto old=draw(7);
             g_gpu.paired_vertex_layout=layout;
             const auto fallback=draw(7);
-            need(old.color==fallback.color && old.depth==fallback.depth && old.exact==fallback.exact,
+            need(old==fallback,
                  "large meshes retain the original raster path and do not allocate a partial vertex stream");
         }
     }
@@ -1526,6 +1531,22 @@ void retained_line_clip_evidence() {
     }
 }
 
+Pixels measure_clip_planes(Recipe &item, unsigned w=width, unsigned h=height) {
+    queue(item);
+    world_raster_draws=0;
+    measure_world=true;
+    const auto encoder=encode();
+    measure_world=false;
+    return read_exact_planes(encoder,*SC.gen,w,h);
+}
+
+bool matches_clip_visibility(const Pixels &pixels, bool visible) {
+    const auto depth_written=[](auto value) { return value!=0; };
+    return std::ranges::any_of(pixels.color,[](auto color) { return color!=background; })==visible &&
+           std::ranges::any_of(pixels.exact,depth_written)==visible &&
+           std::ranges::any_of(pixels.depth,depth_written)==visible;
+}
+
 void unlit_line_bounds_planes() {
     using Topology=scene_source::WorldTopology;
     struct Case {float first,second,third; Topology topology; bool submitted,visible; float clip_z,scale_x{},scale_y{},limit{8};};
@@ -1561,16 +1582,9 @@ void unlit_line_bounds_planes() {
         model->program=6;model->camera=model->normal=identity;
         model->clip={test.scale_x,test.scale_y,test.clip_z,test.limit};
         item.source.program=std::move(model);
-        queue(item);world_raster_draws=0;measure_world=true;
-        const auto encoder=encode();
-        measure_world=false;
-        auto &target=*SC.gen;
-        target.depth_owner->ensure_integer(encoder,width,height,target.depth);
-        const auto pixels=read(encoder,target.color,target.depth,width,height,target.depth_owner->integer);
+        const auto pixels=measure_clip_planes(item);
         need(bool(world_raster_draws)==test.submitted,"HiP line bounds must preserve uncertain or crossing primitives");
-        need(std::ranges::any_of(pixels.color,[](auto c){return c!=background;})==test.visible &&
-             std::ranges::any_of(pixels.exact,[](auto z){return z!=0;})==test.visible &&
-             std::ranges::any_of(pixels.depth,[](auto z){return z!=0;})==test.visible,
+        need(matches_clip_visibility(pixels,test.visible),
              "HiP line visibility must preserve color, raw and native depth coverage");
     }
 }
@@ -1589,16 +1603,9 @@ void unlit_triangle_clip_w_planes() {
         // W=1, limit=8. The exact boundary survives the inclusive HiP test.
         model->clip={0,0,outside ? 10.f : 9.f,8};
         item.source.program=std::move(model);
-        queue(item);world_raster_draws=0;measure_world=true;
-        const auto encoder=encode();
-        measure_world=false;
-        auto &target=*SC.gen;
-        target.depth_owner->ensure_integer(encoder,width,height,target.depth);
-        const auto pixels=read(encoder,target.color,target.depth,width,height,target.depth_owner->integer);
+        const auto pixels=measure_clip_planes(item);
         need(bool(world_raster_draws)==!outside,"only a fully rejected HiP mesh skips raster submission");
-        need(std::ranges::any_of(pixels.color,[](auto c){return c!=background;})==!outside &&
-             std::ranges::any_of(pixels.exact,[](auto z){return z!=0;})==!outside &&
-             std::ranges::any_of(pixels.depth,[](auto z){return z!=0;})==!outside,
+        need(matches_clip_visibility(pixels,!outside),
              "HiP mesh clip retains the inclusive boundary in RGBA8, R32 and D32");
     }
 }
@@ -1626,16 +1633,9 @@ void unlit_triangle_scissor_planes() {
         model->camera[3]={0,0,100,0};
         model->clip={test.wrap ? 0.f : 1.f,1,2048.5f,2047.5f};
         item.source.program=std::move(model);
-        queue(item);world_raster_draws=0;measure_world=true;
-        const auto encoder=encode();
-        measure_world=false;
-        auto &target=*SC.gen;
-        target.depth_owner->ensure_integer(encoder,width,height,target.depth);
-        const auto pixels=read(encoder,target.color,target.depth,width,height,target.depth_owner->integer);
+        const auto pixels=measure_clip_planes(item);
         need(bool(world_raster_draws)==test.submitted,"sampled HiP scissor must retain wrapping or intersecting triangles");
-        need(std::ranges::any_of(pixels.color,[](auto c){return c!=background;})==test.submitted &&
-             std::ranges::any_of(pixels.exact,[](auto z){return z!=0;})==test.submitted &&
-             std::ranges::any_of(pixels.depth,[](auto z){return z!=0;})==test.submitted,
+        need(matches_clip_visibility(pixels,test.submitted),
              "sampled HiP scissor preserves the accepted geometry in all three planes");
     }
 }
@@ -1658,26 +1658,16 @@ void unlit_triangle_denormal_scissor_planes() {
         model->camera={{{0x1p127f,0,0,0},{0.75f,0,0,0},{0,8,0,0},{32,12,400,1}}};
         model->clip={0,0,1,1};
         item.source.program=std::move(model);
-        queue(item);world_raster_draws=0;measure_world=true;
-        const auto encoder=encode();
-        measure_world=false;
-        auto &target=*SC.gen;
-        target.depth_owner->ensure_integer(encoder,w,h,target.depth);
-        const auto pixels=read(encoder,target.color,target.depth,w,h,target.depth_owner->integer);
+        const auto pixels=measure_clip_planes(item,w,h);
         need(world_raster_draws>0,"unbounded HiP chart leaves scissor rejection to the GPU");
         return pixels;
     };
     // Input flushing maps X to [32,32.75]. Preserving the input shifts
     // the entire mesh 1.5 logical pixels beyond the left scissor edge.
     const auto flushed=render_corner(0.f),subnormal=render_corner(-0x1.8p-127f);
-    need(std::ranges::any_of(flushed.color,[](auto c){return c!=background;}) &&
-         std::ranges::any_of(flushed.exact,[](auto z){return z!=0;}) &&
-         std::ranges::any_of(flushed.depth,[](auto z){return z!=0;}),"flushed HiP input covers all three planes");
-    const bool preserved=std::ranges::all_of(subnormal.color,[](auto c){return c==background;}) &&
-        std::ranges::all_of(subnormal.exact,[](auto z){return z==0;}) &&
-        std::ranges::all_of(subnormal.depth,[](auto z){return z==0;});
-    need(preserved || (subnormal.color==flushed.color && subnormal.exact==flushed.exact &&
-        subnormal.depth==flushed.depth),"HiP scissor preserves the GPU denormal mode in every plane");
+    need(matches_clip_visibility(flushed,true),"flushed HiP input covers all three planes");
+    const bool preserved=matches_clip_visibility(subnormal,false);
+    need(preserved || (subnormal==flushed),"HiP scissor preserves the GPU denormal mode in every plane");
 }
 
 void rigid_connector_ordinals() {
@@ -1741,15 +1731,14 @@ void rigid_connector_planes() {
             const auto encoder=encode();
             measure_world=false;
             need((unlit_triangle_draws[indirect]>0)==!empty,"only a surviving original triangle reaches the vertex shader");
-            SC.gen->depth_owner->ensure_integer(encoder,width,height,SC.gen->depth);
-            return read(encoder,SC.gen->color,SC.gen->depth,width,height,SC.gen->depth_owner->integer);
+            return read_exact_planes(encoder,*SC.gen);
         };
         const auto direct=draw(false);
         const auto layout=std::exchange(g_gpu.paired_vertex_layout,nullptr);
         const auto indirect=draw(true);
         g_gpu.paired_vertex_layout=layout;
         need(std::ranges::count(direct.color,background)<int(width*height-16) &&
-             direct.color==indirect.color && direct.exact==indirect.exact && direct.depth==indirect.depth,
+             direct==indirect,
              "rigid triangle compaction preserves direct RGBA8, R32 and D32 across list, strip and fan");
         if (topology==Topology::strip) {
             const auto empty=draw(true,true);
@@ -1831,8 +1820,7 @@ void unlit_triangle_planes() {
             const auto encoder=encode();
             measure_world=false;
             auto &target=*SC.gen;
-            target.depth_owner->ensure_integer(encoder,width,height,target.depth);
-            const auto pixels=read(encoder,target.color,target.depth,width,height,target.depth_owner->integer);
+            const auto pixels=read_exact_planes(encoder,target);
             need(unlit_triangle_draws[indirect]>0,"expected unlit triangle vertex entry was executed");
             need(std::ranges::count(pixels.color,background)<int(width*height-16) &&
                  std::ranges::any_of(pixels.exact,[](auto value){return value!=0;}),
@@ -2090,8 +2078,7 @@ void map_ordered_feedback(bool benchmark_tiled=false) {
             const auto first=render(true);
             for (bool fold:{true,true,true,true,false}) {
                 const auto next=render(fold);
-                need((!fold || world_feedback_gathers>1) && first.color==next.color &&
-                     first.exact==next.exact && first.depth==next.depth,"tiled benchmark RGBA8/R32/D32 mismatch");
+                need((!fold || world_feedback_gathers>1) && first==next,"tiled benchmark RGBA8/R32/D32 mismatch");
             }
             const auto digest=[](const char *name,const auto &plane) {
                 const auto bytes=std::as_bytes(std::span(plane));
@@ -2176,7 +2163,7 @@ void map_ordered_feedback(bool benchmark_tiled=false) {
             // The triangles' original full-width boxes fold 5,146,648
             // pixel positions across these eight bands at this resolution.
             need(world_fold_pixels<4600000,"limit tiled fold to the triangles' covered intervals");
-            need(tiled.color==reference.color && tiled.exact==reference.exact && tiled.depth==reference.depth,
+            need(tiled==reference,
                 "tiled map feedback preserves every RGBA8, R32 and D32 sample");
             std::cout<<"3200x1800 map feedback: "<<world_feedback_gathers<<" tile gathers, copies "<<copies<<" -> "
                 <<world_color_copies+world_depth_copies<<'\n';
@@ -2230,8 +2217,7 @@ void map_ordered_feedback(bool benchmark_tiled=false) {
                     const auto stock=std::exchange(g_gpu.map_ordered_stock,nullptr);
                     const auto general=render_map(true,false,false,false,false,{width,height},address);
                     g_gpu.map_ordered_stock=stock;
-                    need(drew_general_map_feedback && tested.color==general.color && tested.exact==general.exact &&
-                         tested.depth==general.depth,"ordered stock texture addressing must preserve every color and depth word");
+                    need(drew_general_map_feedback && tested==general,"ordered stock texture addressing must preserve every color and depth word");
                     different|=tested.color!=actual.color;
                 }
                 need(different,"patterned map feedback must differ from the uniform control");
@@ -2240,12 +2226,10 @@ void map_ordered_feedback(bool benchmark_tiled=false) {
                 const auto stock=std::exchange(g_gpu.map_ordered_stock,nullptr);
                 const auto general=render_map(true);
                 g_gpu.map_ordered_stock=stock;
-                need(drew_general_map_feedback && !world_stock_feedback_draws && general.color==actual.color &&
-                    general.exact==actual.exact && general.depth==actual.depth,
+                need(drew_general_map_feedback && !world_stock_feedback_draws && general==actual,
                     "general and stock ordered attachments agree at every pixel");
                 const auto independent_depth=render_map(true,false,false,false,true);
-                need(!drew_general_map_feedback && !world_stock_feedback_draws && independent_depth.color==baseline.color &&
-                    independent_depth.exact==baseline.exact && independent_depth.depth==baseline.depth,
+                need(!drew_general_map_feedback && !world_stock_feedback_draws && independent_depth==baseline,
                     "ordered attachment feedback keeps the ordinary path for independent D32 and raw depth");
             }
         }
@@ -2367,8 +2351,7 @@ void disjoint_model_coverage_pixels() {
         const auto encoder=encode();
         measure_world=false;
         auto &target=*SC.gen;
-        target.depth_owner->ensure_integer(encoder,width,height,target.depth);
-        return std::pair{read(encoder,target.color,target.depth,width,height,target.depth_owner->integer),world_raster_draws};
+        return std::pair{read_exact_planes(encoder,target),world_raster_draws};
     };
     for(unsigned format:{PSMCT24,PSMCT32}) for(unsigned depth_format:{PSMZ24,PSMZ16S}) {
         const auto [reference,fragmented_draws]=run(format,false,depth_format);
@@ -2783,8 +2766,7 @@ void qmap_raster_depth_case(unsigned format,unsigned physical_w,unsigned physica
             const auto replay=[&] {
                 const auto encoder=at1VkBeginEncoding(g_device);
                 need(scene.record(1,encoder,*window,image.get()),"record first World after clear");
-                image->depth_owner->ensure_integer(encoder,width,height,image->depth);
-                return read(encoder,image->color,image->depth,width,height,image->depth_owner->integer);
+                return read_exact_planes(encoder,*image);
             };
             const auto clears=covered_clear_passes,passes=covered_field_passes;
             const auto fused=replay();
@@ -2819,8 +2801,7 @@ void qmap_raster_depth_case(unsigned format,unsigned physical_w,unsigned physica
                 if (!ordered)g_gpu.covered_field_module=nullptr;
                 const auto encoder=at1VkBeginEncoding(g_device);
                 need(layered.record(1,encoder,*window,image.get()),"record fixed Screen before Qmap");
-                image->depth_owner->ensure_integer(encoder,width,height,image->depth);
-                auto result=read(encoder,image->color,image->depth,width,height,image->depth_owner->integer);
+                auto result=read_exact_planes(encoder,*image);
                 g_gpu.covered_field_module=module;
                 return result;
             };
@@ -3068,7 +3049,7 @@ void opaque_screen_depth() {
         const auto control=render(alpha,false,false);
         for (bool readable:{false,true}) {
             const auto direct=render(alpha,true,readable);
-            need(direct.color==control.color && direct.exact==control.exact && direct.depth==control.depth,
+            need(direct==control,
                  "depth-writing Screen strips retain RGBA, raw Z, and D32");
             need(direct.exact[25]==0xf001u && direct.exact[width*7+25]==0x79abu &&
                  direct.exact[width-1]==0 && (direct.color[25]>>24)==149u &&
@@ -3078,12 +3059,11 @@ void opaque_screen_depth() {
     for(unsigned alpha:{0u,47u}) {
         const auto reference=render(alpha,false,false,false,true);
         const auto fade=render(alpha,true,true,false,true);
-        need(fade.color==reference.color && fade.exact==reference.exact && fade.depth==reference.depth,
+        need(fade==reference,
              "untextured Screen fades preserve exact RGBA, R32 and D32");
     }
     const auto seeded_control=render(47,false,false,true),seeded=render(47,true,true,true);
-    need(seeded.color==seeded_control.color && seeded.depth==seeded_control.depth &&
-         seeded.exact==seeded_control.exact && seeded.exact[25]==0 && seeded.exact[width-1]==183,
+    need(seeded==seeded_control && seeded.exact[25]==0 && seeded.exact[width-1]==183,
          "zero-depth sprites overwrite covered seed depth while retaining its margin");
     if (g_gpu.local_color_pl) {
         const auto tint=[&](bool local) {
@@ -3114,7 +3094,7 @@ void opaque_screen_depth() {
             return pixels;
         };
         const auto direct=tint(true),snapshot=tint(false);
-        need(direct.color==snapshot.color && direct.depth==snapshot.depth && direct.exact==snapshot.exact &&
+        need(direct==snapshot &&
              direct.color[width*4+4]!=direct.color.back(),
              "CT24 local tint matches snapshot blending with interpolated alpha above and below unity");
     }
@@ -3163,7 +3143,7 @@ void opaque_screen_depth() {
     };
     for (bool descending:{false,true}) for (bool pull_edge:{false,true}) for (bool depth_test:{false,true}) {
         const auto reference=triangles(descending,true,pull_edge,depth_test),paired=triangles(descending,false,pull_edge,depth_test);
-        need(reference.color==paired.color && reference.exact==paired.exact && reference.depth==paired.depth &&
+        need(reference==paired &&
              paired.exact[0]==183 && std::ranges::count(paired.exact,514u)>0 &&
              (depth_test ? std::ranges::count(paired.exact,200u)==0 : std::ranges::count(paired.exact,357u)>0),
              "both diagonals retain every blended pixel and both depth planes over nonzero prior Z");
@@ -3220,10 +3200,10 @@ void opaque_screen_depth() {
     };
     for (bool over:{false,true}) {
         const auto clear=opening(over,false,false,true),reference=opening(over,false,true,true);
-        need(clear.color==reference.color && clear.depth==reference.depth && clear.exact==reference.exact &&
+        need(clear==reference &&
              clear.color.front()==(87u<<24),"folding a partial black Screen retains RGBA, R32 and D32");
         const auto barrier=opening(over,false,false,true,true),complete=opening(over,false,true,true,true);
-        need(barrier.color==complete.color && barrier.depth==complete.depth && barrier.exact==complete.exact,
+        need(barrier==complete,
              "a different middle writer ends the black prefix before the following Screen draw");
         const auto imported=opening(over,true,false,true),colored=opening(over,false,false,false);
         const auto inside=width*5+7;
@@ -3290,7 +3270,7 @@ void screen_level_zero_pixels() {
     };
     for (bool linear:{false,true}) for (bool fixed_uv:{false,true}) for (bool write:{false,true}) {
         const auto full=render(false,linear,fixed_uv,write),stock=render(true,linear,fixed_uv,write);
-        need(full.color==stock.color && full.exact==stock.exact && full.depth==stock.depth &&
+        need(full==stock &&
              std::ranges::any_of(stock.color,[&](unsigned c){return c!=stock.color.front();}) &&
              bool(std::ranges::count(stock.exact,245u))==write,
              "point/bilinear Screen textures preserve projected UV, coverage, fog, blends and both depth planes");
@@ -3470,8 +3450,7 @@ void retained_canvas_backdrop_pixels() {
         auto encoder=at1VkBeginEncoding(g_device);
         auto &g=*SC.gen;
         if (observe) materialize_visual_surface(encoder,g,true);
-        g.depth_owner->ensure_integer(encoder,width,height,g.depth);
-        return read(encoder,g.color,g.depth,width,height,g.depth_owner->integer);
+        return read_exact_planes(encoder,g);
     };
     need(restore()>0,"first physical backdrop materialization");
     const auto original=physical(false);
@@ -3479,7 +3458,7 @@ void retained_canvas_backdrop_pixels() {
          "RGB import keeps the clear alpha and both depth planes");
     ink();
     const auto retained=physical(false);
-    need(retained.color==original.color && retained.depth==original.depth && retained.exact==original.exact &&
+    need(retained==original &&
          restore()==0,"only retained ink intervened, no framebuffer pass is needed");
     ink();
     const auto seen=physical(true);
@@ -3494,7 +3473,7 @@ void retained_canvas_backdrop_pixels() {
     }
     need(restore()>0,"the physical reader invalidates backdrop equivalence");
     const auto restored=physical(false);
-    need(restored.color==original.color && restored.depth==original.depth && restored.exact==original.exact,
+    need(restored==original,
          "restore after an observed canvas reproduces all three planes");
     // Source readback can force the same held label before the display clock
     // publishes any history. Both routes must composite the captured ink.
@@ -3574,8 +3553,7 @@ void qmap_triangle_depth() {
         const auto draw=[&] {
             queue(foreground);queue(field);
             auto encoder=encode();
-            SC.gen->depth_owner->ensure_integer(encoder,width,height,SC.gen->depth);
-            return read(encoder,SC.gen->color,SC.gen->depth,width,height,SC.gen->depth_owner->integer);
+            return read_exact_planes(encoder,*SC.gen);
         };
         const auto passes=covered_field_passes;
         const auto candidate=draw();
@@ -4202,15 +4180,13 @@ void field_local_feedback_pixels() {
             const auto encoder=encode();
             measure_world=false;
             auto &target=*SC.gen;
-            target.depth_owner->ensure_integer(encoder,width,height,target.depth);
-            const auto result=read(encoder,target.color,target.depth,width,height,target.depth_owner->integer);
+            const auto result=read_exact_planes(encoder,target);
             need(drew_local_field_feedback==(local && (variant==Case::regular || variant==Case::mask_red)),
                  "Field local color admission disagrees with material and device");
             return result;
         };
         const auto snapshot=run(false),attachment=run(true);
-        need(attachment.color==snapshot.color && attachment.depth==snapshot.depth &&
-             attachment.exact==snapshot.exact && attachment.exact.size()==width*height,
+        need(attachment==snapshot && attachment.exact.size()==width*height,
              "Field destination color, D32 and raw R32 must agree with snapshots");
         need(attachment.color[width*5+5]!=background && attachment.exact[width*10+26]!=0,
              "signed Field test must shade visible pixels and retain its occluder");

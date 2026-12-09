@@ -281,28 +281,6 @@ std::uint32_t run_guest(Cpu &c, std::uint32_t address, std::uint32_t a0, std::ui
     return result;
 }
 
-void run_intc(Cpu &c, unsigned cause) {
-    hw::intc_ack(cause);
-    const std::vector<Handler> handlers = g_intc_handlers;
-    for (const Handler &h : handlers) {
-        if (h.cause != cause) continue;
-        const std::int32_t result = static_cast<std::int32_t>(run_guest(c, h.address, cause, h.arg, 0, h.gp));
-        if (result < 0) break;
-    }
-}
-
-void run_dmac(Cpu &c, unsigned channel) {
-    hw::dmac_ack(channel);
-    static const bool trace = std::getenv("PS2_TRACE_DMA") != nullptr;
-    if (trace) std::fprintf(stderr, "[dmac] interrupt ch%u thread %d\n", channel, g_current);
-    const std::vector<Handler> handlers = g_dmac_handlers;
-    for (const Handler &h : handlers) {
-        if (h.cause != channel) continue;
-        const std::int32_t result = static_cast<std::int32_t>(run_guest(c, h.address, channel, h.arg, 0, h.gp));
-        if (result < 0) break;
-    }
-}
-
 bool interrupts_enabled() {
     const std::uint32_t status = g_cpu.cop0[12];
     return (status & 0x10001u) == 0x10001u && !(status & 6u);
@@ -1056,6 +1034,33 @@ Incarnation current_incarnation() noexcept {
     return {g_machine_incarnation,g_thread_incarnations[g_current]};
 }
 
+// Adapted from exoteric33/ps2-native-recomp 82b8f2f8 (MIT; see upstream/runtime/LICENSE).
+// EI and MTC0 must deliver an unmasked pending interrupt before the next
+// guest instruction. Scheduling a different thread waits for preemption.
+void take_pending(Cpu &c) {
+    if (!interruptible()) return;
+    for (unsigned guard = 0; guard < 16; ++guard) {
+        const auto intc = hw::intc_pending();
+        const auto dmac = hw::dmac_pending();
+        if (!intc && !dmac) break;
+        const unsigned cause = std::countr_zero(dmac ? dmac : intc);
+        if (dmac) {
+            hw::dmac_ack(cause);
+            static const bool trace = std::getenv("PS2_TRACE_DMA") != nullptr;
+            if (trace) std::fprintf(stderr, "[dmac] interrupt ch%u thread %d\n", cause, g_current);
+        } else {
+            hw::intc_ack(cause);
+        }
+        // A callback may register or unregister another handler for this cause.
+        const auto handlers = dmac ? g_dmac_handlers : g_intc_handlers;
+        for (const Handler &h : handlers) {
+            if (h.cause != cause) continue;
+            const auto result = run_guest(c, h.address, cause, h.arg, 0, h.gp);
+            if (static_cast<std::int32_t>(result) < 0) break;
+        }
+    }
+}
+
 void service(Cpu &c) {
     // system::run calls service(real CPU) before its first dispatch. Pin that
     // actual EE owner, not the caller of boot/start_main_thread (UI may differ).
@@ -1069,15 +1074,7 @@ void service(Cpu &c) {
     }
     if (g_in_handler) return;
     run_alarms(c);
-    if (interrupts_enabled()) {
-        for (unsigned guard = 0; guard < 16; ++guard) {
-            const std::uint32_t pending = hw::intc_pending();
-            const std::uint32_t dmac = hw::dmac_pending();
-            if (!pending && !dmac) break;
-            if (dmac) run_dmac(c, static_cast<unsigned>(std::countr_zero(dmac)));
-            else run_intc(c, static_cast<unsigned>(std::countr_zero(pending)));
-        }
-    }
+    take_pending(c);
     // Threads start with kIdle as their return address, and the idle loop is the only other way to get
     // there with no thread current. A thread that is still current and running at kIdle has returned from
     // its entry function, which on the console is ExitThread.
@@ -1087,27 +1084,6 @@ void service(Cpu &c) {
     }
     if (g_reschedule || c.pc == kIdle) reschedule(c);
     c.pc &= ~kUnwind;
-}
-
-// Adapted from exoteric33/ps2-native-recomp 82b8f2f8 (MIT; see upstream/runtime/LICENSE).
-// Interrupts that are pending when the program turns interrupts back on (EI, or MTC0 to Status) are taken right there on the
-// console, before the next instruction. The usual place to take them here is the next preemption point (a backward branch once
-// the slice is used up), which can be many instructions later. A driver that unmasks a channel inside DI ... EI and then reads
-// the state its handler keeps sees it from before the handler ran: GTA Vice City's DMA queue kick calls EnableDmac(1) while a
-// transfer that ended under the mask still has its status bit set, reads "not busy", and only later, in a polling loop, the
-// handler runs, starts and drains the whole queue; the kick then starts the empty slot after it, which nothing ever finishes,
-// and the game waits forever (black screen after the opening films). So the handlers run here, nested like those a system
-// call runs: the caller's registers are saved and restored around them. A thread switch they ask for waits for the next
-// preemption point, as before.
-void take_pending(Cpu &c) {
-    if (g_in_handler || !interrupts_enabled()) return;
-    for (unsigned guard = 0; guard < 16; ++guard) {
-        const std::uint32_t pending = hw::intc_pending();
-        const std::uint32_t dmac = hw::dmac_pending();
-        if (!pending && !dmac) break;
-        if (dmac) run_dmac(c, static_cast<unsigned>(std::countr_zero(dmac)));
-        else run_intc(c, static_cast<unsigned>(std::countr_zero(pending)));
-    }
 }
 
 void on_vblank_start() {
