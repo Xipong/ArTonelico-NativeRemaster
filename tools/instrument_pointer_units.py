@@ -50,9 +50,6 @@ READ_PREFIX = '    c.r[15].sd[0] = static_cast<std::int32_t>(0x00AE0000u);\n'
 READ = '    set32(c.r[15], ld32((c.r[15].w[0] - 5584u)));\n'
 AND = '    c.r[15].d[0] = c.r[15].d[0] & 8192ull;\n'
 RAM = 'ps2::guest_source_ram()'
-MUTABLE_RAM = 'ps2::writable_guest_source_ram()'
-SESSION = 'ps2::at1_pointer::session()'
-INCLUDE = '#include "at1_pointer_runtime.hpp"\n'
 RECEIPT_NAME = 'at1-pointer-instrumentation.json'
 DESKTOP_SESSION = 'ps2::at1_desktop_pointer::session()'
 DESKTOP_INCLUDE = '#include "at1_desktop_pointer.hpp"\n'
@@ -132,7 +129,6 @@ def _input_source_profiles():
 
 
 _INPUT_SOURCE_PROFILES = _input_source_profiles()
-EVD_SOURCES = _INPUT_SOURCE_PROFILES.EVD_SOURCES
 DESKTOP_SOURCES = _INPUT_SOURCE_PROFILES.DESKTOP_SOURCES
 
 
@@ -198,7 +194,7 @@ def snapshot(folder, elf):
 
 
 def call(pc):
-    return f'    {SESSION}.before_instruction(c, 0x{pc:08X}u, {RAM});\n'
+    return f'    {DESKTOP_SESSION}.before_instruction(c, 0x{pc:08X}u, {RAM});\n'
 
 
 def instrument(folder, output, elf, binding=None, *, desktop_modal=False):
@@ -238,7 +234,7 @@ def instrument(folder, output, elf, binding=None, *, desktop_modal=False):
             text=transformed[name].decode()
             if text.count(anchor)!=1:
                 raise ValueError('main-menu direct lifetime seam drift')
-            transformed[name]=text.replace(anchor,f'L_{pc:08X}:\n'+call(pc).replace(SESSION,DESKTOP_SESSION)+first,1).encode()
+            transformed[name]=text.replace(anchor,f'L_{pc:08X}:\n'+call(pc)+first,1).encode()
             desktop_hooks[f'{pc:08X}']={'unit':name,'placement':'pre_direct_native_lifetime_label',
                                       'word':f'{MENU_WORDS[pc]:08X}'}
         field_transformed, field_hooks = instrument_field(files,data)
@@ -252,20 +248,16 @@ def instrument(folder, output, elf, binding=None, *, desktop_modal=False):
     # The original ld32 still executes, with unchanged address and all subsequent
     # guest AND/branch/delay/budget/permission/return instructions intact.
     operand = 'ld32((c.r[15].w[0] - 5584u))'
-    read = (desktop_selector_read('selector_pressed', operand) if desktop_modal else
-            f'{SESSION}.selector_pressed(c, {MUTABLE_RAM}, {operand})')
+    read = desktop_selector_read('selector_pressed', operand)
     replacement = f'    set32(c.r[15], {read});\n'
     text = text.replace(READ_PREFIX+READ+AND, READ_PREFIX+replacement+AND, 1)
     transformed['unit_0007.cpp'] = text.encode()
     for name in UNIT_SHA256:
-        transformed[name] = INCLUDE.encode()+transformed[name]
-    if desktop_modal:
-        for name in UNIT_SHA256:
-            transformed[name] = transformed[name].replace(INCLUDE.encode(), DESKTOP_INCLUDE.encode(), 1).replace(SESSION.encode(), DESKTOP_SESSION.encode())
+        transformed[name] = DESKTOP_INCLUDE.encode()+transformed[name]
     project = Path(__file__).resolve().parents[1]
     receipt = {'format': 'at1-pointer-unit-output-v1', 'input': actual,
                'instrumenter_sha256': sha(Path(__file__).read_bytes()),
-               'adapter_sources': {n: sha((project/n).read_bytes()) for n in (DESKTOP_SOURCES if desktop_modal else EVD_SOURCES)},
+               'adapter_sources': {n: sha((project/n).read_bytes()) for n in DESKTOP_SOURCES},
                'desktop_modal': desktop_modal,
                'hooks': dict(actual['hooks'], **desktop_hooks), 'files': {n: sha(b) for n, b in transformed.items()}}
     if files != read_inputs(folder):

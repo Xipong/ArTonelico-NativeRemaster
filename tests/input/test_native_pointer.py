@@ -180,103 +180,62 @@ class PointerTests(unittest.TestCase):
     def test_public_contract(self):
         self.compile_run('pointer-contract')
 
-    def test_choice_runtime_transport_and_timeline_rewind(self):
-        source = self.out / 'pointer-timeline.cpp'
-        exe = self.out / 'pointer-timeline'
-        source.write_text(HARNESS.split('int main()',1)[0] + r'''
+    def test_choice_descriptor_lifetime(self):
+        source = self.out / 'choice-lifetime.cpp'
+        exe = self.out / 'choice-lifetime'
+        source.write_text(r'''
 #include "at1_pointer_runtime.hpp"
-#include "desktop_pointer.hpp"
 #include "ps2/cpu.hpp"
-namespace ps2 { std::uint64_t clock{}; std::uint64_t frame_count(){return clock;} }
-int main() { try {
- desktop_input::PointerBridge transport;
- transport.publish_environment({true,true,false,1});
- Runtime runtime(transport);
- check(runtime.bind_cold_boot(retail_sha256),"exact cold binding");
+#include <stdexcept>
+#include <vector>
+using namespace ps2::at1_pointer;
+void check(bool value, const char *why) { if (!value) throw std::runtime_error(why); }
+int main() {
+ constexpr unsigned D = 0x10000;
+ std::vector<std::uint8_t> ram(D + 0x5abc);
+ ChoiceLifetime choice;
  ps2::Cpu cpu{};
- auto draw_at=[&](std::uint64_t frame) {
-  ps2::clock=frame;
-  fixture();
-  ram[D+1110]=0;
-  cpu.r[4].w[0]=D;cpu.r[5].w[0]=0;
-  runtime.before_instruction(cpu,0x18bdd0,ram);
-  ram[D+1110]=1;
-  runtime.set_modal_owner(true);
-  cpu.r[16].w[0]=M;cpu.r[29].w[0]=SP;
-  runtime.before_instruction(cpu,0x2bee10,ram);
-  runtime.on_frame_submitted(frame);
+ auto enter = [&](unsigned descriptor, int group) {
+  cpu.r[4].w[0] = descriptor;
+  cpu.r[5].w[0] = group;
+  choice.before_instruction(cpu, 0x18bdd0, ram);
+  return choice.binding();
  };
- auto click=[&](std::uint64_t frame) {
-  return transport.click(frame,110*65536/640,297*65536/448,false);
- };
- auto selector=[&] {
-  cpu.r[4].w[0]=M+28;
-  return runtime.selector_pressed(cpu,ram,0);
- };
- // Exercise the same host queue through the real AOT/present owner, not a second adapter.
- draw_at(10);
- check(runtime.on_frame_presented(10,true),"desktop publication");
- const int nx=110*65536/640,ny=297*65536/448;
- auto old=ram;
- auto result=transport.click(10,500*65536/640,ny,false);
- check(result.owned&&result.buttons==0&&selector()==0&&ram==old,"inside-viewport outside-menu click confirmed");
- result=transport.click(10,nx,ny,true);
- check(result.buttons==0&&selector()==0&&ram==old,"unsupported RMB globally confirmed/cancelled");
- result=click(10);
- check(result.owned&&result.buttons==0,"menu click escaped as global controller confirm");
- // A new draw of the SAME native lifetime must rotate the host epoch on layout change.
- const auto lifetime_before_layout=runtime.binding();
- ps2::clock=11;w32(M+4,101);
- cpu.r[16].w[0]=M;cpu.r[29].w[0]=SP;
- runtime.before_instruction(cpu,0x2bee10,ram);
- runtime.on_frame_submitted(11);
- check(runtime.on_frame_presented(11,true)&&runtime.binding()==lifetime_before_layout,"changed layout publication");
- old=ram;
- check(selector()==0&&ram==old,"old layout queue survived new epoch");
- check(click(11).owned,"click before descriptor rewrite");
- cpu.r[5].w[0]=D;runtime.before_instruction(cpu,0x195d74,ram);
- check(selector()==0&&ram==old,"expired native lifetime accepted");
- result=click(11);
- check(!result.owned&&result.buttons==0,"expired surface not cleared");
- draw_at(12);check(runtime.on_frame_presented(12,true),"fresh choice after retirement");
- ps2::clock=13;runtime.on_frame_submitted(13);
- check(!runtime.on_frame_presented(13,true)&&!click(13).owned,"no draw retained clickable surface");
- draw_at(14);check(runtime.on_frame_presented(14,true),"fresh choice after missing draw");
- result=click(14);
- check(result.owned&&result.buttons==0,"owned activation escaped as controller confirm");
- check(selector()==0x2000&&r16(M+1058)==2,"actual host queue did not select clicked native row");
- check(selector()==0,"duplicate queue drain");
- draw_at(40);
- check(runtime.on_frame_presented(40,true),"pre-rewind pointer publication");
- check(click(40).owned,"pre-rewind click");
- draw_at(41); // leave an in-flight completion and a queued action in the old generation
- const auto lifetime=runtime.binding().generation;
- runtime.reset_timeline(1);
- draw_at(3);
- check(runtime.binding().generation>lifetime,"rewind reused source lifetime");
- check(!runtime.on_frame_presented(41,true,0),"old future ACK admitted");
- check(!runtime.on_frame_presented(3,true,0),"old same-ID ACK admitted");
- check(!click(3).owned && selector()==0,"abandoned click or unpresented geometry survived");
- check(runtime.on_frame_presented(3,true,1),"rewind failed to publish fresh frame");
- check(click(3).owned && selector()==0x2000,"rewound native choice failed");
- runtime.reset_timeline(2); // rollback/repeated load can use this exact frame again
- draw_at(3);
- check(!runtime.on_frame_presented(3,false,1),"old failure retired current source");
- check(runtime.on_frame_presented(3,true,2),"repeated load could not redraw");
- runtime.cancel();
- runtime.reset_timeline(3);
- draw_at(3);
- check(!runtime.on_frame_presented(3,true,3) && !click(3).owned,"reset bypassed permanent refusal");
- std::cout<<"pointer lifetime, rewind, repeated load and stale ACK PASS\n";
- return 0;
- } catch(const std::exception &error) { std::cerr<<error.what()<<'\n'; return 1; }
- }
+ ram[D+1110] = 1;
+ check(!enter(D, 0).generation, "adopted unknown active descriptor");
+ ram[D+1110] = 0;
+ for (int group : {-2, -1, 20}) check(!enter(D, group).generation, "invalid group");
+ check(!enter(0, 0).generation && !enter(0x1ffffff, 0).generation, "invalid descriptor");
+ auto first = enter(D, 19);
+ check(first.descriptor == D && first.group == 19 && first.generation, "guest setup");
+ ram[D+1110] = 1;
+ check(enter(D, 19) == first, "repeated active setup changed generation");
+ cpu.r[5].w[0] = D+4;
+ choice.before_instruction(cpu, 0x195d74, ram);
+ check(choice.binding() == first, "unrelated parser invalidated live descriptor");
+ cpu.r[17].w[0] = D;
+ choice.before_instruction(cpu, 0x18c0a8, ram);
+ check(choice.binding() == first, "active native result lost lifetime");
+ check(!enter(D, 0).generation, "adopted active group change");
+ ram[D+1110] = 0;
+ auto second = enter(D, 0);
+ check(second.generation > first.generation, "same-address lifetime reused generation");
+ cpu.r[5].w[0] = D;
+ choice.before_instruction(cpu, 0x195d74, ram);
+ check(!choice.binding().generation, "parser rewrite kept lifetime");
+ auto third = enter(D, 0);
+ choice.before_instruction(cpu, 0x18c0a8, ram);
+ check(!choice.binding().generation, "native close kept lifetime");
+ auto fourth = enter(D, 0);
+ choice.reset();
+ check(!choice.binding().generation && enter(D, 0).generation > fourth.generation &&
+       fourth.generation > third.generation, "rewind reused lifetime");
+}
 ''')
-        checked([self.cxx, '-std=c++20', '-O1', '-Wall', '-Wextra', '-Werror', '-pthread',
-                 '-I'+str(PROJECT/'native'), '-I'+str(RUNTIME/'host'),
-                 '-I'+str(RUNTIME/'runtime/include'), PROJECT/'native/at1_pointer.cpp',
+        checked([self.cxx, '-std=c++20', '-O1', '-Wall', '-Wextra', '-Werror',
+                 '-I'+str(PROJECT/'native'), '-I'+str(RUNTIME/'runtime/include'),
                  PROJECT/'native/at1_pointer_runtime.cpp', source, '-o', exe])
-        print(checked([exe]), end='')
+        checked([exe])
 
     def test_exact_native_consumers(self):
         if ELF is None or GENERATED is None or not ELF.is_file() or not GENERATED.is_dir():

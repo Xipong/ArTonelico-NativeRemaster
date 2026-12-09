@@ -6,7 +6,7 @@ source guards, mode selection and staged-file validation.
 """
 from types import MappingProxyType
 
-EVD_SOURCES = ('native/at1_ui_coordinates.hpp', 'native/at1_pointer.hpp', 'native/at1_pointer.cpp',
+CHOICE_SOURCES = ('native/at1_ui_coordinates.hpp', 'native/at1_pointer.hpp', 'native/at1_pointer.cpp',
                'native/at1_pointer_runtime.hpp', 'native/at1_pointer_runtime.cpp')
 DESKTOP_ADAPTER_SOURCES = tuple('native/'+name+ext for name in
     ('at1_crafting_pointer', 'at1_dialogue_pointer', 'at1_desktop_pointer', 'at1_recipe_pointer',
@@ -23,15 +23,14 @@ DESKTOP_SUPPORT_HEADERS = (
 # Coordinator owns Shop bridges even when Recipe source hooks are disabled.
 # Keep this transitive C++ dependency in the desktop and menu receipt closure.
 SHOP_SOURCES = ('native/at1_shop_pointer.hpp', 'native/at1_shop_pointer.cpp')
-DESKTOP_SOURCES = EVD_SOURCES + DESKTOP_ADAPTER_SOURCES + DESKTOP_SUPPORT_HEADERS + SHOP_SOURCES
+DESKTOP_SOURCES = CHOICE_SOURCES + DESKTOP_ADAPTER_SOURCES + DESKTOP_SUPPORT_HEADERS + SHOP_SOURCES
 # Preserve the builder's existing insertion order as well as the source sets.
-DESKTOP_STAGED_ORDER = EVD_SOURCES + DESKTOP_SUPPORT_HEADERS[:2] + DESKTOP_ADAPTER_SOURCES + DESKTOP_SUPPORT_HEADERS[2:] + SHOP_SOURCES
+DESKTOP_STAGED_ORDER = CHOICE_SOURCES + DESKTOP_SUPPORT_HEADERS[:2] + DESKTOP_ADAPTER_SOURCES + DESKTOP_SUPPORT_HEADERS[2:] + SHOP_SOURCES
 RECIPE_MODULE = ('at1_recipe_pointer.hpp', 'at1_recipe_pointer.cpp',
                  'at1_source_item_list.hpp', 'at1_list_pointer.hpp', 'at1_source_ram_view.hpp', 'at1_list_records.hpp')
 BATTLE_MODULE = ('at1_battle_pointer.hpp', 'at1_battle_pointer.cpp')
 RECIPE_DESKTOP_SOURCES = DESKTOP_SOURCES
 SOURCE_PROFILES = MappingProxyType({
-    'evd': EVD_SOURCES,
     'desktop': DESKTOP_SOURCES,
     'recipe_desktop': RECIPE_DESKTOP_SOURCES,
     'recipe_module': tuple('native/'+name for name in RECIPE_MODULE),

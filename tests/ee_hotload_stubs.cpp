@@ -60,8 +60,8 @@ Session& session() noexcept {static Session s;return s;}
 void Session::reset() noexcept {}
 }
 namespace ps2::at1_desktop_pointer {
-Coordinator::Coordinator(desktop_input::PointerBridge& t,at1_pointer::Runtime& c,at1_dialogue_pointer::Bridge& d):transport_(t),choice_(c),dialogue_(d){}
-Coordinator& session(){static desktop_input::PointerBridge t;static at1_pointer::Runtime c(t);static at1_dialogue_pointer::Bridge d;static Coordinator s(t,c,d);return s;}
+Coordinator::Coordinator(desktop_input::PointerBridge& t,at1_dialogue_pointer::Bridge& d):transport_(t),dialogue_(d){}
+Coordinator& session(){static desktop_input::PointerBridge t;static at1_dialogue_pointer::Bridge d;static Coordinator s(t,d);return s;}
 void Coordinator::cancel(){}
 void Coordinator::reset_timeline(std::uint32_t){}
 }
@@ -117,7 +117,6 @@ void flush_cards(){std::abort();}
 }
 }
 
-namespace ps2::at1_pointer {Runtime::Runtime(desktop_input::PointerBridge& t):transport_(t){}}
 namespace ps2::at1_dialogue_pointer {Bridge::Bridge(std::string_view){}}
 namespace ps2::at1_crafting_pointer {Bridge::Bridge(std::string_view){}}
 namespace ps2::at1_pointer {Bridge::Bridge(std::string_view){}}

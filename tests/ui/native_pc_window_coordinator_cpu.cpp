@@ -13,12 +13,11 @@ namespace {
 struct CoordinatedPage {
     Fixture f;
     desktop_input::PointerBridge &bridge=desktop_input::pointer_bridge();
-    ps2::at1_pointer::Runtime choice{bridge};
     ps2::at1_dialogue_pointer::Bridge dialogue;
     // Production owns the large coordinator statically; keep independent test
     // sessions off the main stack as well, including under ASan redzones.
     std::unique_ptr<ps2::at1_desktop_pointer::Coordinator> coordinator_owner=
-        std::make_unique<ps2::at1_desktop_pointer::Coordinator>(bridge,choice,dialogue);
+        std::make_unique<ps2::at1_desktop_pointer::Coordinator>(bridge,dialogue);
     ps2::at1_desktop_pointer::Coordinator &coordinator=*coordinator_owner;
     std::vector<desktop_input::PointerDispatch> dispatched;
     explicit CoordinatedPage(coords::DisplayMetrics display={1920,1080,1920,1080,1},bool wide=false)

@@ -427,9 +427,8 @@ void menu_dispatch_refusal() {
  for(unsigned pc:keyboard_hook_pcs) {
   for(bool corrupt:{false,true}) {
    desktop_input::PointerBridge pointer;
-   ps2::at1_pointer::Runtime choice(pointer);
    ps2::at1_dialogue_pointer::Bridge dialogue("");
-   ps2::at1_desktop_pointer::Coordinator target(pointer,choice,dialogue);
+   ps2::at1_desktop_pointer::Coordinator target(pointer,dialogue);
    check(target.bind_cold_boot(retail_sha256),"dispatch refusal boot");
    pointer.publish_environment({true,true,false,1});clock_at(1);mf::fixture();
    ps2::Cpu c{};c.r[29].w[0]=mf::N+44848;target.before_instruction(c,0x2bf4ec,ram);
@@ -758,12 +757,16 @@ int main(int argc,char **argv){try{
  check(c.r[2].w[0]!=1&&ps2::ld16(ef::M+1058)==2,"EVD hover must move the original row without selecting a reply");
  ps2::st32(0xadea28,0xffff0000u);
  dclick(110,297);c.r[4].w[0]=SLOT;check(co.pressed_read(c,ram,0)==0,"dialogue stole choice click");
+ c.r[4].w[0]=ef::M+30;
+ check(co.selector_pressed(c,0)==0 && ps2::ld16(ef::M+1058)==2,"foreign selector consumed choice click");
  const auto choice_revision=ps2::ram_revision::stamp(ef::M+1058,2,true);
  ps2::defer_ram_write(unrelated,1,[&](std::uint8_t *out){*out=0x73;++capture;});
  c.budget=1000000;c.r[4].w[0]=ef::M+28;c.r[29].w[0]=SP;c.r[31].w[0]=0x11111110;native_confirm(c,0,0);
  check(c.r[2].w[0]==1&&ps2::ld16(ef::M+1058)==2&&ps2::ld32(0xadea28)==0xffff0000u,"real EVD selector under neutral pad");
  check(ps2::ram_revision::stamp(ef::M+1058,2,false)>choice_revision,"choice focus bypassed guest write tracking");
  check(capture==1 && ps2::ld8(unrelated)==0x73 && capture==2,"choice selector joined unrelated capture");
+ c.r[4].w[0]=ef::M+28;c.r[29].w[0]=SP;native_confirm(c,0,0);
+ check(c.r[2].w[0]!=1,"consumed choice repeated before native result");
  ps2::st32(0xadea28,0);
  // Real main-menu builder, higher than still-active EVD; source mode/owner
  // restored only by native resume, never an arbitrary parent-supplied generation.

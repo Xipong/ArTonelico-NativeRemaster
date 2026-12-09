@@ -314,7 +314,7 @@ def validate_event_vm(files, image):
         original = block(source, lo, hi)
         if lo == 0x195D74:
             label = 'L_00195D74:\n'
-            observers = (pointer_source.call(lo).replace(pointer_source.SESSION, pointer_source.DESKTOP_SESSION),
+            observers = (pointer_source.call(lo),
                          pointer_source.call(lo),
                          '    if (ps2::at1_text::observe(c, 0x00195D74u)) return;\n')
             for observer in observers:

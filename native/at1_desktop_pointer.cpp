@@ -112,15 +112,15 @@ bool same_menu(const at1_crafting_pointer::Snapshot &a, const at1_crafting_point
     return true;
 }
 }
-Coordinator::Coordinator(desktop_input::PointerBridge &t, at1_pointer::Runtime &c,
-                         at1_dialogue_pointer::Bridge &d) : transport_(t), choice_(c), dialogue_(d) {}
+Coordinator::Coordinator(desktop_input::PointerBridge &t, at1_dialogue_pointer::Bridge &d)
+    : transport_(t), dialogue_(d) {}
 // Private host lifecycle hook: run_window uses _Exit, so static destructors do
 // not close this diagnostic. No public/AOT header or gameplay API is changed.
 void finish_diagnostics() {at1_art_trace::finish();}
 bool Coordinator::bind_cold_boot(std::string_view hash) {
     if (attempted_) { cancel(); return false; }
     attempted_=true;
-    enabled_=choice_.bind_cold_boot(hash);
+    enabled_=hash==at1_pointer::retail_sha256;
     dialogue_.bind_boot(enabled_ ? hash : std::string_view{});
     dialogue_.attach(&transport_);
     menu_=at1_crafting_pointer::Bridge(enabled_ ? hash : std::string_view{});
@@ -174,7 +174,6 @@ void Coordinator::revoke() {
     music_navigation_={};music_evidence_.revoke();movie_navigation_={};movie_evidence_.revoke();
     at1_system_menu::navigation_revoke();items_navigation_={};main_navigation_={};choice_navigation_={};recipe_navigation_={};battle_navigation_={};save_navigation_={};save_evidence_.revoke();equipment_navigation_={};equipment_collected_={};equipment_collected_frame_=0;equipment_draw_scope_=0;equipment_draw_binding_={};
     // Release the previous publisher BEFORE another can acquire the shared queue.
-    choice_.set_modal_owner(false);
     at1_system_menu::pointer_revoke();pc_presented_generation_=0;
     dialogue_.deactivate();
     if (owner_!=Owner::none) transport_.clear();
@@ -206,6 +205,7 @@ void Coordinator::handoff(Owner next) {
 }
 void Coordinator::reset_lifetimes() {
     revoke(); item_target_.reset(); owner_=Owner::none;
+    choice_.reset();
     // No host input/geometry from the abandoned guest RAM timeline survives.
     transport_.clear(); desktop_input::keyboard_navigation().revoke();
     at1_system_menu::reset_pointer_timeline();
@@ -221,13 +221,12 @@ void Coordinator::reset_lifetimes() {
 void Coordinator::cancel() {
     enabled_=field_enabled_=false;
     reset_lifetimes();
-    choice_.cancel(); dialogue_.bind_boot({});
+    dialogue_.bind_boot({});
 }
 void Coordinator::reset_timeline(std::uint32_t timeline) {
     reset_lifetimes();
     transport_.reset_scene_timeline(timeline);
     presentation_.reset_timeline(timeline);
-    choice_.reset_timeline(timeline);
     dialogue_.bind_boot(enabled_ ? at1_pointer::retail_sha256 : std::string_view{});
     frame_=collection_token_=last_submitted_=0;
     dialogue_slot_=0; dialogue_generation_=0;
@@ -3029,7 +3028,7 @@ bool Coordinator::on_frame_presented(std::uint64_t frame, bool success, bool sou
     return presentation_.acknowledge(frame, timeline, {success, source_viewport_matches, std::move(geometry)});
 }
 Coordinator &session() {
-    static Coordinator coordinator(desktop_input::pointer_bridge(),at1_pointer::session(),at1_dialogue_pointer::session());
+    static Coordinator coordinator(desktop_input::pointer_bridge(),at1_dialogue_pointer::session());
     return coordinator;
 }
 } // namespace ps2::at1_desktop_pointer

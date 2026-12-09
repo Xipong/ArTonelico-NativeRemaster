@@ -33,8 +33,7 @@ namespace ps2::at1_desktop_pointer {
 class Coordinator {
 public:
     using SourceRam = ::at1::source_ui::SourceRamView;
-    Coordinator(desktop_input::PointerBridge &, at1_pointer::Runtime &,
-                at1_dialogue_pointer::Bridge &);
+    Coordinator(desktop_input::PointerBridge &, at1_dialogue_pointer::Bridge &);
     bool bind_cold_boot(std::string_view actual_loaded_elf_sha256);
     void cancel(); // unsupported session or ELF replacement; no rebind
     void reset_timeline(std::uint32_t timeline); // same authenticated executable, no inherited owners
@@ -73,8 +72,6 @@ public:
     bool native_lifetime(SourceRam ram, std::uint32_t pc, std::uint32_t slot = 0);
     std::uint32_t pressed_read(Cpu &, SourceRam ram, std::uint32_t original);
     // EE immediately BEFORE GS kPresent post, using that job's exact frame ID.
-    // Do NOT call the old choice Runtime submit/present/set_modal_owner path:
-    // it now supplies native lifetimes only; this is the single ACK mailbox.
     void on_frame_submitted(SourceRam ram, std::uint64_t frame,
                             bool viewport_matches = true,unsigned playout_ticks = 0);
     // Render AFTER checked actual surface present; success=false for skip/failure.
@@ -221,7 +218,7 @@ private:
     void menu_lifetime(Cpu &, std::uint32_t pc, SourceRam ram);
     bool serial(std::uint64_t &value);
     desktop_input::PointerBridge &transport_;
-    at1_pointer::Runtime &choice_;
+    at1_pointer::ChoiceLifetime choice_;
     at1_dialogue_pointer::Bridge &dialogue_;
     at1_crafting_pointer::Bridge menu_{""};
     at1_pointer::Bridge choice_bridge_{""};

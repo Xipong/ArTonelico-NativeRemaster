@@ -62,7 +62,7 @@ def test_exact_composition_reversible_and_drift_refused(transformed,tmp_path,des
             text=(last/path.name).read_text().removeprefix(pointer.DESKTOP_INCLUDE)
             for pc,(unit,_) in {**pointer.LABELS,**pointer.MENU_LABELS}.items():
                 if unit==path.name:
-                    text=text.replace(pointer.call(pc).replace(pointer.SESSION,pointer.DESKTOP_SESSION),'')
+                    text=text.replace(pointer.call(pc),'')
             operand = 'ld32((c.r[15].w[0] - 5584u))'
             read = pointer.desktop_selector_read('selector_pressed', operand)
             text=text.replace(f'    set32(c.r[15], {read});\n',pointer.READ)
