@@ -4,11 +4,10 @@ CPU backing allocation, loading, selection, alpha and geometry remain authored.
 Image policy and RGB compaction replace the retired residency/transport leaves.
 """
 from __future__ import annotations
-from aot_stage import verify_retail_callers
+from aot_stage import verify_retail_callers, retired_labels
 
 from aot_stage import replace_once as exact
 from hashlib import sha256
-import re
 
 from instrument_fastboot_units import ELF_SHA256, ELF_SIZE
 
@@ -48,10 +47,7 @@ def block(text,first,last):
 
 
 def retired(old,keep=()):
-    labels=[int(x,16) for x in re.findall(r'^L_([0-9A-F]{8}):$',old,re.M)]
-    labels=[x for x in labels if x not in keep]
-    return ''.join(f'L_{x:08X}:\n' for x in labels)+(
-        '    throw std::runtime_error("Retired backdrop transport continuation");\n' if labels else '')
+    return retired_labels(old, keep, "throw std::runtime_error(\"Retired backdrop transport continuation\");")
 
 
 def replace(text,first,last,new,keep=()):

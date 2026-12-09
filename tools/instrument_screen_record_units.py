@@ -1,9 +1,8 @@
 """Own the remaining colored-strip, textured-strip, panel and point records."""
 from __future__ import annotations
 
-from aot_stage import source_block as block
+from aot_stage import source_block as block, retired_labels
 import hashlib
-import re
 
 ELF_SHA256='2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15'
 SPANS={
@@ -19,8 +18,7 @@ SPANS={
 
 
 def retired(text,keep=()):
-    labels=[label for label in re.findall(r'^(L_[0-9A-F]{8}):$',text,re.M) if int(label[2:],16) not in keep]
-    return ''.join(label+':\n' for label in labels)+'    ps2::screen_record_source::retired_continuation();\n'
+    return retired_labels(text, keep, "ps2::screen_record_source::retired_continuation();", always=True)
 
 
 def instrument_unit(name,text,elf):

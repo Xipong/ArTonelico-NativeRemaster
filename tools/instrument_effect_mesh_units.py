@@ -1,5 +1,5 @@
 """Complete source grids, projected polygons and sorted effect triangles."""
-from aot_stage import replace_once as once
+from aot_stage import replace_once as once, retired_labels
 from aot_stage import source_block as part
 from hashlib import sha256
 import re
@@ -13,8 +13,7 @@ SPANS={
 
 
 def retire(old,keep=()):
-    labels=[pc for pc in re.findall(r'^L_([0-9A-F]{8}):$',old,re.M) if int(pc,16) not in keep]
-    return ''.join(f'L_{pc}:\n' for pc in labels)+'    ps2::mesh_source::retired();\n'
+    return retired_labels(old, keep, "ps2::mesh_source::retired();", always=True)
 
 
 def replace(text,first,last,new):

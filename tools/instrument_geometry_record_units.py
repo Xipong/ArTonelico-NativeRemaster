@@ -6,7 +6,7 @@ is involved. The unused older projector is retired with a full ELF census.
 """
 from __future__ import annotations
 
-from aot_stage import allocated_references
+from aot_stage import allocated_references, retired_labels
 from functools import lru_cache
 
 from aot_stage import source_block as block
@@ -58,8 +58,7 @@ def _validate_image(elf):
 
 
 def retired(old,keep=()):
-    labels=[label for label in re.findall(r'^(L_[0-9A-F]{8}):$',old,re.M) if int(label[2:],16) not in keep]
-    return ''.join(label+':\n' for label in labels)+'    ps2::geometry_record_source::retired_continuation();\n'
+    return retired_labels(old, keep, "ps2::geometry_record_source::retired_continuation();", always=True)
 
 
 def instrument_unit(name,text,elf):

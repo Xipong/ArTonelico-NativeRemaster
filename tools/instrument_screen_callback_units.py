@@ -1,7 +1,6 @@
 """Publish compact geometry reached by display/menu function pointers."""
-from aot_stage import source_block as part
+from aot_stage import source_block as part, retired_labels
 from hashlib import sha256
-import re
 from resource_profile import load_profile,validate_elf
 
 SPANS=((0x110080,0x1102f4,'de022caee9c4bdf24809f9a91c73cd7c8577d1d758f10bf966c11db1827191f7'),
@@ -10,8 +9,7 @@ SPANS=((0x110080,0x1102f4,'de022caee9c4bdf24809f9a91c73cd7c8577d1d758f10bf966c11
 
 
 def retire(old,keep=()):
-    labels=[pc for pc in re.findall(r'^L_([0-9A-F]{8}):$',old,re.M) if int(pc,16) not in keep]
-    return ''.join(f'L_{pc}:\n' for pc in labels)+'    ps2::callback_screen_source::retired();\n'
+    return retired_labels(old, keep, "ps2::callback_screen_source::retired();", always=True)
 
 
 def instrument_unit(name,text,elf):

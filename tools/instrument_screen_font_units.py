@@ -4,9 +4,8 @@ This is the final source retirement stage. Earlier transforms still authenticate
 their original complete bodies; this stage authenticates their exact projections
 and removes the obsolete graphics storage and queue continuations.
 """
-from aot_stage import replace_once as exact
+from aot_stage import replace_once as exact, retired_labels
 from hashlib import sha256
-import re
 
 from instrument_effect_asset_units import body
 from instrument_text_units import HYMMNOS_SPLIT
@@ -48,10 +47,7 @@ def original(block):
 
 
 def retired(old, keep):
-    labels=[int(label,16) for label in re.findall(r'^L_([0-9A-F]{8}):$',old,re.M)]
-    labels=[label for label in labels if label not in keep]
-    return (''.join(f'\nL_{label:08X}:\n' for label in labels)+
-        '    throw std::runtime_error("Retired font graphics continuation");\n') if labels else ''
+    return retired_labels(old, keep, "throw std::runtime_error(\"Retired font graphics continuation\");", leading_newline=True)
 
 
 def authenticate(name,text,elf):

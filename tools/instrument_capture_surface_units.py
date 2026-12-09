@@ -1,19 +1,13 @@
 """Translate the captured surface owner and its remaining curve author."""
-from aot_stage import replace_once as exact
+from aot_stage import replace_once as exact, replace_retired_span
 from aot_stage import source_block as part
 from hashlib import sha256
-import re
 
 SPANS={'unit_0020.cpp': ((1584312, 1585700), (1586800, 1587124)), 'unit_0081.cpp': ((3170668, 3174292),)}
 PINS={1584312: 'd52a2b0f4a34e56fa9a60fb9fa5726a3b6158a7692725b8acb3ab6a618e728ad', 1586800: '07adfe51b50c678ec518dec6cd900a3adda577ad060041398a4ce54090459088', 3170668: 'c27e9292c9c38e021b1ba93b240d827576fb9c7f3c8c3999db6ff3ba5c99b100'}
 
 def replace(text,first,last,new):
-    old=part(text,first,last)
-    labels=re.findall(r'^(L_[0-9A-F]{8}):$',old,re.M)
-    retained=set(re.findall(r'^(L_[0-9A-F]{8}):$',new,re.M))
-    retired=''.join(label+':\n' for label in labels if label not in retained)
-    if retired:retired+='    throw std::runtime_error("Retired capture source continuation");\n'
-    return text.replace(old,new+retired,1)
+    return replace_retired_span(text,first,last,new,"throw std::runtime_error(\"Retired capture source continuation\");")
 
 def instrument_unit(name,text,elf):
     if name not in SPANS:return text

@@ -1,6 +1,7 @@
 """Translate the authenticated UI authors into native screen draw values."""
 from hashlib import sha256
 import re
+from aot_stage import retired_labels
 from instrument_effect_asset_units import body
 
 # Complete authored portions, split only at the generated 16-KiB unit seam.
@@ -42,9 +43,7 @@ def validate(name,text,elf):
 
 
 def retired(text,keep):
-    labels=re.findall(r'^L_([0-9A-F]{8}):$',text,re.M)
-    labels=[pc for pc in labels if int(pc,16) not in keep]
-    return ''.join(f'\nL_{pc}:\n' for pc in labels)+('    throw std::runtime_error("Retired screen transport continuation");\n' if labels else '')
+    return retired_labels(text, keep, "throw std::runtime_error(\"Retired screen transport continuation\");", leading_newline=True)
 
 def replace(text,lo,hi,new,keep=()):
     old=section(text,lo,hi)
