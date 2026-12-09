@@ -27,19 +27,27 @@ fn main() {
 #[derive(Clone, Copy)]
 struct Entry {
     name: &'static str,
-    file: &'static str,
+    file: &'static str, // profile label in GPU timing reports
+    source: &'static str,
+    defines: &'static [&'static str],
     bindings: Bindings,
 }
 
 type Bindings = &'static [(u32, u32, &'static str)];
 
 const fn shader(name: &'static str, file: &'static str, bindings: Bindings) -> Entry {
-    Entry { name, file, bindings }
+    Entry { name, file, source: file, defines: &[], bindings }
 }
 
 impl Entry {
+    const fn from_source(mut self, source: &'static str, defines: &'static [&'static str]) -> Self {
+        self.source = source;
+        self.defines = defines;
+        self
+    }
+
     fn stage(&self) -> &'static str {
-        match self.file.rsplit_once('.') {
+        match self.source.rsplit_once('.') {
             Some((_, "vert")) => "Vertex",
             Some((_, "frag")) => "Fragment",
             Some((_, "comp")) => "Compute",
@@ -51,6 +59,10 @@ impl Entry {
 const MATERIAL_TEXTURE: Bindings = &[
     (0, 0, "SAMPLED_IMAGE"), (0, 1, "SAMPLER"),
 ];
+
+const STOCK: &[&str] = &["AT1_STOCK_LEVEL_ZERO=true"];
+const SURFACE: &[&str] = &["AT1_NATIVE_SURFACE_LEVEL_ZERO=1"];
+const SURFACE_POINT: &[&str] = &["AT1_NATIVE_SURFACE_LEVEL_ZERO=1", "AT1_NATIVE_SURFACE_FIXED_POINT"];
 
 const RASTER_MATERIAL: Bindings = &[
     (0, 0, "STORAGE_BUFFER"), (0, 2, "UNIFORM_BUFFER"),
@@ -163,34 +175,50 @@ const PROGRAMS: &[(&str, &[Entry])] = &[
     ]),
     ("RasterMaterial", &[
         shader("fs", "raster_rgba_depth.frag", RASTER_MATERIAL),
-        shader("fs_stock", "raster_rgba_depth_stock.frag", RASTER_MATERIAL),
+        shader("fs_stock", "raster_rgba_depth_stock.frag", RASTER_MATERIAL)
+            .from_source("raster_rgba_depth.frag", STOCK),
         shader("fs_color", "raster_color.frag", RASTER_MATERIAL),
-        shader("fs_color_stock", "raster_color_stock.frag", RASTER_MATERIAL),
+        shader("fs_color_stock", "raster_color_stock.frag", RASTER_MATERIAL)
+            .from_source("raster_color.frag", STOCK),
         shader("fs_color_depth", "raster_color_d32.frag", RASTER_MATERIAL),
-        shader("fs_color_depth_stock", "raster_color_d32_stock.frag", RASTER_MATERIAL),
+        shader("fs_color_depth_stock", "raster_color_d32_stock.frag", RASTER_MATERIAL)
+            .from_source("raster_color_d32.frag", STOCK),
         shader("fs_depth", "raster_rgba_d32.frag", RASTER_MATERIAL),
-        shader("fs_depth_stock", "raster_rgba_d32_stock.frag", RASTER_MATERIAL),
-        shader("fs_surface", "raster_rgba_depth_surface.frag", RASTER_SURFACE),
-        shader("fs_surface_point", "raster_rgba_depth_surface_point.frag", RASTER_SURFACE),
-        shader("fs_color_surface", "raster_color_surface.frag", RASTER_SURFACE),
-        shader("fs_color_surface_point", "raster_color_surface_point.frag", RASTER_SURFACE),
-        shader("fs_color_depth_surface", "raster_color_d32_surface.frag", RASTER_SURFACE),
-        shader("fs_color_depth_surface_point", "raster_color_d32_surface_point.frag", RASTER_SURFACE),
-        shader("fs_depth_surface", "raster_rgba_d32_surface.frag", RASTER_SURFACE),
-        shader("fs_depth_surface_point", "raster_rgba_d32_surface_point.frag", RASTER_SURFACE),
+        shader("fs_depth_stock", "raster_rgba_d32_stock.frag", RASTER_MATERIAL)
+            .from_source("raster_rgba_d32.frag", STOCK),
+        shader("fs_surface", "raster_rgba_depth_surface.frag", RASTER_SURFACE)
+            .from_source("raster_rgba_depth.frag", SURFACE),
+        shader("fs_surface_point", "raster_rgba_depth_surface_point.frag", RASTER_SURFACE)
+            .from_source("raster_rgba_depth.frag", SURFACE_POINT),
+        shader("fs_color_surface", "raster_color_surface.frag", RASTER_SURFACE)
+            .from_source("raster_color.frag", SURFACE),
+        shader("fs_color_surface_point", "raster_color_surface_point.frag", RASTER_SURFACE)
+            .from_source("raster_color.frag", SURFACE_POINT),
+        shader("fs_color_depth_surface", "raster_color_d32_surface.frag", RASTER_SURFACE)
+            .from_source("raster_color_d32.frag", SURFACE),
+        shader("fs_color_depth_surface_point", "raster_color_d32_surface_point.frag", RASTER_SURFACE)
+            .from_source("raster_color_d32.frag", SURFACE_POINT),
+        shader("fs_depth_surface", "raster_rgba_d32_surface.frag", RASTER_SURFACE)
+            .from_source("raster_rgba_d32.frag", SURFACE),
+        shader("fs_depth_surface_point", "raster_rgba_d32_surface_point.frag", RASTER_SURFACE)
+            .from_source("raster_rgba_d32.frag", SURFACE_POINT),
         shader("fs_pc_material", "raster_pc_d32.frag", RASTER_MATERIAL),
-        shader("fs_pc_material_stock", "raster_pc_d32_stock.frag", RASTER_MATERIAL),
+        shader("fs_pc_material_stock", "raster_pc_d32_stock.frag", RASTER_MATERIAL)
+            .from_source("raster_pc_d32.frag", STOCK),
         shader("fs_pc_color_only", "raster_pc_color.frag", RASTER_MATERIAL),
-        shader("fs_pc_color_only_stock", "raster_pc_color_stock.frag", RASTER_MATERIAL),
+        shader("fs_pc_color_only_stock", "raster_pc_color_stock.frag", RASTER_MATERIAL)
+            .from_source("raster_pc_color.frag", STOCK),
         shader("fs_pc_dual", "raster_pc_dual_d32.frag", RASTER_MATERIAL),
         shader("fs_pc_repeat_modulate", "raster_pc_repeat_modulate.frag", &[(0, 4, "SAMPLED_IMAGE"), (0, 5, "SAMPLER")]),
         shader("fs_pc_repeat_attachment", "raster_pc_repeat_attachment.frag", &[(0, 4, "SAMPLED_IMAGE"), (0, 5, "SAMPLER")]),
         shader("fs_pc_unlit_dual_stock", "raster_pc_unlit_dual_d32_stock.frag", &[
             (0, 0, "STORAGE_BUFFER"), (0, 4, "SAMPLED_IMAGE"), (0, 5, "SAMPLER"),
         ]),
-        shader("fs_pc_dual_stock", "raster_pc_dual_d32_stock.frag", RASTER_MATERIAL),
+        shader("fs_pc_dual_stock", "raster_pc_dual_d32_stock.frag", RASTER_MATERIAL)
+            .from_source("raster_pc_dual_d32.frag", STOCK),
         shader("fs_pc_dual_color_only", "raster_pc_dual_color.frag", RASTER_MATERIAL),
-        shader("fs_pc_dual_color_only_stock", "raster_pc_dual_color_stock.frag", RASTER_MATERIAL),
+        shader("fs_pc_dual_color_only_stock", "raster_pc_dual_color_stock.frag", RASTER_MATERIAL)
+            .from_source("raster_pc_dual_color.frag", STOCK),
         shader("fs_color_band", "raster_color_band.frag", RASTER_MATERIAL),
     ]),
     ("RasterScreenLocal", &[
@@ -203,7 +231,8 @@ const PROGRAMS: &[(&str, &[Entry])] = &[
             (0, 0, "STORAGE_BUFFER"), (0, 2, "UNIFORM_BUFFER"), (0, 4, "SAMPLED_IMAGE"),
             (0, 5, "SAMPLER"), (0, 6, "SAMPLED_IMAGE"), (0, 7, "SAMPLED_IMAGE"),
             (0, 8, "SAMPLED_IMAGE"), (1, 6, "INPUT_ATTACHMENT"),
-        ]),
+        ])
+            .from_source("raster_screen_local.frag", STOCK),
     ]),
     ("FieldSignedColor", &[
         shader("fs_field_signed_color", "field_signed_color.frag", &[
@@ -220,16 +249,19 @@ const PROGRAMS: &[(&str, &[Entry])] = &[
         ]),
         shader("fs_covered_unlit_repeat", "raster_covered_unlit_repeat.frag", &[
             (0, 0, "STORAGE_BUFFER"), (0, 4, "SAMPLED_IMAGE"), (2, 6, "INPUT_ATTACHMENT"),
-        ]),
+        ])
+            .from_source("raster_covered_field.frag", &["AT1_COVERED_REPEAT"]),
         shader("fs_covered_unlit_stock", "raster_covered_unlit_stock.frag", &[
             (0, 0, "STORAGE_BUFFER"), (0, 4, "SAMPLED_IMAGE"), (0, 5, "SAMPLER"),
             (2, 6, "INPUT_ATTACHMENT"),
-        ]),
+        ])
+            .from_source("raster_covered_field.frag", &["AT1_STOCK_LEVEL_ZERO=true", "AT1_STOCK_MODEL_TRIANGLES", "AT1_STOCK_MODEL_COVERAGE"]),
         shader("fs_covered_field_stock", "raster_covered_field_stock.frag", &[
             (0, 0, "STORAGE_BUFFER"), (0, 2, "UNIFORM_BUFFER"), (0, 4, "SAMPLED_IMAGE"),
             (0, 5, "SAMPLER"), (0, 6, "SAMPLED_IMAGE"), (0, 7, "SAMPLED_IMAGE"),
             (0, 8, "SAMPLED_IMAGE"), (2, 6, "INPUT_ATTACHMENT"),
-        ]),
+        ])
+            .from_source("raster_covered_field.frag", STOCK),
     ]),
     ("RasterMapOrdered", &[
         shader("fs_field_ordered", "raster_field_ordered.frag", &[
@@ -254,7 +286,8 @@ const PROGRAMS: &[(&str, &[Entry])] = &[
         shader("fs_map_local_stock", "raster_map_local_stock.frag", &[
             (0, 0, "STORAGE_BUFFER"), (0, 4, "SAMPLED_IMAGE"), (2, 0, "INPUT_ATTACHMENT"),
             (2, 1, "INPUT_ATTACHMENT"),
-        ]),
+        ])
+            .from_source("raster_map_local.frag", STOCK),
         shader("fs_map_local_repeat_over", "raster_map_local_repeat_over.frag", &[
             (0, 0, "STORAGE_BUFFER"), (0, 4, "SAMPLED_IMAGE"), (2, 0, "INPUT_ATTACHMENT"),
             (2, 1, "INPUT_ATTACHMENT"),
@@ -497,18 +530,20 @@ fn build_shader_programs(root: &std::path::Path) {
     for &(program, entries) in PROGRAMS.iter().chain(fixtures.iter()) {
         let mut metadata = String::new();
         for entry in entries {
-            let (id, actual) = if let Some((id, previous, actual)) = binaries.get(entry.file) {
+            let (id, actual) = if let Some((id, previous, actual)) = binaries.get(&(entry.source, entry.defines)) {
                 let previous: &&Entry = previous;
                 assert_eq!(previous.bindings, entry.bindings, "shared descriptor mismatch: {}", entry.file);
                 (*id, Vec::clone(actual))
             } else {
                 let id = binaries.len();
-                let source = shaders.join(entry.file);
+                let source = shaders.join(entry.source);
                 let spv = out.join(format!("shader_{id}.spv"));
                 // Vulkan 1.3 devices accept SPIR-V 1.3; don't introduce a
                 // feature requirement just because the build SDK is newer.
                 run_shader_tool(std::process::Command::new(&glslang)
-                    .args(["-V", "--target-env", "vulkan1.1", "-Os", "-o"])
+                    .args(["-V", "--target-env", "vulkan1.1", "-Os"])
+                    .args(entry.defines.iter().map(|name| format!("-D{name}")))
+                    .arg("-o")
                     .arg(&spv).arg(&source));
                 run_shader_tool(std::process::Command::new(&validator)
                     .args(["--target-env", "vulkan1.3"]).arg(&spv));
@@ -532,7 +567,7 @@ fn build_shader_programs(root: &std::path::Path) {
                 writeln!(generated,
                     "static SHADER_{id}: &[u32] = {{ static CODE: SpirvBytes<{}> = SpirvBytes(*include_bytes!(concat!(env!(\"OUT_DIR\"), \"/{file}\"))); CODE.words() }};",
                     bytes.len()).unwrap();
-                binaries.insert(entry.file, (id, entry, actual.clone()));
+                binaries.insert((entry.source, entry.defines), (id, entry, actual.clone()));
                 (id, actual)
             };
             let bindings = actual.iter().map(|(set, binding, kind)|
