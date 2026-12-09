@@ -9,7 +9,7 @@ New-Item -ItemType Directory -Path qa-visual/present
 Start-Process .\ArTonelico.exe -Wait -PassThru -ArgumentList '--no-hd','--user-data','qa-visual','--profile','desktop-qhd','--widescreen','1','--frames','8600','--scene-audit','8000,8500','--present-frame','8400','--present-dir','qa-visual/present'
 ```
 
-Use source ticks observed on the route and read the audit with tools/summarize_pc_scene_audit.py --require-complete. Match source tick, fitted rectangle and final drawable. Verify the new owner and check the previous raster producer when changing ownership. Use 4:3 as a separate control.
+Use source ticks observed on the route and read the audit with `tools/summarize_pc_scene_audit.py` --require-complete. Match source tick, fitted rectangle and final drawable. Verify the new owner and check the previous raster producer when changing ownership. Use 4:3 as a separate control.
 
 ### Triage short visual regressions
 

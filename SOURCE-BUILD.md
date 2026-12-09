@@ -2,11 +2,11 @@
 
 Профиль **at1-native-pc-v1** собирает ArTonelico.exe (Windows x64, SDL2, Vulkan 1.3+). Нужен японский retail boot.elf SLPS-25604. Полный запуск требует [импорта игровых данных](docs/content/resources/component-data-format.md).
 
-Игровой C++ генерируют eerecomp, vurecomp и NATIVE_TRANSFORMS из [драйвера](tools/build_windows.py). Правьте генератор, адаптеры в native/ или upstream/runtime/. После изменения состава исходников выполните **python tools/native_sources.py --check**. [Карта кода](docs/PROJECT_MAP.md) · [Авторинг UI](docs/ui/ui-authoring.md)
+Игровой C++ генерируют eerecomp, vurecomp и NATIVE_TRANSFORMS из [драйвера](tools/build_windows.py). Правьте генератор, адаптеры в native/ или upstream/runtime/. После изменения состава исходников выполните **python `tools/native_sources.py` --check**. [Карта кода](docs/PROJECT_MAP.md) · [Авторинг UI](docs/ui/ui-authoring.md)
 
 ## Рабочие каталоги
 
-Выделите новый каталог вне checkout для каждого задания. Держите SDK и постоянный кэш отдельно. tests/run_portable.py --output готовит рабочие каталоги автоматически.
+Выделите новый каталог вне checkout для каждого задания. Держите SDK и постоянный кэш отдельно. `tests/run_portable.py` --output готовит рабочие каталоги автоматически.
 
 ```sh
 set -e
@@ -17,7 +17,7 @@ export AGENT_RUN_DIR="$AT1_WORK/run" AGENT_OBJ_DIR="$AT1_WORK/obj" AGENT_OUT_DIR
 
 ## Windows из WSL
 
-Подготовьте Linux translator, Windows llvm-mingw, CMake, Ninja, SDL2 и Windows interop. Соберите translator командой **python3 tools/build_local_translator.py** и передайте путь из результата. Скрипту нужен Linux Ninja (--ninja PATH). --runtime позволяет указать другое runtime-дерево и сохранить кэш build/local-translator.
+Подготовьте Linux translator, Windows llvm-mingw, CMake, Ninja, SDL2 и Windows interop. Соберите translator командой **python3 `tools/build_local_translator.py`** и передайте путь из результата. Скрипту нужен Linux Ninja (--ninja PATH). --runtime позволяет указать другое runtime-дерево и сохранить кэш build/local-translator.
 
 ```sh
 python3 tools/build_windows.py \
@@ -31,7 +31,7 @@ python3 tools/build_windows.py \
 
 | Параметр | Назначение |
 |---|---|
-| --generated, --destination | Новые пути для этого запуска. Готовая сборка публикуется целиком |
+| --generated, --destination | Новые пути для этого запуска. Готовая сборка публикуется целиком. Для путей WSL builder исключите % и переносы строк |
 | --sdk-root, AT1_SDK_ROOT | Корень закреплённого SDK |
 | --cmd, AT1_WINDOWS_CMD | Путь к cmd.exe при отсутствии в PATH |
 | AT1_WINDOWS_POWERSHELL | Путь к powershell.exe для публикации на Windows-том |

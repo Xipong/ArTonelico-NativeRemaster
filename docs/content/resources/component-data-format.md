@@ -9,12 +9,7 @@ python3 tools/build_component_data.py --validate /path/to/game-data
 
 Положите результат рядом с `ArTonelico.exe` или укажите `--game-data /path/to/game-data`. Не изменяйте входы во время импорта, проверки и игры. Раскладка не является каталогом модов; для изменений см. [пакет ресурсов](native-resource-manifests.md) и [HD-графику](../textures/hd-textures.md).
 
-Если PLAYER не находит компоненты или распаковка прервалась, запустите
-`--validate` для того же `game-data`. Проверка ничего не меняет: она
-покажет отсутствующие, лишние и неверно названные пути относительно
-`game-data`, а для укороченного файла укажет ожидаемый и фактический размер.
-Повреждённую установку лучше распаковать заново в чистую папку или импортировать
-туда свой поддерживаемый диск, не смешивая файлы от разных сборок.
+Если PLAYER не находит компоненты, повторите `python3 tools/build_component_data.py --validate /path/to/game-data`. Проверка перечисляет расхождения путей, размеров и хешей. Восстановите установку импортом или распаковкой в новую папку. Для проверки ELF и параметров запуска отдельно используйте `ArTonelico.exe --validate`.
 
 Для музыки PLAYER читает таблицу `tracks.at1` и отдельные ADX. Новый импорт создаёт таблицу сразу. Если в прежней установке отсутствует `tracks.at1`, один раз выполните `python3 tools/install_stream_audio.py --upgrade-catalog game-data/audio/STREAM/STREAM.AFS` перед запуском PLAYER или экспортом ZIP. Команда восстанавливает таблицу из метаданных установленного саундтрека.
 
@@ -42,7 +37,7 @@ python3 tools/install_stream_audio.py --validate /stage/STREAM.AFS
 
 Сначала нужны оригинальные файлы и свободные имена под `/stage`. Публичные фикстуры: [импорт](../../../tests/resources/test_component_data_import.py), [упаковка и перемещение](../../../tests/resources/test_component_data_package.py), [файловые чтения](../../../tests/resources/test_installed_file_io.py). Побайтовая проверка на retail требует частных `AT1_RPK_SOURCE` + `AT1_RPK_ELF` для [RPK](../../../tests/resources/test_installed_rpk_assets.py), `AT1_STREAM_AFS` для [ADX](../../../tests/audio/test_installed_stream_audio.py). Чтение архива не проверяет живое воспроизведение.
 
-Именованный запрос читает выбранный файл из установленного каталога. Хранилище удерживает неизменяемые байты до вытеснения. [Проверки именованных чтений](../../../tests/resources/test_installed_rpk_assets.py).
+[Кэш именованных RPK-запросов](../../runtime/native-file-io.md#чтение-целого-члена-rpk).
 
 ## Атрибуция задержки на границе EE / mounted I/O / IPU
 
