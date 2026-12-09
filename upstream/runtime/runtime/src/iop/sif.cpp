@@ -1074,22 +1074,25 @@ bool fileio_call(std::uint32_t method, std::uint32_t args, std::uint32_t, std::u
 
 void install_servers() {
     register_hle_server(0x80000006u, [](std::uint32_t method, std::uint32_t args, std::uint32_t, std::uint32_t ret, std::uint32_t) {
+        const auto result = [ret](int module, int status) {
+            store_ram<std::int32_t>(ret, module);
+            store_ram<std::int32_t>(ret + 4, status);
+        };
+        const auto started = [result](int module, int status) {
+            result(module, status);
+            complete_call(0x80000006u);
+        };
+        const auto failed = [result](int id) {
+            if (id >= 0) return false;
+            result(id, 0);
+            return true;
+        };
         if (method == 0x00) {
             const std::string path = ee_text(args + 8);
             const std::uint32_t arg_len = ee_read<std::uint32_t>(args);
             const std::string margs = ee_bytes(args + 8 + 252, std::min<std::uint32_t>(arg_len, 252));
             std::fprintf(stderr, "[loadfile] %s\n", path.c_str());
-            const std::int32_t id = iop::load_module(path, margs, [ret](int module, int result) {
-                store_ram<std::int32_t>(ret, module);
-                store_ram<std::int32_t>(ret + 4, result);
-                complete_call(0x80000006u);
-            });
-            if (id < 0) {
-                store_ram<std::int32_t>(ret, id);
-                store_ram<std::int32_t>(ret + 4, 0);
-                return true;
-            }
-            return false;
+            return failed(iop::load_module(path, margs, started));
         }
         if (method == 0x06) {
             const std::uint32_t ptr = ee_read<std::uint32_t>(args) & (iop::kRamSize - 1);
@@ -1127,17 +1130,7 @@ void install_servers() {
             }
             const std::uint32_t size = static_cast<std::uint32_t>(std::min(whole, room));
             std::fprintf(stderr, "[loadfile] buffer at 0x%X, %u bytes\n", ptr, size);
-            const std::int32_t id = size ? iop::load_module_buffer(std::vector<std::uint8_t>(elf, elf + size), "buffer", margs, [ret](int module, int result) {
-                store_ram<std::int32_t>(ret, module);
-                store_ram<std::int32_t>(ret + 4, result);
-                complete_call(0x80000006u);
-            }) : -1;
-            if (id < 0) {
-                store_ram<std::int32_t>(ret, id);
-                store_ram<std::int32_t>(ret + 4, 0);
-                return true;
-            }
-            return false;
+            return failed(size ? iop::load_module_buffer({elf, elf + size}, "buffer", margs, started) : -1);
         }
         // SearchModuleByName: the id of a module that is loaded (the name sits after two words), else "unknown module".
         if (method == 0x09) {

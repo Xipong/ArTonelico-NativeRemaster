@@ -87,7 +87,17 @@ void ee_call(std::uint32_t server, std::uint32_t method, std::uint32_t args, std
 
 int main() {
     iop::reset();
-    const int module_id = iop::load_module_buffer(iop_fixture::module(0x700, 0x6E0, kLibraries), "bounds-test.irx", "");
+    const auto module = iop_fixture::module(0x700, 0x6E0, kLibraries);
+    check(kernel::alloc(UINT32_MAX) == 0, "oversized IOP allocation is refused before rounding");
+    check(kernel::alloc(0x1000, 2, 0xFFFFFF00) == 0, "fixed allocation outside IOP RAM is refused");
+    const auto pressure = kernel::alloc(kernel::free_max() - 0x1000);
+    check(pressure != 0, "IOP memory pressure reserved");
+    const auto available = kernel::free_total();
+    check(iop::load_module_buffer(module, "bounds-test.irx", "") == -1, "IRX start fails when its thread stack cannot fit");
+    check(kernel::free_total() == available && kernel::modules().empty() && kernel::thread_ids().empty(),
+          "failed IRX start releases its image and arguments");
+    kernel::free(pressure);
+    const int module_id = iop::load_module_buffer(module, "bounds-test.irx", "");
     check(module_id > 0, "synthetic IOP module loads");
     if (module_id <= 0) return 1;
     const std::uint32_t base = kernel::modules().at(module_id).base;
