@@ -929,7 +929,7 @@ void complete_motion_regression() {
         auto group=a::Group{{{{0,0,w,h}}},{{7,red,11,false}},{moving}};
         group.owner=101;group.lifetime=19;group.generation=1;
         group.time_ns=apron_time(token);group.visual_epoch=1;
-        need(hw::append_authored_scene(hw::scene_attachment(),group),"canonical authored projected part");
+        need(hw::append_authored_scene(hw::scene_attachment(),std::make_shared<const ::at1::effect_author::Group>(group),0,0),"canonical authored projected part");
         if (flush) submit();
 
         // A second producer reuses the local ordinal with another version,
@@ -938,7 +938,7 @@ void complete_motion_regression() {
         const a::ImageQuad hud{0,7,{v(0,0,0,0),v(w,0,16,0),v(0,h,0,16),v(w,h,16,16)},
             depth,a::Scissor{28,16,33,21},62,23};
         group={{{{16,32,w,h}}},{{7,blue,12,false}},{hud}};
-        need(hw::append_authored_scene(hw::scene_attachment(),group),"canonical authored HUD");
+        need(hw::append_authored_scene(hw::scene_attachment(),std::make_shared<const ::at1::effect_author::Group>(group),0,0),"canonical authored HUD");
         if (flush) submit();
     };
     const auto seal=[&](std::uint64_t token,bool expect,bool movie=false) {
@@ -1027,15 +1027,6 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
     const auto tint_for=[](unsigned i) {return 0x80808080u^(128u*(i&1u))^(0x4000u*(i&2u))^(0x200000u*(i&4u));};
     const unsigned w=panorama ? 640 : 128;
     constexpr unsigned h=80,tbp=0x2200;
-    const auto old_width=g_scene_logical_w,old_height=g_scene_logical_h;
-    const auto old_aspect=g_hardware_scene_aspect;
-    const auto old_wide=g_hardware_scene_wide;
-    if(panorama) {
-        g_scene_logical_w=w;g_scene_logical_h=h;
-        g_hardware_scene_aspect=x_scale==5.f/6 ? ::at1::camera::AspectRatio{16,10} : ::at1::camera::wide_aspect;
-        g_hardware_scene_wide=true;
-    }
-
     const auto source=[panorama,affine,particle,right_panorama,partial_panorama](double t) {
         Qmap q{};
         q.version=qmap_version;q.kind=qmap_quad;
@@ -1736,8 +1727,6 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
     std::cout<<(particle ? "Resident particle center/size/rotation" : skinned ? "Resident HiP skin and lighting" : modeled ? "Resident HiP source clip guard" : discrete ? "GPU logical cells" : replacement ? "Resident DDS material" : panorama ? "Reflected panorama" : world_fan ? "World STQ fan" : "Qmap local strip")
              <<": source controls and four poses (exact depth/alpha, RGB within blend precision), projection "
              <<x_scale<<'\n';
-    g_scene_logical_w=old_width;g_scene_logical_h=old_height;
-    g_hardware_scene_aspect=old_aspect;g_hardware_scene_wide=old_wide;
 }
 
 void actor_cel_motion_regression(bool ordinary,bool dialogue=false) {

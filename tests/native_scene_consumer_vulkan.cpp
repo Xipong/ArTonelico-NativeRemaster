@@ -168,7 +168,7 @@ int authored_batch() {
         const auto v=[z](int x,int y,int u,int v) {return author::SpriteVertex{16*x,16*y,z,u,v};};
         g.passes.emplace_back(author::ImageQuad{0,1,{v(left,0,0,0),v(right,0,16,0),
             v(left,height,0,16),v(right,height,16,16)}, {color,author::Material::Blend::source_over,{},write}, {}});
-        need(hw::append_authored_scene(hw::scene_attachment(),g),"authored work rejected");
+        need(hw::append_authored_scene(hw::scene_attachment(),std::make_shared<const ::at1::effect_author::Group>(g),0,0),"authored work rejected");
     };
     append(1,0,width/2,200,{1,0,0,1});
     append(1,0,width,100,{0,1,0,1});
@@ -254,7 +254,7 @@ int authored_capacity() {
         g.passes.clear();
         g.passes.emplace_back(author::ImageQuad{0,1,{v(left,0,0,0),v(right,0,16,0),
             v(left,height,0,16),v(right,height,16,16)}, {color,author::Material::Blend::source_over,{},true}, {}});
-        return hw::append_authored_scene(target,g);
+        return hw::append_authored_scene(target,std::make_shared<const ::at1::effect_author::Group>(g),0,0);
     };
     hw::scene_position(1);
     for (unsigned i=0;i<32;++i) need(append(0,16,100,{1,0,0,1}),"baseline effect refused");
@@ -274,7 +274,7 @@ int authored_capacity() {
     need(append(48,64,150,{1,1,0,1}),"last effect refused");
     hw::scene_position(3);
     refuse(stale.generation);
-    need(!hw::append_authored_scene(stale,g),"stale effect accepted");
+    need(!hw::append_authored_scene(stale,std::make_shared<const ::at1::effect_author::Group>(g),0,0),"stale effect accepted");
     constexpr hw::SceneDisplay display{fixture_color,width,height,1};
     const auto pic=hw::scene_picture(display,true,true);
     need(pic.width==pw && pic.height==ph,"authored scene selection");

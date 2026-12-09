@@ -1201,10 +1201,6 @@ SourceProgress flush_until(PresentationClock::time_point deadline,std::uint64_t 
     return SourceProgress::complete;
 }
 
-void flush() {
-    flush_until(PresentationClock::time_point::max());
-}
-
 void stats() {
     const auto hud_accepted = g_hud_accepted.load(std::memory_order_relaxed);
     const auto hud_refused = g_hud_refused.load(std::memory_order_relaxed);

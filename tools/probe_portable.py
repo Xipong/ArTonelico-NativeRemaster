@@ -273,7 +273,7 @@ def collect_frame_evidence(a, out, timing_path, present_dir, snapshot):
             from PIL import Image
             with Image.open(snapshot) as image:
                 image.save(out / 'last-frame.png')
-                capture = {'file': 'last-frame.png', 'size': list(image.size), 'domain': 'native GPU display_frame'}
+                capture = {'file': 'last-frame.png', 'size': list(image.size), 'domain': 'native GPU selected picture'}
             generated.append(capture['file'])
     except (ValueError, OSError) as error:
         problems.append(str(error))

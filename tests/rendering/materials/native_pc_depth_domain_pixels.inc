@@ -239,7 +239,7 @@ void depth_domain() {
         scene_extent(width,height,width,height);
         screen_prefix(PSMCT32,background,0);
         const auto attachment=scene_attachment_for_color(fixture_color);
-        need(attachment.color && append_authored_scene(attachment,effect),"publish fractional authored depth");
+        need(attachment.color && append_authored_scene(attachment,std::make_shared<const ::at1::effect_author::Group>(effect),0,0),"publish fractional authored depth");
         for(auto &layer:std::span(layers).subspan(1))layer.source.model[3][0]=offset;
         for(auto &layer:layers) {
             layer.source.frame=picture;

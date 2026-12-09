@@ -63,13 +63,6 @@ bool admit(const SceneAttachment &target,std::shared_ptr<const Group> group,
 }
 }
 
-bool append_authored_scene(const SceneAttachment &target,const Group &group) {
-    if(!admits_target(target,group))return false;
-    try {
-        return admit(target,std::make_shared<const Group>(group),false,0,0);
-    } catch (const std::bad_alloc &) { return false; }
-}
-
 bool append_authored_scene(const SceneAttachment &target,std::shared_ptr<const Group> group,std::uint64_t source,std::uint64_t ticket) {
     const bool trace=hitch_history::enabled();
     if(!group || !admits_target(target,*group)) {

@@ -183,7 +183,7 @@ void run_paired_depth(const char *output,bool paired,bool saturated,bool mesh_on
         if (reject) material.alpha.compare=author::Material::AlphaCompare::never;
         group.passes.emplace_back(author::ImageQuad{0,1,
             {v(l,t,left_z,0,0),v(r,t,right_z,16,0),v(l,b,left_z,0,16),v(r,b,right_z,16,16)},material,{}});
-        need(hw::append_authored_scene(attachment,group),"paired depth author rejected");
+        need(hw::append_authored_scene(attachment,std::make_shared<const ::at1::effect_author::Group>(group),0,0),"paired depth author rejected");
     };
     append(1,4,0,60,h,0x345678,0x789abc,{1,0,0,1});
     append(1,20,0,32,h,0x987654,0x987654,{0,1,0,1},true,true); // alpha rejects both planes

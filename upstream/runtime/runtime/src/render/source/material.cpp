@@ -299,7 +299,3 @@ bool display(const DisplayPicture &picture, std::vector<std::uint32_t> &rgba,
 }
 
 } // namespace ps2::renderer
-
-bool ps2::display_frame(std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::uint32_t &height) {
-    return renderer::display(renderer::display_picture(),rgba,width,height);
-}

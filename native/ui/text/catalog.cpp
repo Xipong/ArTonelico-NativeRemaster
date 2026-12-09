@@ -27,7 +27,7 @@ void index_original_font() {
     state.original_glyphs.reset();
     for(std::size_t i=0;i+1<state.font.size();i+=2) {
         const auto pair=std::uint16_t(state.font[i]*256+state.font[i+1]);
-        require(!scalar(pair) && pair!=flow::ui_join_space,"UI owned/original glyph collision");
+        require(!at1_text::translated_glyph_scalar(pair) && pair!=flow::ui_join_space,"UI owned/original glyph collision");
         state.original_glyphs.set(pair);
     }
 }
@@ -67,7 +67,7 @@ void parse(Target &t, bool translated, at1_text::ChoiceLiteral literal) {
                 pair=flow::ui_plain_space;
                 b[i]=std::uint8_t(pair>>8);b[i+1]=std::uint8_t(pair);
             }
-            require((translated && scalar(pair)) || original_pair(pair),"UI glyph absent from owned/original FontList");
+            require((translated && at1_text::translated_glyph_scalar(pair)) || original_pair(pair),"UI glyph absent from owned/original FontList");
             ordinary.push_back(std::uint32_t(i));i+=2;
         } else if(b[i]=='#') {
             const auto token=at1_story_controls::parse_alternate_font(b,i);
@@ -152,7 +152,7 @@ bool configure(const std::filesystem::path &package,const at1_text::ColdTextElf 
             require(std::equal(t.original.begin(),t.original.end(),elf.begin()+off),"UI actual ELF C-string drift");
             parse(t,false);parse(t,true);
             remove_save_console_wordmark(t);
-            for(auto at:t.ordinary)if(auto ch=scalar(std::uint16_t(t.target[at]*256+t.target[at+1])))glyphs.insert(ch);
+            for(auto at:t.ordinary)if(auto ch=at1_text::translated_glyph_scalar(std::uint16_t(t.target[at]*256+t.target[at+1])))glyphs.insert(ch);
             if(t.format)++stats.deferred_templates;
             else {
                 t.blob_offset=std::uint32_t(state.blob.size());state.blob.insert(state.blob.end(),t.target.begin(),t.target.end());

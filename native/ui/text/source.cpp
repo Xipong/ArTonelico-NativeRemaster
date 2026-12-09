@@ -32,9 +32,6 @@ Bytes read(const std::filesystem::path &p, std::size_t limit) {
     Bytes b(static_cast<std::size_t>(n));f.seekg(0);f.read(reinterpret_cast<char*>(b.data()),n);
     require(bool(f),"truncated UI/ELF file");return b;
 }
-char32_t scalar(std::uint16_t pair) {
-    return at1_text::translated_glyph_scalar(pair);
-}
 bool original_pair(std::uint16_t p) {
     return state.original_glyphs.test(p);
 }
@@ -165,7 +162,7 @@ bool bind_external(std::uint64_t generation,std::uint32_t source,std::span<const
         const auto literal=at1_text::choice_literal(original);
         parse(t,false,literal);t.format=std::find(t.controls.begin(),t.controls.end(),"%s")!=t.controls.end();parse(t,true,literal);
         require(!t.format,"UI external printf templates unsupported");
-        for(auto at:t.ordinary)if(auto ch=scalar(std::uint16_t(t.target[at]*256+t.target[at+1]))) {
+        for(auto at:t.ordinary)if(auto ch=at1_text::translated_glyph_scalar(std::uint16_t(t.target[at]*256+t.target[at+1]))) {
             require(!state.proportional || glyph_metric(std::uint16_t(t.target[at]*256+t.target[at+1]))!=state.metrics.end(),"external glyph metrics not prewarmed");
             require(std::find(state.glyphs.begin(),state.glyphs.end(),ch)!=state.glyphs.end(),"external glyph provider not admitted by UI configuration");
         }

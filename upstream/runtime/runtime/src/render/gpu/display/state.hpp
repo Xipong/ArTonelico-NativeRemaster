@@ -591,10 +591,6 @@ enum class SourceStage { unprepared, prepared, uploaded };
 
 extern SourceStage source_stage;
 
-SourceProgress submit_until(PresentationClock::time_point deadline,CaptureWork *capture);
-
-void submit();
-
 // Match native_mip_pick and its conditional second tap. A varying LOD can
 // reach the authored ceiling. A fixed LOD reaches only its active taps.
 

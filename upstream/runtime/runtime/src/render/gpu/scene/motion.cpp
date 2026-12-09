@@ -28,7 +28,10 @@ LOp &push_op(LOp::Kind kind, Gen *g) {
     return o;
 }
 
-void reset_motion_proof() noexcept {
+} // namespace live
+
+void scene_visual_reset() noexcept {
+    using namespace live;
     reset_physical_prefix();
     LV.applied_raster={};
     LV.sealed_motion.reset();
@@ -48,6 +51,8 @@ void reset_motion_proof() noexcept {
     LV.closed_roster_revision=0;
     LV.visual_roster_end.reset();
 }
+
+namespace live {
 
 bool motion_write(const LOp &op,bool depth) noexcept {
     auto &g=*op.g;

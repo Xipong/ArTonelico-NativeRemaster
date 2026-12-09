@@ -43,7 +43,7 @@ void scene_reset(bool source_replaced) {
     if (source_replaced) live::reset_scene_binding_caches();
     scene_dialogue_retire();
     authored_scene::invalidate_layout();
-    live::reset_motion_proof();
+    scene_visual_reset();
     if(source_replaced) {
         live::LV.world_resources.clear();live::LV.world_states.clear();
         live::world_geometry_pages.reset();live::world_index_streams={};
@@ -241,8 +241,6 @@ SceneAttachment scene_attachment_for_color(std::uint64_t resource) {
     if(!resource || !live::SC.gen || live::SC.gen->color_resource!=resource)return {};
     return scene_attachment();
 }
-
-void scene_visual_reset() noexcept { live::reset_motion_proof(); }
 
 void scene_visual_audit(std::uint64_t picture) noexcept { live::LV.motion_audit=picture; }
 

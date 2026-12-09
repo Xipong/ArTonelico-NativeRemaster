@@ -2,13 +2,13 @@
 
 namespace ps2::renderer::gpu::detail {
 
-std::uint32_t g_scene_logical_w{};
+static std::uint32_t g_scene_logical_w{};
 
-std::uint32_t g_scene_logical_h{};
+static std::uint32_t g_scene_logical_h{};
 
-bool g_hardware_scene_wide=false;
+static bool g_hardware_scene_wide=false;
 
-::at1::camera::AspectRatio g_hardware_scene_aspect=::at1::camera::classic_aspect;
+static ::at1::camera::AspectRatio g_hardware_scene_aspect=::at1::camera::classic_aspect;
 
 void native_scene_extent(std::uint32_t width,std::uint32_t height,
                          std::uint32_t logical_w,std::uint32_t logical_h,bool wide,

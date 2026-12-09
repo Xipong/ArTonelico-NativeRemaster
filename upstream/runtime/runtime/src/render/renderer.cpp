@@ -88,7 +88,7 @@ void vblank(bool start) {
             g_render_frame=frame_count();
             if (tail_trace::range().first) draw_trace::begin_source(g_render_frame);
             const draw_trace::Current trace(draw_trace::source_frame);
-            if (gpu_on()) gpu::flush();
+            if (gpu_on()) gpu::flush_until(SourceDeadline::max());
         }
     }
 }

@@ -415,14 +415,7 @@ FramePresentation Patch::finish_frame(std::uint64_t id) noexcept {
     return result;
 }
 
-namespace {
-// Map about the original native centre before quantizing to GS subpixels.
-// Both endpoints use the configured chart. All upper
-// 48 bits (Y/Z) and all separately emitted UV/colour/PRIM words stay identical.
-std::uint64_t centered_xyz(std::uint64_t xyz) noexcept {
-    return ::at1::ui_coordinates::source::wide_gs_xyz(xyz);
-}
-}
+using ::at1::ui_coordinates::source::wide_gs_xyz;
 
 std::uint64_t Patch::panel_xyz(std::uint32_t sprite, std::uint64_t xyz) noexcept {
     // Exact style-0 template 4177b0: body/fill, three-piece name frame,
@@ -446,7 +439,7 @@ std::uint64_t Patch::panel_xyz(std::uint32_t sprite, std::uint64_t xyz) noexcept
                           records(0x4122c0, 0x4122e8);   // menu selected caps/fill
     if (!selected || !compose_ui()) return xyz;
     ++frame_ui_;
-    return centered_xyz(xyz);
+    return wide_gs_xyz(xyz);
 }
 
 namespace {
@@ -736,8 +729,8 @@ bool Patch::consume_category_row(std::uint32_t x,std::uint32_t y,
     const std::uint32_t ends[]{x+left,x+width-right,x+width};
     for (unsigned part=0;part<3;++part) {
         const auto &pair=captured[part];
-        if (pair.count!=2 || pair.first!=std::uint32_t(centered_xyz((std::uint64_t(y)<<16)|starts[part])) ||
-            pair.second!=std::uint32_t(centered_xyz((std::uint64_t(y+height)<<16)|ends[part]))) return false;
+        if (pair.count!=2 || pair.first!=std::uint32_t(wide_gs_xyz((std::uint64_t(y)<<16)|starts[part])) ||
+            pair.second!=std::uint32_t(wide_gs_xyz((std::uint64_t(y+height)<<16)|ends[part]))) return false;
     }
     return true;
 }
@@ -1646,8 +1639,8 @@ bool Patch::consume_shop_row(std::uint32_t descriptor,std::uint32_t x,std::uint3
     for(unsigned part=0;part<9;++part){
         const auto a=(std::uint64_t(ys[part/3])<<16)|xs[part%3];
         const auto b=(std::uint64_t(ys[part/3+1])<<16)|xs[part%3+1];
-        if(pairs[part].count!=2||pairs[part].first!=std::uint32_t(centered_xyz(a))||
-           pairs[part].second!=std::uint32_t(centered_xyz(b)))return fail();
+        if(pairs[part].count!=2||pairs[part].first!=std::uint32_t(wide_gs_xyz(a))||
+           pairs[part].second!=std::uint32_t(wide_gs_xyz(b)))return fail();
     }
     shop_rows_|=bit;return true;
 }
@@ -1685,8 +1678,8 @@ bool Patch::consume_party_frame(std::uint32_t card,std::uint32_t x,std::uint32_t
         unsigned x0,y0,x1,y1;
         if(part==9){x0=std::int64_t(x)-shadowx;y0=std::int64_t(y)-shadowy;x1=std::int64_t(x)+width+shadowx;y1=std::int64_t(y)+height+shadowy;}
         else {x0=xs[part%3];x1=xs[part%3+1];y0=ys[part/3];y1=ys[part/3+1];}
-        if(pairs[part].count!=2||pairs[part].first!=std::uint32_t(centered_xyz((std::uint64_t(y0)<<16)|x0))||
-           pairs[part].second!=std::uint32_t(centered_xyz((std::uint64_t(y1)<<16)|x1)))return fail();
+        if(pairs[part].count!=2||pairs[part].first!=std::uint32_t(wide_gs_xyz((std::uint64_t(y0)<<16)|x0))||
+           pairs[part].second!=std::uint32_t(wide_gs_xyz((std::uint64_t(y1)<<16)|x1)))return fail();
     }
     party_frames_|=bit;return true;
 }
@@ -1730,8 +1723,8 @@ bool Patch::consume_list_row(std::uint32_t atlas, std::uint32_t x,
     const auto style=(atlas-0x411480)/80;
     for (unsigned part=0;part<3;++part) {
         const auto &pair=captured[style*3+part];
-        const auto first=std::uint32_t(centered_xyz((std::uint64_t(y)<<16)|starts[part]));
-        const auto second=std::uint32_t(centered_xyz((std::uint64_t(y+height)<<16)|ends[part]));
+        const auto first=std::uint32_t(wide_gs_xyz((std::uint64_t(y)<<16)|starts[part]));
+        const auto second=std::uint32_t(wide_gs_xyz((std::uint64_t(y+height)<<16)|ends[part]));
         if (pair.count!=2 || pair.first!=first || pair.second!=second) return false;
     }
     return true;
@@ -1751,7 +1744,7 @@ std::uint64_t Patch::list_number_xyz(const Cpu &c, std::uint64_t xyz) noexcept {
 std::uint64_t Patch::text_xyz(std::uint64_t xyz) noexcept {
     if (!compose_ui()) return xyz;
     ++frame_ui_;
-    return centered_xyz(xyz);
+    return wide_gs_xyz(xyz);
 }
 
 void Patch::observe_text_cache_miss(const Cpu &c) noexcept {

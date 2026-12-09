@@ -9,8 +9,6 @@ LOp &push_op(LOp::Kind kind, Gen *g);
 
 void reset_physical_prefix() noexcept;
 
-void reset_motion_proof() noexcept;
-
 // Advance the actual shared physical Z plane. A later draw or seal cannot
 // inherit proof for a different color target whose depth was overwritten.
 bool motion_write(const LOp &op,bool depth) noexcept;
@@ -288,8 +286,6 @@ void scene_audit_wide_refusal(WideRefusal stage, const char *reason, std::uint64
 bool scene_unclipped_visible(const std::uint32_t *s, const std::uint32_t *r, int portrait_dx,
                              const char **refusal);
 
-namespace internal {
-}
 namespace live {
 LOp *scene_canvas_op(Gen &original,std::uint32_t x0,std::uint32_t y0,std::uint32_t width,
                       std::uint32_t height);
@@ -536,8 +532,6 @@ void scene_position(std::uint32_t commands);
 SceneAttachment scene_attachment(std::uint32_t logical_w,std::uint32_t logical_h,std::uint64_t color,std::uint64_t depth);
 
 SceneAttachment scene_attachment_for_color(std::uint64_t resource);
-
-void scene_visual_reset() noexcept;
 
 void scene_visual_audit(std::uint64_t picture) noexcept;
 

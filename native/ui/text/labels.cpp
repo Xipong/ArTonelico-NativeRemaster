@@ -169,7 +169,7 @@ bool menu_canvas(const MenuLabel &label,std::span<const MenuCodepoint> pairs,std
     std::array<char32_t,21> decoded{};
     for (std::size_t at=0;at+1<text.size();at+=2) {
         const auto pair=std::uint16_t(text[at]*256+text[at+1]);
-        auto ch=scalar(pair);
+        auto ch=at1_text::translated_glyph_scalar(pair);
         if (!ch) {
             const auto row=std::lower_bound(pairs.begin(),pairs.end(),pair,
                 [](const auto &v,std::uint16_t p){ return v.pair<p; });
@@ -295,7 +295,7 @@ int draw_inventory_name(Cpu &c,std::span<const MenuCodepoint> pairs,
     if(limit>text.size() || (localized && localized->target.size()!=limit*2+1))return refuse("name-length");
     for(;n<limit && byte(n*2);++n) {
         const auto pair=std::uint16_t(byte(n*2)*256u+byte(n*2+1));
-        if(localized)if(const auto ch=scalar(pair)){text[n]=ch;continue;}
+        if(localized)if(const auto ch=at1_text::translated_glyph_scalar(pair)){text[n]=ch;continue;}
         const auto found=std::lower_bound(pairs.begin(),pairs.end(),pair,
             [](const auto &entry,std::uint16_t code){return entry.pair<code;});
         if(pair<0x8000 || !byte(n*2+1) || found==pairs.end() || found->pair!=pair)

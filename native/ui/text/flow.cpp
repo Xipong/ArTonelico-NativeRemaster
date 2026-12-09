@@ -33,7 +33,7 @@ std::optional<std::vector<flow::Token>> plain_tokens(const Target &t,unsigned ce
         }
         if(t.target[at]<128 || at+2>=t.target.size())return {};
         const auto pair=std::uint16_t(t.target[at]*256u+t.target[at+1]);
-        const auto ch=scalar(pair);
+        const auto ch=at1_text::translated_glyph_scalar(pair);
         const auto m=glyph_metric(pair);
         if(ch && m==state.metrics.end())return {};
         const unsigned advance=m==state.metrics.end()?cell:unsigned(m->second.advance)*cell/24;
@@ -47,7 +47,7 @@ std::optional<std::vector<flow::Token>> plain_tokens(const Target &t,unsigned ce
         at+=2;
     }
     if(flow::readable_wrap(wrap))
-        flow::mark_russian_links(tokens,[&](unsigned at){return scalar(std::uint16_t(t.target[at]*256u+t.target[at+1]));});
+        flow::mark_russian_links(tokens,[&](unsigned at){return at1_text::translated_glyph_scalar(std::uint16_t(t.target[at]*256u+t.target[at+1]));});
     return tokens;
 }
 
@@ -419,7 +419,7 @@ bool fit_centered_widget(const Cpu &c,const Target &t,Scope &s) {
         if(t.ordinary[i]!=2*i)return false;
         const auto pair=std::uint16_t(t.target[2*i]*256u+t.target[2*i+1]);
         const auto m=glyph_metric(pair);
-        if(scalar(pair) && m==state.metrics.end())return false;
+        if(at1_text::translated_glyph_scalar(pair) && m==state.metrics.end())return false;
         if(i+1<count)width+=m==state.metrics.end()?cell:proportional_advance(cell,100,unsigned(m->second.advance));
     }
     const auto stock=std::uint64_t(count)*cell;
@@ -441,7 +441,7 @@ void metric(Cpu &c,std::uint32_t pc) {
         const auto current=ld32(context+36);
         require(current>=b->pointer && std::uint64_t(current)+2<=std::uint64_t(b->pointer)+b->layout.size()-1 && equal_token(b->pointer,current,b->layout),
             "UI copied-dialogue metric pointer drift; terminate session");
-        if(scalar(std::uint16_t(ld8(current)*256+ld8(current+1))))++stats.metric_advances;
+        if(at1_text::translated_glyph_scalar(std::uint16_t(ld8(current)*256+ld8(current+1))))++stats.metric_advances;
         return;
     }
     auto start=ld32(text),current=ld32(context+36);
@@ -458,7 +458,7 @@ void metric(Cpu &c,std::uint32_t pc) {
         require(at!=layout.offsets.end() && *at==current-start,
                 "UI derived flow metric token drift; terminate session");
         c.r[15].sd[0]=layout.advances[at-layout.offsets.begin()];
-        if(scalar(std::uint16_t(ld8(current)*256u+ld8(current+1))))++stats.metric_advances;
+        if(at1_text::translated_glyph_scalar(std::uint16_t(ld8(current)*256u+ld8(current+1))))++stats.metric_advances;
         return;
     }
     for(const auto &scope:state.scopes)if(scope.object==text && scope.help_page!=~0u) {

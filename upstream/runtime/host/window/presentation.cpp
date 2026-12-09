@@ -173,9 +173,11 @@ bool write_closing_native_snapshot() {
     std::string error;
     bool ok = false;
     try {
-        ok = native_snapshot::capture(target, ps2::display_frame, error, width, height);
+        ok = native_snapshot::capture(target, [](auto &pixels, auto &w, auto &h) {
+            return ps2::renderer::display(ps2::renderer::display_picture(), pixels, w, h);
+        }, error, width, height);
     } catch (const std::exception &e) { error = e.what(); }
-    if (ok) std::fprintf(stderr, "[native-snapshot] wrote P6 %ux%u from native display_frame: %s\n", width, height, target.c_str());
+    if (ok) std::fprintf(stderr, "[native-snapshot] wrote P6 %ux%u from the native selected picture: %s\n", width, height, target.c_str());
     else std::fprintf(stderr, "[native-snapshot] ERROR: %s; target=%s\n", error.c_str(), target.c_str());
     return ok;
 }
@@ -201,7 +203,6 @@ int run_window(const std::function<int()> &emulate) {
         std::fprintf(stderr, "[video] cannot attach the required native GPU drawable\n");
         return 1;
     }
-    ps2::init_graphics(); // idempotent after native window attachment
 #ifdef _WIN32
     code_prewarm.finish();
 #endif

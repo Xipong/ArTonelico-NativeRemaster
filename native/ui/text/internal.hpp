@@ -130,7 +130,6 @@ bool equal_token(std::uint32_t start,std::uint32_t current,std::span<const std::
 std::uint32_t word(std::span<const std::uint8_t> b, std::size_t p);
 Bytes read(const std::filesystem::path &p, std::size_t limit);
 bool skill_description_offset(unsigned offset);
-char32_t scalar(std::uint16_t pair);
 bool original_pair(std::uint16_t p);
 void index_original_font();
 void parse(Target &t, bool translated, at1_text::ChoiceLiteral literal={});
