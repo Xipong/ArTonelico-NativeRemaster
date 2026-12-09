@@ -5462,7 +5462,8 @@ SceneCanvas scene_canvas(const at1::native_ui::CanvasTarget &target, const at1::
     ::at1::VisualContent content;
     content.add(canvas.width);content.add(canvas.height);content.add(canvas.raster_scale);
     content.add(canvas.glyph_mode);content.add(canvas.glyph_opacity);
-    content.bytes(std::as_bytes(std::span(canvas.rgba)));
+    content.bytes(std::as_bytes(std::span(canvas.pixels())));
+    if(canvas.tint!=at1::native_ui::neutral_tint)content.add(canvas.tint);
     content.bytes(std::as_bytes(std::span(canvas.glyphs)));
     content.bytes(std::as_bytes(std::span(canvas.chrome)));
     content.add(canvas.ink_opacity);content.add(canvas.ink_rgb);
@@ -6252,8 +6253,7 @@ live::WorldModelUniform world_model_uniform(const scene_source::WorldDraw &sourc
         std::optional<std::int64_t> raster_time={}) {
     if(!source.program)return {};
     const auto &p=*source.program;
-    live::WorldModelUniform result{{p.program,1,0,0},p.camera,p.normal,p.eye,p.fog,p.clip,p.color,p.coefficients,p.lights,p.light_color,p.blend};
-    if(source.visual_normal)result.normal=*source.visual_normal;
+    live::WorldModelUniform result{{p.program,1,0,0},p.camera,source.visual_normal ? *source.visual_normal : p.normal_matrix(),p.eye,p.fog,p.clip,p.color,p.coefficients,p.lights,p.light_color,p.blend};
     if(source.visual_blend)result.blend=*source.visual_blend;
     if(source.visual || source.visual_updates || source.placement_visual || source.placement_updates) {
         result.camera=scene_camera::multiply(source.source.camera.projection,source.source.camera.view);
@@ -9109,7 +9109,7 @@ std::shared_ptr<const WorldUvResident> sample_world_uv_value(At1VkEncoder encode
         // Preserve the original top-down pose sampling order, then emit
         // compute from the oldest dependency to the newest consumer.
         scene_source::WorldDraw object;
-        object.model=expression.model;object.source.camera=expression.camera;object.program=expression.program;
+        object.model=expression.model_matrix();object.source.camera=expression.camera;object.program=expression.program;
         object.visual=expression.visual;object.animation=expression.animation;object.animation_joint=expression.animation_joint;
         visual_state::evaluate_into(object,{0,time_ns});
         auto program=world_model_uniform(object);
@@ -9123,7 +9123,7 @@ std::shared_ptr<const WorldUvResident> sample_world_uv_value(At1VkEncoder encode
         scene_source::WorldDraw original;
         original.program=expression.program;original.source.camera=expression.camera;original.visual=expression.visual;
         auto result=next.source;
-        if(next.model!=expression.model || next.program!=world_model_uniform(original) || sampled!=next.dependency)
+        if(next.model!=expression.model_matrix() || next.program!=world_model_uniform(original) || sampled!=next.dependency)
             result=materialize_world_uv(encoder,expression,next.program,next.model,sampled,before_compute);
         samples.emplace(next.source,result);
         sampled=std::move(result);

@@ -55,7 +55,7 @@ std::shared_ptr<const at1::hd::Image> battle_caption_image(
         if (slot>=battle::names && slot<battle::headings)
             prepared->art_profile=at1::hd::ArtProfile::painted2d;
         prepared->blocks=at1::hd::BlockPayload(
-            std::shared_ptr<const std::vector<std::uint32_t>>(owner,&canvas.rgba));
+            std::shared_ptr<const std::vector<std::uint32_t>>(owner,&canvas.pixels()));
         image=std::move(prepared);
     }
     return image;

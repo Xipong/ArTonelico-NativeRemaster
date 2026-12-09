@@ -1492,6 +1492,7 @@ class ModelInstance {
         scene_source::Matrix model,normal,camera;
         std::array<scene_source::Vector,4> appearance;
         unsigned program,attributes;
+        scene_source::WorldJointLease joint;
     };
     std::optional<Pose> previous_pose_;
     std::optional<ModelRoster> roster_;
@@ -1501,14 +1502,14 @@ public:
     ModelRoster *settled_roster(std::size_t meshes,const scene_source::Matrix &model,
                                 const scene_source::Matrix &normal,const scene_source::Matrix &camera,
                                 const std::array<scene_source::Vector,4> &appearance,
-                                unsigned program,unsigned attributes) {
-        const bool quiet=previous_pose_ && previous_pose_->program==program && previous_pose_->attributes==attributes &&
+                                unsigned program,unsigned attributes,const scene_source::WorldJointLease &joint) {
+        const bool quiet=previous_pose_ && previous_pose_->joint==joint && previous_pose_->program==program && previous_pose_->attributes==attributes &&
             !std::memcmp(&previous_pose_->model,&model,sizeof(model)) &&
             !std::memcmp(&previous_pose_->normal,&normal,sizeof(normal)) &&
             !std::memcmp(&previous_pose_->camera,&camera,sizeof(camera)) &&
             !std::memcmp(&previous_pose_->appearance,&appearance,sizeof(appearance));
         if(!quiet) {
-            previous_pose_=Pose{model,normal,camera,appearance,program,attributes};
+            previous_pose_=Pose{model,normal,camera,appearance,program,attributes,joint};
             return nullptr;
         }
         if(!roster_)roster_.emplace(meshes);
@@ -1589,6 +1590,7 @@ public:
 // UV read or a save observes the numerical result of these stores.
 struct LightBasis {
     scene_source::Basis lights{},normals{};
+    scene_source::WorldJointLease joint{};
     static scene_source::Vector row(const scene_source::Basis &lights,unsigned lane) {
         return {lights[0][lane],lights[1][lane],lights[2][lane],float(lane==3)};
     }
@@ -1601,19 +1603,24 @@ struct LightBasis {
         return value;
     }
     struct UvColumn final : scene_source::WorldUvExpression {
-        scene_source::Vector normal;
+        scene_source::Vector stored;
+        scene_source::WorldJointLease joint;
+        unsigned column;
         std::array<scene_source::Vector,2> rows;
-        UvColumn(const LightBasis &basis,unsigned column) : normal(basis.normals[column]),
+        UvColumn(const LightBasis &basis,unsigned column) : stored(basis.normals[column]),joint(basis.joint),column(column),
             rows{row(basis.lights,0),row(basis.lights,1)} {}
         UvWord literal_words() const override {
+            const auto &normal=joint ? joint->matrices().normal[column] : stored;
             return {std::bit_cast<std::uint32_t>(dot(rows[0],normal)),
                     std::bit_cast<std::uint32_t>(dot(rows[1],normal))};
         }
     };
     scene_source::Basis materialize() const {
         scene_source::Basis result;
-        for(unsigned column=0;column<3;++column)for(unsigned lane=0;lane<4;++lane)
-            result[column][lane]=dot(row(lights,lane),normals[column]);
+        for(unsigned column=0;column<3;++column) {
+            const auto &normal=joint ? joint->matrices().normal[column] : normals[column];
+            for(unsigned lane=0;lane<4;++lane)result[column][lane]=dot(row(lights,lane),normal);
+        }
         return result;
     }
 };
@@ -1627,6 +1634,7 @@ class UvBoundary {
         bool anchor{},interpolate{};
         std::uint64_t identity{};
         bool light{};
+        scene_source::WorldJointLease joint{};
     };
     std::optional<LightBasis> lights_;
     scene_source::Basis restored_lights_{};
@@ -1652,6 +1660,15 @@ class UvBoundary {
         unsigned index{};
         InputWord(std::shared_ptr<const UvWords> source,unsigned index):source(std::move(source)),index(index) {}
         UvWord literal_words() const override {return source->at(index);}
+    };
+    struct JointWord final : scene_source::WorldUvExpression {
+        scene_source::WorldJointLease joint;
+        unsigned index;
+        JointWord(scene_source::WorldJointLease joint,unsigned index):joint(std::move(joint)),index(index) {}
+        UvWord literal_words() const override {
+            const auto &pose=joint->matrices();
+            return uv_word((index<4 ? pose.world[index] : pose.normal[index-4]).data());
+        }
     };
     bool initial_zero_{};
     void replace(Range next) {
@@ -1697,8 +1714,13 @@ class UvBoundary {
     }
 public:
     void reset(bool known_zero) {ranges_.clear();literals_={};authored_literals_.clear();light_columns_={};initial_zero_=known_zero;}
-    void bind_lights(const scene_source::Basis &lights,const scene_source::Matrix &normal) {
-        LightBasis basis{lights,{normal[0],normal[1],normal[2]}};
+    void bind_joint(const scene_source::WorldJointLease &joint) {
+        Range range;range.joint=joint;
+        assign(0,8,std::move(range));
+    }
+    void bind_lights(const scene_source::Basis &lights,const scene_source::Matrix &normal,
+                     const scene_source::WorldJointLease &joint={}) {
+        LightBasis basis{lights,{normal[0],normal[1],normal[2]},joint};
         Range range;range.light=true;
         assign(103,3,range);
         lights_=basis;
@@ -1784,6 +1806,7 @@ private:
             value={};return true;
         }
         const auto index=range->offset+at-range->begin;
+        if(range->joint){value=JointWord(range->joint,index).literal_words();return true;}
         if(range->light){value=LightBasis::UvColumn(*lights_,index).literal_words();return true;}
         if(range->words){value=range->words->at(index);return true;}
         if(!range->output){value=inline_words_[at];return true;}
@@ -1854,6 +1877,8 @@ public:
     std::shared_ptr<scene_source::WorldUvValue> sample(unsigned at,std::uint64_t frame) const {
         at&=uv_slot_mask;
         const auto *range=range_at(at);
+        if(range && range->joint)return std::make_shared<scene_source::WorldUvValue>(
+            std::make_shared<JointWord>(range->joint,range->offset+at-range->begin));
         if(range && range->light) {
             const unsigned column=range->offset+at-range->begin;
             auto &value=light_columns_[column];
@@ -1937,10 +1962,10 @@ inline void bind_blend(unsigned address) {
     binding.blend_known=true;
     binding.uv.words(72,binding.blend_values.data(),16);
 }
-inline void bind_lights(const scene_source::Matrix &normal) {
+inline void bind_lights(const scene_source::Matrix &normal,const scene_source::WorldJointLease &joint={}) {
     const auto program=program_index(binding.program);
     if(program!=3 && program!=4)return;
-    binding.uv.bind_lights(read<scene_source::Basis>(binding.common+256),normal);
+    binding.uv.bind_lights(read<scene_source::Basis>(binding.common+256),normal,joint);
     binding.lights_known=true;
 }
 inline void bind_micro(unsigned state,bool publish=true) {
@@ -2087,7 +2112,7 @@ inline bool same_model_state(const scene_source::WorldModelState &a,
     const auto same=[](const auto &left,const auto &right) {
         return !std::memcmp(&left,&right,sizeof(left));
     };
-    return a.program==b.program && a.uv==b.uv && same(a.camera,b.camera) && same(a.normal,b.normal) &&
+    return a.program==b.program && a.uv==b.uv && a.joint==b.joint && same(a.camera,b.camera) && same(a.normal,b.normal) &&
         same(a.eye,b.eye) && same(a.fog,b.fog) && same(a.clip,b.clip) && same(a.color,b.color) &&
         same(a.coefficients,b.coefficients) && same(a.lights,b.lights) && same(a.light_color,b.light_color) &&
         same(a.blend,b.blend) && a.blend_animation==b.blend_animation;
@@ -2097,6 +2122,7 @@ inline bool same_model_state(const scene_source::WorldModelState &a,
 // program has no UV expression tied to ordered history.
 class InstanceParameters {
     const scene_source::Matrix &normal_;
+    const scene_source::WorldJointLease &joint_;
     const std::array<scene_source::Vector,4> &appearance_;
     const scene_source::Matrix &view_projection_;
     std::array<unsigned,4> section_coefficients_;
@@ -2104,10 +2130,11 @@ class InstanceParameters {
     bool coefficients_changed_{};
     ModelStateLease current_;
 public:
-    InstanceParameters(const scene_source::Matrix &normal,const std::array<unsigned,4> &coefficients,
+    InstanceParameters(const scene_source::Matrix &normal,const scene_source::WorldJointLease &joint,
+                       const std::array<unsigned,4> &coefficients,
                        const std::array<scene_source::Vector,4> &appearance,
                        const scene_source::Matrix &view_projection) noexcept
-        : normal_(normal),appearance_(appearance),view_projection_(view_projection),
+        : normal_(normal),joint_(joint),appearance_(appearance),view_projection_(view_projection),
           section_coefficients_(coefficients) {}
     void bind_coefficients(const std::array<unsigned,4> &coefficients) noexcept {
         section_coefficients_=coefficients;
@@ -2121,7 +2148,7 @@ public:
                 value.coefficients[i]=coefficient_value(section_coefficients_[i]);
         sampled_coefficients_=section_coefficients_;
         coefficients_changed_=false;
-        value.uv=uv;
+        value.uv=uv;value.joint=joint_;
         if(previous && *previous && same_model_state(value,**previous))current_=*previous;
         else {
             current_=std::make_shared<scene_source::WorldModelState>(std::move(value));
@@ -2265,22 +2292,28 @@ inline void draw(Cpu &c,unsigned state) {
     for(;selected!=-1;++index,selected=next_part()) {
         const auto &node=hierarchy->nodes[index];
         const auto record=node.record;
-        const auto &transform=transforms->at(index);
-        binding.uv.words(0,&transform,8);
+        // Imported Clip rows already contain matrices. A hierarchy-owned row
+        // carries an immutable joint until a draw, Bank8 read or save needs it.
+        const auto *stored=transforms->stored_for_shape(index);
+        const scene_source::WorldJointLease joint=stored ? nullptr : transforms->shape_joint(index);
+        static constexpr hip_pose::JointTransform unused{};
+        const auto &transform=stored ? *stored : unused;
+        if(joint)binding.uv.bind_joint(joint);
+        else binding.uv.words(0,&transform,8);
         binding.uv.guest_words(10,state+16,2);
-        bind_lights(transform.normal);
+        bind_lights(transform.normal,joint);
         const auto part=prepare_part(state,unsigned(selected));
         auto coefficients=binding.coefficients;
         const auto &model=transform.world;
         PartUvEvaluation animation(*part,mode,common_attributes);
-        InstanceParameters parameters(transform.normal,coefficients,appearance,view_projection);
+        InstanceParameters parameters(transform.normal,joint,coefficients,appearance,view_projection);
         auto *retained=mode==UvMode::animated ? nullptr : &node.instance(part);
         std::shared_ptr<scene_source::WorldUvValue> uv;
         const bool grouped=part->meshes.size()>1;
         // A changing pose batches directly. The shared rows are useful once
         // repeated source invocations attest a stable transform and camera.
         auto *roster=retained && grouped ? retained->settled_roster(part->meshes.size(),model,
-            transform.normal,view_projection,appearance,shader_program,common_attributes) : nullptr;
+            transform.normal,view_projection,appearance,shader_program,common_attributes,joint) : nullptr;
         at1_geometry::WorldModelBatch group{};
         const auto flush_group=[&] {
             if(!group.size())return;

@@ -2611,7 +2611,8 @@ bool draw_native_ui(const at1::native_ui::CanvasTarget &target, const at1::nativ
     } else {
         // Source-over with zero alpha changes no lane, including CT32 alpha
         // and CT24's physical high byte. Admission already checked opacity.
-        if (std::none_of(canvas.rgba.begin(), canvas.rgba.end(),
+        if (canvas.caption ? canvas.caption->max_alpha*(canvas.tint>>24)/128==0 :
+            std::none_of(canvas.rgba.begin(), canvas.rgba.end(),
                         [](auto pixel) { return pixel >> 24; })) return true;
     }
     const auto x = canvas.x;
@@ -2627,13 +2628,13 @@ bool draw_native_ui(const at1::native_ui::CanvasTarget &target, const at1::nativ
     if (!scene.logical_w) return refuse("native-canvas-target-unavailable");
 
     const auto count=width*canvas.height;
-    const auto &payload=ink_atlas ? ink_stream.words : canvas.ink || canvas.glyph_mode ? glyph_words : canvas.rgba;
+    const auto &payload=ink_atlas ? ink_stream.words : canvas.ink || canvas.glyph_mode ? glyph_words : canvas.pixels();
     const auto pixels=arena_append(payload.data(),payload.size()*4);
     push_params({0, 0, std::uint32_t(x), std::uint32_t(canvas.y),
         width, canvas.height, pixels, target.left, target.right, target.top, target.bottom, target.preserve_alpha,
-        canvas.raster_scale, canvas.ink ? 9u : !canvas.ink_layers.empty() ? 8u : direct_high ? 6u : at1::native_ui::high_glyphs(canvas) ? 4u : canvas.glyph_mode ? 2u : 0u, count, canvas.width, std::uint32_t(canvas.x),
+        canvas.raster_scale, canvas.ink ? 9u : !canvas.ink_layers.empty() ? 8u : direct_high ? 6u : at1::native_ui::high_glyphs(canvas) ? 4u : canvas.glyph_mode ? 2u : unsigned(canvas.tint!=at1::native_ui::neutral_tint), count, canvas.width, std::uint32_t(canvas.x),
         scene.logical_w, scene.logical_h, scene.x, scene.y, scene.width, scene.height, hw::scene_x_projection(scene.x_scale),
-        0,scene.source_x,scene.source_y,std::uint32_t(scene.logical_w!=0),chrome_offset,canvas.glyph_opacity});
+        0,scene.source_x,scene.source_y,std::uint32_t(scene.logical_w!=0),chrome_offset,canvas.glyph_opacity,canvas.tint});
     dispatch_linear(kNativeUi, count * g_scale * g_scale);
     return true;
 }

@@ -74,14 +74,14 @@ const std::uint8_t *source(std::uint32_t address,std::size_t bytes=16) {
     return ram_access_range(address & (kRamSize - 16),bytes);
 }
 
-std::uint8_t *target(std::uint32_t address,unsigned bytes=16) {
+void write_qword(std::uint32_t address,const std::uint8_t *bytes) {
     if (address & 0x80000000u) {
-        return g_spr + (address & (kScratchpadSize - 1));
+        std::memcpy(g_spr + (address & (kScratchpadSize - 1)), bytes, 16);
+    } else if (auto *vu = vu_window(address, true)) [[unlikely]] {
+        std::memcpy(vu, bytes, 16);
+    } else {
+        copy_to_ram(address & (kRamSize - 16), bytes, 16);
     }
-    if (std::uint8_t *vu = vu_window(address, bytes!=0)) [[unlikely]] return vu;
-    auto *data=ram_access_range(address & (kRamSize - 16),bytes ? bytes : 16);
-    if (bytes) scene_registry_revision::written(address & (kRamSize - 16),bytes);
-    return data;
 }
 
 void deliver(int ch, std::uint32_t address, std::uint32_t qwc) {
@@ -150,7 +150,7 @@ void spr_to_ram(Channel &c, std::uint32_t qwc) {
     for (std::uint32_t i = 0; i < qwc; ++i) {
         const std::uint32_t at = wrap ? ring(c.madr + i * 16) : c.madr + i * 16;
         const auto *data=g_spr+((c.sadr + i * 16) & (kScratchpadSize - 1));
-        std::memcpy(target(at),data,16);
+        write_qword(at,data);
     }
     c.sadr = (c.sadr + qwc * 16) & (kScratchpadSize - 1);
 }
@@ -267,7 +267,8 @@ void run_chain(int ch) {
             g_mfifo_waiting = true;
             return;
         }
-        const std::uint8_t *tagp = source(c.tadr);
+        const bool forward_tag = tte && (ch == 0 || ch == 1 || ch == 9);
+        const std::uint8_t *tagp = source(c.tadr,forward_tag ? 16 : 8);
         std::uint64_t tag;
         std::memcpy(&tag, tagp, 8);
         c.chcr = (c.chcr & 0xFFFFu) | (static_cast<std::uint32_t>(tag >> 16) << 16);
@@ -398,7 +399,7 @@ std::span<const std::uint8_t> ipu_pull(std::size_t max_qwords) {
             return {};
         }
         std::uint64_t tag;
-        std::memcpy(&tag, source(c.tadr), 8);
+        std::memcpy(&tag, source(c.tadr,sizeof tag), sizeof tag);
         c.chcr = (c.chcr & 0xFFFFu) | (static_cast<std::uint32_t>(tag >> 16) << 16);
         const std::uint32_t qwc = static_cast<std::uint32_t>(tag) & 0xFFFFu;
         const std::uint32_t id = static_cast<std::uint32_t>(tag >> 28) & 7u;
@@ -439,7 +440,7 @@ std::span<const std::uint8_t> ipu_pull(std::size_t max_qwords) {
 bool ipu_push(const std::uint8_t *qword) {
     Channel &c = g_ch[3];
     if (!(c.chcr & 0x100u) || !c.qwc) return false;
-    std::memcpy(target(c.madr), qword, 16);
+    write_qword(c.madr,qword);
     c.madr += 16;
     if (!--c.qwc) finish(3);
     return true;

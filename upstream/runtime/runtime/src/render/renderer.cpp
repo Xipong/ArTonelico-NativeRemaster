@@ -2157,6 +2157,7 @@ void draw_world(const scene_source::WorldDraw &draw,bool raster,const scene_sour
         return;
     }
     auto resolved=draw;
+    if(camera)resolved.resolve_joint_model();
     if(visual)resolved.placement_visual=std::move(visual);
     resolved.image_source=binding.image;resolved.palette_source=binding.palette;resolved.mip_sources=binding.mips;
     gpu::draw_world_geometry(g_state,std::move(resolved),camera,frame,nullptr,nullptr,binding.surface);

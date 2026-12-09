@@ -133,6 +133,7 @@ public:
             draw.source.version=scene_source::qmap_version;draw.source.kind=scene_source::qmap_quad;
             draw.source.camera=camera;draw.prim=mesh.primitive|attributes;
             draw.program=span->program;
+            draw.resolve_joint_model();
         } else draw.material_only=true;
         return draw;
     }

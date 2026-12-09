@@ -306,6 +306,7 @@ bool collect_model_roster(Cpu&,unsigned,const std::shared_ptr<const at1_geometry
     ++resident_publications;
     for(const auto &row:lease->draws()) {
         auto draw=*row;
+        draw.resolve_joint_model();
         draw.source.camera=camera;
         draw.frame=frame;
         check(scene_source::valid(draw),"invalid retained model draw reached the renderer");
@@ -466,6 +467,51 @@ void retained_model_hierarchy() {
     draw_shape();
     check(resident_draws.size()==2 && resident_draws[0].program!=rebuilt,
           "Clip allocation reuse retained expired instance parameters");
+}
+void deferred_shape_joint() {
+    (void)model_source(3,{1,3},true);
+    st32(program_table,hip_scene::programs[3]);hip_scene::bind_micro(micro_state);
+    translate_model(17);
+    const auto clip=hip_pose::clip_transforms(ld32(shape_state+12));
+    const auto joint=clip->shape_joint(0);
+    static std::vector<at1_geometry::WorldModelBatch> batches;
+    at1_geometry::world_batch_submit.store(+[](Cpu&,unsigned,at1_geometry::WorldModelBatch &&batch) {
+        batches.push_back(std::move(batch));return true;
+    });
+    resident_rosters.clear();
+    at1_geometry::world_retained_submit.store(+[](Cpu&,unsigned,const std::shared_ptr<const at1_geometry::WorldBatchLease> &lease,
+                                                const scene_source::Camera &,std::uint64_t) {
+        resident_rosters.push_back(lease);return true;
+    });
+    Cpu c{};c.budget=10000000;
+    hip_scene::draw(c,shape_state);
+    hip_scene::draw(c,shape_state);
+    const auto bank=hip_scene::binding.uv.sample(3,0);
+    const auto light=hip_scene::binding.uv.sample(103,0);
+    check(batches.size()==1 && resident_rosters.size()==1 && !joint->ready() && clip->source_cache.joints.empty(),
+          "Shape evaluated its hierarchy while graphics held both dynamic and settled draws");
+    translate_model(41);
+    const auto next=clip->shape_joint(0);
+    hip_scene::draw(c,shape_state);
+    check(next!=joint && !joint->ready() && !next->ready() && batches.size()==2,
+          "later Shape forced a held pose or borrowed the earlier draw's transform");
+    check(scene_source::world_uv_words(bank)==hip_scene::UvWord{bits(17),0} && joint->ready() && !next->ready(),
+          "Bank8 word did not retain the exact pose of its original Shape");
+    const auto row=batches.front()[1];
+    const auto &retained=*resident_rosters.front()->draws()[1];
+    check(row.model[3][0]==17 && retained.program==row.program && retained.program->model_matrix(retained.model)==row.model &&
+          row.program->normal_matrix()==joint->matrices().normal && scene_source::world_uv_words(light).has_value() &&
+          batches.back()[1].model[3][0]==41 && clip->source_cache.joints.empty(),
+          "exact dynamic, retained or UV pose changed after a source update");
+    translate_model(69);
+    check(clip->at(0).world[3][0]==69,"gameplay queried the wrong pose");
+    hip_scene::draw(c,shape_state);
+    const auto already_solved=batches.back()[1];
+    check(!already_solved.program->joint && already_solved.model[3][0]==69,
+          "Shape requested a second composition of a current gameplay matrix");
+    batches.clear();resident_rosters.clear();
+    at1_geometry::world_batch_submit.store(collect_model_group);
+    at1_geometry::world_retained_submit.store(collect_model_roster);
 }
 void retained_model_roster() {
     // The first short triangle list authors only material. Its successor
@@ -650,6 +696,7 @@ void resident_models() {
     conditional_uv_history();
     retained_model_hierarchy();
     retained_model_roster();
+    deferred_shape_joint();
     check_culled_shape_registration();
     at1_geometry::world_submit.store(nullptr);at1_geometry::world_material.store(nullptr);
     at1_geometry::world_batch_submit.store(nullptr);

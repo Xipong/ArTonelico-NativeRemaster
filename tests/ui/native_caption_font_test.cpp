@@ -58,6 +58,11 @@ const CaptionImage &caption_image(const screen_source::Draw &draw,unsigned width
 }
 bool sink(at1::native_ui::Canvas canvas) {
     check(at1::native_ui::valid(canvas),"dense canvas bounds");
+    if(canvas.caption) {
+        for(auto pixel:canvas.caption->pixels)canvas.rgba.push_back(at1::native_ui::tint_pixel(pixel,canvas.tint));
+        canvas.caption.reset();
+        canvas.tint=at1::native_ui::neutral_tint;
+    }
     const unsigned width=ordinary ? 92 : 154, height=ordinary ? 24 : 32;
     check(canvas.raster_scale==4 && canvas.rgba.size()==width*height*16,"not real dense glyph output");
     check(canvas.x==(ordinary ? 130 : 53) && canvas.y==19 &&
@@ -246,8 +251,8 @@ void status_captions(bool enabled) {
         const auto &canvas=*caption.canvas;
         check(canvas.width==width && canvas.height==height && canvas.raster_scale==4 &&
               canvas.x==int(x) && canvas.y==int(y),"status caption changed authored geometry");
-        check(std::find(canvas.rgba.begin(),canvas.rgba.end(),0x80ffffffu)!=canvas.rgba.end() &&
-              std::find(canvas.rgba.begin(),canvas.rgba.end(),0x80323232u)!=canvas.rgba.end(),"status ink or outline missing");
+        check(std::find(canvas.pixels().begin(),canvas.pixels().end(),0x80ffffffu)!=canvas.pixels().end() &&
+              std::find(canvas.pixels().begin(),canvas.pixels().end(),0x80323232u)!=canvas.pixels().end(),"status ink or outline missing");
         std::memcpy(g_ram+copied_widget,g_ram+widget,48);
         st64(sp+40,copied_widget);
         auto copy=draw;

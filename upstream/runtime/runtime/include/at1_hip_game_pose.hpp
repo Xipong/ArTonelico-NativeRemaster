@@ -581,9 +581,7 @@ inline void joint_state(state::Stream &stream) {
     }
 }
 
-struct JointTransform {
-    Matrix world{}, normal{};
-};
+using JointTransform=scene_source::JointMatrices;
 static_assert(sizeof(JointTransform)==2*sizeof(Matrix));
 
 struct SkeletonPublication {
@@ -722,6 +720,7 @@ public:
         if(retired) {fallback_=std::move(retired);fallback_revision_=revision_;}
     }
     std::size_t size() const {return fallback_->size();}
+    const JointTransform *stored(unsigned joint) const {return owns(joint) ? nullptr : &fallback_->at(joint);}
     std::uint64_t joint_revision(unsigned joint) const {
         if(!owns(joint))return fallback_revision_;
         return branch_revision(joint);
@@ -734,9 +733,42 @@ public:
     }
 };
 
+class ShapeJoint final : public scene_source::WorldJointPose {
+    std::shared_ptr<const ExactClipPose> pose_;
+    unsigned joint_;
+    scene_source::DeferredResult<JointTransform> matrices_;
+public:
+    ShapeJoint(std::shared_ptr<const ExactClipPose> pose,unsigned joint):pose_(std::move(pose)),joint_(joint) {}
+    std::uint64_t revision() const {return pose_->joint_revision(joint_);}
+    bool ready() const {return matrices_.ready()!=nullptr;}
+    const JointTransform &matrices() const override {
+        return matrices_.get([&] {
+            // Ancestor rows are shared by successive requests on this reader.
+            // Gameplay and parallel graphics readers have independent caches.
+            static thread_local JointPathCache paths;
+            return pose_->at(joint_,paths);
+        });
+    }
+};
 struct ClipTransforms {
     mutable std::shared_ptr<const ExactClipPose> exact;
     mutable JointPathCache source_cache;
+    mutable std::vector<std::weak_ptr<const ShapeJoint>> shape_joints;
+    const JointTransform *stored_for_shape(unsigned joint) const {
+        if(const auto *row=exact->stored(joint))return row;
+        // A game-visible Clip test or attachment can already have solved
+        // this branch. Publishing those words avoids composing it again.
+        if(joint<source_cache.joints.size() && source_cache.joints[joint].revision==exact->joint_revision(joint))
+            return &source_cache.joints[joint].pose;
+        return nullptr;
+    }
+    std::shared_ptr<const ShapeJoint> shape_joint(unsigned joint) const {
+        if(shape_joints.size()<=joint)shape_joints.resize(joint+1);
+        if(auto prior=shape_joints[joint].lock();prior && prior->revision()==exact->joint_revision(joint))return prior;
+        auto value=std::make_shared<const ShapeJoint>(exact,joint);
+        shape_joints[joint]=value;
+        return value;
+    }
     const JointTransform &at(unsigned joint) const {return exact->at(joint,source_cache);}
     std::vector<JointTransform> materialize() const {
         std::vector<JointTransform> rows;
@@ -760,7 +792,7 @@ struct ClipTransforms {
         rows.reserve(count);
         for(unsigned i=0;i<count;++i)rows.push_back(read<JointTransform>(block+block_header+clip_stride*i+16));
         exact=std::make_shared<const ExactClipPose>(std::move(rows));
-        source_cache={};
+        source_cache={};shape_joints.clear();
         layout.sample();
         published=false;animation.reset();animation_updates.reset();animation_time={};
         revision=at1_geometry::world_resources.next_revision();

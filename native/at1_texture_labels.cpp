@@ -47,7 +47,7 @@ struct Label {
     std::u32string text;
 };
 // Accessed only on the EE execution thread. Immutable after first opt-in load;
-// native_ui publishes/copies each complete owned canvas synchronously.
+// queued draws keep a lease on their catalog pixels across resets and fades.
 using DenseGlyph = at1::caption_outline::Glyph;
 struct Face { unsigned em{}; std::vector<DenseGlyph> glyphs; };
 struct State { bool attempted{}, ready{}, shared_titles{}; std::vector<Face> faces; std::array<std::uint8_t, 32> profile{}; std::vector<Label> labels; } state;
@@ -593,6 +593,10 @@ void prepare_battle_captions() {
     }
     if(os::env("PS2_AT1_NATIVE_BATTLE_COMMANDS")=="1")
         battle.commands_ready=prepare_command_family(battle_words,battle.commands);
+    for(auto &row:battle.commands)row.prepared.retain_caption();
+    for(auto &row:battle.names)row.prepared.retain_caption();
+    battle.headings.prepared.retain_caption();
+    for(auto &row:battle.stats)row.prepared.retain_caption();
     publish_battle_materials();
 }
 bool battle_command_source(std::uint32_t widget,std::uint32_t sp,std::uint32_t seam) {
@@ -1294,7 +1298,7 @@ bool load_catalog(const std::filesystem::path &path, const Binding &b, std::stri
                 source.paint == CaptionStyle::save_empty || source.paint == CaptionStyle::system_option) {
                 label.source_image=at1_caption_image::prepare(label.prepared);
                 label.prepared={};
-            }
+            } else label.prepared.retain_caption();
             label.text.clear();
         }
         charge_outline=render_charge_outline(font);
@@ -1474,7 +1478,7 @@ static bool draw_prepared(Cpu &c, const Binding &b, std::uint32_t seam, std::uin
     // Only the integer Canvas needs whole-pixel placement. A resident sprite
     // keeps the authenticated 12.4 source position and the original scissor.
     if (fx % 16 || fy % 16 || fx < 1728 * 16 || fy < 1824 * 16 || fx > 3775 * 16 || fy > 3871 * 16) return false;
-    if (row->prepared.rgba.empty()) {
+    if (!row->prepared.caption) {
         geometry(at1::caption_geometry::Result::layout_refused);
         ++stats.layout_refused;
         return false;
@@ -1484,13 +1488,7 @@ static bool draw_prepared(Cpu &c, const Binding &b, std::uint32_t seam, std::uin
     canvas.x = int(fx / 16 - 1728);
     canvas.y = int(fy / 16 - 1824);
     geometry(at1::caption_geometry::Result::prepared);
-    for (auto &pixel : canvas.rgba) {
-        const auto a = (pixel >> 24) * (rgba >> 24) / 128;
-        std::uint32_t tinted = a << 24;
-        for (unsigned s = 0; s < 24; s += 8)
-            tinted |= std::min(255u, (pixel >> s & 255) * (rgba >> s & 255) / 128) << s;
-        pixel = tinted;
-    }
+    canvas.tint=rgba;
     const auto &a=draw.vertices[0],&z=draw.vertices[1];
     canvas.source_paint=ui::SourcePaint{int(a.x)-1728*16,int(a.y)-1824*16,
         int(z.x)-1728*16,int(z.y)-1824*16,a.z,a.rgba>>24,true};

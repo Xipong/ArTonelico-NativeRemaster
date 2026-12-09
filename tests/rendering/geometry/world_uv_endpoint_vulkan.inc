@@ -12,6 +12,12 @@ void world_uv_endpoint_parity(At1VkDevice device) {
         {.125f,-.25f,1.5f,0},{3.25f,-6.5f,5.f,1}}};
     const Matrix normal{{{.75f,.125f,.0625f,0},{-.125f,.875f,.1875f,0},
         {.25f,-.125f,1.f,0},{0,0,0,1}}};
+    struct HeldJoint final : WorldJointPose {
+        JointMatrices pose;
+        HeldJoint(const Matrix &model,const Matrix &normal):pose{model,normal} {}
+        const JointMatrices &matrices() const override {return pose;}
+    };
+    const auto joint=std::make_shared<const HeldJoint>(model,normal);
     auto mesh=std::make_shared<WorldGeometry>();mesh->revision=1;mesh->count=2;mesh->topology=WorldTopology::points;
     for(unsigned i=0;i<mesh->count;++i) {
         auto &v=mesh->vertices[i];
@@ -158,8 +164,13 @@ void world_uv_endpoint_parity(At1VkDevice device) {
         auto p=std::make_shared<WorldModelState>(settings);p->program=program;
         WorldUvExpression expression;expression.kind=kind;expression.vertex=vertex;
         expression.geometry=mesh;expression.program=p;expression.model=model;expression.lifetime=1;expression.resource=0x70000001;
+        // The second vertex of every program is authored by a hierarchy.
+        // Its literal slots are deliberately empty. The shader receives the
+        // same exact pose as the first vertex and the CPU endpoint follows it.
+        if(vertex==1){p->joint=joint;p->normal={};expression.model={};}
         WorldDraw object;object.program=p;
         auto uniforms=world_model_uniform(object);
+        if(uniforms.normal!=normal)throw std::runtime_error("UV shader received the wrong joint normals");
         if(dependency) {uniforms.info[3]=0x80000000u;uniforms.eye[3]=0.f;}
         const auto parameters=buffer(At1VkBufferUsage_Uniform,sizeof(uniforms),&uniforms);
         const auto input=dependency ? dependency->shader : empty;

@@ -381,6 +381,14 @@ public:
 // come from source matrices, light owners and material coefficients; no VU
 // memory, instructions or command buffers cross the scene boundary.
 struct WorldUvValue;
+struct JointMatrices {Matrix world{},normal{};};
+// One exact node of an immutable skeleton publication. Shape, Bank8 and
+// lighting share it even if the next game update changes the hierarchy.
+struct WorldJointPose {
+    virtual ~WorldJointPose()=default;
+    virtual const JointMatrices &matrices() const=0;
+};
+using WorldJointLease=std::shared_ptr<const WorldJointPose>;
 struct WorldModelState {
     std::uint32_t program{};
     Matrix camera{}; // exact authored P*V for source endpoint grouping
@@ -392,6 +400,9 @@ struct WorldModelState {
     std::array<Matrix,4> blend{};
     std::array<WorldAnimationBinding,4> blend_animation{};
     std::shared_ptr<WorldUvValue> uv;
+    WorldJointLease joint;
+    const Matrix &normal_matrix() const {return joint ? joint->matrices().normal : normal;}
+    const Matrix &model_matrix(const Matrix &model) const {return joint ? joint->matrices().world : model;}
     bool operator==(const WorldModelState &) const = default;
 };
 // UV animation may consume a value produced by an earlier native model.
@@ -420,6 +431,7 @@ struct WorldUvExpression {
     std::shared_ptr<const WorldAnimation> animation;
     unsigned animation_joint{};
     std::shared_ptr<const WorldUvAnimation> literal_animation;
+    const Matrix &model_matrix() const {return program ? program->model_matrix(model) : model;}
 };
 struct WorldUvLease {
     virtual ~WorldUvLease()=default;
@@ -524,6 +536,11 @@ struct WorldDraw {
     // raster draw. Existing resource instances retain this typed channel.
     std::shared_ptr<const VisualWorldChannel> visual_updates{};
     std::shared_ptr<const VisualWorldChannel> placement_updates{};
+    void resolve_joint_model() {
+        if(!program || !program->joint)return;
+        model=program->joint->matrices().world;
+        if(!finite(model))throw std::runtime_error("Nonfinite HiP model transform");
+    }
 };
 inline void apply_actor_pose(WorldDraw &draw,const WorldActorPose &pose) noexcept {
     draw.source.anchor=pose.anchor;

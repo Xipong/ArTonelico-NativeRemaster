@@ -29,7 +29,7 @@ std::uint64_t scheduled_at(int) { return UINT64_MAX; }
 void schedule(int,std::uint64_t,std::function<void()>) { unexpected(); }
 namespace ipu {
 void reset() {}
-void dma_started(int channel) { if (channel != 4) unexpected(); }
+void dma_started(int channel) { if (channel != 3 && channel != 4) unexpected(); }
 unsigned read32(unsigned) { unexpected(); }
 void write32(unsigned,unsigned) { unexpected(); }
 void write_fifo(const std::uint8_t *) { unexpected(); }
@@ -237,9 +237,67 @@ void owned_source_writes() {
     assert(!std::memcmp(g_spr+0x100,g_ram+target,32));
     assert(hw::read32(0x1000e010)&(1u<<9));
 }
+
+struct DmaPixels final : DeviceRamBytes {
+    bool ready = false;
+    bool readable() const override { return ready; }
+    void copy(std::size_t extent, std::size_t offset, std::span<std::uint8_t> bytes) const override {
+        if (!ready) throw std::logic_error("DMA requested unobserved capture pixels");
+        assert(offset <= extent && bytes.size() <= extent - offset);
+        for (auto &value : bytes) value = std::uint8_t(0x80 + offset++);
+    }
+};
+
+void dma_capture_visibility() {
+    hw::reset();
+    constexpr unsigned from_spr=0x1000d000, to_spr=0x1000d400;
+    constexpr unsigned from_ipu=0x1000b000, to_ipu=0x1000b400;
+    constexpr unsigned dst=0x4800, tag=0x5000;
+    auto pixels=std::make_shared<DmaPixels>();
+    publish_device_ram(dst,64,pixels);
+    std::fill_n(g_spr,16,0x33);
+    dmac::write(from_spr+0x10,dst+16);
+    dmac::write(from_spr+0x20,1);
+    dmac::write(from_spr,0x100);
+    // IPU output through a mirrored address takes the per-qword path.
+    std::array<std::uint8_t,16> decoded;
+    decoded.fill(0x55);
+    dmac::write(from_ipu+0x10,kRamSize+dst+32);
+    dmac::write(from_ipu+0x20,1);
+    dmac::write(from_ipu,0x100);
+    assert(dmac::ipu_push_many(decoded.data(),1)==1);
+    assert(hw::read32(0x1000e010)&(1u<<3));
+    assert(hw::read32(0x1000e010)&(1u<<8));
+    for(unsigned i=16;i<48;++i)assert(ram_access_range(dst+i,1)[0]==(i<32?0x33:0x55));
+
+    // Neither the ordinary chain nor the IPU input chain consumes the tag's
+    // high half. Enabling toSPR tag forwarding does consume those bytes.
+    st64(tag,0x70000000ull);
+    publish_device_ram(tag+8,8,pixels);
+    dmac::write(to_spr+0x30,tag);
+    dmac::write(to_spr,0x105);
+    assert(dmac::read(to_spr+0x80)==0 && !(dmac::read(to_spr)&0x100));
+    dmac::write(to_ipu+0x30,tag);
+    dmac::write(to_ipu,0x105);
+    assert(dmac::ipu_pull(1).empty() && !(dmac::read(to_ipu)&0x100));
+    auto still_pending=snapshot_deferred_ram_region(tag+8,8);
+    assert(still_pending && !still_pending->ready());
+
+    pixels->ready=true;
+    dmac::write(to_spr+0x30,tag);
+    dmac::write(to_spr,0x145);
+    assert(g_spr[3]==0x70 && dmac::read(to_spr+0x80)==16);
+    for(unsigned i=0;i<8;++i)assert(g_spr[8+i]==0x80+i);
+    for(unsigned i=0;i<64;++i) {
+        const auto expected=i<16 || i>=48 ? 0x80+i : i<32 ? 0x33 : 0x55;
+        assert(ram_access_range(dst+i,1)[0]==expected);
+    }
+    assert(!deferred_ram::pending.load());
+}
+
 }
 
 int main() {
-    graphics_ports();ipu_dma_input();video_interrupts();ee_control();owned_source_writes();
+    graphics_ports();ipu_dma_input();video_interrupts();ee_control();owned_source_writes();dma_capture_visibility();
     std::puts("graphics boundary: raw rejection, EE controls/IRQ/checkpoint and owned source writes PASS");
 }

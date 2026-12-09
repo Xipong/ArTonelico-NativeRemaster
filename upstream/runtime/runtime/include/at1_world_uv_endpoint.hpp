@@ -66,7 +66,7 @@ inline Basis light_basis(const Matrix &normal,const Basis &lights) {
 }
 inline Matrix skin_normal(const WorldGeometry &geometry,unsigned index,const WorldModelState &p) {
     const auto &v=geometry.vertex(index);
-    auto normal=p.normal;
+    auto normal=p.normal_matrix();
     // The packed mesh advertises a prefix if any of its vertices carries one.
     const auto prefixes=geometry.normal_rows();
     const auto prefixed=std::ranges::any_of(prefixes,[](const auto &row){return !row.identity();});
@@ -83,11 +83,12 @@ inline Matrix skin_normal(const WorldGeometry &geometry,unsigned index,const Wor
     return normal;
 }
 inline Vector gloss(const WorldVertex &v,const Matrix &model,const WorldModelState &p,const Vector &eye) {
-    const auto basis=light_basis(p.normal,p.lights);
+    const auto &normal=p.normal_matrix();
+    const auto basis=light_basis(normal,p.lights);
     const auto raw=transform<3>(basis,v.normal);
     Vector diffuse{},toward{},square{},specular{};
     Basis normals{};
-    for(unsigned col=0;col<3;++col)for(unsigned row=0;row<3;++row)normals[col][row]=p.normal[row][col];
+    for(unsigned col=0;col<3;++col)for(unsigned row=0;row<3;++row)normals[col][row]=normal[row][col];
     const auto local_eye=transform<3>(normals,eye),origin=transform<3>(normals,model[3]);
     for(unsigned i=0;i<3;++i) {
         diffuse[i]=std::max(raw[i],0.f);
@@ -126,7 +127,7 @@ inline Words color(const WorldGeometry &geometry,unsigned index,const Matrix &mo
     auto rgb=v.extra;
     switch(p.program) {
     case 0: case 1: case 5: case 11: {
-        const auto normal=p.program==5 ? skin_normal(geometry,index,p) : p.normal;
+        const auto normal=p.program==5 ? skin_normal(geometry,index,p) : p.normal_matrix();
         auto light=transform<3>(light_basis(normal,p.lights),v.normal);
         for(unsigned i=0;i<3;++i)light[i]=std::max(light[i],0.f);
         const auto lit=transform<3>(p.light_color,light);
@@ -154,8 +155,8 @@ inline std::array<std::uint32_t,2> world_uv_endpoint(const WorldUvExpression &ex
     const auto &p=*expression.program;
     auto eye=p.eye;
     if(dependency)for(unsigned i=0;i<2;++i)eye[i]=number((*dependency)[i]);
-    if(expression.kind==Kind::color)return color(*expression.geometry,expression.vertex,expression.model,p,eye);
-    const auto projected=clip(v,p,expression.model);
+    if(expression.kind==Kind::color)return color(*expression.geometry,expression.vertex,expression.model_matrix(),p,eye);
+    const auto projected=clip(v,p,expression.model_matrix());
     const auto inv=reciprocal(projected[3]);
     Words words{};
     for(unsigned i=0;i<2;++i) {
