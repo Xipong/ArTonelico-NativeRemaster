@@ -88,13 +88,19 @@ void register_generated_vu0();
 
 namespace {
 
-// --language: a two-letter code or the console's own number (1 to 7); 0 for anything else
-unsigned language_number(const std::string &text) {
-    static const char *const kCodes[] = {"ja", "en", "fr", "es", "de", "it", "nl", "pt"};
-    for (unsigned n = 1; n < 8; ++n)
-        if (text == kCodes[n]) return n;
-    const unsigned n = static_cast<unsigned>(std::strtoul(text.c_str(), nullptr, 10));
-    return n >= 1 && n <= 7 ? n : 0;
+template <class Number>
+bool read_decimal(std::string_view text, Number &value) {
+    const auto end = text.data() + text.size();
+    const auto [next, error] = std::from_chars(text.data(), end, value);
+    return error == std::errc{} && next == end;
+}
+
+unsigned language_number(std::string_view text) {
+    static constexpr std::string_view codes[] = {"", "en", "fr", "es", "de", "it", "nl", "pt"};
+    for (unsigned n = 1; n < std::size(codes); ++n)
+        if (text == codes[n]) return n;
+    unsigned n = 0;
+    return read_decimal(text, n) && n >= 1 && n < std::size(codes) ? n : 0;
 }
 
 int usage() {
@@ -180,36 +186,35 @@ public:
         std::filesystem::path file = folder / (std::string("ps2run_") + stamp + ".log");
         for (int n = 2; std::filesystem::exists(file, error) && n < 100; ++n) file = folder / (std::string("ps2run_") + stamp + "_" + std::to_string(n) + ".log");
         path_ = ps2::os::utf8(file);
-        // "ab": every write goes to the end of the file, so a line written beside the copy thread (write_direct) is never written over
-        file_ = ps2::os::open(path_, "ab");
         int fds[2];
 #ifdef _WIN32
-        // The descriptor the stderr stream really writes to. It is 2 when the parent passed a stderr, but not when the program
-        // started with no standard handles: connect_output() then reopened the stream onto NUL, and the C runtime gave it a new
-        // descriptor (4, 5, ...) while 2 stayed unusable. Pointing only 2 at the pipe left fprintf(stderr) writing to NUL, so
-        // the log file stayed empty for every shortcut, app and double-click start.
+        // connect_output() can reopen stderr on a descriptor other than 2.
         err_fd_ = _fileno(stderr);
-        if (err_fd_ < 0) {
-            std::freopen("NUL", "wb", stderr);
-            err_fd_ = _fileno(stderr);
-        }
-        if (err_fd_ < 0) err_fd_ = 2;
-        if (_pipe(fds, 1 << 20, _O_BINARY) != 0) return false;
-        saved_ = _dup(err_fd_);
-        if (saved_ < 0) saved_ = _open("NUL", _O_WRONLY | _O_BINARY);
-        if (_dup2(fds[1], err_fd_) != 0) return false;
-        _setmode(err_fd_, _O_BINARY);
-        SetStdHandle(STD_ERROR_HANDLE, reinterpret_cast<HANDLE>(_get_osfhandle(err_fd_)));  // code that writes to the handle (the Vulkan backend) too
+        saved_ = err_fd_ < 0 ? -1 : _dup(err_fd_);
+        const bool pipe_ready = saved_ >= 0 && _pipe(fds, 1 << 20, _O_BINARY | _O_NOINHERIT) == 0;
 #else
-        if (pipe(fds) != 0) return false;
-        saved_ = dup(2);
-        if (saved_ < 0) saved_ = open("/dev/null", O_WRONLY);
-        if (dup2(fds[1], 2) < 0) return false;
+        err_fd_ = fileno(stderr);
+        saved_ = err_fd_ < 0 ? -1 : dup(err_fd_);
+        const bool pipe_ready = saved_ >= 0 && pipe(fds) == 0;
 #endif
+        if (!pipe_ready) {
+            if (saved_ >= 0) close_fd(saved_);
+            return false;
+        }
+        if (!redirect_stderr(fds[1])) {
+            for (const int fd : {fds[0], fds[1], saved_}) close_fd(fd);
+            return false;
+        }
         read_fd_ = fds[0];
         write_fd_ = fds[1];
         active_ = true;
-        thread_ = std::thread([this] { pump(); });
+        file_ = ps2::os::open(path_, "ab");
+        try {
+            thread_ = std::thread([this] { pump(); });
+        } catch (const std::system_error &) {
+            stop();
+            return false;
+        }
         if (!file_) std::fprintf(stderr, "[log] cannot write to %s\n", ps2::os::utf8(folder).c_str());
         else std::fprintf(stderr, "[log] this log is also written to %s\n", path_.c_str());
         return true;
@@ -241,7 +246,7 @@ public:
     bool flush(int wait_ms) {
         if (!active_) return true;
         const std::uint64_t want = ++sent_;
-        put(write_fd_, kMarker, sizeof kMarker - 1);
+        put(write_fd_, kMarker.data(), kMarker.size());
         for (int waited = 0; seen_.load() < want && waited < wait_ms; ++waited) std::this_thread::sleep_for(std::chrono::milliseconds(1));
         return seen_.load() >= want;
     }
@@ -249,25 +254,13 @@ public:
     // stderr goes straight to where it went before; the file is closed. Safe to call twice.
     void stop() {
         if (!active_) return;
-        flush(500);
+        if (thread_.joinable()) flush(500);
         active_ = false;
-#ifdef _WIN32
-        _dup2(saved_, err_fd_);
-        _setmode(err_fd_, _O_BINARY);
-        SetStdHandle(STD_ERROR_HANDLE, reinterpret_cast<HANDLE>(_get_osfhandle(err_fd_)));
-        _close(write_fd_);
-#else
-        dup2(saved_, 2);
-        close(write_fd_);
-#endif
+        if (!redirect_stderr(saved_)) close_fd(err_fd_);
+        close_fd(write_fd_);
         if (thread_.joinable()) thread_.join();
-#ifdef _WIN32
-        _close(read_fd_);
-        _close(saved_);
-#else
-        close(read_fd_);
-        close(saved_);
-#endif
+        close_fd(read_fd_);
+        close_fd(saved_);
         if (file_) std::fclose(file_);
         file_ = nullptr;
     }
@@ -287,10 +280,30 @@ public:
     }
 
 private:
-    // a line of its own that the reader takes out of the stream: it tells flush() that everything before it was handled
-    static constexpr char kMarker[] = "\x1e<ps2run-log-flush>\x1e\n";
+    // The marker acknowledges all preceding bytes and stays out of log output.
+    static constexpr std::string_view kMarker = "\x1e<ps2run-log-flush>\x1e\n";
     static constexpr std::size_t kRingLines = 600, kHeadLines = 100;
     static constexpr std::size_t kFileLimit = 64u << 20;
+
+    static void close_fd(int fd) {
+#ifdef _WIN32
+        _close(fd);
+#else
+        close(fd);
+#endif
+    }
+
+    bool redirect_stderr(int fd) const {
+#ifdef _WIN32
+        if (_dup2(fd, err_fd_) != 0) return false;
+        _setmode(err_fd_, _O_BINARY);
+        SetStdHandle(STD_ERROR_HANDLE, reinterpret_cast<HANDLE>(_get_osfhandle(err_fd_)));
+#else
+        while (dup2(fd, err_fd_) < 0)
+            if (errno != EINTR) return false;
+#endif
+        return true;
+    }
 
     static void put(int fd, const char *data, std::size_t size) {
         while (size) {
@@ -298,6 +311,7 @@ private:
             const int n = _write(fd, data, static_cast<unsigned>(std::min<std::size_t>(size, 1u << 20)));
 #else
             const ssize_t n = write(fd, data, size);
+            if (n < 0 && errno == EINTR) continue;
 #endif
             if (n <= 0) return;
             data += n;
@@ -308,22 +322,30 @@ private:
     void pump() {
         ps2::crash::enter_thread(ps2::crash::Thread::Log);
         char buffer[8192];
+        std::size_t pending = 0;
         for (;;) {
 #ifdef _WIN32
-            const int n = _read(read_fd_, buffer, sizeof buffer);
+            const int n = _read(read_fd_, buffer + pending, sizeof buffer - pending);
 #else
-            const ssize_t n = read(read_fd_, buffer, sizeof buffer);
+            const ssize_t n = read(read_fd_, buffer + pending, sizeof buffer - pending);
+            if (n < 0 && errno == EINTR) continue;
 #endif
-            if (n <= 0) return;
-            std::string_view chunk(buffer, static_cast<std::size_t>(n));
-            for (;;) {
-                const std::size_t at = chunk.find(kMarker);
-                const std::string_view part = at == std::string_view::npos ? chunk : chunk.substr(0, at);
-                if (!part.empty()) record(part);
-                if (at == std::string_view::npos) break;
-                chunk.remove_prefix(at + sizeof kMarker - 1);
+            if (n <= 0) {
+                if (pending) record({buffer, pending});
+                return;
+            }
+            std::string_view chunk(buffer, pending + static_cast<std::size_t>(n));
+            for (auto at = chunk.find(kMarker); at != std::string_view::npos; at = chunk.find(kMarker)) {
+                if (at) record(chunk.substr(0, at));
+                chunk.remove_prefix(at + kMarker.size());
                 ++seen_;
             }
+            // Pipe reads can split a marker. Retain only a matching suffix.
+            pending = std::min(chunk.size(), kMarker.size() - 1);
+            while (pending && !kMarker.starts_with(chunk.substr(chunk.size() - pending))) --pending;
+            const auto used = chunk.size() - pending;
+            if (used) record(chunk.substr(0, used));
+            if (pending) std::memmove(buffer, chunk.data() + used, pending);
         }
     }
 
@@ -607,7 +629,9 @@ static int run_game(int argc, char **argv) {
     for (int i = 2; i < argc; ++i) {
         const std::string a = argv[i];
         if (a == "--arg" && i + 1 < argc) args.push_back(argv[++i]);
-        else if (a == "--frames" && i + 1 < argc) ps2::g_options.max_frames = std::strtoull(argv[++i], nullptr, 10);
+        else if (a == "--frames" && i + 1 < argc) {
+            if (!read_decimal(argv[++i], ps2::g_options.max_frames)) return usage();
+        }
         else if (a == "--ntsc" || a == "--pal") {
             ps2::g_options.pal = a == "--pal";
             ps2::g_options.rate_forced = true;
@@ -627,7 +651,11 @@ static int run_game(int argc, char **argv) {
         else if (a == "--trace-iop") ps2::g_options.trace_iop_modules = true;
         else if (a == "--trace-iop-hle") ps2::g_options.trace_iop_hle = true;
         else if (a == "--frames-dir" && i + 1 < argc) ps2::g_options.frames_dir = argv[++i];
-        else if (a == "--frame-at" && i + 1 < argc) ps2::g_options.frame_capture_frames.push_back(std::strtoull(argv[++i], nullptr, 10));
+        else if (a == "--frame-at" && i + 1 < argc) {
+            std::uint64_t frame = 0;
+            if (!read_decimal(argv[++i], frame)) return usage();
+            ps2::g_options.frame_capture_frames.push_back(frame);
+        }
         else if (a == "--press" && i + 1 < argc) {
             ps2::Press press;
             if (!ps2::parse_press(argv[++i], press)) return usage();
@@ -640,12 +668,14 @@ static int run_game(int argc, char **argv) {
         }
         else if (a == "--window") window = true;
         else if (a == "--fullscreen") window = fullscreen = true;
-        else if (a == "--frame-every" && i + 1 < argc) ps2::g_options.frame_every = static_cast<std::uint32_t>(std::strtoul(argv[++i], nullptr, 10));
+        else if (a == "--frame-every" && i + 1 < argc) {
+            if (!read_decimal(argv[++i], ps2::g_options.frame_every)) return usage();
+        }
         else if (a == "--save-state" && i + 1 < argc) {
             const std::string spec = argv[++i];
             const auto colon = spec.find(':');
-            if (colon == std::string::npos) return usage();
-            ps2::g_options.save_state_frame = std::strtoull(spec.substr(0, colon).c_str(), nullptr, 10);
+            if (colon == std::string::npos || colon + 1 == spec.size() ||
+                !read_decimal(std::string_view(spec).substr(0, colon), ps2::g_options.save_state_frame)) return usage();
             ps2::g_options.save_state_path = spec.substr(colon + 1);
         }
         else if (a == "--load-state" && i + 1 < argc) load_path = argv[++i];
@@ -653,7 +683,9 @@ static int run_game(int argc, char **argv) {
         else if (a == "--no-record") no_record = true;
         else if (a == "--replay" && i + 1 < argc) ps2::g_options.replay_path = argv[++i];
         else if (a == "--replay-continue") ps2::g_options.replay_continue = true;
-        else if (a == "--rtc" && i + 1 < argc) ps2::g_options.rtc_epoch = std::strtoull(argv[++i], nullptr, 10);
+        else if (a == "--rtc" && i + 1 < argc) {
+            if (!read_decimal(argv[++i], ps2::g_options.rtc_epoch)) return usage();
+        }
         else return usage();
     }
     std::sort(ps2::g_options.frame_capture_frames.begin(), ps2::g_options.frame_capture_frames.end());
@@ -694,31 +726,35 @@ static int run_game(int argc, char **argv) {
     else
         ps2::renderer::at1_fmv::prepare_subtitle_source();
 
-    struct BootRead {
-        std::vector<std::uint8_t> bytes;
-        const char *error = nullptr;
-    };
-    const auto read_boot = [program = ps2::disc::open_native_file(ps2::host::game_program), boot_mark]() -> BootRead {
+    const auto read_boot = [program = ps2::disc::open_native_file(ps2::host::game_program), boot_mark] {
         boot_mark("elf-read-begin");
-        try {
-            auto bytes = ps2::host::read_boot(program);
-            boot_mark("elf-read-ready");
-            return {std::move(bytes)};
-        } catch (const std::exception &e) {
-            std::fprintf(stderr, "[game-data] %s\n", e.what());
-            return {{}, "installed boot.elf read failed"};
-        }
+        auto bytes = ps2::host::read_boot(program);
+        boot_mark("elf-read-ready");
+        return bytes;
     };
-    std::future<BootRead> boot_read;
-    std::optional<BootRead> early_elf;
+    std::future<std::vector<std::uint8_t>> boot_read;
+    std::vector<std::uint8_t> boot_bytes;
     std::optional<ps2::RetailElf> retail_elf;
-    const auto prepare_boot = [&] {
-        if (early_elf) return;
-        early_elf = boot_read.valid() ? boot_read.get() : read_boot();
-        retail_elf.emplace(early_elf->bytes);
+    std::optional<std::uint32_t> boot_entry;
+    const auto load_boot = [&] {
+        if (boot_entry) return 0;
+        try {
+            boot_bytes = boot_read.valid() ? boot_read.get() : read_boot();
+        } catch (const std::exception &error) {
+            std::fprintf(stderr, "[game-data] installed boot.elf read failed: %s\n", error.what());
+            return 2;
+        }
+        // Authenticate the same immutable bytes supplied to the EE loader.
+        retail_elf.emplace(boot_bytes);
+        std::uint32_t entry = 0;
+        if (!ps2::load_elf(boot_bytes, entry)) {
+            std::fputs("cannot load installed boot.elf\n", stderr);
+            return 1;
+        }
+        boot_entry = entry;
+        return 0;
     };
-    std::optional<std::uint32_t> early_entry;
-    // Joining on early exit happens before early_elf (the worker's input) dies.
+    // The text worker joins before its borrowed boot bytes are destroyed.
     const auto bind_text = [&retail_elf, boot_mark] {
         boot_mark("text-bind-begin");
         std::string error;
@@ -742,24 +778,7 @@ static int run_game(int argc, char **argv) {
         boot_mark("graphics-ready");
         if (subtitle_prepare.valid()) subtitle_prepare.get();
         ps2::crash::enter_thread(ps2::crash::Thread::Game);  // the emulation thread (named again in ps2::run, the same name)
-        std::uint32_t entry = 0;
-        // Load and bind the SAME byte buffer, not a second path read after
-        // the image was loaded. Keep this bounded and Unicode-native.
-        prepare_boot();
-        auto &elf_input = *early_elf;
-        if (elf_input.error) {
-            std::fprintf(stderr, "[at1-wide] %s\n", elf_input.error);
-            return 2;
-        }
-        auto &direct_elf = elf_input.bytes;
-        const std::span<const std::uint8_t> loaded_bytes = direct_elf;
-        if (early_entry) entry = *early_entry;
-        const bool loaded = early_entry || ps2::load_elf(loaded_bytes, entry);
-        if (!loaded) {
-            std::fputs("cannot load installed boot.elf\n", stderr);
-            return 1;
-        }
-        // Segments are in EE RAM; retain this buffer until the native source checks finish.
+        if (const int error = load_boot()) return error;
         std::string text_error;
         if (retail_elf->bytes().empty() ||
             !ps2::at1_desktop_pointer::session().bind_cold_boot(ps2::at1_pointer::retail_sha256)) {
@@ -939,9 +958,9 @@ static int run_game(int argc, char **argv) {
             return 2;
         }
         retail_elf.reset();
-        std::vector<std::uint8_t>().swap(direct_elf);
+        std::vector<std::uint8_t>().swap(boot_bytes);
         boot_mark("ee-boot");
-        ps2::boot(entry, args);
+        ps2::boot(*boot_entry, args);
         if (load_path == "newest") {  // the newest quick save (F5) of this game
             load_path = ps2::quick_newest_state();
             if (load_path.empty()) std::fprintf(stderr, "[state] there is no quick save yet: starting from the beginning\n");
@@ -1011,20 +1030,8 @@ static int run_game(int argc, char **argv) {
     if (window) {
 #ifdef _WIN32
         if (load_path.empty() && ps2::g_options.replay_path.empty() && ps2::at1_text::requested()) {
-            prepare_boot();
-            if (early_elf->error) {
-                std::fprintf(stderr, "[at1-wide] %s\n", early_elf->error);
-                return 2;
-            }
-            // Complete the ordinary checked cold ELF load before preparing
-            // text, not after it has armed the warm-reload refusal. There are
-            // no guest/VU/render threads yet. No bypass of load_elf's guard.
-            std::uint32_t entry;
-            if (!ps2::load_elf(early_elf->bytes, entry)) {
-                std::fputs("cannot load installed boot.elf\n", stderr);
-                return 1;
-            }
-            early_entry = entry;
+            // The checked load must complete before text can arm warm-reload refusal.
+            if (const int error = load_boot()) return error;
             try {
                 text_prepare = std::async(std::launch::async, bind_text);
             } catch (const std::system_error &) {} // the game-thread bind remains required
@@ -1049,9 +1056,6 @@ static int run_game(int argc, char **argv) {
     }
     return result;
 }
-
-
-
 
 #if defined(_WIN32) && defined(AT1_EMBEDDED_PLAYER)
 namespace port {
