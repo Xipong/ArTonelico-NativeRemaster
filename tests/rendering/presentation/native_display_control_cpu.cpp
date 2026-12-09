@@ -1043,6 +1043,88 @@ void queued_images() {
     assert(ps2::renderer::render_pending(false,{},1000)==Rendered::idle);
     assert(gpu::queued_image_bytes.size()==6 && gpu::queued_image_bytes[4][15]==15);
 
+    // Drop the renderer's copy here so that a weak reference observes only
+    // the blend proof after the EE overwrites the original address.
+    using namespace at1_tim2_transfer;
+    const auto old_host=at1_tim2_transfer::submit.exchange(+[](Cpu &,unsigned,const Upload &){return true;});
+    const auto old_sink=submit_snapshot.exchange(+[](Cpu &,unsigned,const Upload &,OwnedRamSnapshot &&){return true;});
+    struct HeldByte final : DeviceRamBytes {
+        std::uint8_t pixel;
+        bool released{},reset_renderer{};
+        mutable unsigned copies{};
+        explicit HeldByte(std::uint8_t v):pixel(v) {}
+        bool readable() const override {return released;}
+        void copy(std::size_t extent,std::size_t offset,std::span<std::uint8_t> out) const override {
+            assert(released && extent==1 && offset==0 && out.size()==1);
+            ++copies;
+            if(reset_renderer)reset_publications();
+            out[0]=pixel;
+        }
+    };
+    constexpr unsigned slash=(battle_stats_slash_v*256+battle_stats_slash_u+8);
+    constexpr unsigned clut=atlas_ram+256*128;
+    const auto image=SourceIdentity{atlas};
+    const auto bank=[&](unsigned i){return SourceIdentity{atlas,1,i};};
+    const auto upload_bank=[&](unsigned i) {
+        const RamUpload pal{{bank(i),16,16,0,{}},clut,1024};
+        assert(pal.publish(ee,0));
+    };
+    const auto hold=[&](unsigned at,std::uint8_t byte) {
+        auto source=std::make_shared<HeldByte>(byte);
+        publish_device_ram(at,1,source);
+        return source;
+    };
+    for(unsigned y=0;y<13;++y)store_ram(atlas_ram+slash+256*y,std::uint8_t(1));
+    auto slash_byte=hold(atlas_ram+slash,1);
+    assert(atlas_upload.publish(ee,0)); // the sampled slash itself is held
+    fill_ram(atlas_ram,0,256*128);
+    fill_ram(clut,0,1024);
+    auto accepted=hold(clut+3,128);
+    upload_bank(1);
+    fill_ram(clut,0,1024);
+    auto invalid=hold(clut+3,129);
+    upload_bank(2);
+    fill_ram(clut,0,1024);
+
+    assert(!battle_atlas_ready(image,bank(9)));
+    invalid->released=true;
+    assert(!battle_atlas_ready(image,bank(2)) && invalid->copies==1);
+    assert(slash_byte->copies==0 && accepted->copies==0);
+    slash_byte->released=accepted->released=true;
+    assert(battle_atlas_ready(image,bank(1)) && battle_atlas_ready(image,bank(1)));
+    assert(slash_byte->copies==1 && accepted->copies==1);
+    // The CPU-owned texels and the held slash belong to the same old image.
+    // The now-zero atlas would overlap the black index-zero palette.
+    assert(atlas_upload.publish(ee,0));
+    assert(!battle_atlas_ready(image,bank(1)));
+
+    auto retired=hold(clut+3,128);
+    std::weak_ptr<HeldByte> proof_only=retired;
+    upload_bank(4);
+    fill_ram(clut,0,1024);
+    retired.reset();
+    assert(!proof_only.expired());
+    invalidate(atlas,1);
+    assert(proof_only.expired() && !battle_atlas_ready(image,bank(4)));
+
+    auto replaced=hold(atlas_ram+slash,1);
+    proof_only=replaced;
+    assert(atlas_upload.publish(ee,0));
+    fill_ram(atlas_ram,0,256*128);
+    replaced.reset();
+    assert(!proof_only.expired());
+    assert(atlas_upload.publish(ee,0)); // supersede an unread image
+    assert(proof_only.expired());
+
+    auto resetting=hold(clut+3,0);
+    upload_bank(5);
+    fill_ram(clut,0,1024);
+    resetting->released=resetting->reset_renderer=true;
+    assert(!battle_atlas_ready(image,bank(5)) && resetting->copies==1);
+    assert(!published(image) && !battle_atlas_ready(image,bank(5)));
+    submit_snapshot.store(old_sink);
+    at1_tim2_transfer::submit.store(old_host);
+
 }
 
 void owned_world_journal() {
