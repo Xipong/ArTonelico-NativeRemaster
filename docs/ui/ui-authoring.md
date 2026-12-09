@@ -169,7 +169,7 @@ CPU-проверки выполняют реальные consumers с альте
 сохраняют default pixel expectations и проверяют отказ без потери исходного
 рисунка. Проверки с retail/Windows/GPU-входами имеют отдельные условия запуска.
 
-Отдельный readback проверяет полный рабочий WGSL, настоящий C++ encoder и
+Отдельный readback проверяет штатный Vulkan SPIR-V, настоящий C++ encoder и
 независимый расчёт пикселей для трёх якорей, area/nearest, RGBA/BGRA,
 letterbox/pillarbox и внеэкранных координат. Для проверки нужны C++20, NumPy и
 [Библиотека рендерера для тестов](../../SOURCE-BUILD.md#сборка-vulkan-renderer).
