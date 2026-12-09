@@ -17,6 +17,7 @@
 #include <set>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <vector>
 #include "at1_player_settings.hpp"
 #include "../upstream/runtime/host/presentation.hpp"
@@ -98,12 +99,12 @@ W absolute(const W &s, const W &base) {
     return result;
 }
 W join(const W &base, const W &leaf) { return absolute(leaf, base); }
-W executable_dir() {
+W executable_path() {
     W p(32768, L'\0');
     DWORD n = GetModuleFileNameW(nullptr, p.data(), DWORD(p.size()));
     require(n && n < p.size(), "launcher executable path overflow");
     p.resize(n);
-    return fs::path(p).parent_path().wstring();
+    return p;
 }
 bool file(const W &p) { auto a = GetFileAttributesW(p.c_str()); return a != INVALID_FILE_ATTRIBUTES && !(a & FILE_ATTRIBUTE_DIRECTORY); }
 bool directory(const W &p) { auto a = GetFileAttributesW(p.c_str()); return a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY); }
@@ -129,11 +130,16 @@ void no_reparse(const W &p) {
         at = parent;
     }
 }
+bool same_path_text(std::wstring_view first, std::wstring_view second) {
+    return first.size() == second.size() &&
+        CompareStringOrdinal(first.data(), int(first.size()), second.data(), int(second.size()), TRUE) == CSTR_EQUAL;
+}
 bool within(const W &child, const W &parent) {
-    W c = lower(fs::path(child).lexically_normal().wstring());
-    W p = lower(fs::path(parent).lexically_normal().wstring());
-    while (p.size() > 3 && (p.back() == L'\\' || p.back() == L'/')) p.pop_back();
-    return c == p || (c.size() > p.size() && c.compare(0, p.size(), p) == 0 && (c[p.size()] == L'\\' || c[p.size()] == L'/'));
+    const W c = fs::path(child).lexically_normal().make_preferred().wstring();
+    W p = fs::path(parent).lexically_normal().make_preferred().wstring();
+    while (p.size() > 3 && p.back() == L'\\') p.pop_back();
+    if (p.empty() || c.size() < p.size() || !same_path_text(std::wstring_view(c).substr(0, p.size()), p)) return false;
+    return c.size() == p.size() || p.back() == L'\\' || c[p.size()] == L'\\';
 }
 struct Handle {
     HANDLE h = INVALID_HANDLE_VALUE;
@@ -253,7 +259,7 @@ void validate_press(const W &s) {
     }
 }
 struct Plan {
-    W disc_layout, boot_elf, data, textures, runner, temp, card, logs, profile, command, snapshot;
+    W disc_layout, boot_elf, data, textures, temp, card, logs, profile, command, snapshot;
     W present_dir, frame_timing;
     std::set<uint64_t> present_frames;
     std::vector<W> args;
@@ -265,26 +271,20 @@ struct Plan {
     int fps_limit = 60; W cursor_scale = L"auto"; bool no_limit = false;
 };
 
-void snapshot_target(const Plan &p) {
-    if (p.snapshot.empty()) return;
-    require(p.snapshot != p.data && within(p.snapshot, p.data), "--snapshot must be inside user-data");
-    no_reparse(p.snapshot);
-    const W extension = L".ppm";
-    require(fs::path(p.snapshot).extension() == extension && directory(fs::path(p.snapshot).parent_path().wstring()), "--snapshot requires " + utf8(extension) + " extension and an existing parent directory");
-    auto attr = GetFileAttributesW(p.snapshot.c_str());
-    require(attr == INVALID_FILE_ATTRIBUTES && GetLastError() == ERROR_FILE_NOT_FOUND, "refusing to overwrite existing/inaccessible --snapshot target");
+void require_new_file(const W &target, const std::string &message) {
+    require(GetFileAttributesW(target.c_str()) == INVALID_FILE_ATTRIBUTES && GetLastError() == ERROR_FILE_NOT_FOUND,
+            message);
 }
-void frame_timing_target(const Plan &p) {
-    if (p.frame_timing.empty()) return;
-    require(p.frame_timing != p.data && within(p.frame_timing, p.data),
-            "--frame-timing must be inside user-data");
-    no_reparse(p.frame_timing);
-    require(lower(fs::path(p.frame_timing).extension().wstring()) == L".txt" &&
-            directory(fs::path(p.frame_timing).parent_path().wstring()),
-            "--frame-timing requires .txt and an existing parent directory");
-    const auto attr = GetFileAttributesW(p.frame_timing.c_str());
-    require(attr == INVALID_FILE_ATTRIBUTES && GetLastError() == ERROR_FILE_NOT_FOUND,
-            "refusing to overwrite existing/inaccessible --frame-timing target");
+void capture_file_target(const W &target, const W &data, const W &extension, bool fold_extension,
+                         const std::string &option) {
+    if (target.empty()) return;
+    require(target != data && within(target, data), option + " must be inside user-data");
+    no_reparse(target);
+    const fs::path path(target);
+    const W suffix = path.extension().wstring();
+    require((fold_extension ? lower(suffix) : suffix) == extension && directory(path.parent_path().wstring()),
+            option + " requires " + utf8(extension) + (fold_extension ? "" : " extension") + " and an existing parent directory");
+    require_new_file(target, "refusing to overwrite existing/inaccessible " + option + " target");
 }
 void present_capture_targets(const Plan &p) {
     if (p.present_frames.empty()) return;
@@ -295,11 +295,9 @@ void present_capture_targets(const Plan &p) {
         W serial = std::to_wstring(frame);
         if (serial.size() < 5) serial.insert(0, 5 - serial.size(), L'0');
         const auto target = join(p.present_dir, L"present_" + serial + L".ppm");
-        require(p.snapshot.empty() || lower(p.snapshot) != lower(target),
+        require(p.snapshot.empty() || !same_path_text(p.snapshot, target),
                 "--snapshot and presented capture must use distinct targets");
-        const auto attr = GetFileAttributesW(target.c_str());
-        require(attr == INVALID_FILE_ATTRIBUTES && GetLastError() == ERROR_FILE_NOT_FOUND,
-                "refusing to overwrite existing/inaccessible presented frame: " + utf8(target));
+        require_new_file(target, "refusing to overwrite existing/inaccessible presented frame: " + utf8(target));
     }
 }
 DesktopDisplay desktop_display() {
@@ -365,7 +363,7 @@ W installed_music_pack(const W &root, const W &player_data, MusicPackCheck check
     return {};
 }
 
-Plan plan(const W &root, Settings settings, const Diagnostics &diagnostics) {
+Plan plan(const W &root, const W &executable, Settings settings, const Diagnostics &diagnostics) {
     Plan p;
     p.profile = settings.count(L"profile") ? settings.at(L"profile") : L"auto";
     p.language = settings.count(L"language") ? settings[L"language"] : L"japanese";
@@ -429,7 +427,6 @@ Plan plan(const W &root, Settings settings, const Diagnostics &diagnostics) {
     p.no_limit = settings.count(L"no_limit") && number(settings[L"no_limit"], 0, 1, "no_limit") != 0;
     p.no_limit = p.no_limit || diagnostics.no_limit;
     p.data = join(root, settings.count(L"user_data") ? settings[L"user_data"] : L"user-data");
-    p.runner = join(root, L"ArTonelico.exe");
     p.card = join(p.data, L"card.ps2"); p.logs = join(p.data, L"logs"); p.temp = join(p.data, L"tmp");
     no_reparse(p.data); no_reparse(p.card); no_reparse(p.temp); no_reparse(p.logs);
     require(!within(game_data, p.data) && !within(p.data, game_data), "game-data and user-data must not overlap");
@@ -641,7 +638,7 @@ Plan plan(const W &root, Settings settings, const Diagnostics &diagnostics) {
     // An explicit manifest owns both original and replacement choices. A
     // standalone pack picker cannot change either one on the next launch.
     p.environment[L"PS2_PLAYER_MANIFEST_OWNS_PACKS"] = sources ? L"1" : L"0";
-    p.args = {p.runner, game_data, L"--window", L"--memcard", p.card, L"--user-data", p.data, L"--no-record"};
+    p.args = {executable, game_data, L"--window", L"--memcard", p.card, L"--user-data", p.data, L"--no-record"};
     p.environment[L"PS2_PC_DEFAULT_CARD"] = L"1";
     if (p.widescreen) p.args.push_back(L"--widescreen");
     if (p.skip_opening) p.args.push_back(L"--skip-title-opening");
@@ -649,12 +646,12 @@ Plan plan(const W &root, Settings settings, const Diagnostics &diagnostics) {
 
     for (auto &press : diagnostics.presses) { p.args.push_back(L"--press"); p.args.push_back(press); }
     if (!diagnostics.snapshot.empty()) {
-        p.snapshot = join(root, diagnostics.snapshot); snapshot_target(p);
+        p.snapshot = join(root, diagnostics.snapshot); capture_file_target(p.snapshot, p.data, L".ppm", false, "--snapshot");
         p.environment[L"PS2_NATIVE_SNAPSHOT"] = p.snapshot;
     }
     if (!diagnostics.frame_timing.empty()) {
         p.frame_timing = join(root, diagnostics.frame_timing);
-        frame_timing_target(p);
+        capture_file_target(p.frame_timing, p.data, L".txt", true, "--frame-timing");
         p.environment[L"PS2_FRAME_LOG"] = p.frame_timing;
         if (diagnostics.hitch_ms)
             p.environment[L"PS2_HITCH_LOG"] = std::to_wstring(diagnostics.hitch_ms);
@@ -684,9 +681,6 @@ Plan plan(const W &root, Settings settings, const Diagnostics &diagnostics) {
     for (const auto &arg : p.args) { if (!p.command.empty()) p.command += L' '; p.command += quote(arg); }
     require(p.command.size() < 32767, "command-line overflow");
     return p;
-}
-void payload(const Plan &p) {
-    require(file(p.runner), "payload missing: ArTonelico.exe alongside launcher");
 }
 struct CheckedSource {
     Reader boot, layout;
@@ -720,18 +714,22 @@ bool replaced_environment(const W &key) {
     return name.starts_with(L"ps2_") || name.starts_with(L"dod_") || name == L"sdl_audiodriver" ||
            name == L"sdl_videodriver" || name == L"at1_lossless_music" || name == L"wslenv" || name == L"wsl_interop";
 }
-Settings current_environment() {
+std::vector<W> inherited_game_environment() {
     // Windows names are case-insensitive. Preserve Steam/controller entries.
     wchar_t *block = GetEnvironmentStringsW();
     require(block, "cannot read environment");
     struct Block { wchar_t *value; ~Block() { FreeEnvironmentStringsW(value); } } guard{block};
-    Settings values;
-    for (const wchar_t *at = block; *at; at += wcslen(at) + 1) {
-        const W item(at);
-        const auto eq = item.find(L'=', item.front() == L'=' ? 1 : 0);
-        if (eq != W::npos) values[lower(item.substr(0, eq))] = item.substr(eq + 1);
+    std::vector<W> names;
+    for (const wchar_t *at = block; *at;) {
+        const std::wstring_view item(at);
+        const auto eq = item.find(L'=');
+        if (eq != item.npos && eq != 0) {
+            W name(item.substr(0, eq));
+            if (replaced_environment(name)) names.push_back(std::move(name));
+        }
+        at += item.size() + 1;
     }
-    return values;
+    return names;
 }
 void mkdir_owned(const W &path) {
     no_reparse(path); std::error_code ec; fs::create_directories(fs::path(path), ec);
@@ -798,8 +796,8 @@ void bind_stdio(std::FILE *stream, HANDLE handle, const wchar_t *mode, const int
     require(_dup2(fd, _fileno(stream)) == 0, "cannot bind game stdio descriptor");
 }
 DWORD launch_embedded(const Plan &p, GameMain run_game) {
-    frame_timing_target(p);
-    snapshot_target(p);
+    capture_file_target(p.frame_timing, p.data, L".txt", true, "--frame-timing");
+    capture_file_target(p.snapshot, p.data, L".ppm", false, "--snapshot");
     present_capture_targets(p);
     for (const auto &path : {p.data, p.logs, p.temp}) mkdir_owned(path);
     Handle lock(CreateFileW(join(p.data, L"launcher.lock").c_str(), GENERIC_WRITE, 0, nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr));
@@ -811,11 +809,8 @@ DWORD launch_embedded(const Plan &p, GameMain run_game) {
     Handle input(CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr));
     require(input.h != INVALID_HANDLE_VALUE, "cannot open game standard input");
 
-    const auto inherited = current_environment();
-    for (const auto &entry : inherited) {
-        if (replaced_environment(entry.first))
-            require(_wputenv_s(entry.first.c_str(), L"") == 0, "cannot clear inherited game environment");
-    }
+    for (const auto &name : inherited_game_environment())
+        require(_wputenv_s(name.c_str(), L"") == 0, "cannot clear inherited game environment");
     for (const auto &[key, value] : p.environment)
         require(_wputenv_s(key.c_str(), value.c_str()) == 0, "cannot install game environment: " + utf8(key));
     require(SetCurrentDirectoryW(p.data.c_str()) != 0, "cannot enter the user-data directory");
@@ -921,13 +916,14 @@ const char *help = "ArTonelico (Windows x64 native player)\n"
     "                          Existing user-data directory; output present_00001.ppm etc. when the requested frame is presented\n"
     "--silent : dummy audio, requires --frames; pacing stays enabled\n"
     "--validate : check boot.elf SHA256 and disc.at1layout magic; no windows, writes or game\n"
-    "--dry-run  : validate source + required runtime payload; print JSON plan; no windows, writes or game\n"
+    "--dry-run  : validate source and print JSON plan; no windows, writes or game\n"
     "Relative paths are based on this EXE, never the caller cwd. INI: UTF-8 [launcher].\n"
     "Japanese retail by default; ru-opening is a partial translation, not a full Russian game. Deck/Proton not hardware-tested.\n";
-#ifndef ARTONELICO_LAUNCHER_NO_MAIN
 DWORD main(const std::vector<W> &args, GameMain run_game, MusicPackCheck check_music_pack) {
     Settings cli; Diagnostics diagnostics; bool validate = false, dry = false, show_help = false, no_hd = false;
-    W root = executable_dir(), config;
+    const W executable = executable_path();
+    const W root = fs::path(executable).parent_path().wstring();
+    W config;
     std::set<W> seen;
     const Settings keys{{L"--game-data", L"game_data"}, {L"--cursor-scale", L"cursor_scale"}, {L"--fps-limit", L"fps_limit"}, {L"--present-mode", L"present_mode"}, {L"--frame-latency", L"frame_latency"},
         {L"--textures", L"textures"}, {L"--music-pack", L"music_pack"}, {L"--resource-pack", L"resource_pack"}, {L"--master-volume", L"master_volume"}, {L"--audio-mode", L"audio_mode"}, {L"--audio-device", L"audio_device"}, {L"--background-audio", L"background_audio"}, {L"--audio-buffer", L"audio_buffer"}, {L"--profile", L"profile"},
@@ -1016,11 +1012,10 @@ DWORD main(const std::vector<W> &args, GameMain run_game, MusicPackCheck check_m
     diagnostics.textures_override = no_hd || cli.count(L"textures");
     diagnostics.check_music_pack = check_music_pack;
     diagnostics.music_pack_override = cli.count(L"music_pack");
-    Plan p = plan(root, settings, diagnostics);
+    Plan p = plan(root, executable, std::move(settings), diagnostics);
     p.show_failure = args.size() == 1;
     CheckedSource checked(p);
     if (validate) { output("{\"ok\":true,\"launched\":false,\"mode\":\"validate\"," + source_json(p, checked) + "}\n"); return 0; }
-    payload(p);
     if (dry) { output(plan_json(p, checked)); return 0; }
     return launch_embedded(p, run_game);
 }
@@ -1045,5 +1040,4 @@ int embedded_start(GameMain run_game, MusicPackCheck check_music_pack) {
         return 2;
     }
 }
-#endif
 } // namespace port

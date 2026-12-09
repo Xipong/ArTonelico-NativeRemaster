@@ -1632,7 +1632,7 @@ class LauncherTests(LauncherFixture):
         self.assertEqual(result.returncode, 2)
         self.assertIn('render_percent', payload['error'])
 
-    def test_missing_input_payload_paths_and_overflow_no_windows(self):
+    def test_source_paths_and_renamed_embedded_player_without_windows(self):
         result, payload = native_json(self.exe, '--validate', '--game-data', 'absent directory', env=self.winenv)
         self.assertEqual(result.returncode, 2)
         self.assertIn('game-data must be an existing directory', payload['error'])
@@ -1643,17 +1643,19 @@ class LauncherTests(LauncherFixture):
             result, payload = native_json(self.exe, '--validate', '--game-data', value, env=self.winenv)
             self.assertEqual(result.returncode, 2)
             self.assertIn(message, payload['error'])
-        # Same synthetic source validates even with no game payload; dry-run must refuse it.
-        isolated = self.root / 'without payload'
+        # The executable already contains the game entrypoint. Its filename can change.
+        isolated = self.root / 'renamed player'
         isolated.mkdir(exist_ok=True)
-        shutil.copy2(self.exe, isolated / 'diagnostic.exe')
+        executable = isolated / 'diagnostic.exe'
+        shutil.copy2(self.exe, executable)
         source = ('--game-data', builder.winpath(self.bundle))
-        result, payload = native_json(isolated / 'diagnostic.exe', '--validate', *source, env=self.winenv)
-        self.assertEqual(result.returncode, 0, payload)
-        result, payload = native_json(isolated / 'diagnostic.exe', '--dry-run', *source, env=self.winenv)
-        self.assertEqual(result.returncode, 2)
-        self.assertIn('payload missing', payload['error'])
+        for mode in ('--validate', '--dry-run'):
+            result, payload = native_json(executable, mode, *source, env=self.winenv)
+            self.assertEqual(result.returncode, 0, payload)
+        self.assertEqual(payload['argv'][0], builder.winpath(executable))
         self.assertFalse((isolated / 'user-data').exists())
+        result, payload = native_json(executable, *source, env=self.winenv)
+        self.assertEqual(result.returncode, 37, payload)
         result, payload = self.call('--dry-run', '--user-data', builder.winpath(self.fixture))
         self.assertEqual(result.returncode, 2)
         self.assertIn('game-data and user-data must not overlap', payload['error'])
