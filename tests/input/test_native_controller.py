@@ -40,9 +40,10 @@ def test_retail_controller_aot(raw_aot, tmp_path, monkeypatch):
 
     elf = Path(os.environ['AT1_ELF'])
     destination = tmp_path / 'generated'
-    record = source.instrument(raw_aot, destination, elf)
-    changed_units = [destination / name for name, digest in record['files'].items()
-                     if record['input']['files'][name] != digest and name.endswith('.cpp')]
+    from native_compilation_fixture import write_stage_fixture
+    write_stage_fixture(source, raw_aot, destination, elf)
+    changed_units = [path for path in destination.glob('*.cpp')
+                     if path.read_bytes() != (raw_aot / path.name).read_bytes()]
     assert changed_units
     # Other guest routines in these complete units are outside this transaction.
     # Resolve their calls lazily. Entering any unavailable routine fails the run.
@@ -58,5 +59,5 @@ def test_retail_controller_aot(raw_aot, tmp_path, monkeypatch):
     invalid_elf = tmp_path / 'changed.elf'
     invalid_elf.write_bytes(invalid)
     with pytest.raises(ValueError, match='unsupported retail controller ELF'):
-        source.instrument(raw_aot, tmp_path / 'refused', invalid_elf)
+        write_stage_fixture(source, raw_aot, tmp_path / 'refused', invalid_elf)
     assert not (tmp_path / 'refused').exists()

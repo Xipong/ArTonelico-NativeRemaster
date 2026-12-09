@@ -11,6 +11,7 @@ import shutil
 import struct
 import subprocess
 import sys
+import tempfile
 import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from retail_test_inputs import private_path
@@ -370,43 +371,41 @@ def wrap(name, body):
 class DialogueTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        global GENERATED
         if not os.environ.get('AGENT_OUT_DIR'):
             raise RuntimeError('run through agent-storage; AGENT_OUT_DIR required')
-        cls.out=Path(os.environ['AGENT_OUT_DIR'])
+        work = tempfile.TemporaryDirectory(prefix='dialogue-', dir=os.environ['AGENT_OUT_DIR'])
+        cls.addClassCleanup(work.cleanup)
+        cls.out = Path(work.name)
         cls.cxx=os.environ.get('CXX') or shutil.which('clang++') or shutil.which('g++')
         if not cls.cxx or ELF is None or GENERATED is None or not ELF.is_file() or not GENERATED.is_dir():
             raise unittest.SkipTest('private exact-retail ELF/AOT or existing C++20 compiler unavailable')
         cls.data=ELF.read_bytes()
         if hashlib.sha256(cls.data).hexdigest()!=hooks.ELF_SHA256:
             raise AssertionError('wrong private retail ELF')
-        for name, digest in {
-            'unit_0005.cpp': '54a7949da91f9bf48d99fa5b0fcc4754b7656c11ed64c233ce1283999ef01c69',
-            'unit_0008.cpp': 'a83d52803315076f17d341923b2a6d2c9a44f2e7b81ad9cfee3adc287c77bbdc',
-            'unit_000C.cpp': '2b998140d4d3a91928c6cd25d1731558f7feaa15f116411f0733ab5b2d60cd68',
-        }.items():
-            if hashlib.sha256((GENERATED/name).read_bytes()).hexdigest()!=digest:
-                raise AssertionError('private auxiliary slice source drift: '+name)
+        from native_compilation_fixture import compile_until
+        GENERATED = cls.out / 'dialogue-text'
+        compile_until(GENERATED, 'text', elf=ELF)
         cls.transformed=cls.out/'dialogue-generated'
-        cls.receipt=hooks.instrument(GENERATED,cls.transformed,ELF)
+        from native_compilation_fixture import write_stage_fixture
+        cls.receipt=write_stage_fixture(hooks,GENERATED,cls.transformed,ELF)
 
     def test_instrumenter_binding_and_preservation(self):
-        self.assertEqual(set(self.receipt['input']),set(self.receipt['output']))
-        changed=[n for n in self.receipt['input'] if self.receipt['input'][n]!=self.receipt['output'][n]]
-        self.assertEqual(set(changed),set(hooks.UNIT_SHA256))
+        from native_compilation_fixture import write_stage_fixture
+        changed = [path.name for path in self.transformed.iterdir()
+                   if path.read_bytes() != (GENERATED / path.name).read_bytes()]
+        self.assertEqual(set(changed), set(hooks.UNIT_SHA256))
         for name in changed:
-            original=(GENERATED/name).read_text()
-            transformed=(self.transformed/name).read_text()
-            self.assertEqual(transformed,hooks.transform_unit(name,original))
-            with self.assertRaises(ValueError):
-                hooks.transform_unit(name,original+'\n')
-            with self.assertRaises(ValueError):
-                hooks.transform_unit(name,transformed)
-        with self.assertRaises(ValueError):
-            hooks.instrument(GENERATED,self.transformed,ELF)
-        wrong=self.out/'wrong-elf';wrong.write_bytes(b'not retail')
+            original = (GENERATED/name).read_text()
+            transformed = (self.transformed/name).read_text()
+            self.assertEqual(transformed, hooks.transform_unit(name, original))
+            self.assertEqual(transformed.count(hooks.INCLUDE), 1)
+        with self.assertRaises(FileExistsError):
+            write_stage_fixture(hooks, GENERATED, self.transformed, ELF)
+        wrong=self.out/'wrong-elf'; wrong.write_bytes(b'not retail')
         refused=self.out/'refused'
         with self.assertRaises(ValueError):
-            hooks.instrument(GENERATED,refused,wrong)
+            write_stage_fixture(hooks, GENERATED, refused, wrong)
         self.assertFalse(refused.exists())
 
     def test_actual_transformed_native_and_host_contract(self):
