@@ -3,8 +3,7 @@
 // credit nocash/Ryphecha, https://forums.nesdev.org/viewtopic.php?t=10586&start=30
 // The independent analytic oracle checks the production voice mixer output.
 #include "iop/spu2.cpp"
-#include "iop/kernel.hpp"
-#include "iop/hw.hpp"
+#include "spu2_clock_fixture.hpp"
 #include "ps2/state.hpp"
 #include <algorithm>
 #include <array>
@@ -16,35 +15,11 @@
 #include <vector>
 
 namespace fixture {
-std::uint64_t clock = 0, next = 0;
-ps2::iop::kernel::JobHandler handler = nullptr;
-std::vector<std::int16_t> pcm;
 int checks = 0, failed = 0;
 void check(bool ok, const char *name) {
     ++checks;
     if (!ok) ++failed;
     std::printf("%s %s\n", ok ? "PASS" : "FAIL", name);
-}
-void advance(unsigned batches = 1) {
-    while (batches--) {
-        clock = next;
-        handler(ps2::iop::kernel::Job{ps2::iop::kernel::kJobSpuTick});
-    }
-}
-}
-namespace ps2::iop {
-std::uint8_t g_ram[kRamSize + 16] = {};
-void bad_span(const char *, std::uint32_t, std::uint64_t, const char *) { std::abort(); }
-}
-namespace ps2::iop::hw {
-void dma_progress(unsigned, std::uint32_t) {} void raise_interrupt(unsigned) {} }
-namespace ps2::iop::kernel {
-std::uint64_t now() { return fixture::clock; }
-void register_job(std::uint32_t kind, JobHandler h) {
-    if (kind == kJobSpuTick) fixture::handler = h;
-}
-void schedule(std::uint64_t at, const Job &job) {
-    if (job.kind == kJobSpuTick) fixture::next = at;
 }
 }
 namespace {
@@ -74,15 +49,8 @@ Coefficients coefficients() {
     return out;
 }
 const auto gaussian = coefficients();
-void reg(unsigned off, unsigned value) { spu::write(0x1f900000u + off, value, 2); }
-void reset() {
-    fixture::clock = fixture::next = 0;
-    fixture::pcm.clear();
-    spu::reset();
-    spu::set_sink([](const std::int16_t *lr, std::size_t frames) {
-        fixture::pcm.insert(fixture::pcm.end(), lr, lr + frames * 2);
-    });
-}
+using fixture::reg;
+using fixture::reset;
 struct Block { std::uint16_t header; std::array<std::uint16_t, 7> words; };
 std::array<Block, 4> bank(bool impulse = false) {
     std::array<Block, 4> b{};
@@ -187,6 +155,7 @@ std::vector<std::uint8_t> save() {
 }
 void load(const std::vector<std::uint8_t> &data) {
     ps2::state::Reader s(data.data(), data.size()); spu::state(s); s.tag("after");
+    fixture::next = spu::g_next_tick;
 }
 void roundtrip(unsigned pitch, unsigned before) {
     configure(pitch); fixture::advance(before);

@@ -1,8 +1,6 @@
 // CPU-only: real SPU2 registers -> ADPCM/ADMA -> mixer -> production PCM sink.
 // Only the scheduler, interrupt delivery and IOP backing memory are fixtures.
-#include "iop/spu2.hpp"
-#include "iop/kernel.hpp"
-#include "iop/hw.hpp"
+#include "audio/spu2_clock_fixture.hpp"
 #include "ps2/state.hpp"
 #include <algorithm>
 #include <array>
@@ -13,49 +11,17 @@
 #include <vector>
 
 namespace fixture {
-std::uint64_t clock = 0, next = 0;
-ps2::iop::kernel::JobHandler handler = nullptr;
-std::vector<std::int16_t> pcm;
-unsigned irqs = 0;
 int checks = 0, failed = 0;
 void check(bool ok, const char *name) {
     ++checks;
     if (!ok) ++failed;
     std::printf("%s %s\n", ok ? "PASS" : "FAIL", name);
 }
-void advance() {
-    clock = next;
-    handler(ps2::iop::kernel::Job{ps2::iop::kernel::kJobSpuTick});
-}
-}
-namespace ps2::iop {
-std::uint8_t g_ram[kRamSize + 16] = {};
-void bad_span(const char *, std::uint32_t, std::uint64_t, const char *) { std::abort(); }
-}
-namespace ps2::iop::hw {
-void dma_progress(unsigned, std::uint32_t) {}
-void raise_interrupt(unsigned) { ++fixture::irqs; }
-}
-namespace ps2::iop::kernel {
-std::uint64_t now() { return fixture::clock; }
-void register_job(std::uint32_t kind, JobHandler h) {
-    if (kind == kJobSpuTick) fixture::handler = h;
-}
-void schedule(std::uint64_t at, const Job &job) {
-    if (job.kind == kJobSpuTick) fixture::next = at;
-}
 }
 namespace {
 namespace spu = ps2::iop::spu2;
-void reg(unsigned off, unsigned value) { spu::write(0x1f900000u + off, value, 2); }
-void reset() {
-    fixture::clock = fixture::next = 0;
-    fixture::pcm.clear(); fixture::irqs = 0;
-    spu::reset();
-    spu::set_sink([](const std::int16_t *lr, std::size_t frames) {
-        fixture::pcm.insert(fixture::pcm.end(), lr, lr + frames * 2);
-    });
-}
+using fixture::reg;
+using fixture::reset;
 void voices(unsigned count, bool negative, unsigned core = 0, bool wet = false) {
     const unsigned base = core * 0x400;
     const unsigned start = 0x4000 + core * 0x1000;
@@ -119,8 +85,10 @@ int main() {
     }
     check(exact, "ADMA channels, frame count and safe-range fixed-point rounding remain exact");
     ps2::state::Writer state; spu::state(state);
+    const auto next_tick = fixture::next;
     fixture::advance(); const auto after = fixture::pcm;
     ps2::state::Reader restore(state.out.data(), state.out.size()); spu::state(restore);
+    fixture::next = next_tick;
     fixture::pcm.resize(960); fixture::advance();
     check(fixture::pcm == after, "existing SPU2 state layout round-trips on the dry path");
 

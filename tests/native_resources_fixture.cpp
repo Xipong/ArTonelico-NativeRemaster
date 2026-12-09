@@ -13,24 +13,17 @@
 #include <iostream>
 #include <stdexcept>
 #include <vector>
+#include "fixtures/resource_aot.hpp"
+
 using namespace ps2;
 using namespace ps2::at1_native_resources;
-void check(bool b,const char *what){if(!b)throw std::runtime_error(what);}
-#include "fixtures/ee_ram_only.hpp"
-namespace ps2 {
-Cpu g_cpu{};
-
-std::uint32_t mfc0(Cpu &c,std::uint32_t reg,std::uint32_t){return c.cop0[reg];}
-void set_interrupts(Cpu &c,bool b){if(b)c.cop0[12]|=0x10000;else c.cop0[12]&=~0x10000;}
-bool preempt(Cpu &c){c.budget+=20000000;return false;}
-}
-static unsigned io_reads{},allocations{},frees{},captures{};
-static bool forbid_io{},capture_caller{};
+using namespace resource_aot_fixture;
+static bool capture_caller{};
+static unsigned captures{};
 static std::vector<std::uint8_t> font_pack,expected_capture;
-static unsigned captured_pointer{},captured_size{},alloc_size{};
+static unsigned captured_pointer{},captured_size{};
 static void witness(Cpu &c,unsigned pc){
-    if(pc==0x100388){++allocations;check(c.r[4].w[0]==16,"allocator alignment");alloc_size=c.r[5].w[0];}
-    if(pc==0x1003c0)++frees;
+    witness_allocator(c, pc);
     if(pc==0x103784 && capture_caller){
         captured_pointer=c.r[2].w[0];captured_size=ld32(c.r[29].w[0]);++captures;
         check(captured_size==expected_capture.size(),"actual caller out-size");
@@ -39,31 +32,15 @@ static void witness(Cpu &c,unsigned pc){
 }
 #include "native_resources_slices.hpp"
 namespace gen {
-void unit_0001(Cpu &c,std::uint32_t entry,std::uint32_t){
-    // Only the cache allocation is supplied by the fixture. The generated
-    // resource entry, LZR, allocation and free execute in the CPU slice.
-    if(entry!=104u)throw std::runtime_error("unexecuted cache/IO entry");
-    ++io_reads;check(!forbid_io,"handled path attempted original disc/cache IO");
-    check(std::string(reinterpret_cast<char*>(g_ram+c.r[4].w[0]))=="fpack/font.fp","unexpected FP IO");
-    std::copy(font_pack.begin(),font_pack.end(),g_ram+0x1100000);
-    st32(c.r[5].w[0],0);st32(c.r[6].w[0],font_pack.size());
-    set32(c.r[2],0x1100000);c.budget-=7;c.pc=c.r[31].w[0];
+void unit_0001(Cpu &c, std::uint32_t entry, std::uint32_t) {
+    copy_original_pack(c, entry, "fpack/font.fp", font_pack);
 }
 }
-static std::vector<std::uint8_t> read(const std::filesystem::path &p,std::size_t limit){
-    std::ifstream f(p,std::ios::binary|std::ios::ate);check(bool(f),"file open");
-    const auto n=f.tellg();check(n>=0&&std::uint64_t(n)<=limit,"file bound");
-    std::vector<std::uint8_t>b(static_cast<std::size_t>(n));f.seekg(0);check(bool(f.read(reinterpret_cast<char*>(b.data()),b.size())),"file short");return b;
-}
-static void setup(const std::vector<std::uint8_t> &elf){
-    std::memset(g_ram,0,kRamSize);std::copy(elf.begin()+0x1000,elf.begin()+0x1000+9938616,g_ram+0x100000);
-    g_cpu={};g_cpu.cop0[12]=0x70010c01;g_cpu.r[28].sd[0]=0xa7ea70;
-    for(unsigned i=0;i<128;++i){auto p=0x8fb800+i*8;st32(p+8,p);st32(p+12,p);}
-    st32(0x8fb7f8,0x8fb7f0);st32(0x8fb804,0);st32(0x8fb808,0xe00008);
-    st32(0xe0000c,0x100001);st64(0x8fbc08,0xfffffff0ull);
-    st32(0x8fbc58,0);st32(0x8fbc5c,0);
-    st32(0xacd660,0);st32(0xacd664,0);st32(0xacd668,0);
-    io_reads=allocations=frees=captures=0;alloc_size=0;capture_caller=false;
+
+static void setup(const std::vector<std::uint8_t> &elf) {
+    setup_retail_heap(elf);
+    captures = 0;
+    capture_caller = false;
 }
 static void begin(Cpu &c,unsigned pc,const std::string &name,unsigned out=0x180100){
     std::memcpy(g_ram+0x180000,name.c_str(),name.size()+1);st32(out,0xcafebabe);
@@ -71,23 +48,15 @@ static void begin(Cpu &c,unsigned pc,const std::string &name,unsigned out=0x1801
     for(unsigned i=16;i<=23;++i){c.r[i].d[0]=0x1234000000000000ull+i;c.r[i].d[1]=0xaabb000000000000ull+i;}
     c.pc=pc;c.budget=20000000;
 }
-static void resume(Cpu &c){for(unsigned n=0;c.pc!=0xface000;++n){check(n<20000,"AOT fixture loop");c.pc&=~kUnwind;sliced_dispatch(c,0);}}
 static void invoke(Cpu &c,unsigned pc,const std::string &name){begin(c,pc,name);resume(c);}
-static void check_restored(const Cpu &before,const Cpu &after){
-    check(after.pc==0xface000 && after.r[29].w[0]==before.r[29].w[0] && after.r[31].d[0]==before.r[31].d[0],"return/stack/RA ABI");
-    for(unsigned i=16;i<=23;++i)check(!std::memcmp(&before.r[i],&after.r[i],sizeof(Reg128)),"callee-save128 ABI");
-    check(after.budget<before.budget,"allocator/native copy budget lost");
-    check(ld32(0x8fbc58)==0 && ld32(0x8fbc5c)==0 && after.cop0[12]==before.cop0[12],"original lock/interrupt lifetime");
-    check(session().pending_count()==0,"pending frame leaked");
-}
 static void release(Cpu &c,unsigned pointer){
     c.r[4].sd[0]=pointer;c.pc=0x1003c0;c.r[31].sd[0]=0xface000;resume(c);
     if(frees==allocations)check(ld32(0x8fb808)==0xe00008 && ld32(0xe0000c)==0x100001,"original free did not restore top chunk");
 }
 int main(int argc,char **argv){try{
     check(argc==5,"MODE ELF BLOB FP");const std::string mode=argv[1];
-    auto elf=read(std::filesystem::u8path(argv[2]),16<<20);auto blobpath=std::filesystem::u8path(argv[3]);
-    auto bytes=read(blobpath,1<<20);font_pack=read(std::filesystem::u8path(argv[4]),65536);std::string error;
+    auto elf=read_fixture_file(std::filesystem::u8path(argv[2]),16<<20);auto blobpath=std::filesystem::u8path(argv[3]);
+    auto bytes=read_fixture_file(blobpath,1<<20);font_pack=read_fixture_file(std::filesystem::u8path(argv[4]),65536);std::string error;
     Package package;check(package.load(bytes,error),error.c_str());check(package.payload(9).empty(),"ordinal bound");
     if(mode=="reader"){
         for(std::size_t size:{0u,7u,127u,2143u,159007u}){Package p;check(!p.load(std::vector<std::uint8_t>(bytes.begin(),bytes.begin()+size),error)&&!p.ready(),"truncated blob accepted");}

@@ -16,29 +16,23 @@
 #include <iostream>
 #include <stdexcept>
 #include <vector>
+#include "fixtures/resource_aot.hpp"
+
 using namespace ps2;
 using namespace ps2::at1_native_resources;
-void check(bool b,const char *what){if(!b)throw std::runtime_error(what);}
-#include "fixtures/ee_ram_only.hpp"
+using namespace resource_aot_fixture;
 namespace ps2 {
-Cpu g_cpu{};
-
-std::uint32_t mfc0(Cpu &c,std::uint32_t reg,std::uint32_t){return c.cop0[reg];}
-void set_interrupts(Cpu &c,bool b){if(b)c.cop0[12]|=0x10000;else c.cop0[12]&=~0x10000;}
 void call(Cpu &,std::uint32_t,std::uint32_t){throw std::runtime_error("unexpected indirect call");}
 void dispatch(Cpu &,std::uint32_t,std::uint32_t){throw std::runtime_error("unexpected indirect dispatch");}
 void breakpoint(Cpu &,std::uint32_t){throw std::runtime_error("unexpected source breakpoint");}
-bool preempt(Cpu &c){c.budget+=20000000;return false;}
 }
-static unsigned io_reads{},allocations{},frees{},captures{};
-static bool forbid_io{},capture_caller{};
+static unsigned captures{};
 static std::vector<std::uint8_t> original_pack,expected_capture;
 static std::string root_name="fpack/battle.fp";
-static unsigned captured_pointer{},captured_size{},alloc_size{},consumer_entries{},consumer_completed{};
+static unsigned captured_pointer{},captured_size{},consumer_entries{},consumer_completed{};
 static constexpr unsigned descriptor=0xADEAE0+785*320;
 static void witness(Cpu &c,unsigned pc){
-    if(pc==0x100388){++allocations;check(c.r[4].w[0]==16,"allocator alignment");alloc_size=c.r[5].w[0];}
-    if(pc==0x1003c0)++frees;
+    witness_allocator(c, pc);
     if(pc==0x10CAD0){captured_pointer=c.r[2].w[0];captured_size=ld32(c.r[29].w[0]);++captures;}
     if(pc==0x10D520){
         ++consumer_entries;
@@ -49,49 +43,24 @@ static void witness(Cpu &c,unsigned pc){
 }
 #include "tim2_consumer_slices.hpp"
 namespace gen {
-void unit_0001(Cpu &c,std::uint32_t entry,std::uint32_t){
-    // Controlled file/cache boundary ONLY. Original 102298/102684/102610/
-    // 10257c/102a1c/1039c4/1037bc and allocation/free execute unchanged AOT.
-    if(entry!=104u)throw std::runtime_error("unexecuted cache/IO entry");
-    ++io_reads;check(!forbid_io,"handled path attempted original disc/cache IO");
-    check(std::string(reinterpret_cast<char*>(g_ram+c.r[4].w[0]))==root_name,"unexpected FP IO");
-    std::copy(original_pack.begin(),original_pack.end(),g_ram+0x1100000);
-    st32(c.r[5].w[0],0);st32(c.r[6].w[0],original_pack.size());
-    set32(c.r[2],0x1100000);c.budget-=7;c.pc=c.r[31].w[0];
+void unit_0001(Cpu &c, std::uint32_t entry, std::uint32_t) {
+    copy_original_pack(c, entry, root_name, original_pack);
 }
 }
-static std::vector<std::uint8_t> read(const std::filesystem::path &p,std::size_t limit){
-    std::ifstream f(p,std::ios::binary|std::ios::ate);check(bool(f),"file open");
-    const auto n=f.tellg();check(n>=0&&std::uint64_t(n)<=limit,"file bound");
-    std::vector<std::uint8_t>b(static_cast<std::size_t>(n));f.seekg(0);check(bool(f.read(reinterpret_cast<char*>(b.data()),b.size())),"file short");return b;
-}
-static void setup(const std::vector<std::uint8_t> &elf){
-    std::memset(g_ram,0,kRamSize);std::copy(elf.begin()+0x1000,elf.begin()+0x1000+9938616,g_ram+0x100000);
-    g_cpu={};g_cpu.cop0[12]=0x70010c01;g_cpu.r[28].sd[0]=0xa7ea70;
-    for(unsigned i=0;i<128;++i){auto p=0x8fb800+i*8;st32(p+8,p);st32(p+12,p);}
-    st32(0x8fb7f8,0x8fb7f0);st32(0x8fb804,0);st32(0x8fb808,0xe00008);
-    st32(0xe0000c,0x100001);st64(0x8fbc08,0xfffffff0ull);
-    st32(0x8fbc58,0);st32(0x8fbc5c,0);
-    st32(0xacd660,0);st32(0xacd664,0);st32(0xacd668,0);
-    io_reads=allocations=frees=captures=consumer_entries=consumer_completed=0;alloc_size=0;capture_caller=false;
-}
-static void resume(Cpu &c){for(unsigned n=0;c.pc!=0xface000;++n){check(n<20000,"AOT fixture loop");c.pc&=~kUnwind;sliced_dispatch(c,0);}}
-static void check_restored(const Cpu &before,const Cpu &after){
-    check(after.pc==0xface000 && after.r[29].w[0]==before.r[29].w[0] && after.r[31].d[0]==before.r[31].d[0],"return/stack/RA ABI");
-    for(unsigned i=16;i<=23;++i)check(!std::memcmp(&before.r[i],&after.r[i],sizeof(Reg128)),"callee-save128 ABI");
-    check(after.budget<before.budget,"allocator/native copy budget lost");
-    check(ld32(0x8fbc58)==0 && ld32(0x8fbc5c)==0 && after.cop0[12]==before.cop0[12],"original lock/interrupt lifetime");
-    check(session().pending_count()==0,"pending frame leaked");
+
+static void setup(const std::vector<std::uint8_t> &elf) {
+    setup_retail_heap(elf);
+    captures = consumer_entries = consumer_completed = 0;
 }
 
 int main(int argc,char **argv){try{
     check(argc==6 || argc==8,"MODE ELF BLOB FP EXPECTED [ROOT NAME]");const std::string mode=argv[1];
     const std::string name=argc==8?argv[7]:"res/TIM/battle/AT_BATTLE.tm2";
     if(argc==8)root_name=argv[6];
-    auto elf=read(std::filesystem::u8path(argv[2]),16<<20);
+    auto elf=read_fixture_file(std::filesystem::u8path(argv[2]),16<<20);
     auto blobpath=std::filesystem::u8path(argv[3]);
-    original_pack=read(std::filesystem::u8path(argv[4]),128<<20);
-    expected_capture=read(std::filesystem::u8path(argv[5]),16<<20);
+    original_pack=read_fixture_file(std::filesystem::u8path(argv[4]),128<<20);
+    expected_capture=read_fixture_file(std::filesystem::u8path(argv[5]),16<<20);
     setup(elf);std::string error;
     const bool handled=mode=="handled" || mode=="unwind" || mode=="loose" || mode=="loose-unwind";
     if(handled || mode=="loose-fallback" || mode=="loose-reference")check(session().configure(blobpath,kElfSha256,error),error.c_str());

@@ -1,52 +1,16 @@
-// Production kernel included by Python; only HW/clock/renderer endpoints are
-// controlled. Native setter/clamp/mapping/selector and coordinator are real.
-namespace ps2 {
-Cpu g_cpu{}; Options g_options{};
-alignas(16) std::uint8_t g_ram[kRamSize]{},g_spr[kScratchpadSize]{};
-#define LOAD(N,T) T slow_ld##N(std::uint32_t){throw std::runtime_error("IO load");}
-LOAD(8,std::uint8_t) LOAD(16,std::uint16_t) LOAD(32,std::uint32_t) LOAD(64,std::uint64_t)
-#define STORE(N,T) void slow_st##N(std::uint32_t,T){throw std::runtime_error("IO store");}
-STORE(8,std::uint8_t) STORE(16,std::uint16_t) STORE(32,std::uint32_t) STORE(64,std::uint64_t)
-static bool stopped=false;static unsigned pending_hw=0, dispatch_mode=0, dispatch_count=0;
-static std::uint64_t tick=10;
-std::uint64_t frame_count(){return tick;} std::uint64_t frames_run(){return tick;}
-bool halted(){return stopped;}void halt(const std::string&){stopped=true;}
-bool has_code(std::uint32_t){return true;}
-bool preempt(Cpu&){throw std::runtime_error("bounded setter attempted preemption");}
-namespace hw {std::uint32_t intc_pending(){return pending_hw;}std::uint32_t dmac_pending(){return 0;}}
-}
-#ifdef AT1_TEST_WIDE_PACKETS
-namespace ps2 { void breakpoint(Cpu&,std::uint32_t){throw std::runtime_error("EE breakpoint");} }
-using namespace ps2;
-bool packet_mode=false;
-void caps(Cpu&,unsigned);void fill(Cpu&,unsigned);void strip(Cpu&,unsigned);
-void unit_0003(Cpu &c,unsigned e,unsigned){if(e==251)throw std::runtime_error("admitted row emitted local scissor");c.pc=c.r[31].w[0];}
-void unit_0004(Cpu &c,unsigned,unsigned){c.pc=c.r[31].w[0];}
-void unit_0001(Cpu&,unsigned,unsigned){throw std::runtime_error("unexpected DMA flush");}
-#endif
+#include "items_kernel_host.hpp"
 // REUSED FIXTURE HERE
 namespace dp=ps2::at1_desktop_pointer;
 auto &co=dp::session();auto &transport=desktop_input::pointer_bridge();
 namespace ps2 {
 void dispatch(Cpu &c,std::uint32_t,unsigned depth){
- ++dispatch_count;
- if(dispatch_mode==1){c.pc|=kUnwind;return;}
- if(dispatch_mode==2){++kernel::current()->wait_id;}
- if(dispatch_mode==3){c.budget-=193;c.pc=c.r[31].w[0];return;}
- if(dispatch_mode==4){throw std::runtime_error("controlled partial dispatch");}
+ if(selector_fixture::apply_dispatch_fault(c))return;
  check(c.pc==0x142f00,"only original recipe setter dispatched");setter_native(c,0,depth);
 }
 }
 void setup_cpu(){
- using namespace ps2::kernel;
- stopped=false;pending_hw=dispatch_mode=0;
- g_text_call=g_recipe_call=g_in_handler=g_reschedule=false;g_guest_calls.clear();g_pending_alarms.clear();
- g_threads.clear();Thread t;t.id=1;t.status=kRun;t.stack=SP-0x10000;t.stack_size=0x20000;
- g_threads[1]=t;g_current=1;g_ee_thread=std::this_thread::get_id();
- std::memset(&g_cpu,0x5a,sizeof g_cpu);
- g_cpu.r[19].sd[0]=R;g_cpu.r[17].sd[0]=F;g_cpu.r[28].sd[0]=0xa7ea70;g_cpu.r[29].sd[0]=SP;
- g_cpu.r[31].sd[0]=0x313154;g_cpu.r[15].sd[0]=static_cast<std::int16_t>(ld16(G+1088));
- g_cpu.pc=0x313154;g_cpu.cop0[12]=0x70010c01;g_cpu.budget=192;
+ selector_fixture::reset_cpu(SP,SP,0x313154,G);
+ g_cpu.r[19].sd[0]=R;g_cpu.r[17].sd[0]=F;
 }
 void birth_recipe(int mode=4,int scroll=0,bool admitted=true){
  seed_recipe(mode,16,scroll);setup_cpu();g_cpu.r[16].w[0]=R;seam_317488(g_cpu);
@@ -57,8 +21,7 @@ void render_recipe(){
 #ifdef AT1_TEST_WIDE_PACKETS
  if(packet_mode){st32(0x100,0x1c01000);st32(0x130,1);std::memset(g_ram+0x1c01000,0,1024);}
 #endif
- Cpu c{};c.budget=1000000;c.r[4].w[0]=0x100;c.r[5].w[0]=G;c.r[29].w[0]=SP;c.r[31].w[0]=0x14278c;
- st32(SP+16,0x31ae04);st32(SP+32,0x312cb8);mapped_rows=0;draw_native(c,0,0);
+ auto c=selector_fixture::draw_cpu(G,SP,0x312cb8);mapped_rows=0;draw_native(c,0,0);
 }
 void present_recipe(bool success=true,bool aspect=true){
  render_recipe();++tick;co.on_frame_submitted(ram(),tick,aspect);
