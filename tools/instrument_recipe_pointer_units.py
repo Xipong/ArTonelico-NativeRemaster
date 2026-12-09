@@ -8,16 +8,14 @@ from __future__ import annotations
 import argparse
 import json
 from pathlib import Path
-import struct
 from instrument_fastboot_units import plain_path, read_inputs
-from aot_stage import publish, sha, load_sibling
+from aot_stage import publish, sha, load_sibling, ELF_SHA256, retail_elf_binding
 
 
 _INPUT_SOURCE_PROFILES = load_sibling(__file__, 'input_source_profiles')
 RECIPE_MODULE = _INPUT_SOURCE_PROFILES.RECIPE_MODULE
 RECIPE_DESKTOP_SOURCES = _INPUT_SOURCE_PROFILES.RECIPE_DESKTOP_SOURCES
 
-ELF_SHA256 = '2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15'
 UNIT_SHA256 = {
     'unit_0071.cpp': 'e44718855b43b5f703abe928de40c7d11d95526c46ced1ff2f830dcaa1a5e3c5',
     'unit_0005.cpp': '54a7949da91f9bf48d99fa5b0fcc4754b7656c11ed64c233ce1283999ef01c69',
@@ -45,13 +43,11 @@ SUFFIX = '    c.r[15].d[0] = c.r[15].d[0] & 8192ull;\n'
 
 
 def elf_binding(path):
-    data = plain_path(path).read_bytes()
-    if len(data) != 9974324 or sha(data) != ELF_SHA256:
-        raise ValueError('unsupported actual ELF SHA-256/size')
-    for pc, word in (WORDS | TARGET_WORDS).items():
-        if struct.unpack_from('<I', data, pc-0xff000)[0] != word:
-            raise ValueError(f'original instruction drift {pc:08x}')
-    return {'sha256': sha(data), 'size': len(data)}
+    receipt = retail_elf_binding(plain_path(path).read_bytes(), WORDS | TARGET_WORDS,
+                                 opcode_error='original instruction drift {:08x}')
+    del receipt['words']
+    return receipt
+
 
 
 def desktop_original(name, current):

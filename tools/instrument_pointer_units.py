@@ -22,8 +22,8 @@ read_inputs = _stage.read_inputs
 load_binding = _stage.load_binding
 publish = _stage.publish
 
-ELF_SHA256 = '2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15'
-ELF_SIZE = 9974324
+ELF_SHA256 = _stage.ELF_SHA256
+ELF_SIZE = _stage.ELF_SIZE
 UNIT_SHA256 = {
     'unit_0007.cpp': {'18d9161be631d24d2bd5c30e5f4937ea8fecb7ace482be49b85b33bfdc1b1ce6'},
     # Exact raw body, or that body plus the reviewed text choice-entry guard.
@@ -121,21 +121,9 @@ DESKTOP_SOURCES = _INPUT_SOURCE_PROFILES.DESKTOP_SOURCES
 
 
 def elf_binding(elf):
-    elf = plain_path(elf)
-    if not elf.is_file() or elf.stat().st_size != ELF_SIZE:
-        raise ValueError('unsupported actual ELF SHA-256/size')
-    data = elf.read_bytes()
-    if sha(data) != ELF_SHA256:
-        raise ValueError('unsupported actual ELF SHA-256/size')
-    phoff = struct.unpack_from('<I', data, 28)[0]
-    if phoff > len(data) - 32 or struct.unpack_from('<8I', data, phoff) != (
-            1, 0x1000, 0x100000, 0x100000, 9938616, 12745834, 7, 4096):
-        raise ValueError('ELF PT_LOAD mapping drift')
-    for pc, word in WORDS.items():
-        if struct.unpack_from('<I', data, pc - 0xff000)[0] != word:
-            raise ValueError(f'original instruction drift {pc:08X}')
-    return {'sha256': sha(data), 'size': len(data),
-            'words': {f'{pc:08X}': f'{w:08X}' for pc, w in sorted(WORDS.items())}}
+    return _stage.retail_elf_binding(plain_path(elf).read_bytes(), WORDS,
+                                     opcode_error='original instruction drift {:08X}')
+
 
 
 def sites(files):

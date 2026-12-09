@@ -3,13 +3,12 @@
 Never changes input, runtime, SDK or existing output. Review snapshot before apply.
 """
 from __future__ import annotations
-import hashlib
 import json
 from pathlib import Path
 import re
 import struct
 from compile_native_text_overlay import BINDING, exact_keys
-from aot_stage import bound_stage_cli, publish
+from aot_stage import bound_stage_cli, publish, sha
 
 HOOKS = {
     0x195D74: ('set32(c.r[29], c.r[29].w[0] - 304u);', 0x27bdfed0),
@@ -67,10 +66,6 @@ def instrument_hymmnos_packets(source, elf):
     if source.count(anchor) != 1 or HYMMNOS_SPLIT in source:
         raise ValueError('Hymmnos packet batch-count seam drift')
     return source.replace(anchor, HYMMNOS_BATCH + HYMMNOS_SPLIT + subtract, 1)
-
-
-def sha(b):
-    return hashlib.sha256(b).hexdigest()
 
 
 def inventory(folder):

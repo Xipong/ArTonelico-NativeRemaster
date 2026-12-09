@@ -6,7 +6,6 @@ already instrumented shared 1321D4/132CD8 metric labels. Do not double-inject th
 Input is read-only; output must be a fresh, disjoint, owned directory.
 """
 from __future__ import annotations
-import hashlib
 import json
 from pathlib import Path
 import re
@@ -15,7 +14,7 @@ from compile_native_text_overlay import BINDING, exact_keys
 from instrument_text_units import inventory
 from game_source_bindings import UI_PROFILE_PATH, inspect_system_menu, load_profile
 from native_sources import UI_INSTRUMENTATION_SOURCES
-from aot_stage import bound_stage_cli, publish, load_sibling
+from aot_stage import bound_stage_cli, publish, load_sibling, sha
 
 input_identity = load_sibling(__file__, 'instrument_input_identity')
 
@@ -354,10 +353,6 @@ def active_profile(profile=None):
            for group, names in required.items()):
         raise ValueError('UI profile does not match the native observer contract')
     return profile
-
-
-def sha(data):
-    return hashlib.sha256(data).hexdigest()
 
 
 def system_widget_binding(profile, image):

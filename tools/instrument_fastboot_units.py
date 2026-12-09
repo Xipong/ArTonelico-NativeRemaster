@@ -12,7 +12,6 @@ import importlib.util
 import json
 from pathlib import Path
 import re
-import struct
 
 # These standalone producers also support import by filename outside tools/.
 _stage_spec = importlib.util.spec_from_file_location('aot_stage', Path(__file__).with_name('aot_stage.py'))
@@ -24,8 +23,8 @@ read_inputs = _stage.read_inputs
 load_binding = _stage.load_binding
 publish = _stage.publish
 
-ELF_SHA256 = '2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15'
-ELF_SIZE = 9974324
+ELF_SHA256 = _stage.ELF_SHA256
+ELF_SIZE = _stage.ELF_SIZE
 # Proven retail-2f0a3fe2-text-ascii units. Neither text nor widescreen touches
 # these units. Pin complete bodies, not a caller-supplied snapshot of arbitrary C++.
 UNIT_SHA256 = {
@@ -62,26 +61,14 @@ RECEIPT_NAME = 'at1-fastboot-instrumentation.json'
 
 
 def elf_binding(elf):
-    elf = plain_path(elf)
-    if not elf.is_file() or elf.stat().st_size != ELF_SIZE:
-        raise ValueError('unsupported actual ELF SHA-256/size')
-    data = elf.read_bytes()
-    if len(data) != ELF_SIZE or sha(data) != ELF_SHA256:
-        raise ValueError('unsupported actual ELF SHA-256/size')
-    phoff = struct.unpack_from('<I', data, 28)[0]
-    # This VMA-to-offset mapping is valid ONLY for this proven file-backed load.
-    if phoff > len(data) - 32 or struct.unpack_from('<8I', data, phoff) != (
-            1, 0x1000, 0x100000, 0x100000, 9938616, 12745834, 7, 4096):
-        raise ValueError('ELF PT_LOAD mapping drift')
-    for pc, word in WORDS.items():
-        if struct.unpack_from('<I', data, pc - 0xff000)[0] != word:
-            raise ValueError(f'hook source instruction drift: {pc:08X}')
-    offset = OPENING_ADDRESS - 0xff000
+    data = plain_path(elf).read_bytes()
+    receipt = _stage.retail_elf_binding(data, WORDS)
+    offset = OPENING_ADDRESS - _stage.ELF_VMA_BIAS
     if data[offset:offset + len(OPENING)] != OPENING:
         raise ValueError('title-opening filename witness drift')
-    return {'sha256': sha(data), 'size': len(data),
-            'words': {f'{pc:08X}': f'{word:08X}' for pc, word in sorted(WORDS.items())},
-            'opening_address': f'{OPENING_ADDRESS:08X}', 'opening_sha256': sha(OPENING)}
+    receipt.update(opening_address=f'{OPENING_ADDRESS:08X}', opening_sha256=sha(OPENING))
+    return receipt
+
 
 
 def sites(files):
