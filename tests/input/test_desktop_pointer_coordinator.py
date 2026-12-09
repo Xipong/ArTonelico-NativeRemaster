@@ -325,12 +325,12 @@ void gallery_native_image() {
     std::memset(PS2_RAM+storage+backdrop::current_offset,0x27,backdrop::rgb_bytes);
     std::memset(PS2_RAM+storage+backdrop::old_offset,0x63,backdrop::rgb_bytes);
     st64(backdrop::descriptor+32,(1ull<<20)|(10ull<<26)|(5ull<<30));
-    at1_tim2_transfer::submit.store(+[](Cpu&,unsigned display,const at1_tim2_transfer::Upload &image) {
-        if(!gallery_capture || display!=backdrop::display || !image.valid() ||
-           image.source!=at1_tim2_transfer::SourceIdentity{backdrop::descriptor,0,0} ||
-           image.width!=1024 || image.height!=backdrop::band_height || image.format!=1)
+    at1_backdrop_source::band_submit.store(+[](const ::at1::display_resources::BandImage &image) {
+        if(!gallery_capture || image.width!=1024 || !image.band.pending ||
+           image.band.top>=backdrop::height || image.band.top%backdrop::band_height)
             throw std::runtime_error("unexpected Gallery native image publication");
-        return true;
+        const auto pixels=image.band.pending->linear_band(image.band.top,image.width,image.band.padding);
+        return pixels.size()==image.width*backdrop::band_height*3;
     });
 }
 '''
