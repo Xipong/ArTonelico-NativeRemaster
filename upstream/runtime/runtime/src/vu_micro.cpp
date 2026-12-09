@@ -440,17 +440,26 @@ void run_reference(std::uint32_t address);
 // A program seen at an entry before: the instruction pairs it can reach (as runs of addresses) and their code. When the code is
 // uploaded again and those pairs hold the same code, reachable() would find the same pairs and program_key() the same key.
 struct Candidate {
-    std::vector<std::uint32_t> runs;
+    struct Run { std::uint32_t pc, bytes; };
+    std::vector<Run> runs;
     std::unique_ptr<std::uint8_t[]> code;
     std::uint64_t key = 0;
     std::uint32_t pages = 0;
 };
 
+struct Vu0Entry {
+    std::uint64_t generation = 0, key = 0;
+    std::uint32_t pages = 0;
+    ProgramFn function = nullptr;
+    std::vector<Candidate> candidates;
+    std::uint32_t next = 0, selected = UINT32_MAX;
+};
+
 bool candidate_matches(const Candidate &c, const std::uint8_t *unit_code) {
     const std::uint8_t *code = c.code.get();
-    for (std::size_t i = 0; i < c.runs.size(); i += 2) {
-        if (std::memcmp(unit_code + c.runs[i], code, c.runs[i + 1]) != 0) return false;
-        code += c.runs[i + 1];
+    for (const auto [pc, bytes] : c.runs) {
+        if (std::memcmp(unit_code + pc, code, bytes) != 0) return false;
+        code += bytes;
     }
     return true;
 }
@@ -466,8 +475,7 @@ Candidate make_candidate(const std::vector<std::uint32_t> &pcs, const std::uint8
         while (end < pcs.size() && pcs[end] == pcs[end - 1] + 8u) ++end;
         const auto pc = pcs[first];
         const auto bytes = static_cast<std::uint32_t>((end - first) * 8u);
-        c.runs.push_back(pc);
-        c.runs.push_back(bytes);
+        c.runs.push_back({pc, bytes});
         c.pages |= code_page_mask(pc, bytes);
         // Store, and later compare, the exact reachable bytes (not a hash).
         std::memcpy(saved, unit_code + pc, bytes);
@@ -489,8 +497,7 @@ bool candidate_matches_dirty(const Candidate &c, const std::uint8_t *unit_code,
         if (g_code_pages[page] > previous) dirty |= 1u << page;
     }
     const auto *saved = c.code.get();
-    for (std::size_t i = 0; i < c.runs.size(); i += 2) {
-        const auto pc = c.runs[i], bytes = c.runs[i + 1];
+    for (const auto [pc, bytes] : c.runs) {
         for (auto pages = dirty & code_page_mask(pc, bytes); pages; pages &= pages - 1) {
             const auto page = std::countr_zero(pages) * page_bytes;
             const auto start = std::max(pc, page);
@@ -503,8 +510,7 @@ bool candidate_matches_dirty(const Candidate &c, const std::uint8_t *unit_code,
     return true;
 }
 
-template<class Entry>
-const Candidate *find_candidate(Entry &e, const std::uint8_t *unit_code,
+const Candidate *find_candidate(Vu0Entry &e, const std::uint8_t *unit_code,
                                 std::uint64_t previous) {
     auto skip = e.candidates.size();
     if (previous && g_full_code_change <= previous && e.selected < skip) {
@@ -520,24 +526,17 @@ const Candidate *find_candidate(Entry &e, const std::uint8_t *unit_code,
     return nullptr;
 }
 
-template<std::uint32_t Limit, class Entry>
-void remember_candidate(Entry &e, Candidate c) {
-    if (e.candidates.size() < Limit) {
+void remember_candidate(Vu0Entry &e, Candidate c) {
+    constexpr std::uint32_t kLimit = 4;
+    if (e.candidates.size() < kLimit) {
         e.selected = static_cast<std::uint32_t>(e.candidates.size());
         e.candidates.push_back(std::move(c));
     } else {
-        e.selected = e.next++ % Limit;
+        e.selected = e.next++ % kLimit;
         e.candidates[e.selected] = std::move(c);
     }
 }
 
-struct Vu0Entry {
-    std::uint64_t generation = 0, key = 0;
-    std::uint32_t pages = 0;
-    ProgramFn function = nullptr;
-    std::vector<Candidate> candidates;  // the programs seen at this entry (only their keys are used: the function is looked up again)
-    std::uint32_t next = 0, selected = UINT32_MAX;
-};
 Vu0Entry g_vu0_entries[512];
 std::unordered_set<std::uint64_t> g_vu0_rejected;
 std::uint64_t g_vu0_compiled = 0, g_vu0_interpreted = 0, g_vu0_checked = 0, g_vu0_mismatches = 0;
@@ -561,7 +560,7 @@ ProgramFn lookup_vu0(std::uint32_t address) {
         Candidate c = make_candidate(pcs, g_vu0_code);
         c.key = e.key;
         e.pages = c.pages;
-        remember_candidate<4>(e, std::move(c));
+        remember_candidate(e, std::move(c));
     }
     const auto it = g_vu0_programs.find(e.key);
     e.function = it == g_vu0_programs.end() || g_vu0_rejected.count(e.key) ? nullptr : it->second;
@@ -631,22 +630,21 @@ bool run_compiled_vu0(std::uint32_t address) {
     g_cpu.vu0 = before;
     std::memcpy(g_vu0_mem, memory, sizeof memory);
     run_reference(address);
-    auto &checked = g_vu0_checked;
-    auto &mismatches = g_vu0_mismatches;
-    ++checked;
+    ++g_vu0_checked;
     const bool registers_match = same_vu0_regs(after, g_cpu.vu0);
-    if (!registers_match || std::memcmp(after_memory, g_vu0_mem, sizeof after_memory)) {
-        ++mismatches;
+    const bool memory_matches = std::memcmp(after_memory, g_vu0_mem, sizeof after_memory) == 0;
+    if (!registers_match || !memory_matches) {
+        ++g_vu0_mismatches;
         Vu0Entry &e = g_vu0_entries[(address & 4095u) >> 3];
         std::fprintf(stderr, "[vu0-check] key %016llX entry %04X mismatch: regs %d mem %d; using reference\n",
                      static_cast<unsigned long long>(e.key), address,
-                     !registers_match,
-                     std::memcmp(after_memory, g_vu0_mem, sizeof after_memory) != 0);
+                     !registers_match, !memory_matches);
         g_vu0_rejected.insert(e.key);
         for (Vu0Entry &entry : g_vu0_entries) entry.generation = 0;
     }
-    if (checked == 1 || checked % 10000 == 0)
-        std::fprintf(stderr, "[vu0-check-summary] %llu calls, %llu mismatches\n", static_cast<unsigned long long>(checked), static_cast<unsigned long long>(mismatches));
+    if (g_vu0_checked == 1 || g_vu0_checked % 10000 == 0)
+        std::fprintf(stderr, "[vu0-check-summary] %llu calls, %llu mismatches\n",
+                     static_cast<unsigned long long>(g_vu0_checked), static_cast<unsigned long long>(g_vu0_mismatches));
     return true;
 }
 
@@ -679,25 +677,27 @@ std::uint32_t itop() { return vif::itop(0); }
 void interpret(std::uint32_t pc) { run_reference(pc); }
 
 void run(std::uint32_t address) {
-    static const bool report = [] {
-        if (std::getenv("PS2_VU0_STATS") || std::getenv("PS2_VU0_VERIFY")) std::atexit([] {
+    struct Reporting { bool total, periodic; };
+    static const Reporting reporting = [] {
+        const bool periodic = std::getenv("PS2_VU0_STATS") != nullptr;
+        const bool total = periodic || std::getenv("PS2_VU0_VERIFY") != nullptr;
+        if (total) std::atexit([] {
             std::fprintf(stderr, "[vu0] compiled %llu interpreted %llu checked %llu mismatches %llu restarts %llu\n",
                 static_cast<unsigned long long>(g_vu0_compiled), static_cast<unsigned long long>(g_vu0_interpreted),
                 static_cast<unsigned long long>(g_vu0_checked), static_cast<unsigned long long>(g_vu0_mismatches),
                 static_cast<unsigned long long>(g_vu0_restarts));
         });
-        return true;
+        return Reporting{total, periodic};
     }();
-    (void)report;
     const bool compiled = run_compiled_vu0(address);
-    if (compiled) ++g_vu0_compiled; else ++g_vu0_interpreted;
-    static const bool stats = std::getenv("PS2_VU0_STATS") != nullptr;
-    if (stats && (g_vu0_compiled + g_vu0_interpreted) % 1000000 == 0)
-        std::fprintf(stderr, "[vu0] compiled %llu interpreted %llu restarts %llu\n",
-                     static_cast<unsigned long long>(g_vu0_compiled), static_cast<unsigned long long>(g_vu0_interpreted),
-                     static_cast<unsigned long long>(g_vu0_restarts));
-    if (compiled) return;
-    run_reference(address);
+    if (reporting.total) {
+        ++(compiled ? g_vu0_compiled : g_vu0_interpreted);
+        if (reporting.periodic && (g_vu0_compiled + g_vu0_interpreted) % 1000000 == 0)
+            std::fprintf(stderr, "[vu0] compiled %llu interpreted %llu restarts %llu\n",
+                         static_cast<unsigned long long>(g_vu0_compiled), static_cast<unsigned long long>(g_vu0_interpreted),
+                         static_cast<unsigned long long>(g_vu0_restarts));
+    }
+    if (!compiled) run_reference(address);
 }
 
 void run_reference(std::uint32_t address) {
