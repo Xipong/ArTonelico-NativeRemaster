@@ -18,7 +18,7 @@ void queue_image_layer(const Recipe &item,const std::shared_ptr<const ::at1::hd:
     }
     // Supply the replacement at the typed boundary where the asset resolver
     // normally hands over the immutable selected image.
-    gpu::emit_all();
+    gpu::flush_all();
     SceneWorldDraw draw;
     draw.object=item.source;
     const auto &state=item.state;

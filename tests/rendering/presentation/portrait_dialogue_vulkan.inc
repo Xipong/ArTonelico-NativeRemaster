@@ -362,7 +362,7 @@ void qhd_portrait_dialogue_pixels() {
             const hud::Scope proof(actor ? &source : nullptr);
             ++g_setup_generation;
             gpu::draw(pal,tip.data(),tip.size(),sample);
-            gpu::emit_all();
+            gpu::flush_all();
         }
         if (body_visible && !draw_native_ui(ps2::renderer::gpu::canvas_target(text.ctx[0]),text_body,&reason))
             throw std::runtime_error(std::string("ordinary native body: ")+(reason?reason:"unknown"));

@@ -324,7 +324,7 @@ void masked_clear_after_canvas(bool paint_ink) {
     const auto vertices=make_sprite({0,0,width,height},0x203050);
     ++g_setup_generation;
     draw(source,vertices.data(),vertices.size(),{});
-    emit_all();
+    flush_all();
     need(hw::scene_picture({fixture_color,width,height,1},!paint_ink,true).width==width,"select masked clear");
     const auto image=hw::scene_seal_texture();
     need(bool(image),"seal masked clear");

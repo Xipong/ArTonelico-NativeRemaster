@@ -1429,7 +1429,7 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
                 program->skin=std::move(binding);
             }
             if(program && program->uv) {
-                emit_all();hw::scene_position(g_commands.size());hw::scene_world_uv_prepare(program->uv);
+                flush_all();hw::scene_position(g_commands.size());hw::scene_world_uv_prepare(program->uv);
             }
             WorldDraw object;
             object.resource=object.instance=first;
@@ -1444,7 +1444,7 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
             }
             if(image) {
                 author.publish(object);
-                emit_all();
+                flush_all();
                 hw::SceneWorldDraw native;
                 native.object=object;
                 make_setup(field,field.prim,native.setup.data());make_mip(field,field.prim,native.mipmaps.data());
@@ -1472,7 +1472,7 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
             std::array fan{v[0],v[1],v[3],v[2]};
             for(auto &corner:fan){corner.r=118;corner.g=111;corner.b=126;corner.a=87;}
             const auto render_fan=[&] {
-                emit_all();
+                flush_all();
                 hw::SceneMaterial material{};
                 const auto &setup=material.raster.words;
                 std::array<unsigned,kMipWords> mip{};

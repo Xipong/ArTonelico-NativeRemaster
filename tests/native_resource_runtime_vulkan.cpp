@@ -437,7 +437,7 @@ void offscreen_surface() {
                 v.x=16*xs[i];v.y=16*ys[i];v.z=depths[draw][i];v.rgba=tints[draw][i];
             }
             ps2::renderer::render_screen(triangle);
-            if(split)emit_all();
+            if(split)flush_all();
         }
     };
     const auto read_crossed_depth=[&] {

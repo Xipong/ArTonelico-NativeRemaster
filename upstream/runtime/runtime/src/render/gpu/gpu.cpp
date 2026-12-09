@@ -1082,7 +1082,7 @@ static void record_scene_input(const Batch &b,hw::SceneBatch batch) {
     hw::scene_batch(batch,mip_selection);
 }
 
-void flush_batch() {
+void flush_all() {
     Batch &b = g_batch;
     if (b.prims.empty()) {
         b.key = ~0ull;
@@ -1117,16 +1117,7 @@ void flush_batch() {
     reset_batch();
 }
 
-// The ranges are made again only when the batch's box grew; the check is inlined, as draw() asks for every textured shape.
-void emit_all() {
-    flush_batch();
-}
-
 void submit();
-
-void flush_all() {
-    emit_all();
-}
 
 void on_error(At1VkDevice , At1VkErrorType type, At1VkStringView message, void *) {
     const auto bytes = message.data ? (message.length == AT1_VK_STRLEN ? std::strlen(message.data) : message.length) : 0;
@@ -2979,7 +2970,7 @@ static bool draw_native_unclipped(const State &st, std::uint64_t attr, const Set
         return false;
     }
     auto &b=g_batch;
-    emit_all();
+    flush_all();
 
     const auto &target=st.ctx[(attr>>9)&1u];
     b.width=target.native_width;b.height=target.native_height;
@@ -3155,7 +3146,7 @@ static bool draw_impl(const State &st, const Vertex *v, int count, const at1::hu
     const std::uint64_t key = cache.key;
     if (b.key != ~0ull && (b.key != key || b.color_resource!=c.native_color || b.depth_resource!=c.native_depth)) {
         g_why = kWhyKey;
-        emit_all();
+        flush_all();
     }
 
     if (b.prims.empty()) {
@@ -3230,7 +3221,7 @@ static bool draw_impl(const State &st, const Vertex *v, int count, const at1::hu
     b.maxy = std::max(b.maxy, maxy);
     if (b.prims.size() >= kPrimWords * 65536) {
         g_why = kWhySize;
-        emit_all();
+        flush_all();
     }
     return true; // the ordered batch owns this primitive
 }
@@ -3255,7 +3246,7 @@ void draw_raster_band(const State &state,const Vertex *vertices,
 
 std::optional<scene_source::RoomViewport> room_viewport(const Context &context) {
     // Pending raster batches can change the active target; certify after emission.
-    emit_all();
+    flush_all();
     return hw::scene_room_viewport(context.native_color,context.native_depth,context.native_width,context.native_height);
 }
 
@@ -3267,7 +3258,7 @@ void draw_world_geometry(const MaterialState &state,scene_source::WorldDraw obje
     if (!g_pc_scene || !scene_source::valid(source,camera))
         throw std::logic_error("invalid persistent scene submission");
     // Bind the current native target and immutable source material before drawing.
-    emit_all();
+    flush_all();
     const auto original_tint=source.tint;
     if (camera) {
         draw.object.frame=frame.value_or(camera->sample);
@@ -3344,7 +3335,7 @@ void retire_world_geometry(std::uint32_t begin,std::uint32_t bytes,scene_source:
 }
 
 void prepare_world_uv(const std::shared_ptr<scene_source::WorldUvValue> &value) {
-    emit_all();
+    flush_all();
     hw::scene_position(static_cast<std::uint32_t>(g_commands.size()));
     hw::scene_world_uv_prepare(value);
 }
