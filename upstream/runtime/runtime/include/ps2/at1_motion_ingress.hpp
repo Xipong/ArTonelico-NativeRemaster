@@ -1,36 +1,15 @@
 #pragma once
 // Opt-in source writer/ordered queue census, independent of live replay validity.
+#include "source_frame_range.hpp"
 #include <array>
-#include <charconv>
 #include <cstdint>
 #include <cstdio>
-#include <cstdlib>
-#include <string_view>
 
 namespace ps2::motion_ingress {
-struct Range {
-    std::uint64_t first{}, last{};
-    static Range parse(std::string_view text) noexcept {
-        const auto colon=text.find(':');
-        if (!colon || colon==text.npos) return {};
-        const auto read=[](std::string_view s,std::uint64_t &n) {
-            const auto end=s.data()+s.size();
-            const auto [at,ec]=std::from_chars(s.data(),end,n);
-            return at==end && ec==std::errc{};
-        };
-        Range r;
-        if (!read(text.substr(0,colon),r.first) || !read(text.substr(colon+1),r.last) ||
-            !r.first || r.last<r.first || r.last-r.first>=64) return {};
-        return r;
-    }
-    bool includes(std::uint64_t n) const noexcept { return first && first<=n && n<=last; }
-};
+using Range = diagnostics::SourceFrameRange<64>;
 inline const Range &range() noexcept {
-    static const auto r=[] {
-        const auto *env=std::getenv("AT1_MOTION_INGRESS_TRACE");
-        return env ? Range::parse(env) : Range{};
-    }();
-    return r;
+    static const auto selection = Range::from_environment("AT1_MOTION_INGRESS_TRACE");
+    return selection;
 }
 
 enum class Family { field, qmap_sprite, qmap_quad, actor_sprite, actor_strip, count };
