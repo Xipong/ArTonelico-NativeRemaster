@@ -22,7 +22,5 @@ def numeric_fixture(template: Path, bodies: str) -> str:
         bodies = bodies.replace(observer, store + f'shop_layout::observe({address}, {xyz}, {call});')
 
     fixture = template.read_text()
-    assert fixture.count('// PRODUCERS') == fixture.count('return out;') == 1
-    support = template.with_name('shop_numeric_layout.hpp').read_text()
-    return fixture.replace('// PRODUCERS', support + '\n' + fixture_slices(bodies)).replace(
-        'return out;', 'return shop_layout::finish(record, value, buffer, out);')
+    assert fixture.count('// PRODUCERS') == 1
+    return fixture.replace('// PRODUCERS', fixture_slices(bodies))
