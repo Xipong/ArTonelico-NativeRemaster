@@ -723,7 +723,6 @@ typedef enum At1VkNativeSurfaceKind {
     At1VkNativeSurfaceKind_Win32 = 1,
     At1VkNativeSurfaceKind_Xlib = 2,
     At1VkNativeSurfaceKind_Wayland = 3,
-    At1VkNativeSurfaceKind_Xcb = 5,
 } At1VkNativeSurfaceKind;
 
 typedef struct At1VkSurfaceDescriptor {

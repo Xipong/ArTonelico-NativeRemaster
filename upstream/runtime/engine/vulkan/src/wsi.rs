@@ -905,19 +905,6 @@ pub unsafe extern "C" fn at1VkCreateSurface(
                 None,
             )
         }
-        At1VkNativeSurfaceKind_Xcb
-            if enabled(&instance, khr::xcb_surface::NAME)
-                && !desc.display.is_null()
-                && desc.window != 0
-                && desc.window <= u32::MAX as u64 =>
-        {
-            khr::xcb_surface::Instance::load(&instance.entry, &instance.raw).create_xcb_surface(
-                &vk::XcbSurfaceCreateInfoKHR::default()
-                    .connection(desc.display.cast())
-                    .window(desc.window as u32),
-                None,
-            )
-        }
         At1VkNativeSurfaceKind_Wayland
             if enabled(&instance, khr::wayland_surface::NAME)
                 && !desc.display.is_null()

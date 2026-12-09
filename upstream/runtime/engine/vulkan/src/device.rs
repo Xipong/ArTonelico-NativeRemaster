@@ -402,7 +402,6 @@ unsafe fn create_instance(
         ash::khr::surface::NAME,
         ash::khr::win32_surface::NAME,
         ash::khr::xlib_surface::NAME,
-        ash::khr::xcb_surface::NAME,
         ash::khr::wayland_surface::NAME,
         ash::khr::surface_maintenance1::NAME,
         ash::ext::surface_maintenance1::NAME,
