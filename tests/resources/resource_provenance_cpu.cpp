@@ -58,7 +58,7 @@ auto match(const Material &material) {return consumer.source_match_native(materi
 auto lookup(const Material &material,std::string *key=nullptr) {
     return consumer.lookup_native(material.request,material.texture,key);
 }
-void bind() {consumer.bind_sources(std::atomic_load(&at1::resources::source_catalog));}
+void bind() {consumer.bind_sources(at1::resources::source_catalog.lease());}
 void source_override(const std::filesystem::path &directory,const Bytes &bytes,const Material &material,
                      const std::shared_ptr<const at1::resources::SourceCatalog> &catalog) {
     const auto source=match(material);check(source.asset,"missing source identity");
@@ -214,7 +214,7 @@ void cases(const std::filesystem::path &directory,const std::filesystem::path &f
         std::cout<<"SOURCE_PACKAGE "<<test.file<<" resolved="<<resolved<<" unsupported="<<unknown<<'\n';
         auto missing=test.binding;missing.root_name={};Package unbound;
         check(unbound.load(read(path),error,missing) && !unbound.source_catalog(),"unknown package ancestry invented identity");
-        check(!session.configure(path,"wrong-elf",error,test.binding) && !std::atomic_load(&at1::resources::source_catalog),"failed session retained catalog");
+        check(!session.configure(path,"wrong-elf",error,test.binding) && !at1::resources::source_catalog.lease(),"failed session retained catalog");
     }
     check(!font.empty(),"font source input missing");
 }

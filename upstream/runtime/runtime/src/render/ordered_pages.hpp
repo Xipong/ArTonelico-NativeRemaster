@@ -32,19 +32,29 @@ class OrderedPages {
     };
     template<class U> struct Operands final : Storage {
         explicit Operands(std::size_t size):Storage(&type_key<U>),remaining(size) {}
-        std::vector<std::unique_ptr<Cell<U>[]>> blocks;
-        std::size_t remaining,capacity{},used{};
+        struct Block {
+            std::unique_ptr<Cell<U>[]> cells;
+            std::size_t count;
+        };
+        std::vector<Block> blocks;
+        std::size_t remaining,block{},used{};
         CellBase *append() {
-            if(used==capacity) {
-                const auto first=std::max(std::size_t{1},std::size_t{512}/sizeof(Cell<U>));
-                const auto count=std::min(remaining,capacity ? 2*capacity : first);
-                assert(count);
-                blocks.push_back(std::make_unique<Cell<U>[]>(count));
-                remaining-=count;
-                capacity=count;
+            if(blocks.empty() || used==blocks[block].count) {
+                if(!blocks.empty() && block+1<blocks.size()) {
+                    // A canceled reservation may have crossed a typed block
+                    // boundary. Keep that empty block available for reuse.
+                    ++block;
+                } else {
+                    const auto first=std::max(std::size_t{1},std::size_t{512}/sizeof(Cell<U>));
+                    const auto count=std::min(remaining,blocks.empty() ? first : 2*blocks.back().count);
+                    assert(count);
+                    blocks.push_back({std::make_unique<Cell<U>[]>(count),count});
+                    remaining-=count;
+                    block=blocks.size()-1;
+                }
                 used=0;
             }
-            auto *cell=&blocks.back()[used];
+            auto *cell=&blocks[block].cells[used];
             cell->owner=this;
             cell->item.emplace();
             ++used;
@@ -52,9 +62,14 @@ class OrderedPages {
         }
         void retire(CellBase *cell) noexcept override {static_cast<Cell<U> *>(cell)->item.reset();}
         void cancel(CellBase *cell) noexcept override {
-            // A refused, uncommitted reservation is always the last cell
-            // of its typed pool, even when the previous page is still open.
-            assert(used && cell==&blocks.back()[used-1]);
+            // The producer may cancel both its following prepared value and
+            // the newest unpublished marker, across a typed block boundary.
+            // Neither cell has been visible to the consumer.
+            while(!used && block) {
+                --block;
+                used=blocks[block].count;
+            }
+            assert(used && cell==&blocks[block].cells[used-1]);
             retire(cell);
             --used;
         }

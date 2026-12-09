@@ -79,11 +79,6 @@ inline bool requested(std::string_view catalog,std::string_view table,
                                 headings=="1" || stats=="1");
 }
 inline std::atomic_bool active{false}, battle_resource_served{false};
-#if defined(__cpp_lib_atomic_shared_ptr) && __cpp_lib_atomic_shared_ptr >= 201711L
-inline std::atomic<std::shared_ptr<const resources::SourceCatalog>> sources;
-inline std::atomic<std::shared_ptr<const Materials>> materials;
-#else
-inline std::shared_ptr<const resources::SourceCatalog> sources;
-inline std::shared_ptr<const Materials> materials;
-#endif
+inline ps2::PublishedLease<resources::SourceCatalog> sources;
+inline ps2::PublishedLease<Materials> materials;
 }

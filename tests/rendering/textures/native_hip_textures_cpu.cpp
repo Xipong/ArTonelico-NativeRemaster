@@ -334,9 +334,6 @@ void section_material_case() {
         return hip_scene::part_materials(part,state).get(0,section);
     };
     const auto before_attachment=selected(shape);
-    check(before_attachment && !before_attachment->image_source &&
-          before_attachment->values.contexts[0].test_value==test_coverage,
-          "HiP packet selection did not preserve the section-authored alpha/depth rule");
 
     callback(true,false,1);
     callback(true,false,3);
@@ -356,6 +353,10 @@ void section_material_case() {
           "unrelated Shape state republished its resident material");
     st64(section+48,deeper_coverage);
     const auto revised=selected(shape);
+    check(before_attachment && !before_attachment->image_source &&
+          before_attachment->values.contexts[0].test_value==test_coverage,
+          "first read after source edits and texture attachment lost the original material");
+
     check(revised->values.contexts[0].test_value==deeper_coverage &&
           packet->values.contexts[0].test_value==test_coverage &&
           revised->image_source==packet->image_source && selected(plain_shape)==plain,
@@ -381,8 +382,16 @@ void section_material_case() {
         if (loops==2) { st64(at+32,0);st64(at+40,0xf); }
     };
     write_blend(table+16,1,0x44);write_blend(table+48,2,0x48);
+    bool observed_skipped=false;
+    defer_ram_write(table+32,8,[&](std::uint8_t *out) {
+        observed_skipped=true;
+        const std::uint64_t value=0x44;
+        std::memcpy(out,&value,sizeof(value));
+    });
     st32(shape+8,table);
     check(selected(shape)->values.contexts[0].blend_value==0x48,"HiP skipped the second source packet");
+    check(!observed_skipped && ld64(table+32)==0x44 && observed_skipped,
+          "selecting a later material observed an unrelated skipped packet payload");
     write_blend(table+16,2,0x44);write_blend(table+64,1,0x42);
     check(selected(shape)->values.contexts[0].blend_value==0x42,"HiP reused an old index with the same extent");
     st64(table+64+16,0x54);

@@ -21,14 +21,18 @@
 #include <map>
 #include <optional>
 #include <stdexcept>
+#include <variant>
 
 namespace ps2::hip_scene {
 inline unsigned physical(unsigned address) noexcept {return address&0x1fffffffu;}
-inline std::span<const std::uint8_t> source(unsigned address,std::size_t bytes) {
+inline unsigned source_address(unsigned address,std::size_t bytes) {
     address=physical(address);
     if(address<16 || address>kRamSize || bytes>kRamSize-address)
         throw std::runtime_error("HiP source resource exceeds its RAM allocation");
-    return {ram_access_range(address,bytes),bytes};
+    return address;
+}
+inline std::span<const std::uint8_t> source(unsigned address,std::size_t bytes) {
+    return {ram_access_range(source_address(address,bytes),bytes),bytes};
 }
 template<class T> inline T read(unsigned address) {
     const auto bytes=source(address,sizeof(T));T value;
@@ -55,7 +59,7 @@ inline unsigned first_mesh(unsigned section) {
     // 0x33B888: the high bits of the second span are material flags.
     const auto header=advance(section,16);
     return advance(header,16ull*(2ull+read<std::uint32_t>(header+12)+
-        (read<std::uint32_t>(header+16)&0x7fffu)));
+        (read<std::uint16_t>(header+16)&0x7fffu)));
 }
 inline unsigned next_section(unsigned section) {
     auto at=first_mesh(section);
@@ -67,29 +71,27 @@ inline unsigned next_section(unsigned section) {
 inline std::shared_ptr<const scene_source::WorldGeometry> geometry(
     unsigned descriptor,unsigned shape=0,unsigned part=0,unsigned section=0) {
     descriptor=physical(descriptor);
-    const auto header=read<std::array<std::uint32_t,4>>(descriptor);
-    const auto count=header[3];
+    if(descriptor<16)throw std::runtime_error("HiP source resource exceeds its RAM allocation");
+    const auto [words,flags,count]=read<std::array<std::uint32_t,3>>(advance(descriptor,4));
     if(count>(1u<<20) || count>(kRamSize-16)/64)
         throw std::runtime_error("HiP vertex count is invalid");
-    const auto bytes=16u+64u*count;
-    if(header[1]!=16u*count) {
+    if(words!=16u*count) {
         char message[200];
         std::snprintf(message,sizeof(message),
             "HiP planar geometry extent disagrees with its descriptor: "
             "shape=0x%08x part=0x%08x section=0x%08x descriptor=0x%08x [%08x %08x %08x %08x]",
-            shape,part,section,descriptor,header[0],header[1],header[2],header[3]);
+            shape,part,section,descriptor,read<std::uint32_t>(descriptor),words,flags,count);
         throw std::runtime_error(message);
     }
-    const auto input=source(descriptor,bytes);
+    const auto input=source(advance(descriptor,16),64u*count);
     auto result=std::make_shared<scene_source::WorldGeometry>();
     auto &mesh=*result;
-    std::uint32_t flags;std::memcpy(&flags,input.data()+8,4);
     mesh.count=count;mesh.topology=scene_source::WorldTopology(flags&7u);
     mesh.vertices.resize(count);
     mesh.source_vertices_valid=true;
     for(unsigned i=0;i<count;++i) {
         auto &vertex=mesh.vertices[i];
-        const auto position=input.data()+16+16*i;
+        const auto position=input.data()+16*i;
         std::memcpy(vertex.local.data(),position,16);
         std::memcpy(vertex.normal.data(),position+16*count,16);
         std::memcpy(vertex.uv.data(),position+32*count,8);
@@ -102,8 +104,8 @@ inline std::shared_ptr<const scene_source::WorldGeometry> geometry(
     return result;
 }
 
-// Source records encode material fields with retail numeric selectors. Resolve
-// them here, once, into explicit values; no selector reaches the draw queue.
+// Source records encode material fields with retail numeric selectors.
+// The material reader converts its frozen record into one set of explicit values.
 inline void material_field(scene_source::WorldMaterial &material,unsigned field,std::uint64_t value) {
     using V=scene_source::WorldMaterialValues;
     using C=scene_source::WorldMaterialContext;
@@ -146,7 +148,7 @@ inline void material_field(scene_source::WorldMaterial &material,unsigned field,
     default:throw std::runtime_error("HiP material contains a non-material source operation");
     }
 }
-inline bool decode_material(scene_source::WorldMaterial &material,std::span<const std::uint8_t> input) {
+inline void decode_material(scene_source::WorldMaterial &material,std::span<const std::uint8_t> input) {
     const auto word=[&]<class T>(std::size_t offset) {
         if(offset>input.size() || sizeof(T)>input.size()-offset)
             throw std::runtime_error("HiP material extent is invalid");
@@ -175,7 +177,6 @@ inline bool decode_material(scene_source::WorldMaterial &material,std::span<cons
             throw std::runtime_error("HiP material contains a per-vertex attribute");
         }
     }
-    return true;
 }
 // A section's authored candidate is immutable after resolving its selected
 // resource. Keep the exact source leases that can change that choice, separate
@@ -189,8 +190,9 @@ struct MaterialInputs {
         unsigned address{};
         std::uint64_t revision{};
     };
-    // Two selector fields, one indexed chunk, and up to two material records.
-    std::array<Source,5> sources{};
+    // Section and Shape selectors, plus up to two selected material records.
+    std::array<Source,4> sources{};
+    std::shared_ptr<const at1_geometry::WorldResources::InputChange> index_layout;
     std::array<Texture,2> textures{};
     unsigned source_count{},texture_count{};
     std::uint64_t bindings=hip_textures::material_binding_revision;
@@ -199,10 +201,8 @@ struct MaterialInputs {
         if (!revision) throw std::runtime_error("HiP material source lease is unavailable");
         sources[source_count++]={revision,revision->value};
     }
-    template<class SourceType=MaterialInputs>
-    void watch(unsigned address,unsigned bytes,
-            std::span<const std::pair<unsigned,unsigned>> ranges={}) {
-        watch(at1_geometry::world_resources.watch_input<SourceType>(address,bytes,ranges));
+    void watch(unsigned address,unsigned bytes) {
+        watch(at1_geometry::world_resources.watch_input<MaterialInputs>(address,bytes));
     }
     const hip_textures::Material *texture(unsigned address) {
         const auto *binding=hip_textures::material(address);
@@ -210,7 +210,7 @@ struct MaterialInputs {
         return binding;
     }
     bool unchanged() {
-        if (!source_count) return false;
+        if (!source_count || (index_layout && index_layout->pending)) return false;
         for (unsigned i=0;i<source_count;++i) {
             const auto &source=sources[i];
             if (source.revision->value!=source.snapshot) return false;
@@ -226,8 +226,8 @@ struct MaterialInputs {
         return true;
     }
 };
-inline std::shared_ptr<const scene_source::WorldMaterial> material(unsigned address,
-        std::shared_ptr<const scene_source::WorldMaterial> parent={},MaterialInputs *inputs=nullptr) {
+inline scene_source::WorldMaterialLease material(unsigned address,
+        scene_source::WorldMaterialLease parent={},MaterialInputs *inputs=nullptr) {
     address=physical(address);
     const auto tag=read<std::uint64_t>(address);
     const auto loops=unsigned(tag&0x7fff),nreg=unsigned((tag>>60)&15u),mode=unsigned((tag>>58)&3u);
@@ -237,66 +237,70 @@ inline std::shared_ptr<const scene_source::WorldMaterial> material(unsigned addr
     const auto bytes=16u+unsigned(mode==0 ? values*16 : ((values+1)/2)*16);
     if (inputs) inputs->watch(address,bytes);
     if(!loops && !((tag>>46)&1))return parent;
-    source(address,bytes);
+    source_address(address,bytes);
     const auto *binding=inputs ? inputs->texture(address) : hip_textures::material(address);
+    const auto frozen=binding ? std::optional(*binding) : std::nullopt;
     return at1_geometry::world_resources.get_material(address,bytes,
         [=]{return source(address,bytes);},
-        [=](scene_source::WorldMaterial &out,std::span<const std::uint8_t> input) {
-            if(!decode_material(out,input))return false;
-            if(binding)hip_textures::apply(*binding,out);
-            return true;
+        [frozen](scene_source::WorldMaterial &out,std::span<const std::uint8_t> input) {
+            decode_material(out,input);
+            if(frozen)hip_textures::apply(*frozen,out);
         },std::move(parent),binding ? binding->revision : 0);
 }
-inline std::shared_ptr<const scene_source::WorldMaterial> texture_material(unsigned address,
+inline scene_source::WorldMaterialLease texture_material(unsigned address,
         MaterialInputs *inputs=nullptr) {
-    address=physical(address);source(address,16);
+    address=source_address(address,16);
     if (inputs) inputs->watch(address,16);
     const auto *binding=inputs ? inputs->texture(address) : hip_textures::material(address);
+    const auto frozen=binding ? std::optional(*binding) : std::nullopt;
     return at1_geometry::world_resources.get_material(address,16,
         [=]{return source(address,16);},
-        [=](scene_source::WorldMaterial &out,std::span<const std::uint8_t> input) {
+        [frozen](scene_source::WorldMaterial &out,std::span<const std::uint8_t> input) {
             std::uint64_t value,reg;std::memcpy(&value,input.data(),8);std::memcpy(&reg,input.data()+8,8);
-            material_field(out,binding && binding->plain_record ? 6u : unsigned(reg),value);
-            if(binding)hip_textures::apply(*binding,out);
-            return true;
+            material_field(out,frozen && frozen->plain_record ? 6u : unsigned(reg),value);
+            if(frozen)hip_textures::apply(*frozen,out);
         },{},binding ? binding->revision : 1);
 }
+// A selector needs only the length fields of the traversed records. The
+// bytes between them can belong to independent deferred RAM receipts.
 struct TextureIndex {
-    unsigned bytes{};
-    std::vector<unsigned> records;
-    std::vector<std::pair<unsigned,unsigned>> layout;
+    mutable std::vector<unsigned> records;
+    mutable unsigned next{};
+    mutable std::shared_ptr<at1_geometry::WorldResources::InputChange> layout;
 };
-struct PacketIndexInput {};
-struct PlainIndexInput {};
 struct IndexedTexture {
     unsigned address{};
-    std::shared_ptr<const TextureIndex> index;
+    std::shared_ptr<const at1_geometry::WorldResources::InputChange> layout;
 };
 inline IndexedTexture indexed_texture(unsigned chunk,unsigned index,bool packet) {
     chunk=physical(chunk);
-    if(auto known=at1_geometry::world_resources.find_object<TextureIndex>(chunk,unsigned(packet)))
-        if(index<known->records.size())return {known->records[index],std::move(known)};
-
-    TextureIndex prepared;
-    auto end=advance(chunk,16);
-    for(unsigned i=0;i<=index;++i) {
-        if(i>65535)throw std::runtime_error("HiP texture selector is invalid");
-        prepared.records.push_back(end);
-        prepared.layout.emplace_back(packet ? end : end+16,packet ? 2 : 8);
-        const auto bytes=packet ? 16ull*(1ull+(read<std::uint64_t>(end)&0x7fffu)) :
-            4ull*(8ull+read<std::uint32_t>(end+16)+read<std::uint32_t>(end+20));
-        end=advance(end,bytes);
+    if(chunk<16 || index>65535)throw std::runtime_error("HiP texture selector is invalid");
+    auto &resources=at1_geometry::world_resources;
+    const auto first=advance(chunk,16);
+    const auto header=[&](unsigned record) {return packet ? record : advance(record,16);};
+    const auto width=packet ? 2u : 8u;
+    const auto anchor=header(first);
+    auto table=resources.get_attachment<TextureIndex>(anchor,unsigned(packet)).first;
+    if(!table) {
+        if(!resources.watch_input<TextureIndex>(anchor,width))throw std::runtime_error("Invalid HiP texture index header");
+        table=resources.get_attachment<TextureIndex>(anchor,unsigned(packet)).first;
     }
-    prepared.bytes=end-chunk;
-    const auto bytes=prepared.bytes;
-    const auto table=at1_geometry::world_resources.get_object<TextureIndex>(chunk,bytes,
-        [=]{return source(chunk,bytes);},[&](TextureIndex &out,std::span<const std::uint8_t>) {
-            out=std::move(prepared);
-            at1_geometry::world_resources.geometry_ranges<TextureIndex>(chunk,out.layout,unsigned(packet));
-            return true;
-        },unsigned(packet));
-    if(!table || index>=table->records.size())throw std::runtime_error("HiP texture index is invalid");
-    return {table->records[index],table};
+    if(!table->layout || table->layout->pending) {
+        table->layout=std::make_shared<at1_geometry::WorldResources::InputChange>();
+        table->records.clear();table->next=first;
+    }
+    while(table->records.size()<=index) {
+        const auto record=table->next;
+        const auto at=header(record);
+        if(!resources.watch_input<TextureIndex>(at,width,{},table->layout))
+            throw std::runtime_error("Invalid HiP texture index header");
+        const auto bytes=packet ? 16ull*(1ull+(read<std::uint16_t>(at)&0x7fffu)) :
+            4ull*(8ull+read<std::uint32_t>(at)+read<std::uint32_t>(at+4));
+        const auto end=advance(record,bytes);
+        table->records.push_back(record);
+        table->next=end;
+    }
+    return {table->records[index],table->layout};
 }
 inline constexpr unsigned uv_slots=1024,uv_slot_mask=uv_slots-1;
 struct Mesh {
@@ -343,26 +347,26 @@ struct Section {
 };
 struct SectionMaterial {
     MaterialInputs inputs;
-    std::shared_ptr<const scene_source::WorldMaterial> value;
+    scene_source::WorldMaterialLease value;
 
-    const std::shared_ptr<const scene_source::WorldMaterial> &get(unsigned state,unsigned section,
+    const scene_source::WorldMaterialLease &get(unsigned state,unsigned section,
             const std::shared_ptr<const at1_geometry::WorldResources::InputRevision> &shape_input) {
         if (inputs.unchanged()) return value;
 
         MaterialInputs updated;
         updated.watch(section+8,8);
-        std::shared_ptr<const scene_source::WorldMaterial> selected;
+        scene_source::WorldMaterialLease selected;
         if (read<std::uint32_t>(section+12)) {
             const auto selector=read<std::uint32_t>(section+8);
             updated.watch(shape_input);
             if (const auto packets=pointer(state+8)) {
                 auto base=material(section+32,{},&updated);
                 const auto indexed=indexed_texture(packets,selector,true);
-                updated.watch<PacketIndexInput>(packets,indexed.index->bytes,indexed.index->layout);
+                updated.index_layout=indexed.layout;
                 selected=material(indexed.address,std::move(base),&updated);
             } else if (const auto texture=pointer(state+4)) {
                 const auto indexed=indexed_texture(texture,selector,false);
-                updated.watch<PlainIndexInput>(texture,indexed.index->bytes,indexed.index->layout);
+                updated.index_layout=indexed.layout;
                 selected=texture_material(indexed.address,&updated);
             }
         }
@@ -376,12 +380,13 @@ struct PartMaterials {
     std::shared_ptr<const at1_geometry::WorldResources::InputRevision> shape_input;
     std::vector<SectionMaterial> sections;
 
-    const std::shared_ptr<const scene_source::WorldMaterial> &get(std::size_t index,unsigned section) {
+    const scene_source::WorldMaterialLease &get(std::size_t index,unsigned section) {
         return sections[index].get(state,section,shape_input);
     }
 };
 inline constexpr std::size_t model_batch_limit=at1_geometry::WorldModelMeshes::capacity;
 struct Part {
+    at1_geometry::WorldResources::SparseInput input;
     std::vector<Mesh> meshes;
     std::shared_ptr<const scene_source::WorldNormalPrefixPlan> normal_plan;
     // Publish just the mesh block a Shape invocation references. Queued draws
@@ -433,6 +438,41 @@ struct OrderProjection {
     DepthRow row{};
     std::uint32_t lower{},upper{};
     bool operator==(const OrderProjection &) const = default;
+};
+// A Shape keeps the source inputs by value. Only a selected part needs a
+// shareable lease, and only an actual index reader needs projected bounds.
+// Older checkpoints already contain the projected endpoints.
+struct OrderBounds {
+    using Endpoints=std::array<std::uint32_t,2>;
+    DepthRow row;
+    std::variant<at1_model_collection::Bounds,Endpoints> limits;
+    bool operator==(const OrderBounds &) const = default;
+
+    OrderProjection projected() const {
+        if(const auto *known=std::get_if<Endpoints>(&limits))return {row,(*known)[0],(*known)[1]};
+        const auto &bounds=std::get<at1_model_collection::Bounds>(limits);
+        auto low=at1_model_transform::dot(row,bounds.lower),high=low;
+        for(unsigned i=1;i<9;++i) {
+            const auto depth=at1_model_transform::dot(row,i==8 ? bounds.center : bounds.corner(i));
+            low=fp::vu_min(low,depth);high=fp::vu_max(high,depth);
+        }
+        return {row,low,high};
+    }
+};
+struct OrderBuckets {
+    const OrderBounds input;
+    struct Parameters {std::uint32_t upper,scale;};
+    scene_source::DeferredResult<Parameters> parameters;
+    explicit OrderBuckets(const OrderBounds &source):input(source) {}
+    const Parameters &get() const {
+        return parameters.get([&] {
+            const auto range=input.projected();
+            std::uint32_t status=0;
+            const auto scale=fp::key(range.lower)==fp::key(range.upper) ? 0u : fp::ee::div(status,
+                std::bit_cast<std::uint32_t>(4095.f),fp::ee::sub(status,range.lower,range.upper));
+            return Parameters{range.upper,scale};
+        });
+    }
 };
 inline std::uint32_t projected_depth(const DepthRow &row,const scene_source::Vector &vertex) {
     const auto words=std::bit_cast<DepthRow>(vertex);
@@ -531,7 +571,6 @@ struct OrderedSection {
     std::shared_ptr<const OrderedSource> frozen;
     std::shared_ptr<const OrderedDepthRow> depth;
     std::shared_ptr<const scene_source::DeferredIndexOrder> frozen_order;
-    std::uint32_t order_upper{},order_scale{};
     bool source_vertices_valid{};
 
     const VertexView::Table &vertex_table() const noexcept {return frozen ? *frozen->vertices : vertices;}
@@ -561,18 +600,16 @@ struct OrderedSection {
         }
         return value;
     }
-    bool project(const OrderProjection &projection,std::uint32_t scale) {
+    bool project(const std::shared_ptr<const OrderBuckets> &buckets) {
         if(!frozen)throw std::logic_error("HiP ordered source table not frozen");
         if(frozen->triangles.empty())return false;
-        if(frozen_order && depth && depth->row==projection.row && order_upper==projection.upper && order_scale==scale)return false;
-        if(!depth || depth->row!=projection.row)
-            depth=std::make_shared<const OrderedDepthRow>(frozen,projection.row);
-        const auto upper=projection.upper;
-        // Publication carries just the camera row and source reference. The
-        // first actual geometry/Bank8 reader sorts, never the EE author.
+        if(!depth || depth->row!=buckets->input.row)
+            depth=std::make_shared<const OrderedDepthRow>(frozen,buckets->input.row);
         frozen_order=std::make_shared<const scene_source::DeferredIndexOrder>(logical_count(),
-            [depth=depth,upper,scale]{return depth->order(upper,scale);});
-        order_upper=upper;order_scale=scale;
+            [depth=depth,buckets] {
+                const auto [upper,scale]=buckets->get();
+                return depth->order(upper,scale);
+            });
         return true;
     }
 };
@@ -584,55 +621,37 @@ struct OrderedPart {
     std::uint64_t revision{1};
     std::vector<OrderedSection> sections;
     std::map<std::uint64_t,Prepared> prepared;
-    std::optional<OrderProjection> applied_projection;
+    std::shared_ptr<const OrderBuckets> applied_projection;
 
-    void resolve(const OrderProjection &projection,std::uint32_t scale) {
-        if(applied_projection==projection)return;
+    void resolve(const std::shared_ptr<const OrderBuckets> &buckets) {
         bool changed=false;
-        for(auto &section:sections)changed=section.project(projection,scale)||changed;
+        for(auto &section:sections)changed=section.project(buckets)||changed;
         revision+=unsigned(changed);
-        applied_projection=projection;
+        applied_projection=buckets;
     }
 };
 struct OrderedShape {
     unsigned object{};
     std::uint64_t lifetime{};
     std::vector<OrderedPart> parts;
-    std::optional<at1_model_collection::Bounds> bounds;
-    DepthRow source_row{};
-    mutable std::optional<OrderProjection> projection;
-    std::optional<std::uint32_t> scale;
+    std::optional<OrderBounds> bounds;
+    std::shared_ptr<const OrderBuckets> buckets;
 
-    // A model-list visit publishes the author's depth row and bounds. Their
-    // projected range is needed only by a selected part or the wire format.
+    void update(OrderBounds next) {
+        if(bounds && *bounds==next)return;
+        bounds=std::move(next);buckets.reset();
+    }
     void update(const at1_model_collection::Bounds &next,const DepthRow &row) {
-        if(bounds && source_row==row && bounds->lower==next.lower && bounds->upper==next.upper &&
-           bounds->center==next.center)return;
-        source_row=row;bounds=next;projection.reset();scale.reset();
+        update(OrderBounds{row,next});
     }
     void update(const OrderProjection &ready) {
-        bounds.reset();projection=ready;scale.reset();
-    }
-    const std::optional<OrderProjection> &projected_bounds() const {
-        if(!projection && bounds) {
-            auto low=at1_model_transform::dot(source_row,bounds->lower),high=low;
-            for(unsigned i=1;i<9;++i) {
-                const auto depth=at1_model_transform::dot(source_row,i==8 ? bounds->center : bounds->corner(i));
-                low=fp::vu_min(low,depth);high=fp::vu_max(high,depth);
-            }
-            projection=OrderProjection{source_row,low,high};
-        }
-        return projection;
+        update(OrderBounds{ready.row,OrderBounds::Endpoints{ready.lower,ready.upper}});
     }
     OrderedPart &resolve_part(unsigned index) {
         auto &part=parts.at(index);
-        if(const auto &depth=projected_bounds();depth && part.applied_projection!=depth) {
-            if(!scale) {
-                std::uint32_t status=0;
-                scale=fp::key(depth->lower)==fp::key(depth->upper) ? 0u : fp::ee::div(status,
-                    std::bit_cast<std::uint32_t>(4095.f),fp::ee::sub(status,depth->lower,depth->upper));
-            }
-            part.resolve(*depth,*scale);
+        if(bounds && (!part.applied_projection || part.applied_projection->input!=*bounds)) {
+            if(!buckets)buckets=std::make_shared<const OrderBuckets>(*bounds);
+            part.resolve(buckets);
         }
         return part;
     }
@@ -853,16 +872,15 @@ inline ScrollChannel &bind_scroll_channel(unsigned address) {
     if(auto *channel=scroll_channel(address))return *channel;
     auto revision=at1_geometry::world_resources.watch_input<ScrollChannel>(address,16);
     if(!revision)throw std::runtime_error("HiP scroll coefficient is outside its resource");
-    const auto value=uv_word(source(address,16).data());
+    const auto value=read<UvWord>(address);
     return scroll_channels.emplace(address,ScrollChannel{std::move(revision),value}).first->second;
 }
 inline scene_source::Vector coefficient_value(unsigned address) {
-    auto value=read<std::array<std::uint32_t,4>>(address);
     if(const auto *channel=scroll_channel(address)) {
-        value[0]=channel->offset[0];
-        value[1]=channel->offset[1];
+        const auto tail=read<UvWord>(advance(address,8));
+        return std::bit_cast<scene_source::Vector>(std::array{channel->offset[0],channel->offset[1],tail[0],tail[1]});
     }
-    return std::bit_cast<scene_source::Vector>(value);
+    return read<scene_source::Vector>(address);
 }
 inline void seed_shape_coefficients(unsigned address,const Reg128 &seed) {
     address=physical(address);
@@ -898,7 +916,7 @@ inline std::shared_ptr<const ScrollLayout> model_scroll_layout(unsigned file) {
             if(section>=end || end-section<48)
                 throw std::runtime_error("HiP scroll section exceeds the part");
             if(read<std::uint32_t>(section+28)) {
-                const auto address=advance(section,16ull*(3ull+(read<std::uint32_t>(section+32)&0x7fffu)));
+                const auto address=advance(section,16ull*(3ull+(read<std::uint16_t>(section+32)&0x7fffu)));
                 if(address>end || end-address<16)
                     throw std::runtime_error("HiP scroll coefficient exceeds the section");
                 channels.push_back(address);
@@ -1120,8 +1138,7 @@ inline void ordered_shape_state(state::Stream &stream) {
     if(stream.saving())
         for(const auto &[address,shape]:ordered_shapes) {
             (void)address;
-            const auto &range=shape.projected_bounds();
-            records.push_back({shape.object,range.has_value(),range.value_or(OrderProjection{})});
+            records.push_back({shape.object,bool(shape.bounds),shape.bounds ? shape.bounds->projected() : OrderProjection{}});
         }
     stream.vec(records,[&](Record &record) {
         stream.pod(record.object);stream.pod(record.projected);stream.pod(record.projection);
@@ -1224,7 +1241,7 @@ inline std::pair<unsigned,unsigned> section_coefficients(unsigned section,unsign
     const auto count=read<std::uint32_t>(section+28);
     if(!count)return {};
     if(count>4)throw std::runtime_error("HiP section coefficients exceed source Common slots");
-    const auto address=advance(section,16ull*(3ull+(read<std::uint32_t>(section+32)&0x7fffu)));
+    const auto address=advance(section,16ull*(3ull+(read<std::uint16_t>(section+32)&0x7fffu)));
     if(address>end || end-address<16u*count)throw std::runtime_error("HiP coefficients exceed their part");
     return {address,count};
 }
@@ -1249,7 +1266,8 @@ inline std::shared_ptr<const Part> prepare_part(unsigned state,unsigned index) {
     if(part!=block(shape_address,index))
         throw std::runtime_error("HiP part has no native source ownership");
     const auto bytes=next_record(part)-part;
-    const auto build=[=](Part &out,const std::shared_ptr<const Part> &previous,const auto &unchanged) {
+    const auto build=[=](Part &out,const std::shared_ptr<const Part> &previous,const auto &unchanged,
+                         std::vector<std::pair<std::uint32_t,unsigned>> &ranges) {
             out.lifetime=ordered ? shape->second.lifetime : at1_geometry::world_resources.lifetime(part);
             const auto owns=[&](unsigned at,std::uint64_t size) {
                 if(at<part || at-part>bytes || size>bytes-(at-part))
@@ -1259,8 +1277,10 @@ inline std::shared_ptr<const Part> prepare_part(unsigned state,unsigned index) {
             bool same_prefix=previous && previous->normal_plan;
             std::array<scene_source::WorldGeometry::GuardRef,2> guard_previous{};
             unsigned guard_count=0;
-            std::vector<std::pair<std::uint32_t,unsigned>> ranges;
-            if(!ordered)ranges.emplace_back(part,16);
+            if(!ordered) {
+                ranges.emplace_back(part+4,4);
+                ranges.emplace_back(part+12,4);
+            }
             unsigned buffer=0,ordinal=0,output_offset=0;
             std::shared_ptr<UvWords> model_input;
             auto section=advance(part,16);
@@ -1294,11 +1314,11 @@ inline std::shared_ptr<const Part> prepare_part(unsigned state,unsigned index) {
                             const auto found=std::lower_bound(previous->authored.begin(),previous->authored.end(),descriptor,
                                 [](const auto &entry,unsigned address){return entry.first<address;});
                             if(found!=previous->authored.end() && found->first==descriptor &&
-                               unchanged(descriptor-part,16+64*found->second->count))authored=found->second;
+                               unchanged(descriptor+4-part,12+64*found->second->count))authored=found->second;
                         }
                         if(!authored)authored=geometry(descriptor,shape_address,part,section);
                         out.authored.emplace_back(descriptor,authored);
-                        ranges.emplace_back(descriptor,16+64*authored->count);
+                        ranges.emplace_back(descriptor+4,12+64*authored->count);
                     }
                     const auto logical_count=ordered_section ? unsigned(ordered_section->logical_count()) : authored->count;
                     const auto flags=ordered_section ? ordered_section->flags : read<std::uint32_t>(descriptor+8);
@@ -1419,7 +1439,6 @@ inline std::shared_ptr<const Part> prepare_part(unsigned state,unsigned index) {
                 out.uv=previous->uv;
                 out.materials=previous->materials;
             } else out.uv=std::make_shared<Part::UvPlans>();
-            if(!ordered)at1_geometry::world_resources.geometry_ranges<Part>(part,std::move(ranges),context);
             return true;
         };
     std::shared_ptr<const Part> result;
@@ -1427,14 +1446,12 @@ inline std::shared_ptr<const Part> prepare_part(unsigned state,unsigned index) {
         auto next=std::make_shared<Part>();
         // Ordered vertices were captured by admit_ordered_shape. Validating
         // offsets against the declared extent does not observe those RAM bytes.
-        build(*next,prepared->part,[](auto,auto){return false;});
+        std::vector<std::pair<std::uint32_t,unsigned>> ranges;
+        build(*next,prepared->part,[](auto,auto){return false;},ranges);
         *prepared={ordered->revision,next};
         result=std::move(next);
     } else {
-        result=at1_geometry::world_resources.get_object<Part>(part,bytes,[=]{return source(part,bytes);},
-            [&](Part &out,std::span<const std::uint8_t>,const auto &previous,const auto &unchanged) {
-                return build(out,previous,unchanged);
-            },context);
+        result=at1_geometry::world_resources.get_sparse_object<Part>(part,bytes,source,build,context);
     }
     if(!result)throw std::runtime_error("HiP source part failed preparation");
     return result;
@@ -1478,6 +1495,7 @@ class ModelInstance {
         scene_source::Matrix model,normal,camera;
         std::array<scene_source::Vector,4> appearance;
         unsigned program,attributes;
+        scene_source::WorldJointLease joint;
     };
     std::optional<Pose> previous_pose_;
     std::optional<ModelRoster> roster_;
@@ -1487,14 +1505,14 @@ public:
     ModelRoster *settled_roster(std::size_t meshes,const scene_source::Matrix &model,
                                 const scene_source::Matrix &normal,const scene_source::Matrix &camera,
                                 const std::array<scene_source::Vector,4> &appearance,
-                                unsigned program,unsigned attributes) {
-        const bool quiet=previous_pose_ && previous_pose_->program==program && previous_pose_->attributes==attributes &&
+                                unsigned program,unsigned attributes,const scene_source::WorldJointLease &joint) {
+        const bool quiet=previous_pose_ && previous_pose_->joint==joint && previous_pose_->program==program && previous_pose_->attributes==attributes &&
             !std::memcmp(&previous_pose_->model,&model,sizeof(model)) &&
             !std::memcmp(&previous_pose_->normal,&normal,sizeof(normal)) &&
             !std::memcmp(&previous_pose_->camera,&camera,sizeof(camera)) &&
             !std::memcmp(&previous_pose_->appearance,&appearance,sizeof(appearance));
         if(!quiet) {
-            previous_pose_=Pose{model,normal,camera,appearance,program,attributes};
+            previous_pose_=Pose{model,normal,camera,appearance,program,attributes,joint};
             return nullptr;
         }
         if(!roster_)roster_.emplace(meshes);
@@ -1524,18 +1542,17 @@ struct ModelHierarchy {
     std::vector<ModelNode> nodes;
 };
 inline std::shared_ptr<const ModelHierarchy> model_hierarchy(unsigned address) {
-    if(const auto known=at1_geometry::world_resources.find_object<ModelHierarchy>(address))return known;
-    const auto header=source(address,16);
-    const auto hierarchy=at1_geometry::world_resources.get_object<ModelHierarchy>(address,16,
-        [=]{return header;},[=](ModelHierarchy &out,std::span<const std::uint8_t> input) {
+    address=source_address(address,16);
+    const auto count_at=address+12;
+    const auto hierarchy=at1_geometry::world_resources.get_object<ModelHierarchy>(count_at,4,
+        [=]{return source(count_at,4);},[=](ModelHierarchy &out,std::span<const std::uint8_t> input) {
             // The original Shape loop compares the Clip count as signed.
             std::int32_t authored_count;
-            std::memcpy(&authored_count,input.data()+12,sizeof(authored_count));
+            std::memcpy(&authored_count,input.data(),sizeof(authored_count));
             const auto count=unsigned(std::max(0,authored_count));
             advance(address,16ull+144ull*count);
             out.nodes.reserve(count);
             for(unsigned i=0;i<count;++i)out.nodes.emplace_back(address+16+144*i,4*i);
-            at1_geometry::world_resources.geometry_ranges<ModelHierarchy>(address,{{address+12,4}});
             return true;
         });
     if(!hierarchy)throw std::runtime_error("HiP Clip hierarchy is invalid");
@@ -1576,6 +1593,7 @@ public:
 // UV read or a save observes the numerical result of these stores.
 struct LightBasis {
     scene_source::Basis lights{},normals{};
+    scene_source::WorldJointLease joint{};
     static scene_source::Vector row(const scene_source::Basis &lights,unsigned lane) {
         return {lights[0][lane],lights[1][lane],lights[2][lane],float(lane==3)};
     }
@@ -1588,19 +1606,24 @@ struct LightBasis {
         return value;
     }
     struct UvColumn final : scene_source::WorldUvExpression {
-        scene_source::Vector normal;
+        scene_source::Vector stored;
+        scene_source::WorldJointLease joint;
+        unsigned column;
         std::array<scene_source::Vector,2> rows;
-        UvColumn(const LightBasis &basis,unsigned column) : normal(basis.normals[column]),
+        UvColumn(const LightBasis &basis,unsigned column) : stored(basis.normals[column]),joint(basis.joint),column(column),
             rows{row(basis.lights,0),row(basis.lights,1)} {}
         UvWord literal_words() const override {
+            const auto &normal=joint ? joint->matrices().normal[column] : stored;
             return {std::bit_cast<std::uint32_t>(dot(rows[0],normal)),
                     std::bit_cast<std::uint32_t>(dot(rows[1],normal))};
         }
     };
     scene_source::Basis materialize() const {
         scene_source::Basis result;
-        for(unsigned column=0;column<3;++column)for(unsigned lane=0;lane<4;++lane)
-            result[column][lane]=dot(row(lights,lane),normals[column]);
+        for(unsigned column=0;column<3;++column) {
+            const auto &normal=joint ? joint->matrices().normal[column] : normals[column];
+            for(unsigned lane=0;lane<4;++lane)result[column][lane]=dot(row(lights,lane),normal);
+        }
         return result;
     }
 };
@@ -1614,6 +1637,7 @@ class UvBoundary {
         bool anchor{},interpolate{};
         std::uint64_t identity{};
         bool light{};
+        scene_source::WorldJointLease joint{};
     };
     std::optional<LightBasis> lights_;
     scene_source::Basis restored_lights_{};
@@ -1639,6 +1663,15 @@ class UvBoundary {
         unsigned index{};
         InputWord(std::shared_ptr<const UvWords> source,unsigned index):source(std::move(source)),index(index) {}
         UvWord literal_words() const override {return source->at(index);}
+    };
+    struct JointWord final : scene_source::WorldUvExpression {
+        scene_source::WorldJointLease joint;
+        unsigned index;
+        JointWord(scene_source::WorldJointLease joint,unsigned index):joint(std::move(joint)),index(index) {}
+        UvWord literal_words() const override {
+            const auto &pose=joint->matrices();
+            return uv_word((index<4 ? pose.world[index] : pose.normal[index-4]).data());
+        }
     };
     bool initial_zero_{};
     void replace(Range next) {
@@ -1684,8 +1717,13 @@ class UvBoundary {
     }
 public:
     void reset(bool known_zero) {ranges_.clear();literals_={};authored_literals_.clear();light_columns_={};initial_zero_=known_zero;}
-    void bind_lights(const scene_source::Basis &lights,const scene_source::Matrix &normal) {
-        LightBasis basis{lights,{normal[0],normal[1],normal[2]}};
+    void bind_joint(const scene_source::WorldJointLease &joint) {
+        Range range;range.joint=joint;
+        assign(0,8,std::move(range));
+    }
+    void bind_lights(const scene_source::Basis &lights,const scene_source::Matrix &normal,
+                     const scene_source::WorldJointLease &joint={}) {
+        LightBasis basis{lights,{normal[0],normal[1],normal[2]},joint};
         Range range;range.light=true;
         assign(103,3,range);
         lights_=basis;
@@ -1707,27 +1745,43 @@ private:
         const auto *bytes=static_cast<const std::uint8_t *>(data);
         for(unsigned i=0;i<count;++i)inline_words_[(at+i)&uv_slot_mask]=uv_word(bytes+16*i);
     }
+    void write_guest(unsigned at,unsigned address,unsigned count) {
+        address=source_address(address,16u*count);
+        if(!deferred_ram::pending.load(std::memory_order_relaxed)) {
+            write_words(at,ram_access_range(address,16u*count),count);
+            return;
+        }
+        // Each source qword supplies XY only. A capture in ZW is unrelated.
+        for(unsigned i=0;i<count;++i)inline_words_[(at+i)&uv_slot_mask]=read<UvWord>(address+16*i);
+    }
 public:
     void words(unsigned at,const void *data,unsigned count) {
         assign(at,count,{});
         write_words(at,data,count);
     }
+    void guest_words(unsigned at,unsigned address,unsigned count) {
+        assign(at,count,{});
+        write_guest(at,address,count);
+    }
     struct CommonWords {
         std::array<UvWord,8> camera;
         UvWord eye, clip, color;
     };
-    void common(unsigned address,const std::uint8_t *data,const CommonWords *model=nullptr) {
+    void common(unsigned address,const CommonWords *model=nullptr) {
         assign(16,52,{});
         if(model) {
             std::copy(model->camera.begin(),model->camera.end(),inline_words_.begin()+16);
-            write_words(24,data+128,4);
-            write_words(29,data+208,1);
+            write_guest(24,address+128,4);
+            write_guest(29,address+208,1);
             inline_words_[30]=model->clip;
             inline_words_[31]=model->color;
-            write_words(32,data+256,36);
-        } else write_words(16,data,52);
+            write_guest(32,address+256,36);
+        } else {
+            write_guest(16,address,12);
+            write_guest(29,address+208,39);
+        }
         // The eye parameter interpolates. Other Common words remain discrete.
-        const auto eye=model ? model->eye : uv_word(data+192);
+        const auto eye=model ? model->eye : read<UvWord>(address+192);
         literal(28,eye,true,address+192);
     }
     void words(unsigned at,std::span<const UvWord> values) {
@@ -1755,6 +1809,7 @@ private:
             value={};return true;
         }
         const auto index=range->offset+at-range->begin;
+        if(range->joint){value=JointWord(range->joint,index).literal_words();return true;}
         if(range->light){value=LightBasis::UvColumn(*lights_,index).literal_words();return true;}
         if(range->input){value=range->input->at(index);return true;}
         if(!range->output){value=inline_words_[at];return true;}
@@ -1825,6 +1880,8 @@ public:
     std::shared_ptr<scene_source::WorldUvValue> sample(unsigned at,std::uint64_t frame) const {
         at&=uv_slot_mask;
         const auto *range=range_at(at);
+        if(range && range->joint)return std::make_shared<scene_source::WorldUvValue>(
+            std::make_shared<JointWord>(range->joint,range->offset+at-range->begin));
         if(range && range->light) {
             const unsigned column=range->offset+at-range->begin;
             auto &value=light_columns_[column];
@@ -1896,7 +1953,7 @@ inline void source_state(state::Stream &stream) {
         binding.skin.reset();binding.skin_current=false;
         binding.epoch=scene_source::world_epoch.load(std::memory_order_acquire);
         if(binding.program)(void)program_index(binding.program);
-        if(binding.common)source(binding.common,832);
+        if(binding.common)source_address(binding.common,832);
     }
 }
 inline void binding_epoch() {
@@ -1911,14 +1968,14 @@ inline void bind_blend(unsigned address) {
     binding.skin_current=false;
     binding.uv.words(72,binding.blend_values.data(),16);
 }
-inline void bind_lights(const scene_source::Matrix &normal) {
+inline void bind_lights(const scene_source::Matrix &normal,const scene_source::WorldJointLease &joint={}) {
     const auto program=program_index(binding.program);
     if(program!=3 && program!=4)return;
-    binding.uv.bind_lights(read<scene_source::Basis>(binding.common+256),normal);
+    binding.uv.bind_lights(read<scene_source::Basis>(binding.common+256),normal,joint);
     binding.lights_known=true;
 }
 inline void bind_micro(unsigned state,bool publish=true) {
-    state=physical(state);source(state,56);
+    state=source_address(state,56);
     binding_epoch();
     auto selected=read<std::int32_t>(state+32);
     const auto count=read<std::uint32_t>(state+52);
@@ -1934,8 +1991,7 @@ inline void bind_micro(unsigned state,bool publish=true) {
             binding.uv.literal(8,binding.headers[0]);binding.uv.literal(9,binding.headers[1]);
         }
     }
-    binding.common=pointer(state+44);
-    const auto *common=source(binding.common,832).data();
+    binding.common=source_address(pointer(state+44),832);
     for(unsigned i=0;i<4;++i)binding.coefficients[i]=binding.common+128+16*i;
     if(publish) {
         if(const auto *model=at1_model_collection::registry.model_for_common(binding.common)) {
@@ -1946,8 +2002,8 @@ inline void bind_micro(unsigned state,bool publish=true) {
                 words.camera[column]=uv_word(model->camera.combined[column].data());
                 words.camera[column+4]=uv_word(model->camera.view[column].data());
             }
-            binding.uv.common(binding.common,common,&words);
-        } else binding.uv.common(binding.common,common);
+            binding.uv.common(binding.common,&words);
+        } else binding.uv.common(binding.common);
     }
 }
 inline void author_part(Cpu &c) {
@@ -2000,7 +2056,7 @@ inline bool recover_binding(unsigned node,unsigned target,unsigned depth=0) {
     // same ordered source graph; never execute callbacks or rebuild packets.
     if(!node)return false;
     if(depth>=128)throw std::runtime_error("HiP source graph exceeds its nesting bound");
-    source(node,32);
+    source_address(node,32);
     if(read<std::uint8_t>(node+3)&16u)return false;
     if(node==target)return true;
     const auto callback=pointer(node+8),state=pointer(node+24);
@@ -2067,7 +2123,7 @@ inline bool same_model_state(const scene_source::WorldModelState &a,
     const auto same=[](const auto &left,const auto &right) {
         return !std::memcmp(&left,&right,sizeof(left));
     };
-    return a.program==b.program && a.uv==b.uv && same(a.camera,b.camera) && same(a.normal,b.normal) &&
+    return a.program==b.program && a.uv==b.uv && a.joint==b.joint && same(a.camera,b.camera) && same(a.normal,b.normal) &&
         same(a.eye,b.eye) && same(a.fog,b.fog) && same(a.clip,b.clip) && same(a.color,b.color) &&
         same(a.coefficients,b.coefficients) && same(a.lights,b.lights) && same(a.light_color,b.light_color) &&
         (a.skin==b.skin || (a.skin && b.skin && same(a.skin->matrices,b.skin->matrices) && a.skin->joints==b.skin->joints));
@@ -2077,6 +2133,7 @@ inline bool same_model_state(const scene_source::WorldModelState &a,
 // program has no UV expression tied to ordered history.
 class InstanceParameters {
     const scene_source::Matrix &normal_;
+    const scene_source::WorldJointLease &joint_;
     const std::array<scene_source::Vector,4> &appearance_;
     const scene_source::Matrix &view_projection_;
     std::array<unsigned,4> section_coefficients_;
@@ -2084,10 +2141,11 @@ class InstanceParameters {
     bool coefficients_changed_{};
     ModelStateLease current_;
 public:
-    InstanceParameters(const scene_source::Matrix &normal,const std::array<unsigned,4> &coefficients,
+    InstanceParameters(const scene_source::Matrix &normal,const scene_source::WorldJointLease &joint,
+                       const std::array<unsigned,4> &coefficients,
                        const std::array<scene_source::Vector,4> &appearance,
                        const scene_source::Matrix &view_projection) noexcept
-        : normal_(normal),appearance_(appearance),view_projection_(view_projection),
+        : normal_(normal),joint_(joint),appearance_(appearance),view_projection_(view_projection),
           section_coefficients_(coefficients) {}
     void bind_coefficients(const std::array<unsigned,4> &coefficients) noexcept {
         section_coefficients_=coefficients;
@@ -2101,7 +2159,7 @@ public:
                 value.coefficients[i]=coefficient_value(section_coefficients_[i]);
         sampled_coefficients_=section_coefficients_;
         coefficients_changed_=false;
-        value.uv=uv;
+        value.uv=uv;value.joint=joint_;
         if(previous && *previous && same_model_state(value,**previous))current_=*previous;
         else {
             current_=std::make_shared<scene_source::WorldModelState>(std::move(value));
@@ -2245,22 +2303,28 @@ inline void draw(Cpu &c,unsigned state) {
     for(;selected!=-1;++index,selected=next_part()) {
         const auto &node=hierarchy->nodes[index];
         const auto record=node.record;
-        const auto &transform=transforms->at(index);
-        binding.uv.words(0,&transform,8);
-        binding.uv.words(10,source(state+16,32).data(),2);
-        bind_lights(transform.normal);
+        // Imported Clip rows already contain matrices. A hierarchy-owned row
+        // carries an immutable joint until a draw, Bank8 read or save needs it.
+        const auto *stored=transforms->stored_for_shape(index);
+        const scene_source::WorldJointLease joint=stored ? nullptr : transforms->shape_joint(index);
+        static constexpr hip_pose::JointTransform unused{};
+        const auto &transform=stored ? *stored : unused;
+        if(joint)binding.uv.bind_joint(joint);
+        else binding.uv.words(0,&transform,8);
+        binding.uv.guest_words(10,state+16,2);
+        bind_lights(transform.normal,joint);
         const auto part=prepare_part(state,unsigned(selected));
         auto coefficients=binding.coefficients;
         const auto &model=transform.world;
         PartUvEvaluation animation(*part,mode,common_attributes);
-        InstanceParameters parameters(transform.normal,coefficients,appearance,view_projection);
+        InstanceParameters parameters(transform.normal,joint,coefficients,appearance,view_projection);
         auto *retained=mode==UvMode::animated ? nullptr : &node.instance(part);
         std::shared_ptr<scene_source::WorldUvValue> uv;
         const bool grouped=part->meshes.size()>1;
         // A changing pose batches directly. The shared rows are useful once
         // repeated source invocations attest a stable transform and camera.
         auto *roster=retained && grouped ? retained->settled_roster(part->meshes.size(),model,
-            transform.normal,view_projection,appearance,shader_program,common_attributes) : nullptr;
+            transform.normal,view_projection,appearance,shader_program,common_attributes,joint) : nullptr;
         at1_geometry::WorldModelBatch group{};
         const auto flush_group=[&] {
             if(!group.size())return;
@@ -2270,7 +2334,7 @@ inline void draw(Cpu &c,unsigned state) {
         // A section only replaces its authored coefficients. Remaining slots
         // still inherit their actual producers from the previous section.
         auto &materials=part_materials(*part,state);
-        const std::shared_ptr<const scene_source::WorldMaterial> no_material;
+        const scene_source::WorldMaterialLease no_material;
         for(std::size_t section_index=0;section_index<part->sections.size();++section_index) {
             const auto &section=part->sections[section_index];
             auto *previous=retained ? &retained->sections[section_index] : nullptr;

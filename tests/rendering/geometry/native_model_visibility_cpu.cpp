@@ -1462,9 +1462,11 @@ void check_ordered_model(const std::vector<std::uint8_t> &asset,bool retail) {
         const auto previous=owner.parts.front().applied_projection;
         Cpu cache{};cache.r[4].w[0]=shape_state;cache.r[31].w[0]=0x3384a4;cache.budget=2000;
         hip_scene::author_part(cache);hip_scene::cached_prepare(cache);
-        check(owner.parts.front().applied_projection==previous && !owner.projection && !owner.scale,
+        check(owner.parts.front().applied_projection==previous && !owner.buckets,
               "Shape registration observed pending depth order before selection");
         const auto ordered=hip_scene::prepare_part(shape_state,0);
+        check(owner.buckets && !owner.buckets->parameters.ready(),
+              "EE prepare_part projected the model bounds or divided the depth interval");
         for(const auto &section:owner.parts.front().sections)
             if(section.frozen_order)check(!section.frozen_order->ready(),
                 "EE prepare_part materialized the new triangle order");
@@ -1483,10 +1485,10 @@ void check_ordered_model(const std::vector<std::uint8_t> &asset,bool retail) {
     const auto &owner=hip_scene::ordered_shapes.at(shape);
     const auto last=owner.parts.front().applied_projection;
     hip_scene::update_model_order(object,bounds,std::bit_cast<hip_scene::DepthRow>(cameras.front()));
-    check(!owner.projection,"an undrawn camera already projected the source bounds");
+    check(!owner.buckets,"an undrawn camera already projected the source bounds");
     state::Writer checkpoint;
     hip_scene::source_state(checkpoint);
-    check(owner.projection && !owner.scale && owner.parts.front().applied_projection==last,
+    check(!owner.buckets && owner.parts.front().applied_projection==last,
           "checkpoint ordered triangles while serializing their source depth range");
     hip_scene::reset_source(false);
     state::Reader restored(checkpoint.out.data(),checkpoint.out.size());

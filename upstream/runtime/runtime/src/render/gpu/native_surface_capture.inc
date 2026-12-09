@@ -99,7 +99,7 @@ SourceProgress capture_span_until(const ::at1::display_resources::CaptureSpan &r
     // capture or a backdrop consumer may keep the underlying color sealed.
     if(request.retain_raster)cache.raster=selected;
     if(!cache.rgb) {
-        const hitch_history::Scope capture("capture-readback","graphics",frame_count(),
+        const hitch_history::Scope capture("capture-readback","graphics",render_source_frame(),
             std::uint64_t(selected->width)*selected->height*4,(tile_count-cache.first_tile)*tile_bytes);
         CaptureWork work{*selected,cache};
         const auto progress=submit_until(deadline,&work);

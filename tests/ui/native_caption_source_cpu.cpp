@@ -273,11 +273,18 @@ int main(int argc,char **argv)try {
             if(probe)check(ld8(capture)==71 && joined);
             check(translated.r[29].d[0]==original.r[29].d[0] && translated.pc==original.pc && translated.budget==original.budget);
             check(std::all_of(g_spr,g_spr+kScratchpadSize,[](auto b){return b==0xa5;}));
-            check(std::any_of(canvas.rgba.begin(),canvas.rgba.end(),[](auto p){return p>>24;}));
+            check(canvas.rgba.empty() && canvas.caption && canvas.tint==std::uint32_t(words[4]));
+            check(std::any_of(canvas.pixels().begin(),canvas.pixels().end(),[](auto p){return p>>24;}));
             if(opacity==128)canvases.push_back(canvas);
-            else {const auto &opaque=canvases.back();check(canvas.rgba.size()==opaque.rgba.size());
-                for(unsigned i=0;i<canvas.rgba.size();++i)
-                    check((canvas.rgba[i]&0xffffff)==(opaque.rgba[i]&0xffffff) && (canvas.rgba[i]>>24)==(opaque.rgba[i]>>24)/2);}
+            else {
+                const auto &opaque=canvases.back();
+                check(canvas.caption==opaque.caption);
+                for(const auto pixel:canvas.pixels()) {
+                    const auto full=at1::native_ui::tint_pixel(pixel,opaque.tint);
+                    const auto half=at1::native_ui::tint_pixel(pixel,canvas.tint);
+                    check((half&0xffffff)==(full&0xffffff) && (half>>24)==(full>>24)/2);
+                }
+            }
         }
     }
     for(bool tight:{false,true}) {
@@ -541,7 +548,7 @@ int main(int argc,char **argv)try {
         check(draws.size()==1 && !draws[0].canvas);
     }
     const auto retained=canvases.front();std::memset(g_spr,0,kScratchpadSize);st32(0x4a39a8,0);
-    check(retained.rgba==canvases.front().rgba && retained.source_paint==canvases.front().source_paint);
+    check(retained.caption && retained.caption==canvases.front().caption && retained.source_paint==canvases.front().source_paint);
     auto invalid=retained;invalid.source_paint->x1=invalid.source_paint->x0;check(!at1::native_ui::valid(invalid));
     invalid=retained;invalid.source_paint->opacity=129;check(!at1::native_ui::valid(invalid));
     std::printf("NATIVE_CAPTION_SOURCE PASS cases=%u checks=%u native_source=retail_oracle scratch_writes=0 font_pixels=controlled_fixture\n",cases,checks);

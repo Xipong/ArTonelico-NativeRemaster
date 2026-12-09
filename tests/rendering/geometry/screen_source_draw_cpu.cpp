@@ -42,9 +42,11 @@ std::vector<std::uint32_t> dense_rasters;
 bool observe_dense_rasters=false;
 bool allow_canvas=true;
 bool fail_draw=false;
+void (*observe_render_turn)(){};
 std::vector<std::uint64_t> *effect_raster_order{};
 void draw(const State &material,const Vertex *vertices,int count,const at1::hud_source::TextureSource &image,std::uint32_t) {
     if(fail_draw)throw std::runtime_error("test refusal");
+    if(observe_render_turn)observe_render_turn();
     if(effect_raster_order)effect_raster_order->push_back(material.fogcol);
     if(at1::hud_source::active)hud_draws.push_back(*at1::hud_source::active);
     rendered.push_back({material,{vertices,vertices+count},false,image.image,g_setup_generation});
@@ -342,7 +344,7 @@ void check_queued_battle_draws() {
     assert(gpu::ui_draws==expected && gpu::cancelled_dialogues==0);
 
     assert(at1::battle_numbers::submitter.load()(numbers));
-    ps2::scene_source::world_epoch.fetch_add(1);
+    ps2::renderer::advance_world_epoch();
     queue::render().flush();
     drain();
     assert(primitives_drawn()==1 && source_texture(0).tex0==(1u<<20));
@@ -416,7 +418,7 @@ void check_queued_battle_draws() {
     assert(g_state.ctx[1].scissor==987);
     settings.values.contexts[1].scissor_value=654;
     assert(ps2::screen_source::submit_material.load()(cpu,settings));
-    ps2::scene_source::world_epoch.fetch_add(1);
+    ps2::renderer::advance_world_epoch();
     assert(ps2::screen_source::submit.load()(cpu,draw));
     queue::render().flush();
     drain();
@@ -451,7 +453,18 @@ void check_inline_screen_and_numbers() {
     assert(gpu::rendered.empty() && gpu::ui_draws.empty());
     assert(ps2::renderer::render_pending(false,{},0)==ps2::Rendered::busy);
     assert(gpu::rendered.size()==1 && gpu::source_palettes==1);
+    gpu::observe_render_turn=+[] {
+        if(gpu::rendered.size()!=10)return;
+        assert(ps2::renderer::primitives_drawn()==10);
+        std::thread ee_log([] {
+            queue::role()=queue::Role::Emulation;
+            assert(ps2::renderer::primitives_drawn()==1); // first budgeted turn
+        });
+        ee_log.join();
+        gpu::observe_render_turn=nullptr;
+    };
     assert(ps2::renderer::render_pending(false,{},1000)==ps2::Rendered::idle);
+    assert(!gpu::observe_render_turn);
     assert(gpu::rendered.size()==901 && gpu::ui_draws.size()==180 && gpu::source_palettes==3);
     for(unsigned i=0;i<900;++i) {
         const auto &result=gpu::rendered[i];
@@ -462,7 +475,7 @@ void check_inline_screen_and_numbers() {
     queue::role()=queue::Role::Emulation;
     assert(submit(cpu,draw));
     assert(at1::battle_numbers::submitter.load()(numbers));
-    scene_source::world_epoch.fetch_add(1);
+    ps2::renderer::advance_world_epoch();
     assert(ps2::renderer::render_pending(false,{},1000)==ps2::Rendered::idle);
     assert(gpu::rendered.size()==901 && gpu::ui_draws.size()==180 && gpu::cancelled_dialogues==1);
     // Each draw consumes a distinct scalar value. No resource lifetime is

@@ -7,11 +7,11 @@
 
 namespace ps2::renderer::gpu {
 
-// A consumer holding capture pixels or a backdrop may release its final
-// reference on EE or the replay writer. That release must not enter the
+// A source-visible graphics lease may lose its final reference on EE or
+// the replay writer. That release must not enter the
 // Vulkan allocator. Allocate the retirement node with the resource, not
 // with the deleter, then hand it to the graphics owner without a mutex.
-class CaptureReleaseQueue {
+class GraphicsReleaseQueue {
     struct Node {
         Node *next{};
         virtual ~Node()=default;
@@ -54,10 +54,10 @@ class CaptureReleaseQueue {
     };
     std::shared_ptr<State> state_=std::make_shared<State>();
 public:
-    CaptureReleaseQueue()=default;
-    CaptureReleaseQueue(const CaptureReleaseQueue &)=delete;
-    CaptureReleaseQueue &operator=(const CaptureReleaseQueue &)=delete;
-    ~CaptureReleaseQueue() {close();}
+    GraphicsReleaseQueue()=default;
+    GraphicsReleaseQueue(const GraphicsReleaseQueue &)=delete;
+    GraphicsReleaseQueue &operator=(const GraphicsReleaseQueue &)=delete;
+    ~GraphicsReleaseQueue() {close();}
     // Called only by the owner at device startup/shutdown or a render turn.
     void reopen() {if(state_->stopped())state_=std::make_shared<State>();}
     void drain() noexcept {state_->drain();}

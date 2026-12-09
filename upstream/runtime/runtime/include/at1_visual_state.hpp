@@ -1,6 +1,7 @@
 #pragma once
 
 #include "at1_scene_camera.hpp"
+#include "at1_published_lease.hpp"
 #include "ps2/at1_scene_trace.hpp"
 #include <algorithm>
 #include <array>
@@ -28,26 +29,7 @@ inline constexpr std::int64_t tick_ns=scene_source::nominal_tick_ns;
 
 // The producer replaces an immutable coefficient lease. The render owner
 // acquires it once for a sample; it never observes mutable guest storage.
-template<class Value> class CoefficientChannel {
-    using Lease=std::shared_ptr<const Value>;
-#if defined(__cpp_lib_atomic_shared_ptr) && __cpp_lib_atomic_shared_ptr >= 201711L
-    std::atomic<Lease> current_;
-#else
-    // The pinned Windows libc++ provides the shared_ptr atomic operations,
-    // but not the C++20 atomic<shared_ptr> specialization.
-    Lease current_;
-#endif
-public:
-    CoefficientChannel()=default;
-    CoefficientChannel(const CoefficientChannel &)=delete;
-    CoefficientChannel &operator=(const CoefficientChannel &)=delete;
-    void publish(Lease value) noexcept {
-        std::atomic_store_explicit(&current_,std::move(value),std::memory_order_release);
-    }
-    Lease lease() const noexcept {
-        return std::atomic_load_explicit(&current_,std::memory_order_acquire);
-    }
-};
+template<class Value> using CoefficientChannel=PublishedLease<Value>;
 
 inline bool ordered(VisualTime a,VisualTime b) noexcept {
     return a.epoch && a.epoch==b.epoch && a.time_ns>=0 && b.time_ns>a.time_ns;
@@ -367,7 +349,7 @@ struct ObjectValues {
     std::array<Vector,scene_source::floor_clip_capacity> floor_planes{};
     unsigned floor_plane_count{};
     bool operator==(const ObjectValues &) const=default;
-    explicit ObjectValues(const WorldDraw &draw) noexcept
+    explicit ObjectValues(const WorldDraw &draw)
         :uv_mapping{draw.geometry,draw.image_source.object ? draw.image_source :
             draw.material ? draw.material->image_source : scene_source::ImageSource{},draw.atlas_cell,
             draw.material ? draw.material->surface_source : 0},

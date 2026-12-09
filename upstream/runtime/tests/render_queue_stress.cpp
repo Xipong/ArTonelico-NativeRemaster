@@ -421,6 +421,62 @@ void check_mixed_operand_types() {
     }
 }
 
+void check_retyped_operands() {
+    struct Small {std::shared_ptr<unsigned> lifetime;};
+    struct Large {
+        std::array<std::uint8_t,1024> bytes{};
+        std::shared_ptr<unsigned> lifetime;
+    };
+    for(const auto capacity:{1u,4u,128u})for(const bool concurrent:{false,true}) {
+        Ring ring;ring.start(capacity,true);
+        constexpr unsigned count=4097;
+        const auto produce=[&] {
+            for(unsigned n=0;n<count;++n) {
+                ring.hold();
+                auto &initial=ring.prepare_operand<Small>();
+                initial.lifetime=std::make_shared<unsigned>(n);
+                std::weak_ptr<unsigned> original=initial.lifetime;
+                const auto receipt=ring.defer_post({kScreenPrimitive,n,0});
+                // Reserve the next slot (possibly a different private page)
+                // before changing the current marker's operand type.
+                auto &next=ring.prepare_operand<Small>();
+                next.lifetime=std::make_shared<unsigned>(n+1);
+                std::weak_ptr<unsigned> abandoned=next.lifetime;
+                Large large;large.bytes.back()=static_cast<std::uint8_t>(n);
+                large.lifetime=std::make_shared<unsigned>(n+2);
+                std::weak_ptr<unsigned> prior=large.lifetime;
+                if(!ring.replace_deferred_operand(receipt,{kWorldScene,n,1},std::move(large)) ||
+                   !abandoned.expired() || !original.expired())std::abort();
+                // Repeated same-slot retypes must reuse the canceled pool
+                // cell rather than consume another command or exhaust it.
+                Small small{std::make_shared<unsigned>(n+3)};
+                if(!ring.replace_deferred_operand(receipt,{kScreenPrimitive,n,2},std::move(small)) ||
+                   !prior.expired())std::abort();
+                Small same{std::make_shared<unsigned>(n+4)};
+                if(!ring.replace_deferred_operand(receipt,{kScreenPrimitive,n,3},std::move(same)))std::abort();
+                ring.flush();
+                if(ring.replace_deferred_operand(receipt,{kWorldScene,n,0},Large{}))std::abort();
+            }
+        };
+        const auto consume=[&] {
+            Header header;const std::uint8_t *payload;
+            for(unsigned n=0;n<count;++n) {
+                while(!ring.peek(header,payload))std::this_thread::yield();
+                if(header.type!=kScreenPrimitive || header.arg0!=n || header.arg1!=3 ||
+                   header.bytes || ring.front_operand_if<Large>())std::abort();
+                auto &value=ring.front_operand<Small>();
+                if(!value.lifetime || *value.lifetime!=n+4)std::abort();
+                std::weak_ptr<unsigned> lifetime=value.lifetime;
+                ring.pop();
+                if(!lifetime.expired())std::abort();
+            }
+        };
+        if(concurrent) {std::thread reader(consume);produce();reader.join();}
+        else {produce();consume();}
+        if(!ring.empty() || ring.producer_position()!=count)std::abort();
+    }
+}
+
 int check_pressure_journal() {
     if (!ps2::tail_trace::defer_slow_steps()) return 0;
     auto &ring=render();
@@ -459,6 +515,7 @@ int main() {
     check_refused_prepared_operand();
     check_sparse_operand_lifetimes();
     check_mixed_operand_types();
+    check_retyped_operands();
     int failed = check_pressure_journal();
     failed |= run(64, 2000000, 1);
     failed |= run(256, 2000000, 2);

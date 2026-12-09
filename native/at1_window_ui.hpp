@@ -110,59 +110,87 @@ struct PresentTicket {
     Layer layer=Layer::modal;
     bool operator==(const PresentTicket &) const = default;
 };
-inline std::mutex display_mutex;
-// Only resize writes the viewport, under both locks. A receipt uses the
-// display lock; a layout reader refreshes its local copy under the viewport
-// lock once per actual change. Neither reader can block the other.
-inline std::mutex viewport_mutex;
-inline ui_coordinates::DisplayMetrics current_display{};
-inline std::atomic<std::uint64_t> viewport_publication{};
-inline std::array<PresentTicket,2> displayed_tickets{}; // HUD, then modal
-inline bool same_display(const ui_coordinates::DisplayMetrics &a,const ui_coordinates::DisplayMetrics &b);
-inline ui_coordinates::DisplayMetrics display() {
-    thread_local ui_coordinates::DisplayMetrics observed;
-    thread_local std::uint64_t revision{};
-    const auto published=viewport_publication.load(std::memory_order_acquire);
-    if (published!=revision) {
-        std::lock_guard lock(viewport_mutex);
-        observed=current_display;
-        revision=viewport_publication.load(std::memory_order_relaxed);
+// A writer serializes resize and layer receipts. Readers keep using the
+// last complete publication if its successor writer is suspended. Payload
+// words are atomic because a reader can span two replacements of a slot.
+template<std::size_t N>
+class PublishedDisplayWords {
+    using Words=std::array<std::uint64_t,N>;
+    std::array<std::array<std::atomic<std::uint64_t>,N>,2> slots_{};
+    std::atomic<std::uint64_t> version_{};
+public:
+    std::uint64_t version() const noexcept {return version_.load(std::memory_order_acquire);}
+    void publish(const Words &words) noexcept {
+        const auto next=version_.load(std::memory_order_relaxed)+1;
+        auto &slot=slots_[next&1];
+        for(std::size_t i=0;i<N;++i)slot[i].store(words[i]);
+        version_.store(next);
     }
-    return observed;
+    Words read(std::uint64_t &observed) const noexcept {
+        Words result;
+        do {
+            observed=version_.load();
+            const auto &slot=slots_[observed&1];
+            for(std::size_t i=0;i<N;++i)result[i]=slot[i].load();
+        } while(observed!=version_.load());
+        return result;
+    }
+};
+static_assert(std::atomic<std::uint64_t>::is_always_lock_free);
+inline std::mutex display_mutex;
+inline ui_coordinates::DisplayMetrics current_display{}; // writer only
+inline PublishedDisplayWords<3> viewport;
+inline PublishedDisplayWords<6> visible_layers;
+inline ui_coordinates::DisplayMetrics display() {
+    thread_local ui_coordinates::DisplayMetrics cached;
+    thread_local std::uint64_t observed{};
+    if(viewport.version()!=observed) {
+        const auto words=viewport.read(observed);
+        const auto client=std::bit_cast<std::array<int,2>>(words[0]);
+        const auto drawable=std::bit_cast<std::array<int,2>>(words[1]);
+        cached={client[0],client[1],drawable[0],drawable[1],words[2]};
+    }
+    return cached;
 }
 inline void publish_display(ui_coordinates::DisplayMetrics value) {
     std::lock_guard lock(display_mutex);
-    if (same_display(value,current_display)) return;
-    std::lock_guard layout_lock(viewport_mutex);
+    if(value==current_display)return;
     current_display=value;
-    displayed_tickets={};
-    viewport_publication.fetch_add(1,std::memory_order_release);
+    visible_layers.publish({});
+    viewport.publish({std::bit_cast<std::uint64_t>(std::array{value.client_width,value.client_height}),
+                      std::bit_cast<std::uint64_t>(std::array{value.drawable_width,value.drawable_height}),
+                      value.revision});
 }
 inline ui_coordinates::CanvasSpace space() { return ui_coordinates::make_canvas(display()); }
 inline bool same_display(const ui_coordinates::DisplayMetrics &a,const ui_coordinates::DisplayMetrics &b) {
-    return a.revision==b.revision && a.client_width==b.client_width && a.client_height==b.client_height &&
-        a.drawable_width==b.drawable_width && a.drawable_height==b.drawable_height;
+    return a==b;
 }
-inline void reset_presented() { std::lock_guard lock(display_mutex);displayed_tickets={}; }
-// A complete native present replaces the visible UI atomically, including
-// empty layers. Sealing a source only transfers a drawable candidate and
-// cannot retire the previous image. Failed attempts leave it untouched.
+inline void reset_presented() {
+    std::lock_guard lock(display_mutex);
+    visible_layers.publish({});
+}
+// The two layer receipts belong to one successful complete image.
 inline void commit_presented(const std::array<PresentTicket,2> &tickets,bool success) {
     if(!success)return;
     std::lock_guard lock(display_mutex);
-    displayed_tickets={};
+    std::array<std::uint64_t,6> words{};
     for(unsigned i=0;i<tickets.size();++i) {
         const auto &ticket=tickets[i];
         if(ticket.frame && ticket.owner_epoch && ticket.revision==current_display.revision &&
-           static_cast<unsigned>(ticket.layer)==i)
-            displayed_tickets[i]=ticket;
+           static_cast<unsigned>(ticket.layer)==i) {
+            words[3*i]=ticket.frame;
+            words[3*i+1]=ticket.revision;
+            words[3*i+2]=ticket.owner_epoch;
+        }
     }
+    visible_layers.publish(words);
 }
 inline bool presented(std::uint64_t frame,std::uint64_t revision,std::uint64_t owner_epoch,Layer layer=Layer::modal) {
-    std::lock_guard lock(display_mutex);
     const auto i=static_cast<unsigned>(layer);
-    return i<displayed_tickets.size() && frame && owner_epoch && revision==current_display.revision &&
-           displayed_tickets[i]==PresentTicket{frame,revision,owner_epoch,layer};
+    if(i>=2 || !frame || !owner_epoch)return false;
+    std::uint64_t version{};
+    const auto words=visible_layers.read(version);
+    return words[3*i]==frame && words[3*i+1]==revision && words[3*i+2]==owner_epoch;
 }
 inline bool valid_bounds(const ui_coordinates::CanvasSpace &s,ui_coordinates::RectD r) {
     return std::isfinite(r.left) && std::isfinite(r.top) && std::isfinite(r.right) && std::isfinite(r.bottom) &&

@@ -1169,7 +1169,7 @@ void Coordinator::framework_menu_observe(Cpu &c,std::uint32_t pc,SourceRam ram) 
 }
 void Coordinator::refresh(SourceRam ram, bool start_collection) {
     if (!enabled_)return;
-    const auto env=transport_.environment();
+    const auto env=transport_.source_environment();
     // Losing the host publication also retires a click already taken from
     // the queue but not yet read by the original game selector.
     set_environment(env.published && env.focused,env.published && env.widescreen,

@@ -298,7 +298,7 @@ struct WorldMaterialContext {
         fields|=next.fields;
     }
 };
-struct WorldMaterialValues {
+struct WorldMaterialGlobals {
     enum Field : std::uint32_t {
         scan_mask=2u, texture_alpha=4u, fog_color=8u,
         dither_matrix=16u, dither=32u, color_clamp=64u, alpha_blend=128u,
@@ -307,10 +307,7 @@ struct WorldMaterialValues {
     std::optional<bool> second_context;
     std::uint64_t scan_mask_value{},texture_alpha_value{},
         fog_color_value{},dither_matrix_value{},dither_value{},color_clamp_value{},alpha_blend_value{};
-    std::array<WorldMaterialContext,2> contexts{};
-    bool empty() const noexcept {return !second_context.has_value() && !fields && !contexts[0].fields && !contexts[1].fields;}
-    bool replaces_image() const noexcept {return contexts[0].selects_image() || contexts[1].selects_image();}
-    void overlay(const WorldMaterialValues &next) noexcept {
+    void overlay(const WorldMaterialGlobals &next) noexcept {
         if(next.second_context.has_value())second_context=next.second_context;
         if(next.fields&scan_mask)scan_mask_value=next.scan_mask_value;
         if(next.fields&texture_alpha)texture_alpha_value=next.texture_alpha_value;
@@ -319,8 +316,17 @@ struct WorldMaterialValues {
         if(next.fields&dither)dither_value=next.dither_value;
         if(next.fields&color_clamp)color_clamp_value=next.color_clamp_value;
         if(next.fields&alpha_blend)alpha_blend_value=next.alpha_blend_value;
-        for(unsigned i=0;i<contexts.size();++i)contexts[i].overlay(next.contexts[i]);
         fields|=next.fields;
+    }
+};
+struct WorldMaterialValues : WorldMaterialGlobals {
+    std::array<WorldMaterialContext,2> contexts{};
+    bool writes_contexts() const noexcept {return contexts[0].fields || contexts[1].fields;}
+    bool empty() const noexcept {return !second_context.has_value() && !fields && !writes_contexts();}
+    bool replaces_image() const noexcept {return contexts[0].selects_image() || contexts[1].selects_image();}
+    void overlay(const WorldMaterialValues &next) noexcept {
+        WorldMaterialGlobals::overlay(next);
+        for(unsigned i=0;i<contexts.size();++i)contexts[i].overlay(next.contexts[i]);
     }
 };
 inline constexpr std::uint64_t material_texture_fields=~(0xfffffull|(0x3fffull<<37)|(7ull<<61));
@@ -345,7 +351,16 @@ struct PaletteSource {
     bool operator==(const PaletteSource &) const = default;
     explicit operator bool() const { return bool(image); }
 };
-struct WorldMaterial {
+struct WorldMaterial;
+struct WorldMaterialSource {
+    virtual ~WorldMaterialSource()=default;
+    virtual const WorldMaterial &read() const=0;
+    // A deferred decoder can retain arbitrary immutable owners until consumed.
+    virtual bool cacheable_placement() const noexcept {return false;}
+};
+struct WorldMaterial final : WorldMaterialSource {
+    const WorldMaterial &read() const override {return *this;}
+    bool cacheable_placement() const noexcept override {return !surface_lease;}
     std::uint64_t revision{};
     std::uint64_t surface_source{};
     std::shared_ptr<const void> surface_lease;
@@ -353,6 +368,21 @@ struct WorldMaterial {
     ImageSource image_source{};
     PaletteSource palette_source{};
     std::array<ImageSource,6> mip_sources{};
+};
+// Copying, comparing and validating a scene row only retain its publication.
+// Material consumers dereference it at the ordered draw or exact observation.
+class WorldMaterialLease {
+    std::shared_ptr<const WorldMaterialSource> source_;
+public:
+    WorldMaterialLease()=default;
+    template<class T> requires std::is_base_of_v<WorldMaterialSource,T>
+    WorldMaterialLease(std::shared_ptr<T> source):source_(std::move(source)) {}
+    const WorldMaterial *operator->() const {return &source_->read();}
+    const WorldMaterial &operator*() const {return source_->read();}
+    explicit operator bool() const noexcept {return bool(source_);}
+    bool operator==(const WorldMaterialLease &) const=default;
+    void reset() noexcept {source_.reset();}
+    bool cacheable_placement() const noexcept {return !source_ || source_->cacheable_placement();}
 };
 // Original HiP programs expressed as native vertex parameters. All values
 // come from source matrices, light owners and material coefficients; no VU
@@ -366,6 +396,14 @@ struct WorldSkin {
         return std::ranges::any_of(joints,[](const auto &joint){return bool(joint.animation);});
     }
 };
+struct JointMatrices {Matrix world{},normal{};};
+// One exact node of an immutable skeleton publication. Shape, Bank8 and
+// lighting share it even if the next game update changes the hierarchy.
+struct WorldJointPose {
+    virtual ~WorldJointPose()=default;
+    virtual const JointMatrices &matrices() const=0;
+};
+using WorldJointLease=std::shared_ptr<const WorldJointPose>;
 struct WorldModelState {
     std::uint32_t program{};
     Matrix camera{}; // exact authored P*V for source endpoint grouping
@@ -380,6 +418,9 @@ struct WorldModelState {
         return skin ? skin->matrices : empty;
     }
     std::shared_ptr<WorldUvValue> uv;
+    WorldJointLease joint;
+    const Matrix &normal_matrix() const {return joint ? joint->matrices().normal : normal;}
+    const Matrix &model_matrix(const Matrix &model) const {return joint ? joint->matrices().world : model;}
     bool operator==(const WorldModelState &) const = default;
 };
 // UV animation may consume a value produced by an earlier native model.
@@ -408,6 +449,7 @@ struct WorldUvExpression {
     std::shared_ptr<const WorldAnimation> animation;
     unsigned animation_joint{};
     std::shared_ptr<const WorldUvAnimation> literal_animation;
+    const Matrix &model_matrix() const {return program ? program->model_matrix(model) : model;}
 };
 struct WorldUvLease {
     virtual ~WorldUvLease()=default;
@@ -469,7 +511,7 @@ inline constexpr unsigned floor_corner_capacity=10;
 struct WorldDraw {
     std::uint64_t resource{}, instance{}, lifetime{}, frame{};
     std::shared_ptr<const WorldGeometry> geometry;
-    std::shared_ptr<const WorldMaterial> material;
+    WorldMaterialLease material;
     std::shared_ptr<const WorldModelState> program;
     bool material_only{};
     std::uint8_t actor_opacity{128}; // HSE part opacity in /128 units
@@ -511,6 +553,11 @@ struct WorldDraw {
     // raster draw. Existing resource instances retain this typed channel.
     std::shared_ptr<const VisualWorldChannel> visual_updates{};
     std::shared_ptr<const VisualWorldChannel> placement_updates{};
+    void resolve_joint_model() {
+        if(!program || !program->joint)return;
+        model=program->joint->matrices().world;
+        if(!finite(model))throw std::runtime_error("Nonfinite HiP model transform");
+    }
 };
 inline void apply_actor_pose(WorldDraw &draw,const WorldActorPose &pose) noexcept {
     draw.source.anchor=pose.anchor;

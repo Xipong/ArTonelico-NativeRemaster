@@ -53,16 +53,19 @@ struct Upload {
     SourceIdentity source{};
     std::uint32_t width{},height{},format{};
     std::span<const std::uint8_t> pixels;
-    bool valid() const {
+    bool valid(std::size_t extent) const {
         const auto bits=transfer_bits(format);
         const auto bytes=(std::uint64_t(width)*height*bits+7u)/8u;
         return source && source.valid() && width && height && width<=4095 && height<=4095 &&
             bits &&
-            bytes==pixels.size() && (!source.part || format==0 || format==1 || format==2 || format==0x0a);
+            bytes==extent && (!source.part || format==0 || format==1 || format==2 || format==0x0a);
     }
+    bool valid() const {return valid(pixels.size());}
 };
 using Submit=bool (*)(Cpu &,unsigned,const Upload &);
 inline std::atomic<Submit> submit{};
+using SubmitSnapshot=bool (*)(Cpu &,unsigned,const Upload &,OwnedRamSnapshot &&);
+inline std::atomic<SubmitSnapshot> submit_snapshot{};
 
 inline std::atomic<std::uint64_t> publication_epoch{1};
 // Descriptor retirements leave the renderer epoch intact. The EE owner
@@ -90,54 +93,94 @@ inline constexpr std::array<unsigned,2> battle_stats_digit_uv(unsigned index) {
     return {183+9*(index%7),58+13*(index/7)};
 }
 struct BattleAtlasProof {
-    struct Palette {
-        std::bitset<256> covered, non_outline;
-        bool compatible{};
+    struct Payload {
+        struct Slice { unsigned offset; OwnedRamSnapshot value; };
+        std::vector<std::uint8_t> bytes;
+        std::vector<Slice> pending;
+
+        std::span<const std::uint8_t> resolve() {
+            for(const auto &slice:pending)
+                slice.value.copy_to(std::span(bytes).subspan(slice.offset,slice.value.size()));
+            pending.clear();
+            return bytes;
+        }
     };
-    std::array<std::array<std::uint8_t,11>,13> columns{};
-    bool image_ready{};
+    struct Palette {
+        std::optional<Payload> source;
+        std::bitset<256> covered,non_outline;
+        std::optional<bool> compatible;
+
+        bool decode() {
+            if(!source)return true;
+            const auto pixels=source->resolve();
+            for(unsigned index=0;index<256;++index) {
+                // Texture manager uploads a 16x16 physical CSM1 CLUT bank.
+                const auto phys=(index&~0x18u)|((index&8u)<<1u)|((index&16u)>>1u);
+                const auto *sample=pixels.data()+4*phys;
+                if(sample[3]>128)return false;
+                covered.set(index,sample[3]!=0);
+                non_outline.set(index,sample[0]!=50 || sample[1]!=50 || sample[2]!=50);
+            }
+            source.reset();
+            return true;
+        }
+    };
+    std::optional<Payload> columns;
     std::unordered_map<unsigned,Palette> palettes;
 
-    bool accepts(const Palette &palette) const {
-        if (!image_ready) return false;
-        for (const auto &row:columns) {
-            const unsigned slash=row[0];
-            if (!palette.covered.test(slash)) continue;
-            for (unsigned index:std::span(row).subspan(1))
-                if (palette.covered.test(index) &&
-                    (palette.non_outline.test(slash) || palette.non_outline.test(index))) return false;
-        }
-        return true;
-    }
-    void publish(const Upload &value) {
-        if (!value.source.part) {
-            image_ready=value.width==256 && value.height==128 &&
-                (value.format==0x13 || value.format==0x1b);
-            if (image_ready)
-                for (unsigned y=0;y<columns.size();++y) {
-                    auto &row=columns[y];
-                    row[0]=value.pixels[(battle_stats_slash_v+y)*256+battle_stats_slash_u+8];
-                    for (unsigned digit=0;digit<10;++digit) {
-                        const auto [u,v]=battle_stats_digit_uv(digit);
-                        row[digit+1]=value.pixels[(v+y)*256+u];
-                    }
+    // Keep precisely the blend inputs, in formatter order. A device-backed
+    // slice retains its publication revision until the first matching draw.
+    template<class Retain> static std::optional<Payload> capture(const Upload &value,Retain retain) {
+        Payload result;
+        if(value.source.part) {
+            if(value.width!=16 || value.height!=16 || value.format!=0)return {};
+            result.bytes.resize(1024);
+            retain(result,0,0,1024);
+        } else {
+            if(value.width!=256 || value.height!=128 || (value.format!=0x13 && value.format!=0x1b))return {};
+            result.bytes.resize(13*11);
+            for(unsigned y=0;y<13;++y) {
+                retain(result,y*11,(battle_stats_slash_v+y)*256+battle_stats_slash_u+8,1);
+                for(unsigned digit=0;digit<10;++digit) {
+                    const auto [u,v]=battle_stats_digit_uv(digit);
+                    retain(result,y*11+digit+1,(v+y)*256+u,1);
                 }
-            for (auto &[bank,palette]:palettes) palette.compatible=accepts(palette);
-            return;
+            }
         }
-        palettes.erase(value.source.bank);
-        if (value.width!=16 || value.height!=16 || value.format!=0) return;
-        Palette palette;
-        for (unsigned index=0;index<256;++index) {
-            // Texture manager uploads a 16x16 physical CSM1 CLUT bank.
-            const auto phys=(index&~0x18u)|((index&8u)<<1u)|((index&16u)>>1u);
-            const auto sample=value.pixels.subspan(4*phys,4);
-            if (sample[3]>128) return;
-            palette.covered.set(index,sample[3]!=0);
-            palette.non_outline.set(index,sample[0]!=50 || sample[1]!=50 || sample[2]!=50);
+        return result;
+    }
+    void publish(SourceIdentity source,std::optional<Payload> payload) {
+        if(!source.part) {
+            columns=std::move(payload);
+            for(auto &[bank,palette]:palettes)palette.compatible.reset();
+        } else if(payload) {
+            Palette palette;
+            palette.source=std::move(payload);
+            palettes.insert_or_assign(source.bank,std::move(palette));
+        } else palettes.erase(source.bank);
+    }
+    bool ready(unsigned bank) {
+        const auto found=palettes.find(bank);
+        if(!columns || found==palettes.end())return false;
+        auto &palette=found->second;
+        if(palette.compatible)return *palette.compatible;
+        if(!palette.decode()) {
+            palettes.erase(found);
+            return false;
         }
-        palette.compatible=accepts(palette);
-        palettes.emplace(value.source.bank,palette);
+        const auto samples=columns->resolve();
+        for(unsigned row=0;row<samples.size();row+=11) {
+            const unsigned slash=samples[row];
+            if(!palette.covered.test(slash))continue;
+            for(unsigned index:samples.subspan(row+1,10))
+                if(palette.covered.test(index) &&
+                   (palette.non_outline.test(slash) || palette.non_outline.test(index))) {
+                    palette.compatible=false;
+                    return false;
+                }
+        }
+        palette.compatible=true;
+        return true;
     }
 };
 // Successful publications identify exact immutable source payloads. RAM
@@ -161,11 +204,19 @@ struct Publications {
         return found!=objects.end() && (source.part==0 ? !source.bank && found->second.image :
             source.part==1 && found->second.palettes.contains(source.bank));
     }
-    void remember(const Upload &value) {
-        auto &entry=objects[value.source.object];
-        if(value.source.part)entry.palettes.insert(value.source.bank);
+    void remember(SourceIdentity source,std::optional<BattleAtlasProof::Payload> proof) {
+        auto &entry=objects[source.object];
+        if(source.part)entry.palettes.insert(source.bank);
         else entry.image=true;
-        if(value.source.object==battle_atlas_descriptor)battle_atlas.publish(value);
+        if(source.object==battle_atlas_descriptor)battle_atlas.publish(source,std::move(proof));
+    }
+    void remember(const Upload &value) {
+        std::optional<BattleAtlasProof::Payload> proof;
+        if(value.source.object==battle_atlas_descriptor)
+            proof=BattleAtlasProof::capture(value,[&](auto &payload,unsigned to,unsigned at,unsigned size) {
+                std::copy_n(value.pixels.data()+at,size,payload.bytes.data()+to);
+            });
+        remember(value.source,std::move(proof));
     }
 };
 inline auto &publications() {
@@ -185,26 +236,64 @@ inline bool published(SourceIdentity source) {
     return publications().contains(source);
 }
 inline bool battle_atlas_ready(SourceIdentity image,SourceIdentity palette) {
+    const auto epoch=publication_epoch.load(std::memory_order_acquire);
     if (image!=SourceIdentity{battle_atlas_descriptor,0,0} ||
-        palette.object!=image.object || palette.part!=1 || !source_memory_revision::ram_generation ||
-        !publication_epoch.load(std::memory_order_acquire)) return false;
-    const auto &palettes=publications().battle_atlas.palettes;
-    const auto proof=palettes.find(palette.bank);
-    return proof!=palettes.end() && proof->second.compatible;
+        palette.object!=image.object || palette.part!=1 || !source_memory_revision::ram_generation || !epoch)
+        return false;
+    return publications().battle_atlas.ready(palette.bank) && epoch==publication_epoch.load(std::memory_order_acquire);
+}
+template<class Sink,class Remember>
+inline bool accept(Cpu &c,unsigned display,const Upload &value,std::size_t bytes,Sink consume,Remember remember) {
+    const auto epoch=publication_epoch.load(std::memory_order_acquire);
+    if(!value.valid(bytes) || !consume(c,display,value))return false;
+    auto &values=publications();
+    if(source_memory_revision::ram_generation && epoch && epoch==publication_epoch.load(std::memory_order_acquire))
+        remember(values);
+    return true;
 }
 template<class Sink>
 inline bool publish_with(Cpu &c,unsigned display,const Upload &value,Sink consume) {
-    const auto epoch=publication_epoch.load(std::memory_order_acquire);
-    if(!value.valid() || !consume(c,display,value))return false;
-    auto &values=publications();
-    if(source_memory_revision::ram_generation && epoch && epoch==publication_epoch.load(std::memory_order_acquire))
-        values.remember(value);
-    return true;
+    return accept(c,display,value,value.pixels.size(),consume,[&](Publications &values){values.remember(value);});
 }
 inline bool publish(Cpu &c,unsigned display,const Upload &value) {
     const auto consume=submit.load(std::memory_order_acquire);
     return consume && publish_with(c,display,value,consume);
 }
+
+// Guest descriptors name an exact RAM region. Keep render-only pixels as
+// an immutable snapshot when their last writer is a pending device capture.
+struct RamUpload {
+    Upload value;
+    std::uint32_t address{};
+    std::size_t bytes{};
+    Upload observe() const {
+        auto result=value;
+        if(address)result.pixels={ram_access_range(address,bytes),bytes};
+        return result;
+    }
+    bool publish(Cpu &cpu,unsigned display) const {
+        const auto sink=submit.load(std::memory_order_acquire);
+        if(!sink)return false;
+        if(address) {
+            if(const auto consume=submit_snapshot.load(std::memory_order_acquire)) {
+                if(auto snapshot=snapshot_deferred_ram_region(address,bytes)) {
+                    std::optional<BattleAtlasProof::Payload> proof;
+                    if(value.source.object==battle_atlas_descriptor && value.valid(bytes))
+                        proof=BattleAtlasProof::capture(value,[&](auto &payload,unsigned to,unsigned at,unsigned size) {
+                            if(auto slice=snapshot_deferred_ram_region(address+at,size))
+                                payload.pending.push_back({to,std::move(*slice)});
+                            else
+                                std::copy_n(ram_access_range(address+at,size),size,payload.bytes.data()+to);
+                        });
+                    return accept(cpu,display,value,bytes,[&](auto &c,auto d,const auto &layout) {
+                        return consume(c,d,layout,std::move(*snapshot));
+                    },[&](Publications &values){values.remember(value.source,std::move(proof));});
+                }
+            }
+        }
+        return publish_with(cpu,display,observe(),sink);
+    }
+};
 inline void invalidate(std::uint64_t object,unsigned part=2) {
     auto &values=publications();
     bool descriptors_retired=false;
@@ -225,10 +314,7 @@ inline void invalidate(std::uint64_t object,unsigned part=2) {
         changed_descriptor(object);
     }
     if (!object || object==battle_atlas_descriptor) {
-        if (part!=1) {
-            values.battle_atlas.image_ready=false;
-            for (auto &[bank,palette]:values.battle_atlas.palettes) palette.compatible=false;
-        }
+        if (part!=1) values.battle_atlas.columns.reset();
         if (part!=0) values.battle_atlas.palettes.clear();
     }
 }

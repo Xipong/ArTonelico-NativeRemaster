@@ -189,6 +189,12 @@ void check_culled_shape_registration() {
     const auto vertex=descriptors.front()+16;
     const auto vertex_word=ld32(vertex),material_word=ld32(texture+16);
     const auto matrix_word=ld32(record+16);
+    const auto unused=common_source+8;
+    const auto unused_word=ld32(unused);
+    bool unused_read=false;
+    defer_ram_write(unused,4,[&](std::uint8_t *out) {
+        std::memcpy(out,&unused_word,sizeof(unused_word));unused_read=true;
+    });
     bool vertex_read=false,material_read=false,matrix_read=false;
     defer_ram_write(record+16,4,[&](std::uint8_t *out){std::memcpy(out,&matrix_word,4);matrix_read=true;});
     defer_ram_write(vertex,4,[&](std::uint8_t *out){std::memcpy(out,&vertex_word,4);vertex_read=true;});
@@ -198,7 +204,9 @@ void check_culled_shape_registration() {
     hip_scene::author_part(c);hip_scene::cached_prepare(c);
     check(c.pc==0x337d68 && !c.r[2].w[0] && ld32(shape_packet_ids)==authored_part && !ld32(shape_state+60),
           "cold Shape registration lost its source table or cache flag");
-    hip_scene::bind_micro(micro_state);resident_draws.clear();hip_scene::draw(c,shape_state);
+    hip_scene::bind_micro(micro_state);
+    check(!unused_read && ld32(unused)==unused_word && unused_read,"Common binding observed unused ZW lanes");
+    resident_draws.clear();hip_scene::draw(c,shape_state);
     check(!vertex_read && !material_read && !matrix_read && resident_draws.empty(),"a hidden Shape observed visual inputs");
     // A visible row without a selected mesh still authors Blend for its successor.
     constexpr unsigned blend=0x1c06000;
@@ -211,8 +219,16 @@ void check_culled_shape_registration() {
     check(hip_scene::binding.coefficients==std::array{authored_section+48,authored_section+64,
           authored_section+80,authored_section+96} && !vertex_read && !material_read,
           "resuming a preceding Shape required its mesh or lost its Common coefficient slots");
+    const auto coefficient=authored_section+64;
+    const auto held_word=ld32(coefficient);
+    bool coefficient_read=false;
+    defer_ram_write(coefficient,4,[&](std::uint8_t *out) {
+        std::memcpy(out,&held_word,sizeof(held_word));coefficient_read=true;
+    });
     const auto part=hip_scene::prepare_part(shape_state,0);
-    check(vertex_read && !material_read && part->materials.empty(),"geometry demand decoded an unrelated material");
+    check(vertex_read && !material_read && !coefficient_read && part->materials.empty(),
+          "geometry demand observed an unrelated material or Common coefficient");
+    check(ld32(coefficient)==held_word && coefficient_read,"geometry preparation lost deferred Common bytes");
     st32(record+12,0);hip_scene::draw(c,shape_state);
     check(matrix_read && material_read && !resident_draws.empty(),"first visible Shape did not publish its complete material and mesh");
 }
@@ -290,6 +306,7 @@ bool collect_model_roster(Cpu&,unsigned,const std::shared_ptr<const at1_geometry
     ++resident_publications;
     for(const auto &row:lease->draws()) {
         auto draw=*row;
+        draw.resolve_joint_model();
         draw.source.camera=camera;
         draw.frame=frame;
         check(scene_source::valid(draw),"invalid retained model draw reached the renderer");
@@ -450,6 +467,51 @@ void retained_model_hierarchy() {
     draw_shape();
     check(resident_draws.size()==2 && resident_draws[0].program!=rebuilt,
           "Clip allocation reuse retained expired instance parameters");
+}
+void deferred_shape_joint() {
+    (void)model_source(3,{1,3},true);
+    st32(program_table,hip_scene::programs[3]);hip_scene::bind_micro(micro_state);
+    translate_model(17);
+    const auto clip=hip_pose::clip_transforms(ld32(shape_state+12));
+    const auto joint=clip->shape_joint(0);
+    static std::vector<at1_geometry::WorldModelBatch> batches;
+    at1_geometry::world_batch_submit.store(+[](Cpu&,unsigned,at1_geometry::WorldModelBatch &&batch) {
+        batches.push_back(std::move(batch));return true;
+    });
+    resident_rosters.clear();
+    at1_geometry::world_retained_submit.store(+[](Cpu&,unsigned,const std::shared_ptr<const at1_geometry::WorldBatchLease> &lease,
+                                                const scene_source::Camera &,std::uint64_t) {
+        resident_rosters.push_back(lease);return true;
+    });
+    Cpu c{};c.budget=10000000;
+    hip_scene::draw(c,shape_state);
+    hip_scene::draw(c,shape_state);
+    const auto bank=hip_scene::binding.uv.sample(3,0);
+    const auto light=hip_scene::binding.uv.sample(103,0);
+    check(batches.size()==1 && resident_rosters.size()==1 && !joint->ready() && clip->source_cache.joints.empty(),
+          "Shape evaluated its hierarchy while graphics held both dynamic and settled draws");
+    translate_model(41);
+    const auto next=clip->shape_joint(0);
+    hip_scene::draw(c,shape_state);
+    check(next!=joint && !joint->ready() && !next->ready() && batches.size()==2,
+          "later Shape forced a held pose or borrowed the earlier draw's transform");
+    check(scene_source::world_uv_words(bank)==hip_scene::UvWord{bits(17),0} && joint->ready() && !next->ready(),
+          "Bank8 word did not retain the exact pose of its original Shape");
+    const auto row=batches.front()[1];
+    const auto &retained=*resident_rosters.front()->draws()[1];
+    check(row.model[3][0]==17 && retained.program==row.program && retained.program->model_matrix(retained.model)==row.model &&
+          row.program->normal_matrix()==joint->matrices().normal && scene_source::world_uv_words(light).has_value() &&
+          batches.back()[1].model[3][0]==41 && clip->source_cache.joints.empty(),
+          "exact dynamic, retained or UV pose changed after a source update");
+    translate_model(69);
+    check(clip->at(0).world[3][0]==69,"gameplay queried the wrong pose");
+    hip_scene::draw(c,shape_state);
+    const auto already_solved=batches.back()[1];
+    check(!already_solved.program->joint && already_solved.model[3][0]==69,
+          "Shape requested a second composition of a current gameplay matrix");
+    batches.clear();resident_rosters.clear();
+    at1_geometry::world_batch_submit.store(collect_model_group);
+    at1_geometry::world_retained_submit.store(collect_model_roster);
 }
 void retained_model_roster() {
     // The first short triangle list authors only material. Its successor
@@ -634,6 +696,7 @@ void resident_models() {
     conditional_uv_history();
     retained_model_hierarchy();
     retained_model_roster();
+    deferred_shape_joint();
     check_culled_shape_registration();
     at1_geometry::world_submit.store(nullptr);at1_geometry::world_material.store(nullptr);
     at1_geometry::world_batch_submit.store(nullptr);

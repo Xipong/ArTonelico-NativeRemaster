@@ -1071,7 +1071,7 @@ static hw::SceneBatch scene_input(const Batch &b,const std::uint32_t *shapes,std
     result.color_format=b.color_format;result.depth_format=b.depth_format;
     result.zte=b.zte;result.zwrite=b.zwrite;
     result.minx=b.minx;result.miny=b.miny;result.maxx=b.maxx;result.maxy=b.maxy;
-    result.frame=frame_count();
+    result.frame=render_source_frame();
     return result;
 }
 
@@ -1108,7 +1108,7 @@ void flush_batch() {
         record_scene_input(b,lb);
     }
     if (g_batch_log) {
-        if (g_batch_log_frame > 1 && frame_count() == g_batch_log_frame) std::fprintf(stderr, "[break] %s %u\n", kWhyName[g_why], prims);
+        if (g_batch_log_frame > 1 && render_source_frame() == g_batch_log_frame) std::fprintf(stderr, "[break] %s %u\n", kWhyName[g_why], prims);
         ++g_why_runs[g_why];
         g_why_prims[g_why] += prims;
         g_why = kWhyFlush;
@@ -1207,6 +1207,7 @@ struct LiveSubmissions {
     CaptureCompletionQueue<CaptureReadback::Result> captures;
     void service_captures() {
         g_capture_readback.retire_released();
+        hw::retire_world_uv_releases();
         captures.service([](std::uint64_t target) {
             const auto completed=at1VkDeviceObserveCompletedPrefix(g_device,target);
             require_live_device();
@@ -2021,7 +2022,7 @@ SourceProgress submit_until(PresentationClock::time_point deadline,CaptureWork *
     if (draw_trace::source_frame && !draw_trace::current) [[unlikely]]
         draw_scope.emplace(draw_trace::source_frame);
     const auto trace_frame = tail_trace::range().first || hitch_history::enabled() ? tail_trace::source_frame :
-        LiveStep::threshold_ms() ? frame_count() : 0;
+        LiveStep::threshold_ms() ? render_source_frame() : 0;
     const tail_trace::Scope source_submit("host-submit",trace_frame,g_commands.size());
 
     const bool card_work=hw::scene_pending();
@@ -2054,7 +2055,7 @@ SourceProgress submit_until(PresentationClock::time_point deadline,CaptureWork *
     }
     if(source_work && source_stage!=SourceStage::uploaded) {
         const auto last=post::try_idle() ? g_live_submissions.last : post::g_state->previous_fence.load(std::memory_order_relaxed);
-        hw::memlog_tick(g_device,last,frame_count());
+        hw::memlog_tick(g_device,last,render_source_frame());
         cache_flush_writes();
         g_layered_ink.flush();
         ensure_capacity();
@@ -2115,7 +2116,7 @@ SourceProgress submit_until(PresentationClock::time_point deadline,CaptureWork *
         const auto &image=capture->image;
         try {
             pixels=g_capture_readback.encode(enc,image.color,image.width,image.height,
-                image.scale,image.x_scale,frame_count(),capture->cached.first_tile);
+                image.scale,image.x_scale,render_source_frame(),capture->cached.first_tile);
         } catch(...) {
             if(enc)at1VkEncoderRelease(enc);
             throw;
@@ -2615,7 +2616,8 @@ bool draw_native_ui(const at1::native_ui::CanvasTarget &target, const at1::nativ
     } else {
         // Source-over with zero alpha changes no lane, including CT32 alpha
         // and CT24's physical high byte. Admission already checked opacity.
-        if (std::none_of(canvas.rgba.begin(), canvas.rgba.end(),
+        if (canvas.caption ? canvas.caption->max_alpha*(canvas.tint>>24)/128==0 :
+            std::none_of(canvas.rgba.begin(), canvas.rgba.end(),
                         [](auto pixel) { return pixel >> 24; })) return true;
     }
     const auto x = canvas.x;
@@ -2631,14 +2633,14 @@ bool draw_native_ui(const at1::native_ui::CanvasTarget &target, const at1::nativ
     if (!scene.logical_w) return refuse("native-canvas-target-unavailable");
 
     const auto count=width*canvas.height;
-    const auto &payload=ink_atlas ? ink_stream.words : canvas.ink || canvas.glyph_mode ? glyph_words : canvas.rgba;
+    const auto &payload=ink_atlas ? ink_stream.words : canvas.ink || canvas.glyph_mode ? glyph_words : canvas.pixels();
     const auto pixels=arena_append(payload.data(),payload.size()*4);
     push_params({0, 0, std::uint32_t(x), std::uint32_t(canvas.y),
         width, canvas.height, pixels, target.left, target.right, target.top, target.bottom, target.preserve_alpha,
-        canvas.raster_scale, canvas.ink ? 9u : !canvas.ink_layers.empty() ? 8u : direct_high ? 6u : at1::native_ui::high_glyphs(canvas) ? 4u : canvas.glyph_mode ? 2u : 0u, count, canvas.width, std::uint32_t(canvas.x),
+        canvas.raster_scale, canvas.ink ? 9u : !canvas.ink_layers.empty() ? 8u : direct_high ? 6u : at1::native_ui::high_glyphs(canvas) ? 4u : canvas.glyph_mode ? 2u : unsigned(canvas.tint!=at1::native_ui::neutral_tint), count, canvas.width, std::uint32_t(canvas.x),
         scene.logical_w, scene.logical_h, scene.x, scene.y, scene.width, scene.height, hw::scene_x_projection(scene.x_scale),
         0,scene.source_x,scene.source_y,std::uint32_t(scene.logical_w!=0),chrome_offset,canvas.glyph_opacity,
-        scene.physical_w,scene.physical_h});
+        scene.physical_w,scene.physical_h,canvas.tint});
     dispatch_linear(kNativeUi, count * g_scale * g_scale);
     return true;
 }
@@ -2980,7 +2982,7 @@ static bool draw_native_unclipped(const State &st, std::uint64_t attr, const Set
     if (!g_pc_scene) return false;
     const char *refusal = nullptr;
     if (!hw::scene_unclipped_visible(s,record,0,&refusal)) {
-        const auto frame = frame_count();
+        const auto frame = render_source_frame();
         if (scene_audit_includes(frame))
             hw::scene_audit_wide_refusal(hw::WideRefusal::visibility,refusal,frame,
                 static_cast<std::uint32_t>(g_commands.size()),
@@ -3153,7 +3155,7 @@ static bool draw_impl(const State &st, const Vertex *v, int count, const at1::hu
         return admitted;
     }
 
-    if (g_batch_log_frame > 1 && frame_count() == g_batch_log_frame) {  // PS2_BATCH_LOG=<frame>: every shape of that frame, for working out how the batches could be cut differently offline
+    if (g_batch_log_frame > 1 && render_source_frame() == g_batch_log_frame) {  // PS2_BATCH_LOG=<frame>: every shape of that frame, for working out how the batches could be cut differently offline
         int r[4] = {0, 0, 0, 0};
         const bool ok = (flags & 2u) && texel_rect(setup, v, count, prim, fst, r);
         std::fprintf(stderr, "[shape] box %d %d %d %d tex %d ok %d rect %d %d %d %d image_format %u color %llu depth %llu size %ux%u color_format %u zte %d zmsk %d key %llu\n", minx, miny, maxx, maxy, (flags & 2u) ? 1 : 0, ok, r[0], r[1], r[2], r[3], setup[14],static_cast<unsigned long long>(c.native_color),static_cast<unsigned long long>(c.native_depth),
@@ -3323,7 +3325,7 @@ void draw_world_geometry(const MaterialState &state,scene_source::WorldDraw obje
         draw.static_texture=bool(draw.native_image);
     }
     if (draw.native_image && g_hd.may_replace(material.tex0)) try {
-        if (g_hd.source_keys()) g_hd.bind_sources(std::atomic_load(&at1::resources::source_catalog));
+        if (g_hd.source_keys()) g_hd.bind_sources(at1::resources::source_catalog.lease());
         const at1::hd::Request request{material.tex0,state.texa,material.clamp,
             ((material.tex1>>2)&7u)!=0 && ((material.tex1>>6)&7u)>=2};
         if (auto image=g_hd.lookup_native(request,draw.native_image)) {
@@ -3511,7 +3513,7 @@ static void publish_target(const hw::SceneSurfaceBinding &target,
     clear.color_format=target.color_format;clear.depth_format=target.depth_format;
     clear.zte=clear.zwrite=depth_write;
     clear.minx=int(left);clear.miny=int(top);clear.maxx=int(right);clear.maxy=int(bottom);
-    clear.frame=frame_count();clear.input_source=source;
+    clear.frame=render_source_frame();clear.input_source=source;
     clear.color_resource=target.color;clear.depth_resource=target.depth;
     clear.initialize_surfaces=initializing;
     clear.trace_display_bank=trace_bank;
@@ -3596,13 +3598,13 @@ SourceProgress flush_until(PresentationClock::time_point deadline,std::uint64_t 
     g_hd.publish_ready(intervals);
     wt::frame(intervals);
 
-    if (g_hd.enabled() && frame_count() % 300 == 0) g_hd.report();
+    if (g_hd.enabled() && render_source_frame() % 300 == 0) g_hd.report();
 
     if (g_batch_log) {
         std::uint32_t runs = 0, prims = 0;
         for (int w = 0; w < kWhys; ++w) runs += g_why_runs[w], prims += g_why_prims[w];
         if (runs) {
-            std::fprintf(stderr, "[batch] frame %llu: %u runs, %u shapes, ended by:", static_cast<unsigned long long>(frame_count()), runs, prims);
+            std::fprintf(stderr, "[batch] frame %llu: %u runs, %u shapes, ended by:", static_cast<unsigned long long>(render_source_frame()), runs, prims);
             for (int w = 0; w < kWhys; ++w)
                 if (g_why_runs[w]) std::fprintf(stderr, " %s %u (%u shapes)", kWhyName[w], g_why_runs[w], g_why_prims[w]);
             std::fprintf(stderr, "\n");

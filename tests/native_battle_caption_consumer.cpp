@@ -124,10 +124,10 @@ int main(int argc,char**argv){
    catalog_source->assets.push_back({"source:test:checked-retail","fpack/battle.fp",
        "res/TIM/battle/AT_BATTLE.tm2.lzr",11,0,0,std::move(bytes)});
   }
-  std::atomic_store(&bm::sources,std::shared_ptr<const at1::resources::SourceCatalog>(catalog_source));
+  bm::sources.publish(std::shared_ptr<const at1::resources::SourceCatalog>(catalog_source));
   prepare_battle_captions();
   const auto atlas=at1::battle_glyphs::find_atlas(*catalog_source);
-  const auto materials=std::atomic_load(&bm::materials);
+  const auto materials=bm::materials.lease();
   if (bm::active) {
    // Both retail name widgets share these exact sprite records. Exercise the
    // production material selector for T8 and T8H, not just the table index.
@@ -154,7 +154,7 @@ int main(int argc,char**argv){
    at1::native_ui::Canvas expected;
    assert(at1::battle_glyphs::render_stat(*atlas,U"PH",bm::stats,expected));
    const auto *edited=materials->find(bm::stats);
-   assert(edited && edited->raster_scale==expected.raster_scale && edited->rgba==expected.rgba);
+   assert(edited && edited->raster_scale==expected.raster_scale && edited->pixels()==expected.rgba);
    assert(!materials->find(bm::stats+1));
   }
   for (unsigned i=0;i<bm::slots.size();++i) {
@@ -168,10 +168,10 @@ int main(int argc,char**argv){
     assert(atlas);
     const auto &rect=bm::slots[i];
     for (unsigned y=0; y<canvas->height; ++y) for (unsigned x=0; x<canvas->width; ++x)
-     assert(canvas->rgba[y*canvas->width+x]==atlas->pixel(rect.x+x,rect.y+y));
+     assert(canvas->pixels()[y*canvas->width+x]==atlas->pixel(rect.x+x,rect.y+y));
    }
    bool opaque=false;std::uint64_t hash=14695981039346656037ull;
-   for (auto pixel:canvas->rgba) {
+   for (auto pixel:canvas->pixels()) {
     assert((pixel>>24)<=128);
     opaque|=(pixel>>24)!=0;
     hash=(hash^pixel)*1099511628211ull;
@@ -234,12 +234,13 @@ int main(int argc,char**argv){
     assert(canvas.width==(command?91u:64u) && canvas.height==(command?23u:18u));
     assert(canvas.raster_scale==4 && at1::native_ui::valid(canvas) && canvas.source_paint);
     assert(canvas.source_paint->depth==0x1234 && canvas.source_paint->opacity==128);
-    for(auto pixel:canvas.rgba)assert((pixel>>24)<=128);
+    assert(canvas.caption && canvas.rgba.empty() && !canvas.pixels().empty());
+    for(auto pixel:canvas.pixels())assert((pixel>>24)<=128);
     auto half=source_draw(widget,i,64);assert(draw_source(c,binding,half) && half.canvas);
-    assert(half.canvas->source_paint->opacity==64 && half.canvas->rgba.size()==canvas.rgba.size());
-    for(unsigned pixel=0;pixel<canvas.rgba.size();++pixel) {
-     assert((half.canvas->rgba[pixel]&0xffffff)==(canvas.rgba[pixel]&0xffffff));
-     assert((half.canvas->rgba[pixel]>>24)==(canvas.rgba[pixel]>>24)/2);
+    assert(half.canvas->source_paint->opacity==64 && half.canvas->caption==canvas.caption);
+    for(auto pixel:canvas.pixels()) {
+     const auto modulated=at1::native_ui::tint_pixel(pixel,half.canvas->tint);
+     assert((modulated&0xffffff)==(pixel&0xffffff) && (modulated>>24)==(pixel>>24)/2);
     }
     ++count;
    }

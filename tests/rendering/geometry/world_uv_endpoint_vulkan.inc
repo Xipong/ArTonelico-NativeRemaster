@@ -1,5 +1,6 @@
 #include "at1_world_uv_endpoint.hpp"
 #include <sstream>
+#include <thread>
 
 void world_uv_endpoint_parity(At1VkDevice device) {
     using namespace ps2::scene_source;
@@ -11,6 +12,12 @@ void world_uv_endpoint_parity(At1VkDevice device) {
         {.125f,-.25f,1.5f,0},{3.25f,-6.5f,5.f,1}}};
     const Matrix normal{{{.75f,.125f,.0625f,0},{-.125f,.875f,.1875f,0},
         {.25f,-.125f,1.f,0},{0,0,0,1}}};
+    struct HeldJoint final : WorldJointPose {
+        JointMatrices pose;
+        HeldJoint(const Matrix &model,const Matrix &normal):pose{model,normal} {}
+        const JointMatrices &matrices() const override {return pose;}
+    };
+    const auto joint=std::make_shared<const HeldJoint>(model,normal);
     auto mesh=std::make_shared<WorldGeometry>();mesh->revision=1;mesh->count=2;mesh->topology=WorldTopology::points;
     for(unsigned i=0;i<mesh->count;++i) {
         auto &v=mesh->vertices[i];
@@ -65,6 +72,55 @@ void world_uv_endpoint_parity(At1VkDevice device) {
                 throw std::runtime_error("World UV backlog lost a binding or exact endpoint");
         scene_submitted();
     }
+
+    // Retaining a numeric source value in EE must not transfer its Vulkan
+    // destruction to EE. The numeric lease dies only at graphics retirement.
+    {
+        auto expression=std::make_shared<WorldUvExpression>();
+        expression->literal={0x13572468u,0xabcdef01u};
+        auto value=std::make_shared<WorldUvValue>(expression);
+        auto resident=resolve_world_uv_value(value);
+        std::weak_ptr<const WorldUvNumber> number=resident->number;
+        resident.reset();
+        std::thread ee([value=std::move(value)]() mutable {value.reset();});
+        ee.join();
+        if(number.expired())throw std::runtime_error("EE released the resident UV allocation");
+        retire_world_uv_releases();
+        if(!number.expired())throw std::runtime_error("UV allocation did not retire on graphics");
+    }
+
+    // Exercise both iterative graphics consumers with a source chain longer
+    // than a normal authored part. Unchanged samples need no GPU compute.
+    {
+        constexpr unsigned depth=4096;
+        std::vector<std::shared_ptr<WorldUvValue>> chain;
+        std::vector<Words> expected;
+        chain.reserve(depth);expected.reserve(depth);
+        for(unsigned i=0;i<depth;++i) {
+            auto expression=std::make_shared<WorldUvExpression>();
+            expression->frame=9;
+            if(i) {
+                auto p=std::make_shared<WorldModelState>(settings);
+                p->program=8;p->uv=chain.back();
+                expression->kind=Kind::stq;expression->geometry=mesh;expression->model=model;
+                expression->program=std::move(p);
+            } else expression->literal={0x3e800000u,0x3e000000u};
+            expected.push_back(world_uv_endpoint(*expression,i ? std::optional(expected.back()) : std::nullopt));
+            chain.push_back(std::make_shared<WorldUvValue>(std::move(expression),9));
+        }
+        const auto last=resolve_world_uv_value(chain.back());
+        WorldUvSamples samples;
+        const auto sampled=sample_world_uv_value(nullptr,chain.back(),0,samples,
+            []{throw std::runtime_error("Unchanged UV chain requested compute");});
+        if(last!=sampled || samples.size()!=depth-1)
+            throw std::runtime_error("Long UV chain lost its resident sample");
+        for(unsigned i=0;i<depth;++i) {
+            if(!chain[i]->resident() || chain[i]->source_snapshot() || chain[i]->endpoint()!=expected[i])
+                throw std::runtime_error("Long UV chain changed an authored predecessor");
+        }
+        samples.clear();chain.clear();
+    }
+    retire_world_uv_releases();
 
     if(!g_gpu.world_uv_pipeline || !g_gpu.world_uv_inputs || !g_gpu.world_uv_outputs)
         throw std::runtime_error("Vulkan UV shader and layouts are unavailable");
@@ -126,8 +182,13 @@ void world_uv_endpoint_parity(At1VkDevice device) {
         auto p=std::make_shared<WorldModelState>(settings);p->program=program;
         WorldUvExpression expression;expression.kind=kind;expression.vertex=vertex;
         expression.geometry=mesh;expression.program=p;expression.model=model;expression.lifetime=1;expression.resource=0x70000001;
+        // The second vertex of every program is authored by a hierarchy.
+        // Its literal slots are deliberately empty. The shader receives the
+        // same exact pose as the first vertex and the CPU endpoint follows it.
+        if(vertex==1){p->joint=joint;p->normal={};expression.model={};}
         WorldDraw object;object.program=p;
         auto uniforms=world_model_uniform(object);
+        if(uniforms.normal!=normal)throw std::runtime_error("UV shader received the wrong joint normals");
         if(dependency) {uniforms.info[3]=0x80000000u;uniforms.eye[3]=0.f;}
         const auto parameters=buffer(At1VkBufferUsage_Uniform,sizeof(uniforms),&uniforms);
         const auto input=dependency ? dependency->shader : empty;

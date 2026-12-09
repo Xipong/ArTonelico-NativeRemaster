@@ -225,8 +225,22 @@ int main(int argc,char** argv) {
     put(52,1);put(56,84);put(60,base);put(68,sizeof b);put(72,sizeof b);
     std::memcpy(elf.data()+84,b,sizeof b);
     std::uint32_t entry=0;
+    struct DelayedPixels final : ps2::DeviceRamBytes {
+        bool ready{};
+        bool readable() const override {return ready;}
+        void copy(std::size_t extent,std::size_t offset,std::span<std::uint8_t> out) const override {
+            if(!ready || extent!=4)throw std::runtime_error("ELF overlay joined unrelated captured bytes");
+            for(auto &byte:out)byte=static_cast<std::uint8_t>(0x40+offset++);
+        }
+    };
+    const auto delayed=std::make_shared<DelayedPixels>();
+    const auto boundary=base+sizeof b;
+    ps2::publish_device_ram(boundary-2,4,delayed);
     queue_input();check(ps2::load_elf(elf,entry) && entry==base,"public warm ELF load B");
     check_input_reset();
+    check(ps2::deferred_ram::pending.load(),"surviving capture remains device-owned after ELF load");
+    delayed->ready=true;
+    check(ps2::ld16(boundary)==0x4342,"partial ELF overlay kept original capture offsets");
     check(run()==2,"warm ELF load rematches new native image B");
     // EI dispatches a registered native module handler while another module
     // is interrupted; its host relocation base must survive the public route.
