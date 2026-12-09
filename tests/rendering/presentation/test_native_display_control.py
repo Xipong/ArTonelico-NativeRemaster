@@ -40,7 +40,8 @@ def renderer(tmp_path_factory):
         Path(__file__).with_name('native_display_control_cpu.cpp'),
         ROOT/'tests/rendering/geometry/screen_source_draw_cpu.cpp',
         ROOT/'tests/native_battle_numbers_material_cpu.cpp',
-        runtime/'src/render/renderer.cpp',runtime/'src/render/queue.cpp',runtime/'src/graphics_sync.cpp',
+        runtime/'src/render/renderer.cpp', *sorted((runtime/'src/render/source').glob('*.cpp')),
+        runtime/'src/render/queue.cpp',runtime/'src/graphics_sync.cpp',
         ROOT/'native/at1_widescreen.cpp','-o',binary],check=True,timeout=180)
     return binary
 

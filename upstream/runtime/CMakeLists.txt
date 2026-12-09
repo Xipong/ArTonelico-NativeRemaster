@@ -104,6 +104,12 @@ add_library(ps2runtime STATIC
     runtime/src/ipu/idct.cpp
     runtime/src/ipu/ipu.cpp
     runtime/src/render/renderer.cpp
+    runtime/src/render/source/world.cpp
+    runtime/src/render/source/screen.cpp
+    runtime/src/render/source/material.cpp
+    runtime/src/render/source/capture.cpp
+    runtime/src/render/source/presentation.cpp
+    runtime/src/render/source/checkpoint.cpp
     runtime/src/render/authored_effect_ingress.cpp
     runtime/src/render/battle_particle_ingress.cpp
     runtime/src/graphics_sync.cpp
