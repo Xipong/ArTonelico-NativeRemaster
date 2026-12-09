@@ -279,15 +279,7 @@ static void retained_sprite_damage_pixels() {
     const auto target=visual::VisualTarget::retain({layout,width,height},1,planes->color,planes->depth,0xffffffu);
     const auto read_planes=[&](At1VkEncoder enc,At1VkTexture color,At1VkTexture exact,At1VkTexture depth) {
         const auto buffer=gpu::make_buffer(3*width*height*4,At1VkBufferUsage_CopyDst|At1VkBufferUsage_CopySrc);
-        const std::array images{color,exact,depth};
-        for (unsigned i=0;i<images.size();++i) {
-            auto src=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;src.texture=images[i];
-            if (i==2) src.aspect=At1VkTextureAspect_DepthOnly;
-            auto dst=AT1_VK_TEXEL_COPY_BUFFER_INFO_INIT;
-            dst.buffer=buffer;dst.layout={i*width*height*4,width*4,height};
-            const At1VkExtent3D extent{width,height,1};
-            at1VkEncoderCopyTextureToBuffer(enc,&src,&dst,&extent);
-        }
+        copy_planes(enc,buffer,std::array{color,exact,depth},width,height,2);
         return buffer;
     };
     const auto paint=[&](const OwnedScene &scene,const OwnedScene *previous,bool ordered=true,std::int64_t time=1) {
@@ -303,7 +295,7 @@ static void retained_sprite_damage_pixels() {
                 "opaque, masked and blended sprites share the attachment clear and one ordered color pass");
             Look over;
             over.native_compose=over.ct24_sprite=over.blend=true;over.mask=7;
-            need(hw::g_gpu.pipelines.contains(hw::pipe_key(over,false,false,true)),
+            need(hw::g_gpu.pipelines.contains(hw::pipe_key(over,false,true)),
                  "retained sprite stack selects the ordered attachment pipeline");
         }
         const auto buffer=read_planes(enc,target->color(),LV.replay_scratch.planes->depth_owner->integer,target->depth());
@@ -407,13 +399,8 @@ static void retained_sprite_damage_pixels() {
         const auto painted=publication();
         need(painted && painted->source_pixels_current,"an observed Screen presents its immutable source pixels");
         const auto buffer=gpu::make_buffer(width*height*4,At1VkBufferUsage_CopyDst|At1VkBufferUsage_CopySrc);
-        auto src=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;src.texture=painted->target->color();
-        auto dst=AT1_VK_TEXEL_COPY_BUFFER_INFO_INIT;dst.buffer=buffer;dst.layout={0,width*4,height};
-        const At1VkExtent3D extent{width,height,1};
-        at1VkEncoderCopyTextureToBuffer(enc,&src,&dst,&extent);
-        const auto command=at1VkEncoderFinish(enc);
-        need(command && at1VkSubmit(g_device,1,&command),"submit observed Screen source");
-        at1VkCommandBufferRelease(command);at1VkEncoderRelease(enc);hw::scene_submitted();
+        copy_to_buffer(enc,painted->target->color(),buffer,{width,height,1},{0,width*4,height});
+        submit_replay(enc,"submit observed Screen source");hw::scene_submitted();
         std::array<unsigned,width*height> physical;
         need(read_replay_buffer(buffer,sizeof physical,physical.data()) &&
              std::equal(physical.begin(),physical.end(),reference.begin()),
@@ -457,9 +444,7 @@ static void retained_sprite_damage_pixels() {
         need(first && second && first->content==second->content,
              "the verified seed and frozen Screen operands produce the same pixels at both sample times");
         check_present_route(*seeded_picture,false,false);
-        const auto seeded_commands=at1VkEncoderFinish(seeded_encoder);
-        need(seeded_commands && at1VkSubmit(g_device,1,&seeded_commands),"submit the seeded source read");
-        at1VkCommandBufferRelease(seeded_commands);at1VkEncoderRelease(seeded_encoder);hw::scene_submitted();
+        submit_replay(seeded_encoder,"submit the seeded source read");hw::scene_submitted();
         gpu::g_scene_texture=std::move(saved_texture);
         gpu::visual::output=std::move(saved_output);
         gpu::visual::fixed_scene_time=saved_time;
@@ -685,9 +670,7 @@ static void retained_sprite_damage_pixels() {
              timed->reuse_recording(*timed,*receipt,3) && !timed->reuse_recording(*timed,*receipt,2),
              "source color reuse follows Canvas visibility at the requested sample");
         const auto buffer=read_planes(enc,bank->color,bank->depth_owner->integer,bank->depth);
-        const auto commands=at1VkEncoderFinish(enc);
-        need(commands && at1VkSubmit(g_device,1,&commands),"submit ordered physical scene transfer");
-        at1VkCommandBufferRelease(commands);at1VkEncoderRelease(enc);
+        submit_replay(enc,"submit ordered physical scene transfer");
         std::array<unsigned,3*width*height> actual;
         need(read_replay_buffer(buffer,sizeof actual,actual.data()) && actual==expected,
              "the source reader receives the submitted RGBA, R32 and D32 samples");
@@ -710,9 +693,7 @@ static void retained_sprite_damage_pixels() {
              timed->reuse_recording(*next_source,*new_receipt,2) && !timed->reuse_recording(*next_source,*new_receipt,3),
              "the independently painted physical sample presents only its actual operands");
         const auto changed_pixels=read_planes(changed,bank->color,bank->depth_owner->integer,bank->depth);
-        const auto updated=at1VkEncoderFinish(changed);
-        need(updated && at1VkSubmit(g_device,1,&updated),"submit the changed physical operands");
-        at1VkCommandBufferRelease(updated);at1VkEncoderRelease(changed);hw::scene_submitted();
+        submit_replay(changed,"submit the changed physical operands");hw::scene_submitted();
         need(read_replay_buffer(changed_pixels,sizeof actual,actual.data()) && actual==paint(*timed,nullptr,false,2),
              "the changed physical bank matches all color and depth samples of its live equivalent");
         at1VkBufferRelease(changed_pixels);
@@ -935,15 +916,10 @@ void native_source_sprite_pixels() {
                 const auto buffer=gpu::make_buffer(512,At1VkBufferUsage_CopyDst|At1VkBufferUsage_CopySrc);
                 hw::scene_export_depth(encoder,bank);
                 for(unsigned plane=0;plane<2;++plane) {
-                    auto src=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;
-                    src.texture=plane ? surface.depth : surface.integer;src.origin={8,8,0};
-                    if(plane)src.aspect=At1VkTextureAspect_DepthOnly;
-                    auto dst=AT1_VK_TEXEL_COPY_BUFFER_INFO_INIT;dst.buffer=buffer;dst.layout={plane*256u,256,1};
-                    const At1VkExtent3D one{1,1,1};at1VkEncoderCopyTextureToBuffer(encoder,&src,&dst,&one);
+                    copy_to_buffer(encoder,plane ? surface.depth : surface.integer,buffer,{1,1,1},{plane*256u,256,1},
+                        plane ? At1VkTextureAspect_DepthOnly : At1VkTextureAspect_Undefined,{8,8,0});
                 }
-                const auto command=at1VkEncoderFinish(encoder);
-                need(command && at1VkSubmit(g_device,1,&command),"submit flat sprite depth read");
-                at1VkCommandBufferRelease(command);at1VkEncoderRelease(encoder);
+                submit_replay(encoder,"submit flat sprite depth read");
                 std::array<unsigned,65> words{};
                 need(read_replay_buffer(buffer,sizeof words,words.data()) && words.front()==0x497au &&
                      words.back()==std::bit_cast<unsigned>(float(0x497a)/16777216.f),

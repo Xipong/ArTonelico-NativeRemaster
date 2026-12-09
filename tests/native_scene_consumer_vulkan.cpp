@@ -1,6 +1,7 @@
 // Native scene fixtures: source-owned color/depth and immutable image values.
 #include "render/gpu/gpu.cpp"
 #include "at1/effect_author.hpp"
+#include "vulkan_offscreen.hpp"
 #include <iostream>
 #include <stdexcept>
 
@@ -18,6 +19,23 @@ namespace {
 constexpr unsigned width=64,height=48,pw=157,ph=117,pitch=768,bg=0x302010;
 constexpr std::uint64_t fixture_color=0xf1c001u,fixture_depth=0xf1d001u;
 void need(bool ok,const char *why) {if(!ok)throw std::runtime_error(why);}
+using vulkan_test::copy_to_buffer;
+
+At1VkSubmissionIndex submit_replay(At1VkEncoder encoder,const char *label="submit replay commands") {
+    const auto submission=vulkan_test::submit_commands(g_device,encoder,label);
+    at1VkEncoderRelease(encoder);
+    return submission;
+}
+
+void copy_planes(At1VkEncoder encoder,At1VkBuffer output,std::span<const At1VkTexture> textures,
+                 unsigned width,unsigned height,unsigned depth_plane,std::uint64_t offset=0) {
+    for(unsigned i=0;i<textures.size();++i) {
+        const auto aspect=i==depth_plane ? At1VkTextureAspect_DepthOnly : At1VkTextureAspect_Undefined;
+        copy_to_buffer(encoder,textures[i],output,{width,height,1},
+            {offset+std::uint64_t(width)*height*sizeof(unsigned)*i,width*4,height},aspect);
+    }
+}
+
 bool read_replay_buffer(At1VkBuffer source,std::uint64_t bytes,void *out) {
     if(!source || !out || !bytes || bytes>at1VkBufferGetSize(source))return false;
     auto descriptor=AT1_VK_BUFFER_DESCRIPTOR_INIT;
@@ -25,9 +43,7 @@ bool read_replay_buffer(At1VkBuffer source,std::uint64_t bytes,void *out) {
     const auto staging=at1VkDeviceCreateBuffer(g_device,&descriptor);if(!staging)return false;
     const auto encoder=at1VkBeginEncoding(g_device);
     at1VkEncoderCopyBufferToBuffer(encoder,source,0,staging,0,bytes);
-    const auto command=at1VkEncoderFinish(encoder);
-    const auto producing=at1VkSubmit(g_device,1,&command);
-    at1VkCommandBufferRelease(command);at1VkEncoderRelease(encoder);
+    const auto producing=submit_replay(encoder);
     if(producing)at1VkDevicePoll(g_device,true,&producing);
     const auto *mapped=producing && at1VkBufferInvalidate(staging,0,bytes) ? at1VkBufferHostPointer(staging) : nullptr;
     if(mapped)std::memcpy(out,mapped,bytes);
@@ -86,11 +102,7 @@ void copy_scene_color(At1VkEncoder encoder,At1VkBuffer output,unsigned row_pitch
     // Requesting the surface enqueues a visual resolve. Record it before
     // the Vulkan copies the attachment; a seal alone isn't a raster pass.
     hw::scene_encode(encoder,~0u);
-    auto from=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;from.texture=source.color;
-    auto to=AT1_VK_TEXEL_COPY_BUFFER_INFO_INIT;to.buffer=output;
-    to.layout.bytesPerRow=row_pitch;to.layout.rowsPerImage=source.height;
-    const At1VkExtent3D size{source.width,source.height,1};
-    at1VkEncoderCopyTextureToBuffer(encoder,&from,&to,&size);
+    copy_to_buffer(encoder,source.color,output,{source.width,source.height,1},{0,row_pitch,source.height});
 }
 int cold_states() {
     need(g_pc_scene,"production headless scene init");
@@ -125,9 +137,7 @@ int cold_states() {
     hw::scene_encode(enc,0);
     copy_scene_color(enc,output,pitch);
     hw::scene_submitted();
-    const auto buf=at1VkEncoderFinish(enc);
-    at1VkSubmit(g_device,1,&buf);
-    at1VkCommandBufferRelease(buf); at1VkEncoderRelease(enc);
+    submit_replay(enc);
     std::array<unsigned,pitch*ph/4> pixels{};
     need(read_replay_buffer(output,sizeof pixels,pixels.data()),"cold-state readback");
     at1VkBufferRelease(output);
@@ -189,10 +199,7 @@ int authored_batch() {
 
 
     copy_scene_color(encoder,output,pitch);
-    const auto commands=at1VkEncoderFinish(encoder);
-    at1VkSubmit(g_device,1,&commands);
-    at1VkCommandBufferRelease(commands);
-    at1VkEncoderRelease(encoder);
+    submit_replay(encoder);
     hw::scene_submitted();
     std::array<unsigned,pitch*ph/4> pixels{};
     need(read_replay_buffer(output,sizeof pixels,pixels.data()),"authored scene readback");

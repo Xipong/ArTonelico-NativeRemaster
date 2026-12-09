@@ -153,14 +153,8 @@ void seal_scene_pixels(At1VkBuffer output,unsigned row_pitch) {
     submit();
     post::drain(); // Submit the producing work before queuing the readback copy.
     const auto encoder=at1VkBeginEncoding(g_device);
-    auto from=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;from.texture=source.color;
-    auto to=AT1_VK_TEXEL_COPY_BUFFER_INFO_INIT;to.buffer=output;
-    to.layout.bytesPerRow=row_pitch;to.layout.rowsPerImage=source.height;
-    const At1VkExtent3D size{source.width,source.height,1};
-    at1VkEncoderCopyTextureToBuffer(encoder,&from,&to,&size);
-    const auto commands=at1VkEncoderFinish(encoder);
-    at1VkSubmit(g_device,1,&commands);
-    at1VkCommandBufferRelease(commands);at1VkEncoderRelease(encoder);
+    copy_to_buffer(encoder,source.color,output,{source.width,source.height,1},{0,row_pitch,source.height});
+    submit_replay(encoder);
 }
 std::array<unsigned,256> apron_palette(unsigned high,unsigned low) {
     std::array<unsigned,256> colors;
@@ -205,9 +199,7 @@ struct ApronDepthProbe {
             {.image=depth}, {.buffer=output,.writable=true}};
         at1VkEncoderDispatch(encoder,&dispatch,1,uses,std::size(uses));
 
-        const auto commands=at1VkEncoderFinish(encoder);
-        at1VkSubmit(g_device,1,&commands);
-        at1VkCommandBufferRelease(commands);at1VkEncoderRelease(encoder);at1VkDescriptorSetRelease(group);
+        submit_replay(encoder);at1VkDescriptorSetRelease(group);
         std::vector<unsigned> result(std::size_t(w)*h);
         need(read_replay_buffer(output,bytes,result.data()),"native depth readback");
         at1VkBufferRelease(output);
@@ -989,13 +981,8 @@ void complete_motion_regression() {
     const auto read_color=[&](At1VkTexture tex) {
         const auto buffer=make_buffer(w*h*4,At1VkBufferUsage_CopyDst|At1VkBufferUsage_CopySrc);
         const auto encoder=at1VkBeginEncoding(g_device);
-        auto from=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT; from.texture=tex;
-        auto to=AT1_VK_TEXEL_COPY_BUFFER_INFO_INIT; to.buffer=buffer; to.layout.bytesPerRow=w*4;
-        const At1VkExtent3D size{w,h,1};
-        at1VkEncoderCopyTextureToBuffer(encoder,&from,&to,&size);
-        const auto commands=at1VkEncoderFinish(encoder);
-        at1VkSubmit(g_device,1,&commands);
-        at1VkCommandBufferRelease(commands);at1VkEncoderRelease(encoder);
+        copy_to_buffer(encoder,tex,buffer,{w,h,1},{0,w*4,AT1_VK_COPY_STRIDE_UNDEFINED});
+        submit_replay(encoder);
         std::array<unsigned,w*h> out{};
         need(read_replay_buffer(buffer,sizeof out,out.data()),"motion color readback");
         at1VkBufferRelease(buffer);
@@ -1020,9 +1007,7 @@ void complete_motion_regression() {
     const auto encode=[&](auto record) {
         const auto encoder=at1VkBeginEncoding(g_device);
         need(record(encoder),"actual producer replay refused");
-        const auto cmd=at1VkEncoderFinish(encoder);
-        at1VkSubmit(g_device,1,&cmd);
-        at1VkCommandBufferRelease(cmd); at1VkEncoderRelease(encoder);
+        submit_replay(encoder);
     };
     encode([&](auto encoder){return left->scene->record_at(apron_time(first),encoder,*target);});
     need(read_color(out)==frozen,"left source replay does not match exact producer pixels");
@@ -1573,13 +1558,8 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
     const auto read_color=[&](At1VkTexture t) {
         const auto buf=make_buffer(w*h*4,At1VkBufferUsage_CopyDst|At1VkBufferUsage_CopySrc);
         const auto encoder=at1VkBeginEncoding(g_device);
-        auto from=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;from.texture=t;
-        auto to=AT1_VK_TEXEL_COPY_BUFFER_INFO_INIT;to.buffer=buf;to.layout.bytesPerRow=w*4;
-        const At1VkExtent3D size{w,h,1};
-        at1VkEncoderCopyTextureToBuffer(encoder,&from,&to,&size);
-        const auto cmds=at1VkEncoderFinish(encoder);
-        at1VkSubmit(g_device,1,&cmds);
-        at1VkCommandBufferRelease(cmds);at1VkEncoderRelease(encoder);
+        copy_to_buffer(encoder,t,buf,{w,h,1},{0,w*4,AT1_VK_COPY_STRIDE_UNDEFINED});
+        submit_replay(encoder);
         std::vector<unsigned> words(w*h);
         need(read_replay_buffer(buf,words.size()*sizeof(unsigned),words.data()),"Qmap color readback");
         at1VkBufferRelease(buf);return words;
@@ -1647,8 +1627,7 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
     for (const auto sample:{ApronPhase{1,4},{1,2},{3,4},{23,61}}) {
         const auto enc=at1VkBeginEncoding(g_device);
         need(right_pose->scene->record_at(sample.between(first,right_token),enc,*target),"GPU Qmap camera sample");
-        const auto cmd=at1VkEncoderFinish(enc);
-        at1VkSubmit(g_device,1,&cmd);at1VkCommandBufferRelease(cmd);at1VkEncoderRelease(enc);
+        submit_replay(enc);
         const auto rgba=read_color(out);
         const auto depth=probe.read(target->views().depth,w,h);
         if(right_panorama) {
@@ -1822,13 +1801,8 @@ void actor_cel_motion_regression(bool ordinary,bool dialogue=false) {
     const auto read_color=[&](At1VkTexture texture) {
         const auto buf=make_buffer(w*h*4,At1VkBufferUsage_CopyDst|At1VkBufferUsage_CopySrc);
         const auto enc=at1VkBeginEncoding(g_device);
-        auto from=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;from.texture=texture;
-        auto to=AT1_VK_TEXEL_COPY_BUFFER_INFO_INIT;to.buffer=buf;to.layout.bytesPerRow=w*4;
-        const At1VkExtent3D extent{w,h,1};
-        at1VkEncoderCopyTextureToBuffer(enc,&from,&to,&extent);
-        const auto commands=at1VkEncoderFinish(enc);
-        at1VkSubmit(g_device,1,&commands);
-        at1VkCommandBufferRelease(commands);at1VkEncoderRelease(enc);
+        copy_to_buffer(enc,texture,buf,{w,h,1},{0,w*4,AT1_VK_COPY_STRIDE_UNDEFINED});
+        submit_replay(enc);
         std::vector<unsigned> pixels(w*h);
         need(read_replay_buffer(buf,pixels.size()*4,pixels.data()),"actor cel color readback");
         at1VkBufferRelease(buf);
@@ -1941,9 +1915,7 @@ void actor_cel_motion_regression(bool ordinary,bool dialogue=false) {
         const auto record=[&](const auto &a,const auto &b,unsigned step) {
             const auto encoder=at1VkBeginEncoding(g_device);
             need(b->scene->record_at(ApronPhase{step,6}.between(a->picture,b->picture),encoder,*target),"ordered dialogue sample refused");
-            const auto commands=at1VkEncoderFinish(encoder);
-            at1VkSubmit(g_device,1,&commands);
-            at1VkCommandBufferRelease(commands);at1VkEncoderRelease(encoder);
+            submit_replay(encoder);
         };
         for (unsigned step=1;step<6;++step) {
             record(left,right,step);
@@ -2013,9 +1985,7 @@ void actor_cel_motion_regression(bool ordinary,bool dialogue=false) {
     upload_cel(0); // the new source publication cannot replace either retained cel
     const auto enc=at1VkBeginEncoding(g_device);
     need(right->scene->record_at(ApronPhase{1,2}.between(left->picture,right->picture),enc,*target),"actor-only midpoint encode");
-    const auto commands=at1VkEncoderFinish(enc);
-    at1VkSubmit(g_device,1,&commands);
-    at1VkCommandBufferRelease(commands);at1VkEncoderRelease(enc);
+    submit_replay(enc);
     need(read_color(out)==reference,"midpoint does not match independently drawn left cel at the new origin");
     // Keep each actual pair through its final assertion, then return its seed
     // lease before the next source. Cuts cannot reset the bounded pool while
@@ -2024,9 +1994,7 @@ void actor_cel_motion_regression(bool ordinary,bool dialogue=false) {
         const auto encoder=at1VkBeginEncoding(g_device);
         need(after->scene->record_at(ApronPhase{1,2}.between(before->picture,after->picture),encoder,*target),
              "actor boundary sample unavailable");
-        const auto commands=at1VkEncoderFinish(encoder);
-        at1VkSubmit(g_device,1,&commands);
-        at1VkCommandBufferRelease(commands);at1VkEncoderRelease(encoder);
+        submit_replay(encoder);
         return read_color(out);
     };
     left.reset();

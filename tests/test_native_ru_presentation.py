@@ -6,12 +6,12 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import re
 import shutil
 import subprocess
 import sys
 import unittest
 from retail_test_inputs import private_path
+from aot_slices import unit_source
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT/'tools'))
@@ -31,16 +31,8 @@ def balloon_slices(folder, output):
         body = body.replace('unit_0004(c,', 'balloon_state(c,').replace('unit_0006(c,', 'capture_frame(c,')
         body = body.replace('unit_0009(c,', 'unknown_anchor(c,').replace('unit_0026(c,', 'screen_parameter(c,')
         body = body.replace('unit_00B5(c,', 'unexpected_shake(c,')
-        labels = set(re.findall(r'^(L_[0-9A-F]+):', body, re.M))
-        # Unselected native boundaries trap at their original position.
-        missing = set(re.findall(r'goto (L_[0-9A-F]+);', body)) - labels
-        table = re.search(r'const std::uint16_t entries_'+u+r'\[4096\] = \{.*?\n\};',text[u],re.S)[0]
-        table = table.replace('entries_'+u, 'balloon_entries_'+u)
-        body = body.replace('entries_'+u, 'balloon_entries_'+u)
-        cases = [(i,l) for i,l in re.findall(r'case (\d+)u: goto (L_[0-9A-F]+);',text[u]) if l in labels]
-        dispatch = ''.join(f'case {i}u:goto {label};\n' for i,label in cases)
-        traps = ''.join(f'{l}:throw std::runtime_error("unselected balloon edge {l}");\n' for l in missing)
-        return table+f'\nvoid {name}(Cpu &c,unsigned entry,unsigned depth){{\ndispatch_entry:switch(entry){{'+dispatch+f'default:throw std::runtime_error("unselected balloon entry {name}:"+std::to_string(entry)+" pc="+std::to_string(c.pc));}}\n'+body+'\nthrow std::runtime_error("balloon fallthrough");\n'+traps+'}\n'
+        body += '\nthrow std::runtime_error("balloon fallthrough");\n'
+        return unit_source(text[u], u, body, function=name, table=f'balloon_entries_{u}')
     prefix = r'''
 void native_balloon_f(Cpu&,unsigned,unsigned);
 void native_balloon_10(Cpu&,unsigned,unsigned);

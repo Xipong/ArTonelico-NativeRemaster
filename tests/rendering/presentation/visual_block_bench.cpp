@@ -347,21 +347,10 @@ void capture(std::ostream &out,const scene_api::VisualTarget &target,SceneDepth 
     auto copy=make_gen(w,h,w,h);
     surface_resampler.draw(g_device,enc,{target.color(),depth.integer,floating},{w,h,1.f},
                            {copy->color,copy->depth_owner->integer,copy->depth},{w,h,1.f});
-    unsigned plane=0;
-    for(auto texture:{copy->color,copy->depth_owner->integer,copy->depth}) {
-        auto from=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;from.texture=texture;
-        if(plane==2)from.aspect=At1VkTextureAspect_DepthOnly;
-        auto to=AT1_VK_TEXEL_COPY_BUFFER_INFO_INIT;to.buffer=buffer;
-        to.layout={bytes*plane++,w*4,h};
-        const At1VkExtent3D size{w,h,1};
-        at1VkEncoderCopyTextureToBuffer(enc,&from,&to,&size);
-    }
+    copy_planes(enc,buffer,std::array{copy->color,copy->depth_owner->integer,copy->depth},w,h,2);
     if (drawable) {
-        auto from=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;from.texture=drawable;
-        auto to=AT1_VK_TEXEL_COPY_BUFFER_INFO_INIT;to.buffer=buffer;
-        to.layout={bytes*3,g_surface_width*4,g_surface_height};
-        const At1VkExtent3D extent{g_surface_width,g_surface_height,1};
-        at1VkEncoderCopyTextureToBuffer(enc,&from,&to,&extent);
+        copy_to_buffer(enc,drawable,buffer,
+            {g_surface_width,g_surface_height,1},{bytes*3,g_surface_width*4,g_surface_height});
     }
     finish(enc);
     std::vector<char> pixels(bytes*3+display_bytes);

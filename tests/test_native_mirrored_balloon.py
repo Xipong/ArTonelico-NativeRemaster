@@ -6,10 +6,10 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import re
 import subprocess
 import unittest
 import test_native_ru_presentation as presentation
+from aot_slices import unit_source
 
 ROOT = presentation.ROOT
 # Pinned original auxiliary consumers, not self-certified by a new snapshot.
@@ -32,18 +32,11 @@ def mirror_slices(folder, baseline, output):
         # Do not silently concatenate an omitted native fallthrough.
         return body+'\nthrow std::runtime_error("mirror removed fallthrough");\n'
     def wrap(u, body, pre=''):
-        body = body.replace('entries_'+u, 'mirror_entries_'+u)
         for v in PINS:
             body = body.replace('unit_'+v+'(c,', 'mirror_'+v+'(c,')
         body = body.replace('unit_0003(c,', 'mirror_texture(c,').replace('unit_0001(c,', 'mirror_flush(c,')
-        labels = set(re.findall(r'^(L_[0-9A-F]+):', body, re.M))
-        missing = set(re.findall(r'goto (L_[0-9A-F]+);', body)) - labels
-        table = re.search(r'const std::uint16_t entries_'+u+r'\[4096\] = \{.*?\n\};', text[u], re.S)[0]
-        table = table.replace('entries_'+u, 'mirror_entries_'+u)
-        cases = [(i,l) for i,l in re.findall(r'case (\d+)u: goto (L_[0-9A-F]+);', text[u]) if l in labels]
-        dispatch = ''.join(f'case {i}u:goto {l};\n' for i,l in cases)
-        traps = ''.join(f'{l}:throw std::runtime_error("mirror unselected edge {l}");\n' for l in sorted(missing))
-        return table+f'\nvoid mirror_{u}(Cpu &c,unsigned entry,unsigned depth){{\n{pre}\ndispatch_entry:switch(entry){{{dispatch}default:throw std::runtime_error("mirror unselected {u}:"+std::to_string(entry));}}\n'+body+'\n'+traps+'}\n'
+        return unit_source(text[u], u, body, function=f'mirror_{u}',
+                           table=f'mirror_entries_{u}', prologue=pre)
     code = '''
 void mirror_0004(Cpu&,unsigned,unsigned);
 void mirror_0005(Cpu&,unsigned,unsigned);

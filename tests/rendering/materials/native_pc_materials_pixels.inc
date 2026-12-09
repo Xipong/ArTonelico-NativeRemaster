@@ -74,14 +74,7 @@ Pixels read(At1VkEncoder encoder,At1VkTexture color,At1VkTexture depth,
     const unsigned planes=exact ? 3 : 2;
     const auto buffer=gpu::make_buffer(planes*bytes,At1VkBufferUsage_CopyDst|At1VkBufferUsage_CopySrc);
     const std::array textures{color,depth,exact};
-    for(unsigned i=0;i<planes;++i) {
-        auto from=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;from.texture=textures[i];
-        if(i==1)from.aspect=At1VkTextureAspect_DepthOnly;
-        auto to=AT1_VK_TEXEL_COPY_BUFFER_INFO_INIT;to.buffer=buffer;
-        to.layout={bytes*i,w*4,h};
-        const At1VkExtent3D extent{w,h,1};
-        at1VkEncoderCopyTextureToBuffer(encoder,&from,&to,&extent);
-    }
+    copy_planes(encoder,buffer,std::span(textures).first(planes),w,h,1);
     submit(encoder);
     std::vector<unsigned> words(w*h*planes);
     need(read_replay_buffer(buffer,bytes*planes,words.data()),"read PC RGBA and attachment depth");
@@ -3168,7 +3161,7 @@ void opaque_screen_depth() {
             setup[3]=PSMCT24;setup[6]=PSMZ16S;setup[23]=0xffffu;
             OwnedScene::Draw draw{};
             draw.run.look=classify(setup.data(),false);
-            draw.destination=draw.run.look.native_compose || draw.run.look.gs_source_over;
+            draw.destination=draw.run.look.native_compose;
             draw.run.vertices=6;draw.run.shapes=1;draw.run.scissor[2]=width;draw.run.scissor[3]=height;
             const auto p=[&](float x,float y) {return Vtx{x,y,0,red,0,0,128,0,0,1,0,0};};
             const std::array quad{p(3,2),p(24,2),p(3,19),p(24,2),p(24,19),p(3,19)};
@@ -3724,10 +3717,7 @@ void narrow_depth_pixels() {
         target.depth_owner->ensure_integer(encoder,width,height,target.depth);
         std::array<unsigned,width*height> raw{};
         const auto buffer=gpu::make_buffer(sizeof raw,At1VkBufferUsage_CopyDst|At1VkBufferUsage_CopySrc);
-        auto from=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;from.texture=target.depth_owner->integer;
-        auto to=AT1_VK_TEXEL_COPY_BUFFER_INFO_INIT;to.buffer=buffer;to.layout={0,width*4,height};
-        const At1VkExtent3D extent{width,height,1};
-        at1VkEncoderCopyTextureToBuffer(encoder,&from,&to,&extent);
+        copy_to_buffer(encoder,target.depth_owner->integer,buffer,{width,height,1},{0,width*4,height});
         oracle(read(encoder,target.color,target.depth),layers,format,"Z16/Z16S native ordered depth and zero alpha");
         need(read_replay_buffer(buffer,sizeof raw,raw.data()),"read demanded narrow integer depth");
         at1VkBufferRelease(buffer);

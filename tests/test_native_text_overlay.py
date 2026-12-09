@@ -6,7 +6,6 @@ import copy
 import hashlib
 import json
 import os
-import re
 from pathlib import Path
 import shutil
 import struct
@@ -16,6 +15,7 @@ import tempfile
 import unittest
 import zlib
 from retail_test_inputs import private_path
+from aot_slices import dispatch_source, external_stubs, unit_source
 
 PROJECT = Path(__file__).resolve().parents[1]
 RUNTIME = PROJECT / 'upstream/runtime/runtime'
@@ -74,11 +74,11 @@ def native_slices(folder, elf, output, *, instrumented=False):
                  (0x1326a0,0x1327f4),(0x132af0,0x132e54),(0x132fec,0x133ad0)],
     }
     parts = ['#include "units.hpp"\nnamespace gen {\nusing namespace ps2;\n']
-    refs = set()
+    units = {}
+    sources = {unit: (folder/f'unit_{unit}.cpp').read_text() for unit in ranges}
     receipt = {}
     for unit, spans in ranges.items():
-        name = 'unit_'+unit
-        text = (folder/(name+'.cpp')).read_text()
+        text = sources[unit]
         if not instrumented and 'at1_text::observe' in text:
             raise ValueError('text slice fixture needs raw AOT, not an already hooked player unit')
         body = ''
@@ -92,21 +92,9 @@ def native_slices(folder, elf, output, *, instrumented=False):
                     if not instrumented:
                         part = part.replace(label,label+f'    if(ps2::at1_text::observe(c,0x{pc:x})) return;\n')
             body += part
-        labels = set(re.findall(r'^(L_[0-9A-F]+):', body, re.M))
-        table = re.search(r'const std::uint16_t entries_'+unit+r'\[4096\] = \{.*?\n\};', text, re.S)[0]
-        cases = [(i,l) for i,l in re.findall(r'case (\d+)u: goto (L_[0-9A-F]+);', text) if l in labels]
-        switch = ''.join(f'case {i}u: goto {l};\n' for i,l in cases)
-        refs.update(re.findall(r'\bunit_([0-9A-F]{4})\(c,', body))
-        parts += [table, f'\nvoid {name}(Cpu &c,std::uint32_t entry,std::uint32_t depth) {{\ndispatch_entry:\nswitch(entry){{\n',
-                  switch, 'default: throw std::runtime_error("unexecuted native slice boundary");\n}\n', body, '}\n']
-    for unit in refs - ranges.keys():
-        parts.append(f'void unit_{unit}(Cpu &,std::uint32_t,std::uint32_t){{throw std::runtime_error("unexecuted external native slice {unit}");}}\n')
-    parts.append('}\nvoid sliced_dispatch(ps2::Cpu &c,std::uint32_t depth){switch(c.pc & ~0x3fffu){\n')
-    for unit in ranges:
-        text = (folder/('unit_'+unit+'.cpp')).read_text()
-        label = int(re.search(r'^L_([0-9A-F]+):', text,re.M)[1],16) & ~0x3fff
-        parts.append(f'case 0x{label:x}: gen::unit_{unit}(c,gen::entries_{unit}[(c.pc-0x{label:x})>>2],depth);return;\n')
-    parts.append('default: throw std::runtime_error("unexecuted sliced PC");}}\nvoid init_native_tables(){\n')
+        units[unit] = unit_source(text, unit, body)
+    parts.extend(units.values())
+    parts += [external_stubs(units), '}\n', dispatch_source(sources), 'void init_native_tables(){\n']
     data = elf.read_bytes()
     def word(pc): return struct.unpack_from('<I',data,pc-0xff000)[0]
     spans = [(0x58ddb0,64),(0x58df00,200),(0x985978,100)]

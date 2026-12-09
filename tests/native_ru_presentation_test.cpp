@@ -8,10 +8,6 @@
 #include <windows.h>
 #endif
 namespace ps2 {
-std::uint64_t slow_ld64(std::uint32_t){throw std::runtime_error("slow64");}
-void slow_st64(std::uint32_t,std::uint64_t){throw std::runtime_error("slow64");}
-void slow_ld128(std::uint32_t,Reg128 &){throw std::runtime_error("slow128");}
-void slow_st128(std::uint32_t,const Reg128 &){throw std::runtime_error("slow128");}
 void breakpoint(Cpu&,std::uint32_t){throw std::runtime_error("breakpoint");}
 void bad_entry(Cpu&,std::uint32_t){throw std::runtime_error("bad entry");}
 std::uint32_t mfc0(Cpu&,std::uint32_t,std::uint32_t){throw std::runtime_error("unselected allocator mfc0");}

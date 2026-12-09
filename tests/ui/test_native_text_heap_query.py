@@ -12,7 +12,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import hashlib
 import json
 import os
-import re
 import shlex
 import shutil
 import struct
@@ -20,6 +19,7 @@ import subprocess
 import unittest
 
 from test_native_text_overlay import PROJECT, comp
+from aot_slices import dispatch_source, external_stubs, unit_source
 
 RUNTIME = PROJECT / 'upstream/runtime/runtime'
 WORDS = {
@@ -60,31 +60,19 @@ def allocator_slices(generated, output):
         '0093': ((0x34c108, 0x34c170),),
     }
     parts = ['#include "units.hpp"\nnamespace gen {\nusing namespace ps2;\n']
-    refs, receipt, bases = set(), {}, {}
+    units, receipt = {}, {}
+    sources = {unit: (generated/f'unit_{unit}.cpp').read_text() for unit in ranges}
     for unit, spans in ranges.items():
-        source = (generated / f'unit_{unit}.cpp').read_text()
+        source = sources[unit]
         bodies = []
         for lo, hi in spans:
             body = source[source.index(f'L_{lo:08X}:'):source.index(f'L_{hi:08X}:')]
             receipt[f'{unit}:{lo:08x}-{hi:08x}'] = hashlib.sha256(body.encode()).hexdigest()
             bodies.append(body)
         body = ''.join(bodies)
-        labels = set(re.findall(r'^(L_[0-9A-F]+):', body, re.M))
-        cases = [(i, label) for i, label in re.findall(r'case (\d+)u: goto (L_[0-9A-F]+);', source)
-                 if label in labels]
-        table = re.search(r'const std::uint16_t entries_' + unit + r'\[4096\] = \{.*?\n\};', source, re.S)[0]
-        switch = ''.join(f'case {i}u: goto {label};\n' for i, label in cases)
-        refs.update(re.findall(r'\bunit_([0-9A-F]{4})\(c,', body))
-        parts.extend([table, f'\nvoid unit_{unit}(Cpu &c,std::uint32_t entry,std::uint32_t depth) {{\n',
-                      'dispatch_entry:\nswitch(entry){\n', switch,
-                      'default: throw std::runtime_error("unexecuted native slice boundary");\n}\n', body, '}\n'])
-        bases[unit] = int(re.search(r'^L_([0-9A-F]+):', source, re.M)[1], 16) & ~0x3fff
-    for unit in sorted(refs - ranges.keys()):
-        parts.append(f'void unit_{unit}(Cpu &,std::uint32_t,std::uint32_t){{throw std::runtime_error("unexecuted external native slice {unit}");}}\n')
-    parts.append('}\nvoid sliced_dispatch(ps2::Cpu &c,std::uint32_t depth){switch(c.pc & ~0x3fffu){\n')
-    for unit, base in bases.items():
-        parts.append(f'case 0x{base:x}: gen::unit_{unit}(c,gen::entries_{unit}[(c.pc-0x{base:x})>>2],depth);return;\n')
-    parts.append('default: throw std::runtime_error("unexecuted sliced PC");}}\n')
+        units[unit] = unit_source(source, unit, body)
+    parts.extend(units.values())
+    parts += [external_stubs(units), '}\n', dispatch_source(sources)]
     output.write_text(''.join(parts))
     return receipt
 
@@ -150,7 +138,8 @@ void invalidate_window_instances() {
     def build(cls, kernel, exe):
         run([*cls.cxx, '-std=c++20', '-O1', '-g0', '-ffunction-sections', '-fdata-sections',
              '-Wno-unused-label', '-Wno-unused-variable',
-             '-I' + str(PROJECT / 'native'),
+             '-I' + str(PROJECT / 'native'), '-I' + str(PROJECT / 'tests'),
+             '-I' + str(RUNTIME.parent / 'engine/include'),
              '-I' + str(RUNTIME / 'include'), '-I' + str(RUNTIME / 'src'),
              '-I' + str(cls.generated), '-I' + str(cls.out),
              '-DAT1_KERNEL_CPP="' + str(kernel) + '"',

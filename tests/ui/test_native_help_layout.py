@@ -6,13 +6,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import json
 import os
-import re
 import shlex
 import struct
 import tempfile
 import unittest
 
 import test_native_ui_text as ui
+from aot_slices import external_stubs, unit_source
 from compile_campaign_targets import ui_catalog
 
 CAMPAIGN = ui.PROJECT / 'localization/ru-campaign'
@@ -43,7 +43,7 @@ def c_label(pc):
 def make_slices(folder, output):
     parts = [ui.ins.HELP_INCLUDE, '#include "at1_ui_text.hpp"\n#include "at1_text_layout.hpp"\n#include "units.hpp"\n#include <stdexcept>\n',
              'namespace gen { using namespace ps2; void help_text_packet(Cpu &); void help_icon_packet(Cpu &); void help_draw_begin(Cpu &);\n']
-    refs = set()
+    units = {}
     for unit, spans in SPANS.items():
         raw = (folder / f'unit_{unit}.cpp').read_text()
         if unit == '0005':
@@ -77,29 +77,19 @@ def make_slices(folder, output):
             body = body.replace('#include "at1_text_layout.hpp"\n', '', 1)
         if unit == '0005':
             body = body.replace('L_00114E00:\n', 'L_00114E00:\n    help_icon_packet(c);\n', 1)
-        labels = set(re.findall(r'^(L_[0-9A-F]+):', body, re.M))
-        cases = [(entry, label) for entry, label in re.findall(r'case (\d+)u: goto (L_[0-9A-F]+);', raw) if label in labels]
+        extra_entries = []
         if unit in INTERNAL_ENTRIES:
             # Enter the producer continuation after unrelated selector/chrome setup.
-            cases.append(('65534', c_label(INTERNAL_ENTRIES[unit])[:-1]))
+            extra_entries.append(('65534', c_label(INTERNAL_ENTRIES[unit])[:-1]))
         if unit == '0003':
             # VRAM texture residency is not the measured geometry boundary.
-            cases += [('92', 'cache_texture'), ('175', 'cache_texture')]
+            extra_entries += [('92', 'cache_texture'), ('175', 'cache_texture')]
             body += ('cache_texture: if(c.r[31].w[0]!=0x1148a0 && c.r[31].w[0]!=0x114d7c) throw std::runtime_error("unexpected Help texture path"); '
                      'c.pc=c.r[31].w[0]; return;\n')
-        found = re.search(r'const std::uint16_t entries_'+unit+r'\[4096\] = \{.*?\n\};', raw, re.S)
-        if found is None:
-            raise AssertionError(f'missing Help dispatch table for {unit}')
-        table = found.group()
-        parts += [table, f'\nvoid unit_{unit}(Cpu &c,std::uint32_t entry,std::uint32_t depth){{\ndispatch_entry: switch(entry){{\n',
-                  ''.join(f'case {n}u: goto {label};\n' for n, label in cases),
-                  f'default: throw std::runtime_error("unexecuted Help unit {unit} entry " + std::to_string(entry));}}\n', body, '}\n']
-        refs.update(re.findall(r'\bunit_([0-9A-F]{4})\(c,', body))
-    for unit in refs - SPANS.keys():
-        if unit == '0001':
-            parts.append('void help_flush(Cpu &, unsigned);\nvoid unit_0001(Cpu &c,std::uint32_t entry,std::uint32_t){help_flush(c,entry);}\n')
-        else:
-            parts.append(f'void unit_{unit}(Cpu&,std::uint32_t e,std::uint32_t){{throw std::runtime_error("unexecuted Help callee {unit} " + std::to_string(e));}}\n')
+        units[unit] = unit_source(raw, unit, body, extra_entries=extra_entries)
+    parts.extend(units.values())
+    parts += [external_stubs(units, provided={'0001'}),
+              'void help_flush(Cpu &, unsigned);\nvoid unit_0001(Cpu &c,std::uint32_t entry,std::uint32_t){help_flush(c,entry);}\n']
     parts += ['}\nnamespace ps2 { void dispatch(Cpu &c,std::uint32_t,std::uint32_t depth){switch(c.pc&~0x3fffu){\n']
     for unit in SPANS:
         base = 0x100000 + int(unit, 16) * 0x4000

@@ -41,14 +41,7 @@ auto materialize_native_planes(At1VkEncoder encoder,unsigned width,unsigned heig
 void copy_native_planes(At1VkEncoder encoder,At1VkBuffer output,std::uint64_t offset=0,
                         unsigned width=w,unsigned height=h) {
     const auto textures=materialize_native_planes(encoder,width,height);
-    for(unsigned i=0;i<textures.size();++i) {
-        auto from=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;from.texture=textures[i];
-        if(i==2)from.aspect=At1VkTextureAspect_DepthOnly;
-        auto to=AT1_VK_TEXEL_COPY_BUFFER_INFO_INIT;to.buffer=output;
-        to.layout={offset+std::uint64_t(width)*height*sizeof(unsigned)*i,width*4,height};
-        const At1VkExtent3D size{width,height,1};
-        at1VkEncoderCopyTextureToBuffer(encoder,&from,&to,&size);
-    }
+    copy_planes(encoder,output,textures,width,height,2,offset);
 }
 
 struct Stamp {
@@ -113,9 +106,7 @@ void retained_screen_overwrite_pixels() {
     copy_native_planes(encoder,before);
     hw::scene_encode(encoder,~0u);
     copy_native_planes(encoder,buffer);
-    const auto commands=at1VkEncoderFinish(encoder);
-    need(commands && at1VkSubmit(g_device,1,&commands),"submit retained Screen coverage");
-    at1VkCommandBufferRelease(commands);at1VkEncoderRelease(encoder);
+    submit_replay(encoder,"submit retained Screen coverage");
     hw::scene_submitted();
     need(read_replay_buffer(buffer,sizeof pixels,pixels.data()),"read retained Screen coverage");
     need(read_replay_buffer(before,sizeof before_clear,before_clear.data()),"read intervening physical writes");

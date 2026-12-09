@@ -35,14 +35,7 @@ void native_display_resource_pixels() {
             raw=hw::scene_read_surface(resource).integer;
         }
         const std::array textures{color,raw,depth};
-        for(unsigned i=0;i<planes;++i) {
-            auto from=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;from.texture=textures[i];
-            if(i==2)from.aspect=At1VkTextureAspect_DepthOnly;
-            auto to=AT1_VK_TEXEL_COPY_BUFFER_INFO_INIT;to.buffer=buffer;
-            to.layout={std::uint64_t(i)*plane*sizeof(unsigned),width*sizeof(unsigned),height};
-            const At1VkExtent3D extent{width,height,1};
-            at1VkEncoderCopyTextureToBuffer(encoder,&from,&to,&extent);
-        }
+        copy_planes(encoder,buffer,std::span(textures).first(planes),width,height,2);
         finish(encoder);
         need(read_replay_buffer(buffer,result.size()*sizeof(unsigned),result.data()),
              "read native display surface planes");

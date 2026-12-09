@@ -125,7 +125,7 @@ int main(int argc,char **argv){try{
                 continue;
             }
             check(open.ticket.serial && open.ticket.slot==S && open.stack==STACK &&
-                  open.draw_context==0x1700000 && !open.body,
+                  open.draw_context==0x1700000 && open.body==scene::Edge::cancel,
                   "actual AOT chrome did not open its exact scene-only scope");
             const auto &placement=open.ticket.placement;
             const auto dx=placement.shift(scale).value_or(0);

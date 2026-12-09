@@ -684,57 +684,9 @@ static DRFLAC_INLINE drflac_bool32 drflac_has_sse41(void)
 typedef drflac_int32 drflac_result;
 #define DRFLAC_SUCCESS                                   0
 #define DRFLAC_ERROR                                    -1   /* A generic error. */
-#define DRFLAC_INVALID_ARGS                             -2
-#define DRFLAC_INVALID_OPERATION                        -3
 #define DRFLAC_OUT_OF_MEMORY                            -4
-#define DRFLAC_OUT_OF_RANGE                             -5
-#define DRFLAC_ACCESS_DENIED                            -6
-#define DRFLAC_DOES_NOT_EXIST                           -7
-#define DRFLAC_ALREADY_EXISTS                           -8
-#define DRFLAC_TOO_MANY_OPEN_FILES                      -9
-#define DRFLAC_INVALID_FILE                             -10
-#define DRFLAC_TOO_BIG                                  -11
-#define DRFLAC_PATH_TOO_LONG                            -12
-#define DRFLAC_NAME_TOO_LONG                            -13
-#define DRFLAC_NOT_DIRECTORY                            -14
-#define DRFLAC_IS_DIRECTORY                             -15
-#define DRFLAC_DIRECTORY_NOT_EMPTY                      -16
-#define DRFLAC_END_OF_FILE                              -17
-#define DRFLAC_NO_SPACE                                 -18
-#define DRFLAC_BUSY                                     -19
-#define DRFLAC_IO_ERROR                                 -20
-#define DRFLAC_INTERRUPT                                -21
-#define DRFLAC_UNAVAILABLE                              -22
-#define DRFLAC_ALREADY_IN_USE                           -23
-#define DRFLAC_BAD_ADDRESS                              -24
 #define DRFLAC_BAD_SEEK                                 -25
-#define DRFLAC_BAD_PIPE                                 -26
-#define DRFLAC_DEADLOCK                                 -27
-#define DRFLAC_TOO_MANY_LINKS                           -28
-#define DRFLAC_NOT_IMPLEMENTED                          -29
-#define DRFLAC_NO_MESSAGE                               -30
-#define DRFLAC_BAD_MESSAGE                              -31
-#define DRFLAC_NO_DATA_AVAILABLE                        -32
 #define DRFLAC_INVALID_DATA                             -33
-#define DRFLAC_TIMEOUT                                  -34
-#define DRFLAC_NO_NETWORK                               -35
-#define DRFLAC_NOT_UNIQUE                               -36
-#define DRFLAC_NOT_SOCKET                               -37
-#define DRFLAC_NO_ADDRESS                               -38
-#define DRFLAC_BAD_PROTOCOL                             -39
-#define DRFLAC_PROTOCOL_UNAVAILABLE                     -40
-#define DRFLAC_PROTOCOL_NOT_SUPPORTED                   -41
-#define DRFLAC_PROTOCOL_FAMILY_NOT_SUPPORTED            -42
-#define DRFLAC_ADDRESS_FAMILY_NOT_SUPPORTED             -43
-#define DRFLAC_SOCKET_NOT_SUPPORTED                     -44
-#define DRFLAC_CONNECTION_RESET                         -45
-#define DRFLAC_ALREADY_CONNECTED                        -46
-#define DRFLAC_NOT_CONNECTED                            -47
-#define DRFLAC_CONNECTION_REFUSED                       -48
-#define DRFLAC_NO_HOST                                  -49
-#define DRFLAC_IN_PROGRESS                              -50
-#define DRFLAC_CANCELLED                                -51
-#define DRFLAC_MEMORY_ALREADY_MAPPED                    -52
 #define DRFLAC_AT_END                                   -53
 
 #define DRFLAC_CRC_MISMATCH                             -100
@@ -900,12 +852,6 @@ static DRFLAC_INLINE drflac_uint8 drflac_crc8_byte(drflac_uint8 crc, drflac_uint
 
 static DRFLAC_INLINE drflac_uint8 drflac_crc8(drflac_uint8 crc, drflac_uint32 data, drflac_uint32 count)
 {
-#ifdef DR_FLAC_NO_CRC
-    (void)crc;
-    (void)data;
-    (void)count;
-    return 0;
-#else
     drflac_uint32 wholeBytes;
     drflac_uint32 leftoverBits;
     drflac_uint64 leftoverDataMask;
@@ -928,7 +874,6 @@ static DRFLAC_INLINE drflac_uint8 drflac_crc8(drflac_uint8 crc, drflac_uint32 da
         case 0: if (leftoverBits > 0) crc = (drflac_uint8)((crc << leftoverBits) ^ drflac__crc8_table[(crc >> (8 - leftoverBits)) ^ (data & leftoverDataMask)]);
     }
     return crc;
-#endif
 }
 
 static DRFLAC_INLINE drflac_uint16 drflac_crc16_byte(drflac_uint16 crc, drflac_uint8 data)
@@ -1000,7 +945,6 @@ from onRead() is read into.
 #define DRFLAC_CACHE_L2_LINES_REMAINING(bs)                 (DRFLAC_CACHE_L2_LINE_COUNT(bs) - (bs)->nextL2Line)
 
 
-#ifndef DR_FLAC_NO_CRC
 static DRFLAC_INLINE void drflac__reset_crc16(drflac_bs* bs)
 {
     bs->crc16 = 0;
@@ -1041,7 +985,6 @@ static DRFLAC_INLINE drflac_uint16 drflac__flush_crc16(drflac_bs* bs)
 
     return bs->crc16;
 }
-#endif
 
 static DRFLAC_INLINE drflac_bool32 drflac__reload_l1_cache_from_l2(drflac_bs* bs)
 {
@@ -1106,17 +1049,13 @@ static drflac_bool32 drflac__reload_cache(drflac_bs* bs)
 {
     size_t bytesRead;
 
-#ifndef DR_FLAC_NO_CRC
     drflac__update_crc16(bs);
-#endif
 
     /* Fast path. Try just moving the next value in the L2 cache to the L1 cache. */
     if (drflac__reload_l1_cache_from_l2(bs)) {
         bs->cache = drflac__be2host__cache_line(bs->cache);
         bs->consumedBits = 0;
-#ifndef DR_FLAC_NO_CRC
         bs->crc16Cache = bs->cache;
-#endif
         return DRFLAC_TRUE;
     }
 
@@ -1140,10 +1079,8 @@ static drflac_bool32 drflac__reload_cache(drflac_bs* bs)
     bs->cache &= DRFLAC_CACHE_L1_SELECTION_MASK(DRFLAC_CACHE_L1_BITS_REMAINING(bs));    /* <-- Make sure the consumed bits are always set to zero. Other parts of the library depend on this property. */
     bs->unalignedByteCount = 0;     /* <-- At this point the unaligned bytes have been moved into the cache and we thus have no more unaligned bytes. */
 
-#ifndef DR_FLAC_NO_CRC
     bs->crc16Cache = bs->cache >> bs->consumedBits;
     bs->crc16CacheIgnoredBytes = bs->consumedBits >> 3;
-#endif
     return DRFLAC_TRUE;
 }
 
@@ -1155,10 +1092,8 @@ static void drflac__reset_cache(drflac_bs* bs)
     bs->unalignedByteCount = 0;                         /* <-- This clears the trailing unaligned bytes. */
     bs->unalignedCache = 0;
 
-#ifndef DR_FLAC_NO_CRC
     bs->crc16Cache = 0;
     bs->crc16CacheIgnoredBytes = 0;
-#endif
 }
 
 
@@ -1422,9 +1357,7 @@ static drflac_bool32 drflac__find_and_seek_to_next_sync_code(drflac_bs* bs)
     for (;;) {
         drflac_uint8 hi;
 
-#ifndef DR_FLAC_NO_CRC
         drflac__reset_crc16(bs);
-#endif
 
         if (!drflac__read_uint8(bs, 8, &hi)) {
             return DRFLAC_FALSE;
@@ -1448,12 +1381,10 @@ static drflac_bool32 drflac__find_and_seek_to_next_sync_code(drflac_bs* bs)
             hi = (drflac_uint8)((lo << 2) | trailingBits);
             if (hi == 0xFF) {
                 /* This byte can be the start of a sync code. Do not skip it when searching again. */
-                #ifndef DR_FLAC_NO_CRC
                 {
                     drflac__reset_crc16(bs);
                     bs->crc16 = drflac_crc16_byte(0, hi);
                 }
-                #endif
             }
         }
     }
@@ -1693,14 +1624,10 @@ static DRFLAC_INLINE drflac_bool32 drflac__read_rice_parts_x1(drflac_bs* bs, drf
 
             /* Now reload the cache. */
             if (bs->nextL2Line < DRFLAC_CACHE_L2_LINE_COUNT(bs)) {
-            #ifndef DR_FLAC_NO_CRC
                 drflac__update_crc16(bs);
-            #endif
                 bs_cache = drflac__be2host__cache_line(bs->cacheL2[bs->nextL2Line++]);
                 bs_consumedBits = riceParamPartLoBitCount;
-            #ifndef DR_FLAC_NO_CRC
                 bs->crc16Cache = bs_cache;
-            #endif
             } else {
                 /* Slow path. We need to fetch more data from the client. */
                 if (!drflac__reload_cache(bs)) {
@@ -1729,14 +1656,10 @@ static DRFLAC_INLINE drflac_bool32 drflac__read_rice_parts_x1(drflac_bs* bs, drf
         drflac_uint32 zeroCounter = (drflac_uint32)(DRFLAC_CACHE_L1_SIZE_BITS(bs) - bs_consumedBits);
         for (;;) {
             if (bs->nextL2Line < DRFLAC_CACHE_L2_LINE_COUNT(bs)) {
-            #ifndef DR_FLAC_NO_CRC
                 drflac__update_crc16(bs);
-            #endif
                 bs_cache = drflac__be2host__cache_line(bs->cacheL2[bs->nextL2Line++]);
                 bs_consumedBits = 0;
-            #ifndef DR_FLAC_NO_CRC
                 bs->crc16Cache = bs_cache;
-            #endif
             } else {
                 /* Slow path. We need to fetch more data from the client. */
                 if (!drflac__reload_cache(bs)) {
@@ -2961,216 +2884,97 @@ static drflac_bool32 drflac__decode_samples_with_residual__unencoded_s64(drflac_
     return DRFLAC_TRUE;
 }
 
-/*
-Reads and decodes the residual for the sub-frame the decoder is currently sitting on. This function should be called
-when the decoder is sitting at the very start of the RESIDUAL block. The first <order> residuals will be ignored. The
-<blockSize> and <order> parameters are used to determine how many residual values need to be decoded.
-*/
-static drflac_bool32 drflac__decode_samples_with_residual(drflac_bs* bs, drflac_uint32 bitsPerSample, drflac_uint32 blockSize, drflac_uint32 lpcOrder, drflac_int32 lpcShift, drflac_uint32 lpcPrecision, const drflac_int32* coefficients, drflac_int32* pDecodedSamplesS32, drflac_int64* pDecodedSamplesS64)
+// Decoding and frame seeking consume the same partition headers and sample counts.
+template<class Consume>
+static drflac_bool32 drflac__read_residual_partitions(
+    drflac_bs* bs, drflac_uint32 blockSize, drflac_uint32 order, Consume consume)
 {
-    drflac_uint8 residualMethod;
-    drflac_uint8 partitionOrder;
-    drflac_uint32 samplesInPartition;
-    drflac_uint32 partitionsRemaining;
-
     DRFLAC_ASSERT(bs != NULL);
     DRFLAC_ASSERT(blockSize != 0);
-    DRFLAC_ASSERT(pDecodedSamplesS32 != NULL || pDecodedSamplesS64 != NULL);
-    DRFLAC_ASSERT(pDecodedSamplesS32 == NULL || pDecodedSamplesS64 == NULL);
-
-    if (!drflac__read_uint8(bs, 2, &residualMethod)) {
+    drflac_uint8 method, partitionOrder;
+    if (!drflac__read_uint8(bs, 2, &method) || method > 1 ||
+        !drflac__read_uint8(bs, 4, &partitionOrder)) {
         return DRFLAC_FALSE;
     }
 
-    if (residualMethod != DRFLAC_RESIDUAL_CODING_METHOD_PARTITIONED_RICE && residualMethod != DRFLAC_RESIDUAL_CODING_METHOD_PARTITIONED_RICE2) {
-        return DRFLAC_FALSE;    /* Unknown or unsupported residual coding method. */
-    }
-
-    if (!drflac__read_uint8(bs, 4, &partitionOrder)) {
+    // Four bits admit all partition orders through 15, including non-subset FLAC.
+    const drflac_uint32 partitions = 1U << partitionOrder;
+    const drflac_uint32 partitionSamples = blockSize >> partitionOrder;
+    if ((blockSize & (partitions - 1)) != 0 || partitionSamples < order) {
         return DRFLAC_FALSE;
     }
-
-    /*
-    From the FLAC spec:
-
-      The Rice partition order in a Rice-coded residual section must be less than or equal to 8.
-
-    Technically the Rice partition order can be up to 15 because it's stored in 4 bits. dr_flac is
-    supporting the full range up to 15.
-    */
-    if ((blockSize & ((1U << partitionOrder) - 1)) != 0) {
-        return DRFLAC_FALSE;
-    }
-
-    /* Validation check. */
-    if ((blockSize / (1 << partitionOrder)) < lpcOrder) {
-        return DRFLAC_FALSE;
-    }
-
-    /* Skip the warmup samples. Exactly one sample buffer must be specified. */
-    if (pDecodedSamplesS32 != NULL) {
-        pDecodedSamplesS32 += lpcOrder;
-    } else {
-        pDecodedSamplesS64 += lpcOrder;
-    }
-
-    samplesInPartition = (blockSize / (1 << partitionOrder)) - lpcOrder;
-    partitionsRemaining = (1 << partitionOrder);
-    for (;;) {
-        drflac_uint8 riceParam = 0;
-        if (residualMethod == DRFLAC_RESIDUAL_CODING_METHOD_PARTITIONED_RICE) {
-            if (!drflac__read_uint8(bs, 4, &riceParam)) {
+    const unsigned parameterBits = 4 + method;
+    const drflac_uint8 escape = (1U << parameterBits) - 1;
+    drflac_uint32 samples = partitionSamples - order;
+    for (drflac_uint32 i = 0; i < partitions; ++i) {
+        drflac_uint8 riceParam, unencodedBits = 0;
+        if (!drflac__read_uint8(bs, parameterBits, &riceParam)) {
+            return DRFLAC_FALSE;
+        }
+        if (riceParam == escape) {
+            riceParam = 0xFF;
+            if (!drflac__read_uint8(bs, 5, &unencodedBits)) {
                 return DRFLAC_FALSE;
             }
-            if (riceParam == 15) {
-                riceParam = 0xFF;
-            }
-        } else if (residualMethod == DRFLAC_RESIDUAL_CODING_METHOD_PARTITIONED_RICE2) {
-            if (!drflac__read_uint8(bs, 5, &riceParam)) {
-                return DRFLAC_FALSE;
-            }
-            if (riceParam == 31) {
-                riceParam = 0xFF;
-            }
         }
-
-        if (riceParam != 0xFF) {
-            if (pDecodedSamplesS32 != NULL) {
-                if (!drflac__decode_samples_with_residual__rice(bs, bitsPerSample, samplesInPartition, riceParam, lpcOrder, lpcShift, lpcPrecision, coefficients, pDecodedSamplesS32)) {
-                    return DRFLAC_FALSE;
-                }
-            } else {
-                if (!drflac__decode_samples_with_residual__rice__s64(bs, bitsPerSample, samplesInPartition, riceParam, lpcOrder, lpcShift, coefficients, pDecodedSamplesS64)) {
-                    return DRFLAC_FALSE;
-                }
-            }
-        } else {
-            drflac_uint8 unencodedBitsPerSample = 0;
-            if (!drflac__read_uint8(bs, 5, &unencodedBitsPerSample)) {
-                return DRFLAC_FALSE;
-            }
-
-            if (pDecodedSamplesS32 != NULL) {
-                if (!drflac__decode_samples_with_residual__unencoded(bs, bitsPerSample, samplesInPartition, unencodedBitsPerSample, lpcOrder, lpcShift, lpcPrecision, coefficients, pDecodedSamplesS32)) {
-                    return DRFLAC_FALSE;
-                }
-            } else {
-                if (!drflac__decode_samples_with_residual__unencoded_s64(bs, bitsPerSample, samplesInPartition, unencodedBitsPerSample, lpcOrder, lpcShift, coefficients, pDecodedSamplesS64)) {
-                    return DRFLAC_FALSE;
-                }
-            }
+        if (!consume(samples, riceParam, unencodedBits)) {
+            return DRFLAC_FALSE;
         }
-
-        if (pDecodedSamplesS32 != NULL) {
-            pDecodedSamplesS32 += samplesInPartition;
-        } else {
-            pDecodedSamplesS64 += samplesInPartition;
-        }
-
-        if (partitionsRemaining == 1) {
-            break;
-        }
-
-        partitionsRemaining -= 1;
-
-        if (partitionOrder != 0) {
-            samplesInPartition = blockSize / (1 << partitionOrder);
-        }
+        samples = partitionSamples;
     }
-
     return DRFLAC_TRUE;
 }
 
-/*
-Reads and seeks past the residual for the sub-frame the decoder is currently sitting on. This function should be called
-when the decoder is sitting at the very start of the RESIDUAL block. The first <order> residuals will be set to 0. The
-<blockSize> and <order> parameters are used to determine how many residual values need to be decoded.
-*/
-static drflac_bool32 drflac__read_and_seek_residual(drflac_bs* bs, drflac_uint32 blockSize, drflac_uint32 order)
+static drflac_bool32 drflac__decode_samples_with_residual(
+    drflac_bs* bs, drflac_uint32 bitsPerSample, drflac_uint32 blockSize,
+    drflac_uint32 lpcOrder, drflac_int32 lpcShift, drflac_uint32 lpcPrecision,
+    const drflac_int32* coefficients, drflac_int32* pDecodedSamplesS32,
+    drflac_int64* pDecodedSamplesS64)
 {
-    drflac_uint8 residualMethod;
-    drflac_uint8 partitionOrder;
-    drflac_uint32 samplesInPartition;
-    drflac_uint32 partitionsRemaining;
-
-    DRFLAC_ASSERT(bs != NULL);
-    DRFLAC_ASSERT(blockSize != 0);
-
-    if (!drflac__read_uint8(bs, 2, &residualMethod)) {
-        return DRFLAC_FALSE;
-    }
-
-    if (residualMethod != DRFLAC_RESIDUAL_CODING_METHOD_PARTITIONED_RICE && residualMethod != DRFLAC_RESIDUAL_CODING_METHOD_PARTITIONED_RICE2) {
-        return DRFLAC_FALSE;    /* Unknown or unsupported residual coding method. */
-    }
-
-    if (!drflac__read_uint8(bs, 4, &partitionOrder)) {
-        return DRFLAC_FALSE;
-    }
-
-    /*
-    From the FLAC spec:
-
-      The Rice partition order in a Rice-coded residual section must be less than or equal to 8.
-
-    Technically the Rice partition order can be up to 15 because it's stored in 4 bits. dr_flac is
-    supporting the full range up to 15.
-    */
-    if ((blockSize & ((1U << partitionOrder) - 1)) != 0) {
-        return DRFLAC_FALSE;
-    }
-
-    /* Validation check. */
-    if ((blockSize / (1 << partitionOrder)) < order) {
-        return DRFLAC_FALSE;
-    }
-
-    samplesInPartition = (blockSize / (1 << partitionOrder)) - order;
-    partitionsRemaining = (1 << partitionOrder);
-    for (;;)
-    {
-        drflac_uint8 riceParam = 0;
-        if (residualMethod == DRFLAC_RESIDUAL_CODING_METHOD_PARTITIONED_RICE) {
-            if (!drflac__read_uint8(bs, 4, &riceParam)) {
-                return DRFLAC_FALSE;
+    DRFLAC_ASSERT(pDecodedSamplesS32 != NULL || pDecodedSamplesS64 != NULL);
+    DRFLAC_ASSERT(pDecodedSamplesS32 == NULL || pDecodedSamplesS64 == NULL);
+    drflac_uint32 offset = lpcOrder;
+    return drflac__read_residual_partitions(bs, blockSize, lpcOrder,
+        [&](drflac_uint32 samples, drflac_uint8 riceParam, drflac_uint8 unencodedBits) {
+            drflac_bool32 decoded;
+            if (pDecodedSamplesS32 != NULL) {
+                auto* output = pDecodedSamplesS32 + offset;
+                if (riceParam == 0xFF) {
+                    decoded = drflac__decode_samples_with_residual__unencoded(
+                        bs, bitsPerSample, samples, unencodedBits, lpcOrder,
+                        lpcShift, lpcPrecision, coefficients, output);
+                } else {
+                    decoded = drflac__decode_samples_with_residual__rice(
+                        bs, bitsPerSample, samples, riceParam, lpcOrder,
+                        lpcShift, lpcPrecision, coefficients, output);
+                }
+            } else {
+                auto* output = pDecodedSamplesS64 + offset;
+                if (riceParam == 0xFF) {
+                    decoded = drflac__decode_samples_with_residual__unencoded_s64(
+                        bs, bitsPerSample, samples, unencodedBits, lpcOrder,
+                        lpcShift, coefficients, output);
+                } else {
+                    decoded = drflac__decode_samples_with_residual__rice__s64(
+                        bs, bitsPerSample, samples, riceParam, lpcOrder,
+                        lpcShift, coefficients, output);
+                }
             }
-            if (riceParam == 15) {
-                riceParam = 0xFF;
-            }
-        } else if (residualMethod == DRFLAC_RESIDUAL_CODING_METHOD_PARTITIONED_RICE2) {
-            if (!drflac__read_uint8(bs, 5, &riceParam)) {
-                return DRFLAC_FALSE;
-            }
-            if (riceParam == 31) {
-                riceParam = 0xFF;
-            }
-        }
+            offset += samples;
+            return decoded;
+        });
+}
 
-        if (riceParam != 0xFF) {
-            if (!drflac__read_and_seek_residual__rice(bs, samplesInPartition, riceParam)) {
-                return DRFLAC_FALSE;
+static drflac_bool32 drflac__read_and_seek_residual(
+    drflac_bs* bs, drflac_uint32 blockSize, drflac_uint32 order)
+{
+    return drflac__read_residual_partitions(bs, blockSize, order,
+        [bs](drflac_uint32 samples, drflac_uint8 riceParam, drflac_uint8 unencodedBits) {
+            if (riceParam == 0xFF) {
+                return drflac__seek_bits(bs, unencodedBits * samples);
             }
-        } else {
-            drflac_uint8 unencodedBitsPerSample = 0;
-            if (!drflac__read_uint8(bs, 5, &unencodedBitsPerSample)) {
-                return DRFLAC_FALSE;
-            }
-
-            if (!drflac__seek_bits(bs, unencodedBitsPerSample * samplesInPartition)) {
-                return DRFLAC_FALSE;
-            }
-        }
-
-
-        if (partitionsRemaining == 1) {
-            break;
-        }
-
-        partitionsRemaining -= 1;
-        samplesInPartition = blockSize / (1 << partitionOrder);
-    }
-
-    return DRFLAC_TRUE;
+            return drflac__read_and_seek_residual__rice(bs, samples, riceParam);
+        });
 }
 
 
@@ -3511,11 +3315,9 @@ static drflac_bool32 drflac__read_next_flac_frame_header(drflac_bs* bs, drflac_u
             return DRFLAC_FALSE;
         }
 
-#ifndef DR_FLAC_NO_CRC
         if (header->crc8 != crc8) {
             continue;    /* CRC mismatch. Loop back to the top and find the next sync code. */
         }
-#endif
         return DRFLAC_TRUE;
     }
 }
@@ -3775,9 +3577,7 @@ static drflac_result drflac__decode_flac_frame(drflac* pFlac)
     int i;
     drflac_uint8 paddingSizeInBits;
     drflac_uint16 desiredCRC16;
-#ifndef DR_FLAC_NO_CRC
     drflac_uint16 actualCRC16;
-#endif
 
     /* This function should be called while the stream is sitting on the first byte after the frame header. */
     pFlac->currentFLACFrame.pcmFramesRemaining = 0;
@@ -3821,18 +3621,14 @@ static drflac_result drflac__decode_flac_frame(drflac* pFlac)
         }
     }
 
-#ifndef DR_FLAC_NO_CRC
     actualCRC16 = drflac__flush_crc16(&pFlac->bs);
-#endif
     if (!drflac__read_uint16(&pFlac->bs, 16, &desiredCRC16)) {
         return DRFLAC_AT_END;
     }
 
-#ifndef DR_FLAC_NO_CRC
     if (actualCRC16 != desiredCRC16) {
         return DRFLAC_CRC_MISMATCH;    /* CRC mismatch. */
     }
-#endif
 
     pFlac->currentFLACFrame.pcmFramesRemaining = pFlac->currentFLACFrame.header.blockSizeInPCMFrames;
 
@@ -3845,9 +3641,7 @@ static drflac_result drflac__seek_flac_frame(drflac* pFlac)
     int channelCount;
     int i;
     drflac_uint16 desiredCRC16;
-#ifndef DR_FLAC_NO_CRC
     drflac_uint16 actualCRC16;
-#endif
 
     pFlac->currentFLACFrame.pcmFramesRemaining = 0;
 
@@ -3866,20 +3660,16 @@ static drflac_result drflac__seek_flac_frame(drflac* pFlac)
     }
 
     /* CRC. */
-#ifndef DR_FLAC_NO_CRC
     actualCRC16 = drflac__flush_crc16(&pFlac->bs);
-#endif
     if (!drflac__read_uint16(&pFlac->bs, 16, &desiredCRC16)) {
         result = DRFLAC_AT_END;
         goto error;
     }
 
-#ifndef DR_FLAC_NO_CRC
     if (actualCRC16 != desiredCRC16) {
         result = DRFLAC_CRC_MISMATCH;   /* CRC mismatch. */
         goto error;
     }
-#endif
 
     return DRFLAC_SUCCESS;
 
@@ -4098,7 +3888,6 @@ static drflac_bool32 drflac__seek_to_pcm_frame__brute_force(drflac* pFlac, drfla
 }
 
 
-#if !defined(DR_FLAC_NO_CRC)
 /*
 We use an average compression ratio to determine our approximate start location. FLAC files are generally about 50%-70% the size of their
 uncompressed counterparts so we'll use this as a basis. I'm going to split the middle and use a factor of 0.6 to determine the starting
@@ -4164,7 +3953,6 @@ static drflac_bool32 drflac__seek_to_approximate_flac_frame_to_byte(drflac* pFla
             CRC check and return bad data. We need to decode the entire frame to be more certain. Although this seems unlikely, this has happened to me in testing
             so it needs to stay this way for now.
             */
-            #if 1
             {
                 if (!drflac__read_and_decode_next_flac_frame_for_seek(pFlac)) {
                     rangeHi = targetByte;
@@ -4178,17 +3966,6 @@ static drflac_bool32 drflac__seek_to_approximate_flac_frame_to_byte(drflac* pFla
                     break;
                 }
             }
-            #else
-            {
-                if (!drflac__read_next_flac_frame_header(&pFlac->bs, pFlac->bitsPerSample, &pFlac->currentFLACFrame.header)) {
-                    /* Halve the byte location and continue. */
-                    targetByte = rangeLo + ((rangeHi - rangeLo)/2);
-                    rangeHi = targetByte;
-                } else {
-                    break;
-                }
-            }
-            #endif
         }
     }
 
@@ -4381,7 +4158,6 @@ static drflac_bool32 drflac__seek_to_pcm_frame__binary_search(drflac* pFlac, drf
 
     return drflac__seek_to_pcm_frame__binary_search_internal(pFlac, pcmFrameIndex, byteRangeLo, byteRangeHi);
 }
-#endif  /* !DR_FLAC_NO_CRC */
 
 static drflac_bool32 drflac__seek_to_pcm_frame__seek_table(drflac* pFlac, drflac_uint64 pcmFrameIndex)
 {
@@ -4422,7 +4198,6 @@ static drflac_bool32 drflac__seek_to_pcm_frame__seek_table(drflac* pFlac, drflac
         return DRFLAC_FALSE;
     }
 
-#if !defined(DR_FLAC_NO_CRC)
     /* At this point we should know the closest seek point. We can use a binary search for this. We need to know the total sample count for this. */
     if (pFlac->totalPCMFrameCount > 0) {
         drflac_uint64 byteRangeLo;
@@ -4476,7 +4251,6 @@ static drflac_bool32 drflac__seek_to_pcm_frame__seek_table(drflac* pFlac, drflac
             }
         }
     }
-#endif  /* !DR_FLAC_NO_CRC */
 
     /* Getting here means we need to use a slower algorithm because the binary search method failed or cannot be used. */
 
@@ -5400,11 +5174,9 @@ DRFLAC_API drflac_bool32 drflac_seek_to_pcm_frame(drflac* pFlac, drflac_uint64 p
         }
 
         wasSuccessful = drflac__seek_to_pcm_frame__seek_table(pFlac, pcmFrameIndex);
-#if !defined(DR_FLAC_NO_CRC)
         if (!wasSuccessful && pFlac->totalPCMFrameCount > 0) {
             wasSuccessful = drflac__seek_to_pcm_frame__binary_search(pFlac, pcmFrameIndex);
         }
-#endif
         if (!wasSuccessful) {
             wasSuccessful = drflac__seek_to_pcm_frame__brute_force(pFlac, pcmFrameIndex);
         }

@@ -53,6 +53,15 @@ pub(crate) unsafe fn clone_handle<T, H>(handle: *mut H) -> Arc<T> {
 pub(crate) fn arc_handle<T, H>(value: Arc<T>) -> *mut H {
     Arc::into_raw(value).cast_mut().cast()
 }
+pub(crate) fn created<T, H>(device: &Device, result: Result<Arc<T>, String>) -> *mut H {
+    match result {
+        Ok(value) => arc_handle(value),
+        Err(error) => {
+            device.report_error(ffi::At1VkErrorType_Validation, &error);
+            std::ptr::null_mut()
+        }
+    }
+}
 pub(crate) unsafe fn add_ref<T, H>(handle: *mut H) {
     if !handle.is_null() {
         Arc::increment_strong_count(handle.cast::<T>());

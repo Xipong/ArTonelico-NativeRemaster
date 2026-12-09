@@ -13,6 +13,7 @@ import re
 import subprocess
 import unittest
 from retail_test_inputs import private_path
+from aot_slices import dispatch_source, external_stubs, unit_source
 
 PROJECT = Path(__file__).resolve().parents[2]
 ELF = private_path('retail-files/SLPS_256.04', 'AT1_ELF')
@@ -34,35 +35,20 @@ def slices(output):
     }
     parts = ['#include "units.hpp"\n#include "at1_text_overlay.hpp"\n#include <stdexcept>\n'
              'namespace gen { using namespace ps2;\n']
-    refs = set()
+    units = {}
+    sources = {unit: (GENERATED/f'unit_{unit}.cpp').read_text() for unit in spans}
     for unit, ranges in spans.items():
-        src = (GENERATED/f'unit_{unit}.cpp').read_text()
+        src = sources[unit]
         labels = list(re.finditer(r'^L_([0-9A-F]{8}):', src, re.M))
         body = ''
         for lo, hi in ranges:
             start = next(m.start() for m in labels if int(m[1], 16) == lo)
             end = next(m.start() for m in labels if int(m[1], 16) >= hi)
             body += src[start:end] + 'throw std::runtime_error("omitted AOT fallthrough");\n'
-        included = set(re.findall(r'^(L_[0-9A-F]+):', body, re.M))
-        for label in set(re.findall(r'goto (L_[0-9A-F]+);', body)) - included:
-            body += f'{label}: throw std::runtime_error("omitted AOT branch {label}");\n'
-        cases = [(n, label) for n, label in re.findall(r'case (\d+)u: goto (L_[0-9A-F]+);', src)
-                 if label in included]
-        table = re.search(r'const std::uint16_t entries_'+unit+r'\[4096\] = \{.*?\n\};', src, re.S)
-        if table is None:
-            raise AssertionError(f'AOT dispatch table missing: {unit}')
-        parts += [table[0],
-                  f'\nvoid unit_{unit}(Cpu &c,std::uint32_t entry,std::uint32_t depth){{\ndispatch_entry:\nswitch(entry){{\n',
-                  ''.join(f'case {n}u: goto {label};\n' for n, label in cases),
-                  'default: throw std::runtime_error("omitted AOT entry");}\n', body, '}\n']
-        refs.update(re.findall(r'\bunit_([0-9A-F]{4})\(c,', body))
-    for unit in sorted(refs-spans.keys()):
-        parts.append(f'void unit_{unit}(Cpu&,std::uint32_t,std::uint32_t){{throw std::runtime_error("omitted AOT callee {unit}");}}\n')
-    parts += ['}\nnamespace ps2 { void dispatch(Cpu &c,std::uint32_t,std::uint32_t depth){switch(c.pc&~0x3fffu){\n']
-    for unit in spans:
-        base = 0x100000 + int(unit, 16)*0x4000
-        parts += [f'case 0x{base:x}: gen::unit_{unit}(c,gen::entries_{unit}[(c.pc-0x{base:x})>>2],depth);return;\n']
-    parts += ['default: throw std::runtime_error("omitted AOT dispatch");}}}\n']
+        units[unit] = unit_source(src, unit, body)
+    parts.extend(units.values())
+    parts += [external_stubs(units), '}\nnamespace ps2 {',
+              dispatch_source(sources, signature='void dispatch(Cpu &c,std::uint32_t,std::uint32_t depth)'), '}\n']
     output.write_text(''.join(parts))
 
 

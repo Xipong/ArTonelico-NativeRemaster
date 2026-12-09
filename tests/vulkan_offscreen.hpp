@@ -25,6 +25,31 @@ inline void require(bool condition, const char *message) {
 
 inline At1VkStringView text(std::string_view value) { return {value.data(), value.size()}; }
 
+inline void copy_to_buffer(At1VkEncoder encoder, At1VkTexture texture, At1VkBuffer buffer,
+                           At1VkExtent3D extent, At1VkTexelCopyBufferLayout layout,
+                           At1VkTextureAspect aspect = At1VkTextureAspect_Undefined,
+                           At1VkOrigin3D origin = {}, unsigned mip = 0) {
+    auto from = AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;
+    from.texture = texture;
+    from.aspect = aspect;
+    from.origin = origin;
+    from.mipLevel = mip;
+    auto to = AT1_VK_TEXEL_COPY_BUFFER_INFO_INIT;
+    to.buffer = buffer;
+    to.layout = layout;
+    at1VkEncoderCopyTextureToBuffer(encoder, &from, &to, &extent);
+}
+
+inline At1VkSubmissionIndex submit_commands(At1VkDevice device, At1VkEncoder encoder,
+                                             const char *label = "submit Vulkan commands") {
+    Owned<At1VkCommandBuffer, at1VkCommandBufferRelease> commands(at1VkEncoderFinish(encoder));
+    require(bool(commands), label);
+    const auto recorded = commands.get();
+    const auto index = at1VkSubmit(device, 1, &recorded);
+    require(index != 0, label);
+    return index;
+}
+
 struct Gpu {
     Owned<At1VkInstance, at1VkInstanceRelease> context;
     Owned<At1VkDevice, at1VkDeviceRelease> device;
@@ -74,12 +99,7 @@ struct Gpu {
     }
 
     At1VkSubmissionIndex submit(At1VkEncoder encoder) const {
-        Owned<At1VkCommandBuffer, at1VkCommandBufferRelease> commands(at1VkEncoderFinish(encoder));
-        require(bool(commands), "finish Vulkan commands");
-        const auto recorded = commands.get();
-        const auto index = at1VkSubmit(device.get(), 1, &recorded);
-        require(index != 0, "submit Vulkan commands");
-        return index;
+        return submit_commands(device.get(), encoder);
     }
 
     void read_buffer(At1VkBuffer source, std::size_t bytes, void *out, At1VkSubmissionIndex producing) const {
@@ -93,13 +113,7 @@ struct Gpu {
         const std::uint32_t pitch = (row + 255) & ~255u;
         const std::size_t bytes = std::size_t(pitch) * height;
         auto readback = buffer(bytes, At1VkBufferUsage_CopyDst, nullptr, At1VkMemory_Readback);
-        auto from = AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;
-        from.texture = source;
-        auto to = AT1_VK_TEXEL_COPY_BUFFER_INFO_INIT;
-        to.buffer = readback.get();
-        to.layout = {0, pitch, height};
-        const At1VkExtent3D extent{width, height, 1};
-        at1VkEncoderCopyTextureToBuffer(encoder, &from, &to, &extent);
+        copy_to_buffer(encoder, source, readback.get(), {width, height, 1}, {0, pitch, height});
         const auto producing = submit(encoder);
         const auto *data = readback_data(readback.get(), bytes, producing);
         for (unsigned y = 0; y < height; ++y)

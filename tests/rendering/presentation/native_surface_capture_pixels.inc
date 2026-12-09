@@ -15,13 +15,9 @@ void native_surface_capture_pixels() {
     const auto read_sample=[&](At1VkTexture texture,unsigned x,unsigned y,bool depth=false) {
         const auto output=gpu::make_buffer(256,At1VkBufferUsage_CopyDst|At1VkBufferUsage_CopySrc);
         const auto encoder=at1VkBeginEncoding(g_device);
-        auto from=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;from.texture=texture;from.origin={x,y,0};
-        if(depth)from.aspect=At1VkTextureAspect_DepthOnly;
-        auto to=AT1_VK_TEXEL_COPY_BUFFER_INFO_INIT;to.buffer=output;to.layout={0,256,1};
-        const At1VkExtent3D extent{1,1,1};at1VkEncoderCopyTextureToBuffer(encoder,&from,&to,&extent);
-        const auto command=at1VkEncoderFinish(encoder);
-        need(command && at1VkSubmit(g_device,1,&command),"submit held capture color read");
-        at1VkCommandBufferRelease(command);at1VkEncoderRelease(encoder);
+        copy_to_buffer(encoder,texture,output,{1,1,1},{0,256,1},
+            depth ? At1VkTextureAspect_DepthOnly : At1VkTextureAspect_Undefined,{x,y,0});
+        submit_replay(encoder,"submit held capture color read");
         unsigned word{};need(read_replay_buffer(output,sizeof word,&word),"read held capture color");
         at1VkBufferRelease(output);return word;
     };
@@ -341,9 +337,7 @@ void native_surface_capture_pixels() {
         auto depth_descriptor=AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;depth_descriptor.depthStencilAttachment=&depth_attachment;
         const auto depth_pass=at1VkEncoderBeginRenderPass(depth_encoder,&depth_descriptor);
         at1VkRenderPassEnd(depth_pass);
-        const auto depth_command=at1VkEncoderFinish(depth_encoder);
-        need(depth_command && at1VkSubmit(g_device,1,&depth_command),"seed independent native float depth");
-        at1VkCommandBufferRelease(depth_command);at1VkEncoderRelease(depth_encoder);
+        submit_replay(depth_encoder,"seed independent native float depth");
         SC.gen->depth_owner->native_write(false,raw_depth.front());
 
         // A resize preserves both published banks even before either has a
@@ -500,9 +494,7 @@ void native_surface_capture_pixels() {
             z.depthClearValue=3.5f/16777216.f;
             pass=at1VkEncoderBeginRenderPass(encoder,&desc);
             need(pass,"begin a raster-only depth write");at1VkRenderPassEnd(pass);
-            auto command=at1VkEncoderFinish(encoder);
-            need(command && at1VkSubmit(g_device,1,&command),"submit a raster-only depth write");
-            at1VkCommandBufferRelease(command);at1VkEncoderRelease(encoder);
+            submit_replay(encoder,"submit a raster-only depth write");
             paired.depth_owner->mark_native_depth_write();
             ps2::state::Writer raster;gpu::surface_state(raster);
             const auto captured=hw::scene_checkpoint_planes(paired);
@@ -532,9 +524,7 @@ void native_surface_capture_pixels() {
                  read_sample(restored.depth,0,0,true)==std::bit_cast<unsigned>(3.5f/16777216.f),
                  "restore uploads D32 without reconstructing the unused raw plane");
             encoder=at1VkBeginEncoding(g_device);restored.export_depth(encoder);
-            command=at1VkEncoderFinish(encoder);
-            need(command && at1VkSubmit(g_device,1,&command),"submit the first integer consumer after restore");
-            at1VkCommandBufferRelease(command);at1VkEncoderRelease(encoder);
+            submit_replay(encoder,"submit the first integer consumer after restore");
             need(read_sample(restored.integer,0,0)==4 && !restored.depth_owner->integer_pending() &&
                  restored.depth_owner->raster_supplies_integer(),
                  "a completed raw export keeps its rounded D32 provenance at the half-step");

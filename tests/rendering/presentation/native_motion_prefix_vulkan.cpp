@@ -616,11 +616,7 @@ void native_depth_owner_fixture() {
     const auto read=[&](At1VkEncoder encoder,SceneDepth &owner,At1VkTexture floating) {
         owner.ensure_integer(encoder,width,height,floating);
         const auto buffer=gpu::make_buffer(pixels*4,At1VkBufferUsage_CopyDst|At1VkBufferUsage_CopySrc);
-        auto source=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;source.texture=owner.integer;
-        auto destination=AT1_VK_TEXEL_COPY_BUFFER_INFO_INIT;
-        destination.buffer=buffer;destination.layout={0,width*4,height};
-        const At1VkExtent3D extent{width,height,1};
-        at1VkEncoderCopyTextureToBuffer(encoder,&source,&destination,&extent);
+        copy_to_buffer(encoder,owner.integer,buffer,{width,height,1},{0,width*4,height});
         submit(encoder);
         std::array<unsigned,pixels> actual{};
         need(read_replay_buffer(buffer,sizeof actual,actual.data()),"read demanded integer depth export");
@@ -740,12 +736,8 @@ void native_depth_owner_fixture() {
     constexpr unsigned observations=16;
     const auto out=gpu::make_buffer(observations*pixels*4,At1VkBufferUsage_CopyDst|At1VkBufferUsage_CopySrc);
     const auto observe=[&](unsigned slot,At1VkTexture image,bool depth=false) {
-        auto src=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;src.texture=image;
-        if (depth) src.aspect=At1VkTextureAspect_DepthOnly;
-        auto dst=AT1_VK_TEXEL_COPY_BUFFER_INFO_INIT;dst.buffer=out;
-        dst.layout={slot*pixels*4,width*4,height};
-        const At1VkExtent3D extent{width,height,1};
-        at1VkEncoderCopyTextureToBuffer(encoder,&src,&dst,&extent);
+        copy_to_buffer(encoder,image,out,{width,height,1},{slot*pixels*4,width*4,height},
+            depth ? At1VkTextureAspect_DepthOnly : At1VkTextureAspect_Undefined);
     };
     queue_visual_read(*target);
     scene_encode(encoder,~0u);
@@ -894,15 +886,7 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
         depth.ensure_integer(encoder,width,height,target.depth);
         std::array<unsigned,plane*3> pixels{};
         const auto output=gpu::make_buffer(sizeof pixels,At1VkBufferUsage_CopyDst|At1VkBufferUsage_CopySrc);
-        unsigned lane=0;
-        for(const auto texture:{target.color,depth.integer,target.depth}) {
-            auto from=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;from.texture=texture;
-            if(lane==2)from.aspect=At1VkTextureAspect_DepthOnly;
-            auto to=AT1_VK_TEXEL_COPY_BUFFER_INFO_INIT;to.buffer=output;
-            to.layout={plane*4ull*lane++,width*4,height};
-            const At1VkExtent3D size{width,height,1};
-            at1VkEncoderCopyTextureToBuffer(encoder,&from,&to,&size);
-        }
+        copy_planes(encoder,output,std::array{target.color,depth.integer,target.depth},width,height,2);
         flush_world_parameters();
         const auto commands=at1VkEncoderFinish(encoder);
         need(commands,"finish persistent source pixels");
@@ -1337,10 +1321,7 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
             const auto buffer=gpu::make_buffer(plane*4,At1VkBufferUsage_CopyDst|At1VkBufferUsage_CopySrc);
             const auto encoder=at1VkBeginEncoding(g_device);
             if(!reused) need(output.scene()->record_at(time,encoder,*slot.target),"paint visual owner");
-            auto from=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;from.texture=slot.target->color();
-            auto to=AT1_VK_TEXEL_COPY_BUFFER_INFO_INIT;to.buffer=buffer;to.layout={0,width*4,height};
-            const At1VkExtent3D extent{width,height,1};
-            at1VkEncoderCopyTextureToBuffer(encoder,&from,&to,&extent);
+            copy_to_buffer(encoder,slot.target->color(),buffer,{width,height,1},{0,width*4,height});
             const auto recording=output.submission(slot,reused);
             if (replace) output.publish(make_scene(),installed);
             const auto command=at1VkEncoderFinish(encoder);
@@ -1437,10 +1418,7 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
             source.tint=sample%2 ? 0x80008000u : 0x80800000u;
             publish(150,true);
             need(output.scene()->record_at(150,unrelated,*offscreen),"record the complete batch of offscreen poses");
-            auto from=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;from.texture=offscreen->color();
-            auto to=AT1_VK_TEXEL_COPY_BUFFER_INFO_INIT;to.buffer=pixels;to.layout={sample*plane*4,width*4,height};
-            const At1VkExtent3D extent{width,height,1};
-            at1VkEncoderCopyTextureToBuffer(unrelated,&from,&to,&extent);
+            copy_to_buffer(unrelated,offscreen->color(),pixels,{width,height,1},{sample*plane*4,width*4,height});
         }
         const auto offscreen_command=at1VkEncoderFinish(unrelated);
         need(offscreen_command && at1VkSubmit(g_device,1,&offscreen_command),"submit offscreen materialization");
@@ -1946,9 +1924,7 @@ void partial_replay_snapshot_pixels() {
             {.buffer=result,.writable=true}};
         at1VkEncoderDispatch(encoder,&dispatch,1,uses,std::size(uses));
 
-        const auto commands=at1VkEncoderFinish(encoder);
-        need(commands && at1VkSubmit(g_device,1,&commands),"submit partial replay and readback");
-        at1VkCommandBufferRelease(commands);at1VkEncoderRelease(encoder);
+        submit_replay(encoder,"submit partial replay and readback");
         Readback pixels{};
         need(read_replay_buffer(result,sizeof pixels,pixels.data()),"read the replay pixel results");
         return pixels;
@@ -2103,9 +2079,7 @@ void split_z16s_seed_fixture() {
     const auto scratch=native_replay_scratch(w,h);
     need(bool(output) && scratch,"exclusive replay target");
     const auto submit=[&](At1VkEncoder enc,bool handoff=true) {
-        const auto cmd=at1VkEncoderFinish(enc);
-        at1VkSubmit(g_device,1,&cmd);
-        at1VkCommandBufferRelease(cmd);at1VkEncoderRelease(enc);
+        submit_replay(enc);
         if(handoff) scene_submitted();
     };
     using Image=std::array<unsigned,pixels>;
@@ -2162,12 +2136,7 @@ void split_z16s_seed_fixture() {
         scratch->depth_owner->ensure_integer(enc,w,h,output->views().depth);
         const auto values=gpu::make_buffer(3ull*color_bytes,At1VkBufferUsage_CopyDst|At1VkBufferUsage_CopySrc);
         const std::array planes{output->color(),scratch->depth_owner->integer,output->depth()};
-        for(unsigned i=0;i<planes.size();++i) {
-            auto from=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;from.texture=planes[i];
-            if(i==2) from.aspect=At1VkTextureAspect_DepthOnly;
-            auto to=AT1_VK_TEXEL_COPY_BUFFER_INFO_INIT;to.buffer=values;to.layout={std::uint64_t(i)*color_bytes,w*4,h};
-            at1VkEncoderCopyTextureToBuffer(enc,&from,&to,&extent);
-        }
+        copy_planes(enc,values,planes,w,h,2);
         submit(enc,false);
         std::array<Image,3> result{};
         need(read_replay_buffer(values,sizeof result,result.data()) &&
@@ -2204,10 +2173,7 @@ void split_z16s_seed_fixture() {
 void seed_pool_fixture() {
 
     const auto submit=[](At1VkEncoder encoder) {
-        const auto command=at1VkEncoderFinish(encoder);
-        at1VkSubmit(g_device,1,&command);
-        at1VkCommandBufferRelease(command);
-        at1VkEncoderRelease(encoder);
+        submit_replay(encoder);
         hw::scene_submitted();
     };
     const auto begin_prefix=[&](At1VkEncoder encoder,live::Gen &g,unsigned token,std::uint64_t layout,bool admitted=true) {
@@ -2258,12 +2224,7 @@ void seed_pool_fixture() {
         const auto read=gpu::make_buffer(6ull*plane_bytes,At1VkBufferUsage_CopyDst|At1VkBufferUsage_CopySrc);
         unsigned plane=0;
         const auto read_plane=[&](At1VkTexture texture,At1VkTextureAspect aspect=At1VkTextureAspect_All) {
-            auto src=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;
-            src.texture=texture; src.aspect=aspect;
-            auto dst=AT1_VK_TEXEL_COPY_BUFFER_INFO_INIT;
-            dst.buffer=read; dst.layout={std::uint64_t(plane_bytes)*plane++,w*4,h};
-            const At1VkExtent3D extent{w,h,1};
-            at1VkEncoderCopyTextureToBuffer(encoder,&src,&dst,&extent);
+            copy_to_buffer(encoder,texture,read,{w,h,1},{std::uint64_t(plane_bytes)*plane++,w*4,h},aspect);
         };
         const auto read_seed=[&](const OwnedScene::Seed &value) {
             read_plane(value.color);
@@ -2306,15 +2267,7 @@ void seed_pool_fixture() {
         enc=at1VkBeginEncoding(g_device);
         std::optional third=capture(enc,*c,19,53);
         const auto read=gpu::make_buffer(64*8*4*3,At1VkBufferUsage_CopyDst|At1VkBufferUsage_CopySrc);
-        unsigned plane=0;
-        const At1VkExtent3D extent{64,8,1};
-        for (auto t:{seed(*left).color,seed(*left).exact,seed(*left).depth}) {
-            auto src=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT; src.texture=t;
-            if (plane==2) src.aspect=At1VkTextureAspect_DepthOnly;
-            auto dst=AT1_VK_TEXEL_COPY_BUFFER_INFO_INIT; dst.buffer=read;
-            dst.layout={64*8*4ull*plane++,64*4,8};
-            at1VkEncoderCopyTextureToBuffer(enc,&src,&dst,&extent);
-        }
+        copy_planes(enc,read,std::array{seed(*left).color,seed(*left).exact,seed(*left).depth},64,8,2);
         submit(enc);
         left.reset();
         enc=at1VkBeginEncoding(g_device);
@@ -2358,9 +2311,7 @@ void scene_fork_liveness_fixture() {
     }};
     constexpr scene_source::Matrix identity{{{1,0,0,0},{0,1,0,0},{0,0,1,0},{0,0,0,1}}};
     const auto finish=[](At1VkEncoder encoder) {
-        const auto command=at1VkEncoderFinish(encoder);
-        need(command && at1VkSubmit(g_device,1,&command),"submit fork fixture");
-        at1VkCommandBufferRelease(command);at1VkEncoderRelease(encoder);
+        submit_replay(encoder,"submit fork fixture");
         scene_submitted();
     };
     const auto encode=[](At1VkEncoder encoder,unsigned upto=~0u) {
@@ -2379,12 +2330,8 @@ void scene_fork_liveness_fixture() {
     };
     const auto copy_plane=[](At1VkEncoder encoder,At1VkBuffer output,At1VkTexture texture,
                              unsigned slot,bool depth=false) {
-        auto src=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;src.texture=texture;
-        if(depth)src.aspect=At1VkTextureAspect_DepthOnly;
-        auto dst=AT1_VK_TEXEL_COPY_BUFFER_INFO_INIT;dst.buffer=output;
-        dst.layout={slot*plane*4ull,width*4,height};
-        const At1VkExtent3D size{width,height,1};
-        at1VkEncoderCopyTextureToBuffer(encoder,&src,&dst,&size);
+        copy_to_buffer(encoder,texture,output,{width,height,1},{slot*plane*4ull,width*4,height},
+            depth ? At1VkTextureAspect_DepthOnly : At1VkTextureAspect_Undefined);
     };
     for(constexpr bool capture=true;const auto mode:{Case::opaque,Case::rebound,Case::prefix,Case::rgb24,Case::depth}) {
         scene_reset(true);
@@ -2809,10 +2756,7 @@ void scene_fork_recycled_color_fixture() {
         at1VkUploadTexture(g_device,&dst,&color,sizeof color,&layout,&pixel);
     };
     const auto submit=[](At1VkEncoder encoder) {
-        const auto command=at1VkEncoderFinish(encoder);
-        need(command && at1VkSubmit(g_device,1,&command),"submit recycled color fixture");
-        at1VkCommandBufferRelease(command);
-        at1VkEncoderRelease(encoder);
+        submit_replay(encoder,"submit recycled color fixture");
         scene_submitted();
     };
     const auto fork=[&] {
@@ -2849,12 +2793,7 @@ void scene_fork_recycled_color_fixture() {
     const At1VkExtent3D pixel{1,1,1};
     const std::array images{present.color,delayed.color,fourth};
     for (unsigned i=0;i<images.size();++i) {
-        auto src=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;
-        src.texture=images[i];
-        auto dst=AT1_VK_TEXEL_COPY_BUFFER_INFO_INIT;
-        dst.buffer=output;
-        dst.layout={i*sizeof(unsigned),256,1};
-        at1VkEncoderCopyTextureToBuffer(encoder,&src,&dst,&pixel);
+        copy_to_buffer(encoder,images[i],output,pixel,{i*sizeof(unsigned),256,1});
     }
     submit(encoder);
     std::array<unsigned,3> result{};

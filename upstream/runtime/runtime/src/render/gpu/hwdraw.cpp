@@ -1001,11 +1001,17 @@ At1VkRenderPipeline pc_pipeline_for(const pc_material::Material &material,
 }
 
 At1VkDescriptorSetLayout make_layout(Context &c, std::initializer_list<At1VkDescriptorSetLayoutEntry> entries) {
-    std::vector<At1VkDescriptorSetLayoutEntry> e(entries);
     At1VkDescriptorSetLayoutDescriptor d = AT1_VK_DESCRIPTOR_SET_LAYOUT_DESCRIPTOR_INIT;
-    d.entryCount = e.size();
-    d.entries = e.data();
+    d.entryCount = entries.size();
+    d.entries = entries.begin();
     return at1VkDeviceCreateDescriptorSetLayout(c.device, &d);
+}
+
+At1VkPipelineLayout make_raster_layout(Context &c, std::initializer_list<At1VkDescriptorSetLayout> groups) {
+    auto desc=AT1_VK_PIPELINE_LAYOUT_DESCRIPTOR_INIT;
+    desc.pushConstantBytes=AT1_VK_RASTER_PARAMETER_WORDS*sizeof(std::uint32_t);
+    desc.descriptorSetLayoutCount=groups.size();desc.descriptorSetLayouts=groups.begin();
+    return at1VkDeviceCreatePipelineLayout(c.device,&desc);
 }
 
 constexpr unsigned field_batch_max=16;
@@ -1018,13 +1024,9 @@ NativeParameterArena<8,At1VkBufferUsage_Uniform> canvas_replay_params{"canvas re
 struct FieldMetadataBinding {
     At1VkDescriptorSet group{};
     std::uint32_t offset{};
-    bool pinned{};
     explicit operator bool() const {return group!=nullptr;}
     void reset() {
-        if (group) {
-            if (pinned) at1VkDescriptorSetRelease(group);
-            else at1VkDescriptorSetRelease(group);
-        }
+        at1VkDescriptorSetRelease(group);
         *this={};
     }
 };
@@ -1057,7 +1059,7 @@ public:
         if (use_page && page_group_ && page_==meta.buffer && page_range_==meta.size &&
             samples_==g_gpu.field_samples && layout_==g_gpu.field_layout) {
             at1VkDescriptorSetAddRef(page_group_);
-            return {page_group_,static_cast<std::uint32_t>(meta.offset),true};
+            return {page_group_,static_cast<std::uint32_t>(meta.offset)};
         }
         At1VkDescriptorSetEntry entries[]{AT1_VK_DESCRIPTOR_SET_ENTRY_INIT,AT1_VK_DESCRIPTOR_SET_ENTRY_INIT};
         meta.bind(entries[0]);
@@ -1067,14 +1069,14 @@ public:
         gd.label=sv("native field metadata");
         gd.layout=g_gpu.field_layout; gd.entryCount=std::size(entries); gd.entries=entries;
         const auto group=at1VkDeviceCreateDescriptorSet(c.device,&gd);
-        if (!group || !use_page) return {group,0,false};
+        if (!group || !use_page) return {group,0};
         // Cache holds the page's exact buffer reference. An older group is
         // still pinned by an admitted or encoded batch across rollover.
         if (page_group_) at1VkDescriptorSetRelease(page_group_);
         page_=meta.buffer; page_range_=meta.size; page_group_=group;
         samples_=g_gpu.field_samples;layout_=g_gpu.field_layout;
         at1VkDescriptorSetAddRef(group);
-        return {group,static_cast<std::uint32_t>(meta.offset),true};
+        return {group,static_cast<std::uint32_t>(meta.offset)};
     }
 };
 
@@ -1116,20 +1118,14 @@ bool prepare_field_inputs(FixedRasterInputs &inputs) {
     raster.type=At1VkDescriptor_SampledImage;
     g.field_inputs_layout=make_layout(c,{color,raw,raster});
     if (!g.field_layout || !g.field_inputs_layout)return false;
-    const auto layout=[&](std::initializer_list<At1VkDescriptorSetLayout> groups) {
-        auto pd=AT1_VK_PIPELINE_LAYOUT_DESCRIPTOR_INIT;
-        pd.pushConstantBytes=AT1_VK_RASTER_PARAMETER_WORDS*sizeof(std::uint32_t);
-        pd.descriptorSetLayoutCount=groups.size();pd.descriptorSetLayouts=groups.begin();
-        return at1VkDeviceCreatePipelineLayout(c.device,&pd);
-    };
-    g.field_pl=layout({g.render_layout,g.field_layout,g.field_inputs_layout});
+    g.field_pl=make_raster_layout(c,{g.render_layout,g.field_layout,g.field_inputs_layout});
     if (!g.field_pl)return false;
     if (at1VkDeviceHasOrderedFragmentInterlock(c.device)) {
         inputs.ordered=at1VkLoadShaderProgram(c.device,At1VkShaderProgram_RasterMapOrdered);
         return inputs.ordered!=nullptr;
     }
-    g.field_fold_pl=layout({g.field_inputs_layout,g.field_layout});
-    g.world_feedback_pl=layout({g.world_layout,g.world_camera_layout,g.field_layout});
+    g.field_fold_pl=make_raster_layout(c,{g.field_inputs_layout,g.field_layout});
+    g.world_feedback_pl=make_raster_layout(c,{g.world_layout,g.world_camera_layout,g.field_layout});
     if (!g.field_fold_pl || !g.world_feedback_pl)return false;
     g.field_samples=make_buffer(c,field_sample_bytes,At1VkBufferUsage_Storage|At1VkBufferUsage_CopyDst);
     return g.field_samples!=nullptr;
@@ -1179,21 +1175,13 @@ bool build_layouts(Context &c) {
     rl[7]=rl[6];rl[7].binding=7;
     rl[8]=rl[6];rl[8].binding=8;
     G.render_layout = make_layout(c, {rl[0], rl[1], rl[2], rl[4], rl[5], rl[6], rl[7], rl[8]});
-    const auto pipeline_layout = [&](std::initializer_list<At1VkDescriptorSetLayout> ls) {
-        std::vector<At1VkDescriptorSetLayout> v(ls);
-        At1VkPipelineLayoutDescriptor d = AT1_VK_PIPELINE_LAYOUT_DESCRIPTOR_INIT;
-        d.pushConstantBytes=AT1_VK_RASTER_PARAMETER_WORDS*sizeof(std::uint32_t);
-        d.descriptorSetLayoutCount = v.size();
-        d.descriptorSetLayouts = v.data();
-        return at1VkDeviceCreatePipelineLayout(c.device, &d);
-    };
-    G.render_pl = pipeline_layout({G.render_layout});
+    G.render_pl = make_raster_layout(c,{G.render_layout});
     if (g_native_color_state && at1VkDeviceHasFeature(c.device,At1VkFeatureName_OrderedColorAttachmentRead)) {
         auto input=AT1_VK_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT;
         input.binding=6;input.visibility=At1VkShaderStage_Fragment;input.type=At1VkDescriptor_InputAttachment;
         G.local_color_layout=make_layout(c,{input});
         if (!G.local_color_layout) return false;
-        G.local_color_pl=pipeline_layout({G.render_layout,G.local_color_layout});
+        G.local_color_pl=make_raster_layout(c,{G.render_layout,G.local_color_layout});
         if (!G.local_color_pl) return false;
     }
     // The full CT24 raster needs only its flat setup, view and retained
@@ -1203,7 +1191,7 @@ bool build_layouts(Context &c) {
     fork_setup.visibility=fork_view.visibility=At1VkShaderStage_Vertex;
     G.fork_alpha_layout=make_layout(c,{fork_setup,fork_view,rl[7]});
     if (!G.fork_alpha_layout) return false;
-    G.fork_alpha_pl=pipeline_layout({G.fork_alpha_layout});
+    G.fork_alpha_pl=make_raster_layout(c,{G.fork_alpha_layout});
     if (!G.fork_alpha_pl) {
         at1VkDescriptorSetLayoutRelease(std::exchange(G.fork_alpha_layout,nullptr));
         return false;
@@ -1219,9 +1207,9 @@ bool build_layouts(Context &c) {
     G.world_layout=make_layout(c,{rl[0],rl[1],rl[2],rl[4],rl[5],rl[6],rl[7],rl[8],model,uv_left,uv_right});
     auto camera=model;camera.binding=2;
     G.world_camera_layout=make_layout(c,{camera});
-    G.world_pl=pipeline_layout({G.world_layout,G.world_camera_layout});
+    G.world_pl=make_raster_layout(c,{G.world_layout,G.world_camera_layout});
     if (G.local_color_layout && at1VkDeviceHasFeature(c.device,At1VkFeatureName_IndependentBlend)) {
-        G.covered_field_pl=pipeline_layout({G.world_layout,G.world_camera_layout,G.local_color_layout});
+        G.covered_field_pl=make_raster_layout(c,{G.world_layout,G.world_camera_layout,G.local_color_layout});
         if (!G.covered_field_pl)return false;
     }
     if (G.world_indirect) {
@@ -1233,18 +1221,18 @@ bool build_layouts(Context &c) {
         G.world_indirect_input=make_layout(c,{candidates,poses,cameras});
         auto commands=poses;commands.binding=12;commands.visibility=At1VkShaderStage_Compute;
         G.world_indirect_output=make_layout(c,{commands});
-        G.world_indirect_pl=pipeline_layout({G.world_layout,G.world_indirect_input});
+        G.world_indirect_pl=make_raster_layout(c,{G.world_layout,G.world_indirect_input});
         if(G.covered_field_pl) {
             auto first=AT1_VK_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT;
             first.visibility=At1VkShaderStage_Fragment; first.type=At1VkDescriptor_InputAttachment;
             auto second=first;second.binding=1;
             G.paired_roster_inputs=make_layout(c,{first,second});
             if(G.paired_roster_inputs) {
-                G.paired_roster_layout=pipeline_layout({G.world_layout,G.world_indirect_input,G.paired_roster_inputs});
-                G.paired_vertex_layout=pipeline_layout({G.world_layout,G.world_camera_layout,G.paired_roster_inputs});
+                G.paired_roster_layout=make_raster_layout(c,{G.world_layout,G.world_indirect_input,G.paired_roster_inputs});
+                G.paired_vertex_layout=make_raster_layout(c,{G.world_layout,G.world_camera_layout,G.paired_roster_inputs});
             }
         }
-        G.world_indirect_compute_pl=pipeline_layout({G.world_indirect_output,G.world_indirect_input});
+        G.world_indirect_compute_pl=make_raster_layout(c,{G.world_indirect_output,G.world_indirect_input});
         if (!G.world_indirect_input || !G.world_indirect_output || !G.world_indirect_pl || !G.world_indirect_compute_pl)
             return false;
     }
@@ -1256,7 +1244,7 @@ bool build_layouts(Context &c) {
     auto operation=AT1_VK_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT;
     operation.binding=1;operation.visibility=At1VkShaderStage_Compute;operation.type=At1VkDescriptor_DynamicUniformBuffer;
     G.world_uv_outputs=make_layout(c,{output,operation});
-    G.world_uv_pl=pipeline_layout({G.world_uv_inputs,G.world_uv_outputs});
+    G.world_uv_pl=make_raster_layout(c,{G.world_uv_inputs,G.world_uv_outputs});
 
     G.pc_color_entry = G.pc_dual_source ? "fs_pc_dual_color_only" : "fs_pc_color_only";
     G.pc_depth_entry = G.pc_dual_source ? "fs_pc_dual" : "fs_pc_material";
@@ -4662,21 +4650,18 @@ static void make_scene_canvas_pipeline(Context &ctx) {
     g_gpu.scene_canvas_layout=make_layout(ctx,{color});
     if (!g_gpu.scene_canvas_layout) return;
 
-    const At1VkDescriptorSetLayout groups[] = {ctx.layout, g_gpu.scene_canvas_layout};
-    auto layout_desc = AT1_VK_PIPELINE_LAYOUT_DESCRIPTOR_INIT;layout_desc.pushConstantBytes=AT1_VK_RASTER_PARAMETER_WORDS*sizeof(std::uint32_t);
-    layout_desc.descriptorSetLayoutCount = std::size(groups);
-    layout_desc.descriptorSetLayouts = groups;
-    const auto layout = at1VkDeviceCreatePipelineLayout(ctx.device, &layout_desc);
-    const auto module = at1VkLoadShaderProgram(ctx.device, At1VkShaderProgram_Canvas);
-    if (layout && module) {
-        auto desc = AT1_VK_COMPUTE_PIPELINE_DESCRIPTOR_INIT;
-        desc.layout = layout;
-        desc.compute.module = module;
-        desc.compute.entryPoint = sv("pc_scene_canvas");
-        g_gpu.scene_canvas = at1VkDeviceCreateComputePipeline(ctx.device, &desc);
-    }
-    if (layout) at1VkPipelineLayoutRelease(layout);
+    const auto module=at1VkLoadShaderProgram(ctx.device,At1VkShaderProgram_Canvas);
     if (!module) return;
+    const auto make=[&](std::initializer_list<At1VkDescriptorSetLayout> groups,const char *entry) {
+        const auto layout=make_raster_layout(ctx,groups);
+        if (!layout) return At1VkComputePipeline{};
+        auto desc=AT1_VK_COMPUTE_PIPELINE_DESCRIPTOR_INIT;
+        desc.layout=layout;desc.compute.module=module;desc.compute.entryPoint=sv(entry);
+        const auto pipeline=at1VkDeviceCreateComputePipeline(ctx.device,&desc);
+        at1VkPipelineLayoutRelease(layout);
+        return pipeline;
+    };
+    g_gpu.scene_canvas=make({ctx.layout,g_gpu.scene_canvas_layout},"pc_scene_canvas");
 
     // Keep source canvas admission independent of optional motion pipelines.
     if (g_gpu.scene_canvas) {
@@ -4691,20 +4676,9 @@ static void make_scene_canvas_pipeline(Context &ctx) {
         header.binding=10;
         header.type=At1VkDescriptor_UniformBuffer;
         auto replay=make_layout(ctx,{color,ink,header});
-        const auto make=[&](std::span<const At1VkDescriptorSetLayout> groups,const char *entry) {
-            auto pd=AT1_VK_PIPELINE_LAYOUT_DESCRIPTOR_INIT;pd.pushConstantBytes=AT1_VK_RASTER_PARAMETER_WORDS*sizeof(std::uint32_t);
-            pd.descriptorSetLayoutCount=groups.size();pd.descriptorSetLayouts=groups.data();
-            const auto pl=at1VkDeviceCreatePipelineLayout(ctx.device,&pd);
-            if (!pl) return At1VkComputePipeline{};
-            auto cd=AT1_VK_COMPUTE_PIPELINE_DESCRIPTOR_INIT;
-            cd.layout=pl;cd.compute.module=module;cd.compute.entryPoint=sv(entry);
-            const auto pipeline=at1VkDeviceCreateComputePipeline(ctx.device,&cd);
-            at1VkPipelineLayoutRelease(pl);
-            return pipeline;
-        };
-        auto capture_pipeline=capture ? make(std::array{ctx.layout,g_gpu.scene_canvas_layout,capture},
+        auto capture_pipeline=capture ? make({ctx.layout,g_gpu.scene_canvas_layout,capture},
                                               "pc_scene_canvas_capture") : nullptr;
-        auto replay_pipeline=replay ? make(std::array{replay},"pc_scene_canvas_replay") : nullptr;
+        auto replay_pipeline=replay ? make({replay},"pc_scene_canvas_replay") : nullptr;
         if (capture_pipeline && replay_pipeline) {
             g_gpu.canvas_capture_layout=capture;g_gpu.canvas_replay_layout=replay;
             g_gpu.canvas_capture=capture_pipeline;g_gpu.canvas_replay=replay_pipeline;
@@ -4905,11 +4879,7 @@ static void prepare_map_inputs(Context &ctx,FixedRasterInputs &inputs) {
         std::exchange(g_gpu.paired_roster_inputs,nullptr) : make_layout(ctx,{color,depth});
     if (!target) return;
 
-    const At1VkDescriptorSetLayout groups[]{g_gpu.world_layout,g_gpu.world_camera_layout,target};
-    auto layout_desc=AT1_VK_PIPELINE_LAYOUT_DESCRIPTOR_INIT;layout_desc.pushConstantBytes=AT1_VK_RASTER_PARAMETER_WORDS*sizeof(std::uint32_t);
-    layout_desc.descriptorSetLayoutCount=std::size(groups);
-    layout_desc.descriptorSetLayouts=groups;
-    inputs.map_layout=at1VkDeviceCreatePipelineLayout(ctx.device,&layout_desc);
+    inputs.map_layout=make_raster_layout(ctx,{g_gpu.world_layout,g_gpu.world_camera_layout,target});
     inputs.map_shader=local ? g_gpu.map_local_module : inputs.ordered;
     if (!inputs.map_layout || !inputs.map_shader) {
         at1VkDescriptorSetLayoutRelease(target);
@@ -10481,11 +10451,8 @@ class SceneRenderPass {
         At1VkDescriptorSet input{};
         std::uint32_t offset{};
         NativeBufferSlice authored_commands;
-        bool owns_spill{},needs_culling{};
-        ~PreparedIndirect() {
-            if (owns_spill) at1VkDescriptorSetRelease(input);
-            else if (input) at1VkDescriptorSetRelease(input);
-        }
+        bool needs_culling{};
+        ~PreparedIndirect() { at1VkDescriptorSetRelease(input); }
     };
 
     bool prepare_indirect(At1VkEncoder encoder,unsigned index,PreparedIndirect &prepared,bool identity) {
@@ -10564,7 +10531,6 @@ class SceneRenderPass {
         const auto input=reusable ? world_candidate_bindings().get(key,{},create,hit) : create();
         if (!input) return false;
         if (reusable) at1VkDescriptorSetAddRef(input);
-        else prepared.owns_spill=true;
         prepared.candidates=input_page.candidates;prepared.buckets=input_page.buckets;
         prepared.needs_culling=input_page.needs_culling;
         prepared.input=input;prepared.offset=static_cast<std::uint32_t>(slice.offset);
@@ -15825,10 +15791,9 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                 unsigned depth_write_bound{};
                 bool zero_depth{},seed_z_write{},seed_fragment_z{};
                 std::shared_ptr<DecodedTexture> motion_texture;
-                bool owned{},retained{};
+                bool owns_group{};
                 ~DrawItem() {
-                    if (owned) at1VkDescriptorSetRelease(group);
-                    else if (retained) at1VkDescriptorSetRelease(group);
+                    if (owns_group) at1VkDescriptorSetRelease(group);
                 }
             };
             std::array<DrawItem,max_group_ops> inline_items{};
@@ -15870,7 +15835,7 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                     binding.zero_depth=screen_writes_zero_depth(run,setup);
                     if (draw.reads_fork_alpha) {
                         binding.group=fork_alpha_group.release();
-                        binding.owned=true;
+                        binding.owns_group=true;
                         previous.reset();
                         if (trace_copies) ++binding_creates;
                         continue;
@@ -15926,7 +15891,7 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                     } else if (guest_band || (texture && texture->bytes>(1ull<<20))) {
                         // Capture generations and oversized textures remain caller-owned.
                         binding.group=create();
-                        binding.owned=true;
+                        binding.owns_group=true;
                     } else {
                         binding.group=(!source && !shadow)
                             ? source_bindings.get(key,texture,create,hit,depth_input!=LV.dummy_depth)
@@ -15935,7 +15900,7 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                         // encoding this draw. Pin the exact bound handles.
                         if (binding.group) {
                             at1VkDescriptorSetAddRef(binding.group);
-                            binding.retained=true;
+                            binding.owns_group=true;
                         }
                     }
                     if (slot && !*slot && binding.group) {

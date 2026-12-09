@@ -5,10 +5,10 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import re
 import shlex
 import subprocess
 import unittest
+from aot_slices import unit_source
 
 P = Path(__file__).resolve().parents[1]
 ELF_SHA = '2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15'
@@ -30,14 +30,8 @@ def slices(generated, output):
         bindings[f'{lo:08x}-{hi:08x}'] = hashlib.sha256(raw.encode()).hexdigest()
         bodies.append(raw + '\nthrow std::runtime_error("removed original fallthrough");\n')
     body = ''.join(bodies)
-    labels = set(re.findall(r'^(L_[0-9A-F]+):', body, re.M))
-    missing = set(re.findall(r'goto (L_[0-9A-F]+);',body))-labels
-    body += ''.join(f'{l}: throw std::runtime_error("removed original label {l}");\n' for l in sorted(missing))
-    table = re.search(r'const std::uint16_t entries_0002\[4096\] = \{.*?\n\};',source,re.S)[0]
-    cases = ''.join(f'case {i}u: goto {label};\n' for i,label in re.findall(r'case (\d+)u: goto (L_[0-9A-F]+);',source) if label in labels)
-    output.write_text('#include "units.hpp"\nnamespace gen { using namespace ps2;\n'+table+
-        '\nvoid unit_0002(Cpu &c,std::uint32_t entry,std::uint32_t depth) {\ndispatch_entry:\nswitch(entry) {\n'+cases+
-        'default: throw std::runtime_error("removed original entry="+std::to_string(entry)+" pc="+std::to_string(c.pc));\n}\n'+body+'}\n}\n')
+    output.write_text('#include "units.hpp"\nnamespace gen { using namespace ps2;\n' +
+                      unit_source(source, '0002', body) + '}\n')
     return bindings
 
 class HelpTextureNative(unittest.TestCase):

@@ -13,6 +13,7 @@ import sys
 import tempfile
 import unittest
 from retail_test_inputs import private_path
+from aot_slices import dispatch_source, external_stubs, unit_source
 
 PROJECT = Path(__file__).resolve().parents[1]
 ELF = private_path('retail-files/SLPS_256.04', 'AT1_ELF')
@@ -43,9 +44,10 @@ def make_slices(output):
                       (0x132fec, 0x133ad0)],
              '00B5': [(0x3d7064, 0x3d71a0), (0x3d7350, 0x3d7508)]}
     parts = ['#include "units.hpp"\n#include "at1_text_overlay.hpp"\n#include <stdexcept>\nnamespace gen { using namespace ps2;\n']
-    refs = set()
+    units = {}
+    sources = {unit: (GENERATED/f'unit_{unit}.cpp').read_text() for unit in spans}
     for unit, ranges in spans.items():
-        source = (GENERATED/f'unit_{unit}.cpp').read_text()
+        source = sources[unit]
         labels = list(re.finditer(r'^L_([0-9A-F]{8}):', source, re.M))
         body = ''
         for lo, hi in ranges:
@@ -58,19 +60,10 @@ def make_slices(output):
                 if label in raw and label + hook not in raw:
                     raw = raw.replace(label, label + hook, 1)
             body += raw + '    throw std::runtime_error("unexecuted story native fallthrough");\n'
-        included = set(re.findall(r'^(L_[0-9A-F]+):', body, re.M))
-        cases = [(n, label) for n, label in re.findall(r'case (\d+)u: goto (L_[0-9A-F]+);', source) if label in included]
-        table = re.search(r'const std::uint16_t entries_'+unit+r'\[4096\] = \{.*?\n\};', source, re.S)[0]
-        parts += [table, f'\nvoid unit_{unit}(Cpu &c,std::uint32_t entry,std::uint32_t depth){{\ndispatch_entry:\nswitch(entry){{\n',
-                  ''.join(f'case {n}u: goto {label};\n' for n, label in cases),
-                  'default: throw std::runtime_error("unexecuted story native edge");}\n', body, '}\n']
-        refs.update(re.findall(r'\bunit_([0-9A-F]{4})\(c,', body))
-    for unit in refs-spans.keys():
-        parts += [f'void unit_{unit}(Cpu&,std::uint32_t,std::uint32_t){{throw std::runtime_error("unexecuted story callee {unit}");}}\n']
-    parts += ['}\nnamespace ps2 { void dispatch(Cpu &c,std::uint32_t,std::uint32_t depth){switch(c.pc&~0x3fffu){\n']
-    for unit, base in [('000C', 0x130000), ('00B5', 0x3d4000)]:
-        parts += [f'case 0x{base:x}: gen::unit_{unit}(c,gen::entries_{unit}[(c.pc-0x{base:x})>>2],depth);return;\n']
-    parts += ['default: throw std::runtime_error("unexecuted story dispatch");}}}\n']
+        units[unit] = unit_source(source, unit, body)
+    parts.extend(units.values())
+    parts += [external_stubs(units), '}\nnamespace ps2 {',
+              dispatch_source(sources, signature='void dispatch(Cpu &c,std::uint32_t,std::uint32_t depth)'), '}\n']
     output.write_text(''.join(parts))
 
 

@@ -362,15 +362,6 @@ impl Drop for RenderPipeline {
     }
 }
 
-fn created<T, H>(device: &Device, result: Result<Arc<T>, String>) -> *mut H {
-    match result {
-        Ok(value) => arc_handle(value),
-        Err(error) => {
-            device.report_error(At1VkErrorType_Validation, &error);
-            ptr::null_mut()
-        }
-    }
-}
 fn same_device(device: &Arc<Device>, other: &Arc<Device>) -> Result<(), String> {
     if Arc::ptr_eq(device, other) {
         Ok(())

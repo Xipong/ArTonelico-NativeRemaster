@@ -129,8 +129,7 @@ void battle_party_pixels() {
             need(bool(publication)==(color==fixture_color),"only the party bank publishes a visual scene");
             const auto buffer=gpu::make_buffer(std::uint64_t(pitch)*height,At1VkBufferUsage_CopyDst|At1VkBufferUsage_CopySrc);
             const auto encoder=at1VkBeginEncoding(g_device);
-            auto from=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;
-            from.texture=owned.color;
+            auto source=owned.color;
             std::unique_ptr<live::Gen> output;
             ::at1::vulkan_scene::VisualTarget::Lease target;
             if (publication) {
@@ -141,16 +140,11 @@ void battle_party_pixels() {
                 target=::at1::vulkan_scene::VisualTarget::retain(publication->target->layout(),output->id,
                     output->color,output->depth,0xffffffu,scale);
                 need(target && publication->scene->record_at(time,encoder,*target),"render the published party scene");
-                from.texture=target->color();
+                source=target->color();
             }
-            auto to=AT1_VK_TEXEL_COPY_BUFFER_INFO_INIT;to.buffer=buffer;to.layout.bytesPerRow=pitch;
-            to.layout.rowsPerImage=height;
-            const At1VkExtent3D size{width,height,1};
-            at1VkEncoderCopyTextureToBuffer(encoder,&from,&to,&size);
-            const auto commands=at1VkEncoderFinish(encoder);
-            need(commands && at1VkSubmit(g_device,1,&commands),"copy battle party color");
+            copy_to_buffer(encoder,source,buffer,{width,height,1},{0,pitch,height});
+            submit_replay(encoder,"copy battle party color");
             if (publication) publication->scene->recording_submitted(*target);
-            at1VkCommandBufferRelease(commands);at1VkEncoderRelease(encoder);
             std::vector<unsigned> pixels(pitch/4*height);
             need(read_replay_buffer(buffer,std::uint64_t(pitch)*height,pixels.data()),"battle party color readback");
             at1VkBufferRelease(buffer);
@@ -505,10 +499,7 @@ void retained_pointer_geometry_pixels() {
         const auto y=136u*height/448;
         const auto read=ps2::renderer::gpu::make_buffer(256,At1VkBufferUsage_CopyDst|At1VkBufferUsage_CopySrc);
         const auto encoder=at1VkBeginEncoding(g_device);
-        auto from=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;from.texture=sealed.color;from.origin={x,y,0};
-        auto to=AT1_VK_TEXEL_COPY_BUFFER_INFO_INIT;to.buffer=read;to.layout.bytesPerRow=256;to.layout.rowsPerImage=1;
-        const At1VkExtent3D extent{1,1,1};
-        at1VkEncoderCopyTextureToBuffer(encoder,&from,&to,&extent);
+        copy_to_buffer(encoder,sealed.color,read,{1,1,1},{0,256,1},At1VkTextureAspect_Undefined,{x,y,0});
         const auto commands=at1VkEncoderFinish(encoder);
         at1VkEncoderRelease(encoder);at1VkSubmit(g_device,1,&commands);at1VkCommandBufferRelease(commands);
         std::array<unsigned,64> words{};

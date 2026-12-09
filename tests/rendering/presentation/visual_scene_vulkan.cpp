@@ -1,6 +1,7 @@
 #include "visual_scene_output.hpp"
 #include "at1/vulkan_hse.hpp"
 #include "at1/vulkan_wave.hpp"
+#include "../../vulkan_offscreen.hpp"
 #include <at1/vulkan.h>
 #include <algorithm>
 #include <array>
@@ -58,11 +59,7 @@ std::vector<Color> readback(At1VkDevice device,  At1VkTexture target,
     auto rb=buffer(device,pitch*height,At1VkBufferUsage_CopyDst,At1VkMemory_Readback);
     auto enc=at1VkBeginEncoding(device); assert(enc);
     record(enc);
-    auto src=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT; src.texture=target;
-    auto dst=AT1_VK_TEXEL_COPY_BUFFER_INFO_INIT; dst.buffer=rb;
-    dst.layout.bytesPerRow=pitch; dst.layout.rowsPerImage=height;
-    const At1VkExtent3D extent{width,height,1};
-    at1VkEncoderCopyTextureToBuffer(enc,&src,&dst,&extent);
+    vulkan_test::copy_to_buffer(enc,target,rb,{width,height,1},{0,pitch,height});
     auto commands=at1VkEncoderFinish(enc); assert(commands);
     const auto submission=at1VkSubmit(device,1,&commands);
     assert(submission);

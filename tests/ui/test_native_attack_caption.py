@@ -9,7 +9,6 @@ import importlib
 import json
 import os
 from pathlib import Path
-import re
 import shutil
 import subprocess
 import sys
@@ -19,6 +18,7 @@ import unittest
 PROJECT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(PROJECT / 'tests'))
 from retail_test_inputs import private_path
+from aot_slices import external_stubs, unit_source
 
 ELF = private_path('retail-files/SLPS_256.04', 'AT1_ELF')
 RAW = Path(os.environ['AT1_RAW_GENERATED']).expanduser() if os.environ.get('AT1_RAW_GENERATED') else None
@@ -77,7 +77,7 @@ def compose_ui_stage(raw, output):
 def slices(composed, retail):
     parts = ['#include "units.hpp"\n#include "at1_ui_text.hpp"\n#include <stdexcept>\nnamespace gen { using namespace ps2;\n',
              'void caption_sink(Cpu &, unsigned); void chrome_sink(Cpu &);\n']
-    referenced = set()
+    units = {}
     for unit, ranges in SPANS.items():
         src = ((composed if unit=='006E' else retail) / f'unit_{unit}.cpp').read_text()
         body = ''
@@ -96,21 +96,9 @@ def slices(composed, retail):
             body += 'L_0013D2C0: c.pc=c.r[31].w[0]; return;\n'
         if unit == '0007' and 'L_0011E6CC:' not in body:
             body += 'L_0011E6CC: c.pc=c.r[31].w[0]; return;\n'
-        labels = set(re.findall(r'^(L_[0-9A-F]+):', body, re.M))
-        for label in sorted(set(re.findall(r'goto (L_[0-9A-F]+);', body)) - labels):
-            body += f'{label}: throw std::runtime_error("omitted edge {unit}:{label}");\n'
-        cases = ''.join(f'case {n}u: goto {label};\n' for n, label in
-                        re.findall(r'case (\d+)u: goto (L_[0-9A-F]+);', src) if label in labels)
-        manifest = re.search(rf'const std::uint16_t entries_{unit}\[4096\] = \{{.*?\n\}};', src, re.S)
-        assert manifest is not None, f'missing entry table for {unit}'
-        table = manifest[0]
-        parts += [table, f'\nvoid unit_{unit}(Cpu &c, unsigned entry, unsigned depth) {{\n',
-                  f'dispatch_entry: switch(entry) {{\n{cases}default: throw std::runtime_error("omitted entry {unit}:"+std::to_string(entry));\n}}\n',
-                  body, '}\n']
-        referenced.update(re.findall(r'unit_([0-9A-F]{4})\(', body))
-    for unit in sorted(referenced - SPANS.keys()):
-        parts.append(f'void unit_{unit}(Cpu &, unsigned, unsigned) {{throw std::runtime_error("omitted unit {unit}");}}\n')
-    parts.append('}\n')
+        units[unit] = unit_source(src, unit, body)
+    parts.extend(units.values())
+    parts += [external_stubs(units), '}\n']
     return ''.join(parts)
 
 

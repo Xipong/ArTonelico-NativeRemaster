@@ -95,11 +95,7 @@ void run_regional_depth_export() {
         at1VkRenderPassEnd(opened);
     };
     const auto capture=[&](unsigned index) {
-        auto from=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;from.texture=owner.integer;
-        auto to=AT1_VK_TEXEL_COPY_BUFFER_INFO_INIT;to.buffer=raw;
-        to.layout={std::uint64_t(index)*w*h*sizeof(unsigned),w*sizeof(unsigned),h};
-        const At1VkExtent3D size{w,h,1};
-        at1VkEncoderCopyTextureToBuffer(encoder,&from,&to,&size);
+        copy_to_buffer(encoder,owner.integer,raw,{w,h,1},{std::uint64_t(index)*w*h*sizeof(unsigned),w*sizeof(unsigned),h});
     };
     paint(full,initial_raw_z,true);
     owner.native_clear();
@@ -120,9 +116,7 @@ void run_regional_depth_export() {
     owner.ensure_integer(encoder,w,h);
     need(!owner.integer_pending(),"full observation reconciles the remaining raw plane");
     capture(2);
-    const auto commands=at1VkEncoderFinish(encoder);
-    need(commands && at1VkSubmit(g_device,1,&commands),"submit regional depth export witness");
-    at1VkCommandBufferRelease(commands);at1VkEncoderRelease(encoder);
+    submit_replay(encoder,"submit regional depth export witness");
     std::array<unsigned,3*w*h> result{};
     need(read_replay_buffer(raw,sizeof result,result.data()),"read regional depth export witness");
     at1VkBufferRelease(raw);
@@ -333,9 +327,7 @@ void run_field(const char *output,std::string_view route,bool sparse,bool varied
         mixed->geometry_current=false;
         auto preparation=at1VkBeginEncoding(g_device);
         mixed->prepare_source();
-        auto prepared=at1VkEncoderFinish(preparation);
-        at1VkSubmit(g_device,1,&prepared);
-        at1VkCommandBufferRelease(prepared);at1VkEncoderRelease(preparation);
+        submit_replay(preparation);
         {
             // The action plan must be rebuilt when a later visibility owner
             // enters the composition. None of the four frozen Screen/Field
@@ -368,14 +360,7 @@ void run_field(const char *output,std::string_view route,bool sparse,bool varied
             const auto buffer=make_buffer(sizeof actual,At1VkBufferUsage_CopySrc|At1VkBufferUsage_CopyDst);
             auto &depth=*live::LV.replay_scratch.planes->depth_owner;
             depth.ensure_integer(sample,w,h,target->views().depth);
-            const std::array textures{target->color(),depth.integer,target->depth()};
-            for(unsigned plane=0;plane<textures.size();++plane) {
-                auto src=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;src.texture=textures[plane];
-                if(plane==2)src.aspect=At1VkTextureAspect_DepthOnly;
-                auto dst=AT1_VK_TEXEL_COPY_BUFFER_INFO_INIT;dst.buffer=buffer;
-                dst.layout.offset=plane*bytes;dst.layout.bytesPerRow=w*4;dst.layout.rowsPerImage=h;
-                const At1VkExtent3D extent{w,h,1};at1VkEncoderCopyTextureToBuffer(sample,&src,&dst,&extent);
-            }
+            copy_planes(sample,buffer,std::array{target->color(),depth.integer,target->depth()},w,h,2);
             live::flush_world_parameters();
             auto command=at1VkEncoderFinish(sample);
             need(command && at1VkSubmit(g_device,1,&command),"submit native field sample");
@@ -516,9 +501,7 @@ void run_field(const char *output,std::string_view route,bool sparse,bool varied
                     need(prior->setups==mixed->geometry->setups && prior->view==mixed->geometry->view,
                          "moving vertices must not invalidate unchanged setup and viewport buffers");
                 }
-                auto commands=at1VkEncoderFinish(encoder);
-                need(commands && at1VkSubmit(g_device,1,&commands),"submit translated terrain geometry");
-                at1VkCommandBufferRelease(commands);at1VkEncoderRelease(encoder);
+                submit_replay(encoder,"submit translated terrain geometry");
             };
             need(observed(red,cold)==on_red && observed(red,hot)==on_red && hot<cold,
                  "keep the original terrain warm across geometry changes");

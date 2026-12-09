@@ -19,6 +19,7 @@ import sys
 import tempfile
 import unittest
 from retail_test_inputs import private_path
+from aot_slices import dispatch_source, external_stubs, unit_source
 
 PROJECT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT/'tools'))
@@ -71,10 +72,11 @@ def make_slices(folder, output, *, elf_path=ELF):
     parts.append('namespace gen { using namespace ps2; void fixture_dialogue_packet(Cpu &);\n'
                  'void fixture_balloon_return(Cpu &c,unsigned pc) { '
                  '::at1::dialogue_scene::leave(c.r[29].w[0],c.r[16].w[0],c.r[17].w[0],pc==0x13e8c0); }\n')
-    refs = set()
+    units = {}
+    sources = {unit: (folder/f'unit_{unit}.cpp').read_text() for unit in spans}
     receipt = {}
     for unit, ranges in spans.items():
-        src = (folder/f'unit_{unit}.cpp').read_text()
+        src = sources[unit]
         body = ''
         for lo, hi in ranges:
             raw = src[src.index(f'L_{lo:08X}:'):src.index(f'L_{hi:08X}:')]
@@ -89,38 +91,24 @@ def make_slices(folder, output, *, elf_path=ELF):
             body += 'L_002BF694: throw std::runtime_error("EXPECTED field card return 2bf694");\n'
         if unit == '000F':
             body += 'L_0013F2F4: throw std::runtime_error("EXPECTED copied UI measure boundary 13f2f4");\n'
-        labels = set(re.findall(r'^(L_[0-9A-F]+):',body,re.M))
-        cases = [(n,l) for n,l in re.findall(r'case (\d+)u: goto (L_[0-9A-F]+);',src) if l in labels]
         if unit == '0070':
             # Stock calls into the continuation beyond the bounded producer
             # after publishing the name and color. Stop at that real call.
-            cases.extend(re.findall(r'case (\d+)u: goto (L_002C039C);',src))
             body += 'L_002C039C: c.pc = 0x2c039c; return;\n'
         if unit == '0010':
             # Fixture starts with a cleared list and controls scroll. Bound the
             # three ancillary clear/chrome/scroll calls, not the factory stores.
             for target, continuation in ((0x142158,0x142dbc),(0x1428b0,0x142dfc),(0x1427a8,0x142e04)):
-                cases.extend(re.findall(rf'case (\d+)u: goto (L_{target:08X});',src))
                 body += (f'L_{target:08X}: if (c.r[31].w[0] != 0x{continuation:x}) '
                          'throw std::runtime_error("unexpected inventory factory auxiliary call"); '
                          'c.pc = c.r[31].w[0]; return;\n')
-        table = re.search(r'const std::uint16_t entries_'+unit+r'\[4096\] = \{.*?\n\};',src,re.S)[0]
-        parts += [table, f'\nvoid unit_{unit}(Cpu &c,std::uint32_t entry,std::uint32_t depth){{\ndispatch_entry:\nswitch(entry){{\n',
-                  ''.join(f'case {n}u: goto {l};\n' for n,l in cases),
-                  'default: throw std::runtime_error("unexecuted native UI slice edge");}\n',body,'}\n']
-        refs.update(re.findall(r'\bunit_([0-9A-F]{4})\(c,',body))
-    for unit in refs-spans.keys():
-        if unit == '0001':
-            parts.append('void fixture_menu_flush(Cpu &, unsigned);\n'
-                         'void unit_0001(Cpu &c,std::uint32_t e,std::uint32_t){fixture_menu_flush(c,e);}\n')
-        else:
-            parts += [f'void unit_{unit}(Cpu&,std::uint32_t,std::uint32_t){{throw std::runtime_error("unexecuted native UI callee {unit}");}}\n']
-    parts += ['}\nnamespace ps2 { void dispatch(Cpu &c,std::uint32_t,std::uint32_t depth){switch(c.pc&~0x3fffu){\n']
-    for unit in spans:
-        source = (folder/f'unit_{unit}.cpp').read_text()
-        base = int(re.search(r'^L_([0-9A-F]+):',source,re.M)[1],16)&~0x3fff
-        parts += [f'case 0x{base:x}: gen::unit_{unit}(c,gen::entries_{unit}[(c.pc-0x{base:x})>>2],depth);return;\n']
-    parts += ['default: throw std::runtime_error("unexecuted native UI dispatch");}}}\n']
+        units[unit] = unit_source(src, unit, body)
+    parts.extend(units.values())
+    parts += [external_stubs(units, provided={'0001'}),
+              'void fixture_menu_flush(Cpu &, unsigned);\n'
+              'void unit_0001(Cpu &c,std::uint32_t e,std::uint32_t){fixture_menu_flush(c,e);}\n',
+              '}\nnamespace ps2 {',
+              dispatch_source(sources, signature='void dispatch(Cpu &c,std::uint32_t,std::uint32_t depth)'), '}\n']
     output.write_text(''.join(parts))
     return receipt
 
