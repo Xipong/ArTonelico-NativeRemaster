@@ -927,14 +927,19 @@ root = pathlib.Path(sys.argv[1]).resolve()
 sys.path.insert(0, str(root / 'tools'))
 module = importlib.import_module('instrument_name_text_units')
 ui = importlib.import_module('instrument_ui_text_units')
+compiler = importlib.import_module('native_compilation')
+for imported in (module, ui, compiler):
+    assert pathlib.Path(imported.__file__).resolve() == root / 'tools' / (imported.__name__ + '.py')
+assert callable(module.transform)
 assert ui.active_profile().profile_sha256
-sys.argv = [str(root / 'tools/instrument_name_text_units.py'), '--help']
-module.main()
+sys.argv = [str(root / 'tools/native_compilation.py'), '--help']
+compiler.main()
 """
         result = subprocess.run([sys.executable, '-I', '-B', '-c', check, str(relocated)],
                                 cwd=relocated, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn('{snapshot,apply}', result.stdout)
+        self.assertIn('--input', result.stdout)
+        self.assertIn('--through', result.stdout)
 
     def direct_source_args(self):
         return port.parser().parse_args(['--source-only', '--project', str(self.project),
