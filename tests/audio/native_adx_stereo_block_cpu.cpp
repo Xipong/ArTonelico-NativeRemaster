@@ -1,8 +1,7 @@
-#include "adx_guest.hpp"
+#include "adx_differential_fixture.hpp"
 namespace ps2 {
 
-unsigned polls=0,native_pairs=0;
-bool preempt(Cpu&){++polls;return true;}
+unsigned native_pairs=0;
 void pair(Cpu&c){at1_native_music::decode_adx_stereo_pair(c);++native_pairs;}
 }
 #include "native_adx_stereo_block_aot.inc"
@@ -10,21 +9,15 @@ int main(int argc,char**argv) try {
  using namespace ps2;unsigned cases=0,checks=0;
  auto check=[&](bool ok){++checks;if(!ok)throw std::runtime_error("stereo block check "+std::to_string(checks)+" case "+std::to_string(cases));};
  check(argc==2);fixture::load_retail_ram(argv[1]);
- std::mt19937 random(219903);std::vector<std::uint8_t>before(kRamSize),expected(kRamSize);
+ std::mt19937 random(219903);fixture::AdxComparison comparison;
  const unsigned input=0x1800000,left=0x1801000,right=0x1802000,seed=0x1803000,stack=0x1804000;
  auto put=[&](unsigned p,std::int32_t v){std::memcpy(g_ram+p,&v,4);};
- auto state=[&](){Cpu c;auto*p=reinterpret_cast<std::uint8_t*>(&c);for(unsigned i=0;i<sizeof c;++i)p[i]=random();c.r[0]={};c.r[15].d[0]=input;c.r[25].d[0]=left;c.r[8].d[0]=right;c.r[29].d[0]=stack;for(unsigned r:{10,13,14,16,18,19})c.r[r].sd[0]=std::int16_t(random());c.budget=1636+random()%10000;c.pc=0x3c0418;
+ auto state=[&](){auto c=fixture::randomized_cpu(random);c.r[15].d[0]=input;c.r[25].d[0]=left;c.r[8].d[0]=right;c.r[29].d[0]=stack;for(unsigned r:{10,13,14,16,18,19})c.r[r].sd[0]=std::int16_t(random());c.budget=1636+random()%10000;c.pc=0x3c0418;
   for(unsigned i=0;i<36;++i){g_ram[input+i]=random();}g_ram[input]&=127;g_ram[input+18]&=127;for(unsigned i=0;i<2;++i){g_ram[seed+i]=random();}
   put(stack+12,std::int16_t(random()));put(stack+16,std::int16_t(random()));put(stack+20,random());put(stack+112,seed);return c;};
  auto run=[&](Cpu original){
   ++cases;for(unsigned i=0;i<64;++i){g_ram[left+i]=std::uint8_t(random());g_ram[right+i]=std::uint8_t(random());}
-  auto native=original;std::memcpy(before.data(),g_ram,kRamSize);auto count=polls;
-  original_block::run(original);
-  auto expected_polls=polls-count;std::memcpy(expected.data(),g_ram,kRamSize);std::memcpy(g_ram,before.data(),kRamSize);count=polls;
-  native_block::run(native);
-  check(polls-count==expected_polls);
-  if(std::memcmp(&original,&native,sizeof(Cpu))){for(unsigned r=0;r<32;++r)if(std::memcmp(&original.r[r],&native.r[r],16))std::cerr<<"r"<<r<<" "<<original.r[r].sd[0]<<" "<<native.r[r].sd[0]<<'\n';std::cerr<<"budget "<<original.budget<<" "<<native.budget<<'\n';}
-  check(!std::memcmp(&original,&native,sizeof(Cpu)));check(!std::memcmp(expected.data(),g_ram,kRamSize));return native;
+  return comparison.run(original,check,original_block::run,native_block::run).cpu;
  };
  for(unsigned i=0;i<512;++i){auto c=state();if(i%4==0){for(unsigned r:{10,13,14,16,18,19})c.r[r].sd[0]=-32768;put(stack+12,-32768);put(stack+16,-32768);g_ram[seed]=g_ram[seed+1]=255;}if(i%4==1){c.r[18].sd[0]=-3667;c.r[19].sd[0]=7334;}run(c);}
  {auto c=state();c.r[25].d[0]=stack;c.r[8].d[0]=stack+64;run(c);}

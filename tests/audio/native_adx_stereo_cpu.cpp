@@ -1,8 +1,7 @@
-#include "adx_guest.hpp"
+#include "adx_differential_fixture.hpp"
 namespace ps2 {
 
-unsigned polls=0,native_pairs=0;
-bool preempt(Cpu&){++polls;return true;}
+unsigned native_pairs=0;
 void pair(Cpu&c){at1_native_music::decode_adx_stereo_pair(c);++native_pairs;}
 }
 #include "native_adx_stereo_aot.inc"
@@ -10,18 +9,12 @@ int main(int argc,char**argv) try {
  using namespace ps2;unsigned cases=0,checks=0;
  auto check=[&](bool ok){++checks;if(!ok)throw std::runtime_error("stereo ADX check "+std::to_string(checks)+" case "+std::to_string(cases));};
  check(argc==2);fixture::load_retail_ram(argv[1]);
- std::mt19937 random(9903);std::vector<std::uint8_t>before(kRamSize),expected(kRamSize);
+ std::mt19937 random(9903);fixture::AdxComparison comparison;
  const unsigned input=0x1800000,left=0x1801000,right=0x1802000;
- auto state=[&](){Cpu c;auto*p=reinterpret_cast<std::uint8_t*>(&c);for(unsigned i=0;i<sizeof c;++i)p[i]=random();c.r[0]={};c.r[15].d[0]=input;c.r[25].d[0]=left;c.r[8].d[0]=right;c.r[21].d[0]=65535;c.r[22].d[0]=32768;c.r[24].d[0]=32767;for(unsigned r:{20,23})c.r[r].d[0]=1+random()%32768;for(unsigned r:{10,13,14,16,18,19})c.r[r].sd[0]=std::int16_t(random());c.budget=int(random()%200)-100;c.pc=0x3c04e8;return c;};
+ auto state=[&](){auto c=fixture::randomized_cpu(random);c.r[15].d[0]=input;c.r[25].d[0]=left;c.r[8].d[0]=right;c.r[21].d[0]=65535;c.r[22].d[0]=32768;c.r[24].d[0]=32767;for(unsigned r:{20,23})c.r[r].d[0]=1+random()%32768;for(unsigned r:{10,13,14,16,18,19})c.r[r].sd[0]=std::int16_t(random());c.budget=int(random()%200)-100;c.pc=0x3c04e8;return c;};
  auto run=[&](Cpu original,bool loop){
   ++cases;for(unsigned i=0;i<64;++i){g_ram[left+i]=std::uint8_t(random());g_ram[right+i]=std::uint8_t(random());}
-  auto native=original;std::memcpy(before.data(),g_ram,kRamSize);auto count=polls;
-  if(loop)original_loop::run(original);else original_pair::run(original);
-  auto expected_polls=polls-count;std::memcpy(expected.data(),g_ram,kRamSize);std::memcpy(g_ram,before.data(),kRamSize);count=polls;
-  if(loop)native_loop::run(native);else pair(native);
-  check(polls-count==expected_polls);
-  if(std::memcmp(&original,&native,sizeof(Cpu))){for(unsigned r=0;r<32;++r)if(std::memcmp(&original.r[r],&native.r[r],16))std::cerr<<"r"<<r<<" "<<original.r[r].sd[0]<<" "<<native.r[r].sd[0]<<'\n';std::cerr<<"budget "<<original.budget<<" "<<native.budget<<'\n';}
-  check(!std::memcmp(&original,&native,sizeof(Cpu)));check(!std::memcmp(expected.data(),g_ram,kRamSize));
+  comparison.run(original,check,loop ? original_loop::run : original_pair::run,loop ? native_loop::run : pair);
  };
  // Exercise both channel byte values, independent scales and histories,
  // clipping, predictor overflow and aliased PCM destinations.

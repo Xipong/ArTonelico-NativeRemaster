@@ -156,6 +156,17 @@ void seal_scene_pixels(At1VkBuffer output,unsigned row_pitch) {
     copy_to_buffer(encoder,source.color,output,{source.width,source.height,1},{0,row_pitch,source.height});
     submit_replay(encoder);
 }
+std::vector<unsigned> read_scene_pixels(unsigned pitch, unsigned height, const char *label) {
+    const auto bytes = std::uint64_t(pitch) * height;
+    vulkan_test::Owned<At1VkBuffer, at1VkBufferRelease> buffer(
+        make_buffer(bytes, At1VkBufferUsage_CopyDst | At1VkBufferUsage_CopySrc));
+    hw::scene_position(static_cast<unsigned>(g_commands.size()));
+    seal_scene_pixels(buffer.get(), pitch);
+    std::vector<unsigned> color(bytes / sizeof(unsigned));
+    need(read_replay_buffer(buffer.get(), bytes, color.data()), label);
+    return color;
+}
+
 std::array<unsigned,256> apron_palette(unsigned high,unsigned low) {
     std::array<unsigned,256> colors;
     colors.fill(0x8000ff00u);
@@ -375,11 +386,7 @@ void depth_reseed_keeps_rgb() {
         const auto attachment=hw::scene_attachment();
         const auto pic=hw::scene_picture({color_a,640,448,43422},true,true);
         need(pic.width==w && pic.height==h,"depth-only write dropped valid RGB");
-        const auto output=make_buffer(std::uint64_t(w)*h*4,At1VkBufferUsage_CopyDst|At1VkBufferUsage_CopySrc);
-        hw::scene_position(static_cast<unsigned>(g_commands.size()));seal_scene_pixels(output,w*4);
-        std::vector<unsigned> color(w*h);
-        need(read_replay_buffer(output,color.size()*4,color.data()),"depth reseed color readback");
-        at1VkBufferRelease(output);
+        auto color=read_scene_pixels(w*4,h,"depth reseed color readback");
         const auto at=[](unsigned x,unsigned y){return unsigned(y*h/448.f)*w+unsigned(160+1.5f*x);};
         need((color[at(32,32)]&0xffffffu)==front_rgb,"depth-only seed changed previous RGB");
         need((color[at(80,80)]&0xffffffu)==bg_rgb,"depth test read unowned or stale Z");
@@ -422,18 +429,13 @@ void center_clip_regression() {
         const auto attachment=hw::scene_attachment();
         const auto picture=hw::scene_picture({color_a,640,448,token},true,true);
         need(picture.width==w&&picture.height==h,"invisible draw revoked a valid native source");
-        const auto output=make_buffer(std::uint64_t(pitch)*h,At1VkBufferUsage_CopySrc|At1VkBufferUsage_CopyDst);
-        hw::scene_position(static_cast<unsigned>(g_commands.size()));
-        seal_scene_pixels(output,pitch);
-        std::vector<unsigned> color(std::size_t(pitch/4)*h);
-        need(read_replay_buffer(output,color.size()*4,color.data()),"center native scene readback");
+        auto color=read_scene_pixels(pitch,h,"center native scene readback");
         const auto x=unsigned((.75f*115.f+80.f)*w/640.f),y=unsigned(115.f*h/448.f);
         need((color[y*pitch/4+x]&0xffffffu)==tail_rgb,"preceding draw coverage changed");
         const auto px=unsigned((.75f*235.f+80.f)*w/640.f),py=unsigned(195.f*h/448.f);
         const auto written=(tail_rgb&~2u)|(bg_rgb&2u);
         need((color[py*pitch/4+px]&0xffffffu)==(clip || dead ? bg_rgb : partial ? written : tail_rgb),
              "candidate did not apply exact partial mask, clipping or attachment test");
-        at1VkBufferRelease(output);
         ApronDepthProbe probe;
         const auto depth=probe.read(attachment.depth,w,h);
         color.insert(color.end(),depth.begin(),depth.end());
@@ -476,12 +478,7 @@ void triangle_alpha_edge() {
         const auto attachment=hw::scene_attachment();
         const auto picture=hw::scene_picture({color_a,640,448,43411},true,true);
         need(picture.width==w&&picture.height==h,"alpha triangle failed to reach the native scene");
-        const auto output=make_buffer(std::uint64_t(pitch)*h,At1VkBufferUsage_CopySrc|At1VkBufferUsage_CopyDst);
-        hw::scene_position(static_cast<unsigned>(g_commands.size()));
-        seal_scene_pixels(output,pitch);
-        std::vector<unsigned> color(w*h);
-        need(read_replay_buffer(output,color.size()*4,color.data()),"alpha scene readback");
-        at1VkBufferRelease(output);
+        auto color=read_scene_pixels(pitch,h,"alpha scene readback");
         ApronDepthProbe probe;
         auto depth=probe.read(attachment.depth,w,h);
         // Both sample positions are strictly below the exact right vertex
@@ -543,11 +540,7 @@ void projected_field_strips() {
     const auto attachment=hw::scene_attachment();
     const auto picture=hw::scene_picture({color_a,640,448,43412},true,true);
     need(picture.width==w && picture.height==h,"ordinary side triangles lost the field");
-    const auto output=make_buffer(std::uint64_t(w)*h*4,At1VkBufferUsage_CopySrc|At1VkBufferUsage_CopyDst);
-    hw::scene_position(static_cast<unsigned>(g_commands.size()));seal_scene_pixels(output,w*4);
-    std::vector<unsigned> color(w*h);
-    need(read_replay_buffer(output,color.size()*4,color.data()),"ordinary field strip color");
-    at1VkBufferRelease(output);
+    auto color=read_scene_pixels(w*4,h,"ordinary field strip color");
     ApronDepthProbe probe;
     const auto depth=probe.read(attachment.depth,w,h);
     for (unsigned row=0;row<xs.size();++row) {
@@ -597,11 +590,7 @@ void static_material_at_native_edge() {
     const auto attachment=hw::scene_attachment();
     const auto pic=hw::scene_picture({color_a,640,448,43413},true,true);
     need(pic.width==w && pic.height==h,"static material edge lost native attachment");
-    const auto output=make_buffer(std::uint64_t(w)*h*4,At1VkBufferUsage_CopyDst|At1VkBufferUsage_CopySrc);
-    hw::scene_position(static_cast<unsigned>(g_commands.size())); seal_scene_pixels(output,w*4);
-    std::vector<unsigned> color(w*h);
-    need(read_replay_buffer(output,color.size()*4,color.data()),"static material RGB");
-    at1VkBufferRelease(output);
+    auto color=read_scene_pixels(w*4,h,"static material RGB");
     ApronDepthProbe probe;
     const auto depth=probe.read(attachment.depth,w,h);
     unsigned samples=0;
@@ -643,12 +632,7 @@ void triangle_depth_layers() {
         const auto attachment=hw::scene_attachment();
         const auto picture=hw::scene_picture({color_a,640,448,43411},true,true);
         need(picture.width==w && picture.height==h,"depth layers missing native scene");
-        const auto output=make_buffer(std::uint64_t(w)*h*4,At1VkBufferUsage_CopySrc|At1VkBufferUsage_CopyDst);
-        hw::scene_position(static_cast<unsigned>(g_commands.size()));
-        seal_scene_pixels(output,w*4);
-        std::vector<unsigned> color(w*h);
-        need(read_replay_buffer(output,color.size()*4,color.data()),"depth layers color readback");
-        at1VkBufferRelease(output);
+        auto color=read_scene_pixels(w*4,h,"depth layers color readback");
         ApronDepthProbe probe;
         const auto depth=probe.read(attachment.depth,w,h);
         const unsigned expected=strict ? front_rgb : tail_rgb;
@@ -665,13 +649,9 @@ std::vector<unsigned> ordinary_scene_pixels(unsigned w,unsigned h,unsigned frame
     const auto picture=hw::scene_picture({color_a,640,448,frame},true,true);
     need(picture.width==w && picture.height==h,"ordinary test scene did not publish");
     const auto pitch=(w*4+255u)&~255u;
-    const auto bytes=std::uint64_t(pitch)*h;
-    const auto buffer=make_buffer(bytes,At1VkBufferUsage_CopySrc|At1VkBufferUsage_CopyDst);
-    hw::scene_position(static_cast<unsigned>(g_commands.size()));
-    seal_scene_pixels(buffer,pitch);
-    std::vector<unsigned> padded(bytes/4),pixels(std::size_t(w)*h);
-    need(read_replay_buffer(buffer,bytes,padded.data()),"ordinary scene readback");
-    at1VkBufferRelease(buffer);
+    auto padded=read_scene_pixels(pitch,h,"ordinary scene readback");
+    if (pitch==w*sizeof(unsigned)) return padded;
+    std::vector<unsigned> pixels(std::size_t(w)*h);
     for (unsigned y=0;y<h;++y) std::copy_n(padded.data()+std::size_t(y)*pitch/4,w,pixels.data()+std::size_t(y)*w);
     return pixels;
 }
