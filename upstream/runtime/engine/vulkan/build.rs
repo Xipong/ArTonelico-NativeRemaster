@@ -162,10 +162,12 @@ const PROGRAMS: &[(&str, &[Entry])] = &[
     ("MaterialColorLocal", &[
         shader("fs_coverage_source_over_rgb", "material_coverage_local.frag", &[
             (0, 0, "SAMPLED_IMAGE"), (0, 1, "SAMPLER"), (1, 0, "INPUT_ATTACHMENT"),
-        ]),
+        ])
+            .from_source("material_coverage.frag", &["AT1_LOCAL_COLOR"]),
         shader("fs_nonzero_source_over_rgb", "material_nonzero_local.frag", &[
             (0, 0, "SAMPLED_IMAGE"), (0, 1, "SAMPLER"), (1, 0, "INPUT_ATTACHMENT"),
-        ]),
+        ])
+            .from_source("material_nonzero.frag", &["AT1_LOCAL_COLOR"]),
     ]),
     ("Ct24Local", &[
         shader("fs_ct24_local", "ct24_local.frag", &[
@@ -304,18 +306,23 @@ const PROGRAMS: &[(&str, &[Entry])] = &[
             (2, 0, "STORAGE_BUFFER"), (2, 1, "STORAGE_BUFFER"),
         ]),
         shader("vs_world", "world.vert", WORLD_DIRECT),
-        shader("vs_world_model", "world_model.vert", WORLD_DIRECT),
-        shader("vs_world_unlit_model", "world_unlit_model.vert", WORLD_DIRECT),
-        shader("vs_world_map_model", "world_map_model.vert", WORLD_MAP),
+        shader("vs_world_model", "world_model.vert", WORLD_DIRECT)
+            .from_source("world.vert", &["MODEL_VERTEX=true"]),
+        shader("vs_world_unlit_model", "world_unlit_model.vert", WORLD_DIRECT)
+            .from_source("world.vert", &["AT1_UNLIT_TRIANGLE_ENTRY", "MODEL_VERTEX=true", "UNLIT_MODEL=true"]),
+        shader("vs_world_map_model", "world_map_model.vert", WORLD_MAP)
+            .from_source("world.vert", &["AT1_MODEL_TRIANGLES=true", "MODEL_VERTEX=true"]),
         shader("vs_world_feedback_capture", "world_feedback_capture.vert", WORLD_MAP),
         shader("vs_world_field", "world_field.vert", WORLD_DIRECT),
         shader("vs_world_particle", "world_particle.vert", WORLD_DIRECT),
         shader("vs_world_indirect", "world_indirect.vert", WORLD_INDIRECT),
-        shader("vs_world_indirect_model", "world_indirect_model.vert", WORLD_INDIRECT),
+        shader("vs_world_indirect_model", "world_indirect_model.vert", WORLD_INDIRECT)
+            .from_source("world_indirect.vert", &["MODEL_VERTEX=true"]),
         shader("vs_paired_world", "paired_world.vert", &[
             (0, 2, "UNIFORM_BUFFER"), (0, 9, "UNIFORM_BUFFER"), (0, 10, "STORAGE_BUFFER"),
         ]),
-        shader("vs_world_indirect_unlit_model", "world_indirect_unlit_model.vert", WORLD_INDIRECT),
+        shader("vs_world_indirect_unlit_model", "world_indirect_unlit_model.vert", WORLD_INDIRECT)
+            .from_source("world_indirect.vert", &["AT1_UNLIT_TRIANGLE_ENTRY", "MODEL_VERTEX=true", "UNLIT_MODEL=true"]),
         shader("vs_world_indirect_field", "world_indirect_field.vert", WORLD_INDIRECT),
         shader("vs_world_indirect_particle", "world_indirect_particle.vert", WORLD_INDIRECT),
         shader("vs_covered_field", "world_covered_field.vert", WORLD_DIRECT),
