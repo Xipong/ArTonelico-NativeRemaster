@@ -61,11 +61,17 @@ inline unsigned bits_per_sample(std::uint32_t format) noexcept {
 struct ImagePixels {
     std::uint64_t revision{};
     std::vector<std::uint32_t> samples;
-    // Indexed images retain only wire indices; their selected palette decodes
-    // them at material admission. Direct colors retain aligned samples for
-    // repeated interpretation, plus wire bytes when their host layout differs.
+    // Native 32-bit images borrow aligned words. Other formats keep their
+    // original packed texels until a material requests decoded colors.
     std::vector<std::uint8_t> packed{};
 };
+template<unsigned Bytes>
+inline std::uint32_t read_texel(const std::uint8_t *data) noexcept {
+    std::uint32_t value=0;
+    for (unsigned byte=0;byte<Bytes;++byte) value|=std::uint32_t(data[byte])<<(8*byte);
+    return value;
+}
+
 struct Image {
     std::uint64_t id{}, revision{};
     std::uint32_t width{}, height{}, format{};
@@ -77,15 +83,21 @@ struct Image {
     bool complete() const noexcept {
         if (!pixels) return false;
         const auto count=std::uint64_t(width)*height;
-        if (!pixels->samples.empty()) return pixels->samples.size()==count;
+        if (word_backed()) return pixels->samples.size()==count;
         const auto bits=bits_per_sample(format);
-        if (bits==8) return pixels->packed.size()==count;
-        return bits==4 && pixels->packed.size()==count/2+count%2;
+        if (!bits || count>UINT64_MAX/4) return false;
+        return pixels->packed.size()==(count/8)*bits+((count%8)*bits+7)/8;
     }
     std::uint32_t sample(std::size_t i) const noexcept {
-        if (!pixels->samples.empty()) return pixels->samples[i];
-        if (format==0x13 || format==0x1b) return pixels->packed[i];
-        return (pixels->packed[i/2] >> (4*(i%2))) & 15u;
+        if (word_backed()) return pixels->samples[i];
+        const auto *data=pixels->packed.data();
+        switch (bits_per_sample(format)) {
+        case 32: return read_texel<4>(data+4*i);
+        case 24: return read_texel<3>(data+3*i);
+        case 16: return read_texel<2>(data+2*i);
+        case 8: return data[i];
+        default: return (data[i/2]>>(4*(i%2)))&15u;
+        }
     }
     std::span<const std::uint8_t> source_bytes() const noexcept {
         if (!pixels)return {};
@@ -386,28 +398,6 @@ public:
                     if(at<count)co_await std::suspend_always{};
                 }
             } else {
-                if (bits>=16) {
-                    pixels->samples.reserve(count);
-                    for(std::size_t at=0;at<count;) {
-                        const auto end=std::min<std::size_t>(count,at+block_bytes/4);
-                        pixels->samples.resize(end);
-                        auto *samples=pixels->samples.data();
-                        if (bits==16) {
-                            for(auto i=at;i<end;++i)
-                                samples[i]=bytes[2*i] | (std::uint32_t(bytes[2*i+1])<<8);
-                        } else if (bits==24) {
-                            for(auto i=at;i<end;++i)
-                                samples[i]=bytes[3*i] | (std::uint32_t(bytes[3*i+1])<<8) |
-                                           (std::uint32_t(bytes[3*i+2])<<16);
-                        } else {
-                            for(auto i=at;i<end;++i)
-                                samples[i]=bytes[4*i] | (std::uint32_t(bytes[4*i+1])<<8) |
-                                    (std::uint32_t(bytes[4*i+2])<<16) | (std::uint32_t(bytes[4*i+3])<<24);
-                        }
-                        at=end;
-                        if(at<count) co_await std::suspend_always{};
-                    }
-                }
                 if (owned_bytes && bytes.data()==owned_bytes->data() && bytes.size()==owned_bytes->size()) {
                     pixels->packed=std::move(*owned_bytes);
                 } else {
@@ -494,7 +484,7 @@ inline std::optional<std::vector<std::uint32_t>> decode(const Image &image, cons
         std::uint32_t palette_storage_format = 0, std::uint32_t palette_first = 0) {
     if (!image.pixels || !width || !height || width > image.width || height > image.height || !bits_per_sample(image.format) ||
         !image.complete()) return {};
-    if (image.raw_rgba()) {
+    if (image.word_backed()) {
         const auto samples=std::span(image.pixels->samples);
         const auto count=std::size_t(width)*height;
         if (width==image.width) return std::vector<std::uint32_t>(samples.begin(),samples.begin()+count);
@@ -536,10 +526,7 @@ inline std::optional<std::vector<std::uint32_t>> decode(const Image &image, cons
             for (unsigned y = 0; y < height; ++y) {
                 const auto row = std::size_t(y)*image.width;
                 auto out = result.data()+std::size_t(y)*width;
-                if (!image.pixels->samples.empty()) {
-                    const auto *indices=image.pixels->samples.data()+row;
-                    std::transform(indices,indices+width,out,[&](auto i) {return lookup[i & (colors-1)];});
-                } else if (!four) {
+                if (!four) {
                     const auto *indices=image.pixels->packed.data()+row;
                     std::transform(indices,indices+width,out,[&](auto i) {return lookup[i];});
                 } else {
@@ -559,7 +546,7 @@ inline std::optional<std::vector<std::uint32_t>> decode(const Image &image, cons
     }
     if (indexed) {
         for (unsigned y=0; y<height; ++y) for (unsigned x=0; x<width; ++x) {
-            const auto index=image.sample(std::size_t(y)*image.width+x) & (colors-1);
+            const auto index=image.sample(std::size_t(y)*image.width+x);
             const auto entry=palette_first+index;
             if (!palette->valid[entry]) return {};
             const auto color=palette->entries[entry];
@@ -567,13 +554,19 @@ inline std::optional<std::vector<std::uint32_t>> decode(const Image &image, cons
         }
         return result;
     }
-    for (unsigned y = 0; y < height; ++y) for (unsigned x = 0; x < width; ++x) {
-        auto value = image.pixels->samples[std::size_t(y) * image.width + x];
-        if (psm == 1 || psm == 0x31) {
-            value &= 0xffffffu;
-            value |= (aem && !value ? 0u : alpha0) << 24u;
-        } else if (psm == 2 || psm == 0x0a || psm == 0x32 || psm == 0x3a) value = expand16(value);
-        result[std::size_t(y) * width + x] = value;
+    const auto convert=[&]<unsigned Bytes>(auto unpack) {
+        for (unsigned y=0;y<height;++y) {
+            const auto *src=image.pixels->packed.data()+std::size_t(y)*image.width*Bytes;
+            auto *dst=result.data()+std::size_t(y)*width;
+            for (unsigned x=0;x<width;++x) dst[x]=unpack(read_texel<Bytes>(src+x*Bytes));
+        }
+    };
+    switch (bits_per_sample(psm)) {
+    case 16: convert.template operator()<2>(expand16); break;
+    case 24: convert.template operator()<3>([=](auto value) {
+        return value|((aem && !value ? 0u : alpha0)<<24u);
+    }); break;
+    case 32: convert.template operator()<4>(std::identity{}); break;
     }
     return result;
 }
