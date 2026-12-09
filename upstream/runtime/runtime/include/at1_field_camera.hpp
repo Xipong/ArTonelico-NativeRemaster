@@ -23,13 +23,6 @@ inline void project_column(Vu0Regs &v,const Reg128 &input) noexcept {
     vu::maddbc4<Flags>(v,15,Result,First+3,input.w[3]);
 }
 
-inline void finish_qmap_corner(Vu0Regs &v,std::uint32_t one) noexcept {
-    vu::div(v,one,v.vf[5].w[3]);
-    vu::mulbc4<true>(v,14,5,5,v.q);
-    vu::ftoi4(v,15,6,5,4);
-    vu::ftoi4(v,3,6,5,0);
-}
-
 // Value-only form for the render worker: the VU's temporary registers and
 // MAC/sticky flags are not observable here. Keep its exact lane arithmetic,
 // using the integer fallback for exponent-255/limit cases as the live VU does.
@@ -83,12 +76,11 @@ inline Reg128 fixed_corner(const Reg128 &clip) noexcept {
 // picker's P*V to the entire local quad, or reassociating P*(V*anchor),
 // changes the result. This value-only helper is the CPU oracle used by the
 // source/GPU contracts; production world geometry is projected by the shader.
-template<std::size_t Count,unsigned Kind>
-inline bool qmap_projected(const scene_source::Qmap &source,std::array<Reg128,Count> &out) noexcept {
-    if(source.version!=scene_source::qmap_version || source.kind!=Kind ||
+inline bool qmap_corners(const scene_source::Qmap &source,std::array<Reg128,4> &out) noexcept {
+    if(source.version!=scene_source::qmap_version || source.kind!=scene_source::qmap_quad ||
        !scene_source::valid(source) || source.anchor[3]!=1.f)return false;
     for(const auto &column:source.billboard)if(column[3]!=0.f)return false;
-    for(unsigned i=0;i<Count;++i)if(source.local[i][3]!=1.f)return false;
+    for(unsigned i=0;i<out.size();++i)if(source.local[i][3]!=1.f)return false;
 
     std::array<Reg128,4> view,projection,placed;
     Reg128 anchor,local;
@@ -98,18 +90,11 @@ inline bool qmap_projected(const scene_source::Qmap &source,std::array<Reg128,Co
     std::memcpy(placed.data(),source.billboard.data(),48);
     placed[3]=source_product(view,anchor);
     for(auto &column:placed)column=source_product(projection,column);
-    for(unsigned i=0;i<Count;++i) {
+    for(unsigned i=0;i<out.size();++i) {
         std::memcpy(&local,source.local[i].data(),16);
         out[i]=fixed_corner(source_product(placed,local));
     }
     return true;
-}
-
-inline bool qmap_corners(const scene_source::Qmap &source,std::array<Reg128,4> &out) noexcept {
-    return qmap_projected<4,scene_source::qmap_quad>(source,out);
-}
-inline bool qmap_rect_corners(const scene_source::Qmap &source,std::array<Reg128,2> &out) noexcept {
-    return qmap_projected<2,scene_source::qmap_rectangle>(source,out);
 }
 
 // An ordered model may borrow a matrix-only camera's first observation

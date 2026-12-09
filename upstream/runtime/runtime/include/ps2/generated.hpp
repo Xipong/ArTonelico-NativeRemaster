@@ -67,7 +67,6 @@ void vu0_wait(Cpu &c);
 std::uint8_t *vu0_data();
 
 inline void set32(Reg128 &r, std::uint32_t v) { r.sd[0] = static_cast<std::int32_t>(v); }
-inline void set64(Reg128 &r, std::uint64_t v) { r.d[0] = v; }
 
 inline void fpu_compare(Cpu &c, bool condition) {
     c.fcr31 = condition ? (c.fcr31 | kFpuCondition) : (c.fcr31 & ~kFpuCondition);

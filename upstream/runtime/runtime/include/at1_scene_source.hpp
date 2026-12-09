@@ -106,23 +106,6 @@ struct Camera {
     bool operator==(const Camera &) const = default;
 };
 
-// Internal receipt from a completely pinned source scope, before any cull.
-// A nonzero PC or matching count is only structural data, not authentication.
-// Only that scope's native issuer may attach this to a sealed scene. The
-// partial 1B248C actor/Qmap wrapper is not a complete field-scene issuer.
-struct CameraCoverage {
-    std::uint64_t camera_identity{}, camera_generation{}, camera_sample{};
-    std::uint64_t candidate_epoch{}, scope_serial{};
-    std::uint32_t scope_entry{}, scope_return{};
-    std::uint32_t candidates{}, retained{}, rejected{}, unsupported{};
-};
-inline bool coverage_consistent(const CameraCoverage &r,const Camera &c) noexcept {
-    return r.camera_identity==c.identity && r.camera_generation==c.generation &&
-        r.camera_sample==c.sample && c.identity && c.generation && c.sample &&
-        r.candidate_epoch && r.scope_serial && r.scope_entry && r.scope_return &&
-        r.candidates && r.candidates==r.retained && !r.rejected && !r.unsupported;
-}
-
 struct Qmap {
     std::uint32_t version{};    // zero: absent; one: an authored billboard
     std::uint32_t kind{};
@@ -607,7 +590,6 @@ inline bool valid(const WorldDraw &draw,const Camera *sample=nullptr) noexcept {
          (draw.space==WorldSpace::particle && finite(draw.particle.extent_rotation) &&
           finite(draw.particle.translation) && finite(draw.particle.camera_transform)));
 }
-static_assert(sizeof(CameraCoverage)==64 && std::is_trivially_copyable_v<CameraCoverage>);
 static_assert(std::is_trivially_copyable_v<Qmap> && std::is_standard_layout_v<Qmap>);
 } // namespace ps2::scene_source
 
