@@ -43,6 +43,7 @@ python -B tests/resources/test_installed_rpk_mount.py "$env:TEMP/at1-source-comp
 ```sh
 python -B tools/native_sources.py --check
 python -m unittest discover -s tests/build_tools -p test_ci_windows_runtime.py
+python -m unittest discover -s tests/build_tools -p test_ci_vulkan_runtime.py
 ```
 
 **Native runtime components** отдельно проверяет CPU, source-bound AOT,
@@ -51,5 +52,13 @@ python -m unittest discover -s tests/build_tools -p test_ci_windows_runtime.py
 feedback, shader warmup и неизменяемые leases. Актуальные наборы и входы
 описаны в [portable validation](../testing/portable-validation.md), а их
 точный состав задан [workflow](../../.github/workflows/rendering-components.yml).
+
+Обычный `native-gpu` и shard `qmap-hd` запускают все 15 случаев
+[Qmap-драйвера](../../tests/run_qmap_apron_vulkan.py): в том числе обычные
+actor cel и dialogue пути, полный mixed-source motion, частицы, UV, depth и
+framebuffer feedback. [Проверка драйвера CI](../../tests/build_tools/test_ci_vulkan_runtime.py)
+исполняет настоящий shell-вызов обычного job с подменой GPU-границы, проверяет
+состав запущенных случаев и передачу ошибки случая или Vulkan validation в
+код завершения всего шага. Она входит в обязательный job `components`.
 
 [Локальная сборка](../../SOURCE-BUILD.md) · [Упаковка](portable-package.md)

@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import tempfile
+import textwrap
 import unittest
 
 
@@ -83,6 +84,107 @@ class VulkanRuntimeTests(unittest.TestCase):
                 self.assertIn(diagnosis, result.stderr)
                 self.assertIn(device, (self.runtime / 'vulkan-summary.txt').read_text())
                 self.assertFalse((output / 'environment').exists())
+
+
+class QmapWorkflowTests(unittest.TestCase):
+    """Run CI's actual shell/CLI selection with only the GPU boundary replaced."""
+    CASES = (
+        'stock-stream', 'world-qmap-motion', 'world-uv-motion', 'particle-motion', 'complete-motion',
+        'actor-cel-motion', 'ordinary-actor-cel-motion', 'mirrored-particle-motion', 'dialogue-motion',
+        'ordinary-dialogue-motion', 'center-clip', 'alpha-edge', 'depth-layers', 'ordinary-discrete',
+        'ordinary-feedback',
+    )
+
+    def setUp(self):
+        self.bash = shutil.which('bash')
+        if not self.bash:
+            self.skipTest('requires the CI bash shell')
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.log = self.root / 'cases.txt'
+        self.bin = self.root / 'bin'
+        self.bin.mkdir()
+        python = self.bin / 'python'
+        python.write_text(f'#!{sys.executable}\n' + textwrap.dedent(f'''\
+            import os
+            from pathlib import Path
+            import subprocess
+            import sys
+
+            runner = 'tests/run_qmap_apron_vulkan.py'
+            if runner not in sys.argv:
+                # Other commands in this CI step have their own driver tests.
+                raise SystemExit(0)
+            sys.argv = sys.argv[sys.argv.index(runner):]
+            sys.path.insert(0, {str(ROOT / 'tests')!r})
+            import run_qmap_apron_vulkan as qmap
+
+            qmap.build_painter = lambda *args, **kwargs: Path('qmap-fixture')
+            qmap.library_path = lambda: Path('unused-sdk/lib/libat1_vulkan.so')
+            qmap.sdk_root = lambda: Path('unused-sdk')
+
+            def run_case(command, **kwargs):
+                case = command[-1]
+                with open(os.environ['QMAP_CASE_LOG'], 'a', encoding='utf-8') as log:
+                    log.write(case + '\\n')
+                failure = os.environ.get('QMAP_FAILURE') if case == 'ordinary-dialogue-motion' else None
+                return subprocess.CompletedProcess(command, 7 if failure == 'exit' else 0,
+                    '[gpu] graphics API: Vulkan\\n',
+                    'Validation Error: injected fixture failure\\n' if failure == 'validation' else '')
+
+            qmap.subprocess.run = run_case
+            qmap.main()
+        '''))
+        python.chmod(0o755)
+
+    def workflow_script(self):
+        lines = (ROOT / '.github/workflows/rendering-components.yml').read_text().splitlines()
+        begin = lines.index('  native-gpu:') + 1
+        job = []
+        for line in lines[begin:]:
+            if line and not line.startswith('    '):
+                break
+            job.append(line)
+        scripts = []
+        for index, line in enumerate(job):
+            if line.strip() != 'run: |':
+                continue
+            indentation = len(line) - len(line.lstrip())
+            body = []
+            for command in job[index + 1:]:
+                if command.strip() and len(command) - len(command.lstrip()) <= indentation:
+                    break
+                body.append(command)
+            script = textwrap.dedent('\n'.join(body))
+            if 'tests/run_qmap_apron_vulkan.py' in script:
+                scripts.append(script)
+        self.assertEqual(len(scripts), 1, 'ordinary native-gpu must run the Qmap driver once')
+        return scripts[0]
+
+    def run_workflow(self, failure=''):
+        self.log.unlink(missing_ok=True)
+        env = dict(os.environ, PATH=str(self.bin) + os.pathsep + os.environ.get('PATH', ''),
+                   RUNNER_TEMP=str(self.root), QMAP_CASE_LOG=str(self.log), QMAP_FAILURE=failure,
+                   AT1_TEST_CASE_JOBS='2')
+        result = subprocess.run([self.bash, '--noprofile', '--norc', '-e', '-o', 'pipefail',
+                                 '-c', self.workflow_script()], cwd=ROOT, env=env,
+                                capture_output=True, text=True, timeout=15)
+        return result, self.log.read_text().splitlines() if self.log.exists() else []
+
+    def test_ordinary_ci_runs_all_qmap_source_families(self):
+        result, cases = self.run_workflow()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertCountEqual(cases, self.CASES)
+
+    def test_case_failure_reaches_the_ci_step_exit(self):
+        for failure, diagnosis in (('exit', 'exit 7'), ('validation', 'Validation Error')):
+            with self.subTest(failure=failure):
+                result, cases = self.run_workflow(failure)
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertCountEqual(cases, self.CASES)
+                self.assertIn('ordinary-dialogue-motion', result.stderr)
+                self.assertIn(diagnosis, result.stderr)
 
 
 if __name__ == '__main__':

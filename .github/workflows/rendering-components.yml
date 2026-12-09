@@ -113,6 +113,7 @@ jobs:
           FULL: ${{ needs.validation-scope.outputs.full }}
         run: |
           suites=(
+            tests/build_tools/test_ci_vulkan_runtime.py
             tests/ui/test_native_dialogue_ink.py
             tests/ui/test_native_text_flow.py
             tests/ui/test_native_utf8.py
@@ -733,8 +734,8 @@ jobs:
             visual-scene-reuse world-persistent-source world-native-images $MOTION_PROGRAM_CASES || status=1
           mkdir -p "$RUNNER_TEMP/at1-field"
           AGENT_OBJ_DIR="$RUNNER_TEMP/at1-field" AGENT_OUT_DIR="$RUNNER_TEMP/at1-field" python -B tests/run_native_hw_z_vulkan.py --field || status=1
-          mkdir -p "$RUNNER_TEMP/at1-uv-motion"
-          AGENT_OBJ_DIR="$RUNNER_TEMP/at1-uv-motion" python -B tests/run_qmap_apron_vulkan.py --world-uv-only || status=1
+          mkdir -p "$RUNNER_TEMP/at1-qmap"
+          AGENT_OBJ_DIR="$RUNNER_TEMP/at1-qmap" python -B tests/run_qmap_apron_vulkan.py || status=1
           exit "$status"
       - name: Preserve smoke results
         if: always() && needs.validation-scope.outputs.full == 'false'
