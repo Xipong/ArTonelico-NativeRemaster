@@ -51,10 +51,6 @@ inline std::shared_ptr<const void> restore_surface(std::uint64_t color,std::shar
 }
 inline void state(ps2::state::Stream &s) {
     if(s.loading())parked.clear();
-    if(s.format_version<ps2::state::projected_strip_version) {
-        if(s.saving() && !parked.empty())throw std::runtime_error("State format predates suspended STQ strips");
-        return;
-    }
     s.tag("stq-loop");
     auto encode=[&](unsigned &id,Progress &p) {
         s.pod(id);s.pod(p.stack);s.pod(p.record);s.pod(p.count);s.pod(p.texture);

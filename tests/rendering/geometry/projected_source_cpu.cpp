@@ -310,10 +310,10 @@ void stq_continuation() {
               draws.front().surface_lease==old_lease.lock(),"rebinding redirected the partial strip");
         draws.clear();check(old_lease.expired(),"completed strip retained the old bank");
     }
-    state::Writer old;old.format_version=state::image_receipt_version;projected_strip::state(old);
-    check(old.out.empty(),"legacy strip checkpoint offset changed");
-    state::Reader legacy(old.out.data(),old.out.size());legacy.format_version=old.format_version;
-    projected_strip::state(legacy);legacy.require_end();
+    state::Writer empty;projected_strip::state(empty);
+    state::Reader roundtrip(empty.out.data(),empty.out.size());
+    projected_strip::state(roundtrip);roundtrip.require_end();
+    check(projected_strip::parked.empty(),"empty checkpoint restored a strip");
 }
 template<class F> void rejects(F action) {bool failed{};try{action();}catch(const std::runtime_error&){failed=true;}check(failed,"unowned projected work accepted");}
 void guards() {

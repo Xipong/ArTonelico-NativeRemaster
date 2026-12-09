@@ -90,8 +90,7 @@ void publish_surface(const ::at1::surface_resources::Turn &);
 void restore_display(const ::at1::display_resources::Turn *);
 ::at1::display_resources::CapturedTiles capture_span(const ::at1::display_resources::CaptureSpan &);
 bool select_palette(const scene_source::PaletteSource &);
-void image_state(ps2::state::Stream &,at1_tim2_transfer::Publications *receipts=nullptr,
-                 bool (*legacy)(const at1_tim2_transfer::Upload &)=nullptr);
+void image_state(ps2::state::Stream &,at1_tim2_transfer::Publications *receipts=nullptr);
 void surface_state(ps2::state::Stream &);
 enum class SourceProgress { complete, more, waiting_worker, waiting_gpu };
 // The FIFO head retains its selected source across visual deadlines and credit waits.

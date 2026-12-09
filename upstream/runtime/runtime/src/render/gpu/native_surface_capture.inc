@@ -220,26 +220,10 @@ void surface_state(ps2::state::Stream &state) {
             const auto &plane=planes[source.plane_indices[slot]];
             source.data.planes[slot]={plane.staging,plane.pixels};
         }
-        // Earlier formats require a complete raw array even when it can be
-        // recovered from D32. Derive it once for all references to this Z.
-        std::map<const std::uint32_t *,hw::SceneCheckpointPlane> derived;
         for(auto &source:sources) {
             const auto floating=source.data.planes[2].pixels;
-            if(state.format_version>=ps2::state::raster_surface_depth_version) {
-                // A legacy checkpoint or an unproved live pair may still have
-                // numerically identical raw words. Canonicalize either input.
-                source.omit_raw=source.data.raster_depth ||
-                    std::ranges::equal(source.data.planes[1].pixels,floating,{},std::identity{},checkpoint_raw_depth);
-                continue;
-            }
-            if(!source.data.raster_depth || source.data.planes[1])continue;
-            auto &raw=derived[floating.data()];
-            if(!raw) {
-                auto words=std::make_shared<std::vector<std::uint32_t>>(floating.size());
-                std::ranges::transform(floating,words->begin(),checkpoint_raw_depth);
-                raw={words,*words};
-            }
-            source.data.planes[1]=raw;
+            source.omit_raw=source.data.raster_depth ||
+                std::ranges::equal(source.data.planes[1].pixels,floating,{},std::identity{},checkpoint_raw_depth);
         }
     }
     state.tag("surfaces");
@@ -271,10 +255,9 @@ void surface_state(ps2::state::Stream &state) {
             throw std::runtime_error("native surface state has a different source owner");
         if(!color_owners.insert(binding.color).second)throw std::runtime_error("duplicate native color state");
         const auto [owner,first]=depth_owners.try_emplace(binding.depth,index);
-        const bool stores_depth=first || state.format_version<ps2::state::shared_surface_depth_version;
         const auto pixels=std::size_t(value.width)*value.height;
         if(state.saving()) {
-            for(unsigned slot=0;slot<(stores_depth ? 3u : 1u);++slot) {
+            for(unsigned slot=0;slot<(first ? 3u : 1u);++slot) {
                 if(slot==1 && sources[index].omit_raw) {
                     state.count(0);
                     continue;
@@ -298,10 +281,9 @@ void surface_state(ps2::state::Stream &state) {
                 if(plane.size()!=pixels)throw std::runtime_error("incomplete checkpoint plane");
             };
             read(value.color);
-            if(stores_depth) {
-                const bool optional_raw=state.format_version>=ps2::state::raster_surface_depth_version;
+            if(first) {
                 state.bounded_vec(value.integer,static_cast<std::uint32_t>(pixels));
-                if(value.integer.size()!=pixels && !(optional_raw && value.integer.empty()))
+                if(value.integer.size()!=pixels && !value.integer.empty())
                     throw std::runtime_error("incomplete checkpoint raw depth");
                 read(value.depth);
             }
@@ -312,9 +294,7 @@ void surface_state(ps2::state::Stream &state) {
     for(const auto &value:values) {
         const auto &owner=values[depth_owners.at(value.depth_resource)];
         if(&owner==&value)continue;
-        if(owner.width!=value.width || owner.height!=value.height ||
-           (state.format_version>=ps2::state::shared_surface_depth_version && owner.exact_float!=value.exact_float) ||
-           (state.loading() && !value.integer.empty() && (value.integer!=owner.integer || value.depth!=owner.depth)))
+        if(owner.width!=value.width || owner.height!=value.height || owner.exact_float!=value.exact_float)
             throw std::runtime_error("native surface state has inconsistent shared depth");
     }
     if(state.saving()) {
@@ -331,18 +311,16 @@ void surface_state(ps2::state::Stream &state) {
     };
     // A selected texture can name a source allocation which had no GPU
     // backing yet. Distinguish that case from a missing stored color plane.
-    if(state.format_version>=ps2::state::projected_strip_version) {
-        for(auto &[thread,strip]:projected_strip::parked)if(const auto color=strip.texture.surface) {
-            const auto bank=std::ranges::find(bindings,color,&hw::SceneSurfaceBinding::color);
-            const auto depth=bank==bindings.end() ? 0 : bank->depth;
-            auto saved_depth=depth;
-            state.pod(saved_depth);
-            if(saved_depth!=depth)throw std::runtime_error("Saved projected strip lost its surface binding");
-            if(state.loading()) {
-                auto &next=::at1::display_resources::detail::next_surface;
-                ::at1::display_resources::detail::reserve(next,std::max(color,depth));
-                if(!depth)projected_strip::restore_surface(color,restored_owner(color));
-            }
+    for(auto &[thread,strip]:projected_strip::parked)if(const auto color=strip.texture.surface) {
+        const auto bank=std::ranges::find(bindings,color,&hw::SceneSurfaceBinding::color);
+        const auto depth=bank==bindings.end() ? 0 : bank->depth;
+        auto saved_depth=depth;
+        state.pod(saved_depth);
+        if(saved_depth!=depth)throw std::runtime_error("Saved projected strip lost its surface binding");
+        if(state.loading()) {
+            auto &next=::at1::display_resources::detail::next_surface;
+            ::at1::display_resources::detail::reserve(next,std::max(color,depth));
+            if(!depth)projected_strip::restore_surface(color,restored_owner(color));
         }
     }
     if(state.loading()) {

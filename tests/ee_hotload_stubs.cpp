@@ -82,7 +82,7 @@ namespace ps2::vif {void state(ps2::state::Stream&) {}}
 namespace ps2::vu {void state(ps2::state::Stream&) {}}
 namespace ps2::ipu {void state(ps2::state::Stream&) {}}
 namespace ps2::renderer {
-void state(ps2::state::Stream &, at1_tim2_transfer::Publications *, bool (*)(const at1_tim2_transfer::Upload &)) {}
+void state(ps2::state::Stream &, at1_tim2_transfer::Publications *) {}
 }
 namespace ps2::iop {
 #ifndef AT1_STATE_FIXTURE_WITH_SPU2

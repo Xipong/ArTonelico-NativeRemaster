@@ -53,8 +53,7 @@ extern std::uint32_t g_setup_generation;
 
 void init();
 // Render-owner admission for ordered, GIF-free field side metadata.
-void state(ps2::state::Stream &s,at1_tim2_transfer::Publications *receipts=nullptr,
-           bool (*legacy)(const at1_tim2_transfer::Upload &)=nullptr);
+void state(ps2::state::Stream &s,at1_tim2_transfer::Publications *receipts=nullptr);
 void reset();
 at1::hud_source::TextureSource source_texture(unsigned context);
 std::array<scene_source::ImageSource,6> source_texture_mips(unsigned context);

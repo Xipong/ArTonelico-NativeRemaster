@@ -1232,9 +1232,8 @@ void retire_source_images(Cpu &,std::uint64_t object) {
     }
 }
 
-// Deferred captures are complete *in FIFO order*, not necessarily on the
-// GPU. The common single-raster path only binds that immutable image. The
-// mixed-version fallback reads and decodes the guest bytes on this owner.
+// Deferred captures are complete in FIFO order, not necessarily on the GPU.
+// Bind the immutable raster owned by the completed request.
 ::at1::display_resources::RasterBand resolve_backdrop_band(::at1::display_resources::RasterBand band) {
     if(!band.pending)return band;
     const auto pending=std::exchange(band.pending,{});
@@ -3122,7 +3121,6 @@ struct CheckpointRequest {
     ps2::state::Stream &stream;
     std::uint64_t source_frame,world_epoch;
     at1_tim2_transfer::Publications *receipts;
-    bool (*legacy)(const at1_tim2_transfer::Upload &);
 };
 void render_state(const CheckpointRequest &request) {
     auto &s=request.stream;
@@ -3144,7 +3142,7 @@ void render_state(const CheckpointRequest &request) {
     native_surface_state(s,request.world_epoch);
     ++g_setup_generation;
     s.pod(g_primitives);
-    gpu::image_state(s,request.receipts,request.legacy);
+    gpu::image_state(s,request.receipts);
     if(s.loading() && gpu_on()) {
         gpu::restore_display(g_native_display_control ? &*g_native_display_control : nullptr);
     }
@@ -3165,10 +3163,9 @@ void serve_state(const void *payload) {
     queue::notify(g_state_done);
 }
 
-void state(ps2::state::Stream &s,at1_tim2_transfer::Publications *receipts,
-           bool (*legacy)(const at1_tim2_transfer::Upload &)) {
+void state(ps2::state::Stream &s,at1_tim2_transfer::Publications *receipts) {
     s.tag("native-scene");
-    const CheckpointRequest request{s,frame_count(),scene_source::world_epoch.load(std::memory_order_acquire),receipts,legacy};
+    const CheckpointRequest request{s,frame_count(),scene_source::world_epoch.load(std::memory_order_acquire),receipts};
     if (!queue::active()) {
         render_state(request);
         return;

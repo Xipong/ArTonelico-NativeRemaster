@@ -125,11 +125,6 @@ inline void finish(std::uint32_t token) {
 
 inline void state(ps2::state::Stream &s) {
     if(s.loading())reset();
-    if(s.format_version<ps2::state::movie_source_request_version) {
-        if(s.loading() && !iop::kernel::scheduled_movie_reads().empty())
-            throw std::runtime_error("legacy checkpoint contains a named movie command");
-        return;
-    }
     s.tag("sfd-jobs");
     s.pod(selected);
     s.pod(next_token);

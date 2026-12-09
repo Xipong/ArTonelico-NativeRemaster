@@ -224,9 +224,6 @@ void check_packet(std::uint32_t file, std::uint32_t offset, std::uint32_t sector
         clock_source::test_cycles += duration / 2;
         ps2::state::Writer checkpoint;
         movie::source_state(checkpoint);
-        ps2::state::Writer legacy;
-        legacy.format_version = ps2::state::projected_strip_version;
-        movie::source_state(legacy);
         call(movie::stop, file);
         assert(!movie::has_pending_reads() && call(movie::status, file) == 0);
         auto reject = [&](std::size_t from_end, const auto &value) {
@@ -243,12 +240,6 @@ void check_packet(std::uint32_t file, std::uint32_t offset, std::uint32_t sector
         reject(8, duration + 1);
         reject(12, std::uint32_t{0});
         reject(20, std::uint32_t{disc::kSector});
-        ps2::state::Reader old(legacy.out.data(), legacy.out.size());
-        old.format_version = legacy.format_version;
-        movie::source_state(old);
-        assert(call(movie::status, file) == 2);
-        call(movie::pump, 0); // legacy ranges had no saved clock
-        assert(call(movie::status, file) == 1 && call(movie::completed_bytes, file) == expected.size());
         ps2::fill_ram(dst, blank, expected.size());
         clock_source::test_cycles += 1000;
         ps2::state::Reader state(checkpoint.out.data(), checkpoint.out.size());
