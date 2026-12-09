@@ -2016,14 +2016,26 @@ static bool select_surface_programs();
 static At1VkPresentMode choose_surface_mode(std::span<const At1VkPresentMode>, int request, bool allow_auto);
 static bool window_scene_extents_fit(std::uint32_t width, std::uint32_t height, int percent);
 
-static bool surface_capabilities(At1VkDevice device, At1VkSurfaceCapabilities &caps) {
-    const auto status = at1VkSurfaceGetCapabilities(g_surface, device, &caps);
-    if (status == At1VkStatus_Success && caps.formatCount && caps.presentModeCount &&
-        (caps.usages & At1VkTextureUsage_ColorAttachment)) return true;
-    std::fprintf(stderr, "[gpu] surface incompatible: capabilities status=%d formats=%zu presentModes=%zu usages=%llu\n",
-                 int(status), caps.formatCount, caps.presentModeCount, static_cast<unsigned long long>(caps.usages));
-    return false;
-}
+class SurfaceCapabilities {
+    At1VkSurfaceCapabilities value_ = AT1_VK_SURFACE_CAPABILITIES_INIT;
+
+public:
+    SurfaceCapabilities() = default;
+    SurfaceCapabilities(const SurfaceCapabilities &)=delete;
+    ~SurfaceCapabilities() {at1VkSurfaceCapabilitiesFreeMembers(value_);}
+
+    bool query() {
+        const auto status=at1VkSurfaceGetCapabilities(g_surface,g_device,&value_);
+        if (status==At1VkStatus_Success && value_.formatCount && value_.presentModeCount &&
+            (value_.usages&At1VkTextureUsage_ColorAttachment)) return true;
+        std::fprintf(stderr,"[gpu] surface incompatible: capabilities status=%d formats=%zu presentModes=%zu usages=%llu\n",
+            int(status),value_.formatCount,value_.presentModeCount,static_cast<unsigned long long>(value_.usages));
+        return false;
+    }
+    std::span<const At1VkTextureFormat> formats() const {return {value_.formats,value_.formatCount};}
+    std::span<const At1VkPresentMode> modes() const {return {value_.presentModes,value_.presentModeCount};}
+    At1VkTextureUsage usages() const {return value_.usages;}
+};
 
 // Startup either creates the complete native Vulkan device or releases all
 // resources. Headless probes may explicitly request a CPU Vulkan adapter.
@@ -2077,12 +2089,7 @@ static bool open_vulkan(const WindowTarget *target = nullptr) {
     }
     std::fprintf(stderr, "[gpu] Vulkan: %.*s (%.*s)%s\n", int(info.device.length), info.device.data,
                  int(info.description.length), info.description.data, software ? " (software device)" : "");
-    if (g_surface) {
-        auto caps = AT1_VK_SURFACE_CAPABILITIES_INIT;
-        const bool compatible = surface_capabilities(g_device, caps);
-        at1VkSurfaceCapabilitiesFreeMembers(caps);
-        if (!compatible) return give_up();
-    }
+    if (g_surface && !SurfaceCapabilities{}.query()) return give_up();
     if (at1VkDeviceGetLimits(g_device, &g_video_limits) != At1VkStatus_Success) return give_up();
 #ifdef _WIN32
     g_save_vulkan_pipeline_cache = target && vulkan_pipeline_cache::enable(g_device);
@@ -3370,21 +3377,19 @@ static void collect_surface_replacement() {
         ::ps2::terminal_log::report("%s","[gpu] native Vulkan surface recreation failed\n");
         exit_failed_presentation();
     }
-    auto caps = AT1_VK_SURFACE_CAPABILITIES_INIT;
-    if (!surface_capabilities(g_device, caps)) {
-        at1VkSurfaceCapabilitiesFreeMembers(caps);
+    SurfaceCapabilities caps;
+    if (!caps.query()) {
         ::ps2::terminal_log::report("%s","[gpu] recreated surface is incompatible with the active Vulkan adapter\n");
         exit_failed_presentation();
     }
-    g_surface_modes.assign(caps.presentModes, caps.presentModes + caps.presentModeCount);
-    if (std::ranges::find(g_surface_modes, g_present_mode) == g_surface_modes.end())
-        g_present_mode = choose_surface_mode(g_surface_modes, 0, true);
-    const auto formats = std::span(caps.formats, caps.formatCount);
+    g_surface_modes.assign(caps.modes().begin(),caps.modes().end());
+    if (std::ranges::find(g_surface_modes,g_present_mode)==g_surface_modes.end())
+        g_present_mode=choose_surface_mode(g_surface_modes,0,true);
+    const auto formats=caps.formats();
     const auto previous_format = g_surface_format;
     if (std::ranges::find(formats, g_surface_format) == formats.end())
         g_surface_format = preferred_surface_format(formats);
-    g_present_capture.configure(caps.usages, g_surface_format);
-    at1VkSurfaceCapabilitiesFreeMembers(caps);
+    g_present_capture.configure(caps.usages(),g_surface_format);
     if (g_present_mode == At1VkPresentMode_Undefined || g_surface_format == At1VkTextureFormat_Undefined ||
         (previous_format != g_surface_format && !select_surface_programs())) {
         ::ps2::terminal_log::report("%s","[gpu] recreated surface has no usable presentation program or mode\n");
@@ -3515,16 +3520,18 @@ bool attach_surface(const WindowTarget &target) {
     }
     post::drain();
     if (!prepare_surface(target)) return false;
-    At1VkSurfaceCapabilities caps = AT1_VK_SURFACE_CAPABILITIES_INIT;
-    if (!surface_capabilities(g_device, caps)) {
-        at1VkSurfaceCapabilitiesFreeMembers(caps);
-        at1VkSurfaceRelease(g_surface);
-        g_surface = nullptr;
+    if (!target.width || !target.height || target.width>g_video_limits.maxTextureDimension2D ||
+        target.height>g_video_limits.maxTextureDimension2D ||
+        !window_scene_extents_fit(target.width,target.height,g_render_percent)) {
+        std::fprintf(stderr,"[gpu] surface attach refused: drawable %ux%u exceeds native scene limits\n",
+            target.width,target.height);
         return false;
     }
-    g_surface_modes.assign(caps.presentModes, caps.presentModes + caps.presentModeCount);
-    g_surface_format=preferred_surface_format({caps.formats,caps.formatCount});
-    g_present_capture.configure(caps.usages, g_surface_format);
+    SurfaceCapabilities caps;
+    if (!caps.query()) return false;
+    g_surface_modes.assign(caps.modes().begin(),caps.modes().end());
+    g_surface_format=preferred_surface_format(caps.formats());
+    g_present_capture.configure(caps.usages(),g_surface_format);
     g_boot_present_request = 0;
     if (std::string want = os::env("PS2_PRESENT_MODE"); !want.empty()) {
         for (char &c : want) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
@@ -3537,9 +3544,6 @@ bool attach_surface(const WindowTarget &target) {
     g_present_mode = choose_surface_mode(g_surface_modes,g_boot_present_request,true);
     if (g_present_mode == At1VkPresentMode_Undefined) {
         std::fprintf(stderr, "[gpu] surface attach refused: no supported presentation mode for the request\n");
-        at1VkSurfaceCapabilitiesFreeMembers(caps);
-        at1VkSurfaceRelease(g_surface);
-        g_surface = nullptr;
         return false;
     }
     const auto latency_request = os::env("PS2_FRAME_LATENCY");
@@ -3547,11 +3551,13 @@ bool attach_surface(const WindowTarget &target) {
                       ? static_cast<std::uint32_t>(latency_request[0] - '0') : 0;
     {
         std::string offers;
-        for (std::size_t i = 0; i < caps.presentModeCount; ++i) offers += std::string(i ? ", " : "") + present_mode_name(caps.presentModes[i]);
+        for (const auto mode:caps.modes()) {
+            if (!offers.empty()) offers+=", ";
+            offers+=present_mode_name(mode);
+        }
         std::fprintf(stderr, "[gpu] presenting with %s (the surface offers %s), frame latency %s\n", present_mode_name(g_present_mode), offers.c_str(),
                      g_frame_latency ? std::to_string(g_frame_latency).c_str() : "default");
     }
-    at1VkSurfaceCapabilitiesFreeMembers(caps);
     if(!select_surface_programs())return false;
     if(!prepare_overlay_resources(1u<<20))return false;
     g_surface_width = target.width;
