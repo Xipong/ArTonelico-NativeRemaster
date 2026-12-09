@@ -31,7 +31,7 @@ def build(root, sdk, work, cxx):
         "scene_renderer", "hse_geometry"))
     flags = ["-std=c++20", "-O1", "-g0", "-ffp-contract=off", "-ffunction-sections",
              "-fdata-sections", "-pthread", "-UNDEBUG"]
-    if "g++" in Path(cxx).name:
+    if "g++" in Path(cxx).stem.split("-"):
         flags.extend(["--param=ggc-min-expand=10", "--param=ggc-min-heapsize=32768"])
     includes = [work, G, R / "src", R / "include", root / "native", root / "tests",
                 engine / "include", sdk / "include"]
