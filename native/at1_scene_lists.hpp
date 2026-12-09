@@ -72,9 +72,6 @@ inline void model_camera_args(Cpu &c) {
     c.f[14]=ld32(0xa7ec08);
     c.f[15]=ld32(0xa77af0);
 }
-inline void transform_preloaded(Cpu &c) {
-    field_camera::project_column<16,5,true>(c.vu0,c.vu0.vf[4]);
-}
 inline std::shared_ptr<const scene_source::WorldGeometry> floor_geometry(unsigned record) {
     if(!field_camera::span(record,352))return {};
     return at1_geometry::world_resources.get(record+16,321,

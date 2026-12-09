@@ -91,9 +91,6 @@ struct HudBoard {
     constexpr RectD project(RectD r) const noexcept {
         return {x(r.left),y(r.top),x(r.right),y(r.bottom)};
     }
-    constexpr RectD visible_source() const noexcept {
-        return {-left()/scale_x,0,width,height};
-    }
 };
 struct Rect { // half-open logical pixels
     int left{}, top{}, right{}, bottom{};

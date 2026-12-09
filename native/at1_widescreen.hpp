@@ -174,9 +174,7 @@ public:
     void submit_screen(Cpu &,screen_source::Draw &);
     // Native layout for one prepared type-0 record; original call stays put.
     bool prepare_encounter_tint(Cpu &) noexcept;
-    std::uint64_t native_encounter_tints() const noexcept {return native_encounter_tints_;}
     bool prepare_encounter_type0(Cpu &) noexcept;
-    std::uint64_t native_encounter_type0_layouts() const noexcept {return native_encounter_type0_layouts_;}
     using TitleRows = std::array<::at1::ui_coordinates::RectD,4>;
     void begin_title_rows(std::uint32_t object,bool press_start=false) noexcept;
     TitleRows finish_title_rows(std::uint32_t object) noexcept;
@@ -250,8 +248,7 @@ private:
     EncounterWindow encounter_window_{};
     bool encounter_native_bound_{};
     bool encounter_movie() const noexcept { return enabled_ ? frame_movies_ != 0 : movie_observed_; }
-    std::uint64_t native_encounter_draws_{}, native_encounter_type0_layouts_{};
-    std::uint64_t native_encounter_tints_{};
+    std::uint64_t native_encounter_draws_{};
     const at1_encounter_gauge::PreparedSprite *encounter_type0_source(const Cpu &) const noexcept;
     bool prepared_encounter_pair(std::uint32_t stack,std::uint32_t sprite,
                                  std::uint64_t first,std::uint64_t second) const noexcept;

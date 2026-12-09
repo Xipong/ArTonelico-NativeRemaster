@@ -1289,7 +1289,6 @@ bool Patch::prepare_encounter_tint(Cpu &c) noexcept {
     }
     c.r[14].d[0]=0; // Ordinal-zero AT_ENCOUNT list admits descriptor kind 0 only.
     c.budget-=2;
-    ++native_encounter_tints_;
     return true;
 }
 
@@ -1316,7 +1315,6 @@ bool Patch::prepare_encounter_type0(Cpu &c) noexcept {
     // The retained 5-instruction budget group charges the final 3 layout
     // instructions and 2 for the original call/delay slot in either path.
     c.budget-=9;
-    ++native_encounter_type0_layouts_;
     return true;
 }
 

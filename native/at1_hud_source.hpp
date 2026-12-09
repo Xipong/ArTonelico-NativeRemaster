@@ -21,7 +21,6 @@ constexpr bool scene_party(Family f) {
 }
 constexpr bool scene_party_card(Family f) {return f==Family::party_card || f==Family::party_bar;}
 constexpr bool scene_dialogue_tip(Family f) {return f==Family::dialogue_actor_tip;}
-constexpr bool exact_scene_sprite(Family f) {return scene_party(f) || scene_dialogue_tip(f);}
 inline constexpr unsigned party_capacity=160;
 constexpr bool portrait_family(Family f) noexcept {
     return f==Family::portrait_left || f==Family::portrait_right;
