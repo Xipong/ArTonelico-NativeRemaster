@@ -6,6 +6,7 @@ Uncalled generic SDK authors are removed after the complete ELF caller census.
 """
 from __future__ import annotations
 
+from aot_stage import source_block as block
 import hashlib
 import re
 import struct
@@ -38,13 +39,6 @@ DATA = ((0x94b1e0, 0x94b2e0),)
 # source backdrop stage removes the last three. No callable no-op survives.
 RETIRED_BARRIER_CALLERS = (0x10cd30, 0x10cea8, 0x1319a8, 0x131a30,
                            0x1346f4, 0x134754, 0x134854, 0x14d51c)
-
-
-def block(text, first, last):
-    start, end = f'L_{first:08X}:\n', f'L_{last:08X}:\n'
-    if text.count(start) != 1 or text.count(end) != 1 or text.index(start) >= text.index(end):
-        raise ValueError('native screen material source boundaries changed')
-    return text[text.index(start):text.index(end)]
 
 
 def validate_elf(elf):

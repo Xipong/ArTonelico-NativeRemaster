@@ -6,6 +6,7 @@ is involved. The unused older projector is retired with a full ELF census.
 """
 from __future__ import annotations
 
+from aot_stage import source_block as block
 import hashlib
 import re
 import struct
@@ -36,13 +37,6 @@ DATA_INTEGERS={
     (0x6c1aac,0x137511),(0x6d3524,0x13716f),(0x6df464,0x137100),
     (0x6e0718,0x136bff),
 }
-
-
-def block(text,first,last):
-    begin,end=f'L_{first:08X}:\n',f'L_{last:08X}:\n'
-    if text.count(begin)!=1 or text.count(end)!=1 or text.index(begin)>=text.index(end):
-        raise ValueError('geometry record source boundaries changed')
-    return text[text.index(begin):text.index(end)]
 
 
 def validate_elf(elf):

@@ -6,6 +6,7 @@ video-memory allocation, address or SDK envelope in a source descriptor.
 """
 from __future__ import annotations
 
+from aot_stage import source_block as block
 import hashlib
 import re
 import struct
@@ -29,13 +30,6 @@ SPANS = {
 # glyph migrations. There is no independent renderer entry behind TEXFLUSH.
 FLUSH_CALLERS = (0x109bd0, 0x109e4c, 0x10a1e8, 0x10a610, 0x10a6d8,
                  0x10a778, 0x1317a8, 0x13194c)
-
-
-def block(text, first, last):
-    begin, end = f'L_{first:08X}:\n', f'L_{last:08X}:\n'
-    if text.count(begin) != 1 or text.count(end) != 1 or text.index(begin) >= text.index(end):
-        raise ValueError('native texture construction boundaries changed')
-    return text[text.index(begin):text.index(end)]
 
 
 def validate_elf(elf):

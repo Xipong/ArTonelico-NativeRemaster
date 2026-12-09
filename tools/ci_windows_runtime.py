@@ -221,17 +221,10 @@ def compile_and_package(src, work, out, elf, head, sdk, workspace, jobs, timings
     shutil.copy2(build/'ps2run.exe',out/'ArTonelico.exe');shutil.copy2(sdl/'bin/SDL2.dll',out/'SDL2.dll')
     for name in ['libc++.dll','libunwind.dll','libwinpthread-1.dll']:
         if (cc.parent/name).is_file():shutil.copy2(cc.parent/name,out/name)
-    from package_port import (CAPTION_RASTERIZER_HEADER, CAPTION_RASTERIZER_NOTICE,
-                              SYSTEM_DLLS, caption_rasterizer_notice, pe_imports)
-    pe_closure={}
-    available={p.name.lower() for p in out.iterdir()}
-    for binary in out.iterdir():
-        if binary.suffix.lower() not in {'.exe','.dll'}:continue
-        imports=pe_imports(binary);pe_closure[binary.name]=imports
-        for deps in imports.values():
-            for dep in deps:
-                if dep.lower() not in available and dep.lower().removesuffix('.dll') not in SYSTEM_DLLS and not dep.lower().startswith(('api-ms-win-','ext-ms-win-')):
-                    raise ValueError('unbundled PE dependency: '+binary.name+' -> '+dep)
+    from package_port import CAPTION_RASTERIZER_HEADER, CAPTION_RASTERIZER_NOTICE, caption_rasterizer_notice
+    from windows_toolchain import dependency_records
+    images = {p.name: p for p in out.iterdir() if p.suffix.lower() in {'.exe', '.dll'}}
+    pe_closure = {name: imports for name, imports, _ in dependency_records(images)}
     # Exercise the actual embedded player entrypoint without opening the game.
     help_result=run(out/'ArTonelico.exe','--help',capture_output=True,text=True)
     for flag in ['--game-data','--render-percent']:

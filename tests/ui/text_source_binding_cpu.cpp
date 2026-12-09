@@ -1,5 +1,5 @@
-// Exercise the production cold-start path with a synthetic ELF identity.
-#include "fixture_text_overlay.cpp"
+// Exercise the production cold-start path with the bundled retail ELF and controlled EVD reads.
+#include "at1_text_overlay.cpp"
 #include <iostream>
 #include <cstdlib>
 

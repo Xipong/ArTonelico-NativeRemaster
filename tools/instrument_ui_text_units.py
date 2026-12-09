@@ -6,17 +6,18 @@ already instrumented shared 1321D4/132CD8 metric labels. Do not double-inject th
 Input is read-only; output must be a fresh, disjoint, owned directory.
 """
 from __future__ import annotations
-import argparse
 import hashlib
 import json
 from pathlib import Path
 import re
 import struct
-from compile_native_text_overlay import BINDING, load_json, exact_keys
+from compile_native_text_overlay import BINDING, exact_keys
 from instrument_text_units import inventory
 from game_source_bindings import UI_PROFILE_PATH, inspect_system_menu, load_profile
 from native_sources import UI_INSTRUMENTATION_SOURCES
-from aot_stage import publish
+from aot_stage import bound_stage_cli, publish, load_sibling
+
+input_identity = load_sibling(__file__, 'instrument_input_identity')
 
 PROFILE = load_profile()
 if PROFILE.elf_sha256 != BINDING['elf_sha256'] or PROFILE.serial != BINDING['serial']:
@@ -1206,15 +1207,6 @@ def instrument_native_list(source, *, help_layout=True):
 
 
 
-def input_source_identity():
-    # Preserve explicit spec imports: load only the exact adjacent helper.
-    import importlib.util
-    spec = importlib.util.spec_from_file_location(
-        '_at1_instrument_input_identity', Path(__file__).with_name('instrument_input_identity.py'))
-    helper = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(helper)
-    return helper
-
 def snapshot(folder, elf, *, profile=None):
     profile = active_profile(profile)
     data = Path(elf).read_bytes()
@@ -1225,7 +1217,7 @@ def snapshot(folder, elf, *, profile=None):
     return {'format': 'at1-ui-unit-input-v2', 'elf_sha256': sha(data),
             'profile_id': profile.name, 'profile_sha256': profile.profile_sha256,
             'files': inventory(folder),
-            'source_identity': input_source_identity().capture(Path(__file__).resolve().parents[1], 'ui_text')}
+            'source_identity': input_identity.capture(Path(__file__).resolve().parents[1], 'ui_text')}
 
 
 def instrument(folder, output, elf, binding, *, profile=None):
@@ -1238,7 +1230,7 @@ def instrument(folder, output, elf, binding, *, profile=None):
         raise ValueError('refusing existing UI output')
     if output.resolve().is_relative_to(folder.resolve()) or folder.resolve().is_relative_to(output.resolve()):
         raise ValueError('UI input/output overlap')
-    input_source_identity().require_current(binding)
+    input_identity.require_current(binding)
     exact_keys(binding, ('format', 'elf_sha256', 'profile_id', 'profile_sha256', 'files', 'source_identity'),
                'UI generated input binding (regenerate pre-profile snapshots)')
     if binding != snapshot(folder, elf, profile=profile):
@@ -1412,27 +1404,10 @@ def instrument(folder, output, elf, binding, *, profile=None):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('operation', choices=('snapshot', 'apply'))
-    parser.add_argument('--input', type=Path, required=True)
-    parser.add_argument('--elf', type=Path, required=True)
-    parser.add_argument('--binding', type=Path, required=True)
-    parser.add_argument('--output', type=Path)
-    args = parser.parse_args()
-    if args.operation == 'snapshot':
-        if args.binding.exists():
-            parser.error('refusing existing UI input snapshot')
-        with args.binding.open('x') as f:
-            json.dump(snapshot(args.input, args.elf), f, indent=2)
-        print('UI input snapshot created')
-    else:
-        if args.output is None:
-            parser.error('apply requires output')
-        receipt = instrument(args.input, args.output, args.elf, load_json(args.binding, 4 << 20))
-        print(json.dumps({'hooks': receipt['hooks'], 'delegated_metrics': receipt['delegated_metrics']}))
+    result = bound_stage_cli(__doc__, snapshot, instrument)
+    if result is not None:
+        print(json.dumps({'hooks': result['hooks'], 'delegated_metrics': result['delegated_metrics']}))
 
 
 if __name__ == '__main__':
     main()
-
-

@@ -3,13 +3,12 @@
 #include "elf.hpp"
 #include <cstdio>
 #include <cstring>
-#include <fstream>
 #include <stdexcept>
 int failed = 0;
 void check(bool ok, const char* why) { if (!ok) { ++failed; std::printf("FAIL %s\n", why); } }
 template<class T> void put(std::vector<std::uint8_t>& b, std::size_t at, T value) { std::memcpy(b.data()+at, &value, sizeof value); }
-int main(int argc, char** argv) {
-    // The static translator and code-window scanner apply the same bounds: ignore empty or out-of-RAM segments
+int main() {
+    // The static translator must ignore empty or out-of-RAM segments
     // (Champions of Norrath's 0-byte entry at 0, PES 6's 0x03000000, Onimusha's 0x03800000, WRC 3's 0x70000000) and
     // bound 16 KiB window stepping by each overlay slot's extent (Yu-Gi-Oh! Duelists of the Roses's 833 overlay headers
     // sharing a 32 KiB slot at 0x01E00000).
@@ -31,7 +30,6 @@ int main(int argc, char** argv) {
         for (std::size_t i = 0; i < 50; ++i)
             add_ph(6 + i, 0, 0x01E00000u, 0u, 0x8000u, 7u);       // 50 overlay headers sharing one 32 KiB slot (2 x 16 KiB units)
 
-        if (argc == 2) { std::ofstream f(argv[1], std::ios::binary); f.write(reinterpret_cast<const char*>(elf.data()), elf.size()); }
         const auto img = recomp::Image::load(elf);
         check(img.segments().size() == 2 && img.segments()[0].address == 0x00100000u &&
               img.segments()[1].address == 0x00200000u && img.segments()[1].bytes.size() == 0x3000u,

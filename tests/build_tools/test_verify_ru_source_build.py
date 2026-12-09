@@ -226,12 +226,12 @@ def test_real_source_runner_production_chain(tmp_path):
         assert bool(hooks.get('binding')) == (mode not in build.NATIVE_API_TRANSFORMS)
         assert (out / filename).read_bytes() == (final / filename).read_bytes()
     assert build.validate_ui_profile_receipt(final, native, project)
-    assert build.validate_texture_label_receipt(final, runtime, native, project)
-    assert build.validate_slice_receipts(final, runtime, native, project)['authored_effect']
+    slices, labels = build.validate_pipeline_receipts(final, runtime, native, project)
+    assert labels and slices['authored_effect']
     binding = Path(native['authored_effect_hooks']['binding']['path'])
     binding.write_bytes(binding.read_bytes() + b' ')
     with pytest.raises(ValueError, match='input binding drift'):
-        build.validate_slice_receipts(final, runtime, native, project)
+        build.validate_pipeline_receipts(final, runtime, native, project)
 
 
 if __name__ == '__main__':

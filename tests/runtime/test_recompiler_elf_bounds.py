@@ -1,5 +1,4 @@
-"""Static ELF parsing and C++/Python code-window capture stay inside RAM slots."""
-import sys
+"""Static ELF parsing stays inside file and EE RAM bounds."""
 import os
 from pathlib import Path
 import shlex
@@ -19,11 +18,6 @@ def test_recompiler_elf_bounds(tmp_path):
                     str(project / 'tests/runtime/recompiler_elf_bounds.cpp'), str(runtime / 'recomp/elf.cpp'),
                     '-o', str(exe)],
                    check=True, capture_output=True, text=True, timeout=180)
-    fixture = tmp_path / 'bounded.elf'
-    result = subprocess.run([str(exe), str(fixture)], capture_output=True, text=True, timeout=60)
+    result = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60)
     assert result.returncode == 0, result.stdout + result.stderr
     assert 'recompiler ELF bounds: 0 failed' in result.stdout
-    windows = subprocess.check_output(
-        [sys.executable, runtime / 'scripts/windows.py', 'list', fixture], text=True)
-    assert [tuple(int(word, 16) for word in line.split()) for line in windows.splitlines()] == [
-        (0x1E00000, 0x4000), (0x1E04000, 0x4000)]

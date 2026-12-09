@@ -6,6 +6,7 @@ policy for Micro records. Generic SDK DMA used by file-I/O Scratchpad
 save/restore (channels 8/9) remains CPU functionality.
 """
 from __future__ import annotations
+from aot_stage import replace_once as exact
 from functools import lru_cache
 
 from collections import deque
@@ -55,7 +56,7 @@ SPANS = {
 }
 
 # Entry census includes the original callers that have been migrated by
-# earlier stages; validate_final rejects any surviving generated call.
+# earlier stages; the final screen stage rejects any surviving generated call.
 CALLERS = {
     0x10694c: (
         0x10cd14,0x10ce8c,0x10de84,0x10df10,0x10dfb0,0x10e080,0x10e134,0x10e1d8,
@@ -126,11 +127,6 @@ def block(text, first, last):
     end=f'L_{last:08X}:\n' if last is not None else '\n}'
     b=text.index(end,a+len(marker))
     return text[a:b]
-
-
-def exact(text, old, new):
-    if text.count(old)!=1:raise ValueError('SDK source seam changed: '+old[:100])
-    return text.replace(old,new,1)
 
 
 def validate_elf(elf):
@@ -225,31 +221,6 @@ def instrument_unit(name, text, elf):
     return header+text
 
 
-def validate_final(files):
-    """Prove no compiled source author can enter the removed SDK component.
-
-    Parse generated dispatch slots as well as ordinary calls: SDK sibling
-    calls and tail calls need not carry an explicit target PC on their line.
-    This runs after all source modules, so a newly retained caller fails the
-    complete stage instead of reaching a successful compatibility shim.
-    """
-    units={name:value.decode('ascii') if isinstance(value,bytes) else value
-           for name,value in files.items() if re.fullmatch(r'unit_[0-9A-F]{4}\.cpp',name)}
-    slots={}
-    retired=set()
-    for name,text in units.items():
-        slots[name[:-4]]={int(slot):int(pc,16) for slot,pc in
-                         re.findall(r'case (\d+)u: goto L_([0-9A-F]{8});',text)}
-        for first,last,kind,_ in SPANS.get(name,()):
-            if kind=='retired':retired.update(int(pc,16) for pc in
-                re.findall(r'^L_([0-9A-F]{8}):$',block(text,first,last),re.M))
-    surviving=[]
-    for name,text in units.items():
-        source=re.sub(r'^// AT1_SOURCE[^\n]*\n','',text,flags=re.M)
-        for target,entry in re.findall(r'\b(unit_[0-9A-F]{4})\(c,\s*(\d+)u',source):
-            pc=slots.get(target,{}).get(int(entry))
-            if pc in retired:surviving.append((name,pc))
-    if surviving:
-        detail=', '.join(f'{name}->{pc:#x}' for name,pc in sorted(set(surviving)))
-        raise ValueError('live source calls a retired SDK entry: '+detail)
-
+# A span without a final label runs to the end of its 16 KiB translation unit.
+RETIRED = tuple((first, last if last is not None else (first | 0x3fff) + 1)
+                for spans in SPANS.values() for first, last, kind, _ in spans if kind == 'retired')

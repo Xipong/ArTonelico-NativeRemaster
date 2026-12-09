@@ -145,7 +145,7 @@ class CIWorkspaceIntegration(unittest.TestCase):
                         mock.patch.object(ci,'run',side_effect=invoke), \
                         mock.patch.object(build_windows,'NATIVE_TRANSFORMS',()), \
                         mock.patch.object(build_windows,'bootstrap_entries',return_value={}), \
-                        mock.patch.object(package_port,'pe_imports',return_value={}), \
+                        mock.patch('windows_toolchain.pe_imports', return_value={}), \
                         mock.patch.dict('os.environ',{}):
                     results=[];players=[]
                     for number in range(3):

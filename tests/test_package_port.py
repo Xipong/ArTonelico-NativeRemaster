@@ -140,7 +140,7 @@ class ExportTests(unittest.TestCase):
         for name in ('.github/AGENTS.md', 'game-data/AGENTS.md'):
             put(self.project, name, (PROJECT / name).read_bytes())
         put(self.project, 'config/launcher-defaults.ini', '[launcher]\ntextures=\nlanguage=japanese\ntext_package=\nui_text_package=\nprofile=desktop-fhd\nuser_data=user-data\n')
-        for name in ['tools/package_port.py', 'tools/build_windows.py', 'tools/instrument_text_units.py',
+        for name in ['tools/package_port.py', 'tools/build_windows.py', 'tools/windows_toolchain.py', 'tools/instrument_text_units.py',
                      'native/port_launcher.cpp']:
             put(self.project, name, 'original owned source\n')
         catalog = json.loads((PROJECT / 'assets/fonts/profiles.json').read_bytes())

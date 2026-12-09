@@ -133,9 +133,8 @@ hw::SceneTexture frame(U phase, bool stream, std::uint64_t id) {
     hw::SceneDisplay display{};display.color_resource=101;display.width=gs_w;display.height=gs_h;display.source_frame=id;
     const auto picture = hw::scene_picture(display, true);
     if (picture.width != qhd_w || picture.height != qhd_h || picture.triangles < 96 || picture.sprites < 24)
-        std::fprintf(stderr, "native picture: %ux%u, triangles=%u sprites=%u (%s)\n", picture.width,
-                     picture.height, picture.triangles, picture.sprites,
-                     hw::scene_picture(display, true, true).reason);
+        std::fprintf(stderr, "native picture: %ux%u, triangles=%u sprites=%u\n",
+                     picture.width, picture.height, picture.triangles, picture.sprites);
     need(picture.width == qhd_w && picture.height == qhd_h && picture.triangles >= 96 && picture.sprites >= 24,
          "expected native QHD triangle/sprite attachment");
     hw::scene_position(static_cast<U>(g_commands.size()));

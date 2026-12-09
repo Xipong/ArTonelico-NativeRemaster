@@ -99,7 +99,7 @@ def edited_delivery(tmp_path_factory):
                 hook['binding'] = {'path': str(target), **port.binding(target)}
         receipt['generated'] = str(generated)
         receipt['ui_source_profile'] = build.validate_ui_profile_receipt(generated, receipt, case.project)
-        receipt['native_slices'] = build.validate_slice_receipts(generated, case.runtime, receipt, case.project)
+        receipt['native_slices'], _ = build.validate_pipeline_receipts(generated, case.runtime, receipt, case.project)
         case.rebind_runtime_receipt()
         yield case,work/'edited'
     finally:

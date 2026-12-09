@@ -5,6 +5,7 @@ This module does not build or publish a second player executable.
 from __future__ import annotations
 import hashlib
 import os
+import re
 import shutil
 from pathlib import Path
 import struct
@@ -68,49 +69,140 @@ def windows_env(out: Path) -> dict[str, str]:
     return env
 
 
+# Windows 10/11 components, not an arbitrary '*.dll' exemption. API sets are OS contracts.
+SYSTEM_DLLS = set(('advapi32 bcrypt bcryptprimitives combase comdlg32 d3d11 d3d12 d3dcompiler_47 dxgi gdi32 '
+                   'imm32 kernel32 msvcrt ntdll ole32 oleaut32 opengl32 rpcrt4 setupapi shell32 user32 userenv '
+                   'version winmm ws2_32').split())
+
+
+def pe_imports(path: Path, *, static_gui=False) -> dict:
+    """Strict PE32+ import and delay-import reader; does not load any executable."""
+    def image_imports(stream):
+        extent = os.fstat(stream.fileno()).st_size
+
+        def read(offset, size):
+            if offset + size > extent:
+                raise ValueError('PE range outside file')
+            stream.seek(offset)
+            data = stream.read(size)
+            if len(data) != size:
+                raise ValueError('short PE read')
+            return data
+
+        dos = read(0, 64)
+        if dos[:2] != b'MZ':
+            raise ValueError('not a PE image')
+        pe = struct.unpack_from('<I', dos, 0x3c)[0]
+        header = read(pe, 24)
+        if header[:4] != b'PE\0\0':
+            raise ValueError('invalid PE signature')
+        machine, count = struct.unpack_from('<HH', header, 4)
+        optsize = struct.unpack_from('<H', header, 20)[0]
+        if machine != 0x8664 or optsize < 240 or count > 96:
+            raise ValueError('expected x64 PE32+ image')
+        optional = read(pe + 24, optsize)
+        if struct.unpack_from('<H', optional)[0] != 0x20b:
+            raise ValueError('expected x64 PE32+ image')
+        if static_gui and struct.unpack_from('<H', optional, 68)[0] != 2:
+            raise ValueError('startup fixture must use the Windows GUI subsystem')
+        table = read(pe + 24 + optsize, 40 * count)
+        sections = []
+        for i in range(count):
+            _, rva, size, raw = struct.unpack_from('<4I', table, 40 * i + 8)
+            if raw + size > extent:
+                raise ValueError('PE section outside file')
+            sections.append((rva, size, raw))
+
+        def at(rva, size):
+            for start, length, raw in sections:
+                if start <= rva and rva + size <= start + length:
+                    return raw + rva - start
+            raise ValueError('unmapped PE RVA')
+
+        def name(rva):
+            start = at(rva, 1)
+            data = read(start, min(256, extent - start))
+            end = data.find(b'\0')
+            if end < 0:
+                raise ValueError('unterminated PE import name')
+            value = data[:end].decode('ascii').lower()
+            if not re.fullmatch(r'[a-z0-9_.+\-]+\.dll', value):
+                raise ValueError('invalid PE import name')
+            at(rva, end + 1)
+            return value
+
+        result = {}
+        for kind, index, width in [('imports', 1, 20), ('delay_imports', 13, 32)]:
+            rva, size = struct.unpack_from('<II', optional, 112 + 8 * index)
+            if static_gui and kind == 'imports' and not rva:
+                raise ValueError('startup fixture has no PE import directory')
+            if static_gui and kind == 'delay_imports' and (rva or size):
+                raise ValueError('startup fixture unexpectedly has delayed PE imports')
+            names = set()
+            if bool(rva) != bool(size):
+                raise ValueError('invalid PE directory')
+            if rva:
+                if size > 1 << 20:
+                    raise ValueError('oversized PE import directory')
+                directory = read(at(rva, size), size)
+                for offset in range(0, size - width + 1, width):
+                    fields = struct.unpack_from('<' + 'I' * (width // 4), directory, offset)
+                    if not any(fields):
+                        break
+                    if kind == 'delay_imports' and fields[0] != 1:
+                        raise ValueError('unsupported non-RVA delay imports')
+                    names.add(name(fields[3] if kind == 'imports' else fields[1]))
+                else:
+                    raise ValueError('unterminated PE import directory')
+            result[kind] = sorted(names)
+        return result
+
+    try:
+        with path.open('rb') as stream:
+            return image_imports(stream)
+    except (struct.error, UnicodeError, ValueError) as error:
+        raise ValueError('PE dependency inventory failed for ' + path.name + ': ' + str(error)) from error
+
+
 def pe_info(path: Path) -> dict:
-    """Bounded import inventory; verifies x64 GUI artifact without extra tooling."""
-    data = path.read_bytes()
-    pe = struct.unpack_from('<I', data, 0x3c)[0]
-    if data[pe:pe + 4] != b'PE\0\0':
-        raise ValueError('not a PE executable')
-    machine, count = struct.unpack_from('<HH', data, pe + 4)
-    optsize = struct.unpack_from('<H', data, pe + 20)[0]
-    opt = pe + 24
-    magic = struct.unpack_from('<H', data, opt)[0]
-    subsystem = struct.unpack_from('<H', data, opt + 68)[0]
-    if machine != 0x8664 or magic != 0x20b or subsystem != 2:
-        raise ValueError('test executable must be Windows x64 GUI PE32+')
-    sections = []
-    for i in range(count):
-        off = opt + optsize + i * 40
-        size, rva, rawsize, raw = struct.unpack_from('<4I', data, off + 8)
-        sections.append((rva, max(size, rawsize), raw))
-
-    def at(rva):
-        for start, size, raw in sections:
-            if start <= rva < start + size:
-                return raw + rva - start
-        raise ValueError('unmapped PE RVA')
-
-    imports = []
-    rva, length = struct.unpack_from('<II', data, opt + 112 + 8)
-    off = at(rva)
-    for i in range(min(length // 20, 1024)):
-        descriptor = struct.unpack_from('<5I', data, off + i * 20)
-        if not any(descriptor):
-            break
-        pos = at(descriptor[3])
-        imports.append(data[pos:data.index(0, pos)].decode('ascii'))
-    else:
-        raise ValueError('unterminated PE import table')
-    # This static startup fixture has no delayed feature DLLs. Refuse a future change
-    # rather than certifying only its ordinary imports as dependency closure.
-    delay_rva, delay_size = struct.unpack_from('<II', data, opt + 112 + 13 * 8)
-    if delay_rva or delay_size:
-        raise ValueError('startup fixture unexpectedly has delayed PE imports; inventory before publishing')
+    """Verify the statically linked startup fixture and its GUI subsystem."""
+    imports = pe_imports(path, static_gui=True)['imports']
     forbidden = ('libc++', 'libwinpthread', 'libunwind', 'msvcp', 'vcruntime')
-    if any(name.lower().startswith(forbidden) for name in imports):
+    if any(name.startswith(forbidden) for name in imports):
         raise ValueError('startup fixture unexpectedly requires compiler runtime DLLs')
-    return {'machine': 'x64', 'subsystem': 'Windows GUI (no console window)', 'imports': sorted(imports), 'delayed_imports': []}
+    return {'machine': 'x64', 'subsystem': 'Windows GUI (no console window)', 'imports': imports, 'delayed_imports': []}
 
+
+def dependency_records(images):
+    """Match normal and delayed imports to files at the bundle root or Windows."""
+    roots = {name.casefold(): name for name in images if '/' not in name}
+    if len(roots) != sum('/' not in name for name in images):
+        raise ValueError('duplicate case-insensitive Windows binary name')
+    for name, path in images.items():
+        info = pe_imports(path)
+        resolutions = {}
+        for kind, deps in info.items():
+            for dep in deps:
+                if dep in roots:
+                    resolution = roots[dep]
+                elif dep.removesuffix('.dll') in SYSTEM_DLLS or dep.startswith(('api-ms-win-', 'ext-ms-win-')):
+                    resolution = 'Windows 10/11 system component'
+                else:
+                    raise ValueError('unbundled runtime dependency: ' + name + ' -> ' + dep)
+                resolutions[kind + ':' + dep] = resolution
+        yield name, info, resolutions
+
+
+if __name__ == '__main__':
+    import argparse
+    parser = argparse.ArgumentParser(description='Check DLL dependencies of an extracted Windows PLAYER')
+    parser.add_argument('directory', type=Path, help='directory containing ArTonelico.exe and its DLLs')
+    directory = parser.parse_args().directory
+    try:
+        images = {p.name: p for p in directory.iterdir() if p.suffix.lower() in ('.exe', '.dll')}
+        if 'artonelico.exe' not in {name.casefold() for name in images}:
+            raise ValueError('missing ArTonelico.exe')
+        for name, _, resolutions in dependency_records(images):
+            print(name, *sorted(resolutions), sep='\n  ')
+    except (OSError, ValueError) as error:
+        parser.exit(1, str(error) + '\n')

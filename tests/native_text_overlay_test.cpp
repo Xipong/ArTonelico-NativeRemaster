@@ -127,9 +127,8 @@ void proportional_contracts(bool actual_gdi){
 int main(int argc,char **argv){try{
     check(argc>=2,"mode required");std::string mode=argv[1];
     if(mode=="glyph"){
-        check(argc==3||argc==8||argc==9,"glyph OUTDIR [TTF FACE WEIGHT EM BASELINE [proportional]]");std::array<Tile,66> tiles;std::set<Hash> hashes;
-        NativeFontConfig font{{},"Arial",400,22,20};
-        if(argc>=8)font={std::filesystem::u8path(argv[3]),argv[4],std::stoi(argv[5]),std::stoi(argv[6]),std::stoi(argv[7])};
+        check(argc==8||argc==9,"glyph OUTDIR TTF FACE WEIGHT EM BASELINE [proportional]");std::array<Tile,66> tiles;std::set<Hash> hashes;
+        NativeFontConfig font{std::filesystem::u8path(argv[3]),argv[4],std::stoi(argv[5]),std::stoi(argv[6]),std::stoi(argv[7])};
         font.proportional=argc==9;
         for(int i=0;i<66;++i){std::string error;if(!rasterize_russian(scalar(i),font,tiles[i],error))throw std::runtime_error(error);check(hashes.insert(hash(tiles[i].data(),tiles[i].size())).second,"distinct glyph tiles required");}
         Tile rejected;std::string error;check(!rasterize_russian(U'Ж'+0x1000,font,rejected,error),"unsupported scalar admitted");

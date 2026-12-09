@@ -1,5 +1,7 @@
 """Read the flat, authenticated EE translation and publish one complete AOT stage."""
+import argparse
 import hashlib
+import importlib.util
 import json
 from pathlib import Path
 import re
@@ -67,3 +69,60 @@ def publish(output, files, receipt_name, receipt):
         shutil.rmtree(output)
         raise
     return receipt
+
+
+def source_block(text, first, last):
+    """Select a complete half-open interval of labels, or the tail of a unit."""
+    def position(pc):
+        label = f'L_{pc:08X}:\n'
+        if text.count(label) != 1:
+            raise ValueError(f'missing or duplicate AOT label {pc:08X}')
+        return text.index(label)
+
+    begin = position(first)
+    end = position(last) if last else text.rindex('\n}\n\n}')
+    if end <= begin:
+        raise ValueError(f'reversed AOT source span at {first:08X}')
+    return text[begin:end]
+
+
+def replace_once(text, old, new):
+    if text.count(old) != 1:
+        raise ValueError(f'expected one source expression: {old[:100]!r}')
+    return text.replace(old, new, 1)
+
+
+def bound_stage_cli(description, snapshot, instrument, *, binding_required=True):
+    """Run the snapshot/apply interface shared by the retail AOT producers."""
+    parser = argparse.ArgumentParser(description=description)
+    parser.add_argument('operation', choices=('snapshot', 'apply'))
+    parser.add_argument('--input', type=Path, required=True)
+    parser.add_argument('--elf', type=Path, required=True)
+    parser.add_argument('--binding', type=Path, required=binding_required)
+    parser.add_argument('--output', type=Path)
+    args = parser.parse_args()
+    binding = plain_path(args.binding) if args.binding else None
+    if binding and binding.resolve().is_relative_to(plain_path(args.input).resolve()):
+        parser.error('binding must be outside input')
+    if args.operation == 'apply':
+        if args.output is None:
+            parser.error('apply requires --output')
+        return instrument(args.input, args.output, args.elf, load_binding(binding) if binding else None)
+    if binding is None:
+        parser.error('snapshot requires --binding')
+    record = snapshot(args.input, args.elf)
+    with binding.open('x', encoding='utf-8') as stream:
+        json.dump(record, stream, indent=2)
+        stream.write('\n')
+    return None
+
+
+def load_sibling(owner, module):
+    """Load a checked-out producer dependency relative to its caller."""
+    path = Path(owner).with_name(module + '.py')
+    if not path.is_file() or path.is_symlink():
+        raise ValueError(f'missing or symlinked AOT dependency: {path.name}')
+    spec = importlib.util.spec_from_file_location(module, path)
+    helper = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(helper)
+    return helper

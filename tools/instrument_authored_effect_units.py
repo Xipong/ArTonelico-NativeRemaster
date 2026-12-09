@@ -7,6 +7,7 @@ persistent local meshes and materials and remove the replaced VU/GIF builders.
 """
 from __future__ import annotations
 
+from aot_stage import replace_once as exact
 import argparse
 from hashlib import sha256
 import json
@@ -191,12 +192,6 @@ def units_for(profile):
 
 def digest(data):
     return sha256(data).hexdigest()
-
-
-def exact(block, old, new):
-    if block.count(old) != 1:
-        raise ValueError('authored effect AOT writer drift: '+old.strip())
-    return block.replace(old,new,1)
 
 
 def known_optional(text, old, new=''):

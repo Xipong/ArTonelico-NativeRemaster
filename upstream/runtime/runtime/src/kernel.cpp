@@ -582,79 +582,132 @@ bool allocate_text_blob(Cpu &c, std::uint32_t continuation, std::uint32_t bytes,
     }
 }
 
+// All of these menu callbacks run the same two retail setters. Keep the
+// caller-specific RAM/stack proofs next to the corresponding menu entry point.
+static bool menu_ram(std::uint32_t address, std::uint32_t bytes) {
+    return address >= 0x100000 && address <= kRamSize && bytes <= kRamSize - address;
+}
+
+static Thread *menu_thread(Cpu &c, int reserve) {
+    Thread *t = current();
+    if (&c != &g_cpu || std::this_thread::get_id() != g_ee_thread || !t ||
+        t->status != kRun || t->wait != kWaitNone || g_recipe_call || g_battle_call || g_text_call ||
+        g_in_handler || !g_guest_calls.empty() || g_reschedule || !g_pending_alarms.empty() ||
+        halted() || must_unwind() || (c.cop0[12] & 7) != 1 || c.budget < reserve) return nullptr;
+    return t;
+}
+
+static std::uint64_t code_fingerprint(unsigned address, unsigned bytes) {
+    std::uint64_t hash = 14695981039346656037ull;
+    for (unsigned i = 0; i < bytes; ++i) hash = (hash ^ ld8(address + i)) * 1099511628211ull;
+    return hash;
+}
+
+template<class Args, class Result>
+static void run_menu_setter(Cpu &c, Thread *t, unsigned setter, unsigned continuation,
+                            int reserve, Args set_args, Result result_valid) {
+    const Cpu saved = c;
+    const int thread_id = g_current, wait_id = t->wait_id;
+    g_recipe_call = true;
+    try {
+        set_args();
+        c.r[31].sd[0] = continuation;
+        c.pc = setter;
+        dispatch(c, 0, 0);
+        if (halted() || c.pc != continuation || c.budget < 0 || c.budget >= saved.budget ||
+            saved.budget - c.budget > reserve || g_current != thread_id || current() != t ||
+            t->status != kRun || t->wait != kWaitNone || t->wait_id != wait_id ||
+            c.r[29].w[0] != saved.r[29].w[0] || c.cop0[12] != saved.cop0[12] || !result_valid())
+            throw std::runtime_error("AT1 checked menu setter invariant failed");
+        const auto budget = c.budget;
+        c = saved;
+        c.budget = budget;
+        g_recipe_call = false;
+    } catch (...) {
+        // Once the setter has written guest RAM it is too late to roll back.
+        halt("AT1 menu setter partial execution; cold restart required");
+        throw;
+    }
+}
+
+static bool focus_list_row(Cpu &c, Thread *t, unsigned continuation, unsigned widget,
+                           unsigned ids, int count, int rows, int ordinal, int item_id, bool scrolling) {
+    const int scroll = static_cast<std::int16_t>(ld16(widget + 1092));
+    const int selected = static_cast<std::int16_t>(ld16(widget + 1088));
+    const int visible = std::min(count, rows);
+    if (count < 1 || count > 566 || ordinal < 0 || ordinal >= count ||
+        scroll < 0 || scroll > count - visible || selected < scroll || selected >= scroll + visible ||
+        (!scrolling && (ordinal < scroll || ordinal >= scroll + visible)) ||
+        (scrolling && (ordinal < selected - 16 || ordinal > selected + 16)) ||
+        ld32(widget + 12) != unsigned(rows) || ld32(widget + 24) != unsigned(count) ||
+        ld16(widget + 1082) != count || ld16(widget + 1084) != 1 || ld16(widget + 1086) != 0 ||
+        ld16(widget + 1090) != visible || ld32(widget + 2144) != unsigned(scroll) ||
+        !(ld16(widget + 1094) & 0x100) || item_id < 0 || item_id >= 566 ||
+        ld16(ids + ordinal * 2) != item_id || !(ld8(widget + 58 + ordinal) & 1)) return false;
+    if (scrolling)
+        for (int i = std::min(selected, ordinal); i <= std::max(selected, ordinal); ++i)
+            if (i != selected && !(ld8(widget + 58 + i) & 1)) return false;
+    if (code_fingerprint(0x142f00, 0x84) != 0x23744eb3295ad997ull ||
+        code_fingerprint(0x11f31c, 0xb4) != 0x5b50e20197d1ea9cull) return false;
+
+    const int next_scroll = std::clamp(scroll, ordinal - visible + 1, ordinal);
+    run_menu_setter(c, t, 0x142f00, continuation, 192, [&] {
+        c.r[4].sd[0] = widget;
+        c.r[5].sd[0] = ordinal;
+    }, [&] {
+        if (ld16(widget + 1088) != ordinal || ld16(widget + 1092) != next_scroll ||
+            ld32(widget + 2144) != unsigned(next_scroll)) return false;
+        for (int i = 0; i < rows; ++i)
+            if (ld8(widget + 48 + i) != (i == ordinal - next_scroll ? 0 : 255)) return false;
+        return true;
+    });
+    return true;
+}
+
+static bool focus_inventory_row(Cpu &c, Thread *t, unsigned continuation, unsigned list,
+                                int ordinal, int item_id, bool scrolling) {
+    const auto widget = list + 16;
+    const int mode = static_cast<std::int16_t>(ld16(list + 4));
+    if ((mode != 3 && mode != 4) || c.r[15].sd[0] != static_cast<std::int16_t>(ld16(widget + 1088)))
+        return false;
+    if (!focus_list_row(c, t, continuation, widget, list + 20416, static_cast<std::int16_t>(ld16(list + 21550)),
+                        10, ordinal, item_id, scrolling)) return false;
+    c.r[15].sd[0] = ordinal;
+    return true;
+}
+
+static bool move_menu_selector(Cpu &c, Thread *t, unsigned selector, unsigned continuation, int reserve,
+                               int x, int y, int next_x, int next_y) {
+    if (code_fingerprint(0x11efbc, 0x27c) != 0x08db822836cdaa01ull) return false;
+    if (x != next_x || y != next_y) {
+        run_menu_setter(c, t, 0x11efbc, continuation, reserve, [&] {
+            c.r[4].sd[0] = selector;
+            c.r[5].sd[0] = next_x - x;
+            c.r[6].sd[0] = next_y - y;
+            c.r[7].sd[0] = 0;
+        }, [&] {
+            return ld16(selector + 1028) == next_x && ld16(selector + 1030) == next_y;
+        });
+    }
+    return true;
+}
+
 static bool recipe_pointer_focus(Cpu &c, std::uint32_t continuation,
                               std::uint32_t owner, int ordinal, int recipe_id, bool scrolling) {
-    auto ram = [](std::uint32_t a, std::uint32_t n) {
-        return a >= 0x100000 && a <= kRamSize && n <= kRamSize-a;
-    };
-    Thread *t=current();
-    if (&c!=&g_cpu || std::this_thread::get_id()!=g_ee_thread || !t ||
-        t->status!=kRun || t->wait!=kWaitNone || g_recipe_call || g_battle_call || g_text_call ||
-        g_in_handler || !g_guest_calls.empty() || g_reschedule || !g_pending_alarms.empty() ||
-        halted() || must_unwind() || (c.cop0[12]&7)!=1 || c.budget<192) return false;
+    Thread *t = menu_thread(c, 192);
+    if (!t) return false;
     // Not a general guest-call API. Both source routes to this semantic getter
     // leave the native list getter return in RA and F in s1.
-    const auto sp=c.r[29].w[0], g=owner+2416u, l=owner+2400u;
-    if (continuation!=0x3132e8 || !owner || (owner&15) || !ram(owner,0x2f630) ||
+    const auto sp=c.r[29].w[0], l=owner+2400u;
+    if (continuation!=0x3132e8 || !owner || (owner&15) || !menu_ram(owner,0x2f630) ||
         c.r[19].w[0]!=owner || c.r[17].w[0]!=owner+0x28000 || c.r[28].w[0]!=0xa7ea70 ||
         (c.r[31].w[0]!=0x313154 && c.r[31].w[0]!=0x3132e4) ||
-        (sp&15) || sp<0xd27c90 || !ram(sp-32,80) ||
+        (sp&15) || sp<0xd27c90 || !menu_ram(sp-32,80) ||
         (sp-32<owner+0x2f630 && owner<sp+48) ||
         (t->stack_size && (sp-32<t->stack || std::uint64_t(sp)+48>std::uint64_t(t->stack)+t->stack_size)) ||
         ld32(continuation)!=0x000f7840 || ld32(0x142f00)!=0x27bdffe0 ||
         ld32(0x11f31c)!=0x948d0404 || !has_code(0x142f00) || !has_code(0x11f31c)) return false;
-    const int count=static_cast<std::int16_t>(ld16(l+21550));
-    const int scroll=static_cast<std::int16_t>(ld16(g+1092));
-    const int selected=static_cast<std::int16_t>(ld16(g+1088));
-    const int mode=static_cast<std::int16_t>(ld16(l+4));
-    if ((mode!=3 && mode!=4) || count<1 || count>566 || ordinal<0 || ordinal>=count ||
-        scroll<0 || scroll>std::max(0,count-10) || (!scrolling && (ordinal<scroll || ordinal>=std::min(count,scroll+10))) ||
-        (scrolling && (ordinal<selected-16 || ordinal>selected+16)) ||
-        selected<scroll || selected>=std::min(count,scroll+10) || c.r[15].sd[0]!=selected ||
-        ld32(g+12)!=10 || ld32(g+24)!=unsigned(count) || ld16(g+1082)!=count ||
-        ld16(g+1084)!=1 || ld16(g+1086)!=0 || ld16(g+1090)!=std::min(count,10) ||
-        ld32(g+2144)!=unsigned(scroll) || !(ld16(g+1094)&0x100) ||
-        recipe_id<0 || recipe_id>=566 || ld16(l+20416+ordinal*2)!=recipe_id || !(ld8(g+58+ordinal)&1)) return false;
-    if(scrolling)
-        for(int i=std::min(selected,ordinal);i<=std::max(selected,ordinal);++i)
-            if(i!=selected && !(ld8(g+58+i)&1))return false;
-    auto fingerprint=[](unsigned a,unsigned n) {
-        std::uint64_t h=14695981039346656037ull;
-        for (unsigned i=0;i<n;++i) h=(h^ld8(a+i))*1099511628211ull;
-        return h;
-    };
-    if (fingerprint(0x142f00,0x84)!=0x23744eb3295ad997ull ||
-        fingerprint(0x11f31c,0xb4)!=0x5b50e20197d1ea9cull) return false;
-    const int next_scroll=ordinal<scroll ? ordinal : (ordinal>=scroll+std::min(count,10) ? ordinal-std::min(count,10)+1 : scroll);
-    const Cpu saved=c;
-    const int identity=g_current, wait_id=t->wait_id;
-    g_recipe_call=true;
-    auto fatal=[&]() -> void {
-        halt("AT1 recipe setter partial execution; cold restart required");
-        throw std::runtime_error("AT1 checked recipe setter invariant failed");
-    };
-    try {
-        c.r[4].sd[0]=g; c.r[5].sd[0]=ordinal;
-        c.r[31].sd[0]=continuation; c.pc=0x142f00;
-        // This two-function, ten-row call graph has no syscall/IO and no other
-        // dependency. Reserve > its worst path: normal generated preempt stays
-        // untouched, and the caller's time/budget is charged, never replenished.
-        dispatch(c,0,0);
-        if (halted() || c.pc!=continuation || c.budget<0 || c.budget>=saved.budget ||
-            saved.budget-c.budget>192 || g_current!=identity || current()!=t ||
-            t->status!=kRun || t->wait!=kWaitNone || t->wait_id!=wait_id ||
-            c.r[29].w[0]!=sp || c.cop0[12]!=saved.cop0[12] ||
-            ld16(g+1088)!=ordinal || ld16(g+1092)!=next_scroll || ld32(g+2144)!=unsigned(next_scroll)) fatal();
-        for (int i=0;i<10;++i) if (ld8(g+48+i)!=(i==ordinal-next_scroll?0:255)) fatal();
-        const auto budget=c.budget;
-        c=saved; c.budget=budget; c.r[15].sd[0]=ordinal;
-        g_recipe_call=false;
-        return true;
-    } catch (...) {
-        // The original setter may already have written RAM: no pretend rollback.
-        halt("AT1 checked recipe setter failed; cold restart required");
-        throw;
-    }
+    return focus_inventory_row(c, t, continuation, l, ordinal, recipe_id, scrolling);
 }
 bool set_recipe_pointer_focus(Cpu &c,std::uint32_t pc,std::uint32_t owner,int ordinal,int id) {
     return recipe_pointer_focus(c,pc,owner,ordinal,id,false);
@@ -665,22 +718,16 @@ bool scroll_recipe_pointer_focus(Cpu &c,std::uint32_t pc,std::uint32_t owner,int
 
 static bool items_pointer_focus(Cpu &c, std::uint32_t continuation,
                               std::uint32_t owner, int ordinal, int item_id, bool scrolling) {
-    auto ram = [](std::uint32_t a, std::uint32_t n) {
-        return a >= 0x100000 && a <= kRamSize && n <= kRamSize-a;
-    };
-    Thread *t=current();
-    if (&c!=&g_cpu || std::this_thread::get_id()!=g_ee_thread || !t ||
-        t->status!=kRun || t->wait!=kWaitNone || g_recipe_call || g_battle_call || g_text_call ||
-        g_in_handler || !g_guest_calls.empty() || g_reschedule || !g_pending_alarms.empty() ||
-        halted() || must_unwind() || (c.cop0[12]&7)!=1 || c.budget<192) return false;
+    Thread *t = menu_thread(c, 192);
+    if (!t) return false;
     // Settled Items category branch only: original category getter in RA,
     // owner in s1, category object in s0, framework callback stack intact.
-    const auto sp=c.r[29].w[0], g=owner+2704u, l=owner+2688u;
-    if (continuation!=0x2c4ca8 || !owner || (owner&15) || !ram(owner,29472) ||
+    const auto sp=c.r[29].w[0], l=owner+2688u;
+    if (continuation!=0x2c4ca8 || !owner || (owner&15) || !menu_ram(owner,29472) ||
         c.r[17].w[0]!=owner || c.r[16].w[0]!=owner+1524 || c.r[28].w[0]!=0xa7ea70 ||
         (c.r[31].w[0]!=0x2c4ad0 || std::uint64_t(sp)+96!=owner ||
          ld32(sp+32)!=0x13cd18 || ld32(sp+80)!=0x2c54b0) ||
-        (sp&15) || sp<0xd27c90 || !ram(sp-32,80) ||
+        (sp&15) || sp<0xd27c90 || !menu_ram(sp-32,80) ||
         (sp-32<owner+29472 && owner<sp+48) ||
         (t->stack_size && (sp-32<t->stack || std::uint64_t(sp)+48>std::uint64_t(t->stack)+t->stack_size)) ||
         ld32(continuation)!=0x000f7840 || ld32(0x142f00)!=0x27bdffe0 ||
@@ -688,60 +735,8 @@ static bool items_pointer_focus(Cpu &c, std::uint32_t continuation,
     if(ld16(owner)!=0 || ld16(owner+2)!=0 || ld32(owner+1032)!=1 || ld32(owner+8)!=owner ||
        ld32(owner+20)!=0x2c48ec || ld32(owner+24)!=0x2c492c || ld32(owner+432)!=0x2c4aa4 ||
        ld32(owner+29432)>7 || ld16(owner+2556)!=ld32(owner+29432))return false;
-    const int count=static_cast<std::int16_t>(ld16(l+21550));
-    const int scroll=static_cast<std::int16_t>(ld16(g+1092));
-    const int selected=static_cast<std::int16_t>(ld16(g+1088));
-    const int mode=static_cast<std::int16_t>(ld16(l+4));
-    if ((mode!=3 && mode!=4) || count<1 || count>566 || ordinal<0 || ordinal>=count ||
-        scroll<0 || scroll>std::max(0,count-10) || (!scrolling && (ordinal<scroll || ordinal>=std::min(count,scroll+10))) ||
-        (scrolling && (ordinal<selected-16 || ordinal>selected+16)) ||
-        selected<scroll || selected>=std::min(count,scroll+10) || c.r[15].sd[0]!=selected ||
-        ld32(g+12)!=10 || ld32(g+24)!=unsigned(count) || ld16(g+1082)!=count ||
-        ld16(g+1084)!=1 || ld16(g+1086)!=0 || ld16(g+1090)!=std::min(count,10) ||
-        ld32(g+2144)!=unsigned(scroll) || !(ld16(g+1094)&0x100) ||
-        item_id<0 || item_id>=566 || ld16(l+20416+ordinal*2)!=item_id || !(ld8(g+58+ordinal)&1)) return false;
-    if(scrolling)
-        for(int i=std::min(selected,ordinal);i<=std::max(selected,ordinal);++i)
-            if(i!=selected && !(ld8(g+58+i)&1))return false;
-    auto fingerprint=[](unsigned a,unsigned n) {
-        std::uint64_t h=14695981039346656037ull;
-        for (unsigned i=0;i<n;++i) h=(h^ld8(a+i))*1099511628211ull;
-        return h;
-    };
-    if (fingerprint(0x142f00,0x84)!=0x23744eb3295ad997ull ||
-        fingerprint(0x11f31c,0xb4)!=0x5b50e20197d1ea9cull) return false;
-    const int next_scroll=ordinal<scroll ? ordinal : (ordinal>=scroll+std::min(count,10) ? ordinal-std::min(count,10)+1 : scroll);
-    const Cpu saved=c;
-    const int identity=g_current, wait_id=t->wait_id;
-    g_recipe_call=true;
-    auto fatal=[&]() -> void {
-        halt("AT1 Items setter partial execution; cold restart required");
-        throw std::runtime_error("AT1 checked Items setter invariant failed");
-    };
-    try {
-        c.r[4].sd[0]=g; c.r[5].sd[0]=ordinal;
-        c.r[31].sd[0]=continuation; c.pc=0x142f00;
-        // This two-function, ten-row call graph has no syscall/IO and no other
-        // dependency. Reserve > its worst path: normal generated preempt stays
-        // untouched, and the caller's time/budget is charged, never replenished.
-        dispatch(c,0,0);
-        if (halted() || c.pc!=continuation || c.budget<0 || c.budget>=saved.budget ||
-            saved.budget-c.budget>192 || g_current!=identity || current()!=t ||
-            t->status!=kRun || t->wait!=kWaitNone || t->wait_id!=wait_id ||
-            c.r[29].w[0]!=sp || c.cop0[12]!=saved.cop0[12] ||
-            ld16(g+1088)!=ordinal || ld16(g+1092)!=next_scroll || ld32(g+2144)!=unsigned(next_scroll)) fatal();
-        for (int i=0;i<10;++i) if (ld8(g+48+i)!=(i==ordinal-next_scroll?0:255)) fatal();
-        const auto budget=c.budget;
-        c=saved; c.budget=budget; c.r[15].sd[0]=ordinal;
-        g_recipe_call=false;
-        return true;
-    } catch (...) {
-        // The original setter may already have written RAM: no pretend rollback.
-        halt("AT1 checked Items setter failed; cold restart required");
-        throw;
-    }
+    return focus_inventory_row(c, t, continuation, l, ordinal, item_id, scrolling);
 }
-
 bool set_items_pointer_focus(Cpu &c,std::uint32_t pc,std::uint32_t owner,int ordinal,int id) {
     return items_pointer_focus(c,pc,owner,ordinal,id,false);
 }
@@ -751,19 +746,13 @@ bool scroll_items_pointer_focus(Cpu &c,std::uint32_t pc,std::uint32_t owner,int 
 
 bool set_shop_pointer_focus(Cpu &c, std::uint32_t continuation,
                               std::uint32_t owner, std::uint32_t framework_stack, int ordinal, int item_id, bool scrolling) {
-    auto ram = [](std::uint32_t a, std::uint32_t n) {
-        return a >= 0x100000 && a <= kRamSize && n <= kRamSize-a;
-    };
-    Thread *t=current();
-    if (&c!=&g_cpu || std::this_thread::get_id()!=g_ee_thread || !t ||
-        t->status!=kRun || t->wait!=kWaitNone || g_recipe_call || g_battle_call || g_text_call ||
-        g_in_handler || !g_guest_calls.empty() || g_reschedule || !g_pending_alarms.empty() ||
-        halted() || must_unwind() || (c.cop0[12]&7)!=1 || c.budget<192) return false;
+    Thread *t = menu_thread(c, 192);
+    if (!t) return false;
     const auto sp=c.r[29].w[0],g=owner+2224u;
-    if(!owner || (owner&15) || !ram(owner,73584) || c.r[4].w[0]!=owner ||
+    if(!owner || (owner&15) || !menu_ram(owner,73584) || c.r[4].w[0]!=owner ||
        c.r[16].w[0]!=owner || c.r[28].w[0]!=0xa7ea70 || c.r[31].w[0]!=0x13cd18 ||
        std::uint64_t(sp)+48!=framework_stack || (sp&15) || sp<0xd27c90 ||
-       !ram(sp-32,80) || (sp-32<owner+73584 && owner<sp+48) ||
+       !menu_ram(sp-32,80) || (sp-32<owner+73584 && owner<sp+48) ||
        (t->stack_size && (sp-32<t->stack || std::uint64_t(sp)+48>std::uint64_t(t->stack)+t->stack_size)))return false;
     const unsigned phase=ld16(owner);
     if((phase!=3 && phase!=10) || continuation!=(phase==3?0x2dc1f0u:0x2dcc9cu) ||
@@ -771,69 +760,18 @@ bool set_shop_pointer_focus(Cpu &c, std::uint32_t continuation,
        ld32(owner+8)!=owner || ld32(owner+12)!=0x2dbaf0 || ld32(owner+20)!=0x2dbba0 ||
        ld32(owner+24)!=0x2dbba8 || ld32(owner+432+phase*4)!=continuation ||
        !has_code(0x142f00)||!has_code(0x11f31c))return false;
-    const int count=static_cast<std::int16_t>(ld16(g+68526));
-    const int scroll=static_cast<std::int16_t>(ld16(g+1092));
-    const int selected=static_cast<std::int16_t>(ld16(g+1088));
-    if(count<1||count>566||ordinal<0||ordinal>=count||scroll<0||scroll>std::max(0,count-5)||
-       selected<scroll||selected>=std::min(count,scroll+5)||
-       (!scrolling&&(ordinal<scroll||ordinal>=std::min(count,scroll+5)))||
-       (scrolling&&(ordinal<selected-16||ordinal>selected+16))||ld32(g)!=0x429510||
-       ld32(g+12)!=5||ld32(g+24)!=unsigned(count)||ld16(g+1082)!=count||
-       ld16(g+1084)!=1||ld16(g+1086)!=0||ld16(g+1090)!=std::min(count,5)||
-       ld32(g+2144)!=unsigned(scroll)||!(ld16(g+1094)&0x100)||item_id<0||item_id>=566||
-       ld16(owner+63376+ordinal*2)!=item_id||!(ld8(g+58+ordinal)&1))return false;
-    if(scrolling)
-        for(int i=std::min(selected,ordinal);i<=std::max(selected,ordinal);++i)
-            if(i!=selected && !(ld8(g+58+i)&1))return false;
-    auto fingerprint=[](unsigned a,unsigned n) {
-        std::uint64_t h=14695981039346656037ull;
-        for (unsigned i=0;i<n;++i) h=(h^ld8(a+i))*1099511628211ull;
-        return h;
-    };
-    if (fingerprint(0x142f00,0x84)!=0x23744eb3295ad997ull ||
-        fingerprint(0x11f31c,0xb4)!=0x5b50e20197d1ea9cull) return false;
-    const int next_scroll=ordinal<scroll ? ordinal : (ordinal>=scroll+std::min(count,5) ? ordinal-std::min(count,5)+1 : scroll);
-    const Cpu saved=c;
-    const int identity=g_current, wait_id=t->wait_id;
-    g_recipe_call=true;
-    auto fatal=[&]() -> void {
-        halt("AT1 Shop setter partial execution; cold restart required");
-        throw std::runtime_error("AT1 checked Shop setter invariant failed");
-    };
-    try {
-        c.r[4].sd[0]=g; c.r[5].sd[0]=ordinal;
-        c.r[31].sd[0]=continuation; c.pc=0x142f00;
-        // This two-function, five-row call graph has no syscall/IO and no other
-        // dependency. Reserve > its worst path: normal generated preempt stays
-        // untouched, and the caller's time/budget is charged, never replenished.
-        dispatch(c,0,0);
-        if (halted() || c.pc!=continuation || c.budget<0 || c.budget>=saved.budget ||
-            saved.budget-c.budget>192 || g_current!=identity || current()!=t ||
-            t->status!=kRun || t->wait!=kWaitNone || t->wait_id!=wait_id ||
-            c.r[29].w[0]!=sp || c.cop0[12]!=saved.cop0[12] ||
-            ld16(g+1088)!=ordinal || ld16(g+1092)!=next_scroll || ld32(g+2144)!=unsigned(next_scroll)) fatal();
-        for (int i=0;i<5;++i) if (ld8(g+48+i)!=(i==ordinal-next_scroll?0:255)) fatal();
-        const auto budget=c.budget;
-        c=saved; c.budget=budget;
-        g_recipe_call=false;
-        return true;
-    } catch (...) {
-        // The original setter may already have written RAM: no pretend rollback.
-        halt("AT1 checked Shop setter failed; cold restart required");
-        throw;
-    }
+    if (ld32(g) != 0x429510) return false;
+    return focus_list_row(c, t, continuation, g, owner + 63376, static_cast<std::int16_t>(ld16(g + 68526)),
+                          5, ordinal, item_id, scrolling);
 }
 
 bool select_items_category(Cpu &c,std::uint32_t owner,int category) {
-    auto ram=[](unsigned a,unsigned n){return a>=0x100000&&a<=kRamSize&&n<=kRamSize-a;};
-    auto *t=current();
-    if(&c!=&g_cpu||std::this_thread::get_id()!=g_ee_thread||!t||t->status!=kRun||t->wait!=kWaitNone||
-       g_recipe_call||g_battle_call||g_text_call||g_in_handler||!g_guest_calls.empty()||g_reschedule||
-       !g_pending_alarms.empty()||halted()||must_unwind()||(c.cop0[12]&7)!=1||c.budget<192)return false;
+    Thread *t = menu_thread(c, 192);
+    if (!t) return false;
     const auto sp=c.r[29].w[0], object=owner+1524, selector=object+4;
-    if(!owner||(owner&15)||!ram(owner,29472)||category<0||category>7||
+    if(!owner||(owner&15)||!menu_ram(owner,29472)||category<0||category>7||
        c.r[17].w[0]!=owner||c.r[16].w[0]!=object||c.r[4].w[0]!=object||c.r[28].w[0]!=0xa7ea70||
-       c.r[31].w[0]!=0x2c4ad0||std::uint64_t(sp)+96!=owner||(sp&15)||!ram(sp,96)||
+       c.r[31].w[0]!=0x2c4ad0||std::uint64_t(sp)+96!=owner||(sp&15)||!menu_ram(sp,96)||
        ld32(sp+32)!=0x13cd18||ld32(sp+80)!=0x2c54b0||
        (t->stack_size&&(sp<t->stack||std::uint64_t(sp)+48>std::uint64_t(t->stack)+t->stack_size))||
        ld32(0x2c4ad0)!=0x8e2f72f8||!has_code(0x11efbc))return false;
@@ -843,36 +781,18 @@ bool select_items_category(Cpu &c,std::uint32_t owner,int category) {
     if(selected<0||selected>7||selected==category||c.r[2].sd[0]!=selected||ld32(owner+29432)!=unsigned(selected)||
        ld16(selector+1024)!=1||ld16(selector+1026)!=8||ld16(selector+1030)!=0||
        !(ld16(selector+1036)&0x100)||!(ld8(selector+category)&1))return false;
-    std::uint64_t hash=14695981039346656037ull;
-    for(unsigned a=0x11efbc;a<0x11f238;++a)hash=(hash^ld8(a))*1099511628211ull;
-    if(hash!=0x08db822836cdaa01ull)return false;
-    const Cpu saved=c;const int thread=g_current,wait=t->wait_id;
-    g_recipe_call=true;
-    try {
-        c.r[4].sd[0]=selector;c.r[5].sd[0]=category-selected;c.r[6].sd[0]=0;c.r[7].sd[0]=0;
-        c.r[31].sd[0]=0x2c4ad0;c.pc=0x11efbc;
-        dispatch(c,0,0);
-        if(halted()||c.pc!=0x2c4ad0||c.budget<0||c.budget>=saved.budget||saved.budget-c.budget>192||
-           g_current!=thread||current()!=t||t->status!=kRun||t->wait!=kWaitNone||t->wait_id!=wait||
-           c.r[29].w[0]!=sp||c.cop0[12]!=saved.cop0[12]||ld16(selector+1028)!=category||ld16(selector+1030)!=0) {
-            halt("AT1 category selector partial execution; cold restart required");
-            throw std::runtime_error("AT1 checked category selector invariant failed");
-        }
-        const auto budget=c.budget;c=saved;c.budget=budget;c.r[2].sd[0]=category;
-        g_recipe_call=false;return true;
-    } catch(...) {halt("AT1 category selector failed; cold restart required");throw;}
+    if (!move_menu_selector(c, t, selector, 0x2c4ad0, 192, selected, 0, category, 0)) return false;
+    c.r[2].sd[0] = category;
+    return true;
 }
 
 bool select_items_confirmation(Cpu &c,std::uint32_t owner,int choice) {
-    auto ram=[](unsigned a,unsigned n){return a>=0x100000&&a<=kRamSize&&n<=kRamSize-a;};
-    auto *t=current();
-    if(&c!=&g_cpu||std::this_thread::get_id()!=g_ee_thread||!t||t->status!=kRun||t->wait!=kWaitNone||
-       g_recipe_call||g_battle_call||g_text_call||g_in_handler||!g_guest_calls.empty()||g_reschedule||
-       !g_pending_alarms.empty()||halted()||must_unwind()||(c.cop0[12]&7)!=1||c.budget<192)return false;
+    Thread *t = menu_thread(c, 192);
+    if (!t) return false;
     const auto sp=c.r[29].w[0], object=owner+28224, selector=object+28;
-    if(!owner||(owner&15)||!ram(owner,29472)||choice<0||choice>1||
+    if(!owner||(owner&15)||!menu_ram(owner,29472)||choice<0||choice>1||
        c.r[16].w[0]!=owner||c.r[4].w[0]!=object||c.r[28].w[0]!=0xa7ea70||
-       c.r[31].w[0]!=0x2c5224||std::uint64_t(sp)+176!=owner||(sp&15)||!ram(sp,176)||
+       c.r[31].w[0]!=0x2c5224||std::uint64_t(sp)+176!=owner||(sp&15)||!menu_ram(sp,176)||
        ld32(sp+16)!=0x13cd18||(ld32(sp+64)!=0x2c4f90&&ld32(sp+64)!=0x2c5010)||ld32(sp+112)!=0x13cd18||ld32(sp+160)!=0x2c54b0||
        (t->stack_size&&(sp<t->stack||std::uint64_t(sp)+48>std::uint64_t(t->stack)+t->stack_size))||
        ld32(0x2bec40)!=0x27bdfff0||!has_code(0x11efbc))return false;
@@ -882,39 +802,18 @@ bool select_items_confirmation(Cpu &c,std::uint32_t owner,int choice) {
     const int selected=static_cast<std::int16_t>(ld16(selector+1030));
     if(selected<0||selected>1||ld16(selector+1024)!=2||ld16(selector+1026)!=1||ld16(selector+1028)!=0||
        !(ld16(selector+1036)&0x100)||!(ld8(selector+choice)&1))return false;
-    std::uint64_t hash=14695981039346656037ull;
-    for(unsigned a=0x11efbc;a<0x11f238;++a)hash=(hash^ld8(a))*1099511628211ull;
-    if(hash!=0x08db822836cdaa01ull)return false;
-    if(choice==selected)return true;
-    const Cpu saved=c;const int thread=g_current,wait=t->wait_id;
-    g_recipe_call=true;
-    try {
-        c.r[4].sd[0]=selector;c.r[5].sd[0]=0;c.r[6].sd[0]=choice-selected;c.r[7].sd[0]=0;
-        c.r[31].sd[0]=0x2c5224;c.pc=0x11efbc;
-        dispatch(c,0,0);
-        if(halted()||c.pc!=0x2c5224||c.budget<0||c.budget>=saved.budget||saved.budget-c.budget>192||
-           g_current!=thread||current()!=t||t->status!=kRun||t->wait!=kWaitNone||t->wait_id!=wait||
-           c.r[29].w[0]!=sp||c.cop0[12]!=saved.cop0[12]||ld16(selector+1030)!=choice||ld16(selector+1028)!=0) {
-            halt("AT1 confirmation selector partial execution; cold restart required");
-            throw std::runtime_error("AT1 checked confirmation selector invariant failed");
-        }
-        const auto budget=c.budget;c=saved;c.budget=budget;
-        g_recipe_call=false;return true;
-    } catch(...) {halt("AT1 confirmation selector failed; cold restart required");throw;}
+    return move_menu_selector(c, t, selector, 0x2c5224, 192, 0, selected, 0, choice);
 }
 
 bool select_shop_confirmation(Cpu &c,std::uint32_t owner,std::uint32_t framework_stack,int choice) {
-    auto ram=[](unsigned a,unsigned n){return a>=0x100000&&a<=kRamSize&&n<=kRamSize-a;};
-    auto *t=current();
-    if(&c!=&g_cpu||std::this_thread::get_id()!=g_ee_thread||!t||t->status!=kRun||t->wait!=kWaitNone||
-       g_recipe_call||g_battle_call||g_text_call||g_in_handler||!g_guest_calls.empty()||g_reschedule||
-       !g_pending_alarms.empty()||halted()||must_unwind()||(c.cop0[12]&7)!=1||c.budget<192)return false;
+    Thread *t = menu_thread(c, 192);
+    if (!t) return false;
     const auto sp=c.r[29].w[0], object=owner+1048, selector=object+28;
-    const auto phase=ram(owner,73584)?ld16(owner):0u;
+    const auto phase=menu_ram(owner,73584)?ld16(owner):0u;
     const unsigned continuation=phase==1?0x2dbfe8u:phase==7?0x2dc788u:phase==14?0x2dd13cu:0u;
-    if(!continuation||!owner||(owner&15)||!ram(owner,73584)||choice<0||choice>1||
+    if(!continuation||!owner||(owner&15)||!menu_ram(owner,73584)||choice<0||choice>1||
        c.r[16].w[0]!=owner||c.r[4].w[0]!=object||c.r[28].w[0]!=0xa7ea70||
-       c.r[31].w[0]!=continuation||std::uint64_t(sp)+64!=framework_stack||(sp&15)||sp<0xd27c90||!ram(sp,64)||
+       c.r[31].w[0]!=continuation||std::uint64_t(sp)+64!=framework_stack||(sp&15)||sp<0xd27c90||!menu_ram(sp,64)||
        ld32(sp+8)!=0x13cd18||
        (t->stack_size&&(sp<t->stack||std::uint64_t(sp)+64>std::uint64_t(t->stack)+t->stack_size))||
        ld32(0x2bec40)!=0x27bdfff0||!has_code(0x11efbc))return false;
@@ -925,37 +824,16 @@ bool select_shop_confirmation(Cpu &c,std::uint32_t owner,std::uint32_t framework
     const int selected=static_cast<std::int16_t>(ld16(selector+1030));
     if(selected<0||selected>1||ld16(selector+1024)!=2||ld16(selector+1026)!=1||ld16(selector+1028)!=0||
        !(ld16(selector+1036)&0x100)||!(ld8(selector+choice)&1))return false;
-    std::uint64_t hash=14695981039346656037ull;
-    for(unsigned a=0x11efbc;a<0x11f238;++a)hash=(hash^ld8(a))*1099511628211ull;
-    if(hash!=0x08db822836cdaa01ull)return false;
-    if(choice==selected)return true;
-    const Cpu saved=c;const int thread=g_current,wait=t->wait_id;
-    g_recipe_call=true;
-    try {
-        c.r[4].sd[0]=selector;c.r[5].sd[0]=0;c.r[6].sd[0]=choice-selected;c.r[7].sd[0]=0;
-        c.r[31].sd[0]=continuation;c.pc=0x11efbc;
-        dispatch(c,0,0);
-        if(halted()||c.pc!=continuation||c.budget<0||c.budget>=saved.budget||saved.budget-c.budget>192||
-           g_current!=thread||current()!=t||t->status!=kRun||t->wait!=kWaitNone||t->wait_id!=wait||
-           c.r[29].w[0]!=sp||c.cop0[12]!=saved.cop0[12]||ld16(selector+1030)!=choice||ld16(selector+1028)!=0) {
-            halt("AT1 Shop confirmation selector partial execution; cold restart required");
-            throw std::runtime_error("AT1 checked Shop confirmation selector invariant failed");
-        }
-        const auto budget=c.budget;c=saved;c.budget=budget;
-        g_recipe_call=false;return true;
-    } catch(...) {halt("AT1 Shop confirmation selector failed; cold restart required");throw;}
+    return move_menu_selector(c, t, selector, continuation, 192, 0, selected, 0, choice);
 }
 
 bool select_items_target(Cpu &c,std::uint32_t owner,std::uint32_t parent,int choice) {
-    auto ram=[](unsigned a,unsigned n){return a>=0x100000&&a<=kRamSize&&n<=kRamSize-a;};
-    auto *t=current();
-    if(&c!=&g_cpu||std::this_thread::get_id()!=g_ee_thread||!t||t->status!=kRun||t->wait!=kWaitNone||
-       g_recipe_call||g_battle_call||g_text_call||g_in_handler||!g_guest_calls.empty()||g_reschedule||
-       !g_pending_alarms.empty()||halted()||must_unwind()||(c.cop0[12]&7)!=1||c.budget<256)return false;
+    Thread *t = menu_thread(c, 256);
+    if (!t) return false;
     const auto sp=c.r[29].w[0],object=owner+1584,selector=object+42912;
-    if(!owner||(owner&15)||!ram(owner,54976)||!ram(parent,29472)||std::uint64_t(owner)+55072!=parent||choice<0||choice>=8||
+    if(!owner||(owner&15)||!menu_ram(owner,54976)||!menu_ram(parent,29472)||std::uint64_t(owner)+55072!=parent||choice<0||choice>=8||
        c.r[17].w[0]!=owner||c.r[16].w[0]!=object||c.r[4].w[0]!=object||c.r[28].w[0]!=0xa7ea70||
-       c.r[31].w[0]!=0x328070||std::uint64_t(sp)+80!=owner||(sp&15)||!ram(sp,80)||
+       c.r[31].w[0]!=0x328070||std::uint64_t(sp)+80!=owner||(sp&15)||!menu_ram(sp,80)||
        ld32(sp+16)!=0x13cd18||ld32(sp+64)!=0x328620||ld32(owner+54960)!=0x2c4f80||
        (t->stack_size&&(sp<t->stack||std::uint64_t(sp)+80>std::uint64_t(t->stack)+t->stack_size))||
        ld32(0x2c20cc)!=0x27bdffe0||!has_code(0x11efbc))return false;
@@ -969,26 +847,7 @@ bool select_items_target(Cpu &c,std::uint32_t owner,std::uint32_t parent,int cho
     if(x<0||x>=2||y<0||y>=4||ld16(selector+1024)!=4||ld16(selector+1026)!=2||
        !(ld16(selector+1036)&0x100)||(ld16(selector+1038)&0xc040)||!(ld8(selector+choice)&1)||
        static_cast<std::int16_t>(ld16(actor+112))<0||!ld8(actor+13)||ld8(actor+40)!=128)return false;
-    const int selected=y*2+x;
-    std::uint64_t hash=14695981039346656037ull;
-    for(unsigned a=0x11efbc;a<0x11f238;++a)hash=(hash^ld8(a))*1099511628211ull;
-    if(hash!=0x08db822836cdaa01ull)return false;
-    if(choice==selected)return true;
-    const Cpu saved=c;const int thread=g_current,wait=t->wait_id;
-    g_recipe_call=true;
-    try {
-        c.r[4].sd[0]=selector;c.r[5].sd[0]=choice%2-x;c.r[6].sd[0]=choice/2-y;c.r[7].sd[0]=0;
-        c.r[31].sd[0]=0x328070;c.pc=0x11efbc;
-        dispatch(c,0,0);
-        if(halted()||c.pc!=0x328070||c.budget<0||c.budget>=saved.budget||saved.budget-c.budget>256||
-           g_current!=thread||current()!=t||t->status!=kRun||t->wait!=kWaitNone||t->wait_id!=wait||
-           c.r[29].w[0]!=sp||c.cop0[12]!=saved.cop0[12]||ld16(selector+1030)!=choice/2||ld16(selector+1028)!=choice%2) {
-            halt("AT1 target selector partial execution; cold restart required");
-            throw std::runtime_error("AT1 checked target selector invariant failed");
-        }
-        const auto budget=c.budget;c=saved;c.budget=budget;
-        g_recipe_call=false;return true;
-    } catch(...) {halt("AT1 target selector failed; cold restart required");throw;}
+    return move_menu_selector(c, t, selector, 0x328070, 256, x, y, choice % 2, choice / 2);
 }
 
 bool set_battle_pointer_focus(Cpu &c, std::uint32_t continuation,
@@ -1038,11 +897,6 @@ bool set_battle_pointer_focus(Cpu &c, std::uint32_t continuation,
                ld8(ring+40+ordinal)==3 && ld8(ring+1144+32*ordinal)==3;
     };
     if (!same_command()) return false;
-    auto fingerprint=[](unsigned a,unsigned n) {
-        std::uint64_t h=14695981039346656037ull;
-        for (unsigned i=0;i<n;++i) h=(h^ld8(a+i))*1099511628211ull;
-        return h;
-    };
     struct Code { unsigned address,size; std::uint64_t hash; };
     constexpr Code code[]={
         {0x2baa74,0x34,0x7efbde2726df7918ull},{0x2b9c0c,0x174,0xac4de0b09ab29972ull},
@@ -1050,7 +904,7 @@ bool set_battle_pointer_focus(Cpu &c, std::uint32_t continuation,
         {0x11f3fc,0x24,0x4631886258d1c0c6ull},{0x11f420,0x120,0x5ce7ad6858f6fe54ull},
         {0x341f68,0x28,0x20267b9a1b49ff56ull},{0x341f90,0x78,0x4a8dd9dd4615a55dull},
         {0x342158,0xa8,0x116375f60e648245ull}};
-    for (auto s:code) if (!has_code(s.address) || fingerprint(s.address,s.size)!=s.hash) return false;
+    for (auto s:code) if (!has_code(s.address) || code_fingerprint(s.address,s.size)!=s.hash) return false;
     const Cpu saved=c;
     const int identity=g_current, wait_id=t->wait_id;
     g_battle_call=true;

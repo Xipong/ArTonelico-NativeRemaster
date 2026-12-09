@@ -216,7 +216,7 @@ def install(test, port, project, put, json_put):
     # Sidecars follow the complete producer chain, never a successor's input.
     (generated / authored_binding).write_bytes((test.root / authored_binding).read_bytes())
     test.native_receipt['ui_source_profile'] = build.validate_ui_profile_receipt(generated, test.native_receipt, test.project)
-    test.native_receipt['native_slices'] = build.validate_slice_receipts(generated, test.runtime, test.native_receipt, test.project)
+    test.native_receipt['native_slices'], _ = build.validate_pipeline_receipts(generated, test.runtime, test.native_receipt, test.project)
     test.rebind_runtime_receipt()
     test.complete_native_profile = True
 
@@ -262,5 +262,5 @@ def bind_invented_elf(test, port, elf_sha256, json_put):
             inputs = build.authored_transition_units(inputs, record['units'])
         inputs[filename] = port.digest(path)
     test.native_receipt['ui_source_profile'] = build.validate_ui_profile_receipt(generated, test.native_receipt, test.project)
-    test.native_receipt['native_slices'] = build.validate_slice_receipts(generated, test.runtime, test.native_receipt, test.project)
+    test.native_receipt['native_slices'], _ = build.validate_pipeline_receipts(generated, test.runtime, test.native_receipt, test.project)
     test.rebind_runtime_receipt()

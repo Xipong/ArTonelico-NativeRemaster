@@ -6,6 +6,7 @@ retirement belong to at1_hip_textures. No graphics packet is synthesized there.
 """
 from __future__ import annotations
 
+from aot_stage import source_block as block
 import hashlib
 import re
 import struct
@@ -55,13 +56,6 @@ OWNERS = tuple(sorted({row[0] for row in SPANS}))
 
 def sha(data):
     return hashlib.sha256(data).hexdigest()
-
-
-def block(source, first, last):
-    a, b = f'L_{first:08X}:\n', f'L_{last:08X}:\n'
-    if source.count(a) != 1 or source.count(b) != 1 or source.index(a) >= source.index(b):
-        raise ValueError('HiP texture author boundaries changed')
-    return source[source.index(a):source.index(b)]
 
 
 def validate_elf(data):

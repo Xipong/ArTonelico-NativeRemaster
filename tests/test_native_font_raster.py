@@ -34,25 +34,18 @@ def winpath(p):
 LEGACY_RASTER = r"""static bool rasterize_glyph(char32_t c,const NativeFontConfig &font,Tile &out,std::string &error,NativeGlyphMetrics *metrics,int pen_inset) {
     out.fill(0);error.clear();if(russian_index(c)<0 && !(c>=0x20&&c<=0x7e)){error="not a Russian/printable ASCII glyph";return false;}
 #ifdef _WIN32
-    if(font.weight<100||font.weight>900||font.em<1||font.em>24||font.baseline<0||font.baseline>24||font.face.empty()||font.face.find('\0')!=std::string::npos||(font.registration!=FontRegistration::memory_private&&font.registration!=FontRegistration::file_private)) {error="invalid exact font metrics";return false;}
+    if(font.weight<100||font.weight>900||font.em<1||font.em>24||font.baseline<0||font.baseline>24||font.face.empty()||font.face.find('\0')!=std::string::npos) {error="invalid exact font metrics";return false;}
     auto wide=[](const std::string &s){int n=MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,s.data(),int(s.size()),nullptr,0);std::wstring out(n,L'\0');if(n)MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,s.data(),int(s.size()),out.data(),n);return out;};
     auto face_name=wide(font.face); if(face_name.empty()||face_name.size()>=LF_FACESIZE){error="font UTF8/face bound";return false;}
     struct PrivateFont {
-        std::wstring file; Bytes bytes; HANDLE memory{};
-        ~PrivateFont(){if(memory)RemoveFontMemResourceEx(memory);if(!file.empty())RemoveFontResourceExW(file.c_str(),FR_PRIVATE,nullptr);}
+        Bytes bytes; HANDLE memory{};
+        ~PrivateFont(){if(memory)RemoveFontMemResourceEx(memory);}
     } registration;
     if(!font.file.empty()) {
         if(!std::filesystem::is_regular_file(font.file)||font.file.extension()!=L".ttf"){error="private bundled TTF required";return false;}
-        if(font.registration==FontRegistration::file_private) {
-            registration.file=font.file.wstring();
-            if(AddFontResourceExW(registration.file.c_str(),FR_PRIVATE,nullptr)<=0){registration.file.clear();error="AddFontResourceExW FR_PRIVATE failed (UNC paths may be unsupported)";return false;}
-        }else{
-            // Memory fonts are inherently process-private and work on WSL UNC.
-            // Retain the bundled bytes/handle until every selected HFONT is gone.
-            registration.bytes=read_file(font.file,16u<<20);DWORD count=0;
-            registration.memory=AddFontMemResourceEx(registration.bytes.data(),DWORD(registration.bytes.size()),nullptr,&count);
-            if(!registration.memory||!count){error="AddFontMemResourceEx private registration failed";return false;}
-        }
+        registration.bytes=read_file(font.file,16u<<20);DWORD count=0;
+        registration.memory=AddFontMemResourceEx(registration.bytes.data(),DWORD(registration.bytes.size()),nullptr,&count);
+        if(!registration.memory||!count){error="AddFontMemResourceEx private registration failed";return false;}
     }
     struct Gdi {
         HDC dc=CreateCompatibleDC(nullptr);HFONT font{};HGDIOBJ old{};
@@ -158,7 +151,7 @@ void compare(char32_t c,const NativeFontConfig &font,int inset){
         throw std::runtime_error("baseline/session result, pixels or metrics differ");
     }
 }
-NativeFontConfig config(const char *path){return {std::filesystem::u8path(path),"Rounded Mplus 1c Medium",500,20,19,FontRegistration::memory_private,true};}
+NativeFontConfig config(const char *path){return {std::filesystem::u8path(path),"Rounded Mplus 1c Medium",500,20,19,true};}
 int main(int argc,char **argv){try{
     check(argc>=3,"MODE TTF [TILES]");const std::string mode=argv[1];auto font=config(argv[2]);
     if(mode=="new"||mode=="old"){
@@ -189,13 +182,9 @@ int main(int argc,char **argv){try{
         bad=font;bad.weight=400;compare(U'А',bad,1);bad=font;bad.em=22;compare(U'Д',bad,1);
         bad=font;bad.baseline=0;compare(U'А',bad,1);bad=font;bad.baseline=24;compare(U'Д',bad,1);
         bad=font;bad.face="\xff";compare(U'А',bad,1);bad.face=std::string("bad\0face",8);compare(U'А',bad,1);
-        bad=font;bad.registration=FontRegistration(19);compare(U'А',bad,1);
         bad=font;bad.file += L".missing.ttf";compare(U'А',bad,1);
         bad=font;bad.baseline=18;compare(U'А',bad,1);compare(U'А',font,1);
-        bad=font;bad.registration=FontRegistration::file_private;
-        // UNC file-private may be unsupported by GDI; preserve the exact refusal.
-        compare(U'А',bad,1);compare(U'А',font,1);
-        std::cout<<"pixel/metrics/66 identity/fixed/proportional/pen0+1/space/crop/missing/face/weight/em/baseline/file-private PASS\n";
+        std::cout<<"pixel/metrics/66 identity/fixed/proportional/pen0+1/space/crop/missing/face/weight/em/baseline PASS\n";
     }else if(mode=="cold"){
         const std::array chars{U'А',U'Ё',U'ё',U'A',U'j',U' '};
         std::array<Tile,chars.size()> pixels;
@@ -240,16 +229,12 @@ int main(int argc,char **argv){try{
         Tile tile;NativeGlyphMetrics metric;std::string why;
         check(font_backend::rasterize(U'А',font,tile,why,&metric,1),why.c_str());
         check(font_backend::rasterize(U'ё',font,tile,why,&metric,0),why.c_str());
-        auto file=font;file.registration=FontRegistration::file_private;
-        const bool file_ok=font_backend::rasterize(U'А',file,tile,why,&metric,1);
-        const auto file_error=why;
-        if(file_ok){
-            check(font_backend::rasterize(U'ё',file,tile,why,&metric,0),why.c_str());
-        }else check(file_error=="AddFontResourceExW FR_PRIVATE failed (UNC paths may be unsupported)",file_error.c_str());
+        auto system_font=font;system_font.file.clear();
+        check(!font_backend::rasterize(U'А',system_font,tile,why,&metric,1),"system font admitted");
         check(font_backend::rasterize(U'А',font,tile,why,&metric,1),why.c_str());
         auto absent=font;absent.file+=L".missing.ttf";
         check(!font_backend::rasterize(U'А',absent,tile,why,&metric,1),"missing source did not expire cache");
-        std::cout<<"file_private="<<(file_ok?"actual-success":file_error)<<"; session cleanup PASS\n";
+        std::cout<<"session cleanup PASS\n";
     }else if(mode=="invalidate"){
         Tile tile;NativeGlyphMetrics metric;std::string why;
         check(font_backend::rasterize(U'А',font,tile,why,&metric,1),why.c_str());
@@ -313,7 +298,7 @@ class FontRasterTests(unittest.TestCase):
         self.assertEqual(a,b, '161 exact tile pixels + advance/ink_right pairs changed')
         new,old=records
         result=command([exe, 'contracts', winpath(self.font)], env=env)
-        self.assertIn('file-private PASS',result.stdout)
+        self.assertIn('baseline PASS',result.stdout)
         self.assertIn('exact pixels and metrics PASS', command([exe, 'cold', winpath(self.font)], env=env).stdout)
         self.assertIn('stable pixels and metrics PASS', command([exe, 'labels', winpath(self.font)], env=env).stdout)
         # Invalidation uses only a disposable copied font, never the bundled TTF.

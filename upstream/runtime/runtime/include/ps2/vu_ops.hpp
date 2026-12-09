@@ -679,17 +679,6 @@ PS2_VU_INLINE std::uint32_t clip_value(const Vu0Regs &r, const Reg128 &s, std::u
     return ((r.clip << 6) | f) & 0xFFFFFFu;
 }
 
-PS2_VU_INLINE void clip(Vu0Regs &r, const Reg128 &s, std::uint32_t w) {
-    const std::int32_t lim = fp::key(w & fp::kAbs);
-    std::uint32_t f = 0;
-    for (int i = 0; i < 3; ++i) {
-        const std::int32_t x = fp::key(s.w[i]);
-        if (x > lim) f |= 1u << (i * 2);
-        if (x < -lim) f |= 2u << (i * 2);
-    }
-    r.clip = ((r.clip << 6) | f) & 0xFFFFFFu;
-}
-
 // The MAC, status and clip flags an instruction sets can be read four cycles later, and `t` counts cycles, not instructions:
 // it is the cycle the current pair issued at, after the stalls of ps2::vu::issue_cycle (or of the compiled program's plan).
 struct FlagPipe {

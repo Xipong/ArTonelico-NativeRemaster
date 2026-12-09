@@ -1812,7 +1812,7 @@ void prepare_label_font() {
         if (translated_dialogue_font && label_renderer.ready()) {
             const auto &picked = *translated_dialogue_font;
             if (picked.file == font.file && picked.face == font.face && picked.weight == font.weight &&
-                picked.em == font.em && picked.baseline == font.baseline && picked.registration == font.registration)
+                picked.em == font.em && picked.baseline == font.baseline)
                 dialogue_font_override = bundled_label_glyph;
         }
     } catch (const std::exception &e) {
@@ -2260,11 +2260,8 @@ std::span<const std::uint8_t> guest_blob() {return state.blob;}
 std::span<const char32_t> required_glyphs() {return state.glyphs;}
 bool cold_name_source(const std::filesystem::path &package, at1_text::Mode mode,
                       const at1_text::NativeFontConfig &font) {
-    const auto &f=state.admitted_font;
     return state.configured && !state.base && state.mode==mode &&
-        state.admitted_package==package && f.file==font.file && f.face==font.face &&
-        f.weight==font.weight && f.em==font.em && f.baseline==font.baseline &&
-        f.registration==font.registration && f.proportional==font.proportional;
+        state.admitted_package==package && state.admitted_font==font;
 }
 std::optional<ColdNameRow> cold_name_row(std::uint32_t source) {
     if (!state.configured || state.base) return {};

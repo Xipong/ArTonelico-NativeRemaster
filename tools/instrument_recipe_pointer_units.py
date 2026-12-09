@@ -6,25 +6,14 @@ desktop pointer and dialogue stages and adds Items, Shop and quantity hooks.
 """
 from __future__ import annotations
 import argparse
-import importlib.util
 import json
 from pathlib import Path
 import struct
 from instrument_fastboot_units import plain_path, read_inputs
-from aot_stage import publish, sha
-def _input_source_profiles():
-    # Do not add a new search-path dependency beyond the existing fastboot
-    # import contract. Load the adjacent manifest, not a global module.
-    script = Path(__file__).with_name('input_source_profiles.py')
-    if not script.is_file() or script.is_symlink():
-        raise ValueError('input source profile helper missing/symlink')
-    spec = importlib.util.spec_from_file_location('_at1_recipe_pointer_source_profiles', script)
-    helper = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(helper)
-    return helper
+from aot_stage import publish, sha, load_sibling
 
 
-_INPUT_SOURCE_PROFILES = _input_source_profiles()
+_INPUT_SOURCE_PROFILES = load_sibling(__file__, 'input_source_profiles')
 RECIPE_MODULE = _INPUT_SOURCE_PROFILES.RECIPE_MODULE
 RECIPE_DESKTOP_SOURCES = _INPUT_SOURCE_PROFILES.RECIPE_DESKTOP_SOURCES
 

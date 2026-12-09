@@ -116,19 +116,7 @@ def instrument_field(files, data):
     return result,hooks
 
 
-def _input_source_profiles():
-    # This producer historically supports spec_from_file_location without adding
-    # its directory to sys.path. Load the adjacent manifest, not a global module.
-    script = Path(__file__).with_name('input_source_profiles.py')
-    if not script.is_file() or script.is_symlink():
-        raise ValueError('input source profile helper missing/symlink')
-    spec = importlib.util.spec_from_file_location('_at1_pointer_source_profiles', script)
-    helper = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(helper)
-    return helper
-
-
-_INPUT_SOURCE_PROFILES = _input_source_profiles()
+_INPUT_SOURCE_PROFILES = _stage.load_sibling(__file__, 'input_source_profiles')
 DESKTOP_SOURCES = _INPUT_SOURCE_PROFILES.DESKTOP_SOURCES
 
 

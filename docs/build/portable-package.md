@@ -90,6 +90,7 @@ python3 tools/package_port.py --player \
 
 ```sh
 python3 tools/package_port.py --verify /absolute/new-release/ArTonelico-PLAYER.zip
+python3 tools/windows_toolchain.py /absolute/extracted/PLAYER
 python3 tools/package_port.py --help
 ```
 

@@ -5,6 +5,7 @@ Image policy and RGB compaction replace the retired residency/transport leaves.
 """
 from __future__ import annotations
 
+from aot_stage import replace_once as exact
 from hashlib import sha256
 import re
 import struct
@@ -44,11 +45,6 @@ def block(text,first,last):
     end=f'L_{last:08X}:\n' if last is not None else '\n}'
     b=text.index(end,a+len(marker))
     return text[a:b]
-
-
-def exact(text,old,new):
-    if text.count(old)!=1:raise ValueError('native backdrop seam drift: '+old[:100])
-    return text.replace(old,new,1)
 
 
 def retired(old,keep=()):

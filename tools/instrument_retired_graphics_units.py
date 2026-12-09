@@ -18,6 +18,7 @@ under the migrated display/effect owners and the retired graphics SDK.
 Their remaining page-count calls are internal to that closed component.
 The live CSR/Vblank callback machinery and general CPU DMA are outside it.
 """
+from aot_stage import source_block as part
 from hashlib import sha256
 import re
 
@@ -77,26 +78,6 @@ THREAD_FIRST,THREAD_LAST=0x39efe8,0x39f0d8
 THREAD_PIN='a230435323dc7af83ea62af72cbe5233d80ba24d61aed1a466bdf3795882ba06'
 
 
-def font_address(pc):
-    return any(first<=pc<last for first,last in FONT_RANGES)
-
-
-def material_address(pc):
-    return any(first<=pc<last for first,last in MATERIAL_RANGES)
-
-
-def part(text,first,last):
-    start=f'L_{first:08X}:\n'
-    if text.count(start)!=1:raise ValueError('retired graphics boundary changed')
-    begin=text.index(start)
-    if last:
-        end=f'L_{last:08X}:\n'
-        if text.count(end)!=1:raise ValueError('retired graphics boundary changed')
-        finish=text.index(end)
-    else:finish=text.rindex('\n}\n\n}')
-    return text[begin:finish]
-
-
 def instrument_unit(name,text,elf):
     if name not in SPANS and name!='unit_00A7.cpp':return text
     if sha256(elf).hexdigest()!=ELF_SHA256:raise ValueError('retired graphics source ELF changed')
@@ -123,19 +104,3 @@ def instrument_unit(name,text,elf):
             native=native.replace(line,'',1)
         text=text.replace(old,native,1)
     return '#include <stdexcept>\n'+text
-
-
-def validate_final(files):
-    units={name:value.decode('ascii') if isinstance(value,bytes) else value
-           for name,value in files.items() if re.fullmatch(r'unit_[0-9A-F]{4}\.cpp',name)}
-    slots={name[:-4]:{int(slot):int(pc,16) for slot,pc in
-                    re.findall(r'case (\d+)u: goto L_([0-9A-F]{8});',text)}
-           for name,text in units.items()}
-    for name,text in units.items():
-        source=re.sub(r'^// AT1_SOURCE[^\n]*\n','',text,flags=re.M)
-        targets={slots.get(unit,{}).get(int(slot),0) for unit,slot in
-                 re.findall(r'\b(unit_[0-9A-F]{4})\(c,\s*(\d+)u',source)}
-        targets.update(int(pc,16) for pc in re.findall(r'\bc\.pc\s*=\s*0x([0-9A-Fa-f]+)',source))
-        for pc in targets:
-            if font_address(pc):raise ValueError(f'retired SDK font still has a source caller: {name}:{pc:#x}')
-            if material_address(pc):raise ValueError(f'retired SDK material still has a source caller: {name}:{pc:#x}')

@@ -4,6 +4,7 @@ The resource transform composes these modules. Field membership handlers
 replace the owned actor table, while the remaining source callbacks keep
 their original ordered continuations.
 """
+from aot_stage import source_block as block
 import hashlib
 import re
 
@@ -419,13 +420,6 @@ def instrument_scene_registry(source, owner=SCENE_OWNER):
         slot_reads(start, stop, address, count)
         skip(start, cursor, 7)
     return include + source
-
-
-def block(text, lo, hi):
-    a, b = f'L_{lo:08X}:\n', f'L_{hi:08X}:\n'
-    if text.count(a)!=1 or text.count(b)!=1:
-        raise ValueError('missing/duplicate resource seam')
-    return text[text.index(a):text.index(b)]
 
 
 QMAP_FIELD_ROSTER = (0x1b0088,0x1b02fc,

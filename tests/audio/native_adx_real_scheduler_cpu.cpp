@@ -1,23 +1,8 @@
-#include "at1_native_music.hpp"
-#include "ps2/memory.hpp"
-#include "ps2/mmi.hpp"
-#include <algorithm>
-#include <cstring>
-#include <fstream>
-#include <iostream>
-#include <random>
-#include <stdexcept>
-#include <vector>
+#include "adx_guest.hpp"
 namespace ps2 {
-alignas(16) std::uint8_t g_ram[kRamSize]{}, g_spr[kScratchpadSize]{};
 
 unsigned polls=0,mono_pairs=0,stereo_pairs=0;
 bool preempt(Cpu&){++polls;return true;}
-std::uint8_t slow_ld8(unsigned){throw std::runtime_error("unexpected device byte");}
-std::uint16_t slow_ld16(unsigned){throw std::runtime_error("unexpected device halfword");}
-std::uint32_t slow_ld32(unsigned){throw std::runtime_error("unexpected device word");}
-void slow_st16(unsigned,std::uint16_t){throw std::runtime_error("unexpected device store");}
-void set32(Reg128&r,std::uint32_t v){r.sd[0]=static_cast<std::int32_t>(v);}
 void mono_pair(Cpu&c){at1_native_music::decode_adx_pair(c);++mono_pairs;}
 void stereo_pair(Cpu&c){at1_native_music::decode_adx_stereo_pair(c);++stereo_pairs;}
 std::uint64_t slow_ld64(unsigned){throw std::runtime_error("unexpected device doubleword");}
@@ -38,9 +23,7 @@ static_assert(sizeof(Job)==60 && offsetof(Job,phase)==12 && offsetof(Job,seed)==
 int main(int argc,char**argv) try {
  using namespace ps2;
  auto check=[](bool ok){if(!ok)throw std::runtime_error("real scheduler check");};
- check(argc==2);std::ifstream f(argv[1],std::ios::binary);std::vector<std::uint8_t>elf((std::istreambuf_iterator<char>(f)),{});
- auto word=[&](unsigned p){std::uint32_t v;std::memcpy(&v,elf.data()+p,4);return v;};
- for(unsigned i=0;i<(elf[44]|unsigned(elf[45])<<8);++i){auto p=word(28)+i*32;if(word(p)!=1)continue;check(word(p+8)+word(p+16)<=kRamSize);std::memcpy(g_ram+word(p+8),elf.data()+word(p+4),word(p+16));}
+ check(argc==2);load_adx_guest(argv[1]);
  struct Record{int h[4],coef[2];std::vector<unsigned char> data;};
  std::vector<Record> records;unsigned id;std::string hex;
  while(std::cin>>id){check(id==records.size());Record r;for(auto &v:r.h)std::cin>>v;for(auto &v:r.coef)std::cin>>v;std::cin>>hex;check(hex.size()==8*36*2);for(unsigned i=0;i<hex.size();i+=2)r.data.push_back(std::stoul(hex.substr(i,2),nullptr,16));records.push_back(r);}

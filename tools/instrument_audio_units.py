@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Source-bound archive playback plus ADX helpers for other CRI consumers."""
 from __future__ import annotations
-import argparse
 import hashlib
 import json
 from pathlib import Path
@@ -10,7 +9,7 @@ import struct
 from instrument_card_units import CARD_GATE, CONTROLLER_GATE
 from instrument_text_units import inventory
 from native_sources import AUDIO_PROJECT_ADAPTERS, AUDIO_RUNTIME_ADAPTERS
-from aot_stage import publish
+from aot_stage import bound_stage_cli, publish
 
 ADX_PAIR_AOT_SHA256 = 'bfc80841ee279401972d3ef4e565da307d2326734c0098a56f6199a21d658271'
 
@@ -448,23 +447,10 @@ def instrument(folder, output, elf, binding):
 
 
 def main():
-    ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument('operation', choices=('snapshot', 'apply'))
-    ap.add_argument('--input', type=Path, required=True)
-    ap.add_argument('--elf', type=Path, required=True)
-    ap.add_argument('--binding', type=Path, required=True)
-    ap.add_argument('--output', type=Path)
-    a = ap.parse_args()
-    if a.operation == 'snapshot':
-        with a.binding.open('x') as f:
-            json.dump(snapshot(a.input, a.elf), f, indent=2)
-    else:
-        if a.output is None:
-            ap.error('apply requires --output')
-        result = instrument(a.input, a.output, a.elf, json.loads(a.binding.read_text()))
+    result = bound_stage_cli(__doc__, snapshot, instrument)
+    if result is not None:
         print(json.dumps({'hooks': len(result['hooks']), 'output_files': len(result['files'])}))
 
 
 if __name__ == '__main__':
     main()
-

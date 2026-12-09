@@ -82,19 +82,3 @@ def instrument_unit(name,text,elf):
         # lifetime now replaces the previous late observer at 10D12C.
         text=text.replace('    ps2::at1_texture_manager::retire(c, c.r[16].w[0]);\n','')
     return '#include "at1_texture_manager.hpp"\n'+text
-
-
-def validate_final(files):
-    units={name:value.decode('ascii') if isinstance(value,bytes) else value
-           for name,value in files.items() if re.fullmatch(r'unit_[0-9A-F]{4}\.cpp',name)}
-    slots={name[:-4]:{int(slot):int(pc,16) for slot,pc in
-                    re.findall(r'case (\d+)u: goto L_([0-9A-F]{8});',text)}
-           for name,text in units.items()}
-    for name,text in units.items():
-        source=re.sub(r'^// AT1_SOURCE[^\n]*\n','',text,flags=re.M)
-        targets={slots.get(unit,{}).get(int(slot),0) for unit,slot in
-                 re.findall(r'\b(unit_[0-9A-F]{4})\(c,\s*(\d+)u',source)}
-        targets.update(int(pc,16) for pc in re.findall(r'c\.pc\s*=\s*0x([0-9A-F]{8})u',source))
-        for pc in targets:
-            if any(first<=pc<last for first,last in RETIRED):
-                raise ValueError(f'retired texture placement still has a source caller: {name}:{pc:#x}')

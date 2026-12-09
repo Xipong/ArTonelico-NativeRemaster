@@ -14,7 +14,9 @@ import struct
 from build_native_labels import PROFILE, profile, elf_reader, load
 from instrument_text_units import instrument_hymmnos_packets, inventory
 from native_sources import TEXTURE_LABEL_NATIVE_SOURCES
-from aot_stage import publish
+from aot_stage import publish, load_sibling
+
+input_identity = load_sibling(__file__, 'instrument_input_identity')
 
 UNIT = 'unit_0006.cpp'
 
@@ -66,15 +68,6 @@ def validate_aot(sources, p, elf):
             raise ValueError('native label complete AOT consumer drift: ' + span['name'])
 
 
-def input_source_identity():
-    # Preserve explicit spec imports: load only the exact adjacent helper.
-    import importlib.util
-    spec = importlib.util.spec_from_file_location(
-        '_at1_instrument_input_identity', Path(__file__).with_name('instrument_input_identity.py'))
-    helper = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(helper)
-    return helper
-
 def snapshot(folder, elf, binding_path=PROFILE):
     p, digest = profile(binding_path)
     elf_reader(Path(elf).read_bytes(), p)
@@ -82,7 +75,7 @@ def snapshot(folder, elf, binding_path=PROFILE):
     sources = {n: (Path(folder) / n).read_text() for n in files if n.endswith('.cpp')}
     validate_aot(sources, p, Path(elf).read_bytes())
     return {'format': 'at1-texture-label-unit-input-v1', 'elf_sha256': p['elf_sha256'], 'profile_sha256': digest, 'files': files,
-            'source_identity': input_source_identity().capture(Path(__file__).resolve().parents[1], 'texture_label')}
+            'source_identity': input_identity.capture(Path(__file__).resolve().parents[1], 'texture_label')}
 
 def initializer(raw):
     return '{' + ','.join(str(n) for n in raw) + '}'
@@ -121,7 +114,7 @@ def instrument(folder, output, elf, binding, binding_path=PROFILE):
     folder, output = Path(folder), Path(output)
     if output.exists() or output.is_symlink(): raise ValueError('refusing existing native label output')
     if folder.resolve().is_relative_to(output.resolve()) or output.resolve().is_relative_to(folder.resolve()): raise ValueError('native label input/output overlap')
-    input_source_identity().require_current(binding)
+    input_identity.require_current(binding)
     current = snapshot(folder, elf, binding_path)
     if current != binding: raise ValueError('native label generated input binding drift')
     p, digest = profile(binding_path)

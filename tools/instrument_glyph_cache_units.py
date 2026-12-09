@@ -1,4 +1,5 @@
 """Retire the glyph-cache SDK uploads and bind both authored consumers."""
+from aot_stage import replace_once as exact
 from hashlib import sha256
 import re
 
@@ -26,12 +27,6 @@ def authenticate_elf(elf):
     if image.read(0xa76eb0,16).hex()!='0180000000403ed0264112244112f4ff':
         raise ValueError('glyph record tag table drift')
     return image
-
-
-def exact(text,old,new):
-    if text.count(old)!=1:
-        raise ValueError('glyph source seam drift: '+old[:100])
-    return text.replace(old,new,1)
 
 
 def original(block):

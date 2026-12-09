@@ -85,6 +85,8 @@ with tempfile.TemporaryDirectory(prefix='ps2-labels-test-') as temp:
     # 1. The main executable enters a fixed-address overlay with the same branch shape.
     window = 0x300000
     (work / 'main.elf').write_bytes(elf([0x08000000 | (window >> 2), NOP]))
+    missing = run(work / 'main.elf', '--overlays', work / 'overlays', '--out', work / 'missing-out')
+    assert missing.returncode != 0 and not (work / 'missing-out').exists()
     (work / 'overlays').mkdir()
     words = shape(window)
     (work / 'overlays' / '00300000_branch.bin').write_bytes(struct.pack(f'<{len(words)}I', *words).ljust(0x400, b'\0'))

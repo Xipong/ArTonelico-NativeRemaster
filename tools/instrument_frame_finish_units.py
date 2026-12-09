@@ -1,5 +1,6 @@
 """Bind native game cadence to the original frame, scanline and wait owners."""
 
+from aot_stage import source_block as part
 from functools import lru_cache
 from hashlib import sha256
 import re
@@ -57,13 +58,6 @@ def authenticate(elf):
             found[target].append(index * 4 + 0xff000)
     if {pc: tuple(sites) for pc, sites in found.items()} != CALLERS:
         raise ValueError('frame cadence ELF caller set changed')
-
-
-def part(text, first, last):
-    a, b = f'L_{first:08X}:\n', f'L_{last:08X}:\n'
-    if text.count(a) != 1 or text.count(b) != 1 or text.index(a) >= text.index(b):
-        raise ValueError('frame cadence source boundaries changed')
-    return text[text.index(a):text.index(b)]
 
 
 def instrument_unit(name, text, elf):

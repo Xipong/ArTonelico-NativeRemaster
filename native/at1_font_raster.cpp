@@ -75,11 +75,6 @@ struct SourceFile {
         return true;
     }
 };
-bool same_config(const NativeFontConfig &a, const NativeFontConfig &b) {
-    return a.file == b.file && a.face == b.face && a.weight == b.weight &&
-        a.em == b.em && a.baseline == b.baseline && a.registration == b.registration &&
-        a.proportional == b.proportional;
-}
 std::wstring wide(const std::string &s) {
     const int n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, s.data(), int(s.size()), nullptr, 0);
     std::wstring result(n, L'\0');
@@ -88,8 +83,7 @@ std::wstring wide(const std::string &s) {
 }
 bool font_face(const NativeFontConfig &font, std::wstring &face, std::string &error) {
     if (font.weight < 100 || font.weight > 900 || font.em < 1 || font.em > 24 || font.baseline < 0 || font.baseline > 24 ||
-        font.face.empty() || font.face.find('\0') != std::string::npos ||
-        (font.registration != FontRegistration::memory_private && font.registration != FontRegistration::file_private)) {
+        font.face.empty() || font.face.find('\0') != std::string::npos) {
         error = "invalid exact font metrics"; return false;
     }
     face = wide(font.face);
@@ -101,7 +95,6 @@ struct Session {
     std::unique_ptr<SourceFile> source;
     Bytes supplied, bitmap;
     HANDLE memory{};
-    std::wstring registered_file;
     HDC dc{};
     HFONT font{};
     HGDIOBJ old{};
@@ -112,23 +105,12 @@ struct Session {
         if (font) DeleteObject(font);
         if (dc) DeleteDC(dc);
         if (memory) RemoveFontMemResourceEx(memory);
-        if (!registered_file.empty()) RemoveFontResourceExW(registered_file.c_str(), FR_PRIVATE, nullptr);
     }
     bool initialize(const std::wstring &face_name, std::string &error) {
-        if (source) {
-            if (!source->read(supplied, error)) return false;
-            if (config.registration == FontRegistration::file_private) {
-                if (AddFontResourceExW(config.file.c_str(), FR_PRIVATE, nullptr) <= 0) {
-                    error = "AddFontResourceExW FR_PRIVATE failed (UNC paths may be unsupported)";
-                    return false;
-                }
-                registered_file = config.file.wstring();
-            } else {
-                DWORD count = 0;
-                memory = AddFontMemResourceEx(supplied.data(), DWORD(supplied.size()), nullptr, &count);
-                if (!memory || !count) { error = "AddFontMemResourceEx private registration failed"; return false; }
-            }
-        }
+        if (!source->read(supplied, error)) return false;
+        DWORD count = 0;
+        memory = AddFontMemResourceEx(supplied.data(), DWORD(supplied.size()), nullptr, &count);
+        if (!memory || !count) { error = "AddFontMemResourceEx private registration failed"; return false; }
         dc = CreateCompatibleDC(nullptr);
         if (!dc) { error = "CreateCompatibleDC failed"; return false; }
         font = CreateFontW(-config.em, 0, 0, 0, config.weight, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
@@ -142,33 +124,31 @@ struct Session {
         }
         TEXTMETRICW tm{};
         if (!GetTextMetricsW(dc, &tm)) { error = "GetTextMetricsW failed"; return false; }
-        if (source) {
-            auto be16 = [&](std::size_t p) -> unsigned {
-                if (p > supplied.size() || supplied.size() - p < 2) throw std::runtime_error("TTF field bound");
-                return unsigned(supplied[p]) * 256 + supplied[p + 1];
-            };
-            auto be32 = [&](std::size_t p) -> std::uint32_t { return (std::uint32_t(be16(p)) << 16) | be16(p + 2); };
-            bool actual_weight = false;
-            const auto tables = be16(4);
-            for (unsigned i = 0; i < tables; ++i) {
-                const std::size_t p = 12 + std::size_t(i) * 16;
-                if (be32(p) != 0x4f532f32) continue;
-                const auto at = be32(p + 8), size = be32(p + 12);
-                if (at > supplied.size() || size > supplied.size() - at || size < 6)
-                    throw std::runtime_error("OS/2 table bound");
-                actual_weight = int(be16(at + 4)) == config.weight;
-            }
-            if (!actual_weight) { error = "exact intrinsic TTF weight mismatch (synthetic weight refused)"; return false; }
-            const auto n = GetFontData(dc, 0, 0, nullptr, 0);
-            if (n == GDI_ERROR || n != supplied.size()) { error = "selected font is not the bundled TTF"; return false; }
-            Bytes actual(n);
-            if (GetFontData(dc, 0, 0, actual.data(), n) != n || actual != supplied) {
-                error = "selected private font data drift/substitution"; return false;
-            }
-            FileStamp after;
-            if (!source->snapshot(after) || !(source->stamp == after)) {
-                error = "private TTF changed during registration"; return false;
-            }
+        auto be16 = [&](std::size_t p) -> unsigned {
+            if (p > supplied.size() || supplied.size() - p < 2) throw std::runtime_error("TTF field bound");
+            return unsigned(supplied[p]) * 256 + supplied[p + 1];
+        };
+        auto be32 = [&](std::size_t p) -> std::uint32_t { return (std::uint32_t(be16(p)) << 16) | be16(p + 2); };
+        bool actual_weight = false;
+        const auto tables = be16(4);
+        for (unsigned i = 0; i < tables; ++i) {
+            const std::size_t p = 12 + std::size_t(i) * 16;
+            if (be32(p) != 0x4f532f32) continue;
+            const auto at = be32(p + 8), size = be32(p + 12);
+            if (at > supplied.size() || size > supplied.size() - at || size < 6)
+                throw std::runtime_error("OS/2 table bound");
+            actual_weight = int(be16(at + 4)) == config.weight;
+        }
+        if (!actual_weight) { error = "exact intrinsic TTF weight mismatch (synthetic weight refused)"; return false; }
+        const auto n = GetFontData(dc, 0, 0, nullptr, 0);
+        if (n == GDI_ERROR || n != supplied.size()) { error = "selected font is not the bundled TTF"; return false; }
+        Bytes actual(n);
+        if (GetFontData(dc, 0, 0, actual.data(), n) != n || actual != supplied) {
+            error = "selected private font data drift/substitution"; return false;
+        }
+        FileStamp after;
+        if (!source->snapshot(after) || !(source->stamp == after)) {
+            error = "private TTF changed during registration"; return false;
         }
         if (tm.tmWeight != config.weight || tm.tmHeight - tm.tmInternalLeading != config.em) {
             error = "exact font weight/em mismatch"; return false;
@@ -310,7 +290,12 @@ bool rasterize(char32_t c, const NativeFontConfig &font, Tile &out, std::string 
     static thread_local std::unique_ptr<Session> cached;
     try {
         if (pen_inset < 0 || pen_inset > 1) { error = "invalid glyph pen inset"; return false; }
-        if (cold_batch.active && !font.file.empty()) {
+        if (font.file.empty()) {
+            cached.reset();
+            error = "private bundled TTF required";
+            return false;
+        }
+        if (cold_batch.active) {
             auto &batch=cold_batch;
             if (!batch.session) {
                 std::wstring face;
@@ -327,7 +312,7 @@ bool rasterize(char32_t c, const NativeFontConfig &font, Tile &out, std::string 
             // core, UI and names. A foreign face cannot borrow these tiles.
             auto key=font;
             if (key.file!=batch.session->config.file) key.file=std::filesystem::absolute(key.file);
-            if (!same_config(batch.session->config,key)) {
+            if (batch.session->config != key) {
                 error="cold text consumers selected different fonts"; return false;
             }
             const auto inset=font.proportional ? pen_inset : 0;
@@ -346,21 +331,15 @@ bool rasterize(char32_t c, const NativeFontConfig &font, Tile &out, std::string 
         std::wstring face;
         if (!font_face(font, face, error)) return false;
         NativeFontConfig key = font;
-        std::unique_ptr<SourceFile> source;
-        if (!key.file.empty()) {
-            key.file = std::filesystem::absolute(key.file);
-            source = std::make_unique<SourceFile>();
-            if (!source->open(key.file, error)) { cached.reset(); return false; }
-        }
-        // Empty-file compatibility is intentionally uncached: there is no pinned
-        // supplied TTF against which to prove a stable installed font identity.
-        if (!source || !cached || !same_config(cached->config, key) || !(cached->source->stamp == source->stamp)) {
+        key.file = std::filesystem::absolute(key.file);
+        auto source = std::make_unique<SourceFile>();
+        if (!source->open(key.file, error)) { cached.reset(); return false; }
+        if (!cached || cached->config != key || !(cached->source->stamp == source->stamp)) {
             cached.reset(); // unregister the old face before selecting a replacement
             auto next = std::make_unique<Session>();
             next->config = std::move(key);
             next->source = std::move(source);
             if (!next->initialize(face, error)) return false;
-            if (!next->source) return next->glyph<1>(c, out, error, metrics, pen_inset);
             cached = std::move(next);
         }
         return cached->glyph<1>(c, out, error, metrics, pen_inset);

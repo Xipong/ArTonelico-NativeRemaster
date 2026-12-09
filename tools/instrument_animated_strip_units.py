@@ -1,6 +1,8 @@
 """Keep the animated strip's source projection/sort and publish native vertices."""
 from __future__ import annotations
 
+from aot_stage import replace_once as once
+from aot_stage import source_block as block
 import hashlib
 import re
 
@@ -14,21 +16,9 @@ SPANS=(
 )
 
 
-def block(text,first,last):
-    begin,end=f'L_{first:08X}:\n',f'L_{last:08X}:\n'
-    if text.count(begin)!=1 or text.count(end)!=1 or text.index(begin)>=text.index(end):
-        raise ValueError('animated strip source boundaries changed')
-    return text[text.index(begin):text.index(end)]
-
-
 def retired(old,keep=()):
     labels=[label for label in re.findall(r'^(L_[0-9A-F]{8}):$',old,re.M) if int(label[2:],16) not in keep]
     return ''.join(label+':\n' for label in labels)+'    ps2::animated_strip_source::retired_continuation();\n'
-
-
-def once(text,old,new):
-    if text.count(old)!=1:raise ValueError('animated strip source expression changed')
-    return text.replace(old,new,1)
 
 
 def direct(old):

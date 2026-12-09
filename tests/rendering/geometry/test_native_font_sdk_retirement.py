@@ -74,6 +74,7 @@ def test_retired_material_source_call_refused(transfer):
     raw=os.environ.get('AT1_GENERATED')
     if not raw:pytest.skip('requires pinned retail raw AT1_GENERATED')
     sys.path.insert(0,str(ROOT/'tools'))
+    from instrument_screen_units import validate_retired_calls
     import instrument_retired_graphics_units as retirement
     source=(Path(raw)/'unit_008F.cpp').read_text()
     # Use the actual AOT dispatch map. A new caller or continuation into any
@@ -84,9 +85,9 @@ def test_retired_material_source_call_refused(transfer):
     for first,last in retirement.MATERIAL_RANGES:
         work=f'unit_008F(c, {slots[first]}u, depth + 1u);' if transfer=='call' else f'c.pc = 0x{last-4:x}u | kUnwind; return;'
         with pytest.raises(ValueError,match='retired SDK material still has a source caller'):
-            retirement.validate_final({'unit_008F.cpp':dispatch,'unit_0001.cpp':work})
+            validate_retired_calls({'unit_008F.cpp':dispatch,'unit_0001.cpp':work})
     # These are genuine adjacent CPU callback/display entries, not removed
     # graphics builders. Their scheduler and ordinary calls remain legal.
     for pc in (0x33dc68,0x33eb50,0x33ef60,0x33f350):
         work=f'unit_008F(c, {slots[pc]}u, depth + 1u);' if transfer=='call' else f'c.pc = 0x{pc:x}u; return;'
-        retirement.validate_final({'unit_008F.cpp':dispatch,'unit_0001.cpp':work})
+        validate_retired_calls({'unit_008F.cpp':dispatch,'unit_0001.cpp':work})

@@ -9,7 +9,6 @@ Compose AFTER instrument_text_units.py; every unrelated byte/guard is preserved.
 No ELF, runtime, SDK or input source is ever written. Review the snapshot first.
 """
 from __future__ import annotations
-import argparse
 import importlib.util
 import json
 from pathlib import Path
@@ -917,32 +916,10 @@ def instrument(folder, output, elf, binding):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('operation', choices=('snapshot', 'apply'))
-    parser.add_argument('--input', type=Path, required=True)
-    parser.add_argument('--elf', type=Path, required=True)
-    parser.add_argument('--binding', type=Path, required=True)
-    parser.add_argument('--output', type=Path)
-    args = parser.parse_args()
-    binding = plain_path(args.binding)
-    # Snapshots must not mutate the input either (including an existing directory's ancestor).
-    folder = plain_path(args.input).resolve()
-    if binding.resolve().is_relative_to(folder):
-        parser.error('binding must be outside input')
-    if args.operation == 'snapshot':
-        data = snapshot(args.input, args.elf)
-        with binding.open('x', encoding='utf-8') as stream:
-            json.dump(data, stream, indent=2)
-            stream.write('\n')
-        print('generated widescreen input snapshot created; review/bind before apply')
-    else:
-        if args.output is None:
-            parser.error('apply requires --output')
-        result = instrument(args.input, args.output, args.elf, load_binding(binding))
+    result = _stage.bound_stage_cli(__doc__, snapshot, instrument)
+    if result is not None:
         print(json.dumps({'hooks': result['hooks'], 'output_files': len(result['files'])}))
 
 
 if __name__ == '__main__':
     main()
-
-

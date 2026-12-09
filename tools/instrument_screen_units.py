@@ -3,15 +3,16 @@
 from __future__ import annotations
 import argparse
 import json
+import re
 from pathlib import Path
 
 from instrument_fastboot_units import ELF_SHA256,ELF_SIZE,plain_path,read_inputs,sha
 from instrument_graphics_boot_units import instrument_unit as boot
 from instrument_frame_finish_units import instrument_unit as frame_finish
 from instrument_animated_strip_units import instrument_unit as animated_strip
-from instrument_graphics_sdk_units import instrument_unit as sdk, validate_final as validate_sdk
+from instrument_graphics_sdk_units import instrument_unit as sdk
 from instrument_texture_construction_units import instrument_unit as construction
-from instrument_texture_lifecycle_units import instrument_unit as texture_lifecycle, validate_final as validate_texture_lifecycle
+from instrument_texture_lifecycle_units import instrument_unit as texture_lifecycle
 from instrument_projected_units import instrument_unit as projected
 from instrument_capture_surface_units import instrument_unit as capture
 from instrument_screen_ui_units import instrument_unit as ui
@@ -28,9 +29,14 @@ from instrument_screen_ribbon_units import instrument_unit as ribbon
 from instrument_screen_callback_units import instrument_unit as callback_screen
 from instrument_geometry_record_units import instrument_unit as geometry_record
 from instrument_effect_mesh_units import instrument_unit as effect_mesh
-from instrument_retired_graphics_units import instrument_unit as retired_graphics, validate_final as validate_retired_graphics
-from instrument_vram_retirement_units import instrument_unit as vram_retirement, validate_final as validate_vram
-from instrument_texture_residency_units import instrument_unit as residency, validate_final as validate_residency
+from instrument_retired_graphics_units import instrument_unit as retired_graphics
+from instrument_vram_retirement_units import instrument_unit as vram_retirement
+from instrument_texture_residency_units import instrument_unit as residency
+from instrument_graphics_sdk_units import RETIRED as SDK_RANGES
+from instrument_vram_retirement_units import RETIRED as VRAM_RANGES
+from instrument_texture_lifecycle_units import RETIRED as PLACEMENT_RANGES
+from instrument_texture_residency_units import FIRST as EVICTION_FIRST, LAST as EVICTION_LAST
+from instrument_retired_graphics_units import FONT_RANGES, MATERIAL_RANGES
 from aot_stage import publish
 
 RECEIPT='at1-screen-instrumentation.json'
@@ -84,6 +90,33 @@ MODULES=(
 def module_sources(project):
     return {name:sha(plain_path(project/name).read_bytes()) for name in MODULES}
 
+def validate_retired_calls(files):
+    """Resolve cross-unit dispatch slots and scheduler PCs against retired source ranges."""
+    families = (
+        ('SDK font', FONT_RANGES), ('SDK material', MATERIAL_RANGES),
+        ('SDK entry', SDK_RANGES), ('VRAM owner', VRAM_RANGES),
+        ('texture placement', PLACEMENT_RANGES),
+        ('texture eviction', ((EVICTION_FIRST, EVICTION_LAST),)),
+    )
+    retired = {}
+    for family, ranges in families:
+        for first, last in ranges:
+            for pc in range(first, last, 4):
+                retired.setdefault(pc, family)
+    units = {name: data.decode('ascii') if isinstance(data, bytes) else data
+             for name, data in files.items() if re.fullmatch(r'unit_[0-9A-F]{4}\.cpp', name)}
+    slots = {(name[:-4], slot): int(pc, 16) for name, text in units.items()
+             for slot, pc in re.findall(r'case (\d+)u: goto L_([0-9A-F]{8});', text)}
+    for name, text in units.items():
+        # Source witnesses quote pre-transform calls that no longer execute.
+        code = re.sub(r'^// AT1_SOURCE[^\n]*\n', '', text, flags=re.M)
+        targets = {slots.get(call) for call in re.findall(r'\b(unit_[0-9A-F]{4})\(c,\s*(\d+)u', code)}
+        targets.update(int(pc, 16) for pc in re.findall(r'\bc\.pc\s*=\s*0x([0-9a-fA-F]+)', code))
+        for pc in targets - {None}:
+            if (family := retired.get(pc & ~3)) is not None:
+                raise ValueError(f'retired {family} still has a source caller: {name}:{pc:#x}')
+
+
 def instrument(folder,output,elf):
     folder,output,elf=plain_path(folder),plain_path(output),plain_path(elf)
     if output.exists() or output.resolve().is_relative_to(folder.resolve()) or folder.resolve().is_relative_to(output.resolve()):
@@ -128,11 +161,7 @@ def instrument(folder,output,elf):
         source=hse_transform(name,source)
         source=hse_pose(name,source)
         results[name]=source.encode('ascii')
-    validate_sdk(results)
-    validate_vram(results)
-    validate_residency(results)
-    validate_texture_lifecycle(results)
-    validate_retired_graphics(results)
+    validate_retired_calls(results)
     project=Path(__file__).resolve().parents[1]
     record={'format':'at1-screen-unit-output-v1',
             'input':{'elf_sha256':ELF_SHA256,'files':before},

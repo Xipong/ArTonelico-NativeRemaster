@@ -7,6 +7,7 @@ whether the required image/palette has actually been published.
 """
 from __future__ import annotations
 
+from aot_stage import replace_once
 from collections import deque
 from functools import lru_cache
 from hashlib import sha256
@@ -76,11 +77,6 @@ def authenticate(elf):
             raise ValueError('texture eviction acquired a data pointer')
 
 
-def replace_once(text,old,new):
-    if text.count(old)!=1:raise ValueError('texture source seam changed: '+old[:100])
-    return text.replace(old,new,1)
-
-
 def remove_touch(text,pc):
     continuation=pc+8
     call=(f'    {{ c.r[31].sd[0] = static_cast<std::int32_t>(0x{continuation:08X}u); '
@@ -145,23 +141,3 @@ def instrument_unit(name,text,elf):
     if re.search(r'\bunit_0003\(c,\s*175u',source):
         raise ValueError('unowned source texture residency call survived')
     return '#include "at1_texture_manager.hpp"\n'+text
-
-
-def validate_final(files):
-    units={name:value.decode('ascii') if isinstance(value,bytes) else value
-           for name,value in files.items() if re.fullmatch(r'unit_[0-9A-F]{4}\.cpp',name)}
-    slots={name[:-4]:{int(slot):int(pc,16) for slot,pc in
-                    re.findall(r'case (\d+)u: goto L_([0-9A-F]{8});',text)}
-           for name,text in units.items()}
-    surviving=[]
-    for name,text in units.items():
-        source=re.sub(r'^// AT1_SOURCE[^\n]*\n','',text,flags=re.M)
-        for target,entry in re.findall(r'\b(unit_[0-9A-F]{4})\(c,\s*(\d+)u',source):
-            pc=slots.get(target,{}).get(int(entry),0)
-            if FIRST<=pc<LAST:surviving.append((name,pc))
-        for target in re.findall(r'\bc\.pc\s*=\s*(0x[0-9a-fA-F]+)u',source):
-            pc=int(target,16)
-            if FIRST<=pc<LAST:surviving.append((name,pc))
-    if surviving:
-        detail=', '.join(f'{name}->{pc:#x}' for name,pc in sorted(set(surviving)))
-        raise ValueError('live source calls retired texture eviction: '+detail)

@@ -8,7 +8,6 @@ optionally widescreen instrumentation: all other files/bytes remain unchanged.
 Only cold-boot host binding enables the process session. No input/runtime writes.
 """
 from __future__ import annotations
-import argparse
 import importlib.util
 import json
 from pathlib import Path
@@ -171,28 +170,8 @@ def instrument(folder, output, elf, binding=None):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('operation', choices=('snapshot', 'apply'))
-    parser.add_argument('--input', type=Path, required=True)
-    parser.add_argument('--elf', type=Path, required=True)
-    parser.add_argument('--binding', type=Path)
-    parser.add_argument('--output', type=Path)
-    args = parser.parse_args()
-    binding = plain_path(args.binding) if args.binding is not None else None
-    if binding is not None and binding.resolve().is_relative_to(plain_path(args.input).resolve()):
-        parser.error('binding must be outside input')
-    if args.operation == 'snapshot':
-        if binding is None:
-            parser.error('snapshot requires --binding')
-        data = snapshot(args.input, args.elf)
-        with binding.open('x', encoding='utf-8') as stream:
-            json.dump(data, stream, indent=2)
-            stream.write('\n')
-        print('generated fastboot input snapshot created; review/bind before apply')
-    else:
-        if args.output is None:
-            parser.error('apply requires --output')
-        result = instrument(args.input, args.output, args.elf, load_binding(binding) if binding else None)
+    result = _stage.bound_stage_cli(__doc__, snapshot, instrument, binding_required=False)
+    if result is not None:
         print(json.dumps({'hooks': result['hooks'], 'output_files': len(result['files'])}))
 
 

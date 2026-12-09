@@ -1,14 +1,12 @@
 #!/usr/bin/env python3
 """Replace the retail movie upload author with owned native image publications."""
-import argparse
 from hashlib import sha256
-import json
 import re
 from pathlib import Path
 from struct import unpack_from
 
 import instrument_widescreen_units as wide
-from aot_stage import publish
+from aot_stage import bound_stage_cli, publish
 
 UNIT = 'unit_0013.cpp'
 SCENE_UNIT_SHA256 = '8c11634d234d9c07cadd18c188b5fdc31f9c4666a37accde0ef4e8ad80a546f9'
@@ -136,25 +134,7 @@ def instrument(folder, output, elf, binding):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('operation', choices=('snapshot', 'apply'))
-    parser.add_argument('--input', type=Path, required=True)
-    parser.add_argument('--elf', type=Path, required=True)
-    parser.add_argument('--binding', type=Path, required=True)
-    parser.add_argument('--output', type=Path)
-    args = parser.parse_args()
-    binding = wide.plain_path(args.binding)
-    if args.operation == 'snapshot':
-        if binding.resolve().is_relative_to(wide.plain_path(args.input).resolve()):
-            parser.error('binding must be outside input')
-        result = snapshot(args.input, args.elf)
-        with binding.open('x', encoding='utf-8') as stream:
-            json.dump(result, stream, indent=2)
-            stream.write('\n')
-    else:
-        if args.output is None:
-            parser.error('apply requires --output')
-        instrument(args.input, args.output, args.elf, wide.load_binding(binding))
+    bound_stage_cli(__doc__, snapshot, instrument)
 
 
 if __name__ == '__main__':

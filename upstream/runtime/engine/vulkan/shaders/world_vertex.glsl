@@ -1,3 +1,12 @@
+#ifndef PARTICLE_VERTEX
+#define PARTICLE_VERTEX false
+#endif
+#ifndef FIELD_VERTEX
+#define FIELD_VERTEX false
+#endif
+#ifndef QMAP_BILLBOARD
+#define QMAP_BILLBOARD false
+#endif
 #include "world_model.glsl"
 #ifndef AT1_MODEL_TRIANGLES
 #define AT1_MODEL_TRIANGLES AT1_RIGID_MODEL_TRIANGLES

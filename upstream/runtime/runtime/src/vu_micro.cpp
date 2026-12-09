@@ -30,14 +30,10 @@ namespace ps2::vu {
 
 namespace {
 
-struct Unit {
-    Vu0Regs *regs;
-    std::uint8_t *code;
-    std::uint8_t *data;
-    std::uint32_t code_mask;
-    std::uint32_t data_qwords;
-    std::uint32_t tpc;
-    vuops::FlagPipe *pipe = nullptr;
+constexpr std::uint32_t kCodeMask = 4095u;
+
+struct MicroPipeline {
+    vuops::FlagPipe flags;
     // FSSET waits for the upper instruction of its pair: the sticky flags it
     // sets replace those of the status that instruction writes (Metal Gear
     // Solid 3 clears them next to an OPMSUB before testing its collision
@@ -74,15 +70,15 @@ struct QBranches {
 };
 QBranches g_q_branches;
 
-void read_q(const Unit &u, vuops::FlagPipe &pipe, Vu0Regs &r, std::uint32_t pc, std::uint32_t hi) {
+void read_q(vuops::FlagPipe &pipe, Vu0Regs &r, std::uint32_t pc, std::uint32_t hi) {
     if (!pipe.q_pending || !reads_q(hi)) return;
-    QDelay &d = g_q_kind[(pc & u.code_mask) >> 3];
+    QDelay &d = g_q_kind[(pc & kCodeMask) >> 3];
     if (d.generation != g_generation) {
         const auto generation=g_generation;
         auto &branches=g_q_branches;
-        d.value=q_read_kind_with_branches(u.code,u.code_mask,pc,[&]() -> const QBranchIndex & {
+        d.value=q_read_kind_with_branches(g_vu0_code,kCodeMask,pc,[&]() -> const QBranchIndex & {
             if(branches.generation!=generation) {
-                branches.index.rebuild(u.code,u.code_mask);
+                branches.index.rebuild(g_vu0_code,kCodeMask);
                 branches.generation=generation;
             }
             return branches.index;
@@ -95,10 +91,6 @@ void read_q(const Unit &u, vuops::FlagPipe &pipe, Vu0Regs &r, std::uint32_t pc, 
 
 std::uint64_t g_reported = 0;
 
-Unit unit_of() {
-    return Unit{&g_cpu.vu0, g_vu0_code, g_vu0_mem, 4095u, 256u, g_cpu.vu0.tpc};
-}
-
 struct UpperOut {
     int target = -1;
     Reg128 value{};
@@ -109,31 +101,6 @@ struct UpperOut {
 };
 
 constexpr int kAcc = 32;
-
-std::uint32_t mac_flags(const Reg128 &v, unsigned dest) {
-    std::uint32_t mac = 0;
-    for (int i = 0; i < 4; ++i) {
-        if (!(dest & (8u >> i))) continue;
-        const std::uint32_t bit = 3u - static_cast<std::uint32_t>(i);
-        const std::uint32_t x = v.w[i];
-        if (!(x & 0x7F800000u)) mac |= 1u << bit;
-        if (x & 0x80000000u) mac |= 1u << (bit + 4);
-        if ((x & 0x7FFFFFFFu) == 0x7FFFFFFFu) mac |= 1u << (bit + 12);
-    }
-    return mac;
-}
-
-void set_flags(Vu0Regs &r, const Reg128 &v, unsigned dest) {
-    const std::uint32_t mac = mac_flags(v, dest);
-    r.mac = mac;
-    std::uint32_t status = r.status & 0xFF0u;
-    if (mac & 0x000Fu) status |= 0x1u;
-    if (mac & 0x00F0u) status |= 0x2u;
-    if (mac & 0x0F00u) status |= 0x4u;
-    if (mac & 0xF000u) status |= 0x8u;
-    status |= (status & 0xFu) << 6;
-    r.status = (status & ~0x30u) | (r.status & 0x30u);
-}
 
 template <typename F>
 UpperOut lanes(int target, unsigned dest, bool flags, F f) {
@@ -301,15 +268,7 @@ void commit(Vu0Regs &r, const UpperOut &o) {
         for (int i = 0; i < 4; ++i)
             if (o.dest & (8u >> i)) dst.w[i] = o.value.w[i];
     }
-    if (o.flags) set_flags(r, o.value, o.dest);
-}
-
-std::uint8_t *qword(Unit &u, std::uint32_t index) {
-    return u.data + (index & (u.data_qwords - 1)) * 16;
-}
-
-void store_vi(Vu0Regs &r, unsigned index, std::uint32_t value) {
-    if (index) r.vi[index] = static_cast<std::uint16_t>(value);
+    if (o.flags) vuops::flags(r, o.value, o.dest);
 }
 
 // A VU branch that reads an integer register the instruction right before it
@@ -348,27 +307,25 @@ struct BranchView {
     }
 };
 
-void lower(Unit &u, std::uint32_t w, std::uint32_t pc, std::uint32_t &npc, bool &branch, const BranchView &view) {
-    Vu0Regs &r = *u.regs;
+void lower(MicroPipeline &pipeline, std::uint32_t w, std::uint32_t pc, std::uint32_t &npc, bool &branch, const BranchView &view) {
+    Vu0Regs &r = g_cpu.vu0;
     const unsigned dest = (w >> 21) & 15u, it = (w >> 16) & 15u, is = (w >> 11) & 15u, id = (w >> 6) & 15u;
     const std::uint32_t ft = (w >> 16) & 31u, fs = (w >> 11) & 31u;
     const std::int32_t imm11 = static_cast<std::int32_t>(w << 21) >> 21;
-    const auto clip_flags = [&]() { return u.pipe ? u.pipe->clip() : r.clip; };
-    const auto status_flags = [&]() { return u.pipe ? u.pipe->status() : r.status; };
-    const auto mac_flags_now = [&]() { return u.pipe ? u.pipe->mac() : r.mac; };
+    auto &pipe = pipeline.flags;
     const auto branch_to = [&](std::uint32_t target) {
-        npc = target & u.code_mask;
+        npc = target & kCodeMask;
         branch = true;
     };
     if ((w >> 25) == 0x40u) {
         const unsigned funct = w & 63u;
         if (funct < 0x3C) {
             switch (funct) {
-            case 0x30: store_vi(r, id, r.vi[is] + r.vi[it]); break;
-            case 0x31: store_vi(r, id, r.vi[is] - r.vi[it]); break;
-            case 0x32: store_vi(r, it, r.vi[is] + static_cast<std::uint32_t>(static_cast<std::int32_t>(((w >> 6) & 31u) << 27) >> 27)); break;
-            case 0x34: store_vi(r, id, r.vi[is] & r.vi[it]); break;
-            case 0x35: store_vi(r, id, r.vi[is] | r.vi[it]); break;
+            case 0x30: vuops::set_vi(r, id, r.vi[is] + r.vi[it]); break;
+            case 0x31: vuops::set_vi(r, id, r.vi[is] - r.vi[it]); break;
+            case 0x32: vuops::set_vi(r, it, r.vi[is] + static_cast<std::uint32_t>(static_cast<std::int32_t>(((w >> 6) & 31u) << 27) >> 27)); break;
+            case 0x34: vuops::set_vi(r, id, r.vi[is] & r.vi[it]); break;
+            case 0x35: vuops::set_vi(r, id, r.vi[is] | r.vi[it]); break;
             default:
                 if (g_reported++ < 32) std::fprintf(stderr, "[vu] lower op 0x%08X at 0x%04X\n", w, pc);
                 break;
@@ -381,63 +338,63 @@ void lower(Unit &u, std::uint32_t w, std::uint32_t pc, std::uint32_t &npc, bool 
         case 0x30: if (ft) for (int i = 0; i < 4; ++i) if (dest & (8u >> i)) r.vf[ft].w[i] = r.vf[fs].w[i]; break;
         case 0x31: if (ft) { const Reg128 s = r.vf[fs]; for (int i = 0; i < 4; ++i) if (dest & (8u >> i)) r.vf[ft].w[i] = s.w[(i + 1) & 3]; } break;
         case 0x34: {
-            const std::uint8_t *q = qword(u, r.vi[is]);
+            const std::uint8_t *q = vuops::qword(g_vu0_mem, r.vi[is]);
             if (ft) for (int i = 0; i < 4; ++i) if (dest & (8u >> i)) std::memcpy(&r.vf[ft].w[i], q + i * 4, 4);
-            store_vi(r, is, r.vi[is] + 1u);
+            vuops::set_vi(r, is, r.vi[is] + 1u);
             break;
         }
         case 0x35: {
-            std::uint8_t *q = qword(u, r.vi[it]);
+            std::uint8_t *q = vuops::qword(g_vu0_mem, r.vi[it]);
             for (int i = 0; i < 4; ++i) if (dest & (8u >> i)) std::memcpy(q + i * 4, &r.vf[fs].w[i], 4);
-            store_vi(r, it, r.vi[it] + 1u);
+            vuops::set_vi(r, it, r.vi[it] + 1u);
             break;
         }
         case 0x36: {
-            store_vi(r, is, r.vi[is] - 1u);
-            const std::uint8_t *q = qword(u, r.vi[is]);
+            vuops::set_vi(r, is, r.vi[is] - 1u);
+            const std::uint8_t *q = vuops::qword(g_vu0_mem, r.vi[is]);
             if (ft) for (int i = 0; i < 4; ++i) if (dest & (8u >> i)) std::memcpy(&r.vf[ft].w[i], q + i * 4, 4);
             break;
         }
         case 0x37: {
-            store_vi(r, it, r.vi[it] - 1u);
-            std::uint8_t *q = qword(u, r.vi[it]);
+            vuops::set_vi(r, it, r.vi[it] - 1u);
+            std::uint8_t *q = vuops::qword(g_vu0_mem, r.vi[it]);
             for (int i = 0; i < 4; ++i) if (dest & (8u >> i)) std::memcpy(q + i * 4, &r.vf[fs].w[i], 4);
             break;
         }
         case 0x38: {
-            const std::uint32_t before = u.pipe ? u.pipe->begin_q(r) : r.q;
+            const std::uint32_t before = pipe.begin_q(r);
             vu::div(r, r.vf[fs].w[fsf], r.vf[ft].w[ftf]);
-            if (u.pipe) u.pipe->end_q(r, before, 7);
+            pipe.end_q(r, before, 7);
             break;
         }
         case 0x39: {
-            const std::uint32_t before = u.pipe ? u.pipe->begin_q(r) : r.q;
+            const std::uint32_t before = pipe.begin_q(r);
             vu::sqrt(r, r.vf[ft].w[ftf]);
-            if (u.pipe) u.pipe->end_q(r, before, 7);
+            pipe.end_q(r, before, 7);
             break;
         }
         case 0x3A: {
-            const std::uint32_t before = u.pipe ? u.pipe->begin_q(r) : r.q;
+            const std::uint32_t before = pipe.begin_q(r);
             vu::rsqrt(r, r.vf[fs].w[fsf], r.vf[ft].w[ftf]);
-            if (u.pipe) u.pipe->end_q(r, before, 13);
+            pipe.end_q(r, before, 13);
             break;
         }
-        case 0x3B: if (u.pipe) u.pipe->flush_q(r); break;
-        case 0x3C: store_vi(r, it, r.vf[fs].w[fsf]); break;
+        case 0x3B: pipe.flush_q(r); break;
+        case 0x3C: vuops::set_vi(r, it, r.vf[fs].w[fsf]); break;
         case 0x3D: if (ft) { const std::uint32_t v = static_cast<std::uint32_t>(static_cast<std::int32_t>(static_cast<std::int16_t>(r.vi[is]))); for (int i = 0; i < 4; ++i) if (dest & (8u >> i)) r.vf[ft].w[i] = v; } break;
         case 0x3E: {
-            const std::uint8_t *q = qword(u, r.vi[is]);
+            const std::uint8_t *q = vuops::qword(g_vu0_mem, r.vi[is]);
             for (int i = 0; i < 4; ++i)
                 if (dest & (8u >> i)) {
                     std::uint16_t v;
                     std::memcpy(&v, q + i * 4, 2);
-                    store_vi(r, it, v);
+                    vuops::set_vi(r, it, v);
                     break;
                 }
             break;
         }
         case 0x3F: {
-            std::uint8_t *q = qword(u, r.vi[is]);
+            std::uint8_t *q = vuops::qword(g_vu0_mem, r.vi[is]);
             const std::uint32_t v = r.vi[it];
             for (int i = 0; i < 4; ++i) if (dest & (8u >> i)) std::memcpy(q + i * 4, &v, 4);
             break;
@@ -449,8 +406,8 @@ void lower(Unit &u, std::uint32_t w, std::uint32_t pc, std::uint32_t &npc, bool 
         case 0x41: if (ft) for (int i = 0; i < 4; ++i) if (dest & (8u >> i)) r.vf[ft].w[i] = (r.r & 0x7FFFFFu) | fp::kOne; break;
         case 0x42: r.r = r.vf[fs].w[fsf] & 0x7FFFFFu; break;
         case 0x43: r.r = (r.r ^ r.vf[fs].w[fsf]) & 0x7FFFFFu; break;
-        case 0x68: store_vi(r, it, 0u); break;
-        case 0x69: store_vi(r, it, vif::itop(0)); break;
+        case 0x68: vuops::set_vi(r, it, 0u); break;
+        case 0x69: vuops::set_vi(r, it, vif::itop(0)); break;
         case 0x64: case 0x6C:
         case 0x70: case 0x71: case 0x72: case 0x73: case 0x74: case 0x75: case 0x76:
         case 0x78: case 0x79: case 0x7A: case 0x7B: case 0x7C: case 0x7D: case 0x7E:
@@ -464,59 +421,55 @@ void lower(Unit &u, std::uint32_t w, std::uint32_t pc, std::uint32_t &npc, bool 
     const std::uint32_t target = pc + 8u + static_cast<std::uint32_t>(imm11) * 8u;
     switch (w >> 25) {
     case 0x00: {
-        const std::uint8_t *q = qword(u, r.vi[is] + static_cast<std::uint32_t>(imm11));
+        const std::uint8_t *q = vuops::qword(g_vu0_mem, r.vi[is] + static_cast<std::uint32_t>(imm11));
         if (ft) for (int i = 0; i < 4; ++i) if (dest & (8u >> i)) std::memcpy(&r.vf[ft].w[i], q + i * 4, 4);
         break;
     }
     case 0x01: {
-        std::uint8_t *q = qword(u, r.vi[it] + static_cast<std::uint32_t>(imm11));
+        std::uint8_t *q = vuops::qword(g_vu0_mem, r.vi[it] + static_cast<std::uint32_t>(imm11));
         for (int i = 0; i < 4; ++i) if (dest & (8u >> i)) std::memcpy(q + i * 4, &r.vf[fs].w[i], 4);
         break;
     }
     case 0x04: {
-        const std::uint8_t *q = qword(u, r.vi[is] + static_cast<std::uint32_t>(imm11));
+        const std::uint8_t *q = vuops::qword(g_vu0_mem, r.vi[is] + static_cast<std::uint32_t>(imm11));
         for (int i = 0; i < 4; ++i)
             if (dest & (8u >> i)) {
                 std::uint16_t v;
                 std::memcpy(&v, q + i * 4, 2);
-                store_vi(r, it, v);
+                vuops::set_vi(r, it, v);
                 break;
             }
         break;
     }
     case 0x05: {
-        std::uint8_t *q = qword(u, r.vi[is] + static_cast<std::uint32_t>(imm11));
+        std::uint8_t *q = vuops::qword(g_vu0_mem, r.vi[is] + static_cast<std::uint32_t>(imm11));
         const std::uint32_t v = r.vi[it];
         for (int i = 0; i < 4; ++i) if (dest & (8u >> i)) std::memcpy(q + i * 4, &v, 4);
         break;
     }
-    case 0x08: store_vi(r, it, r.vi[is] + (((w >> 10) & 0x7800u) | (w & 0x7FFu))); break;
-    case 0x09: store_vi(r, it, r.vi[is] - (((w >> 10) & 0x7800u) | (w & 0x7FFu))); break;
-    case 0x10: store_vi(r, 1, (clip_flags() & 0xFFFFFFu) == (w & 0xFFFFFFu) ? 1u : 0u); break;
+    case 0x08: vuops::set_vi(r, it, r.vi[is] + (((w >> 10) & 0x7800u) | (w & 0x7FFu))); break;
+    case 0x09: vuops::set_vi(r, it, r.vi[is] - (((w >> 10) & 0x7800u) | (w & 0x7FFu))); break;
+    case 0x10: vuops::set_vi(r, 1, (pipe.clip() & 0xFFFFFFu) == (w & 0xFFFFFFu) ? 1u : 0u); break;
     case 0x11:
         r.clip = w & 0xFFFFFFu;
-        if (u.pipe) u.pipe->set_clip(r.clip, u.pipe->t - 4u);
+        pipe.set_clip(r.clip, pipe.t - 4u);
         break;
-    case 0x12: store_vi(r, 1, (clip_flags() & w & 0xFFFFFFu) ? 1u : 0u); break;
-    case 0x13: store_vi(r, 1, ((clip_flags() | w) & 0xFFFFFFu) == 0xFFFFFFu ? 1u : 0u); break;
-    case 0x14: store_vi(r, it, (status_flags() & 0xFFFu) == ((((w >> 10) & 0x800u) | (w & 0x7FFu))) ? 1u : 0u); break;
+    case 0x12: vuops::set_vi(r, 1, (pipe.clip() & w & 0xFFFFFFu) ? 1u : 0u); break;
+    case 0x13: vuops::set_vi(r, 1, ((pipe.clip() | w) & 0xFFFFFFu) == 0xFFFFFFu ? 1u : 0u); break;
+    case 0x14: vuops::set_vi(r, it, (pipe.status() & 0xFFFu) == ((((w >> 10) & 0x800u) | (w & 0x7FFu))) ? 1u : 0u); break;
     case 0x15:
-        if (u.pipe) {
-            u.fsset = static_cast<std::int32_t>((((w >> 10) & 0x800u) | (w & 0x7FFu)) & 0xFC0u);
-            break;
-        }
-        r.status = (status_flags() & 0x3Fu) | ((((w >> 10) & 0x800u) | (w & 0x7FFu)) & 0xFC0u);
+        pipeline.fsset = static_cast<std::int32_t>((((w >> 10) & 0x800u) | (w & 0x7FFu)) & 0xFC0u);
         break;
-    case 0x16: store_vi(r, it, status_flags() & (((w >> 10) & 0x800u) | (w & 0x7FFu))); break;
-    case 0x17: store_vi(r, it, (status_flags() & 0xFFFu) | (((w >> 10) & 0x800u) | (w & 0x7FFu))); break;
-    case 0x18: store_vi(r, it, (mac_flags_now() & 0xFFFFu) == r.vi[is] ? 1u : 0u); break;
-    case 0x1A: store_vi(r, it, mac_flags_now() & r.vi[is]); break;
-    case 0x1B: store_vi(r, it, (mac_flags_now() & 0xFFFFu) | r.vi[is]); break;
-    case 0x1C: store_vi(r, it, clip_flags() & 0xFFFu); break;
+    case 0x16: vuops::set_vi(r, it, pipe.status() & (((w >> 10) & 0x800u) | (w & 0x7FFu))); break;
+    case 0x17: vuops::set_vi(r, it, (pipe.status() & 0xFFFu) | (((w >> 10) & 0x800u) | (w & 0x7FFu))); break;
+    case 0x18: vuops::set_vi(r, it, (pipe.mac() & 0xFFFFu) == r.vi[is] ? 1u : 0u); break;
+    case 0x1A: vuops::set_vi(r, it, pipe.mac() & r.vi[is]); break;
+    case 0x1B: vuops::set_vi(r, it, (pipe.mac() & 0xFFFFu) | r.vi[is]); break;
+    case 0x1C: vuops::set_vi(r, it, pipe.clip() & 0xFFFu); break;
     case 0x20: branch_to(target); break;
-    case 0x21: store_vi(r, it, (pc + 16u) / 8u); branch_to(target); break;
+    case 0x21: vuops::set_vi(r, it, (pc + 16u) / 8u); branch_to(target); break;
     case 0x24: branch_to(static_cast<std::uint32_t>(r.vi[is]) * 8u); break;
-    case 0x25: { const std::uint32_t t = static_cast<std::uint32_t>(r.vi[is]) * 8u; store_vi(r, it, (pc + 16u) / 8u); branch_to(t); break; }
+    case 0x25: { const std::uint32_t t = static_cast<std::uint32_t>(r.vi[is]) * 8u; vuops::set_vi(r, it, (pc + 16u) / 8u); branch_to(t); break; }
     case 0x28: case 0x29: case 0x2C: case 0x2D: case 0x2E: case 0x2F: {
         const auto delayed = view.resolve();
         const auto bvi = [&](unsigned k) -> std::uint16_t {
@@ -810,34 +763,33 @@ void run(std::uint32_t address) {
 }
 
 void run_reference(std::uint32_t address) {
-    Unit u = unit_of();
-    Vu0Regs &r = *u.regs;
-    if (g_scan) scan_hazards(u.code);
+    MicroPipeline pipeline;
+    Vu0Regs &r = g_cpu.vu0;
+    if (g_scan) scan_hazards(g_vu0_code);
     static const bool log_calls = std::getenv("PS2_VU0_LOG") != nullptr;
     auto log_state = [&](const char *tag) {  // PS2_VU0_LOG=1: what each VU0 call sees and leaves (hashes of the code, the data and the registers), to compare two runs
         auto fnv = [](const void *p, std::size_t len) { std::uint32_t h = 2166136261u; for (std::size_t i = 0; i < len; ++i) h = (h ^ static_cast<const std::uint8_t *>(p)[i]) * 16777619u; return h; };
-        std::fprintf(stderr, "[%s] frame %llu addr %04X code %08X data %08X vf %08X vi", tag, static_cast<unsigned long long>(frame_count()), address, fnv(u.code, 4096), fnv(g_vu0_mem, 4096), fnv(u.regs->vf, 32 * 16));
-        for (int i = 0; i < 16; ++i) std::fprintf(stderr, " %04X", u.regs->vi[i]);
-        std::fprintf(stderr, " q %08X i %08X r %08X mac %04X st %03X clip %06X acc %08X\n", u.regs->q, u.regs->i, u.regs->r, u.regs->mac, u.regs->status, u.regs->clip, fnv(&u.regs->acc, 16));
+        std::fprintf(stderr, "[%s] frame %llu addr %04X code %08X data %08X vf %08X vi", tag, static_cast<unsigned long long>(frame_count()), address, fnv(g_vu0_code, 4096), fnv(g_vu0_mem, 4096), fnv(r.vf, 32 * 16));
+        for (int i = 0; i < 16; ++i) std::fprintf(stderr, " %04X", r.vi[i]);
+        std::fprintf(stderr, " q %08X i %08X r %08X mac %04X st %03X clip %06X acc %08X\n", r.q, r.i, r.r, r.mac, r.status, r.clip, fnv(&r.acc, 16));
     };
     if (log_calls) log_state("vu0call");
     const bool clock = g_clock_used;
-    vuops::FlagPipe pipe;
+    auto &pipe = pipeline.flags;
     pipe.start(r);
-    u.pipe = &pipe;
     std::uint32_t vf_ready[32][4] = {}, vi_ready[16] = {};
     Decoded *cache = g_decoded;
-    std::uint32_t pc = address & u.code_mask, npc = (pc + 8u) & u.code_mask;
+    std::uint32_t pc = address & kCodeMask, npc = (pc + 8u) & kCodeMask;
     bool ending = false;
     BranchView view;
     for (std::uint32_t steps = 0; steps < 1'000'000; ++steps) {
         if (!(steps & 0xFFu) && halted()) return;  // the window was closed: a program that does not end must not hold the close up for seconds
         std::uint32_t lo, hi;
-        std::memcpy(&lo, u.code + pc, 4);
-        std::memcpy(&hi, u.code + pc + 4, 4);
+        std::memcpy(&lo, g_vu0_code + pc, 4);
+        std::memcpy(&hi, g_vu0_code + pc + 4, 4);
         const std::uint32_t current = pc;
         pc = npc;
-        npc = (npc + 8u) & u.code_mask;
+        npc = (npc + 8u) & kCodeMask;
         if (clock) {
             Decoded &d = cache[current >> 3];
             if (!d.valid || d.lo != lo || d.hi != hi) d = decode_upper(lo, hi);
@@ -846,7 +798,7 @@ void run_reference(std::uint32_t address) {
         } else {
             ++pipe.t;
         }
-        read_q(u, pipe, r, current, hi);
+        read_q(pipe, r, current, hi);
         UpperOut out = upper(r, hi);
         bool branch = false;
         const auto was=BranchView::capture(r,lo,hi);
@@ -854,17 +806,17 @@ void run_reference(std::uint32_t address) {
             r.i = lo;
         } else {
             std::uint32_t target = npc;
-            lower(u, lo, current, target, branch, view);
+            lower(pipeline, lo, current, target, branch, view);
             if (branch) npc = target;
             if (branch && (lo >> 25) == 0x25u) note_vu0_call(target);
         }
         view.commit(was);
         commit(r, out);
         if (out.target >= 0 && out.flags) pipe.set_mac(r.mac, r.status);
-        if (u.fsset >= 0) {
-            r.status = (r.status & 0x3Fu) | static_cast<std::uint32_t>(u.fsset);
+        if (pipeline.fsset >= 0) {
+            r.status = (r.status & 0x3Fu) | static_cast<std::uint32_t>(pipeline.fsset);
             pipe.force_mac(r.mac, r.status);
-            u.fsset = -1;
+            pipeline.fsset = -1;
         }
         if (out.has_clip) {
             r.clip = out.clip;
@@ -888,10 +840,10 @@ void run_reference(std::uint32_t address) {
         for (int i = 0; i < 16; ++i) std::fprintf(stderr, " %04X", r.vi[i]);
         std::fprintf(stderr, "\n[vu0] code around pc:");
         for (std::uint32_t k = 0; k < 8; ++k) {
-            const std::uint32_t a = (pc + k * 8u - 24u) & u.code_mask;
+            const std::uint32_t a = (pc + k * 8u - 24u) & kCodeMask;
             std::uint32_t lo, hi;
-            std::memcpy(&lo, u.code + a, 4);
-            std::memcpy(&hi, u.code + a + 4, 4);
+            std::memcpy(&lo, g_vu0_code + a, 4);
+            std::memcpy(&hi, g_vu0_code + a + 4, 4);
             std::fprintf(stderr, " [%04X] %08X %08X", a, hi, lo);
         }
         std::fprintf(stderr, "\n");

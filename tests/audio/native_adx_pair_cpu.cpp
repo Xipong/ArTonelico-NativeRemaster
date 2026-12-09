@@ -1,31 +1,15 @@
-#include "at1_native_music.hpp"
-#include "ps2/memory.hpp"
-#include "ps2/mmi.hpp"
-#include <algorithm>
-#include <cstring>
-#include <fstream>
-#include <iostream>
-#include <random>
-#include <stdexcept>
-#include <vector>
+#include "adx_guest.hpp"
 namespace ps2 {
-alignas(16) std::uint8_t g_ram[kRamSize]{}, g_spr[kScratchpadSize]{};
 
 unsigned polls=0,native_pairs=0;
 bool preempt(Cpu&){++polls;return true;}
-std::uint8_t slow_ld8(unsigned){throw std::runtime_error("unexpected device byte");}
-std::uint32_t slow_ld32(unsigned){throw std::runtime_error("unexpected device word");}
-void slow_st16(unsigned,std::uint16_t){throw std::runtime_error("unexpected device store");}
-void set32(Reg128&r,std::uint32_t v){r.sd[0]=static_cast<std::int32_t>(v);}
 void pair(Cpu&c){at1_native_music::decode_adx_pair(c);++native_pairs;}
 }
 #include "native_adx_pair_aot.inc"
 int main(int argc,char**argv) try {
  using namespace ps2;unsigned cases=0,checks=0;
  auto check=[&](bool ok){++checks;if(!ok)throw std::runtime_error("ADX pair check "+std::to_string(checks)+" case "+std::to_string(cases));};
- check(argc==2);std::ifstream f(argv[1],std::ios::binary);std::vector<std::uint8_t>elf((std::istreambuf_iterator<char>(f)),{});
- auto word=[&](unsigned p){std::uint32_t v;std::memcpy(&v,elf.data()+p,4);return v;};
- for(unsigned i=0;i<(elf[44]|unsigned(elf[45])<<8);++i){auto p=word(28)+i*32;if(word(p)!=1)continue;check(word(p+8)+word(p+16)<=kRamSize);std::memcpy(g_ram+word(p+8),elf.data()+word(p+4),word(p+16));}
+ check(argc==2);load_adx_guest(argv[1]);
  std::mt19937 random(903);std::vector<std::uint8_t>before(kRamSize),expected(kRamSize);
  const unsigned input=0x1800000,output=0x1801000;
  auto state=[&](){Cpu c;auto*p=reinterpret_cast<std::uint8_t*>(&c);for(unsigned i=0;i<sizeof c;++i)p[i]=random();c.r[0]={};c.r[13].d[0]=input;c.r[6].d[0]=output;c.r[11].d[0]=0xa736c8;c.r[8].d[0]=65535;c.r[9].d[0]=32768;c.r[25].d[0]=32767;c.r[15].d[0]=1+random()%32768;for(unsigned r:{5,14,16,17})c.r[r].sd[0]=std::int16_t(random());c.budget=int(random()%200)-100;c.pc=0x3bfeb8;return c;};

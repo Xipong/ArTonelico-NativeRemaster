@@ -1,4 +1,6 @@
 """Complete source grids, projected polygons and sorted effect triangles."""
+from aot_stage import replace_once as once
+from aot_stage import source_block as part
 from hashlib import sha256
 import re
 
@@ -10,12 +12,6 @@ SPANS={
 }
 
 
-def part(text,first,last):
-    a,b=f'L_{first:08X}:\n',f'L_{last:08X}:\n'
-    if text.count(a)!=1 or text.count(b)!=1:raise ValueError('effect mesh source boundaries changed')
-    return text[text.index(a):text.index(b)]
-
-
 def retire(old,keep=()):
     labels=[pc for pc in re.findall(r'^L_([0-9A-F]{8}):$',old,re.M) if int(pc,16) not in keep]
     return ''.join(f'L_{pc}:\n' for pc in labels)+'    ps2::mesh_source::retired();\n'
@@ -25,11 +21,6 @@ def replace(text,first,last,new):
     old=part(text,first,last)
     keep={int(pc,16) for pc in re.findall(r'^L_([0-9A-F]{8}):$',new,re.M)}
     return text.replace(old,new+retire(old,keep),1)
-
-
-def once(text,old,new):
-    if text.count(old)!=1:raise ValueError('effect mesh source store changed')
-    return text.replace(old,new,1)
 
 
 def instrument_unit(name,text,elf):

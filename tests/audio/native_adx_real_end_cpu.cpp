@@ -1,32 +1,16 @@
 // Private, single-track seam proof. Generated reference WAV lives only in tmp.
 // Optional private-disc differential. No compressed/decoded media is exported.
-#include "at1_native_music.hpp"
-#include "ps2/memory.hpp"
-#include "ps2/mmi.hpp"
-#include <array>
-#include <cstring>
-#include <fstream>
-#include <iostream>
-#include <stdexcept>
-#include <vector>
+#include "adx_guest.hpp"
 namespace ps2 {
-alignas(16) std::uint8_t g_ram[kRamSize]{},g_spr[kScratchpadSize]{};
 
 bool preempt(Cpu&){throw std::runtime_error("unexpected preemption");}
-std::uint8_t slow_ld8(unsigned){throw std::runtime_error("device byte");}
-std::uint16_t slow_ld16(unsigned){throw std::runtime_error("device halfword");}
-std::uint32_t slow_ld32(unsigned){throw std::runtime_error("device word");}
-void slow_st16(unsigned,std::uint16_t){throw std::runtime_error("device store");}
-void set32(Reg128&r,std::uint32_t v){r.sd[0]=static_cast<std::int32_t>(v);}
 }
 #include "native_adx_real_aot.inc"
 #include "native_lossless_music.hpp"
 int main(int argc,char**argv)try {
  using namespace ps2;using namespace ps2::iop::native_music;
  auto check=[](bool ok,const char*why){if(!ok)throw std::runtime_error(why);};
- check(argc==3,"elf and temporary WAV required");std::ifstream f(argv[1],std::ios::binary);std::vector<std::uint8_t> elf((std::istreambuf_iterator<char>(f)),{});
- auto word=[&](unsigned p){std::uint32_t v;std::memcpy(&v,elf.data()+p,4);return v;};
- for(unsigned i=0;i<(elf[44]|unsigned(elf[45])<<8);++i){auto p=word(28)+i*32;if(word(p)!=1)continue;check(word(p+8)+word(p+16)<=kRamSize,"ELF bounds");std::memcpy(g_ram+word(p+8),elf.data()+word(p+4),word(p+16));}
+ check(argc==3,"elf and temporary WAV required");load_adx_guest(argv[1]);
  unsigned frames,start,end;int h0,h1,h2,h3,coef0,coef1;std::string hex;
  check(bool(std::cin>>frames>>start>>end>>h0>>h1>>h2>>h3>>coef0>>coef1>>hex),"record");
  const unsigned blocks=(frames+31)/32;check(blocks>0&&blocks<=100000&&start%32==0&&start<end&&end<=frames,"geometry");check(hex.size()==blocks*72,"payload bounds");

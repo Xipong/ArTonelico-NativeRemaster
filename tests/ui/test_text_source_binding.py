@@ -1,4 +1,4 @@
-"""Exercise scoped EVD reads without game data or a Windows font backend."""
+"""Exercise scoped EVD reads against the bundled ELF and controlled event data."""
 import hashlib
 import os
 from pathlib import Path
@@ -10,6 +10,7 @@ import pytest
 
 
 ROOT = Path(__file__).resolve().parents[2]
+ELF = ROOT / 'game-data/boot.elf'
 NATIVE = ROOT / 'native'
 RUNTIME = ROOT / 'upstream/runtime/runtime'
 HASH = lambda b: hashlib.sha256(b).digest()
@@ -35,61 +36,48 @@ def compact_payload(digest, events, rows):
 @pytest.fixture(scope='module')
 def build(tmp_path_factory):
     tmp = tmp_path_factory.mktemp('text-source-binding')
+    elf = ELF.read_bytes()
+    digest = HASH(elf)
     evd = evd_of(2)
-    elf = bytearray(0x545ef0 + 4558)
-    # Pinned constants for each synthetic ELF are compiled into the fixture.
-    # Only the ELF digest token is replaced; all production admission and read
-    # code, the archive/catalog binding and package checksum run unmodified.
-    retail_elf = '2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15'
-    source = (NATIVE / 'at1_text_overlay.cpp').read_text()
-    assert source.count(retail_elf) == 1
+    normal = compact_payload(digest, [(1, evd), (2, evd)], [(1, 0, TEXT), (1, 1, TEXT), (2, 0, TEXT)])
     (tmp / 'event').write_bytes(evd)
-    for kind in ('normal', 'large'):
-        if kind == 'large':
-            evd = evd_of(16384)
-            (tmp / 'large-event').write_bytes(evd)
-        digest = HASH(elf)
-        (tmp / (kind + '.elf')).write_bytes(elf)
-        if kind == 'large':
-            identities = [(event, ordinal) for event in (1, 2) for ordinal in range(16384)]
-            payload = compact_payload(digest, [(1, evd), (2, evd)], [(*identity, TEXT) for identity in identities])
-            # Keep a valid layout but make the canonical guest pool overflow.
-            expanded = TEXT[:2] * 64 + b'\0'
-            oversize = compact_payload(digest, [(1, evd), (2, evd)], [(*identity, expanded) for identity in identities[:27000]])
-            (tmp / 'too-much-text.at1ru').write_bytes(oversize + HASH(oversize))
-        else:
-            payload = compact_payload(digest, [(1, evd), (2, evd)], [(1, 0, TEXT), (1, 1, TEXT), (2, 0, TEXT)])
-        (tmp / (kind + '.at1ru')).write_bytes(payload + HASH(payload))
-        (tmp / 'fixture_text_overlay.cpp').write_text(source.replace(retail_elf, digest.hex()))
-        command = [
-            *shlex.split(os.environ.get('CXX', 'g++')), '-std=c++20', '-O2',
-            '-ffunction-sections', '-fdata-sections', '-I' + str(tmp), '-I' + str(NATIVE),
-            '-I' + str(RUNTIME / 'include'), ROOT / 'tests/ui/text_source_binding_cpu.cpp',
-            NATIVE / 'at1_story_controls.cpp', '-Wl,--gc-sections', '-o', tmp / kind,
-        ]
-        if os.environ.get('AT1_TEXT_SANITIZE') == '1':
-            command += ['-fsanitize=address,undefined', '-fno-sanitize-recover=all',
-                        '-fno-omit-frame-pointer', '-no-pie']
-        subprocess.run(command, check=True, timeout=90)
+    (tmp / 'normal.at1ru').write_bytes(normal + HASH(normal))
+    (tmp / 'wrong.at1ru').write_bytes(normal + bytes(32))
     (tmp / 'wrong.elf').write_bytes(elf[:-1])
-    (tmp / 'wrong.at1ru').write_bytes(payload + bytes(32))
+
+    evd = evd_of(16384)
+    (tmp / 'large-event').write_bytes(evd)
+    identities = [(event, ordinal) for event in (1, 2) for ordinal in range(16384)]
+    expanded = TEXT[:2] * 64 + b'\0'
+    for name, rows, replacement in [('large', identities, TEXT), ('too-much-text', identities[:27000], expanded)]:
+        payload = compact_payload(digest, [(1, evd), (2, evd)], [(*identity, replacement) for identity in rows])
+        (tmp / (name + '.at1ru')).write_bytes(payload + HASH(payload))
+
+    command = [
+        *shlex.split(os.environ.get('CXX', 'g++')), '-std=c++20', '-O2',
+        '-ffunction-sections', '-fdata-sections', '-I' + str(NATIVE), '-I' + str(RUNTIME / 'include'),
+        ROOT / 'tests/ui/text_source_binding_cpu.cpp', NATIVE / 'at1_story_controls.cpp',
+        '-Wl,--gc-sections', '-o', tmp / 'probe',
+    ]
+    if os.environ.get('AT1_TEXT_SANITIZE') == '1':
+        command += ['-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-fno-omit-frame-pointer', '-no-pie']
+    subprocess.run(command, check=True, timeout=90)
     return tmp
 
 
 @pytest.mark.parametrize('mode', ['valid', 'missing', 'elf', 'checksum',
                                   'named', 'named-drift', 'named-size', 'named-unreadable'])
 def test_scoped_rpk_binding(build, mode):
-    kind = 'normal'
-    result = subprocess.run([build / kind, mode,
-                             build / ('wrong.at1ru' if mode == 'checksum' else kind + '.at1ru'),
-                             build / ('wrong.elf' if mode == 'elf' else kind + '.elf'), build / 'event'],
+    result = subprocess.run([build / 'probe', mode,
+                             build / ('wrong.at1ru' if mode == 'checksum' else 'normal.at1ru'),
+                             (build / 'wrong.elf' if mode == 'elf' else ELF), build / 'event'],
                             check=True, text=True, capture_output=True, timeout=10)
     assert result.stdout.strip() == 'PASS ' + mode
 
 
 def test_guest_byte_validation_and_ram_boundaries(build):
-    result = subprocess.run([build / 'normal', 'guest-bytes', build / 'normal.at1ru',
-                             build / 'normal.elf', build / 'event'],
+    result = subprocess.run([build / 'probe', 'guest-bytes', build / 'normal.at1ru',
+                             ELF, build / 'event'],
                             check=True, text=True, capture_output=True, timeout=10)
     assert result.stdout.strip() == 'PASS guest-bytes'
 
@@ -98,14 +86,14 @@ def test_guest_byte_validation_and_ram_boundaries(build):
     ('large', 'large'), ('too-much-text', 'compact-refusal:session text blob bound'),
 ])
 def test_compact_host_row_and_guest_pool_bounds(build, payload_name, mode):
-    result = subprocess.run([build / 'large', mode, build / (payload_name + '.at1ru'),
-                             build / 'large.elf', build / 'large-event'],
+    result = subprocess.run([build / 'probe', mode, build / (payload_name + '.at1ru'),
+                             ELF, build / 'large-event'],
                             check=True, text=True, capture_output=True, timeout=20)
     assert result.stdout.strip() == 'PASS ' + mode
 
 
 def test_compact_v4_source_and_layout_guards(build):
-    digest = HASH((build / 'normal.elf').read_bytes())
+    digest = HASH(ELF.read_bytes())
     evd = (build / 'event').read_bytes()
     events = [(1, evd), (2, evd)]
     rows = [(1, 0, TEXT), (2, 0, TEXT), (1, 1, TEXT)]
@@ -138,6 +126,6 @@ def test_compact_v4_source_and_layout_guards(build):
     ]:
         path = build / 'compact.at1ru'
         path.write_bytes(payload + HASH(payload))
-        result = subprocess.run([build / 'normal', mode, path, build / 'normal.elf', build / 'event'],
+        result = subprocess.run([build / 'probe', mode, path, ELF, build / 'event'],
                                 check=True, text=True, capture_output=True, timeout=10)
         assert result.stdout.strip() == 'PASS ' + mode

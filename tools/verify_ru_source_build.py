@@ -207,11 +207,7 @@ def instrument_sources(build, source, runtime, raw, elf, obj, out, native, *, co
         with receipt_path.open('rb') as src, (out / receipt_name).open('xb') as dst:
             shutil.copyfileobj(src, dst)
         if mode == 'authored_effect':
-            hooks['asset_instrumenter'] = bound(source / 'tools/instrument_effect_asset_units.py')
-            hooks['glyph_instrumenter'] = bound(source / 'tools/instrument_glyph_cache_units.py')
-            hooks['hse_screen_instrumenter'] = bound(source / 'tools/instrument_hse_screen_writers.py')
-            hooks['hse_timeline_instrumenter'] = bound(source / 'tools/instrument_hse_timeline.py')
-            hooks['hse_pose_instrumenter'] = bound(source / 'tools/instrument_hse_pose.py')
+            hooks.update(build.authored_source_bindings(source))
         if mode == 'ui_text':
             hooks['source_profile'] = build.ui_source_profile(source)
         if mode == 'texture_label':
@@ -394,8 +390,8 @@ def main():
         prior = instrument_sources(build, source, runtime, raw, args.elf, obj, out, slice_native,
                                    completed=completed_transform)
         report['ui_source_profile'] = build.validate_ui_profile_receipt(prior, slice_native, source)
-        report['texture_label_validation'] = build.validate_texture_label_receipt(prior, runtime, slice_native, source)
-        report['native_slices'] = build.validate_slice_receipts(prior, runtime, slice_native, source)
+        report['native_slices'], report['texture_label_validation'] = build.validate_pipeline_receipts(
+            prior, runtime, slice_native, source)
         native = obj / 'n'
         report['compiled_game_inputs'] = build.game_inputs(prior, runtime)
         batch('source-native', native, [configure + ['-DPS2_GENERATED=' + win(prior)],

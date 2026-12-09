@@ -45,12 +45,12 @@ def test_actual_builder_executes_complete_native_profile(build_inputs, tmp_path,
     assert build.main() == 0
     receipt = json.loads((destination / 'build-receipt.json').read_text())
     final = Path(receipt['generated'])
-    assert receipt['native_slices'] == build.validate_slice_receipts(final, runtime, receipt)
+    assert receipt['native_slices'] == build.validate_pipeline_receipts(final, runtime, receipt)[0]
     assert any((final / unit.name).read_bytes() != unit.read_bytes() for unit in units)
     with (final / units[0].name).open('ab') as unit:
         unit.write(b'\n// changed after publication\n')
     with pytest.raises(ValueError, match='selected generated tree'):
-        build.validate_slice_receipts(final, runtime, receipt)
+        build.validate_pipeline_receipts(final, runtime, receipt)
 
 
 def test_player_archive_preserves_native_resource_bytes(package_case):

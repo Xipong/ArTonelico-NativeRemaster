@@ -2,9 +2,23 @@
 #extension GL_GOOGLE_include_directive : require
 #extension GL_EXT_samplerless_texture_functions : require
 #include "raster_shading.glsl"
+#ifdef AT1_WRITE_D32
+layout(depth_less) out float gl_FragDepth;
+#endif
+#ifdef AT1_DUAL_SOURCE
+layout(location=0,index=0) out vec4 result_color;
+layout(location=0,index=1) out vec4 result_weight;
+#else
 layout(location=0) out vec4 result_color;
+#endif
 void main() {
     RasterVertex frag=discrete_fragment(raster_fragment());
     PcSource source=pc_material_source(frag);
     result_color=pc_material_color(source);
+#ifdef AT1_DUAL_SOURCE
+    result_weight=vec4(source.weight);
+#endif
+#ifdef AT1_WRITE_D32
+    gl_FragDepth=pc_world_depth(frag);
+#endif
 }

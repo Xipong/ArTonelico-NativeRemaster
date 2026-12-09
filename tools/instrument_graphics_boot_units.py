@@ -5,6 +5,7 @@ real allocator records, CRT and vblank integration; renderer state and frame
 clears are native work, with no mutable display envelope or SDK context.
 """
 from __future__ import annotations
+from aot_stage import source_block as block
 from functools import lru_cache
 
 import hashlib
@@ -90,13 +91,6 @@ CALLERS = {
     0x335d08: (0x1064e8,),
     0x335e30: (0x106494,),
 }
-
-
-def block(text, first, last):
-    begin, end = f'L_{first:08X}:\n', f'L_{last:08X}:\n'
-    if text.count(begin) != 1 or text.count(end) != 1 or text.index(begin) >= text.index(end):
-        raise ValueError('native graphics boot boundaries changed')
-    return text[text.index(begin):text.index(end)]
 
 
 def validate_elf(elf):

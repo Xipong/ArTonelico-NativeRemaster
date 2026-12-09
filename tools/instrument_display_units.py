@@ -7,6 +7,7 @@ by at1_display_source. No input folder or retail data is modified.
 """
 from __future__ import annotations
 
+from aot_stage import source_block as block
 import hashlib
 import re
 import struct
@@ -41,13 +42,6 @@ CALLERS = (0x1067cc, 0x1067d8, 0x1068b4)
 
 def sha(data):
     return hashlib.sha256(data).hexdigest()
-
-
-def block(source, begin, end):
-    a, b = f'L_{begin:08X}:\n', f'L_{end:08X}:\n'
-    if source.count(a) != 1 or source.count(b) != 1 or source.index(a) >= source.index(b):
-        raise ValueError('native display source boundaries changed')
-    return source[source.index(a):source.index(b)]
 
 
 def validate_elf(data):

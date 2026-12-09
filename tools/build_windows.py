@@ -8,6 +8,7 @@ isolated runs; each invocation still publishes its own source-bound output.
 from __future__ import annotations
 import argparse
 from contextlib import ExitStack
+from functools import cache
 
 import errno
 import hashlib
@@ -26,56 +27,45 @@ import tempfile
 import time
 
 
+def load_tool(script: Path):
+    """Import a sibling tool when this driver itself was loaded by absolute path."""
+    if script.is_symlink() or not script.is_file():
+        raise ValueError('tool missing/symlink: ' + str(script))
+    name = '_at1_' + script.stem
+    spec = importlib.util.spec_from_file_location(name, script)
+    module = importlib.util.module_from_spec(spec)
+    previous = sys.modules.get(name)
+    search = sys.path[:]
+    try:
+        # Dataclass annotations can resolve their module while its body runs.
+        sys.modules[name] = module
+        sys.path.insert(0, str(script.parent))
+        spec.loader.exec_module(module)
+    finally:
+        sys.path[:] = search
+        if previous is None:
+            sys.modules.pop(name, None)
+        else:
+            sys.modules[name] = previous
+    return module
+
+
 def font_profile_tools():
-    path = Path(__file__).with_name('font_profiles.py')
-    spec = importlib.util.spec_from_file_location('_at1_font_profiles', path)
-    if not spec or not spec.loader:
-        raise ValueError('missing font profile tool')
-    helper = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(helper)
-    return helper
+    return load_tool(Path(__file__).with_name('font_profiles.py'))
 
 
 def ui_layout_tools():
-    path = Path(__file__).with_name('ui_layout.py')
-    spec = importlib.util.spec_from_file_location('_at1_ui_layout', path)
-    if not spec or not spec.loader:
-        raise ValueError('missing UI layout tool')
-    helper = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(helper)
-    return helper
+    return load_tool(Path(__file__).with_name('ui_layout.py'))
 
 
+@cache
 def build_workspace_tools():
-    """Also support exporters importing this driver without tools on sys.path."""
-    script = Path(__file__).resolve().with_name('build_workspace.py')
-    name = '_at1_build_workspace_' + hashlib.sha256(str(script).encode()).hexdigest()[:12]
-    if name not in sys.modules:
-        spec = importlib.util.spec_from_file_location(name, script)
-        helper = importlib.util.module_from_spec(spec)
-        sys.modules[name] = helper
-        try:
-            spec.loader.exec_module(helper)
-        except Exception:
-            sys.modules.pop(name, None)
-            raise
-    return sys.modules[name]
+    return load_tool(Path(__file__).with_name('build_workspace.py'))
 
 
+@cache
 def build_optimization_tools():
-    """Keep the optimization policy usable by absolute-path driver imports."""
-    script = Path(__file__).resolve().with_name('build_optimization.py')
-    name = '_at1_build_optimization_' + hashlib.sha256(str(script).encode()).hexdigest()[:12]
-    if name not in sys.modules:
-        spec = importlib.util.spec_from_file_location(name, script)
-        helper = importlib.util.module_from_spec(spec)
-        sys.modules[name] = helper
-        try:
-            spec.loader.exec_module(helper)
-        except Exception:
-            sys.modules.pop(name, None)
-            raise
-    return sys.modules[name]
+    return load_tool(Path(__file__).with_name('build_optimization.py'))
 
 
 def digest(path: Path) -> str:
@@ -107,18 +97,7 @@ def apply_api_transform(script: Path, source: Path, destination: Path, elf: Path
     return result
 
 
-def native_source_tools():
-    """Use the same source inventory for direct and absolute-path imports."""
-    script = Path(__file__).with_name('native_sources.py')
-    if not script.is_file() or script.is_symlink():
-        raise ValueError('native source mapping helper missing/symlink')
-    spec = importlib.util.spec_from_file_location('_at1_native_sources', script)
-    helper = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(helper)
-    return helper
-
-
-_NATIVE_SOURCES = native_source_tools()
+_NATIVE_SOURCES = load_tool(Path(__file__).with_name('native_sources.py'))
 input_source_profiles = _NATIVE_SOURCES.input_source_profiles
 DESKTOP_NATIVE_SOURCES = _NATIVE_SOURCES.DESKTOP_NATIVE_SOURCES
 RECIPE_DESKTOP_NATIVE_SOURCES = _NATIVE_SOURCES.RECIPE_DESKTOP_NATIVE_SOURCES
@@ -130,7 +109,6 @@ NAME_NATIVE_SOURCES = _NATIVE_SOURCES.NAME_NATIVE_SOURCES
 TEXTURE_LABEL_NATIVE_SOURCES = _NATIVE_SOURCES.TEXTURE_LABEL_NATIVE_SOURCES
 BATTLE_NATIVE_SOURCES = _NATIVE_SOURCES.BATTLE_NATIVE_SOURCES
 HD_NATIVE_SOURCES = _NATIVE_SOURCES.HD_NATIVE_SOURCES
-HD_SAMPLING_SOURCE = _NATIVE_SOURCES.HD_SAMPLING_SOURCE
 SLICE_NATIVE_SOURCES = _NATIVE_SOURCES.SLICE_NATIVE_SOURCES
 GAME_DATA_NATIVE_SOURCES = _NATIVE_SOURCES.GAME_DATA_NATIVE_SOURCES
 HOST_SUPPORT_HEADERS = _NATIVE_SOURCES.HOST_SUPPORT_HEADERS
@@ -205,16 +183,7 @@ def validate_pointer_sources(runtime: Path, transformed: dict, *, mode: str = 'p
 def resource_profile(project: Path | None = None):
     """Load the reviewed resource generator used by build and export gates."""
     project = project or Path(__file__).resolve().parents[1]
-    script = project / 'tools/resource_profile.py'
-    spec = importlib.util.spec_from_file_location('_at1_build_resource_profile', script)
-    helper = importlib.util.module_from_spec(spec)
-    search_path = sys.path[:]
-    try:
-        sys.path.insert(0, str(script.parent))
-        spec.loader.exec_module(helper)
-    finally:
-        sys.path[:] = search_path
-    return helper
+    return load_tool(project / 'tools/resource_profile.py')
 
 
 def resource_manifest_binding(project: Path | None = None) -> dict:
@@ -233,19 +202,7 @@ UI_PROFILE_VALIDATOR = 'tools/game_source_bindings.py'
 def ui_profile_validator():
     # Parse archive/project data with this builder's reviewed validator, never
     # by executing a Python member supplied inside an archive.
-    name = '_at1_build_ui_bindings'
-    spec = importlib.util.spec_from_file_location(name, Path(__file__).with_name('game_source_bindings.py'))
-    helper = importlib.util.module_from_spec(spec)
-    previous = sys.modules.get(name)
-    sys.modules[name] = helper
-    try:
-        spec.loader.exec_module(helper)
-    finally:
-        if previous is None:
-            sys.modules.pop(name, None)
-        else:
-            sys.modules[name] = previous
-    return helper
+    return load_tool(Path(__file__).with_name('game_source_bindings.py'))
 
 
 def ui_source_profile(project: Path | None = None) -> dict:
@@ -291,77 +248,53 @@ def authored_transition_units(previous: dict, units: dict) -> dict:
 
 
 def authored_instrumenter(mode='authored_effect'):
-    script = hook_script(mode)
-    spec = importlib.util.spec_from_file_location('_at1_receipt_' + mode, script)
-    if not spec or not spec.loader:
-        raise ValueError('missing authored instrumenter: '+mode)
-    helper = importlib.util.module_from_spec(spec)
-    search_path = sys.path[:]
-    try:
-        sys.path.insert(0, str(script.parent))
-        spec.loader.exec_module(helper)
-    finally:
-        sys.path[:] = search_path
-    return helper
+    return load_tool(hook_script(mode))
 
 
-def qualify_authored_transition(generated: Path, native: dict, previous: dict, project: Path, *,
-                                 mode='authored_effect') -> tuple[dict, dict]:
-    """Authenticate the selected authored slice as an actual link in the AOT chain."""
-    helper = authored_instrumenter(mode)
-    result, format_id = helper.RESULT, helper.FORMAT
-    hooks = native.get(mode+'_hooks')
-    path = generated / result
-    if (not isinstance(hooks, dict) or mode != 'authored_effect'
-            or native.get('build_profile') != 'at1-native-pc-v1'):
+AUTHORED_INSTRUMENTERS = {
+    'asset_instrumenter': 'instrument_effect_asset_units.py',
+    'glyph_instrumenter': 'instrument_glyph_cache_units.py',
+    'hse_screen_instrumenter': 'instrument_hse_screen_writers.py',
+    'hse_timeline_instrumenter': 'instrument_hse_timeline.py',
+    'hse_pose_instrumenter': 'instrument_hse_pose.py',
+}
+
+
+def authored_source_bindings(project):
+    return {key: file_binding(project / 'tools' / name) for key, name in AUTHORED_INSTRUMENTERS.items()}
+
+
+def qualify_authored_transition(generated: Path, native: dict, previous: dict, project: Path) -> tuple[dict, dict]:
+    """Authenticate the authored-effect transform and its predecessor."""
+    helper = authored_instrumenter()
+    hooks = native.get('authored_effect_hooks')
+    path = generated / helper.RESULT
+    if not isinstance(hooks, dict) or native.get('build_profile') != 'at1-native-pc-v1':
         raise ValueError('authored effect missing producer or invalid build profile')
-    script = project / ('tools/instrument_'+mode+'_units.py')
-    for p, key in ((script, 'script'), (path, 'receipt')):
-        if p.is_symlink() or not p.is_file() or {k:v for k,v in hooks.get(key, {}).items() if k!='path'} != file_binding(p):
-            raise ValueError('authored effect selected '+key+' binding drift')
-    binding = generated / (mode+'-hooks-binding.json')
-    if binding.is_symlink() or not binding.is_file() or {k:v for k,v in hooks.get('binding', {}).items() if k!='path'} != file_binding(binding):
-        raise ValueError('authored effect selected input binding drift')
+    script = project / 'tools/instrument_authored_effect_units.py'
+    binding = generated / 'authored_effect-hooks-binding.json'
+    for member, key in ((script, 'script'), (path, 'receipt'), (binding, 'binding')):
+        if (member.is_symlink() or not member.is_file()
+                or {k: v for k, v in hooks.get(key, {}).items() if k != 'path'} != file_binding(member)):
+            raise ValueError('authored effect selected ' + ('input binding' if key == 'binding' else key) + ' drift')
     record = json.loads(path.read_text())
     units = record.get('units')
-    if (record != json.loads(binding.read_text()) or record.get('format') != format_id
-            or record.get('elf_sha256') != native.get('elf_sha256') or not isinstance(units, dict) or not units):
+    if (record != json.loads(binding.read_text()) or record.get('format') != helper.FORMAT
+            or record.get('elf_sha256') != native.get('elf_sha256') or not isinstance(units, dict)
+            or record.get('slice') != helper.PRODUCTION or set(units) != helper.units_for(helper.PRODUCTION)):
         raise ValueError('authored effect format/ELF/unit binding drift')
-    if mode == 'authored_effect':
-        selected = helper.PRODUCTION
-        if record.get('slice') != selected or set(units) != helper.units_for(selected):
-            raise ValueError('authored effect selected slice drift')
-        asset_script = project / 'tools/instrument_effect_asset_units.py'
-        if hooks.get('asset_instrumenter') != file_binding(asset_script):
-            raise ValueError('authored effect asset instrumenter binding drift')
-        if hooks.get('glyph_instrumenter') != file_binding(project / 'tools/instrument_glyph_cache_units.py'):
-            raise ValueError('authored glyph instrumenter binding drift')
-        if hooks.get('hse_screen_instrumenter') != file_binding(project / 'tools/instrument_hse_screen_writers.py'):
-            raise ValueError('authored HSE screen instrumenter binding drift')
-        if hooks.get('hse_timeline_instrumenter') != file_binding(project / 'tools/instrument_hse_timeline.py'):
-            raise ValueError('authored HSE timeline instrumenter binding drift')
-        if hooks.get('hse_pose_instrumenter') != file_binding(project / 'tools/instrument_hse_pose.py'):
-            raise ValueError('authored HSE pose instrumenter binding drift')
+    for key, expected in authored_source_bindings(project).items():
+        if hooks.get(key) != expected:
+            raise ValueError('authored effect instrumenter binding drift: ' + key)
     updated = authored_transition_units(previous, units)
     updated[path.name] = digest(path)
     return updated, {'script':file_binding(script),'receipt':file_binding(path),'units':units}
 
 
-def validate_slice_receipts(generated: Path, runtime: Path, native: dict, project: Path | None = None) -> dict:
-    """Authenticate the selected tree, not a sidecar from an earlier stage.
-
-    Resource then native-pair audio precede the selected authored effect slice
-    and the LAST texture-label stage.
-    Each input authenticates the preceding output including its receipt.
-    This is also the exporter gate; no compiler/game execution is involved.
-    """
+def validate_pipeline_receipts(generated: Path, runtime: Path, native: dict, project: Path | None = None):
+    """Authenticate the cross-stage AOT receipts and the final compiler input tree."""
     project = project or Path(__file__).resolve().parents[1]
     canonical = native.get('canonical_native_sources', {})
-    enabled = any(n in canonical for n in SLICE_NATIVE_SOURCES)
-    if not enabled:
-        if any(mode+'_hooks' in native or (generated/name).exists() for mode,name in SLICE_RECEIPTS.items()):
-            raise ValueError('native slice producer without canonical sources')
-        return {}
     if native.get('resource_manifest') != resource_manifest_binding(project):
         raise ValueError('native slice selected resource manifest drift')
     result, previous = {}, None
@@ -417,18 +350,8 @@ def validate_slice_receipts(generated: Path, runtime: Path, native: dict, projec
             raise ValueError('native slice transform chain drift: '+mode)
         previous = {**outputs, filename: digest(path)}
         result[mode] = {'script': file_binding(script), 'receipt': file_binding(path), 'adapter_sources': adapters}
-    if ('authored_effect_hooks' in native or (generated/'at1-authored-effect-instrumentation.json').exists()
-            or native.get('build_profile') == 'at1-native-pc-v1'):
-        if previous is None:
-            raise ValueError('authored effect has no authenticated predecessor')
-        previous, result['authored_effect'] = qualify_authored_transition(generated,native,previous,project)
-    if 'texture_label_hooks' in native:
-        validate_texture_label_receipt(generated, runtime, native, project)
-        path = generated / TEXTURE_LABEL_RECEIPT
-        record = json.loads(path.read_text())
-        if record['input']['files'] != previous:
-            raise ValueError('native slice transform chain drift: texture_label')
-        previous = {**record['files'], TEXTURE_LABEL_RECEIPT: digest(path)}
+    previous, result['authored_effect'] = qualify_authored_transition(generated, native, previous, project)
+    previous, labels = qualify_texture_label_transition(generated, runtime, native, previous, project)
     previous = qualify_screen_transition(generated,native,previous,project)
     expected = dict(previous)
     for key, hooks in native.items():
@@ -445,7 +368,7 @@ def validate_slice_receipts(generated: Path, runtime: Path, native: dict, projec
     same_binding(actual, expected, 'native slice selected generated tree')
     for name in ADX_SOURCES:
         result.setdefault('decoder_sources', {})[name] = file_binding(runtime/name)
-    return {'format': 'at1-native-slices-v1', **result}
+    return {'format': 'at1-native-slices-v1', **result}, labels
 
 
 def texture_label_tools() -> tuple:
@@ -454,16 +377,7 @@ def texture_label_tools() -> tuple:
 
 
 def texture_label_source_files(project: Path) -> dict:
-    def read(name):
-        path = project / name
-        if not path.is_file() or any(p.is_symlink() for p in (path, *path.parents)):
-            raise ValueError('texture-label source missing/symlink: ' + name)
-        return path.read_bytes()
-    result = {}
-    for name in texture_label_tools():
-        path = project / name
-        read(name)
-        result[name] = file_binding(path)
+    result = {name: file_binding(_NATIVE_SOURCES.source_file(project, name)) for name in texture_label_tools()}
     profile = json.loads((project / TEXTURE_LABEL_PROFILE).read_text())
     if profile.get('format') != 'at1-texture-label-binding-v1':
         raise ValueError('texture-label source profile format drift')
@@ -494,13 +408,7 @@ def qualify_screen_transition(generated: Path, native: dict, previous: dict, pro
                  'native screen instrumenter')
     same_binding({k:v for k,v in hooks.get('receipt',{}).items() if k!='path'}, file_binding(path),
                  'native screen receipt')
-    spec = importlib.util.spec_from_file_location('_at1_screen_sources', script)
-    helper = importlib.util.module_from_spec(spec)
-    search = sys.path[:]
-    try:
-        sys.path.insert(0,str(script.parent));spec.loader.exec_module(helper)
-    finally:
-        sys.path[:] = search
+    helper = load_tool(script)
     record = json.loads(path.read_text())
     inputs, outputs = record.get('input',{}).get('files'), record.get('files')
     if (record.get('format')!='at1-screen-unit-output-v1' or
@@ -512,16 +420,10 @@ def qualify_screen_transition(generated: Path, native: dict, previous: dict, pro
     return {**outputs,filename:digest(path)}
 
 
-def validate_texture_label_receipt(generated: Path, runtime: Path, native: dict,
-                                   project: Path | None = None) -> dict:
-    """Optional AOT producer; staging the cold-state module does not enable it."""
-    project = project or Path(__file__).resolve().parents[1]
+def qualify_texture_label_transition(generated, runtime, native, previous, project):
+    """Verify the label producer's input tree before advancing to the screen transform."""
     path = generated / TEXTURE_LABEL_RECEIPT
     hooks = native.get('texture_label_hooks')
-    if hooks is None:
-        if path.exists() or path.is_symlink():
-            raise ValueError('texture-label generated receipt without producer metadata')
-        return {}
     if not isinstance(hooks, dict) or not {'text_hooks', 'ui_text_hooks', 'name_text_hooks'} <= native.keys():
         raise ValueError('texture-label producer requires text/UI/name producer metadata')
     sources = texture_label_source_files(project)
@@ -556,24 +458,11 @@ def validate_texture_label_receipt(generated: Path, runtime: Path, native: dict,
     inputs, outputs = record.get('input', {}).get('files', {}), record.get('files', {})
     if not inputs or set(inputs) != set(outputs):
         raise ValueError('texture-label generated inventory drift')
-    expected_files = qualify_screen_transition(generated,native,
-        {**outputs,TEXTURE_LABEL_RECEIPT:digest(path)},project)
-    for key, owner in native.items():
-        if key.endswith('_hooks') and isinstance(owner, dict) and 'binding' in owner:
-            sidecar = generated / Path(owner['binding']['path']).name
-            if sidecar.is_symlink() or not sidecar.is_file():
-                raise ValueError('texture-label final binding sidecar missing/symlink')
-            same_binding(file_binding(sidecar), {k: v for k, v in owner['binding'].items() if k != 'path'},
-                         'texture-label final binding sidecar')
-            expected_files[sidecar.name] = digest(sidecar)
-    actual = {}
-    for member in generated.iterdir():
-        if not member.is_file() or member.is_symlink():
-            raise ValueError('texture-label nonregular generated payload')
-        actual[member.name] = digest(member)
-    same_binding(actual, expected_files, 'texture-label selected generated tree')
-    return {'script': script, 'receipt': file_binding(path), 'source_files': sources,
-            'staged_module_sources': staged}
+    if inputs != previous:
+        raise ValueError('native slice transform chain drift: texture_label')
+    selected = {'script': script, 'receipt': file_binding(path), 'source_files': sources,
+                'staged_module_sources': staged}
+    return {**outputs, TEXTURE_LABEL_RECEIPT: selected['receipt']['sha256']}, selected
 
 
 def bootstrap_entries(path: Path) -> dict[str, int]:
@@ -641,11 +530,7 @@ def source_identity(runtime: Path, binding_path: Path | None) -> dict:
 
 
 def source_tree_binding():
-    script = Path(__file__).with_name('source_tree_binding.py')
-    spec = importlib.util.spec_from_file_location('_at1_source_tree_binding', script)
-    helper = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(helper)
-    return helper
+    return load_tool(Path(__file__).with_name('source_tree_binding.py'))
 
 
 CPP_SUFFIXES = {'.cpp', '.cc', '.cxx', '.h', '.hh', '.hpp', '.hxx', '.inc', '.inl'}
@@ -718,12 +603,21 @@ def game_inputs(generated: Path, runtime: Path, *, native_root: Path | None = No
     generated_binding = {}
     native_root = (native_root or Path(__file__).resolve().parents[1] / 'native').resolve()
     contents = {}
+    runtime_includes = ('runtime/include/', 'engine/include/')
+    project_includes = ('native/', *('upstream/runtime/' + name for name in runtime_includes))
 
     def read_header(kind, name):
         key = (kind, name)
         if key not in contents:
-            root = native_root if kind == 'native' else runtime
-            path = root / (name.removeprefix('native/') if kind == 'native' else name)
+            if kind == 'runtime':
+                root, relative = runtime, name
+            elif name.startswith('native/'):
+                root, relative = native_root, name.removeprefix('native/')
+            else:
+                # Quoted includes resolve beside the actual native source, even
+                # when the caller supplied a separate runtime checkout.
+                root, relative = native_root.parent / 'upstream/runtime', name.removeprefix('upstream/runtime/')
+            path = root / relative
             if path.is_symlink() or not path.resolve().is_relative_to(root.resolve()):
                 raise ValueError('header escapes its directory: ' + name)
             contents[key] = path.read_bytes() if path.is_file() else None
@@ -754,15 +648,14 @@ def game_inputs(generated: Path, runtime: Path, *, native_root: Path | None = No
                 raise ValueError('unsupported quoted include in ' + name + ': ' + quoted)
             candidates = [(kind, posixpath.join(posixpath.dirname(name), quoted)),
                           ('generated', quoted), ('runtime', 'runtime/include/' + quoted),
-                          ('runtime', 'engine/include/' + quoted), ('native', 'native/' + quoted)]
+                          ('runtime', 'engine/include/' + quoted), ('project', 'native/' + quoted)]
             for location, candidate in candidates:
                 candidate = posixpath.normpath(candidate)
                 if location == 'generated':
                     exists = candidate in files
-                elif location == 'native':
-                    exists = candidate.startswith('native/') and read_header(location, candidate) is not None
                 else:
-                    exists = candidate.startswith(('runtime/include/', 'engine/include/')) and read_header(location, candidate) is not None
+                    prefixes = project_includes if location == 'project' else runtime_includes
+                    exists = candidate.startswith(prefixes) and read_header(location, candidate) is not None
                 if exists:
                     pending.append((location, candidate))
                     break
@@ -894,9 +787,7 @@ def publish_player_directory(stage: Path, destination: Path) -> None:
     # Even an empty destination claimed after preflight belongs to its creator.
     # This driver runs under Linux/WSL; use the same no-replace operation as the
     # asset publisher instead of POSIX rename, which can replace an empty dir.
-    spec = importlib.util.spec_from_file_location('_at1_publish_fs', Path(__file__).with_name('asset_filesystem.py'))
-    fs = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(fs)
+    fs = load_tool(Path(__file__).with_name('asset_filesystem.py'))
     parent = os.open(destination.parent, os.O_RDONLY | os.O_DIRECTORY)
     try:
         fs.rename_new(parent, stage.name, destination.name)
@@ -1009,10 +900,7 @@ def main() -> int:
                'optimization': optimization.receipt(),
                'commands': [], 'status': 'started'}
     project = Path(__file__).resolve().parents[1]
-    vulkan_script = Path(__file__).with_name('build_vulkan.py')
-    vulkan_spec = importlib.util.spec_from_file_location('_at1_vulkan_build', vulkan_script)
-    vulkan = importlib.util.module_from_spec(vulkan_spec)
-    vulkan_spec.loader.exec_module(vulkan)
+    vulkan = load_tool(Path(__file__).with_name('build_vulkan.py'))
     vulkan_cache = vulkan.shared_cache_dir(sdk / 'at1-vulkan-target')
     vulkan_library = vulkan.build(project=project, target=vulkan.WINDOWS_TARGET,
                              target_dir=vulkan_cache, linker=compiler, jobs=args.jobs)
@@ -1020,30 +908,24 @@ def main() -> int:
                            'library': {'path': str(vulkan_library), **file_binding(vulkan_library)},
                            'cargo_lock_sha256': digest(project / 'upstream/runtime/engine/vulkan/Cargo.lock'),
                            'sources': vulkan.source_binding(project)}
+    font_tools = font_profile_tools()
     entrypoint_files = (
-        'native/port_launcher.cpp', 'native/at1_battle_text.hpp',
+        'native/port_launcher.cpp', 'native/at1_battle_text.hpp', font_tools.READER, font_tools.TOOL,
         'native/at1_player_settings.hpp', 'native/at1_resource_selection.hpp', 'native/at1_utf8.hpp', 'native/at1_named_text.hpp',
         'upstream/runtime/runtime/src/render/at1_asset_input.hpp',
         'upstream/runtime/runtime/src/render/gpu/at1_dds.hpp', 'upstream/runtime/runtime/src/render/gpu/at1_dds_file.hpp',
     )
     receipt['entrypoint'] = {'format': 'at1-embedded-windows-v1', 'public': 'ArTonelico.exe'}
     receipt['entrypoint_source_files'] = {name: digest(project / name) for name in entrypoint_files}
-    if 'native/at1_font_profiles.hpp' in canonical_sources:
-        font_tools = font_profile_tools()
-        entrypoint_files += (font_tools.READER, font_tools.TOOL)
-        receipt['entrypoint_source_files'].update({name: digest(project / name) for name in entrypoint_files[-2:]})
-        receipt['font_assets'] = font_tools.admit(project)
+    receipt['font_assets'] = font_tools.admit(project)
     receipt['entrypoint_game_data'] = {'magic': 'AT1LAY01', 'requires': ['boot.elf', 'disc.at1layout']}
     if 'host/at1_cursor.hpp' in source['source_files']:
         if 'cmake/embed-cursors.cmake' not in source['source_files']:
             raise ValueError('native cursor source requires the embedded cursor producer')
         receipt['cursor_assets'] = {name: file_binding(Path(__file__).resolve().parents[1] / name)
                                     for name in CURSOR_FILES}
-    if HD_SAMPLING_SOURCE in canonical_sources:
-        receipt['native_hd'] = {
-            'environment': 'PS2_NATIVE_TEXTURES', 'backend': 'native-vulkan',
-            'source_files': {name: canonical_sources[name]
-                             for name in HD_NATIVE_SOURCES}}
+    receipt['native_hd'] = {'environment': 'PS2_NATIVE_TEXTURES', 'backend': 'native-vulkan',
+                            'source_files': {name: canonical_sources[name] for name in HD_NATIVE_SOURCES}}
     translator = args.translator.resolve(strict=True)
     receipt['translator'] = {'path': str(translator), **file_binding(translator)}
     driver = Path(__file__).resolve()
@@ -1051,22 +933,16 @@ def main() -> int:
     # One production profile: the ordered native producer chain is part of
     # every executable. Source instrumentation is separate from user choices
     # such as language, opening skip and display aspect ratio.
-    transform_order = list(NATIVE_TRANSFORMS)
-    transforms = [(mode, hook_script(mode), result_name) for mode, result_name in transform_order]
     receipt['build_profile'] = 'at1-native-pc-v1'
-    for mode, script, _ in transforms:
+    for mode, _ in NATIVE_TRANSFORMS:
+        script = hook_script(mode)
         receipt[mode + '_hooks'] = {'script': {'path': str(script), **file_binding(script)},
                                    'interpreter': {'path': sys.executable, **file_binding(Path(sys.executable))}}
         if mode == 'texture_label':
             receipt[mode + '_hooks']['source_files'] = texture_label_source_files(driver.parents[1])
         if mode == 'authored_effect':
-            receipt[mode + '_hooks']['asset_instrumenter'] = file_binding(hook_script('effect_asset'))
-            receipt[mode + '_hooks']['glyph_instrumenter'] = file_binding(hook_script('glyph_cache'))
-            receipt[mode + '_hooks']['hse_screen_instrumenter'] = file_binding(driver.parent / 'instrument_hse_screen_writers.py')
-            receipt[mode + '_hooks']['hse_timeline_instrumenter'] = file_binding(driver.parent / 'instrument_hse_timeline.py')
-            receipt[mode + '_hooks']['hse_pose_instrumenter'] = file_binding(driver.parent / 'instrument_hse_pose.py')
-    if any(n in canonical_sources for n in SLICE_NATIVE_SOURCES):
-        receipt['resource_manifest'] = resource_manifest_binding()
+            receipt[mode + '_hooks'].update(authored_source_bindings(project))
+    receipt['resource_manifest'] = resource_manifest_binding()
     started = time.monotonic()
     receipt['jobs'] = args.jobs
     receipt['timings'] = {}
@@ -1212,15 +1088,14 @@ def main() -> int:
             stage_cache.verify()
             receipt['native_stage_cache_hits'] = stage_cache.hits
         # Bindings are sidecars, published only AFTER all fresh-output transforms.
-        for mode, _, _ in transforms:
+        for mode, _ in NATIVE_TRANSFORMS:
             if 'binding' in receipt[mode + '_hooks']:
                 shutil.copy2(out / (mode + '-hooks-binding.json'), generated / (mode + '-hooks-binding.json'))
         receipt['game_inputs'] = game_inputs(generated, runtime)
-        validate_texture_label_receipt(generated, runtime, receipt)
         ui_binding = validate_ui_profile_receipt(generated, receipt)
         if ui_binding:
             receipt['ui_source_profile'] = ui_binding
-        slices = validate_slice_receipts(generated, runtime, receipt)
+        slices, _ = validate_pipeline_receipts(generated, runtime, receipt)
         if slices:
             receipt['native_slices'] = slices
         receipt['timings']['generation_seconds'] = round(time.monotonic() - generation_started, 3)
@@ -1308,7 +1183,6 @@ def main() -> int:
         if file_binding(translator) != {k: v for k, v in receipt['translator'].items() if k != 'path'}:
             raise RuntimeError('translator changed during native compilation')
         validate_transform_inputs(receipt)
-        validate_texture_label_receipt(generated, runtime, receipt)
         if validate_ui_profile_receipt(generated, receipt) != receipt.get('ui_source_profile', {}):
             raise RuntimeError('UI source profile changed during native compilation')
         if game_inputs(generated, runtime) != receipt['game_inputs']:
@@ -1320,7 +1194,7 @@ def main() -> int:
             for name, expected in canonical_sources.items():
                 if name.startswith('native/') and digest(compile_project / name) != expected:
                     raise RuntimeError('compiled native source changed during compilation: ' + name)
-        if validate_slice_receipts(generated, runtime, receipt) != receipt.get('native_slices', {}):
+        if validate_pipeline_receipts(generated, runtime, receipt)[0] != receipt.get('native_slices', {}):
             raise RuntimeError('native slice receipts changed during native compilation')
         if source_identity(runtime, args.source_binding) != source:
             raise RuntimeError('runtime source changed during native compilation')
@@ -1350,8 +1224,7 @@ def main() -> int:
         (payload / 'ArTonelico.exe').chmod(0o755)
         for dll in runtime_dlls:
             shutil.copy2(dll, payload / dll.name)
-        if 'font_assets' in receipt:
-            font_profile_tools().install(project, payload, receipt['font_assets'])
+        font_tools.install(project, payload, receipt['font_assets'])
         payload_names = ([p.name for p in payload.iterdir() if p.is_file()]
                          + list(receipt.get('font_assets', {})))
         receipt['payload'] = {name: file_binding(payload / name) for name in payload_names}

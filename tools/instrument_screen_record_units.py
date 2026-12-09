@@ -1,6 +1,7 @@
 """Own the remaining colored-strip, textured-strip, panel and point records."""
 from __future__ import annotations
 
+from aot_stage import source_block as block
 import hashlib
 import re
 
@@ -15,13 +16,6 @@ SPANS={
         (0x123408,0x123550,'e55b65b2c1eb7021993a8cefb3d622d142e03871947759732424ac3046c636f7'),
     ),
 }
-
-
-def block(text,first,last):
-    begin,end=f'L_{first:08X}:\n',f'L_{last:08X}:\n'
-    if text.count(begin)!=1 or text.count(end)!=1 or text.index(begin)>=text.index(end):
-        raise ValueError('native screen record source boundaries changed')
-    return text[text.index(begin):text.index(end)]
 
 
 def retired(text,keep=()):

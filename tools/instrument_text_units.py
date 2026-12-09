@@ -3,14 +3,13 @@
 Never changes input, runtime, SDK or existing output. Review snapshot before apply.
 """
 from __future__ import annotations
-import argparse
 import hashlib
 import json
 from pathlib import Path
 import re
 import struct
-from compile_native_text_overlay import BINDING, load_json, exact_keys
-from aot_stage import publish
+from compile_native_text_overlay import BINDING, exact_keys
+from aot_stage import bound_stage_cli, publish
 
 HOOKS = {
     0x195D74: ('set32(c.r[29], c.r[29].w[0] - 304u);', 0x27bdfed0),
@@ -154,24 +153,8 @@ def instrument(folder, output, elf, binding):
 
 
 def main():
-    p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument('operation', choices=('snapshot', 'apply'))
-    p.add_argument('--input', type=Path, required=True)
-    p.add_argument('--elf', type=Path, required=True)
-    p.add_argument('--binding', type=Path, required=True)
-    p.add_argument('--output', type=Path)
-    a = p.parse_args()
-    if a.operation == 'snapshot':
-        if a.binding.exists():
-            p.error('refusing existing snapshot')
-        data = snapshot(a.input, a.elf)
-        with a.binding.open('x', encoding='utf-8') as f:
-            json.dump(data, f, indent=2)
-        print('generated input snapshot created; review/bind it before apply')
-    else:
-        if a.output is None:
-            p.error('apply requires --output')
-        result = instrument(a.input, a.output, a.elf, load_json(a.binding, 4 << 20))
+    result = bound_stage_cli(__doc__, snapshot, instrument)
+    if result is not None:
         print(json.dumps({'hooks': result['hooks'], 'output_files': len(result['files'])}))
 
 

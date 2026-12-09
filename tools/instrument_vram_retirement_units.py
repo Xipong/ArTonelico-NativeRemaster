@@ -1,4 +1,5 @@
 """Remove the physical VRAM allocator after source image/surface ownership."""
+from aot_stage import source_block as part
 from hashlib import sha256
 import re
 
@@ -6,7 +7,7 @@ from resource_profile import load_profile, validate_elf
 
 # Complete source bodies, including unused diagnostics. The original boot and
 # pool-release bodies are retired by the boot stage; all other source callers
-# must have migrated before this final component can pass validate_final.
+# must have migrated before the final screen stage checks the live calls.
 SPANS = {
     'unit_0000.cpp': ((0x100940,0x101a50,'13a5f91ef407f42c1f2d08486d02273943f173b27a52c5c53f465dab9024f884'),),
     'unit_0014.cpp': ((0x150948,0x1509d0,'4997d45a1f422a4bc7a262985d349d2477c0a3ed62d813c07e6b7b81958615ef'),),
@@ -27,17 +28,6 @@ CALLERS = {
         (0x2cecc8,0x2cecd0,2,'12d05413bf5086fab5b6a5f1dd4d58c3d9c9e5fed81fe4cbf7746a3839b95af4'),
     ),
 }
-
-
-def part(text, first, last):
-    a=f'L_{first:08X}:\n'
-    if text.count(a)!=1:raise ValueError('VRAM retirement source boundary changed')
-    if last:
-        b=f'L_{last:08X}:\n'
-        if text.count(b)!=1:raise ValueError('VRAM retirement source end changed')
-        end=text.index(b)
-    else:end=text.rindex('\n}\n\n}')
-    return text[text.index(a):end]
 
 
 def instrument_unit(name,text,elf):
@@ -63,16 +53,4 @@ def instrument_unit(name,text,elf):
     return '#include "at1_resource_lifecycle_source.hpp"\n'+text
 
 
-def validate_final(files):
-    units={name:value.decode('ascii') if isinstance(value,bytes) else value for name,value in files.items()
-           if re.fullmatch(r'unit_[0-9A-F]{4}\.cpp',name)}
-    slots={name[:-4]:{int(slot):int(pc,16) for slot,pc in re.findall(
-        r'case (\d+)u: goto L_([0-9A-F]{8});',text)} for name,text in units.items()}
-    retired=lambda pc:(0x10063c<=pc<0x101a50 or 0x150948<=pc<0x150a08 or 0x32fc18<=pc<0x330100)
-    bad=[]
-    for name,text in units.items():
-        for unit,entry in re.findall(r'\b(unit_[0-9A-F]{4})\(c,\s*(\d+)u',text):
-            pc=slots.get(unit,{}).get(int(entry),0)
-            if retired(pc):bad.append((name,pc))
-    if bad:raise ValueError('live source calls a retired VRAM owner: '+', '.join(
-        f'{name}->{pc:#x}' for name,pc in sorted(set(bad))))
+RETIRED = ((0x10063c, 0x101a50), (0x150948, 0x150a08), (0x32fc18, 0x330100))

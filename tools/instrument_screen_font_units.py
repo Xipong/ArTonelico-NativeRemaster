@@ -4,6 +4,7 @@ This is the final source retirement stage. Earlier transforms still authenticate
 their original complete bodies; this stage authenticates their exact projections
 and removes the obsolete graphics storage and queue continuations.
 """
+from aot_stage import replace_once as exact
 from hashlib import sha256
 import re
 
@@ -28,12 +29,6 @@ SOURCES = {
     ),
 }
 UNITS=set(SOURCES)
-
-
-def exact(text, old, new):
-    if text.count(old)!=1:
-        raise ValueError('native font seam drift: '+old[:100])
-    return text.replace(old,new,1)
 
 
 def original(block):

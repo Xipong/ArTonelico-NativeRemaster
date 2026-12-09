@@ -1,4 +1,5 @@
 """Publish compact geometry reached by display/menu function pointers."""
+from aot_stage import source_block as part
 from hashlib import sha256
 import re
 from resource_profile import load_profile,validate_elf
@@ -6,12 +7,6 @@ from resource_profile import load_profile,validate_elf
 SPANS=((0x110080,0x1102f4,'de022caee9c4bdf24809f9a91c73cd7c8577d1d758f10bf966c11db1827191f7'),
        (0x1115e8,0x1116b8,'28c5a4376449f53595f9f04a37f928cdfb0fb146875b4ffa23c4153c09a0151a'),
        (0x1116b8,0x111788,'07017f417b2eff829681054e3c347a36bf8fbc755ae5b78afedafbdba4a51e86'))
-
-
-def part(text,first,last):
-    a,b=f'L_{first:08X}:\n',f'L_{last:08X}:\n'
-    if text.count(a)!=1 or text.count(b)!=1:raise ValueError('callback screen source boundaries changed')
-    return text[text.index(a):text.index(b)]
 
 
 def retire(old,keep=()):

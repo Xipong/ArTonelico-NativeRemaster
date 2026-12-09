@@ -60,9 +60,21 @@ const MATERIAL_TEXTURE: Bindings = &[
     (0, 0, "SAMPLED_IMAGE"), (0, 1, "SAMPLER"),
 ];
 
-const STOCK: &[&str] = &["AT1_STOCK_LEVEL_ZERO=true"];
-const SURFACE: &[&str] = &["AT1_NATIVE_SURFACE_LEVEL_ZERO=1"];
-const SURFACE_POINT: &[&str] = &["AT1_NATIVE_SURFACE_LEVEL_ZERO=1", "AT1_NATIVE_SURFACE_FIXED_POINT"];
+const STOCK_LOD: &str = "AT1_STOCK_LEVEL_ZERO=true";
+const SURFACE_LOD: &str = "AT1_NATIVE_SURFACE_LEVEL_ZERO=1";
+const FIXED_POINT: &str = "AT1_NATIVE_SURFACE_FIXED_POINT";
+const INTEGER_Z: &str = "AT1_INTEGER_DEPTH";
+const D32: &str = "AT1_WRITE_D32";
+const DUAL: &str = "AT1_DUAL_SOURCE";
+const STOCK: &[&str] = &[STOCK_LOD];
+
+const fn raster(name: &'static str, label: &'static str, bindings: Bindings, flags: &'static [&'static str]) -> Entry {
+    shader(name, label, bindings).from_source("raster_color.frag", flags)
+}
+
+const fn pc_raster(name: &'static str, label: &'static str, flags: &'static [&'static str]) -> Entry {
+    shader(name, label, RASTER_MATERIAL).from_source("raster_pc_color.frag", flags)
+}
 
 const RASTER_MATERIAL: Bindings = &[
     (0, 0, "STORAGE_BUFFER"), (0, 2, "UNIFORM_BUFFER"),
@@ -177,52 +189,36 @@ const PROGRAMS: &[(&str, &[Entry])] = &[
         ]),
     ]),
     ("RasterMaterial", &[
-        shader("fs", "raster_rgba_depth.frag", RASTER_MATERIAL),
-        shader("fs_stock", "raster_rgba_depth_stock.frag", RASTER_MATERIAL)
-            .from_source("raster_rgba_depth.frag", STOCK),
-        shader("fs_color", "raster_color.frag", RASTER_MATERIAL),
-        shader("fs_color_stock", "raster_color_stock.frag", RASTER_MATERIAL)
-            .from_source("raster_color.frag", STOCK),
-        shader("fs_color_depth", "raster_color_d32.frag", RASTER_MATERIAL),
-        shader("fs_color_depth_stock", "raster_color_d32_stock.frag", RASTER_MATERIAL)
-            .from_source("raster_color_d32.frag", STOCK),
-        shader("fs_depth", "raster_rgba_d32.frag", RASTER_MATERIAL),
-        shader("fs_depth_stock", "raster_rgba_d32_stock.frag", RASTER_MATERIAL)
-            .from_source("raster_rgba_d32.frag", STOCK),
-        shader("fs_surface", "raster_rgba_depth_surface.frag", RASTER_SURFACE)
-            .from_source("raster_rgba_depth.frag", SURFACE),
-        shader("fs_surface_point", "raster_rgba_depth_surface_point.frag", RASTER_SURFACE)
-            .from_source("raster_rgba_depth.frag", SURFACE_POINT),
-        shader("fs_color_surface", "raster_color_surface.frag", RASTER_SURFACE)
-            .from_source("raster_color.frag", SURFACE),
-        shader("fs_color_surface_point", "raster_color_surface_point.frag", RASTER_SURFACE)
-            .from_source("raster_color.frag", SURFACE_POINT),
-        shader("fs_color_depth_surface", "raster_color_d32_surface.frag", RASTER_SURFACE)
-            .from_source("raster_color_d32.frag", SURFACE),
-        shader("fs_color_depth_surface_point", "raster_color_d32_surface_point.frag", RASTER_SURFACE)
-            .from_source("raster_color_d32.frag", SURFACE_POINT),
-        shader("fs_depth_surface", "raster_rgba_d32_surface.frag", RASTER_SURFACE)
-            .from_source("raster_rgba_d32.frag", SURFACE),
-        shader("fs_depth_surface_point", "raster_rgba_d32_surface_point.frag", RASTER_SURFACE)
-            .from_source("raster_rgba_d32.frag", SURFACE_POINT),
-        shader("fs_pc_material", "raster_pc_d32.frag", RASTER_MATERIAL),
-        shader("fs_pc_material_stock", "raster_pc_d32_stock.frag", RASTER_MATERIAL)
-            .from_source("raster_pc_d32.frag", STOCK),
-        shader("fs_pc_color_only", "raster_pc_color.frag", RASTER_MATERIAL),
-        shader("fs_pc_color_only_stock", "raster_pc_color_stock.frag", RASTER_MATERIAL)
-            .from_source("raster_pc_color.frag", STOCK),
-        shader("fs_pc_dual", "raster_pc_dual_d32.frag", RASTER_MATERIAL),
+        raster("fs", "raster_rgba_depth.frag", RASTER_MATERIAL, &[INTEGER_Z]),
+        raster("fs_stock", "raster_rgba_depth_stock.frag", RASTER_MATERIAL, &[INTEGER_Z, STOCK_LOD]),
+        raster("fs_color", "raster_color.frag", RASTER_MATERIAL, &[]),
+        raster("fs_color_stock", "raster_color_stock.frag", RASTER_MATERIAL, &[STOCK_LOD]),
+        raster("fs_color_depth", "raster_color_d32.frag", RASTER_MATERIAL, &[D32]),
+        raster("fs_color_depth_stock", "raster_color_d32_stock.frag", RASTER_MATERIAL, &[D32, STOCK_LOD]),
+        raster("fs_depth", "raster_rgba_d32.frag", RASTER_MATERIAL, &[INTEGER_Z, D32]),
+        raster("fs_depth_stock", "raster_rgba_d32_stock.frag", RASTER_MATERIAL, &[INTEGER_Z, D32, STOCK_LOD]),
+        raster("fs_surface", "raster_rgba_depth_surface.frag", RASTER_SURFACE, &[INTEGER_Z, SURFACE_LOD]),
+        raster("fs_surface_point", "raster_rgba_depth_surface_point.frag", RASTER_SURFACE, &[INTEGER_Z, SURFACE_LOD, FIXED_POINT]),
+        raster("fs_color_surface", "raster_color_surface.frag", RASTER_SURFACE, &[SURFACE_LOD]),
+        raster("fs_color_surface_point", "raster_color_surface_point.frag", RASTER_SURFACE, &[SURFACE_LOD, FIXED_POINT]),
+        raster("fs_color_depth_surface", "raster_color_d32_surface.frag", RASTER_SURFACE, &[D32, SURFACE_LOD]),
+        raster("fs_color_depth_surface_point", "raster_color_d32_surface_point.frag", RASTER_SURFACE, &[D32, SURFACE_LOD, FIXED_POINT]),
+        raster("fs_depth_surface", "raster_rgba_d32_surface.frag", RASTER_SURFACE, &[INTEGER_Z, D32, SURFACE_LOD]),
+        raster("fs_depth_surface_point", "raster_rgba_d32_surface_point.frag", RASTER_SURFACE, &[INTEGER_Z, D32, SURFACE_LOD, FIXED_POINT]),
+        pc_raster("fs_pc_material", "raster_pc_d32.frag", &[D32]),
+        pc_raster("fs_pc_material_stock", "raster_pc_d32_stock.frag", &[D32, STOCK_LOD]),
+        pc_raster("fs_pc_color_only", "raster_pc_color.frag", &[]),
+        pc_raster("fs_pc_color_only_stock", "raster_pc_color_stock.frag", &[STOCK_LOD]),
+        pc_raster("fs_pc_dual", "raster_pc_dual_d32.frag", &[DUAL, D32]),
         shader("fs_pc_repeat_modulate", "raster_pc_repeat_modulate.frag", &[(0, 4, "SAMPLED_IMAGE"), (0, 5, "SAMPLER")]),
         shader("fs_pc_repeat_attachment", "raster_pc_repeat_attachment.frag", &[(0, 4, "SAMPLED_IMAGE"), (0, 5, "SAMPLER")]),
         shader("fs_pc_unlit_dual_stock", "raster_pc_unlit_dual_d32_stock.frag", &[
             (0, 0, "STORAGE_BUFFER"), (0, 4, "SAMPLED_IMAGE"), (0, 5, "SAMPLER"),
         ]),
-        shader("fs_pc_dual_stock", "raster_pc_dual_d32_stock.frag", RASTER_MATERIAL)
-            .from_source("raster_pc_dual_d32.frag", STOCK),
-        shader("fs_pc_dual_color_only", "raster_pc_dual_color.frag", RASTER_MATERIAL),
-        shader("fs_pc_dual_color_only_stock", "raster_pc_dual_color_stock.frag", RASTER_MATERIAL)
-            .from_source("raster_pc_dual_color.frag", STOCK),
-        shader("fs_color_band", "raster_color_band.frag", RASTER_MATERIAL),
+        pc_raster("fs_pc_dual_stock", "raster_pc_dual_d32_stock.frag", &[DUAL, D32, STOCK_LOD]),
+        pc_raster("fs_pc_dual_color_only", "raster_pc_dual_color.frag", &[DUAL]),
+        pc_raster("fs_pc_dual_color_only_stock", "raster_pc_dual_color_stock.frag", &[DUAL, STOCK_LOD]),
+        raster("fs_color_band", "raster_color_band.frag", RASTER_MATERIAL, &["AT1_CAPTURED_BAND_ONLY=true"]),
     ]),
     ("RasterScreenLocal", &[
         shader("fs_screen_local", "raster_screen_local.frag", &[
@@ -314,8 +310,10 @@ const PROGRAMS: &[(&str, &[Entry])] = &[
         shader("vs_world_map_model", "world_map_model.vert", WORLD_MAP)
             .from_source("world.vert", &["AT1_MODEL_TRIANGLES=true", "MODEL_VERTEX=true"]),
         shader("vs_world_feedback_capture", "world_feedback_capture.vert", WORLD_MAP),
-        shader("vs_world_field", "world_field.vert", WORLD_DIRECT),
-        shader("vs_world_particle", "world_particle.vert", WORLD_DIRECT),
+        shader("vs_world_field", "world_field.vert", WORLD_DIRECT)
+            .from_source("world.vert", &["FIELD_VERTEX=true"]),
+        shader("vs_world_particle", "world_particle.vert", WORLD_DIRECT)
+            .from_source("world.vert", &["PARTICLE_VERTEX=true"]),
         shader("vs_world_indirect", "world_indirect.vert", WORLD_INDIRECT),
         shader("vs_world_indirect_model", "world_indirect_model.vert", WORLD_INDIRECT)
             .from_source("world_indirect.vert", &["MODEL_VERTEX=true"]),
@@ -324,9 +322,12 @@ const PROGRAMS: &[(&str, &[Entry])] = &[
         ]),
         shader("vs_world_indirect_unlit_model", "world_indirect_unlit_model.vert", WORLD_INDIRECT)
             .from_source("world_indirect.vert", &["AT1_UNLIT_TRIANGLE_ENTRY", "MODEL_VERTEX=true", "UNLIT_MODEL=true"]),
-        shader("vs_world_indirect_field", "world_indirect_field.vert", WORLD_INDIRECT),
-        shader("vs_world_indirect_particle", "world_indirect_particle.vert", WORLD_INDIRECT),
-        shader("vs_covered_field", "world_covered_field.vert", WORLD_DIRECT),
+        shader("vs_world_indirect_field", "world_indirect_field.vert", WORLD_INDIRECT)
+            .from_source("world_indirect.vert", &["FIELD_VERTEX=true"]),
+        shader("vs_world_indirect_particle", "world_indirect_particle.vert", WORLD_INDIRECT)
+            .from_source("world_indirect.vert", &["PARTICLE_VERTEX=true"]),
+        shader("vs_covered_field", "world_covered_field.vert", WORLD_DIRECT)
+            .from_source("world.vert", &["AT1_COVERED_FIELD", "FIELD_VERTEX=true", "QMAP_BILLBOARD=true"]),
         shader("resolve_world_uv", "world_uv.comp", &[
             (0, 1, "STORAGE_BUFFER"), (0, 2, "UNIFORM_BUFFER"), (0, 9, "UNIFORM_BUFFER"),
             (0, 10, "STORAGE_BUFFER"), (0, 11, "STORAGE_BUFFER"), (1, 0, "STORAGE_BUFFER"),

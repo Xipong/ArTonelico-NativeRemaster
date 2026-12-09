@@ -35,10 +35,7 @@ std::size_t code_size(const Program &program) {
     return code;
 }
 
-// A code window the game rewrites at runtime is a segment of the executable
-// with no file contents. The pipeline captures what the game unpacks into it
-// as files named <base>_<name>.bin, one content per file, and this reads them
-// all as images of the one window, each a module to translate for that base.
+// Offline captures name each fixed-address image <base>_<name>.bin.
 std::vector<CodeWindow> read_overlays(const std::string &dir) {
     std::vector<CodeWindow> overlays;
     for (const auto &path : std::filesystem::directory_iterator(ps2::os::path(dir))) {
@@ -132,7 +129,7 @@ int main(int argc, char **argv) {
         std::deque<Program> programs;
         std::set<std::uint32_t> called_out;
         const std::vector<CodeWindow> overlays =
-            overlays_dir.empty() || !std::filesystem::exists(ps2::os::path(overlays_dir)) ? std::vector<CodeWindow>{} : read_overlays(overlays_dir);
+            overlays_dir.empty() ? std::vector<CodeWindow>{} : read_overlays(overlays_dir);
         // Data in a window lives and dies with the game, so captures of one
         // image differ in bytes it wrote since. The code identifies the image:
         // analyse every capture with the same seeds, group the ones answering

@@ -13,13 +13,12 @@ namespace ps2::at1_text {
 using Tile = std::array<std::uint8_t, 24 * 12>; // low nibble = left pixel
 // Configure once BEFORE cold boot on the EE thread; no hot toggle/savestates.
 enum class Mode { observe_only, present };
-enum class FontRegistration { memory_private, file_private };
 struct NativeFontConfig {
     std::filesystem::path file; // bundled TTF for translated text rendering
     std::string face;           // exact UTF-8 GDI face (no substitution)
     int weight = 400, em = 22, baseline = 20;
-    FontRegistration registration = FontRegistration::memory_private;
     bool proportional = false; // opt-in, strict left/100%-scale/zero-gap slot domain
+    bool operator==(const NativeFontConfig &) const = default;
 };
 struct Counters {
     std::uint64_t parser_entries{}, source_matches{}, substitutions{}, dialogues{}, glyphs{}, refusals{};

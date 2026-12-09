@@ -112,6 +112,20 @@ def test_unresolved_include_dependencies_fail_closed(build_inputs, directive, me
         module.game_inputs(build_inputs['generated'], build_inputs['runtime'])
 
 
+def test_native_relative_include_binds_the_project_copy(build_inputs, tmp_path):
+    native = tmp_path / 'project/native'
+    native.mkdir(parents=True)
+    (native / 'resource.hpp').write_text('#include "../upstream/runtime/runtime/include/lease.hpp"\n')
+    member = 'upstream/runtime/runtime/include/lease.hpp'
+    owner = native.parent / member
+    owner.parent.mkdir(parents=True)
+    owner.write_text('struct Lease {};\n')
+    (build_inputs['runtime'] / 'runtime/include/lease.hpp').write_text('// separate checkout\n')
+    (build_inputs['generated'] / 'user.cpp').write_text('#include "resource.hpp"\n')
+    result = module.game_inputs(build_inputs['generated'], build_inputs['runtime'], native_root=native)
+    assert result['runtime_headers'][member] == module.file_binding(owner)
+
+
 def write_compile_database(build, generated, include, compiler, flags=None):
     entries = []
     for source in sorted(generated.glob('*.cpp')):
@@ -165,8 +179,7 @@ def install_fake_windows_boundary(cache, tmp_path, monkeypatch, *, tamper_on_bui
     if not real_transforms:
         stage_complete_native_runtime(cache['runtime'])
         monkeypatch.setattr(module, 'validate_ui_profile_receipt', lambda *a, **k: {})
-        monkeypatch.setattr(module, 'validate_slice_receipts', lambda *a, **k: {})
-        monkeypatch.setattr(module, 'validate_texture_label_receipt', lambda *a, **k: {})
+        monkeypatch.setattr(module, 'validate_pipeline_receipts', lambda *a, **k: ({}, {}))
     sdk = cache['sdk']
     cmd = sdk / 'cmd.exe'
     cmd.write_bytes(b'synthetic Windows command interpreter')

@@ -1,32 +1,15 @@
-#include "at1_native_music.hpp"
-#include "ps2/memory.hpp"
-#include "ps2/mmi.hpp"
-#include <algorithm>
-#include <cstring>
-#include <fstream>
-#include <iostream>
-#include <random>
-#include <stdexcept>
-#include <vector>
+#include "adx_guest.hpp"
 namespace ps2 {
-alignas(16) std::uint8_t g_ram[kRamSize]{}, g_spr[kScratchpadSize]{};
 
 unsigned polls=0,native_pairs=0;
 bool preempt(Cpu&){++polls;return true;}
-std::uint8_t slow_ld8(unsigned){throw std::runtime_error("unexpected device byte");}
-std::uint16_t slow_ld16(unsigned){throw std::runtime_error("unexpected device halfword");}
-std::uint32_t slow_ld32(unsigned){throw std::runtime_error("unexpected device word");}
-void slow_st16(unsigned,std::uint16_t){throw std::runtime_error("unexpected device store");}
-void set32(Reg128&r,std::uint32_t v){r.sd[0]=static_cast<std::int32_t>(v);}
 void pair(Cpu&c){at1_native_music::decode_adx_stereo_pair(c);++native_pairs;}
 }
 #include "native_adx_stereo_block_aot.inc"
 int main(int argc,char**argv) try {
  using namespace ps2;unsigned cases=0,checks=0;
  auto check=[&](bool ok){++checks;if(!ok)throw std::runtime_error("stereo block check "+std::to_string(checks)+" case "+std::to_string(cases));};
- check(argc==2);std::ifstream f(argv[1],std::ios::binary);std::vector<std::uint8_t>elf((std::istreambuf_iterator<char>(f)),{});
- auto word=[&](unsigned p){std::uint32_t v;std::memcpy(&v,elf.data()+p,4);return v;};
- for(unsigned i=0;i<(elf[44]|unsigned(elf[45])<<8);++i){auto p=word(28)+i*32;if(word(p)!=1)continue;check(word(p+8)+word(p+16)<=kRamSize);std::memcpy(g_ram+word(p+8),elf.data()+word(p+4),word(p+16));}
+ check(argc==2);load_adx_guest(argv[1]);
  std::mt19937 random(219903);std::vector<std::uint8_t>before(kRamSize),expected(kRamSize);
  const unsigned input=0x1800000,left=0x1801000,right=0x1802000,seed=0x1803000,stack=0x1804000;
  auto put=[&](unsigned p,std::int32_t v){std::memcpy(g_ram+p,&v,4);};
