@@ -3517,6 +3517,13 @@ struct DeferredScene {
     }
 };
 std::map<std::uint64_t,DeferredScene> native_targets;
+// A retained generation is registered under its own color identity. An
+// invalidated slot can still contain a texture leased by older commands.
+DeferredScene *retained_color(std::uint64_t resource) {
+    auto entry=native_targets.find(resource);
+    if(entry==native_targets.end() || !entry->second.owned() || !entry->second.gen)return nullptr;
+    return &entry->second;
+}
 // Bulk replacement can withdraw a registration while earlier work still owns
 // its bank. Only those withdrawn identities need a later handoff check.
 std::vector<std::uint64_t> withdrawn_targets;
@@ -4693,8 +4700,8 @@ Gen *scene_native_source(const std::uint32_t *s, bool replacement,std::uint64_t 
             g->color_resource==resource;
     };
     if(SC.valid && matches(SC.color_format,SC.gen.get())) return demand_chart(*SC.gen);
-    for(const auto *bank:retained_scenes())
-        if(bank->owned() && matches(bank->color_format,bank->gen.get())) return demand_chart(*bank->gen);
+    if(const auto *bank=retained_color(resource); bank && matches(bank->color_format,bank->gen.get()))
+        return demand_chart(*bank->gen);
     return nullptr;
 }
 
@@ -5349,14 +5356,12 @@ static live::DeferredScene *scene_retained_target(std::uint64_t resource,std::ui
     using namespace live;
     if(!resource || SC.selection || LV.prepared || LV.cursor)return nullptr;
     if(!saved_colors.empty())admit_saved_color(resource);
-    const auto it=native_targets.find(resource);
-    if(it==native_targets.end())return nullptr;
-    auto &bank=it->second;
-    if(!bank.owned() || !bank.gen || (bank.gen->admitted_layout==authored_scene::layout.load(std::memory_order_relaxed) &&
-       !bank.gen->chart_pending && bank.gen->scale!=LV.ctx.scale))return nullptr;
-    if(needs_depth && (!depth_resource || !bank.depth || !bank.gen->depth_owner ||
-       !bank.gen->depth || bank.gen->depth_owner->resource!=depth_resource))return nullptr;
-    return &bank;
+    auto *bank=retained_color(resource);
+    if(!bank || (bank->gen->admitted_layout==authored_scene::layout.load(std::memory_order_relaxed) &&
+       !bank->gen->chart_pending && bank->gen->scale!=LV.ctx.scale))return nullptr;
+    if(needs_depth && (!depth_resource || !bank->depth || !bank->gen->depth_owner ||
+       !bank->gen->depth || bank->gen->depth_owner->resource!=depth_resource))return nullptr;
+    return bank;
 }
 static bool scene_resume_retained(live::DeferredScene *target) {
     using namespace live;
@@ -6141,8 +6146,8 @@ static void scene_bind_target(const SceneBatch &b,live::LOp **color_init=nullptr
             return g && g->color_resource==color_resource && scene_color_fork_compatible(g,logical_w,logical_h,wide,x_scale,width,height,color_resource);
         };
         if(SC.valid && matching_color(SC.gen.get())) color_source=SC.gen.get();
-        for(const auto *bank:retained_scenes())
-            if(bank->owned() && matching_color(bank->gen.get())) color_source=bank->gen.get();
+        if(const auto *bank=retained_color(color_resource); bank && matching_color(bank->gen.get()))
+            color_source=bank->gen.get();
         if(SC.valid && SC.gen) scene_retain_work(true,true);
         if(SC.gen) LV.retired.push_back(std::move(SC.gen));
         SC.color_format=b.color_format;SC.depth_format=b.depth_format;
@@ -7818,13 +7823,9 @@ ScenePicture scene_picture(const SceneDisplay &d, bool non_movie_source, bool au
         return g->color && d.width==g->logical_w && d.height==g->logical_h;
     };
     if(!saved_colors.empty())admit_saved_color(d.color_resource);
-    DeferredScene *bank=nullptr;
     const bool current=SC.valid && compatible(SC.gen.get());
-    if(!current) for(auto *candidate:retained_scenes()) {
-        if(candidate->owned() && compatible(candidate->gen.get())) {
-            bank=candidate;break;
-        }
-    }
+    auto *bank=current ? nullptr : retained_color(d.color_resource);
+    if(bank && !compatible(bank->gen.get()))bank=nullptr;
     SC.selection=current ? demand_chart(*SC.gen) : bank ? demand_chart(*bank->gen) : nullptr;
     SC.scanning_current=current;
     SC.selecting_waiting_bank=bank && bank->awaiting_source;
@@ -8135,9 +8136,8 @@ live::Gen *surface_generation(std::uint64_t resource,bool consume=true) {
     if(!resource)return nullptr;
     if(consume && !saved_colors.empty())admit_saved_color(resource);
     if(SC.valid && SC.gen && SC.gen->color_resource==resource)return SC.gen.get();
-    for(const auto *bank:retained_scenes())
-        if(bank->owned() && bank->gen && bank->gen->color_resource==resource)return bank->gen.get();
-    return nullptr;
+    const auto *bank=retained_color(resource);
+    return bank ? bank->gen.get() : nullptr;
 }
 std::shared_ptr<const void> color_lease(live::Gen &generation) {
     auto owner=generation.sealed_color.lock();
