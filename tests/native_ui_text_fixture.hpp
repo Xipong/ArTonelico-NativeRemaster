@@ -15,4 +15,3 @@
 namespace ps2::at1_ui_text {
 using namespace detail;
 }
-
