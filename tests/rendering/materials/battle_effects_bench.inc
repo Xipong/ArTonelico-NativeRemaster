@@ -48,7 +48,7 @@ void battle_effects_bench(std::string_view workload,const char *image_file,unsig
     const bool particles=workload=="hymnos-particles";
     need(particles || workload=="arena-feedback","unknown battle effect workload");
     initialize(PSMCT24,w,h,PSMZ16S);
-    need(at1VkTextureGetWidth(SC.gen->color)==w && at1VkTextureGetHeight(SC.gen->color)==h,
+    need(at1VkTextureGetWidth(SC.target().gen->color)==w && at1VkTextureGetHeight(SC.target().gen->color)==h,
          "battle fixture requires native QHD");
     const auto image_base=at1_tim2_transfer::kNativeSourceBit|0x5050;
     const unsigned material_count=particles ? 2 : 1;
@@ -155,7 +155,7 @@ void battle_effects_bench(std::string_view workload,const char *image_file,unsig
             battle_gpu_work=&frame_work;
             const auto encoder=record_frame();
             if (scratch) {
-                auto src=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;src.texture=SC.gen->color;
+                auto src=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;src.texture=SC.target().gen->color;
                 auto dst=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;dst.texture=scratch;
                 const At1VkExtent3D extent{w,h,1};
                 at1VkEncoderCopyTextureToTexture(encoder,&src,&dst,&extent);
@@ -186,7 +186,7 @@ void battle_effects_bench(std::string_view workload,const char *image_file,unsig
     // never run in a measured frame or modify the counted command stream.
     for (unsigned i=0;i<frames;++i) {
         render_frame();
-        const auto pixels=read(at1VkBeginEncoding(g_device),SC.gen->color,SC.gen->depth,w,h);
+        const auto pixels=read(at1VkBeginEncoding(g_device),SC.target().gen->color,SC.target().gen->depth,w,h);
         std::size_t changed=0,covered=0;
         for (unsigned y=0;y<h;++y) for (unsigned x=0;x<w;++x) {
             const auto k=std::size_t(y)*w+x;

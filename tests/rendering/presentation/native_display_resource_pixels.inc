@@ -44,8 +44,8 @@ void native_display_resource_pixels() {
     };
     const auto current=[&] {
         hw::scene_prepare();
-        need(SC.gen && SC.gen->w==int(width) && SC.gen->h==int(height),"display bank extent");
-        return read(SC.gen->color,SC.gen->depth_owner->integer,SC.gen->depth,SC.gen->color_resource);
+        need(SC.target().gen && SC.target().gen->w==int(width) && SC.target().gen->h==int(height),"display bank extent");
+        return read(SC.target().gen->color,SC.target().gen->depth_owner->integer,SC.target().gen->depth,SC.target().gen->color_resource);
     };
     const auto select=[&](unsigned bank,std::uint64_t resource,unsigned serial) {
         SceneDisplay request{resource,width,height,serial};

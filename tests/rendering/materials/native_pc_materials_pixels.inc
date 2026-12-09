@@ -148,7 +148,7 @@ std::shared_ptr<const live::WorldInstance> queue(Recipe &recipe) {
 // read through the production surface API orders rasterization, even when
 // the fixture observes indirect commands before submitting the encoder.
 void request_pc_readback() {
-    need(bool(hw::scene_read_surface(SC.gen->color_resource)),
+    need(bool(hw::scene_read_surface(SC.target().gen->color_resource)),
          "request materialization of the authored color/depth surface");
 }
 
@@ -157,17 +157,17 @@ At1VkEncoder encode(bool clear_target=true,unsigned clear_color=background,bool 
     hw::scene_prepare();
     auto encoder=at1VkBeginEncoding(g_device);
     if(clear_target) {
-        clear(encoder,*SC.gen,clear_color);
+        clear(encoder,*SC.target().gen,clear_color);
         // Match the fixture's explicit attachment clear in the owner's
         // composition. In particular don't replay the last test's World
         // objects over this new background on the next read.
-        if(SC.gen->motion && SC.gen->motion->native && !SC.gen->motion->native->actions.empty()) {
-            LOp opening{};opening.picture_layout=SC.gen->motion->layout;
+        if(SC.target().gen->motion && SC.target().gen->motion->native && !SC.target().gen->motion->native->actions.empty()) {
+            LOp opening{};opening.picture_layout=SC.target().gen->motion->layout;
             opening.motion_clear=std::array<std::uint8_t,4>{
                 std::uint8_t(clear_color),std::uint8_t(clear_color>>8),
                 std::uint8_t(clear_color>>16),std::uint8_t(clear_color>>24)};
-            motion_begin_native(*SC.gen,opening);
-            SC.gen->pending_visual.reset();SC.gen->discard_deferred();
+            motion_begin_native(*SC.target().gen,opening);
+            SC.target().gen->pending_visual.reset();SC.target().gen->discard_deferred();
         }
     }
     hw::scene_encode(encoder,~0u);
@@ -181,7 +181,7 @@ Pixels read_exact_planes(At1VkEncoder encoder, live::Gen &target, unsigned w=wid
 Pixels render(const std::vector<Recipe> &recipes) {
     for (const auto &item:recipes) gpu::draw_world_geometry(item.state,item.source);
     const auto encoder=encode();
-    return read(encoder,SC.gen->color,SC.gen->depth);
+    return read(encoder,SC.target().gen->color,SC.target().gen->depth);
 }
 unsigned shade(const Layer &layer,float x,float y) {
     if(!layer.image)return layer.color;
@@ -374,7 +374,7 @@ IndirectWork verify_indirect(std::span<const Layer> expected,bool clear_target=t
     const auto encoder=encode(clear_target);
     measure_world=false;
     capture_indirect_calls=nullptr;
-    return verify_indirect_commands(calls,std::span(&encoder,1),SC.gen->color,SC.gen->depth,expected);
+    return verify_indirect_commands(calls,std::span(&encoder,1),SC.target().gen->color,SC.target().gen->depth,expected);
 }
 
 constexpr float offscreen_x=2.f*width;
@@ -666,14 +666,14 @@ void start_world_capture() {
     LOp opening{};opening.picture_layout=authored_scene::layout.load();
     opening.motion_clear=std::array<std::uint8_t,4>{background&255u,(background>>8)&255u,
         (background>>16)&255u,background>>24};
-    motion_begin_native(*SC.gen,opening);
+    motion_begin_native(*SC.target().gen,opening);
 }
 
 std::shared_ptr<OwnedScene> take_world_capture(unsigned picture) {
-    need(SC.gen->motion && SC.gen->motion->native,"source encoder retained the original World frame");
+    need(SC.target().gen->motion && SC.target().gen->motion->native,"source encoder retained the original World frame");
     // Keep an independent publication for the readback oracle; stealing the
     // scene would leave the live surface with a history but no owner.
-    auto frame=std::make_shared<OwnedScene>(*SC.gen->motion->native);
+    auto frame=std::make_shared<OwnedScene>(*SC.target().gen->motion->native);
     frame->picture=picture;
     return frame;
 }
@@ -743,7 +743,7 @@ void pooled_geometry_pixels() {
         queue(item);expected.push_back(layer);
         if (i==0) first=item;
     }
-    oracle(read(encode(),SC.gen->color,SC.gen->depth),expected,PSMCT24,"resident World geometry topologies");
+    oracle(read(encode(),SC.target().gen->color,SC.target().gen->depth),expected,PSMCT24,"resident World geometry topologies");
     const auto frame=take_world_capture(first.source.frame);
 
 
@@ -763,7 +763,7 @@ void pooled_geometry_pixels() {
     for (auto &v:std::span(mesh->vertices).first(mesh->count)) v.rgba=changed.color;
     first.source.geometry=std::move(mesh);++first.source.frame;
     queue(first);
-    oracle(read(encode(),SC.gen->color,SC.gen->depth),std::span(&changed,1),PSMCT24,
+    oracle(read(encode(),SC.target().gen->color,SC.target().gen->depth),std::span(&changed,1),PSMCT24,
         "new geometry revision replaces only the source frame");
     hw::scene_world_retire_range(first_resource,topologies.size());
 
@@ -819,7 +819,7 @@ void indirect_sections_pixels(unsigned instances) {
         queue(direct);expected.push_back(cutout);
     }
     const auto encoder=encode();
-    oracle(read(encoder,SC.gen->color,SC.gen->depth),expected,PSMCT24,
+    oracle(read(encoder,SC.target().gen->color,SC.target().gen->depth),expected,PSMCT24,
         "late direct coverage and indirect geometry preserve authored order and depth",3);
 }
 
@@ -854,7 +854,7 @@ void indirect_retained_pages_pixels() {
     }
     // Old and new poses cover some of the same pixels. Moving the old
     // transparent draw across the newly written depth changes the result.
-    oracle(read(encode(),SC.gen->color,SC.gen->depth),expected,PSMCT24,
+    oracle(read(encode(),SC.target().gen->color,SC.target().gen->depth),expected,PSMCT24,
         "alternating retained/new World poses preserve overlap and depth order",3);
 }
 
@@ -941,7 +941,7 @@ void stock_model_address_pixels(bool ordered=false) {
             }
             if (ordered || g_gpu.pc_dual_source) need((stock_unlit_draws!=before)==(id==6),
                 "the two model programs executed their distinct stock fragment paths");
-            return read_exact_planes(encoder,*SC.gen);
+            return read_exact_planes(encoder,*SC.target().gen);
         };
         const auto reference=draw(8),actual=draw(6);
         need(actual.color==reference.color && actual.exact==reference.exact &&
@@ -1061,7 +1061,7 @@ void repeat_modulate_pixels(unsigned depth_format) {
             if (g_gpu.world_indirect && g_gpu.pc_dual_source)
                 need((repeat_modulate_draws!=before)==(rigid && id!=8 && depth_format!=PSMZ32),
                      "repeat material uses its native depth domain and keeps full Z32 on the exact path");
-            return read_exact_planes(encoder,*SC.gen);
+            return read_exact_planes(encoder,*SC.target().gen);
         };
         const auto ref=draw(8),actual=draw(6);
         need(actual.color==ref.color && actual.exact==ref.exact &&
@@ -1152,7 +1152,7 @@ void repeat_modulate_pixels(unsigned depth_format) {
                 if (batched) std::printf("RIGID_ROWS route=%s draws=%u\n",
                                          g_gpu.map_ordered_local ? "local" : "ordinary",rows);
                 g_gpu.paired_vertex_layout=saved;
-                return read_exact_planes(encoder,*SC.gen);
+                return read_exact_planes(encoder,*SC.target().gen);
             };
             if (g_gpu.world_indirect && g_gpu.pc_dual_source) {
                 const auto expected=draw_group(false),grouped=draw_group(true);
@@ -1384,7 +1384,7 @@ void model_pixels() {
             } else layer.color=faded(layer.color);
         }
         queue(item);const auto encoder=encode();
-        oracle(read(encoder,SC.gen->color,SC.gen->depth),std::span(&layer,1),PSMCT32,
+        oracle(read(encoder,SC.target().gen->color,SC.target().gen->depth),std::span(&layer,1),PSMCT32,
             program==material_fade_program?"model material fade":"model source opacity");
     }
     std::puts("PASS PC materials: model source opacity and material fade use the same color/depth contract.");
@@ -1401,8 +1401,8 @@ void check_map_feedback_target_changes(Recipe item,const Pixels &original) {
         }
         return rgba;
     };
-    const auto held=hw::scene_read_color(SC.gen->color_resource);
-    const auto previous_depth=SC.gen->depth_owner;
+    const auto held=hw::scene_read_color(SC.target().gen->color_resource);
+    const auto previous_depth=SC.target().gen->depth_owner;
     need(bool(held),"hold the source color through a later World write");
 
     const auto next_triangle=[&](unsigned z) {
@@ -1420,9 +1420,9 @@ void check_map_feedback_target_changes(Recipe item,const Pixels &original) {
         ++item.source.instance;
         queue(item);
         // Keep the exact integer compare active through both owner changes.
-        SC.gen->depth_owner->exact_float_view=false;
+        SC.target().gen->depth_owner->exact_float_view=false;
         const auto encoder=encode(false);
-        return read(encoder,SC.gen->color,SC.gen->depth,width,height,SC.gen->depth_owner->integer);
+        return read(encoder,SC.target().gen->color,SC.target().gen->depth,width,height,SC.target().gen->depth_owner->integer);
     };
 
     const auto current=next_triangle(500);
@@ -1432,8 +1432,8 @@ void check_map_feedback_target_changes(Recipe item,const Pixels &original) {
     item.state.ctx[0].native_depth+=0x100u;
     initialize_fixture_target(item.state);
     submit(encode(false));
-    const auto seed=read(at1VkBeginEncoding(g_device),SC.gen->color,
-        SC.gen->depth,width,height,SC.gen->depth_owner->integer);
+    const auto seed=read(at1VkBeginEncoding(g_device),SC.target().gen->color,
+        SC.target().gen->depth,width,height,SC.target().gen->depth_owner->integer);
     const auto new_depth=next_triangle(300);
     need(new_depth.color[at]==blend(seed.color[at]) && new_depth.exact[at]==300 && new_depth.depth[at]==300*depth_unit,
          "feedback uses the replacement integer Z rather than the old plane with depth 500");
@@ -1530,7 +1530,7 @@ Pixels measure_clip_planes(Recipe &item, unsigned w=width, unsigned h=height) {
     measure_world=true;
     const auto encoder=encode();
     measure_world=false;
-    return read_exact_planes(encoder,*SC.gen,w,h);
+    return read_exact_planes(encoder,*SC.target().gen,w,h);
 }
 
 bool matches_clip_visibility(const Pixels &pixels, bool visible) {
@@ -1724,7 +1724,7 @@ void rigid_connector_planes() {
             const auto encoder=encode();
             measure_world=false;
             need((unlit_triangle_draws[indirect]>0)==!empty,"only a surviving original triangle reaches the vertex shader");
-            return read_exact_planes(encoder,*SC.gen);
+            return read_exact_planes(encoder,*SC.target().gen);
         };
         const auto direct=draw(false);
         const auto layout=std::exchange(g_gpu.paired_vertex_layout,nullptr);
@@ -1812,7 +1812,7 @@ void unlit_triangle_planes() {
             measure_world=true;
             const auto encoder=encode();
             measure_world=false;
-            auto &target=*SC.gen;
+            auto &target=*SC.target().gen;
             const auto pixels=read_exact_planes(encoder,target);
             need(unlit_triangle_draws[indirect]>0,"expected unlit triangle vertex entry was executed");
             need(std::ranges::count(pixels.color,background)<int(width*height-16) &&
@@ -2009,10 +2009,10 @@ void map_ordered_feedback(bool benchmark_tiled=false) {
             request_pc_readback();
             hw::scene_prepare();
             const auto enc=at1VkBeginEncoding(g_device);
-            clear(enc,*SC.gen);
+            clear(enc,*SC.target().gen);
             // Model a target whose current integer plane cannot be replaced
             // by a hardware D32 compare in the ordinary effect path.
-            if (!ordered || unpaired) SC.gen->depth_owner->exact_float_view=false;
+            if (!ordered || unpaired) SC.target().gen->depth_owner->exact_float_view=false;
             world_feedback_gathers=world_color_copies=world_depth_copies=world_passes=world_field_passes=0;
             world_local_feedback_passes=world_stock_feedback_draws=world_repeat_over_draws=0;
             world_fold_pixels=0;
@@ -2039,7 +2039,7 @@ void map_ordered_feedback(bool benchmark_tiled=false) {
             } else hw::scene_encode(enc,~0u);
             measure_world=false;
             if (mixed) {
-                const auto &scene=SC.gen->pending_visual;
+                const auto &scene=SC.target().gen->pending_visual;
                 need(scene && scene->geometry->fields.size()==1 && scene->geometry->fields.front().batches.size()==2,
                     "two Screen batches share one outstanding field gather across the map mesh");
             }
@@ -2056,7 +2056,7 @@ void map_ordered_feedback(bool benchmark_tiled=false) {
                     std::chrono::duration<double,std::milli>(completed-start).count());
                 read_encoder=at1VkBeginEncoding(g_device);
             }
-            auto pixels=read(read_encoder,SC.gen->color,SC.gen->depth,extent[0],extent[1],SC.gen->depth_owner->integer);
+            auto pixels=read(read_encoder,SC.target().gen->color,SC.target().gen->depth,extent[0],extent[1],SC.target().gen->depth_owner->integer);
             if (!pause_device && !fold && (ordered || !ordered_pipeline) && series)
                 check_map_feedback_target_changes(item,pixels);
             return pixels;
@@ -2343,7 +2343,7 @@ void disjoint_model_coverage_pixels() {
         measure_world=true;
         const auto encoder=encode();
         measure_world=false;
-        auto &target=*SC.gen;
+        auto &target=*SC.target().gen;
         return std::pair{read_exact_planes(encoder,target),world_raster_draws};
     };
     for(unsigned format:{PSMCT24,PSMCT32}) for(unsigned depth_format:{PSMZ24,PSMZ16S}) {
@@ -2719,9 +2719,9 @@ void qmap_raster_depth_case(unsigned format,unsigned physical_w,unsigned physica
             }
         }
         const auto encoder=encode();
-        if(check_local)SC.gen->depth_owner->ensure_integer(encoder,physical_w,physical_h,SC.gen->depth);
-        return read(encoder,SC.gen->color,SC.gen->depth,physical_w,physical_h,
-                    check_local ? SC.gen->depth_owner->integer : nullptr);
+        if(check_local)SC.target().gen->depth_owner->ensure_integer(encoder,physical_w,physical_h,SC.target().gen->depth);
+        return read(encoder,SC.target().gen->color,SC.target().gen->depth,physical_w,physical_h,
+                    check_local ? SC.target().gen->depth_owner->integer : nullptr);
     };
     const auto compare=[](const Pixels &a,const Pixels &b) {
         return a.color==b.color && std::ranges::equal(a.depth,b.depth,[](float x,float y) {
@@ -3404,11 +3404,11 @@ void retained_canvas_backdrop_pixels() {
         // Queue the clear before the RGB import in the same submission. The
         // clear creates its scene owner during encoding, AFTER upload admission.
         scene_position(0);
-        auto &clear=push_op(LOp::Draw,SC.gen.get());
+        auto &clear=push_op(LOp::Draw,SC.target().gen.get());
         clear.picture_layout=authored_scene::layout.load();
         clear.motion_clear={{9,17,25,93}};
         clear.surface_layout.color=clear.surface_layout.depth=true;
-        measured_sprite_target=SC.gen->color;sprite_passes=0;
+        measured_sprite_target=SC.target().gen->color;sprite_passes=0;
         gpu::upload_surface_pixels(fixture_color,width,height,pixels,false,{});
         gpu::wait_idle();
         measured_sprite_target=nullptr;
@@ -3436,12 +3436,12 @@ void retained_canvas_backdrop_pixels() {
         label_pixels(0x8077a123u);
         need(draw_native_ui(gpu::canvas_target(state.ctx[0]),label),"publish second piece of the same canvas author");
         gpu::wait_idle();
-        need(SC.gen->motion && SC.gen->motion->native->actions.size()==2,"both label pieces captured independently");
-        if (publish) SC.gen->motion->native->publish_events(1);
+        need(SC.target().gen->motion && SC.target().gen->motion->native->actions.size()==2,"both label pieces captured independently");
+        if (publish) SC.target().gen->motion->native->publish_events(1);
     };
     const auto physical=[&](bool observe) {
         auto encoder=at1VkBeginEncoding(g_device);
-        auto &g=*SC.gen;
+        auto &g=*SC.target().gen;
         if (observe) materialize_visual_surface(encoder,g,true);
         return read_exact_planes(encoder,g);
     };
@@ -3473,7 +3473,7 @@ void retained_canvas_backdrop_pixels() {
     ink(false,true);
     const auto encoder=at1VkBeginEncoding(g_device);
     LOp select{};
-    select.g=SC.gen.get();select.picture=42;select.picture_layout=authored_scene::layout.load();
+    select.g=SC.target().gen.get();select.picture=42;select.picture_layout=authored_scene::layout.load();
     publish_visual_scene(select);
     auto frame=take_visual_scene(select.picture,select.picture_layout,17'000'000);
     need(frame && frame->fixed_sample_ns && !frame->source_pixels_current,
@@ -3546,7 +3546,7 @@ void qmap_triangle_depth() {
         const auto draw=[&] {
             queue(foreground);queue(field);
             auto encoder=encode();
-            return read_exact_planes(encoder,*SC.gen);
+            return read_exact_planes(encoder,*SC.target().gen);
         };
         const auto passes=covered_field_passes;
         const auto candidate=draw();
@@ -3711,7 +3711,7 @@ void narrow_depth_pixels() {
             recipes.push_back(recipe(layers[i],format,0x5500+i,depth_format));
         for(auto &item:recipes)queue(item);
         auto encoder=encode();
-        auto &target=*SC.gen;
+        auto &target=*SC.target().gen;
         // A real integer consumer requests export after all native draws;
         // it must observe the same ordered depth as the D32 attachment.
         target.depth_owner->ensure_integer(encoder,width,height,target.depth);
@@ -3776,7 +3776,7 @@ void overbright() {
         const std::array clear_rgb{backdrop,backdrop,backdrop};
         const auto background_color=pack(clear_rgb,0);
         const auto encoder=encode(true,background_color);
-        const auto actual=read(encoder,SC.gen->color,SC.gen->depth);
+        const auto actual=read(encoder,SC.target().gen->color,SC.target().gen->depth);
         std::array<unsigned,3> blended{};
         for (unsigned channel=0;channel<3;++channel) {
             const auto extended=source_rgb[channel]*gain[channel]/128;
@@ -3824,12 +3824,12 @@ void texture_motion() {
     layer.alpha_test=true;layer.alpha_fail=2;layer.reference=64;
     auto recipe0=recipe(layer,PSMCT32,0x3001);
     const auto left=queue(recipe0);auto encoded=encode();
-    auto first=read(encoded,SC.gen->color,SC.gen->depth);oracle(first,std::span(&layer,1),PSMCT32,"original texture");
+    auto first=read(encoded,SC.target().gen->color,SC.target().gen->depth);oracle(first,std::span(&layer,1),PSMCT32,"original texture");
     recipe0.source.frame=2;recipe0.source.source.camera.sample=2;
     auto &camera=recipe0.source.source.camera;
     camera.eye={-12,0,0,1};camera.view=scene_camera::view_from_pose(camera.axes,camera.eye,camera.bias_zoom);
     const auto right=queue(recipe0);encoded=encode();
-    const auto right_pixels=read(encoded,SC.gen->color,SC.gen->depth);
+    const auto right_pixels=read(encoded,SC.target().gen->color,SC.target().gen->depth);
     oracle(right_pixels,std::span(&layer,1),PSMCT32,"camera endpoint",1,12);
     auto staging=make_gen(width,height,width,height);
     LOp opening{};opening.picture_layout=0x50434d;opening.motion_clear=std::array<std::uint8_t,4>{
@@ -3858,7 +3858,7 @@ void texture_motion() {
     recipe0.source.tint=(tint&0x00ffffffu)|0x40000000u;
     ++recipe0.source.frame;++camera.sample;
     queue(recipe0);encoded=encode();
-    const auto depth_only=read(encoded,SC.gen->color,SC.gen->depth);
+    const auto depth_only=read(encoded,SC.target().gen->color,SC.target().gen->depth);
     need(std::ranges::all_of(depth_only.color,[](unsigned color) { return color==background; }) &&
          same_d32(depth_only,right_pixels),"new opacity preserves clear RGBA and writes exact endpoint Z");
     const auto retained=sample({1,2});
@@ -3869,7 +3869,7 @@ void texture_motion() {
     Layer changed=layer;changed.texels.fill(0x40672517u);publish(changed);
     ++recipe0.source.frame;++camera.sample;
     queue(recipe0);encoded=encode();
-    oracle(read(encoded,SC.gen->color,SC.gen->depth),std::span(&changed,1),PSMCT32,"replacement image",1,12);
+    oracle(read(encoded,SC.target().gen->color,SC.target().gen->depth),std::span(&changed,1),PSMCT32,"replacement image",1,12);
     gpu::retire_images(layer.image);hw::scene_world_retire_range(unsigned(recipe0.source.resource),1);
     oracle(sample({1,2}),std::span(&layer,1),PSMCT32,"retained pair after image replacement and owner retirement",1,6);
 
@@ -3888,7 +3888,7 @@ void texture_motion() {
         need(selected.width==width && selected.height==height,"select the atlas source endpoint");
         auto texture=scene_seal_texture();
         need(bool(texture),"retain the atlas source endpoint");
-        auto pixels=read(encode(false),texture.color,SC.gen->depth);
+        auto pixels=read(encode(false),texture.color,SC.target().gen->depth);
         return std::tuple{node,std::move(texture),std::move(pixels)};
     };
     const auto [original,original_texture,original_pixels]=endpoint();
@@ -3927,7 +3927,7 @@ void texture_motion() {
     ++stationary.source.frame;
     screen_prefix(PSMCT32,background,0);
     queue(stationary);
-    oracle(read(encode(false),SC.gen->color,SC.gen->depth),std::span(&replacement,1),
+    oracle(read(encode(false),SC.target().gen->color,SC.target().gen->depth),std::span(&replacement,1),
            PSMCT32,"replacement atlas at the moved endpoint",0,travel);
 
     for(const auto weight:{VisualFixturePhase{1,2},{3,4}}) {
@@ -4039,7 +4039,7 @@ void hip_fade_bench(bool held_prefix=false,bool visual=false,bool faded_prefix=f
         const auto end=std::chrono::steady_clock::now();
         const auto elapsed_cpu=std::clock()-cpu;
         if (held_prefix && frame>=23 && frame<=25) {
-            const auto &rendered=visual ? *display : *SC.gen;
+            const auto &rendered=visual ? *display : *SC.target().gen;
             const auto probe=read(at1VkBeginEncoding(g_device),rendered.color,rendered.depth,512,384);
             const unsigned offset=12*512+12;
             // This pixel belongs only to the opening model. Its shader clip
@@ -4060,7 +4060,7 @@ void hip_fade_bench(bool held_prefix=false,bool visual=false,bool faded_prefix=f
             std::printf("HIP wall_ms=%.6f cpu_ms=%.6f\n",
                 std::chrono::duration<double,std::milli>(end-start).count(),elapsed_cpu*1000./CLOCKS_PER_SEC);
     }
-    const auto &rendered=visual ? *display : *SC.gen;
+    const auto &rendered=visual ? *display : *SC.target().gen;
     const auto output=read(at1VkBeginEncoding(g_device),rendered.color,rendered.depth,512,384);
     for(unsigned y=0;y<384;++y)for(unsigned x=0;x<512;++x) {
         unsigned color=background;
@@ -4123,7 +4123,7 @@ void field_coverage_bench(bool moving_tail=false,bool moving_masks=false) {
                 std::chrono::duration<double,std::milli>(end-start).count(),elapsed_cpu*1000./CLOCKS_PER_SEC,
                 static_cast<unsigned long long>(last_submission));
     }
-    auto output=read(at1VkBeginEncoding(g_device),SC.gen->color,SC.gen->depth,512,384);
+    auto output=read(at1VkBeginEncoding(g_device),SC.target().gen->color,SC.target().gen->depth,512,384);
     const auto hash=[](const auto &plane) {
         std::uint64_t value=14695981039346656037ull;
         for(auto byte:std::as_bytes(std::span(plane)))value=(value^std::to_integer<unsigned>(byte))*1099511628211ull;
@@ -4169,7 +4169,7 @@ void field_local_feedback_pixels() {
             drew_local_field_feedback=false;measure_world=true;
             const auto encoder=encode();
             measure_world=false;
-            auto &target=*SC.gen;
+            auto &target=*SC.target().gen;
             const auto result=read_exact_planes(encoder,target);
             need(drew_local_field_feedback==(local && (variant==Case::regular || variant==Case::mask_red)),
                  "Field local color admission disagrees with material and device");
@@ -4236,7 +4236,7 @@ void rectangle_feedback_pixels() {
                 single.source.geometry=piece;
                 queue(single);
             }
-            return read(encode(),SC.gen->color,SC.gen->depth);
+            return read(encode(),SC.target().gen->color,SC.target().gen->depth);
         };
         const auto reference=render(true);
         const auto combined=render(false);
@@ -4308,7 +4308,7 @@ void measure_world_frames(unsigned warmup,unsigned samples,unsigned instances,un
 
 void benchmark(unsigned warmup,unsigned samples,unsigned instances,bool check_pixels=false) {
     initialize(PSMCT24,2560,1440);
-    need(at1VkTextureGetWidth(SC.gen->color)==2560 && at1VkTextureGetHeight(SC.gen->color)==1440,
+    need(at1VkTextureGetWidth(SC.target().gen->color)==2560 && at1VkTextureGetHeight(SC.target().gen->color)==1440,
          "World benchmark must allocate a native QHD attachment");
     std::vector<Recipe> recipes;
     for(unsigned i=0;i<instances;++i) {
@@ -4331,7 +4331,7 @@ void benchmark(unsigned warmup,unsigned samples,unsigned instances,bool check_pi
         // Phase four has the identity camera. Check one interior physical
         // sample per logical pixel against the authored raster equations.
         for(unsigned i=0;i<4;++i)render_frame();
-        const auto pixels=read(at1VkBeginEncoding(g_device),SC.gen->color,SC.gen->depth,2560,1440);
+        const auto pixels=read(at1VkBeginEncoding(g_device),SC.target().gen->color,SC.target().gen->depth,2560,1440);
         Pixels logical;
         for(unsigned y=0;y<height;++y)for(unsigned x=0;x<width;++x) {
             const auto at=(y*30+15)*2560+x*40+20;

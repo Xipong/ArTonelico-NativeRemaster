@@ -31,7 +31,7 @@ void native_surface_feedback_pixels(bool measure_frames=false) {
             pixels[bank].resize(std::size_t(width)*height);
             for(unsigned y=0;y<height;++y)for(unsigned x=0;x<width;++x)
                 pixels[bank][y*width+x]=pattern(x,y,bank);
-            auto to=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;to.texture=SC.gen->color;
+            auto to=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;to.texture=SC.target().gen->color;
             auto layout=AT1_VK_TEXEL_COPY_BUFFER_LAYOUT_INIT;
             layout.bytesPerRow=width*4;layout.rowsPerImage=height;
             const At1VkExtent3D extent{width,height,1};
@@ -41,13 +41,13 @@ void native_surface_feedback_pixels(bool measure_frames=false) {
         }
         const auto read=[&](unsigned plane=0) {
             hw::scene_prepare();
-            const auto width=unsigned(SC.gen->w),height=unsigned(SC.gen->h);
+            const auto width=unsigned(SC.target().gen->w),height=unsigned(SC.target().gen->h);
             std::vector<unsigned> result(std::size_t(width)*height);
             const auto buffer=gpu::make_buffer(result.size()*4,At1VkBufferUsage_CopyDst|At1VkBufferUsage_CopySrc);
             const auto encoder=at1VkBeginEncoding(g_device);
             hw::scene_encode(encoder,~0u);
-            if(plane==1)SC.gen->depth_owner->ensure_integer(encoder,width,height);
-            const auto texture=plane==1 ? SC.gen->depth_owner->integer : plane==2 ? SC.gen->depth : SC.gen->color;
+            if(plane==1)SC.target().gen->depth_owner->ensure_integer(encoder,width,height);
+            const auto texture=plane==1 ? SC.target().gen->depth_owner->integer : plane==2 ? SC.target().gen->depth : SC.target().gen->color;
             copy_to_buffer(encoder,texture,buffer,{width,height,1},{0,width*4,height},
                 plane==2 ? At1VkTextureAspect_DepthOnly : At1VkTextureAspect_Undefined);
             submit_replay(encoder,"submit native feedback pixels");hw::scene_submitted();
@@ -262,10 +262,10 @@ void native_surface_feedback_pixels(bool measure_frames=false) {
         constexpr unsigned expected_z=0xfa009abcu;
         constexpr float expected_raster_z=.375f;
         auto exact=AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT;
-        exact.view=SC.gen->depth_owner->integer;exact.loadOp=At1VkLoadOp_Clear;
+        exact.view=SC.target().gen->depth_owner->integer;exact.loadOp=At1VkLoadOp_Clear;
         exact.storeOp=At1VkStoreOp_Store;exact.clearValue.r=double(expected_z);
         auto raster=AT1_VK_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
-        raster.view=SC.gen->depth;raster.depthLoadOp=At1VkLoadOp_Clear;
+        raster.view=SC.target().gen->depth;raster.depthLoadOp=At1VkLoadOp_Clear;
         raster.depthStoreOp=At1VkStoreOp_Store;raster.depthClearValue=expected_raster_z;
         auto pass=AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;
         pass.colorAttachmentCount=1;pass.colorAttachments=&exact;pass.depthStencilAttachment=&raster;
@@ -273,9 +273,9 @@ void native_surface_feedback_pixels(bool measure_frames=false) {
         const auto seeded=at1VkEncoderBeginRenderPass(encoder,&pass);
         need(bool(seeded),"seed both offscreen depth attachments");
         at1VkRenderPassEnd(seeded);pc_material_test::submit(encoder);
-        SC.gen->depth_owner->native_write(false,expected_z);
+        SC.target().gen->depth_owner->native_write(false,expected_z);
         turn(0);
-        measured_sprite_target=SC.gen->color;
+        measured_sprite_target=SC.target().gen->color;
         sprite_clear_binds_depth.reset();
         const auto cleared=read();
         measured_sprite_target=nullptr;
@@ -290,7 +290,7 @@ void native_surface_feedback_pixels(bool measure_frames=false) {
         // the GS raster path to supply a reference for the attachment clear.
         gpu::publish_surface({capture,1,{0,0,128,256},{true,authored,0},false});
         const auto half=read();
-        const auto capture_width=unsigned(SC.gen->w);
+        const auto capture_width=unsigned(SC.target().gen->w);
         const auto half_edge=scene_edge(128,capture_width,256);
         for(unsigned i=0;i<half.size();++i)
             need(half[i]==(i%capture_width<half_edge ? (0x80000000u|capture_color) : 0u),

@@ -510,10 +510,10 @@ void scene_world_draw(SceneWorldDraw draw) {
     // A depth-only motion recipe can become a new source endpoint.
     // Explicit native surface readers retain the color through their last use.
     const auto fork_reason=access.color ? SceneForkReason::world_color : SceneForkReason::world_motion_depth;
-    if ((access.color || (surface && surface.color==SC.gen->color)) && !writable_scene(SC.gen.get(),fork_reason))
+    if ((access.color || (surface && surface.color==SC.target().gen->color)) && !writable_scene(SC.target().gen.get(),fork_reason))
         throw std::runtime_error("World target lease allocation failed");
-    SC.gen->requires_visual_scene=true;
-    SC.gen->surface_layout.color=access.color; SC.gen->surface_layout.depth=access.depth;
+    SC.target().gen->requires_visual_scene=true;
+    SC.target().gen->surface_layout.color=access.color; SC.target().gen->surface_layout.depth=access.depth;
     const auto mesh=LV.world_resources.get({object.lifetime,object.resource,object.geometry->variant},object.geometry,
         [&] { return resident_mesh(object.geometry); },
         [](const auto &prior,const auto &next){return prior.equivalent_ordered_vertices(next);});
@@ -726,10 +726,10 @@ void scene_world_draw(SceneWorldDraw draw) {
     parameters.scissor_chart=chart;
     parameters.scissor=scissor;
     instance->scissor=scissor;
-    auto &op=push_op(LOp::World,SC.gen.get());
+    auto &op=push_op(LOp::World,SC.target().gen.get());
     op.world=instance;
     op.surface_layout.color=access.color; op.surface_layout.depth=access.depth;
-    invalidate_surface_versions(access.color,access.depth);
+    publish_depth_write(access.depth);
     if (access.color) pointer_color_write(*op.g,object.frame);
     op.motion_marked=op.motion_owner_written=true;
     op.picture_layout=authored_scene::layout.load(std::memory_order_acquire);
@@ -738,6 +738,6 @@ void scene_world_draw(SceneWorldDraw draw) {
         object.source.version==scene_source::qmap_version)
         op.g->encounter_field=object.source.camera.generation;
     instance->source=std::move(draw);
-    SC.triangles+=mesh->count/3;
+    SC.target().triangles+=mesh->count/3;
 }
 } // namespace ps2::renderer::gpu::hw

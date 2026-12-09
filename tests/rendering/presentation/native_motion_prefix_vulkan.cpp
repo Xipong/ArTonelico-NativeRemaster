@@ -912,7 +912,7 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
         return pixels;
     };
     const auto submitted=[&] {
-        need(bool(hw::scene_read_surface(SC.gen->color_resource)),
+        need(bool(hw::scene_read_surface(SC.target().gen->color_resource)),
              "request resident World color and both depth planes");
         hw::scene_prepare();
         // Force every legal yield. Distinct command buffers must produce the
@@ -920,7 +920,7 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
         for(;;) {
             const auto encoder=at1VkBeginEncoding(g_device);
             if(hw::scene_encode(encoder,~0u,{},std::chrono::steady_clock::time_point::min()))
-                return read(encoder,*SC.gen);
+                return read(encoder,*SC.target().gen);
             if(hw::scene_encoded_work()) {
                 auto receipt=hw::take_scene_prefix_receipt();
                 const auto command=at1VkEncoderFinish(encoder);
@@ -1327,7 +1327,7 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
             return at1VkDeviceCreateDescriptorSet(g_device,&desc);
         };
         VisualSceneOutput output(g_device,2);
-        auto installed=visual::VisualTarget::retain_source({77,width,height},1,SC.gen->color,0xffffffu);
+        auto installed=visual::VisualTarget::retain_source({77,width,height},1,SC.target().gen->color,0xffffffu);
         need(bool(installed),"keep the source layout separate from visual target");
         output.publish({},VisualPublication{.target=installed,.scene=make_scene()},group);
         std::uint64_t paint_serial{};
@@ -1527,7 +1527,7 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
         auto new_chart=solid(19);
         new_chart->layout_generation=78;
         new_chart->publish_events(200);
-        output.publish({},VisualPublication{.target=visual::VisualTarget::retain_source({78,width,height},2,SC.gen->color,0xffffffu),
+        output.publish({},VisualPublication{.target=visual::VisualTarget::retain_source({78,width,height},2,SC.target().gen->color,0xffffffu),
             .scene=new_chart},group);
         auto *after_cut=reserve({7,light.first});
         need(after_cut && paint(*after_cut,150,false).second==dark.second,"prior chart World geometry cannot enter the new composition");
@@ -1733,9 +1733,9 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
         draw.picture_layout=77;
         motion_begin_native(*draw.g,draw);
         submitted();
-        need(SC.gen->motion && SC.gen->motion->native,"source captured its native motion tape");
-        std::shared_ptr<const OwnedScene> next=std::move(SC.gen->motion->native);
-        SC.gen->motion.reset();
+        need(SC.target().gen->motion && SC.target().gen->motion->native,"source captured its native motion tape");
+        std::shared_ptr<const OwnedScene> next=std::move(SC.target().gen->motion->native);
+        SC.target().gen->motion.reset();
         const auto current=expected_pose(source.tint,source.model[3][0],mask);
         expect_pixels(replayed(*world_node(*next)),current,
                       "captured pose uses its current transform, material and both depths");
@@ -1786,7 +1786,7 @@ void retained_feedback_prefix_pixels(bool mixed_depth=false,unsigned width=w,uns
     scene_encode(encoder,0); // initialize the source's physical planes
     LOp start{};
     start.picture_layout=authored_scene::layout.load();
-    motion_begin_native(*SC.gen,start);
+    motion_begin_native(*SC.target().gen,start);
 
     const auto out=resident_output ? resident_output :
         gpu::make_buffer(6ull*plane_bytes,At1VkBufferUsage_CopyDst|At1VkBufferUsage_CopySrc);
@@ -2595,8 +2595,8 @@ void scene_fork_liveness_fixture() {
         auto rgba=gpu::state(0,PSMCT32,width,height);
         rgba.ctx[0].zbuf=0x80u|(1ull<<32);
         initialize_fixture_target(rgba);
-        const auto prior=color_lease(*SC.gen);
-        auto *old=SC.gen.get();
+        const auto prior=color_lease(*SC.target().gen);
+        auto *old=SC.target().gen.get();
         const auto layout=authored_scene::layout.load();
         constexpr std::int64_t source_ns=1234;
         const auto encoder=at1VkBeginEncoding(g_device);
@@ -2610,7 +2610,7 @@ void scene_fork_liveness_fixture() {
         old->requires_visual_scene=true;
         const auto output=gpu::make_buffer(4*plane*4,At1VkBufferUsage_CopyDst|At1VkBufferUsage_CopySrc);
         emit(rgba,depth_rect,next_color,0,1);
-        const auto bank=SC.gen.get();
+        const auto bank=SC.target().gen.get();
         need(bank!=old && bank->depth_owner==old->depth_owner,"start a new display generation sharing source depth");
         // Give both physical colors known values before the pending rectangle is published.
         const auto poison=[&](Gen &g,unsigned red) {
@@ -2768,10 +2768,11 @@ void scene_fork_recycled_color_fixture() {
     constexpr std::array<unsigned,4> colors{0x4f32a175,0xc84d12e9,0x8276df13,0x71abcde0};
     scene_reset(true);
     scene_extent(width,height,logical_w,logical_h);
-    SC.gen=make_gen(width,height,logical_w,logical_h);
-    need(SC.gen && SC.gen->depth_owner,"allocate QHD125 source attachments");
-    SC.gen->color_resource=fixture_color;
-    SC.valid=true;
+    SC.writer=&native_targets[fixture_color];
+    SC.target().gen=make_gen(width,height,logical_w,logical_h);
+    need(SC.target().gen && SC.target().gen->depth_owner,"allocate QHD125 source attachments");
+    SC.target().gen->color_resource=fixture_color;
+    SC.target().valid=true;
     const auto write=[](At1VkTexture texture,unsigned color) {
         auto dst=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;
         dst.texture=texture;
@@ -2784,7 +2785,7 @@ void scene_fork_recycled_color_fixture() {
         scene_submitted();
     };
     const auto fork=[&] {
-        const auto next=writable_scene(SC.gen.get(),SceneForkReason::world_color);
+        const auto next=writable_scene(SC.target().gen.get(),SceneForkReason::world_color);
         need(bool(next),"publish the updated source");
         return next->color;
     };
@@ -2795,7 +2796,7 @@ void scene_fork_recycled_color_fixture() {
         submit(encoder);
     };
 
-    write(SC.gen->color,colors[0]);
+    write(SC.target().gen->color,colors[0]);
     const auto present=scene_read_color(fixture_color);
     need(bool(present),"hold the first published color");
     const auto second=fork();

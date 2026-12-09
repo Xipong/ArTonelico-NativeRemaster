@@ -43,7 +43,7 @@ void scene_visual_reset() noexcept {
         g.checkpoint_color={};g.source_paint={};
         if(g.depth_owner)g.depth_owner->checkpoint_z={};
     };
-    if (SC.gen) reset(*SC.gen);
+    if (SC.target().gen) reset(*SC.target().gen);
     for (auto &bank:retained_scenes()) if (bank.gen) reset(*bank.gen);
     for (auto &old:LV.retired) reset(*old);
     LV.visual_geometry.clear();LV.visual_compositions.clear();

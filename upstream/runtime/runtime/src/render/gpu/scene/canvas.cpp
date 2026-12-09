@@ -9,11 +9,11 @@ void scene_party_record(const ScenePartyPart &part, const PartyPiece *piece) {
     const auto &t = part.ticket;
     if (!t.invocation || !t.frame || !t.epoch || t.epoch < owner.epoch) return;
     if (t.epoch > owner.epoch) { owner.discard(); owner.epoch=t.epoch; owner.newest=0; }
-    const bool current = !owner.closed && piece && SC.on && SC.valid && SC.gen && SC.widescreen &&
+    const bool current = !owner.closed && piece && SC.on && SC.target().valid && SC.target().gen && SC.widescreen &&
         SC.x_scale<::at1::camera::classic_x_scale &&
         SC.logical_w==party_coords::width && SC.logical_h==party_coords::height;
     for(auto &g:owner.groups) if(g.count && g.ticket.invocation==t.invocation) {
-        if (!current || g.retained || g.attachment || t!=g.ticket || g.gen!=SC.gen->id ||
+        if (!current || g.retained || g.attachment || t!=g.ticket || g.gen!=SC.target().gen->id ||
             g.target!=portrait_target() || part.ordinal!=g.count || g.count==g.parts.size()) g.discard();
         else { g.parts[g.count]=*piece; g.parts[g.count++].card=part.card; }
         return;
@@ -24,7 +24,7 @@ void scene_party_record(const ScenePartyPart &part, const PartyPiece *piece) {
     owner.newest=t.invocation;
     if(!current || part.ordinal) return;
     for (auto &g:owner.groups) if(!g.count) {
-        g.ticket=t; g.gen=SC.gen->id; g.target=portrait_target(); g.width=SC.width; g.height=SC.height;
+        g.ticket=t; g.gen=SC.target().gen->id; g.target=portrait_target(); g.width=SC.width; g.height=SC.height;
         g.parts[0]=*piece; g.parts[0].card=part.card; g.count=1;
         return;
     }
@@ -176,12 +176,12 @@ SceneCanvas scene_canvas(const at1::native_ui::CanvasTarget &target, const at1::
         ~Observe() { if (part) scene_party_record(*part,piece ? &*piece : nullptr); }
     } observe{party,{}};
     if (!g_gpu.scene_canvas) return {};
-    const bool current=SC.valid && SC.gen && target.color_resource==SC.gen->color_resource;
+    const bool current=SC.target().valid && SC.target().gen && target.color_resource==SC.target().gen->color_resource;
     // The canvas has no Z dependency. An intervening offscreen draw can
     // leave its exact color bank resident without making that bank current.
     // Party geometry still binds to the current ordered group.
     auto *retained=!current && !party ? scene_retained_target(target.color_resource,0,false) : nullptr;
-    auto *gen=current ? SC.gen.get() : retained ? retained->gen.get() : nullptr;
+    auto *gen=current ? SC.target().gen.get() : retained ? retained->gen.get() : nullptr;
     if (!gen) return {};
     gen=demand_chart(*gen);
     const auto logical_w=gen->logical_w,logical_h=gen->logical_h;
@@ -284,8 +284,7 @@ SceneCanvas scene_canvas(const at1::native_ui::CanvasTarget &target, const at1::
     }
     if (retained) {
         ++retained->canvases;
-        retained->prepared_color=false;
-    } else ++SC.canvases;
+    } else ++SC.target().canvases;
     return {x0,y0,width,height,logical_w,logical_h,wide,x,y,scale,physical_w,physical_h};
 }
 
@@ -297,7 +296,7 @@ void scene_party_finish(const ScenePartyTicket &ticket, unsigned count) {
                 unsigned(gen->w)==g.width && unsigned(gen->h)==g.height && portrait_target(gen)==g.target;
         };
         Gen *attachment=nullptr;
-        if (!g.retained && SC.valid && admissible(SC.gen.get())) attachment=SC.gen.get();
+        if (!g.retained && SC.target().valid && admissible(SC.target().gen.get())) attachment=SC.target().gen.get();
         if (g.retained) {
             const auto bank=native_targets.find(g.target.color);
             if (bank!=native_targets.end() && bank->second.owned() && admissible(bank->second.gen.get()))
@@ -326,7 +325,7 @@ void scene_finish_hud(const at1::hud_source::FrameRoster &hud,bool wide) {
         if (gen && (gen->pointer_roster.source==hud.frame || gen->dialogue_paint.source==hud.frame))
             gen->pointer_author=hud.pointer;
     };
-    bind(SC.gen.get());
+    bind(SC.target().gen.get());
     for (auto &bank:retained_scenes()) bind(bank.gen.get());
 }
 

@@ -24,13 +24,13 @@ void projected_dialogue_ink() {
     canvas.visual_owner={ui::VisualProducer::dialogue,71,1};
     const auto frame=[&] {
         LOp start{};start.picture_layout=authored_scene::layout.load();
-        motion_begin_native(*SC.gen,start);
+        motion_begin_native(*SC.target().gen,start);
         const char *reason=nullptr;
         if (!draw_native_ui(gpu::canvas_target(s.ctx[0]),canvas,&reason))
             throw std::runtime_error(reason ? reason : "projected canvas admission");
         gpu::submit();post::drain();
         need(at1VkDevicePoll(g_device,true,nullptr),"complete projected canvas source");
-        auto &actions=SC.gen->motion->native->actions;
+        auto &actions=SC.target().gen->motion->native->actions;
         need(actions.size()==1 && std::holds_alternative<OwnedScene::Canvas>(actions[0]),"projected ink action");
         return std::get<OwnedScene::Canvas>(actions[0]);
     };

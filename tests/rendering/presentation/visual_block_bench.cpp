@@ -288,7 +288,7 @@ std::shared_ptr<OwnedScene> make_scene(unsigned w,unsigned h,unsigned terrain_x_
     initialize_fixture_target(field_state());
     hw::scene_prepare();
     auto encoder=at1VkBeginEncoding(g_device);hw::scene_encode(encoder,~0u);finish(encoder);
-    auto &surface=*SC.gen;
+    auto &surface=*SC.target().gen;
     LOp opening{};opening.picture_layout=layout_id;
     opening.motion_clear=std::array<std::uint8_t,4>{0,0,0,128};
     motion_begin_native(surface,opening);
@@ -442,7 +442,7 @@ int bench(unsigned w,unsigned h,unsigned warmup,unsigned samples,const char *pat
     }
     auto group=[&](At1VkTexture color) { return drawable ? make_blit_group(color) : scene_sampler(color); };
     VisualSceneOutput display(g_device,2);
-    const auto source=scene_api::VisualTarget::retain_source({layout_id,w,h},1,SC.gen->color,0xffffffu,SC.gen->x_scale);
+    const auto source=scene_api::VisualTarget::retain_source({layout_id,w,h},1,SC.target().gen->color,0xffffffu,SC.target().gen->x_scale);
     At1VkSubmissionIndex completed{};
     // A separate process-lifetime timing run can use '-' to omit the oracle
     // frames and readbacks. It still retires every requested frame and shuts

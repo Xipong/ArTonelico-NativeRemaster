@@ -264,15 +264,15 @@ namespace live { void reset_scene_binding_caches(); }
 
 void scene_reset(bool source_replaced);
 
-void scene_retain_work(bool reusable, bool awaiting_source = false);
+void scene_release_writer();
 
 // Reactivate the actual still-owned color bank at the writer's ordered
 // frontier. No screen copy, temporal hold or extra draw. Depth-dependent
 // work may resume only with a current exact depth lease. Old seal commands
 // retain their Gen; writable_scene will fork RGB if a present leases it.
-live::DeferredScene *scene_retained_target(std::uint64_t resource,std::uint64_t depth_resource,
+live::SceneTarget *scene_retained_target(std::uint64_t resource,std::uint64_t depth_resource,
                                                    bool needs_depth);
-bool scene_resume_retained(live::DeferredScene *target);
+bool scene_resume_retained(live::SceneTarget *target);
 
 void scene_extent(std::uint32_t width, std::uint32_t height, std::uint32_t logical_w, std::uint32_t logical_h,
                   bool widescreen, float x_scale);

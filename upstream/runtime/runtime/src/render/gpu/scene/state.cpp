@@ -81,7 +81,7 @@ TextureDecoder native_texture_decoder{release_retired_texture_bindings};
 
 Scene SC;
 
-std::map<std::uint64_t,DeferredScene> native_targets;
+std::map<std::uint64_t,SceneTarget> native_targets;
 
 std::vector<std::uint64_t> withdrawn_targets;
 

@@ -249,7 +249,7 @@ void run_field(const char *output,std::string_view route,bool sparse,bool varied
     auto enc=at1VkBeginEncoding(g_device);
     hw::scene_encode(enc,1);
     namespace live=hw::live;
-    auto &source=*live::SC.gen;
+    auto &source=*live::SC.target().gen;
     live::LOp opening{};
     opening.g=&source;opening.after=1;opening.picture=1;opening.picture_layout=700;
     opening.motion_epoch=live::LV.motion_epoch;

@@ -23,13 +23,13 @@ void scene_portrait_record(const ScenePortrait &ticket, const PortraitPiece *pie
         p.newest = 0;
     }
     const unsigned total = source.reserved / 2;
-    const bool valid = piece && !p.closed && SC.on && SC.valid && SC.gen && SC.widescreen && SC.logical_w == 640 &&
+    const bool valid = piece && !p.closed && SC.on && SC.target().valid && SC.target().gen && SC.widescreen && SC.logical_w == 640 &&
         SC.x_scale<::at1::camera::classic_x_scale &&
         hud_source::portrait_family(source.family) && hud_source::valid(source) &&
         id.portrait_count && id.portrait_count < total && id.ordinal < total;
     for (auto &g : p.groups) {
         if (!g.count || g.source.portrait.invocation != id.invocation) continue;
-        if (!valid || g.seal != kNoPortraitField || g.retained || g.recording != p.recording || g.gen != SC.gen->id ||
+        if (!valid || g.seal != kNoPortraitField || g.retained || g.recording != p.recording || g.gen != SC.target().gen->id ||
             g.target != portrait_target() || !hud_source::same_owner(g.source, source) ||
             g.source.reserved != source.reserved || g.source.portrait.portrait_count != id.portrait_count || id.ordinal != g.count) {
             g.count = 0; // never restart this invocation from a repeated Begin
@@ -46,7 +46,7 @@ void scene_portrait_record(const ScenePortrait &ticket, const PortraitPiece *pie
     for (auto &g : p.groups) if (!g.count) {
         g.source = source;
         g.recording = p.recording;
-        g.gen = SC.gen->id;
+        g.gen = SC.target().gen->id;
         g.target = portrait_target();
         g.count = 1;
         g.seal = kNoPortraitField;
@@ -67,7 +67,7 @@ bool scene_portrait_commit(const PortraitGroup &g,const at1::ui_coordinates::Dis
     if (g.seal == kNoPortraitField) {
         if (!SC.widescreen || SC.logical_w != 640) return false;
         if (g.retained ? !scene_portrait_retained(g) :
-            (!SC.valid || !SC.gen || SC.gen->id != g.gen || portrait_target() != g.target)) return false;
+            (!SC.target().valid || !SC.target().gen || SC.target().gen->id != g.gen || portrait_target() != g.target)) return false;
     }
     std::size_t last_vertex = 0, last_draw = LV.cursor;
     bool valid = true;
@@ -132,16 +132,16 @@ void scene_portrait_close(bool prepare) {
 
 bool scene_portrait_for_dialogue(at1::dialogue_scene::PortraitLink link,std::size_t before) {
     using namespace at1;
-    if (!link || !SC.gen)return false;
+    if (!link || !SC.target().gen)return false;
     const auto display=window_ui::display();
     if (!hud_source::enabled.load(std::memory_order_relaxed) ||
         hud_source::epoch.load(std::memory_order_relaxed)!=link.epoch)return false;
-    const auto &paint=SC.gen->portrait_paint[link.side-1];
+    const auto &paint=SC.target().gen->portrait_paint[link.side-1];
     if (paint.link==link && window_ui::same_display(paint.display,display))return true;
     const auto family=link.side==1 ? hud_source::Family::portrait_left : hud_source::Family::portrait_right;
     if (scene_portraits.closed)return false;
     for (auto &g:scene_portraits.groups) {
-        if (g.count && g.gen==SC.gen->id && g.source.family==family && g.source.frame==link.source &&
+        if (g.count && g.gen==SC.target().gen->id && g.source.family==family && g.source.frame==link.source &&
             g.source.epoch==link.epoch && g.source.portrait.invocation==link.invocation &&
             g.pieces[g.count-1].draw<before && scene_portrait_commit(g,display)) {
             g.count=0;
@@ -155,13 +155,13 @@ bool scene_portrait_for_dialogue(at1::dialogue_scene::PortraitLink link,std::siz
 bool scene_dialogue_begin(const at1::dialogue_scene::Ticket &ticket) {
     using namespace live;
     if (scene_dialogue.bank) {scene_dialogue={};return false;}
-    if (!ticket.source || !ticket.serial || !ticket.slot || !SC.on || !SC.valid || !SC.gen)return false;
-    demand_chart(*SC.gen);
+    if (!ticket.source || !ticket.serial || !ticket.slot || !SC.on || !SC.target().valid || !SC.target().gen)return false;
+    demand_chart(*SC.target().gen);
     if (!SC.widescreen || SC.x_scale!=ticket.x_scale || SC.logical_w!=at1::ui_coordinates::source::width ||
         SC.logical_h!=at1::ui_coordinates::source::height || !ticket.shift().value_or(0))
         return false;
-    scene_dialogue={ticket,SC.gen->id,LV.ops.size(),LV.runs.size(),LV.vertices.size()};
-    SC.gen->dialogue_paint={};
+    scene_dialogue={ticket,SC.target().gen->id,LV.ops.size(),LV.runs.size(),LV.vertices.size()};
+    SC.target().gen->dialogue_paint={};
     return true;
 }
 
@@ -170,18 +170,18 @@ void scene_dialogue_cancel() {scene_dialogue={};}
 void scene_dialogue_retire() {
     using namespace live;
     scene_dialogue_cancel();
-    if (SC.gen) SC.gen->dialogue_paint={};
+    if (SC.target().gen) SC.target().gen->dialogue_paint={};
     for (auto &bank:retained_scenes())
         if (bank.gen) bank.gen->dialogue_paint={};
 }
 
 at1::dialogue_scene::Receipt scene_dialogue_selected() {
     using namespace live;
-    if (!SC.selection || !SC.wide_scanout || !SC.non_movie_source) return {};
+    if (!SC.selection || !SC.wide_scanout || !SC.target().non_movie_source) return {};
     auto paint=SC.selection->dialogue_paint;
     if (!paint || paint.generation!=SC.selection->id || paint.x_scale!=SC.selection->x_scale ||
-        paint.source>SC.boundary) return {};
-    paint.scanout=SC.boundary;
+        paint.source>SC.target().boundary) return {};
+    paint.scanout=SC.target().boundary;
     return paint;
 }
 
@@ -191,16 +191,16 @@ at1::dialogue_scene::Receipt scene_dialogue_end(const at1::dialogue_scene::Ticke
     constexpr auto width=at1::ui_coordinates::source::width;
     constexpr auto height=at1::ui_coordinates::source::height;
     const auto captured=std::exchange(scene_dialogue,{});
-    if (!captured.bank || captured.ticket!=ticket || !SC.on || !SC.valid || !SC.gen ||
+    if (!captured.bank || captured.ticket!=ticket || !SC.on || !SC.target().valid || !SC.target().gen ||
         SC.x_scale!=ticket.x_scale || !SC.widescreen || LV.cursor>captured.first ||
         captured.first>=LV.ops.size() || captured.first_run>LV.runs.size() ||
         captured.first_vertex>LV.vertices.size()) return {};
     auto first=captured.first;
-    if (SC.gen->id!=captured.bank) {
+    if (SC.target().gen->id!=captured.bank) {
         // A previous source may still own the immutable color. Its one
         // leading full-color detach is outside the balloon's operations.
         const auto &fork=LV.ops[first++];
-        if (fork.kind!=LOp::SceneFork || fork.g!=SC.gen.get() || !fork.src ||
+        if (fork.kind!=LOp::SceneFork || fork.g!=SC.target().gen.get() || !fork.src ||
             fork.src->id!=captured.bank || fork.src->x_scale!=ticket.x_scale ||
             fork.src->w!=fork.g->w || fork.src->h!=fork.g->h) return {};
     }
@@ -214,7 +214,7 @@ at1::dialogue_scene::Receipt scene_dialogue_end(const at1::dialogue_scene::Ticke
     const int dx=*shifted;
     const at1::ui_coordinates::source::HorizontalPlacement placement{SC.width,ticket.x_scale,dx};
     const float projected=placement.projected_delta();
-    const auto same_bank=[&](const LOp &op) {return op.g==SC.gen.get();};
+    const auto same_bank=[&](const LOp &op) {return op.g==SC.target().gen.get();};
     auto &bounds=ticket.placement.baseline;
     auto next_run=captured.first_run,next_vertex=captured.first_vertex;
     constexpr unsigned max_chrome_runs=64, max_vertices=4096;
@@ -291,7 +291,7 @@ at1::dialogue_scene::Receipt scene_dialogue_end(const at1::dialogue_scene::Ticke
             if (has_snapshot || count==canvases.size() || op.param%sizeof(ScenePartyParam) ||
                 op.param/sizeof(ScenePartyParam)>=params.size()) return {};
             const auto &p=params[op.param/sizeof(ScenePartyParam)];
-            if (p[11]!=SC.color_format ||
+            if (p[11]!=SC.target().color_format ||
                 (p[13]!=0 && p[13]!=2 && p[13]!=4 && p[13]!=6 && p[13]!=8 && p[13]!=9) || p[7]!=0 ||
                 p[8]<width-1 || p[17]!=width || p[18]!=height ||
                 p[23]!=scene_x_projection(ticket.x_scale) || p[24]!=0 || p[27]!=1 ||
@@ -335,7 +335,7 @@ at1::dialogue_scene::Receipt scene_dialogue_end(const at1::dialogue_scene::Ticke
         auto &p=params[op.param/sizeof(ScenePartyParam)];
         scene_canvas_apply_x(op,p,edit.x);
     }
-    SC.gen->dialogue_paint={ticket.source,ticket.serial,ticket.slot,dx,ticket.x_scale,SC.gen->id};
-    return SC.gen->dialogue_paint;
+    SC.target().gen->dialogue_paint={ticket.source,ticket.serial,ticket.slot,dx,ticket.x_scale,SC.target().gen->id};
+    return SC.target().gen->dialogue_paint;
 }
 } // namespace ps2::renderer::gpu::hw

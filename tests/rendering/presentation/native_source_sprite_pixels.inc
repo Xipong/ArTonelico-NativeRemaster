@@ -550,14 +550,14 @@ static void retained_sprite_damage_pixels() {
     gpu::wait_idle();
     const auto capture_ink=[&](unsigned x,unsigned y,unsigned object) {
         LOp start{};start.picture_layout=authored_scene::layout.load();
-        motion_begin_native(*SC.gen,start);
+        motion_begin_native(*SC.target().gen,start);
         at1::native_ui::Canvas ink;
         ink.x=x;ink.y=y;ink.width=ink.height=8;
         ink.visual_owner={at1::native_ui::VisualProducer::dialogue,object,0};
         ink.rgba.assign(64,0x4051ca39u);ink.rgba[8]=0;
         need(draw_native_ui(gpu::canvas_target(canvas_state.ctx[0]),ink),"admit fractional CT32 canvas ink");
         gpu::wait_idle();
-        auto captured=std::get<OwnedScene::Canvas>(SC.gen->motion->native->actions.back());
+        auto captured=std::get<OwnedScene::Canvas>(SC.target().gen->motion->native->actions.back());
         captured.events=std::make_shared<OwnedScene::CanvasEvents>(OwnedScene::CanvasEvents{{0,captured.ink,captured.bounds}});
         return captured;
     };
