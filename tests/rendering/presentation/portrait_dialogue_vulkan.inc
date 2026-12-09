@@ -297,7 +297,7 @@ void qhd_portrait_dialogue_pixels() {
         make_sprite(r.data()+kPrimWords,float(body_x-32+chrome_x),float(body_y-24),32,24,0x80000000u|body_rgb);
         chrome.prims=r.data();chrome.prim_count=2;chrome.materials=std::span(materials).first(1);chrome.portraits={};
         scene_batch(chrome,false);
-        dispatch_linear(kSceneDraw,1); // position of the ordinary native chrome
+        g_commands.add(kSceneDraw); // position of the ordinary native chrome
         State text=s;
         text.ctx[0].xyoffset=std::uint64_t(1728*16)|(std::uint64_t(1824*16)<<32);
         using Canvas=at1::native_ui::Canvas;
@@ -488,7 +488,7 @@ void retained_pointer_geometry_pixels() {
         const ScenePortrait part{1,vertex};
         batch.frame=source;batch.input_source=source;batch.pointer_parts=std::span(&part,1);
         scene_position(static_cast<unsigned>(g_commands.size()));scene_batch(batch,false);
-        dispatch_linear(kSceneDraw,1);
+        g_commands.add(kSceneDraw);
         batch.pointer_parts={};
         return select(source);
     };
@@ -528,7 +528,7 @@ void retained_pointer_geometry_pixels() {
     auto z=s;z.ctx[0].frame|=0xffffffffull<<32;z.ctx[0].zbuf=0xa000118u;z.ctx[0].test=0x30000u;
     SceneMaterial depth_material{};make_setup(z,6,depth_material.raster.data());
     auto depth=batch;depth.materials={&depth_material,1};depth.frame=frame+7;depth.input_source=frame+7;
-    scene_position(static_cast<unsigned>(g_commands.size()));scene_batch(depth,false);dispatch_linear(kSceneDraw,1);
+    scene_position(static_cast<unsigned>(g_commands.size()));scene_batch(depth,false);g_commands.add(kSceneDraw);
     const auto depth_only=select(frame+7);
     need(depth_only.geometry &&
          depth_only.geometry->identity==original->identity && depth_only.geometry->image==depth_only.generation &&
@@ -542,7 +542,7 @@ void retained_pointer_geometry_pixels() {
     constexpr unsigned replacement=0x0088bb22u;
     auto image=std::make_shared<const std::vector<std::uint32_t>>(640*448,replacement);
     scene_position(static_cast<unsigned>(g_commands.size()));
-    scene_surface_rgb24(fixture_color,640,448,std::move(image));dispatch_linear(kSceneDraw,1);
+    scene_surface_rgb24(fixture_color,640,448,std::move(image));g_commands.add(kSceneDraw);
     const auto replaced=select(frame+10);
     need(!replaced.geometry && pixel(replaced)==replacement && pixel(fresh)==fill,
          "new RGB producer revokes only the new image receipt and keeps the held pixels");
