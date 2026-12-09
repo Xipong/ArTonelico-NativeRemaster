@@ -3385,16 +3385,26 @@ void retained_canvas_backdrop_pixels() {
         measured_sprite_target=nullptr;
         return sprite_passes;
     };
-    const auto ink=[&](bool publish=true) {
+    const auto ink=[&](bool publish=true,bool catalog=false) {
         at1::native_ui::Canvas label;
         label.x=3;label.y=4;label.width=label.height=8;
         label.visual_owner={at1::native_ui::VisualProducer::dialogue,7,0};
-        label.rgba.assign(64,0x804329abu);
+        constexpr std::uint32_t tint=0x65b18373u;
+        const auto label_pixels=[&](std::uint32_t pixel) {
+            if (catalog) {
+                label.caption=std::make_shared<const at1::native_ui::CaptionRaster>(
+                    std::vector<std::uint32_t>(64,pixel));
+                label.tint=tint;
+            } else {
+                label.rgba.assign(64,at1::native_ui::tint_pixel(pixel,tint));
+            }
+        };
+        label_pixels(0x804329abu);
         need(draw_native_ui(gpu::canvas_target(state.ctx[0]),label),"publish retained CT32 ink above a physical RGB backdrop");
         // A widget can legitimately emit two separately ordered regions with
         // the same producer/object/part identity. Neither may be dropped.
         label.x=width-11;
-        label.rgba.assign(64,0x8077a123u);
+        label_pixels(0x8077a123u);
         need(draw_native_ui(gpu::canvas_target(state.ctx[0]),label),"publish second piece of the same canvas author");
         gpu::wait_idle();
         need(SC.gen->motion && SC.gen->motion->native->actions.size()==2,"both label pieces captured independently");
@@ -3432,7 +3442,7 @@ void retained_canvas_backdrop_pixels() {
          "restore after an observed canvas reproduces all three planes");
     // Source readback can force the same held label before the display clock
     // publishes any history. Both routes must composite the captured ink.
-    ink(false);
+    ink(false,true);
     const auto encoder=at1VkBeginEncoding(g_device);
     LOp select{};
     select.g=SC.gen.get();select.picture=42;select.picture_layout=authored_scene::layout.load();
@@ -3456,7 +3466,7 @@ void retained_canvas_backdrop_pixels() {
                      <<" R32 0x"<<actual.exact[i]<<" expected 0x"<<seen.exact[i]
                      <<" D32 0x"<<std::bit_cast<unsigned>(actual.depth[i])
                      <<" expected 0x"<<std::bit_cast<unsigned>(seen.depth[i])<<std::dec<<'\n';
-            need(false,"ordered reads and discrete scanout preserve untimed Canvas ink and both depth planes");
+            need(false,"tinted catalog Canvas matches CPU-modulated ink and both depth planes");
         }
     };
     check("display",discrete);check("source",unpublished);
