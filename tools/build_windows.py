@@ -528,7 +528,7 @@ def mapped_windows_command(build: Path, commands: list[list[str]], cmd: str) -> 
         raise ValueError('empty mapped Windows command sequence')
     build_unc = winpath(build).replace('/', '\\')
     for value in [build_unc] + [item for command in commands for item in command]:
-        if any(c in value for c in ' \t"&|<>^!()'):
+        if any(c in value for c in ' \t\r\n"%&|<>^!()'):
             raise ValueError('mapped Windows build requires workspace paths without shell metacharacters')
     shell_command = ('pushd ' + build_unc + ' && (' + ' && '.join(' '.join(command) for command in commands)
                      + ') & set AT_BUILD_RC=!errorlevel! & popd & exit /b !AT_BUILD_RC!')
@@ -564,6 +564,7 @@ def same_binding(actual: dict, expected: dict, label: str) -> None:
 
 def validate_transform_inputs(receipt: dict) -> None:
     """Recheck producer identities and the receipts shipped with the compiled tree."""
+    bindings = {}
     for key, record in receipt.items():
         if not key.endswith('_hooks') or not isinstance(record, dict) or 'script' not in record:
             continue
@@ -573,8 +574,10 @@ def validate_transform_inputs(receipt: dict) -> None:
                 if field not in record:
                     continue
                 bound = record[field]
-                actual = file_binding(Path(bound['path']))
-                same_binding(actual, {k: v for k, v in bound.items() if k != 'path'}, field)
+                path = Path(bound['path'])
+                if path not in bindings:
+                    bindings[path] = file_binding(path)
+                same_binding(bindings[path], {k: v for k, v in bound.items() if k != 'path'}, field)
         except (OSError, KeyError, TypeError, ValueError) as error:
             raise RuntimeError(f'{mode} transform inputs changed during native compilation: {error}') from error
 
@@ -959,10 +962,11 @@ def main() -> int:
     # every executable. Source instrumentation is separate from user choices
     # such as language, opening skip and display aspect ratio.
     receipt['build_profile'] = 'at1-native-pc-v1'
+    interpreter = {'path': sys.executable, **file_binding(Path(sys.executable))}
     for mode, _ in NATIVE_TRANSFORMS:
         script = hook_script(mode)
         receipt[mode + '_hooks'] = {'script': {'path': str(script), **file_binding(script)},
-                                   'interpreter': {'path': sys.executable, **file_binding(Path(sys.executable))}}
+                                   'interpreter': interpreter}
         if mode == 'texture_label':
             receipt[mode + '_hooks']['source_files'] = texture_label_source_files(driver.parents[1])
         if mode == 'authored_effect':
@@ -987,11 +991,6 @@ def main() -> int:
         print('+', ' '.join(command), flush=True)
         with log.open('ab') as stream:
             stream.write(('\n+ ' + ' '.join(command) + '\n').encode())
-            environment = os.environ.copy()
-            environment['TEMP'] = winpath(Path(os.environ['AGENT_RUN_DIR']))
-            environment['TMP'] = environment['TEMP']
-            inherited = [item for item in environment.get('WSLENV', '').split(':') if item and item.split('/')[0] not in {'TEMP', 'TMP'}]
-            environment['WSLENV'] = ':'.join(inherited + ['TEMP', 'TMP'])
             result = subprocess.run(command, stdout=stream, stderr=subprocess.STDOUT, check=False, env=environment)
         if result.returncode:
             print('\n'.join(log.read_text(errors='replace').splitlines()[-60:]), flush=True)
@@ -1007,6 +1006,11 @@ def main() -> int:
 
     try:
         import fcntl  # WSL execution only; keep bootstrap/source imports portable.
+        environment = os.environ.copy()
+        environment['TEMP'] = environment['TMP'] = winpath(Path(environment['AGENT_RUN_DIR']))
+        inherited = [item for item in environment.get('WSLENV', '').split(':')
+                     if item and item.split('/')[0] not in {'TEMP', 'TMP'}]
+        environment['WSLENV'] = ':'.join([*inherited, 'TEMP', 'TMP'])
         lock_started = time.monotonic()
         fcntl.flock(native_lock, fcntl.LOCK_EX)
         receipt['timings']['sdk_lock_wait_seconds'] = round(time.monotonic() - lock_started, 3)

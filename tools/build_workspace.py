@@ -111,7 +111,10 @@ def sync_tree(source: Path, destination: Path, names: Iterable[str] | None = Non
     has older mtimes than cached objects. Removed sources are removed here too,
     so CMake globs cannot silently keep compiling a deleted generated unit.
     """
-    source, destination = Path(source).resolve(), Path(destination).resolve()
+    destination = Path(destination)
+    if destination.is_symlink():
+        raise ValueError('cache source directory is symlinked: ' + str(destination))
+    source, destination = Path(source).resolve(), destination.resolve()
     if not source.is_dir():
         raise ValueError('missing source tree: ' + str(source))
     if source == destination or source in destination.parents or destination in source.parents:
@@ -347,10 +350,11 @@ class TransformCache:
         self.hits = []
         self.pending = {}
         self.dependencies = {}
+        self.previous_tree = None
+        self.previous_files = None
 
     def _dependencies_match(self, mode, receipt):
-        # All C++ inputs to these producers are recorded with their digest. The
-        # These adapters also accept a separately staged runtime.
+        # Producers bind their C++ inputs. Some read a separately staged runtime.
         observed = {}
         for field in ('module', 'module_sources', 'adapter_sources'):
             for name, digest in receipt.get(field, {}).items():
@@ -372,12 +376,16 @@ class TransformCache:
         return True
 
     def run(self, mode, source, output, receipt_name, binding, produce):
-        before = _raw_inventory(source)
+        # A successor consumes the preceding output already hashed here. Both
+        # cache paths recheck the complete input tree before committing their result.
+        before = self.previous_files if source == self.previous_tree else _raw_inventory(source)
         key = self._stage_key(mode, before, receipt_name, binding)
         archive = self.directory / (mode + '.zip')
         if os.path.lexists(output) or (binding is not None and os.path.lexists(binding)):
             raise FileExistsError('native stage requires fresh output')
-        if self._restore(mode, archive, key, source, output, receipt_name, binding, before):
+        restored = self._restore(mode, archive, key, source, output, receipt_name, binding, before)
+        if restored is not None:
+            self.previous_tree, self.previous_files = output, restored
             self.hits.append(mode)
             return
         produce()
@@ -402,6 +410,7 @@ class TransformCache:
             pending = archive.with_suffix('.pending')
             os.replace(candidate, pending)
             self.pending[pending] = archive
+        self.previous_tree, self.previous_files = output, after
 
     def _stage_key(self, mode, before, receipt_name, binding):
         identity = [self.identity, mode, before, receipt_name, binding is not None]
@@ -450,7 +459,7 @@ class TransformCache:
     def _restore(self, mode, archive, key, source, output, receipt_name, binding, before):
         loaded = self._load_stage(mode, archive, key, receipt_name, binding, before)
         if loaded is None:
-            return False
+            return None
         files, changed, sidecar = loaded
         output.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(dir=output.parent) as scratch:
@@ -467,7 +476,7 @@ class TransformCache:
                 except BaseException:
                     shutil.rmtree(output)
                     raise
-            return True
+        return files
 
     def restore_chain(self, source, output, stages):
         """On a complete hit, apply the verified deltas and materialize only once.

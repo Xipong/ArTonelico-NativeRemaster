@@ -67,7 +67,7 @@ def batch_text(directory, commands, temp):
     # No /c command-string quoting tricks: write a real batch file. One pushd
     # owns the CMake drive mapping for BOTH configure and build.
     values = [directory, temp, *(arg for command in commands for arg in command)]
-    if any(any(c in str(value) for c in '\r\n%!^&|<>') for value in values):
+    if any(any(c in str(value) for c in '\r\n"%!^&|<>') for value in values):
         raise ValueError('unsupported batch metacharacter in argument')
     lines = ['@echo off', 'setlocal EnableDelayedExpansion',
              'set "TEMP=' + str(temp) + '"', 'set "TMP=%TEMP%"',
@@ -183,10 +183,11 @@ def instrument_sources(build, source, runtime, raw, elf, obj, out, native, *, co
 
     final = obj / 'generated'
     sidecars = {}
+    interpreter = {'path': sys.executable, **bound(sys.executable)}
     for mode, receipt_name, prior, destination in build.native_stage_paths(raw, final, build.NATIVE_TRANSFORMS):
         script = source / ('tools/instrument_' + mode + '_units.py')
         hooks = {'script': {'path': str(script), **bound(script)},
-                 'interpreter': {'path': sys.executable, **bound(sys.executable)}}
+                 'interpreter': interpreter}
         binding = None if mode in build.NATIVE_API_TRANSFORMS else out / (mode + '-hooks-binding.json')
         log = out / ('transform-' + mode + '.log') if binding is not None else None
 

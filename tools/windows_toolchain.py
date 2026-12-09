@@ -19,10 +19,6 @@ def find_compiler() -> Path:
     configured = os.environ.get('AT1_WINDOWS_CXX')
     if configured:
         return Path(configured).expanduser().resolve()
-    discovered = shutil.which('clang++.exe')
-    if discovered:
-        return Path(discovered).resolve()
-    # Deterministic checkout-relative fallback for the pinned SDK layout.
     return SDK_ROOT / 'llvm-mingw/llvm-mingw-20260616-ucrt-x86_64/bin/clang++.exe'
 
 

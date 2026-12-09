@@ -24,8 +24,15 @@ DEPS = {
  'sdl': ('https://github.com/libsdl-org/SDL/releases/download/release-2.32.10/SDL2-devel-2.32.10-mingw.zip','f15cff5fca62ec9381a016ef1d42a95c638cd72d2f226ba5781c76fe43dbd1ac'),
 }
 ELF_SHA='2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15'
-BINARIES={'ArTonelico.exe','SDL2.dll','libc++.dll','libunwind.dll','libwinpthread-1.dll'}
-def digest(path): return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+COMPILER_DLLS = ('libc++.dll', 'libunwind.dll', 'libwinpthread-1.dll')
+BINARIES = {'ArTonelico.exe', 'SDL2.dll', *COMPILER_DLLS}
+
+
+def digest(path):
+    with Path(path).open('rb') as stream:
+        return hashlib.file_digest(stream, 'sha256').hexdigest()
+
+
 def run(*args, **kwargs):
     print('+', ' '.join(map(str,args)),flush=True)
     return subprocess.run(list(map(str,args)),check=True,**kwargs)
@@ -79,6 +86,7 @@ def sdk_paths(root):
 def sdk_complete(root):
     paths=sdk_paths(root)
     required=[paths[name] for name in ('cc','cmake','ninja')]
+    required.extend(paths['cc'].with_name(name) for name in COMPILER_DLLS)
     required.extend([paths['sdl']/'bin/SDL2.dll',
                      paths['sdl']/'include/SDL2/SDL.h',
                      paths['sdl']/'lib/cmake/SDL2/sdl2-config.cmake'])
@@ -219,8 +227,8 @@ def compile_and_package(src, work, out, elf, head, sdk, workspace, jobs, timings
         raise RuntimeError('font profiles changed while building the staged native player')
     started=time.perf_counter()
     shutil.copy2(build/'ps2run.exe',out/'ArTonelico.exe');shutil.copy2(sdl/'bin/SDL2.dll',out/'SDL2.dll')
-    for name in ['libc++.dll','libunwind.dll','libwinpthread-1.dll']:
-        if (cc.parent/name).is_file():shutil.copy2(cc.parent/name,out/name)
+    for name in COMPILER_DLLS:
+        shutil.copy2(cc.with_name(name), out / name)
     from package_port import CAPTION_RASTERIZER_HEADER, CAPTION_RASTERIZER_NOTICE, caption_rasterizer_notice
     from windows_toolchain import dependency_records
     images = {p.name: p for p in out.iterdir() if p.suffix.lower() in {'.exe', '.dll'}}

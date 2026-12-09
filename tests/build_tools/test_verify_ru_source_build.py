@@ -63,7 +63,7 @@ with pathlib.Path('observed.jsonl').open('a') as out:
         self.assertFalse((self.root/'should-not-exist').exists())
 
     def test_batch_refuses_expanding_or_control_characters(self):
-        for value in ('x%TEMP%', 'x!RC!', 'x&exit', 'x\nexit', 'x^y'):
+        for value in ('x%TEMP%', 'x!RC!', 'x&exit', 'x\nexit', 'x^y', 'x"y'):
             with self.subTest(value=value), self.assertRaises(ValueError):
                 runner.batch_text('C:\\work', [['tool.exe', value]], 'C:\\temp')
 

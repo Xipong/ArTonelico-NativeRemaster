@@ -19,7 +19,8 @@ class SDKCache(unittest.TestCase):
         self.temp=tempfile.TemporaryDirectory();self.addCleanup(self.temp.cleanup)
         self.root=Path(self.temp.name);self.downloads=[]
         files={
-            'llvm':['llvm-mingw-20260616-ucrt-x86_64/bin/clang++.exe'],
+            'llvm':['llvm-mingw-20260616-ucrt-x86_64/bin/' + name
+                    for name in ('clang++.exe', *ci.COMPILER_DLLS)],
             'cmake':['cmake-3.31.8-windows-x86_64/bin/cmake.exe'],
             'ninja':['ninja.exe'],
             'sdl':['SDL2-2.32.10/x86_64-w64-mingw32/bin/SDL2.dll',
@@ -50,10 +51,11 @@ class SDKCache(unittest.TestCase):
     def test_missing_sdk_file_reinstalls_instead_of_using_partial_cache(self):
         root=self.root/'sdk'
         paths,_=ci.prepare_dependencies(root,self.download)
-        paths['cc'].unlink();self.downloads.clear()
+        runtime = paths['cc'].with_name('libunwind.dll')
+        runtime.unlink();self.downloads.clear()
         _,hit=ci.prepare_dependencies(root,self.download)
         self.assertFalse(hit)
-        self.assertTrue(paths['cc'].is_file())
+        self.assertTrue(runtime.is_file())
 
     def test_download_failure_leaves_no_ready_cache_and_can_retry(self):
         root=self.root/'sdk'
@@ -112,6 +114,7 @@ class CIWorkspaceIntegration(unittest.TestCase):
                             'commit','-qm','fixture'],check=True)
             sdk=ci.sdk_paths(root/'sdk')
             for name in ('cc','cmake','ninja'):write(sdk[name],'tool')
+            for name in ci.COMPILER_DLLS:write(sdk['cc'].with_name(name),'dll')
             write(sdk['sdl']/'bin/SDL2.dll','dll')
             write(sdk['sdl']/'include/SDL2/SDL.h','SDL license')
             write(root/'boot.elf','ELF fixture')

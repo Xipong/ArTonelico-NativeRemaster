@@ -18,6 +18,13 @@ module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
 
 
+@pytest.mark.parametrize('argument', ['bad%name%', 'bad\nname', 'bad\rname'])
+def test_mapped_windows_command_rejects_expansion_and_line_breaks(tmp_path, monkeypatch, argument):
+    monkeypatch.setattr(module, 'winpath', str)
+    with pytest.raises(ValueError, match='shell metacharacters'):
+        module.mapped_windows_command(tmp_path, [['cmake.exe', argument]], 'cmd.exe')
+
+
 def elf_with_sections():
     names = b'\0.text\0.init\0.fini\0.vutext\0.shstrtab\0'
     data = bytearray(1024)

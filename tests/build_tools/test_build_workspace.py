@@ -17,6 +17,20 @@ workspace = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(workspace)
 
 
+def test_sync_tree_refuses_symlink_root(tmp_path):
+    source, protected, staging = (tmp_path / name for name in ('source', 'protected', 'staging'))
+    source.mkdir()
+    protected.mkdir()
+    (protected / 'existing').write_text('keep')
+    try:
+        staging.symlink_to(protected, target_is_directory=True)
+    except OSError:
+        pytest.skip('directory symlinks are unavailable')
+    with pytest.raises(ValueError, match='directory is symlinked'):
+        workspace.sync_tree(source, staging)
+    assert (protected / 'existing').read_text() == 'keep'
+
+
 def test_real_ninja_rebuilds_only_changed_dependencies_after_agent_cleanup(tmp_path):
     cmake, ninja = shutil.which('cmake'), shutil.which('ninja')
     compiler = shutil.which('clang++') or shutil.which('g++')
