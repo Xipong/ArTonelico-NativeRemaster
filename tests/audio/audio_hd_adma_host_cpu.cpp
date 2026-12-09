@@ -4,7 +4,8 @@
 #include "iop/iop.hpp"
 #include "iop/kernel.hpp"
 #include "ps2/audio_clock.hpp"
-// SDL_syswm includes Xlib on desktop builds, where Status is a macro.
+#include <cstring>
+#include <stdexcept>
 #include "sdl_audio_host.hpp"
 
 namespace fixture {
