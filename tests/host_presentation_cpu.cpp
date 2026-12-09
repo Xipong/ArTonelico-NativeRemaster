@@ -257,6 +257,61 @@ void persisted_live_rate_changes(const std::filesystem::path &directory) {
     assert(!session.keep(setter) && !session.preview && applied == 60);
 }
 
+void source_catchup_protects_ordered_ingress() {
+    hp::SourceCatchup recovery;
+    assert(recovery.allow_visual(0, false, zero));
+    recovery.admitted(zero);
+    assert(recovery.allow_visual(2, false, zero + 1ms));
+    assert(!recovery.allow_visual(3, false, zero + 2ms));
+    assert(!recovery.allow_visual(2, false, zero + 49ms)); // hysteresis
+    assert(recovery.allow_visual(256, false, zero + 50ms));
+    recovery.admitted(zero + 50ms);
+    assert(!recovery.allow_visual(256, false, zero + 51ms));
+    assert(recovery.allow_visual(256, true, zero + 51ms)); // exact capture / menu
+    recovery.admitted(zero + 51ms);
+    assert(!recovery.allow_visual(256, false, zero + 52ms));
+    assert(recovery.allow_visual(1, false, zero + 53ms)); // recovered
+    assert(recovery.allow_visual(2, false, zero + 54ms));
+    assert(recovery.peak_pending() == 256 && recovery.episodes() == 2);
+    assert(recovery.deferred_turns() == 4);
+
+    // Synthetic single-owner overload: 10 ms source cost + 10 ms visual
+    // cost cannot both fit a 16 ms period. Source-only work can keep up.
+    // Every ordered source must finish; optional samples may be deferred.
+    auto simulate = [](bool protect) {
+        hp::SourceCatchup policy;
+        std::uint64_t issued = 0, consumed = 0, shown = 0, peak = 0;
+        int source_remaining = 0, visual_remaining = 0, due = 0;
+        for (int t = 0; t < 16000; ++t) {
+            if (t % 16 == 0) ++issued;
+            const auto backlog = issued - consumed;
+            peak = std::max(peak, backlog);
+            if (visual_remaining) {
+                --visual_remaining;
+                continue;
+            }
+            if (!source_remaining && t >= due &&
+                (!protect || policy.allow_visual(backlog, false, zero + milliseconds(t)))) {
+                policy.admitted(zero + milliseconds(t));
+                ++shown;
+                visual_remaining = 9;
+                due = t + 16;
+                continue;
+            }
+            if (backlog) {
+                if (!source_remaining) source_remaining = 10;
+                if (!--source_remaining) ++consumed;
+            }
+        }
+        assert(shown > 100); // no starvation of display
+        return std::pair{issued - consumed, peak};
+    };
+    const auto unprotected = simulate(false);
+    const auto protected_run = simulate(true);
+    assert(unprotected.first > 100);
+    assert(protected_run.first <= 3 && protected_run.second <= 5);
+}
+
 int main(int argc, char **argv) {
     assert(argc == 2);
     if (std::string_view(argv[1]) == "route") {
@@ -268,6 +323,7 @@ int main(int argc, char **argv) {
         hp::finish_source_ack_route();
         return 0;
     }
+    source_catchup_protects_ordered_ingress();
     rates_and_clock_independence();
     phase_stall_and_live_change();
     every_output_uses_one_deadline();

@@ -126,6 +126,7 @@ void publish_render_work();
 void report_render_statistics();
 void post_present();
 std::uint32_t picture_frame();  // the emulation frame of the picture render_pending is presenting now
+std::uint64_t pending_source_pictures() noexcept; // render owner only
 enum class Rendered { idle, presented, busy, waiting, waiting_gpu };
 inline bool render_waiting(Rendered state) noexcept {
     return state==Rendered::waiting || state==Rendered::waiting_gpu;

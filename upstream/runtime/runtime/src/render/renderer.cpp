@@ -387,6 +387,10 @@ void start_render_thread() {
     renderer::queue::render().start(4096, true);
 }
 
+std::uint64_t pending_source_pictures() noexcept {
+    return renderer::queue::render().pending_pictures();
+}
+
 void report_render_statistics() {
     renderer::source::print_ui_storage_stats();
     renderer::gpu::stats();

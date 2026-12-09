@@ -109,7 +109,7 @@ void publish_window_mode() {
         ps2::wake_render_thread();
 }
 
-void service_gpu_presentation(ps2::tail_trace::WindowPresentTrace *trace) {
+bool service_gpu_presentation(ps2::tail_trace::WindowPresentTrace *trace, bool allow_record) {
     using ps2::tail_trace::WindowDecision;
     const auto begin=trace ? ps2::tail_trace::Clock::now() : ps2::tail_trace::Clock::time_point{};
     WindowDecision result=WindowDecision::unavailable;
@@ -120,7 +120,7 @@ void service_gpu_presentation(ps2::tail_trace::WindowPresentTrace *trace) {
         result=WindowDecision::hidden;
     } else {
         using ps2::renderer::gpu::PictureAdmission;
-        switch (ps2::renderer::gpu::present_scheduled_picture()) {
+        switch (ps2::renderer::gpu::present_scheduled_picture(allow_record)) {
         case PictureAdmission::no_work: result=WindowDecision::no_work; break;
         case PictureAdmission::deferred: result=WindowDecision::capped; break;
         case PictureAdmission::pending: result=WindowDecision::pending; break;
@@ -129,6 +129,7 @@ void service_gpu_presentation(ps2::tail_trace::WindowPresentTrace *trace) {
         }
     }
     if (trace) trace->decision(ps2::picture_frame(),true,result,false,begin,host_presentation::boundary.deadline());
+    return result==WindowDecision::admitted;
 }
 
 void wait_for_render_event(std::uint32_t ticket, bool held_head, bool awaiting_gpu) {
@@ -267,6 +268,7 @@ int run_window(const std::function<int()> &emulate) {
     int result = 0;
     publish_window_mode();
     std::atomic<std::uint32_t> observed_picture{};
+    host_presentation::SourceCatchup source_catchup;
     g_graphics.start(ps2::wake_render_thread,[] {
         ps2::host::reserve_crash_stack();
         ps2::enter_render_thread();
@@ -277,8 +279,14 @@ int run_window(const std::function<int()> &emulate) {
         const auto prior_marker=trace_window || hitch_history ? ps2::picture_frame() : 0;
         const bool trace_prior=trace_window && ps2::tail_trace::includes(prior_marker);
         const auto t0=g_waits.on ? WaitLog::Clock::now() : WaitLog::Clock::time_point{};
-        service_gpu_presentation(trace_slow || trace_prior ? present_trace.get() : nullptr);
-        const auto budget=host_presentation::boundary.work_budget_ms(1.0);
+        const bool exact_or_interactive=drain_diagnostic_sources ||
+            g_render_window.load(std::memory_order_acquire)!=WindowMode::animating;
+        const bool allow_record=source_catchup.allow_visual(ps2::pending_source_pictures(),exact_or_interactive);
+        if (service_gpu_presentation(trace_slow || trace_prior ? present_trace.get() : nullptr,allow_record))
+            source_catchup.admitted();
+        // A deferred optional output no longer owns the overdue cap deadline.
+        // Give ordered preparation a bounded larger slice (not a blocking drain).
+        const auto budget=allow_record ? host_presentation::boundary.work_budget_ms(1.0) : 4.0;
         const bool capture_held=ps2::renderer::gpu::capture_source_pending();
         const auto render_begin = trace_window ? WaitLog::Clock::now() : WaitLog::Clock::time_point{};
         const auto rendered = [&] {
@@ -359,6 +367,10 @@ int run_window(const std::function<int()> &emulate) {
         std::terminate();
     }
     g_graphics.stop();
+    std::fprintf(stderr,"[source-catchup] peak_pending=%llu episodes=%llu deferred_turns=%llu\n",
+        static_cast<unsigned long long>(source_catchup.peak_pending()),
+        static_cast<unsigned long long>(source_catchup.episodes()),
+        static_cast<unsigned long long>(source_catchup.deferred_turns()));
     ps2::enter_render_thread(); // Quiescent graphics ownership returns to SDL for final readback and teardown.
     emulation.join();
     // The EE may finish before the render owner consumes its last source.

@@ -239,7 +239,7 @@ namespace ps2::renderer::gpu {
 
 using namespace detail;
 
-PictureAdmission present_scheduled_picture() {
+PictureAdmission present_scheduled_picture(bool allow_record) {
     require_live_device();
     collect_display();
     collect_surface_replacement();
@@ -251,6 +251,14 @@ PictureAdmission present_scheduled_picture() {
     if (!scheduled_picture_available()) {
         submission_turns.cancel(SubmissionTurns::Work::visual);
         return PictureAdmission::no_work;
+    }
+    // In catch-up mode the ordered source journal gets recording credits
+    // instead of another optional sample of an already stale publication.
+    // Never hold a visual waiter across a deliberate deferral. In-flight
+    // receipts have already been collected above; exact captures still win.
+    if (!allow_record && !g_present_capture.requested(g_picture.capture_frame)) {
+        submission_turns.cancel(SubmissionTurns::Work::visual);
+        return PictureAdmission::pending;
     }
     if (g_present_inflight.load(std::memory_order_acquire)) return PictureAdmission::pending;
     surface_worker->acquire(g_surface);

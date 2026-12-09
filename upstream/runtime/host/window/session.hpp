@@ -11,6 +11,7 @@ extern host_presentation::GraphicsThread g_graphics;
 void window_pixels(int &width, int &height);
 void publish_window_mode();
 void publish_overlay(const quickmenu::Picture *picture);
-void service_gpu_presentation(ps2::tail_trace::WindowPresentTrace *trace = nullptr);
+bool service_gpu_presentation(ps2::tail_trace::WindowPresentTrace *trace = nullptr,
+                              bool allow_record = true);
 void wait_for_render_event(std::uint32_t ticket, bool held_head, bool awaiting_gpu);
 }
