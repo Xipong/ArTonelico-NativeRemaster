@@ -10,11 +10,11 @@ import hashlib
 import json
 from pathlib import Path
 import re
-import shutil
 import struct
 from build_native_labels import PROFILE, profile, elf_reader, load
 from instrument_text_units import instrument_hymmnos_packets, inventory
 from native_sources import TEXTURE_LABEL_NATIVE_SOURCES
+from aot_stage import publish
 
 UNIT = 'unit_0006.cpp'
 
@@ -128,9 +128,9 @@ def instrument(folder, output, elf, binding, binding_path=PROFILE):
     files = {n: (folder / n).read_bytes() for n in current['files']}
     if {n: sha(b) for n,b in files.items()} != current['files']: raise ValueError('native label input changed during copy')
     text = files[UNIT].decode()
-    publish = ('namespace { [[maybe_unused]] const auto *const at1_label_boot = '
+    boot_declaration = ('namespace { [[maybe_unused]] const auto *const at1_label_boot = '
                '(ps2::at1_texture_labels::startup_binding = &at1_texture_label_binding); }\n')
-    text = prefix(Path(elf).read_bytes(), p, digest) + publish + text
+    text = prefix(Path(elf).read_bytes(), p, digest) + boot_declaration + text
     # Last owner of this unit: all complete-unit validations have run on the
     # predecessor. TIM text dispatch remains in the original shared writer.
     text = instrument_hymmnos_packets(text, Path(elf).read_bytes())
@@ -144,14 +144,7 @@ def instrument(folder, output, elf, binding, binding_path=PROFILE):
                            for name in (*TEXTURE_LABEL_NATIVE_SOURCES, 'native/at1_native_ui.hpp')},
         'source_bindings': {'caption_draw': 'unit_0005.cpp', 'startup': 'unit_0006.cpp'}, 'source_sprites': [s['sprite'] for s in p['labels']],
         'files': {n: sha(b) for n,b in files.items()}}
-    output.parent.mkdir(parents=True, exist_ok=True); output.mkdir()
-    try:
-        for n,b in files.items():
-            with (output / n).open('xb') as f: f.write(b)
-        (output / 'at1-texture-label-instrumentation.json').write_text(json.dumps(receipt, indent=2) + '\n')
-    except BaseException:
-        shutil.rmtree(output); raise
-    return receipt
+    return publish(output, files, 'at1-texture-label-instrumentation.json', receipt)
 
 def main():
     a = argparse.ArgumentParser(description=__doc__)

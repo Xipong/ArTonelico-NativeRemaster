@@ -4,7 +4,6 @@ from __future__ import annotations
 import argparse
 import json
 from pathlib import Path
-import shutil
 
 from instrument_fastboot_units import ELF_SHA256,ELF_SIZE,plain_path,read_inputs,sha
 from instrument_graphics_boot_units import instrument_unit as boot
@@ -32,10 +31,12 @@ from instrument_effect_mesh_units import instrument_unit as effect_mesh
 from instrument_retired_graphics_units import instrument_unit as retired_graphics, validate_final as validate_retired_graphics
 from instrument_vram_retirement_units import instrument_unit as vram_retirement, validate_final as validate_vram
 from instrument_texture_residency_units import instrument_unit as residency, validate_final as validate_residency
+from aot_stage import publish
 
 RECEIPT='at1-screen-instrumentation.json'
 PREDECESSOR='at1-texture-label-instrumentation.json'
 MODULES=(
+ 'tools/aot_stage.py',
  'tools/instrument_vram_retirement_units.py','upstream/runtime/runtime/include/at1_resource_lifecycle_source.hpp',
  'tools/instrument_texture_residency_units.py','upstream/runtime/runtime/include/at1_texture_manager.hpp',
  'upstream/runtime/runtime/include/at1_tim2_transfer.hpp',
@@ -139,14 +140,7 @@ def instrument(folder,output,elf):
             'module_sources':module_sources(project),
             'files':{name:sha(value) for name,value in results.items()}}
     if files!=read_inputs(folder):raise ValueError('native screen input changed during translation')
-    output.mkdir(parents=True)
-    try:
-        for name,value in results.items():
-            with (output/name).open('xb') as stream:stream.write(value)
-        with (output/RECEIPT).open('x') as stream:json.dump(record,stream,indent=2);stream.write('\n')
-    except BaseException:
-        shutil.rmtree(output);raise
-    return record
+    return publish(output, results, RECEIPT, record)
 
 
 def main():

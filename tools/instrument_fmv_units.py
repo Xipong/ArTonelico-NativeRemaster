@@ -5,10 +5,10 @@ from hashlib import sha256
 import json
 import re
 from pathlib import Path
-import shutil
 from struct import unpack_from
 
 import instrument_widescreen_units as wide
+from aot_stage import publish
 
 UNIT = 'unit_0013.cpp'
 SCENE_UNIT_SHA256 = '8c11634d234d9c07cadd18c188b5fdc31f9c4666a37accde0ef4e8ad80a546f9'
@@ -132,19 +132,7 @@ def instrument(folder, output, elf, binding):
                'files': {name: sha256(body).hexdigest() for name, body in transformed.items()}}
     if files != wide.read_inputs(folder) or data != elf.read_bytes():
         raise ValueError('FMV input changed during bound copy')
-    output.parent.mkdir(parents=True, exist_ok=True)
-    output.mkdir()
-    try:
-        for name, body in transformed.items():
-            with (output / name).open('xb') as stream:
-                stream.write(body)
-        with (output / RECEIPT_NAME).open('x', encoding='utf-8') as stream:
-            json.dump(receipt, stream, indent=2)
-            stream.write('\n')
-    except BaseException:
-        shutil.rmtree(output)
-        raise
-    return receipt
+    return publish(output, transformed, RECEIPT_NAME, receipt)
 
 
 def main():

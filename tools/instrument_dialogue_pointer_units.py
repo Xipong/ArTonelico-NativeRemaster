@@ -10,9 +10,9 @@ from __future__ import annotations
 import argparse
 import json
 from pathlib import Path
-import shutil
 import struct
 from instrument_fastboot_units import plain_path, read_inputs, sha
+from aot_stage import publish
 
 ELF_SHA256 = '2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15'
 UNIT_SHA256 = {
@@ -157,19 +157,7 @@ def instrument(folder, output, elf):
                            'at1_guest_source_ram.hpp', 'at1_source_ram_view.hpp')}}
     if files != read_inputs(folder):
         raise ValueError('generated input changed during copy')
-    output.parent.mkdir(parents=True, exist_ok=True)
-    output.mkdir()
-    try:
-        for name, data in transformed.items():
-            with (output/name).open('xb') as stream:
-                stream.write(data)
-        with (output/RECEIPT).open('x') as stream:
-            json.dump(receipt, stream, indent=2)
-            stream.write('\n')
-    except BaseException:
-        shutil.rmtree(output)
-        raise
-    return receipt
+    return publish(output, transformed, RECEIPT, receipt)
 
 
 if __name__ == '__main__':

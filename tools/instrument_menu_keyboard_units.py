@@ -12,9 +12,9 @@ import hashlib
 import json
 from pathlib import Path
 import re
-import shutil
 import struct
 from instrument_fastboot_units import plain_path, read_inputs
+from aot_stage import publish
 
 ELF_SHA256 = '2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15'
 UNIT_SHA256 = {
@@ -208,11 +208,7 @@ def instrument(folder, output, elf):
                'input': {n: sha(b) for n, b in files.items()},
                'output': {n: sha(b) for n, b in result.items()},
                'desktop_modal': True, 'keyboard_only': True, 'native_actions_replaced': False}
-    output.mkdir(parents=True)
-    for name, content in result.items():
-        (output/name).write_bytes(content)
-    (output/RECEIPT).write_text(json.dumps(receipt, indent=2)+'\n')
-    return receipt
+    return publish(output, result, RECEIPT, receipt)
 
 
 def main():

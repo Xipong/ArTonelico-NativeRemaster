@@ -6,13 +6,21 @@ No original inputs, runtime, global pad or result/VM instructions are rewritten.
 """
 from __future__ import annotations
 import argparse
-import hashlib
 import importlib.util
 import json
 from pathlib import Path
 import re
-import shutil
 import struct
+
+# These standalone producers also support import by filename outside tools/.
+_stage_spec = importlib.util.spec_from_file_location('aot_stage', Path(__file__).with_name('aot_stage.py'))
+_stage = importlib.util.module_from_spec(_stage_spec)
+_stage_spec.loader.exec_module(_stage)
+sha = _stage.sha
+plain_path = _stage.plain_path
+read_inputs = _stage.read_inputs
+load_binding = _stage.load_binding
+publish = _stage.publish
 
 ELF_SHA256 = '2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15'
 ELF_SIZE = 9974324
@@ -126,36 +134,6 @@ def _input_source_profiles():
 _INPUT_SOURCE_PROFILES = _input_source_profiles()
 EVD_SOURCES = _INPUT_SOURCE_PROFILES.EVD_SOURCES
 DESKTOP_SOURCES = _INPUT_SOURCE_PROFILES.DESKTOP_SOURCES
-
-
-def sha(data):
-    return hashlib.sha256(data).hexdigest()
-
-
-def plain_path(path):
-    """Reject symlinks in every supplied component, even nonexistent output."""
-    path = Path(path).absolute()
-    if any(p.is_symlink() for p in (path, *path.parents)):
-        raise ValueError('symlink path refused: ' + str(path))
-    return path
-
-
-def read_inputs(folder):
-    folder = plain_path(folder)
-    if not folder.is_dir():
-        raise ValueError('input must be a real generated directory')
-    files = {}
-    for path in sorted(folder.iterdir()):
-        if path.is_symlink() or not path.is_file():
-            raise ValueError('generated input symlink/subdirectory refused')
-        if path.stat().st_size > 16 << 20:
-            raise ValueError('generated file size bound')
-        files[path.name] = path.read_bytes()
-        if len(files) > 4096:
-            raise ValueError('generated file count bound')
-    if 'units.hpp' not in files or not any(re.fullmatch(r'unit_[0-9A-F]{4}\.cpp', n) for n in files):
-        raise ValueError('missing generated units.hpp/unit sources')
-    return files
 
 
 def elf_binding(elf):
@@ -292,36 +270,7 @@ def instrument(folder, output, elf, binding=None, *, desktop_modal=False):
                'hooks': dict(actual['hooks'], **desktop_hooks), 'files': {n: sha(b) for n, b in transformed.items()}}
     if files != read_inputs(folder):
         raise ValueError('generated input changed during bound copy')
-    output.parent.mkdir(parents=True, exist_ok=True)
-    output.mkdir()
-    try:
-        for name, data in transformed.items():
-            with (output/name).open('xb') as stream:
-                stream.write(data)
-        with (output/RECEIPT_NAME).open('x', encoding='utf-8') as stream:
-            json.dump(receipt, stream, indent=2)
-            stream.write('\n')
-    except BaseException:
-        shutil.rmtree(output)
-        raise
-    return receipt
-
-
-def load_binding(path):
-    path = plain_path(path)
-    if path.stat().st_size > 4 << 20:
-        raise ValueError('binding size bound')
-
-    def unique(pairs):
-        result = {}
-        for key, value in pairs:
-            if key in result:
-                raise ValueError('duplicate binding key: ' + key)
-            result[key] = value
-        return result
-
-    return json.loads(path.read_text(encoding='utf-8'), object_pairs_hook=unique,
-                      parse_constant=lambda v: (_ for _ in ()).throw(ValueError('invalid JSON constant: ' + v)))
+    return publish(output, transformed, RECEIPT_NAME, receipt)
 
 
 def main():

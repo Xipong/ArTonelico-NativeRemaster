@@ -4,11 +4,11 @@ from hashlib import sha256
 import json
 from pathlib import Path
 import re
-import shutil
 import struct
 
 from instrument_fastboot_units import ELF_SHA256, plain_path, read_inputs
 from native_sources import DISC_READ_NATIVE_SOURCES, DISC_READ_RUNTIME_ADAPTERS
+from aot_stage import publish
 
 
 UNIT = 'unit_00AC.cpp'
@@ -225,15 +225,4 @@ def instrument(folder, output, elf, *, runtime=None):
     }
     if read_inputs(folder) != files:
         raise ValueError('movie file stage input changed during translation')
-    output.mkdir(parents=True)
-    try:
-        for name, data in result.items():
-            with (output / name).open('xb') as stream:
-                stream.write(data)
-        with (output / RECEIPT).open('x') as stream:
-            json.dump(record, stream, indent=2)
-            stream.write('\n')
-    except BaseException:
-        shutil.rmtree(output)
-        raise
-    return record
+    return publish(output, result, RECEIPT, record)

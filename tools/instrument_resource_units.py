@@ -14,7 +14,6 @@ import argparse
 import json
 from pathlib import Path
 import re
-import shutil
 import build_native_resources as resources
 import resource_profile as profiles
 import instrument_display_units as display_source
@@ -31,6 +30,7 @@ import instrument_battle_admission as battle_admission
 import instrument_battle_effect_identity as battle_effect_identity
 import instrument_field_movement as field_movement
 from instrument_fastboot_units import plain_path, read_inputs, load_binding, sha
+from aot_stage import publish
 
 PROFILE = profiles.load_profile()
 LOADER = PROFILE['loader']
@@ -1020,17 +1020,7 @@ def instrument(folder, output, elf, binding=None, *, runtime=None):
         raise ValueError('resource manifest/source changed while binding')
     if files!=read_inputs(folder):
         raise ValueError('resource AOT input changed while binding')
-    output.parent.mkdir(parents=True,exist_ok=True)
-    output.mkdir()
-    try:
-        for name,data in transformed.items():
-            with (output/name).open('xb') as f: f.write(data)
-        with (output/RECEIPT).open('x',encoding='utf-8') as f:
-            json.dump(receipt,f,indent=2); f.write('\n')
-    except BaseException:
-        shutil.rmtree(output)
-        raise
-    return receipt
+    return publish(output, transformed, RECEIPT, receipt)
 
 
 def main():

@@ -11,11 +11,11 @@ import hashlib
 import json
 from pathlib import Path
 import re
-import shutil
 import struct
 from compile_native_text_overlay import BINDING, load_json
 from compile_native_ui_text import load_segments
 from instrument_text_units import inventory
+from aot_stage import publish
 
 HOOKS = {0x116588: ('set32(c.r[29], c.r[29].w[0] - 2224u);', 0x27bdf750)}
 PREFIX = '#include "at1_name_text.hpp"\n'
@@ -170,14 +170,7 @@ def instrument(folder, output, elf, binding):
              'outline':{'radius_pixels':1,'native_canvas_density':4,'speaker_em_px':24,'speaker_max_ink_width_px':114,
                         'fill_rgb555':[0x1918,0x5138,0x592e,0x2a26,0x09f8,0x2a26,0x592e,0x5138,0x65a6,0x39ce,0x09f8]},
              'files':{n:sha(b) for n,b in transformed.items()}}
-    output.parent.mkdir(parents=True,exist_ok=True);output.mkdir()
-    try:
-        for n,b in transformed.items():
-            with (output/n).open('xb') as f:f.write(b)
-        (output/'at1-name-instrumentation.json').write_text(json.dumps(receipt,indent=2)+'\n')
-    except BaseException:
-        shutil.rmtree(output);raise
-    return receipt
+    return publish(output, transformed, 'at1-name-instrumentation.json', receipt)
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)

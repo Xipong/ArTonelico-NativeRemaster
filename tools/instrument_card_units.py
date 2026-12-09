@@ -3,11 +3,11 @@
 import json
 from pathlib import Path
 import re
-import shutil
 import struct
 
 from instrument_controller_units import digest, label, span
 from instrument_fastboot_units import ELF_SHA256, plain_path, read_inputs
+from aot_stage import publish
 
 
 RECEIPT = 'at1-card-instrumentation.json'
@@ -112,15 +112,4 @@ def instrument(folder, output, elf, *, runtime=None):
     }
     if read_inputs(folder) != files:
         raise ValueError('card stage input changed during translation')
-    output.mkdir(parents=True)
-    try:
-        for name, data in result.items():
-            with (output / name).open('xb') as stream:
-                stream.write(data)
-        with (output / RECEIPT).open('x') as stream:
-            json.dump(record, stream, indent=2)
-            stream.write('\n')
-    except BaseException:
-        shutil.rmtree(output)
-        raise
-    return record
+    return publish(output, result, RECEIPT, record)

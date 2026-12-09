@@ -14,9 +14,9 @@ import importlib.util
 import json
 import re
 from pathlib import Path
-import shutil
 import struct
 from instrument_fastboot_units import plain_path, read_inputs
+from aot_stage import publish
 def _input_source_profiles():
     # Do not add a new search-path dependency beyond the existing fastboot
     # import contract. Load the adjacent manifest, not a global module.
@@ -245,19 +245,7 @@ def instrument(folder, output, elf, *, desktop_modal=False):
                'hooks': [f'PRE {pc:08X} {s}' for rows in SITES.values() for pc, s in rows] + ['READ 0011E870'] + ([f'PRE {pc:08X} items' for pc in (0x2c54a4, 0x2c4ca8, 0x2c54bc, 0x2c44cc, 0x2c479c, 0x2c4ad0)] if desktop_modal else []) + ([f'PRE {pc:08X} shop' for rows in SHOP_SITES.values() for pc in rows] if desktop_modal else []) + ([f'PRE {pc:08X} shop_quantity' for rows in QUANTITY_SITES.values() for pc in rows]+['READ original numeric pressed operands x6'] if desktop_modal else []) + ([f'PRE {pc:08X} items_target' for rows in TARGET_SITES.values() for pc in rows] if desktop_modal else [])}
     if files != read_inputs(folder):
         raise ValueError('generated input changed during copy')
-    output.parent.mkdir(parents=True, exist_ok=True)
-    output.mkdir()
-    try:
-        for name, data in transformed.items():
-            with (output/name).open('xb') as stream:
-                stream.write(data)
-        with (output/RECEIPT).open('x') as stream:
-            json.dump(receipt, stream, indent=2)
-            stream.write('\n')
-    except BaseException:
-        shutil.rmtree(output)
-        raise
-    return receipt
+    return publish(output, transformed, RECEIPT, receipt)
 
 
 if __name__ == '__main__':

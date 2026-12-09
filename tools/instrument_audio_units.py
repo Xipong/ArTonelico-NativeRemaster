@@ -6,11 +6,11 @@ import hashlib
 import json
 from pathlib import Path
 import re
-import shutil
 import struct
 from instrument_card_units import CARD_GATE, CONTROLLER_GATE
 from instrument_text_units import inventory
 from native_sources import AUDIO_PROJECT_ADAPTERS, AUDIO_RUNTIME_ADAPTERS
+from aot_stage import publish
 
 ADX_PAIR_AOT_SHA256 = 'bfc80841ee279401972d3ef4e565da307d2326734c0098a56f6199a21d658271'
 
@@ -444,17 +444,7 @@ def instrument(folder, output, elf, binding):
               'instrumenter_sha256': sha(Path(__file__).read_bytes()),
               'adapter_sources': {name: sha((project/name).read_bytes()) for name in AUDIO_ADAPTERS},
               'files': {n: sha(b) for n, b in files.items()}}
-    output.parent.mkdir(parents=True, exist_ok=True)
-    output.mkdir()
-    try:
-        for n, b in files.items():
-            with (output/n).open('xb') as f:
-                f.write(b)
-        (output/'at1-audio-instrumentation.json').write_text(json.dumps(result, indent=2)+'\n')
-    except BaseException:
-        shutil.rmtree(output)  # only our newly-created destination
-        raise
-    return result
+    return publish(output, files, 'at1-audio-instrumentation.json', result)
 
 
 def main():

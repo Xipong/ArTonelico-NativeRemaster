@@ -8,9 +8,9 @@ import hashlib
 import json
 from pathlib import Path
 import re
-import shutil
 import struct
 from compile_native_text_overlay import BINDING, load_json, exact_keys
+from aot_stage import publish
 
 HOOKS = {
     0x195D74: ('set32(c.r[29], c.r[29].w[0] - 304u);', 0x27bdfed0),
@@ -150,17 +150,7 @@ def instrument(folder, output, elf, binding):
                                    ('native/at1_text_overlay.hpp', 'native/at1_text_overlay.cpp', 'native/at1_text_flow.hpp')},
                'hooks': {f'{pc:08X}': name for pc, name in sorted(targets.items())},
                'files': {name: sha(b) for name, b in transformed.items()}}
-    output.parent.mkdir(parents=True, exist_ok=True)
-    output.mkdir()  # exclusively owned after all validation, never mutate input
-    try:
-        for name, data in transformed.items():
-            with (output/name).open('xb') as f:
-                f.write(data)
-        (output/'at1-text-instrumentation.json').write_text(json.dumps(receipt, indent=2)+'\n')
-    except BaseException:
-        shutil.rmtree(output)  # only the directory exclusively created above
-        raise
-    return receipt
+    return publish(output, transformed, 'at1-text-instrumentation.json', receipt)
 
 
 def main():

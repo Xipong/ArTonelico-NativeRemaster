@@ -11,12 +11,12 @@ import hashlib
 import json
 from pathlib import Path
 import re
-import shutil
 import struct
 from compile_native_text_overlay import BINDING, load_json, exact_keys
 from instrument_text_units import inventory
 from game_source_bindings import UI_PROFILE_PATH, inspect_system_menu, load_profile
 from native_sources import UI_INSTRUMENTATION_SOURCES
+from aot_stage import publish
 
 PROFILE = load_profile()
 if PROFILE.elf_sha256 != BINDING['elf_sha256'] or PROFILE.serial != BINDING['serial']:
@@ -1444,17 +1444,7 @@ def instrument(folder, output, elf, binding, *, profile=None):
                'files': {n: sha(b) for n, b in transformed.items()}}
     if check_profile_file and load_profile().profile_sha256 != profile.profile_sha256:
         raise ValueError('UI source profile changed during instrumentation')
-    output.parent.mkdir(parents=True, exist_ok=True)
-    output.mkdir()
-    try:
-        for n, b in transformed.items():
-            with (output/n).open('xb') as f:
-                f.write(b)
-        (output/'at1-ui-instrumentation.json').write_text(json.dumps(receipt, indent=2)+'\n')
-    except BaseException:
-        shutil.rmtree(output)
-        raise
-    return receipt
+    return publish(output, transformed, 'at1-ui-instrumentation.json', receipt)
 
 
 def main():

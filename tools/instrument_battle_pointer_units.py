@@ -12,9 +12,9 @@ import importlib.util
 import json
 from pathlib import Path
 import re
-import shutil
 import struct
 from instrument_fastboot_units import plain_path, read_inputs
+from aot_stage import publish
 def _input_source_profiles():
     # Do not add a new search-path dependency beyond the existing fastboot
     # import contract. Load the adjacent manifest, not a global module.
@@ -222,19 +222,7 @@ def instrument(folder, output, elf):
                'hooks': [f'PRE {pc:08X} {s}' for rows in SITES.values() for pc,s in rows] + ['READ 0011E870', 'READ 001E2710']}
     if files != read_inputs(folder):
         raise ValueError('input changed during copy')
-    output.parent.mkdir(parents=True, exist_ok=True)
-    output.mkdir()
-    try:
-        for name,data in transformed.items():
-            with (output/name).open('xb') as stream:
-                stream.write(data)
-        with (output/RECEIPT).open('x') as stream:
-            json.dump(receipt, stream, indent=2)
-            stream.write('\n')
-    except BaseException:
-        shutil.rmtree(output)
-        raise
-    return receipt
+    return publish(output, transformed, RECEIPT, receipt)
 
 
 if __name__ == '__main__':

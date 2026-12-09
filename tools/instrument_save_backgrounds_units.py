@@ -5,11 +5,11 @@ from __future__ import annotations
 import argparse
 import json
 from pathlib import Path
-import shutil
 import struct
 
 from instrument_fastboot_units import ELF_SHA256, ELF_SIZE, plain_path, read_inputs, sha
 import instrument_menu_keyboard_units as menu
+from aot_stage import publish
 
 UNIT = 'unit_000D.cpp'
 RECEIPT = 'at1-save-backgrounds-instrumentation.json'
@@ -105,18 +105,7 @@ def instrument(folder, output, elf):
                'hooks': {f'{SITE:08x}': UNIT}}
     if files != read_inputs(folder):
         raise ValueError('Save Backgrounds generated input changed during copy')
-    output.mkdir(parents=True)
-    try:
-        for name, data in result.items():
-            with (output/name).open('xb') as f:
-                f.write(data)
-        with (output/RECEIPT).open('x', encoding='utf-8') as f:
-            json.dump(receipt, f, indent=2)
-            f.write('\n')
-    except BaseException:
-        shutil.rmtree(output)
-        raise
-    return receipt
+    return publish(output, result, RECEIPT, receipt)
 
 
 def main():
