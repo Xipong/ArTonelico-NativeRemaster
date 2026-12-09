@@ -1,4 +1,5 @@
 #include <map>
+#include <utility>
 #include "at1_backdrop_layout.hpp"
 #include "at1_guest_source_ram.hpp"
 #include "scene_registry_revision.hpp"
@@ -632,7 +633,6 @@ void docked_menu_art(const char *elf_path){
  constexpr unsigned widget=mf::DS-16-48-2224;
  constexpr unsigned origin=1728*16;
  ps2::st64(widget+2216,0x1163f4);ps2::st64(widget+2256,0x11907c);ps2::st64(widget+2272,0x2bedf4);
- ::at1::camera::publish_x_scale(::at1::camera::wide_x_scale);
  unsigned frame=0;
  for(const int mode:{0,1,2}){
   mf::fixture(mode);
@@ -644,17 +644,21 @@ void docked_menu_art(const char *elf_path){
    source.count=2;source.vertices[0].x=origin+34*16;source.vertices[1].x=origin+54*16;
    auto classic=source;patch.screen_draw(c,0x412270,kind,classic);
    check(classic.vertices[0].x==source.vertices[0].x,"classic field menu plate moved");
-   check(patch.begin_frame(++frame),"field menu wide frame failed");
-   auto moved=source;patch.screen_draw(c,0x412270,kind,moved);
-   const int offset=::at1::ui_coordinates::source::left_dock_delta()*16;
-   check(moved.vertices[0].x==unsigned(int(source.vertices[0].x)+offset) &&
-         moved.vertices[1].x==unsigned(int(source.vertices[1].x)+offset) && moved.vertices[0].x<origin,
-         "visible cap/fill and hit chart did not share the field menu left inset");
-   ps2::st64(mf::N-8,0x2bf668);
-   auto foreign=source;patch.screen_draw(c,0x412270,kind,foreign);
-   check(foreign.vertices[0].x==source.vertices[0].x,"a recycled row template moved in a foreign call");
-   ps2::st64(mf::N-8,0x2bf688);
-   patch.finish_frame(frame);
+   // Invert the centered 640-wide projection at its left edge. Source
+   // displacements truncate to integer pixels before conversion to GS 12.4.
+   for(auto [scale,offset]:{std::pair{1.f,0},std::pair{.75f,-106*16},std::pair{.5f,-320*16}}) {
+    ::at1::camera::publish_x_scale(scale);
+    check(patch.begin_frame(++frame),"field menu frame failed");
+    auto moved=source;patch.screen_draw(c,0x412270,kind,moved);
+    check(moved.vertices[0].x==unsigned(int(source.vertices[0].x)+offset) &&
+          moved.vertices[1].x==unsigned(int(source.vertices[1].x)+offset),
+          "field menu cap/fill ignored the configured aspect");
+    ps2::st64(mf::N-8,0x2bf668);
+    auto foreign=source;patch.screen_draw(c,0x412270,kind,foreign);
+    check(foreign.vertices[0].x==source.vertices[0].x,"a recycled row template moved in a foreign call");
+    ps2::st64(mf::N-8,0x2bf688);
+    patch.finish_frame(frame);
+   }
   }
  }
  // Drive actual source row draws in both aspects. Untagged decorative art
