@@ -505,7 +505,7 @@ def add_runtime_payload(payload: Payload, root: Path, receipt: dict, runtime_fil
     if set(values) != set(runtime_files).union(staged_fonts):
         fail('required payload inventory mismatch: ' + str(root))
     # Fonts ship from their canonical project sources. Check their staged build
-    # copies independently. Runtime binaries/cursors ship from the build itself.
+    # copies independently. Runtime binaries ship from the build itself.
     for name in staged_fonts:
         check_binding(contained(root, name), values[name], name)
     for name in runtime_files:
@@ -1227,8 +1227,9 @@ def prepare(args, archive=None):
         provenance['entrypoint'] = EMBEDDED_PLAYER_ENTRY
         provenance['native_pipeline'] = native_pipeline(args, native, payload)
     cursor_files = CURSOR_FILES if 'host/at1_cursor.hpp' in bound else ()
-    loose_cursors = () if 'cmake/embed-cursors.cmake' in bound else cursor_files
     if cursor_files:
+        if 'cmake/embed-cursors.cmake' not in bound:
+            fail('native cursor source requires the embedded cursor producer')
         provenance['cursor_assets'] = {name: binding(contained(args.project, name)) for name in cursor_files}
         if not args.player:
             for name in (*cursor_files, 'assets/cursors/at1-crystal.svg'):
@@ -1266,7 +1267,7 @@ def prepare(args, archive=None):
         if font_reader_sha:
             if native.get('font_assets') != font_assets:
                 fail('font profile producer/canonical asset binding mismatch')
-        add_runtime_payload(payload, args.runtime_build, native, (*RUNTIME_FILES, *loose_cursors),
+        add_runtime_payload(payload, args.runtime_build, native, RUNTIME_FILES,
                             font_assets if font_reader_sha else ())
         if cursor_files and native.get('cursor_assets') != provenance['cursor_assets']:
             fail('cursor producer/canonical asset binding mismatch')
@@ -2020,15 +2021,15 @@ def verify_archive(path: Path) -> dict:
                 fail('cursor archive inventory mismatch')
             if any(not valid_positive_binding(value) for value in cursors.values()):
                 fail('invalid cursor source binding')
-            if manifest['kind'] == 'source' or 'cmake/embed-cursors.cmake' not in bound:
-                required.update(CURSOR_FILES)
+            if 'cmake/embed-cursors.cmake' not in bound:
+                fail('native cursor source requires the embedded cursor producer')
+            if manifest['kind'] == 'source':
+                required.update((*CURSOR_FILES, 'assets/cursors/at1-crystal.svg', 'tools/build_input_cursor.py'))
                 for name in CURSOR_FILES:
                     if name in names and manifest['files'][name] != cursors[name]:
                         fail('cursor archive source binding mismatch: ' + name)
             elif any(name.startswith('assets/cursors/') for name in names):
                 fail('embedded cursor PLAYER must not contain loose cursor assets')
-            if manifest['kind'] == 'source':
-                required.update(('assets/cursors/at1-crystal.svg', 'tools/build_input_cursor.py'))
         if manifest['kind'] == 'player':
             required |= {*RUNTIME_FILES, 'licenses/vulkan/LICENSE.MIT', 'licenses/vulkan/LICENSE.APACHE', 'licenses/vulkan/NOTICE'}
             ru_names = {name for _, name, *_ in RU_PACKAGES}

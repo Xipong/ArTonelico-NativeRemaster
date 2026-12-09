@@ -1038,7 +1038,9 @@ def main() -> int:
         receipt['entrypoint_source_files'].update({name: digest(project / name) for name in entrypoint_files[-2:]})
         receipt['font_assets'] = font_tools.admit(project)
     receipt['entrypoint_game_data'] = {'magic': 'AT1LAY01', 'requires': ['boot.elf', 'disc.at1layout']}
-    if 'host/at1_cursor.hpp' in source.get('source_files', source.get('modified_files', {})):
+    if 'host/at1_cursor.hpp' in source['source_files']:
+        if 'cmake/embed-cursors.cmake' not in source['source_files']:
+            raise ValueError('native cursor source requires the embedded cursor producer')
         receipt['cursor_assets'] = {name: file_binding(Path(__file__).resolve().parents[1] / name)
                                     for name in CURSOR_FILES}
     if HD_SAMPLING_SOURCE in canonical_sources:
@@ -1352,16 +1354,10 @@ def main() -> int:
         (payload / 'ArTonelico.exe').chmod(0o755)
         for dll in runtime_dlls:
             shutil.copy2(dll, payload / dll.name)
-        # Older source trees still consume loose files. Embedded cursors
-        # are bound as build inputs, not members of the runtime payload.
-        loose_cursors = () if 'cmake/embed-cursors.cmake' in source.get('source_files', {}) else receipt.get('cursor_assets', {})
-        for name in loose_cursors:
-            (payload / name).parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(project / name, payload / name)
         if 'font_assets' in receipt:
             font_profile_tools().install(project, payload, receipt['font_assets'])
         payload_names = ([p.name for p in payload.iterdir() if p.is_file()]
-                         + list(loose_cursors) + list(receipt.get('font_assets', {})))
+                         + list(receipt.get('font_assets', {})))
         receipt['payload'] = {name: file_binding(payload / name) for name in payload_names}
         receipt['timings']['validation_publish_seconds'] = round(time.monotonic() - validation_started, 3)
         receipt['status'] = 'built'

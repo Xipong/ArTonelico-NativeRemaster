@@ -18,25 +18,19 @@ spec.loader.exec_module(fixture)
 port = fixture.port
 
 
-@pytest.fixture(params=[False, True], ids=['legacy-loose', 'embedded'])
-def case(request):
+@pytest.fixture
+def case():
     value = fixture.ExportTests('runTest')
     value.setUp()
     try:
         fixture.put(value.runtime, 'host/at1_cursor.hpp', '// fixture window cursor consumer\n')
-        value.embedded_cursors = request.param
-        if value.embedded_cursors:
-            fixture.put(value.runtime, 'cmake/embed-cursors.cmake', '# fixture embedded cursor producer\n')
+        fixture.put(value.runtime, 'cmake/embed-cursors.cmake', '# fixture embedded cursor producer\n')
         for name in port.CURSOR_FILES:
             data = (ROOT / name).read_bytes()
             fixture.put(value.project, name, data)
-            if not value.embedded_cursors:
-                fixture.put(value.nb, name, data)
         for name in ('assets/cursors/at1-crystal.svg', 'tools/build_input_cursor.py'):
             fixture.put(value.project, name, (ROOT / name).read_bytes())
         value.native_receipt['cursor_assets'] = {n: port.binding(value.project / n) for n in port.CURSOR_FILES}
-        if not value.embedded_cursors:
-            value.native_receipt['payload'].update({n: port.binding(value.nb / n) for n in port.CURSOR_FILES})
         value.rebind_runtime_receipt()
         yield value
     finally:
@@ -49,20 +43,19 @@ def test_matching_cursor_player_source_and_missing_archive_member(case):
         case.call(source=source)
         port.verify_archive(case.destination)
         with zipfile.ZipFile(case.destination) as archive:
-            if not source and case.embedded_cursors:
+            if not source:
                 assert not any(n.startswith('assets/cursors/') for n in archive.namelist())
                 continue
             assert set(port.CURSOR_FILES) <= set(archive.namelist())
-            if source:
-                assert 'assets/cursors/at1-crystal.svg' in archive.namelist()
-                assert 'tools/build_input_cursor.py' in archive.namelist()
+            assert 'assets/cursors/at1-crystal.svg' in archive.namelist()
+            assert 'tools/build_input_cursor.py' in archive.namelist()
             members = {n: archive.read(n) for n in archive.namelist()}
         # Self-consistent ZIP/file inventory must not conceal an omitted cursor.
         del members[port.CURSOR_FILES[1]]
         manifest = json.loads(members['package-manifest.json'])
         del manifest['files'][port.CURSOR_FILES[1]]
         members['package-manifest.json'] = json.dumps(manifest).encode()
-        broken = case.root / ('missing-source.zip' if source else 'missing-player.zip')
+        broken = case.root / 'missing-source.zip'
         with zipfile.ZipFile(broken, 'w') as archive:
             for name, data in members.items():
                 archive.writestr(name, data)
@@ -73,7 +66,7 @@ def test_matching_cursor_player_source_and_missing_archive_member(case):
 @pytest.mark.parametrize('damage', ['missing', 'bytes', 'producer'])
 def test_cursor_payload_or_producer_drift_refused(case, damage):
     name = port.CURSOR_FILES[0]
-    path = (case.project if case.embedded_cursors else case.nb) / name
+    path = case.project / name
     if damage == 'missing':
         path.unlink()
     elif damage == 'bytes':
@@ -82,6 +75,12 @@ def test_cursor_payload_or_producer_drift_refused(case, damage):
         case.native_receipt['cursor_assets'][name]['sha256'] = '0' * 64
         fixture.json_put(case.nb, 'build-receipt.json', case.native_receipt)
     case.call(success=False)
+
+
+def test_source_bound_to_old_loose_cursor_loader_is_refused(case):
+    (case.runtime / 'cmake/embed-cursors.cmake').unlink()
+    case.rebind_runtime_receipt()
+    assert 'embedded cursor producer' in case.call(success=False)['error']
 
 
 def generate_cursor_header(assets, header, *, check=True):
