@@ -71,49 +71,33 @@ void resident_material_pixels() {
 
     auto text = seed;
     text.ctx[0].xyoffset = std::uint64_t(1728 * 16) | (std::uint64_t(1824 * 16) << 32);
-    const auto coverage = [](unsigned w, unsigned h, bool right) {
-        auto ink = std::make_shared<Ink>();
-        ink->width = w;
-        ink->height = h;
-        ink->mode = InkMode::label;
-        ink->samples.resize(std::size_t(w) * h * 16);
-        for (unsigned y = 0; y < h * 4; ++y)
-            for (unsigned x = 0; x < std::min(w * 4, stamp_size * 4); ++x)
-                if ((x >= stamp_size * 2) == right)
-                    ink->samples[std::size_t(y) * w * 4 + x] = 15;
-        return ink;
-    };
-    auto overlay = std::make_shared<Ink>();
-    overlay->width = overlay->height = 4;
-    overlay->mode = InkMode::label;
-    overlay->samples.assign(4 * 4 * 16, 15);
-    const auto paint = [&](unsigned x, bool right, unsigned rgb, const std::shared_ptr<const Ink> &mask) {
+    auto tile=std::make_shared<HighGlyph>();
+    tile->fill(255);
+    const auto paint = [&](unsigned x, bool right, unsigned rgb) {
         constexpr unsigned y = 15, top = 0x0038db26;
         Canvas canvas{int(x), int(y), stamp_size, stamp_size, {}, 4};
-        canvas.ink_layers.push_back({mask, int(x), int(y), rgb | 0x80000000u});
-        canvas.ink_layers.push_back({overlay, int(x) + 2, int(y) + 2, top | 0x80000000u});
+        auto ink=std::make_shared<InkGeometry>();
+        // One 96-texel outline covers eight logical pixels at this cell size.
+        ink->glyphs.push_back({tile,0,0,128,128,right ? 48u : 0u,0,right ? 96u : 48u,96,rgb|0x80000000u});
+        ink->glyphs.push_back({tile,2*1536,2*1536,128,128,0,0,48,48,top|0x80000000u});
+        canvas.ink=std::move(ink);
         const char *reason = nullptr;
         if (!draw_native_ui(ps2::renderer::gpu::canvas_target(text.ctx[0]), canvas, &reason))
-            throw std::runtime_error(std::string("resident layered canvas: ") + (reason ? reason : "unknown"));
+            throw std::runtime_error(std::string("resident outline canvas: ") + (reason ? reason : "unknown"));
         rectangle(x + (right ? 4u : 0u), y, 4, stamp_size, rgb);
         rectangle(x + 2, y + 2, 4, 4, top);
     };
-    {
-        auto mask = coverage(192, 128, false);
-        paint(2, false, foreground_a, mask);
-        paint(12, false, foreground_b, mask); // same mask, new placement and tint
-    }
-    // A canvas larger than the initial atlas rotates to a new page in the
-    // same submission. Both earlier canvases still need the old page.
-    paint(22, true, foreground_a, coverage(224, 160, true));
+    paint(2, false, foreground_a);
+    paint(12, false, foreground_b);
+    paint(22, true, foreground_a);
     submit();
 
     post::drain(); // return render ownership before using its cache
     add_pressure();
     stamp(22,foreground_b,image_b);
     stamp(32,foreground_a,image_a);
-    paint(32, false, foreground_b, coverage(216, 160, false));
-    overlay.reset();
+    paint(32, false, foreground_b);
+    tile.reset();
     submit(); // no GPU wait between the old and new users of the caches
     post::drain(); // return ownership from the optional CPU submit worker before readback
 
@@ -132,10 +116,10 @@ void resident_material_pixels() {
         if ((actual[i] & 0x00ffffffu) != expected[i]) {
             std::cerr << "Resident pixel " << i % width << ',' << i / width << " got 0x" << std::hex
                       << (actual[i] & 0x00ffffffu) << " expected 0x" << expected[i] << std::dec << '\n';
-            throw std::runtime_error("resident materials changed pixels after eviction or atlas rotation");
+            throw std::runtime_error("resident materials changed pixels after eviction or outline reuse");
         }
     }
-    std::cout << "PASS resident materials: exact HD and layered-ink pixels across eviction, atlas rotation and two submissions\n";
+    std::cout << "PASS resident materials: exact HD and outline pixels across eviction and two submissions\n";
 }
 
 }

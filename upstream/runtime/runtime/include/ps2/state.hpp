@@ -15,18 +15,10 @@
 
 namespace ps2::state {
 
-inline constexpr std::uint32_t shared_surface_depth_version = 55;
-inline constexpr std::uint32_t raster_surface_depth_version = 56;
-inline constexpr std::uint32_t image_receipt_version = 57;
-inline constexpr std::uint32_t projected_strip_version = 58;
-inline constexpr std::uint32_t movie_read_clock_version = 59;
-inline constexpr std::uint32_t archive_read_clock_version = 60;
-inline constexpr std::uint32_t movie_source_request_version = 61;
-inline constexpr std::uint32_t current_version = movie_source_request_version;
+inline constexpr std::uint32_t current_version = 61;
 
 class Stream {
 public:
-    std::uint32_t format_version = current_version;
     explicit Stream(bool saving) : saving_(saving) {}
     virtual ~Stream() = default;
     bool saving() const { return saving_; }

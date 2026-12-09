@@ -372,11 +372,11 @@ const PROGRAMS: &[(&str, &[Entry])] = &[
     ("Canvas", &[
         shader("pc_scene_canvas", "canvas.comp", &[
             (0, 2, "UNIFORM_BUFFER"), (0, 3, "STORAGE_BUFFER"), (0, 6, "STORAGE_BUFFER"),
-            (1, 0, "STORAGE_IMAGE"), (1, 2, "STORAGE_BUFFER"),
+            (1, 0, "STORAGE_IMAGE"),
         ]),
         shader("pc_scene_canvas_capture", "canvas_capture.comp", &[
             (0, 2, "UNIFORM_BUFFER"), (0, 3, "STORAGE_BUFFER"), (0, 6, "STORAGE_BUFFER"),
-            (1, 2, "STORAGE_BUFFER"), (2, 0, "STORAGE_IMAGE"),
+            (2, 0, "STORAGE_IMAGE"),
         ]),
         shader("pc_scene_canvas_replay", "canvas_replay.comp", &[
             (0, 7, "STORAGE_IMAGE"), (0, 8, "SAMPLED_IMAGE"), (0, 10, "UNIFORM_BUFFER"),

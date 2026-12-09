@@ -1,5 +1,6 @@
 #include "menu_source_cpu.hpp"
 
+
 static constexpr unsigned O=0x1200000,SP=0x1e00000,ACTORS=0x1300000,TABLE=0x6f2028;
 static constexpr unsigned actors[]={1,2,7};
 static unsigned availability=0,popup_count=0,child_calls=0,looked_up=0;
@@ -24,7 +25,7 @@ void unit_0071(Cpu&c,unsigned e,unsigned){assert(e==211&&c.r[4].w[0]==O+1344&&c.
 void unit_0007(Cpu&c,unsigned e,unsigned){assert(e==116&&(c.r[4].w[0]==O+3660||c.r[4].w[0]==O+3760));done(c);}
 void unit_000C(Cpu&c,unsigned e,unsigned){assert(e==327);portraits.push_back(c.r[4].sw[0]);done(c);}
 void unit_000F(Cpu&c,unsigned e,unsigned){assert(e==124&&c.r[4].w[0]==O&&c.r[5].w[0]==1);++child_calls;done(c);}
-/* ORIGINAL_FUNCTIONS */
+#include "viewer_handlers.inc"
 static Cpu cpu(){Cpu c{};c.budget=1000000;c.r[4].w[0]=O;c.r[29].w[0]=SP;c.r[31].w[0]=0x765432;return c;}
 int main(int argc,char**argv){
  assert(argc==2);std::ifstream f(argv[1],std::ios::binary);f.read(reinterpret_cast<char*>(g_ram+TABLE),32);assert(f.gcount()==32);

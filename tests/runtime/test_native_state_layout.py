@@ -86,13 +86,12 @@ def test_actual_writer_offsets_and_both_diagnostic_consumers(production, tmp_pat
     before = (source.stat().st_mtime_ns, card.read_bytes())
     resume = layout.prepare_qa_resume(source, card, run_dir, expected['frame'] + 5)
     assert resume['loaded_frame'] == expected['frame'] and resume['planned_advance_frames'] == 5
-    # With no parked strip or pending disc read, the runtime writes v57.
-    assert parsed.version == resume['state_version'] == 57
+    assert parsed.version == resume['state_version'] == layout.CURRENT_STATE_VERSION
     assert (run_dir/'resume.state').read_bytes() == source.read_bytes()
     assert (run_dir/'resume.state.ps2').read_bytes() == card.read_bytes()
     assert (source.stat().st_mtime_ns, card.read_bytes()) == before
     for result in (observed, resume):
-        assert result['runtime_version_matches'] is False
+        assert result['runtime_version_matches'] is True
         assert result['native_load_validated'] is False
         assert result['resource_package_verified'] is False
         assert result['resource_pending_count'] == expected['pending']
@@ -171,7 +170,7 @@ def test_prefix_and_cpu_truncation_refused_without_tag_search(production, tmp_pa
     assert not tuple(owned.iterdir())
 
 
-@pytest.mark.parametrize('damage', ['magic', 'ee', 'shifted-ee', 'version10', f'version{layout.OLDEST_STATE_VERSION-1}',
+@pytest.mark.parametrize('damage', ['magic', 'ee', 'shifted-ee', 'version10', f'version{layout.CURRENT_STATE_VERSION-1}',
                                   f'version{layout.CURRENT_STATE_VERSION+1}', 'end', 'frame-short', 'overlapping-end'])
 def test_wrong_headers_versions_and_truncated_frame_envelope(production, hostile_state, tmp_path, damage):
     path, _, expected = hostile_state

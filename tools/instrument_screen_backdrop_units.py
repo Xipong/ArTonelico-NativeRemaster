@@ -4,11 +4,11 @@ CPU backing allocation, loading, selection, alpha and geometry remain authored.
 Image policy and RGB compaction replace the retired residency/transport leaves.
 """
 from __future__ import annotations
+from aot_stage import verify_retail_callers
 
 from aot_stage import replace_once as exact
 from hashlib import sha256
 import re
-import struct
 
 from instrument_fastboot_units import ELF_SHA256, ELF_SIZE
 
@@ -62,14 +62,8 @@ def replace(text,first,last,new,keep=()):
 def validate_elf(elf):
     if len(elf)!=ELF_SIZE or sha256(elf).hexdigest()!=ELF_SHA256:
         raise ValueError('native backdrop requires the pinned retail ELF')
-    calls={pc:[] for pc in CALLERS}
-    pointers={pc|alias for pc in calls for alias in (0,0x20000000,0x30000000,0x80000000,0xa0000000)}
-    for offset,(word,) in enumerate(struct.iter_unpack('<I',elf[:len(elf)//4*4])):
-        if word in pointers:raise ValueError('retired backdrop leaf acquired an indirect owner')
-        target=(word&0x3ffffff)*4
-        if word>>26 in (2,3) and target in calls:calls[target].append(offset*4+0xff000)
-    if {pc:tuple(sites) for pc,sites in calls.items()}!=CALLERS:
-        raise ValueError('native backdrop caller census changed')
+    verify_retail_callers(elf, CALLERS)
+
 
 
 def instrument_unit(name,text,elf):

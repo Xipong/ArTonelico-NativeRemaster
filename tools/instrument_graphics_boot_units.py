@@ -5,12 +5,12 @@ real allocator records, CRT and vblank integration; renderer state and frame
 clears are native work, with no mutable display envelope or SDK context.
 """
 from __future__ import annotations
+from aot_stage import verify_retail_callers
 from aot_stage import source_block as block
 from functools import lru_cache
 
 import hashlib
 import re
-import struct
 
 ELF_SHA256 = '2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15'
 OWNER = 'unit_0001.cpp'
@@ -102,17 +102,8 @@ def validate_elf(elf):
 def _validate_image(elf):
     if len(elf) != 9974324 or hashlib.sha256(elf).hexdigest() != ELF_SHA256:
         raise ValueError('native graphics boot requires the pinned retail ELF')
-    callers = {target: [] for target in CALLERS}
-    pointers = {target | alias for target in CALLERS
-                for alias in (0, 0x20000000, 0x30000000, 0x80000000, 0xa0000000)}
-    for offset, (word,) in enumerate(struct.iter_unpack('<I', elf[:len(elf)//4*4])):
-        if word in pointers:
-            raise ValueError('retired graphics SDK acquired an indirect owner')
-        target = (word & 0x3ffffff) * 4
-        if word >> 26 in (2, 3) and target in callers:
-            callers[target].append(offset*4+0xff000)
-    if {target: tuple(sites) for target, sites in callers.items()} != CALLERS:
-        raise ValueError('native graphics SDK caller census changed')
+    verify_retail_callers(elf, CALLERS)
+
 
 
 def prefix(elf):

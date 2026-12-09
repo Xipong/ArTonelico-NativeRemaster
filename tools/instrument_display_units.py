@@ -7,9 +7,8 @@ by at1_display_source. No input folder or retail data is modified.
 """
 from __future__ import annotations
 
-from aot_stage import sha, source_block as block
+from aot_stage import RETAIL_ADDRESS_ALIASES, retail_word_sites, sha, source_block as block
 import re
-import struct
 
 ELF_SHA256 = '2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15'
 OWNER = 'unit_008F.cpp'
@@ -48,14 +47,14 @@ def validate_elf(data):
     # The publisher has exactly these original JALs and no literal function
     # pointers, including cached/uncached aliases. Entry still rejects an
     # unknown computed caller rather than retaining a hidden legacy route.
-    calls = tuple(i+0xff000 for i in range(0x1000, len(data)-3, 4)
-                  if struct.unpack_from('<I', data, i)[0] == 0x0c000000 | (0x33ef60 >> 2))
-    if calls != CALLERS:
+    target = 0x33ef60
+    jump = 0x0c000000 | (target >> 2)
+    pointers = {target | alias for alias in RETAIL_ADDRESS_ALIASES}
+    sites = retail_word_sites(data, pointers | {jump})
+    if tuple(pc for pc in sites[jump] if pc >= 0x100000) != CALLERS:
         raise ValueError('native display publisher caller census changed')
-    for address in (0x33ef60, 0x2033ef60, 0x3033ef60, 0x8033ef60, 0xa033ef60):
-        needle = struct.pack('<I', address)
-        if any(data[i:i+4] == needle for i in range(0, len(data)-3, 4)):
-            raise ValueError('native display publisher has an indirect pointer owner')
+    if any(sites[pointer] for pointer in pointers):
+        raise ValueError('native display publisher has an indirect pointer owner')
 
 
 def validate(files, data):

@@ -102,10 +102,6 @@ bool draw_hud_caption(const at1::native_ui::CanvasTarget &target,const at1::nati
     };
     if(!owns(proof->first.actual,paint.x0,paint.y0) || !owns(proof->second.actual,paint.x1,paint.y1))
         return fail("window-hud-caption-source");
-    // This bridge carries already-composed texture-caption replacements.
-    // Native label/dialogue coverage has its own source-target draw command;
-    // it must not silently become a full CPU bitmap at a window HUD boundary.
-    if(canvas.ink || !canvas.ink_layers.empty())return fail("window-hud-caption-representation");
     const auto space=at1::ui_coordinates::make_canvas(proof->first.display);
     if(!at1::hud_canvas::metadata(*proof,space))return fail("window-hud-caption-space");
     const at1::ui_coordinates::RectD ink{double(canvas.x),double(canvas.y),

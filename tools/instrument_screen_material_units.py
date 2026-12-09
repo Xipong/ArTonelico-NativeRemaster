@@ -6,7 +6,7 @@ Uncalled generic SDK authors are removed after the complete ELF caller census.
 """
 from __future__ import annotations
 
-from aot_stage import source_block as block
+from aot_stage import retail_code_references, source_block as block
 import hashlib
 import re
 import struct
@@ -54,27 +54,12 @@ def validate_elf(elf):
         if value in jumps or value in pointers:
             raise ValueError('retired screen SDK author acquired a caller')
     callers = []
-    constants = {}
-    for offset, (word,) in enumerate(struct.iter_unpack('<I', elf[0x1000:0x1000+0x2df560])):
-        pc = 0x100000+offset*4
-        op, rs, rt = word >> 26, (word >> 21) & 31, (word >> 16) & 31
-        if op in (2, 3) and 0x10de48 <= (word & 0x3ffffff)*4 < 0x10ded4:
-            if (word & 0x3ffffff)*4 != 0x10de48:
-                raise ValueError('retired texture barrier acquired an interior caller')
+    code = memoryview(elf)[0x1000:0x1000 + 0x2df560]
+    for pc, value, direct in retail_code_references(code, 0x100000):
+        if 0x10de48 <= value & 0x1fffffff < 0x10ded4:
+            if not direct or value != 0x10de48:
+                raise ValueError(f'retired texture barrier has an unexpected caller at {pc:#x}')
             callers.append(pc)
-        value = None
-        if op == 15:
-            constants[rt] = (word & 65535) << 16
-        elif op in (9, 25, 13) and rs in constants:
-            low = word & 65535
-            value = (constants[rs] | low) if op == 13 else (constants[rs]+(low if low < 32768 else low-65536)) & 0xffffffff
-            constants[rt] = value
-        elif op not in (2, 3, 4, 5, 6, 7, 40, 41, 43, 44, 45, 46, 47, 55, 63):
-            constants.pop((word >> 11) & 31 if op == 0 else rt, None)
-        if value is not None and 0x10de48 <= value & 0x1fffffff < 0x10ded4:
-            raise ValueError('retired texture barrier acquired an indirect caller')
-        if op in (2, 3, 4, 5, 6, 7) or (op == 0 and word & 63 in (8, 9)):
-            constants.clear()
     if tuple(callers) != RETIRED_BARRIER_CALLERS:
         raise ValueError('retired texture barrier source caller set changed')
     for first, last in ((0x3e6d30, 0x8fbc68), (0x8fc100, 0xa76a30), (0xa76b80, 0xa7a6b8)):

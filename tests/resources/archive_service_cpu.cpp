@@ -292,22 +292,7 @@ int main(int argc, char **argv) try {
     check_published();
     storage_gate={};
 
-    // v59 may contain an active movie followed by the original RPK section.
-    // A v59 RPK reader consumes no appended fields and grants on first pump.
     payload.resize(7);
-    reset_cache();
-    request(true);
-    state::Writer old;
-    old.format_version=59;
-    at1_archive_io::source_state(old);
-    check(old.out.size()==21,"changed active v59 RPK layout");
-    at1_archive_io::reset();
-    state::Reader load_old(old.out.data(),old.out.size());
-    load_old.format_version=59;
-    at1_archive_io::source_state(load_old);
-    check(!at1_archive_io::poll(),"legacy pending archive was restarted at a new device deadline");
-    check_published();
-
     reset_cache();
     read_error = true;
     request(true);

@@ -35,7 +35,7 @@
 +    if (qa_capture_at(g_frames)) qa_capture_due=g_state_request=true;
      if (quick::vblank_tick()) g_state_request = true;  // F5, F8 or F9 was pressed: served at the same safe point
      schedule(hw::kEventVblank, now() + frame_cycles(), vblank);
-@@ -1068,4 +1092,19 @@
+@@ -1068,4 +1092,20 @@
          if (g_state_request) {
              g_state_request = false;
 +            if (qa_capture_due) {
@@ -44,7 +44,8 @@
 +                    ("planes-" + std::to_string(g_frames) + ".bin")).string();
 +                state::Writer writer;
 +                writer.tag("QAPLANES");
-+                writer.pod(writer.format_version);
++                auto version = state::current_version;
++                writer.pod(version);
 +                writer.pod(g_frames);
 +                publish_render_work();
 +                renderer::qa_surface_capture(writer);
@@ -57,100 +58,111 @@
                  g_file_state_request = false;
 --- a/upstream/runtime/runtime/src/render/renderer.cpp
 +++ b/upstream/runtime/runtime/src/render/renderer.cpp
-@@ -2824,4 +2824,5 @@
-
- struct CheckpointRequest {
+@@ -3118,5 +3118,6 @@
+ }
+ 
+-struct CheckpointRequest {
++struct CheckpointRequest {
 +    bool planes_only;
      ps2::state::Stream &stream;
-     at1_tim2_transfer::Publications *receipts;
-@@ -2830,4 +2831,8 @@
+     std::uint64_t source_frame,world_epoch;
+@@ -3124,5 +3125,9 @@
+ };
  void render_state(const CheckpointRequest &request) {
-     auto &s=request.stream;
+-    auto &s=request.stream;
++    auto &s=request.stream;
 +    if (request.planes_only) {
 +        gpu::surface_state(s,true);
 +        return;
 +    }
      // Saving reads ordered host state and surface_state joins the producing
      // submission for missing planes. A restore also replaces live owners.
-@@ -2869,8 +2874,5 @@
+@@ -3164,7 +3169,5 @@
  }
-
--void state(ps2::state::Stream &s,at1_tim2_transfer::Publications *receipts,
--           bool (*legacy)(const at1_tim2_transfer::Upload &)) {
+ 
+-void state(ps2::state::Stream &s,at1_tim2_transfer::Publications *receipts) {
 -    s.tag("native-scene");
--    const CheckpointRequest request{s,receipts,legacy};
+-    const CheckpointRequest request{s,frame_count(),scene_source::world_epoch.load(std::memory_order_acquire),receipts};
 +static void enqueue_checkpoint(const CheckpointRequest &request) {
      if (!queue::active()) {
          render_state(request);
-@@ -2885,5 +2887,12 @@
-     if (g_state_error) std::rethrow_exception(g_state_error);
- }
--
+@@ -3177,7 +3180,15 @@
+     queue::render().post_boundary({queue::kState, 0, 0, target});
+     while (g_state_done.load(std::memory_order_acquire) == seen) queue::wait(g_state_done, seen);
+-    if (g_state_error) std::rethrow_exception(g_state_error);
 -}
 -
-+void qa_surface_capture(ps2::state::Stream &s) {
-+    enqueue_checkpoint({true,s,nullptr,nullptr});
+-}
++    if (g_state_error) std::rethrow_exception(g_state_error);
 +}
-+void state(ps2::state::Stream &s,at1_tim2_transfer::Publications *receipts,
-+           bool (*legacy)(const at1_tim2_transfer::Upload &)) {
++
++void qa_surface_capture(ps2::state::Stream &s) {
++    enqueue_checkpoint({true,s,frame_count(),scene_source::world_epoch.load(std::memory_order_acquire),nullptr});
++}
++void state(ps2::state::Stream &s,at1_tim2_transfer::Publications *receipts) {
 +    s.tag("native-scene");
-+    enqueue_checkpoint({false,s,receipts,legacy});
++    enqueue_checkpoint({false,s,frame_count(),scene_source::world_epoch.load(std::memory_order_acquire),receipts});
 +}
 +
 +}
+ 
 --- a/upstream/runtime/runtime/src/render/gpu/gpu.hpp
 +++ b/upstream/runtime/runtime/src/render/gpu/gpu.hpp
-@@ -102,5 +102,5 @@
- void image_state(ps2::state::Stream &,at1_tim2_transfer::Publications *receipts=nullptr,
-                  bool (*legacy)(const at1_tim2_transfer::Upload &)=nullptr);
+@@ -92,5 +92,5 @@
+ bool select_palette(const scene_source::PaletteSource &);
+ void image_state(ps2::state::Stream &,at1_tim2_transfer::Publications *receipts=nullptr);
 -void surface_state(ps2::state::Stream &);
 +void surface_state(ps2::state::Stream &, bool read_physical_planes = false);
  enum class SourceProgress { complete, more, waiting_worker, waiting_gpu };
  // The FIFO head retains its selected source across visual deadlines and credit waits.
 --- a/upstream/runtime/runtime/src/render/gpu/native_surface_capture.inc
 +++ b/upstream/runtime/runtime/src/render/gpu/native_surface_capture.inc
-@@ -123,5 +123,5 @@
+@@ -131,5 +131,5 @@
  }
-
+ 
 -void surface_state(ps2::state::Stream &state) {
 +void surface_state(ps2::state::Stream &state, bool read_physical_planes) {
      std::vector<hw::SceneSurfaceValue> values;
      std::vector<hw::SceneSurfaceBinding> bindings;
-@@ -159,4 +159,6 @@
+@@ -166,5 +166,7 @@
+             auto &value=values.emplace_back();
              auto &source=sources.emplace_back();
-             if(const auto saved=hw::scene_saved_surface(binding.color)) {
+-            if(const auto saved=hw::scene_saved_surface(binding.color)) {
++            if(const auto saved=hw::scene_saved_surface(binding.color)) {
 +                if (read_physical_planes)
 +                    throw std::runtime_error("physical plane capture requires a live GPU surface");
                  const auto &c=*saved.color;
                  const auto &z=*saved.depth;
-@@ -190,4 +192,10 @@
+@@ -197,5 +199,9 @@
+             const auto &surface=source.live;
              const auto &image=surface.color;
-             source.data=hw::scene_checkpoint_planes(surface);
+-            source.data=hw::scene_checkpoint_planes(surface);
++            source.data=hw::scene_checkpoint_planes(surface);
 +            if (read_physical_planes) {
-+                // Schedule the real integer export and copy all three live images into staging.
-+                // A depth allocation shared by several colors is copied once by plane_index.
 +                source.data.planes = {};
 +                source.data.raster_depth = false;
 +            }
              values[i].exact_float=source.data.exact_float;
              const std::array textures{image.color,surface.integer,surface.depth};
-@@ -208,4 +216,6 @@
+@@ -215,5 +221,7 @@
+                     values[i].exact_float=source.data.exact_float=source.live.export_depth(encoder);
              }
-         }))throw std::runtime_error("Cannot capture native surface state");
+-        }))throw std::runtime_error("Cannot capture native surface state");
++        }))throw std::runtime_error("Cannot capture native surface state");
 +        if (read_physical_planes)
 +            std::fprintf(stderr,"[qa-direct-planes] live_owners=%zu staged_gpu_planes=%zu\n",sources.size(),planes.size());
          for(auto &source:sources)for(unsigned slot=0;slot<3;++slot) {
              if(source.data.planes[slot] || (slot==1 && source.data.raster_depth))continue;
-@@ -221,6 +231,6 @@
-                 // A legacy checkpoint or an unproved live pair may still have
-                 // numerically identical raw words. Canonicalize either input.
--                source.omit_raw=source.data.raster_depth ||
--                    std::ranges::equal(source.data.planes[1].pixels,floating,{},std::identity{},checkpoint_raw_depth);
-+                source.omit_raw=!read_physical_planes && (source.data.raster_depth ||
-+                    std::ranges::equal(source.data.planes[1].pixels,floating,{},std::identity{},checkpoint_raw_depth));
-                 continue;
-             }
-@@ -313,5 +323,5 @@
+@@ -223,6 +231,6 @@
+         for(auto &source:sources) {
+             const auto floating=source.data.planes[2].pixels;
+-            source.omit_raw=source.data.raster_depth ||
+-                std::ranges::equal(source.data.planes[1].pixels,floating,{},std::identity{},checkpoint_raw_depth);
++            source.omit_raw=!read_physical_planes && (source.data.raster_depth ||
++                std::ranges::equal(source.data.planes[1].pixels,floating,{},std::identity{},checkpoint_raw_depth));
+         }
+     }
+@@ -301,5 +309,5 @@
          // Publish only after validating the complete checkpoint and shared Z.
          for(const auto &source:sources)
 -            if(source.live)hw::scene_publish_checkpoint_planes(source.live,source.data);

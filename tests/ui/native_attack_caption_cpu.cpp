@@ -68,21 +68,6 @@ Cpu pass(unsigned part,unsigned alpha,bool same_owner=true,unsigned box=width) {
     return c;
 }
 
-std::pair<unsigned,unsigned> glyph_span(Cpu &c, bool localized) {
-    const auto count=localized?ui::state.targets.front().ordinary.size():8u;
-    const unsigned w=ld16(object+22);
-    const unsigned left=ld32(object+8)-unsigned(count)*w/2;
-    unsigned right=left+w;
-    if(localized) {
-        for(std::size_t i=0;i+1<count;++i) {
-            st32(sp+36,translated+unsigned(2*i));st16(sp+60,100);
-            c.r[16].w[0]=sp;c.r[17].w[0]=object;c.r[15].w[0]=w;
-            ui::observe(c,0x1321d4);right+=c.r[15].w[0];
-        }
-    } else right=left+unsigned(count)*w;
-    return {left,right};
-}
-
 void finish(Cpu &c,unsigned x) {
     c.r[29].w[0]=sp-2160;c.r[16].w[0]=object;ui::observe(c,0x1324fc);
     check(ld32(object)==source && ld32(object+8)==x && ld16(object+22)==cell && ui::state.scopes.empty(),

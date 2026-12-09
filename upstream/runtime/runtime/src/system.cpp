@@ -1,5 +1,4 @@
 #include "at1_geometry.hpp"
-#include "at1_glyph_cache.hpp"
 #include "at1_display_source.hpp"
 #include "at1_backdrop_source.hpp"
 #include "at1_scene_capture.hpp"
@@ -589,7 +588,6 @@ std::uint32_t video_options() { return g_video_options.load(std::memory_order_re
 namespace {
 
 constexpr char kStateMagic[8] = {'P', 'S', '2', 'S', 'T', 'A', 'T', 'E'};
-constexpr std::uint32_t oldest_state_version = 54;
 
 enum class TimelineOperation { state, elf, boot };
 
@@ -610,7 +608,7 @@ const char *timeline_admission_error(TimelineOperation operation) {
 
 const char *state_header_error(const char *magic, std::uint32_t version) {
     if (std::memcmp(magic, kStateMagic, sizeof kStateMagic) != 0) return "not a state file";
-    if (version < oldest_state_version || version > state::current_version) return "checkpoint version is unsupported by this player";
+    if (version != state::current_version) return "checkpoint version is unsupported by this player";
     return nullptr;
 }
 
@@ -638,8 +636,9 @@ void machine_state_prefix(state::Stream &s, bool restore) {
     char magic[8];
     std::memcpy(magic, kStateMagic, sizeof magic);
     s.bytes(magic, sizeof magic);
-    s.pod(s.format_version);
-    if (const auto *error = state_header_error(magic, s.format_version)) throw std::runtime_error(error);
+    auto version = state::current_version;
+    s.pod(version);
+    if (const auto *error = state_header_error(magic, version)) throw std::runtime_error(error);
     // Authenticate the optional package / pending allocator continuations BEFORE
     // restoring CPU, RAM and kernel threads. All quick/replay/file paths use this.
     at1_native_resources::session().state(s, restore);
@@ -699,16 +698,6 @@ void retire_native_timeline(bool replacing_elf) {
 
 void machine_state(state::Stream &s) {
     if (const auto *error = timeline_admission_error(TimelineOperation::state)) throw std::runtime_error(error);
-    // Keep older layouts when the corresponding continuation is absent.
-    if (s.saving() && s.format_version == state::movie_source_request_version &&
-        !at1_movie_file::has_source_files() && !at1_movie_read_source::busy())
-        s.format_version = state::archive_read_clock_version;
-    if(s.saving() && s.format_version==state::archive_read_clock_version && !at1_archive_io::busy())
-        s.format_version=state::movie_read_clock_version;
-    if(s.saving() && s.format_version==state::movie_read_clock_version && !at1_movie_file::has_pending_reads())
-        s.format_version=state::projected_strip_version;
-    if(s.saving() && s.format_version==state::projected_strip_version && projected_strip::parked.empty())
-        s.format_version=state::image_receipt_version;
     machine_state_prefix(s, true);
     at1_scene_capture::retire_for_guest_reset(s.loading());
     if (s.loading()) {
@@ -760,7 +749,7 @@ void machine_state(state::Stream &s) {
     ipu::state(s);
     projected_strip::state(s);
     kernel::validate_projected_strips();
-    renderer::state(s,&at1_tim2_transfer::publications(),at1_glyph_cache::matches_saved_image);
+    renderer::state(s,&at1_tim2_transfer::publications());
     graphics_sync::state(s);
     iop::state(s); // Restore the device clock before archive and movie deadlines.
     at1_mono_audio::source_state(s);

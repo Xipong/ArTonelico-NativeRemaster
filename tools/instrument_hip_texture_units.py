@@ -6,9 +6,8 @@ retirement belong to at1_hip_textures. No graphics packet is synthesized there.
 """
 from __future__ import annotations
 
-from aot_stage import sha, source_block as block
+from aot_stage import retail_word_sites, sha, source_block as block
 import re
-import struct
 
 ELF_SHA256 = '2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15'
 SPANS = (
@@ -62,19 +61,13 @@ def validate_elf(data):
     for first, last, expected in DATA:
         if sha(data[first-0xff000:last-0xff000]) != expected:
             raise ValueError('HiP texture static source table changed')
-    callers = {entry: [] for entry in CALLERS}
-    pointers = {entry: [] for entry in CALLERS}
-    for i, (word,) in enumerate(struct.iter_unpack('<I', data[0x1000:len(data)//4*4])):
-        address = 0x100000+i*4
-        if word >> 26 == 3 and ((word & 0x3ffffff) << 2) in callers:
-            callers[(word & 0x3ffffff) << 2].append(address)
-        if word in pointers:
-            pointers[word].append(address)
+    jumps = {0x0c000000 | (pc >> 2) for pc in CALLERS}
+    sites = retail_word_sites(data, jumps | CALLERS.keys(), offset=0x1000)
+    registered = {0x336d70: [0x592cd8], 0x33afe8: [0x592ce8]}
     for entry, expected in CALLERS.items():
-        if tuple(callers[entry]) != expected:
+        if tuple(sites[0x0c000000 | (entry >> 2)]) != expected:
             raise ValueError('HiP texture source caller census changed')
-        registered = {0x336d70: [0x592cd8], 0x33afe8: [0x592ce8]}.get(entry, [])
-        if pointers[entry] != registered:
+        if sites[entry] != registered.get(entry, []):
             raise ValueError('HiP texture source indirect owner changed')
 
 

@@ -6,10 +6,12 @@ is involved. The unused older projector is retired with a full ELF census.
 """
 from __future__ import annotations
 
+from aot_stage import allocated_references
+from functools import lru_cache
+
 from aot_stage import source_block as block
 import hashlib
 import re
-import struct
 
 ELF_SHA256='2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15'
 SPANS={
@@ -40,31 +42,19 @@ DATA_INTEGERS={
 
 
 def validate_elf(elf):
+    _validate_image(bytes(elf))
+
+
+@lru_cache(maxsize=1)
+def _validate_image(elf):
     if len(elf)!=9974324 or hashlib.sha256(elf).hexdigest()!=ELF_SHA256:
         raise ValueError('geometry records require the pinned retail ELF')
     first,last=0x136aa0,0x137eec
-    section_offset=struct.unpack_from('<I',elf,32)[0]
-    section_size,section_count=struct.unpack_from('<HH',elf,46)
-    for section in range(section_count):
-        _,kind,flags,base,offset,size,*_=struct.unpack_from('<10I',elf,section_offset+section*section_size)
-        if not flags&2 or kind==8:continue
-        constants={}
-        for at in range(0,size//4*4,4):
-            word=struct.unpack_from('<I',elf,offset+at)[0];pc=base+at
-            hit=not flags&4 and first<=word&0x1fffffff<last and (pc,word) not in DATA_INTEGERS
-            if flags&4:
-                op,rs,rt=word>>26,(word>>21)&31,(word>>16)&31
-                hit=op in (2,3) and first<=(word&0x3ffffff)*4<last
-                if op==15:constants[rt]=(word&65535)<<16
-                elif op in (9,25,13) and rs in constants:
-                    low=word&65535
-                    value=(constants[rs]|low) if op==13 else (constants[rs]+(low if low<32768 else low-65536))&0xffffffff
-                    constants[rt]=value;hit|=first<=value&0x1fffffff<last
-                elif op not in (2,3,4,5,6,7,40,41,43,44,45,46,47,55,63):
-                    constants.pop((word>>11)&31 if op==0 else rt,None)
-                if op in (2,3,4,5,6,7) or (op==0 and word&63 in (8,9)):constants.clear()
-            if hit and not first<=pc<last:
+    for pc, value, is_data in allocated_references(elf):
+        if first <= value & 0x1fffffff < last and not first <= pc < last:
+            if not (is_data and (pc, value) in DATA_INTEGERS):
                 raise ValueError(f'retired source projector acquired a caller at {pc:#x}')
+
 
 
 def retired(old,keep=()):

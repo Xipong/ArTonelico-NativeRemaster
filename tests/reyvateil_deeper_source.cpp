@@ -1,5 +1,6 @@
 #include "menu_source_cpu.hpp"
 
+
 static constexpr unsigned O=0x1200000,SP=0x1e00000,T=0x1300000;
 static std::vector<unsigned> fades;
 static unsigned hidden=0,actor_mode=99,actor_enabled=99,actor_id=99,heading=0,label=0,portrait=0,requests=0,closed=0,detail_actor=99;
@@ -12,7 +13,7 @@ void unit_006F(Cpu&c,unsigned e,unsigned){assert(c.r[4].w[0]==O+1036&&(e==476||e
 void unit_0010(Cpu&c,unsigned e,unsigned){assert(c.r[4].w[0]==O+4480);if(e==221)c.r[2].sd[0]=list_result;else{assert(e==260);++closed;}done(c);}
 void unit_000C(Cpu&c,unsigned e,unsigned){assert(e==327);portrait=c.r[4].w[0];++requests;done(c);}
 void unit_0022(Cpu&c,unsigned e,unsigned){if(e==79)c.r[2].sd[0]=c.r[4].w[0]+1000;else if(e==80)c.r[2].sd[0]=c.r[4].w[0]+2000;else{assert(e==90);c.r[2].sd[0]=c.r[4].w[0]+3000;}done(c);}
-/* ORIGINAL_FUNCTIONS */
+#include "viewer_handlers.inc"
 static Cpu cpu(){Cpu c{};c.budget=1000000;c.r[4].w[0]=O;c.r[29].w[0]=SP;c.r[31].w[0]=0x765432;return c;}
 int main(){unsigned cases=0;
  for(unsigned actor=0;actor<3;++actor){st32(O+7076,actor);heading=0;detail_actor=actor_id=label=99;auto c=cpu();stage4_initialize(c,0,0);assert(c.pc==0x765432&&c.r[29].w[0]==SP);assert(detail_actor==actor&&actor_id==(actor==0?1u:actor==1?2u:7u)&&actor_mode==0&&actor_enabled==1&&label==0xa3ae10&&heading==2);}

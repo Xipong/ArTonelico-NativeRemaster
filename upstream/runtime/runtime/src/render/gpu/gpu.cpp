@@ -643,97 +643,6 @@ struct Arena {
     std::uint32_t &operator[](std::size_t i) { return words[i]; }
 } g_arena;
 
-// These counts describe CPU admissions and uploads, not completed GPU work.
-std::atomic<std::uint64_t> g_resident_hits{0},g_resident_cold{0},g_resident_host_bytes_skipped{0};
-
-void resident_hit(std::size_t bytes) {
-    g_resident_hits.fetch_add(1,std::memory_order_relaxed);
-    g_resident_host_bytes_skipped.fetch_add(bytes,std::memory_order_relaxed);
-}
-
-using ResidentBuffer = hw::SceneReplacement::Buffer;
-
-class LayeredInkAtlas {
-    using Ink = at1::native_ui::Ink;
-    struct Location {
-        std::weak_ptr<const Ink> ink;
-        std::uint32_t word;
-    };
-    struct Upload {
-        ResidentBuffer target;
-        std::shared_ptr<const Ink> ink;
-        std::uint64_t byte;
-    };
-    ResidentBuffer current;
-    std::uint64_t used{},capacity{};
-    std::unordered_map<const Ink *,Location> locations;
-    std::vector<Upload> pending;
-
-    bool rotate(std::uint64_t required) {
-        const auto limit=std::min(g_video_limits.maxBufferSize,g_video_limits.maxStorageBufferBindingSize);
-        if(required>limit || required/4>UINT32_MAX)return false;
-        At1VkBufferDescriptor desc=AT1_VK_BUFFER_DESCRIPTOR_INIT;
-        desc.size=std::max(required,std::min<std::uint64_t>(2u<<20,limit)&~std::uint64_t(3));
-        desc.usage=At1VkBufferUsage_Storage|At1VkBufferUsage_CopyDst;
-        ResidentBuffer next(at1VkDeviceCreateBuffer(g_device,&desc),at1VkBufferRelease);
-        if(!next)return false;
-        // Never overwrite an offset already bound by another canvas. Cold
-        // uploads retain the old page until queued, and its bind groups
-        // retain it from recording through the last GPU read.
-        current=std::move(next);capacity=desc.size;used=0;
-        locations.clear();
-        return true;
-    }
-public:
-    ResidentBuffer resolve(at1::native_ui::InkStream &stream) {
-        constexpr std::uint32_t missing=UINT32_MAX;
-        std::array<std::uint32_t,at1::native_ui::max_ink_layers> offsets;
-        std::uint64_t required=0,cold=0;
-        for(std::size_t i=0;i<stream.payloads.size();++i) {
-            const auto &ink=stream.payloads[i];
-            const auto bytes=std::uint64_t(ink->samples.size())*4;
-            required+=bytes;
-            const auto found=locations.find(ink.get());
-            if(found!=locations.end() && found->second.ink.lock()==ink) {
-                offsets[i]=found->second.word;
-            } else {
-                offsets[i]=missing;
-                cold+=bytes;
-            }
-        }
-        if(!current || cold>capacity-used) {
-            if(!rotate(required))return {};
-            std::fill_n(offsets.begin(),stream.payloads.size(),missing);
-        }
-        for(std::size_t i=0;i<stream.payloads.size();++i) {
-            const auto &ink=stream.payloads[i];
-            const auto bytes=std::uint64_t(ink->samples.size())*4;
-            if(offsets[i]!=missing) {
-                resident_hit(bytes);
-                continue;
-            }
-            const auto word=static_cast<std::uint32_t>(used/4);
-            pending.push_back({current,ink,used});
-            used+=bytes;
-            locations.insert_or_assign(ink.get(),Location{ink,word});
-            offsets[i]=word;
-        }
-        for(std::size_t at=stream.words[1]+4;at<stream.words.size();at+=8)
-            stream.words[at]=offsets[stream.words[at]];
-        return current;
-    }
-
-    void flush() {
-        if(pending.empty())return;
-        for(const auto &upload:pending) {
-            const auto &samples=upload.ink->samples;
-            wt::write(g_device,upload.target.get(),upload.byte,samples.data(),samples.size()*4);
-        }
-        g_resident_cold.fetch_add(pending.size(),std::memory_order_relaxed);
-        pending.clear();
-    }
-} g_layered_ink;
-
 std::uint32_t g_setup_serials = 0;  // numbers the rebuilds of g_setup_cache
 
 struct Range {
@@ -2047,7 +1956,6 @@ SourceProgress submit_until(PresentationClock::time_point deadline,CaptureWork *
         const auto last=post::try_idle() ? g_live_submissions.last : post::g_state->previous_fence.load(std::memory_order_relaxed);
         hw::memlog_tick(g_device,last,render_source_frame());
         cache_flush_writes();
-        g_layered_ink.flush();
         ensure_capacity();
         if(ps2::hitch::on()) {
             g_hitch_now.commands[kSceneDraw]+=g_commands.draws;
@@ -2571,18 +2479,10 @@ bool draw_native_ui(const at1::native_ui::CanvasTarget &target, const at1::nativ
     if(at1::hud_source::active)return draw_hud_caption(target,canvas,reason);
     if(!target.intersects(canvas))return true;
     std::vector<std::uint32_t> glyph_words;
-    at1::native_ui::InkStream ink_stream;
-    ResidentBuffer ink_atlas;
     bool direct_high=false;
     unsigned chrome_offset=0;
     if(canvas.ink) {
         if(!canvas.ink_opacity)return true;
-    } else if(!canvas.ink_layers.empty()) {
-        try {
-            if(!at1::native_ui::make_ink_stream(canvas,ink_stream))return refuse("ink-stream-invalid");
-            ink_atlas=g_layered_ink.resolve(ink_stream);
-            if(!ink_atlas)return refuse("layered-ink-atlas-capacity");
-        } catch(const std::bad_alloc &) {return refuse("native-ui-allocation");}
     } else if (canvas.glyph_mode) {
         if (!canvas.glyph_opacity || (canvas.glyphs.empty() && canvas.chrome.empty())) return true;
         try {
@@ -2608,15 +2508,15 @@ bool draw_native_ui(const at1::native_ui::CanvasTarget &target, const at1::nativ
     }
     hw::scene_position(static_cast<std::uint32_t>(g_commands.size()));
     const auto scene = hw::scene_canvas(target,canvas,
-        static_cast<std::uint32_t>(g_param_records.size()*kParamStride),ink_atlas.get());
+        static_cast<std::uint32_t>(g_param_records.size()*kParamStride));
     if (!scene.logical_w) return refuse("native-canvas-target-unavailable");
 
     const auto count=width*canvas.height;
-    const auto &payload=ink_atlas ? ink_stream.words : canvas.ink || canvas.glyph_mode ? glyph_words : canvas.pixels();
+    const auto &payload=canvas.ink || canvas.glyph_mode ? glyph_words : canvas.pixels();
     const auto pixels=arena_append(payload.data(),payload.size()*4);
     push_params({0, 0, std::uint32_t(x), std::uint32_t(canvas.y),
         width, canvas.height, pixels, target.left, target.right, target.top, target.bottom, target.preserve_alpha,
-        canvas.raster_scale, canvas.ink ? 9u : !canvas.ink_layers.empty() ? 8u : direct_high ? 6u : at1::native_ui::high_glyphs(canvas) ? 4u : canvas.glyph_mode ? 2u : unsigned(canvas.tint!=at1::native_ui::neutral_tint), count, canvas.width, std::uint32_t(canvas.x),
+        canvas.raster_scale, canvas.ink ? 9u : direct_high ? 6u : at1::native_ui::high_glyphs(canvas) ? 4u : canvas.glyph_mode ? 2u : unsigned(canvas.tint!=at1::native_ui::neutral_tint), count, canvas.width, std::uint32_t(canvas.x),
         scene.logical_w, scene.logical_h, scene.x, scene.y, scene.width, scene.height, hw::scene_x_projection(scene.x_scale),
         0,scene.source_x,scene.source_y,std::uint32_t(scene.logical_w!=0),chrome_offset,canvas.glyph_opacity,
         scene.physical_w,scene.physical_h,canvas.tint});
@@ -3419,8 +3319,7 @@ bool select_palette(const scene_source::PaletteSource &source) {
     return bool(native_palette_view(image,source));
 }
 
-void image_state(ps2::state::Stream &state,at1_tim2_transfer::Publications *receipts,
-                 bool (*legacy)(const at1_tim2_transfer::Upload &)) {
+void image_state(ps2::state::Stream &state,at1_tim2_transfer::Publications *receipts) {
     if(state.saving() && g_band_image.band.tiles)materialize_band_image();
     auto images=state.saving() ? g_native_images.snapshot() : std::vector<owned_image::SavedImage>{};
     // renderer::state transfers checkpoint ownership while the EE is stopped.
@@ -3437,11 +3336,9 @@ void image_state(ps2::state::Stream &state,at1_tim2_transfer::Publications *rece
             throw std::runtime_error("invalid native image snapshot");
         const at1_tim2_transfer::Upload value{key,image.layout.width,image.layout.height,image.layout.format,image.pixels};
         std::uint8_t ready{};
-        if(state.format_version>=ps2::state::image_receipt_version) {
-            if(state.saving() && receipts)ready=receipts->contains(key);
-            state.pod(ready);
-            if(ready>1)throw std::runtime_error("invalid native image receipt");
-        } else if(state.loading() && legacy)ready=legacy(value);
+        if(state.saving() && receipts)ready=receipts->contains(key);
+        state.pod(ready);
+        if(ready>1)throw std::runtime_error("invalid native image receipt");
         if(state.loading() && receipts && ready)restored.remember(value);
     });
     if(state.loading()) {
@@ -3624,13 +3521,6 @@ void stats() {
     if (!initialized) return;
 
     g_hd.report();
-    const auto resident_hits=g_resident_hits.load(std::memory_order_relaxed);
-    const auto resident_cold=g_resident_cold.load(std::memory_order_relaxed);
-    const auto resident_skipped=g_resident_host_bytes_skipped.load(std::memory_order_relaxed);
-    if(resident_hits || resident_cold)
-        std::fprintf(stderr,"[native-hd-gpu] resident_hits=%llu cold_uploads=%llu host_upload_bytes_skipped=%llu\n",
-            static_cast<unsigned long long>(resident_hits),static_cast<unsigned long long>(resident_cold),
-            static_cast<unsigned long long>(resident_skipped));
     std::fprintf(stderr, "[gpu] %llu submits, dispatches:", static_cast<unsigned long long>(g_submits));
     for (int i = 0; i < kPipelines; ++i) std::fprintf(stderr, " %s %llu", kEntryPoints[i], static_cast<unsigned long long>(g_dispatches[i]));
     std::fprintf(stderr, "\n");
@@ -4594,7 +4484,6 @@ static void shutdown_native(bool process_exit) noexcept {
     g_surface_readbacks={};
     g_band_image={};
     g_capture_readback.reset();
-    g_layered_ink={};
     reset_batch();
     if (g_present_capture.pending()) g_present_capture.complete(g_device,0,false);
     g_present_capture.discard_all("renderer stopped");

@@ -82,7 +82,7 @@ namespace ps2::vif {void state(ps2::state::Stream&) {}}
 namespace ps2::vu {void state(ps2::state::Stream&) {}}
 namespace ps2::ipu {void state(ps2::state::Stream&) {}}
 namespace ps2::renderer {
-void state(ps2::state::Stream &, at1_tim2_transfer::Publications *, bool (*)(const at1_tim2_transfer::Upload &)) {}
+void state(ps2::state::Stream &, at1_tim2_transfer::Publications *) {}
 }
 namespace ps2::iop {
 #ifndef AT1_STATE_FIXTURE_WITH_SPU2
@@ -101,7 +101,6 @@ void slow_st16(std::uint32_t,std::uint16_t){std::abort();}
 namespace renderer {
 void vblank(bool){std::abort();}
 void reset_source_surfaces(){std::abort();}
-void raise_finish(){std::abort();}
 bool display(std::vector<std::uint32_t>&,unsigned&,unsigned&){std::abort();}
 void flush_and_wait(){std::abort();}
 void profile_frame_boundary(std::uint64_t,std::uint64_t){std::abort();}

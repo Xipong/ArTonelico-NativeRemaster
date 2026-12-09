@@ -176,7 +176,7 @@ SourceProgress publish_source_until(const DisplaySource &source,scene_source::Fr
     scanned_aspect=aspect;
     scanned=source;presented_source=frame;return SourceProgress::complete;
 }
-void image_state(state::Stream &stream,at1_tim2_transfer::Publications *,bool (*)(const at1_tim2_transfer::Upload &)) {
+void image_state(state::Stream &stream,at1_tim2_transfer::Publications *) {
     if(stream.loading())restored_in_order.push_back(RestoreStep::images);
     stream.pod(registry_state);
 }

@@ -3,15 +3,12 @@
 from hashlib import sha256
 import re
 from pathlib import Path
-from struct import unpack_from
 
 import instrument_widescreen_units as wide
-from aot_stage import bound_stage_cli, AotStage
+from aot_stage import AotStage, bound_stage_cli, ELF_SHA256, ELF_SIZE, retail_elf_binding
 
 UNIT = 'unit_0013.cpp'
 SCENE_UNIT_SHA256 = '8c11634d234d9c07cadd18c188b5fdc31f9c4666a37accde0ef4e8ad80a546f9'
-ELF_SHA256 = '2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15'
-ELF_SIZE = 9974324
 INCLUDE = '#include "at1_fmv_hooks.hpp"\n'
 RECEIPT_NAME = 'at1-fmv-instrumentation.json'
 # These are source-owner boundaries, independent of the movie table/record.
@@ -78,17 +75,11 @@ def _slots(text):
 
 
 def elf_binding(elf):
-    digest = sha256(elf).hexdigest()
-    if len(elf) != ELF_SIZE or digest != ELF_SHA256:
-        raise ValueError('unsupported retail FMV ELF SHA-256/size')
-    phoff = unpack_from('<I', elf, 28)[0]
-    if unpack_from('<6I', elf, phoff) != (1, 0x1000, 0x100000, 0x100000, 9938616, 12745834):
-        raise ValueError('FMV ELF PT_LOAD mapping drift')
-    for pc, (_, word) in SITES.items():
-        if unpack_from('<I', elf, pc - 0xff000)[0] != word:
-            raise ValueError(f'FMV slot opcode drift: {pc:08X}')
-    return {'sha256': digest, 'size': len(elf),
-            'words': {f'{pc:08X}': f'{word:08X}' for pc, (_, word) in SITES.items()}}
+    return retail_elf_binding(elf, {pc: word for pc, (_, word) in SITES.items()},
+                              invalid='unsupported retail FMV ELF SHA-256/size',
+                              mapping_error='FMV ELF PT_LOAD mapping drift',
+                              opcode_error='FMV slot opcode drift: {:08X}')
+
 
 
 def transform_unit(source: bytes) -> bytes:

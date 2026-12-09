@@ -13,7 +13,6 @@ import importlib.util
 import json
 from pathlib import Path
 import re
-import struct
 
 # These standalone producers also support import by filename outside tools/.
 _stage_spec = importlib.util.spec_from_file_location('aot_stage', Path(__file__).with_name('aot_stage.py'))
@@ -25,8 +24,8 @@ read_inputs = _stage.read_inputs
 load_binding = _stage.load_binding
 AotStage = _stage.AotStage
 
-ELF_SHA256 = '2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15'
-ELF_SIZE = 9974324
+ELF_SHA256 = _stage.ELF_SHA256
+ELF_SIZE = _stage.ELF_SIZE
 # Exact file-backed PT_LOAD witnesses, shared with the proven projection core.
 WORDS = {
     0x1cf5f0: 0x0c049551, 0x125560: 0x0c04957d, 0x1255fc: 0x0c049470,
@@ -227,18 +226,8 @@ RECEIPT_NAME = 'at1-widescreen-instrumentation.json'
 
 
 def elf_binding(elf):
-    data = plain_path(elf).read_bytes()
-    if len(data) != ELF_SIZE or sha(data) != ELF_SHA256:
-        raise ValueError('unsupported actual ELF SHA-256/size')
-    # Do not generalize VMA-0xff000 to another ELF, segment, or BSS.
-    phoff = struct.unpack_from('<I', data, 28)[0]
-    if struct.unpack_from('<6I', data, phoff) != (1, 0x1000, 0x100000, 0x100000, 9938616, 12745834):
-        raise ValueError('ELF PT_LOAD mapping drift')
-    for pc, word in WORDS.items():
-        if struct.unpack_from('<I', data, pc - 0xff000)[0] != word:
-            raise ValueError(f'hook source instruction drift: {pc:08X}')
-    return {'sha256': sha(data), 'size': len(data),
-            'words': {f'{pc:08X}': f'{word:08X}' for pc, word in sorted(WORDS.items())}}
+    return _stage.retail_elf_binding(plain_path(elf).read_bytes(), WORDS)
+
 
 
 FLOOR_CAMERA_SITES = {
