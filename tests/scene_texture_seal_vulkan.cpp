@@ -476,7 +476,7 @@ int seal_run() {
         const auto color=x<width/2?green:red;
         for(unsigned lane=0;lane<3;++lane)rgb[(y*width+x)*3+lane]=std::uint8_t(color>>(lane*8));
     }
-    gpu::upload_surface_rgb24(fixture_color,width,height,rgb);gpu::wait_idle();
+    gpu::fixture_data::upload_rgb24(fixture_color,width,height,rgb);gpu::wait_idle();
     const auto edited=seal_selected(208);
     const auto untouched=hw::scene_picture({fixture_color+1,width,height,209},true);
     need(untouched.width==pw,"disjoint bank not available after native RGB edit");

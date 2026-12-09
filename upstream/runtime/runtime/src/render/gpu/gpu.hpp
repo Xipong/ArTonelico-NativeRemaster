@@ -74,9 +74,6 @@ bool publish_image_step(const at1_tim2_transfer::Upload &,std::vector<std::uint3
                         hw::native_image::Publication &,std::vector<std::uint8_t> *owned_bytes=nullptr);
 void publish_image(const at1_tim2_transfer::Upload &,std::vector<std::uint32_t> *owned_words=nullptr);
 // Full logical surface update; the native owner preserves its alpha and depth.
-void upload_surface_rgb24(std::uint64_t resource,unsigned width,unsigned height,
-                          std::span<const std::uint8_t> rgb,bool surround=false,
-                          ::at1::display_resources::RasterLease raster={});
 void upload_surface_pixels(std::uint64_t resource,unsigned width,unsigned height,
                            std::shared_ptr<const std::vector<std::uint32_t>> pixels,bool surround,
                            ::at1::display_resources::RasterLease raster,
@@ -99,7 +96,8 @@ SourceProgress capture_span_until(const ::at1::display_resources::CaptureSpan &,
 SourceProgress flush_until(std::chrono::steady_clock::time_point deadline,std::uint64_t intervals=1);
 void service_capture_readbacks();
 void wait_idle();
-bool display(const DisplaySource &src, std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::uint32_t &height);
+// Read the current physical pixels of an exact color owner, not a scanout description.
+bool read_surface_color(std::uint64_t color, std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::uint32_t &height);
 bool attach_surface(const WindowTarget &target);
 bool has_surface();
 void finish_source_hud(const at1::hud_source::FrameRoster &,bool wide);

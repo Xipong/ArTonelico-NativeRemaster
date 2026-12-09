@@ -168,22 +168,6 @@ namespace ps2::renderer::gpu {
 
 using namespace detail;
 
-void upload_surface_rgb24(std::uint64_t resource,unsigned width,unsigned height,
-                          std::span<const std::uint8_t> rgb,bool surround,
-                          ::at1::display_resources::RasterLease raster) {
-    if (!resource || !width || !height || width>2048 || height>2048 ||
-        (raster ? !rgb.empty() : rgb.size()!=std::size_t(width)*height*3))
-        throw std::invalid_argument("invalid native surface RGB image");
-    if(raster) {
-        upload_surface_pixels(resource,width,height,{},surround,std::move(raster));
-        return;
-    }
-    auto pixels=std::make_shared<std::vector<std::uint32_t>>(std::size_t(width)*height);
-    for(std::size_t i=0;i<pixels->size();++i)
-        (*pixels)[i]=std::uint32_t(rgb[3*i])|(std::uint32_t(rgb[3*i+1])<<8)|(std::uint32_t(rgb[3*i+2])<<16);
-    upload_surface_pixels(resource,width,height,std::move(pixels),surround,{});
-}
-
 void upload_surface_pixels(std::uint64_t resource,unsigned width,unsigned height,
                            std::shared_ptr<const std::vector<std::uint32_t>> pixels,bool surround,
                            ::at1::display_resources::RasterLease raster,::at1::display_resources::RasterGrid grid) {

@@ -251,7 +251,7 @@ void wide_clear_scanout() {
     std::vector<std::uint8_t> seed(640*448*3);
     for (unsigned i=0;i<seed.size();++i) seed[i]=bg_rgb>>((i%3)*8);
     reset(); initialize_fixture_target(apron_state(color_a));
-    upload_surface_rgb24(color_a,640,448,seed); flush_all(); submit();
+    fixture_data::upload_rgb24(color_a,640,448,seed); flush_all(); submit();
     draw(color_a,front_rgb,608);
     const auto partial=capture(color_a,1);
     need((partial[at(120,90)]&0xffffffu)==front_rgb && (partial[at(624,90)]&0xffffffu)==bg_rgb,
@@ -279,7 +279,7 @@ void wide_clear_scanout() {
     std::vector<std::uint8_t> edit(640*448*3);
     for(unsigned y=0;y<448;++y)for(unsigned x=0;x<640;++x)for(unsigned c=0;c<3;++c)
         edit[(y*640+x)*3+c]=(x<16 && y<16 ? front_rgb : tail_rgb)>>(8*c);
-    upload_surface_rgb24(color_a,640,448,edit); flush_all();
+    fixture_data::upload_rgb24(color_a,640,448,edit); flush_all();
     const auto imported=capture(color_a,7);
     need((imported[at(8,8)]&0xffffffu)==front_rgb && (imported[at(32,8)]&0xffffffu)==tail_rgb,
          "source RGB image did not update the retained native bank exactly");

@@ -290,11 +290,7 @@ DisplayPicture display_picture() {
 
 bool display(const DisplayPicture &picture, std::vector<std::uint32_t> &rgba,
              std::uint32_t &width, std::uint32_t &height) {
-    if(!picture) { rgba.clear();width=height=0;return false; }
-    if(gpu_on()) {
-        width=picture.width;height=picture.height;
-        return gpu::display({picture.native_color,width,height,false},rgba,width,height);
-    }
+    if(picture && gpu_on())return gpu::read_surface_color(picture.native_color,rgba,width,height);
     rgba.clear();width=height=0;return false;
 }
 

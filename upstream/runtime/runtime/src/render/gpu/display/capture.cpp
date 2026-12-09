@@ -286,9 +286,9 @@ void surface_state(ps2::state::Stream &state) {
     }
 }
 
-bool display(const DisplaySource &src,std::vector<std::uint32_t> &rgba,std::uint32_t &width,std::uint32_t &height) {
+bool read_surface_color(std::uint64_t color,std::vector<std::uint32_t> &rgba,std::uint32_t &width,std::uint32_t &height) {
     flush_all();
-    const auto picture=hw::scene_read_color(src.native_color);
+    const auto picture=hw::scene_read_color(color);
     // A diagnostic can still name the last displayed surface after a state
     // replacement has retired its resource. Report no image to that caller.
     if(picture) {

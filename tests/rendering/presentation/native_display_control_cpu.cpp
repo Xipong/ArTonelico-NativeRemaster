@@ -151,8 +151,13 @@ void draw_world_geometry(const MaterialState &state,scene_source::WorldDraw draw
         actor_draws.push_back(drawn);
     }
 }
-bool display(const DisplaySource &source,std::vector<std::uint32_t>&,unsigned&,unsigned&) {
-    scanned=source;return true;
+std::uint64_t readback_color{};
+bool read_surface_color(std::uint64_t color,std::vector<std::uint32_t>&,unsigned &width,unsigned &height) {
+    assert(published);
+    readback_color=color;
+    width=published->resources->scanout.width*2;
+    height=published->resources->scanout.height*2;
+    return true;
 }
 bool surface_available=true;
 unsigned blanks{};
@@ -209,7 +214,6 @@ void upload_surface_pixels(std::uint64_t,unsigned width,unsigned height,
     assert((*words)[0]==0x030303 && (*words)[16]==0x040404 && (*words)[width*16]==0x2b2b2b);
     ++pending_surfaces;
 }
-void upload_surface_rgb24(std::uint64_t,unsigned,unsigned,std::span<const std::uint8_t>,bool,::at1::display_resources::RasterLease){std::abort();}
 ::at1::display_resources::CapturedTiles capture_span(const ::at1::display_resources::CaptureSpan &){std::abort();}
 unsigned capture_attempts{},capture_versions{};
 bool fixture_capture_raster{},capture_fog_bytes{};
@@ -890,7 +894,8 @@ void source_frames(const char *path) {
     const auto stamped=gpu::presented_source;
     std::vector<unsigned> pixels;unsigned width{},height{};
     assert(ps2::renderer::display(retained,pixels,width,height));
-    assert(gpu::scanned.native_color==first.present_color().value);
+    assert(gpu::readback_color==first.present_color().value &&
+           gpu::scanned.native_color==second.present_color().value);
     assert(gpu::presented_source.token==stamped.token && gpu::presented_source.epoch==stamped.epoch &&
            gpu::presented_source.time_ns==stamped.time_ns);
     assert(gpu::presented_source.token==fixture_frame && gpu::presented_source.epoch==epoch);
@@ -1344,7 +1349,7 @@ void display_control() {
            selected.worst[0].image.lifetime==second.resources->lifetime);
     std::vector<unsigned> pixels;unsigned width{},height{};
     assert(ps2::renderer::display(picture,pixels,width,height));
-    assert(gpu::scanned.native_color==first.present_color().value && width==spec.width && height==spec.height);
+    assert(gpu::readback_color==first.present_color().value && width==2*spec.width && height==2*spec.height);
 
     owner.initialize(display_owner,scene_source::world_epoch.load(),spec,scanout);
     const auto replacement=owner.turn(1,{true,0x80445566,0},true);

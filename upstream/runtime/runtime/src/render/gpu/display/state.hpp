@@ -706,8 +706,6 @@ void suspend_presentation();
 
 void stop_presentation();
 
-bool display(const DisplaySource &src,std::vector<std::uint32_t> &rgba,std::uint32_t &width,std::uint32_t &height);
-
 } // namespace ps2::renderer::gpu
 
 #ifdef _WIN32

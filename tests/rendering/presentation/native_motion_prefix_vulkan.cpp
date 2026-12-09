@@ -161,7 +161,7 @@ static void staged_source_during_visual_submit() {
         const auto record_source=[&] {
             at1VkUploadBuffer(g_device,input.get(),0,&source,sizeof source);
             std::vector<std::uint8_t> rgb(w*h*3,std::uint8_t(source));
-            upload_surface_rgb24(pages->colors[0].value,w,h,rgb);
+            fixture_data::upload_rgb24(pages->colors[0].value,w,h,rgb);
             SourceProgress progress;
             do {
                 progress=submit_until(PresentationClock::now()+std::chrono::milliseconds(30));
@@ -248,7 +248,7 @@ static void staged_source_during_visual_submit() {
         need(value==(source_first ? source : visual),"visual copy must read the ordered source revision");
         std::vector<std::uint32_t> rgba;
         unsigned width{},height{};
-        need(display({pages->colors[0].value,w,h},rgba,width,height) && width==w && height==h &&
+        need(read_surface_color(pages->colors[0].value,rgba,width,height) && width==w && height==h &&
              std::ranges::all_of(rgba,[source](unsigned pixel) {return (pixel&0xffffffu)==source*0x010101u;}),
              "source color must contain every physical raster pixel");
     }
