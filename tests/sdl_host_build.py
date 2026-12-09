@@ -5,6 +5,7 @@ import shlex
 import shutil
 import subprocess
 
+from native_fixture_build import NativeProgram
 from unittest import SkipTest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -46,20 +47,16 @@ def run_keymap_fixture(cpp, directory):
     compiler = os.environ.get('CXX') or shutil.which('c++')
     if not compiler:
         raise SkipTest('C++20 compiler unavailable')
-    flags, libraries = sdl_flags()
     binary = Path(directory) / cpp.stem
     includes = [directory, RUNTIME / 'host', ROOT / 'native', RUNTIME / 'runtime/include']
-    subprocess.run([*shlex.split(compiler), '-std=c++20', '-O2', *flags,
-                    *('-I' + str(path) for path in includes), cpp, RUNTIME / 'host/keymap.cpp',
-                    *libraries, '-o', binary], check=True)
+    NativeProgram((cpp, RUNTIME / 'host/keymap.cpp'), includes=tuple(includes),
+                  flags=('-O2',), compiler=compiler, compiler_env=None, sdl=True).build(binary)
     subprocess.run([binary], check=True, timeout=30)
 
 
 def build(exe, fixture, *extra, wraps=(), sanitize=False):
-    cflags, libs = sdl_flags()
     host = RUNTIME / 'host'
     runtime = RUNTIME / 'runtime'
-    compiler = shlex.split(os.environ.get('CXX') or 'c++')
     generated = exe.parent / 'generated'
     subprocess.run(['cmake', f'-DAT1_CURSOR_ASSETS={ROOT / "assets/cursors"}',
                     f'-DAT1_CURSOR_HEADER={generated / "at1_cursor_art.hpp"}',
@@ -67,9 +64,11 @@ def build(exe, fixture, *extra, wraps=(), sanitize=False):
                    check=True, timeout=30)
     includes = [generated, host, runtime/'include', runtime/'src', runtime/'src/iop',
                 RUNTIME/'engine/include', ROOT/'native']
-    subprocess.run([*compiler, '-std=c++20', '-O1', '-ffunction-sections', '-fdata-sections',
-                    *(['-fsanitize=undefined', '-fno-sanitize-recover=all'] if sanitize else []),
-                    *('-Wl,--wrap=' + name for name in wraps), *cflags, *['-I'+str(p) for p in includes],
-                    fixture, host/'keymap.cpp', runtime/'src/os.cpp',
-                    *extra, *libs, '-pthread', '-Wl,--gc-sections', '-o', exe],
-                   check=True, timeout=240)
+    flags = ('-O1', '-ffunction-sections', '-fdata-sections', '-pthread')
+    if sanitize:
+        flags += ('-fsanitize=undefined', '-fno-sanitize-recover=all')
+    return NativeProgram(
+        (fixture, host / 'keymap.cpp', runtime / 'src/os.cpp', *extra),
+        includes=tuple(includes), flags=flags, sdl=True, timeout=240,
+        link=('-Wl,--gc-sections', *('-Wl,--wrap=' + name for name in wraps)),
+    ).build(exe)
