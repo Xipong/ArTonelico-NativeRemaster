@@ -1,4 +1,5 @@
 #include "../native/at1_text_renderer.hpp"
+#include "fixtures/system_value_font_boundary.hpp"
 // Real translated System/selector/list consumers; controlled scheduler and native renderer.
 #include "ps2/cpu.hpp"
 #include "ps2/memory.hpp"
@@ -70,6 +71,13 @@ const char *visual_output = nullptr;
 unsigned help_frames = 0, pc_entry_plates = 0;
 bool chrome_reference_active=false,chrome_reference_additive=false;
 std::vector<at1::pc_settings::ChromeSprite> chrome_reference;
+struct RootValue {std::size_t before{};unsigned source{};int x16{},y16{};};
+std::vector<RootValue> root_values;
+std::vector<at1::pc_settings::ChromeSprite> root_actual;
+std::size_t root_value_index=0;
+bool root_reference_ready=false;
+unsigned root_caption_source=0,root_lists=0,root_records=0,root_value_canvases=0;
+void check_root_canvas(const at1::native_ui::Canvas &);
 constexpr unsigned draw_context = 0x00ade9c0;
 bool fixture_raster(char32_t scalar, at1::native_ui::Glyph &glyph) {
     check(!japanese || (mixed_edit && std::u32string_view(U"Я: 0123456789x").find(scalar)!=std::u32string_view::npos),
@@ -93,6 +101,12 @@ void export_ink(const at1::native_ui::Canvas &canvas, const char *name) {
 }
 bool fixture_canvas(at1::native_ui::Canvas canvas) {
     ++native_attempts;
+    if(canvas.visual_owner.part>=2) {
+        check_root_canvas(canvas);
+        if(reject_native)return false;
+        ++root_value_canvases;return true;
+    }
+    if(canvas.visual_owner.part==0)check_root_canvas(canvas);
     const auto child=std::any_of(canvas.glyphs.begin(),canvas.glyphs.end(),[](const auto &q){return q.y==0;});
     const bool wide_child=widescreen && child;
     check(at1::native_ui::valid(canvas) && canvas.y == (child ? 56 : 52) &&
@@ -139,7 +153,7 @@ bool fixture_canvas(at1::native_ui::Canvas canvas) {
                   (first_is_action ? first->x>first_left && first->x<first_left+(wide_child?182:151) : first->x==first_left),
                   "first settings row isn't aligned to its plate");
             const auto bit=1u<<japanese_pages;
-            if (!(japanese_ink&bit) && !ps2::ld64(0x01800000 - 2560 + 24)) {
+            if (!(japanese_ink&bit) && !ps2::ld64(0x01800000 - 192 + 24)) {
                 if (japanese_pages==0) export_ink(canvas,"settings-jp-basic.pgm");
                 if (japanese_pages==1) export_ink(canvas,"settings-jp-display.pgm");
                 japanese_ink|=bit;
@@ -147,7 +161,7 @@ bool fixture_canvas(at1::native_ui::Canvas canvas) {
             ++japanese_canvases;
         }
     }
-    if(child && !diagnostic_note.empty() && !ps2::ld64(0x01800000 - 2560 + 24)) {
+    if(child && !diagnostic_note.empty() && !ps2::ld64(0x01800000 - 192 + 24)) {
         std::string ink;
         unsigned next_lines=0;
         for(const auto &q:canvas.glyphs)if(canvas.y+q.y >= 52+310) {
@@ -285,21 +299,36 @@ void fixture_external(Cpu &c, unsigned unit, unsigned entry, unsigned depth) {
     } else if (unit == 0x000F && entry == 139) {
     } else if (unit == 0x000F && entry == 158) {
         st8(c.r[4].w[0], 1); // controlled completed decorative fade
-    } else if (chrome_reference_active && unit==5 && (entry==24 || entry==30 || entry==39 || entry==88)) {
+    } else if (chrome_reference_active && unit==5 && (entry==24 || entry==39 || entry==88 || entry==99 || entry==20)) {
         using namespace at1::pc_settings;
-        const bool wrapper=entry==30 || entry==88,stretched=entry==39 || entry==88;
+        const bool wrapper=entry==88 || entry==99,stretched=entry==39 || entry==88;
         Sprite source;std::memcpy(&source,g_ram+c.r[5].w[0],sizeof source);
         const auto r=wrapper?7u:6u;
-        chrome_reference.push_back({source,{int(c.r[r].w[0]),int(c.r[r+1].w[0]),
+        auto geometry=Rect{int(c.r[r].w[0]),int(c.r[r+1].w[0]),
             stretched?int(c.r[r+2].w[0]):source.width*16,
-            stretched?int(c.r[r+3].w[0]):source.height*16},
-            stretched?SpriteMode::stretched:SpriteMode::ordinary,chrome_reference_additive});
-    } else if (chrome_reference_active && unit==6 && entry==73) {
-        c.pc=0x1234;return;
+            stretched?int(c.r[r+3].w[0]):source.height*16};
+        auto mode=stretched?SpriteMode::stretched:SpriteMode::ordinary;
+        if(entry==99) {geometry.width=int(c.r[9].w[0])*16;geometry.height=int(c.r[10].w[0])*16;mode=SpriteMode::extent;}
+        if(entry==20) {
+            geometry.x=(geometry.x+1728)*16;geometry.y=(geometry.y+1824)*16;
+            geometry.width=int(fp::cvt_w_s(fp::ee::mul(c.fcr31,fp::cvt_s_w(source.width),ld32(0x56e288))))*16;
+            geometry.height=int(fp::cvt_w_s(fp::ee::mul(c.fcr31,fp::cvt_s_w(source.height),ld32(0x56e28c))))*16;
+            mode=SpriteMode::mirrored;
+        }
+        chrome_reference.push_back({source,geometry,mode,chrome_reference_additive,root_caption_source});
+    } else if(chrome_reference_active && unit==0x000C && entry==182) {
+        const auto text=c.r[5].w[0];
+        root_values.push_back({chrome_reference.size(),ld32(text),int(ld32(text+8))-1728*16,int(ld32(text+12))-1824*16});
+    } else if (chrome_reference_active && unit==6 && entry==32) {
+        c.pc=0x1234;return; // type-5 alpha cleanup; primitive already recorded
+    } else if(chrome_reference_active && ((unit==5 && (entry==142 || entry==144)) ||
+              (unit==4 && entry==257) || (unit==3 && entry==247))) {
+        // Blend/mirror selectors are observed by the separate actual packet
+        // oracle; this boundary records the ordered primitive descriptor.
     } else if (unit == 0x0005 && entry == 148) {
         check(c.r[4].w[0]==draw_context,"source list lost its original context argument");
-        const unsigned widget=c.r[5].w[0],h=0x01800000-2560;
-        check(widget<h+128+at1_system_page_binding.widget_bytes || widget>=0x01800000,
+        const unsigned widget=c.r[5].w[0],h=0x01800000-192;
+        check(widget<h+128 || widget>=0x01800000,
               "native PC widget reached the retired guest dispatcher");
     } else if (unit == 0x0002 && entry == 76) {
         volume_commits.emplace_back();
@@ -336,12 +365,51 @@ void fixture_external(Cpu &c, unsigned unit, unsigned entry, unsigned depth) {
 }
 
 namespace {
+void compare_chrome(std::span<const at1::pc_settings::ChromeSprite> actual,
+                    std::span<const at1::pc_settings::ChromeSprite> expected) {
+    check(actual.size()==expected.size(),"native chrome primitive count differs from retail");
+    for(unsigned i=0;i<actual.size();++i) {
+        const auto &a=actual[i],&e=expected[i];
+        if(!(a.source==e.source && a.mode==e.mode && a.additive==e.additive &&
+             a.caption_source==e.caption_source && a.fixed16.x==e.fixed16.x && a.fixed16.y==e.fixed16.y &&
+             a.fixed16.width==e.fixed16.width && a.fixed16.height==e.fixed16.height)) {
+            std::cerr<<"primitive="<<i<<" actual="<<a.fixed16.x<<','<<a.fixed16.y<<','<<a.fixed16.width<<','<<a.fixed16.height
+                     <<" expected="<<e.fixed16.x<<','<<e.fixed16.y<<','<<e.fixed16.width<<','<<e.fixed16.height<<'\n';
+            throw std::runtime_error("native chrome order, UV descriptor, blend or geometry differs from retail");
+        }
+    }
+}
+void root_chrome(std::span<const at1::pc_settings::ChromeSprite> actual) {
+    for(const auto &item:actual)if(item.mode!=at1::pc_settings::SpriteMode::number)root_actual.push_back(item);
+    check(root_actual.size()<=chrome_reference.size(),"native root overran original ordered primitives");
+    compare_chrome(root_actual,std::span(chrome_reference).first(root_actual.size()));
+}
+void check_root_canvas(const at1::native_ui::Canvas &canvas) {
+    check(root_reference_ready,"System text preceded the original root paint oracle");
+    if(canvas.visual_owner.part>=2) {
+        check(root_value_index<root_values.size(),"native System value slot repeated");
+        const auto &expected=root_values[root_value_index++];
+        unsigned source=0;
+        for(unsigned i=0;i<4;++i)source|=unsigned(canvas.glyphs.front().glyph.alpha4[i])<<(8*i);
+        check(root_actual.size()==expected.before && source==expected.source &&
+              canvas.x*16==expected.x16 && canvas.y*16==expected.y16 &&
+              canvas.visual_owner.part==root_value_index+1,
+              "native System value source, anchor or order differs from original type16");
+    } else {
+        check(root_actual.size()==chrome_reference.size() && root_value_index==root_values.size(),
+              "native root omitted an original primitive or value slot");
+        ++root_lists;root_records+=root_actual.size();
+        root_reference_ready=false;root_actual.clear();root_values.clear();root_value_index=0;
+    }
+}
 void fixture_chrome(Cpu &cpu,std::span<const at1::pc_settings::ChromeSprite> actual) {
     using namespace at1::pc_settings;
     const auto &b=at1_system_page_binding;
-    const unsigned h=0x01800000-2560,owner=h-b.owner_bytes;
+    const unsigned h=0x01800000-192,owner=h-b.owner_bytes;
     const bool root=ld32(h+12)==1;const auto selected=ld16(owner+b.selected_offset);
+    if(root && root_reference_ready) {root_chrome(actual);return;}
     chrome_reference.clear();chrome_reference_active=true;
+    root_caption_source=0;
     const auto draw=[&](unsigned art,Rect rect,bool additive=false) {
         constexpr unsigned widget=0x1701000,descriptor=0x1701100;
         std::memset(g_ram+widget,0,48);
@@ -349,13 +417,41 @@ void fixture_chrome(Cpu &cpu,std::span<const at1::pc_settings::ChromeSprite> act
         st32(widget,descriptor);st16(widget+4,rect.x);st16(widget+6,rect.y);
         st32(widget+16,rect.width);st32(widget+20,rect.height);
         Cpu ref{};ref.budget=100000;ref.fcr31=cpu.fcr31;ref.r[29].sd[0]=0x17e0000;
+        st64(ref.r[29].w[0]+2216,0x1234);
         ref.r[21].sd[0]=widget;ref.r[22].sd[0]=(1728+179)*16;
         ref.r[30].sd[0]=(1824+52)*16;ref.r[23].sd[0]=draw_context;
         chrome_reference_additive=additive;
         gen::unit_0005(ref,art==bezel_art?250:175,0);
         check(ref.pc==0x1234,"original chrome reference did not return");
     };
-    if(root) {draw(selected==6?selection_art:plate_art,{207,326,132,26},selected==6);++pc_entry_plates;}
+    if(root) {
+        constexpr unsigned source_owner=0x1700000,widgets=0x1702000;
+        std::memcpy(g_ram+widgets,g_ram+b.widgets,b.widget_bytes);
+        st32(source_owner,widgets);st16(source_owner+b.selected_offset,selected);
+        Cpu preparation{};preparation.budget=100000;preparation.r[4].w[0]=source_owner;
+        preparation.r[28].w[0]=b.global_pointer;preparation.r[31].w[0]=0x1234;
+        retail_prepare::unit_0073(preparation,retail_prepare::entries_0073[(0x2cd860-0x2cc000)/4],0);
+        check(preparation.pc==0x1234,"independent original root preparation failed");
+        root_values.clear();root_actual.clear();root_value_index=0;
+        for(unsigned index=0;index<47;++index) {
+            const auto widget=widgets+48*index;const auto kind=ld16(widget+12);
+            if(std::int16_t(ld16(widget+8))<0 || kind==20)continue;
+            const auto source=ld32(widget)+20*ld16(widget+8);
+            chrome_reference_additive=std::int16_t(ld16(source+14))>=256;
+            root_caption_source=(index==0 || index==7 || index==14 || index==21 || index==30 || index==39)?source:0;
+            Cpu ref{};ref.budget=100000;ref.fcr31=cpu.fcr31;ref.r[29].w[0]=0x17e0000;
+            st64(ref.r[29].w[0]+2216,0x1234);
+            ref.r[21].w[0]=widget;ref.r[22].w[0]=(1728+179)*16;ref.r[30].w[0]=(1824+52)*16;
+            ref.r[23].w[0]=draw_context;
+            const auto pc=ld32(0x968110+4*kind);
+            if(pc<0x118000)gen::unit_0005(ref,gen::entries_0005[(pc-0x114000)/4],0);
+            else gen::unit_0006(ref,gen::entries_0006[(pc-0x118000)/4],0);
+            check(ref.pc==0x1234,"original root widget did not return");
+        }
+        root_caption_source=0;
+        draw(selected==6?selection_art:plate_art,{207,326,132,26},selected==6);++pc_entry_plates;
+        root_reference_ready=true;
+    }
     else {
         const auto v=host_view();const auto layout=at1::pc_settings::layout(v);
         const auto row=[&](unsigned i){return Rect{widescreen?43+4*int(i):56+6*int(i),27+38*int(i),widescreen?384:322,26};};
@@ -378,14 +474,8 @@ void fixture_chrome(Cpu &cpu,std::span<const at1::pc_settings::ChromeSprite> act
         ++chrome_lists;
     }
     chrome_reference_active=false;
-    check(actual.size()==chrome_reference.size(),"native chrome primitive count differs from retail");
-    for(unsigned i=0;i<actual.size();++i) {
-        const auto &a=actual[i],&e=chrome_reference[i];
-        check(a.source==e.source && a.mode==e.mode && a.additive==e.additive &&
-              a.fixed16.x==e.fixed16.x && a.fixed16.y==e.fixed16.y &&
-              a.fixed16.width==e.fixed16.width && a.fixed16.height==e.fixed16.height,
-              "native chrome order, UV descriptor, blend or geometry differs from retail");
-    }
+    if(root)root_chrome(actual);
+    else compare_chrome(actual,chrome_reference);
     chrome_records+=actual.size();
 }
 void seed_title_origin(unsigned sp) {
@@ -401,6 +491,7 @@ void seed_title_origin(unsigned sp) {
 void wrapper(bool enabled, bool bounded_budget = false, bool title = false) {
     using namespace ps2;
     frame = 0; expected_page = enabled;resumed_source=false;
+    root_reference_ready=false;root_actual.clear();root_values.clear();root_value_index=0;
     menu::host_reset();
     if (enabled) menu::host_publish(host_view());
     Cpu c{}; c.budget = bounded_budget ? 64 : 1000000;
@@ -599,7 +690,8 @@ int main(int argc, char **argv) {
             bool refused=false;
             try {wrapper(true);}
             catch(const std::runtime_error &error) {
-                refused=std::string_view(error.what())=="owned native System text submission refused";
+                refused=std::string_view(error.what())=="owned native System text submission refused" ||
+                        std::string_view(error.what())=="owned native System value submission refused";
                 if(!refused)throw;
             }
             check(refused && native_canvases==prior && native_attempts==attempts+1,
@@ -664,11 +756,15 @@ int main(int argc, char **argv) {
         check(std::equal(original.begin(), original.end(), ps2::g_ram + b.widgets), "original template was modified");
         check(chrome_lists > 30 && chrome_records>chrome_lists*60 && help_frames==chrome_lists,
               "incomplete retail chrome traversal");
+        check(root_lists>10 && root_records>root_lists*80 && root_value_canvases==root_lists*3,
+              "incomplete original root paint/value traversal");
         std::cout << "{\"actual_selector_and_widget_consumers\":true,\"original_stack_restored\":true,"
                      "\"original_template_unchanged\":true,\"game_launched\":false,\"host_requests\":" << requests
                   << ",\"draws\":" << draws
                   << ",\"retail_chrome_lists\":" << chrome_lists << ",\"retail_chrome_records\":" << chrome_records
                   << ",\"sound_help_frames\":" << help_frames
+                  << ",\"root_lists\":" << root_lists << ",\"root_records\":" << root_records
+                  << ",\"root_value_canvases\":" << root_value_canvases
 
                   << ",\"original_font_unchanged\":true,\"native_glyph_pixels\":14,\"line_glyph_limit\":30"
                   << ",\"native_canvases\":" << native_canvases << ",\"wide_child_canvases\":" << wide_child_canvases << ",\"native_attempts\":" << native_attempts

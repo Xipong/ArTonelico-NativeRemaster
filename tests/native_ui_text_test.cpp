@@ -849,6 +849,19 @@ int main(int argc,char **argv) {try {
             check(std::any_of(presented.rgba.begin(),presented.rgba.end(),[&](auto p){return (p>>24)==96 &&
                   (p&0xffffff)==(field?0u:0xffffffu);}),"retail ink or fade lost");
             check(!rasterized.empty() && (russian || rasterized.front()>=0x3000),"JP/RU label did not reach the native font");
+            if(!field) {
+                const auto text=ui::system_value(source);
+                check(bool(text),"native System page could not capture its type-16 value");
+                native::Canvas canvas;
+                const auto *value=ui::prepare_setting_value(*text,180*16,52*16,96,canvas);
+                check(value,"native System page value was refused");
+                const auto pixels=ink_reference::raster(canvas);
+                check(pixels.x==presented.x && pixels.y==presented.y &&
+                      pixels.width==presented.width && pixels.height==presented.height &&
+                      pixels.rgba==presented.rgba,
+                      "native System page differs from the actual type-16 value painter");
+            }
+
         };
         for (unsigned i=0;i<14;++i) {
             const auto source=ld32(0x890b40+i*8);

@@ -71,10 +71,12 @@ class NativeSystemPageTests(unittest.TestCase):
                    for unit in ('0001', '0005', '0006', '0007', '0008', '000C', '000E', '0011', '0012', '0073', '00B5')}
         ui.validate_page_aot(profile, sources)
         spans = {'0001': [],
-                 '0006': [(0x119060, 0x119088)],
+                 '0006': [(0x118b58, 0x118b98), (0x118fe4, 0x119088)],
                  '0007': [(0x11e2dc, 0x11f540), (0x11fbf0, 0x11fc64), (0x11fdd0, 0x11ff10)],
-                 '0005': [(0x1163b0, 0x116420), (0x116510, 0x116588),
+                 '0005': [(0x114788, 0x1147e8), (0x114a28, 0x114a90),
+                          (0x1163b0, 0x116420), (0x116510, 0x116588), (0x116710, 0x116948),
                           (0x116d20, 0x116dec), (0x117154, 0x117164), (0x117164, 0x11724c),
+                          (0x11724c, 0x117358), (0x117638, 0x117648),
                           (0x117d6c, 0x117dec), (0x117e5c,0x117e70)],
                  '0008': [(0x120cec, 0x120f24), (0x123b90,0x123f40)],
                  '000C': [(0x131440, 0x131598), (0x131a8c, 0x131b38),
@@ -107,6 +109,11 @@ class NativeSystemPageTests(unittest.TestCase):
                 header += f'void unit_{unit}(Cpu &c, std::uint32_t e, std::uint32_t d) {{ fixture_external(c, 0x{unit}u, e, d); }}\n'
             for unit, ranges in spans.items():
                 header += consumer_unit(sources[f'unit_{unit}.cpp'], unit, ranges, unit == '0073', profile)
+            header += '}\n'
+            # Independent original preparation for the root paint oracle. It
+            # writes only a test-owned copy of the untouched retail template.
+            header += '\nnamespace retail_prepare { using namespace ps2; using gen::fixture_external; constexpr unsigned kMaxDepth=192;\n'
+            header += consumer_unit(sources['unit_0073.cpp'],'0073',[(0x2cd860,0x2cda3c)],instrument_list=False)
             header += '}\n'
             (output / 'system_page_consumers.hpp').write_text(header)
             binary = output / 'system-page'
