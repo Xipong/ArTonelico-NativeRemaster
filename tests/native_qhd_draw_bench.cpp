@@ -1,6 +1,6 @@
-// Offscreen component only: include the production TU to access its device and
-// the attachment/seal seam without adding a benchmark API to the runtime.
-#include "render/gpu/gpu.cpp"
+// Offscreen component only: private contracts expose the attachment/seal seam
+// while the production display owners remain independent translation units.
+#include "native_display_fixture.hpp"
 
 #include <array>
 #include <charconv>

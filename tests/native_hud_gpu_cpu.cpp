@@ -1,7 +1,7 @@
 // Exercise source-owned HUD materials without starting a graphics device. The
 // adapter below uses production material selection and records accepted canvases.
 // The Vulkan fixture exercises the real window compositor and reads its pixels.
-#include "render/gpu/gpu.cpp"
+#include "render/gpu/display/source.hpp"
 #include "native_hud_sample.hpp"
 #include <iostream>
 // These releases belong to process-static renderer owners. A CPU-only replay
@@ -23,35 +23,23 @@ At1VkSurfaceImpl surface;
 bool accepting=true;
 at1::window_ui::Canvas accepted;
 }
-namespace ps2::renderer::replay {
-using gpu::has_surface;
-using gpu::SpriteImageMaterial;
-using gpu::bind_native_image;
-using gpu::hd_request;
-using gpu::hd_bind_sources;
-using gpu::kMipWords;
-using gpu::kSetupWords;
-using gpu::make_setup;
-using gpu::make_mip;
-using gpu::g_hd;
-using gpu::g_battle_probe;
-using gpu::g_native_images;
-namespace battle=at1::battle_materials;
-namespace battle_numbers=at1::battle_numbers;
-namespace {
-bool initialized=true;
-bool g_device=false;
-void flush_all() {}
-}
-bool draw_window_ui(const at1::window_ui::Canvas &canvas,const char ** = nullptr) {
+// Keep the real HUD admission and material consumers in separate TUs. Only
+// queue retirement and the outgoing Canvas boundary are replaced by the link.
+extern "C" void hud_flush_boundary() asm("__wrap__ZN3ps28renderer3gpu6detail9flush_allEv");
+extern "C" void hud_flush_boundary() {}
+extern "C" bool hud_canvas_boundary(const at1::window_ui::Canvas &,const char **)
+    asm("__wrap__ZN3ps28renderer3gpu14draw_window_uiERKN3at19window_ui6CanvasEPPKc");
+extern "C" bool hud_canvas_boundary(const at1::window_ui::Canvas &canvas,const char **) {
     if(!boundary::accepting || !at1::window_ui::valid(canvas) ||
        canvas.space.display!=at1::window_ui::display())return false;
     boundary::accepted=canvas;
     return true;
 }
-#include "at1_hud_gpu.inc"
-
+namespace ps2::renderer::replay {
+using namespace gpu::detail;
+using gpu::initialized;
 }
+
 namespace fixture {
 using namespace ps2::renderer::gpu;
 using namespace ps2::renderer::replay;
@@ -65,14 +53,13 @@ using ps2::renderer::replay::draw_original_hud;
 void reset() {
     g_hud_builder.reset();
     boundary::accepted={};boundary::accepting=true;
-    initialized=true;g_device=true;g_surface=&boundary::surface;
+    initialized=true;g_device=reinterpret_cast<At1VkDevice>(std::uintptr_t(1));g_surface=&boundary::surface;
     battle::active=false;battle::battle_resource_served=false;
     battle::materials.publish(std::shared_ptr<const battle::Materials>{});
     battle::sources.publish(std::shared_ptr<const at1::resources::SourceCatalog>{});
     g_battle_probe.bind_sources(nullptr);g_battle_probe.reset();
     g_hd.configure("");g_hd.bind_sources(nullptr);g_hd.reset();
-    g_native_images.clear();g_image_bindings.clear();
-    g_palette_views.clear();
+    reset_native_images();
     provenance::enabled=true;provenance::epoch=7;ui::publish_display(display);
     ps2::renderer::g_state={};ps2::renderer::g_state.ctx[0].scissor=scissor(0,0,1,1);
 }
@@ -306,9 +293,9 @@ void gate_refusals() {
         check(!draw_original_hud(s,nullptr,2,{}),"null vertex span admitted");}
     for(unsigned unavailable=0;unavailable<3;++unavailable){
         if(unavailable==0)initialized=false;
-        if(unavailable==1)g_device=false;
+        if(unavailable==1)g_device=nullptr;
         if(unavailable==2)g_surface=nullptr;
-        refuses(s,v,p,"renderer availability gate ignored");initialized=true;g_device=true;g_surface=&boundary::surface;
+        refuses(s,v,p,"renderer availability gate ignored");initialized=true;g_device=reinterpret_cast<At1VkDevice>(std::uintptr_t(1));g_surface=&boundary::surface;
     }
     auto always=s;always.ctx[0].test=3|(1u<<16)|(1u<<17);
     check(draw(always,v,p),"ALWAYS alpha/depth test changed source-over semantics");

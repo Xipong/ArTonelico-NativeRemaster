@@ -81,7 +81,7 @@ BATTLE_NATIVE_SOURCES = _INPUT_SOURCE_PROFILES.staged_sources('battle_module')
 
 HD_NATIVE_SOURCES = {
     'upstream/runtime/runtime/src/render/gpu/' + name: 'runtime/src/render/gpu/' + name
-    for name in ('at1_hd_textures.hpp', 'at1_hd_textures.cpp', 'at1_hd_gpu.inc',
+    for name in ('at1_hd_textures.hpp', 'at1_hd_textures.cpp', 'display/source.cpp', 'display/source.hpp', 'display/state.hpp',
                  'at1_hd_xxhash.h', 'at1_dds_file.hpp', 'at1_dds.hpp',
                  'pcsx2_replacement_key.hpp', 'replacement_stream.hpp')
 }

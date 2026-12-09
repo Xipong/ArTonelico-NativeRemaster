@@ -27,7 +27,8 @@ def main():
     binary, fixture = obj / 'present-capture.exe', Path(__file__).with_name('present_capture_vulkan.cpp')
     renderer = RUNTIME / 'src/render/gpu'
     private_launch = ROOT / 'tools/windows_private_launch.ps1'
-    files = [renderer / name for name in ('gpu.cpp', 'present_capture.hpp')]
+    files = [renderer / 'present_capture.hpp', *sorted((renderer / 'display').glob('*.cpp')),
+             *sorted((renderer / 'display').glob('*.hpp'))]
     files += sorted((ROOT / 'upstream/runtime/engine/vulkan/shaders').glob('blit*'))
     files += [RUNTIME / 'include/ps2/native_video.hpp', RUNTIME / 'include/ps2/presentation_blit.hpp',
               RUNTIME / 'include/ps2/os.hpp',

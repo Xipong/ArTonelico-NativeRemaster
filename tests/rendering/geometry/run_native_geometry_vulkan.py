@@ -27,7 +27,8 @@ def main():
     print(run.stdout, flush=True)
     print(run.stderr, flush=True)
     result = {'scope': __doc__, 'backend': 'vulkan', 'exit': run.returncode, 'output': run.stdout + run.stderr,
-              'gpu_source_sha256': hashlib.sha256((G / 'gpu.cpp').read_bytes()).hexdigest()}
+              'gpu_source_sha256': {str(p.relative_to(G)): hashlib.sha256(p.read_bytes()).hexdigest()
+                                    for p in sorted((G / 'display').iterdir()) if p.suffix in ('.cpp', '.hpp')}}
     (obj / 'result.json').write_text(json.dumps(result, indent=2) + '\n')
     if run.returncode or 'Validation Error' in run.stderr:
         raise RuntimeError('resident world Vulkan pixel gate failed')

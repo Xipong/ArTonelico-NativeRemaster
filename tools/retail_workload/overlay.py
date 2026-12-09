@@ -5,6 +5,8 @@ fails here instead of silently omitting a clock, a drain, or a drawable.
 """
 from pathlib import Path
 
+from gpu_overlay import DISPLAY_OWNERS, transform_display
+
 GPU = Path('upstream/runtime/runtime/src/render/gpu/gpu.cpp')
 WORKER = GPU.with_name("surface_worker.hpp")
 WINDOW = Path('upstream/runtime/host/window.cpp')
@@ -188,8 +190,14 @@ bool workload_queue_timing() {
     return s
 
 
+def gpu_owners(tree):
+    return (GPU,) if (tree / GPU).is_file() else DISPLAY_OWNERS
+
+
 def install(tree, software):
-    gpu = transform("gpu", (tree / GPU).read_text(), software)
+    owners = gpu_owners(tree)
+    gpu = ({GPU: transform("gpu", (tree / GPU).read_text(), software)} if owners == (GPU,) else
+           transform_display({path: (tree / path).read_text() for path in owners}, software, transform))
     worker = transform("worker", (tree / WORKER).read_text(), software) if (tree / WORKER).exists() else None
     windows = {path: transform("window" if path == WINDOW else "window-" + path.stem,
                                (tree / path).read_text(), software)
@@ -198,6 +206,7 @@ def install(tree, software):
         target.write(Path(__file__).with_name("clock.hpp").read_bytes())
     if worker is not None:
         (tree / WORKER).write_text(worker)
-    (tree / GPU).write_text(gpu)
+    for path, content in gpu.items():
+        (tree / path).write_text(content)
     for path, content in windows.items():
         (tree / path).write_text(content)

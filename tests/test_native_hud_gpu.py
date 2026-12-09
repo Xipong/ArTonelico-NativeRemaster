@@ -22,6 +22,9 @@ def build_cpu_hud(source_root, binary, headers=None):
                 runtime.parent / 'engine/include', source_root / 'upstream/runtime/engine/vulkan/include']
     if headers:
         includes.insert(0, headers)
+    renderer = runtime / 'src/render'
+    renderer_sources = ([renderer / 'renderer.cpp'] if (renderer / 'renderer.cpp').is_file() else [])
+    renderer_sources += sorted((renderer / 'source').glob('*.cpp'))
     compiler = shlex.split(os.environ.get('CXX', 'g++'))
     macros = subprocess.check_output([*compiler, '-dM', '-E', '-x', 'c++', '-'], input=b'')
     # GCC's ASan globals table otherwise retains unused Vulkan entry points.
@@ -31,7 +34,10 @@ def build_cpu_hud(source_root, binary, headers=None):
                '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-no-pie',
                '-pthread', '-Wl,--gc-sections,-z,start-stop-gc',
                *('-I' + str(path) for path in includes),
-               str(ROOT / 'tests/native_hud_gpu_cpu.cpp'), str(runtime / 'src/render/renderer.cpp'),
+               str(ROOT / 'tests/native_hud_gpu_cpu.cpp'), *(str(path) for path in renderer_sources),
+               *(str(path) for path in sorted((gpu / 'display').glob('*.cpp'))),
+               '-Wl,--wrap=_ZN3ps28renderer3gpu6detail9flush_allEv',
+               '-Wl,--wrap=_ZN3ps28renderer3gpu14draw_window_uiERKN3at19window_ui6CanvasEPPKc',
                str(gpu / 'at1_hd_textures.cpp'), '-o', str(binary)]
     subprocess.run(command, check=True, timeout=240)
 

@@ -1,6 +1,6 @@
 // Exercise the production HUD admission, window compositor and shaders together.
 // Surface acquisition is replaced by offscreen RGBA/BGRA attachments for readback.
-#include "render/gpu/gpu.cpp"
+#include "native_display_fixture.hpp"
 #include "native_hud_sample.hpp"
 #include "ui/battle_number_pixels.inc"
 #include <fstream>

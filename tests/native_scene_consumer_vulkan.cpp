@@ -1,5 +1,5 @@
 // Native scene fixtures: source-owned color/depth and immutable image values.
-#include "render/gpu/gpu.cpp"
+#include "native_display_fixture.hpp"
 #include "at1/effect_author.hpp"
 #include "vulkan_offscreen.hpp"
 #include <iostream>

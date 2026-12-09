@@ -1,6 +1,6 @@
 // Controlled source geometry, real native GPU/HW recording and pixel readback.
 // No game assets, gameplay, swapchain presents or timing claims are involved.
-#include "render/gpu/gpu.cpp"
+#include "native_display_fixture.hpp"
 #include <fstream>
 #include <iostream>
 #include <stdexcept>

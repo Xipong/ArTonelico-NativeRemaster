@@ -1,10 +1,12 @@
-// Render owner only. The immutable source proof comes from real GIF vertices;
-// no stack or EE memory is consulted here, and no GPU pixels are read back.
-namespace {
+#include "source.hpp"
+
+namespace ps2::renderer::gpu::detail {
+
 at1::ui_canvas::Hud g_hud_builder;
-// stats() can sample these on the emulation thread while the renderer
-// owns admission. They do not order any render data.
-std::atomic<std::uint64_t> g_hud_accepted{0},g_hud_refused{0};
+
+std::atomic<std::uint64_t> g_hud_accepted{0};
+
+std::atomic<std::uint64_t> g_hud_refused{0};
 
 SpriteImageMaterial scene_sprite_image(const at1::hud_source::TextureSource &source,
                                       const std::uint32_t *setup,const std::uint32_t *mip) {
@@ -16,6 +18,7 @@ SpriteImageMaterial scene_sprite_image(const at1::hud_source::TextureSource &sou
 bool stage_hud_canvas(const at1::window_ui::Canvas &canvas) {
     return draw_window_ui(canvas);
 }
+
 bool draw_original_hud(const State &state,const Vertex *vertices,int count,const at1::hud_source::TextureSource &image_source) {
     const auto *proof=at1::hud_source::window_pair();
     if(!proof)return false;
@@ -90,6 +93,7 @@ bool draw_original_hud(const State &state,const Vertex *vertices,int count,const
 // A prepared translation has already been tinted by its original owner.
 // Carry those exact high-density pixels into the same ordered HUD as its
 // frame under its explicit native material and source geometry.
+
 bool draw_hud_caption(const at1::native_ui::CanvasTarget &target,const at1::native_ui::Canvas &canvas,const char **reason) {
     const auto fail=[&](const char *why){if(reason)*reason=why;g_hud_refused.fetch_add(1,std::memory_order_relaxed);return false;};
     const auto *proof=at1::hud_source::window_pair();
@@ -128,8 +132,15 @@ bool draw_hud_caption(const at1::native_ui::CanvasTarget &target,const at1::nati
         g_hud_accepted.fetch_add(1,std::memory_order_relaxed);return true;
     } catch(const std::bad_alloc &){return fail("window-hud-caption-allocation");}
 }
-}
+
+} // namespace ps2::renderer::gpu::detail
+
+namespace ps2::renderer::gpu {
+
+using namespace detail;
 
 bool prepend_authored_hud(const at1::window_ui::Canvas &canvas) {
     return at1::hud_canvas::prepend_authored(g_hud_builder,canvas,stage_hud_canvas);
 }
+
+} // namespace ps2::renderer::gpu

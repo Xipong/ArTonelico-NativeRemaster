@@ -1,5 +1,5 @@
 // Actual source material owner, completed screen draws and native GPU pixels.
-#include "render/gpu/gpu.cpp"
+#include "native_display_fixture.hpp"
 #include "render/queue.hpp"
 #include "ps2/memory.hpp"
 #include "at1_effect_depth.hpp"

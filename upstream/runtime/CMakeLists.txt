@@ -174,11 +174,25 @@ target_compile_definitions(ps2savetest PRIVATE PS2_SAVE_FILES_TEST=1)
 include(engine/vulkan.cmake)
 
 # Native hardware drawing and target caches used by the desktop renderer.
+set(PS2_DISPLAY_SOURCES
+    runtime/src/render/gpu/display/capture.cpp
+    runtime/src/render/gpu/display/device.cpp
+    runtime/src/render/gpu/display/hud.cpp
+    runtime/src/render/gpu/display/images.cpp
+    runtime/src/render/gpu/display/presentation.cpp
+    runtime/src/render/gpu/display/publication.cpp
+    runtime/src/render/gpu/display/source.cpp
+    runtime/src/render/gpu/display/state.cpp
+    runtime/src/render/gpu/display/submission.cpp
+    runtime/src/render/gpu/display/surface.cpp
+    runtime/src/render/gpu/display/window_ui.cpp
+)
+
 set(PS2_HW_SOURCES runtime/src/render/gpu/hwdraw.cpp)
 file(GLOB PS2_SCENE_SOURCES CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/runtime/src/render/gpu/scene/*.cpp")
 list(APPEND PS2_HW_SOURCES ${PS2_SCENE_SOURCES} engine/visual_scene.cpp)
-target_sources(ps2runtime PRIVATE engine/vulkan_scene.cpp engine/material_pipeline.cpp engine/texture_resource_manager.cpp engine/scene_renderer.cpp engine/vulkan_effect.cpp runtime/src/render/gpu/authored_painter.cpp runtime/src/render/gpu/at1_hd_textures.cpp runtime/src/render/gpu/gpu.cpp ${PS2_HW_SOURCES})
+target_sources(ps2runtime PRIVATE engine/vulkan_scene.cpp engine/material_pipeline.cpp engine/texture_resource_manager.cpp engine/scene_renderer.cpp engine/vulkan_effect.cpp runtime/src/render/gpu/authored_painter.cpp runtime/src/render/gpu/at1_hd_textures.cpp ${PS2_DISPLAY_SOURCES} ${PS2_HW_SOURCES})
 target_link_libraries(ps2runtime PUBLIC at1_vulkan)
 
 # the four-lane VU0 macro helpers the recompiler calls against the one-lane ones, and the flag liveness that goes with
