@@ -13,6 +13,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'tools'))
 import instrument_texture_label_units as labels
 import instrument_name_text_units as names
+import instrument_ui_text_units as ui
 import instrument_widescreen_units as wide
 
 
@@ -49,14 +50,14 @@ def test_composed_caption_binding_authenticates_current_sources(predecessor):
 def test_changed_actual_packet_or_owner_is_refused(predecessor, change):
     sources, profile, elf = predecessor
     source = sources['unit_0005.cpp']
-    observer = '    ps2::at1_system_menu::observe_root_sprite(c, at1_system_page_binding);\n'
+    observer = ui.native_list_insertion()
     assert source.count(observer) == 1
     if change == 'missing-ui':
         changed = source.replace(observer, '', 1)
     elif change == 'duplicate-ui':
         changed = source.replace(observer, observer * 2, 1)
     elif change == 'moved-ui':
-        changed = source.replace('L_00114A04:\n' + observer, 'L_00114A04:\n', 1)
+        changed = source.replace('L_001163E4:\n' + observer, 'L_001163E4:\n', 1)
         changed = changed.replace('L_001147E8:\n', 'L_001147E8:\n' + observer, 1)
         assert changed.count(observer) == 1
     elif change == 'wide-argument':

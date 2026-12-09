@@ -29,7 +29,6 @@ def original(text):
     # only those exact non-owning hooks to bind the complete source program.
     patterns=(
       r'    \(void\)ps2::at1_widescreen::session\(\)\.(?:party_panel_xyz|category_arrow_xyz)\([^\n]*\);\n',
-      r'    ps2::at1_system_menu::observe_root_(?:sprite|meter)\([^\n]*\);\n',
       r'    ps2::at1_ui_texture_source::stage_record_sprite\(c\);\n',
       r'    if \(ps2::at1_ui_texture_source::prepare_record_sprite\(c\)\) goto L_00111900;\n',
     )
@@ -163,8 +162,6 @@ def instrument_unit(name,text,elf):
     goto L_00115C90;
 '''
         text=replace(text,0x115b3c,0x115c90,new,(0x115b3c,0x115b64))
-        # Every observer now consumes completed source values at emission.
-        text=re.sub(r'    ps2::at1_system_menu::observe_root_(?:sprite|meter|arrow)\(c, at1_system_page_binding\);\n','',text)
     else:
         text=tiled(text)
     text=capture_resources(name,text)

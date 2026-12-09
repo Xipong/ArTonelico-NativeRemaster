@@ -1141,18 +1141,6 @@ def battle_number_list_insertion():
 '''
 
 
-def root_sprite_insertion():
-    return '    ps2::at1_system_menu::observe_root_sprite(c, at1_system_page_binding);\n'
-
-
-def root_meter_insertion():
-    return '    ps2::at1_system_menu::observe_root_meter(c, at1_system_page_binding);\n'
-
-
-def root_arrow_insertion():
-    return '    ps2::at1_system_menu::observe_root_arrow(c, at1_system_page_binding);\n'
-
-
 def native_list_original(source):
     """Undo exact current observer insertions, then require byte-identical replay."""
     raw=source
@@ -1161,19 +1149,15 @@ def native_list_original(source):
         if raw.count('#include "units.hpp"\n'+HELP_INCLUDE)!=1 or raw.count(HELP_LABEL+HELP_MEASURE)!=1:
             raise ValueError('illustrated Help inverse seam drift')
         raw=raw.replace(HELP_INCLUDE,'',1).replace(HELP_LABEL+HELP_MEASURE,HELP_LABEL,1)
-    if raw.count('#include "units.hpp"\n'+BATTLE_NUMBER_INCLUDE)!=1:
-        raise ValueError('battle number native-list include drift')
     include = '#include "units.hpp"\n'+BATTLE_NUMBER_INCLUDE
     if raw.count(include)!=1:
         raise ValueError('dialogue actor list include drift')
     raw=raw.replace(include,'#include "units.hpp"\n',1)
-    for label,insertion in (('L_00114A04:',root_sprite_insertion()),
-                            ('L_001147C8:',root_arrow_insertion()),
-                            ('L_00114F18:',root_meter_insertion()),
-                            ('L_001163E4:',native_list_insertion())):
-        wrapped=label+'\n'+insertion
-        if raw.count(wrapped)!=1: raise ValueError('native-list inverse seam drift')
-        raw=raw.replace(wrapped,label+'\n',1)
+    label = 'L_001163E4:\n'
+    wrapped = label + native_list_insertion()
+    if raw.count(wrapped) != 1:
+        raise ValueError('native-list inverse seam drift')
+    raw = raw.replace(wrapped, label, 1)
     if instrument_native_list(raw, help_layout=has_help)!=source:
         raise ValueError('native-list complete replay drift')
     return raw
@@ -1207,11 +1191,9 @@ def instrument_native_list(source, *, help_layout=True):
     body = retail_panel_source(body, 13, wide)
     if sha(body.encode())!='a5692f1b0b809a0dd764889fb0e979dc41e356ff51f6926f4d03c2d531fd7912':
         raise ValueError('System original sprite packet consumer drift')
-    source=source.replace('L_00114A04:\n','L_00114A04:\n'+root_sprite_insertion(),1)
     begin,end='L_00114788:\n','L_001147E8:\n'
     if source.count(begin)!=1 or source.count(end)!=1 or sha(source[source.index(begin):source.index(end)].encode())!='146cabf79bb5e904eaf25f6ee28d7de8ff1bb3ec61d93f8f07c6a3e9f859ad1e':
         raise ValueError('System flipped-arrow wrapper drift')
-    source=source.replace('L_001147C8:\n','L_001147C8:\n'+root_arrow_insertion(),1)
     begin,end='L_00114CCC:\n','L_00114F44:\n'
     if source.count(begin)!=1 or source.count(end)!=1:
         raise ValueError('System meter scaled-packet boundary drift')
@@ -1219,7 +1201,6 @@ def instrument_native_list(source, *, help_layout=True):
     body = retail_panel_source(body, 12, wide)
     if sha(body.encode())!='c9506452bc1bac44adba7670c0fb5cf22f60257d5a4c3f755a2cc0e07ac0ebb6':
         raise ValueError('System meter scaled-packet producer drift')
-    source=source.replace('L_00114F18:\n','L_00114F18:\n'+root_meter_insertion(),1)
     source = source.replace(label, label + native_list_insertion(), 1)
     return instrument_help(source) if help_layout else source
 

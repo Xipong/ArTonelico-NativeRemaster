@@ -78,18 +78,8 @@ def make_slices(folder, output, *, elf_path=ELF):
         for lo, hi in ranges:
             raw = src[src.index(f'L_{lo:08X}:'):src.index(f'L_{hi:08X}:')]
             receipt[f'{unit}:{lo:08x}-{hi:08x}'] = hashlib.sha256(raw.encode()).hexdigest()
-            if (lo, hi) == (0x114ccc, 0x114f44):
-                # The IM sprite writer also hosts an unrelated settings observer.
-                # Run its original packet writer with the controlled footer context.
-                raw = raw.replace(ins.root_meter_insertion(), '', 1)
             raw = raw.replace('L_00131C90:\n', 'L_00131C90:\n    fixture_dialogue_packet(c);\n', 1)
             raw = raw.replace('ps2::at1_dialogue_pointer::session().finish_balloon(', 'fixture_balloon_return(')
-            # Equivalent to the parent's required observe-first composition;
-            # do NOT edit the existing core from this worker lane.
-            if 'at1_ui_text::observe(' not in (PROJECT/'native/at1_text_overlay.cpp').read_text():
-                for pc in (0x1321d4,0x132cd8):
-                    old = f'if (ps2::at1_text::observe(c, 0x{pc:08X}u)) return;'
-                    raw = raw.replace(old, f'if (ps2::at1_ui_text::observe(c, 0x{pc:08X}u)) return;\n    '+old)
             body += raw
             if unit in ('0004', '0005', '0006', '0070') or lo == 0x13e864:
                 body += f'L_{hi:08X}: throw std::runtime_error("omitted UI text fallthrough {hi:08X}");\n'
