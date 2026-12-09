@@ -37,7 +37,6 @@ struct Context {
     void (*drain_pending_submit)() = nullptr; // synchronous callers have no worker to drain
     bool discrete_adapter = false;
 };
-bool try_motion_allocation(const std::function<bool()> &allocate);
 
 inline constexpr unsigned kWorldUniformBytes = 224;
 inline constexpr unsigned kScenePortraitLimit = at1::hud_source::capacity / 2;

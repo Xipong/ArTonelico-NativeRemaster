@@ -3537,10 +3537,6 @@ struct RetainedScenes {
     Iterator end() const {return {native_targets.end()};}
 };
 RetainedScenes retained_scenes() {return {};}
-bool any_retained_scene() {
-    for(const auto *bank:retained_scenes()) if(bank->owned()) return true;
-    return false;
-}
 struct SceneOutput {
     std::uint32_t width{},height{},logical_w{},logical_h{};
     bool widescreen{};
@@ -4739,45 +4735,6 @@ bool scene_surface_only_source(const std::uint32_t *s,const std::uint32_t *r,
         const auto end=std::clamp(int(std::ceil(origin+high*scale))+2,first+1,extent);
         copy_rect[axis]=first;
         copy_rect[axis+2]=end-first;
-    }
-    return true;
-}
-
-std::int32_t scene_feedback_shift(std::int32_t delta16, std::uint32_t physical, std::uint32_t logical,
-                                  float x_scale = 1.0f) {
-    const double num = double(delta16)*physical*x_scale;
-    return static_cast<std::int32_t>(std::floor(num/(double(logical)*16) + 0.5));
-}
-
-
-
-// Native bilinear phase is floor(delta * target/logical), not the point
-// lane's nearest sample. Admit only exactly representable 8-bit dyadic phases;
-// then both ordered lerps fit float's 24-bit mantissa and FMA cannot alter a byte.
-bool scene_feedback_phase(std::int32_t delta16, std::uint32_t physical, std::uint32_t logical,
-                          std::int32_t &whole, std::uint32_t &phase8,float x_scale = 1.0f) {
-    // Exact for the bounded delta, physical texture dimensions and binary32
-    // scale. Rounding physical*scale first can admit a nonexistent phase.
-    const double den=double(logical)*16,num=double(delta16)*physical*x_scale*256;
-    if (std::fmod(num,den)!=0) return false;
-    const double q=num/den;
-    whole=static_cast<std::int32_t>(std::floor(q/256));
-    phase8=static_cast<std::uint32_t>(q-whole*256.0);
-    return true;
-}
-
-
-
-// A shadow keeps original physical coordinates. Copy the shifted source
-// footprint, not the destination box; unused outside-scene scissor is clipped.
-bool scene_feedback_copy(const std::uint32_t (&sc)[4], const std::int32_t (&offset)[2],
-                         std::uint32_t (&copy)[4],const std::uint32_t *phase=nullptr) {
-    for (unsigned axis=0;axis<2;++axis) {
-        const std::int64_t extent=axis?SC.height:SC.width;
-        const auto lo=std::clamp<std::int64_t>(std::int64_t(sc[axis])+offset[axis],0,extent);
-        const auto hi=std::clamp<std::int64_t>(std::int64_t(sc[axis])+sc[axis+2]+offset[axis]+(phase&&phase[axis]?1:0),0,extent);
-        if (hi<=lo) return false;
-        copy[axis]=static_cast<std::uint32_t>(lo);copy[axis+2]=static_cast<std::uint32_t>(hi-lo);
     }
     return true;
 }
