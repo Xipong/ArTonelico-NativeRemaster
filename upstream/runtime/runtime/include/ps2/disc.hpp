@@ -10,6 +10,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace ps2::disc {
@@ -22,6 +23,26 @@ using Entry = ::ps2::NativeFileInfo;
 // to the offline importer, not to the running game or a developer fallback.
 bool open(const std::string &path);
 bool open_installation(const std::string &directory);
+// Preparation owns a private, fully validated installation. It is safe to
+// run on a startup worker while the old mount (or no mount) remains visible.
+// Only the session owner may publish, exactly once, before game consumers.
+class PreparedInstallation {
+public:
+    PreparedInstallation() = default;
+    PreparedInstallation(PreparedInstallation &&) noexcept = default;
+    PreparedInstallation &operator=(PreparedInstallation &&) noexcept = default;
+    explicit operator bool() const noexcept { return bool(state_); }
+private:
+    struct State;
+    std::shared_ptr<State> state_;
+    static PreparedInstallation prepare_path(const std::string &path);
+    bool commit();
+    friend bool open(const std::string &path);
+    friend PreparedInstallation prepare_installation(const std::string &directory);
+    friend bool publish_installation(PreparedInstallation prepared);
+};
+PreparedInstallation prepare_installation(const std::string &directory);
+bool publish_installation(PreparedInstallation prepared);
 void close();
 bool is_open();
 void require_installed_game();

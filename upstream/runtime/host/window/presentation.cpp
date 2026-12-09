@@ -187,7 +187,8 @@ bool write_closing_native_snapshot() {
 
 using namespace host_window;
 
-int run_window(const std::function<int()> &emulate) {
+int run_window(const std::function<int()> &emulate,
+               const std::function<int()> &finish_startup) {
     if (!g_frame_log.start()) return 1;
     g_waits.start();
     struct CloseTimingLog { ~CloseTimingLog() { g_frame_log.finish(); } } close_timing_log;
@@ -207,6 +208,9 @@ int run_window(const std::function<int()> &emulate) {
 #ifdef _WIN32
     code_prewarm.finish();
 #endif
+    // Join and publish independently admitted startup inputs before either
+    // runtime owner is created. A failed mount cannot start the EE.
+    if (finish_startup) if (const int error=finish_startup()) return error;
     std::fprintf(stderr, "[window] presenting through the native Vulkan renderer\n");
 #ifdef _WIN32
     const auto dispatch_sent_messages=+[] {

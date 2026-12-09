@@ -711,24 +711,42 @@ static int run_game(int argc, char **argv) {
     }
     ps2::host::log_build_identity(stderr);
 
-    boot_mark("mount-begin");
-    if (!ps2::host::open_game_data(install_dir)) {
-        std::fprintf(stderr, "[game-data] cannot mount %s\n", argv[1]);
-        return 1;
-    }
-    boot_mark("mount-ready");
-    // The selected subtitle pack authenticates its installed movies. Overlap
-    // those reads with window/device creation and join before the first EE tick.
+    bool overlap_mount = false;
+#ifdef _WIN32
+    // The expensive UNC/RPK admission and the native Vulkan compiler are
+    // independent. Keep restored/diagnostic sessions on their existing
+    // startup ordering; ordinary cold starts join before any game consumer.
+    overlap_mount = window && load_path.empty() && ps2::g_options.replay_path.empty() &&
+        ps2::g_options.frames_dir.empty() && ps2::os::env("PS2_NATIVE_SNAPSHOT").empty() &&
+        ps2::os::env("PS2_PRESENT_CAPTURE_FRAMES").empty() && ps2::os::env("PS2_GPU_SCENE_AUDIT").empty();
+#endif
+    const auto mount_synchronously = [&] {
+        boot_mark("mount-begin");
+        if (!ps2::host::open_game_data(install_dir)) {
+            std::fprintf(stderr, "[game-data] cannot mount %s\n", argv[1]);
+            return false;
+        }
+        boot_mark("mount-ready");
+        return true;
+    };
+    if (!overlap_mount && !mount_synchronously()) return 1;
+    // Subtitle validation borrows the published mount, not the private candidate.
     std::future<void> subtitle_prepare;
-    const auto *subtitle_pack=std::getenv("PS2_AT1_MOVIE_SUBTITLES");
-    if (window && subtitle_pack && *subtitle_pack)
-        subtitle_prepare=std::async(ps2::renderer::at1_fmv::prepare_subtitle_source);
-    else
+    const auto prepare_subtitles = [&] {
+        const auto *subtitle_pack=std::getenv("PS2_AT1_MOVIE_SUBTITLES");
+        if (window && subtitle_pack && *subtitle_pack) {
+            try {
+                subtitle_prepare=std::async(std::launch::async, ps2::renderer::at1_fmv::prepare_subtitle_source);
+                return;
+            } catch (const std::system_error &) {}
+        }
         ps2::renderer::at1_fmv::prepare_subtitle_source();
+    };
+    if (!overlap_mount) prepare_subtitles();
 
-    const auto read_boot = [program = ps2::disc::open_native_file(ps2::host::game_program), boot_mark] {
+    const auto read_boot = [boot_mark] {
         boot_mark("elf-read-begin");
-        auto bytes = ps2::host::read_boot(program);
+        auto bytes = ps2::host::read_boot(ps2::disc::open_native_file(ps2::host::game_program));
         boot_mark("elf-read-ready");
         return bytes;
     };
@@ -763,15 +781,48 @@ static int run_game(int argc, char **argv) {
         return std::pair(ok, std::move(error));
     };
     std::future<std::pair<bool, std::string>> text_prepare;
-#ifdef _WIN32
-    if (window) {
+    const auto start_boot_read = [&] {
         try { boot_read = std::async(std::launch::async, read_boot); }
         catch (const std::system_error &) {} // use the normal synchronous read
-    }
+    };
+#ifdef _WIN32
+    if (window && !overlap_mount) start_boot_read();
 #endif
 
     if (window && !open_window(fullscreen)) return 1;
     if (window) boot_mark("window-ready");
+    // SDL settings/environment are stable now. The private mount worker never
+    // mutates EE, the current disc, UI state or a renderer object.
+    std::future<ps2::disc::PreparedInstallation> prepared_mount;
+    if (overlap_mount) {
+        boot_mark("mount-begin");
+        try {
+            prepared_mount = std::async(std::launch::async,
+                [directory=ps2::os::utf8(install_dir), boot_mark] {
+                    auto prepared=ps2::disc::prepare_installation(directory);
+                    boot_mark("mount-prepared");
+                    return prepared;
+                });
+        } catch (const std::system_error &) {
+            overlap_mount=false;
+            if (!mount_synchronously()) return 1;
+            prepare_subtitles();
+            start_boot_read();
+        }
+    }
+    // Called on the SDL/initialization owner after Vulkan is ready, before
+    // creating the graphics or EE worker. No partial installation escapes.
+    const auto finish_window_startup = [&]() -> int {
+        if (!prepared_mount.valid()) return 0;
+        if (!ps2::disc::publish_installation(prepared_mount.get())) {
+            std::fprintf(stderr, "[game-data] cannot mount %s\n", argv[1]);
+            return 1;
+        }
+        boot_mark("mount-ready");
+        prepare_subtitles();
+        start_boot_read();
+        return 0;
+    };
     register_generated_code();
     register_generated_vu0();
     const auto emulate = [&]() -> int {
@@ -779,6 +830,14 @@ static int run_game(int argc, char **argv) {
         if (subtitle_prepare.valid()) subtitle_prepare.get();
         ps2::crash::enter_thread(ps2::crash::Thread::Game);  // the emulation thread (named again in ps2::run, the same name)
         if (const int error = load_boot()) return error;
+#ifdef _WIN32
+        if (overlap_mount && ps2::at1_text::requested()) {
+            // Like the earlier cold-text worker, this runs only after the
+            // checked ELF load, concurrently with independent boot preparation.
+            try { text_prepare = std::async(std::launch::async, bind_text); }
+            catch (const std::system_error &) {}
+        }
+#endif
         std::string text_error;
         if (retail_elf->bytes().empty() ||
             !ps2::at1_desktop_pointer::session().bind_cold_boot(ps2::at1_pointer::retail_sha256)) {
@@ -1029,7 +1088,7 @@ static int run_game(int argc, char **argv) {
     };
     if (window) {
 #ifdef _WIN32
-        if (load_path.empty() && ps2::g_options.replay_path.empty() && ps2::at1_text::requested()) {
+        if (!overlap_mount && load_path.empty() && ps2::g_options.replay_path.empty() && ps2::at1_text::requested()) {
             // The checked load must complete before text can arm warm-reload refusal.
             if (const int error = load_boot()) return error;
             try {
@@ -1038,7 +1097,7 @@ static int run_game(int argc, char **argv) {
         }
 #endif
         log_machine();
-        return run_window(emulate);
+        return run_window(emulate, finish_window_startup);
     }
     // PS2_THREADS=1: a headless run with the two threads of a window run (emulation and drawing) so that replays and
     // tests can cover the path a player's window takes (docs/sh2.md).
