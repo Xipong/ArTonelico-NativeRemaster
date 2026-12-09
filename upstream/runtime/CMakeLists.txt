@@ -348,6 +348,10 @@ if(PS2_GENERATED)
     add_dependencies(ps2padtest at1_cursor_art)
     target_include_directories(ps2padtest PRIVATE runtime/src "${CMAKE_CURRENT_BINARY_DIR}/generated-cursor")
     target_link_libraries(ps2padtest PRIVATE ps2runtime SDL2::SDL2)
+    if(WIN32)
+        target_link_libraries(ps2run PRIVATE psapi)
+        target_link_libraries(ps2padtest PRIVATE psapi)
+    endif()
 endif()
 
 # Preserve the exact rounding/order contract of the imported IPU transform.

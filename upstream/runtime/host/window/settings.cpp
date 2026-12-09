@@ -1,3 +1,9 @@
+// The embedded Windows file picker requires the Vista-era shell interfaces.
+#if defined(_WIN32) && defined(AT1_EMBEDDED_PLAYER) && (!defined(_WIN32_WINNT) || _WIN32_WINNT < 0x0600)
+#undef _WIN32_WINNT
+#define _WIN32_WINNT 0x0600
+#endif
+
 #include "session.hpp"
 #include "audio.hpp"
 #include "controls_internal.hpp"
@@ -18,7 +24,9 @@
 #if defined(_WIN32) && defined(AT1_EMBEDDED_PLAYER)
 #include <windows.h>
 #include <shobjidl.h>
-#include "content_pack_selection.hpp"
+#include <SDL_syswm.h>
+#include <bit>
+#include "../content_pack_selection.hpp"
 #endif
 
 namespace host_window {
