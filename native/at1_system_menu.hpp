@@ -116,8 +116,8 @@ inline constexpr bool setting_enabled(Command c, bool fullscreen) {
 }
 struct HostRequest { std::uint64_t id{}; Command command{}; int step = 1; };
 
-// A cold-start read-only catalog for authored PC labels. The fallback
-// rasterizer belongs to the host UI and supplies its independent ASCII bitmap.
+// A cold-start read-only catalog for authored PC labels. PC menus share
+// the bundled glyph atlas prepared during window startup.
 void host_set_pc_settings_text(::at1::pc_settings_text::Catalog);
 void host_publish(const HostView &);
 bool host_take(HostRequest &);

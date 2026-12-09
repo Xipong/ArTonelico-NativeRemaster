@@ -90,9 +90,7 @@ int main() {
     Menu::draw_note(800,480,"😀",unknown);
     assert(fits(cyrillic,800,480) && fits(unknown,800,480));
     assert(cyrillic.width!=unknown.width || cyrillic.rgba!=unknown.rgba);
-    use_font(nullptr, false);
-    Menu::draw_note(800,480,"Ж",cyrillic);
-    Menu::draw_note(800,480,"?",unknown);
-    assert(cyrillic.rgba==unknown.rgba);
+    assert(find_glyph(U'😀') == find_glyph(U'?'));
+    assert(find_glyph(U'Ж') != find_glyph(U'?'));
     std::cout<<"PASS actual native quickmenu: malformed UTF-8 recovery, exact fitted boundaries, bilingual controls page\n";
 }

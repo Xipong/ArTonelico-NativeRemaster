@@ -2,112 +2,10 @@
 #include "at1_utf8.hpp"
 
 #include <algorithm>
-#include <cstring>
 #include <limits>
 
 namespace quickmenu {
 namespace {
-
-// The font: 5 x 8 pixels per letter, printable ASCII (32 to 126), drawn for this project (no font file, no licence to carry). One letter a
-// line, its 8 rows from the top separated by spaces, '#' a lit pixel. Capitals and digits use rows 0 to 6; row 7 is for the tails of
-// g, j, p, q, y and the comma.
-constexpr const char *kFont[95] = {
-    "..... ..... ..... ..... ..... ..... ..... .....",  // space
-    "..#.. ..#.. ..#.. ..#.. ..#.. ..... ..#.. .....",  // !
-    ".#.#. .#.#. ..... ..... ..... ..... ..... .....",  // "
-    ".#.#. .#.#. ##### .#.#. ##### .#.#. .#.#. .....",  // #
-    "..#.. .#### #.#.. .###. ..#.# ####. ..#.. .....",  // $
-    "##... ##..# ...#. ..#.. .#... #..## ...## .....",  // %
-    ".##.. #..#. #.#.. .#... #.#.# #..#. .##.# .....",  // &
-    "..#.. ..#.. ..... ..... ..... ..... ..... .....",  // '
-    "...#. ..#.. .#... .#... .#... ..#.. ...#. .....",  // (
-    ".#... ..#.. ...#. ...#. ...#. ..#.. .#... .....",  // )
-    "..... ..#.. #.#.# .###. #.#.# ..#.. ..... .....",  // *
-    "..... ..#.. ..#.. ##### ..#.. ..#.. ..... .....",  // +
-    "..... ..... ..... ..... ..... .##.. ..#.. .#...",  // ,
-    "..... ..... ..... ##### ..... ..... ..... .....",  // -
-    "..... ..... ..... ..... ..... .##.. .##.. .....",  // .
-    "..... ....# ...#. ..#.. .#... #.... ..... .....",  // /
-    ".###. #...# #..## #.#.# ##..# #...# .###. .....",  // 0
-    "..#.. .##.. ..#.. ..#.. ..#.. ..#.. .###. .....",  // 1
-    ".###. #...# ....# ...#. ..#.. .#... ##### .....",  // 2
-    "##### ...#. ..#.. ...#. ....# #...# .###. .....",  // 3
-    "...#. ..##. .#.#. #..#. ##### ...#. ...#. .....",  // 4
-    "##### #.... ####. ....# ....# #...# .###. .....",  // 5
-    "..##. .#... #.... ####. #...# #...# .###. .....",  // 6
-    "##### ....# ...#. ..#.. .#... .#... .#... .....",  // 7
-    ".###. #...# #...# .###. #...# #...# .###. .....",  // 8
-    ".###. #...# #...# .#### ....# ...#. .##.. .....",  // 9
-    "..... .##.. .##.. ..... .##.. .##.. ..... .....",  // :
-    "..... .##.. .##.. ..... .##.. ..#.. .#... .....",  // ;
-    "...#. ..#.. .#... #.... .#... ..#.. ...#. .....",  // <
-    "..... ..... ##### ..... ##### ..... ..... .....",  // =
-    ".#... ..#.. ...#. ....# ...#. ..#.. .#... .....",  // >
-    ".###. #...# ....# ...#. ..#.. ..... ..#.. .....",  // ?
-    ".###. #...# ....# .##.# #.#.# #.#.# .###. .....",  // @
-    ".###. #...# #...# ##### #...# #...# #...# .....",  // A
-    "####. #...# #...# ####. #...# #...# ####. .....",  // B
-    ".###. #...# #.... #.... #.... #...# .###. .....",  // C
-    "####. #...# #...# #...# #...# #...# ####. .....",  // D
-    "##### #.... #.... ####. #.... #.... ##### .....",  // E
-    "##### #.... #.... ####. #.... #.... #.... .....",  // F
-    ".###. #...# #.... #.### #...# #...# .#### .....",  // G
-    "#...# #...# #...# ##### #...# #...# #...# .....",  // H
-    ".###. ..#.. ..#.. ..#.. ..#.. ..#.. .###. .....",  // I
-    "..### ...#. ...#. ...#. ...#. #..#. .##.. .....",  // J
-    "#...# #..#. #.#.. ##... #.#.. #..#. #...# .....",  // K
-    "#.... #.... #.... #.... #.... #.... ##### .....",  // L
-    "#...# ##.## #.#.# #.#.# #...# #...# #...# .....",  // M
-    "#...# #...# ##..# #.#.# #..## #...# #...# .....",  // N
-    ".###. #...# #...# #...# #...# #...# .###. .....",  // O
-    "####. #...# #...# ####. #.... #.... #.... .....",  // P
-    ".###. #...# #...# #...# #.#.# #..#. .##.# .....",  // Q
-    "####. #...# #...# ####. #.#.. #..#. #...# .....",  // R
-    ".#### #.... #.... .###. ....# ....# ####. .....",  // S
-    "##### ..#.. ..#.. ..#.. ..#.. ..#.. ..#.. .....",  // T
-    "#...# #...# #...# #...# #...# #...# .###. .....",  // U
-    "#...# #...# #...# #...# #...# .#.#. ..#.. .....",  // V
-    "#...# #...# #...# #.#.# #.#.# #.#.# .#.#. .....",  // W
-    "#...# #...# .#.#. ..#.. .#.#. #...# #...# .....",  // X
-    "#...# #...# .#.#. ..#.. ..#.. ..#.. ..#.. .....",  // Y
-    "##### ....# ...#. ..#.. .#... #.... ##### .....",  // Z
-    ".###. .#... .#... .#... .#... .#... .###. .....",  // [
-    "..... #.... .#... ..#.. ...#. ....# ..... .....",  // backslash
-    ".###. ...#. ...#. ...#. ...#. ...#. .###. .....",  // ]
-    "..#.. .#.#. #...# ..... ..... ..... ..... .....",  // ^
-    "..... ..... ..... ..... ..... ..... ##### .....",  // _
-    ".#... ..#.. ..... ..... ..... ..... ..... .....",  // `
-    "..... ..... .###. ....# .#### #...# .#### .....",  // a
-    "#.... #.... #.##. ##..# #...# #...# ####. .....",  // b
-    "..... ..... .###. #.... #.... #...# .###. .....",  // c
-    "....# ....# .##.# #..## #...# #...# .#### .....",  // d
-    "..... ..... .###. #...# ##### #.... .###. .....",  // e
-    "..##. .#..# .#... ###.. .#... .#... .#... .....",  // f
-    "..... ..... .#### #...# #...# .#### ....# .###.",  // g
-    "#.... #.... #.##. ##..# #...# #...# #...# .....",  // h
-    "..#.. ..... .##.. ..#.. ..#.. ..#.. .###. .....",  // i
-    "...#. ..... ..##. ...#. ...#. ...#. #..#. .##..",  // j
-    "#.... #.... #..#. #.#.. ##... #.#.. #..#. .....",  // k
-    ".##.. ..#.. ..#.. ..#.. ..#.. ..#.. .###. .....",  // l
-    "..... ..... ##.#. #.#.# #.#.# #.#.# #.#.# .....",  // m
-    "..... ..... #.##. ##..# #...# #...# #...# .....",  // n
-    "..... ..... .###. #...# #...# #...# .###. .....",  // o
-    "..... ..... ####. #...# #...# ####. #.... #....",  // p
-    "..... ..... .#### #...# #...# .#### ....# ....#",  // q
-    "..... ..... #.##. ##..# #.... #.... #.... .....",  // r
-    "..... ..... .###. #.... .###. ....# ####. .....",  // s
-    ".#... .#... ###.. .#... .#... .#..# ..##. .....",  // t
-    "..... ..... #...# #...# #...# #..## .##.# .....",  // u
-    "..... ..... #...# #...# #...# .#.#. ..#.. .....",  // v
-    "..... ..... #...# #...# #.#.# #.#.# .#.#. .....",  // w
-    "..... ..... #...# .#.#. ..#.. .#.#. #...# .....",  // x
-    "..... ..... #...# #...# #...# .#### ....# .###.",  // y
-    "..... ..... ##### ...#. ..#.. .#... ##### .....",  // z
-    "...#. ..#.. ..#.. .#... ..#.. ..#.. ...#. .....",  // {
-    "..#.. ..#.. ..#.. ..#.. ..#.. ..#.. ..#.. .....",  // |
-    ".#... ..#.. ..#.. ...#. ..#.. ..#.. .#... .....",  // }
-    "..... ..... .#... #.#.# ...#. ..... ..... .....",  // ~
-};
 
 constexpr int kEntries = 8;
 constexpr Command kCommands[kEntries] = {Command::resume, Command::save, Command::load, Command::look,
@@ -122,18 +20,18 @@ template<class Visit> void visit_text(std::string_view text,Visit &&visit) {
         at+=scalar.bytes;
     }
 }
+const at1::native_ui::Glyph *find_glyph(char32_t scalar) {
+    if (!g_font) return nullptr;
+    if (const auto *glyph = g_font(scalar)) return glyph;
+    return g_font(U'?');
+}
 int ui_width(std::string_view text, int divisor=1) {
     int width=0;
     visit_text(text,[&](char32_t ch) {
-        const auto *glyph = g_font ? g_font(ch) : nullptr;
+        const auto *glyph = find_glyph(ch);
         const int advance=glyph ? glyph->advance : 12;
         width+=std::min((advance+divisor-1)/divisor,std::numeric_limits<int>::max()-width);
     });
-    return width;
-}
-int bitmap_width(std::string_view text) {
-    int width=0;
-    visit_text(text,[&](char32_t) { width+=std::min(6,std::numeric_limits<int>::max()-width); });
     return width;
 }
 const char *ui(const char *ru,const char *en){return g_russian?ru:en;}
@@ -146,14 +44,14 @@ std::string fit_control_text(std::string text,int pixels) {
     if(!at1::utf8::valid(text))text=at1::utf8::sanitize(text);
     if(ui_width(text)<=limit)return text;
     const std::string suffix="...";
-    if(ui_width(suffix)>limit)return {};
     const int budget=limit-ui_width(suffix);
+    if(budget<0)return {};
     int used=0;std::size_t end=0;
     // Linear in input length: long diagnostic paths must not repeatedly decode
     // the entire string once per removed character.
     while(end<text.size()){
         const auto scalar=at1::utf8::next(text,end);
-        const auto *glyph = g_font ? g_font(scalar.value) : nullptr;
+        const auto *glyph = find_glyph(scalar.value);
         const int advance=glyph ? glyph->advance : 12;
         if(advance>budget-used)break;
         used+=advance;end+=scalar.bytes;
@@ -172,12 +70,11 @@ constexpr std::uint32_t kPanel = rgba(12, 14, 20, 215), kFrame = rgba(96, 104, 1
 
 struct Canvas {
     Picture &p;
-    void ui_text(int x,int y,int s,const std::string &line,std::uint32_t color,int divisor=1) {
+    void ui_text(int x,int y,int s,std::string_view line,std::uint32_t color,int divisor=1) {
         visit_text(line,[&](char32_t ch) {
-            const auto *glyph = g_font ? g_font(ch) : nullptr;
+            const auto *glyph = find_glyph(ch);
             if (!glyph) {
-                bitmap_letter(x,y+(4/divisor)*s,(2/divisor)*s,ch,color);
-                x+=(12/divisor)*s;
+                x+=((12+divisor-1)/divisor)*s;
                 return;
             }
             const auto &g=*glyph;
@@ -206,21 +103,8 @@ struct Canvas {
 
     void fill(int x, int y, int w, int h, std::uint32_t color) {
         const int x0 = std::max(0, x), y0 = std::max(0, y), x1 = std::min(p.width, x + w), y1 = std::min(p.height, y + h);
+        if (x0 >= x1) return;
         for (int j = y0; j < y1; ++j) std::fill(p.rgba.begin() + j * p.width + x0, p.rgba.begin() + j * p.width + x1, color);
-    }
-    // one letter is 5 x 8 pixels of the font, each `s` x `s` screen pixels; a letter is 6 font pixels wide with its gap
-    void bitmap_letter(int x,int y,int s,char32_t ch,std::uint32_t color) {
-        const char *glyph=kFont[(ch>=32 && ch<=126 ? ch : U'?')-32];
-        for (int row=0;row<8;++row)
-            for (int col=0;col<5;++col)
-                if (glyph[row*6+col]=='#') fill(x+col*s,y+row*s,s,s,color);
-    }
-    void text(int x,int y,int s,std::string_view line,std::uint32_t color) {
-        visit_text(line,[&](char32_t ch) {bitmap_letter(x,y,s,ch,color);x+=6*s;});
-    }
-    void menu_text(bool configured,int x,int y,int s,const std::string &line,std::uint32_t color,int divisor=1) {
-        if (configured) ui_text(x,y,s,line,color,divisor);
-        else text(x,y,s,line,color);
     }
 };
 
@@ -421,36 +305,29 @@ void Menu::draw(int window_width, int window_height, const Values &values, Pictu
         return;
     }
     const int pad=8,bar_pad=5;
-    const bool configured=g_russian;
-    int divisor=1;
-    const auto width=[&](std::string_view text){return configured ? ui_width(text,divisor) : bitmap_width(text);};
-    int ink_height=8,overhang=0,bar_h=14,units_w=0,units_h=0;
-    std::string lines[kEntries],title,hint;
+    int divisor=g_russian ? 1 : 3;
+    const auto width=[&](std::string_view text){return ui_width(text,divisor);};
+    int ink_height=0,bar_h=0,units_w=0,units_h=0;
+    const std::string_view title=ui("Быстрое меню: игра на паузе","Quick menu - the game waits");
+    const std::string hint=values.confirm_key+": OK    F1 / Esc / "+values.cancel_key+ui(": назад",": back");
+    std::string lines[kEntries];
+    for (int i=0;i<kEntries;++i) lines[i]=entry_text(i,values,quit_armed_,g_russian);
     const auto layout=[&] {
-        const auto label=[&](const char *ru,const char *en){return configured ? ru : en;};
-        ink_height=configured ? 24/divisor : 8;
-        overhang=configured ? 24/divisor : 0;
+        ink_height=24/divisor;
         bar_h=ink_height+6;
-        title=label("Быстрое меню: игра на паузе","Quick menu - the game waits");
-        hint=values.confirm_key+": OK    F1 / Esc / "+values.cancel_key+label(": назад",": back");
         std::int64_t line_width=std::max(width(title),width(hint));
         for (int i=0;i<kEntries;++i) {
-            lines[i]=entry_text(i,values,quit_armed_,configured);
             const int key_width=width(kKeys[i]);
             line_width=std::max(line_width,std::int64_t(width(lines[i]))+
-                (configured ? (key_width ? key_width+24+overhang : 0) : 30));
+                (key_width ? key_width+24+ink_height : 0));
         }
-        if (line_width>std::numeric_limits<int>::max()-2*pad-2*bar_pad-overhang) return false;
-        units_w=2*pad+2*bar_pad+static_cast<int>(line_width)+overhang;
+        if (line_width>std::numeric_limits<int>::max()-2*pad-2*bar_pad-ink_height) return false;
+        units_w=2*pad+2*bar_pad+static_cast<int>(line_width)+ink_height;
         units_h=pad+ink_height+12+kEntries*bar_h+11+ink_height+pad;
         return fit_panel(window_width,window_height,units_w,units_h,6)>0;
     };
-    // A small window uses a half-size sample of the same localized glyphs.
-    if (!layout()) {
-        if (!configured) {out={};return;}
-        divisor=2;
-        if (!layout()) {out={};return;}
-    }
+    while (divisor <= 3 && !layout()) ++divisor;
+    if (divisor > 3) {out={};return;}
     const int s = std::max(1,fit_panel(int(std::int64_t(window_width)*23/25),
                                       int(std::int64_t(window_height)*4/5),units_w,units_h,6));
     out.width = units_w * s;
@@ -465,7 +342,7 @@ void Menu::draw(int window_width, int window_height, const Values &values, Pictu
     c.fill(0, 0, frame, out.height, kFrame);
     c.fill(out.width - frame, 0, frame, out.height, kFrame);
     int y = pad * s;
-    c.menu_text(configured,(pad+bar_pad)*s,y,s,title,kTitle,divisor);
+    c.ui_text((pad+bar_pad)*s,y,s,title,kTitle,divisor);
     y += (ink_height+6)*s;
     c.fill(pad * s, y, out.width - 2 * pad * s, std::max(1, s / 2), kFrame);
     y += 6 * s;
@@ -476,26 +353,25 @@ void Menu::draw(int window_width, int window_height, const Values &values, Pictu
     for (int i = 0; i < kEntries; ++i) {
         const bool lit = i == selected_;
         if (lit) c.fill(pad * s, y, out.width - 2 * pad * s, bar_h * s, kBar);
-        c.menu_text(configured,(pad+bar_pad)*s,y+3*s,s,lines[i],lit?kBarText:kText,divisor);
-        const std::string key = kKeys[i];
-        c.menu_text(configured,out.width-(pad+bar_pad+width(key)+overhang-1)*s,y+3*s,s,key,lit?kBarDim:kDim,divisor);
+        c.ui_text((pad+bar_pad)*s,y+3*s,s,lines[i],lit?kBarText:kText,divisor);
+        const std::string_view key = kKeys[i];
+        c.ui_text(out.width-(pad+bar_pad+width(key)+ink_height-1)*s,y+3*s,s,key,lit?kBarDim:kDim,divisor);
         y += bar_h * s;
     }
     y += 5 * s;
     c.fill(pad * s, y, out.width - 2 * pad * s, std::max(1, s / 2), kFrame);
     y += 6 * s;
-    c.menu_text(configured,(pad+bar_pad)*s,y,s,hint,kDim,divisor);
+    c.ui_text((pad+bar_pad)*s,y,s,hint,kDim,divisor);
 }
 
 void Menu::draw_note(int window_width, int window_height, const std::string &text, Picture &out) {
     const int pad = 5;
-    const bool configured=g_russian && std::any_of(text.begin(),text.end(),[](unsigned char c){return c>=128;});
-    const int ink_height=configured ? 24 : 8;
-    const int overhang=configured ? 24 : 0;
-    const int width=configured ? ui_width(text) : bitmap_width(text);
+    const int divisor=g_russian && std::any_of(text.begin(),text.end(),[](unsigned char c){return c>=128;}) ? 1 : 3;
+    const int ink_height=24/divisor;
+    const int width=ui_width(text,divisor);
     if (window_width<=0 || window_height<=0 ||
-        width>std::numeric_limits<int>::max()-2*pad-overhang) {out={};return;}
-    const int units_w=2*pad+width+overhang,units_h=2*pad+ink_height;
+        width>std::numeric_limits<int>::max()-2*pad-ink_height) {out={};return;}
+    const int units_w=2*pad+width+ink_height,units_h=2*pad+ink_height;
     const int y=window_height/20;
     if (!fit_panel(window_width,window_height-y,units_w,units_h,6)) {out={};return;}
     const int s = std::max(1,std::min(window_height/240,
@@ -511,7 +387,7 @@ void Menu::draw_note(int window_width, int window_height, const std::string &tex
     c.fill(0, out.height - frame, out.width, frame, kFrame);
     c.fill(0, 0, frame, out.height, kFrame);
     c.fill(out.width - frame, 0, frame, out.height, kFrame);
-    c.menu_text(configured,pad*s,pad*s,s,text,kTitle);
+    c.ui_text(pad*s,pad*s,s,text,kTitle,divisor);
 }
 
 }  // namespace quickmenu
