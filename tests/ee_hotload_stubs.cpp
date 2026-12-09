@@ -75,11 +75,13 @@ void state(ps2::state::Stream&) {}
 namespace ps2 {
 namespace renderer {
 void vblank(bool){std::abort();}
-bool display(std::vector<std::uint32_t>&,unsigned&,unsigned&){std::abort();}
+bool display(const DisplayPicture&,std::vector<std::uint32_t>&,unsigned&,unsigned&){std::abort();}
 void flush_and_wait(){std::abort();}
 void profile_frame_boundary(std::uint64_t,std::uint64_t){std::abort();}
-std::uint64_t primitives_drawn(){std::abort();}
 }
+std::uint64_t primitives_drawn(){std::abort();}
+bool display_frame(std::vector<std::uint32_t>&,unsigned&,unsigned&){std::abort();}
+void report_render_statistics(){std::abort();}
 namespace ipu {void decode_event(){std::abort();}}
 namespace iop {
 void vblank(bool){std::abort();}

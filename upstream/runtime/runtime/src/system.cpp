@@ -491,7 +491,7 @@ void vblank() {
     track_words();
     if (g_options.on_vblank) g_options.on_vblank();
     iop::sio2::flush_cards();
-    if (g_options.trace_iop_modules && g_frames % 25 == 0) std::fprintf(stderr, "[frame] %llu prims %llu\n", static_cast<unsigned long long>(g_frames), static_cast<unsigned long long>(renderer::primitives_drawn()));
+    if (g_options.trace_iop_modules && g_frames % 25 == 0) std::fprintf(stderr, "[frame] %llu prims %llu\n", static_cast<unsigned long long>(g_frames), static_cast<unsigned long long>(primitives_drawn()));
     hw::vblank_start();
     iop::vblank(true);
     schedule(hw::kEventVblankEnd + 100, now() + hblank_cycles() * 22u, [] { iop::vblank(false); });
@@ -1191,7 +1191,6 @@ Rendered render_pending(bool surface, const std::function<void()> &before_presen
     }, budget_ms);
 }
 
-void wait_render_work(int timeout_ms) { renderer::queue::render().wait_for_work(timeout_ms); }
 std::uint32_t render_wake_ticket() { return renderer::queue::render().wake_ticket(); }
 void wait_render_work(int timeout_ms, std::uint32_t observed_wake) { renderer::queue::render().wait_for_work(timeout_ms, observed_wake); }
 bool wait_render_deadline(std::chrono::steady_clock::time_point deadline,
@@ -1201,7 +1200,6 @@ bool wait_render_deadline(std::chrono::steady_clock::time_point deadline,
 void wake_render_thread() { renderer::queue::render().wake(); }
 
 std::uint64_t frames_run() { return g_observed_frame.load(std::memory_order_relaxed); }
-std::uint64_t primitives_drawn() { return renderer::primitives_drawn(); }
 // All button producers use the same ordered timeline. Analog/connection values
 // remain frame-latched alongside it; native consumers can inspect both edges.
 void submit_native_input(at1::input::Event event) {

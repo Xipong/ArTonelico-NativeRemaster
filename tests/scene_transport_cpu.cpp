@@ -51,7 +51,11 @@ void bus_order() {
         bus::Header h;
         const std::uint8_t *bytes;
         const auto receive = [&](bus::Type type, unsigned id) {
-            while (!render.peek(h, bytes)) render.wait_for_work(1);
+            for (;;) {
+                const auto wake = render.wake_ticket();
+                if (render.peek(h, bytes)) break;
+                render.wait_for_work(1,wake);
+            }
             assert(h.type == type && h.arg0 == id);
         };
         Stamp current{51, 9};

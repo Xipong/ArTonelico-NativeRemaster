@@ -326,10 +326,10 @@ void check_queued_battle_draws() {
     canvas.frame=42;canvas.owner_epoch=7;
     canvas.fills.push_back({{0,0,8,8}});
     assert(window::submit(canvas));
-    assert(!primitives_drawn() && gpu::ui_draws.empty());
+    assert(!ps2::primitives_drawn() && gpu::ui_draws.empty());
     queue::render().flush();
     drain();
-    assert(primitives_drawn()==1 && gpu::rendered.size()==1 && gpu::rendered[0].canvas);
+    assert(ps2::primitives_drawn()==1 && gpu::rendered.size()==1 && gpu::rendered[0].canvas);
     assert(source_texture(0).tex0==(1u<<20));
     assert(gpu::canvas_pixels==std::vector<std::uint32_t>{0x80444444});
 
@@ -347,7 +347,7 @@ void check_queued_battle_draws() {
     ps2::renderer::advance_world_epoch();
     queue::render().flush();
     drain();
-    assert(primitives_drawn()==1 && source_texture(0).tex0==(1u<<20));
+    assert(ps2::primitives_drawn()==1 && source_texture(0).tex0==(1u<<20));
     assert(gpu::ui_draws==expected && gpu::cancelled_dialogues==1);
 
     // Register immutable source meshes while graphics is parked. A later UI
@@ -455,10 +455,10 @@ void check_inline_screen_and_numbers() {
     assert(gpu::rendered.size()==1 && gpu::source_palettes==1);
     gpu::observe_render_turn=+[] {
         if(gpu::rendered.size()!=10)return;
-        assert(ps2::renderer::primitives_drawn()==10);
+        assert(ps2::primitives_drawn()==10);
         std::thread ee_log([] {
             queue::role()=queue::Role::Emulation;
-            assert(ps2::renderer::primitives_drawn()==1); // first budgeted turn
+            assert(ps2::primitives_drawn()==1); // first budgeted turn
         });
         ee_log.join();
         gpu::observe_render_turn=nullptr;

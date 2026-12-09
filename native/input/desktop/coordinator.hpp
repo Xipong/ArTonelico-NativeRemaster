@@ -58,8 +58,7 @@ public:
     void battle_body_draw(const at1_battle_pointer::BodyDraw &, SourceRam ram);
     void battle_primitive_draw(const at1_battle_pointer::PrimitiveDraw &, SourceRam ram);
     at1_battle_pointer::Binding battle_binding() const noexcept { return battle_identity_; }
-    void menu_keyboard_observe(Cpu &, std::uint32_t pc);
-    void menu_keyboard_observe(Cpu &, std::uint32_t pc, SourceRam ram);
+    void menu_keyboard_observe(Cpu &, std::uint32_t pc, SourceRam ram = guest_source_ram());
     std::uint32_t selector_pressed(Cpu &, ::at1::source_ui::WritableSourceRamView ram,
                                    std::uint32_t original, bool cancelling = false);
     std::uint32_t battle_ring_read(Cpu &,SourceRam,std::uint32_t,std::uint32_t pc);

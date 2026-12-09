@@ -355,13 +355,6 @@ Rendered render_pending(bool surface,const std::function<void(const DisplayPictu
     return result;
 }
 
-std::uint64_t primitives_drawn() {
-    // EE diagnostics sample the latest completed render turn, including
-    // partial/budgeted turns. Checkpoints own the exact renderer counter.
-    if(queue::active() && queue::role()!=queue::Role::Render)
-        return reported_primitives.load(std::memory_order_relaxed);
-    return g_primitives;
-}
 std::uint64_t render_source_frame() noexcept { return g_render_frame; }
 std::uint64_t input_source_frame() noexcept { return render_source_frame()+1; }
 #ifdef AT1_SCENE_GEOMETRY_DIAG
@@ -371,6 +364,14 @@ std::uint64_t geometry_source() noexcept { return g_render_frame; }
 } // namespace ps2::renderer
 
 namespace ps2 {
+
+std::uint64_t primitives_drawn() {
+    // EE diagnostics sample the latest completed render turn, including
+    // partial/budgeted turns. Checkpoints own the exact renderer counter.
+    if(renderer::queue::active() && renderer::queue::role()!=renderer::queue::Role::Render)
+        return renderer::source::reported_primitives.load(std::memory_order_relaxed);
+    return renderer::source::g_primitives;
+}
 
 void init_graphics() { renderer::init_for_window(nullptr); }
 

@@ -225,9 +225,6 @@ void Coordinator::save_observe(Cpu &c, std::uint32_t pc, SourceRam ram) {
         save_evidence_.clear_candidate();
     }
 }
-void Coordinator::menu_keyboard_observe(Cpu &c, std::uint32_t pc) {
-    menu_keyboard_observe(c,pc,guest_source_ram());
-}
 void Coordinator::menu_keyboard_observe(Cpu &c, std::uint32_t pc, SourceRam ram) {
     if(!enabled_)return;
     using Observer=void (Coordinator::*)(Cpu &,std::uint32_t,SourceRam);

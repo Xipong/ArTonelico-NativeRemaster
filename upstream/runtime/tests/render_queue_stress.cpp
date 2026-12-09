@@ -37,9 +37,10 @@ int run(std::size_t capacity, std::uint32_t messages, std::uint32_t seed) {
         while (expect < messages) {
             Header h;
             const std::uint8_t *payload = nullptr;
+            const auto wake = ring.wake_ticket();
             if (!ring.peek(h, payload)) {
                 const auto t0 = std::chrono::steady_clock::now();
-                ring.wait_for_work(2000);
+                ring.wait_for_work(2000,wake);
                 sleeps.fetch_add(1);
                 if (std::chrono::steady_clock::now() - t0 > std::chrono::milliseconds(100) && lost.fetch_add(1) == 3) {
                     std::printf("FAIL: the consumer slept over 100 ms with work posted 4 times (lost wake-ups), at message %u\n", expect);
@@ -160,7 +161,11 @@ void check_source_frontier() {
         for (unsigned n=0;n<10000;++n) ring.seal(std::make_unique<Ring::Picture>(n,n+1));
     });
     for (unsigned n=0;n<10000;++n) {
-        while (!ring.peek(h,payload)) ring.wait_for_work(100);
+        for (;;) {
+            const auto wake = ring.wake_ticket();
+            if (ring.peek(h,payload)) break;
+            ring.wait_for_work(100,wake);
+        }
         if (h.type!=kPresent || h.arg0!=n || ring.front_picture()->header.arg1!=n+1) std::abort();
         ring.pop();
     }
@@ -488,7 +493,11 @@ int check_pressure_journal() {
         Header h;
         const std::uint8_t *payload;
         // The batch cannot be seen until waiting for space forces publication.
-        while (!ring.peek(h,payload)) ring.wait_for_work(1000);
+        for (;;) {
+            const auto wake = ring.wake_ticket();
+            if (ring.peek(h,payload)) break;
+            ring.wait_for_work(1000,wake);
+        }
         std::this_thread::sleep_for(std::chrono::milliseconds(20));
         ring.pop();
     });

@@ -35,7 +35,7 @@ void check_battle_number_materials() {
         if(test%2) draw.row.kind=n::Kind::burst;
         else draw.row.maximum.number=*n::format(int(random()%10000));
         g_state=initial;
-        const auto before=primitives_drawn();
+        const auto before=ps2::primitives_drawn();
         const auto palettes=gpu::source_palettes;
         check(n::submitter.load()(draw));
         check(g_state.ctx[0].tex0==(draw.texture.tex0&ps2::scene_source::material_texture_fields) && g_state.ctx[0].alpha==0x44);
@@ -44,7 +44,7 @@ void check_battle_number_materials() {
         check(g_state.ctx[0].clamp==5 && g_state.fogcol==initial.fogcol);
         check(g_state.ctx[1].tex0==initial.ctx[1].tex0 && g_state.ctx[1].alpha==initial.ctx[1].alpha &&
               g_state.ctx[1].native_color==302 && g_state.ctx[1].native_depth==502);
-        check(primitives_drawn()==before+draw.row.glyphs() && gpu::source_palettes==palettes+1);
+        check(ps2::primitives_drawn()==before+draw.row.glyphs() && gpu::source_palettes==palettes+1);
         check(source_texture(0).image==draw.texture.image &&
               source_texture(0).palette==draw.texture.palette);
         check(gpu::selected==draw.texture.palette);

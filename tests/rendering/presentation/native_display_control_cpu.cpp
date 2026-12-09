@@ -365,7 +365,7 @@ void queued_effects() {
     const at1::effect_author::Pass *source_passes{};
     std::vector<std::uint64_t> order;
     gpu::effect_raster_order=&order;
-    const auto raster_before=ps2::renderer::primitives_drawn();
+    const auto raster_before=ps2::primitives_drawn();
     const auto source_draw=[&](std::shared_ptr<const authored_scene::Receipt> alternative,unsigned fog) {
         screen_source::Draw draw;draw.count=2;draw.vertices[1]={16,16,17,0x80808080};
         draw.effect_alternative=std::move(alternative);
@@ -399,12 +399,12 @@ void queued_effects() {
     // unrelated writer can all be queued before graphics takes its first turn.
     source_draw(receipts[1],1);source_draw(receipts[2],2);source_draw({},3);
     source_draw(receipts[0],4);
-    assert(ps2::renderer::primitives_drawn()==raster_before && gpu::effect_turns.empty());
+    assert(ps2::primitives_drawn()==raster_before && gpu::effect_turns.empty());
     while(!ring.empty())ps2::renderer::render_pending(false,{},1000);
     assert(receipts[0]->accepted());
     assert((order==std::vector<std::uint64_t>{11,12,13,20,21,14,15,16,17,1,2,3}));
     gpu::effect_raster_order=nullptr;
-    assert(ps2::renderer::primitives_drawn()==raster_before+12 && g_state.fogcol==4);
+    assert(ps2::primitives_drawn()==raster_before+12 && g_state.fogcol==4);
     // A canonical scratch writer and a display pair with a different depth
     // owner remain visible even when they belong to this accepted invocation.
     queue::role()=queue::Role::Emulation;
@@ -412,11 +412,11 @@ void queued_effects() {
     publish(at1::surface_resources::Turn{scratch,1,{0,0,640,448},{},true,false});
     source_draw(receipts[0],5);
     while(!ring.empty())ps2::renderer::render_pending(false,{},1000);
-    assert(ps2::renderer::primitives_drawn()==raster_before+13 && g_state.ctx[0].native_color==scratch->color.value);
+    assert(ps2::primitives_drawn()==raster_before+13 && g_state.ctx[0].native_color==scratch->color.value);
     g_state.ctx[0].native_color=receipts[0]->target.color;
     queue::role()=queue::Role::Emulation;source_draw(receipts[0],6);
     while(!ring.empty())ps2::renderer::render_pending(false,{},1000);
-    assert(ps2::renderer::primitives_drawn()==raster_before+14 && g_state.ctx[0].native_depth!=receipts[0]->target.depth);
+    assert(ps2::primitives_drawn()==raster_before+14 && g_state.ctx[0].native_depth!=receipts[0]->target.depth);
     for(unsigned i=1;i<receipts.size();++i)assert(!receipts[i]->accepted());
     assert(gpu::effect_turns.size()==receipts.size()-3);
     unsigned turn=0;
@@ -466,7 +466,7 @@ void retail_effect_batch() {
         at1::effect_author::Group group;group.owner=1;group.passes.emplace_back(at1::effect_author::Clear{});
         const auto offered=authored_scene::publish_for_cutover(authored_scene::source_stamp(551),std::move(group));
         assert(offered);
-        const auto raster=ps2::renderer::primitives_drawn();
+        const auto raster=ps2::primitives_drawn();
         const auto accepted=gpu::effect_turns.size();
         {
             cut::Scoped active(c,{1,551,offered},cut::Author::plain);
@@ -489,7 +489,7 @@ void retail_effect_batch() {
         assert(!cut::pending() && gpu::effect_turns.size()==accepted);
         while(!ring.empty())ps2::renderer::render_pending(false,{},1000);
         assert(offered->accepted()==!overlap && gpu::effect_turns.size()==accepted+unsigned(!overlap));
-        assert(ps2::renderer::primitives_drawn()==raster+(overlap?3:0));
+        assert(ps2::primitives_drawn()==raster+(overlap?3:0));
         queue::role()=queue::Role::Emulation;
     }
 }

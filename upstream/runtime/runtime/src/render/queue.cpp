@@ -449,10 +449,6 @@ static int spin_us() {
     return us;
 }
 
-void Ring::wait_for_work(int timeout_ms) {
-    wait_for_work(timeout_ms,wake_ticket());
-}
-
 void Ring::wait_for_work(int timeout_ms, std::uint32_t seen) {
     if (wake_ticket() != seen) return;
 #if (defined(__linux__) || defined(_WIN32))
