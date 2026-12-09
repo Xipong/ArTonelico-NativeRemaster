@@ -19,7 +19,7 @@ def numeric_fixture(template: Path, bodies: str) -> str:
         store = f'st64({address}, {xyz});\n    '
         observer = store + f'(void){call};'
         assert bodies.count(observer) == 1, observer
-        bodies = bodies.replace(observer, store + f'shop_layout::observe({address}, {xyz}, {call});')
+        bodies = bodies.replace(observer, store + f'packet_layout::observe({address}, {xyz}, {call});')
 
     fixture = template.read_text()
     assert fixture.count('// PRODUCERS') == 1

@@ -1,5 +1,5 @@
 #include "shop_numbers_fixture.hpp"
-#include "shop_numeric_layout.hpp"
+#include "packet_layout_capture.hpp"
 // PRODUCERS
 std::vector<std::uint64_t> render(unsigned record,unsigned value,unsigned fault=0,unsigned phase=3){
  constexpr unsigned ctx=0x1c00000,buffer=0x1c01000,card=0x1b00000,sp=0x1d00000;
@@ -14,7 +14,8 @@ std::vector<std::uint64_t> render(unsigned record,unsigned value,unsigned fault=
  st32(ctx,buffer);st32(ctx+48,1);std::memset(g_ram+buffer,0,16384);
  Cpu c{};c.r[28].w[0]=0xa7ea70;c.budget=1000000;c.r[29].w[0]=sp;c.r[21].w[0]=d;c.r[23].w[0]=ctx;c.r[22].w[0]=(1728+20)*16;c.r[30].w[0]=(1824+30)*16;
  descriptor(c,0);check(c.pc==0x118248&&c.r[29].w[0]==sp,"numeric completion ABI");
- const auto bytes=ld32(ctx)-buffer;check(bytes&&bytes<16384,"numeric packets");std::vector<std::uint64_t> out(bytes/8);std::memcpy(out.data(),g_ram+buffer,bytes);return shop_layout::finish(record, value, buffer, out);
+ const auto bytes=ld32(ctx)-buffer;check(bytes&&bytes<16384,"numeric packets");
+ return packet_layout::read(buffer,bytes,record,value);
 }
 int main(int argc,char**argv){try{
  check(argc==2,"ELF");std::ifstream f(argv[1],std::ios::binary);std::vector<std::uint8_t> elf((std::istreambuf_iterator<char>(f)),{});check(elf.size()==9974324,"retail size");std::copy(elf.begin()+0x1000,elf.end(),g_ram+0x100000);

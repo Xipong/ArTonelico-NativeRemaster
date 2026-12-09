@@ -1,8 +1,8 @@
 #include "party_panels_fixture.hpp"
 #include "at1_ui_screen.hpp"
-#include "party_layout_capture.hpp"
+#include "packet_layout_capture.hpp"
 void category_observe(unsigned address,std::uint64_t original,std::uint64_t projected){
- party_layout::observe(address, original, projected);
+ packet_layout::observe(address, original, projected);
 }
 static unsigned quad_packet;
 void observe_quad_vertex(unsigned index, std::uint64_t original, std::uint64_t projected) {
@@ -44,7 +44,7 @@ std::vector<std::uint64_t> render(unsigned record,unsigned mode,bool scoped=true
  }
  check(c.pc==ret&&c.r[29].w[0]==sp,"original producer ABI");
  auto size=ld32(ctx)-buffer;check(size&&size<16384,"packet bounds");
- std::vector<std::uint64_t> result(size/8);party_layout::read(result,buffer,size,record,mode);return result;
+ return packet_layout::read(buffer,size,record,mode);
 }
 int main(int argc,char**argv){try{
  check(argc==2,"ELF");std::ifstream f(argv[1],std::ios::binary);std::vector<std::uint8_t> elf((std::istreambuf_iterator<char>(f)),{});

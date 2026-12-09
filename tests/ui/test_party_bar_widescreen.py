@@ -2,8 +2,12 @@
 No production transform is enabled by this investigation fixture.
 """
 from pathlib import Path
-import os, re, hashlib, shlex, subprocess, tempfile, sys
+import os, re, hashlib, sys
 ROOT=Path(__file__).resolve().parents[2]
+sys.path.insert(0,str(ROOT/'tests'))
+from shop_packet_sources import compile_and_run
+
+
 def main():
  p=Path(os.environ['AT1_WIDE_GENERATED']); elf=Path(os.environ['AT1_ELF'])
  assert hashlib.sha256(elf.read_bytes()).hexdigest()=='2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15'
@@ -28,19 +32,11 @@ def main():
   if name=='solid':
    observer='ps2::at1_widescreen::session().party_bar_xyz(c, c.r[14].d[0])'
    assert body.count('(void)'+observer+';')==2
-   body=body.replace('(void)'+observer+';',f'party_layout::observe(c.r[13].w[0]+8, c.r[14].d[0], {observer});')
+   body=body.replace('(void)'+observer+';',f'packet_layout::observe(c.r[13].w[0]+8, c.r[14].d[0], {observer});')
    body=body.replace('L_0010F6F8:\n','L_0010F6F8:\n observe_solid(c);\n')
   bodies+=f'void {name}(Cpu&c,unsigned depth){{\n'+body+'}\n'
- fixture=(ROOT/'tests/ui/party_bar_widescreen.cpp').read_text().replace('// PRODUCERS','#include "party_layout_capture.hpp"\n'+bodies)
- copy='std::memcpy(packet.data(),g_ram+buffer,bytes)'
- assert fixture.count(copy)==1
- fixture=fixture.replace(copy,'party_layout::read(packet,buffer,bytes,7,current)')
- with tempfile.TemporaryDirectory() as d:
-  q=Path(d);(q/'test.cpp').write_text(fixture)
-  flags=['-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie'] if os.environ.get('AT1_SYSTEM_MENU_SANITIZE')=='1' else []
-  inc=Path(os.environ.get('AT1_RUNTIME_INCLUDE',ROOT/'upstream/runtime/runtime/include')).resolve()
-  subprocess.run([*shlex.split(os.environ.get('CXX','g++ -mavx2')),'-std=c++20','-O1','-g','-Wno-attributes',*flags,'-I'+str(ROOT/'tests'),'-I'+str(ROOT/'native'),'-I'+str(inc),str(q/'test.cpp'),str(ROOT/'native/at1_widescreen.cpp'),'-o',str(q/'test')],check=True)
-  subprocess.run([str(q/'test'),str(elf)],check=True)
+ fixture=(ROOT/'tests/ui/party_bar_widescreen.cpp').read_text().replace('// PRODUCERS',bodies)
+ compile_and_run(fixture, elf, runtime_include=os.environ.get('AT1_RUNTIME_INCLUDE'))
 
 
 def test_party_bar_widescreen(wide_stage):

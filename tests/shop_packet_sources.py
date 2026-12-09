@@ -26,7 +26,7 @@ def section(source, first, last):
     return source[source.index(f'L_{first:08X}:'):source.index(f'L_{last:08X}:')]
 
 
-def compile_and_run(source, elf, *, traced_widescreen=None):
+def compile_and_run(source, elf, *, traced_widescreen=None, runtime_include=None):
     with tempfile.TemporaryDirectory() as temporary:
         directory = Path(temporary)
         cpp = directory / 'shop.cpp'
@@ -42,7 +42,7 @@ def compile_and_run(source, elf, *, traced_widescreen=None):
         subprocess.run([
             *shlex.split(os.environ.get('CXX', 'g++ -mavx2')), '-std=c++20', '-O1', '-g',
             '-Wno-attributes', *flags, '-I', TESTS, '-I', ROOT / 'native',
-            '-I', ROOT / 'upstream/runtime/runtime/include', '-I', ROOT / 'upstream/runtime/engine/include',
+            '-I', runtime_include or ROOT / 'upstream/runtime/runtime/include', '-I', ROOT / 'upstream/runtime/engine/include',
             cpp, widescreen, '-o', exe,
         ], check=True)
         subprocess.run([exe, elf], check=True)

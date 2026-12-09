@@ -1,6 +1,6 @@
 #include "shop_numbers_fixture.hpp"
 #include "at1_inventory_quantity.hpp"
-#include "shop_numeric_layout.hpp"
+#include "packet_layout_capture.hpp"
 // PRODUCERS
 std::vector<std::uint64_t> render(unsigned record,unsigned value,unsigned fault=0,unsigned phase=3){
  constexpr unsigned ctx=0x1c00000,buffer=0x1c01000,card=0x1b00000,sp=0x1d00000;
@@ -15,7 +15,8 @@ std::vector<std::uint64_t> render(unsigned record,unsigned value,unsigned fault=
  st32(ctx,buffer);st32(ctx+48,1);std::memset(g_ram+buffer,0,16384);
  Cpu c{};c.r[28].w[0]=0xa7ea70;c.budget=1000000;c.r[29].w[0]=sp;c.r[21].w[0]=d;c.r[23].w[0]=ctx;c.r[22].w[0]=(1728+20)*16;c.r[30].w[0]=(1824+30)*16;
  descriptor(c,0);check(c.pc==0x118248&&c.r[29].w[0]==sp,"numeric completion ABI");
- const auto bytes=ld32(ctx)-buffer;check(bytes&&bytes<16384,"numeric packets");std::vector<std::uint64_t> out(bytes/8);std::memcpy(out.data(),g_ram+buffer,bytes);return shop_layout::finish(record, value, buffer, out);
+ const auto bytes=ld32(ctx)-buffer;check(bytes&&bytes<16384,"numeric packets");
+ return packet_layout::read(buffer,bytes,record,value);
 }
 void check_inventory_quantity_source(){
  constexpr unsigned ctx=0x1c00000,buffer=0x1c01000,sp=0x1d00000;
@@ -50,8 +51,8 @@ void check_inventory_quantity_source(){
   check(qty::decode(desc,widget,glyphs,formatted,mutated).has_value(),"unused packet padding not interpreted");
   auto wrong_text=std::vector<std::uint8_t>(formatted.begin(),formatted.end());wrong_text.front()='X';
   check(!qty::decode(desc,widget,glyphs,wrong_text,packet),"non-numeric source refused");
-  check(shop_layout::endpoints.size()==2*run->count,"both source XYZ stores observed");
-  shop_layout::endpoints.clear();
+  check(packet_layout::endpoints.size()==2*run->count,"both source XYZ stores observed");
+  packet_layout::endpoints.clear();
  }
 }
 int main(int argc,char**argv){try{
