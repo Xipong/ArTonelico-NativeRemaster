@@ -49,7 +49,6 @@ def original(block):
     ):
         block=block.replace(f'    (void)ps2::at1_widescreen::session().{expression};\n','')
     block=block.replace('    (void)ps2::at1_widescreen::session().observe_text_cache_miss(c);\n','')
-    block=block.replace('    ps2::at1_glyph_cache::stage_text(c.r[8].w[0], c.r[15].d[0]);\n','')
     return block
 
 

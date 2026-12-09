@@ -29,7 +29,6 @@ def original(text):
     # only those exact non-owning hooks to bind the complete source program.
     patterns=(
       r'    \(void\)ps2::at1_widescreen::session\(\)\.(?:party_panel_xyz|category_arrow_xyz)\([^\n]*\);\n',
-      r'    ps2::at1_ui_texture_source::stage_record_sprite\(c\);\n',
       r'    if \(ps2::at1_ui_texture_source::prepare_record_sprite\(c\)\) goto L_00111900;\n',
     )
     for pattern in patterns:text=re.sub(pattern,'',text)

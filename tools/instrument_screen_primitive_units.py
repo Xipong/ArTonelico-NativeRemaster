@@ -58,8 +58,6 @@ def native_hooks(name):
 
 
 def original(name,block):
-    if name=='unit_000B.cpp':
-        block=block.replace('    ps2::at1_glyph_cache::stage_record(c.r[13].w[0], c.r[19].w[0], c.r[15].d[0]);\n','')
     if name in ('unit_0009.cpp','unit_000A.cpp'):
         from instrument_authored_effect_units import known_optional,original_projected_hse
         for pc,hooks in native_hooks(name).items():

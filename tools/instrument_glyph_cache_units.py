@@ -60,9 +60,7 @@ def instrument_unit(name,text,elf):
             raise ValueError('record sprite source ELF drift')
         if sha256(block.encode('ascii')).hexdigest()!='bd14770a7aeaff84cd2c93af7a68a7ac2945213b2ff7cdc60bfbb1d2dc4c5e4f':
             raise ValueError('record sprite complete source AOT body drift')
-        store='    st64((c.r[13].w[0] + 16u), c.r[15].d[0]);\n'
-        changed=exact(block,store,store+'    ps2::at1_ui_texture_source::stage_record_sprite(c);\n')
-        changed=exact(changed,'L_00111880:\n','L_00111880:\n'
+        changed=exact(block,'L_00111880:\n','L_00111880:\n'
             '    if (ps2::at1_ui_texture_source::prepare_record_sprite(c)) goto L_00111900;\n')
         return '#include "at1_ui_texture_source.hpp"\n'+exact(text,block,changed)
     for lo,hi,pin in (AOT[:2] if name=='unit_000C.cpp' else AOT[2:]):
