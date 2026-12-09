@@ -3,13 +3,10 @@
 // Offline EE analysis and AOT generation helpers.
 
 #include "analysis.hpp"
-#include "codegen.hpp"
 #include "elf.hpp"
 
 #include <cstdint>
-#include <filesystem>
 #include <map>
-#include <set>
 #include <string>
 #include <vector>
 
@@ -38,19 +35,5 @@ struct CodeWindow {
 // words: the game writes the window's data freely, and a change any translation covers is a different image and a call into it must
 // pick the other module.
 std::vector<std::pair<std::uint32_t, std::uint32_t>> checks_for_window(const CodeWindow &o, const Program &program);
-
-// ---------------------------------------------------------------------------------------------------------------- capturing
-
-// The code windows of an executable (what scripts/windows.py list prints): an executable LOAD segment with no file contents is a
-// window the game unpacks different code into as it goes. Each is 16 KiB aligned; a second window in the same unit moves up.
-inline constexpr std::uint32_t kWindowUnit = 0x4000;
-inline constexpr std::uint32_t kWindowCap = 0x40000;
-std::vector<std::uint32_t> code_windows(const std::vector<std::uint8_t> &elf);
-
-// Every segment that has contents in the file, code or data: {address, size in memory}. Memory the game loads code into does not overlap them.
-std::vector<std::pair<std::uint32_t, std::uint32_t>> file_segments(const std::vector<std::uint8_t> &elf);
-
-// The executable segments that have contents in the file (what the program itself translates): {address, size in memory}.
-std::vector<std::pair<std::uint32_t, std::uint32_t>> code_segments(const std::vector<std::uint8_t> &elf);
 
 }  // namespace recomp

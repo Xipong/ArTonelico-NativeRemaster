@@ -1,32 +1,14 @@
 // Adapted synthetic regression from ps2-native-recomp f203a0ad (MIT).
 // Copyright (c) 2026 Samir Nuri, exoteric33; see upstream/runtime/LICENSE.
-#include "eerecomp_gen.hpp"
 #include "elf.hpp"
 #include <cstdio>
 #include <cstring>
 #include <fstream>
-#include <iterator>
 #include <stdexcept>
 int failed = 0;
 void check(bool ok, const char* why) { if (!ok) { ++failed; std::printf("FAIL %s\n", why); } }
 template<class T> void put(std::vector<std::uint8_t>& b, std::size_t at, T value) { std::memcpy(b.data()+at, &value, sizeof value); }
 int main(int argc, char** argv) {
-    if (argc == 3 && std::string(argv[1]) == "--inspect") {
-        std::ifstream file(argv[2], std::ios::binary);
-        if (!file) return 2;
-        const std::vector<std::uint8_t> bytes{std::istreambuf_iterator<char>(file), {}};
-        const auto image = recomp::Image::load(bytes);
-        std::printf("entry %08x\n", image.entry());
-        for (const auto& s : image.segments()) {
-            std::uint64_t hash = 14695981039346656037ull;
-            for (auto b : s.bytes) hash = (hash ^ b) * 1099511628211ull;
-            std::printf("segment %08x %zu %u %u %016llx\n", s.address, s.bytes.size(), unsigned(s.executable), s.initialized_size, (unsigned long long)hash);
-        }
-        for (auto w : recomp::code_windows(bytes)) std::printf("window %08x\n", w);
-        for (auto [a,n] : recomp::code_segments(bytes)) std::printf("code %08x %u\n", a,n);
-        for (auto [a,n] : recomp::file_segments(bytes)) std::printf("file %08x %u\n", a,n);
-        return 0;
-    }
     // The static translator and code-window scanner apply the same bounds: ignore empty or out-of-RAM segments
     // (Champions of Norrath's 0-byte entry at 0, PES 6's 0x03000000, Onimusha's 0x03800000, WRC 3's 0x70000000) and
     // bound 16 KiB window stepping by each overlay slot's extent (Yu-Gi-Oh! Duelists of the Roses's 833 overlay headers
@@ -50,15 +32,11 @@ int main(int argc, char** argv) {
             add_ph(6 + i, 0, 0x01E00000u, 0u, 0x8000u, 7u);       // 50 overlay headers sharing one 32 KiB slot (2 x 16 KiB units)
 
         if (argc == 2) { std::ofstream f(argv[1], std::ios::binary); f.write(reinterpret_cast<const char*>(elf.data()), elf.size()); }
-        const auto wins = recomp::code_windows(elf);
-        check(wins.size() == 2 && wins[0] == 0x01E00000u && wins[1] == 0x01E04000u,
-              "code_windows: ignores 0-size and out-of-RAM headers and bounds stepping to the overlay slot");
         const auto img = recomp::Image::load(elf);
         check(img.segments().size() == 2 && img.segments()[0].address == 0x00100000u &&
               img.segments()[1].address == 0x00200000u && img.segments()[1].bytes.size() == 0x3000u,
               "Image::load: skips scratchpad/out-of-RAM headers and merges overlapping zero-file-size BSS segments");
     }
-    if (argc == 3 && std::string(argv[2]) == "--compat-only") return failed ? 1 : 0;
     // Local safety guards: fail before allocation/copy, not host overflow.
     for (int variant = 0; variant < 3; ++variant) {
         std::vector<std::uint8_t> elf(100);
