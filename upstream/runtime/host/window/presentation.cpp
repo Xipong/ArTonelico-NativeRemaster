@@ -110,7 +110,7 @@ void publish_window_mode() {
         ps2::wake_render_thread();
 }
 
-PresentationService service_gpu_presentation(ps2::tail_trace::WindowPresentTrace *trace, bool allow_record) {
+PresentationService service_gpu_presentation(ps2::tail_trace::WindowPresentTrace *trace, bool allow_record,bool successor_queued) {
     using ps2::tail_trace::WindowDecision;
     const auto begin=trace ? ps2::tail_trace::Clock::now() : ps2::tail_trace::Clock::time_point{};
     WindowDecision result=WindowDecision::unavailable;
@@ -121,7 +121,7 @@ PresentationService service_gpu_presentation(ps2::tail_trace::WindowPresentTrace
         result=WindowDecision::hidden;
     } else {
         using ps2::renderer::gpu::PictureAdmission;
-        switch (ps2::renderer::gpu::present_scheduled_picture(allow_record)) {
+        switch (ps2::renderer::gpu::present_scheduled_picture(allow_record,successor_queued)) {
         case PictureAdmission::no_work: result=WindowDecision::no_work; break;
         case PictureAdmission::deferred: result=WindowDecision::capped; break;
         case PictureAdmission::pending: result=WindowDecision::pending; break;
@@ -286,8 +286,10 @@ int run_window(const std::function<int()> &emulate,
         const auto t0=g_waits.on ? WaitLog::Clock::now() : WaitLog::Clock::time_point{};
         const bool exact_or_interactive=drain_diagnostic_sources ||
             g_render_window.load(std::memory_order_acquire)!=WindowMode::animating;
-        const bool allow_record=source_catchup.allow_visual(ps2::pending_source_pictures(),exact_or_interactive);
-        const auto service=service_gpu_presentation(trace_slow || trace_prior ? present_trace.get() : nullptr,allow_record);
+        const auto pending=ps2::pending_source_pictures();
+        const bool allow_record=source_catchup.allow_visual(pending,exact_or_interactive);
+        const auto service=service_gpu_presentation(trace_slow || trace_prior ? present_trace.get() : nullptr,
+            allow_record,!allow_record && pending>=2 && !exact_or_interactive);
         if (service.admitted) source_catchup.admitted();
         // A cap that cannot currently admit a picture must not keep slicing
         // the mandatory source tape. During recovery keep the full bounded

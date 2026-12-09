@@ -210,6 +210,28 @@ void scheduled_picture_pixels() {
     picture(0x800000ff,83'333'335);
     need(present_scheduled_picture(false)==PictureAdmission::pending,"defer another optional sample");
     present();check(96,72,0xff);
+    // A deferred but already superseded output must not force a full-color
+    // fork when the next authored writer touches its source bank.
+    picture(0x8000ff00,100'000'002);
+    wait_idle();
+    const auto generation=visual::output->source_generation();
+    need(generation && scheduled_picture_available(),"select an actual physical bank");
+    const auto superseded=visual::superseded_source_colors;
+    need(present_scheduled_picture(false,true)==PictureAdmission::pending &&
+         g_picture.available && !scheduled_picture_available() &&
+         visual::superseded_source_colors==superseded+1,
+         "retire only the superseded visual selection, not its source identity");
+    auto pixels=std::make_shared<const std::vector<std::uint32_t>>(640*448,0x80ff0000);
+    upload_surface_pixels(pages->colors[0].value,640,448,std::move(pixels),false,{});
+    need(hw::scene_read_color(pages->colors[0].value).generation==generation,
+         "a bank with no remaining reader must not allocate a preserving color fork");
+    need(publish_source_until({pages->colors[0].value,640,448},{0,1,116'666'669},0,
+            ::at1::camera::classic_aspect,{},{},PresentationClock::time_point::max())==SourceProgress::complete,
+         "publish the actual ordered successor after dropping the optional display selection");
+    present();check(96,72,0xff0000);
+    advance_blank_source(::at1::camera::classic_aspect);
+    need(!g_picture.available && !visual::output->has_selection(),
+         "a blank scanout retires its obsolete source color lease");
     stop_presentation();
     at1VkTextureRelease(std::exchange(scheduled_drawable,nullptr));
     std::puts("PASS scheduled source-to-drawable pixels across hold, resize, suspend, reset and surface replacement.");

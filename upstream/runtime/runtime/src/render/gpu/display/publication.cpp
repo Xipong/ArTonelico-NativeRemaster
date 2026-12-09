@@ -72,6 +72,7 @@ void advance_blank_source(::at1::camera::AspectRatio next_aspect) {
     // before acknowledging the blank source; it cannot re-admit stale UI.
     if (g_picture.available) {
         suspend_presentation();
+        if (visual::output) visual::output->discard_selection();
         g_picture.available=false;
     }
     if (!g_pc_scene || g_hardware_scene_aspect == next_aspect) return;

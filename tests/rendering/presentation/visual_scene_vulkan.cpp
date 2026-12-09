@@ -277,8 +277,10 @@ void repeated_visual_output(At1VkDevice device) {
     output.publish({source.image,newer,2,72},{});
     const auto repeated=output.sample(*output.reserve({7,0},group),{7,0},20,true,nullptr,5);
     assert(repeated.group==sampled.group && repeated.generation==2 && created==descriptors);
+    output.discard_selection();
+    assert(!output.has_selection() && !reserve({7,first_index}) && !reader.expired());
     output.publish({},Output::Publication{.target=source_target,.scene=std::make_shared<TimedClear>()});
-    assert(!output.has_source() && output.needs_sample() && !reader.expired());
+    assert(output.has_selection() && !output.has_source() && output.needs_sample() && !reader.expired());
     output.submitted(sampled.recording,{7,first_index});
     sampled.recording={};
     assert(reader.expired());

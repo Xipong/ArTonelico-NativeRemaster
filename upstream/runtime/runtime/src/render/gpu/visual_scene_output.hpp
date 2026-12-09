@@ -80,6 +80,15 @@ public:
     void reset() noexcept {
         reset_scene();source_={};
     }
+    // A selected but superseded picture is not an immutable GPU reader.
+    // Submitted recordings retain their own source seal/scene and slots.
+    // Do not reset the slot epoch or touch their completion receipts here.
+    void discard_selection() noexcept {
+        source_={};
+        scene_.reset();
+        fixed_time_.reset();
+    }
+    bool has_selection() const noexcept { return has_source() || bool(scene_); }
     const Scene::Lease &scene() const noexcept { return scene_; }
     bool has_source() const noexcept { return bool(source_.image); }
     bool needs_sample() const noexcept { return scene_ && (!has_source() || source_.recording); }

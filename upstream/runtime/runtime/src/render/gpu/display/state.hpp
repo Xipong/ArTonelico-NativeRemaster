@@ -550,6 +550,7 @@ extern std::unique_ptr<VisualSceneOutput> output;
 extern host_presentation::VisualClock clock;
 extern std::uint64_t rendered;
 extern std::uint64_t shown;
+extern std::uint64_t superseded_selections, superseded_source_colors;
 
 using Fence=::at1::vulkan_scene::VisualFence;
 
