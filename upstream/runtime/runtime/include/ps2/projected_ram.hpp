@@ -1,6 +1,7 @@
 #pragma once
 #include "ram_snapshot.hpp"
 #include <map>
+#include <utility>
 
 namespace ps2 {
 
@@ -16,14 +17,24 @@ class ProjectedRam {
     using Map=std::map<std::uint32_t,Slice>;
     Map slices_;
     std::uint32_t begin_=0,end_=0;
+    // A search between two live slices proves the entire gap is CPU-owned.
+    // Repeated accesses there need no tree walk. All topology changes that
+    // can publish new bytes call update_bounds before returning to the EE.
+    mutable std::uint32_t gap_begin_{},gap_end_{};
     void update_bounds() {
+        gap_end_=0;
         begin_=empty()?0:slices_.begin()->first;
         end_=empty()?0:slices_.rbegin()->second.end;
     }
 
     auto first_overlap(std::uint32_t at) const {
         auto it=slices_.lower_bound(at);
-        if(it!=slices_.begin() && std::prev(it)->second.end>at) --it;
+        const auto previous_end=it==slices_.begin() ? 0u : std::prev(it)->second.end;
+        if(previous_end>at)return std::prev(it);
+        if(it!=slices_.end() && at<it->first) {
+            gap_begin_=previous_end;
+            gap_end_=it->first;
+        }
         return it;
     }
     Map::const_iterator split(std::uint32_t at) {
@@ -38,8 +49,20 @@ class ProjectedRam {
 
 public:
     bool empty() const {return slices_.empty();}
+    std::uint32_t first_pending(std::uint32_t limit) const noexcept {return end_ ? begin_:limit;}
+    std::uint32_t end_pending() const noexcept {return end_;}
+    // The maximal CPU-owned interval containing at, or an empty interval
+    // when at is device-owned. Both outside edges avoid a tree traversal.
+    std::pair<std::uint32_t,std::uint32_t> cpu_gap(std::uint32_t at,std::uint32_t limit) const {
+        if(at<begin_)return {0,begin_};
+        if(at>=end_)return {end_,limit};
+        if(gap_begin_<=at && at<gap_end_)return {gap_begin_,gap_end_};
+        const auto it=first_overlap(at);
+        if(it!=slices_.end() && it->first<=at)return {at,at};
+        return {gap_begin_,gap_end_};
+    }
     bool intersects(std::uint32_t at,std::uint32_t end) const {
-        return at<end_ && begin_<end;
+        return at<end_ && begin_<end && !(gap_begin_<=at && end<=gap_end_);
     }
     template<class F>
     void visit(std::uint32_t at,std::uint32_t end,F consume) const {
@@ -57,6 +80,26 @@ public:
         return std::min(end,std::max(it->first,at))-at;
     }
     void replace(std::uint32_t at,std::uint32_t end,std::shared_ptr<const DeviceRamBytes> source={}) {
+        // The usual whole-bank publication needs one node, not a temporary
+        // tree and a merge. Replacing the same surviving range needs no
+        // allocation at all; its extent/offset still describe the new value.
+        if(source) {
+            if(empty()) {
+                slices_.emplace(at,Slice{end,end-at,0,std::move(source)});
+                update_bounds();
+                return;
+            }
+            if(slices_.size()==1 && at==begin_ && end==end_) {
+                slices_.begin()->second=Slice{end,end-at,0,std::move(source)};
+                return;
+            }
+        } else if(at<=begin_ && end>=end_) {
+            // Complete CPU overwrite: no boundary split, tree lookup or
+            // device read is necessary, even for an unready receipt.
+            slices_.clear();
+            update_bounds();
+            return;
+        }
         if(!source && (!intersects(at,end) || prefix(at,end)==end-at))return;
         std::map<std::uint32_t,Slice> replacement;
         if(source)replacement.emplace(at,Slice{end,end-at,0,std::move(source)});

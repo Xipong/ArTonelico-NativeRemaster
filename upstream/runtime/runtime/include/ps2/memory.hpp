@@ -37,7 +37,6 @@ struct Write {
     std::function<void(std::uint8_t *)> complete;
     std::shared_ptr<const DeviceRamBytes> projection;
 };
-inline thread_local std::unique_ptr<std::deque<Write>> writes;
 inline std::atomic<bool> pending{false};
 // Every record enters and leaves the same EE FIFO. An owner's completion
 // fence can name the exact prefix without putting an ID in each tile write.
@@ -57,53 +56,115 @@ struct Bounds {
         return bytes && at<end && (at>=first || bytes>first-at);
     }
 };
-inline thread_local Bounds bounds;
+// Keep the receipts and their interval bounds together. Only the publishing
+// thread has a pointer while they are live. Ordinary accesses need neither
+// a TLS initializer for the containers nor a search through their contents.
+struct Owner {
+    struct Gap {
+        std::uint32_t first{},end{};
+        bool contains(std::uint32_t at,std::uint32_t stop) const noexcept {
+            return first<=at && stop<=end;
+        }
+    };
+    // A conservative envelope for both kinds of writes, followed by two
+    // exact CPU-owned gaps. Accesses outside the envelope never inspect
+    // either container, and alternating stack/heap gaps need no search.
+    std::uint32_t first_pending=kRamSize,end_pending{};
+    Gap cpu_gap[2]{};
+    Bounds callback_bounds;
+    ProjectedRam projected;
+    std::deque<Write> writes;
+};
+inline constinit thread_local Owner *active{};
 
-inline thread_local std::unique_ptr<ProjectedRam> projected;
-inline bool has_callbacks() {return writes && !writes->empty();}
-inline bool has_projection() {return projected && !projected->empty();}
-inline void check_owner() {
-    if(pending.load(std::memory_order_acquire) && !has_callbacks() && !has_projection())
-        throw std::logic_error("guest RAM publication or observation crossed its EE owner");
+[[noreturn,gnu::noinline]] inline void wrong_owner() {
+    throw std::logic_error("guest RAM publication or observation crossed its EE owner");
 }
-inline void refresh_pending() {
-    pending.store(has_callbacks() || has_projection(),std::memory_order_release);
+inline Owner *current() {
+    auto *owner=active;
+    if(!owner && pending.load(std::memory_order_acquire)) [[unlikely]] wrong_owner();
+    return owner;
+}
+inline Owner &for_publication() {
+    if(auto *owner=current())return *owner;
+    static thread_local Owner storage;
+    return storage;
+}
+inline void refresh_pending(Owner &owner) {
+    owner.first_pending=std::min(owner.callback_bounds.first,owner.projected.first_pending(kRamSize));
+    owner.end_pending=std::max(owner.callback_bounds.end,owner.projected.end_pending());
+    // A newly published or relocated write can occupy either cached gap.
+    // Retiring only part of the callback FIFO cannot invalidate a gap.
+    owner.cpu_gap[0]={};
+    owner.cpu_gap[1]={};
+    active=owner.writes.empty() && owner.projected.empty() ? nullptr : &owner;
+    pending.store(active!=nullptr,std::memory_order_release);
 }
 
-inline void materialize(std::size_t count) {
+inline void materialize(Owner &owner,std::size_t count) {
     while(count--) {
-        auto &write=writes->front();
+        auto &write=owner.writes.front();
         write.complete(g_ram+write.at);
-        writes->pop_front();
+        owner.writes.pop_front();
         ++completed;
     }
-    if(writes->empty()) {
-        bounds={};
-        refresh_pending();
+    if(owner.writes.empty()) {
+        owner.callback_bounds={};
+        refresh_pending(owner);
     }
 }
-inline void observe_callbacks(std::uint32_t at,std::size_t bytes) {
-    if(!pending.load(std::memory_order_acquire) || !bytes || at>=kRamSize)return;
-    if(!has_callbacks() || !bounds.intersects(at,bytes))return;
+inline void observe_callbacks(Owner &owner,std::uint32_t at,std::size_t bytes) {
+    if(!owner.callback_bounds.intersects(at,bytes))return;
     const auto end=std::uint64_t(at)+std::min(bytes,std::size_t(kRamSize-at));
     std::size_t through=0,index=0;
-    for(const auto &write:*writes) {
+    for(const auto &write:owner.writes) {
         ++index;
         if(write.at<end && at<std::uint64_t(write.at)+write.bytes)through=index;
     }
     // Complete the ordered prefix, not later unrelated writes. Metadata
     // publication by a completed capture follows exactly the same order.
-    if(through)materialize(through);
+    if(through)materialize(owner,through);
+}
+[[gnu::noinline]] inline void resolve(Owner &owner,std::uint32_t at,std::uint32_t end,bool overwrite) {
+    observe_callbacks(owner,at,end-at);
+    if(!owner.projected.intersects(at,end))return;
+    if(overwrite)owner.projected.replace(at,end);
+    else owner.projected.observe(at,end,g_ram);
+    refresh_pending(owner);
+}
+// Intersect the device's exact free interval with the callback FIFO's
+// free interval. A callback scan on a miss proves the entire gap, not just
+// the current access. Never skip an actual overlapping callback or alter
+// the ordered prefix that resolve() must complete.
+inline bool remember_cpu_gap(Owner &owner,std::uint32_t at,std::uint32_t end) {
+    auto [first,stop]=owner.projected.cpu_gap(at,kRamSize);
+    if(stop<end)return false;
+    const auto &bounds=owner.callback_bounds;
+    if(at<bounds.first)stop=std::min(stop,bounds.first);
+    else if(at>=bounds.end)first=std::max(first,bounds.end);
+    else for(const auto &write:owner.writes) {
+        const auto write_end=write.at+static_cast<std::uint32_t>(write.bytes);
+        if(write_end<=at)first=std::max(first,write_end);
+        else if(write.at>=end)stop=std::min(stop,write.at);
+        else return false;
+    }
+    if(stop<end)return false;
+    owner.cpu_gap[1]=owner.cpu_gap[0];
+    owner.cpu_gap[0]={first,stop};
+    return true;
+}
+// Keep miss handling out of the hot function, including its register saves.
+[[gnu::noinline]] inline void resolve_or_cache(Owner &owner,std::uint32_t at,std::uint32_t end,bool overwrite) {
+    if(!remember_cpu_gap(owner,at,end))resolve(owner,at,end,overwrite);
 }
 [[gnu::noinline]] inline void access(std::uint32_t at,std::size_t bytes,bool overwrite) {
     if(!bytes || at>=kRamSize)return;
-    check_owner();
-    observe_callbacks(at,bytes);
+    auto *owner=current();
+    if(!owner)return;
     const auto end=at+static_cast<std::uint32_t>(std::min(bytes,std::size_t(kRamSize-at)));
-    if(!projected || !projected->intersects(at,end))return;
-    if(overwrite)projected->replace(at,end);
-    else projected->observe(at,end,g_ram);
-    refresh_pending();
+    if(at>=owner->end_pending || end<=owner->first_pending ||
+       owner->cpu_gap[0].contains(at,end) || owner->cpu_gap[1].contains(at,end))return;
+    resolve_or_cache(*owner,at,end,overwrite);
 }
 }
 
@@ -120,11 +181,10 @@ inline void publish_device_ram(std::uint32_t at,std::size_t bytes,std::shared_pt
     if(!source || !bytes || at>=kRamSize || bytes>kRamSize-at)
         throw std::invalid_argument("invalid device RAM value");
     using namespace deferred_ram;
-    check_owner();
-    observe_callbacks(at,bytes);
-    if(!projected)projected=std::make_unique<ProjectedRam>();
-    projected->replace(at,at+static_cast<std::uint32_t>(bytes),std::move(source));
-    pending.store(true,std::memory_order_release);
+    auto &owner=for_publication();
+    observe_callbacks(owner,at,bytes);
+    owner.projected.replace(at,at+static_cast<std::uint32_t>(bytes),std::move(source));
+    refresh_pending(owner);
     scene_registry_revision::written_ram(at,static_cast<unsigned>(bytes));
 }
 // Only the author that published the write can retire its metadata fence.
@@ -132,20 +192,22 @@ inline void publish_device_ram(std::uint32_t at,std::size_t bytes,std::shared_pt
 inline void ram_observe_through(std::uint64_t frontier) {
     using namespace deferred_ram;
     if(frontier<=completed)return;
-    if(frontier>issued || !writes || frontier-completed>writes->size())
+    auto *owner=current();
+    if(frontier>issued || !owner || frontier-completed>owner->writes.size())
         throw std::logic_error("guest RAM completion fence crossed its EE owner");
-    materialize(static_cast<std::size_t>(frontier-completed));
+    materialize(*owner,static_cast<std::size_t>(frontier-completed));
 }
 inline void ram_observe_all() {ram_observe(0,kRamSize);}
 // A full state replacement can fail before writing any bytes. Keep the
 // device-owned values until the reader commits the complete RAM image.
 template<class Write>
 inline void replace_ram_image(Write write) {
-    deferred_ram::check_owner();
-    deferred_ram::observe_callbacks(0,kRamSize);
+    if(auto *owner=deferred_ram::current())deferred_ram::observe_callbacks(*owner,0,kRamSize);
     write(g_ram,kRamSize);
-    deferred_ram::projected.reset();
-    deferred_ram::refresh_pending();
+    if(auto *owner=deferred_ram::current()) {
+        owner->projected={};
+        deferred_ram::refresh_pending(*owner);
+    }
 }
 inline std::uint8_t *ram_access_all() {
     ram_observe_all();
@@ -162,22 +224,23 @@ inline std::optional<OwnedRamSnapshot> snapshot_deferred_ram_region(std::uint32_
     if (at > kRamSize || bytes > kRamSize-at) throw std::out_of_range("invalid guest RAM snapshot");
     if (!bytes || !deferred_ram::pending.load(std::memory_order_acquire)) return {};
     using namespace deferred_ram;
-    check_owner();
+    auto *owner=current();
+    if(!owner)return {};
     const auto end=at+static_cast<std::uint32_t>(bytes);
-    const bool callbacks=has_callbacks() && bounds.intersects(at,bytes);
-    if (!callbacks && (!projected || !projected->intersects(at,end))) return {};
+    const bool callbacks=owner->callback_bounds.intersects(at,bytes);
+    if (!callbacks && !owner->projected.intersects(at,end)) return {};
     OwnedRamSnapshot snapshot;
     // Each byte belongs to its last logical writer. Disjoint visible parts
     // bound retained receipts by the requested extent even after arbitrarily
     // many revisions of the same tile.
     if(callbacks) {
         std::map<std::uint32_t,std::uint32_t> gaps{{at,end}};
-        for (auto it=writes->rbegin();it!=writes->rend();++it) {
+        for (auto it=owner->writes.rbegin();it!=owner->writes.rend();++it) {
             const auto &write=*it;
             const auto stop=write.at+static_cast<std::uint32_t>(write.bytes);
             if (write.at>=end || stop<=at) continue;
             if (!write.projection) {
-                observe_callbacks(at,bytes);
+                observe_callbacks(*owner,at,bytes);
                 return snapshot_deferred_ram_region(at,bytes);
             }
             auto gap=gaps.lower_bound(write.at);
@@ -194,7 +257,7 @@ inline std::optional<OwnedRamSnapshot> snapshot_deferred_ram_region(std::uint32_
     }
     // Ordered callbacks and independently owned projections never overlap:
     // publishing either retires an earlier overlap of the other kind.
-    if(projected)projected->visit(at,end,[&](auto lo,auto stop,const auto &source,auto extent,auto offset) {
+    owner->projected.visit(at,end,[&](auto lo,auto stop,const auto &source,auto extent,auto offset) {
         snapshot.parts_.push_back({source,extent,offset,lo-at,stop-lo});
     });
     if (snapshot.parts_.empty()) return {};
@@ -210,11 +273,11 @@ inline std::span<const std::uint8_t> ram_uncontended_span(std::uint32_t at,std::
     if(at>=kRamSize || !limit)return {};
     limit=std::min(limit,std::size_t(kRamSize-at));
     if(deferred_ram::pending.load(std::memory_order_acquire)) [[unlikely]] {
-        const auto &writes=deferred_ram::writes;
-        deferred_ram::check_owner();
-        if(deferred_ram::projected)limit=deferred_ram::projected->prefix(at,at+static_cast<std::uint32_t>(limit));
-        if(deferred_ram::has_callbacks() && deferred_ram::bounds.intersects(at,limit)) {
-            for(const auto &write:*writes) {
+        auto *owner=deferred_ram::current();
+        if(!owner)return {g_ram+at,limit};
+        limit=owner->projected.prefix(at,at+static_cast<std::uint32_t>(limit));
+        if(owner->callback_bounds.intersects(at,limit)) {
+            for(const auto &write:owner->writes) {
                 if(std::uint64_t(write.at)+write.bytes<=at)continue;
                 if(write.at<=at)return {};
                 limit=std::min(limit,std::size_t(write.at-at));
@@ -266,21 +329,20 @@ inline std::uint64_t defer_ram_write(std::uint32_t at,std::size_t bytes,Complete
                                      std::shared_ptr<const DeviceRamBytes> projection = {}) {
     if(!bytes || at>=kRamSize || bytes>kRamSize-at)
         throw std::invalid_argument("invalid deferred guest RAM write");
-    deferred_ram::check_owner();
+    auto &owner=deferred_ram::for_publication();
     // An arbitrary callback may inspect the destination passed to it.
-    if(deferred_ram::has_projection()) {
-        deferred_ram::projected->observe(at,at+static_cast<std::uint32_t>(bytes),g_ram);
-        deferred_ram::refresh_pending();
+    if(!owner.projected.empty()) {
+        owner.projected.observe(at,at+static_cast<std::uint32_t>(bytes),g_ram);
+        deferred_ram::refresh_pending(owner);
     }
     if(deferred_ram::issued==UINT64_MAX)throw std::overflow_error("guest RAM write sequence exhausted");
-    if(!deferred_ram::writes)deferred_ram::writes=std::make_unique<std::deque<deferred_ram::Write>>();
-    deferred_ram::writes->push_back({at,bytes,std::move(complete),std::move(projection)});
+    owner.writes.push_back({at,bytes,std::move(complete),std::move(projection)});
     const auto frontier=++deferred_ram::issued;
-    deferred_ram::bounds.include(deferred_ram::writes->back());
+    owner.callback_bounds.include(owner.writes.back());
     // The logical write invalidates source proofs now, not at a later host
     // fence. Its materializer only fills the owned bytes, without notifying
     // again or acquiring another raw RAM borrow.
-    deferred_ram::pending.store(true,std::memory_order_release);
+    deferred_ram::refresh_pending(owner);
     scene_registry_revision::written_ram(at,static_cast<unsigned>(bytes));
     return frontier;
 }
@@ -342,13 +404,15 @@ inline void move_ram(std::uint32_t to,std::uint32_t from,std::uint32_t bytes) {
     if(!bytes)return;
     std::optional<ProjectedRam::CpuGaps> gaps;
     using namespace deferred_ram;
-    if(pending.load(std::memory_order_relaxed)) {
-        check_owner();
-        observe_callbacks(from,bytes);
-        observe_callbacks(to,bytes);
-        if(has_projection()) {
-            gaps=projected->copy_range(to,from,bytes);
-            refresh_pending();
+    if(auto *owner=current()) {
+        observe_callbacks(*owner,from,bytes);
+        observe_callbacks(*owner,to,bytes);
+        // A CPU-only memmove does not change device ownership. Preserve
+        // the cached gaps and avoid constructing a projection copy plan.
+        if(owner->projected.intersects(from,from+bytes) ||
+           owner->projected.intersects(to,to+bytes)) {
+            gaps=owner->projected.copy_range(to,from,bytes);
+            refresh_pending(*owner);
         }
     }
     scene_registry_revision::written_ram(to,bytes);
