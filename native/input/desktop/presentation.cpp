@@ -95,7 +95,7 @@ bool Coordinator::input_fresh(std::uint64_t frame) const {
 }
 
 bool Coordinator::same_geometry_actions(const MenuActions &a,const MenuActions &b) {
-    if (a.epoch!=b.epoch || a.owner!=b.owner || a.viewport_matches!=b.viewport_matches) return false;
+    if (a.epoch!=b.epoch || a.owner!=b.owner || a.viewport_matches!=b.viewport_matches || a.data.index()!=b.data.index()) return false;
     return std::visit([&](const auto &left) {
         using T = std::decay_t<decltype(left)>;
         const auto &right = std::get<T>(b.data);
@@ -127,16 +127,16 @@ bool Coordinator::same_geometry_actions(const MenuActions &a,const MenuActions &
         }
     }, a.data);
 }
-void Coordinator::publish_geometry(const MenuActions &s) {
+void Coordinator::publish_geometry(const MenuImage &author) {
+    const auto &s=*author;
     namespace pg=::at1::presented_geometry;
     if (!pg::active || pg::active.identity.source!=s.frame ||
         pg::active.identity.epoch!=s.epoch || pg::active.identity.owner!=std::uint32_t(s.owner)) return;
     try {
         pg::Source source;source.ticket=pg::active;
-        auto author=std::make_shared<const MenuActions>(s);
         if (!geometry_author_ || !same_geometry_actions(*geometry_author_,s))
             geometry_actions_revision_=source.ticket.identity.serial;
-        geometry_author_=std::move(author);
+        geometry_author_=author;
         source.actions=geometry_author_;source.actions_revision=geometry_actions_revision_;
         const auto add=[&](auto r) {pg::add(source,{r.left,r.top,r.right,r.bottom});};
         if (s.owner==Owner::title_extra) {
@@ -183,10 +183,9 @@ void Coordinator::publish_geometry(const MenuActions &s) {
 }
 void Coordinator::flush(SourceRam ram) {
     presentation_.drain([&](auto ready) {
-    for (auto &[source, result, frame] : ready) {
+    for (auto &[source, result, ack_frame] : ready) {
         if (!result.shown || (source && (source->epoch != epoch_ || source->owner != owner_))) continue;
-        if (owner_==Owner::pc_page && recover_system(frame,result.viewport_matches)) continue;
-        Submitted displayed(frame);
+        if (owner_==Owner::pc_page && recover_system(ack_frame,result.viewport_matches)) continue;
         if (!source) {
             const auto &image=result.geometry;
             if (!result.viewport_matches || !image || !image->actions || image->identity.epoch!=epoch_ ||
@@ -194,44 +193,44 @@ void Coordinator::flush(SourceRam ram) {
                 if (visible_geometry_ && !transport_.image_current(visible_geometry_)) revoke_presented();
                 continue;
             }
-            displayed.epoch=epoch_;
-            displayed.owner=owner_;
         }
-        auto &s = source ? *source : displayed;
-        const bool viewport_matches = s.viewport_matches && result.viewport_matches;
+        auto frame=source ? source->frame : ack_frame;
+        const bool viewport_matches = (!source || source->viewport_matches) && result.viewport_matches;
+        const auto *submitted_menu=source ? std::get_if<MenuImage>(&source->data) : nullptr;
+        const MenuActions *actions=submitted_menu ? submitted_menu->get() : nullptr;
         auto geometry = std::move(result.geometry);
-        if (geometry && geometry->actions && geometry->identity.source<=s.frame &&
+        if (geometry && geometry->actions && geometry->identity.source<=frame &&
             geometry->identity.epoch==epoch_ && geometry->identity.owner==std::uint32_t(owner_) &&
             geometry->identity.viewport==environment_.revision() && transport_.image_current(geometry)) {
-            const auto author=std::static_pointer_cast<const MenuActions>(geometry->actions);
+            const auto *author=static_cast<const MenuActions *>(geometry->actions.get());
             if (author->frame==geometry->identity.source && author->epoch==epoch_ && author->owner==owner_) {
-                // A retained image can carry actions from an earlier source.
-                if (author->frame != s.frame || !std::holds_alternative<MenuActions>(s.data)) {
-                    s.data = *author;
-                    s.frame = author->frame;
-                }
-                const at1_pointer::Viewport viewport{geometry->left,geometry->top,geometry->width,geometry->height,geometry->identity.viewport};
-                std::visit([&](auto &ui) {
-                    using T = std::decay_t<decltype(ui)>;
-                    if constexpr (std::is_same_v<T, ShopActions>) {
-                        ui.shop.viewport = ui.quantity.viewport = ui.shop_confirmation.viewport = viewport;
-                    } else if constexpr (std::is_same_v<T, ItemsActions>) {
-                        ui.items.viewport = ui.item_tabs.viewport = viewport;
-                    } else if constexpr (!std::is_same_v<T, at1_dialogue_pointer::Snapshot> && !std::is_same_v<T,TitleActions>) {
-                        ui.viewport = viewport;
-                    }
-                }, std::get<MenuActions>(s.data).data);
+                // The exact retained color owns the action image. The mailbox
+                // and renderer share it; an ACK never reconstructs or edits it.
+                actions=author;
+                frame=author->frame;
             } else geometry.reset();
         } else geometry.reset();
-        if (!source && (!geometry || !std::get<MenuActions>(s.data).viewport_matches)) continue;
+        if (!source && (!geometry || !actions->viewport_matches)) continue;
+        const auto projected=[&]<class T>(const T &original) {
+            auto image=original;
+            if (geometry) {
+                const at1_pointer::Viewport viewport{geometry->left,geometry->top,geometry->width,geometry->height,geometry->identity.viewport};
+                if constexpr (std::is_same_v<T, ShopActions>)
+                    image.shop.viewport=image.quantity.viewport=image.shop_confirmation.viewport=viewport;
+                else if constexpr (std::is_same_v<T, ItemsActions>)
+                    image.items.viewport=image.item_tabs.viewport=viewport;
+                else image.viewport=viewport;
+            }
+            return image;
+        };
         visible_geometry_=geometry;
         if (owner_==Owner::field) {
-            auto *field = std::get_if<at1_field_pointer::Image>(&s.data);
-            const auto playout_ticks=transport_.source_history_ticks(s.frame);
-            if (frame_>=s.frame && frame_-s.frame>2+playout_ticks && !transport_.field_scene_current(s.frame))
+            auto *field = std::get_if<at1_field_pointer::Image>(&source->data);
+            const auto playout_ticks=transport_.source_history_ticks(frame);
+            if (frame_>=frame && frame_-frame>2+playout_ticks && !transport_.field_scene_current(frame))
                 continue; // An older completion cannot revoke the visible field or a walk in progress.
-            if (!field || frame_<s.frame || !viewport_matches ||
-                !field_unblocked(ram) || field->frame!=s.frame ||
+            if (!field || frame_<frame || !viewport_matches ||
+                !field_unblocked(ram) || field->frame!=frame ||
                 field->viewport!=environment_.revision() || field->wide!=environment_.wide_layout() ||
                 !field_.matches(*field,ram)) {
                 transport_.clear();
@@ -239,12 +238,12 @@ void Coordinator::flush(SourceRam ram) {
                 continue;
             }
             field_.remember(*field);
-            desktop_input::Surface field_surface{desktop_input::SurfaceKind::menu,epoch_,s.frame,false,true};
+            desktop_input::Surface field_surface{desktop_input::SurfaceKind::menu,epoch_,frame,false,true};
             field_surface.scene_pointer=desktop_input::ScenePointer::field;
             publish_surface(field_surface);
             continue;
         }
-        if (std::holds_alternative<std::monostate>(s.data) || !image_fresh(s.frame)) {
+        if ((!actions && std::holds_alternative<std::monostate>(source->data)) || !image_fresh(frame)) {
             revoke_presented();
             continue;
         }
@@ -260,7 +259,7 @@ void Coordinator::flush(SourceRam ram) {
         }
         const auto publish_keyboard = [&](auto &navigation, const auto &live) {
             using Binding = std::decay_t<decltype(live)>;
-            const auto &binding = std::get<Binding>(s.data);
+            const auto &binding = std::get<Binding>(source->data);
             if (binding != live) return;
             transport_.clear();
             navigation = binding;
@@ -278,7 +277,6 @@ void Coordinator::flush(SourceRam ram) {
             publish_keyboard(movie_.navigation, media_binding(ram,movie_));
         } else if (owner_ == Owner::title_extra) {
             const auto live = extra_binding(ram);
-            const auto *actions = std::get_if<MenuActions>(&s.data);
             if (!actions) {
                 publish_keyboard(extra_navigation_, live);
             } else if (std::get<ExtraPopup>(actions->data).binding == live) {
@@ -286,14 +284,13 @@ void Coordinator::flush(SourceRam ram) {
                 desktop_input::keyboard_navigation().publish(frame_, environment_.revision());
                 if (geometry && viewport_matches) {
                     menu_surface_ = geometry->actions_revision;
-                    desktop_input::Surface surface{desktop_input::SurfaceKind::menu,menu_surface_,s.frame};
+                    desktop_input::Surface surface{desktop_input::SurfaceKind::menu,menu_surface_,frame};
                     surface.can_hover = true;
                     publish_surface(surface);
                 } else transport_.clear();
             } else revoke_presented();
         } else if (owner_ == Owner::title) {
-            const auto *actions=std::get_if<MenuActions>(&s.data);
-            const auto binding=actions ? std::get<TitleActions>(actions->data).binding : std::get<KeyboardMenuBinding>(s.data);
+            const auto binding=actions ? std::get<TitleActions>(actions->data).binding : std::get<KeyboardMenuBinding>(source->data);
             if (binding!=title_binding(ram)) { revoke_presented(); continue; }
             title_navigation_=binding;
             const bool start=binding.phase==1;
@@ -303,18 +300,19 @@ void Coordinator::flush(SourceRam ram) {
                 // The original Press Start callback accepts Circle. Its single
                 // caption uses the generation-checked, one-shot confirm pulse.
                 const auto kind=start ? desktop_input::SurfaceKind::dialogue : desktop_input::SurfaceKind::menu;
-                desktop_input::Surface surface{kind,menu_surface_,s.frame,start};
+                desktop_input::Surface surface{kind,menu_surface_,frame,start};
                 surface.can_hover=!start;
                 publish_surface(surface);
             } else transport_.clear();
         } else if (owner_ == Owner::save_slots) {
             publish_keyboard(save_navigation_, save_binding(ram));
         } else if (owner_==Owner::pc_page) {
-            present_system(std::get<at1_system_menu::PointerSnapshot>(s.data),viewport_matches,0);
+            present_system(std::get<at1_system_menu::PointerSnapshot>(source->data),viewport_matches,0);
         } else if (native_menu_spec(owner_)!=nullptr) {
-            const auto *shop = owner_ == Owner::shop
-                ? &s.template menu<ShopActions>() : nullptr;
-            const auto &binding = shop ? shop->equipment : std::get<KeyboardMenuBinding>(s.data);
+            std::optional<ShopActions> displayed_shop;
+            if (owner_==Owner::shop) displayed_shop=projected(std::get<ShopActions>(actions->data));
+            const auto *shop=displayed_shop ? &*displayed_shop : nullptr;
+            const auto &binding = shop ? shop->equipment : std::get<KeyboardMenuBinding>(source->data);
             if (!(binding == keyboard_menu_binding(ram))) continue;
             if(shop) {
                 const bool confirmation=shop->shop_confirmation_valid && geometry && viewport_matches && shop->shop_confirmation.binding==shop_confirmation_binding(ram) && at1_shop_pointer::confirmation_rows_match(ram,shop->shop_confirmation);
@@ -332,13 +330,13 @@ void Coordinator::flush(SourceRam ram) {
                     transport_.clear();shop_.cancel_actions();shop_pending_=false;if(!serial(menu_surface_))return;
                 }
                 shop_presented_=shop->shop;shop_presented_valid_=pointer;
-                if(pointer||quantity||confirmation)publish_surface({desktop_input::SurfaceKind::menu,menu_surface_,s.frame,false,true,true});
+                if(pointer||quantity||confirmation)publish_surface({desktop_input::SurfaceKind::menu,menu_surface_,frame,false,true,true});
                 else transport_.clear();
             } else transport_.clear(); // other source-owned native menus remain keyboard-only
             equipment_navigation_=binding;
             desktop_input::keyboard_navigation().publish(frame_,environment_.revision());
         } else if (owner_==Owner::battle) {
-            auto &image = std::get<at1_battle_pointer::Snapshot>(s.data);
+            auto &image = std::get<at1_battle_pointer::Snapshot>(source->data);
             if (!(image.binding==battle_identity_) || consumed_battle_==image.binding.generation) continue;
             const bool pointer=viewport_matches;
             image.playout_ticks=transport_.source_history_ticks(image.frame);
@@ -351,7 +349,7 @@ void Coordinator::flush(SourceRam ram) {
             const bool target=image.binding.stage==at1_battle_pointer::Stage::target;
             if (pointer) {
                 battle_acked_.remember(image);
-                desktop_input::Surface surface{desktop_input::SurfaceKind::menu,menu_surface_,s.frame,false,target,true};
+                desktop_input::Surface surface{desktop_input::SurfaceKind::menu,menu_surface_,frame,false,target,true};
                 surface.scene_pointer=target ? desktop_input::ScenePointer::battle_targets : desktop_input::ScenePointer::battle_commands;
                 publish_surface(surface);
             }
@@ -359,27 +357,27 @@ void Coordinator::flush(SourceRam ram) {
             battle_navigation_=image.binding;
             desktop_input::keyboard_navigation().publish(frame_,environment_.revision());
         } else if(owner_==Owner::items_target) {
-            const auto &ui = s.template menu<at1_items_target::Snapshot>();
+            const auto ui = projected(std::get<at1_items_target::Snapshot>(actions->data));
             if(ui.binding!=item_target_.binding()||!at1_items_target::active(ram,item_target_.binding()))continue;
             const bool pointer=viewport_matches&&geometry;
             if(pointer!=item_target_presented_valid_||(pointer&&!at1_items_target::same_surface(item_target_presented_,ui))){
                 transport_.clear();item_target_pending_=-1;if(!serial(menu_surface_))return;
             }
             item_target_presented_=ui;item_target_presented_valid_=pointer;
-            if(pointer)publish_surface({desktop_input::SurfaceKind::menu,menu_surface_,s.frame,false,true});else transport_.clear();
+            if(pointer)publish_surface({desktop_input::SurfaceKind::menu,menu_surface_,frame,false,true});else transport_.clear();
             items_navigation_=items_.binding();desktop_input::keyboard_navigation().publish(frame_,environment_.revision());
         } else if(owner_==Owner::items_confirmation) {
-            const auto &ui = s.template menu<at1_items_confirmation::Snapshot>();
+            const auto ui = projected(std::get<at1_items_confirmation::Snapshot>(actions->data));
             if(!(ui.binding==items_.binding())||!at1_items_confirmation::active(ram,items_.binding()))continue;
             const bool pointer=viewport_matches&&geometry;
             if(pointer!=item_confirm_presented_valid_ || (pointer&&!at1_items_confirmation::same_surface(item_confirm_presented_,ui))) {
                 transport_.clear();item_confirm_pending_=-1;if(!serial(menu_surface_))return;
             }
             item_confirm_presented_=ui;item_confirm_presented_valid_=pointer;
-            if(pointer)publish_surface({desktop_input::SurfaceKind::menu,menu_surface_,s.frame,false,true});else transport_.clear();
+            if(pointer)publish_surface({desktop_input::SurfaceKind::menu,menu_surface_,frame,false,true});else transport_.clear();
             items_navigation_=items_.binding();desktop_input::keyboard_navigation().publish(frame_,environment_.revision());
         } else if (owner_==Owner::items) {
-            const auto &ui = s.template menu<ItemsActions>();
+            const auto ui = projected(std::get<ItemsActions>(actions->data));
             const auto binding=items_.binding();
             if (((ui.items_list_valid||ui.items_empty_valid) && !(ui.items.binding==binding)) ||
                 (ui.items_tabs_valid && !(ui.item_tabs.binding==binding))) continue;
@@ -398,24 +396,24 @@ void Coordinator::flush(SourceRam ram) {
             }
             items_presented_=ui.items; items_presented_valid_=list_pointer;
             item_tabs_presented_=ui.item_tabs;item_tabs_presented_valid_=tab_pointer;
-            if(items_presented_valid_||item_tabs_presented_valid_) publish_surface({desktop_input::SurfaceKind::menu,menu_surface_,s.frame,false,items_presented_valid_,true});
+            if(items_presented_valid_||item_tabs_presented_valid_) publish_surface({desktop_input::SurfaceKind::menu,menu_surface_,frame,false,items_presented_valid_,true});
             else transport_.clear(); // keyboard uses source ACK, never guessed wide coordinates
             items_navigation_=binding;
             desktop_input::keyboard_navigation().publish(frame_,environment_.revision());
         } else if (owner_==Owner::recipe) {
-            const auto &ui = s.template menu<at1_recipe_pointer::Snapshot>();
+            const auto ui = projected(std::get<at1_recipe_pointer::Snapshot>(actions->data));
             if (!(ui.binding==recipe_.binding()) || consumed_recipe_==ui.binding.generation) continue;
             if (!recipe_presented_valid_ || !at1_recipe_pointer::same_surface(recipe_presented_,ui) || !geometry) {
                 transport_.clear(); recipe_.cancel_actions(); recipe_pending_=false;
                 if (!serial(menu_surface_)) return;
             }
             recipe_presented_=ui; recipe_presented_valid_=viewport_matches && geometry;
-            if (recipe_presented_valid_) publish_surface({desktop_input::SurfaceKind::menu,menu_surface_,s.frame,false,(ui.selector_flags&0x400)!=0,true});
+            if (recipe_presented_valid_) publish_surface({desktop_input::SurfaceKind::menu,menu_surface_,frame,false,(ui.selector_flags&0x400)!=0,true});
             else transport_.clear(); // source ACK admits keys, never guessed wide hits
             recipe_navigation_=ui.binding;
             desktop_input::keyboard_navigation().publish(frame_,environment_.revision());
         } else if (owner_==Owner::choice) {
-            const auto &ui = s.template menu<at1_pointer::Snapshot>();
+            const auto ui = projected(std::get<at1_pointer::Snapshot>(actions->data));
             if (!(ui.binding==choice_.binding()) || consumed_choice_==ui.binding.generation) continue;
             // Runtime supplies only native lifetime. Its old same-clock queue is
             // not submitted: all consumers share THIS producer-token mailbox.
@@ -428,20 +426,20 @@ void Coordinator::flush(SourceRam ram) {
             choice_presented_valid_=pointer;
             if (pointer) {
                 choice_presented_=ui;
-                publish_surface({desktop_input::SurfaceKind::menu,menu_surface_,s.frame,false,false});
+                publish_surface({desktop_input::SurfaceKind::menu,menu_surface_,frame,false,false});
             }
             // The original selector accepts keys independently of pointer geometry.
             choice_navigation_=ui.binding;
             desktop_input::keyboard_navigation().publish(frame_,environment_.revision());
         } else if (owner_==Owner::dialogue) {
-            const auto &ui = s.template menu<at1_dialogue_pointer::Snapshot>();
+            const auto &ui = std::get<at1_dialogue_pointer::Snapshot>(actions->data);
             if (!geometry || !ui.frame) {
                 dialogue_.revoke_presented();
                 continue;
             }
             dialogue_.publish_presented(ram,ui,frame_,geometry);
         } else if (owner_==Owner::main_menu) {
-            const auto &ui = s.template menu<at1_crafting_pointer::Snapshot>();
+            const auto ui = projected(std::get<at1_crafting_pointer::Snapshot>(actions->data));
             if (!(ui.binding==main_menu_binding()) || consumed_menu_==ui.binding.generation) continue;
             if (!presented_valid_ || !same_menu(presented_,ui)) {
                 main_cancel_pending_=false;main_cancel_image_={};
@@ -449,7 +447,7 @@ void Coordinator::flush(SourceRam ram) {
                 if (!serial(menu_surface_)) return;
             }
             presented_=ui; presented_valid_=viewport_matches && geometry;
-            if (presented_valid_) publish_surface({desktop_input::SurfaceKind::menu,menu_surface_,s.frame,false,(ui.selector_flags&0x400)!=0});
+            if (presented_valid_) publish_surface({desktop_input::SurfaceKind::menu,menu_surface_,frame,false,(ui.selector_flags&0x400)!=0});
             else transport_.clear();
             main_navigation_=ui.binding;
             desktop_input::keyboard_navigation().publish(frame_,environment_.revision());
@@ -483,7 +481,7 @@ void Coordinator::on_frame_submitted(SourceRam ram,std::uint64_t frame,
     if (!source && !image_can_recover) revoke();
 }
 void Coordinator::collect_submission(Submitted &s, SourceRam ram,
-                                     bool viewport_matches) {
+                                     bool viewport_matches) try {
     const auto frame = s.frame;
     s.epoch=epoch_; s.owner=owner_;
     s.viewport_matches=viewport_matches;
@@ -571,10 +569,9 @@ void Coordinator::collect_submission(Submitted &s, SourceRam ram,
         if (const auto *draw=dialogue_.completed(); draw && draw->frame==frame)
             s.emplace_menu<at1_dialogue_pointer::Snapshot>(*draw);
     }
-    if (auto *actions = std::get_if<MenuActions>(&s.data)) {
-        actions->viewport_matches=viewport_matches;
-        publish_geometry(*actions);
-    }
+    if (const auto *actions = std::get_if<MenuImage>(&s.data)) publish_geometry(*actions);
+} catch (const std::bad_alloc &) {
+    s.data.emplace<std::monostate>(); // no action admission without its immutable image
 }
 bool Coordinator::on_frame_presented(std::uint64_t frame, bool success, bool source_viewport_matches,
                                      std::uint32_t timeline, desktop_input::GeometryReceipt geometry) {

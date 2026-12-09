@@ -774,6 +774,56 @@ struct CardsFixture {
  }
 };
 
+// The displayed color may keep an older menu after both a newer draw and
+// exhaustion of the EE receipt slots. Exercise the real selector from that
+// retained author, with its display transform, then consume the action once.
+void retained_menu_input() {
+ fixture();check(co.bind_cold_boot(retail_sha256),"retained menu binding");
+ transport.publish_environment({true,true,true,1});
+ ::at1::camera::publish_x_scale(::at1::camera::wide_x_scale);
+ mf::fixture();ps2::Cpu c{};start_menu(c);draw_menu(c);submit(11);
+ check(ack(11),"initial menu ACK");flush();
+ const auto authored=fixture_sources.at(11);
+ const auto first=fixture_visible_geometry;
+ check(first&&first->count>1,"initial menu geometry");
+ // The later source has different action permissions but is never displayed.
+ ps2::st8(mf::N+29,1);draw_menu(c);submit(12);ps2::st8(mf::N+29,3);
+ check(fixture_sources.at(12)->actions_revision!=authored->actions_revision,
+       "changed menu permissions did not produce a new action revision");
+ submit(13);submit(14);submit(15); // ACK15 recovers from the retained image alone.
+ const auto show_retained=[&](unsigned frame,float scale) {
+  const auto geometry=fixture_geometry::project(authored,1000+frame,scale);
+  check(bool(geometry),"retained menu projection");
+  bool accepted=false;
+  std::thread render([&] {
+   transport.shown_scene(0,frame,{},geometry);fixture_visible_geometry=geometry;
+   accepted=co.on_frame_presented(frame,true,true,0,geometry);
+  });render.join();check(accepted,"retained menu ACK");flush();
+  check(keyboard_lease_active(),"retained menu lost source keyboard ownership");
+  return geometry;
+ };
+ auto shown=show_retained(15,.5f);
+ const auto center=[&](unsigned row) {
+  const auto &r=shown->bounds[row];return std::pair{int((r.left+r.right)/2),int((r.top+r.bottom)/2)};
+ };
+ {
+  const auto [x,y]=center(2);
+  transport.hover_window(15,x,y,{0,0,65536,65536},1);selector(c);
+  check(c.r[2].w[0]!=1&&ps2::ld16(mf::N+1058)==2,"retained menu hover used a later source or the wrong transform");
+ }
+ // A second output can project the same immutable author differently. The
+ // previous projection must not have modified its source-side viewport.
+ submit(16);shown=show_retained(16,.75f);
+ check(fixture_geometry::project(authored,99,::at1::camera::wide_x_scale)->bounds==first->bounds,
+       "display projection changed the retained source author");
+ const auto [x,y]=center(1);
+ check(transport.click(16,x,y,false).owned,"retained menu click not admitted");selector(c);
+ check(c.r[2].w[0]==1&&ps2::ld16(mf::N+1058)==1&&ps2::ld16(mf::N+1082)==14,
+       "retained menu did not confirm the original visible row");
+ selector(c);check(c.r[2].w[0]!=1,"retained menu action delivered twice");
+ check(!transport.click(16,x,y,false).owned,"consumed retained menu remained clickable");
+}
+
 int main(int argc,char **argv){try{
  check(argc==2 || argc==3 || argc==4,"image argument");std::ifstream input(argv[1],std::ios::binary);
  image.resize(ps2::kRamSize);input.read(reinterpret_cast<char*>(image.data()),image.size());check(bool(input),"RAM image");
@@ -782,6 +832,7 @@ int main(int argc,char **argv){try{
   docked_menu_art(argv[3]);std::cout<<"wide field menu artwork PASS\n";return 0;
  }
  if(argc==3){
+  if(std::string_view(argv[2])=="retained-menu"){retained_menu_input();std::cout<<"retained menu ACK PASS\n";return 0;}
   if(std::string_view(argv[2])=="dispatch"){menu_dispatch_refusal();std::cout<<"menu dispatch refusal PASS\n";return 0;}
   if(std::string_view(argv[2])=="dialogue-side"){shifted_dialogue_input();std::cout<<"dialogue side ACK PASS\n";return 0;}
   check(std::string_view(argv[2])=="field","unknown fixture mode");field_source_input();std::cout<<"source field input PASS\n";return 0;

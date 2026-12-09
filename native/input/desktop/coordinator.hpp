@@ -138,35 +138,37 @@ private:
         std::uint64_t frame, epoch;
         Owner owner;
         MenuPayload data;
-        bool viewport_matches{true};
+        bool viewport_matches;
 
         template<class T, class... Args>
-        MenuActions(std::uint64_t frame, std::uint64_t epoch, Owner owner, std::in_place_type_t<T> type, Args&&... args)
-            : frame(frame), epoch(epoch), owner(owner), data(type, std::forward<Args>(args)...) {}
+        MenuActions(std::uint64_t frame, std::uint64_t epoch, Owner owner, bool viewport_matches,
+                    std::in_place_type_t<T> type, Args&&... args)
+            : frame(frame), epoch(epoch), owner(owner), data(type, std::forward<Args>(args)...),
+              viewport_matches(viewport_matches) {}
     };
+    using MenuImage = std::shared_ptr<const MenuActions>;
     struct Submitted {
         explicit Submitted(std::uint64_t source_frame) : frame(source_frame) {}
         std::uint64_t frame, epoch{};
         Owner owner{};
         bool viewport_matches{true};
-        std::variant<std::monostate, MenuActions, KeyboardMenuBinding, GalleryBinding,
+        std::variant<std::monostate, MenuImage, KeyboardMenuBinding, GalleryBinding,
             GrathnodeBinding, ReyvateilBinding, at1_field_pointer::Image,
             at1_system_menu::PointerSnapshot, at1_battle_pointer::Snapshot> data;
 
         template<class T, class... Args>
         T &emplace_menu(Args&&... args) {
-            auto &actions = data.emplace<MenuActions>(frame, epoch, owner,
+            auto actions = std::make_shared<MenuActions>(frame, epoch, owner, viewport_matches,
                 std::in_place_type<T>, std::forward<Args>(args)...);
-            return std::get<T>(actions.data);
-        }
-        template<class T> const T &menu() const {
-            return std::get<T>(std::get<MenuActions>(data).data);
+            auto &payload = std::get<T>(actions->data);
+            data = std::move(actions);
+            return payload;
         }
     };
     void collect_submission(Submitted &, SourceRam ram, bool viewport_matches);
-    void publish_geometry(const MenuActions &);
+    void publish_geometry(const MenuImage &);
     static bool same_geometry_actions(const MenuActions &, const MenuActions &);
-    std::shared_ptr<const MenuActions> geometry_author_;
+    MenuImage geometry_author_;
     std::uint64_t geometry_actions_revision_{};
     void publish_surface(desktop_input::Surface);
     bool recover_system(std::uint64_t source,bool viewport_matches);
