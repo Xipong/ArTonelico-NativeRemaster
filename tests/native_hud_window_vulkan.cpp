@@ -320,7 +320,7 @@ int main(int argc,char **argv) {
             });
             driver.join();
             if (mode=="--loss-on-idle") wait_idle();
-            else resize_surface(width,height);
+            else ps2::resize_window(width,height);
             return 0;
         }
 

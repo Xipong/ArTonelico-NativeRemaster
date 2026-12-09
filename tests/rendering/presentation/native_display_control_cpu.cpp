@@ -343,7 +343,7 @@ void retire(std::uint64_t object) {
 
 bool present_source() {
     queue::role()=queue::Role::Emulation;
-    ps2::renderer::post_present();
+    ps2::post_present();
     bool shown=false;
     const auto result=ps2::renderer::render_pending(true,[&](const DisplayPicture &picture) {
         shown=bool(picture) && gpu::surface_available;
@@ -579,7 +579,7 @@ void capture_across_world_epochs() {
     publish(picture_owner.turn(0,{true,0x80112233,0},true));
     reset_source_timeline(fixture_frame);
     set_fog(0x75);
-    ps2::renderer::post_present();
+    ps2::post_present();
     set_fog(0xaa);
     ps2::renderer::advance_world_epoch();
     assert(!gpu::capture_versions && !deferred_ram::pending.load());
@@ -896,7 +896,7 @@ void source_frames(const char *path) {
            gpu::presented_source.time_ns==stamped.time_ns);
     assert(gpu::presented_source.token==fixture_frame && gpu::presented_source.epoch==epoch);
     ++fixture_frame;
-    ps2::renderer::post_present();
+    ps2::post_present();
     gpu::source_progress=gpu::SourceProgress::more;
     unsigned captures=0;
     const auto capture=[&](const DisplayPicture &){++captures;};
@@ -919,12 +919,12 @@ void source_frames(const char *path) {
     // ticket is still blocked at that exact frame. Both sources keep their
     // authored scanout and are delivered exactly once in FIFO order.
     ++fixture_frame;
-    ps2::renderer::post_present();
+    ps2::post_present();
     gpu::source_progress=gpu::SourceProgress::waiting_gpu;
     assert(render_pending(true,capture,0)==ps2::Rendered::waiting_gpu);
     queue::role()=queue::Role::Emulation;
     const auto restarted=reset_source_timeline(fixture_frame);
-    ps2::renderer::post_present();
+    ps2::post_present();
     gpu::source_progress=gpu::SourceProgress::complete;
     assert(render_pending(true,capture,0)==ps2::Rendered::presented);
     assert(captures==2 && gpu::presented_source.epoch==epoch && gpu::presented_source.token==fixture_frame);
@@ -1217,7 +1217,7 @@ void blank_sources() {
         source.ticket=pg::active;source.actions=std::make_shared<const unsigned>(i);
         pg::add(source,{10,20,110,70});
         assert(pg::publish(std::move(source)));
-        ps2::renderer::post_present();
+        ps2::post_present();
     }
     assert(gpu::received_hud.empty());
     for(unsigned i=0;i<12;++i) {
@@ -1242,7 +1242,7 @@ void saturated_source_edges() {
         for (std::uint64_t i = 0; i < ring.capacity(); ++i)
             ring.post({queue::kImageRetire, 0, 0, i});
         assert(!ring.try_post({queue::kReset, 0, 0}));
-        ps2::renderer::post_present();
+        ps2::post_present();
         ps2::renderer::vblank(true);
         assert(ps2::renderer::render_pending(true, {}, 1000) == Rendered::presented);
         assert(gpu::retirements.size() == turn * ring.capacity());
@@ -1269,9 +1269,9 @@ void saturated_source_edges() {
     assert(ring.empty());
 }
 
-// Window and headless PLAYER both initialize their real journal through start_thread().
+// Window and headless PLAYER both initialize their real journal through start_render_thread().
 void stalled_presentation() {
-    ps2::renderer::start_thread();
+    ps2::start_render_thread();
     auto &ring=queue::render();
     assert(ring.capacity()==4096);
     const unsigned turns=unsigned(ring.capacity())+513;
@@ -1283,7 +1283,7 @@ void stalled_presentation() {
         const auto turn=owner.turn(n,{true,0x80000000u+n,0});
         colors[n&1]=turn.present_color().value;
         publish(turn);
-        ps2::renderer::post_present();
+        ps2::post_present();
         ps2::renderer::vblank(true);
     };
     queue::role()=queue::Role::Emulation;

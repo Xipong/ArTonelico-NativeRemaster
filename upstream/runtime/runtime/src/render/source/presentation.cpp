@@ -58,8 +58,6 @@ std::uint32_t reset_source_timeline(std::uint64_t next_frame) {
     return g_source_aspect.generation;
 }
 
-std::uint32_t present_frame() { return last_source_frame; }
-
 static std::uint32_t submit_source_aspect(std::uint64_t frame) {
     auto &sealed_frame = g_source_aspect.sealed_frame;
     auto &queued_aspect = g_source_aspect.queued_aspect;
@@ -103,7 +101,15 @@ static std::uint32_t submit_source_aspect(std::uint64_t frame) {
     return queued_aspect;
 }
 
+} // namespace ps2::renderer
+
+namespace ps2 {
+
+std::uint32_t picture_frame() { return renderer::last_source_frame; }
+
 void post_present() {
+    using namespace renderer;
+    using namespace renderer::source;
     const auto frame = frame_count();
     const auto queued_aspect = submit_source_aspect(frame);
     const auto content = at1_widescreen::session().take_source_content();
@@ -136,7 +142,7 @@ void post_present() {
     hitch_history::observe(hitch_history::Counter::source_publish, source.token);
 }
 
-} // namespace ps2::renderer
+} // namespace ps2
 
 namespace ps2::renderer::source {
 gpu::SourceProgress consume_picture(const queue::Header &h, bool surface, const std::function<void(const DisplayPicture &)> &on_present, SourceDeadline deadline) {

@@ -78,23 +78,14 @@ DisplayPicture display_picture();
 
 bool display(std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::uint32_t &height);
 bool display(const DisplayPicture &picture, std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::uint32_t &height);
-// Frame for hosts that draw the source-selected native picture themselves.
-bool attach_window(const WindowTarget &target);
-void resize_window(std::uint32_t width, std::uint32_t height);
-const char *configure_window_video(std::uint32_t width, std::uint32_t height,
-                                   int render_percent, int present_mode, int frame_latency);
-void start_thread();
 void flush_and_wait();
 void profile_frame_boundary(std::uint64_t first,std::uint64_t frame);
 bool profile_report_pending() noexcept;
-void post_present();
-std::uint32_t present_frame();  // the emulation frame the picture that is being presented belongs to (drawing thread)
 // Last VBlank consumed by the render owner and the following input/drawing interval.
 std::uint64_t render_source_frame() noexcept;
 std::uint64_t input_source_frame() noexcept;
 std::uint32_t reset_source_timeline(std::uint64_t next_frame); // EE only; no implied support for wide state load // -1 inherited policy, 0 native4:3, 1 Hor+16:9; queued-frame-owned
 Rendered render_pending(bool surface,const std::function<void(const DisplayPicture &)> &on_present, double budget_ms);
 std::uint64_t primitives_drawn();
-void stats();
 
 }

@@ -96,21 +96,6 @@ void vblank(bool start) {
     }
 }
 
-bool attach_window(const WindowTarget &target) {
-    init_for_window(&target);
-    return gpu::attach_surface(target);
-}
-
-void resize_window(std::uint32_t width, std::uint32_t height) {
-
-    gpu::resize_surface(width, height);
-}
-
-const char *configure_window_video(std::uint32_t width, std::uint32_t height,
-                                   int render_percent, int present_mode, int frame_latency) {
-    return gpu::configure_window_video(width, height, render_percent, present_mode, frame_latency);
-}
-
 // Only the EE waits here. The queue publishes its request to the owner and
 // the completion counter publishes the owner's result back to the EE.
 static std::atomic<std::uint32_t> g_flush_done{0};
@@ -179,12 +164,6 @@ void flush_and_wait() {
     queue::render().post_boundary({queue::kFlush, 0, 0});
     while (g_flush_done.load(std::memory_order_acquire) == seen) queue::wait(g_flush_done, seen);
     if (g_flush_error) std::rethrow_exception(g_flush_error);
-}
-
-void start_thread() {
-    reported_primitives.store(g_primitives,std::memory_order_relaxed);
-    start_ui_storage(); // start storage ownership before the first EE publication
-    queue::render().start(4096, true);
 }
 
 static Rendered consume_pending(bool surface,const std::function<void(const DisplayPicture &)> &on_present,double budget_ms) {
@@ -392,10 +371,27 @@ std::uint64_t input_source_frame() noexcept { return render_source_frame()+1; }
 std::uint64_t geometry_source() noexcept { return g_render_frame; }
 #endif
 
-void stats() {
-    print_ui_storage_stats();
-    gpu::stats();
-    std::fprintf(stderr, "[native-scene] %llu primitives drawn\n", static_cast<unsigned long long>(g_primitives));
+} // namespace ps2::renderer
+
+namespace ps2 {
+
+bool attach_window(const WindowTarget &target) {
+    renderer::init_for_window(&target);
+    return renderer::gpu::attach_surface(target);
 }
 
+void start_render_thread() {
+    using namespace renderer::source;
+    reported_primitives.store(g_primitives,std::memory_order_relaxed);
+    start_ui_storage(); // start storage ownership before the first EE publication
+    renderer::queue::render().start(4096, true);
 }
+
+void report_render_statistics() {
+    renderer::source::print_ui_storage_stats();
+    renderer::gpu::stats();
+    std::fprintf(stderr, "[native-scene] %llu primitives drawn\n",
+        static_cast<unsigned long long>(renderer::source::g_primitives));
+}
+
+} // namespace ps2

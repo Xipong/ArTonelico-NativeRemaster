@@ -104,9 +104,6 @@ void service_capture_readbacks();
 void wait_idle();
 bool display(const DisplaySource &src, std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::uint32_t &height);
 bool attach_surface(const WindowTarget &target);
-void resize_surface(std::uint32_t width, std::uint32_t height);
-const char *configure_window_video(std::uint32_t width, std::uint32_t height,
-                                   int render_percent, int present_mode, int frame_latency);
 bool has_surface();
 void finish_source_hud(const at1::hud_source::FrameRoster &,bool wide);
 void advance_blank_source(::at1::camera::AspectRatio next_aspect);

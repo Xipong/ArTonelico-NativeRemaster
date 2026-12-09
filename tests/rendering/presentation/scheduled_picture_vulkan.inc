@@ -150,7 +150,7 @@ void scheduled_picture_pixels() {
     HeldVisualSubmit held;
     present();
     held.recording.acquire();
-    resize_surface(96,72);
+    ps2::resize_window(96,72);
     suspend_presentation();
     picture(0x8000ff00,16'666'667);
     held.release_recording.release();

@@ -353,7 +353,13 @@ bool attach_surface(const WindowTarget &target) {
     return true;
 }
 
-void resize_surface(std::uint32_t width, std::uint32_t height) {
+} // namespace ps2::renderer::gpu
+
+namespace ps2 {
+
+void resize_window(std::uint32_t width, std::uint32_t height) {
+    using namespace renderer::gpu;
+    using namespace renderer::gpu::detail;
     require_live_device();
     if (!has_surface() || (width == g_surface_width && height == g_surface_height)) return;
     if (!width || !height || width > g_video_limits.maxTextureDimension2D || height > g_video_limits.maxTextureDimension2D) {
@@ -367,6 +373,8 @@ void resize_surface(std::uint32_t width, std::uint32_t height) {
 
 const char *configure_window_video(std::uint32_t width, std::uint32_t height,
                                    int render_percent, int present_mode, int frame_latency) {
+    using namespace renderer::gpu;
+    using namespace renderer::gpu::detail;
     if (!has_surface() || !g_blit || !g_pc_scene || g_device_lost.load(std::memory_order_acquire))
         return "Native renderer unavailable";
     if (!width || !height || width>g_video_limits.maxTextureDimension2D || height>g_video_limits.maxTextureDimension2D)
@@ -392,6 +400,10 @@ const char *configure_window_video(std::uint32_t width, std::uint32_t height,
         checked,goal.width,goal.height,present_mode_name(mode),latency,reconfigure?"requested":"unchanged");
     return nullptr;
 }
+
+} // namespace ps2
+
+namespace ps2::renderer::gpu {
 
 bool has_surface() {
     // The native window remains attached to the source even when WSI owns

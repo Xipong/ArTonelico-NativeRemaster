@@ -1163,18 +1163,8 @@ int run(SessionEnd end) {
 }
 
 bool display_frame(std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::uint32_t &height) { return renderer::display(rgba, width, height); }
-bool attach_window(const WindowTarget &t) { return renderer::attach_window(t); }
-void resize_window(std::uint32_t width, std::uint32_t height) { renderer::resize_window(width, height); }
-const char *configure_window_video(std::uint32_t width, std::uint32_t height,
-                                   int render_percent, int present_mode, int frame_latency) {
-    return renderer::configure_window_video(width, height, render_percent, present_mode, frame_latency);
-}
 void init_graphics() { renderer::init(); }
-void start_render_thread() { renderer::start_thread(); }
 void publish_render_work() { renderer::queue::render().flush(); }
-void report_render_statistics() { renderer::stats(); }
-void post_present() { renderer::post_present(); }
-std::uint32_t picture_frame() { return renderer::present_frame(); }
 
 void enter_render_thread() {
     renderer::queue::role()=renderer::queue::Role::Render;
@@ -1199,7 +1189,7 @@ Rendered render_pending(bool surface, const std::function<void()> &before_presen
             const tail_trace::Scope prepare("render-seal-before-present",source);
             before_present();
         }
-        dump_frame(picture, renderer::present_frame());
+        dump_frame(picture, picture_frame());
     }, budget_ms);
 }
 
