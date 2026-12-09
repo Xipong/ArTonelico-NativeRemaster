@@ -33,7 +33,12 @@ RUNTIME = CORE + (
     "tests/test_component_disc_reader.py::test_installed_rejects_incoherent_roster",
     "tests/test_component_disc_reader.py::test_layout_refuses_invalid_sources",
     "tests/test_component_disc_reader.py::test_refuses_filesystem_redirects",
-    "tests/test_native_file_io.py",
+    # The complete module also checks callers in the retail ELF.
+    "tests/test_native_file_io.py::test_real_file_reads_and_existing_fd_state",
+    "tests/test_native_file_io.py::test_bounded_whole_files_and_actual_module_consumer",
+    "tests/test_native_file_io.py::test_native_post_open_truncation_is_not_zero_filled",
+    "tests/test_native_file_io.py::test_iopheap_method_body_reads_and_publishes_mirrored_memory",
+    "tests/test_native_file_io.py::test_iopheap_short_read_publishes_only_completed_chunks_and_closes_fd",
     "tests/runtime/test_graphics_sync.py",
     "tests/runtime/test_deferred_ram_access.py",
     "tests/runtime/test_replay_journal.py::test_checkpoints_keep_their_original_positions",
