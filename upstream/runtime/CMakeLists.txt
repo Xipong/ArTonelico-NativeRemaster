@@ -222,8 +222,6 @@ at1_runtime_test(ps2cdvdsctest tests/cdvd_sc_rc.cpp)
 at1_runtime_test(ps2disclayerstest tests/disc_layers_ilink.cpp)
 # the EE's FILEIO calls in the old and the newer packet layout, rom0:ROMVER (issue 78, no game needed): ninja ps2fileiolayoutstest
 at1_runtime_test(ps2fileiolayoutstest tests/fileio_layouts.cpp)
-# LOADFILE call 1 (sceSifLoadElf) copies an EE program from the disc into the EE's memory (issue 98, no game needed): ninja ps2loadfileelftest
-at1_runtime_test(ps2loadfileelftest tests/loadfile_elf.cpp)
 # the stream command sceCdStStat answers the sectors in the stream buffer (issue 44, no game needed): ninja ps2cdvdstreamstattest
 at1_runtime_test(ps2cdvdstreamstattest tests/cdvd_stream_stat.cpp)
 # ioman AddDrv and DelDrv call the driver's init and deinit and keep a table of its devices (no game needed): ninja ps2iomandrvtest

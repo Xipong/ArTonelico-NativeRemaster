@@ -35,7 +35,7 @@ The campaign checks cover a full-HP target, an entire party, quantity after a su
 4. **Scroll or leave.** `scroll_recipe_pointer_focus` steps to one adjacent row without wrapping, can cross the visible window and never arms confirm. After a step, discard queued clicks until the next ACK. Right-click needs a nonempty, settled list with native Cancel enabled; it uses the exact stage stack and `11E900` without a setter. `313558` retires the scoped operand; back does not enter crafting confirmation.
 5. **Diagnose ingredients separately.** `31357C` uses `18895C` to look up the stock descriptor and up to four ingredient IDs. `313B00` consumes a **status, not a success flag**: 0 → stage 4; 1 → stage 3; 2 → stage 6 with possible stage 2; 3 → warning stage 10. Preserve the original ownership/status bytes, validity, quantity (<2 on the applicable material branch) and type-7 pool tests. The adapter must not write ingredients, eligibility, recipe results or inventory. The bounded source fixture controls the `2D7AA4` validity endpoint and stops short of proving a completed craft.
 
-For mapping/setter issues use [recipe source](../../../tests/input/test_native_recipe_pointer.py) then [desktop integration](../../../tests/input/test_recipe_desktop_pointer.py); for coordinate or queue regressions use [wide rows](../../../tests/input/test_wide_recipe_desktop_pointer.py), [wheel and Cancel](../../../tests/input/test_recipe_cancel.py).
+For mapping/setter issues use [recipe source](../../../tests/input/test_native_recipe_pointer.py) then [desktop integration](../../../tests/input/test_recipe_desktop_pointer.py); for coordinate or queue regressions use [Recipe click, wheel and cancel](../../../tests/input/test_recipe_actions.py).
 
 ## Shop
 

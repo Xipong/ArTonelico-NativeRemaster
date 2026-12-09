@@ -1,6 +1,5 @@
-"""Real FILEIO/disc/component byte reads, without game data or GPU SDKs."""
+"""Retail LOADFILE callers and component IO through a synthetic installation."""
 import hashlib
-import importlib.util
 import json
 import os
 from pathlib import Path
@@ -8,23 +7,34 @@ import shlex
 import shutil
 import struct
 import subprocess
+import sys
 
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 RUNTIME = ROOT / 'upstream/runtime/runtime'
-spec = importlib.util.spec_from_file_location('file_io_game_data', ROOT / 'tools/at1_iso_root.py')
-game_data = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(game_data)
+sys.path.insert(0, str(ROOT / 'tools'))
+import at1_iso_root as game_data
+from aot_stage import verify_retail_callers, verify_retired_range
+
+
+def test_retail_has_no_callers_for_loading_another_ee_program():
+    elf = Path(os.environ.get('AT1_ELF', ROOT / 'game-data/boot.elf'))
+    if not elf.is_file():
+        pytest.skip('requires the retail ELF')
+    image = elf.read_bytes()
+    # The two SDK wrappers for loading EE programs call only their shared body.
+    verify_retired_range(image, 0x34BB08, 0x34BC58, {0x34BB08: (0x34BC18, 0x34BC44)})
+    # Both callers of the other variable-method wrapper set a4 to 0 (load IRX).
+    verify_retail_callers(image, {0x34B8A0: (0x34BAD4, 0x34BAF0)})
+    for pc in (0x34BACC, 0x34BAF4):
+        assert struct.unpack_from('<I', image, pc - 0xFF000)[0] == 0x0000402D  # daddu a4, zero, zero
+
 
 @pytest.fixture(scope='module')
 def executable(tmp_path_factory):
     return compile_fixture(tmp_path_factory, 'native-file-io', 'native_file_io_cpu.cpp',
                            [RUNTIME / 'src/iop/io.cpp', RUNTIME / 'src/iop/cdvd.cpp'])
-
-@pytest.fixture(scope='module')
-def loadfile_executable(tmp_path_factory):
-    return compile_fixture(tmp_path_factory, 'native-loadfile', 'native_loadfile_cpu.cpp', [])
 
 @pytest.fixture(scope='module')
 def iopheap_executable(tmp_path_factory):
@@ -64,12 +74,10 @@ def payload(tmp_path):
     data[start:start + length] = bytes((i * 13 + i // 257) & 255 for i in range(length))
     # Include an all-zero region and unaligned file EOF in the installed asset.
     data[3 * (64 << 10):4 * (64 << 10)] = bytes((64 << 10))
-    image = root / 'source.iso'
-    image.write_bytes(data)
     expected = root / 'expected.bin'
     expected.write_bytes(data[start:start + length])
     layout = write_layout(root, data, start + length)
-    return image, layout, expected
+    return root / 'source.iso', layout, expected
 
 
 def write_layout(root, data, end):
@@ -96,14 +104,14 @@ def write_layout(root, data, end):
             rows.append(f'{start}\t{len(content)}\t{hashlib.sha256(content).hexdigest()}\t{name}\n')
     layout = root / 'disc.at1layout'
     layout.write_bytes(''.join(rows).encode('ascii'))
-    (root / 'source.iso').write_bytes(data)  # Byte oracle only; never mounted.
+    (root / 'source.iso').write_bytes(data)  # Byte oracle for disc transfer and FILEIO span tests.
     return layout
 
 
-def run(executable, mode, image, expected):
+def run(executable, mode, layout, expected):
     env = {key: value for key, value in os.environ.items() if not key.startswith('PS2_')}
     env['PS2_IOP_LOAD'] = '1'
-    result = subprocess.run([str(executable), mode, str(image), str(expected)], env=env,
+    result = subprocess.run([str(executable), mode, str(layout), str(expected)], env=env,
                             capture_output=True, text=True, timeout=60)
     assert result.returncode == 0, result.stdout + result.stderr
     report = json.loads(result.stdout)
@@ -119,7 +127,7 @@ def test_real_file_reads_and_existing_fd_state(executable, payload):
 
 def test_bounded_whole_files_and_actual_module_consumer(executable, payload):
     mode = 'native'
-    image, layout, expected = payload
+    _, layout, expected = payload
     result = run(executable, 'whole-' + mode, layout, expected)
     length = expected.stat().st_size
     assert result['file_bytes'] == length
@@ -131,37 +139,9 @@ def test_native_post_open_truncation_is_not_zero_filled(executable, payload):
     run(executable, 'truncated', layout, expected)
 
 
-@pytest.fixture
-def loadfile_payload(payload):
-    image, layout, expected = payload
-    elf = bytearray(expected.read_bytes())
-    elf[:512] = bytes(512)
-    elf[:7] = b'\x7fELF\x01\x01\x01'
-    struct.pack_into('<HHIIIIIHHHHHH', elf, 16, 2, 8, 1, 0x100010, 0x34, 0x80,
-                     0, 52, 32, 1, 40, 3, 2)
-    struct.pack_into('<IIIIIIII', elf, 0x34, 1, 512, 0x100000, 0, len(elf) - 512,
-                     len(elf) + 512, 0, 0)
-    names = b'\0.slice\0.names\0'
-    elf[256:256 + len(names)] = names
-    struct.pack_into('<IIIIIIIIII', elf, 0x80 + 40, 1, 1, 0, 0x200000, 768, 37, 0, 0, 0, 0)
-    struct.pack_into('<IIIIIIIIII', elf, 0x80 + 80, 8, 3, 0, 0, 256, len(names), 0, 0, 0, 0)
-    expected.write_bytes(elf)
-    data = bytearray(image.read_bytes())
-    data[31 * game_data.SECTOR:31 * game_data.SECTOR + len(elf)] = elf
-    image.write_bytes(data)
-    write_layout(layout.parent, data, 31 * game_data.SECTOR + len(elf))
-    return image, layout, expected
-
-
-@pytest.mark.parametrize('mode', ['native', 'truncated'])
-def test_actual_loadfile_elf_consumer(loadfile_executable, loadfile_payload, mode):
-    image, layout, expected = loadfile_payload
-    run(loadfile_executable, 'load-' + mode, layout, expected)
-
-
 def test_iopheap_method_body_reads_and_publishes_mirrored_memory(iopheap_executable, payload):
     mode = 'iopheap-native'
-    image, layout, expected = payload
+    _, layout, expected = payload
     run(iopheap_executable, mode, layout, expected)
 
 

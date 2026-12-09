@@ -1,5 +1,10 @@
 """Production sources linked by the Items desktop coordinator/kernel fixtures."""
+import os
 from pathlib import Path
+import shlex
+
+from native_fixture_build import build_fixture
+from native_input_link_profiles import PC_DESKTOP_LINK_MODULES
 
 _ROOT = Path(__file__).resolve().parents[1]
 _NATIVE = _ROOT / "native"
@@ -7,23 +12,15 @@ ITEMS_KERNEL_INCLUDES = tuple(
     f"-I{path}" for path in (_NATIVE, _ROOT / "upstream/runtime/runtime/include",
                              _ROOT / "upstream/runtime/engine/include", _ROOT / "upstream/runtime/host")
 )
-ITEMS_KERNEL_SOURCES = tuple(_NATIVE / name for name in (
-    "at1_pointer.cpp",
-    "at1_pointer_runtime.cpp",
-    "at1_crafting_pointer.cpp",
-    "at1_dialogue_pointer.cpp",
-    "at1_recipe_pointer.cpp",
-    "at1_items_pointer.cpp",
-    "at1_items_categories.cpp",
-    "at1_items_confirmation.cpp",
-    "at1_items_target.cpp",
-    "at1_shop_pointer.cpp",
-    "at1_battle_pointer.cpp",
-    "at1_input_prompts.cpp",
-    "at1_desktop_pointer.cpp",
-    "at1_system_menu.cpp",
-    "at1_widescreen.cpp",
-))
+ITEMS_KERNEL_SOURCES = tuple(_NATIVE / f'{name}.cpp' for name in PC_DESKTOP_LINK_MODULES)
+
+
+def build_kernel_fixture(source, binary, owners, flags, *, sanitize=False, compiler=None):
+    sanitizer = ['-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-no-pie'] if sanitize else []
+    common = ['-std=c++20', '-ffunction-sections', '-fdata-sections', '-pthread', '-I', _ROOT / 'tests',
+              *ITEMS_KERNEL_INCLUDES, f'-DAT1_KERNEL_CPP="{_ROOT}/upstream/runtime/runtime/src/kernel.cpp"']
+    return build_fixture(binary, [source, *owners], compiler or shlex.split(os.environ.get('CXX', 'g++ -mavx2')),
+                         [*common, *flags, *sanitizer], ['-Wl,--gc-sections', '-pthread', *sanitizer])
 
 
 def run_shop_desktop(source, elf, *, optimization='-O0', case_args=((),)):

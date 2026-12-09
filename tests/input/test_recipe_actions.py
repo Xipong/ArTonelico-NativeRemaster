@@ -1,37 +1,30 @@
-"""Run wheel navigation and right-click Cancel against the original Recipe selector."""
-
-import sys
+"""Recipe click, wheel and cancel against retail selectors and widescreen packet producers."""
+import os
 from pathlib import Path
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import subprocess
+import sys
 
-import os,shlex,tempfile,subprocess,unittest
 import pytest
-from items_kernel_sources import ITEMS_KERNEL_INCLUDES, WIDE_LIST_KERNEL_SOURCES, controlled_geometry, wide_list_producers
-import test_native_recipe_pointer as original
-ROOT=Path(__file__).resolve().parents[2]
-def replace_once(text, old, new, expected=1):
-    if text.count(old)!=expected:
-        raise ValueError('exact Recipe fixture seam count drift')
-    return text.replace(old,new,expected)
+import recipe_source as original
 
-@pytest.mark.usefixtures("raw_aot", "wide_stage")
-class RecipeGestures(unittest.TestCase):
- def test_native_kernel_and_coordinator(self):
-    sys.path.insert(0,str(ROOT/'tools'))
-    import instrument_recipe_pointer_units as recipe
-    case=original.RecipeTests('test_exact_native_chain');case.source_only=True
-    case.generated=Path(os.environ['AT1_SYSTEM_MENU_GENERATED'])
-    case.elf=Path(os.environ['AT1_ELF']);case.instrumenter=recipe
-    prefix,bodies=case.test_exact_native_chain()
-    prefix=prefix[prefix.index('using namespace ps2;'):prefix.index('int main(')]
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / 'tests'))
+sys.path.insert(0, str(ROOT / 'tools'))
+from aot_stage import replace_once
+from items_kernel_sources import build_kernel_fixture, WIDE_LIST_KERNEL_SOURCES, wide_list_producers
+import instrument_recipe_pointer_units as recipe
+
+
+def test_recipe_actions(tmp_path, raw_aot, wide_stage):
+    elf = Path(os.environ['AT1_ELF'])
+    bodies = original.retail_recipe_bodies(raw_aot, elf, recipe)
     common='ps2::at1_desktop_pointer::session().recipe_observe(c,ps2::at1_recipe_pointer::Seam::'
     bodies=replace_once(bodies,' check(bridge.row_draw(ram(),{0x117e68,c.r[29].w[0],c.r[21].w[0]}),"post-render row capture");',common+'row_rendered,ram());')
     bodies=replace_once(bodies,' check(bridge.finish_draw(ram(),{0x142704,c.r[17].w[0],c.r[29].w[0]},snapshot),"finish original list render");',common+'list_rendered,ram());')
-    bodies=replace_once(bodies,'L_00142338:\n','L_00142338:\n'+common+'list_begin,ram());\n',1)
-    bodies=replace_once(bodies,'L_003132E8:\n','L_003132E8:\n'+common+'before_mapping,ram());\n',1)
+    bodies=replace_once(bodies,'L_00142338:\n','L_00142338:\n'+common+'list_begin,ram());\n')
+    bodies=replace_once(bodies,'L_003132E8:\n','L_003132E8:\n'+common+'before_mapping,ram());\n')
     a,b=bodies.index('void input_native(Cpu &c,'),bodies.index('void accept_native(Cpu &c,')
-    selector=original.part((case.generated/'unit_0007.cpp').read_text(),0x11e830,0x11efbc)
-    old='    set32(c.r[15], ld32((c.r[15].w[0] - 5584u)));'
+    selector=original.part((raw_aot/'unit_0007.cpp').read_text(),0x11e830,0x11efbc)
     anchor=recipe.PREFIX+recipe.READ+recipe.SUFFIX
     assert selector.count(anchor)==1
     selector=selector.replace(anchor,recipe.PREFIX+'    set32(c.r[15],ps2::at1_desktop_pointer::session().selector_pressed(c,std::span<std::uint8_t>(g_ram,kRamSize),ld32(0xadea30)));\n'+recipe.SUFFIX)
@@ -40,7 +33,7 @@ class RecipeGestures(unittest.TestCase):
     selector=selector.replace(cancel_read,cancel_read.replace('ld32((c.r[15].w[0] - 5584u))','ps2::at1_desktop_pointer::session().selector_cancel_pressed(c,std::span<std::uint8_t>(g_ram,kRamSize),ld32(0xadea30))'))
     bodies=bodies[:a]+original.wrap('input_native',selector)+bodies[b:]
     # These raw units were fully hashed by the reused source fixture above.
-    u10=(case.generated/'unit_0010.cpp').read_text();u84=(case.generated/'unit_0084.cpp').read_text();u86=(case.generated/'unit_0086.cpp').read_text()
+    u10=(raw_aot/'unit_0010.cpp').read_text();u84=(raw_aot/'unit_0084.cpp').read_text();u86=(raw_aot/'unit_0086.cpp').read_text()
     bodies='void list_input(Cpu&,unsigned,unsigned);void list_enable(Cpu&,unsigned,unsigned);void recipe_list_input(Cpu&,unsigned,unsigned);void input_native(Cpu&,unsigned,unsigned);\n'+bodies
     bodies=replace_once(bodies,'void unit_0007(Cpu &c,unsigned e,unsigned d) {','void unit_0007(Cpu &c,unsigned e,unsigned d) {if(e==135){input_native(c,0,d);return;}')
     bodies=replace_once(bodies,'void unit_0010(Cpu &c,unsigned e,unsigned) {','void unit_0010(Cpu &c,unsigned e,unsigned d) {if(e==221){list_input(c,0,d);return;}if(e==289){list_enable(c,0,d);return;}')
@@ -53,22 +46,23 @@ class RecipeGestures(unittest.TestCase):
     branch=replace_once(branch,'L_00313558:\n','L_00313558:\n'+common+'recipe_return,ram());\n')
     bodies+=original.wrap('recipe_cancel_consumer',branch)
 
-    bodies += wide_list_producers(Path(os.environ['AT1_WIDE_GENERATED']), case.elf)
+    bodies += wide_list_producers(wide_stage, elf)
     bodies=replace_once(bodies,'void unit_0005(Cpu &c,unsigned e,unsigned d) {','void unit_0005(Cpu &c,unsigned e,unsigned d) {\n if(e==24){caps(c,d);return;}if(e==39){fill(c,d);return;}')
     bodies=replace_once(bodies,'if(e==270) {c.pc=c.r[31].w[0];return;}','if(e==270) {if(packet_mode)strip(c,d);else c.pc=c.r[31].w[0];return;}')
     for pc,seam in ((0x317488,'allocation_ready'),(0x312ec8,'recipe_enter'),(0x313558,'recipe_return'),(0x317490,'allocation_retire')):
       bodies+=f'void seam_{pc:x}(Cpu &c){{'+common+seam+',ram());}\n'
-    f=(ROOT/'tests/recipe_cancel_fixture.cpp').read_text().split('// REUSED FIXTURE HERE')
-    with tempfile.TemporaryDirectory() as d:
-      path=Path(d);source=path/'items-desktop.cpp';binary=path/'items-desktop'
-      source.write_text(controlled_geometry('#include "at1_battle_hud.hpp"\n#include "at1_widescreen.hpp"\n#include "desktop_pointer.hpp"\n#include "at1_desktop_pointer.hpp"\n#include AT1_KERNEL_CPP\n#include "ps2/generated.hpp"\n#include <fstream>\n#include <iostream>\n#include <cstring>\n#include <vector>\n#include <thread>\n'+f[0]+prefix+bodies+f[1],wide_geometry='true'))
-      inc=[*ITEMS_KERNEL_INCLUDES]
-      flags=['-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie'] if os.environ.get('AT1_SYSTEM_MENU_SANITIZE')=='1' else []
-      command=[*shlex.split(os.environ.get('CXX','g++ -mavx2')),'-std=c++20','-O0','-g','-Wno-attributes','-ffunction-sections','-fdata-sections','-pthread',*flags,*inc,'-DAT1_KERNEL_CPP="'+str(ROOT/'upstream/runtime/runtime/src/kernel.cpp')+'"',str(source),*WIDE_LIST_KERNEL_SOURCES,'-Wl,--gc-sections','-o',str(binary)]
-      result=subprocess.run(command,capture_output=True,text=True,timeout=240);self.assertEqual(result.returncode,0,result.stdout+result.stderr)
-      for gesture in ('wheel', 'cancel'):
-          with self.subTest(gesture=gesture):
-              subprocess.run([binary, os.environ['AT1_ELF'], gesture], check=True, timeout=60)
+    source = tmp_path / 'recipe-actions.cpp'
+    binary = tmp_path / 'recipe-actions'
+    source.write_text(original.desktop_program(bodies, wide_packets=True))
+    build_kernel_fixture(source, binary, WIDE_LIST_KERNEL_SOURCES,
+                         ['-DAT1_TEST_WIDE_PACKETS', '-O0', '-Wno-attributes'],
+                         sanitize=os.environ.get('AT1_SYSTEM_MENU_SANITIZE') == '1')
+    failures = []
+    for arguments in ((), ('wheel',), ('cancel',)):
+        result = subprocess.run([binary, elf, *arguments], timeout=60)
+        if result.returncode:
+            failures.append((arguments or ('click',), result.returncode))
+    assert not failures, failures
 
 
 def test_checked_replacement_rejects_missing_or_duplicate():
@@ -76,6 +70,3 @@ def test_checked_replacement_rejects_missing_or_duplicate():
     for text in ('ac', 'abbc'):
         with pytest.raises(ValueError):
             replace_once(text, 'b', 'x')
-
-
-if __name__=='__main__':unittest.main()

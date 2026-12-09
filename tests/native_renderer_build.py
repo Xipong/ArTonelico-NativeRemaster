@@ -1,9 +1,8 @@
 """Compile Linux Vulkan fixtures against the production scene and material implementations."""
-from concurrent.futures import ThreadPoolExecutor
+from native_fixture_build import build_fixture
 import os
 from pathlib import Path
 import shlex
-import subprocess
 
 TESTS = Path(__file__).resolve().parent
 ENGINE_SOURCES = ('vulkan_scene.cpp', 'material_pipeline.cpp', 'texture_resource_manager.cpp',
@@ -14,18 +13,9 @@ def link_fixture(binary, sources, library, flags, link_flags, *, jobs, compile_t
     compiler = shlex.split(os.environ.get('CXX', 'clang++'))
     common = ['-std=c++20', '-ffp-contract=off', '-ffunction-sections', '-fdata-sections', '-pthread']
 
-    def compile_one(source):
-        target = binary.with_name(source.stem + '.o')
-        subprocess.run([*compiler, *common, *flags, '-c', source, '-o', target],
-                       check=True, timeout=compile_timeout)
-        return target
-
-    with ThreadPoolExecutor(jobs) as pool:
-        objects = list(pool.map(compile_one, sources))
-    subprocess.run([*compiler, *objects, '-Wl,--gc-sections', *link_flags, '-pthread',
-                    library, '-Wl,-rpath,' + str(library.parent), '-o', binary],
-                   check=True, timeout=link_timeout)
-    return binary
+    return build_fixture(binary, sources, compiler, [*common, *flags],
+                         ['-Wl,--gc-sections', *link_flags, '-pthread', library, '-Wl,-rpath,' + str(library.parent)],
+                         jobs=jobs, compile_timeout=compile_timeout, link_timeout=link_timeout)
 
 
 def build_painter(binary, fixture, library, headers, *, flags=(), wraps=(), embedded_hwdraw=False,
