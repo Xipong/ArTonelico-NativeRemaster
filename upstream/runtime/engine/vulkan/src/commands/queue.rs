@@ -327,7 +327,7 @@ unsafe fn submit_with(
     if let Some(record) = start {
         lists.push(record);
     }
-    queue.inflight.push_back(Submission { index, lists, tail });
+    queue.inflight.push_back(Submission { index, _lists: lists, _tail: tail });
     if timing_pair.is_some() {
         claims.writer.timing.as_mut().unwrap().record(index);
     }

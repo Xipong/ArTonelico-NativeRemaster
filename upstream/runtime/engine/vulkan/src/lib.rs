@@ -1,5 +1,5 @@
 //! Ar tonelico's Vulkan 1.3+ renderer boundary. Commands lower directly to Vulkan.
-#![allow(non_snake_case, non_upper_case_globals, dead_code)]
+#![allow(non_snake_case, non_upper_case_globals)]
 
 pub(crate) use ash::vk;
 pub(crate) use parking_lot::Mutex;

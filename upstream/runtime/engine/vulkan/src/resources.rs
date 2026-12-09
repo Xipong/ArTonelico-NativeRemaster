@@ -30,9 +30,6 @@ pub(crate) struct Buffer {
 unsafe impl Sync for Buffer {}
 impl Buffer {
     pub fn boundary(&self) -> BufferState { self.boundary }
-    pub fn raw(&self) -> vk::Buffer {
-        self.raw
-    }
     pub fn mapped_ptr(&self) -> Option<NonNull<u8>> {
         self.allocation.as_ref()?.mapped_ptr().map(NonNull::cast)
     }
@@ -167,9 +164,6 @@ impl Texture {
             .level_count(self.mip_count).layer_count(self.layers())
     }
     pub fn image_view(&self) -> vk::ImageView { self.view.unwrap() }
-    pub fn raw(&self) -> vk::Image {
-        self.raw
-    }
     pub fn is_surface(&self) -> bool {
         matches!(self.storage, TextureStorage::Surface(_))
     }
@@ -215,11 +209,6 @@ impl Drop for Texture {
 pub(crate) struct Sampler {
     pub raw: vk::Sampler,
     pub device: Arc<Device>,
-}
-impl Sampler {
-    pub fn raw(&self) -> vk::Sampler {
-        self.raw
-    }
 }
 impl Drop for Sampler {
     fn drop(&mut self) {

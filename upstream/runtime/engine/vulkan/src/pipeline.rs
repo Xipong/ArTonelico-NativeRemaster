@@ -172,6 +172,7 @@ impl DescriptorSet {
         }
     }
 }
+#[allow(dead_code, reason = "the descriptor set owns all resources bound by its Vulkan descriptors")]
 enum BindingResource {
     Buffer(Arc<Buffer>),
     Texture(Arc<Texture>),

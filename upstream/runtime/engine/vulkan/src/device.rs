@@ -152,8 +152,6 @@ pub(crate) struct Adapter {
     pub max_buffer_size: u64,
     driver_name: String,
     driver_info: String,
-    subgroup_min: u32,
-    subgroup_max: u32,
 }
 impl Adapter {
     pub(crate) fn image_limits(&self, format: vk::Format, usage: vk::ImageUsageFlags)
@@ -286,9 +284,6 @@ impl Device {
         let _present = (!Arc::ptr_eq(&self.graphics_queue, &self.present_queue))
             .then(|| self.present_queue.lock());
         self.raw.device_wait_idle()
-    }
-    pub fn raw(&self) -> &ash::Device {
-        &self.raw
     }
     pub fn has_feature(&self, name: u32) -> bool {
         self.adapter.has_feature(name)
@@ -754,8 +749,6 @@ unsafe fn inspect_adapter(
         driver_info: CStr::from_ptr(driver.driver_info.as_ptr())
             .to_string_lossy()
             .into_owned(),
-        subgroup_min: v13props.min_subgroup_size,
-        subgroup_max: v13props.max_subgroup_size,
     }))
 }
 

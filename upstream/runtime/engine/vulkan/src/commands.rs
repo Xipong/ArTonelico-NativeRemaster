@@ -103,6 +103,7 @@ fn same_device(device: &Device, other: &Device) -> bool {
     std::ptr::eq(device, other)
 }
 
+#[allow(dead_code, reason = "recorded commands retain their Vulkan resources until completion")]
 enum Keep {
     Image(Arc<Texture>),
     Group(Arc<DescriptorSet>),
@@ -295,8 +296,8 @@ type SubmittedLists = smallvec::SmallVec<[Recorded; 2]>;
 
 struct Submission {
     index: u64,
-    lists: SubmittedLists,
-    tail: Option<Recorded>,
+    _lists: SubmittedLists,
+    _tail: Option<Recorded>,
 }
 struct UploadPage {
     buffer: Arc<Buffer>,
