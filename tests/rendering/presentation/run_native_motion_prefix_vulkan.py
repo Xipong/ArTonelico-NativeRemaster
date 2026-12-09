@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Run native prefix retention and independent attachment pixel oracles on headless Vulkan."""
 import argparse
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import os
 from pathlib import Path
 import subprocess
@@ -240,12 +240,15 @@ def main():
     workers = min(2, max(1, int(os.environ.get('AT1_TEST_CASE_JOBS', '1'))))
     failures = []
     with ThreadPoolExecutor(max_workers=workers) as pool:
-        cases = [(fixture, pool.submit(run_fixture, fixture)) for fixture in args.fixtures or [None]]
-        for fixture, future in cases:
+        cases = {pool.submit(run_fixture, fixture): fixture for fixture in args.fixtures or [None]}
+        for future in as_completed(cases):
+            fixture = cases[future]
             try:
                 print(future.result(), end='', flush=True)
             except (RuntimeError, subprocess.SubprocessError) as error:
-                failures.append(f'{fixture or "all"}: {error}')
+                failure = f'{fixture or "all"}: {error}'
+                print(f'FAIL {failure}', file=sys.stderr, flush=True)
+                failures.append(failure)
     if failures:
         raise RuntimeError(f'{len(failures)} Vulkan fixtures failed:\n' + '\n'.join(failures))
 
