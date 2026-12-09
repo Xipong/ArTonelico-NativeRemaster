@@ -17,13 +17,6 @@ constexpr std::uint32_t lifetime_words[][2] = {
 bool slot_address(std::uint32_t s) {
     return s>=base && s<base+stride*5 && (s-base)%stride==0;
 }
-bool range(SourceRam r, std::uint64_t a, unsigned n) {return r.range(a,n);}
-std::uint32_t u32(SourceRam r, std::uint64_t a) {
-    return r.range(a,4) ? r.u32(static_cast<std::uint32_t>(a)) : 0xffffffffu;
-}
-unsigned u16(SourceRam r, std::uint64_t a) {
-    return r.range(a,2) ? r.u16(static_cast<std::uint32_t>(a)) : 0xffffu;
-}
 bool source(SourceRam r) {
     // Actual resident instruction/data words, not a caller assertion alone.
     constexpr std::uint32_t words[][2] = {
@@ -36,26 +29,26 @@ bool source(SourceRam r) {
         // Native sprite scales: bbox must not silently ignore a render transform.
         {0x56e288,0x3f800000}, {0x56e28c,0x3f800000},
     };
-    for (const auto &w : words) if (u32(r,w[0]) != w[1]) return false;
-    for (const auto &w : lifetime_words) if (u32(r,w[0]) != w[1]) return false;
+    for (const auto &w : words) if (r.u32(w[0]) != w[1]) return false;
+    for (const auto &w : lifetime_words) if (r.u32(w[0]) != w[1]) return false;
     return true;
 }
 bool live(SourceRam r, Context ctx, Snapshot &out) {
     if (!ctx.owns_surface || !ctx.generation || !ctx.modal_epoch || !ctx.viewport_revision ||
         !(ctx.x_scale>0.f && ctx.x_scale<=::at1::camera::classic_x_scale) ||
         ctx.slot < base || ctx.slot >= base+stride*5 || (ctx.slot-base)%stride ||
-        !range(r,base,2420) || !source(r)) return false;
+        !r.range(base,2420) || !source(r)) return false;
     const auto s = ctx.slot;
-    if (u16(r,base+2400) != (s-base)/stride || u16(r,base+2402) != 0 ||
-        r[base+2410] != 1 || r[base+2415] != 0 || u16(r,s)==0xffff ||
-        r[s+18] != 0 || r[s+19] != 0 || u16(r,s+28) != 100 ||
-        r[s+40] > 7 || u16(r,s+42) > 0x7fff) return false;
+    if (r.u16(base+2400) != (s-base)/stride || r.u16(base+2402) != 0 ||
+        r[base+2410] != 1 || r[base+2415] != 0 || r.u16(s)==0xffff ||
+        r[s+18] != 0 || r[s+19] != 0 || r.u16(s+28) != 100 ||
+        r[s+40] > 7 || r.u16(s+42) > 0x7fff) return false;
     // Deliberately refuse multi-balloon composition/occlusion rather than infer
     // input ownership from draw rank or any of the other four visible slots.
     for (unsigned i=0; i!=5; ++i)
-        if (base+i*stride != s && u16(r,base+i*stride) != 0xffff) return false;
-    const auto text = u32(r,s+64);
-    if (!range(r,text,4)) return false;
+        if (base+i*stride != s && r.u16(base+i*stride) != 0xffff) return false;
+    const auto text = r.u32(s+64);
+    if (!r.range(text,4)) return false;
     out.context=ctx; out.text=text;
     const auto identity=r.read(s,out.identity.size());
     std::copy(identity.begin(),identity.end(),out.identity.begin());
@@ -71,9 +64,9 @@ bool same(const Snapshot &a, const Snapshot &b) {
     return a.context==b.context && a.rect==b.rect && a.text==b.text && a.identity==b.identity;
 }
 bool shape(SourceRam r, std::uint32_t slot, unsigned w, unsigned h) {
-    if (u32(r,panel)!=0x410dd0 || u16(r,panel+4)!=0 || u16(r,panel+6)!=0 ||
-        u16(r,panel+8)!=0 || u16(r,panel+12)!=14 || u32(r,panel+28)!=0 ||
-        u32(r,panel+9*48)!=0) return false;
+    if (r.u32(panel)!=0x410dd0 || r.u16(panel+4)!=0 || r.u16(panel+6)!=0 ||
+        r.u16(panel+8)!=0 || r.u16(panel+12)!=14 || r.u32(panel+28)!=0 ||
+        r.u32(panel+9*48)!=0) return false;
     // Ordinary name/tail records do not replace/expand primitive 0. Pin their
     // native kinds/pointers and actual enable pattern, but NEVER union their
     // protrusions into the clickable nine-patch body.
@@ -81,30 +74,30 @@ bool shape(SourceRam r, std::uint32_t slot, unsigned w, unsigned h) {
         {0x410d80,25}, {0x40ff80,0}, {0x410d40,0}, {0x410d40,3},
         {0x410d2c,0}, {0x410d2c,3}, {0x410d54,0},
     };
-    const unsigned name_id=u16(r,slot+42), tail=r[slot+40];
+    const unsigned name_id=r.u16(slot+42), tail=r[slot+40];
     constexpr unsigned tail_record[]{0,0,7,5,6,3,4,0};
     for (unsigned i=1;i!=8;++i) {
         const auto a=panel+i*48;
         const auto index=i==2 && name_id ? name_id-1u : 0u;
         const bool enabled=i<=2 ? name_id!=0 : tail_record[tail]==i;
-        if (u32(r,a)!=parts[i-1][0] || u32(r,a+12)!=parts[i-1][1] ||
-            u16(r,a+8)!=(enabled ? index : 0xffffu) || u16(r,a+10)!=0) return false;
+        if (r.u32(a)!=parts[i-1][0] || r.u32(a+12)!=parts[i-1][1] ||
+            r.u16(a+8)!=(enabled ? index : 0xffffu) || r.u16(a+10)!=0) return false;
     }
-    if (name_id && (u32(r,panel+48+16)!=w-7 || u32(r,panel+48+20)!=27)) return false;
+    if (name_id && (r.u32(panel+48+16)!=w-7 || r.u32(panel+48+20)!=27)) return false;
     // Name glyphs are separate from the panel: require disabled or empty label.
-    const auto name=u32(r,panel+8*48+24);
-    if (u16(r,panel+8*48+8)!=0xffff &&
-        (u32(r,panel+8*48)!=0xc265b0 || u16(r,panel+8*48+12)!=15 ||
-         !range(r,name,1) || r[name]!=0)) return false;
-    if (w<48 || w>640 || h<48 || h>448 || u32(r,panel+16)!=w || u32(r,panel+20)!=h) return false;
+    const auto name=r.u32(panel+8*48+24);
+    if (r.u16(panel+8*48+8)!=0xffff &&
+        (r.u32(panel+8*48)!=0xc265b0 || r.u16(panel+8*48+12)!=15 ||
+         !r.range(name,1) || r[name]!=0)) return false;
+    if (w<48 || w>640 || h<48 || h>448 || r.u32(panel+16)!=w || r.u32(panel+20)!=h) return false;
     // 11700c -> 117154: nine 24x24 border tiles, background has -7 offsets
     // and therefore lies INSIDE this rectangle. Pin every geometry-bearing
     // field of the nine-patch, including the actual extra background sprite.
     for (unsigned i=0;i!=9;++i) {
         const auto p=0x410dd0+i*20;
-        if (u16(r,p+10)!=24 || u16(r,p+12)!=24 || u16(r,p+16)!=0 || u16(r,p+18)!=0) return false;
+        if (r.u16(p+10)!=24 || r.u16(p+12)!=24 || r.u16(p+16)!=0 || r.u16(p+18)!=0) return false;
     }
-    if (u16(r,0x410e84+16)!=0xfff9 || u16(r,0x410e84+18)!=0xfff9) return false;
+    if (r.u16(0x410e84+16)!=0xfff9 || r.u16(0x410e84+18)!=0xfff9) return false;
     return true;
 }
 bool still_live(SourceRam r, Context ctx, const Snapshot &s) {
@@ -113,8 +106,8 @@ bool still_live(SourceRam r, Context ctx, const Snapshot &s) {
            shape(r,ctx.slot,unsigned(s.rect.right-s.rect.left),unsigned(s.rect.bottom-s.rect.top));
 }
 bool geometry(SourceRam r, Context ctx, Draw d, Rect &out) {
-    if (d.pc!=0x1401e0 || d.descriptor!=descriptor || !range(r,d.stack,40)) return false;
-    const auto w=u32(r,d.stack+16), h=u32(r,d.stack+20);
+    if (d.pc!=0x1401e0 || d.descriptor!=descriptor || !r.range(d.stack,40)) return false;
+    const auto w=r.u32(d.stack+16), h=r.u32(d.stack+20);
     if (!shape(r,ctx.slot,w,h) || d.x<0 || d.y<0 || d.x>640-int(w) || d.y>448-int(h)) return false;
     // r6/r7 ALREADY include descriptor +12/+16, anchor, margins and shake.
     // The named path shifts y by -24 and grows h BEFORE this seam; the old
@@ -137,7 +130,7 @@ bool Bridge::native_lifetime(SourceRam r, std::uint32_t pc, std::uint32_t slot) 
     const auto site=std::find_if(std::begin(lifetime_words),std::end(lifetime_words),
                                 [pc](const auto &w){return w[0]==pc;});
     if (site==std::end(lifetime_words)) return false;
-    if (!supported_ || u32(r,pc)!=(*site)[1] || (pc!=0x13e4c0 && !slot_address(slot))) {
+    if (!supported_ || r.u32(pc)!=(*site)[1] || (pc!=0x13e4c0 && !slot_address(slot))) {
         deactivate(); context_={}; generations_={}; return false;
     }
     if (pc==0x13e4c0) {

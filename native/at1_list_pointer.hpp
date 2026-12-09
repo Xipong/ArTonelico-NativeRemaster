@@ -66,7 +66,7 @@ protected:
         const bool active = drawing_;
         drawing_ = false;
         return active && !draw_failed_ && call.pc == 0x142704 && call.widget == widget &&
-            call.stack <= ram.size() && 116 <= ram.size() - call.stack &&
+            ram.range(call.stack,116) &&
             ram.u32(call.stack + 64) == 0x14278c && ram.u32(call.stack + 96) == list_return &&
             ram.u32(call.stack + 112) == owner_return;
     }

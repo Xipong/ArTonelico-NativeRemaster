@@ -7,16 +7,11 @@ namespace ps2::at1_recipe_pointer {
 namespace {
 using Ram = SourceRamView;
 namespace list = ::at1::source_ui::item_list;
-bool fits(Ram r, std::uint32_t p, std::uint32_t n) { return p <= r.size() && n <= r.size()-p; }
-unsigned u16(Ram r, unsigned p) { return r[p] | (unsigned(r[p+1])<<8); }
-int s16(Ram r, unsigned p) { return static_cast<std::int16_t>(u16(r,p)); }
-unsigned u32(Ram r, unsigned p) { return u16(r,p) | (u16(r,p+2)<<16); }
-bool viewport(Viewport v) { return ::at1::ui_coordinates::source::valid(v); }
 struct LiveList : ListState {
     ::at1::source_ui::ListRecordView records;
 };
 bool state(Ram ram, Binding b, LiveList &s) {
-    if (!b.active || !b.generation || (b.owner&15) || !b.owner || !fits(ram,b.owner,0x2f630)) return false;
+    if (!b.active || !b.generation || (b.owner&15) || !b.owner || !ram.range(b.owner,0x2f630)) return false;
     s.binding=b;
     return list::read(ram,b.owner+2400,s);
 }
@@ -79,7 +74,7 @@ bool Bridge::cancel_input(Event e,const Snapshot &p,Binding live,Ram ram,Update 
     cancel();LiveList now{};
     if(!supported_ || e.kind!=EventKind::cancel || live!=live_ || p.binding!=live || !live.active ||
        c.pc!=0x3132e8 || c.owner!=live.owner || !p.frame || e.frame!=p.frame ||
-       !viewport(p.viewport) || e.viewport_revision!=p.viewport.revision ||
+       !::at1::ui_coordinates::source::valid(p.viewport) || e.viewport_revision!=p.viewport.revision ||
        !state(ram,live,now) || !matches(p,now) || now.selected!=p.selected || !(now.selector_flags&0x400))return false;
     pending_=p;pending_row_=-2;return true;
 }
@@ -88,18 +83,18 @@ std::uint32_t Bridge::pressed_read(Ram ram,Binding live,Read read,std::uint32_t 
     const bool cancelling=row==-2;
     if ((row<0&&!cancelling) || live!=live_ || pending_.binding!=live || !live.active ||
         read.pc!=(cancelling?0x11e900u:0x11e870u) ||
-        read.selector!=live.owner+2474 || read.return_pc!=0x1422b0 || !fits(ram,read.stack,64) ||
-        u32(ram,read.stack+32)!=0x31ade8 || u32(ram,read.stack+48)!=0x313424) return original;
+        read.selector!=live.owner+2474 || read.return_pc!=0x1422b0 || !ram.range(read.stack,64) ||
+        ram.u32(read.stack+32)!=0x31ade8 || ram.u32(read.stack+48)!=0x313424) return original;
     LiveList now{};
     if(cancelling) {
-        if(original || !fits(ram,read.stack,108) || u32(ram,read.stack+104)!=0x13cd18 ||
+        if(original || !ram.range(read.stack,108) || ram.u32(read.stack+104)!=0x13cd18 ||
            !state(ram,live,now) || !matches(pending_,now) || now.selected!=pending_.selected ||
-           s16(ram,live.owner+0x28000+28810)!=now.records.id(pending_.selected) || !(now.selector_flags&0x400))return original;
+           ram.s16(live.owner+0x28000+28810)!=now.records.id(pending_.selected) || !(now.selector_flags&0x400))return original;
         return 0x4000;
     }
     const auto &r=pending_.rows[row];
     if (!state(ram,live,now) || !matches(pending_,now) || now.selected!=r.ordinal ||
-        s16(ram,live.owner+0x28000+28810)!=r.id || !(now.records.flags[r.ordinal]&2) ||
+        ram.s16(live.owner+0x28000+28810)!=r.id || !(now.records.flags[r.ordinal]&2) ||
         !(now.selector_flags&0x200)) return original;
     return original|0x2000;
 }

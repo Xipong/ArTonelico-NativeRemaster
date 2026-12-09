@@ -7,22 +7,17 @@ namespace ps2::at1_items_pointer {
 namespace {
 using Ram = SourceRamView;
 namespace list = ::at1::source_ui::item_list;
-bool fits(Ram r, std::uint32_t p, std::uint32_t n) { return p <= r.size() && n <= r.size()-p; }
-unsigned u16(Ram r, unsigned p) { return r[p] | (unsigned(r[p+1])<<8); }
-int s16(Ram r, unsigned p) { return static_cast<std::int16_t>(u16(r,p)); }
-unsigned u32(Ram r, unsigned p) { return u16(r,p) | (u16(r,p+2)<<16); }
-bool viewport(Viewport v) { return ::at1::ui_coordinates::source::valid(v); }
 struct LiveList : ListState {
     ::at1::source_ui::ListRecordView records;
 };
 bool state(Ram ram, Binding b, LiveList &s, bool allow_empty=false) {
-    if (!b.active || !b.generation || (b.owner&15) || !b.owner || !fits(ram,b.owner,29472)) return false;
+    if (!b.active || !b.generation || (b.owner&15) || !b.owner || !ram.range(b.owner,29472)) return false;
     // Main phase only: nested use/target dialogs own different navigation.
-    if(u16(ram,b.owner)!=0 || u16(ram,b.owner+2)!=0 || u32(ram,b.owner+1032)!=1 ||
-       u32(ram,b.owner+8)!=b.owner || u32(ram,b.owner+20)!=0x2c48ec ||
-       u32(ram,b.owner+24)!=0x2c492c || u32(ram,b.owner+432)!=0x2c4aa4)return false;
-    s.category=static_cast<std::int32_t>(u32(ram,b.owner+29432));
-    if(s.category<0 || s.category>7 || s16(ram,b.owner+2556)!=s.category)return false;
+    if(ram.u16(b.owner)!=0 || ram.u16(b.owner+2)!=0 || ram.u32(b.owner+1032)!=1 ||
+       ram.u32(b.owner+8)!=b.owner || ram.u32(b.owner+20)!=0x2c48ec ||
+       ram.u32(b.owner+24)!=0x2c492c || ram.u32(b.owner+432)!=0x2c4aa4)return false;
+    s.category=static_cast<std::int32_t>(ram.u32(b.owner+29432));
+    if(s.category<0 || s.category>7 || ram.s16(b.owner+2556)!=s.category)return false;
     s.binding=b;
     if (!list::read(ram,b.owner+2688,s,allow_empty)) return false;
     // 31BE34 gives an empty category one display-only entry with ID -1.
@@ -52,7 +47,7 @@ bool Bridge::active(Ram ram) const {LiveList s{};return state(ram,live_,s) && s.
 bool Bridge::empty_active(Ram ram) const {LiveList s{};return state(ram,live_,s,true)&&s.count==0;}
 bool Bridge::empty_snapshot(Ram ram,std::uint64_t frame,Viewport v,Snapshot&out) const {
     out={};LiveList s{};
-    if(!supported_||!frame||!viewport(v)||!state(ram,live_,s,true)||s.count!=0)return false;
+    if(!supported_||!frame||!::at1::ui_coordinates::source::valid(v)||!state(ram,live_,s,true)||s.count!=0)return false;
     static_cast<ListState &>(out)=s;
     out.frame=frame;out.viewport=v;return true;
 }
@@ -99,16 +94,16 @@ Action Bridge::scroll(Event e,int direction,const Snapshot &p,Binding live,Ram r
 bool Bridge::cancel_input(Event e,const Snapshot&p,Binding live,Ram ram,Update c) {
     cancel();LiveList now{};
     if(!supported_||live!=live_||p.binding!=live||!live.active||c.pc!=0x2c4ca8||c.owner!=live.owner||
-       !viewport(p.viewport)||e.frame!=p.frame||e.viewport_revision!=p.viewport.revision||
+       !::at1::ui_coordinates::source::valid(p.viewport)||e.frame!=p.frame||e.viewport_revision!=p.viewport.revision||
        !state(ram,live,now,p.count==0)||!matches(p,now)||now.selected!=p.selected||!(now.selector_flags&0x400))return false;
     pending_=p;pending_row_=-2;return true;
 }
 std::uint32_t Bridge::pressed_read(Ram ram,Binding live,Read read,std::uint32_t original) {
     const int row=pending_row_;pending_row_=-1;
     if (row==-1 || live!=live_ || pending_.binding!=live || !live.active || read.pc!=(row==-2?0x11e900u:0x11e870u) ||
-        read.selector!=live.owner+2762 || read.return_pc!=0x1422b0 || !fits(ram,read.stack,76) ||
-        read.stack+128!=live.owner || u32(ram,read.stack+32)!=0x31ade8 || u32(ram,read.stack+48)!=0x2c490c ||
-        u32(ram,read.stack+72)!=0x13ccf8) return original;
+        read.selector!=live.owner+2762 || read.return_pc!=0x1422b0 || !ram.range(read.stack,76) ||
+        read.stack+128!=live.owner || ram.u32(read.stack+32)!=0x31ade8 || ram.u32(read.stack+48)!=0x2c490c ||
+        ram.u32(read.stack+72)!=0x13ccf8) return original;
     LiveList now{};
     if(row==-2){
         if(!state(ram,live,now,pending_.count==0)||!matches(pending_,now)||now.selected!=pending_.selected||!(now.selector_flags&0x400))return original;
@@ -117,7 +112,7 @@ std::uint32_t Bridge::pressed_read(Ram ram,Binding live,Read read,std::uint32_t 
     if(row<0||row>=10)return original;
     const auto &r=pending_.rows[row];
     if (!state(ram,live,now) || !matches(pending_,now) || now.selected!=r.ordinal ||
-        static_cast<std::int32_t>(u32(ram,live.owner+29436))!=r.id || !(now.records.flags[r.ordinal]&2) ||
+        static_cast<std::int32_t>(ram.u32(live.owner+29436))!=r.id || !(now.records.flags[r.ordinal]&2) ||
         !(now.selector_flags&0x200)) return original;
     return original|0x2000;
 }

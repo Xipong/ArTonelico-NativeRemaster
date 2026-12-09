@@ -8,31 +8,25 @@
 namespace ps2::at1_battle_pointer {
 namespace {
 using Ram = Bridge::SourceRam;
-bool range(Ram r, std::uint64_t a, unsigned n) { return r.range(a,n); }
-std::uint32_t u32(Ram r, std::uint32_t a) { return r.u32(a); }
-unsigned u16(Ram r, std::uint32_t a) { return r.u16(a); }
-int s16(Ram r, std::uint32_t a) { return static_cast<std::int16_t>(u16(r,a)); }
-int s32(Ram r, std::uint32_t a) { return static_cast<std::int32_t>(u32(r,a)); }
-bool viewport(Viewport v) { return ::at1::ui_coordinates::source::valid(v); }
 bool list_equal(const SelectorState &a, const SelectorState &b) {
     return a.binding==b.binding && a.count==b.count &&
         a.turn_id==b.turn_id && a.ids==b.ids && a.sources==b.sources && a.flags==b.flags &&
         a.targets==b.targets && a.horizontal_ids==b.horizontal_ids && a.target_kind==b.target_kind;
 }
 bool state(Ram r, Binding b, SelectorState &s) {
-    if (!b.active || !b.generation || (b.stage!=Stage::command && b.stage!=Stage::target) || !range(r,b.owner,0x1b2ba0) ||
-        u32(r,0x863dd0)!=b.owner || !range(r,b.actor,35904) || b.actor<b.owner+0xdfee0 ||
+    if (!b.active || !b.generation || (b.stage!=Stage::command && b.stage!=Stage::target) || !r.range(b.owner,0x1b2ba0) ||
+        r.u32(0x863dd0)!=b.owner || !r.range(b.actor,35904) || b.actor<b.owner+0xdfee0 ||
         (b.actor-b.owner-0xdfee0)%35904 || (b.actor-b.owner-0xdfee0)/35904>=23 ||
-        !r[b.actor+35817] || s32(r,b.actor+32)!=0 ||
-        s32(r,b.actor+36)!=at1_battle_initiative::encounter.acting(b.owner)) return false;
-    s.binding=b; s.turn_id=s32(r,b.actor+36);
+        !r[b.actor+35817] || r.s32(b.actor+32)!=0 ||
+        r.s32(b.actor+36)!=at1_battle_initiative::encounter.acting(b.owner)) return false;
+    s.binding=b; s.turn_id=r.s32(b.actor+36);
     if (b.stage==Stage::target) {
         const auto *plan=at1_battle_targets::encounter.find(b.owner+target_offset);
         const auto params=b.owner+0x1a8000;
         if (!plan || plan->actor()!=s.turn_id || !plan->committed().empty()) return false;
         // The presented body binding covers normal single living enemies.
-        if (s16(r,b.actor+598)!=0 || s16(r,b.actor+606)!=0 ||
-            s16(r,params+6340)!=0 || s16(r,params+6342)!=0) return false;
+        if (r.s16(b.actor+598)!=0 || r.s16(b.actor+606)!=0 ||
+            r.s16(params+6340)!=0 || r.s16(params+6342)!=0) return false;
         using at1_battle_targets::Order;
         const auto x=plan->ordered(Order::ascending_x), z=plan->ordered(Order::descending_z);
         const int n=int(x.size());
@@ -46,9 +40,9 @@ bool state(Ram r, Binding b, SelectorState &s) {
             unsigned actor=0;
             for (unsigned slot=0;slot<23;++slot) {
                 const auto a=b.owner+0xdfee0+35904*slot;
-                if (r[a+35817] && s32(r,a+36)==id) { if (actor) return false; actor=a; }
+                if (r[a+35817] && r.s32(a+36)==id) { if (actor) return false; actor=a; }
             }
-            if (!actor || s32(r,actor+32)!=1 || !r[actor+8] ||
+            if (!actor || r.s32(actor+32)!=1 || !r[actor+8] ||
                 !r[actor+35792] || !r[actor+35793] || r[actor+35815]) return false;
             s.targets[i]={id,actor}; s.horizontal_ids[i]=z[i];
             for (int j=0;j<i;++j) if (s.targets[j].id==id || s.horizontal_ids[j]==s.horizontal_ids[i]) return false;
@@ -63,28 +57,28 @@ bool state(Ram r, Binding b, SelectorState &s) {
     const auto w=b.owner+ring_offset;
     // 13ce60 consumes the original opening countdown (12 -> 0) and phase
     // (1 -> 0). Do not mistake the setup values for the settled input state.
-    if (u16(r,w)!=0 || u16(r,w+2)!=0 || u16(r,w+8)!=100 ||
-        u16(r,w+10)!=100 || r[w+12]!=128 || r[w+13]!=1 ||
-        u16(r,w+1064)!=1 || u16(r,w+1070)!=0 ||
-        (u16(r,w+1076)&0x300)!=0x300 || u32(r,w+1464)!=u32(r,w+1468) ||
-        u32(r,w+1516)!=128) return false;
-    const int n=s32(r,w+1440), selected=s16(r,w+1068);
-    if (n<1 || n>10 || u16(r,w+1066)!=unsigned(n) || selected<0 || selected>=n) return false;
+    if (r.u16(w)!=0 || r.u16(w+2)!=0 || r.u16(w+8)!=100 ||
+        r.u16(w+10)!=100 || r[w+12]!=128 || r[w+13]!=1 ||
+        r.u16(w+1064)!=1 || r.u16(w+1070)!=0 ||
+        (r.u16(w+1076)&0x300)!=0x300 || r.u32(w+1464)!=r.u32(w+1468) ||
+        r.u32(w+1516)!=128) return false;
+    const int n=r.s32(w+1440), selected=r.s16(w+1068);
+    if (n<1 || n>10 || r.u16(w+1066)!=unsigned(n) || selected<0 || selected>=n) return false;
     s.count=n; s.selected=selected;
-    s.origin_x=s32(r,w+1104); s.origin_y=s32(r,w+1108); s.phase=u32(r,w+1464);
+    s.origin_x=r.s32(w+1104); s.origin_y=r.s32(w+1108); s.phase=r.u32(w+1464);
     if (!std::isfinite(std::bit_cast<float>(s.phase))) return false;
     int present=0;
     for (int id=0;id<10;++id) present+=r[b.actor+588+id]!=0;
     if (present!=n) return false;
     int previous=-1;
     for (int i=0;i<n;++i) {
-        const int id=s16(r,w+1444+2*i);
+        const int id=r.s16(w+1444+2*i);
         if (id<=previous || id>9 || !r[b.actor+588+id]) return false;
-        const auto source=u32(r,w+1136+32*i);
+        const auto source=r.u32(w+1136+32*i);
         const unsigned flags=r[w+40+i];
         const unsigned expected=r[b.actor+578+id] ? 3 : 1;
-        if (source!=0x4a3468u+unsigned(id)*96 || u32(r,0x8909b0+4*id)!=source ||
-            u32(r,0x88e590+4*id)!=unsigned(id) || flags!=expected || r[w+1144+32*i]!=flags) return false;
+        if (source!=0x4a3468u+unsigned(id)*96 || r.u32(0x8909b0+4*id)!=source ||
+            r.u32(0x88e590+4*id)!=unsigned(id) || flags!=expected || r[w+1144+32*i]!=flags) return false;
         s.ids[i]=id; s.sources[i]=source; s.flags[i]=static_cast<std::uint8_t>(flags);
         previous=id;
     }
@@ -92,7 +86,7 @@ bool state(Ram r, Binding b, SelectorState &s) {
 }
 bool fresh(const SelectorState &s, Environment e) {
     return e.focused && e.exclusive && e.viewport_revision==s.viewport.revision &&
-        viewport(s.viewport) && s.frame && e.now>=s.frame && e.now-s.frame<=2+s.playout_ticks;
+        ::at1::ui_coordinates::source::valid(s.viewport) && s.frame && e.now>=s.frame && e.now-s.frame<=2+s.playout_ticks;
 }
 bool triangle(Point p, Point a, Point b, Point c) {
     const auto cross=[](Point x,Point y,Point z){return (y.x-x.x)*(z.y-x.y)-(y.y-x.y)*(z.x-x.x);};
@@ -147,7 +141,7 @@ void Bridge::cancel() { pending_valid_=false; update_stack_=0; }
 void Bridge::reset() { cancel(); drawing_=false; icon_stack_=body_actor_=body_stack_=sprite_stack_=0; staged_={}; body_ordinal_=-1; }
 bool Bridge::begin_draw(Ram r, Binding b, std::uint64_t frame, Viewport v) {
     drawing_=false; icon_stack_=body_actor_=body_stack_=sprite_stack_=0; staged_={}; body_ordinal_=-1;
-    if (!supported_ || !frame || !viewport(v) || !state(r,b,staged_)) return false;
+    if (!supported_ || !frame || !::at1::ui_coordinates::source::valid(v) || !state(r,b,staged_)) return false;
     staged_.frame=frame; staged_.viewport=v; drawing_=true; return true;
 }
 bool Bridge::icon_enter(Ram r, IconCall d) {
@@ -155,10 +149,10 @@ bool Bridge::icon_enter(Ram r, IconCall d) {
     const auto w=staged_.binding.owner+ring_offset, base=w+1120;
     if (!drawing_ || staged_.binding.stage!=Stage::command || d.pc!=0x2ba288 || d.ring!=w ||
         d.item<base || (d.item-base)%32 || (d.item-base)/32>=unsigned(staged_.count) ||
-        (d.stack&15) || d.stack<640 || !range(r,d.stack-640,640)) return false;
+        (d.stack&15) || d.stack<640 || !r.range(d.stack-640,640)) return false;
     const int ordinal=(d.item-base)/32;
     if (d.return_pc!=(ordinal==staged_.selected ? 0x2ba88cu : 0x2ba814u) ||
-        u32(r,d.item+16)!=staged_.sources[ordinal] || r[d.item+24]!=staged_.flags[ordinal]) return false;
+        r.u32(d.item+16)!=staged_.sources[ordinal] || r[d.item+24]!=staged_.flags[ordinal]) return false;
     icon_ordinal_=ordinal; icon_stack_=d.stack-640; return true;
 }
 bool Bridge::primitive_draw(Ram r, const PrimitiveDraw &d) {
@@ -179,9 +173,9 @@ bool Bridge::primitive_draw(Ram r, const PrimitiveDraw &d) {
 bool Bridge::label_draw(Ram r, LabelDraw d) {
     const auto w=staged_.binding.owner+ring_offset;
     if (!drawing_ || staged_.binding.stage!=Stage::command || d.pc!=0x2ba510 || d.ring!=w ||
-        d.return_pc!=0x2ba510 || d.list!=0x4a3978 || !range(r,d.stack,32) ||
-        u32(r,d.stack+24)!=0x1cf1d0 || u16(r,0x4a39b0)!=unsigned(staged_.ids[staged_.selected]) ||
-        u32(r,0x56e288)!=0x3f800000 || u32(r,0x56e28c)!=0x3f800000) return false;
+        d.return_pc!=0x2ba510 || d.list!=0x4a3978 || !r.range(d.stack,32) ||
+        r.u32(d.stack+24)!=0x1cf1d0 || r.u16(0x4a39b0)!=unsigned(staged_.ids[staged_.selected]) ||
+        r.u32(0x56e288)!=0x3f800000 || r.u32(0x56e28c)!=0x3f800000) return false;
     // Authenticate the whole frame/label list, its three slices and all ten
     // caption descriptors. Only the source-written selector row is mutable.
     const auto fingerprint=[&](unsigned addr,unsigned n,unsigned skip) {
@@ -196,7 +190,7 @@ bool Bridge::label_draw(Ram r, LabelDraw d) {
         fingerprint(0x49de30,200,200)!=0xd4af7c5986db2105ull) return false;
     // Completed native 119060 call, type25 frame: x=W.origin-196,y=origin-26.
     // Width135 and height29 are native frame extents, NOT measured screenshot text.
-    const auto x=std::int64_t(s32(r,w+1104))-196,y=std::int64_t(s32(r,w+1108))-26;
+    const auto x=std::int64_t(r.s32(w+1104))-196,y=std::int64_t(r.s32(w+1108))-26;
     if (x<0 || y<0 || x>640-135 || y>448-29) return false;
     staged_.label={int(x),int(y),int(x+135),int(y+29)}; staged_.label_valid=true; return true;
 }
@@ -214,7 +208,7 @@ bool Bridge::body_enter(Ram r, BodyEnter d) {
     } else if (d.pc==0x1db800) {
         sprite_stack_=0;
         if (body_actor_ && d.actor==body_actor_+28064 && d.stack==body_stack_ &&
-            range(r,d.stack,96) && r[body_actor_+8] && r[body_actor_+35817]) {
+            r.range(d.stack,96) && r[body_actor_+8] && r[body_actor_+35817]) {
             sprite_stack_=d.stack-400;
             return true;
         }
@@ -269,14 +263,14 @@ bool Bridge::finish_draw(Ram r, Binding b, Snapshot &out) {
 Action Bridge::activate(Event e, const Snapshot &s, Binding live, Ram r, Update u, Environment env) {
     cancel();
     SelectorState current{};
-    if ((e.kind!=EventKind::primary_down && e.kind!=EventKind::move) || !supported_ || pad_activity(u32(r,0xadea30),u32(r,0xadea28)) ||
+    if ((e.kind!=EventKind::primary_down && e.kind!=EventKind::move) || !supported_ || pad_activity(r.u32(0xadea30),r.u32(0xadea28)) ||
         !fresh(s,env) || e.frame!=s.frame || e.viewport_revision!=s.viewport.revision ||
-        !state(r,live,current) || !list_equal(s,current) || !range(r,u.stack,48)) return {};
+        !state(r,live,current) || !list_equal(s,current) || !r.range(u.stack,48)) return {};
     const int ordinal=hit(s,e);
     if (ordinal<0) return {};
     const bool target=live.stage==Stage::target;
-    if (target ? (u.pc!=0x1e2704 || u.ring!=live.owner+target_offset || u32(r,u.stack+40)!=0x1cf874) :
-                 (u.pc!=0x2b9df4 || u.ring!=live.owner+ring_offset || u32(r,u.stack+16)!=0x1d0704)) return {};
+    if (target ? (u.pc!=0x1e2704 || u.ring!=live.owner+target_offset || r.u32(u.stack+40)!=0x1cf874) :
+                 (u.pc!=0x2b9df4 || u.ring!=live.owner+ring_offset || r.u32(u.stack+16)!=0x1d0704)) return {};
     const int command_id=target ? 0 : s.ids[ordinal];
     const bool confirm = e.kind == EventKind::primary_down;
     if (confirm) {
@@ -287,12 +281,12 @@ Action Bridge::activate(Event e, const Snapshot &s, Binding live, Ram r, Update 
 }
 bool Bridge::cancel_input(const SelectorState &s, Binding live, Ram r, Update u, Environment env) {
     cancel(); SelectorState current{};
-    if(!supported_ || live.stage!=Stage::target || pad_activity(u32(r,0xadea30),u32(r,0xadea28)) ||
+    if(!supported_ || live.stage!=Stage::target || pad_activity(r.u32(0xadea30),r.u32(0xadea28)) ||
        !fresh(s,env) || !state(r,live,current) || !list_equal(s,current) ||
        s.selected!=current.selected || s.horizontal_selected!=current.horizontal_selected ||
        s.phase!=current.phase || u.pc!=0x1e2704 || u.ring!=live.owner+target_offset ||
-       (u.stack&15) || !range(r,u.stack,96) || u32(r,u.stack+40)!=0x1cf874 ||
-       u32(r,u.stack+88)!=0x1d12d8) return false;
+       (u.stack&15) || !r.range(u.stack,96) || r.u32(u.stack+40)!=0x1cf874 ||
+       r.u32(u.stack+88)!=0x1d12d8) return false;
     pending_=s; pending_valid_=true; pending_target_=-2; update_stack_=u.stack; return true;
 }
 bool Bridge::wheel_input(const SelectorState&s,Binding live,Ram r,Update u,Environment env,int direction){
@@ -308,9 +302,9 @@ bool ring_navigation_state(Ram r,const SelectorState&s,const SelectorState&curre
     return s.binding.stage==Stage::command && s.count>=2 && list_equal(s,current) &&
         s.selected==current.selected && s.phase==current.phase &&
         s.origin_x==current.origin_x && s.origin_y==current.origin_y &&
-        r[w+1076]==0 && (u16(r,w+1076)&0x6000)==0x6000 &&
-        (u16(r,w+1078)&0x30)==0 &&
-        u32(r,w+1480)==0x3dfa35d9u && u32(r,0xa79390)==0x3dfa35d9u;
+        r[w+1076]==0 && (r.u16(w+1076)&0x6000)==0x6000 &&
+        (r.u16(w+1078)&0x30)==0 &&
+        r.u32(w+1480)==0x3dfa35d9u && r.u32(0xa79390)==0x3dfa35d9u;
 }
 }
 bool Bridge::ring_wheel_input(Event e,const Snapshot&s,Binding live,Ram r,Update u,Environment env,int direction) {
@@ -319,20 +313,20 @@ bool Bridge::ring_wheel_input(Event e,const Snapshot&s,Binding live,Ram r,Update
        e.frame!=s.frame||e.viewport_revision!=s.viewport.revision||hit(s,e)<0||
        !state(r,live,current)||!ring_navigation_state(r,s,current)||
        u.pc!=0x2b9da8 || u.ring!=live.owner+ring_offset || (u.stack&15)||
-       !range(r,u.stack,32)||u32(r,u.stack+16)!=0x1d0704 ||
-       pad_activity(u32(r,0xadea30),u32(r,0xadea28)))return false;
+       !r.range(u.stack,32)||r.u32(u.stack+16)!=0x1d0704 ||
+       pad_activity(r.u32(0xadea30),r.u32(0xadea28)))return false;
     pending_=s;pending_valid_=true;pending_target_=direction<0?-3:-4;update_stack_=u.stack;return true;
 }
 std::uint32_t Bridge::ring_navigation_read(Ram r,Binding live,Read d,Environment env,std::uint32_t original) {
     if(!pending_valid_||!wheel_pending()||pending_.binding.stage!=Stage::command)return original;
     const bool held=d.pc==0x2b9dc0||d.pc==0x2b9ddc;
     if ((held ? pad_activity(0,original) : original != 0) ||
-        pad_activity(u32(r,0xadea30),u32(r,0xadea28))) { cancel(); return original; }
+        pad_activity(r.u32(0xadea30),r.u32(0xadea28))) { cancel(); return original; }
     SelectorState current{};const auto stack=update_stack_,w=live.owner+ring_offset;
     const bool selector=d.pc==0x11edf4||d.pc==0x11ee34;
     if(!supported_||!fresh(pending_,env)||!state(r,live,current)||
-       !ring_navigation_state(r,pending_,current)||!range(r,stack,32)||
-       u32(r,stack+16)!=0x1d0704||
+       !ring_navigation_state(r,pending_,current)||!r.range(stack,32)||
+       r.u32(stack+16)!=0x1d0704||
        (held ? (d.selector!=w||d.stack!=stack||d.return_pc!=0x1d0704) :
           (!selector||d.selector!=w+40||std::uint64_t(d.stack)+16!=stack||d.return_pc!=0x2b9dfc))) {
         cancel();return original;
@@ -345,7 +339,7 @@ std::uint32_t Bridge::ring_navigation_read(Ram r,Binding live,Read d,Environment
 std::uint32_t Bridge::pressed_read(Ram r, Binding live, Read d, Environment env, std::uint32_t original) {
     if (!pending_valid_) return original;
     // Native input wins even when its confirm read would return before cancel.
-    if(original || pad_activity(u32(r,0xadea30),u32(r,0xadea28))){cancel();return original;}
+    if(original || pad_activity(r.u32(0xadea30),r.u32(0xadea28))){cancel();return original;}
     const bool cancelling=pending_target_==-2,navigation=wheel_pending();
     const std::uint32_t navigation_pc=pending_target_==-3?0x1e2754u:0x1e27d4u;
     if((cancelling && d.pc!=0x1e2730)||(navigation&&d.pc!=navigation_pc))return original;
@@ -355,14 +349,14 @@ std::uint32_t Bridge::pressed_read(Ram r, Binding live, Read d, Environment env,
         (live.stage==Stage::target ?
             (d.pc!=(navigation?navigation_pc:(cancelling?0x1e2730u:0x1e2710u)) || d.selector!=live.owner+target_offset ||
              std::uint64_t(d.stack)+16!=stack || d.return_pc!=0x1d14f8 ||
-             u32(r,stack+40)!=0x1cf874 || ((cancelling||navigation) ?
-                (u32(r,stack+88)!=0x1d12d8 || current.selected!=s.selected ||
+             r.u32(stack+40)!=0x1cf874 || ((cancelling||navigation) ?
+                (r.u32(stack+88)!=0x1d12d8 || current.selected!=s.selected ||
                  current.horizontal_selected!=s.horizontal_selected || current.phase!=s.phase) :
                 (ordinal<0 || ordinal>=s.count || current.selected!=ordinal))) :
             (d.pc!=0x11e870 || d.selector!=live.owner+ring_offset+40 ||
         std::uint64_t(d.stack)+16!=stack || d.return_pc!=0x2b9dfc ||
         ordinal<0 || ordinal>=s.count || current.selected!=ordinal || current.flags[ordinal]!=3 ||
-        u32(r,stack+16)!=0x1d0704));
+        r.u32(stack+16)!=0x1d0704));
     cancel();
     if (rejected) return original;
     return navigation?(ordinal==-3?0x10u:0x40u):(cancelling?0x4000u:0x2000u);
