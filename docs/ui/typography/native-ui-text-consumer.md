@@ -1,300 +1,126 @@
 # Source-bound UI text
 
-Use this path for a retail string that is measured or drawn in Japanese when a Russian UI record exists. A caption already painted in a sprite is a [texture caption](battle-typography-source-boundaries.md), not a missing string. New PC settings text has a [separate view model](../settings/native-pc-settings-model.md). The authenticated single-line label owners below bypass the generic guest glyph draw.
+[.at1ui](../../../localization/RU_OPENING.md) translates authenticated retail ELF strings. [.at1ru](../../../localization/EDITABLE_DIALOGUE.md) supplies story and choices. Painted strings use [texture captions](battle-typography-source-boundaries.md). PC Settings uses its own [view model](../settings/native-pc-settings-model.md).
 
 ## Native text command ownership
 
-Admitted outline text is an immutable list of positioned glyph instances, not a dense CPU canvas. The render owner resolves outline identities into the existing resident GPU cache. Mode 9 of the scene canvas shader integrates area coverage on the authored 4× source lattice, applies label/speaker fill and opacity, and computes the speaker halo. Only instance metadata crosses the submit arena. Immutable outline tiles are uploaded on cache misses.
+The authorized producer transfers positioned glyph instances and a target lease to the ordered render queue. Chrome, glyphs and captions retain source order. The render owner uploads immutable alpha4 tiles on cache misses, then integrates 4× source coverage in Canvas mode 9. Opacity, source paint and the speaker halo are draw parameters. The EE can continue after publishing. A rejected mandatory request fails the run.
 
-The shared native queue preserves the order of chrome, glyphs and captions. Native ink requests transfer immutable glyph and target ownership to the render queue; the EE does not wait for a per-draw render receipt. Once admitted, the request is mandatory and a render rejection is fatal. Sources outside a specialized label or dialogue owner continue through their corresponding typed native font, sprite or control producer. Image captions carry explicit source paint and native image/canvas ownership through the same ordered screen source.
-
-CPU pixel painters are reference oracles for the parity fixtures. Verify the displayed result and frame timing separately in Windows PLAYER.
+Cache keys include decoded text, ink role, cell metrics, fractional pen phase and font generation. Each draw uses live origin, opacity and clipping. Positive and negative glyph lookups both have bounded eviction. A font rebind retires cache admission. Queued instructions retain their immutable leases. [CPU parity and opacity coverage](../../../tests/ui/test_native_dialogue_ink.py) · [Offscreen shader tests](native-ui-render-slice.md#verification)
 
 ## Direct strings and their owners
 
-[The UI package](../../../localization/RU_OPENING.md) is `.at1ui`, separate from story `.at1ru`. The opening package contains 264 source-bound ELF records, including the reviewed ID 49 caption; 263 are direct-render candidates. `SLPS_256.04:ui/cstr/0092e128` (`使用【%s】`) is bound but not substituted: a formatted result needs its own producer. Equal bytes at an unrelated address never authorize translation.
+[at1_ui_text.cpp](../../../native/at1_ui_text.cpp) verifies the retail ELF, maps one PT_LOAD file span and checks the NUL-inclusive bytes against guest RAM. The [instrumenter](../../../tools/instrument_ui_text_units.py) reads hooks and order from the [binding](../../../config/game-bindings/slps-25604-ui.json). The opening .at1ui includes 264 records. 263 are direct candidates. The bound 使用【%s】 at file offset 0092e128 requires a formatted-string producer.
 
-[Native UI text](../../../native/at1_ui_text.cpp) validates the exact retail ELF, converts a file span through a single `PT_LOAD` mapping and checks the NUL-inclusive original against guest RAM. The [instrumenter](../../../tools/instrument_ui_text_units.py) takes begin/end/threshold hooks and the ordering of existing copy and metric observers from the [UI binding](../../../config/game-bindings/slps-25604-ui.json). Do not add a second delegated metric write. All addresses below are guest virtual addresses.
+| Source | Admission and effect |
+|---|---|
+| Field menu | Table 0x890b40 has 14 pointer/ID pairs. 0x2bf1d0 builds the items. 0x11e274 → 0x11e0ec → 0x11e16c stores widget+24. 0x116510 constructs the type-15 object |
+| Actor table | 0x185120 returns a pointer from 0x6f2028 for index < 8. The caller proof determines the admitted draw |
+| Save/Load location | Metadata selects from 0x844418. Both animated type-15 templates pass the pointer to 0x12d638 and fit within 202 px before play time. [Original consumer test](../../../tests/ui/test_save_slot_location.py) |
+| Generic measure/draw | At 0x132af0 (a0) or 0x13233c (a1), verify GP, pointer, bytes, font, scope and capacity. Substitute the pointer and restore it before 0x132e34/0x1324fc. Preserve reveal and selection. Threshold observer is 0x132c0c |
 
-| Source | Consumer and effect |
-| --- | --- |
-| Main menu | Table `0x890b40` has fourteen `{pointer, native ID}` rows. `0x2bf1d0` builds items; `0x11e274 → 0x11e0ec → 0x11e16c` assigns the pointer to widget+24. The original type-15 constructor `0x116510` builds the text object; the draw reaches `0x13233c`. Do not change type, selector or menu outcome. |
-| Character names | `0x185120` checks index < 8 and returns an original pointer from `0x6f2028`. The **Items target card** below has a native draw; other callers of the table and the battle name sprites are separate. |
-| Save/Load locations | The original slot metadata selects a pointer from region table `0x844418`. The two animated type-15 location widgets pass it to the glyph-run consumer at `0x12d638`. Here the campaign target replaces the draw argument. Both templates keep their normal placement and fit the text into the 202 px before the play-time label. The [QA slot regression](../../../tests/ui/test_save_slot_location.py) compares both runs on the original consumer. |
-| Generic measure/draw | At the original pre-prologue entries `0x132af0` (`a0` object) and `0x13233c` (`a1` object), check GP, exact source pointer/bytes, font, bounded scope and capacity. Substitute only the object's text pointer, then restore it before the original `s0` restore at `0x132e34`/`0x1324fc`. Preserve style, typewriter and selection. The native threshold observer is at `0x132c0c`. |
-
-Configure [the UI API](../../../native/at1_ui_text.hpp) after story/core and before boot or first allocation, using the same font profile. An empty package disables UI. Prewarm the 161 owned scalars (66 Russian, 95 printable ASCII) before allocating, even in a UI-only configuration. Present mode reserves its immutable payload in the **one shared guest allocation**: `reserve_external_text_blob` → `ensure_external_text_blob` at an admitted entry → `external_text_address` for the exact subspan. UI neither guesses free memory nor allocates a second pool. The core observer delegates to UI before its own early returns; the core owns glyph-cache fills and metric writes. Gate state restore/warm reset with `state_requires_cold_boot`; memory-card saves remain original.
-
-Unknown sources, unsupported controls, non-present mode and safe pre-initialization failures keep the original path. Active scopes survive budget yields, keyed by frame, object and target. Drift of already published bytes/pointers or revocation of an active scope is fatal, not a reason to continue with stale guest pointers.
+Configure the [UI API](../../../native/at1_ui_text.hpp) after story/core and before boot or first allocation, using the same profile. Prewarm the 161 supported scalars (66 Russian, 95 printable ASCII). An empty package disables UI. Present mode reserves immutable spans in the shared guest allocation. The core owns metrics and glyph-cache fills. Active scopes survive budget yields by frame, object and target. Published-pointer drift fails the run. Restore/reset admission checks state_requires_cold_boot. Memory-card saves use the retail format.
 
 ## Native menu labels and Items target names
 
-`draw_menu_label` admits three original callers of `0x13233c`: the fourteen main field menu type-15 labels, the four stock System type-16 choice values, and the Items mode-0 type-15 target name. It verifies the saved caller chain, object and original source bytes. The Items producer still calls `0x185120` with `card+112` and stores its pointer in `card+332`: descriptor `card+308`, source template `0x418230`, list call return `0x2c09b8`. An identical actor string in Formation or another list does not grant access.
+draw_menu_label verifies the original caller chain, object and source bytes for 0x13233c. The Items target uses actor pointer from 0x185120(card+112) stored at card+332, descriptor card+308, template 0x418230 and return 0x2c09b8. The valid roles use the private default face in assets/fonts/profiles.json. Windows prepares the GDI owner before boot, pins the TTF and renders 96px outlines with measured advances. [Layout and painter](../../../native/at1_text_renderer.hpp)
 
-The instrumenter decodes the source-bound CP932 character identities once from the ELF; localized glyph codes come from the existing UI package. There is no retail glyph tile, cache key, or width lookup during these draws. Both scripts (including a mixed line) use the default private bundled face from `assets/fonts/profiles.json`. The native label outline provider measures a 96px tile and exact advance from that face, not from a scaled 24px bitmap. The Windows PLAYER prepares the exact private face on the EE owner before the game loop. That session pins the admitted bytes and owns its GDI context until the owner exits; loading the catalog, reading the font, and verifying GDI's selection no longer happen when a menu first needs a glyph. An uncached glyph still computes its original outline and advance, without reopening the TTF. Changes to the bundled label face take effect on the next launch; the separate 24px font API still revalidates mutable font inputs. The native text renderer in [at1_text_renderer.hpp](../../../native/at1_text_renderer.hpp) owns immutable glyph caching, layout and painting; it applies role metrics in logical pixels before rasterization:
+| Role | Cell and baseline offset | Alignment and clip |
+|---|---|---|
+| 14 field menu items, type 15 | 18 px, +14 | Left, original 640×448 viewport |
+| Four stock System values, type 16 | 16 px, +13 | Visible ink centered, original 640×448 viewport |
+| Items target name, mode 0/type 15 | 18 px, +14 | Left at card (+17,+9), 192×94 card |
 
-| Role | Cell | Baseline below anchor | Alignment | Scissor |
-| --- | ---: | ---: | --- | --- |
-| Field menu item | 18 | 14 | Left pen | Original 640×448 source viewport |
-| System setting value | 16 | 13 | Visible ink centered | Original 640×448 source viewport |
-| Items target name | 18 | 14 | Left pen at card (+17,+9) | Original 192×94 card |
-
-Whole runs are admitted against actual ink bounds; overflow does not shrink or clip a label. Pen positions, the live card dim tint, and fade reach the same native canvas painter. The 4× source coverage is independent of render percent; the existing host compositor takes logical coordinates and projects to the active extent once. This slice does not change the render-scale setting or renderer target selection.
-
-Publish the label after the source's preceding native chrome commands, then take the authenticated type-15/16 continuation exactly once. A matched label requires its font, complete layout and native submission; failure after ownership is fatal. Mode 5, numeric glyphs, other name-table consumers and stock System artwork retain their own source producers, which also emit native commands.
-
-[Producer/consumer fixture](../../../tests/test_native_ui_text.py) covers actual AOT menu publication, text constructors and type-15/16 draw/unwind, JP/RU/mixed text, fade/tint, clipping and foreign caller rejection. [Final UI source fixtures](../../../tests/ui/test_native_ui_texture_source.py) and [font fixtures](../../../tests/rendering/geometry/test_native_font_source.py) compare the authored geometry and explicit materials with native commands. Font preparation is controlled on Linux; these checks and [offscreen shader tests](native-ui-render-slice.md#verification) do not establish Windows PLAYER visual acceptance.
+Check the whole run against live ink bounds, then publish after native chrome and take the continuation once. Numeric glyphs, mode 5 and other actor-table consumers keep their own producers. [Retail UI fixture](../../../tests/test_native_ui_text.py) · [Font source](../../../tests/rendering/geometry/test_native_font_source.py) · [Windows GDI](../../../tests/test_native_font_raster.py)
 
 ## Copied strings and external choices
 
-A popup can reach measure/draw after original `strcpy`, with no ELF pointer left in the object. At delegated `0x13f2e8`, [copied_dialogue](../../../native/at1_ui_text.cpp) authenticates the original source in `s8`, one of five 480-byte slots, the copy at slot+244 (234-byte bound), text object at slot+64, retail GP, native ID and the original 112-byte frame/caller. It checks saved returns `13f3d8/13f408/13f438/13f4ac` and their source JAL. Retire the old derived slot before delegating. Only [present_external_dialogue](../../../native/at1_text_overlay.cpp) plans and publishes the translated layout; never write Russian into the retail copy buffer. Each reuse starts a fresh generation even if address and bytes repeat. Changes to native ID, selector or pointer expire it; unknown sources revoke it. Do not loosen the story wire grammar to admit copied-UI controls.
+[0x13f2e8](../../../native/at1_ui_text.cpp) proves the original source in s8, retail GP and native ID, one of five 480-byte slots, copy at slot+244 (234 bytes), object at slot+64 and the saved caller/frame. Verify returns 13f3d8/13f408/13f438/13f4ac and the source JAL. Retire the prior generation before reuse. [present_external_dialogue](../../../native/at1_text_overlay.cpp) publishes layout outside the retail copy buffer.
 
-For EVD choices the source owner binds a generation plus exact original and translated buffers using `bind_external`; revoke via `unbind_external` before reuse/free/reload. Verify RAM readback, not content similarity. A later direct UI publication must not overwrite that generation's pointer. See [actual AOT UI consumer](../../../tests/test_native_ui_text.py) and [copied-dialogue helper fixture](../../../tests/test_native_external_dialogue.py). These exercise original instructions with controlled font/heap/cache state, not the presented frame.
+EVD choices use bind_external with a generation and exact original/translated buffers, then unbind_external before reuse, free or reload. Preserving that generation's live pointer is required across later direct UI publications. [AOT UI](../../../tests/test_native_ui_text.py) · [Choice fixture](../../../tests/test_native_external_dialogue.py)
 
 ## Balloon speaker names
 
-The ordinary style-0 speaker uses the live name record at `0x417810`, selected native image descriptor and dialogue-slot ID. `at1_name_text::draw_high` authenticates `0x116588` and measures the source-bound lines using the same 96px outline face as field labels. IDs 1–10 and 49 use `.at1ui`; selecting native captions exposes the other 151 accepted strings to the fit check. An ordinary name uses a 38-source-pixel bearing from the speaker’s side of the panel, measured on the original Leard and Lyner dialogue. The ink and outline fit inside the original 116×24 slot at one 24px size. Fixed panels retain their centered name slot. Lines that do not fit remain with the source image owner. The balloon keeps its left/right slot, source-derived fill, white outline and live fade.
+Style 0 binds the name record 0x417810, native image descriptor, dialogue slot and caller 0x116588. IDs 1–10 and 49 use .at1ui. The native caption catalog exposes 151 additional accepted strings. Try a single 24px size within 116×24, with a 38-source-pixel bearing from the speaker's side. Fixed panels retain their center. Unfitted names use the source image producer. Preserve the side, paint, outline and fade.
 
-The admitted native speaker replaces the source's outline/fill batches with one immutable request. A foreign caller or an untranslated speaker uses its ordinary native image producer. Tests compare source geometry, material, ordering and the surrounding chrome; no tail packet or renderer replay owns the name. In a Windows PLAYER, follow the same left/right speaker through field/Items cards and the balloon, including fade, dialogue advance and slot reuse, in 4:3 and 16:9. Compare 1:1 PNG crops at matching presented sources and correlate the `[at1-name]` source trace with the displayed frame.
-
-Names, menu labels and inventory translations share the bounded EE instance cache keyed by decoded text, ink role, cell metrics, fractional pen phase and font generation. Integer origin, tint and opacity remain current draw parameters; every invocation revalidates the complete bounds against the current clip. Both positive and negative glyph lookups have bounded eviction; font rebind retires cache admission, while previously queued draws retain their immutable outline leases. The [speaker-ink and coverage-parameters fixtures](../../../tests/ui/test_native_dialogue_ink.py) compare the instance geometry against the CPU painter at all 128 nonzero opacity values, with edits, clipping and font rebind.
+In Windows compare the same speaker through field/Items card and balloon, both sides at 4:3 and 16:9. Use 1:1 crops at matching shown sources, and join [at1-name] with the displayed frame.
 
 ## Layout and control grammar
 
 ### Common dialogue text body
 
-For bound translated dialogue, the 4× body consumes the same selected
-`text_font_profile` (including private font override and metrics) as the
-24px text adapter. This does not change the face for menus, speaker labels, or
-original dialogue. Identical profiles share the native text renderer’s label
-cache; different faces have separate glyph owners and are prepared separately
-on the EE owner before the first draw. A translated
-run containing a stock glyph, or one whose selected outline cannot be drawn,
-keeps the normal translated tile path. The original glyphs in mixed runs are
-not reconstructed with the Cyrillic typeface. None of this localizes captions
-that never reach the translated dialogue owner.
-
-The five-slot balloon draw loop (`0x13e9c0 → 0x13e8c0 → 0x13233c`) has a native glyph pass for bounded bank-0, left-aligned, unit-scale bodies. The text is the live slot copy, or the exact owned derived layout already published by the text overlay. The original draw loop still owns the reveal threshold, measured rows, `CR`, tint controls and the `1X` reset; admission excludes inline sprites, legacy ASCII and other controls that need a separate producer. Balloon chrome and speaker art are not part of the glyph pass.
-
-For translated private glyphs in an immutable internal font, the [text owner](../../../native/at1_ui_text.cpp) can reuse successful token admission in the same slot. It compares the live admitted byte prefix through its terminator and invalidates the proof when the font is prepared again. This is not a retained dialogue frame: the live slot, layout, reveal, scene position and native submission still have to match their own checks. Stock/mixed glyphs and external raster providers keep the original token scan.
-
-Each visible glyph is captured with its original fixed16 position and color before `0x131598` would look up a cache cell. The source-frame journal records bounded typed glyph instances and leaves the replaced glyph batch empty. Completion publishes one immutable request to the shared outline compositor after preceding native commands. Admission transfers ownership exactly once; a later failure is fatal. Hide, reveal and fade remain with the source caller, and every invocation starts a fresh journal even when it reuses a slot and pointer. A presentation repeat does not execute this producer.
-
-The shared canvas admits the complete **640×448 source viewport**. Its capacity
-must not inherit the PC Settings page's 432×268 layout: wide or tall dialogue
-ink can legitimately exceed that page after the original glyphs have been
-retired. The page keeps its own layout; dialogue coverage, stream validation
-and GPU payload storage share the source-viewport bound. At density 4 the former maximum dense payload was 4,587,520 words. Native outline text instead transfers bounded instance records and shared tile leases; there is no dense or synchronous text fallback on capacity pressure.
-
-A settled style-0 dialogue can keep its authored side anchor in a wider
-viewport. The scene moves the chrome, tail, speaker name and body together
-in the active viewport chart. The source-space text wrap and canonical canvas
-coordinates follow the original layout. A relocated click target becomes active
-after the successful present of the same source, dialogue slot and draw serial.
-
-The source coordinate owner supplies one horizontal placement for native canvas
-bounds, padded destination-copy spans and indexed sampling phase. Dialogue groups
-and authenticated party HUD groups share these calculations; portrait snapshots
-use the same physical-span rule. Canvas scratch reserves the phase-dependent extra
-sample before publication, including a 30-to-31-pixel move without a portrait link.
-All group handles, source dependencies and storage extents are checked before the
-first edit. An incomplete or foreign group keeps its original composition.
-
-For a balloon anchored to an actor, the body and tail can have distinct
-horizontal placements. The actor's projected point controls the tail.
-The renderer applies the placement after it receives the matching scope,
-text canvas, and original tail record. The Windows witness for Shurelia's
-`Event/1.evd:dialogue/66` captured the valid actor anchor and the stock
-placement. The moved placement is covered by the component fixture.
-
-The [dialogue ink component fixture](../../../tests/ui/test_native_dialogue_ink.py)
-executes the production admission, glyph journal and painter with controlled
-RAM, font and submission boundaries. It covers wide, tall and full-source
-ink, plus restoring the RAM journal mid-draw and resuming through a bounded
-source continuation. Do not add host-only continuation state that a RAM restore
-cannot reconstruct. This fixture runs no retail AOT, GDI or GPU.
-
-The body painter integrates 96px outline coverage into its 4× canvas over
-each sample's exact footprint in the live fixed16 cell. A normal 22px cell
-has 88 samples per axis; the old centre lookup skipped entire outline rows
-and columns. The fixture compares every sample of a fine cross against an
-area oracle at 22px, fractional anchors, unequal axes and unity. This does
-not change the original pen advance, wrapping, reveal counter or fade.
-
-The native outline shader integrates unrounded coverage from immutable alpha4 tiles at the authored cell size and fractional pen phase, before choosing maximum-alpha ink in author order. Changing reveal, integer position, tint or opacity does not upload the same outline again. Precomputed coverage commands remain a separate typed input to the common canvas owner, not a refusal fallback for native outline text.
-
-The unmeasured `CR` row-metric path keeps its source CPU writer so recovery cannot publish row metrics twice. Inline icons, Hymmnos and other controls retain their specific native font or sprite producers. A future layout extension must preserve reveal, slot replacement and hard line breaks; an apparent `CR` inside a protected `#1…` ASCII run is not a break. Type-17 identifies centered System values and does not authorize all five-slot dialogue bodies.
-
-The [AOT CPU witness](../../../tests/test_native_ui_text.py) checks source hide/continuation, glyph positions, color, reveal and slot reuse. The [Windows GDI witness](../../../tests/test_native_font_raster.py) separately verifies 96px glyph pixels and metrics, one prepared face, and no font-file opens or registration during uncached label lookups.
-
-[`tests/ui/test_native_dialogue_recovery.py`](../../../tests/ui/test_native_dialogue_recovery.py) checks source text-object state, color/newline/reset controls and both fade directions under bounded CPU preemption. The final [font source oracle](../../../tests/rendering/geometry/test_native_font_source.py) validates native geometry from the retail glyph writers. These controlled CPU/font checks are distinct from Windows visual acceptance.
-
-A dialogue body uses the same immutable native queue contract as field, System, Items and speaker labels. The source owner captures the target lease before publishing glyph instances; queued ink can retain that attachment after another target becomes current. The consumer uses the attachment's fitted projection with the captured positions, coverage and clipping. The request has no per-draw synchronous receipt or GPU-idle wait. Measure Windows presentation timing separately with readback disabled.
-
-The [native dialogue check](../../../tests/rendering/presentation/run_native_motion_prefix_vulkan.py)
-checks the current and retained Vulkan attachments through explicit native
-surface owners. The `qhd-portrait-dialogue` case verifies both dialogue sides,
-retained pixels and pointer geometry. In Windows, collect
-`--scene-audit FIRST,LAST` and `--present-frame` across the displayed dialogue
-and its neighboring source frames. Check the actual fitted aperture and
-lossless captures from the same source token.
-
-An interpolated scene composites the dialogue at the same point in its draw
-order as the ordinary source. The source encoder retains the clipped ink and
-opacity in a bounded GPU tile. Interior poses blend that tile with the
-newly rendered world using the original color equation. The simulation tick owns
-the reveal, fade and open/close boundaries. Later draws can still cover the
-ink, and the canvas leaves scene depth intact. If an ink tile cannot be
-retained, the normal source draw succeeds and the optional motion recipe
-is unavailable for that source.
-
-`tests/run_qmap_apron_vulkan.py --dialogue-motion-only` compares all five
-interior poses with separately drawn controls in CT24 and CT32, including a
-later foreground draw and forced ink-allocation refusal. Windows presentation timing is measured separately.
+- The five-slot loop 0x13e9c0 → 0x13e8c0 → 0x13233c admits bank-0, left-aligned, unit-scale bodies. Bind the live slot copy or its exact derived layout. For translated private glyphs, use the selected text_font_profile shared with the 24px adapter. Mixed or unsupported outlines use their typed font producer. Cache verified token admission by identical source bytes through the terminator and font generation.
+- Capture positions and tint before 0x131598. A fresh fixed16 glyph journal carries live reveal, fades and source resets. Unmeasured CR stays with the source row-metric writer. Resume reconstructs the journal from RAM. Use the complete 640×448 canvas and bound the typed payload to it.
+- Publish ink after preceding chrome and retain the target captured by the source. Relocation checks every handle, source dependency and storage extent before changing the group. Dialogue and party HUD reserve the phase-dependent padded destination span (including 30→31 px) before publication. Actor anchors can place the tail independently. Activate the click target after a successful Present of the matching source, slot and draw serial.
+- Interpolated frames blend the retained clipped ink tile into the world at the authored point in draw order. Later draws can cover the ink, and scene depth remains intact. If ink retention fails, the source draw completes and that sample cannot use the optional motion recipe.
+- Verify source layout/recovery, both dialogue sides, target handling and interpolation using [AOT UI](../../../tests/test_native_ui_text.py), [dialogue recovery](../../../tests/ui/test_native_dialogue_recovery.py), [qhd-portrait-dialogue](../../../tests/rendering/presentation/run_native_motion_prefix_vulkan.py) and [CT24/CT32 motion](../../../tests/run_qmap_apron_vulkan.py). The latter uses --dialogue-motion-only. For PLAYER capture matched --scene-audit and --present-frame results and compare same-source lossless drawables. Measure frame time in a separate run.
 
 #### Визуальная регрессия: кристалл и люк после первого боя
 
-- `Event/1.evd:dialogue/145` — Шурелия, «Говорят, он находится на парящем материке Крылья Хоруса, на несколько тысяч стонов ниже нас». Проверить четыре строки исходного диалога. Кроп без ресайза сохраняет пиксели декодированного видео, но не восстанавливает lossless drawable. Для установления причины сравнивать полную реплику до подтверждения и соседние `144`/`146` в исходных `present_*.png`: тонкие штрихи, контраст, стабильность строк и рамки на соседних source кадрах. Не считать проверку CPU-дискретизации доказательством устранения всей видимой мягкости.
-- `Event/1.evd:dialogue/159` — Лайнер, «А вы, госпожа Шурелия…». Проверить счётчик reveal на последовательности кадров, а не только полную реплику. В оригинале `シュレリア様は…`, без команды разрыва или задержки внутри строки. Это не отдельная однобуквенная страница. Проверить 0/1/полное раскрытие **без подтверждения после открытия**, затем подтвердить и получить `160` («Я… администратор.»). Отдельно повторить с «Сразу» вместо «По буквам». Не ускорять анимацию и не менять перевод, чтобы скрыть первый глиф.
-- Для проверки скачка имени сравнивать края текста относительно **той же рамки**, а не относительно экрана: `144 → 145` (Шурелия, окно меняет размер), `158 → 159` (Лайнер у люка), правая подпись Шурелии у люка `147 → 149`. Фиксировать ID, сторону, ширину и позицию бокса и фактического владельца native canvas. Сравнивать растровые границы обоих шрифтов: одинаковый логический якорь не гарантирует одинаковый видимый край.
-
-Verify these two source-bound dialogues and speaker anchors on the cold
-[Russian campaign route](../../testing/qa-ru-nemo-route.md). Use exact
-source-window captures around the visible reveal, same balloon and original
-JP control. Check measure/draw, unmeasured CR recovery, source admission and retirement of the ordered ink request. A static still or successful text commit alone
-does not establish visible ink continuity. Timing (first label/HUD,
-subsequent dialogue) is a separate no-readback run; do not infer a render
-stall from timing on a different build.
+На [холодном русском маршруте](../../testing/qa-ru-nemo-route.md) сравните JP и RU в Event/1.evd. Для 145 проверяйте четыре строки и тонкие штрихи на соседних исходных кадрах 144/146. На 159 снимите 0, 1 и все глифы без подтверждения, затем подтвердите переход к 160. Повторите с режимом «Сразу». Для скачка имени сравните видимый край относительно той же рамки на 144→145, 158→159 и 147→149. Укажите сторону, бокс, source token и владельца canvas. Проверяйте видимую непрерывность на последовательности кадров.
 
 ### Shared controls
 
-- Plain source-bound multiline direct UI uses the common measured flow, with the stock text object's nominal column width and occupied source rows as a conservative aperture. Both measure and draw use the same cached immutable fit, with explicit CR and per-glyph advances; no source-ID list or translated-word special cases. It first tries the authored glyph size and row pitch, using actual measured ink and advances. For fully revealed plain static bodies only, a complete balanced whole-word fit may use the largest square cell from 95/90/85/80/75% of authored size (not below 12px); the original pitch, width and stock row capacity never change. Unrelated widgets receive no extra panel height. Partial reveal retains the original style, and the cached plans distinguish these roles. The source-bound Skill descriptions have a separate common role profile described below. The exact scoped scratch is carved out of the existing checked shared heap, restored on unwind, and never escapes an active measure/draw frame. Unsupported grammar, centered or non-unit-scale text, dynamic external choices and the separate Help producer are not generalized by guessing geometry. If the admitted run cannot fit, retain the original string rather than paint an overflowing translation. The actual surrounding panel's rectangle must be supplied by its owner when it differs from the conservative stock envelope. This is not a blanket migration of sprite captions, numeric fields or every retail text producer.
-- Other generic UI keeps the game's character-count wrap and punctuation handling. In the common measurement owner, only the final line-array reduction `0x132d70..0x132e24` is replaced by [at1_text_layout::reduce](../../../native/at1_text_layout.hpp). It removes the trailing gap, supplies empty-line height and reduces widths/heights. At most 20 lines, admitted canonical RAM and sufficient original budget; otherwise unchanged AOT runs. Keep the original tail, registers, charge and end observer. [Differential fixture](../../../tests/ui/test_native_text_layout.py).
-- For story and admitted copied UI, [text_flow::plan](../../../native/at1_text_flow.hpp) takes immutable measured tokens, preserves all source bytes and inserts only whole `CR` tokens. Limits are independently 20 lines, 255 ordinary operations, 254 columns/line and 4096 bytes including terminator. Break long runs only between complete tokens; glue closing punctuation to its predecessor and opening brackets to their successor, including across blanks/zero-width controls. Fully revealed static panels can opt into the readable policy: evaluate feasible row counts under the panel's fixed row budget, prefer phrase and sentence boundaries and avoid isolated trailing words. Grouped decimal numbers and short Russian linking words remain indivisible. Keep compound `CS30` intact where admitted. A final ink-free blank can lose advance but not bytes or typewriter position. Reject an indivisible group that cannot fit; the caller also checks height and reparses before publication. [Flow tests](../../../tests/ui/test_native_text_flow.py).
-- `IMxx` is a sprite, not a glyph. The descriptor table at `0x58dfc8` supplies fixed-16 dimensions scaled by the local X/Y factors. `0x133488` measures; `0x13336c` draws via `0x114ccc`. Both add `floor(localWidth / D)` to the column at context+52 without touching the ordinary count at +48. At D352/100%, IM00/03/04 are 320×352 and add zero columns; IM07 is 1936×352 and adds five; IM08/09 are 176×352 and add zero. `SP20` adds **32 fixed units** to the pen, with neither count changed. Preserve the control bytes and order; prompt substitution is limited to [authenticated input prompts](../../../native/at1_input_prompts.cpp), not text rasterization.
-- At Unicode boundaries the strict decoder rejects surrogates, overlong/truncated sequences and values above U+10FFFF. Invalid diagnostic bytes consume one byte so adjacent valid characters survive. Caption intake has its own 120-scalar, font and newline checks; valid Unicode is not proof of a glyph. [Decoder and consumer tests](../../../tests/ui/test_native_utf8.py).
+| Boundary | Invariant |
+|---|---|
+| Static multiline UI | Measure and draw share one immutable fit with original width, pitch and source row budget. Try authored scale first. Fully revealed plain bodies may use the largest square 95/90/85/80/75% cell (at least 12 px). If the whole run fails, use the original string. Partial reveal keeps its style |
+| Generic measurement | [at1_text_layout::reduce](../../../native/at1_text_layout.hpp) replaces only 0x132d70..0x132e24 with ≤20 rows, valid RAM and original budget. Preserve tail, registers and observer. [Fixture](../../../tests/ui/test_native_text_layout.py) |
+| Story and copied UI | [text_flow::plan](../../../native/at1_text_flow.hpp) preserves bytes and inserts whole CR tokens. Limits are 20 lines, 255 ordinary operations, 254 columns/line and 4096 bytes including terminator. Keep punctuation, compound CS30, grouped numbers and short linking words attached. Preserve reveal even for final ink-free blanks. Reparse and check height before publication. [Fixture](../../../tests/ui/test_native_text_flow.py) |
+| Images and spacing | IMxx descriptors at 0x58dfc8 give fixed16 dimensions. 0x133488/0x13336c add floor(localWidth/D) to context+52 without changing +48. At D352 the count is 0 for IM00/03/04/08/09 and 5 for IM07. SP20 advances 32 fixed units without changing counters. [Input prompt owner](../../../native/at1_input_prompts.cpp) |
+| UTF-8 | Reject surrogates, overlong/truncated sequences and values above U+10FFFF. Diagnostic decode consumes one invalid byte. The caption owner also checks font, supported controls and length. [Fixture](../../../tests/ui/test_native_utf8.py) |
 
 ## Editing field labels, party-card names and stock System values
 
-For the Windows PLAYER, create `native-labels.at1text` in the active
-`user-data` folder next to `player-settings.ini`, save in UTF-8, then restart.
-The file is optional and needs no text-package rebuild. Field, actor and stock
-System overrides work in either locale. The first line is a version marker. Empty lines and lines starting with
-`#` are ignored. Supply only rows you want to change:
+Save native-labels.at1text in UTF-8 next to the active user-data/player-settings.ini and restart. Include only the values to change. Blank and # comment lines are allowed.
 
 ```text
 AT1-NATIVE-LABELS-1
-# The first field-menu label (retail selection ID 4)
 field.4=Новое меню
-# The first actor table slot (slot 0, not the current party position)
 actor.0=Имя
-# The first balloon name image (speaker ID 1, not an actor table slot)
 speaker.1=Герой
-# System message reveal speed and shared Off/On values
 system.instant=Сразу
 system.character-by-character=По буквам
 system.off=Выкл.
 system.on=Вкл.
 ```
 
-The allowed keys are `field.4` through `field.17` in the retail field-menu
-label table order, and `actor.0` through `actor.7` from the original actor
-name table. Actor names here affect the authenticated type-15 field/Items cards,
-not battle, dialogue, status panels with a different owner, or saved identities.
-`speaker.1` through `speaker.10` and `speaker.49` instead override an already
-translated ordinary balloon caption while the Russian UI package is active.
-They do not change the speaker image ID, the character identity, or the dialogue body.
-The four `system.*` keys replace only the source-bound type-16 values in the
-original System page. `system.off` and `system.on` affect every admitted use
-of those shared values there. The message speed, toggle state, highlighting,
-and the separate PC Settings page are unchanged.
-The values are literal, single-line text (up to 21 characters; the actual
-widget may be narrower). Keep the original visual fit; an edit that won't fit
-or cannot produce visible ink in the bundled font uses the unedited native
-label instead. Intentionally hidden values remain hidden; a renderer refusal
-leaves the original draw responsible for the label.
-An invalid header, unknown or repeated key, or invalid value rejects the entire
-file and logs the reason. A link or non-regular file is not loaded. Delete the file to restore the previous behavior.
+| Keys | Scope |
+|---|---|
+| field.4…field.17 | Retail field-menu selection IDs, in menu-table order |
+| actor.0…actor.7 | Slots in the actor table, for admitted field/Items cards |
+| speaker.1…speaker.10, speaker.49 | Translated style-0 caption IDs while the Russian UI package is active |
+| system.instant, system.character-by-character, system.off, system.on | Four stock System values. Off/On apply to each admitted use |
 
-The same admitted draw owner, native font, positioning, and colour rules
-apply. The file does not change selectors, guest strings, source geometry, scene
-geometry, or titles from other sources. `python3 tests/ui/test_native_label_edits.py`
-exercises startup lookup, strict parsing, the actual admitted native field/Items/System
-draw owners and one-canvas submission via controlled font/memory boundaries.
+Each literal value fits one line, up to 21 characters and the live widget's actual ink bounds. If an edit fails to fit, the unedited native label is used. Invalid headers, keys or values reject the whole file and log the cause. Use a regular file. [Host label fixture](../../../tests/ui/test_native_label_edits.py)
 
 ## Field Items names
 
-The field Items screen at `0x2c4974` draws its inventory through `0x31adf4 →
-0x142730 → 0x142338 → 0x116420 → 0x116588 → 0x13233c`. The names are type-15
-widgets at row record 6 of the mode-3 list, not the numeric
-type-20 quantity or the party-card actor label. The item producer
-`0x31b044` publishes command 3 with the pointer returned by the original
-item-name resolver. The native owner checks the saved callers, visible row,
-live command, text-object pointer and bounded plain glyphs from the
-pinned retail FontList. Mode 3 has five eight-byte commands per row. The type-20
-quantity's `+16` is the decimal value; `+20` is its packed tint, not another
-number. The empty-tab `（なし）` row has no quantity command and deliberately uses
-the original draw. It leaves the command, selection and other rows'
-draws unchanged. Text controls and a dirty retail font keep the original
-path. Mode 4 has another numeric field and is not admitted. Native ink must
-fit the original row without entering its adjacent quantity area (the original
-right anchor minus 12 logical pixels per decimal digit).
+0x2c4974 → 0x31adf4 → 0x142730 → 0x142338 identifies the mode-3 type-15 item row. 0x31b044 publishes command 3 with the live resolver pointer. Require the exact callers, visible row, command, object and bounded plain glyphs from the pinned retail FontList. The owned name uses the original 18px step and stops at the quantity's aperture (right anchor minus 12px per digit). Quantity +16 is decimal, +20 is tint. Empty tabs, mode 4, controls and dirty fonts retain their source producer.
 
-For a literal item name the original draw advances by the object's fixed
-18-pixel cell (`0x1321b4..0x1321fc`), not the outline font's proportional advance.
-Use the original pen step and retain the native outline within each cell. This
-rule does not apply to the editable field labels or the rest of the menu.
-
-The ordinary PLAYER publishes the admitted item name after preceding native chrome commands. The complete native layout and submission are mandatory for that owned row; quantities, scrolling and selection stay with their source CPU owners. Publication transfers immutable glyph instances and target ownership without a per-row synchronous render receipt.
-
-For a populated in-game control, take the purple Upgrade crystal (`アップグレイド`)
-from the chest beyond the first Viola Forest save and open its Items tab. Require
-the actual successful draw in `native.log`: `native Items name drawn: source=009b71b8 row=0 commands=5`.
-The original level icon and `1` quantity must match without including the name
-in the comparison; after cancel, compare field frames with the same route. A visually
-correct row without the matching native owner trace does not prove which source producer drew it. The `field.4` edit
-changes the field menu entry, **not** that crystal's name.
-
-For acceptance of the Russian Nemo UI package on the **stock** Items card,
-check two separate label apertures. The inventory name does not own either:
-`ui/cstr/0092e138` (`装備【武器】`) belongs to the category field beside the
-equipment quantity; `ui/cstr/0084e440` (`品質`) sits before the quality stars.
-Neither label may overlap those independent consumers. For the latter, the caption begins at logical X=10, and the
-first star at X=48. Verify all uses of a shared translation, or constrain the
-change to the card's own label layout; leave the icon and number anchors alone.
+For the purple Upgrade crystal beyond the first Viola save, join native Items name drawn: source=009b71b8 row=0 commands=5 with the actual frame. Compare the level icon and quantity separately. In the stock Items card, translated 0092e138 (equipment category) and 0084e440 (quality) use separate apertures. The quality caption starts at X=10 and the first star at X=48.
 
 ### Field Items descriptions
 
-The details panel is not the inventory row or the adjacent equipment category. `0x2c5d60 → 0x2d8b70` resolves the selected item and writes the original description pointer at `0x421ec0+24`. Red Stone (item 63) and Hymn Brooch (item 49) resolve to `0x9c42d8` and `0x9c4f98` respectively. The mode-0 field Items draw (`0x2c4980 → 0x2c5ae4 → 0x11e3d4 → 0x11e444 → 0x119060 → 0x1163b0 → 0x116588 → 0x13233c`) owns the original four rows, even when the Japanese description uses fewer. The type-15 constructor gets the default 18px square cell (`descriptor+20=0`); 13 columns and 4px gap give a **234×88** layout at card-relative `(24,151)`. Its fifth line would cross the next text field at y=243. Require the exact live template, caller chain, source and stock style before giving the measured run its four rows. Do not borrow this capacity for a different preview or use the Skill excerpt for Items. An unfit complete run retains the Japanese source; scaling never changes the card, line pitch or glyph aspect.
+0x2c5d60 → 0x2d8b70 resolves description at 0x421ec0+24. The exact mode-0 panel uses a stock 18px square font and 4px gap. Its four-row aperture is 234×88 at card-relative (24,151). The next field starts at y=243. Require the live template, callers and style. Use the Japanese source when the full fit fails.
 
 ### Illustrated Help pages
 
-The original paper starts text at `(24,39)` and places the 256px image at y=178. Ordinary/CR-only illustrated pages use the same cold immutable pool and measured glyph advances as plain Help; reserve 252×136 logical pixels including the right margin and 3px artwork separation. Choose the largest admitted square Help style and use the readable paragraph policy under the real row budget, preserving protected phrase joins whenever possible. The producer seam `0x1171bc` is **before** the final `(x,y)` stores. It skips the legacy measurement retries when a cold plan exists, leaving the constructed object unchanged. At `0x13233c`, check the final origin and exact Help owner, then install the derived pointer, cell, line gap and explicit CR plan in one draw scope. Unwind restores the stock fields and all row metrics. Inline images and alternate controls keep their existing bounded measuring route. The retail AOT fixture checks all eligible illustrated pages, glyph order, the four recorded source rows and the untouched artwork rectangles; invisible blank quads still count as glyph operations, not ink. Windows PLAYER comparison remains required.
+Paper text starts at (24,39), artwork at y=178. Fit plain/CR-only pages into 252×136 with a 3px artwork gap. Select the largest admitted square style and use the explicit row budget. The 0x1171bc seam precedes final origin stores. At 0x13233c prove the final origin and owner, apply the immutable pointer, cell, gap and CR plan together, and restore stock fields on unwind. Inline images and alternate controls use their own bounded route.
 
 ### Skill descriptions: one family profile, complete Russian first
 
-The right Skill card has four rows of nine stock cells. The Japanese Impulse body is bound to file offset `008a3600` (31 CP932 glyphs). `008a35f0` is the title, not the body. The cost/type label and number use separate widgets, not this description role.
+0x1cf51c → 0x32a010 → 0x183e3c provides the description at 0x436110. Its nine 18px cells, 6px gap and four rows start at y=83. Authenticate the descriptor, pointer, draw chain and full reveal. Impulse body file offset is 008a3600, title 008a35f0. Cost, type and number are separate widgets.
 
-The 35 exact description offsets identify a semantic family. On the battle Skill card, `0x1cf51c → 0x32a010` obtains the description through `0x183e3c` and publishes it in descriptor `0x436110`. Admission binds that descriptor, the source pointer, the saved draw chain and the original full-reveal geometry: nine columns, 18 px square cell, 6 px gap, four rows starting at y=83. A short Japanese description does not reduce this fixed card capacity. Unrelated uses cannot borrow the card's four rows. Evaluate the same six isotropic styles (100,95,90,85,80,75% of authored cell) on the installed family. Choose the largest shared style covering at least 95% of all completely feasible descriptions; only an exceptional body that cannot fit may try the smaller styles, still with the full translation. This avoids one unusually long entry shrinking every Skill selection. Use the shared isotropic cell scale and compensate the gap to preserve the authored pitch; center the reduced cell within its original row at draw and restore its origin on unwind. This preserves glyph proportions and the card's etched guides for every admitted Skill description. The common style is geometry/corpus-bound, independent of selection order; exceptional overflow is fitted only after the common profile fails. Full runs and excerpts use the same readable phrase planner and actual row budget. A description that still cannot fit may show a visibly marked Russian word-boundary excerpt; the complete authored translation remains immutable. No excerpt for partial reveal, dynamic choices, stateful controls or numeric labels. Refusals report source and geometry once per row.
-
-Only the authenticated card draw may shorten a description. At a truncation boundary, space-separated digit groups such as `250 000` stay whole; falling back to a shorter prefix must not show `250…`. The retail source fixture verifies the exact catalogue/compiled rows; the AOT UI fixture checks full Impulse text, an oversized edit, common width, square cell and unchanged card pitch, measure/draw and scope restoration using controlled font metrics. The draw also exercises the card aperture with a two-row source and rejects a mismatched ancestor. Windows PLAYER acceptance is still required.
+Choose the largest common 100/95/90/85/80/75% square style covering at least 95% of the feasible full descriptions in the 35-row family. Exceptional entries can try a smaller style while preserving pitch and glyph aspect. Only this authenticated full-reveal card may use a visibly marked word-boundary excerpt after full fitting fails. Preserve grouped numbers (250 000 stays whole) and keep the full authored text immutable. Check real Windows glyph metrics and complete names after selecting the family scale.
 
 ### Generic centered single-line widget titles
 
-Use a shared family font; only descriptions whose text cannot fit receive the compact alternative. The four authored row guides and origin are unchanged. The White Armor preview title is a useful centered-title regression case. This is the same fixed-count centering/proportional advance mismatch as attack captions: retail 0x1325d0 centers by `count*D/2` while 0x1321d4 advances translated glyphs by their measured ink steps. For the exact unmeasured, plain, full-reveal, unit-scale style-1 type-15/16 widget consumer, use the actual glyph-run bound (last full cell plus earlier advances) to compensate the anchor before the original draw. Restore pointer and anchor at the same unwind. A premeasured row, a foreign descriptor, partial reveal, controls or altered geometry keeps its former path. Attack plates retain their specialized producer/consumer proof. Controlled CPU and retail AOT centering fixtures verify both axes of this contract; the armor card itself still requires a matching Windows replay. A visually blank description in this equipment preview is not evidence of a refused text draw without the original producer; don't fabricate text or make unrelated panels borrow its space.
+0x1325d0 centers by count×D/2, while 0x1321d4 advances by measured ink steps. The unmeasured, full-reveal, unit-scale type-15/16 style-1 title uses the last full cell plus earlier advances for centering. Restore pointer and anchor on unwind. Check White Armor with a Windows replay. Attack plates have their own producer proof.
 
 ### Skill-cost label source binding
 
-`tools/inspect_ui_consumer.py --offset 0084e7a8` finds both copies of `消費ＨＰ`. The descriptor's default pointer at `0x4361b8` names `0084e7a8`, already translated. The Skill-card constructor instead writes the duplicate `009622e0` to the same slot at `0x32a16c`; its other branches set `009622c0` (automatic activation) and `009622d0` (recovery). `0x32a174 → 0x184108` reads the numeric cost into the next widget; `0x32a190 → 0x119060 → 0x1163b0` draws the list rooted at `0x435f90`. The campaign catalogue contains all three exact source copies. The narrower `Цена HP` leaves room for the numeric value at the original anchor, unlike `Расход HP` in this widget. The fixture verifies the retail stores, draw call, compiled targets and the bundled font's width; this is not a Windows screenshot.
-
-The scanner accepts a low-half instruction in a jump/call delay slot, but does not pair a high half in that slot with code after the transfer. No static match does not rule out a consumer: the Impulse body is loaded via an indexed table, whose base is outside the scanner's near-field window.
+[inspect_ui_consumer.py](../../../tools/inspect_ui_consumer.py) with --offset 0084e7a8 finds the default at 0x4361b8. 0x32a16c instead writes 009622e0 (消費ＨＰ), 009622c0 (activation) or 009622d0 (recovery). The number comes from 0x32a174 → 0x184108. Use the three actual source offsets. For HP, «Цена HP» fits the original numeric anchor. The scanner can admit a paired low half in a transfer delay slot. Indexed loads may need source inspection beyond its scan window.
 
 ### Semantic grouping instead of typographic guesswork
 
-A balanced line is not necessarily a coherent phrase. The static UI authoring path accepts Unicode U+00A0 (nonbreaking space) between words of plain text. Its private AT1UI01 wire marker F0A2 is checked against the exact retail FontList, consumed by the static package loader, and normalized to F040 plus a source-offset join constraint before any guest publication. The font atlas and glyph operations are unchanged. The shared flow planner respects this constraint across whitespace, including in the excerpt boundary. Ordinary spaces remain legal break opportunities; no new CR is authored and source control partitions/hashes are preserved. Existing typewriter/dialogue and old packages are unaffected. This is authoring metadata, not per-skill geometry or a list of Russian phrases in the renderer. New packages using F0A2 require the updated UI consumer.
-
-Author nonbreaking spaces for semantic groups, not whole long adjective
-chains. Keep mechanics and full authored translation intact; inspect actual
-Windows glyph metrics and line counts on the complete installed family.
-
-Semantic hints must not reduce coverage. The actual card passes its four-row budget to the same paragraph optimizer; all paragraphs share that budget, including authored CR. The planner evaluates every feasible row count instead of greedily insisting on the fewest rows. A complete strict layout is attempted first. Only if it does not fit, an explicitly flexible static-description attempt can break the minimum number of authored semantic joins within the existing row budget. It cannot break a word, a grouped number or a short linking word from its following word. Full content wins over an excerpt; family sizing chooses the largest profile covering at least 95% of feasible complete runs. Each actual fit keeps all optional author groups first and relaxes only those needed to retain complete content. The portable test feeds all 35 actual catalogue descriptions and the bundled default TTF's per-glyph FreeType estimates into the production C++ planner, requiring full content in at most four rows. Windows GDI may differ and remains a live acceptance gate.
+Use U+00A0 for semantic joins in plain static .at1ui text. AT1UI01 F0A2 binds against the retail FontList and normalizes to F040 plus a source-offset join before guest publication. The planner tries all feasible row counts across authored paragraphs. It first honors all joins. If a static full-reveal run cannot fit, it may break the minimum number of optional joins while keeping words, grouped numbers and short linking words intact. Full text has priority over excerpts. The portable check covers all 35 installed Skill descriptions using the bundled face's FreeType metrics.
