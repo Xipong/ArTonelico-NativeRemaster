@@ -194,6 +194,7 @@ AUDIO_RUNTIME_ADAPTERS = ('runtime/include/ps2/disc.hpp', 'runtime/include/ps2/n
 ADX_SOURCES = ('runtime/include/ps2/audio_clock.hpp',
                *AUDIO_RUNTIME_ADAPTERS,
                'runtime/src/iop/native_lossless_music.hpp', 'runtime/src/iop/native_lossless_music.cpp',
+               'runtime/src/iop/native_pcm.hpp',
                'runtime/src/iop/native_lossless_reader.inc',
                'runtime/src/iop/native_lossless_manifest.inc',
                'runtime/src/iop/vendor/dr_flac.h')

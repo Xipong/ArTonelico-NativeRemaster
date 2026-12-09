@@ -50,7 +50,7 @@ struct Source {
             return *offset >= 0;
         };
         flac.reset(drflac_open(read, seek, tell, stream));
-        return flac && flac->channels == 2 && flac->sampleRate == 48000;
+        return bool(flac);
     }
     bool reopen() {
         std::error_code ec;
@@ -87,8 +87,6 @@ struct Source {
         const auto first=header.pcmFrameNumber?header.pcmFrameNumber:
             std::uint64_t(header.flacFrameNumber)*flac->maxBlockSizeInPCMFrames;
         return size && size<=flac->maxBlockSizeInPCMFrames && frame.pcmFramesRemaining<=size &&
-            header.bitsPerSample==source_bits && header.sampleRate==48000 &&
-            (header.channelAssignment==1 || (header.channelAssignment>=8 && header.channelAssignment<=10)) &&
             first<=frames && size<=frames-first &&
             first+size-frame.pcmFramesRemaining==expected && flac->currentPCMFrame==expected;
     }
@@ -102,14 +100,8 @@ struct Source {
             // Load one sample when crossing a FLAC frame boundary, then verify
             // the physical frame number before accepting it. dr_flac may skip
             // bad-CRC frames: a logical read count alone would silently shift PCM.
-            const auto n=remaining?std::min<std::size_t>({count-done,remaining,source_bits==24?std::size_t(1024):count-done}):1;
-            if(source_bits==16) {
-                if(drflac_read_pcm_frames_s16(flac.get(),n,output+done*2)!=n)return false;
-            } else {
-                std::array<drflac_int32,2048> wide;
-                if(drflac_read_pcm_frames_s32(flac.get(),n,wide.data())!=n)return false;
-                for(std::size_t i=0;i<n*2;++i)output[done*2+i]=mixer16(wide[i]);
-            }
+            const auto n=remaining?std::min(count-done,std::size_t(remaining)):1;
+            if(drflac_read_pcm_frames_s16(flac.get(),n,output+done*2)!=n)return false;
             if(!flac_position(at+done+n))return false;
             done+=n;
         }

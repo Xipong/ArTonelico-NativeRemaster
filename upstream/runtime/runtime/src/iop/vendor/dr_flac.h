@@ -7,9 +7,8 @@ David Reid - mackron@gmail.com
 GitHub: https://github.com/mackron/dr_libs
 */
 
-/* Project subset for the native lossless music catalog. Keep native FLAC
-   file streams, seek/CRC checks and integer PCM decoding. See
-   third_party/dr_flac/README.md for the upstream revision. */
+/* Native 48 kHz stereo FLAC reader for the lossless music catalog.
+   See third_party/dr_flac/README.md for its upstream revision. */
 #ifndef dr_flac_h
 #define dr_flac_h
 
@@ -164,18 +163,6 @@ typedef struct
     drflac_uint16 pcmFrameCount;
 } drflac_seekpoint;
 
-typedef struct
-{
-    drflac_uint16 minBlockSizeInPCMFrames;
-    drflac_uint16 maxBlockSizeInPCMFrames;
-    drflac_uint32 minFrameSizeInPCMFrames;
-    drflac_uint32 maxFrameSizeInPCMFrames;
-    drflac_uint32 sampleRate;
-    drflac_uint8  channels;
-    drflac_uint8  bitsPerSample;
-    drflac_uint64 totalPCMFrameCount;
-    drflac_uint8  md5[16];
-} drflac_streaminfo;
 
 
 /*
@@ -303,12 +290,6 @@ typedef struct
     drflac_uint32 crc16CacheIgnoredBytes;   /* The number of bytes to ignore when updating the CRC-16 from the CRC-16 cache. */
 } drflac_bs;
 
-typedef union
-{
-    drflac_int32* pS32;
-    drflac_int64* pS64;
-} drflac_samples;
-
 typedef struct
 {
     /* The type of the subframe: SUBFRAME_CONSTANT, SUBFRAME_VERBATIM, SUBFRAME_FIXED or SUBFRAME_LPC. */
@@ -320,8 +301,7 @@ typedef struct
     /* The order to use for the prediction stage for SUBFRAME_FIXED and SUBFRAME_LPC. */
     drflac_uint8 lpcOrder;
 
-    /* An offset from drflac::pExtraData. 32-bit streams use pS64; lower bit depths use pS32. */
-    drflac_samples samples;
+    drflac_int32* samples;
 } drflac_subframe;
 
 typedef struct
@@ -368,33 +348,18 @@ typedef struct
     */
     drflac_uint32 pcmFramesRemaining;
 
-    /* The list of sub-frames within the frame. There is one sub-frame for each channel, and there's a maximum of 8 channels. */
-    drflac_subframe subframes[8];
+    drflac_subframe subframes[2];
 } drflac_frame;
 
 typedef struct
 {
 
 
-    /* The sample rate. Will be set to something like 44100. */
-    drflac_uint32 sampleRate;
-
-    /*
-    The number of channels. This will be set to 1 for monaural streams, 2 for stereo, etc. Maximum 8. This is set based on the
-    value specified in the STREAMINFO block.
-    */
-    drflac_uint8 channels;
-
-    /* The bits per sample declared by STREAMINFO, or inferred when STREAMINFO is missing. Individual FLAC frames may specify a different depth. */
     drflac_uint8 bitsPerSample;
 
     /* The maximum block size, in samples. This number represents the number of samples in each channel (not combined). */
     drflac_uint16 maxBlockSizeInPCMFrames;
 
-    /*
-    The total number of PCM Frames making up the stream. Can be 0 in which case it's still a valid stream, but just means
-    the total PCM frame count is unknown. Likely the case with streams like internet radio.
-    */
     drflac_uint64 totalPCMFrameCount;
 
 
@@ -409,15 +374,8 @@ typedef struct
     /* The index of the PCM frame the decoder is currently sitting on. This is only used for seeking. */
     drflac_uint64 currentPCMFrame;
 
-    /* The position from which to find the first FLAC frame. Headerless streams may have leading bytes to skip. This is only used for seeking. */
     drflac_uint64 firstFLACFramePosInBytes;
-
-    /* Base of the active decoded sample storage. 32-bit streams use pS64; lower bit depths use pS32. */
-    drflac_samples decodedSamples;
-
-    /* Separate allocation for frames larger than STREAMINFO permits. NULL when using pExtraData. */
-    void* pDecodedSamplesAllocation;
-    drflac_uint16 decodedSamplesCapacityInPCMFrames;
+    drflac_int32* decodedSamples;
 
     /* A pointer to the seek table. This is an offset of pExtraData, or NULL if there is no seek table. */
     drflac_seekpoint* pSeekpoints;
@@ -431,7 +389,6 @@ typedef struct
 
 DRFLAC_API drflac* drflac_open(drflac_read_proc onRead, drflac_seek_proc onSeek, drflac_tell_proc onTell, void* pUserData);
 DRFLAC_API void drflac_close(drflac* pFlac);
-DRFLAC_API drflac_uint64 drflac_read_pcm_frames_s32(drflac* pFlac, drflac_uint64 framesToRead, drflac_int32* pBufferOut);
 DRFLAC_API drflac_uint64 drflac_read_pcm_frames_s16(drflac* pFlac, drflac_uint64 framesToRead, drflac_int16* pBufferOut);
 DRFLAC_API drflac_bool32 drflac_seek_to_pcm_frame(drflac* pFlac, drflac_uint64 pcmFrameIndex);
 
@@ -453,7 +410,7 @@ DRFLAC_API drflac_bool32 drflac_seek_to_pcm_frame(drflac* pFlac, drflac_uint64 p
 #define dr_flac_c
 
 #include <bit>
-#include <type_traits>
+#include "../native_pcm.hpp"
 
 /* Disable some annoying warnings. */
 #if defined(__clang__) || (defined(__GNUC__) && (__GNUC__ > 4 || (__GNUC__ == 4 && __GNUC_MINOR__ >= 6)))
@@ -684,7 +641,6 @@ static DRFLAC_INLINE drflac_bool32 drflac_has_sse41(void)
 typedef drflac_int32 drflac_result;
 #define DRFLAC_SUCCESS                                   0
 #define DRFLAC_ERROR                                    -1   /* A generic error. */
-#define DRFLAC_OUT_OF_MEMORY                            -4
 #define DRFLAC_BAD_SEEK                                 -25
 #define DRFLAC_INVALID_DATA                             -33
 #define DRFLAC_AT_END                                   -53
@@ -1206,30 +1162,6 @@ static drflac_bool32 drflac__read_uint64(drflac_bs* bs, unsigned int bitCount, d
     }
 
     *pResultOut = (((drflac_uint64)resultHi) << 32) | ((drflac_uint64)resultLo);
-    return DRFLAC_TRUE;
-}
-
-static DRFLAC_INLINE drflac_bool32 drflac__read_int64(drflac_bs* bs, unsigned int bitCount, drflac_int64* pResultOut)
-{
-    drflac_uint64 result;
-
-    DRFLAC_ASSERT(bs != NULL);
-    DRFLAC_ASSERT(pResultOut != NULL);
-    DRFLAC_ASSERT(bitCount > 0);
-    DRFLAC_ASSERT(bitCount <= 64);
-
-    if (!drflac__read_uint64(bs, bitCount, &result)) {
-        return DRFLAC_FALSE;
-    }
-
-    /* Do not attempt to shift by 64 as it's undefined. */
-    if (bitCount < 64) {
-        drflac_uint64 signbit;
-        signbit = ((result >> (bitCount-1)) & 0x01);
-        result |= (~signbit + 1) << bitCount;
-    }
-
-    *pResultOut = (drflac_int64)result;
     return DRFLAC_TRUE;
 }
 
@@ -2251,12 +2183,6 @@ static drflac_bool32 drflac__decode_samples_with_residual__rice__sse41(drflac_bs
 #endif
 
 #if defined(DRFLAC_SUPPORT_NEON)
-static DRFLAC_INLINE void drflac__vst2q_s32(drflac_int32* p, int32x4x2_t x)
-{
-    vst1q_s32(p+0, x.val[0]);
-    vst1q_s32(p+4, x.val[1]);
-}
-
 static DRFLAC_INLINE void drflac__vst2q_s16(drflac_int16* p, int16x4x2_t x)
 {
     vst1q_s16(p, vcombine_s16(x.val[0], x.val[1]));
@@ -2789,101 +2715,6 @@ static drflac_bool32 drflac__decode_samples_with_residual__unencoded(drflac_bs* 
 }
 
 
-static DRFLAC_INLINE drflac_int64 drflac__calculate_prediction_64_s64(drflac_uint32 order, drflac_int32 shift, const drflac_int32* coefficients, const drflac_int64* pDecodedSamples)
-{
-    drflac_int64 prediction = 0;
-    drflac_uint32 i;
-
-    /* At most 32 coefficients of 15 bits each, multiplied by samples of at most 33 bits. */
-    for (i = 0; i < order; ++i) {
-        prediction += coefficients[i] * pDecodedSamples[-(drflac_int32)i - 1];
-    }
-
-    return prediction >> shift;
-}
-
-static drflac_bool32 drflac__decode_samples_with_residual__rice__s64(drflac_bs* bs, drflac_uint32 bitsPerSample, drflac_uint32 count, drflac_uint8 riceParam, drflac_uint32 lpcOrder, drflac_int32 lpcShift, const drflac_int32* coefficients, drflac_int64* pSamplesOut)
-{
-    drflac_uint32 riceParamMask;
-    drflac_int64 minSample;
-    drflac_int64 maxSample;
-    drflac_uint32 i;
-
-    DRFLAC_ASSERT(bitsPerSample > 0 && bitsPerSample <= 33);
-
-    riceParamMask = (1U << riceParam) - 1;
-    minSample = -((drflac_int64)1 << (bitsPerSample - 1));
-    maxSample = -(minSample + 1);
-
-    for (i = 0; i < count; ++i) {
-        drflac_uint32 zeroCountPart;
-        drflac_uint32 riceParamPart;
-        drflac_int32 residual;
-        drflac_int64 sample;
-
-        if (!drflac__read_rice_parts_x1(bs, riceParam, &zeroCountPart, &riceParamPart)) {
-            return DRFLAC_FALSE;
-        }
-
-        /* Residuals must fit in a signed 32-bit integer, excluding its most negative value. */
-        if (zeroCountPart > (0xFFFFFFFFU >> riceParam)) {
-            return DRFLAC_FALSE;
-        }
-
-        riceParamPart = (zeroCountPart << riceParam) | (riceParamPart & riceParamMask);
-        if (riceParamPart == 0xFFFFFFFFU) {
-            return DRFLAC_FALSE;
-        }
-
-        residual = (drflac_int32)(riceParamPart >> 1);
-        if ((riceParamPart & 1) != 0) {
-            residual = -residual - 1;
-        }
-
-        sample = drflac__calculate_prediction_64_s64(lpcOrder, lpcShift, coefficients, pSamplesOut + i) + residual;
-        if (sample < minSample || sample > maxSample) {
-            return DRFLAC_FALSE;
-        }
-
-        pSamplesOut[i] = sample;
-    }
-
-    return DRFLAC_TRUE;
-}
-
-static drflac_bool32 drflac__decode_samples_with_residual__unencoded_s64(drflac_bs* bs, drflac_uint32 bitsPerSample, drflac_uint32 count, drflac_uint8 unencodedBitsPerSample, drflac_uint32 lpcOrder, drflac_int32 lpcShift, const drflac_int32* coefficients, drflac_int64* pSamplesOut)
-{
-    drflac_int64 minSample;
-    drflac_int64 maxSample;
-    drflac_uint32 i;
-
-    DRFLAC_ASSERT(bitsPerSample > 0 && bitsPerSample <= 33);
-    DRFLAC_ASSERT(unencodedBitsPerSample <= 31);
-
-    minSample = -((drflac_int64)1 << (bitsPerSample - 1));
-    maxSample = -(minSample + 1);
-
-    for (i = 0; i < count; ++i) {
-        drflac_int32 residual = 0;
-        drflac_int64 sample;
-
-        if (unencodedBitsPerSample > 0) {
-            if (!drflac__read_int32(bs, unencodedBitsPerSample, &residual)) {
-                return DRFLAC_FALSE;
-            }
-        }
-
-        sample = drflac__calculate_prediction_64_s64(lpcOrder, lpcShift, coefficients, pSamplesOut + i) + residual;
-        if (sample < minSample || sample > maxSample) {
-            return DRFLAC_FALSE;
-        }
-
-        pSamplesOut[i] = sample;
-    }
-
-    return DRFLAC_TRUE;
-}
-
 // Decoding and frame seeking consume the same partition headers and sample counts.
 template<class Consume>
 static drflac_bool32 drflac__read_residual_partitions(
@@ -2928,40 +2759,21 @@ static drflac_bool32 drflac__read_residual_partitions(
 static drflac_bool32 drflac__decode_samples_with_residual(
     drflac_bs* bs, drflac_uint32 bitsPerSample, drflac_uint32 blockSize,
     drflac_uint32 lpcOrder, drflac_int32 lpcShift, drflac_uint32 lpcPrecision,
-    const drflac_int32* coefficients, drflac_int32* pDecodedSamplesS32,
-    drflac_int64* pDecodedSamplesS64)
+    const drflac_int32* coefficients, drflac_int32* output)
 {
-    DRFLAC_ASSERT(pDecodedSamplesS32 != NULL || pDecodedSamplesS64 != NULL);
-    DRFLAC_ASSERT(pDecodedSamplesS32 == NULL || pDecodedSamplesS64 == NULL);
     drflac_uint32 offset = lpcOrder;
     return drflac__read_residual_partitions(bs, blockSize, lpcOrder,
         [&](drflac_uint32 samples, drflac_uint8 riceParam, drflac_uint8 unencodedBits) {
-            drflac_bool32 decoded;
-            if (pDecodedSamplesS32 != NULL) {
-                auto* output = pDecodedSamplesS32 + offset;
-                if (riceParam == 0xFF) {
-                    decoded = drflac__decode_samples_with_residual__unencoded(
-                        bs, bitsPerSample, samples, unencodedBits, lpcOrder,
-                        lpcShift, lpcPrecision, coefficients, output);
-                } else {
-                    decoded = drflac__decode_samples_with_residual__rice(
-                        bs, bitsPerSample, samples, riceParam, lpcOrder,
-                        lpcShift, lpcPrecision, coefficients, output);
-                }
-            } else {
-                auto* output = pDecodedSamplesS64 + offset;
-                if (riceParam == 0xFF) {
-                    decoded = drflac__decode_samples_with_residual__unencoded_s64(
-                        bs, bitsPerSample, samples, unencodedBits, lpcOrder,
-                        lpcShift, coefficients, output);
-                } else {
-                    decoded = drflac__decode_samples_with_residual__rice__s64(
-                        bs, bitsPerSample, samples, riceParam, lpcOrder,
-                        lpcShift, coefficients, output);
-                }
-            }
+            auto* start = output + offset;
             offset += samples;
-            return decoded;
+            if (riceParam == 0xFF) {
+                return drflac__decode_samples_with_residual__unencoded(
+                    bs, bitsPerSample, samples, unencodedBits, lpcOrder,
+                    lpcShift, lpcPrecision, coefficients, start);
+            }
+            return drflac__decode_samples_with_residual__rice(
+                bs, bitsPerSample, samples, riceParam, lpcOrder,
+                lpcShift, lpcPrecision, coefficients, start);
         });
 }
 
@@ -2978,65 +2790,25 @@ static drflac_bool32 drflac__read_and_seek_residual(
 }
 
 
-static drflac_bool32 drflac__decode_samples__constant(drflac_bs* bs, drflac_uint32 blockSize, drflac_uint32 subframeBitsPerSample, drflac_int32* pDecodedSamplesS32, drflac_int64* pDecodedSamplesS64)
+static drflac_bool32 drflac__decode_samples__constant(
+    drflac_bs* bs, drflac_uint32 blockSize, drflac_uint32 bits, drflac_int32* output)
 {
-    drflac_uint32 i;
-
-    DRFLAC_ASSERT(pDecodedSamplesS32 != NULL || pDecodedSamplesS64 != NULL);
-    DRFLAC_ASSERT(pDecodedSamplesS32 == NULL || pDecodedSamplesS64 == NULL);
-
-    /*
-    Only a single sample needs to be decoded here. We don't really need to expand this, but it does simplify the process of reading samples.
-    If this becomes a performance issue (unlikely) we'll want to look at a more efficient way.
-    */
-    if (pDecodedSamplesS32 != NULL) {
-        drflac_int32 sample;
-        if (!drflac__read_int32(bs, subframeBitsPerSample, &sample)) {
-            return DRFLAC_FALSE;
-        }
-
-        for (i = 0; i < blockSize; ++i) {
-            pDecodedSamplesS32[i] = sample;
-        }
-    } else {
-        drflac_int64 sample;
-        if (!drflac__read_int64(bs, subframeBitsPerSample, &sample)) {
-            return DRFLAC_FALSE;
-        }
-
-        for (i = 0; i < blockSize; ++i) {
-            pDecodedSamplesS64[i] = sample;
-        }
-    }
-
+    drflac_int32 sample;
+    if (!drflac__read_int32(bs, bits, &sample)) return DRFLAC_FALSE;
+    for (drflac_uint32 i = 0; i < blockSize; ++i) output[i] = sample;
     return DRFLAC_TRUE;
 }
 
-static drflac_bool32 drflac__decode_samples__verbatim(drflac_bs* bs, drflac_uint32 blockSize, drflac_uint32 subframeBitsPerSample, drflac_int32* pDecodedSamplesS32, drflac_int64* pDecodedSamplesS64)
+static drflac_bool32 drflac__decode_samples__verbatim(
+    drflac_bs* bs, drflac_uint32 blockSize, drflac_uint32 bits, drflac_int32* output)
 {
-    drflac_uint32 i;
-
-    DRFLAC_ASSERT(pDecodedSamplesS32 != NULL || pDecodedSamplesS64 != NULL);
-    DRFLAC_ASSERT(pDecodedSamplesS32 == NULL || pDecodedSamplesS64 == NULL);
-
-    if (pDecodedSamplesS32 != NULL) {
-        for (i = 0; i < blockSize; ++i) {
-            if (!drflac__read_int32(bs, subframeBitsPerSample, pDecodedSamplesS32 + i)) {
-                return DRFLAC_FALSE;
-            }
-        }
-    } else {
-        for (i = 0; i < blockSize; ++i) {
-            if (!drflac__read_int64(bs, subframeBitsPerSample, pDecodedSamplesS64 + i)) {
-                return DRFLAC_FALSE;
-            }
-        }
+    for (drflac_uint32 i = 0; i < blockSize; ++i) {
+        if (!drflac__read_int32(bs, bits, output + i)) return DRFLAC_FALSE;
     }
-
     return DRFLAC_TRUE;
 }
 
-static drflac_bool32 drflac__decode_samples__fixed(drflac_bs* bs, drflac_uint32 blockSize, drflac_uint32 subframeBitsPerSample, drflac_uint8 lpcOrder, drflac_int32* pDecodedSamplesS32, drflac_int64* pDecodedSamplesS64)
+static drflac_bool32 drflac__decode_samples__fixed(drflac_bs* bs, drflac_uint32 blockSize, drflac_uint32 subframeBitsPerSample, drflac_uint8 lpcOrder, drflac_int32* pDecodedSamplesS32)
 {
     drflac_uint32 i;
 
@@ -3048,53 +2820,31 @@ static drflac_bool32 drflac__decode_samples__fixed(drflac_bs* bs, drflac_uint32 
         {4, -6, 4, -1}
     };
 
-    DRFLAC_ASSERT(pDecodedSamplesS32 != NULL || pDecodedSamplesS64 != NULL);
-    DRFLAC_ASSERT(pDecodedSamplesS32 == NULL || pDecodedSamplesS64 == NULL);
-
     /* Warm up samples. */
-    if (pDecodedSamplesS32 != NULL) {
-        for (i = 0; i < lpcOrder; ++i) {
-            if (!drflac__read_int32(bs, subframeBitsPerSample, pDecodedSamplesS32 + i)) {
-                return DRFLAC_FALSE;
-            }
-        }
-    } else {
-        for (i = 0; i < lpcOrder; ++i) {
-            if (!drflac__read_int64(bs, subframeBitsPerSample, pDecodedSamplesS64 + i)) {
-                return DRFLAC_FALSE;
-            }
+    for (i = 0; i < lpcOrder; ++i) {
+        if (!drflac__read_int32(bs, subframeBitsPerSample, pDecodedSamplesS32 + i)) {
+            return DRFLAC_FALSE;
         }
     }
 
-    if (!drflac__decode_samples_with_residual(bs, subframeBitsPerSample, blockSize, lpcOrder, 0, 4, lpcCoefficientsTable[lpcOrder], pDecodedSamplesS32, pDecodedSamplesS64)) {
+    if (!drflac__decode_samples_with_residual(bs, subframeBitsPerSample, blockSize, lpcOrder, 0, 4, lpcCoefficientsTable[lpcOrder], pDecodedSamplesS32)) {
         return DRFLAC_FALSE;
     }
 
     return DRFLAC_TRUE;
 }
 
-static drflac_bool32 drflac__decode_samples__lpc(drflac_bs* bs, drflac_uint32 blockSize, drflac_uint32 bitsPerSample, drflac_uint8 lpcOrder, drflac_int32* pDecodedSamplesS32, drflac_int64* pDecodedSamplesS64)
+static drflac_bool32 drflac__decode_samples__lpc(drflac_bs* bs, drflac_uint32 blockSize, drflac_uint32 bitsPerSample, drflac_uint8 lpcOrder, drflac_int32* pDecodedSamplesS32)
 {
     drflac_uint8 i;
     drflac_uint8 lpcPrecision;
     drflac_int8 lpcShift;
     drflac_int32 coefficients[32];
 
-    DRFLAC_ASSERT(pDecodedSamplesS32 != NULL || pDecodedSamplesS64 != NULL);
-    DRFLAC_ASSERT(pDecodedSamplesS32 == NULL || pDecodedSamplesS64 == NULL);
-
     /* Warm up samples. */
-    if (pDecodedSamplesS32 != NULL) {
-        for (i = 0; i < lpcOrder; ++i) {
-            if (!drflac__read_int32(bs, bitsPerSample, pDecodedSamplesS32 + i)) {
-                return DRFLAC_FALSE;
-            }
-        }
-    } else {
-        for (i = 0; i < lpcOrder; ++i) {
-            if (!drflac__read_int64(bs, bitsPerSample, pDecodedSamplesS64 + i)) {
-                return DRFLAC_FALSE;
-            }
+    for (i = 0; i < lpcOrder; ++i) {
+        if (!drflac__read_int32(bs, bitsPerSample, pDecodedSamplesS32 + i)) {
+            return DRFLAC_FALSE;
         }
     }
 
@@ -3129,7 +2879,7 @@ static drflac_bool32 drflac__decode_samples__lpc(drflac_bs* bs, drflac_uint32 bl
         }
     }
 
-    if (!drflac__decode_samples_with_residual(bs, bitsPerSample, blockSize, lpcOrder, lpcShift, lpcPrecision, coefficients, pDecodedSamplesS32, pDecodedSamplesS64)) {
+    if (!drflac__decode_samples_with_residual(bs, bitsPerSample, blockSize, lpcOrder, lpcShift, lpcPrecision, coefficients, pDecodedSamplesS32)) {
         return DRFLAC_FALSE;
     }
 
@@ -3140,7 +2890,6 @@ static drflac_bool32 drflac__decode_samples__lpc(drflac_bs* bs, drflac_uint32 bl
 static drflac_bool32 drflac__read_next_flac_frame_header(drflac_bs* bs, drflac_uint8 streaminfoBitsPerSample, drflac_frame_header* header)
 {
     const drflac_uint32 sampleRateTable[12]  = {0, 88200, 176400, 192000, 8000, 16000, 22050, 24000, 32000, 44100, 48000, 96000};
-    const drflac_uint8 bitsPerSampleTable[8] = {0, 8, 12, (drflac_uint8)-1, 16, 20, 24, 32};   /* -1 = reserved. */
 
     DRFLAC_ASSERT(bs != NULL);
     DRFLAC_ASSERT(header != NULL);
@@ -3189,7 +2938,9 @@ static drflac_bool32 drflac__read_next_flac_frame_header(drflac_bs* bs, drflac_u
         if (!drflac__read_uint8(bs, 4, &channelAssignment)) {
             return DRFLAC_FALSE;
         }
-        if (channelAssignment > 10) {
+        if (channelAssignment != DRFLAC_CHANNEL_ASSIGNMENT_INDEPENDENT_STEREO &&
+            (channelAssignment < DRFLAC_CHANNEL_ASSIGNMENT_LEFT_SIDE ||
+             channelAssignment > DRFLAC_CHANNEL_ASSIGNMENT_MID_SIDE)) {
             continue;
         }
         crc8 = drflac_crc8(crc8, channelAssignment, 4);
@@ -3197,7 +2948,7 @@ static drflac_bool32 drflac__read_next_flac_frame_header(drflac_bs* bs, drflac_u
         if (!drflac__read_uint8(bs, 3, &bitsPerSample)) {
             return DRFLAC_FALSE;
         }
-        if (bitsPerSample == 3) {
+        if (bitsPerSample != 0 && bitsPerSample != (streaminfoBitsPerSample == 16 ? 4 : 6)) {
             continue;
         }
         crc8 = drflac_crc8(crc8, bitsPerSample, 3);
@@ -3293,23 +3044,8 @@ static drflac_bool32 drflac__read_next_flac_frame_header(drflac_bs* bs, drflac_u
 
         header->channelAssignment = channelAssignment;
 
-        header->bitsPerSample = bitsPerSampleTable[bitsPerSample];
-        if (header->bitsPerSample == 0) {
-            header->bitsPerSample = streaminfoBitsPerSample;
-        }
-
-        /* The frame must use the same decoded sample storage type as the stream. */
-        if (streaminfoBitsPerSample != 0) {
-            if (streaminfoBitsPerSample < 32) {
-                if (header->bitsPerSample == 32) {
-                    return DRFLAC_FALSE;
-                }
-            } else {
-                if (header->bitsPerSample != 32) {
-                    return DRFLAC_FALSE;
-                }
-            }
-        }
+        header->bitsPerSample = streaminfoBitsPerSample;
+        if (header->sampleRate != 48000) continue;
 
         if (!drflac__read_uint8(bs, 8, &header->crc8)) {
             return DRFLAC_FALSE;
@@ -3374,82 +3110,55 @@ static drflac_bool32 drflac__read_subframe_header(drflac_bs* bs, drflac_subframe
         if (!drflac__seek_past_next_set_bit(bs, &wastedBitsPerSample)) {
             return DRFLAC_FALSE;
         }
-        pSubframe->wastedBitsPerSample = (drflac_uint8)wastedBitsPerSample + 1;
+        // Stereo side samples use at most 25 bits. Reject before narrowing the unary count.
+        if (wastedBitsPerSample >= 24) return DRFLAC_FALSE;
+        pSubframe->wastedBitsPerSample = (drflac_uint8)(wastedBitsPerSample + 1);
     }
 
     return DRFLAC_TRUE;
 }
 
-static drflac_bool32 drflac__decode_subframe(drflac_bs* bs, drflac_frame* frame, int subframeIndex, drflac_int32* pDecodedSamplesOutS32, drflac_int64* pDecodedSamplesOutS64)
+// Read the same header and side-channel width for both seeking and decoding.
+static drflac_uint32 drflac__subframe_bits(drflac_bs* bs, drflac_frame& frame, int channel)
 {
-    drflac_subframe* pSubframe;
-    drflac_uint32 subframeBitsPerSample;
+    auto& subframe = frame.subframes[channel];
+    if (!drflac__read_subframe_header(bs, &subframe)) return 0;
+    const auto assignment = frame.header.channelAssignment;
+    const bool side = channel == 0 ? assignment == DRFLAC_CHANNEL_ASSIGNMENT_RIGHT_SIDE :
+        assignment == DRFLAC_CHANNEL_ASSIGNMENT_LEFT_SIDE || assignment == DRFLAC_CHANNEL_ASSIGNMENT_MID_SIDE;
+    const unsigned bits = frame.header.bitsPerSample + side;
+    if (subframe.wastedBitsPerSample >= bits || frame.header.blockSizeInPCMFrames < subframe.lpcOrder)
+        return 0;
+    return bits - subframe.wastedBitsPerSample;
+}
+
+static drflac_bool32 drflac__decode_subframe(drflac_bs* bs, drflac_frame* frame, int subframeIndex, drflac_int32* output)
+{
+    auto* pSubframe = frame->subframes + subframeIndex;
+    const auto subframeBitsPerSample = drflac__subframe_bits(bs, *frame, subframeIndex);
+    if (!subframeBitsPerSample) return DRFLAC_FALSE;
     drflac_bool32 decodeResult;
-
-    DRFLAC_ASSERT(bs != NULL);
-    DRFLAC_ASSERT(frame != NULL);
-    DRFLAC_ASSERT(pDecodedSamplesOutS32 != NULL || pDecodedSamplesOutS64 != NULL);
-    DRFLAC_ASSERT(pDecodedSamplesOutS32 == NULL || pDecodedSamplesOutS64 == NULL);
-
-    pSubframe = frame->subframes + subframeIndex;
-    if (!drflac__read_subframe_header(bs, pSubframe)) {
-        return DRFLAC_FALSE;
-    }
-
-    /* Side channels require an extra bit per sample. Took a while to figure that one out... */
-    subframeBitsPerSample = frame->header.bitsPerSample;
-    if ((frame->header.channelAssignment == DRFLAC_CHANNEL_ASSIGNMENT_LEFT_SIDE || frame->header.channelAssignment == DRFLAC_CHANNEL_ASSIGNMENT_MID_SIDE) && subframeIndex == 1) {
-        subframeBitsPerSample += 1;
-    } else if (frame->header.channelAssignment == DRFLAC_CHANNEL_ASSIGNMENT_RIGHT_SIDE && subframeIndex == 0) {
-        subframeBitsPerSample += 1;
-    }
-
-    /* Need to handle wasted bits per sample. */
-    if (pSubframe->wastedBitsPerSample >= subframeBitsPerSample) {
-        return DRFLAC_FALSE;
-    }
-    subframeBitsPerSample -= pSubframe->wastedBitsPerSample;
-
-    /* Check the sample width after wasted bits are removed. */
-    if (pDecodedSamplesOutS32 != NULL) {
-        if (subframeBitsPerSample > 32) {
-            return DRFLAC_FALSE;
-        }
-    } else {
-        if (subframeBitsPerSample > 33) {
-            return DRFLAC_FALSE;
-        }
-    }
-
-    /*
-    The output buffer has enough memory for this frame's block size. The block must also contain all
-    warmup samples, as determined by the LPC order. For non-LPC and non-FIXED subframes,
-    drflac__read_subframe_header() sets the order to 0.
-    */
-    if (frame->header.blockSizeInPCMFrames < pSubframe->lpcOrder) {
-        return DRFLAC_FALSE;
-    }
 
     switch (pSubframe->subframeType)
     {
         case DRFLAC_SUBFRAME_CONSTANT:
         {
-            decodeResult = drflac__decode_samples__constant(bs, frame->header.blockSizeInPCMFrames, subframeBitsPerSample, pDecodedSamplesOutS32, pDecodedSamplesOutS64);
+            decodeResult = drflac__decode_samples__constant(bs, frame->header.blockSizeInPCMFrames, subframeBitsPerSample, output);
         } break;
 
         case DRFLAC_SUBFRAME_VERBATIM:
         {
-            decodeResult = drflac__decode_samples__verbatim(bs, frame->header.blockSizeInPCMFrames, subframeBitsPerSample, pDecodedSamplesOutS32, pDecodedSamplesOutS64);
+            decodeResult = drflac__decode_samples__verbatim(bs, frame->header.blockSizeInPCMFrames, subframeBitsPerSample, output);
         } break;
 
         case DRFLAC_SUBFRAME_FIXED:
         {
-            decodeResult = drflac__decode_samples__fixed(bs, frame->header.blockSizeInPCMFrames, subframeBitsPerSample, pSubframe->lpcOrder, pDecodedSamplesOutS32, pDecodedSamplesOutS64);
+            decodeResult = drflac__decode_samples__fixed(bs, frame->header.blockSizeInPCMFrames, subframeBitsPerSample, pSubframe->lpcOrder, output);
         } break;
 
         case DRFLAC_SUBFRAME_LPC:
         {
-            decodeResult = drflac__decode_samples__lpc(bs, frame->header.blockSizeInPCMFrames, subframeBitsPerSample, pSubframe->lpcOrder, pDecodedSamplesOutS32, pDecodedSamplesOutS64);
+            decodeResult = drflac__decode_samples__lpc(bs, frame->header.blockSizeInPCMFrames, subframeBitsPerSample, pSubframe->lpcOrder, output);
         } break;
 
         default: decodeResult = DRFLAC_FALSE;
@@ -3459,43 +3168,16 @@ static drflac_bool32 drflac__decode_subframe(drflac_bs* bs, drflac_frame* frame,
         return DRFLAC_FALSE;
     }
 
-    if (pDecodedSamplesOutS32 != NULL) {
-        pSubframe->samples.pS32 = pDecodedSamplesOutS32;
-    } else {
-        pSubframe->samples.pS64 = pDecodedSamplesOutS64;
-    }
+    pSubframe->samples = output;
 
     return DRFLAC_TRUE;
 }
 
 static drflac_bool32 drflac__seek_subframe(drflac_bs* bs, drflac_frame* frame, int subframeIndex)
 {
-    drflac_subframe* pSubframe;
-    drflac_uint32 subframeBitsPerSample;
-
-    DRFLAC_ASSERT(bs != NULL);
-    DRFLAC_ASSERT(frame != NULL);
-
-    pSubframe = frame->subframes + subframeIndex;
-    if (!drflac__read_subframe_header(bs, pSubframe)) {
-        return DRFLAC_FALSE;
-    }
-
-    /* Side channels require an extra bit per sample. Took a while to figure that one out... */
-    subframeBitsPerSample = frame->header.bitsPerSample;
-    if ((frame->header.channelAssignment == DRFLAC_CHANNEL_ASSIGNMENT_LEFT_SIDE || frame->header.channelAssignment == DRFLAC_CHANNEL_ASSIGNMENT_MID_SIDE) && subframeIndex == 1) {
-        subframeBitsPerSample += 1;
-    } else if (frame->header.channelAssignment == DRFLAC_CHANNEL_ASSIGNMENT_RIGHT_SIDE && subframeIndex == 0) {
-        subframeBitsPerSample += 1;
-    }
-
-    /* Need to handle wasted bits per sample. */
-    if (pSubframe->wastedBitsPerSample >= subframeBitsPerSample) {
-        return DRFLAC_FALSE;
-    }
-    subframeBitsPerSample -= pSubframe->wastedBitsPerSample;
-
-    DRFLAC_ZERO_MEMORY(&pSubframe->samples, sizeof(pSubframe->samples));
+    auto* pSubframe = frame->subframes + subframeIndex;
+    const auto subframeBitsPerSample = drflac__subframe_bits(bs, *frame, subframeIndex);
+    if (!subframeBitsPerSample) return DRFLAC_FALSE;
 
     switch (pSubframe->subframeType)
     {
@@ -3561,121 +3243,34 @@ static drflac_bool32 drflac__seek_subframe(drflac_bs* bs, drflac_frame* frame, i
 }
 
 
-static DRFLAC_INLINE drflac_uint8 drflac__get_channel_count_from_channel_assignment(drflac_int8 channelAssignment)
+template<bool Decode>
+static drflac_result drflac__consume_flac_frame(drflac* decoder)
 {
-    drflac_uint8 lookup[] = {1, 2, 3, 4, 5, 6, 7, 8, 2, 2, 2};
+    auto& frame = decoder->currentFLACFrame;
+    auto& bs = decoder->bs;
+    frame.pcmFramesRemaining = 0;
+    DRFLAC_ZERO_MEMORY(frame.subframes, sizeof(frame.subframes));
+    const auto block = frame.header.blockSizeInPCMFrames;
+    if (block > decoder->maxBlockSizeInPCMFrames) return DRFLAC_INVALID_DATA;
 
-    DRFLAC_ASSERT(channelAssignment <= 10);
-    return lookup[channelAssignment];
-}
+    for (int channel = 0; channel < 2; ++channel) {
+        bool ok;
+        if constexpr (Decode) {
+            ok = drflac__decode_subframe(&bs, &frame, channel, decoder->decodedSamples + block * channel);
+        } else {
+            ok = drflac__seek_subframe(&bs, &frame, channel);
+        }
+        if (!ok) return DRFLAC_ERROR;
+    }
 
-static drflac_bool32 drflac__resize_decoded_samples(drflac* pFlac, drflac_uint16 blockSizeInPCMFrames);
-
-static drflac_result drflac__decode_flac_frame(drflac* pFlac)
-{
-    int channelCount;
-    int i;
-    drflac_uint8 paddingSizeInBits;
+    if (!drflac__seek_bits(&bs, DRFLAC_CACHE_L1_BITS_REMAINING(&bs) & 7)) return DRFLAC_ERROR;
+    const auto actualCRC16 = drflac__flush_crc16(&bs);
     drflac_uint16 desiredCRC16;
-    drflac_uint16 actualCRC16;
+    if (!drflac__read_uint16(&bs, 16, &desiredCRC16)) return DRFLAC_AT_END;
+    if (actualCRC16 != desiredCRC16) return DRFLAC_CRC_MISMATCH;
 
-    /* This function should be called while the stream is sitting on the first byte after the frame header. */
-    pFlac->currentFLACFrame.pcmFramesRemaining = 0;
-    DRFLAC_ZERO_MEMORY(pFlac->currentFLACFrame.subframes, sizeof(pFlac->currentFLACFrame.subframes));
-
-    /* The number of channels in the frame must match the channel count from the STREAMINFO block. */
-    channelCount = drflac__get_channel_count_from_channel_assignment(pFlac->currentFLACFrame.header.channelAssignment);
-    if (channelCount != (int)pFlac->channels) {
-        return DRFLAC_ERROR;
-    }
-
-    /*
-    In rare cases STREAMINFO can understate the maximum block size. When this is encountered, grow
-    the sample buffer before decoding the frame.
-    */
-    if (pFlac->currentFLACFrame.header.blockSizeInPCMFrames > pFlac->decodedSamplesCapacityInPCMFrames) {
-        if (!drflac__resize_decoded_samples(pFlac, pFlac->currentFLACFrame.header.blockSizeInPCMFrames)) {
-            return DRFLAC_OUT_OF_MEMORY;
-        }
-    }
-
-    if (pFlac->bitsPerSample != 32) {
-        for (i = 0; i < channelCount; ++i) {
-            if (!drflac__decode_subframe(&pFlac->bs, &pFlac->currentFLACFrame, i, pFlac->decodedSamples.pS32 + (pFlac->currentFLACFrame.header.blockSizeInPCMFrames * i), NULL)) {
-                return DRFLAC_ERROR;
-            }
-        }
-    } else {
-        for (i = 0; i < channelCount; ++i) {
-            if (!drflac__decode_subframe(&pFlac->bs, &pFlac->currentFLACFrame, i, NULL, pFlac->decodedSamples.pS64 + (pFlac->currentFLACFrame.header.blockSizeInPCMFrames * i))) {
-                return DRFLAC_ERROR;
-            }
-        }
-    }
-
-    paddingSizeInBits = (drflac_uint8)(DRFLAC_CACHE_L1_BITS_REMAINING(&pFlac->bs) & 7);
-    if (paddingSizeInBits > 0) {
-        drflac_uint8 padding = 0;
-        if (!drflac__read_uint8(&pFlac->bs, paddingSizeInBits, &padding)) {
-            return DRFLAC_AT_END;
-        }
-    }
-
-    actualCRC16 = drflac__flush_crc16(&pFlac->bs);
-    if (!drflac__read_uint16(&pFlac->bs, 16, &desiredCRC16)) {
-        return DRFLAC_AT_END;
-    }
-
-    if (actualCRC16 != desiredCRC16) {
-        return DRFLAC_CRC_MISMATCH;    /* CRC mismatch. */
-    }
-
-    pFlac->currentFLACFrame.pcmFramesRemaining = pFlac->currentFLACFrame.header.blockSizeInPCMFrames;
-
+    if constexpr (Decode) frame.pcmFramesRemaining = block;
     return DRFLAC_SUCCESS;
-}
-
-static drflac_result drflac__seek_flac_frame(drflac* pFlac)
-{
-    drflac_result result;
-    int channelCount;
-    int i;
-    drflac_uint16 desiredCRC16;
-    drflac_uint16 actualCRC16;
-
-    pFlac->currentFLACFrame.pcmFramesRemaining = 0;
-
-    channelCount = drflac__get_channel_count_from_channel_assignment(pFlac->currentFLACFrame.header.channelAssignment);
-    for (i = 0; i < channelCount; ++i) {
-        if (!drflac__seek_subframe(&pFlac->bs, &pFlac->currentFLACFrame, i)) {
-            result = DRFLAC_ERROR;
-            goto error;
-        }
-    }
-
-    /* Padding. */
-    if (!drflac__seek_bits(&pFlac->bs, DRFLAC_CACHE_L1_BITS_REMAINING(&pFlac->bs) & 7)) {
-        result = DRFLAC_ERROR;
-        goto error;
-    }
-
-    /* CRC. */
-    actualCRC16 = drflac__flush_crc16(&pFlac->bs);
-    if (!drflac__read_uint16(&pFlac->bs, 16, &desiredCRC16)) {
-        result = DRFLAC_AT_END;
-        goto error;
-    }
-
-    if (actualCRC16 != desiredCRC16) {
-        result = DRFLAC_CRC_MISMATCH;   /* CRC mismatch. */
-        goto error;
-    }
-
-    return DRFLAC_SUCCESS;
-
-error:
-    DRFLAC_ZERO_MEMORY(pFlac->currentFLACFrame.subframes, sizeof(pFlac->currentFLACFrame.subframes));
-    return result;
 }
 
 static drflac_bool32 drflac__read_and_decode_next_flac_frame(drflac* pFlac)
@@ -3690,7 +3285,7 @@ static drflac_bool32 drflac__read_and_decode_next_flac_frame(drflac* pFlac)
             return DRFLAC_FALSE;
         }
 
-        result = drflac__decode_flac_frame(pFlac);
+        result = drflac__consume_flac_frame<true>(pFlac);
         if (result != DRFLAC_SUCCESS) {
             DRFLAC_ZERO_MEMORY(pFlac->currentFLACFrame.subframes, sizeof(pFlac->currentFLACFrame.subframes));
             if (result == DRFLAC_CRC_MISMATCH) {
@@ -3747,7 +3342,7 @@ static DRFLAC_INLINE drflac_result drflac__seek_to_next_flac_frame(drflac* pFlac
 {
     /* This function should only ever be called while the decoder is sitting on the first byte past the FRAME_HEADER section. */
     DRFLAC_ASSERT(pFlac != NULL);
-    return drflac__seek_flac_frame(pFlac);
+    return drflac__consume_flac_frame<false>(pFlac);
 }
 
 
@@ -3832,7 +3427,7 @@ static drflac_bool32 drflac__seek_to_pcm_frame__brute_force(drflac* pFlac, drfla
             drflac_uint64 pcmFramesToDecode = pcmFrameIndex - runningPCMFrameCount;
 
             if (!isMidFrame) {
-                drflac_result result = drflac__decode_flac_frame(pFlac);
+                drflac_result result = drflac__consume_flac_frame<true>(pFlac);
                 if (result == DRFLAC_SUCCESS) {
                     /* The frame is valid. We just need to skip over some samples to ensure it's sample-exact. */
                     return drflac__seek_forward_by_pcm_frames(pFlac, pcmFramesToDecode) == pcmFramesToDecode;  /* <-- If this fails, something bad has happened (it should never fail). */
@@ -3906,7 +3501,7 @@ static drflac_bool32 drflac__read_and_decode_next_flac_frame_for_seek(drflac* pF
             return DRFLAC_FALSE;
         }
 
-        result = drflac__decode_flac_frame(pFlac);
+        result = drflac__consume_flac_frame<true>(pFlac);
         if (result == DRFLAC_SUCCESS) {
             return DRFLAC_TRUE;
         }
@@ -4002,7 +3597,7 @@ static drflac_bool32 drflac__seek_to_pcm_frame__binary_search_internal(drflac* p
     }
 
     /* Clamp the estimated offset before adding the lower bound to avoid wrapping the byte position. */
-    targetByte = (drflac_uint64)(((drflac_int64)((pcmFrameIndex - pFlac->currentPCMFrame) * pFlac->channels * pFlac->bitsPerSample)/8.0f) * DRFLAC_BINARY_SEARCH_APPROX_COMPRESSION_RATIO);
+    targetByte = (drflac_uint64)(((drflac_int64)((pcmFrameIndex - pFlac->currentPCMFrame) * 2 * pFlac->bitsPerSample)/8.0f) * DRFLAC_BINARY_SEARCH_APPROX_COMPRESSION_RATIO);
     if (targetByte > byteRangeHi - byteRangeLo) {
         targetByte = byteRangeHi;
     } else {
@@ -4090,9 +3685,9 @@ static drflac_bool32 drflac__seek_to_pcm_frame__binary_search_internal(drflac* p
                         }
 
                         if (pcmRangeLo > 0) {
-                            const double approxCompressionRatio = (drflac_int64)(lastSuccessfulSeekOffset - pFlac->firstFLACFramePosInBytes) / ((drflac_int64)(pcmRangeLo * pFlac->channels * pFlac->bitsPerSample)/8.0);
+                            const double approxCompressionRatio = (drflac_int64)(lastSuccessfulSeekOffset - pFlac->firstFLACFramePosInBytes) / ((drflac_int64)(pcmRangeLo * 2 * pFlac->bitsPerSample)/8.0);
 
-                            targetByte = lastSuccessfulSeekOffset + (drflac_uint64)(((drflac_int64)((pcmFrameIndex-pcmRangeLo) * pFlac->channels * pFlac->bitsPerSample)/8.0) * approxCompressionRatio);
+                            targetByte = lastSuccessfulSeekOffset + (drflac_uint64)(((drflac_int64)((pcmFrameIndex-pcmRangeLo) * 2 * pFlac->bitsPerSample)/8.0) * approxCompressionRatio);
                             if (targetByte > byteRangeHi) {
                                 targetByte = byteRangeHi;
                             }
@@ -4154,7 +3749,7 @@ static drflac_bool32 drflac__seek_to_pcm_frame__binary_search(drflac* pFlac, drf
     the entire file is included, even though most of the time it'll exceed the end of the actual stream. This is OK as the frame searching logic will handle it.
     */
     byteRangeLo = pFlac->firstFLACFramePosInBytes;
-    byteRangeHi = pFlac->firstFLACFramePosInBytes + (drflac_uint64)((drflac_int64)(pFlac->totalPCMFrameCount * pFlac->channels * pFlac->bitsPerSample)/8.0f);
+    byteRangeHi = pFlac->firstFLACFramePosInBytes + (drflac_uint64)((drflac_int64)(pFlac->totalPCMFrameCount * 2 * pFlac->bitsPerSample)/8.0f);
 
     return drflac__seek_to_pcm_frame__binary_search_internal(pFlac, pcmFrameIndex, byteRangeLo, byteRangeHi);
 }
@@ -4203,7 +3798,7 @@ static drflac_bool32 drflac__seek_to_pcm_frame__seek_table(drflac* pFlac, drflac
         drflac_uint64 byteRangeLo;
         drflac_uint64 byteRangeHi;
 
-        byteRangeHi = pFlac->firstFLACFramePosInBytes + (drflac_uint64)((drflac_int64)(pFlac->totalPCMFrameCount * pFlac->channels * pFlac->bitsPerSample)/8.0f);
+        byteRangeHi = pFlac->firstFLACFramePosInBytes + (drflac_uint64)((drflac_int64)(pFlac->totalPCMFrameCount * 2 * pFlac->bitsPerSample)/8.0f);
         byteRangeLo = pFlac->firstFLACFramePosInBytes + pFlac->pSeekpoints[iClosestSeekpoint].flacFrameOffset;
 
         /*
@@ -4300,7 +3895,7 @@ static drflac_bool32 drflac__seek_to_pcm_frame__seek_table(drflac* pFlac, drflac
             drflac_uint64 pcmFramesToDecode = pcmFrameIndex - runningPCMFrameCount;
 
             if (!isMidFrame) {
-                drflac_result result = drflac__decode_flac_frame(pFlac);
+                drflac_result result = drflac__consume_flac_frame<true>(pFlac);
                 if (result == DRFLAC_SUCCESS) {
                     /* The frame is valid. We just need to skip over some samples to ensure it's sample-exact. */
                     return drflac__seek_forward_by_pcm_frames(pFlac, pcmFramesToDecode) == pcmFramesToDecode;  /* <-- If this fails, something bad has happened (it should never fail). */
@@ -4358,8 +3953,6 @@ static drflac_bool32 drflac__seek_to_pcm_frame__seek_table(drflac* pFlac, drflac
 
 typedef struct
 {
-    drflac_uint32 sampleRate;
-    drflac_uint8  channels;
     drflac_uint8  bitsPerSample;
     drflac_uint64 totalPCMFrameCount;
     drflac_uint16 maxBlockSizeInPCMFrames;
@@ -4388,86 +3981,6 @@ static DRFLAC_INLINE drflac_bool32 drflac__read_and_decode_block_header(drflac_r
     drflac__decode_block_header(blockHeader, isLastBlock, blockType, blockSize);
     return DRFLAC_TRUE;
 }
-
-static drflac_bool32 drflac__read_streaminfo(drflac_read_proc onRead, void* pUserData, drflac_streaminfo* pStreamInfo)
-{
-    drflac_uint32 blockSizes;
-    drflac_uint64 frameSizes = 0;
-    drflac_uint64 importantProps;
-    drflac_uint8 md5[16];
-
-    /* min/max block size. */
-    if (onRead(pUserData, &blockSizes, 4) != 4) {
-        return DRFLAC_FALSE;
-    }
-
-    /* min/max frame size. */
-    if (onRead(pUserData, &frameSizes, 6) != 6) {
-        return DRFLAC_FALSE;
-    }
-
-    /* Sample rate, channels, bits per sample and total sample count. */
-    if (onRead(pUserData, &importantProps, 8) != 8) {
-        return DRFLAC_FALSE;
-    }
-
-    /* MD5 */
-    if (onRead(pUserData, md5, sizeof(md5)) != sizeof(md5)) {
-        return DRFLAC_FALSE;
-    }
-
-    blockSizes     = drflac__be2host_32(blockSizes);
-    frameSizes     = drflac__be2host_64(frameSizes);
-    importantProps = drflac__be2host_64(importantProps);
-
-    pStreamInfo->minBlockSizeInPCMFrames = (drflac_uint16)((blockSizes & 0xFFFF0000) >> 16);
-    pStreamInfo->maxBlockSizeInPCMFrames = (drflac_uint16) (blockSizes & 0x0000FFFF);
-    pStreamInfo->minFrameSizeInPCMFrames = (drflac_uint32)((frameSizes     &  (((drflac_uint64)0x00FFFFFF << 16) << 24)) >> 40);
-    pStreamInfo->maxFrameSizeInPCMFrames = (drflac_uint32)((frameSizes     &  (((drflac_uint64)0x00FFFFFF << 16) <<  0)) >> 16);
-    pStreamInfo->sampleRate              = (drflac_uint32)((importantProps &  (((drflac_uint64)0x000FFFFF << 16) << 28)) >> 44);
-    pStreamInfo->channels                = (drflac_uint8 )((importantProps &  (((drflac_uint64)0x0000000E << 16) << 24)) >> 41) + 1;
-    pStreamInfo->bitsPerSample           = (drflac_uint8 )((importantProps &  (((drflac_uint64)0x0000001F << 16) << 20)) >> 36) + 1;
-    pStreamInfo->totalPCMFrameCount      =                ((importantProps & ((((drflac_uint64)0x0000000F << 16) << 16) | 0xFFFFFFFF)));
-    DRFLAC_COPY_MEMORY(pStreamInfo->md5, md5, sizeof(md5));
-
-    return DRFLAC_TRUE;
-}
-
-
-static drflac_bool32 drflac__resize_decoded_samples(drflac* pFlac, drflac_uint16 blockSizeInPCMFrames)
-{
-    size_t sampleSize;
-    size_t allocationSize;
-    void* pAllocation;
-    void* pDecodedSamples;
-
-    sampleSize = sizeof(drflac_int32);
-    if (pFlac->bitsPerSample == 32) {
-        sampleSize = sizeof(drflac_int64);
-    }
-
-    allocationSize = drflac_align(blockSizeInPCMFrames * sampleSize, DRFLAC_MAX_SIMD_VECTOR_SIZE) * pFlac->channels + DRFLAC_MAX_SIMD_VECTOR_SIZE;
-
-    pAllocation = DRFLAC_MALLOC(allocationSize);
-    if (pAllocation == NULL) {
-        return DRFLAC_FALSE;
-    }
-
-    /* No samples need to be retained when starting a new frame. Keep the old allocation if allocation fails. */
-    DRFLAC_FREE(pFlac->pDecodedSamplesAllocation);
-    pFlac->pDecodedSamplesAllocation = pAllocation;
-    pFlac->decodedSamplesCapacityInPCMFrames = blockSizeInPCMFrames;
-
-    pDecodedSamples = (void*)drflac_align((size_t)pAllocation, DRFLAC_MAX_SIMD_VECTOR_SIZE);
-    if (pFlac->bitsPerSample != 32) {
-        pFlac->decodedSamples.pS32 = (drflac_int32*)pDecodedSamples;
-    } else {
-        pFlac->decodedSamples.pS64 = (drflac_int64*)pDecodedSamples;
-    }
-
-    return DRFLAC_TRUE;
-}
-
 
 static drflac_result drflac__read_and_decode_metadata(drflac_read_proc onRead, drflac_seek_proc onSeek, drflac_tell_proc onTell, void* pUserData, drflac_uint64* pFirstFramePos, drflac_uint64* pSeektablePos, drflac_uint32* pSeekpointCount)
 {
@@ -4562,16 +4075,21 @@ static drflac_bool32 drflac__init_private__native(drflac_init_info* pInit, drfla
     if (blockType != DRFLAC_METADATA_BLOCK_TYPE_STREAMINFO || blockSize != 34) {
         return DRFLAC_FALSE;
     }
-    drflac_streaminfo streaminfo;
-    if (!drflac__read_streaminfo(onRead, pUserData, &streaminfo)) {
+    drflac_uint8 info[34];
+    if (onRead(pUserData, info, sizeof(info)) != sizeof(info)) return DRFLAC_FALSE;
+    drflac_uint64 properties;
+    DRFLAC_COPY_MEMORY(&properties, info + 10, sizeof(properties));
+    properties = drflac__be2host_64(properties);
+    const auto rate = properties >> 44;
+    const auto channels = ((properties >> 41) & 7) + 1;
+    const auto bits = ((properties >> 36) & 31) + 1;
+    const auto samples = properties & ((drflac_uint64{1} << 36) - 1);
+    const auto block = (unsigned(info[2]) << 8) | info[3];
+    if (rate != 48000 || channels != 2 || (bits != 16 && bits != 24) || !samples || !block)
         return DRFLAC_FALSE;
-    }
-
-    pInit->sampleRate              = streaminfo.sampleRate;
-    pInit->channels                = streaminfo.channels;
-    pInit->bitsPerSample           = streaminfo.bitsPerSample;
-    pInit->totalPCMFrameCount      = streaminfo.totalPCMFrameCount;
-    pInit->maxBlockSizeInPCMFrames = streaminfo.maxBlockSizeInPCMFrames;    /* Don't care about the min block size - only the max (used for determining the size of the memory allocation). */
+    pInit->bitsPerSample = (drflac_uint8)bits;
+    pInit->totalPCMFrameCount = samples;
+    pInit->maxBlockSizeInPCMFrames = (drflac_uint16)block;
     pInit->hasMetadataBlocks       = !isLastBlock;
     return DRFLAC_TRUE;
 }
@@ -4603,9 +4121,6 @@ static void drflac__init_from_info(drflac* pFlac, const drflac_init_info* pInit)
     DRFLAC_ZERO_MEMORY(pFlac, sizeof(*pFlac));
     pFlac->bs                      = pInit->bs;
     pFlac->maxBlockSizeInPCMFrames = pInit->maxBlockSizeInPCMFrames;
-    pFlac->decodedSamplesCapacityInPCMFrames = pInit->maxBlockSizeInPCMFrames;
-    pFlac->sampleRate              = pInit->sampleRate;
-    pFlac->channels                = (drflac_uint8)pInit->channels;
     pFlac->bitsPerSample           = (drflac_uint8)pInit->bitsPerSample;
     pFlac->totalPCMFrameCount      = pInit->totalPCMFrameCount;
 }
@@ -4615,14 +4130,11 @@ DRFLAC_API drflac* drflac_open(drflac_read_proc onRead, drflac_seek_proc onSeek,
 {
     drflac_init_info init;
     drflac_uint32 allocationSize;
-    drflac_uint32 decodedSampleSize;
-    drflac_uint32 wholeSIMDVectorCountPerChannel;
     drflac_uint32 decodedSamplesAllocationSize;
     drflac_uint8* pDecodedSamples;
     drflac_uint64 firstFramePos;
     drflac_uint64 seektablePos;
     drflac_uint32 seekpointCount;
-    drflac_bool32 recoverMetadata = DRFLAC_FALSE;
     drflac* pFlac;
 
     if (!drflac__init_private(&init, onRead, onSeek, onTell, pUserData)) {
@@ -4630,37 +4142,9 @@ DRFLAC_API drflac* drflac_open(drflac_read_proc onRead, drflac_seek_proc onSeek,
     }
 
 
-    /*
-    The size of the allocation for the drflac object needs to be large enough to fit the following:
-      1) The main members of the drflac structure
-      2) A block of memory large enough to store the decoded samples of the largest frame in the stream
-
-    The complicated part of the allocation is making sure there's enough room the decoded samples, taking into consideration
-    the different SIMD instruction sets.
-    */
-    allocationSize = sizeof(drflac);
-
-    /*
-    The allocation size for decoded frames depends on the number of 32-bit integers that fit inside the largest SIMD vector
-    we are supporting. 32-bit encoded FLAC streams require 64-bit integers because side channel reconstruction can require
-    33 bit.
-    */
-    decodedSampleSize = sizeof(drflac_int32);
-    if (init.bitsPerSample == 32) {
-        decodedSampleSize = sizeof(drflac_int64);
-    }
-
-    if ((init.maxBlockSizeInPCMFrames % (DRFLAC_MAX_SIMD_VECTOR_SIZE / decodedSampleSize)) == 0) {
-        wholeSIMDVectorCountPerChannel = (init.maxBlockSizeInPCMFrames / (DRFLAC_MAX_SIMD_VECTOR_SIZE / decodedSampleSize));
-    } else {
-        wholeSIMDVectorCountPerChannel = (init.maxBlockSizeInPCMFrames / (DRFLAC_MAX_SIMD_VECTOR_SIZE / decodedSampleSize)) + 1;
-    }
-
-    decodedSamplesAllocationSize = wholeSIMDVectorCountPerChannel * DRFLAC_MAX_SIMD_VECTOR_SIZE * init.channels;
-
-    allocationSize += decodedSamplesAllocationSize;
-    allocationSize += DRFLAC_MAX_SIMD_VECTOR_SIZE;  /* Allocate extra bytes to ensure we have enough for alignment. */
-
+    decodedSamplesAllocationSize = drflac_align(
+        init.maxBlockSizeInPCMFrames * sizeof(drflac_int32), DRFLAC_MAX_SIMD_VECTOR_SIZE) * 2;
+    allocationSize = sizeof(drflac) + decodedSamplesAllocationSize + DRFLAC_MAX_SIMD_VECTOR_SIZE;
 
     /*
     This part is a bit awkward. We need to load the seektable so that it can be referenced in-memory, but I want the drflac object to
@@ -4674,17 +4158,7 @@ DRFLAC_API drflac* drflac_open(drflac_read_proc onRead, drflac_seek_proc onSeek,
     if (init.hasMetadataBlocks) {
         drflac_result metadataResult;
         metadataResult = drflac__read_and_decode_metadata(onRead, onSeek, onTell, pUserData, &firstFramePos, &seektablePos, &seekpointCount);
-        if (metadataResult != DRFLAC_SUCCESS) {
-            if (metadataResult == DRFLAC_INVALID_DATA && onSeek != NULL) {
-                /* An incorrect block length can consume audio. Search again from the end of STREAMINFO. */
-                firstFramePos   = 42;
-                seektablePos    = 0;
-                seekpointCount  = 0;
-                recoverMetadata = DRFLAC_TRUE;
-            } else {
-                return NULL;
-            }
-        }
+        if (metadataResult != DRFLAC_SUCCESS) return NULL;
 
         if ((0xFFFFFFFF - (seekpointCount * sizeof(drflac_seekpoint))) < allocationSize) {
             return NULL;
@@ -4701,13 +4175,7 @@ DRFLAC_API drflac* drflac_open(drflac_read_proc onRead, drflac_seek_proc onSeek,
     drflac__init_from_info(pFlac, &init);
 
     pDecodedSamples = (drflac_uint8*)drflac_align((size_t)pFlac->pExtraData, DRFLAC_MAX_SIMD_VECTOR_SIZE);
-    if (init.bitsPerSample != 32) {
-        pFlac->decodedSamples.pS32 = (drflac_int32*)pDecodedSamples;
-    } else {
-        pFlac->decodedSamples.pS64 = (drflac_int64*)pDecodedSamples;
-    }
-
-
+    pFlac->decodedSamples = (drflac_int32*)pDecodedSamples;
     pFlac->firstFLACFramePosInBytes = firstFramePos;
 
     {
@@ -4739,7 +4207,6 @@ DRFLAC_API drflac* drflac_open(drflac_read_proc onRead, drflac_seek_proc onSeek,
 
                 /* We need to seek back to where we were. If this fails it's a critical error. */
                 if (!pFlac->bs.onSeek(pFlac->bs.pUserData, (int)pFlac->firstFLACFramePosInBytes, DRFLAC_SEEK_SET)) {
-                    DRFLAC_FREE(pFlac->pDecodedSamplesAllocation);
                     DRFLAC_FREE(pFlac);
                     return NULL;
                 }
@@ -4752,18 +4219,6 @@ DRFLAC_API drflac* drflac_open(drflac_read_proc onRead, drflac_seek_proc onSeek,
     }
 
 
-    /*
-    Decode the first frame when recovering from malformed metadata.
-    */
-    if (recoverMetadata) {
-        /* Decode the first recovered frame to validate its data and CRC before accepting the stream. */
-        if (!drflac__seek_to_byte(&pFlac->bs, firstFramePos) || !drflac__read_and_decode_next_flac_frame(pFlac)) {
-            DRFLAC_FREE(pFlac->pDecodedSamplesAllocation);
-            DRFLAC_FREE(pFlac);
-            return NULL;
-        }
-    }
-
     return pFlac;
 }
 
@@ -4774,54 +4229,58 @@ DRFLAC_API void drflac_close(drflac* pFlac)
         return;
     }
 
-    DRFLAC_FREE(pFlac->pDecodedSamplesAllocation);
     DRFLAC_FREE(pFlac);
 }
 
 
-/* Channel reconstruction and frame advancement are shared by both integer
-   output widths. Narrowing happens only at the final scalar/SIMD store. */
-template<class Sample>
-static DRFLAC_INLINE Sample drflac__pcm_sample(drflac_uint32 value)
+template<bool Round>
+static DRFLAC_INLINE drflac_int16 drflac__pcm_sample(drflac_uint32 value)
 {
-    static_assert(sizeof(Sample) == 2 || sizeof(Sample) == 4);
-    return static_cast<Sample>(value >> (32 - sizeof(Sample) * 8));
+    if constexpr (Round) return ps2::audio::native_pcm::round_to_s16(static_cast<drflac_int32>(value));
+    return static_cast<drflac_int16>(value >> 16);
 }
 
 #if defined(DRFLAC_SUPPORT_SSE2)
-static DRFLAC_INLINE void drflac__write_stereo(drflac_int32* output, __m128i left, __m128i right)
+template<bool Round>
+static DRFLAC_INLINE __m128i drflac__narrow_s16(__m128i input)
 {
-    _mm_storeu_si128((__m128i*)(output + 0), _mm_unpacklo_epi32(left, right));
-    _mm_storeu_si128((__m128i*)(output + 4), _mm_unpackhi_epi32(left, right));
+    const auto high = _mm_srai_epi32(input, 16);
+    if constexpr (!Round) return high;
+    const auto low = _mm_and_si128(input, _mm_set1_epi32(0xFFFF));
+    const auto bias = _mm_add_epi32(_mm_set1_epi32(0x7FFF), _mm_and_si128(high, _mm_set1_epi32(1)));
+    return _mm_add_epi32(high, _mm_srli_epi32(_mm_add_epi32(low, bias), 16));
 }
 
+template<bool Round>
 static DRFLAC_INLINE void drflac__write_stereo(drflac_int16* output, __m128i left, __m128i right)
 {
-    left = _mm_srai_epi32(left, 16);
-    right = _mm_srai_epi32(right, 16);
-    _mm_storeu_si128((__m128i*)output, drflac__mm_packs_interleaved_epi32(left, right));
+    _mm_storeu_si128((__m128i*)output,
+        drflac__mm_packs_interleaved_epi32(drflac__narrow_s16<Round>(left), drflac__narrow_s16<Round>(right)));
 }
 #endif
 
 #if defined(DRFLAC_SUPPORT_NEON)
-static DRFLAC_INLINE void drflac__write_stereo(drflac_int32* output, int32x4_t left, int32x4_t right)
+template<bool Round>
+static DRFLAC_INLINE int16x4_t drflac__narrow_s16(int32x4_t input)
 {
-    drflac__vst2q_s32(output, vzipq_s32(left, right));
+    const auto high = vshrq_n_s32(input, 16);
+    if constexpr (!Round) return vmovn_s32(high);
+    const auto low = vandq_s32(input, vdupq_n_s32(0xFFFF));
+    const auto bias = vaddq_s32(vdupq_n_s32(0x7FFF), vandq_s32(high, vdupq_n_s32(1)));
+    return vqmovn_s32(vaddq_s32(high, vshrq_n_s32(vaddq_s32(low, bias), 16)));
 }
 
+template<bool Round>
 static DRFLAC_INLINE void drflac__write_stereo(drflac_int16* output, int32x4_t left, int32x4_t right)
 {
-    left = vshrq_n_s32(left, 16);
-    right = vshrq_n_s32(right, 16);
-    drflac__vst2q_s16(output, vzip_s16(vmovn_s32(left), vmovn_s32(right)));
+    drflac__vst2q_s16(output, vzip_s16(drflac__narrow_s16<Round>(left), drflac__narrow_s16<Round>(right)));
 }
 #endif
 
-/* The channel assignment is selected once per frame. Compile each scalar and
-   SIMD reconstruction for both output widths from the same expressions. */
-template<unsigned Assignment, class Sample>
+/* Select decorrelation and precision once before writing mixer PCM. */
+template<unsigned Assignment, bool Round>
 static DRFLAC_INLINE void drflac__decode_stereo(drflac* decoder, drflac_uint64 count,
-    drflac_uint32 unused, const drflac_int32* input0, const drflac_int32* input1, Sample* output)
+    drflac_uint32 unused, const drflac_int32* input0, const drflac_int32* input1, drflac_int16* output)
 {
     const auto &frame = decoder->currentFLACFrame;
     DRFLAC_ASSERT(frame.header.bitsPerSample < 32);
@@ -4841,7 +4300,7 @@ static DRFLAC_INLINE void drflac__decode_stereo(drflac* decoder, drflac_uint64 c
             const unsigned shift = leftSide ? shift0 : shift1;
             DRFLAC_ASSERT(shift < 32);
             for (drflac_uint64 i = 0; i < count; ++i) {
-                const auto sample = drflac__pcm_sample<Sample>(drflac_uint32(input[i]) << shift);
+                const auto sample = drflac__pcm_sample<Round>(drflac_uint32(input[i]) << shift);
                 output[i*2] = sample;
                 output[i*2+1] = sample;
             }
@@ -4851,7 +4310,7 @@ static DRFLAC_INLINE void drflac__decode_stereo(drflac* decoder, drflac_uint64 c
 
     drflac_uint64 i = 0;
 #if defined(DRFLAC_SUPPORT_SSE2)
-    if (drflac__gIsSSE2Supported && frame.header.bitsPerSample <= 24) {
+    if (drflac__gIsSSE2Supported) {
         for (; i + 4 <= count; i += 4) {
             auto left = _mm_slli_epi32(_mm_loadu_si128((const __m128i*)(input0 + i)), shift0);
             auto right = _mm_slli_epi32(_mm_loadu_si128((const __m128i*)(input1 + i)), shift1);
@@ -4865,11 +4324,11 @@ static DRFLAC_INLINE void drflac__decode_stereo(drflac* decoder, drflac_uint64 c
                 left = _mm_slli_epi32(_mm_add_epi32(mid, right), unused - 1);
                 right = _mm_slli_epi32(_mm_sub_epi32(mid, right), unused - 1);
             }
-            drflac__write_stereo(output + i*2, left, right);
+            drflac__write_stereo<Round>(output + i*2, left, right);
         }
     }
 #elif defined(DRFLAC_SUPPORT_NEON)
-    if (drflac__gIsNEONSupported && frame.header.bitsPerSample <= 24) {
+    if (drflac__gIsNEONSupported) {
         const auto shiftVector0 = vdupq_n_s32(shift0);
         const auto shiftVector1 = vdupq_n_s32(shift1);
         for (; i + 4 <= count; i += 4) {
@@ -4886,7 +4345,7 @@ static DRFLAC_INLINE void drflac__decode_stereo(drflac* decoder, drflac_uint64 c
                 left = vshlq_u32(vaddq_u32(mid, right), shift);
                 right = vshlq_u32(vsubq_u32(mid, right), shift);
             }
-            drflac__write_stereo(output + i*2, vreinterpretq_s32_u32(left), vreinterpretq_s32_u32(right));
+            drflac__write_stereo<Round>(output + i*2, vreinterpretq_s32_u32(left), vreinterpretq_s32_u32(right));
         }
     }
 #endif
@@ -4903,173 +4362,53 @@ static DRFLAC_INLINE void drflac__decode_stereo(drflac* decoder, drflac_uint64 c
             left = (mid + right) << (unused - 1);
             right = (mid - right) << (unused - 1);
         }
-        output[i*2] = drflac__pcm_sample<Sample>(left);
-        output[i*2+1] = drflac__pcm_sample<Sample>(right);
+        output[i*2] = drflac__pcm_sample<Round>(left);
+        output[i*2+1] = drflac__pcm_sample<Round>(right);
     }
 }
 
-static DRFLAC_INLINE void drflac__decode_stereo_sample_s64(const drflac_frame* pFrame, drflac_uint64 iPCMFrame, drflac_int32* pLeft, drflac_int32* pRight)
+static drflac_bool32 drflac__is_current_flac_frame_valid(drflac* decoder)
 {
-    drflac_uint64 sample0;
-    drflac_uint64 sample1;
+    const auto& frame = decoder->currentFLACFrame;
+    return frame.header.blockSizeInPCMFrames <= decoder->maxBlockSizeInPCMFrames &&
+        frame.pcmFramesRemaining <= frame.header.blockSizeInPCMFrames &&
+        frame.subframes[0].samples && frame.subframes[1].samples;
+}
 
-    sample0 = (drflac_uint64)pFrame->subframes[0].samples.pS64[iPCMFrame] << pFrame->subframes[0].wastedBitsPerSample;
-    sample1 = (drflac_uint64)pFrame->subframes[1].samples.pS64[iPCMFrame] << pFrame->subframes[1].wastedBitsPerSample;
+template<bool Round>
+static DRFLAC_INLINE void drflac_read_pcm_frames__decode(drflac* pFlac, drflac_uint64 frameCount, drflac_uint64 iFirstPCMFrame, drflac_int16* pOutputSamples)
+{
+    const auto unusedBitsPerSample = 32 - pFlac->bitsPerSample;
+    const drflac_int32* pDecodedSamples0 = pFlac->currentFLACFrame.subframes[0].samples + iFirstPCMFrame;
+    const drflac_int32* pDecodedSamples1 = pFlac->currentFLACFrame.subframes[1].samples + iFirstPCMFrame;
 
-    switch (pFrame->header.channelAssignment)
+    switch (pFlac->currentFLACFrame.header.channelAssignment)
     {
         case DRFLAC_CHANNEL_ASSIGNMENT_LEFT_SIDE:
         {
-            *pLeft  = (drflac_int32)sample0;
-            *pRight = (drflac_int32)(sample0 - sample1);
+            drflac__decode_stereo<DRFLAC_CHANNEL_ASSIGNMENT_LEFT_SIDE, Round>(pFlac, frameCount, unusedBitsPerSample, pDecodedSamples0, pDecodedSamples1, pOutputSamples);
         } break;
 
         case DRFLAC_CHANNEL_ASSIGNMENT_RIGHT_SIDE:
         {
-            *pLeft  = (drflac_int32)(sample0 + sample1);
-            *pRight = (drflac_int32)sample1;
+            drflac__decode_stereo<DRFLAC_CHANNEL_ASSIGNMENT_RIGHT_SIDE, Round>(pFlac, frameCount, unusedBitsPerSample, pDecodedSamples0, pDecodedSamples1, pOutputSamples);
         } break;
 
         case DRFLAC_CHANNEL_ASSIGNMENT_MID_SIDE:
         {
-            sample0 = (sample0 << 1) | (sample1 & 0x01);
-            *pLeft  = (drflac_int32)((drflac_int64)(sample0 + sample1) >> 1);
-            *pRight = (drflac_int32)((drflac_int64)(sample0 - sample1) >> 1);
+            drflac__decode_stereo<DRFLAC_CHANNEL_ASSIGNMENT_MID_SIDE, Round>(pFlac, frameCount, unusedBitsPerSample, pDecodedSamples0, pDecodedSamples1, pOutputSamples);
         } break;
 
         case DRFLAC_CHANNEL_ASSIGNMENT_INDEPENDENT_STEREO:
         {
-            *pLeft  = (drflac_int32)sample0;
-            *pRight = (drflac_int32)sample1;
+            drflac__decode_stereo<DRFLAC_CHANNEL_ASSIGNMENT_INDEPENDENT_STEREO, Round>(pFlac, frameCount, unusedBitsPerSample, pDecodedSamples0, pDecodedSamples1, pOutputSamples);
         } break;
 
-        default:
-        {
-            DRFLAC_ASSERT(!"Invalid stereo channel assignment");
-
-            *pLeft  = 0;
-            *pRight = 0;
-        } break;
+        default: DRFLAC_ASSERT(!"Invalid stereo channel assignment"); break;
     }
 }
 
-template<class Sample>
-static void drflac_read_pcm_frames__decode_s64(drflac* pFlac, drflac_uint64 frameCount, drflac_uint64 iFirstPCMFrame, Sample* pOutputSamples)
-{
-    drflac_uint64 i;
-
-    DRFLAC_ASSERT(pFlac->bitsPerSample == 32);
-
-    if (pFlac->channels == 2) {
-        for (i = 0; i < frameCount; ++i) {
-            drflac_int32 left;
-            drflac_int32 right;
-
-            drflac__decode_stereo_sample_s64(&pFlac->currentFLACFrame, iFirstPCMFrame + i, &left, &right);
-
-            pOutputSamples[i*2+0] = drflac__pcm_sample<Sample>(left);
-            pOutputSamples[i*2+1] = drflac__pcm_sample<Sample>(right);
-        }
-    } else {
-        for (i = 0; i < frameCount; ++i) {
-            unsigned int j;
-            for (j = 0; j < pFlac->channels; ++j) {
-                drflac_int32 sample;
-
-                sample = (drflac_int32)((drflac_uint64)pFlac->currentFLACFrame.subframes[j].samples.pS64[iFirstPCMFrame + i] << pFlac->currentFLACFrame.subframes[j].wastedBitsPerSample);
-                pOutputSamples[i*pFlac->channels+j] = drflac__pcm_sample<Sample>(sample);
-            }
-        }
-    }
-}
-
-static drflac_bool32 drflac__is_current_flac_frame_valid(drflac* pFlac)
-{
-    drflac_uint32 iChannel;
-    drflac_uint32 channelCount;
-
-    if (pFlac->currentFLACFrame.header.blockSizeInPCMFrames > pFlac->decodedSamplesCapacityInPCMFrames || pFlac->currentFLACFrame.pcmFramesRemaining > pFlac->currentFLACFrame.header.blockSizeInPCMFrames) {
-        return DRFLAC_FALSE;
-    }
-
-    /* The frame's channel count must agree with STREAMINFO, otherwise the subframes below may not have been decoded. */
-    channelCount = drflac__get_channel_count_from_channel_assignment(pFlac->currentFLACFrame.header.channelAssignment);
-    if (channelCount != pFlac->channels) {
-        return DRFLAC_FALSE;
-    }
-
-    if (pFlac->bitsPerSample == 32) {
-        for (iChannel = 0; iChannel < channelCount; iChannel += 1) {
-            if (pFlac->currentFLACFrame.subframes[iChannel].samples.pS64 == NULL) {
-                return DRFLAC_FALSE;
-            }
-        }
-    } else {
-        for (iChannel = 0; iChannel < channelCount; iChannel += 1) {
-            if (pFlac->currentFLACFrame.subframes[iChannel].samples.pS32 == NULL) {
-                return DRFLAC_FALSE;
-            }
-        }
-    }
-
-    return DRFLAC_TRUE;
-}
-
-template<class Sample>
-static DRFLAC_INLINE void drflac_read_pcm_frames__decode(drflac* pFlac, drflac_uint64 frameCount, drflac_uint64 iFirstPCMFrame, Sample* pOutputSamples)
-{
-    unsigned int channelCount;
-    drflac_uint32 unusedBitsPerSample;
-
-    DRFLAC_ASSERT(pFlac->currentFLACFrame.header.bitsPerSample < 32);
-
-    channelCount = drflac__get_channel_count_from_channel_assignment(pFlac->currentFLACFrame.header.channelAssignment);
-    unusedBitsPerSample = 32 - pFlac->currentFLACFrame.header.bitsPerSample;
-
-    if (channelCount == 2) {
-        const drflac_int32* pDecodedSamples0 = pFlac->currentFLACFrame.subframes[0].samples.pS32 + iFirstPCMFrame;
-        const drflac_int32* pDecodedSamples1 = pFlac->currentFLACFrame.subframes[1].samples.pS32 + iFirstPCMFrame;
-
-        switch (pFlac->currentFLACFrame.header.channelAssignment)
-        {
-            case DRFLAC_CHANNEL_ASSIGNMENT_LEFT_SIDE:
-            {
-                drflac__decode_stereo<DRFLAC_CHANNEL_ASSIGNMENT_LEFT_SIDE>(pFlac, frameCount, unusedBitsPerSample, pDecodedSamples0, pDecodedSamples1, pOutputSamples);
-            } break;
-
-            case DRFLAC_CHANNEL_ASSIGNMENT_RIGHT_SIDE:
-            {
-                drflac__decode_stereo<DRFLAC_CHANNEL_ASSIGNMENT_RIGHT_SIDE>(pFlac, frameCount, unusedBitsPerSample, pDecodedSamples0, pDecodedSamples1, pOutputSamples);
-            } break;
-
-            case DRFLAC_CHANNEL_ASSIGNMENT_MID_SIDE:
-            {
-                drflac__decode_stereo<DRFLAC_CHANNEL_ASSIGNMENT_MID_SIDE>(pFlac, frameCount, unusedBitsPerSample, pDecodedSamples0, pDecodedSamples1, pOutputSamples);
-            } break;
-
-            case DRFLAC_CHANNEL_ASSIGNMENT_INDEPENDENT_STEREO:
-            {
-                drflac__decode_stereo<DRFLAC_CHANNEL_ASSIGNMENT_INDEPENDENT_STEREO>(pFlac, frameCount, unusedBitsPerSample, pDecodedSamples0, pDecodedSamples1, pOutputSamples);
-            } break;
-
-            default: DRFLAC_ASSERT(!"Invalid stereo channel assignment"); break;
-        }
-    } else {
-        /* Generic interleaving. */
-        drflac_uint64 i;
-
-        for (i = 0; i < frameCount; ++i) {
-            unsigned int j;
-
-            for (j = 0; j < channelCount; ++j) {
-                pOutputSamples[(i*channelCount)+j] = drflac__pcm_sample<Sample>((drflac_int32)((drflac_uint32)(pFlac->currentFLACFrame.subframes[j].samples.pS32[iFirstPCMFrame + i]) << (unusedBitsPerSample + pFlac->currentFLACFrame.subframes[j].wastedBitsPerSample)));
-            }
-        }
-    }
-}
-
-template<class Sample>
-static drflac_uint64 drflac_read_pcm_frames(drflac* pFlac, drflac_uint64 framesToRead, Sample* pBufferOut)
+DRFLAC_API drflac_uint64 drflac_read_pcm_frames_s16(drflac* pFlac, drflac_uint64 framesToRead, drflac_int16* pBufferOut)
 {
     drflac_uint64 framesRead;
 
@@ -5081,8 +4420,6 @@ static drflac_uint64 drflac_read_pcm_frames(drflac* pFlac, drflac_uint64 framesT
         return drflac__seek_forward_by_pcm_frames(pFlac, framesToRead);
     }
 
-    DRFLAC_ASSERT(pFlac->bitsPerSample <= 32);
-
     framesRead = 0;
     while (framesToRead > 0) {
         /* If we've run out of samples in this frame, go to the next. */
@@ -5091,7 +4428,6 @@ static drflac_uint64 drflac_read_pcm_frames(drflac* pFlac, drflac_uint64 framesT
                 break;  /* Couldn't read the next frame, so just break from the loop and return. */
             }
         } else {
-            unsigned int channelCount = drflac__get_channel_count_from_channel_assignment(pFlac->currentFLACFrame.header.channelAssignment);
             drflac_uint64 iFirstPCMFrame = pFlac->currentFLACFrame.header.blockSizeInPCMFrames - pFlac->currentFLACFrame.pcmFramesRemaining;
             drflac_uint64 frameCountThisIteration = framesToRead;
 
@@ -5099,14 +4435,13 @@ static drflac_uint64 drflac_read_pcm_frames(drflac* pFlac, drflac_uint64 framesT
                 frameCountThisIteration = pFlac->currentFLACFrame.pcmFramesRemaining;
             }
 
-            if (pFlac->bitsPerSample != 32) {
-                drflac_read_pcm_frames__decode(pFlac, frameCountThisIteration, iFirstPCMFrame, pBufferOut);
-            } else {
-                drflac_read_pcm_frames__decode_s64(pFlac, frameCountThisIteration, iFirstPCMFrame, pBufferOut);
-            }
+            if (pFlac->bitsPerSample == 24)
+                drflac_read_pcm_frames__decode<true>(pFlac, frameCountThisIteration, iFirstPCMFrame, pBufferOut);
+            else
+                drflac_read_pcm_frames__decode<false>(pFlac, frameCountThisIteration, iFirstPCMFrame, pBufferOut);
 
             framesRead             += frameCountThisIteration;
-            pBufferOut             += frameCountThisIteration * channelCount;
+            pBufferOut             += frameCountThisIteration * 2;
             framesToRead           -= frameCountThisIteration;
             pFlac->currentPCMFrame += frameCountThisIteration;
             pFlac->currentFLACFrame.pcmFramesRemaining -= (drflac_uint32)frameCountThisIteration;
@@ -5116,16 +4451,6 @@ static drflac_uint64 drflac_read_pcm_frames(drflac* pFlac, drflac_uint64 framesT
     return framesRead;
 }
 
-
-DRFLAC_API drflac_uint64 drflac_read_pcm_frames_s32(drflac* pFlac, drflac_uint64 framesToRead, drflac_int32* pBufferOut)
-{
-    return drflac_read_pcm_frames(pFlac, framesToRead, pBufferOut);
-}
-
-DRFLAC_API drflac_uint64 drflac_read_pcm_frames_s16(drflac* pFlac, drflac_uint64 framesToRead, drflac_int16* pBufferOut)
-{
-    return drflac_read_pcm_frames(pFlac, framesToRead, pBufferOut);
-}
 
 DRFLAC_API drflac_bool32 drflac_seek_to_pcm_frame(drflac* pFlac, drflac_uint64 pcmFrameIndex)
 {
