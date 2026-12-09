@@ -27,8 +27,6 @@
 #include "at1_guest_source_ram.hpp"
 #include "at1_scene_capture.hpp"
 
-// Private diagnostic close; no AOT/public header dependency.
-namespace ps2::at1_desktop_pointer {void finish_diagnostics();}
 namespace ps2::renderer::at1_fmv {void prepare_subtitle_source() noexcept;}
 
 #include "big_stack_thread.hpp"
@@ -971,7 +969,6 @@ static int run_game(int argc, char **argv) {
         }
 #endif
         const auto run_session = [&]() -> int {
-            struct DiagnosticExit {~DiagnosticExit(){ps2::at1_desktop_pointer::finish_diagnostics();}} diagnostic_exit;
             try {
                 const int status = ps2::run(ps2::SessionEnd::release_ram);
                 if(strict_native_adx&&status==0&&(!ps2::at1_native_music::original_cue_witness.native_adx_blocks ||

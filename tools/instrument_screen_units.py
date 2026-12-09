@@ -75,7 +75,7 @@ MODULES=(
  'upstream/runtime/engine/include/at1/hse_source.hpp','upstream/runtime/engine/include/at1/effect_hse_projected.hpp',
  'upstream/runtime/engine/include/at1/effect_trig.hpp',
  'upstream/runtime/runtime/include/at1_model_transform.hpp',
- 'native/at1_art_trace.hpp','native/at1_battle_pointer.hpp',
+ 'native/at1_battle_pointer.hpp',
  'tools/instrument_screen_ui_units.py','tools/instrument_screen_font_units.py','tools/instrument_screen_material_units.py',
  'upstream/runtime/runtime/include/at1_screen_source.hpp','upstream/runtime/runtime/include/at1_ui_screen.hpp',
  'upstream/runtime/runtime/include/at1_ui_texture_source.hpp','upstream/runtime/runtime/include/at1_font_source.hpp',

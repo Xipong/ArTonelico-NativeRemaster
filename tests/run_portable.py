@@ -39,7 +39,6 @@ EXCLUDED = {
                     'tests/test_native_name_text.py', 'tests/test_native_opening_payload.py'),
                    'Requires historical retail AOT, RPK and/or authored translation fixtures outside the repository.'),
     'tests/test_help_texture_native.py': 'Requires prior Windows PLAYER receipt and retail HELP texture fixture.',
-    'tests/test_native_art_trace.py': 'Requires historical capture/retail artifacts and Windows interop.',
 }
 # Fixture and vendored sources are not active suite directories.
 NON_SUITE_DIRECTORIES = frozenset(('fixtures', 'vendor', '__pycache__'))

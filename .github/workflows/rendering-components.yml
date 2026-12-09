@@ -161,7 +161,7 @@ jobs:
         run: |
           python -m pytest -q tests/ui/test_texture_label_editor.py \
             tests/resources/test_asset_workspace_cli.py tests/test_artonelico_resources.py \
-            tests/test_author_hd_art_profiles.py tests/test_texture_authoring.py tests/test_inspect_art_trace.py \
+            tests/test_author_hd_art_profiles.py tests/test_texture_authoring.py \
             tests/build_tools/test_compile_campaign_targets.py tests/audio/test_player_music_pack.py
 
   no-game:

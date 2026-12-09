@@ -1,4 +1,3 @@
-#include "at1_art_trace.hpp"
 #include "at1_battle_initiative.hpp"
 #include "at1_desktop_pointer.hpp"
 #include "at1_guest_source_ram.hpp"
@@ -114,9 +113,6 @@ bool same_menu(const at1_crafting_pointer::Snapshot &a, const at1_crafting_point
 }
 Coordinator::Coordinator(desktop_input::PointerBridge &t, at1_dialogue_pointer::Bridge &d)
     : transport_(t), dialogue_(d) {}
-// Private host lifecycle hook: run_window uses _Exit, so static destructors do
-// not close this diagnostic. No public/AOT header or gameplay API is changed.
-void finish_diagnostics() {at1_art_trace::finish();}
 bool Coordinator::bind_cold_boot(std::string_view hash) {
     if (attempted_) { cancel(); return false; }
     attempted_=true;
