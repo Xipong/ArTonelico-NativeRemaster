@@ -1,15 +1,21 @@
 """Native button lifecycle and dialogue click ownership without the game."""
-from pathlib import Path
-import os,shlex,subprocess
-from sdl_host_build import sdl_flags
-ROOT=Path(__file__).resolve().parents[2]
-def test_original_button_lifecycle_parity(tmp_path):
-    exe=tmp_path/'button-state'
-    subprocess.run([*shlex.split(os.environ.get('CXX','g++')),'-std=c++20','-O1','-Wall','-Wextra','-Werror','-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie','-I'+str(ROOT/'upstream/runtime/host'),'-I'+str(ROOT/'upstream/runtime/runtime/include'),str(ROOT/'tests/input/native_button_state.cpp'),'-o',str(exe)],check=True,timeout=30)
-    subprocess.run([str(exe)],check=True,timeout=15,env={**os.environ,'ASAN_OPTIONS':'detect_leaks=0'})
+from native_fixture_build import NativeProgram, WARNINGS, SANITIZERS
 
-def test_dialogue_click_respects_owner_and_tick(tmp_path):
-    flags, libs = sdl_flags()
-    exe=tmp_path/'sdl-button-state'
-    subprocess.run([*shlex.split(os.environ.get('CXX','g++')),'-std=c++20','-O1','-Wall','-Wextra','-Werror','-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie',*flags,'-I'+str(ROOT/'native'),'-I'+str(ROOT/'upstream/runtime/host'),'-I'+str(ROOT/'upstream/runtime/runtime/include'),str(ROOT/'tests/input/native_button_state_sdl.cpp'),str(ROOT/'upstream/runtime/host/keymap.cpp'),*libs,'-o',str(exe)],check=True,timeout=60)
-    subprocess.run([str(exe)],check=True,timeout=15,env={**os.environ,'ASAN_OPTIONS':'detect_leaks=0'})
+
+test_original_button_lifecycle_parity = NativeProgram(
+    ('tests/input/native_button_state.cpp',),
+    includes=('upstream/runtime/host', 'upstream/runtime/runtime/include'),
+    flags=('-O1', *WARNINGS, *SANITIZERS),
+    compiler='g++',
+    timeout=30,
+).test(environment=(('ASAN_OPTIONS', 'detect_leaks=0'),), timeout=15)
+
+
+test_dialogue_click_respects_owner_and_tick = NativeProgram(
+    ('tests/input/native_button_state_sdl.cpp', 'upstream/runtime/host/keymap.cpp'),
+    includes=('native', 'upstream/runtime/host', 'upstream/runtime/runtime/include'),
+    flags=('-O1', *WARNINGS, *SANITIZERS),
+    compiler='g++',
+    timeout=60,
+    sdl=True,
+).test(environment=(('ASAN_OPTIONS', 'detect_leaks=0'),), timeout=15)

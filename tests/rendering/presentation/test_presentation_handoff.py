@@ -1,18 +1,10 @@
 """Exercise source, render receipt and presented-history consumers without retail data."""
-import os
-from pathlib import Path
-import shlex
-import subprocess
-
-ROOT = Path(__file__).resolve().parents[3]
+from native_fixture_build import NativeProgram, WARNINGS, SANITIZERS
 
 
-def test_scene_handoff_rejects_stale_frames(tmp_path):
-    binary = tmp_path / "presentation-handoff"
-    subprocess.run([*shlex.split(os.environ.get("CXX", "c++")), "-std=c++20",
-                    "-Wall", "-Wextra", "-Werror", "-pthread",
-                    "-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-no-pie",
-                    "-I" + str(ROOT / "native"),
-                    str(Path(__file__).with_name("presentation_handoff.cpp")), "-o", str(binary)],
-                   check=True, timeout=60)
-    subprocess.run([binary], check=True, timeout=30)
+test_scene_handoff_rejects_stale_frames = NativeProgram(
+    ('tests/rendering/presentation/presentation_handoff.cpp',),
+    includes=('native',),
+    flags=(*WARNINGS, '-pthread', *SANITIZERS),
+    timeout=60,
+).test()

@@ -1,16 +1,12 @@
 """Native settings reject obsolete input and retain real menu transactions."""
-from pathlib import Path
-import subprocess
-
-ROOT = Path(__file__).resolve().parents[2]
+from native_fixture_build import NativeProgram, WARNINGS, SANITIZERS
 
 
-def test_retired_video_settings_and_real_menu_transaction(tmp_path):
-    executable = tmp_path / 'settings-schema'
-    subprocess.run([
-        'g++', '-std=c++20', '-O1', '-Wall', '-Wextra', '-Werror',
-        '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-no-pie',
-        '-I' + str(ROOT / 'upstream/runtime/host'), '-I' + str(ROOT/'native'),
-        str(ROOT / 'tests/ui/native_settings_schema_cpu.cpp'), '-o', str(executable),
-    ], check=True, timeout=60)
-    subprocess.run([str(executable), str(tmp_path)], check=True, timeout=10)
+test_retired_video_settings_and_real_menu_transaction = NativeProgram(
+    ('tests/ui/native_settings_schema_cpu.cpp',),
+    includes=('upstream/runtime/host', 'native'),
+    flags=('-O1', *WARNINGS, *SANITIZERS),
+    compiler='g++',
+    compiler_env=None,
+    timeout=60,
+).test(args=lambda work: (work,), timeout=10)
