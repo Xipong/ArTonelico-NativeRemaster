@@ -602,12 +602,12 @@ def verify_compilation_semantics(compilation, provenance, bound):
     resource_inputs = (*resource_helper.BUILD_INPUTS, *resource_helper.DISC_INPUTS,
                        *edited_resource_tools(resource['package']), *selected)
     source_pins = {**canonical, **{'upstream/runtime/' + name: value for name, value in bound.items()}}
-    known = {**source_pins, **tools, **provenance['ui_source_profile']['sources'],
-             **provenance['texture_label_source_files']}
-    for name, value in compilation['sources'].items():
-        expected = known.get(name)
-        if expected is not None and value != (expected.get('sha256') if isinstance(expected, dict) else expected):
-            fail('native compilation source provenance drift: ' + name)
+    for pins in (source_pins, tools, provenance['ui_source_profile']['sources'],
+                 provenance['texture_label_source_files']):
+        for name, expected in pins.items():
+            actual = compilation['sources'].get(name)
+            if actual is not None and actual != (expected.get('sha256') if isinstance(expected, dict) else expected):
+                fail('native compilation source provenance drift: ' + name)
     elf_sha = provenance.get('accepted_elf_sha256')
     for mode in ('resource', 'audio'):
         stage = stages[mode]

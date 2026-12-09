@@ -88,5 +88,5 @@ def test_resource_receipt_uses_independent_source_inventory_pin(player):
         manifest['provenance']['native_slice_tools']['tools/native_sources.py']['sha256'] = '0' * 64
 
     mutant = player.rewrite_archive({}, rebind)
-    with pytest.raises(ValueError, match='native slice archive transform receipt mismatch: resource'):
+    with pytest.raises(ValueError, match='native compilation source provenance drift: tools/native_sources.py'):
         port.verify_archive(mutant)
