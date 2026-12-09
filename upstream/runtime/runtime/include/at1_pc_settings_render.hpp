@@ -1,6 +1,7 @@
 #pragma once
 #include "at1_system_menu.hpp"
 #include "at1_ui_screen.hpp"
+#include "at1_texture_labels.hpp"
 
 namespace ps2::at1_system_menu {
 // This native page uses the same immutable texture owners and ordered screen
@@ -28,7 +29,8 @@ inline void submit_chrome(Cpu &c,std::span<const ::at1::pc_settings::ChromeSprit
         auto draw=at1_ui_screen::make(at1_ui_screen::Writer::sprite,unsigned(s.texture));
         auto &material=draw.material.contexts[0];
         material.fields=Context::blend;
-        material.blend_value=ld32(0x94b1e0+4*(item.additive?3:1))|(128ull<<32);
+        material.blend_value=ld32(0x94b1e0+4*(item.additive?3:1))|
+            ((item.mode==SpriteMode::number?0ull:128ull)<<32);
         auto u0=s.u0*16+8,v0=s.v0*16+8;
         auto u1=s.u1*16+24,v1=s.v1*16+24;
         if(item.mode==SpriteMode::stretched) {
@@ -37,10 +39,19 @@ inline void submit_chrome(Cpu &c,std::span<const ::at1::pc_settings::ChromeSprit
         } else if(item.mode==SpriteMode::mirrored) {
             const auto width=ld16(descriptor+22);
             u0=(s.u1+width)*16+8;u1=(s.u0+width-1)*16+8;
+        } else if(item.mode==SpriteMode::extent) {
+            // The original type-5 meter writer uses whole-texel endpoints,
+            // choosing the extra endpoint texel only when it is not enlarged.
+            u1=(s.u1+(s.width*16>=r.width))*16+8;
+            v1=(s.v1+(s.height*16>=r.height))*16+8;
         }
-        const auto color=ld64(0xa7a778);const auto z=ld32(0xa7a798);
+        const auto color=item.mode==SpriteMode::number?
+            std::uint64_t(ld32(0xa7a764)|(ld32(0xa7a768)<<8)|(ld32(0xa7a774)<<16)|
+                ((ld32(0xa7a778)?ld32(0xa7a778):0x80808080u)&0xff000000u)):ld64(0xa7a778);
+        const auto z=item.mode==SpriteMode::number?0u:ld32(0xa7a798);
         at1_ui_screen::vertex(draw.vertices[0],at1_ui_screen::xy(r.x,r.y,z),at1_ui_screen::xy(u0,v0),color);
         at1_ui_screen::vertex(draw.vertices[1],at1_ui_screen::xy(r.x+r.width,r.y+r.height,z),at1_ui_screen::xy(u1,v1),color);
+        if(item.caption_source)at1_texture_labels::draw_system_source(c,item.caption_source,draw);
         at1_ui_screen::publish(c,draw);
     }
     // The retail highlight/arrow family restores source-over after its draw.

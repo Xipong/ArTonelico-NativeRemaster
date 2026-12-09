@@ -45,6 +45,9 @@ bool state_requires_cold_boot();
 // prepared replacement occupies this draw's ordered renderer slot.
 bool draw_source(Cpu &,const Binding &,screen_source::Draw &);
 bool draw_stretched_source(Cpu &,const Binding &,screen_source::Draw &);
+// The admitted native System page already owns the immutable sprite recipe.
+// Reuse its selected caption image without manufacturing a guest widget frame.
+bool draw_system_source(Cpu &,std::uint32_t sprite,screen_source::Draw &);
 // The slot carousel publishes via the native projected strip writer.
 using ProjectedSaveCaption = void (*)(Cpu &,const Binding &,screen_source::Draw &);
 inline constinit ProjectedSaveCaption projected_save_caption = nullptr;

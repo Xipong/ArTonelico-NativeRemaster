@@ -1535,6 +1535,27 @@ bool draw_stretched_source(Cpu &c,const Binding &b,screen_source::Draw &draw) {
     return draw_result_caption(c,b,draw,true) || draw_charge_caption(c,b,draw);
 }
 
+bool draw_system_source(Cpu &c,std::uint32_t sprite,screen_source::Draw &draw) {
+    if(!startup_binding)return false;
+    const auto &b=*startup_binding;
+    prepare_catalog(b);
+    if(!same(b) || !resident(b))return false;
+    const auto original=std::find_if(b.sources.begin(),b.sources.end(),[=](const auto &v){
+        return v.sprite==sprite && v.paint==CaptionStyle::system_option;
+    });
+    const auto label=std::find_if(state.labels.begin(),state.labels.end(),[=](const auto &v){return v.sprite==sprite;});
+    if(original==b.sources.end() || label==state.labels.end() || !label->source_image || label->layout)return false;
+    const auto field=[&](unsigned offset){return ps2::load<std::uint16_t>(original->bytes.data()+offset);};
+    const scene_source::ImageSource image{0xadeae0u+unsigned(field(0))*320u,0,0};
+    if(draw.texture.image!=image || !caption_texels(sprite,draw,field(0),field(2),field(4),field(10),field(12)) ||
+       (draw.vertices[0].rgba>>24)>128)return false;
+    const at1_tim2_transfer::SourceIdentity identity{0xca13000000000000ull|sprite,0,0};
+    require(at1_caption_image::paint(c,*label->source_image,identity,field(2),field(4),draw),
+            "Native System caption image could not match its owned sprite");
+    ++stats.matched;++stats.submitted;
+    return true;
+}
+
 Counters counters() { return stats; }
 }
 

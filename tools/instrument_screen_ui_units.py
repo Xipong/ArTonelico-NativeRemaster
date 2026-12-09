@@ -131,15 +131,12 @@ def instrument_unit(name,text,elf):
     goto L_00114720;
 '''
         text=replace(text,0x114010,0x11449c,new,(0x114010,))
-        text=simple(text,0x11464c,0x114674,0x114720,'mirrored(c)','ld32(c.r[29].w[0]+16u)',3,48,
-            '     ps2::at1_system_menu::observe_root_arrow(c,at1_system_page_binding,draw);\n')
+        text=simple(text,0x11464c,0x114674,0x114720,'mirrored(c)','ld32(c.r[29].w[0]+16u)',3,48)
         text=simple(text,0x1148ec,0x114914,0x114a04,'sprite(c,ps2::at1_ui_screen::Writer::sprite)','c.r[17].w[0]',0,65,
             '     ps2::at1_text::observe_screen(c,draw);\n'
-            '     ps2::at1_texture_labels::draw_source(c,at1_texture_label_binding,draw);\n'
-            '     ps2::at1_system_menu::observe_root_sprite(c,at1_system_page_binding,draw);\n')
+            '     ps2::at1_texture_labels::draw_source(c,at1_texture_label_binding,draw);\n')
         text=simple(text,0x114dd8,0x114e00,0x114f18,'sprite(c,ps2::at1_ui_screen::Writer::stretched)','c.r[17].w[0]',1,75,
-            '     ps2::at1_texture_labels::draw_stretched_source(c,at1_texture_label_binding,draw);\n'
-            '     ps2::at1_system_menu::observe_root_meter(c,at1_system_page_binding,draw);\n')
+            '     ps2::at1_texture_labels::draw_stretched_source(c,at1_texture_label_binding,draw);\n')
         new='\nL_00115B3C:\n'+'\nL_00115B64:\n'
         new+=draw_source('sprite(c,ps2::at1_ui_screen::Writer::burst)','c.r[16].w[0]',6)
         new+='''    c.budget-=74+2*(std::int16_t(ld16(c.r[16].w[0]+10u))>=c.r[20].sd[0])+2*(std::int16_t(ld16(c.r[16].w[0]+12u))>=c.r[21].sd[0]);

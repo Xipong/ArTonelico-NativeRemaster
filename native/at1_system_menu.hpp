@@ -27,6 +27,28 @@ struct Layout {
     std::int32_t knob_bias;
 };
 
+// Compiled once from the admitted System template. This is an immutable paint
+// recipe; the six original handlers continue to own the selector and settings.
+// Rectangles and sprite order have one owner for both drawing and pointer hits.
+enum class PaintKind : std::uint8_t { sprite, mirror, stretch, panel, bezel, value, number };
+enum class ValueKind : std::uint8_t { fixed, fill, knob };
+struct Element {
+    PaintKind kind{};
+    ::at1::pc_settings::Rect rect{}, hit{};
+    std::uint32_t source{};
+    std::uint16_t first_sprite{}, sprite_count{};
+    std::int8_t selected_row=-1, variant_setting=-1, value_setting=-1, target=-1;
+    ValueKind value{};
+};
+struct Skin {
+    std::span<const Element> elements;
+    std::span<const ::at1::pc_settings::Sprite> sprites;
+    std::array<std::array<std::uint32_t,2>,3> choices{};
+    std::uint32_t extent{}, divisor{};
+    std::int32_t knob_bias{};
+    std::uint32_t numeric_font{};
+};
+
 }
 
 namespace ps2::at1_system_menu {
@@ -135,16 +157,7 @@ struct PageBinding {
                   prepare_continuation, selector_offset, selected_offset,
                   rows_offset, flags_offset, input, widgets, widget_bytes;
     std::uint32_t native_list_caller{}, fade{};
-    std::array<std::uint32_t,6> root_label_indices{};
-    std::array<std::uint8_t,288> root_label_widgets{};
-    std::array<std::uint8_t,120> root_label_sprites{};
-    std::array<std::uint32_t,12> root_arrow_indices{};
-    std::array<std::uint8_t,576> root_arrow_widgets{};
-    std::array<std::uint8_t,240> root_arrow_sprites{};
-    std::array<std::uint32_t,2> root_meter_indices{};
-    std::array<std::uint8_t,96> root_meter_widgets{};
-    std::array<std::uint8_t,360> root_meter_sprites{};
-    std::array<std::uint32_t,8> root_meter_layout{}; // central width/height, value origin delta, extent
+    ::at1::system_menu::Skin root_skin{};
     std::uint32_t settings{};
     std::uint32_t title_wrapper_caller{}; // exact separately authenticated title Options origin
     ::at1::pc_settings::Skin pc_skin{}; // immutable authored sprite data
@@ -162,8 +175,6 @@ struct RootTarget {
     bool shown{};
     std::array<int,4> bounds16{}; // original XYZ16 packet, with source meter inset
     std::array<int,4> bounds64{}; // native displayed edges; populated only at publication
-    std::array<std::uint8_t,228> source{}; // widget + its original sprite descriptor
-    std::uint64_t tex0{};
     bool operator==(const RootTarget &) const = default;
 };
 struct PreparedPage;
@@ -198,9 +209,6 @@ void release_page(Cpu &, const PageBinding &); // after original stack restorati
 // transform. Two completes the native page slot; zero leaves a foreign list.
 // A renderer refusal after ownership is fatal.
 int draw_native_list(Cpu &, const PageBinding &);
-void observe_root_sprite(Cpu &,const PageBinding &,const screen_source::Draw &);
-void observe_root_arrow(Cpu &,const PageBinding &,const screen_source::Draw &);
-void observe_root_meter(Cpu &,const PageBinding &,const screen_source::Draw &);
 std::uint32_t mouse_level(Cpu &,const PageBinding &,std::uint32_t,unsigned);
 // Select one complete glyph provider per page: the authenticated caption atlas
 // or the bundled Windows GDI family.

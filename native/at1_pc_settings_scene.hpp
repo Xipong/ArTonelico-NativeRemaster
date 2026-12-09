@@ -13,12 +13,13 @@ struct Sprite {
 };
 static_assert(sizeof(Sprite)==20);
 struct Rect { int x{},y{},width{},height{}; };
-enum class SpriteMode { ordinary, stretched, mirrored };
+enum class SpriteMode { ordinary, stretched, mirrored, extent, number };
 struct ChromeSprite {
     Sprite source;
     Rect fixed16;
     SpriteMode mode{};
     bool additive{};
+    std::uint32_t caption_source{}; // immutable authored System caption identity
 };
 using Skin=std::array<Sprite,31>; // plate[9], selection[9], bezel[3], arrow, help[9]
 inline constexpr unsigned plate_art=0,selection_art=9,bezel_art=18,arrow_art=21,help_art=22;

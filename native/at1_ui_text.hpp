@@ -5,6 +5,7 @@
 #include <vector>
 #include <array>
 #include <optional>
+#include <string>
 #include <string_view>
 
 namespace at1::native_ui { struct Canvas; }
@@ -34,6 +35,22 @@ const ::at1::native_ui::Canvas *prepare_speaker_name(unsigned id, std::u32string
 // Exact plain C-strings and CP932 character identities recovered from the ELF.
 struct MenuLabel { std::uint32_t source; std::array<std::uint16_t, 8> pairs; };
 struct MenuCodepoint { std::uint16_t pair; char32_t scalar; };
+struct SystemLabels {
+    std::span<const MenuLabel> labels;
+    std::span<const MenuCodepoint> pairs;
+};
+inline constinit SystemLabels system_labels{}; // immutable AOT character identities
+struct LabelText {
+    std::array<char32_t,21> decoded{}, edited{};
+    std::uint8_t value_size{}, edit_size{};
+    std::u32string_view value() const {return {decoded.data(),value_size};}
+    std::u32string_view edit() const {return {edited.data(),edit_size};}
+};
+// A native System page owns the selected decoded text, including an optional
+// user edit. Its renderer uses the same face, fitting and fallback as type 16.
+std::optional<LabelText> system_value(std::uint32_t source);
+const ::at1::native_ui::Canvas *prepare_setting_value(const LabelText &,int x16,int y16,
+    unsigned opacity,::at1::native_ui::Canvas &scratch);
 // Zero leaves a foreign source owner. Two completes the owned native Canvas
 // or intentional hide, returning to the type-15/16 caller. No extra flush.
 int draw_menu_label(Cpu &, std::span<const MenuLabel> main, std::span<const MenuLabel> system,

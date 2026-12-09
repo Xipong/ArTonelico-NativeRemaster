@@ -134,16 +134,51 @@ const ui::Canvas *prepare_label(std::u32string_view text,ui::LabelRole role,int 
     return &scratch;
 }
 
+std::optional<LabelText> menu_text(const MenuLabel &label,std::span<const MenuCodepoint> pairs,
+                                   unsigned limit,std::u32string_view edit) {
+    std::array<std::uint8_t,17> original{};
+    std::size_t size=0;
+    for (auto p:label.pairs) if (p) { original[size++]=p>>8;original[size++]=p&255; }
+    const auto source_bytes=std::span(original).first(size+1);
+    if (!equal(label.source,source_bytes)) return {};
+    LabelText result;
+    if(edit.size()<=limit && edit.size()<=result.edited.size()) {
+        std::copy(edit.begin(),edit.end(),result.edited.begin());result.edit_size=std::uint8_t(edit.size());
+    }
+    const auto i=find_source(label.source);
+    const auto text=state.configured && state.mode==at1_text::Mode::present && i<state.targets.size()
+        ? std::span<const std::uint8_t>(state.targets[i].target) : std::span<const std::uint8_t>(source_bytes);
+    if (text.size()>=3 && text.size()<=43 && (text.size()&1) && !text.back() && text.size()/2<=limit) {
+        for (std::size_t at=0;at+1<text.size();at+=2) {
+            const auto pair=std::uint16_t(text[at]*256+text[at+1]);
+            auto ch=at1_text::translated_glyph_scalar(pair);
+            if (!ch) {
+                const auto row=std::lower_bound(pairs.begin(),pairs.end(),pair,
+                    [](const auto &v,std::uint16_t p){ return v.pair<p; });
+                if (row==pairs.end() || row->pair!=pair) { result.value_size=0;break; }
+                ch=row->scalar;
+            }
+            result.decoded[result.value_size++]=ch;
+        }
+    }
+    return result;
+}
+
+const ui::Canvas *prepare_menu_text(const LabelText &text,ui::LabelRole role,int x16,int y16,
+                                    coordinates::Rect clip,std::uint32_t color,unsigned opacity,
+                                    ui::Canvas &canvas) {
+    if(text.edit_size)
+        if(const auto *prepared=prepare_label(text.edit(),role,x16,y16,clip,color,opacity,canvas))return prepared;
+    return text.value_size?prepare_label(text.value(),role,x16,y16,clip,color,opacity,canvas):nullptr;
+}
+
 bool menu_canvas(const MenuLabel &label,std::span<const MenuCodepoint> pairs,std::uint32_t o,std::uint32_t owner,
                  ui::LabelRole role,coordinates::Rect clip,std::u32string_view edit={},int wide_dx=0) try {
     const auto submit=ui::submitter.load();
     if (!submit || ld16(o+20) || ld16(o+26) || ld16(o+28) || ld8(o+31)!=255 ||
         ld8(o+4)!=(ui::label_style(role).centered?17:16)) return false;
-    std::array<std::uint8_t,17> original{};
-    std::size_t size=0;
-    for (auto p:label.pairs) if (p) { original[size++]=p>>8;original[size++]=p&255; }
-    const auto source_bytes=std::span(original).first(size+1);
-    if (!equal(label.source,source_bytes)) return false;
+    const auto text=menu_text(label,pairs,ld8(o+30),edit);
+    if(!text)return false;
     const auto x=ld32(o+8),y=ld32(o+12);
     constexpr auto ox=coordinates::gs_origin_x*16,oy=coordinates::gs_origin_y*16;
     if (x<ox || x>=ox+coordinates::width*16 || y<oy || y>=oy+coordinates::height*16) return false;
@@ -152,33 +187,9 @@ bool menu_canvas(const MenuLabel &label,std::span<const MenuCodepoint> pairs,std
     const auto rgb=[](unsigned v){return std::min(255u,(v*255u+64u)/128u);};
     const auto color=rgb(ld8(o+16))|(rgb(ld8(o+17))<<8)|(rgb(ld8(o+18))<<16);
     ui::Canvas canvas;
-    const auto paint=[&](std::u32string_view value) {
-        const auto *prepared=prepare_label(value,role,int(x-ox),int(y-oy),clip,color,opacity,canvas);
-        canvas.visual_owner={ui::VisualProducer::menu_label,owner,0};
-        if(prepared && wide_dx) canvas.wide_origin={{canvas.x+wide_dx,canvas.y}};
-        return prepared;
-    };
-    // An invalid text edit uses the configured native label. Submission is
-    // attempted once; its caller treats an owned renderer refusal as fatal.
-    if (!edit.empty() && edit.size()<=ld8(o+30))
-        if (const auto *prepared=paint(edit)) return submit(*prepared);
-    const auto i=find_source(label.source);
-    const auto text=state.configured && state.mode==at1_text::Mode::present && i<state.targets.size()
-        ? std::span<const std::uint8_t>(state.targets[i].target) : std::span<const std::uint8_t>(source_bytes);
-    if (text.size()<3 || text.size()>43 || !(text.size()&1) || text.back() || text.size()/2>ld8(o+30)) return false;
-    std::array<char32_t,21> decoded{};
-    for (std::size_t at=0;at+1<text.size();at+=2) {
-        const auto pair=std::uint16_t(text[at]*256+text[at+1]);
-        auto ch=at1_text::translated_glyph_scalar(pair);
-        if (!ch) {
-            const auto row=std::lower_bound(pairs.begin(),pairs.end(),pair,
-                [](const auto &v,std::uint16_t p){ return v.pair<p; });
-            if (row==pairs.end() || row->pair!=pair) return false;
-            ch=row->scalar;
-        }
-        decoded[at/2]=ch;
-    }
-    const auto *prepared=paint({decoded.data(),text.size()/2});
+    const auto *prepared=prepare_menu_text(*text,role,int(x-ox),int(y-oy),clip,color,opacity,canvas);
+    canvas.visual_owner={ui::VisualProducer::menu_label,owner,0};
+    if(prepared && wide_dx)canvas.wide_origin={{canvas.x+wide_dx,canvas.y}};
     return prepared && submit(*prepared);
 } catch(const std::bad_alloc &) {
     // The owner turns this refusal into a fatal draw error; it never replays
@@ -190,6 +201,18 @@ bool menu_canvas(const MenuLabel &label,std::span<const MenuCodepoint> pairs,std
 
 namespace ps2::at1_ui_text {
 using namespace detail;
+
+std::optional<LabelText> system_value(std::uint32_t source) {
+    const auto labels=system_labels.labels;
+    const auto label=std::find_if(labels.begin(),labels.end(),[=](const auto &v){return v.source==source;});
+    return label==labels.end()?std::nullopt:menu_text(*label,system_labels.pairs,100,system_label_edit(source));
+}
+
+const ui::Canvas *prepare_setting_value(const LabelText &text,int x16,int y16,unsigned opacity,ui::Canvas &scratch) {
+    if(!label_font_ready())return nullptr;
+    return prepare_menu_text(text,ui::LabelRole::setting_value,x16,y16,
+        {0,0,coordinates::width,coordinates::height},0xffffffu,opacity,scratch);
+}
 
 const ui::Canvas *prepare_speaker_name(unsigned id,std::u32string_view translated,int x16,int y16,
                                        std::uint32_t rgb,unsigned opacity,ui::Canvas &scratch,bool *width_exceeded,
