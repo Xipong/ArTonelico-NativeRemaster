@@ -6,6 +6,7 @@
 
 #include <fstream>
 #include <set>
+#include <type_traits>
 #include <time.h>
 
 namespace {
@@ -388,11 +389,22 @@ void capture(std::ostream &out,const scene_api::VisualTarget &target,SceneDepth 
     out.write(pixels.data(),pixels.size());
 }
 
+// The paired benchmark builds this same workload against both renderer revisions.
+template<class Surface>
+bool start_headless(bool (*start)(const Surface *)) {
+    return start(nullptr);
+}
+
+template<class Mode, class... Surface> requires std::is_enum_v<Mode>
+bool start_headless(bool (*start)(Mode, Surface...)) {
+    return start(Mode::primary, Surface{}...);
+}
+
 int bench(unsigned w,unsigned h,unsigned warmup,unsigned samples,const char *path,bool alternate_backdrop,bool moving_field,bool changing_roster,
           unsigned drawable_w,unsigned drawable_h,unsigned look,bool incremental,bool captured_field) {
     if (outlier!=Outlier::none && (w!=logical_w || h!=logical_h))
         throw std::runtime_error("outlier requires a 640x448 scene");
-    need(init(nullptr),"initialize native renderer");
+    need(start_headless(init),"initialize native renderer");
     const auto scene=make_scene(w,h,0,captured_field);
     // Successive EE publications can hold the same resource-backed field while
     // World samples move between them. Alternate two such owners at each tick.
