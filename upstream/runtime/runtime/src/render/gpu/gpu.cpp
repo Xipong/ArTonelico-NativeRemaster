@@ -32,7 +32,6 @@
 #include "at1_encounter_hud_carry.hpp"
 #include "at1_hud_bridge.hpp"
 #include "at1_battle_text.hpp"
-#include "at1_battle_numbers.hpp"
 #include "replacement_stream.hpp"
 #include "ps2/hitch.hpp"
 #include "ps2/terminal_log.hpp"
@@ -468,16 +467,6 @@ At1VkDescriptorSetLayout g_layout = nullptr;
 At1VkDescriptorSet g_group = nullptr;
 
 
-// PS2_HITCH_LOG=<ms>: what the graphics chip was given between two pictures (commands and workgroups per kind, bytes of data), kept for the
-// last few pictures, so a slow hand-over can say what the chip was busy with (the Intel driver has no timestamp queries here).
-struct HitchWork {
-    std::uint32_t commands[16] = {};
-    std::uint64_t groups[16] = {};
-    std::uint64_t arena_bytes = 0;
-    std::uint32_t submits = 0;
-};
-HitchWork g_hitch_now;
-
 // PS2_BATCH_LOG=1: once per frame, why the drawing batches ended (docs/speed.md, "The arena dip")
 enum Why { kWhyKey, kWhySize, kWhyFlush, kWhys };
 const char *const kWhyName[kWhys] = {"target", "size", "other"};
@@ -488,11 +477,10 @@ const unsigned long long g_batch_log_frame = std::getenv("PS2_BATCH_LOG") ? std:
 // AT1_VULKAN_CPU_TRACE_FRAMES=<frames>: the drawing thread's time inside each kind of vulkan call (wall clock, so the waits show as waits), and the
 // calls, per frame, printed every <frames> vblanks (default 300). Off: one predictable branch per call site.
 namespace wt {
-enum Kind { kEncoder, kBeginPass, kSetPipeline, kSetGroup, kDispatch, kEndPass, kRenderPass, kFinish, kSubmit, kWrite, kPoll, kAcquire, kPresent,
-            kWait, kCopy, kDrain, kKinds };
-const char *const kName[kKinds] = {"create encoder", "begin compute pass", "set pipeline", "set bind group", "dispatch", "end compute pass", "present pass encode",
-                                   "finish", "submit", "write buffer", "poll", "acquire (wait)", "present", "read-back waits", "copy/map other",
-                                   "waiting for the submit thread"};
+enum Kind { kEncoder, kRenderPass, kWrite, kDrain, kKinds };
+constexpr const char *kName[] = {"create encoder", "present pass encode", "write buffer",
+                                  "waiting for the submit thread"};
+static_assert(std::size(kName)==kKinds);
 std::uint64_t g_post_ns = 0, g_post_jobs = 0;  // the submit thread's totals at the block's start (post::State)
 bool post_totals(std::uint64_t &ns, std::uint64_t &jobs);
 const unsigned g_every = [] {
@@ -534,7 +522,6 @@ double ticks_per_ns() { return 1.0; }
 std::uint64_t cpu_ticks() { return 0; }
 double ticks_per_ns() { return 1.0; }
 #endif
-constexpr bool kClocked[kKinds] = {false, false, false, false, false, true, true, true, true, true, true, true, true, true, true, true};
 struct Scope {
     Kind kind;
     std::chrono::steady_clock::time_point from;
@@ -542,11 +529,11 @@ struct Scope {
     explicit Scope(Kind k) : kind(k) {
         if (!g_on) return;
         from = std::chrono::steady_clock::now();
-        if (kClocked[k]) cpu_from = cpu_ticks();
+        if (k!=kEncoder) cpu_from = cpu_ticks();
     }
     ~Scope() {
         if (!g_on) return;
-        if (kClocked[kind]) g_cpu[kind] += cpu_ticks() - cpu_from;
+        if (kind!=kEncoder) g_cpu[kind] += cpu_ticks() - cpu_from;
         g_ns[kind] += static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - from).count());
         ++g_calls[kind];
     }
@@ -577,13 +564,13 @@ void frame(std::uint64_t intervals) {
     double sum = 0, sum_cpu = 0;
     for (int k = 0; k < kKinds; ++k) {
         sum += static_cast<double>(g_ns[k]) / 1e6 / f;
-        sum_cpu += kClocked[k] ? static_cast<double>(g_cpu[k]) / rate / 1e6 / f : static_cast<double>(g_ns[k]) / 1e6 / f;
+        sum_cpu += k!=kEncoder ? static_cast<double>(g_cpu[k]) / rate / 1e6 / f : static_cast<double>(g_ns[k]) / 1e6 / f;
     }
     std::fprintf(stderr, "[vulkan-time] %llu vblanks: %.2f ms a vblank, thread processor %.2f ms, in vulkan %.3f ms (processor %.3f), own work %.2f ms, %.1f submits, %.0f KiB written;",
                  static_cast<unsigned long long>(count), wall, thread, sum, sum_cpu, thread - sum_cpu, static_cast<double>(g_submits) / f, static_cast<double>(g_bytes) / 1024.0 / f);
     for (int k = 0; k < kKinds; ++k) {
         if (!g_calls[k]) continue;
-        if (kClocked[k]) std::fprintf(stderr, " %s %.3f/%.3f ms (%.1f),", kName[k], static_cast<double>(g_ns[k]) / 1e6 / f, static_cast<double>(g_cpu[k]) / rate / 1e6 / f, static_cast<double>(g_calls[k]) / f);
+        if (k!=kEncoder) std::fprintf(stderr, " %s %.3f/%.3f ms (%.1f),", kName[k], static_cast<double>(g_ns[k]) / 1e6 / f, static_cast<double>(g_cpu[k]) / rate / 1e6 / f, static_cast<double>(g_calls[k]) / f);
         else std::fprintf(stderr, " %s %.3f ms (%.1f),", kName[k], static_cast<double>(g_ns[k]) / 1e6 / f, static_cast<double>(g_calls[k]) / f);
     }
     std::uint64_t post_ns = 0, post_jobs = 0;
@@ -604,17 +591,11 @@ inline void write(At1VkDevice device, At1VkBuffer buffer, std::uint64_t offset, 
 // consume per-pipeline totals after the recording has been submitted.
 struct SourceCommands {
     std::uint32_t draws{},canvases{};
-    std::uint64_t draw_groups{},canvas_groups{};
     std::uint32_t size() const noexcept { return draws+canvases; }
     bool empty() const noexcept { return draws==0 && canvases==0; }
-    void add(Pipeline pipeline,std::uint32_t x,std::uint32_t y) {
+    void add(Pipeline pipeline) {
         if (pipeline==kSceneDraw) ++draws;
         else ++canvases;
-        if (ps2::hitch::on()) {
-            const auto count=std::uint64_t(x)*y;
-            if (pipeline==kSceneDraw) draw_groups+=count;
-            else canvas_groups+=count;
-        }
     }
 } g_commands;
 std::vector<std::array<std::uint32_t, kParamStride / 4>> g_param_records;
@@ -691,7 +672,6 @@ void native_scene_extent(std::uint32_t w, std::uint32_t h, std::uint32_t sw, std
     hw::scene_extent(projected.width,projected.height,sw,sh,g_hardware_scene_wide,::at1::camera::x_scale(g_hardware_scene_aspect));
 }
 
-static constexpr const char *g_shader_backend = "vulkan";
 
 // The submit worker owns the recorded encoder, including its sealed transfers.
 // The producer can stage new FIFO resources while the worker issues this job.
@@ -815,12 +795,6 @@ std::uint32_t push_params(const std::initializer_list<std::uint32_t> values) {
     for (std::uint32_t v : values) record[i++] = v;
     g_param_records.push_back(record);
     return static_cast<std::uint32_t>(g_param_records.size() - 1);
-}
-
-void dispatch_linear(Pipeline p, std::uint32_t items) {
-    const std::uint32_t groups = (items + 63) / 64;
-    if (!groups) return;
-    g_commands.add(p,std::min(groups,1024u),(groups+1023)/1024);
 }
 
 constexpr std::uint32_t kCacheWords = 4u << 20;
@@ -987,7 +961,7 @@ void flush_all() {
         g_why = kWhyFlush;
     }
     // Retain the command frontier used by the ordered native scene and diagnostics.
-    g_commands.add(kSceneDraw,std::min(prims,1024u),(prims+1023)/1024);
+    g_commands.add(kSceneDraw);
     reset_batch();
 }
 
@@ -1797,7 +1771,6 @@ WindowReceipts encode_picture(At1VkEncoder enc,At1VkTexture present_texture,cons
 // per-call stderr writes are outside the existing scene-render-passes timer.
 struct EncodeFrontierTrace {
     using Clock = tail_trace::Clock;
-    enum Phase { scene, rgb24, proof, export_planes, dispatch, publish, suffix, phase_count };
     static bool admit(std::uint64_t frame) {
         static const auto range = diagnostics::SourceFrameRange<3>::from_environment("AT1_GPU_FRONTIER_TRACE");
         if (!range.includes(frame)) return false;
@@ -1812,45 +1785,20 @@ struct EncodeFrontierTrace {
     static long long ns(Clock::duration span) {
         return std::chrono::duration_cast<std::chrono::nanoseconds>(span).count();
     }
-    struct Sample { Clock::duration wall{}; unsigned calls{}; };
-    struct Scope {
-        Sample *sample;
-        Clock::time_point begin;
-        Scope(EncodeFrontierTrace *trace, Phase phase)
-            : sample(trace ? &trace->phases[phase] : nullptr), begin(sample ? Clock::now() : Clock::time_point{}) {}
-        ~Scope() {
-            if (sample) { sample->wall+=Clock::now()-begin; ++sample->calls; }
-        }
-        Scope(const Scope &)=delete;
-    };
     std::uint64_t frame, serial;
-    Clock::time_point begin{}, end{};
-    bool async{};
-    std::array<Sample,phase_count> phases{};
-    // The log format has eight historical slots. The two live kinds occupy
-    // the first two; the remaining entries are zero.
-    std::array<unsigned,8> records{}, transfers{}, exports{};
+    Clock::time_point begin{}, scene_end{}, end{};
+    SourceCommands records{};
     EncodeFrontierTrace(std::uint64_t frame_, std::uint64_t serial_) : frame(frame_), serial(serial_) {}
     ~EncodeFrontierTrace() {
         // This runs after the final encoder was handed off/submitted. The
         // measured phases never write diagnostic output themselves.
         if (end==Clock::time_point{}) return;
-        const auto t = [&](Phase phase){ return ns(phases[phase].wall); };
-        const auto n = [&](Phase phase){ return phases[phase].calls; };
-        const auto wall = ns(end-begin);
         std::fprintf(stderr,
-            "[at1-gpu-frontier] frame=%llu serial=%llu begin=%lld end=%lld async=%u "
-            "scene_ns=%lld scene_calls=%u "
-            "rgb24_ns=%lld rgb24_calls=%u proof_ns=%lld export_ns=%lld dispatch_ns=%lld publish_ns=%lld suffix_ns=%lld other_ns=%lld "
-            "records=%u,%u,%u,%u,%u,%u,%u,%u xfers=%u,%u,%u,%u,%u,%u,%u,%u exports=%u,%u,%u,%u,%u,%u,%u,%u\n",
+            "[at1-gpu-frontier] frame=%llu serial=%llu begin=%lld end=%lld "
+            "scene_ns=%lld suffix_ns=%lld draws=%u canvases=%u\n",
             static_cast<unsigned long long>(frame),static_cast<unsigned long long>(serial),
-            ns(begin.time_since_epoch()),ns(end.time_since_epoch()),unsigned(async),
-            t(scene),n(scene),
-            t(rgb24),n(rgb24),t(proof),t(export_planes),t(dispatch),t(publish),t(suffix),
-            wall-t(scene)-t(rgb24)-t(proof)-t(export_planes)-t(dispatch)-t(publish)-t(suffix),
-            records[0],records[1],records[2],records[3],records[4],records[5],records[6],records[7],
-            transfers[0],transfers[1],transfers[2],transfers[3],transfers[4],transfers[5],transfers[6],transfers[7],
-            exports[0],exports[1],exports[2],exports[3],exports[4],exports[5],exports[6],exports[7]);
+            ns(begin.time_since_epoch()),ns(end.time_since_epoch()),
+            ns(scene_end-begin),ns(end-scene_end),records.draws,records.canvases);
     }
 };
 
@@ -1907,13 +1855,6 @@ SourceProgress submit_until(PresentationClock::time_point deadline,CaptureWork *
         hw::memlog_tick(g_device,last,render_source_frame());
         cache_flush_writes();
         ensure_capacity();
-        if(ps2::hitch::on()) {
-            g_hitch_now.commands[kSceneDraw]+=g_commands.draws;
-            g_hitch_now.commands[kNativeUi]+=g_commands.canvases;
-            g_hitch_now.groups[kSceneDraw]+=g_commands.draw_groups;
-            g_hitch_now.groups[kNativeUi]+=g_commands.canvas_groups;
-            g_hitch_now.arena_bytes+=g_arena.size()*4;
-        }
         upload_data();
         // Bank changes and clear-only source turns have no party parameters.
         // An empty upload would take the native upload lock without a copy.
@@ -1934,24 +1875,16 @@ SourceProgress submit_until(PresentationClock::time_point deadline,CaptureWork *
             at1VkEncoderInsertDebugMarker(enc,view("at1-timing:source-scene"));
     }
     const auto tail_encode_from = tail_trace::includes(trace_frame) ? tail_trace::Clock::now() : tail_trace::Clock::time_point{};
-    if (trace) { trace->async=true; trace->begin=EncodeFrontierTrace::Clock::now(); }
-    const auto scene_begin=trace ? EncodeFrontierTrace::Clock::now() : EncodeFrontierTrace::Clock::time_point{};
+    if (trace) trace->begin=EncodeFrontierTrace::Clock::now();
     const bool finished=!card_work || hw::scene_encode(enc,~0u,{g_group,g_params,g_data,g_cache,g_param_records},deadline);
+    if (trace) trace->scene_end=EncodeFrontierTrace::Clock::now();
     if(finished) {
         g_dispatches[kSceneDraw]+=g_commands.draws;
         g_dispatches[kNativeUi]+=g_commands.canvases;
-        if(trace) {
-            trace->records[kSceneDraw]=g_commands.draws;
-            trace->records[kNativeUi]=g_commands.canvases;
-        }
+        if(trace) trace->records=g_commands;
+        if(source_work)stage_visual_publication();
     }
-    if(trace) {trace->phases[EncodeFrontierTrace::scene].wall=EncodeFrontierTrace::Clock::now()-scene_begin;trace->phases[EncodeFrontierTrace::scene].calls=1;}
-    const auto suffix_begin=trace ? EncodeFrontierTrace::Clock::now() : EncodeFrontierTrace::Clock::time_point{};
-    if(finished && source_work)stage_visual_publication();
-    if (trace)
-        trace->phases[EncodeFrontierTrace::suffix].wall=EncodeFrontierTrace::Clock::now()-suffix_begin
-;
-    if (trace) trace->end=EncodeFrontierTrace::Clock::now();
+    if(trace)trace->end=EncodeFrontierTrace::Clock::now();
     if (tail_encode_from != tail_trace::Clock::time_point{}) {
         const auto end=tail_trace::Clock::now();
         tail_trace::event("host-encode",trace_frame,g_commands.size(),card_work,tail_encode_from,end);
@@ -1974,7 +1907,6 @@ SourceProgress submit_until(PresentationClock::time_point deadline,CaptureWork *
     if (gpu_work) {
         ++g_submits;
         if(wt::g_on)++wt::g_submits;
-        if(ps2::hitch::on())++g_hitch_now.submits;
         auto &j=post::slot();
         j.scene_prefix=card_work ? hw::take_scene_prefix_receipt() : nullptr;
         j.capture=pixels;
@@ -2472,7 +2404,7 @@ bool draw_native_ui(const at1::native_ui::CanvasTarget &target, const at1::nativ
         scene.logical_w, scene.logical_h, scene.x, scene.y, scene.width, scene.height, hw::scene_x_projection(scene.x_scale),
         0,scene.source_x,scene.source_y,std::uint32_t(scene.logical_w!=0),chrome_offset,canvas.glyph_opacity,
         scene.physical_w,scene.physical_h,canvas.tint});
-    dispatch_linear(kNativeUi, count * g_scale * g_scale);
+    g_commands.add(kNativeUi);
     return true;
 }
 
@@ -3680,7 +3612,6 @@ static bool prepare_surface(const WindowTarget &target) {
     switch (target.kind) {
     case WindowTarget::Win32: kind = At1VkNativeSurfaceKind_Win32; break;
     case WindowTarget::X11: kind = At1VkNativeSurfaceKind_Xlib; break;
-    case WindowTarget::Xcb: kind = At1VkNativeSurfaceKind_Xcb; break;
     case WindowTarget::Wayland: kind = At1VkNativeSurfaceKind_Wayland; break;
     default: return false;
     }
