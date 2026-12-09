@@ -123,13 +123,13 @@ ADX_SOURCES = _NATIVE_SOURCES.ADX_SOURCES
 SLICE_RECEIPTS = build_helper().SLICE_RECEIPTS
 @cache
 def resource_hook_pcs() -> frozenset[str]:
-    return frozenset(build_helper().authored_instrumenter('resource').RESOURCE_HOOKS)
+    return frozenset(build_helper().load_native_transform('resource').RESOURCE_HOOKS)
 
 
 @cache
 def audio_hook_pcs() -> frozenset[str]:
     """Resolve the admitted audio owners and resumable ADX decoders."""
-    producer = build_helper().authored_instrumenter('audio')
+    producer = build_helper().load_native_transform('audio')
     pcs = {*producer.HOOKS, *producer.MONO_HOOKS,
            *(spec[0] for spec in producer.ADX_PAIRS.values())}
     pcs.update(begin for spans in producer.SEQUENCE_SPANS.values()
@@ -1854,14 +1854,14 @@ def verify_archive(path: Path) -> dict:
                     fail('native slice archive transform receipt mismatch: '+mode)
                 previous = {**transform['files'],filename:manifest['files'][member]['sha256']}
             builder = build_helper()
-            authored = builder.authored_instrumenter()
+            authored = builder.load_native_transform('authored_effect')
             member = 'diagnostics/build/' + authored.RESULT
             if previous is not None and member in names:
                 transform = decode_json(archive.read(member), 'authored effect receipt')
                 units = transform.get('units')
                 if (transform.get('format') != authored.FORMAT or transform.get('slice') != authored.PRODUCTION
                         or transform.get('elf_sha256') != provenance.get('accepted_elf_sha256')
-                        or not isinstance(units, dict) or set(units) != authored.units_for(authored.PRODUCTION)
+                        or not isinstance(units, dict) or set(units) != authored.PRODUCTION_UNITS
                         or record['authored_effect'].get('units') != units):
                     fail('native authored effect archive transform receipt mismatch')
                 previous = {**builder.authored_transition_units(previous, units),

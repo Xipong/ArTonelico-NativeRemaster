@@ -103,8 +103,8 @@ def test_pooled_hse_motion_retail(tmp_path, recipe_objects):
             pytest.fail('HSE motion lifecycle requires pinned retail ELF/AOT')
         return pytest.skip('requires pinned retail ELF/AOT')
     sys.path.insert(0, str(ROOT/'tools'))
-    from instrument_authored_effect_units import PRODUCTION, body, plan
-    _, transformed = plan(Path(units), Path(elf), profile=PRODUCTION)
+    from instrument_authored_effect_units import body, plan
+    _, transformed = plan(Path(units), Path(elf))
     cases = (
         ('spawn', '001D', 0x175168, 0x175250, 'unsigned depth'),
         ('retire', '001D', 0x175250, 0x175274, ''),

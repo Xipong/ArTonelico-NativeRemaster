@@ -194,11 +194,7 @@ FORMAT = 'at1-authored-effect-source-v1'
 PRODUCTION = 'effect-families'
 EFFECT_UNITS = {'unit_000B.cpp', 'unit_0018.cpp', 'unit_001E.cpp', 'unit_001F.cpp', 'unit_001D.cpp', 'unit_0009.cpp', 'unit_000A.cpp', *RETIRED_VU1_WRITERS, HIP_SHAPE_UNIT, HIP_PREPARE_UNIT, *HIP_POSE_UNITS, *MODEL_EVENT_UNITS}
 
-
-def units_for(profile):
-    if profile == PRODUCTION:
-        return set(SITES) | EFFECT_UNITS | glyph_cache.UNITS
-    raise ValueError('unknown authored effect slice: '+str(profile))
+PRODUCTION_UNITS = frozenset(SITES.keys() | EFFECT_UNITS | set(glyph_cache.UNITS))
 
 
 def known_optional(text, old, new=''):
@@ -914,17 +910,17 @@ def graph_unit(name, text):
     return OWNER+(INGRESS if name in HSE_MOTION_ABI else '')+text
 
 
-def plan(source, elf, *, profile=PRODUCTION):
-    return plan_units(read_inputs(source, require_header=False), elf, profile)
+def plan(source, elf):
+    return plan_units(read_inputs(source, require_header=False), elf)
 
 
-def plan_units(inputs, elf, profile):
+def plan_units(inputs, elf):
     raw = elf.read_bytes()
     image = authenticate_elf(raw)  # also binds every byte of the dispatch/writer ELF
     for pc, word in PARTICLE_ELF_WORDS.items():
         if unpack('<I',image.read(pc,4))[0] != word:
             raise ValueError(f'authored particle ELF word drift at {pc:#x}')
-    required = units_for(profile) | SOURCE_HELPERS.keys() | {'unit_000B.cpp'}
+    required = PRODUCTION_UNITS | SOURCE_HELPERS.keys()
     missing = required - inputs.keys()
     if missing:
         raise ValueError('authored effect AOT unit missing: ' + ', '.join(sorted(missing)))
@@ -938,29 +934,26 @@ def plan_units(inputs, elf, profile):
     for name in SOURCE_HELPERS:
         graph_unit(name, inputs[name].decode('ascii'))
     files = {}
-    for name in sorted(units_for(profile)):
+    for name in sorted(PRODUCTION_UNITS):
         before = inputs[name]
         text=before.decode('ascii')
         after=graph_unit(name,text) if name in SCOPES else instrument_unit(name,text,raw)
         after=glyph_cache.instrument_unit(name,after,raw).encode('ascii')
         files[name]=(before,after)
-    return {'format':FORMAT,'slice':profile,'elf_sha256':digest(raw),
+    return {'format':FORMAT,'slice':PRODUCTION,'elf_sha256':digest(raw),
             'units':{n:{'before':digest(b),'after':digest(a)} for n,(b,a) in files.items()}},files
 
 
-_UNBOUND = object()
-
-
-def apply(source, elf, output, expected=_UNBOUND, *, profile=PRODUCTION):
+def apply(source, elf, output, expected):
     stage = AotStage(source, output, RESULT, require_header=False)
-    receipt, units = plan_units(stage.inputs, elf, profile)
-    if expected is not _UNBOUND and receipt != expected:
+    receipt, units = plan_units(stage.inputs, elf)
+    if receipt != expected:
         raise ValueError('authored effect AOT input binding drift')
     changed = {name: after for name, (_, after) in units.items()}
     return stage.publish(stage.inputs | changed, receipt)
 
 
-def instrument(source, output, elf, binding=_UNBOUND):
+def instrument(source, output, elf, binding):
     return apply(source, elf, output, binding)
 
 

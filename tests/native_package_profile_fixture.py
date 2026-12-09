@@ -121,8 +121,8 @@ def install(test, port, project, put, json_put):
     test.native_receipt['build_driver'] = {'path': '/synthetic/build_windows.py', **port.binding(test.project / 'tools/build_windows.py')}
     test.native_receipt['native_hd'] = test.hd_stamp()
     generated = test.root / 'synthetic native generated'
-    authored = build.authored_instrumenter()
-    wave_units = authored.units_for(authored.PRODUCTION)
+    authored = build.load_native_transform('authored_effect')
+    wave_units = authored.PRODUCTION_UNITS
     authored_binding = 'authored_effect-hooks-binding.json'
     for name in sorted({'unit_0000.cpp', 'unit_0001.cpp', 'unit_0005.cpp', 'unit_0006.cpp'} | wave_units):
         put(generated, name, '// invented AOT; package integrity fixture only\n')
@@ -237,7 +237,7 @@ def bind_invented_elf(test, port, elf_sha256, json_put):
     sources = build.texture_label_source_files(test.project)
     test.native_receipt['texture_label_hooks']['source_files'] = sources
     inputs = {p.name: port.digest(p) for p in generated.iterdir() if p.suffix in build.CPP_SUFFIXES}
-    authored = build.authored_instrumenter()
+    authored = build.load_native_transform('authored_effect')
     original = json.loads((generated / authored.RESULT).read_text())
     inputs.update({name: change['before'] for name, change in original['units'].items()})
     for mode, filename in build.NATIVE_TRANSFORMS:

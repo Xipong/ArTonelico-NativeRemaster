@@ -101,8 +101,6 @@ _NATIVE_SOURCES = load_tool(Path(__file__).with_name('native_sources.py'))
 input_source_profiles = _NATIVE_SOURCES.input_source_profiles
 DESKTOP_NATIVE_SOURCES = _NATIVE_SOURCES.DESKTOP_NATIVE_SOURCES
 RECIPE_DESKTOP_NATIVE_SOURCES = _NATIVE_SOURCES.RECIPE_DESKTOP_NATIVE_SOURCES
-TEXT_NATIVE_SOURCES = _NATIVE_SOURCES.TEXT_NATIVE_SOURCES
-RU_NATIVE_SOURCES = _NATIVE_SOURCES.RU_NATIVE_SOURCES
 SYSTEM_NATIVE_SOURCES = _NATIVE_SOURCES.SYSTEM_NATIVE_SOURCES
 UI_INSTRUMENTATION_SOURCES = _NATIVE_SOURCES.UI_INSTRUMENTATION_SOURCES
 NAME_NATIVE_SOURCES = _NATIVE_SOURCES.NAME_NATIVE_SOURCES
@@ -111,7 +109,6 @@ BATTLE_NATIVE_SOURCES = _NATIVE_SOURCES.BATTLE_NATIVE_SOURCES
 HD_NATIVE_SOURCES = _NATIVE_SOURCES.HD_NATIVE_SOURCES
 SLICE_NATIVE_SOURCES = _NATIVE_SOURCES.SLICE_NATIVE_SOURCES
 GAME_DATA_NATIVE_SOURCES = _NATIVE_SOURCES.GAME_DATA_NATIVE_SOURCES
-HOST_SUPPORT_HEADERS = _NATIVE_SOURCES.HOST_SUPPORT_HEADERS
 ADX_SOURCES = _NATIVE_SOURCES.ADX_SOURCES
 native_profile_sources = _NATIVE_SOURCES.native_profile_sources
 
@@ -257,7 +254,7 @@ def authored_transition_units(previous: dict, units: dict) -> dict:
     return updated
 
 
-def authored_instrumenter(mode='authored_effect'):
+def load_native_transform(mode):
     return load_tool(hook_script(mode))
 
 
@@ -276,7 +273,7 @@ def authored_source_bindings(project):
 
 def qualify_authored_transition(generated: Path, native: dict, previous: dict, project: Path) -> tuple[dict, dict]:
     """Authenticate the authored-effect transform and its predecessor."""
-    helper = authored_instrumenter()
+    helper = load_native_transform('authored_effect')
     hooks = native.get('authored_effect_hooks')
     path = generated / helper.RESULT
     if not isinstance(hooks, dict) or native.get('build_profile') != 'at1-native-pc-v1':
@@ -291,7 +288,7 @@ def qualify_authored_transition(generated: Path, native: dict, previous: dict, p
     units = record.get('units')
     if (record != json.loads(binding.read_text()) or record.get('format') != helper.FORMAT
             or record.get('elf_sha256') != native.get('elf_sha256') or not isinstance(units, dict)
-            or record.get('slice') != helper.PRODUCTION or set(units) != helper.units_for(helper.PRODUCTION)):
+            or record.get('slice') != helper.PRODUCTION or set(units) != helper.PRODUCTION_UNITS):
         raise ValueError('authored effect format/ELF/unit binding drift')
     for key, expected in authored_source_bindings(project).items():
         if hooks.get(key) != expected:
