@@ -471,21 +471,6 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
     bool has_parts() const noexcept {return !actions.empty();}
     // Exact inputs actually painted, not a hash of the old source or a
     // resample of it. Live coefficient channels can write at the same time.
-    struct LocalInputs {
-        scene_source::Matrix model;
-        scene_source::Vector anchor,uv;
-        scene_source::Basis billboard;
-        scene_source::WorldParticleState particle;
-        std::array<scene_source::Vector,scene_source::floor_clip_capacity> planes;
-        std::uint64_t resource,lifetime,instance;
-        std::uint32_t tint,floor_count;
-        float fog;
-        std::uint32_t programmed;
-        explicit LocalInputs(const scene_source::WorldDraw &o):model(o.model),anchor(o.source.anchor),
-            uv(o.uv_transform),billboard(o.source.billboard),particle(o.particle),planes(o.floor_planes),
-            resource(o.resource),lifetime(o.lifetime),instance(o.instance),tint(o.tint),
-            floor_count(o.floor_plane_count),fog(o.fog),programmed(bool(o.program)) {}
-    };
     struct CameraInputs {
         scene_source::Matrix view,projection;
         scene_source::Vector eye,bias_zoom;
@@ -494,7 +479,6 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
         explicit CameraInputs(const scene_source::Camera &c):view(c.view),projection(c.projection),
             eye(c.eye),bias_zoom(c.bias_zoom),axes(c.axes),identity(c.identity),generation(c.generation),available(bool(c.sample)) {}
     };
-    static_assert(sizeof(LocalInputs)==64+32+48+96+scene_source::floor_clip_capacity*16+24+16);
     static_assert(sizeof(CameraInputs)==128+32+48+24);
     // Retain the numerical inputs observed at this output. An unchanged
     // local/program already lives in the immutable node. Adjacent meshes
@@ -503,18 +487,20 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
         static constexpr std::size_t source=std::numeric_limits<std::size_t>::max();
         struct Entry {
             const WorldInstance *node{};
+            std::uint64_t resource{},lifetime{},instance{};
             std::size_t camera{},local{source},program{source};
+            bool programmed{};
         };
         std::vector<Entry> entries;
         std::vector<CameraInputs> cameras;
-        std::vector<LocalInputs> locals;
+        std::vector<scene_source::WorldPose> locals;
         std::vector<WorldModelUniform> programs;
         void clear() {
             entries.clear();cameras.clear();locals.clear();programs.clear();
         }
-        void append(const WorldInstance &,const scene_source::WorldDraw &,const scene_source::Camera &,
+        void append(const WorldInstance &,const SampledWorld &,
                     const WorldModelUniform &,bool source_program);
-        bool matches(const Entry &,const scene_source::WorldDraw &,const scene_source::Camera &) const;
+        bool matches(const Entry &,const SampledWorld &) const;
     };
     struct RoomPaint {
         std::weak_ptr<const Seed> background;
@@ -572,11 +558,10 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
     }
     struct WorldPose {
         SampledModelCamera model_camera;
-        SceneWorldDraw sampled;
+        scene_source::WorldSample sampled;
         scene_source::Camera camera;
-        const scene_source::Camera *view{};
     };
-    static const SceneWorldDraw &sample_world(WorldPose &,const World &,const WorldInstance &,std::int64_t,bool physical=false);
+    static SampledWorld sample_world(WorldPose &,const World &,const WorldInstance &,std::int64_t,bool physical=false);
     bool reusable_recording(const ::at1::vulkan_scene::VisualTarget &target) const noexcept override {
         const auto *paint=paint_for(target);
         return paint && paint->submitted && paint->reusable;

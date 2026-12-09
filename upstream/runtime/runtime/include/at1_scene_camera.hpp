@@ -242,38 +242,5 @@ inline std::optional<Matrix> evaluate_transform(const Matrix &a,const Matrix &b,
     return scene_source::finite(result) ? std::optional{result} : std::nullopt;
 }
 
-// This is a render-only state, not a new camera publication. Mesh/cel changes,
-// reflections changing sign, singular or sheared animated transforms and
-// camera cuts are discrete boundaries. They keep their exact source picture;
-// no synthetic pose is invented by matching projected screen vertices.
-inline std::optional<scene_source::Qmap> evaluate_instance(const scene_source::Qmap &a,
-        const scene_source::Qmap &b,double alpha,SampleCache *cameras=nullptr) noexcept {
-    if (!std::isfinite(alpha) || alpha<0 || alpha>1 || !a.version ||
-        a.version!=b.version || a.kind!=b.kind || a.local!=b.local ||
-        !scene_source::valid(a) || !scene_source::valid(b) || a.anchor[3]!=1 || b.anchor[3]!=1)
-        return {};
-    if (alpha==0) return a;
-    if (alpha==1) return b;
-    const float t=float(alpha);
-    std::optional<Evaluation> uncached;
-    const auto &camera=cameras ? cameras->get(a.camera,b.camera,t) : (uncached=evaluate(a.camera,b.camera,t));
-    const auto object=detail::sample_basis(a.billboard,b.billboard,t);
-    if (!camera || !object) return {};
-    auto result=a;
-    result.billboard=*object;
-    for (unsigned i=0;i<4;++i) {
-        // Keep the authored bits for a stationary component. Recomputing
-        // identical negative zeros would dirty an otherwise reusable pose.
-        if (std::bit_cast<std::uint32_t>(a.anchor[i])!=std::bit_cast<std::uint32_t>(b.anchor[i]))
-            result.anchor[i]=detail::lerp(a.anchor[i],b.anchor[i],t);
-        result.camera.eye[i]=detail::lerp(a.camera.eye[i],b.camera.eye[i],t);
-        result.camera.bias_zoom[i]=detail::lerp(a.camera.bias_zoom[i],b.camera.bias_zoom[i],t);
-    }
-    result.camera.view=camera->view;
-    result.camera.projection=camera->projection;
-    for (unsigned column=0;column<3;++column)
-        for (unsigned row=0;row<3;++row) result.camera.axes[column][row]=camera->view[row][column];
-    return scene_source::valid(result) ? std::optional{result} : std::nullopt;
-}
 
 } // namespace ps2::scene_camera

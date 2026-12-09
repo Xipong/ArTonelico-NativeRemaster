@@ -118,7 +118,7 @@ Recipe recipe(Layer layer,unsigned format,unsigned id,unsigned depth_format=0x31
     auto &camera=source.source.camera;
     camera.identity=7;camera.generation=1;camera.sample=1;camera.view=camera.projection=identity;
     camera.axes={identity[0],identity[1],identity[2]};camera.eye={0,0,0,1};camera.bias_zoom={0,0,1,0};
-    source.source.billboard=camera.axes;source.source.anchor={0,0,0,1};
+    source.billboard=camera.axes;source.anchor={0,0,0,1};
     source.prim=3u|8u|(layer.blend==Blend::replace?0u:64u)|(layer.image?16u:0u);
     result.state.prim=source.prim;
     auto &state=result.state.ctx[0];
@@ -2581,7 +2581,7 @@ void hip_snapshot_bounds() {
         field.source.space=space;
         field.source.source.camera.view[3][0]=2.f;
         field.source.source.camera.projection[3][1]=1.f;
-        if (space==scene_source::WorldSpace::billboard) field.source.source.anchor[0]=3.f;
+        if (space==scene_source::WorldSpace::billboard) field.source.anchor[0]=3.f;
         const auto bytes=world_color_copy_bytes;
         measure_world=true;
         const auto expected=render_model(field);

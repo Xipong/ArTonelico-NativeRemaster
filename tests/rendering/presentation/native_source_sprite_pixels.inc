@@ -13,7 +13,7 @@ static void physical_world_operands() {
     target.w=64;target.h=48;target.logical_w=64;target.logical_h=48;
     OwnedScene::WorldPose pose;
     const auto operand=[&](const OwnedScene::World &world,std::int64_t time) {
-        return physical_world_operand(pose,world,target,time,[](const auto &,const auto &,const auto &){return false;});
+        return physical_world_operand(pose,world,target,time,[](const auto &,const auto &){return false;});
     };
     const OwnedScene::World first(node);
     const auto original=operand(first,1);
@@ -122,11 +122,11 @@ static void hse_chart_events() {
         const auto &next=i ? new_body : new_head;
         for(auto time:{100,150,199,200,201}) {
             const auto &selected=world.resource_at(time);
-            const auto &sample=OwnedScene::sample_world(pose,world,selected,time).object;
+            const auto sample=OwnedScene::sample_world(pose,world,selected,time);
             const auto &expected=(time<200 ? old : next)->source.object;
             need(&selected==(time<200 ? old : next).get() &&
-                 sample.model==expected.model && sample.uv_transform==expected.uv_transform &&
-                 sample.actor_opacity==expected.actor_opacity,
+                 sample.pose.model==expected.model && sample.pose.uv_transform==expected.uv_transform &&
+                 sample.author.actor_opacity==expected.actor_opacity,
                  "HSE source seal must select one compatible local chart, including atlas coordinates and opacity");
         }
     }
@@ -148,10 +148,10 @@ static void hse_chart_events() {
          "rapid omission and reappearance must preserve both visibility intervals");
     for(auto time:{250,400}) {
         const auto &selected=reappeared.resource_at(time);
-        const auto &sample=OwnedScene::sample_world(pose,reappeared,selected,time).object;
+        const auto sample=OwnedScene::sample_world(pose,reappeared,selected,time);
         const auto &expected=(time==250 ? new_extra : returned)->source.object;
-        need(sample.model==expected.model && sample.uv_transform==expected.uv_transform &&
-             sample.actor_opacity==expected.actor_opacity,"reappeared part must use the chart of its visible interval");
+        need(sample.pose.model==expected.model && sample.pose.uv_transform==expected.uv_transform &&
+             sample.author.actor_opacity==expected.actor_opacity,"reappeared part must use the chart of its visible interval");
     }
 
     LV.visual_roster.clear();LV.canvas_roster.clear();LV.visual_roster_chart={};LV.visual_roster_revision=0;

@@ -6,11 +6,12 @@ namespace live {
 
 bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,SceneBindings &transient_bindings,
         const WorldInstance &node,
-        const SceneWorldDraw &sample,const scene_source::Camera &sample_camera,Gen &target,At1VkTexture color,
+        const SampledWorld &sample,Gen &target,At1VkTexture color,
         At1VkTexture depth_view,bool exact_attachment_compare,const WorldModelUniform &sampled_program,
         VisualWorldUploads &uploads,
         std::optional<scene_snapshot_batch::Rect> *content_bounds,bool room_visible,
         scene_snapshot_batch::Rect *suffix,bool physical,std::uint64_t field_samples_in_use) {
+    const auto &sample_camera=sample.camera;
     auto &preparation=node.preparation(physical);
     if (draw_trace::current) [[unlikely]] {
         ++draw_trace::current->source_objects;
@@ -60,7 +61,7 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
     const bool unlit_model=triangle_chart!=nullptr;
     resolve_world_texture(node);
     const auto depth_mask=node.material->setup[23];
-    const bool prepared=held && !sample.object.program && !state.floor_info[0] &&
+    const bool prepared=held && !sample.program && !state.floor_info[0] &&
         preparation.prepared_native && preparation.prepared_native->ready &&
         world_uses_pc_material(preparation.prepared_native->material,depth,depth_mask);
     const auto *plan=prepared ? nullptr : &world_pc_material(node,sample,state,sampled_program,physical);
@@ -86,7 +87,7 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
     const auto write_bounds=[&] {
         if (!write_footprint) {
             if (sampled_program.info[1]) {
-                write_footprint=projected_triangle_writes(node,sample,sample_camera,state,sampled_program).value_or(full);
+                write_footprint=projected_triangle_writes(node,sample_camera,state,sampled_program).value_or(full);
             } else if (!state.floor_info[0] && !state.parameters[2] && state.xy_kind[3]<2.f && particle) {
                 write_footprint=particle_sample_bounds(full,pose());
             } else if (!state.floor_info[0] && !state.parameters[2] && state.xy_kind[3]<2.f && node.mesh->unit_w) {
@@ -102,7 +103,7 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
         const bool content=content_bounds && *content_bounds;
         if(content && (paint.writes&scene_snapshot_batch::color)) {
             const auto footprint=particle ? std::optional{write_bounds()} :
-                projected_triangle_writes(node,sample,sample_camera,state,sampled_program);
+                projected_triangle_writes(node,sample_camera,state,sampled_program);
             if(footprint)write_footprint=*footprint;
             if (!footprint)content_bounds->reset();
             else if (const auto bounds=scene_snapshot_batch::intersection(*footprint,scissor); bounds.area()) {
@@ -120,9 +121,9 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
 #ifdef _WIN32
     const auto observe_player=[&](bool writes_rgb) {
         // The ordinary field player has entered RGB recording for this color.
-        const auto &object=sample.object;
+        const auto &object=sample.author;
         if (writes_rgb && node.player_qa_source) {
-            const auto &pos=object.source.anchor;
+            const auto &pos=sample.pose.anchor;
             at1_input_response::add(at1_input_response::world,{node.player_qa_source,object.instance,object.lifetime,
                 std::bit_cast<std::uint32_t>(pos[0]),std::bit_cast<std::uint32_t>(pos[2]),target.id,object.frame});
         }
@@ -135,13 +136,13 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
             auto &cache=preparation.panorama;
             if(!cache || cache->view!=sample_camera.view || cache->projection!=sample_camera.projection) {
                 if(!cache)cache=std::make_unique<WorldPanoramaSample>();
-                cache->panel=project_panorama(state,sample.object,sample_camera,*node.mesh);
+                cache->panel=project_panorama(state,node.source.object,sample_camera,*node.mesh);
                 cache->view=sample_camera.view;
                 cache->projection=sample_camera.projection;
             }
             if(cache->panel)panel=&*cache->panel;
         } else {
-            moving_panel=project_panorama(state,sample.object,sample_camera,*node.mesh);
+            moving_panel=project_panorama(state,node.source.object,sample_camera,*node.mesh);
             if(moving_panel)panel=&*moving_panel;
         }
     }
@@ -166,7 +167,7 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
     // faded HiP part has no color or depth consumer for that sampled value.
     std::optional<WorldModelUniform> bound_program;
     const auto uv=sampled_program.reads_uv_buffer() ?
-        sample_world_uv_value(encoder,sample.object.program->uv,uploads.time_ns,uploads.uv_samples,
+        sample_world_uv_value(encoder,sample.program->uv,uploads.time_ns,uploads.uv_samples,
             [&] {world_pass.interrupt_for_independent_input();}) : nullptr;
     if(uv) {
         auto &bound=bound_program.emplace(sampled_program);
@@ -359,9 +360,9 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
             // Standalone Qmap quads supply two triangles and a scissor.
             // Keep their fixed instance ranges and let the rasterizer clip
             // them. Registered room quads keep the hierarchy's GPU fallback.
-            const auto &object=sample.object;
-            const bool raster_clips_quad=!sample.room_visibility && object.space==scene_source::WorldSpace::billboard &&
-                object.source.version==scene_source::qmap_version && object.source.kind==scene_source::qmap_quad &&
+            const auto &object=node.source.object;
+            const bool raster_clips_quad=!node.source.room_visibility && object.space==scene_source::WorldSpace::billboard &&
+                sample.author.source.version==scene_source::qmap_version && sample.author.source.kind==scene_source::qmap_quad &&
                 node.mesh->arity==3 && draw_count==6;
             // Rejecting a whole projected AABB is proven only for the
             // ordinary affine field chart. All other candidates remain
@@ -380,7 +381,7 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
         at1VkDescriptorSetAddRef(paint.material);
         const std::unique_ptr<std::remove_pointer_t<At1VkDescriptorSet>,decltype(&at1VkDescriptorSetRelease)>
             material_lease(paint.material,at1VkDescriptorSetRelease);
-        if(held && !sample.object.program && !clipped) {
+        if(held && !sample.program && !clipped) {
             if(!preparation.prepared_native)preparation.prepared_native=std::make_shared<WorldPreparedNative>();
             preparation.prepared_native->prepare(paint,pc,key,draw_count,instances);
         }

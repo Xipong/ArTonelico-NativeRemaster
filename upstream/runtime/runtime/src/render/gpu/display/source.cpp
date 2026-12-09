@@ -948,7 +948,7 @@ void draw_world_geometry(const MaterialState &state,scene_source::WorldDraw obje
     }
     if (actor) scene_source::apply_actor_pose(draw.object,*actor);
     if (room) {
-        draw.object.source.billboard=room->billboard;
+        draw.object.billboard=room->billboard;
         draw.object.tint=room->authored_alpha
             ? (room->rgba&0xffffffu)|(original_tint&0xff000000u) : room->rgba;
         draw.object.fog=room->fog;

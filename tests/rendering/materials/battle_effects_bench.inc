@@ -109,7 +109,7 @@ void battle_effects_bench(std::string_view workload,const char *image_file,unsig
             source.geometry=mesh;
             source.space=scene_source::WorldSpace::particle;
             source.source.kind=scene_source::actor_strip;
-            source.source.anchor={layer.x+layer.w/2,layer.y+layer.h/2,layer.z,1};
+            source.anchor={layer.x+layer.w/2,layer.y+layer.h/2,layer.z,1};
             const float tilt=i%2 ? .6f : -.6f;
             source.particle.extent_rotation={layer.w/2,layer.h/2,.8f,tilt};
             source.uv_transform={float(tex),float(tex),0,0};

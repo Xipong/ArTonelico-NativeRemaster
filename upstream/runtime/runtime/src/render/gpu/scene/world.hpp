@@ -573,6 +573,33 @@ struct WorldDrawPreparations {
         visual={};physical.reset();return *this;
     }
 };
+// Borrow the selected author's coefficients and the numeric observation.
+// Geometry/material/target remain in WorldInstance; a sample cannot replace
+// those owners by copying a draw and then restoring selected source fields.
+struct SampledWorld {
+    const scene_source::WorldDraw &author;
+    const scene_source::WorldPose &pose;
+    const scene_source::Camera &camera;
+    const scene_source::WorldModelState *program;
+    const scene_source::Matrix *normal{};
+    const scene_source::SkinPalette *skin{};
+    bool camera_driven{};
+    SampledWorld(const scene_source::WorldDraw &source,const scene_source::WorldPose &value,
+                 const scene_source::Camera &view,const scene_source::WorldSample *evaluated=nullptr,
+                 const scene_source::WorldMotion *placement=nullptr)
+        :author(source),pose(value),camera(view),program(source.program.get()),
+         normal(evaluated && evaluated->normal ? &*evaluated->normal : nullptr),
+         skin(evaluated ? evaluated->skin.get() : nullptr),
+         camera_driven(source.visual || source.visual_updates ||
+            (placement ? placement->placement_visual : source.placement_visual) ||
+            (placement ? placement->placement_updates : source.placement_updates)) {}
+    scene_source::WorldModelSample model() const noexcept {
+        scene_source::WorldModelSample result;
+        result.program=program;result.camera=camera_driven ? &camera : nullptr;
+        result.normal=normal;result.skin=skin;
+        return result;
+    }
+};
 struct WorldInstance {
     SceneWorldDraw source;
 #ifdef _WIN32

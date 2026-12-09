@@ -1,3 +1,4 @@
+#include "rendering/geometry/qmap_oracle.hpp"
 #include "native_pipeline_layout.hpp"
 // Ordinary GPU command owner and Vulkan recorder: real field strips, color/depth and source ownership.
 #include "native_scene_consumer_vulkan.cpp"
@@ -147,7 +148,7 @@ scene_source::PaletteSource apron_palette_source(const std::array<unsigned,256> 
     return {apron_image(16,16,PSMCT32,colors.data(),sizeof colors,0,1),0,256,0,0,
             scene_source::PaletteSource::Order::index8};
 }
-void seal_scene_pixels(At1VkBuffer output,unsigned row_pitch) {
+auto seal_scene_pixels(At1VkBuffer output,unsigned row_pitch) {
     const auto source=hw::scene_seal_texture();
     need(bool(source),"seal source-owned scene texture");
     submit();
@@ -155,15 +156,24 @@ void seal_scene_pixels(At1VkBuffer output,unsigned row_pitch) {
     const auto encoder=at1VkBeginEncoding(g_device);
     copy_to_buffer(encoder,source.color,output,{source.width,source.height,1},{0,row_pitch,source.height});
     submit_replay(encoder);
+    return source;
 }
-std::vector<unsigned> read_scene_pixels(unsigned pitch, unsigned height, const char *label) {
+std::vector<unsigned> read_scene_pixels(unsigned width, unsigned height, const char *label) {
+    const auto pitch=(width*4+255u)&~255u;
     const auto bytes = std::uint64_t(pitch) * height;
     vulkan_test::Owned<At1VkBuffer, at1VkBufferRelease> buffer(
         make_buffer(bytes, At1VkBufferUsage_CopyDst | At1VkBufferUsage_CopySrc));
     hw::scene_position(static_cast<unsigned>(g_commands.size()));
-    seal_scene_pixels(buffer.get(), pitch);
-    std::vector<unsigned> color(bytes / sizeof(unsigned));
-    need(read_replay_buffer(buffer.get(), bytes, color.data()), label);
+    const auto source=seal_scene_pixels(buffer.get(), pitch);
+    need(source.width==width && source.height==height,"readback must match the sealed picture extent");
+    std::vector<unsigned> storage(bytes / sizeof(unsigned));
+    need(read_replay_buffer(buffer.get(), bytes, storage.data()), label);
+    if (pitch==width*sizeof(unsigned)) return storage;
+    // Texture copies leave row padding unwritten. Only source pixels belong
+    // to the color oracle; expose the same dense shape as the depth probe.
+    std::vector<unsigned> color(std::size_t(width)*height);
+    for (unsigned y=0;y<height;++y)
+        std::copy_n(storage.data()+std::size_t(y)*pitch/4,width,color.data()+std::size_t(y)*width);
     return color;
 }
 
@@ -386,7 +396,7 @@ void depth_reseed_keeps_rgb() {
         const auto attachment=hw::scene_attachment();
         const auto pic=hw::scene_picture({color_a,640,448,43422},true,true);
         need(pic.width==w && pic.height==h,"depth-only write dropped valid RGB");
-        auto color=read_scene_pixels(w*4,h,"depth reseed color readback");
+        auto color=read_scene_pixels(w,h,"depth reseed color readback");
         const auto at=[](unsigned x,unsigned y){return unsigned(y*h/448.f)*w+unsigned(160+1.5f*x);};
         need((color[at(32,32)]&0xffffffu)==front_rgb,"depth-only seed changed previous RGB");
         need((color[at(80,80)]&0xffffffu)==bg_rgb,"depth test read unowned or stale Z");
@@ -402,7 +412,7 @@ void depth_reseed_keeps_rgb() {
 }
 
 void center_clip_regression() {
-    constexpr unsigned w=1281,h=721,pitch=(w*4+255)&~255u,token=43402;
+    constexpr unsigned w=1281,h=721,token=43402;
     const auto live=apron_state(color_a);
     const auto run=[&](bool partial,unsigned clip,unsigned dead=0) {
         reset_apron_scene();hw::scene_extent(w,h,640,448,true);
@@ -429,12 +439,12 @@ void center_clip_regression() {
         const auto attachment=hw::scene_attachment();
         const auto picture=hw::scene_picture({color_a,640,448,token},true,true);
         need(picture.width==w&&picture.height==h,"invisible draw revoked a valid native source");
-        auto color=read_scene_pixels(pitch,h,"center native scene readback");
+        auto color=read_scene_pixels(w,h,"center native scene readback");
         const auto x=unsigned((.75f*115.f+80.f)*w/640.f),y=unsigned(115.f*h/448.f);
-        need((color[y*pitch/4+x]&0xffffffu)==tail_rgb,"preceding draw coverage changed");
+        need((color[y*w+x]&0xffffffu)==tail_rgb,"preceding draw coverage changed");
         const auto px=unsigned((.75f*235.f+80.f)*w/640.f),py=unsigned(195.f*h/448.f);
         const auto written=(tail_rgb&~2u)|(bg_rgb&2u);
-        need((color[py*pitch/4+px]&0xffffffu)==(clip || dead ? bg_rgb : partial ? written : tail_rgb),
+        need((color[py*w+px]&0xffffffu)==(clip || dead ? bg_rgb : partial ? written : tail_rgb),
              "candidate did not apply exact partial mask, clipping or attachment test");
         ApronDepthProbe probe;
         const auto depth=probe.read(attachment.depth,w,h);
@@ -451,7 +461,7 @@ void center_clip_regression() {
 }
 
 void triangle_alpha_edge() {
-    constexpr unsigned w=1280,h=720,pitch=w*4;
+    constexpr unsigned w=1280,h=720;
     constexpr unsigned x=1119,y=144;
     const auto live=apron_state(color_a);
     const auto run = [&](unsigned low,unsigned high,unsigned threshold) {
@@ -478,7 +488,7 @@ void triangle_alpha_edge() {
         const auto attachment=hw::scene_attachment();
         const auto picture=hw::scene_picture({color_a,640,448,43411},true,true);
         need(picture.width==w&&picture.height==h,"alpha triangle failed to reach the native scene");
-        auto color=read_scene_pixels(pitch,h,"alpha scene readback");
+        auto color=read_scene_pixels(w,h,"alpha scene readback");
         ApronDepthProbe probe;
         auto depth=probe.read(attachment.depth,w,h);
         // Both sample positions are strictly below the exact right vertex
@@ -540,7 +550,7 @@ void projected_field_strips() {
     const auto attachment=hw::scene_attachment();
     const auto picture=hw::scene_picture({color_a,640,448,43412},true,true);
     need(picture.width==w && picture.height==h,"ordinary side triangles lost the field");
-    auto color=read_scene_pixels(w*4,h,"ordinary field strip color");
+    auto color=read_scene_pixels(w,h,"ordinary field strip color");
     ApronDepthProbe probe;
     const auto depth=probe.read(attachment.depth,w,h);
     for (unsigned row=0;row<xs.size();++row) {
@@ -590,7 +600,7 @@ void static_material_at_native_edge() {
     const auto attachment=hw::scene_attachment();
     const auto pic=hw::scene_picture({color_a,640,448,43413},true,true);
     need(pic.width==w && pic.height==h,"static material edge lost native attachment");
-    auto color=read_scene_pixels(w*4,h,"static material RGB");
+    auto color=read_scene_pixels(w,h,"static material RGB");
     ApronDepthProbe probe;
     const auto depth=probe.read(attachment.depth,w,h);
     unsigned samples=0;
@@ -632,7 +642,7 @@ void triangle_depth_layers() {
         const auto attachment=hw::scene_attachment();
         const auto picture=hw::scene_picture({color_a,640,448,43411},true,true);
         need(picture.width==w && picture.height==h,"depth layers missing native scene");
-        auto color=read_scene_pixels(w*4,h,"depth layers color readback");
+        auto color=read_scene_pixels(w,h,"depth layers color readback");
         ApronDepthProbe probe;
         const auto depth=probe.read(attachment.depth,w,h);
         const unsigned expected=strict ? front_rgb : tail_rgb;
@@ -648,12 +658,7 @@ std::vector<unsigned> ordinary_scene_pixels(unsigned w,unsigned h,unsigned frame
     flush_all();
     const auto picture=hw::scene_picture({color_a,640,448,frame},true,true);
     need(picture.width==w && picture.height==h,"ordinary test scene did not publish");
-    const auto pitch=(w*4+255u)&~255u;
-    auto padded=read_scene_pixels(pitch,h,"ordinary scene readback");
-    if (pitch==w*sizeof(unsigned)) return padded;
-    std::vector<unsigned> pixels(std::size_t(w)*h);
-    for (unsigned y=0;y<h;++y) std::copy_n(padded.data()+std::size_t(y)*pitch/4,w,pixels.data()+std::size_t(y)*w);
-    return pixels;
+    return read_scene_pixels(w,h,"ordinary scene readback");
 }
 
 void ordinary_discrete_and_scanmask() {
@@ -891,10 +896,12 @@ struct ApronWorldOwner {
 };
 
 // A sealed bank carries a visual owner, not necessarily rasterized pixels.
-void resolve_apron_pixels() {
-    need(bool(hw::scene_read_surface(fixture_color)),"request the sealed apron color/depth");
+auto resolve_apron_pixels() {
+    auto surface=hw::scene_read_surface(fixture_color);
+    need(bool(surface),"request the sealed apron color/depth");
     submit();
     post::drain(); // The Vulkan renderer readback must follow the async producer submit.
+    return surface;
 }
 
 void complete_motion_regression() {
@@ -903,6 +910,7 @@ void complete_motion_regression() {
     constexpr unsigned w=64,h=48;
     constexpr std::uint64_t first=52401;
     constexpr unsigned clear_rgba=0x80603040u;
+    constexpr unsigned authored_z=1u<<18,depth_max=0xffffffu;
     reset_apron_scene(); hw::scene_extent(w,h,w,h);
     const auto layout=authored_scene::layout.load();
     auto gs=state(0,PSMCT32);
@@ -925,7 +933,7 @@ void complete_motion_regression() {
         auto &part=moving.source.emplace(a::ImageQuad::Source{});
         part.x={4,4,0,0};part.y={6,0,6,0};part.uv16={0,0,16,16};part.rectangle=true;
         for(unsigned i=0;i<4;++i)part.model[i][i]=part.view[i][i]=part.projection[i][i]=1;
-        part.model[3][0]=float(x);part.model[3][1]=12;part.projection[3][2]=262144;
+        part.model[3][0]=float(x);part.model[3][1]=12;part.projection[3][2]=float(authored_z);
         auto group=a::Group{{{{0,0,w,h}}},{{7,red,11,false}},{moving}};
         group.owner=101;group.lifetime=19;group.generation=1;
         group.time_ns=apron_time(token);group.visual_epoch=1;
@@ -938,10 +946,14 @@ void complete_motion_regression() {
         const a::ImageQuad hud{0,7,{v(0,0,0,0),v(w,0,16,0),v(0,h,0,16),v(w,h,16,16)},
             depth,a::Scissor{28,16,33,21},62,23};
         group={{{{16,32,w,h}}},{{7,blue,12,false}},{hud}};
+        // Both producers enter the same source epoch and clock, as the
+        // authored ingress requires even for a stationary foreground.
+        group.owner=102;group.lifetime=23;group.generation=1;
+        group.time_ns=apron_time(token);group.visual_epoch=1;
         need(hw::append_authored_scene(hw::scene_attachment(),std::make_shared<const ::at1::effect_author::Group>(group),0,0),"canonical authored HUD");
         if (flush) submit();
     };
-    const auto seal=[&](std::uint64_t token,bool expect,bool movie=false) {
+    const auto seal=[&](std::uint64_t token,bool movie=false) {
         const auto scene=hw::scene_picture({fixture_color,w,h,token},!movie,true);
         need(scene.width==w && scene.height==h,"production display lost mixed-source scene");
         const auto canonical=hw::scene_seal_texture();
@@ -950,11 +962,15 @@ void complete_motion_regression() {
         submit();
         need(!hw::take_visual_scene(token+1000,layout,apron_time(token)),"scene offered for a different source token");
         auto visual=hw::take_visual_scene(token,layout,apron_time(token));
-        need(bool(visual)==expect,"visual owner publication mismatch");
+        need(visual && visual->scene && visual->picture==token && visual->layout==layout &&
+             visual->target && visual->target->color()==canonical.color &&
+             visual->target->generation()==canonical.generation &&
+             visual->target->layout()==s::VisualLayout{layout,canonical.width,canonical.height},
+             "scene publication does not own the exact sealed picture");
+        need(visual->fixed_sample_ns==(movie ? std::optional{apron_time(token)} : std::nullopt),
+             "discrete display must retain the authored source time");
         need(!hw::take_visual_scene(token,layout,apron_time(token)),"scene publication reused after consumption");
-        if(visual)need(visual->target && visual->scene && visual->target->color()==canonical.color,
-                       "scene publication does not own the sealed color");
-        if(visual)resolve_apron_pixels();
+        resolve_apron_pixels();
         hw::scene_extent(w,h,w,h);
         return visual;
     };
@@ -968,10 +984,10 @@ void complete_motion_regression() {
         at1VkBufferRelease(buffer);
         return out;
     };
-    seed(); append(first,12); const auto left=seal(first,true);
+    seed(); append(first,12); const auto left=seal(first);
     const auto frozen=read_color(left->target->color());
     need(frozen[0]==clear_rgba,"ordinary CT32 clear color/alpha not reproduced");
-    seed(); append(first+1,36,false); const auto right=seal(first+1,true); // only pending typed draws
+    seed(); append(first+1,36,false); const auto right=seal(first+1); // only pending typed draws
     need(left->continuity==right->continuity && left->target->disjoint(*right->target),"source continuity or immutable banks");
     need(read_color(left->target->color())==frozen,"future canonical color overwrote the retained source");
     ApronDepthProbe probe;
@@ -982,7 +998,7 @@ void complete_motion_regression() {
     const auto out=at1VkDeviceCreateTexture(g_device,&td);
     td.format=s::Painter::depth_format; td.usage=At1VkTextureUsage_DepthStencilAttachment|At1VkTextureUsage_TextureBinding|At1VkTextureUsage_CopyDst;
     const auto depth=at1VkDeviceCreateTexture(g_device,&td);
-    const auto target=s::VisualTarget::retain(left->target->layout(),UINT64_MAX,out,depth,0xffffff);
+    const auto target=s::VisualTarget::retain(left->target->layout(),UINT64_MAX,out,depth,depth_max);
     need(bool(target),"independent intermediate target");
     const auto encode=[&](auto record) {
         const auto encoder=at1VkBeginEncoding(g_device);
@@ -992,7 +1008,9 @@ void complete_motion_regression() {
     encode([&](auto encoder){return left->scene->record_at(apron_time(first),encoder,*target);});
     need(read_color(out)==frozen,"left source replay does not match exact producer pixels");
     const auto replayed_z=probe.read(target->views().depth,w,h);
-    need(replayed_z[14*w+14]==std::bit_cast<unsigned>(.25f) && replayed_z[14*w+38]==0,
+    // The projected integer Z is normalized by the target's full depth range.
+    constexpr float projected_depth=float(authored_z)/float(depth_max+1u);
+    need(replayed_z[14*w+14]==std::bit_cast<unsigned>(projected_depth) && replayed_z[14*w+38]==0,
          "later Z writer changed replay of the held endpoint");
     encode([&](auto encoder){return right->scene->record_at(ApronPhase{1,2}.between(first,first+1),encoder,*target);});
     const auto result=read_color(out);
@@ -1006,11 +1024,11 @@ void complete_motion_regression() {
                  <<" expected="<<expected(x,y)<<std::dec<<'\n';
         throw std::runtime_error("midpoint pixels differ from independent geometry, clear or foreground occlusion");
     }
-    // A repeat may present the existing color but must not publish
-    // fresh coefficients. A movie supplies no owner-time scene.
-    const auto held=seal(first+2,true);
+    // A repeat keeps the same coefficients. A discrete selector keeps the
+    // deferred tape at its authored time until its first pixel reader.
+    const auto held=seal(first+2);
     need(held->scene==right->scene,"repeated bank invented a new visual scene");
-    seed();append(first+3,12);seal(first+3,false,true);
+    seed();append(first+3,12);seal(first+3,true);
 
     at1VkTextureRelease(depth);at1VkTextureRelease(out);
     hw::scene_visual_reset();
@@ -1028,7 +1046,7 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
     const unsigned w=panorama ? 640 : 128;
     constexpr unsigned h=80,tbp=0x2200;
     const auto source=[panorama,affine,particle,right_panorama,partial_panorama](double t) {
-        Qmap q{};
+        qmap_oracle::Qmap q{};
         q.version=qmap_version;q.kind=qmap_quad;
         q.anchor={-8.375f,1.125f,42.f,1.f};
         const float slope=affine ? 2.f : 1.f;
@@ -1108,7 +1126,7 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
         }
         return result;
     };
-    const auto model_state=[multiply,model_program](const Qmap &q,Matrix &model) {
+    const auto model_state=[multiply,model_program](const qmap_oracle::Qmap &q,Matrix &model) {
         auto p=std::make_shared<WorldModelState>();
         p->program=unsigned(model_program);
         for(unsigned column=0;column<4;++column)p->camera[column]=multiply(q.camera.projection,q.camera.view[column]);
@@ -1191,7 +1209,7 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
     const auto layout=authored_scene::layout.load();
     const auto room=affine ? std::make_shared<RoomVisibility>(
         std::vector<RoomPlacement>{{{0,0,geometry},source(0).anchor}}) : nullptr;
-    const auto frame=[&](std::uint64_t token,const Qmap &q,bool claimed,double time=0,ApronWorldOwner *control_owner=nullptr) {
+    const auto frame=[&](std::uint64_t token,const qmap_oracle::Qmap &q,bool claimed,double time=0,ApronWorldOwner *control_owner=nullptr) {
         auto &author=control_owner ? *control_owner : owner;
         hw::scene_visual_audit(token);
         const unsigned color_psm=right_panorama ? PSMCT32 : PSMCT24;
@@ -1258,7 +1276,7 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
                 // Give each publication the producer's model and camera history.
                 WorldDraw producing;
                 producing.frame=token;producing.lifetime=expression->lifetime;producing.instance=expression->instance;
-                producing.geometry=uv_geometry;producing.model=model;producing.source=q;producing.program=producer;
+                producing.geometry=uv_geometry;producing.model=model;producing.source=q;producing.anchor=q.anchor;producing.billboard=q.billboard;producing.program=producer;
                 producing.space=WorldSpace::world;
                 author.publish(producing);
                 expression->camera=producing.source.camera;
@@ -1271,13 +1289,13 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
             std::memcpy(view.data(),q.camera.view.data(),64);
             std::memcpy(projection.data(),q.camera.projection.data(),64);
             std::memcpy(chart.data(),model.data(),64);
-            for(auto &column:chart)column=field_camera::source_product(view,column);
-            for(auto &column:chart)column=field_camera::source_product(projection,column);
+            for(auto &column:chart)column=qmap_oracle::source_product(view,column);
+            for(auto &column:chart)column=qmap_oracle::source_product(projection,column);
             for(unsigned i=0;i<4;++i) {
                 Reg128 local;std::memcpy(&local,q.local[i].data(),16);
-                corners[i]=field_camera::fixed_corner(field_camera::source_product(chart,local));
+                corners[i]=qmap_oracle::fixed_corner(qmap_oracle::source_product(chart,local));
             }
-        } else if(!particle)need(field_camera::qmap_corners(q,corners),"original Qmap projector");
+        } else if(!particle)need(qmap_oracle::qmap_corners(q,corners),"original Qmap projector");
         std::array<Vertex,4> v{};
         for (unsigned i=0;i!=4;++i) {
             const auto &p=corners[i];
@@ -1299,14 +1317,14 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
             using Columns=std::array<Reg128,4>;
             const auto columns=[](const Matrix &m) {Columns out;std::memcpy(out.data(),m.data(),64);return out;};
             const auto compose=[](const Columns &a,Columns b) {
-                for(auto &column:b)column=field_camera::source_product(a,column);
+                for(auto &column:b)column=qmap_oracle::source_product(a,column);
                 return b;
             };
             Matrix translation{{{1,0,0,0},{0,1,0,0},{0,0,1,0},particle_state.translation}};
             const auto view=compose(columns(q.camera.view),columns(particle_state.camera_transform));
             const auto chart=compose(compose(compose(columns(q.camera.projection),view),columns(translation)),columns(model));
             Reg128 center;std::memcpy(&center,q.anchor.data(),16);
-            center=field_camera::source_product(chart,center);
+            center=qmap_oracle::source_product(chart,center);
             const auto reciprocal=fp::div(fp::kOne,center.w[3]);need(!reciprocal.invalid,"particle reference W");
             for(unsigned axis=0;axis<3;++axis)center.w[axis]=fp::mul(center.w[axis],reciprocal.value);
             const auto &p=particle_state.extent_rotation;
@@ -1390,7 +1408,7 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
             WorldDraw object;
             object.resource=object.instance=first;
             object.lifetime=first;object.frame=token;object.geometry=geometry;
-            object.source=q;object.tex0=c.tex0;object.prim=field.prim;object.image_source=source_image;
+            object.source=q;object.anchor=q.anchor;object.billboard=q.billboard;object.tex0=c.tex0;object.prim=field.prim;object.image_source=source_image;
             if(particle) {object.space=WorldSpace::particle;object.particle=particle_state;object.model=model;}
             if(program) {object.program=program;object.space=WorldSpace::world;object.model=model;}
             if(world_fan) {
@@ -1777,11 +1795,29 @@ void actor_cel_motion_regression(bool ordinary,bool dialogue=false) {
         at1VkBufferRelease(buf);
         return pixels;
     };
+    const auto same_pixels=[&](const auto &actual,const auto &expected) {
+        unsigned count{},rgb{},alpha{};
+        std::array<unsigned,4> max_error{};
+        for (unsigned i=0;i<actual.size();++i) if (actual[i]!=expected[i]) {
+            rgb+=(actual[i]&0xffffffu)!=(expected[i]&0xffffffu);
+            alpha+=(actual[i]>>24)!=(expected[i]>>24);
+            for (unsigned c=0;c<4;++c) max_error[c]=std::max(max_error[c],unsigned(std::abs(
+                int((actual[i]>>(8*c))&255u)-int((expected[i]>>(8*c))&255u))));
+            if (count<8) std::cerr<<"actor pixel "<<i%w<<','<<i/w<<": actual="<<std::hex
+                <<actual[i]<<" expected="<<expected[i]<<std::dec<<'\n';
+            ++count;
+        }
+        if (count) std::cerr<<"actor pixel differences="<<count<<" rgb="<<rgb<<" alpha="<<alpha
+            <<" max_rgba="<<max_error[0]<<','<<max_error[1]<<','<<max_error[2]<<','<<max_error[3]<<'\n';
+        return count==0;
+    };
     auto ink_state=gs;
     ink_state.ctx[0].xyoffset=std::uint64_t(1728*16)|(std::uint64_t(1824*16)<<32);
     const auto draw_dialogue=[&](unsigned reveal,bool authored) {
         ::at1::native_ui::Canvas canvas;
-        if(authored)canvas.visual_owner={::at1::native_ui::VisualProducer::dialogue,1,0};
+        // The reference is an independent stable canvas owner, so drawing it
+        // cannot advance the held dialogue's reveal or open/close timeline.
+        canvas.visual_owner={::at1::native_ui::VisualProducer::dialogue,authored ? 1u : 2u,0};
         canvas.x=18;canvas.y=14;canvas.width=12;canvas.height=2;canvas.raster_scale=4;
         const auto stride=canvas.width*canvas.raster_scale;
         canvas.rgba.resize(stride*canvas.height*canvas.raster_scale);
@@ -1815,20 +1851,20 @@ void actor_cel_motion_regression(bool ordinary,bool dialogue=false) {
             object.source.version=scene_source::qmap_version;object.source.kind=scene_source::qmap_rectangle;
             object.source.local[0]=object.geometry->vertices[0].local;
             object.source.local[1]=object.geometry->vertices[1].local;
-            object.source.anchor={x+span/2,15,900,1};
-            object.source.billboard={scene_source::Vector{1,0,0,0},scene_source::Vector{0,1,0,0},scene_source::Vector{0,0,1,0}};
+            object.anchor={x+span/2,15,900,1};
+            object.billboard={scene_source::Vector{1,0,0,0},scene_source::Vector{0,1,0,0},scene_source::Vector{0,0,1,0}};
             auto &camera=object.source.camera;
             camera.identity=camera.generation=1;camera.sample=token;
             camera.view={scene_source::Vector{1,0,0,0},scene_source::Vector{0,1,0,0},
                          scene_source::Vector{0,0,1,0},scene_source::Vector{0,0,0,1}};
-            camera.projection=camera.view;camera.axes=object.source.billboard;camera.eye={0,0,0,1};camera.bias_zoom={0,0,1,0};
+            camera.projection=camera.view;camera.axes=object.billboard;camera.eye={0,0,0,1};camera.bias_zoom={0,0,1,0};
             object.model[0][0]=span/2;object.model[1][1]=3;
             object.uv_transform={4,4,float(uv)/16.f,0.5f};
             owner.publish(object);
             draw_world_geometry(material,object);
         } else {
-            // Independent ordinary raster control at the requested sampled
-            // pose, with no persistent resource or interpolation identity.
+            // Independent projected corners at the requested sampled pose,
+            // without an animation owner or interpolation channel.
             std::array<Vertex,2> stock{};
             const auto origin=material.ctx[0].xyoffset;
             for(unsigned i=0;i<stock.size();++i) {
@@ -1838,7 +1874,34 @@ void actor_cel_motion_regression(bool ordinary,bool dialogue=false) {
                 corner.z=900;corner.r=corner.g=corner.b=corner.a=128;
                 corner.u=uv+i*64;corner.v=8+i*64;corner.q=1;corner.f=255;
             }
-            apron_draw(material,stock.data(),int(stock.size()),cel,palette_source);
+            if (ordinary) {
+                // Native source-over uses fractional attachment blending;
+                // the raw Screen alpha-test path rounds its signed integer
+                // product first. Compare exact native pixels against literal
+                // projected corners, without the actor's model or history.
+                auto mesh=std::make_shared<scene_source::WorldGeometry>();
+                mesh->revision=1;mesh->count=2;mesh->topology=scene_source::WorldTopology::rectangle;
+                for (unsigned i=0;i<stock.size();++i) {
+                    auto &vertex=mesh->vertices[i];
+                    vertex.local={float(stock[i].x)/16.f,float(stock[i].y)/16.f,float(stock[i].z),1};
+                    vertex.uv={float(stock[i].u)/16.f,float(stock[i].v)/16.f};
+                    vertex.rgba=0x80808080u;
+                }
+                scene_source::WorldDraw control;
+                control.resource=0x514d4150;control.instance=1;control.lifetime=1;control.frame=token;
+                control.geometry=std::move(mesh);control.space=scene_source::WorldSpace::world;
+                control.tex0=material.ctx[0].tex0;control.prim=0x156;
+                control.image_source=cel;control.palette_source=palette_source;
+                control.source.version=scene_source::qmap_version;control.source.kind=scene_source::qmap_rectangle;
+                control.source.local[0]=control.geometry->vertices[0].local;
+                control.source.local[1]=control.geometry->vertices[1].local;
+                auto &camera=control.source.camera;
+                camera.identity=2;camera.generation=1;camera.sample=token;
+                camera.view=camera.projection=control.model;
+                camera.axes={control.model[0],control.model[1],control.model[2]};
+                camera.eye={0,0,0,1};camera.bias_zoom={0,0,1,0};
+                draw_world_geometry(material,control);
+            } else apron_draw(material,stock.data(),int(stock.size()),cel,palette_source);
         }
         if (dialogue) {
             if (reveal) draw_dialogue(reveal,bool(name));
@@ -1846,15 +1909,23 @@ void actor_cel_motion_regression(bool ordinary,bool dialogue=false) {
             queue_state(gs,occluder,0);
         }
         flush_all();submit();
-        if (dialogue && !name)
-            reference_depth=depth_probe->read(hw::scene_attachment().depth,w,h);
         hw::scene_picture({fixture_color,w,h,token},bool(name),true);
         const auto seal=hw::scene_seal_texture();
         need(bool(seal),"actor native color seal");submit();
         auto motion=hw::take_visual_scene(token,layout,apron_time(token));
-        need(bool(motion)==bool(name) && (!motion || motion->scene),
-             "actor motion endpoint retention");
-        resolve_apron_pixels();
+        need(motion && motion->picture==token && motion->layout==layout && motion->target &&
+             motion->target->color()==seal.color && motion->target->generation()==seal.generation &&
+             motion->target->layout()==s::VisualLayout{layout,seal.width,seal.height},
+             "actor or control publication must own the exact sealed picture");
+        if (name) need(motion->scene && !motion->fixed_sample_ns,"actor motion endpoint retention");
+        else if (motion->scene) {
+            // The independent control has no authored clock. Its deferred
+            // tape is sampled at its fixed source time.
+            need(motion->fixed_sample_ns==0,"ordinary control invented a live motion sample");
+        } else need(motion->source_pixels_current && motion->can_present_source() && !motion->fixed_sample_ns,
+                    "ordinary control must certify its exact physical color");
+        const auto surface=resolve_apron_pixels();
+        if (dialogue && !name) reference_depth=depth_probe->read(surface.depth,w,h);
         auto pixels=read_color(seal.color);
         hw::scene_extent(w,h,w,h);
         return std::pair{std::move(motion),std::move(pixels)};
@@ -1891,7 +1962,7 @@ void actor_cel_motion_regression(bool ordinary,bool dialogue=false) {
             // Ordinary draws at the independently calculated pose, with
             // the same source-owned left ink and subsequent foreground.
             const auto [unmarked,expected]=frame(52602+step,18.25f+step,1,0,0,6,8,1);
-            need(!unmarked && read_color(color)==expected,"retained ink order, blend or reveal differed from source");
+            need(unmarked && same_pixels(read_color(color),expected),"retained ink order, blend or reveal differed from source");
             need(depth_probe->read(target->views().depth,w,h)==reference_depth,"held canvas changed scene depth");
         }
         need(read_color(left->target->color())==left_rgb && read_color(right->target->color())==right_rgb,
@@ -1955,7 +2026,7 @@ void actor_cel_motion_regression(bool ordinary,bool dialogue=false) {
     const auto enc=at1VkBeginEncoding(g_device);
     need(right->scene->record_at(ApronPhase{1,2}.between(left->picture,right->picture),enc,*target),"actor-only midpoint encode");
     submit_replay(enc);
-    need(read_color(out)==reference,"midpoint does not match independently drawn left cel at the new origin");
+    need(same_pixels(read_color(out),reference),"midpoint does not match independently drawn left cel at the new origin");
     // Keep each actual pair through its final assertion, then return its seed
     // lease before the next source. Cuts cannot reset the bounded pool while
     // its prior endpoints are still owned.
@@ -2053,11 +2124,11 @@ void world_pass_join_regression(unsigned draws=34,unsigned w=3200,unsigned h=180
     object.source.version=qmap_version;object.source.kind=qmap_rectangle;
     object.source.local[0]=geometry->vertices[0].local;
     object.source.local[1]=geometry->vertices[1].local;
-    object.source.billboard={Vector{1,0,0,0},Vector{0,1,0,0},Vector{0,0,1,0}};
+    object.billboard={Vector{1,0,0,0},Vector{0,1,0,0},Vector{0,0,1,0}};
     auto &camera=object.source.camera;
     camera.identity=camera.generation=camera.sample=1;
     camera.view={Vector{1,0,0,0},Vector{0,1,0,0},Vector{0,0,1,0},Vector{0,0,0,1}};
-    camera.projection=camera.view;camera.axes=object.source.billboard;camera.eye={0,0,0,1};camera.bias_zoom={0,0,1,0};
+    camera.projection=camera.view;camera.axes=object.billboard;camera.eye={0,0,0,1};camera.bias_zoom={0,0,1,0};
     auto ground=state(0,PSMCT24);
     ground.ctx[0].zbuf=0x0a000080u;
     ground.ctx[0].test=0x30000u;
@@ -2078,7 +2149,7 @@ void world_pass_join_regression(unsigned draws=34,unsigned w=3200,unsigned h=180
             object.frame=separate ? 8001 : 8002;object.instance=i+1;
             // Overlapping, deliberately unsorted source Z writes exercise
             // ordered occlusion rather than a list of disjoint rectangles.
-            object.source.anchor={float(18+i%7),float(15+i%5),float(20+(i*13)%37),1};
+            object.anchor={float(18+i%7),float(15+i%5),float(20+(i*13)%37),1};
             object.tint=0x80000000u | (11u+i*2)<<16 | (89u-i*2)<<8 | (41u+i);
             draw_world_geometry(alternate_material && i%2 ? alternate : material,object);
             if(separate)submit();

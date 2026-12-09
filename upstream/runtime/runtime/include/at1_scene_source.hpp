@@ -110,8 +110,6 @@ struct Qmap {
     std::uint32_t version{};    // zero: absent; one: an authored billboard
     std::uint32_t kind{};
     Matrix local{};            // four local XYZW corners before any projection
-    Vector anchor{};           // original placement slot +16, in world units
-    Basis billboard{};         // context +336 first three camera-local columns
     Camera camera{};
     bool operator==(const Qmap &) const = default;
 };
@@ -136,7 +134,7 @@ inline bool valid(const Qmap &q,const Camera *sample=nullptr) noexcept {
     if(!q.version)return true;
     const auto &c=sample ? *sample : q.camera;
     return q.version==qmap_version && (q.kind==qmap_quad || q.kind==actor_strip || q.kind==qmap_rectangle) &&
-           finite(q.local) && finite(q.anchor) && finite(q.billboard) && valid(c);
+           finite(q.local) && valid(c);
 }
 
 // A resource owns local vertices independently of camera publications and
@@ -403,6 +401,22 @@ struct WorldModelState {
     const Matrix &model_matrix(const Matrix &model) const {return joint ? joint->matrices().world : model;}
     bool operator==(const WorldModelState &) const = default;
 };
+// Coefficient ownership is independent of geometry, textures and draw order.
+// A UV expression and a raster draw read the same animation contract without
+// constructing a substitute draw merely to evaluate its model or camera.
+struct WorldMotion {
+    std::shared_ptr<const WorldModelState> program;
+    std::uint8_t actor_opacity{128}; // HSE part opacity in /128 units
+    // One immutable HSE local chart; the parent may move without replacing its cel.
+    std::uint64_t actor_local_revision{};
+    std::shared_ptr<const VisualWorldState> visual,placement_visual;
+    std::shared_ptr<const WorldAnimation> animation;
+    unsigned animation_joint{};
+    std::shared_ptr<const VisualWorldChannel> visual_updates,placement_updates;
+    bool has_visual_camera() const noexcept {
+        return visual || placement_visual || visual_updates || placement_updates;
+    }
+};
 // UV animation may consume a value produced by an earlier native model.
 // Keep its authored operands until the render owner resolves that one value;
 // the resulting immutable lease replaces those operands and bounds history.
@@ -412,7 +426,7 @@ public:
     virtual ~WorldUvAnimation()=default;
     virtual std::array<std::uint32_t,2> sample(std::int64_t game_time_ns) const=0;
 };
-struct WorldUvExpression {
+struct WorldUvExpression : WorldMotion {
     virtual ~WorldUvExpression()=default;
     virtual std::array<std::uint32_t,2> literal_words() const {return literal;}
     enum class Kind : std::uint32_t { constant, stq, color, position, anchor };
@@ -424,10 +438,6 @@ struct WorldUvExpression {
     std::uint32_t vertex{};
     Matrix model{};
     Camera camera{};
-    std::shared_ptr<const WorldModelState> program;
-    std::shared_ptr<const VisualWorldState> visual;
-    std::shared_ptr<const WorldAnimation> animation;
-    unsigned animation_joint{};
     std::shared_ptr<const WorldUvAnimation> literal_animation;
     const Matrix &model_matrix() const {return program ? program->model_matrix(model) : model;}
 };
@@ -488,19 +498,54 @@ inline bool valid(const WorldActorPose &pose) noexcept {
 }
 inline constexpr unsigned floor_clip_capacity=8;
 inline constexpr unsigned floor_corner_capacity=10;
-struct WorldDraw {
+// The numerical local state is shared by source publication, interpolation,
+// material coverage and GPU recording. Resource/animation leases never become
+// a sampled pose, and the camera keeps its independent publication identity.
+struct WorldPose {
+    Matrix model{{{1,0,0,0},{0,1,0,0},{0,0,1,0},{0,0,0,1}}};
+    Vector anchor{}; // original placement in world units
+    Basis billboard{}; // authored camera-local columns
+    WorldParticleState particle{};
+    Vector uv_transform{1,1,0,0};
+    // Inward source-space half-planes, after the floor model transform.
+    std::array<Vector,floor_clip_capacity> floor_planes{};
+    std::uint32_t tint{0x80808080u};
+    float fog{255.f};
+    unsigned floor_plane_count{};
+    bool operator==(const WorldPose &) const = default;
+};
+static_assert(sizeof(WorldPose)==64+16+48+96+16+floor_clip_capacity*16+12);
+static_assert(std::is_trivially_copyable_v<WorldPose>);
+
+// An evaluation owns only its numerical result and the sampled skin palette.
+// Mesh, material, image and author-channel ownership remain with the source.
+struct WorldSample : WorldPose {
+    Camera camera;
+    std::optional<Matrix> normal;
+    std::shared_ptr<const SkinPalette> skin;
+    WorldSample()=default;
+    WorldSample(const WorldPose &pose,const Camera &view):WorldPose(pose),camera(view) {}
+};
+struct WorldModelSample {
+    const WorldModelState *program{};
+    const Camera *camera{};
+    const Matrix *normal{};
+    const SkinPalette *skin{};
+    WorldModelSample()=default;
+    WorldModelSample(const WorldMotion &motion,const Camera &view)
+        :program(motion.program.get()),camera(motion.has_visual_camera() ? &view : nullptr) {}
+    WorldModelSample(const WorldMotion &motion,const WorldSample &sample)
+        :WorldModelSample(motion,sample.camera) {
+        normal=sample.normal ? &*sample.normal : nullptr;skin=sample.skin.get();
+    }
+};
+struct WorldDraw : WorldPose, WorldMotion {
     std::uint64_t resource{}, instance{}, lifetime{}, frame{};
     std::shared_ptr<const WorldGeometry> geometry;
     WorldMaterialLease material;
-    std::shared_ptr<const WorldModelState> program;
     bool material_only{};
-    std::uint8_t actor_opacity{128}; // HSE part opacity in /128 units
     std::uint32_t actor_rgba{0x80808080u}; // unmodulated parent color for serialized HSE submissions
-    // A nonzero revision identifies one immutable local HSE chart. The
-    // shared actor channel may animate its model, never substitute another cel.
-    std::uint64_t actor_local_revision{};
-    Qmap source{}; // authored camera and billboard pose; never a projected quad
-    Matrix model{{{1,0,0,0},{0,1,0,0},{0,0,1,0},{0,0,0,1}}};
+    Qmap source{}; // immutable local chart and the authored camera observation
     // Explicit source write before sampling. Models with a material record
     // inherit its TEX0/CLUT instead of supplying a separate write.
     std::optional<std::uint64_t> tex0;
@@ -511,28 +556,10 @@ struct WorldDraw {
     std::optional<std::array<std::int32_t,4>> atlas_cell;
     std::uint32_t prim{};
     WorldSpace space{WorldSpace::billboard};
-    WorldParticleState particle{};
-    std::uint32_t tint{0x80808080u}; // RGBA /128; fades update instance state only
-    float fog{255.f};
-    Vector uv_transform{1,1,0,0}; // local UV scale XY and offset ZW
     PanoramaEdge panorama_edge{}; // source-authenticated panorama continuation
-    // Inward source-space half-planes, after the floor's model transform.
-    std::array<Vector,floor_clip_capacity> floor_planes{};
-    unsigned floor_plane_count{};
-    std::shared_ptr<const VisualWorldState> visual;
-    std::shared_ptr<const VisualWorldState> placement_visual;
-    std::shared_ptr<const WorldAnimation> animation;
-    unsigned animation_joint{};
-    // Meshes sharing a sampled skin retain a single immutable palette.
-    std::optional<Matrix> visual_normal;
-    std::shared_ptr<const SkinPalette> visual_blend;
     // Explicit simulation membership event. An unset value means the owner
     // predates this observation, such as a world restored from a checkpoint.
     VisualTime birth_time{};
-    // A native simulation owner can publish coefficients without issuing a
-    // raster draw. Existing resource instances retain this typed channel.
-    std::shared_ptr<const VisualWorldChannel> visual_updates{};
-    std::shared_ptr<const VisualWorldChannel> placement_updates{};
     void resolve_joint_model() {
         if(!program || !program->joint)return;
         model=program->joint->matrices().world;
@@ -540,8 +567,8 @@ struct WorldDraw {
     }
 };
 inline void apply_actor_pose(WorldDraw &draw,const WorldActorPose &pose) noexcept {
-    draw.source.anchor=pose.anchor;
-    draw.source.billboard=pose.billboard;
+    draw.anchor=pose.anchor;
+    draw.billboard=pose.billboard;
     const auto alpha=((pose.rgba>>24)*draw.actor_opacity)/128u;
     draw.tint=(pose.rgba&0xffffffu)|(alpha<<24);
 }
@@ -584,7 +611,8 @@ inline bool valid(const WorldDraw &draw,const Camera *sample=nullptr) noexcept {
          draw.geometry->count>floor_corner_capacity || draw.space!=WorldSpace::world))) return false;
     for (unsigned i=0;i<draw.floor_plane_count;++i) if (!finite(draw.floor_planes[i])) return false;
     return draw.resource && draw.instance && draw.lifetime && draw.geometry && valid_lease(*draw.geometry) &&
-        draw.source.version && valid(draw.source,sample) && finite(draw.model) && finite(draw.uv_transform) &&
+        draw.source.version && valid(draw.source,sample) && finite(draw.model) && finite(draw.anchor) &&
+        finite(draw.billboard) && finite(draw.uv_transform) &&
         std::isfinite(draw.fog) && draw.fog>=0 && draw.fog<=255 &&
         (draw.space==WorldSpace::billboard || draw.space==WorldSpace::world ||
          (draw.space==WorldSpace::particle && finite(draw.particle.extent_rotation) &&

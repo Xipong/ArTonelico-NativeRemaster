@@ -47,10 +47,10 @@ void reset_world_preparation(WorldInstance &node) {
 }
 
 pc_material::Proof world_pc_proof(const WorldInstance &node,
-        const SceneWorldDraw &sample,const WorldDrawParameters &state,const WorldModelUniform &program,
+        const SampledWorld &sample,const WorldDrawParameters &state,const WorldModelUniform &program,
         WorldDrawPreparation &preparation) {
     // A held pose owns immutable opacity inputs, including the decoded view.
-    const bool source=&sample==&node.source && &state==&preparation.state && &program==&node.program_state;
+    const bool source=&sample.pose==&node.source.object && &state==&preparation.state && &program==&node.program_state;
     if (source && preparation.source_pc_proof) return *preparation.source_pc_proof;
     const auto &material=*node.material;
     const auto &raster=material.authored;
@@ -68,7 +68,7 @@ pc_material::Proof world_pc_proof(const WorldInstance &node,
                 program.info[0]==9 || program.info[0]==10 ? program.color[3] : 1.f);
         }
         const auto texture=material.replacement ? material.replacement->texture : node.sampled_texture();
-        const auto tint=sample.object.tint>>24;
+        const auto tint=sample.pose.tint>>24;
         inputs.source_alpha=pc_material::shaded_alpha(raster,
             texture ? texture->alpha : pc_material::AlphaRange{},vertices,tint);
         // With unfiltered level-zero stock texels the sampled opacity is
@@ -84,19 +84,18 @@ pc_material::Proof world_pc_proof(const WorldInstance &node,
             only_zero_can_fail=(raster.alpha_fail==1 || raster.alpha_fail==3) &&
                 !pc_material::passes_alpha(raster.alpha,0,raster.reference) &&
                 pc_material::coverage(raster.alpha,raster.reference,opaque)==1;
-            if(sample.native_image && !material.setup[41])point_ink=opaque;
+            if(node.source.native_image && !material.setup[41])point_ink=opaque;
         }
         if (material.atlas_alpha.known && raster.alpha_fail==1 &&
-            !sample.object.program && !state.floor_info[0] &&
-            sample.object.geometry==node.source.object.geometry &&
-            sample.object.uv_transform==std::array{1.f,1.f,0.f,0.f})
+            !sample.program && !state.floor_info[0] &&
+            sample.pose.uv_transform==std::array{1.f,1.f,0.f,0.f})
             atlas_alpha=pc_material::shaded_alpha(raster,material.atlas_alpha,vertices,tint);
     }
     if (raster.needs_rgb()) {
-        const bool bounded_fog=(state.floor_info[0] || sample.object.program || node.mesh->byte_fog) &&
-            sample.object.fog>=0.f && sample.object.fog<=255.f;
+        const bool bounded_fog=(state.floor_info[0] || sample.program || node.mesh->byte_fog) &&
+            sample.pose.fog>=0.f && sample.pose.fog<=255.f;
         inputs.source_rgb=pc_material::shaded_rgb(raster,state.floor_info[0] ? 128u : 255u,
-            sample.object.tint,bounded_fog);
+            sample.pose.tint,bounded_fog);
     }
     auto proof=pc_material::prove(raster,inputs);
     proof.zero_only_failure=only_zero_can_fail;
@@ -115,7 +114,7 @@ pc_material::Proof world_pc_proof(const WorldInstance &node,
         // cell's entire filter footprint, including its neighbours, is zero.
         if (proof.atlas_coverage==0 && !atlas_alpha.maximum && raster.color_mask==7 &&
             raster.blend_a==0 && raster.blend_b==1 && raster.blend_c==0 && raster.blend_d==1 &&
-            node.sampled_texture()==material.texture && sample.native_image==material.native_image && !sample.replacement) {
+            node.sampled_texture()==material.texture && node.source.native_image==material.native_image && !node.source.replacement) {
             proof.zero_source_weight=true;
             proof.bounded_source_weight=true;
         }
@@ -125,7 +124,7 @@ pc_material::Proof world_pc_proof(const WorldInstance &node,
 }
 
 const WorldMaterialPlan &world_pc_material(const WorldInstance &node,
-        const SceneWorldDraw &sample,const WorldDrawParameters &state,const WorldModelUniform &program,bool physical) {
+        const SampledWorld &sample,const WorldDrawParameters &state,const WorldModelUniform &program,bool physical) {
     auto &owner=*node.material;
     auto &plans=owner.plans(physical);
     if (!owner.authored.pose_dependent()) return plans.variants[0];
@@ -156,7 +155,7 @@ bool world_uses_pc_material(const pc_material::Material &material,const SceneDep
 }
 
 bool apply_world_coverage(WorldPaint &paint,const WorldInstance &node,const pc_material::Material &material,
-        const SceneWorldDraw &draw,const WorldDrawParameters &state,
+        const SampledWorld &draw,const WorldDrawParameters &state,
         const scene_source::Camera &camera,qmap_alpha_support::RasterCoverage &coverage) noexcept {
     constexpr scene_source::Matrix identity{{{1,0,0,0},{0,1,0,0},{0,0,1,0},{0,0,0,1}}};
     constexpr scene_source::Basis billboard{identity[0],identity[1],identity[2]};
@@ -164,20 +163,21 @@ bool apply_world_coverage(WorldPaint &paint,const WorldInstance &node,const pc_m
     // leaves their order, original mesh, sample interpolants and depth tests
     // intact. A sampled projection outside this affine billboard chart uses
     // its full asset bounds.
-    const auto &sample=draw.object;
+    const auto &sample=draw.pose;
+    const auto &source=node.source.object;
     // The two triangles of a certified rectangle own disjoint samples. Each
     // gate can draw the complete mesh without interleaving per triangle.
     // Recheck the camera on every sampled pose, including a prepared mesh.
-    if (paint.paired_coverage && node.mesh->rectangle_pair && !sample.program &&
-        sample.space!=scene_source::WorldSpace::particle && !state.parameters[2] &&
+    if (paint.paired_coverage && node.mesh->rectangle_pair && !draw.program &&
+        source.space!=scene_source::WorldSpace::particle && !state.parameters[2] &&
         !state.floor_info[0] && !state.floor_info[1] && field_rectangle_chart(state,camera))
         paint.paired_coverage=false;
     const auto &owner=*node.material;
-    if(!owner.qmap_support || draw.native_image!=owner.native_image || draw.replacement ||
+    if(!owner.qmap_support || node.source.native_image!=owner.native_image || node.source.replacement ||
        material.intent!=pc_material::Intent::source_over || material.pass_count!=2 ||
-       sample.geometry!=owner.qmap_geometry || sample.uv_transform!=std::array{1.f,1.f,0.f,0.f} ||
-       sample.space!=scene_source::WorldSpace::billboard || sample.model!=identity ||
-       sample.source.billboard!=billboard || sample.program || sample.floor_plane_count || state.parameters[2]!=0.f)return true;
+       source.geometry!=owner.qmap_geometry || sample.uv_transform!=std::array{1.f,1.f,0.f,0.f} ||
+       source.space!=scene_source::WorldSpace::billboard || sample.model!=identity ||
+       sample.billboard!=billboard || draw.program || sample.floor_plane_count || state.parameters[2]!=0.f)return true;
     const auto &asset=*owner.qmap_support;
     if(!asset.count)return false;
     const auto crop=[&](const auto &bounds) {
@@ -336,12 +336,12 @@ bool field_rectangle_chart(const WorldDrawParameters &state,const scene_source::
 }
 
 std::optional<scene_snapshot_batch::Rect> projected_triangle_writes(const WorldInstance &node,
-        const SceneWorldDraw &sample,const scene_source::Camera &camera,const WorldDrawParameters &state,
+        const scene_source::Camera &camera,const WorldDrawParameters &state,
         const WorldModelUniform &model) {
     using Box=scene_snapshot_batch::Rect;
     using Topology=scene_source::WorldTopology;
     const auto &mesh=*node.mesh->source;
-    if(sample.object.space==scene_source::WorldSpace::particle || (node.mesh->count>24 && !model.info[1]) ||
+    if(node.source.object.space==scene_source::WorldSpace::particle || (node.mesh->count>24 && !model.info[1]) ||
        !WorldSnapshotProjection::supports(state) ||
        (mesh.topology!=Topology::triangles && mesh.topology!=Topology::strip && mesh.topology!=Topology::fan))return {};
     std::optional<WorldSnapshotProjection> projection;
@@ -349,7 +349,7 @@ std::optional<scene_snapshot_batch::Rect> projected_triangle_writes(const WorldI
         if (!WorldSnapshotProjection::supports(state,model))return {};
         projection.emplace(state,model);
     } else {
-        if (sample.object.space!=scene_source::WorldSpace::world || !node.mesh->unit_w ||
+        if (node.source.object.space!=scene_source::WorldSpace::world || !node.mesh->unit_w ||
             !WorldSnapshotProjection::supports_field(state,camera))return {};
         projection.emplace(state,camera);
     }
@@ -365,24 +365,25 @@ std::optional<scene_snapshot_batch::Rect> projected_triangle_writes(const WorldI
 }
 
 const WorldDrawParameters &sampled_world_uniform(std::optional<WorldDrawParameters> &evaluated,
-        const WorldInstance &node,const SceneWorldDraw &sample,const Gen &target,bool physical) {
+        const WorldInstance &node,const SampledWorld &sample,const Gen &target,bool physical) {
     auto &preparation=node.preparation(physical);
     // A source can be overwritten or retired without ever being sampled.
     // Bind its reference pose to the first actual viewport. Later viewports
     // and interpolated poses take the normal evaluation and comparison below.
     if(preparation.pending_source_pose) {
-        const auto state=world_uniform(node.source,target,*node.mesh,node.skin_prefix.get());
+        const auto state=world_uniform(node.source,SampledWorld{node.source.object,node.source.object,node.source.object.source.camera},
+            target,*node.mesh,node.skin_prefix.get());
         // Only the last owner can recycle this instance. Its uniform slice
         // can survive the next publication if the complete pose still agrees.
         if(preparation.uniform && preparation.state!=state)preparation.uniform={};
         preparation.state=state;
         preparation.pending_source_pose=false;
-        if(&sample==&node.source)return preparation.state;
+        if(&sample.pose==&node.source.object)return preparation.state;
     }
     const std::array rect{float(target.logical_w),float(target.logical_h),float(target.h),target.x_scale};
-    if(&sample!=&node.source || !preparation.held_local.value_or(false) || preparation.state.rect!=rect ||
-       preparation.state.parameters[1]!=float(target.w) || sample.object.panorama_edge!=scene_source::PanoramaEdge::none)
-        evaluated=world_uniform(sample,target,*node.mesh,node.skin_prefix.get());
+    if(&sample.pose!=&node.source.object || !preparation.held_local.value_or(false) || preparation.state.rect!=rect ||
+       preparation.state.parameters[1]!=float(target.w) || sample.author.panorama_edge!=scene_source::PanoramaEdge::none)
+        evaluated=world_uniform(node.source,sample,target,*node.mesh,node.skin_prefix.get());
     return evaluated && !(*evaluated==preparation.state) ? *evaluated : preparation.state;
 }
 

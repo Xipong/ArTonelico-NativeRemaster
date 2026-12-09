@@ -299,22 +299,19 @@ std::shared_ptr<const WorldUvResident> sample_world_uv_value(At1VkEncoder encode
         }
         // Preserve the original top-down pose sampling order, then emit
         // compute from the oldest dependency to the newest consumer.
-        scene_source::WorldDraw object;
-        object.model=expression.model_matrix();object.source.camera=expression.camera;object.program=expression.program;
-        object.visual=expression.visual;object.animation=expression.animation;object.animation_joint=expression.animation_joint;
-        visual_state::evaluate_into(object,{0,time_ns});
-        auto program=world_model_uniform(object);
+        scene_source::WorldSample pose;
+        pose.model=expression.model_matrix();pose.camera=expression.camera;
+        visual_state::evaluate_into(pose,expression,{0,time_ns});
+        auto program=world_model_uniform({expression,pose});
         auto dependency=expression.program ? retained_world_uv_value(expression.program->uv) : nullptr;
-        pending.push_back({std::move(current),dependency,object.model,std::move(program)});
+        pending.push_back({std::move(current),dependency,pose.model,std::move(program)});
         current=std::move(dependency);
     }
     while(!pending.empty()) {
         const auto &next=pending.back();
         const auto &expression=*next.source->sampled_source;
-        scene_source::WorldDraw original;
-        original.program=expression.program;original.source.camera=expression.camera;original.visual=expression.visual;
         auto result=next.source;
-        if(next.model!=expression.model_matrix() || next.program!=world_model_uniform(original) || sampled!=next.dependency)
+        if(next.model!=expression.model_matrix() || next.program!=world_model_uniform({expression,expression.camera}) || sampled!=next.dependency)
             result=materialize_world_uv(encoder,expression,next.program,next.model,sampled,before_compute);
         samples.emplace(next.source,result);
         sampled=std::move(result);

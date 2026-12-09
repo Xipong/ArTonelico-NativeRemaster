@@ -233,7 +233,10 @@ void queue_actors() {
                 for (unsigned j=0;j<effect->count;++j)effect->vertices[j].extra={128,48,92,128};
             } else {
                 source.space=scene_source::WorldSpace::particle;
-                source.source.anchor={0,0,200,1};
+                [&]<class Draw>(Draw &draw) {
+                    if constexpr(requires {draw.anchor;})draw.anchor={0,0,200,1};
+                    else draw.source.anchor={0,0,200,1};
+                }(source);
                 source.particle.extent_rotation={11,9,.8f,.6f};
                 for (unsigned j=0;j<effect->count;++j)
                     effect->vertices[j].local={corners[j][0] ? 1.f : -1.f,corners[j][1] ? 1.f : -1.f,0,1};

@@ -282,13 +282,13 @@ void source_switch_event() {
     check(field_camera::visual_updates(*current)==updates,"source switch detached the context's retained owners");
     const auto curve=field_camera::visual_lease(*current);
     const auto activation=current->time.time_ns;
-    const auto before=visual_state::evaluate(retained,activation-1).source.camera;
+    const auto before=visual_state::evaluate(retained,activation-1).camera;
     check(before.identity==first.camera.identity && same_bits(before.view,first.camera.view) &&
           same_bits(before.projection,first.camera.projection),"new camera applied before its source-switch event");
     const auto detached=field_camera::visual_snapshot(first.camera);
     check(detached!=retained.visual && !detached->camera_updates && detached==field_camera::visual_snapshot(first.camera),
           "an old observation attached to the replacement camera");
-    const auto after=visual_state::evaluate(retained,activation).source.camera;
+    const auto after=visual_state::evaluate(retained,activation).camera;
     check(after.identity==current->identity && same_bits(after.view,current->view) &&
           same_bits(after.projection,current->projection),"camera source switch missed its exact activation");
     check(curve->sample(activation-1).identity==first.camera.identity && lease->sample(activation).identity==first.camera.identity,

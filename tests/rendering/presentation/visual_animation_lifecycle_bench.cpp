@@ -247,11 +247,11 @@ void field_actors() {
                     if(!scene::prepare_part(actor,part,source,values,1))
                         throw std::runtime_error("missing part");
                 }
-                auto draw=actor.parts[part].draw;
-                visual_state::evaluate_into(draw,{1,time});
-                hash_vector(draw.source.anchor);
+                const auto &source=actor.parts[part].draw;
+                auto draw=visual_state::evaluate(source,{1,time});
+                hash_vector(draw.anchor);
                 hash_matrix(draw.model);
-                digest^=draw.instance;
+                digest^=source.instance;
             }
         }
         if(tick==100)capture::configure();

@@ -2175,16 +2175,16 @@ void actor_placements() {
     assert(recorded.size()==4 && recorded[0].instance==21 && recorded[1].instance==22 &&
            recorded[2].instance==21 && recorded[3].instance==22);
     assert(recorded[0].frame==0 && recorded[2].frame==91 && recorded[3].source.camera.sample==sample.sample);
-    assert(recorded[0].source.anchor[0]==5 && recorded[2].source.anchor[0]==14 &&
-           recorded[0].source.billboard==pose.billboard);
+    assert(recorded[0].anchor[0]==5 && recorded[2].anchor[0]==14 &&
+           recorded[0].billboard==pose.billboard);
     assert(recorded[0].tint==0x5f102030u && recorded[1].tint==0x3b102030u &&
            recorded[2].tint==0x48112233u && recorded[3].tint==0x2d112233u);
     assert(recorded[2].image_source==image_a && recorded[2].geometry==geometry &&
-           first->source.anchor==scene_source::Vector{} && first->tint==0x80808080u);
+           first->anchor==scene_source::Vector{} && first->tint==0x80808080u);
     pose.anchor[0]=std::numeric_limits<float>::quiet_NaN();
     assert(!submit(ee,0,roster,camera,92,pose) && recorded.size()==4);
     assert(at1_geometry::world_placement_batch_submit.load()(ee,0,roster,camera,93));
-    assert(gpu::drawn.tint==second->tint && gpu::drawn.source.anchor==second->source.anchor && recorded.size()==4);
+    assert(gpu::drawn.tint==second->tint && gpu::drawn.anchor==second->anchor && recorded.size()==4);
 }
 
 void shared_placement_inputs() {
@@ -2250,7 +2250,7 @@ void shared_placement_inputs() {
         }
         for(unsigned j=0;j<2;++j) {
             const auto &draw=gpu::actor_draws[2*i+j];
-            assert(draw.source.anchor[0]==float(i) && draw.frame==i+100 &&
+            assert(draw.anchor[0]==float(i) && draw.frame==i+100 &&
                    draw.geometry==geometry && draw.source.camera.sample==sample);
         }
     }

@@ -84,8 +84,8 @@ scene_source::WorldDraw world_shape(unsigned id,scene_source::WorldTopology topo
     camera.identity=camera.generation=camera.sample=1;
     for(unsigned axis=0;axis<4;++axis)camera.view[axis][axis]=camera.projection[axis][axis]=1.f;
     camera.projection[3][3]=2.f;camera.eye={0,0,0,1};camera.bias_zoom={0,0,1,0};
-    for(unsigned axis=0;axis<3;++axis)camera.axes[axis][axis]=object.source.billboard[axis][axis]=1.f;
-    object.source.anchor={0,0,0,1};
+    for(unsigned axis=0;axis<3;++axis)camera.axes[axis][axis]=object.billboard[axis][axis]=1.f;
+    object.anchor={0,0,0,1};
     return object;
 }
 void world_surface_pixels(unsigned scale) {
@@ -222,8 +222,8 @@ void indexed_atlas_kicks() {
             for(unsigned i=0;i<4;++i)camera.view[i][i]=camera.projection[i][i]=1.f;
             camera.view[3]={2,4,6,1};camera.projection[3][3]=2.f;
             camera.eye={-2,-4,-6,1};camera.bias_zoom={0,0,1,0};
-            for(unsigned i=0;i<3;++i)camera.axes[i][i]=object.source.billboard[i][i]=1.f;
-            object.source.anchor={4,4,4,1};
+            for(unsigned i=0;i<3;++i)camera.axes[i][i]=object.billboard[i][i]=1.f;
+            object.anchor={4,4,4,1};
             object.tint=rectangle?0x40808080u:0x80808080u;object.fog=rectangle?173.f:255.f;
             for(unsigned i=0;i<mesh->count;++i) {
                 const unsigned ix=rectangle?i:i&1,iy=rectangle?i:i>>1;

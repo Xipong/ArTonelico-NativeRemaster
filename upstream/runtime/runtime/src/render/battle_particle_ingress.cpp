@@ -119,8 +119,8 @@ const std::shared_ptr<const scene_source::WorldGeometry> &mesh(bool rectangle) {
 void source_pose(Lifetime &life,const binding::PoolSlot &slot) {
     auto &draw=life.draw;
     draw.source.version=scene_source::qmap_version;draw.source.kind=scene_source::actor_strip;
-    draw.source.anchor=binding::retained_position(slot.record);
-    draw.source.billboard={identity[0],identity[1],identity[2]};
+    draw.anchor=binding::retained_position(slot.record);
+    draw.billboard={identity[0],identity[1],identity[2]};
     draw.particle.translation=read<Vector>(slot.pool+32);draw.particle.translation[3]=1;
     const auto model=ld32(slot.record+24);draw.model=model ? read<Matrix>(model) : identity;
     camera(draw);life.source_frame=frame_count();

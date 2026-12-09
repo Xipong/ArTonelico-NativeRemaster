@@ -871,7 +871,7 @@ void verify_motion() {
     const auto first=run(80),moved=run(83,true);
     check(first.geometry==moved.geometry && first.instance==moved.instance && first.lifetime==moved.lifetime,
           "camera/actor movement must retain the same mesh and allocation identity");
-    check(first.source.anchor[0]+3==moved.source.anchor[0] && first.model==moved.model &&
+    check(first.anchor[0]+3==moved.anchor[0] && first.model==moved.model &&
           first.uv_transform==moved.uv_transform,"movement changes only instance placement");
     check(first.tex0==0x20157c85ddb09d00ull && first.prim==0x156,"original HSE material and primitive");
     check(first.image_source==scene_source::ImageSource{image_descriptor,0,0} && moved.image_source==first.image_source,
@@ -924,7 +924,7 @@ void verify_motion() {
     const auto restored=run(89,true,true);
     check(restored.geometry==reused.geometry && restored.lifetime!=reused.lifetime && restored.instance!=reused.instance,
           "saved material continuation must republish source into the restored scene lifetime");
-    check(restored.source.anchor[0]==89 && restored.model==reused.model,
+    check(restored.anchor[0]==89 && restored.model==reused.model,
           "restored material continuation must retain exact source transforms");
     // Execute the authenticated multi-part owner and its real epilogue.
     // The movie/effect and paused cold-resource paths above use the original
@@ -1003,7 +1003,7 @@ void verify_motion() {
         const auto &unbatched=unbatched_pose[i];
         check(batched.instance==unbatched.instance && batched.resource==unbatched.resource &&
               batched.geometry==unbatched.geometry && batched.model==unbatched.model &&
-              batched.source.anchor==unbatched.source.anchor && batched.source.billboard==unbatched.source.billboard &&
+              batched.anchor==unbatched.anchor && batched.billboard==unbatched.billboard &&
               batched.tint==unbatched.tint && batched.tex0==unbatched.tex0 &&
               batched.palette_source==unbatched.palette_source,
               "native pose publication differs from the original per-part native output");
@@ -1030,7 +1030,7 @@ void verify_motion() {
     scene_source::apply_actor_pose(moved_front,moved_placement);
     scene_source::apply_actor_pose(moved_back,moved_placement);
     check(moved_front.tint==moved_color && moved_back.tint==0x48112233u &&
-          moved_front.source.anchor==moved_anchor && moved_back.source.billboard==moved_billboard,
+          moved_front.anchor==moved_anchor && moved_back.billboard==moved_billboard,
           "actor-level tint and body basis changed part opacity or orientation");
     st16(component+2*part_size,15);
     run_actor(true);
@@ -1262,14 +1262,14 @@ void verify_actor_simulation_updates() {
     ++motion_frame;
     const auto turn=tick(12,2,0x40404040);
     const auto halfway=visual_state::evaluate(retained,start+(turn-start)/2);
-    check(std::abs(halfway.source.anchor[0]-6)<.0001f,"retained actor lost simulation movement without a draw");
+    check(std::abs(halfway.anchor[0]-6)<.0001f,"retained actor lost simulation movement without a draw");
     check(std::abs(halfway.model[0][0]-width*1.5f)<.0001f,"retained actor lost simulation scale without a draw");
     check(halfway.tint==0x60606060,"retained actor lost simulation tint without a draw");
     auto immutable=retained;retained.visual->object->sample(immutable,turn);
     check(immutable.model==retained.model,"native updates mutated an older coefficient lease");
     ++motion_frame;
     const auto end=tick(0,1,0x80808080);
-    check(std::abs(visual_state::evaluate(retained,turn+(end-turn)/2).source.anchor[0]-6)<.0001f,
+    check(std::abs(visual_state::evaluate(retained,turn+(end-turn)/2).anchor[0]-6)<.0001f,
           "retained actor joined two drawn endpoints and lost the simulated turn");
 
     // Keep the model stationary for a second without rebuilding a raster
@@ -1279,7 +1279,7 @@ void verify_actor_simulation_updates() {
     ++motion_frame;const auto moved=tick(4,3,0x80808080);
     const auto after_rest=visual_state::evaluate(retained,rest+(moved-rest)/2);
     check(std::abs(after_rest.model[0][0]-2*width)<.0001f,"actor local transform interpolated through a long rest");
-    check(std::abs(after_rest.source.anchor[0]-2)<.0001f,"actor placement interpolated through a long rest");
+    check(std::abs(after_rest.anchor[0]-2)<.0001f,"actor placement interpolated through a long rest");
     check(world_draws.empty(),"simulation owner updates entered a raster writer");
     capture::configure();
 }

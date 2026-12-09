@@ -47,22 +47,24 @@ scene_source::Vector world_matrix_vector(const scene_source::Matrix &matrix,cons
     return result;
 }
 
-live::WorldDrawParameters world_uniform(const SceneWorldDraw &draw,const live::Gen &target,const live::WorldMesh &mesh,
+live::WorldDrawParameters world_uniform(const SceneWorldDraw &draw,const live::SampledWorld &sample,
+        const live::Gen &target,const live::WorldMesh &mesh,
         const live::WorldSkinPrefix *prefix) {
     const auto &object=draw.object;
+    const auto &pose=sample.pose;
+    const auto &camera=sample.camera;
     const bool uses_prefix=prefix && prefix->storage;
     live::WorldDrawParameters state;
     state.rect={float(target.logical_w),float(target.logical_h),float(target.h),target.x_scale};
-    state.model=object.model;
-    for (unsigned i=0;i<3;++i) state.billboard[i]=object.source.billboard[i];
-    state.billboard[3]=object.source.anchor;
+    state.model=pose.model;
+    for (unsigned i=0;i<3;++i) state.billboard[i]=pose.billboard[i];
+    state.billboard[3]=pose.anchor;
     if(object.space==scene_source::WorldSpace::particle) {
-        state.billboard[0]=object.particle.extent_rotation;
-        state.billboard[1]=object.particle.translation;
+        state.billboard[0]=pose.particle.extent_rotation;
+        state.billboard[1]=pose.particle.translation;
         constexpr scene_source::Matrix identity{{{1,0,0,0},{0,1,0,0},{0,0,1,0},{0,0,0,1}}};
-        const auto &camera=object.source.camera;
-        state.particle_camera={object.particle.camera_transform==identity ? camera.view :
-            world_matrix_product(camera.view,object.particle.camera_transform),camera.projection};
+        state.particle_camera={pose.particle.camera_transform==identity ? camera.view :
+            world_matrix_product(camera.view,pose.particle.camera_transform),camera.projection};
     }
     state.xy_kind={float(draw.xy_offset[0]),float(draw.xy_offset[1]),
         float((mesh.remapped_triangles ? 256u : 0u) |
@@ -73,17 +75,17 @@ live::WorldDrawParameters world_uniform(const SceneWorldDraw &draw,const live::G
         object.geometry->topology==scene_source::WorldTopology::lines ||
         object.geometry->topology==scene_source::WorldTopology::line_strip ? 2.f :
         object.geometry->topology==scene_source::WorldTopology::points ? 3.f : 0.f};
-    for (unsigned i=0;i<4;++i) state.tint[i]=float((object.tint>>(8*i))&255u)/128.f;
-    state.uv_transform=object.uv_transform;
-    const bool extend=object.panorama_edge!=scene_source::PanoramaEdge::none && target.widescreen && target.x_scale<1.f &&
+    for (unsigned i=0;i<4;++i) state.tint[i]=float((pose.tint>>(8*i))&255u)/128.f;
+    state.uv_transform=pose.uv_transform;
+    const bool extend=sample.author.panorama_edge!=scene_source::PanoramaEdge::none && target.widescreen && target.x_scale<1.f &&
         target.logical_w==640 && draw.setup[2]==640 && draw.setup[10]==(639u<<16) &&
         object.geometry->topology==scene_source::WorldTopology::fan && object.geometry->count==4;
-    state.parameters={object.fog/255.f,float(target.w),extend ? float(object.panorama_edge) : 0.f};
+    state.parameters={pose.fog/255.f,float(target.w),extend ? float(sample.author.panorama_edge) : 0.f};
     state.source_count=mesh.source_count;
     if(uses_prefix)state.floor_info[2]=prefix->first_vec4;
     state.floor_info[3]=mesh.local_words;
-    if (object.source.version==scene_source::qmap_version && object.space==scene_source::WorldSpace::billboard &&
-        !object.program && !object.floor_plane_count) {
+    if (sample.author.source.version==scene_source::qmap_version && object.space==scene_source::WorldSpace::billboard &&
+        !object.program && !pose.floor_plane_count) {
         constexpr scene_source::Matrix identity{{{1,0,0,0},{0,1,0,0},{0,0,1,0},{0,0,0,1}}};
         if (mesh.unit_w && mesh.finite_depth_positions && std::memcmp(&state.model,&identity,sizeof identity)==0)
             state.xy_kind[2]+=8.f;
@@ -92,10 +94,10 @@ live::WorldDrawParameters world_uniform(const SceneWorldDraw &draw,const live::G
             state.floor_info[2]=object.geometry->vertex(0).rgba;
         }
     }
-    if (object.floor_plane_count) {
+    if (pose.floor_plane_count) {
         state.floor_info[1]=object.geometry->count;
-        for (unsigned i=0;i<object.floor_plane_count;++i) {
-            const auto &p=object.floor_planes[i];
+        for (unsigned i=0;i<pose.floor_plane_count;++i) {
+            const auto &p=pose.floor_planes[i];
             // Prove the entire immutable AABB is inside, with a conservative
             // error margin for the model transform. Only intersecting or
             // unproven planes need the GPU polygon clipping path.
@@ -293,18 +295,18 @@ const live::WorldCameraLease *world_camera_parameters(const scene_source::Camera
     return &lease;
 }
 
-live::WorldModelUniform world_model_uniform(const scene_source::WorldDraw &source,
+live::WorldModelUniform world_model_uniform(const scene_source::WorldModelSample &source,
         std::optional<std::int64_t> raster_time,live::SampledModelCamera *camera) {
     if(!source.program)return {};
     const auto &p=*source.program;
-    live::WorldModelUniform result{{p.program,1,0,0},p.camera,source.visual_normal ? *source.visual_normal : p.normal_matrix(),
-        p.eye,p.fog,p.clip,p.color,p.coefficients,p.lights,p.light_color,source.visual_blend ? *source.visual_blend : p.blend()};
-    if(source.visual || source.visual_updates || source.placement_visual || source.placement_updates) {
-        result.camera=camera ? camera->get(source.source.camera) :
-            scene_camera::multiply(source.source.camera.projection,source.source.camera.view);
+    live::WorldModelUniform result{{p.program,1,0,0},p.camera,source.normal ? *source.normal : p.normal_matrix(),
+        p.eye,p.fog,p.clip,p.color,p.coefficients,p.lights,p.light_color,source.skin ? *source.skin : p.blend()};
+    if(source.camera) {
+        result.camera=camera ? camera->get(*source.camera) :
+            scene_camera::multiply(source.camera->projection,source.camera->view);
         // Only the gloss programs read the camera position here. The UV
         // programs use the same authored field for their texture offset.
-        if (p.program==3 || p.program==4) result.eye=source.source.camera.eye;
+        if (p.program==3 || p.program==4) result.eye=source.camera->eye;
     }
     if(p.uv) {
         const auto value=std::dynamic_pointer_cast<const live::WorldUvResident>(p.uv->resident());
@@ -707,7 +709,7 @@ void scene_world_draw(SceneWorldDraw draw) {
     // reused untextured/replacement pose must not retain its previous texels.
     instance->texture.reset();
     if(object.program) {
-        instance->program_state=world_model_uniform(object);
+        instance->program_state=world_model_uniform({object,object.source.camera});
         // A queued native UV dependency resolves before this node is encoded.
         // Its final numeric lease participates in the original uniform key;
         // do not upload an intermediate unbound model state first.

@@ -193,17 +193,18 @@ inline void graphics(Stage stage,Fields values,const scene_source::Camera *camer
 enum class WorldRoute : unsigned { output, physical, prefix };
 
 inline void world(const scene_source::Camera &camera,const scene_source::WorldDraw &object,
+                  const scene_source::WorldPose &pose,bool programmed,scene_source::WorldSpace space,
                   std::int64_t time,std::size_t action,unsigned visibility,WorldRoute route) noexcept {
     if(!active)return;
     const Key::WorldKey mark{camera.identity,camera.generation,camera.sample,
-        unsigned(object.space),unsigned(route),object.source.kind,visibility,object.floor_plane_count,bool(object.program)};
+        unsigned(space),unsigned(route),object.source.kind,visibility,pose.floor_plane_count,programmed};
     for (std::size_t i=0;i<active->world_count;++i)
         if(active->world[i]==mark)return;
     if(active->world_count==active->world.size())return;
     active->world[active->world_count++]=mark;
     graphics(Stage::world,{ns(time),action,mark.space,object.resource,object.instance,mark.visibility,mark.clip_planes,
               mark.route,mark.qmap,mark.program},
-             &camera,&object.model);
+             &camera,&pose.model);
 }
 
 } // namespace ps2::scene_trace

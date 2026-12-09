@@ -1083,10 +1083,10 @@ void check_visual_animation_owner() {
     const auto before=std::vector<std::uint8_t>(g_ram,g_ram+kRamSize);
     const auto sampled=visual_state::evaluate(draw,8'333'333);
     near_pose(sampled.model[3][0],.5f,"arbitrary render time evaluates the authored joint");
-    check(sampled.visual_normal.has_value() && sampled.visual_blend,"visual normal and skin palette are published");
-    near_pose((*sampled.visual_blend)[0][3][0],2.5f,"weighted matrix follows the same visual clock");
+    check(sampled.normal.has_value() && sampled.skin,"visual normal and skin palette are published");
+    near_pose((*sampled.skin)[0][3][0],2.5f,"weighted matrix follows the same visual clock");
     const auto exact_visual=visual_state::evaluate(draw,weighted.time);
-    check(exact_visual.visual_blend && *exact_visual.visual_blend==skin->matrices,
+    check(exact_visual.skin && *exact_visual.skin==skin->matrices,
           "visual skin anchor preserves authored EE arithmetic exactly");
     check(std::equal(before.begin(),before.end(),g_ram) &&
           hip_pose::joint_channels(pose_joints).rows[0].local.translation==source_local.translation &&
@@ -1096,7 +1096,7 @@ void check_visual_animation_owner() {
     // the hierarchy or its weighted palette from receiving numeric updates.
     const auto without_draw=visual_state::evaluate(draw,25'000'000);
     near_pose(without_draw.model[3][0],1.5f,"omitted model draw lost its current hierarchy channels");
-    near_pose((*without_draw.visual_blend)[0][3][0],3.5f,"omitted model draw froze its weighted palette");
+    near_pose((*without_draw.skin)[0][3][0],3.5f,"omitted model draw froze its weighted palette");
     const auto retained=visual_state::evaluate(draw,8'333'333);
     near_pose(retained.model[3][0],.5f,"new EE tick mutated an already published skeleton");
     constexpr unsigned next_state=frames_state+2048,next_values=next_state+64;
@@ -1112,7 +1112,7 @@ void check_visual_animation_owner() {
     near_pose(after_switch.model[3][0],100.f,"source clip activation did not select its exact new pose");
     const auto retained_switch=visual_state::evaluate(draw,50'000'000);
     near_pose(retained_switch.model[3][0],100.f,"an omitted model draw did not receive the clip activation");
-    near_pose((*retained_switch.visual_blend)[0][3][0],102.f,"a retained skin palette missed the clip activation");
+    near_pose((*retained_switch.skin)[0][3][0],102.f,"a retained skin palette missed the clip activation");
     store(output,Matrix{});at1_geometry::world_resource_written(output,sizeof(Matrix));
     check(!hip_pose::blend_animation(output).animation,"another palette author invalidates stale joint provenance");
     at1_geometry::world_resources.clear();

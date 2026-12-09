@@ -6,11 +6,11 @@ namespace ps2::renderer::gpu::hw {
 namespace live {
 
 pc_material::Proof world_pc_proof(const WorldInstance &node,
-        const SceneWorldDraw &sample,const WorldDrawParameters &state,const WorldModelUniform &program,
+        const SampledWorld &sample,const WorldDrawParameters &state,const WorldModelUniform &program,
         WorldDrawPreparation &preparation);
 
 const WorldMaterialPlan &world_pc_material(const WorldInstance &node,
-        const SceneWorldDraw &sample,const WorldDrawParameters &state,const WorldModelUniform &program,bool physical=false);
+        const SampledWorld &sample,const WorldDrawParameters &state,const WorldModelUniform &program,bool physical=false);
 
 bool world_uses_pc_material(const pc_material::Material &material,const SceneDepth &depth,
         std::uint32_t mask);
@@ -18,7 +18,7 @@ bool world_uses_pc_material(const pc_material::Material &material,const SceneDep
 bool field_rectangle_chart(const WorldDrawParameters &state,const scene_source::Camera &camera);
 
 bool apply_world_coverage(WorldPaint &paint,const WorldInstance &node,const pc_material::Material &material,
-        const SceneWorldDraw &draw,const WorldDrawParameters &state,
+        const SampledWorld &draw,const WorldDrawParameters &state,
         const scene_source::Camera &camera,qmap_alpha_support::RasterCoverage &coverage) noexcept;
 
 bool record_model_coverage(At1VkEncoder encoder,SceneRenderPass &pass,const WorldAttachments &target,
@@ -149,7 +149,7 @@ bool record_prepared_world(At1VkEncoder encoder,SceneRenderPass &world_pass,
     auto paint=prepared.paint;
     if (room_visible && prepared.vertices<=6) paint.cull=false;
     qmap_alpha_support::RasterCoverage coverage;
-    if(!apply_world_coverage(paint,node,prepared.material,node.source,preparation.state,sample_camera,coverage)) {
+    if(!apply_world_coverage(paint,node,prepared.material,SampledWorld{node.source.object,node.source.object,sample_camera},preparation.state,sample_camera,coverage)) {
         world_pass.audit_object(node,*target.depth_owner,prepared.material,nullptr,0,0,"empty_bounds");
         return true;
     }
@@ -215,13 +215,13 @@ bool field_rectangle_chart(const WorldDrawParameters &state,const scene_source::
 // Every admitted primitive uses the same mesh source and evaluated uniforms
 // as the draw below, including a change of resource at the sampled time.
 std::optional<scene_snapshot_batch::Rect> projected_triangle_writes(const WorldInstance &node,
-        const SceneWorldDraw &sample,const scene_source::Camera &camera,const WorldDrawParameters &state,
+        const scene_source::Camera &camera,const WorldDrawParameters &state,
         const WorldModelUniform &model);
 
 // Only the non-particle, immutable local sampler returns the original draw.
 // Panorama extension also depends on the output's widescreen mode.
 const WorldDrawParameters &sampled_world_uniform(std::optional<WorldDrawParameters> &evaluated,
-        const WorldInstance &node,const SceneWorldDraw &sample,const Gen &target,bool physical=false);
+        const WorldInstance &node,const SampledWorld &sample,const Gen &target,bool physical=false);
 
 void resolve_world_texture(const WorldInstance &node);
 
@@ -230,7 +230,7 @@ const WorldParameters &world_source_parameters(WorldDrawPreparation &preparation
 
 bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,SceneBindings &transient_bindings,
         const WorldInstance &node,
-        const SceneWorldDraw &sample,const scene_source::Camera &sample_camera,Gen &target,At1VkTexture color,
+        const SampledWorld &sample,Gen &target,At1VkTexture color,
         At1VkTexture depth_view,bool exact_attachment_compare,const WorldModelUniform &sampled_program,
         VisualWorldUploads &uploads,
         std::optional<scene_snapshot_batch::Rect> *content_bounds=nullptr,bool room_visible=false,

@@ -411,8 +411,8 @@ inline bool retain_part(Part &part,const Texture &texture,const scene_source::Ca
         return true;
     auto draw=source;
     draw.source.camera={};
-    draw.source.anchor={};
-    draw.source.billboard={};
+    draw.anchor={};
+    draw.billboard={};
     draw.tint=0x80808080u;
     draw.frame=0;
     bind_texture(draw,texture);
@@ -755,8 +755,8 @@ inline bool draw(Cpu &cpu,Shape shape) {
     const auto palette=at1_texture_manager::palette_source(static_cast<unsigned>(descriptor),tex0);
     const auto &prior=record.placement;
     const bool unchanged=prior && record.geometry==geometry;
-    if(!unchanged || std::memcmp(prior->source.billboard.data(),billboard.data(),sizeof billboard) ||
-       std::memcmp(prior->source.anchor.data(),anchor.data(),sizeof anchor) || prior->tint!=tint ||
+    if(!unchanged || std::memcmp(prior->billboard.data(),billboard.data(),sizeof billboard) ||
+       std::memcmp(prior->anchor.data(),anchor.data(),sizeof anchor) || prior->tint!=tint ||
        prior->tex0!=tex0 || prior->image_source!=image_source || prior->palette_source!=palette) {
         scene_source::WorldDraw placement;
         placement.resource=placement.instance=(std::uint64_t(resource_tag+ordinal)<<32)|actor;
@@ -764,7 +764,7 @@ inline bool draw(Cpu &cpu,Shape shape) {
         placement.geometry=unchanged ? prior->geometry : make_mesh(geometry);
         placement.source.version=scene_source::qmap_version;
         placement.source.kind=rectangle ? scene_source::qmap_rectangle : scene_source::actor_strip;
-        placement.source.billboard=billboard;placement.source.anchor=anchor;
+        placement.billboard=billboard;placement.anchor=anchor;
         placement.tint=tint;placement.prim=rectangle ? 0x156u : 0x154u;
         placement.tex0=tex0;placement.image_source=image_source;placement.palette_source=palette;
         if(!scene_source::valid(placement,camera->get()))return false;

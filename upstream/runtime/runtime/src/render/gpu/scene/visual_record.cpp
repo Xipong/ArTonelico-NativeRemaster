@@ -202,16 +202,17 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
     const scene_source::RoomVisibility *last_room{};
     const RoomSample *last_sample{};
     enum class RoomMember { untested, visible, outside };
-    const auto room_member=[&](const SceneWorldDraw &source,const scene_source::WorldDraw &object,const scene_source::Camera &c) {
+    const auto room_member=[&](const SceneWorldDraw &source,const SampledWorld &observation) {
+        const auto &object=observation.pose;
+        const auto &c=observation.camera;
         constexpr scene_source::Matrix identity{{{1,0,0,0},{0,1,0,0},{0,0,1,0},{0,0,0,1}}};
         if(!source.room_visibility || source.width!=logical_w || source.height!=logical_h ||
-           object.space!=scene_source::WorldSpace::billboard || object.model!=identity ||
-           object.program || object.animation || object.floor_plane_count ||
-           object.panorama_edge!=scene_source::PanoramaEdge::none ||
-           object.source.anchor!=source.object.source.anchor ||
-           object.geometry!=source.object.geometry)return RoomMember::untested;
+           source.object.space!=scene_source::WorldSpace::billboard || object.model!=identity ||
+           observation.program || observation.author.animation || object.floor_plane_count ||
+           observation.author.panorama_edge!=scene_source::PanoramaEdge::none ||
+           object.anchor!=source.object.anchor)return RoomMember::untested;
         const auto matches=[&](const RoomSample &entry) {
-            return entry.camera==c && entry.billboard==object.source.billboard && entry.origin==source.xy_offset;
+            return entry.camera==c && entry.billboard==object.billboard && entry.origin==source.xy_offset;
         };
         const auto membership=[&](const RoomSample &entry) {
             if (source.room_member>=entry.visible.size()) return RoomMember::untested;
@@ -222,9 +223,9 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         auto &samples=room_samples[source.room_visibility.get()];
         auto sample=std::find_if(samples.begin(),samples.end(),matches);
         if(sample==samples.end()) {
-            const auto aperture=scene_source::RoomAperture::make(c,object.source.billboard,
+            const auto aperture=scene_source::RoomAperture::make(c,object.billboard,
                 {logical_w,logical_h,projection},source.xy_offset);
-            samples.push_back({c,object.source.billboard,source.xy_offset,
+            samples.push_back({c,object.billboard,source.xy_offset,
                 aperture ? source.room_visibility->visible_mask(*aperture) : std::vector<std::uint8_t>{}});
             sample=std::prev(samples.end());
         }
@@ -279,8 +280,8 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         target.logical_w=logical_w;target.logical_h=logical_h;target.x_scale=projection;target.widescreen=projection<1.f;
     }
     auto &world_cache=physical ? physical_prefix : visual_model_prefix;
-    const auto room_outside=[&](const SceneWorldDraw &source,const scene_source::WorldDraw &object,const scene_source::Camera &camera) {
-        return room_member(source,object,camera)==RoomMember::outside;
+    const auto room_outside=[&](const SceneWorldDraw &source,const SampledWorld &sample) {
+        return room_member(source,sample)==RoomMember::outside;
     };
     const auto world_prefix=!preserve_source_depth && !cache_prefix && !applied && !trace && !trace_visual && waves.empty() &&
         (at1VkTextureGetUsage(output.color()) & At1VkTextureUsage_CopySrc) &&
@@ -775,38 +776,38 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             const auto index=world_prefix.key ? i-world_prefix.key->screen.size() : 0;
             const auto *saved=world_prefix.key && i<world_prefix.key->end() && index<world_prefix.samples.size()
                 ? &world_prefix.samples[index] : nullptr;
-            if (saved) pose.view=&saved->camera;
-            const auto &sample=saved ? saved->draw() : sample_world(pose,*world,node,game_time_ns,bool(physical));
+            const auto sample=saved ? saved->sample() : sample_world(pose,*world,node,game_time_ns,bool(physical));
             std::optional<WorldModelUniform> computed_program;
-            const bool source_program=sample.object.program && !sample.object.program->uv && &sample==&node.source;
-            if(sample.object.program && !source_program)computed_program=world_model_uniform(sample.object,game_time_ns,&pose.model_camera);
+            const bool source_program=sample.program && !sample.program->uv && &sample.pose==&node.source.object;
+            if(sample.program && !source_program)computed_program=world_model_uniform(sample.model(),game_time_ns,&pose.model_camera);
             const auto &program=source_program ? node.program_state : computed_program ? *computed_program : empty_program;
-            const auto &object=sample.object;
             if(program.reads_uv_buffer())can_reuse=false;
             if(paint && can_reuse) {
-                paint->worlds.append(node,object,*pose.view,program,source_program);
+                paint->worlds.append(node,sample,program,source_program);
             }
             if(content_known) {
                 content.add(action.index());
-                content.add(world_visual_key(node,object,*pose.view,object.program ? &program : nullptr));
+                content.add(world_visual_key(node,sample,sample.program ? &program : nullptr));
             }
-            camera.observe(*pose.view,projection);
+            camera.observe(sample.camera,projection);
             if (world_prefix.restore && i<world_prefix.key->end()) {
-                scene_trace::world(*pose.view,object,game_time_ns,i,0,scene_trace::WorldRoute::prefix);
+                scene_trace::world(sample.camera,sample.author,sample.pose,bool(sample.program),node.source.object.space,
+                    game_time_ns,i,0,scene_trace::WorldRoute::prefix);
                 continue;
             }
             // Do not open/close passes or prepare GPU draws for a room member
             // proven outside the actual sampled aperture. The camera receipt
             // and content observation above still include the authored world.
-            const auto membership=room_member(node.source,object,*pose.view);
-            scene_trace::world(*pose.view,object,game_time_ns,i,unsigned(membership),
+            const auto membership=room_member(node.source,sample);
+            scene_trace::world(sample.camera,sample.author,sample.pose,bool(sample.program),node.source.object.space,
+                game_time_ns,i,unsigned(membership),
                 physical ? scene_trace::WorldRoute::physical : scene_trace::WorldRoute::output);
             if(membership==RoomMember::outside)continue;
             finish_pass(); cached_depth={};
             const auto *setup=node.material->setup.data();
             const bool attachment_compare=replay_depth.world_attachment_compare(setup[23]);
             const auto field_samples_in_use=batch_index ? waves[wave_index].pixels : 0;
-            if (!record_world_instance(encoder,world_pass,*bindings.materials,node,sample,*pose.view,target,
+            if (!record_world_instance(encoder,world_pass,*bindings.materials,node,sample,target,
                     output.color(),actual.depth,attachment_compare,program,uploads,&content_bounds,
                     membership==RoomMember::visible,suffix && i>=suffix_begin ? &*suffix : nullptr,physical!=nullptr,
                     field_samples_in_use)) throw std::runtime_error("Cannot record World instance");

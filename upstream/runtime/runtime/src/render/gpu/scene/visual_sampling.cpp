@@ -4,7 +4,7 @@
 namespace ps2::renderer::gpu::hw {
 namespace live {
 
-const SceneWorldDraw &OwnedScene::sample_world(WorldPose &sample,const World &world,const WorldInstance &node,
+SampledWorld OwnedScene::sample_world(WorldPose &sample,const World &world,const WorldInstance &node,
         std::int64_t time,bool physical) {
     auto &preparation=node.preparation(physical);
     const auto &source=node.source.object;
@@ -14,78 +14,66 @@ const SceneWorldDraw &OwnedScene::sample_world(WorldPose &sample,const World &wo
         (!source.program->skin || !source.program->skin->animated()))
         preparation.held_local=true;
     if(world.object.get()==&node && preparation.held_local.value_or(false)) {
-        // The authored mesh-local state was checked against its only held
-        // coefficient value. Camera leases can still advance independently.
-        const auto &o=node.source.object;
-        sample.view=&o.source.camera;
-        for(const auto *state:{o.visual.get(),o.placement_visual.get()})
+        // A held local pose is borrowed from its immutable author. Camera
+        // sampling remains independent and owns no replacement source draw.
+        const scene_source::Camera *view=&source.source.camera;
+        for(const auto *state:{source.visual.get(),source.placement_visual.get()})
             if(state && visual_state::evaluate_camera(sample.camera,*state,time)) {
-                sample.view=&sample.camera;break;
+                view=&sample.camera;break;
             }
-        return node.source;
+        return {source,source,*view};
     }
+    const auto &current=world.object->source.object;
+    const bool discrete_part=&current!=&source && source.actor_local_revision &&
+        source.actor_local_revision!=current.actor_local_revision;
+    // A selected HSE cel owns its local chart and motion. The current actor
+    // supplies only the parent/camera; ordinary compatible trajectories use
+    // the current numerical author while the instance keeps its resources.
+    const auto &author=discrete_part ? source : current;
+    const auto *parent=discrete_part ? &current : nullptr;
     auto &pose=sample.sampled;
-    pose=node.source;
-    if(&world.object->source!=&node.source) {
-        const auto &current=world.object->source.object;
-        if(node.source.object.actor_local_revision &&
-           node.source.object.actor_local_revision!=current.actor_local_revision) {
-            // The selected HSE event owns its model chart, UV, opacity and
-            // texture together. Only the actor parent and camera may advance
-            // independently of this discrete cel.
-            pose.object.placement_visual=current.placement_visual;
-            pose.object.placement_updates=current.placement_updates;
-            pose.object.source.camera=current.source.camera;
-        } else pose.object=current;
-    }
-    visual_state::evaluate_into(pose.object,{0,time});
-    // Numeric channels use the selected compatible trajectory while the
-    // mesh, atlas and material obey their own activation event.
-    pose.object.geometry=node.source.object.geometry;
-    pose.object.prim=node.source.object.prim;pose.object.space=node.source.object.space;
-    pose.object.source.local=node.source.object.source.local;
-    if(bool(pose.object.program)!=bool(node.source.object.program) ||
-       (pose.object.program && pose.object.program->program!=node.source.object.program->program))
-        pose.object.program=node.source.object.program;
-    sample.view=&pose.object.source.camera;
+    pose=scene_source::WorldSample(author,discrete_part ? current.source.camera : author.source.camera);
+    visual_state::evaluate_into(pose,author,{0,time},parent);
+    SampledWorld result(author,pose,pose.camera,&pose,parent);
+    if(bool(result.program)!=bool(source.program) ||
+       (result.program && result.program->program!=source.program->program))
+        result.program=source.program.get();
     if(world.object.get()==&node && !preparation.held_local.has_value()) {
-        const auto &a=node.source.object,&b=pose.object;
         const auto held=[](const auto &state) {
             return !state || ((!state->object || state->object->held()) && (!state->actor || state->actor->held()));
         };
-        // A skin, particle camera, live object channel or a retained segment
-        // with two different times must keep using the full sampler.
-        preparation.held_local=!a.animation && !a.program && a.space!=scene_source::WorldSpace::particle &&
-            !a.visual_updates && !a.placement_updates && held(a.visual) && held(a.placement_visual) &&
-            equal_raster_bytes(LocalInputs(a),LocalInputs(b));
+        preparation.held_local=!source.animation && !source.program && source.space!=scene_source::WorldSpace::particle &&
+            !source.visual_updates && !source.placement_updates && held(source.visual) && held(source.placement_visual) &&
+            equal_raster_bytes(static_cast<const scene_source::WorldPose &>(source),result.pose);
     }
-    return pose;
+    return result;
 }
 
-void OwnedScene::WorldSamples::append(const WorldInstance &node,const scene_source::WorldDraw &object,
-        const scene_source::Camera &view,const WorldModelUniform &program,bool source_program) {
-    const CameraInputs camera(view);
+void OwnedScene::WorldSamples::append(const WorldInstance &node,const SampledWorld &sample,
+        const WorldModelUniform &program,bool source_program) {
+    const CameraInputs camera(sample.camera);
     if(cameras.empty() || !equal_raster_bytes(cameras.back(),camera))cameras.push_back(camera);
-    Entry entry{&node,cameras.size()-1};
-    if(&object!=&node.source.object) {
-        const LocalInputs local(object);
-        if (!equal_raster_bytes(local,LocalInputs(node.source.object))) {
-            entry.local=locals.size();
-            locals.push_back(local);
-        }
+    Entry entry{&node,sample.author.resource,sample.author.lifetime,sample.author.instance,cameras.size()-1};
+    entry.programmed=bool(sample.program);
+    const auto &authored=static_cast<const scene_source::WorldPose &>(node.source.object);
+    if(&sample.pose!=&authored && !equal_raster_bytes(sample.pose,authored)) {
+        entry.local=locals.size();locals.push_back(sample.pose);
     }
-    if(object.program && !source_program) {
+    if(sample.program && !source_program) {
         if(programs.empty() || programs.back()!=program)programs.push_back(program);
         entry.program=programs.size()-1;
     }
     entries.push_back(entry);
 }
 
-bool OwnedScene::WorldSamples::matches(const Entry &entry,const scene_source::WorldDraw &o,
-        const scene_source::Camera &view) const {
-    if(!equal_raster_bytes(cameras[entry.camera],CameraInputs(view)))return false;
-    if(entry.local!=source)return equal_raster_bytes(locals[entry.local],LocalInputs(o));
-    return &o==&entry.node->source.object || equal_raster_bytes(LocalInputs(entry.node->source.object),LocalInputs(o));
+bool OwnedScene::WorldSamples::matches(const Entry &entry,const SampledWorld &sample) const {
+    if(!equal_raster_bytes(cameras[entry.camera],CameraInputs(sample.camera)))return false;
+    const auto &author=sample.author;
+    if(entry.resource!=author.resource || entry.lifetime!=author.lifetime || entry.instance!=author.instance ||
+       entry.programmed!=bool(sample.program))return false;
+    const auto &local=entry.local!=source ? locals[entry.local] :
+        static_cast<const scene_source::WorldPose &>(entry.node->source.object);
+    return &local==&sample.pose || equal_raster_bytes(local,sample.pose);
 }
 
 bool same_rigid_world_draw(const WorldInstance &a,const WorldInstance &b) {
@@ -100,7 +88,7 @@ bool same_rigid_world_draw(const WorldInstance &a,const WorldInstance &b) {
         a.mesh==b.mesh && a.material==b.material && a.texture==b.texture &&
         s.native_image==t.native_image && x.geometry==y.geometry && x.atlas_cell==y.atlas_cell &&
         x.prim==y.prim && x.source.kind==y.source.kind && x.source.version==y.source.version &&
-        x.source.local==y.source.local && x.source.anchor==y.source.anchor &&
+        x.source.local==y.source.local && x.anchor==y.anchor &&
         s.room_visibility==t.room_visibility && s.room_member==t.room_member &&
         s.width==t.width && s.height==t.height && s.xy_offset==t.xy_offset && a.scissor==b.scissor &&
         !x.floor_plane_count && !y.floor_plane_count && s.replacement==t.replacement &&
@@ -173,19 +161,19 @@ std::optional<::at1::vulkan_scene::VisualReuse> OwnedScene::match_paint(const Ow
             if(!world->visible(time,authored_samples)) { if(painted.node)return {}; continue; }
             const auto &node=world->resource_at(time,authored_samples);
             if(!painted.node || (&node!=painted.node && !same_rigid_world_draw(node,*painted.node)))return {};
-            const auto &object=sample_world(pose,*world,node,time,physical).object;
-            if(!paint->worlds.matches(painted,object,*pose.view))return {};
-            if(object.program) {
+            const auto sample=sample_world(pose,*world,node,time,physical);
+            if(!paint->worlds.matches(painted,sample))return {};
+            if(sample.program) {
                 const auto &before=painted.program==WorldSamples::source
                     ? painted.node->program_state : paint->worlds.programs[painted.program];
-                if(&object==&node.source.object && !object.program->uv) {
+                if(&sample.pose==&node.source.object && !sample.program->uv) {
                     if(&before!=&node.program_state && before!=node.program_state)return {};
                 } else {
-                    const auto program=world_model_uniform(object,time,&pose.model_camera);
+                    const auto program=world_model_uniform(sample.model(),time,&pose.model_camera);
                     if(program.reads_uv_buffer() || program!=before)return {};
                 }
             }
-            camera.observe(*pose.view,projection);
+            camera.observe(sample.camera,projection);
         } else if(const auto *canvas=std::get_if<Canvas>(&action)) {
             const auto now=canvas->sample(time,authored_samples);
             const auto &before=paint->canvases[canvas_index++];
@@ -209,26 +197,23 @@ std::optional<::at1::vulkan_scene::VisualReuse> OwnedScene::match_paint(const Ow
     return ::at1::vulkan_scene::VisualReuse{paint->sample.content,camera.result()};
 }
 
-std::uint64_t world_visual_key(const WorldInstance &node,const scene_source::WorldDraw &o,
-        const scene_source::Camera &camera,const WorldModelUniform *program) noexcept {
+std::uint64_t world_visual_key(const WorldInstance &node,const SampledWorld &sample,
+        const WorldModelUniform *program) noexcept {
     struct Inputs {
         std::array<std::uint64_t,7> resources;
-        scene_source::Matrix local,model,view,projection;
-        scene_source::Vector anchor,uv;
-        scene_source::Basis billboard;
-        scene_source::WorldParticleState particle;
-        std::array<scene_source::Vector,scene_source::floor_clip_capacity> planes;
-        std::uint32_t tint,floor_count;
-        float fog;
+        scene_source::Matrix local;
+        scene_source::WorldPose pose;
+        scene_source::Matrix view,projection;
         std::uint32_t sampled_surface;
     };
-    static_assert(sizeof(Inputs)==7*8+4*64+2*16+48+96+scene_source::floor_clip_capacity*16+4*4);
+    static_assert(sizeof(Inputs)==7*8+3*64+sizeof(scene_source::WorldPose)+4);
+    const auto &author=sample.author;
+    const auto &geometry=*node.source.object.geometry;
     const Inputs inputs{
-        {o.resource,o.lifetime,o.instance,o.geometry->revision,o.geometry->variant,
+        {author.resource,author.lifetime,author.instance,geometry.revision,geometry.variant,
          node.sampled_surface ? node.sampled_surface.generation : 0,program ? XXH3_64bits(program,sizeof(*program)) : 0},
-        o.source.local,o.model,camera.view,camera.projection,o.source.anchor,
-        o.uv_transform,o.source.billboard,o.particle,o.floor_planes,o.tint,o.floor_plane_count,
-        o.fog,std::uint32_t(bool(node.sampled_surface))};
+        node.source.object.source.local,sample.pose,sample.camera.view,sample.camera.projection,
+        std::uint32_t(bool(node.sampled_surface))};
     return XXH3_64bits(&inputs,sizeof(inputs));
 }
 

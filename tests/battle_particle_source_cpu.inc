@@ -131,7 +131,7 @@ int main(int argc,char **argv){try {
             // stack phase + retained simulation position must be sufficient.
             const auto retained=binding::retained_position(actor);
             world::world_epoch.fetch_add(1);c.pc=c.r[31].w[0];
-            native_particle(c,137,0);check(submitted.source.anchor==retained);
+            native_particle(c,137,0);check(submitted.anchor==retained);
         }
         check(c.pc==0x12f950 && c.r[29].w[0]==stack && c.r[16].w[0]==actor && c.r[17].w[0]==context);
         check(submissions==1 && material_calls==1 && texture_calls==1 && palette_calls==palette_count && !flushes && !terminal_materials);
@@ -181,7 +181,7 @@ int main(int argc,char **argv){try {
         check(value.uv_transform[2]==float(first_uv[0])/16.f && value.uv_transform[3]==float(first_uv[1])/16.f);
         check(value.uv_transform[0]+value.uv_transform[2]==float(last_uv[0])/16.f &&
               value.uv_transform[1]+value.uv_transform[3]==float(last_uv[1])/16.f);
-        check(value.source.anchor==source_position && value.source.anchor[0]!=std::bit_cast<float>(ld32(actor+32)));
+        check(value.anchor==source_position && value.anchor[0]!=std::bit_cast<float>(ld32(actor+32)));
         check(std::bit_cast<unsigned>(value.particle.extent_rotation[2])==legacy_cos);
         check((std::array<unsigned,4>{ld32(actor+176),ld32(actor+180),ld32(actor+184),ld32(actor+188)})==old_center);
         auto &lease=angle==0 ? rectangle : strip;if(lease)check(lease==value.geometry);else lease=value.geometry;
@@ -200,19 +200,19 @@ int main(int argc,char **argv){try {
     ++frame;real(actor+32,12);source_tick();
     const auto middle_time=world::source_time_ns(now(),kEeClock);
     // Deliberately skip native_particle for this simulated tick.
-    check(first.visual_updates && std::abs(visual_state::evaluate(first,middle_time).source.anchor[0]-12)<.0001f);
-    check(std::abs(visual_state::evaluate(first,first_time+(middle_time-first_time)/2).source.anchor[0]-6)<.0001f);
+    check(first.visual_updates && std::abs(visual_state::evaluate(first,middle_time).anchor[0]-12)<.0001f);
+    check(std::abs(visual_state::evaluate(first,first_time+(middle_time-first_time)/2).anchor[0]-6)<.0001f);
     auto old_numeric=first;first.visual->object->sample(old_numeric,middle_time);
-    check(old_numeric.source.anchor[0]==0); // publication leases remain immutable
+    check(old_numeric.anchor[0]==0); // publication leases remain immutable
     ++frame;real(actor+32,0);source_tick();
     const auto final=native_draw();
     const auto final_time=world::source_time_ns(now(),kEeClock);
-    const auto sample=[&](std::int64_t time){return visual_state::evaluate(final,time).source.anchor[0];};
+    const auto sample=[&](std::int64_t time){return visual_state::evaluate(final,time).anchor[0];};
     check(std::abs(sample(first_time))<.0001f && std::abs(sample(middle_time)-12)<.0001f);
     check(std::abs(sample(first_time+(middle_time-first_time)/2)-6)<.0001f);
     check(std::abs(sample(middle_time+(final_time-middle_time)/2)-6)<.0001f);
     check(std::abs(sample(final_time))<.0001f);
-    check(visual_state::evaluate(first,final_time).source.anchor[0]==0);
+    check(visual_state::evaluate(first,final_time).anchor[0]==0);
     // Both the completed palette bank and image identity belong to this draw.
     // A completed palette callback can already request the next bank, while
     // relocating TEX0 must not change the source object or an older draw.

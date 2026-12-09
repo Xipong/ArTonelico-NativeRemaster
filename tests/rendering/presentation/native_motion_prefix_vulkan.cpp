@@ -949,8 +949,8 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
             SceneRenderPass world;
             SceneBindings bindings;
             VisualWorldUploads uploads(g_device,encoder,0);
-            need(record_world_instance(encoder,world,bindings,node,node.source,node.source.object.source.camera,*target,
-                    target->color,target->depth,false,world_model_uniform(node.source.object),uploads),"render a retained source pose");
+            need(record_world_instance(encoder,world,bindings,node,SampledWorld{node.source.object,node.source.object,node.source.object.source.camera},*target,
+                    target->color,target->depth,false,world_model_uniform({node.source.object,node.source.object.source.camera}),uploads),"render a retained source pose");
             need(world.finish(),"finish retained source draw");
             if(bounded) {
                 const auto &z=*target->depth_owner;
@@ -1004,7 +1004,7 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
             original.program=std::make_shared<const scene_source::WorldModelState>();
             const auto &camera=original.source.camera;
             for (unsigned i=0;i<128;++i)
-                samples.append(mesh,original,camera,mesh.program_state,true);
+                samples.append(mesh,{original,original,camera},mesh.program_state,true);
             need(samples.entries.size()==128 && samples.cameras.size()==1 &&
                  samples.locals.empty() && samples.programs.empty(),"rigid meshes retain one exact camera");
             auto moved=original;
@@ -1012,15 +1012,15 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
             moved.source.camera.eye[1]=-0.f;
             auto sampled=mesh.program_state;
             sampled.eye[0]=0.25f;
-            samples.append(mesh,moved,moved.source.camera,sampled,false);
-            samples.append(mesh,moved,moved.source.camera,sampled,false);
+            samples.append(mesh,{moved,moved,moved.source.camera},sampled,false);
+            samples.append(mesh,{moved,moved,moved.source.camera},sampled,false);
             need(samples.cameras.size()==2 && samples.programs.size()==1 &&
-                 samples.matches(samples.entries.back(),moved,moved.source.camera) &&
-                 !samples.matches(samples.entries.back(),original,moved.source.camera) &&
-                 !samples.matches(samples.entries.back(),moved,camera),
+                 samples.matches(samples.entries.back(),{moved,moved,moved.source.camera}) &&
+                 !samples.matches(samples.entries.back(),{original,original,moved.source.camera}) &&
+                 !samples.matches(samples.entries.back(),{moved,moved,camera}),
                  "sampled local inputs and signed camera zero belong to the painted output");
             sampled.eye[0]=0.75f;
-            samples.append(mesh,moved,moved.source.camera,sampled,false);
+            samples.append(mesh,{moved,moved,moved.source.camera},sampled,false);
             need(samples.programs.size()==2 && samples.programs.front().eye[0]==0.25f,
                  "an animated program preserves its earlier sampled UV");
         }
@@ -1048,7 +1048,8 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
             const auto sample=[&](bool physical) {
                 auto &preparation=copy.preparation(physical);
                 std::optional<WorldDrawParameters> evaluated;
-                const auto &pose=sampled_world_uniform(evaluated,copy,copy.source,chart,physical);
+                const auto &pose=sampled_world_uniform(evaluated,copy,
+                    {copy.source.object,copy.source.object,copy.source.object.source.camera},chart,physical);
                 need(&pose==&preparation.state && pose.parameters[1]==float(chart.w),
                      "World recorder owns the held pose for its actual viewport");
                 return world_source_parameters(preparation).slice;
@@ -1109,7 +1110,7 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
         auto room_source=source;
         room_source.source.kind=scene_source::qmap_quad;
         room_source.space=scene_source::WorldSpace::billboard;
-        room_source.source.billboard={identity[0],identity[1],identity[2]};
+        room_source.billboard={identity[0],identity[1],identity[2]};
         gpu::draw_world_geometry(state,room_source);
         auto room=make_scene();
         room->actions.assign(8,OwnedScene::World{LV.ops.back().world});

@@ -397,7 +397,8 @@ inline scene_source::Matrix world_matrix_product(const scene_source::Matrix &a,c
     return {world_matrix_vector(a,b[0]),world_matrix_vector(a,b[1]),world_matrix_vector(a,b[2]),world_matrix_vector(a,b[3])};
 }
 
-live::WorldDrawParameters world_uniform(const SceneWorldDraw &draw,const live::Gen &target,const live::WorldMesh &mesh,
+live::WorldDrawParameters world_uniform(const SceneWorldDraw &draw,const live::SampledWorld &sample,
+        const live::Gen &target,const live::WorldMesh &mesh,
         const live::WorldSkinPrefix *prefix=nullptr);
 
 live::WorldParameters upload_world_parameters(const live::WorldUniform &state);
@@ -422,7 +423,7 @@ inline live::WorldParameters upload_world_parameters(const live::WorldDrawParame
 // reuses small sets of interleaved cameras across successive submissions.
 const live::WorldCameraLease *world_camera_parameters(const scene_source::Camera &camera);
 
-live::WorldModelUniform world_model_uniform(const scene_source::WorldDraw &source,
+live::WorldModelUniform world_model_uniform(const scene_source::WorldModelSample &source,
         std::optional<std::int64_t> raster_time={},live::SampledModelCamera *camera=nullptr);
 
 live::WorldParameters upload_world_model(const live::WorldModelUniform &state);

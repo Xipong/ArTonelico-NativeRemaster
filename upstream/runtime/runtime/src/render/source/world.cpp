@@ -160,7 +160,7 @@ struct VisualOwners {
             // Serialized and batched HSE parts share the same parent owner.
             // In particular, do not synthesize per-part UV/tint interpolation.
             source.placement_visual=actor(source,render_camera_view(source.source.camera,source.placement_visual),
-                {source.source.anchor,source.source.billboard,source.actor_rgba},source.frame,time,scene);
+                {source.anchor,source.billboard,source.actor_rgba},source.frame,time,scene);
             return;
         }
         const auto fields=missing_fields(source);

@@ -69,10 +69,17 @@ struct PhysicalWorldOperand {
 // the exact observation used to choose a cached visual background for its
 // subsequent raster and presentation receipt.
 struct PrefixWorldSample {
-    const SceneWorldDraw *source{};
-    std::unique_ptr<SceneWorldDraw> evaluated;
+    const scene_source::WorldDraw *author{};
+    const scene_source::WorldPose *pose{};
+    const scene_source::WorldModelState *program{};
+    std::unique_ptr<scene_source::WorldSample> evaluated;
     scene_source::Camera camera;
-    const SceneWorldDraw &draw() const { return evaluated ? *evaluated : *source; }
+    bool camera_driven{};
+    SampledWorld sample() const {
+        SampledWorld result(*author,evaluated ? *evaluated : *pose,camera,evaluated.get());
+        result.program=program;result.camera_driven=camera_driven;
+        return result;
+    }
 };
 
 std::optional<PhysicalWorldOperand> physical_world_operand(
@@ -86,40 +93,39 @@ std::optional<PhysicalWorldOperand> physical_world_operand(
 #ifdef _WIN32
     if (node.player_qa_source && at1_input_response::enabled()) return {};
 #endif
-    const auto &sample=OwnedScene::sample_world(pose,world,node,time,physical);
+    const auto sample=OwnedScene::sample_world(pose,world,node,time,physical);
     if (samples) {
         auto &saved=samples->emplace_back();
-        saved.source=&node.source;
-        saved.camera=*pose.view;
-        if (&sample!=saved.source) saved.evaluated=std::make_unique<SceneWorldDraw>(sample);
+        saved.author=&sample.author;saved.pose=&node.source.object;
+        saved.program=sample.program;saved.camera=sample.camera;saved.camera_driven=sample.camera_driven;
+        if (&sample.pose!=saved.pose) saved.evaluated=std::make_unique<scene_source::WorldSample>(pose.sampled);
     }
     // A culled member contributes no samples to any attachment. The recording
     // shares this exact sampled aperture with the remaining World actions.
-    if(room_outside(node.source,sample.object,*pose.view))return PhysicalWorldOperand{};
-    const auto &authored=sample.object;
-    if (authored.program) {
+    if(room_outside(node.source,sample))return PhysicalWorldOperand{};
+    const auto &authored=sample.author;
+    if (sample.program) {
         // The selector observes the prefix before the commands are recorded.
         // A live pose can be republished at the same timestamp between them.
         const auto live_camera=[](const auto &state){return state && state->camera_updates;};
-        if (authored.program->uv || authored.animation || authored.visual_updates || authored.placement_updates ||
+        if (sample.program->uv || authored.animation || authored.visual_updates || authored.placement_updates ||
             live_camera(authored.visual) || live_camera(authored.placement_visual) ||
-            (authored.program->skin && authored.program->skin->animated()))
+            (sample.program->skin && sample.program->skin->animated()))
             return {};
     }
-    if (!sample.object.geometry) return {};
     resolve_world_texture(node);
     const auto &material=*node.material;
     const auto &texture=material.replacement ? material.replacement->texture : node.sampled_texture();
-    if ((material.replacement || sample.native_image) && !texture) return {};
+    if ((material.replacement || node.source.native_image) && !texture) return {};
     std::optional<WorldDrawParameters> evaluated;
     const auto &parameters=sampled_world_uniform(evaluated,node,sample,target,physical);
-    const auto &camera=*pose.view;
+    const auto &camera=sample.camera;
     // A pose can change the compiled coverage/depth recipe even when it
     // keeps the same material. Snapshot the chosen recipe by value.
     std::shared_ptr<const WorldModelUniform> program;
     static const WorldModelUniform field{};
-    if (sample.object.program) {
-        const auto current=world_model_uniform(sample.object);
+    if (sample.program) {
+        const auto current=world_model_uniform(sample.model());
         program=prior && prior->program && *prior->program==current ? prior->program :
             std::make_shared<const WorldModelUniform>(current);
     }
@@ -131,8 +137,8 @@ std::optional<PhysicalWorldOperand> physical_world_operand(
 // The display content key describes numeric inputs only. Feed one packed
 // record to the existing bulk digest; source pointers, optional storage and
 // padding from the C++ WorldDraw never enter the identity.
-std::uint64_t world_visual_key(const WorldInstance &node,const scene_source::WorldDraw &o,
-        const scene_source::Camera &camera,const WorldModelUniform *program) noexcept;
+std::uint64_t world_visual_key(const WorldInstance &node,const SampledWorld &sample,
+        const WorldModelUniform *program) noexcept;
 
 // A discrete scene often repaints the same room before its actors and HUD.
 // A capture owns the exact three attachment planes at the prefix boundary.
