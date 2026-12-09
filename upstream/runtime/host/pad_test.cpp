@@ -10,6 +10,7 @@
 #include "iop/sio2.hpp"
 #include "ps2/system.hpp"
 #include "window.hpp"
+#include "virtual_pad.hpp"
 
 #include <SDL.h>
 
@@ -97,35 +98,12 @@ int SDLCALL on_rumble(void *user, Uint16 low, Uint16 high) {
 
 void plug(int n) {
     g_virtual[n] = Virtual{};
-    SDL_VirtualJoystickDesc desc;
-    SDL_zero(desc);
-    desc.version = SDL_VIRTUAL_JOYSTICK_DESC_VERSION;
-    desc.type = SDL_JOYSTICK_TYPE_GAMECONTROLLER;
-    desc.naxes = SDL_CONTROLLER_AXIS_MAX;
-    desc.nbuttons = SDL_CONTROLLER_BUTTON_DPAD_RIGHT + 1;
-    desc.name = n ? "pad test controller B" : "pad test controller A";
-    desc.userdata = &g_virtual[n];
-    desc.Rumble = on_rumble;
-    const int device = SDL_JoystickAttachVirtualEx(&desc);
-    g_virtual[n].joystick = device >= 0 ? SDL_JoystickOpen(device) : nullptr;
-    if (!g_virtual[n].joystick) {
-        std::printf("cannot attach a virtual controller: %s\n", SDL_GetError());
-        return;
-    }
-    SDL_JoystickSetVirtualAxis(g_virtual[n].joystick, SDL_CONTROLLER_AXIS_TRIGGERLEFT, SDL_JOYSTICK_AXIS_MIN);
-    SDL_JoystickSetVirtualAxis(g_virtual[n].joystick, SDL_CONTROLLER_AXIS_TRIGGERRIGHT, SDL_JOYSTICK_AXIS_MIN);
+    auto &pad = g_virtual[n];
+    pad.joystick = at1_host_input::attach_virtual_pad(n ? "pad test controller B" : "pad test controller A", &pad, on_rumble);
+    if (!pad.joystick) std::printf("cannot attach a virtual controller: %s\n", SDL_GetError());
 }
 
-void unplug(int n) {
-    const SDL_JoystickID id = SDL_JoystickInstanceID(g_virtual[n].joystick);
-    SDL_JoystickClose(g_virtual[n].joystick);
-    g_virtual[n].joystick = nullptr;
-    for (int i = 0; i < SDL_NumJoysticks(); ++i)
-        if (SDL_JoystickGetDeviceInstanceID(i) == id) {
-            SDL_JoystickDetachVirtual(i);
-            break;
-        }
-}
+void unplug(int n) { at1_host_input::detach_virtual_pad(g_virtual[n].joystick); }
 
 void button(int n, SDL_GameControllerButton b, bool down) {
     SDL_JoystickSetVirtualButton(g_virtual[n].joystick, b, down ? SDL_PRESSED : SDL_RELEASED);
@@ -138,7 +116,7 @@ void axis(int n, SDL_GameControllerAxis a, int value) {
 }
 
 // a trigger value as the game controller layer gives it (0..32767) set on the virtual joystick's whole range
-void trigger(int n, SDL_GameControllerAxis a, int value) { axis(n, a, std::min(value * 2 - 32768, 32767)); }
+void trigger(int n, SDL_GameControllerAxis a, int value) { axis(n, a, at1_host_input::virtual_trigger_axis(value)); }
 
 struct Expect {
     SDL_GameControllerButton sdl;

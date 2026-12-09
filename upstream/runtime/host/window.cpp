@@ -79,6 +79,7 @@ namespace port { void complete_embedded_window(int code) noexcept; }
 #include "at1_scene_capture.hpp"
 #include "ps2/native_pointer.hpp"
 #include "native_snapshot.hpp"
+#include "virtual_pad.hpp"
 #include "quickmenu.hpp"
 #include "keymap_file.hpp"
 #include "settings.hpp"
@@ -448,7 +449,7 @@ int SDLCALL virtual_rumble(void *user, Uint16 low, Uint16 high) {
 Sint16 raw_axis(int control, int value) {
     // the game controller layer maps a trigger's whole joystick range onto 0..32767, so a trigger at rest is the joystick minimum
     if (control == SDL_CONTROLLER_AXIS_TRIGGERLEFT || control == SDL_CONTROLLER_AXIS_TRIGGERRIGHT)
-        return static_cast<Sint16>(std::clamp<std::int64_t>(std::int64_t(value) * 2 - 32768, -32768, 32767));
+        return at1_host_input::virtual_trigger_axis(value);
     return static_cast<Sint16>(std::clamp(value, -32768, 32767));
 }
 
@@ -500,35 +501,14 @@ void plug_virtual(int n, bool on) {
     VirtualPad &v = g_virtual[n];
     if (on == (v.joystick != nullptr)) return;
     if (!on) {
-        const SDL_JoystickID id = SDL_JoystickInstanceID(v.joystick);
-        SDL_JoystickClose(v.joystick);
-        v.joystick = nullptr;
-        for (int i = 0; i < SDL_NumJoysticks(); ++i)
-            if (SDL_JoystickGetDeviceInstanceID(i) == id) {
-                SDL_JoystickDetachVirtual(i);
-                break;
-            }
+        at1_host_input::detach_virtual_pad(v.joystick);
         return;
     }
-    static const char *const kNames[4] = {"ps2run virtual controller 0", "ps2run virtual controller 1", "ps2run virtual controller 2",
-                                          "ps2run virtual controller 3"};
-    SDL_VirtualJoystickDesc desc;
-    SDL_zero(desc);
-    desc.version = SDL_VIRTUAL_JOYSTICK_DESC_VERSION;
-    desc.type = SDL_JOYSTICK_TYPE_GAMECONTROLLER;
-    desc.naxes = SDL_CONTROLLER_AXIS_MAX;
-    desc.nbuttons = SDL_CONTROLLER_BUTTON_DPAD_RIGHT + 1;
-    desc.name = kNames[n];
-    desc.userdata = reinterpret_cast<void *>(static_cast<std::intptr_t>(n));
-    desc.Rumble = virtual_rumble;
-    const int device = SDL_JoystickAttachVirtualEx(&desc);
-    v.joystick = device >= 0 ? SDL_JoystickOpen(device) : nullptr;
-    if (!v.joystick) {
+    static constexpr const char *names[] = {"ps2run virtual controller 0", "ps2run virtual controller 1",
+                                             "ps2run virtual controller 2", "ps2run virtual controller 3"};
+    v.joystick = at1_host_input::attach_virtual_pad(names[n], reinterpret_cast<void *>(static_cast<std::intptr_t>(n)), virtual_rumble);
+    if (!v.joystick)
         std::fprintf(stderr, "[pad] cannot attach virtual controller %d: %s\n", n, SDL_GetError());
-        return;
-    }
-    SDL_JoystickSetVirtualAxis(v.joystick, SDL_CONTROLLER_AXIS_TRIGGERLEFT, SDL_JOYSTICK_AXIS_MIN);
-    SDL_JoystickSetVirtualAxis(v.joystick, SDL_CONTROLLER_AXIS_TRIGGERRIGHT, SDL_JOYSTICK_AXIS_MIN);
 }
 
 // runs before SDL reads its events, which apply the values set here (and bring the plug and unplug events)
