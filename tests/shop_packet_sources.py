@@ -83,7 +83,7 @@ def run_numbers(template):
     compile_and_run(numeric_fixture(TESTS / template, ''.join(bodies)), elf)
 
 
-def run_panels(template):
+def run_panels(template, *, party=False):
     folder, elf, original, projected = packet_units()
     for name in ('unit_0005.cpp', 'unit_0006.cpp'):
         assert wide.composition_original(name, projected[name].decode()) == original[name].decode()
@@ -115,9 +115,12 @@ def run_panels(template):
     assert restored == section(original['unit_000C.cpp'].decode(), 0x131c2c, 0x131f14)
     producers['cached_text'] = cached
     prologue = section(s5, 0x116588, 0x116608).split('    c.r[15].sd[0] = static_cast<std::int32_t>(0x00A80000u);')[0]
-    producers['geometry'] = (prologue + 'if(ld16(c.r[21].w[0]+12)==11)goto L_00116D20;goto L_0011700C;\n'
-                             + section(s5, 0x116d20, 0x11715c) + 'c.pc=0x11715c; return;\n')
-    producers['geometry_strip'] = prologue + 'goto L_00117DEC;\n' + section(s5, 0x117dec, 0x117e68) + 'c.pc=0x117e68;return;\n'
+    if party:
+        producers['geometry'] = prologue + 'goto L_0011700C;\n' + section(s5, 0x11700c, 0x11715c) + 'c.pc=0x11715c; return;\n'
+    else:
+        producers['geometry'] = (prologue + 'if(ld16(c.r[21].w[0]+12)==11)goto L_00116D20;goto L_0011700C;\n'
+                                 + section(s5, 0x116d20, 0x11715c) + 'c.pc=0x11715c; return;\n')
+        producers['geometry_strip'] = prologue + 'goto L_00117DEC;\n' + section(s5, 0x117dec, 0x117e68) + 'c.pc=0x117e68;return;\n'
     bodies = ''.join(f'void {name}(Cpu &c,unsigned depth){{\n{body}}}\n' for name, body in producers.items())
     source = (TESTS / template).read_text().replace('// PRODUCERS', fixture_slices(bodies))
     compile_and_run(source, elf)
