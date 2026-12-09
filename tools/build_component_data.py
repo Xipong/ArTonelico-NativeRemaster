@@ -14,12 +14,11 @@ import json
 import os
 from pathlib import Path
 import re
-import secrets
-import shutil
 import stat
 from typing import NamedTuple
 
-from asset_filesystem import directory_fd, parent_fd, regular_at, rename_new, sync_directory, write_new
+from asset_filesystem import (directory_fd, new_file_at, parent_fd, regular_at,
+                              staged_directory, sync_directory, synced_output, write_new)
 from at1_iso_root import BOOT_PROGRAM, ELF_SHA256, ISO_BYTES, ISO_SHA256, SOURCE_INDEX_SHA256, SECTOR, read_exact
 import install_rpk_assets as rpk
 import install_stream_audio as streams
@@ -505,24 +504,6 @@ def validate_component_data_dir(root: Path, *, generated=None) -> dict:
         os.close(fd)
 
 
-def _new_extent(root, path):
-    parts = path.split('/')
-    fd = os.dup(root)
-    try:
-        for part in parts[:-1]:
-            try:
-                os.mkdir(part, 0o700, dir_fd=fd)
-            except FileExistsError:
-                pass
-            sub = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
-            os.close(fd)
-            fd = sub
-        return os.fdopen(os.open(parts[-1], os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
-                               0o600, dir_fd=fd), 'wb')
-    finally:
-        os.close(fd)
-
-
 def _write_components(stage, extents, read):
     lines = [FORMAT, f'{ISO_BYTES}\t{ISO_SHA256}']
     inventory = []
@@ -542,27 +523,21 @@ def _write_components(stage, extents, read):
             if boot.size != rpk.ELF_BYTES:
                 raise ValueError('unsupported RPK boot ELF size')
             elf = b''.join(read(boot.offset + at, min(CHUNK, boot.size - at)) for at in range(0, boot.size, CHUNK))
-            @contextmanager
             def emit(name):
-                with _new_extent(stage, f'{rpk.PHYSICAL_PATH}/{name}') as dest:
-                    yield dest
-                    dest.flush()
-                    os.fsync(dest.fileno())
+                return synced_output(stage, f'{rpk.PHYSICAL_PATH}/{name}')
             rpk.plan_original(read_member, elf, emit, logical_hash)
             sha = rpk.ARCHIVE_SHA256
         elif (row.path, row.offset, row.size) == (streams.COMPONENT_PATH, streams.COMPONENT_OFFSET, streams.ARCHIVE_BYTES):
-            streams.unpack(read_member, lambda name: _new_extent(stage, f'{row.path}/{name}'), logical_hash)
+            streams.unpack(read_member, lambda name: new_file_at(stage, f'{row.path}/{name}'), logical_hash)
             sha = streams.ARCHIVE_SHA256
         else:
             digest = hashlib.sha256()
-            with _new_extent(stage, row.path) as stream:
+            with synced_output(stage, row.path) as stream:
                 for cursor in range(0, row.size, CHUNK):
                     data = read_member(cursor, min(CHUNK, row.size-cursor))
                     digest.update(data)
                     logical_hash.update(data)
                     stream.write(data)
-                stream.flush()
-                os.fsync(stream.fileno())
             sha = digest.hexdigest()
         if row.path == 'boot.elf' and sha != ELF_SHA256:
             raise ValueError('unsupported/prototype actual boot ELF')
@@ -594,26 +569,11 @@ def build_component_data(source: Path, destination: Path) -> dict:
             usage = os.fstatvfs(parent)
             if usage.f_bavail * usage.f_frsize < size + MAX_MANIFEST + MAX_INDEX + len(plan) * usage.f_frsize:
                 raise ValueError('insufficient free space for component data')
-            stage = '.at1-components-' + secrets.token_hex(12)
-            os.mkdir(stage, 0o700, dir_fd=parent)
-            published = False
-            try:
-                fd = os.open(stage, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
-                try:
-                    _write_components(fd, plan, read)
-                    result = _validate(fd)
-                    sync_directory(fd, recursive=True)
-                    unchanged()
-                    if _stamp(os.fstat(fd)) != _stamp(os.stat(stage, dir_fd=parent, follow_symlinks=False)):
-                        raise ValueError('staging directory changed before publication')
-                    rename_new(parent, stage, name)
-                    published = True
-                    sync_directory(parent)
-                finally:
-                    os.close(fd)
-            finally:
-                if not published:
-                    shutil.rmtree(stage, dir_fd=parent)
+            with staged_directory(parent, name, '.at1-components-') as stage:
+                _write_components(stage, plan, read)
+                result = _validate(stage)
+                sync_directory(stage, recursive=True)
+                unchanged()
         return result
     finally:
         os.close(parent)

@@ -18,31 +18,30 @@ struct ExtraSourceObservation {
 };
 // Read-only source observation; native generations and input leases stay outside.
 inline std::optional<ExtraSourceObservation> observe_extra_source(SourceRamView ram,const ExtraSourceContext&context,ExtraChild child=ExtraChild::none){
-    using title_detail::range;using title_detail::u32;using title_detail::u16;
     namespace at1_source_ui=ps2::at1_source_ui;
 
     if(child<ExtraChild::none || child>ExtraChild::reyvateil)return {};
     const bool cards_child=child==ExtraChild::cards,music_child=child==ExtraChild::music,movie_child=child==ExtraChild::movie,gallery_child=child==ExtraChild::gallery,grathnode_child=child==ExtraChild::grathnode,reyvateil_child=child==ExtraChild::reyvateil,has_child=child!=ExtraChild::none;
     const auto o=context.object,p=o+1452;
     if(!context.ready||(has_child?!context.child_pending:context.child_pending)||!o||
-       (has_child?(context.title.framework_depth<2||context.title.framework_depth>(reyvateil_child?5u:cards_child?4u:3u)):context.title.framework_depth!=2)||!range(ram,o,2608)||
+       (has_child?(context.title.framework_depth<2||context.title.framework_depth>(reyvateil_child?5u:cards_child?4u:3u)):context.title.framework_depth!=2)||!ram.range(o,2608)||
        std::uint64_t(o)+2608!=context.entry||observe_title_extra_scope(ram,context.title,context.entry)!=context.parent_scope||!context.parent_scope)return std::nullopt;
     const auto &f=context.framework;
-    if(f.object!=o||f.stack!=o||!f.scope||f.caller!=0x2d43f4||f.initial_stage!=0||u32(ram,o+2592)!=0x2d3d0c||u32(ram,o-16)!=0x2d43f4||
-       u16(ram,o)!=0||u16(ram,o+2)!=0||u32(ram,o+8)!=o||u32(ram,o+28)!=1||u32(ram,o+1032)!=1)return std::nullopt;
+    if(f.object!=o||f.stack!=o||!f.scope||f.caller!=0x2d43f4||f.initial_stage!=0||ram.u32(o+2592)!=0x2d3d0c||ram.u32(o-16)!=0x2d43f4||
+       ram.u16(o)!=0||ram.u16(o+2)!=0||ram.u32(o+8)!=o||ram.u32(o+28)!=1||ram.u32(o+1032)!=1)return std::nullopt;
     constexpr std::uint32_t cb[]={0x2d40d4,0x2d4144,0,0x2d4168};
-    for(unsigned i=0;i<4;++i)if(u32(ram,o+12+i*4)!=cb[i])return std::nullopt;
-    if(u32(ram,o+32)!=0x2d41c8||u32(ram,o+432)!=0x2d429c)return std::nullopt;
+    for(unsigned i=0;i<4;++i)if(ram.u32(o+12+i*4)!=cb[i])return std::nullopt;
+    if(ram.u32(o+32)!=0x2d41c8||ram.u32(o+432)!=0x2d429c)return std::nullopt;
     constexpr std::uint32_t labels[]={0xa398d0,0xa398e8,0xa39900,0xa39918,0xa39928,0xa39938,0xa79690};
     const auto popup=at1_source_ui::observe_popup(ram,p,{0x895e30,o+2532,{7,1},std::nullopt,labels});
     if(!popup)return std::nullopt;
     const auto row=popup->selection.row;
     if((cards_child&&row!=0)||(music_child&&row!=6)||(movie_child&&row!=5)||(gallery_child&&row!=4)||(grathnode_child&&row!=3)||(reyvateil_child&&row!=1))return std::nullopt;
     // Parent availability belongs to the immutable presentation identity.
-    return ExtraSourceObservation{o,f.scope,u32(ram,context.title.object+2408)};
+    return ExtraSourceObservation{o,f.scope,ram.u32(context.title.object+2408)};
 }
 
-struct MusicSourceContext {
+struct MediaSourceContext {
     std::uint32_t object{},entry{};
     bool ready{},mapped{};
     std::uint64_t parent_scope{};
@@ -50,34 +49,36 @@ struct MusicSourceContext {
     ExtraSourceObservation parent{};
     TitleFrameworkWitness framework{};
 };
-// Authenticates source shape against a previously captured immutable row map.
-// It neither changes lifecycle state nor grants a generation or input lease.
-// require_map=false is the existing constructor/reinitialization observation.
-inline std::optional<ExtraSourceObservation> observe_music_source(
-        SourceRamView ram,const MusicSourceContext &context,
-        const MusicRows &rows,bool require_map=true) {
-    using title_detail::range;using title_detail::u32;using title_detail::u16;
-    const auto o=context.object;const auto &parent=context.parent;
-    const auto rows_match=[&] {
-        const auto observed=observe_music_rows(ram,o);
-        return observed && *observed==rows;
-    };
-    if(!context.ready||!o||!parent.object||!context.parent_scope||parent.scope!=context.parent_scope||context.framework_depth!=3||
-       !range(ram,o,4768)||std::uint64_t(o)+4768!=context.entry||std::uint64_t(context.entry)+64!=parent.object||
-       u32(ram,context.entry+8)!=0x13cd18||u32(ram,o+4752)!=0x2d435c)return {};
-    const auto &f=context.framework;
-    if(f.object!=o||f.stack!=o||!f.scope||f.caller!=0x2d6c4c||f.initial_stage!=0||u32(ram,o-16)!=0x2d6c4c||
-       u16(ram,o)!=0||u32(ram,o+8)!=o||u32(ram,o+28)!=1||u32(ram,o+1032)!=1)return {};
-    constexpr std::uint32_t cb[]={0x2d68e0,0x2d6978,0,0x2d699c};
-    for(unsigned i=0;i<4;++i)if(u32(ram,o+12+4*i)!=cb[i])return {};
-    if(u32(ram,o+32)!=0x2d6a04||u32(ram,o+432)!=0x2d6b54)return {};
-    if(require_map) {
-        if(!context.mapped||u16(ram,o+2)!=0||!rows_match())return {};
+struct MediaMenu {
+    unsigned bytes, parent_return, caller;
+    std::array<unsigned,4> callbacks;
+    NativeMenuStage stage;
+};
+inline constexpr MediaMenu music_menu{4768,0x2d435c,0x2d6c4c,
+    {0x2d68e0,0x2d6978,0,0x2d699c},{0x2d6a04,0x2d6b54}};
+inline constexpr MediaMenu movie_menu{4000,0x2d434c,0x2d70a4,
+    {0x2d6cd0,0x2d6d5c,0,0x2d6d64},{0x2d6dc4,0x2d6f10}};
+
+template<class Rows>
+std::optional<ExtraSourceObservation> observe_media_source(SourceRamView ram,const MediaSourceContext &c,
+        const MediaMenu &menu,const Rows &rows,std::optional<Rows> (*read_rows)(SourceRamView,unsigned),bool require_map) {
+    const auto o=c.object;const auto &f=c.framework;
+    if (!c.ready || !o || !c.parent.object || !c.parent_scope || c.parent.scope!=c.parent_scope || c.framework_depth!=3 ||
+        !ram.range(o,menu.bytes) || std::uint64_t(o)+menu.bytes!=c.entry || std::uint64_t(c.entry)+64!=c.parent.object ||
+        ram.u32(c.entry+8)!=0x13cd18 || ram.u32(o+menu.bytes-16)!=menu.parent_return ||
+        f.object!=o || f.stack!=o || !f.scope || f.caller!=menu.caller || f.initial_stage || ram.u32(o-16)!=menu.caller ||
+        ram.u16(o)!=0 || ram.u32(o+8)!=o || ram.u32(o+28)!=1 || ram.u32(o+1032)!=1) return {};
+    for (unsigned i=0;i<menu.callbacks.size();++i)
+        if (ram.u32(o+12+4*i)!=menu.callbacks[i]) return {};
+    if (ram.u32(o+32)!=menu.stage.initialize || ram.u32(o+432)!=menu.stage.update) return {};
+    if (require_map) {
+        if (!c.mapped || ram.u16(o+2)!=0 || read_rows(ram,o)!=rows) return {};
         const auto g=o+1040,w=g+58;
-        if(u32(ram,g+28)!=1||u32(ram,g+36)!=o+3328||u32(ram,g)!=0x434ca0||u32(ram,g+12)!=10||u32(ram,g+24)!=rows.count||u16(ram,w+1024)!=rows.count||u16(ram,w+1026)!=1||
-           u16(ram,w+1028)!=0||u16(ram,w+1030)>=rows.count||u16(ram,g+1088)>=rows.count||
-           (u16(ram,w+1036)&0x700)!=0x700)return {};
+        if (ram.u32(g+28)!=1 || ram.u32(g+36)!=o+3328 || ram.u32(g)!=0x434ca0 ||
+            ram.u32(g+12)!=10 || ram.u32(g+24)!=rows.count || ram.u16(w+1024)!=rows.count || ram.u16(w+1026)!=1 ||
+            ram.u16(w+1028)!=0 || ram.u16(w+1030)>=rows.count || ram.u16(g+1088)>=rows.count ||
+            (ram.u16(w+1036)&0x700)!=0x700) return {};
     }
-    return ExtraSourceObservation{o,f.scope,parent.phase};
+    return ExtraSourceObservation{o,f.scope,c.parent.phase};
 }
 }

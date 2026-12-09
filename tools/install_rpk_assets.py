@@ -9,8 +9,6 @@ import json
 import os
 from pathlib import Path
 import re
-import secrets
-import shutil
 import stat
 import struct
 
@@ -187,27 +185,8 @@ def _stamp(info):
     return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
 
 
-def _new_member(root, path):
-    # path came from the fully checked, digest-pinned ELF projection.
-    parts = path.split('/')
-    parent = os.dup(root)
-    try:
-        for part in parts[:-1]:
-            try:
-                os.mkdir(part, 0o700, dir_fd=parent)
-            except FileExistsError:
-                pass
-            child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
-            os.close(parent)
-            parent = child
-        return os.fdopen(os.open(parts[-1], os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
-                               0o600, dir_fd=parent), 'wb')
-    finally:
-        os.close(parent)
-
-
 def install(source_path, elf_path, destination):
-    from asset_filesystem import parent_fd, regular_at, rename_new, sync_directory
+    from asset_filesystem import parent_fd, regular_at, staged_directory, sync_directory, synced_output
 
     @contextmanager
     def source_file(path):
@@ -223,47 +202,15 @@ def install(source_path, elf_path, destination):
             os.close(parent)
 
     parent, name = parent_fd(destination)
-    stage_name = '.at1-rpk-' + secrets.token_hex(12)
-    stage = None
-    published = created = False
     try:
-        try:
-            os.stat(name, dir_fd=parent, follow_symlinks=False)
-        except FileNotFoundError:
-            pass
-        else:
-            raise FileExistsError(f'output already exists: {name}')
-        os.mkdir(stage_name, 0o700, dir_fd=parent)
-        created = True
-        stage = os.open(stage_name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
-
-        @contextmanager
-        def emit(path):
-            with _new_member(stage, path) as dest:
-                yield dest
-                dest.flush()
-                os.fsync(dest.fileno())
-
-        with source_file(source_path) as source, source_file(elf_path) as elf:
-            receipt = scan_original(source, elf.read(ELF_BYTES + 1), output=emit)
-        sync_directory(stage, recursive=True)
-        if not os.path.samestat(os.stat(stage_name, dir_fd=parent, follow_symlinks=False), os.fstat(stage)):
-            raise ValueError('RPK staging identity changed')
-        rename_new(parent, stage_name, name)
-        published = True
-        if not os.path.samestat(os.stat(name, dir_fd=parent, follow_symlinks=False), os.fstat(stage)):
-            raise ValueError('RPK publication identity changed')
-        sync_directory(parent)
+        with staged_directory(parent, name, '.at1-rpk-') as stage:
+            with source_file(source_path) as source, source_file(elf_path) as elf:
+                receipt = scan_original(source, elf.read(ELF_BYTES + 1),
+                                        output=lambda path: synced_output(stage, path))
+            sync_directory(stage, recursive=True)
         return receipt
     finally:
-        try:
-            if created and not published and stage is not None and os.path.samestat(
-                    os.stat(stage_name, dir_fd=parent, follow_symlinks=False), os.fstat(stage)):
-                shutil.rmtree(stage_name, dir_fd=parent)
-        finally:
-            if stage is not None:
-                os.close(stage)
-            os.close(parent)
+        os.close(parent)
 
 
 def _check_roster(root, tree):

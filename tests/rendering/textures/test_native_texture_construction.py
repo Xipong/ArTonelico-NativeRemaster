@@ -1,24 +1,14 @@
 """Run actual eager/deferred TIM constructors and compare their owned images."""
-import importlib.util
-import os
 from pathlib import Path
 import re
-import shlex
-import subprocess
 
 import pytest
 
-ROOT=Path(__file__).resolve().parents[3]
-
-
-def stage():
-    spec=importlib.util.spec_from_file_location('construction',ROOT/'tools/instrument_texture_construction_units.py')
-    module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
-    return module
+from retail_render_probe import build_probe, check_case, load_stage, retail_inputs
 
 
 def extract(raw,elf,out):
-    module=stage();data=elf.read_bytes()
+    module=load_stage('instrument_texture_construction_units');data=elf.read_bytes()
     sources={name:(raw/name).read_text() for name in (*module.SPANS,'unit_008F.cpp')}
     native={name:module.instrument_unit(name,text,data) for name,text in sources.items()}
     bodies={}
@@ -48,23 +38,13 @@ def extract(raw,elf,out):
 
 @pytest.fixture(scope='module')
 def construction(tmp_path_factory):
-    raw,elf=os.environ.get('AT1_GENERATED'),os.environ.get('AT1_ELF')
-    if not raw or not elf:pytest.skip('requires authenticated retail AT1_ELF and raw AT1_GENERATED')
+    raw, elf = retail_inputs()
     folder=tmp_path_factory.mktemp('texture-construction')
     extract(Path(raw),Path(elf),folder/'texture_construction_oracle.inc')
     binary=folder/'texture-construction'
-    command=[*shlex.split(os.environ.get('CXX','g++')),'-std=c++20','-O1','-Wall','-Wextra','-Werror',
-             '-Wno-unused-label','-Wno-attributes','-I'+str(folder),'-I'+str(ROOT/'native'),
-             '-I'+str(ROOT/'upstream/runtime/runtime/include'),
-             str(Path(__file__).with_name('native_texture_construction_cpu.cpp')),'-o',str(binary)]
-    if os.environ.get('AT1_UI_SANITIZE')=='1':command+=['-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie']
-    result=subprocess.run(command,capture_output=True,text=True,timeout=120)
-    assert result.returncode==0,result.stdout+result.stderr
-    return binary,elf
+    return build_probe(binary, elf, Path(__file__).with_name('native_texture_construction_cpu.cpp'))
 
 
 @pytest.mark.parametrize('case',['images','palettes','conversion','suspend','readiness','guards'])
 def test_native_texture_construction(construction,case):
-    binary,elf=construction
-    result=subprocess.run([binary,elf,case],capture_output=True,text=True,timeout=30)
-    assert result.returncode==0 and f'PASS {case}' in result.stdout,result.stdout+result.stderr
+    check_case(construction, case)

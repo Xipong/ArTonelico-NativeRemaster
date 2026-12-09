@@ -7,7 +7,6 @@
 #include "replacement_stream.hpp"
 #include "pcsx2_replacement_key.hpp"
 #include "native_image_binding.hpp"
-#define XXH_INLINE_ALL
 #include "at1_hd_xxhash.h"
 #include <algorithm>
 #include <charconv>

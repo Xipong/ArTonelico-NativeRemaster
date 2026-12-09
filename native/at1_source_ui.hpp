@@ -1,4 +1,5 @@
 #pragma once
+#include "at1_source_ram_view.hpp"
 #include <cstdint>
 #include <optional>
 #include <span>

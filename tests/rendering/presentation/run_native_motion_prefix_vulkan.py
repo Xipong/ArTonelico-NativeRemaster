@@ -9,7 +9,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from vulkan_test_support import G, R, ROOT, painter_sources
+from native_renderer_build import build_painter
 
 
 FRAME_KEY = ('route', 'source', 'next', 'serial')
@@ -158,27 +158,9 @@ def main():
     obj.mkdir(parents=True, exist_ok=True)
     sdk = Path(os.environ['AT1_LINUX_VULKAN_ROOT'])
     library = (sdk / 'lib/libat1_vulkan.so').resolve(strict=True)
-    engine = R.parent / 'engine'
-    sources = [Path(__file__).with_name('native_motion_prefix_vulkan.cpp'), G / 'authored_painter.cpp',
-               *(p for p in painter_sources(obj) if p != G / 'hwdraw.cpp'),
-               *(engine / f'{name}.cpp' for name in ('vulkan_scene', 'material_pipeline', 'texture_resource_manager',
-                                                    'vulkan_effect', 'scene_renderer', 'hse_geometry'))]
-    cxx = os.environ.get('CXX', 'clang++')
-    flags = ['-std=c++20', '-O2' if args.optimize else '-O0', '-UNDEBUG', '-ffp-contract=off', '-ffunction-sections',
-             '-fdata-sections', '-pthread', *['-I' + str(p) for p in
-             (obj, G, R / 'src', R / 'include', ROOT / 'native', ROOT / 'tests', engine / 'include', sdk / 'include')]]
-
+    flags = ['-O2' if args.optimize else '-O0', '-UNDEBUG']
     if args.pc_material_only:
         flags.append('-DAT1_NATIVE_PC_ONLY')
-
-    def compile_one(source):
-        target = obj / f'{source.stem}.o'
-        subprocess.run([cxx, *flags, '-c', source, '-o', target], check=True, timeout=240 if args.optimize else 150)
-        return target
-
-    with ThreadPoolExecutor(args.build_jobs) as pool:
-        objects = list(pool.map(compile_one, sources))
-    binary = obj / 'native-motion-prefix'
     wraps = ('at1VkEncoderBeginRenderPass', 'at1VkEncoderBeginColorInputPass', 'at1VkEncoderBeginColorInputsPass',
              'at1VkSubmit', 'at1VkEncoderCopyTextureToTexture', 'at1VkEncoderCopyTexturePair', 'at1VkEncoderCopyTextureTriple',
              'at1VkDeviceGetLimits', 'at1VkDeviceHasFeature',
@@ -188,8 +170,9 @@ def main():
              'at1VkDeviceCreateRenderPipeline','at1VkCreateRasterMaterial')
     if not args.pc_material_only:
         wraps += ('at1VkSubmitWithAdmission', 'at1VkEncoderFinish')
-    subprocess.run([cxx, *objects, '-Wl,--gc-sections', *['-Wl,--wrap=' + name for name in wraps],
-                    '-pthread', library, '-Wl,-rpath,' + str(library.parent), '-o', binary], check=True, timeout=90)
+    binary = build_painter(obj / 'native-motion-prefix', Path(__file__).with_name('native_motion_prefix_vulkan.cpp'),
+                           library, sdk / 'include', flags=flags, wraps=wraps, embedded_hwdraw=True,
+                           jobs=args.build_jobs, compile_timeout=240 if args.optimize else 150, link_timeout=90)
     if args.build_only:
         print(binary, flush=True)
         return

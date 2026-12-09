@@ -19,7 +19,6 @@
 #include "at1_window_ui.hpp"
 #include "sprite_texture_bounds.hpp"
 #include "at1_hd_textures.hpp"
-#define XXH_INLINE_ALL
 #include "at1_hd_xxhash.h"
 
 #include "ps2/at1_tail_trace.hpp"

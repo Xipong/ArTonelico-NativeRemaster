@@ -350,17 +350,14 @@ Coordinator::KeyboardMenuBinding Coordinator::keyboard_menu_binding(SourceRam ra
     return {o,equipment_generation_,top.scope,((shop||indexed||formation||keyboard_menu_owner_==Owner::help||keyboard_menu_owner_==Owner::install)?u16(ram,o):0u)|(indexed&&cards_extra_scope_?(0x10000u|(u32(ram,title_session_.object()+2408)<<20)):0u)};
 }
 std::uint64_t Coordinator::title_load_scope(SourceRam ram, std::uint32_t entry_stack) const {
-    const auto &frame=framework_[0];
-    const ::at1::source_ui::TitleLoadSourceContext context{
-        menu_depth_,framework_depth_,{frame.object,frame.stack,frame.scope,frame.caller,frame.initial_stage}};
-    return ::at1::source_ui::observe_title_load_scope(ram,context,entry_stack);
+    return ::at1::source_ui::observe_title_load_scope(ram,{menu_depth_,framework_depth_,framework_[0]},entry_stack);
+}
+::at1::source_ui::TitleSourceContext Coordinator::title_context() const {
+    return {title_session_.object(),title_session_.entry(),title_session_.ready(),title_session_.child_pending(),
+            menu_depth_,framework_depth_,framework_[0]};
 }
 Coordinator::KeyboardMenuBinding Coordinator::title_binding(SourceRam ram) const {
-    const auto &frame=framework_[0];
-    const ::at1::source_ui::TitleSourceContext context{
-        title_session_.object(),title_session_.entry(),title_session_.ready(),title_session_.child_pending(),
-        menu_depth_,framework_depth_,{frame.object,frame.stack,frame.scope,frame.caller,frame.initial_stage}};
-    const auto observed=::at1::source_ui::observe_title_source(ram,context);
+    const auto observed=::at1::source_ui::observe_title_source(ram,title_context());
     return observed?KeyboardMenuBinding{observed->object,title_generation_,observed->scope,observed->phase}:KeyboardMenuBinding{};
 }
 void Coordinator::title_observe(Cpu &c,std::uint32_t pc,SourceRam ram) {
@@ -403,30 +400,23 @@ void Coordinator::title_observe(Cpu &c,std::uint32_t pc,SourceRam ram) {
     }
 }
 std::uint64_t Coordinator::extra_parent_scope(SourceRam ram,std::uint32_t entry) const {
-    const auto &frame=framework_[0];
-    const ::at1::source_ui::TitleSourceContext context{
-        title_session_.object(),title_session_.entry(),title_session_.ready(),title_session_.child_pending(),
-        menu_depth_,framework_depth_,{frame.object,frame.stack,frame.scope,frame.caller,frame.initial_stage}};
-    return ::at1::source_ui::observe_title_extra_scope(ram,context,entry);
+    return ::at1::source_ui::observe_title_extra_scope(ram,title_context(),entry);
 }
 Coordinator::KeyboardMenuBinding Coordinator::extra_binding(SourceRam ram,ExtraChild child) const {
-    const auto &title=framework_[0];const auto &frame=framework_[1];
     const ::at1::source_ui::ExtraSourceContext context{
-        extra_session_.object(),extra_session_.entry(),extra_session_.ready(),extra_session_.child_pending(),extra_parent_scope_,
-        {title_session_.object(),title_session_.entry(),title_session_.ready(),title_session_.child_pending(),menu_depth_,framework_depth_,
-         {title.object,title.stack,title.scope,title.caller,title.initial_stage}},
-        {frame.object,frame.stack,frame.scope,frame.caller,frame.initial_stage}};
+        extra_session_.object(),extra_session_.entry(),extra_session_.ready(),extra_session_.child_pending(),
+        extra_parent_scope_,title_context(),framework_[1]};
     const auto observed=::at1::source_ui::observe_extra_source(ram,context,child);
     return observed?KeyboardMenuBinding{observed->object,extra_generation_,observed->scope,observed->phase}:KeyboardMenuBinding{};
 }
 Coordinator::KeyboardMenuBinding Coordinator::music_binding(SourceRam ram,bool require_map) const {
     const auto parent=extra_binding(ram,ExtraChild::music);
-    const auto &frame=framework_[2];
-    const ::at1::source_ui::MusicSourceContext context{
+    const ::at1::source_ui::MediaSourceContext context{
         music_object_,music_entry_stack_,music_ready_,music_mapped_,music_parent_scope_,framework_depth_,
         {parent.object,parent.scope,parent.phase},
-        {frame.object,frame.stack,frame.scope,frame.caller,frame.initial_stage}};
-    const auto observed=::at1::source_ui::observe_music_source(ram,context,music_rows_,require_map);
+        framework_[2]};
+    const auto observed=::at1::source_ui::observe_media_source(ram,context,::at1::source_ui::music_menu,
+        music_rows_,::at1::source_ui::observe_music_rows,require_map);
     return observed?KeyboardMenuBinding{observed->object,music_generation_,observed->scope,observed->phase}:KeyboardMenuBinding{};
 }
 void Coordinator::music_observe(Cpu &c,std::uint32_t pc,SourceRam ram) {
@@ -709,28 +699,13 @@ void Coordinator::gallery_observe(Cpu &c,std::uint32_t pc,SourceRam ram) {
     }
 }
 Coordinator::KeyboardMenuBinding Coordinator::movie_binding(SourceRam ram,bool require_map) const {
-    const auto o=movie_session_.object();const auto parent=extra_binding(ram,ExtraChild::movie);
-    if(!movie_session_.ready()||!o||!parent.object||parent.scope!=movie_parent_scope_||framework_depth_!=3||
-       !range(ram,o,4000)||std::uint64_t(o)+4000!=movie_session_.entry()||std::uint64_t(movie_session_.entry())+64!=parent.object||
-       u32(ram,movie_session_.entry()+8)!=0x13cd18||u32(ram,o+3984)!=0x2d434c)return {};
-    const auto &f=framework_[2];
-    if(f.object!=o||f.stack!=o||!f.scope||f.caller!=0x2d70a4||f.initial_stage!=0||u32(ram,o-16)!=0x2d70a4||
-       u16(ram,o)!=0||u32(ram,o+8)!=o||u32(ram,o+28)!=1||u32(ram,o+1032)!=1)return {};
-    constexpr std::uint32_t cb[]={0x2d6cd0,0x2d6d5c,0,0x2d6d64};
-    for(unsigned i=0;i<4;++i)if(u32(ram,o+12+4*i)!=cb[i])return {};
-    if(u32(ram,o+32)!=0x2d6dc4||u32(ram,o+432)!=0x2d6f10)return {};
-    if(require_map) {
-        if(movie_session_.child_pending()||!movie_mapped_||u16(ram,o+2)!=0||!movie_map_matches(ram))return {};
-        const auto g=o+1040,w=g+58;
-        if(u32(ram,g+28)!=1||u32(ram,g+36)!=o+3328||u32(ram,g)!=0x434ca0||u32(ram,g+12)!=10||u32(ram,g+24)!=movie_rows_.count||u16(ram,w+1024)!=movie_rows_.count||u16(ram,w+1026)!=1||
-           u16(ram,w+1028)!=0||u16(ram,w+1030)>=movie_rows_.count||u16(ram,g+1088)>=movie_rows_.count||
-           (u16(ram,w+1036)&0x700)!=0x700)return {};
-    }
-    return {o,movie_generation_,f.scope,parent.phase};
-}
-bool Coordinator::movie_map_matches(SourceRam ram) const {
-    const auto observed=::at1::source_ui::observe_movie_rows(ram,movie_session_.object());
-    return observed && *observed==movie_rows_;
+    const auto parent=extra_binding(ram,ExtraChild::movie);
+    const ::at1::source_ui::MediaSourceContext context{
+        movie_session_.object(),movie_session_.entry(),movie_session_.ready(),movie_mapped_ && !movie_session_.child_pending(),
+        movie_parent_scope_,framework_depth_,{parent.object,parent.scope,parent.phase},framework_[2]};
+    const auto observed=::at1::source_ui::observe_media_source(ram,context,::at1::source_ui::movie_menu,
+        movie_rows_,::at1::source_ui::observe_movie_rows,require_map);
+    return observed?KeyboardMenuBinding{observed->object,movie_generation_,observed->scope,observed->phase}:KeyboardMenuBinding{};
 }
 void Coordinator::movie_observe(Cpu &c,std::uint32_t pc,SourceRam ram) {
     const auto sp=c.r[29].w[0];

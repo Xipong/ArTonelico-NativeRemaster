@@ -1,11 +1,10 @@
 #!/usr/bin/env python3
 """Verify native alpha-failure color and depth against the independent pixel oracle."""
-from concurrent.futures import ThreadPoolExecutor
 import os
 from pathlib import Path
 import subprocess
 
-from vulkan_test_support import G, R, ROOT, painter_sources
+from native_renderer_build import build_painter
 
 
 def main():
@@ -13,26 +12,10 @@ def main():
     out = Path(os.environ['AGENT_OUT_DIR'])
     sdk = Path(os.environ['AT1_LINUX_VULKAN_ROOT'])
     library = (sdk / 'lib/libat1_vulkan.so').resolve(strict=True)
-    engine = ROOT / 'upstream/runtime/engine'
-    sources = [ROOT / 'tests/native_afail_vulkan.cpp', *painter_sources(obj), G / 'authored_painter.cpp',
-               *(engine / f'{name}.cpp' for name in ('vulkan_scene', 'material_pipeline', 'texture_resource_manager',
-                                                    'vulkan_effect', 'scene_renderer', 'hse_geometry'))]
-    cxx = os.environ.get('CXX', 'clang++')
-    flags = ['-std=c++20', '-O0', '-UNDEBUG', '-ffp-contract=off', '-ffunction-sections',
-             '-fdata-sections', '-pthread', *['-I' + str(p) for p in
-             (obj, G, R / 'src', R / 'include', ROOT / 'native', engine / 'include', sdk / 'include')]]
-
-    def compile_one(source):
-        target = obj / f'{source.stem}.o'
-        subprocess.run([cxx, *flags, '-c', source, '-o', target], check=True, timeout=150)
-        return target
-
-    with ThreadPoolExecutor(3) as pool:
-        objects = list(pool.map(compile_one, sources))
-    binary = obj / 'native-afail'
     wraps = ('at1VkEncoderBeginRenderPass', 'at1VkSubmit')
-    subprocess.run([cxx, *objects, '-Wl,--gc-sections', *['-Wl,--wrap=' + name for name in wraps],
-                    '-pthread', library, '-Wl,-rpath,' + str(library.parent), '-o', binary], check=True, timeout=90)
+    binary = build_painter(obj / 'native-afail', Path(__file__).with_name('native_afail_vulkan.cpp'),
+                           library, sdk / 'include', flags=('-O0', '-UNDEBUG'), wraps=wraps,
+                           compile_timeout=150, link_timeout=90)
 
     env = {k: v for k, v in os.environ.items() if not k.startswith(('PS2_', 'AT1_'))}
     env.update(XDG_RUNTIME_DIR=str(obj), XDG_CACHE_HOME=str(obj / 'cache'),

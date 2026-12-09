@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """Check ordinary field raster, depth, clear/scanout and authored source ownership on Vulkan."""
 import argparse
-from concurrent.futures import ThreadPoolExecutor
 import os
 from pathlib import Path
 import subprocess
 
-from vulkan_test_support import G, R, ROOT, SDK_ROOT, painter_sources
+from native_renderer_build import build_painter
+from vulkan_test_support import SDK_ROOT
 
 
 def main():
@@ -34,28 +34,11 @@ def main():
     sdk = Path(os.environ.get('AT1_LINUX_VULKAN_ROOT') or
                SDK_ROOT / 'ps2-native-deps/linux-x64/at1-vulkan').expanduser().resolve()
     lib = (sdk / 'lib/libat1_vulkan.so').resolve(strict=True)
-    engine = ROOT / 'upstream/runtime/engine'
-    sources = [ROOT / 'tests/qmap_apron_vulkan.cpp', *painter_sources(obj), G / 'authored_painter.cpp',
-               *(engine / name for name in ('vulkan_scene.cpp', 'material_pipeline.cpp', 'texture_resource_manager.cpp',
-                   'vulkan_effect.cpp', 'scene_renderer.cpp', 'hse_geometry.cpp'))]
-    cxx = os.environ.get('CXX', 'clang++')
-    flags = ['-std=c++20', '-O1', '-ffp-contract=off', '-DAT1_NATIVE_VULKAN_WITH_RENDERER', '-ffunction-sections', '-fdata-sections', '-pthread',
-             *['-I' + str(p) for p in (obj, G, R/'src', R/'include', ROOT/'native', engine/'include', sdk/'include')]]
-
-    def compile_one(src):
-        target = obj / (src.stem + '.o')
-        subprocess.run([cxx, *flags, '-c', src, '-o', target], check=True, timeout=180)
-        return target
-
-    with ThreadPoolExecutor(3) as pool:
-        objects = list(pool.map(compile_one, sources))
-    binary = obj / 'qmap-apron'
-    subprocess.run([cxx, *objects, '-Wl,--gc-sections,--wrap=at1VkEncoderBeginRenderPass,--wrap=at1VkEncoderDispatch',
-                    '-Wl,--wrap=at1VkSubmit',
-                    '-Wl,--wrap=at1VkDeviceCreateBuffer,--wrap=at1VkUploadBuffer,--wrap=at1VkEncoderSealUpload',
-                    '-Wl,--wrap=at1VkDeviceCreateTexture,--wrap=at1VkDeviceCreateComputePipeline',
-                    '-pthread',
-                    str(lib), '-Wl,-rpath,' + str(lib.parent), '-o', binary], check=True, timeout=120)
+    wraps = ('at1VkEncoderBeginRenderPass', 'at1VkEncoderDispatch', 'at1VkSubmit',
+             'at1VkDeviceCreateBuffer', 'at1VkUploadBuffer', 'at1VkEncoderSealUpload',
+             'at1VkDeviceCreateTexture', 'at1VkDeviceCreateComputePipeline')
+    binary = build_painter(obj / 'qmap-apron', Path(__file__).with_name('qmap_apron_vulkan.cpp'),
+                           lib, sdk / 'include', flags=('-O1', '-DAT1_NATIVE_VULKAN_WITH_RENDERER'), wraps=wraps)
     env = {k: v for k, v in os.environ.items() if not k.startswith('PS2_')}
     env.update(XDG_RUNTIME_DIR=str(obj), XDG_CACHE_HOME=str(obj/'cache'),
                AT1_TEST_SOFTWARE_ADAPTER='1', PS2_TILE_THREAD='0')

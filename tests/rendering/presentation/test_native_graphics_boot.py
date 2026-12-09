@@ -1,27 +1,16 @@
 """Retail boot/material authors and final native display call sites, without transport."""
-import importlib.util
-import os
 from pathlib import Path
 import re
-import shlex
-import subprocess
 
 import pytest
 
-ROOT = Path(__file__).resolve().parents[3]
-
-
-def load(name):
-    spec = importlib.util.spec_from_file_location(name, ROOT/'tools'/f'{name}.py')
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+from retail_render_probe import build_probe, check_case, load_stage, retail_inputs
 
 
 def extract(raw, elf, out):
-    boot = load('instrument_graphics_boot_units')
-    display = load('instrument_display_units')
-    cadence = load('instrument_frame_finish_units')
+    boot = load_stage('instrument_graphics_boot_units')
+    display = load_stage('instrument_display_units')
+    cadence = load_stage('instrument_frame_finish_units')
     data = elf.read_bytes()
     sources = {name: (raw/name).read_text() for name in set(boot.SPANS)|{display.OWNER,'unit_0002.cpp'}}
     transformed = {name: boot.instrument_unit(name, source, data) for name, source in sources.items()}
@@ -65,25 +54,13 @@ def extract(raw, elf, out):
 
 @pytest.fixture(scope='module')
 def graphics_boot(tmp_path_factory):
-    raw,elf=os.environ.get('AT1_GENERATED'),os.environ.get('AT1_ELF')
-    if not raw or not elf:
-        pytest.skip('requires pinned retail AT1_ELF and raw AT1_GENERATED')
+    raw, elf = retail_inputs()
     directory=tmp_path_factory.mktemp('graphics-boot')
     extract(Path(raw),Path(elf),directory/'native_graphics_boot_oracle.inc')
     binary=directory/'graphics-boot'
-    command=[*shlex.split(os.environ.get('CXX','g++')),'-std=c++20','-O1','-Wall','-Wextra','-Werror',
-             '-Wno-unused-label','-Wno-attributes','-I'+str(directory),'-I'+str(ROOT/'native'),
-             '-I'+str(ROOT/'upstream/runtime/runtime/include'),
-             str(Path(__file__).with_name('native_graphics_boot_cpu.cpp')),'-o',str(binary)]
-    if os.environ.get('AT1_UI_SANITIZE')=='1':
-        command += ['-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie']
-    build=subprocess.run(command,capture_output=True,text=True,timeout=90)
-    assert build.returncode==0,build.stdout+build.stderr
-    return binary,elf
+    return build_probe(binary, elf, Path(__file__).with_name('native_graphics_boot_cpu.cpp'), timeout=90)
 
 
 @pytest.mark.parametrize('case',['boot','frame','material','guards'])
 def test_native_graphics_boot(graphics_boot,case):
-    binary,elf=graphics_boot
-    result=subprocess.run([binary,elf,case],capture_output=True,text=True,timeout=30)
-    assert result.returncode==0 and f'PASS {case}' in result.stdout,result.stdout+result.stderr
+    check_case(graphics_boot, case)

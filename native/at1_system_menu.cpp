@@ -1,5 +1,6 @@
 #include "at1_text_renderer.hpp"
 #include "at1_system_menu.hpp"
+#include "at1_source_menu_registry.hpp"
 #include "ps2/cpu.hpp"
 #include "ps2/mmi.hpp"
 #include "ps2/memory.hpp"
@@ -367,11 +368,7 @@ bool title_options_origin(std::uint32_t sp,const PageBinding &b) {
     for(const auto &pair:source)if(read<std::uint32_t>(pair[0])!=pair[1])return false;
     if(read<std::uint64_t>(sp+16)!=0x13cd18 || read<std::uint64_t>(o-16)!=0x2d3e60 ||
        read<std::uint64_t>(o+2448)!=0x14377c || read<std::uint16_t>(o)!=3 || read<std::uint16_t>(o+2)!=3 ||
-       read<std::uint32_t>(o+8)!=o || read<std::uint32_t>(o+28)!=4 || read<std::uint32_t>(o+1032)!=1)return false;
-    constexpr std::uint32_t callbacks[]={0x2d333c,0x2d3448,0,0x2d3504};
-    constexpr std::uint32_t init[]={0x2d379c,0x2d3834,0x2d3940,0x2d3a00},update[]={0x2d37f4,0x2d3868,0x2d395c,0x2d3bec};
-    for(unsigned i=0;i<4;++i)if(read<std::uint32_t>(o+12+4*i)!=callbacks[i] ||
-        read<std::uint32_t>(o+32+4*i)!=init[i] || read<std::uint32_t>(o+432+4*i)!=update[i])return false;
+       !::at1::source_ui::title_object(o,read<std::uint32_t>))return false;
     const auto count=read<std::uint32_t>(o+2408),selected=unsigned(read<std::uint16_t>(o+2378));
     if(count<2 || count>4 || selected!=count-1 || read<std::uint32_t>(o+2392)!=0 ||
        read<std::uint32_t>(o+2392+selected*4)!=3 || read<std::uint16_t>(o+2372)!=count || read<std::uint16_t>(o+2374)!=1 || (read<std::uint16_t>(o+2384)&0x700)!=0x300)return false;

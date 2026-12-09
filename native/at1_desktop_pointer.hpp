@@ -108,7 +108,7 @@ private:
         bool overlay_hidden{};
         bool operator==(const GalleryBinding &) const = default;
     };
-    struct FrameworkFrame { std::uint32_t object{}, stack{}; std::uint64_t scope{}; std::uint32_t caller{}, initial_stage{}; };
+    using FrameworkFrame = ::at1::source_ui::TitleFrameworkWitness;
     struct ShopActions {
         KeyboardMenuBinding equipment;
         at1_shop_pointer::Snapshot shop;
@@ -184,6 +184,7 @@ private:
     at1_shop_pointer::Binding shop_binding(SourceRam) const;
     KeyboardMenuBinding keyboard_menu_binding(SourceRam) const;
     std::uint64_t title_load_scope(SourceRam, std::uint32_t entry_stack) const;
+    ::at1::source_ui::TitleSourceContext title_context() const;
     KeyboardMenuBinding title_binding(SourceRam) const;
     std::uint64_t extra_parent_scope(SourceRam,std::uint32_t) const;
     using ExtraChild=::at1::source_ui::ExtraChild;
@@ -200,7 +201,6 @@ private:
     bool gallery_map_matches(SourceRam) const;
     void gallery_observe(Cpu &,std::uint32_t,SourceRam);
     KeyboardMenuBinding movie_binding(SourceRam,bool require_map=true) const;
-    bool movie_map_matches(SourceRam) const;
     void movie_observe(Cpu &,std::uint32_t,SourceRam);
     void extra_observe(Cpu &,std::uint32_t,SourceRam);
     void title_observe(Cpu &, std::uint32_t, SourceRam);

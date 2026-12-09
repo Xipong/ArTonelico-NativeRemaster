@@ -1,6 +1,6 @@
 // Controlled source geometry, real native GPU/HW recording and pixel readback.
 // No game assets, gameplay, swapchain presents or timing claims are involved.
-#include "geometry_gpu.cpp"
+#include "render/gpu/gpu.cpp"
 #include <fstream>
 #include <iostream>
 #include <stdexcept>

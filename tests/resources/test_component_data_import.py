@@ -334,13 +334,14 @@ def test_refuses_bad_source_or_publication_without_leaking_stage(disc, tmp_path,
         out.mkdir()
         (out / 'original').write_text('keep')
     elif kind == 'publication-race':
-        rename = cd.rename_new
+        import asset_filesystem
+        rename = asset_filesystem.rename_new
 
         def appear(parent, old, new):
             out.mkdir()
             rename(parent, old, new)
 
-        monkeypatch.setattr(cd, 'rename_new', appear)
+        monkeypatch.setattr(asset_filesystem, 'rename_new', appear)
     elif kind == 'source-replaced':
         validate = cd._validate
 

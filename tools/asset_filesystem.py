@@ -2,12 +2,15 @@
 
 No source identity, format decoding, snapshot policy, resource lifecycle or
 streaming lease is supplied here. Returned descriptors/streams belong to caller;
-root/parent descriptors accepted by helpers are borrowed. No destructive cleanup.
+root/parent descriptors accepted by helpers are borrowed.
 """
+from contextlib import contextmanager
 import ctypes
 import errno
 import os
 from pathlib import Path
+import secrets
+import shutil
 import stat
 import sys
 
@@ -86,20 +89,77 @@ def rename_new(parent, old, new):
         number=ctypes.get_errno()
         raise OSError(number,os.strerror(number),new)
 
-def write_new(root, relative, data):
-    """Create only inside a borrowed directory capability; never follow links."""
-    path=Path(relative)
-    if path.is_absolute() or not path.parts or any(p in {'.','..'} for p in path.parts):
+def new_file_at(root, relative):
+    """Create an exclusive output stream, opening all parents relative to root."""
+    path = Path(relative)
+    if path.is_absolute() or not path.parts or '..' in path.parts:
         raise ValueError('unsafe relative output path')
-    parts=path.parts
-    fd=os.dup(root)
+    parent = os.dup(root)
     try:
-        for part in parts[:-1]:
-            try: os.mkdir(part,0o700,dir_fd=fd)
-            except FileExistsError: pass
-            next_fd=os.open(part,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=fd)
-            os.close(fd);fd=next_fd
-        out=os.open(parts[-1],os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600,dir_fd=fd)
-        with os.fdopen(out,'wb') as stream:
-            stream.write(data);stream.flush();os.fsync(stream.fileno())
-    finally: os.close(fd)
+        for part in path.parts[:-1]:
+            try:
+                os.mkdir(part, 0o700, dir_fd=parent)
+            except FileExistsError:
+                pass
+            child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
+            os.close(parent)
+            parent = child
+        fd = os.open(path.name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=parent)
+        return os.fdopen(fd, 'wb')
+    finally:
+        os.close(parent)
+
+
+@contextmanager
+def synced_output(root, name):
+    with new_file_at(root, name) as stream:
+        yield stream
+        stream.flush()
+        os.fsync(stream.fileno())
+
+
+def write_new(root, relative, data):
+    with synced_output(root, relative) as stream:
+        stream.write(data)
+
+
+@contextmanager
+def staged_directory(parent, name, prefix, *, flat_files=None):
+    """Publish a caller-flushed private directory with one no-overwrite rename."""
+    try:
+        os.stat(name, dir_fd=parent, follow_symlinks=False)
+    except FileNotFoundError:
+        pass
+    else:
+        raise FileExistsError(f'output already exists: {name}')
+    stage = prefix + secrets.token_hex(16)
+    os.mkdir(stage, 0o700, dir_fd=parent)
+    fd = os.open(stage, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
+    published = False
+
+    def owns(entry):
+        try:
+            return os.path.samestat(os.fstat(fd), os.stat(entry, dir_fd=parent, follow_symlinks=False))
+        except FileNotFoundError:
+            return False
+
+    try:
+        yield fd
+        if not owns(stage):
+            raise ValueError('staging directory changed before publication')
+        rename_new(parent, stage, name)
+        published = True
+        if not owns(name):
+            raise ValueError('published directory identity changed')
+        sync_directory(parent)
+    finally:
+        try:
+            if not published and owns(stage):
+                if flat_files is None:
+                    shutil.rmtree(stage, dir_fd=parent)
+                else:
+                    for member in reversed(flat_files):
+                        os.unlink(member, dir_fd=fd)
+                    os.rmdir(stage, dir_fd=parent)
+        finally:
+            os.close(fd)
