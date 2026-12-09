@@ -185,8 +185,6 @@ int main(int argc,char **argv) {try {
   c={};c.budget=1000000;c.r[4].w[0]=R;c.r[29].w[0]=SP;c.r[31].w[0]=0x88888880;ingredient_native(c,0,0);
   check(ld16(F+29974)==unsigned(available?1:3),"original type7 pool status1 vs status3");
  }
- rp::set_hooks({});c={};c.pc=123;c.r[4].w[0]=456;rp::notify(c,rp::Seam::before_mapping);
- check(rp::scoped_read(c,0x1234)==0x1234&&c.pc==123&&c.r[4].w[0]==456,"uninstalled AOT hooks are inert");
  check(ld32(0xadea30)==0x100,"all probes preserve global pad");
  std::cout<<"regular/scrolled native row->setter/cache->actual selected recipe->local selector; disabled/stale/outside/lifetime; original ingredient quantity/status guards PASS\n";
  return 0;
@@ -333,12 +331,16 @@ void unit_000F(Cpu &c,unsigned e,unsigned) {if(e!=124) throw std::runtime_error(
         (standalone/unit).write_text(dialogue.original_unit(unit,(self.generated/unit).read_text()))
         for name in helper.UNIT_SHA256:
             text=(standalone/name).read_text();out=helper.transform_unit(name,text)
-            self.assertIn('#include "at1_recipe_pointer.hpp"',out)
+            self.assertIn('#include "at1_desktop_pointer.hpp"',out)
             with self.assertRaises(ValueError):helper.transform_unit(name,out)
             with self.assertRaises(ValueError):helper.transform_unit(name,text+'\n')
         output=self.out/'recipe-instrumented'
         receipt=helper.instrument(standalone,output,self.elf)
-        self.assertTrue(receipt['default_inert']);self.assertTrue(receipt['original_setter_adapter_required'])
+        self.assertFalse(receipt['original_setter_adapter_required'])
+        self.assertEqual(set(receipt['adapter_sources']), set(helper.RECIPE_DESKTOP_SOURCES))
+        battle = importlib.import_module('instrument_battle_pointer_units')
+        selector = 'unit_0007.cpp'
+        battle.authenticate(selector, (output/selector).read_text())
         for name, sha in receipt['output'].items():
             self.assertEqual(hashlib.sha256((output/name).read_bytes()).hexdigest(),sha)
         for name in helper.UNIT_SHA256:

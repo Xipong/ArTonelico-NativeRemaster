@@ -2,7 +2,7 @@
 """Pinned retail battle command and Attack target seams. Outputs private AOT only.
 
 Default-inert callbacks; parent owns modal/presentation/EE setter integration.
-Supports raw text-ascii, pinned V14 and authenticated desktop/recipe composition.
+Supports raw text-ascii and authenticated desktop/recipe composition.
 No ELF/runtime/source input edits, no private generated code in public sources.
 """
 from __future__ import annotations
@@ -42,7 +42,6 @@ UNIT_SHA256 = {
     'unit_0034.cpp': '913dd966659daa2d449519cd0a84bffb055dd9a98f76cedfd7b2dc01d059e874',
     'unit_006E.cpp': '4e96a9774630ffba18829dd173b6c76ffd492202af1cbe6e3a65dfcb6ccb23d4',
 }
-V14_SELECTOR_SHA256 = '966659ec18261874af3675f493228872bfc87a6d2af9f85d82feb8bf9adb0805'
 SITES = {
     'unit_000B.cpp': [],
     'unit_0033.cpp': [(0x1ced54, 'target_draw_begin'), (0x1cf648, 'target_draw_end')],
@@ -100,21 +99,11 @@ def authenticate(name, text):
         if sha(wide.battle_burst_original(text).encode()) == UNIT_SHA256[name]:
             return
     if name == 'unit_0007.cpp':
-        if digest == V14_SELECTOR_SHA256:
-            return
         # The exact upstream inverse re-establishes the COMPLETE raw unit pin.
         # No caller-supplied hash or unverified receipt can bless changed bytes.
         import instrument_recipe_pointer_units as recipe
-        try:
-            recipe.desktop_selector_original(text)
-            return
-        except ValueError:
-            # Standalone exact recipe transform also owns this same operand.
-            raw = text.removeprefix('#include "at1_recipe_pointer.hpp"\n').replace(
-                'ps2::at1_recipe_pointer::scoped_read(c, ld32((c.r[15].w[0] - 5584u)))',
-                'ld32((c.r[15].w[0] - 5584u))')
-            if sha(raw.encode()) == UNIT_SHA256[name] and recipe.transform_unit(name, raw) == text:
-                return
+        recipe.desktop_selector_original(text)
+        return
     raise ValueError('pinned complete AOT unit drift: '+name)
 
 

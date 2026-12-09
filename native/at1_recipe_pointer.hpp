@@ -2,7 +2,6 @@
 #include "at1_source_ram_view.hpp"
 #include "at1_list_pointer.hpp"
 
-namespace ps2 { struct Cpu; }
 namespace ps2::at1_recipe_pointer {
 using ::at1::source_ui::SourceRamView;
 using at1_pointer::Rect;
@@ -81,17 +80,6 @@ private:
     std::uint32_t allocation_{};
     std::uint64_t serial_{};
 };
-// Optional direct-AOT forwarding only. No transport, runtime or native dispatch
-// installed here. Parent installs callbacks on the EE thread; null is inert.
-// mapping callback must execute the Action's original setter before returning;
-// read callback must use Bridge::pressed_read. These are not generic LMB hooks.
 enum class Seam { allocation_ready, recipe_enter, recipe_return, allocation_retire,
                   list_begin, row_rendered, list_rendered, before_mapping };
-struct Hooks {
-    void (*observe)(Cpu &, Seam){};
-    std::uint32_t (*pressed)(Cpu &, std::uint32_t){};
-};
-void set_hooks(Hooks hooks);
-void notify(Cpu &cpu, Seam seam);
-std::uint32_t scoped_read(Cpu &cpu, std::uint32_t original_word);
 } // namespace ps2::at1_recipe_pointer

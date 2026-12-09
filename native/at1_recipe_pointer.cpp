@@ -26,7 +26,6 @@ bool same_header(const ListState &a,const ListState &b) {
 bool matches(const Snapshot &snapshot, const LiveList &live) {
     return same_header(snapshot, live) && snapshot.records.matches(live.records);
 }
-Hooks installed{};
 } // namespace
 bool same_surface(const Snapshot &a,const Snapshot &b) {
     return same_header(a,b) && at1_pointer::same_list_surface(a,b);
@@ -120,8 +119,5 @@ std::uint32_t Bridge::pressed_read(Ram ram,Binding live,Read read,std::uint32_t 
         !(now.selector_flags&0x200)) return original;
     return original|0x2000;
 }
-void set_hooks(Hooks h) { installed=h; }
-void notify(Cpu &c,Seam s) { if (installed.observe) installed.observe(c,s); }
-std::uint32_t scoped_read(Cpu &c,std::uint32_t w) { return installed.pressed?installed.pressed(c,w):w; }
 } // namespace ps2::at1_recipe_pointer
 

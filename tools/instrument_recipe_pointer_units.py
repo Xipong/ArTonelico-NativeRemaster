@@ -1,22 +1,18 @@
 #!/usr/bin/env python3
-"""Optional exact-retail recipe observation/read seams, inert without parent hooks.
+"""Emit exact-retail recipe observations for the desktop input coordinator.
 
-Standalone input is the pinned retail text-ascii AOT set; --desktop-modal instead
-requires the authenticated desktop pointer/dialogue output for overlapping units.
-Never edits input/ELF/runtime. Standalone hooks are default-inert. --desktop-modal
-composes after the exact desktop pointer/dialogue transforms and routes into the
-coordinator plus its checked kernel setter. Parent owns staging/build/runtime.
+Standalone mode uses the original pinned AOT. --desktop-modal composes with the
+desktop pointer and dialogue stages and adds Items, Shop and quantity hooks.
 """
 from __future__ import annotations
 import argparse
-import hashlib
 import importlib.util
 import json
 import re
 from pathlib import Path
 import struct
 from instrument_fastboot_units import plain_path, read_inputs
-from aot_stage import publish
+from aot_stage import publish, sha
 def _input_source_profiles():
     # Do not add a new search-path dependency beyond the existing fastboot
     # import contract. Load the adjacent manifest, not a global module.
@@ -58,10 +54,6 @@ RECEIPT = 'at1-recipe-pointer-instrumentation.json'
 PREFIX = '    c.r[15].sd[0] = static_cast<std::int32_t>(0x00AE0000u);\n'
 READ = '    set32(c.r[15], ld32((c.r[15].w[0] - 5584u)));\n'
 SUFFIX = '    c.r[15].d[0] = c.r[15].d[0] & 8192ull;\n'
-
-
-def sha(data):
-    return hashlib.sha256(data).hexdigest()
 
 
 def elf_binding(path):
@@ -170,7 +162,7 @@ def transform_unit(name, text, *, desktop_modal=False):
         anchor = f'L_{pc:08X}:\n'
         if text.count(anchor) != 1:
             raise ValueError('exact native seam drift')
-        call = (f'    ps2::at1_desktop_pointer::session().recipe_observe(c, ps2::at1_recipe_pointer::Seam::{seam}, ps2::guest_source_ram());\n' if desktop_modal else f'    ps2::at1_recipe_pointer::notify(c, ps2::at1_recipe_pointer::Seam::{seam});\n')
+        call = f'    ps2::at1_desktop_pointer::session().recipe_observe(c, ps2::at1_recipe_pointer::Seam::{seam}, ps2::guest_source_ram());\n'
         text = text.replace(anchor, anchor + call, 1)
     if name == 'unit_0071.cpp' and desktop_modal:
         for pc in (0x2c54a4, 0x2c4ca8, 0x2c54bc, 0x2c44cc, 0x2c479c, 0x2c4ad0):
@@ -211,11 +203,12 @@ def transform_unit(name, text, *, desktop_modal=False):
         anchor = PREFIX+READ+SUFFIX
         if body.count(anchor) != 1:
             raise ValueError('exact local confirm operand drift')
-        body = body.replace(anchor, PREFIX + '    set32(c.r[15], ps2::at1_recipe_pointer::scoped_read(c, ld32((c.r[15].w[0] - 5584u))));\n' + SUFFIX, 1)
+        import instrument_pointer_units as pointer
+        operand = pointer.desktop_selector_read('selector_pressed', 'ld32((c.r[15].w[0] - 5584u))')
+        body = body.replace(anchor, PREFIX + f'    set32(c.r[15], {operand});\n' + SUFFIX, 1)
         text = text[:start]+body+text[end:]
-    if desktop_modal:
-        return text if text.startswith('#include "at1_desktop_pointer.hpp"\n') else '#include "at1_desktop_pointer.hpp"\n'+text
-    return '#include "at1_recipe_pointer.hpp"\n' + text
+    include = '#include "at1_desktop_pointer.hpp"\n'
+    return text if text.startswith(include) else include + text
 
 
 def instrument(folder, output, elf, *, desktop_modal=False):
@@ -230,16 +223,14 @@ def instrument(folder, output, elf, *, desktop_modal=False):
     for name in (UNIT_SHA256 | (TARGET_UNIT_SHA256 if desktop_modal else {})):
         transformed[name] = transform_unit(name, files[name].decode(), desktop_modal=desktop_modal).encode()
     project = Path(__file__).resolve().parents[1]
-    adapter_sources = {}
-    if desktop_modal:
-        adapter_sources = {n: sha((project/n).read_bytes()) for n in RECIPE_DESKTOP_SOURCES}
+    adapter_sources = {n: sha((project/n).read_bytes()) for n in RECIPE_DESKTOP_SOURCES}
     receipt = {'format': 'at1-recipe-pointer-output-v1', 'elf': binding,
                'input': {n: sha(b) for n, b in files.items()},
                'output': {n: sha(b) for n, b in transformed.items()},
                'module': {n: sha((project/'native'/n).read_bytes()) for n in RECIPE_MODULE},
                'instrumenter_sha256': sha(Path(__file__).read_bytes()),
-               'default_inert': not desktop_modal, 'desktop_modal': desktop_modal,
-               'original_setter_adapter_required': not desktop_modal,
+               'default_inert': False, 'desktop_modal': desktop_modal,
+               'original_setter_adapter_required': False,
                'runtime_setter_header': 'ps2/recipe_pointer_setter.hpp',
                'adapter_sources': adapter_sources,
                'hooks': [f'PRE {pc:08X} {s}' for rows in SITES.values() for pc, s in rows] + ['READ 0011E870'] + ([f'PRE {pc:08X} items' for pc in (0x2c54a4, 0x2c4ca8, 0x2c54bc, 0x2c44cc, 0x2c479c, 0x2c4ad0)] if desktop_modal else []) + ([f'PRE {pc:08X} shop' for rows in SHOP_SITES.values() for pc in rows] if desktop_modal else []) + ([f'PRE {pc:08X} shop_quantity' for rows in QUANTITY_SITES.values() for pc in rows]+['READ original numeric pressed operands x6'] if desktop_modal else []) + ([f'PRE {pc:08X} items_target' for rows in TARGET_SITES.values() for pc in rows] if desktop_modal else [])}
@@ -257,9 +248,3 @@ if __name__ == '__main__':
     args = parser.parse_args()
     receipt = instrument(args.input, args.output, args.elf, desktop_modal=args.desktop_modal)
     print(json.dumps({'hooks': receipt['hooks'], 'files': len(receipt['output']), 'default_inert': receipt['default_inert']}))
-
-
-
-
-
-
