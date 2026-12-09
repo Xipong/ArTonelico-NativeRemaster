@@ -546,7 +546,7 @@ def validate_native_sources(args, bound: dict) -> dict:
             fail('native component game-data consumer absent from runtime binding: ' + name)
     builder.texture_label_source_files(args.project)
     for name in ('tools/native_sources.py', *SLICE_TOOLS, *COMPONENT_TOOLS,
-                 *('tools/instrument_' + mode + '_units.py' for mode, _ in builder.NATIVE_TRANSFORMS)):
+                 *('tools/instrument_' + mode + '_units.py' for mode in compilation_tools().NATIVE_STAGES)):
         contained(args.project, name)
     for name in screen_source_paths(args.project):
         if name.startswith('upstream/runtime/'):
@@ -1321,7 +1321,7 @@ def verify_native_profile(archive, manifest, names, required, bound, cmake, mapp
         if cmake is not None and any(name.encode() not in cmake
                 for public, name in mappings.items() if public != name and name.endswith('.cpp')):
             fail('archive native CMake consumer missing')
-        required.update('tools/instrument_' + mode + '_units.py' for mode, _ in builder.NATIVE_TRANSFORMS)
+        required.update('tools/instrument_' + mode + '_units.py' for mode in compilation_tools().NATIVE_STAGES)
         required.add('tools/instrument_hse_pose.py')
         required.update(screen_source_paths())
         return

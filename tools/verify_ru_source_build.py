@@ -360,7 +360,7 @@ def main():
         if count != args.expected_units:
             raise ValueError(f'generated unit count {count}, expected {args.expected_units}')
         report['fresh_generated_cpp'] = count
-        report['instrumentation_stages'] = [mode for mode, _ in build.NATIVE_TRANSFORMS]
+        report['instrumentation_stages'] = list(build.load_tool(source / 'tools/aot_stage.py').NATIVE_STAGES)
         slice_native = {'canonical_native_sources': report['validated_native_sources'],
                         'resource_manifest': build.resource_manifest_binding(source),
                         'elf_sha256': sha(args.elf), 'build_profile': 'at1-native-pc-v1'}

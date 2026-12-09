@@ -81,7 +81,7 @@ with pathlib.Path('observed.jsonl').open('a') as out:
         elf.write_bytes(b'invented source-chain identity, not a retail executable')
         (raw / 'unit_0000.cpp').write_text('// invented input\n')
         build = runner.module(PATH.with_name('build_windows.py'), '_source_chain_build_' + name)
-        stages = build.NATIVE_TRANSFORMS
+        stages = build.load_tool(PATH.with_name('aot_stage.py')).NATIVE_STAGES
         # Only the ELF fixture boundary changes. The compiler, producer order,
         # immutable inventories and publication/reader validation are real.
         compiler = (PATH.with_name('aot_stage.py').read_text() +
@@ -94,7 +94,7 @@ with pathlib.Path('observed.jsonl').open('a') as out:
         runner.module(source / 'tools/aot_stage.py', '_fixture_raw_' + name).write_raw_translation_receipt(
             raw, {'elf': runner.sha(elf), 'fixture': True})
         script = textwrap.dedent('''\
-            from aot_stage import AotProducer, file_hashes, sha
+            from aot_stage import file_hashes, sha
             def transform(stage, elf, **options):
                 before = file_hashes(stage.inputs)
                 data = stage.inputs['unit_0000.cpp'] + ('// '+MODE+'\\n').encode()
@@ -103,12 +103,10 @@ with pathlib.Path('observed.jsonl').open('a') as out:
                           'input':{'files':before}, 'files':file_hashes(files),
                           'units':{'unit_0000.cpp':{'before':before['unit_0000.cpp'], 'after':sha(data)}}}
                 return stage.publish(files, record)
-            instrument = AotProducer(RESULT, transform, sidecar=None if MODE=='fastboot' else 'receipt',
-                                     require_header=False)
             ''')
-        for mode, result in stages:
+        for mode in stages:
             (source / 'tools' / ('instrument_' + mode + '_units.py')).write_text(
-                'MODE=' + repr(mode) + '\nRESULT=' + repr(result) + '\n' + script)
+                'MODE=' + repr(mode) + '\n' + script)
         native = {'build_profile': 'at1-native-pc-v1', 'elf_sha256': runner.sha(elf)}
         return build, source, runtime, raw, elf, obj, native
 
@@ -122,7 +120,7 @@ with pathlib.Path('observed.jsonl').open('a') as out:
         self.assertEqual({p.name for p in final.iterdir()},
                          {'unit_0000.cpp', 'units.hpp', path.name})
         record = build.read_native_compilation(final, native, source)
-        modes = [mode for mode, _ in build.NATIVE_TRANSFORMS]
+        modes = list(build.load_tool(PATH.with_name('aot_stage.py')).NATIVE_STAGES)
         self.assertEqual(list(record['stages']), modes)
         self.assertEqual((final / 'unit_0000.cpp').read_bytes(),
                          (raw / 'unit_0000.cpp').read_bytes() +
@@ -190,7 +188,7 @@ def test_real_source_runner_production_chain(tmp_path):
     path = Path(native['native_compilation']['path'])
     assert path.parent == final
     record = build.read_native_compilation(final, native, project)
-    assert list(record['stages']) == [mode for mode, _ in build.NATIVE_TRANSFORMS]
+    assert list(record['stages']) == list(build.load_tool(PATH.with_name('aot_stage.py')).NATIVE_STAGES)
     assert build.validate_ui_profile_receipt(final, native, project)
     assert record['stages']['authored_effect'] and record['stages']['texture_label']
     path.write_bytes(path.read_bytes() + b' ')

@@ -46,7 +46,7 @@ def test_actual_builder_executes_complete_native_profile(build_inputs, tmp_path,
     receipt = json.loads((destination / 'build-receipt.json').read_text())
     final = Path(receipt['generated'])
     record = build.read_native_compilation(final, receipt)
-    assert list(record['stages']) == [mode for mode, _ in build.NATIVE_TRANSFORMS]
+    assert list(record['stages']) == list(ep.port.compilation_tools().NATIVE_STAGES)
     assert record['input'] == record['raw']['files']
     assert any((final / unit.name).read_bytes() != unit.read_bytes() for unit in units)
     with (final / units[0].name).open('ab') as unit:

@@ -136,7 +136,7 @@ def install(test, port, project, put, json_put):
     label_sources = build.texture_label_source_files(test.project)
     resource = build.resource_manifest_binding(test.project)
     test.native_receipt['resource_manifest'] = resource
-    for mode, filename in build.NATIVE_TRANSFORMS:
+    for mode in port.compilation_tools().NATIVE_STAGES:
         script = test.project / ('tools/instrument_' + mode + '_units.py')
         inputs = {p.name: port.digest(p) for p in generated.iterdir()}
         record = {'format': 'synthetic-exporter-' + mode, 'fixture': True,

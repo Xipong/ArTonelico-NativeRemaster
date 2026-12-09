@@ -860,7 +860,7 @@ class ExportTests(unittest.TestCase):
         member = 'diagnostics/build/' + port.COMPILATION_RECEIPT
         with zipfile.ZipFile(self.destination) as archive:
             original = json.loads(archive.read(member))
-        for mode, _ in port.build_helper().NATIVE_TRANSFORMS:
+        for mode in port.compilation_tools().NATIVE_STAGES:
             record = json.loads(json.dumps(original))
             record['stages'].pop(mode)
             changed = self.rewrite_archive({member: json.dumps(record).encode()},
@@ -883,7 +883,7 @@ class ExportTests(unittest.TestCase):
     def test_every_native_producer_is_required_for_player_export(self):
         path = Path(self.native_receipt['native_compilation']['path'])
         original = path.read_bytes()
-        for mode, _ in port.build_helper().NATIVE_TRANSFORMS:
+        for mode in port.compilation_tools().NATIVE_STAGES:
             record = json.loads(original)
             record['stages'].pop(mode)
             path.write_text(json.dumps(record))
@@ -898,7 +898,7 @@ class ExportTests(unittest.TestCase):
         result = self.call('--check')
         self.assertEqual(result['provenance']['native_compilation'], port.binding(path))
         self.assertEqual(set(json.loads(original)['stages']),
-                         {mode for mode, _ in port.build_helper().NATIVE_TRANSFORMS})
+                         {mode for mode in port.compilation_tools().NATIVE_STAGES})
 
     def test_name_source_archive_relocated_real_instrumenter_import_closure(self):
         for name in port.build_helper().texture_label_tools():
