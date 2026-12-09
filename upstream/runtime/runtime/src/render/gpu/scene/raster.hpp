@@ -312,8 +312,10 @@ const char *stock_fragment(std::string_view entry);
 At1VkRenderPipeline raster_material(At1VkRenderPipelineDescriptor &desc,
         const RasterParameters &parameters,PipelineUse use);
 
-// This executor exists only during initialization. Four independent compiler
-// lanes bound startup memory; a scene is published only after every job joins.
+// This executor exists only during initialization. Bounded compiler lanes
+// interleave shader families; publication waits for every required program.
+unsigned raster_compiler_lanes(unsigned hardware,const char *override_lanes=nullptr);
+std::vector<RasterProgram *> raster_compile_order(std::span<RasterProgram> programs);
 void compile_raster_programs();
 
 inline constexpr At1VkVertexAttribute screen_attributes[]{

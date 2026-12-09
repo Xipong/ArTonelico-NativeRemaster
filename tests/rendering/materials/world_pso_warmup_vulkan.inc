@@ -68,6 +68,32 @@ void verify_frame_masks() {
     at1VkBufferRelease(output);
 }
 int exercise(bool fixed_color) {
+    need(raster_compiler_lanes(0)==1 && raster_compiler_lanes(4)==4 &&
+         raster_compiler_lanes(8)==4 && raster_compiler_lanes(12)==6 &&
+         raster_compiler_lanes(16)==8 && raster_compiler_lanes(128)==8 &&
+         raster_compiler_lanes(8,"1")==1 && raster_compiler_lanes(8,"16")==16,
+         "bounded default and diagnostic compiler lane count");
+    for(const char *bad:{"0","17","-1","4x"}) {
+        bool refused=false;
+        try {(void)raster_compiler_lanes(16,bad);}
+        catch(const std::invalid_argument &) {refused=true;}
+        need(refused,"invalid diagnostic compiler lane count");
+    }
+    {
+        auto descriptor=AT1_VK_RENDER_PIPELINE_DESCRIPTOR_INIT;
+        auto fragment=AT1_VK_FRAGMENT_STATE_INIT;
+        descriptor.fragment=&fragment;
+        std::array<RasterProgram,6> programs{};
+        constexpr std::array<std::string_view,6> shader{"a","a","b","a","c","b"};
+        for(std::size_t i=0;i<programs.size();++i) {
+            programs[i].key.fragment_entry=shader[i];
+            programs[i].source=std::make_unique<RasterProgramSource>(descriptor);
+        }
+        const auto order=raster_compile_order(programs);
+        const std::vector<RasterProgram *> expected{&programs[0],&programs[2],&programs[4],
+            &programs[1],&programs[5],&programs[3]};
+        need(order==expected,"interleave shader families without omitting or duplicating a required program");
+    }
     immutable_color=fixed_color;
     ProbeScope driver;
     need(gpu::init(nullptr) && g_pc_scene,"native programs must initialize before the first source");

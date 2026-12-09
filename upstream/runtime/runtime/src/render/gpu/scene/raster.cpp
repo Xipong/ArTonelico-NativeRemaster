@@ -1,5 +1,7 @@
 // Raster classification, material programs and descriptor layouts.
 #include "raster.hpp"
+#include <charconv>
+#include <numeric>
 
 namespace ps2::renderer::gpu::hw {
 namespace internal {
@@ -223,31 +225,82 @@ At1VkRenderPipeline raster_material(At1VkRenderPipelineDescriptor &desc,
     return material;
 }
 
-void compile_raster_programs() {
+unsigned raster_compiler_lanes(unsigned hardware,const char *override_lanes) {
+    hardware=std::max(1u,hardware);
+    if(override_lanes && *override_lanes) {
+        const std::string_view value(override_lanes);
+        unsigned requested{};
+        const auto result=std::from_chars(value.data(),value.data()+value.size(),requested);
+        if(result.ec!=std::errc{} || result.ptr!=value.data()+value.size() ||
+           requested<1 || requested>16)
+            throw std::invalid_argument("AT1_NATIVE_PROGRAM_LANES must be 1..16");
+        return requested;
+    }
+    // Preserve the four-lane default on ordinary CPUs. Larger hosts can use
+    // half their logical threads, bounded to eight compiler lanes.
+    return std::min(hardware,std::clamp(hardware/2,4u,8u));
+}
+
+std::vector<RasterProgram *> raster_compile_order(std::span<RasterProgram> programs) {
+    // Adjacent material variants often share a fragment-stage library. Do
+    // not fill every compiler lane with siblings waiting on that same
+    // driver's library compilation. Interleave independent shader families.
+    std::vector<std::vector<RasterProgram *>> families;
+    std::size_t count=0,max_family=0;
+    for(auto &program:programs)if(program.source) {
+        const auto family=std::ranges::find_if(families,[&](const auto &group) {
+            const auto &key=group.front()->key;
+            return key.fragment==program.key.fragment && key.fragment_entry==program.key.fragment_entry;
+        });
+        auto &group=family==families.end() ? families.emplace_back() : *family;
+        group.push_back(&program);
+        max_family=std::max(max_family,group.size());
+        ++count;
+    }
     std::vector<RasterProgram *> jobs;
-    for(auto &program:raster_programs)if(program.source)jobs.push_back(&program);
+    jobs.reserve(count);
+    for(std::size_t round=0;round<max_family;++round)
+        for(auto &family:families)
+            if(round<family.size())jobs.push_back(family[round]);
+    return jobs;
+}
+
+void compile_raster_programs() {
+    const auto jobs=raster_compile_order(raster_programs);
     if(jobs.empty())return;
-    const auto start=std::chrono::steady_clock::now();
+    using Clock=std::chrono::steady_clock;
+    const auto start=Clock::now();
     std::atomic_size_t next{};
+    std::vector<double> durations(jobs.size());
     const auto compile=[&] {
         for(auto index=next.fetch_add(1,std::memory_order_relaxed);index<jobs.size();
             index=next.fetch_add(1,std::memory_order_relaxed)) {
             auto &job=*jobs[index];
+            const auto begin=Clock::now();
             job.pipeline=at1VkDeviceCreateRenderPipeline(g_gpu.ctx->device,&job.source->descriptor);
+            durations[index]=std::chrono::duration<double,std::milli>(Clock::now()-begin).count();
         }
     };
-    const auto lanes=std::min(jobs.size(),std::size_t(std::clamp(std::thread::hardware_concurrency(),1u,4u)));
+    const auto requested=std::min(jobs.size(),std::size_t(raster_compiler_lanes(
+        std::thread::hardware_concurrency(),std::getenv("AT1_NATIVE_PROGRAM_LANES"))));
+    std::size_t lanes=1;
     {
         std::vector<std::jthread> workers;
-        for(std::size_t i=1;i<lanes;++i)workers.emplace_back(compile);
+        workers.reserve(requested-1);
+        for(std::size_t i=1;i<requested;++i) {
+            try {workers.emplace_back(compile);++lanes;}
+            catch(const std::system_error &) {break;} // existing lanes and caller finish the roster
+        }
         compile();
     }
     for(auto *job:jobs) {
         if(!job->pipeline)throw std::runtime_error("Cannot create required native raster program");
         job->source.reset();
     }
-    std::fprintf(stderr,"[native-programs] programs=%zu lanes=%zu ms=%.2f\n",jobs.size(),lanes,
-        std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count());
+    const double elapsed=std::chrono::duration<double,std::milli>(Clock::now()-start).count();
+    std::fprintf(stderr,"[native-programs] programs=%zu lanes=%zu ms=%.2f driver_call_sum_ms=%.2f driver_call_max_ms=%.2f\n",
+        jobs.size(),lanes,elapsed,std::accumulate(durations.begin(),durations.end(),0.),
+        *std::max_element(durations.begin(),durations.end()));
 }
 
 At1VkRenderPipelineDescriptor raster_descriptor(At1VkPipelineLayout layout,const char *vertex,

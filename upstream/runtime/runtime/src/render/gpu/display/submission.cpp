@@ -395,6 +395,7 @@ struct EncodeFrontierTrace {
 };
 
 SourceStage source_stage=SourceStage::unprepared;
+SourceRecordingStats source_recording_stats;
 
 SourceProgress submit_until(PresentationClock::time_point deadline,CaptureWork *capture) {
     require_live_device();
@@ -423,6 +424,14 @@ SourceProgress submit_until(PresentationClock::time_point deadline,CaptureWork *
         if(!hw::scene_plan_until(~0u,g_param_records,deadline))return SourceProgress::more;
     }
     bool device_work=capture || (card_work && hw::scene_needs_encoder());
+    // The conservative device frontier includes World/Draw commands whose
+    // actual ordered attachment owner may already retain their recipe. Do
+    // not allocate an encoder or compete for a GPU credit for that prefix.
+    // The null recorder stops at the first physical reader/writer, and the
+    // next bounded turn resumes exactly there. Unbounded flushes still
+    // finish the complete tape in one call.
+    if (bounded && device_work && !capture && hw::scene_has_logical_prefix())
+        device_work=false;
     if (!device_work) {
         submission_turns.cancel(SubmissionTurns::Work::source);
     } else if (bounded) {
@@ -440,16 +449,21 @@ SourceProgress submit_until(PresentationClock::time_point deadline,CaptureWork *
         post::drain();
         g_live_submissions.admit(capture ? "capture-readback" : "resource",trace_frame);
     }
-    if(source_work && source_stage!=SourceStage::uploaded) {
+    const auto report_source_memory=[] {
+        if (!hw::g_memlog) return;
         const auto last=post::try_idle() ? g_live_submissions.last : post::g_state->previous_fence.load(std::memory_order_relaxed);
         hw::memlog_tick(g_device,last,render_source_frame());
+    };
+    if(source_work && source_stage!=SourceStage::uploaded && device_work) {
+        report_source_memory();
         g_outline_atlas.upload(g_device,g_cache);
         ensure_capacity();
         if (!g_arena.empty()) wt::write(g_device,g_data,0,g_arena.data(),g_arena.size()*4);
-        // Bank changes and clear-only source turns have no party parameters.
-        // An empty upload would take the native upload lock without a copy.
+        // Rows and arena remain in host ownership until a physical recording
+        // actually needs them. A CPU-only prefix cannot read these buffers.
         if(!g_param_records.empty())
             wt::write(g_device,g_params,0,g_param_records.data(),g_param_records.size()*kParamStride);
+        source_recording_stats.canvas_upload_bytes+=g_arena.size()*4+g_param_records.size()*kParamStride;
         source_stage=SourceStage::uploaded;
     }
     std::optional<EncodeFrontierTrace> frontier;
@@ -494,7 +508,10 @@ SourceProgress submit_until(PresentationClock::time_point deadline,CaptureWork *
         }
     }
     const bool gpu_work=pixels || (card_work && hw::scene_encoded_work());
+    if (card_work && !enc) ++source_recording_stats.logical_turns;
+    if (enc && !gpu_work) ++source_recording_stats.empty_encoders;
     if (gpu_work) {
+        ++source_recording_stats.device_turns;
         ++g_submits;
         if(wt::g_on)++wt::g_submits;
         auto &j=post::slot();
@@ -508,6 +525,13 @@ SourceProgress submit_until(PresentationClock::time_point deadline,CaptureWork *
         j.frontier_serial=trace ? trace->serial : 0;
     } else if (enc) at1VkEncoderRelease(enc);
     if(finished && source_work) {
+        // Even a refused/unreferenced canvas can have assigned atlas slots.
+        // Retire dirty slot data before advancing the source serial, so a
+        // later glyph hit never observes an uninitialized or overwritten tile.
+        if(source_stage!=SourceStage::uploaded) {
+            report_source_memory();
+            g_outline_atlas.upload(g_device,g_cache);
+        }
         if(card_work)hw::scene_submitted();
         g_commands={};
         ++g_serial;

@@ -287,11 +287,27 @@ void native_owned(const Path &root) {
         world.bind_sources(ambiguous);
         check(!selected() && !selected(),"ambiguous source selected a World replacement");
         world.bind_sources(catalog);
+        // AssetId filenames cannot match an unrelated logical texture shape.
+        // Both lookup routes must avoid even trying native pixel provenance.
+        const auto filtered=world.stats().source_shape_filtered;
+        for (unsigned i=0;i<4096;++i) {
+            check(!world.lookup_native(narrow,lease),"unrelated World shape selected an asset");
+            check(!world.lookup_native(narrow,a),"unrelated Screen shape selected an asset");
+        }
+        check(world.stats().source_shape_filtered==filtered+8192 && !world.stats().unsupported &&
+              !world.stats().pixel_digest_scans,"source-only shape filter entered the pixel proof");
         const auto rebound=selected();
         check(rebound && rebound->key==source_key,"catalog change retained a World texture miss");
         check(selected()==rebound,"unchanged World material lost its selected payload");
         world.bind_sources(ambiguous);
         check(!selected(),"catalog change kept a stale positive World selection");
+        world.bind_sources(catalog);
+        world.configure(f.hd.string());
+        check(world.lookup_native(relocated,lease)->key==f.ka,
+              "compatible filename was lost when removing the AssetId pack");
+        world.configure(asset_only.string());
+        check(selected() && selected()->key==source_key,
+              "source shape filter was not rebuilt on pack change");
     }
     c.bind_sources(ambiguous);
     check(c.source_match_native(relocated,a).status==SourceMatch::Status::ambiguous,

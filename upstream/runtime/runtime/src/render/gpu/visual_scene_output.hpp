@@ -41,7 +41,7 @@ public:
 
     VisualSceneOutput(At1VkDevice device,unsigned submission_limit)
         :device_(device),slots_(submission_limit) {}
-    void publish(SourceImage source,std::optional<Publication> publication,auto &&make_group) {
+    void publish(SourceImage source,std::optional<Publication> publication) {
         Target::Lease source_recording;
         if (publication && publication->scene) {
             if (!publication->target) throw std::invalid_argument("incomplete visual scene publication");
@@ -73,16 +73,24 @@ public:
         source_.image=std::move(source);
         source_.recording=std::move(source_recording);
         source_.content=publication ? publication->source_content : 0;
-        if (source_.image && !source_.group) {
-            source_.group.reset(make_group(source_.image.color));
-            if (!source_.group)throw std::runtime_error("cannot sample sealed native surface");
-        }
+        // Publication owns the immutable reader and its source pixels, not
+        // a request to record an output. A bank superseded before the next
+        // actual visual turn never needs a sampling descriptor.
     }
     void reset() noexcept {
         reset_scene();source_={};
     }
+    // A selected but superseded picture is not an immutable GPU reader.
+    // Submitted recordings retain their own source seal/scene and slots.
+    // Do not reset the slot epoch or touch their completion receipts here.
+    void discard_selection() noexcept {
+        source_={};
+        scene_.reset();
+        fixed_time_.reset();
+    }
+    bool has_selection() const noexcept { return has_source() || bool(scene_); }
     const Scene::Lease &scene() const noexcept { return scene_; }
-    bool has_source() const noexcept { return bool(source_.group); }
+    bool has_source() const noexcept { return bool(source_.image); }
     bool needs_sample() const noexcept { return scene_ && (!has_source() || source_.recording); }
     const std::optional<std::int64_t> &fixed_time() const noexcept { return fixed_time_; }
     std::int64_t sample_time(std::int64_t time) const noexcept { return fixed_time_.value_or(time); }
@@ -145,9 +153,18 @@ public:
     struct Reservation { Slot *target{}; };
     std::optional<Reservation> reserve(Fence completed,auto &&make_group) {
         if (!scene_ && !has_source())return {};
-        if (!needs_sample())return Reservation{};
-        if (auto *slot=prepare(completed,make_group))return Reservation{slot};
-        return {};
+        Reservation reservation{};
+        if (needs_sample()) {
+            reservation.target=prepare(completed,make_group);
+            if (!reservation.target)return {};
+        }
+        // Only a visual turn with writable capacity reaches this point.
+        // Repeated samples of the same physical bank reuse the descriptor.
+        if (has_source() && !source_.group) {
+            source_.group.reset(make_group(source_.image.color));
+            if (!source_.group)throw std::runtime_error("cannot sample sealed native surface");
+        }
+        return reservation;
     }
     struct SampledImage {
         At1VkDescriptorSet group{};
@@ -165,6 +182,7 @@ public:
         if (allow_reuse && scene_ && source_.recording)
             source_sample=scene_->reuse_recording(*scene_,*source_.recording,time);
         if (has_source() && (!source_.recording || source_sample)) {
+            if (!source_.group)throw std::logic_error("source sampled without a reserved descriptor");
             // A new recipe need not write the physical color plane. Use its
             // actual Vulkan paint, or the immutable seal before admission.
             const auto submitted=at1VkTextureDisplayPaint(source_.image.color);

@@ -196,7 +196,7 @@ void repeated_visual_output(At1VkDevice device) {
     {
         auto temporary=gpu::VisualTarget::retain_source({1,width,height},1,source.image,0xffffff);
         bank=temporary;
-        output.publish({},ps2::renderer::gpu::VisualPublication{.target=temporary,.scene=std::make_shared<TimedClear>()},group);
+        output.publish({},ps2::renderer::gpu::VisualPublication{.target=temporary,.scene=std::make_shared<TimedClear>()});
     }
     assert(bank.expired());
 
@@ -248,21 +248,39 @@ void repeated_visual_output(At1VkDevice device) {
     // The source seal is a native read permission, separate from the Vulkan
     // target. A selected image keeps it even if FIFO publishes another scene
     // while the deferred visual commands are still awaiting admission.
+    // Simulate an overloaded display: publish many different immutable
+    // bank seals without reserving any output. Their leases are still
+    // delivered and retired in order, but no sampling descriptor is made.
+    Texture alternate(device,gpu::Painter::color_format,At1VkTextureUsage_ColorAttachment|
+        At1VkTextureUsage_TextureBinding|At1VkTextureUsage_CopySrc);
+    const auto before_unsampled=created;
+    std::weak_ptr<unsigned> previous;
+    for(unsigned n=0;n<512;++n) {
+        auto owner=std::make_shared<unsigned>(n);
+        auto retired=previous;
+        output.publish({n%2 ? source.image : alternate.image,owner,n+1,n+1},{});
+        assert(retired.expired() && output.has_source() && !output.needs_sample());
+        previous=owner;
+    }
+    assert(created==before_unsampled && !previous.expired());
     auto seal=std::make_shared<unsigned>(1);
     std::weak_ptr<unsigned> reader=seal;
-    output.publish({source.image,seal,1,71},{},group);
+    output.publish({source.image,seal,1,71},{});
+    assert(previous.expired() && created==before_unsampled);
     seal.reset();
     const auto direct=output.reserve({7,0},group);
-    assert(direct && !direct->target && !output.needs_sample());
+    assert(direct && !direct->target && !output.needs_sample() && created==before_unsampled+1);
     auto sampled=output.sample(*direct,{7,0},19,true,nullptr,4);
     assert(sampled.source_pixels && sampled.group && !sampled.reused && !sampled.time_ns);
     const auto descriptors=created;
     const auto newer=std::make_shared<unsigned>(2);
-    output.publish({source.image,newer,2,72},{},group);
+    output.publish({source.image,newer,2,72},{});
     const auto repeated=output.sample(*output.reserve({7,0},group),{7,0},20,true,nullptr,5);
     assert(repeated.group==sampled.group && repeated.generation==2 && created==descriptors);
-    output.publish({},Output::Publication{.target=source_target,.scene=std::make_shared<TimedClear>()},group);
-    assert(!output.has_source() && output.needs_sample() && !reader.expired());
+    output.discard_selection();
+    assert(!output.has_selection() && !reserve({7,first_index}) && !reader.expired());
+    output.publish({},Output::Publication{.target=source_target,.scene=std::make_shared<TimedClear>()});
+    assert(output.has_selection() && !output.has_source() && output.needs_sample() && !reader.expired());
     output.submitted(sampled.recording,{7,first_index});
     sampled.recording={};
     assert(reader.expired());

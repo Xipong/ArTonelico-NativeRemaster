@@ -83,6 +83,7 @@ bool profile_report_pending() noexcept;
 std::uint64_t render_source_frame() noexcept;
 std::uint64_t input_source_frame() noexcept;
 std::uint32_t reset_source_timeline(std::uint64_t next_frame); // EE only; no implied support for wide state load // -1 inherited policy, 0 native4:3, 1 Hor+16:9; queued-frame-owned
-Rendered render_pending(bool surface,const std::function<void(const DisplayPicture &)> &on_present, double budget_ms);
+Rendered render_pending(bool surface,const std::function<void(const DisplayPicture &)> &on_present,
+                        double budget_ms,unsigned source_limit=1);
 
 }

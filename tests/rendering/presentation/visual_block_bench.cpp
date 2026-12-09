@@ -510,9 +510,12 @@ int bench(unsigned w,unsigned h,unsigned warmup,unsigned samples,const char *pat
         }
         const auto &current=moving_field || changing_roster ? published : ((frame/4)%2 ? next : scene);
         if(!phase || changing_roster)[&]<class Output>(Output &output) {
-            if constexpr(requires { typename Output::Publication; })
-                output.publish({},typename Output::Publication{.target=source,.scene=current},group);
-            else output.publish(current,source);
+            if constexpr(requires { typename Output::Publication; }) {
+                const typename Output::Publication publication{.target=source,.scene=current};
+                // The benchmark also builds against older revisions.
+                if constexpr(requires { output.publish({},publication); }) output.publish({},publication);
+                else output.publish({},publication,group);
+            } else output.publish(current,source);
         }(display);
         Counts counts;counting=&counts;
         const auto start=std::chrono::steady_clock::now();
