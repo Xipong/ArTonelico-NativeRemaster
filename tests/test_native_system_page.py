@@ -16,6 +16,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from native_compilation_fixture import compilation
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tools'))
@@ -65,7 +66,8 @@ class NativeSystemPageTests(unittest.TestCase):
         image = profile.validate(elf.read_bytes())
         widget = ui.system_widget_binding(profile, image)
         page = ui.system_page_binding(profile, image)
-        sources = {f'unit_{unit}.cpp': (Path(generated) / f'unit_{unit}.cpp').read_text()
+        original = compilation('text',raw=generated,elf=elf).original
+        sources = {f'unit_{unit}.cpp': original[f'unit_{unit}.cpp'].decode()
                    for unit in ('0001', '0005', '0006', '0007', '0008', '000C', '000E', '0011', '0012', '0073', '00B5')}
         ui.validate_page_aot(profile, sources)
         spans = {'0001': [],

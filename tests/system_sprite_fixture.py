@@ -5,6 +5,7 @@ import os
 import shlex
 import subprocess
 import pytest
+from native_compilation_fixture import compilation
 ROOT=Path(__file__).resolve().parents[1]
 @pytest.fixture(scope="session")
 def system_sprite_player(tmp_path_factory):
@@ -21,7 +22,8 @@ def system_sprite_player(tmp_path_factory):
     data=elf.read_bytes()
     profile=ui.load_profile();image=profile.validate(data)
     page=ui.system_page_binding(profile,image)
-    sources={f'unit_{x}.cpp':(Path(generated)/f'unit_{x}.cpp').read_text() for x in ('0001','0004','0005','0006','0007','0008','000C','0073','00B5')}
+    original=compilation('text',raw=generated,elf=elf).original
+    sources={f'unit_{x}.cpp':original[f'unit_{x}.cpp'].decode() for x in ('0001','0004','0005','0006','0007','0008','000C','0073','00B5')}
     ui.validate_page_aot(profile,sources)
     header=('#include "ps2/generated.hpp"\n#include "at1_ui_screen.hpp"\n'
             '#include "at1_text_overlay.hpp"\n#include "at1_texture_labels.hpp"\n')+ui.system_page_prefix(page)
