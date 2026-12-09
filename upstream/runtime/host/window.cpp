@@ -196,7 +196,7 @@ std::atomic<bool> g_menu_hold{false};
 std::string g_key_note;  // the keys page's message line: what the last change did
 quickmenu::Picture g_menu_picture;
 Uint32 g_menu_opened_ticks = 0;
-int g_stick_step[2] = {};  // the left stick moving the highlight: -1 up, 1 down, 0 near the middle
+int g_stick_step = 0;  // primary controller's menu stick hysteresis
 
 // The filter of upscaled 2D art (PS2_SHARP_2D: 0 soft, 1 sharp, 2 sharpest), the same way: this run's and keys.ini's for the next start.
 int g_sharp_now = 1, g_sharp_next = 1;
@@ -315,9 +315,8 @@ int step_menu_stick(int value, int &was) {
     return step;
 }
 
-void sync_menu_stick(int port) {
-    const int value = g_pads[port] ? SDL_GameControllerGetAxis(g_pads[port], SDL_CONTROLLER_AXIS_LEFTY) : 0;
-    g_stick_step[port] = menu_stick_direction(value);
+void sync_menu_stick() {
+    g_stick_step = g_pads[0] ? menu_stick_direction(SDL_GameControllerGetAxis(g_pads[0], SDL_CONTROLLER_AXIS_LEFTY)) : 0;
 }
 
 // a new controller takes the first free port, the second one plugs in player 2
@@ -332,7 +331,7 @@ void open_pad(int device) {
             g_port_gate[port].reset_select();
             g_pad_buttons[port].reset();
             g_pad_triggers[port]=0;
-            sync_menu_stick(port);
+            if (port == 0) sync_menu_stick();
             if (g_pads[port]) std::fprintf(stderr, "[pad] %s (%s) in port %d\n", or_unknown(SDL_GameControllerName(g_pads[port])), pad_kind(g_pads[port]), port + 1);
             else std::fprintf(stderr, "[pad] cannot open controller %d: %s\n", device, SDL_GetError());
             return;
@@ -358,7 +357,7 @@ bool close_pad(SDL_JoystickID id) {
         g_connection_gate[port].suspend();
         g_pad_buttons[port].reset();
         g_pad_triggers[port]=0;
-        g_stick_step[port] = 0;
+        if (port == 0) g_stick_step = 0;
         g_port_gate[port].reset_select();
         g_input_dispatcher.revoke(at1::input::Source::controller,unsigned(port));
         ps2::revoke_native_input(at1::input::Source::controller,port);
@@ -817,7 +816,7 @@ void poll_port(int port) {
                 axis(pad,SDL_CONTROLLER_AXIS_RIGHTX),axis(pad,SDL_CONTROLLER_AXIS_RIGHTY));
         // Reconcile even missing release events before accepting the new owner.
         g_pad_buttons[port].reset();g_pad_triggers[port]=0;g_port_gate[port].reset_select();
-        if(released)g_stick_step[port]=0; // blocked menu events never saw the release
+        if (released && port == 0) g_stick_step = 0; // blocked menu events never saw the release
         return g_connection_gate[port].deliver(true,released,false);
     }();
     if (pad_ready) {
@@ -1533,7 +1532,7 @@ void open_menu(const char *why) {
     g_note_text.clear();
     g_key_note.clear();
     g_menu.open();
-    sync_menu_stick(0); sync_menu_stick(1);
+    sync_menu_stick();
     g_desktop.suppress();
     revoke_gameplay_actions();
     for (auto &buttons : g_pad_buttons) buttons.suppress();
@@ -1593,16 +1592,34 @@ bool write_key_lines(const std::vector<int> &actions) {
         "new keys");
 }
 
-// the key card's and the menu's idea of a mouse button
-int mouse_input(Uint8 button) {
-    switch (button) {
-    case SDL_BUTTON_LEFT: return keymap::kMouseLeft;
-    case SDL_BUTTON_MIDDLE: return keymap::kMouseMiddle;
-    case SDL_BUTTON_RIGHT: return keymap::kMouseRight;
-    case SDL_BUTTON_X1: return keymap::kMouseX1;
-    case SDL_BUTTON_X2: return keymap::kMouseX2;
-    default: return 0;
+bool controller_input(const SDL_Event &event) {
+    return event.type == SDL_CONTROLLERBUTTONDOWN || event.type == SDL_CONTROLLERBUTTONUP ||
+           event.type == SDL_CONTROLLERAXISMOTION;
+}
+
+SDL_JoystickID controller_id(const SDL_Event &event) {
+    return event.type == SDL_CONTROLLERAXISMOTION ? event.caxis.which : event.cbutton.which;
+}
+
+SDL_JoystickID controller_id(SDL_GameController *pad) {
+    return pad ? SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(pad)) : -1;
+}
+
+int binding_input(const SDL_Event &event) {
+    switch (event.type) {
+    case SDL_KEYDOWN: return event.key.repeat ? 0 : event.key.keysym.scancode;
+    case SDL_MOUSEBUTTONDOWN: return desktop_input::mouse_input(event.button.button);
+    case SDL_MOUSEWHEEL:
+        if (const int vertical = desktop_input::wheel_vertical(event.wheel))
+            return vertical > 0 ? keymap::kWheelUp : keymap::kWheelDown;
+        break;
     }
+    return 0;
+}
+
+bool binding_cancelled(const SDL_Event &event) {
+    return event.type == SDL_CONTROLLERBUTTONDOWN ||
+        (event.type == SDL_KEYDOWN && event.key.keysym.scancode == SDL_SCANCODE_ESCAPE);
 }
 
 // Native System capture consumes input before debug hotkeys/game dispatch.
@@ -1611,24 +1628,19 @@ bool system_controls_event(const SDL_Event &e) {
     if(g_settings_section!=Section::controls||!g_system_settings||!g_desktop.focused()) {
         g_controls_capture=-1;g_controls_note="Binding cancelled";g_desktop.suppress();return false;
     }
-    const bool input=desktop_input::desktop_event(e)||e.type==SDL_CONTROLLERBUTTONDOWN||
-        e.type==SDL_CONTROLLERBUTTONUP||e.type==SDL_CONTROLLERAXISMOTION;
-    if(!input)return false;
-    if(e.type==SDL_CONTROLLERBUTTONDOWN||e.type==SDL_CONTROLLERBUTTONUP||e.type==SDL_CONTROLLERAXISMOTION) {
-        const auto id=e.type==SDL_CONTROLLERAXISMOTION?e.caxis.which:e.cbutton.which;
-        for(int port=0;port<2;++port)
-            if(g_pads[port] && SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(g_pads[port]))==id &&
-               g_connection_gate[port].blocked())return true;
+    if (!desktop_input::desktop_event(e) && !controller_input(e)) return false;
+    if (controller_input(e)) {
+        const auto id = controller_id(e);
+        for (int port = 0; port < 2; ++port)
+            if (g_pads[port] && controller_id(g_pads[port]) == id && g_connection_gate[port].blocked())
+                return true;
     }
-    if(g_controls_wait_release)return true;
-    if((e.type==SDL_KEYDOWN&&e.key.keysym.scancode==SDL_SCANCODE_ESCAPE)||e.type==SDL_CONTROLLERBUTTONDOWN) {
+    if (g_controls_wait_release) return true;
+    if (binding_cancelled(e)) {
         g_controls_capture=-1;g_controls_note="Binding cancelled";
     } else {
-        int key=0;
-        if(e.type==SDL_KEYDOWN&&!e.key.repeat)key=e.key.keysym.scancode;
-        else if(e.type==SDL_MOUSEBUTTONDOWN)key=mouse_input(e.button.button);
-        else if(e.type==SDL_MOUSEWHEEL) {const int d=desktop_input::wheel_vertical(e.wheel);key=d>0?keymap::kWheelUp:d<0?keymap::kWheelDown:0;}
-        if(!key)return true;
+        const int key = binding_input(e);
+        if (!key) return true;
         std::vector<int> changed;std::string detail;
         if(!keymap::assign_input(g_keys,g_controls_capture,key,changed,detail)) {
             g_controls_note="Reserved key; try another";return true;
@@ -1644,35 +1656,16 @@ bool system_controls_event(const SDL_Event &e) {
 // The keys page waits for a key: the next key or mouse button (wheel too) is the highlighted button's new key. Esc or a controller button
 // cancels. Always true for the events that belong to input (nothing reaches the game).
 bool capture_event(const SDL_Event &e) {
-    int input = 0;
-    switch (e.type) {
-    case SDL_KEYDOWN:
-        if (e.key.repeat) return true;
-        if (e.key.keysym.scancode == SDL_SCANCODE_ESCAPE) {
-            g_menu.stop_capture();
-            g_key_note = "Nothing changed.";
-            menu_paint();
-            return true;
-        }
-        input = e.key.keysym.scancode;
-        break;
-    case SDL_MOUSEBUTTONDOWN: input = mouse_input(e.button.button); break;
-    case SDL_MOUSEWHEEL: {
-        // Record the same semantic direction the game will consume later.
-        // Raw y has the opposite meaning on SDL's flipped-scroll devices.
-        const int direction=desktop_input::wheel_vertical(e.wheel);
-        input=direction>0?keymap::kWheelUp:direction<0?keymap::kWheelDown:0;
-        break;
-    }
-    case SDL_CONTROLLERBUTTONDOWN:
+    if (!desktop_input::desktop_event(e) && !controller_input(e)) return false;
+    if (e.type == SDL_KEYDOWN && e.key.repeat) return true;
+    if (binding_cancelled(e)) {
         g_menu.stop_capture();
         g_key_note = "Nothing changed.";
         menu_paint();
         return true;
-    case SDL_KEYUP: case SDL_MOUSEBUTTONUP: case SDL_MOUSEMOTION: case SDL_CONTROLLERBUTTONUP: case SDL_CONTROLLERAXISMOTION: return true;
-    default: return false;
     }
-    if (input == 0) return true;
+    const int input = binding_input(e);
+    if (!input) return true;
     std::vector<int> changed;
     std::string message;
     const int action = g_menu.key_row();
@@ -1828,19 +1821,16 @@ bool menu_event(const SDL_Event &e) {
     using quickmenu::Command;
     using A=at1::input::Action;
     using E=at1::input::Edge;
-    const auto source=(e.type==SDL_CONTROLLERBUTTONDOWN||e.type==SDL_CONTROLLERBUTTONUP||e.type==SDL_CONTROLLERAXISMOTION)
-        ? at1::input::Source::controller : at1::input::Source::desktop;
-    const auto queue=[&](A action,E edge=E::press,bool repeat=false) {
-        g_input_dispatcher.menu(action,edge,e.common.timestamp,repeat,source);
+    const bool desktop = desktop_input::desktop_event(e);
+    const bool controller = controller_input(e);
+    if (desktop && !g_desktop.owns(e)) return false;
+    if ((desktop || controller) && !g_desktop.focused()) return g_menu.is_open();
+    if (controller && (!g_pads[0] || controller_id(g_pads[0]) != controller_id(e) || g_connection_gate[0].blocked()))
+        return g_menu.is_open();
+    const auto source = controller ? at1::input::Source::controller : at1::input::Source::desktop;
+    const auto queue = [&](A action, E edge = E::press) {
+        g_input_dispatcher.menu(action, edge, e.common.timestamp, false, source);
     };
-    if(desktop_input::desktop_event(e) && !g_desktop.owns(e))return false;
-    const bool input=e.type==SDL_KEYDOWN||e.type==SDL_KEYUP||e.type==SDL_MOUSEMOTION||e.type==SDL_MOUSEBUTTONDOWN||e.type==SDL_MOUSEBUTTONUP||e.type==SDL_MOUSEWHEEL||e.type==SDL_CONTROLLERBUTTONDOWN||e.type==SDL_CONTROLLERBUTTONUP||e.type==SDL_CONTROLLERAXISMOTION;
-    if(input&&!g_desktop.focused())return g_menu.is_open();
-    if(e.type==SDL_CONTROLLERBUTTONDOWN||e.type==SDL_CONTROLLERBUTTONUP||e.type==SDL_CONTROLLERAXISMOTION) {
-        const auto id=e.type==SDL_CONTROLLERAXISMOTION?e.caxis.which:e.cbutton.which;
-        const bool owned=(g_pads[0]&&SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(g_pads[0]))==id);
-        if(!owned || g_connection_gate[0].blocked())return g_menu.is_open();
-    }
     if (!g_menu.is_open()) {
         if (e.type == SDL_KEYDOWN && !e.key.repeat && is_menu_key(e.key.keysym.scancode)) {
             queue(A::menu);
@@ -1865,27 +1855,29 @@ bool menu_event(const SDL_Event &e) {
         }
         return false;
     }
-    const auto side = [&](int step) { queue(step<0?A::left:A::right); };
     const auto move = [&](int step) { queue(step<0?A::up:A::down); };
-    const auto back = [&](const char *) { queue(A::cancel); };
     if (g_menu.capturing()) return capture_event(e);
     switch (e.type) {
+    case SDL_KEYUP:
     case SDL_KEYDOWN: {
-        const SDL_Scancode k = e.key.keysym.scancode;
-        if (!e.key.repeat && is_menu_key(k)) {
+        const bool down = e.type == SDL_KEYDOWN;
+        const auto k = e.key.keysym.scancode;
+        if (down && !e.key.repeat && is_menu_key(k)) {
             queue(A::menu);
             return true;
         }
-        using K=keyboard_policy::Command;
-        switch(keyboard_policy::command(g_keys,k,e.key.repeat!=0)) {
-        case K::up:move(-1);return true;
-        case K::down:move(1);return true;
-        case K::left:side(-1);return true;
-        case K::right:side(1);return true;
-        case K::confirm:queue(A::confirm);return true;
-        case K::cancel:back("bound keyboard cancel");return true;
-        case K::none:break;
+        using K = keyboard_policy::Command;
+        const auto edge = down ? E::press : E::release;
+        switch (keyboard_policy::command(g_keys, k, down && e.key.repeat != 0)) {
+        case K::up: queue(A::up, edge); return true;
+        case K::down: queue(A::down, edge); return true;
+        case K::left: queue(A::left, edge); return true;
+        case K::right: queue(A::right, edge); return true;
+        case K::confirm: queue(A::confirm, edge); return true;
+        case K::cancel: queue(A::cancel, edge); return true;
+        case K::none: break;
         }
+        if (!down) return true;
         switch(k) {
         // the program's keys keep working; those that need the game running close the menu first
         case SDL_SCANCODE_F2: if (!e.key.repeat) menu_command(Command::look, 1); break;
@@ -1904,49 +1896,25 @@ bool menu_event(const SDL_Event &e) {
         }
         return true;
     }
-    case SDL_KEYUP: {
-        using K=keyboard_policy::Command;
-        switch(keyboard_policy::command(g_keys,e.key.keysym.scancode,false)) {
-        case K::up:queue(A::up,E::release);break;
-        case K::down:queue(A::down,E::release);break;
-        case K::left:queue(A::left,E::release);break;
-        case K::right:queue(A::right,E::release);break;
-        case K::confirm:queue(A::confirm,E::release);break;
-        case K::cancel:queue(A::cancel,E::release);break;
-        case K::none:break;
+    case SDL_CONTROLLERBUTTONDOWN:
+    case SDL_CONTROLLERBUTTONUP: {
+        const auto edge = e.type == SDL_CONTROLLERBUTTONDOWN ? E::press : E::release;
+        switch (e.cbutton.button) {
+        case SDL_CONTROLLER_BUTTON_DPAD_UP: queue(A::up, edge); break;
+        case SDL_CONTROLLER_BUTTON_DPAD_DOWN: queue(A::down, edge); break;
+        case SDL_CONTROLLER_BUTTON_DPAD_LEFT: queue(A::left, edge); break;
+        case SDL_CONTROLLER_BUTTON_DPAD_RIGHT: queue(A::right, edge); break;
+        case SDL_CONTROLLER_BUTTON_A: queue(A::confirm, edge); break;
+        case SDL_CONTROLLER_BUTTON_B: queue(A::cancel, edge); break;
+        case SDL_CONTROLLER_BUTTON_START:
+        case SDL_CONTROLLER_BUTTON_GUIDE: queue(A::menu, edge); break;
         }
         return true;
     }
-    case SDL_CONTROLLERBUTTONDOWN:
-        switch (e.cbutton.button) {
-        case SDL_CONTROLLER_BUTTON_DPAD_UP: move(-1); break;
-        case SDL_CONTROLLER_BUTTON_DPAD_DOWN: move(1); break;
-        case SDL_CONTROLLER_BUTTON_DPAD_LEFT: side(-1); break;
-        case SDL_CONTROLLER_BUTTON_DPAD_RIGHT: side(1); break;
-        case SDL_CONTROLLER_BUTTON_A: queue(A::confirm); break;  // Cross (the bottom button)
-        case SDL_CONTROLLER_BUTTON_B: back("Circle"); break;              // Circle (the right one)
-        case SDL_CONTROLLER_BUTTON_GUIDE: queue(A::menu); break;
-        case SDL_CONTROLLER_BUTTON_START: queue(A::menu); break;
-        default: break;
-        }
-        return true;
-    case SDL_CONTROLLERBUTTONUP:
-        switch(e.cbutton.button) {
-        case SDL_CONTROLLER_BUTTON_DPAD_UP:queue(A::up,E::release);break;
-        case SDL_CONTROLLER_BUTTON_DPAD_DOWN:queue(A::down,E::release);break;
-        case SDL_CONTROLLER_BUTTON_DPAD_LEFT:queue(A::left,E::release);break;
-        case SDL_CONTROLLER_BUTTON_DPAD_RIGHT:queue(A::right,E::release);break;
-        case SDL_CONTROLLER_BUTTON_A:queue(A::confirm,E::release);break;
-        case SDL_CONTROLLER_BUTTON_B:queue(A::cancel,E::release);break;
-        case SDL_CONTROLLER_BUTTON_START:case SDL_CONTROLLER_BUTTON_GUIDE:queue(A::menu,E::release);break;
-        default:break;
-        }
-        return true;
     case SDL_CONTROLLERAXISMOTION:
         if (e.caxis.axis == SDL_CONTROLLER_AXIS_LEFTY) {
             // the left stick moves the highlight once per push
-            int &was = g_stick_step[g_pads[1] && SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(g_pads[1])) == e.caxis.which ? 1 : 0];
-            if (const int step = step_menu_stick(e.caxis.value, was)) move(step);
+            if (const int step = step_menu_stick(e.caxis.value, g_stick_step)) move(step);
         }
         return true;
     case SDL_MOUSEMOTION:
@@ -1954,7 +1922,7 @@ bool menu_event(const SDL_Event &e) {
         return true;
     case SDL_MOUSEBUTTONDOWN:
         if (e.button.button == SDL_BUTTON_LEFT && menu_pointer_select(e)) queue(A::confirm);
-        else if (e.button.button == SDL_BUTTON_RIGHT) back("the right mouse button");
+        else if (e.button.button == SDL_BUTTON_RIGHT) queue(A::cancel);
         return true;
     case SDL_MOUSEBUTTONUP:
         if(e.button.button==SDL_BUTTON_LEFT)queue(A::confirm,E::release);
@@ -2114,20 +2082,20 @@ void poll() {
         }
         g_desktop.validate_pointer_pulses(ps2::frames_run());
         if (e.type != SDL_WINDOWEVENT) g_desktop.handle(e, !g_menu.is_open() && !g_port_gate[0].blocked(), ps2::g_options.widescreen, ps2::frames_run());
-        const auto pad_id = g_pads[0] ? SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(g_pads[0])) : -1;
-        const auto pad_family = g_pads[0] ? at1_host_input::family(SDL_GameControllerGetType(g_pads[0]),
-            SDL_GetHintBoolean(SDL_HINT_GAMECONTROLLER_USE_BUTTON_LABELS, SDL_TRUE)) : ps2::at1_input_prompts::Device::unknown_pad;
-        if(e.type==SDL_CONTROLLERAXISMOTION) {
-            g_input_activity.motion(e, pad_id, pad_family,
-                !g_menu.is_open() && !g_port_gate[0].blocked() && !g_connection_gate[0].blocked() && (g_desktop.focused() || (!g_script.empty() && !desktop_input::desktop_event(e))));
+        if (e.type == SDL_CONTROLLERAXISMOTION) {
+            const auto pad_id = controller_id(g_pads[0]);
+            const auto pad_family = g_pads[0] ? at1_host_input::family(SDL_GameControllerGetType(g_pads[0]),
+                SDL_GetHintBoolean(SDL_HINT_GAMECONTROLLER_USE_BUTTON_LABELS, SDL_TRUE)) : ps2::at1_input_prompts::Device::unknown_pad;
+            g_input_activity.motion(e, pad_id, pad_family, !g_menu.is_open() && !g_port_gate[0].blocked() &&
+                !g_connection_gate[0].blocked() && (g_desktop.focused() || !g_script.empty()));
         }
         drain_native_actions();
-        if (keyboard_policy::host_keydown(e, SDL_GetWindowID(g_window), g_desktop.focused()) && e.key.keysym.scancode == SDL_SCANCODE_F11) toggle_fullscreen();
         // F1 the quick menu (menu_event), F5 quick save, F8 quick load, F9 "something is wrong here" (the game's own buttons: keys.ini,
         // host/keymap.cpp); a help key of the player's own shows the key card at once
         if (keyboard_policy::host_keydown(e, SDL_GetWindowID(g_window), g_desktop.focused())) {
             if (is_help_key(e.key.keysym.scancode))
                 show_key_card((std::string("key ") + SDL_GetScancodeName(e.key.keysym.scancode) + " went down").c_str());
+            if (e.key.keysym.scancode == SDL_SCANCODE_F11) toggle_fullscreen();
             if (e.key.keysym.scancode == SDL_SCANCODE_F2) cycle_look();
             if (e.key.keysym.scancode == SDL_SCANCODE_F5) request_quick(ps2::QuickKey::save);
             else if (e.key.keysym.scancode == SDL_SCANCODE_F8 || e.key.keysym.scancode == SDL_SCANCODE_F9) {
@@ -2139,7 +2107,7 @@ void poll() {
         if (e.type == SDL_WINDOWEVENT && (e.window.event == SDL_WINDOWEVENT_FOCUS_GAINED || e.window.event == SDL_WINDOWEVENT_FOCUS_LOST)) {
             if (e.window.event == SDL_WINDOWEVENT_FOCUS_GAINED) {
                 g_focus_gained_ticks = SDL_GetTicks();
-                sync_menu_stick(0); sync_menu_stick(1);
+                sync_menu_stick();
                 reload_keys_if_changed();
             }
             refresh_cursor();
