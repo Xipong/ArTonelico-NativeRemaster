@@ -1044,7 +1044,7 @@ void prepare_root_scene(Cpu &c,const PageBinding &b,const PreparedPage &page,
                 element.target>=0 && element.target<6?element.source:0u});
             break;
         case PaintKind::mirror:
-            geometry={x+16*r.x,y+16*r.y,scale(s.width)*16,scale(s.height,true)*16};
+            geometry={16*((x>>4)+r.x+s.x),16*((y>>4)+r.y+s.y),scale(s.width)*16,scale(s.height,true)*16};
             out.push_back({s,geometry,pc::SpriteMode::mirrored,additive});
             break;
         case PaintKind::stretch:
@@ -1097,7 +1097,8 @@ void prepare_root_scene(Cpu &c,const PageBinding &b,const PreparedPage &page,
                 const int gx=add_pixel(pen,scaled(glyph.x)),gy=add_pixel(top,scaled(glyph.y));
                 const auto extent=[&](int size,bool vertical) {
                     const float value=std::bit_cast<float>(scaled(size*16,vertical));
-                    return value<=0?0:int(std::uint32_t(value));
+                    const auto converted=value<=0?0u:value>=4294967295.0?0xffffffffu:std::uint32_t(value);
+                    return std::bit_cast<std::int32_t>(converted);
                 };
                 out.push_back({glyph,{16*(1728+gx),16*(1824+gy),extent(glyph.width,false),extent(glyph.height,true)},pc::SpriteMode::number});
                 pen=add_pixel(pen,scaled(glyph.width+glyph.x));

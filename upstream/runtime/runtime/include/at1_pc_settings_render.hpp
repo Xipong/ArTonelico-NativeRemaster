@@ -54,6 +54,9 @@ inline void submit_chrome(Cpu &c,std::span<const ::at1::pc_settings::ChromeSprit
         if(item.caption_source)at1_texture_labels::draw_system_source(c,item.caption_source,draw);
         at1_ui_screen::publish(c,draw);
     }
+    // Numeric emission deliberately leaves FIX zero. The next ordinary
+    // element, when present, publishes its own source-over material.
+    if(!sprites.empty() && sprites.back().mode==SpriteMode::number)return;
     // The retail highlight/arrow family restores source-over after its draw.
     // Captions and following game authors inherit that same completed state.
     screen_source::Draw restore;restore.material_only=true;restore.frame=::at1::hud_source::source_frame();
