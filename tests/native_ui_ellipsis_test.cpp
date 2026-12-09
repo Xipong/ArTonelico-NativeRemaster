@@ -57,7 +57,7 @@ int main(int argc,char **argv) {try {
     config.mode=Mode::present;config.proportional=true;
     for(auto &m:config.metrics)m={10,10};config.metrics[kEllipsisIndex]={20,10};
     check(ui::configure(argv[2],elf,Mode::present,font,why),why.c_str());
-    check(ui::scalar(0xf0a0)==U'…' && ui::scalar(0xf0a1)==U'№' && !ui::scalar(0x8163) && !ui::scalar(0xf0a2),"private/original/unknown scalar domain");
+    check(ps2::at1_text::translated_glyph_scalar(0xf0a0)==U'…' && ps2::at1_text::translated_glyph_scalar(0xf0a1)==U'№' && !ps2::at1_text::translated_glyph_scalar(0x8163) && !ps2::at1_text::translated_glyph_scalar(0xf0a2),"private/original/unknown scalar domain");
     auto metric=std::find_if(ui::state.metrics.begin(),ui::state.metrics.end(),[](auto &m){return m.first==0xf0a0;});
     check(metric!=ui::state.metrics.end() && metric->second.advance==20,"production UI ellipsis prewarm/key");
     metric=std::find_if(ui::state.metrics.begin(),ui::state.metrics.end(),[](auto &m){return m.first==0xf0a1;});

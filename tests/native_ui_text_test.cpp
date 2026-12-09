@@ -615,7 +615,7 @@ int main(int argc,char **argv) {try {
         if(flags){check(!t.pointer,"format may not enter direct pointer index");continue;}
         check(t.pointer==heap+published && ui::equal(t.pointer,expected),"exact immutable published offset/readback");
         published=(published+expected.size()+31)&~std::size_t(15);
-        if(!std::ranges::any_of(t.ordinary,[&](auto at){return ui::scalar(std::uint16_t(t.target[at]*256u+t.target[at+1]))!=0;}))continue;
+        if(!std::ranges::any_of(t.ordinary,[&](auto at){return ps2::at1_text::translated_glyph_scalar(std::uint16_t(t.target[at]*256u+t.target[at+1]))!=0;}))continue;
         if(first==rows || t.source<ui::state.targets[first].source)first=i;
         if(last==rows || t.source>ui::state.targets[last].source)last=i;
         late_row=i;
@@ -637,7 +637,7 @@ int main(int argc,char **argv) {try {
     for(auto row:{first,last,late_row,rows+slots-1}) {
         const auto &t=ui::state.targets[row];auto c=acquire(t.source);
         check(ld32(object_address)==t.pointer && ui::state.scopes.back().target==row,"exact published address and lease index");
-        const auto at=*std::ranges::find_if(t.ordinary,[&](auto o){return ui::scalar(std::uint16_t(t.target[o]*256u+t.target[o+1]))!=0;});
+        const auto at=*std::ranges::find_if(t.ordinary,[&](auto o){return ps2::at1_text::translated_glyph_scalar(std::uint16_t(t.target[o]*256u+t.target[o+1]))!=0;});
         auto m=c;m.r[16].w[0]=object_address;m.r[15].w[0]=352;
         const auto sp=m.r[29].w[0];st16(sp+60,100);st32(sp+36,t.pointer+at);
         const auto advances=ui::counters().metric_advances;
@@ -727,7 +727,7 @@ int main(int argc,char **argv) {try {
         fresh(c,t.source);c.r[4].w[0]=object_address;auto measure_before=ui::stats.measurements;auto metric_before=ui::stats.metric_advances;
         call_native(c,0x132af0);
         check(ui::stats.measurements==measure_before+1,"target silently fell back to Japanese measure");
-        auto owned=std::count_if(t.ordinary.begin(),t.ordinary.end(),[&](auto at){return ui::scalar(std::uint16_t(t.target[at]*256+t.target[at+1]))!=0;});
+        auto owned=std::count_if(t.ordinary.begin(),t.ordinary.end(),[&](auto at){return ps2::at1_text::translated_glyph_scalar(std::uint16_t(t.target[at]*256+t.target[at+1]))!=0;});
         check(ui::stats.metric_advances==metric_before+owned,"native measurement did not consume every translated ordinary glyph");
         check(ld32(object_address)==t.source && ui::state.scopes.empty(),"measure source pointer/scope restoration");
         check(ld16(object_address+48)>0,"native measure did not fill line geometry");++measured;

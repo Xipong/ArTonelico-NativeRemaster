@@ -42,7 +42,7 @@ void extra_footer_localization(Cpu &c) {
         check(row<ui::state.targets.size(),"missing Russian Extra footer");
         const auto &target=ui::state.targets[row];
         const auto glyphs=std::count_if(target.ordinary.begin(),target.ordinary.end(),[&](auto at) {
-            return ui::scalar(std::uint16_t(target.target[at]*256+target.target[at+1]))!=0;
+            return ps2::at1_text::translated_glyph_scalar(std::uint16_t(target.target[at]*256+target.target[at+1]))!=0;
         });
         check(glyphs>0 && target.original!=target.target,"Extra footer has no translated glyphs");
         baseline(c);c.r[4].w[0]=object_address;

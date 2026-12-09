@@ -365,7 +365,7 @@ int main(int argc,char **argv) {try {
                 if(pair==0x4352 && pair!=expected) {
                     check(at>=2,"unexpected leading Help line break");
                     const auto previous=std::uint16_t(plan.layout.bytes[at-2]*256u+plan.layout.bytes[at-1]);
-                    const auto scalar=ui::scalar(previous);
+                    const auto scalar=ps2::at1_text::translated_glyph_scalar(previous);
                     check(previous==blank || previous==0x8140 || scalar==U'-' || scalar==U'‐',
                           "illustrated Help automatic wrap split a word");
                 } else {check(pair==expected,"illustrated Help changed authored bytes");source_at+=2;}
