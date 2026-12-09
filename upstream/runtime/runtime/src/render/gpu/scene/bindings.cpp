@@ -13,6 +13,13 @@ void OwnedScene::RecordingBindings::use(const std::shared_ptr<const Geometry> &n
     color=depth=field_raster=nullptr;
 }
 
+SourceSceneBindings &source_scene_bindings() {
+    // Recording, source handoff and device reset must share one descriptor
+    // owner. A header-local cache would survive the reset in another unit.
+    static SourceSceneBindings instance;
+    return instance;
+}
+
 SourceSceneBindings &world_scene_bindings() {
     // Material/geometry pages make these descriptors independent of the
     // individual World material owner. Keep one bounded index across source

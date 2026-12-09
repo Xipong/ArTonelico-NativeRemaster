@@ -165,10 +165,7 @@ public:
         return use(*victim);
     }
 };
-inline static SourceSceneBindings &source_scene_bindings() {
-    static SourceSceneBindings instance;
-    return instance;
-}
+SourceSceneBindings &source_scene_bindings();
 SourceSceneBindings &world_scene_bindings();
 // A cached descriptor is a lookup aid. Once the source retires and no
 // recorded scene owns this decoded value, drop just its cached descriptors.

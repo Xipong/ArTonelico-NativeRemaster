@@ -57,7 +57,19 @@ std::uint64_t world_color_copy_bytes{},world_depth_copy_bytes{},rgba_z_copy_byte
 unsigned world_compute_dispatches{}, world_compact_dispatches{}, visibility_dependencies{};
 enum class LimitedWorldCaps { none, storage_buffers, dynamic_storage, indirect_feature, indirect_minimum };
 LimitedWorldCaps limited_world_caps{};
+At1VkDevice retiring_fixture_device{};
+At1VkResourceCounts retired_fixture_resources{};
+unsigned observed_device_releases{};
 
+}
+
+extern "C" void __real_at1VkDeviceRelease(At1VkDevice);
+extern "C" void __wrap_at1VkDeviceRelease(At1VkDevice device) {
+    if (retiring_fixture_device && device==retiring_fixture_device) {
+        ++observed_device_releases;
+        at1VkGetResourceCounts(device,&retired_fixture_resources);
+    }
+    __real_at1VkDeviceRelease(device);
 }
 
 #ifndef AT1_NATIVE_PC_ONLY
@@ -2896,7 +2908,29 @@ constexpr PixelFixture pixel_fixtures[]{
         pc::filtered_coverage_pixels();
     }},
     {"native-pc-transitions", hw::pc_transition_test::coverage_motion},
-    {"native-pc-translation", hw::pc_translation_test::instance_motion},
+    {"native-pc-translation", [] {
+        hw::pc_translation_test::instance_motion();
+        // Inspect the device while its final public owner is still live.
+        // Cached source descriptors must retire through the same shutdown
+        // as the scenes that recorded them, before Vulkan-layer teardown.
+        retiring_fixture_device=g_device;
+        observed_device_releases=0;
+        shutdown();
+        retiring_fixture_device=nullptr;
+        need(observed_device_releases==1,"observe the rendered device's explicit shutdown exactly once");
+        const auto &n=retired_fixture_resources;
+        std::printf("Renderer shutdown resources: buffers=%zu textures=%zu views=%zu sets=%zu set_layouts=%zu render=%zu compute=%zu layouts=%zu shaders=%zu encoders=%zu\n",
+            n.buffers,n.textures,n.textureViews,n.descriptorSets,n.descriptorSetLayouts,
+            n.renderPipelines,n.computePipelines,n.pipelineLayouts,n.shaderModules,n.encoders);
+        // Upload pages and recycled command pools belong to Device itself;
+        // DeviceRelease drains/destroys them after this observation.
+        need(!n.textures && !n.textureViews && !n.descriptorSets && !n.descriptorSetLayouts &&
+             !n.renderPipelines && !n.computePipelines && !n.pipelineLayouts && !n.shaderModules,
+             "renderer shutdown must retire scene images, descriptors and pipelines before device release");
+        need(init(nullptr) && g_pc_scene,"reinitialize the renderer after retiring source descriptors");
+        hw::pc_translation_test::shared_actor_placement();
+        std::puts("PASS source descriptor lifetime: handoff, shutdown and reinitialization preserve actor pixels without retained scene resources.");
+    }},
     {"projected-dialogue-ink", hw::projected_dialogue_ink},
     {"resident-materials", resident_material_pixels},
     {"battle-party-layout", hw::battle_party_pixels},
