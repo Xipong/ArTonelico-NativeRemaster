@@ -674,29 +674,41 @@ void compile_raster_programs() {
         std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count());
 }
 
-enum class FieldPipeline { none, gather, gather_d32, gather_world, fold, fold_d32, ordered };
-At1VkRenderPipeline build_pipeline(const Look &l, bool depth_only,
-                                  PipelineUse use,
-                                  FieldPipeline field = FieldPipeline::none,WorldPath path=WorldPath::none,bool local_color=false,
-                                  At1VkShaderModule field_shader=nullptr) {
+constexpr At1VkVertexAttribute screen_attributes[]{
+    {At1VkTextureFormat_RG32Float,   offsetof(Vtx,x),   0},
+    {At1VkTextureFormat_R32Float,    offsetof(Vtx,z),   1},
+    {At1VkTextureFormat_RGBA32Float, offsetof(Vtx,r),   2},
+    {At1VkTextureFormat_RGB32Float,  offsetof(Vtx,s),   3},
+    {At1VkTextureFormat_R32Float,    offsetof(Vtx,fog), 4},
+    {At1VkTextureFormat_R32Uint,     offsetof(Vtx,si),  5},
+};
+constexpr At1VkVertexAttribute world_index{At1VkTextureFormat_R32Uint,0,0};
+constexpr At1VkVertexAttribute world_candidate{At1VkTextureFormat_R32Uint,0,1};
+constexpr At1VkVertexBufferLayout screen_stream{
+    At1VkVertexStepMode_Vertex,sizeof(Vtx),std::size(screen_attributes),screen_attributes};
+constexpr At1VkVertexBufferLayout world_stream{
+    At1VkVertexStepMode_Vertex,sizeof(std::uint32_t),1,&world_index};
+
+At1VkRenderPipelineDescriptor raster_descriptor(At1VkPipelineLayout layout,const char *vertex,
+        std::span<const At1VkVertexBufferLayout> streams,const At1VkFragmentState &fragment,
+        const At1VkDepthStencilState *depth) {
+    auto desc=AT1_VK_RENDER_PIPELINE_DESCRIPTOR_INIT;
+    desc.layout=layout;
+    desc.vertex.module=g_gpu.raster_utility_module;
+    desc.vertex.entryPoint=sv(vertex);
+    desc.vertex.bufferCount=streams.size();
+    desc.vertex.buffers=streams.data();
+    desc.primitive.topology=At1VkPrimitiveTopology_TriangleList;
+    desc.primitive.cullMode=At1VkCullMode_None;
+    desc.primitive.frontFace=At1VkFrontFace_CCW;
+    desc.depthStencil=depth;
+    desc.fragment=&fragment;
+    return desc;
+}
+
+At1VkRenderPipeline build_pipeline(const Look &l,bool depth_only,PipelineUse use,
+                                  WorldPath path=WorldPath::none,bool local_color=false) {
     const bool world=path!=WorldPath::none;
-    At1VkVertexAttribute attrs[6] = {};
-    const At1VkTextureFormat formats[6] = {At1VkTextureFormat_RG32Float, At1VkTextureFormat_R32Float, At1VkTextureFormat_RGBA32Float, At1VkTextureFormat_RGB32Float, At1VkTextureFormat_R32Float, At1VkTextureFormat_R32Uint};
-    const std::uint64_t offsets[6] = {0, 8, 12, 28, 40, 44};
-    for (int i = 0; i < 6; ++i) {
-        attrs[i] = AT1_VK_VERTEX_ATTRIBUTE_INIT;
-        attrs[i].format = formats[i];
-        attrs[i].offset = offsets[i];
-        attrs[i].shaderLocation = static_cast<std::uint32_t>(i);
-    }
-    At1VkVertexBufferLayout vbl = AT1_VK_VERTEX_BUFFER_LAYOUT_INIT;
-    vbl.stepMode = At1VkVertexStepMode_Vertex;
-    vbl.arrayStride = sizeof(Vtx);
-    vbl.attributeCount = 6;
-    vbl.attributes = attrs;
-    auto world_index=AT1_VK_VERTEX_ATTRIBUTE_INIT;
-    world_index.format=At1VkTextureFormat_R32Uint;world_index.shaderLocation=0;
-    if(world) {vbl.arrayStride=sizeof(std::uint32_t);vbl.attributeCount=1;vbl.attributes=&world_index;}
     At1VkBlendState bs = AT1_VK_BLEND_STATE_INIT;
     bs.color.operation = l.op == 0 ? At1VkBlendOperation_Add : l.op == 1 ? At1VkBlendOperation_Subtract : At1VkBlendOperation_ReverseSubtract;
     bs.color.srcFactor = factor_of(l.src);
@@ -738,68 +750,28 @@ At1VkRenderPipeline build_pipeline(const Look &l, bool depth_only,
         (fragment_depth ? "fs_color_depth" : "fs_color");
     const char *fragment=raw_fragment;
     const bool solid_screen=l.solid_screen && (l.hardware_z || !l.ztest);
-    if (solid_screen) fragment=write_integer_depth ? "fs_solid_screen" : "fs_solid_screen_color";
-    if (l.ct24_sprite) fragment=l.ct24_pair ? "fs_ct24_pair" : "fs_ct24_sprite";
-    if (l.ct24_depth_sprite) fragment="fs_ct24_depth_sprite";
-    if (l.surface_rgb) fragment="fs_surface_rgb";
-    if (local_color) {
+    if (l.reads_fork_alpha) fragment="fs_ct24_fork";
+    else if (local_color) {
         const bool sprite=l.ct24_sprite || l.ct24_depth_sprite;
         fs.module=sprite ? g_gpu.local_color_module : g_gpu.local_screen_module;
         fragment=sprite ? "fs_ct24_local" : "fs_screen_local";
-    }
-    if (l.reads_fork_alpha) fragment="fs_ct24_fork";
-    fs.entryPoint = sv(fragment);
-    if (std::string_view(fragment)=="fs_solid_screen" || std::string_view(fragment)=="fs_solid_screen_color" ||
-        std::string_view(fragment)=="fs_ct24_fork" || std::string_view(fragment)=="fs_ct24_pair" ||
-        std::string_view(fragment)=="fs_ct24_sprite" || std::string_view(fragment)=="fs_ct24_depth_sprite" ||
-        std::string_view(fragment)=="fs_surface_rgb") fs.module=g_gpu.raster_utility_module;
+    } else if (l.surface_rgb) fragment="fs_surface_rgb";
+    else if (l.ct24_depth_sprite) fragment="fs_ct24_depth_sprite";
+    else if (l.ct24_sprite) fragment=l.ct24_pair ? "fs_ct24_pair" : "fs_ct24_sprite";
+    else if (solid_screen) fragment=write_integer_depth ? "fs_solid_screen" : "fs_solid_screen_color";
+    if (fragment!=raw_fragment && (!local_color || l.reads_fork_alpha)) fs.module=g_gpu.raster_utility_module;
+    fs.entryPoint=sv(fragment);
+    fs.targetCount=l.live_exact_depth ? 1u : std::size(targets);
+    fs.targets=targets;
 
-    fs.targetCount = l.live_exact_depth ? 1u : std::size(targets);
-    fs.targets = targets;
-    At1VkRenderPipelineDescriptor d = AT1_VK_RENDER_PIPELINE_DESCRIPTOR_INIT;
-    d.layout = local_color ? g_gpu.local_color_pl : world ? g_gpu.world_pl :
+    // Fragment-depth programs use fixed in-range clip Z and carry the delta in v.z.
+    const auto vertex=world ? "vs_world" :
+        l.ct24_sprite || l.ct24_depth_sprite || l.surface_rgb ? "vs_ct24_sprite" :
+        solid_screen ? "vs_solid_screen" : l.reads_fork_alpha ? "vs_ct24_fork" :
+        fragment_depth ? "vs_depth" : "vs";
+    const auto layout=local_color ? g_gpu.local_color_pl : world ? g_gpu.world_pl :
         l.reads_fork_alpha ? g_gpu.fork_alpha_pl : g_gpu.render_pl;
-    // Both fragment-depth programs write the complete D32 value. Screen
-    // vertices still carry v.z as the depth delta, and the fixed in-range
-    // clip Z preserves the same coverage for flat attachment comparisons.
-    d.vertex.entryPoint = sv(l.reads_fork_alpha ? "vs_ct24_fork" : fragment_depth ? "vs_depth" : "vs");
-    d.vertex.bufferCount = 1;
-    d.vertex.buffers = &vbl;
-    if (solid_screen) d.vertex.entryPoint=sv("vs_solid_screen");
-    if (l.ct24_sprite || l.ct24_depth_sprite || l.surface_rgb)
-        d.vertex.entryPoint=sv("vs_ct24_sprite");
-    if (world) {
-        d.vertex.entryPoint=sv("vs_world");
-        d.vertex.bufferCount=1;
-        d.vertex.buffers=&vbl;
-    }
-    d.vertex.module=g_gpu.raster_utility_module;
-    d.primitive.topology=At1VkPrimitiveTopology_TriangleList;
-    d.primitive.cullMode = At1VkCullMode_None;
-    d.primitive.frontFace = At1VkFrontFace_CCW;
-    d.depthStencil = &ds;
-    d.fragment = &fs;
-    if (field != FieldPipeline::none) {
-        const bool gather_world=field==FieldPipeline::gather_world;
-        const bool gather=field==FieldPipeline::gather || field==FieldPipeline::gather_d32 || gather_world;
-        fs.targets=nullptr;
-        fs.targetCount=0;
-        const bool ordered=field==FieldPipeline::ordered;
-        fs.entryPoint=sv(gather_world ? "fs_world_feedback_capture" : ordered ? "fs_field_ordered" :
-            gather ? "fs_field_capture" : "fs_field_fold");
-        fs.module=ordered ? field_shader : g_gpu.raster_utility_module;
-        d.layout=gather_world ? g_gpu.world_feedback_pl : gather || ordered ? g_gpu.field_pl : g_gpu.field_fold_pl;
-        d.vertex.entryPoint=sv(gather_world ? "vs_world_feedback_capture" : ordered ? "vs_depth" :
-            gather ? "vs_field" : "vs_field_write");
-        d.vertex.module=g_gpu.raster_utility_module;
-        if (!gather && !ordered) { d.vertex.bufferCount=0; d.vertex.buffers=nullptr; }
-        ds.depthWriteEnabled=gather ? AT1_VK_FALSE : AT1_VK_TRUE;
-        ds.depthCompare=At1VkCompareFunction_Always;
-        d.depthStencil=gather ? nullptr : &ds;
-        parameters={};parameters[15]=gather_world ? unsigned(WorldPath::model) : 4;
-        parameters[9]=field==FieldPipeline::gather_d32 || field==FieldPipeline::fold_d32;
-        return raster_material(d,parameters,use);
-    }
+    auto d=raster_descriptor(layout,vertex,{world ? &world_stream : &screen_stream,1},fs,&ds);
     const bool stock=!world && l.stock_level_zero && (fragment==raw_fragment ||
         (local_color && !l.ct24_sprite && !l.ct24_depth_sprite));
     if (stock) fs.entryPoint=sv(stock_fragment(fragment));
@@ -818,12 +790,38 @@ At1VkRenderPipeline build_pipeline(const Look &l, bool depth_only,
     return raster_material(d,parameters,use);
 }
 
+enum class FieldPipeline { gather, gather_d32, gather_world, fold, fold_d32, ordered };
+
+At1VkRenderPipeline build_field_pipeline(FieldPipeline field,PipelineUse use,At1VkShaderModule shader=nullptr) {
+    const bool world=field==FieldPipeline::gather_world;
+    const bool gather=world || field==FieldPipeline::gather || field==FieldPipeline::gather_d32;
+    const bool ordered=field==FieldPipeline::ordered;
+    auto fragment=AT1_VK_FRAGMENT_STATE_INIT;
+    fragment.entryPoint=sv(world ? "fs_world_feedback_capture" : ordered ? "fs_field_ordered" :
+                           gather ? "fs_field_capture" : "fs_field_fold");
+    fragment.module=ordered ? shader : g_gpu.raster_utility_module;
+    auto depth=AT1_VK_DEPTH_STENCIL_STATE_INIT;
+    depth.format=At1VkTextureFormat_Depth32Float;
+    depth.depthWriteEnabled=AT1_VK_TRUE;
+    depth.depthCompare=At1VkCompareFunction_Always;
+    const auto vertex=world ? "vs_world_feedback_capture" : ordered ? "vs_depth" :
+        gather ? "vs_field" : "vs_field_write";
+    const auto layout=world ? g_gpu.world_feedback_pl : gather || ordered ? g_gpu.field_pl : g_gpu.field_fold_pl;
+    const auto streams=gather || ordered ? std::span{world ? &world_stream : &screen_stream,1} :
+        std::span<const At1VkVertexBufferLayout>{};
+    auto desc=raster_descriptor(layout,vertex,streams,fragment,gather ? nullptr : &depth);
+    RasterParameters parameters{};
+    parameters[9]=field==FieldPipeline::gather_d32 || field==FieldPipeline::fold_d32;
+    parameters[15]=shader_world_path(world ? WorldPath::model : WorldPath::none);
+    return raster_material(desc,parameters,use);
+}
+
 At1VkRenderPipeline pipeline_for(const Look &l, bool depth_only,
                                 WorldPath path=WorldPath::none,bool local_color=false) {
     const auto key=pipe_key(l,depth_only,local_color);
     auto &pipelines = pipeline_cache(path);
     if (const auto it = pipelines.find(key); it != pipelines.end()) return it->second;
-    const auto pipeline = build_pipeline(l, depth_only, PipelineUse::Draw, FieldPipeline::none, path,local_color);
+    const auto pipeline = build_pipeline(l, depth_only, PipelineUse::Draw, path,local_color);
     if (pipeline) pipelines.emplace(key, pipeline);
     return pipeline;
 }
@@ -960,40 +958,29 @@ At1VkRenderPipeline pc_pipeline_for(const pc_material::Material &material,
         fragment.entryPoint=sv(entry);
     }
 
-    auto index=AT1_VK_VERTEX_ATTRIBUTE_INIT;
-    index.format=At1VkTextureFormat_R32Uint;index.shaderLocation=0;
-    auto candidate=index;
-    candidate.shaderLocation=1;
-    std::array<At1VkVertexBufferLayout,2> vertices{
-        AT1_VK_VERTEX_BUFFER_LAYOUT_INIT,AT1_VK_VERTEX_BUFFER_LAYOUT_INIT};
-    vertices[0].arrayStride=sizeof(std::uint32_t);vertices[0].attributeCount=1;vertices[0].attributes=&index;
-    vertices[1]=vertices[0];vertices[1].stepMode=At1VkVertexStepMode_Instance;vertices[1].attributes=&candidate;
-    auto desc=AT1_VK_RENDER_PIPELINE_DESCRIPTOR_INIT;
-    desc.label=sv(indirect ? "native indirect world material" : "native world material");
-    desc.layout=literal ? g_gpu.paired_vertex_layout : paired_depth ? g_gpu.paired_roster_layout : covered_field ? g_gpu.covered_field_pl : indirect ? g_gpu.world_indirect_pl : g_gpu.world_pl;
-    desc.vertex.module=g_gpu.raster_utility_module;
+    const auto layout=literal ? g_gpu.paired_vertex_layout : paired_depth ? g_gpu.paired_roster_layout :
+        covered_field ? g_gpu.covered_field_pl : indirect ? g_gpu.world_indirect_pl : g_gpu.world_pl;
+    constexpr At1VkVertexBufferLayout vertices[]{world_stream,
+        {At1VkVertexStepMode_Instance,sizeof(std::uint32_t),1,&world_candidate}};
+    auto streams=std::span{vertices}.first(indirect ? 2 : 1);
     // The material owns the geometry path. Select a finite prepared vertex
     // profile instead of processing shader overrides at runtime.
     constexpr std::array direct_paths{"vs_world_field","vs_world_model","vs_world_particle","vs_world","vs_world_unlit_model","vs_world"};
     constexpr std::array indirect_paths{"vs_world_indirect_field","vs_world_indirect_model","vs_world_indirect_particle",
         "vs_world_indirect","vs_world_indirect_unlit_model","vs_world_indirect"};
-    desc.vertex.entryPoint=sv(covered_field && path==WorldPath::field ? "vs_covered_field" :
-        (indirect ? indirect_paths : direct_paths)[static_cast<unsigned>(path)]);
-    desc.vertex.bufferCount=indirect ? 2 : 1;desc.vertex.buffers=vertices.data();
+    const auto vertex=covered_field && path==WorldPath::field ? "vs_covered_field" :
+        (indirect ? indirect_paths : direct_paths)[static_cast<unsigned>(path)];
     std::array<At1VkVertexAttribute,6> literal_attributes;
+    auto literal_stream=AT1_VK_VERTEX_BUFFER_LAYOUT_INIT;
     if (literal) {
-        for (unsigned i=0;i<literal_attributes.size();++i) {
-            literal_attributes[i]=AT1_VK_VERTEX_ATTRIBUTE_INIT;
-            literal_attributes[i].format=At1VkTextureFormat_RGBA32Uint;
-            literal_attributes[i].offset=16u*i;literal_attributes[i].shaderLocation=i;
-        }
-        vertices[0].arrayStride=sizeof(PairedWorldVertex);
-        vertices[0].attributeCount=literal_attributes.size();vertices[0].attributes=literal_attributes.data();
-        desc.vertex.bufferCount=1;desc.vertex.entryPoint=sv("vs_paired_world");
+        for (unsigned i=0;i<literal_attributes.size();++i)
+            literal_attributes[i]={At1VkTextureFormat_RGBA32Uint,16u*i,i};
+        literal_stream={At1VkVertexStepMode_Vertex,sizeof(PairedWorldVertex),
+                        literal_attributes.size(),literal_attributes.data()};
+        streams={&literal_stream,1};
     }
-    desc.primitive.topology=At1VkPrimitiveTopology_TriangleList;
-    desc.primitive.cullMode=At1VkCullMode_None;desc.primitive.frontFace=At1VkFrontFace_CCW;
-    desc.depthStencil=&depth;desc.fragment=&fragment;
+    auto desc=raster_descriptor(layout,literal ? "vs_paired_world" : vertex,streams,fragment,&depth);
+    desc.label=sv(indirect ? "native indirect world material" : "native world material");
     const auto result=raster_material(desc,parameters,use);
     if(result && use==PipelineUse::Draw)g_gpu.pc_pipelines.emplace(key,result);
 
@@ -1139,14 +1126,14 @@ bool prepare_field_inputs(FixedRasterInputs &inputs) {
 void field_materials(const FixedRasterInputs &inputs,PipelineUse use) {
     auto &g=g_gpu;
     if (inputs.ordered) {
-        g.field_ordered=build_pipeline({},false,use,FieldPipeline::ordered,WorldPath::none,false,inputs.ordered);
+        g.field_ordered=build_field_pipeline(FieldPipeline::ordered,use,inputs.ordered);
         return;
     }
-    g.field_gather=build_pipeline({},false,use,FieldPipeline::gather);
-    g.field_gather_d32=build_pipeline({},false,use,FieldPipeline::gather_d32);
-    g.field_fold=build_pipeline({},false,use,FieldPipeline::fold);
-    g.field_fold_d32=build_pipeline({},false,use,FieldPipeline::fold_d32);
-    g.world_feedback_gather=build_pipeline({},false,use,FieldPipeline::gather_world,WorldPath::model);
+    g.field_gather=build_field_pipeline(FieldPipeline::gather,use);
+    g.field_gather_d32=build_field_pipeline(FieldPipeline::gather_d32,use);
+    g.field_fold=build_field_pipeline(FieldPipeline::fold,use);
+    g.field_fold_d32=build_field_pipeline(FieldPipeline::fold_d32,use);
+    g.world_feedback_gather=build_field_pipeline(FieldPipeline::gather_world,use);
 }
 
 At1VkDescriptorSet create_field_inputs(At1VkTexture color,At1VkTexture raw,At1VkTexture raster) {
@@ -4699,7 +4686,7 @@ static void prepare_scene_pipelines() {
         Look look;look.ok=true;look.native_compose=true;
         look.sloped_depth=sloped;look.hardware_z=hardware;
         look.live_exact_depth=exact;look.zwrite=write;look.mask=mask;
-        build_pipeline(look,depth,PipelineUse::Collect,FieldPipeline::none,path);
+        build_pipeline(look,depth,PipelineUse::Collect,path);
         if (path==WorldPath::none) {
             look.stock_level_zero=true;
             build_pipeline(look,depth,PipelineUse::Collect);
@@ -4731,11 +4718,11 @@ static void prepare_scene_pipelines() {
         auto pair=sprite;pair.ct24_pair=true;
         build_pipeline(pair,false,PipelineUse::Collect);
         if (g_gpu.local_color_pl) {
-            build_pipeline(sprite,false,PipelineUse::Collect,FieldPipeline::none,WorldPath::none,true);
+            build_pipeline(sprite,false,PipelineUse::Collect,WorldPath::none,true);
             Look screen;screen.native_compose=true;
-            build_pipeline(screen,false,PipelineUse::Collect,FieldPipeline::none,WorldPath::none,true);
+            build_pipeline(screen,false,PipelineUse::Collect,WorldPath::none,true);
             screen.stock_level_zero=true;
-            build_pipeline(screen,false,PipelineUse::Collect,FieldPipeline::none,WorldPath::none,true);
+            build_pipeline(screen,false,PipelineUse::Collect,WorldPath::none,true);
         }
         sprite.zwrite=true;
         build_pipeline(sprite,false,PipelineUse::Collect);
