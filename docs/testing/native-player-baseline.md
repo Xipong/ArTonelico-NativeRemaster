@@ -61,6 +61,13 @@ animation, order and the remaining consumers' data correct; an image with
 
 ## Whole-process cost of a scripted route
 
+For controlled comparisons, use cold processes with independent caches followed
+by warm ABBA runs. Measure event-loop stalls and focus changes separately from
+unmodified play. Compare guest checkpoints, source pixels and final drawables,
+physical depth, source/device PCM and the recorded input. Exercise checkpoint
+save/restore in fresh processes and an ordinary game save on the memory card.
+[Historical retail handoff runs and exact EE windows](https://github.com/Xipong/ArTonelico-NativeRemaster/blob/c2959a9cdb2577360f754fb937be908ee842001c/docs/testing/retail-render-handoff.md).
+
 Run the following from WSL with both installed Windows players. Copy each
 runtime's own `build-receipt.json` beside its executable. Use the same installed
 game data, the same QA card if loading a save, and source-frame numbers at which
