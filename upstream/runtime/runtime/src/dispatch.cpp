@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <fstream>
 #include <set>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -18,10 +19,8 @@ namespace {
 // Keep the main executable's dense slot directory separate from mutable
 // overlay lookup. A slot owns its hot metadata instead of pointing to a row.
 std::vector<UnitInfo> g_index;
-std::size_t g_slot_count = 0;
 std::uint32_t g_origin = 0;
 unsigned g_unit_shift = 0;
-std::uint32_t g_unit_divisor = 0; // only for non-power-of-two inventories
 std::set<std::uint32_t> g_misses;
 std::set<std::string> g_module_misses;
 
@@ -89,21 +88,20 @@ const ModuleInfo *instance_for(std::uint32_t pc, bool needs_entry = false) {
 
 const UnitInfo *unit_for(std::uint32_t pc) {
     if (pc < g_origin) return nullptr;
-    const std::uint32_t offset = pc - g_origin;
-    std::uint32_t slot = offset >> g_unit_shift;
-    if (g_unit_divisor) [[unlikely]] slot = offset / g_unit_divisor;
-    return slot < g_slot_count ? &g_index[slot] : nullptr;
+    const auto slot = (pc - g_origin) >> g_unit_shift;
+    return slot < g_index.size() ? &g_index[slot] : nullptr;
 }
 
 void record_miss(std::uint32_t pc) {
+    if (g_options.misses_path.empty()) return;
     if (const ModuleInfo *m = instance_for(pc)) {
         char token[96];
         std::snprintf(token, sizeof token, "%s:%x", m->name, pc - m->fixed_base);
-        if (!g_module_misses.insert(token).second || g_options.misses_path.empty()) return;
+        if (!g_module_misses.insert(token).second) return;
         std::ofstream(os::path(g_options.misses_path), std::ios::app | std::ios::binary) << token << "\n";
         return;
     }
-    if (!g_misses.insert(pc).second || g_options.misses_path.empty()) return;
+    if (!g_misses.insert(pc).second) return;
     std::ofstream out(os::path(g_options.misses_path), std::ios::app | std::ios::binary);
     out << std::hex << pc << "\n";
 }
@@ -132,20 +130,23 @@ void record_miss(std::uint32_t pc) {
 void register_units(const UnitInfo *units, std::uint32_t count) {
     if (!count) {
         g_index.clear();
-        g_slot_count = 0;
         return;
     }
-    std::vector<UnitInfo> sorted(units, units + count);
-    std::sort(sorted.begin(), sorted.end(), [](const UnitInfo &a, const UnitInfo &b) { return a.base < b.base; });
-    g_origin = sorted.front().base;
-    const std::uint32_t stride = sorted.front().size;
-    // The AOT generator's Layout uses 1u << unit_bits. Resolve that stride
-    // only at registration, without locking the runtime to a specific build.
-    g_unit_shift = std::has_single_bit(stride) ? std::countr_zero(stride) : 0;
-    g_unit_divisor = std::has_single_bit(stride) ? 0 : stride;
-    g_slot_count = (sorted.back().base - g_origin) / stride + std::size_t{1};
-    g_index.assign(g_slot_count, {});
-    for (const UnitInfo &u : sorted) g_index[(u.base - g_origin) / stride] = u;
+    const auto [first, last] = std::minmax_element(units, units + count,
+                                                  [](const UnitInfo &a, const UnitInfo &b) { return a.base < b.base; });
+    const auto origin = first->base, stride = first->size;
+    // Codegen emits uniform power-of-two units, with holes for unserved ranges.
+    if (!std::has_single_bit(stride)) throw std::invalid_argument("invalid EE AOT unit size");
+    const auto shift = std::countr_zero(stride);
+    std::vector<UnitInfo> index(((last->base - origin) >> shift) + std::size_t{1});
+    for (const auto *u = units; u != units + count; ++u) {
+        const auto offset = u->base - origin;
+        if (u->size != stride || (offset & (stride - 1))) throw std::invalid_argument("inconsistent EE AOT unit layout");
+        index[offset >> shift] = *u;
+    }
+    g_index = std::move(index);
+    g_origin = origin;
+    g_unit_shift = shift;
 }
 
 void register_modules(const ModuleInfo *modules, std::uint32_t count) {
@@ -154,8 +155,6 @@ void register_modules(const ModuleInfo *modules, std::uint32_t count) {
 }
 
 void invalidate_window_instances() { g_instances.clear(); }
-
-bool window_module_in_place(std::uint32_t pc) { return instance_for(pc) != nullptr; }
 
 bool has_code(std::uint32_t pc) {
     const UnitInfo *u = unit_for(pc);
