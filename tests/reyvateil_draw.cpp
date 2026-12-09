@@ -1,29 +1,6 @@
-#include "ps2/cpu.hpp"
-#include "ps2/memory.hpp"
-#include "ps2/mmi.hpp"
+#include "viewer_guest.hpp"
 #include "ps2/fpu.hpp"
-#include <algorithm>
-#include <array>
-#include <cassert>
-#include <fstream>
-#include <iostream>
-#include <stdexcept>
-#include <vector>
-namespace ps2 {
-alignas(16) std::uint8_t g_ram[kRamSize]{},g_spr[kScratchpadSize]{};
-std::uint8_t slow_ld8(std::uint32_t){throw std::runtime_error("slow8");}
-std::uint16_t slow_ld16(std::uint32_t){throw std::runtime_error("slow16");}
-std::uint32_t slow_ld32(std::uint32_t){throw std::runtime_error("slow32");}
-std::uint64_t slow_ld64(std::uint32_t){throw std::runtime_error("slow64");}
-void slow_st8(std::uint32_t,std::uint8_t){throw std::runtime_error("store8");}
-void slow_st16(std::uint32_t,std::uint16_t){throw std::runtime_error("store16");}
-void slow_st32(std::uint32_t,std::uint32_t){throw std::runtime_error("store32");}
-void slow_st64(std::uint32_t,std::uint64_t){throw std::runtime_error("store64");}
-bool preempt(Cpu&){throw std::runtime_error("budget");}
-constexpr unsigned kMaxDepth=192;
-}
-using namespace ps2;
-static void set32(Reg128& r,std::uint32_t v){r.sd[0]=static_cast<std::int32_t>(v);}
+
 
 // Child render/stat endpoints are captured, not actual packets or actor data.
 static constexpr unsigned O=0x1200000,SP=O-48,CTX=0x1100000;
@@ -49,7 +26,7 @@ void unit_0075(Cpu&c,unsigned e,unsigned){
  else{assert(e==222);draw_call(c,0x2d5c1c,O+3960);return;}
  done(c);
 }
-/* ORIGINAL_FUNCTIONS */
+#include "viewer_handlers.inc"
 int main(){
  const std::vector<unsigned> full={0x134c34,0x2bfb44,0x2c4178,0x2c5570,0x2d4488,0x2d45ac,0x2d46d0,0x11e3d4,0x18b2b0,0x11e3d4,0x2d5ac8,0x11e3d4,0x2d5c1c,0x11e3d4,0x2bec78,0x2bec78,0x142730};
  unsigned cases=0;

@@ -2953,7 +2953,6 @@ struct LOp {
     std::uint32_t clear_rgba{}; // RGBA bytes as stored by the color attachment
     std::uint16_t snapshot_probe = 0;
     At1VkDescriptorSet canvas_group = nullptr;
-    At1VkBuffer canvas_atlas{};
     std::shared_ptr<WorldInstance> world;
     std::shared_ptr<scene_source::WorldUvValue> world_uv;
     std::shared_ptr<const SceneSurfaceValue> surface;
@@ -4904,10 +4903,7 @@ static void make_scene_canvas_pipeline(Context &ctx) {
     auto color=AT1_VK_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT;
     color.visibility=At1VkShaderStage_Compute;
     color.type=At1VkDescriptor_StorageImage;
-    auto atlas=AT1_VK_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT;
-    atlas.binding=2;atlas.visibility=At1VkShaderStage_Compute;
-    atlas.type=At1VkDescriptor_StorageBuffer;
-    g_gpu.scene_canvas_layout=make_layout(ctx,{color,atlas});
+    g_gpu.scene_canvas_layout=make_layout(ctx,{color});
     if (!g_gpu.scene_canvas_layout) return;
 
     const At1VkDescriptorSetLayout groups[] = {ctx.layout, g_gpu.scene_canvas_layout};
@@ -5484,20 +5480,17 @@ namespace {
 }
 namespace live {
 LOp *scene_canvas_op(Gen &original,std::uint32_t x0,std::uint32_t y0,std::uint32_t width,
-                      std::uint32_t height,At1VkBuffer ink_atlas) {
+                      std::uint32_t height) {
     auto *target = writable_scene(&original,SceneForkReason::canvas);
     if (!target) return nullptr;
     auto &g = *target;
     auto &ctx = LV.ctx;
-    At1VkDescriptorSetEntry entries[]{AT1_VK_DESCRIPTOR_SET_ENTRY_INIT,AT1_VK_DESCRIPTOR_SET_ENTRY_INIT};
-    entries[0].textureView=g.color;
-    entries[1].binding=2;
-    entries[1].buffer=ink_atlas ? ink_atlas : LV.dummy_buf;
-    entries[1].size=AT1_VK_WHOLE_SIZE;
+    auto color=AT1_VK_DESCRIPTOR_SET_ENTRY_INIT;
+    color.textureView=g.color;
     auto desc = AT1_VK_DESCRIPTOR_SET_DESCRIPTOR_INIT;
     desc.layout = g_gpu.scene_canvas_layout;
-    desc.entryCount = std::size(entries);
-    desc.entries = entries;
+    desc.entryCount = 1;
+    desc.entries = &color;
     const auto group = memlog::new_group(ctx.device, &desc);
     if (!group) return nullptr;
 
@@ -5508,7 +5501,6 @@ LOp *scene_canvas_op(Gen &original,std::uint32_t x0,std::uint32_t y0,std::uint32
     op.rect[2] = width;
     op.rect[3] = height;
     op.canvas_group = group;
-    op.canvas_atlas = entries[1].buffer;
     pointer_color_write(g,ps2::renderer::input_source_frame());
     return &op;
 }
@@ -5608,12 +5600,12 @@ const HeldCanvasInk *retain_scene_canvas(const LOp &op,const SceneCanvasData &da
 } // namespace live
 
 SceneCanvas scene_canvas(const at1::native_ui::CanvasTarget &target, const at1::native_ui::Canvas &canvas,
-                         std::uint32_t param_offset,At1VkBuffer ink_atlas) {
+                         std::uint32_t param_offset) {
     namespace hud=at1::hud_source;
     if (const auto *p=hud::active_party_canvas) {
         const auto &t=p->ticket;
         const ScenePartyPart part{{t.invocation,t.frame,t.epoch,t.display},p->ordinal,p->card};
-        return scene_canvas(target,canvas,param_offset,&part,ink_atlas);
+        return scene_canvas(target,canvas,param_offset,&part);
     }
     // A translated label can replace its source rectangle with a canvas.
     // It still occupies the original ordered slot in the battle party.
@@ -5628,14 +5620,14 @@ SceneCanvas scene_canvas(const at1::native_ui::CanvasTarget &target, const at1::
             const auto &v=p->first;
             const ScenePartyPart part{{v.scene_invocation,v.frame,v.epoch,v.display},v.reserved,
                 hud::scene_party_card(v.family)};
-            return scene_canvas(target,canvas,param_offset,&part,ink_atlas);
+            return scene_canvas(target,canvas,param_offset,&part);
         }
     }
-    return scene_canvas(target,canvas,param_offset,nullptr,ink_atlas);
+    return scene_canvas(target,canvas,param_offset,nullptr);
 }
 
 SceneCanvas scene_canvas(const at1::native_ui::CanvasTarget &target, const at1::native_ui::Canvas &canvas,
-                         std::uint32_t param_offset, const ScenePartyPart *party,At1VkBuffer ink_atlas) {
+                         std::uint32_t param_offset, const ScenePartyPart *party) {
     using namespace live;
     struct Observe {
         const ScenePartyPart *part;
@@ -5706,7 +5698,7 @@ SceneCanvas scene_canvas(const at1::native_ui::CanvasTarget &target, const at1::
         return {0,0,0,0,logical_w,logical_h,wide,x,y,scale,physical_w,physical_h};
     }
     const auto width=x1-x0, height=y1-y0;
-    auto *op=scene_canvas_op(*gen,x0,y0,width,height,ink_atlas);
+    auto *op=scene_canvas_op(*gen,x0,y0,width,height);
     if (!op) return {};
     op->param=param_offset;
     ::at1::VisualContent content;
@@ -5721,10 +5713,6 @@ SceneCanvas scene_canvas(const at1::native_ui::CanvasTarget &target, const at1::
         content.add(reinterpret_cast<std::uintptr_t>(glyph.tile.get()));
         content.add(glyph.x);content.add(glyph.y);content.add(glyph.cell_x);content.add(glyph.cell_y);
         content.add(glyph.x0);content.add(glyph.y0);content.add(glyph.x1);content.add(glyph.y1);content.add(glyph.rgba);
-    }
-    for(const auto &layer:canvas.ink_layers) {
-        content.add(reinterpret_cast<std::uintptr_t>(layer.ink.get()));
-        content.add(layer.x);content.add(layer.y);content.add(layer.rgba);
     }
     op->canvas_preserve_alpha=target.preserve_alpha;
     content.add(target.preserve_alpha);
@@ -15784,7 +15772,7 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
             LV.encoded_work=true;
             const At1VkComputeUse uses[]{
                 {.buffer=scene_data.params}, {.buffer=scene_data.data}, {.buffer=scene_data.cache},
-                {.buffer=op.canvas_atlas}, {.image=capture ? nullptr : surface.color,.writable=true},
+                {.image=capture ? nullptr : surface.color,.writable=true},
                 {.image=capture ? capture->texture : nullptr,.writable=true}};
             at1VkEncoderDispatch(enc,&dispatch,1,uses,std::size(uses));
             break;

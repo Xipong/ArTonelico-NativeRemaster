@@ -307,13 +307,6 @@ void qhd_portrait_dialogue_pixels() {
         State text=s;
         text.ctx[0].xyoffset=std::uint64_t(1728*16)|(std::uint64_t(1824*16)<<32);
         using Canvas=at1::native_ui::Canvas;
-        const auto ink_canvas=[&](int x,int y,unsigned rgba,at1::native_ui::InkMode mode,unsigned coverage) {
-            auto ink=std::make_shared<at1::native_ui::Ink>();
-            ink->width=8;ink->height=8;ink->mode=mode;
-            ink->samples.assign(8*8*16,coverage);
-            Canvas value{x,y,8,8,{},4};value.ink_layers.push_back({ink,x,y,rgba});return value;
-        };
-        using InkMode=at1::native_ui::InkMode;
         auto glyph=std::make_shared<at1::native_ui::HighGlyph>();glyph->fill(255);
         const auto text_canvas=[&](int y,unsigned rgb,bool outline) {
             Canvas result{body_x+16,y,8,8,{},4};
@@ -325,7 +318,9 @@ void qhd_portrait_dialogue_pixels() {
         };
         Canvas name=text_canvas(body_y-20,name_rgb,true);
         Canvas text_body=text_canvas(body_y+6,ink_rgb,false);
-        const auto emphasis=ink_canvas(body_x+64,body_y+6,0x40000000u|name_rgb,InkMode::outlined_label,(68u<<8)|43u);
+        auto emphasis=text_canvas(body_y+6,name_rgb,true);
+        emphasis.x=body_x+64;
+        emphasis.ink_opacity=64;
         const char *reason=nullptr;
         if (name_visible && !draw_native_ui(ps2::renderer::gpu::canvas_target(text.ctx[0]),name,&reason))
             throw std::runtime_error(std::string("ordinary native ink: ")+(reason?reason:"unknown"));
@@ -428,12 +423,9 @@ void qhd_portrait_dialogue_pixels() {
         const auto tail_b = at(tail_x + 34 + tip_offset, body_y + 40);
         if (actor)
             need(at(tail_x + 8,body_y + 40)==base_rgb,"actor tip did not follow the body-only shift");
-        const auto ink_over=[&](const Canvas &canvas,unsigned background) {
-            return at1::native_ui::blend(at1::native_ui::ink_pixel(canvas,16,16),background)&0xffffffu;
-        };
         need(at(body_x + 20, body_y + 9) == (body_visible ? ink_rgb : body_rgb) &&
              at(body_x + 20, body_y - 17) == (name_visible ? name_rgb : base_rgb) &&
-             at(body_x + 68, body_y + 9) == (body_visible ? ink_over(emphasis,body_rgb) : body_rgb) &&
+             at(body_x + 68, body_y + 9) == (body_visible ? (at1::native_ui::blend(name_rgb|0x40000000u,body_rgb)&0xffffffu) : body_rgb) &&
              at(body_x - 16, body_y - 18) == body_rgb && at(body_x + 90, body_y + 20) == body_rgb &&
              tail_a == (left ? tail_l : tail_r) && tail_b == (left ? tail_r : tail_l),
              "native body, speaker ink, chrome and directional tail follow the authorized placement");

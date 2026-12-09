@@ -3,7 +3,6 @@
 layout(std140,set=0,binding=2) uniform Params { uvec4 v[16]; } params;
 layout(std430,set=0,binding=3) readonly buffer CanvasData { uint data[]; };
 layout(std430,set=0,binding=6) readonly buffer GlyphCache { uint cache[]; };
-layout(std430,set=1,binding=2) readonly buffer InkAtlas { uint ink_atlas[]; };
 
 uint prm(uint i) {return params.v[i/4u][i%4u];}
 
@@ -31,47 +30,6 @@ uint native_ui_glyph_at(uvec2 logical, uvec2 sub) {
     }
     if (alpha == 0u) { return 0u; }
     return 0x00ffffffu | (alpha << 24u);
-}
-
-// Immutable text coverage uses the same four-sample_pos canvas and filtering as
-// dense RGBA. Only its small placement/colour descriptors change on a redraw.
-// Resolve integer alpha before selecting overlapping ink, exactly as the CPU
-// painter does; multiplying a rounded alpha would change coverage and ties.
-uint native_ui_ink_at(uvec2 sample_pos) {
-    uint base=prm(6u);
-    uint tile=4u+((sample_pos.y/64u)*data[base]+sample_pos.x/64u)*2u;
-    uint refs=data[base+tile];
-    uint count=data[base+tile+1u];
-    uint pixel=0u;
-    for(uint i=0u;i<count;i+=1u) {
-        uint q=base+data[base+1u]+data[base+refs+i]*8u;
-        ivec2 p=ivec2(sample_pos)-ivec2(uvec2(data[q],data[q+1u]));
-        uvec2 size=uvec2(data[q+2u],data[q+3u]);
-        if(any(lessThan(p,ivec2(0))) || any(greaterThanEqual(p,ivec2(size)))) {continue;}
-        uint coverage=ink_atlas[data[q+4u]+uint(p.y)*size.x+uint(p.x)];
-        uint rgba=data[q+6u];
-        uint opacity=rgba>>24u;
-        if(coverage==0u || opacity==0u) {continue;}
-        uint rgb=rgba&0xffffffu;
-        uint alpha=0u;
-        uint mode=data[q+5u];
-        if(mode==0u) {
-            alpha=(coverage*opacity+7u)/15u;
-        } else if(mode==2u) {
-            alpha=(coverage*opacity+1105920u)/2211840u;
-        } else {
-            uint bound=coverage>>8u;
-            uint fill=coverage&255u;
-            if(bound==0u) {continue;}
-            rgb=0u;
-            for(uint shift=0u;shift<24u;shift+=8u) {
-                rgb|=((((rgba>>shift)&255u)*fill+255u*(bound-fill)+bound/2u)/bound)<<shift;
-            }
-            alpha=(bound*opacity+64u)/128u;
-        }
-        if(alpha!=0u && alpha>=pixel>>24u) {pixel=rgb|(alpha<<24u);}
-    }
-    return pixel;
 }
 
 // Ordered canvas composition on the independent PC scene attachment.
@@ -317,8 +275,6 @@ uvec4 pc_scene_canvas_source(uvec2 sample_pos) {
                 src=(outline.color&0xffffffu)|(resident_area_alpha(outline,ivec2(p))<<24u);
             } else if (mode == 9u) {
                 src = resident_ink_at(p);
-            } else if (mode == 8u) {
-                src = native_ui_ink_at(p);
             } else if (mode >= 2u) {
                 src = native_ui_glyph_at(p / density, p % density);
             } else {

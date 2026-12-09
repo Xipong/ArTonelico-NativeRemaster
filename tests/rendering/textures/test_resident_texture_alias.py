@@ -1,4 +1,4 @@
-"""Native HD sprite and layered-ink pixels under GPU residency pressure."""
+"""Native HD sprite and resident outline pixels under GPU residency pressure."""
 import os
 from pathlib import Path
 import subprocess

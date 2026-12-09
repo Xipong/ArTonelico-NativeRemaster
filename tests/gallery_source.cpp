@@ -1,28 +1,5 @@
-#include "ps2/cpu.hpp"
-#include "ps2/memory.hpp"
-#include "ps2/mmi.hpp"
-#include <algorithm>
-#include <array>
-#include <cassert>
-#include <fstream>
-#include <iostream>
-#include <stdexcept>
-#include <vector>
-namespace ps2 {
-alignas(16) std::uint8_t g_ram[kRamSize]{},g_spr[kScratchpadSize]{};
-std::uint8_t slow_ld8(std::uint32_t){throw std::runtime_error("slow8");}
-std::uint16_t slow_ld16(std::uint32_t){throw std::runtime_error("slow16");}
-std::uint32_t slow_ld32(std::uint32_t){throw std::runtime_error("slow32");}
-std::uint64_t slow_ld64(std::uint32_t){throw std::runtime_error("slow64");}
-void slow_st8(std::uint32_t,std::uint8_t){throw std::runtime_error("store8");}
-void slow_st16(std::uint32_t,std::uint16_t){throw std::runtime_error("store16");}
-void slow_st32(std::uint32_t,std::uint32_t){throw std::runtime_error("store32");}
-void slow_st64(std::uint32_t,std::uint64_t){throw std::runtime_error("store64");}
-bool preempt(Cpu&){throw std::runtime_error("budget");}
-constexpr unsigned kMaxDepth=192;
-}
-using namespace ps2;
-static void set32(Reg128& r,std::uint32_t v){r.sd[0]=static_cast<std::int32_t>(v);}
+#include "viewer_guest.hpp"
+
 static std::vector<int> resources;static std::vector<unsigned> draws;
 static constexpr unsigned O=0x1200000,TABLE=0x896b70,FLAGS=0xc3f823,SP=0x1e00000;
 void unit_000C(Cpu&c,unsigned e,unsigned){assert(e==327);resources.push_back(c.r[4].sw[0]);c.pc=c.r[31].w[0];}
@@ -31,7 +8,7 @@ void unit_0004(Cpu&c,unsigned e,unsigned){assert(e==264);draws.push_back(0x11399
 void unit_000D(Cpu&c,unsigned e,unsigned){assert(e==91);draws.push_back(0x134c34);c.pc=c.r[31].w[0];}
 void unit_0007(Cpu&c,unsigned e,unsigned){assert(e==106);draws.push_back(0x11e3d4);c.pc=c.r[31].w[0];}
 void unit_0071(Cpu&c,unsigned e,unsigned){assert(e==213);draws.push_back(0x2c5570);c.pc=c.r[31].w[0];}
-/* ORIGINAL_FUNCTIONS */
+#include "viewer_handlers.inc"
 static Cpu cpu(){Cpu c{};c.budget=1000000;c.r[4].w[0]=O;c.r[29].w[0]=SP;c.r[31].w[0]=0x765432;return c;}
 int main(int argc,char**argv){
  assert(argc==2);std::ifstream f(argv[1],std::ios::binary);f.read(reinterpret_cast<char*>(g_ram+TABLE),60*12);assert(f.gcount()==60*12);

@@ -1,28 +1,5 @@
-#include "ps2/cpu.hpp"
-#include "ps2/memory.hpp"
-#include "ps2/mmi.hpp"
-#include <algorithm>
-#include <array>
-#include <cassert>
-#include <fstream>
-#include <iostream>
-#include <stdexcept>
-#include <vector>
-namespace ps2 {
-alignas(16) std::uint8_t g_ram[kRamSize]{},g_spr[kScratchpadSize]{};
-std::uint8_t slow_ld8(std::uint32_t){throw std::runtime_error("slow8");}
-std::uint16_t slow_ld16(std::uint32_t){throw std::runtime_error("slow16");}
-std::uint32_t slow_ld32(std::uint32_t){throw std::runtime_error("slow32");}
-std::uint64_t slow_ld64(std::uint32_t){throw std::runtime_error("slow64");}
-void slow_st8(std::uint32_t,std::uint8_t){throw std::runtime_error("store8");}
-void slow_st16(std::uint32_t,std::uint16_t){throw std::runtime_error("store16");}
-void slow_st32(std::uint32_t,std::uint32_t){throw std::runtime_error("store32");}
-void slow_st64(std::uint32_t,std::uint64_t){throw std::runtime_error("store64");}
-bool preempt(Cpu&){throw std::runtime_error("budget");}
-constexpr unsigned kMaxDepth=192;
-}
-using namespace ps2;
-static void set32(Reg128& r,std::uint32_t v){r.sd[0]=static_cast<std::int32_t>(v);}
+#include "viewer_guest.hpp"
+
 
 static constexpr unsigned O=0x1200000,SP=0x1e00000,CTX=0x1100000;
 struct Call {unsigned pc,a,b,c,d; bool operator==(const Call&)const=default;};
@@ -45,7 +22,7 @@ void unit_0087(Cpu&c,unsigned e,unsigned){
 void unit_006F(Cpu&c,unsigned e,unsigned){if(e==455)hit(c,0x2bfa50);else if(e==465)hit(c,0x2bfb0c);else if(e==469)hit(c,0x2bfb44);else throw std::runtime_error("unexpected template endpoint");}
 void unit_0004(Cpu&c,unsigned e,unsigned){assert(e==264);hit(c,0x11399c);}
 void unit_000D(Cpu&c,unsigned e,unsigned){assert(e==91);hit(c,0x134c34);}
-/* ORIGINAL_FUNCTIONS */
+#include "viewer_handlers.inc"
 static Cpu cpu(){Cpu c{};c.budget=100000;c.r[4].w[0]=O;c.r[29].w[0]=SP;c.r[31].w[0]=0x765432;return c;}
 static unsigned count(unsigned pc){return std::count_if(calls.begin(),calls.end(),[&](auto x){return x.pc==pc;});}
 static Call call(unsigned pc){auto i=std::find_if(calls.begin(),calls.end(),[&](auto x){return x.pc==pc;});assert(i!=calls.end());return *i;}
