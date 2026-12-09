@@ -14,15 +14,6 @@ pub(crate) struct BindingSlot {
     pub binding: u32,
 }
 
-struct ShaderEntry {
-    name: &'static str,
-    file: &'static str,
-    stage: ShaderStage,
-    bindings: &'static [(u32, u32, vk::DescriptorType)],
-    words: &'static [u32],
-    // Cache only native driver objects, never compiled source or IR.
-    binary: OnceLock<Result<Arc<ShaderBinary>, String>>,
-}
 struct PreparedEntry {
     name: &'static str,
     file: &'static str,
@@ -144,7 +135,8 @@ impl ShaderBinary {
 pub(crate) struct ShaderModule {
     pub device: Arc<Device>,
     color_inputs: &'static [(BindingSlot, vk::Format)],
-    entries: Vec<ShaderEntry>,
+    entries: &'static [PreparedEntry],
+    binaries: Box<[OnceLock<Result<Arc<ShaderBinary>, String>>]>,
 }
 #[derive(Default)]
 struct DescriptorPools {
@@ -404,36 +396,27 @@ pub unsafe extern "C" fn at1VkLoadShaderProgram(
     if program == At1VkShaderProgram_RasterMapOrdered && !device.ordered_fragment_interlock {
         return created::<ShaderModule, _>(&device, Err("ordered fragment interlock unavailable".into()));
     }
-    let entries = prepared.iter().map(|entry| ShaderEntry {
-        name: entry.name,
-        file: entry.file,
-        stage: entry.stage,
-        bindings: entry.bindings,
-        words: entry.words,
-        binary: OnceLock::new(),
-    }).collect();
+    let binaries = (0..prepared.len()).map(|_| OnceLock::new()).collect();
     device.counters.shader_modules.fetch_add(1, Ordering::Relaxed);
-    arc_handle(Arc::new(ShaderModule {
-        device, color_inputs, entries,
-    }))
+    arc_handle(Arc::new(ShaderModule { device, color_inputs, entries: prepared, binaries }))
 }
 impl DescriptorSetLayout {
     unsafe fn allocate(&self) -> Result<vk::DescriptorSet, String> {
         const SETS: u32 = 64;
         let layouts = [self.raw];
+        let allocate = |pool| {
+            self.device.raw.allocate_descriptor_sets(&vk::DescriptorSetAllocateInfo::default()
+                .descriptor_pool(pool).set_layouts(&layouts)).map(|sets| sets[0])
+        };
         let mut pools = self.pools.lock();
         if let Some(set) = pools.available.pop() {
             return Ok(set);
         }
         if pools.unallocated_in_last != 0 {
-            let pool = *pools.pages.last().unwrap();
-            let info = vk::DescriptorSetAllocateInfo::default()
-                .descriptor_pool(pool)
-                .set_layouts(&layouts);
-            match self.device.raw.allocate_descriptor_sets(&info) {
-                Ok(sets) => {
+            match allocate(*pools.pages.last().unwrap()) {
+                Ok(set) => {
                     pools.unallocated_in_last -= 1;
-                    return Ok(sets[0]);
+                    return Ok(set);
                 }
                 Err(vk::Result::ERROR_OUT_OF_POOL_MEMORY | vk::Result::ERROR_FRAGMENTED_POOL) => {
                     pools.unallocated_in_last = 0
@@ -462,14 +445,11 @@ impl DescriptorSetLayout {
             .raw
             .create_descriptor_pool(&info, None)
             .map_err(|e| format!("Vulkan descriptor pool: {e}"))?;
-        let info = vk::DescriptorSetAllocateInfo::default()
-            .descriptor_pool(pool)
-            .set_layouts(&layouts);
-        match self.device.raw.allocate_descriptor_sets(&info) {
-            Ok(sets) => {
+        match allocate(pool) {
+            Ok(set) => {
                 pools.pages.push(pool);
                 pools.unallocated_in_last = SETS - 1;
-                Ok(sets[0])
+                Ok(set)
             }
             Err(e) => {
                 self.device.raw.destroy_descriptor_pool(pool, None);
@@ -645,17 +625,18 @@ pub unsafe extern "C" fn at1VkDeviceCreateDescriptorSet(
             }
             let mut resources = Vec::with_capacity(source.len());
             let mut dynamic = Vec::new();
-            let mut buffer_infos = Vec::new();
-            let mut image_infos = Vec::new();
-            // Values are stored first so pointers in VkWriteDescriptorSet stay
-            // stable when all the writes are assembled in a second pass.
-            let mut writes_data = Vec::new();
+            enum Info {
+                Buffer(vk::DescriptorBufferInfo),
+                Image(vk::DescriptorImageInfo),
+            }
+            // Keep descriptor values immobile while Vulkan borrows them.
+            let mut infos = Vec::with_capacity(source.len());
             for (input, binding) in source.iter().zip(&layout.entries) {
                 if input.binding != binding.binding {
                     return Err("descriptor binding numbers differ from layout".into());
                 }
                 let ty = vk::DescriptorType::from_raw(binding.type_ as i32);
-                let (is_buffer, index) = match ty {
+                let info = match ty {
                     vk::DescriptorType::UNIFORM_BUFFER
                     | vk::DescriptorType::UNIFORM_BUFFER_DYNAMIC
                     | vk::DescriptorType::STORAGE_BUFFER
@@ -714,15 +695,10 @@ pub unsafe extern "C" fn at1VkDeviceCreateDescriptorSet(
                         if matches!(ty, vk::DescriptorType::UNIFORM_BUFFER_DYNAMIC | vk::DescriptorType::STORAGE_BUFFER_DYNAMIC) {
                             dynamic.push((input.offset, size, buffer.size, alignment));
                         }
-                        let index = buffer_infos.len();
-                        buffer_infos.push(
-                            vk::DescriptorBufferInfo::default()
-                                .buffer(buffer.raw)
-                                .offset(input.offset)
-                                .range(size),
-                        );
+                        let info = vk::DescriptorBufferInfo::default()
+                            .buffer(buffer.raw).offset(input.offset).range(size);
                         resources.push(BindingResource::Buffer(buffer));
-                        (true, index)
+                        Info::Buffer(info)
                     }
                     vk::DescriptorType::SAMPLER => {
                         if input.sampler.is_null() {
@@ -730,10 +706,9 @@ pub unsafe extern "C" fn at1VkDeviceCreateDescriptorSet(
                         }
                         let sampler = clone_handle::<Sampler, _>(input.sampler);
                         same_device(&device, &sampler.device)?;
-                        let index = image_infos.len();
-                        image_infos.push(vk::DescriptorImageInfo::default().sampler(sampler.raw));
+                        let info = vk::DescriptorImageInfo::default().sampler(sampler.raw);
                         resources.push(BindingResource::Sampler(sampler));
-                        (false, index)
+                        Info::Image(info)
                     }
                     vk::DescriptorType::SAMPLED_IMAGE | vk::DescriptorType::STORAGE_IMAGE | vk::DescriptorType::INPUT_ATTACHMENT => {
                         if input.textureView.is_null() {
@@ -754,34 +729,24 @@ pub unsafe extern "C" fn at1VkDeviceCreateDescriptorSet(
                         let image_layout = if ty == vk::DescriptorType::INPUT_ATTACHMENT {
                             vk::ImageLayout::RENDERING_LOCAL_READ_KHR
                         } else { view.boundary().layout };
-                        let index = image_infos.len();
-                        image_infos.push(
-                            vk::DescriptorImageInfo::default()
-                                .image_view(view.image_view())
-                                .image_layout(image_layout),
-                        );
+                        let info = vk::DescriptorImageInfo::default()
+                            .image_view(view.image_view()).image_layout(image_layout);
                         resources.push(BindingResource::Texture(view));
-                        (false, index)
+                        Info::Image(info)
                     }
                     _ => return Err("unsupported native descriptor type".into()),
                 };
-                writes_data.push((binding.binding, ty, is_buffer, index));
+                infos.push(info);
             }
             let raw = layout.allocate()?;
-            let writes: Vec<_> = writes_data
-                .iter()
-                .map(|&(binding, ty, buffer, index)| {
-                    let write = vk::WriteDescriptorSet::default()
-                        .dst_set(raw)
-                        .dst_binding(binding)
-                        .descriptor_type(ty);
-                    if buffer {
-                        write.buffer_info(&buffer_infos[index..index + 1])
-                    } else {
-                        write.image_info(&image_infos[index..index + 1])
-                    }
-                })
-                .collect();
+            let writes: Vec<_> = layout.entries.iter().zip(&infos).map(|(binding, info)| {
+                let write = vk::WriteDescriptorSet::default().dst_set(raw).dst_binding(binding.binding)
+                    .descriptor_type(vk::DescriptorType::from_raw(binding.type_ as i32));
+                match info {
+                    Info::Buffer(value) => write.buffer_info(std::slice::from_ref(value)),
+                    Info::Image(value) => write.image_info(std::slice::from_ref(value)),
+                }
+            }).collect();
             device.raw.update_descriptor_sets(&writes, &[]);
             device.counters.descriptor_sets.fetch_add(1, Ordering::Relaxed);
             Ok(Arc::new(DescriptorSet {
@@ -852,13 +817,13 @@ unsafe fn pipeline_layout(
 }
 
 fn emit_stage(shader: &ShaderModule, index: usize) -> Result<Arc<ShaderBinary>, String> {
-    let entry = &shader.entries[index];
-    entry.binary.get_or_init(|| native_binary(shader, entry, entry.words)).clone()
+    shader.binaries[index].get_or_init(|| native_binary(shader, &shader.entries[index])).clone()
 }
 
 fn native_binary(
-    shader: &ShaderModule, entry: &ShaderEntry, words: &'static [u32],
+    shader: &ShaderModule, entry: &PreparedEntry,
 ) -> Result<Arc<ShaderBinary>, String> {
+    let words = entry.words;
     let module = if shader.device.maintenance5 {
         None
     } else {
@@ -1036,32 +1001,20 @@ pub unsafe extern "C" fn at1VkDeviceCreateRenderPipeline(
             } else {
                 None
             };
-            let mut selected = vec![(vertex, vertex_index)];
+            let mut selected: smallvec::SmallVec<[_; 2]> = smallvec::smallvec![(vertex, vertex_index)];
             if let Some((_, shader, index)) = fragment {
                 selected.push((shader, index));
             }
             let (layout, used_sets) = pipeline_layout(device.clone(), desc.layout, &selected)?;
             let native_vertex = emit_stage(vertex, vertex_index)?;
-            let vertex_name = c"main";
-            let native_fragment = if let Some((_, shader, index)) = fragment {
-                Some(emit_stage(shader, index)?)
-            } else {
-                None
-            };
-            let fragment_name = fragment.map(|_| c"main");
+            let native_fragment = fragment.map(|(_, shader, index)| emit_stage(shader, index)).transpose()?;
             let mut vertex_module = vk::ShaderModuleCreateInfo::default();
             let mut fragment_module = vk::ShaderModuleCreateInfo::default();
-            let mut stages = vec![native_vertex.stage(
-                vk::ShaderStageFlags::VERTEX,
-                vertex_name,
-                &mut vertex_module,
-            )];
-            if let (Some(binary), Some(name)) = (&native_fragment, &fragment_name) {
-                stages.push(binary.stage(
-                    vk::ShaderStageFlags::FRAGMENT,
-                    name,
-                    &mut fragment_module,
-                ));
+            let mut stages: smallvec::SmallVec<[_; 2]> = smallvec::smallvec![
+                native_vertex.stage(vk::ShaderStageFlags::VERTEX, c"main", &mut vertex_module),
+            ];
+            if let Some(binary) = &native_fragment {
+                stages.push(binary.stage(vk::ShaderStageFlags::FRAGMENT, c"main", &mut fragment_module));
             }
             let source_buffers = slice(desc.vertex.buffers, desc.vertex.bufferCount);
             if source_buffers.len() > device.adapter.properties.limits.max_vertex_input_bindings.min(MAX_VERTEX_BUFFERS) as usize {
