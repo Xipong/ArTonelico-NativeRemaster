@@ -660,8 +660,7 @@ void retire_native_timeline(bool replacing_elf) {
     // bytes are independently owned, including their ordered source prefix.
     // Surviving ELF-overlay bytes remain lazy until a guest actually reads them.
     if(replacing_elf) {
-        deferred_ram::check_owner();
-        deferred_ram::observe_callbacks(0,kRamSize);
+        if(auto *owner=deferred_ram::current())deferred_ram::observe_callbacks(*owner,0,kRamSize);
     }
     at1_backdrop_source::retire_capture();
     at1_archive_io::reset();

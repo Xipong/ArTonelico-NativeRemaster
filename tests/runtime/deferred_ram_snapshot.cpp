@@ -1,6 +1,7 @@
 #include "ps2/memory.hpp"
 #include <array>
 #include <cassert>
+#include <latch>
 #include <thread>
 
 namespace ps2 {
@@ -19,6 +20,39 @@ struct Bytes final : ps2::DeviceRamBytes {
         std::memcpy(out.data(),contents.data()+at,out.size());
     }
 };
+
+// A thread that drained its own writes may still have allocated RAM bookkeeping.
+// Once another EE thread owns a publication, even disjoint guest accesses on
+// the former owner must fail before reading or overwriting the backing array.
+static void check_owner_handoff(bool callback) {
+    using namespace ps2;
+    constexpr auto address=kRamSize-1;
+    std::latch published{1},checked{1};
+    std::thread owner([&] {
+        if(callback)defer_ram_write(address,1,[](auto *dst){*dst='G';});
+        else {
+            auto pixel=std::make_shared<Bytes>("G");
+            pixel->ready=true;
+            publish_device_ram(address,1,pixel);
+        }
+        published.count_down();
+        checked.wait();
+        // The last byte of this unaligned word is device-owned.
+        assert((load<std::uint32_t>(g_ram+address-3)>>24)=='G');
+    });
+    published.wait();
+    const auto rejects=[](auto access) {
+        try { access(); }
+        catch(const std::logic_error &) {return true;}
+        return false;
+    };
+    assert(rejects([]{(void)ld8(0);}));
+    assert(rejects([]{store(g_ram,std::uint8_t{'!'});}));
+    assert(rejects([&]{(void)ram_access_range(address,1);}));
+    checked.count_down();
+    owner.join();
+    assert(!deferred_ram::pending.load());
+}
 
 int main() {
     using namespace ps2;
@@ -219,5 +253,6 @@ int main() {
     }
     ram_observe_all();
     assert(std::ranges::equal(std::span(g_ram+base,expected.size()),expected));
-
+    check_owner_handoff(false);
+    check_owner_handoff(true);
 }
