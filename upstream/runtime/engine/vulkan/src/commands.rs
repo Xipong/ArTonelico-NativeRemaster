@@ -35,6 +35,18 @@ pub(crate) mod test_api {
         transfer::{at1VkEncoderClearBuffer, at1VkEncoderCopyBufferToBuffer,
             at1VkEncoderCopyTextureToBuffer, at1VkUploadTexture},
     };
+
+    pub(super) unsafe fn device(desc: *const crate::ffi::At1VkDeviceDescriptor)
+        -> crate::ffi::At1VkDevice
+    {
+        use crate::device::*;
+        let instance = at1VkCreateInstance(std::ptr::null());
+        assert!(!instance.is_null());
+        let device = at1VkCreateDevice(instance, desc);
+        at1VkInstanceRelease(instance);
+        assert!(!device.is_null());
+        device
+    }
 }
 
 const INDIRECT_STRIDE: u32 = std::mem::size_of::<vk::DrawIndirectCommand>() as u32;

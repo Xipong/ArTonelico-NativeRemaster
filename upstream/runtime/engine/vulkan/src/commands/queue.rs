@@ -618,10 +618,7 @@ mod tests {
         use std::{sync::mpsc, time::Duration};
 
         unsafe {
-            let context = at1VkCreateInstance(ptr::null());
-            assert!(!context.is_null());
-            let handle = at1VkCreateDevice(context, ptr::null());
-            assert!(!handle.is_null());
+            let handle = test_api::device(ptr::null());
             let device = clone_handle::<Device, _>(handle);
             for present_busy in [true, false] {
                 // Model a single native queue, even on a multi-queue adapter.
@@ -664,7 +661,6 @@ mod tests {
             assert_eq!(observed.unwrap(), 2);
             drop(device);
             at1VkDeviceRelease(handle);
-            at1VkInstanceRelease(context);
         }
     }
 
@@ -685,9 +681,7 @@ mod tests {
         }
 
         unsafe {
-            let context = at1VkCreateInstance(ptr::null());
-            let handle = at1VkCreateDevice(context, ptr::null());
-            assert!(!handle.is_null());
+            let handle = test_api::device(ptr::null());
             let device = clone_handle::<Device, _>(handle);
             let buffer = resources::create_buffer_named(device.clone(), 4, At1VkBufferUsage_CopyDst,
                 At1VkMemory_Readback, "upload finish readback").unwrap();
@@ -735,7 +729,6 @@ mod tests {
             assert_eq!(read(), [34; 4]);
             drop((buffer, device));
             at1VkDeviceRelease(handle);
-            at1VkInstanceRelease(context);
         }
     }
 
@@ -745,10 +738,7 @@ mod tests {
         use ash::vk::TaggedStructure;
 
         unsafe {
-            let context = at1VkCreateInstance(ptr::null());
-            assert!(!context.is_null());
-            let handle = at1VkCreateDevice(context, ptr::null());
-            assert!(!handle.is_null());
+            let handle = test_api::device(ptr::null());
             let device = clone_handle::<Device, _>(handle);
             let mut timeline = vk::SemaphoreTypeCreateInfo::default().semaphore_type(vk::SemaphoreType::TIMELINE);
             let gate = device.raw.create_semaphore(
@@ -787,7 +777,6 @@ mod tests {
                 device.raw.destroy_semaphore(gate, None);
                 drop(device);
                 at1VkDeviceRelease(handle);
-                at1VkInstanceRelease(context);
                 panic!("receipt-only wait blocked on the ledger or a later submission");
             }
             reader.join().unwrap();
@@ -801,7 +790,6 @@ mod tests {
             device.raw.destroy_semaphore(gate, None);
             drop(device);
             at1VkDeviceRelease(handle);
-            at1VkInstanceRelease(context);
             assert_eq!(receipt.unwrap(), (1, 0, 0));
             assert_eq!(retired_before_poll, 0, "receipt-only wait retired the ledger");
             assert_eq!((waited, first_ready, second_ready, queue_idle), (1, 1, 0, 0));
@@ -812,10 +800,7 @@ mod tests {
     #[ignore = "requires a Vulkan 1.3+ device"]
     fn releasing_device_frees_reusable_upload_pages_of_all_sizes() {
         unsafe {
-            let context = at1VkCreateInstance(ptr::null());
-            assert!(!context.is_null());
-            let handle = at1VkCreateDevice(context, ptr::null());
-            assert!(!handle.is_null());
+            let handle = test_api::device(ptr::null());
             let device = clone_handle::<Device, _>(handle);
             let owner = Arc::downgrade(&device);
             let bytes = vec![42; (1 << 20) + 4];
@@ -832,7 +817,6 @@ mod tests {
             drop((buffer, device));
             at1VkDeviceRelease(handle);
             assert!(owner.upgrade().is_none(), "an unused staging buffer kept the device alive");
-            at1VkInstanceRelease(context);
         }
     }
 
@@ -842,10 +826,7 @@ mod tests {
         use std::{sync::mpsc, time::Duration};
 
         unsafe {
-            let instance = at1VkCreateInstance(ptr::null());
-            assert!(!instance.is_null());
-            let handle = at1VkCreateDevice(instance, ptr::null());
-            assert!(!handle.is_null());
+            let handle = test_api::device(ptr::null());
             let device = clone_handle::<Device, _>(handle);
             let buffer = resources::create_buffer_named(device.clone(), 4, At1VkBufferUsage_CopyDst,
                 At1VkMemory_Readback, "queue receipt test").unwrap();
@@ -918,7 +899,6 @@ mod tests {
             at1VkTextureRelease(texture);
             drop((buffer, device));
             at1VkDeviceRelease(handle);
-            at1VkInstanceRelease(instance);
         }
     }
 
@@ -928,10 +908,7 @@ mod tests {
         use std::{sync::mpsc, time::Duration};
 
         unsafe {
-            let instance = at1VkCreateInstance(ptr::null());
-            assert!(!instance.is_null());
-            let handle = at1VkCreateDevice(instance, ptr::null());
-            assert!(!handle.is_null());
+            let handle = test_api::device(ptr::null());
             let device = clone_handle::<Device, _>(handle);
             let buffer = resources::create_buffer_named(device.clone(), 4, At1VkBufferUsage_CopyDst,
                 At1VkMemory_Readback, "sealed packet test").unwrap();
@@ -1048,7 +1025,6 @@ mod tests {
             }
             drop((buffer, device));
             at1VkDeviceRelease(handle);
-            at1VkInstanceRelease(instance);
         }
     }
 
@@ -1057,10 +1033,7 @@ mod tests {
     fn terminal_submit_loss_callback_reenters_completion() {
         unsafe {
             let callbacks = std::sync::atomic::AtomicUsize::new(0);
-            let context = at1VkCreateInstance(ptr::null());
-            assert!(!context.is_null());
-            let handle = at1VkCreateDevice(
-                context,
+            let handle = test_api::device(
                 &At1VkDeviceDescriptor {
                     deviceLostCallbackInfo: At1VkDeviceLostCallbackInfo {
                         callback: Some(lost_callback),
@@ -1071,7 +1044,6 @@ mod tests {
                     ..Default::default()
                 },
             );
-            assert!(!handle.is_null());
             let device = clone_handle::<Device, _>(handle);
             // Exhaust the counter only in this test. The next call exercises
             // the production terminal-submit path without a driver fault or
@@ -1088,7 +1060,6 @@ mod tests {
             device.committed.store(0, Ordering::Release);
             drop(device);
             at1VkDeviceRelease(handle);
-            at1VkInstanceRelease(context);
         }
     }
 }

@@ -39,9 +39,7 @@ unsafe fn finish_and_read(device: &Arc<Device>, encoder: At1VkEncoder, buffer: &
 #[ignore = "requires a Vulkan 1.3+ device"]
 fn each_recorder_reaches_gpu_readback_while_other_native_recording_is_blocked() {
     unsafe {
-        let instance = at1VkCreateInstance(ptr::null());
-        let handle = at1VkCreateDevice(instance, ptr::null());
-        assert!(!handle.is_null());
+        let handle = test_api::device(ptr::null());
         let mut device = Arc::from_raw(handle.cast::<Device>());
         let raw = Arc::make_mut(&mut Arc::get_mut(&mut device).unwrap().raw);
         let mut core = raw.fp_v1_0().clone();
@@ -95,7 +93,6 @@ fn each_recorder_reaches_gpu_readback_while_other_native_recording_is_blocked() 
         }
         drop((fifo, visual));
         at1VkDeviceRelease(arc_handle(device));
-        at1VkInstanceRelease(instance);
     }
 }
 
@@ -104,9 +101,7 @@ fn each_recorder_reaches_gpu_readback_while_other_native_recording_is_blocked() 
 #[ignore = "requires a Vulkan 1.3+ device"]
 fn three_plane_copy_is_one_dependency_and_preserves_every_attachment() {
     unsafe {
-        let instance = at1VkCreateInstance(ptr::null());
-        let handle = at1VkCreateDevice(instance, ptr::null());
-        assert!(!handle.is_null());
+        let handle = test_api::device(ptr::null());
         let device = clone_handle::<Device, _>(handle);
         let extent = At1VkExtent3D { width: 2, height: 2, depthOrArrayLayers: 1 };
         let formats = [At1VkTextureFormat_RGBA8Unorm, At1VkTextureFormat_R32Uint,
@@ -188,7 +183,6 @@ fn three_plane_copy_is_one_dependency_and_preserves_every_attachment() {
         for image in source.into_iter().chain(target) { at1VkTextureRelease(image); }
         drop((output, device));
         at1VkDeviceRelease(handle);
-        at1VkInstanceRelease(instance);
     }
 }
 
@@ -196,9 +190,7 @@ fn three_plane_copy_is_one_dependency_and_preserves_every_attachment() {
 #[ignore = "requires a Vulkan device and AT1_VK_PASS_TIMING=1"]
 fn detailed_timing_keeps_immediate_deferred_and_cancelled_lists_distinct() {
     unsafe {
-        let instance = at1VkCreateInstance(ptr::null());
-        let handle = at1VkCreateDevice(instance, ptr::null());
-        assert!(!handle.is_null());
+        let handle = test_api::device(ptr::null());
         let device = clone_handle::<Device, _>(handle);
         assert!(device.pass_timing.is_some(), "set AT1_VK_PASS_TIMING=1");
         let buffer = resources::create_buffer_named(device.clone(), 4,
@@ -227,6 +219,5 @@ fn detailed_timing_keeps_immediate_deferred_and_cancelled_lists_distinct() {
         assert_eq!(samples, indices.into_iter().map(|index| (index, "transfer", true)).collect::<Vec<_>>());
         drop((buffer, device));
         at1VkDeviceRelease(handle);
-        at1VkInstanceRelease(instance);
     }
 }

@@ -88,9 +88,7 @@ mod tests {
     #[ignore = "requires a Vulkan 1.3+ device"]
     fn promote_buffer_into_image_on_selected_upload_stream() {
         unsafe {
-            let instance = at1VkCreateInstance(ptr::null());
-            let handle = at1VkCreateDevice(instance, ptr::null());
-            assert!(!handle.is_null());
+            let handle = test_api::device(ptr::null());
             let device = clone_handle::<Device, _>(handle);
             let extent = At1VkExtent3D { width: 2, height: 2, depthOrArrayLayers: 1 };
             let output = resources::create_buffer_named(device.clone(), 16, At1VkBufferUsage_CopyDst,
@@ -158,7 +156,6 @@ mod tests {
             at1VkUploadStreamRelease(stream);
             drop((output, device));
             at1VkDeviceRelease(handle);
-            at1VkInstanceRelease(instance);
         }
     }
 
@@ -166,9 +163,7 @@ mod tests {
     #[ignore = "requires a Vulkan 1.3+ device"]
     fn recorders_submit_only_their_own_uploads_and_keep_cancelled_initialization() {
         unsafe {
-            let instance = at1VkCreateInstance(ptr::null());
-            let handle = at1VkCreateDevice(instance, ptr::null());
-            assert!(!handle.is_null());
+            let handle = test_api::device(ptr::null());
             let device = clone_handle::<Device, _>(handle);
             let stream = at1VkDeviceCreateUploadStream(handle);
             let buffer = resources::create_buffer_named(device.clone(), 16,
@@ -248,7 +243,6 @@ mod tests {
             at1VkUploadStreamRelease(pending);
             assert!(live_buffer.upgrade().is_none());
             assert!(live_device.upgrade().is_none());
-            at1VkInstanceRelease(instance);
         }
     }
 }

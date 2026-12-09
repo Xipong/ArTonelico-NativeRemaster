@@ -903,9 +903,7 @@ mod tests {
     #[ignore = "requires a Vulkan 1.3+ device"]
     fn missing_copy_buffer_fails_the_encoder() {
         unsafe {
-            let instance = at1VkCreateInstance(ptr::null());
-            let device = at1VkCreateDevice(instance, ptr::null());
-            assert!(!device.is_null());
+            let device = test_api::device(ptr::null());
             let buffer = At1VkTexelCopyBufferInfo::default();
             let image = At1VkTexelCopyTextureInfo::default();
             let extent = At1VkExtent3D { width: 1, height: 1, depthOrArrayLayers: 1 };
@@ -921,7 +919,6 @@ mod tests {
             run(&|encoder| at1VkEncoderClearBuffer(encoder, ptr::null_mut(), 0, 4));
             run(&|encoder| at1VkEncoderCopyBufferToBuffer(encoder, ptr::null_mut(), 0, ptr::null_mut(), 0, 4));
             at1VkDeviceRelease(device);
-            at1VkInstanceRelease(instance);
         }
     }
 }
