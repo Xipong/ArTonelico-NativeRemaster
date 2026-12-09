@@ -3,7 +3,6 @@
 #include "eerecomp_gen.hpp"
 #include "elf.hpp"
 #include "snr2.hpp"
-#include "xff2.hpp"
 
 #include "ps2/os.hpp"
 
@@ -66,8 +65,7 @@ std::vector<Snr2Module> read_modules(const std::string &dir) {
     for (const auto &path : paths) {
         std::ifstream file(path, std::ios::binary);
         std::vector<std::uint8_t> bytes{std::istreambuf_iterator<char>(file), {}};
-        auto module = read_snr2_module(bytes);
-        if (!module) module = read_xff2_module(std::move(bytes), ps2::os::utf8(path.filename()));
+        auto module = read_snr2_module(std::move(bytes));
         if (!module) continue;
         if (std::any_of(modules.begin(), modules.end(), [&](const Snr2Module &m) { return m.bytes == module->bytes; })) continue;
         if (const int n = names[module->name]++) module->name += "_" + std::to_string(n + 1);
@@ -181,13 +179,6 @@ int main(int argc, char **argv) {
         // resolved (a jump without a relocation): entry points of the program.
         std::set<std::uint32_t> called_out;
         for (const Snr2Module &m : modules) {
-            for (const std::uint32_t t : m.program_entries)
-                if (t >= program.base && t < program.end && !program.entries.count(t)) called_out.insert(t);
-            for (const std::uint32_t site : dynamic_sites(m.links)) {
-                if (site < m.code_begin || site + 4 > m.code_end) continue;
-                const std::uint32_t t = (word_at(m, site) & 0x03FFFFFFu) << 2;
-                if (m.links.at(site).value == kAbsolute && t >= program.base && t < program.end && !program.entries.count(t)) called_out.insert(t);
-            }
             images.push_back(snr2_image(m));
             std::vector<std::uint32_t> seeds = m.seeds;
             if (const auto it = entries.modules.find(m.name); it != entries.modules.end()) seeds.insert(seeds.end(), it->second.begin(), it->second.end());

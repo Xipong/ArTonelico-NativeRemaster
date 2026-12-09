@@ -31,8 +31,6 @@ struct Snr2Module {
     std::uint32_t magic{0x32524E53u};
     Links links;
     std::vector<std::uint32_t> seeds;
-    // Functions of the boot program the module's own symbols name
-    std::vector<std::uint32_t> program_entries;
 };
 
 std::optional<Snr2Module> read_snr2_module(std::vector<std::uint8_t> bytes);

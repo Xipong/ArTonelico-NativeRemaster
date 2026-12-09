@@ -26,8 +26,6 @@ std::set<std::uint32_t> g_misses;
 std::set<std::string> g_module_misses;
 
 constexpr std::uint32_t kModuleMagic = 0x32524E53u;
-// The "xff2" objects of Shadow of the Colossus: same search, the size sits at 0x14
-constexpr std::uint32_t kXffMagic = 0x32666678u;
 
 struct Instance {
     std::uint32_t base;
@@ -43,7 +41,7 @@ std::vector<Instance> g_instances;
 bool loaded_at(const ModuleInfo &m, std::uint32_t base) {
     if (m.fixed_base) {
         if (base != m.fixed_base) return false;
-    } else if (ld32(base + (ld32(base) == kXffMagic ? 0x14u : 0x2Cu)) != m.size) {
+    } else if (ld32(base + 0x2Cu) != m.size) {
         return false;
     }
     for (std::uint32_t k = 0; k < m.check_count; ++k)
@@ -109,13 +107,12 @@ const Instance *instance_for(std::uint32_t pc, bool needs_entry = false) {
     }
     if (serving) return nullptr;
     for (std::uint32_t at = pc & ~15u; pc - at < g_module_span; at -= 16) {
-        if (const std::uint32_t magic = ld32(at); magic == kModuleMagic || magic == kXffMagic) {
+        if (ld32(at) == kModuleMagic) {
             for (const ModuleInfo &m : g_modules)
                 if (pc - at < m.size && loaded_at(m, at)) {
                     return add_instance(at, &m);
                 }
-            // A stray "xff2" word (a string, data) is not a header: look further back
-            if (magic == kModuleMagic) return nullptr;
+            return nullptr;
         }
         if (at < 16) break;
     }
