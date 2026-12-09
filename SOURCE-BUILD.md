@@ -58,7 +58,7 @@ Windows fixtures используют AT1_WINDOWS_CXX и AT1_VULKAN_ROOT. [Пи�
 | --no-build-cache | Свежий AGENT_OBJ_DIR |
 | --jobs N | Переопределяет CMAKE_BUILD_PARALLEL_LEVEL. По умолчанию builder учитывает CPU и RAM |
 
-Кэш повторно использует точные совпадения ELF, translator, stage inputs и toolchain. Неизменные файлы сохраняют mtime и объекты Ninja. Rust dependencies Windows используют at1-vulkan-target/shared-v1. Для диагностики сохраните build-receipt.json с jobs, build_workspace, translation_cache, native_stage_cache_hits и timings. Кэш удаляйте после остановки сборок.
+Кэш повторно использует точные совпадения ELF, translator, входов этапов и toolchain. Исходный EE-перевод допускается один раз, все native-преобразования составляют одну компиляцию; итоговые generated-файлы связаны единой записью `at1-native-compilation.json`. Неизменные файлы сохраняют mtime и объекты Ninja. Rust dependencies Windows используют at1-vulkan-target/shared-v1. Для диагностики сохраните build-receipt.json с jobs, build_workspace, translation_cache, native_stage_cache_hits и timings. Кэш удаляйте после остановки сборок.
 
 ## ThinLTO и PGO
 
