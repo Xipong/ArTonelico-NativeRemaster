@@ -1169,7 +1169,7 @@ int run(SessionEnd end) {
 }
 
 bool display_frame(std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::uint32_t &height) { return renderer::display(rgba, width, height); }
-bool attach_window(const WindowTarget &t) { return renderer::attach_window(static_cast<int>(t.kind), t.display, t.window, t.surface, t.width, t.height); }
+bool attach_window(const WindowTarget &t) { return renderer::attach_window(t); }
 void resize_window(std::uint32_t width, std::uint32_t height) { renderer::resize_window(width, height); }
 const char *configure_window_video(std::uint32_t width, std::uint32_t height,
                                    int render_percent, int present_mode, int frame_latency) {

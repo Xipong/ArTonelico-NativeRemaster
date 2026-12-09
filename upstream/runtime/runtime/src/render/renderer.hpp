@@ -80,7 +80,7 @@ DisplayPicture display_picture();
 bool display(std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::uint32_t &height);
 bool display(const DisplayPicture &picture, std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::uint32_t &height);
 // Frame for hosts that draw the source-selected native picture themselves.
-bool attach_window(int kind, void *display, std::uint64_t window, void *surface, std::uint32_t width, std::uint32_t height);
+bool attach_window(const WindowTarget &target);
 void resize_window(std::uint32_t width, std::uint32_t height);
 const char *configure_window_video(std::uint32_t width, std::uint32_t height,
                                    int render_percent, int present_mode, int frame_latency);

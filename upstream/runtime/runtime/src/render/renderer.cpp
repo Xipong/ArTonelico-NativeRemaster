@@ -2376,13 +2376,10 @@ bool render_screen(const screen_source::TriangleRun &run) {
     return consume_screen_run(run,next,SourceDeadline::max(),true)==Delivery::delivered;
 }
 
-static void init_for_window([[maybe_unused]] const WindowTarget *target) {
+static void init_for_window(const WindowTarget *target) {
     static bool built = false;
     if (built) return;
-    gpu::SurfaceTarget surface_target{};
-    if (target) surface_target = {static_cast<gpu::SurfaceTarget::Kind>(target->kind), target->display, target->window,
-                                  target->surface, target->width, target->height};
-    if (!gpu::init(target ? &surface_target : nullptr))
+    if (!gpu::init(target))
         throw std::runtime_error("native GPU initialization failed; no alternate renderer is installed");
     at1_geometry::world_submit.store(submit_world_geometry,std::memory_order_release);
     at1_geometry::world_batch_submit.store(submit_world_batch,std::memory_order_release);
@@ -2522,12 +2519,8 @@ void vblank(bool start) {
     }
 }
 
-bool attach_window(int kind, void *display, std::uint64_t window, void *surface, std::uint32_t width, std::uint32_t height) {
-    const WindowTarget window_target{static_cast<WindowTarget::Kind>(kind), display, window, surface, width, height};
-    init_for_window(&window_target);
-
-    if (!gpu::initialized) return false;
-    const gpu::SurfaceTarget target{static_cast<gpu::SurfaceTarget::Kind>(kind), display, window, surface, width, height};
+bool attach_window(const WindowTarget &target) {
+    init_for_window(&target);
     return gpu::attach_surface(target);
 }
 

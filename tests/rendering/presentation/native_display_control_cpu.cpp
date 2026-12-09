@@ -96,7 +96,7 @@ enum class RestoreStep { images, display, surfaces };
 std::vector<RestoreStep> restored_in_order;
 unsigned registry_state=57;
 
-bool init(const SurfaceTarget *) {initialized=true;return true;}
+bool init(const WindowTarget *) {initialized=true;return true;}
 unsigned idle_waits{};
 void wait_idle() {++idle_waits;}
 void service_capture_readbacks() {} // No Vulkan mappings in this source-only fixture.

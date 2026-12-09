@@ -104,7 +104,7 @@ void sparse_visual_presentation() {
 }
 void scheduled_picture_pixels() {
     using namespace ::at1::display_resources;
-    SurfaceTarget target{SurfaceTarget::X11,nullptr,1,nullptr,80,60};
+    WindowTarget target{WindowTarget::X11,nullptr,1,nullptr,80,60};
     need(prepare_surface(target) && attach_surface(target),"attach synthetic WSI to the Vulkan renderer");
     start_presentation(nullptr,nullptr);
     host_presentation::boundary.configure(0);

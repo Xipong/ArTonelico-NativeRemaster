@@ -45,17 +45,9 @@ struct DisplaySource {
     bool projected_scene=false;
 };
 
-struct SurfaceTarget {
-    enum Kind { X11, Wayland, Win32, Xcb } kind;
-    void *display;
-    std::uint64_t window;
-    void *surface;
-    std::uint32_t width, height;
-};
-
 // Published after all native pipelines and resources are ready.
 extern bool initialized;
-bool init(const SurfaceTarget *target = nullptr);
+bool init(const WindowTarget *target = nullptr);
 // Render owner after producers stop; also registered after Vulkan startup.
 void shutdown() noexcept;
 void draw(const State &s, const Vertex *v, int count, const at1::hud_source::TextureSource &image, std::uint32_t sample_u=0);
@@ -112,7 +104,7 @@ void flush();
 void service_capture_readbacks();
 void wait_idle();
 bool display(const DisplaySource &src, std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::uint32_t &height);
-bool attach_surface(const SurfaceTarget &target);
+bool attach_surface(const WindowTarget &target);
 void resize_surface(std::uint32_t width, std::uint32_t height);
 const char *configure_window_video(std::uint32_t width, std::uint32_t height,
                                    int render_percent, int present_mode, int frame_latency);

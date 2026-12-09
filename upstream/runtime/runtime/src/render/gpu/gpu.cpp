@@ -275,7 +275,7 @@ At1VkSurface g_surface = nullptr;
 bool g_save_vulkan_pipeline_cache = false;
 #endif
 present_capture::Capture g_present_capture; // same owner/handoff as the active swap-chain image
-SurfaceTarget g_surface_target{};
+WindowTarget g_surface_target{};
 At1VkSurfaceDescriptor g_native_surface_descriptor{};
 std::vector<At1VkPresentMode> g_surface_modes;
 At1VkTextureFormat g_surface_format = At1VkTextureFormat_Undefined;
@@ -2320,7 +2320,7 @@ void attrs(std::uint32_t *rec, int n, const Vertex &v, bool fst, const Vertex *c
 
 bool initialized = false;
 
-static bool prepare_surface(const SurfaceTarget &target);
+static bool prepare_surface(const WindowTarget &target);
 static void shutdown_native(bool process_exit) noexcept;
 static bool select_surface_programs();
 static At1VkPresentMode choose_surface_mode(std::span<const At1VkPresentMode>, int request, bool allow_auto);
@@ -2337,7 +2337,7 @@ static bool surface_capabilities(At1VkDevice device, At1VkSurfaceCapabilities &c
 
 // Startup either creates the complete native Vulkan device or releases all
 // resources. Headless probes may explicitly request a CPU Vulkan adapter.
-static bool open_vulkan(const SurfaceTarget *target = nullptr) {
+static bool open_vulkan(const WindowTarget *target = nullptr) {
     const bool software_probe = !target && std::getenv("AT1_TEST_SOFTWARE_ADAPTER") != nullptr;
     if (os::env("PS2_GPU_VULKAN_LOG")=="1") {
         at1VkSetLogCallback(+[](At1VkLogLevel level,At1VkStringView message,void *) {
@@ -2400,7 +2400,7 @@ static bool open_vulkan(const SurfaceTarget *target = nullptr) {
     return true;
 }
 
-bool init(const SurfaceTarget *target) {
+bool init(const WindowTarget *target) {
     authored_scene::wide_geometry_owner.store(false,std::memory_order_release);
     reset_native_images();
     g_display_resources.reset();hw::scene_surface_bindings({});
@@ -3834,7 +3834,7 @@ static bool window_scene_extents_fit(std::uint32_t width, std::uint32_t height, 
 // Physical storage belongs to the configured drawable, not to a source DAR,
 // guest bank, or proof of initialized pixels. A movie may still leave a real
 // classic reader on the other bank; keep its normal clear/admission rules.
-static bool prepare_surface(const SurfaceTarget &target) {
+static bool prepare_surface(const WindowTarget &target) {
     if (g_surface) {
         // init and attach must refer to the same native window, not merely two
         // compatible windows. Dimensions may change while startup compiles.
@@ -3845,10 +3845,10 @@ static bool prepare_surface(const SurfaceTarget &target) {
     }
     At1VkNativeSurfaceKind kind{};
     switch (target.kind) {
-    case SurfaceTarget::Win32: kind = At1VkNativeSurfaceKind_Win32; break;
-    case SurfaceTarget::X11: kind = At1VkNativeSurfaceKind_Xlib; break;
-    case SurfaceTarget::Xcb: kind = At1VkNativeSurfaceKind_Xcb; break;
-    case SurfaceTarget::Wayland: kind = At1VkNativeSurfaceKind_Wayland; break;
+    case WindowTarget::Win32: kind = At1VkNativeSurfaceKind_Win32; break;
+    case WindowTarget::X11: kind = At1VkNativeSurfaceKind_Xlib; break;
+    case WindowTarget::Xcb: kind = At1VkNativeSurfaceKind_Xcb; break;
+    case WindowTarget::Wayland: kind = At1VkNativeSurfaceKind_Wayland; break;
     default: return false;
     }
     const At1VkSurfaceDescriptor sd{kind, target.display, target.surface, target.window};
@@ -3862,7 +3862,7 @@ static bool prepare_surface(const SurfaceTarget &target) {
     return true;
 }
 
-bool attach_surface(const SurfaceTarget &target) {
+bool attach_surface(const WindowTarget &target) {
     if (!initialized || !g_device) {
         std::fprintf(stderr, "[gpu] surface attach refused: initialized=%d device=%s\n", int(initialized), g_device ? "ready" : "absent");
         return false;
