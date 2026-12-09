@@ -448,7 +448,7 @@ int SDLCALL virtual_rumble(void *user, Uint16 low, Uint16 high) {
 Sint16 raw_axis(int control, int value) {
     // the game controller layer maps a trigger's whole joystick range onto 0..32767, so a trigger at rest is the joystick minimum
     if (control == SDL_CONTROLLER_AXIS_TRIGGERLEFT || control == SDL_CONTROLLER_AXIS_TRIGGERRIGHT)
-        return static_cast<Sint16>(std::clamp(value * 2 - 32768, -32768, 32767));
+        return static_cast<Sint16>(std::clamp<std::int64_t>(std::int64_t(value) * 2 - 32768, -32768, 32767));
     return static_cast<Sint16>(std::clamp(value, -32768, 32767));
 }
 
@@ -835,7 +835,7 @@ void poll_port(int port) {
         // Select, then Start opens the quick menu, and the game must get neither. So the game gets this Select late: once it has been
         // held for 300 ms without Start, or as a short press when it is let go without Start. (Start first and then Select would
         // already have reached the game: the way is Select first.) A Select of the keyboard (F3 by default) is not held back.
-        const bool sel = SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_BACK), st = SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_START);
+        const bool sel = (physical_buttons & kSelect) != 0, st = (physical_buttons & kStart) != 0;
         physical_select = sel;
         const bool select_delivered = g_port_gate[port].select(sel, st, SDL_GetTicks(), game_allowed);
         if (select_delivered) pressed |= kSelect;
@@ -843,14 +843,14 @@ void poll_port(int port) {
         if (sel && st) pressed &= ~kStart;
         const auto trigger = [&](SDL_GameControllerAxis a, std::uint16_t bit, std::uint8_t &pressure) {
             const int v = SDL_GameControllerGetAxis(pad, a);
-            if (v <= 2000 || (pressed & bit)) return;
+            if (v <= 2000) return;
+            controller_buttons |= bit;
+            if (pressed & bit) return;
             pressed |= bit;
             pressure = static_cast<std::uint8_t>(std::max(1, v * 255 / 32767));
         };
         trigger(SDL_CONTROLLER_AXIS_TRIGGERLEFT, kL2, l2);
         trigger(SDL_CONTROLLER_AXIS_TRIGGERRIGHT, kR2, r2);
-        if(SDL_GameControllerGetAxis(pad,SDL_CONTROLLER_AXIS_TRIGGERLEFT)>2000) controller_buttons|=kL2;
-        if(SDL_GameControllerGetAxis(pad,SDL_CONTROLLER_AXIS_TRIGGERRIGHT)>2000) controller_buttons|=kR2;
         if (lx == 0x80) lx = axis(pad, SDL_CONTROLLER_AXIS_LEFTX);
         if (ly == 0x80) ly = axis(pad, SDL_CONTROLLER_AXIS_LEFTY);
         if (rx == 0x80) rx = axis(pad, SDL_CONTROLLER_AXIS_RIGHTX);
@@ -874,7 +874,7 @@ void poll_port(int port) {
     if(pad_ready && admitted) {
         g_pad_triggers[port]=controller_buttons&(kL2|kR2);
         g_input_dispatcher.controller(unsigned(port),controller_buttons,SDL_GetTicks());
-    } else if(!pad_ready || !admitted) {
+    } else {
         g_input_dispatcher.revoke(at1::input::Source::controller,unsigned(port),SDL_GetTicks());
     }
     if (state == last[port]) return;
@@ -2138,7 +2138,7 @@ void poll() {
 double queued_ms() { return g_pipe ? g_pipe->queued_ms() : 0.0; }  // the game's sound waiting for the device, in milliseconds of game time
 
 void write_audio_dumps();
-void note_audio();
+void note_audio(double now);
 
 // PS2_NO_LIMIT=1 (docs/speed.md): a window run goes as fast as it can, with no wait for the sound device and no wait for the clock, to
 // measure what the processor threads and the graphics chip can do. The sound plays out of step (it is dropped when it runs too far
@@ -2215,7 +2215,7 @@ void pace(const TimedSourcePost &source) {
     }
     const double finished = audio_seconds();
     g_pipe->note_wait(finished - started);
-    note_audio();
+    note_audio(finished);
     if (g_simulation_clock.audio_wait_finished(finished - hold))
         std::fprintf(stderr, "[audio] the device did not drain its queue for a second; using the nominal game clock until it recovers\n");
 }
@@ -2670,14 +2670,14 @@ bool select_audio_output(host_settings::Video& video,int step,std::string& note)
 }
 
 // once per video frame (from pace): the dump files, and a line when the sound had to stop for lack of sound
-void note_audio() {
-    static std::uint64_t seen = 0, last_report = 0;
+void note_audio(double now) {
+    static std::uint64_t seen = 0;
+    static double last_report = 0.0;
     write_audio_dumps();
-    g_pushlog.add(1, 0, audio_seconds());
+    g_pushlog.add(1, 0, now);
     const auto stats = g_pipe->stats();
     const auto dry = stats.dry;
-    const std::uint64_t now = SDL_GetPerformanceCounter();
-    if (dry > seen && (!last_report || now - last_report > 5 * SDL_GetPerformanceFrequency())) {
+    if (dry > seen && (!last_report || now - last_report > 5.0)) {
         const auto& block = stats.last_short;
         std::fprintf(stderr, "[audio-short] total=%llu report_frame=%llu callback_s=%.6f last_push_s=%.6f "
                      "callback_gap_ms=%.2f queued_ms=%.2f requested=%zu supplied=%zu muted=%u\n",
