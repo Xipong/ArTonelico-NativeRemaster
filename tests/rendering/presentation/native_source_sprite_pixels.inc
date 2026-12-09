@@ -408,17 +408,13 @@ static void retained_sprite_damage_pixels() {
         at1VkBufferRelease(buffer);
 
         need(gpu::prepare_surface_resources(),"prepare the production source sampling descriptor layout");
-        auto saved_texture=std::move(gpu::g_scene_texture);
-        auto saved_output=std::move(gpu::visual::output);
-        const auto saved_time=gpu::visual::fixed_scene_time;
+        gpu::VisualSceneOutput output(g_device,2);
         const auto check_present_route=[&](const VisualPublication &source,bool direct,bool same_bank=true) {
             const auto generation=source.target->generation()+!same_bank;
-            gpu::g_scene_texture.texture={source.target->color(),source.target,generation,width,height};
-            gpu::visual::publish(source);
+            output.publish({source.target->color(),source.target,generation},source,gpu::make_blit_group);
             const auto candidate=!direct && same_bank ? source.source_recording : nullptr;
             const bool bound=same_bank && (direct || candidate);
-            need(bool(gpu::g_scene_texture.texture.owner)==bound && bool(gpu::g_scene_texture.group)==bound &&
-                 gpu::g_scene_texture.source_recording==candidate,
+            need(output.has_source()==bound && output.needs_sample()==bool(source.scene && (!bound || candidate)),
                  "present binds only matching source pixels and retains timed source paint as a reuse candidate");
         };
         check_present_route(*painted,true);
@@ -437,17 +433,15 @@ static void retained_sprite_damage_pixels() {
              seeded_picture->source_recording,
              "a real source read painted the continuous tape with a frozen seed");
         check_present_route(*seeded_picture,false);
-        const auto &receipt=gpu::g_scene_texture.source_recording;
-        const auto &sampled=*gpu::visual::output->scene();
-        const auto first=sampled.reuse_recording(sampled,*receipt,1);
-        const auto second=sampled.reuse_recording(sampled,*receipt,2);
-        need(first && second && first->content==second->content,
+        const auto reservation=output.reserve({7,at1VkDeviceGetCompletedSubmissionIndex(g_device)},gpu::make_blit_group);
+        need(bool(reservation),"reserve a destination if the source proof does not match the sampled time");
+        const auto first=output.sample(*reservation,{7,0},1,true,seeded_encoder,1);
+        const auto second=output.sample(*reservation,{7,0},2,true,seeded_encoder,2);
+        need(first.source_pixels && first.reused && second.source_pixels && second.reused &&
+             first.sample.content==second.sample.content,
              "the verified seed and frozen Screen operands produce the same pixels at both sample times");
         check_present_route(*seeded_picture,false,false);
         submit_replay(seeded_encoder,"submit the seeded source read");hw::scene_submitted();
-        gpu::g_scene_texture=std::move(saved_texture);
-        gpu::visual::output=std::move(saved_output);
-        gpu::visual::fixed_scene_time=saved_time;
     }
     {
         auto first=make_scene(8);

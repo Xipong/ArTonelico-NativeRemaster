@@ -32,7 +32,7 @@ using RepaintRegion=native_video::RepaintRegion;
 std::optional<native_video::PixelRect> damage_since(std::uint64_t,std::uint64_t);
 std::optional<native_video::PixelRect> changed_window_layers(std::uint64_t,std::uint64_t,WindowRect,
     std::uint64_t=0,RepaintRegion={});
-std::uint64_t blit_tag(const VisualSceneOutput::Slot *,const native_video::BlitParams &,const WindowPlan &,
+std::uint64_t blit_tag(const VisualSceneOutput::SampledImage &,const native_video::BlitParams &,const WindowPlan &,
     std::optional<std::array<unsigned,4>> = {});
 }
 }

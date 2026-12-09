@@ -168,18 +168,9 @@ void repeated_visual_output(At1VkDevice device) {
     };
     using Output=ps2::renderer::gpu::VisualSceneOutput;
     Output output(device,2);
-    Texture source(device,gpu::Painter::color_format,At1VkTextureUsage_ColorAttachment);
+    Texture source(device,gpu::Painter::color_format,At1VkTextureUsage_ColorAttachment|
+        At1VkTextureUsage_TextureBinding|At1VkTextureUsage_CopySrc);
     auto source_target=gpu::VisualTarget::retain_source({1,width,height},1,source.image,0xffffff);
-    // A chart can be published from a temporary bank lease. No visual
-    // output samples that bank, even when two display images are in flight.
-    std::weak_ptr<const gpu::VisualTarget> bank;
-    {
-        auto temporary=gpu::VisualTarget::retain_source({1,width,height},1,source.image,0xffffff);
-        bank=temporary;
-        output.publish(std::make_shared<TimedClear>(),temporary);
-    }
-    assert(bank.expired());
-
     auto binding=AT1_VK_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT;
     binding.visibility=At1VkShaderStage_Fragment;
     binding.type=At1VkDescriptor_SampledImage;
@@ -199,26 +190,42 @@ void repeated_visual_output(At1VkDevice device) {
         desc.entries=&entry;
         return at1VkDeviceCreateDescriptorSet(device,&desc);
     };
+    // A chart can be published from a temporary bank lease. No visual
+    // output samples that bank, even when two display images are in flight.
+    std::weak_ptr<const gpu::VisualTarget> bank;
+    {
+        auto temporary=gpu::VisualTarget::retain_source({1,width,height},1,source.image,0xffffff);
+        bank=temporary;
+        output.publish({},ps2::renderer::gpu::VisualPublication{.target=temporary,.scene=std::make_shared<TimedClear>()},group);
+    }
+    assert(bank.expired());
+
     const auto render=[&](Output::Slot &slot, int time) {
         auto encoder=at1VkBeginEncoding(device);
-        assert(encoder && output.scene()->record_at(time,encoder,*slot.target));
+        assert(encoder);
+        const auto image=output.sample({&slot},{7,at1VkDeviceGetCompletedSubmissionIndex(device)},time,false,encoder,time);
+        assert(image.recording.slot==&slot && !image.reused);
         auto commands=at1VkEncoderFinish(encoder);
         assert(commands);
         auto index=at1VkSubmit(device,1,&commands);
         assert(index);
-        slot.submitted={7,index};
+        output.submitted(image.recording,{7,index});
         at1VkCommandBufferRelease(commands);
         at1VkEncoderRelease(encoder);
         return index;
     };
+    const auto reserve=[&](gpu::VisualFence completed) {
+        const auto reservation=output.reserve(completed,group);
+        return reservation ? reservation->target : nullptr;
+    };
     // Keep the observed completion prefix fixed until both images are in flight.
-    auto first=output.prepare({7,0},group);
+    auto first=reserve({7,0});
     assert(first && created==1 && first->target->disjoint(*source_target));
     auto first_index=render(*first,1);
-    auto second=output.prepare({7,0},group);
+    auto second=reserve({7,0});
     assert(second && created==2 && second->target->disjoint(*first->target));
     render(*second,2);
-    assert(!output.prepare({7,0},group));
+    assert(!reserve({7,0}));
     const auto pixels=[&](const Output::Slot &slot, Color expected) {
         auto image=readback(device,slot.target->color(),[](At1VkEncoder){});
         assert(std::ranges::all_of(image,[expected](Color value){return value==expected;}));
@@ -226,15 +233,41 @@ void repeated_visual_output(At1VkDevice device) {
     pixels(*first,red);
     pixels(*second,green);
     assert(at1VkDevicePoll(device,true,&first_index));
-    auto reused=output.prepare({7,first_index},group);
+    auto reused=reserve({7,first_index});
     assert(reused==first && created==2);
     render(*reused,3);
     pixels(*reused,blue);
     pixels(*second,green);
     output.reset();
-    assert(!output.scene() && !output.prepare({7,first_index},group));
+    assert(!output.scene() && !reserve({7,first_index}));
+
+    const auto physical=readback(device,source.image,[&](At1VkEncoder encoder) {
+        assert(TimedClear{}.record_at(2,encoder,*source_target));
+    });
+    assert(std::ranges::all_of(physical,[](Color pixel) { return pixel==green; }));
+    // The source seal is a native read permission, separate from the Vulkan
+    // target. A selected image keeps it even if FIFO publishes another scene
+    // while the deferred visual commands are still awaiting admission.
+    auto seal=std::make_shared<unsigned>(1);
+    std::weak_ptr<unsigned> reader=seal;
+    output.publish({source.image,seal,1,71},{},group);
+    seal.reset();
+    const auto direct=output.reserve({7,0},group);
+    assert(direct && !direct->target && !output.needs_sample());
+    auto sampled=output.sample(*direct,{7,0},19,true,nullptr,4);
+    assert(sampled.source_pixels && sampled.group && !sampled.reused && !sampled.time_ns);
+    const auto descriptors=created;
+    const auto newer=std::make_shared<unsigned>(2);
+    output.publish({source.image,newer,2,72},{},group);
+    const auto repeated=output.sample(*output.reserve({7,0},group),{7,0},20,true,nullptr,5);
+    assert(repeated.group==sampled.group && repeated.generation==2 && created==descriptors);
+    output.publish({},Output::Publication{.target=source_target,.scene=std::make_shared<TimedClear>()},group);
+    assert(!output.has_source() && output.needs_sample() && !reader.expired());
+    output.submitted(sampled.recording,{7,first_index});
+    sampled.recording={};
+    assert(reader.expired());
     at1VkDescriptorSetLayoutRelease(layout);
-    std::cout<<"PASS visual output: bounded in-flight images, completion reuse and exact colors at three times.\n";
+    std::cout<<"PASS visual output: bounded in-flight images, completion reuse, exact timed colors and source seals through delayed admission.\n";
 }
 
 // Data from the installed archive, not a captured framebuffer. The camera

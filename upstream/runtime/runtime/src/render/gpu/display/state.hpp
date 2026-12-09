@@ -188,25 +188,12 @@ extern At1VkBuffer g_blit_params;
 extern bool g_pc_scene;
 extern At1VkDescriptorSetLayout g_blit_layout;
 
-struct ReleaseDescriptor {
-    void operator()(At1VkDescriptorSet group) const { at1VkDescriptorSetRelease(group); }
-};
-
-struct RetainedSceneTexture {
-    hw::SceneTexture texture;
-    ::at1::vulkan_scene::VisualTarget::Lease source_recording;
-    std::uint64_t content{};
-    std::unique_ptr<std::remove_pointer_t<At1VkDescriptorSet>,ReleaseDescriptor> group;
-};
-
-extern RetainedSceneTexture g_scene_texture;
-
 // Kept private to the source FIFO until every command preceding its seal is
 // recorded. Window output continues to own the previous complete publication.
 
 struct PreparedSource {
     RetainedPicture picture;
-    RetainedSceneTexture texture;
+    hw::SceneTexture texture;
     std::optional<hw::VisualPublication> visual;
     std::uint64_t layout{};
 };
@@ -559,7 +546,6 @@ namespace ps2::renderer::gpu::detail::visual {
 
 extern std::unique_ptr<VisualSceneOutput> output;
 extern host_presentation::VisualClock clock;
-extern std::optional<std::int64_t> fixed_scene_time;
 extern std::uint64_t rendered;
 extern std::uint64_t shown;
 
@@ -568,8 +554,6 @@ using Fence=::at1::vulkan_scene::VisualFence;
 Fence completed();
 
 void reset();
-
-void publish(std::optional<hw::VisualPublication> publication);
 
 } // namespace ps2::renderer::gpu::detail::visual
 
@@ -580,9 +564,8 @@ void stage_visual_publication();
 SourceProgress submit_until(std::chrono::steady_clock::time_point deadline,CaptureWork *capture=nullptr);
 
 WindowReceipts encode_picture(At1VkEncoder enc,At1VkTexture present_texture,const RetainedPicture &picture,
-                              const native_video::BlitParams &params,At1VkDescriptorSet retained_group,
-                              std::uint64_t &content_key,std::optional<std::array<unsigned,4>> black_bounds={},
-                              const VisualSceneOutput::Slot *slot=nullptr);
+                              const native_video::BlitParams &params,const VisualSceneOutput::SampledImage &image,
+                              std::uint64_t &content_key);
 
 // The FIFO head owns these immutable upload rows and the native tape until
 // its last operation. A visual turn between prefixes uses its own recording.

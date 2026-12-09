@@ -44,7 +44,6 @@ At1VkBuffer g_blit_params = nullptr;
 
 At1VkDescriptorSetLayout g_blit_layout = nullptr;
 
-struct RetainedSceneTexture g_scene_texture;
 
 std::optional<PreparedSource> prepared_source;
 

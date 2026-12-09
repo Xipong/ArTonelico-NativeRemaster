@@ -110,7 +110,7 @@ void seal_pc_scene(PreparedSource &next,const DisplaySource &src,native_video::R
     auto owned=hw::scene_seal_texture();
     next.picture.side_balloon=owned.dialogue;
     next.picture.pointer_geometry=owned.geometry;
-    next.texture.texture=std::move(owned);
+    next.texture=std::move(owned);
     // The sealed bank keeps the chart in which it was produced.
     next.layout=ps2::renderer::authored_scene::layout.load(std::memory_order_acquire);
     blit.source_width=scene.width;blit.source_height=scene.height;
@@ -156,7 +156,7 @@ void prepare_source(PreparedSource &next,const DisplaySource &src,scene_source::
         const auto &hud=picture.window.layers[0];
         const auto epoch=at1::hud_source::epoch.load(std::memory_order_acquire);
         const encounter::Source field{
-            frame,native_pointer_source_timeline(source),epoch,next.texture.texture.encounter_field,
+            frame,native_pointer_source_timeline(source),epoch,next.texture.encounter_field,
             display,{rect.x,rect.y,int(blit.target_width),int(blit.target_height)},{src.native_color},
             picture.source_viewport_matches && !src.movie_observed &&
                 !g_overlay.on && !picture.window.layers[1] && !picture.side_balloon};
@@ -201,10 +201,18 @@ SourceProgress publish_source_until(const DisplaySource &src,scene_source::Frame
         retire_pending_picture(publication.token);
     }
     g_picture=std::move(next.picture);
-    if (next.texture.texture.color==g_scene_texture.texture.color)
-        next.texture.group=std::move(g_scene_texture.group);
-    g_scene_texture=std::move(next.texture);
-    visual::publish(std::move(next.visual));
+    if(scene_trace::observing())
+        scene_trace::graphics(scene_trace::Stage::source_scene,
+            {scene_trace::ns(publication.time_ns),g_picture.scanout_color,
+             next.visual ? next.visual->picture : 0,next.visual ? next.visual->layout : 0,
+             next.visual ? next.visual->continuity : 0,next.visual && next.visual->target ? next.visual->target->generation() : 0,
+             scene_trace::ns(next.visual ? next.visual->fixed_sample_ns.value_or(-1) : -1),
+             next.visual && next.visual->source_pixels_current});
+    auto &source_image=next.texture;
+    if (!visual::output)visual::output=std::make_unique<VisualSceneOutput>(g_device,LiveSubmissions::limit);
+    visual::output->publish({source_image.color,std::move(source_image.owner),source_image.generation,
+        source_image.color_serial,source_image.requires_visual_scene},std::move(next.visual),make_blit_group);
+    if (!visual::output->scene() && visual::output->has_source())hw::scene_close_visual_roster(publication.time_ns);
     prepared_source.reset();
     g_picture.capture_frame=g_present_capture.armed() ? publication.token : 0;
     if (g_picture.capture_frame) g_present_capture.observe_source(g_picture.capture_frame);
@@ -212,11 +220,10 @@ SourceProgress publish_source_until(const DisplaySource &src,scene_source::Frame
         g_picture.capture_deadline=host_presentation::Clock::now()+std::chrono::seconds(2);
     visual::clock.publish(publication.epoch,publication.time_ns,publication.host_time_ns,publication.period_ns);
     if(scene_trace::observing()) {
-        const auto &color=g_scene_texture.texture;
+        const auto &output=*visual::output;
         scene_trace::graphics(scene_trace::Stage::published,
-            {scene_trace::ns(publication.time_ns),src.native_color,color.generation,color.color_serial,
-             scene_trace::ns(visual::fixed_scene_time.value_or(-1)),bool(color.owner),
-             visual::output && bool(visual::output->scene())});
+            {scene_trace::ns(publication.time_ns),src.native_color,output.source_generation(),output.source_color_serial(),
+             scene_trace::ns(output.fixed_time().value_or(-1)),output.has_source(),bool(output.scene())});
     }
     if (!same_picture) g_pending_present_source.store(source);
     return SourceProgress::complete;

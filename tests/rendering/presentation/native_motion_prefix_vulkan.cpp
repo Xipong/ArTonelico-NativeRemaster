@@ -1316,14 +1316,18 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
         VisualSceneOutput output(g_device,2);
         auto installed=visual::VisualTarget::retain_source({77,width,height},1,SC.gen->color,0xffffffu);
         need(bool(installed),"keep the source layout separate from visual target");
-        output.publish(make_scene(),installed);
+        output.publish({},VisualPublication{.target=installed,.scene=make_scene()},group);
+        std::uint64_t paint_serial{};
         const auto paint=[&](VisualSceneOutput::Slot &slot,std::int64_t time,bool reused,bool replace=false) {
             const auto buffer=gpu::make_buffer(plane*4,At1VkBufferUsage_CopyDst|At1VkBufferUsage_CopySrc);
             const auto encoder=at1VkBeginEncoding(g_device);
-            if(!reused) need(output.scene()->record_at(time,encoder,*slot.target),"paint visual owner");
+            const auto image=output.sample({&slot},{7,at1VkDeviceGetCompletedSubmissionIndex(g_device)},
+                time,true,encoder,++paint_serial);
+            need(image.reused==reused && image.recording.slot==&slot,"sample chooses the exact expected paint and target");
+            if (reused && time==150)need(image.sample.camera.has_value(),"cached World pixels supply their sampled camera");
             copy_to_buffer(encoder,slot.target->color(),buffer,{width,height,1},{0,width*4,height});
-            const auto recording=output.submission(slot,reused);
-            if (replace) output.publish(make_scene(),installed);
+            const auto &recording=image.recording;
+            if (replace) output.publish({},VisualPublication{.target=installed,.scene=make_scene()},group);
             const auto command=at1VkEncoderFinish(encoder);
             need(command,"finish visual sample");
             const auto index=at1VkSubmit(g_device,1,&command);
@@ -1340,7 +1344,14 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
             at1VkBufferRelease(buffer);
             return std::pair{index,rgba};
         };
-        auto *first=output.prepare({7,0},group);
+        const auto reserve=[&](visual::VisualFence completed) {
+            const auto reservation=output.reserve(completed,group);
+            return reservation ? reservation->target : nullptr;
+        };
+        const auto matches=[&](const VisualSceneOutput::Slot &slot,std::int64_t time) {
+            return slot.recording ? output.scene()->reuse_recording(*slot.recording,*slot.target,time) : std::nullopt;
+        };
+        auto *first=reserve({7,0});
         need(first,"reserve first visual target");
         const auto verify_bounds=[&](const auto &slot,const auto &pixels) {
             const auto proof=slot.recording->black_content_bounds(*slot.target);
@@ -1363,37 +1374,39 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
         submitted();
         const auto republished=make_scene();
         republished->actions.front()=OwnedScene::World{republished_node};
-        output.publish(republished,installed);
-        const auto reused=output.reuse({7,0},150); // new scene publication and advancing time
-        need(reused && reused->slot==first && reused->sample.camera.has_value(),
-             "same rigid draw on a new instance preserves prior pixels and supplies the sampled camera");
-        const auto repeated=paint(*reused->slot,150,true); // no raster commands, same queue
+        output.publish({},VisualPublication{.target=installed,.scene=republished},group);
+        const auto repeated=paint(*first,150,true); // new publication, advancing time, no raster commands
         need(repeated.second==original.second,"cached image must be pixel-identical");
-        need(!output.reuse({8,repeated.first},150),"a stale queue epoch must never reuse scene pixels");
+        const auto fresh=output.reserve({8,repeated.first},group);
+        need(fresh && fresh->target!=first,"a stale queue epoch cannot overwrite a retained paint");
+        const auto cancelled=at1VkBeginEncoding(g_device);
+        const auto stale=output.sample(*fresh,{8,repeated.first},150,true,cancelled,++paint_serial);
+        need(!stale.reused,"a stale queue epoch must never reuse scene pixels");
+        at1VkEncoderRelease(cancelled);
         auto clipped=std::make_shared<WorldInstance>(*republished_node);
         --clipped->scissor[2];
         auto different_scissor=make_scene();
         different_scissor->actions.front()=OwnedScene::World{clipped};
-        output.publish(different_scissor,installed);
-        need(!output.reuse({7,repeated.first},150),"changed World scissor needs fresh fragments");
-        output.publish(make_scene(),installed);
+        output.publish({},VisualPublication{.target=installed,.scene=different_scissor},group);
+        need(!matches(*first,150),"changed World scissor needs fresh fragments");
+        output.publish({},VisualPublication{.target=installed,.scene=make_scene()},group);
 
         // A live coefficient replacement at the same game time invalidates
         // previous pixels despite identical scene and material identity.
         source.model[3][0]=shift;source.tint=0x80008000u;
         publish(150,true);
-        auto *next=output.prepare({7,original.first},group);
+        auto *next=reserve({7,original.first});
         need(next && next!=first,"new contents must not overwrite retention through the reused consumer");
         const auto changed=[&] {
             visual_state::SceneSampleScope display;
-            need(!output.reuse({7,original.first},150),"same-time moving/recolored World must redraw");
+            need(!matches(*first,150),"same-time moving/recolored World must redraw");
             // The producer edits this exact key after the reuse comparison.
             // The pixels of this output must use the already observed green.
             source.tint=0x80800000u;
             publish(150,true);
             return paint(*next,150,false);
         }();
-        need(!output.reuse({7,changed.first},150),"the next output must see the new source color");
+        need(!matches(*next,150),"the next output must see the new source color");
         source.tint=0x80008000u;
         publish(150,true);
         const auto moved_bounds=verify_bounds(*next,changed.second);
@@ -1434,14 +1447,14 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
             const auto &expected=sample%2 ? green : blue;
             need(std::equal(values.begin(),values.end(),expected.begin()),"each retained pose owns the bytes read by its draw");
         }
-        need(!output.reuse({7,changed.first},150),"a recording to an unrelated target cannot certify window pixels");
+        need(!matches(*next,150),"a recording to an unrelated target cannot certify window pixels");
         const auto blue_sample=output.scene()->reuse_recording(*output.scene(),*offscreen,150);
         need(blue_sample && green_sample.content && blue_sample->content!=green_sample.content,
              "each target retains the World sample matching its verified pixels");
         source.tint=0x80008000u;
         publish(150,true);
-        const auto still_green=output.reuse({7,changed.first},150);
-        need(still_green && still_green->slot==next && still_green->sample.content==green_sample.content &&
+        const auto still_green=matches(*next,150);
+        need(still_green && still_green->content==green_sample.content &&
              verify_bounds(*next,changed.second)==moved_bounds,
              "an independent capture preserves the window's submitted World samples and black border");
         need(!output.scene()->reuse_recording(*output.scene(),*offscreen,150),
@@ -1462,15 +1475,14 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
             return scene;
         };
         const auto first_seed=frozen(first->target->color());
-        output.publish(seeded(first_seed),installed);
+        output.publish({},VisualPublication{.target=installed,.scene=seeded(first_seed)},group);
         const auto background=paint(*next,150,false);
         need(background.second==original.second,"frozen source supplies every output pixel");
         need(!output.scene()->black_content_bounds(*next->target),"seed can color pixels anywhere on the target");
-        output.publish(seeded(first_seed),installed);
-        const auto held=output.reuse({7,background.first},200);
-        need(held && paint(*held->slot,200,true).second==original.second,"reusing the same frozen input preserves the image");
-        output.publish(seeded(frozen(offscreen->color())),installed);
-        need(!output.reuse({7,background.first},200),"a replacement frozen input requires rasterization");
+        output.publish({},VisualPublication{.target=installed,.scene=seeded(first_seed)},group);
+        need(paint(*next,200,true).second==original.second,"reusing the same frozen input preserves the image");
+        output.publish({},VisualPublication{.target=installed,.scene=seeded(frozen(offscreen->color()))},group);
+        need(!matches(*next,200),"a replacement frozen input requires rasterization");
         const auto replacement=paint(*next,200,false);
         need(replacement.second==materialized.back() &&
              std::equal(replacement.second.begin(),replacement.second.end(),blue.begin()),
@@ -1485,14 +1497,13 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
             scene->clear={red,0,0,255};
             return scene;
         };
-        output.publish(solid(19),installed);
+        output.publish({},VisualPublication{.target=installed,.scene=solid(19)},group);
         const auto dark=paint(*first,250,false);
-        output.publish(solid(227),installed);
+        output.publish({},VisualPublication{.target=installed,.scene=solid(227)},group);
         const auto light=paint(*next,250,false);
         need(dark.second!=light.second,"different complete paints must be observable");
-        output.publish(solid(19),installed);
-        const auto alternating=output.reuse({7,dark.first},300);
-        need(alternating && alternating->slot==first && paint(*first,300,true).second==dark.second,
+        output.publish({},VisualPublication{.target=installed,.scene=solid(19)},group);
+        need(paint(*first,300,true).second==dark.second,
              "returning paint reused the wrong slot or replayed a complete scene");
 
         // A same-size layout cut begins a new composition. The old publication
@@ -1503,9 +1514,9 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
         auto new_chart=solid(19);
         new_chart->layout_generation=78;
         new_chart->publish_events(200);
-        output.publish(new_chart,visual::VisualTarget::retain_source({78,width,height},2,SC.gen->color,0xffffffu));
-        need(!output.reuse({7,changed.first},150),"layout changes require a new scene image");
-        auto *after_cut=output.prepare({7,light.first},group);
+        output.publish({},VisualPublication{.target=visual::VisualTarget::retain_source({78,width,height},2,SC.gen->color,0xffffffu),
+            .scene=new_chart},group);
+        auto *after_cut=reserve({7,light.first});
         need(after_cut && paint(*after_cut,150,false).second==dark.second,"prior chart World geometry cannot enter the new composition");
         const auto wrong_chart=at1VkBeginEncoding(g_device);
         bool rejected=false;
@@ -1538,8 +1549,8 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
             auto motion=make_scene();
             motion->actions.front()=OwnedScene::World{terrain};
             motion->camera_sources={earlier};
-            output.publish(motion,installed);
-            auto *slot=output.prepare({7,at1VkDeviceGetCompletedSubmissionIndex(g_device)},group);
+            output.publish({},VisualPublication{.target=installed,.scene=motion},group);
+            auto *slot=reserve({7,at1VkDeviceGetCompletedSubmissionIndex(g_device)});
             need(slot,"allocate visual output for the sealed camera trajectory");
             bool revised=false;
             for(unsigned step=0;step<=steps;++step) {

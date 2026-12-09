@@ -137,9 +137,9 @@ std::optional<PaintRect> changed_window_layers(std::uint64_t previous,std::uint6
     return PaintRect{unsigned(changed.x),unsigned(changed.y),unsigned(changed.width),unsigned(changed.height)};
 }
 
-std::uint64_t blit_tag(const VisualSceneOutput::Slot *slot,const native_video::BlitParams &params,const WindowPlan &window,
+std::uint64_t blit_tag(const VisualSceneOutput::SampledImage &image,const native_video::BlitParams &params,const WindowPlan &window,
                        std::optional<std::array<unsigned,4>> black_bounds) {
-    if(g_overlay.on || !window.content || (!slot && !g_scene_texture.texture.color_serial))return 0;
+    if(g_overlay.on || !window.content || !image.paint_serial)return 0;
     // Remember a few completed paints: alternating native display banks can
     // return while the matching pixels still occupy an acquired image.
     auto &recent=recent_paints;
@@ -151,13 +151,8 @@ std::uint64_t blit_tag(const VisualSceneOutput::Slot *slot,const native_video::B
         }
         return 0;
     };
-    // Acquiring writable access to a source bank can publish a new World
-    // recipe without drawing into the discrete color plane. Only an actual
-    // Vulkan writer replaces those pixels. A queued writer leaves the
-    // immutable source lease as the conservative identity for this output.
-    const auto submitted=slot ? 0 : at1VkTextureDisplayPaint(g_scene_texture.texture.color);
-    BlitIdentity current{slot ? slot->paint_serial : submitted ? submitted : g_scene_texture.texture.color_serial,
-        params,window.drawable.width,window.drawable.height,window.draws,!slot,bool(submitted)};
+    BlitIdentity current{image.paint_serial,params,window.drawable.width,window.drawable.height,
+        window.draws,image.source_pixels,image.source_submitted};
     auto tag=find(current);
     if (!tag) {
         tag=issued+1;
@@ -167,11 +162,11 @@ std::uint64_t blit_tag(const VisualSceneOutput::Slot *slot,const native_video::B
             const auto box=PaintRect::from_array(*black_bounds);
             if (box.inside(params.source_width,params.source_height)) paint.nonblack=box;
         }
-        if (slot && slot->changed_pixels && slot->base_paint_serial && slot->target &&
-            slot->target->layout().width==params.source_width && slot->target->layout().height==params.source_height) {
-            const auto box=PaintRect::from_array(*slot->changed_pixels);
+        if (image.changed_pixels && image.base_paint_serial &&
+            image.width==params.source_width && image.height==params.source_height) {
+            const auto box=PaintRect::from_array(*image.changed_pixels);
             if (box.inside(params.source_width,params.source_height)) {
-                paint.scene_parent=slot->base_paint_serial;
+                paint.scene_parent=image.base_paint_serial;
                 paint.scene_delta=box;
             }
         }
@@ -215,14 +210,14 @@ bool window_fits_drawable(at1::ui_coordinates::DisplayMetrics display,native_vid
 }
 
 WindowReceipts encode_picture(At1VkEncoder enc,At1VkTexture present_texture,const RetainedPicture &picture,
-                              const native_video::BlitParams &params,At1VkDescriptorSet retained_group,
-                              std::uint64_t &content_key,std::optional<std::array<unsigned,4>> black_bounds,
-                              const VisualSceneOutput::Slot *slot) {
+                              const native_video::BlitParams &params,const VisualSceneOutput::SampledImage &image,
+                              std::uint64_t &content_key) {
     wt::Scope s(wt::kRenderPass);
     const native_video::SceneExtent drawable{at1VkTextureGetWidth(present_texture),at1VkTextureGetHeight(present_texture)};
     const auto rect=picture_viewport(params,drawable);
     const auto window=plan_window_ui(picture.window,rect,drawable);
-    const auto tag=(&picture==&g_picture) ? visual::blit_tag(slot,params,window,black_bounds) : 0;
+    const auto black_bounds=image.width==params.source_width && image.height==params.source_height ? image.black_bounds : std::nullopt;
+    const auto tag=(&picture==&g_picture) ? visual::blit_tag(image,params,window,black_bounds) : 0;
     const bool preserved=tag && at1VkEncoderReusePresentation(enc,present_texture,tag);
     std::uint64_t previous_tag=preserved ? tag : 0;
     At1VkRenderPass rp=nullptr;
@@ -277,8 +272,7 @@ WindowReceipts encode_picture(At1VkEncoder enc,At1VkTexture present_texture,cons
         case native_video::BlitPipeline::general: break;
         }
         at1VkRenderPassSetPipeline(rp,pipeline);
-        at1VkRenderPassSetDescriptorSet(rp, 0, retained_group ? retained_group :
-            g_scene_texture.group.get(), 0, nullptr);
+        at1VkRenderPassSetDescriptorSet(rp, 0, image.group, 0, nullptr);
         // Redraw pixels which became black as well as newly visible ones.
         if (!crop.bounded()) {
             at1VkRenderPassDraw(rp,3,1,0,0);

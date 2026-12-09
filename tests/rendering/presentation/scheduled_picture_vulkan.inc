@@ -62,7 +62,8 @@ void sparse_visual_presentation() {
     need(source && group && retained_drawable,"allocate retained compositor inputs");
     const native_video::BlitParams params{w,h,w,h,native_video::kOutputDriven};
     post::write_picture_uniform(params);
-    VisualSceneOutput::Slot slot;
+    VisualSceneOutput::SampledImage slot;
+    slot.group=group;slot.width=w;slot.height=h;
     slot.paint_serial=1ull<<34;
     const auto paint=[&](unsigned x,unsigned bg,bool bounded) {
         ++slot.paint_serial; // independent recordings with no shared paint ancestor
@@ -75,7 +76,8 @@ void sparse_visual_presentation() {
         need(at1VkUploadTexture(g_device,&dest,expected.data(),expected.size()*4,&rows,&desc.size),"upload sparse image");
         auto encoder=at1VkBeginEncoding(g_device);
         std::uint64_t content=1;
-        encode_picture(encoder,retained_drawable,g_picture,params,group,content,bounded ? std::optional{box} : std::nullopt,&slot);
+        slot.black_bounds=bounded ? std::optional{box} : std::nullopt;
+        encode_picture(encoder,retained_drawable,g_picture,params,slot,content);
         const auto command=at1VkEncoderFinish(encoder);
         need(command && at1VkSubmit(g_device,1,&command),"submit retained window paint");
         retained_tag=pending_tag;
@@ -90,11 +92,14 @@ void sparse_visual_presentation() {
     paint(12,0xff000000u,true); // same coverage, different texels
     paint(19,0xff356617u,false);
     paint(15,0xff000000u,true);
-    need(retained_pass_pixels.size()==5,"one window pass per acquired image");
-    std::printf("Independent scene render area: %u / %u pixels, five outputs compared exactly.\n",
+    slot.width=w/2;slot.height=h/2;
+    paint(11,0xff62482bu,true); // a proof in another sampling chart cannot crop this picture
+    need(retained_pass_pixels.size()==6,"one window pass per acquired image");
+    std::printf("Independent scene render area: %u / %u pixels, six outputs compared exactly.\n",
         retained_pass_pixels[1],w*h);
     need(retained_pass_pixels[0]==w*h && retained_pass_pixels[1]<w*h &&
-         retained_pass_pixels[2]<w*h && retained_pass_pixels[3]==w*h && retained_pass_pixels[4]==w*h,
+         retained_pass_pixels[2]<w*h && retained_pass_pixels[3]==w*h && retained_pass_pixels[4]==w*h &&
+         retained_pass_pixels[5]==w*h,
          "only two certified black backgrounds permit a bounded repaint without shared ancestry");
     retained_pass_pixels.clear();
     retained_tag=0;

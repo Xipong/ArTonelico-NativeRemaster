@@ -291,7 +291,6 @@ void shutdown_native(bool process_exit) noexcept {
     visual::reset();
     visual::output.reset();
     retire_pending_picture();
-    g_scene_texture={};
     prepared_source.reset();
     g_picture={};
     g_pending_encounter_base={};

@@ -16,6 +16,7 @@
 #include <type_traits>
 #include <vector>
 #include "at1/visual_scene.hpp"
+#include "visual_publication.hpp"
 #include "at1_hud_source.hpp"
 #include "at1_native_capture.hpp"
 #include "at1_scene_source.hpp"
@@ -29,6 +30,7 @@ namespace at1::hd { struct Image; }
 namespace at1::native_ui { struct CanvasTarget; }
 
 namespace ps2::renderer::gpu::hw {
+using ::ps2::renderer::gpu::VisualPublication;
 namespace native_image { struct Texture; }
 struct Context {
     At1VkDevice device;
@@ -355,21 +357,6 @@ void authored_scene_device_reset();
 bool append_authored_scene(const SceneAttachment &target,std::shared_ptr<const ::at1::effect_author::Group> group,
                            std::uint64_t source,std::uint64_t ticket);
 ::at1::vulkan_scene::EffectRenderer &visual_effect_renderer() noexcept;
-struct VisualPublication {
-    std::uint64_t picture{}, layout{}, continuity{};
-    ::at1::vulkan_scene::VisualTarget::Lease target;
-    // Null only for an ordered physical color receipt with current pixels.
-    // Its target owns the exact sealed generation; no motion may be sampled.
-    ::at1::vulkan_scene::VisualScene::Lease scene;
-    bool source_pixels_current{};
-    std::optional<std::int64_t> fixed_sample_ns;
-    std::uint64_t source_content{}; // exact fingerprint captured by the physical recorder
-    ::at1::vulkan_scene::VisualTarget::Lease source_recording;
-    bool source_pixels_sample_invariant{};
-    bool can_present_source() const noexcept {
-        return source_pixels_current && (!scene || fixed_sample_ns || source_pixels_sample_invariant);
-    }
-};
 // Visual evaluation is always active. Reset only at an owner/device boundary.
 void scene_visual_reset() noexcept;
 void scene_visual_audit(std::uint64_t picture) noexcept;

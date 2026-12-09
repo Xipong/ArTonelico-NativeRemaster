@@ -506,42 +506,68 @@ int bench(unsigned w,unsigned h,unsigned warmup,unsigned samples,const char *pat
             }
         }
         const auto &current=moving_field || changing_roster ? published : ((frame/4)%2 ? next : scene);
-        if(!phase || changing_roster)display.publish(current,source);
+        if(!phase || changing_roster)[&]<class Output>(Output &output) {
+            if constexpr(requires { typename Output::Publication; })
+                output.publish({},typename Output::Publication{.target=source,.scene=current},group);
+            else output.publish(current,source);
+        }(display);
         Counts counts;counting=&counts;
         const auto start=std::chrono::steady_clock::now();
-        const auto reuse=display.reuse({1,completed},time);
-        auto *slot=reuse ? reuse->slot : display.prepare({1,completed},group);
-        need(slot && !reuse,"moving World requires a new raster");
-        const auto encoder=begin_visual_recording(g_device);
-        // Keep the original full-record workload available. A separate
-        // paired run exercises the actual completed-output repair contract.
-        if (incremental) display.record(*slot,{1,completed},time,encoder,true);
-        else need(current->record_at(time,encoder,*slot->target),"record complete mixed scene");
+        At1VkEncoder encoder{};
+        const auto image=[&]<class Output>(Output &output) {
+            if constexpr(requires { typename Output::SampledImage; }) {
+                const auto reservation=output.reserve({1,completed},group);
+                need(bool(reservation),"reserve moving World output");
+                encoder=begin_visual_recording(g_device);
+                auto image=output.sample(*reservation,{1,completed},time,incremental,encoder,frame+1);
+                need(image.recording.slot && !image.reused,"moving World requires a new raster");
+                return image;
+            } else {
+                const auto reuse=incremental ? output.reuse({1,completed},time) : std::nullopt;
+                auto *slot=reuse ? reuse->slot : output.prepare({1,completed},group);
+                need(slot && !reuse,"moving World requires a new raster");
+                encoder=begin_visual_recording(g_device);
+                if (incremental) output.record(*slot,{1,completed},time,encoder,true);
+                else need(current->record_at(time,encoder,*slot->target),"record complete mixed scene");
+                const auto content=[&](const auto &owner) {
+                    if constexpr(requires{owner.recorded_sample(*slot->target,time);})
+                        return owner.recorded_sample(*slot->target,time).content;
+                    else return owner.content_key();
+                }(*current);
+                std::optional<PixelBounds> bounds;
+                if constexpr(requires { output.black_content_bounds(*slot,false,w,h); })
+                    bounds=output.black_content_bounds(*slot,false,w,h);
+                struct LegacyImage {
+                    At1VkDescriptorSet group;
+                    typename Output::Reuse sample;
+                    typename Output::Submission recording;
+                    std::optional<PixelBounds> black_bounds;
+                };
+                return LegacyImage{slot->group,{content,{}},output.submission(*slot,false),bounds};
+            }
+        }(display);
+        auto *slot=image.recording.slot;
         auto &depth=*LV.replay_scratch.planes->depth_owner;
         const bool needed_depth_export=depth.integer_pending();
         depth.ensure_integer(encoder,w,h,slot->target->views().depth);
         std::optional<PixelBounds> bounds;
         if (drawable) {
             post::write_picture_uniform(params);
-            auto content=[&](const auto &owner) {
-                if constexpr(requires{owner.recorded_sample(*slot->target,time);})
-                    return owner.recorded_sample(*slot->target,time).content;
-                else return owner.content_key();
-            }(*current);
+            auto content=image.sample.content;
             // Build this same fixture against revisions before and after the
             // recorded scene could certify its untouched black background.
-            [&](const auto &output) {
-                if constexpr(requires { output.black_content_bounds(*slot,false,w,h); }) {
-                    auto certified=output.black_content_bounds(*slot,false,w,h);
-                    encode_picture(encoder,drawable.get(),picture,params,slot->group,content,certified);
-                    bounds=certified;
-                } else
-                    encode_picture(encoder,drawable.get(),picture,params,slot->group,content);
-            }(display);
+            [&](const auto &image) {
+                if constexpr(requires { encode_picture(encoder,drawable.get(),picture,params,image,content); }) {
+                    encode_picture(encoder,drawable.get(),picture,params,image,content);
+                } else if constexpr(requires { encode_picture(encoder,drawable.get(),picture,params,image.group,content,image.black_bounds); })
+                    encode_picture(encoder,drawable.get(),picture,params,image.group,content,image.black_bounds);
+                else encode_picture(encoder,drawable.get(),picture,params,image.group,content);
+            }(image);
+            bounds=image.black_bounds;
         }
         const auto recorded=std::chrono::steady_clock::now();
         completed=finish(encoder);
-        display.submitted(*slot,{1,completed},false);
+        display.submitted(image.recording,{1,completed});
         const auto submitted=std::chrono::steady_clock::now();
         need(at1VkDevicePoll(g_device,true,&completed),"retire whole mixed scene");
         const auto retired=std::chrono::steady_clock::now();
