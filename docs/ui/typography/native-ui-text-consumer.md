@@ -8,7 +8,7 @@ Admitted outline text is an immutable list of positioned glyph instances, not a 
 
 The shared native queue preserves the order of chrome, glyphs and captions. Native ink requests transfer immutable glyph and target ownership to the render queue; the EE does not wait for a per-draw render receipt. Once admitted, the request is mandatory and a render rejection is fatal. Sources outside a specialized label or dialogue owner continue through their corresponding typed native font, sprite or control producer. Image captions carry explicit source paint and native image/canvas ownership through the same ordered screen source.
 
-CPU pixel painters retained for parity fixtures are reference oracles, not an alternate runtime text backend. Windows visual and frame-time qualification is still required. Historical timing observations below describe the preceding synchronous implementation, not a measurement of this change.
+CPU pixel painters are reference oracles for the parity fixtures. Verify the displayed result and frame timing separately in Windows PLAYER.
 
 ## Direct strings and their owners
 
@@ -58,8 +58,6 @@ The ordinary style-0 speaker uses the live name record at `0x417810`, selected n
 The admitted native speaker replaces the source's outline/fill batches with one immutable request. A foreign caller or an untranslated speaker uses its ordinary native image producer. Tests compare source geometry, material, ordering and the surrounding chrome; no tail packet or renderer replay owns the name. In a Windows PLAYER, follow the same left/right speaker through field/Items cards and the balloon, including fade, dialogue advance and slot reuse, in 4:3 and 16:9. Compare 1:1 PNG crops at matching presented sources and correlate the `[at1-name]` source trace with the displayed frame.
 
 Names, menu labels and inventory translations share the bounded EE instance cache keyed by decoded text, ink role, cell metrics, fractional pen phase and font generation. Integer origin, tint and opacity remain current draw parameters; every invocation revalidates the complete bounds against the current clip. Both positive and negative glyph lookups have bounded eviction; font rebind retires cache admission, while previously queued draws retain their immutable outline leases. The [speaker-ink and coverage-parameters fixtures](../../../tests/ui/test_native_dialogue_ink.py) compare the instance geometry against the CPU painter at all 128 nonzero opacity values, with edits, clipping and font rebind.
-
-Historically, this receipt was on the critical path in the Windows RU route. In `at1-main-ee-20709-8f573e94b8df4a89a5b67ee0489938f2/kept/out/public-probe.zip`, **23.697 ms** of the **27.691 ms** gap 20708→20709 elapsed before the next source enqueue. Eleven of twelve EE samples at 20709 were blocked in `draw_high → submit_native_ui → WaitOnAddress`, spread over 20 ms. Five earlier 64 KiB GIF messages each took over 2 ms on the render owner; their 11.957 ms are part of the same timeline, not an additional EE cost. Seal took 0.988 ms and native `Present` 0.171 ms. The mandatory ordered native ink request removes this per-draw wait without introducing translated replay. Measure the new route separately. Sampled wait is established; the cost of individual writes inside the preceding GIF messages is not.
 
 ## Layout and control grammar
 
@@ -163,8 +161,7 @@ later foreground draw and forced ink-allocation refusal. Windows presentation ti
 Verify these two source-bound dialogues and speaker anchors on the cold
 [Russian campaign route](../../testing/qa-ru-nemo-route.md). Use exact
 source-window captures around the visible reveal, same balloon and original
-JP control. Check measure/draw, unmeasured CR recovery, the synchronous
-native submission and source admission. A static still or successful text commit alone
+JP control. Check measure/draw, unmeasured CR recovery, source admission and retirement of the ordered ink request. A static still or successful text commit alone
 does not establish visible ink continuity. Timing (first label/HUD,
 subsequent dialogue) is a separate no-readback run; do not infer a render
 stall from timing on a different build.
