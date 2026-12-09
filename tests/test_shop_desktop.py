@@ -1,6 +1,7 @@
 """Production Shop capture/ACK/checked setter/original browse consumer."""
-import os,shlex,subprocess,tempfile
+import os
 from pathlib import Path
+from items_kernel_sources import run_shop_desktop
 import test_shop_pointer as base
 import test_native_items_pointer as old
 ROOT=Path(__file__).resolve().parents[1]
@@ -29,11 +30,7 @@ def main():
  cancel_read='    set32(c.r[15], ld32((c.r[15].w[0] - 5584u)));\n    c.r[15].d[0] = c.r[15].d[0] & 16384ull;'
  assert cpp.count(cancel_read)==1
  cpp=cpp.replace(cancel_read,cancel_read.replace('ld32((c.r[15].w[0] - 5584u))','co.selector_cancel_pressed(c,std::span<std::uint8_t>(g_ram,kRamSize),ld32(0xadea30))'))
- with tempfile.TemporaryDirectory() as td:
-  td=Path(td);p=td/'desktop.cpp';p.write_text(cpp);exe=td/'desktop'
-  modules=('at1_pointer','at1_pointer_runtime','at1_crafting_pointer','at1_dialogue_pointer','at1_recipe_pointer','at1_items_pointer','at1_items_categories','at1_items_confirmation','at1_items_target','at1_battle_pointer','at1_input_prompts','at1_desktop_pointer','at1_system_menu','at1_widescreen','at1_shop_pointer')
-  subprocess.run([*shlex.split(os.environ.get('CXX','g++ -mavx2')),'-std=c++20','-O1','-g','-Wno-attributes','-ffunction-sections','-fdata-sections','-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie','-pthread','-I'+str(ROOT/'native'),'-I'+str(ROOT/'upstream/runtime/runtime/include'),'-I'+str(ROOT/'upstream/runtime/engine/include'),'-I'+str(ROOT/'upstream/runtime/host'),'-DAT1_KERNEL_CPP="'+str(ROOT/'upstream/runtime/runtime/src/kernel.cpp')+'"',str(p),*[str(ROOT/'native'/(n+'.cpp')) for n in modules],'-Wl,--gc-sections','-o',str(exe)],check=True,timeout=240)
-  subprocess.run([str(exe),str(elf)],check=True,timeout=30)
+ run_shop_desktop(cpp, elf, optimization='-O1')
 
 
 def test_shop_desktop(raw_aot):

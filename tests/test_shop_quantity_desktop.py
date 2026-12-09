@@ -1,6 +1,7 @@
 """Original Shop quantity draw/ACK and original numeric input. No transactions."""
-import os,sys,hashlib,shlex,subprocess,tempfile
+import os, sys, hashlib
 from pathlib import Path
+from items_kernel_sources import run_shop_desktop
 import test_shop_pointer as base
 import test_native_items_pointer as old
 ROOT=Path(__file__).resolve().parents[1]
@@ -31,14 +32,9 @@ def main():
  cpp+='\nvoid unit_0082(Cpu&c,unsigned e,unsigned d){if(e==209)return quantity_input(c,0,d);if(e==220)return quantity_hide(c,0,d);throw std::runtime_error("unexpected quantity edge");}\n'
  cpp+='void unit_000F(Cpu&c,unsigned e,unsigned){check(e==139||e==158,"settled animation boundary");c.pc=c.r[31].w[0];}\nvoid unit_0004(Cpu&c,unsigned e,unsigned){check(e==255,"alpha boundary");c.pc=c.r[31].w[0];}\nnamespace ps2 {void breakpoint(Cpu&,unsigned){throw std::runtime_error("unexpected quantity division");}}\n'
  cpp+=''.join(old.wrap(n,old.part(src[u],a,b)) for u,n,a,b in specs)
- support=(ROOT/'tests/shop_desktop_fixture.cpp').read_text().split('void show(')[0]
- support+=(ROOT/'tests/shop_quantity_desktop.cpp').read_text()
+ support=(ROOT/'tests/shop_quantity_desktop.cpp').read_text()
  cpp='#include "desktop_pointer.hpp"\n#include "at1_desktop_pointer.hpp"\n#include AT1_KERNEL_CPP\n#include <thread>\n#define main bridge_unit_main\n'+cpp+'\n#undef main\n'+support
- with tempfile.TemporaryDirectory() as td:
-  td=Path(td);p=td/'quantity.cpp';p.write_text(cpp);exe=td/'quantity'
-  modules=('at1_pointer','at1_pointer_runtime','at1_crafting_pointer','at1_dialogue_pointer','at1_recipe_pointer','at1_items_pointer','at1_items_categories','at1_items_confirmation','at1_items_target','at1_battle_pointer','at1_input_prompts','at1_desktop_pointer','at1_system_menu','at1_widescreen','at1_shop_pointer')
-  subprocess.run([*shlex.split(os.environ.get('CXX','g++ -mavx2')),'-std=c++20','-O0','-g','-Wno-attributes','-ffunction-sections','-fdata-sections','-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie','-pthread','-I'+str(ROOT/'native'),'-I'+str(ROOT/'upstream/runtime/runtime/include'),'-I'+str(ROOT/'upstream/runtime/engine/include'),'-I'+str(ROOT/'upstream/runtime/host'),'-DAT1_KERNEL_CPP="'+str(ROOT/'upstream/runtime/runtime/src/kernel.cpp')+'"',str(p),*[str(ROOT/'native'/(n+'.cpp')) for n in modules],'-Wl,--gc-sections','-o',str(exe)],check=True,timeout=240)
-  subprocess.run([str(exe),str(elf)],check=True,timeout=30)
+ run_shop_desktop(cpp, elf)
 
 
 def test_shop_quantity_desktop(raw_aot):

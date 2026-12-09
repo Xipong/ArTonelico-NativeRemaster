@@ -26,6 +26,28 @@ ITEMS_KERNEL_SOURCES = tuple(_NATIVE / name for name in (
 ))
 
 
+def run_shop_desktop(source, elf, *, optimization='-O0', case_args=((),)):
+    """Compile the complete pointer coordinator once, then start each case with fresh guest RAM."""
+    import os
+    import shlex
+    import subprocess
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as temporary:
+        directory = Path(temporary)
+        cpp, exe = directory / 'shop.cpp', directory / 'shop'
+        cpp.write_text(source)
+        subprocess.run([
+            *shlex.split(os.environ.get('CXX', 'g++ -mavx2')), '-std=c++20', optimization, '-g',
+            '-Wno-attributes', '-ffunction-sections', '-fdata-sections', '-fsanitize=address,undefined',
+            '-fno-sanitize-recover=all', '-no-pie', '-pthread', *ITEMS_KERNEL_INCLUDES, '-I', _ROOT / 'tests',
+            f'-DAT1_KERNEL_CPP="{_ROOT / "upstream/runtime/runtime/src/kernel.cpp"}"',
+            cpp, *ITEMS_KERNEL_SOURCES, '-Wl,--gc-sections', '-o', exe,
+        ], check=True, timeout=240)
+        for args in case_args:
+            subprocess.run([exe, elf, *args], check=True, timeout=30)
+
+
 def selector_fixture(name: str) -> tuple[str, str]:
     tests = _ROOT / "tests"
     host = (tests / "items_kernel_host.hpp").read_text()
