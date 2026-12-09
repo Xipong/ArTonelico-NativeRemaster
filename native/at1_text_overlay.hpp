@@ -25,7 +25,7 @@ struct Counters {
 };
 // Gate startup state-load, quicksave/load AND warm reset before any EE/RAM change.
 bool state_requires_cold_boot();
-// Bind ISO-only boot bytes to the same retail ELF before enabling presentation.
+// Authenticate the loaded executable before enabling translated text.
 bool supports_elf(std::span<const std::uint8_t> elf);
 // Synchronous, thread-confined localization bootstrap. Borrow the exact loaded
 // buffer: its owner must keep it alive and unchanged through the last consumer.

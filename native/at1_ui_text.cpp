@@ -772,9 +772,7 @@ void prepare_help_pages(std::span<const std::uint8_t> elf) {
     if(!state.proportional)return;
     require(!state.base && state.help_pages.empty(),"Help layout requires cold immutable UI pool");
     const auto read=[&](unsigned va) {
-        require(va >= RetailElf::guest_base &&
-                std::uint64_t(va) + 4 <= RetailElf::guest_base + RetailElf::initialized_size,
-                "Help catalog outside bound ELF segment");
+        require(RetailElf::contains_initialized(va, 4), "Help catalog outside bound ELF segment");
         return word(elf, RetailElf::file_offset + (va - RetailElf::guest_base));
     };
     for(const auto &[table,topics]:{std::pair{0x891280u,16u},std::pair{0x891780u,73u}})
@@ -2239,10 +2237,6 @@ bool configure(const std::filesystem::path &package,const at1_text::ColdTextElf 
         error=e.what();state.configured=false;state.targets.clear();state.blob.clear();state.help_pages.clear();
         state.static_sources.clear();state.static_blob_offsets.clear();state.flow_offset=0;state.flow_cache.clear();state.skill_flow_profiles.clear();return false;
     }
-}
-bool configure(const std::filesystem::path &package,const std::filesystem::path &elf,
-               at1_text::Mode mode,const at1_text::NativeFontConfig &font,std::string &error) {
-    try {auto b=read(elf,16u<<20);return configure(package,b,mode,font,error);}catch(const std::exception &e){error=e.what();return false;}
 }
 std::span<const std::uint8_t> guest_blob() {return state.blob;}
 std::span<const char32_t> required_glyphs() {return state.glyphs;}

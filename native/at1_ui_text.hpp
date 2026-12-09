@@ -49,8 +49,6 @@ inline bool configure(const std::filesystem::path &package, std::span<const std:
                at1_text::Mode mode, const at1_text::NativeFontConfig &font, std::string &error) {
     return configure(package, at1_text::ColdTextElf(elf), mode, font, error);
 }
-bool configure(const std::filesystem::path &package, const std::filesystem::path &elf,
-               at1_text::Mode mode, const at1_text::NativeFontConfig &font, std::string &error);
 // Diagnostics/controlled observers may inspect the padded payload or explicitly
 // publish a copied legal shared-heap subspan. Production observe() ensures and
 // publishes it automatically through at1_text_heap.hpp at a bound entry seam.
