@@ -1,6 +1,6 @@
 """Real edit/transform/export/verify, with the existing synthetic PE boundary.
 
-Run the production stages after a previously qualified name stage, including
+Compile the edited profile from admitted raw translator output, including
 resource, audio and the authenticated effects and screen transitions.
 """
 
@@ -34,16 +34,11 @@ def digest(data):
 
 @pytest.fixture(scope='module')
 def edited_delivery(tmp_path_factory):
-    predecessor = os.environ.get('AT1_EDIT_NAME_STAGE')
+    raw = os.environ.get('AT1_RAW_GENERATED') or os.environ.get('AT1_GENERATED')
     elf = os.environ.get('AT1_ELF')
-    if not predecessor or not elf:
-        pytest.skip('qualified private name stage and ELF not supplied')
-    predecessor, elf = Path(predecessor), Path(elf)
-    record = json.loads((predecessor/'at1-name-instrumentation.json').read_text())
-    assert record['format'] == 'at1-name-unit-output-v1'
-    assert record['input']['elf_sha256'] == digest(elf.read_bytes()) == port.RESOURCE_ELF_SHA
-    for name, expected in record['files'].items():
-        assert digest((predecessor/name).read_bytes()) == expected, name
+    if not raw or not elf or not (Path(raw) / 'at1-raw-ee-translation.json').is_file():
+        pytest.skip('admitted private raw translation and ELF not supplied')
+    raw, elf = Path(raw), Path(elf)
     work = tmp_path_factory.mktemp('edit-delivery')
     old_env = {key:os.environ.get(key) for key in ('AGENT_RUN_DIR','AGENT_OUT_DIR')}
     os.environ.update(AGENT_RUN_DIR=str(work), AGENT_OUT_DIR=str(work))
@@ -53,11 +48,7 @@ def edited_delivery(tmp_path_factory):
         # The resource tools read the original runtime adapter sources directly.
         runtime_sources = ROOT/'upstream/runtime'
         shutil.copytree(runtime_sources, case.project/'upstream/runtime', dirs_exist_ok=True)
-        for name in build._NATIVE_SOURCES.AUDIO_RUNTIME_ADAPTERS:
-            shutil.copyfile(runtime_sources/name, case.runtime/name)
-        setters = case.native_receipt['battle_pointer_hooks']['setter_sources']
-        for name in setters:
-            setters[name] = port.binding(case.runtime/name)
+        shutil.copytree(runtime_sources, case.runtime, dirs_exist_ok=True)
         blob, baseline, *_ = fixture.package_fixture(work/'baseline', 2)
         (work/'baseline.at1res').write_bytes(blob)
         (work/'baseline.json').write_text(json.dumps(baseline))
@@ -76,28 +67,14 @@ def edited_delivery(tmp_path_factory):
         receipt = case.native_receipt
         receipt['canonical_native_sources'][manifest] = port.digest(case.project/manifest)
         receipt['resource_manifest'] = build.resource_manifest_binding(case.project)
+        case.rebind_runtime_receipt()
         generated = work/'generated'
-        stages = build.NATIVE_TRANSFORMS
-        start = next(i+1 for i,(mode,_) in enumerate(stages) if mode=='name_text')
-        name_stage = work/'name-stage'
-        shutil.copytree(predecessor, name_stage)
-        for mode, _, _, binding, _ in build.generate_native_sources(
-                name_stage, generated, elf, case.runtime, stages=stages[start:], project=case.project):
-            if binding is not None:
-                receipt[mode + '_hooks']['binding'] = {'path': str(binding), **port.binding(binding)}
-        for mode, filename in stages:
-            hook = receipt[mode+'_hooks']
-            path = generated/filename
-            hook['receipt'] = {'path': str(path), **port.binding(path)}
-            if 'binding' in hook:
-                sidecar = Path(hook['binding']['path']).name
-                target = generated/sidecar
-                if not target.exists():
-                    shutil.copyfile(work/sidecar, target)
-                hook['binding'] = {'path': str(target), **port.binding(target)}
+        compilation = build.compile_native_sources(raw, elf, case.runtime, project=case.project)
+        compilation.write(generated)
+        path = generated / port.COMPILATION_RECEIPT
+        receipt['native_compilation'] = {'path': str(path), **port.binding(path)}
         receipt['generated'] = str(generated)
         receipt['ui_source_profile'] = build.validate_ui_profile_receipt(generated, receipt, case.project)
-        receipt['native_slices'], _ = build.validate_pipeline_receipts(generated, case.runtime, receipt, case.project)
         case.rebind_runtime_receipt()
         yield case,work/'edited'
     finally:
@@ -123,7 +100,9 @@ def test_edited_resource_actual_delivery_and_helper_negatives(edited_delivery,pl
     assert {name: provenance['native_slice_tools'][name] for name in helpers} == tool_bindings
     if player:
         assert provenance['native_resources']['producer']==port.binding(case.project/EDIT_TOOLS[0])
-        adapters = provenance['native_slices']['resource']['adapter_sources']
+        with zipfile.ZipFile(good) as archive:
+            compilation = json.loads(archive.read('diagnostics/build/' + port.COMPILATION_RECEIPT))
+        adapters = compilation['stages']['resource']['adapter_sources']
         assert {name: adapters[name] for name in helpers} == {name: pin['sha256'] for name,pin in tool_bindings.items()}
         with zipfile.ZipFile(good) as archive: wrong_files={n:archive.read(n) for n in archive.namelist()}
         wrong=json.loads(wrong_files['package-manifest.json'])
@@ -151,7 +130,7 @@ def test_edited_resource_actual_delivery_and_helper_negatives(edited_delivery,pl
             bad=case.root/'edited-bad.zip'
             with zipfile.ZipFile(bad,'w',compression=zipfile.ZIP_DEFLATED) as archive:
                 for name,content in files.items():archive.writestr(name,content)
-            rejection = 'native (slice|resource archive)'
+            rejection = 'native (slice|resource archive|compilation source provenance)'
             if not player and helper in port.COMPONENT_TOOLS:
                 rejection += '|archive component game-data tool binding mismatch: ' + re.escape(helper) + '$'
             with pytest.raises(ValueError,match=rejection):
