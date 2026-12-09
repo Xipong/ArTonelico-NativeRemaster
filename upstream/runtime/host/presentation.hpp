@@ -89,6 +89,13 @@ public:
         last_admitted_ = now;
         have_admitted_ = true;
     }
+    // An expired cap constrains source work only when it is actually the
+    // reason a new image cannot be recorded. An occupied WSI/recording slot
+    // must not fragment the source into quarter-millisecond turns.
+    double source_budget_ms(double cap_budget, bool cap_limited) const noexcept {
+        return active_ ? 4.0 : cap_limited ? cap_budget : 1.0;
+    }
+    unsigned source_limit() const noexcept { return active_ ? 4u : 1u; }
     std::uint64_t peak_pending() const { return peak_pending_; }
     std::uint64_t episodes() const { return episodes_; }
     std::uint64_t deferred_turns() const { return deferred_turns_; }

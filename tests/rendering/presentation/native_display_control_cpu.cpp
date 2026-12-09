@@ -1223,13 +1223,18 @@ void blank_sources() {
         assert(pg::publish(std::move(source)));
         ps2::post_present();
     }
-    assert(gpu::received_hud.empty());
-    for(unsigned i=0;i<12;++i) {
-        assert(ps2::renderer::render_pending(true,{},1000)==ps2::Rendered::presented);
-        const auto &hud=gpu::received_hud.at(i);
-        assert(hud.frame==first+i && hud.party.ticket.invocation==900+i && hud.party.count==i+1);
-        assert(hud.pointer && hud.pointer->ticket.identity.source==first+i &&
-               *std::static_pointer_cast<const unsigned>(hud.pointer->actions)==i);
+    assert(gpu::received_hud.empty() && queue::render().pending_pictures()==12);
+    unsigned delivered=0;
+    for(unsigned batch=0;batch<3;++batch) {
+        const auto witness=[&](const DisplayPicture &) {
+            const auto i=delivered++;
+            const auto &hud=gpu::received_hud.at(i);
+            assert(hud.frame==first+i && hud.party.ticket.invocation==900+i && hud.party.count==i+1);
+            assert(hud.pointer && hud.pointer->ticket.identity.source==first+i &&
+                   *std::static_pointer_cast<const unsigned>(hud.pointer->actions)==i);
+        };
+        assert(ps2::renderer::render_pending(true,witness,1000,4)==ps2::Rendered::presented);
+        assert(delivered==4*(batch+1) && queue::render().pending_pictures()==12-delivered);
     }
     assert(queue::render().empty());
 }

@@ -260,17 +260,24 @@ void persisted_live_rate_changes(const std::filesystem::path &directory) {
 void source_catchup_protects_ordered_ingress() {
     hp::SourceCatchup recovery;
     assert(recovery.allow_visual(0, false, zero));
+    assert(recovery.source_limit()==1);
+    assert(recovery.source_budget_ms(.25,true)==.25);
+    assert(recovery.source_budget_ms(.25,false)==1.0);
     recovery.admitted(zero);
     assert(recovery.allow_visual(2, false, zero + 1ms));
     assert(!recovery.allow_visual(3, false, zero + 2ms));
+    assert(recovery.source_limit()==4);
+    assert(recovery.source_budget_ms(.25,true)==4.0 && recovery.source_budget_ms(.25,false)==4.0);
     assert(!recovery.allow_visual(2, false, zero + 49ms)); // hysteresis
     assert(recovery.allow_visual(256, false, zero + 50ms));
+    assert(recovery.source_limit()==4 && recovery.source_budget_ms(.25,true)==4.0);
     recovery.admitted(zero + 50ms);
     assert(!recovery.allow_visual(256, false, zero + 51ms));
     assert(recovery.allow_visual(256, true, zero + 51ms)); // exact capture / menu
     recovery.admitted(zero + 51ms);
     assert(!recovery.allow_visual(256, false, zero + 52ms));
     assert(recovery.allow_visual(1, false, zero + 53ms)); // recovered
+    assert(recovery.source_limit()==1 && recovery.source_budget_ms(.25,false)==1.0);
     assert(recovery.allow_visual(2, false, zero + 54ms));
     assert(recovery.peak_pending() == 256 && recovery.episodes() == 2);
     assert(recovery.deferred_turns() == 4);

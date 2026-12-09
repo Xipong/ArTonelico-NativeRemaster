@@ -110,7 +110,7 @@ void publish_window_mode() {
         ps2::wake_render_thread();
 }
 
-bool service_gpu_presentation(ps2::tail_trace::WindowPresentTrace *trace, bool allow_record) {
+PresentationService service_gpu_presentation(ps2::tail_trace::WindowPresentTrace *trace, bool allow_record) {
     using ps2::tail_trace::WindowDecision;
     const auto begin=trace ? ps2::tail_trace::Clock::now() : ps2::tail_trace::Clock::time_point{};
     WindowDecision result=WindowDecision::unavailable;
@@ -130,7 +130,7 @@ bool service_gpu_presentation(ps2::tail_trace::WindowPresentTrace *trace, bool a
         }
     }
     if (trace) trace->decision(ps2::picture_frame(),true,result,false,begin,host_presentation::boundary.deadline());
-    return result==WindowDecision::admitted;
+    return {result==WindowDecision::admitted,result==WindowDecision::capped};
 }
 
 void wait_for_render_event(std::uint32_t ticket, bool held_head, bool awaiting_gpu) {
@@ -287,18 +287,21 @@ int run_window(const std::function<int()> &emulate,
         const bool exact_or_interactive=drain_diagnostic_sources ||
             g_render_window.load(std::memory_order_acquire)!=WindowMode::animating;
         const bool allow_record=source_catchup.allow_visual(ps2::pending_source_pictures(),exact_or_interactive);
-        if (service_gpu_presentation(trace_slow || trace_prior ? present_trace.get() : nullptr,allow_record))
-            source_catchup.admitted();
-        // A deferred optional output no longer owns the overdue cap deadline.
-        // Give ordered preparation a bounded larger slice (not a blocking drain).
-        const auto budget=allow_record ? host_presentation::boundary.work_budget_ms(1.0) : 4.0;
+        const auto service=service_gpu_presentation(trace_slow || trace_prior ? present_trace.get() : nullptr,allow_record);
+        if (service.admitted) source_catchup.admitted();
+        // A cap that cannot currently admit a picture must not keep slicing
+        // the mandatory source tape. During recovery keep the full bounded
+        // source slice even when a periodic visual attempt has been offered.
+        const auto budget=source_catchup.source_budget_ms(
+            service.cap_limited ? host_presentation::boundary.work_budget_ms(1.0) : 1.0,
+            service.cap_limited);
         const bool capture_held=ps2::renderer::gpu::capture_source_pending();
         const auto render_begin = trace_window ? WaitLog::Clock::now() : WaitLog::Clock::time_point{};
         const auto rendered = [&] {
             if (capture_held) return ps2::Rendered::idle;
             const ps2::hitch_history::Scope work("render-turn", "graphics", prior_marker, observed_wake, 0,
                                                 std::chrono::milliseconds(1));
-            return ps2::render_pending(true, {}, budget);
+            return ps2::render_pending(true, {}, budget, source_catchup.source_limit());
         }();
         const bool idle = rendered == ps2::Rendered::idle || ps2::render_waiting(rendered);
         const auto marker = trace_window || hitch_history ? ps2::picture_frame() : 0;
