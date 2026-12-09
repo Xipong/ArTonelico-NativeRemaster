@@ -6,7 +6,7 @@ Use this guide for the System PC page's glyphs, spacing, blurry text, missing dr
 
 1. [draw_native_list](../../../native/at1_system_menu.cpp) validates the real widget-list owner, caller, extension, epoch, list records/strings, source context, coordinates and fade. It constructs a 432×268 logical canvas and publishes it in the existing native draw order. Preceding chrome already belongs to that queue. An identified native page requires an available compositor and successful submission; a failed owned submission terminates the draw. Source positions, plate geometry and glyph metrics remain logical coordinates.
 2. [Canvas and glyph instances](../../../native/at1_native_ui.hpp) carry immutable glyph tiles, positioned quads, explicit source paint and fade (0–128). Each quad retains an absolute X origin in 1/24 logical pixels. Keep at least one logical pixel of advance and reset the pen on a new line; the renderer quantizes on its destination grid.
-3. The display or offscreen surface supplies its native color image, logical extent, clipping rectangle and alpha write policy to the [canvas renderer](../../../upstream/runtime/runtime/src/render/gpu/gpu.cpp). The canvas owns its ink, source-over blend and placement. The scene projects it into the fitted viewport and keeps the image alive until submission completes.
+3. The display or offscreen surface supplies its native color image, logical extent, clipping rectangle and alpha write policy to the [canvas renderer](../../../upstream/runtime/runtime/src/render/gpu/display/source.cpp). The canvas owns its ink, source-over blend and placement. The scene projects it into the fitted viewport and keeps the image alive until submission completes.
 
 ## Font and coverage
 

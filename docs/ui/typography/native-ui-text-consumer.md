@@ -10,7 +10,7 @@ Cache keys include decoded text, ink role, cell metrics, fractional pen phase an
 
 ## Direct strings and their owners
 
-[at1_ui_text.cpp](../../../native/at1_ui_text.cpp) verifies the retail ELF, maps one PT_LOAD file span and checks the NUL-inclusive bytes against guest RAM. The [instrumenter](../../../tools/instrument_ui_text_units.py) reads hooks and order from the [binding](../../../config/game-bindings/slps-25604-ui.json). The opening .at1ui includes 264 records. 263 are direct candidates. The bound 使用【%s】 at file offset 0092e128 requires a formatted-string producer.
+[catalog.cpp](../../../native/ui/text/catalog.cpp) verifies the retail ELF, maps one PT_LOAD file span and checks the NUL-inclusive bytes against guest RAM. The [instrumenter](../../../tools/instrument_ui_text_units.py) reads hooks and order from the [binding](../../../config/game-bindings/slps-25604-ui.json). The opening .at1ui includes 264 records. 263 are direct candidates. The bound 使用【%s】 at file offset 0092e128 requires a formatted-string producer.
 
 | Source | Admission and effect |
 |---|---|
@@ -35,7 +35,7 @@ Check the whole run against live ink bounds, then publish after native chrome an
 
 ## Copied strings and external choices
 
-[0x13f2e8](../../../native/at1_ui_text.cpp) proves the original source in s8, retail GP and native ID, one of five 480-byte slots, copy at slot+244 (234 bytes), object at slot+64 and the saved caller/frame. Verify returns 13f3d8/13f408/13f438/13f4ac and the source JAL. Retire the prior generation before reuse. [present_external_dialogue](../../../native/at1_text_overlay.cpp) publishes layout outside the retail copy buffer.
+[0x13f2e8](../../../native/ui/text/dialogue.cpp) proves the original source in s8, retail GP and native ID, one of five 480-byte slots, copy at slot+244 (234 bytes), object at slot+64 and the saved caller/frame. Verify returns 13f3d8/13f408/13f438/13f4ac and the source JAL. Retire the prior generation before reuse. [present_external_dialogue](../../../native/at1_text_overlay.cpp) publishes layout outside the retail copy buffer.
 
 EVD choices use bind_external with a generation and exact original/translated buffers, then unbind_external before reuse, free or reload. Preserving that generation's live pointer is required across later direct UI publications. [AOT UI](../../../tests/test_native_ui_text.py) · [Choice fixture](../../../tests/test_native_external_dialogue.py)
 

@@ -4,12 +4,28 @@
 |---|---|
 | Запуск и настройки | [Вход Windows](../native/port_launcher.cpp) выбирает установку, язык и настройки. [Host](../upstream/runtime/host/main.cpp) запускает игровую сессию |
 | Игровая логика | [EE-транслятор](../upstream/runtime/recomp/main.cpp), [порядок преобразований](../tools/build_windows.py), [запуск и сохранение состояния](../upstream/runtime/runtime/src/system.cpp) |
-| Публикация мира и время | [Публикация состояния](../upstream/runtime/runtime/src/render/renderer.cpp), [часы визуальной сцены](../upstream/runtime/host/visual_clock.hpp), [контракт показа](rendering/presentation/presentation-timing.md) |
-| Рендеринг | [Запись сцены](../upstream/runtime/runtime/src/render/gpu/hwdraw.cpp), [подготовка изображения](../upstream/runtime/runtime/src/render/gpu/gpu.cpp), [очередь Vulkan](../upstream/runtime/engine/vulkan/src/commands/queue.rs), [вывод и восстановление swapchain](../upstream/runtime/runtime/src/render/gpu/surface_worker.hpp) |
+| Публикация мира и время | [Команды мира](../upstream/runtime/runtime/src/render/source/world.cpp), [исходный кадр](../upstream/runtime/runtime/src/render/source/presentation.cpp), [часы визуальной сцены](../upstream/runtime/host/visual_clock.hpp), [контракт показа](rendering/presentation/presentation-timing.md) |
+| Рендеринг | [Команды сцены](../upstream/runtime/runtime/src/render/source), [запись GPU](../upstream/runtime/runtime/src/render/gpu/scene), [подготовка и показ кадра](../upstream/runtime/runtime/src/render/gpu/display), [очередь Vulkan](../upstream/runtime/engine/vulkan/src/commands/queue.rs) |
 | Ресурсы | [Импорт установленных компонентов](../tools/build_component_data.py), [игровой доступ к файлам](runtime/native-file-io.md) |
 | Управление и интерфейс | [Окно SDL](../upstream/runtime/host/window.cpp), [события ввода](input/core/native-input-events.md), [разметка интерфейса](ui/ui-authoring.md) |
 | Текст и звук | [Редактирование реплик](../localization/EDITABLE_DIALOGUE.md), [текстурные надписи](localization/editing-texture-labels.md), [звуковые подсистемы](audio/README.md) |
 | Проверка и поставка | [Компоненты и AOT](testing/portable-validation.md), [Windows PLAYER](testing/native-player-baseline.md), [упаковка](build/portable-package.md) |
+
+## Где находится реализация
+
+| Каталог | Ответственность |
+|---|---|
+| [`render/source`](../upstream/runtime/runtime/src/render/source) | `world` публикует и принимает упорядоченные команды мира; `screen` собирает экранные примитивы; `material` ведёт привязки материалов и поверхностей. `ui` владеет очередью интерфейса и хранением растров, `capture` — квитанциями захвата, `presentation` — публикацией исходного кадра, `checkpoint` — сохранением и восстановлением. |
+| [`render/gpu/scene`](../upstream/runtime/runtime/src/render/gpu/scene) | GPU-ресурсы сцены, материалы, World/Screen/Canvas, история визуальных состояний и запись проходов. `hwdraw.cpp` оставляет вход и завершение подсистемы. |
+| [`render/gpu/display`](../upstream/runtime/runtime/src/render/gpu/display) | Устройство, загрузка изображений, исходные команды, сохранённый кадр, слои интерфейса, захват, отправка и показ. |
+| [`host/window`](../upstream/runtime/host/window) | SDL-ввод и привязки, аудиоустройство, настройки, быстрое меню, планирование показа и диагностика. `window.cpp` связывает жизненный цикл окна и сессии. |
+| [`native/input/desktop`](../native/input/desktop) | Единый координатор мыши: жизненный цикл ввода, меню, дополнительные экраны, поле, бой, инвентарь, действия и привязка к показанному изображению. |
+| [`native/ui/text`](../native/ui/text) | Каталог переводов, исходные строки, составные сообщения, перенос текста, подписи, шрифты и диалоги. `at1_ui_text.cpp` маршрутизирует наблюдения игрового кода. |
+
+`renderer.cpp` управляет жизненным циклом рендерера и диспетчеризует очередь.
+Приватные заголовки остаются рядом с реализацией; внешние потребители используют
+`renderer.hpp`, `gpu.hpp`, `hwdraw.hpp`, `window.hpp`, `at1_desktop_pointer.hpp`
+и `at1_ui_text.hpp`.
 
 ## Контракты между владельцами
 

@@ -69,7 +69,7 @@ PLAYER требуется проверить вход в поле, открыт�
 640×448 в область 1440×1080 логических единиц. Поправка к обеим границам
 UV на каждой оси равна `−0.5 * UV_span / original_XY_span`; знак сохраняется
 для отражения. Сохраняются дробные координаты, scissor и плотность подписи.
-[`draw_original_hud`](../../../upstream/runtime/runtime/src/render/gpu/at1_hud_gpu.inc)
+[`draw_original_hud`](../../../upstream/runtime/runtime/src/render/gpu/display/hud.cpp)
 проверяет материал, цель и принадлежащие источнику изображение и палитру.
 
 Раскладкой управляет один `hud_layout::resolve` поверх исходной доски 4:3.

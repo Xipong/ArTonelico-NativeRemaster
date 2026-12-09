@@ -17,7 +17,7 @@ EE исполняет игровые обновления и публикует 
 | Проецируемые формы | `at1_projected_source.hpp`, `at1_geometry_record_source.hpp` и `at1_animated_strip_source.hpp` передают завершённую геометрию, STQ, RGBA, XYZ, fog и выбранные ресурсы |
 | Состояние | `at1_visual_state.hpp`, `at1_field_camera.hpp`, `at1_scene_camera.hpp`, `at1_hip_game_pose.hpp` публикуют кривые, скелеты и отдельные игровые матрицы picking |
 | Изображения | `at1_texture_manager.hpp`, `at1_hip_textures.hpp`, `native_image_resources.hpp` и `native_image_binding.hpp` публикуют image/mip/palette revisions |
-| Цвет и глубина | `at1_display_resources.hpp` и `at1_surface_resources.hpp` создают ColorId/DepthId. `hwdraw.cpp` связывает их с нативными attachments |
+| Цвет и глубина | `at1_display_resources.hpp` и `at1_surface_resources.hpp` создают ColorId/DepthId. `render/gpu/scene/surfaces.cpp` связывает их с нативными attachments |
 | Доставка и выборка | `renderer.cpp`, `queue.hpp` и `ordered_pages.hpp` доставляют команды. `OwnedScene::record_at` и `VisualSceneOutput` закрепляют порядок, параметры и leases изображения |
 
 Обязательные записи получают место в растущем SPSC-журнале. `try_post`

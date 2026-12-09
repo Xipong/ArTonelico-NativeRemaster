@@ -86,14 +86,10 @@
 +static void enqueue_checkpoint(const CheckpointRequest &request) {
      if (!queue::active()) {
          render_state(request);
-@@ -3177,7 +3180,15 @@
+@@ -3177,4 +3180,12 @@
      queue::render().post_boundary({queue::kState, 0, 0, target});
      while (g_state_done.load(std::memory_order_acquire) == seen) queue::wait(g_state_done, seen);
--    if (g_state_error) std::rethrow_exception(g_state_error);
--}
--
--}
-+    if (g_state_error) std::rethrow_exception(g_state_error);
+     if (g_state_error) std::rethrow_exception(g_state_error);
 +}
 +
 +void qa_surface_capture(ps2::state::Stream &s) {
@@ -102,10 +98,7 @@
 +void state(ps2::state::Stream &s,at1_tim2_transfer::Publications *receipts) {
 +    s.tag("native-scene");
 +    enqueue_checkpoint({false,s,frame_count(),scene_source::world_epoch.load(std::memory_order_acquire),receipts});
-+}
-+
-+}
- 
+ }
 --- a/upstream/runtime/runtime/src/render/gpu/gpu.hpp
 +++ b/upstream/runtime/runtime/src/render/gpu/gpu.hpp
 @@ -92,5 +92,5 @@

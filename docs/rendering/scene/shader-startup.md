@@ -1,6 +1,6 @@
 # Запуск шейдеров Vulkan
 
-[gpu.cpp](../../../upstream/runtime/runtime/src/render/gpu/gpu.cpp) выбирает устройство и поверхность. Требования Vulkan и расширения описаны в [сборке](../../../SOURCE-BUILD.md#сборка-vulkan-renderer), точный допуск находится в [device.rs](../../../upstream/runtime/engine/vulkan/src/device.rs). PS2_GPU_LOW_POWER запрашивает энергоэффективный адаптер. AT1_TEST_SOFTWARE_ADAPTER разрешает CPU-адаптер в headless fixtures.
+[display/device.cpp](../../../upstream/runtime/runtime/src/render/gpu/display/device.cpp) выбирает устройство и поверхность. Требования Vulkan и расширения описаны в [сборке](../../../SOURCE-BUILD.md#сборка-vulkan-renderer), точный допуск находится в [device.rs](../../../upstream/runtime/engine/vulkan/src/device.rs). PS2_GPU_LOW_POWER запрашивает энергоэффективный адаптер. AT1_TEST_SOFTWARE_ADAPTER разрешает CPU-адаптер в headless fixtures.
 
 ## Загрузка до первого кадра
 
