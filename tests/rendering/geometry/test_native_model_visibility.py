@@ -10,6 +10,7 @@ import re
 import subprocess
 
 import pytest
+from native_compilation_fixture import compilation
 
 ROOT = Path(__file__).resolve().parents[3]
 
@@ -22,7 +23,6 @@ def original_model_fixture(tmp_path_factory):
     if not generated or not elf.is_file():
         pytest.skip('exact original AT1_ELF and raw AT1_GENERATED required')
     sys.path.insert(0, str(ROOT / 'tools'))
-    import instrument_text_units as text_units
     import instrument_widescreen_units as wide
     data = elf.read_bytes()
     assert len(data) == wide.ELF_SIZE and hashlib.sha256(data).hexdigest() == wide.ELF_SHA256
@@ -40,9 +40,8 @@ def original_model_fixture(tmp_path_factory):
     }
     raw = {unit: (Path(generated) / f'unit_{unit}.cpp').read_text() for unit in digests}
     for unit, digest in digests.items(): assert hashlib.sha256(raw[unit].encode()).hexdigest() == digest
-    text_folder = tmp_path / 'text-aot'
-    text_units.instrument(generated, text_folder, elf, text_units.snapshot(generated, elf))
-    files = {name: (text_folder / name).read_bytes() for name in wide.COMPOSITION_UNITS}
+    text = compilation('text', raw=Path(generated), elf=elf)
+    files = {name: text.files[name] for name in wide.COMPOSITION_UNITS}
     transformed, _ = wide.composition_transform(files, apply=True)
 
     def span(unit, start, end):

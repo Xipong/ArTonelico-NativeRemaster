@@ -8,11 +8,11 @@ import subprocess
 import sys
 
 import pytest
+from native_compilation_fixture import compilation
 
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / 'tools'))
 import instrument_widescreen_units as wide
-import instrument_text_units as text
 
 AUX_UNITS = {
     '0004': 'a599c27afd01a5eabc99716e2e11cf49e3d927c10f35266489c8acfcec498909',
@@ -23,23 +23,19 @@ AUX_UNITS = {
 
 def test_title_packets(tmp_path):
     elf_path = os.environ.get('AT1_ELF') or os.environ.get('AT1_RETAIL_ELF')
-    wide_input = os.environ.get('AT1_WIDE_GENERATED')
-    aot_path = wide_input or os.environ.get('AT1_GENERATED')
+    aot_path = os.environ.get('AT1_GENERATED')
     if not elf_path or not aot_path:
-        pytest.skip('set AT1_ELF and AT1_WIDE_GENERATED (or pinned AT1_GENERATED) for retail title AOT')
+        pytest.skip('set AT1_ELF and authenticated raw AT1_GENERATED for retail title AOT')
     assert elf_path and aot_path
     elf, aot = Path(elf_path), Path(aot_path)
     wide.elf_binding(elf)
-    if not wide_input:
-        text_stage = tmp_path / 'text-stage'
-        text.instrument(aot, text_stage, elf, text.snapshot(aot, elf))
-        aot = text_stage
+    text = compilation('text', raw=aot, elf=elf)
     for u, digest in AUX_UNITS.items():
-        assert wide.sha((aot / f'unit_{u}.cpp').read_bytes()) == digest
+        assert wide.sha(text.files[f'unit_{u}.cpp']) == digest
     transformed, _ = wide.composition_transform(
-        {n: (aot / n).read_bytes() for n in wide.COMPOSITION_UNITS}, True)
+        {n: text.files[n] for n in wide.COMPOSITION_UNITS}, True)
     src = {u: (transformed[f'unit_{u}.cpp'].decode() if f'unit_{u}.cpp' in transformed
-               else (aot / f'unit_{u}.cpp').read_text()) for u in ('0004', '0005', '0006', '0007', '0074')}
+               else text.files[f'unit_{u}.cpp'].decode()) for u in ('0004', '0005', '0006', '0007', '0074')}
 
     def part(u, lo, hi):
         s = src[u]

@@ -10,6 +10,8 @@ import shutil
 import subprocess
 import sys
 import pytest
+from copy import deepcopy
+from native_compilation_fixture import compilation
 
 ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location('instrument_widescreen_units', ROOT / 'tools/instrument_widescreen_units.py')
@@ -26,48 +28,52 @@ def retail_cxx():
     return [compiler]
 
 
-def test_transform_publishes_bound_files_and_preserves_existing_output(tmp_path, desktop_text_inputs):
-    elf, source = desktop_text_inputs
-    binding = wide.snapshot(source, elf)
+def test_transform_publishes_bound_files_and_preserves_existing_output(tmp_path, raw_aot):
+    from aot_stage import COMPILATION_RECEIPT, validate_compilation_record
+    product = compilation('widescreen', raw=raw_aot)
+    binding = deepcopy(product.record)
     output = tmp_path / 'wide'
-    receipt = wide.instrument(source, output, elf, binding)
-    assert json.loads((output / wide.RECEIPT_NAME).read_bytes()) == receipt
-    assert receipt['files'] == {name: wide.sha((output / name).read_bytes()) for name in binding['files']}
-    assert any(receipt['files'][name] != digest for name, digest in binding['files'].items())
-    assert wide.snapshot(source, elf) == binding
+    receipt = product.write(output)
+    assert json.loads((output / COMPILATION_RECEIPT).read_bytes()) == receipt
+    assert receipt['output'] == {name: wide.sha((output / name).read_bytes()) for name in product.files}
+    assert any(receipt['output'][name] != digest for name, digest in receipt['input'].items())
+    assert product.record == binding
+    assert all((raw_aot / name).read_bytes() == data for name, data in product.original.items())
 
-    previous = (output / wide.RECEIPT_NAME).read_bytes()
-    with pytest.raises(ValueError):
-        wide.instrument(source, output, elf, binding)
-    assert (output / wide.RECEIPT_NAME).read_bytes() == previous
+    previous = (output / COMPILATION_RECEIPT).read_bytes()
+    with pytest.raises(ValueError, match='existing output'):
+        product.write(output)
+    assert (output / COMPILATION_RECEIPT).read_bytes() == previous
 
-    invalid = tmp_path / 'invalid'
-    with pytest.raises(ValueError):
-        wide.instrument(source, invalid, elf, {**binding, 'files': {}})
-    assert not invalid.exists()
+    binding['input']['unit_0009.cpp'] = '0' * 64
+    with pytest.raises(ValueError, match='raw producer/inventory'):
+        validate_compilation_record(binding, complete=False)
 
 
 @pytest.mark.parametrize('value', ['{"a":1,"a":2}', '{"a":NaN}', '{} {}'])
 def test_binding_json_rejects_ambiguous_values(tmp_path, value):
-    path = tmp_path / 'bad.json'
+    from aot_stage import RAW_RECEIPT
+    source = tmp_path / 'units'
+    source.mkdir()
+    (source / 'units.hpp').write_text('// parser fixture\n')
+    (source / 'unit_0000.cpp').write_text('// parser fixture\n')
+    path = source / RAW_RECEIPT
     path.write_text(value)
     output = tmp_path / 'generated'
-    result = subprocess.run([sys.executable, wide.__file__, 'apply', '--input', tmp_path / 'units',
-                             '--elf', ROOT / 'game-data/boot.elf', '--binding', path, '--output', output],
+    result = subprocess.run([sys.executable, ROOT / 'tools/native_compilation.py', '--input', source,
+                             '--elf', ROOT / 'game-data/boot.elf', '--output', output],
                             text=True, capture_output=True, timeout=30)
     assert result.returncode != 0
     assert any(message in result.stderr for message in ('duplicate binding key', 'invalid JSON constant', 'Extra data'))
     assert not output.exists()
 
 
-def test_transformed_projection_preserves_guest_registers_and_coordinates(tmp_path, desktop_text_inputs):
+def test_transformed_projection_preserves_guest_registers_and_coordinates(tmp_path, raw_aot):
     """Execute production-generated hooks, not a separately hand-inserted callback."""
-    elf, source = desktop_text_inputs
+    elf = Path(os.environ['AT1_ELF'])
     include = ROOT / 'upstream/runtime/runtime/include'
-    output = tmp_path / 'actual-wide'
-    binding = wide.snapshot(source, elf)
-    wide.instrument(source, output, elf, binding)
-    text3 = (output / 'unit_0090.cpp').read_text()
+    product = compilation('widescreen', raw=raw_aot, elf=elf)
+    text3 = product.files['unit_0090.cpp'].decode()
     def part(lo, hi):
         return text3[text3.index(f'L_{lo:08X}:'):text3.index(f'L_{hi:08X}:')]
     body = ''.join(part(lo, hi) for lo, hi in [(0x341c70, 0x341cb8), (0x341f68, 0x341f90), (0x342450, 0x342788)])
@@ -76,7 +82,7 @@ def test_transformed_projection_preserves_guest_registers_and_coordinates(tmp_pa
     entry = dict((label, i) for i, label in cases)['L_00342450']
     switch = ''.join(f'case {i}u:goto {label};\n' for i, label in cases)
     body = body.replace('unit_0090(', 'native_unit(')
-    text2 = (output / 'unit_0028.cpp').read_text()
+    text2 = product.files['unit_0028.cpp'].decode()
     projection = text2[text2.index('L_001A24E0:\n') + len('L_001A24E0:\n'):]
     projection = projection.split('    set32(c.r[20], c.r[20].w[0] + 80u);', 1)[0]
     slices = tmp_path / 'actual-slices.cpp'

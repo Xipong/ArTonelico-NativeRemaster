@@ -1,189 +1,100 @@
-"""Exercise the exact pre-GIF instrumentation against the pinned retail AOT."""
-from copy import deepcopy
+"""Authored effects compose in the real compiler; raw corruption fails admission."""
 from hashlib import sha256
 import os
 from pathlib import Path
-import shutil
 import sys
 
-import pytest
+from native_compilation_fixture import assert_raw_mutations_rejected, compilation, transform_stage
 
 ROOT = Path(__file__).resolve().parents[3]
-sys.path.insert(0,str(ROOT/'tools'))
-from build_windows import authored_transition_units
-from instrument_authored_effect_units import EFFECT_UNITS, PRODUCTION_UNITS, RESULT, SCOPES, SITES, SOURCE_HELPERS, apply, plan
+sys.path.insert(0, str(ROOT / 'tools'))
+import instrument_authored_effect_units as effects
+from instrument_scene_units import ACTOR_SCENE_HOOKS
 
 
-def test_authored_effect_binds_and_composes_without_owning_other_writers(tmp_path):
-    elf,generated=(os.getenv(name) for name in ('AT1_ELF','AT1_SYSTEM_MENU_GENERATED'))
-    if not elf or not generated:
-        pytest.skip('requires pinned retail ELF and a verified AOT predecessor')
-    elf,generated=Path(elf),Path(generated)
-    source=tmp_path/'predecessor'
-    source.mkdir()
-    for name in sorted(PRODUCTION_UNITS|set(SCOPES)|set(SOURCE_HELPERS)|{'unit_0001.cpp','unit_000B.cpp','unit_0016.cpp','unit_008F.cpp'}):
-        shutil.copyfile(generated/name,source/name)
-    unrelated=source/'unit_00A0.cpp'
-    unrelated.write_text('// unrelated producer must stay intact\n',encoding='ascii')
-    # Compose an earlier transform outside the owned code region.
-    dispatch=source/'unit_001F.cpp'
-    dispatch.write_bytes(b'// independent predecessor observer\n'+dispatch.read_bytes())
-    binding,files=plan(source,elf)
-    assert all(before!=after for before,after in files.values())
-    before = {name: sha256((source/name).read_bytes()).hexdigest() for name in files}
-    assert authored_transition_units(before, binding['units'])['unit_001E.cpp'] == binding['units']['unit_001E.cpp']['after']
-    output=tmp_path/'authored'
-    apply(source,elf,output,binding)
-    actual={name:(output/name).read_bytes() for name in files}
-    assert (output/RESULT).is_file()
-    assert b'// independent predecessor observer' in actual['unit_001F.cpp']
-    for original_file in source.glob('*.cpp'):
-        if original_file.name not in files:
-            assert (output/original_file.name).read_bytes() == original_file.read_bytes()
-    for name,(before,after) in files.items():
-        assert actual[name]==after and (source/name).read_bytes()==before
+def test_authored_effect_binds_and_composes_without_owning_other_writers(tmp_path, raw_aot):
+    elf = Path(os.environ['AT1_ELF'])
+    predecessor = compilation('audio', raw=raw_aot, elf=elf)
+    product = compilation('authored_effect', raw=raw_aot, elf=elf)
+    before, after = predecessor.files, product.files
+    changes = product.stages['authored_effect']['units']
+    assert set(changes) == effects.PRODUCTION_UNITS
+    for name, binding in changes.items():
+        assert before[name] != after[name]
+        assert binding == {'before': sha256(before[name]).hexdigest(),
+                           'after': sha256(after[name]).hexdigest()}
+    for name in before.keys() - changes.keys():
+        assert after[name] == before[name]
+    assert after['unit_0001.cpp'] == before['unit_0001.cpp']
+    assert predecessor.original == product.original
 
-    # Changed identity, changed call body, and running again on a previously
-    # generated tree must all stop before publishing a fresh output.
-    refused=tmp_path/'refused'
-    wrong=deepcopy(binding)
-    wrong['units']['unit_0009.cpp']['before']='0'*64
-    with pytest.raises(ValueError,match='input binding drift'):
-        apply(source,elf,refused,wrong)
-    original=dispatch.read_bytes()
-    dispatch.write_bytes(original.replace(b'L_0017F244:\n',b'L_0017F244:\n    /* drift */\n',1))
-    with pytest.raises(ValueError,match='AOT body drift'):
-        apply(source,elf,refused,binding)
-    assert not refused.exists()
-    with pytest.raises(ValueError,match='AOT (?:body )?drift'):
-        plan(output,elf)
+    # Isolate only the edit algorithm to check unrelated predecessor bytes.
+    # This synthetic input is never published as a compilation product.
+    inputs = dict(before)
+    inputs['unit_00A0.cpp'] = b'// unrelated producer must stay intact\n'
+    observer = b'// independent predecessor observer\n'
+    inputs['unit_001F.cpp'] = observer + inputs['unit_001F.cpp']
+    saved = dict(inputs)
+    composed, metadata = transform_stage(effects, inputs, elf, original=predecessor.original)
+    assert inputs == saved
+    assert observer in composed['unit_001F.cpp']
+    assert composed['unit_00A0.cpp'] == inputs['unit_00A0.cpp']
+    assert set(metadata['units']) == changes.keys()
+    for name in inputs.keys() - changes.keys():
+        assert composed[name] == inputs[name]
 
-    # Two exact source-owned admissions: mutation of the simulation store
-    # or of the previously unchanged sorter is not a valid author graph.
-    for name, old, new in (
-            ('unit_0018.cpp',b'L_001633FC:\n',b'L_001633FC:\n    /* changed age */\n'),
-            ('unit_000B.cpp',b'L_0012F228:\n',b'L_0012F228:\n    /* changed sorter */\n')):
-        path=source/name
-        clean=path.read_bytes()
-        assert clean.count(old)==1
-        path.write_bytes(clean.replace(old,new,1))
-        with pytest.raises(ValueError,match='particle.*AOT body drift'):
-            plan(source,elf)
-        path.write_bytes(clean)
+    # Every former inverse-normalization case now reaches the same immutable
+    # translator inventory admission as the player and SOURCE compiler.
+    mutations = []
+    raw = product.original
 
-    # Compose the native actor owner and its completed source observations.
-    dispatch.write_bytes(original)
-    hse=source/'unit_0009.cpp'
-    body=hse.read_bytes()
-    marker=b'\nL_00127CA4:\n'
-    from instrument_scene_units import ACTOR_SCENE_HOOKS
-    actor_hook=ACTOR_SCENE_HOOKS[0x127ca4].encode('ascii')
-    body=body.replace(marker,marker+actor_hook,1)
-    plain_condition=b'const bool t = c.r[2].d[0] != 0ull;'
+    def changed(name, anchor, replacement, *, source=None):
+        original = raw[name] if source is None else source
+        assert original.count(anchor) == 1
+        value = original.replace(anchor, replacement, 1)
+        assert value != original
+        mutations.append((name, value))
 
-    def visibility_condition(pc):
+    mutations.append(('units.hpp', raw['units.hpp'] + b'// changed identity\n'))
+    mutations.append(('unit_001E.cpp', after['unit_001E.cpp']))
+    for name, label, comment in (
+        ('unit_001F.cpp', b'0017F244', b'changed call'),
+        ('unit_0018.cpp', b'001633FC', b'changed age'),
+        ('unit_000B.cpp', b'0012F228', b'changed sorter'),
+        ('unit_0009.cpp', b'00127ABC', b'changed projected helper'),
+        ('unit_000A.cpp', b'00128144', b'changed projected helper'),
+        ('unit_000A.cpp', b'00128F2C', b'changed projected helper'),
+        ('unit_001E.cpp', b'001799B0', b'changed helper'),
+        ('unit_001F.cpp', b'0017E110', b'changed helper'),
+        ('unit_001E.cpp', b'0017BB2C', b'changed author'),
+    ):
+        anchor = b'L_' + label + b':\n'
+        changed(name, anchor, anchor + b'    /* ' + comment + b' */\n')
+    for name, spans in effects.SOURCE_HELPERS.items():
+        for lo, _, _ in spans:
+            anchor = f'L_{lo:08X}:\n'.encode()
+            changed(name, anchor, anchor + b'    /* changed arithmetic helper */\n')
+
+    plain = b'const bool t = c.r[2].d[0] != 0ull;'
+
+    def visibility(pc):
         return f'const bool t = !ps2::at1_widescreen::session().native_sprite_visible(c, 0x{pc:08X}u);'.encode()
 
-    def add_visibility(text, pc):
-        label=f'\nL_{pc:08X}:\n'.encode()
-        assert text.count(label)==1
-        prefix,_,tail=text.partition(label)
-        site,next_label,rest=tail.partition(b'\nL_')
-        assert site.count(plain_condition)==1
-        return prefix+label+site.replace(plain_condition,visibility_condition(pc),1)+next_label+rest
-
-    body=add_visibility(body,0x127e40)
-    projected=source/'unit_000A.cpp'
-    projected_body=projected.read_bytes()
-    for label,hook in ((b'00128728',b'ps2::at1_scene_capture::actor_scene::finish_part(c);'),):
-        marker=b'\nL_'+label+b':\n'
-        assert projected_body.count(marker)==1
-        projected_body=projected_body.replace(marker,marker+b'    '+hook+b'\n',1)
-    for pc in (0x128144,0x1284f8):
-        projected_body=add_visibility(projected_body,pc)
-    projected.write_bytes(projected_body)
-    hse.write_bytes(body)
-    composed, files=plan(source,elf)
-    assert composed != binding
-    for path,original,pc in ((hse,body,0x127e40),(projected,projected_body,0x128144),
-                            (projected,projected_body,0x1284f8)):
-        # Each predicate argument belongs to exactly one source branch.
-        # Another known argument must not normalize to the same retail SHA.
-        for other_pc in ({0x127e40,0x128144,0x1284f8}-{pc}):
-            path.write_bytes(original.replace(visibility_condition(pc),visibility_condition(other_pc),1))
-            with pytest.raises(ValueError,match='projected-HSE AOT body drift'):
-                plan(source,elf)
-        path.write_bytes(original)
-    # Move the first predicate to the other eligible branch, leaving its
-    # own branch uninstrumented. A global normalization accepted this edit.
-    moved=projected_body.replace(visibility_condition(0x128144),plain_condition,1)
-    moved=moved.replace(visibility_condition(0x1284f8),visibility_condition(0x128144),1)
-    projected.write_bytes(moved)
-    with pytest.raises(ValueError,match='projected-HSE AOT body drift'):
-        plan(source,elf)
-    projected.write_bytes(projected_body)
-    projected.write_bytes(projected_body.replace(b'::actor_scene::finish_part(c)',b'::actor_scene::begin(c)',1))
-    with pytest.raises(ValueError,match='projected-HSE AOT body drift'):
-        plan(source,elf)
-    projected.write_bytes(projected_body)
-    hse.write_bytes(body.replace(actor_hook,actor_hook.replace(b'::actor_scene::prepare(c)',b'::actor_scene::submit(c)'),1))
-    with pytest.raises(ValueError,match='AOT body drift'):
-        plan(source,elf)
-
-    hse.write_bytes(body)
-    default, production=plan(source,elf)
-    assert default == composed
-    published=tmp_path/'production'
-    apply(source,elf,published,default)
-    for name in ('unit_0001.cpp',):
-        assert (published/name).read_bytes() == (source/name).read_bytes()
-    for name, (before, after) in production.items():
-        assert (published/name).read_bytes() == after
-        assert (source/name).read_bytes() == before
-    for name,label in (('unit_0009.cpp',b'00127ABC'),('unit_000A.cpp',b'00128144'),
-                       ('unit_000A.cpp',b'00128F2C')):
-        helper=source/name
-        original_helper=helper.read_bytes()
-        anchor=b'L_'+label+b':\n'
-        assert original_helper.count(anchor)==1
-        helper.write_bytes(original_helper.replace(anchor,anchor+b'    /* changed projected helper */\n',1))
-        with pytest.raises(ValueError,match='projected-HSE AOT body drift'):
-            plan(source,elf)
-        helper.write_bytes(original_helper)
-
-    for name,spans in SOURCE_HELPERS.items():
-        helper=source/name
-        original_helper=helper.read_bytes()
-        for lo,_,_ in spans:
-            anchor=f'L_{lo:08X}:\n'.encode()
-            helper.write_bytes(original_helper.replace(anchor,anchor+b'    /* changed arithmetic helper */\n',1))
-            with pytest.raises(ValueError,match='helper AOT body drift'):
-                plan(source,elf)
-        helper.write_bytes(original_helper)
-
-    # A source call can remain identical while its helper changes. Every
-    # newly retired author's implementation must still authenticate before
-    # any generated output is published.
-    for name,label in (('unit_001E.cpp',b'001799B0'),('unit_001F.cpp',b'0017E110')):
-        helper=source/name
-        original_helper=helper.read_bytes()
-        anchor=b'L_'+label+b':\n'
-        assert original_helper.count(anchor)==1
-        helper.write_bytes(original_helper.replace(anchor,anchor+b'    /* changed helper */\n',1))
-        with pytest.raises(ValueError,match='plain-effect AOT body drift'):
-            plan(source,elf)
-        helper.write_bytes(original_helper)
-
-    # Every removed wave writer remains an authenticated input.
-    vertical=source/'unit_001E.cpp'
-    original=vertical.read_bytes()
-    anchor=b'L_0017BB2C:\n'
-    assert original.count(anchor)==1
-    vertical.write_bytes(original.replace(anchor,anchor+b'    /* changed author */\n',1))
-    with pytest.raises(ValueError,match='mode-5 AOT body drift'):
-        plan(source,elf)
-    with pytest.raises(ValueError,match='mode-5 AOT body drift'):
-        plan(source,elf)
-    with pytest.raises(ValueError,match='mode-5 AOT body drift'):
-        apply(source,elf,refused,default)
-    assert not refused.exists()
+    for name, pc in (('unit_0009.cpp', 0x127e40), ('unit_000A.cpp', 0x128144),
+                     ('unit_000A.cpp', 0x1284f8)):
+        assert before[name].count(visibility(pc)) == 1
+        assert after[name].count(visibility(pc)) == 1
+        for other_pc in {0x127e40, 0x128144, 0x1284f8} - {pc}:
+            changed(name, visibility(pc), visibility(other_pc), source=before[name])
+    projected = before['unit_000A.cpp']
+    moved = projected.replace(visibility(0x128144), plain, 1)
+    moved = moved.replace(visibility(0x1284f8), visibility(0x128144), 1)
+    mutations.append(('unit_000A.cpp', moved))
+    changed('unit_000A.cpp', b'::actor_scene::finish_part(c)', b'::actor_scene::begin(c)', source=projected)
+    actor_hook = ACTOR_SCENE_HOOKS[0x127ca4].encode()
+    assert actor_hook in before['unit_0009.cpp'] and actor_hook in after['unit_0009.cpp']
+    changed('unit_0009.cpp', actor_hook, actor_hook.replace(b'::actor_scene::prepare(c)', b'::actor_scene::submit(c)'),
+            source=before['unit_0009.cpp'])
+    assert_raw_mutations_rejected(tmp_path, mutations, raw=raw_aot, elf=elf)
+    for name, original in raw.items():
+        assert (raw_aot / name).read_bytes() == original

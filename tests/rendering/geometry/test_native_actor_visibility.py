@@ -7,6 +7,7 @@ import subprocess
 import sys
 
 import pytest
+from native_compilation_fixture import assert_raw_mutations_rejected, compilation
 
 ROOT = Path(__file__).resolve().parents[3]
 
@@ -25,20 +26,21 @@ def test_original_actor_visibility_and_packets(tmp_path):
     import instrument_hse_pose as hse_pose
     data = elf.read_bytes()
     assert len(data) == wide.ELF_SIZE and hashlib.sha256(data).hexdigest() == wide.ELF_SHA256
-    raw = {n: (Path(generated) / n).read_text() for n in wide.VISIBILITY_UNITS}
+    product = compilation('widescreen', raw=Path(generated), elf=elf)
+    raw = {n: product.original[n].decode() for n in wide.VISIBILITY_UNITS}
     modified = {n: wide.visibility_transform(s, n) for n, s in raw.items()}
     motion = {n: scene.instrument_sprite_capture(s, n) for n, s in modified.items()}
+    mutations = []
     for owner, source in raw.items():
-        assert wide.visibility_original(modified[owner], owner) == source
+        assert hashlib.sha256(source.encode()).hexdigest() == wide.VISIBILITY_UNITS[owner]
+        assert modified[owner] == product.files[owner].decode()
         with pytest.raises(ValueError):
             wide.visibility_transform(modified[owner], owner)
-        for change in (modified[owner].replace('!ps2::at1_widescreen::session().native_sprite_visible(', 'ps2::at1_widescreen::session().native_sprite_visible(', 1),
+        for change in (modified[owner], motion[owner],
+                       modified[owner].replace('!ps2::at1_widescreen::session().native_sprite_visible(', 'ps2::at1_widescreen::session().native_sprite_visible(', 1),
                        modified[owner].replace('native_sprite_visible(c,', 'native_sprite_visible(c /*drift*/,', 1),
                        modified[owner].replace('c.budget -=', 'c.budget +=', 1)):
-            with pytest.raises(ValueError):
-                wide.visibility_original(change, owner)
-        assert scene.inverse_sprite_capture(motion[owner]) == modified[owner]
-        effects.authenticate_projected_hse(owner, motion[owner])
+            mutations.append((owner, change.encode()))
     entries = {}
     for owner, source in raw.items():
         unit = owner[5:9]
@@ -60,8 +62,7 @@ def test_original_actor_visibility_and_packets(tmp_path):
     assert hashlib.sha256(ElfImage(data).read(update_begin, update_end-update_begin)).hexdigest()==update_elf
     updated_field=scene.instrument_actor_update(raw_field)
     for changed in (updated_field, raw_field.replace('L_001B43EC:\n','L_001B43EC:\n    c.budget -= 1;\n')):
-        with pytest.raises(ValueError,match='actor simulation update source drift'):
-            scene.instrument_actor_update(changed)
+        mutations.append((field_unit, changed.encode()))
     for name,text in (('original_actor_update',raw_field),('native_actor_update',updated_field)):
         tick=scene.block(text,update_begin,update_end)
         tick=re.sub(r'if \(depth < kMaxDepth\) unit_\w+\(c, \d+u, depth \+ 1u\); else \{ c.pc = (0x[0-9A-F]+u); return; \}',
@@ -79,8 +80,7 @@ def test_original_actor_visibility_and_packets(tmp_path):
                  'else if(pc==0x341f68)original_hse_transform::identity(c);\n'
                  'else ps2::observe_field_turn(c,pc);\n}\n'
                  'void run(Cpu &c) {\n'+field+'} }\n')
-    with pytest.raises(ValueError,match='HSE transform source body drift'):
-        hse_transform.instrument_unit(field_unit,raw_field.replace('L_001B5034:\n','L_001B5034:\n    // drift\n'))
+    mutations.append((field_unit, raw_field.replace('L_001B5034:\n','L_001B5034:\n    // drift\n').encode()))
     for unit,(entry,stop,_,_,_,source,_) in hse_transform.PRIVATE_PRODUCERS.items():
         original=(Path(generated)/unit).read_text()
         native=hse_transform.instrument_unit(unit,original)
@@ -93,8 +93,7 @@ def test_original_actor_visibility_and_packets(tmp_path):
                      'if(pc==0x341f68)original_hse_transform::identity(c);\n'
                      'else observe_private_billboard_turn(c,pc);\n}\n'
                      'void run(Cpu &c) {\n'+body+'} }\n')
-        with pytest.raises(ValueError,match='HSE transform source body drift'):
-            hse_transform.instrument_unit(unit,original.replace(f'L_{entry:08X}:\n',f'L_{entry:08X}:\n    // drift\n'))
+        mutations.append((unit, original.replace(f'L_{entry:08X}:\n',f'L_{entry:08X}:\n    // drift\n').encode()))
     battle_unit='unit_0036.cpp'
     pc,first,last,witness,_=hse_transform.SHARED_PRODUCERS[battle_unit][0]
     battle_source=(Path(generated)/battle_unit).read_text()
@@ -173,9 +172,8 @@ def test_original_actor_visibility_and_packets(tmp_path):
              'default:throw std::runtime_error("unknown clear continuation");}\n'+body+'} }\n')
     battle_source = (Path(generated) / wide.BATTLE_BURST_OWNER).read_text()
     battle_hooked = wide.battle_burst_invocation(battle_source.encode())
-    assert wide.battle_burst_original(battle_hooked) == battle_source
-    with pytest.raises(ValueError):
-        wide.battle_burst_original(battle_hooked.replace(wide.BATTLE_CAMERA_FIT, '', 1))
+    assert battle_hooked == product.files[wide.BATTLE_BURST_OWNER].decode()
+    mutations.append((wide.BATTLE_BURST_OWNER, battle_hooked.replace(wide.BATTLE_CAMERA_FIT, '', 1).encode()))
     copy_view = (Path(generated) / 'unit_000B.cpp').read_text()
     copy_view = copy_view.split('L_0012CA6C:\n', 1)[1].split('\nL_', 1)[0]
     for name, source in (('original_battle_view', battle_source), ('native_battle_view', battle_hooked)):
@@ -186,6 +184,7 @@ def test_original_actor_visibility_and_packets(tmp_path):
         output += ('namespace ' + name + ' { using namespace ps2; void copy_view(Cpu &c) {\n' +
                    copy_view + '} void run(Cpu &c) {\n' + body + '} }\n')
     (tmp_path / 'actor_visibility_aot.inc').write_text(output)
+    assert_raw_mutations_rejected(tmp_path, mutations, raw=Path(generated), elf=elf)
     binary = tmp_path / 'actor-visibility'
     compiler = os.environ.get('AT1_VISIBILITY_CXX', os.environ.get('CXX','clang++'))
     subprocess.run([compiler, '-std=c++20', '-mavx2', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
