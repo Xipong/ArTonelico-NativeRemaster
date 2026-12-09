@@ -105,9 +105,11 @@ class ExportTests(unittest.TestCase):
         cls.addClassCleanup(delattr, cls, '_template')
 
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory(prefix='port seam ', dir=os.environ.get('AGENT_RUN_DIR'))
-        self.addCleanup(self.temp.cleanup)
-        self.root = Path(self.temp.name)
+        workspace = Path(self.enterContext(tempfile.TemporaryDirectory(
+            prefix='port seam ', dir=os.environ.get('AGENT_RUN_DIR'))))
+        self.enterContext(mock.patch.dict(os.environ, AGENT_RUN_DIR=str(workspace), AGENT_OUT_DIR=str(workspace)))
+        self.root = workspace / 'case'
+        self.root.mkdir()
         self.project = self.root / 'project'
         self.runtime = self.root / 'runtime source'
         self.nb = self.root / 'native build'
