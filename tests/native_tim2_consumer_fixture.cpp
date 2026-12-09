@@ -1,5 +1,6 @@
 // CPU-only original AOT loader/allocator/free. HW interrupt bits and cache/IO
 // are controlled boundaries; unknown edges trap. No kernel/game/GPU is launched.
+#include "at1_guest_source_ram.hpp"
 #include "at1_native_resources.hpp"
 #include "at1_native_lzr.hpp"
 #include "at1_scene_lists.hpp"
