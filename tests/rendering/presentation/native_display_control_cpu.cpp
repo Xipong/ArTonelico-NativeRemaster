@@ -71,7 +71,7 @@ namespace at1_scene_capture {void reset_battle_hse(){std::abort();}}
 }
 
 namespace ps2::renderer::gpu {
-Mode g_current_mode=Mode::off;
+bool initialized=false;
 unsigned publications{},source_palettes{};
 bool allow_palette=true;
 std::optional<::at1::display_resources::Turn> published,restored;
@@ -96,7 +96,7 @@ enum class RestoreStep { images, display, surfaces };
 std::vector<RestoreStep> restored_in_order;
 unsigned registry_state=57;
 
-bool init(Mode mode,const SurfaceTarget *) {g_current_mode=mode;return true;}
+bool init(const SurfaceTarget *) {initialized=true;return true;}
 unsigned idle_waits{};
 void wait_idle() {++idle_waits;}
 void service_capture_readbacks() {} // No Vulkan mappings in this source-only fixture.

@@ -2918,7 +2918,7 @@ int main(int argc,char **argv) try {
         if(fixture=="native-program-immutable-color")return pso::exercise(true);
         if(fixture=="native-program-init-failure")return pso::required_failure();
     }
-    need(init(Mode::primary) && g_pc_scene,"headless renderer initialization");
+    need(init() && g_pc_scene,"headless renderer initialization");
     if (check_unlit_triangles) {
         hw::pc_material_test::unlit_triangle_planes();
         return 0;

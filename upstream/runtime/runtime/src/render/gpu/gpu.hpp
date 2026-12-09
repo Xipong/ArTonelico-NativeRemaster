@@ -38,8 +38,6 @@ inline at1::native_ui::CanvasTarget canvas_target(const Context &c) {
         std::min(unsigned(c.scissor>>48)&2047u,c.native_height-1),encoding==PSMCT24};
 }
 
-enum class Mode { off, primary };
-
 struct DisplaySource {
     std::uint64_t native_color{};
     std::uint32_t width{},height{};
@@ -55,9 +53,9 @@ struct SurfaceTarget {
     std::uint32_t width, height;
 };
 
-extern Mode g_current_mode;  // set by init(); read through mode() on every shape, so it is not a call
-inline Mode mode() { return g_current_mode; }
-bool init(Mode m, const SurfaceTarget *target = nullptr);
+// Published after all native pipelines and resources are ready.
+extern bool initialized;
+bool init(const SurfaceTarget *target = nullptr);
 // Render owner after producers stop; also registered after Vulkan startup.
 void shutdown() noexcept;
 void draw(const State &s, const Vertex *v, int count, const at1::hud_source::TextureSource &image, std::uint32_t sample_u=0);

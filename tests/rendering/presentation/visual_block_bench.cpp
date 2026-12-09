@@ -392,7 +392,7 @@ int bench(unsigned w,unsigned h,unsigned warmup,unsigned samples,const char *pat
           unsigned drawable_w,unsigned drawable_h,unsigned look,bool incremental,bool captured_field) {
     if (outlier!=Outlier::none && (w!=logical_w || h!=logical_h))
         throw std::runtime_error("outlier requires a 640x448 scene");
-    need(init(Mode::primary),"initialize native renderer");
+    need(init(),"initialize native renderer");
     const auto scene=make_scene(w,h,0,captured_field);
     // Successive EE publications can hold the same resource-backed field while
     // World samples move between them. Alternate two such owners at each tick.

@@ -309,7 +309,7 @@ int main(int argc,char **argv) {
     OffscreenRenderer renderer;
     try {
         fixture::check(argc==2,"usage: native_hud_window_vulkan OUTPUT_DIRECTORY");
-        fixture::check(init(Mode::primary),"initialize native Vulkan renderer");
+        fixture::check(init(),"initialize native Vulkan renderer");
         const std::string_view mode=argv[1];
         if (mode=="--battle-numbers") {number_pixels::verify();return 0;}
         g_surface=reinterpret_cast<At1VkSurface>(1);

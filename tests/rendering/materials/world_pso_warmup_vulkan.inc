@@ -70,7 +70,7 @@ void verify_frame_masks() {
 int exercise(bool fixed_color) {
     immutable_color=fixed_color;
     ProbeScope driver;
-    need(gpu::init(Mode::primary) && g_pc_scene,"native programs must initialize before the first source");
+    need(gpu::init() && g_pc_scene,"native programs must initialize before the first source");
     driver.state.refuse=true;
     need(cold_states()==0,"native programs must preserve source material pixels");
     verify_frame_masks();
@@ -82,7 +82,7 @@ int exercise(bool fixed_color) {
 int required_failure() {
     ProbeScope driver(true);
     bool initialized=false;
-    try {initialized=gpu::init(Mode::primary);}catch(const std::exception &){}
+    try {initialized=gpu::init();}catch(const std::exception &){}
     need(!initialized,"a missing required native program must fail initialization");
     need(driver.state.refusals>0,"startup must reach the injected Vulkan program refusal");
     std::puts("PASS required native program failure stops publication before rendering on Vulkan");

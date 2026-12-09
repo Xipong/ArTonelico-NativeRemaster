@@ -95,7 +95,7 @@ std::array<WorldMaterialBinding,2> g_world_material_bindings{}; // render owner
 std::uint64_t g_primitives = 0;
 std::atomic<std::uint64_t> reported_primitives{};
 
-bool gpu_on() { return gpu::mode() != gpu::Mode::off; }
+bool gpu_on() { return gpu::initialized; }
 
 using CameraView=std::shared_ptr<const scene_source::VisualWorldState>;
 
@@ -2382,7 +2382,7 @@ static void init_for_window([[maybe_unused]] const WindowTarget *target) {
     gpu::SurfaceTarget surface_target{};
     if (target) surface_target = {static_cast<gpu::SurfaceTarget::Kind>(target->kind), target->display, target->window,
                                   target->surface, target->width, target->height};
-    if (!gpu::init(gpu::Mode::primary, target ? &surface_target : nullptr))
+    if (!gpu::init(target ? &surface_target : nullptr))
         throw std::runtime_error("native GPU initialization failed; no alternate renderer is installed");
     at1_geometry::world_submit.store(submit_world_geometry,std::memory_order_release);
     at1_geometry::world_batch_submit.store(submit_world_batch,std::memory_order_release);
@@ -2526,7 +2526,7 @@ bool attach_window(int kind, void *display, std::uint64_t window, void *surface,
     const WindowTarget window_target{static_cast<WindowTarget::Kind>(kind), display, window, surface, width, height};
     init_for_window(&window_target);
 
-    if (gpu::mode() != gpu::Mode::primary) return false;
+    if (!gpu::initialized) return false;
     const gpu::SurfaceTarget target{static_cast<gpu::SurfaceTarget::Kind>(kind), display, window, surface, width, height};
     return gpu::attach_surface(target);
 }

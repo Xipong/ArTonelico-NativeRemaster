@@ -174,7 +174,7 @@ void check_screen_source() {
     assert(screen_source::submit_material.load()(cpu,update));
     assert(g_state.ctx[0].alpha==0x8000000044ull && g_state.ctx[0].test==0x7100b);
     assert(gpu::rendered.size()==4);
-    gpu::g_current_mode=gpu::Mode::off;
+    gpu::initialized=false;
     assert(!submit(corner) && !screen_source::submit_material.load()(cpu,update));
     assert(gpu::rendered.size()==4);
 }

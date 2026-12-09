@@ -230,7 +230,7 @@ int main(int argc, char **argv) try {
     using Dur = std::chrono::duration<double, std::milli>;
     const auto init_begin = Clock::now();
     const auto init_cpu_begin = thread_cpu_ms();
-    need(init(Mode::primary, nullptr), "headless GPU init failed");
+    need(init(), "headless GPU init failed");
     const auto init_end = Clock::now();
     const auto init_cpu = thread_cpu_ms() - init_cpu_begin;
     prove_adapter();

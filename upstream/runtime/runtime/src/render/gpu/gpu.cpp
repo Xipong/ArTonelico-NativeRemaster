@@ -201,7 +201,6 @@ constexpr std::uint32_t kPrimWords = 28;
 constexpr std::uint32_t kSetupWords = hw::kSceneRasterWords;
 constexpr std::uint32_t kMipWords = hw::kSceneMipWords;
 
-Mode g_mode = Mode::off;
 // Only the synchronous startup owner may unwind to the player launcher. A
 // driver callback or background worker must keep its existing fatal policy.
 thread_local bool g_initializing = false;
@@ -2319,7 +2318,7 @@ void attrs(std::uint32_t *rec, int n, const Vertex &v, bool fst, const Vertex *c
 
 }
 
-Mode g_current_mode = Mode::off;
+bool initialized = false;
 
 static bool prepare_surface(const SurfaceTarget &target);
 static void shutdown_native(bool process_exit) noexcept;
@@ -2401,9 +2400,8 @@ static bool open_vulkan(const SurfaceTarget *target = nullptr) {
     return true;
 }
 
-bool init(Mode m, const SurfaceTarget *target) {
+bool init(const SurfaceTarget *target) {
     authored_scene::wide_geometry_owner.store(false,std::memory_order_release);
-    if (m == Mode::off) return false;
     reset_native_images();
     g_display_resources.reset();hw::scene_surface_bindings({});
     g_surface_readbacks={};
@@ -2414,7 +2412,7 @@ bool init(Mode m, const SurfaceTarget *target) {
             g_initializing = false;
             if (!completed) {
                 hw::authored_scene_device_reset();
-                g_mode = g_current_mode = Mode::off;
+                initialized = false;
             }
         }
     } startup;
@@ -2472,9 +2470,6 @@ bool init(Mode m, const SurfaceTarget *target) {
     g_live_submissions.bind_queue();
     g_capture_readback.prepare(g_device,g_device_lost);
 
-    // Packed raster replay/profiling had its own renderer. Native scenes use
-    // the ordinary ordered submission in both windowed and offscreen runs.
-    const bool window_scene = true;
     if (target && !window_scene_extents_fit(target->width, target->height, g_render_percent)) {
         std::fprintf(stderr, "[video] initial drawable %ux%u at %d%% exceeds native scene GPU limits "
                              "(storage %llu, buffer %llu, texture2D %u); choose a smaller render percentage or drawable\n",
@@ -2513,39 +2508,32 @@ bool init(Mode m, const SurfaceTarget *target) {
         os::env("PS2_AT1_NATIVE_BATTLE_HEADINGS"),os::env("PS2_AT1_NATIVE_BATTLE_STATS"));
     ensure_capacity();
 
-    if (window_scene) {
-        hw::Context hc{g_device, g_layout, g_scale, post::drain, g_discrete_adapter};
-        g_pc_scene = hw::scene_init(hc);
-        if (!g_pc_scene) throw std::runtime_error("native PC scene initialization failed");
-        hw::scene_visual_reset();
-        const auto authored_ready=hw::authored_scene_init(g_device);
-        if (!authored_ready)
-            throw std::runtime_error("native scene material pipeline initialization failed");
-        const auto aspect = ::at1::camera::drawable_aspect(target ? int(target->width) : 0, target ? int(target->height) : 0, g_options.widescreen);
-        ::at1::camera::request_aspect(aspect);
-        ::at1::camera::latch_aspect(); // no EE producer is running during cold init
-        const auto rect=native_video::fit(target ? int(target->width) : 640,target ? int(target->height) : 448,aspect);
-        const auto size = native_video::scene_extent(rect.width, rect.height, g_render_percent);
-        native_scene_extent(size.width, size.height, native_video::kAt1RasterWidth, native_video::kAt1RasterHeight, g_options.widescreen, {}, false, aspect);
-        std::fprintf(stderr, "[video] native PC scene: render %d%%, fitted %dx%d, raster target %ux%u\n",
-                     g_render_percent, rect.width, rect.height, size.width, size.height);
-    }
+    hw::Context hc{g_device, g_layout, g_scale, post::drain, g_discrete_adapter};
+    g_pc_scene = hw::scene_init(hc);
+    if (!g_pc_scene) throw std::runtime_error("native PC scene initialization failed");
+    hw::scene_visual_reset();
+    const auto authored_ready=hw::authored_scene_init(g_device);
+    if (!authored_ready)
+        throw std::runtime_error("native scene material pipeline initialization failed");
+    const auto aspect = ::at1::camera::drawable_aspect(target ? int(target->width) : 0, target ? int(target->height) : 0, g_options.widescreen);
+    ::at1::camera::request_aspect(aspect);
+    ::at1::camera::latch_aspect(); // no EE producer is running during cold init
+    const auto rect=native_video::fit(target ? int(target->width) : 640,target ? int(target->height) : 448,aspect);
+    const auto size = native_video::scene_extent(rect.width, rect.height, g_render_percent);
+    native_scene_extent(size.width, size.height, native_video::kAt1RasterWidth, native_video::kAt1RasterHeight, g_options.widescreen, {}, false, aspect);
+    std::fprintf(stderr, "[video] native PC scene: render %d%%, fitted %dx%d, raster target %ux%u\n",
+                 g_render_percent, rect.width, rect.height, size.width, size.height);
     if (locale_ready.valid()) locale_ready.get();
     at1::hud_source::enabled.store(true,std::memory_order_release);
-    g_mode = m;
-    g_current_mode = m;
-    if (m == Mode::primary) {
-        // Production geometry uses the ordinary source writer and scene_batch.
-        // Never install the former private side painter as a second owner.
-        authored_scene::wide_geometry_owner.store(g_pc_scene,std::memory_order_release);
-    }
+    authored_scene::wide_geometry_owner.store(true,std::memory_order_release);
+    initialized = true;
     startup.completed = true;
     return true;
 }
 
 bool dialogue_scope(at1::dialogue_scene::Edge edge,const at1::dialogue_scene::Ticket &ticket) {
     using at1::dialogue_scene::Edge;
-    if (edge==Edge::cancel || g_mode!=Mode::primary || !g_device || !g_pc_scene) {
+    if (edge==Edge::cancel || !initialized || !g_device || !g_pc_scene) {
         hw::scene_dialogue_cancel();
         return false;
     }
@@ -2586,7 +2574,7 @@ bool draw_native_ui(const at1::native_ui::CanvasTarget &target, const at1::nativ
     const auto refuse = [&](const char *why) { if (reason) *reason = why; return false; };
     // Validate before mutating the native submit arena.
     // Refusal changes no arena, batch, CLUT, target or presentation state.
-    if (g_mode != Mode::primary) return refuse("non-primary-renderer");
+    if (!initialized) return refuse("renderer-not-initialized");
     if (!g_device || !g_pc_scene) return refuse("native-ui-pipeline-unavailable");
     if (const char *why=target.refusal(canvas))return refuse(why);
     if(at1::hud_source::active)return draw_hud_caption(target,canvas,reason);
@@ -2840,7 +2828,7 @@ void WindowPlan::record(At1VkRenderPass pass,WindowRect fitted,std::optional<Win
 bool draw_window_ui(const at1::window_ui::Canvas &canvas,const char **reason) {
     if(reason)*reason=nullptr;
     const auto refuse=[&](const char *why){if(reason)*reason=why;return false;};
-    if(g_mode!=Mode::primary || !g_device || !has_surface() || g_device_lost.load(std::memory_order_acquire))return refuse("window-renderer-unavailable");
+    if(!initialized || !g_device || !has_surface() || g_device_lost.load(std::memory_order_acquire))return refuse("window-renderer-unavailable");
     if(!g_window_pipeline)return refuse("window-pipeline-unavailable");
     if(!at1::window_ui::valid(canvas))return refuse("invalid-window-canvas");
     if(!g_window_pictures.can_stage(canvas.layer,canvas.frame))return refuse("window-source-retired");
@@ -3573,7 +3561,7 @@ void publish_surface(const ::at1::surface_resources::Turn &turn) {
 }
 
 bool draw_authored_scene(std::shared_ptr<const ::at1::effect_author::Group> group,std::uint64_t source,std::uint64_t ticket,at1_authored_effect_ingress::Target destination) {
-    if (!destination || !g_pc_scene || g_mode==Mode::off || !group || group->surfaces.empty()) return false;
+    if (!destination || !g_pc_scene || !initialized || !group || group->surfaces.empty()) return false;
     const auto &clip=group->surfaces.front().clip;
     if (!clip.width || !clip.height) return false;
     const bool trace=hitch_history::enabled();
@@ -3592,7 +3580,7 @@ bool draw_authored_scene(std::shared_ptr<const ::at1::effect_author::Group> grou
 }
 
 SourceProgress flush_until(PresentationClock::time_point deadline,std::uint64_t intervals) {
-    if (g_mode == Mode::off) return SourceProgress::complete;
+    if (!initialized) return SourceProgress::complete;
     flush_all();
     if (auto progress=submit_until(deadline); progress!=SourceProgress::complete)return progress;
     g_hd.publish_ready(intervals);
@@ -3642,7 +3630,7 @@ void stats() {
     if(hud_accepted || hud_refused)
         std::fprintf(stderr,"[native-hud] admitted=%llu refused=%llu (draw admission, not present count)\n",
             static_cast<unsigned long long>(hud_accepted),static_cast<unsigned long long>(hud_refused));
-    if (g_mode == Mode::off) return;
+    if (!initialized) return;
 
     g_hd.report();
     const auto resident_hits=g_resident_hits.load(std::memory_order_relaxed);
@@ -3875,8 +3863,8 @@ static bool prepare_surface(const SurfaceTarget &target) {
 }
 
 bool attach_surface(const SurfaceTarget &target) {
-    if (g_mode != Mode::primary || !g_device) {
-        std::fprintf(stderr, "[gpu] surface attach refused: mode=%d device=%s\n", int(g_mode), g_device ? "ready" : "absent");
+    if (!initialized || !g_device) {
+        std::fprintf(stderr, "[gpu] surface attach refused: initialized=%d device=%s\n", int(initialized), g_device ? "ready" : "absent");
         return false;
     }
     if (!g_surface) {
@@ -4650,7 +4638,7 @@ static void shutdown_native(bool process_exit) noexcept {
     release(g_device,at1VkDeviceRelease);
     release(g_instance,at1VkInstanceRelease);
     g_pc_scene=false;
-    g_mode=g_current_mode=Mode::off;
+    initialized=false;
 }
 
 void shutdown() noexcept { shutdown_native(false); }

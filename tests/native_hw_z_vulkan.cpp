@@ -93,7 +93,7 @@ std::shared_ptr<ScopedDepthWrite> authored_write(At1VkTexture depth) {
 
 void run_paired_depth(const char *output,bool paired,bool saturated,bool mesh_only=false) {
     namespace author=::at1::effect_author;
-    need(init(Mode::primary) && g_scale==1 && g_pc_scene,"production headless paired depth initialization");
+    need(init() && g_scale==1 && g_pc_scene,"production headless paired depth initialization");
     hw::scene_extent(w,h,w,h);
     constexpr unsigned ceiling=0xffffffu,old=0x1234u;
     const auto initial=[saturated](unsigned y) { return saturated && y>=32 ? far_z : old; };
@@ -255,7 +255,7 @@ void run_paired_depth(const char *output,bool paired,bool saturated,bool mesh_on
 }
 
 void run_z(const char *output,std::string_view layout) {
-    need(init(Mode::primary) && g_scale==1 && g_pc_scene,"production headless scene initialization");
+    need(init() && g_scale==1 && g_pc_scene,"production headless scene initialization");
     hw::scene_extent(w,h,w,h);
     const bool wide=layout.ends_with("-wide");
     if (wide) layout.remove_suffix(5);
