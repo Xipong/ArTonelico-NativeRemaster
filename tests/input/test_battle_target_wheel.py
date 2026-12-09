@@ -12,7 +12,7 @@ int main(int argc,char **argv){try{
  check(argc==2,"ELF");std::ifstream file(argv[1],std::ios::binary);std::vector<char> elf((std::istreambuf_iterator<char>(file)),{});
  check(elf.size()==9974324,"ELF size");std::memcpy(g_ram+0x100000,elf.data()+0x1000,9938616);
  bp::set_hooks({observe,pressed,count_target_focus,
-   [](Cpu&c,unsigned p){return co.selector_cancel_pressed(c,{g_ram,kRamSize},p);},
+   [](Cpu&c,unsigned p){return co.selector_pressed(c,{g_ram,kRamSize},p,true);},
    [](Cpu&c,unsigned p,bool down){return co.battle_navigation_pressed(c,dp::Coordinator::SourceRam{g_ram,kRamSize,+[](std::uint32_t at,std::size_t count){
        check(at!=0 || count!=kRamSize,"battle navigation observed the entire guest RAM");
    }},p,down);},nullptr,battle_body_drawn});

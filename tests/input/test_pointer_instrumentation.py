@@ -92,7 +92,7 @@ def test_choice_only_uses_the_desktop_coordinator(actual, tmp_path):
     assert set(receipt['adapter_sources']) == set(pointer.DESKTOP_SOURCES)
     assert set(receipt['hooks']) == {f'{pc:08X}' for pc in (*pointer.LABELS, 0x11e870)}
     operand = 'ld32((c.r[15].w[0] - 5584u))'
-    read = pointer.desktop_selector_read('selector_pressed', operand)
+    read = pointer.desktop_selector_read(operand)
     for name in pointer.UNIT_SHA256:
         expected = (actual / name).read_text()
         for pc, (unit, _) in pointer.LABELS.items():

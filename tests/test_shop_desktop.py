@@ -25,7 +25,7 @@ def main():
  cpp='#include "desktop_pointer.hpp"\n#include "input/desktop/coordinator.hpp"\n#include AT1_KERNEL_CPP\n#include <thread>\n#define main bridge_unit_main\n'+cpp+'\n#undef main\n'+support
  cancel_read='    set32(c.r[15], ld32((c.r[15].w[0] - 5584u)));\n    c.r[15].d[0] = c.r[15].d[0] & 16384ull;'
  assert cpp.count(cancel_read)==1
- cpp=cpp.replace(cancel_read,cancel_read.replace('ld32((c.r[15].w[0] - 5584u))','co.selector_cancel_pressed(c,std::span<std::uint8_t>(g_ram,kRamSize),ld32(0xadea30))'))
+ cpp=cpp.replace(cancel_read,cancel_read.replace('ld32((c.r[15].w[0] - 5584u))','co.selector_pressed(c,std::span<std::uint8_t>(g_ram,kRamSize),ld32(0xadea30),true)'))
  run_items_kernel(cpp, elf, optimization='-O1')
 
 

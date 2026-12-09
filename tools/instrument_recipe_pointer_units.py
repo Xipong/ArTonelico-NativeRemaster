@@ -67,7 +67,7 @@ def desktop_original(name, current):
     elif name == 'unit_0007.cpp':
         raw = current.removeprefix(pointer.DESKTOP_INCLUDE)
         operand = 'ld32((c.r[15].w[0] - 5584u))'
-        replacement = f"    set32(c.r[15], {pointer.desktop_selector_read('selector_pressed', operand)});\n"
+        replacement = f"    set32(c.r[15], {pointer.desktop_selector_read(operand)});\n"
         raw = raw.replace(replacement, pointer.READ)
         expected = pointer.DESKTOP_INCLUDE + raw.replace(pointer.READ_PREFIX+pointer.READ+pointer.AND, pointer.READ_PREFIX+replacement+pointer.AND, 1)
     elif name in dialogue.UNIT_SHA256:
@@ -99,12 +99,12 @@ def edit_unit(name, text, desktop_modal, *, reverse=False):
     pressed = 'ld32((c.r[15].w[0] - 5584u))'
     repeated = 'ld32((c.r[14].w[0] + 8u))'
     if desktop_modal:
-        edits = [(0x11e8f0, 0x11e934, pressed, pointer.desktop_selector_read('selector_cancel_pressed', pressed), 1)]
+        edits = [(0x11e8f0, 0x11e934, pressed, pointer.desktop_selector_read(pressed, cancelling=True), 1)]
         for operand, count in ((pressed, 2), (repeated, 4)):
             call = f'{pointer.DESKTOP_SESSION}.shop_quantity_pressed(c, {pointer.RAM}, {operand})'
             edits.append((0x11f7e4, 0x11fa80, operand, call, count))
     else:
-        edits = [(0x11e830, 0x11e8c0, pressed, pointer.desktop_selector_read('selector_pressed', pressed), 1)]
+        edits = [(0x11e830, 0x11e8c0, pressed, pointer.desktop_selector_read(pressed), 1)]
     for start, end, operand, call, count in edits:
         old, new = (call, operand) if reverse else (operand, call)
         body = source_block(text, start, end)

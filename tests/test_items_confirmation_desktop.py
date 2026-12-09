@@ -17,7 +17,7 @@ def main():
  bodies=bodies.replace('set32(c.r[15],fixture_operand);','set32(c.r[15],ps2::at1_desktop_pointer::session().selector_pressed(c,std::span<std::uint8_t>(g_ram,kRamSize),ld32(0xadea30)));')
  cancel_read='    set32(c.r[15], ld32((c.r[15].w[0] - 5584u)));\n    c.r[15].d[0] = c.r[15].d[0] & 16384ull;'
  assert bodies.count(cancel_read)==1
- bodies=bodies.replace(cancel_read,cancel_read.replace('ld32((c.r[15].w[0] - 5584u))','ps2::at1_desktop_pointer::session().selector_cancel_pressed(c,std::span<std::uint8_t>(g_ram,kRamSize),ld32(0xadea30))'))
+ bodies=bodies.replace(cancel_read,cancel_read.replace('ld32((c.r[15].w[0] - 5584u))','ps2::at1_desktop_pointer::session().selector_pressed(c,std::span<std::uint8_t>(g_ram,kRamSize),ld32(0xadea30),true)'))
  endpoints='void input_native(Cpu&,unsigned,unsigned);\n'+endpoints.replace('void unit_0007(Cpu &c,unsigned e,unsigned d) {','void unit_0007(Cpu &c,unsigned e,unsigned d) {if(e==135){input_native(c,0,d);return;}')
  endpoints=endpoints.replace('void unit_000F(Cpu&c,unsigned e,unsigned d){','void unit_000F(Cpu&c,unsigned e,unsigned d){if(e==289||e==245){set32(c.r[2],0);c.pc=c.r[31].w[0];return;}')
  endpoints+='\nunsigned effects=0,effect_item=0;void unit_0086(Cpu&c,unsigned e,unsigned){check(e==305,"confirmation effect endpoint");++effects;effect_item=c.r[4].w[0];check(c.r[5].sd[0]==-1,"original consume quantity");c.pc=c.r[31].w[0];}\n'

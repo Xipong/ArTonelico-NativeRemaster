@@ -30,7 +30,7 @@ def test_recipe_actions(tmp_path, raw_aot, wide_stage):
     selector=selector.replace(anchor,recipe.PREFIX+'    set32(c.r[15],ps2::at1_desktop_pointer::session().selector_pressed(c,std::span<std::uint8_t>(g_ram,kRamSize),ld32(0xadea30)));\n'+recipe.SUFFIX)
     cancel_read='    set32(c.r[15], ld32((c.r[15].w[0] - 5584u)));\n    c.r[15].d[0] = c.r[15].d[0] & 16384ull;'
     assert selector.count(cancel_read)==1
-    selector=selector.replace(cancel_read,cancel_read.replace('ld32((c.r[15].w[0] - 5584u))','ps2::at1_desktop_pointer::session().selector_cancel_pressed(c,std::span<std::uint8_t>(g_ram,kRamSize),ld32(0xadea30))'))
+    selector=selector.replace(cancel_read,cancel_read.replace('ld32((c.r[15].w[0] - 5584u))','ps2::at1_desktop_pointer::session().selector_pressed(c,std::span<std::uint8_t>(g_ram,kRamSize),ld32(0xadea30),true)'))
     bodies=bodies[:a]+original.wrap('input_native',selector)+bodies[b:]
     # These raw units were fully hashed by the reused source fixture above.
     u10=(raw_aot/'unit_0010.cpp').read_text();u84=(raw_aot/'unit_0084.cpp').read_text();u86=(raw_aot/'unit_0086.cpp').read_text()

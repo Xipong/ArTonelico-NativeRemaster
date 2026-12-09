@@ -66,7 +66,7 @@ def test_exact_composition_reversible_and_drift_refused(transformed,tmp_path,des
                 if unit==path.name:
                     text=text.replace(pointer.call(pc),'')
             operand = 'ld32((c.r[15].w[0] - 5584u))'
-            read = pointer.desktop_selector_read('selector_pressed', operand)
+            read = pointer.desktop_selector_read(operand)
             text=text.replace(f'    set32(c.r[15], {read});\n',pointer.READ)
             assert text.encode()==path.read_bytes()
         elif path.name in pointer.FIELD_UNITS:
@@ -182,7 +182,7 @@ namespace ps2 { void slow_ld128(std::uint32_t,Reg128&){throw std::runtime_error(
     cancel_read='    set32(c.r[15], ld32((c.r[15].w[0] - 5584u)));\n    c.r[15].d[0] = c.r[15].d[0] & 16384ull;'
     assert selector.count(cancel_read)==1
     operand = 'ld32((c.r[15].w[0] - 5584u))'
-    selector=selector.replace(cancel_read,cancel_read.replace(operand,pointer.desktop_selector_read('selector_cancel_pressed', operand)))
+    selector=selector.replace(cancel_read,cancel_read.replace(operand,pointer.desktop_selector_read(operand, cancelling=True)))
     source+=wrap('native_confirm',selector)
     source+=wrap('native_main_result',part((out/'unit_006F.cpp').read_text(),0x2bf5b0,0x2bf5dc))
     # Actual result=2 branch and native cleanup/unwind; cleanup callees are explicit boundaries.

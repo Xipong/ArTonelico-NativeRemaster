@@ -99,7 +99,7 @@ def transform_unit(name, text):
         body = text[lo:hi]
         pattern = r'    set32\(c.r\[15\], ([^\n]+)\);\n(?=    c.r\[15\].d\[0\] = c.r\[15\].d\[0\] & 8192ull;)'
         import instrument_pointer_units as pointer
-        desktop = pointer.desktop_selector_read('selector_pressed', 'ld32((c.r[15].w[0] - 5584u))')
+        desktop = pointer.desktop_selector_read('ld32((c.r[15].w[0] - 5584u))')
         # The composed desktop operand already dispatches to the same coordinator
         # as the retail host's battle hook. Keep the scope for standalone input only.
         body, count = re.subn(pattern, lambda m: m[0] if m[1] == desktop else
@@ -150,7 +150,7 @@ def selector_predecessor(current):
             raise ValueError('exact battle selector ring operand drift')
         predecessor = predecessor.replace(wrapped, operand, 1)
     import instrument_pointer_units as pointer
-    desktop = pointer.desktop_selector_read('selector_pressed', operand)
+    desktop = pointer.desktop_selector_read(operand)
     bare = f'    set32(c.r[15], {SESSION}::scoped_read(c, {operand}));\n'
     if predecessor.count(bare) == 1:
         candidate = predecessor.replace(bare, f'    set32(c.r[15], {operand});\n', 1)

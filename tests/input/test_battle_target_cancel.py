@@ -59,7 +59,7 @@ int main(int argc,char **argv){try{
  st32(SP-8,0x1cf874);st32(SP+40,0x1d12d8);bp::notify(c,bp::Seam::before_target_selector);
  c.r[29].w[0]-=16;
  check(co.selector_pressed(c,{g_ram,kRamSize},0x2000)==0x2000,"native confirm not preserved");
- check(co.selector_cancel_pressed(c,{g_ram,kRamSize},0)==0,"native confirm left queued cancel");
+ check(co.selector_pressed(c,{g_ram,kRamSize},0,true)==0,"native confirm left queued cancel");
  target_accept();check(g_cpu.r[2].sw[0]==-1,"cancel replayed after native confirm");
  for(bool wide:{false,true}){
   transport.publish_environment({true,true,wide,7});target_birth();

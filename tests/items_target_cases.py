@@ -36,7 +36,7 @@ def target_sources(all_party):
     selector=old.part(s,0x11e830,0x11efbc).replace('    set32(c.r[15], ld32((c.r[15].w[0] - 5584u)));','    set32(c.r[15],co.selector_pressed(c,std::span<std::uint8_t>(g_ram,kRamSize),ld32((c.r[15].w[0] - 5584u))));',1)
     cancel_read='    set32(c.r[15], ld32((c.r[15].w[0] - 5584u)));\n    c.r[15].d[0] = c.r[15].d[0] & 16384ull;'
     assert selector.count(cancel_read)==1
-    selector=selector.replace(cancel_read,cancel_read.replace('ld32((c.r[15].w[0] - 5584u))','co.selector_cancel_pressed(c,std::span<std::uint8_t>(g_ram,kRamSize),ld32(0xadea30))'))
+    selector=selector.replace(cancel_read,cancel_read.replace('ld32((c.r[15].w[0] - 5584u))','co.selector_pressed(c,std::span<std::uint8_t>(g_ram,kRamSize),ld32(0xadea30),true)'))
     prefix='void target_hide(ps2::Cpu&,unsigned,unsigned);\n'+prefix
     prefix=prefix.replace('void unit_0070(Cpu&c,unsigned e,unsigned d){','void unit_0070(Cpu&c,unsigned e,unsigned d){if(e==229){target_hide(c,0,d);return;}if(e==178){c.pc=c.r[31].w[0];return;}')
     bodies+=old.wrap('target_hide',old.part(g,0x2c2498,0x2c24d8))

@@ -898,11 +898,11 @@ static int run_game(int argc, char **argv) {
                 ps2::at1_desktop_pointer::session().battle_observe(c, seam, ps2::guest_source_ram());
             },
             [](ps2::Cpu &c, std::uint32_t original) {
-                return ps2::at1_desktop_pointer::session().selector_pressed(c, original);
+                return ps2::at1_desktop_pointer::session().selector_pressed(c, ps2::writable_guest_source_ram(), original);
             },
             ps2::kernel::set_battle_target_pointer_focus,
             [](ps2::Cpu &c, std::uint32_t original) {
-                return ps2::at1_desktop_pointer::session().selector_cancel_pressed(c, original);
+                return ps2::at1_desktop_pointer::session().selector_pressed(c, ps2::writable_guest_source_ram(), original, true);
             },
             [](ps2::Cpu &c,std::uint32_t original,bool down){
                 return ps2::at1_desktop_pointer::session().battle_navigation_pressed(c,ps2::guest_source_ram(),original,down);

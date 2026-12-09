@@ -54,8 +54,9 @@ RECEIPT_NAME = 'at1-pointer-instrumentation.json'
 DESKTOP_SESSION = 'ps2::at1_desktop_pointer::session()'
 DESKTOP_INCLUDE = '#include "input/desktop/coordinator.hpp"\n'
 
-def desktop_selector_read(method, operand):
-    return f'{DESKTOP_SESSION}.{method}(c, {operand})'
+def desktop_selector_read(operand, *, cancelling=False):
+    cancel = ', true' if cancelling else ''
+    return f'{DESKTOP_SESSION}.selector_pressed(c, ps2::writable_guest_source_ram(), {operand}{cancel})'
 
 MENU_LABELS = {
     0x2bec78: ('unit_006F.cpp', '    set32(c.r[29], c.r[29].w[0] - 96u);\n'),
@@ -228,7 +229,7 @@ def instrument(folder, output, elf, binding=None, *, desktop_modal=False):
     # The original ld32 still executes, with unchanged address and all subsequent
     # guest AND/branch/delay/budget/permission/return instructions intact.
     operand = 'ld32((c.r[15].w[0] - 5584u))'
-    read = desktop_selector_read('selector_pressed', operand)
+    read = desktop_selector_read(operand)
     replacement = f'    set32(c.r[15], {read});\n'
     text = text.replace(READ_PREFIX+READ+AND, READ_PREFIX+replacement+AND, 1)
     transformed['unit_0007.cpp'] = text.encode()

@@ -849,7 +849,7 @@ int main(int argc,char **argv){try{
  ps2::st32(0xadea28,0xffff0000u);
  dclick(110,297);c.r[4].w[0]=SLOT;check(co.pressed_read(c,ram,0)==0,"dialogue stole choice click");
  c.r[4].w[0]=ef::M+30;
- check(co.selector_pressed(c,0)==0 && ps2::ld16(ef::M+1058)==2,"foreign selector consumed choice click");
+ check(co.selector_pressed(c,ps2::writable_guest_source_ram(),0)==0 && ps2::ld16(ef::M+1058)==2,"foreign selector consumed choice click");
  const auto choice_revision=ps2::ram_revision::stamp(ef::M+1058,2,true);
  ps2::defer_ram_write(unrelated,1,[&](std::uint8_t *out){*out=0x73;++capture;});
  c.budget=1000000;c.r[4].w[0]=ef::M+28;c.r[29].w[0]=SP;c.r[31].w[0]=0x11111110;native_confirm(c,0,0);
@@ -1976,7 +1976,7 @@ int main(int argc,char **argv){try{
   if(fault==3)transport.publish_environment({true,false,false,35});
   if(fault==4)clock_at(f+3);
   if(fault==5)ps2::st32(mf::N+4,35);
-  if(fault==6||fault==7){if(fault==6)c.r[31].w[0]+=4;else c.r[29].w[0]-=4;check(co.selector_cancel_pressed(c,ram,0)==0,"wrong main cancel source");}
+  if(fault==6||fault==7){if(fault==6)c.r[31].w[0]+=4;else c.r[29].w[0]-=4;check(co.selector_pressed(c,ram,0,true)==0,"wrong main cancel source");}
   if(fault==8){draw_menu(c);clock_at(f+1);co.on_frame_submitted(ram,f+1,false);ack(f+1);flush();draw_menu(c);submit(f+2);ack(f+2);flush();}
   if(fault==9){ps2::st8(mf::N+28,1);ps2::st32(0xadea30,0x2000);c.r[4].w[0]=mf::N+28;c.r[29].w[0]=mf::N-16;c.r[31].w[0]=0x2bec6c;native_confirm(c,0,0);check(c.r[2].w[0]==3,"staged native disabled confirm precedence");ps2::st32(0xadea30,0);}
   selector(c);check(c.r[2].w[0]!=2,"post-stage main cancel replay");

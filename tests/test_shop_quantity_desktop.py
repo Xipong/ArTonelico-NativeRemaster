@@ -15,7 +15,7 @@ def main():
  for u in src:
   expected=(recipe.UNIT_SHA256|recipe.TARGET_UNIT_SHA256).get(f'unit_{u}.cpp',old.PINS.get(u))
   assert hashlib.sha256(src[u].encode()).hexdigest()==expected,u
- read=pointer.desktop_selector_read('selector_pressed','ld32((c.r[15].w[0] - 5584u))')
+ read=pointer.desktop_selector_read('ld32((c.r[15].w[0] - 5584u))')
  replacement=f'    set32(c.r[15], {read});\n'
  before=pointer.DESKTOP_INCLUDE+src['0007'].replace(pointer.READ_PREFIX+pointer.READ+pointer.AND,pointer.READ_PREFIX+replacement+pointer.AND,1)
  src['0007']=recipe.transform_unit('unit_0007.cpp',before,desktop_modal=True)

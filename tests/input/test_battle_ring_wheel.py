@@ -29,7 +29,7 @@ void fault_after_observe(Cpu &c,bp::Seam seam){
  replacements=[
  ('bp::set_hooks({observe,pressed,kernel::set_battle_target_pointer_focus});', '''after_observe=fault_after_observe;
  bp::set_hooks({observe,pressed,kernel::set_battle_target_pointer_focus,
- [](Cpu&c,unsigned p){return co.selector_cancel_pressed(c,{g_ram,kRamSize},p);},
+ [](Cpu&c,unsigned p){return co.selector_pressed(c,{g_ram,kRamSize},p,true);},
  [](Cpu&c,unsigned p,bool d){return co.battle_navigation_pressed(c,{g_ram,kRamSize},p,d);},
  [](Cpu&c,unsigned p,unsigned pc){return co.battle_ring_read(c,dp::Coordinator::SourceRam{g_ram,kRamSize,+[](std::uint32_t at,std::size_t count){
        check(at!=0 || count!=kRamSize,"battle navigation observed the entire guest RAM");

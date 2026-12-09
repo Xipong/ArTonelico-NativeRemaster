@@ -75,7 +75,7 @@ unsigned checked_guest_selector(Cpu &c,unsigned original,bool cancel){
  constexpr auto unrelated=kRamSize-32;
  bool completed=false;
  const auto pending=defer_ram_write(unrelated,1,[&](std::uint8_t *guest){*guest=0x6a;completed=true;});
- const auto operand=cancel?co.selector_cancel_pressed(c,original):co.selector_pressed(c,original);
+ const auto operand=co.selector_pressed(c,ps2::writable_guest_source_ram(),original,cancel);
  const bool joined=completed;
  ram_observe_through(pending);
  check(!joined&&completed,"battle selector joined an unrelated deferred RAM write");

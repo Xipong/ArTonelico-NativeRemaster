@@ -77,7 +77,7 @@ def desktop_list_bodies(elf, raw, *, cancel=False):
     if cancel:
         original_cancel = 'ld32((c.r[15].w[0] - 5584u))'
         cancel_read = f'    set32(c.r[15], {original_cancel});\n    c.r[15].d[0] = c.r[15].d[0] & 16384ull;'
-        patches[cancel_read] = cancel_read.replace(original_cancel, f'{coordinator}.selector_cancel_pressed(c{read}')
+        patches[cancel_read] = cancel_read.replace(original_cancel, f'{coordinator}.selector_pressed(c{read[:-1]},true)')
     for before, after in patches.items():
         assert bodies.count(before) == 1, f'Items fixture seam drift: {before}'
         bodies = bodies.replace(before, after)

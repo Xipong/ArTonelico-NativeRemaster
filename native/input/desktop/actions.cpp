@@ -36,20 +36,7 @@ std::uint32_t Coordinator::commit_modal_input(int pending, bool valid, std::uint
     return valid ? original | (pending == -2 ? 0x4000u : 0x2000u) : original;
 }
 
-std::uint32_t Coordinator::selector_pressed(Cpu &c,std::span<std::uint8_t> ram,std::uint32_t original) {
-    return selector_operand(c,ram,original,false);
-}
-std::uint32_t Coordinator::selector_cancel_pressed(Cpu &c,std::span<std::uint8_t> ram,std::uint32_t original) {
-    return selector_operand(c,ram,original,true);
-}
-std::uint32_t Coordinator::selector_pressed(Cpu &c,std::uint32_t original) {
-    return selector_operand(c,writable_guest_source_ram(),original,false);
-}
-std::uint32_t Coordinator::selector_cancel_pressed(Cpu &c,std::uint32_t original) {
-    return selector_operand(c,writable_guest_source_ram(),original,true);
-}
-
-std::uint32_t Coordinator::selector_operand(Cpu &c,::at1::source_ui::WritableSourceRamView ram,
+std::uint32_t Coordinator::selector_pressed(Cpu &c,::at1::source_ui::WritableSourceRamView ram,
                                             std::uint32_t original,bool cancelling) {
     frame_boundary(ram);
     if(cancelling&&owner_!=Owner::battle&&owner_!=Owner::recipe&&owner_!=Owner::main_menu&&owner_!=Owner::shop&&owner_!=Owner::items_target&&owner_!=Owner::items_confirmation&&owner_!=Owner::items)return original;
