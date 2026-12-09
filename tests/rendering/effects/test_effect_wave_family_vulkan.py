@@ -22,6 +22,7 @@ def test_wave_family_retail_vulkan(tmp_path):
         '-I', ENGINE/'include', '-I', RUNTIME, '-I', ROOT/'native', '-I', ROOT/'tests/rendering/effects', '-I', tmp_path,
         '-I', sdk/'include', ROOT/'tests/rendering/effects/effect_recipe_cpu.cpp',
         ROOT/'tests/rendering/effects/effect_wave_family_vulkan.cpp',
+        ROOT / 'tests/rendering/effects/effect_test_device.cpp',
         *(ENGINE/name for name in ('effect_projection.cpp', 'effect_wave.cpp',
                                   'vulkan_effect.cpp', 'scene_renderer.cpp', 'vulkan_scene.cpp', 'material_pipeline.cpp', 'texture_resource_manager.cpp', 'hse_geometry.cpp')),
         ROOT/'upstream/runtime/runtime/src/at1_native_effect_assets.cpp',

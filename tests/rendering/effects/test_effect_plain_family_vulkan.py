@@ -21,6 +21,7 @@ def test_plain_family_retail_vulkan(tmp_path):
         '-DAT1_RECIPE_RETAIL', '-DAT1_RECIPE_PLAIN', '-DAT1_WAVE_FAMILY_VULKAN', '-DAT1_PLAIN_FAMILY_VULKAN',
         '-I', ENGINE/'include', '-I', RUNTIME, '-I', ROOT/'native', '-I', ROOT/'tests/rendering/effects', '-I', tmp_path, '-I', sdk/'include',
         ROOT/'tests/rendering/effects/effect_recipe_cpu.cpp', ROOT/'tests/rendering/effects/effect_wave_family_vulkan.cpp',
+        ROOT / 'tests/rendering/effects/effect_test_device.cpp',
         *(ENGINE/name for name in ('effect_projection.cpp', 'effect_wave.cpp', 'vulkan_effect.cpp',
                                   'vulkan_scene.cpp', 'hse_geometry.cpp', 'material_pipeline.cpp',
                                   'texture_resource_manager.cpp', 'scene_renderer.cpp')),

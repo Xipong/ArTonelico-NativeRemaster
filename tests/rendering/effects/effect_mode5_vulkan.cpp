@@ -1,151 +1,27 @@
 // Linked into the retail recipe witness. Both inputs originate in that test:
 // the first from the original AOT author, the second from the native recipe.
-#include "at1/vulkan_effect.hpp"
-#include <at1/vulkan.h>
+#include "effect_test_device.hpp"
 
 #include <algorithm>
-#include <atomic>
 #include <cassert>
-#include <cstring>
 #include <iostream>
-#include <string_view>
-#include <utility>
 
 namespace {
-namespace model = at1::effect_author;
-namespace gpu = at1::vulkan_scene;
-using Pixel = at1::hse_source::Pixel;
-bool refuse_texture{}, refuse_vertex{};
-unsigned texture_refusals{}, vertex_refusals{};
-}
+using namespace effect_test;
 
-extern "C" {
-At1VkTexture __real_at1VkDeviceCreateTexture(At1VkDevice, const At1VkTextureDescriptor *);
-At1VkTexture __wrap_at1VkDeviceCreateTexture(At1VkDevice device, const At1VkTextureDescriptor *desc) {
-    if (std::exchange(refuse_texture, false)) { ++texture_refusals; return nullptr; }
-    return __real_at1VkDeviceCreateTexture(device, desc);
-}
-At1VkBuffer __real_at1VkDeviceCreateBuffer(At1VkDevice, const At1VkBufferDescriptor *);
-At1VkBuffer __wrap_at1VkDeviceCreateBuffer(At1VkDevice device, const At1VkBufferDescriptor *desc) {
-    if (refuse_vertex && (desc->usage & At1VkBufferUsage_Vertex)) { ++vertex_refusals; return nullptr; }
-    return __real_at1VkDeviceCreateBuffer(device, desc);
-}
-}
-
-namespace {
-struct Attachment {
-    At1VkTexture color{}, depth{};
-    At1VkTexture cv{}, dv{};
-    unsigned width, height;
-    Attachment(At1VkDevice device, unsigned w, unsigned h) : width(w), height(h) {
-        auto desc = AT1_VK_TEXTURE_DESCRIPTOR_INIT;
-        desc.size = {w,h,1};
-        desc.usage = At1VkTextureUsage_ColorAttachment | At1VkTextureUsage_CopySrc;
-        desc.format = gpu::Painter::color_format;
-        color = at1VkDeviceCreateTexture(device,&desc);
-        desc.format = gpu::Painter::depth_format;
-        desc.usage = At1VkTextureUsage_DepthStencilAttachment | At1VkTextureUsage_CopySrc;
-        depth = at1VkDeviceCreateTexture(device,&desc);
-        assert(color && depth);
-        cv = at1VkTextureAddRef(color);
-        dv = at1VkTextureAddRef(depth);
-        assert(cv && dv);
-    }
-    ~Attachment() {
-        at1VkTextureRelease(cv); at1VkTextureRelease(dv);
-        at1VkTextureRelease(color); at1VkTextureRelease(depth);
-    }
-};
-
-struct Readback {
-    std::vector<Pixel> color;
-    std::vector<float> depth;
-    bool operator==(const Readback &) const = default;
-};
-
-class Witness {
-    At1VkInstance instance{};
-
-    At1VkDevice device{};
-    At1VkDevice queue{};
-    std::atomic_uint errors{};
-    gpu::EffectRenderer renderer;
-    gpu::Painter clear;
+class Witness : private EffectDevice {
     unsigned cases{}, visible{}, wave_controls{}, order_controls{}, world_cases{};
-
-    Readback read(At1VkEncoder encoder, const Attachment &target) {
-        const auto pitch = (target.width*4+255)&~255u;
-        const std::uint64_t plane = std::uint64_t(pitch)*target.height;
-        auto desc = AT1_VK_BUFFER_DESCRIPTOR_INIT;
-        desc.size = plane*2;
-        desc.usage=At1VkBufferUsage_CopyDst;desc.memory=At1VkMemory_Readback;
-        const auto buffer = at1VkDeviceCreateBuffer(device,&desc);
-        assert(buffer);
-        auto src = AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;
-        auto dst = AT1_VK_TEXEL_COPY_BUFFER_INFO_INIT;
-        src.texture = target.color;
-        dst.buffer = buffer; dst.layout.bytesPerRow = pitch;
-        const At1VkExtent3D extent{target.width,target.height,1};
-        at1VkEncoderCopyTextureToBuffer(encoder,&src,&dst,&extent);
-        src.texture = target.depth; src.aspect = At1VkTextureAspect_DepthOnly;
-        dst.layout.offset = plane;
-        at1VkEncoderCopyTextureToBuffer(encoder,&src,&dst,&extent);
-        const auto commands = at1VkEncoderFinish(encoder);
-        assert(commands);
-        const auto producing=at1VkSubmit(queue,1,&commands);
-        assert(producing && at1VkDevicePoll(device,true,&producing));
-        assert(at1VkBufferInvalidate(buffer,0,desc.size));
-        const auto *raw = static_cast<const std::byte *>(at1VkBufferHostPointer(buffer));
-        assert(raw);
-        Readback result;
-        result.color.resize(std::size_t(target.width)*target.height);
-        result.depth.resize(result.color.size());
-        for (unsigned y=0;y<target.height;++y) {
-            std::memcpy(result.color.data()+std::size_t(y)*target.width,raw+std::size_t(y)*pitch,target.width*4);
-            std::memcpy(result.depth.data()+std::size_t(y)*target.width,raw+plane+std::size_t(y)*pitch,target.width*4);
-        }
-        at1VkBufferRelease(buffer);
-        at1VkCommandBufferRelease(commands); at1VkEncoderRelease(encoder);
-        assert(errors.load()==0);
-        return result;
-    }
-
-    // Surround the effect with ordinary scene work, including an opaque depth
-    // blocker. This detects a lost load, unordered composite or depth reset.
-    static model::Group marker(const model::ClipTransform &clip,int center,int depth) {
-        model::Group group;
-        group.surfaces.push_back({clip});
-        auto white = std::make_shared<model::RgbaImage>(model::RgbaImage{1,1,{{255,255,255,255}}});
-        group.images.push_back({60000,model::Image::Rgba{white}});
-        const auto vertex = [&](int x,int y) {
-            return model::SpriteVertex{clip.x16+16*x,clip.y16+16*y,depth,8,8};
-        };
-        group.passes.emplace_back(model::ImageQuad{0,60000,
-            {vertex(center-3,0),vertex(center+3,0),vertex(center-3,clip.height),vertex(center+3,clip.height)},
-            {{0,1,0,1},model::Material::Blend::source_over,{},true},{}});
-        return group;
-    }
 
     Readback render(const model::Group *group,const model::ClipTransform &clip,
                     const Attachment &target,float aperture, bool fail_texture=false, bool fail_vertex=false,
                     int blocker_x=-1, int blocker_z=0xfffffe, unsigned depth_max=0xffffffu) {
-        const gpu::EffectTarget destination{target.cv,target.dv,nullptr,target.width,target.height,depth_max,aperture};
-        const auto encoder = at1VkBeginEncoding(device);
-        assert(encoder && clear.encode(encoder,{target.cv,target.dv,At1VkLoadOp_Clear,{17/255.,31/255.,47/255.,1}},nullptr,0,{}));
+        const gpu::EffectTarget destination{target.color,target.depth,nullptr,target.width,target.height,depth_max,aperture};
+        const auto encoder = begin(target);
         const auto obstruction = renderer.prepare(marker(clip,blocker_x<0 ? clip.width/2 : blocker_x,blocker_z),destination,{});
         assert(obstruction && renderer.record(encoder,*obstruction));
         if (group) {
             if (fail_texture || fail_vertex) {
-                // A fresh owner makes the intended allocation unavoidable.
-                gpu::EffectRenderer refusing;
-                assert(refusing.init(device,gpu::NearDepth::large));
-                const auto old_textures = texture_refusals, old_vertices = vertex_refusals;
-                refuse_texture = fail_texture; refuse_vertex = fail_vertex;
-                const auto work = refusing.prepare(*group,destination,{0,255,255});
-                assert(!work && !refuse_texture);
-                assert(!fail_texture || texture_refusals==old_textures+1);
-                assert(!fail_vertex || vertex_refusals>old_vertices);
-                refuse_vertex = false;
+                check_refusal(*group, destination, fail_texture, fail_vertex);
             } else {
                 const auto work = renderer.prepare(*group,destination,{0,255,255});
                 assert(work && renderer.record(encoder,*work));
@@ -155,23 +31,7 @@ class Witness {
     }
 
 public:
-    Witness() {
-        instance = at1VkCreateInstance(nullptr); assert(instance);
-
-        auto desc = AT1_VK_DEVICE_DESCRIPTOR_INIT;
-        desc.uncapturedErrorCallbackInfo.userdata1 = &errors;
-        desc.uncapturedErrorCallbackInfo.callback = [](At1VkDevice ,At1VkErrorType,At1VkStringView message,void *p) {
-            ++*static_cast<std::atomic_uint *>(p);
-            std::cerr.write(message.data,message.length) << '\n';
-        };
-        device = at1VkCreateDevice(instance,&desc);
-        assert(device);        auto info = AT1_VK_DEVICE_INFO_INIT;
-        assert(at1VkDeviceGetInfo(device,&info)==At1VkStatus_Success);
-        std::cout << "Effect Vulkan: " << std::string_view(info.description.data,info.description.length) << '\n';
-        queue = device; assert(queue);
-        assert(renderer.init(device,gpu::NearDepth::large));
-        assert(clear.init(device,gpu::NearDepth::large));
-    }
+    Witness() : EffectDevice("Effect") {}
     ~Witness() {
         at1VkDevicePoll(device,true,nullptr);
         if (!world_cases) {
@@ -182,9 +42,6 @@ public:
             std::cout << "MODE5_VULKAN cases=" << cases << " visible=" << visible << " rgba_depth_mismatches=0 api_errors=0"
                       << " wave_controls=" << wave_controls << " order=" << order_controls << '\n';
         }
-        renderer.reset(); clear.reset();
-         at1VkDeviceRelease(device);
-         at1VkInstanceRelease(instance);
     }
     bool compare_projected_world(const model::Group &original,const model::Group &native,bool depth_tie) {
         const auto clip=original.surfaces.front().clip;
