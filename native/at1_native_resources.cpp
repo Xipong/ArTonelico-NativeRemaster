@@ -84,9 +84,7 @@ bool Session::configure(const std::filesystem::path &path,std::string_view boot,
         for (const auto &sheet : ::at1::battle_materials::sheets) {
             const auto *asset = battle.find(sheet.path);
             if (!asset) continue;
-            catalog->assets.push_back({asset->asset_id, asset->source_container, asset->source_name,
-                                       asset->ordinal, asset->sector, asset->compressed_size,
-                                       battle.retained_payload(asset->ordinal)});
+            catalog->assets.push_back(battle.source_asset(asset->ordinal));
         }
         if (catalog->assets.size() == ::at1::battle_materials::sheets.size())
             battle_sources.publish(std::move(catalog));

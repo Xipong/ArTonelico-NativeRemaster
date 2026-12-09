@@ -8,7 +8,7 @@ struct PackageBinding {
     std::string_view elf_sha256, blob_sha256, source_sha256;
     std::uint32_t blob_bytes, asset_count, root_ordinal, root_sector,
                   root_bytes, member_table_offset;
-    std::string_view root_name = {};
+    std::string_view root_name;
 };
 struct LoaderBinding {
     std::string_view elf_sha256;

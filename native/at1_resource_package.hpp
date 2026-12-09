@@ -12,7 +12,7 @@
 
 namespace ps2::at1_native_resources {
 struct Asset {
-    std::string source_name, logical_name, asset_id, source_container;
+    std::string source_name, logical_name, asset_id;
     std::uint32_t ordinal{}, sector{}, compressed_size{}, decoded_size{}, offset{};
 };
 
@@ -24,7 +24,7 @@ public:
     bool load(std::vector<std::uint8_t> bytes, std::string &error,
               const PackageBinding &binding = kResourcePackage);
     std::span<const std::uint8_t> payload(std::size_t ordinal) const;
-    at1::resources::Tim2Bytes retained_payload(std::size_t ordinal) const;
+    at1::resources::SourceAsset source_asset(std::size_t ordinal) const;
     const std::vector<Asset> &assets() const { return assets_; }
     const Asset *find(std::string_view logical_name) const;
     std::string_view digest() const { return digest_; }
@@ -36,7 +36,7 @@ private:
     std::shared_ptr<const std::vector<std::uint8_t>> bytes_;
     std::vector<Asset> assets_;
     std::vector<std::uint32_t> name_index_;
-    std::string digest_;
+    std::string digest_, root_name_;
     mutable std::shared_ptr<const at1::resources::SourceCatalog> catalog_;
 };
 }

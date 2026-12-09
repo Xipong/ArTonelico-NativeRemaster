@@ -209,7 +209,8 @@ void cases(const std::filesystem::path &directory,const std::filesystem::path &f
         }
         std::cout<<"SOURCE_PACKAGE "<<test.file<<" resolved="<<resolved<<" unsupported="<<unknown<<'\n';
         auto missing=test.binding;missing.root_name={};Package unbound;
-        check(unbound.load(read(path),error,missing) && !unbound.source_catalog(),"unknown package ancestry invented identity");
+        check(!unbound.load(read(path),error,missing) && !unbound.ready() && !unbound.source_catalog(),
+              "accepted a package without source ancestry");
         check(!session.configure(path,"wrong-elf",error,test.binding) && !at1::resources::source_catalog.lease(),"failed session retained catalog");
     }
     check(!font.empty(),"font source input missing");
