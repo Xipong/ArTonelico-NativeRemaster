@@ -38,8 +38,11 @@ e=edit.produce(root/'original.at1res',root/'original.json',root/'config/native-r
 (root/'config/native-resource-package.json').write_bytes((root/'edited/native-resource-package.json').read_bytes())
 (root/'native/at1_resource_manifest.hpp').write_bytes((root/'edited/at1_resource_manifest.hpp').read_bytes())
 # Actual current apply reloads the selected manifest from this owned project.
-binding=hooks.validate(hooks.read_inputs(raw),elf)
-hooks.instrument(raw,root/'generated',elf,binding,runtime=runtime)
+from aot_stage import SourceEdit, read_inputs, publish, file_hashes, RAW_RECEIPT
+files=read_inputs(raw);files.pop(RAW_RECEIPT,None)
+binding={'elf_sha256':hashlib.sha256(elf.read_bytes()).hexdigest(),'files':file_hashes(files)}
+result,metadata=hooks.transform(SourceEdit(files),elf,runtime=runtime)
+publish(root/'generated',result)
 (root/'source-binding.json').write_text(json.dumps(binding,indent=2))
 ''')
     subprocess.run([sys.executable,str(script),str(project),str(elf),str(disc),str(reference),str(raw),str(ROOT / "upstream/runtime")],check=True,capture_output=True,text=True,timeout=120)

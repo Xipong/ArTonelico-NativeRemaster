@@ -14,6 +14,7 @@ from test_native_resource_manifest import package_fixture
 from test_native_tim2_consumer import compile_consumer, run_consumer, ROOT
 import export_loose_resources as loose
 import instrument_resource_units as hooks
+from native_compilation_fixture import write_stage_fixture
 
 
 def test_export_selection_and_source_binding(tmp_path, monkeypatch):
@@ -95,7 +96,7 @@ def test_private_loose_resources_actual_aot(tmp_path):
     assert receipt['payload_and_index_bytes'] == 1100896
     assert sum(row['package']['asset_count'] for row in receipt['roots']) == 29
     generated = tmp_path/'generated'
-    hooks.instrument(raw, generated, elf)
+    write_stage_fixture(hooks, raw, generated, elf)
     exe = compile_consumer(tmp_path, ROOT/'native', generated)
 
     # Stage an independent expected file for each case so editing the install

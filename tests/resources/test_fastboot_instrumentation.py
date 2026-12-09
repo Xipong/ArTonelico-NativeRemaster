@@ -16,9 +16,13 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 RUNTIME = ROOT / 'upstream/runtime/runtime'
+sys.path.insert(0, str(ROOT / 'tools'))
 SPEC = importlib.util.spec_from_file_location('instrument_fastboot_units', ROOT / 'tools/instrument_fastboot_units.py')
 fast = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(fast)
+from native_compilation_fixture import compilation
+from aot_stage import (Compilation, COMPILATION_RECEIPT, ELF_SHA256, file_hashes,
+                       load_binding, plain_path, read_inputs)
 
 
 @pytest.mark.parametrize('kind', ['directory', 'file', 'link', 'parent_link', 'inside', 'ancestor',
@@ -56,7 +60,14 @@ def test_only_fresh_nonoverlapping_flat_nonsymlink_paths(tmp_path, kind):
         (tmp_path / 'alias.elf').symlink_to(elf)
         elf = tmp_path / 'alias.elf'
     with pytest.raises(ValueError, match='existing output|symlink|overlap|subdirectory'):
-        fast.instrument(source, output, elf)
+        files = read_inputs(source)
+        plain_path(elf)
+        # Invented bytes exercise filesystem publication, not retail qualification.
+        product = Compilation(files, {'format': 'at1-raw-ee-translation-v1',
+            'inputs': {'elf': ELF_SHA256, 'fixture': True}, 'files': file_hashes(files)},
+            {'tools/instrument_text_units.py': 'a' * 64}, origin=source.resolve())
+        product.stages['text'] = {}
+        product.write(output)
     assert member.read_text() == 'original contents'
     if kind == 'file':
         assert output.read_bytes() == b'untouchable'
@@ -64,23 +75,20 @@ def test_only_fresh_nonoverlapping_flat_nonsymlink_paths(tmp_path, kind):
 
 def test_rejected_input_preserves_files_and_failed_write_removes_partial_output(raw_aot, tmp_path, monkeypatch):
     elf = Path(os.environ['AT1_ELF'])
-    binding = fast.snapshot(raw_aot, elf)
+    product = compilation('fastboot', raw=raw_aot, elf=elf)
+    before = file_hashes(read_inputs(raw_aot))
     output = tmp_path / 'fast'
-    with pytest.raises(ValueError):
-        fast.instrument(raw_aot, output, elf, {**binding, 'files': {}})
-    assert not output.exists()
-
     real_open = Path.open
     def fail_receipt(path, *args, **kwargs):
-        if path == output / fast.RECEIPT_NAME:
+        if path == output / COMPILATION_RECEIPT:
             raise OSError('cannot write receipt')
         return real_open(path, *args, **kwargs)
     with monkeypatch.context() as patch:
         patch.setattr(Path, 'open', fail_receipt)
         with pytest.raises(OSError, match='cannot write receipt'):
-            fast.instrument(raw_aot, output, elf, binding)
+            product.write(output)
     assert not output.exists()
-    assert fast.snapshot(raw_aot, elf) == binding
+    assert file_hashes(read_inputs(raw_aot)) == before
 
 
 @pytest.mark.parametrize('value', ['{"a":1,"a":2}', '{"a":NaN}', '{} {}'])
@@ -88,7 +96,7 @@ def test_binding_rejects_ambiguous_json(tmp_path, value):
     path = tmp_path / 'bad.json'
     path.write_text(value)
     with pytest.raises(ValueError):
-        fast.load_binding(path)
+        load_binding(path)
 
 
 def checked(args, timeout=120):
@@ -97,27 +105,26 @@ def checked(args, timeout=120):
     return result.stdout
 
 
-def test_actual_retail_cli_and_production_hooks_with_real_module(tmp_path, monkeypatch, wide_stage):
+def test_actual_retail_cli_and_production_hooks_with_real_module(tmp_path, monkeypatch, raw_aot):
     """Execute transformed source slices + production adapter, not hand-added hooks.
 
     Original cleanup body executes with bounded codec/free leaves; no playback/gameplay.
     """
-    source = wide_stage
+    source = raw_aot
     elf = Path(os.environ['AT1_ELF'])
-    binding = fast.snapshot(source, elf)
+    before = file_hashes(read_inputs(source))
     output = tmp_path / 'actual-fast'
-    script = ROOT / 'tools/instrument_fastboot_units.py'
-    reviewed = tmp_path / 'actual-binding.json'
-    checked([sys.executable, script, 'snapshot', '--input', source, '--elf', elf, '--binding', reviewed])
-    checked([sys.executable, script, 'apply', '--input', source, '--elf', elf,
-             '--binding', reviewed, '--output', output])
-    result = json.loads((output / fast.RECEIPT_NAME).read_bytes())
-    assert fast.snapshot(source, elf) == binding
-    assert result['input'] == binding
-    assert result['files'] == {name: fast.sha((output / name).read_bytes()) for name in binding['files']}
-    with pytest.raises(ValueError):
-        fast.instrument(source, output, elf, binding)
-    assert json.loads((output / fast.RECEIPT_NAME).read_bytes()) == result
+    script = ROOT / 'tools/native_compilation.py'
+    checked([sys.executable, script, '--input', source, '--elf', elf,
+             '--through', 'fastboot', '--output', output])
+    result = json.loads((output / COMPILATION_RECEIPT).read_bytes())
+    assert file_hashes(read_inputs(source)) == before
+    assert list(result['stages']) == ['text', 'fastboot']
+    assert result['output'] == file_hashes({name: data for name, data in read_inputs(output).items()
+                                          if name != COMPILATION_RECEIPT})
+    with pytest.raises(ValueError, match='existing output'):
+        compilation('fastboot', raw=source, elf=elf).write(output)
+    assert json.loads((output / COMPILATION_RECEIPT).read_bytes()) == result
     text = (output / fast.OWNER).read_text()
     original_text = (source / fast.OWNER).read_text()
     def part(lo, hi):

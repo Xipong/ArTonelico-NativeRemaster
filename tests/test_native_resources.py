@@ -23,6 +23,8 @@ FONT_REFERENCES=private_path('localization/retail-fonts', 'AT1_FONT_REFERENCES')
 sys.path.insert(0,str(P/'tools'))
 import build_native_resources as producer
 import instrument_resource_units as instrumenter
+from native_compilation_fixture import write_stage_fixture
+from aot_stage import read_inputs, file_hashes
 
 
 def run(args):
@@ -82,7 +84,7 @@ def test_logical_resource_ownership_at_retail_entry(tmp_path):
     if not (ELF and ELF.is_file() and G and G.is_dir()):
         raise unittest.SkipTest('retail ELF and original generated units required')
     generated = tmp_path / 'resource'
-    instrumenter.instrument(G, generated, ELF)
+    write_stage_fixture(instrumenter, G, generated, ELF)
     slices(generated, tmp_path / 'native_resources_slices.hpp')
     binary = tmp_path / 'resources'
     sources = ['at1_native_resources.cpp', 'at1_resource_package.cpp', 'at1_resource_file.cpp',
@@ -117,9 +119,9 @@ class NativeResourcesTests(unittest.TestCase):
         with RPK.open('rb') as f:
             f.seek(producer.ROOT_SECTOR*2048);cls.fp.write_bytes(f.read(producer.ROOT_SIZE))
         cls.generated=cls.obj/'generated'
-        cls.snapshot=instrumenter.validate(instrumenter.read_inputs(G),ELF)
-        cls.aot=instrumenter.instrument(G,cls.generated,ELF,cls.snapshot)
-        shutil.copyfile(cls.generated/instrumenter.RECEIPT,cls.out/instrumenter.RECEIPT)
+        cls.snapshot={'elf_sha256':sha(ELF),'files':file_hashes(read_inputs(G))}
+        cls.aot=write_stage_fixture(instrumenter,G,cls.generated,ELF)
+        (cls.out/'resource-transform.json').write_text(json.dumps(cls.aot,indent=2)+'\n')
         # Compact exact modified producer retained; all other units temporary.
         shutil.copyfile(cls.generated/'unit_0000.cpp',cls.out/'unit_0000.resource.cpp')
         bindings=slices(cls.generated,cls.obj/'native_resources_slices.hpp')

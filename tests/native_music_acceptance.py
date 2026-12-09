@@ -32,6 +32,8 @@ if GAME_DATA and not os.environ.get('AT1_ELF'):
     ELF = GAME_DATA / 'boot.elf'
 sys.path.insert(0, str(P/'tools'))
 import instrument_audio_units as hooks
+from native_compilation_fixture import write_stage_fixture
+from aot_stage import read_inputs, file_hashes
 from windows_toolchain import require_compiler, windows_env, winpath as wp
 
 
@@ -82,18 +84,20 @@ def reference(data, scale_bias, rounded, history):
 
 
 def instrumentation(out, evidence):
-    binding=hooks.snapshot(G, ELF)
+    binding={'files':file_hashes(read_inputs(G)),'elf_sha256':sha(ELF.read_bytes())}
     dest=out/'generated'
-    receipt=hooks.instrument(G,dest,ELF,binding)
-    changed = {name for name in binding['files'] if receipt['files'][name] != binding['files'][name]}
+    receipt=write_stage_fixture(hooks,G,dest,ELF)
+    outputs=file_hashes(read_inputs(dest))
+    changed = {name for name in outputs if outputs[name] != binding['files'][name]}
     try:
-        hooks.instrument(G,dest,ELF,binding)
+        write_stage_fixture(hooks,G,dest,ELF)
         raise AssertionError('existing output accepted')
-    except ValueError:
+    except FileExistsError:
         pass
-    bad=dict(binding); bad['elf_sha256']='0'*64
+    bad=out/'changed.elf'
+    data=bytearray(ELF.read_bytes());data[-1]^=1;bad.write_bytes(data)
     try:
-        hooks.instrument(G,out/'bad-generated',ELF,bad)
+        write_stage_fixture(hooks,G,out/'bad-generated',bad)
         raise AssertionError('drift accepted')
     except ValueError:
         pass
@@ -102,7 +106,7 @@ def instrumentation(out, evidence):
              '-I'+str(P/'native'),'-I'+str(dest),dest/n],evidence)
     return {'hooks': receipt['hooks'], 'input_elf_sha256': binding['elf_sha256'],
             'input_changed_units': {n: binding['files'][n] for n in sorted(changed)},
-            'output_changed_units': {n: receipt['files'][n] for n in sorted(changed)}}, dest
+            'output_changed_units': {n: outputs[n] for n in sorted(changed)}}, dest
 
 
 def aot_execution(out, dest, evidence):
