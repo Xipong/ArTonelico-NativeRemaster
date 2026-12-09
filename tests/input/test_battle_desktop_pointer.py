@@ -638,7 +638,7 @@ def test_sdl_battle_desktop(tmp_path):
 
 
 def sdl_host_fixture():
-    window = (RUNTIME/'host/window.cpp').read_text()
+    window = (RUNTIME/'host/window/input.cpp').read_text()
     def section(start, stop, after=0):
         lo = window.index(start, after)
         return window[lo:window.index(stop, lo)]
@@ -646,7 +646,7 @@ def sdl_host_fixture():
     fixture = (ROOT/'tests/input/battle_sdl_host.cpp').read_text()
     routes = {
         'REVOKE': section('void revoke_gameplay_actions() {', 'at1_host_input::PortGate g_port_gate'),
-        'DRAIN': section('void drain_native_actions() {', '// Keys, buttons and the mouse for the menu.'),
+        'DRAIN': section('void drain_native_actions() {', '// PS2_HITCH_LOG='),
         'WINDOW': section('        if ((desktop_input::desktop_event(e)', '        if (e.type == SDL_QUIT)', poll),
         'ROUTE': section('        const bool menu_owned = system_controls_event(e)', '        const auto pad_id =', poll),
     }

@@ -135,7 +135,10 @@ def compile_contract(native, runtime, generated):
     game_sources = runtime.parents[1] / 'native'
     project_units = {win(p).replace('\\', '/').casefold() for p in game_sources.glob('*.cpp')}
     entry = win(game_sources / 'port_launcher.cpp').replace('\\', '/').casefold()
-    units, entry_compiled, window_compiled = set(), False, False
+    window_sources = {runwin + 'host/window.cpp'} | {
+        runwin + path.relative_to(runtime).as_posix().casefold()
+        for path in (runtime / 'host/window').glob('*.cpp')}
+    units, entry_compiled, window_compiled = set(), False, set()
     for record in records:
         name = record['file'].replace('\\', '/')
         low = name.casefold()
@@ -146,11 +149,11 @@ def compile_contract(native, runtime, generated):
                 raise ValueError('embedded player compile definition missing')
             entry_compiled = True
         elif low.startswith(runwin):
-            if low == runwin + 'host/window.cpp' and 'AT1_EMBEDDED_PLAYER' in record.get('command', ''):
-                window_compiled = True
+            if low in window_sources and 'AT1_EMBEDDED_PLAYER' in record.get('command', ''):
+                window_compiled.add(low)
         elif low not in project_units and not any(low == prefix + base for prefix in native_prefixes for base in embedded):
             raise ValueError('foreign compile source: ' + name)
-    if not entry_compiled or not window_compiled:
+    if not entry_compiled or window_compiled != window_sources:
         raise ValueError('single embedded native player was not compiled')
     expected = {p.name for p in generated.glob('*.cpp')}
     if units != expected or not expected:

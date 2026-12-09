@@ -1,6 +1,14 @@
 // Run the normal SDL host and its settings, keymap and menu code. The game
 // exchanges requests and views across the same boundary as the running PLAYER.
-#include "window.cpp"
+#include "window.hpp"
+#include "window/controls_internal.hpp"
+#include "window/session.hpp"
+#include "window/audio_state.hpp"
+#include "presentation.hpp"
+#include "../runtime/src/render/gpu/gpu.hpp"
+#include "../runtime/src/render/gpu/overlay.hpp"
+#include <fstream>
+using namespace host_window;
 #include <cassert>
 #include <cmath>
 #include <iostream>

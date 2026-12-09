@@ -276,7 +276,17 @@ if(PS2_GENERATED)
         set(SDL2_NO_MWINDOWS ON)
     endif()
     find_package(SDL2 REQUIRED)
-    target_sources(ps2run PRIVATE host/window.cpp host/keymap.cpp host/quickmenu.cpp host/stretch.cpp)
+    set(AT1_WINDOW_SOURCES
+        host/window.cpp
+        host/window/audio.cpp
+        host/window/bindings.cpp
+        host/window/diagnostics.cpp
+        host/window/input.cpp
+        host/window/pacing.cpp
+        host/window/presentation.cpp
+        host/window/quick_menu.cpp
+        host/window/settings.cpp)
+    target_sources(ps2run PRIVATE ${AT1_WINDOW_SOURCES} host/keymap.cpp host/quickmenu.cpp host/stretch.cpp)
     target_link_libraries(ps2run PRIVATE SDL2::SDL2)
     set(AT1_PLAYER_ASSETS "${AT1_NATIVE_SOURCE_DIR}/../assets" CACHE PATH "Player window resources")
     include(cmake/window-assets.cmake)
@@ -303,7 +313,7 @@ if(PS2_GENERATED)
         set_target_properties(ps2run PROPERTIES WIN32_EXECUTABLE ON)
     endif()
     # the game controller path tested with SDL's virtual controllers, no game needed: ninja -C build/native-<game> ps2padtest
-    add_executable(ps2padtest EXCLUDE_FROM_ALL host/pad_test.cpp host/window.cpp host/keymap.cpp host/quickmenu.cpp host/stretch.cpp)
+    add_executable(ps2padtest EXCLUDE_FROM_ALL host/pad_test.cpp ${AT1_WINDOW_SOURCES} host/keymap.cpp host/quickmenu.cpp host/stretch.cpp)
     add_dependencies(ps2padtest at1_cursor_art)
     target_include_directories(ps2padtest PRIVATE runtime/src "${CMAKE_CURRENT_BINARY_DIR}/generated-cursor")
     target_link_libraries(ps2padtest PRIVATE ps2runtime SDL2::SDL2)

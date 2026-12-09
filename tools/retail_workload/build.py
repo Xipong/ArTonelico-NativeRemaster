@@ -8,7 +8,7 @@ import shutil
 import subprocess
 import sys
 
-from overlay import GPU, HEADER, WINDOW, WORKER, install
+from overlay import GPU, HEADER, WORKER, install, window_owners
 from source_audio_overlay import SOURCE_AUDIO, SOURCE_AUDIO_HEADER, install as install_source_audio
 
 TOOLS = Path(__file__).resolve().parent
@@ -67,7 +67,7 @@ def main():
                                         '--end-of-options', args.revision + '^{commit}'], text=True).strip()
     tree_sha = subprocess.check_output(['git','-C',repo,'rev-parse',revision + '^{tree}'], text=True).strip()
     subprocess.run(['git', '-C', repo, 'worktree', 'add', '--detach', tree, revision], check=True)
-    owners = [GPU, WINDOW, SOURCE_AUDIO]
+    owners = [GPU, *window_owners(tree), SOURCE_AUDIO]
     if (tree / WORKER).is_file():
         owners.append(WORKER)
     if args.physical_planes:

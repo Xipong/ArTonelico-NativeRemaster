@@ -19,6 +19,7 @@ def test_host_pacing_posts_sources_and_preserves_game_cadence(tmp_path):
     from sdl_host_build import build
     binary = tmp_path / 'host-pacing'
     build(binary, pathlib.Path(__file__).with_name('native_host_pacing_cpu.cpp'),
+          HOST / 'window/pacing.cpp', HOST / 'window/audio.cpp',
           HOST / 'stretch.cpp', wraps=['SDL_GetPerformanceCounter',
           'SDL_GetPerformanceFrequency', 'SDL_Delay', 'sched_yield'])
     for mode in ('clock', 'unlimited', 'ceiling'):

@@ -73,14 +73,17 @@ def install(root):
     instrumented = render(source.read_text())
     # The threaded PLAYER intentionally uses _Exit after draining its owners.
     # The mixer has joined at this point, so its last real block is observable.
-    window = root / WINDOW
+    window = root / WINDOW.parent / 'window/presentation.cpp'
+    if not window.is_file():
+        window = root / WINDOW
     text = window.read_text()
     boundary = '    g_frame_log.finish();  // _Exit bypasses the guard in threaded player builds.'
     if text.count(boundary) != 1:
         raise ValueError('Native PLAYER shutdown anchor changed')
     text = text.replace(boundary, '    at1::workload_clock::finish_native_adx_clock();\n' + boundary)
     source.write_text(instrumented)
-    window.write_text('#include "retail_workload_source_audio.hpp"\n' + text)
+    relative = '../' if window.parent.name == 'window' else ''
+    window.write_text(f'#include "{relative}retail_workload_source_audio.hpp"\n' + text)
     header = root / SOURCE_AUDIO_HEADER
     with header.open('xb') as target:
         target.write(Path(__file__).with_name('source_audio_clock.hpp').read_bytes())

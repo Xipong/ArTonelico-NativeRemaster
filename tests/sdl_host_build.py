@@ -11,6 +11,21 @@ ROOT = Path(__file__).resolve().parents[1]
 RUNTIME = ROOT / 'upstream/runtime'
 
 
+def window_sources():
+    host = RUNTIME / 'host'
+    return [host / 'window.cpp', *sorted((host / 'window').glob('*.cpp'))]
+
+
+def source_function(source, signature):
+    start = source.index(signature)
+    opening = source.index('{', start)
+    depth, end = 1, opening + 1
+    while depth:
+        depth += (source[end] == '{') - (source[end] == '}')
+        end += 1
+    return source[start:end] + '\n'
+
+
 def sdl_flags():
     include = os.environ.get('AT1_SDL_INCLUDE') or os.environ.get('SDL2_INCLUDE_DIR')
     library = os.environ.get('AT1_SDL_LIBRARY') or os.environ.get('SDL2_LIBRARY')

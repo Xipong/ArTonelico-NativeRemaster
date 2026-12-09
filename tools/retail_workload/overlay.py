@@ -9,10 +9,19 @@ GPU = Path('upstream/runtime/runtime/src/render/gpu/gpu.cpp')
 WORKER = GPU.with_name("surface_worker.hpp")
 WINDOW = Path('upstream/runtime/host/window.cpp')
 HEADER = Path('upstream/runtime/host/retail_workload_clock.hpp')
+WINDOW_MODULES = tuple(WINDOW.parent / 'window' / (name + '.cpp')
+                       for name in ('pacing', 'audio', 'presentation'))
+
+
+def window_owners(tree):
+    return list(WINDOW_MODULES) if (tree / WINDOW_MODULES[0]).is_file() else [WINDOW]
+
 
 
 def transform(which, source, software):
-    prefix = '#include "../../../../host/retail_workload_clock.hpp"\n' if which in ('gpu', 'worker') else '#include "retail_workload_clock.hpp"\n'
+    prefix = ('#include "../../../../host/retail_workload_clock.hpp"\n' if which in ('gpu', 'worker')
+              else '#include "../retail_workload_clock.hpp"\n' if which.startswith('window-')
+              else '#include "retail_workload_clock.hpp"\n')
     s = prefix + source
 
     def edit(before, after, count=1):
@@ -144,35 +153,36 @@ bool workload_queue_timing() {
         edit(acquire, acquire + '\n                if (acquisition_.image.texture) ++::at1::workload_clock::wsi_acquired;')
         present = '                completion_.status = at1VkSurfacePresent(surface_);'
         edit(present, present + '\n                if (completion_.status == At1VkStatus_Success) ++::at1::workload_clock::wsi_presented;')
-    elif which == 'window':
-        measured_deadline = 'void wait_until(std::uint64_t target, std::uint64_t frequency) {'
-        single_source_clock = measured_deadline in source
-        if not single_source_clock:
-            measured_deadline = 'void wait_until(std::uint64_t target) {'
-        edit(measured_deadline, measured_deadline + '\n    ::at1::workload_clock::LimiterWait measured_wait;')
-        # The render owner can still replay paced images after the EE exits.
-        close = '    // Read the native display while the scene still owns its selected surface.'
-        edit(close, '''    std::fprintf(stderr, "[workload-cost] limiter_cpu_ns=%llu\\n",
-                 ::at1::workload_clock::limiter_cpu_ns.load());
-''' + close)
-        frame_time, frame_sites = ('started', 1) if single_source_clock else ('audio_seconds()', 2)
-        edit(f'g_pipe->frame({frame_time});',
-             f"::at1::workload_clock::audio().event('F',0,{frame_time},nullptr,"
-             "[](double stamp){g_pipe->frame(stamp);});", frame_sites)
-        # Adaptive tempo subtracts time spent in host pacing and menus.
-        pacing_wait = ('finished - started', 1) if single_source_clock else ('waited', 2)
-        menu_sites = 2 if 'void on_vblank() {' in source else 1
-        for elapsed, count in (pacing_wait, ('audio_seconds() - since', menu_sites)):
-            original = f'g_pipe->note_wait({elapsed});'
-            edit(original, f"::at1::workload_clock::audio().event('W', 0, {elapsed}, nullptr, "
-                           "[](double duration){g_pipe->note_wait(duration);});", count)
-        edit('g_pipe->push(samples, frames, now);',"::at1::workload_clock::audio().event('P',unsigned(frames),now,nullptr,[&](double stamp){g_pipe->push(samples, frames, stamp);},samples);")
-        edit('g_pipe->render(reinterpret_cast<std::int16_t *>(stream), static_cast<std::size_t>(length) / 4, audio_seconds(), mix_beep);',
-             """::at1::workload_clock::audio().event('C',unsigned(length),audio_seconds(),stream,[&](double stamp){
+    elif which in ('window', 'window-pacing', 'window-audio', 'window-presentation'):
+        if which in ('window', 'window-pacing'):
+            measured_deadline = 'void wait_until(std::uint64_t target, std::uint64_t frequency) {'
+            single_source_clock = measured_deadline in source
+            if not single_source_clock:
+                measured_deadline = 'void wait_until(std::uint64_t target) {'
+            edit(measured_deadline, measured_deadline + '\n    ::at1::workload_clock::LimiterWait measured_wait;')
+            frame_time, frame_sites = ('started', 1) if single_source_clock else ('audio_seconds()', 2)
+            edit(f'g_pipe->frame({frame_time});',
+                 f"::at1::workload_clock::audio().event('F',0,{frame_time},nullptr,"
+                 "[](double stamp){g_pipe->frame(stamp);});", frame_sites)
+            pacing_wait = ('finished - started', 1) if single_source_clock else ('waited', 2)
+            menu_sites = 2 if 'void on_vblank() {' in source else 1
+            for elapsed, count in (pacing_wait, ('audio_seconds() - since', menu_sites)):
+                original = f'g_pipe->note_wait({elapsed});'
+                edit(original, f"::at1::workload_clock::audio().event('W', 0, {elapsed}, nullptr, "
+                               "[](double duration){g_pipe->note_wait(duration);});", count)
+        if which in ('window', 'window-audio'):
+            edit('g_pipe->push(samples, frames, now);',"::at1::workload_clock::audio().event('P',unsigned(frames),now,nullptr,[&](double stamp){g_pipe->push(samples, frames, stamp);},samples);")
+            edit('g_pipe->render(reinterpret_cast<std::int16_t *>(stream), static_cast<std::size_t>(length) / 4, audio_seconds(), mix_beep);',
+                 """::at1::workload_clock::audio().event('C',unsigned(length),audio_seconds(),stream,[&](double stamp){
         g_pipe->render(reinterpret_cast<std::int16_t *>(stream), static_cast<std::size_t>(length) / 4, stamp, mix_beep);
     });""")
-        edit('void finish_audio() {\n    stop_audio_output();','void finish_audio() {\n    ::at1::workload_clock::audio().before_close();\n    stop_audio_output();\n    ::at1::workload_clock::audio().finish();')
-        edit('const bool drain_diagnostic_sources = want_native_snapshot || want_present_capture ||','const bool drain_diagnostic_sources = ::at1::workload_clock::images().active || want_native_snapshot || want_present_capture ||')
+            edit('void finish_audio() {\n    stop_audio_output();','void finish_audio() {\n    ::at1::workload_clock::audio().before_close();\n    stop_audio_output();\n    ::at1::workload_clock::audio().finish();')
+        if which in ('window', 'window-presentation'):
+            # The render owner can still replay paced images after the EE exits.
+            close = '    // Read the native display while the scene still owns its selected surface.'
+            edit(close, '    std::fprintf(stderr, "[workload-cost] limiter_cpu_ns=%llu\\n",\n'
+                 '                 ::at1::workload_clock::limiter_cpu_ns.load());\n' + close)
+            edit('const bool drain_diagnostic_sources = want_native_snapshot || want_present_capture ||','const bool drain_diagnostic_sources = ::at1::workload_clock::images().active || want_native_snapshot || want_present_capture ||')
     else:
         raise ValueError(which)
     return s
@@ -181,10 +191,13 @@ bool workload_queue_timing() {
 def install(tree, software):
     gpu = transform("gpu", (tree / GPU).read_text(), software)
     worker = transform("worker", (tree / WORKER).read_text(), software) if (tree / WORKER).exists() else None
-    window = transform("window", (tree / WINDOW).read_text(), software)
+    windows = {path: transform("window" if path == WINDOW else "window-" + path.stem,
+                               (tree / path).read_text(), software)
+               for path in window_owners(tree)}
     with (tree / HEADER).open("xb") as target:
         target.write(Path(__file__).with_name("clock.hpp").read_bytes())
     if worker is not None:
         (tree / WORKER).write_text(worker)
     (tree / GPU).write_text(gpu)
-    (tree / WINDOW).write_text(window)
+    for path, content in windows.items():
+        (tree / path).write_text(content)

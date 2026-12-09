@@ -9,7 +9,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tools/retail_workload'))
-from overlay import GPU, WORKER, install, transform
+from overlay import GPU, WORKER, install, transform, window_owners
 
 
 @unittest.skipUnless(shutil.which('c++') and sys.platform == 'linux', 'requires a native C++20 compiler')
@@ -30,7 +30,7 @@ class RetailClockTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             tree = Path(tmp)
             # Exercise the installed header location used by both game owners.
-            for path in (WORKER, 'native/at1_sha256.hpp', 'upstream/runtime/host/window.cpp',
+            for path in (WORKER, 'native/at1_sha256.hpp', *window_owners(ROOT),
                          'upstream/runtime/runtime/src/render/gpu/gpu.cpp'):
                 dest = tree / path
                 dest.parent.mkdir(parents=True, exist_ok=True)

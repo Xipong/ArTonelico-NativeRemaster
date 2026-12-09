@@ -1,6 +1,11 @@
 // Exercise the SDL host, source publication and SoundPipe with deterministic
 // device consumption and clock ticks. A yield advances the final sub-ms wait.
-#include "window.cpp"
+#include "window/pacing.hpp"
+#include "window/audio.hpp"
+#include "window/audio_state.hpp"
+#include "presentation.hpp"
+#include "ps2/system.hpp"
+using namespace host_window;
 #include <cassert>
 
 namespace {

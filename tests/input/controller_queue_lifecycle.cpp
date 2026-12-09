@@ -46,9 +46,9 @@ using ps2::at1_system_menu::Section;
 Section g_settings_section=Section::controls;
 bool g_system_settings=true;
 std::string g_controls_note;
-int g_stick_step[2]{};
+int g_stick_step{};
 std::string g_script, g_note_text;
-struct { int x=0, y=0, width=0, height=0; } g_menu_picture;
+bool scripted_pads() { return !g_script.empty(); }
 struct {
     bool open = false;
     bool is_open() const { return open; }
@@ -73,6 +73,7 @@ void open_menu(const char *, bool = false) {
 bool is_menu_key(SDL_Scancode) { return false; }
 // Compile the real native-capture admission guard. Binding edits and file
 // writes remain a boundary after admission, outside this connection test.
+/*BINDING_HELPERS*/
 /*CONTROLS_ADMISSION*/
 void window_pixels(int &w, int &h) { w=960; h=720; }
 std::uint8_t keyboard_lx=128;
@@ -314,8 +315,8 @@ int main() {
         assert(SDL_JoystickSetVirtualAxis(physical,SDL_CONTROLLER_AXIS_TRIGGERLEFT,-32768)==0);
         SDL_JoystickUpdate();drain();advance(); // neutral retires the connection gate
         assert(ps2::delivered[0]==kSquare && ps2::delivered[1]==0);
-        assert(g_stick_step[port]==0 && step_menu_stick(24000,g_stick_step[port])==1);
-        sync_menu_stick(port); // an initial held stick cannot swallow the first fresh menu step
+        if (port == 0) assert(g_stick_step==0 && step_menu_stick(24000,g_stick_step)==1);
+        sync_menu_stick(); // an initial held stick cannot swallow the first fresh menu step
         g_controls_capture=0;assert(!system_controls_event(capture));g_controls_capture=-1;
         keyboard_lx=128;g_input_dispatcher.desktop(desktop_keys,4,false);drain_native_actions();
         edge(port,SDL_CONTROLLER_BUTTON_A,true);edge(port,SDL_CONTROLLER_BUTTON_A,false);drain();advance();
