@@ -13,7 +13,7 @@ import struct
 from compile_native_text_overlay import BINDING, exact_keys
 from game_source_bindings import UI_PROFILE_PATH, inspect_system_menu, load_profile
 from native_sources import UI_INSTRUMENTATION_SOURCES
-from aot_stage import AotStage, bound_stage_cli, file_hashes, load_sibling, read_inputs, sha
+from aot_stage import AotStage, bound_stage_cli, file_hashes, load_sibling, read_inputs, sha, skip_probe, source_sites
 
 input_identity = load_sibling(__file__, 'instrument_input_identity')
 
@@ -1235,35 +1235,34 @@ def instrument(folder, output, elf, binding, *, profile=None):
         raise ValueError('UI input already instrumented')
     # Pinned existing metric instructions route through the parent adapter. Its
     # source integration must delegate to UI first; no global dispatch hook.
-    for pc in metrics:
-        marker = f'if (ps2::at1_text::observe(c, 0x{pc:08X}u)) return;'
-        if sum(t.count(marker) for t in sources.values()) != 1:
-            raise ValueError('UI stage requires existing text-ascii metric hooks')
-    for pc, (first, _) in (copies | metrics).items():
-        marker = f'    if (ps2::at1_text::observe(c, 0x{pc:08X}u)) return;\n'
-        label = f'L_{pc:08X}:\n'
-        owners = [text for text in sources.values() if label in text]
-        if len(owners) != 1 or owners[0].count(label) != 1 or sum(t.count(marker) for t in sources.values()) != 1:
+    delegated = copies | metrics
+    labels = {pc: f'L_{pc:08X}:\n' for pc in delegated | hooks | prompt_hooks}
+    observers = {pc: f'if (ps2::at1_text::observe(c, 0x{pc:08X}u)) return;' for pc in delegated}
+    entries = source_sites(sources, labels.values())
+    calls = source_sites(sources, observers.values())
+    for pc, (first, _) in delegated.items():
+        marker = '    ' + observers[pc] + '\n'
+        hits = entries[labels[pc]]
+        if len(hits) != 1 or len(calls[observers[pc]]) != 1:
             raise ValueError('missing/duplicate UI delegated source-copy/metric observer/label')
-        after = owners[0].split(label, 1)[1]
-        if not after.startswith(marker):
+        name, _, offset = hits[0]
+        text = sources[name]
+        if not text.startswith(marker, offset):
             raise ValueError('UI stage requires existing source-copy/metric observer before original instruction')
-        after = after[len(marker):]
-        after = re.sub(r'^    probe\(c, 0x'+f'{pc:08X}'+r'u\);\n', '', after, count=1)
-        if not after.startswith('    '+first+'\n'):
+        if not text.startswith('    ' + first + '\n', skip_probe(text, offset + len(marker), pc)):
             raise ValueError('UI delegated copy/metric instruction/form drift')
     targets = {}
     for pc, (first, _) in (hooks | prompt_hooks).items():
-        label = f'L_{pc:08X}:\n'
-        hits = [name for name, text in sources.items() if re.search('^'+re.escape(label), text, re.M)]
-        if len(hits) != 1 or sources[hits[0]].count(label) != 1:
+        hits = entries[labels[pc]]
+        if len(hits) != 1:
             raise ValueError(f'missing/duplicate UI hook label {pc:08X}')
-        name = hits[0]
+        name, start, offset = hits[0]
+        text = sources[name]
+        if start and text[start - 1] != '\n':
+            raise ValueError(f'unknown UI hook label form {pc:08X}')
         if not re.fullmatch(r'unit_[0-9A-F]{4}\.cpp', name):
             raise ValueError('unknown UI hook owner')
-        after = sources[name].split(label, 1)[1]
-        after = re.sub(r'^    probe\(c, 0x'+f'{pc:08X}'+r'u\);\n', '', after, count=1)
-        if not after.startswith('    '+first+'\n'):
+        if not text.startswith('    ' + first + '\n', skip_probe(text, offset, pc)):
             raise ValueError(f'unknown UI hook instruction/form {pc:08X}')
         targets[pc] = name
     transformed = dict(files)

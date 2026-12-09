@@ -7,7 +7,8 @@ import json
 from pathlib import Path
 import re
 from compile_native_text_overlay import exact_keys
-from aot_stage import AotStage, ELF_SHA256, require_retail_elf, retail_elf_binding, bound_stage_cli, file_hashes, read_inputs, sha
+from aot_stage import (AotStage, ELF_SHA256, bound_stage_cli, file_hashes, read_inputs,
+                       require_retail_elf, retail_elf_binding, sha, skip_probe, source_sites)
 
 HOOKS = {
     0x195D74: ('set32(c.r[29], c.r[29].w[0] - 304u);', 0x27bdfed0),
@@ -84,21 +85,21 @@ def instrument(folder, output, elf, binding):
     texts = {name: data.decode('utf-8') for name, data in files.items() if name.endswith('.cpp')}
     if any('at1_text::observe' in text or 'at1_text_overlay.hpp' in text for text in texts.values()):
         raise ValueError('input already instrumented')
+    labels = {pc: f'L_{pc:08X}:\n' for pc in HOOKS}
+    sites = source_sites(texts, labels.values())
     targets = {}
     for pc, (first, _) in HOOKS.items():
-        label = f'L_{pc:08X}:'
-        hits = [(name, match) for name, text in texts.items() if label in text
-                for match in re.finditer(r'^' + re.escape(label) + r'\n', text, re.M)]
+        label = labels[pc]
+        hits = [(name, end) for name, start, end in sites[label]
+                if not start or texts[name][start - 1] == '\n']
         if len(hits) != 1:
-            raise ValueError('missing/duplicate hook label: '+label)
-        name, m = hits[0]
+            raise ValueError('missing/duplicate hook label: ' + label.rstrip())
+        name, offset = hits[0]
         if not re.fullmatch(r'unit_[0-9A-F]{4}\.cpp', name):
             raise ValueError('unknown hook label owner: '+name)
-        after = texts[name][m.end():]
-        # Optional original void probe stays after our guard; never considered a skip.
-        after = re.sub(r'^    probe\(c, 0x'+f'{pc:08X}'+r'u\);\n', '', after, count=1)
-        if not after.startswith('    '+first+'\n'):
-            raise ValueError('unknown hook instruction/label form: '+label)
+        text = texts[name]
+        if not text.startswith('    ' + first + '\n', skip_probe(text, offset, pc)):
+            raise ValueError('unknown hook instruction/label form: ' + label.rstrip())
         targets[pc] = name
     transformed = dict(files)
     for pc, name in targets.items():

@@ -1,11 +1,9 @@
 #!/usr/bin/env python3
 """Replace the retail movie upload author with owned native image publications."""
-from hashlib import sha256
-import re
 from pathlib import Path
 
-import instrument_widescreen_units as wide
-from aot_stage import AotStage, bound_stage_cli, ELF_SHA256, ELF_SIZE, retail_elf_binding
+from aot_stage import (AotStage, bound_stage_cli, file_hashes, plain_path, read_inputs,
+                       retail_elf_binding, retired_labels, sha, source_block_with_newline as _body)
 
 UNIT = 'unit_0013.cpp'
 SCENE_UNIT_SHA256 = '8c11634d234d9c07cadd18c188b5fdc31f9c4666a37accde0ef4e8ad80a546f9'
@@ -17,17 +15,9 @@ SITES = {0x14D480: ('initialize_native_descriptor', 0x03C0202D),
          0x14D548: ('bind_native_column', 0x0280202D)}
 
 
-def _body(text,begin,end):
-    first,last=f'\nL_{begin:08X}:\n',f'\nL_{end:08X}:\n'
-    if text.count(first)!=1 or text.count(last)!=1:
-        raise ValueError('FMV source body drift')
-    return text[text.index(first):text.index(last)]
-
-
 def _retired(block,keep=()):
-    labels=re.findall(r'^L_([0-9A-F]{8}):$',block,re.M)
-    retired=''.join(f'\nL_{pc}:\n' for pc in labels if int(pc,16) not in keep)
-    return retired+'    throw std::runtime_error("Retired movie graphics continuation");\n' if retired else ''
+    return retired_labels(block, keep, 'throw std::runtime_error("Retired movie graphics continuation");',
+                          leading_newline=True)
 
 
 def _slots(text):
@@ -83,7 +73,7 @@ def elf_binding(elf):
 
 
 def transform_unit(source: bytes) -> bytes:
-    if sha256(source).hexdigest() != SCENE_UNIT_SHA256:
+    if sha(source) != SCENE_UNIT_SHA256:
         raise ValueError('FMV scene composition drift: ' + UNIT)
     return (INCLUDE + _slots(source.decode('utf-8'))).encode()
 
@@ -98,16 +88,16 @@ def _compose(files, elf):
     hooks = {f'{pc:08X}': {'unit': UNIT, 'label': f'L_{pc:08X}', 'hook': hook}
              for pc, (hook, _) in SITES.items()}
     return ({'format': 'at1-fmv-unit-input-v1', 'elf': retail, 'hooks': hooks,
-             'files': {name: sha256(data).hexdigest() for name, data in files.items()}}, transformed)
+             'files': file_hashes(files)}, transformed)
 
 
 def snapshot(folder, elf):
-    return _compose(wide.read_inputs(folder), wide.plain_path(elf).read_bytes())[0]
+    return _compose(read_inputs(folder), plain_path(elf).read_bytes())[0]
 
 
 def instrument(folder, output, elf, binding):
     stage = AotStage(folder, output, RECEIPT_NAME)
-    elf = wide.plain_path(elf)
+    elf = plain_path(elf)
     files = stage.inputs
     data = elf.read_bytes()
     actual, unit = _compose(files, data)
@@ -115,7 +105,7 @@ def instrument(folder, output, elf, binding):
         raise ValueError('FMV source/generated input hash binding drift')
     transformed = {**files, UNIT: unit}
     receipt = {'format': 'at1-fmv-unit-output-v1', 'input': actual,
-               'instrumenter_sha256': sha256(Path(__file__).read_bytes()).hexdigest(),
+               'instrumenter_sha256': sha(Path(__file__).read_bytes()),
                'files': stage.output_hashes(transformed, actual['files'])}
     if data != elf.read_bytes():
         raise ValueError('FMV input changed during bound copy')

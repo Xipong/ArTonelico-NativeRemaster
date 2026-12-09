@@ -7,7 +7,8 @@ import re
 import struct
 from instrument_card_units import CARD_GATE, CONTROLLER_GATE
 from native_sources import AUDIO_PROJECT_ADAPTERS, AUDIO_RUNTIME_ADAPTERS
-from aot_stage import retire_dispatch_entries, AotStage, bound_stage_cli, file_hashes, read_inputs, require_retail_elf, sha, ELF_SHA256
+from aot_stage import (AotStage, ELF_SHA256, bound_stage_cli, file_hashes, read_inputs,
+                       require_retail_elf, retire_dispatch_entries, sha, skip_probe, source_sites)
 
 ADX_PAIR_AOT_SHA256 = 'bfc80841ee279401972d3ef4e565da307d2326734c0098a56f6199a21d658271'
 
@@ -306,19 +307,20 @@ def instrument(folder, output, elf, binding):
     stereo_body = stereo_original.split(stereo_start,1)[1].split(stereo_end,1)[0]
     if sha(stereo_body.encode()) != STEREO_BLOCK_AOT_SHA256:
         raise ValueError('stereo ADX block generated source drift')
+    labels = {pc: f'L_{pc:08X}:\n' for pc in HOOKS}
+    sources = {n: b.decode() for n, b in files.items() if re.fullmatch(r'unit_[0-9A-F]{4}\.cpp', n)}
+    sites = source_sites(sources, labels.values())
     hooks = {}
     for pc, (word, name) in HOOKS.items():
-        label = f'L_{pc:08X}:\n'
-        found = [(n, b) for n, b in files.items() if re.fullmatch(r'unit_[0-9A-F]{4}\.cpp', n) and label.encode() in b]
-        if len(found) != 1 or found[0][1].count(label.encode()) != 1:
+        label = labels[pc]
+        found = sites[label]
+        if len(found) != 1:
             raise ValueError('missing/duplicate hook label '+label.strip())
-        n, raw = found[0]
-        text = raw.decode('utf-8')
-        # Other owners may have inserted a void probe; retain it, never skip it.
-        after = text.split(label, 1)[1]
-        after = re.sub(r'^    probe\(c, 0x'+f'{pc:08X}'+r'u\);\n', '', after, count=1)
-        if not after.startswith('    '+first_instruction(word)+'\n'):
+        n, _, offset = found[0]
+        text = sources[n]
+        if not text.startswith('    ' + first_instruction(word) + '\n', skip_probe(text, offset, pc)):
             raise ValueError('generated first instruction drift '+label.strip())
+        text = files[n].decode('utf-8')
         text = text.replace(label, label+f'    ps2::at1_native_music::observe(c, 0x{pc:08X}u);\n', 1)
         if '#include "at1_native_music.hpp"' not in text:
             if not text.startswith('#include "units.hpp"\n'):

@@ -14,7 +14,6 @@ import argparse
 import json
 from pathlib import Path
 import re
-import build_native_resources as resources
 import resource_profile as profiles
 import instrument_display_units as display_source
 import instrument_hip_texture_units as hip_textures
@@ -29,7 +28,7 @@ import instrument_battle_initiative as battle_initiative
 import instrument_battle_admission as battle_admission
 import instrument_battle_effect_identity as battle_effect_identity
 import instrument_field_movement as field_movement
-from aot_stage import AotStage, load_binding, plain_path, read_inputs, retire_dispatch_entries, sha
+from aot_stage import AotStage, load_binding, plain_path, read_inputs, retire_dispatch_entries, sha, source_sites
 
 PROFILE = profiles.load_profile()
 LOADER = PROFILE['loader']
@@ -37,7 +36,6 @@ OWNER = LOADER['owner']
 RECEIPT = 'at1-resource-instrumentation.json'
 LOADER_SHA256 = LOADER['loader_sha256']
 ALLOCATOR_SHA256 = LOADER['allocator_sha256']
-WORDS = dict(LOADER['instruction_words'])
 LZR_DECODER_SHA256 = '0bb25edfa165f4460827b99883391244bf94a394a6e8f79e9c326615ed4ef100'
 STRINGS_OWNER = 'unit_00B5.cpp'
 STRLEN_AOT_SHA256 = '5ef2cf891b5f28b518012fd8e29562a154100ebc755ab287a6a22f5a0bbca138'
@@ -583,17 +581,21 @@ def instrument_scene_fade(source, image=None):
 
 
 def validate(files, elf):
+    data = plain_path(elf).read_bytes()
+    return input_binding(files, data, profiles.validate_elf(data, PROFILE))
+
+
+def input_binding(files, data, image):
     if profiles.load_profile()!=PROFILE:
         raise ValueError('resource profile changed; reload instrumenter')
     profiles.validate_manifest(Path(__file__).resolve().parents[1])
-    data = resources.bound_elf(elf)
-    image = profiles.validate_elf(data, PROFILE)
-    for pc, word in WORDS.items():
-        if image.u32(pc)!=word:
-            raise ValueError('resource ELF instruction binding')
     if RECEIPT in files or any(any(marker in b for marker in (b'at1_native_resources', b'at1_native_lzr', b'at1_native_strings', b'at1_native_memory', b'at1_event_vm', b'at1_scene_registry', b'at1_scene_capture'))
                               for n,b in files.items() if n.endswith(('.cpp','.hpp'))):
         raise ValueError('already resource-instrumented')
+    loader_labels = (LOADER['loader_start'], LOADER['continuation'], LOADER['epilogue'], 0x1037f0, 0x1039ac)
+    labels = {pc: f'L_{pc:08X}:\n'.encode() for pc in
+              (*SCENE_QUERIES, *MEMSET_CONTINUATIONS, *STRLEN_CONTINUATIONS, *loader_labels)}
+    sites = source_sites({name: body for name, body in files.items() if name.endswith('.cpp')}, labels.values())
     validate_event_vm(files, image)
     event_waits.validate(files, image)
     validate_archive(files[OWNER].decode(), image)
@@ -639,8 +641,7 @@ def validate(files, elf):
     for pc, (end, _, _, _, elf_hash) in SCENE_QUERIES.items():
         if sha(image.read(pc, end-pc)) != elf_hash:
             raise ValueError('native scene registry ELF body drift')
-        label = f'L_{pc:08X}:\n'.encode()
-        if sum(data.count(label) for name, data in files.items() if name.endswith('.cpp')) != 1:
+        if len(sites[labels[pc]]) != 1:
             raise ValueError('duplicate native scene registry label')
     # Dialogue actor-position and script secondary-key consumers remain real JALs.
     for caller, word in ((0x13e610, 0x0c06bc41), (0x13f048, 0x0c06bc41), (0x1935a0, 0x0c06bc53)):
@@ -663,14 +664,12 @@ def validate(files, elf):
     for pc, (entry, _) in MEMSET_CONTINUATIONS.items():
         if strings.count(f'case {entry}u: goto L_{pc:08X};') != 1:
             raise ValueError('memset direct-entry mapping drift')
-        label = f'L_{pc:08X}:\n'.encode()
-        if sum(data.count(label) for name, data in files.items() if name.endswith('.cpp')) != 1:
+        if len(sites[labels[pc]]) != 1:
             raise ValueError('duplicate memset continuation across units')
     for pc, (entry, _) in STRLEN_CONTINUATIONS.items():
         if strings.count(f'case {entry}u: goto L_{pc:08X};') != 1:
             raise ValueError('strlen direct-entry mapping drift')
-        label=f'L_{pc:08X}:\n'.encode()
-        if sum(data.count(label) for name,data in files.items() if name.endswith('.cpp')) != 1:
+        if len(sites[labels[pc]]) != 1:
             raise ValueError('duplicate strlen label across units')
     for pc, entry in ((LOADER['loader_start'],LOADER['loader_entry']),
                       (LOADER['allocator_start'],LOADER['allocator_entry']),
@@ -683,11 +682,9 @@ def validate(files, elf):
                       (0x103974,522), (0x1039c4,523), (0x103a4c,525), (0x103a80,526)):
         if text.count(f'case {entry}u: goto L_{pc:08X};') != 1:
             raise ValueError('LZR direct-entry mapping drift')
-    for pc in (LOADER['loader_start'],LOADER['continuation'],LOADER['epilogue'],0x1037f0,0x1039ac):
-        label=f'L_{pc:08X}:\n'
-        if sum(b.count(label.encode()) for n,b in files.items() if n.endswith('.cpp'))!=1:
-            raise ValueError('duplicate resource label across units')
-    return dict(format='at1-resource-aot-input-v1',elf_sha256=resources.ELF_SHA256,
+    if any(len(sites[labels[pc]]) != 1 for pc in loader_labels):
+        raise ValueError('duplicate resource label across units')
+    return dict(format='at1-resource-aot-input-v1',elf_sha256=PROFILE['elf_sha256'],
         files={n:sha(b) for n,b in files.items()},loader_sha256=LOADER_SHA256,
         allocator_sha256=ALLOCATOR_SHA256,
         lzr_decoder_sha256=LZR_DECODER_SHA256,lzr_wrapper_sha256=LZR_WRAPPER_SHA256,
@@ -889,7 +886,10 @@ def instrument(folder, output, elf, binding=None, *, runtime=None):
     files = stage.inputs
     project=Path(__file__).resolve().parents[1]
     adapter_sources = profiles.adapter_sources(project, runtime)
-    actual = validate(files,elf)
+    elf = plain_path(elf)
+    data = elf.read_bytes()
+    image = profiles.validate_elf(data, PROFILE)
+    actual = input_binding(files, data, image)
     if binding is not None and binding!=actual:
         raise ValueError('resource source snapshot drift')
     text=files[OWNER].decode('utf-8')
@@ -919,7 +919,7 @@ def instrument(folder, output, elf, binding=None, *, runtime=None):
             '    }\n')
     text = text[:decoder_start] + native_lzr + text[diagnostic:token_tail] + text[complete:]
     transformed=dict(files)
-    transformed['at1_pack_members.hpp'] = packed_index(profiles.validate_elf(resources.bound_elf(elf), PROFILE))
+    transformed['at1_pack_members.hpp'] = packed_index(image)
     text = instrument_packed_lookup(text)
     transformed[OWNER]=instrument_archive('#include "at1_native_resources.hpp"\n#include "at1_native_lzr.hpp"\n'+text).encode()
     strings=files[STRINGS_OWNER].decode('utf-8')
@@ -937,25 +937,24 @@ def instrument(folder, output, elf, binding=None, *, runtime=None):
     transformed[FIELD_CAMERA_OWNER]=instrument_field_camera(files[FIELD_CAMERA_OWNER].decode()).encode()
     transformed[LOOK_AT_CAMERA_OWNER]=instrument_look_at_camera(files[LOOK_AT_CAMERA_OWNER].decode()).encode()
     transformed[display_source.OWNER]=display_source.instrument_unit(
-        files[display_source.OWNER].decode(),resources.bound_elf(elf)).encode()
+        files[display_source.OWNER].decode(),data).encode()
     transformed[display_source.TEXTURE_OWNER]=display_source.instrument_texture_descriptors(
         transformed[display_source.TEXTURE_OWNER].decode()).encode()
     for owner in hip_textures.OWNERS:
-        transformed[owner]=hip_textures.instrument_unit(transformed[owner].decode(),owner,resources.bound_elf(elf)).encode()
+        transformed[owner]=hip_textures.instrument_unit(transformed[owner].decode(),owner,data).encode()
     for owner,*_ in SPRITE_SPANS:
         transformed[owner]=instrument_sprite_capture(files[owner].decode(),owner).encode()
     event_source = instrument_event_loader(transformed[EVENT_VM_OWNER].decode())
     event_source = instrument_hotaru_admission(event_source)
     transformed[EVENT_VM_OWNER] = instrument_event_vm(event_source).encode()
-    collision_image = profiles.validate_elf(resources.bound_elf(elf), PROFILE)
     transformed[EVENT_VM_OWNER] = instrument_shurelia_school(
-        transformed[EVENT_VM_OWNER].decode(), collision_image).encode()
+        transformed[EVENT_VM_OWNER].decode(), image).encode()
     transformed[COLLISION_OWNER] = instrument_field_collision(
-        transformed[COLLISION_OWNER].decode(), collision_image).encode()
+        transformed[COLLISION_OWNER].decode(), image).encode()
     transformed[FIELD_SUPPORT_OWNER] = instrument_field_support(
-        transformed[FIELD_SUPPORT_OWNER].decode(), collision_image).encode()
+        transformed[FIELD_SUPPORT_OWNER].decode(), image).encode()
     for unit in room_objects.SPANS:
-        transformed[unit] = room_objects.instrument_unit(transformed[unit].decode(), unit, collision_image).encode()
+        transformed[unit] = room_objects.instrument_unit(transformed[unit].decode(), unit, image).encode()
     # The room-object proof covers the debug range in unit 002A before the
     # distinct NPC author is replaced. Keep both substitutions on that unit.
     for owner in (SCENE_OWNER, ACTOR_DEBUG_OWNER):
@@ -965,7 +964,7 @@ def instrument(folder, output, elf, binding=None, *, runtime=None):
     transformed['unit_007B.cpp'] = instrument_rest_talk_completion(transformed['unit_007B.cpp'].decode()).encode()
     for owner in LEAF_TRANSACTIONS:
         transformed[owner] = instrument_leaf_wallet(transformed[owner].decode(), owner).encode()
-    movement_rules = field_movement.coverage_rules(collision_image)
+    movement_rules = field_movement.coverage_rules(image)
     for unit in field_movement.SPANS:
         transformed[unit] = field_movement.instrument_unit(transformed[unit].decode(), unit, movement_rules).encode()
     for unit in room_tick.SPANS:
@@ -982,7 +981,7 @@ def instrument(folder, output, elf, binding=None, *, runtime=None):
         transformed[unit] = battle_effect_identity.instrument(transformed[unit].decode(), unit).encode()
     battle_result_owner = 'unit_0038.cpp'
     transformed[battle_result_owner] = instrument_battle_result_roster(
-        transformed[battle_result_owner].decode(), collision_image).encode()
+        transformed[battle_result_owner].decode(), image).encode()
     for unit in event_waits.SPANS:
         transformed[unit] = event_waits.instrument_unit(transformed[unit].decode(), unit).encode()
     receipt=dict(format='at1-resource-aot-output-v2',input=actual,
@@ -995,6 +994,8 @@ def instrument(folder, output, elf, binding=None, *, runtime=None):
         scope='manifest-bound logical TIM2, complete native LZR token execution, source-owned display and HiP image resources, live actor geometry and scene queries, item effect state, event stream preparation and native strlen/memset loops; original CPU allocation, preemption checkpoints and raw .lzr ownership retained')
     if profiles.adapter_sources(project, runtime)!=adapter_sources:
         raise ValueError('resource manifest/source changed while binding')
+    if plain_path(elf).read_bytes() != data:
+        raise ValueError('resource ELF changed during instrumentation')
     return stage.publish(transformed, receipt)
 
 

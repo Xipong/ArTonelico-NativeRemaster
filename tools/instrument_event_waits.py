@@ -4,6 +4,7 @@ import re
 import struct
 
 from instrument_scene_units import block, sha
+from aot_stage import require_retail_elf
 
 
 API = 'ps2::at1_event_vm::'
@@ -75,9 +76,6 @@ SPANS = {
          'b847cd3c640d7babba2642d19ecb2705563ed2091593b7b80906aba9729fcfa0'),
     ),
 }
-DEAD_LOADER = (0x195BF8, 0x195CE8)
-
-
 def substitute(source, before, after):
     if source.count(before) != 1:
         raise ValueError(f'event wait source mismatch for {before!r}')
@@ -95,6 +93,8 @@ def retire(source, lo, hi, replacement):
 
 
 def validate(files, image):
+    # The pinned ELF already covers the retired alternate-loader caller census.
+    require_retail_elf(image.data)
     for unit, spans in SPANS.items():
         source = files[unit].decode()
         for lo, hi, aot, elf in spans:
@@ -102,28 +102,8 @@ def validate(files, image):
                 raise ValueError(f'event wait source drift at {lo:08X}')
 
     source = files['unit_0025.cpp'].decode()
-    if f'L_{DEAD_LOADER[0]:08X}' in source:
+    if 'L_00195BF8' in source:
         raise ValueError('unused alternate EVD loader acquired a generated entry')
-    low, high = DEAD_LOADER
-    if sha(image.read(low, high-low)) != '084041531620806fe7cbf194f13c05d758c59a77143f81243ec20c465498b088':
-        raise ValueError('unused alternate EVD loader changed')
-    for offset, base, size in image.segments:
-        words = struct.iter_unpack('<I', image.data[offset:offset + (size & ~3)])
-        for i, (word,) in enumerate(words):
-            pc = base + 4 * i
-            if low <= pc < high:
-                continue
-            opcode = word >> 26
-            if low <= word < high and word % 4 == 0:
-                raise ValueError('reference to unused alternate EVD loader')
-            if opcode in (2, 3) and low <= (word & 0x3FFFFFF) * 4 < high:
-                raise ValueError('jump to unused alternate EVD loader')
-            branch = opcode in (1, 4, 5, 6, 7, 0x14, 0x15, 0x16, 0x17)
-            cop_branch = opcode in (0x10, 0x11, 0x12) and (word >> 21) & 31 == 8
-            if pc < 0x3F0000 and (branch or cop_branch):
-                delta = (word & 0xFFFF) - (0x10000 if word & 0x8000 else 0)
-                if low <= pc + 4 + 4 * delta < high:
-                    raise ValueError('branch to unused alternate EVD loader')
     expected = (0x18C15C, 0x18C180, 0x18C218, 0x18C254, 0x18C260, 0x18C2B8,
                 0x18C2F0, 0x18C31C, 0x18C34C, 0x18C408, 0x18C408, 0x18C35C,
                 0x18C380, 0x18C408, 0x18C408, 0x18C3B4, 0x18C3C8, 0x18C3EC)

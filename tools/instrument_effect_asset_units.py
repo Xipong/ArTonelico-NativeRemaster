@@ -2,6 +2,7 @@
 from hashlib import sha256
 from struct import unpack_from
 
+from aot_stage import retired_labels, source_block_with_newline as body
 from resource_profile import load_profile, validate_elf
 
 # Half-open original AOT bodies. Hash the owned slices, not unrelated functions
@@ -75,17 +76,6 @@ def authenticate_elf(elf):
     return image
 
 
-def body(text, lo, hi):
-    first, last = f'\nL_{lo:08X}:\n', f'\nL_{hi:08X}:\n'
-    if text.count(first) != 1 or text.count(last) != 1:
-        raise ValueError(f'effect asset AOT label drift: 0x{lo:x}..0x{hi:x}')
-    start = text.index(first)
-    end = text.index(last)
-    if end <= start:
-        raise ValueError(f'effect asset AOT label order drift: 0x{lo:x}..0x{hi:x}')
-    return text[start:end]
-
-
 def upload_prefix(elf):
     image=authenticate_elf(elf)
     code=image.read(0x10A534,0x10A7C8-0x10A534)
@@ -96,27 +86,23 @@ def upload_prefix(elf):
 
 
 def instrument_tim2_submit(text,elf):
-    import re
     original=body(text,0x10A534,0x10A720)
     if sha256(original.encode('ascii')).hexdigest()!='ad500d74d3457d91f9e0170e75ec785b0524b856fb200505f4f55036504ddbbf':
         raise ValueError('native texture-preload complete body drift')
-    labels=re.findall(r'^L_([0-9A-F]{8}):$',original,re.M)
     replacement=('\nL_0010A534:\n'
         '    ps2::at1_texture_manager::preload(c, at1_texture_upload_binding);\n'
         '    c.pc=c.r[31].w[0];return;\n')
-    replacement+=''.join(f'\nL_{label}:\n' for label in labels[1:])
-    replacement+='    throw std::runtime_error("Retired texture-preload placement continuation");\n'
+    replacement += retired_labels(original, {0x10A534},
+        'throw std::runtime_error("Retired texture-preload placement continuation");', leading_newline=True, always=True)
     text=text.replace(original,replacement,1)
     return upload_prefix(elf)+text
 
 
 def instrument_tim2_normalize(text):
-    import re
     original=body(text,0x10A720,0x10A7C8)
     if sha256(original.encode('ascii')).hexdigest()!='78aa2f53c3a8b5ddfef740fd0a85a665145520adbb9cea75341545c5cb78c0da':
         raise ValueError('native palette-normalization complete body drift')
     old=body(text,0x10A720,0x10A7A4)
-    labels=re.findall(r'^L_([0-9A-F]{8}):$',old,re.M)
     replacement=('\nL_0010A720:\n'
         '    set32(c.r[29], c.r[29].w[0] - 32u);\n'
         '    st64(c.r[29].w[0], c.r[16].d[0]);\n'
@@ -126,24 +112,22 @@ def instrument_tim2_normalize(text):
         '    ps2::at1_texture_manager::normalize_palette(c, at1_texture_upload_binding);\n'
         '    c.r[15].d[0] = ld64(c.r[16].w[0] + 32u);\n'
         '    goto L_0010A7A4;\n')
-    replacement+=''.join(f'\nL_{label}:\n' for label in labels[1:])
-    replacement+='    throw std::runtime_error("Retired palette-normalization graphics continuation");\n'
+    replacement += retired_labels(old, {0x10A720},
+        'throw std::runtime_error("Retired palette-normalization graphics continuation");', leading_newline=True, always=True)
     return text.replace(old,replacement,1)
 
 
 def instrument_tim2_manager(text):
-    import re
     original=body(text,0x10CBD4,0x10CF40)
     if sha256(original.encode('ascii')).hexdigest()!='90b48e027d51a94335461b7d298fc5f07a937e01e86d1837fef3b4869357eb36':
         raise ValueError('native texture-manager complete body drift')
     for lo,hi,palette in ((0x10CC28,0x10CD64,False),(0x10CDC0,0x10CF28,True)):
         old=body(text,lo,hi)
-        labels=re.findall(r'^L_([0-9A-F]{8}):$',old,re.M)
         replacement=(f'\nL_{lo:08X}:\n'
             f'    ps2::at1_texture_manager::upload(c, {str(palette).lower()});\n'
             f'    goto L_{hi:08X};\n')
-        replacement+=''.join(f'\nL_{label}:\n' for label in labels[1:])
-        replacement+='    throw std::runtime_error("Retired texture-manager placement continuation");\n'
+        replacement += retired_labels(old, {lo},
+            'throw std::runtime_error("Retired texture-manager placement continuation");', leading_newline=True, always=True)
         text=text.replace(old,replacement,1)
     for first in (0x10CBD4,0x10CD80):
         label=f'\nL_{first:08X}:\n'

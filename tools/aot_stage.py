@@ -194,19 +194,41 @@ def retire_dispatch_entries(source, unit, retired, *, check_unit_calls=False):
     return source[:table.start(1)] + cleared + source[table.end(1):]
 
 
-def source_block(text, first, last):
+def source_block(text, first, last, *, leading_newline=False):
     """Select a complete half-open interval of labels, or the tail of a unit."""
     def position(pc):
-        label = f'L_{pc:08X}:\n'
-        if text.count(label) != 1:
+        label = ('\n' if leading_newline else '') + f'L_{pc:08X}:\n'
+        begin = text.find(label)
+        if begin < 0 or text.find(label, begin + 1) >= 0:
             raise ValueError(f'missing or duplicate AOT label {pc:08X}')
-        return text.index(label)
+        return begin
 
     begin = position(first)
     end = position(last) if last else text.rindex('\n}\n\n}')
     if end <= begin:
         raise ValueError(f'reversed AOT source span at {first:08X}')
     return text[begin:end]
+
+
+def source_block_with_newline(text, first, last):
+    return source_block(text, first, last, leading_newline=True)
+
+
+def source_sites(sources, tokens):
+    """Index all occurrences of exact labels or hook expressions in one pass."""
+    sites = {token: [] for token in tokens}
+    if sites:
+        separator = b'|' if isinstance(next(iter(sites)), bytes) else '|'
+        pattern = re.compile(separator.join(map(re.escape, sites)))
+        for name, text in sources.items():
+            for hit in pattern.finditer(text):
+                sites[hit[0]].append((name, hit.start(), hit.end()))
+    return sites
+
+
+def skip_probe(text, offset, pc):
+    probe = f'    probe(c, 0x{pc:08X}u);\n'
+    return offset + len(probe) if text.startswith(probe, offset) else offset
 
 
 def replace_once(text, old, new):

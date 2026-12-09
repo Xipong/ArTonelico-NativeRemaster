@@ -81,20 +81,24 @@ SUPPORTED_REGION_FIELDS = {'ja', 'ru', 'rect', 'render', 'ui_form_note', 'font_s
 def sha(data):
     return hashlib.sha256(data).hexdigest()
 
-def load(path):
+def decode(raw):
     def unique(pairs):
         result = {}
         for k, v in pairs:
             if k in result: raise ValueError('duplicate JSON key: ' + k)
             result[k] = v
         return result
-    raw = Path(path).read_bytes()
     if len(raw) > 2 << 20: raise ValueError('label JSON too large')
     return json.loads(raw.decode('utf-8'), object_pairs_hook=unique)
 
+
+def load(path):
+    return decode(Path(path).read_bytes())
+
+
 def profile(path=PROFILE):
     raw = Path(path).read_bytes()
-    p = load(path)
+    p = decode(raw)
     if p['format'] != 'at1-texture-label-binding-v1': raise ValueError('binding format')
     if any(row.get('paint', 'menu') not in CAPTION_ROLES for row in p['labels']):
         raise ValueError('unknown native caption paint role')

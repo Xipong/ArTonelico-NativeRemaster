@@ -36,10 +36,14 @@ from instrument_vram_retirement_units import RETIRED as VRAM_RANGES
 from instrument_texture_lifecycle_units import RETIRED as PLACEMENT_RANGES
 from instrument_texture_residency_units import FIRST as EVICTION_FIRST, LAST as EVICTION_LAST
 from instrument_retired_graphics_units import FONT_RANGES, MATERIAL_RANGES
-from aot_stage import AotStage, ELF_SHA256, plain_path, read_inputs, require_retail_elf, sha
+from aot_stage import AotStage, ELF_SHA256, file_hashes, plain_path, require_retail_elf, sha
 
 RECEIPT='at1-screen-instrumentation.json'
 PREDECESSOR='at1-texture-label-instrumentation.json'
+AUTHORS = (boot, frame_finish, texture_lifecycle, construction, capture, material, screen_record,
+           ribbon, callback_screen, geometry_record, animated_strip, projected, font, primitive,
+           surface_geometry, ui, ui_leaf, backdrop, effect_mesh, retired_graphics, residency, sdk,
+           vram_retirement)
 MODULES=(
  'tools/aot_stage.py','tools/game_source_bindings.py',
  'tools/instrument_vram_retirement_units.py','upstream/runtime/runtime/include/at1_resource_lifecycle_source.hpp',
@@ -59,8 +63,7 @@ MODULES=(
  'tools/instrument_screen_backdrop_units.py','upstream/runtime/runtime/include/at1_backdrop_source.hpp',
  'tools/instrument_graphics_boot_units.py','upstream/runtime/runtime/include/at1_graphics_boot_source.hpp',
  'tools/instrument_texture_construction_units.py','upstream/runtime/runtime/include/at1_texture_construction_source.hpp',
- 'tools/instrument_texture_lifecycle_units.py','upstream/runtime/runtime/include/at1_texture_manager.hpp',
- 'upstream/runtime/runtime/include/at1_tim2_transfer.hpp',
+ 'tools/instrument_texture_lifecycle_units.py',
  'tools/instrument_projected_units.py','upstream/runtime/runtime/include/at1_projected_source.hpp',
  'tools/instrument_screen_record_units.py','upstream/runtime/runtime/include/at1_screen_record_source.hpp',
  'tools/instrument_screen_ui_leaf_units.py','upstream/runtime/runtime/include/at1_ui_leaf_source.hpp',
@@ -108,7 +111,7 @@ def validate_retired_calls(files):
              for slot, pc in re.findall(r'case (\d+)u: goto L_([0-9A-F]{8});', text)}
     for name, text in units.items():
         # Source witnesses quote pre-transform calls that no longer execute.
-        code = re.sub(r'^// AT1_SOURCE[^\n]*\n', '', text, flags=re.M)
+        code = re.sub(r'^// AT1_SOURCE[^\n]*\n', '', text, flags=re.M) if '// AT1_SOURCE' in text else text
         targets = {slots.get(call) for call in re.findall(r'\b(unit_[0-9A-F]{4})\(c,\s*(\d+)u', code)}
         targets.update(int(pc, 16) for pc in re.findall(r'\bc\.pc\s*=\s*0x([0-9a-fA-F]+)', code))
         for pc in targets - {None}:
@@ -121,39 +124,18 @@ def instrument(folder,output,elf):
     data = require_retail_elf(plain_path(elf).read_bytes())
     files = stage.inputs
     if PREDECESSOR not in files:raise ValueError('native screen predecessor missing or stage already applied')
-    before={name:sha(value) for name,value in files.items()}
+    before = file_hashes(files)
     predecessor=json.loads(files[PREDECESSOR])
     if predecessor.get('format')!='at1-texture-label-unit-output-v3' or predecessor.get('input',{}).get('elf_sha256')!=ELF_SHA256 or \
-       {**predecessor.get('files',{}),PREDECESSOR:sha(files[PREDECESSOR])}!=before:
+       {**predecessor.get('files',{}),PREDECESSOR:before[PREDECESSOR]}!=before:
         raise ValueError('native screen complete predecessor binding drift')
     results=dict(files)
     for name,value in files.items():
         if not name.startswith('unit_') or not name.endswith('.cpp'):continue
         original=value.decode('ascii')
         source=original
-        source=boot(name,source,data)
-        source=frame_finish(name,source,data)
-        source=texture_lifecycle(name,source,data)
-        source=construction(name,source,data)
-        source=capture(name,source,data)
-        source=material(name,source,data)
-        source=screen_record(name,source,data)
-        source=ribbon(name,source,data)
-        source=callback_screen(name,source,data)
-        source=geometry_record(name,source,data)
-        source=animated_strip(name,source,data)
-        source=projected(name,source,data)
-        source=font(name,source,data)
-        source=primitive(name,source,data)
-        source=surface_geometry(name,source,data)
-        source=ui(name,source,data)
-        source=ui_leaf(name,source,data)
-        source=backdrop(name,source,data)
-        source=effect_mesh(name,source,data)
-        source=retired_graphics(name,source,data)
-        source=residency(name,source,data)
-        source=sdk(name,source,data)
-        source=vram_retirement(name,source,data)
+        for author in AUTHORS:
+            source = author(name, source, data)
         source=hse_transform(name,source)
         source=hse_pose(name,source)
         if source is not original:

@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import re
 import shlex
+import struct
 import subprocess
 import sys
 
@@ -14,6 +15,26 @@ sys.path.insert(0, str(ROOT / 'tools'))
 import instrument_resource_units as hooks
 from game_source_bindings import ElfImage
 import instrument_event_waits as waits
+
+
+def verify_unused_loader(image):
+    low, high = 0x195BF8, 0x195CE8
+    assert waits.sha(image.read(low, high - low)) == '084041531620806fe7cbf194f13c05d758c59a77143f81243ec20c465498b088'
+    for offset, base, size in image.segments:
+        words = struct.iter_unpack('<I', memoryview(image.data)[offset:offset + (size & ~3)])
+        for i, (word,) in enumerate(words):
+            pc = base + 4 * i
+            if low <= pc < high:
+                continue
+            opcode = word >> 26
+            assert not (low <= word < high and word % 4 == 0)
+            if opcode in (2, 3):
+                assert not low <= (word & 0x3FFFFFF) * 4 < high
+            branch = opcode in (1, 4, 5, 6, 7, 0x14, 0x15, 0x16, 0x17)
+            cop_branch = opcode in (0x10, 0x11, 0x12) and (word >> 21) & 31 == 8
+            if pc < 0x3F0000 and (branch or cop_branch):
+                delta = (word & 0xFFFF) - (0x10000 if word & 0x8000 else 0)
+                assert not low <= pc + 4 + 4 * delta < high
 
 
 @pytest.fixture(scope="module")
@@ -30,6 +51,7 @@ def executor(tmp_path_factory):
     hooks.validate_event_vm({hooks.EVENT_VM_OWNER: source.encode()}, image)
     units = {name: (Path(aot).parent / name).read_bytes() for name in waits.SPANS}
     waits.validate(units, image)
+    verify_unused_loader(image)
     active = hooks.instrument_event_vm(source)
     entries = [start for start, *_ in hooks.EVENT_EXECUTION_BODIES] + [hooks.EVENT_EXECUTION_RESUME[0]]
     dispatch = ''.join(f'case {pc:#x}: goto L_{pc:08X};\n' for pc in entries)

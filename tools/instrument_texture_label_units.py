@@ -66,13 +66,13 @@ def validate_aot(sources, p, elf):
 
 
 def snapshot(folder, elf, binding_path=PROFILE):
-    return input_binding(read_inputs(folder), elf, binding_path)
-
-
-def input_binding(inputs, elf, binding_path=PROFILE):
-    p, digest = profile(binding_path)
     raw = Path(elf).read_bytes()
+    p, digest = profile(binding_path)
     elf_reader(raw, p)
+    return input_binding(read_inputs(folder), raw, p, digest)
+
+
+def input_binding(inputs, raw, p, digest):
     files = file_hashes(inputs)
     sources = {n: data.decode() for n, data in inputs.items() if n.endswith('.cpp')}
     validate_aot(sources, p, raw)
@@ -115,20 +115,22 @@ def prefix(elf, p, digest):
 def instrument(folder, output, elf, binding, binding_path=PROFILE):
     stage = AotStage(folder, output, 'at1-texture-label-instrumentation.json')
     input_identity.require_current(binding)
-    current = input_binding(stage.inputs, elf, binding_path)
-    if current != binding: raise ValueError('native label generated input binding drift')
     p, digest = profile(binding_path)
+    raw = Path(elf).read_bytes()
+    header = prefix(raw, p, digest)
+    current = input_binding(stage.inputs, raw, p, digest)
+    if current != binding: raise ValueError('native label generated input binding drift')
     files = dict(stage.inputs)
     text = files[UNIT].decode()
     boot_declaration = ('namespace { [[maybe_unused]] const auto *const at1_label_boot = '
                '(ps2::at1_texture_labels::startup_binding = &at1_texture_label_binding); }\n')
-    text = prefix(Path(elf).read_bytes(), p, digest) + boot_declaration + text
+    text = header + boot_declaration + text
     # Last owner of this unit: all complete-unit validations have run on the
     # predecessor. TIM text dispatch remains in the original shared writer.
-    text = instrument_hymmnos_packets(text, Path(elf).read_bytes())
+    text = instrument_hymmnos_packets(text, raw)
     # units.hpp already declares gen::unit_0001 with the public AOT ABI.
     files[UNIT] = text.encode()
-    files['unit_0005.cpp'] = (prefix(Path(elf).read_bytes(), p, digest) + files['unit_0005.cpp'].decode()).encode()
+    files['unit_0005.cpp'] = (header + files['unit_0005.cpp'].decode()).encode()
     root = Path(__file__).resolve().parents[1]
     receipt = {'format': 'at1-texture-label-unit-output-v3', 'input': current,
         'instrumenter_sha256': sha(Path(__file__).read_bytes()), 'profile_sha256': digest,
@@ -136,6 +138,9 @@ def instrument(folder, output, elf, binding, binding_path=PROFILE):
                            for name in (*TEXTURE_LABEL_NATIVE_SOURCES, 'native/at1_native_ui.hpp')},
         'source_bindings': {'caption_draw': 'unit_0005.cpp', 'startup': 'unit_0006.cpp'}, 'source_sprites': [s['sprite'] for s in p['labels']],
         'files': stage.output_hashes(files, current['files'])}
+    input_identity.require_current(binding)
+    if Path(elf).read_bytes() != raw or sha(Path(binding_path).read_bytes()) != digest:
+        raise ValueError('native label ELF or profile changed during instrumentation')
     return stage.publish(files, receipt)
 
 def main():
