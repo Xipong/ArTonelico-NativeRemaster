@@ -26,12 +26,16 @@ def section(source, first, last):
     return source[source.index(f'L_{first:08X}:'):source.index(f'L_{last:08X}:')]
 
 
-def compile_and_run(source, elf):
+def compile_and_run(source, elf, *, traced_widescreen=None):
     with tempfile.TemporaryDirectory() as temporary:
         directory = Path(temporary)
         cpp = directory / 'shop.cpp'
         exe = directory / 'shop'
         cpp.write_text(source)
+        widescreen = ROOT / 'native/at1_widescreen.cpp'
+        if traced_widescreen is not None:
+            widescreen = directory / 'at1_widescreen.cpp'
+            widescreen.write_text(traced_widescreen)
         flags = ['-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections']
         if os.environ.get('AT1_SYSTEM_MENU_SANITIZE') == '1':
             flags.extend(['-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-no-pie'])
@@ -39,7 +43,7 @@ def compile_and_run(source, elf):
             *shlex.split(os.environ.get('CXX', 'g++ -mavx2')), '-std=c++20', '-O1', '-g',
             '-Wno-attributes', *flags, '-I', TESTS, '-I', ROOT / 'native',
             '-I', ROOT / 'upstream/runtime/runtime/include', '-I', ROOT / 'upstream/runtime/engine/include',
-            cpp, ROOT / 'native/at1_widescreen.cpp', '-o', exe,
+            cpp, widescreen, '-o', exe,
         ], check=True)
         subprocess.run([exe, elf], check=True)
 
@@ -83,7 +87,7 @@ def run_numbers(template):
     compile_and_run(numeric_fixture(TESTS / template, ''.join(bodies)), elf)
 
 
-def run_panels(template, *, party=False):
+def panel_producers():
     folder, elf, original, projected = packet_units()
     for name in ('unit_0005.cpp', 'unit_0006.cpp'):
         assert wide.composition_original(name, projected[name].decode()) == original[name].decode()
@@ -107,6 +111,12 @@ def run_panels(template, *, party=False):
         ('strip_init', s8, 0x123b90, 0x123bd8), ('frame_init', s7, 0x11fbf0, 0x11fc64),
     ):
         producers[name] = section(unit, first, last)
+    return elf, original, projected, producers
+
+
+def run_panels(template, *, party=False):
+    elf, original, projected, producers = panel_producers()
+    s5 = projected['unit_0005.cpp'].decode()
     cached = section(projected['unit_000C.cpp'].decode(), 0x131c2c, 0x131f14)
     restored = cached
     for offset in (72, 88):

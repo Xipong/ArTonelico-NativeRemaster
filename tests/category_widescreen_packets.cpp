@@ -1,40 +1,20 @@
-
-#include "at1_battle_hud.hpp"
-#include "at1_widescreen.hpp"
-#include "ps2/generated.hpp"
-#include <algorithm>
-#include <cstring>
-#include <fstream>
-#include <iostream>
-#include <limits>
-#include <stdexcept>
-#include <vector>
-namespace ps2 {
-alignas(16) std::uint8_t g_ram[kRamSize]{};
-alignas(16) std::uint8_t g_spr[kScratchpadSize]{};
-#define LOAD(N,T) T slow_ld##N(std::uint32_t) {throw std::runtime_error("unexpected IO load");}
-LOAD(8,std::uint8_t) LOAD(16,std::uint16_t) LOAD(32,std::uint32_t) LOAD(64,std::uint64_t)
-#define STORE(N,T) void slow_st##N(std::uint32_t,T) {throw std::runtime_error("unexpected IO store");}
-STORE(8,std::uint8_t) STORE(16,std::uint16_t) STORE(32,std::uint32_t) STORE(64,std::uint64_t)
-bool preempt(Cpu&) {throw std::runtime_error("unexpected preemption in bounded slice");}
-void breakpoint(Cpu&,std::uint32_t) {throw std::runtime_error("unexpected EE breakpoint");}
-}
-using namespace ps2;
-void check(bool v,const char*s){if(!v)throw std::runtime_error(s);}
-void arrow(Cpu&,unsigned);void frame(Cpu&,unsigned);void caps(Cpu&,unsigned);
-void sprite_wrapper(Cpu&,unsigned);void fill(Cpu&,unsigned);void fill_wrapper(Cpu&,unsigned);
-void strip(Cpu&,unsigned);void rotate_x(Cpu&,unsigned);void rotate_y(Cpu&,unsigned);
-namespace ps2 {
-void slow_ld128(std::uint32_t,Reg128&){throw std::runtime_error("unexpected IO128 read");}
-void slow_st128(std::uint32_t,const Reg128&){throw std::runtime_error("IO128");}
-}
-void unit_0003(Cpu &c,unsigned e,unsigned){check(e==175||e==92||e==108||e==247||e==251,"state endpoint");c.pc=c.r[31].w[0];}
-void unit_0004(Cpu &c,unsigned e,unsigned d){if(e==248)rotate_x(c,d);else if(e==249)rotate_y(c,d);else{check(e==290,"residency endpoint");c.pc=c.r[31].w[0];}}
-void unit_0001(Cpu&,unsigned,unsigned){throw std::runtime_error("unexpected DMA flush");}
-void unit_0005(Cpu&c,unsigned e,unsigned d){if(e==24)caps(c,d);else if(e==30)sprite_wrapper(c,d);else if(e==39)fill(c,d);else if(e==88)fill_wrapper(c,d);else throw std::runtime_error("unknown leaf");}
+#include "party_panels_fixture.hpp"
+#include "at1_ui_screen.hpp"
 #include "party_layout_capture.hpp"
 void category_observe(unsigned address,std::uint64_t original,std::uint64_t projected){
  party_layout::observe(address, original, projected);
+}
+static unsigned quad_packet;
+void observe_quad_vertex(unsigned index, std::uint64_t original, std::uint64_t projected) {
+ category_observe(quad_packet+64+index*32, original, projected);
+}
+void observe_quad(Cpu &c) {
+ quad_packet = c.r[18].w[0];
+ screen_source::Draw draw;
+ draw.count = 4;
+ for (unsigned i=0; i<draw.count; ++i)
+  at1_ui_screen::vertex(draw.vertices[i],ld64(quad_packet+64+i*32),0,0);
+ at1_widescreen::session().screen_draw(c,c.r[16].w[0],4,draw);
 }
 // PRODUCERS
 std::vector<std::uint64_t> render(unsigned record,unsigned mode,bool scoped=true){
