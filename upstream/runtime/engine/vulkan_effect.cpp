@@ -28,6 +28,7 @@ struct EffectRenderer::Resources {
     std::uint64_t vertex_offset_{},resource_content_key_{};
     std::uint32_t vertex_count_{};
     bool writes_scene_depth_{},supports_paired_depth_{},main_scene_load_only_{},scene_local_{};
+    bool scene_live_color_{};
     EffectTarget scene_{};
     At1VkDescriptorSet scene_sample_{};
     std::vector<EffectPlan::Sprite> sprites_;
@@ -107,7 +108,8 @@ EffectRenderer::Resources::~Resources() {
             at1VkDescriptorSetRelease(d.material);
             if (d.backdrop) at1VkDescriptorSetRelease(d.backdrop);
         }
-        at1VkTextureRelease(p.target.depth);
+        if (p.target.snapshot_source) at1VkTextureRelease(p.target.snapshot_source);
+        if (p.target.depth) at1VkTextureRelease(p.target.depth);
         at1VkTextureRelease(p.target.color);
     }
     if (vertices_) at1VkBufferRelease(vertices_);
@@ -118,7 +120,7 @@ bool EffectRenderer::init(At1VkDevice device,NearDepth depth) {
     if (storage_ && storage_->device==device && storage_->depth==depth) return true;
     auto next=std::make_shared<Storage>(device);
     if (at1VkDeviceGetLimits(device,&next->limits)!=At1VkStatus_Success) return false;
-    if (!next->painter.init(device,depth)) return false;
+    if (!next->painter.init(device,depth,true)) return false;
     next->textures=std::make_unique<TextureResourceManager>(next->painter.materials(),device);
     if (!next->textures->ready()) return false;
     next->device=device;
@@ -134,7 +136,8 @@ At1VkBuffer EffectRenderer::upload_geometry(std::vector<Vertex> &vertices,std::u
 }
 
 std::shared_ptr<EffectRenderer::Resources> EffectRenderer::prepare_resources(const Group &source,EffectTarget scene,
-        hse_source::Opacity opacity,hse_geometry::Trig trig,std::vector<SpriteKey> &identities,const Resources *previous) {
+        hse_source::Opacity opacity,hse_geometry::Trig trig,std::vector<SpriteKey> &identities,
+        const Resources *previous,bool retain_source) const {
     if (!storage_ || source.surfaces.empty() || !scene.color || !scene.depth ||
         !scene.width || !scene.height || !scene.depth_max) return {};
     auto &s=*storage_;
@@ -158,13 +161,22 @@ std::shared_ptr<EffectRenderer::Resources> EffectRenderer::prepare_resources(con
         sizes[i-1]={static_cast<std::uint32_t>(w),static_cast<std::uint32_t>(h)};
     }
     const auto surface_sizes=std::span(sizes).first(source.surfaces.size()-1);
-    std::array<TextureExtent,TextureResourceManager::max_surfaces+1> snapshot_extents{};
+    std::array<bool,TextureResourceManager::max_surfaces+1> coverage{}, local_color{};
+    local_color.fill(s.painter.materials().supports_local_color());
+    // Private surfaces keep the usage chosen by their owner for their whole
+    // lifetime. A recording that can rebind the scene keeps its source to
+    // realize the same plan on an alternate output without input attachments.
+    local_color[0] &= retain_source && (at1VkTextureGetUsage(scene.color)&At1VkTextureUsage_InputAttachment);
     for (const auto &pass:source.passes) {
         const auto *draw=std::get_if<SurfaceDraw>(&pass);
         if (!draw || !draw->material.uses_surface_coverage()) continue;
         if (draw->target>=source.surfaces.size()) return {};
-        snapshot_extents[draw->target]=draw->target ? sizes[draw->target-1] : TextureExtent{scene.width,scene.height};
+        coverage[draw->target]=true;
+        if (local_color[draw->target]) local_color[draw->target]=SceneRenderer::rectangular_coverage(*draw);
     }
+    std::array<TextureExtent,TextureResourceManager::max_surfaces+1> snapshot_extents{};
+    for (std::size_t i=0;i<source.surfaces.size();++i)
+        if (coverage[i] && !local_color[i]) snapshot_extents[i]=i ? sizes[i-1] : TextureExtent{scene.width,scene.height};
     const auto snapshot_sizes=std::span(snapshot_extents).first(source.surfaces.size());
     if (!s.textures->accepts_surfaces(surface_sizes,snapshot_sizes)) return {};
     std::array<EffectImage,64> materials;
@@ -185,15 +197,19 @@ std::shared_ptr<EffectRenderer::Resources> EffectRenderer::prepare_resources(con
         ~Bindings() { for (const auto group:source) if (group) at1VkDescriptorSetRelease(group); }
     } bindings;
     for (std::size_t i=0;i<snapshot_sizes.size();++i) {
-        if (!snapshot_sizes[i].width) continue;
+        if (!coverage[i]) continue;
+        if (local_color[i]) {
+            snapshots[i].local_color=true;
+            continue;
+        }
         const auto *snapshot=s.textures->snapshot(i);
         if (!snapshot) return {};
-        // Internal targets already carry the exact nearest material made
-        // by the texture owner. Slot zero is a caller-supplied view.
-        auto original=targets[i].sampled;
-        if (i==0) original=bindings.source[0]=s.painter.create_material(s.device,scene.color,false);
-        if (!original) return {};
-        snapshots[i]={snapshot->color,snapshot->depth,snapshot->sampled,original};
+        // Only the display can be rebound to a sampled-only external image at replay.
+        if (i==0) {
+            bindings.source[0]=s.painter.create_material(s.device,scene.color,false);
+            if (!bindings.source[0]) return {};
+        }
+        snapshots[i]={snapshot->color,snapshot->depth,snapshot->sampled,bindings.source[i]};
     }
     std::optional<std::span<const EffectPlan::Sprite>> baked;
     if(previous)baked.emplace(previous->sprites_);
@@ -224,10 +240,10 @@ std::shared_ptr<EffectRenderer::Resources> EffectRenderer::prepare_resources(con
     auto out=std::make_shared<Resources>();
     out->owner_=storage_;
     out->opacity_=opacity;
-    out->scene_=scene;out->scene_sample_=bindings.source[0];
+    out->scene_=scene;
     // With just the scene target and immutable image materials, replay has
     // no private render targets or backdrop snapshots to update.
-    out->scene_local_=source.surfaces.size()==1 && !out->scene_sample_;
+    out->scene_local_=source.surfaces.size()==1;
     out->vertex_count_=static_cast<std::uint32_t>(plan->vertices.size());
     VisualContent content;
     content.bytes(std::as_bytes(std::span(plan->vertices)));
@@ -254,11 +270,14 @@ std::shared_ptr<EffectRenderer::Resources> EffectRenderer::prepare_resources(con
     for (const auto &batch:out->batches_) {
         const auto &pass=batch.target;
         const bool scene_depth=pass.depth==scene.depth;
+        out->scene_live_color_ |= pass.color==scene.color && pass.local_color;
+        if (pass.snapshot_source==scene.color) out->scene_sample_=bindings.source[0];
         out->main_scene_load_only_ &= scene_depth && pass.color==scene.color &&
             pass.load==At1VkLoadOp_Load;
         if(scene_depth && batch.target.load==At1VkLoadOp_Clear) out->writes_scene_depth_=true;
+        if (pass.snapshot_source) at1VkTextureAddRef(pass.snapshot_source);
         at1VkTextureAddRef(batch.target.color);
-        at1VkTextureAddRef(batch.target.depth);
+        if (pass.depth) at1VkTextureAddRef(pass.depth);
         for (const auto &d:batch.draws) {
             if (scene_depth) {
                 out->writes_scene_depth_ |= d.policy.writes_depth(d.paint);
@@ -301,10 +320,10 @@ bool EffectRenderer::admit_owned(std::shared_ptr<const Group> source,EffectTarge
 bool EffectRenderer::prepare_impl(const Group &source,EffectTarget scene,hse_source::Opacity opacity,
         hse_geometry::Trig trig,std::shared_ptr<const Group> lease,std::unique_ptr<Recording> &result,
         TakeRecording take,void *context) {
-    std::vector<SpriteKey> identities;
-    auto out=prepare_resources(source,scene,opacity,trig,identities);
-    if(!out)return false;
     const bool timed=source.owner && source.generation && source.visual_epoch && source.time_ns>=0;
+    std::vector<SpriteKey> identities;
+    auto out=prepare_resources(source,scene,opacity,trig,identities,nullptr,bool(lease) || timed);
+    if(!out)return false;
     if(lease)out->authored_=std::move(lease);
     else if(timed)out->authored_=std::make_shared<const Group>(source);
     auto &s=*storage_;
@@ -359,7 +378,7 @@ bool EffectRenderer::prepare_impl(const Group &source,EffectTarget scene,hse_sou
             std::vector<std::vector<SpriteKey>> owners;
             for(auto it=begin;it!=history.end() && it->time_ns<source.time_ns;++it) {
                 const auto &old=*it->value;
-                auto plan=prepare_resources(*old.authored_,scene,old.opacity_,{},owners.emplace_back(),&old);
+                auto plan=prepare_resources(*old.authored_,scene,old.opacity_,{},owners.emplace_back(),&old,true);
                 if(!plan)return false;
                 plan->authored_=old.authored_;
                 projected.push_back({it->time_ns,std::move(plan)});
@@ -510,8 +529,28 @@ bool EffectRenderer::record_at(At1VkEncoder encoder,const Recording &recording,s
     if(!owner)return reject("Sampled effect device owner retired before recording");
     if(!output.color || !output.depth)return reject("Sampled effect has no output color or depth attachment");
     if(!same_chart(output,resource.scene_))return reject("Sampled effect chart differs from its publication");
+    const auto output_usage=at1VkTextureGetUsage(output.color);
+    const Resources *paint=&resource;
+    if (resource.scene_live_color_ && !(output_usage&At1VkTextureUsage_InputAttachment)) {
+        // Recreate the same group for a caller-owned output that requires a
+        // snapshot. Use the already baked HSE coefficients and preserve every
+        // sprite channel index; publication and visual time stay with resource.
+        auto &fallback=recording.snapshot_fallback_;
+        if (recording.snapshot_fallback_source_!=selected || !fallback ||
+            fallback->scene_.color!=output.color || fallback->scene_.depth!=output.depth) {
+            if (!resource.authored_ || owner.get()!=storage_.get())
+                return reject("Sampled effect has no owner for a destination snapshot");
+            std::vector<SpriteKey> identities;
+            auto prepared=prepare_resources(*resource.authored_,output,resource.opacity_,{},identities,selected,false);
+            if (!prepared || prepared->sprites_!=resource.sprites_)
+                return reject("Cannot prepare an equivalent effect for the substituted color target");
+            fallback=std::move(prepared);
+            recording.snapshot_fallback_source_=selected;
+        }
+        paint=fallback.get();
+    }
     At1VkDescriptorSet scene_material{};
-    if(resource.scene_sample_ && output.color!=resource.scene_.color) {
+    if(paint->scene_sample_ && output.color!=paint->scene_.color && !(output_usage&At1VkTextureUsage_CopySrc)) {
         if(owner->sampled_scene!=output.color) {
             const auto material=owner->painter.create_material(owner->device,output.color,false);
             if(!material)return reject("Cannot bind the sampled effect backdrop to its output color");
@@ -548,10 +587,10 @@ bool EffectRenderer::record_at(At1VkEncoder encoder,const Recording &recording,s
         recording.sampled_resources_=selected;
     }
     const std::span<const std::shared_ptr<const SpriteParameters>> sprites=prepared;
-    const Painter::DrawSubstitutions substitutions{scene_material ? resource.scene_sample_ : nullptr,scene_material,sprites};
+    const Painter::DrawSubstitutions substitutions{scene_material ? paint->scene_sample_ : nullptr,scene_material,sprites};
     const Painter::RecordingView view{
-        {.vertices=resource.vertices_,.vertex_offset=resource.vertex_offset_},resource.vertex_count_,resource.passes_,
-        resource.scene_.color,resource.scene_.depth,output.color,output.depth,
+        {.vertices=paint->vertices_,.vertex_offset=paint->vertex_offset_},paint->vertex_count_,paint->passes_,
+        paint->scene_.color,paint->scene_.depth,output.color,output.depth,
         scene_material || !sprites.empty() ? &substitutions : nullptr};
     if(!owner->painter.encode_recordings(encoder,std::span(&view,1),output.depth,exact_depth,scene_pass))
         return reject("Cannot encode sampled effect passes with their verified draw bindings");

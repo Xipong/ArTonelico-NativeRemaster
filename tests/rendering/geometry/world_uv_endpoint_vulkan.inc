@@ -32,8 +32,10 @@ void world_uv_endpoint_parity(At1VkDevice device) {
     settings.lights={{{.875f,.125f,-.625f,0},{.375f,.75f,.25f,0},{-.125f,.375f,.875f,0}}};
     settings.light_color={{{.8125f,.5f,.75f,0},{.125f,.625f,.25f,0},{.625f,.1875f,.5f,0},{.25f,.0625f,.125f,0}}};
     settings.coefficients={{{60,21,50,128},{13,46,79,2.5f},{7,11,13,0},{9,11,10,0}}};
+    auto skin=std::make_shared<WorldSkin>();
+    settings.skin=skin;
     for(unsigned joint=0;joint<4;++joint) {
-        auto &blend=settings.blend[joint];blend=normal;
+        auto &blend=skin->matrices[joint];blend=normal;
         blend[0][0]+=.375f*joint;blend[1][1]-=.25f*joint;
         blend[3]={-.5f*joint,.75f*joint,.25f*joint,1};
     }
@@ -46,12 +48,28 @@ void world_uv_endpoint_parity(At1VkDevice device) {
         expression->program=std::make_shared<WorldModelState>(settings);
         auto value=std::make_shared<WorldUvValue>(expression);
         scene_world_uv_prepare(value);
+        // A stopped graphics consumer can next receive a value whose entire
+        // authored dependency chain is still waiting for its render binding.
+        std::vector<std::shared_ptr<WorldUvValue>> pending;
+        pending.reserve(8192);
+        for(unsigned i=0;i<8192;++i) {
+            auto source=std::make_shared<WorldUvExpression>();
+            source->literal={i%32,~(i%32)};
+            auto program=std::make_shared<WorldModelState>();
+            program->uv=pending.empty() ? value : pending.back();
+            source->program=std::move(program);
+            pending.push_back(std::make_shared<WorldUvValue>(std::move(source)));
+        }
+        scene_world_uv_prepare(pending.back());
         scene_prepare();
         if(!scene_plan_until(~0u,{},std::chrono::steady_clock::time_point::max()) || scene_needs_encoder())
             throw std::runtime_error("An isolated World UV endpoint requested a GPU encoder");
         if(!scene_encode(nullptr,~0u) || scene_encoded_work() || !value->resident() ||
            value->endpoint()!=world_uv_endpoint(*expression,{}))
             throw std::runtime_error("World UV endpoint failed to publish without a GPU submission");
+        for(unsigned i=0;i<pending.size();++i)
+            if(!pending[i]->resident() || pending[i]->source_snapshot() || pending[i]->endpoint()!=Words{i%32,~(i%32)})
+                throw std::runtime_error("World UV backlog lost a binding or exact endpoint");
         scene_submitted();
     }
 
@@ -141,8 +159,13 @@ void world_uv_endpoint_parity(At1VkDevice device) {
     std::vector<std::uint32_t> words(packed.size());
     packed.pack(words);
     const auto geometry=buffer(At1VkBufferUsage_Storage,words.size()*sizeof(words[0]),words.data());
+    const WorldSkinPrefixPack skin_prefix(*mesh,packed.traits.source_count);
+    std::vector<std::uint32_t> skin_words(4u+skin_prefix.size());
+    skin_prefix.pack(std::span(skin_words).subspan(4));
+    const auto normal_prefix=buffer(At1VkBufferUsage_Storage,skin_words.size()*sizeof(skin_words[0]),skin_words.data());
     WorldUniform view{};
-    view.model=model;view.metadata_words=packed.traits.metadata_words;view.xy_kind[2]=1u|(packed.traits.normal_prefix ? 2u : 0u);
+    view.model=model;view.source_count=packed.traits.source_count;view.xy_kind[2]=1u|2u;
+    view.floor_info[2]=1u; // The prefix commonly follows a mesh in a shared page.
     const auto pose=buffer(At1VkBufferUsage_Uniform,sizeof(view),&view);
     const std::array<unsigned,4> zero{};
     const auto empty=buffer(At1VkBufferUsage_Storage,sizeof(zero),zero.data());
@@ -175,7 +198,7 @@ void world_uv_endpoint_parity(At1VkDevice device) {
         const auto parameters=buffer(At1VkBufferUsage_Uniform,sizeof(uniforms),&uniforms);
         const auto input=dependency ? dependency->shader : empty;
         const auto inputs=group(g_gpu.world_uv_inputs,{{1,geometry.get()},{2,pose.get()},{9,parameters.get()},
-            {10,input.get()},{11,input.get()}});
+            {10,input.get()},{11,normal_prefix.get()}});
         const std::array<unsigned,4> operation{vertex,unsigned(kind),0,0};
         const auto selector=buffer(At1VkBufferUsage_Uniform,sizeof(operation),operation.data());
         const auto shader=buffer(At1VkBufferUsage_Storage|At1VkBufferUsage_CopySrc,16);
@@ -186,7 +209,7 @@ void world_uv_endpoint_parity(At1VkDevice device) {
         dispatch.sets[0]={inputs.get(),2,offsets};dispatch.sets[1]={outputs.get(),1,offsets};
         dispatch.workgroups[0]=dispatch.workgroups[1]=dispatch.workgroups[2]=1;
         const At1VkComputeUse uses[]{{.buffer=geometry.get()},{.buffer=pose.get()},{.buffer=parameters.get()},
-            {.buffer=input.get()},{.buffer=selector.get()},{.buffer=shader.get(),.writable=true}};
+            {.buffer=input.get()},{.buffer=normal_prefix.get()},{.buffer=selector.get()},{.buffer=shader.get(),.writable=true}};
         at1VkEncoderDispatch(encoder.get(),&dispatch,1,uses,std::size(uses));
         at1VkEncoderCopyBufferToBuffer(encoder.get(),shader.get(),0,readback.get(),cases.size()*sizeof(Words),sizeof(Words));
         const auto expected=world_uv_endpoint(expression,dependency ? std::optional(dependency->cpu) : std::nullopt);

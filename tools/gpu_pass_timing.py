@@ -4,6 +4,8 @@ import math
 import re
 
 PREFIX = '[at1-gpu-pass] '
+COUNTER_PREFIX = '[at1-gpu-invocations] '
+COUNTERS = re.compile(r'submit=(\d+) list=(\d+) scope=(\d+) pass=(\d+) vertex=(\d+) fragment=(\d+) compute=(\d+)')
 BEGIN = re.compile(r'begin version=1 period_ns=([\d.eE+-]+) valid_bits=(\d+) first=(\d+) last=(\d+)')
 LIST = re.compile(r'submit=(\d+) list=(\d+) scopes=(\d+) dropped=(\d+)')
 SCOPE = re.compile(r'submit=(\d+) list=(\d+) scope=(\d+) pass=(\d+) kind=(render_pass|graphics|compute|transfer) '
@@ -23,7 +25,18 @@ def read_passes(lines):
     header = footer = None
     lists = {}
     scope_count = 0
+    counts = {}
     for raw in lines:
+        if raw.startswith(COUNTER_PREFIX):
+            match = COUNTERS.fullmatch(raw[len(COUNTER_PREFIX):].rstrip('\r\n'))
+            if not match or header is None or footer is not None:
+                raise ValueError('invalid GPU invocation record')
+            submit, ordinal, scope, pass_id, vs, fs, cs = map(int, match.groups())
+            key = submit, ordinal, scope
+            if key in counts:
+                raise ValueError('duplicate GPU invocation record')
+            counts[key] = pass_id, dict(vertex=vs, fragment=fs, compute=cs)
+            continue
         if not raw.startswith(PREFIX):
             continue
         line = raw[len(PREFIX):].rstrip('\r\n')
@@ -85,8 +98,17 @@ def read_passes(lines):
         raise ValueError('missing or incomplete GPU pass journal (enable AT1_VK_PASS_TIMING=1 and exit normally)')
     by_submit = defaultdict(list)
     for (submit, ordinal), row in sorted(lists.items()):
+        for scope in row['scopes']:
+            counters = counts.pop((submit, ordinal, scope['scope']), None)
+            if counters is not None:
+                pass_id, stages = counters
+                if pass_id != scope['pass_id'] or scope['kind'] not in ('graphics', 'compute'):
+                    raise ValueError('GPU invocation record does not match its shader scope')
+                scope['invocations'] = stages
         del row['expected']
         by_submit[submit].append(row)
+    if counts:
+        raise ValueError('GPU invocations refer to a missing scope')
     unavailable = sum(s['elapsed_ns'] is None for row in lists.values() for s in row['scopes'])
     header.update(footer, unavailable=unavailable,
         complete=not any((footer['dropped'], footer['skipped_lists'], footer['skipped_scopes'], footer['pending'], unavailable)))

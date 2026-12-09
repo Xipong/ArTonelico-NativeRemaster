@@ -53,7 +53,7 @@ std::optional<PhysicalWorldOperand> physical_world_operand(
         const auto live_camera=[](const auto &state){return state && state->camera_updates;};
         if (authored.program->uv || authored.animation || authored.visual_updates || authored.placement_updates ||
             live_camera(authored.visual) || live_camera(authored.placement_visual) ||
-            std::ranges::any_of(authored.program->blend_animation,[](const auto &bone){return bool(bone.animation);}))
+            (authored.program->skin && authored.program->skin->animated()))
             return {};
     }
     if (!sample.object.geometry) return {};

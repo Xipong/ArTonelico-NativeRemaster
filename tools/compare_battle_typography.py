@@ -12,7 +12,7 @@ from inspect_battle_typography_sources import EXTENT_SHA, NAME_UV
 def require(value, message):
     if not value: raise ValueError(message)
 
-def decode_linear_indexed(data):
+def decode_linear_indexed(data, *, max_palette_alpha=128):
     """Strict linear T4/CLUT16 or T8/CSM1 CLUT256 RGBA32 TIM2 subset."""
     require(len(data)>=64 and data[:4]==b'TIM2', 'TIM2 header')
     require(data[4] in (3,4) and data[5]==0 and struct.unpack_from('<H',data,6)[0]==1,
@@ -32,7 +32,7 @@ def decode_linear_indexed(data):
             total==header_size+image_size+clut_size and 16+total==len(data), 'TIM2 extents')
     image_start=16+header_size;palette_start=image_start+image_size
     palette=[data[palette_start+i*4:palette_start+i*4+4] for i in range(count)]
-    require(all(p[3]<=128 for p in palette), 'unsupported source alpha domain')
+    require(all(p[3]<=max_palette_alpha for p in palette), 'unsupported source alpha domain')
     rgba=bytearray()
     for i in range(width*height):
         if eight:

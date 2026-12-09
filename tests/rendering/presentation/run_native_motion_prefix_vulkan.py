@@ -204,6 +204,8 @@ def main():
         output = []
         args = [binary, fixture] if fixture is not None else [binary]
         selected = env
+        if fixture == 'native-map-feedback-bench':
+            selected = env | {'AT1_VK_QUEUE_TIMING': '1'}
         if fixture == 'native-surface-capture-2x':
             selected = env | {'PS2_SCALE': '2'}
         if fixture in ('native-draw-frame', 'native-draw-physical', 'native-draw-sample'):
@@ -216,8 +218,31 @@ def main():
                 or '[gpu] graphics API: Vulkan' not in log):
             raise RuntimeError(f'prefix ({fixture or "all"}) '
                                f'exit {run.returncode}\n{run.stdout}{run.stderr}')
+        if fixture == 'native-pc-materials' and 'RIGID_ROWS route=ordinary draws=0' in run.stdout.splitlines():
+            # The interlock device uses ordinary rigid vertices. Start a new device
+            # to exercise the local-read layouts and their two real Vulkan draws.
+            local = subprocess.run(args, env=selected | {'AT1_VK_PIXEL_INTERLOCK': '0'},
+                                   capture_output=True, text=True, timeout=120)
+            local_log = local.stdout + local.stderr
+            if (local.returncode or 'Validation Error' in local_log or '[at1-vulkan-validation] ERROR:' in local_log or
+                    'RIGID_ROWS route=local draws=2' not in local.stdout.splitlines()):
+                raise RuntimeError(f'local-read rigid rows exit {local.returncode}\n{local_log}')
+            output.append('RIGID_ROWS route=local draws=2 (interlock disabled)\n')
         if fixture in ('native-draw-frame', 'native-draw-physical', 'native-draw-sample'):
             verify_draw_frame(run.stdout, run.stderr)
+        if fixture == 'native-unlit-triangles':
+            reference = subprocess.run([binary, 'native-unlit-triangles-reference'], env=selected,
+                                       capture_output=True, text=True, timeout=120)
+            def planes(result):
+                return [line for line in result.stdout.splitlines() if line.startswith('UNLIT_TRIANGLE ')]
+            observed = planes(run)
+            if (reference.returncode or 'Validation Error' in reference.stderr or
+                    '[at1-vulkan-validation] ERROR:' in reference.stderr or
+                    len(observed) not in (12, 24) or observed != planes(reference)):
+                raise RuntimeError(f'rigid and general Model shaders differ\n{log}\n{reference.stdout}{reference.stderr}')
+        if fixture == 'native-map-feedback-bench':
+            output.extend(line + '\n' for line in run.stderr.splitlines()
+                          if line.startswith(('[gpu] Vulkan:', '[at1-gpu-queue]')))
         if fixture and fixture.startswith('retained-feedback-qhd'):
             output.extend(line + '\n' for line in run.stderr.splitlines() if line.startswith('[gpu] Vulkan:'))
         output.extend(line + '\n' for line in run.stdout.splitlines()

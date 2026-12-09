@@ -88,7 +88,7 @@ public:
         return result;
     }
 
-    std::optional<qmap_alpha_support::Bounds> support(const qmap_alpha_support::Chart &chart) const {
+    std::optional<qmap_alpha_support::AtlasFootprint> support(const qmap_alpha_support::Chart &chart) const {
         return support_.support(chart);
     }
 };
@@ -144,6 +144,7 @@ struct DecodedTexture {
     // palette on every source or interpolated draw.
     pc_material::AlphaRange alpha=pc_material::AlphaRange::bytes();
     AtlasOpacity atlas_opacity;
+    std::optional<std::uint32_t> uniform_rgb_texel; // first decoded texel when all RGB bytes agree
     bool binary_level_zero{}; // decoded alpha is always 0 or GS unit (128)
     std::uint64_t bytes{};
     ~DecodedTexture() {
@@ -437,6 +438,9 @@ public:
                 const auto level_alpha=atlas ? atlas_opacity.analyze(words,w,h,binary) :
                     pc_material::alpha_range(words,binary);
                 alpha=i ? pc_material::unite(alpha,level_alpha) : level_alpha;
+                if (source.levels==1 && std::ranges::all_of(words,[first=words.front()](auto word) {
+                        return ((word^first)&0xffffffu)==0;
+                    })) value->uniform_rgb_texel=words.front();
             }
             if(w!=physical_w || h!=physical_h) {
                 // Expand from the last row so later destinations cannot

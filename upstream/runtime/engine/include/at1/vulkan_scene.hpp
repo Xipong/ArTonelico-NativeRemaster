@@ -43,8 +43,8 @@ struct Draw {
     std::uint32_t first{}, count{};
     Paint paint{};
     MaterialPolicy policy{};
-    // Required only for coverage paints. This is an immutable
-    // snapshot of this draw's destination, supplied by the ordered owner.
+    // Supplied by the ordered owner when the coverage paint uses a snapshot.
+    // A pass with local_color reads its live attachment directly.
     At1VkDescriptorSet backdrop{};
     std::shared_ptr<const SpriteParameters> sprite{};
     std::uint32_t sprite_index=UINT32_MAX; // provisional plan index, resolved before publication
@@ -55,6 +55,13 @@ struct Pass {
     At1VkLoadOp load = At1VkLoadOp_Clear;
     At1VkColor clear{0,0,0,1}; // premultiplied, like the attachment contents
     std::array<std::uint32_t,4> scissor{}; // x,y,w,h; only four zeros mean full target
+    // A snapshot copies its source color at identical physical coordinates.
+    // Sample-only imported targets use the accompanying nearest-sampled draw.
+    At1VkTexture snapshot_source{};
+    // The following coverage draw has at most one fragment per pixel. Its
+    // same-pixel backdrop can be read locally if the output owns that usage.
+    bool snapshot_local_candidate{};
+    bool local_color{}; // ordered same-pixel reads with no snapshot backing
     constexpr bool valid_scissor() const noexcept {
         const auto [x,y,w,h] = scissor;
         return (w && h) || !(x || y || w || h);
@@ -74,7 +81,7 @@ public:
     Painter() = default;
     Painter(const Painter &) = delete;
     Painter &operator=(const Painter &) = delete;
-    bool init(At1VkDevice device, NearDepth depth = NearDepth::small);
+    bool init(At1VkDevice device, NearDepth depth = NearDepth::small, bool allow_local_color=false);
     void reset();
     At1VkDescriptorSet create_material(At1VkDevice device,At1VkTexture texture,bool linear) const;
     bool encode(At1VkEncoder encoder, const Pass &pass, At1VkBuffer vertices,
@@ -129,10 +136,10 @@ private:
     bool encode_recordings(At1VkEncoder,std::span<const RecordingView>,At1VkTexture scene_depth,
                            At1VkTexture exact_depth,At1VkRenderPass scene_pass) const;
     bool valid_passes(Streams, std::uint32_t vertex_count, std::span<const ScenePass>) const;
-    At1VkRenderPass begin_pass(At1VkEncoder,const Pass &,At1VkTexture exact_depth={}) const;
+    At1VkRenderPass begin_pass(At1VkEncoder,const Pass &,At1VkTexture exact_depth={},bool local_color=false) const;
     void record_draws(At1VkRenderPass, Streams, std::uint64_t vertex_bytes,
                       std::span<const Draw>,DrawState &,bool paired_depth=false,
-                      const DrawSubstitutions *substitutions=nullptr) const;
+                      const DrawSubstitutions *substitutions=nullptr,At1VkDescriptorSet local_input={}) const;
     MaterialPipeline materials_;
 };
 

@@ -1,5 +1,6 @@
 #include "at1_fastboot.hpp"
 #include "at1_fmv_hooks.hpp"
+#include "at1_movie_rectangle.hpp"
 #include "at1_ui_texture_source.hpp"
 #include "at1_ui_screen.hpp"
 #include "at1_widescreen.hpp"
@@ -42,7 +43,8 @@ constexpr unsigned gp=0xa7ea70,loop=0x1e10000,object=loop+208,decoded=0x1400000;
 constexpr unsigned display=0xade9c0,chain=0x1600000,descriptor=movie::image_descriptor;
 constexpr unsigned returned=0x14d5f8,paused=0x87654320;
 bool native_execution,decorate,pause_enabled,restore_on_pause,lifecycle_execution;
-unsigned heap_cursor;
+unsigned heap_cursor, writer_calls;
+bool unpublished_movie;
 std::vector<std::array<unsigned,5>> lifecycle_events;
 unsigned source_width,source_height,upload_height,source_record,bank,graphics_calls,pubs,flushes;
 resources::Registry registry;
@@ -72,7 +74,7 @@ bool publish(Cpu&,unsigned owner,const at1_tim2_transfer::Upload &value) {
     return true;
 }
 void retire(Cpu&,std::uint64_t id) {assert(id==descriptor);registry.release_object(id);retirements.push_back(id);}
-bool draw(Cpu &,const screen_source::Draw &value) {
+bool draw(Cpu &cpu,const screen_source::Draw &value) {
     assert(native_execution && value.texture.image.object==descriptor && !value.texture.palette);
     assert(ld32(display)==kScratchpadBase && !ld32(display+48));
     const auto image=registry.find({descriptor,0,0});
@@ -80,11 +82,21 @@ bool draw(Cpu &,const screen_source::Draw &value) {
     assert((1u<<unsigned(value.texture.tex0>>26&15u))==image->width &&
            (1u<<unsigned(value.texture.tex0>>30&15u))==image->height);
     const auto column=value.vertices[0].u/256;
-    assert(column<source_width/16);
+    const auto columns=(value.vertices[1].u-value.vertices[0].u)/256;
+    assert(columns==1 && column<source_width/16);
+    assert(column==ld32(cpu.r[29].w[0]+24) && cpu.r[31].w[0]==0x14d554);
+    const auto phase=column+1==source_width/16 ? movie::Column::last : movie::Column::more;
+    assert(movie::movie_column(cpu,value)==phase);
+    ++writer_calls;
     current.resize(std::size_t(upload_height)*64);
-    for(unsigned y=0;y<upload_height;++y)
-        std::memcpy(current.data()+y*64,image->pixels->samples.data()+y*image->width+column*16,64);
-    rows.push_back(current);draws.push_back(value);return true;
+    for(unsigned i=column;i<column+columns;++i) {
+        for(unsigned y=0;y<upload_height;++y)
+            std::memcpy(current.data()+y*64,image->pixels->samples.data()+y*image->width+i*16,64);
+        rows.push_back(current);
+    }
+    if(!unpublished_movie || !movie::extend_rectangle(draws.back(),value))draws.push_back(value);
+    unpublished_movie=phase==movie::Column::more;
+    return true;
 }
 void flush(Cpu &c) {
     assert(!native_execution && c.r[4].w[0]==display);
@@ -130,7 +142,7 @@ void callee(Cpu &c,unsigned unit,unsigned entry,unsigned depth) {
     if(unit==4 && entry==119) {
         (native_execution?native_sprite:retail_sprite)(c,0x111844,depth);
         // Suspend at the completed source callback, after its immutable draw.
-        if(native_execution && pause_enabled && draws.size()==2) {pause_enabled=false;c.pc=paused;}
+        if(native_execution && pause_enabled && draws.size()==1) {pause_enabled=false;c.pc=paused;}
         return;
     }
     if(unit==0x90 && entry>=207 && entry<=222) {
@@ -166,7 +178,7 @@ void callee(Cpu &c,unsigned unit,unsigned entry,unsigned depth) {
 void seed(bool native,unsigned width,unsigned height,bool alternate=false,unsigned record=0) {
     native_execution=native;source_width=width;source_height=height;upload_height=alternate?height/2:height;
     source_record=record;lifecycle_execution=false;bank=0;graphics_calls=pubs=flushes=0;rows.clear();retained.clear();retirements.clear();
-    packets.clear();draws.clear();registry.clear();movie::native::image={};
+    writer_calls=0;unpublished_movie=false;packets.clear();draws.clear();registry.clear();movie::native::image={};
     std::fill_n(PS2_RAM+loop,8192,0);std::fill_n(PS2_RAM+descriptor,320,0);
     std::fill_n(PS2_RAM+display,64,0);std::fill_n(g_spr,kScratchpadSize,0xcc);
     st32(display,kScratchpadBase);st16(0xade9f6,448);st32(gp-28688,width);st32(gp-28684,height);
@@ -187,6 +199,7 @@ Cpu execute() {
     c.r[30].d[0]=0x13400000u;c.pc=0x14d3d0;
     for(unsigned i=0;i<100 && c.pc!=returned;++i) {
         if(c.pc==paused) {
+            unpublished_movie=false; // checkpoint publishes the completed prefix
             if(std::exchange(restore_on_pause,false)) {
                 const auto saved=registry.snapshot();const auto before=retained.back()->pixels->samples;
                 const auto id=retained.back()->id;
@@ -204,9 +217,15 @@ Cpu execute() {
     return c;
 }
 void compare_draws(const std::vector<Packet> &expected) {
-    assert(expected.size()==source_width/16 && draws.size()==expected.size() && packets.empty());
+    assert(expected.size()==source_width/16 && packets.empty());
+    unsigned draw_index=0;
     for(unsigned column=0;column<expected.size();++column) {
-        const auto &packet=expected[column];const auto &actual=draws[column];
+        assert(draw_index<draws.size());
+        const auto &packet=expected[column];const auto &actual=draws[draw_index];
+        const auto &left=actual.vertices[0],&right=actual.vertices[1];
+        const unsigned columns=(right.u-left.u)/256,part=column-left.u/256;
+        assert(columns && part<columns);
+        if (part+1==columns) ++draw_index;
         const auto tex0=(load<std::uint64_t>(packet.data()+32)&~((15ull<<26)|0x3fffull))|
             (std::uint64_t(std::bit_width(retained.back()->width)-1)<<26);
         assert(actual.texture.tex0==tex0 && actual.topology==scene_source::WorldTopology::rectangle);
@@ -215,14 +234,16 @@ void compare_draws(const std::vector<Packet> &expected) {
         for(unsigned lane=0;lane<4;++lane)rgba|=(load<unsigned>(packet.data()+16+4*lane)&255)<<(8*lane);
         for(unsigned v=0;v<2;++v) {
             const auto &vertex=actual.vertices[v];const auto uv=48+32*v,xyz=uv+16;
-            assert(vertex.x==(load<unsigned>(packet.data()+xyz)&65535) &&
+            assert(std::int64_t(left.x)*columns+(std::int64_t(right.x)-left.x)*(part+v)==
+                   std::int64_t(load<unsigned>(packet.data()+xyz)&65535)*columns &&
                    vertex.y==(load<unsigned>(packet.data()+xyz+4)&65535) &&
                    vertex.z==load<unsigned>(packet.data()+xyz+8) &&
-                   vertex.u==((load<unsigned>(packet.data()+uv)+column*256)&16383) &&
+                   unsigned(left.u)+(part+v)*256==((load<unsigned>(packet.data()+uv)+column*256)&16383) &&
                    vertex.v==(load<unsigned>(packet.data()+uv+4)&16383) &&
                    vertex.rgba==rgba && vertex.q==1.f);
         }
     }
+    assert(draw_index==draws.size());
 }
 void ordinary(bool alternate=false) {
     for(unsigned width:{16u,160u,320u,640u})for(unsigned height:{224u,448u}) {
@@ -230,11 +251,49 @@ void ordinary(bool alternate=false) {
         const auto expected=packets;
         assert(reference.size()==width/16);
         seed(true,width,height,alternate);execute();
-        assert(rows==reference && pubs==1 && !graphics_calls);
+        assert(rows==reference && draws.size()==1 && pubs==1 && writer_calls==width/16 && !graphics_calls);
         assert(registry.find({descriptor,0,0})==retained[0]);
         compare_draws(expected);
     }
 }
+void movie_submission_boundaries() {
+    // All forty authored records and the caller's saved stack bytes persist
+    // after return, including the writer's stack below the record array.
+    constexpr auto bytes=8192u;
+    std::array<std::uint8_t,bytes> expected_stack;
+    seed(true,640,448);
+    std::fill_n(PS2_RAM+loop-4096,4096,0xa5);
+    const auto expected=execute();
+    std::copy_n(PS2_RAM+loop-4096,bytes,expected_stack.begin());
+    seed(true,640,448);
+    std::fill_n(PS2_RAM+loop-4096,4096,0xa5);
+    pause_enabled=true;
+    const auto actual=execute();
+    assert(actual.pc==expected.pc && actual.budget==expected.budget &&
+        std::memcmp(actual.r,expected.r,sizeof(actual.r))==0 &&
+        std::memcmp(actual.f,expected.f,sizeof(actual.f))==0 &&
+        std::equal(expected_stack.begin(),expected_stack.end(),PS2_RAM+loop-4096));
+    const auto &first=draws.front(),&rest=draws.back();
+    assert(writer_calls==40 && draws.size()==2 &&
+        first.vertices[1].u-first.vertices[0].u==256 &&
+        rest.vertices[1].u-rest.vertices[0].u==39*256);
+    for(const auto change:{0,1,2,3,4,5}) {
+        auto old=first;auto next=rest;
+        switch(change) {
+        case 0: ++next.frame;break;
+        case 1: ++next.vertices[0].x;break;
+        case 2: ++next.vertices[1].z;break;
+        case 3: next.material.contexts[0].fields=scene_source::WorldMaterialContext::blend;break;
+        case 4: ++next.texture.image.part;break;
+        case 5: next=first;break; // resubmission starts at column zero
+        }
+        assert(!movie::extend_rectangle(old,next) && old.vertices[1].x==first.vertices[1].x);
+    }
+    auto complete=first;
+    assert(movie::extend_rectangle(complete,rest) &&
+        complete.vertices[1].u-complete.vertices[0].u==40*256);
+}
+
 void deferred_pixels() {
     seed(true,32,16,true);
     Cpu c{};
@@ -277,7 +336,16 @@ void geometry() {
         for(unsigned lane=0;lane<4;++lane)st32(object+388+lane*4,lane==3?64:lane+1);
     };
     seed(false,320,224);change();execute();const auto expected=packets;const auto reference=rows;
-    seed(true,320,224);change();execute();compare_draws(expected);assert(rows==reference);
+    seed(true,320,224);change();execute();compare_draws(expected);assert(rows==reference && draws.size()==1);
+    // Compare every authored edge under skewed subpixel spacing and wrap.
+    for (const auto [scale,origin]:{std::pair{.501f,47u},std::pair{1.f,2320u}}) {
+        const auto profile=[&] {
+            st32(object+404,origin);st32(object+412,std::bit_cast<std::uint32_t>(scale));
+        };
+        seed(false,320,224);profile();execute();const auto reference_packets=packets;
+        seed(true,320,224);profile();execute();compare_draws(reference_packets);
+        assert(draws.size()>1);
+    }
 }
 void lifecycle() {
     for(unsigned width:{160u,320u,640u})for(bool audio:{false,true})for(bool alternate:{false,true}) {
@@ -387,10 +455,13 @@ int main(int argc,char **argv) {
     else if(test=="lifetime")lifetime();
     else if(test=="deferred-pixels")deferred_pixels();
     else if(test=="geometry")geometry();
-    else if(test=="yield"){seed(true,640,448);pause_enabled=true;execute();assert(rows.size()==40 && !pause_enabled);}
+    else if(test=="boundaries")movie_submission_boundaries();
+    else if(test=="yield"){seed(true,640,448);pause_enabled=true;execute();assert(rows.size()==40 && draws.size()==2 && writer_calls==40 && !pause_enabled);}
     else if(test=="restore") {
-        seed(true,640,448);pause_enabled=restore_on_pause=true;execute();
-        assert(rows.size()==40 && pubs==1 && retained.size()==2 && !restore_on_pause);
+        seed(true,640,448);
+        st32(object+412,std::bit_cast<std::uint32_t>(.501f));
+        pause_enabled=restore_on_pause=true;execute();
+        assert(rows.size()==40 && draws.size()>1 && writer_calls==40 && pubs==1 && retained.size()==2 && !restore_on_pause);
     }
     else if(test=="guards")guards();
     else if(test=="subtitle") {

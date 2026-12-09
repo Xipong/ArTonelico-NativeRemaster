@@ -8,6 +8,7 @@
 #include "native_parameter_arena.hpp"
 #include "world_mesh_cache.hpp"
 #include "world_mesh_packing.hpp"
+#include "rigid-projection.hpp"
 #include "at1_world_uv_endpoint.hpp"
 #include "graphics_release_queue.hpp"
 #include "native_texture_cache.hpp"
@@ -45,6 +46,7 @@
 #include <charconv>
 #include <chrono>
 #include <condition_variable>
+#include <cfenv>
 #include <deque>
 #include <filesystem>
 #include <fstream>
@@ -661,6 +663,15 @@ void corner(std::vector<Vtx> &out, float x, float y, double z, std::uint32_t col
 // GPU command buckets are bounded so their storage and dispatch sizes never
 // depend on an untrusted source count. Matches the native WorldIndirectBlock layout.
 constexpr unsigned world_indirect_limit=128;
+// Three original object-space corners retain the device arithmetic at ambiguous
+// quantization boundaries. Certified coordinates use the same stream layout.
+struct PairedWorldVertex {
+    std::array<std::array<float,4>,3> corners;
+    std::array<std::uint32_t,4> color;
+    std::array<float,4> stq;
+    std::array<std::uint32_t,4> data;
+};
+static_assert(sizeof(PairedWorldVertex)==96);
 struct WorldVisibilityInput {
     std::array<float,4> low{},high{};
     std::array<std::uint32_t,4> scissor{},geometry{};
@@ -697,16 +708,18 @@ struct Gpu {
     At1VkPipelineLayout local_color_pl{},covered_field_pl{};
     At1VkShaderModule covered_field_module{};
     At1VkShaderModule local_color_module{},local_screen_module{};
+    At1VkShaderModule map_local_module{};
     At1VkDescriptorSetLayout fork_alpha_layout = nullptr;
     At1VkPipelineLayout fork_alpha_pl = nullptr;
     At1VkDescriptorSetLayout world_layout = nullptr;
     At1VkDescriptorSetLayout world_camera_layout = nullptr;
     At1VkPipelineLayout world_pl = nullptr;
-    At1VkDescriptorSetLayout map_ordered_target_layout{};
+    At1VkDescriptorSetLayout map_ordered_target_layout{},paired_roster_inputs{};
     At1VkRenderPipeline map_ordered_pipeline{},map_ordered_stock{},unlit_ordered_pipeline{},unlit_ordered_stock{};
+    At1VkRenderPipeline unlit_ordered_repeat_over{},field_ordered_read_only{};
     bool map_ordered_local{};
     At1VkDescriptorSetLayout world_indirect_input{},world_indirect_output{};
-    At1VkPipelineLayout world_indirect_pl{},world_indirect_compute_pl{};
+    At1VkPipelineLayout world_indirect_pl{},world_indirect_compute_pl{},paired_roster_layout{},paired_vertex_layout{};
     At1VkComputePipeline world_indirect_compute{},world_indirect_compact{};
     At1VkBuffer world_indirect_commands{};
     At1VkDescriptorSet world_indirect_output_group{};
@@ -1104,11 +1117,16 @@ std::uint64_t pc_pipeline_key(const pc_material::Material &material,
         (std::uint64_t(premultiply)<<30);
 }
 
+enum class PairedMaterial : unsigned { none, ordinary, coverage, signed_over };
+
 At1VkRenderPipeline pc_pipeline_for(const pc_material::Material &material,
         const pc_material::CoveragePass &pass,WorldPath path,bool replacement,PipelineUse use,
-        bool indirect=false,bool covered_field=false,bool stock_level_zero=false,bool floating_input=false) {
+        bool indirect=false,bool covered_field=false,bool stock_level_zero=false,bool floating_input=false,bool repeat_modulate=false,
+        bool covered_repeat=false,PairedMaterial paired=PairedMaterial::none,bool literal=false) {
+    const bool paired_depth=paired!=PairedMaterial::none;
     const auto key=pc_pipeline_key(material,pass,path,replacement)|(std::uint64_t(indirect)<<27)|
-        (std::uint64_t(covered_field)<<33)|(std::uint64_t(stock_level_zero)<<34)|(std::uint64_t(floating_input)<<35);
+        (std::uint64_t(covered_field)<<33)|(std::uint64_t(stock_level_zero)<<34)|(std::uint64_t(floating_input)<<35)|
+        (std::uint64_t(repeat_modulate)<<36)|(std::uint64_t(covered_repeat)<<37)|(std::uint64_t(paired)<<38)|(std::uint64_t(literal)<<40);
     if(const auto found=g_gpu.pc_pipelines.find(key);found!=g_gpu.pc_pipelines.end())return found->second;
 
     // An unused secondary blend source leaves the first output untouched.
@@ -1126,10 +1144,14 @@ At1VkRenderPipeline pc_pipeline_for(const pc_material::Material &material,
     auto color=AT1_VK_COLOR_TARGET_STATE_INIT;
     color.format=At1VkTextureFormat_RGBA8Unorm;
     color.writeMask=pass.color_mask;
-    color.blend=material.blended() && !pass.alpha_only && (pass.color_mask&7u) ? &blend : nullptr;
+    // Opaque replacements and signed composition already supply the final
+    // RGB value. Only source-over asks the attachment to mix the old color.
+    const bool ordered_paired=paired_depth && paired!=PairedMaterial::ordinary;
+    color.blend=paired!=PairedMaterial::signed_over && material.blended() &&
+        !pass.alpha_only && (pass.color_mask&7u) ? &blend : nullptr;
     // Depth independence is a material-pass property, not a geometric
     // specialization. Keep the same batch key for every compatible object.
-    const bool color_only=!pass.depth_write && material.depth==pc_material::DepthCompare::always;
+    const bool color_only=!paired_depth && !pass.depth_write && material.depth==pc_material::DepthCompare::always;
     auto depth=AT1_VK_DEPTH_STENCIL_STATE_INIT;
     depth.format=At1VkTextureFormat_Depth32Float;
     depth.depthWriteEnabled=pass.depth_write ? AT1_VK_TRUE : AT1_VK_FALSE;
@@ -1137,16 +1159,34 @@ At1VkRenderPipeline pc_pipeline_for(const pc_material::Material &material,
         material.depth==pc_material::DepthCompare::greater ? At1VkCompareFunction_Greater :
         material.depth==pc_material::DepthCompare::greater_equal ? At1VkCompareFunction_GreaterEqual : At1VkCompareFunction_Always;
     RasterParameters parameters{};
-    parameters[2]=replacement;parameters[9]=floating_input;parameters[10]=1;parameters[11]=unsigned(pass.gate);
+    parameters[2]=replacement;parameters[9]=floating_input;
+    parameters[10]=repeat_modulate ? 3u : !covered_field && !color_only ? 2u : 1u;
+    parameters[11]=unsigned(pass.gate);
     parameters[12]=material.exact_texel_filter;
     parameters[13]=pass.alpha_only ? 0u : unsigned(material.premultiply);
     parameters[14]=material.uses_alpha_factor() && !pass.alpha_only && !pass.dual_source;
+    if(ordered_paired) {
+        parameters[1]=static_cast<unsigned>(paired)-1; // coverage or signed source-over
+        // Both attachments hold the same exact Z16. Read-only fragments emit
+        // min(source, previous), allowing D32 to reject a source behind it.
+        depth.depthWriteEnabled=AT1_VK_TRUE;
+        depth.depthCompare=At1VkCompareFunction_GreaterEqual;
+    }
     parameters[15]=shader_world_path(path);
     auto fragment=AT1_VK_FRAGMENT_STATE_INIT;
     fragment.module=g_gpu.render_module;
     fragment.entryPoint=sv(color_only ? g_gpu.pc_color_entry : g_gpu.pc_depth_entry);
     fragment.targetCount=1;fragment.targets=&color;
     std::array<At1VkColorTargetState,2> covered_targets{AT1_VK_COLOR_TARGET_STATE_INIT,color};
+    if (paired_depth) {
+        covered_targets[0]=color;
+        covered_targets[1]=AT1_VK_COLOR_TARGET_STATE_INIT;
+        covered_targets[1].format=At1VkTextureFormat_R32Uint;
+        // The ordinary shader compares against D32 without sampling R32.
+        // Only a writer may replace either depth plane.
+        covered_targets[1].writeMask=ordered_paired || pass.depth_write ? 1u : 0u;
+        fragment.targets=covered_targets.data();fragment.targetCount=2;
+    }
     if (covered_field) {
         covered_targets[0].format=At1VkTextureFormat_R32Uint;
         covered_targets[0].writeMask=1;
@@ -1160,7 +1200,17 @@ At1VkRenderPipeline pc_pipeline_for(const pc_material::Material &material,
     }
 
     if (stock_level_zero) {
-        fragment.entryPoint=sv(stock_fragment(fragment.entryPoint.data));
+        const char *entry=stock_fragment(fragment.entryPoint.data);
+        if (path==WorldPath::unlit_model) {
+            if (covered_field) entry=covered_repeat ? "fs_covered_unlit_repeat" : "fs_covered_unlit_stock";
+            else if (repeat_modulate) {
+                if (ordered_paired) fragment.module=g_gpu.map_local_module;
+                entry=ordered_paired ? "fs_pc_repeat_paired" :
+                    paired_depth ? "fs_pc_repeat_attachment" : "fs_pc_repeat_modulate";
+            }
+            else if (!color_only && g_gpu.pc_dual_source) entry="fs_pc_unlit_dual_stock";
+        }
+        fragment.entryPoint=sv(entry);
     }
 
     auto index=AT1_VK_VERTEX_ATTRIBUTE_INIT;
@@ -1173,7 +1223,7 @@ At1VkRenderPipeline pc_pipeline_for(const pc_material::Material &material,
     vertices[1]=vertices[0];vertices[1].stepMode=At1VkVertexStepMode_Instance;vertices[1].attributes=&candidate;
     auto desc=AT1_VK_RENDER_PIPELINE_DESCRIPTOR_INIT;
     desc.label=sv(indirect ? "native indirect world material" : "native world material");
-    desc.layout=covered_field ? g_gpu.covered_field_pl : indirect ? g_gpu.world_indirect_pl : g_gpu.world_pl;
+    desc.layout=literal ? g_gpu.paired_vertex_layout : paired_depth ? g_gpu.paired_roster_layout : covered_field ? g_gpu.covered_field_pl : indirect ? g_gpu.world_indirect_pl : g_gpu.world_pl;
     desc.vertex.module=g_gpu.raster_utility_module;
     // The material owns the geometry path. Select a finite prepared vertex
     // profile instead of processing shader overrides at runtime.
@@ -1183,6 +1233,17 @@ At1VkRenderPipeline pc_pipeline_for(const pc_material::Material &material,
     desc.vertex.entryPoint=sv(covered_field && path==WorldPath::field ? "vs_covered_field" :
         (indirect ? indirect_paths : direct_paths)[static_cast<unsigned>(path)]);
     desc.vertex.bufferCount=indirect ? 2 : 1;desc.vertex.buffers=vertices.data();
+    std::array<At1VkVertexAttribute,6> literal_attributes;
+    if (literal) {
+        for (unsigned i=0;i<literal_attributes.size();++i) {
+            literal_attributes[i]=AT1_VK_VERTEX_ATTRIBUTE_INIT;
+            literal_attributes[i].format=At1VkTextureFormat_RGBA32Uint;
+            literal_attributes[i].offset=16u*i;literal_attributes[i].shaderLocation=i;
+        }
+        vertices[0].arrayStride=sizeof(PairedWorldVertex);
+        vertices[0].attributeCount=literal_attributes.size();vertices[0].attributes=literal_attributes.data();
+        desc.vertex.bufferCount=1;desc.vertex.entryPoint=sv("vs_paired_world");
+    }
     desc.primitive.topology=At1VkPrimitiveTopology_TriangleList;
     desc.primitive.cullMode=At1VkCullMode_None;desc.primitive.frontFace=At1VkFrontFace_CCW;
     desc.depthStencil=&depth;desc.fragment=&fragment;
@@ -1205,6 +1266,7 @@ constexpr std::uint64_t field_sample_bytes=32u<<20;
 using FieldMetadata=std::array<std::uint32_t,8+8*field_batch_max>;
 // The surviving Screen field resolver reads immutable CPU metadata.
 NativeParameterArena<std::tuple_size_v<FieldMetadata>,At1VkBufferUsage_Storage> field_params;
+NativeParameterArena<8,At1VkBufferUsage_Uniform> canvas_replay_params{"canvas replay rectangle"};
 
 struct FieldMetadataBinding {
     At1VkDescriptorSet group{};
@@ -1406,6 +1468,16 @@ bool build_layouts(Context &c) {
         auto commands=poses;commands.binding=12;commands.visibility=At1VkShaderStage_Compute;
         G.world_indirect_output=make_layout(c,{commands});
         G.world_indirect_pl=pipeline_layout({G.world_layout,G.world_indirect_input});
+        if(G.covered_field_pl) {
+            auto first=AT1_VK_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT;
+            first.visibility=At1VkShaderStage_Fragment; first.type=At1VkDescriptor_InputAttachment;
+            auto second=first;second.binding=1;
+            G.paired_roster_inputs=make_layout(c,{first,second});
+            if(G.paired_roster_inputs) {
+                G.paired_roster_layout=pipeline_layout({G.world_layout,G.world_indirect_input,G.paired_roster_inputs});
+                G.paired_vertex_layout=pipeline_layout({G.world_layout,G.world_camera_layout,G.paired_roster_inputs});
+            }
+        }
         G.world_indirect_compute_pl=pipeline_layout({G.world_indirect_output,G.world_indirect_input});
         if (!G.world_indirect_input || !G.world_indirect_output || !G.world_indirect_pl || !G.world_indirect_compute_pl)
             return false;
@@ -1433,7 +1505,8 @@ bool build_layouts(Context &c) {
     }
     if (G.covered_field_pl) {
         G.covered_field_module=at1VkLoadShaderProgram(c.device,At1VkShaderProgram_RasterCoveredField);
-        if (!G.covered_field_module) return false;
+        G.map_local_module=at1VkLoadShaderProgram(c.device,At1VkShaderProgram_RasterMapLocal);
+        if (!G.covered_field_module || !G.map_local_module) return false;
     }
     return true;
 }
@@ -1532,7 +1605,27 @@ struct SceneDepth {
     // With independent raw inputs, the untouched gap between two writers is
     // still owned by R32. Its samples cannot be exported from a bounding box.
     std::vector<scene_snapshot_batch::Rect> independent_writes;
+    // A regional export can divide the pending raster-derived area. Keep
+    // its disjoint remainder so another reader can use the exported pixels.
+    std::vector<scene_snapshot_batch::Rect> raster_export_regions;
+    // These samples are all reconstructible from D32. A conservative
+    // envelope bounds the recorder's work if tiny reads fragment it.
+    static constexpr std::size_t raster_export_region_limit=64;
     bool integer_pending() const noexcept { return raw_depth_pending(authority); }
+    bool integer_pending_in(scene_snapshot_batch::Rect region) const noexcept {
+        if (!integer_pending()) return false;
+        if (!region.area() || !dirty_integer_.area()) return true;
+        if (!scene_snapshot_batch::intersection(dirty_integer_,region).area()) return false;
+        const auto &regions=authority==DepthAuthority::raster ? raster_export_regions : independent_writes;
+        return regions.empty() || std::ranges::any_of(regions,[&](auto pending) {
+            return scene_snapshot_batch::intersection(pending,region).area()!=0;
+        });
+    }
+    void reset_dirty_integer(scene_snapshot_batch::Rect bounds={}) {
+        dirty_integer_=bounds;
+        independent_writes.clear();
+        raster_export_regions.clear();
+    }
     bool raster_supplies_integer() const noexcept {
         return authority==DepthAuthority::raster || authority==DepthAuthority::paired_from_raster ||
             (authority==DepthAuthority::paired && exact_float_view && z24_range);
@@ -1543,6 +1636,7 @@ struct SceneDepth {
         authority=source.authority;
         dirty_integer_=source.dirty_integer_;
         independent_writes=source.independent_writes;
+        raster_export_regions=source.raster_export_regions;
         exact_float_view=source.exact_float_view;
         z16_range=source.z16_range;
         z24_range=source.z24_range;
@@ -1575,10 +1669,23 @@ struct SceneDepth {
         if (!integer_pending()) {
             const bool derive=raster_supplies_integer() || (!bounds.area() && z24_range);
             authority=derive ? DepthAuthority::raster : DepthAuthority::raster_and_raw_ceiling;
-            dirty_integer_=bounds;
-            independent_writes.clear();
+            reset_dirty_integer(bounds);
             if (!derive && bounds.area()) independent_writes.push_back(bounds);
         } else if (dirty_integer_.area()) {
+            if (!raster_export_regions.empty()) {
+                using scene_snapshot_batch::intersection;
+                if (!bounds.area() || intersection(dirty_integer_,bounds)==dirty_integer_)
+                    raster_export_regions.clear();
+                else if (std::ranges::none_of(raster_export_regions,[&](auto region) {
+                    return intersection(region,bounds)==bounds;
+                })) {
+                    auto prior=std::move(raster_export_regions);
+                    raster_export_regions={bounds};
+                    for (const auto region:prior)
+                        scene_snapshot_batch::outside(region,bounds,[&](auto rest){raster_export_regions.push_back(rest);});
+                    if (raster_export_regions.size()>raster_export_region_limit) raster_export_regions.clear();
+                }
+            }
             dirty_integer_=bounds.area() ? scene_snapshot_batch::unite(dirty_integer_,bounds) : scene_snapshot_batch::Rect{};
             if (!bounds.area()) independent_writes.clear();
             else if (!independent_writes.empty()) {
@@ -1622,7 +1729,7 @@ struct SceneDepth {
     void native_clear() noexcept {
         checkpoint_z={};
         exact_float_view=z16_range=z24_range=true;
-        independent_writes.clear();dirty_integer_={};
+        reset_dirty_integer();
         authority=DepthAuthority::paired;
     }
     At1VkTexture texture{};
@@ -1729,12 +1836,69 @@ struct WorldIndexStream {
 };
 std::array<WorldIndexStream,4> world_index_streams;
 
+// CPU line rejection owns the exact local positions admitted with the GPU
+// mesh. It does not borrow a vertex array at a later sampled presentation.
+struct WorldLineClip {
+    bool strip{};
+    std::vector<scene_source::Vector> endpoints;
+
+    WorldLineClip()=default;
+    explicit WorldLineClip(const scene_source::WorldGeometry &geometry) {
+        using Topology=scene_source::WorldTopology;
+        strip=geometry.topology==Topology::line_strip;
+        if(!strip && geometry.topology!=Topology::lines)return;
+        if(!scene_source::valid_lease(geometry))return;
+        endpoints.reserve(geometry.count);
+        for(unsigned i=0;i<geometry.count;++i)
+            endpoints.push_back(geometry.vertex(i).local);
+    }
+
+    std::span<const scene_source::Vector> verified(unsigned raster_count) const noexcept {
+        const auto count=endpoints.size();
+        if(count<2 || (!strip && count%2) || raster_count%6 ||
+           raster_count/6!=(strip ? count-1 : count/2))return {};
+        return std::span(endpoints);
+    }
+};
+struct WorldSkinPrefix {
+    std::weak_ptr<const scene_source::WorldNormalPrefixPlan> plan;
+    std::size_t group{};
+    unsigned count{};
+    SceneBuffer storage;
+    std::uint32_t first_vec4{};
+};
 struct WorldMesh : WorldMeshTraits {
     std::shared_ptr<const scene_source::WorldGeometry> source;
+    WorldLineClip line_clip;
+    std::vector<std::uint32_t> rigid_ordinals;
     SceneBuffer storage,indices;
     std::uint32_t count{},local_words{};
     mutable std::unique_ptr<WorldFloorClip> floor_clip;
     mutable std::shared_ptr<SceneBindings> uv_bindings;
+    mutable std::shared_ptr<const WorldSkinPrefix> skin;
+
+    unsigned rigid_ordinal(unsigned index) const noexcept {
+        assert(index<rigid_triangles);
+        return remapped_triangles ? rigid_ordinals[index] : index;
+    }
+
+    std::shared_ptr<const WorldSkinPrefix> skin_at(At1VkDevice device,
+            const scene_source::WorldGeometry &geometry) const {
+        if(!geometry.normal_plan)return {};
+        if(skin && skin->plan.lock()==geometry.normal_plan && skin->group==geometry.normal_group &&
+            skin->count==geometry.count)return skin;
+        auto prefix=std::make_shared<WorldSkinPrefix>();
+        prefix->plan=geometry.normal_plan;prefix->group=geometry.normal_group;prefix->count=geometry.count;
+        WorldSkinPrefixPack packed(geometry,source_count);
+        if(packed.size()) {
+            world_geometry_pages.make_room(device,packed.size());
+            auto reservation=world_geometry_pages.reserve(packed.size());
+            packed.pack(reservation.words);
+            prefix->storage=std::move(reservation.storage);
+            prefix->first_vec4=reservation.first_word/4u;
+        }
+        return skin=std::move(prefix);
+    }
 };
 struct WorldImage {
     SceneReplacement source;
@@ -1745,6 +1909,7 @@ struct WorldMaterialPlan {
     pc_material::Material material;
     std::optional<pc_material::Proof> proof;
     mutable std::array<std::array<At1VkRenderPipeline,4>,world_path_count> pipelines{};
+    mutable std::array<At1VkRenderPipeline,4> paired_repeat{};
 };
 struct WorldMaterial {
     std::array<std::uint32_t,kHwSetup> setup{};
@@ -1754,9 +1919,12 @@ struct WorldMaterial {
     pc_material::AlphaRange atlas_alpha;
     std::optional<qmap_alpha_support::Chart> qmap_chart;
     std::shared_ptr<const scene_source::WorldGeometry> qmap_geometry;
-    std::optional<qmap_alpha_support::LocalFootprint> qmap_support;
+    std::unique_ptr<const qmap_alpha_support::LocalCoverage> qmap_support;
     SceneBuffer buffer;
     std::uint32_t setup_words{};
+    // Source-pixel constants are only bound for this exact decoded lease.
+    SceneBuffer uniform_texel_buffer;
+    std::uint32_t uniform_texel_words{};
     std::shared_ptr<DecodedTexture> texture;
     native_image::TextureLease native_image;
     std::shared_ptr<const WorldImage> replacement;
@@ -1796,10 +1964,10 @@ struct WorldUniform {
     scene_source::Matrix model{},billboard{};
     std::array<float,4> xy_kind{},tint{},uv_transform{};
     std::array<float,3> parameters{};
-    std::uint32_t metadata_words{};
-    // Active planes, source corners, clipped polygon vec4 offset (or the
-    // constant vertex RGBA of an unmodeled billboard when xy_kind.z bit 4 is set),
-    // and the immutable geometry's local word offset in its shared page.
+    std::uint32_t source_count{};
+    // Active planes, source corners, auxiliary vec4 offset (clipped polygon
+    // or skin prefix), and the immutable geometry's local word offset.
+    // Unmodeled billboards can use the third word for constant RGBA.
     std::array<std::uint32_t,4> floor_info{};
     bool operator==(const WorldUniform &other) const {return !std::memcmp(this,&other,sizeof(*this));}
 };
@@ -1840,6 +2008,22 @@ struct WorldModelUniform {
     bool operator==(const WorldModelUniform &other) const {return !std::memcmp(this,&other,sizeof(*this));}
 };
 static_assert(sizeof(WorldModelUniform)==640);
+// Several World instances can sample one camera at the same game time. Only
+// its numeric chart feeds P*V; identity, generation and time stay in receipts.
+struct SampledModelCamera {
+    scene_source::Matrix view{},projection{},product{};
+    bool valid{};
+    const scene_source::Matrix &get(const scene_source::Camera &camera) {
+        if(!valid || std::memcmp(&camera.view,&view,sizeof(view)) ||
+           std::memcmp(&camera.projection,&projection,sizeof(projection))) {
+            view=camera.view;projection=camera.projection;
+            product=scene_camera::multiply(projection,view);
+            valid=true;
+        }
+        return product;
+    }
+};
+
 NativeParameterArena<sizeof(WorldModelUniform)/sizeof(std::uint32_t),At1VkBufferUsage_Uniform>
     world_models{"world model parameters"};
 constexpr unsigned floor_polygon_capacity=scene_source::floor_corner_capacity+scene_source::floor_clip_capacity;
@@ -1852,7 +2036,7 @@ constexpr auto floor_polygon_words=sizeof(FloorPolygon)/sizeof(std::uint32_t);
 using FloorPolygonWords=std::array<std::uint32_t,floor_polygon_words>;
 NativeParameterArena<floor_polygon_words,At1VkBufferUsage_Storage> world_floor_polygons{"world clipped floor corners"};
 SceneBuffer world_floor_indices;
-SceneBuffer world_identity_roster;
+SceneBuffer world_identity_roster,world_single_pose_roster;
 // Only the operation words are immutable CPU data. UV values can be
 // produced by compute and must not be overwritten by a deferred upload.
 NativeParameterArena<4,At1VkBufferUsage_Uniform> world_uv_operations;
@@ -1900,9 +2084,16 @@ std::map<std::array<std::uint32_t,2>,std::weak_ptr<const WorldUvNumber>> world_u
 std::array<std::uint32_t,2> world_uv_literal_cursor{};
 WorldParameters field_model_parameters;
 struct WorldPreparedNative;
+struct WorldPanoramaSample {
+    scene_source::Matrix view,projection;
+    std::optional<WorldUniform> panel;
+};
 struct WorldDrawPreparation {
     WorldDrawParameters state;
     WorldParameters uniform;
+    std::optional<scene_source::Matrix> uploaded_chart;
+    std::unique_ptr<WorldPanoramaSample> panorama;
+    float uploaded_edge{};
     std::optional<pc_material::Proof> source_pc_proof;
     std::shared_ptr<WorldPreparedNative> prepared_native;
     std::optional<bool> held_local;
@@ -1925,6 +2116,7 @@ struct WorldInstance {
     std::uint64_t player_qa_source{};
 #endif
     std::shared_ptr<const WorldMesh> mesh;
+    std::shared_ptr<const WorldSkinPrefix> skin_prefix;
     std::shared_ptr<WorldMaterial> material;
     // The paint owns exact sampled color; the cached material owns only its chart.
     SceneColorRead sampled_surface;
@@ -1976,14 +2168,13 @@ struct OutlineCapture {
 struct HeldCanvasInk {
     std::unique_ptr<OutlineCapture> outline;
     At1VkTexture texture{};
-    At1VkBuffer header{};
+    bool preserve_alpha{};
     At1VkDescriptorSet capture{};
     std::uint32_t width{},height{};
     std::uint64_t content_key{};
     std::uint64_t bytes() const noexcept { return std::uint64_t(width)*height*4; }
     ~HeldCanvasInk() {
         if (capture) memlog::del_group(capture);
-        if (header) memlog::del_buffer(header);
         if (texture) memlog::del_texture(texture);
     }
 };
@@ -2436,16 +2627,25 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
     };
     static_assert(sizeof(LocalInputs)==64+32+48+96+scene_source::floor_clip_capacity*16+24+16);
     static_assert(sizeof(CameraInputs)==128+32+48+24);
-    struct WorldSample {
-        const WorldInstance *node{};
-        std::optional<CameraInputs> camera;
-        std::optional<LocalInputs> local;
-        WorldSample()=default;
-        WorldSample(const WorldInstance &value,const scene_source::WorldDraw &object,const scene_source::Camera &view)
-            :node(&value),camera(std::in_place,view) {
-            if(&object!=&value.source.object)local.emplace(object);
+    // Retain the numerical inputs observed at this output. An unchanged
+    // local/program already lives in the immutable node. Adjacent meshes
+    // often share a sampled camera and a single set of HiP coefficients.
+    struct WorldSamples {
+        static constexpr std::size_t source=std::numeric_limits<std::size_t>::max();
+        struct Entry {
+            const WorldInstance *node{};
+            std::size_t camera{},local{source},program{source};
+        };
+        std::vector<Entry> entries;
+        std::vector<CameraInputs> cameras;
+        std::vector<LocalInputs> locals;
+        std::vector<WorldModelUniform> programs;
+        void clear() {
+            entries.clear();cameras.clear();locals.clear();programs.clear();
         }
-        bool matches(const scene_source::WorldDraw &,const scene_source::Camera &) const noexcept;
+        void append(const WorldInstance &,const scene_source::WorldDraw &,const scene_source::Camera &,
+                    const WorldModelUniform &,bool source_program);
+        bool matches(const Entry &,const scene_source::WorldDraw &,const scene_source::Camera &) const;
     };
     struct RoomPaint {
         std::weak_ptr<const Seed> background;
@@ -2467,8 +2667,7 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
         std::int64_t time{};
         ::at1::vulkan_scene::VisualReuse sample;
         std::vector<Canvas::Sample> canvases;
-        std::vector<WorldSample> worlds;
-        std::vector<WorldModelUniform> programs;
+        WorldSamples worlds;
         std::shared_ptr<const Seed> seed;
         std::shared_ptr<std::atomic_bool> model_capture;
         std::optional<std::array<std::uint32_t,4>> bounds;
@@ -2503,6 +2702,7 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
         return {};
     }
     struct WorldPose {
+        SampledModelCamera model_camera;
         SceneWorldDraw sampled;
         scene_source::Camera camera;
         const scene_source::Camera *view{};
@@ -2535,7 +2735,7 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
             const ::at1::vulkan_scene::VisualTarget &output) const override {
         return record(time,encoder,output,nullptr,{},dynamic_cast<const OwnedScene *>(&prior));
     }
-    scene_snapshot_batch::Rect screen_damage(const OwnedScene &prior,std::int64_t prior_time,std::int64_t time) const;
+    scene_snapshot_batch::DisjointRects screen_damage(const OwnedScene &prior,std::int64_t prior_time,std::int64_t time) const;
     bool record(std::int64_t,At1VkEncoder,const ::at1::vulkan_scene::VisualTarget &,Gen *physical,
         std::optional<std::size_t> applied={},const OwnedScene *prior=nullptr,SourcePaint *source_paint=nullptr) const;
 
@@ -2651,6 +2851,20 @@ struct Gen {
     std::uint64_t raster_view_offset{}; // byte offset in the current prepared scene upload
     At1VkDescriptorSet ordered_feedback{};
     std::array<At1VkTexture,2> ordered_feedback_views{};
+    At1VkDescriptorSet field_color_input{};
+    At1VkTexture field_input_view{};
+    At1VkDescriptorSet bind_field_color(At1VkTexture output) {
+        if (field_color_input && output==field_input_view) return field_color_input;
+        if (!(at1VkTextureGetUsage(output)&At1VkTextureUsage_InputAttachment)) return nullptr;
+        auto entry=AT1_VK_DESCRIPTOR_SET_ENTRY_INIT;entry.binding=6;entry.textureView=output;
+        auto desc=AT1_VK_DESCRIPTOR_SET_DESCRIPTOR_INIT;
+        desc.layout=g_gpu.local_color_layout;desc.entryCount=1;desc.entries=&entry;
+        auto next=memlog::new_group(g_gpu.ctx->device,&desc);
+        if (!next) return nullptr;
+        if (field_color_input) memlog::del_group(field_color_input);
+        field_input_view=output;field_color_input=next;
+        return next;
+    }
     At1VkDescriptorSet bind_ordered_feedback(At1VkTexture output) {
         const auto &z=*depth_owner;
         const std::array views{output,z.integer};
@@ -2676,6 +2890,7 @@ struct Gen {
     }
     ~Gen() {
         discard_deferred();
+        if (field_color_input) memlog::del_group(field_color_input);
         if (ordered_feedback) memlog::del_group(ordered_feedback);
         release_source_snapshot();
     }
@@ -2724,6 +2939,7 @@ struct LOp {
     bool full_exact_depth_write = false; // paired native raster replaces the entire plane unconditionally
     bool motion_full_solid = false; // bounded audit of ABE/coverage, not overwrite authority
     std::uint64_t canvas_content_key{};
+    bool canvas_preserve_alpha{};
     at1::native_ui::VisualOwner canvas_owner{};
     bool ui_canvas = false; // authored color-only ink, independent of packed source memory
     std::uint32_t rect[4] = {};
@@ -2947,7 +3163,7 @@ struct SceneWork {
     };
     std::map<WorldImageKey,std::weak_ptr<const WorldImage>> world_images;
     WorldImageKey world_image_cursor{};
-    std::array<SceneBuffer,3> world_sample_pose_pages,world_indirect_input_pages;
+    std::array<SceneBuffer,3> world_sample_pose_pages,world_indirect_input_pages,world_vertex_pages;
     struct AuthoredWork {
         std::shared_ptr<const void> owned;
         RecordSceneWork record;
@@ -3159,9 +3375,32 @@ void SceneDepth::ensure_integer(At1VkEncoder encoder,unsigned width,unsigned hei
     // One descriptor belongs to this exact-depth owner. Repeated samples of
     // the same private D32 output reuse it; a different view replaces it.
     sampled_integer_=true;
+    if (!integer_pending_in(requested)) return;
     const auto dirty=dirty_integer_.area() ? dirty_integer_ : scene_snapshot_batch::Rect{0,0,width,height};
     const auto box=requested.area() ? scene_snapshot_batch::intersection(dirty,requested) : dirty;
     if (!box.area())return;
+    if (authority==DepthAuthority::raster && (box!=dirty || !raster_export_regions.empty())) {
+        const auto prior=raster_export_regions.empty() ? std::span(&dirty,1) :
+            std::span<const scene_snapshot_batch::Rect>(raster_export_regions);
+        std::vector<scene_snapshot_batch::Rect> exported,remaining;
+        for (const auto region:prior) {
+            const auto part=scene_snapshot_batch::intersection(region,box);
+            if (part.area()) exported.push_back(part);
+            scene_snapshot_batch::outside(region,part,[&](auto rest){remaining.push_back(rest);});
+        }
+        std::uint64_t pixels=0;
+        scene_snapshot_batch::emit_copy_regions(exported,[&](auto part) {
+            native_depth_sync.sync_authored_depth(encoder,floating,integer,part,true,export_binding);
+            pixels+=part.area();
+        });
+        raster_export_regions=std::move(remaining);
+        dirty_integer_={};
+        for (const auto rest:raster_export_regions) dirty_integer_=scene_snapshot_batch::unite(dirty_integer_,rest);
+        if (!dirty_integer_.area()) authority=DepthAuthority::paired_from_raster;
+        if (raster_export_regions.size()>raster_export_region_limit) raster_export_regions.clear();
+        if (trace && pixels) tail_trace::event("scene-depth-export",frame,true,pixels,begin,tail_trace::Clock::now());
+        return;
+    }
     if (!independent_writes.empty()) {
         std::vector<scene_snapshot_batch::Rect> remaining;
         std::uint64_t exported=0;
@@ -4609,6 +4848,28 @@ bool scene_material_af(const std::uint32_t *s, const std::uint32_t *r,
     return true;
 }
 
+// Texture charts occupy words 42..47 according to the material's source.
+// Native level-zero triangles have neither a framebuffer nor a sprite chart.
+// Compile WMS/WMT once alongside the resident setup shared by all its poses.
+void stock_triangle_address(std::array<std::uint32_t,kHwSetup> &words) {
+    unsigned eligible=1,regions=0,bits=0;
+    for (unsigned axis=0;axis<2;++axis) {
+        const auto mode=(words[7]>>(24+2*axis))&3u;
+        const auto size=1u<<((words[15]>>(8*axis))&15u); // GS TEX0.TW / TH
+        const auto limits=words[18+axis],lo=limits&65535u,hi=limits>>16;
+        const auto mask=mode==0 ? size-1 : mode==3 ? lo : 0xffffffffu;
+        const auto bounds=mode==1 ? (size-1)<<16 : mode==2 ? limits : 0xffff0000u;
+        words[42+axis]=mask;
+        words[44+axis]=bounds;
+        if (mode==3) bits|=hi<<(16*axis);
+        if (mode==2) regions|=2u<<axis;
+        if (mode==3 || (mode==2 && (lo>hi || hi>=size))) eligible=0;
+    }
+    words[46]=bits;
+    words[47]=eligible|regions;
+}
+
+
 constexpr unsigned surface_sampling_charts=4194304u|4096u|8u|16u;
 bool screen_uses_decoded_level_zero(const std::uint32_t *words,bool replacement,bool anisotropic) {
     // Point/linear addressing, atlas bounds, modulation, fog and exact alpha
@@ -4714,14 +4975,12 @@ static void make_scene_canvas_pipeline(Context &ctx) {
     if (g_gpu.scene_canvas) {
         auto ink_out=color;
         ink_out.binding=0;
-        auto header=AT1_VK_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT;
-        header.binding=1;
-        header.visibility=At1VkShaderStage_Compute;
-        header.type=At1VkDescriptor_StorageBuffer;
-        auto capture=make_layout(ctx,{ink_out,header});
+        auto capture=make_layout(ctx,{ink_out});
         color.binding=7;
         auto ink=color;
         ink.type=At1VkDescriptor_SampledImage;ink.binding=8;
+        auto header=AT1_VK_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT;
+        header.visibility=At1VkShaderStage_Compute;
         header.binding=10;
         header.type=At1VkDescriptor_UniformBuffer;
         auto replay=make_layout(ctx,{color,ink,header});
@@ -4826,8 +5085,26 @@ static void prepare_native_scene_pipelines() {
             pc_pipeline_for(material,pass,path,false,PipelineUse::Collect,indirect,false,stock);
             pass.depth_write=true;
             pc_pipeline_for(material,pass,path,false,PipelineUse::Collect,indirect,false,stock);
-            if ((path==WorldPath::field || path==WorldPath::model || path==WorldPath::unlit_model) && !indirect && g_gpu.covered_field_module)
+            if (path==WorldPath::unlit_model && indirect && stock && g_gpu.pc_dual_source) {
+                pc_pipeline_for(material,pass,path,false,PipelineUse::Collect,true,false,true,false,true);
+                if (g_gpu.paired_roster_layout) {
+                    pc_pipeline_for(material,pass,path,false,PipelineUse::Collect,true,false,true,false,
+                        true,false,PairedMaterial::ordinary);
+                    pc_pipeline_for(material,pass,path,false,PipelineUse::Collect,true,false,true,false,
+                        true,false,PairedMaterial::coverage);
+                }
+                if (g_gpu.paired_vertex_layout) {
+                    pc_pipeline_for(material,pass,path,false,PipelineUse::Collect,true,false,true,false,
+                        true,false,PairedMaterial::ordinary,true);
+                    pc_pipeline_for(material,pass,path,false,PipelineUse::Collect,true,false,true,false,
+                        true,false,PairedMaterial::coverage,true);
+                }
+            }
+            if ((path==WorldPath::field || path==WorldPath::model || path==WorldPath::unlit_model) && !indirect && g_gpu.covered_field_module) {
                 pc_pipeline_for(material,pass,path,false,PipelineUse::Collect,false,true,stock);
+                if (stock && path==WorldPath::unlit_model)
+                    pc_pipeline_for(material,pass,path,false,PipelineUse::Collect,false,true,true,false,false,true);
+            }
         }
     }
 }
@@ -4844,7 +5121,7 @@ static bool init_scene(Context &ctx) {
     LV.shadows.clear();
     release_idle_source_snapshots();
     LV.replay_scratch={}; LV.source_replay.reset();
-    LV.world_sample_pose_pages={};LV.world_indirect_input_pages={};
+    LV.world_sample_pose_pages={};LV.world_indirect_input_pages={};LV.world_vertex_pages={};
     LV.world_images.clear();LV.world_image_cursor={};
     LV.ctx = ctx;
     g_gpu.ctx = &LV.ctx;
@@ -4916,7 +5193,10 @@ static void prepare_map_ordered_pipeline(Context &ctx) {
     color.type=local ? At1VkDescriptor_InputAttachment : At1VkDescriptor_StorageImage;
     auto depth=color;
     depth.binding=1;
-    const auto target=make_layout(ctx,{color,depth});
+    // Ordered and roster pipelines bind the very same live color/raw descriptor.
+    // Transfer this handle from roster initialization when local reads are active.
+    const auto target=local && g_gpu.paired_roster_inputs ?
+        std::exchange(g_gpu.paired_roster_inputs,nullptr) : make_layout(ctx,{color,depth});
     if (!target) return;
 
     const At1VkDescriptorSetLayout groups[]{g_gpu.world_layout,g_gpu.world_camera_layout,target};
@@ -4926,8 +5206,8 @@ static void prepare_map_ordered_pipeline(Context &ctx) {
     const auto layout=at1VkDeviceCreatePipelineLayout(ctx.device,&layout_desc);
     const auto label=sv("native HiP ordered feedback");
     const auto entry=sv(local ? "fs_map_local" : "fs_map_ordered");
-    const auto program=local ? At1VkShaderProgram_RasterMapLocal : At1VkShaderProgram_RasterMapOrdered;
-    const auto module=layout ? at1VkLoadShaderProgram(ctx.device,program) : nullptr;
+    const auto module=layout ? (local ? g_gpu.map_local_module :
+        at1VkLoadShaderProgram(ctx.device,At1VkShaderProgram_RasterMapOrdered)) : nullptr;
     if (module) {
         auto attribute=AT1_VK_VERTEX_ATTRIBUTE_INIT;
         attribute.format=At1VkTextureFormat_R32Uint;
@@ -4964,7 +5244,9 @@ static void prepare_map_ordered_pipeline(Context &ctx) {
         desc.fragment=&fragment;
         RasterParameters parameters{};parameters[3]=5;parameters[15]=unsigned(WorldPath::model);
         for (unsigned unlit=0;unlit<2;++unlit) {
-            desc.vertex.entryPoint=sv(unlit ? "vs_world_unlit_model" : "vs_world_model");
+            // Ordered map admission requires an ordinary three-vertex mesh
+            // and one instance. Both entries retain the source HiP program.
+            desc.vertex.entryPoint=sv(unlit ? "vs_world_unlit_model" : "vs_world_map_model");
             fragment.entryPoint=entry;
             auto &pipeline=unlit ? g_gpu.unlit_ordered_pipeline : g_gpu.map_ordered_pipeline;
             pipeline=raster_material(desc,parameters,PipelineUse::Program);
@@ -4972,9 +5254,26 @@ static void prepare_map_ordered_pipeline(Context &ctx) {
                 fragment.entryPoint=sv("fs_map_local_stock");
                 auto &stock=unlit ? g_gpu.unlit_ordered_stock : g_gpu.map_ordered_stock;
                 stock=raster_material(desc,parameters,PipelineUse::Program);
+                if (unlit) {
+                    fragment.entryPoint=sv("fs_map_local_repeat_over");
+                    g_gpu.unlit_ordered_repeat_over=raster_material(desc,parameters,PipelineUse::Program);
+                }
             }
         }
-        at1VkShaderModuleRelease(module);
+        const auto field_module=g_gpu.covered_field_pl ? at1VkLoadShaderProgram(ctx.device,At1VkShaderProgram_FieldSignedColor) : nullptr;
+        if (field_module) {
+            // The color input belongs to set 2; Field keeps its resident camera in set 1.
+            colors[0].format=At1VkTextureFormat_RGBA8Unorm;colors[0].writeMask=7;
+            fragment.targetCount=1;fragment.targets=colors.data();
+            fragment.module=field_module;fragment.entryPoint=sv("fs_field_signed_color");
+            z.depthWriteEnabled=AT1_VK_FALSE;z.depthCompare=At1VkCompareFunction_GreaterEqual;
+            parameters[6]=std::bit_cast<std::uint32_t>(g_round);parameters[9]=1;
+            parameters[15]=unsigned(WorldPath::field);
+            desc.layout=g_gpu.covered_field_pl;desc.vertex.entryPoint=sv("vs_world");
+            g_gpu.field_ordered_read_only=raster_material(desc,parameters,PipelineUse::Program);
+            at1VkShaderModuleRelease(field_module);
+        }
+        if (!local) at1VkShaderModuleRelease(module);
     }
     if (layout) at1VkPipelineLayoutRelease(layout);
     if (!g_gpu.map_ordered_pipeline) {
@@ -5035,9 +5334,9 @@ void scene_reset(bool source_replaced) {
         live::LV.world_images.clear();live::LV.world_image_cursor={};
         live::world_material_buffers.clear();live::world_material_cursor={};live::world_material_device=nullptr;
         live::world_materials.reset();
-        live::LV.world_sample_pose_pages={};live::LV.world_indirect_input_pages={};
+        live::LV.world_sample_pose_pages={};live::LV.world_indirect_input_pages={};live::LV.world_vertex_pages={};
         live::world_parameters.reset();
-        live::world_floor_polygons.reset();live::world_floor_indices.reset();live::world_identity_roster.reset();
+        live::world_floor_polygons.reset();live::world_floor_indices.reset();live::world_identity_roster.reset();live::world_single_pose_roster.reset();
         live::world_camera_leases={};live::next_world_camera=live::last_world_camera=0;live::world_cameras.reset();
         live::world_models.reset();live::field_model_parameters={};
         for(auto &arena:live::world_uv_values)arena.reset();
@@ -5307,11 +5606,9 @@ std::shared_ptr<HeldCanvasInk> canvas_ink(unsigned width,unsigned height,std::ui
     desc.usage=At1VkTextureUsage_TextureBinding|At1VkTextureUsage_StorageBinding;
     auto &ctx=LV.ctx;
     next->texture=memlog::new_texture(ctx.device,&desc);
-    next->header=make_buffer(ctx,32,At1VkBufferUsage_Storage|At1VkBufferUsage_Uniform);
-    if (next->texture && next->header) {
-        At1VkDescriptorSetEntry entries[]{AT1_VK_DESCRIPTOR_SET_ENTRY_INIT,AT1_VK_DESCRIPTOR_SET_ENTRY_INIT};
+    if (next->texture) {
+        At1VkDescriptorSetEntry entries[]{AT1_VK_DESCRIPTOR_SET_ENTRY_INIT};
         entries[0].textureView=next->texture;
-        entries[1].binding=1;entries[1].buffer=next->header;entries[1].size=32;
         auto binding=AT1_VK_DESCRIPTOR_SET_DESCRIPTOR_INIT;
         binding.layout=g_gpu.canvas_capture_layout;binding.entryCount=std::size(entries);binding.entries=entries;
         next->capture=memlog::new_group(ctx.device,&binding);
@@ -5342,6 +5639,7 @@ const HeldCanvasInk *retain_scene_canvas(const LOp &op,const SceneCanvasData &da
     auto ink=canvas_ink(op.rect[2],op.rect[3],op.motion_epoch,outline ? &*outline : nullptr,reuse);
     if (!reuse) {
         ink->content_key=op.canvas_content_key;
+        ink->preserve_alpha=op.canvas_preserve_alpha;
         if (outline) {
             outline->submitted=LV.pending_capture();
             ink->outline=std::make_unique<OutlineCapture>(std::move(*outline));
@@ -5453,7 +5751,7 @@ SceneCanvas scene_canvas(const at1::native_ui::CanvasTarget &target, const at1::
     };
     if (x1<=x0 || y1<=y0) {
         invalidate_aliases();
-        return {0,0,0,0,logical_w,logical_h,wide,x,y,scale};
+        return {0,0,0,0,logical_w,logical_h,wide,x,y,scale,physical_w,physical_h};
     }
     const auto width=x1-x0, height=y1-y0;
     auto *op=scene_canvas_op(*gen,x0,y0,width,height,ink_atlas);
@@ -5476,6 +5774,8 @@ SceneCanvas scene_canvas(const at1::native_ui::CanvasTarget &target, const at1::
         content.add(reinterpret_cast<std::uintptr_t>(layer.ink.get()));
         content.add(layer.x);content.add(layer.y);content.add(layer.rgba);
     }
+    op->canvas_preserve_alpha=target.preserve_alpha;
+    content.add(target.preserve_alpha);
     op->canvas_content_key=content.key();
     if (canvas.ink) {
         auto &outlines=LV.canvas_storage.outlines;
@@ -5505,7 +5805,7 @@ SceneCanvas scene_canvas(const at1::native_ui::CanvasTarget &target, const at1::
         ++retained->canvases;
         retained->prepared_color=false;
     } else ++SC.canvases;
-    return {x0,y0,width,height,logical_w,logical_h,wide,x,y,scale};
+    return {x0,y0,width,height,logical_w,logical_h,wide,x,y,scale,physical_w,physical_h};
 }
 
 // Tests that reject every fragment, or mask both attachments, do not
@@ -6037,8 +6337,10 @@ scene_source::Matrix world_matrix_product(const scene_source::Matrix &a,const sc
     return {world_matrix_vector(a,b[0]),world_matrix_vector(a,b[1]),world_matrix_vector(a,b[2]),world_matrix_vector(a,b[3])};
 }
 
-live::WorldDrawParameters world_uniform(const SceneWorldDraw &draw,const live::Gen &target,const live::WorldMesh &mesh) {
+live::WorldDrawParameters world_uniform(const SceneWorldDraw &draw,const live::Gen &target,const live::WorldMesh &mesh,
+        const live::WorldSkinPrefix *prefix=nullptr) {
     const auto &object=draw.object;
+    const bool uses_prefix=prefix && prefix->storage;
     live::WorldDrawParameters state;
     state.rect={float(target.logical_w),float(target.logical_h),float(target.h),target.x_scale};
     state.model=object.model;
@@ -6053,8 +6355,10 @@ live::WorldDrawParameters world_uniform(const SceneWorldDraw &draw,const live::G
             world_matrix_product(camera.view,object.particle.camera_transform),camera.projection};
     }
     state.xy_kind={float(draw.xy_offset[0]),float(draw.xy_offset[1]),
-        float(object.space==scene_source::WorldSpace::particle ? 4u :
-              object.space==scene_source::WorldSpace::world ? 1u : 0u)+float(mesh.normal_prefix)*2.f,
+        float((mesh.remapped_triangles ? 256u : 0u) |
+              (unsigned(object.geometry->topology)<<5) | (uses_prefix ? 2u : 0u) |
+              (object.space==scene_source::WorldSpace::particle ? 4u :
+               object.space==scene_source::WorldSpace::world ? 1u : 0u)),
         object.geometry->topology==scene_source::WorldTopology::rectangle ? 1.f :
         object.geometry->topology==scene_source::WorldTopology::lines ||
         object.geometry->topology==scene_source::WorldTopology::line_strip ? 2.f :
@@ -6065,7 +6369,8 @@ live::WorldDrawParameters world_uniform(const SceneWorldDraw &draw,const live::G
         target.logical_w==640 && draw.setup[2]==640 && draw.setup[10]==(639u<<16) &&
         object.geometry->topology==scene_source::WorldTopology::fan && object.geometry->count==4;
     state.parameters={object.fog/255.f,float(target.w),extend ? float(object.panorama_edge) : 0.f};
-    state.metadata_words=mesh.metadata_words;
+    state.source_count=mesh.source_count;
+    if(uses_prefix)state.floor_info[2]=prefix->first_vec4;
     state.floor_info[3]=mesh.local_words;
     if (object.source.version==scene_source::qmap_version && object.space==scene_source::WorldSpace::billboard &&
         !object.program && !object.floor_plane_count) {
@@ -6174,6 +6479,48 @@ live::WorldFloorClip &world_floor_clip(const live::WorldMesh &mesh,const live::W
     return *own;
 }
 
+// A planar panorama has one sampled rectangle for both sides of the aperture.
+// Quantize its four corners once, including the authored cell boundary. A
+// nearest texel can change when a projected edge rounds up by 1/16 pixel.
+std::optional<live::WorldUniform> project_panorama(const live::WorldDrawParameters &state,
+        const scene_source::WorldDraw &draw,const scene_source::Camera &camera,const live::WorldMesh &mesh) {
+    if(!state.parameters[2] || state.floor_info[0] || !mesh.uniform_rgba || draw.program ||
+       draw.space!=scene_source::WorldSpace::billboard)return {};
+    auto basis=state.billboard;
+    basis[3]=world_matrix_vector(camera.view,basis[3]);
+    const auto chart=world_matrix_product(camera.projection,basis);
+    live::WorldUniform packed=state;
+    constexpr scene_source::Matrix identity{{{1,0,0,0},{0,1,0,0},{0,0,1,0},{0,0,0,1}}};
+    const bool transformed=state.model!=identity;
+    for(unsigned i=0;i<4;++i) {
+        auto local=draw.geometry->vertex(i).local;
+        if(transformed)local=world_matrix_vector(state.model,local);
+        const auto clip=std::bit_cast<std::array<unsigned,4>>(world_matrix_vector(chart,local));
+        const auto w=std::bit_cast<float>(clip[3]);
+        if(!(w>=1.f && w<2147483648.f))return {};
+        const auto inverse=fp::div(fp::kOne,clip[3]).value;
+        auto &corner=packed.billboard[i];
+        for(unsigned axis=0;axis<2;++axis) {
+            const auto code=fp::to_fixed(fp::mul(clip[axis],inverse),4);
+            if(code>65535u)return {};
+            corner[axis]=(float(code)-state.xy_kind[axis])/16.f;
+        }
+        const auto depth=std::bit_cast<int>(fp::to_fixed(fp::mul(clip[2],inverse),0));
+        if(depth<0 || depth>0xffffff)return {};
+        corner[2]=float(depth);
+        corner[3]=1.f/std::trunc(w);
+    }
+    const auto &[a,b,c,d]=packed.billboard;
+    if(!(a[0]<b[0] && a[1]<d[1] && a[0]==d[0] && b[0]==c[0] && a[1]==b[1] && c[1]==d[1]) ||
+       a[2]!=b[2] || a[2]!=c[2] || a[2]!=d[2])return {};
+    const float width=state.rect[0],apron=width*.5f*(1.f/state.rect[3]-1.f);
+    const bool right=state.parameters[2]==float(scene_source::PanoramaEdge::right);
+    const bool extend=right ? b[0]>=width && b[0]<width+apron : a[0]<=0.f && a[0]>-apron;
+    // Negative selectors carry projected native panels. -3 has no extension.
+    packed.parameters[2]=extend ? -state.parameters[2] : -3.f;
+    return packed;
+}
+
 live::WorldUniform pack_world_particle_parameters(const live::WorldDrawParameters &state) {
     // Preserve the authored particle chart and rounding on dirty poses.
     live::WorldUniform packed=state;
@@ -6250,13 +6597,14 @@ const live::WorldCameraLease *world_camera_parameters(const scene_source::Camera
 }
 
 live::WorldModelUniform world_model_uniform(const scene_source::WorldDraw &source,
-        std::optional<std::int64_t> raster_time={}) {
+        std::optional<std::int64_t> raster_time={},live::SampledModelCamera *camera=nullptr) {
     if(!source.program)return {};
     const auto &p=*source.program;
-    live::WorldModelUniform result{{p.program,1,0,0},p.camera,source.visual_normal ? *source.visual_normal : p.normal_matrix(),p.eye,p.fog,p.clip,p.color,p.coefficients,p.lights,p.light_color,p.blend};
-    if(source.visual_blend)result.blend=*source.visual_blend;
+    live::WorldModelUniform result{{p.program,1,0,0},p.camera,source.visual_normal ? *source.visual_normal : p.normal_matrix(),
+        p.eye,p.fog,p.clip,p.color,p.coefficients,p.lights,p.light_color,source.visual_blend ? *source.visual_blend : p.blend()};
     if(source.visual || source.visual_updates || source.placement_visual || source.placement_updates) {
-        result.camera=scene_camera::multiply(source.source.camera.projection,source.source.camera.view);
+        result.camera=camera ? camera->get(source.source.camera) :
+            scene_camera::multiply(source.source.camera.projection,source.source.camera.view);
         // Only the gloss programs read the camera position here. The UV
         // programs use the same authored field for their texture offset.
         if (p.program==3 || p.program==4) result.eye=source.source.camera.eye;
@@ -6320,15 +6668,17 @@ std::shared_ptr<const live::WorldImage> resident_world_image(const SceneWorldDra
 }
 
 std::shared_ptr<const live::WorldMesh> retain_world_mesh(
-        const std::shared_ptr<const scene_source::WorldGeometry> &source,const WorldMeshPack &packed,
+        const std::shared_ptr<const scene_source::WorldGeometry> &source,WorldMeshPack &&packed,
         const live::SceneBuffer &storage,std::uint32_t first_word) {
     using namespace live;
     auto mesh=std::make_shared<WorldMesh>();
     static_cast<WorldMeshTraits &>(*mesh)=packed.traits;
     mesh->source=source;
+    mesh->line_clip=WorldLineClip(*source);
     mesh->storage=storage;
     mesh->local_words=first_word;
     mesh->count=packed.vertex_count();
+    mesh->rigid_ordinals=std::move(packed).take_rigid_ordinals();
     const auto pattern=world_index_pattern(source->topology);
     auto &stream=world_index_streams[static_cast<unsigned>(pattern)];
     if (mesh->count>stream.capacity) {
@@ -6345,12 +6695,14 @@ std::shared_ptr<const live::WorldMesh> retain_world_mesh(
 std::shared_ptr<const live::WorldMesh> resident_mesh(
         const std::shared_ptr<const scene_source::WorldGeometry> &geometry) {
     using namespace live;
+    if(!geometry || !scene_source::valid_lease(*geometry))
+        throw std::runtime_error("Invalid resident World geometry lease");
     const tail_trace::Scope prepare("world-mesh-prepare",tail_trace::source_frame+1,geometry->count);
     WorldMeshPack packed(*geometry);
     world_geometry_pages.make_room(LV.ctx.device,packed.size());
     const auto reservation=world_geometry_pages.reserve(packed.size());
     packed.pack(reservation.words);
-    return retain_world_mesh(geometry,packed,reservation.storage,reservation.first_word);
+    return retain_world_mesh(geometry,std::move(packed),reservation.storage,reservation.first_word);
 }
 }
 
@@ -6465,7 +6817,7 @@ void scene_world_draw(SceneWorldDraw draw) {
     SC.gen->surface_layout.color=access.color; SC.gen->surface_layout.depth=access.depth;
     const auto mesh=LV.world_resources.get({object.lifetime,object.resource,object.geometry->variant},object.geometry,
         [&] { return resident_mesh(object.geometry); },
-        [](const auto &prior,const auto &next){return prior.equivalent_ordered_mesh(next);});
+        [](const auto &prior,const auto &next){return prior.equivalent_ordered_vertices(next);});
     auto &parameters=previous==LV.world_states.end() ? LV.world_states.try_emplace(instance_key).first->second : previous->second;
     parameters.resource=object.resource;
     const bool same_image=[&] {
@@ -6537,6 +6889,7 @@ void scene_world_draw(SceneWorldDraw draw) {
         look.direct_color=look.native_compose && words[51]!=0;
         words[50]=projection;
         std::ranges::copy(draw.mipmaps,words.begin()+52);
+        if (!draw.replacement && !words[52]) words[53]=words[54]=0;
         if(surface) {
             words[41]|=4096u;
             words[44]=surface.logical_w;words[45]=surface.logical_h;
@@ -6568,6 +6921,8 @@ void scene_world_draw(SceneWorldDraw draw) {
             const auto image=draw.replacement ? std::span<const std::uint32_t>(draw.replacement.descriptor) :
                 std::span<const std::uint32_t>{};
             if(scene_material_af(words.data(),primitive.data(),image))words[41]|=1048576u;
+            if (draw.native_image && !surface && !draw.replacement && !words[52] && (words[0]&2u))
+                stock_triangle_address(words);
         }
         std::optional<std::array<unsigned,4>> atlas_taps;
         const bool qmap=(object.resource&0xff00000000000000ull)==scene_source::field_qmap_resource &&
@@ -6640,6 +6995,8 @@ void scene_world_draw(SceneWorldDraw draw) {
     }
     reset_world_preparation(*instance);
     instance->mesh=mesh; instance->material=parameters.material;
+    instance->skin_prefix=object.program && object.program->program==5 ?
+        mesh->skin_at(LV.ctx.device,*object.geometry) : nullptr;
     instance->sampled_surface=std::move(surface);
 #ifdef _WIN32
     // The resolved player pose carries the render owner's immutable source token
@@ -7891,7 +8248,7 @@ static SceneColorRead ordered_color_read(live::Gen &bank,bool depth) {
     queue_visual_read(bank,depth);
     return {bank.color,color_lease(bank),bank.color_resource,bank.id,
         std::uint32_t(bank.w),std::uint32_t(bank.h),bank.logical_w,bank.logical_h,
-        bank.scale,bank.x_scale,bank.surface_layout.color_format};
+        bank.scale,bank.x_scale,bank.surface_layout.color_format,bank.sealed_color_serial};
 }
 
 SceneColorRead scene_read_color(std::uint64_t resource) {
@@ -7963,7 +8320,7 @@ void restore_saved_planes(At1VkEncoder encoder,Gen &g,bool color,bool depth) {
             v.width,v.height,{},v.integer,v.depth);
         z.exact_float_view=v.exact_float!=0;
         z.authority=raster ? DepthAuthority::raster : DepthAuthority::paired;
-        z.dirty_integer_={};z.independent_writes.clear();
+        z.reset_dirty_integer();
         const auto bound=raster ? 0xffffffu : std::ranges::max(v.integer);
         z.z16_range=bound<=0xffffu;z.z24_range=bound<=0xffffffu;
         z.saved.reset();
@@ -8879,6 +9236,32 @@ void reset_scene_binding_caches() {
     source_field_metadata_groups().reset();
 }
 
+// An ordered draw has one pose and one setup. Both resident poses and
+// replay slices obey storage binding alignment. Bind the pose at that exact
+// slice so a zero candidate selects it through the ordinary rigid shader.
+At1VkDescriptorSet ordered_rigid_pose(const NativeBufferSlice &pose,SceneBindings &bindings) {
+    if (!world_single_pose_roster) {
+        constexpr std::array<std::uint32_t,8> zero{}; // header and candidate zero
+        world_single_pose_roster=resident_buffer(std::span<const std::uint32_t>(zero),
+            At1VkBufferUsage_Storage|At1VkBufferUsage_Vertex,"ordered world pose");
+    }
+    if (!world_single_pose_roster) return nullptr;
+    SceneBindingKey key{};
+    key.arena=world_single_pose_roster.get();key.view=pose.buffer;key.view_offset=pose.offset;
+    bool hit=false;
+    return bindings.get(key,[&] {
+        std::array<At1VkDescriptorSetEntry,3> entries{AT1_VK_DESCRIPTOR_SET_ENTRY_INIT,
+            AT1_VK_DESCRIPTOR_SET_ENTRY_INIT,AT1_VK_DESCRIPTOR_SET_ENTRY_INIT};
+        entries[0].binding=3;entries[0].buffer=key.arena;entries[0].size=32;
+        entries[1].binding=4;entries[1].buffer=key.view;entries[1].offset=key.view_offset;
+        entries[1].size=sizeof(WorldUniform);
+        entries[2].binding=5;entries[2].buffer=LV.dummy_buf;entries[2].size=16;
+        auto desc=AT1_VK_DESCRIPTOR_SET_DESCRIPTOR_INIT;
+        desc.layout=g_gpu.world_indirect_input;desc.entryCount=entries.size();desc.entries=entries.data();
+        return memlog::new_group(LV.ctx.device,&desc);
+    },hit);
+}
+
 At1VkDescriptorSet create_scene_material_group(const SceneBindingKey &key) {
     At1VkDescriptorSetEntry entries[11]{};
     constexpr unsigned bindings[]{0,1,2,4,5,6,7,8,9,10,11};
@@ -8959,11 +9342,14 @@ std::shared_ptr<WorldUvResident> materialize_world_uv(At1VkEncoder encoder,
     const auto key=SceneWork::WorldResourceKey{expression.lifetime,
         expression.resource^0x0080000000000000ull,expression.geometry->variant};
     const auto resident=LV.world_resources.get(key,object.geometry,[&] { return resident_mesh(object.geometry); },
-        [](const auto &prior,const auto &next){return prior.equivalent_ordered_mesh(next);});
+        [](const auto &prior,const auto &next){return prior.equivalent_ordered_vertices(next);});
     const auto &mesh=*resident;
-    WorldUniform state{};state.model=model;state.metadata_words=mesh.metadata_words;
+    const auto prefix=program.info[0]==5 ? mesh.skin_at(LV.ctx.device,*object.geometry) : nullptr;
+    const bool uses_prefix=prefix && prefix->storage;
+    WorldUniform state{};state.model=model;state.source_count=mesh.source_count;
+    if(uses_prefix)state.floor_info[2]=prefix->first_vec4;
     state.floor_info[3]=mesh.local_words;
-    state.xy_kind[2]=float(1u|(mesh.normal_prefix ? 2u : 0u));
+    state.xy_kind[2]=float(1u|(uses_prefix ? 2u : 0u));
     program.info[2]=program.info[3]=0;
     if(dependency) {
         program.info[2]=unsigned(dependency->value.slice.offset/16);
@@ -8982,7 +9368,8 @@ std::shared_ptr<WorldUvResident> materialize_world_uv(At1VkEncoder encoder,
     if(!mesh.uv_bindings)mesh.uv_bindings=std::make_shared<SceneBindings>();
     SceneBindingKey input{};input.arena=mesh.storage.get();input.view=pose.slice.buffer;
     input.program=parameters.slice.buffer;
-    input.uv_left=input.uv_right=dependency ? dependency->value.slice.buffer : LV.dummy_buf;
+    input.uv_left=dependency ? dependency->value.slice.buffer : LV.dummy_buf;
+    input.uv_right=uses_prefix ? prefix->storage.get() : LV.dummy_buf;
     bool hit=false;
     const auto inputs=mesh.uv_bindings->get(input,[&] {
         std::array<At1VkDescriptorSetEntry,5> entries{};
@@ -9016,7 +9403,7 @@ std::shared_ptr<WorldUvResident> materialize_world_uv(At1VkEncoder encoder,
     dispatch.workgroups[2]=1;
     const At1VkComputeUse uses[]{
         {.buffer=input.arena}, {.buffer=input.view}, {.buffer=input.program},
-        {.buffer=input.uv_left}, {.buffer=output.view},
+        {.buffer=input.uv_left}, {.buffer=input.uv_right}, {.buffer=output.view},
         {.buffer=output.arena,.writable=true}};
     at1VkEncoderDispatch(encoder,&dispatch,1,uses,std::size(uses));
     auto number=std::make_shared<WorldUvNumber>();number->value=result->value;number->arena=result->arena;
@@ -9026,48 +9413,52 @@ std::shared_ptr<WorldUvResident> materialize_world_uv(At1VkEncoder encoder,
 
 std::shared_ptr<const WorldUvResident> resolve_world_uv_value(const std::shared_ptr<scene_source::WorldUvValue> &value) {
     if(!value)return {};
-    const auto resident_for=[](const auto &current) {
-        auto resident=std::dynamic_pointer_cast<const WorldUvResident>(current->resident());
-        if(resident && resident->device!=LV.ctx.device)
-            throw std::runtime_error("Native UV value belongs to a retired device");
+    const auto existing=[](const scene_source::WorldUvValue &source) {
+        auto resident=std::dynamic_pointer_cast<const WorldUvResident>(source.resident());
+        if(resident && resident->device!=LV.ctx.device)throw std::runtime_error("Native UV value belongs to a retired device");
         return resident;
     };
-    if(auto resident=resident_for(value))return resident;
+    if(auto resident=existing(*value))return resident;
+    const auto require_source=[](const scene_source::WorldUvValue &source) {
+        auto expression=source.source_snapshot();
+        if(!expression)throw std::runtime_error("Native UV value has no source or resident lease");
+        return expression;
+    };
+    const auto dependency=[](const scene_source::WorldUvExpression &expression) {
+        return expression.program ? expression.program->uv : nullptr;
+    };
+    const auto publish=[](const std::shared_ptr<scene_source::WorldUvValue> &source,
+                          const std::shared_ptr<const scene_source::WorldUvExpression> &expression) {
+        auto result=resident_world_uv_words(scene_source::world_uv_words(source).value(),true);
+        // Same-frame producers can move with the sample's camera. An older
+        // producer supplies its exact authored endpoint.
+        if(expression->frame==source->frame &&
+           (expression->kind!=scene_source::WorldUvExpression::Kind::constant || expression->literal_animation))
+            result->sampled_source=expression;
+        source->publish_resident(result);
+        return result;
+    };
+
+    const auto expression=require_source(*value);
+    // Pin outstanding operands before retiring source leases. Publishing
+    // oldest first keeps each render binding available to later samples.
     struct Pending {
         std::shared_ptr<scene_source::WorldUvValue> value;
         std::shared_ptr<const scene_source::WorldUvExpression> expression;
     };
-    const auto publish=[](const auto &current,const auto &expression) {
-        auto result=resident_world_uv_words(scene_source::world_uv_words(current).value(),true);
-        // Only a producer within this source frame can move with its camera.
-        // Older untouched history is a captured numeric value, not another scene.
-        if(expression->frame==current->frame &&
-           (expression->kind!=scene_source::WorldUvExpression::Kind::constant || expression->literal_animation))
-            result->sampled_source=expression;
-        current->publish_resident(result);
-        return result;
-    };
     std::vector<Pending> pending;
-    auto current=value;
-    std::shared_ptr<const WorldUvResident> result;
-    // The dependency graph is an authored last-writer chain. Resolve it
-    // bottom-up, without recursive graphics-stack consumption or repeated
-    // numeric traversal. A later visual sample can use each resident binding.
-    while(current) {
-        if((result=resident_for(current)))break;
-        auto expression=current->source_snapshot();
-        if(!expression)throw std::runtime_error("Native UV value has no source or resident lease");
-        auto dependency=expression->program ? expression->program->uv : nullptr;
-        if(!dependency) {result=publish(current,expression);break;}
-        pending.push_back({std::move(current),std::move(expression)});
-        current=std::move(dependency);
+    for(auto at=dependency(*expression);at && !existing(*at);) {
+        auto source=require_source(*at);
+        auto next=dependency(*source);
+        pending.push_back({std::move(at),std::move(source)});
+        at=std::move(next);
     }
     while(!pending.empty()) {
-        auto &next=pending.back();
-        result=publish(next.value,next.expression);
+        const auto &entry=pending.back();
+        publish(entry.value,entry.expression);
         pending.pop_back();
     }
-    return result;
+    return publish(value,expression);
 }
 
 std::shared_ptr<const WorldUvResident> retained_world_uv_value(
@@ -9303,15 +9694,15 @@ class WorldSnapshotProjection {
         return {a.center*b.center,error+margin(std::abs(a.center*b.center)+error)};
     }
 
-    template<bool envelope=false>
-    std::optional<Corner> project(const scene_source::Vector &position,
-            const scene_source::Vector *upper=nullptr) const {
+    template<bool envelope>
+    std::optional<Corner> project_gs_interval(const scene_source::Vector &position,
+            const scene_source::Vector &upper) const {
         std::array<double,4> point{position[0],position[1],position[2],1},radius{};
         for (unsigned col=0;col<3;++col) {
             if (!(std::abs(point[col])<=0x1p24))return {};
             if constexpr(envelope) {
-                if (!(std::abs((*upper)[col])<=0x1p24 && position[col]<=(*upper)[col]))return {};
-                radius[col]=(double((*upper)[col])-point[col])*.5;
+                if (!(std::abs(upper[col])<=0x1p24 && position[col]<=upper[col]))return {};
+                radius[col]=(double(upper[col])-point[col])*.5;
                 point[col]+=radius[col];
             }
         }
@@ -9332,11 +9723,30 @@ class WorldSnapshotProjection {
             const auto center=v.center/w.center;
             const auto error=(v.error+std::abs(center)*w.error)/w.low();
             result[axis]={center,error+margin(std::abs(center)+error)};
-            // Crossing the mask boundary can wrap part of a triangle to
-            // the opposite side of the raw GS screen chart.
-            if (result[axis].low()<0 || result[axis].high()>=4096) return {};
         }
         return result;
+    }
+
+    std::optional<Corner> project_gs(const scene_source::Vector &position) const {
+        return project_gs_interval<false>(position,position);
+    }
+
+    static bool unwrapped(const Corner &corner) {
+        return corner[0].low()>=0 && corner[0].high()<4096 &&
+               corner[1].low()>=0 && corner[1].high()<4096;
+    }
+
+    template<bool envelope>
+    std::optional<Corner> project(const scene_source::Vector &position,
+            const scene_source::Vector &upper) const {
+        auto result=project_gs_interval<envelope>(position,upper);
+        // Raster coordinates wrap at the edge of the GS 12.4 chart.
+        if (result && !unwrapped(*result)) return {};
+        return result;
+    }
+
+    std::optional<Corner> project(const scene_source::Vector &position) const {
+        return project<false>(position,position);
     }
 
     // Some programs reject the entire triangle when a corner fails their
@@ -9354,14 +9764,19 @@ class WorldSnapshotProjection {
         return uncertain ? 0 : 1;
     }
 
+    template<bool line=false>
     static scene_snapshot_batch::Rect raster_box(scene_snapshot_batch::Rect full,
             const WorldUniform &state,const auto &...corner) {
         std::array<float,2> lo,hi;
         for (unsigned axis=0;axis<2;++axis) {
             // Fixed-point GS positions can truncate down by one subpixel.
             const auto bias=double(state.xy_kind[axis])/16;
-            lo[axis]=float(std::min({corner[axis].low()...})-bias-1.0/16);
-            hi[axis]=float(std::max({corner[axis].high()...})-bias);
+            const double low=std::min({corner[axis].low()...})-bias-1.0/16;
+            const double high=std::max({corner[axis].high()...})-bias;
+            // world_discrete_vertex expands the snapped endpoints in logical
+            // coordinates before applying the widescreen aperture.
+            lo[axis]=float(line ? std::floor(low)-1 : low);
+            hi[axis]=float(line ? std::ceil(high)+2 : high);
         }
         const auto center=state.rect[0]*0.5f;
         lo[0]=std::fma(lo[0]-center,state.rect[3],center);
@@ -9375,17 +9790,108 @@ public:
         std::array<unsigned,3> indices{};
     };
 
-    static bool supports(const WorldUniform &state) {
-        return bounded(state.xy_kind) && state.xy_kind[3]==0 && !state.parameters[2] && !state.floor_info[0] &&
-            state.rect[3]>0 && state.rect[3]<=2 &&
+    static bool bounded_viewport(const WorldUniform &state) {
+        return bounded(state.xy_kind) && state.rect[3]>0 && state.rect[3]<=2 &&
             std::ranges::all_of(std::array{state.rect[0],state.rect[1],state.rect[2],state.parameters[1]},
                 [](float extent) {return extent>=1 && extent<=16384;});
+    }
+    static bool supports(const WorldUniform &state) {
+        return state.xy_kind[3]==0 && !state.parameters[2] && !state.floor_info[0] && bounded_viewport(state);
     }
     static bool supports(const WorldUniform &state,const WorldModelUniform &model) {
         const auto program=model.info[0];
         // Program 5 deforms position. Program 4 clips against a preceding shape.
         return program<=11 && program!=4 && program!=5 && bounded(model.clip) &&
             std::ranges::all_of(model.camera,bounded) && std::ranges::all_of(state.model,bounded);
+    }
+    // HiP rejects a whole primitive if any corner fails |clip.z - W| <= |clip.w|.
+    // Bound W over the resident mesh's local XYZ box before preparing the draw.
+    // This uses neither screen coordinates nor a reciprocal, so negative W
+    // and the GS fixed-point wrap need no special cases.
+    static bool outside_bounded_model_clip(const WorldMesh &mesh,const WorldUniform &state,
+            const WorldModelUniform &model,const std::array<unsigned,4> &scissor) {
+        if (!mesh.finite_depth_positions || !bounded(mesh.bounds[0]) || !bounded(mesh.bounds[1])) return false;
+        double low=0,high=0,magnitude=0;
+        for (unsigned col=0;col<4;++col) {
+            double coefficient=0,absolute=0;
+            for (unsigned i=0;i<4;++i) {
+                const auto term=double(model.camera[i][3])*state.model[col][i];
+                coefficient+=term;absolute+=std::abs(term);
+            }
+            // world_unskinned_clip always uses 1 for the local W coordinate.
+            const double a=col==3 ? 1.0 : mesh.bounds[0][col],b=col==3 ? 1.0 : mesh.bounds[1][col];
+            low+=std::min(coefficient*a,coefficient*b);
+            high+=std::max(coefficient*a,coefficient*b);
+            magnitude+=absolute*std::max(std::abs(a),std::abs(b));
+        }
+        const double origin=model.clip[2],limit=std::abs(model.clip[3]);
+        // Cover both f32 dot products and the shader's rounded subtraction.
+        const auto error=margin(magnitude+std::abs(origin));
+        if (origin-high>limit+error || origin-low < -limit-error) return true;
+
+        // HiP tests the projected endpoints before converting XY to wrapped
+        // 12.4 raster coordinates. One rejected endpoint suppresses the entire
+        // expanded line. A strip shares its preceding endpoint at each step.
+        if (mesh.arity!=6)return false;
+        const auto endpoints=mesh.line_clip.verified(mesh.count);
+        if (endpoints.empty())return false; // no proof: ordinary GPU rasterization owns visibility
+        const bool strip=mesh.line_clip.strip;
+        const WorldSnapshotProjection projection(state,model);
+        const scene_snapshot_batch::Rect full{scissor[0],scissor[1],scissor[2],scissor[3]};
+        const bool viewport=bounded_viewport(state);
+        const auto rejected=[&](const auto &corner) { return corner && projection.inside(*corner)<0; };
+        std::optional<Corner> first;
+        for (std::size_t i=0;i+1<endpoints.size();i+=strip ? 1u : 2u) {
+            if (!strip || !i) first=projection.project_gs(endpoints[i]);
+            auto second=projection.project_gs(endpoints[i+1]);
+            if (!rejected(first) && !rejected(second)) {
+                if (!viewport || !first || !second || !unwrapped(*first) || !unwrapped(*second) ||
+                    raster_box<true>(full,state,*first,*second).area()) return false;
+            }
+            first=second;
+        }
+        return true;
+    }
+    // A rigid HiP triangle is visible only if all three corners pass the
+    // original clip test. When that test implies positive W and unwrapped
+    // GS coordinates, each scissor edge is a plane in local space. This
+    // also works for a mesh whose *box* crosses W=0.
+    static bool outside_clipped_scissor(const scene_source::Matrix &chart,const scene_source::Vector &clip,
+            scene_snapshot_batch::Rect scissor,const WorldUniform &state,const WorldMeshTraits &mesh) {
+        const double limit=std::abs(clip[3]);
+        if (!bounded(clip) || !(clip[2]-limit>margin(std::abs(clip[2])+limit)) ||
+            !mesh.finite_depth_positions || !bounded(mesh.bounds[0]) || !bounded(mesh.bounds[1]) ||
+            state.rect[3]<0.0625f || std::abs(state.xy_kind[0])>65535 || std::abs(state.xy_kind[1])>65535)
+            return false;
+        const std::array<double,2> begin{double(scissor.x),double(scissor.y)};
+        const std::array<double,2> end{begin[0]+scissor.w,begin[1]+scissor.h};
+        for (unsigned axis=0;axis<2;++axis) {
+            // The accepted raw quotient is strictly inside [0,4096), even
+            // allowing for f32 rounding in (quotient - 2048) * clip[axis].
+            const double scale=std::abs(clip[axis]);
+            if (!(scale>=0x1p-16 && scale*2047.75>limit))continue;
+            const double logical=state.rect[axis],physical=axis ? state.rect[2] : state.parameters[1];
+            const double aperture=axis ? 1.0 : state.rect[3],center=axis ? 0.0 : logical*0.5;
+            for (const int side : {1,-1}) {
+                // Expand before undoing the viewport, aperture and GS 12.4
+                // conversion. Keep the same raster margin as raster_box.
+                const double pixel=side==1 ? begin[axis]-4 : end[axis]+4;
+                const double edge=(pixel*logical/physical-center)/aperture+center+
+                    double(state.xy_kind[axis])/16-side*0.25;
+                double upper=0,magnitude=0;
+                for (unsigned col=0;col<4;++col) {
+                    const double a=col==3 ? 1.0 : mesh.bounds[0][col],b=col==3 ? 1.0 : mesh.bounds[1][col];
+                    const double weighted_w=edge*chart[col][3];
+                    const double coefficient=side*(chart[col][axis]-weighted_w);
+                    upper+=std::max(coefficient*a,coefficient*b);
+                    magnitude+=(std::abs(chart[col][axis])+std::abs(weighted_w))*std::max(std::abs(a),std::abs(b));
+                }
+                // Cover the shader's separate rounded dot products and
+                // multiplication by reciprocal W, including cancellation.
+                if (upper < -margin(magnitude))return true;
+            }
+        }
+        return false;
     }
     static bool supports_field(const WorldUniform &state,const scene_source::Camera &camera) {
         // Bound the longer projection / view (or billboard basis) / model chain
@@ -9397,6 +9903,14 @@ public:
         };
         return bounded_matrix(state.model) && bounded_matrix(camera.view) && bounded_matrix(camera.projection) &&
             ((unsigned(state.xy_kind[2])&1u) || bounded_matrix(state.billboard));
+    }
+    explicit WorldSnapshotProjection(const scene_source::Matrix &sampled_chart) {
+        // The shader receives these precise coefficients from the pose buffer.
+        constexpr std::array rows{0u,1u,3u};
+        for(unsigned row=0;row<3;++row)for(unsigned col=0;col<4;++col) {
+            chart_[row][col]=sampled_chart[col][rows[row]];
+            magnitude_[row][col]=std::abs(chart_[row][col]);
+        }
     }
     WorldSnapshotProjection(const WorldUniform &state,const WorldModelUniform &model)
         :clip_(model.clip),check_clip_(model.info[0]!=0),
@@ -9442,7 +9956,7 @@ public:
     scene_snapshot_batch::Rect rigid_bounds(scene_snapshot_batch::Rect full,
             const WorldUniform &state,const WorldMeshTraits &mesh) const {
         if (!mesh.finite_depth_positions || check_winding_)return full;
-        const auto box=project<true>(mesh.bounds[0],&mesh.bounds[1]);
+        const auto box=project<true>(mesh.bounds[0],mesh.bounds[1]);
         if (!box || (check_clip_ && inside(*box)!=1))return full;
         return raster_box(full,state,*box);
     }
@@ -9529,6 +10043,7 @@ public:
 
 struct WorldAttachments {
     At1VkTexture color{},exact{},depth{},shadow{},depth_snapshot{};
+    At1VkDescriptorSet local_inputs{};
     At1VkRenderPassDescriptor pass(std::array<At1VkRenderPassColorAttachment,2> &colors,
             At1VkRenderPassDepthStencilAttachment &z) const {
         colors[0].view=color;
@@ -9559,6 +10074,7 @@ enum WorldBucketSplit : unsigned {
 };
 
 struct WorldPaint {
+    NativeBufferSlice literal{};
     At1VkBuffer vertices{};
     At1VkDescriptorSet material{},camera{};
     std::array<std::uint32_t,2> material_offsets{};
@@ -9615,7 +10131,8 @@ struct WorldPaint {
     bool same_bucket(const WorldPaint &other) const { return !bucket_splits(other); }
     void paint_bucket(NativePassCommands &commands,At1VkDescriptorSet input,std::uint32_t offset,
                         unsigned first_candidate,unsigned candidates,unsigned draw_capacity,unsigned bucket,
-                        std::uint64_t command_base,At1VkBuffer identity) const {
+                        std::uint64_t command_base,At1VkBuffer identity,NativeBufferSlice authored,
+                        unsigned first_command) const {
         commands.vertices(0,vertices);
         commands.vertices(1,identity ? identity : g_gpu.world_indirect_commands,identity ? 0 : command_base+world_indirect_roster_offset,
                           world_indirect_roster_bytes);
@@ -9625,7 +10142,10 @@ struct WorldPaint {
         if (blend) commands.blend(blend_constant);
         commands.pipeline(pipelines[0]);
         if (identity) {
-            commands.draw(count,first,first_candidate,candidates);
+            if (authored.buffer)
+                commands.draw_indirect(authored.buffer,authored.offset+16ull*first_command,draw_capacity,
+                    authored.offset+authored.size+16ull*bucket,candidates);
+            else commands.draw(count,first,first_candidate,candidates);
             return;
         }
         commands.draw_indirect(g_gpu.world_indirect_commands,command_base+16ull*first_candidate,draw_capacity,
@@ -9802,18 +10322,23 @@ class ReplayParameterSlab {
     std::uint64_t align(std::uint64_t bytes) const {
         return (bytes+alignment_-1)/alignment_*alignment_;
     }
+    void query_limits() {
+        if (capacity_) return;
+        auto limits=AT1_VK_LIMITS_INIT;
+        if (at1VkDeviceGetLimits(device_,&limits)!=At1VkStatus_Success)
+            throw std::runtime_error("Cannot query Vulkan replay upload limits");
+        const auto uniform=(usage_&At1VkBufferUsage_Uniform) ? limits.minUniformBufferOffsetAlignment : 1u;
+        const auto storage=(usage_&At1VkBufferUsage_Storage) ? limits.minStorageBufferOffsetAlignment : 1u;
+        // A vertex-only page is flushed as one upload. Contiguous mesh
+        // records need no per-slice descriptor or flush alignment.
+        alignment_=usage_==At1VkBufferUsage_Vertex ? 4u :
+            std::max<std::uint64_t>({4,uniform,storage,limits.nonCoherentAtomSize});
+        // The indirect reader can expose the whole parameter page as
+        // storage even when the draw binds an individual uniform slice.
+        capacity_=std::min<std::uint64_t>({limits.maxBufferSize,limits.maxStorageBufferBindingSize,2ull<<20});
+    }
     void acquire(std::size_t binding_range) {
-        if (!capacity_) {
-            auto limits=AT1_VK_LIMITS_INIT;
-            if (at1VkDeviceGetLimits(device_,&limits)!=At1VkStatus_Success)
-                throw std::runtime_error("Cannot query Vulkan replay upload limits");
-            const auto uniform=(usage_&At1VkBufferUsage_Uniform) ? limits.minUniformBufferOffsetAlignment : 1u;
-            const auto storage=(usage_&At1VkBufferUsage_Storage) ? limits.minStorageBufferOffsetAlignment : 1u;
-            alignment_=std::max<std::uint64_t>({4,uniform,storage,limits.nonCoherentAtomSize});
-            // The indirect reader can expose the whole parameter page as
-            // storage even when the draw binds an individual uniform slice.
-            capacity_=std::min<std::uint64_t>({limits.maxBufferSize,limits.maxStorageBufferBindingSize,2ull<<20});
-        }
+        query_limits();
         if (binding_range>capacity_)
             throw std::runtime_error("Replay parameter binding exceeds the upload page capacity");
         const auto reserve=[&](At1VkBuffer buffer) {
@@ -9841,6 +10366,11 @@ public:
                         std::span<SceneBuffer> cache,const char *label)
         :device_(device),encoder_(encoder),usage_(usage),cache_(cache),label_(label) {}
     ReplayParameterSlab(const ReplayParameterSlab &)=delete;
+
+    bool fits_page(std::uint64_t bytes) {
+        query_limits();
+        return bytes<=capacity_;
+    }
 
     template<class Write>
     NativeBufferSlice append(std::size_t bytes,std::size_t binding_range,Write write) {
@@ -9874,19 +10404,278 @@ public:
     std::uint64_t copy_bytes() const { return published_+used_; }
 };
 
+// A rigid triangle reads the same camera × local chart at every corner.
+class RigidTriangleChart {
+    using Matrix=scene_source::Matrix;
+    Matrix camera_{},local_{},chart_{};
+    bool initialized_{},admitted_{};
+    static bool ordinary(const Matrix &matrix,bool identity_product=false) {
+        for(const auto &column:matrix)for(const auto value:column) {
+            const auto magnitude=std::bit_cast<std::uint32_t>(value)&0x7fffffffu;
+            if(!magnitude)continue;
+            if(identity_product) {
+                if(magnitude<0x00800000u || magnitude>=0x7f800000u)return false;
+            } else if(magnitude<0x30800000u || magnitude>0x4e800000u)return false;
+        }
+        return true;
+    }
+public:
+    const Matrix *sample(const Matrix &camera,const Matrix &local) {
+        if(!initialized_ || std::memcmp(&camera,&camera_,sizeof(camera)) ||
+           std::memcmp(&local,&local_,sizeof(local))) {
+            initialized_=true;camera_=camera;local_=local;
+            // With nonzero operands between 2^-30 and 2^30, every product
+            // and intermediate sum is normal or zero. The smallest quantum
+            // of the rounded products is 2^-83. Device denorm modes agree.
+            constexpr Matrix identity{{{1,0,0,0},{0,1,0,0},{0,0,1,0},{0,0,0,1}}};
+            // The retail map mostly uses identity locals. Its products retain
+            // all normal camera exponents, including very small rotations.
+            const bool identity_product=local==identity;
+            admitted_=std::fegetround()==FE_TONEAREST && ordinary(camera,identity_product) &&
+                (identity_product || ordinary(local));
+            if(admitted_)for(unsigned col=0;col<4;++col)for(unsigned row=0;row<4;++row) {
+                volatile float first=camera[0][row]*local[col][0];
+                float sum=first;
+                for(unsigned axis=1;axis<4;++axis) {
+                    // GLSL model_product marks every multiply and add precise.
+                    volatile float term=camera[axis][row]*local[col][axis];
+                    sum=sum+term;
+                }
+                chart_[col][row]=sum;
+            }
+        }
+        return admitted_ ? &chart_ : nullptr;
+    }
+};
+// Different meshes can refer to the same local position in the same chart.
+// Cache only quantities determined by these two inputs. A collision replaces
+// its entry and leaves coordinate, material and submission order unchanged.
+struct PackedCorner {
+    rigid_math::ProjectedCorner bounds{};
+    std::array<std::uint32_t,3> codes{};
+    bool valid{},certified{};
+};
+class ProjectionCache {
+    struct Slot {
+        std::array<std::uint32_t,3> xyz{};
+        std::uint32_t generation{};
+        PackedCorner projection;
+    };
+    static constexpr unsigned slot_count=2048;
+    std::vector<Slot> slots_;
+    scene_source::Matrix chart_{};
+    std::uint32_t generation_{};
+public:
+    void begin(const scene_source::Matrix &chart) {
+        if (!generation_ || std::memcmp(&chart,&chart_,sizeof(chart))) {
+            chart_=chart;
+            if (++generation_==0) {
+                slots_.clear();
+                ++generation_;
+            }
+            if (slots_.empty()) slots_.resize(slot_count);
+        }
+    }
+    const PackedCorner &project(const scene_source::Vector &v) {
+        std::array<std::uint32_t,3> xyz;
+        std::memcpy(xyz.data(),v.data(),sizeof(xyz));
+        auto &slot=slots_[XXH32(xyz.data(),sizeof(xyz),0)%slot_count];
+        if (slot.generation!=generation_ || slot.xyz!=xyz) {
+            slot.xyz=xyz;
+            slot.generation=generation_;
+            auto &p=slot.projection;
+            p.valid=rigid_math::projected_corner(chart_,v,p.bounds);
+            p.certified=p.valid && rigid_math::packed_position(p.bounds,p.codes);
+        }
+        return slot.projection;
+    }
+};
+
 struct VisualWorldUploads {
-    ReplayParameterSlab poses;
+    const bool can_project=rigid_math::projection_environment();
+    ProjectionCache projections;
+    ReplayParameterSlab poses,vertices;
+    struct SourceCorner : PackedCorner {
+        std::uint32_t rgba{};
+        bool colored{};
+    };
+    std::vector<SourceCorner> projected;
+    struct SourceTriangle {
+        std::array<unsigned,3> corners;
+        unsigned control;
+    };
+    std::vector<SourceTriangle> visible_triangles;
+    // Only these sampled values and image bindings reach the paired stages.
+    // Keep their floating-point bit patterns, including signed zeros and NaNs.
+    struct PreparedUniforms {
+        scene_source::Matrix chart;
+        scene_source::Vector rect,tint,uv_transform,clip,gain,eye;
+        std::array<float,2> xy;
+        std::array<std::uint32_t,4> info;
+        bool operator==(const PreparedUniforms &other) const {return !std::memcmp(this,&other,sizeof(*this));}
+    };
+    PreparedUniforms last_vertex_uniforms{};
+    SceneBindingKey last_vertex_resources{};
+    SceneBindings vertex_bindings;
+    At1VkDescriptorSet last_vertex_group{};
+    std::array<std::uint32_t,2> last_vertex_offsets{};
+
+    void bind_vertices(WorldPaint &paint,const SceneBindingKey &key,const WorldUniform &view,
+            const scene_source::Matrix &chart,const WorldModelUniform &model) {
+        const PreparedUniforms uniforms{chart,view.rect,view.tint,view.uv_transform,model.clip,model.color,model.eye,
+            {view.xy_kind[0],view.xy_kind[1]},model.info};
+        SceneBindingKey resources{};
+        resources.setup=key.setup;resources.image=key.image;resources.sampler=key.sampler;
+        resources.uv_left=key.uv_left;
+        if (!last_vertex_group || !(last_vertex_uniforms==uniforms) || !(resources==last_vertex_resources)) {
+            auto full=key;
+            full.setup_offset=0;full.setup_size=AT1_VK_WHOLE_SIZE;
+            // The literal attributes supply geometry and the fragment stage
+            // addresses its own setup in the shared immutable page.
+            full.arena=LV.dummy_buf;
+            bool hit=false;
+            last_vertex_group=vertex_bindings.get(full,[&]{return create_scene_material_group(full);},hit);
+            if (!last_vertex_group)throw std::runtime_error("Cannot bind prepared World vertices");
+            last_vertex_uniforms=uniforms;last_vertex_resources=resources;last_vertex_offsets=paint.material_offsets;
+        }
+        paint.material=last_vertex_group;paint.material_offsets=last_vertex_offsets;
+    }
+
     SceneBindings materials;
     unsigned prepared_worlds{};
     std::int64_t time_ns{};
     WorldUvSamples uv_samples;
+    RigidTriangleChart triangle_chart;
+
+    // Equal sampled programs share the same dynamic offset in consecutive draw buckets.
+    // The upload page stays reserved until this encoder retires.
+    WorldModelUniform last_program{};
+    NativeBufferSlice last_program_slice;
+
+    NativeBufferSlice sampled_program(const WorldModelUniform &program) {
+        if (!last_program_slice.buffer || program!=last_program) {
+            last_program_slice=poses.append(program);
+            std::memcpy(&last_program,&program,sizeof(program));
+        }
+        return last_program_slice;
+    }
 
     VisualWorldUploads(At1VkDevice device,At1VkEncoder encoder,
                        std::int64_t game_time_ns)
         : poses(device,encoder,At1VkBufferUsage_Uniform|At1VkBufferUsage_Storage,LV.world_sample_pose_pages,"replay world uniform"),
+          vertices(device,encoder,At1VkBufferUsage_Vertex,LV.world_vertex_pages,"prepared World vertices"),
           time_ns(game_time_ns) {}
 
-    bool finish() { return poses.finish(); }
+    NativeBufferSlice prepare_vertices(const WorldInstance &node,const scene_source::Matrix &chart,
+            const WorldModelUniform &model,std::uint32_t setup_words,const std::uint32_t *setup,bool uniform_texel) {
+        const auto &geometry=*node.mesh->source;
+        const auto emitted=std::uint64_t(node.mesh->rigid_triangles)*3u;
+        if (!can_project || !emitted || !vertices.fits_page(emitted*sizeof(PairedWorldVertex)) ||
+            !vertices.fits_page(std::uint64_t(geometry.count)*sizeof(SourceCorner))) return {};
+        projections.begin(chart);
+        projected.resize(geometry.count);
+        for (unsigned i=0;i<geometry.count;++i) {
+            auto &entry=projected[i];auto local=geometry.vertex(i).local;local[3]=1.f;
+            entry.colored=false;
+            static_cast<PackedCorner &>(entry)=projections.project(local);
+        }
+        const auto topology=world_index_pattern(geometry.topology);
+        const auto program=model.info[0];
+        const bool smooth=setup[0]&1u;
+        const std::uint32_t si=0x20000000u|setup_words|((setup[41]&1048576u) ? 0x80000000u : 0u);
+        const auto flags=unsigned(program==6 || program==9)*4u |
+            unsigned((setup[0]&(64u|1u))==(64u|1u) && (setup[7]&7u)>1u)*16u |
+            unsigned(program==7 || program==10)*256u |
+            unsigned((setup[0]&2u)!=0)*512u;
+        const auto color_vertex=[&](unsigned index) {
+            auto &entry=projected[index];
+            if(entry.colored) return true;
+            const auto source=geometry.vertex(index).extra;
+            std::uint32_t rgba=0;
+            for (unsigned channel=0;channel<4;++channel) {
+                const float value=source[channel];
+                auto code=rigid_math::model_fixed<0>(value);
+                if ((program==9 || program==10) && model.color[channel]!=1.f) {
+                    const auto product=rigid_math::mul(rigid_math::point(value),rigid_math::point(model.color[channel]));
+                    if (!rigid_math::finite(product)) return false;
+                    code=rigid_math::model_fixed<0>(product.low);
+                    if (code!=rigid_math::model_fixed<0>(product.high)) return false;
+                } else if ((program==9 || program==10) && !std::isfinite(value)) return false;
+                rgba|=(code&255u)<<(8u*channel);
+            }
+            entry.rgba=rgba;entry.colored=true;
+            return true;
+        };
+        std::uint32_t size=setup[15]&65535u,texel=setup[54];
+        bool solid=setup[53]==3u;
+        if (uniform_texel) {
+            const auto &image=*node.material->texture;
+            solid=image.alpha.known && image.alpha.minimum==image.alpha.maximum;
+            texel=*image.uniform_rgb_texel;
+        }
+        if (solid) size|=65536u;
+        visible_triangles.clear();
+        // The resident mesh already discarded coincident XYZ. Its surviving
+        // source ordinals retain strip winding and original vertex attributes.
+        for (unsigned triangle=0;triangle<node.mesh->rigid_triangles;++triangle) {
+            const auto ordinal=node.mesh->rigid_ordinal(triangle);
+            const auto first=ordinal*3u;
+            std::array<unsigned,3> idx;
+            for (unsigned i=0;i<3;++i) idx[i]=world_source_index(topology,first+i);
+            const bool odd=topology==WorldIndexPattern::strip && (ordinal&1u);
+            auto control=flags|unsigned(odd)*8u;
+            const auto &pa=projected[idx[0]],&pb=projected[idx[1]],&pc=projected[idx[2]];
+            if (!pa.valid || !pb.valid || !pc.valid) return {};
+            {
+                const auto visibility=rigid_math::triangle_visibility(unsigned(geometry.topology)|unsigned(odd)*256u,
+                    program,model.clip,{pa.bounds,pb.bounds,pc.bounds});
+                if(visibility==rigid_math::Visibility::outside) continue;
+                if(visibility==rigid_math::Visibility::inside && pa.certified && pb.certified && pc.certified) {
+                    control|=32u;
+                } else {
+                    // The device performs the authored conversions itself on this triangle.
+                    // All admissible inputs to signed float-to-int must fit the conversion.
+                    for (const auto *point : {&pa,&pb,&pc})
+                        for (const auto &range : point->bounds.gs)
+                            if (range.low<=-0x1p27f || range.high>=0x1p27f) return {};
+                }
+            }
+            if (!color_vertex(idx[0]) || !color_vertex(idx[1]) || !color_vertex(idx[2]))
+                return {};
+            visible_triangles.push_back({idx,control});
+        }
+        // A run may still own depth or an attachment transition. Preserve
+        // its empty raster semantics with a single rejected triangle.
+        if (visible_triangles.empty()) visible_triangles.push_back({{0,0,0},64u});
+        const auto bytes=visible_triangles.size()*3u*sizeof(PairedWorldVertex);
+        return vertices.append(bytes,bytes,[&](std::byte *out) {
+            auto *next=reinterpret_cast<PairedWorldVertex *>(out);
+            for (const auto &[idx,control]:visible_triangles) {
+                const auto &pa=projected[idx[0]];
+                PairedWorldVertex v{};
+                for(unsigned i=0;i<3;++i) {
+                    const auto src=geometry.vertex(idx[i]);
+                    v.corners[i]={src.local[0],src.local[1],src.local[2],0.f};
+                }
+                v.color={0u,(projected[idx[0]].rgba>>24u)|((projected[idx[1]].rgba>>24u)<<8u)|
+                    ((projected[idx[2]].rgba>>24u)<<16u),size,texel};
+                for(unsigned i=0;i<3;++i) {
+                    const auto src=geometry.vertex(idx[i]);
+                    v.color[0]=projected[idx[smooth ? i : 2u]].rgba;
+                    v.stq={src.uv[0],src.uv[1],src.q,0.f};
+                    v.data={si,control|i,0u,0u};
+                    if(control&32u) {
+                        const auto &code=projected[idx[i]].codes;
+                        v.data[2]=code[0]|(code[1]<<16u);v.data[3]=code[2];
+                        v.stq[3]=float(pa.codes[2]);
+                    }
+                    *next++=v;
+                }
+            }
+            assert(reinterpret_cast<std::byte *>(next)==out+bytes);
+        });
+    }
+    bool finish() { return poses.finish() && vertices.finish(); }
 };
 
 // Source and sampled World share one live attachment pass. Only effects
@@ -9905,11 +10694,11 @@ class SceneRenderPass {
     // dependency and must not split visibility preparation into tiny passes.
     struct PendingPaint {
         WorldPaint paint;
-        unsigned block{},candidate{},bucket{},capacity{},draw_capacity{},next{};
+        unsigned block{},candidate{},bucket{},capacity{},draw_capacity{},next{},first_command{};
     };
     struct PendingBlock {
         At1VkBuffer pose{},camera{};
-        unsigned first{},last{},candidates{},buckets{};
+        unsigned first{},last{},candidates{},buckets{},range_count{};
         bool needs_culling{};
         bool accepts(const WorldPaint &paint) const {
             return candidates<world_indirect_limit && pose==paint.pose_page && camera==paint.camera_page;
@@ -9947,7 +10736,7 @@ class SceneRenderPass {
     template<class Write>
     NativeBufferSlice upload_indirect(At1VkEncoder encoder,std::size_t bytes,Write write) {
         if (indirect_encoder_!=encoder && !seal_indirect_input()) return {};
-        if (!indirect_upload_) indirect_upload_.emplace(LV.ctx.device,encoder,At1VkBufferUsage_Storage,
+        if (!indirect_upload_) indirect_upload_.emplace(LV.ctx.device,encoder,At1VkBufferUsage_Storage|At1VkBufferUsage_Indirect|At1VkBufferUsage_CopySrc,
             LV.world_indirect_input_pages,"world candidate roster");
         indirect_encoder_=encoder;
         return indirect_upload_->append(bytes,sizeof(WorldIndirectBlock),write);
@@ -9989,7 +10778,7 @@ class SceneRenderPass {
         // An ordinary user requires the full target and its original viewport.
         const bool outside=render_area_.area() && (!area.area() || area.x<render_area_.x || area.y<render_area_.y ||
             area.x+area.w>render_area_.x+render_area_.w || area.y+area.h>render_area_.y+render_area_.h);
-        if (ordered_targets_ || pass_encoder_!=encoder || views_!=views || outside)
+        if (ordered_targets_!=target.local_inputs || pass_encoder_!=encoder || views_!=views || outside)
             end_pass(world_split_order | (views_[1]!=views[1] || views_[2]!=views[2] ? world_split_depth : 0u));
         if (!pass_) {
             std::array<At1VkRenderPassColorAttachment,2> colors{
@@ -10000,11 +10789,14 @@ class SceneRenderPass {
             desc.renderArea[0]=area.x;desc.renderArea[1]=area.y;
             desc.renderArea[2]=area.w;desc.renderArea[3]=area.h;
             render_area_=area;
-            pass_=memlog::begin_render(encoder,&desc);
+            pass_=target.local_inputs ? at1VkEncoderBeginColorInputsPass(encoder,&desc,desc.colorAttachmentCount) :
+                memlog::begin_render(encoder,&desc);
             if (!pass_) return false;
             pass_encoder_=encoder;
             views_=views;
+            ordered_targets_=target.local_inputs;
             commands_.reset(pass_);
+            if (ordered_targets_) at1VkRenderPassSetDescriptorSet(pass_,2,ordered_targets_,0,nullptr);
         }
         return true;
     }
@@ -10013,6 +10805,7 @@ class SceneRenderPass {
         unsigned candidates{},buckets{};
         At1VkDescriptorSet input{};
         std::uint32_t offset{};
+        NativeBufferSlice authored_commands;
         bool owns_spill{},needs_culling{};
         ~PreparedIndirect() {
             if (owns_spill) memlog::del_group(input);
@@ -10028,19 +10821,39 @@ class SceneRenderPass {
         const unsigned candidate_words=identity ? 1u : input_page.needs_culling ? 5u : 2u;
         const unsigned ranges_begin=candidate_words*count;
         const Words header{input_page.buckets,index,ranges_begin,count};
-        const auto bytes=sizeof(header)+(ranges_begin+(identity ? 0 : input_page.buckets))*sizeof(Words);
+        // An uncullable roster already established every run of equal mesh
+        // ranges while enqueuing. Publish those Vulkan commands next to its
+        // pose indices. No shader needs to rediscover these boundaries.
+        const bool pack=identity && input_page.range_count!=input_page.buckets;
+        const auto command_offset=sizeof(header)+ranges_begin*sizeof(Words);
+        const auto command_bytes=pack ? (input_page.range_count+input_page.buckets)*sizeof(Words) : 0;
+        const auto bytes=command_offset+(identity ? command_bytes : input_page.buckets*sizeof(Words));
         const auto slice=upload_indirect(encoder,bytes,[&](std::byte *out) {
             std::memcpy(out,&header,sizeof(header));
             auto *instances=out+sizeof(header);
             auto *visibility=instances+count*sizeof(Words);
             auto *ranges=instances+ranges_begin*sizeof(Words);
             auto at=input_page.first;
+            unsigned emitted=0;
+            Words draw{};
             for (unsigned i=0;i<count;++i) {
-                const auto &item=pending_[at];
+                auto &item=pending_[at];
                 const auto &paint=item.paint;
                 const Words instance{paint.material_offsets[0]/4,paint.camera_offset/4,paint.setup_words,paint.instance};
                 std::memcpy(instances+i*sizeof(instance),&instance,sizeof(instance));
-                if (!identity) {
+                if (pack) {
+                    const bool start=item.capacity || draw[0]!=paint.count || draw[2]!=paint.first;
+                    if (start) {
+                        if (i) std::memcpy(ranges+emitted++*sizeof(Words),&draw,sizeof(draw));
+                        draw={paint.count,0,paint.first,i};
+                        if (item.capacity) {
+                            item.first_command=emitted;
+                            const Words counts{item.draw_capacity,item.capacity,i,0};
+                            std::memcpy(ranges+(input_page.range_count+item.bucket)*sizeof(Words),&counts,sizeof(counts));
+                        }
+                    }
+                    ++draw[1];
+                } else if (!identity) {
                     const Words geometry{paint.count,paint.first,0,unsigned(paint.cull)};
                     if (input_page.needs_culling) {
                         const WorldVisibilityInput input{paint.mesh_bounds[0],paint.mesh_bounds[1],paint.scissor,geometry};
@@ -10053,8 +10866,10 @@ class SceneRenderPass {
                 }
                 at=item.next;
             }
+            if (pack) std::memcpy(ranges+emitted*sizeof(Words),&draw,sizeof(draw));
         });
         if (!slice.buffer) return false;
+        if (pack) prepared.authored_commands={slice.buffer,slice.offset+command_offset,input_page.range_count*sizeof(Words)};
         SceneBindingKey key{};
         key.arena=slice.buffer;key.view=input_page.pose;key.program=input_page.camera;
         bool hit=false;
@@ -10087,10 +10902,9 @@ class SceneRenderPass {
         std::array<PreparedIndirect,world_indirect_block_limit> prepared;
         const auto blocks=pending_block_count_;
         [[maybe_unused]] const auto draw_flush=draw_trace::current ? ++draw_trace::current->indirect_flushes : 0;
-        if (blocks) end_pass(world_split_block);
-        // With no cullable candidates and a single mesh range per material,
-        // the compute pass would emit one instanced draw per bucket and an
-        // identity roster. Use the authored ranges directly.
+        // Visibility cannot change the instance roster when every candidate
+        // is unconditionally present. The same resident identity stream then
+        // serves direct instancing and prepacked multi-draw commands.
         At1VkBuffer identity{};
         if (blocks && fixed_roster_) {
             if (!world_identity_roster) {
@@ -10104,6 +10918,7 @@ class SceneRenderPass {
             }
             identity=world_identity_roster.get();
         }
+        if (blocks && !identity) end_pass(world_split_block);
         // Upload and prepare all immutable inputs before opening either GPU
         // pass. Each dispatch owns a separate output window, so none can
         // overwrite commands that an earlier raster bucket still needs.
@@ -10147,6 +10962,29 @@ class SceneRenderPass {
         for (std::size_t at=0;at<pending_.size();) {
             const auto &item=pending_[at];
             const auto &run=item.paint;
+            if (run.literal.buffer) {
+                auto next=at+1;
+                auto bytes=run.literal.size;
+                while (next<pending_.size()) {
+                    const auto &other=pending_[next].paint;
+                    if (other.literal.buffer!=run.literal.buffer || other.literal.offset!=run.literal.offset+bytes ||
+                        other.pipelines[0]!=run.pipelines[0] || other.scissor!=run.scissor ||
+                        other.material!=run.material || other.material_offsets!=run.material_offsets)
+                        break;
+                    bytes+=other.literal.size;
+                    ++next;
+                }
+                commands_.pipeline(run.pipelines[0]);
+                commands_.binding(0,run.material,run.material_offsets.data(),run.material_offsets.size());
+                commands_.binding(1,run.camera,&run.camera_offset);
+                commands_.vertices(0,run.literal.buffer,run.literal.offset,bytes);
+                commands_.scissor(run.scissor.data());
+                commands_.draw(static_cast<unsigned>(bytes/sizeof(PairedWorldVertex)),0);
+                ++native_draws;
+                if (draw_audit_) draw_audit_->direct(run,first_ordinal+static_cast<unsigned>(at),1,draw_flush);
+                at=next;
+                continue;
+            }
             if (!run.indirect) {
                 const auto calls=run.paint(commands_);
                 native_draws+=calls;
@@ -10156,13 +10994,18 @@ class SceneRenderPass {
             }
             const auto &batch=prepared[item.block];
             run.paint_bucket(commands_,batch.input,batch.offset,item.candidate,item.capacity,item.draw_capacity,
-                item.bucket,item.block*world_indirect_bytes,identity);
-            if (identity) {
+                item.bucket,item.block*world_indirect_bytes,identity,batch.authored_commands,item.first_command);
+            const bool direct_instances=identity && !batch.authored_commands.buffer;
+            if (identity && !direct_instances && draw_trace::current) {
+                draw_trace::current->indirect_draws+=item.draw_capacity;
+                draw_trace::current->indirect_visible+=item.capacity;
+            }
+            if (direct_instances) {
                 ++native_draws;
                 if (auto *frame=draw_trace::current) frame->uncullable_candidates-=item.capacity;
             }
             if (draw_audit_) draw_audit_->bucket(run,first_ordinal+static_cast<unsigned>(at),item.capacity,
-                draw_flush,item.block,item.bucket,identity!=nullptr);
+                draw_flush,item.block,item.bucket,direct_instances);
             at+=item.capacity;
         }
         discard_pending();
@@ -10185,6 +11028,7 @@ class SceneRenderPass {
         auto block=block_for();
         if (!pending_.empty() &&
             (pending_encoder_!=encoder ||
+             pending_target_.local_inputs!=target.local_inputs ||
              std::array{pending_target_.color,pending_target_.exact,pending_target_.depth}!=views ||
              pending_.size()==2048 || (run.indirect && block==world_indirect_block_limit))) {
             const bool new_encoder=pending_encoder_!=encoder;
@@ -10227,11 +11071,12 @@ class SceneRenderPass {
                 const auto &previous=pending_.back().paint;
                 if (previous.first!=run.first || previous.count!=run.count) {
                     ++bucket.draw_capacity;
-                    fixed_roster_=false;
+                    ++input_page.range_count;
                 }
             } else {
                 pending_bucket_start_=at;
                 item.bucket=input_page.buckets++;
+                ++input_page.range_count;
                 item.capacity=item.draw_capacity=1;
             }
         }
@@ -10346,29 +11191,35 @@ public:
     }
     bool record_map_ordered(At1VkEncoder encoder,At1VkTexture depth_view,At1VkTexture color,At1VkTexture exact,
                             At1VkDescriptorSet targets,
-                            const WorldPaint &run) {
-        if (ordered_targets_!=targets || pass_encoder_!=encoder || views_[2]!=depth_view ||
-            !pending_.empty()) {
+                            const WorldPaint &run,bool roster=false) {
+        if (roster && run.literal.buffer) {
+            auto prepared=run;
+            prepared.indirect=false;prepared.native=true;prepared.vertices=run.literal.buffer;
+            prepared.count=static_cast<unsigned>(run.literal.size/sizeof(PairedWorldVertex));
+            return record(encoder,{color,exact,depth_view,nullptr,nullptr,targets},prepared);
+        }
+        if (roster && run.indirect) {
+            return record(encoder,{color,exact,depth_view,nullptr,nullptr,targets},run);
+        }
+        if (g_gpu.map_ordered_local) {
+            if (!flush_pending() || !begin(encoder,{color,exact,depth_view,nullptr,nullptr,targets})) return false;
+            if (!contains_world_) { contains_world_=true; ++pass_count; }
+        } else if (ordered_targets_!=targets || pass_encoder_!=encoder || views_[2]!=depth_view ||
+                   !pending_.empty()) {
             // Adjacent feedback draws share both live images. Close before
             // an ordinary attachment user or a different owner so the
             // Vulkan recorder can publish the required access transitions.
             if (!close(world_split_order | world_split_depth)) return false;
             auto depth=AT1_VK_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
-            if (g_gpu.map_ordered_local) {
-                std::array colors{AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT,AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT};
-                const auto desc=WorldAttachments{color,exact,depth_view}.pass(colors,depth);
-                pass_=at1VkEncoderBeginColorInputsPass(encoder,&desc,colors.size());
-            } else {
-                depth.view=depth_view;
-                depth.depthLoadOp=At1VkLoadOp_Load;
-                depth.depthStoreOp=At1VkStoreOp_Store;
-                auto desc=AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;
-                desc.label=sv("native HiP ordered feedback");
-                desc.orderedColor=color;
-                desc.orderedDepth=exact;
-                desc.depthStencilAttachment=&depth;
-                pass_=memlog::begin_render(encoder,&desc);
-            }
+            depth.view=depth_view;
+            depth.depthLoadOp=At1VkLoadOp_Load;
+            depth.depthStoreOp=At1VkStoreOp_Store;
+            auto desc=AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;
+            desc.label=sv("native HiP ordered feedback");
+            desc.orderedColor=color;
+            desc.orderedDepth=exact;
+            desc.depthStencilAttachment=&depth;
+            pass_=memlog::begin_render(encoder,&desc);
             if (!pass_) return false;
             pass_encoder_=encoder;
             views_={nullptr,nullptr,depth_view};
@@ -10381,10 +11232,12 @@ public:
         commands_.binding(0,run.material,run.material_offsets.data(),run.material_offsets.size());
         commands_.binding(1,run.camera,&run.camera_offset);
         commands_.vertices(0,run.vertices);
+        if (roster) commands_.vertices(1,world_single_pose_roster.get());
         commands_.scissor(run.scissor.data());
         commands_.draw(run.count,run.first);
         ++draw_count;
-        ++effect_draws;
+        if (run.native) ++native_draws;
+        else ++effect_draws;
         if (auto *frame=draw_trace::current) ++frame->visible_on_cpu;
         if (draw_audit_) draw_audit_->direct(run,draw_count-1,1);
         return true;
@@ -10460,7 +11313,7 @@ struct WorldPreparedNative {
 };
 
 void WorldDrawPreparation::republish() {
-    held_local.reset();source_pc_proof.reset();pending_source_pose=true;
+    held_local.reset();source_pc_proof.reset();panorama.reset();pending_source_pose=true;
     if(prepared_native)prepared_native->reset();
     // Preserve the immutable slice until the new chart has been evaluated.
 }
@@ -10582,7 +11435,7 @@ bool field_rectangle_chart(const WorldDrawParameters &state,const scene_source::
 
 bool apply_world_coverage(WorldPaint &paint,const WorldInstance &node,const pc_material::Material &material,
         const SceneWorldDraw &draw,const WorldDrawParameters &state,
-        const scene_source::Camera &camera) noexcept {
+        const scene_source::Camera &camera,qmap_alpha_support::RasterCoverage &coverage) noexcept {
     constexpr scene_source::Matrix identity{{{1,0,0,0},{0,1,0,0},{0,0,1,0},{0,0,0,1}}};
     constexpr scene_source::Basis billboard{identity[0],identity[1],identity[2]};
     // The scissor trims raster work on the two native opacity outcomes. It
@@ -10603,8 +11456,18 @@ bool apply_world_coverage(WorldPaint &paint,const WorldInstance &node,const pc_m
        sample.geometry!=owner.qmap_geometry || sample.uv_transform!=std::array{1.f,1.f,0.f,0.f} ||
        sample.space!=scene_source::WorldSpace::billboard || sample.model!=identity ||
        sample.source.billboard!=billboard || sample.program || sample.floor_plane_count || state.parameters[2]!=0.f)return true;
-    paint.scissor=qmap_alpha_support::project(*owner.qmap_support,state.billboard[3],camera,state.rect,
-                                             state.parameters[1],state.xy_kind,paint.scissor);
+    const auto &asset=*owner.qmap_support;
+    if(!asset.count)return false;
+    const auto crop=[&](const auto &bounds) {
+        return qmap_alpha_support::project({bounds,asset.outer.original},state.billboard[3],camera,state.rect,
+                                           state.parameters[1],state.xy_kind,paint.scissor);
+    };
+    paint.scissor=crop(asset.outer.support);
+    if(asset.count==2) {
+        coverage=qmap_alpha_support::raster_coverage(crop(asset.regions[0]),crop(asset.regions[1]),paint.scissor);
+        if(!coverage.count)return false;
+        if(coverage.count==1)paint.scissor=coverage.strips[0];
+    }
     return paint.scissor[2] && paint.scissor[3];
 }
 
@@ -10685,12 +11548,53 @@ At1VkDescriptorSet covered_depth_input(At1VkTexture texture,At1VkDescriptorSet &
     return input;
 }
 
+// Both the attachment blend and the signed ordered blend can address this
+// complete decoded view by repeating normalized ST/Q across the two axes.
+bool decoded_repeat_modulate_texture(const WorldMaterial &owner) {
+    const auto &w=owner.setup;
+    const unsigned flags=16u|8192u|16384u; // ST/Q, TCC, linear
+    if (!owner.native_image || owner.native_image->levels!=1 || (w[0]&flags)!=(8192u|16384u) ||
+        (w[7]&0x0f300000u) || (w[41]&~1048576u)) return false;
+    return owner.native_image->width==(1u<<(w[15]&15u)) &&
+           owner.native_image->height==(1u<<((w[15]>>8)&15u));
+}
+
+bool can_share_paired_roster(const SceneDepth &depth) {
+    return g_gpu.world_indirect && g_gpu.pc_dual_source && g_gpu.covered_field_module &&
+        g_gpu.paired_roster_layout && g_gpu.map_ordered_local &&
+        depth.integer && depth.exact_float_view && depth.z16_range && !depth.integer_pending();
+}
+
+bool prepare_local_roster(WorldPaint &paint,const WorldInstance &node,const NativeBufferSlice &pose,
+        SceneBindings &bindings,const pc_material::Material &material,const pc_material::CoveragePass &coverage,
+        PairedMaterial mode) {
+    if (!paint.literal.buffer && paint.pose_page && paint.camera_page) {
+        // The instance roster supplies this draw's real pose and setup offsets.
+        // Its material descriptor covers their full immutable setup page.
+        auto &key=paint.indirect_key;
+        key.setup_offset=0;key.setup_size=AT1_VK_WHOLE_SIZE;
+        bool hit=false;
+        paint.material=bindings.get(key,[&]{return create_scene_material_group(key);},hit);
+        if(!paint.material)return false;
+        paint.indirect=true;paint.native=true;paint.cull=false;
+        paint.copy_color=paint.copy_depth=false;
+    } else if (!paint.literal.buffer) {
+        paint.camera=ordered_rigid_pose(pose,bindings);
+        paint.camera_offset=0;
+    }
+    paint.count=3u*node.mesh->rigid_triangles;
+    paint.pipelines[0]=pc_pipeline_for(material,coverage,WorldPath::unlit_model,false,PipelineUse::Draw,
+        true,false,true,false,true,false,mode,paint.literal.buffer!=nullptr);
+    return paint.camera && paint.pipelines[0];
+}
+
 // Evaluate both opacity outcomes in primitive order. A failed gate preserves
 // the previous D32, including fractional values imported by a render surface.
 std::optional<bool> record_ordered_coverage(WorldPath path,At1VkEncoder encoder,SceneRenderPass &pass,Gen &target,
         const WorldInstance &node,const WorldDrawParameters &state,const pc_material::Material &material,WorldPaint &paint,
         At1VkTexture color,At1VkTexture floating,unsigned vertices,unsigned instances,
-        bool physical,const auto &write_bounds) {
+        bool physical,const auto &write_bounds,const NativeBufferSlice &pose,SceneBindings &bindings,
+        const qmap_alpha_support::RasterCoverage &coverage,const auto &prepare_vertices) {
     using Gate=pc_material::Gate;
     auto &depth=*target.depth_owner;
     const auto &a=material.passes[0],&b=material.passes[1];
@@ -10730,11 +11634,38 @@ std::optional<bool> record_ordered_coverage(WorldPath path,At1VkEncoder encoder,
         if (!pass.close(world_split_depth))return false;
         depth.ensure_integer(encoder,target.w,target.h,floating);
     }
+    const auto &owner=*node.material;
+    const bool stock=can_use_stock_level_zero(owner);
+    using namespace pc_material;
+    const auto &raster=owner.authored;
+    const bool repeat=stock && path==WorldPath::unlit_model && node.sampled_texture()==owner.texture &&
+        (raster.flags&(2u|4u))==2u &&
+        raster.alpha==AlphaCompare::greater_equal && !raster.blend_c &&
+        material.depth==DepthCompare::greater_equal && material.premultiply==Premultiply::weight &&
+        material.source==pc_material::Factor::one && material.destination==pc_material::Factor::inverse_source_alpha &&
+        decoded_repeat_modulate_texture(owner);
+    if (repeat && material.operation==Operation::add && can_share_paired_roster(depth)) {
+        if (const auto targets=target.bind_ordered_feedback(color)) {
+            prepare_vertices();
+            if (!prepare_local_roster(paint,node,pose,bindings,material,a,PairedMaterial::coverage)) return false;
+            pass.audit_object(node,depth,material,&paint,paint.count,instances,"ordered_coverage_paired");
+            if (!pass.record_map_ordered(encoder,floating,color,depth.integer,targets,paint,true)) return false;
+            depth.native_write(true,0xffffu);
+            return true;
+        }
+    }
     const auto pipeline=pc_pipeline_for(material,a,path,false,PipelineUse::Draw,false,true,
-        can_use_stock_level_zero(*node.material),!depth.exact_float_view);
+        stock,!depth.exact_float_view,false,repeat);
     if (!pipeline)return false;
     pass.audit_object(node,depth,material,&paint,vertices,instances,"ordered_coverage");
-    if (!pass.record_covered_field(encoder,target_views,input,pipeline,paint,vertices))return false;
+    if(coverage.count>1) {
+        const auto outer=paint.scissor;
+        for(const auto &strip:std::span(coverage.strips).first(coverage.count)) {
+            paint.scissor=strip;
+            if(!pass.record_covered_field(encoder,target_views,input,pipeline,paint,vertices))return false;
+        }
+        paint.scissor=outer;
+    } else if(!pass.record_covered_field(encoder,target_views,input,pipeline,paint,vertices))return false;
     if (scratch)mark_world_depth(depth,node,paint,write_bounds);
     return true;
 }
@@ -10745,7 +11676,8 @@ bool record_prepared_world(At1VkEncoder encoder,SceneRenderPass &world_pass,
         const scene_source::Camera &sample_camera,bool room_visible,bool physical,const auto &write_bounds,const auto &own_raster) {
     auto paint=prepared.paint;
     if (room_visible && prepared.vertices<=6) paint.cull=false;
-    if(!apply_world_coverage(paint,node,prepared.material,node.source,preparation.state,sample_camera)) {
+    qmap_alpha_support::RasterCoverage coverage;
+    if(!apply_world_coverage(paint,node,prepared.material,node.source,preparation.state,sample_camera,coverage)) {
         world_pass.audit_object(node,*target.depth_owner,prepared.material,nullptr,0,0,"empty_bounds");
         return true;
     }
@@ -10777,7 +11709,7 @@ bool record_prepared_world(At1VkEncoder encoder,SceneRenderPass &world_pass,
     paint.camera_offset=static_cast<std::uint32_t>(camera->slice.offset);
     if(paint.indirect)paint.camera_page=camera->slice.buffer;
     if (const auto folded=record_ordered_coverage(WorldPath::field,encoder,world_pass,target,node,preparation.state,prepared.material,paint,
-            color,depth_view,prepared.vertices,prepared.instances,physical,write_bounds)) {
+            color,depth_view,prepared.vertices,prepared.instances,physical,write_bounds,uniform,transient_bindings,coverage,[]{})) {
         if(*folded)own_raster(paint);
         return *folded;
     }
@@ -10793,15 +11725,34 @@ bool record_prepared_world(At1VkEncoder encoder,SceneRenderPass &world_pass,
     return true;
 }
 
+// The ordinary stock sampler uses native filtered RGBA exactly when the
+// decoded view matches TEX0, no discrete alpha decision remains and the
+// material uses the two repeat axes. Keep other passes on their full ABI.
+bool repeat_modulate_material(const WorldMaterial &owner,const pc_material::Material &material) {
+    const auto &w=owner.setup;
+    using namespace pc_material;
+    if (material.pass_count!=1 || material.passes[0].gate!=Gate::all || material.passes[0].alpha_only ||
+        !material.uses_depth() || material.exact_texel_filter ||
+        (material.premultiply!=Premultiply::none && material.premultiply!=Premultiply::weight) ||
+        (w[0]&(4u|4096u)) || ((w[7]>>16)&3u)!=0) return false;
+    if (!(w[0]&2u)) return true;
+    return decoded_repeat_modulate_texture(owner);
+}
+
 bool world_pc_pipelines(const WorldInstance &node,const WorldMaterialPlan &plan,
-        WorldPath path,std::array<At1VkRenderPipeline,4> &out) {
+        WorldPath path,std::array<At1VkRenderPipeline,4> &out,bool paired_depth=false) {
     const auto &material=plan.material;
-    auto &resident=plan.pipelines[static_cast<unsigned>(path)];
+    auto &resident=paired_depth ? plan.paired_repeat : plan.pipelines[static_cast<unsigned>(path)];
     if (!resident[0] && material.pass_count) {
         std::array<At1VkRenderPipeline,4> pipelines{};
+        const bool indirect=g_gpu.world_indirect && material.pass_count==1;
+        const bool stock=can_use_stock_level_zero(*node.material);
+        const bool repeat_modulate=indirect && stock && g_gpu.pc_dual_source && path==WorldPath::unlit_model &&
+            repeat_modulate_material(*node.material,material);
         for(unsigned i=0;i<material.pass_count;++i) {
             pipelines[i]=pc_pipeline_for(material,material.passes[i],path,bool(node.material->replacement),PipelineUse::Draw,
-                g_gpu.world_indirect && material.pass_count==1,false,can_use_stock_level_zero(*node.material));
+                indirect,false,stock,false,repeat_modulate,false,
+                paired_depth ? PairedMaterial::ordinary : PairedMaterial::none);
             if(!pipelines[i])return false;
         }
         resident=pipelines;
@@ -10874,7 +11825,7 @@ const WorldDrawParameters &sampled_world_uniform(std::optional<WorldDrawParamete
     // Bind its reference pose to the first actual viewport. Later viewports
     // and interpolated poses take the normal evaluation and comparison below.
     if(preparation.pending_source_pose) {
-        const auto state=world_uniform(node.source,target,*node.mesh);
+        const auto state=world_uniform(node.source,target,*node.mesh,node.skin_prefix.get());
         // Only the last owner can recycle this instance. Its uniform slice
         // can survive the next publication if the complete pose still agrees.
         if(preparation.uniform && preparation.state!=state)preparation.uniform={};
@@ -10885,7 +11836,7 @@ const WorldDrawParameters &sampled_world_uniform(std::optional<WorldDrawParamete
     const std::array rect{float(target.logical_w),float(target.logical_h),float(target.h),target.x_scale};
     if(&sample!=&node.source || !preparation.held_local.value_or(false) || preparation.state.rect!=rect ||
        preparation.state.parameters[1]!=float(target.w) || sample.object.panorama_edge!=scene_source::PanoramaEdge::none)
-        evaluated=world_uniform(sample,target,*node.mesh);
+        evaluated=world_uniform(sample,target,*node.mesh,node.skin_prefix.get());
     return evaluated && !(*evaluated==preparation.state) ? *evaluated : preparation.state;
 }
 
@@ -10894,6 +11845,14 @@ void resolve_world_texture(const WorldInstance &node) {
     if(node.texture || !material.native_image || material.replacement)return;
     if (!material.texture) {
         material.texture=native_texture_decoder.acquire(*material.native_image);
+        if (material.texture->uniform_rgb_texel && (material.setup[0]&2u) &&
+            can_use_stock_level_zero(material) && decoded_repeat_modulate_texture(material)) {
+            auto words=material.setup;
+            const auto alpha=material.texture->alpha;
+            words[53]=alpha.known && alpha.minimum==alpha.maximum ? 3u : 1u;
+            words[54]=*material.texture->uniform_rgb_texel;
+            std::tie(material.uniform_texel_buffer,material.uniform_texel_words)=resident_world_material(words);
+        }
         if (material.atlas_taps) {
             const auto [left,top,right,bottom]=*material.atlas_taps;
             material.atlas_alpha=material.texture->atlas_opacity.range(left,top,right,bottom);
@@ -10901,15 +11860,31 @@ void resolve_world_texture(const WorldInstance &node) {
         if(material.qmap_chart) {
             if(const auto support=material.texture->atlas_opacity.support(*material.qmap_chart)) {
                 const auto &geometry=*material.qmap_geometry;
-                material.qmap_support=qmap_alpha_support::local_bounds(geometry,
-                    qmap_alpha_support::source_uv(geometry),*support);
+                if(auto shape=qmap_alpha_support::local_coverage(geometry,qmap_alpha_support::source_uv(geometry),*support))
+                    material.qmap_support=std::make_unique<const qmap_alpha_support::LocalCoverage>(*shape);
             }
         }
     }
 }
 
-const WorldParameters &world_source_parameters(WorldDrawPreparation &preparation) {
-    if(!preparation.uniform)preparation.uniform=upload_world_parameters(preparation.state);
+const WorldParameters &world_source_parameters(WorldDrawPreparation &preparation,
+        const scene_source::Matrix *chart=nullptr,const WorldUniform *panel=nullptr) {
+    if(panel)chart=&panel->billboard;
+    if(chart) {
+        const auto edge=panel ? panel->parameters[2] : 0.f;
+        if(!preparation.uniform || !preparation.uploaded_chart || preparation.uploaded_edge!=edge ||
+           std::memcmp(&*preparation.uploaded_chart,chart,sizeof(*chart))) {
+            WorldUniform packed=preparation.state;
+            packed.billboard=*chart;
+            packed.parameters[2]=edge;
+            preparation.uniform=upload_world_parameters(packed);
+            preparation.uploaded_chart=*chart;
+            preparation.uploaded_edge=edge;
+        }
+    } else if(!preparation.uniform || preparation.uploaded_chart) {
+        preparation.uniform=upload_world_parameters(preparation.state);
+        preparation.uploaded_chart.reset();
+    }
     return preparation.uniform;
 }
 
@@ -10921,7 +11896,6 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
         std::optional<scene_snapshot_batch::Rect> *content_bounds=nullptr,bool room_visible=false,
         scene_snapshot_batch::Rect *suffix=nullptr,bool physical=false,std::uint64_t field_samples_in_use=0) {
     auto &preparation=node.preparation(physical);
-    resolve_world_texture(node);
     if (draw_trace::current) [[unlikely]] {
         ++draw_trace::current->source_objects;
         world_pass.begin_object();
@@ -10930,6 +11904,45 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
     const auto &state=sampled_world_uniform(evaluated,node,sample,target,physical);
     const bool held=&state==&preparation.state;
     auto &depth=*target.depth_owner;
+    const auto id=sampled_program.info[0];
+    const bool rigid_unlit=sampled_program.info[1] && (id==6 || id==7 || id==9 || id==10);
+    const bool particle=(unsigned(state.xy_kind[2])&4u)!=0;
+    using Box=scene_snapshot_batch::Rect;
+    const auto &clip=node.scissor;
+    const Box full{clip[0],clip[1],clip[2],clip[3]};
+    const scene_source::Matrix *triangle_chart=nullptr;
+    if (rigid_unlit && !particle && !state.parameters[2] && !state.floor_info[0] &&
+        (state.xy_kind[3]==0.f || state.xy_kind[3]==2.f)) {
+        // Both raster routes apply HiP clipping before material or sampled
+        // UV evaluation. Keep draw diagnostics available for rejected owners.
+        const char *reason=nullptr;
+        // A GPU may flush subnormal positions to zero. With an unbounded
+        // matrix that can move a corner across the scissor, even when an
+        // identity local pose permits the same chart on the vertex shader.
+        const bool bounded_model=WorldSnapshotProjection::supports(state,sampled_program);
+        if (node.mesh->arity==3 && !node.mesh->rigid_triangles && state.xy_kind[3]==0.f) {
+            reason="degenerate_rigid_mesh";
+        } else if (bounded_model && WorldSnapshotProjection::outside_bounded_model_clip(*node.mesh,state,sampled_program,clip)) {
+            reason="outside_model_clip";
+        } else if (node.mesh->arity==3 && state.xy_kind[3]==0.f) {
+            triangle_chart=uploads.triangle_chart.sample(sampled_program.camera,state.model);
+            if (bounded_model && triangle_chart && WorldSnapshotProjection::supports(state)) {
+                const auto bounds=WorldSnapshotProjection(*triangle_chart).rigid_bounds(full,state,*node.mesh);
+                if (!bounds.area() || WorldSnapshotProjection::outside_clipped_scissor(
+                        *triangle_chart,sampled_program.clip,full,state,*node.mesh)) reason="outside_triangle_scissor";
+            }
+        }
+        if (reason) {
+            if (world_pass.audits_draws()) {
+                resolve_world_texture(node);
+                const auto &plan=world_pc_material(node,sample,state,sampled_program,physical);
+                world_pass.audit_object(node,depth,plan.material,nullptr,0,0,reason);
+            }
+            return true;
+        }
+    }
+    const bool unlit_model=triangle_chart!=nullptr;
+    resolve_world_texture(node);
     const auto depth_mask=node.material->setup[23];
     const bool prepared=held && !sample.object.program && !state.floor_info[0] &&
         preparation.prepared_native && preparation.prepared_native->ready &&
@@ -10947,16 +11960,12 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
     // Only the route that admits real raster writes owns a footprint.
     // In particular, a clipped floor or empty prepared coverage must not
     // evict a reusable Field background before the next sampled output.
-    using Box=scene_snapshot_batch::Rect;
-    const bool particle=(unsigned(state.xy_kind[2])&4u)!=0;
     std::optional<WorldUniform> packed_particle;
     const auto pose=[&]() -> const WorldUniform & {
         if (!particle) return state;
         if (!packed_particle) packed_particle=pack_world_particle_parameters(state);
         return *packed_particle;
     };
-    const auto &clip=node.scissor;
-    const Box full{clip[0],clip[1],clip[2],clip[3]};
     std::optional<Box> write_footprint;
     const auto write_bounds=[&] {
         if (!write_footprint) {
@@ -11003,7 +12012,29 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
         }
     };
 #endif
+    std::optional<WorldUniform> moving_panel;
+    const WorldUniform *panel=nullptr;
+    if(state.parameters[2]) {
+        if(held) {
+            auto &cache=preparation.panorama;
+            if(!cache || cache->view!=sample_camera.view || cache->projection!=sample_camera.projection) {
+                if(!cache)cache=std::make_unique<WorldPanoramaSample>();
+                cache->panel=project_panorama(state,sample.object,sample_camera,*node.mesh);
+                cache->view=sample_camera.view;
+                cache->projection=sample_camera.projection;
+            }
+            if(cache->panel)panel=&*cache->panel;
+        } else {
+            moving_panel=project_panorama(state,sample.object,sample_camera,*node.mesh);
+            if(moving_panel)panel=&*moving_panel;
+        }
+    }
+    const auto instances=1u+unsigned(state.parameters[2]!=0.f && (!panel || panel->parameters[2]!=-3.f));
     if(prepared) {
+        if(state.parameters[2]) {
+            world_source_parameters(preparation,triangle_chart,panel);
+            preparation.prepared_native->instances=instances;
+        }
         ++uploads.prepared_worlds;
         const auto recorded=record_prepared_world(encoder,world_pass,transient_bindings,node,preparation,*preparation.prepared_native,target,
             color,depth_view,sample_camera,room_visible,physical,write_bounds,own_raster);
@@ -11038,11 +12069,6 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
     look.live_exact_depth=exact && !look.zwrite && !split_draws(look);
     const auto *setup=node.material->setup.data();
     const auto &raster=node.material->authored;
-    // These rigid HiP programs only transform position, UV and vertex color.
-    // Particles, reflected instances and clipped floors use their own charts.
-    const auto id=program.info[0];
-    const bool unlit_model=path==WorldPath::model && !state.parameters[2] && !state.floor_info[0] &&
-        (id==6 || id==7 || id==9 || id==10);
     const bool map_feedback_material=
         path==WorldPath::model && !state.parameters[2] && !state.floor_info[0] &&
         node.mesh->arity==3 && pc.effect==pc_material::Effect::extrapolated_blend &&
@@ -11058,8 +12084,18 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
     // untouched on FB_ONLY alpha failure; local read must re-emit that same D32
     // from R32. Neither depends on whether the snapshot path needs a Z copy.
     const bool ordered_depth=!g_gpu.map_ordered_local || (depth.exact_float_view && depth.z16_range);
+    const bool field_color_feedback=g_gpu.field_ordered_read_only && path==WorldPath::field &&
+        pc.effect==pc_material::Effect::extrapolated_blend && destination && look.native_compose &&
+        !state.parameters[2] && !state.floor_info[0] && node.mesh->arity==3 && !look.two_pass &&
+        !look.zwrite && !look.alpha_two && !look.pabe_pass && !look.scene_rgba8 && look.mask==7 &&
+        raster.color_format==1 && !raster.partial_mask && !raster.scanline_mask && raster.depth_test==2 &&
+        (raster.flags&(512u|32u|128u))==(512u|32u) && raster.alpha==pc_material::AlphaCompare::always &&
+        (raster.depth_format==PSMZ16 || raster.depth_format==PSMZ16S) && depth_mask==0xffffu &&
+        (setup[41]&~1048576u)==0 && !setup[51] && look.hardware_z &&
+        color && depth_view && can_use_stock_level_zero(*node.material);
     const auto ordered_targets=g_gpu.map_ordered_pipeline && ordered_depth && map_feedback_material ? target.bind_ordered_feedback(color) : nullptr;
-    const bool snapshot_color=destination && !ordered_targets;
+    const auto field_input=field_color_feedback ? target.bind_field_color(color) : nullptr;
+    const bool snapshot_color=destination && !ordered_targets && !field_input;
     const bool snapshot_depth=exact && !ordered_targets && !look.live_exact_depth;
     const auto &sc=node.scissor;
     scene_snapshot_batch::Rect bounds{sc[0],sc[1],sc[2],sc[3]};
@@ -11083,8 +12119,11 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
         return true;
     }
     const NativeBufferSlice *floor_corners=nullptr;
-    auto uniform=!clipped && held ? world_source_parameters(preparation).slice : NativeBufferSlice{};
-    auto draw_count=node.mesh->count;
+    auto uniform=!clipped && held ? world_source_parameters(preparation,triangle_chart,panel).slice : NativeBufferSlice{};
+    const bool indirect=native && g_gpu.world_indirect && pc.pass_count==1;
+    // Multi-pass recorders address original primitive ranges. The single-pass
+    // rigid shader restores those ordinals from the packed mesh before shading.
+    auto draw_count=indirect && unlit_model ? 3u*node.mesh->rigid_triangles : node.mesh->count;
     if (clipped) {
         auto &floor=world_floor_clip(*node.mesh,state);
         if(floor.count<3) {
@@ -11111,25 +12150,33 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
     const bool dirty_program=!program_uniform.buffer || (&program!=&node.program_state && program!=node.program_state);
     const bool dynamic_parameters=dirty_state || dirty_program;
     if(dynamic_parameters) {
-        if(dirty_state)uniform=uploads.poses.append(pose());
-        if(dirty_program)program_uniform=uploads.poses.append(program);
+        if(dirty_state && triangle_chart) {
+            WorldUniform packed=state;
+            packed.billboard=*triangle_chart;
+            uniform=uploads.poses.append(packed);
+        } else if(dirty_state)uniform=uploads.poses.append(panel ? *panel : pose());
+        if(dirty_program)program_uniform=uploads.sampled_program(program);
         if(!uniform.buffer || !program_uniform.buffer) throw std::runtime_error("World instance has no pose or program uniform");
     }
     const auto *camera=world_camera_parameters(sample_camera);
     if(!camera) throw std::runtime_error("Cannot acquire sampled World camera parameters");
     const auto camera_offset=static_cast<std::uint32_t>(camera->slice.offset);
-    SceneBindingKey key{node.material->buffer.get(),node.mesh->storage.get(),uniform.buffer,
+    const bool uniform_texel=node.material->uniform_texel_buffer && !node.sampled_surface &&
+        node.sampled_texture()==node.material->texture;
+    const auto setup_words=uniform_texel ? node.material->uniform_texel_words : node.material->setup_words;
+    SceneBindingKey key{(uniform_texel ? node.material->uniform_texel_buffer : node.material->buffer).get(),
+        node.mesh->storage.get(),uniform.buffer,
         node.material->replacement ? node.material->replacement->texture->texture :
             node.sampled_texture() ? node.sampled_texture()->texture : LV.dummy_tex,
         native_texture_decoder.sampler((node.material->replacement || node.sampled_texture()) ? node.material->setup.data() : nullptr),
         node.sampled_surface ? node.sampled_surface.color : LV.dummy_tex,
         LV.dummy_tex,look.live_exact_depth ? depth.integer : LV.dummy_depth,true,program_uniform.buffer,
         uv ? uv->value.slice.buffer : LV.dummy_buf,
-        // A clipped floor takes the fan path before any model UV reads.
-        floor_corners ? floor_corners->buffer : uv ? uv->value.slice.buffer : LV.dummy_buf};
-    const bool indirect=native && g_gpu.world_indirect && pc.pass_count==1;
+        // A clipped floor exits through its fan before the skin stage.
+        floor_corners ? floor_corners->buffer : node.skin_prefix && node.skin_prefix->storage ?
+            node.skin_prefix->storage.get() : LV.dummy_buf};
     if (!indirect) {
-        key.setup_offset=std::uint64_t(node.material->setup_words)*sizeof(std::uint32_t);
+        key.setup_offset=std::uint64_t(setup_words)*sizeof(std::uint32_t);
         key.setup_size=sizeof(node.material->setup);
     }
     const auto &z=depth;
@@ -11144,11 +12191,30 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
     paint.blend=look.blend && (look.src==kConst || look.src==kInvConst || look.dst==kConst || look.dst==kInvConst);
     paint.blend_constant=look.constant;
     if (world_pass.audits_draws()) paint.indirect_key=key;
+    if (unlit_model && g_gpu.map_ordered_local && g_gpu.paired_roster_layout && !indirect) {
+        paint.indirect_key=key;
+        paint.pose_page=uniform.buffer;
+        paint.camera_page=camera->slice.buffer;
+        paint.setup_words=setup_words;
+    }
+    const auto prepare_vertices=[&] {
+        if (!g_gpu.paired_vertex_layout) return;
+        paint.literal=uploads.prepare_vertices(node,*triangle_chart,program,setup_words,setup,uniform_texel);
+        if (paint.literal.buffer) uploads.bind_vertices(paint,key,state,*triangle_chart,program);
+    };
 #ifdef _WIN32
     bool observe_rgb=false;
 #endif
     if(native) {
-        if(!world_pc_pipelines(node,pc_plan,unlit_model ? WorldPath::unlit_model : path,paint.pipelines)) throw std::runtime_error("Cannot prepare World material pipelines");
+        const bool paired_depth=indirect && unlit_model && can_share_paired_roster(z) && depth_mask==0xffffu && !pc.passes[0].dual_source &&
+            !pc.passes[0].alpha_only && pc.passes[0].color_mask==7u && pc.depth==pc_material::DepthCompare::greater_equal &&
+            (pc.blended() ? pc.source==pc_material::Factor::one && pc.destination==pc_material::Factor::inverse_source_alpha &&
+                pc.premultiply==pc_material::Premultiply::weight && pc.operation==pc_material::Operation::add
+                : pc.premultiply==pc_material::Premultiply::none) &&
+            can_use_stock_level_zero(*node.material) && repeat_modulate_material(*node.material,pc) &&
+            (attachments.local_inputs=target.bind_ordered_feedback(color));
+        if (paired_depth) attachments.exact=z.integer;
+        if(!world_pc_pipelines(node,pc_plan,unlit_model ? WorldPath::unlit_model : path,paint.pipelines,paired_depth)) throw std::runtime_error("Cannot prepare World material pipelines");
         using Factor=pc_material::Factor;
         paint.blend=pc.source==Factor::constant || pc.source==Factor::inverse_constant ||
             pc.destination==Factor::constant || pc.destination==Factor::inverse_constant;
@@ -11173,7 +12239,7 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
         paint.count=pc.pass_count==1 || paint.paired_coverage || independent_coverage ? draw_count : node.mesh->arity;
         paint.indirect=indirect;
         if (paint.indirect) {
-            paint.setup_words=node.material->setup_words;
+            paint.setup_words=setup_words;
             paint.pose_page=uniform.buffer;paint.camera_page=camera->slice.buffer;
             paint.indirect_key=key;paint.mesh_bounds=node.mesh->bounds;
             // Standalone Qmap quads supply two triangles and a scissor.
@@ -11200,7 +12266,6 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
         at1VkDescriptorSetAddRef(paint.material);
         const std::unique_ptr<std::remove_pointer_t<At1VkDescriptorSet>,decltype(&at1VkDescriptorSetRelease)>
             material_lease(paint.material,at1VkDescriptorSetRelease);
-        const auto instances=1u+unsigned(state.parameters[2]!=0.f);
         if(held && !sample.object.program && !clipped) {
             if(!preparation.prepared_native)preparation.prepared_native=std::make_shared<WorldPreparedNative>();
             preparation.prepared_native->prepare(paint,pc,key,draw_count,instances);
@@ -11209,14 +12274,28 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
         // camera. Its one or two surviving triangles can use the hardware
         // scissor without constructing a second GPU visibility roster.
         if (room_visible && draw_count<=6) paint.cull=false;
-        if(!apply_world_coverage(paint,node,pc,sample,state,sample_camera)) {
+        qmap_alpha_support::RasterCoverage coverage;
+        if(!apply_world_coverage(paint,node,pc,sample,state,sample_camera,coverage)) {
             world_pass.audit_object(node,depth,pc,nullptr,0,0,"empty_bounds");
+            return true;
+        }
+        if (paired_depth) prepare_vertices();
+        if (paired_depth && paint.literal.buffer) {
+            paint.pipelines[0]=pc_pipeline_for(pc,pc.passes[0],WorldPath::unlit_model,false,PipelineUse::Draw,
+                true,false,true,false,true,false,PairedMaterial::ordinary,true);
+            if(!paint.pipelines[0] || !world_pass.record_map_ordered(encoder,depth_view,color,depth.integer,
+                    attachments.local_inputs,paint,true))throw std::runtime_error("Cannot draw prepared World vertices");
+            own_raster(paint);
+            if(paint.writes&scene_snapshot_batch::depth) depth.native_write(true,depth_mask);
+#ifdef _WIN32
+            observe_player(observe_rgb);
+#endif
             return true;
         }
         if ((path==WorldPath::field || path==WorldPath::model) && !clipped) {
             const auto coverage_path=unlit_model ? WorldPath::unlit_model : path;
             if (const auto folded=record_ordered_coverage(coverage_path,encoder,world_pass,target,node,state,pc,paint,
-                    color,depth_view,draw_count,instances,physical,write_bounds)) {
+                    color,depth_view,draw_count,instances,physical,write_bounds,uniform,uploads.materials,coverage,prepare_vertices)) {
                 if(*folded)own_raster(paint);
 #ifdef _WIN32
                 if (*folded)observe_player(observe_rgb);
@@ -11239,8 +12318,10 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
                     if(!world_pass.record(encoder,attachments,paint)) throw std::runtime_error("Cannot record World attachment or indirect batch");
         }
         own_raster(paint);
-        if(paint.writes&scene_snapshot_batch::depth)
-            mark_world_depth(depth,node,paint,write_bounds);
+        if(paint.writes&scene_snapshot_batch::depth) {
+            if (paired_depth) depth.native_write(true,depth_mask);
+            else mark_world_depth(depth,node,paint,write_bounds);
+        }
 #ifdef _WIN32
         observe_player(observe_rgb);
 #endif
@@ -11250,26 +12331,54 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
     // Materialize the previous D32 writes at the first actual consumer,
     // not when selecting pipelines or clipping the source geometry.
     const auto acquire_raw_depth=[&] {
-        if(depth.integer_pending() && (exact || look.zwrite || look.two_pass)) {
+        // The live integer shader fetches only the current fragment's pixel.
+        // A read-only pass cannot alter the exact plane outside that raster area.
+        const auto region=look.live_exact_depth && depth.authority==DepthAuthority::raster ?
+            bounds : scene_snapshot_batch::Rect{};
+        if(depth.integer_pending_in(region) && (exact || look.zwrite || look.two_pass)) {
             if(!world_pass.close(world_split_depth)) throw std::runtime_error("Cannot close World pass before native depth export");
-            depth.ensure_integer(encoder,target.w,target.h,depth_view);
+            depth.ensure_integer(encoder,target.w,target.h,depth_view,region);
         }
     };
-    if (ordered_targets) {
+    if (ordered_targets || field_input) {
         bool hit=false;
         paint.material=transient_bindings.get(key,[&]{return create_scene_material_group(key);},hit);
         world_pass.binding_audit.record(hit);
         if (!paint.material) throw std::runtime_error("Cannot bind World material");
         paint.count=draw_count;
+        if (field_input) {
+            paint.pipelines[0]=g_gpu.field_ordered_read_only;
+            paint.writes=scene_snapshot_batch::color;
+            world_pass.audit_object(node,depth,pc,&paint,paint.count,1,"ordered_field_color");
+            if (!world_pass.record(encoder,{color,nullptr,depth_view,nullptr,nullptr,field_input},paint))
+                throw std::runtime_error("Cannot record ordered field color");
+            own_raster(paint);
+            return true;
+        }
         const bool stock=g_gpu.map_ordered_stock && can_use_stock_level_zero(*node.material);
-        paint.pipelines[0]=stock ?
-            (unlit_model ? g_gpu.unlit_ordered_stock : g_gpu.map_ordered_stock) :
-            (unlit_model ? g_gpu.unlit_ordered_pipeline : g_gpu.map_ordered_pipeline);
-        paint.writes=scene_snapshot_batch::color | scene_snapshot_batch::depth;
-        world_pass.audit_object(node,depth,pc,&paint,draw_count,1,
-            stock ? "map_ordered_local_stock" : g_gpu.map_ordered_local ? "map_ordered_local" : "map_ordered_interlock");
+        const bool repeat_over=stock && unlit_model && !node.sampled_surface && node.sampled_texture()==node.material->texture &&
+            raster.color_format==1 && !setup[4] &&
+            (raster.flags&(2u|4u))==2u && raster.blend_a==0 && raster.blend_b==1 &&
+            raster.blend_c==0 && raster.blend_d==1 && decoded_repeat_modulate_texture(*node.material);
         acquire_raw_depth();
-        if (!world_pass.record_map_ordered(encoder,depth_view,color,depth.integer,ordered_targets,paint)) throw std::runtime_error("Cannot record World ordered map attachment pass");
+        const bool roster=repeat_over && look.mask==7 && can_share_paired_roster(depth);
+        if (roster) {
+            prepare_vertices();
+            pc_material::Material copy;
+            copy.depth=pc_material::DepthCompare::greater_equal;
+            const pc_material::CoveragePass signed_pass{pc_material::Gate::all,7,true};
+            if (!prepare_local_roster(paint,node,uniform,uploads.materials,copy,signed_pass,PairedMaterial::signed_over))
+                throw std::runtime_error("Cannot bind paired World composition");
+        } else {
+            paint.pipelines[0]=repeat_over ? g_gpu.unlit_ordered_repeat_over : stock ?
+                (unlit_model ? g_gpu.unlit_ordered_stock : g_gpu.map_ordered_stock) :
+                (unlit_model ? g_gpu.unlit_ordered_pipeline : g_gpu.map_ordered_pipeline);
+        }
+        paint.writes=scene_snapshot_batch::color | scene_snapshot_batch::depth;
+        world_pass.audit_object(node,depth,pc,&paint,paint.count,1,
+            roster ? "map_ordered_paired" : repeat_over ? "map_ordered_local_repeat_over" : stock ?
+                "map_ordered_local_stock" : g_gpu.map_ordered_local ? "map_ordered_local" : "map_ordered_interlock");
+        if (!world_pass.record_map_ordered(encoder,depth_view,color,depth.integer,ordered_targets,paint,roster)) throw std::runtime_error("Cannot record World ordered map attachment pass");
         own_raster(paint);
         depth.native_write(true,depth_mask);
         return true;
@@ -11295,7 +12404,6 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
         if (writes_depth(mode,depth_only,alpha_only)) paint.writes|=scene_snapshot_batch::depth;
     };
     Run run{};run.look=look;run.vertices=step;run.shapes=1;
-    const auto instances=1u+unsigned(state.parameters[2]!=0.f);
     // A destination effect can preserve its incoming Z on FB_ONLY failure
     // in the same pass when the shared float attachment is certified.
     if (destination && exact && node.mesh->arity==3 &&
@@ -11435,16 +12543,19 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
                     const auto record_tile=[&](scene_snapshot_batch::Rect tile) {
                         FieldMetadata metadata{};
                         metadata[0]=size;metadata[1]=first;metadata[2]=raster.color_format==PSMCT32;
-                        metadata[4]=tile.x;metadata[5]=tile.y;metadata[6]=tile.w;metadata[7]=tile.h;
+                        scene_snapshot_batch::Rect covered{};
                         std::uint64_t samples=0;
                         for (unsigned i=0;i<size;++i) {
-                            const auto box=scene_snapshot_batch::intersection(tile,shapes[i].footprint.bounds);
+                            const auto box=scene_snapshot_batch::horizontal_slice(shapes[i].footprint,tile);
+                            covered=scene_snapshot_batch::unite(covered,box);
                             auto *row=metadata.data()+8+8*i;
                             row[0]=box.x;row[1]=box.y;row[2]=box.w;row[3]=box.h;
                             row[4]=static_cast<std::uint32_t>(field_samples_in_use+samples);
                             samples+=box.area();
                         }
                         if (!samples) return;
+                        tile=covered;
+                        metadata[4]=tile.x;metadata[5]=tile.y;metadata[6]=tile.w;metadata[7]=tile.h;
                         fold.metadata=source_field_metadata_groups().bind(metadata);
                         if (!fold.metadata || !fold.bind_live(color,depth.integer,LV.dummy_tex))
                             throw std::runtime_error("Cannot bind World feedback fold");
@@ -12053,8 +13164,15 @@ void OwnedScene::prepare_source() const {
         if (!i)candidate->opening_rgb=opening_screen_rgb(*draw,vertices,setup_for(*draw),width,height,logical_w,logical_h);
         if (i==candidate->black_clear_prefix && preserves_black_clear(*draw,vertices,setup_for(*draw)))
             ++candidate->black_clear_prefix;
-        if(snapshots || draw->run.look.ct24_sprite || draw->run.look.ct24_depth_sprite) {
-            const double ratio[]{double(width)/logical_w,double(height)/logical_h};
+        const auto &look=draw->run.look;
+        const bool sampled_bounds=snapshots || look.ct24_sprite || look.ct24_depth_sprite;
+        const bool pixel_local=!sampled_bounds && setup_for(*draw)[3]==PSMCT24 &&
+            !draw->self_source && !look.reads_fork_alpha &&
+            std::ranges::all_of(vertices,[](const Vtx &v) { return v.z>=0.f && v.z<=1.f; });
+        if (sampled_bounds || pixel_local) {
+            const auto scissor=box;
+            const double logical[]{double(logical_w),double(logical_h)};
+            const double ratio[]{double(width)/logical[0],double(height)/logical[1]};
             for(unsigned axis=0;axis<2;++axis) {
                 const auto at=[&](const Vtx &v){return double(axis ? v.y : v.x);};
                 auto lo=at(vertices.front()),hi=lo;
@@ -12063,9 +13181,17 @@ void OwnedScene::prepare_source() const {
                     if(!std::isfinite(value))candidate->bounded_writers=false;
                     lo=std::min(lo,value);hi=std::max(hi,value);
                 }
+                // Ordinary CT24 writes have the same unit-W Screen projection.
+                // Use raster coverage rather than the hardware scissor as their
+                // retained damage bound. Uncertain clip edges keep the scissor.
+                if (!sampled_bounds && (!candidate->bounded_writers || !logical[axis] || lo<0 || hi>logical[axis])) {
+                    box=scissor;
+                    break;
+                }
                 if(!std::isfinite(lo) || !std::isfinite(hi))continue;
-                const auto first=std::max(double(box[axis]),std::floor(lo*ratio[axis])-1);
-                const auto end=std::min(double(box[axis])+box[axis+2],std::ceil(hi*ratio[axis])+1);
+                const auto pad=scene_snapshot_batch::raster_pad;
+                const auto first=std::max(double(box[axis]),std::floor(lo*ratio[axis])-pad);
+                const auto end=std::min(double(box[axis])+box[axis+2],std::ceil(hi*ratio[axis])+pad);
                 if(end<=first) {box[axis+2]=0;break;}
                 box[axis]=static_cast<std::uint32_t>(first);box[axis+2]=static_cast<std::uint32_t>(end-first);
             }
@@ -12266,28 +13392,41 @@ void OwnedScene::capture_fixed(const OwnedScene &source) {
     paint_owner.submitted_output.reset();
 }
 
-static bool replay_held_canvas(At1VkEncoder encoder,At1VkTexture color,
-                               const HeldCanvasInk &ink,scene_snapshot_batch::Rect r) {
+static bool replay_held_canvas(At1VkEncoder encoder,At1VkTexture color,const HeldCanvasInk &ink,
+                               scene_snapshot_batch::Rect bounds,std::span<const scene_snapshot_batch::Rect> regions) {
     if (!g_gpu.canvas_replay) return false;
     At1VkDescriptorSetEntry entries[]{AT1_VK_DESCRIPTOR_SET_ENTRY_INIT,AT1_VK_DESCRIPTOR_SET_ENTRY_INIT,
                                      AT1_VK_DESCRIPTOR_SET_ENTRY_INIT};
     entries[0].binding=7;entries[0].textureView=color;
     entries[1].binding=8;entries[1].textureView=ink.texture;
-    entries[2].binding=10;entries[2].buffer=ink.header;entries[2].size=32;
+    entries[2].binding=10;
     auto desc=AT1_VK_DESCRIPTOR_SET_DESCRIPTOR_INIT;
     desc.layout=g_gpu.canvas_replay_layout;desc.entryCount=std::size(entries);desc.entries=entries;
-    const auto group=memlog::new_group(LV.ctx.device,&desc);
-    if (!group) return false;
-    At1VkComputeDispatch dispatch{};
-    dispatch.pipeline=g_gpu.canvas_replay;
-    dispatch.sets[0]={group,0,nullptr};
-    dispatch.workgroups[0]=(r.w+7)/8;
-    dispatch.workgroups[1]=(r.h+7)/8;
-    dispatch.workgroups[2]=1;
+    const auto release=[](At1VkDescriptorSet group) { memlog::del_group(group); };
+    using Group=std::unique_ptr<std::remove_pointer_t<At1VkDescriptorSet>,decltype(release)>;
+    constexpr auto capacity=scene_snapshot_batch::DisjointRects::capacity;
+    std::array<Group,capacity> groups{};
+    std::array<At1VkComputeDispatch,capacity> dispatches;
+    std::size_t count=0;
+    for (const auto region:regions) {
+        canvas_replay_params.upload(LV.ctx.device,{region.x,region.y,region.w,region.h,
+            region.x-bounds.x,region.y-bounds.y,ink.preserve_alpha,0}).bind(entries[2]);
+        auto &group=groups[count];
+        group.reset(memlog::new_group(LV.ctx.device,&desc));
+        if (!group) return false;
+        auto &dispatch=dispatches[count++];
+        dispatch={};
+        dispatch.pipeline=g_gpu.canvas_replay;
+        dispatch.sets[0]={group.get(),0,nullptr};
+        dispatch.workgroups[0]=(region.w+7)/8;
+        dispatch.workgroups[1]=(region.h+7)/8;
+        dispatch.workgroups[2]=1;
+    }
     const At1VkComputeUse uses[]{
-        {.image=color,.writable=true}, {.image=ink.texture}, {.buffer=ink.header}};
-    at1VkEncoderDispatch(encoder,&dispatch,1,uses,std::size(uses));
-    memlog::del_group(group);
+        {.image=color,.writable=true}, {.image=ink.texture}};
+    // Regions of this layer write disjoint pixels. The one resource frontier
+    // still orders it against the preceding and following Canvas layers.
+    at1VkEncoderDispatch(encoder,dispatches.data(),count,uses,std::size(uses));
     return true;
 }
 
@@ -12333,8 +13472,7 @@ bool record_motion_seed(At1VkEncoder encoder,const OwnedScene::Seed &seed,
         (!scratch.integer_pending() || scratch.dirty_integer_.area());
     const auto export_area=partial_export && scratch.integer_pending() ?
         scene_snapshot_batch::unite(area,scratch.dirty_integer_) : area;
-    scratch.dirty_integer_=partial_export ? export_area : scene_snapshot_batch::Rect{};
-    scratch.independent_writes.clear();
+    scratch.reset_dirty_integer(partial_export ? export_area : scene_snapshot_batch::Rect{});
     scratch.authority=partial_export && !export_area.area() ? DepthAuthority::paired_from_raster : seed.authority;
     if(!seed.known_depth) return true;
 
@@ -12399,7 +13537,7 @@ const SceneWorldDraw &OwnedScene::sample_world(WorldPose &sample,const World &wo
     if (world.object.get()==&node && !preparation.held_local.has_value() && source.program &&
         !source.animation && !source.visual && !source.placement_visual && !source.visual_updates &&
         !source.placement_updates && source.space!=scene_source::WorldSpace::particle &&
-        std::ranges::none_of(source.program->blend_animation,[](const auto &bone){return bool(bone.animation);}))
+        (!source.program->skin || !source.program->skin->animated()))
         preparation.held_local=true;
     if(world.object.get()==&node && preparation.held_local.value_or(false)) {
         // The authored mesh-local state was checked against its only held
@@ -12450,12 +13588,30 @@ const SceneWorldDraw &OwnedScene::sample_world(WorldPose &sample,const World &wo
     return pose;
 }
 
-bool OwnedScene::WorldSample::matches(const scene_source::WorldDraw &o,const scene_source::Camera &view) const noexcept {
-    if(!equal_raster_bytes(*camera,CameraInputs(view)))return false;
-    if(local)return equal_raster_bytes(*local,LocalInputs(o));
-    // The recording retains node's immutable source itself as its exact
-    // numeric evidence. A different owner must still compare value-for-value.
-    return &o==&node->source.object || equal_raster_bytes(LocalInputs(node->source.object),LocalInputs(o));
+void OwnedScene::WorldSamples::append(const WorldInstance &node,const scene_source::WorldDraw &object,
+        const scene_source::Camera &view,const WorldModelUniform &program,bool source_program) {
+    const CameraInputs camera(view);
+    if(cameras.empty() || !equal_raster_bytes(cameras.back(),camera))cameras.push_back(camera);
+    Entry entry{&node,cameras.size()-1};
+    if(&object!=&node.source.object) {
+        const LocalInputs local(object);
+        if (!equal_raster_bytes(local,LocalInputs(node.source.object))) {
+            entry.local=locals.size();
+            locals.push_back(local);
+        }
+    }
+    if(object.program && !source_program) {
+        if(programs.empty() || programs.back()!=program)programs.push_back(program);
+        entry.program=programs.size()-1;
+    }
+    entries.push_back(entry);
+}
+
+bool OwnedScene::WorldSamples::matches(const Entry &entry,const scene_source::WorldDraw &o,
+        const scene_source::Camera &view) const {
+    if(!equal_raster_bytes(cameras[entry.camera],CameraInputs(view)))return false;
+    if(entry.local!=source)return equal_raster_bytes(locals[entry.local],LocalInputs(o));
+    return &o==&entry.node->source.object || equal_raster_bytes(LocalInputs(entry.node->source.object),LocalInputs(o));
 }
 
 // A new EE publication may acquire a fresh instance for the same rigid draw
@@ -12543,21 +13699,27 @@ std::optional<::at1::vulkan_scene::VisualReuse> OwnedScene::match_paint(const Ow
             (!vertices.empty() && std::memcmp(vertices.data(),previous.data(),vertices.size()*sizeof(Vtx))))return {};
     }
     SampledCamera camera;
-    std::size_t canvas_index=0,world_index=0,program_index=0;
+    std::size_t canvas_index=0,world_index=0;
     WorldPose pose;
     for(std::size_t i=0;i<actions.size();++i) {
         const auto &action=actions[i], &prior=old->actions[i];
         if(action.index()!=prior.index())return {};
         if(const auto *world=std::get_if<World>(&action)) {
-            const auto &painted=paint->worlds[world_index++];
+            const auto &painted=paint->worlds.entries[world_index++];
             if(!world->visible(time,authored_samples)) { if(painted.node)return {}; continue; }
             const auto &node=world->resource_at(time,authored_samples);
             if(!painted.node || (&node!=painted.node && !same_rigid_world_draw(node,*painted.node)))return {};
             const auto &object=sample_world(pose,*world,node,time,physical).object;
-            if(!painted.matches(object,*pose.view))return {};
+            if(!paint->worlds.matches(painted,object,*pose.view))return {};
             if(object.program) {
-                const auto program=world_model_uniform(object,time);
-                if(program.reads_uv_buffer() || program!=paint->programs[program_index++])return {};
+                const auto &before=painted.program==WorldSamples::source
+                    ? painted.node->program_state : paint->worlds.programs[painted.program];
+                if(&object==&node.source.object && !object.program->uv) {
+                    if(&before!=&node.program_state && before!=node.program_state)return {};
+                } else {
+                    const auto program=world_model_uniform(object,time,&pose.model_camera);
+                    if(program.reads_uv_buffer() || program!=before)return {};
+                }
             }
             camera.observe(*pose.view,projection);
         } else if(const auto *canvas=std::get_if<Canvas>(&action)) {
@@ -12623,12 +13785,9 @@ void OwnedScene::recording_submitted(const ::at1::vulkan_scene::VisualTarget &ta
 // All these draws read immutable texels and at most the destination at their
 // own pixel. Replaying the full ordered stack inside the union of changed
 // footprints therefore reconstructs its color without touching any other pixel.
-scene_snapshot_batch::Rect OwnedScene::screen_damage(const OwnedScene &prior,std::int64_t prior_time,std::int64_t time) const {
+scene_snapshot_batch::DisjointRects OwnedScene::screen_damage(const OwnedScene &prior,std::int64_t prior_time,std::int64_t time) const {
     using scene_snapshot_batch::Rect;
-    Rect damage{};
-    const auto include=[&](Rect box) {
-        if (box.area())damage=scene_snapshot_batch::unite(damage,box);
-    };
+    scene_snapshot_batch::DisjointRects damage;
     const auto matches=[&](const Draw &a,const Draw &b) {
         if (!same_raster_state(a,b) || setup_for(a)!=prior.setup_for(b)) return false;
         const auto left=std::span(raster_vertices()).subspan(a.run.first_vertex,a.run.vertices);
@@ -12657,10 +13816,10 @@ scene_snapshot_batch::Rect OwnedScene::screen_damage(const OwnedScene &prior,std
     for(std::size_t n=0;n<shared;++n) {
         const auto &a=*next_draw(now), &b=*next_draw(old);
         if (matches(a,b))continue;
-        include(geometry->bounds[n]);include(prior.geometry->bounds[n]);
+        damage.include(geometry->bounds[n]);damage.include(prior.geometry->bounds[n]);
     }
-    for (const auto box:std::span(geometry->bounds).subspan(shared,end-shared))include(box);
-    for (const auto box:std::span(prior.geometry->bounds).subspan(shared,old_end-shared))include(box);
+    for (const auto box:std::span(geometry->bounds).subspan(shared,end-shared))damage.include(box);
+    for (const auto box:std::span(prior.geometry->bounds).subspan(shared,old_end-shared))damage.include(box);
     const auto &canvases=geometry->canvas_actions, &old_canvases=prior.geometry->canvas_actions;
     if (canvases.empty() && old_canvases.empty())return damage;
     const auto event_at=[](const OwnedScene &scene,std::size_t i,std::int64_t t) {
@@ -12672,25 +13831,13 @@ scene_snapshot_batch::Rect OwnedScene::screen_damage(const OwnedScene &prior,std
         for (auto i:canvases) {
             const auto a=event_at(*this,i,time),b=event_at(prior,i,prior_time);
             if (a && b && a.ink==b.ink && a.bounds==b.bounds)continue;
-            if (a)include(a.bounds);
-            if (b)include(b.bounds);
+            if (a)damage.include(a.bounds);
+            if (b)damage.include(b.bounds);
         }
     } else {
-        for (auto i:old_canvases)if (auto event=event_at(prior,i,prior_time))include(event.bounds);
-        for (auto i:canvases)if (auto event=event_at(*this,i,time))include(event.bounds);
+        for (auto i:old_canvases)if (auto event=event_at(prior,i,prior_time))damage.include(event.bounds);
+        for (auto i:canvases)if (auto event=event_at(*this,i,time))damage.include(event.bounds);
     }
-    // Replaying source-over outside the restored rectangle would blend it
-    // twice. Include each intersecting dispatch, even when another canvas
-    // just enlarged the rectangle. Disjoint ink can stay on target.
-    Rect previous;
-    do {
-        if (damage.area()>=std::uint64_t(width)*height/2)break;
-        previous=damage;
-        for (auto i:canvases) {
-            const auto event=event_at(*this,i,time);
-            if (event && scene_snapshot_batch::snapshot_conflict(damage,1,event.bounds,1))include(event.bounds);
-        }
-    } while (damage!=previous);
     return damage;
 }
 
@@ -12740,14 +13887,19 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         geometry->screen_writes.area()<pixels-pixels/4)
         content_bounds=geometry->screen_writes;
     ::at1::VisualContent content;content.add(static_content_key);
-    Box damage{};
+    scene_snapshot_batch::DisjointRects damage_regions;
     if (prior_paint && prior_paint->submitted && prior_paint->reusable && !trace && !trace_visual && !seed && !prior->seed &&
         prior_paint->screen_depth_revision && prior_paint->screen_depth_revision==LV.replay_depth_revision &&
         device==prior->device && chart()==prior->chart() && clear==prior->clear &&
         geometry->pixel_local_screen && prior->geometry && prior->geometry->pixel_local_screen) {
-        damage=screen_damage(*prior,prior_paint->time,game_time_ns);
-        if (damage.area()>=pixels/2)damage={};
+        damage_regions=screen_damage(*prior,prior_paint->time,game_time_ns);
+        if (damage_regions.area()>=pixels/2)damage_regions={};
     }
+    const auto damage=damage_regions.bounds();
+    const auto for_replay=[&](Box bounds,auto emit) {
+        if (damage.area()) damage_regions.clip(bounds,emit);
+        else if (bounds.area()) emit(bounds);
+    };
     bool content_known=!seed || seed->content_key;
     if(seed)content.add(seed->content_key);
     SampledCamera camera;
@@ -12763,7 +13915,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         paint->lifetime.reset();
         paint->room={};paint->bounds.reset();paint->model_capture.reset();
         paint->submitted=false;paint->reusable=false;paint->seed.reset();
-        paint->canvases.clear();paint->worlds.clear();paint->programs.clear();
+        paint->canvases.clear();paint->worlds.clear();
     }
     bool can_reuse=!trace && !trace_visual;
 #ifdef _WIN32
@@ -12820,10 +13972,9 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
     if (damage.area()) {
         clipped.reserve(sampled.size());
         for (const auto box:sampled) {
-            const auto x=std::max(box.x,damage.x), y=std::max(box.y,damage.y);
-            const auto right=std::min(box.x+box.w,damage.x+damage.w);
-            const auto bottom=std::min(box.y+box.h,damage.y+damage.h);
-            clipped.push_back(right>x && bottom>y ? Box{x,y,right-x,bottom-y} : Box{});
+            Box bounds{};
+            for_replay(box,[&](Box part) { bounds=scene_snapshot_batch::unite(bounds,part); });
+            clipped.push_back(bounds);
         }
         sampled=clipped;
     }
@@ -13038,6 +14189,14 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
                 // or finishing an empty scene ends it and executes the clear.
                 if (!world_pass.begin_covered_field(encoder,{actual.color,replay_depth.integer,actual.depth},
                         input,&colors[0].clearValue)) throw std::runtime_error("Cannot begin covered Field clear");
+            } else if (damage_regions.parts().size()>1) {
+                std::array<At1VkRect2D,scene_snapshot_batch::DisjointRects::capacity> rectangles;
+                std::size_t count=0;
+                for (auto part:damage_regions.parts())
+                    rectangles[count++]={part.x,part.y,part.w,part.h};
+                const auto desc=pass_descriptor(false,false,damage);
+                if (!at1VkEncoderClearRenderRectangles(encoder,&desc,count,rectangles.data()))
+                    throw std::runtime_error("Cannot clear retained Screen damage");
             } else {
                 rp=pass(true,false,damage,starts_local);
                 local_scope=starts_local;
@@ -13197,10 +14356,12 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         if (count==1 && planes[0]==(snapshot::color|snapshot::depth)) {
             feedback_planes(true,true);
             finish_pass();
-            replay_depth.ensure_integer(encoder,width,height,actual.depth,boxes[0]);
-            copy_snapshot_box(encoder,boxes[0],output.color(),color_snapshot,
-                              target.depth_owner->integer,depth_snapshot);
-            cached_depth[next_depth++ % cached_depth.size()]=boxes[0];
+            for_replay(boxes[0],[&](Box region) {
+                replay_depth.ensure_integer(encoder,width,height,actual.depth,region);
+                copy_snapshot_box(encoder,region,output.color(),color_snapshot,
+                                  target.depth_owner->integer,depth_snapshot);
+                cached_depth[next_depth++ % cached_depth.size()]=region;
+            });
             return true;
         }
         std::array<Box,128> regions;
@@ -13211,11 +14372,13 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             if (!used) continue;
             feedback_planes(!plane,plane);
             finish_pass();
-            scene_snapshot_batch::emit_copy_regions(std::span(regions).first(used),[&](Box region) {
-                if (plane) replay_depth.ensure_integer(encoder,width,height,actual.depth,region);
-                copy_box(plane ? target.depth_owner->integer : output.color(),
-                         plane ? depth_snapshot : color_snapshot,region,At1VkTextureAspect_All);
-                if (plane) cached_depth[next_depth++ % cached_depth.size()]=region;
+            scene_snapshot_batch::emit_copy_regions(std::span(regions).first(used),[&](Box bounds) {
+                for_replay(bounds,[&](Box region) {
+                    if (plane) replay_depth.ensure_integer(encoder,width,height,actual.depth,region);
+                    copy_box(plane ? target.depth_owner->integer : output.color(),
+                             plane ? depth_snapshot : color_snapshot,region,At1VkTextureAspect_All);
+                    if (plane) cached_depth[next_depth++ % cached_depth.size()]=region;
+                });
             });
         }
         snapshot_groups+=count>1;
@@ -13289,10 +14452,14 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             content.add(action.index());content.add(canvas->owner.producer);content.add(canvas->owner.object);content.add(canvas->owner.part);
             content.add(event.ink->content_key);content.add(event.bounds);
             if (suffix && event.bounds.area()) *suffix=scene_snapshot_batch::unite(*suffix,event.bounds);
-            if (damage.area() && !scene_snapshot_batch::snapshot_conflict(damage,1,event.bounds,1))continue;
+            std::array<Box,scene_snapshot_batch::DisjointRects::capacity> regions;
+            std::size_t count=0;
+            for_replay(event.bounds,[&](Box region) { regions[count++]=region; });
+            if (!count)continue;
             finish_pass();
-            ++binding_creates;
-            if (!replay_held_canvas(encoder,output.color(),*event.ink,event.bounds)) throw std::runtime_error("Cannot bind or dispatch retained Canvas ink");
+            binding_creates+=count;
+            if (!replay_held_canvas(encoder,output.color(),*event.ink,event.bounds,std::span(regions).first(count)))
+                throw std::runtime_error("Cannot bind or dispatch retained Canvas ink");
             continue;
         }
         if (const auto c=std::get_if<Copy>(&action)) {
@@ -13337,7 +14504,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         }
         if (const auto world=std::get_if<World>(&action)) {
             if(!world->visible(game_time_ns,authored_samples)) {
-                if(paint && can_reuse)paint->worlds.emplace_back();
+                if(paint && can_reuse)paint->worlds.entries.emplace_back();
                 continue;
             }
             const auto &node=world->resource_at(game_time_ns,authored_samples);
@@ -13348,13 +14515,12 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             const auto &sample=saved ? saved->draw() : sample_world(pose,*world,node,game_time_ns,bool(physical));
             std::optional<WorldModelUniform> computed_program;
             const bool source_program=sample.object.program && !sample.object.program->uv && &sample==&node.source;
-            if(sample.object.program && !source_program)computed_program=world_model_uniform(sample.object,game_time_ns);
+            if(sample.object.program && !source_program)computed_program=world_model_uniform(sample.object,game_time_ns,&pose.model_camera);
             const auto &program=source_program ? node.program_state : computed_program ? *computed_program : empty_program;
             const auto &object=sample.object;
             if(program.reads_uv_buffer())can_reuse=false;
             if(paint && can_reuse) {
-                paint->worlds.emplace_back(node,object,*pose.view);
-                if(object.program)paint->programs.push_back(program);
+                paint->worlds.append(node,object,*pose.view,program,source_program);
             }
             if(content_known) {
                 content.add(action.index());
@@ -13500,8 +14666,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             if (!group) throw std::runtime_error("Cannot create local Screen input attachment descriptor");
             commands.binding(1,group);
         }
-        if (snapshots || damage.area()) commands.scissor(draw_bounds.x,draw_bounds.y,draw_bounds.w,draw_bounds.h);
-        else commands.scissor(run.scissor);
+        if (!damage.area() && !snapshots) commands.scissor(run.scissor);
         if (look.blend && (look.src==kConst || look.src==kInvConst || look.dst==kConst || look.dst==kInvConst)) {
             commands.blend(look.constant);
         }
@@ -13509,7 +14674,11 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         const auto paint=[&](At1VkRenderPipeline pipeline,const Look &,bool,bool,std::uint32_t first,std::uint32_t count) {
             if (pipeline) {
                 commands.pipeline(pipeline);
-                commands.draw(count,first);
+                if (damage.area() || snapshots) for_replay(draw_bounds,[&](Box part) {
+                    commands.scissor(part.x,part.y,part.w,part.h);
+                    commands.draw(count,first);
+                });
+                else commands.draw(count,first);
             } else valid=false;
         };
         const auto at=run.first_vertex;
@@ -13529,7 +14698,22 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
                 raw_depth_write(next->run,sampled[n]);
                 count+=next->run.vertices;
             }
-            paint(pipeline_for(look,false,false,WorldPath::none,local),look,false,false,at,count);
+            // Screen vertices already carry the interpolated source color. An
+            // untextured CT24 source-over draw therefore has the same shader
+            // inputs and signed arithmetic as the CT24 HUD program. Choose
+            // the program here, after the shape and snapshot decisions.
+            Look shader=look;
+            if (local && !look.ct24_sprite && !look.ct24_depth_sprite && !look.direct_color &&
+                !look.zwrite && !look.ztest && !look.hardware_z && !look.sloped_depth && look.native_compose &&
+                look.mask==7 && (!look.blend || (look.src==kOne && look.dst==kZero && look.op==0))) {
+                const auto &w=setup_for(draw);
+                // IIP chooses vertex colors upstream. FST, TEX1 filtering and
+                // TEXA have no effect with the texture unit disabled.
+                constexpr unsigned irrelevant=1u|16u|32u|8192u|16384u|32768u;
+                shader.ct24_sprite=w[3]==PSMCT24 && !w[4] && !w[40] && !w[51] &&
+                    (w[0]&~irrelevant)==(8u|512u|2048u) && (w[7]&0xf0ffffffu)==0x44100u;
+            }
+            paint(pipeline_for(shader,false,false,WorldPath::none,local),shader,false,false,at,count);
         }
         if (!valid) throw std::runtime_error("Cannot create sampled Screen pipeline");
         raw_depth_write(run,draw_bounds);
@@ -13548,7 +14732,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
     if(scene_trace::observing())
         scene_trace::graphics(scene_trace::Stage::raster,
             {scene_trace::ns(game_time_ns),output.generation(),content_key,bool(world_prefix.restore),
-             use_prefix,damage.area(),bool(physical),can_reuse});
+             use_prefix,damage_regions.area(),bool(physical),can_reuse});
     if (physical) {
         if (source_paint) {
             source_paint->content=content_key;
@@ -13580,7 +14764,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         // FIFO paints enter queue order before their sealed color can be published.
         paint->submitted=physical!=nullptr;
         if (can_reuse) paint->seed=seed;
-        else { paint->canvases.clear();paint->worlds.clear();paint->programs.clear(); }
+        else { paint->canvases.clear();paint->worlds.clear(); }
         if (!paint_owner.lifetime)paint_owner.lifetime=std::make_shared<const unsigned char>(0);
         paint->lifetime=paint_owner.lifetime;
     }
@@ -13604,6 +14788,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             world_pass.indirect_dispatches,unsigned(g_gpu.world_indirect_count));
         world_pass.binding_audit.trace("visual",picture);
     }
+    canvas_replay_params.flush();
     field_params.flush();
     flush_world_parameters();
     return true;
@@ -13656,7 +14841,7 @@ bool OwnedScene::restore_source(At1VkEncoder encoder,Gen &surface,
     // the copied pixels, independent of its bindings and damage history.
     auto copy=std::make_unique<TargetPaint>();
     copy->sample=*sample;copy->time=paint->time;copy->seed=paint->seed;
-    copy->canvases=paint->canvases;copy->worlds=paint->worlds;copy->programs=paint->programs;
+    copy->canvases=paint->canvases;copy->worlds=paint->worlds;
     if (!paint_owner.lifetime) paint_owner.lifetime=std::make_shared<const unsigned char>(0);
     copy->lifetime=paint_owner.lifetime;copy->submitted=copy->reusable=true;
     output.recording=std::move(copy);
@@ -14438,8 +15623,10 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
             };
             if (shared_live_depth) {
                 const Run *previous=nullptr;
+                scene_snapshot_batch::Rect region{};
                 for (unsigned i=0;i<count;++i) {
                     const auto &run=LV.runs[LV.ops[begin+2*i+1].run_first];
+                    region=scene_snapshot_batch::unite(region,rect(LV.ops[begin+2*i]));
                     if (previous && previous->look==run.look) {
                         live_depth_pipelines[i]=live_depth_pipelines[i-1];
                         z_compare[i]=ZCompare::live_integer;
@@ -14448,7 +15635,9 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                     }
                     previous=&run;
                 }
-                g.depth_owner->ensure_integer(enc,unsigned(g.w),unsigned(g.h));
+                auto &owner=*g.depth_owner;
+                owner.ensure_integer(enc,unsigned(g.w),unsigned(g.h),g.depth,
+                    owner.authority==DepthAuthority::raster ? region : scene_snapshot_batch::Rect{});
                 compare_group=&LV.ops[begin+1];
             } else if (!field.first && op.kind==LOp::Copy && op.copy_exact_depth && op.g->depth_owner->exact_float_view) {
                 auto destination_bound=op.g->depth_owner->raw_upper_bound();
@@ -14497,7 +15686,8 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                     if (run.shapes==1 && (read_only ||
                         (!op.copy_color && run.flat_zero_depth && owner.raw_fits_mask(texture_setup(run).second[23])))) {
                         prepare_live_depth(0,run);
-                        owner.ensure_integer(enc,unsigned(draw.g->w),unsigned(draw.g->h));
+                        owner.ensure_integer(enc,unsigned(draw.g->w),unsigned(draw.g->h),draw.g->depth,
+                            read_only && owner.authority==DepthAuthority::raster ? rect(op) : scene_snapshot_batch::Rect{});
                         compare_group=&draw;
                     }
                 }
@@ -14653,9 +15843,8 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
             LV.encoded_work=true;
             const At1VkComputeUse uses[]{
                 {.buffer=scene_data.params}, {.buffer=scene_data.data}, {.buffer=scene_data.cache},
-                {.buffer=op.canvas_atlas}, {.image=surface.color,.writable=!capture},
-                {.image=capture ? capture->texture : nullptr,.writable=true},
-                {.buffer=capture ? capture->header : nullptr,.writable=true}};
+                {.buffer=op.canvas_atlas}, {.image=capture ? nullptr : surface.color,.writable=true},
+                {.image=capture ? capture->texture : nullptr,.writable=true}};
             at1VkEncoderDispatch(enc,&dispatch,1,uses,std::size(uses));
             break;
         }
@@ -14691,7 +15880,7 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                 auto &z=*op.g->depth_owner;
                 const auto &from=*source->depth_owner;
                 z.adopt_copied_depth(from);
-                z.dirty_integer_={}; // The resampled extent has different coordinates.
+                z.reset_dirty_integer(); // The resampled extent has different coordinates.
             }
             break;
         }
@@ -15373,6 +16562,7 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
     }
     const bool finished=!scene_before(upto);
     if (snapshot_census && upto==~0u && finished) snapshot_census->finish();
+    canvas_replay_params.flush();
     field_params.flush();
     flush_world_parameters();
     // The optimization applies only within one command buffer. A later
@@ -15496,6 +16686,8 @@ void scene_submitted() {
         // references after handoff; spare backing must not retain old groups.
         if (retired->ordered_feedback) memlog::del_group(std::exchange(retired->ordered_feedback,nullptr));
         retired->ordered_feedback_views={};
+        if (retired->field_color_input) memlog::del_group(std::exchange(retired->field_color_input,nullptr));
+        retired->field_input_view=nullptr;
         // A color fork shares the working Z plane. Keep only the detached
         // color backing so each retired color does not consume another Z
         // plane's worth of the spare budget.
@@ -15543,7 +16735,7 @@ void scene_shutdown(bool descriptor_caches_alive) noexcept {
     LV.planned_clears=LV.device_work_end=0;LV.frozen_sources.clear();LV.frozen_frontier=~0u;
     LV.sealed_motion.reset();
     LV.world_states.clear(); LV.world_resources.clear(); LV.world_images.clear();
-    LV.world_sample_pose_pages={}; LV.world_indirect_input_pages={};
+    LV.world_sample_pose_pages={}; LV.world_indirect_input_pages={};LV.world_vertex_pages={};
     reset_physical_prefix();
     LV.capture_receipt.reset();
     LV.feedback_resources={}; LV.canvas_storage={}; LV.replay_scratch={}; LV.source_replay.reset();
@@ -15560,9 +16752,9 @@ void scene_shutdown(bool descriptor_caches_alive) noexcept {
     world_geometry_pages.reset(); world_index_streams={}; world_material_buffers.clear(); world_materials.reset();
     world_parameters.reset(); world_models.reset(); field_model_parameters={};
     world_camera_leases={}; next_world_camera=last_world_camera=0; world_cameras.reset();
-    world_floor_polygons.reset(); world_floor_indices.reset(); world_identity_roster.reset();
+    world_floor_polygons.reset(); world_floor_indices.reset(); world_identity_roster.reset(); world_single_pose_roster.reset();
     for (auto &arena:world_uv_values) arena.reset();
-    world_uv_operations.reset(); world_uv_constants.reset(); world_uv_literals.clear(); field_params.reset();
+    world_uv_operations.reset(); world_uv_constants.reset(); world_uv_literals.clear(); field_params.reset(); canvas_replay_params.reset();
     world_uv_releases.close();
 
     const auto pipelines=[&](auto &cache) {
@@ -15582,6 +16774,8 @@ void scene_shutdown(bool descriptor_caches_alive) noexcept {
     release(g_gpu.map_ordered_pipeline,memlog::del_rpipe);
     release(g_gpu.unlit_ordered_pipeline,memlog::del_rpipe);
     release(g_gpu.map_ordered_stock,memlog::del_rpipe);
+    release(g_gpu.field_ordered_read_only,memlog::del_rpipe);
+    release(g_gpu.unlit_ordered_repeat_over,memlog::del_rpipe);
     release(g_gpu.unlit_ordered_stock,memlog::del_rpipe);
     for (auto *pipeline:{&g_gpu.world_indirect_compute,&g_gpu.world_indirect_compact,&g_gpu.world_uv_pipeline,
                         &g_gpu.scene_canvas,&g_gpu.canvas_capture,&g_gpu.canvas_replay})
@@ -15589,15 +16783,16 @@ void scene_shutdown(bool descriptor_caches_alive) noexcept {
     release(g_gpu.world_indirect_output_group,memlog::del_group);
     for (auto *buffer:{&g_gpu.world_indirect_commands,&g_gpu.field_samples})
         release(*buffer,memlog::del_buffer);
-    for (auto *layout:{&g_gpu.render_pl,&g_gpu.fork_alpha_pl,&g_gpu.world_pl,&g_gpu.world_indirect_pl,
+    for (auto *layout:{&g_gpu.render_pl,&g_gpu.fork_alpha_pl,&g_gpu.world_pl,&g_gpu.paired_roster_layout,&g_gpu.paired_vertex_layout,&g_gpu.world_indirect_pl,
                       &g_gpu.world_indirect_compute_pl,&g_gpu.world_uv_pl,&g_gpu.field_pl,&g_gpu.world_feedback_pl,&g_gpu.field_fold_pl})
         release(*layout,at1VkPipelineLayoutRelease);
     for (auto *layout:{&g_gpu.render_layout,&g_gpu.fork_alpha_layout,&g_gpu.world_layout,&g_gpu.world_camera_layout,
-                      &g_gpu.map_ordered_target_layout,&g_gpu.world_indirect_input,&g_gpu.world_indirect_output,
+                      &g_gpu.map_ordered_target_layout,&g_gpu.paired_roster_inputs,&g_gpu.world_indirect_input,&g_gpu.world_indirect_output,
                       &g_gpu.world_uv_inputs,&g_gpu.world_uv_outputs,&g_gpu.scene_canvas_layout,
                       &g_gpu.canvas_capture_layout,&g_gpu.canvas_replay_layout,&g_gpu.field_layout,&g_gpu.field_inputs_layout})
         release(*layout,at1VkDescriptorSetLayoutRelease);
     release(g_gpu.covered_field_module,at1VkShaderModuleRelease);
+    release(g_gpu.map_local_module,at1VkShaderModuleRelease);
     release(g_gpu.covered_field_pl,at1VkPipelineLayoutRelease);
     release(g_gpu.local_color_pl,at1VkPipelineLayoutRelease);
     release(g_gpu.local_color_layout,at1VkDescriptorSetLayoutRelease);

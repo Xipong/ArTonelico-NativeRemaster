@@ -32,6 +32,8 @@ JOURNAL_FORMATS = {
 }
 END = re.compile(r'\[visual-timing\] end records=([0-9]+) overflow=([01])')
 GPU = re.compile(r'\[at1-gpu-queue\] submit=([0-9]+) elapsed_ns=([0-9]+)')
+VISUAL_SUBMIT = re.compile(r'\[visual-gpu-submit\] output=([0-9]+) submit=([0-9]+) '
+                           r'game_ns=(-?[0-9]+) epoch=([0-9]+) scene_reused=([01])')
 
 
 @contextmanager
@@ -49,7 +51,7 @@ def native_log(path: Path):
 
 
 def load(path: Path) -> tuple[list[dict], dict[int, int]]:
-    rows, gpu = [], {}
+    rows, gpu, visual_submits = [], {}, {}
     state, overflow = 'absent', False
     sample, fields = SAMPLE, FIELDS
     with native_log(path) as lines:
@@ -86,6 +88,16 @@ def load(path: Path) -> tuple[list[dict], dict[int, int]]:
                 if state != 'open' or not match or int(match[1]) != len(rows):
                     raise ValueError('incomplete visual timing journal')
                 state, overflow = 'closed', bool(int(match[2]))
+            elif line.startswith('[visual-gpu-submit]'):
+                match = VISUAL_SUBMIT.fullmatch(line)
+                if not match:
+                    raise ValueError('malformed visual GPU submission receipt')
+                output, submit, game_ns, epoch, reused = map(int, match.groups())
+                key = (output, submit)
+                receipt = game_ns, epoch, reused
+                if key in visual_submits and visual_submits[key] != receipt:
+                    raise ValueError('conflicting visual GPU submission receipts')
+                visual_submits[key] = receipt
             elif line.startswith('[at1-gpu-queue] submit='):
                 match = GPU.fullmatch(line)
                 if not match:
@@ -96,6 +108,10 @@ def load(path: Path) -> tuple[list[dict], dict[int, int]]:
                 gpu[index] = duration
     if state != 'closed' or overflow or not rows:
         raise ValueError('missing, empty or overflowed visual timing journal')
+    for row in rows:
+        receipt = visual_submits.get((row['output'], row['submit']))
+        if receipt is not None and receipt[:2] == (row['game_ns'], row['epoch']):
+            row['scene_reused'] = bool(receipt[2])
     return rows, gpu
 
 
@@ -108,6 +124,44 @@ def distribution(values: list[float]) -> dict:
             'p99_ms': values[math.ceil(n*.99)-1] if n else None,
             'p999_ms': values[math.ceil(n*.999)-1] if n else None,
             'max_ms': values[-1] if n else None}
+
+
+def gpu_work_per_present(rows: list[dict], gpu: dict[int, int], bounds=None) -> dict:
+    """Charge all serial queue submissions through each successful Present."""
+    submits = iter(sorted(gpu.items()))
+    sample = next(submits, None)
+    previous = 0 if rows[0]['output'] == 1 else None
+    costs = []
+    reused = recorded = unknown = 0
+    missing = 0
+    peak = None
+    for row in rows:
+        if not row['success']:
+            continue
+        last = row['submit']
+        total = count = 0
+        while sample is not None and sample[0] <= last:
+            total += sample[1]
+            count += 1
+            sample = next(submits, None)
+        if bounds is None or bounds[0] <= row['source'] <= bounds[1]:
+            if 'scene_reused' not in row:
+                unknown += 1
+            elif row['scene_reused']:
+                reused += 1
+            else:
+                recorded += 1
+            if previous is None or count != last - previous:
+                missing += 1
+            else:
+                costs.append(total / 1e6)
+                if peak is None or total > peak['gpu_ns']:
+                    peak = dict(output=row['output'], source=row['source'], game_ns=row['game_ns'],
+                                first_submit=previous+1, last_submit=last, gpu_ns=total)
+        previous = last
+    return dict(complete=distribution(costs), incomplete_intervals=missing, peak=peak,
+                presents_by_scene_receipt=dict(reused=reused, not_reused=recorded, unknown=unknown),
+                complete_coverage=bool(costs) and not missing)
 
 
 def summarize(rows: list[dict], gpu: dict[int, int]) -> dict:
@@ -188,6 +242,35 @@ def summarize_transition(rows: list[dict], gpu: dict[int, int], source: int) -> 
     }
 
 
+def queue_window(rows: list[dict], gpu: dict[int, int], first: int, last: int) -> dict | None:
+    """Include queued source work between the preceding receipt and the last selected output."""
+    shown = [row for row in rows if row['success'] and row.get('shown_source_epoch', -1) >= 0]
+    selected = [i for i, row in enumerate(shown) if first <= row['source'] <= last]
+    if not selected:
+        return None
+    begin, end = selected[0], selected[-1]
+    epoch = shown[begin]['shown_source_epoch']
+    if (len(selected) != end - begin + 1 or
+            any(row['shown_source_epoch'] != epoch for row in shown[begin:end+1])):
+        raise ValueError('source window crosses multiple visibility epochs')
+    previous = shown[begin-1] if begin and shown[begin-1]['shown_source_epoch'] == epoch else None
+    low = previous['submit'] + 1 if previous else shown[begin]['submit']
+    high = shown[end]['submit']
+    samples = [(submit, duration) for submit, duration in gpu.items() if low <= submit <= high]
+    visible = {row['submit'] for row in shown[begin:end+1]}
+    largest = []
+    for submit, duration in sorted(samples, key=lambda pair: (-pair[1], pair[0]))[:5]:
+        following = next(row for row in shown[begin:end+1] if row['submit'] >= submit)
+        largest.append(dict(submission=submit, elapsed_ms=duration/1e6,
+                            next_shown_source=following['source'], next_shown_submit=following['submit'],
+                            next_shown_game_ns=following['game_ns'], presented=submit in visible))
+    return dict(first_submission=low, last_submission=high,
+                timed_submissions=len(samples), index_span=high-low+1,
+                all_queue=distribution([duration/1e6 for _, duration in samples]),
+                other_queue=distribution([duration/1e6 for submit, duration in samples if submit not in visible]),
+                heaviest=largest)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--before', type=Path, required=True)
@@ -197,6 +280,8 @@ def main() -> int:
                         help='select outputs whose latest EE source token is in the inclusive range')
     parser.add_argument('--transition-source', type=int, metavar='SOURCE',
                         help='measure the successful Presents that straddle this authored source boundary')
+    parser.add_argument('--require-complete-gpu-work', action='store_true',
+                        help='fail if any selected GPU interval lacks timing coverage')
     args = parser.parse_args()
     if args.transition_source is not None and args.transition_source < 1:
         parser.error('--transition-source must be positive')
@@ -208,20 +293,30 @@ def main() -> int:
         if not 1 <= bounds[0] <= bounds[1]:
             parser.error('--range must be ordered positive source tokens')
     report = {}
+    incomplete_gpu_work = []
     for name in ('before', 'after'):
         path = getattr(args, name)
         rows, gpu = load(path)
+        queue = queue_window(rows, gpu, *bounds) if bounds else None
+        present_work = gpu_work_per_present(rows, gpu, bounds)
+        if not present_work['complete_coverage']:
+            incomplete_gpu_work.append(name)
         if bounds:
             rows = [r for r in rows if bounds[0] <= r['source'] <= bounds[1]]
         if not rows:
             raise ValueError('no visual outputs in requested range: ' + name)
         report[name] = summarize(rows, gpu)
+        report[name]['gpu_work_per_successful_present'] = present_work
+        if queue is not None:
+            report[name]['queue_window'] = queue
         if args.transition_source is not None:
             report[name]['transition'] = summarize_transition(rows, gpu, args.transition_source)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     text = json.dumps(report, ensure_ascii=False, indent=2)+'\n'
     args.output.write_text(text, encoding='utf-8')
     print(text, end='')
+    if args.require_complete_gpu_work and incomplete_gpu_work:
+        parser.exit(2, 'Incomplete GPU work coverage: ' + ', '.join(incomplete_gpu_work) + '\n')
     return 0
 
 

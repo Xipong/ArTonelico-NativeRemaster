@@ -3,6 +3,7 @@
 layout(local_size_x=8,local_size_y=8) in;
 #include "canvas_source.glsl"
 #include "canvas_blend.glsl"
+layout(rgba8,set=1,binding=0) uniform image2D pc_scene_color;
 void main() {
     if (any(greaterThanEqual(gl_GlobalInvocationID.xy,uvec2(prm(21u),prm(22u))))) return;
     uvec2 p = gl_GlobalInvocationID.xy+uvec2(prm(19u),prm(20u));

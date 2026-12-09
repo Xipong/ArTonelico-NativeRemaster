@@ -1282,7 +1282,7 @@ inline std::shared_ptr<const Part> prepare_part(unsigned state,unsigned index) {
                 ranges.emplace_back(part+12,4);
             }
             unsigned buffer=0,ordinal=0,output_offset=0;
-            auto input_words=std::make_shared<UvWords>();
+            std::shared_ptr<UvWords> model_input;
             auto section=advance(part,16);
             const auto group_count=ordered ? ordered->sections.size() : read<std::uint32_t>(part+12);
             for(unsigned group=0;group<group_count;++group) {
@@ -1405,10 +1405,13 @@ inline std::shared_ptr<const Part> prepare_part(unsigned state,unsigned index) {
                         item.attributes=(attributes&8u)|((flags&attributes)&16u);
                         item.geometry=std::move(lease);
                         item.source_geometry=std::move(source_lease);
-                        if(input_words->empty())item.input=input_words;
+                        if(!model_input) {
+                            model_input=std::make_shared<UvWords>();
+                            item.input=model_input;
+                        }
                         item.output_offset=output_offset;
                         item.count_word=count|(flushed ? 0x8000u : 0u);
-                        input_words->append({item.count_word,kind},{item.attributes,0},item.source_geometry);
+                        model_input->append({item.count_word,kind},{item.attributes,0},item.source_geometry);
                         output_offset+=4+3*count;
                         out.meshes.push_back(std::move(item));++ordinal;
                         input-=2+4*count;output-=3+4*count;
@@ -1416,7 +1419,7 @@ inline std::shared_ptr<const Part> prepare_part(unsigned state,unsigned index) {
                         if(consumed!=remaining)consumed-=overlap[kind];
                         if(!consumed || consumed>remaining)throw std::runtime_error("HiP source group does not advance");
                         remaining-=consumed;cursor+=consumed;
-                        if(flushed){input=capacity;output=250;++buffer;output_offset=0;input_words=std::make_shared<UvWords>();}
+                        if(flushed){input=capacity;output=250;++buffer;output_offset=0;model_input.reset();}
                     }
                     if(!ordered_section)descriptor=next_record(descriptor);
                 }
@@ -1629,7 +1632,7 @@ struct LightBasis {
 class UvBoundary {
     struct Range {
         unsigned begin{},end{},offset{};
-        std::shared_ptr<const UvWords> words;
+        std::shared_ptr<const UvWords> input;
         std::shared_ptr<const UvOutput> output;
         bool anchor{},interpolate{};
         std::uint64_t identity{};
@@ -1808,7 +1811,7 @@ private:
         const auto index=range->offset+at-range->begin;
         if(range->joint){value=JointWord(range->joint,index).literal_words();return true;}
         if(range->light){value=LightBasis::UvColumn(*lights_,index).literal_words();return true;}
-        if(range->words){value=range->words->at(index);return true;}
+        if(range->input){value=range->input->at(index);return true;}
         if(!range->output){value=inline_words_[at];return true;}
         return false;
     }
@@ -1888,7 +1891,7 @@ public:
             }
             return value;
         }
-        if(range && range->words)return authored_value(at,range->words,range->offset+at-range->begin);
+        if(range && range->input)return authored_value(at,range->input,range->offset+at-range->begin);
         UvWord words;
         if(!literal_at(at,range,words))return vertex_result(*range->output,
             range->anchor ? 0u : range->offset+at-range->begin-4,range->anchor,frame);
@@ -1921,7 +1924,8 @@ struct Binding {
     std::array<unsigned,4> coefficients{};
     std::array<scene_source::Matrix,4> blend_values{};
     std::array<scene_source::WorldAnimationBinding,4> blend_animation{};
-    bool blend_known{},lights_known{};
+    std::shared_ptr<const scene_source::WorldSkin> skin;
+    bool skin_current{},blend_known{},lights_known{};
     bool input_side{};
     std::array<UvWord,2> headers{};
     UvBoundary uv;
@@ -1946,6 +1950,7 @@ inline void source_state(state::Stream &stream) {
     hip_pose::clip_state(stream);
     if(stream.loading()) {
         binding.blend_animation={};
+        binding.skin.reset();binding.skin_current=false;
         binding.epoch=scene_source::world_epoch.load(std::memory_order_acquire);
         if(binding.program)(void)program_index(binding.program);
         if(binding.common)source_address(binding.common,832);
@@ -1960,6 +1965,7 @@ inline void bind_blend(unsigned address) {
     for(unsigned i=0;i<binding.blend_animation.size();++i)
         binding.blend_animation[i]=hip_pose::blend_animation(binding.blend+64*i);
     binding.blend_known=true;
+    binding.skin_current=false;
     binding.uv.words(72,binding.blend_values.data(),16);
 }
 inline void bind_lights(const scene_source::Matrix &normal,const scene_source::WorldJointLease &joint={}) {
@@ -2099,11 +2105,16 @@ inline scene_source::WorldModelState model_state(const scene_source::Matrix &nor
     result.lights=read<scene_source::Basis>(binding.common+256);
     result.light_color=read<std::array<scene_source::Vector,4>>(binding.common+384);
     for(unsigned i=0;i<4;++i)result.coefficients[i]=coefficient_value(coefficients[i]);
-    if(binding.blend_known) {
-        result.blend=binding.blend_values;
-        result.blend_animation=binding.blend_animation;
+    if(result.program==5) {
+        if(!binding.blend_known)throw std::runtime_error("HiP weighted model has no restored blend parameters");
+        if(!binding.skin_current) {
+            if(!binding.skin || std::memcmp(&binding.skin->matrices,&binding.blend_values,sizeof(binding.blend_values)) ||
+               binding.skin->joints!=binding.blend_animation)
+                binding.skin=std::make_shared<const scene_source::WorldSkin>(binding.blend_values,binding.blend_animation);
+            binding.skin_current=true;
+        }
+        result.skin=binding.skin;
     }
-    else if(result.program==5)throw std::runtime_error("HiP weighted model has no restored blend parameters");
     return result;
 }
 // Preserve authored float words, including signed zero and NaN payloads.
@@ -2115,7 +2126,7 @@ inline bool same_model_state(const scene_source::WorldModelState &a,
     return a.program==b.program && a.uv==b.uv && a.joint==b.joint && same(a.camera,b.camera) && same(a.normal,b.normal) &&
         same(a.eye,b.eye) && same(a.fog,b.fog) && same(a.clip,b.clip) && same(a.color,b.color) &&
         same(a.coefficients,b.coefficients) && same(a.lights,b.lights) && same(a.light_color,b.light_color) &&
-        same(a.blend,b.blend) && a.blend_animation==b.blend_animation;
+        (a.skin==b.skin || (a.skin && b.skin && same(a.skin->matrices,b.skin->matrices) && a.skin->joints==b.skin->joints));
 }
 // Sample live game values at each Shape invocation. Meshes share the
 // resulting immutable lease. Reuse an identical section snapshot when the

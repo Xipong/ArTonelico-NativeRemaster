@@ -1,4 +1,5 @@
 #include <fstream>
+#include <random>
 #include <ctime>
 #include <semaphore>
 #include "../../native_ink_reference.hpp"
@@ -6,6 +7,7 @@
 // Native Vulkan prefix copies and the renderer's retained endpoint leases.
 #include "at1_display_resources.hpp"
 #include "at1_native_capture.hpp"
+#include "at1_sha256.hpp"
 #define __wrap_at1VkEncoderBeginRenderPass source_field_begin_pass
 #ifdef AT1_NATIVE_PC_ONLY
 #include "../../native_scene_consumer_vulkan.cpp"
@@ -21,10 +23,24 @@
 namespace {
 bool measure_world{};
 bool pc_track_materials{};
+bool check_unlit_triangles{},reference_unlit_triangles{};
+std::unordered_map<At1VkRenderPipeline,bool> unlit_triangle_programs;
+std::array<unsigned,2> unlit_triangle_draws{};
 unsigned pc_material_draws{};
-std::unordered_set<At1VkRenderPipeline> pc_material_pipelines;
+std::unordered_set<At1VkRenderPipeline> pc_material_pipelines,stock_unlit_pipelines;
+unsigned stock_unlit_draws{},repeat_modulate_draws{},covered_repeat_draws{};
+std::unordered_set<At1VkRenderPipeline> covered_repeat_pipelines;
+std::unordered_set<At1VkRenderPipeline> repeat_modulate_pipelines,paired_repeat_programs;
+std::unordered_map<At1VkRenderPipeline,unsigned> paired_repeat_modes;
+std::unordered_set<At1VkRenderPipeline> repeat_attachment_programs;
+std::unordered_map<At1VkRenderPipeline,unsigned> opaque_repeat_attachment_masks;
+std::array<unsigned,4> opaque_repeat_attachment_draws{};
+std::array<unsigned,3> paired_repeat_draws{},prepared_vertex_draws{};
+std::vector<unsigned> *captured_prepared_sizes{};
+std::unordered_set<At1VkRenderPipeline> prepared_vertex_programs,prepared_vertex_materials;
 unsigned world_color_copies{},world_depth_copies{},world_passes{},world_field_passes{};
 unsigned world_feedback_gathers{},world_stock_feedback_draws{};
+std::uint64_t world_fold_pixels{};
 unsigned world_raster_draws{},covered_field_passes{},covered_clear_passes{},covered_field_draws{};
 At1VkRenderPass covered_field_pass{};
 struct IndirectCall {
@@ -324,15 +340,39 @@ static void observe_sprite_pass(const At1VkRenderPassDescriptor *desc) {
 }
 extern "C" At1VkRenderPass __real_at1VkEncoderBeginColorInputPass(At1VkEncoder,const At1VkRenderPassDescriptor *);
 extern "C" At1VkRenderPass __real_at1VkEncoderBeginColorInputsPass(At1VkEncoder,const At1VkRenderPassDescriptor *,std::uint32_t);
-static unsigned world_local_feedback_passes{};
+static unsigned world_local_feedback_passes{},world_repeat_over_draws{};
 // A specialized-case oracle must not silently compare the portable path
 // against itself. Observe a real draw, without prescribing a draw/pass count.
-static bool drew_general_map_feedback{};
+static bool drew_general_map_feedback{},drew_local_field_feedback{};
 static void witness_map_feedback_draw(const At1VkRenderDrawState *state) {
     if (!measure_world || !state || !state->pipeline) return;
+    stock_unlit_draws+=stock_unlit_pipelines.contains(state->pipeline);
+    covered_repeat_draws+=covered_repeat_pipelines.contains(state->pipeline);
+    repeat_modulate_draws+=repeat_modulate_pipelines.contains(state->pipeline);
+    if (check_unlit_triangles) {
+        const auto program=unlit_triangle_programs.find(state->pipeline);
+        if (program!=unlit_triangle_programs.end()) ++unlit_triangle_draws[program->second];
+    }
+    const auto paired=paired_repeat_modes.find(state->pipeline);
+    if (paired!=paired_repeat_modes.end()) {
+        const auto mode=paired->second;
+        ++paired_repeat_draws.at(mode);
+        prepared_vertex_draws.at(mode)+=prepared_vertex_materials.contains(state->pipeline);
+        stock_unlit_draws++;
+        repeat_modulate_draws+=mode==0;
+        covered_field_draws+=mode==1;
+        covered_repeat_draws+=mode==1;
+        world_stock_feedback_draws+=mode==2;
+        world_repeat_over_draws+=mode==2;
+    }
+    if (const auto opaque=opaque_repeat_attachment_masks.find(state->pipeline);opaque!=opaque_repeat_attachment_masks.end())
+        ++opaque_repeat_attachment_draws.at(opaque->second);
     const auto &gpu=ps2::renderer::gpu::hw::g_gpu;
+    drew_local_field_feedback|=state->pipeline==gpu.field_ordered_read_only;
     drew_general_map_feedback|=state->pipeline==gpu.map_ordered_pipeline || state->pipeline==gpu.unlit_ordered_pipeline;
-    world_stock_feedback_draws+=state->pipeline==gpu.map_ordered_stock || state->pipeline==gpu.unlit_ordered_stock;
+    world_stock_feedback_draws+=state->pipeline==gpu.map_ordered_stock || state->pipeline==gpu.unlit_ordered_stock ||
+        state->pipeline==gpu.unlit_ordered_repeat_over;
+    world_repeat_over_draws+=state->pipeline==gpu.unlit_ordered_repeat_over;
 }
 extern "C" At1VkRenderPass __wrap_at1VkEncoderBeginColorInputsPass(At1VkEncoder encoder,
         const At1VkRenderPassDescriptor *desc,std::uint32_t inputs) {
@@ -378,6 +418,8 @@ extern "C" At1VkRenderPass __wrap_at1VkEncoderBeginRenderPass(At1VkEncoder encod
         world_field_passes+=name=="native field gather" || name=="native ordered field resolve" ||
             name=="native ordered field fold" || name=="native ordered field";
         world_feedback_gathers+=name=="native World feedback gather";
+        if (name=="native ordered field fold")
+            world_fold_pixels+=std::uint64_t(desc->renderArea[2])*desc->renderArea[3];
     }
     if(capture_indirect_calls)captured_pass_encoder=encoder;
     const auto pass=source_field_begin_pass(encoder,desc);
@@ -392,6 +434,7 @@ extern "C" void __wrap_at1VkRenderPassDrawWithState(At1VkRenderPass pass,const A
     covered_field_draws+=pass && pass==covered_field_pass;
     world_raster_draws+=measure_world;
     witness_map_feedback_draw(state);
+    if (captured_prepared_sizes && state && prepared_vertex_materials.contains(state->pipeline)) captured_prepared_sizes->push_back(vertices);
     pc_material_draws+=pc_track_materials && state && pc_material_pipelines.contains(state->pipeline);
     __real_at1VkRenderPassDrawWithState(pass,state,vertices,instances,first,base_instance);
 }
@@ -421,13 +464,61 @@ extern "C" At1VkRenderPipeline __real_at1VkDeviceCreateRenderPipeline(
 extern "C" At1VkRenderPipeline __wrap_at1VkDeviceCreateRenderPipeline(At1VkDevice device,
         const At1VkRenderPipelineDescriptor *desc) {
     if (ps2::renderer::gpu::hw::world_pso_test::refuse_creation(desc)) return nullptr;
+    std::optional<bool> unlit;
+    At1VkRenderPipelineDescriptor comparison{};
+    At1VkFragmentState comparison_fragment{};
+    const auto entry_name=[](At1VkStringView entry) {
+        return entry.data ? std::string_view(entry.data,entry.length==AT1_VK_STRLEN ?
+            std::strlen(entry.data) : entry.length) : std::string_view{};
+    };
+    if (check_unlit_triangles && desc && desc->vertex.entryPoint.data) {
+        const auto name=entry_name(desc->vertex.entryPoint);
+        if (name=="vs_world_unlit_model") unlit=false;
+        if (name=="vs_world_indirect_unlit_model" || name=="vs_paired_world") unlit=true;
+        if (unlit && reference_unlit_triangles && name!="vs_paired_world") {
+            comparison=*desc;
+            comparison.vertex.entryPoint={*unlit ? "vs_world_indirect_model" : "vs_world_model",AT1_VK_STRLEN};
+            if (desc->fragment && entry_name(desc->fragment->entryPoint)=="fs_pc_repeat_modulate") {
+                // The general vertex shader supplies the original setup index.
+                // Read the reference material through that same interface.
+                comparison_fragment=*desc->fragment;
+                comparison_fragment.entryPoint={"fs_pc_dual_stock",AT1_VK_STRLEN};
+                comparison.fragment=&comparison_fragment;
+            }
+            desc=&comparison;
+        }
+    }
     const auto pipeline=__real_at1VkDeviceCreateRenderPipeline(device,desc);
     if(pipeline && desc && desc->fragment) {
-        const auto &entry=desc->fragment->entryPoint;
-        const auto name=entry.data ? std::string_view(entry.data,entry.length==AT1_VK_STRLEN ?
-            std::strlen(entry.data) : entry.length) : std::string_view{};
+        const auto name=entry_name(desc->fragment->entryPoint);
         static std::mutex pipeline_tracker;
         const std::lock_guard lock(pipeline_tracker);
+        const bool prepared_vertex=entry_name(desc->vertex.entryPoint)=="vs_paired_world" &&
+            desc->vertex.bufferCount==1 && desc->vertex.buffers[0].attributeCount==6 &&
+            std::ranges::all_of(std::span(desc->vertex.buffers[0].attributes,6),[](const auto &attribute){
+                return attribute.format==At1VkTextureFormat_RGBA32Uint;
+            }) && desc->vertex.buffers[0].attributes[5].shaderLocation==5 &&
+            desc->vertex.buffers[0].attributes[5].format==At1VkTextureFormat_RGBA32Uint &&
+            desc->vertex.buffers[0].attributes[3].format==At1VkTextureFormat_RGBA32Uint;
+        if (prepared_vertex) prepared_vertex_programs.insert(pipeline);
+        else prepared_vertex_programs.erase(pipeline);
+        if ((name=="fs_pc_repeat_paired" || name=="fs_pc_repeat_attachment") &&
+            (prepared_vertex || entry_name(desc->vertex.entryPoint)=="vs_world_indirect_unlit_model") &&
+            desc->fragment->targetCount==2 && desc->fragment->targets[0].format==At1VkTextureFormat_RGBA8Unorm &&
+            desc->fragment->targets[1].format==At1VkTextureFormat_R32Uint)
+            paired_repeat_programs.insert(pipeline);
+        else paired_repeat_programs.erase(pipeline);
+        if (name=="fs_pc_repeat_attachment") repeat_attachment_programs.insert(pipeline);
+        else repeat_attachment_programs.erase(pipeline);
+        if (name=="fs_pc_repeat_modulate") repeat_modulate_pipelines.insert(pipeline);
+        else repeat_modulate_pipelines.erase(pipeline);
+        if (name=="fs_covered_unlit_repeat") covered_repeat_pipelines.insert(pipeline);
+        else covered_repeat_pipelines.erase(pipeline);
+        if (name=="fs_pc_unlit_dual_stock" || name=="fs_covered_unlit_stock" ||
+            name=="fs_covered_unlit_repeat" || name=="fs_pc_repeat_modulate")
+            stock_unlit_pipelines.insert(pipeline);
+        else stock_unlit_pipelines.erase(pipeline);
+        if (unlit) unlit_triangle_programs[pipeline]=*unlit;
         if(name.starts_with("fs_pc_")) {
             pc_material_pipelines.insert(pipeline);
         }
@@ -439,6 +530,26 @@ extern "C" At1VkRenderPipeline __real_at1VkCreateRasterMaterial(At1VkRenderPipel
 extern "C" At1VkRenderPipeline __wrap_at1VkCreateRasterMaterial(At1VkRenderPipeline program,
         const At1VkRasterMaterialState *state) {
     const auto material=__real_at1VkCreateRasterMaterial(program,state);
+    if (material && state && paired_repeat_programs.contains(program)) paired_repeat_modes[material]=state->parameters[1];
+    else paired_repeat_modes.erase(material);
+    if (material && state && repeat_attachment_programs.contains(program) && state->colorCount==2 &&
+        !state->colors[0].blend) {
+        const auto writes=unsigned(state->depthWriteEnabled!=0) |
+            (unsigned(state->colors[1].writeMask!=0)<<1);
+        opaque_repeat_attachment_masks[material]=writes;
+    } else opaque_repeat_attachment_masks.erase(material);
+    if (material && prepared_vertex_programs.contains(program)) prepared_vertex_materials.insert(material);
+    else prepared_vertex_materials.erase(material);
+    if (covered_repeat_pipelines.contains(program)) covered_repeat_pipelines.insert(material);
+    else covered_repeat_pipelines.erase(material);
+    if (repeat_modulate_pipelines.contains(program)) repeat_modulate_pipelines.insert(material);
+    else repeat_modulate_pipelines.erase(material);
+    if (stock_unlit_pipelines.contains(program)) stock_unlit_pipelines.insert(material);
+    else stock_unlit_pipelines.erase(material);
+    if (check_unlit_triangles) {
+        const auto unlit=unlit_triangle_programs.find(program);
+        if (unlit!=unlit_triangle_programs.end()) unlit_triangle_programs[material]=unlit->second;
+    }
     if(pc_material_pipelines.contains(program))pc_material_pipelines.insert(material);
     else pc_material_pipelines.erase(material);
     return material;
@@ -887,6 +998,33 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
             need(sample_world_uv_value(a,value,10,first,{})==left && clip->evaluations==2,
                  "discarding another encoder preserves the first UV evaluation");
             at1VkEncoderRelease(a);
+        }
+        {
+            OwnedScene::WorldSamples samples;
+            WorldInstance mesh;
+            auto &original=mesh.source.object;
+            original.program=std::make_shared<const scene_source::WorldModelState>();
+            const auto &camera=original.source.camera;
+            for (unsigned i=0;i<128;++i)
+                samples.append(mesh,original,camera,mesh.program_state,true);
+            need(samples.entries.size()==128 && samples.cameras.size()==1 &&
+                 samples.locals.empty() && samples.programs.empty(),"rigid meshes retain one exact camera");
+            auto moved=original;
+            moved.model[3][0]=3.f;
+            moved.source.camera.eye[1]=-0.f;
+            auto sampled=mesh.program_state;
+            sampled.eye[0]=0.25f;
+            samples.append(mesh,moved,moved.source.camera,sampled,false);
+            samples.append(mesh,moved,moved.source.camera,sampled,false);
+            need(samples.cameras.size()==2 && samples.programs.size()==1 &&
+                 samples.matches(samples.entries.back(),moved,moved.source.camera) &&
+                 !samples.matches(samples.entries.back(),original,moved.source.camera) &&
+                 !samples.matches(samples.entries.back(),moved,camera),
+                 "sampled local inputs and signed camera zero belong to the painted output");
+            sampled.eye[0]=0.75f;
+            samples.append(mesh,moved,moved.source.camera,sampled,false);
+            need(samples.programs.size()==2 && samples.programs.front().eye[0]==0.25f,
+                 "an animated program preserves its earlier sampled UV");
         }
         namespace visual=at1::vulkan_scene;
         auto channel=std::make_shared<scene_source::VisualWorldChannel>();
@@ -2773,12 +2911,18 @@ int main(int argc,char **argv) try {
         if(fixture=="native-pc-no-dynamic-storage")limited_world_caps=LimitedWorldCaps::dynamic_storage;
         if(fixture=="native-pc-no-indirect")limited_world_caps=LimitedWorldCaps::indirect_feature;
         if(fixture=="native-pc-indirect-minimum")limited_world_caps=LimitedWorldCaps::indirect_minimum;
+        reference_unlit_triangles=fixture=="native-unlit-triangles-reference";
+        check_unlit_triangles=reference_unlit_triangles || fixture=="native-unlit-triangles";
         namespace pso=hw::world_pso_test;
         if(fixture=="native-program-closure")return pso::exercise(false);
         if(fixture=="native-program-immutable-color")return pso::exercise(true);
         if(fixture=="native-program-init-failure")return pso::required_failure();
     }
     need(init(Mode::primary) && g_pc_scene,"headless renderer initialization");
+    if (check_unlit_triangles) {
+        hw::pc_material_test::unlit_triangle_planes();
+        return 0;
+    }
     if(limited_world_caps!=LimitedWorldCaps::none) {
         need(__real_at1VkDeviceHasFeature(g_device,At1VkFeatureName_IndirectFirstInstance),
              "limited-device fixture requires an indirect-capable backing device");
@@ -2790,8 +2934,9 @@ int main(int argc,char **argv) try {
         hw::pc_material_test::clipped_direct_field_coverage();
         return 0;
     }
-    if (argc == 2 && std::string_view(argv[1]) == "native-map-interlock") {
-        hw::pc_material_test::map_ordered_feedback();
+    if (argc == 2 && (std::string_view(argv[1]) == "native-map-interlock" ||
+                      std::string_view(argv[1]) == "native-map-feedback-bench")) {
+        hw::pc_material_test::map_ordered_feedback(std::string_view(argv[1]) == "native-map-feedback-bench");
         return 0;
     }
     if (argc == 2 && std::string_view(argv[1]) == "native-hip-snapshot-bounds") {
@@ -2804,6 +2949,12 @@ int main(int argc,char **argv) try {
     }
     if (argc==2 && std::string_view(argv[1])=="native-pc-point-masks") {
         hw::pc_material_test::point_mask_pixels();
+        return 0;
+    }
+    if (argc==2 && std::string_view(argv[1])=="native-screen-damage") {
+        namespace pc=hw::pc_material_test;
+        for (auto fixture:{pc::DamageFixture::Canvas,pc::DamageFixture::Screen,pc::DamageFixture::DistantScreen})
+            pc::canvas_damage_pixels(fixture);
         return 0;
     }
     if (argc == 2 && std::string_view(argv[1]) == "native-pc-materials") {
@@ -2832,6 +2983,10 @@ int main(int argc,char **argv) try {
                     std::string_view(argv[1])=="field-coverage-masks")) {
         hw::pc_material_test::field_coverage_bench(std::string_view(argv[1])=="field-coverage-moving",
             std::string_view(argv[1])=="field-coverage-masks");
+        return 0;
+    }
+    if (argc==2 && std::string_view(argv[1])=="native-pc-field-local-feedback") {
+        hw::pc_material_test::field_local_feedback_pixels();
         return 0;
     }
     if (argc==2 && std::string_view(argv[1])=="native-pc-rectangle-feedback") {

@@ -3,6 +3,7 @@
 // Source geometry and camera values owned by the existing scene transport.
 // Every matrix is column-major in the game's world/camera/GS units. These
 // fields never contain pointers or positions reconstructed from screen XY.
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cstdint>
@@ -244,16 +245,13 @@ struct WorldGeometry {
     std::span<const WorldNormalPrefix> normal_rows() const {
         return normal_plan ? normal_plan->resolve(normal_group).first(count) : std::span<const WorldNormalPrefix>{};
     }
-    // Only the graphics owner can compare newly resolved order snapshots.
-    // Equal packed operands retain the existing GPU allocation even if the
-    // producer published a new camera projection or source revision.
-    bool equivalent_ordered_mesh(const WorldGeometry &other) const {
-        if(!vertex_view || !other.vertex_view ||
-           !(vertex_view->deferred_order() || other.vertex_view->deferred_order()) ||
-           topology!=other.topology || !same_guards(other) || !same_vertices(other))return false;
-        if(normal_plan==other.normal_plan && normal_group==other.normal_group)return true;
-        const auto a=normal_rows(),b=other.normal_rows();
-        return a.size()==b.size() && (a.empty() || !std::memcmp(a.data(),b.data(),a.size_bytes()));
+    // Equal positions and appearance keep the base GPU allocation across
+    // ordered revisions. Skin prefixes depend on the entire authored stream
+    // and have their own binding.
+    bool equivalent_ordered_vertices(const WorldGeometry &other) const {
+        return vertex_view && other.vertex_view &&
+           (vertex_view->deferred_order() || other.vertex_view->deferred_order()) &&
+           topology==other.topology && same_guards(other) && same_vertices(other);
     }
 };
 struct WorldMeshResource {
@@ -387,6 +385,14 @@ public:
 // come from source matrices, light owners and material coefficients; no VU
 // memory, instructions or command buffers cross the scene boundary.
 struct WorldUvValue;
+using SkinPalette=std::array<Matrix,4>;
+struct WorldSkin {
+    SkinPalette matrices{};
+    std::array<WorldAnimationBinding,4> joints{};
+    bool animated() const noexcept {
+        return std::ranges::any_of(joints,[](const auto &joint){return bool(joint.animation);});
+    }
+};
 struct JointMatrices {Matrix world{},normal{};};
 // One exact node of an immutable skeleton publication. Shape, Bank8 and
 // lighting share it even if the next game update changes the hierarchy.
@@ -403,8 +409,11 @@ struct WorldModelState {
     std::array<Vector,4> coefficients{};
     Basis lights{};
     std::array<Vector,4> light_color{};
-    std::array<Matrix,4> blend{};
-    std::array<WorldAnimationBinding,4> blend_animation{};
+    std::shared_ptr<const WorldSkin> skin;
+    const SkinPalette &blend() const noexcept {
+        static constexpr SkinPalette empty{};
+        return skin ? skin->matrices : empty;
+    }
     std::shared_ptr<WorldUvValue> uv;
     WorldJointLease joint;
     const Matrix &normal_matrix() const {return joint ? joint->matrices().normal : normal;}
@@ -531,10 +540,9 @@ struct WorldDraw {
     std::shared_ptr<const VisualWorldState> placement_visual;
     std::shared_ptr<const WorldAnimation> animation;
     unsigned animation_joint{};
-    // Sampled values live in the render invocation, never in the immutable
-    // material/program resource. This avoids a heap copy for every output Hz.
+    // Meshes sharing a sampled skin retain a single immutable palette.
     std::optional<Matrix> visual_normal;
-    std::optional<std::array<Matrix,4>> visual_blend;
+    std::shared_ptr<const SkinPalette> visual_blend;
     // Explicit simulation membership event. An unset value means the owner
     // predates this observation, such as a world restored from a checkpoint.
     VisualTime birth_time{};

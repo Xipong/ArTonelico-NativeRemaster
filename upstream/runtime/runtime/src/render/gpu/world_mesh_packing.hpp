@@ -9,7 +9,11 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <limits>
+#include <numeric>
+#include <utility>
+#include <vector>
 #include <span>
 
 namespace ps2::renderer::gpu::hw {
@@ -17,8 +21,8 @@ namespace ps2::renderer::gpu::hw {
 struct WorldMeshTraits {
     bool unit_w=true;
     std::uint32_t arity=3;
-    std::uint32_t metadata_words{};
-    bool normal_prefix{};
+    std::uint32_t source_count{},rigid_triangles{};
+    bool remapped_triangles{};
     bool rectangle_pair{};
     bool uniform_rgba=true;
     bool finite_depth_positions=true;
@@ -58,15 +62,15 @@ constexpr std::uint32_t world_source_index(WorldIndexPattern pattern,unsigned ve
 // its resident page reservation. Later consumers share that mesh.
 class WorldMeshPack {
     using Topology=scene_source::WorldTopology;
-    unsigned local_count_,primitive_count_;
-    std::span<const scene_source::WorldNormalPrefix> prefixes_;
+    unsigned metadata_words_,primitive_count_;
+    std::vector<std::uint32_t> compact_ordinals_;
 
 public:
     const scene_source::WorldGeometry &geometry;
     WorldMeshTraits traits;
 
     explicit WorldMeshPack(const scene_source::WorldGeometry &source)
-        :local_count_(std::max(3u,source.count+source.guard_count)),geometry(source) {
+        :geometry(source) {
         assert(scene_source::valid_lease(geometry));
         const auto topology=geometry.topology;
         switch(topology) {
@@ -78,15 +82,43 @@ public:
         }
         if(topology==Topology::points || topology==Topology::rectangle ||
            topology==Topology::lines || topology==Topology::line_strip) traits.arity=6;
-        prefixes_=geometry.normal_rows();
-        traits.normal_prefix=std::ranges::any_of(prefixes_,[](const auto &row){return !row.identity();});
-        traits.metadata_words=local_count_*(traits.normal_prefix ? 23u : 18u);
+        traits.source_count=std::max(3u,source.count+source.guard_count);
+        metadata_words_=traits.source_count*18u;
+        if (traits.arity==3) {
+            // Lists, strips and fans derive every source index from the ordinal.
+            // Keep a map only when coincident rigid XYZ remove a primitive.
+            const unsigned step=topology==Topology::triangles ? 3u : 1u;
+            const auto identical=[&](unsigned a,unsigned b) {
+                const auto first=source.vertex(a).local,second=source.vertex(b).local;
+                return std::memcmp(first.data(),second.data(),3*sizeof(float))==0;
+            };
+            for(unsigned ordinal=0;ordinal<primitive_count_;++ordinal) {
+                const auto base=ordinal*step;
+                const auto a=topology==Topology::fan ? 0u : base;
+                const auto b=base+1,c=base+2;
+                if (identical(a,b) || identical(a,c) || identical(b,c)) continue;
+                if (ordinal!=traits.rigid_triangles) {
+                    if (compact_ordinals_.empty()) {
+                        compact_ordinals_.resize(traits.rigid_triangles);
+                        std::iota(compact_ordinals_.begin(),compact_ordinals_.end(),0u);
+                    }
+                    compact_ordinals_.push_back(ordinal);
+                }
+                ++traits.rigid_triangles;
+            }
+            traits.remapped_triangles=!compact_ordinals_.empty();
+        }
     }
 
     std::size_t size() const noexcept {
-        return traits.metadata_words+6u*primitive_count_;
+        // The next mesh begins with vec4 position, normal, color and UV arrays.
+        return (metadata_words_+(traits.arity==3 ? compact_ordinals_.size() : 1u)+3u)&~std::size_t(3);
     }
     unsigned vertex_count() const noexcept {return traits.arity*primitive_count_;}
+
+    std::vector<std::uint32_t> take_rigid_ordinals() && noexcept {
+        return std::move(compact_ordinals_);
+    }
 
     bool rectangle_pair() const {
         using Topology=scene_source::WorldTopology;
@@ -113,7 +145,7 @@ public:
 
     void pack(std::span<std::uint32_t> words) {
         assert(words.size()==size());
-        const auto local_count=local_count_;
+        const auto local_count=traits.source_count;
         const auto count=geometry.count;
         const auto first=geometry.vertex(0);
         traits.bounds.fill(first.local);
@@ -145,10 +177,6 @@ public:
             write_vector((3*local_count+i)*4,{vertex.uv[0],vertex.uv[1],vertex.q,vertex.uv_w});
             words[local_count*16+i]=vertex.rgba;
             words[local_count*17+i]=std::bit_cast<std::uint32_t>(vertex.fog);
-            if(traits.normal_prefix) {
-                words[local_count*18+i]=std::bit_cast<std::uint32_t>(prefixes_[i].residual);
-                write_vector(local_count*19+i*4,prefixes_[i].blend);
-            }
         }
         traits.rectangle_pair=rectangle_pair();
         for(unsigned i=count;i<local_count;++i) {
@@ -158,41 +186,42 @@ public:
             write_vector((2*local_count+i)*4,{});
             write_vector((3*local_count+i)*4,{});
             words[local_count*16+i]=words[local_count*17+i]=0;
-            if(traits.normal_prefix) {
-                words[local_count*18+i]=0;
-                write_vector(local_count*19+i*4,{});
-            }
         }
-        unsigned ordinal=0;
-        const auto topology=geometry.topology;
-        const auto primitive=[&](unsigned a,unsigned b,unsigned c) {
-            const auto previous=[&](unsigned distance) {
-                if(c>=distance)return c-distance;
-                const auto index=distance-c-1;
-                return index<geometry.guard_count ? count+index : c;
-            };
-            const auto parity=topology==Topology::strip && (ordinal&1u) ? 256u : 0u;
-            const std::array payload{a,b,c,previous(1),previous(2),unsigned(topology)|parity};
-            std::ranges::copy(payload,words.begin()+traits.metadata_words+ordinal*6);
-            ++ordinal;
-        };
-        switch(topology) {
-        case Topology::points:
-            for(unsigned i=0;i<count;++i)primitive(i,i,i);
-            break;
-        case Topology::rectangle: case Topology::lines:
-            for(unsigned i=0;i+1<count;i+=2)primitive(i,i+1,i+1);
-            break;
-        case Topology::line_strip:
-            for(unsigned i=0;i+1<count;++i)primitive(i,i+1,i+1);
-            break;
-        case Topology::triangles:
-            for(unsigned i=0;i+2<count;i+=3)primitive(i,i+1,i+2);
-            break;
-        default:
-            for(unsigned i=2;i<count;++i)primitive(topology==Topology::fan ? 0u : i-2,i-1,i);
-            break;
+        auto metadata=words.subspan(metadata_words_);
+        if(traits.arity==3) {
+            std::ranges::copy(compact_ordinals_,metadata.begin());
+            metadata=metadata.subspan(compact_ordinals_.size());
+        } else {
+            // Program 4 can read clip history preceding a point, line or rectangle.
+            metadata.front()=(count<<2)|geometry.guard_count;
+            metadata=metadata.subspan(1);
         }
+        std::ranges::fill(metadata,0u);
+    }
+};
+
+// Skinning is the only GPU consumer of the sequential normal recurrence.
+// Pack its companion only when a skinned model actually needs it. Align the
+// residual column so each weight vector is one storage-buffer fetch.
+class WorldSkinPrefixPack {
+    std::span<const scene_source::WorldNormalPrefix> rows_;
+    unsigned source_count_,residual_words_;
+public:
+    WorldSkinPrefixPack(const scene_source::WorldGeometry &source,unsigned source_count)
+        :rows_(source.normal_rows()),source_count_(source_count),residual_words_((source_count+3u)&~3u) {
+        if(std::ranges::all_of(rows_,[](const auto &row){return row.identity();}))rows_={};
+    }
+    std::size_t size() const noexcept {return rows_.empty() ? 0u : residual_words_+4u*source_count_;}
+
+    void pack(std::span<std::uint32_t> words) const noexcept {
+        assert(!rows_.empty() && words.size()==size());
+        for(unsigned i=0;i<rows_.size();++i) {
+            words[i]=std::bit_cast<std::uint32_t>(rows_[i].residual);
+            const auto blend=std::bit_cast<std::array<std::uint32_t,4>>(rows_[i].blend);
+            std::ranges::copy(blend,words.begin()+residual_words_+4u*i);
+        }
+        std::ranges::fill(words.first(residual_words_).subspan(rows_.size()),0u);
+        std::ranges::fill(words.subspan(residual_words_+4u*rows_.size()),0u);
     }
 };
 

@@ -1,4 +1,7 @@
 #include "world_model.glsl"
+#ifndef AT1_MODEL_TRIANGLES
+#define AT1_MODEL_TRIANGLES AT1_RIGID_MODEL_TRIANGLES
+#endif
 #include "raster_parameters.glsl"
 #include "raster_vertex_output.glsl"
 
@@ -111,8 +114,8 @@ vec4 qmap_neighbor_depth(uint index) {
 }
 
 vec4 world_primitive_origin(uint index) {
-    if(UNLIT_MODEL || !world_has_model() || world_model.info.x!=5u) {return world_unskinned_clip(index);}
-    uint count=world_source_count();
+    if(AT1_RIGID_MODEL_TRIANGLES || UNLIT_MODEL || !world_has_model() || world_model.info.x!=5u) {return world_unskinned_clip(index);}
+    uint count=world_view.source_count;
     uint at=index*4u;
     precise vec4 local=world_local_vec4(at);
     precise float normal_w=uintBitsToFloat(world_local_word(count*4u+at+3u));
@@ -135,7 +138,7 @@ WorldVertexResult world_vertex(uint index, uint color_index) {
         result=WorldVertexResult(source.clip,source.stq,source.color*255.0,source.fog*255.0);
         result.stq=vec3(result.stq.xy*world_view.uv_transform.xy+world_view.uv_transform.zw*result.stq.z,result.stq.z);
     } else {
-        uint count=world_source_count();
+        uint count=world_view.source_count;
         result.clip=world_clip(world_local_vec4(index*4u));
         uint color=world_view.floor_info.z;
         if(!world_uniform_rgba()) {color=world_local_word(count*16u+color_index);}
@@ -156,7 +159,7 @@ WorldVertexResult world_vertex(uint index, uint color_index) {
 }
 
 float world_vertex_alpha(uint index) {
-    uint count=world_source_count();
+    uint count=world_view.source_count;
     precise float alpha=float(world_local_word(count*16u+index)>>24u);
     if(world_has_model()) {
         // Alpha does not need the position, lighting, fog or texture chart.
@@ -188,32 +191,60 @@ uint world_depth(vec4 clip) {
 bool world_model_inside(vec2 screen, float w) {
     precise vec3 test=vec3((screen-vec2(2048.0))*world_model.clip.xy,world_model.clip.z-w);
     precise vec3 limit=vec3(abs(world_model.clip.w));
-    return all(greaterThanEqual(test,-limit)) && all(lessThanEqual(test,limit));
+    return all(lessThanEqual(abs(test),limit));
 }
 
-bool world_model_visible(uint primitive, vec4 first, vec4 second, vec4 third) {
-    uint program=world_model.info.x;
-    if(!UNLIT_MODEL && (program==0u || program==5u)) {return true;}
-    uint flags=world_local_word(primitive+5u);uint kind=flags&7u;
-    precise vec4 a=first;precise vec4 b=second;
-    if(!UNLIT_MODEL && program==4u) {
-        // This source program keeps its three-vertex clip history even
-        // across descriptor boundaries and for points, lines and sprites.
-        a=world_unskinned_clip(world_local_word(primitive+4u));
-        b=world_unskinned_clip(world_local_word(primitive+3u));
-    } else if(kind==6u) {
-        a=world_unskinned_clip(0u);b=first;
-    }
-    precise vec2 p=a.xy*model_reciprocal(a.w);
-    precise vec2 q=b.xy*model_reciprocal(b.w);
-    precise vec2 r=third.xy*model_reciprocal(third.w);
-    if(!world_model_inside(p,a.w) || !world_model_inside(q,b.w) || !world_model_inside(r,third.w)) {return false;}
+bool projected_model_visible(uint flags,uint program,vec3 w,vec2 p,vec2 q,vec2 r) {
+    uint kind=flags&7u;
+    if(!world_model_inside(p,w.x) || !world_model_inside(q,w.y) || !world_model_inside(r,w.z)) {return false;}
     if(kind>=3u && (program==1u || program==2u || program==3u || program==6u || program==9u)) {
         precise float area=(q.x-p.x)*(r.y-p.y)-(q.y-p.y)*(r.x-p.x);
         if((flags&256u)!=0u) {area=-area;}
         if(area<0.0) {return false;}
     }
     return true;
+}
+
+// The native mesh carries source vertices in authored order. Their topology
+// determines the provoking vertex and strip winding in every material pass.
+uvec3 world_primitive_indices(uint topology,uint ordinal) {
+    if(topology==0u) return uvec3(ordinal);
+    if(topology==1u || topology==2u || topology==6u) {
+        uint first=topology==2u ? ordinal : ordinal*2u;
+        return uvec3(first,first+1u,first+1u);
+    }
+    uint first=topology==3u ? ordinal*3u : ordinal;
+    return uvec3(topology==5u ? 0u : first,first+1u,first+2u);
+}
+
+uint world_mesh_metadata() {
+    return world_view.source_count*18u;
+}
+
+uint preceding_model_vertex(uint source,uint distance) {
+    if(source>=distance) return source-distance;
+    uint guards=world_local_word(world_mesh_metadata());
+    uint index=distance-source-1u;
+    return index<(guards&3u) ? (guards>>2u)+index : source;
+}
+
+bool world_model_visible(uint flags,uint third_index,vec4 first, vec4 second, vec4 third) {
+    uint program=world_model.info.x;
+    if(!UNLIT_MODEL && (program==0u || program==5u)) {return true;}
+    uint kind=flags&7u;
+    precise vec4 a=first;precise vec4 b=second;
+    if(!AT1_RIGID_MODEL_TRIANGLES && !UNLIT_MODEL && program==4u) {
+        // This source program keeps its three-vertex clip history even
+        // across descriptor boundaries and for points, lines and sprites.
+        a=world_unskinned_clip(preceding_model_vertex(third_index,2u));
+        b=world_unskinned_clip(preceding_model_vertex(third_index,1u));
+    } else if(!AT1_MODEL_TRIANGLES && kind==6u) {
+        a=world_unskinned_clip(0u);b=first;
+    }
+    precise vec2 p=a.xy*model_reciprocal(a.w);
+    precise vec2 q=b.xy*model_reciprocal(b.w);
+    precise vec2 r=third.xy*model_reciprocal(third.w);
+    return projected_model_visible(flags,program,vec3(a.w,b.w,third.w),p,q,r);
 }
 
 vec2 world_logical_xy(vec4 clip) {
@@ -256,7 +287,7 @@ vec3 world_reflected_xy(vec4 clip) {
     return vec3(xy,1.0);
 }
 
-RasterVertex world_discrete_vertex(uint corner_index, uint primitive, float clip_z, WorldVertexResult first, WorldVertexResult b) {
+RasterVertex world_discrete_vertex(uint corner_index,uint flags,uint third_index,float clip_z, WorldVertexResult first, WorldVertexResult b) {
     WorldVertexResult a=first;
     if((setups[world_setup_base]&1u)==0u) {a.color=b.color;}
     precise vec2 start=world_logical_xy(a.clip);
@@ -278,14 +309,14 @@ RasterVertex world_discrete_vertex(uint corner_index, uint primitive, float clip
     result_vertex.line_st0=vec4(a.stq,a.fog);result_vertex.line_st1=vec4(b.stq,b.fog);
     result_vertex.line_color0=a.color;result_vertex.line_color1=b.color;
     result_vertex.line_info=vec4(steps+1.0,float(int(world_depth(b.clip))-int(z)),world_view.parameters.y,world_view.rect.w);
-    if(world_has_model() && !world_model_visible(primitive,a.clip,b.clip,b.clip)) {
+    if(world_has_model() && !world_model_visible(flags,third_index,a.clip,b.clip,b.clip)) {
         result_vertex.pos=vec4(-2.0,-2.0,-1.0,1.0);
     }
     return result_vertex;
 }
 
 vec4 floor_position(uint index) {
-    return uintBitsToFloat(world_uv_right[world_view.floor_info.z+index*2u]);
+    return uintBitsToFloat(world_auxiliary[world_view.floor_info.z+index*2u]);
 }
 
 RasterVertex floor_vertex(uint vertex_index, float clip_z) {
@@ -293,7 +324,7 @@ RasterVertex floor_vertex(uint vertex_index, float clip_z) {
     uint triangle=vertex_index/3u;
     uvec3 indices=uvec3(0u,triangle+1u,triangle+2u);
     uint corner=vertex_index%3u;
-    precise vec4 stq=uintBitsToFloat(world_uv_right[world_view.floor_info.z+indices[corner]*2u+1u]);
+    precise vec4 stq=uintBitsToFloat(world_auxiliary[world_view.floor_info.z+indices[corner]*2u+1u]);
     precise mat4 chart=model_compose(world_camera.projection,world_camera.view);
     precise vec4 first=model_product(chart,floor_position(indices.x));
     precise vec4 second=model_product(chart,floor_position(indices.y));
@@ -318,24 +349,141 @@ RasterVertex floor_vertex(uint vertex_index, float clip_z) {
     return result_vertex;
 }
 
+// HiP triangle lists, strips and fans use the immutable WorldMeshPack order.
+// The pose carries that topology alongside its existing geometry flags.
+RasterVertex unlit_model_triangle(uint vertex,uint setup,bool repeat_material,bool compact) {
+    uint triangle=vertex/3u,corner=vertex%3u;
+    uint mesh_flags=uint(world_view.xy_kind.z);
+    if (compact && (mesh_flags&256u)!=0u) {
+        triangle=world_local_word(world_mesh_metadata()+triangle);
+    }
+    uint topology=(mesh_flags>>5u)&7u;
+    uint base=topology==3u ? triangle*3u : triangle;
+    uvec3 indices=uvec3(topology==5u ? 0u : base,base+1u,base+2u);
+    uint source_index=indices[corner];
+    precise mat4 chart=world_view.billboard;
+    precise vec4 a=model_product(chart,vec4(world_local_vec4(indices.x*4u).xyz,1.0));
+    precise vec4 b=model_product(chart,vec4(world_local_vec4(indices.y*4u).xyz,1.0));
+    precise vec4 c=model_product(chart,vec4(world_local_vec4(indices.z*4u).xyz,1.0));
+    precise vec3 inverse=vec3(model_reciprocal(a.w),model_reciprocal(b.w),model_reciprocal(c.w));
+    precise vec3 p=a.xyz*inverse.x;
+    precise vec3 q=b.xyz*inverse.y;
+    precise vec3 r=c.xyz*inverse.z;
+    uint program=world_model.info.x;
+    uint primitive_flags=topology | (topology==4u ? (triangle&1u)<<8u : 0u);
+    if(!projected_model_visible(primitive_flags,program,vec3(a.w,b.w,c.w),p.xy,q.xy,r.xy)) {
+        RasterVertex rejected=empty_raster_vertex();
+        rejected.pos=vec4(-2.0,-2.0,-1.0,1.0);
+        return rejected;
+    }
+    precise vec3 gs=(corner==0u?p:(corner==1u?q:r));
+    uvec2 fixed_xy=uvec2(model_fixed(gs.x,4u),model_fixed(gs.y,4u))&uvec2(65535u);
+    precise vec2 logical=(vec2(fixed_xy)-world_view.xy_kind.xy)/16.0;
+    // Use the very same wrapped GS codes for the interpolated delta and
+    // its upper bound. Equal integer codes produce a constant zero delta
+    // even when each corner's projected floating-point Z/W differs.
+    uvec3 codes=(uvec3(model_fixed(max(p.z,0.0),4u),model_fixed(max(q.z,0.0),4u),
+        model_fixed(max(r.z,0.0),4u))>>4u)&16777215u;
+    uint origin=codes.x,z=codes[corner];
+
+    uint flags=setups[setup];
+    uint count=world_view.source_count;
+    uint color_index=(flags&1u)!=0u?source_index:indices.z;
+    precise vec4 color=world_local_vec4(count*8u+color_index*4u);
+    if(program==9u || program==10u) color=color*world_model.color;
+    precise vec3 stq=world_local_vec4(count*12u+source_index*4u).xyz;
+    if(program==7u || program==10u) stq.xy=stq.xy+world_model_uv_offset();
+    stq=stq*inverse[corner];
+    VIn pose=empty_input();
+    pose.pos=world_aperture(logical);
+    pose.col=(model_color(color)*255.0)*world_view.tint;
+    pose.st=vec3(stq.xy*world_view.uv_transform.xy+world_view.uv_transform.zw*stq.z,stq.z);
+    pose.z=float(int(z)-int(origin));
+    pose.fog=255.0*world_view.parameters.x;
+    pose.si=(setups[setup+41u]&1048576u)!=0u?MATERIAL_AF:0u;
+    if((flags&(F_ATE|1u))==(F_ATE|1u) && (setups[setup+7u]&7u)>1u) {
+        precise float av=world_vertex_alpha(indices.x);
+        precise float bv=world_vertex_alpha(indices.y);
+        precise float cv=world_vertex_alpha(indices.z);
+        if(av!=bv || av!=cv) pose.si|=TRUNCATE_TEST_ALPHA;
+    }
+    float clip_z=1.0;
+    vec4 repeat_bounds=vec4(0.0);
+    if (raster.pc_material==2u || repeat_material) {
+        // An ordinary D32 material always writes min(interpolated GS Z,
+        // setup limit, Z24). Float and raw feedback can retain an unrelated
+        // destination depth, so only the ordinary contract uses this bound.
+        uint maximum=min(setups[setup+23u],16777215u);
+        if (repeat_material) {
+            // TEX0 extents are powers of two. Normalizing the +/-1e30
+            // texel clamp here preserves its exact bound for each axis.
+            uint extent=setups[setup+15u];
+            vec2 size=vec2(1u<<(extent&255u),1u<<(extent>>8u));
+            repeat_bounds.xy=(flags&2u)!=0u ? vec2(1e30)/size : vec2(0.0);
+            if ((flags&2u)!=0u && setups[setup+53u]==3u) {
+                uint rgba=setups[setup+54u];
+                repeat_bounds.xy=vec2(-1.0-float(rgba&65535u),float(rgba>>16u));
+            }
+            repeat_bounds.z=float(maximum);
+            repeat_bounds.w=(pose.si&TRUNCATE_TEST_ALPHA)!=0u ? 0.0 : 0.001;
+        }
+        if (all(equal(codes,uvec3(origin)))) maximum=min(maximum,origin);
+        // Use the same conservative margin as the field triangle raster.
+        clip_z=min(1.0,(float(maximum)+32.0)*(1.0/16777216.0));
+    }
+    RasterVertex result=vertex_in_rect(pose,clip_z,world_view.rect.xy);
+    result.world_uv_bounds=repeat_bounds;
+    result.world_depth_origin_plus_one=origin+1u;
+    return result;
+}
+
+RasterVertex panorama_vertex(uint index,uint instance,bool conservative_depth) {
+    precise vec4 corner=world_view.billboard[index];
+    precise vec2 xy=corner.xy;
+    if(instance!=0u) {
+        bool right=world_view.parameters.z==-2.0;
+        precise float edge=right ? world_view.billboard[1].x : world_view.billboard[0].x;
+        xy.x=2.0*edge-xy.x;
+    }
+    uint count=world_view.source_count;
+    precise vec4 source=world_local_vec4(count*12u+4u*index);
+    precise vec2 uv=source.xy*world_view.uv_transform.xy+world_view.uv_transform.zw;
+    VIn pose=empty_input();
+    pose.pos=world_aperture(xy);
+    pose.st=(setups[world_setup_base]&F_FST)!=0u ? vec3(uv*16.0,1.0) : vec3(uv*corner.w,source.z*corner.w);
+    pose.col=unpack_source_color(world_local_word(count*16u))*world_view.tint;
+    pose.fog=uintBitsToFloat(world_local_word(count*17u+index))*world_view.parameters.x;
+    pose.si=(setups[world_setup_base+41u]&1048576u)!=0u ? MATERIAL_AF : 0u;
+    precise float clip_z=conservative_depth ? min(1.0,(corner.z+32.0)*(1.0/16777216.0)) : 0.5;
+    RasterVertex result=vertex_in_rect(pose,clip_z,world_view.rect.xy);
+    result.world_depth_origin_plus_one=uint(corner.z)+1u;
+    return result;
+}
+
 RasterVertex world_vertex_output(WorldIndex v, uint instance, uint vertex_index, bool conservative_depth) {
     // All exact World depth exports are at most 0xffffff / 2^24.
     // The full-range bound is also valid for clipped/sloped/discrete geometry.
     // Keep Z proportional to W across homogeneous clipping; rejected
     // primitives retain their original out-of-volume sentinel.
     precise float default_z=(conservative_depth?1.0:0.5);
-    if(!UNLIT_MODEL && !QMAP_BILLBOARD && world_view.floor_info.x!=0u) {return floor_vertex(vertex_index,default_z);}
-    if (UNLIT_MODEL || (world_has_model() && world_model.info.x!=5u))
+#ifndef MODEL_VERTEX
+    if(!PARTICLE_VERTEX && !AT1_MODEL_TRIANGLES && world_view.parameters.z<0.0) {
+        return panorama_vertex(v.source,instance,conservative_depth);
+    }
+#endif
+    if(!AT1_MODEL_TRIANGLES && !UNLIT_MODEL && !QMAP_BILLBOARD && world_view.floor_info.x!=0u) {return floor_vertex(vertex_index,default_z);}
+    if (AT1_RIGID_MODEL_TRIANGLES || UNLIT_MODEL || (world_has_model() && world_model.info.x!=5u))
         world_rigid_chart=model_compose(world_model.camera,world_view.model);
     if (!UNLIT_MODEL && !QMAP_BILLBOARD && !world_is_particle() && (!world_has_model() || instance!=0u))
         prepare_field_chart();
     // Each topology stream starts at local vertex zero for every mesh.
-    bool discrete=!QMAP_BILLBOARD && world_view.xy_kind.w>=2.0;
-    bool rectangle=world_view.xy_kind.w==1.0;
-    uint primitive=world_view.metadata_words+(vertex_index/((rectangle || discrete)?6u:3u))*6u;
-    uint first_index=world_local_word(primitive);
-    uint second_index=world_local_word(primitive+1u);
-    uint third_index=world_local_word(primitive+2u);
+    bool discrete=!AT1_MODEL_TRIANGLES && !QMAP_BILLBOARD && world_view.xy_kind.w>=2.0;
+    bool rectangle=!AT1_MODEL_TRIANGLES && world_view.xy_kind.w==1.0;
+    uint ordinal=vertex_index/((rectangle || discrete)?6u:3u);
+    uint topology=(uint(world_view.xy_kind.z)>>5u)&7u;
+    uvec3 indices=world_primitive_indices(topology,ordinal);
+    uint first_index=indices.x,second_index=indices.y,third_index=indices.z;
+    uint flags=topology|(topology==4u ? (ordinal&1u)<<8u : 0u);
     uint source_index=(discrete?first_index:(rectangle?second_index:v.source));
     bool flat_triangle=!rectangle && !discrete && !world_uniform_rgba() && (setups[world_setup_base]&1u)==0u;
     // Field and unlit colors use only their own attribute. Fetch the
@@ -356,7 +504,7 @@ RasterVertex world_vertex_output(WorldIndex v, uint instance, uint vertex_index,
         if (which==0u) source=result;
         else other=result;
     }
-    if(discrete) {return world_discrete_vertex(v.source,primitive,default_z,source,other);}
+    if(discrete) {return world_discrete_vertex(v.source,flags,third_index,default_z,source,other);}
     precise vec4 first=source.clip;precise vec4 second=source.clip;precise vec4 third=source.clip;
     bool modeled=world_has_model();
     bool particle=world_is_particle();
@@ -423,7 +571,7 @@ RasterVertex world_vertex_output(WorldIndex v, uint instance, uint vertex_index,
     result_vertex.pos*=(in_front?1.0:source.clip.w);
     result_vertex.world_depth_origin_plus_one=z_origin+1u;
     result_vertex.world_uv_bounds=uv_bounds;
-    if(model_clip && !world_model_visible(primitive,first,second,third)) {
+    if(model_clip && !world_model_visible(flags,third_index,first,second,third)) {
         result_vertex.pos=vec4(-2.0,-2.0,-1.0,1.0);
     }
     if(!UNLIT_MODEL && instance!=0u) {

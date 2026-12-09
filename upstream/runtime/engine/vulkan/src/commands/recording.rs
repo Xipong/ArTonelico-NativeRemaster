@@ -55,6 +55,9 @@ impl Encoder {
     pub(super) unsafe fn outside_pass(&self) -> Option<&mut EncoderState> {
         let state = self.state_mut();
         if state.native.is_some() && (*self.pass.get()).is_none() && !state.failed {
+            // Only physically adjacent attachment copies can share a proof.
+            // Render passes, compute and transfer operations all enter here.
+            state.copied_planes = None;
             return Some(state);
         }
         state.failed = true;
@@ -118,17 +121,21 @@ impl EncoderState {
             slot.insert(retain(texture));
         }
     }
-    pub(super) unsafe fn use_texture(&mut self, texture: &Texture,
-                                     range: vk::ImageSubresourceRange, access: TextureState) {
-        self.retain_texture(texture);
+    pub(super) fn note_texture_write(&mut self, texture: &Texture) {
         let native = self.native.as_mut().unwrap();
         if let Some(paint) = &texture.display_paint {
             let key = texture as *const Texture as usize;
-            if writes(access.access) && !native.display_writes.contains(&key) {
+            if !native.display_writes.contains(&key) {
                 paint.writers.fetch_add(1, Ordering::AcqRel);
                 native.display_writes.push(key);
             }
         }
+    }
+    pub(super) unsafe fn use_texture(&mut self, texture: &Texture,
+                                     range: vk::ImageSubresourceRange, access: TextureState) {
+        self.retain_texture(texture);
+        if texture.display_paint.is_some() && writes(access.access) { self.note_texture_write(texture); }
+        let native = self.native.as_mut().unwrap();
         let boundary = texture.boundary();
         // Combined depth/stencil formats use one layout for both aspects.
         let range = range.aspect_mask(convert::aspects(texture.format));
@@ -236,7 +243,7 @@ impl PooledEncoder {
             let capacity = if self.packet.deferred {
                 capacity.min(self.packet.timing_query_count())
             } else { capacity };
-            pass_timing::RecorderTiming::new(device.raw.clone(), capacity)
+            pass_timing::RecorderTiming::new(device.raw.clone(), capacity, device.vk_features.pipeline_statistics_query != 0)
         });
         Ok(())
     }
@@ -250,6 +257,7 @@ unsafe fn new_recording(device: &Device, deferred: bool) -> Result<EncoderState,
     if device.lost.load(Ordering::Acquire) { return Err(vk::Result::ERROR_DEVICE_LOST); }
     let native = device.encoder_pool.lock().pop().unwrap_or_default();
     let mut state = EncoderState {
+        copied_planes: None,
         native: Some(native), recycle: device.encoder_pool.clone(), raw: device.raw.clone(), failed: false,
     };
     let native = state.native.as_mut().unwrap();
@@ -341,6 +349,7 @@ pub unsafe extern "C" fn at1VkEncoderFinish(
         return ptr::null_mut();
     }
     let mut state = EncoderState {
+        copied_planes: None,
         native: locked.native.take(),
         recycle: locked.recycle.clone(),
         raw: locked.raw.clone(),

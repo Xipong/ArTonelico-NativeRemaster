@@ -1,0 +1,139 @@
+--- a/native/at1_font_raster.cpp
++++ b/native/at1_font_raster.cpp
+@@ -1,3 +1,5 @@
+ #include "at1_font_raster.hpp"
++#include <ft2build.h>
++#include FT_FREETYPE_H
+ #include <algorithm>
+ #include <memory>
+@@ -17,4 +19,15 @@
+ namespace ps2::at1_text::font_backend {
+ namespace {
++struct QaLabelFont {
++    FT_Library library{};
++    FT_Face face{};
++    int baseline{};
++
++    ~QaLabelFont() {
++        if (face) FT_Done_Face(face);
++        if (library) FT_Done_FreeType(library);
++    }
++};
++thread_local QaLabelFont qa_fonts[2];
+ bool owned_scalar(char32_t c) {
+     return (c >= 0x410 && c <= 0x44f) || c == 0x401 || c == 0x451 || c == 0x2026 || c == 0x2116 || (c >= 0x20 && c <= 0x7e);
+@@ -396,6 +409,20 @@
+     }
+ #else
+-    (void)font; (void)role;
+-    error = "actual Windows GDI required"; return false;
++    auto &entry = qa_fonts[static_cast<unsigned>(role)];
++    if (entry.face) {
++        FT_Done_Face(entry.face);
++        entry.face = nullptr;
++    }
++    if (!entry.library && FT_Init_FreeType(&entry.library)) {
++        error = "FT_Init_FreeType";
++        return false;
++    }
++    if (FT_New_Face(entry.library, font.file.c_str(), 0, &entry.face) ||
++        FT_Set_Pixel_Sizes(entry.face, 0, 4 * font.em)) {
++        error = "Cannot prepare the selected FreeType label face";
++        return false;
++    }
++    entry.baseline = 4 * font.baseline;
++    return true;
+ #endif
+ }
+@@ -416,6 +443,29 @@
+     }
+ #else
+-    (void)c; (void)metrics; (void)role;
+-    error = "actual Windows GDI required"; return false;
++    const auto &entry = qa_fonts[static_cast<unsigned>(role)];
++    if (!entry.face || !FT_Get_Char_Index(entry.face, c) ||
++        FT_Load_Char(entry.face, c, FT_LOAD_RENDER)) {
++        error = "Cannot rasterize label glyph";
++        return false;
++    }
++    const auto glyph = entry.face->glyph;
++    const auto &bitmap = glyph->bitmap;
++    if (bitmap.pixel_mode != FT_PIXEL_MODE_GRAY || bitmap.num_grays != 256) {
++        error = "Expected an 8-bit grayscale label glyph";
++        return false;
++    }
++    metrics = {int((glyph->advance.x + 32) / 64), glyph->bitmap_left + 4 + int(bitmap.width)};
++    for (unsigned row = 0; row < bitmap.rows; ++row) {
++        const auto *pixels = bitmap.buffer + static_cast<std::ptrdiff_t>(row) * bitmap.pitch;
++        const int y = entry.baseline - glyph->bitmap_top + int(row);
++        if (y < 0 || y >= 96) continue;
++        for (unsigned col = 0; col < bitmap.width; ++col) {
++            const int x = glyph->bitmap_left + 4 + int(col);
++            if (x < 0 || x >= 96) continue;
++            const unsigned alpha4 = (unsigned(pixels[col]) * 15 + 127) / 255;
++            out[y * 48 + x / 2] |= std::uint8_t(alpha4 << ((x & 1) * 4));
++        }
++    }
++    return true;
+ #endif
+ }
+--- a/native/at1_ui_text.cpp
++++ b/native/at1_ui_text.cpp
+@@ -9,7 +9,7 @@
+ #include "at1_text_flow.hpp"
+ #include "at1_utf8.hpp"
+-#ifdef _WIN32
+ #include "at1_font_profiles.hpp"
+ #include "at1_font_raster.hpp"
++#ifdef _WIN32
+ #ifndef WIN32_LEAN_AND_MEAN
+ #define WIN32_LEAN_AND_MEAN
+@@ -1344,5 +1344,5 @@
+ thread_local ::at1::text_renderer::GlyphCache label_renderer, dialogue_renderer;
+ std::optional<at1_text::NativeFontConfig> translated_dialogue_font;
+-#ifdef _WIN32
++#if defined(_WIN32) || defined(__linux__)
+ namespace fonts = at1_text::font_backend;
+ bool label_outline(char32_t ch,ui::HighGlyph &tile,int &advance,fonts::LabelFont role) {
+@@ -1365,5 +1365,5 @@
+     return label_renderer.glyph(ch,out);
+ }
+-#ifdef _WIN32
++#if defined(_WIN32) || defined(__linux__)
+ bool selected_dialogue_glyph(char32_t ch,ui::LabelGlyph &out) {
+     return dialogue_renderer.glyph(ch,out);
+@@ -1784,7 +1784,8 @@
+     label_renderer.reset();
+     dialogue_renderer.reset();
+-#ifdef _WIN32
++#if defined(_WIN32) || defined(__linux__)
+     dialogue_font_override = nullptr;
+     try {
++#ifdef _WIN32
+         std::wstring exe(32768, L'\0');
+         const auto n = GetModuleFileNameW(nullptr, exe.data(), DWORD(exe.size()));
+@@ -1792,4 +1793,7 @@
+         exe.resize(n);
+         const auto root = std::filesystem::path(exe).parent_path();
++#else
++        const auto root=std::filesystem::read_symlink("/proc/self/exe").parent_path();
++#endif
+         const auto catalog = ::at1::font_profiles::load(root);
+         auto font = catalog.find({})->config<at1_text::NativeFontConfig>(root);
+--- a/upstream/runtime/host/main.cpp
++++ b/upstream/runtime/host/main.cpp
+@@ -963,5 +963,5 @@
+             ps2::record_begin_run();
+         }
+-#ifdef _WIN32
++#if defined(_WIN32) || defined(__linux__)
+         if (window) {
+             ps2::at1_ui_text::prepare_label_font();
+--- a/upstream/runtime/CMakeLists.txt
++++ b/upstream/runtime/CMakeLists.txt
+@@ -147,2 +147,5 @@
+     target_link_libraries(ps2runtime PUBLIC gdi32 bcrypt)
++elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
++    find_package(Freetype REQUIRED)
++    target_link_libraries(ps2runtime PUBLIC Freetype::Freetype)
+ endif()

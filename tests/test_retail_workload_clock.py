@@ -9,11 +9,23 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tools/retail_workload'))
-from overlay import WORKER, install
+from overlay import GPU, WORKER, install, transform
 
 
 @unittest.skipUnless(shutil.which('c++') and sys.platform == 'linux', 'requires a native C++20 compiler')
 class RetailClockTest(unittest.TestCase):
+    def test_visual_clock_consumes_the_same_post_acquire_instant(self):
+        source = (ROOT / GPU).read_text()
+        saved = 'const auto sample_host=PresentationClock::now();'
+        sample = 'const auto sample=visual::clock.sample(sample_host,!exact_time);'
+        self.assertIn(saved + '\n    ' + sample, source)
+        self.assertIn(sample.removeprefix('const '), transform('gpu', source, False))
+        inline = sample.replace('sample_host', 'PresentationClock::now()')
+        historical = source.replace(saved + '\n    ' + sample, inline)
+        self.assertIn(inline.removeprefix('const '), transform('gpu', historical, False))
+        with self.assertRaisesRegex(ValueError, 'Unsupported gpu owner'):
+            transform('gpu', source.replace(saved, 'const auto sample_host=unknown_clock();'), False)
+
     def test_record_and_replay_observes_real_callback_content(self):
         with tempfile.TemporaryDirectory() as tmp:
             tree = Path(tmp)

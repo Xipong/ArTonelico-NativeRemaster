@@ -199,6 +199,7 @@ struct SceneCanvas {
     bool widescreen = false;
     std::uint32_t source_x = 0, source_y = 0;
     float x_scale = 1.0f;
+    std::uint32_t physical_w{},physical_h{};
 };
 SceneCanvas scene_canvas(const at1::native_ui::CanvasTarget &target, const at1::native_ui::Canvas &canvas,
                          std::uint32_t param_offset, At1VkBuffer ink_atlas=nullptr);
@@ -266,6 +267,7 @@ struct SceneColorRead {
     std::uint32_t width{},height{},logical_w{},logical_h{},scale{};
     float x_scale{1};
     std::uint32_t color_format{};
+    std::uint64_t color_serial{};
     explicit operator bool() const { return color && owner && resource && generation; }
 };
 // The backdrop capture, rather than a reusable surface or the recorder,

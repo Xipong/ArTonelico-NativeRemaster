@@ -36,6 +36,54 @@ inline Rect intersection(Rect a,Rect b) {
     return right>x && bottom>y ? Rect{x,y,right-x,bottom-y} : Rect{};
 }
 
+// Damage for pixel-local recordings. Overlapping boxes can be conservatively
+// enlarged, but a pixel never appears in two independently replayed regions.
+class DisjointRects {
+public:
+    static constexpr std::size_t capacity=8;
+    std::span<const Rect> parts() const { return std::span(boxes_).first(count_); }
+    Rect bounds() const {
+        Rect bounds{};
+        for (auto box:parts()) bounds=unite(bounds,box);
+        return bounds;
+    }
+    std::uint64_t area() const {
+        std::uint64_t pixels=0;
+        for (auto box:parts()) pixels+=box.area();
+        return pixels;
+    }
+    void include(Rect box) {
+        if (!box.area()) return;
+        for (std::size_t i=0;i<count_;) {
+            const auto part=boxes_[i];
+            const auto overlap=intersection(part,box);
+            const auto combined=unite(part,box);
+            if (!overlap.area() && combined.area()!=part.area()+box.area()) {
+                ++i;
+                continue;
+            }
+            box=combined;
+            boxes_[i]=boxes_[--count_];
+            // A bounding box can now intersect a part that was tested before.
+            i=0;
+        }
+        if (count_==capacity) {
+            box=unite(bounds(),box);
+            count_=0;
+        }
+        boxes_[count_++]=box;
+    }
+
+    template<class Emit>
+    void clip(Rect box,Emit emit) const {
+        for (auto part:parts())
+            if (auto clipped=intersection(box,part);clipped.area()) emit(clipped);
+    }
+private:
+    std::array<Rect,capacity> boxes_{};
+    std::size_t count_{};
+};
+
 template<class Emit>
 void outside(Rect whole,Rect covered,Emit emit) {
     if(!whole.area())return;
@@ -120,6 +168,33 @@ struct Footprint {
     bool inside; // every vertex strictly inside the viewport, beyond rounding allowance
     double error=raster_pad; // maximum position error on either physical pixel axis
 };
+
+// Raster fragments of a certified triangle lie within its projected convex
+// hull padded by the vertex error on each axis. Intersect the hull with the
+// tile's padded Y interval, then pad the resulting X interval. A clipped or
+// uncertain primitive keeps its full conservative rectangle.
+inline Rect horizontal_slice(const Footprint &shape, Rect tile) {
+    const auto box=intersection(shape.bounds,tile);
+    if (!box.area() || !shape.inside || box.h==shape.bounds.h) return box;
+    const double pad=shape.error+1.0;
+    const double top=double(box.y)-pad, bottom=double(box.y+box.h)+pad;
+    double left=double(box.x+box.w)+pad, right=double(box.x)-pad;
+    const auto include=[&](double x) { left=std::min(left,x); right=std::max(right,x); };
+    for (unsigned i=0;i<shape.xy.size();++i) {
+        const Point a=shape.xy[i], b=shape.xy[(i+1)%shape.xy.size()];
+        if (a.y>=top && a.y<=bottom) include(a.x);
+        for (double y:{top,bottom}) {
+            if (y>std::min(a.y,b.y) && y<std::max(a.y,b.y))
+                include(std::lerp(a.x,b.x,(y-a.y)/(b.y-a.y)));
+        }
+    }
+    if (left>right) return {};
+    const auto limit=[&](double x) {
+        return static_cast<std::uint32_t>(std::clamp(x,double(box.x),double(box.x+box.w)));
+    };
+    const auto x=limit(std::floor(left-pad)), end=limit(std::ceil(right+pad));
+    return {x,box.y,end-x,box.h};
+}
 
 inline Point delta(Point a, Point b) { return {b.x-a.x,b.y-a.y}; }
 inline double norm1(Point a) { return std::abs(a.x)+std::abs(a.y); }

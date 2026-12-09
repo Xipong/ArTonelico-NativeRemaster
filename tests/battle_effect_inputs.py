@@ -37,10 +37,10 @@ def extract_battle_materials(data, output):
             tim = decompress_lzr(pack.read(member.size), maximum_size=1 << 20)
             if sha256(tim).hexdigest() != expected:
                 raise ValueError(f'Retail texture hash mismatch: {name}')
-            rgba, w, h = decode_linear_indexed(tim)
+            rgba, w, h = decode_linear_indexed(tim, max_palette_alpha=255)
             if (w, h) != (128, 128):
                 raise ValueError(f'Unexpected dimensions: {name}')
-            pixels.append(rgba)  # retains original 0..128 texture alpha
+            pixels.append(rgba)  # eff_1 has authored alpha above 0x80
             rows.append(dict(name=name, tim2_sha256=expected))
     output.write_bytes(b''.join(pixels))
     return dict(kind='retail-tim2', sources=rows, rgba_sha256=sha256(output.read_bytes()).hexdigest())

@@ -103,6 +103,12 @@ const PROGRAMS: &[(&str, &[Entry])] = &[
         Entry { name: "fs_nonzero_source_over_rgb", stage: "Fragment", file: "material_nonzero.frag",
             bindings: &[(0,0,"SAMPLED_IMAGE"), (0,1,"SAMPLER"), (1,0,"SAMPLED_IMAGE")] },
     ]),
+    ("MaterialColorLocal", &[
+        Entry { name: "fs_coverage_source_over_rgb", stage: "Fragment", file: "material_coverage_local.frag",
+            bindings: &[(0,0,"SAMPLED_IMAGE"), (0,1,"SAMPLER"), (1,0,"INPUT_ATTACHMENT")] },
+        Entry { name: "fs_nonzero_source_over_rgb", stage: "Fragment", file: "material_nonzero_local.frag",
+            bindings: &[(0,0,"SAMPLED_IMAGE"), (0,1,"SAMPLER"), (1,0,"INPUT_ATTACHMENT")] },
+    ]),
     ("Ct24Local", &[
         Entry { name: "fs_ct24_local", stage: "Fragment", file: "ct24_local.frag",
             bindings: &[(0,0,"STORAGE_BUFFER"), (0,2,"UNIFORM_BUFFER"), (0,4,"SAMPLED_IMAGE"),
@@ -130,6 +136,9 @@ const PROGRAMS: &[(&str, &[Entry])] = &[
         Entry { name: "fs_pc_color_only", stage: "Fragment", file: "raster_pc_color.frag", bindings: &[(0,0,"STORAGE_BUFFER"),(0,2,"UNIFORM_BUFFER"),(0,4,"SAMPLED_IMAGE"),(0,5,"SAMPLER"),(0,6,"SAMPLED_IMAGE"),(0,7,"SAMPLED_IMAGE"),(0,8,"SAMPLED_IMAGE")] },
         Entry { name: "fs_pc_color_only_stock", stage: "Fragment", file: "raster_pc_color_stock.frag", bindings: &[(0,0,"STORAGE_BUFFER"),(0,2,"UNIFORM_BUFFER"),(0,4,"SAMPLED_IMAGE"),(0,5,"SAMPLER"),(0,6,"SAMPLED_IMAGE"),(0,7,"SAMPLED_IMAGE"),(0,8,"SAMPLED_IMAGE")] },
         Entry { name: "fs_pc_dual", stage: "Fragment", file: "raster_pc_dual_d32.frag", bindings: &[(0,0,"STORAGE_BUFFER"),(0,2,"UNIFORM_BUFFER"),(0,4,"SAMPLED_IMAGE"),(0,5,"SAMPLER"),(0,6,"SAMPLED_IMAGE"),(0,7,"SAMPLED_IMAGE"),(0,8,"SAMPLED_IMAGE")] },
+        Entry { name: "fs_pc_repeat_modulate", stage: "Fragment", file: "raster_pc_repeat_modulate.frag", bindings: &[(0,4,"SAMPLED_IMAGE"),(0,5,"SAMPLER")] },
+        Entry { name: "fs_pc_repeat_attachment", stage: "Fragment", file: "raster_pc_repeat_attachment.frag", bindings: &[(0,4,"SAMPLED_IMAGE"),(0,5,"SAMPLER")] },
+        Entry { name: "fs_pc_unlit_dual_stock", stage: "Fragment", file: "raster_pc_unlit_dual_d32_stock.frag", bindings: &[(0,0,"STORAGE_BUFFER"),(0,4,"SAMPLED_IMAGE"),(0,5,"SAMPLER")] },
         Entry { name: "fs_pc_dual_stock", stage: "Fragment", file: "raster_pc_dual_d32_stock.frag", bindings: &[(0,0,"STORAGE_BUFFER"),(0,2,"UNIFORM_BUFFER"),(0,4,"SAMPLED_IMAGE"),(0,5,"SAMPLER"),(0,6,"SAMPLED_IMAGE"),(0,7,"SAMPLED_IMAGE"),(0,8,"SAMPLED_IMAGE")] },
         Entry { name: "fs_pc_dual_color_only", stage: "Fragment", file: "raster_pc_dual_color.frag", bindings: &[(0,0,"STORAGE_BUFFER"),(0,2,"UNIFORM_BUFFER"),(0,4,"SAMPLED_IMAGE"),(0,5,"SAMPLER"),(0,6,"SAMPLED_IMAGE"),(0,7,"SAMPLED_IMAGE"),(0,8,"SAMPLED_IMAGE")] },
         Entry { name: "fs_pc_dual_color_only_stock", stage: "Fragment", file: "raster_pc_dual_color_stock.frag", bindings: &[(0,0,"STORAGE_BUFFER"),(0,2,"UNIFORM_BUFFER"),(0,4,"SAMPLED_IMAGE"),(0,5,"SAMPLER"),(0,6,"SAMPLED_IMAGE"),(0,7,"SAMPLED_IMAGE"),(0,8,"SAMPLED_IMAGE")] },
@@ -139,27 +148,35 @@ const PROGRAMS: &[(&str, &[Entry])] = &[
         Entry { name: "fs_screen_local", stage: "Fragment", file: "raster_screen_local.frag", bindings: &[(0,0,"STORAGE_BUFFER"),(0,2,"UNIFORM_BUFFER"),(0,4,"SAMPLED_IMAGE"),(0,5,"SAMPLER"),(0,6,"SAMPLED_IMAGE"),(0,7,"SAMPLED_IMAGE"),(0,8,"SAMPLED_IMAGE"),(1,6,"INPUT_ATTACHMENT")] },
         Entry { name: "fs_screen_local_stock", stage: "Fragment", file: "raster_screen_local_stock.frag", bindings: &[(0,0,"STORAGE_BUFFER"),(0,2,"UNIFORM_BUFFER"),(0,4,"SAMPLED_IMAGE"),(0,5,"SAMPLER"),(0,6,"SAMPLED_IMAGE"),(0,7,"SAMPLED_IMAGE"),(0,8,"SAMPLED_IMAGE"),(1,6,"INPUT_ATTACHMENT")] },
     ]),
+    ("FieldSignedColor", &[
+        Entry { name: "fs_field_signed_color", stage: "Fragment", file: "field_signed_color.frag",
+            bindings: &[(0,0,"STORAGE_BUFFER"),(0,2,"UNIFORM_BUFFER"),(0,4,"SAMPLED_IMAGE"),(0,5,"SAMPLER"),(0,7,"SAMPLED_IMAGE"),(0,8,"SAMPLED_IMAGE"),(2,6,"INPUT_ATTACHMENT")] },
+    ]),
     ("RasterCoveredField", &[
         Entry { name: "fs_covered_field", stage: "Fragment", file: "raster_covered_field.frag", bindings: &[(0,0,"STORAGE_BUFFER"),(0,2,"UNIFORM_BUFFER"),(0,4,"SAMPLED_IMAGE"),(0,5,"SAMPLER"),(0,6,"SAMPLED_IMAGE"),(0,7,"SAMPLED_IMAGE"),(0,8,"SAMPLED_IMAGE"),(2,6,"INPUT_ATTACHMENT")] },
+        Entry { name: "fs_covered_unlit_repeat", stage: "Fragment", file: "raster_covered_unlit_repeat.frag", bindings: &[(0,0,"STORAGE_BUFFER"),(0,4,"SAMPLED_IMAGE"),(2,6,"INPUT_ATTACHMENT")] },
+        Entry { name: "fs_covered_unlit_stock", stage: "Fragment", file: "raster_covered_unlit_stock.frag", bindings: &[(0,0,"STORAGE_BUFFER"),(0,4,"SAMPLED_IMAGE"),(0,5,"SAMPLER"),(2,6,"INPUT_ATTACHMENT")] },
         Entry { name: "fs_covered_field_stock", stage: "Fragment", file: "raster_covered_field_stock.frag", bindings: &[(0,0,"STORAGE_BUFFER"),(0,2,"UNIFORM_BUFFER"),(0,4,"SAMPLED_IMAGE"),(0,5,"SAMPLER"),(0,6,"SAMPLED_IMAGE"),(0,7,"SAMPLED_IMAGE"),(0,8,"SAMPLED_IMAGE"),(2,6,"INPUT_ATTACHMENT")] },
     ]),
     ("RasterMapOrdered", &[
         Entry { name: "fs_field_ordered", stage: "Fragment", file: "raster_field_ordered.frag",
             bindings: &[(0,0,"STORAGE_BUFFER"),(0,2,"UNIFORM_BUFFER"),(0,4,"SAMPLED_IMAGE"),(0,5,"SAMPLER"),
                         (0,6,"SAMPLED_IMAGE"),(2,9,"STORAGE_IMAGE"),(2,10,"STORAGE_IMAGE")] },
-        Entry { name: "fs_map_ordered", stage: "Fragment", file: "raster_map_ordered.frag", bindings: &[(0,0,"STORAGE_BUFFER"),(0,2,"UNIFORM_BUFFER"),(0,4,"SAMPLED_IMAGE"),(0,5,"SAMPLER"),(0,6,"SAMPLED_IMAGE"),(0,7,"SAMPLED_IMAGE"),(0,8,"SAMPLED_IMAGE"),(2,0,"STORAGE_IMAGE"),(2,1,"STORAGE_IMAGE")] },
+        Entry { name: "fs_map_ordered", stage: "Fragment", file: "raster_map_ordered.frag", bindings: &[(0,0,"STORAGE_BUFFER"),(0,4,"SAMPLED_IMAGE"),(0,5,"SAMPLER"),(2,0,"STORAGE_IMAGE"),(2,1,"STORAGE_IMAGE")] },
     ]),
     ("RasterMapLocal", &[
-        Entry { name: "fs_map_local", stage: "Fragment", file: "raster_map_local.frag", bindings: &[(0,0,"STORAGE_BUFFER"),(0,2,"UNIFORM_BUFFER"),(0,4,"SAMPLED_IMAGE"),(0,5,"SAMPLER"),(0,6,"SAMPLED_IMAGE"),(0,7,"SAMPLED_IMAGE"),(0,8,"SAMPLED_IMAGE"),(2,0,"INPUT_ATTACHMENT"),(2,1,"INPUT_ATTACHMENT")] },
-        Entry { name: "fs_map_local_stock", stage: "Fragment", file: "raster_map_local_stock.frag", bindings: &[(0,0,"STORAGE_BUFFER"),(0,2,"UNIFORM_BUFFER"),(0,4,"SAMPLED_IMAGE"),(0,5,"SAMPLER"),(0,6,"SAMPLED_IMAGE"),(0,7,"SAMPLED_IMAGE"),(0,8,"SAMPLED_IMAGE"),(2,0,"INPUT_ATTACHMENT"),(2,1,"INPUT_ATTACHMENT")] },
+        Entry { name: "fs_pc_repeat_paired", stage: "Fragment", file: "raster_pc_repeat_paired.frag", bindings: &[(0,0,"STORAGE_BUFFER"),(0,4,"SAMPLED_IMAGE"),(2,0,"INPUT_ATTACHMENT"),(2,1,"INPUT_ATTACHMENT")] },
+        Entry { name: "fs_map_local", stage: "Fragment", file: "raster_map_local.frag", bindings: &[(0,0,"STORAGE_BUFFER"),(0,4,"SAMPLED_IMAGE"),(0,5,"SAMPLER"),(2,0,"INPUT_ATTACHMENT"),(2,1,"INPUT_ATTACHMENT")] },
+        Entry { name: "fs_map_local_stock", stage: "Fragment", file: "raster_map_local_stock.frag", bindings: &[(0,0,"STORAGE_BUFFER"),(0,4,"SAMPLED_IMAGE"),(2,0,"INPUT_ATTACHMENT"),(2,1,"INPUT_ATTACHMENT")] },
+        Entry { name: "fs_map_local_repeat_over", stage: "Fragment", file: "raster_map_local_repeat_over.frag", bindings: &[(0,0,"STORAGE_BUFFER"),(0,4,"SAMPLED_IMAGE"),(2,0,"INPUT_ATTACHMENT"),(2,1,"INPUT_ATTACHMENT")] },
     ]),
     ("RasterUtility", &[
         Entry { name: "fs_field_capture", stage: "Fragment", file: "field_capture.frag",
             bindings: &[(0,0,"STORAGE_BUFFER"), (0,2,"UNIFORM_BUFFER"), (0,4,"SAMPLED_IMAGE"),
                         (0,5,"SAMPLER"), (0,6,"SAMPLED_IMAGE"), (1,0,"STORAGE_BUFFER"), (1,1,"STORAGE_BUFFER"), (2,11,"SAMPLED_IMAGE")] },
         Entry { name: "fs_world_feedback_capture", stage: "Fragment", file: "raster_world_feedback_capture.frag",
-            bindings: &[(0,0,"STORAGE_BUFFER"), (0,2,"UNIFORM_BUFFER"), (0,4,"SAMPLED_IMAGE"),
-                        (0,5,"SAMPLER"), (0,6,"SAMPLED_IMAGE"), (2,0,"STORAGE_BUFFER"), (2,1,"STORAGE_BUFFER")] },
+            bindings: &[(0,0,"STORAGE_BUFFER"),  (0,4,"SAMPLED_IMAGE"),
+                        (0,5,"SAMPLER"), (2,0,"STORAGE_BUFFER"), (2,1,"STORAGE_BUFFER")] },
         Entry { name: "vs_world", stage: "Vertex", file: "world.vert",
             bindings: &[(0,0,"STORAGE_BUFFER"), (0,1,"STORAGE_BUFFER"), (0,2,"UNIFORM_BUFFER"), (0,9,"UNIFORM_BUFFER"),
                         (0,10,"STORAGE_BUFFER"), (0,11,"STORAGE_BUFFER"), (1,2,"UNIFORM_BUFFER")] },
@@ -169,9 +186,12 @@ const PROGRAMS: &[(&str, &[Entry])] = &[
         Entry { name: "vs_world_unlit_model", stage: "Vertex", file: "world_unlit_model.vert",
             bindings: &[(0,0,"STORAGE_BUFFER"), (0,1,"STORAGE_BUFFER"), (0,2,"UNIFORM_BUFFER"), (0,9,"UNIFORM_BUFFER"),
                         (0,10,"STORAGE_BUFFER"), (0,11,"STORAGE_BUFFER"), (1,2,"UNIFORM_BUFFER")] },
+        Entry { name: "vs_world_map_model", stage: "Vertex", file: "world_map_model.vert",
+            bindings: &[(0,0,"STORAGE_BUFFER"), (0,1,"STORAGE_BUFFER"), (0,2,"UNIFORM_BUFFER"), (0,9,"UNIFORM_BUFFER"),
+                        (0,10,"STORAGE_BUFFER"), (0,11,"STORAGE_BUFFER")] },
         Entry { name: "vs_world_feedback_capture", stage: "Vertex", file: "world_feedback_capture.vert",
             bindings: &[(0,0,"STORAGE_BUFFER"), (0,1,"STORAGE_BUFFER"), (0,2,"UNIFORM_BUFFER"), (0,9,"UNIFORM_BUFFER"),
-                        (0,10,"STORAGE_BUFFER"), (0,11,"STORAGE_BUFFER"), (1,2,"UNIFORM_BUFFER")] },
+                        (0,10,"STORAGE_BUFFER"), (0,11,"STORAGE_BUFFER")] },
         Entry { name: "vs_world_field", stage: "Vertex", file: "world_field.vert",
             bindings: &[(0,0,"STORAGE_BUFFER"), (0,1,"STORAGE_BUFFER"), (0,2,"UNIFORM_BUFFER"), (0,9,"UNIFORM_BUFFER"),
                         (0,10,"STORAGE_BUFFER"), (0,11,"STORAGE_BUFFER"), (1,2,"UNIFORM_BUFFER")] },
@@ -184,6 +204,8 @@ const PROGRAMS: &[(&str, &[Entry])] = &[
         Entry { name: "vs_world_indirect_model", stage: "Vertex", file: "world_indirect_model.vert",
             bindings: &[(0,0,"STORAGE_BUFFER"), (0,1,"STORAGE_BUFFER"), (0,9,"UNIFORM_BUFFER"),
                         (0,10,"STORAGE_BUFFER"), (0,11,"STORAGE_BUFFER"), (1,3,"STORAGE_BUFFER"), (1,4,"STORAGE_BUFFER"), (1,5,"STORAGE_BUFFER")] },
+        Entry { name: "vs_paired_world", stage: "Vertex", file: "paired_world.vert",
+            bindings: &[(0,2,"UNIFORM_BUFFER"),(0,9,"UNIFORM_BUFFER"),(0,10,"STORAGE_BUFFER")] },
         Entry { name: "vs_world_indirect_unlit_model", stage: "Vertex", file: "world_indirect_unlit_model.vert",
             bindings: &[(0,0,"STORAGE_BUFFER"), (0,1,"STORAGE_BUFFER"), (0,9,"UNIFORM_BUFFER"),
                         (0,10,"STORAGE_BUFFER"), (0,11,"STORAGE_BUFFER"), (1,3,"STORAGE_BUFFER"), (1,4,"STORAGE_BUFFER"), (1,5,"STORAGE_BUFFER")] },
@@ -241,8 +263,8 @@ const PROGRAMS: &[(&str, &[Entry])] = &[
                         (1,0,"STORAGE_IMAGE"), (1,2,"STORAGE_BUFFER")] },
         Entry { name: "pc_scene_canvas_capture", stage: "Compute", file: "canvas_capture.comp",
             bindings: &[(0,2,"UNIFORM_BUFFER"), (0,3,"STORAGE_BUFFER"), (0,6,"STORAGE_BUFFER"),
-                        (1,0,"STORAGE_IMAGE"), (1,2,"STORAGE_BUFFER"),
-                        (2,0,"STORAGE_IMAGE"), (2,1,"STORAGE_BUFFER")] },
+                        (1,2,"STORAGE_BUFFER"),
+                        (2,0,"STORAGE_IMAGE")] },
         Entry { name: "pc_scene_canvas_replay", stage: "Compute", file: "canvas_replay.comp",
             bindings: &[(0,7,"STORAGE_IMAGE"), (0,8,"SAMPLED_IMAGE"), (0,10,"UNIFORM_BUFFER")] },
     ]),
@@ -362,7 +384,7 @@ fn check_shader_bindings(words: &[u32], entry: &Entry) -> Vec<(u32,u32,&'static 
         // Unlit HiP takes its sampled camera from the model uniform.
         let required = if entry.name == "vs_world_indirect_unlit_model" {
             &[(0,9), (1,3), (1,4)][..]
-        } else if entry.name == "vs_world_unlit_model" {
+        } else if matches!(entry.name, "vs_world_unlit_model" | "vs_world_feedback_capture" | "vs_world_map_model") {
             &[(0,2), (0,9)][..]
         } else if entry.name.starts_with("vs_world_indirect") {
             &[(1,3), (1,4), (1,5)][..]
@@ -370,7 +392,7 @@ fn check_shader_bindings(words: &[u32], entry: &Entry) -> Vec<(u32,u32,&'static 
         for slot in required {
             assert!(actual.contains_key(slot), "missing world pose descriptor: {}: {:?}", entry.file, slot);
         }
-    } else if entry.file.starts_with("raster_") && entry.stage == "Fragment" {
+    } else if entry.file.starts_with("raster_") && entry.stage == "Fragment" && expected.contains_key(&(0,0)) {
         assert!(actual.iter().all(|(slot,kind)| expected.get(slot)==Some(kind)),
             "raster descriptor outside host ABI: {}: {:?}", entry.file,actual);
         assert!(actual.contains_key(&(0,0)), "missing raster setup descriptor: {}", entry.file);
@@ -447,8 +469,8 @@ fn build_shader_programs(root: &std::path::Path) {
             };
             let bindings = actual.iter().map(|(set, binding, kind)|
                 format!("({set},{binding},vk::DescriptorType::{kind})")).collect::<Vec<_>>().join(",");
-            writeln!(metadata, "PreparedEntry {{ name: {:?}, stage: ShaderStage::{}, bindings: &[{}], words: SHADER_{} }},",
-                entry.name, entry.stage, bindings, id).unwrap();
+            writeln!(metadata, "PreparedEntry {{ name: {:?}, file: {:?}, stage: ShaderStage::{}, bindings: &[{}], words: SHADER_{} }},",
+                entry.name, entry.file, entry.stage, bindings, id).unwrap();
         }
         writeln!(generated, "static PROGRAM_{program}: &[PreparedEntry] = &[{metadata}];").unwrap();
         writeln!(arms, "At1VkShaderProgram_{program} => Some(PROGRAM_{program}),").unwrap();

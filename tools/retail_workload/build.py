@@ -13,6 +13,19 @@ from source_audio_overlay import SOURCE_AUDIO, SOURCE_AUDIO_HEADER, install as i
 
 TOOLS = Path(__file__).resolve().parent
 REPO = TOOLS.parents[1]
+PLANE_PATCH = TOOLS / 'physical_planes.patch'
+FONT_PATCH = TOOLS / 'freetype_labels.patch'
+FONT_OWNERS = [Path(name) for name in (
+    'native/at1_font_raster.cpp', 'native/at1_ui_text.cpp', 'upstream/runtime/host/main.cpp',
+    'upstream/runtime/CMakeLists.txt')]
+PLANE_OWNERS = [Path(name) for name in (
+    'upstream/runtime/runtime/src/system.cpp', 'upstream/runtime/runtime/src/render/renderer.cpp',
+    'upstream/runtime/runtime/src/render/gpu/gpu.hpp', 'upstream/runtime/runtime/src/render/gpu/native_surface_capture.inc')]
+
+
+def install_qa_patch(tree, patch):
+    subprocess.run(['git', 'apply', '--check', str(patch)], cwd=tree, check=True)
+    subprocess.run(['git', 'apply', str(patch)], cwd=tree, check=True)
 
 
 def sha256(path):
@@ -38,9 +51,14 @@ def main():
     parser.add_argument('--sdk', type=Path, help='Existing native Vulkan SDK with a matching full source receipt')
     parser.add_argument('--sdl2-dir', type=Path, help='Directory containing SDL2Config.cmake, when outside the CMake search path')
     parser.add_argument('--software', action='store_true', help='Allow the software Vulkan adapter in the benchmark window')
+    parser.add_argument('--physical-planes', action='store_true', help='Compile opt-in live RGBA8, R32 and D32 readback into this QA tree')
+    parser.add_argument('--freetype-labels', action='store_true',
+                        help='Rasterize bundled Japanese labels with FreeType in the Linux QA player')
     parser.add_argument('--jobs', type=int, default=4)
     args = parser.parse_args()
     repo, out, generated = (p.resolve() for p in (args.repo, args.out, args.generated))
+    if args.freetype_labels and sys.platform != 'linux':
+        parser.error('--freetype-labels uses the Linux workload host')
     if args.jobs < 1 or not generated.is_dir() or not list(generated.glob('*.cpp')):
         parser.error('Provide generated retail C++ sources and a positive job count')
     out.mkdir(parents=True, exist_ok=False)
@@ -52,10 +70,18 @@ def main():
     owners = [GPU, WINDOW, SOURCE_AUDIO]
     if (tree / WORKER).is_file():
         owners.append(WORKER)
+    if args.physical_planes:
+        owners.extend(PLANE_OWNERS)
+    if args.freetype_labels:
+        owners.extend(FONT_OWNERS)
     patched = [*owners, HEADER, SOURCE_AUDIO_HEADER]
     original = {str(p): sha256(tree / p) for p in owners}
     install(tree, args.software)
     install_source_audio(tree)
+    if args.physical_planes:
+        install_qa_patch(tree, PLANE_PATCH)
+    if args.freetype_labels:
+        install_qa_patch(tree, FONT_PATCH)
     generator = tree / 'tools/build_vulkan.py'
     if args.sdk:
         sdk = args.sdk.resolve()
@@ -95,6 +121,8 @@ def main():
         'compiler_version': compiler_version,
         'source': revision, 'source_tree': tree_sha, 'binary': exe.name, 'binary_sha256': sha256(exe),
         'software_adapter_probe': args.software, 'cmake_settings': settings,
+        'freetype_labels_patch': sha256(FONT_PATCH) if args.freetype_labels else None,
+        'physical_planes_patch': sha256(PLANE_PATCH) if args.physical_planes else None,
         'cmake_cache_sha256': sha256(build / 'CMakeCache.txt'), 'vulkan_sdk': sdk_receipt,
         'original': original, 'instrumented': {str(p): sha256(tree / p) for p in patched},
         'observer': {name: sha256(TOOLS / name) for name in ('overlay.py', 'clock.hpp', 'source_audio_overlay.py', 'source_audio_clock.hpp')},

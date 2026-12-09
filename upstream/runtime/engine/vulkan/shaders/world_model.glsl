@@ -1,10 +1,13 @@
 #ifndef AT1_WORLD_MODEL_GLSL
 #define AT1_WORLD_MODEL_GLSL
 #include "world_pose.glsl"
+#ifndef AT1_RIGID_MODEL_TRIANGLES
+#define AT1_RIGID_MODEL_TRIANGLES false
+#endif
 #ifndef UNLIT_MODEL
 #define UNLIT_MODEL false
 #endif
-layout(std430,set=0,binding=1) readonly buffer Geometry { uint world_geometry[]; };
+layout(std430,set=0,binding=1) readonly buffer Geometry { uvec4 world_geometry[]; };
 struct ModelParameters {
     uvec4 info;
     mat4 camera;
@@ -20,16 +23,17 @@ struct ModelParameters {
 };
 layout(std140,set=0,binding=9) uniform ModelUniform { ModelParameters world_model; };
 layout(std430,set=0,binding=10) readonly buffer UvLeft { uvec4 world_uv_left[]; };
-layout(std430,set=0,binding=11) readonly buffer UvRight { uvec4 world_uv_right[]; };
+layout(std430,set=0,binding=11) readonly buffer WorldAuxiliary { uvec4 world_auxiliary[]; };
 struct ModelVertex { vec4 position; vec4 normal; vec4 stq; vec4 color; };
 struct ModelResult { vec4 clip; vec3 stq; vec4 color; float fog; uvec2 raw_color; };
 
 uint world_local_word(uint i) {
-    return world_geometry[world_view.floor_info.w+i];
+    uint word=world_view.floor_info.w+i;
+    return world_geometry[word/4u][word%4u];
 }
 
 vec4 world_local_vec4(uint i) {
-    return uintBitsToFloat(uvec4(world_local_word(i),world_local_word(i+1u),world_local_word(i+2u),world_local_word(i+3u)));
+    return uintBitsToFloat(world_geometry[(world_view.floor_info.w+i)/4u]);
 }
 
 mat3 model_light_basis(mat4 normal, ModelParameters p) {
@@ -103,7 +107,7 @@ ModelResult model_vertex(ModelVertex vertex, mat4 model, ModelParameters p) {
     precise mat4 normal=p.normal;
     precise vec4 position=vec4(vertex.position.xyz,1.0);
     precise vec3 source_stq=vertex.stq.xyz;
-    if(!UNLIT_MODEL && program==5u) {
+    if(!AT1_RIGID_MODEL_TRIANGLES && !UNLIT_MODEL && program==5u) {
         // The source envelope carries four weights in XYZ.W, normal.W and
         // ST.ZW; its fifth weight is the remaining base-pose contribution.
         precise vec4 weights=vec4(vertex.position.w,vertex.normal.w,vertex.stq.zw);
@@ -149,30 +153,26 @@ ModelResult model_vertex(ModelVertex vertex, mat4 model, ModelParameters p) {
     return result;
 }
 
-uint world_source_count() {
-    return world_view.metadata_words/((uint(world_view.xy_kind.z)&2u)!=0u?23u:18u);
+vec2 world_model_uv_offset() {
+    if((world_model.info.w&0x80000000u)==0u) return world_model.eye.xy;
+    // The sampler resolves animation and its dependencies once before binding
+    // this model. The resident operand is already the value for this sample.
+    uvec2 value=world_uv_left[world_model.info.z].xy;
+    return vec2(model_number(value.x),model_number(value.y));
 }
 
 ModelResult world_model_vertex(uint index, uint color_index) {
-    uint count=world_source_count();
+    uint count=world_view.source_count;
     uint stride=count*4u;
     uint at=index*4u;
     ModelVertex source=ModelVertex(world_local_vec4(at),world_local_vec4(stride+at),
         world_local_vec4(stride*3u+at),world_local_vec4(stride*2u+color_index*4u));
     ModelParameters model=world_model;
-    if((model.info.w&0x80000000u)!=0u) {
-        uvec2 a=world_uv_left[model.info.z].xy;
-        uvec2 b=world_uv_right[model.info.w&0x7fffffffu].xy;
-        precise vec2 left=vec2(model_number(a.x),model_number(a.y));
-        precise vec2 right=vec2(model_number(b.x),model_number(b.y));
-        precise vec2 offset=left;
-        if(model.eye.w>=1.0) {offset=right;}
-        else if(model.eye.w>0.0) {offset=left*(1.0-model.eye.w)+right*model.eye.w;}
-        model.eye=vec4(offset,model.eye.zw);
-    }
-    if(!UNLIT_MODEL && model.info.x==5u && (uint(world_view.xy_kind.z)&2u)!=0u) {
-        precise float residual=uintBitsToFloat(world_local_word(count*18u+index));
-        precise vec4 prefix=world_local_vec4(count*19u+index*4u);
+    model.eye.xy=world_model_uv_offset();
+    if(!AT1_RIGID_MODEL_TRIANGLES && !UNLIT_MODEL && model.info.x==5u && (uint(world_view.xy_kind.z)&2u)!=0u) {
+        uint first=world_view.floor_info.z;
+        precise float residual=uintBitsToFloat(world_auxiliary[first+index/4u][index%4u]);
+        precise vec4 prefix=uintBitsToFloat(world_auxiliary[first+(count+3u)/4u+index]);
         for(uint column=0u;column<3u;column++) {
             precise vec4 prior=model.normal[column]*residual;
             prior=prior+model.blend[0][column]*prefix.x;

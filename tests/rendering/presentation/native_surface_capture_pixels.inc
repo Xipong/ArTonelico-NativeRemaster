@@ -82,6 +82,16 @@ void native_surface_capture_pixels() {
         const auto first_one=gpu::capture_span({resources,resources->colors[1],0,1});
         check_pattern(0,608,32,4);check_pattern(1,320,224);
         check_pattern(0,624,432);check_pattern(1,0,0);
+        auto *const byte_only=surface_generation(resources->colors[0].value);
+        need(byte_only && byte_only->sealed_color.expired(),
+             "an RGB24 cache entry must not seal its source color");
+        const auto old_serial=byte_only->sealed_color_serial;
+        const auto *const writable=writable_scene(byte_only,SceneForkReason::rgb24);
+        need(writable==byte_only && old_serial && !writable->sealed_color_serial,
+             "a byte-only capture must allow the next writer to reuse the physical image");
+        const auto refreshed=gpu::capture_span({resources,resources->colors[0],0,1});
+        need(refreshed.storage!=first_zero.storage && std::ranges::equal(refreshed.rgb(),first_zero.rgb()),
+             "an in-place writer must separate RGB24 cache epochs");
         const auto held=hw::scene_read_color(resources->colors[0].value);
         need(bool(held),"retain native capture color lease");
         const auto snapshot=gpu::capture_span({resources,resources->colors[0],0,1,true}).raster;

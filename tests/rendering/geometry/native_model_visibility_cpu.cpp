@@ -1063,17 +1063,30 @@ void check_visual_animation_owner() {
     const auto weighted=hip_pose::blend_animation(output);
     check(weighted.animation==transforms->animation && weighted.joint==0,
           "weighted palette retains the skeleton author instead of endpoint matrices");
-    auto program=std::make_shared<scene_source::WorldModelState>();
-    program->blend_animation[0]=weighted;
-    program->blend[0]=hip_pose::read<Matrix>(output);
+    auto previous_binding=std::exchange(hip_scene::binding,{});
+    hip_scene::binding.common=pose_parent;
+    hip_scene::bind_blend(output);
+    const auto material=[&](unsigned index) {
+        hip_scene::binding.program=hip_scene::programs[index];
+        return hip_scene::model_state(hip_pose::identity,{inverse,inverse,inverse,inverse},{},hip_pose::identity);
+    };
+    const auto program=std::make_shared<scene_source::WorldModelState>(material(5));
+    const auto skin=program->skin;
+    check(skin && skin->joints[0]==weighted && skin->matrices[0]==hip_pose::read<Matrix>(output),
+          "weighted program retains its authored skin and exact anchor");
+    for(unsigned i=0;i<hip_scene::programs.size();++i)if(i!=5)
+        check(!material(i).skin,"rigid program retained a preceding weighted skin");
+    hip_scene::bind_blend(output);
+    check(material(5).skin==skin,"unchanged source skin lost identity across materials");
+    hip_scene::binding=std::move(previous_binding);
     scene_source::WorldDraw draw;draw.animation=transforms->animation;draw.program=program;
     const auto before=std::vector<std::uint8_t>(g_ram,g_ram+kRamSize);
     const auto sampled=visual_state::evaluate(draw,8'333'333);
     near_pose(sampled.model[3][0],.5f,"arbitrary render time evaluates the authored joint");
-    check(sampled.visual_normal.has_value() && sampled.visual_blend.has_value(),"visual normal and skin palette are published");
+    check(sampled.visual_normal.has_value() && sampled.visual_blend,"visual normal and skin palette are published");
     near_pose((*sampled.visual_blend)[0][3][0],2.5f,"weighted matrix follows the same visual clock");
     const auto exact_visual=visual_state::evaluate(draw,weighted.time);
-    check(exact_visual.visual_blend && *exact_visual.visual_blend==program->blend,
+    check(exact_visual.visual_blend && *exact_visual.visual_blend==skin->matrices,
           "visual skin anchor preserves authored EE arithmetic exactly");
     check(std::equal(before.begin(),before.end(),g_ram) &&
           hip_pose::joint_channels(pose_joints).rows[0].local.translation==source_local.translation &&

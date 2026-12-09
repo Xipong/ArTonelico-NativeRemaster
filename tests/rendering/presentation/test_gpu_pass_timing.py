@@ -89,3 +89,18 @@ def test_zero_duration_is_distinct_from_unavailable():
 def test_malformed_or_ambiguous_journal_refused(bad):
     with pytest.raises(ValueError):
         read_passes(bad(fixture()))
+
+
+def test_stage_invocation_counts_follow_the_exact_pipeline_scope():
+    data = fixture()
+    line = '[at1-gpu-invocations] submit=4 list=1 scope=2 pass=1 vertex=54 fragment=0 compute=0'
+    data.insert(-2, line)
+    _, submissions = read_passes(data)
+    scopes = submissions[4][1]['scopes']
+    assert 'invocations' not in scopes[1]
+    assert scopes[2]['invocations'] == {'vertex': 54, 'fragment': 0, 'compute': 0}
+    with pytest.raises(ValueError):
+        read_passes([*data[:-1], line, data[-1]])
+    for malformed in (line.replace('pass=1', 'pass=2'), line.replace('scope=2', 'scope=3')):
+        with pytest.raises(ValueError):
+            read_passes([*fixture()[:-1], malformed, fixture()[-1]])

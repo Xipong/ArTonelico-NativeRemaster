@@ -34,6 +34,18 @@ struct Bounds {
     bool operator==(const Bounds &) const = default;
 };
 
+// Two UV regions retain the gap between groups of nonzero bilinear taps.
+// Each region includes its own filtering halo at the partition boundary.
+struct AtlasFootprint {
+    std::array<Bounds,2> regions{};
+    unsigned count{};
+    Bounds bounds() const noexcept {
+        if(count<2)return regions.front();
+        return {{std::min(regions[0].low[0],regions[1].low[0]),std::min(regions[0].low[1],regions[1].low[1])},
+                {std::max(regions[0].high[0],regions[1].high[0]),std::max(regions[0].high[1],regions[1].high[1])}};
+    }
+};
+
 struct AddressAxis {
     unsigned extent{},mode{},low{},high{};
     auto operator<=>(const AddressAxis &) const = default;
@@ -108,7 +120,7 @@ public:
         nonzero_[pixel/64]|=std::uint64_t(1)<<(pixel%64);
     }
 
-    std::optional<Bounds> support(const Chart &chart) const {
+    std::optional<AtlasFootprint> support(const Chart &chart) const {
         if(nonzero_.empty())return {};
         if(const auto prior=charts_.find(chart);prior!=charts_.end())return prior->second;
         auto value=scan(chart);
@@ -137,7 +149,7 @@ private:
                          64*last+63-std::countl_zero(bits(last))-left};
     }
 
-    std::optional<Bounds> scan(const Chart &chart) const {
+    std::optional<AtlasFootprint> scan(const Chart &chart) const {
         // Include neighboring cells at the authored UV boundary and carry a
         // further half-texel halo into the projected chart. Any uncertainty
         // at a texel center enlarges raster support.
@@ -166,8 +178,12 @@ private:
             spans.push_back({x,x,texel,texel});
         }
 
-        std::array<int,2> first{high[0]+1,high[1]+1},last{low[0]-1,low[1]-1};
+        struct Range { std::array<int,2> first,last; };
+        const Range empty{{high[0]+1,high[1]+1},{low[0]-1,low[1]-1}};
+        std::array ranges{empty,empty};
+        const int middle=low[1]+(high[1]-low[1]+2)/2;
         for(int y=low[1];y<=high[1]+1;++y) {
+            auto &[first,last]=ranges[y>=middle];
             const auto row=std::size_t(chart.axes[1].address(y,height_))*width_;
             for(const auto &span:spans) {
                 const auto edges=occupied_edges(row+span.left,row+span.right);
@@ -181,17 +197,22 @@ private:
                 last[1]=std::max(last[1],std::min(high[1],y));
             }
         }
-        if(first[0]>last[0])return {};
         const Bounds area{{double(chart.extrema[0]),double(chart.extrema[1])},
                           {double(chart.extrema[2]),double(chart.extrema[3])}};
-        const Bounds support{{std::max(area.low[0],double(first[0])),std::max(area.low[1],double(first[1]))},
-                             {std::min(area.high[0],double(last[0])+2),std::min(area.high[1],double(last[1])+2)}};
-        return support!=area ? std::optional{support} : std::nullopt;
+        AtlasFootprint result;
+        for(const auto &[first,last]:ranges) {
+            if(first[0]>last[0])continue;
+            Bounds region{{std::max(area.low[0],double(first[0])),std::max(area.low[1],double(first[1]))},
+                          {std::min(area.high[0],double(last[0])+2),std::min(area.high[1],double(last[1])+2)}};
+            if(region.low[0]<=region.high[0] && region.low[1]<=region.high[1])
+                result.regions[result.count++]=region;
+        }
+        return result;
     }
 
     unsigned width_{},height_{};
     std::vector<std::uint64_t> nonzero_;
-    mutable std::map<Chart,std::optional<Bounds>> charts_;
+    mutable std::map<Chart,std::optional<AtlasFootprint>> charts_;
 };
 
 inline double cross(const Point &a,const Point &b,const Point &p) noexcept {
@@ -206,7 +227,7 @@ struct LocalFootprint {
 // A signed UV chart also covers Type 51 mirrors and irregular quads. Clip
 // each original triangle before mapping to the asset's local XY footprint.
 inline std::optional<LocalFootprint> local_bounds(const scene_source::WorldGeometry &geometry,
-        const UvQuad &uv,const Bounds &support) noexcept {
+        const UvQuad &uv,const Bounds &support,bool trim_only=true) noexcept {
     using Topology=scene_source::WorldTopology;
     const bool rectangle=geometry.topology==Topology::rectangle && geometry.count==2;
     if((!rectangle && (geometry.topology!=Topology::strip || geometry.count!=4)) || geometry.guard_count)return {};
@@ -269,8 +290,35 @@ inline std::optional<LocalFootprint> local_bounds(const scene_source::WorldGeome
         }
     }
     // A small margin does not pay for changing scissor per placement.
-    if(!occupied || !(result.area()<=original.area()*.875))return {};
+    if(!occupied || (trim_only && !(result.area()<=original.area()*.875)))return {};
     return LocalFootprint{result,original};
+}
+
+struct LocalCoverage {
+    LocalFootprint outer;
+    std::array<Bounds,2> regions;
+    unsigned count{};
+};
+
+inline std::optional<LocalCoverage> local_coverage(const scene_source::WorldGeometry &geometry,
+        const UvQuad &uv,const AtlasFootprint &atlas) noexcept {
+    if(geometry.guard_count)return {};
+    if(!atlas.count)return LocalCoverage{};
+    const auto outer=local_bounds(geometry,uv,atlas.bounds(),false);
+    if(!outer)return {};
+    LocalCoverage coverage{*outer,{},1};
+    if(atlas.count==2) {
+        double area=0;
+        for(unsigned i=0;i<2;++i) {
+            auto part=local_bounds(geometry,uv,atlas.regions[i],false);
+            if(!part)break;
+            coverage.regions[i]=part->support;
+            area+=part->support.area();
+            if(i==1 && area<outer->support.area()*.875)coverage.count=2;
+        }
+    }
+    if(coverage.count==1 && outer->support.area()>outer->original.area()*.875)return {};
+    return coverage;
 }
 
 using Scissor=std::array<std::uint32_t,4>;
@@ -328,6 +376,43 @@ inline Scissor project(const LocalFootprint &footprint,const scene_source::Vecto
         cropped[axis+2]=std::uint32_t(last-first);
     }
     return cropped;
+}
+
+// Each row of samples has a single owner, even where filtering halos or a
+// mirrored chart make the projected regions overlap. Rasterize the original
+// triangles with native scissors, preserving edge rules and interpolation.
+struct RasterCoverage {
+    std::array<Scissor,3> strips{};
+    unsigned count{};
+};
+
+inline RasterCoverage raster_coverage(Scissor first,Scissor second,Scissor outer) noexcept {
+    if(!first[2] || !first[3])return {{second},unsigned(second[2] && second[3])};
+    if(!second[2] || !second[3])return {{first},1};
+    std::array rows{first[1],first[1]+first[3],second[1],second[1]+second[3]};
+    std::sort(rows.begin(),rows.end());
+    RasterCoverage result;
+    std::uint64_t area=0;
+    for(unsigned i=1;i<rows.size();++i) {
+        auto y=rows[i-1],height=rows[i]-y;
+        if(!height)continue;
+        bool a=y>=first[1] && y<first[1]+first[3],b=y>=second[1] && y<second[1]+second[3];
+        if(!a && !b)continue;
+        const auto left=a && b ? std::min(first[0],second[0]) : (a ? first[0] : second[0]);
+        const auto right=a && b ? std::max(first[0]+first[2],second[0]+second[2]) :
+            (a ? first[0]+first[2] : second[0]+second[2]);
+        area+=std::uint64_t(right-left)*height;
+        if(result.count) {
+            auto &prior=result.strips[result.count-1];
+            if(prior[0]==left && prior[2]==right-left && prior[1]+prior[3]==y) {
+                prior[3]+=height;
+                continue;
+            }
+        }
+        result.strips[result.count++]={left,y,right-left,height};
+    }
+    if(area>=std::uint64_t(outer[2])*outer[3])return {{outer},1};
+    return result;
 }
 
 } // namespace ps2::renderer::gpu::hw::qmap_alpha_support

@@ -54,8 +54,11 @@ def transform(which, source, software):
             edit(acquire, acquire + '\n        if (drawable.texture) ++::at1::workload_clock::wsi_acquired;')
             present = '        result=at1VkSurfacePresent(g_surface);'
             edit(present, present + '\n        if (result == At1VkStatus_Success) ++::at1::workload_clock::wsi_presented;')
-        edit('const auto sample=visual::clock.sample(PresentationClock::now(),!exact_time);', '''const auto &test_clock=::at1::workload_clock::images();
-    auto sample=visual::clock.sample(PresentationClock::now(),!exact_time);
+        # The newer trace records the post-acquire host sample instant as well.
+        # Preserve that same instant for both the trace and the native clock.
+        instant = 'sample_host' if 'const auto sample_host=PresentationClock::now();' in source else 'PresentationClock::now()'
+        sample = f'const auto sample=visual::clock.sample({instant},!exact_time);'
+        edit(sample, 'const auto &test_clock=::at1::workload_clock::images();\n    ' + sample.removeprefix('const ') + '''
     if (test_clock.active) {
         const auto recorded = test_clock.schedule[test_clock.i];
         if (recorded.source != g_picture.frame || recorded.epoch != sample.epoch)

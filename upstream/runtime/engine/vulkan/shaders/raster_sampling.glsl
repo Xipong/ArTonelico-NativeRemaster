@@ -337,6 +337,18 @@ float gather_linear(vec4 taps, vec2 f) {
     return top+(bottom-top)*f.y;
 }
 
+vec4 covered_gather(ivec2 cell, ivec2 extent, vec2 f) {
+    // Sample exactly between the four texel centers so the gather never
+    // depends on subpixel filtering precision or the sampler's address mode.
+    precise vec2 position=vec2(cell+1)/vec2(extent);
+    precise float alpha=gather_linear(textureGather(sampler2D(decoded_tex,decoded_sampler),position,int(3)),f);
+    if (alpha+0.5<1.0) { discard; }
+    precise float r=gather_linear(textureGather(sampler2D(decoded_tex,decoded_sampler),position,int(0)),f);
+    precise float g=gather_linear(textureGather(sampler2D(decoded_tex,decoded_sampler),position,int(1)),f);
+    precise float b=gather_linear(textureGather(sampler2D(decoded_tex,decoded_sampler),position,int(2)),f);
+    return vec4(r,g,b,alpha);
+}
+
 vec4 covered_linear(vec2 uv, ivec2 size, uvec2 mode, uvec2 mn, uvec2 mx) {
     precise vec2 center=uv-0.5;
     ivec2 cell=ivec2(floor(center));
@@ -346,16 +358,7 @@ vec4 covered_linear(vec2 uv, ivec2 size, uvec2 mode, uvec2 mn, uvec2 mx) {
         ((region.x && (cell.x<int(mn.x) || cell.x>=int(mx.x))) || (region.y && (cell.y<int(mn.y) || cell.y>=int(mx.y))))) {
         return native_decoded_linear(0u,uv,size,mode,mn,mx,true);
     }
-    // Sample exactly between the four texel centers so the gather never
-    // depends on subpixel filtering precision or the sampler's address mode.
-    precise vec2 position=vec2(cell+1)/vec2(extent);
-    precise vec2 f=center-vec2(cell);
-    precise float alpha=gather_linear(textureGather(sampler2D(decoded_tex,decoded_sampler),position,int(3)),f);
-    if (alpha+0.5<1.0) { discard; }
-    precise float r=gather_linear(textureGather(sampler2D(decoded_tex,decoded_sampler),position,int(0)),f);
-    precise float g=gather_linear(textureGather(sampler2D(decoded_tex,decoded_sampler),position,int(1)),f);
-    precise float b=gather_linear(textureGather(sampler2D(decoded_tex,decoded_sampler),position,int(2)),f);
-    return vec4(r,g,b,alpha);
+    return covered_gather(cell,extent,center-vec2(cell));
 }
 
 ivec2 decoded_point_cell(uint b, uint source, vec2 pos, vec2 uv, ivec2 size, uvec2 mode, uvec2 mn, uvec2 mx, vec4 world_bounds) {
@@ -448,7 +451,19 @@ vec4 pc_native_effect_sample(Tex t, vec2 uv, ivec2 logical, uvec2 mode, uvec2 mn
     return pc_round_sample(top+(bottom-top)*f.y);
 }
 
+// World triangle origins are 24-bit codes. Saturating the delta to this
+// range before addition gives the same clamped integer for all source Z.
+uint world_triangle_depth(RasterVertex frag, uint maximum) {
+    int delta=int(clamp(floor(frag.depth_delta),-16777216.0,16777216.0));
+    uint z=uint(max(0,int(frag.world_depth_origin_plus_one)-1+delta));
+    return min(z,maximum);
+}
+
 uint source_depth(RasterVertex frag) {
+#ifdef AT1_MAP_FEEDBACK
+    // Both ordered paths require Z16 or Z16S and World triangle geometry.
+    return world_triangle_depth(frag,65535u);
+#else
     uint setup=setup_base(frag.si);
     bool sampled_qmap=frag.world_depth_origin_plus_one!=0u;
     uint origin=((sampled_qmap)?(frag.world_depth_origin_plus_one-1u):(setups[setup+48u]));
@@ -467,6 +482,7 @@ uint source_depth(RasterVertex frag) {
         }
     }
     return min(z,setups[setup+23u]);
+#endif
 }
 
 vec4 destination_sample(RasterVertex frag, bool local, vec4 attachment) {
@@ -500,6 +516,12 @@ int native_dither(RasterVertex frag, uint b) {
     return int(value<<29u)>>29u;
 }
 
+uvec4 native_byte_frame_merge(uvec4 value, uvec4 previous, uint mask, uint format) {
+    uint effective=mask|((format==1u)?(0xff000000u):(0u));
+    uvec4 lanes=uvec4(effective&255u,(effective>>8u)&255u,(effective>>16u)&255u,effective>>24u);
+    return (value&~lanes)|(previous&lanes);
+}
+
 uvec4 native_frame_merge(uvec4 value, uvec4 previous, uint mask, uint format) {
     if (format==2u || format==10u) {
         uvec4 masks=uvec4(mask&255u,(mask>>8u)&255u,(mask>>16u)&255u,mask>>24u);
@@ -507,9 +529,7 @@ uvec4 native_frame_merge(uvec4 value, uvec4 previous, uint mask, uint format) {
         uint packed_value=(native_pack16(value)&~packed_mask)|(native_pack16(previous)&packed_mask);
         return uvec4((packed_value&31u)<<3u,((packed_value>>5u)&31u)<<3u,((packed_value>>10u)&31u)<<3u,((packed_value>>15u)&1u)<<7u);
     }
-    uint effective=mask|((format==1u)?(0xff000000u):(0u));
-    uvec4 lanes=uvec4(effective&255u,(effective>>8u)&255u,(effective>>16u)&255u,effective>>24u);
-    return (value&~lanes)|(previous&lanes);
+    return native_byte_frame_merge(value,previous,mask,format);
 }
 
 vec4 native_surface_pixel(Tex tex, uint b, ivec2 pixel) {
@@ -659,6 +679,102 @@ vec4 ordered_surface_texel(Tex tex, uint b, vec2 position, bool linear) {
     return floor(clamp(top+(bottom-top)*f.y+vec4(0.5),vec4(0.0),vec4(255.0)));
 }
 
+vec4 decoded_level_zero_bilinear(ivec2 a, ivec2 b1, vec2 f) {
+    precise vec4 tl=roundEven(texelFetch(decoded_tex,a,0)*255.0);
+    precise vec4 bl=roundEven(texelFetch(decoded_tex,ivec2(a.x,b1.y),0)*255.0);
+    precise vec4 top=tl+(roundEven(texelFetch(decoded_tex,ivec2(b1.x,a.y),0)*255.0)-tl)*f.x;
+    precise vec4 bottom=bl+(roundEven(texelFetch(decoded_tex,b1,0)*255.0)-bl)*f.x;
+    return pc_round_sample(top+(bottom-top)*f.y);
+}
+
+ivec4 repeat_modulate_source(RasterVertex frag) {
+    // Repeat on both axes of the complete level-zero view. Keep GS
+    // interpolation in byte space so fractional coverage uses the same AREF.
+    ivec2 size=textureSize(decoded_tex,0);
+    float q=frag.st.z==0.0 ? 1.0 : frag.st.z;
+    precise vec2 center=frag.st.xy/q*vec2(size)-0.5;
+    ivec2 cell=ivec2(floor(center)), mask=size-1;
+    precise vec2 f=center-vec2(cell);
+    ivec2 a=cell&mask,b=(a+1)&mask;
+    ivec4 texel=ivec4(decoded_level_zero_bilinear(a,b,f));
+    float bias=(frag.si&TRUNCATE_TEST_ALPHA)!=0u ? 0.0 : 0.001;
+    precise vec4 color=frag.col+vec4(0.001,0.001,0.001,bias);
+    return clamp((texel*ivec4(color))>>7,ivec4(0),ivec4(255));
+}
+
+#ifdef AT1_STOCK_MODEL_TRIANGLES
+// Point and four-tap filters use the same immutable GS address transform.
+// For repeat modes the bitwise step wraps signed coordinates. For clamp
+// modes it is the identity. Finally restrict every address to the bound view.
+ivec2 stock_triangle_cell(ivec2 cell, ivec2 mask, ivec2 bits, ivec2 low, ivec2 high, ivec2 last) {
+    return min(clamp((cell&mask)|bits,low,high),last);
+}
+
+vec4 stock_triangle_sample(uint b, vec2 uv, ivec2 size, uint flags) {
+    ivec2 extent=textureSize(decoded_tex,0);
+    uint address=setups[b+47u];
+    ivec2 mask=ivec2(setups[b+42u],setups[b+43u]);
+    uint packed_bits=setups[b+46u];
+    ivec2 bits=ivec2(packed_bits&65535u,packed_bits>>16u);
+    uvec2 bounds=uvec2(setups[b+44u],setups[b+45u]);
+    ivec2 low=ivec2(bounds&65535u),high=ivec2(bounds>>16u);
+    if ((flags&F_BILINEAR)==0u) {
+        ivec2 p=stock_triangle_cell(ivec2(floor(uv)),mask,bits,low,high,extent-1);
+        return roundEven(texelFetch(decoded_tex,p,0)*255.0);
+    }
+    bool exact=source_texture_has_alpha_test(b) && (flags&F_TCC)!=0u &&
+        (raster.pc_coverage!=0u || raster.pc_exact_texel_filter!=0u);
+    if (!exact && (address&1u)!=0u && all(equal(extent,size))) {
+        bvec2 region=notEqual(uvec2(address)&uvec2(2u,4u),uvec2(0));
+        precise vec2 position=clamp(uv,mix(vec2(-1e30),vec2(low)+0.5,region),
+            mix(vec2(1e30),vec2(high)+0.5,region));
+        return pc_round_sample(textureLod(sampler2D(decoded_tex,decoded_sampler),position/vec2(size),0.0)*255.0);
+    }
+    precise vec2 center=uv-0.5;
+    ivec2 cell=ivec2(floor(center));
+    precise vec2 f=center-vec2(cell);
+    ivec2 a=stock_triangle_cell(cell,mask,bits,low,high,extent-1);
+    ivec2 b1=stock_triangle_cell(cell+1,mask,bits,low,high,extent-1);
+#ifdef AT1_STOCK_MODEL_COVERAGE
+    // A contiguous 2x2 footprint can reject zero opacity with one alpha
+    // gather. At an address seam the exact taps below remain independent.
+    if (exact && (address&1u)!=0u && (flags&(F_TCC|F_ATE))==(F_TCC|F_ATE) &&
+        (setups[b+7u]&0x330007u)==5u && (setups[b+8u]&255u)!=0u && raster.pc_premultiply==1u &&
+        all(equal(a,cell)) && all(equal(b1,cell+1)))
+        return pc_round_sample(covered_gather(cell,extent,f));
+#endif
+    return decoded_level_zero_bilinear(a,b1,f);
+}
+#endif
+
+#if defined(AT1_MAP_FEEDBACK) && defined(AT1_STOCK_LEVEL_ZERO)
+// The stock feedback shader always compares alpha after exact GS filtering.
+// Both filters fetch the same left texel. The linear filter walks the two
+// rows in order, with the same upper/lower interpolation as native_decoded_linear.
+vec4 ordered_level_zero(uint b, vec2 uv, ivec2 size, bool linear) {
+    precise vec2 center=linear ? uv-0.5 : uv;
+    ivec2 p=ivec2(floor(center));
+    precise vec2 f=center-vec2(p);
+    uvec2 modes=uvec2(setups[b+7u]>>24u,setups[b+7u]>>26u)&3u;
+    uvec2 bounds=uvec2(setups[b+18u],setups[b+19u]);
+    uvec2 lo=bounds&65535u, hi=bounds>>16u;
+    ivec2 last=textureSize(decoded_tex,0)-1;
+    int xl=clamp(wrap_coord(p.x,size.x,modes.x,lo.x,hi.x),0,last.x);
+    int xr=clamp(wrap_coord(p.x+1,size.x,modes.x,lo.x,hi.x),0,last.x);
+    precise vec4 top=vec4(0.0);
+    for (int row=0;row<2;++row) {
+        int y=clamp(wrap_coord(p.y+row,size.y,modes.y,lo.y,hi.y),0,last.y);
+        precise vec4 left=roundEven(texelFetch(decoded_tex,ivec2(xl,y),0)*255.0);
+        if (!linear) return left;
+        precise vec4 right=roundEven(texelFetch(decoded_tex,ivec2(xr,y),0)*255.0);
+        precise vec4 value=left+(right-left)*f.x;
+        if (row==1) return pc_round_sample(top+(value-top)*f.y);
+        top=value;
+    }
+    return top;
+}
+#endif
+
 ivec4 source_rgba(RasterVertex frag, uint b, vec3 dsx, vec3 dsy, bool field, bool covered) {
     uint flags = setups[b];
     uint modes = setups[b + 7u];
@@ -690,6 +806,11 @@ ivec4 source_rgba(RasterVertex frag, uint b, vec3 dsx, vec3 dsy, bool field, boo
             vv = frag.st.y / q * float(1u << th);
         }
 #endif
+#if defined(AT1_MAP_FEEDBACK) && defined(AT1_STOCK_LEVEL_ZERO)
+        precise vec4 t=ordered_level_zero(b,vec2(u,vv),ivec2(1u<<tw,1u<<th),(flags&F_BILINEAR)!=0u);
+#elif defined(AT1_STOCK_MODEL_TRIANGLES)
+        precise vec4 t=stock_triangle_sample(b,vec2(u,vv),ivec2(1u<<tw,1u<<th),flags);
+#else
         uint mu = (modes >> 24u) & 3u;
         uint mv = (modes >> 26u) & 3u;
         uint minu = setups[b + 18u] & 0xFFFFu;
@@ -699,7 +820,13 @@ ivec4 source_rgba(RasterVertex frag, uint b, vec3 dsx, vec3 dsy, bool field, boo
         int sw = int(1u << tw);
         int sh = int(1u << th);
         Tex tex = load_tex(b);
-        uint source_flags = ((field)?(0u):(setups[b + 41u]));
+#ifdef AT1_MAP_FEEDBACK
+        // The ordered HiP material admits only decoded texels and the AF
+        // marker. The vertex carries that marker independently in frag.si.
+        const uint source_flags=0u;
+#else
+        uint source_flags=field ? 0u : setups[b+41u];
+#endif
 #ifdef AT1_NATIVE_SURFACE_FIXED_POINT
         const bool linear=false;
 #else
@@ -729,12 +856,21 @@ ivec4 source_rgba(RasterVertex frag, uint b, vec3 dsx, vec3 dsy, bool field, boo
         // not cross AREF just because a native UNORM sampler rounds differently.
         // Leave proven all-pass/all-fail PC draws and RGB-only textures on
         // hardware filtering; retain exact taps for the actual coverage gate.
+#ifdef AT1_MAP_FEEDBACK
+        // GEQUAL alpha coverage always needs the exact GS bilinear taps.
+        const bool exact_texel_filter=true;
+#else
         bool exact_texel_filter=field || (source_texture_has_alpha_test(b) &&
             (!(raster.pc_material!=0u) || ((raster.pc_coverage!=0u || (raster.pc_exact_texel_filter!=0u)) && (flags&F_TCC)!=0u)));
+#endif
 #ifndef AT1_STOCK_LEVEL_ZERO
         // The admitted native level-zero program needs only decoded point or
         // bilinear samples. Exclude alternate resource paths from its SPIR-V.
-        bool replacement = !field && raster.pc_scene_rgba8!=0u;
+#ifdef AT1_MAP_FEEDBACK
+        const bool replacement=false;
+#else
+        bool replacement=!field && raster.pc_scene_rgba8!=0u;
+#endif
         bool direct_color = tex.tpsm == 0u || tex.tpsm == 1u || tex.tpsm == 2u || tex.tpsm == 0x0Au;
         bool material = !field && (frag.si & MATERIAL_AF) != 0u && (source & ~1048576u) == 0u && linear &&
                        (flags & F_ZTE) != 0u && ((modes >> 8u) & 2u) != 0u && (replacement || direct_color);
@@ -755,11 +891,14 @@ ivec4 source_rgba(RasterVertex frag, uint b, vec3 dsx, vec3 dsy, bool field, boo
             }
         }
         NativeMip mip=native_mip_pick(b,(((flags&F_FST)!=0u)?(1.0):(frag.st.z)),linear);
+#ifndef AT1_MAP_FEEDBACK
         if (captured_band_only) {
             t=captured_backdrop_band(tex,b,frag.st.xy/16.0,linear);
         } else if ((source & 4194304u) != 0u) {
             t=captured_backdrop_band(tex,b,vec2(u,vv),mip.linear);
-        } else if (!replacement && setups[b+52u]!=0u && (mip.level!=0u || mip.fraction!=0.0 || (source&4096u)==0u)) {
+        } else
+#endif
+        if (!replacement && setups[b+52u]!=0u && (mip.level!=0u || mip.fraction!=0.0 || (source&4096u)==0u)) {
             precise vec2 uv=vec2(u,vv);
             ivec2 size=ivec2(sw,sh);
             uvec2 mode=uvec2(mu,mv);
@@ -770,7 +909,9 @@ ivec4 source_rgba(RasterVertex frag, uint b, vec3 dsx, vec3 dsy, bool field, boo
                 precise vec4 next=native_mip_sample(mip.level+1u,uv,size,mode,mn,mx,mip.linear,(flags&F_FST)!=0u,exact_texel_filter);
                 t=pc_round_sample(t+(next-t)*mip.fraction);
             }
-        } else if ((source & 4096u) != 0u) {
+        }
+#ifndef AT1_MAP_FEEDBACK
+        else if ((source & 4096u) != 0u) {
             t=native_surface_sample(tex,b,vec2(u,vv),ivec2(sw,sh),uvec2(mu,mv),uvec2(minu,minv),uvec2(maxu,maxv),mip.linear);
         } else if ((source & 8u) != 0u) {
             t=ordered_surface_texel(tex,b,frag.pos.xy,linear);
@@ -793,7 +934,9 @@ ivec4 source_rgba(RasterVertex frag, uint b, vec3 dsx, vec3 dsy, bool field, boo
             } else {
                 t = pc_hd_sample(b,vec2(u,vv),linear,frag.world_uv_bounds,exact_texel_filter);
             }
-        } else
+        }
+#endif
+        else
 #endif
         if ((flags & F_BILINEAR) == 0u) {
             t=decoded_point(b,source,frag.pos.xy,vec2(u,vv),ivec2(sw,sh),uvec2(mu,mv),
@@ -827,6 +970,7 @@ ivec4 source_rgba(RasterVertex frag, uint b, vec3 dsx, vec3 dsy, bool field, boo
                 t = pc_round_sample(native_decoded_linear(0u, uv, size, mode, mn, mx,exact_texel_filter));
             }
         }
+#endif
 #endif
         int tr = int(t.x);
         int tg = int(t.y);

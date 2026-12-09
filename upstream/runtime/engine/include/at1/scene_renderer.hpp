@@ -25,6 +25,7 @@ struct EffectImage {
 struct EffectSnapshot {
     At1VkTexture color{}, depth{};
     At1VkDescriptorSet sampled{}, original{};
+    bool local_color{}; // this target's coverage needs no snapshot backing
 };
 struct EffectPlan {
     struct Batch {
@@ -38,6 +39,7 @@ struct EffectPlan {
         std::uint64_t part{};
         bool authored_clip{};
         std::uint64_t incarnation{}; // witnessed primitive reset, within the world generation
+        bool operator==(const Sprite &) const = default;
     };
     std::vector<Vertex> vertices;
     std::vector<Sprite> sprites;
@@ -85,6 +87,8 @@ public:
     // mesh/quad authors. Retain each emitted author's exact index for motion
     // tracking instead of inferring identities from material coincidences.
     static bool accepts_direct(const effect_author::Group &source);
+    // Any surviving primitive covers each pixel at most once per logical draw.
+    static bool rectangular_coverage(const effect_author::SurfaceDraw &) noexcept;
     static std::optional<EffectPlan> compile_direct(const effect_author::Group &source,
         std::span<const EffectTarget> targets, std::span<const EffectImage> images,
         std::span<std::size_t> author_indices, hse_geometry::Trig trig = {});

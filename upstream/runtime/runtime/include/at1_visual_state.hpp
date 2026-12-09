@@ -812,6 +812,27 @@ class SceneSampler {
         bool used{};
     };
     std::unordered_map<std::shared_ptr<const Animation>,SampledAnimation> animations_;
+public:
+    struct SampledSkin {
+        std::shared_ptr<scene_source::SkinPalette> palette;
+        std::int64_t time{};
+        bool used{};
+
+        template<class Build>
+        std::shared_ptr<const scene_source::SkinPalette> at(const std::shared_ptr<const scene_source::WorldSkin> &source,
+                                                            std::int64_t sample_time,Build build) {
+            if(!used || time!=sample_time) {
+                used=false;
+                build(palette);
+                time=sample_time;
+                used=true;
+            }
+            if(palette)return palette;
+            return {source,&source->matrices};
+        }
+    };
+private:
+    std::unordered_map<std::shared_ptr<const scene_source::WorldSkin>,SampledSkin> skins_;
     struct SampledUv {
         std::array<std::uint32_t,2> words{};
         std::int64_t time{};
@@ -838,11 +859,12 @@ public:
         cameras.begin(source,time,scene_history);
         begin_observations(actors_);
         begin_observations(animations_);
+        begin_observations(skins_);
         begin_observations(uvs_);
         begin_observations(memberships_);
         begin_observations(observations_);
     }
-    void reset() {cameras.reset();observations_.clear();actors_.clear();animations_.clear();uvs_.clear();memberships_.clear();}
+    void reset() {cameras.reset();observations_.clear();actors_.clear();animations_.clear();skins_.clear();uvs_.clear();memberships_.clear();}
 
     std::int64_t retirement(const std::shared_ptr<WorldLifetime> &life) {
         auto &membership=memberships_[life];
@@ -859,6 +881,8 @@ public:
         at->second.used=true;
         return at->second.reader.get();
     }
+
+    SampledSkin &skin(const std::shared_ptr<const scene_source::WorldSkin> &source) { return skins_[source]; }
 
     auto sample_uv(const std::shared_ptr<const scene_source::WorldUvAnimation> &clip,std::int64_t time) {
         auto [at,inserted]=uvs_.try_emplace(clip);
@@ -984,8 +1008,7 @@ inline void evaluate_into(WorldDraw &draw,VisualTime time) {
     if(captured_parent!=primary)apply(captured_parent);
     // Retain the captured parent as the base for a partial live override.
     if(live_parent!=captured_parent && (live_parent!=primary || captured_parent))apply(live_parent);
-    bool animated=false;
-    if(draw.program)for(const auto &binding:draw.program->blend_animation)animated|=bool(binding.animation);
+    const bool animated=draw.program && draw.program->skin && draw.program->skin->animated();
     if(!draw.animation && !animated)return;
     // One render operation pins each distinct skeleton once. Source authors
     // may publish another value at the same game timestamp, so the next
@@ -1013,22 +1036,27 @@ inline void evaluate_into(WorldDraw &draw,VisualTime time) {
             throw std::runtime_error("Invalid visual animation joint");
         draw.visual_normal=normal;
     }
-    if(draw.program) {
-        if(animated) {
-            draw.visual_blend=draw.program->blend;
-            for(unsigned i=0;i<draw.program->blend_animation.size();++i) {
-                const auto &binding=draw.program->blend_animation[i];
-                if(!binding.animation)continue;
+    if(animated) {
+        const auto build=[&](std::shared_ptr<scene_source::SkinPalette> &palette) {
+            const auto &skin=*draw.program->skin;
+            const auto active=[&](const auto &joint) {return joint.animation && joint.time.time_ns!=time.time_ns;};
+            if(std::ranges::none_of(skin.joints,active)) {palette.reset();return;}
+            // Every slot is assigned below. A retained mesh keeps its prior
+            // palette, while an unreferenced sample can reuse its allocation.
+            if(!palette || palette.use_count()!=1)palette=std::make_shared_for_overwrite<scene_source::SkinPalette>();
+            for(unsigned i=0;i<skin.joints.size();++i) {
+                const auto &binding=skin.joints[i];
                 // The authored source palette uses EE multiply/add rounding.
-                // Keep those exact bytes at its anchor; visual timestamps use
-                // the continuous native skeleton and inverse-bind product.
-                if(binding.time.time_ns==time.time_ns)continue;
+                if(!active(binding)) {(*palette)[i]=skin.matrices[i];continue;}
                 Matrix world,normal;
                 if(!lease(binding.animation).sample(time.time_ns,binding.joint,world,normal))
                     throw std::runtime_error("Invalid visual skin joint");
-                (*draw.visual_blend)[i]=scene_camera::multiply(world,binding.inverse_bind);
+                (*palette)[i]=scene_camera::multiply(world,binding.inverse_bind);
             }
-        }
+        };
+        SceneSampler::SampledSkin standalone;
+        auto &skin=active_scene_sampler ? active_scene_sampler->skin(draw.program->skin) : standalone;
+        draw.visual_blend=skin.at(draw.program->skin,time.time_ns,build);
     }
 }
 inline WorldDraw evaluate(const WorldDraw &source,VisualTime time) {

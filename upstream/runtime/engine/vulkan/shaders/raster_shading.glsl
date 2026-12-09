@@ -2,6 +2,18 @@
 #include "raster_fragment_input.glsl"
 #include "raster_depth.glsl"
 
+ivec3 native_blend_rgb(uint b, uint modes, ivec3 src, int a, uvec4 previous) {
+    ivec3 dst=ivec3(previous.rgb);
+    ivec3 source_a=native_rgb_operand((modes>>12u)&3u,src,dst);
+    ivec3 source_b=native_rgb_operand((modes>>14u)&3u,src,dst);
+    ivec3 source_d=native_rgb_operand((modes>>18u)&3u,src,dst);
+    uint factor=(modes>>16u)&3u;
+    int c=int(setups[b+9u]&255u);
+    if (factor==0u) { c=a; }
+    if (factor==1u) { c=(((setups[b+3u]&15u)==1u)?(128):(int(previous.a))); }
+    return (((source_a-source_b)*c)>>uvec3(7u))+source_d;
+}
+
 Shaded native_shaded(RasterVertex frag, uint b, ivec4 rgba, uvec4 previous, bool keep_alpha, bool keep_depth) {
     uint flags=setups[b];
     uint modes=setups[b+7u];
@@ -12,7 +24,6 @@ Shaded native_shaded(RasterVertex frag, uint b, ivec4 rgba, uvec4 previous, bool
     Shaded s;
     s.keep_depth=keep_depth;
     s.factor=float(min(a,128))/128.0;
-    ivec3 dst=ivec3(previous.rgb);
     ivec3 src=ivec3(r,g,bl);
     ivec3 rgb=src;
     if (native_color_mode==3u || native_color_mode==4u) {
@@ -23,14 +34,7 @@ Shaded native_shaded(RasterVertex frag, uint b, ivec4 rgba, uvec4 previous, bool
         rgb=(src*c+ivec3(bias))>>uvec3(7u);
     } else if (raster.bmode==5u && native_color_mode!=2u && (flags&F_ABE)!=0u &&
                ((flags&F_PABE)==0u || (a&128)!=0)) {
-        ivec3 source_a=native_rgb_operand((modes>>12u)&3u,src,dst);
-        ivec3 source_b=native_rgb_operand((modes>>14u)&3u,src,dst);
-        ivec3 source_d=native_rgb_operand((modes>>18u)&3u,src,dst);
-        uint factor=(modes>>16u)&3u;
-        int c=int(setups[b+9u]&255u);
-        if (factor==0u) { c=a; }
-        if (factor==1u) { c=(((setups[b+3u]&15u)==1u)?(128):(int(previous.a))); }
-        rgb=(((source_a-source_b)*c)>>uvec3(7u))+source_d;
+        rgb=native_blend_rgb(b,modes,src,a,previous);
     }
     uint frame_format=setups[b+3u]&15u;
     if (raster.bmode==5u && (flags&F_DTHE)!=0u && (frame_format==2u || frame_format==10u)) {
@@ -205,9 +209,7 @@ vec4 color(RasterVertex frag, Shaded s) {
 }
 
 float pc_world_depth(RasterVertex frag) {
-    int delta=int(clamp(floor(frag.depth_delta),-16777216.0,16777216.0));
-    uint z=uint(max(0,int(frag.world_depth_origin_plus_one)-1+delta));
-    return sample_depth(min(z,setups[setup_base(frag.si)+23u]));
+    return sample_depth(world_triangle_depth(frag,setups[setup_base(frag.si)+23u]));
 }
 
 bool pc_coverage(uint alpha, uint b) {

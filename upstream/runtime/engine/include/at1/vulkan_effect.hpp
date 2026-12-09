@@ -54,6 +54,8 @@ public:
         std::map<const Resources *,std::vector<const EffectVisualState *>> visual_channels_;
         mutable std::int64_t sampled_time_ns_{-1};
         mutable const Resources *sampled_resources_{};
+        mutable const Resources *snapshot_fallback_source_{};
+        mutable std::shared_ptr<const Resources> snapshot_fallback_;
         mutable std::uint64_t sampled_content_key_{};
         mutable std::vector<std::shared_ptr<const SpriteParameters>> sampled_sprites_;
     };
@@ -97,7 +99,8 @@ private:
     bool prepare_impl(const effect_author::Group &,EffectTarget,hse_source::Opacity,hse_geometry::Trig,
         std::shared_ptr<const effect_author::Group>,std::unique_ptr<Recording> &,TakeRecording=nullptr,void *context=nullptr);
     std::shared_ptr<Resources> prepare_resources(const effect_author::Group &,EffectTarget,
-        hse_source::Opacity,hse_geometry::Trig,std::vector<SpriteKey> &identities,const Resources *previous=nullptr);
+        hse_source::Opacity,hse_geometry::Trig,std::vector<SpriteKey> &identities,
+        const Resources *previous,bool retain_source) const;
     At1VkBuffer upload_geometry(std::vector<Vertex> &,std::uint64_t &offset) const;
     struct Storage;
     std::shared_ptr<Storage> storage_;

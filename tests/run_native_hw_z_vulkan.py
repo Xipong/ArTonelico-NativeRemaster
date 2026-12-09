@@ -45,6 +45,13 @@ def main():
     env.update(XDG_RUNTIME_DIR=str(obj), XDG_CACHE_HOME=str(obj / 'cache'),
                AT1_TEST_SOFTWARE_ADAPTER='1', PS2_TILE_THREAD='0', PS2_DECODE_CACHE='0')
     if field:
+        regional = subprocess.run([binary, 'regional-depth'], env=env | {'AT1_RENDER_TAIL_TRACE': '1:1'},
+                                  capture_output=True, text=True, timeout=120)
+        if regional.returncode or 'Validation Error' in regional.stdout + regional.stderr:
+            raise RuntimeError(f'regional depth exit {regional.returncode}\n{regional.stdout}{regional.stderr}')
+        exports = re.findall(r'kind=scene-depth-export frame=1 a=1 b=(\d+)', regional.stderr)
+        assert list(map(int, exports)) == [256, 128, 16, 2688], regional.stderr
+        print(regional.stdout, end='', flush=True)
         for material in ('textured', 'varied', 'sparse'):
             images = []
             cases = [('grouped', []), ('separate', [])]
