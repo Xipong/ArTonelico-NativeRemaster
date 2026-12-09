@@ -17,36 +17,6 @@ namespace {
 
 inline std::int32_t simm(std::uint32_t w) { return static_cast<std::int16_t>(w & 0xFFFFu); }
 
-std::vector<std::uint8_t> g_probes;
-
-bool load_probes() {
-    const char *spec = std::getenv("PS2_IOP_PROBE");
-    if (!spec) return false;
-    g_probes.assign(kRamSize / 32, 0);
-    for (const char *p = spec; *p;) {
-        char *end = nullptr;
-        const std::uint32_t a = static_cast<std::uint32_t>(std::strtoul(p, &end, 16)) & (kRamSize - 1);
-        g_probes[a >> 5] |= static_cast<std::uint8_t>(1u << ((a >> 2) & 7u));
-        p = *end ? end + 1 : end;
-    }
-    return true;
-}
-
-void probe(const Cpu &c, std::uint32_t pc) {
-    const kernel::Thread *t = kernel::current();
-    std::fprintf(stderr, "[iop-probe] 0x%08X a0 %08X a1 %08X a2 %08X a3 %08X v0 %08X v1 %08X s0 %08X s1 %08X ra %08X thread %d time %llu\n", pc, c.r[4], c.r[5], c.r[6],
-                 c.r[7], c.r[2], c.r[3], c.r[16], c.r[17], c.r[31], t ? t->id : 0, static_cast<unsigned long long>(kernel::now()));
-    static const char *reg = std::getenv("PS2_IOP_PROBE_MEM");
-    if (reg) {
-        const std::uint32_t base = phys(c.r[std::atoi(reg) & 31]);
-        if (base + 64 <= kRamSize) {
-            std::fprintf(stderr, "[iop-probe]   r%s:", reg);
-            for (std::uint32_t i = 0; i < 16; ++i) std::fprintf(stderr, " %08X", ram32(base + i * 4));
-            std::fprintf(stderr, "\n");
-        }
-    }
-}
-
 void bad(Cpu &c, std::uint32_t pc, std::uint32_t w) {
     std::fprintf(stderr, "[iop] unknown instruction %08X at 0x%08X (ra 0x%08X)\n", w, pc, c.r[31]);
     kernel::fault("unknown instruction");
@@ -62,13 +32,6 @@ std::uint32_t fetch(std::uint32_t pc) {
 
 namespace {
 
-// Decode once, run from a table. Every word of IOP RAM has one entry: the word as it was decoded and what the switch below needs
-// from it (the operation and its three register numbers; the immediate, the shift amount and the jump target are cheap to take from
-// the word again). Before an entry is used its word is compared with the word in RAM now, and decoded again when they differ, so
-// every way code reaches RAM (modules loaded and relocated, the HLE copies, DMA, a save state loaded, a store of the IOP itself) is
-// seen without a hook in any of them: a changed instruction is never run from an old decode. The zeroed table is the decode of
-// word 0 (sll r0, r0, 0 = nop), so it needs no filling. Timing is untouched: one instruction is still one cycle of the budget, and
-// the switch is asked after every instruction as before.
 enum Op : std::uint8_t {
     kNop = 0,  // also every register operation whose result goes to r0
     kSll, kSrl, kSra, kSllv, kSrlv, kSrav, kJr, kJalr, kSyscall, kBreak, kMfhi, kMthi, kMflo, kMtlo, kMult, kMultu, kDiv, kDivu,
@@ -77,17 +40,8 @@ enum Op : std::uint8_t {
     kLb, kLh, kLwl, kLw, kLbu, kLhu, kLwr, kSb, kSh, kSwl, kSw, kSwr, kHle, kBad,
 };
 
-struct Decoded {
-    std::uint32_t word;
-    std::uint8_t op, rs, rt, rd;
-};
-static_assert(sizeof(Decoded) == 8);
-
-Decoded g_decoded[kRamSize / 4];
-
-Decoded decode(std::uint32_t w) {
-    const auto rs = static_cast<std::uint8_t>((w >> 21) & 31u), rt = static_cast<std::uint8_t>((w >> 16) & 31u),
-               rd = static_cast<std::uint8_t>((w >> 11) & 31u);
+Op decode(std::uint32_t w) {
+    const unsigned rt = (w >> 16) & 31u, rd = (w >> 11) & 31u;
     auto op = kBad;
     switch (w >> 26) {
     case 0x00: {
@@ -132,29 +86,19 @@ Decoded decode(std::uint32_t w) {
     case kHleOpcode: op = kHle; break;
     default: break;
     }
-    return Decoded{w, static_cast<std::uint8_t>(op), rs, rt, rd};
+    return op;
 }
 
 }
 
-// Blocks: a run of instructions that ends with a branch or jump and its delay slot (or before an instruction
-// that calls out of the interpreter: system call, HLE function, COP0, break) is decoded once into a list of operations with
-// everything they need taken out of the word already (the immediate sign-extended, the branch target as an offset from the block's
-// start, the shift amount), and is run as a whole: one check of its words against RAM instead of one per instruction, one look at
-// the budget, no program counter kept per instruction and no "switch wanted" question after each one (only a call out of the
-// interpreter can raise it, and none happens inside a block). A block is keyed by its physical start, so a mirror or a kseg
-// address runs the same block; the addresses it needs come from the virtual pc it was entered at.
-//
-// Exactness: a block runs only when the budget covers all its instructions (otherwise the instructions run one by one as before),
-// so the budget is decremented exactly as before. Whatever a block cannot do by itself (a load or store that is not plain RAM, any
-// store while PS2_WATCH_IOP is on, a store into the block's own words) makes that instruction give the block up before it does
-// anything: pc, npc and the budget are set to what the one-by-one loop has at that instruction, and the one-by-one loop runs it,
-// asks the switch after it as always and goes on. A block is entered only where the one-by-one loop has just asked the switch (or
-// another block ended, which cannot change it), never in a delay slot.
+// A block contains straight-line instructions and an optional branch with its delay slot.
+// Its physical address and source words identify it across RAM mirrors and code replacement.
+// Blocks charge their entire instruction budget before entry. A mapped access or store into
+// the block restores the PC and budget at that instruction before invoking the memory bus.
+// Slice tails and delay slots execute one word with the same instruction implementations.
 namespace {
 
-// 8 bytes, so a block touches no more memory than the one-by-one loop's table: the word itself (also what is checked against RAM;
-// the operation takes its fields from it), and where its code is
+// Each cached word carries its threaded opcode and position within the block.
 struct BlockOp {
     std::uint32_t w;
     std::int16_t code;   // the operation's block label, as an offset from the block code's first label
@@ -208,13 +152,13 @@ std::uint32_t build_block(std::uint32_t p, const std::int16_t *code) {
     const std::uint32_t first = p >> 2, last = kRamSize / 4;
     unsigned n = 0;
     while (n < kMaxBlock && first + n < last) {
-        const Decoded d = decode(ram32(p + n * 4));
-        if (!in_block(d.op)) break;
-        if (ends_block(d.op)) {
+        const Op op = decode(ram32(p + n * 4));
+        if (!in_block(op)) break;
+        if (ends_block(op)) {
             // the branch and its delay slot, if that is an ordinary instruction (no branch, nothing that calls out)
             if (n + 1 >= kMaxBlock || first + n + 1 >= last) break;
-            const Decoded slot = decode(ram32(p + (n + 1) * 4));
-            if (in_block(slot.op) && !ends_block(slot.op)) n += 2;
+            const Op slot = decode(ram32(p + (n + 1) * 4));
+            if (in_block(slot) && !ends_block(slot)) n += 2;
             break;
         }
         ++n;
@@ -225,7 +169,7 @@ std::uint32_t build_block(std::uint32_t p, const std::int16_t *code) {
     BlockOp *ops = g_arena.data() + at + kHeadOps;
     for (unsigned i = 0; i < n; ++i) {
         const std::uint32_t w = ram32(p + i * 4);
-        ops[i] = BlockOp{w, code[decode(w).op], static_cast<std::uint8_t>(i), 0};
+        ops[i] = BlockOp{w, code[decode(w)], static_cast<std::uint8_t>(i), 0};
     }
     ops[n] = BlockOp{n ? 0u : ram32(p), code[kBad], static_cast<std::uint8_t>(n), 0};
     for (std::uint32_t q = p; q < p + (n ? n : 1) * 4; q += 4) g_code_lines[q >> 12] |= std::uint64_t{1} << ((q >> 6) & 63u);
@@ -249,24 +193,11 @@ inline bool block_valid(std::uint32_t at) {
 
 }
 
-// The one-by-one loop is threaded: every operation ends in its own copy of "next instruction" (DISPATCH) and jumps straight to the
-// next operation's code, which the processor's branch prediction follows far better than one shared switch. The program counter,
-// the next one and the budget live in locals; they are written back to the Cpu before every call that could look at them or change
-// them (system call, HLE function, COP0 status, hardware load or store, a fault) and read back after it, and on every way out.
+// Both cached blocks and individual instructions enter the same threaded operations.
+// Publish PC, next PC and budget at guest-visible callbacks and slice boundaries.
 void execute(Cpu &c, std::int64_t &budget_out) {
-    static const bool probing = load_probes();
-    // PS2_IOP_BLOCKS=0: every instruction one by one, as before the blocks (to compare); PS2_IOP_PROBE needs that too
-    static const bool blocks = !probing && !(std::getenv("PS2_IOP_BLOCKS") && std::getenv("PS2_IOP_BLOCKS")[0] == '0');
-    static void *const kCode[] = {
-        &&op_nop, &&op_sll, &&op_srl, &&op_sra, &&op_sllv, &&op_srlv, &&op_srav, &&op_jr, &&op_jalr, &&op_syscall, &&op_break,
-        &&op_mfhi, &&op_mthi, &&op_mflo, &&op_mtlo, &&op_mult, &&op_multu, &&op_div, &&op_divu,
-        &&op_addu, &&op_subu, &&op_and, &&op_or, &&op_xor, &&op_nor, &&op_slt, &&op_sltu,
-        &&op_regimm, &&op_j, &&op_jal, &&op_beq, &&op_bne, &&op_blez, &&op_bgtz, &&op_addiu, &&op_slti, &&op_sltiu, &&op_andi,
-        &&op_ori, &&op_xori, &&op_lui, &&op_cop0,
-        &&op_lb, &&op_lh, &&op_lwl, &&op_lw, &&op_lbu, &&op_lhu, &&op_lwr, &&op_sb, &&op_sh, &&op_swl, &&op_sw, &&op_swr, &&op_hle,
-        &&op_bad};
-    static_assert(std::size(kCode) == kBad + 1);
-    // the block code of each operation; the ones that never are in a block lead nowhere (kBad is the block's end)
+    // Null entries execute at a kernel boundary. The last two labels finish a cached
+    // block or return from one instruction at a slice boundary.
     static const void *const kBlockCode[] = {
         &&b_nop, &&b_sll, &&b_srl, &&b_sra, &&b_sllv, &&b_srlv, &&b_srav, &&b_jr, &&b_jalr, nullptr, nullptr,
         &&b_mfhi, &&b_mthi, &&b_mflo, &&b_mtlo, &&b_mult, &&b_multu, &&b_div, &&b_divu,
@@ -274,11 +205,11 @@ void execute(Cpu &c, std::int64_t &budget_out) {
         &&b_regimm, &&b_j, &&b_jal, &&b_beq, &&b_bne, &&b_blez, &&b_bgtz, &&b_addiu, &&b_slti, &&b_sltiu, &&b_andi,
         &&b_ori, &&b_xori, &&b_lui, nullptr,
         &&b_lb, &&b_lh, &&b_lwl, &&b_lw, &&b_lbu, &&b_lhu, &&b_lwr, &&b_sb, &&b_sh, &&b_swl, &&b_sw, &&b_swr, nullptr,
-        &&b_end};
-    static_assert(std::size(kBlockCode) == kBad + 1);
-    static const std::array<std::int16_t, kBad + 1> kBlockOff = [] {
-        std::array<std::int16_t, kBad + 1> off{};
-        for (unsigned i = 0; i <= kBad; ++i) {
+        &&b_end, &&single_done};
+    static_assert(std::size(kBlockCode) == kBad + 2);
+    static const std::array<std::int16_t, kBad + 2> kBlockOff = [] {
+        std::array<std::int16_t, kBad + 2> off{};
+        for (unsigned i = 0; i < off.size(); ++i) {
             const std::ptrdiff_t d = kBlockCode[i] ? static_cast<const char *>(kBlockCode[i]) - static_cast<const char *>(kBlockCode[0]) : 0;
             if (d < INT16_MIN || d > INT16_MAX) std::abort();  // the block code is a few kilobytes
             off[i] = static_cast<std::int16_t>(d);
@@ -291,7 +222,8 @@ void execute(Cpu &c, std::int64_t &budget_out) {
     std::uint32_t next = c.pc, after = c.npc;  // c.pc and c.npc
     std::uint32_t *const r = c.r;
     std::uint32_t pc, w, rs, rt, rd;
-    Decoded d;
+    BlockOp single[2]{};
+    single[1].code = kBlockOff.back();
     // the running block: its virtual start, the pc after it (set by its branch), its physical bytes, its size and its operation
     std::uint32_t base = 0, bnext = 0, bp = 0, bbytes = 0, bn = 0;
     const BlockOp *e = nullptr;
@@ -308,35 +240,11 @@ void execute(Cpu &c, std::int64_t &budget_out) {
     } while (0)
 #define DISPATCH()                                                                                                               \
     do {                                                                                                                         \
-        if (blocks && after == next + 4) {                                                                                       \
+        if (after == next + 4) {                                                                                                 \
             from_at = 0;                                                                                                         \
             goto block;                                                                                                          \
         }                                                                                                                        \
         goto step;                                                                                                               \
-    } while (0)
-#define STEP()                                                                                                                   \
-    do {                                                                                                                         \
-        if (budget-- <= 0) LEAVE();                                                                                              \
-        pc = next;                                                                                                               \
-        if (probing) {                                                                                                           \
-            const std::uint32_t a_ = pc & (kRamSize - 1);                                                                        \
-            if (g_probes[a_ >> 5] & (1u << ((a_ >> 2) & 7u))) probe(c, pc);                                                      \
-        }                                                                                                                        \
-        const std::uint32_t p_ = phys(pc);                                                                                       \
-        if (p_ < 0x00800000u) [[likely]] {                                                                                       \
-            Decoded &e_ = g_decoded[(p_ & (kRamSize - 1)) >> 2];                                                                 \
-            const std::uint32_t w_ = ram32(p_);                                                                                  \
-            if (e_.word != w_) [[unlikely]] e_ = decode(w_);                                                                     \
-            d = e_;                                                                                                              \
-        } else {                                                                                                                 \
-            SAVE();                                                                                                              \
-            d = decode(kernel::fetch_special(pc));                                                                               \
-            LOAD();                                                                                                              \
-        }                                                                                                                        \
-        next = after;                                                                                                            \
-        after += 4;                                                                                                              \
-        w = d.word, rs = d.rs, rt = d.rt, rd = d.rd;                                                                             \
-        goto *kCode[d.op];                                                                                                       \
     } while (0)
 #define NEXT()                                                                                                                   \
     do {                                                                                                                         \
@@ -344,40 +252,10 @@ void execute(Cpu &c, std::int64_t &budget_out) {
         if (kernel::switch_pending()) LEAVE();                                                                                   \
         DISPATCH();                                                                                                              \
     } while (0)
-// RAM (and its mirrors below 8 MB) inline, as read8..write32 in hw.cpp do it; everything else, and every store while
-// PS2_WATCH_IOP is on, through them
-#define LOADS(out, a, type, slow)                                                                                                \
-    do {                                                                                                                         \
-        const std::uint32_t a_ = (a), p_ = phys(a_);                                                                             \
-        if (p_ < 0x00800000u) [[likely]] {                                                                                       \
-            type v_;                                                                                                             \
-            std::memcpy(&v_, g_ram + (p_ & (kRamSize - 1)), sizeof(type));                                                       \
-            out = v_;                                                                                                            \
-        } else {                                                                                                                 \
-            SAVE();                                                                                                              \
-            out = slow(a_);                                                                                                      \
-            LOAD();                                                                                                              \
-        }                                                                                                                        \
-    } while (0)
-#define STORES(a, v, type, slow)                                                                                                 \
-    do {                                                                                                                         \
-        const std::uint32_t a_ = (a), p_ = phys(a_);                                                                             \
-        const type v_ = static_cast<type>(v);                                                                                    \
-        if (p_ < 0x00800000u && !g_watch_hi) [[likely]] {                                                                        \
-            std::memcpy(g_ram + (p_ & (kRamSize - 1)), &v_, sizeof(type));                                                       \
-            if (code_line(p_ & (kRamSize - 1)) || code_line((p_ + sizeof(type) - 1) & (kRamSize - 1))) ++g_epoch;                \
-        } else {                                                                                                                 \
-            SAVE();                                                                                                              \
-            slow(a_, v_);                                                                                                        \
-            LOAD();                                                                                                              \
-        }                                                                                                                        \
-    } while (0)
+// Cold mapped-memory and self-modifying operations run with the CPU context published.
+#define LOADS(out, a, slow) do { SAVE(); out = slow(a); LOAD(); } while (0)
+#define STORES(a, v, type, slow) do { SAVE(); slow(a, static_cast<type>(v)); LOAD(); } while (0)
 #define SIMM (static_cast<std::uint32_t>(simm(w)))
-#define BRANCH_IF(cond)                                                                                                          \
-    do {                                                                                                                         \
-        if (cond) after = pc + 4 + (SIMM << 2);                                                                                  \
-        NEXT();                                                                                                                  \
-    } while (0)
 
     // the first instruction runs one by one: the switch may be wanted already, and the loop leaves after one instruction then
     goto step;
@@ -416,8 +294,38 @@ enter: {
     e = g_arena.data() + at + kHeadOps;
     goto *(block_code + e->code);
 }
-step:
-    STEP();
+step: {
+    if (budget-- <= 0) LEAVE();
+    pc = next;
+    if (phys(pc) < 0x00800000u) w = ram32(phys(pc));
+    else {
+        SAVE();
+        w = kernel::fetch_special(pc);
+        LOAD();
+    }
+    next = after;
+    after += 4;
+    const auto op = decode(w);
+    switch (op) {
+    case kSyscall: SAVE(); kernel::syscall(c, pc); LOAD(); NEXT();
+    case kBreak: std::fprintf(stderr, "[iop] break at 0x%08X\n", pc); NEXT();
+    case kCop0: rs = (w >> 21) & 31u; rt = (w >> 16) & 31u; rd = (w >> 11) & 31u; goto op_cop0;
+    case kHle: goto op_hle;
+    case kBad: goto op_bad;
+    default: break;
+    }
+    // A slice boundary or delay slot can require exactly one instruction.
+    // Its continuation returns the branch target to npc; it never links blocks.
+    single[0].w = w;
+    e = single;
+    base = pc;
+    bnext = after;
+    bp = bbytes = 0;
+    goto *kBlockCode[op];
+}
+single_done:
+    after = bnext;
+    NEXT();
 
 // fields of the running block operation's word
 #define RS ((e->w >> 21) & 31u)
@@ -425,7 +333,7 @@ step:
 #define RD ((e->w >> 11) & 31u)
 #define SA ((e->w >> 6) & 31u)
 #define SIMM_E (static_cast<std::uint32_t>(simm(e->w)))
-// block code: every operation ends with BNEXT; GIVE_UP hands the instruction to the one-by-one loop (see above)
+// Each normal operation continues via BNEXT. GIVE_UP publishes the mapped access to the bus.
 // (the empty asm differs in every copy, so the compiler cannot fold the copies into one shared jump, which predicts worse)
 #define BNEXT()                                                                                                                  \
     do {                                                                                                                         \
@@ -433,14 +341,18 @@ step:
         asm volatile("" ::"i"(__COUNTER__));                                                                                     \
         goto *(block_code + e->code);                                                                                            \
     } while (0)
-#define GIVE_UP(op)                                                                                                              \
-    do {                                                                                                                         \
-        pc = base + e->idx * 4u;                                                                                                 \
-        next = e->idx + 1u == bn ? bnext : pc + 4;                                                                               \
-        after = next + 4;                                                                                                        \
-        budget += bn - (e->idx + 1u);                                                                                            \
-        w = e->w, rs = (w >> 21) & 31u, rt = (w >> 16) & 31u, rd = (w >> 11) & 31u;                                             \
-        goto op;                                                                                                                 \
+#define GIVE_UP(op)                                                          \
+    do {                                                                     \
+        if (e != single) {                                                   \
+            pc = base + e->idx * 4u;                                         \
+            next = e->idx + 1u == bn ? bnext : pc + 4;                       \
+            after = next + 4;                                                \
+            budget += bn - (e->idx + 1u);                                    \
+        }                                                                    \
+        w = e->w;                                                            \
+        rs = (w >> 21) & 31u;                                                \
+        rt = (w >> 16) & 31u;                                                \
+        goto op;                                                             \
     } while (0)
 #define BLOAD(out, type, op)                                                                                                     \
     do {                                                                                                                         \
@@ -587,71 +499,6 @@ b_end: {
     goto block;
 }
 
-op_nop: NEXT();
-op_sll: r[rd] = r[rt] << ((w >> 6) & 31u); NEXT();
-op_srl: r[rd] = r[rt] >> ((w >> 6) & 31u); NEXT();
-op_sra: r[rd] = static_cast<std::uint32_t>(static_cast<std::int32_t>(r[rt]) >> ((w >> 6) & 31u)); NEXT();
-op_sllv: r[rd] = r[rt] << (r[rs] & 31u); NEXT();
-op_srlv: r[rd] = r[rt] >> (r[rs] & 31u); NEXT();
-op_srav: r[rd] = static_cast<std::uint32_t>(static_cast<std::int32_t>(r[rt]) >> (r[rs] & 31u)); NEXT();
-op_jr: after = r[rs]; NEXT();
-op_jalr: { const std::uint32_t t = r[rs]; r[rd] = pc + 8; after = t; NEXT(); }
-op_syscall: SAVE(); kernel::syscall(c, pc); LOAD(); NEXT();
-op_break: std::fprintf(stderr, "[iop] break at 0x%08X\n", pc); NEXT();
-op_mfhi: r[rd] = c.hi; NEXT();
-op_mthi: c.hi = r[rs]; NEXT();
-op_mflo: r[rd] = c.lo; NEXT();
-op_mtlo: c.lo = r[rs]; NEXT();
-op_mult: {
-    const std::int64_t m = static_cast<std::int64_t>(static_cast<std::int32_t>(r[rs])) * static_cast<std::int32_t>(r[rt]);
-    c.lo = static_cast<std::uint32_t>(m);
-    c.hi = static_cast<std::uint32_t>(static_cast<std::uint64_t>(m) >> 32);
-    NEXT();
-}
-op_multu: {
-    const std::uint64_t m = static_cast<std::uint64_t>(r[rs]) * r[rt];
-    c.lo = static_cast<std::uint32_t>(m);
-    c.hi = static_cast<std::uint32_t>(m >> 32);
-    NEXT();
-}
-op_div: {
-    const auto n = static_cast<std::int32_t>(r[rs]), q = static_cast<std::int32_t>(r[rt]);
-    if (q == 0) { c.lo = n < 0 ? 1u : 0xFFFFFFFFu; c.hi = static_cast<std::uint32_t>(n); }
-    else if (n == INT32_MIN && q == -1) { c.lo = static_cast<std::uint32_t>(INT32_MIN); c.hi = 0; }
-    else { c.lo = static_cast<std::uint32_t>(n / q); c.hi = static_cast<std::uint32_t>(n % q); }
-    NEXT();
-}
-op_divu:
-    if (r[rt] == 0) { c.lo = 0xFFFFFFFFu; c.hi = r[rs]; }
-    else { c.lo = r[rs] / r[rt]; c.hi = r[rs] % r[rt]; }
-    NEXT();
-op_addu: r[rd] = r[rs] + r[rt]; NEXT();
-op_subu: r[rd] = r[rs] - r[rt]; NEXT();
-op_and: r[rd] = r[rs] & r[rt]; NEXT();
-op_or: r[rd] = r[rs] | r[rt]; NEXT();
-op_xor: r[rd] = r[rs] ^ r[rt]; NEXT();
-op_nor: r[rd] = ~(r[rs] | r[rt]); NEXT();
-op_slt: r[rd] = static_cast<std::int32_t>(r[rs]) < static_cast<std::int32_t>(r[rt]); NEXT();
-op_sltu: r[rd] = r[rs] < r[rt]; NEXT();
-op_regimm: {
-    const bool link = (rt & 0x1Eu) == 0x10u;
-    const bool taken = (rt & 1u) ? static_cast<std::int32_t>(r[rs]) >= 0 : static_cast<std::int32_t>(r[rs]) < 0;
-    if (link) r[31] = pc + 8;
-    BRANCH_IF(taken);
-}
-op_j: after = (pc & 0xF0000000u) | ((w & 0x03FFFFFFu) << 2); NEXT();
-op_jal: r[31] = pc + 8; after = (pc & 0xF0000000u) | ((w & 0x03FFFFFFu) << 2); NEXT();
-op_beq: BRANCH_IF(r[rs] == r[rt]);
-op_bne: BRANCH_IF(r[rs] != r[rt]);
-op_blez: BRANCH_IF(static_cast<std::int32_t>(r[rs]) <= 0);
-op_bgtz: BRANCH_IF(static_cast<std::int32_t>(r[rs]) > 0);
-op_addiu: r[rt] = r[rs] + SIMM; NEXT();
-op_slti: r[rt] = static_cast<std::int32_t>(r[rs]) < simm(w); NEXT();
-op_sltiu: r[rt] = r[rs] < SIMM; NEXT();
-op_andi: r[rt] = r[rs] & (w & 0xFFFFu); NEXT();
-op_ori: r[rt] = r[rs] | (w & 0xFFFFu); NEXT();
-op_xori: r[rt] = r[rs] ^ (w & 0xFFFFu); NEXT();
-op_lui: r[rt] = w << 16; NEXT();
 op_cop0:
     if (rs == 0) r[rt] = rd == 12 ? c.status : rd == 13 ? c.cause : rd == 14 ? c.epc : rd == 15 ? 0x1Fu : 0u;
     else if (rs == 4) {
@@ -662,22 +509,22 @@ op_cop0:
         c.status = (c.status & ~0xFu) | ((c.status >> 2) & 0xFu);
     }
     NEXT();
-op_lb: { std::uint8_t v; LOADS(v, r[rs] + SIMM, std::uint8_t, read8); r[rt] = static_cast<std::uint32_t>(static_cast<std::int8_t>(v)); NEXT(); }
-op_lh: { std::uint16_t v; LOADS(v, r[rs] + SIMM, std::uint16_t, read16); r[rt] = static_cast<std::uint32_t>(static_cast<std::int16_t>(v)); NEXT(); }
+op_lb: { std::uint8_t v; LOADS(v, r[rs] + SIMM, read8); r[rt] = static_cast<std::uint32_t>(static_cast<std::int8_t>(v)); NEXT(); }
+op_lh: { std::uint16_t v; LOADS(v, r[rs] + SIMM, read16); r[rt] = static_cast<std::uint32_t>(static_cast<std::int16_t>(v)); NEXT(); }
 op_lwl: {
     const std::uint32_t a = r[rs] + SIMM, shift = (3u - (a & 3u)) * 8u;
     std::uint32_t mem;
-    LOADS(mem, a & ~3u, std::uint32_t, read32);
+    LOADS(mem, a & ~3u, read32);
     r[rt] = (mem << shift) | (shift ? (r[rt] & ((1u << shift) - 1u)) : 0u);
     NEXT();
 }
-op_lw: { std::uint32_t v; LOADS(v, r[rs] + SIMM, std::uint32_t, read32); r[rt] = v; NEXT(); }
-op_lbu: { std::uint8_t v; LOADS(v, r[rs] + SIMM, std::uint8_t, read8); r[rt] = v; NEXT(); }
-op_lhu: { std::uint16_t v; LOADS(v, r[rs] + SIMM, std::uint16_t, read16); r[rt] = v; NEXT(); }
+op_lw: { std::uint32_t v; LOADS(v, r[rs] + SIMM, read32); r[rt] = v; NEXT(); }
+op_lbu: { std::uint8_t v; LOADS(v, r[rs] + SIMM, read8); r[rt] = v; NEXT(); }
+op_lhu: { std::uint16_t v; LOADS(v, r[rs] + SIMM, read16); r[rt] = v; NEXT(); }
 op_lwr: {
     const std::uint32_t a = r[rs] + SIMM, shift = (a & 3u) * 8u;
     std::uint32_t mem;
-    LOADS(mem, a & ~3u, std::uint32_t, read32);
+    LOADS(mem, a & ~3u, read32);
     r[rt] = (mem >> shift) | (shift ? (r[rt] & ~(0xFFFFFFFFu >> shift)) : 0u);
     NEXT();
 }
@@ -686,7 +533,7 @@ op_sh: STORES(r[rs] + SIMM, r[rt], std::uint16_t, write16); NEXT();
 op_swl: {
     const std::uint32_t a = r[rs] + SIMM, shift = (3u - (a & 3u)) * 8u;
     std::uint32_t mem;
-    LOADS(mem, a & ~3u, std::uint32_t, read32);
+    LOADS(mem, a & ~3u, read32);
     STORES(a & ~3u, (r[rt] >> shift) | (shift ? (mem & ~(0xFFFFFFFFu >> shift)) : 0u), std::uint32_t, write32);
     NEXT();
 }
@@ -694,7 +541,7 @@ op_sw: STORES(r[rs] + SIMM, r[rt], std::uint32_t, write32); NEXT();
 op_swr: {
     const std::uint32_t a = r[rs] + SIMM, shift = (a & 3u) * 8u;
     std::uint32_t mem;
-    LOADS(mem, a & ~3u, std::uint32_t, read32);
+    LOADS(mem, a & ~3u, read32);
     STORES(a & ~3u, (r[rt] << shift) | (shift ? (mem & ((1u << shift) - 1u)) : 0u), std::uint32_t, write32);
     NEXT();
 }
@@ -719,7 +566,6 @@ op_bad:
 #undef LEAVE
 #undef DISPATCH
 #undef NEXT
-#undef STEP
 #undef BNEXT
 #undef GIVE_UP
 #undef BLOAD
@@ -734,7 +580,6 @@ op_bad:
 #undef LOADS
 #undef STORES
 #undef SIMM
-#undef BRANCH_IF
 }
 
 }

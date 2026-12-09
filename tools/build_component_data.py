@@ -17,7 +17,8 @@ import stat
 from typing import NamedTuple
 
 from asset_filesystem import (directory_fd, new_file_at, parent_fd, regular_at,
-                              staged_directory, sync_directory, synced_output, write_new)
+                              staged_directory, sync_directory, synced_output, write_new,
+                              portable_name, portable_tree, file_stamp)
 from at1_iso_root import BOOT_PROGRAM, ELF_SHA256, ISO_BYTES, ISO_SHA256, SOURCE_INDEX_SHA256, SECTOR, read_exact
 import install_rpk_assets as rpk
 import install_stream_audio as streams
@@ -33,8 +34,6 @@ MAX_DIRECTORY_BYTES = 16 << 20
 MAX_CNF = 64 << 10
 MAX_ELF = 64 << 20
 CHUNK = 1 << 20
-_SEGMENT = re.compile(r'[A-Za-z0-9_][A-Za-z0-9_.-]*\Z', re.ASCII)
-_DEVICE = re.compile(r'(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])\Z')
 _SHA = re.compile(r'[0-9a-f]{64}\Z')
 _DECIMAL = re.compile(r'(?:0|[1-9][0-9]{0,10})\Z')
 
@@ -43,16 +42,6 @@ class Extent(NamedTuple):
     offset: int
     size: int
     path: str
-
-
-def _portable_name(name):
-    return (0 < len(name) <= 255 and _SEGMENT.fullmatch(name) and not name.endswith('.')
-            and not _DEVICE.fullmatch(name.split('.')[0].upper()))
-
-
-def _portable_path(path):
-    parts = path.split('/', MAX_DEPTH + 2)
-    return len(parts) <= MAX_DEPTH + 2 and all(_portable_name(name) for name in parts)
 
 
 def _both(data, offset, width):
@@ -151,7 +140,7 @@ def _disc_plan(read, logical):
                         raise ValueError('unsupported ISO9660 file name/version')
                     name = name[:-2]
                 folded = name.lower()
-                if not _portable_name(name) or folded in names:
+                if not portable_name(name) or folded in names:
                     raise ValueError('unsafe, duplicate or case-colliding ISO9660 name')
                 names.add(folded)
                 if len(occupied) >= MAX_ROWS:
@@ -200,32 +189,8 @@ def _disc_plan(read, logical):
         cursor = row.offset + row.size
     if len(extents) > MAX_ROWS:
         raise ValueError('too many component extents')
-    _tree(row.path for row in extents)
+    portable_tree((row.path for row in extents), MAX_DEPTH + 2)
     return extents
-
-
-def _tree(paths):
-    """Expected directory trie, refusing Windows aliases at every depth."""
-    root = {}
-    for path in paths:
-        if not _portable_path(path):
-            raise ValueError('unsafe component path')
-        node = root
-        parts = path.split('/')
-        for i, part in enumerate(parts):
-            key = part.lower()
-            leaf = i == len(parts) - 1
-            if key not in node:
-                node[key] = (part, None if leaf else {})
-            elif leaf or node[key][0] != part or node[key][1] is None:
-                raise ValueError('case-colliding or aliasing component path')
-            if not leaf:
-                node = node[key][1]
-    return root
-
-
-def _stamp(st):
-    return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
 
 
 @contextmanager
@@ -233,12 +198,12 @@ def _source(path):
     parent, name = parent_fd(path)
     try:
         with regular_at(parent, name) as stream:
-            state = _stamp(os.fstat(stream.fileno()))
+            state = file_stamp(os.fstat(stream.fileno()))
             size = state[2]
 
             def unchanged():
-                if (state != _stamp(os.fstat(stream.fileno())) or
-                        state != _stamp(os.stat(name, dir_fd=parent, follow_symlinks=False))):
+                if (state != file_stamp(os.fstat(stream.fileno())) or
+                        state != file_stamp(os.stat(name, dir_fd=parent, follow_symlinks=False))):
                     raise ValueError('disc source changed during import')
 
             def bounded(offset, count):
@@ -378,14 +343,14 @@ def _validate(root):
         except ValueError as e:
             raise ValueError(f'{e}: {path!r}') from e
         with stream:
-            now = _stamp(os.fstat(stream.fileno()))
+            now = file_stamp(os.fstat(stream.fileno()))
             if stamps.setdefault(path, now) != now:
                 raise ValueError(f'component file changed during validation: {path!r}')
             if expected_size is not None and now[2] != expected_size:
                 raise ValueError(f'component file size differs from layout: {path!r} '
                                  f'(bytes: expected {expected_size}, found {now[2]})')
             yield stream, now[2]
-            if _stamp(os.fstat(stream.fileno())) != now:
+            if file_stamp(os.fstat(stream.fileno())) != now:
                 raise ValueError(f'component file changed during validation: {path!r}')
 
     def metadata(path, limit):
@@ -421,7 +386,7 @@ def _validate(root):
     paths = [r['path'] for r in inventory if r['path'] not in virtual_paths and r['path'] not in gaps]
     for prefix, bank in banks.values():
         paths.extend(f'{prefix}/{name}' for name in bank.files)
-    tree = _tree([*paths, MANIFEST])
+    tree = portable_tree([*paths, MANIFEST], MAX_DEPTH + 2)
     _verify_roster(root, tree, retired)
     raw_manifest = metadata(MANIFEST, MAX_MANIFEST)
     try:
@@ -477,11 +442,11 @@ def validate_component_data_dir(root: Path) -> dict:
     """Verify the complete installed component directory."""
     fd = directory_fd(root)
     try:
-        start = _stamp(os.fstat(fd))
+        start = file_stamp(os.fstat(fd))
         result = _validate(fd)
         check = directory_fd(root)
         try:
-            if _stamp(os.fstat(check)) != start:
+            if file_stamp(os.fstat(check)) != start:
                 raise ValueError('component directory changed during validation')
         finally:
             os.close(check)

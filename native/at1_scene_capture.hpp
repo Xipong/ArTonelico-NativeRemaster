@@ -1,9 +1,6 @@
 #pragma once
 #include "at1_actor_projection.hpp"
 #include "at1_scene_registry.hpp"
-// Motion source and opt-in evidence at the real scene draw wrapper. Neither
-// observes a whole scene or replays a guest draw. Moving parts carry values,
-// not dereferenceable guest pointers, into the ordered render stream.
 #include "ps2/at1_motion_ingress.hpp"
 #include "ps2/memory.hpp"
 #include "at1_battle_pointer.hpp"
@@ -16,9 +13,7 @@
 #include <array>
 #include <atomic>
 #include <bit>
-#include <cstdio>
 #include <cstring>
-#include <mutex>
 #include <span>
 #include <stdexcept>
 #include <type_traits>
@@ -31,52 +26,16 @@ constexpr unsigned kActorBytes = at1_scene_registry::actor_bytes;
 constexpr unsigned kContextBytes = 1184;
 // Four scalar loads in source-bound actor draw 0x1b5034, not a guessed camera.
 constexpr unsigned kOriginAddress = at1_actor_projection::field_origin_address;
-struct Actor {
-    std::uint64_t registration_generation{};
-    std::uint32_t source_address{}; // provenance only, never dereferenced by a consumer
-    std::array<std::uint8_t, kActorBytes> bytes{};
-};
-struct Frame {
-    std::uint64_t transaction{}, source_frame{};
-    std::uint64_t observation_epoch{};
-    std::array<Actor, kActors> actors{};
-    std::array<std::uint8_t, kContextBytes> context_before{}, context_after{};
-    std::array<std::uint8_t,16> origin_before{}, origin_after{};
-    bool table_unchanged{}, actor_positions_restored{}, origin_unchanged{};
-};
-struct Stats { std::uint64_t begun{}, completed{}, rejected{}, interrupted{}; };
-// One EE producer owns pending state, the report reader receives a value copy.
-// Two bounded immutable source endpoints; no per-frame allocation or I/O.
-inline std::atomic<bool> enabled{false};
-inline std::uint64_t (*frame_number)() = nullptr; // set before EE startup
-inline Frame pending, retained, previous;
-inline Stats stats;
-inline std::uint32_t pending_sp{}, pending_ra{};
-inline std::uint64_t pending_epoch{}, observation_epoch{1};
-inline bool active{}, have_retained{}, have_previous{};
-inline std::mutex report_mutex;
+inline std::uint64_t (*frame_number)() = nullptr;
 inline void reset_actor_scene() noexcept;
 inline void actor_membership(unsigned,at1_scene_registry::ActorRegistration,at1_scene_registry::ActorRegistration);
-inline void configure(bool on, std::uint64_t (*number)() = nullptr) {
-    // Host startup/shutdown only: never reconfigure beneath a running EE.
-    enabled.store(on);
-    ++observation_epoch;
+inline void configure(std::uint64_t (*number)() = nullptr) {
     frame_number = number;
-    at1_scene_registry::source_membership=number ? actor_membership : nullptr;
+    at1_scene_registry::source_membership = number ? actor_membership : nullptr;
     reset_actor_scene();
-    active = have_retained = have_previous = false;
-    pending = {}; retained = {}; previous = {}; stats = {};
 }
-// Native source observations never span guest replacement.
-inline void retire_for_guest_reset(bool reset_world=true) {
-    ++observation_epoch;
-    if(reset_world) reset_actor_scene();
-    if(!enabled.load(std::memory_order_relaxed))return;
-    std::lock_guard lock(report_mutex);
-    if(active)++stats.interrupted;
-    active=have_retained=have_previous=false;
-    pending_sp=pending_ra=0;
-    pending_epoch=0;
+inline void retire_for_guest_reset(bool reset_world = true) {
+    if (reset_world) reset_actor_scene();
 }
 inline bool range(unsigned address, unsigned size) {
     return address >= 0x100000 && address <= kRamSize-size && !(address & 15);
@@ -391,7 +350,7 @@ inline Part *prepare_part(ActorState &actor,unsigned ordinal,const at1_actor_pro
 // Only its published values cross threads; the renderer never reads RAM.
 inline void simulation_updated(const Cpu &c) {
     const auto address=c.r[16].w[0];
-    if(!frame_number || enabled.load(std::memory_order_relaxed) || !range(address,kActorBytes) ||
+    if(!frame_number || !range(address,kActorBytes) ||
        ld32(address+48) || ld32(address+52))return;
     auto *actor=resolve_actor(address);if(!actor)return;
     const scene_source::VisualTime time{scene_source::visual_epoch,
@@ -472,7 +431,7 @@ inline bool texture_ready(unsigned descriptor) {
 
 inline bool publish_warm_pose(Cpu &c) {
     const auto emit=at1_geometry::world_actor_submit.load(std::memory_order_acquire);
-    if(!emit || !frame_number || enabled.load(std::memory_order_relaxed) || c.r[30].w[0]!=context)return false;
+    if(!emit || !frame_number || c.r[30].w[0]!=context)return false;
     const auto sp=c.r[29].w[0],sprite=c.r[20].w[0],address=sprite-64u;
     const auto *cel=at1_actor_projection::current_pose(c);
     const auto *turn=at1_actor_projection::field_presentation(c);
@@ -566,7 +525,7 @@ inline bool publish_warm_pose(Cpu &c) {
 
 inline bool prepare(Cpu &c,bool publish_registers=true) {
     pending={};
-    if(!frame_number || enabled.load(std::memory_order_relaxed) ||
+    if(!frame_number ||
        !at1_geometry::world_submit.load(std::memory_order_acquire) || c.r[30].w[0]!=context)return false;
     const auto sp=c.r[29].w[0],sprite=c.r[20].w[0],address=sprite-64u;
     const auto *cel=at1_actor_projection::current_pose(c);
@@ -603,7 +562,7 @@ inline bool prepare(Cpu &c,bool publish_registers=true) {
 }
 
 inline bool active(const Cpu &c) noexcept {
-    return !enabled.load(std::memory_order_relaxed) && c.r[30].w[0]==context &&
+    return c.r[30].w[0]==context &&
         at1_actor_projection::field_presentation(c) &&
         at1_actor_projection::uses_material(c,at1_actor_projection::MaterialRoute::field_actor);
 }
@@ -825,92 +784,4 @@ inline void reset_actor_scene() noexcept {
     actor_scene::pending={};actor_scene::source_check={};
     for(auto &actor:actor_scene::actors)actor.reset();
 }
-inline void begin(const Cpu &c) {
-    if(!enabled.load(std::memory_order_relaxed))return;
-    if(active){++stats.interrupted;active=false;}
-    ++stats.begun;
-    if(!range(c.r[29].w[0]-16u,16) || !source_matches()) {++stats.rejected;return;}
-    pending={};pending.transaction=stats.begun;
-    pending.source_frame=frame_number?frame_number():0;
-    pending_epoch=observation_epoch;
-    pending.observation_epoch=pending_epoch;
-    pending_sp=c.r[29].w[0];pending_ra=c.r[31].w[0];
-    for(unsigned i=0;i<kActors;++i){
-        const auto registration=at1_scene_registry::actors.registration(i);
-        auto &actor=pending.actors[i];
-        actor.registration_generation=registration.generation;
-        actor.source_address=registration.address;
-        if(!actor.source_address)continue;
-        if(!range(actor.source_address,kActorBytes)){++stats.rejected;return;}
-        // Duplicate entries may be legitimate but cannot prove identity for a
-        // replay snapshot. Preserve the game; refuse only this observation.
-        for(unsigned j=0;j<i;++j)if(pending.actors[j].source_address==actor.source_address){++stats.rejected;return;}
-        std::memcpy(actor.bytes.data(),ram_access_range(actor.source_address,kActorBytes),kActorBytes);
-    }
-    std::memcpy(pending.context_before.data(),ram_access_range(0xd01850,kContextBytes),kContextBytes);
-    std::memcpy(pending.origin_before.data(),ram_access_range(kOriginAddress,16),16);
-    active=true;
-}
-// One EE writer, value-copy readers. A rejected/interrupted observation leaves a
-// transaction gap, so it cannot accidentally bridge motion over the failure.
-inline void retain_completed(const Frame &frame) {
-    std::lock_guard lock(report_mutex);
-    have_previous=have_retained;
-    if(have_retained)previous=retained;
-    retained=frame;have_retained=true;++stats.completed;
-}
-struct Pair { Frame before{}, after{}; };
-inline bool consecutive(const Frame &a,const Frame &b) {
-    return a.transaction && a.transaction!=~std::uint64_t{} && b.transaction==a.transaction+1 &&
-        a.source_frame!=~std::uint64_t{} && b.source_frame==a.source_frame+1 &&
-        a.observation_epoch && a.observation_epoch==b.observation_epoch &&
-        a.observation_epoch==observation_epoch;
-}
-inline bool latest_pair(Pair &out) {
-    std::lock_guard lock(report_mutex);
-    if(!have_previous||!have_retained||!consecutive(previous,retained))return false;
-    out={previous,retained};return true;
-}
-inline void end(const Cpu &c) {
-    if(!enabled.load(std::memory_order_relaxed)||!active)return;
-    active=false;
-    if(observation_epoch!=pending_epoch || c.r[29].w[0]!=pending_sp-16u ||
-       ld32(c.r[29].w[0]+8)!=pending_ra || !source_matches() ||
-       (frame_number && frame_number()!=pending.source_frame)) {++stats.rejected;return;}
-    pending.table_unchanged=true;pending.actor_positions_restored=true;
-    for(unsigned i=0;i<kActors;++i){
-        const auto &actor=pending.actors[i];
-        const auto registration=at1_scene_registry::actors.registration(i);
-        const auto pointer=registration.address;
-        if(pointer!=actor.source_address||registration.generation!=actor.registration_generation){pending.table_unchanged=false;continue;}
-        if(pointer && std::memcmp(actor.bytes.data()+96,ram_access_range(pointer+96,16),16))pending.actor_positions_restored=false;
-    }
-    std::memcpy(pending.context_after.data(),ram_access_range(0xd01850,kContextBytes),kContextBytes);
-    std::memcpy(pending.origin_after.data(),ram_access_range(kOriginAddress,16),16);
-    pending.origin_unchanged=pending.origin_before==pending.origin_after;
-    retain_completed(pending);
-}
-inline bool latest(Frame &out) {
-    std::lock_guard lock(report_mutex);
-    if(!have_retained)return false;
-    out=retained;return true;
-}
-// Called after the EE has joined. The report owns actor and camera values.
-inline bool write_report(std::FILE *file) {
-    if(!file)return false;
-    Frame f;const bool available=latest(f);
-    std::fprintf(file,"{\"format\":\"at1-native-scene-observation-v2\",\"begun\":%llu,\"completed\":%llu,\"rejected\":%llu,\"interrupted\":%llu,\"available\":%s",(unsigned long long)stats.begun,(unsigned long long)stats.completed,(unsigned long long)stats.rejected,(unsigned long long)stats.interrupted,available?"true":"false");
-    const auto hex=[&](const auto &bytes){for(auto byte:bytes)std::fprintf(file,"%02x",unsigned(byte));};
-    if(available){
-        std::fprintf(file,",\"transaction\":%llu,\"source_frame\":%llu,\"table_unchanged\":%s,\"actor_positions_restored\":%s,\"context_before\":\"",(unsigned long long)f.transaction,(unsigned long long)f.source_frame,f.table_unchanged?"true":"false",f.actor_positions_restored?"true":"false");hex(f.context_before);
-        std::fputs("\",\"origin_before\":\"",file);hex(f.origin_before);
-        std::fputs("\",\"origin_after\":\"",file);hex(f.origin_after);
-        std::fprintf(file,"\",\"origin_unchanged\":%s,\"actor_generation_identity_proven\":false,\"origin_source_address\":%u",f.origin_unchanged?"true":"false",kOriginAddress);
-        std::fputs(",\"context_after\":\"",file);hex(f.context_after);std::fputs("\",\"actors\":[",file);
-        bool comma=false;for(unsigned i=0;i<kActors;++i){const auto &actor=f.actors[i];if(!actor.source_address)continue;
-            std::fprintf(file,"%s{\"slot\":%u,\"source_address\":%u,\"bytes\":\"",comma?",":"",i,actor.source_address);hex(actor.bytes);std::fputs("\"}",file);comma=true;}
-        std::fputc(']',file);
-    }
-    std::fputs("}\n",file);return !std::ferror(file);
-}
-}
+} // namespace ps2::at1_scene_capture

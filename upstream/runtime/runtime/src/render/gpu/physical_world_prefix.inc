@@ -2,7 +2,7 @@
 // A capture owns the exact three attachment planes at the prefix boundary.
 // Source objects, captures, and display tickets retain independent lifetimes.
 struct PhysicalPaintBase {
-    std::array<std::uint32_t,7> layout;
+    std::array<std::uint32_t,6> layout;
     std::array<std::uint8_t,4> clear;
     std::shared_ptr<const OwnedScene::Seed> seed;
     std::uint64_t seed_revision{};
@@ -11,7 +11,7 @@ struct PhysicalPaintBase {
 PhysicalPaintBase physical_paint_base(const OwnedScene &scene) {
     PhysicalPaintBase out;
     out.layout={scene.width,scene.height,scene.logical_w,scene.logical_h,scene.scale,
-        std::bit_cast<std::uint32_t>(scene.projection),std::bit_cast<std::uint32_t>(g_round)};
+        std::bit_cast<std::uint32_t>(scene.projection)};
     out.clear=scene.clear;
     out.seed=scene.seed;
     out.seed_revision=scene.seed ? scene.seed->revision : 0;

@@ -429,8 +429,7 @@ typedef struct
     drflac_uint8 pExtraData[1];
 } drflac;
 
-#include <stdio.h>
-DRFLAC_API drflac* drflac_open_file_handle(FILE* file);
+DRFLAC_API drflac* drflac_open(drflac_read_proc onRead, drflac_seek_proc onSeek, drflac_tell_proc onTell, void* pUserData);
 DRFLAC_API void drflac_close(drflac* pFlac);
 DRFLAC_API drflac_uint64 drflac_read_pcm_frames_s32(drflac* pFlac, drflac_uint64 framesToRead, drflac_int32* pBufferOut);
 DRFLAC_API drflac_uint64 drflac_read_pcm_frames_s16(drflac* pFlac, drflac_uint64 framesToRead, drflac_int16* pBufferOut);
@@ -1032,37 +1031,6 @@ static DRFLAC_INLINE drflac_uint64 drflac__be2host_64(drflac_uint64 n)
 }
 
 
-static DRFLAC_INLINE drflac_uint32 drflac__le2host_32(drflac_uint32 n)
-{
-    if (!drflac__is_little_endian()) {
-        return drflac__swap_endian_uint32(n);
-    }
-
-    return n;
-}
-
-static DRFLAC_INLINE drflac_uint32 drflac__le2host_32_ptr_unaligned(const void* pData)
-{
-    const drflac_uint8* pData8 = (const drflac_uint8*)pData;
-
-    return
-        (drflac_uint32)pData8[0] <<  0 |
-        (drflac_uint32)pData8[1] <<  8 |
-        (drflac_uint32)pData8[2] << 16 |
-        (drflac_uint32)pData8[3] << 24;
-}
-
-
-static DRFLAC_INLINE drflac_uint32 drflac__unsynchsafe_32(drflac_uint32 n)
-{
-    drflac_uint32 result = 0;
-    result |= (n & 0x7F000000) >> 3;
-    result |= (n & 0x007F0000) >> 2;
-    result |= (n & 0x00007F00) >> 1;
-    result |= (n & 0x0000007F) >> 0;
-
-    return result;
-}
 
 
 /* The CRC code below is based on this document: http://zlib.net/crc_v3.txt */
@@ -5438,16 +5406,11 @@ static drflac_bool32 drflac__seek_to_pcm_frame__seek_table(drflac* pFlac, drflac
 
 typedef struct
 {
-    drflac_read_proc onRead;
-    drflac_seek_proc onSeek;
-    drflac_tell_proc onTell;
-    void* pUserData;
     drflac_uint32 sampleRate;
     drflac_uint8  channels;
     drflac_uint8  bitsPerSample;
     drflac_uint64 totalPCMFrameCount;
     drflac_uint16 maxBlockSizeInPCMFrames;
-    drflac_uint64 runningFilePos;
     drflac_bool32 hasMetadataBlocks;
     drflac_bs bs;                           /* <-- A bit streamer is required for loading data during initialization. */
 
@@ -5670,57 +5633,14 @@ static drflac_bool32 drflac__init_private(drflac_init_info* pInit, drflac_read_p
     }
 
     DRFLAC_ZERO_MEMORY(pInit, sizeof(*pInit));
-    pInit->onRead       = onRead;
-    pInit->onSeek       = onSeek;
-    pInit->onTell       = onTell;
-    pInit->pUserData    = pUserData;
-
     pInit->bs.onRead    = onRead;
     pInit->bs.onSeek    = onSeek;
     pInit->bs.onTell    = onTell;
     pInit->bs.pUserData = pUserData;
     drflac__reset_cache(&pInit->bs);
 
-
-    /* Skip over any ID3 tags. */
-    for (;;) {
-        if (onRead(pUserData, id, 4) != 4) {
-            return DRFLAC_FALSE;    /* Ran out of data. */
-        }
-        pInit->runningFilePos += 4;
-
-        if (id[0] == 'I' && id[1] == 'D' && id[2] == '3') {
-            drflac_uint8 header[6];
-            drflac_uint8 flags;
-            drflac_uint32 headerSize;
-
-            if (onRead(pUserData, header, 6) != 6) {
-                return DRFLAC_FALSE;    /* Ran out of data. */
-            }
-            pInit->runningFilePos += 6;
-
-            flags = header[1];
-
-            DRFLAC_COPY_MEMORY(&headerSize, header+2, 4);
-            headerSize = drflac__unsynchsafe_32(drflac__be2host_32(headerSize));
-            if (flags & 0x10) {
-                headerSize += 10;
-            }
-
-            if (!onSeek(pUserData, headerSize, DRFLAC_SEEK_CUR)) {
-                return DRFLAC_FALSE;    /* Failed to seek past the tag. */
-            }
-            pInit->runningFilePos += headerSize;
-        } else {
-            break;
-        }
-    }
-
-    if (id[0] == 'f' && id[1] == 'L' && id[2] == 'a' && id[3] == 'C') {
-        return drflac__init_private__native(pInit, onRead, pUserData);
-    }
-    /* Unsupported container. */
-    return DRFLAC_FALSE;
+    if (onRead(pUserData, id, 4) != 4 || memcmp(id, "fLaC", 4) != 0) return DRFLAC_FALSE;
+    return drflac__init_private__native(pInit, onRead, pUserData);
 }
 
 static void drflac__init_from_info(drflac* pFlac, const drflac_init_info* pInit)
@@ -5739,7 +5659,7 @@ static void drflac__init_from_info(drflac* pFlac, const drflac_init_info* pInit)
 }
 
 
-static drflac* drflac__open_native(drflac_read_proc onRead, drflac_seek_proc onSeek, drflac_tell_proc onTell, void* pUserData)
+DRFLAC_API drflac* drflac_open(drflac_read_proc onRead, drflac_seek_proc onSeek, drflac_tell_proc onTell, void* pUserData)
 {
     drflac_init_info init;
     drflac_uint32 allocationSize;
@@ -5899,67 +5819,11 @@ static drflac* drflac__open_native(drflac_read_proc onRead, drflac_seek_proc onS
 }
 
 
-static size_t drflac__on_read_stdio(void* pUserData, void* bufferOut, size_t bytesToRead)
-{
-    return fread(bufferOut, 1, bytesToRead, (FILE*)pUserData);
-}
-
-static drflac_bool32 drflac__on_seek_stdio(void* pUserData, int offset, drflac_seek_origin origin)
-{
-    int whence = SEEK_SET;
-    if (origin == DRFLAC_SEEK_CUR) {
-        whence = SEEK_CUR;
-    } else if (origin == DRFLAC_SEEK_END) {
-        whence = SEEK_END;
-    }
-
-    return fseek((FILE*)pUserData, offset, whence) == 0;
-}
-
-static drflac_bool32 drflac__on_tell_stdio(void* pUserData, drflac_int64* pCursor)
-{
-    FILE* pFileStdio = (FILE*)pUserData;
-    drflac_int64 result;
-
-    /* These were all validated at a higher level. */
-    DRFLAC_ASSERT(pFileStdio != NULL);
-    DRFLAC_ASSERT(pCursor    != NULL);
-
-#if defined(_WIN32) && !defined(NXDK)
-    #if defined(_MSC_VER) && _MSC_VER > 1200
-        result = _ftelli64(pFileStdio);
-    #else
-        result = ftell(pFileStdio);
-    #endif
-#else
-    result = ftell(pFileStdio);
-#endif
-
-    *pCursor = result;
-
-    return DRFLAC_TRUE;
-}
-
-
-/* Takes ownership even when the stream header is invalid. */
-DRFLAC_API drflac* drflac_open_file_handle(FILE* file)
-{
-    drflac* decoder;
-    if (file == NULL) return NULL;
-    decoder = drflac__open_native(drflac__on_read_stdio, drflac__on_seek_stdio,
-        drflac__on_tell_stdio, file);
-    if (decoder == NULL) fclose(file);
-    return decoder;
-}
-
 DRFLAC_API void drflac_close(drflac* pFlac)
 {
     if (pFlac == NULL) {
         return;
     }
-
-    fclose((FILE*)pFlac->bs.pUserData);
-
 
     DRFLAC_FREE(pFlac->pDecodedSamplesAllocation);
     DRFLAC_FREE(pFlac);

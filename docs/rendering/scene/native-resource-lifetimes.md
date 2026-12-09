@@ -171,7 +171,7 @@ checkpoint подтверждается native reader; чтение его за�
 | Surface feedback, capture, shared depth | `tests/rendering/presentation/run_native_motion_prefix_vulkan.py` |
 | Удержанный цвет, resize, снимки Z, blend | `tests/run_scene_texture_seal_vulkan.py` |
 | RGB без изменения alpha/Z | `tests/rendering/presentation/test_native_rgb_surface_vulkan.py` |
-| Очередь, yield и retirement | `tests/test_scene_capture.py`, `tests/runtime/test_graphics_sync.py` |
+| Очередь, yield и retirement | `tests/runtime/test_graphics_sync.py` |
 | Заголовок состояния и rollback timeline | `tests/runtime/test_native_state_layout.py` |
 
 Проверки сравнивают пиксели, глубину, значения и порядок, а не число

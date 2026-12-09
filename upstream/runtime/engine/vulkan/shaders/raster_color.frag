@@ -9,7 +9,7 @@ layout(location=1) out uint integer_depth;
 void main() {
     RasterVertex frag=discrete_fragment(raster_fragment());
     Shaded shaded=shade(frag);
-    result_color=color(frag,shaded);
+    result_color=shaded.color;
 #if defined(AT1_INTEGER_DEPTH) || defined(AT1_WRITE_D32)
     uint z=source_depth(frag);
 #endif

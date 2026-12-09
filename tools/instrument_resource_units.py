@@ -96,9 +96,9 @@ from instrument_scene_units import (
     instrument_field_camera, instrument_look_at_camera, validate_field_camera,
     SCENE_OWNER, SCENE_QUERIES, ACTOR_DEBUG_OWNER, ACTOR_INDEX_CALLER, ACTOR_MEMBERSHIP_SPANS,
     FIELD_INTERACTION_SPANS, instrument_field_interaction, validate_field_interaction,
-    CAPTURE_OWNER, CAPTURE_SPANS, SPRITE_SPANS, ACTOR_UPDATE_OWNER,
+    QMAP_FIELD_OWNER, ACTOR_SOURCE_SPANS, SPRITE_SPANS, ACTOR_UPDATE_OWNER,
     block, sprite_block, instrument_sprite_capture, inverse_sprite_capture,
-    instrument_scene_capture, inverse_scene_capture, instrument_actor_update,
+    instrument_actor_update,
     instrument_scene_registry, validate_actor_membership,
 )
 
@@ -614,14 +614,13 @@ def validate(files, elf):
     if (sha(block(text,0x1037bc,0x1039c4).encode()) != LZR_DECODER_SHA256 or
             sha(block(text,0x1039c4,0x103ac4).encode()) != LZR_WRAPPER_SHA256):
         raise ValueError('pinned original LZR decoder/wrapper body drift')
-    instrument_scene_capture(files[CAPTURE_OWNER].decode('utf-8'))
     instrument_actor_update(files[ACTOR_UPDATE_OWNER].decode('utf-8'))
     instrument_scene_fade(files[FADE_OWNER].decode(), image)
     instrument_qmap_atlas(files[QMAP_OWNER].decode(), image)
     instrument_world_free(files[WORLD_FREE_OWNER].decode(),image)
     validate_field_camera(files,image)
     validate_qmap_field_projection(files[SCENE_OWNER].decode(),image)
-    instrument_qmap_field_basis(files[CAPTURE_OWNER].decode(),image)
+    instrument_qmap_field_basis(files[QMAP_FIELD_OWNER].decode(),image)
     for owner in field_rooms.SPANS:
         field_rooms.verify(files[owner].decode(),owner,image)
     field_rooms.verify_stage_material(files['unit_0016.cpp'].decode(),image)
@@ -630,9 +629,9 @@ def validate(files, elf):
     battle_initiative.verify(files, image)
     battle_admission.verify(files, image)
     battle_effect_identity.verify(files, image)
-    for owner, lo, hi, aot_hash, elf_hash in CAPTURE_SPANS:
+    for owner, lo, hi, aot_hash, elf_hash in ACTOR_SOURCE_SPANS:
         if sha(block(files[owner].decode(),lo,hi).encode())!=aot_hash or sha(image.read(lo,hi-lo))!=elf_hash:
-            raise ValueError('scene capture complete source/ELF drift')
+            raise ValueError('actor draw source/ELF drift')
     for owner,lo,hi,aot_hash,elf_hash in SPRITE_SPANS:
         instrument_sprite_capture(files[owner].decode(),owner)
         if sha(image.read(lo,hi-lo))!=elf_hash:raise ValueError('sprite complete ELF drift')
@@ -695,7 +694,7 @@ def validate(files, elf):
         lzr_decoder_sha256=LZR_DECODER_SHA256,lzr_wrapper_sha256=LZR_WRAPPER_SHA256,
         strlen_aot_sha256=STRLEN_AOT_SHA256,strlen_elf_sha256=STRLEN_ELF_SHA256,
         memset_aot_sha256=MEMSET_AOT_SHA256,memset_elf_sha256=MEMSET_ELF_SHA256,
-        scene_capture={f'{v[1]:08X}': {'aot_sha256':v[3], 'elf_sha256':v[4]} for v in CAPTURE_SPANS+SPRITE_SPANS},
+        scene_capture={f'{v[1]:08X}': {'aot_sha256':v[3], 'elf_sha256':v[4]} for v in ACTOR_SOURCE_SPANS+SPRITE_SPANS},
         world_free={'aot_sha256':WORLD_FREE_SPAN[2], 'elf_sha256':WORLD_FREE_SPAN[3]},
         qmap_field_basis={'aot_sha256':QMAP_FIELD_BASIS[2], 'elf_sha256':QMAP_FIELD_BASIS[3]},
         field_collision={f'{pc:08X}': {'aot_sha256':aot, 'elf_sha256':code}
@@ -929,8 +928,7 @@ def instrument(folder, output, elf, binding=None, *, runtime=None):
     strings=instrument_memset(strings)
     transformed[STRINGS_OWNER]=('#include "at1_native_strings.hpp"\n#include "at1_native_memory.hpp"\n'+strings).encode()
     transformed[FADE_OWNER]=instrument_scene_fade(files[FADE_OWNER].decode()).encode()
-    transformed[CAPTURE_OWNER]=instrument_qmap_field_basis(
-        instrument_scene_capture(files[CAPTURE_OWNER].decode())).encode()
+    transformed[QMAP_FIELD_OWNER]=instrument_qmap_field_basis(files[QMAP_FIELD_OWNER].decode()).encode()
     transformed[ACTOR_UPDATE_OWNER]=instrument_actor_update(transformed[ACTOR_UPDATE_OWNER].decode()).encode()
     for owner in field_rooms.SPANS:
         transformed[owner]=field_rooms.instrument(

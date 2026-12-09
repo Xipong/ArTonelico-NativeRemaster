@@ -4,4 +4,4 @@
 #include "raster_shading.glsl"
 layout(input_attachment_index=0,set=1,binding=6) uniform subpassInput current_color;
 layout(location=0) out vec4 result_color;
-void main() { RasterVertex frag=discrete_fragment(raster_fragment()); result_color=color(frag,shade_screen(frag,true,subpassLoad(current_color))); }
+void main() { RasterVertex frag=discrete_fragment(raster_fragment()); result_color=shade_screen(frag,true,subpassLoad(current_color)).color; }

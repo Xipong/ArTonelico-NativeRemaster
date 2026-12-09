@@ -39,7 +39,7 @@ const uint MATERIAL_AF = 0x80000000u;
 const uint TRUNCATE_TEST_ALPHA = 0x40000000u;
 const uint AF_MAX_TAPS = 8u;
 struct Tex { uint tpsm; uint ta0; uint ta1; bool aem; };
-struct Shaded { vec3 rgb; float alpha; float factor; float awrite; bool keep_depth; };
+struct Shaded { vec4 color; bool keep_depth; };
 struct SceneTexture {
     uint format; uvec2 size; ivec2 source; ivec2 origin; ivec2 scale;
     uvec2 mode; uvec2 mn; uvec2 mx;

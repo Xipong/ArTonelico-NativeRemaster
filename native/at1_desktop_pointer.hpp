@@ -224,6 +224,7 @@ private:
     bool field_unblocked(SourceRam) const;
     bool field_enabled_{};
     at1_field_pointer::Walk field_;
+    void begin_collection(std::uint64_t token);
     void refresh(SourceRam ram, bool start_collection = true);
     void handoff(Owner next);
     void revoke_presented();

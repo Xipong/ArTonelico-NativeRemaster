@@ -1,7 +1,7 @@
 struct FlacCloser { void operator()(drflac* p) const { drflac_close(p); } };
 struct Source {
-    std::unique_ptr<drflac,FlacCloser> flac;
     std::ifstream file;
+    std::unique_ptr<drflac,FlacCloser> flac;
     std::optional<std::uint64_t> next_read_offset;
     std::uint64_t data=0, frames=0, source_begin=0, playback_frames=0;
     bool select_window(std::optional<SourceWindow> window, std::optional<FrameLoop> requested_loop) {
@@ -33,23 +33,35 @@ struct Source {
         modified=std::filesystem::last_write_time(path,ec);if(ec)return false;
         close();return true;
     }
-    void open_flac(const std::filesystem::path &input) {
-#ifdef _WIN32
-        FILE *stream = _wfopen(input.c_str(), L"rb");
-#else
-        FILE *stream = fopen(input.c_str(), "rb");
-#endif
-        flac.reset(drflac_open_file_handle(stream));
+    bool open_flac() {
+        auto *stream = file.rdbuf();
+        if (stream->pubseekpos(0, std::ios::in) == std::streampos(-1)) return false;
+        const auto read = [](void *user, void *out, std::size_t count) -> std::size_t {
+            return static_cast<std::filebuf *>(user)->sgetn(static_cast<char *>(out), count);
+        };
+        const auto seek = [](void *user, int offset, drflac_seek_origin origin) -> drflac_bool32 {
+            auto direction = std::ios::beg;
+            if (origin == DRFLAC_SEEK_CUR) direction = std::ios::cur;
+            if (origin == DRFLAC_SEEK_END) direction = std::ios::end;
+            return static_cast<std::filebuf *>(user)->pubseekoff(offset, direction, std::ios::in) != std::streampos(-1);
+        };
+        const auto tell = [](void *user, drflac_int64 *offset) -> drflac_bool32 {
+            *offset = static_cast<std::filebuf *>(user)->pubseekoff(0, std::ios::cur, std::ios::in);
+            return *offset >= 0;
+        };
+        flac.reset(drflac_open(read, seek, tell, stream));
+        return flac && flac->channels == 2 && flac->sampleRate == 48000;
     }
     bool reopen() {
         std::error_code ec;
         if(std::filesystem::canonical(path,ec)!=path||ec)return false;
         if(std::filesystem::file_size(path,ec)!=physical_bytes||ec)return false;
         if(std::filesystem::last_write_time(path,ec)!=modified||ec)return false;
-        if(is_flac) {
-            open_flac(path);
-            if(!flac||flac->channels!=2||flac->sampleRate!=48000||flac->bitsPerSample!=source_bits||flac->totalPCMFrameCount!=frames){close();return false;}
-        } else {file.open(path,std::ios::binary);if(!file){close();return false;}}
+        file.open(path, std::ios::binary);
+        if (!file || (is_flac && (!open_flac() || flac->bitsPerSample != source_bits || flac->totalPCMFrameCount != frames))) {
+            close();
+            return false;
+        }
         return true;
     }
 

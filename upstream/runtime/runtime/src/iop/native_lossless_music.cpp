@@ -78,9 +78,7 @@ bool LosslessMusicCatalog::add(TrackKey track,const std::filesystem::path& path,
     std::array<unsigned char,40> b{};
     if(!s.read(0,b.data(),12)) return false;
     if(tag(b.data(),"fLaC")) {
-        s.open_flac(path);
-        if(!s.flac||s.flac->channels!=2||s.flac->sampleRate!=48000||
-           (s.flac->bitsPerSample!=16&&s.flac->bitsPerSample!=24)||!s.flac->totalPCMFrameCount) return false;
+        if(!s.open_flac() || (s.flac->bitsPerSample!=16&&s.flac->bitsPerSample!=24)||!s.flac->totalPCMFrameCount) return false;
         s.source_bits=s.flac->bitsPerSample;
         s.frames=s.flac->totalPCMFrameCount;
         if(!s.select_window(window,loop))return false;
