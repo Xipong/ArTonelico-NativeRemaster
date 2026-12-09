@@ -19,6 +19,5 @@ struct SealedPicture final : queue::Ring::Picture {
         : Picture(picture.source.token, flags), value(std::move(picture)) {}
     QueuedPicture value;
 };
-using NativeUiWork=std::variant<at1::native_ui::Canvas,at1::window_ui::Canvas>;
 
 } // namespace ps2::renderer::source
