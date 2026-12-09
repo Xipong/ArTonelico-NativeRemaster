@@ -3047,8 +3047,7 @@ bool publish_image_step(const at1_tim2_transfer::Upload &source,std::vector<std:
     if(!cursor.result())throw std::runtime_error("Cannot publish native image resource");
     if(source.source==at1_tim2_transfer::SourceIdentity{::at1::backdrop::descriptor,0,0})g_band_image={};
     if(++g_image_publications==64) {
-        std::erase_if(g_image_bindings,[](const auto &entry){return entry.second.expired();});
-        std::erase_if(g_palette_views,[](const auto &entry){return entry.second.source.expired();});
+        prune_expired_image_views();
         g_image_publications=0;
     }
     return true;
@@ -3060,14 +3059,12 @@ void retire_images(std::span<const std::uint64_t> objects) {
     bool changed=false;
     for (auto object:objects) {
         if(!object || object==::at1::backdrop::descriptor)g_band_image={};
-        if (object) changed|=g_native_images.release_object_ordered(object,[] {});
-        else changed|=g_native_images.release_if_ordered([](const auto &key) {
+        if (object) changed|=g_native_images.release_object(object);
+        else changed|=g_native_images.release_if([](const auto &key) {
             return !(key.object&at1_tim2_transfer::kNativeSourceBit);
-        },[] {});
+        });
     }
-    if (!changed) return;
-    std::erase_if(g_image_bindings,[](const auto &entry){return entry.second.expired();});
-    std::erase_if(g_palette_views,[](const auto &entry){return entry.second.source.expired();});
+    if (changed) prune_expired_image_views();
 }
 
 bool select_palette(const scene_source::PaletteSource &source) {

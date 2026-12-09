@@ -249,6 +249,15 @@ class Registry {
         }
     }
 
+    template<class BeforeChange>
+    void invalidate(SourceKey key,BeforeChange before_change) {
+        const auto found=images_.find(key);
+        if (found==images_.end()) return;
+        before_change();
+        change_images();
+        images_.erase(found);
+    }
+
 public:
     Registry() = default;
     Registry(const Registry &) = delete;
@@ -258,15 +267,8 @@ public:
         const auto found = images_.find(key);
         return found == images_.end() ? nullptr : found->second;
     }
-    void release(SourceKey key) {
-        const auto found=images_.find(key);
-        if (found==images_.end()) return;
-        change_images();
-        images_.erase(found);
-    }
-    void release_object(std::uint64_t object) {
-        release_object_ordered(object,[] {});
-    }
+    void release(SourceKey key) { invalidate(key,[] {}); }
+    bool release_object(std::uint64_t object) {return release_object_ordered(object,[] {});}
     template<class BeforeChange> bool release_object_ordered(std::uint64_t object, BeforeChange before_change) {
         const auto first=object ? images_.lower_bound({object,0,0}) : images_.begin();
         if(first==images_.end() || (object && first->first.object!=object))return false;
@@ -276,8 +278,8 @@ public:
         images_.erase(first,last);
         return true;
     }
-    template<class Predicate> void release_if(Predicate matches) {
-        release_if_ordered(matches,[] {});
+    template<class Predicate> bool release_if(Predicate matches) {
+        return release_if_ordered(matches,[] {});
     }
     template<class Predicate,class BeforeChange>
     bool release_if_ordered(Predicate matches, BeforeChange before_change) {
@@ -335,9 +337,9 @@ public:
         const auto bits=bits_per_sample(upload.format);
         const auto count=std::uint64_t(upload.width)*upload.height;
         constexpr auto max_samples=std::numeric_limits<std::ptrdiff_t>::max()/sizeof(std::uint32_t);
-        if(!bits || !count || count>max_samples) {release(key);co_return nullptr;}
+        if(!bits || !count || count>max_samples) {invalidate(key,before_change);co_return nullptr;}
         const auto meaningful=(count/8u)*bits+((count%8u)*bits+7u)/8u;
-        if(meaningful>bytes.size()) {release(key);co_return nullptr;}
+        if(meaningful>bytes.size()) {invalidate(key,before_change);co_return nullptr;}
         bytes=bytes.first(static_cast<std::size_t>(meaningful));
         const bool odd_nibble=bits==4 && (count&1u);
         const auto previous=find(key);

@@ -181,12 +181,6 @@ public:
             return visit(slot.header,slot.operand);
         });
     }
-    template<class Payload,class Visit>
-    bool all_after(HeldMarker marker,Visit visit) const {
-        return all_after_operands(marker,[&](const Header &header,const Operand &operand) {
-            return visit(header,operand.get<Payload>());
-        });
-    }
     void post_boundary(Message message) { post(message); flush(); }
     // A batch on the producer side: posts after hold() are written at once but published together, at flush() (or when kBatchMessages
     // have gathered, or before the producer waits for space). Only the producer calls these; a ring nobody holds publishes every post.

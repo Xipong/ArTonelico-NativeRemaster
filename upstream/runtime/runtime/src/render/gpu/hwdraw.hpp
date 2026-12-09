@@ -398,7 +398,6 @@ bool scene_has_logical_prefix(std::uint32_t upto=~0u) noexcept;
 // True only if this prepared source update encoded resource work. CPU-only
 // scene publication requires no GPU submission. Query before scene_submitted.
 bool scene_encoded_work() noexcept;
-std::size_t pending_world_draws();
 bool scene_before(std::uint32_t command);
 // Borrow mutable native party parameters only during synchronous preparation.
 void scene_prepare(std::span<ScenePartyParam> params={});

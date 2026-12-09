@@ -27,6 +27,11 @@ struct TextureSelections {
 };
 TextureSelections g_texture_selections;
 
+void prune_expired_image_views() {
+    std::erase_if(g_image_bindings,[](const auto &entry){return entry.second.expired();});
+    std::erase_if(g_palette_views,[](const auto &entry){return entry.second.source.expired();});
+}
+
 void reset_native_images() {
     g_image_bindings.clear();g_native_images.clear();g_palette_views.clear();
     g_image_publications=0;g_band_image={};

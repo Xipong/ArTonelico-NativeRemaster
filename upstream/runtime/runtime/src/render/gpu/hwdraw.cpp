@@ -8220,12 +8220,6 @@ bool scene_has_logical_prefix(std::uint32_t upto) noexcept {
 }
 bool scene_encoded_work() noexcept { return live::LV.encoded_work; }
 
-std::size_t pending_world_draws() {
-    if (!scene_pending()) return 0;
-    const auto ops=std::span(live::LV.ops).subspan(live::LV.cursor);
-    return std::ranges::count_if(ops,[](const auto &op) { return op.kind==live::LOp::World; });
-}
-
 bool scene_before(std::uint32_t command) { return live::LV.cursor < live::LV.ops.size() && live::LV.ops[live::LV.cursor].after <= command; }
 
 static void scene_commit_party_group(live::PartyRecording &g,bool prepare,std::span<ScenePartyParam> params) {
