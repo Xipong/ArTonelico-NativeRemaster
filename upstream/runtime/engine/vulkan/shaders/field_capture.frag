@@ -3,15 +3,9 @@
 #extension GL_EXT_samplerless_texture_functions : require
 #include "raster_sampling.glsl"
 #include "raster_fragment_input.glsl"
-layout(std430,set=1,binding=0) readonly buffer FieldMeta { uvec4 field_meta[]; };
+#include "field_address.glsl"
 layout(std430,set=1,binding=1) buffer FieldSamples { uint field_samples[]; };
 layout(set=2,binding=11) uniform texture2D field_raster_depth;
-uint field_address(uint shape,uvec2 at) {
-    uvec4 r=field_meta[2u+2u*shape];
-    uvec2 p=at-r.xy;
-    if(any(greaterThanEqual(p,r.zw))) return 0xffffffffu;
-    return field_meta[3u+2u*shape].x+p.y*r.z+p.x;
-}
 void main() {
     RasterVertex frag=raster_fragment();
     uint at=field_address(frag.field_index,uvec2(frag.pos.xy));

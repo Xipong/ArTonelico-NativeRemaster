@@ -86,8 +86,9 @@ HD_NATIVE_SOURCES = {
                  'pcsx2_replacement_key.hpp', 'replacement_stream.hpp')
 }
 HD_NATIVE_SOURCES['upstream/runtime/runtime/src/render/at1_asset_input.hpp'] = 'runtime/src/render/at1_asset_input.hpp'
-HD_SAMPLING_SOURCE = 'upstream/runtime/engine/vulkan/shaders/raster_sampling.glsl'
-HD_NATIVE_SOURCES[HD_SAMPLING_SOURCE] = HD_SAMPLING_SOURCE.removeprefix('upstream/runtime/')
+for shader in ('raster_sampling.glsl', 'indexed_sprite_cell.glsl', 'texture_address.glsl'):
+    relative = 'engine/vulkan/shaders/' + shader
+    HD_NATIVE_SOURCES['upstream/runtime/' + relative] = relative
 # World scene/camera producers owned by the runtime, not project adapters.
 SCENE_CAMERA_HEADERS = ('runtime/include/at1_qmap_atlas.hpp',
                         'runtime/include/at1_qmap_material.hpp',

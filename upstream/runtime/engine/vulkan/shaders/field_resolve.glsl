@@ -1,13 +1,7 @@
-layout(std430,set=1,binding=0) readonly buffer FieldMeta { uvec4 field_meta[]; };
+#include "field_address.glsl"
 layout(std430,set=1,binding=1) readonly buffer FieldSamples { uint field_samples[]; };
 layout(rgba8,set=0,binding=9) uniform image2D field_live_color;
 
-uint field_address(uint shape,uvec2 at) {
-    uvec4 r=field_meta[2u+2u*shape];
-    uvec2 p=at-r.xy;
-    if(any(greaterThanEqual(p,r.zw))) return 0xffffffffu;
-    return field_meta[3u+2u*shape].x+p.y*r.z+p.x;
-}
 #include "field_blend.glsl"
 // Each invocation owns one pixel for the entire ordered fold. The frame
 // format decides whether its high byte is preserved or written by each hit.

@@ -1,29 +1,12 @@
 #include "ct24_input.glsl"
 layout(set=0,binding=4) uniform texture2D decoded_tex;
 layout(set=0,binding=5) uniform sampler decoded_sampler;
-#include "texture_address.glsl"
-ivec2 indexed_composite_cell(vec2 pos,uint b) {
-    // Undo projection and placement at integer sample centres, before reflection.
-    ivec2 p=2*ivec2(pos)+ivec2(1);
-    int width=int(setups[b+46u]);
-    uint xform=setups[b+47u],sampling=setups[b+41u],projection=setups[b+50u];
-    int x;
-    if(projection>1u) {
-        float placement=xform==1u?0.0:uintBitsToFloat(xform);
-        float target_x=float(p.x-width)*view.x/(2.0*float(width))-placement;
-        x=int(floor(target_x/uintBitsToFloat(projection)+0.5*view.x));
-    } else {
-        bool wide=(xform&1u)!=0u;
-        int shift=int(xform)>>1;
-        int n=(wide?4*p.x-width:p.x)*int(view.x)-8*shift*width;
-        int d=(wide?6:2)*width;
-        x=(n<0?n-d+1:n)/d;
-    }
-    int y=p.y*int(view.y)/(2*int(view.z));
-    ivec2 cell=ivec2((sampling&1024u)!=0u?-x:x,(sampling&8192u)!=0u?-y:y)
-        +ivec2(setups[b+44u],setups[b+45u]);
-    return cell/((sampling&16384u)!=0u?2:1);
+int projected_sprite_cell_x(int sample_x, int width, uint xform, uint projection) {
+    float placement = xform == 1u ? 0.0 : uintBitsToFloat(xform);
+    float target_x = float(sample_x - width) * view.x / (2.0 * float(width)) - placement;
+    return int(floor(target_x / uintBitsToFloat(projection) + 0.5 * view.x));
 }
+#include "indexed_sprite_cell.glsl"
 vec4 decoded_tap(ivec2 p,ivec2 extent) {
     return roundEven(texelFetch(decoded_tex,clamp(p,ivec2(0),extent-1),0)*255.0);
 }
@@ -49,18 +32,6 @@ vec4 decoded_linear(vec2 uv,ivec2 size,uvec2 mode,uvec2 mn,uvec2 mx) {
     vec4 bottom=c+(decoded_tap(ivec2(xb,yb),extent)-c)*f.x;
     return top+(bottom-top)*f.y;
 }
-ivec2 decoded_point_cell(uint b,uint source,vec2 uv,ivec2 size,uvec2 mode,uvec2 mn,uvec2 mx) {
-    ivec2 xy=ivec2(floor(uv));
-    if((source&64u)!=0u) xy=indexed_composite_cell(gl_FragCoord.xy,b);
-    if((source&4u)!=0u) {
-        uvec2 bounds=uvec2(setups[b+42u],setups[b+43u]);
-        ivec2 low=(source&262144u)!=0u?ivec2(0):ivec2(bounds&65535u);
-        ivec2 high=(source&262144u)!=0u?ivec2(0):ivec2(bounds>>16u);
-        xy=clamp(xy,low,high);
-    }
-    return ivec2(wrap_coord(xy.x,size.x,mode.x,mn.x,mx.x),
-                 wrap_coord(xy.y,size.y,mode.y,mn.y,mx.y));
-}
 struct SpriteAddress {
     uint source;
     ivec2 size;
@@ -79,7 +50,7 @@ SpriteAddress address() {
         uvec2(wrap&3u,(wrap>>2u)&3u),region&65535u,region>>16u,uv);
 }
 ivec2 point_cell(SpriteAddress a) {
-    return decoded_point_cell(setup,a.source,a.uv,a.size,a.mode,a.mn,a.mx);
+    return decoded_point_cell(setup,a.source,gl_FragCoord.xy,a.uv,a.size,a.mode,a.mn,a.mx,vec4(0));
 }
 ivec4 ct24_sprite_rgba() {
     ivec4 tint=ivec4(sprite_color+0.001);
