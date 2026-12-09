@@ -28,13 +28,6 @@ Entries read_entries(const std::string &path) {
     return entries;
 }
 
-std::set<std::uint32_t> dynamic_sites(const Links &links) {
-    std::set<std::uint32_t> sites;
-    for (const auto &[at, link] : links)
-        if (link.kind == Fix::Jump && link.external) sites.insert(at);
-    return sites;
-}
-
 std::vector<std::uint32_t> window_entries(const Image &image, const Program &program, std::uint32_t base, std::uint32_t size) {
     std::vector<std::uint32_t> seeds;
     for (std::uint32_t pc = program.base; pc < program.end; pc += 4) {
@@ -48,7 +41,7 @@ std::vector<std::uint32_t> window_entries(const Image &image, const Program &pro
     return seeds;
 }
 
-std::vector<std::pair<std::uint32_t, std::uint32_t>> checks_for_window(const Snr2Module &o, const Program &program) {
+std::vector<std::pair<std::uint32_t, std::uint32_t>> checks_for_window(const CodeWindow &o, const Program &program) {
     std::vector<std::pair<std::uint32_t, std::uint32_t>> checks;
     for (std::uint32_t at = 0; at + 4 <= o.size; at += 4) {
         if (!program.is_code(o.base + at)) continue;

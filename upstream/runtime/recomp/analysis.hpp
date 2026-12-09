@@ -16,7 +16,6 @@ struct Program {
     std::set<std::uint32_t> functions;
     std::set<std::uint32_t> entries;
     std::set<std::uint32_t> rejected;
-    std::set<std::uint32_t> dynamic;
     // Entries that only a guess made (a data word that points at code, an address constant, a place after a return, a stack frame): not
     // reached by a call or jump of the code that was walked. If the memory there is rewritten later it is most likely data, not code.
     std::set<std::uint32_t> weak;
@@ -51,6 +50,6 @@ struct Search {
     bool discover_indexed_jump_tables = false;
 };
 
-Program analyse(const Image &image, const std::vector<std::uint32_t> &extra_entries, const std::set<std::uint32_t> &dynamic = {}, const Search &search = {});
+Program analyse(const Image &image, const std::vector<std::uint32_t> &extra_entries, const Search &search = {});
 
 }

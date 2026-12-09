@@ -216,7 +216,7 @@ def aot_source_files() -> tuple[list[Path], list[Path]]:
     from game_source_bindings import UI_PROFILE_PATH
     import instrument_resource_units as resource_hooks
     sources = [RUNTIME / 'recomp' / name for name in
-               ('main.cpp', 'r5900.cpp', 'elf.cpp', 'analysis.cpp', 'codegen.cpp', 'eerecomp_gen.cpp', 'snr2.cpp')]
+               ('main.cpp', 'r5900.cpp', 'elf.cpp', 'analysis.cpp', 'codegen.cpp', 'eerecomp_gen.cpp')]
     bound = [*sources, *(RUNTIME / 'recomp').glob('*.hpp'), *(RUNTIME / 'runtime/include').rglob('*.hpp'),
              ROOT / 'tools/build_windows.py', UI_PROFILE_PATH,
              ROOT / 'tools/instrument_resource_units.py', ROOT / 'tools/instrument_fastboot_units.py',

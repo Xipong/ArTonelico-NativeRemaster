@@ -55,7 +55,7 @@ public:
                 if (!valid_target(pc + 4) || decode(*image_.word(pc + 4), pc + 4).op == Op::Invalid) return false;
                 if (has_delay_slot(decode(*image_.word(pc + 4), pc + 4).op)) return false;
                 seen.insert(pc + 4);
-                if (f == Flow::Branch || f == Flow::BranchLikely || (f == Flow::Jump && !p_.dynamic.count(pc))) {
+                if (f == Flow::Branch || f == Flow::BranchLikely || f == Flow::Jump) {
                     // Fixed-address modules can tail-call a routine in the main
                     // executable. Like an external jal, that does not make the
                     // caller invalid; dispatch resolves the target at run time.
@@ -89,16 +89,12 @@ private:
                 local(insn.branch_target_of(), pc);
                 break;
             case Flow::Jump:
-                if (!p_.dynamic.count(pc)) {
-                    if (served(insn.branch_target_of())) leave(insn.branch_target_of());
-                    else local(insn.branch_target_of(), pc);
-                }
+                if (served(insn.branch_target_of())) leave(insn.branch_target_of());
+                else local(insn.branch_target_of(), pc);
                 return;
             case Flow::Call:
-                if (!p_.dynamic.count(pc)) {
-                    if (served(insn.branch_target_of())) leave(insn.branch_target_of());
-                    else strong(insn.branch_target_of(), true);
-                }
+                if (served(insn.branch_target_of())) leave(insn.branch_target_of());
+                else strong(insn.branch_target_of(), true);
                 p_.entries.insert(pc + 8);
                 break;
             case Flow::CallRegister:
@@ -288,7 +284,6 @@ std::uint32_t indexed_bound(const Image &image, const Program &p, const IndexedI
     if (!bound_word || (!before_word && guard.pc != text_begin + 4)) return 0;
     const auto before = before_word ? decode(*before_word, guard.pc - 8) : Insn{};
     const auto bound = decode(*bound_word, guard.pc - 4);
-    if ((before_word && p.dynamic.count(before.pc)) || p.dynamic.count(bound.pc)) return 0;
     std::uint32_t count = unsigned_bound(bound, index, offset);
     const bool inline_bound = count != 0;
     if (inline_bound) {
@@ -315,8 +310,7 @@ std::uint32_t indexed_bound(const Image &image, const Program &p, const IndexedI
     for (const auto &pred : it->second) {
         const auto f = flow(pred.op);
         if ((f != Flow::Branch && f != Flow::BranchLikely && f != Flow::Jump) ||
-            (pred.pc >= guard.pc && pred.pc <= delay.pc) || pred.pc + 4 >= text_end ||
-            p.dynamic.count(pred.pc) || p.dynamic.count(pred.pc + 4)) return 0;
+            (pred.pc >= guard.pc && pred.pc <= delay.pc) || pred.pc + 4 >= text_end) return 0;
         const auto word = image.word(pred.pc + 4, true);
         if (!word) return 0;
         const auto n = unsigned_bound(decode(*word, pred.pc + 4), index, offset);
@@ -362,7 +356,7 @@ std::vector<std::uint32_t> indexed_jump_targets(const Image &image, const Progra
         slot.op == Op::Invalid || flow(slot.op) != Flow::None) return {};
     if (!scale_in_slot && guard.op == Op::Beq && !preserves_index(slot, index)) return {};
     for (std::uint32_t pc = guard.pc; pc <= delay.pc; pc += 4)
-        if (!p.is_code(pc) || p.dynamic.count(pc)) return {};
+        if (!p.is_code(pc)) return {};
     const auto fallback = guard.branch_target();
     if (!p.is_code(fallback) || (fallback >= guard.pc - 4 && fallback <= delay.pc)) return {};
     const auto count = indexed_bound(image, p, ingress, guard, delay, index, offset);
@@ -410,9 +404,8 @@ std::vector<std::uint32_t> return_starts(const Image &image, std::uint32_t begin
 }
 
 Program analyse_code(const Image &image, const std::vector<std::uint32_t> &extra_entries,
-                     const std::set<std::uint32_t> &dynamic, const Search &search, const std::set<std::uint32_t> &branch_targets) {
+                     const Search &search, const std::set<std::uint32_t> &branch_targets) {
     Program p;
-    p.dynamic = dynamic;
     p.base = UINT32_MAX;
     for (const auto &segment : image.segments()) {
         if (!segment.executable) continue;
@@ -484,8 +477,8 @@ Program analyse_code(const Image &image, const std::vector<std::uint32_t> &extra
 }
 
 Program analyse(const Image &image, const std::vector<std::uint32_t> &extra_entries,
-                const std::set<std::uint32_t> &dynamic, const Search &search) {
-    Program program = analyse_code(image, extra_entries, dynamic, search, {});
+                const Search &search) {
+    Program program = analyse_code(image, extra_entries, search, {});
     if (search.indexed_jump_tables.empty() && !search.discover_indexed_jump_tables) return program;
     const IndexedIngress ingress(image);
     std::set<std::uint32_t> targets;
@@ -503,7 +496,7 @@ Program analyse(const Image &image, const std::vector<std::uint32_t> &extra_entr
     // the emitted bodies of unrelated, instrumented guest functions.
     std::size_t translated_targets = targets.size();
     if (translated_targets)
-        program = analyse_code(image, extra_entries, dynamic, search, targets);
+        program = analyse_code(image, extra_entries, search, targets);
     for (;;) {
         if (search.discover_indexed_jump_tables) {
             for (std::uint32_t pc = text_begin; pc < text_end; pc += 4) {
@@ -524,7 +517,7 @@ Program analyse(const Image &image, const std::vector<std::uint32_t> &extra_entr
         if (targets.size() == translated_targets) break;
         // Strong case entries may reach another switch. Repeat to a fixed point;
         // no runtime fallback, and no partial promotion of a malformed table.
-        program = analyse_code(image, extra_entries, dynamic, search, targets);
+        program = analyse_code(image, extra_entries, search, targets);
         translated_targets = targets.size();
     }
     for (const auto &[site, proved] : tables) {

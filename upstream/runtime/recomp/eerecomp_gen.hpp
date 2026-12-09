@@ -5,7 +5,6 @@
 #include "analysis.hpp"
 #include "codegen.hpp"
 #include "elf.hpp"
-#include "snr2.hpp"
 
 #include <cstdint>
 #include <filesystem>
@@ -24,17 +23,21 @@ struct Entries {
 };
 Entries read_entries(const std::string &path);
 
-// Jumps and calls of the program that go to an address resolved when the game runs (imports of a relocatable module).
-std::set<std::uint32_t> dynamic_sites(const Links &links);
-
 // Calls the static program makes into the window seed every image of it, so each is translated from those entry points whether or
 // not it has been seen.
 std::vector<std::uint32_t> window_entries(const Image &image, const Program &program, std::uint32_t base, std::uint32_t size);
 
+struct CodeWindow {
+    std::string name;
+    std::vector<std::uint8_t> bytes;
+    std::uint32_t size{};
+    std::uint32_t base{};
+};
+
 // A window image is served only while every word of it the game runs as code is in place, so the checks are all the translated code
 // words: the game writes the window's data freely, and a change any translation covers is a different image and a call into it must
 // pick the other module.
-std::vector<std::pair<std::uint32_t, std::uint32_t>> checks_for_window(const Snr2Module &o, const Program &program);
+std::vector<std::pair<std::uint32_t, std::uint32_t>> checks_for_window(const CodeWindow &o, const Program &program);
 
 // ---------------------------------------------------------------------------------------------------------------- capturing
 

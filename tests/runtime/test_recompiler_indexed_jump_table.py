@@ -141,7 +141,7 @@ def toolchain(tmp_path_factory):
     out = tmp_path_factory.mktemp('ee-jump-table') / 'eerecomp'
     src = RUNTIME / 'recomp'
     subprocess.run([*compiler, '-std=c++20', '-O1', '-I', RUNTIME/'runtime/include',
-                    *(src/f'{name}.cpp' for name in ('main', 'r5900', 'elf', 'analysis', 'codegen', 'eerecomp_gen', 'snr2')),
+                    *(src/f'{name}.cpp' for name in ('main', 'r5900', 'elf', 'analysis', 'codegen', 'eerecomp_gen')),
                     '-o', out], check=True, timeout=120)
     return compiler, out
 

@@ -31,8 +31,7 @@ add_executable(eerecomp
     recomp/elf.cpp
     recomp/analysis.cpp
     recomp/codegen.cpp
-    recomp/eerecomp_gen.cpp
-    recomp/snr2.cpp)
+    recomp/eerecomp_gen.cpp)
 target_include_directories(eerecomp PRIVATE runtime/include)
 target_compile_options(eerecomp PRIVATE -Wall -Wextra)
 
