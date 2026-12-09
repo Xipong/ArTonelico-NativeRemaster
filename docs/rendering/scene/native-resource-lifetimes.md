@@ -144,15 +144,14 @@ FIFO-очередь владельца рендера. EE публикует н�
 leases. Изменение эпохи отзывает новые обращения к старому владельцу, а
 принятый кадр удерживает свои ресурсы до окончания работы GPU.
 
-Принятый native packet claim передаёт draw одному потребителю.
-Отказ после передачи владения является ошибкой; replay исходного пакета
-не выполняется. Raw IMAGE и неименованный graphics readback также
-отклоняются явно.
+Типизированный draw получает один ordered consumer. Ошибка доставки или
+ресурса остаётся ошибкой его владельца. Graphic DMA отвергает raw payload;
+readback требует идентификатор поверхности.
 
 ## Checkpoint
 
-Формат machine state определяет `kStateVersion` в
-[system.cpp](../../../upstream/runtime/runtime/src/system.cpp). Он сохраняет image contents, source keys,
+Формат machine state задаёт [`ps2::state::current_version`](../../../upstream/runtime/runtime/include/ps2/state.hpp),
+сейчас v61. Он сохраняет image contents, source keys,
 палитру, ColorId/DepthId и значения нативных плоскостей. Восстановление
 проверяет размеры, форматы и согласованность общей глубины. Обработчик
 не восстанавливает GS placement или графический массив.

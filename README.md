@@ -1,69 +1,42 @@
 # Ar tonelico Native Remaster
 
-Нативная Windows x64-версия **Ar tonelico: Melody of Elemia** на основе
-японской retail-версии `SLPS-25604`. Единственный игровой executable —
-**`ArTonelico.exe`**, со встроенной проверкой запуска, SDL2 и Vulkan.
+Нативный порт **Ar tonelico: Melody of Elemia** для Windows x64 на основе
+японской версии `SLPS-25604`. PLAYER использует SDL2 и Vulkan 1.3+.
 
 ## Запуск
 
-Распакуйте целую папку PLAYER и откройте `ArTonelico.exe`. Рядом нужен полный
-`game-data/`: `boot.elf`, `disc.at1layout` и перечисленные в индексе компоненты.
-Образ исходного диска используется для [одноразового импорта](docs/content/resources/component-data-format.md).
-Во время игры читаются установленные файлы.
-
-Настройки находятся в **Options → PC Settings** на титульном экране и
-**System → PC Settings** в игре. Японский язык выбран по умолчанию;
-`--language ru-opening` включает установленную частичную русскую локализацию.
-HD-арт и музыкальный пак необязательны. Русские надписи подключаются отдельно
-от пользовательского HD-пака.
+Распакуйте PLAYER целиком. Подготовьте полный `game-data/` одноразовым импортом
+своего диска и откройте `ArTonelico.exe`. Настройки доступны в **Options → PC
+Settings** на титуле и **System → PC Settings** в игре. Японский язык включён
+по умолчанию. Установленный русский пролог выбирается через `--language ru-opening`.
 
 ```powershell
 .\ArTonelico.exe
-.\ArTonelico.exe --language ru-opening
 .\ArTonelico.exe --profile desktop-qhd --render-percent 100
 ```
 
-[Руководство игрока](docs/player/README.md) · [Установка под Proton](docs/player/steam-deck.md)
+[Импорт данных](docs/content/resources/component-data-format.md) ·
+[Руководство игрока](docs/player/README.md) · [Steam Deck и Proton](docs/player/steam-deck.md)
 
-## Работа с репозиторием
+## Исходники
 
-| Задача | Начальная точка |
+| Задача | Документ |
 |---|---|
-| Найти владельца, адаптер и ближайший тест | [Карта кода](docs/PROJECT_MAP.md) |
-| Понять текущие подсистемы | [Карта кода](docs/PROJECT_MAP.md) и [контракт исполнения](docs/build/native-only-pipeline.md) |
-| Собрать Windows PLAYER | [SOURCE-BUILD.md](SOURCE-BUILD.md) |
-| Проверить компонент, AOT или изображение | [Маршруты проверки](docs/testing/portable-validation.md) |
-| Подготовить SOURCE или PLAYER | [Упаковка](docs/build/portable-package.md) |
-| Изменить текст, HUD, арт или звук | [Каталог документации](docs/README.md) |
+| Найти владельца, адаптер и тест | [Карта кода](docs/PROJECT_MAP.md) |
+| Собрать Windows PLAYER | [Сборка](SOURCE-BUILD.md) |
+| Проверить исходники, AOT и пиксели | [Проверки компонентов](docs/testing/portable-validation.md) |
+| Прогнать игровой маршрут | [QA PLAYER](docs/testing/native-player-baseline.md) |
+| Экспортировать исходники или игру | [SOURCE и PLAYER](docs/build/portable-package.md) |
+| Править интерфейс, локализацию, арт или звук | [Документация](docs/README.md) |
 
-## Архитектура
+EE AOT и VU0 исполняют игровую логику. Типизированная сцена удерживает
+геометрию, материалы и изображения в Vulkan. Рендерер выбирает визуальное
+время независимо от игрового тика. [Пайплайн](docs/build/native-only-pipeline.md) ·
+[Владельцы графики](docs/rendering/native-render-ownership.md).
 
-Игровая логика исполняется подготовленными EE AOT-модулями и нативными
-операциями. VU0 сохраняет AOT и интерпретатор для вычислений игровой логики;
-HiP-геометрия и анимация используют постоянные ресурсы сцены и GPU-шейдеры.
-Компиляции EE/VU во время игры нет.
+Git checkout содержит часть ресурсов из [перечня](game-data/README.md).
+Для передачи исходников без retail ELF, generated C++ и игровых/переводных
+паков экспортируйте [Contributor SOURCE](docs/build/portable-package.md#contributor-source-без-игры).
 
-Source adapters передают типизированные World/Screen draws, изображения,
-материалы и поверхности одному нативному Vulkan renderer. Обычные World-материалы
-используют аппаратные blending/depth и GPU-generated indirect draw lists
-на поддерживающих их устройствах. Эффекты с реальным чтением destination
-сохраняют явные упорядоченные зависимости. Исходная частота игровой логики сохраняется при любом лимите вывода.
-[Графическое владение](docs/rendering/native-render-ownership.md) описывает
-границы и оставшийся исходный ABI.
-
-## Исходники и данные
-
-`native/` содержит нативные игровые подсистемы; `upstream/runtime/` —
-поддерживаемые runtime, host, engine и AOT-инструменты. Несмотря на имя
-каталога, это рабочие исходники проекта. `tools/`, `tests/` и `config/`
-содержат инструменты, проверки и канонические профили.
-
-Полный Git checkout включает небольшие игровые и локализационные ресурсы
-из перечня `game-data/README.md` в Git checkout. Полного набора компонентов,
-внешнего HD-пака и пользовательских сохранений в Git нет. Для передачи
-исходников без игры используйте [contributor SOURCE](docs/build/portable-package.md#contributor-source-без-игры):
-он исключает retail ELF, generated game C++ и готовые игровые/переводные паки.
-GitHub Source code ZIP/tar.gz повторяет состав Git checkout.
-
-[Направление проекта](PROJECT_DIRECTION.md) · [Условия релиза](docs/RELEASE_SCOPE.md) ·
-[Лицензии и происхождение](NOTICES.md)
+[Направление проекта](PROJECT_DIRECTION.md) · [Условия выпуска](docs/RELEASE_SCOPE.md) ·
+[Лицензии](NOTICES.md)
