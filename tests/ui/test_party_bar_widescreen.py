@@ -6,6 +6,7 @@ import os, re, hashlib, sys
 ROOT=Path(__file__).resolve().parents[2]
 sys.path.insert(0,str(ROOT/'tests'))
 from shop_packet_sources import compile_and_run
+from ui_source_oracle import assert_wide_screen_preserves_source
 
 
 def main():
@@ -17,7 +18,7 @@ def main():
   data=(p/f'unit_{n}.cpp').read_bytes(); assert hashlib.sha256(data).hexdigest()==h;s[n]=data.decode()
  sys.path.insert(0,str(ROOT/'tools'));import instrument_widescreen_units as wide
  out,_=wide.composition_transform({n:(p/n).read_bytes() for n in wide.COMPOSITION_UNITS},True)
- assert wide.composition_original('unit_0003.cpp',out['unit_0003.cpp'].decode())==s['0003']
+ assert_wide_screen_preserves_source('unit_0003.cpp',s['0003'],out['unit_0003.cpp'].decode(),wide)
  s['0003']=out['unit_0003.cpp'].decode()
  def part(n,a,b):return s[n][s[n].index(f'L_{a:08X}:'):s[n].index(f'L_{b:08X}:')]
  init=s['0008'][s['0008'].index('L_00123F40:'):].rsplit('\n}',2)[0]

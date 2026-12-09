@@ -18,12 +18,11 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 from native_ui_text_build import ui_text_sources
+from ui_source_oracle import write_ui_text_fixture
 ELF = Path(os.environ.get("AT1_ELF", ROOT / "game-data/boot.elf"))
 RAW = Path(os.environ.get("AT1_GENERATED", ROOT / "generated"))
 sys.path.insert(0, str(ROOT / "tools"))
-import instrument_text_units as text
 import instrument_ui_text_units as ui
-import instrument_dialogue_pointer_units as dialogue
 from test_native_ui_text import make_slices
 from compile_native_text_overlay import BINDING
 
@@ -36,13 +35,10 @@ class DialogueRecovery(unittest.TestCase):
         self.assertFalse((runtime / "src/at1_ui_text.cpp").exists())
         with tempfile.TemporaryDirectory() as directory:
             work = Path(directory)
-            predecessor, staged = work / "text", work / "ui"
-            text.instrument(RAW, predecessor, ELF, text.snapshot(RAW, ELF))
-            ui.instrument(predecessor, staged, ELF, ui.snapshot(predecessor, ELF))
-            proven = work / "dialogue"
-            dialogue.instrument(staged, proven, ELF)
+            staged = work / "ui"
+            write_ui_text_fixture(staged,raw=RAW,elf=ELF,dialogue=True)
             slices = work / "dialogue-aot.cpp"
-            make_slices(proven, slices, elf_path=ELF)
+            make_slices(staged, slices, elf_path=ELF)
             binary = work / "dialogue-recovery"
             subprocess.run([
                 os.environ.get("CXX", "g++"), "-std=c++20", "-O1", "-w",

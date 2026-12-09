@@ -15,9 +15,9 @@ def main(generated=None):
         if generated is None and os.environ.get('AT1_AOT_RECEIPT'):
             # --aot regenerates raw units. Reproduce the authenticated text
             # stage before checking the existing full-unit widescreen pins.
-            import instrument_text_units as text_stage  # pyright: ignore[reportMissingImports]
+            from native_compilation_fixture import compile_until
             raw,generated=Path(os.environ['AT1_GENERATED']),p/'text-stage'
-            text_stage.instrument(raw,generated,elf,text_stage.snapshot(raw,elf))
+            compile_until(generated,'text',raw=raw,elf=elf)
         elif generated is None:
             generated=Path(os.environ['AT1_SYSTEM_MENU_GENERATED'])
         files={n:(generated/n).read_bytes() for n in wide.COMPOSITION_UNITS}

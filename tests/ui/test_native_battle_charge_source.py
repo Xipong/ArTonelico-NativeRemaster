@@ -13,6 +13,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'tools'))
 import instrument_widescreen_units as wide
 import instrument_ui_text_units as ui
+from ui_source_oracle import assert_wide_screen_preserves_source
 
 
 def test_retail_battle_charge_source(wide_stage, tmp_path):
@@ -23,7 +24,7 @@ def test_retail_battle_charge_source(wide_stage, tmp_path):
 
     def body(unit, first, last):
         source = transformed[unit].decode()
-        assert wide.composition_original(unit, source).encode() == files[unit]
+        assert_wide_screen_preserves_source(unit,files[unit].decode(),source,wide)
         return source[source.index(f'L_{first:08X}:\n'):source.index(f'L_{last:08X}:\n')]
 
     caller = body('unit_0006.cpp', 0x119060, 0x119088)

@@ -9,6 +9,7 @@ import sys
 import tempfile
 
 from shop_wide_slices import fixture_slices, numeric_fixture
+from ui_source_oracle import assert_wide_screen_preserves_source
 
 TESTS = Path(__file__).resolve().parent
 ROOT = TESTS.parent
@@ -96,7 +97,7 @@ def run_numbers(template, *, extra_runs=()):
 def panel_producers():
     folder, elf, original, projected = packet_units()
     for name in ('unit_0005.cpp', 'unit_0006.cpp'):
-        assert wide.composition_original(name, projected[name].decode()) == original[name].decode()
+        assert_wide_screen_preserves_source(name,original[name].decode(),projected[name].decode(),wide)
     s4 = pinned_unit(folder, '0004', 'a599c27afd01a5eabc99716e2e11cf49e3d927c10f35266489c8acfcec498909')
     s7 = pinned_unit(folder, '0007', '18d9161be631d24d2bd5c30e5f4937ea8fecb7ace482be49b85b33bfdc1b1ce6')
     s5 = projected['unit_0005.cpp'].decode()

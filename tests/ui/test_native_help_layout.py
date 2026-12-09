@@ -14,6 +14,8 @@ import unittest
 import test_native_ui_text as ui
 from aot_slices import external_stubs, unit_source
 from compile_campaign_targets import ui_catalog
+from native_compilation_fixture import compile_until, assert_raw_mutations_rejected
+from ui_source_oracle import assert_native_list_preserves_source
 
 CAMPAIGN = ui.PROJECT / 'localization/ru-campaign'
 OWNER = (0x2ccc60, 0x2ccde4)
@@ -139,22 +141,20 @@ class HelpGeometryTest(unittest.TestCase):
             ui.ins.PROFILE.validate(elf)
             generated = ui.GENERATED
             if os.environ.get('AT1_GENERATED') and not os.environ.get('AT1_WIDE_GENERATED'):
-                import instrument_text_units as text
                 raw = Path(os.environ['AT1_GENERATED'])
                 generated = Path(os.environ.get('AT1_PORTABLE_TEXT_STAGE', out/'text-stage'))
-                if not (generated/'at1-text-instrumentation.json').is_file():
-                    text.instrument(raw, generated, ui.ELF, text.snapshot(raw, ui.ELF))
+                if not (generated/'at1-native-compilation.json').is_file():
+                    compile_until(generated,'text',raw=raw,elf=ui.ELF)
             sources = {f'unit_{unit}.cpp': (generated/f'unit_{unit}.cpp').read_text() for unit, *_ in ui.ins.HELP_AOT}
             sources['unit_000C.cpp'] = (generated/'unit_000C.cpp').read_text()
             ui.ins.validate_help(sources, ui.ins.PROFILE.validate(elf))
             list_unit = sources['unit_0005.cpp']
             instrumented = ui.ins.instrument_native_list(list_unit)
-            self.assertEqual(ui.ins.native_list_original(instrumented), list_unit)
+            assert_native_list_preserves_source(list_unit,instrumented,ui.ins,help_layout=True)
             changed = instrumented.replace('c.r[29].w[0] + 464u);\n        c.r[31]',
                                            'c.r[29].w[0] + 656u);\n        c.r[31]', 1)
             self.assertNotEqual(changed, instrumented)
-            with self.assertRaisesRegex(ValueError, 'Help inverse seam drift'):
-                ui.ins.native_list_original(changed)
+            assert_raw_mutations_rejected(out,[('unit_0005.cpp',changed.encode())])
             slices, package, executable = out/'help.cpp', out/'help.at1ui', out/'help-cpu'
             descriptions = out/'descriptions.at1ui'
             make_slices(generated, slices)

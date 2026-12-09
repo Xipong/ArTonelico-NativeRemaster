@@ -10,6 +10,7 @@ from retail_test_inputs import private_path
 ROOT=Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'tests'))
 from native_ui_text_build import ui_text_sources
+from native_compilation_fixture import compilation
 GENERATED=private_path('generated/retail-2f0a3fe2-text-ascii', 'AT1_WIDE_GENERATED', 'AT1_GENERATED')
 
 
@@ -37,8 +38,7 @@ def test_retail_style_one_name_producer(tmp_path):
         pytest.skip('requires authenticated retail ELF and AOT')
     assert hashlib.sha256(elf.read_bytes()).hexdigest()=='2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15'
     sys.path.insert(0,str(ROOT/'tools'))
-    from instrument_dialogue_pointer_units import original_unit
-    source=original_unit('unit_0010.cpp',unit.read_text())
+    source=compilation('text',elf=elf).original['unit_0010.cpp'].decode()
     assert hashlib.sha256(source.encode()).hexdigest()=='1e8d3164c7e3be462823609f080ad5c6e70ba72e552fd7f4049e8a383d5407b7'
     body=source[source.index('L_00140064:'):source.index('L_0014021C:')]
     jumps=set(re.findall(r'goto (L_[0-9A-F]+);',body))
@@ -59,9 +59,10 @@ def test_retail_type25_frame_consumes_native_width(tmp_path):
     if unit is None or not unit.is_file():pytest.skip('requires authenticated retail AOT')
     sys.path.insert(0,str(ROOT/'tools'))
     import instrument_name_text_units as names
-    original=names.reviewed_original(unit.read_text())
+    original=compilation('text').files['unit_0005.cpp'].decode()
     transformed=names.consumer(original)
-    assert names.consumer_original(transformed)==original
+    restored=transformed.removeprefix(names.PREFIX).replace(names.ENTRY,'',1)
+    assert restored.replace(names.WIDTH_REPLACEMENT,names.WIDTH_OP,1)==original
     source=transformed[transformed.index('L_00117D78:'):transformed.index('L_00117DEC:')]
     assert source.count(names.WIDTH_REPLACEMENT)==1
     probe=tmp_path/'type25-width.cpp'

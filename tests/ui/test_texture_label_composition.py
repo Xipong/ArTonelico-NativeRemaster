@@ -1,4 +1,4 @@
-"""Actual name/UI/desktop/HSE predecessors; no fresh AOT generation or GPU."""
+"""Actual name/UI/desktop/HSE compilation prefix; no GPU or game execution."""
 
 import sys
 from pathlib import Path
@@ -15,29 +15,26 @@ import instrument_texture_label_units as labels
 import instrument_name_text_units as names
 import instrument_ui_text_units as ui
 import instrument_widescreen_units as wide
+from native_compilation_fixture import compilation, assert_raw_mutations_rejected
 
 
 @pytest.fixture(scope='module')
 def predecessor():
-    directory = os.environ.get('AT1_LABEL_PREDECESSOR')
     elf = Path(os.environ.get('AT1_ELF', ROOT / 'game-data/boot.elf'))
-    if not directory or not elf.is_file():
-        pytest.skip('actual AT1_LABEL_PREDECESSOR audio-stage output and AT1_ELF required')
-    folder = Path(directory)
-    sources = {name: (folder / name).read_text()
+    product=compilation('authored_effect',elf=elf)
+    sources = {name: product.files[name].decode()
                for name in ('unit_0001.cpp', 'unit_0005.cpp', 'unit_0006.cpp')}
     profile, _ = labels.profile()
     # Isolate this unit's complete consumer/dispatch checks; the full pipeline
     # separately admits the other stages and profile spans.
     profile = copy.deepcopy(profile)
     profile['aot_spans'] = [row for row in profile['aot_spans'] if row['unit'] in ('0001', '0005')]
-    return sources, profile, elf.read_bytes()
+    return sources, profile, elf.read_bytes(), product
 
 
 def test_composed_caption_binding_authenticates_current_sources(predecessor):
-    sources, profile, elf = predecessor
-    raw = labels.name_list_original(sources['unit_0005.cpp'], elf)
-    assert labels.sha(raw.encode()) in names.REVIEWED_UNITS
+    sources, profile, elf, product = predecessor
+    assert labels.sha(product.original['unit_0005.cpp']) in names.REVIEWED_UNITS
     labels.validate_aot(sources, profile, elf)
     already = dict(sources)
     already[labels.UNIT] = '#include "at1_texture_labels.hpp"\n' + already[labels.UNIT]
@@ -47,8 +44,8 @@ def test_composed_caption_binding_authenticates_current_sources(predecessor):
 
 @pytest.mark.parametrize('change', ('missing-ui', 'duplicate-ui', 'moved-ui',
                                   'wide-argument', 'mutating-store', 'missing-target', 'duplicate-row', 'body'))
-def test_changed_actual_packet_or_owner_is_refused(predecessor, change):
-    sources, profile, elf = predecessor
+def test_changed_actual_packet_or_owner_is_refused(predecessor, change, tmp_path):
+    sources, _, _, product = predecessor
     source = sources['unit_0005.cpp']
     observer = ui.native_list_insertion()
     assert source.count(observer) == 1
@@ -79,5 +76,4 @@ def test_changed_actual_packet_or_owner_is_refused(predecessor, change):
     else:
         changed = source.replace('L_001147E8:\n', 'L_001147E8:\n    c.budget -= 1;\n', 1)
     assert changed != source
-    with pytest.raises(ValueError):
-        labels.validate_aot(dict(sources, **{'unit_0005.cpp': changed}), profile, elf)
+    assert_raw_mutations_rejected(tmp_path,[('unit_0005.cpp',changed.encode())],raw=product.origin)

@@ -16,6 +16,8 @@ import pytest
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'tools'))
 import instrument_ui_text_units as ui
+from native_compilation_fixture import assert_raw_mutations_rejected
+from ui_source_oracle import assert_native_list_preserves_source
 
 
 def test_battle_number_font_revisions(tmp_path):
@@ -34,16 +36,17 @@ def sources(folder):
             for n in {n for n, *_ in ui.BATTLE_NUMBER_AOT}|{'0001'}}
 
 
-def test_battle_number_guards(raw_aot):
+def test_battle_number_guards(raw_aot, tmp_path):
     raw = sources(raw_aot)
     image = ui.PROFILE.validate(Path(os.environ['AT1_ELF']).read_bytes())
     ui.validate_battle_numbers(raw, image)
+    mutations=[]
     for unit, lo, _, _ in ui.BATTLE_NUMBER_AOT:
         name = f'unit_{unit}.cpp'
         changed = dict(raw)
         changed[name] = changed[name].replace(f'L_{lo:08X}:\n', f'L_{lo:08X}:\n    c.budget -= 1;\n', 1)
-        with pytest.raises(ValueError):
-            ui.validate_battle_numbers(changed, image)
+        mutations.append((name,changed[name].encode()))
+    assert_raw_mutations_rejected(tmp_path,mutations,raw=raw_aot)
     class Changed:
         def __init__(self, address): self.address = address
         def read(self, address, size):
@@ -56,9 +59,9 @@ def test_battle_number_guards(raw_aot):
     for help_layout in (False, True):
         original = raw['unit_0005.cpp']
         transformed = ui.instrument_native_list(original, help_layout=help_layout)
-        assert ui.native_list_original(transformed) == original
+        assert_native_list_preserves_source(original,transformed,ui,help_layout=help_layout)
         with pytest.raises(ValueError):
-            ui.native_list_original(transformed.replace(ui.BATTLE_NUMBER_INCLUDE, ui.BATTLE_NUMBER_INCLUDE * 2))
+            ui.instrument_native_list(transformed.replace(ui.BATTLE_NUMBER_INCLUDE, ui.BATTLE_NUMBER_INCLUDE * 2))
 
 
 # Ranges are disjoint original basic blocks. The source guard above authenticates

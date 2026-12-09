@@ -17,6 +17,7 @@ import subprocess
 from zipfile import ZipFile
 
 import pytest  # pyright: ignore[reportMissingImports]
+from native_compilation_fixture import compile_until, assert_raw_mutations_rejected
 
 ROOT = Path(__file__).resolve().parents[2]
 RT = ROOT / 'upstream/runtime/runtime'
@@ -71,9 +72,8 @@ def test_retail_portrait_panel_draws(tmp_path, monkeypatch):
         folder = Path(prepared)
     else:
         assert generated
-        import instrument_text_units as text  # pyright: ignore[reportMissingImports]
         raw, folder = Path(generated), tmp_path/'text-stage'
-        text.instrument(raw, folder, elf, text.snapshot(raw, elf))
+        compile_until(folder,'text',raw=raw,elf=elf)
     files = wide.read_inputs(folder)
     wide.elf_binding(elf)
     wide.sites(files)
@@ -91,12 +91,20 @@ def test_retail_portrait_panel_draws(tmp_path, monkeypatch):
     owner = wide.PORTRAIT_INVOKE_UNIT
     raw = files[owner].decode()
     unit9 = wide.visibility_transform(raw, owner)
-    assert wide.visibility_original(unit9, owner) == raw
+    restored=unit9.removeprefix(wide.INCLUDE)
+    for pc,unit in wide.VISIBILITY_SITES:
+        if unit==owner:
+            restored=restored.replace(wide.sprite_visibility_rejection(pc),
+                                      'const bool t = c.r[2].d[0] != 0ull;',1)
+    mutations=[]
     for _, method in wide.PORTRAIT_INVOKE_SITES:
         hook = f'    {wide.SESSION}.{method}(c);\n'
+        assert restored.count(hook)==1
+        restored=restored.replace(hook,'',1)
         for edit in ('', hook+hook, hook+'    // outside both seams\n'):
-            with pytest.raises(ValueError):
-                wide.visibility_original(unit9.replace(hook, edit, 1), owner)
+            mutations.append((owner,unit9.replace(hook,edit,1).encode()))
+    assert restored==raw
+    assert_raw_mutations_rejected(tmp_path,mutations)
     unit9 = unit9.replace(f'{wide.SESSION}.begin_portrait(c);',
                           f'if (fixture_begin()) {wide.SESSION}.begin_portrait(c);')
     unit9 = unit9.replace(f'{wide.SESSION}.finish_portrait(c);',
