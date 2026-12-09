@@ -13,7 +13,7 @@ using U=std::uint32_t;
 std::uint64_t color_owner=0x701001u,depth_owner=0x702001u;
 void need(bool value,const char *reason){if(!value)throw std::runtime_error(reason);}
 std::vector<U> color_pixels(unsigned row_pitch) {
-    flush();wait_idle();
+    flush_until(PresentationClock::time_point::max());wait_idle();
     const auto source=hw::scene_read_color(color_owner);
     need(bool(source),"native color owner");
     std::vector<U> linear;

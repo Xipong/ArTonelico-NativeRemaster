@@ -62,7 +62,7 @@ Pixels read(const State &s,unsigned physical_width=width) {
     hw::scene_position(static_cast<std::uint32_t>(g_commands.size()));
     const auto seal=hw::scene_seal_texture();
     check(bool(seal),"number display seal");
-    flush();
+    flush_until(PresentationClock::time_point::max());
     wait_idle();
     check(bool(hw::take_visual_scene(frame,authored_scene::layout.load(),std::int64_t(frame)*16'666'666)),
           "number scanout did not publish its visual timeline");

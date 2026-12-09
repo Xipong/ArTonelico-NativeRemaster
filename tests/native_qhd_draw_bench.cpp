@@ -140,7 +140,7 @@ hw::SceneTexture frame(U phase, bool stream, std::uint64_t id) {
     hw::scene_position(static_cast<U>(g_commands.size()));
     auto seal = hw::scene_seal_texture();
     need(bool(seal) && seal.color && seal.width == qhd_w && seal.height == qhd_h, "invalid QHD texture seal");
-    flush();
+    flush_until(PresentationClock::time_point::max());
     // A sealed picture may still have deferred visual draws. Materialize this
     // frame even in the timed loop, where we do not copy pixels back to the CPU.
     need(bool(hw::scene_read_surface(display.color_resource)), "resolve QHD scene");
