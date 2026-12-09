@@ -15,6 +15,7 @@ import pytest
 from retail_test_inputs import private_path
 
 from sdl_host_build import sdl_flags
+from native_input_link_profiles import PC_DESKTOP_LINK_MODULES
 
 ROOT = Path(__file__).resolve().parents[2]
 RUNTIME = ROOT/'upstream/runtime'  # Compile the coordinator against the headers shipped with it.
@@ -758,8 +759,7 @@ def run_battle_desktop(tmp_path, sdl=None, source_faults=False):
              '-Wno-unused-function', '-ffunction-sections', '-fdata-sections', '-pthread', *inc, *flags,
              *(['-DAT1_BATTLE_SDL_HOST'] if sdl else []),
              '-DAT1_KERNEL_CPP="'+str(RUNTIME/'runtime/src/kernel.cpp')+'"', source,
-             *[ROOT/'native'/(n+'.cpp') for n in ('at1_pointer','at1_pointer_runtime','at1_crafting_pointer',
-                                                 'at1_dialogue_pointer','at1_recipe_pointer', 'at1_items_pointer','at1_items_categories','at1_items_confirmation','at1_items_target','at1_shop_pointer','at1_battle_pointer','at1_input_prompts','at1_desktop_pointer','at1_system_menu','at1_widescreen')],
+             *[ROOT/'native'/(n+'.cpp') for n in PC_DESKTOP_LINK_MODULES],
              *sdl_sources, *libs, '-Wl,--gc-sections', '-o', binary])
     if source_faults:
         for case in range(18):

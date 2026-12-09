@@ -56,7 +56,7 @@ def system_sprite_player(tmp_path_factory):
     command=[*shlex.split(os.environ.get('CXX','g++')),'-std=c++20','-O1','-g','-Wno-attributes','-ffunction-sections','-fdata-sections','-Wl,--gc-sections','-pthread',
         *['-I'+str(p) for p in (folder,ROOT/'tests',ROOT/'native',runtime/'runtime/include',runtime/'engine/include',runtime/'host')],
         str(ROOT/'tests/input/native_system_original_mouse.cpp')]
-    command += [str(ROOT/'native'/(n+'.cpp')) for n in (*PC_MOUSE_LINK_MODULES,'at1_widescreen','at1_text_overlay','at1_texture_labels')]
+    command += [str(ROOT/'native'/(n+'.cpp')) for n in (*PC_MOUSE_LINK_MODULES,'at1_text_overlay','at1_texture_labels')]
     if os.environ.get('AT1_SYSTEM_KEYBOARD_SDL')=='1':command += ['-DAT1_SYSTEM_KEYBOARD_SDL', '-I'+os.environ['SDL2_INCLUDE_DIR'], str(ROOT/'upstream/runtime/host/keymap.cpp'), os.environ.get('SDL2_LIBRARY','-lSDL2')]
     if os.environ.get('AT1_SYSTEM_MENU_SANITIZE')=='1':command+=['-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie']
     subprocess.run([*command,'-o',str(binary)],check=True,timeout=180)

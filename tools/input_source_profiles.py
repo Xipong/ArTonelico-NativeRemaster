@@ -8,10 +8,13 @@ from types import MappingProxyType
 
 CHOICE_SOURCES = ('native/at1_ui_coordinates.hpp', 'native/at1_pointer.hpp', 'native/at1_pointer.cpp',
                'native/at1_pointer_runtime.hpp', 'native/at1_pointer_runtime.cpp')
+DESKTOP_COORDINATOR_SOURCES = tuple('native/input/desktop/' + name for name in (
+    'coordinator.hpp', 'action_helpers.hpp', 'media.hpp',
+    'actions.cpp', 'battle.cpp', 'extras.cpp', 'field.cpp', 'inventory.cpp', 'lifecycle.cpp', 'menus.cpp', 'presentation.cpp'))
 DESKTOP_ADAPTER_SOURCES = tuple('native/'+name+ext for name in
     ('at1_crafting_pointer', 'at1_dialogue_pointer', 'at1_desktop_pointer', 'at1_recipe_pointer',
      'at1_items_pointer', 'at1_items_categories', 'at1_items_confirmation', 'at1_items_target')
-    for ext in ('.hpp', '.cpp'))
+    for ext in ('.hpp', '.cpp')) + DESKTOP_COORDINATOR_SOURCES
 DESKTOP_SUPPORT_HEADERS = (
     'native/at1_presentation_exchange.hpp', 'native/at1_presented_history.hpp', 'native/at1_presented_geometry.hpp',
     'native/at1_source_ui.hpp', 'native/at1_ui_owner.hpp', 'native/at1_source_menu_registry.hpp', 'native/at1_menu_keyboard_sites.inc',

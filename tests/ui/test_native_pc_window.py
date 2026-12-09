@@ -32,7 +32,6 @@ class NativePcWindow(unittest.TestCase):
                 "-I" + str(ROOT / "upstream/runtime/host"),
                 "-I" + str(ROOT / "upstream/runtime/engine/include"),
                 str(ROOT / "tests/ui/native_pc_window_coordinator_cpu.cpp"),
-                str(ROOT / "native/at1_widescreen.cpp"),
                 *[str(ROOT / "native" / (name + ".cpp")) for name in PC_MOUSE_LINK_MODULES],
                 *sdl,
                 "-o", str(binary)

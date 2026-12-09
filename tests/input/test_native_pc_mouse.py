@@ -22,6 +22,7 @@ class NativePcMouse(unittest.TestCase):
                        "-Wall", "-Wextra", "-Werror", "-Wno-misleading-indentation", "-ffunction-sections", "-fdata-sections",
                        "-Wl,--gc-sections", "-pthread", "-I" + str(ROOT / "native"),
                        "-I" + str(ROOT / "upstream/runtime/runtime/include"),
+                       "-I" + str(ROOT / "upstream/runtime/engine/include"),
                        "-I" + str(ROOT / "upstream/runtime/host"),
                        str(ROOT / "tests/input/native_pc_mouse_cpu.cpp")]
             command += [str(ROOT / "native" / (name + ".cpp")) for name in PC_MOUSE_LINK_MODULES]

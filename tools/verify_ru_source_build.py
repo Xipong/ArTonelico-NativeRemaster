@@ -133,7 +133,7 @@ def compile_contract(native, runtime, generated):
     # exception. A matching basename in a foreign directory is still rejected.
     embedded = {p.name.casefold(): bound(p) for p in native.glob('*.cpp')}
     game_sources = runtime.parents[1] / 'native'
-    project_units = {win(p).replace('\\', '/').casefold() for p in game_sources.glob('*.cpp')}
+    project_units = {win(p).replace('\\', '/').casefold() for p in game_sources.rglob('*.cpp')}
     entry = win(game_sources / 'port_launcher.cpp').replace('\\', '/').casefold()
     window_sources = {runwin + 'host/window.cpp'} | {
         runwin + path.relative_to(runtime).as_posix().casefold()

@@ -19,6 +19,7 @@ SOURCES = (
     RUNTIME / 'runtime/src/system.cpp',
     ROOT / 'native/at1_system_menu.cpp',
     ROOT / 'native/at1_desktop_pointer.cpp',
+    *sorted((ROOT / 'native/input/desktop').glob('*.cpp')),
 )
 
 
