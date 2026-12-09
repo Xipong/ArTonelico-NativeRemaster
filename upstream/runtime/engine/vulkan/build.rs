@@ -1,3 +1,5 @@
+use std::{collections::{BTreeMap, BTreeSet}, fmt::Write};
+
 fn main() {
     // SAFETY: claim Cargo's inherited jobserver before opening files or spawning workers.
     // Unknown/non-Cargo hosts still build serially using the caller's slot.
@@ -37,6 +39,11 @@ struct Entry {
 }
 
 type Bindings = &'static [(u32, u32, &'static str)];
+type DescriptorSlot = (u32, u32);
+type ShaderInterface = BTreeMap<DescriptorSlot, &'static str>;
+
+#[derive(Debug, PartialEq, Eq)]
+enum Stage { Vertex = 0, Fragment = 4, Compute = 5 }
 
 const fn shader(name: &'static str, file: &'static str, bindings: Bindings) -> Entry {
     Entry { name, file, source: file, defines: &[], bindings }
@@ -49,11 +56,15 @@ impl Entry {
         self
     }
 
-    fn stage(&self) -> &'static str {
+    fn key(&self) -> (&'static str, &'static [&'static str]) {
+        (self.source, self.defines)
+    }
+
+    fn stage(&self) -> Stage {
         match self.source.rsplit_once('.') {
-            Some((_, "vert")) => "Vertex",
-            Some((_, "frag")) => "Fragment",
-            Some((_, "comp")) => "Compute",
+            Some((_, "vert")) => Stage::Vertex,
+            Some((_, "frag")) => Stage::Fragment,
+            Some((_, "comp")) => Stage::Compute,
             _ => panic!("unknown shader stage: {}", self.file),
         }
     }
@@ -112,6 +123,37 @@ const WORLD_INDIRECT: Bindings = &[
     (1, 4, "STORAGE_BUFFER"), (1, 5, "STORAGE_BUFFER"),
 ];
 
+const DEPTH_TRANSFER: Bindings = &[
+    (0, 0, "SAMPLED_IMAGE"), (0, 1, "UNIFORM_BUFFER"), (0, 2, "STORAGE_IMAGE"),
+];
+const MATERIAL_COVERAGE: Bindings = &[
+    (0, 0, "SAMPLED_IMAGE"), (0, 1, "SAMPLER"), (1, 0, "SAMPLED_IMAGE"),
+];
+const MATERIAL_COVERAGE_LOCAL: Bindings = &[
+    (0, 0, "SAMPLED_IMAGE"), (0, 1, "SAMPLER"), (1, 0, "INPUT_ATTACHMENT"),
+];
+const PC_REPEAT: Bindings = &[(0, 4, "SAMPLED_IMAGE"), (0, 5, "SAMPLER")];
+const RASTER_SCREEN_INPUT: Bindings = &[
+    (0, 0, "STORAGE_BUFFER"), (0, 2, "UNIFORM_BUFFER"), (0, 4, "SAMPLED_IMAGE"),
+    (0, 5, "SAMPLER"), (0, 6, "SAMPLED_IMAGE"), (0, 7, "SAMPLED_IMAGE"),
+    (0, 8, "SAMPLED_IMAGE"), (1, 6, "INPUT_ATTACHMENT"),
+];
+const RASTER_FIELD_INPUT: Bindings = &[
+    (0, 0, "STORAGE_BUFFER"), (0, 2, "UNIFORM_BUFFER"), (0, 4, "SAMPLED_IMAGE"),
+    (0, 5, "SAMPLER"), (0, 6, "SAMPLED_IMAGE"), (0, 7, "SAMPLED_IMAGE"),
+    (0, 8, "SAMPLED_IMAGE"), (2, 6, "INPUT_ATTACHMENT"),
+];
+const RASTER_PAIRED_INPUT: Bindings = &[
+    (0, 0, "STORAGE_BUFFER"), (0, 4, "SAMPLED_IMAGE"), (2, 0, "INPUT_ATTACHMENT"),
+    (2, 1, "INPUT_ATTACHMENT"),
+];
+const SCREEN_TRANSFORM: Bindings = &[(0, 2, "UNIFORM_BUFFER")];
+const SOLID_SCREEN_TRANSFORM: Bindings = &[(0, 0, "STORAGE_BUFFER"), (0, 2, "UNIFORM_BUFFER")];
+const CT24_SPRITE: Bindings = &[
+    (0, 0, "STORAGE_BUFFER"), (0, 2, "UNIFORM_BUFFER"), (0, 4, "SAMPLED_IMAGE"),
+    (0, 5, "SAMPLER"), (0, 7, "SAMPLED_IMAGE"),
+];
+
 include!("shader_fixtures.rs");
 
 const FULLSCREEN: Entry = shader("vertex", "fullscreen.vert", &[]);
@@ -120,12 +162,8 @@ const PROGRAMS: &[(&str, &[Entry])] = &[
     ("CaptureRgb", &[shader("capture", "capture_rgb.comp", &[
             (0, 0, "SAMPLED_IMAGE"), (0, 1, "STORAGE_BUFFER"), (0, 2, "STORAGE_BUFFER"),
         ])]),
-    ("DepthExport", &[shader("main", "depth_export.comp", &[
-            (0, 0, "SAMPLED_IMAGE"), (0, 1, "UNIFORM_BUFFER"), (0, 2, "STORAGE_IMAGE"),
-        ])]),
-    ("DepthPreserve", &[shader("main", "depth_preserve.comp", &[
-            (0, 0, "SAMPLED_IMAGE"), (0, 1, "UNIFORM_BUFFER"), (0, 2, "STORAGE_IMAGE"),
-        ]).from_source("depth_export.comp", &["AT1_PRESERVE_RAW_Z"])]),
+    ("DepthExport", &[shader("main", "depth_export.comp", DEPTH_TRANSFER)]),
+    ("DepthPreserve", &[shader("main", "depth_preserve.comp", DEPTH_TRANSFER).from_source("depth_export.comp", &["AT1_PRESERVE_RAW_Z"])]),
     ("SurfaceResize", &[
         FULLSCREEN,
         shader("fragment", "surface_resize.frag", &[
@@ -169,21 +207,13 @@ const PROGRAMS: &[(&str, &[Entry])] = &[
         shader("fs_modulated_add_rgb", "material_add.frag", MATERIAL_TEXTURE),
         shader("fs_subtractive_rgb", "material_subtract.frag", MATERIAL_TEXTURE)
             .from_source("material_add.frag", &["AT1_SUBTRACTIVE_RGB"]),
-        shader("fs_coverage_source_over_rgb", "material_coverage.frag", &[
-            (0, 0, "SAMPLED_IMAGE"), (0, 1, "SAMPLER"), (1, 0, "SAMPLED_IMAGE"),
-        ]),
-        shader("fs_nonzero_source_over_rgb", "material_nonzero.frag", &[
-            (0, 0, "SAMPLED_IMAGE"), (0, 1, "SAMPLER"), (1, 0, "SAMPLED_IMAGE"),
-        ]),
+        shader("fs_coverage_source_over_rgb", "material_coverage.frag", MATERIAL_COVERAGE),
+        shader("fs_nonzero_source_over_rgb", "material_nonzero.frag", MATERIAL_COVERAGE),
     ]),
     ("MaterialColorLocal", &[
-        shader("fs_coverage_source_over_rgb", "material_coverage_local.frag", &[
-            (0, 0, "SAMPLED_IMAGE"), (0, 1, "SAMPLER"), (1, 0, "INPUT_ATTACHMENT"),
-        ])
+        shader("fs_coverage_source_over_rgb", "material_coverage_local.frag", MATERIAL_COVERAGE_LOCAL)
             .from_source("material_coverage.frag", &["AT1_LOCAL_COLOR"]),
-        shader("fs_nonzero_source_over_rgb", "material_nonzero_local.frag", &[
-            (0, 0, "SAMPLED_IMAGE"), (0, 1, "SAMPLER"), (1, 0, "INPUT_ATTACHMENT"),
-        ])
+        shader("fs_nonzero_source_over_rgb", "material_nonzero_local.frag", MATERIAL_COVERAGE_LOCAL)
             .from_source("material_nonzero.frag", &["AT1_LOCAL_COLOR"]),
     ]),
     ("Ct24Local", &[
@@ -214,8 +244,8 @@ const PROGRAMS: &[(&str, &[Entry])] = &[
         pc_raster("fs_pc_color_only", "raster_pc_color.frag", &[]),
         pc_raster("fs_pc_color_only_stock", "raster_pc_color_stock.frag", &[STOCK_LOD]),
         pc_raster("fs_pc_dual", "raster_pc_dual_d32.frag", &[DUAL, D32]),
-        shader("fs_pc_repeat_modulate", "raster_pc_repeat_modulate.frag", &[(0, 4, "SAMPLED_IMAGE"), (0, 5, "SAMPLER")]),
-        shader("fs_pc_repeat_attachment", "raster_pc_repeat_attachment.frag", &[(0, 4, "SAMPLED_IMAGE"), (0, 5, "SAMPLER")]),
+        shader("fs_pc_repeat_modulate", "raster_pc_repeat_modulate.frag", PC_REPEAT),
+        shader("fs_pc_repeat_attachment", "raster_pc_repeat_attachment.frag", PC_REPEAT),
         shader("fs_pc_unlit_dual_stock", "raster_pc_unlit_dual_d32_stock.frag", &[
             (0, 0, "STORAGE_BUFFER"), (0, 4, "SAMPLED_IMAGE"), (0, 5, "SAMPLER"),
         ]).from_source("raster_pc_color.frag", &[DUAL, D32, STOCK_LOD, "AT1_STOCK_MODEL_TRIANGLES"]),
@@ -225,16 +255,8 @@ const PROGRAMS: &[(&str, &[Entry])] = &[
         raster("fs_color_band", "raster_color_band.frag", RASTER_MATERIAL, &["AT1_CAPTURED_BAND_ONLY=true"]),
     ]),
     ("RasterScreenLocal", &[
-        shader("fs_screen_local", "raster_screen_local.frag", &[
-            (0, 0, "STORAGE_BUFFER"), (0, 2, "UNIFORM_BUFFER"), (0, 4, "SAMPLED_IMAGE"),
-            (0, 5, "SAMPLER"), (0, 6, "SAMPLED_IMAGE"), (0, 7, "SAMPLED_IMAGE"),
-            (0, 8, "SAMPLED_IMAGE"), (1, 6, "INPUT_ATTACHMENT"),
-        ]),
-        shader("fs_screen_local_stock", "raster_screen_local_stock.frag", &[
-            (0, 0, "STORAGE_BUFFER"), (0, 2, "UNIFORM_BUFFER"), (0, 4, "SAMPLED_IMAGE"),
-            (0, 5, "SAMPLER"), (0, 6, "SAMPLED_IMAGE"), (0, 7, "SAMPLED_IMAGE"),
-            (0, 8, "SAMPLED_IMAGE"), (1, 6, "INPUT_ATTACHMENT"),
-        ])
+        shader("fs_screen_local", "raster_screen_local.frag", RASTER_SCREEN_INPUT),
+        shader("fs_screen_local_stock", "raster_screen_local_stock.frag", RASTER_SCREEN_INPUT)
             .from_source("raster_screen_local.frag", STOCK),
     ]),
     ("FieldSignedColor", &[
@@ -245,11 +267,7 @@ const PROGRAMS: &[(&str, &[Entry])] = &[
         ]),
     ]),
     ("RasterCoveredField", &[
-        shader("fs_covered_field", "raster_covered_field.frag", &[
-            (0, 0, "STORAGE_BUFFER"), (0, 2, "UNIFORM_BUFFER"), (0, 4, "SAMPLED_IMAGE"),
-            (0, 5, "SAMPLER"), (0, 6, "SAMPLED_IMAGE"), (0, 7, "SAMPLED_IMAGE"),
-            (0, 8, "SAMPLED_IMAGE"), (2, 6, "INPUT_ATTACHMENT"),
-        ]),
+        shader("fs_covered_field", "raster_covered_field.frag", RASTER_FIELD_INPUT),
         shader("fs_covered_unlit_repeat", "raster_covered_unlit_repeat.frag", &[
             (0, 0, "STORAGE_BUFFER"), (0, 4, "SAMPLED_IMAGE"), (2, 6, "INPUT_ATTACHMENT"),
         ])
@@ -259,11 +277,7 @@ const PROGRAMS: &[(&str, &[Entry])] = &[
             (2, 6, "INPUT_ATTACHMENT"),
         ])
             .from_source("raster_covered_field.frag", &["AT1_STOCK_LEVEL_ZERO=true", "AT1_STOCK_MODEL_TRIANGLES", "AT1_STOCK_MODEL_COVERAGE"]),
-        shader("fs_covered_field_stock", "raster_covered_field_stock.frag", &[
-            (0, 0, "STORAGE_BUFFER"), (0, 2, "UNIFORM_BUFFER"), (0, 4, "SAMPLED_IMAGE"),
-            (0, 5, "SAMPLER"), (0, 6, "SAMPLED_IMAGE"), (0, 7, "SAMPLED_IMAGE"),
-            (0, 8, "SAMPLED_IMAGE"), (2, 6, "INPUT_ATTACHMENT"),
-        ])
+        shader("fs_covered_field_stock", "raster_covered_field_stock.frag", RASTER_FIELD_INPUT)
             .from_source("raster_covered_field.frag", STOCK),
     ]),
     ("RasterMapOrdered", &[
@@ -278,23 +292,14 @@ const PROGRAMS: &[(&str, &[Entry])] = &[
         ]),
     ]),
     ("RasterMapLocal", &[
-        shader("fs_pc_repeat_paired", "raster_pc_repeat_paired.frag", &[
-            (0, 0, "STORAGE_BUFFER"), (0, 4, "SAMPLED_IMAGE"), (2, 0, "INPUT_ATTACHMENT"),
-            (2, 1, "INPUT_ATTACHMENT"),
-        ]),
+        shader("fs_pc_repeat_paired", "raster_pc_repeat_paired.frag", RASTER_PAIRED_INPUT),
         shader("fs_map_local", "raster_map_local.frag", &[
             (0, 0, "STORAGE_BUFFER"), (0, 4, "SAMPLED_IMAGE"), (0, 5, "SAMPLER"),
             (2, 0, "INPUT_ATTACHMENT"), (2, 1, "INPUT_ATTACHMENT"),
         ]),
-        shader("fs_map_local_stock", "raster_map_local_stock.frag", &[
-            (0, 0, "STORAGE_BUFFER"), (0, 4, "SAMPLED_IMAGE"), (2, 0, "INPUT_ATTACHMENT"),
-            (2, 1, "INPUT_ATTACHMENT"),
-        ])
+        shader("fs_map_local_stock", "raster_map_local_stock.frag", RASTER_PAIRED_INPUT)
             .from_source("raster_map_local.frag", STOCK),
-        shader("fs_map_local_repeat_over", "raster_map_local_repeat_over.frag", &[
-            (0, 0, "STORAGE_BUFFER"), (0, 4, "SAMPLED_IMAGE"), (2, 0, "INPUT_ATTACHMENT"),
-            (2, 1, "INPUT_ATTACHMENT"),
-        ]),
+        shader("fs_map_local_repeat_over", "raster_map_local_repeat_over.frag", RASTER_PAIRED_INPUT),
     ]),
     ("RasterUtility", &[
         shader("fs_field_capture", "field_capture.frag", &[
@@ -342,27 +347,21 @@ const PROGRAMS: &[(&str, &[Entry])] = &[
             (1, 5, "STORAGE_BUFFER"),
         ]),
         shader("compact_world_indirect", "world_indirect_compact.comp", &[(0, 12, "STORAGE_BUFFER"), (1, 3, "STORAGE_BUFFER")]),
-        shader("vs", "screen.vert", &[(0, 2, "UNIFORM_BUFFER")]),
-        shader("vs_depth", "screen_depth.vert", &[(0, 2, "UNIFORM_BUFFER")])
+        shader("vs", "screen.vert", SCREEN_TRANSFORM),
+        shader("vs_depth", "screen_depth.vert", SCREEN_TRANSFORM)
             .from_source("screen.vert", &["AT1_SCREEN_DEPTH"]),
-        shader("vs_field", "screen_field.vert", &[(0, 2, "UNIFORM_BUFFER")])
+        shader("vs_field", "screen_field.vert", SCREEN_TRANSFORM)
             .from_source("screen.vert", &["AT1_SCREEN_FIELD"]),
-        shader("vs_ct24_sprite", "ct24_sprite.vert", &[(0, 2, "UNIFORM_BUFFER")]),
+        shader("vs_ct24_sprite", "ct24_sprite.vert", SCREEN_TRANSFORM),
         shader("fs_ct24_pair", "ct24_pair.frag", &[
             (0, 0, "STORAGE_BUFFER"), (0, 2, "UNIFORM_BUFFER"), (0, 4, "SAMPLED_IMAGE"),
             (0, 7, "SAMPLED_IMAGE"),
         ]),
-        shader("fs_ct24_sprite", "ct24_sprite.frag", &[
-            (0, 0, "STORAGE_BUFFER"), (0, 2, "UNIFORM_BUFFER"), (0, 4, "SAMPLED_IMAGE"),
-            (0, 5, "SAMPLER"), (0, 7, "SAMPLED_IMAGE"),
-        ]),
-        shader("fs_ct24_depth_sprite", "ct24_depth_sprite.frag", &[
-            (0, 0, "STORAGE_BUFFER"), (0, 2, "UNIFORM_BUFFER"), (0, 4, "SAMPLED_IMAGE"),
-            (0, 5, "SAMPLER"), (0, 7, "SAMPLED_IMAGE"),
-        ]),
+        shader("fs_ct24_sprite", "ct24_sprite.frag", CT24_SPRITE),
+        shader("fs_ct24_depth_sprite", "ct24_depth_sprite.frag", CT24_SPRITE),
         shader("fs_surface_rgb", "ct24_surface_rgb.frag", &[(0, 0, "STORAGE_BUFFER"), (0, 6, "SAMPLED_IMAGE")]),
-        shader("vs_solid_screen", "solid_screen.vert", &[(0, 0, "STORAGE_BUFFER"), (0, 2, "UNIFORM_BUFFER")]),
-        shader("vs_ct24_fork", "solid_fork.vert", &[(0, 0, "STORAGE_BUFFER"), (0, 2, "UNIFORM_BUFFER")]),
+        shader("vs_solid_screen", "solid_screen.vert", SOLID_SCREEN_TRANSFORM),
+        shader("vs_ct24_fork", "solid_fork.vert", SOLID_SCREEN_TRANSFORM),
         shader("fs_solid_screen", "solid_screen.frag", &[]),
         shader("fs_solid_screen_color", "solid_color.frag", &[]),
         shader("fs_ct24_fork", "solid_fork.frag", &[(0, 7, "SAMPLED_IMAGE")]),
@@ -412,9 +411,7 @@ fn run_shader_tool(command: &mut std::process::Command) {
 // Inspect descriptor decorations during the build, not in the game.
 // Reject stale metadata rather than allowing
 // an optimized-away or newly introduced binding to drift from the host ABI.
-fn check_shader_bindings(words: &[u32], entry: &Entry) -> Vec<(u32,u32,&'static str)> {
-    use std::collections::{BTreeMap, BTreeSet};
-
+fn reflect_shader(words: &[u32], entry: &Entry) -> ShaderInterface {
     #[derive(Clone, Copy)]
     enum Type {
         Sampler,
@@ -428,12 +425,7 @@ fn check_shader_bindings(words: &[u32], entry: &Entry) -> Vec<(u32,u32,&'static 
         (BTreeMap::new(), BTreeMap::new(), BTreeMap::new(), BTreeMap::new());
     let (mut block, mut buffer_block) = (BTreeSet::new(), BTreeSet::new());
     let mut entry_points = 0;
-    let execution_model = match entry.stage() {
-        "Vertex" => 0,
-        "Fragment" => 4,
-        "Compute" => 5,
-        _ => panic!("unsupported stage: {}", entry.stage()),
-    };
+    let execution_model = entry.stage() as u32;
     let mut i = 5;
     while i < words.len() {
         let count = (words[i] >> 16) as usize;
@@ -486,48 +478,43 @@ fn check_shader_bindings(words: &[u32], entry: &Entry) -> Vec<(u32,u32,&'static 
         assert!(actual.insert((set, binding), kind).is_none(),
             "duplicate descriptor {set}:{binding}: {}", entry.file);
     }
-    let expected: BTreeMap<_, _> = entry.bindings.iter()
+    actual
+}
+
+fn verify_shader_bindings(actual: &ShaderInterface, entry: &Entry) {
+    let expected: ShaderInterface = entry.bindings.iter()
         .map(|&(set, binding, kind)| ((set, binding), kind)).collect();
     assert_eq!(expected.len(), entry.bindings.len(), "duplicate registry descriptor");
-    // The World vertex profiles share a host layout. Compile-time
-    // specialization can erase model-only descriptors. Emit the real
-    // optimized interface, but never admit a slot outside that layout.
-    if entry.stage() == "Vertex" && (entry.name.starts_with("vs_world") || entry.name == "vs_covered_field") {
-        assert!(actual.iter().all(|(slot, kind)| expected.get(slot) == Some(kind)),
-            "world vertex descriptor outside host ABI: {}: {:?}", entry.file, actual);
-        for slot in [(0,0), (0,1)] {
-            assert!(actual.contains_key(&slot), "missing required world vertex descriptor: {}: {:?}", entry.file, slot);
-        }
-        // Unlit HiP takes its sampled camera from the model uniform.
-        let required = if entry.name == "vs_world_indirect_unlit_model" {
-            &[(0,9), (1,3), (1,4)][..]
+    // Specialized programs can erase unused bindings. Keep the required host ABI
+    // slots and reject every new slot or type, including for aliases of a binary.
+    let required: &[DescriptorSlot] = if entry.stage() == Stage::Vertex
+        && (entry.name.starts_with("vs_world") || entry.name == "vs_covered_field")
+    {
+        if entry.name == "vs_world_indirect_unlit_model" {
+            &[(0, 0), (0, 1), (0, 9), (1, 3), (1, 4)]
         } else if matches!(entry.name, "vs_world_unlit_model" | "vs_world_feedback_capture" | "vs_world_map_model") {
-            &[(0,2), (0,9)][..]
+            &[(0, 0), (0, 1), (0, 2), (0, 9)]
         } else if entry.name.starts_with("vs_world_indirect") {
-            &[(1,3), (1,4), (1,5)][..]
-        } else { &[(0,2), (1,2)][..] };
-        for slot in required {
-            assert!(actual.contains_key(slot), "missing world pose descriptor: {}: {:?}", entry.file, slot);
+            &[(0, 0), (0, 1), (1, 3), (1, 4), (1, 5)]
+        } else {
+            &[(0, 0), (0, 1), (0, 2), (1, 2)]
         }
-    } else if entry.file.starts_with("raster_") && entry.stage() == "Fragment" && expected.contains_key(&(0,0)) {
-        assert!(actual.iter().all(|(slot,kind)| expected.get(slot)==Some(kind)),
-            "raster descriptor outside host ABI: {}: {:?}", entry.file,actual);
-        assert!(actual.contains_key(&(0,0)), "missing raster setup descriptor: {}", entry.file);
-        for (&slot,&kind) in &expected {
-            if slot.0 != 0 {
-                assert_eq!(actual.get(&slot),Some(&kind),"missing raster feedback binding: {}",entry.file);
-            }
+    } else if entry.file.starts_with("raster_") && entry.stage() == Stage::Fragment && expected.contains_key(&(0, 0)) {
+        for (&slot, kind) in expected.iter().filter(|(slot, _)| slot.0 != 0) {
+            assert_eq!(actual.get(&slot), Some(kind), "missing raster feedback binding {slot:?}: {}", entry.file);
         }
+        &[(0, 0)]
     } else if entry.name == "fs_field_capture" {
-        assert!(actual.iter().all(|(slot,kind)| expected.get(slot)==Some(kind)),
-            "field capture descriptor outside host ABI: {:?}",actual);
-        for slot in [(0,0), (1,0), (1,1), (2,11)] {
-            assert!(actual.contains_key(&slot), "missing required field capture descriptor {:?}",slot);
-        }
+        &[(0, 0), (1, 0), (1, 1), (2, 11)]
     } else {
-        assert_eq!(actual, expected, "descriptor metadata mismatch: {}", entry.file);
+        assert_eq!(*actual, expected, "descriptor metadata mismatch: {}", entry.file);
+        return;
+    };
+    assert!(actual.iter().all(|(slot, kind)| expected.get(slot) == Some(kind)),
+        "descriptor outside host ABI: {}: {actual:?}", entry.file);
+    for slot in required {
+        assert!(actual.contains_key(slot), "missing required descriptor {slot:?}: {}", entry.file);
     }
-    actual.into_iter().map(|((set,binding),kind)| (set,binding,kind)).collect()
 }
 
 // Every job writes one distinct binary and validates it before returning. Only
@@ -572,68 +559,62 @@ fn compile_shaders(profiles: &[Entry], shaders: &std::path::Path, out: &std::pat
 }
 
 fn build_shader_programs(root: &std::path::Path, jobs: Option<&jobserver::Client>) {
-    use std::fmt::Write;
     let out = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
     let shaders = root.join("shaders");
     println!("cargo:rerun-if-changed={}", shaders.display());
     let glslang = shader_tool("glslangValidator", "AT1_GLSLANG");
     let validator = shader_tool("spirv-val", "AT1_SPIRV_VAL");
-    let mut generated = String::new();
-    let mut arms = String::new();
-    let mut binaries = std::collections::BTreeMap::new();
     let target_endian = std::env::var("CARGO_CFG_TARGET_ENDIAN").expect("target byte order");
     let fixtures = if std::env::var_os("CARGO_FEATURE_SHADER_FIXTURES").is_some() { FIXTURE_PROGRAMS } else { &[] };
+    let programs = PROGRAMS.iter().chain(fixtures.iter());
     let mut profiles = Vec::new();
-    let mut ids = std::collections::BTreeMap::new();
-    for &(_, entries) in PROGRAMS.iter().chain(fixtures.iter()) {
-        for entry in entries {
-            ids.entry((entry.source, entry.defines)).or_insert_with(|| {
-                let id = profiles.len();
-                profiles.push(*entry);
-                id
-            });
-        }
+    let mut ids = BTreeMap::new();
+    for &entry in programs.clone().flat_map(|&(_, entries)| entries) {
+        let id = *ids.entry(entry.key()).or_insert_with(|| {
+            let id = profiles.len();
+            profiles.push(entry);
+            id
+        });
+        assert_eq!(profiles[id].bindings, entry.bindings, "shared descriptor mismatch: {}", entry.file);
     }
     compile_shaders(&profiles, &shaders, &out, &glslang, &validator, jobs);
-    for &(program, entries) in PROGRAMS.iter().chain(fixtures.iter()) {
-        let mut metadata = String::new();
-        for entry in entries {
-            let (id, actual) = if let Some((id, previous, actual)) = binaries.get(&(entry.source, entry.defines)) {
-                let previous: &&Entry = previous;
-                assert_eq!(previous.bindings, entry.bindings, "shared descriptor mismatch: {}", entry.file);
-                (*id, Vec::clone(actual))
-            } else {
-                let id = ids[&(entry.source, entry.defines)];
-                let spv = out.join(format!("shader_{id}.spv"));
-                let bytes = std::fs::read(&spv).expect("read compiled shader");
-                assert_eq!(bytes.len() % 4, 0, "SPIR-V word alignment");
-                let words: Vec<u32> = bytes.chunks_exact(4)
-                    .map(|w| u32::from_le_bytes(w.try_into().unwrap())).collect();
-                let actual = check_shader_bindings(&words, entry);
-                // Vulkan consumes host-endian words. Keep the validated glslang artifact
-                // intact and embed its bytes directly on little-endian targets.
-                let file = match target_endian.as_str() {
-                    "little" => format!("shader_{id}.spv"),
-                    "big" => {
-                        let file = format!("shader_{id}.be");
-                        let bytes: Vec<_> = words.iter().flat_map(|word| word.to_be_bytes()).collect();
-                        std::fs::write(out.join(&file), bytes).expect("write target-endian SPIR-V");
-                        file
-                    }
-                    _ => panic!("unsupported target byte order {target_endian}"),
-                };
-                writeln!(generated,
-                    "static SHADER_{id}: &[u32] = {{ static CODE: SpirvBytes<{}> = SpirvBytes(*include_bytes!(concat!(env!(\"OUT_DIR\"), \"/{file}\"))); CODE.words() }};",
-                    bytes.len()).unwrap();
-                binaries.insert((entry.source, entry.defines), (id, entry, actual.clone()));
-                (id, actual)
-            };
-            let bindings = actual.iter().map(|(set, binding, kind)|
-                format!("({set},{binding},vk::DescriptorType::{kind})")).collect::<Vec<_>>().join(",");
-            writeln!(metadata, "PreparedEntry {{ name: {:?}, file: {:?}, stage: ShaderStage::{}, bindings: &[{}], words: SHADER_{} }},",
-                entry.name, entry.file, entry.stage(), bindings, id).unwrap();
+    let mut generated = String::new();
+    let interfaces: Vec<_> = profiles.iter().enumerate().map(|(id, entry)| {
+        let mut file = format!("shader_{id}.spv");
+        let bytes = std::fs::read(out.join(&file)).expect("read compiled shader");
+        assert_eq!(bytes.len() % 4, 0, "SPIR-V word alignment");
+        let words: Vec<_> = bytes.chunks_exact(4).map(|w| u32::from_le_bytes(w.try_into().unwrap())).collect();
+        let bindings = reflect_shader(&words, entry);
+        // Vulkan consumes target-native words. Keep the validated artifact on little-endian targets.
+        match target_endian.as_str() {
+            "little" => (),
+            "big" => {
+                file = format!("shader_{id}.be");
+                let bytes: Vec<_> = words.iter().flat_map(|word| word.to_be_bytes()).collect();
+                std::fs::write(out.join(&file), bytes).expect("write target-endian SPIR-V");
+            }
+            _ => panic!("unsupported target byte order {target_endian}"),
         }
-        writeln!(generated, "static PROGRAM_{program}: &[PreparedEntry] = &[{metadata}];").unwrap();
+        writeln!(generated,
+            "static SHADER_{id}: &[u32] = {{ static CODE: SpirvBytes<{}> = SpirvBytes(*include_bytes!(concat!(env!(\"OUT_DIR\"), \"/{file}\"))); CODE.words() }};",
+            bytes.len()).unwrap();
+        bindings
+    }).collect();
+    let mut arms = String::new();
+    for &(program, entries) in programs {
+        writeln!(generated, "static PROGRAM_{program}: &[PreparedEntry] = &[").unwrap();
+        for entry in entries {
+            let id = ids[&entry.key()];
+            let bindings = &interfaces[id];
+            verify_shader_bindings(bindings, entry);
+            write!(generated, "PreparedEntry {{ name: {:?}, file: {:?}, stage: ShaderStage::{:?}, bindings: &[",
+                entry.name, entry.file, entry.stage()).unwrap();
+            for (&(set, binding), kind) in bindings {
+                write!(generated, "({set},{binding},vk::DescriptorType::{kind}),").unwrap();
+            }
+            writeln!(generated, "], words: SHADER_{id} }},").unwrap();
+        }
+        writeln!(generated, "];").unwrap();
         writeln!(arms, "At1VkShaderProgram_{program} => Some(PROGRAM_{program}),").unwrap();
     }
     writeln!(generated, "fn prepared_program(program: At1VkShaderProgram) -> Option<&'static [PreparedEntry]> {{ match program {{ {arms} _ => None }} }}").unwrap();
