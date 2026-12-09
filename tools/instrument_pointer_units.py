@@ -218,16 +218,8 @@ def instrument(folder, output, elf, binding=None, *, desktop_modal=False):
             if struct.unpack_from('<I', data, pc-0xff000)[0] != word:
                 raise ValueError(f'original main-menu instruction drift {pc:08X}')
         for name in dialogue.UNIT_SHA256:
-            # Reverse the redirect to reconstruct the exact accepted upstream
-            # transform, then reverse upstream's known insertions, not arbitrary C++.
             current = files[name].decode()
-            raw = current.removeprefix(dialogue.INCLUDE)
-            raw = raw.replace(f'    set32(c.r[15], {dialogue.NAMESPACE}.pressed_read(c, {dialogue.RAM}, ld32((c.r[15].w[0] - 5584u))));\n', dialogue.READ)
-            raw = re.sub(r'^    '+re.escape(dialogue.NAMESPACE)+r'\.(?:before_draw|after_draw|finish_balloon|native_lifetime)\([^;\n]+\);\n', '', raw, flags=re.M)
-            raw = re.sub(re.escape(dialogue.NAMESPACE)+r'\.native_lifetime\([^;]+; ', '', raw)
-            expected = dialogue.transform_unit(name, raw)
-            if current != expected:
-                raise ValueError('exact composed dialogue body drift: '+name)
+            dialogue.predecessor(name, current)
             transformed[name] = current.replace(dialogue.INCLUDE, DESKTOP_INCLUDE + dialogue.GUEST_RAM_INCLUDE, 1).replace(dialogue.NAMESPACE, DESKTOP_SESSION).encode()
         for pc, (name, first) in MENU_LABELS.items():
             anchor=f'L_{pc:08X}:\n'+first

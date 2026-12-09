@@ -9,6 +9,7 @@ lifetimes. Parent owns boot binding, modal arbitration and actual presentation.
 from __future__ import annotations
 import argparse
 import json
+import re
 from pathlib import Path
 import struct
 from instrument_fastboot_units import plain_path, read_inputs, sha
@@ -132,6 +133,17 @@ def transform_unit(name, text):
             call=f'{NAMESPACE}.native_lifetime({RAM}, 0x{pc:08X}u, c.r[{reg}].w[0]); '
             text=text[:start]+body.replace(statement,call+statement,1)+text[end:]
     return INCLUDE+text
+
+
+def predecessor(name, current):
+    """Recover the text stage only when the complete dialogue transform replays."""
+    raw = current.removeprefix(INCLUDE)
+    raw = raw.replace(f'    set32(c.r[15], {NAMESPACE}.pressed_read(c, {RAM}, ld32((c.r[15].w[0] - 5584u))));\n', READ)
+    raw = re.sub(r'^    '+re.escape(NAMESPACE)+r'\.(?:before_draw|after_draw|finish_balloon|native_lifetime)\([^;\n]+\);\n', '', raw, flags=re.M)
+    raw = re.sub(re.escape(NAMESPACE)+r'\.native_lifetime\([^;]+; ', '', raw)
+    if transform_unit(name, raw) != current:
+        raise ValueError('exact composed dialogue body drift: '+name)
+    return raw
 
 
 def instrument(folder, output, elf):
