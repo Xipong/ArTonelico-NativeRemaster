@@ -26,12 +26,18 @@ int main(int argc, char **argv) {
     ps2::at1::data::Layout layout;
     std::string why;
     assert(layout.open(argv[1], why));
+    const auto lookup = [&] {
+        const auto info = layout.find("cDrOm0:\\slps_256.04;1");
+        assert(info && info->sector == 0 && info->size == 2048 && !info->directory &&
+               info->component == 1 && !info->mount && !info->movie);
+        return layout.open_component(info->component - 1);
+    };
     auto read = [&] {
         char byte{};
-        layout.open_component(0).read(0, &byte, 1);
+        lookup().read(0, &byte, 1);
         return byte;
     };
-    const auto held = layout.open_component(0);
+    const auto held = lookup();
     assert(held.read && held.size == 2048);
     assert(!layout.open_component(1).read);
     auto held_byte = [&] {
@@ -55,7 +61,7 @@ int main(int argc, char **argv) {
     auto sector = layout.prepare_file_sectors(0, 1);
     assert(sector);
     assert(!layout.open(std::string(argv[1]) + ".missing", why));
-    assert(layout.components().empty());
+    assert(!layout.component_count() && !layout.find("SLPS_256.04"));
     assert(!layout.open_component(0).read);
     assert(held_byte() == 'A');
     held.read(held.size, nullptr, 0);

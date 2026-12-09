@@ -9,11 +9,8 @@
 #include <memory>
 #include <stdexcept>
 
-#include <algorithm>
 #include <utility>
 #include <cstdio>
-#include <limits>
-#include <map>
 #include <string_view>
 
 namespace ps2::disc {
@@ -21,7 +18,6 @@ namespace ps2::disc {
 namespace {
 
 std::shared_ptr<at1::data::Layout> g_native_layout;
-std::map<std::string, Entry, std::less<>> g_index;
 std::uint64_t g_mount = 0;
 
 // One bounded staging buffer per reader thread, reused by sector, named
@@ -66,64 +62,12 @@ std::string upper(std::string s) {
     return s;
 }
 
-// Inverse of tools/build_component_data.py::_component_path. Never resolve a
-// guest-supplied pathname on the host. Only the admitted layout can name files.
-std::string guest_name(std::string_view path) {
-    if (path == "boot.elf") return "SLPS_256.04";
-    if (path == "system/SYSTEM.CNF") return "SYSTEM.CNF";
-    for (const auto &[host, guest] : {std::pair{"system/MODULES/", "MODULES/"}, {"movies/", "MOVIE/"},
-                                       {"audio/voice/", "VPACK/"}, {"audio/", "SOUND/"}}) {
-        const std::string_view prefix = host;
-        if (path.starts_with(prefix) && path.size() > prefix.size())
-            return guest + std::string(path.substr(prefix.size()));
-    }
-    throw std::runtime_error("unmapped installed component: " + std::string(path));
-}
-
-void index_components(const at1::data::Layout &layout) {
-    const bool retail = layout.matches_retail_index();
-    std::size_t ordinal = 0;
-    for (const auto &part : layout.components()) {
-        ++ordinal;
-        auto name = upper(guest_name(part.path));
-        constexpr auto max_word = std::numeric_limits<std::uint32_t>::max();
-        if (part.offset % kSector || part.offset / kSector > max_word || part.size > max_word)
-            throw std::runtime_error("invalid installed file geometry: " + part.path);
-        const bool movie = retail && name.starts_with("MOVIE/") && name.ends_with(".SFD");
-        const Entry file{static_cast<std::uint32_t>(part.offset / kSector), static_cast<std::uint32_t>(part.size),
-                         false, ordinal, g_mount, movie};
-        if (!g_index.emplace(name, file).second)
-            throw std::runtime_error("duplicate installed guest file: " + name);
-    }
-    if (!g_index.contains("SYSTEM.CNF") || !g_index.contains("SLPS_256.04"))
-        throw std::runtime_error("missing installed SYSTEM.CNF or boot.elf");
-    for (const auto &[name, file] : g_index) {
-        std::string_view parent = name;
-        for (auto slash = parent.rfind('/'); slash != std::string_view::npos; slash = parent.rfind('/')) {
-            parent = parent.substr(0, slash);
-            if (g_index.contains(parent))
-                throw std::runtime_error("installed guest file aliases a directory: " + std::string(parent));
-        }
-    }
-    if (retail) {
-        // The guest stat/CDVD APIs expose original directory sizes and LBAs,
-        // not OS directory sizes. Only this pinned import has these values.
-        static constexpr struct { const char *name; std::uint32_t sector, bytes; } catalog[]{
-            {"MODULES",262,158}, {"VPACK",263,676}, {"SOUND",264,200}, {"MOVIE",265,796},
-            {"SOUND/SSE",266,152}, {"SOUND/STREAM",267,156}, {"MOVIE/EFF",268,1176},
-            {"MOVIE/MBG",269,566}, {"MOVIE/CS",270,1140}, {"MOVIE/CSL",271,1314},
-            {"MOVIE/BLST",272,154}, {"MOVIE/ED",273,282}, {"MOVIE/EVENT",274,1248}, {"MOVIE/OP",275,652}};
-        for (const auto &d : catalog) g_index.emplace(d.name, Entry{d.sector, d.bytes, true});
-    }
-}
-
 }
 
 void close() {
     ++g_mount;
     g_native_layout.reset();
     at1_encounter_hud::bind_installed();
-    g_index.clear();
 }
 
 bool open(const std::string &path) {
@@ -140,10 +84,11 @@ bool open(const std::string &path) {
             std::fprintf(stderr, "[disc] %s: %s\n", path.c_str(), why.c_str());
             return false;
         }
-        index_components(*source);
+        if (!source->find("SYSTEM.CNF") || !source->find("SLPS_256.04"))
+            throw std::runtime_error("missing installed SYSTEM.CNF or boot.elf");
         g_native_layout = std::move(source);
         at1_encounter_hud::bind_installed(at1_encounter_hud::Atlas::load(*g_native_layout));
-        std::fprintf(stderr, "[disc] %s: %zu installed files\n", path.c_str(), g_native_layout->components().size());
+        std::fprintf(stderr, "[disc] %s: %zu installed files\n", path.c_str(), g_native_layout->component_count());
         return true;
     } catch (const std::exception &error) {
         std::fprintf(stderr, "[disc] native mount failed: %s\n", error.what());
@@ -323,25 +268,10 @@ void read_native_file(const NativeFile &file, std::uint64_t offset, std::size_t 
     if (size) sink(0, bytes.get(), size);
 }
 
-namespace {
-
-std::string installed_key(std::string raw) {
-    raw = upper(std::move(raw));
-    if (raw.starts_with("CDROM0:")) raw.erase(0, 7);
-    if (raw.ends_with(";1")) raw.resize(raw.size() - 2);
-    std::replace(raw.begin(), raw.end(), '\\', '/');
-    raw.erase(0, raw.find_first_not_of('/'));
-    // Component path admission already excludes dot segments, empty pieces,
-    // device names and other aliases. Only an exact roster key can resolve.
-    return raw;
-}
-}
-
 std::optional<Entry> find(const std::string &raw) {
-    const auto key = installed_key(raw);
-    const auto it = g_index.find(key);
-    if (it == g_index.end()) return std::nullopt;
-    return it->second;
+    auto file = g_native_layout ? g_native_layout->find(raw) : std::nullopt;
+    if (file && file->component) file->mount = g_mount;
+    return file;
 }
 
 } // namespace ps2::disc

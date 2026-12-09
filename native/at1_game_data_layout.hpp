@@ -18,22 +18,21 @@
 
 namespace ps2::at1::data {
 
-// Owns the open installed files. The historical sector coordinates identify
-// the file backing a CDVD request. Import and export authenticate its content.
+// Owns the admitted installed catalogue and its open files. The historical
+// sector coordinates identify the file backing a CDVD request. Import and
+// export authenticate its content; lookup never resolves a guest name on disk.
 class Layout {
 public:
-    struct Component {
-        std::string path;
-        std::uint64_t offset, size;
-    };
-
     Layout();
     ~Layout();
     bool open(const std::filesystem::path &path, std::string &why);
     // Actual index-byte identity, not the self-declared logical/payload hashes.
     bool matches_retail_index() const;
+    std::size_t component_count() const;
+    // Exact admitted guest names, including the pinned retail directories.
+    // Metadata carries no publication revision until its owner stamps mount.
+    std::optional<NativeFileInfo> find(std::string_view name) const;
     // Ordinals select the validated held files, without crossing extents.
-    std::vector<Component> components() const;
     // Identity declared by the admitted install index, not a new payload scan.
     std::optional<std::array<std::uint8_t, 32>> component_declared_sha256(std::size_t ordinal) const;
     NativeFile open_component(std::size_t ordinal) const;

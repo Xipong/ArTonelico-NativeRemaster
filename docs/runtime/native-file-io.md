@@ -1,6 +1,8 @@
 # Файлы и состояние IOP
 
-[io.cpp](../../upstream/runtime/runtime/src/iop/io.cpp) владеет fd, позициями и EOF. [disc.cpp](../../upstream/runtime/runtime/src/disc.cpp) обслуживает секторные и именованные запросы через установленный AT1LAY01 и его открытые компоненты.
+[Layout](../../native/at1_game_data_layout.cpp) владеет принятым каталогом AT1LAY01 и открытыми файлами. Он однократно проверяет пути и геометрию, переводит имена импортёра в имена игры и строит индекс номеров файлов. Поиск по имени и сектору обращается к тем же записям. Размер, сектор и признак ролика выдаются из этого состояния; исходная геометрия 14 директорий доступна только при совпадении хеша байтов retail-индекса.
+
+[disc.cpp](../../upstream/runtime/runtime/src/disc.cpp) подключает этот каталог и присваивает поколения публикации. [io.cpp](../../upstream/runtime/runtime/src/iop/io.cpp) владеет fd, позициями и EOF. IOP stat, CDVD, AFS и ролики получают общие метаданные `NativeFileInfo`; отдельной копии каталога у `disc` нет. Успешное подключение публикует полностью проверенное состояние, ошибка очищает текущий каталог. Самостоятельный RPK или ADX bank может использовать Layout без загрузочного набора; `disc::open` дополнительно требует boot.elf и SYSTEM.CNF.
 
 [NativeFile](../../upstream/runtime/runtime/include/ps2/native_file.hpp) — общий открытый источник для Layout, fd IOP, AFS и роликов. При открытии он удерживает конкретный файл и поколение принятого Layout; позиционное чтение больше не ищет компонент через текущий mount и не берёт его shared mutex. Позиция принадлежит потребителю. `disc` добавляет поколение публикации: worker может закончить чтение удержанного файла после смены установки, но старый fd или отложенный результат не получает права писать в игру. ROMVER подключается тем же источником при открытии fd.
 
@@ -15,7 +17,7 @@ disc::read_sectors и read_native_file готовят полный разреш�
 
 У исходного CRI-потока ролика один активный заёмщик дескриптора. `at1_movie_read_source` хранит его явно; отдельные токены выданных IOP-команд переживают отмену и повторное использование слота. Это сохраняет порядок ACK/completion и прежний формат `sfd-jobs`.
 
-Checkpoint хранит имя, размер и позицию каждого файла. При restore откройте имя, проверьте размер и позицию до замены таблицы. rom0:ROMVER выдаёт 15 фиксированных байтов японского релиза. [Layout](../../native/at1_game_data_layout.cpp) читает компоненты по явным смещениям. [CDVD](../../upstream/runtime/runtime/src/iop/cdvd.cpp) и [CDVDFSV](../../upstream/runtime/runtime/src/iop/cdvdfsv.cpp) отделяют подготовку байтов от callback, reply и wakeup на установленной границе IOP. [Порядок и восстановление](../../tests/runtime/test_iop_read_publication.py)
+Checkpoint хранит имя, размер и позицию каждого файла. Restore разрешает имя в текущем каталоге и проверяет размер и позицию до замены таблицы. Номер удержанного компонента и его поколение в checkpoint не входят: новое подключение может изменить сектор и номер файла. [Проверка смены установки](../../tests/resources/test_installed_file_io.py) меняет имена, байты и расположение файлов, проверяет восстановление fd и отказ старой публикации. rom0:ROMVER выдаёт 15 фиксированных байтов японского релиза. [CDVD](../../upstream/runtime/runtime/src/iop/cdvd.cpp) и [CDVDFSV](../../upstream/runtime/runtime/src/iop/cdvdfsv.cpp) отделяют подготовку байтов от callback, reply и wakeup на установленной границе IOP. [Порядок и восстановление](../../tests/runtime/test_iop_read_publication.py)
 
 ## Подготовка и исполнение EVD
 
@@ -43,6 +45,7 @@ Checkpoint хранит имя, размер и позицию каждого ф
 AT1_FILE_IO_SANITIZE=1 ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 \
   UBSAN_OPTIONS=halt_on_error=1 python -m pytest -q \
   tests/test_native_file_io.py tests/test_component_disc_reader.py \
+  tests/resources/test_installed_file_io.py \
   tests/resources/test_native_disc_transfer.py tests/resources/test_native_fileio_spans.py \
   tests/runtime/test_iop_file_io.py
 ```

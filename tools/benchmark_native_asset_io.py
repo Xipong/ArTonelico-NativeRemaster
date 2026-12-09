@@ -64,13 +64,14 @@ def make_rpk(data, boot_source):
             elif name.startswith('Event/'):
                 output.write(hashlib.sha256(name.encode('ascii')).digest()[:size])
     start = boot.stat().st_size
-    with (data / 'prefix').open('wb') as output:
+    (data / '_disc').mkdir()
+    with (data / '_disc/prefix.bin').open('wb') as output:
         output.truncate(rpk.COMPONENT_OFFSET - start)
     layout = data / 'disc.at1layout'
     layout.write_text(
         f'AT1LAY01\n{rpk.COMPONENT_OFFSET + rpk.ARCHIVE_BYTES}\t{"0"*64}\n'
         f'0\t{start}\t{rpk.ELF_SHA256}\tboot.elf\n'
-        f'{start}\t{rpk.COMPONENT_OFFSET-start}\t{"0"*64}\tprefix\n'
+        f'{start}\t{rpk.COMPONENT_OFFSET-start}\t{"0"*64}\t_disc/prefix.bin\n'
         f'{rpk.COMPONENT_OFFSET}\t{rpk.ARCHIVE_BYTES}\t{rpk.ARCHIVE_SHA256}\t{rpk.COMPONENT_PATH}\n',
         encoding='ascii')
     return layout

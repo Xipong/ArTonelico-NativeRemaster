@@ -41,6 +41,12 @@ int witness(const std::string &test, const fs::path &input, const fs::path &raw,
         return 0;
     }
     if (test == "reject" || test == "reject-installed") {
+        if (test == "reject-installed") {
+            ps2::at1::data::Layout candidate;
+            std::string why;
+            assert(!candidate.open(input, why));
+            assert(!candidate.component_count() && !candidate.find("MODULES/FIXTURE.IRX"));
+        }
         assert(mount_fixture());
         assert(disc::find("MODULES/FIXTURE.IRX"));
         assert(!disc::open(ps2::os::utf8(input)));

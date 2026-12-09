@@ -21,13 +21,14 @@ def check_boot_catalog(tmp_path, compiler):
                 stream.write(b'opening event')
 
     start = boot.stat().st_size
-    with (tmp_path / 'prefix').open('wb') as stream:
+    (tmp_path / '_disc').mkdir()
+    with (tmp_path / '_disc/prefix.bin').open('wb') as stream:
         stream.truncate(rpk.COMPONENT_OFFSET - start)
     layout = tmp_path / 'disc.at1layout'
     layout.write_text(
         f'AT1LAY01\n{rpk.COMPONENT_OFFSET + rpk.ARCHIVE_BYTES}\t{"0"*64}\n'
         f'0\t{start}\t{rpk.ELF_SHA256}\tboot.elf\n'
-        f'{start}\t{rpk.COMPONENT_OFFSET-start}\t{"0"*64}\tprefix\n'
+        f'{start}\t{rpk.COMPONENT_OFFSET-start}\t{"0"*64}\t_disc/prefix.bin\n'
         f'{rpk.COMPONENT_OFFSET}\t{rpk.ARCHIVE_BYTES}\t{rpk.ARCHIVE_SHA256}\t{rpk.COMPONENT_PATH}\n',
         encoding='ascii', newline='\n')
     exe = tmp_path / ('mount.exe' if sys.platform == 'win32' else 'mount')
@@ -49,9 +50,9 @@ def test_inflight_read_and_reopen_own_separate_layouts(tmp_path):
     for letter in ('A', 'B'):
         root = tmp_path / letter
         root.mkdir()
-        (root / 'payload').write_bytes(letter.encode() * 2048)
+        (root / 'boot.elf').write_bytes(letter.encode() * 2048)
         index = root / 'disc.at1layout'
-        index.write_text(f'AT1LAY01\n2048\t{"0"*64}\n0\t2048\t{"0"*64}\tpayload\n')
+        index.write_text(f'AT1LAY01\n2048\t{"0"*64}\n0\t2048\t{"0"*64}\tboot.elf\n')
         indices.append(index)
     exe = tmp_path / 'reader'
     subprocess.run(['g++', '-std=c++20', '-O2', '-pthread', '-I', PROJECT/'native',

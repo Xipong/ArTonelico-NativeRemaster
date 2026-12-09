@@ -16,14 +16,7 @@ namespace ps2::disc {
 
 inline constexpr std::uint32_t kSector = 2048;
 
-struct Entry {
-    std::uint32_t sector;
-    std::uint32_t size;
-    bool directory;
-    std::size_t component = 0; // Native component ordinal + 1; never serialized.
-    std::uint64_t mount = 0;
-    bool movie = false;
-};
+using Entry = ::ps2::NativeFileInfo;
 
 // Mount only an installed .at1layout component roster. ISO/PAK parsing belongs
 // to the offline importer, not to the running game or a developer fallback.
