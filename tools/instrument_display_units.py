@@ -7,8 +7,7 @@ by at1_display_source. No input folder or retail data is modified.
 """
 from __future__ import annotations
 
-from aot_stage import source_block as block
-import hashlib
+from aot_stage import sha, source_block as block
 import re
 import struct
 
@@ -38,10 +37,6 @@ SPANS = (
 PUBLISHER = (0x33ef60, 0x33efc0,
              '8daacb60ab19744a54bf4e3f60989374667d9796fb02f7354b58fba9896eef2d')
 CALLERS = (0x1067cc, 0x1067d8, 0x1068b4)
-
-
-def sha(data):
-    return hashlib.sha256(data).hexdigest()
 
 
 def validate_elf(data):

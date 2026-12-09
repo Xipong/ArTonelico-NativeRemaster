@@ -1,23 +1,16 @@
 from pathlib import Path
 import os
 import shlex
-import shutil
 import subprocess
-from unittest import SkipTest
+
+from sdl_host_build import sdl_flags
 
 ROOT=Path(__file__).resolve().parents[2]
 HOST=ROOT/'upstream/runtime/host'
 
 
 def test_debug_controls_preserve_physical_actions(tmp_path):
-    if include := os.environ.get('SDL2_INCLUDE_DIR'):
-        flags = ['-I' + include]
-        libs = [os.environ.get('SDL2_LIBRARY', '-lSDL2')]
-    elif config := shutil.which('sdl2-config'):
-        flags = shlex.split(subprocess.check_output([config, '--cflags'], text=True))
-        libs = shlex.split(subprocess.check_output([config, '--libs'], text=True))
-    else:
-        raise SkipTest('SDL2 development headers unavailable (set SDL2_INCLUDE_DIR or install sdl2-config)')
+    flags, libs = sdl_flags()
     source=tmp_path/'defaults.cpp'
     source.write_text(r'''
 #include "at1_host_input.hpp"

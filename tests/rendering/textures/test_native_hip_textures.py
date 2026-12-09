@@ -1,25 +1,16 @@
 """Execute both pinned HiP texture authors and their native replacements."""
-import importlib.util
-import os
 from pathlib import Path
 import re
-import shlex
-import subprocess
 
 import pytest
+
+from render_source_probe import compile_probe, load_stage, retail_inputs, run_case
 
 ROOT = Path(__file__).resolve().parents[3]
 
 
-def instrumenter():
-    spec = importlib.util.spec_from_file_location('hip_texture_author', ROOT/'tools/instrument_hip_texture_units.py')
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
 def extract(raw, elf, out):
-    module = instrumenter()
+    module = load_stage('instrument_hip_texture_units')
     data = elf.read_bytes()
     sources = {name: (raw/name).read_text() for name in module.OWNERS}
     module.validate(sources, data)
@@ -59,10 +50,8 @@ def extract(raw, elf, out):
 
 @pytest.fixture(scope='module')
 def hip_author():
-    raw, elf = os.environ.get('AT1_GENERATED'), os.environ.get('AT1_ELF')
-    if not raw or not elf:
-        pytest.skip('requires pinned retail AT1_ELF and raw AT1_GENERATED')
-    return Path(raw), Path(elf)
+    raw, elf = retail_inputs()
+    return raw, elf
 
 
 @pytest.fixture(scope='module')
@@ -70,30 +59,19 @@ def hip_source(hip_author, tmp_path_factory):
     raw, elf = hip_author
     directory = tmp_path_factory.mktemp('native-hip-textures')
     extract(raw, elf, directory/'native_hip_texture_oracle.inc')
-    binary = directory/'native-hip-textures'
-    command = [*shlex.split(os.environ.get('CXX', 'c++')), '-std=c++20', '-O1',
-               '-Wall', '-Wextra', '-Werror', '-Wno-unused-label', '-Wno-attributes',
-               '-I'+str(directory), '-I'+str(ROOT/'native'),
-               '-I'+str(ROOT/'upstream/runtime/runtime/include'),
-               '-I'+str(ROOT/'upstream/runtime/runtime/src/render/gpu'),
-               str(Path(__file__).with_name('native_hip_textures_cpu.cpp')), '-o', str(binary)]
-    if os.environ.get('AT1_UI_SANITIZE') == '1':
-        command += ['-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-no-pie']
-    subprocess.run(command, check=True, timeout=120)
-    return binary, elf
+    fixture = Path(__file__).with_name('native_hip_textures_cpu.cpp')
+    return compile_probe(fixture, directory, compiler='c++', includes=[ROOT / 'upstream/runtime/runtime/src/render/gpu']), elf
 
 
 @pytest.mark.parametrize('case', ['embedded', 'tim2', 'ordering', 'submission', 'section-material', 'lifetime', 'restore',
                                  'producers', 'continuations', 'guards', 'invalid'])
 def test_source_hip_texture_result(hip_source, case):
-    binary, elf = hip_source
-    result = subprocess.run([binary, elf, case], capture_output=True, text=True, timeout=45)
-    assert result.returncode == 0 and f'PASS {case}' in result.stdout, result.stdout+result.stderr
+    run_case(hip_source, case, timeout=45)
 
 
 def test_changed_hip_texture_author_is_rejected(hip_author):
     raw, elf = hip_author
-    module = instrumenter()
+    module = load_stage('instrument_hip_texture_units')
     data = elf.read_bytes()
     sources = {name: (raw/name).read_text() for name in module.OWNERS}
     module.validate(sources, data)

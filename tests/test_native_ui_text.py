@@ -12,6 +12,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import shlex
 import struct
 import subprocess
 import sys
@@ -124,6 +125,32 @@ def make_slices(folder, output, *, elf_path=ELF):
     return receipt
 
 
+def compile_nemo_probe(exe):
+    command([*shlex.split(os.environ.get('CXX', 'c++')), '-std=c++20', '-O1', '-w',
+             '-ffunction-sections', '-fdata-sections', '-DUI_TEST_NEMO_LABELS',
+             '-I', PROJECT/'native', '-I', RUNTIME, PROJECT/'tests/native_ui_text_test.cpp',
+             PROJECT/'native/at1_font_raster.cpp', PROJECT/'native/at1_story_controls.cpp',
+             '-Wl,--gc-sections', '-o', exe])
+
+
+class PackagedUILabelTests(unittest.TestCase):
+    def test_packaged_nemo_label_and_original_guest_text(self):
+        elf = ELF or PROJECT/'game-data/boot.elf'
+        if ELF is None and not elf.is_file():
+            self.skipTest('set AT1_ELF to the Japanese retail executable')
+        package_path = Path(os.environ.get('AT1_UI_PACKAGE', CANONICAL_UI))
+        if 'AT1_UI_PACKAGE' not in os.environ and not package_path.is_file():
+            self.skipTest('set AT1_UI_PACKAGE to the packaged Russian UI')
+        pairs = comp.font_pairs(elf.read_bytes())
+        target = comp.lower('Немо — город-аэропорт', pairs).hex()
+        with tempfile.TemporaryDirectory() as work:
+            exe = Path(work)/'nemo-ui-probe'
+            compile_nemo_probe(exe)
+            for package, text in ((package_path, target), ('-', '')):
+                with self.subTest(package=package):
+                    self.assertIn('PASS Nemo native entry', command([exe, elf, package, text]).stdout)
+
+
 class DialogueFontAdmissionTests(unittest.TestCase):
     def test_missing_glyph_preserves_original_dialogue(self):
         cxx = os.environ.get('CXX') or shutil.which('clang++')
@@ -132,8 +159,8 @@ class DialogueFontAdmissionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix='at1-dialogue-font-', dir=os.environ.get('AGENT_OUT_DIR')) as folder:
             exe = Path(folder)/'dialogue-font'
             command([cxx, '-std=c++20', '-O1', '-w', '-ffunction-sections', '-fdata-sections',
-                     '-DUI_TEST_DIALOGUE_ADMISSION', '-DUI_TEST_CORE_HAS_SHARED_HEAP',
-                     '-I', PROJECT/'native', '-I', PROJECT/'upstream/runtime/runtime/include',
+                     '-DUI_TEST_DIALOGUE_ADMISSION',
+                      '-I', PROJECT/'native', '-I', PROJECT/'upstream/runtime/runtime/include',
                      PROJECT/'tests/native_ui_text_test.cpp', '-Wl,--gc-sections', '-o', exe])
             result = command([exe])
             self.assertIn('DIALOGUE_FONT complete_line=PASS', result.stdout)
@@ -267,7 +294,7 @@ class UITests(unittest.TestCase):
 
         exe = self.out/'ui-capacity'
         command(['clang++','-std=c++20','-O1','-w','-ffunction-sections','-fdata-sections',
-                 '-DUI_TEST_CAPACITY','-DUI_TEST_CORE_HAS_SHARED_HEAP','-I',PROJECT/'native',
+                 '-DUI_TEST_CAPACITY','-I',PROJECT/'native',
                  '-I',PROJECT/'upstream/runtime/runtime/include',PROJECT/'tests/native_ui_text_test.cpp',
                  *(PROJECT/'native'/f'at1_{name}.cpp' for name in ('font_raster','name_text','story_controls')),
                  '-Wl,--gc-sections','-o',exe])
@@ -293,7 +320,7 @@ class UITests(unittest.TestCase):
 
     def test_packaged_nemo_labels_edit_without_private_catalog(self):
         base = self.package
-        elf = PROJECT/'game-data/boot.elf'
+        elf = ELF
         original = self.payload
         self.assertEqual(hashlib.sha256(original).hexdigest(), CANONICAL_UI_SHA256)
         edits = self.out/'nemo-label-edits.json'
@@ -323,15 +350,10 @@ class UITests(unittest.TestCase):
         self.assertEqual(output.read_bytes(), edited_workbook[:40] + original[40:44]
                          + edited_workbook[44:] + appended)
         exe = self.out/'nemo-ui-probe'
-        command(['clang++', '-std=c++20', '-O1', '-w', '-ffunction-sections', '-fdata-sections',
-                 '-DUI_TEST_NEMO_LABELS', '-DUI_TEST_CORE_HAS_SHARED_HEAP', '-I', PROJECT/'native',
-                 '-I', PROJECT/'upstream/runtime/runtime/include', PROJECT/'tests/native_ui_text_test.cpp',
-                 PROJECT/'native/at1_font_raster.cpp', PROJECT/'native/at1_story_controls.cpp',
-                 '-Wl,--gc-sections', '-o', exe])
+        compile_nemo_probe(exe)
         pairs = comp.font_pairs(self.elf)
-        for package, words in ((base, 'Немо — город-аэропорт'), (output, 'Город-аэропорт Немо'), ('-', '')):
-            target = comp.lower(words, pairs).hex() if words else ''
-            self.assertIn('PASS Nemo native entry and original fallback', command([exe, elf, package, target]).stdout)
+        target = comp.lower('Город-аэропорт Немо', pairs).hex()
+        self.assertIn('PASS Nemo native entry', command([exe, elf, output, target]).stdout)
         output.unlink()
         data['targets'] = {}
         run()
@@ -436,7 +458,7 @@ class UITests(unittest.TestCase):
         receipt = make_slices(staged, slices)
         exe = out/'native-ellipsis'
         command(['clang++', '-std=c++20', '-O1', '-w', '-ffunction-sections', '-fdata-sections',
-                 '-DUI_TEST_CORE_HAS_SHARED_HEAP', '-I', PROJECT/'native', '-I', RUNTIME, '-I', staged,
+                 '-I', PROJECT/'native', '-I', RUNTIME, '-I', staged,
                  PROJECT/'tests/native_ui_ellipsis_test.cpp', PROJECT/'native/at1_name_text.cpp',
                  PROJECT/'native/at1_story_controls.cpp', PROJECT/'native/at1_input_prompts.cpp',
                  slices, '-Wl,--gc-sections', '-o', exe])
@@ -559,8 +581,7 @@ class UITests(unittest.TestCase):
         slices=self.out/'ui-slices.cpp'
         source_receipt=make_slices(staged,slices)
         exe=self.out/'ui-cpu'
-        heap_flags = ['-DUI_TEST_CORE_HAS_SHARED_HEAP'] if 'bool reserve_external_text_blob(' in (PROJECT/'native/at1_text_overlay.cpp').read_text() else []
-        command(['clang++','-std=c++20','-O1','-w','-ffunction-sections','-fdata-sections',*heap_flags,
+        command(['clang++','-std=c++20','-O1','-w','-ffunction-sections','-fdata-sections',
                  '-I',PROJECT/'native','-I',RUNTIME,'-I',staged,
                  PROJECT/'tests/native_ui_text_test.cpp',PROJECT/'native/at1_font_raster.cpp',PROJECT/'native/at1_name_text.cpp',PROJECT/'native/at1_story_controls.cpp',PROJECT/'native/at1_input_prompts.cpp',slices,'-Wl,--gc-sections','-o',exe])
         result=command([exe,ELF,self.package])

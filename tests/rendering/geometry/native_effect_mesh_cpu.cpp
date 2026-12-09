@@ -1,3 +1,4 @@
+#include "../../fixtures/ee_ram_only.hpp"
 #include "at1_mesh_source.hpp"
 #include "native_image_source_fixture.hpp"
 #include <array>
@@ -57,17 +58,6 @@ bool publish_run(Cpu&,screen_source::TriangleRun run) {
 unsigned descriptor() {return at1_texture_manager::descriptors+320*image_index;}
 }
 namespace ps2 {
-alignas(16) std::uint8_t g_ram[kRamSize]{},g_spr[kScratchpadSize]{};
-std::uint64_t slow_ld64(unsigned) {throw std::runtime_error("effect attempted raw MMIO read");}
-std::uint32_t slow_ld32(unsigned a) {return slow_ld64(a);}
-std::uint16_t slow_ld16(unsigned a) {return slow_ld64(a);}
-std::uint8_t slow_ld8(unsigned a) {return slow_ld64(a);}
-void slow_st64(unsigned,std::uint64_t) {throw std::runtime_error("effect attempted raw graphics transfer");}
-void slow_st32(unsigned a,std::uint32_t v) {slow_st64(a,v);}
-void slow_st16(unsigned a,std::uint16_t v) {slow_st64(a,v);}
-void slow_st8(unsigned a,std::uint8_t v) {slow_st64(a,v);}
-void slow_ld128(unsigned,Reg128&) {throw std::runtime_error("effect attempted FIFO read");}
-void slow_st128(unsigned,const Reg128&) {throw std::runtime_error("effect attempted FIFO write");}
 unsigned cfc2(Cpu &c,unsigned reg){if(reg!=16)throw std::runtime_error("COP2 read");return c.vu0.status;}
 void ctc2(Cpu &c,unsigned reg,unsigned value){if(reg!=16)throw std::runtime_error("COP2 write");c.vu0.status=(c.vu0.status&0x3fu)|(value&0xfc0u);}
 bool preempt(Cpu&) {return yield_each;}

@@ -13,10 +13,10 @@ struct Binding {
  bool active{};
  bool operator==(const Binding&) const = default;
 };
-struct RowDraw {std::uint32_t pc{},stack{},sprite{};};
-struct FinishDraw {std::uint32_t pc{},widget{},stack{};};
+using at1_pointer::RowDraw;
+using at1_pointer::FinishDraw;
 struct Update {std::uint32_t pc{},owner{},stack{},return_pc{};};
-struct Read {std::uint32_t pc{},selector{},stack{},return_pc{};};
+using at1_pointer::Read;
 using Row = at1_pointer::ListRow;
 struct ListState {
     Binding binding{};
@@ -34,7 +34,7 @@ bool same_surface(const Snapshot&,const Snapshot&);
 struct Action {ActionKind kind{};int ordinal{-1},item_id{-1};std::uint32_t setter_pc{},widget{};};
 class Bridge : public at1_pointer::ListBridge<Snapshot, Action> {
 public:
-    explicit Bridge(std::string_view sha = {});
+    using ListBridge::ListBridge;
  void bind(Binding);
  bool active(SourceRamView) const;
  bool row_draw(SourceRamView,RowDraw);

@@ -4,6 +4,11 @@
 
 namespace ps2::at1_pointer {
 
+// Observations made at the shared retail list renderer and selector.
+struct RowDraw { std::uint32_t pc{}, stack{}, sprite{}; };
+struct FinishDraw { std::uint32_t pc{}, widget{}, stack{}; };
+struct Read { std::uint32_t pc{}, selector{}, stack{}, return_pc{}; };
+
 // The original selector and focus setter are shared by Items, Recipe and Shop.
 // Each adapter authenticates its own owner, call site and current list records.
 template<class Snapshot, class Action>
@@ -41,6 +46,44 @@ protected:
     bool current_event(Event e, const Snapshot &p, OwnerBinding live) const {
         return supported_ && live == live_ && live.active && p.binding == live &&
             valid(p.viewport) && e.frame == p.frame && e.viewport_revision == p.viewport.revision;
+    }
+
+    template<class State, class LiveState>
+    bool observe_row(unsigned index, const LiveState &state, bool (*same_header)(const State &, const State &)) {
+        if (index >= seen_.size() || seen_[index]) return false;
+        if (std::ranges::any_of(seen_, [](bool seen) { return seen; })) {
+            if (!same_header(staged_, state) || !staged_.records.matches(state.records)) return false;
+        } else {
+            if (!staged_.records.retain(state.records)) return false;
+            static_cast<State &>(staged_) = state;
+        }
+        seen_[index] = true;
+        return true;
+    }
+
+    bool finish_call(::at1::source_ui::SourceRamView ram, FinishDraw call, unsigned widget,
+                     unsigned list_return, unsigned owner_return) {
+        const bool active = drawing_;
+        drawing_ = false;
+        return active && !draw_failed_ && call.pc == 0x142704 && call.widget == widget &&
+            call.stack <= ram.size() && 116 <= ram.size() - call.stack &&
+            ram.u32(call.stack + 64) == 0x14278c && ram.u32(call.stack + 96) == list_return &&
+            ram.u32(call.stack + 112) == owner_return;
+    }
+
+    // The guest emits only the selected highlight. Its draw authenticates the
+    // frame, then native layout records supply bounds for all visible rows.
+    template<class LiveState, class Rectangle>
+    bool finish_rows(const LiveState &state, Rectangle rectangle, Snapshot &out) {
+        if (!seen_[state.selected - state.scroll]) return false;
+        for (int i = 0; i < state.visible; ++i) {
+            Rect rect{};
+            if (!rectangle(i, rect)) return false;
+            const int ordinal = state.scroll + i;
+            staged_.rows[i] = {rect, ordinal, state.records.id(ordinal)};
+        }
+        out = staged_;
+        return true;
     }
 
     Action refuse() {

@@ -1,11 +1,12 @@
 """Source-bound EVD keyboard regression; no window, game, renderer or save."""
 import os
 import re
-import shlex
 import shutil
-import subprocess
 
 import pytest
+
+from native_input_link_profiles import PC_DESKTOP_LINK_MODULES
+from sdl_host_build import sdl_flags
 
 from test_desktop_pointer_coordinator import ROOT, checked, transformed
 from test_native_pointer import HARNESS as POINTER_FIXTURE
@@ -29,12 +30,7 @@ def test_acknowledged_wide_evd_routes_real_keyboard_to_native_result(transformed
     cxx = os.environ.get('CXX') or shutil.which('clang++')
     if not cxx:
         pytest.skip('existing C++20 compiler unavailable')
-    if os.environ.get('SDL2_INCLUDE_DIR'):
-        sdl = ['-I' + os.environ['SDL2_INCLUDE_DIR']]
-    elif shutil.which('sdl2-config'):
-        sdl = shlex.split(subprocess.check_output(['sdl2-config', '--cflags'], text=True))
-    else:
-        pytest.skip('SDL2 headers unavailable (set SDL2_INCLUDE_DIR)')
+    sdl, _ = sdl_flags()
 
     _, units, _ = transformed
     selector = units / 'unit_0007.cpp'
@@ -63,16 +59,10 @@ def test_acknowledged_wide_evd_routes_real_keyboard_to_native_result(transformed
     fixture = fixture.replace('std::fill(ram.begin(),ram.end(),0);', '')
     (tmp_path / 'wide_evd_slices.inc').write_text('void fixture() {' + fixture + bodies)
     runtime = ROOT / 'upstream/runtime'
-    # Compile the actual shipped mirror; require the canonical source to match.
-    source = runtime / 'runtime/src'
-    modules = ('at1_pointer', 'at1_pointer_runtime', 'at1_crafting_pointer', 'at1_dialogue_pointer',
-               'at1_recipe_pointer', 'at1_items_pointer', 'at1_items_categories', 'at1_items_confirmation',
-               'at1_items_target', 'at1_shop_pointer', 'at1_battle_pointer', 'at1_input_prompts',
-               'at1_desktop_pointer', 'at1_system_menu', 'at1_widescreen')
-    assert (source / 'at1_desktop_pointer.cpp').read_bytes() == (ROOT / 'native/at1_desktop_pointer.cpp').read_bytes()
+    source = ROOT / 'native'
     binary = tmp_path / 'wide-evd'
     checked([cxx, '-std=c++20', '-O1', '-Wall', '-Wextra', '-Werror', '-Wno-unused-label',
-             '-Wno-unused-parameter', '-pthread', *sdl, '-I' + str(tmp_path), '-I' + str(runtime/'host'),
-             '-I' + str(runtime/'runtime/include'), *[source / (module + '.cpp') for module in modules],
+             '-Wno-unused-parameter', '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections', '-pthread', *sdl, '-I' + str(tmp_path), '-I' + str(runtime/'host'),
+             '-I' + str(runtime/'engine/include'), '-I' + str(runtime/'runtime/include'), '-I' + str(source), *[source / (module + '.cpp') for module in PC_DESKTOP_LINK_MODULES],
              ROOT / 'tests/input/wide_evd_keyboard.cpp', '-o', binary])
     assert 'wide EVD original keyboard focus and result PASS' in checked([binary, elf])

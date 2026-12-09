@@ -6,21 +6,18 @@ The final screen stage submits completed native captions in draw order.
 """
 from __future__ import annotations
 import argparse
-import hashlib
 import json
 from pathlib import Path
 import re
 import struct
 from build_native_labels import PROFILE, profile, elf_reader, load
-from instrument_text_units import instrument_hymmnos_packets, inventory
+from instrument_text_units import instrument_hymmnos_packets
 from native_sources import TEXTURE_LABEL_NATIVE_SOURCES
-from aot_stage import publish, load_sibling
+from aot_stage import AotStage, file_hashes, load_sibling, read_inputs, sha
 
 input_identity = load_sibling(__file__, 'instrument_input_identity')
 
 UNIT = 'unit_0006.cpp'
-
-def sha(b): return hashlib.sha256(b).hexdigest()
 
 def name_list_original(source, elf):
     """Recover a pinned original through exact current name/UI/desktop owners."""
@@ -69,11 +66,16 @@ def validate_aot(sources, p, elf):
 
 
 def snapshot(folder, elf, binding_path=PROFILE):
+    return input_binding(read_inputs(folder), elf, binding_path)
+
+
+def input_binding(inputs, elf, binding_path=PROFILE):
     p, digest = profile(binding_path)
-    elf_reader(Path(elf).read_bytes(), p)
-    files = inventory(Path(folder))
-    sources = {n: (Path(folder) / n).read_text() for n in files if n.endswith('.cpp')}
-    validate_aot(sources, p, Path(elf).read_bytes())
+    raw = Path(elf).read_bytes()
+    elf_reader(raw, p)
+    files = file_hashes(inputs)
+    sources = {n: data.decode() for n, data in inputs.items() if n.endswith('.cpp')}
+    validate_aot(sources, p, raw)
     return {'format': 'at1-texture-label-unit-input-v1', 'elf_sha256': p['elf_sha256'], 'profile_sha256': digest, 'files': files,
             'source_identity': input_identity.capture(Path(__file__).resolve().parents[1], 'texture_label')}
 
@@ -111,15 +113,12 @@ def prefix(elf, p, digest):
     return '\n'.join(lines) + '\n'
 
 def instrument(folder, output, elf, binding, binding_path=PROFILE):
-    folder, output = Path(folder), Path(output)
-    if output.exists() or output.is_symlink(): raise ValueError('refusing existing native label output')
-    if folder.resolve().is_relative_to(output.resolve()) or output.resolve().is_relative_to(folder.resolve()): raise ValueError('native label input/output overlap')
+    stage = AotStage(folder, output, 'at1-texture-label-instrumentation.json')
     input_identity.require_current(binding)
-    current = snapshot(folder, elf, binding_path)
+    current = input_binding(stage.inputs, elf, binding_path)
     if current != binding: raise ValueError('native label generated input binding drift')
     p, digest = profile(binding_path)
-    files = {n: (folder / n).read_bytes() for n in current['files']}
-    if {n: sha(b) for n,b in files.items()} != current['files']: raise ValueError('native label input changed during copy')
+    files = dict(stage.inputs)
     text = files[UNIT].decode()
     boot_declaration = ('namespace { [[maybe_unused]] const auto *const at1_label_boot = '
                '(ps2::at1_texture_labels::startup_binding = &at1_texture_label_binding); }\n')
@@ -136,8 +135,8 @@ def instrument(folder, output, elf, binding, binding_path=PROFILE):
         'module_sources': {name: sha((root / name).read_bytes())
                            for name in (*TEXTURE_LABEL_NATIVE_SOURCES, 'native/at1_native_ui.hpp')},
         'source_bindings': {'caption_draw': 'unit_0005.cpp', 'startup': 'unit_0006.cpp'}, 'source_sprites': [s['sprite'] for s in p['labels']],
-        'files': {n: sha(b) for n,b in files.items()}}
-    return publish(output, files, 'at1-texture-label-instrumentation.json', receipt)
+        'files': stage.output_hashes(files, current['files'])}
+    return stage.publish(files, receipt)
 
 def main():
     a = argparse.ArgumentParser(description=__doc__)

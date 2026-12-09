@@ -268,9 +268,9 @@ def translate_raw(translator: Path, elf: Path, entries: Path, flags: Iterable[st
             'entries': _file_sha256(entries),
             'flags': flags,
             'initial_files': initial,
-            # Both codegen switches are semantic inputs, not compile flags.
+            # Countdown codegen and the process loader affect the translator output.
             'environment': {name: os.environ.get(name) for name in (
-                'PS2_VU0_HELPERS', 'PS2_EE_COUNTDOWN', 'LD_LIBRARY_PATH',
+                'PS2_EE_COUNTDOWN', 'LD_LIBRARY_PATH',
                 'LD_PRELOAD')},
         }
 

@@ -122,7 +122,7 @@ const PROGRAMS: &[(&str, &[Entry])] = &[
         ])]),
     ("DepthPreserve", &[shader("main", "depth_preserve.comp", &[
             (0, 0, "SAMPLED_IMAGE"), (0, 1, "UNIFORM_BUFFER"), (0, 2, "STORAGE_IMAGE"),
-        ])]),
+        ]).from_source("depth_export.comp", &["AT1_PRESERVE_RAW_Z"])]),
     ("SurfaceResize", &[
         FULLSCREEN,
         shader("fragment", "surface_resize.frag", &[
@@ -164,7 +164,8 @@ const PROGRAMS: &[(&str, &[Entry])] = &[
         shader("fs_paired_depth", "material_paired_depth.frag", MATERIAL_TEXTURE),
         shader("fs_surface", "material_surface.frag", MATERIAL_TEXTURE),
         shader("fs_modulated_add_rgb", "material_add.frag", MATERIAL_TEXTURE),
-        shader("fs_subtractive_rgb", "material_subtract.frag", MATERIAL_TEXTURE),
+        shader("fs_subtractive_rgb", "material_subtract.frag", MATERIAL_TEXTURE)
+            .from_source("material_add.frag", &["AT1_SUBTRACTIVE_RGB"]),
         shader("fs_coverage_source_over_rgb", "material_coverage.frag", &[
             (0, 0, "SAMPLED_IMAGE"), (0, 1, "SAMPLER"), (1, 0, "SAMPLED_IMAGE"),
         ]),
@@ -214,7 +215,7 @@ const PROGRAMS: &[(&str, &[Entry])] = &[
         shader("fs_pc_repeat_attachment", "raster_pc_repeat_attachment.frag", &[(0, 4, "SAMPLED_IMAGE"), (0, 5, "SAMPLER")]),
         shader("fs_pc_unlit_dual_stock", "raster_pc_unlit_dual_d32_stock.frag", &[
             (0, 0, "STORAGE_BUFFER"), (0, 4, "SAMPLED_IMAGE"), (0, 5, "SAMPLER"),
-        ]),
+        ]).from_source("raster_pc_color.frag", &[DUAL, D32, STOCK_LOD, "AT1_STOCK_MODEL_TRIANGLES"]),
         pc_raster("fs_pc_dual_stock", "raster_pc_dual_d32_stock.frag", &[DUAL, D32, STOCK_LOD]),
         pc_raster("fs_pc_dual_color_only", "raster_pc_dual_color.frag", &[DUAL]),
         pc_raster("fs_pc_dual_color_only_stock", "raster_pc_dual_color_stock.frag", &[DUAL, STOCK_LOD]),
@@ -339,8 +340,10 @@ const PROGRAMS: &[(&str, &[Entry])] = &[
         ]),
         shader("compact_world_indirect", "world_indirect_compact.comp", &[(0, 12, "STORAGE_BUFFER"), (1, 3, "STORAGE_BUFFER")]),
         shader("vs", "screen.vert", &[(0, 2, "UNIFORM_BUFFER")]),
-        shader("vs_depth", "screen_depth.vert", &[(0, 2, "UNIFORM_BUFFER")]),
-        shader("vs_field", "screen_field.vert", &[(0, 2, "UNIFORM_BUFFER")]),
+        shader("vs_depth", "screen_depth.vert", &[(0, 2, "UNIFORM_BUFFER")])
+            .from_source("screen.vert", &["AT1_SCREEN_DEPTH"]),
+        shader("vs_field", "screen_field.vert", &[(0, 2, "UNIFORM_BUFFER")])
+            .from_source("screen.vert", &["AT1_SCREEN_FIELD"]),
         shader("vs_ct24_sprite", "ct24_sprite.vert", &[(0, 2, "UNIFORM_BUFFER")]),
         shader("fs_ct24_pair", "ct24_pair.frag", &[
             (0, 0, "STORAGE_BUFFER"), (0, 2, "UNIFORM_BUFFER"), (0, 4, "SAMPLED_IMAGE"),

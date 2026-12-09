@@ -7,9 +7,9 @@ import json
 from pathlib import Path
 import struct
 
-from instrument_fastboot_units import ELF_SHA256, ELF_SIZE, plain_path, read_inputs, sha
+from instrument_fastboot_units import ELF_SHA256, ELF_SIZE, plain_path, sha
 import instrument_menu_keyboard_units as menu
-from aot_stage import publish
+from aot_stage import AotStage, file_hashes
 
 UNIT = 'unit_000D.cpp'
 RECEIPT = 'at1-save-backgrounds-instrumentation.json'
@@ -86,26 +86,23 @@ def authenticate_predecessor(files):
 
 
 def instrument(folder, output, elf):
-    folder, output = plain_path(folder), plain_path(output)
-    if output.exists() or output.resolve().is_relative_to(folder.resolve()) or folder.resolve().is_relative_to(output.resolve()):
-        raise ValueError('Save Backgrounds requires fresh non-overlapping output')
+    stage = AotStage(folder, output, RECEIPT)
     source = authenticate_elf(elf)
-    files = read_inputs(folder)
-    if RECEIPT in files or UNIT not in files:
+    files = stage.inputs
+    if UNIT not in files:
         raise ValueError('Save Backgrounds stage already applied or target unit missing')
     previous = authenticate_predecessor(files)
     result = {**files, UNIT: bind_unit(files[UNIT])}
     project = Path(__file__).resolve().parents[1]
+    before = file_hashes(files)
     receipt = {'format': 'at1-save-backgrounds-instrumentation-v1', 'elf': source,
-               'input': {name: sha(data) for name, data in files.items()},
-               'output': {name: sha(data) for name, data in result.items()},
+               'input': before,
+               'output': stage.output_hashes(result, before),
                'predecessor': previous, 'owned_span_sha256': SPAN_SHA,
                'instrumenter_sha256': sha(Path(__file__).read_bytes()),
                'module_sources': {HEADER: sha(plain_path(project/HEADER).read_bytes())},
                'hooks': {f'{SITE:08x}': UNIT}}
-    if files != read_inputs(folder):
-        raise ValueError('Save Backgrounds generated input changed during copy')
-    return publish(output, result, RECEIPT, receipt)
+    return stage.publish(result, receipt)
 
 
 def main():

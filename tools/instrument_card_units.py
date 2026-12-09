@@ -6,8 +6,8 @@ import re
 import struct
 
 from instrument_controller_units import digest, label, span
-from instrument_fastboot_units import ELF_SHA256, plain_path, read_inputs
-from aot_stage import publish
+from instrument_fastboot_units import ELF_SHA256, plain_path
+from aot_stage import AotStage
 
 
 RECEIPT = 'at1-card-instrumentation.json'
@@ -93,23 +93,11 @@ def omit_driver(source):
 
 
 def instrument(folder, output, elf, *, runtime=None):
-    folder, output, elf = map(plain_path, (folder, output, elf))
-    if output.exists() or output.resolve().is_relative_to(folder.resolve()) or folder.resolve().is_relative_to(output.resolve()):
-        raise ValueError('card stage requires fresh disjoint output')
-    authenticate_elf(elf.read_bytes())
-    files = read_inputs(folder)
-    if RECEIPT in files:
-        raise ValueError('card stage already applied')
+    stage = AotStage(folder, output, RECEIPT)
+    authenticate_elf(plain_path(elf).read_bytes())
+    files = stage.inputs
     result = dict(files)
     result['unit_0094.cpp'] = translate_unit(files['unit_0094.cpp'].decode()).encode()
     result['unit_0002.cpp'] = omit_driver(files['unit_0002.cpp'].decode()).encode()
-    record = {
-        'format': 'at1-card-aot-output-v1',
-        'input': {'elf_sha256': ELF_SHA256, 'files': {name: digest(data) for name, data in files.items()}},
-        'instrumenter_sha256': digest(Path(__file__).read_bytes()),
-        'module_sources': binding_sources(Path(__file__).resolve().parents[1], runtime),
-        'files': {name: digest(data) for name, data in result.items()},
-    }
-    if read_inputs(folder) != files:
-        raise ValueError('card stage input changed during translation')
-    return publish(output, result, RECEIPT, record)
+    return stage.publish_native(result, format_name='at1-card-aot-output-v1', elf_sha256=ELF_SHA256,
+                                producer=__file__, module_sources=binding_sources(Path(__file__).resolve().parents[1], runtime))

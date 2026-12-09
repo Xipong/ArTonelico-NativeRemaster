@@ -1,3 +1,4 @@
+#include "retail_ee_ram.hpp"
 #include "party_panels_fixture.hpp"
 #include "at1_ui_screen.hpp"
 #include "packet_layout_capture.hpp"
@@ -47,8 +48,7 @@ std::vector<std::uint64_t> render(unsigned record,unsigned mode,bool scoped=true
  return packet_layout::read(buffer,size,record,mode);
 }
 int main(int argc,char**argv){try{
- check(argc==2,"ELF");std::ifstream f(argv[1],std::ios::binary);std::vector<std::uint8_t> elf((std::istreambuf_iterator<char>(f)),{});
- check(elf.size()==9974324,"retail size");std::copy(elf.begin()+0x1000,elf.end(),g_ram+0x100000);
+ check(argc==2,"ELF");const auto elf = fixture::load_retail_ram(argv[1]);
  struct Case{unsigned record,mode;std::vector<std::uint64_t> original;};std::vector<Case> cases;
  for(unsigned r=0;r<35;++r){const auto type=ld16(0x421260+r*48+12);for(unsigned m=0;m<(type==11?2u:type==3?3u:1u);++m)cases.push_back({r,m,render(r,m)});}
  std::string error;auto&p=at1_widescreen::session();check(p.bind_cold_boot(elf,error),error.c_str());check(p.begin_frame(1),"begin");

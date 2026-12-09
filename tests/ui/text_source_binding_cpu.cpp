@@ -57,13 +57,14 @@ std::shared_ptr<const std::vector<std::uint8_t>> named(std::string_view name, st
 }
 int main(int argc, char **argv) try {
     using namespace ps2::at1_text;
-    require(argc==5,"MODE PACKAGE ELF EVENT required");
+    require(argc>=2,"mode required");
     mode=argv[1];
     if(mode=="guest-bytes") {
         guest_byte_validation();
         std::cout<<"PASS "<<mode<<'\n';
         return 0;
     }
+    require(argc==5,"MODE PACKAGE ELF EVENT required");
     const auto elf=read_file(argv[3],16u<<20);
     auto evd=read_file(argv[4],1u<<20);
     member=evd;

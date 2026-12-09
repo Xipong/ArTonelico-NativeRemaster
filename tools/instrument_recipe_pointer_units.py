@@ -9,8 +9,8 @@ import argparse
 import json
 from pathlib import Path
 import struct
-from instrument_fastboot_units import plain_path, read_inputs
-from aot_stage import publish, sha, load_sibling
+from instrument_fastboot_units import plain_path
+from aot_stage import AotStage, file_hashes, sha, load_sibling
 
 
 _INPUT_SOURCE_PROFILES = load_sibling(__file__, 'input_source_profiles')
@@ -194,11 +194,9 @@ def transform_unit(name, text, *, desktop_modal=False):
 
 
 def instrument(folder, output, elf, *, desktop_modal=False):
-    folder, output = plain_path(folder), plain_path(output)
-    if output.exists() or output.resolve().is_relative_to(folder.resolve()) or folder.resolve().is_relative_to(output.resolve()):
-        raise ValueError('fresh non-overlapping output required')
-    files = read_inputs(folder)
-    if RECEIPT in files or any(b'at1_recipe_pointer' in b for n, b in files.items() if n.endswith('.cpp')):
+    stage = AotStage(folder, output, RECEIPT)
+    files = stage.inputs
+    if any(b'at1_recipe_pointer' in b for n, b in files.items() if n.endswith('.cpp')):
         raise ValueError('already recipe-instrumented')
     binding = elf_binding(elf)
     transformed = dict(files)
@@ -206,9 +204,10 @@ def instrument(folder, output, elf, *, desktop_modal=False):
         transformed[name] = transform_unit(name, files[name].decode(), desktop_modal=desktop_modal).encode()
     project = Path(__file__).resolve().parents[1]
     adapter_sources = {n: sha((project/n).read_bytes()) for n in RECIPE_DESKTOP_SOURCES}
+    before = file_hashes(files)
     receipt = {'format': 'at1-recipe-pointer-output-v1', 'elf': binding,
-               'input': {n: sha(b) for n, b in files.items()},
-               'output': {n: sha(b) for n, b in transformed.items()},
+               'input': before,
+               'output': stage.output_hashes(transformed, before),
                'module': {n: sha((project/'native'/n).read_bytes()) for n in RECIPE_MODULE},
                'instrumenter_sha256': sha(Path(__file__).read_bytes()),
                'default_inert': False, 'desktop_modal': desktop_modal,
@@ -216,9 +215,7 @@ def instrument(folder, output, elf, *, desktop_modal=False):
                'runtime_setter_header': 'ps2/recipe_pointer_setter.hpp',
                'adapter_sources': adapter_sources,
                'hooks': [f'PRE {pc:08X} {s}' for rows in SITES.values() for pc, s in rows] + ['READ 0011E870'] + ([f'PRE {pc:08X} items' for pc in (0x2c54a4, 0x2c4ca8, 0x2c54bc, 0x2c44cc, 0x2c479c, 0x2c4ad0)] if desktop_modal else []) + ([f'PRE {pc:08X} shop' for rows in SHOP_SITES.values() for pc in rows] if desktop_modal else []) + ([f'PRE {pc:08X} shop_quantity' for rows in QUANTITY_SITES.values() for pc in rows]+['READ original numeric pressed operands x6'] if desktop_modal else []) + ([f'PRE {pc:08X} items_target' for rows in TARGET_SITES.values() for pc in rows] if desktop_modal else [])}
-    if files != read_inputs(folder):
-        raise ValueError('generated input changed during copy')
-    return publish(output, transformed, RECEIPT, receipt)
+    return stage.publish(transformed, receipt)
 
 
 if __name__ == '__main__':

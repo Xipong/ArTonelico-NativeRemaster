@@ -46,7 +46,6 @@ bool matches(const Snapshot &snapshot, const LiveList &live) {
 bool same_surface(const Snapshot &a,const Snapshot &b) {
     return same_header(a,b) && at1_pointer::same_list_surface(a,b);
 }
-Bridge::Bridge(std::string_view sha) : ListBridge(sha) {}
 
 void Bridge::reset() { cancel();staged_.records={};allocation_=0;live_={}; }
 bool Bridge::active(Ram ram) const {LiveList s{};return state(ram,live_,s) && s.records.valid();}
@@ -66,38 +65,23 @@ bool Bridge::lifetime(unsigned pc,unsigned owner,int) {
     if(pc==0x2c54bc && allocation_==owner){reset();return true;}
     return false;
 }
-bool Bridge::row_draw(Ram ram,RowDraw d) {
+bool Bridge::row_draw(Ram ram, RowDraw draw) {
     if (!drawing_ || draw_failed_) return false;
-    auto fail=[&] { draw_failed_=true;return false; };
-    LiveList s{};
-    unsigned i=0; Rect rect{};
-    if (!state(ram,live_,s) ||
-        !list::rendered_row(ram,s,live_.owner+2704,d.pc,d.stack,d.sprite,i,rect) || seen_[i]) return fail();
-    if (std::any_of(seen_.begin(),seen_.end(),[](bool v){return v;})) {
-        if (!matches(staged_,s)) return fail();
-    } else {
-        if (!staged_.records.retain(s.records)) return fail();
-        static_cast<ListState &>(staged_) = s;
-    }
-    staged_.rows[i]={rect,s.scroll+int(i),s.records.id(s.scroll+i)};
-    seen_[i]=true;return true;
+    LiveList current{};
+    unsigned index{};
+    draw_failed_ = !state(ram, live_, current) ||
+        !list::rendered_row(ram, current, live_.owner + 2704, draw.pc, draw.stack, draw.sprite, index) ||
+        !observe_row(index, current, same_header);
+    return !draw_failed_;
 }
-bool Bridge::finish_draw(Ram ram,FinishDraw d,Snapshot &out) {
-    out={};LiveList s{};const bool was=drawing_;drawing_=false;
-    if (!was || draw_failed_ || d.pc!=0x142704 || d.widget!=live_.owner+2704 ||
-        !fits(ram,d.stack,116) || u32(ram,d.stack+64)!=0x14278c ||
-        u32(ram,d.stack+96)!=0x31ae04 || u32(ram,d.stack+112)!=0x2c497c ||
-        !state(ram,live_,s) || !matches(staged_,s)) return false;
-    // Native renders only the current highlight. The SAME native frame records
-    // exist for every visible cell; derive their rectangles from those records
-    // and the actually rendered reference origin, not from a screenshot/grid.
-    if (!seen_[s.selected-s.scroll]) return false;
-    for (int i=0;i<s.visible;++i) {
-        Rect rect{};
-        if (!list::rectangle(ram,s,i,rect)) return false;
-        staged_.rows[i]={rect,s.scroll+i,s.records.id(s.scroll+i)};
-    }
-    out=staged_;return true;
+bool Bridge::finish_draw(Ram ram, FinishDraw draw, Snapshot &out) {
+    out = {};
+    LiveList current{};
+    if (!finish_call(ram, draw, live_.owner + 2704, 0x31ae04, 0x2c497c) ||
+        !state(ram, live_, current) || !matches(staged_, current)) return false;
+    return finish_rows(current, [&](int row, Rect &rect) {
+        return list::rectangle(ram, current, row, rect);
+    }, out);
 }
 Action Bridge::handle(Event e,const Snapshot &p,Binding live,Ram ram,Update c) {
     LiveList now{};

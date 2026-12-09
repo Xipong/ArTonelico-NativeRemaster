@@ -1,5 +1,6 @@
 // Authenticated original retail writer is the geometry/accounting oracle.
 // A synthetic embedded font is a controlled asset boundary, not a visual gate.
+#include "../retail_ee_ram.hpp"
 #include "at1_widescreen.hpp"
 #include "at1_system_menu.hpp"
 #include "at1_text_overlay.hpp"
@@ -231,9 +232,7 @@ Cpu prepare_charge(unsigned widget,unsigned caller,unsigned scale) {
 }
 int main(int argc,char **argv)try {
     check(argc==3 || (argc==4 && std::string_view(argv[3])=="menu-panels"));
-    std::ifstream input(argv[1],std::ios::binary);
-    std::vector<std::uint8_t> elf((std::istreambuf_iterator<char>(input)),{});
-    std::memcpy(g_ram+0x100000,elf.data()+4096,elf.size()-4096);
+    fixture::load_retail_ram(argv[1]);
     source_memory_revision::replace_ram(g_ram);std::string error;
     if (!at1_texture_labels::load_catalog(argv[2],at1_texture_label_binding,error))
         throw std::runtime_error(error);

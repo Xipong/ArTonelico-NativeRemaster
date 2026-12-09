@@ -1,6 +1,6 @@
 """Category actual packet chain plus production coordinator and native selector."""
 from pathlib import Path
-from items_kernel_sources import ITEMS_KERNEL_INCLUDES, ITEMS_KERNEL_SOURCES, controlled_geometry
+from items_kernel_sources import ITEMS_KERNEL_INCLUDES, ITEMS_KERNEL_SOURCES, controlled_geometry, selector_fixture
 import os,shlex,tempfile,subprocess,sys
 import test_items_categories as source
 ROOT=Path(__file__).resolve().parents[1]
@@ -34,7 +34,7 @@ def main():
  endpoints=endpoints.replace('if(e==270) {c.pc=c.r[31].w[0];return;}','if(e==270) {if(packet_mode)strip(c,d);else c.pc=c.r[31].w[0];return;}')
  endpoints=endpoints.replace('void unit_0004(Cpu&,unsigned,unsigned){throw std::runtime_error("unselected alternate renderer");}', 'void unit_0004(Cpu &c,unsigned,unsigned){if(!packet_mode)throw std::runtime_error("unselected alternate renderer");c.pc=c.r[31].w[0];}')
  endpoints+='namespace ps2 {void breakpoint(Cpu&,unsigned){throw std::runtime_error("unexpected EE breakpoint");}}\nvoid unit_0003(Cpu &c,unsigned e,unsigned){if(e==251)throw std::runtime_error("admitted row local scissor");c.pc=c.r[31].w[0];}\nvoid unit_0001(Cpu&,unsigned,unsigned){throw std::runtime_error("unexpected DMA flush");}\n'
- fixture=(ROOT/'tests/items_category_kernel_fixture.cpp').read_text().split('// ORIGINAL FIXTURE HERE')
+ fixture=selector_fixture('category')
  support=fixture[1].split('int main(')[0]
  support=support.replace('void render_items(){','void render_items(){if(packet_mode){st32(0x100,0x1c01000);st32(0x130,1);std::memset(g_ram+0x1c01000,0,1024);}')
  end='''

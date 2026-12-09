@@ -10,7 +10,7 @@ bool preempt(Cpu&){throw std::runtime_error("unexpected preemption");}
 int main(int argc,char**argv)try {
  using namespace ps2;using namespace ps2::iop::native_music;
  auto check=[](bool ok,const char*why){if(!ok)throw std::runtime_error(why);};
- check(argc==3,"elf and temporary WAV required");load_adx_guest(argv[1]);
+ check(argc==3,"elf and temporary WAV required");fixture::load_retail_ram(argv[1]);
  unsigned frames,start,end;int h0,h1,h2,h3,coef0,coef1;std::string hex;
  check(bool(std::cin>>frames>>start>>end>>h0>>h1>>h2>>h3>>coef0>>coef1>>hex),"record");
  const unsigned blocks=(frames+31)/32;check(blocks>0&&blocks<=100000&&start%32==0&&start<end&&end<=frames,"geometry");check(hex.size()==blocks*72,"payload bounds");

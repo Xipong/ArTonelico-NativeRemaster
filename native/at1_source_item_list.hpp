@@ -95,13 +95,14 @@ bool rectangle(Ram ram, const Snapshot &s, unsigned row, Rect &out) {
 // they do not substitute for an emitted selected highlight.
 template<class Snapshot>
 bool rendered_row(Ram ram, const Snapshot &s, unsigned widget, unsigned pc,
-                  unsigned stack, unsigned sprite, unsigned &row, Rect &rect) {
+                  unsigned stack, unsigned sprite, unsigned &row) {
     if (pc!=0x117e68 || !ram.range(stack,2288) ||
         ram.u32(stack+2216)!=0x1163f4 || ram.u32(stack+2232)!=widget ||
         ram.u32(stack+2256)!=0x1425fc) return false;
     const auto first=s.layout[0]+s.layout[6]*48;
     if (sprite<first || (sprite-first)%48) return false;
     row=(sprite-first)/48;
+    Rect rect{};
     if (!rectangle(ram,s,row,rect) || s16(ram,sprite+8)!=0) return false;
     const auto primitive=stack+1696;
     if (ram.u32(primitive+24)!=ram.u32(sprite) || ram.u32(primitive+8)!=273*16 ||

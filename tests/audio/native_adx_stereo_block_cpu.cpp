@@ -9,7 +9,7 @@ void pair(Cpu&c){at1_native_music::decode_adx_stereo_pair(c);++native_pairs;}
 int main(int argc,char**argv) try {
  using namespace ps2;unsigned cases=0,checks=0;
  auto check=[&](bool ok){++checks;if(!ok)throw std::runtime_error("stereo block check "+std::to_string(checks)+" case "+std::to_string(cases));};
- check(argc==2);load_adx_guest(argv[1]);
+ check(argc==2);fixture::load_retail_ram(argv[1]);
  std::mt19937 random(219903);std::vector<std::uint8_t>before(kRamSize),expected(kRamSize);
  const unsigned input=0x1800000,left=0x1801000,right=0x1802000,seed=0x1803000,stack=0x1804000;
  auto put=[&](unsigned p,std::int32_t v){std::memcpy(g_ram+p,&v,4);};

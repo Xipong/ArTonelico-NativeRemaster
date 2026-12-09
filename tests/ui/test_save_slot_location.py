@@ -88,8 +88,8 @@ def test_qa_save_location_reaches_original_draw_consumer(tmp_path):
     save_slices(elf,slices)
     exe = tmp_path/'save-location-cpu'
     shared.command([*shlex.split(os.environ.get('CXX','g++')), '-std=c++20', '-O1', '-w',
-                    '-ffunction-sections', '-fdata-sections', '-DUI_TEST_CORE_HAS_SHARED_HEAP',
-                    '-I', PROJECT/'native', '-I', shared.RUNTIME,
+                    '-ffunction-sections', '-fdata-sections',
+                     '-I', PROJECT/'native', '-I', shared.RUNTIME,
                     PROJECT/'tests/ui/native_save_location_cpu.cpp', slices,
                     PROJECT/'native/at1_font_raster.cpp', PROJECT/'native/at1_name_text.cpp',
                     PROJECT/'native/at1_story_controls.cpp', '-Wl,--gc-sections', '-o', exe])

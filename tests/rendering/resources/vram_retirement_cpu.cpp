@@ -1,3 +1,4 @@
+#include "../../fixtures/ee_ram_only.hpp"
 #include "at1_resource_lifecycle_source.hpp"
 #include "ps2/generated.hpp"
 #include <array>
@@ -15,17 +16,6 @@ void check(bool value,const char *why){++checks;if(!value)throw std::runtime_err
 void callee(Cpu &c,unsigned,unsigned){check(!native_mode,"native caller retained a VRAM allocator");++calls;c.pc=c.r[31].w[0];}
 }
 namespace ps2 {
-alignas(16) std::uint8_t g_ram[kRamSize]{},g_spr[kScratchpadSize]{};
-std::uint64_t slow_ld64(unsigned){throw std::runtime_error("unexpected resource MMIO read");}
-std::uint32_t slow_ld32(unsigned a){return slow_ld64(a);}
-std::uint16_t slow_ld16(unsigned a){return slow_ld64(a);}
-std::uint8_t slow_ld8(unsigned a){return slow_ld64(a);}
-void slow_st64(unsigned,std::uint64_t){throw std::runtime_error("unexpected resource MMIO write");}
-void slow_st32(unsigned a,std::uint32_t v){slow_st64(a,v);}
-void slow_st16(unsigned a,std::uint16_t v){slow_st64(a,v);}
-void slow_st8(unsigned a,std::uint8_t v){slow_st64(a,v);}
-void slow_ld128(unsigned,Reg128&){throw std::runtime_error("unexpected resource FIFO read");}
-void slow_st128(unsigned,const Reg128&){throw std::runtime_error("unexpected resource FIFO write");}
 }
 namespace {
 #include "vram_retirement_oracle.inc"

@@ -6,8 +6,7 @@ retirement belong to at1_hip_textures. No graphics packet is synthesized there.
 """
 from __future__ import annotations
 
-from aot_stage import source_block as block
-import hashlib
+from aot_stage import sha, source_block as block
 import re
 import struct
 
@@ -52,10 +51,6 @@ CALLERS = {
     0x33b360: (), 0x336d70: (), 0x33afe8: (),
 }
 OWNERS = tuple(sorted({row[0] for row in SPANS}))
-
-
-def sha(data):
-    return hashlib.sha256(data).hexdigest()
 
 
 def validate_elf(data):

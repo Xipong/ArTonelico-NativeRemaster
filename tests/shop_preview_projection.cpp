@@ -1,8 +1,8 @@
+#include "retail_ee_ram.hpp"
 #include "at1_widescreen.hpp"
 #include "ps2/generated.hpp"
 #include <algorithm>
 #include <cstring>
-#include <fstream>
 #include <iostream>
 #include <limits>
 #include <bit>
@@ -32,7 +32,7 @@ std::array<std::uint32_t,16> render(float focal,float near,float far){
  camera(c,0);check(c.pc==0x12c8ac,"camera ABI");std::array<std::uint32_t,16> m;for(unsigned i=0;i<16;++i)m[i]=ld32(p+4*i);return m;
 }
 int main(int argc,char**argv){try{
- check(argc==2,"ELF");std::ifstream f(argv[1],std::ios::binary);std::vector<std::uint8_t> elf((std::istreambuf_iterator<char>(f)),{});check(elf.size()==9974324,"retail size");std::copy(elf.begin()+0x1000,elf.end(),g_ram+0x100000);
+ check(argc==2,"ELF");const auto elf = fixture::load_retail_ram(argv[1]);
  struct Sample{float focal,near,far;std::array<unsigned,16> original;};std::vector<Sample> samples;
  for(float focal:{256.f,512.f,1024.f})for(float near:{1.f,10.f})for(float far:{1000.f,10000.f})samples.push_back({focal,near,far,render(focal,near,far)});
  std::string error;auto&p=at1_widescreen::session();check(p.bind_cold_boot(elf,error),error.c_str());

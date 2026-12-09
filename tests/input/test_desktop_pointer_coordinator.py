@@ -15,6 +15,8 @@ import subprocess
 import sys
 import pytest
 
+from native_input_link_profiles import PC_DESKTOP_LINK_MODULES
+
 ROOT = Path(__file__).resolve().parents[2]
 
 sys.path.insert(0,str(ROOT/'tools'))
@@ -479,8 +481,8 @@ void unit_00B4(Cpu&c,std::uint32_t entry,std::uint32_t){
     ramfile=tmp_path/'ram.bin';ramfile.write_bytes(image)
     binary=tmp_path/'coordinator'
     flags = ['-std=c++20','-O1','-Wall','-Wextra','-Werror','-Wno-unused-label','-Wno-unused-parameter','-pthread',*inc]
-    sources = [*[ROOT/'native'/n for n in ['at1_pointer.cpp','at1_pointer_runtime.cpp','at1_crafting_pointer.cpp','at1_dialogue_pointer.cpp','at1_recipe_pointer.cpp','at1_items_pointer.cpp','at1_items_categories.cpp','at1_items_confirmation.cpp','at1_items_target.cpp','at1_shop_pointer.cpp','at1_battle_pointer.cpp','at1_input_prompts.cpp','at1_desktop_pointer.cpp','at1_system_menu.cpp','at1_widescreen.cpp']],
-               cpp, slices]
+    sources = [ROOT / 'native' / (name + '.cpp') for name in PC_DESKTOP_LINK_MODULES]
+    sources.extend([cpp, slices])
 
     def compile_source(src):
         obj = tmp_path / (src.stem + '.o')

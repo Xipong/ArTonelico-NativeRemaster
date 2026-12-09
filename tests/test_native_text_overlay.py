@@ -729,7 +729,8 @@ class NativeOverlayTests(unittest.TestCase):
         result = ins.instrument(generated, output, self.source.executable, binding)
         changed = [n for n, h in result['files'].items() if h != binding['files'][n]]
         self.assertTrue(changed)
-        self.assertEqual(ins.inventory(generated), binding['files'])
+        observed = {path.name: hashlib.sha256(path.read_bytes()).hexdigest() for path in generated.iterdir()}
+        self.assertEqual(observed, binding['files'])
         with self.assertRaisesRegex(ValueError, 'existing output'):
             ins.instrument(generated, output, self.source.executable, binding)
         # Compile the changed units, not only string match a fake fixture.

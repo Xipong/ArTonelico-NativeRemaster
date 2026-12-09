@@ -123,8 +123,7 @@ class PromptTests(unittest.TestCase):
                  'tests/native_input_prompt_context_checks.hpp','tests/native_input_prompts_test.cpp','tests/test_native_input_prompts.py']
         hashes={p:hashlib.sha256((project/p).read_bytes()).hexdigest() for p in modules}
         exe=out/'prompt-cpu'
-        heap=['-DUI_TEST_CORE_HAS_SHARED_HEAP'] if 'bool reserve_external_text_blob(' in (project/'native/at1_text_overlay.cpp').read_text() else []
-        args=[*shlex.split(os.environ.get('CXX','g++')),'-std=c++20','-O1','-w','-ffunction-sections','-fdata-sections',*heap,'-DAT1_PROMPT_SOURCE_WITNESS',
+        args=[*shlex.split(os.environ.get('CXX','g++')),'-std=c++20','-O1','-w','-ffunction-sections','-fdata-sections','-DAT1_PROMPT_SOURCE_WITNESS',
               '-I',project/'native','-I',shared.RUNTIME,'-I',staged,project/'tests/native_input_prompts_test.cpp',
               project/'native/at1_font_raster.cpp',project/'native/at1_name_text.cpp',project/'native/at1_story_controls.cpp',
               project/'native/at1_input_prompts.cpp',slices,'-Wl,--gc-sections','-o',exe]

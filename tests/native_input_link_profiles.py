@@ -10,3 +10,6 @@ PC_MOUSE_LINK_MODULES = (
     'at1_items_categories', 'at1_items_confirmation', 'at1_items_target',
     'at1_shop_pointer', 'at1_battle_pointer', 'at1_input_prompts',
 )
+
+# Coordinator executables link the regular owners directly.
+PC_DESKTOP_LINK_MODULES = (*PC_MOUSE_LINK_MODULES, 'at1_desktop_pointer', 'at1_system_menu', 'at1_widescreen')

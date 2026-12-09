@@ -8,13 +8,12 @@ fresh private AOT directory.
 """
 from __future__ import annotations
 import argparse
-import hashlib
 import json
 from pathlib import Path
 import re
 import struct
-from instrument_fastboot_units import plain_path, read_inputs
-from aot_stage import publish
+from instrument_fastboot_units import plain_path
+from aot_stage import AotStage, file_hashes, sha
 
 ELF_SHA256 = '2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15'
 UNIT_SHA256 = {
@@ -56,10 +55,6 @@ WORDS = {0x2d5984:0x27bde400,0x2d5a60:0x3a0202d,0x2d5a74:0xdfbf1bf0,0x2d4928:0x2
          0x2d3908: 0x29ef0708, 0x2d390c: 0x15e00008, 0x2d3910: 0x2402ffff, 0x2d391c: 0xa6000000}
 INCLUDE = '#include "at1_desktop_pointer.hpp"\n'
 RECEIPT = 'at1-menu-keyboard-instrumentation.json'
-
-
-def sha(data):
-    return hashlib.sha256(data).hexdigest()
 
 
 def original_unit(name, current):
@@ -182,18 +177,14 @@ def retire_backdrop_transfers(files):
 
 
 def instrument(folder, output, elf):
-    folder, output = plain_path(folder), plain_path(output)
-    if output.exists() or output.resolve().is_relative_to(folder.resolve()) or folder.resolve().is_relative_to(output.resolve()):
-        raise ValueError('fresh non-overlapping output required')
+    stage = AotStage(folder, output, RECEIPT)
     data = plain_path(elf).read_bytes()
     if len(data) != 9974324 or sha(data) != ELF_SHA256:
         raise ValueError('unsupported actual ELF')
     for pc, word in WORDS.items():
         if struct.unpack_from('<I', data, pc-0xff000)[0] != word:
             raise ValueError('native menu opcode drift')
-    files = read_inputs(folder)
-    if RECEIPT in files:
-        raise ValueError('already menu-keyboard instrumented')
+    files = stage.inputs
     result = dict(files)
     for name in UNIT_SHA256:
         result[name] = transform_unit(name, files[name].decode()).encode()
@@ -203,12 +194,13 @@ def instrument(folder, output, elf):
     result['unit_000D.cpp'] = native_capture(result['unit_000D.cpp'].decode(), data).encode()
     project=Path(__file__).resolve().parents[1]
     from instrument_pointer_units import DESKTOP_SOURCES
+    before = file_hashes(files)
     receipt = {'adapter_sources': {n: sha((project/n).read_bytes()) for n in DESKTOP_SOURCES}, 'format': 'at1-menu-keyboard-v1', 'elf_sha256': ELF_SHA256,
                'instrumenter_sha256': sha(Path(__file__).read_bytes()),
-               'input': {n: sha(b) for n, b in files.items()},
-               'output': {n: sha(b) for n, b in result.items()},
+               'input': before,
+               'output': stage.output_hashes(result, before),
                'desktop_modal': True, 'keyboard_only': True, 'native_actions_replaced': False}
-    return publish(output, result, RECEIPT, receipt)
+    return stage.publish(result, receipt)
 
 
 def main():

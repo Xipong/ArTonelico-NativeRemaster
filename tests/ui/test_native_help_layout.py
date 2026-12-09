@@ -170,9 +170,8 @@ class HelpGeometryTest(unittest.TestCase):
             make_slices(generated, slices)
             compile_fixture(elf, package)
             compile_fixture(elf, descriptions, descriptions=True)
-            heap = ['-DUI_TEST_CORE_HAS_SHARED_HEAP'] if 'bool reserve_external_text_blob(' in (ui.PROJECT/'native/at1_text_overlay.cpp').read_text() else []
-            ui.command([*shlex.split(os.environ.get('CXX', 'clang++')), '-std=c++20', '-O1', '-w', '-ffunction-sections', '-fdata-sections', *heap,
-                        '-I', ui.PROJECT/'native', '-I', ui.RUNTIME, '-I', generated,
+            ui.command([*shlex.split(os.environ.get('CXX', 'clang++')), '-std=c++20', '-O1', '-w', '-ffunction-sections', '-fdata-sections',
+                         '-I', ui.PROJECT/'native', '-I', ui.RUNTIME, '-I', generated,
                         ui.PROJECT/'tests/ui/native_help_layout_cpu.cpp',
                         ui.PROJECT/'native/at1_name_text.cpp', ui.PROJECT/'native/at1_story_controls.cpp',
                         ui.PROJECT/'native/at1_input_prompts.cpp', slices, '-Wl,--gc-sections', '-o', executable])

@@ -36,7 +36,7 @@ def main():
  bodies+=old.wrap('stage_init',old.part((raw/'unit_008A.cpp').read_text(),0x328370,0x3283f4))
  bodies+=old.wrap('all_reset',old.part(g,0x2c22e8,0x2c23b0))+old.wrap('all_highlight',old.part(g,0x2c23b0,0x2c241c))+old.wrap('all_enable',old.part(g,0x2c2420,0x2c245c))
  bodies+=old.wrap('grid_input',old.part(g,0x2c20cc,0x2c22a4).replace('L_002C20CC:\n','L_002C20CC:\nco.items_target_observe(c,0x2c20cc,ram());\n'))
- f=(ROOT/'tests/items_confirmation_kernel_fixture.cpp').read_text().split('// ORIGINAL FIXTURE HERE')[0]
+ f=(ROOT/'tests/items_kernel_host.hpp').read_text()
  support=''' 
 namespace ps2 {void dispatch(Cpu&,unsigned,unsigned){throw std::runtime_error("all-party click must never call focus mover");}}
 void setup_cpu(){using namespace ps2::kernel;stopped=false;g_text_call=g_recipe_call=g_battle_call=g_in_handler=g_reschedule=false;g_guest_calls.clear();g_pending_alarms.clear();g_threads.clear();Thread t;t.id=1;t.status=kRun;t.stack=T-0x1000;t.stack_size=0x20000;g_threads[1]=t;g_current=1;g_ee_thread=std::this_thread::get_id();g_cpu={};g_cpu.r[28].sd[0]=0xa7ea70;g_cpu.cop0[12]=0x70010c01;g_cpu.budget=100000;st32(T-16,0x328620);}

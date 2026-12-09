@@ -7,7 +7,7 @@ ROOT=Path(__file__).resolve().parents[1]
 def main():
  elf,cpp=base.build_cpp();raw=Path(os.environ['AT1_SYSTEM_MENU_GENERATED'])
  l=(raw/'unit_0010.cpp').read_text();b=(raw/'unit_0005.cpp').read_text()
- f=(ROOT/'tests/items_confirmation_kernel_fixture.cpp').read_text().split('// ORIGINAL FIXTURE HERE')[0]
+ f=(ROOT/'tests/items_kernel_host.hpp').read_text()
  start=cpp.index('namespace ps2 {');end=cpp.index('using namespace ps2;')
  cpp=cpp[:start]+f+cpp[end:]
  cpp=cpp.replace('using namespace ps2;','using namespace ps2;\nnamespace dp=ps2::at1_desktop_pointer;auto&co=dp::session();auto&transport=desktop_input::pointer_bridge();\nvoid draw_native(Cpu&,unsigned,unsigned);void tail_native(Cpu&,unsigned,unsigned);',1)

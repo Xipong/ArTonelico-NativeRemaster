@@ -8,12 +8,13 @@ import importlib.util
 import os
 from pathlib import Path
 import re
-import shlex
 import shutil
 import subprocess
 import sys
 import pytest
 from retail_test_inputs import private_path
+
+from sdl_host_build import sdl_flags
 
 ROOT = Path(__file__).resolve().parents[2]
 RUNTIME = ROOT/'upstream/runtime'  # Compile the coordinator against the headers shipped with it.
@@ -631,15 +632,7 @@ def test_battle_source_notifications_refuse_changed_instructions(tmp_path):
 
 
 def test_sdl_battle_desktop(tmp_path):
-    if os.environ.get('SDL2_INCLUDE_DIR'):
-        flags = ['-I'+os.environ['SDL2_INCLUDE_DIR']]
-        libs = [os.environ.get('SDL2_LIBRARY', '-lSDL2')]
-    elif shutil.which('sdl2-config'):
-        flags = shlex.split(subprocess.check_output(['sdl2-config', '--cflags'], text=True))
-        libs = shlex.split(subprocess.check_output(['sdl2-config', '--libs'], text=True))
-    else:
-        return pytest.skip('SDL2 development headers unavailable; NOT SDL/battle PASS')
-    output = run_battle_desktop(tmp_path, (flags, libs))
+    output = run_battle_desktop(tmp_path, sdl_flags())
     assert 'SDL queued LMB -> original Attack0 -> original target commit enemy202/count1 PASS' in output
     print(output.strip())
 

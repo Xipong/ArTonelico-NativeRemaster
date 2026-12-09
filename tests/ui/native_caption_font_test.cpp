@@ -1,5 +1,6 @@
 // Production dense font provider consumes completed native source values.
 // Parent frames are explicit fixtures; actual AOT execution has its own oracle.
+#include "../retail_ee_ram.hpp"
 #include "ps2/generated.hpp"
 #include "ps2/memory.hpp"
 #include "ps2/mmi.hpp"
@@ -405,8 +406,7 @@ void extra_captions(bool enabled) {
 int main(int argc,char **argv) {
     try {
         check(argc==3,"ELF/mode required");
-        std::ifstream f(argv[1],std::ios::binary); std::vector<std::uint8_t> elf((std::istreambuf_iterator<char>(f)),{});
-        check(elf.size()>4096,"ELF missing"); std::memcpy(ps2::g_ram+0x100000,elf.data()+4096,elf.size()-4096);
+        fixture::load_retail_ram(argv[1]);
         source_memory_revision::replace_ram(g_ram);
         at1_tim2_transfer::submit=upload_caption;
         at1::native_ui::install(sink,nullptr); // no GDI/System/font callback at all

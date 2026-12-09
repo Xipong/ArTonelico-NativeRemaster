@@ -20,7 +20,7 @@ def main():
  bodies=bodies.replace(cancel_read,cancel_read.replace('ld32((c.r[15].w[0] - 5584u))','ps2::at1_desktop_pointer::session().selector_cancel_pressed(c,std::span<std::uint8_t>(g_ram,kRamSize),ld32(0xadea30))'))
  endpoints='void input_native(Cpu&,unsigned,unsigned);\n'+endpoints.replace('void unit_0007(Cpu &c,unsigned e,unsigned d) {','void unit_0007(Cpu &c,unsigned e,unsigned d) {if(e==135){input_native(c,0,d);return;}')
  endpoints+='\nvoid confirm_input(Cpu&,unsigned,unsigned);void unit_006F(Cpu&c,unsigned e,unsigned d){check(e==274,"confirmation input only, not a transaction initializer");confirm_input(c,0,d);}\n'
- f=(ROOT/'tests/items_confirmation_kernel_fixture.cpp').read_text().split('// ORIGINAL FIXTURE HERE')[0]
+ f=(ROOT/'tests/items_kernel_host.hpp').read_text()
  shared=(ROOT/'tests/shop_desktop_fixture.cpp').read_text().split('// SHARED SHOP PRESENTATION BEGIN\n')[1].split('// SHARED SHOP PRESENTATION END')[0]
  support=(ROOT/'tests/shop_confirmation_desktop.cpp').read_text().replace('void cpu(){',shared+'\nvoid cpu(){',1)
  with tempfile.TemporaryDirectory() as td:

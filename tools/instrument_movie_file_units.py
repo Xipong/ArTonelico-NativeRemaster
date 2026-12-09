@@ -1,14 +1,13 @@
 #!/usr/bin/env python3
 """Bind retail game-data admission and the DVCI file device to installed data."""
-from hashlib import sha256
 import json
 from pathlib import Path
 import re
 import struct
 
-from instrument_fastboot_units import ELF_SHA256, plain_path, read_inputs
+from instrument_fastboot_units import ELF_SHA256, plain_path
 from native_sources import DISC_READ_NATIVE_SOURCES, DISC_READ_RUNTIME_ADAPTERS
-from aot_stage import publish
+from aot_stage import AotStage, sha as digest
 
 
 UNIT = 'unit_00AC.cpp'
@@ -53,10 +52,6 @@ SOURCE_CALLS = {
     0x3A6A38: 0x0C0ED2FE, 0x3A6A50: 0x080ED306,
     0x3B49DC: 0x0C0ED0C8, 0x3B4430: 0x0C0D6E1A,
 }
-
-
-def digest(value):
-    return sha256(value).hexdigest()
 
 
 def authenticate_elf(elf):
@@ -204,25 +199,13 @@ def binding_sources(project, runtime=None):
 
 
 def instrument(folder, output, elf, *, runtime=None):
-    folder, output, elf = map(plain_path, (folder, output, elf))
-    if output.exists() or output.resolve().is_relative_to(folder.resolve()) or folder.resolve().is_relative_to(output.resolve()):
-        raise ValueError('movie file stage requires fresh disjoint output')
-    authenticate_elf(elf.read_bytes())
-    files = read_inputs(folder)
-    if RECEIPT in files:
-        raise ValueError('movie file stage already applied')
+    stage = AotStage(folder, output, RECEIPT)
+    authenticate_elf(plain_path(elf).read_bytes())
+    files = stage.inputs
     result = {**files,
               UNIT: translate_unit(files[UNIT]),
               RPC_UNIT: translate_rpc(files[RPC_UNIT]),
               BOOT_UNIT: translate_boot(files[BOOT_UNIT]),
               CATALOG_UNIT: translate_catalog(files[CATALOG_UNIT])}
-    record = {
-        'format': 'at1-movie-file-aot-output-v1',
-        'input': {'elf_sha256': ELF_SHA256, 'files': {name: digest(data) for name, data in files.items()}},
-        'instrumenter_sha256': digest(Path(__file__).read_bytes()),
-        'module_sources': binding_sources(Path(__file__).resolve().parents[1], runtime),
-        'files': {name: digest(data) for name, data in result.items()},
-    }
-    if read_inputs(folder) != files:
-        raise ValueError('movie file stage input changed during translation')
-    return publish(output, result, RECEIPT, record)
+    return stage.publish_native(result, format_name='at1-movie-file-aot-output-v1', elf_sha256=ELF_SHA256,
+                                producer=__file__, module_sources=binding_sources(Path(__file__).resolve().parents[1], runtime))

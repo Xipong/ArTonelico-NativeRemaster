@@ -46,8 +46,8 @@ class DialogueRecovery(unittest.TestCase):
             subprocess.run([
                 os.environ.get("CXX", "g++"), "-std=c++20", "-O1", "-w",
                 "-ffunction-sections", "-fdata-sections", "-Wl,--gc-sections",
-                "-DUI_TEST_DIALOGUE_RECOVERY", "-DUI_TEST_CORE_HAS_SHARED_HEAP",
-                "-include", ROOT / "tests/ee_pending_gcc.hpp",
+                "-DUI_TEST_DIALOGUE_RECOVERY",
+                 "-include", ROOT / "tests/ee_pending_gcc.hpp",
                 "-I", ROOT / "native", "-I", runtime / "include", "-I", staged,
                 ROOT / "tests/native_ui_text_test.cpp", slices,
                 ROOT / "native/at1_font_raster.cpp", ROOT / "native/at1_name_text.cpp",

@@ -1,9 +1,9 @@
+#include "retail_ee_ram.hpp"
 #include "at1_battle_hud.hpp"
 #include "at1_widescreen.hpp"
 #include "ps2/generated.hpp"
 #include <algorithm>
 #include <cstring>
-#include <fstream>
 #include <iostream>
 #include <limits>
 #include <stdexcept>
@@ -39,7 +39,7 @@ void unit_000F(Cpu&,unsigned,unsigned){throw std::runtime_error("unexpected rota
 #include "packet_layout_capture.hpp"
 // PRODUCERS
 int main(int argc,char**argv){try{
- check(argc==2,"ELF");std::ifstream f(argv[1],std::ios::binary);std::vector<std::uint8_t> elf((std::istreambuf_iterator<char>(f)),{});check(elf.size()==9974324,"retail size");std::copy(elf.begin()+0x1000,elf.end(),g_ram+0x100000);
+ check(argc==2,"ELF");const auto elf = fixture::load_retail_ram(argv[1]);
  constexpr unsigned ctx=0x1c00000,buffer=0x1c01000,card=0x1b00000,sp=0x1d00000;
  active_descriptor=card+212+7*48;descriptor_sp=sp;
  auto &patch=at1_widescreen::session();std::string error;

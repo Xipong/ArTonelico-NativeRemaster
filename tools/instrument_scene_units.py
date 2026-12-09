@@ -4,13 +4,8 @@ The resource transform composes these modules. Field membership handlers
 replace the owned actor table, while the remaining source callbacks keep
 their original ordered continuations.
 """
-from aot_stage import source_block as block
-import hashlib
+from aot_stage import sha, source_block as block
 import re
-
-
-def sha(data):
-    return hashlib.sha256(data).hexdigest()
 
 
 # Source camera pose is captured from the original temporary camera-world
