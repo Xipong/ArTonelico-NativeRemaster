@@ -103,7 +103,6 @@ struct Canvas {
     Layer layer=Layer::modal; // HUD precedes the modal page regardless of submit order
     bool authored_hud_base=false; // one field HUD base, below ordinary HUD overlays
     unsigned encounter_base_draws=0; // exact initial image instances of the retail encounter gauge
-    std::uint32_t encounter_base_owner{}; // diagnostic source identity
 };
 struct PresentTicket {
     std::uint64_t frame{},revision{},owner_epoch{};

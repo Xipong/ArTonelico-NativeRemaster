@@ -24,7 +24,6 @@
 #include "at1_system_menu.hpp"
 #include "at1_battle_numbers.hpp"
 #include "at1_window_ui.hpp"
-#include "at1_encounter_hud_qa.hpp"
 
 #include "queue.hpp"
 #include "../async_raster_spool.hpp"
@@ -1905,9 +1904,6 @@ WindowUiResult render_window_ui(const at1::window_ui::Canvas &canvas) {
         return at1::window_ui::same_display(canvas.space.display,at1::window_ui::display())
             ? WindowUiResult::refused : WindowUiResult::obsolete;
     }
-    if(canvas.authored_hud_base && canvas.encounter_base_owner)
-        at1::encounter_hud_qa::admitted(canvas.frame,canvas.owner_epoch,
-            canvas.encounter_base_owner,canvas.encounter_base_draws);
     return WindowUiResult::staged;
 }
 bool submit_window_ui(at1::window_ui::Canvas canvas) {

@@ -166,7 +166,12 @@ public:
     // of the widescreen preference; placement belongs to the native renderer.
     // The pinned encounter caller prepares the whole family before entering
     // the old list renderer. Bind that immutable input to its own endpoints.
-    void bind_prepared_encounter(const Cpu &,const at1_encounter_gauge::PreparedDraw *,bool synchronous) noexcept;
+    enum class EncounterAdmission {
+        encounter_source_unbound, movie, hud_transport_disabled, prepared_draw, source_ticket_or_stack,
+        classic_camp, call_depth, window_unavailable, call_budget, retail_wrapper_or_list_end,
+        texture_not_published, field_ui_context, installed_atlas_missing, authored_canvas, admitted
+    };
+    EncounterAdmission bind_prepared_encounter(const Cpu &,const at1_encounter_gauge::PreparedDraw *,bool synchronous) noexcept;
     // End of the synchronous list call, while all of its tail stores are
     // still unsubmitted; a yielded or incomplete invocation cannot commit.
     void finish_prepared_encounter(Cpu &);

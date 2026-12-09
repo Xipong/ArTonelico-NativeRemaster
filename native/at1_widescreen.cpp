@@ -5,7 +5,6 @@
 #include "at1_crafting_pointer.hpp"
 #include "at1_ui_owner.hpp"
 #include "at1_encounter_hud.hpp"
-#include "at1_encounter_hud_qa.hpp"
 #include "at1_battle_numbers.hpp"
 #include "at1_battle_hud.hpp"
 #include "at1_battle_numbers_source.hpp"
@@ -1117,50 +1116,49 @@ namespace {
 constexpr unsigned encounter_texture=0xae08e0u;
 }
 
-void Patch::bind_prepared_encounter(const Cpu &c,
+Patch::EncounterAdmission Patch::bind_prepared_encounter(const Cpu &c,
     const at1_encounter_gauge::PreparedDraw *draw,bool synchronous) noexcept {
     namespace hud=::at1::hud_source;
     encounter_input_={};
     encounter_window_={};
     const auto frame=hud::source_frame();
     const auto sp=c.r[29].w[0];
-    namespace qa=::at1::encounter_hud_qa;
-    const auto refuse=[&](const char *reason) {qa::refused(frame,sp,"bind",reason);};
-    if(!encounter_native_bound_)return refuse("encounter_source_unbound");
-    if(encounter_movie())return refuse("movie");
-    if(!hud::enabled.load(std::memory_order_acquire))return refuse("hud_transport_disabled");
-    if(!draw || (draw->count!=2 && draw->count!=3))return refuse("prepared_draw");
+    if(!encounter_native_bound_)return EncounterAdmission::encounter_source_unbound;
+    if(encounter_movie())return EncounterAdmission::movie;
+    if(!hud::enabled.load(std::memory_order_acquire))return EncounterAdmission::hud_transport_disabled;
+    if(!draw || (draw->count!=2 && draw->count!=3))return EncounterAdmission::prepared_draw;
     if(!frame || !stack_fits(sp,16) || sp<encounter_tail_frame_bytes || c.r[5].w[0]!=at1_encounter_gauge::kList)
-        return refuse("source_ticket_or_stack");
+        return EncounterAdmission::source_ticket_or_stack;
     encounter_input_={*draw,sp,frame,hud::epoch.load(std::memory_order_acquire)};
 
     // Wide camp and exploration share the window HUD owner. In classic mode
     // the camp keeps the source draw order shared with its footer.
-    if(classic_camp_encounter(sp))return;
+    if(classic_camp_encounter(sp))return EncounterAdmission::classic_camp;
 
     // In the sole retail field wrapper, keep 119060 and all its material
     // bookkeeping. Admit only its published non-allocating texture branch:
     // 1147e8 may otherwise suspend for image publication between source draws.
     namespace win=::at1::window_ui;
-    if(!synchronous)return refuse("call_depth");
-    if(!win::available())return refuse("window_unavailable");
-    if(c.budget<4096)return refuse("call_budget");
+    if(!synchronous)return EncounterAdmission::call_depth;
+    if(!win::available())return EncounterAdmission::window_unavailable;
+    if(c.budget<4096)return EncounterAdmission::call_budget;
     if(!stack_fits(sp,48) || ld64(sp+40)!=0x199a7c ||
        ld32(0x199a74)!=0x0c072b49u || ld32(0x199a78)!=0x24a5dd10u ||
-       ld32(at1_encounter_gauge::kList+3*48))return refuse("retail_wrapper_or_list_end");
+       ld32(at1_encounter_gauge::kList+3*48))return EncounterAdmission::retail_wrapper_or_list_end;
     if(!at1_texture_manager::image_ready(encounter_texture) || ld16(encounter_texture+16)>1 ||
        ld16(encounter_texture+26)>512 || (ld16(encounter_texture+16) &&
        (!at1_texture_manager::palette_ready(encounter_texture) ||
-        ld16(encounter_texture+304)!=ld16(encounter_texture+306))))return refuse("texture_not_published");
+        ld16(encounter_texture+304)!=ld16(encounter_texture+306))))return EncounterAdmission::texture_not_published;
     const auto ctx=c.r[18].w[0]; // original a0 after the retained JAL delay slot
     if(c.r[18].d[0]!=ctx || ctx<0x100000 || (ctx&15u) || ctx>kRamSize-104 ||
-       ld32(ctx+80)!=1)return refuse("field_ui_context"); // ordinary field UI setup (11399C)
+       ld32(ctx+80)!=1)return EncounterAdmission::field_ui_context; // ordinary field UI setup (11399C)
     const auto atlas=at1_encounter_hud::mounted_atlas();
-    if(!atlas)return refuse("installed_atlas_missing");
+    if(!atlas)return EncounterAdmission::installed_atlas_missing;
     if(!at1_encounter_hud::prepare(*draw,*atlas,win::space(),frame,encounter_input_.epoch,
-                                  encounter_window_.canvas))return refuse("authored_canvas");
+                                  encounter_window_.canvas))return EncounterAdmission::authored_canvas;
     encounter_window_.canvas.authored_hud_base=true;
     encounter_window_.cpu=&c;encounter_window_.context=ctx;encounter_window_.count=0;
+    return EncounterAdmission::admitted;
 }
 
 void Patch::finish_prepared_encounter(Cpu &c) {
@@ -1196,18 +1194,8 @@ void Patch::finish_prepared_encounter(Cpu &c) {
     const bool obsolete=!win::same_display(pending.canvas.space.display,display);
     if(!obsolete) {
         pending.canvas.encounter_base_draws=pending.count;
-        pending.canvas.encounter_base_owner=input.caller_stack;
         if(!win::submit(std::move(pending.canvas)))
             throw std::runtime_error("Native encounter canvas submission failed");
-    } else {
-        static unsigned remaining=16; // EE producer only; bounded even during focus churn
-        if(remaining) {
-            --remaining;
-            std::fprintf(stderr,"[native-hud-encounter] obsolete viewport frame=%llu revision=%llu current=%llu\n",
-                static_cast<unsigned long long>(input.frame),
-                static_cast<unsigned long long>(pending.canvas.space.display.revision),
-                static_cast<unsigned long long>(display.revision));
-        }
     }
     for(unsigned i=0;i<pending.count;++i) {
         auto &draw=pending.draws[i];

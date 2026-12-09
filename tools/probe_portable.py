@@ -335,14 +335,6 @@ def parse_args():
             p.error(f'{name} must name an existing directory')
     if not 1 <= a.frames <= max_frames or not 1 <= a.timeout <= max_timeout:
         p.error(f'bounded frames 1..{max_frames} and timeout 1..{max_timeout}')
-    a.encounter_source = os.environ.get('AT1_QA_ENCOUNTER_SOURCE')
-    if a.encounter_source is not None:
-        bounds = re.fullmatch(r'([0-9]{1,20}):([0-9]{1,20})', a.encounter_source)
-        if not bounds:
-            p.error('AT1_QA_ENCOUNTER_SOURCE expects FIRST:LAST')
-        first, last = map(int, bounds.groups())
-        if not 1 <= first <= last <= a.frames or last-first >= 120:
-            p.error('AT1_QA_ENCOUNTER_SOURCE must cover 1..120 source frames within --frames')
     if a.resource_pack and (a.no_hd or not a.resource_pack.is_file()):
         p.error('--resource-pack requires an existing manifest and owns the HD choice')
     if a.require_nemo_arrival and not a.resource_pack:
@@ -478,10 +470,6 @@ def main() -> int:
                               'PS2_AT1_TEXT_PACKAGE': 'intentional-inherited-bad-package',
                               'PS2_AT1_UI_PACKAGE': 'intentional-inherited-bad-ui-package',
                               'SDL_VIDEODRIVER': 'intentional-inherited-bad-driver'}}
-    # The Windows worker sets this explicitly, and the embedded launcher
-    # preserves it. Keep the actual payload in the receipt; no WSLENV needed.
-    if a.encounter_source is not None:
-        config['environment']['AT1_QA_ENCOUNTER_SOURCE'] = a.encounter_source
     if a.qa_rgb24_pair_audit:
         config['environment']['AT1_RGB24_PAIR_AUDIT'] = '1'
     if a.frame_timing:

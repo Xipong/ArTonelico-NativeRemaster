@@ -92,8 +92,7 @@ void check_finish() {
     window::publish_display({1280,720,2560,1440,1});
     window::install(+[](window::Canvas canvas) {
         check(canvas.space.display==window::display(),"obsolete canvas reached receiver");
-        check(canvas.encounter_base_draws==canvas.images.size() &&
-              canvas.encounter_base_owner==stack,"canvas source identity");
+        check(canvas.encounter_base_draws==canvas.images.size(),"canvas source count");
         ++canvases;return accept_canvas;
     });
     screen_source::submit=+[](Cpu &,const screen_source::Draw &draw) {
@@ -243,15 +242,15 @@ void check_camp_footer(at1_widescreen::Patch &patch) {
     check(patch.camp_timer_x(c)!=x0,"restored timer table did not recover");
     patch.finish_frame(frame());
 }
-void check_admission(at1_widescreen::Patch &patch,Input &input,const std::string &name,bool synchronous=true) {
+using Admission=at1_widescreen::Patch::EncounterAdmission;
+void check_admission(at1_widescreen::Patch &patch,Input &input,const std::string &name,Admission expected,bool synchronous=true) {
     const std::vector<std::uint8_t> ram(g_ram,g_ram+kRamSize);
     std::array<std::uint8_t,kScratchpadSize> scratch;
     std::array<std::uint8_t,sizeof(Cpu)> cpu;
     std::memcpy(scratch.data(),g_spr,scratch.size());
     std::memcpy(cpu.data(),&input.cpu,cpu.size());
     const auto prior_uploads=uploads;
-    std::fprintf(stderr,"[encounter-case] %s\n",name.c_str());
-    patch.bind_prepared_encounter(input.cpu,&input.draw,synchronous);
+    check(patch.bind_prepared_encounter(input.cpu,&input.draw,synchronous)==expected,name.c_str());
     // Every case either fails a real admission constraint or reaches the
     // missing installed atlas. A refused group must never retain a finish.
     patch.finish_prepared_encounter(input.cpu);
@@ -290,36 +289,37 @@ int main(int argc,char **argv) {try {
         if(ready&1u)publish(input,false);
         if(ready&2u)publish(input,true);
         check_admission(patch,input,"matrix/"+std::to_string(input.draw.count)+"/"+
-             (obsolete ? "poisoned" : "zero")+"/"+std::to_string(ready));
+             (obsolete ? "poisoned" : "zero")+"/"+std::to_string(ready),
+             ready==3 ? Admission::installed_atlas_missing : Admission::texture_not_published);
     }
     auto input=prepared();accept_upload=false;
-    publish(input,false);publish(input,true);check_admission(patch,input,"receiver_refused");
+    publish(input,false);publish(input,true);check_admission(patch,input,"receiver_refused",Admission::texture_not_published);
     input=prepared();publish(input,false);publish(input,true);
-    transfer::invalidate(texture,0);check_admission(patch,input,"image_revoked");
+    transfer::invalidate(texture,0);check_admission(patch,input,"image_revoked",Admission::texture_not_published);
     input=prepared();publish(input,false);publish(input,true);
-    transfer::invalidate(texture,1);check_admission(patch,input,"palette_revoked");
+    transfer::invalidate(texture,1);check_admission(patch,input,"palette_revoked",Admission::texture_not_published);
     input=prepared();publish(input,false);publish(input,true);
-    transfer::reset_publications();check_admission(patch,input,"renderer_reset");
+    transfer::reset_publications();check_admission(patch,input,"renderer_reset",Admission::texture_not_published);
     input=prepared();publish(input,false);publish(input,true,1);
-    st16(texture+304,1);check_admission(patch,input,"bank_uncommitted");
+    st16(texture+304,1);check_admission(patch,input,"bank_uncommitted",Admission::texture_not_published);
     input=prepared();publish(input,false);publish(input,true);
-    st16(texture+304,1);st16(texture+306,1);check_admission(patch,input,"bank_unpublished");
+    st16(texture+304,1);st16(texture+306,1);check_admission(patch,input,"bank_unpublished",Admission::texture_not_published);
     input=prepared(37,0xffffffffu);st16(texture+16,0);st16(texture+8,0);st16(texture+22,64);
-    publish(input,false);check_admission(patch,input,"direct_color_image");
+    publish(input,false);check_admission(patch,input,"direct_color_image",Admission::installed_atlas_missing);
     input=prepared();publish(input,false);publish(input,true);
-    st16(texture+16,2);check_admission(patch,input,"palette_count");
+    st16(texture+16,2);check_admission(patch,input,"palette_count",Admission::texture_not_published);
     input=prepared();publish(input,false);publish(input,true);
-    st16(texture+26,513);check_admission(patch,input,"descriptor_bound");
+    st16(texture+26,513);check_admission(patch,input,"descriptor_bound",Admission::texture_not_published);
     input=prepared();publish(input,false);publish(input,true);
-    st64(stack+40,0x199a80);check_admission(patch,input,"foreign_caller");
+    st64(stack+40,0x199a80);check_admission(patch,input,"foreign_caller",Admission::retail_wrapper_or_list_end);
     input=prepared();publish(input,false);publish(input,true);
-    st32(context+80,0);check_admission(patch,input,"foreign_context");
+    st32(context+80,0);check_admission(patch,input,"foreign_context",Admission::field_ui_context);
     input=prepared();publish(input,false);publish(input,true);
-    input.cpu.budget=4095;check_admission(patch,input,"insufficient_budget");
+    input.cpu.budget=4095;check_admission(patch,input,"insufficient_budget",Admission::call_budget);
     input=prepared();publish(input,false);publish(input,true);
-    check_admission(patch,input,"nested_call",false);
+    check_admission(patch,input,"nested_call",Admission::call_depth,false);
     input=prepared();publish(input,false);publish(input,true);
-    st64(stack+80,0x2bf634);check_admission(patch,input,"wide_camp");
+    st64(stack+80,0x2bf634);check_admission(patch,input,"wide_camp",Admission::installed_atlas_missing);
     std::cout<<cases<<" real encounter admission cases; atlas/finish rendering not exercised\n";
     return 0;
 } catch(const std::exception &error) {std::cerr<<error.what()<<'\n';return 1;}}
