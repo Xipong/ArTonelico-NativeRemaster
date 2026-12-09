@@ -99,13 +99,27 @@ int main() {
         bridge.hover_window(ps2::pc_frame,x,y,{0,0,65536,65536},display.revision);
         f.update();
         assert(page::read<std::uint16_t>(f.owner+f.binding.selected_offset)==1);
-        page::decorate_child_chrome(f.header,f.binding,f.host,1,false);
         f.draw();
         page::record_pointer_source(ps2::pc_frame+1,display.revision,true);
         const auto next=f.collect();
         page::PointerSnapshot retained;
         assert(page::recover_pointer_source(next.frame,first.frame,display.revision,retained)==next.frame);
         assert(retained.bounds==first.bounds && retained.arrow_row==at1::pc_settings::row_count);
+        assert(first.page!=next.page && first.page->model.selected==0 && next.page->model.selected==1);
+        assert(page::pointer_matches(first,true));
+        // Moving focus is allowed only with the exact latest admitted source.
+        // A forged marker and changed setting value still revoke old actions.
+        const auto source=page::string_address(f.header,1);
+        const auto marker=page::read<std::uint8_t>(source);
+        page::write<std::uint8_t>(source,'>');
+        assert(!page::pointer_matches(first,true));
+        page::write(source,marker);
+        assert(page::pointer_matches(first,true));
+        ++f.host.width;page::host_publish(f.host);f.draw();
+        page::record_pointer_source(ps2::pc_frame+1,display.revision,true);
+        const auto changed=f.collect();
+        assert(changed.generation!=first.generation);
+        assert(!page::recover_pointer_source(changed.frame,first.frame,display.revision,retained));
     }
     // Hit the original visible arrow widgets; their measured bounds must
     // match the sprite sizes, including the widescreen adaptation.

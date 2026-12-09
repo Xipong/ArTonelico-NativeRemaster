@@ -70,7 +70,7 @@ int main(int argc, char **argv) {
     page::PageBinding b{};
     b.owner_bytes = 1600; b.wrapper_return_offset = 24; b.wrapper_caller = 0x1230;
     b.global_pointer = 0x30000; b.native_list_caller = 0x4560;
-    b.fade = 0x31000; b.selected_offset=20;
+    b.fade = 0x31000; b.selected_offset=20;b.rows_offset=22;
     b.pc_origin_x = 179;
     const unsigned h = owner + b.owner_bytes, list = h + page::child_text_offset;
     page::write(h, page::magic); page::write(h + 4, owner);
@@ -82,13 +82,6 @@ int main(int argc, char **argv) {
     page::write(context, ps2::kScratchpadBase); page::write(context + 4, ps2::kScratchpadBase + 0x2000);
     page::write<std::uint8_t>(b.fade, 128);
     page::HostView host;host.available=true;host.width=1920;host.height=1080;host.section=ps2::at1_system_menu::Section::display;
-    const auto model=at1::pc_settings::build(host,0);
-    std::array<std::string,9> lines;lines[0]="PC SETTINGS";
-    std::copy(model.rows.begin(),model.rows.end(),lines.begin()+1);
-    for (unsigned i = 0; i < 9; ++i) {
-        page::text_widget(list + i * 48, h, i, b);
-        page::string(h, i, lines[i].c_str());
-    }
     ps2::Cpu c{}; c.budget = 1000;
     c.r[16].d[0] = list; c.r[19].d[0] = context; c.r[29].d[0] = sp; c.r[28].d[0] = b.global_pointer;
     c.r[18].sd[0] = (1728 + 179) * 16; c.r[17].sd[0] = (1824 + 52) * 16;
@@ -99,8 +92,14 @@ int main(int argc, char **argv) {
     check(page::rasterize_pc_glyph(U'Я',preferred) && preferred.advance==12);
     ui::pc_caption_rasterizer.store(nullptr);
     ui::install(submit, raster);
+    const auto decorate=[&](unsigned selected=0) {
+        page::write<std::uint16_t>(owner+b.selected_offset,selected);
+        ps2::Cpu preparation{};preparation.r[17].d[0]=owner;preparation.r[29].d[0]=owner-32;
+        preparation.r[31].d[0]=b.prepare_continuation;preparation.r[28].d[0]=b.global_pointer;
+        page::decorate_page(preparation,b);
+    };
     host.widescreen=true;page::host_publish(host);
-    page::create_child(h,b);page::decorate_child_chrome(h,b,host,0,false);
+    page::create_child(h,b);decorate();
     const auto before_wide=c;
     const std::vector<std::uint8_t> widgets(ps2::g_ram+list,ps2::g_ram+list+10*48);
     check(page::draw_native_list(c,b)==2 && submissions==1);
@@ -135,7 +134,7 @@ int main(int argc, char **argv) {
     check(extremes(wide,71)==std::array{236*96,600*96});
     submissions=0;
     c=before_wide;host.widescreen=false;page::host_publish(host);
-    page::decorate_child_chrome(h,b,host,0,false);
+    decorate();
     check(page::draw_native_list(c, b) == 2 && submissions == 1);
     check(ui::valid(captured) && captured.x == 179 && captured.y == 56);
     check(captured.width == 432 && captured.height == 342 && captured.raster_scale == 2);
@@ -163,7 +162,7 @@ int main(int argc, char **argv) {
     bool original_bounds = true;
     for (unsigned y = 0; y < captured.height * 2; ++y) {
         bool row = false;
-        for (unsigned i = 0; i < 8; ++i) { unsigned start = i ? 29 + (i-1)*38 : 0; row |= y >= start * 2 && y < (start + 14) * 2; }
+        for (unsigned i = 0; i < 9; ++i) { unsigned start = i==8 ? page::help_y+page::help_caption_inset_y-page::child_canvas_y : i ? 29 + (i-1)*38 : 0; row |= y >= start * 2 && y < (start + 14) * 2; }
         for (unsigned x = 0; x < captured.width * 2; ++x)
             if (captured.rgba[y * captured.width * 2 + x] >> 24) original_bounds &= row && x >= 24;
     }
@@ -263,21 +262,19 @@ int main(int argc, char **argv) {
         host.section=ps2::at1_system_menu::Section::main;
         host.section=ps2::at1_system_menu::Section::controls;
         host.controls_page = 3;
-        const char *bindings[] = {"Jump/Back: Keypad Enter", "Talk/OK: Left Ctrl", "Square: Backspace",
-                                  "Game menu: Keyboard Illumination Toggle"};
-        for (unsigned i = 0; i < host.key_rows.size(); ++i)
-            std::snprintf(host.key_rows[i].data(), host.key_rows[i].size(), "%s", bindings[i]);
+        const char *bindings[] = {"Keypad Enter", "Left Ctrl", "Backspace", "Keyboard Illumination Toggle"};
+        for (unsigned i = 0; i < host.key_rows.size(); ++i) {
+            host.key_rows[i].action=12+i;
+            std::snprintf(host.key_rows[i].keys.data(),host.key_rows[i].keys.size(),"%s",bindings[i]);
+        }
         views.push_back(host);
         for (bool editable : {false, true}) {
             if (editable) page::host_set_pc_settings_text(*catalog);
             for (auto settings : views) for (bool is_wide : {false, true}) for (unsigned selected = 0; selected < at1::pc_settings::layout(settings).count; ++selected) {
                 settings.widescreen = is_wide;
                 page::host_publish(settings);
-                page::decorate_child_chrome(h, b, settings, selected, false);
-                const auto model = at1::pc_settings::build(settings, selected);
-                page::string(h, 0, at1::pc_settings::heading(settings));
-                for (unsigned row = 0; row < 7; ++row) page::string(h, row + 1, model.rows[row].c_str());
-                page::string(h, 8, model.note.c_str());
+                decorate(selected);
+                const auto &model=page::prepared_page->model;
                 if (page::draw_native_list(c, b) != 2 || !ui::valid(captured) || !ui::high_glyphs(captured)) {
                     std::cerr << "Days One PC page " << pc_pages << ", selected " << selected
                               << ", wide " << is_wide << ", editable " << editable

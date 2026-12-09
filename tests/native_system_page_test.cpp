@@ -5,6 +5,7 @@
 #include "ps2/mmi.hpp"
 #include "ps2/fpu.hpp"
 #include "at1_system_menu.hpp"
+#include "at1_pc_settings_model.hpp"
 #include "at1_battle_numbers_source.hpp"
 #include "settings.hpp"
 #include <bit>
@@ -20,13 +21,16 @@
 namespace ps2::at1_input_prompts { void accepted_input(Device) {} }
 #include "fixtures/ee_ram_only.hpp"
 namespace ps2 {
-std::uint64_t frame_count(){return 10;}
-std::uint64_t frames_run(){return 10;}
+std::uint64_t source_frame=10;
+std::uint64_t frame_count(){return source_frame;}
+std::uint64_t frames_run(){return source_frame;}
 bool allow_preemption = false;
 unsigned preemptions = 0;
 bool preempt(Cpu &) {
     if (!allow_preemption) throw std::runtime_error("unexpected scheduling boundary");
-    ++preemptions; return true;
+    // A real EE scheduling yield can cross VBlank. Keep the actual translated
+    // resume/return chain, but advance its source frame at every allowed yield.
+    ++preemptions;++source_frame;return true;
 }
 void breakpoint(Cpu &, std::uint32_t) { throw std::runtime_error("breakpoint"); }
 void dispatch(Cpu &, std::uint32_t, std::uint32_t) { throw std::runtime_error("removed dispatch"); }
@@ -49,6 +53,8 @@ std::vector<VolumeCommit> volume_commits;
 unsigned frame = 0, draws = 0, requests = 0, begins = 0, cancels = 0, applied = 0, keeps = 0;
 unsigned focus_rollbacks = 0;
 unsigned chrome_lists = 0, chrome_records = 0, chrome_slot = 0;
+std::uint64_t chrome_source_frame=0;
+unsigned resumed_pc_captions=0;
 std::uint32_t chrome_start = 0;
 std::string diagnostic_note, expected_diagnostic_ink;
 bool expected_note_wrap=false;
@@ -164,6 +170,8 @@ bool fixture_canvas(at1::native_ui::Canvas canvas) {
         saw_pc_entry |= !child && title;
         saw_pc_title |= child && title;
     }
+    if(child && ps2::allow_preemption && ps2::frame_count()>chrome_source_frame)
+        ++resumed_pc_captions;
     ++native_canvases;
     if(wide_child)++wide_child_canvases;
     return true;
@@ -180,14 +188,14 @@ menu::HostView host_view() {
         const std::array sections{main, display, game, audio, packs, controls};
         v.section = sections.at(japanese_pages);
         v.packs_available=v.walls_available=v.soundtrack_available=v.language_managed=true;
-        for (auto &row:v.key_rows) std::snprintf(row.data(),row.size(),"Up: Page Down");
+        for (auto &row:v.key_rows) std::snprintf(row.keys.data(),row.keys.size(),"Page Down");
     }
     v.width = settings.draft.width; v.height = settings.draft.height;
     v.fullscreen = settings.draft.fullscreen; v.fps = settings.draft.fps;
     if(v.fullscreen && desktop_drawable) { v.desktop_width=2560; v.desktop_height=1440; }
     v.cursor = settings.draft.cursor; v.render_percent = settings.draft.render_percent;
-    std::snprintf(v.note.data(), v.note.size(), "%s",
-                  diagnostic_note.empty() ? settings.note.c_str() : diagnostic_note.c_str());
+    v.note=diagnostic_note.empty()?settings.note:at1::settings::StatusMessage{at1::settings::StatusCode::diagnostic,diagnostic_note};
+    if(v.note.code==at1::settings::StatusCode::preview)v.preview_seconds=settings.remaining(frame*100);
     return v;
 }
 bool setter(const host_settings::Video &, std::string &) { return true; }
@@ -325,7 +333,7 @@ void fixture_external(Cpu &c, unsigned unit, unsigned entry, unsigned depth) {
             }
             if (chrome_slot || (type == 11 && ld32(widget+16) == panel_width && ld16(widget+6) == 27)) {
                 const unsigned slot = chrome_slot++;
-                if (!slot) chrome_start = widget;
+                if (!slot) {chrome_start=widget;chrome_source_frame=ps2::frame_count();}
                 check(slot < 19 && widget == chrome_start+48*slot, "child chrome traversed out of order");
                 const unsigned art = slot < 8 || slot==16 ? 0 : slot == 8 ? 1 : slot < 17 ? 2 : slot-14;
                 const auto original = base + 48*source_indices[art];
@@ -584,7 +592,8 @@ int main(int argc, char **argv) {
         // mailbox; the original parent is drawable/cancellable afterwards.
         frames = {{16,6},{8192,0},{0,6,false,true},{16384,6}};
         wrapper(true, true);
-        check(ps2::preemptions > 0, "bounded-budget lifecycle never yielded");
+        check(ps2::preemptions>0,"bounded-budget lifecycle never yielded");
+        check(resumed_pc_captions>0,"prepared PC captions were lost when actual list traversal crossed VBlank");
         diagnostic_note = "CRCLREIM00SP20\n\x1f\x7f\xff";
         expected_diagnostic_ink="CRCLREIM00SP20????";expected_note_wrap=false;
         frames = {{16,6},{8192,0},{0,0},{16384,0},{0,6},{16384,6}};
@@ -679,7 +688,7 @@ int main(int argc, char **argv) {
                   << ",\"original_font_unchanged\":true,\"native_glyph_pixels\":14,\"line_glyph_limit\":30"
                   << ",\"native_canvases\":" << native_canvases << ",\"wide_child_canvases\":" << wide_child_canvases << ",\"native_attempts\":" << native_attempts
                   << ",\"japanese_views\":" << std::popcount(japanese_ink) << ",\"japanese_native_canvases\":" << japanese_canvases
-                  << ",\"reserve_refusals\":21,\"title_options_lifecycle\":true,\"reset_cases\":1,\"actual_preemptions\":" << ps2::preemptions << "}\n";
+                  << ",\"reserve_refusals\":21,\"title_options_lifecycle\":true,\"reset_cases\":1,\"actual_preemptions\":" << ps2::preemptions << ",\"resumed_pc_captions\":" << resumed_pc_captions << "}\n";
     } catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
 }
 

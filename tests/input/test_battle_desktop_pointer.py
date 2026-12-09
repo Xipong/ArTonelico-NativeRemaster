@@ -14,7 +14,7 @@ import sys
 import pytest
 from retail_test_inputs import private_path
 
-from sdl_host_build import sdl_flags
+from sdl_host_build import sdl_flags, source_function
 from native_input_link_profiles import PC_DESKTOP_LINK_MODULES
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -647,9 +647,9 @@ def sdl_host_fixture():
     fixture = (ROOT/'tests/input/battle_sdl_host.cpp').read_text()
     routes = {
         'REVOKE': section('void revoke_gameplay_actions() {', 'at1_host_input::PortGate g_port_gate'),
-        'DRAIN': section('void drain_native_actions() {', '// PS2_HITCH_LOG='),
+        'DRAIN': source_function(window, 'void drain_native_actions() {'),
         'WINDOW': section('        if ((desktop_input::desktop_event(e)', '        if (e.type == SDL_QUIT)', poll),
-        'ROUTE': section('        const bool menu_owned = system_controls_event(e)', '        const auto pad_id =', poll),
+        'ROUTE': section('        const bool menu_owned = system_controls_event(e)', '        if (e.type == SDL_CONTROLLERAXISMOTION)', poll),
     }
     for marker, code in routes.items():
         token = '/* '+marker+' */'

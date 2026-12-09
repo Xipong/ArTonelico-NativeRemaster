@@ -63,7 +63,7 @@ int main(int argc,char **argv) {
     write(path,external);
     assert(!session.apply(101,setter)&&!session.preview&&live_fps==60);
     assert(session.expected==raw&&bytes(path)==external);
-    assert(session.note.starts_with("Not saved: player settings changed externally"));
+    assert(session.note.code==at1::settings::StatusCode::save_conflict);
 
     session.edit();session.draft.fps=120;
     assert(session.apply(200,setter)&&session.apply(201,setter));

@@ -25,10 +25,14 @@ Cold start and live Apply use the same extent check for the configured scene and
 
 ## Command ownership
 
-The host stores the active System settings section once. The EE menu, displayed
-rows and pointer hit targets consume the same section and row layout.
+The host stores the active System settings section once. At preparation, the EE
+captures one immutable page for its localized captions, row layout, pointer hit
+targets and keyboard scope. Status codes and countdown seconds keep their
+identity through this boundary; English captions are never parsed as state.
 A request identifies the action and transaction. The host owns preview, Keep,
-Cancel, file writes and device selection on the window thread.
+Cancel, file writes and device selection on the window thread. Later host results
+appear on the next prepared page, while an acknowledged picture retains its own
+page until its actions are retired.
 
 ## Editable text
 

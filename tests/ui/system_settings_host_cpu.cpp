@@ -2,6 +2,7 @@
 // exchanges requests and views across the same boundary as the running PLAYER.
 #include "window.hpp"
 #include "window/controls_internal.hpp"
+#include "at1_pc_settings_model.hpp"
 #include "window/session.hpp"
 #include "window/audio_state.hpp"
 #include "presentation.hpp"
@@ -127,8 +128,8 @@ void settings_scenario(int argc,char **argv){
     assert(send(page::Command::begin));
     assert(page::snapshot.japanese==expect_japanese);
     assert(send(page::Command::controls));
-    assert(std::string(page::snapshot.key_rows[0].data())=="Area map: M");
-    assert(std::string(page::snapshot.key_rows[1].data()).starts_with("Jump/Back: Left Ctrl"));
+    assert(page::snapshot.key_rows[0].action==keymap::R2 && std::string(page::snapshot.key_rows[0].keys.data())=="M");
+    assert(page::snapshot.key_rows[1].action==keymap::Cross && std::string(page::snapshot.key_rows[1].keys.data()).starts_with("Left Ctrl"));
     assert(send(page::Command::key_page,-1) && page::snapshot.controls_page==5);
     assert(send(page::Command::key_page,1) && page::snapshot.controls_page==0);
     assert(send(page::Command::controls_back));
@@ -152,11 +153,11 @@ void settings_scenario(int argc,char **argv){
     assert(send(page::Command::fps));assert(page::snapshot.fps==120);
     assert(!page::snapshot.unchanged && !page::snapshot.save_for_restart);
     assert(send(page::Command::apply));assert(page::snapshot.preview && observed_fps()==120);
-    assert(std::string(page::snapshot.note.data())=="Revert in 15 s: keep / cancel");
+    assert(page::snapshot.note.code==at1::settings::StatusCode::preview && page::snapshot.preview_seconds==15);
     now+=14001;service_system_settings();
-    assert(std::string(page::snapshot.note.data())=="Revert in 1 s: keep / cancel");
+    assert(page::snapshot.note.code==at1::settings::StatusCode::preview && page::snapshot.preview_seconds==1);
     assert(!send(page::Command::fps));assert(observed_fps()==120);
-    assert(std::string(page::snapshot.note.data())=="Revert in 1 s: keep / cancel");
+    assert(page::snapshot.note.code==at1::settings::StatusCode::preview && page::snapshot.preview_seconds==1);
     assert(send(page::Command::apply));assert(!page::snapshot.preview && page::snapshot.fps==120);
     assert(at1_player_settings::read_player(g_settings.path).at("fps_limit")=="120");
     assert(send(page::Command::fps));assert(page::snapshot.fps==144);
@@ -238,7 +239,7 @@ void settings_scenario(int argc,char **argv){
     auto kept=qhd;kept["render_percent"]="100";
     assert(at1_player_settings::read_player(g_settings.path)==kept);
     assert(applied_render_percent==100 && page::snapshot.render_percent==100);
-    assert(std::string(page::snapshot.note.data())=="Settings saved.");
+    assert(page::snapshot.note.code==at1::settings::StatusCode::saved);
     // Repeated Confirm and Back cannot repeat the write or undo the kept live choice.
     using FileTime=std::filesystem::file_time_type;
     std::filesystem::last_write_time(g_settings.path,FileTime::clock::now()-std::chrono::hours(24));
@@ -471,7 +472,7 @@ void text_scenario(const std::filesystem::path &directory) {
     }
     load_pc_settings_text(settings);
     assert(installed && !std::filesystem::exists(settings));
-    std::u32string line;assert(at1::pc_settings::russian_line(0,"PC SETTINGS",line,&*installed) && line==U"Native options");
+    std::u32string line;assert(at1::pc_settings::russian_line(0,at1::pc_settings::build({},0),line,&*installed) && line==U"Native options");
 
     installed.reset();
     {
@@ -506,7 +507,7 @@ void recovery_scenario(const std::filesystem::path &directory) {
     refuse_set=true;
     assert(!send(C::cancel) && page::snapshot.recovery);
     now+=5000;service_system_settings();
-    assert(std::string(page::snapshot.note.data())=="REVERT FAILED: drawable ?? unavailable");
+    assert(page::snapshot.note.code==at1::settings::StatusCode::diagnostic && page::snapshot.note.detail=="REVERT FAILED: drawable ?? unavailable");
     assert(!send(C::apply) && at1_player_settings::read_player(g_settings.path)==before);
     refuse_set=false;
     assert(!send(C::apply) && !page::snapshot.preview && !page::snapshot.recovery);

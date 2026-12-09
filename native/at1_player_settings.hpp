@@ -32,6 +32,9 @@
 namespace at1_player_settings {
 namespace fs = std::filesystem;
 using Settings = std::map<std::string, std::string>;
+struct Conflict : std::runtime_error {
+    Conflict() : std::runtime_error("player settings changed externally; reopen the menu") {}
+};
 // Shared suggestions for every settings UI. Custom nonnegative rates remain
 // valid; 0 removes only the presentation cap, never the game/audio limiter.
 inline const std::vector<std::string> presentation_modes{"auto","fifo","mailbox","immediate","relaxed"};
@@ -233,7 +236,7 @@ inline void replace_settings_file(const fs::path &path, std::string_view bytes, 
 }
 inline void atomic_ini(const fs::path &path,const Settings &values,const Settings *expected=nullptr) {
     replace_settings_file(path, serialize(values), [&] {
-        if (expected) require(read_player(path) == *expected, "player settings changed externally; reopen the menu");
+        if (expected && read_player(path) != *expected) throw Conflict{};
     });
 }
 enum class Language { unspecified, japanese, russian_opening };
@@ -298,7 +301,7 @@ inline Settings video_patch(const Video &v) {
 }
 // Snapshot comparison prevents a menu opened earlier from replacing new settings.
 inline Settings save_video(const fs::path &path,const Settings &expected,const Video &v,const Video *previous=nullptr) {
-    auto next=read_player(path);require(next==expected,"player settings changed externally; reopen the menu");
+    auto next=read_player(path);if(next!=expected)throw Conflict{};
     auto patch=video_patch(v);
     // Preserve unrelated overrides and the named profile. Explicit client-size
     // edits are the exception: the launcher requires both axes and custom.

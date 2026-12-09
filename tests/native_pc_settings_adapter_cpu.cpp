@@ -34,10 +34,8 @@ int main() {
     Cpu c{};c.r[17].d[0]=owner;c.r[29].d[0]=owner-32;c.r[31].d[0]=binding.prepare_continuation;c.r[28].d[0]=binding.global_pointer;
     menu::HostView host;host.available=true;host.width=1280;host.height=720;host.fullscreen=true;host.fps=120;
     auto line=[](unsigned index){
-        std::string result;
         const auto address=menu::string_address(h,index);
-        assert(menu::read_pc_source(address,result));
-        return result;
+        return std::string(reinterpret_cast<const char*>(g_ram+address));
     };
     std::vector<menu::HostView> views{host};
     host.fps=0;host.desktop_width=2560;host.desktop_height=1440;views.push_back(host);
@@ -59,7 +57,7 @@ int main() {
     assert(line(5)=="> Back to basic" && line(6).empty()); // The * stays as next-boot information, not a dirty bit.
     auto preview=host;preview.preview=true;views.push_back(preview);
     preview.recovery=true;views.push_back(preview);
-    std::snprintf(preview.note.data(),preview.note.size(),"REVERT FAILED: source fixture refused");views.push_back(preview);
+    preview.note={at1::settings::StatusCode::diagnostic,"REVERT FAILED: source fixture refused"};views.push_back(preview);
     for(const auto &candidate:views)for(unsigned selected=0;selected<at1::pc_settings::layout(candidate).count;++selected) {
         g_ram[owner+20]=selected;menu::host_publish(candidate);
         const Cpu cpu=c;const auto before=std::vector<std::uint8_t>(g_ram+owner,g_ram+h+menu::extra_bytes);
@@ -85,7 +83,7 @@ int main() {
         // The private source and the native Cyrillic compositor must agree.
         for(unsigned i=1;i<=8;++i) {
             if(i!=8 && i>layout.count)continue;
-            std::u32string ru;assert(at1::pc_settings::russian_line(i,i==8?note:line(i),ru));
+            std::u32string ru;assert(at1::pc_settings::russian_line(i,menu::prepared_page->model,ru));
             assert(ru.size()<=menu::line_glyphs);
         }
         for(unsigned i=0;i<before.size();++i) {
@@ -99,10 +97,10 @@ int main() {
     }
     host.section=ps2::at1_system_menu::Section::display;g_ram[owner+20]=3;menu::host_publish(host);menu::decorate_page(c,binding);
     assert(line(4)=="> Present cap: Unlimited");
-    std::u32string translated;assert(at1::pc_settings::russian_line(4,line(4),translated) && translated==U"> Лимит FPS: выкл.");
+    std::u32string translated;assert(at1::pc_settings::russian_line(4,menu::prepared_page->model,translated) && translated==U"> Лимит FPS: выкл.");
     put64(h+24,4);menu::decorate_page(c,binding);assert(line(8)=="Waiting for host...");
     assert(ld16(h+menu::child_offset+17*48+8)==0xffff);
-    put64(h+24,0);std::snprintf(host.note.data(),host.note.size(),"REVERT FAILED: error");
+    put64(h+24,0);host.note={at1::settings::StatusCode::diagnostic,"REVERT FAILED: error"};
     menu::host_publish(host);menu::decorate_page(c,binding);assert(line(8)=="REVERT FAILED: error");
     const auto chrome=h+menu::child_offset;
     g_ram[owner+20]=2;host.widescreen=true;menu::host_publish(host);menu::decorate_page(c,binding);
@@ -128,7 +126,7 @@ int main() {
     assert(ld32(chrome)==arts[0] && ld32(chrome+17*48)==arts[3] && ld16(title+4)==ld16(title+48+4));
     binding.widget_bytes=47*48;
     menu::string(h,9,"  PC settings");
-    g_ram[owner+20]=6;put32(h+12,1);menu::decorate_page(c,binding);
+    g_ram[owner+20]=6;put32(h+12,1);put32(owner,h+menu::root_offset);menu::decorate_page(c,binding);
     const auto button=h+menu::root_offset+binding.widget_bytes;
     assert(ld32(button)==arts[1] && ld16(button+8)==0);
     assert(ld32(button+16)==132 && ld32(button+20)==26 && line(9)=="  PC settings");
@@ -193,10 +191,11 @@ int main() {
         menu::PointerSnapshot candidate{};
         candidate.generation=1;candidate.frame=10;candidate.viewport=1;
         candidate.epoch=menu::view().epoch;candidate.owner=owner;candidate.header=h;
-        candidate.section=host.section;candidate.layout=at1::pc_settings::layout(host);candidate.selected=3;candidate.completed=menu::view().completed;
         candidate.bounds[input==6?5:4]={0,0,640*menu::pointer_units,448*menu::pointer_units}; // Apply hit, independent of selected FPS
-        for(unsigned i=0;i<7;++i)
-            std::copy_n(g_ram+h+menu::strings_offset+(i+1)*menu::string_bytes,61,candidate.text[i].begin());
+        Cpu decoration{};decoration.r[17].d[0]=owner;decoration.r[29].d[0]=owner-32;
+        decoration.r[31].d[0]=binding.prepare_continuation;decoration.r[28].d[0]=binding.global_pointer;
+        menu::decorate_page(decoration,binding);
+        candidate.page=menu::prepared_page;
         menu::pointer_draw=candidate;menu::pointer_binding=binding;menu::pointer_pending_draw=true;
         menu::PointerSnapshot presented{};
         assert(menu::pointer_collect(10,1,presented) && menu::pointer_present(presented,100));

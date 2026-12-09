@@ -517,10 +517,8 @@ void poll() {
         for(auto &buttons:g_pad_buttons)buttons.suppress();
         revoke_gameplay_actions();
     } else g_desktop.set_focus(focused);
-    const bool reverted=g_settings.tick(SDL_GetTicks(),g_desktop.focused(),set_player_video);
+    g_settings.tick(SDL_GetTicks(),g_desktop.focused(),set_player_video);
     service_system_settings();
-    const int remaining=g_settings.remaining(SDL_GetTicks());
-    if(g_menu.is_open()&&(reverted||remaining!=g_preview_seconds)){g_preview_seconds=remaining;menu_paint();}
 
     g_desktop.publish_environment(ps2::g_options.widescreen, !g_menu.is_open() && !g_port_gate[0].blocked());
     if (scripted_pads()) play_pad_script();
@@ -554,11 +552,11 @@ void poll() {
             // and menu handlers observe this window event.
             g_desktop.handle(e, !g_menu.is_open() && !g_port_gate[0].blocked(), ps2::g_options.widescreen, ps2::frames_run());
             if(e.window.event==SDL_WINDOWEVENT_FOCUS_LOST||e.window.event==SDL_WINDOWEVENT_MINIMIZED) {
-                if(g_settings.tick(SDL_GetTicks(),false,set_player_video))menu_paint();
+                g_settings.tick(SDL_GetTicks(),false,set_player_video);
                 g_desktop.suppress();g_port_gate[0].suspend();g_port_gate[1].suspend();
                 revoke_gameplay_actions();
                 for (auto &buttons : g_pad_buttons) buttons.suppress();
-                if(g_controls_capture>=0){g_controls_capture=-1;g_controls_note="Binding cancelled";}
+                if(g_controls_capture>=0){g_controls_capture=-1;g_controls_note=at1::settings::StatusCode::binding_cancelled;}
                 if(g_menu.capturing()){g_menu.stop_capture();g_key_note="Focus lost: binding unchanged.";menu_paint();}
             }
         }

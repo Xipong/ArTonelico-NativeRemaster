@@ -94,7 +94,7 @@ int main(int argc,char**argv){
     edit_during_flush=true;
     assert(!session.apply(101,setter));
     assert(!session.preview&&live==60&&session.current.fps==60);
-    assert(session.note.find("Not saved: player settings changed externally")==0);
+    assert(session.note.code==at1::settings::StatusCode::save_conflict);
     assert(session.expected==expected);
     std::ifstream in(path,std::ios::binary);const std::string actual{std::istreambuf_iterator<char>(in),{}};
     assert(actual==external);

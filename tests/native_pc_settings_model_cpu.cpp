@@ -13,14 +13,14 @@ void fits(const model::View &view) {
             assert(page.rows[i].size()<=model::source_line_glyphs);
             for(const auto c:page.rows[i])assert(c>=32&&c<127);
             assert(page.rows[i][0]==(selected==i?'>':' '));
-            std::u32string ru;if(!model::russian_line(i+1,page.rows[i],ru)){std::cerr << "untranslated row " << i << ": " << page.rows[i] << "\n";std::abort();}
+            std::u32string ru;if(!model::russian_line(i+1,page,ru)){std::cerr << "untranslated row " << i << ": " << page.rows[i] << "\n";std::abort();}
             assert(ru.size()<=model::source_line_glyphs);
             // Existing caption/native font paths support ASCII and Cyrillic;
             // new labels must not add an unprovided punctuation/glyph bank.
             for(const auto c:ru)assert((c>=32&&c<127)||(c>=0x400&&c<=0x45f));
         }
         assert(!page.note.empty()&&page.note.size()<=model::source_line_glyphs);
-        std::u32string ru;assert(model::russian_line(8,page.note,ru));
+        std::u32string ru;assert(model::russian_line(8,page,ru));
         assert(ru.size()<=model::source_line_glyphs);
         assert(ru!=std::u32string(page.note.begin(),page.note.end()));
     }
@@ -29,6 +29,7 @@ int main() {
     static_assert(std::is_same_v<model::View,ps2::at1_system_menu::HostView>);
     model::View view;view.width=1280;view.height=720;
     using Cmd=model::Command;
+    using Code=at1::settings::StatusCode;
     auto expect=[](const auto &v, std::initializer_list<Cmd> commands) {
         const auto p=model::layout(v);
         assert(p.count==commands.size()&&std::equal(commands.begin(),commands.end(),p.actions.begin()));
@@ -44,8 +45,8 @@ int main() {
     view.unchanged=false;view.fps=117;
     auto page=model::build(view,3);
     assert(page.rows[3]=="> Present cap: 117 FPS"&&page.note=="Output cap; game speed fixed");
-    assert(model::russian_line(4,page.rows[3],ru)&&ru==U"> Лимит FPS: 117");
-    assert(model::localized_line(4,page.rows[3],ru,nullptr,true)&&ru==U"> 表示上限: 117 FPS");
+    assert(model::russian_line(4,page,ru)&&ru==U"> Лимит FPS: 117");
+    assert(model::localized_line(4,page,ru,nullptr,true)&&ru==U"> 表示上限: 117 FPS");
     view.fps=0;assert(model::build(view,3).rows[3]=="> Present cap: Unlimited");
     view.fullscreen=true;view.desktop_width=2560;view.desktop_height=1440;
     assert(model::build(view,0).rows[0]=="> Desktop: 2560 x 1440");
@@ -55,7 +56,7 @@ int main() {
     view.section=ps2::at1_system_menu::Section::game;view.next_widescreen=true;view.language_managed=view.next_russian=view.language_pending=true;
     expect(view,{Cmd::aspect,Cmd::language,Cmd::cursor,Cmd::apply,Cmd::basic});
     page=model::build(view,1);
-    assert(page.rows[1]=="> Language: Russian opening *"&&model::russian_line(2,page.rows[1],ru)&&ru==U"> Язык: русский пролог *");
+    assert(page.rows[1]=="> Language: Russian opening *"&&model::russian_line(2,page,ru)&&ru==U"> Язык: русский пролог *");
     view.section=ps2::at1_system_menu::Section::main;view.section=ps2::at1_system_menu::Section::audio;
     view.soundtrack_available=true;view.next_installed_soundtrack=view.soundtrack_pending=true;
     expect(view,{Cmd::audio_output,Cmd::background_audio,Cmd::soundtrack,Cmd::apply,Cmd::basic});
@@ -66,35 +67,35 @@ int main() {
     assert(model::build(view,0).note=="USB headphones");
     view.section=ps2::at1_system_menu::Section::main;view.section=ps2::at1_system_menu::Section::packs;view.walls_available=view.next_installed_walls=view.walls_pending=true;
     page=model::build(view,4);assert(page.rows[4]=="> Wall textures: Installed *");
-    assert(model::russian_line(5,page.rows[4],ru)&&ru==U"> Стены: установленные *");
+    assert(model::russian_line(5,page,ru)&&ru==U"> Стены: установленные *");
     view.save_for_restart=true;
     assert(model::build(view,5).rows[5]=="> Save for restart");
     view.preview=true;
     assert(model::build(view,5).rows[5]=="> Keep / save changes"&&model::build(view,6).note=="Restore previous settings");
     view.recovery=true;
     assert(model::build(view,5).rows[5]=="> Retry restore"&&model::build(view,6).note=="Retry restore; back on success");
-    std::snprintf(view.note.data(),view.note.size(),"REVERT FAILED: error");
+    view.note={Code::diagnostic,"REVERT FAILED: error"};
     assert(model::build(view,0).note=="REVERT FAILED: error"&&model::build(view,0,true).note=="Waiting for host...");
-    for(const auto &[host, expected] : std::array{
-        std::pair{"Focus lost; previous settings restored.", U"Потеря фокуса: отменено"},
-        std::pair{"Preview timed out; previous settings restored.", U"Время вышло: отменено"},
-        std::pair{"Previous settings restored; edit again.", U"Прежние настройки возвращены"},
-        std::pair{"Not saved: player settings changed externally; reopen the menu", U"Не сохранено. Откройте заново"}}) {
-        std::snprintf(view.note.data(),view.note.size(),"%s",host);
-        const auto note=model::build(view,5).note;
-        assert(note.size()<=model::source_line_glyphs);
-        assert(model::russian_line(8,note,ru) && ru==expected);
+    for(const auto &[status, expected] : std::array{
+        std::pair{Code::focus_reverted, U"Потеря фокуса: отменено"},
+        std::pair{Code::timeout_reverted, U"Время вышло: отменено"},
+        std::pair{Code::restored, U"Прежние настройки возвращены"},
+        std::pair{Code::save_conflict, U"Не сохранено. Откройте заново"}}) {
+        view.note=status;
+        const auto result=model::build(view,5);
+        assert(result.note.size()<=model::source_line_glyphs);
+        assert(model::russian_line(8,result,ru) && ru==expected);
     }
-    // The pure model also bounds externally supplied unterminated arrays.
-    view.note.fill('x');assert(model::build(view,0).note.size()==view.note.size());
+    // Opaque diagnostics cannot impersonate an outcome or countdown. The
+    // semantic status owns localization even when detail happens to be English.
+    view.note={Code::diagnostic,"Settings saved."};
+    assert(model::russian_line(8,model::build(view,0),ru)&&ru==U"Settings saved.");
+    view.note={Code::diagnostic,std::string(96,'x')};
+    assert(model::build(view,0).note.size()==model::source_line_glyphs);
     std::u32string text;
-    assert(model::russian_line(0,"PC SETTINGS",text) && text==U"Настройки ПК");
-    assert(model::russian_line(3,"> Present cap: 60 FPS",text) && text==U"> Лимит FPS: 60");
-    assert(model::russian_line(3,"> Present cap: Unlimited",text) && text==U"> Лимит FPS: выкл.");
-    assert(model::russian_line(6,"> Retry restore",text) && text==U"> Повторить восстановление");
-    assert(model::russian_line(8,"REVERT FAILED: error",text) && text==U"REVERT FAILED: error");
-    assert(!model::russian_line(8,"Revert in 16 s: keep / cancel",text));
-    assert(!model::russian_line(1,"Resolution: 1280 x 720",text));
+    view={};
+    assert(model::russian_line(0,model::build(view,0),text)&&text==U"Настройки ПК");
+    assert(!model::russian_line(10,model::build(view,0),text));
     // Every newly authored setting value/help/action fits both source and
     // native glyph budgets; no clipped suffix is needed to interpret a row.
     view={};view.width=3840;view.height=2160;
@@ -115,11 +116,11 @@ int main() {
     }
     view.preview=true;fits(view);view.recovery=true;fits(view);
     for(unsigned seconds=0;seconds<=15;++seconds) {
-        std::snprintf(view.note.data(),view.note.size(),"Revert in %u s: keep / cancel",seconds);
+        view.note=Code::preview;view.preview_seconds=int(seconds);
         for(unsigned selected=0;selected<7;++selected) {
             const auto result=model::build(view,selected);
-            assert(result.note==std::string_view(view.note.data()));
-            assert(model::russian_line(8,result.note,text)&&text.size()<=model::source_line_glyphs);
+            assert(result.note=="Revert in "+std::to_string(seconds)+" s: keep / cancel");
+            assert(model::russian_line(8,result,text)&&text.size()<=model::source_line_glyphs);
             assert(model::build(view,selected,true).note=="Waiting for host...");
         }
     }
