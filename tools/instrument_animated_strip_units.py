@@ -1,24 +1,18 @@
 """Keep the animated strip's source projection/sort and publish native vertices."""
 from __future__ import annotations
 
-from aot_stage import replace_once as once
-from aot_stage import source_block as block
+from aot_stage import replace_once as once, require_retail_elf, retired_labels, source_block as block
 import hashlib
 import re
 
-from aot_stage import retail_image
-
 SPANS=(
-    (0x169470,0x16a658,'a07c5b66a6fa27273cef1d8bfeca6220af0b08ea4c6dd55b3af83f56a3a2ad03',
-     '145c82b37c6d391f2cd195f3c40aa0c59814932e1f3b4c3b1357e441b7bc3ec7'),
-    (0x16bd04,0x16bf54,'331cdc00f91835ec1aee35550cb050c522eed8eae885f4acbe0262b1683d9a92',
-     'ba0b0fb059aca6d74c7763d550830662da3f995cd81f1607da8b4112ce288873'),
+    (0x169470,0x16a658,'a07c5b66a6fa27273cef1d8bfeca6220af0b08ea4c6dd55b3af83f56a3a2ad03'),
+    (0x16bd04,0x16bf54,'331cdc00f91835ec1aee35550cb050c522eed8eae885f4acbe0262b1683d9a92'),
 )
 
 
 def retired(old,keep=()):
-    labels=[label for label in re.findall(r'^(L_[0-9A-F]{8}):$',old,re.M) if int(label[2:],16) not in keep]
-    return ''.join(label+':\n' for label in labels)+'    ps2::animated_strip_source::retired_continuation();\n'
+    return retired_labels(old, keep, 'ps2::animated_strip_source::retired_continuation();', always=True)
 
 
 def direct(old):
@@ -67,10 +61,10 @@ def retained_source(old):
 
 def instrument_unit(name,text,elf):
     if name!='unit_001A.cpp':return text
-    image=retail_image(elf)
-    for first,last,aot,code in SPANS:
+    require_retail_elf(elf)
+    for first,last,aot in SPANS:
         old=block(text,first,last)
-        if hashlib.sha256(old.encode('ascii')).hexdigest()!=aot or hashlib.sha256(image.read(first,last-first)).hexdigest()!=code:
+        if hashlib.sha256(old.encode('ascii')).hexdigest()!=aot:
             raise ValueError(f'complete animated strip source changed: {first:#x}')
         changed=direct(old) if first==0x169470 else retained_source(old)
         if '0x0010694Cu' in changed:raise ValueError('animated strip retained a transport drain')

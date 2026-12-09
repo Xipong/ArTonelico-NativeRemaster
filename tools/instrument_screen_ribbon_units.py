@@ -4,26 +4,21 @@ from __future__ import annotations
 import hashlib
 import re
 
-from aot_stage import retail_image
+from aot_stage import require_retail_elf, source_block
 
 FIRST,LAST=0x2f2944,0x2f3844
 AOT_SHA256='becaeba3b3893fb1c229394fe3de34e4605194364d317e9cf166ce9db7173991'
-ELF_SHA256='4f10c9398933dfb8450eb0d8e7a605394369693ff044f1d32afa2258beee46b9'
 
 
 def block(text):
-    first,last=f'L_{FIRST:08X}:\n',f'L_{LAST:08X}:\n'
-    if text.count(first)!=1 or text.count(last)!=1 or text.index(first)>=text.index(last):
-        raise ValueError('native ribbon source boundaries changed')
-    return text[text.index(first):text.index(last)]
+    return source_block(text, FIRST, LAST)
 
 
 def instrument_unit(name,text,elf):
     if name!='unit_007C.cpp':return text
-    image=retail_image(elf)
+    require_retail_elf(elf)
     old=block(text)
-    if (hashlib.sha256(image.read(FIRST,LAST-FIRST)).hexdigest()!=ELF_SHA256 or
-            hashlib.sha256(old.encode('ascii')).hexdigest()!=AOT_SHA256):
+    if hashlib.sha256(old.encode('ascii')).hexdigest()!=AOT_SHA256:
         raise ValueError('complete animated ribbon source changed')
     changed=old.replace('L_002F2944:\n','L_002F2944:\n    ps2::ribbon_source::enter(c);\n',1)
     changed=changed.replace('c.r[29].w[0] - 672u','c.r[29].w[0] - 832u',1)

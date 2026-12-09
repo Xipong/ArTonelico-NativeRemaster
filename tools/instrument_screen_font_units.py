@@ -4,30 +4,24 @@ This is the final source retirement stage. Earlier transforms still authenticate
 their original complete bodies; this stage authenticates their exact projections
 and removes the obsolete graphics storage and queue continuations.
 """
-from aot_stage import replace_once as exact, retired_labels
+from aot_stage import replace_once as exact, require_retail_elf, retired_labels
 from hashlib import sha256
 
 from instrument_effect_asset_units import body
 from instrument_text_units import HYMMNOS_SPLIT
-from aot_stage import retail_image
 
 SOURCES = {
     'unit_0003.cpp': ((0x10f6a4, 0x10f7e0,
-        '6413ef4e3b428e35b9df3ee2bc8de7c4727aa56c7be3e0952d1be08b69abae77',
         '1ff59743740c2d88eaa6f80cec4b5239f78d3dc0374a05e7c7ccbe2ee42b2ea7'),),
     'unit_0006.cpp': ((0x119a94, 0x11a22c,
-        '0d6925deb4b8e04cd61d93945875657ec8ecbeec8f06b19e6a6820ffb0acdfef',
         'f052dd323efbd57fa4d9cf63b98d8b2318f4b3362714237a553c9eb9fd549a11'),),
     'unit_000C.cpp': (
         (0x131c2c, 0x131f14,
-         'ccc0b207028494184c80d29c90a004c1743480456ad6afe18a150fa1bb24c462',
          'fa5beae22a1af128c661d451bd00e74c71e684cfea5f9cd6136b6109174195a1'),
         (0x13288c, 0x1329f4,
-         '3fd08b7136449d81fb5c24b28fede38785c349a5c45cfb17ed75d89a016ce5c2',
          '8ce29f69ee0eb655f15285f4612c6157023f2231b9a61c3001828d47f314ab07'),
     ),
 }
-UNITS=set(SOURCES)
 
 
 def original(block):
@@ -37,7 +31,6 @@ def original(block):
     for expression in (
         'party_number_xyz(c, c.r[14].d[0])',
         'party_number_xyz(c, c.r[17].d[0])',
-        'text_xyz(c.r[14].d[0])',
         'text_xyz(c.r[14].d[0])',
         'party_bar_xyz(c, c.r[14].d[0])',
     ):
@@ -50,26 +43,12 @@ def retired(old, keep):
     return retired_labels(old, keep, "throw std::runtime_error(\"Retired font graphics continuation\");", leading_newline=True)
 
 
-def authenticate(name,text,elf):
-    image=retail_image(elf)
-    if name=='unit_0006.cpp':
-        for lo,hi,pin in (
-            (0x3d25e8,0x3d2680,'c5d678c35326a0b2a0787aab9c92197f04bff0018b7074a1d46c998f950d8aba'),
-            (0x3d4950,0x3d49a8,'ca8752f9af4e17a85c3e43592250e462b62d42c53917f26cbdd18d11e9ad17d9'),
-        ):
-            if sha256(image.read(lo,hi-lo)).hexdigest()!=pin:
-                raise ValueError(f'native number conversion ELF drift: {lo:#x}')
-    for lo,hi,elf_pin,aot_pin in SOURCES[name]:
-        if sha256(image.read(lo,hi-lo)).hexdigest()!=elf_pin:
-            raise ValueError(f'native font complete ELF drift: {lo:#x}')
+def instrument_unit(name,text,elf):
+    if name not in SOURCES:return text
+    require_retail_elf(elf)
+    for lo,hi,aot_pin in SOURCES[name]:
         if sha256(original(body(text,lo,hi)).encode('ascii')).hexdigest()!=aot_pin:
             raise ValueError(f'native font complete AOT drift: {lo:#x}')
-    return image
-
-
-def instrument_unit(name,text,elf):
-    if name not in UNITS:return text
-    authenticate(name,text,elf)
     if name=='unit_0003.cpp':
         old=body(text,0x10f6a4,0x10f7e0)
         # Preserve the source frame so party/bar observers retain the exact

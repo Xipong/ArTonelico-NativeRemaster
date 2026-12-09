@@ -1,32 +1,15 @@
 """Retire the glyph-cache SDK uploads and bind both authored consumers."""
-from aot_stage import replace_once as exact
+from aot_stage import replace_once as exact, require_retail_elf, retired_labels
 from hashlib import sha256
-import re
 
 from instrument_effect_asset_units import body
-from aot_stage import retail_image
 
 UNITS={'unit_0004.cpp','unit_000B.cpp','unit_000C.cpp'}
-SOURCES=(
-    (0x131708,0x131a8c,'dbb7b9c81cce3ea7f296cd56fa5600fe1a1fe3f372cf9eda0b62c40e2140dee3'),
-    (0x131c2c,0x131f14,'ccc0b207028494184c80d29c90a004c1743480456ad6afe18a150fa1bb24c462'),
-    (0x12cd90,0x12d158,'b72195c2523e706744d4bbe958ca550c2232d97d8a33077859878d1ea157daad'),
-)
 AOT=(
     (0x131708,0x131a8c,'a71b3cc073548a7cda6f5ca5d91d351a9a7dd7ef9185bc345dfc53d1a810d35a'),
     (0x131c2c,0x131f14,'fa5beae22a1af128c661d451bd00e74c71e684cfea5f9cd6136b6109174195a1'),
     (0x12cd90,0x12d158,'e723601d638bc776e8e955f218a8637f1822e1645a47675419df5849c476d10c'),
 )
-
-
-def authenticate_elf(elf):
-    image=retail_image(elf)
-    for lo,hi,pin in SOURCES:
-        if sha256(image.read(lo,hi-lo)).hexdigest()!=pin:
-            raise ValueError(f'glyph source ELF drift: {lo:#x}')
-    if image.read(0xa76eb0,16).hex()!='0180000000403ed0264112244112f4ff':
-        raise ValueError('glyph record tag table drift')
-    return image
 
 
 def original(block):
@@ -39,20 +22,16 @@ def original(block):
 
 
 def retired(old,keep):
-    labels=re.findall(r'^L_([0-9A-F]{8}):$',old,re.M)
-    gone=[label for label in labels if int(label,16) not in keep]
-    return (''.join(f'\nL_{label}:\n' for label in gone)+
-        '    throw std::runtime_error("Retired glyph-cache graphics continuation");\n') if gone else ''
+    return retired_labels(old, keep, 'throw std::runtime_error("Retired glyph-cache graphics continuation");',
+                          leading_newline=True)
 
 
 def instrument_unit(name,text,elf):
     if name not in UNITS:return text
-    image=authenticate_elf(elf)
+    require_retail_elf(elf)
     if name=='unit_0004.cpp':
         lo,hi=0x111844,0x1119f0
         block=body(text,lo,hi)
-        if sha256(image.read(lo,hi-lo)).hexdigest()!='cea3991f32cf44bc20b8b3aaa05ea6fdec2d01ad1bf0d391f390d6ac247826bc' or image.read(0x94b530,16).hex()!='018000000040ab60615353ffffffffff':
-            raise ValueError('record sprite source ELF drift')
         if sha256(block.encode('ascii')).hexdigest()!='bd14770a7aeaff84cd2c93af7a68a7ac2945213b2ff7cdc60bfbb1d2dc4c5e4f':
             raise ValueError('record sprite complete source AOT body drift')
         changed=exact(block,'L_00111880:\n','L_00111880:\n'

@@ -6,7 +6,7 @@ siblings after a whole-ELF direct-call and literal-pointer census.
 """
 from __future__ import annotations
 
-from aot_stage import require_retail_elf as validate_elf
+from aot_stage import require_retail_elf as validate_elf, retired_labels, source_block
 import hashlib
 import re
 
@@ -41,22 +41,11 @@ SPANS = {
 
 
 def block(text, first, last):
-    start=f'L_{first:08X}:\n'
-    if text.count(start)!=1:raise ValueError('projected author start changed')
-    begin=text.index(start)
-    if last==0x158000:
-        end=text.index('\n}\n\n}',begin)
-    else:
-        finish=f'L_{last:08X}:\n'
-        if text.count(finish)!=1:raise ValueError('projected author end changed')
-        end=text.index(finish)
-    if begin>=end:raise ValueError('projected author boundaries reversed')
-    return text[begin:end]
+    return source_block(text, first, None if last == 0x158000 else last)
 
 
 def retired(old):
-    labels=re.findall(r'^(L_[0-9A-F]{8}):$',old,re.M)
-    return ''.join(label+':\n' for label in labels)+'    ps2::projected_source::retired_continuation();\n'
+    return retired_labels(old, (), 'ps2::projected_source::retired_continuation();', always=True)
 
 
 def replace_tail(body,begin,end,owner,restore=None):

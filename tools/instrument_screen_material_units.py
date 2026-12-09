@@ -7,9 +7,8 @@ The whole-image identity binds the retired generic SDK authors.
 from __future__ import annotations
 
 from aot_stage import require_retail_elf as validate_elf
-from aot_stage import source_block as block
+from aot_stage import retired_labels, source_block as block
 import hashlib
-import re
 
 OWNER = 'unit_0003.cpp'
 # start, end, native owner (None = retired author), complete AOT SHA256.
@@ -68,11 +67,9 @@ def instrument_unit(name, text, elf):
     validate(text, elf)
     for first, last, owner, _ in SPANS:
         old = block(text, first, last)
-        labels = re.findall(r'^(L_[0-9A-F]{8}):$', old, re.M)
-        replacement = labels[0]+':\n'
+        replacement = f'L_{first:08X}:\n'
         if owner is not None:
             replacement += f'    ps2::screen_material_source::{owner}(c,at1_screen_material_binding);\n    return;\n'
-        replacement += ''.join(label+':\n' for label in labels[1:])
-        replacement += '    ps2::screen_material_source::retired_continuation();\n'
+        replacement += retired_labels(old, {first}, 'ps2::screen_material_source::retired_continuation();', always=True)
         text = text.replace(old, replacement, 1)
     return prefix(elf)+text

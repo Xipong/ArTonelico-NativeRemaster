@@ -2,6 +2,7 @@
 
 import re
 
+from aot_stage import replace_once as substitute
 from instrument_scene_units import block, sha
 
 
@@ -81,12 +82,6 @@ TABLES = {
     0xA10398: (0x1BB2DC, 0x1BB2DC, 0x1BB12C, 0x1BB13C, 0x1BB14C, 0x1BB14C,
                0x1BB14C, 0x1BB1A0, 0x1BB278, 0x1BB2DC, 0x1BB2DC),
 }
-
-
-def substitute(source, before, after):
-    if source.count(before) != 1:
-        raise ValueError(f'room tick source mismatch for {before!r}')
-    return source.replace(before, after)
 
 
 def after_label(source, pc, line):

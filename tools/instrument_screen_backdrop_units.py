@@ -5,8 +5,7 @@ Image policy and RGB compaction replace the retired residency/transport leaves.
 """
 from __future__ import annotations
 from aot_stage import require_retail_elf as validate_elf
-from aot_stage import (replace_once as exact, retired_labels,
-                       )
+from aot_stage import replace_once as exact, retired_labels, source_block as block
 from hashlib import sha256
 
 
@@ -29,15 +28,6 @@ PINS = {
     ),
 }
 NS='ps2::at1_backdrop_source'
-
-
-def block(text,first,last):
-    marker=f'L_{first:08X}:\n'
-    if text.count(marker)!=1:raise ValueError('native backdrop start drift')
-    a=text.index(marker)
-    end=f'L_{last:08X}:\n' if last is not None else '\n}'
-    b=text.index(end,a+len(marker))
-    return text[a:b]
 
 
 def retired(old,keep=()):

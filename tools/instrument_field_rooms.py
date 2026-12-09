@@ -2,6 +2,7 @@
 
 import re
 
+from aot_stage import replace_once
 from instrument_scene_units import block, sha
 
 OWNER = 'ps2::at1_field_rooms::'
@@ -89,12 +90,6 @@ def verify_room_material(files, image):
     for address,value in ((0x992f84,0x160ccc),(0x992f88,0x160ccc),(0x94b1e4,0x44),(0x94b1ec,0x48)):
         if image.u32(address)!=value:
             raise ValueError(f'field material table drift at {address:#x}')
-
-
-def replace_once(source, old, new):
-    if source.count(old) != 1:
-        raise ValueError('field room instruction binding changed')
-    return source.replace(old, new, 1)
 
 
 def replace_body(source, lo, hi, new):

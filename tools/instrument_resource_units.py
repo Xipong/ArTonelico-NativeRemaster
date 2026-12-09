@@ -57,31 +57,16 @@ MEMSET_CONTINUATIONS = {
 }
 
 
-def instrument_strlen(text):
-    if 'at1_native_strings::' in text:
-        raise ValueError('duplicate native strlen instrumentation')
-    original = block(text, 0x3d7064, 0x3d71a0)
-    if sha(original.encode()) != STRLEN_AOT_SHA256:
-        raise ValueError('native strlen complete body drift')
+def instrument_memory_builtin(text, first, last, expected, continuations, owner, method):
+    if owner + '::' in text:
+        raise ValueError('duplicate native memory builtin: ' + method)
+    original = block(text, first, last)
+    if sha(original.encode()) != expected:
+        raise ValueError('native memory builtin body drift: ' + method)
     owned = ''.join(f'L_{pc:08X}:\n'
-                    '    ps2::at1_native_strings::length(c, '
-                    f'ps2::at1_native_strings::Continuation::{name});\n'
+                    f'    ps2::{owner}::{method}(c, ps2::{owner}::Continuation::{name});\n'
                     '    return;\n'
-                    for pc, (_, name) in STRLEN_CONTINUATIONS.items())
-    return text.replace(original, owned, 1)
-
-
-def instrument_memset(text):
-    if 'at1_native_memory::' in text:
-        raise ValueError('duplicate native memset instrumentation')
-    original = block(text, 0x3d5b7c, 0x3d5c40)
-    if sha(original.encode()) != MEMSET_AOT_SHA256:
-        raise ValueError('native memset complete body drift')
-    owned = ''.join(f'L_{pc:08X}:\n'
-                    '    ps2::at1_native_memory::fill(c, '
-                    f'ps2::at1_native_memory::Continuation::{name});\n'
-                    '    return;\n'
-                    for pc, (_, name) in MEMSET_CONTINUATIONS.items())
+                    for pc, (_, name) in continuations.items())
     return text.replace(original, owned, 1)
 
 
@@ -923,8 +908,10 @@ def instrument(folder, output, elf, binding=None, *, runtime=None):
     text = instrument_packed_lookup(text)
     transformed[OWNER]=instrument_archive('#include "at1_native_resources.hpp"\n#include "at1_native_lzr.hpp"\n'+text).encode()
     strings=files[STRINGS_OWNER].decode('utf-8')
-    strings=instrument_strlen(strings)
-    strings=instrument_memset(strings)
+    strings=instrument_memory_builtin(strings, 0x3d7064, 0x3d71a0, STRLEN_AOT_SHA256,
+                                      STRLEN_CONTINUATIONS, 'at1_native_strings', 'length')
+    strings=instrument_memory_builtin(strings, 0x3d5b7c, 0x3d5c40, MEMSET_AOT_SHA256,
+                                      MEMSET_CONTINUATIONS, 'at1_native_memory', 'fill')
     transformed[STRINGS_OWNER]=('#include "at1_native_strings.hpp"\n#include "at1_native_memory.hpp"\n'+strings).encode()
     transformed[FADE_OWNER]=instrument_scene_fade(files[FADE_OWNER].decode()).encode()
     transformed[QMAP_FIELD_OWNER]=instrument_qmap_field_basis(files[QMAP_FIELD_OWNER].decode()).encode()

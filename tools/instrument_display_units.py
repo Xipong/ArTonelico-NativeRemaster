@@ -8,7 +8,7 @@ by at1_display_source. No input folder or retail data is modified.
 from __future__ import annotations
 
 from aot_stage import require_retail_elf as validate_elf
-from aot_stage import sha, source_block as block
+from aot_stage import retired_labels, sha, source_block as block
 import re
 
 OWNER = 'unit_008F.cpp'
@@ -91,9 +91,7 @@ def instrument_unit(source, data):
     owned = ('L_0033EF60:\n'
              '    ps2::at1_display_source::publish(c,at1_display_binding);\n'
              '    return;\n')
-    for label in re.findall(r'^(L_[0-9A-F]{8}):$', original, re.M)[1:]:
-        owned += label + ':\n'
-    owned += '    ps2::at1_display_source::retired_continuation();\n'
+    owned += retired_labels(original, {first}, 'ps2::at1_display_source::retired_continuation();', always=True)
     return prefix(data) + source.replace(original, owned, 1)
 
 

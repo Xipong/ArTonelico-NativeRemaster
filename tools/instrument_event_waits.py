@@ -4,7 +4,7 @@ import re
 import struct
 
 from instrument_scene_units import block, sha
-from aot_stage import require_retail_elf
+from aot_stage import replace_once as substitute, require_retail_elf
 
 
 API = 'ps2::at1_event_vm::'
@@ -76,12 +76,6 @@ SPANS = {
          'b847cd3c640d7babba2642d19ecb2705563ed2091593b7b80906aba9729fcfa0'),
     ),
 }
-def substitute(source, before, after):
-    if source.count(before) != 1:
-        raise ValueError(f'event wait source mismatch for {before!r}')
-    return source.replace(before, after)
-
-
 def retire(source, lo, hi, replacement):
     old = block(source, lo, hi)
     remainder = source.replace(old, '')

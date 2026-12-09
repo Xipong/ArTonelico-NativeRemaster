@@ -7,26 +7,25 @@ from hashlib import sha256
 import re
 
 from instrument_effect_asset_units import body
-from instrument_screen_font_units import exact, retired
-from aot_stage import retail_image
+from aot_stage import replace_once as exact
+from aot_stage import require_retail_elf, retired_labels
 
-UNITS={'unit_0003.cpp','unit_0004.cpp','unit_0009.cpp','unit_000A.cpp','unit_000B.cpp'}
 SOURCES={
     'unit_0003.cpp':(
-        (0x10f0e8,0x10f374,'b8e0daad21cc3d5a78f130fe33501c2379d98bdd00faec9df87e4536f99fd637','ce5455c72499f9e8f13e9b4c16a45995935c60af39ff2c96a6d5c0c3d3ffd147'),
-        (0x10f374,0x10f4f8,'837decab966953a222f59c6d1e1e23d153d18223e5a38f6a43316323ab0dc9c3','97038ceb9bf55f4bd28453f323fb46d7a2301f569147427b7273833d6db73573'),
-        (0x10f4f8,0x10f6a4,'1f54f6d2452b805a744b89976d976f3bdb7eabaed18aebd051078abd16621d80','519219a3811aaab3f83ac6f8200e8240f96990c84ab7618af491caaa6bf92d33'),
-        (0x10f7e0,0x10fa88,'55cf642becf98a944dba32b96b5b01ea45f6bbdcfd755d0d8194cbe6bdca90ad','762f01c39f70a45a2c74fc9f4ee3362326165bd2bf28513ca7cc1540dd27bbab'),
-        (0x10fa88,0x10fd8c,'919f9ffc002115202bb136fbf3c8aba99fce7a1d9212396cb89df113ce466d86','d1acbfb1215beba5017c65f31e96c967e5f57bda89709c6633278608fc98b0dc'),
-        (0x10fd8c,0x110000,'469682cee196f7a6c0cc59002e2498ae0f9b1f3361bbd07ed843defc03de8b32','868a228ee3d15d746b0e400a141e96b039475464a94cb3291a7d2da84652e301'),
+        (0x10f0e8,0x10f374,'ce5455c72499f9e8f13e9b4c16a45995935c60af39ff2c96a6d5c0c3d3ffd147'),
+        (0x10f374,0x10f4f8,'97038ceb9bf55f4bd28453f323fb46d7a2301f569147427b7273833d6db73573'),
+        (0x10f4f8,0x10f6a4,'519219a3811aaab3f83ac6f8200e8240f96990c84ab7618af491caaa6bf92d33'),
+        (0x10f7e0,0x10fa88,'762f01c39f70a45a2c74fc9f4ee3362326165bd2bf28513ca7cc1540dd27bbab'),
+        (0x10fa88,0x10fd8c,'d1acbfb1215beba5017c65f31e96c967e5f57bda89709c6633278608fc98b0dc'),
+        (0x10fd8c,0x110000,'868a228ee3d15d746b0e400a141e96b039475464a94cb3291a7d2da84652e301'),
     ),
     'unit_0004.cpp':(
-        (0x110000,0x110080,'3a127b5ad334174ce0bb73274f2d6c89bd774389dde0241a4e6549b936390cb2','ee7beb6edba076537507de8bfeac1a3e09d63135f5cee5377910056962877303'),
-        (0x1120b8,0x1122a8,'9a4216d674417a5c067d58b91d81d8617f8c62e889177be216b9ba36e3b60c54','c67ce7e824f4eac7a63106be4dd5ed31012e8767321fd1c546127cda997fadcf'),
+        (0x110000,0x110080,'ee7beb6edba076537507de8bfeac1a3e09d63135f5cee5377910056962877303'),
+        (0x1120b8,0x1122a8,'c67ce7e824f4eac7a63106be4dd5ed31012e8767321fd1c546127cda997fadcf'),
     ),
-    'unit_000B.cpp':((0x12cd90,0x12d158,'b72195c2523e706744d4bbe958ca550c2232d97d8a33077859878d1ea157daad','e723601d638bc776e8e955f218a8637f1822e1645a47675419df5849c476d10c'),),
-    'unit_0009.cpp':((0x127a88,0x128000,'d9cc844c2f98ea84a7998df2cb39c34ed7b087ce3e18152b8a4d08f12fee6d8e','ac8c46b7886c832667b94b66f855803ee1fa7b0c4bf2318344ae5ab536459f4e'),),
-    'unit_000A.cpp':((0x128000,0x1287d8,'feaf570485c273297a4094d0c6c1a54a4d70282091295cc43efa075143919695','a54d330419b98c1e575f7972a0767b1c034830ac739de44e8d860c640ab1501a'),),
+    'unit_000B.cpp':((0x12cd90,0x12d158,'e723601d638bc776e8e955f218a8637f1822e1645a47675419df5849c476d10c'),),
+    'unit_0009.cpp':((0x127a88,0x128000,'ac8c46b7886c832667b94b66f855803ee1fa7b0c4bf2318344ae5ab536459f4e'),),
+    'unit_000A.cpp':((0x128000,0x1287d8,'a54d330419b98c1e575f7972a0767b1c034830ac739de44e8d860c640ab1501a'),),
 }
 
 
@@ -67,10 +66,8 @@ def original(name,block):
 
 
 def authenticate(name,text,elf):
-    image=retail_image(elf)
-    for lo,hi,elf_pin,aot_pin in SOURCES[name]:
-        if sha256(image.read(lo,hi-lo)).hexdigest()!=elf_pin:
-            raise ValueError(f'native primitive complete ELF drift: {lo:#x}')
+    require_retail_elf(elf)
+    for lo,hi,aot_pin in SOURCES[name]:
         if sha256(original(name,interval(text,lo,hi)).encode('ascii')).hexdigest()!=aot_pin:
             raise ValueError(f'native primitive complete AOT drift: {lo:#x}')
 
@@ -81,11 +78,12 @@ def keep_prefix(block,first):
 
 
 def retire(old,keep):
-    return retired(old,keep).replace('Retired font graphics continuation','Retired primitive graphics continuation')
+    return retired_labels(old, keep, 'throw std::runtime_error("Retired primitive graphics continuation");',
+                          leading_newline=True)
 
 
 def instrument_unit(name,text,elf):
-    if name not in UNITS:return text
+    if name not in SOURCES:return text
     authenticate(name,text,elf)
     if name=='unit_0003.cpp':
         for lo,hi,method in ((0x10f0e8,0x10f374,'border'),(0x10f4f8,0x10f6a4,'strip')):

@@ -7,10 +7,9 @@ save/restore (channels 8/9) remains CPU functionality.
 """
 from __future__ import annotations
 from aot_stage import require_retail_elf as validate_elf
-from aot_stage import replace_once as exact
+from aot_stage import replace_once as exact, retired_labels, source_block as block
 
 from hashlib import sha256
-import re
 
 
 # Complete composed predecessors: no dormant graphic implementation
@@ -56,15 +55,6 @@ SPANS = {
 NS = 'ps2::graphics_sdk_source'
 
 
-def block(text, first, last):
-    marker=f'L_{first:08X}:\n'
-    if text.count(marker)!=1:raise ValueError('SDK source start changed')
-    a=text.index(marker)
-    end=f'L_{last:08X}:\n' if last is not None else '\n}'
-    b=text.index(end,a+len(marker))
-    return text[a:b]
-
-
 def instrument_unit(name, text, elf):
     if name not in SPANS:return text
     validate_elf(elf)
@@ -73,9 +63,7 @@ def instrument_unit(name, text, elf):
         if sha256(old.encode()).hexdigest()!=pin:
             raise ValueError(f'complete composed SDK source changed at {first:#x}')
         if kind=='retired':
-            labels=re.findall(r'^L_([0-9A-F]{8}):$',old,re.M)
-            new=''.join(f'L_{label}:\n' for label in labels)
-            new+='    throw std::runtime_error("Retired graphics SDK entry");\n'
+            new=retired_labels(old, (), 'throw std::runtime_error("Retired graphics SDK entry");', always=True)
         elif kind in ('movie_wait','menu_wait'):
             new=exact(old,f'L_{first:08X}:\n',f'L_{first:08X}:\n    {NS}::require_source();\n')
             # This call polled VIF/GIF DMA and VU status only. Movie decode,
