@@ -89,7 +89,7 @@ class Generator {
 public:
     Generator(const Translation &t, const CodegenOptions &options)
         : image_(*t.image), p_(*t.program), prefix_(t.prefix), options_(options),
-          layout_(*t.program, options.unit_bits) {}
+          layout_(p_, options.unit_bits), ids_(layout_.count()), has_code_(layout_.count()) {}
 
     std::vector<UnitRow> run() {
         add_required_entries();
@@ -129,20 +129,22 @@ private:
     void add_required_entries() {
         for (std::uint32_t a = p_.base; a < p_.end; a += 4) {
             if (!p_.is_code(a)) continue;
+            const auto unit = layout_.unit_of(a);
+            has_code_[unit] = true;
             const Insn i = at(a);
             const Flow fl = flow(i.op);
             if (fl == Flow::Branch || fl == Flow::BranchLikely || fl == Flow::Jump || i.op == Jal) {
                 const std::uint32_t t = i.branch_target_of();
-                if (p_.is_code(t) && layout_.unit_of(t) != layout_.unit_of(a)) p_.entries.insert(t);
+                if (p_.is_code(t) && layout_.unit_of(t) != unit) p_.entries.insert(t);
             }
             const std::uint32_t next = a + 4;
-            if (layout_.unit_of(next) != layout_.unit_of(a) && p_.is_code(next)) p_.entries.insert(next);
-            if (has_delay_slot(i.op) && layout_.unit_of(a + 8) != layout_.unit_of(a) && p_.is_code(a + 8))
+            if (layout_.unit_of(next) != unit && p_.is_code(next)) p_.entries.insert(next);
+            if (has_delay_slot(i.op) && layout_.unit_of(a + 8) != unit && p_.is_code(a + 8))
                 p_.entries.insert(a + 8);
             if (has_delay_slot(i.op) && p_.is_code(a + 4) && complex_slot(at(a + 4))) {
                 reach_of(i);
                 for (const std::uint32_t t : reached_)
-                    if (p_.is_code(t) && layout_.unit_of(t) != layout_.unit_of(a)) p_.entries.insert(t);
+                    if (p_.is_code(t) && layout_.unit_of(t) != unit) p_.entries.insert(t);
                 for (const std::uint32_t t : called_)
                     if (p_.is_code(t)) p_.entries.insert(t);
                 for (const std::uint32_t t : resumes_)
@@ -152,10 +154,6 @@ private:
     }
 
     void assign_ids() {
-        ids_.assign(layout_.count(), {});
-        has_code_.assign(layout_.count(), false);
-        for (std::uint32_t a = p_.base; a < p_.end; a += 4)
-            if (p_.is_code(a)) has_code_[layout_.unit_of(a)] = true;
         for (std::uint32_t a : p_.entries) {
             if (!p_.is_code(a)) continue;
             auto &unit = ids_[layout_.unit_of(a)];
@@ -260,22 +258,16 @@ private:
         write_if_changed(ps2::os::path(options_.output) / std::format("{}.cpp", unit_name(u)), out_.str());
     }
 
-    // A labelled delay slot is something the code can be entered at, so the branch in front of it skips it with a goto to the
-    // instruction after it (see write_unit). That instruction needs its label even when the slot only got its label later in the
-    // scan, from a branch further down that goes back to the slot: the first pass over the unit has passed the branch by then.
-    // A label that is new here can be the label of another delay slot, so the pass runs until nothing is added.
+    // Branches skip separately addressable delay slots. Each added label
+    // follows the slot that required it, so one forward scan closes the chain.
     void label_after_slots() {
         const std::uint32_t end = base_ + layout_.size();
-        for (bool added = true; added;) {
-            added = false;
-            for (std::uint32_t a = base_; a < end; a += 4) {
-                if (!p_.is_code(a) || !p_.is_code(a + 4) || !labels_.count(a + 4) || labels_.count(a + 8) || !in_unit(a + 8) || !p_.is_code(a + 8)) continue;
-                const Insn i = at(a);
-                const Flow fl = flow(i.op);
-                if (!has_delay_slot(i.op) || fl == Flow::Jump || fl == Flow::JumpRegister || complex_slot(at(a + 4))) continue;
-                labels_.insert(a + 8);
-                added = true;
-            }
+        for (std::uint32_t a = base_; a < end; a += 4) {
+            if (!p_.is_code(a) || !p_.is_code(a + 4) || !labels_.count(a + 4) || labels_.count(a + 8) || !in_unit(a + 8) || !p_.is_code(a + 8)) continue;
+            const Insn i = at(a);
+            const Flow fl = flow(i.op);
+            if (!has_delay_slot(i.op) || fl == Flow::Jump || fl == Flow::JumpRegister || complex_slot(at(a + 4))) continue;
+            labels_.insert(a + 8);
         }
     }
 

@@ -29,12 +29,6 @@ using namespace recomp;
 
 namespace {
 
-std::size_t code_size(const Program &program) {
-    std::size_t code = 0;
-    for (std::uint32_t pc = program.base; pc < program.end; pc += 4) code += program.is_code(pc);
-    return code;
-}
-
 // Offline captures name each fixed-address image <base>_<name>.bin.
 std::vector<CodeWindow> read_overlays(const std::string &dir) {
     std::vector<CodeWindow> overlays;
@@ -107,15 +101,15 @@ int main(int argc, char **argv) {
         const Image image = Image::load(elf_path);
         const Entries entries = entries_path.empty() ? Entries{} : read_entries(entries_path);
         Program program = analyse(image, entries.main, search);
-        std::map<Op, std::size_t> histogram;
-        for (std::uint32_t pc = program.base; pc < program.end; pc += 4)
-            if (program.is_code(pc)) ++histogram[decode(*image.word(pc), pc).op];
-        const std::size_t code = code_size(program);
+        const auto code = static_cast<std::size_t>(std::count(program.code.begin(), program.code.end(), 1u));
         std::printf("code %zu instructions (%zu KiB), functions %zu, entries %zu, rejected seeds %zu\n",
                     code, code * 4 / 1024, program.functions.size(), program.entries.size(), program.rejected.size());
         if (!program.indexed_tables.empty())
             std::printf("proved %zu indexed jump tables\n", program.indexed_tables.size());
         if (stats) {
+            std::map<Op, std::size_t> histogram;
+            for (std::uint32_t pc = program.base; pc < program.end; pc += 4)
+                if (program.is_code(pc)) ++histogram[decode(*image.word(pc), pc).op];
             for (const auto &[op, count] : histogram) std::printf("%10zu %s\n", count, name(op));
             for (const auto &[site, slots] : program.indexed_tables) {
                 std::printf("indexed-table %08X", site);
@@ -172,7 +166,8 @@ int main(int argc, char **argv) {
             // Entry tokens are offsets within this fixed-address window.
             for (const std::uint32_t entry : window_offsets[o.name]) seeds.push_back(o.base + entry);
             programs.push_back(analyse(images.back(), seeds));
-            overlay_code += code_size(programs.back());
+            const auto &code = programs.back().code;
+            overlay_code += std::count(code.begin(), code.end(), 1u);
             translations.push_back({&images.back(), &programs.back(), "m_" + o.name + "_", o.name, o.size,
                                     checks_for_window(o, programs.back()), true, o.base});
             for (std::uint32_t pc = o.base; pc < o.base + o.size; pc += 4) {
