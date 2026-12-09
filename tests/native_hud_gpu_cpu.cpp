@@ -8,18 +8,24 @@
 // must never acquire a Vulkan handle or wake the render queue.
 extern "C" {
 void at1VkBufferRelease(At1VkBuffer) {std::abort();}
+void at1VkSurfaceRelease(At1VkSurface) {std::abort();}
+void at1VkUploadStreamRelease(At1VkUploadStream) {std::abort();}
 void at1VkDescriptorSetRelease(At1VkDescriptorSet) {std::abort();}
 void at1VkDescriptorSetLayoutRelease(At1VkDescriptorSetLayout) {std::abort();}
 void at1VkComputePipelineRelease(At1VkComputePipeline) {std::abort();}
 }
 namespace ps2::renderer::queue {void notify(std::atomic<unsigned>&) {std::abort();}}
 
+// An attached surface is an opaque identity at the CPU HUD boundary.
+struct At1VkSurfaceImpl {};
 namespace boundary {
+At1VkSurfaceImpl surface;
 bool accepting=true;
 at1::window_ui::Canvas accepted;
 }
 namespace ps2::renderer::replay {
 using gpu::Mode;
+using gpu::has_surface;
 using gpu::SpriteImageMaterial;
 using gpu::bind_native_image;
 using gpu::hd_request;
@@ -35,7 +41,7 @@ namespace battle=at1::battle_materials;
 namespace battle_numbers=at1::battle_numbers;
 namespace {
 Mode g_mode=Mode::primary;
-bool g_device=false,g_surface=false;
+bool g_device=false;
 void flush_all() {}
 }
 bool draw_window_ui(const at1::window_ui::Canvas &canvas,const char ** = nullptr) {
@@ -54,13 +60,13 @@ namespace battle=at1::battle_materials;
 using ps2::renderer::replay::g_hud_builder;
 using ps2::renderer::replay::g_mode;
 using ps2::renderer::replay::g_device;
-using ps2::renderer::replay::g_surface;
+using ps2::renderer::gpu::g_surface;
 using ps2::renderer::replay::draw_original_hud;
 
 void reset() {
     g_hud_builder.reset();
     boundary::accepted={};boundary::accepting=true;
-    g_mode=Mode::primary;g_device=true;g_surface=true;
+    g_mode=Mode::primary;g_device=true;g_surface=&boundary::surface;
     battle::active=false;battle::battle_resource_served=false;
     battle::materials.publish(std::shared_ptr<const battle::Materials>{});
     battle::sources.publish(std::shared_ptr<const at1::resources::SourceCatalog>{});
@@ -302,8 +308,8 @@ void gate_refusals() {
     for(unsigned unavailable=0;unavailable<3;++unavailable){
         if(unavailable==0)g_mode=Mode::off;
         if(unavailable==1)g_device=false;
-        if(unavailable==2)g_surface=false;
-        refuses(s,v,p,"renderer availability gate ignored");g_mode=Mode::primary;g_device=true;g_surface=true;
+        if(unavailable==2)g_surface=nullptr;
+        refuses(s,v,p,"renderer availability gate ignored");g_mode=Mode::primary;g_device=true;g_surface=&boundary::surface;
     }
     auto always=s;always.ctx[0].test=3|(1u<<16)|(1u<<17);
     check(draw(always,v,p),"ALWAYS alpha/depth test changed source-over semantics");

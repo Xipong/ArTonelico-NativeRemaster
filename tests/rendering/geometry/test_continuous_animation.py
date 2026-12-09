@@ -17,4 +17,4 @@ def test_authored_animation_at_arbitrary_output_rates(tmp_path):
         '-I' + str(ROOT / 'upstream/runtime/engine/include'),
         str(Path(__file__).with_name('continuous_animation_cpu.cpp')), '-o', str(binary),
     ], check=True)
-    subprocess.run([str(binary)], check=True)
+    subprocess.run([str(binary)], check=True, timeout=60)

@@ -243,7 +243,7 @@ void check_camp_footer(at1_widescreen::Patch &patch) {
     check(patch.camp_timer_x(c)!=x0,"restored timer table did not recover");
     patch.finish_frame(frame());
 }
-void bind(at1_widescreen::Patch &patch,Input &input,const std::string &name,bool synchronous=true) {
+void check_admission(at1_widescreen::Patch &patch,Input &input,const std::string &name,bool synchronous=true) {
     const std::vector<std::uint8_t> ram(g_ram,g_ram+kRamSize);
     std::array<std::uint8_t,kScratchpadSize> scratch;
     std::array<std::uint8_t,sizeof(Cpu)> cpu;
@@ -289,37 +289,37 @@ int main(int argc,char **argv) {try {
         auto input=prepared(progress,obsolete);
         if(ready&1u)publish(input,false);
         if(ready&2u)publish(input,true);
-        bind(patch,input,"matrix/"+std::to_string(input.draw.count)+"/"+
+        check_admission(patch,input,"matrix/"+std::to_string(input.draw.count)+"/"+
              (obsolete ? "poisoned" : "zero")+"/"+std::to_string(ready));
     }
     auto input=prepared();accept_upload=false;
-    publish(input,false);publish(input,true);bind(patch,input,"receiver_refused");
+    publish(input,false);publish(input,true);check_admission(patch,input,"receiver_refused");
     input=prepared();publish(input,false);publish(input,true);
-    transfer::invalidate(texture,0);bind(patch,input,"image_revoked");
+    transfer::invalidate(texture,0);check_admission(patch,input,"image_revoked");
     input=prepared();publish(input,false);publish(input,true);
-    transfer::invalidate(texture,1);bind(patch,input,"palette_revoked");
+    transfer::invalidate(texture,1);check_admission(patch,input,"palette_revoked");
     input=prepared();publish(input,false);publish(input,true);
-    transfer::reset_publications();bind(patch,input,"renderer_reset");
+    transfer::reset_publications();check_admission(patch,input,"renderer_reset");
     input=prepared();publish(input,false);publish(input,true,1);
-    st16(texture+304,1);bind(patch,input,"bank_uncommitted");
+    st16(texture+304,1);check_admission(patch,input,"bank_uncommitted");
     input=prepared();publish(input,false);publish(input,true);
-    st16(texture+304,1);st16(texture+306,1);bind(patch,input,"bank_unpublished");
+    st16(texture+304,1);st16(texture+306,1);check_admission(patch,input,"bank_unpublished");
     input=prepared(37,0xffffffffu);st16(texture+16,0);st16(texture+8,0);st16(texture+22,64);
-    publish(input,false);bind(patch,input,"direct_color_image");
+    publish(input,false);check_admission(patch,input,"direct_color_image");
     input=prepared();publish(input,false);publish(input,true);
-    st16(texture+16,2);bind(patch,input,"palette_count");
+    st16(texture+16,2);check_admission(patch,input,"palette_count");
     input=prepared();publish(input,false);publish(input,true);
-    st16(texture+26,513);bind(patch,input,"descriptor_bound");
+    st16(texture+26,513);check_admission(patch,input,"descriptor_bound");
     input=prepared();publish(input,false);publish(input,true);
-    st64(stack+40,0x199a80);bind(patch,input,"foreign_caller");
+    st64(stack+40,0x199a80);check_admission(patch,input,"foreign_caller");
     input=prepared();publish(input,false);publish(input,true);
-    st32(context+80,0);bind(patch,input,"foreign_context");
+    st32(context+80,0);check_admission(patch,input,"foreign_context");
     input=prepared();publish(input,false);publish(input,true);
-    input.cpu.budget=4095;bind(patch,input,"insufficient_budget");
+    input.cpu.budget=4095;check_admission(patch,input,"insufficient_budget");
     input=prepared();publish(input,false);publish(input,true);
-    bind(patch,input,"nested_call",false);
+    check_admission(patch,input,"nested_call",false);
     input=prepared();publish(input,false);publish(input,true);
-    st64(stack+80,0x2bf634);bind(patch,input,"wide_camp");
+    st64(stack+80,0x2bf634);check_admission(patch,input,"wide_camp");
     std::cout<<cases<<" real encounter admission cases; atlas/finish rendering not exercised\n";
     return 0;
 } catch(const std::exception &error) {std::cerr<<error.what()<<'\n';return 1;}}
