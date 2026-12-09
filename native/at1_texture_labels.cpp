@@ -491,9 +491,8 @@ bool prepare_command_family(const at1::battle_text::Table &words,std::array<Labe
         Label l;l.text=text;l.preferred=l.minimum=at1::ui_layout::battle_source_em;
         l.width=256;l.height=40;l.align=1;
         ui::Canvas source;int baseline=-1;
-        if(!outline_a(l,state.faces,source,&baseline,CaptionStyle::command) || baseline<0)return false;
-        const auto render=[&](std::u32string_view,ui::Canvas &canvas){canvas=std::move(source);return true;};
-        return at1::battle_commands::prepare(text,render,result,baseline);
+        return !text.empty() && outline_a(l,state.faces,source,&baseline,CaptionStyle::command) &&
+            at1::battle_commands::prepare(source,baseline,result);
     };
     for(unsigned i=0;i<next.size();++i) {
         const auto canonical=at1::battle_commands::captions[i];
