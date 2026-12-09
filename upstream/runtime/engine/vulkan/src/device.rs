@@ -91,15 +91,6 @@ impl Instance {
         entry: ash::Entry,
         raw: ash::Instance,
         enabled_extensions: Vec<&'static CStr>,
-    ) -> Arc<Self> {
-        Self::test_from_raw_with_api(entry, raw, enabled_extensions, vk::API_VERSION_1_4)
-    }
-
-    #[cfg(test)]
-    pub(crate) unsafe fn test_from_raw_with_api(
-        entry: ash::Entry,
-        raw: ash::Instance,
-        enabled_extensions: Vec<&'static CStr>,
         api_version: u32,
     ) -> Arc<Self> {
         let surface_loader = ash::khr::surface::Instance::load(&entry, &raw);
@@ -1794,7 +1785,7 @@ mod tests {
             .create_debug_utils_messenger(&debug, None)
             .unwrap();
         let instance =
-            Instance::test_from_raw_with_api(entry, raw, extensions.to_vec(), api_version);
+            Instance::test_from_raw(entry, raw, extensions.to_vec(), api_version);
         let mut adapter = instance
             .raw
             .enumerate_physical_devices()

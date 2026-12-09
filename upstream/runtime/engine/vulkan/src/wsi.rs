@@ -1806,7 +1806,7 @@ mod tests {
         let messenger = loader
             .create_debug_utils_messenger(&debug_info, None)
             .unwrap();
-        let instance = Instance::test_from_raw_with_api(entry, raw, extensions, api_version);
+        let instance = Instance::test_from_raw(entry, raw, extensions, api_version);
         let raw_surface = ext::headless_surface::Instance::load(&instance.entry, &instance.raw)
             .create_headless_surface(&vk::HeadlessSurfaceCreateInfoEXT::default(), None)
             .unwrap();
