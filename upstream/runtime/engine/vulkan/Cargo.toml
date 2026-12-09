@@ -30,6 +30,7 @@ gpu-allocator = { git = "https://github.com/Traverse-Research/gpu-allocator", re
 
 [build-dependencies]
 bindgen = "0.72"
+jobserver = "0.1.35"
 
 [profile.release]
 codegen-units = 1

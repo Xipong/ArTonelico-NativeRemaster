@@ -156,11 +156,6 @@ inline void del_group(At1VkDescriptorSet g) {
     if (g_memlog && g) drop(S.grp, g);
     at1VkDescriptorSetRelease(g);
 }
-inline At1VkRenderPipeline new_rpipe(At1VkDevice d, const At1VkRenderPipelineDescriptor *pd) {
-    At1VkRenderPipeline p = at1VkDeviceCreateRenderPipeline(d, pd);
-    if (g_memlog && p) note(S.rpipe, p, 0);
-    return p;
-}
 inline void del_rpipe(At1VkRenderPipeline p) {
     if (g_memlog && p) drop(S.rpipe, p);
     at1VkRenderPipelineRelease(p);
@@ -784,7 +779,7 @@ void use_gs_source_over(Look &l) {
     l.blend = l.alpha_out = false;
 }
 
-enum class PipelineUse { Draw, Collect, Program };
+enum class PipelineUse { Draw, Collect };
 
 auto &pipeline_cache(WorldPath path) {
     return path==WorldPath::none ? g_gpu.pipelines : g_gpu.world_pipelines[static_cast<unsigned>(path)];
@@ -870,11 +865,7 @@ At1VkRenderPipeline raster_material(At1VkRenderPipelineDescriptor &desc,
             raster_programs.push_back({key,nullptr,std::make_unique<RasterProgramSource>(desc)});
             return nullptr;
         }
-        if(use!=PipelineUse::Program)
-            throw std::logic_error("native material has an unprepared program signature");
-        const auto program=memlog::new_rpipe(g_gpu.ctx->device,&desc);
-        if(!program)throw std::runtime_error("Cannot create required native raster program");
-        raster_programs.push_back({key,program,{}});found=std::prev(raster_programs.end());
+        throw std::logic_error("native material has an unprepared program signature");
     }
     if(use==PipelineUse::Collect)return nullptr;
     if(!found->pipeline)throw std::logic_error("native material program was not completed before publication");
@@ -1051,7 +1042,7 @@ At1VkRenderPipeline build_pipeline(const Look &l, bool depth_only, bool alpha_on
         d.depthStencil=gather ? nullptr : &ds;
         parameters={};parameters[15]=gather_world ? unsigned(WorldPath::model) : 4;
         parameters[9]=field==FieldPipeline::gather_d32 || field==FieldPipeline::fold_d32;
-        return raster_material(d,parameters,PipelineUse::Program);
+        return raster_material(d,parameters,use);
     }
     const bool stock=!world && l.stock_level_zero && (fragment==raw_fragment ||
         (local_color && !l.ct24_sprite && !l.ct24_depth_sprite));
@@ -1248,7 +1239,7 @@ At1VkRenderPipeline pc_pipeline_for(const pc_material::Material &material,
     desc.primitive.cullMode=At1VkCullMode_None;desc.primitive.frontFace=At1VkFrontFace_CCW;
     desc.depthStencil=&depth;desc.fragment=&fragment;
     const auto result=raster_material(desc,parameters,use);
-    if(result && use!=PipelineUse::Program && use!=PipelineUse::Collect)g_gpu.pc_pipelines.emplace(key,result);
+    if(result && use==PipelineUse::Draw)g_gpu.pc_pipelines.emplace(key,result);
 
     return result;
 }
@@ -1331,7 +1322,23 @@ public:
     }
 };
 
-bool prepare_field_pipelines() {
+// Keep temporary pipeline inputs alive from signature collection through the
+// compiler join. No startup handles or callable work escape into a game frame.
+struct FixedRasterInputs {
+    At1VkShaderModule ordered{}, signed_color{};
+    At1VkPipelineLayout map_layout{};
+    At1VkShaderModule map_shader{}; // borrowed from ordered or g_gpu.map_local_module
+    ~FixedRasterInputs() {
+        if (map_layout) at1VkPipelineLayoutRelease(map_layout);
+        if (signed_color) at1VkShaderModuleRelease(signed_color);
+        if (ordered) at1VkShaderModuleRelease(ordered);
+    }
+    FixedRasterInputs() = default;
+    FixedRasterInputs(const FixedRasterInputs &) = delete;
+    FixedRasterInputs &operator=(const FixedRasterInputs &) = delete;
+};
+
+bool prepare_field_inputs(FixedRasterInputs &inputs) {
     auto &g=g_gpu;
     auto &c=*g.ctx;
     auto l=AT1_VK_LIMITS_INIT;
@@ -1362,24 +1369,27 @@ bool prepare_field_pipelines() {
     g.field_pl=layout({g.render_layout,g.field_layout,g.field_inputs_layout});
     if (!g.field_pl)return false;
     if (at1VkDeviceHasOrderedFragmentInterlock(c.device)) {
-        const auto shader=at1VkLoadShaderProgram(c.device,At1VkShaderProgram_RasterMapOrdered);
-        if (!shader)return false;
-        g.field_ordered=build_pipeline({},false,false,PipelineUse::Draw,FieldPipeline::ordered,WorldPath::none,false,shader);
-        at1VkShaderModuleRelease(shader);
-        return g.field_ordered!=nullptr;
+        inputs.ordered=at1VkLoadShaderProgram(c.device,At1VkShaderProgram_RasterMapOrdered);
+        return inputs.ordered!=nullptr;
     }
     g.field_fold_pl=layout({g.field_inputs_layout,g.field_layout});
-    if (!g.field_fold_pl)return false;
-    g.field_gather=build_pipeline({},false,false,PipelineUse::Draw,FieldPipeline::gather);
-    g.field_gather_d32=build_pipeline({},false,false,PipelineUse::Draw,FieldPipeline::gather_d32);
-    g.field_fold=build_pipeline({},false,false,PipelineUse::Draw,FieldPipeline::fold);
-    g.field_fold_d32=build_pipeline({},false,false,PipelineUse::Draw,FieldPipeline::fold_d32);
     g.world_feedback_pl=layout({g.world_layout,g.world_camera_layout,g.field_layout});
-    if (g.world_feedback_pl) g.world_feedback_gather=build_pipeline({},false,false,PipelineUse::Program,
-        FieldPipeline::gather_world,WorldPath::model);
-    if (!g.field_gather || !g.field_gather_d32 || !g.field_fold || !g.field_fold_d32 || !g.world_feedback_gather)return false;
+    if (!g.field_fold_pl || !g.world_feedback_pl)return false;
     g.field_samples=make_buffer(c,field_sample_bytes,At1VkBufferUsage_Storage|At1VkBufferUsage_CopyDst);
     return g.field_samples!=nullptr;
+}
+
+void field_materials(const FixedRasterInputs &inputs,PipelineUse use) {
+    auto &g=g_gpu;
+    if (inputs.ordered) {
+        g.field_ordered=build_pipeline({},false,false,use,FieldPipeline::ordered,WorldPath::none,false,inputs.ordered);
+        return;
+    }
+    g.field_gather=build_pipeline({},false,false,use,FieldPipeline::gather);
+    g.field_gather_d32=build_pipeline({},false,false,use,FieldPipeline::gather_d32);
+    g.field_fold=build_pipeline({},false,false,use,FieldPipeline::fold);
+    g.field_fold_d32=build_pipeline({},false,false,use,FieldPipeline::fold_d32);
+    g.world_feedback_gather=build_pipeline({},false,false,use,FieldPipeline::gather_world,WorldPath::model);
 }
 
 At1VkDescriptorSet create_field_inputs(At1VkTexture color,At1VkTexture raw,At1VkTexture raster) {
@@ -5185,8 +5195,8 @@ static bool init_scene(Context &ctx) {
 }
 
 
-static void prepare_map_ordered_pipeline(Context &ctx) {
-    const bool local=!at1VkDeviceHasOrderedFragmentInterlock(ctx.device);
+static void prepare_map_inputs(Context &ctx,FixedRasterInputs &inputs) {
+    const bool local=!inputs.ordered;
     if (local && !g_gpu.covered_field_pl) return;
     auto color=AT1_VK_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT;
     color.visibility=At1VkShaderStage_Fragment;
@@ -5203,104 +5213,104 @@ static void prepare_map_ordered_pipeline(Context &ctx) {
     auto layout_desc=AT1_VK_PIPELINE_LAYOUT_DESCRIPTOR_INIT;layout_desc.pushConstantBytes=AT1_VK_RASTER_PARAMETER_WORDS*sizeof(std::uint32_t);
     layout_desc.descriptorSetLayoutCount=std::size(groups);
     layout_desc.descriptorSetLayouts=groups;
-    const auto layout=at1VkDeviceCreatePipelineLayout(ctx.device,&layout_desc);
-    const auto label=sv("native HiP ordered feedback");
-    const auto entry=sv(local ? "fs_map_local" : "fs_map_ordered");
-    const auto module=layout ? (local ? g_gpu.map_local_module :
-        at1VkLoadShaderProgram(ctx.device,At1VkShaderProgram_RasterMapOrdered)) : nullptr;
-    if (module) {
-        auto attribute=AT1_VK_VERTEX_ATTRIBUTE_INIT;
-        attribute.format=At1VkTextureFormat_R32Uint;
-        auto vertex=AT1_VK_VERTEX_BUFFER_LAYOUT_INIT;
-        vertex.arrayStride=sizeof(std::uint32_t);
-        vertex.stepMode=At1VkVertexStepMode_Vertex;
-        vertex.attributeCount=1;
-        vertex.attributes=&attribute;
-        auto fragment=AT1_VK_FRAGMENT_STATE_INIT;
-        fragment.module=module;
-        fragment.entryPoint=entry;
-        std::array colors{AT1_VK_COLOR_TARGET_STATE_INIT,AT1_VK_COLOR_TARGET_STATE_INIT};
-        if (local) {
-            colors[0].format=At1VkTextureFormat_RGBA8Unorm;
-            colors[0].writeMask=15;
-            colors[1].format=At1VkTextureFormat_R32Uint;
-            colors[1].writeMask=1;
-            fragment.targetCount=colors.size();fragment.targets=colors.data();
-        }
-        auto z=AT1_VK_DEPTH_STENCIL_STATE_INIT;
-        z.format=At1VkTextureFormat_Depth32Float;
-        z.depthWriteEnabled=AT1_VK_TRUE;
-        z.depthCompare=At1VkCompareFunction_Always;
-        auto desc=AT1_VK_RENDER_PIPELINE_DESCRIPTOR_INIT;
-        desc.label=label;
-        desc.layout=layout;
-        desc.vertex.module=g_gpu.raster_utility_module;
-        desc.vertex.bufferCount=1;
-        desc.vertex.buffers=&vertex;
-        desc.primitive.topology=At1VkPrimitiveTopology_TriangleList;
-        desc.primitive.cullMode=At1VkCullMode_None;
-        desc.primitive.frontFace=At1VkFrontFace_CCW;
-        desc.depthStencil=&z;
-        desc.fragment=&fragment;
-        RasterParameters parameters{};parameters[3]=5;parameters[15]=unsigned(WorldPath::model);
-        for (unsigned unlit=0;unlit<2;++unlit) {
-            // Ordered map admission requires an ordinary three-vertex mesh
-            // and one instance. Both entries retain the source HiP program.
-            desc.vertex.entryPoint=sv(unlit ? "vs_world_unlit_model" : "vs_world_map_model");
-            fragment.entryPoint=entry;
-            auto &pipeline=unlit ? g_gpu.unlit_ordered_pipeline : g_gpu.map_ordered_pipeline;
-            pipeline=raster_material(desc,parameters,PipelineUse::Program);
-            if (local) {
-                fragment.entryPoint=sv("fs_map_local_stock");
-                auto &stock=unlit ? g_gpu.unlit_ordered_stock : g_gpu.map_ordered_stock;
-                stock=raster_material(desc,parameters,PipelineUse::Program);
-                if (unlit) {
-                    fragment.entryPoint=sv("fs_map_local_repeat_over");
-                    g_gpu.unlit_ordered_repeat_over=raster_material(desc,parameters,PipelineUse::Program);
-                }
-            }
-        }
-        const auto field_module=g_gpu.covered_field_pl ? at1VkLoadShaderProgram(ctx.device,At1VkShaderProgram_FieldSignedColor) : nullptr;
-        if (field_module) {
-            // The color input belongs to set 2; Field keeps its resident camera in set 1.
-            colors[0].format=At1VkTextureFormat_RGBA8Unorm;colors[0].writeMask=7;
-            fragment.targetCount=1;fragment.targets=colors.data();
-            fragment.module=field_module;fragment.entryPoint=sv("fs_field_signed_color");
-            z.depthWriteEnabled=AT1_VK_FALSE;z.depthCompare=At1VkCompareFunction_GreaterEqual;
-            parameters[6]=std::bit_cast<std::uint32_t>(g_round);parameters[9]=1;
-            parameters[15]=unsigned(WorldPath::field);
-            desc.layout=g_gpu.covered_field_pl;desc.vertex.entryPoint=sv("vs_world");
-            g_gpu.field_ordered_read_only=raster_material(desc,parameters,PipelineUse::Program);
-            at1VkShaderModuleRelease(field_module);
-        }
-        if (!local) at1VkShaderModuleRelease(module);
-    }
-    if (layout) at1VkPipelineLayoutRelease(layout);
-    if (!g_gpu.map_ordered_pipeline) {
+    inputs.map_layout=at1VkDeviceCreatePipelineLayout(ctx.device,&layout_desc);
+    inputs.map_shader=local ? g_gpu.map_local_module : inputs.ordered;
+    if (!inputs.map_layout || !inputs.map_shader) {
         at1VkDescriptorSetLayoutRelease(target);
         return;
     }
     g_gpu.map_ordered_target_layout=target;
     g_gpu.map_ordered_local=local;
+    if (g_gpu.covered_field_pl)
+        inputs.signed_color=at1VkLoadShaderProgram(ctx.device,At1VkShaderProgram_FieldSignedColor);
+}
+
+static void map_materials(const FixedRasterInputs &inputs, PipelineUse use) {
+    if (!g_gpu.map_ordered_target_layout) return;
+    const bool local=g_gpu.map_ordered_local;
+    const auto label=sv("native HiP ordered feedback");
+    const auto entry=sv(local ? "fs_map_local" : "fs_map_ordered");
+    auto attribute=AT1_VK_VERTEX_ATTRIBUTE_INIT;
+    attribute.format=At1VkTextureFormat_R32Uint;
+    auto vertex=AT1_VK_VERTEX_BUFFER_LAYOUT_INIT;
+    vertex.arrayStride=sizeof(std::uint32_t);
+    vertex.stepMode=At1VkVertexStepMode_Vertex;
+    vertex.attributeCount=1;
+    vertex.attributes=&attribute;
+    auto fragment=AT1_VK_FRAGMENT_STATE_INIT;
+    fragment.module=inputs.map_shader;
+    fragment.entryPoint=entry;
+    std::array colors{AT1_VK_COLOR_TARGET_STATE_INIT,AT1_VK_COLOR_TARGET_STATE_INIT};
+    if (local) {
+        colors[0].format=At1VkTextureFormat_RGBA8Unorm;
+        colors[0].writeMask=15;
+        colors[1].format=At1VkTextureFormat_R32Uint;
+        colors[1].writeMask=1;
+        fragment.targetCount=colors.size();fragment.targets=colors.data();
+    }
+    auto z=AT1_VK_DEPTH_STENCIL_STATE_INIT;
+    z.format=At1VkTextureFormat_Depth32Float;
+    z.depthWriteEnabled=AT1_VK_TRUE;
+    z.depthCompare=At1VkCompareFunction_Always;
+    auto desc=AT1_VK_RENDER_PIPELINE_DESCRIPTOR_INIT;
+    desc.label=label;
+    desc.layout=inputs.map_layout;
+    desc.vertex.module=g_gpu.raster_utility_module;
+    desc.vertex.bufferCount=1;
+    desc.vertex.buffers=&vertex;
+    desc.primitive.topology=At1VkPrimitiveTopology_TriangleList;
+    desc.primitive.cullMode=At1VkCullMode_None;
+    desc.primitive.frontFace=At1VkFrontFace_CCW;
+    desc.depthStencil=&z;
+    desc.fragment=&fragment;
+    RasterParameters parameters{};parameters[3]=5;parameters[15]=unsigned(WorldPath::model);
+    for (unsigned unlit=0;unlit<2;++unlit) {
+        // Ordered map admission requires an ordinary three-vertex mesh
+        // and one instance. Both entries retain the source HiP program.
+        desc.vertex.entryPoint=sv(unlit ? "vs_world_unlit_model" : "vs_world_map_model");
+        fragment.entryPoint=entry;
+        auto &pipeline=unlit ? g_gpu.unlit_ordered_pipeline : g_gpu.map_ordered_pipeline;
+        pipeline=raster_material(desc,parameters,use);
+        if (local) {
+            fragment.entryPoint=sv("fs_map_local_stock");
+            auto &stock=unlit ? g_gpu.unlit_ordered_stock : g_gpu.map_ordered_stock;
+            stock=raster_material(desc,parameters,use);
+            if (unlit) {
+                fragment.entryPoint=sv("fs_map_local_repeat_over");
+                g_gpu.unlit_ordered_repeat_over=raster_material(desc,parameters,use);
+            }
+        }
+    }
+    if (inputs.signed_color) {
+        // The color input belongs to set 2; Field keeps its resident camera in set 1.
+        colors[0].format=At1VkTextureFormat_RGBA8Unorm;colors[0].writeMask=7;
+        fragment.targetCount=1;fragment.targets=colors.data();
+        fragment.module=inputs.signed_color;fragment.entryPoint=sv("fs_field_signed_color");
+        z.depthWriteEnabled=AT1_VK_FALSE;z.depthCompare=At1VkCompareFunction_GreaterEqual;
+        parameters[6]=std::bit_cast<std::uint32_t>(g_round);parameters[9]=1;
+        parameters[15]=unsigned(WorldPath::field);
+        desc.layout=g_gpu.covered_field_pl;desc.vertex.entryPoint=sv("vs_world");
+        g_gpu.field_ordered_read_only=raster_material(desc,parameters,use);
+    }
 }
 
 bool scene_init(Context &ctx) {
     live::world_uv_releases.reopen();
     if (!init_scene(ctx)) return false;
     live::surface_resampler.prepare(ctx.device);
-    // Every shader/attachment program exists before source publication.
+    FixedRasterInputs fixed;
+    if (!prepare_field_inputs(fixed)) return false;
+    prepare_map_inputs(ctx,fixed);
+    // Field and ordered-map programs used to occupy a serial tail after
+    // the compiler lanes had joined. Submit their signatures to those same
+    // bounded lanes, then publish only cheap immutable material instances.
+    field_materials(fixed,PipelineUse::Collect);
+    map_materials(fixed,PipelineUse::Collect);
     prepare_scene_pipelines();
     prepare_native_scene_pipelines();
     compile_raster_programs();
-    prepare_map_ordered_pipeline(ctx);
-    {
-        // Screen effects retain their ordered destination fold. Prepare
-        // its fixed variants on the device owner without recording work.
-        const auto start=std::chrono::steady_clock::now();
-        if(!prepare_field_pipelines())return false;
-        std::fprintf(stderr,"[hw-field-startup] ms=%.3f\n",
-            std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count());
-    }
+    field_materials(fixed,PipelineUse::Draw);
+    map_materials(fixed,PipelineUse::Draw);
     return true;
 }
 

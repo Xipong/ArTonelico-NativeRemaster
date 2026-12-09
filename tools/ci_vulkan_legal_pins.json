@@ -8,5 +8,8 @@
     "Cargo.toml": "bdb1037d0d7210ea91d48e8c4e5a9b4773672fa2fa9a1883dd6ec2375c74859a",
     "LICENSE-MIT": "ad41be6cc6538b29b9346648f41432b5e460bad6be073b5eeaa41320ea2921dc",
     "LICENSE-APACHE": "0178e21322b0e88aa3aeb3146f6a9611bc1f8df6d98bdfb34be28b9dd56a8107"
+  },
+  "r-efi/r-efi@c0371abfefa6e779867c378f62f750747e320ca9": {
+    "AUTHORS": "cfb1806058da831762bbfd08d2f44da0f4cba49339e0782d8985ed84d42de75e"
   }
 }
