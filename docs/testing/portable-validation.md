@@ -68,7 +68,14 @@ Runner собирает translator, проверяет японский `game-da
 `AT1_GENERATED` на этот raw каталог. Production PLAYER-дерево уже содержит
 перехваты и непригодно для повторного преобразования. Подготовленный AOT
 передаётся через `--prepared-aot` с проверкой SHA-256 входов, компилятора и
-всех выходов. Компилятор EE translator может быть GCC, runtime/VU используют Clang.
+всех выходов. Фактические исходники и заголовки шести единиц компиляции определяет
+сам компилятор: dependency scan перед сборкой сверяется с её depfiles. При повторном
+использовании вновь проверяются эта зависимость от исходников, параметры компиляции,
+ELF, вычисленные bootstrap entries и флаги перевода. Изменение адаптера runtime или
+скрипта сборки само по себе не требует повторного EE-перевода. Текущий валидатор
+ресурсного потребителя каждый раз заново проверяет raw AOT; прежний результат его
+проверки не подменяет эту работу. Компилятор EE translator может быть GCC, runtime/VU
+используют Clang.
 
 - Проверить реальный ELF и композицию stages через [source bindings](../../tests/build_tools/test_game_source_bindings.py) и [instrumentation composition](../../tests/test_instrumentation_composition.py).
 - Проверить Qmap/пол до проекции через [transport](../../tests/rendering/geometry/test_qmap_atlas_transport.py) и [camera source](../../tests/rendering/geometry/test_field_camera_source.py).

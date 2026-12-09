@@ -207,18 +207,38 @@ def environment(directory: Path, compiler: str) -> dict:
     return env
 
 
-def aot_source_files() -> tuple[list[Path], list[Path]]:
-    """Compilation inputs and their receipt closure, shared by reuse fixtures."""
-    sys.path.insert(0, str(ROOT / 'tools'))
-    from game_source_bindings import UI_PROFILE_PATH
-    import instrument_resource_units as resource_hooks
+def aot_compile_options() -> list[str]:
+    return ['-std=c++20', '-O2', '-I' + str(RUNTIME / 'runtime/include')]
+
+
+def aot_dependencies(makefile: str) -> set[Path]:
+    """Read compiler Make dependencies, including escaped spaces in SOURCE paths."""
+    dependencies = set()
+    for rule in makefile.replace('\\\n', '').splitlines():
+        target, separator, names = rule.partition(':')
+        if not separator or not target:
+            raise ValueError('invalid translator compiler dependency rule')
+        # Compiler depfiles escape Make separators; quotes are literal filename
+        # characters, so a shell lexer would corrupt paths such as O'Neil.
+        for name in re.findall(r'(?:\\.|[^\s])+', names):
+            name = re.sub(r'\\([\\ \t#])', r'\1', name).replace('$$', '$')
+            path = Path(name).resolve(strict=True)
+            if not path.is_relative_to(ROOT.resolve()) or not path.is_file():
+                raise ValueError('translator dependency outside the project: ' + str(path))
+            dependencies.add(path)
+    return dependencies
+
+
+def aot_source_files(compiler: str) -> tuple[list[Path], list[Path]]:
+    """Bind only sources actually included by the six translator translation units."""
     sources = [RUNTIME / 'recomp' / name for name in
                ('main.cpp', 'r5900.cpp', 'elf.cpp', 'analysis.cpp', 'codegen.cpp', 'eerecomp_gen.cpp')]
-    bound = [*sources, *(RUNTIME / 'recomp').glob('*.hpp'), *(RUNTIME / 'runtime/include').rglob('*.hpp'),
-             ROOT / 'tools/build_windows.py', UI_PROFILE_PATH,
-             ROOT / 'tools/instrument_resource_units.py', ROOT / 'tools/instrument_fastboot_units.py',
-             *(ROOT / name for name in resource_hooks.profiles.adapter_sources(ROOT))]
-    return sources, bound
+    scanned = subprocess.run([compiler, *aot_compile_options(), '-MM', '-MT', 'aot', *map(str, sources)],
+                             cwd=ROOT, capture_output=True, text=True, timeout=120, check=True)
+    dependencies = aot_dependencies(scanned.stdout)
+    if not set(sources) <= dependencies:
+        raise ValueError('incomplete translator compiler dependency inventory')
+    return sources, sorted(dependencies)
 
 
 def generate_aot(directory: Path, compiler: str, elf: Path, *, build_jobs: int = 1) -> dict:
@@ -237,45 +257,45 @@ def generate_aot(directory: Path, compiler: str, elf: Path, *, build_jobs: int =
     # Use the production discovery and serialization order. Omitting .init and
     # .fini changes reachable code and direct-entry IDs in other EE units.
     entries.write_text(''.join(f'{value:x}\n' for value in seeds.values()))
-    sources, bound = aot_source_files()
+    sources, bound = aot_source_files(compiler)
     receipt = {'scope': 'Production-seeded retail EE translation and resource source bindings; no runtime/game execution.',
                'elf_sha256': hashlib.sha256(source).hexdigest(),
                'compiler_sha256': digest(Path(compiler)),
+               'compile_options': aot_compile_options(),
                'sources': {str(p.relative_to(ROOT)): digest(p) for p in sorted(bound)},
                'bootstrap_entries': {name: hex(value) for name, value in seeds.items()},
                'bootstrap_entries_file': {'path': str(entries), 'sha256': digest(entries)},
                'commands': [], 'steps': [], 'status': 'started'}
-    cxx = [compiler, '-std=c++20', '-O2', '-I' + str(RUNTIME / 'runtime/include')]
+    cxx = [compiler, *aot_compile_options()]
     env = environment(directory, compiler)
-    compile_commands = []
-    if build_jobs > 1:
-        objects = [directory / 'obj' / (source.stem + '.o') for source in sources]
-        compile_commands = [[*cxx, '-c', str(source), '-o', str(obj)]
-                            for source, obj in zip(sources, objects)]
-        build_command = [compiler, *map(str, objects), '-o', str(binary)]
-    else:
-        build_command = [*cxx, *map(str, sources), '-o', str(binary)]
+    objects = [directory / 'obj' / (source.stem + '.o') for source in sources]
+    dependencies = [obj.with_suffix('.d') for obj in objects]
+    compile_commands = [[*cxx, '-MMD', '-MF', str(dep), '-MT', 'aot', '-c', str(source), '-o', str(obj)]
+                        for source, obj, dep in zip(sources, objects, dependencies)]
+    build_command = [compiler, *map(str, objects), '-o', str(binary)]
     commands = [build_command, [str(binary), str(elf), '--entries', str(entries),
                                *retail_aot_args(receipt['elf_sha256']), '--out', str(generated)]]
     try:
-        if compile_commands:
-            receipt['compile_commands'] = compile_commands
+        receipt['compile_commands'] = compile_commands
 
-            def compile_one(item):
-                source, command = item
-                log = directory / ('compile-' + source.stem + '.log')
-                code, excerpt = run_command(command, env, 300, log, directory.parent, elf)
-                step = {'phase': log.stem, 'returncode': code,
-                        'log': log.relative_to(directory.parent).as_posix()}
-                if code != 0:
-                    step['output_excerpt'] = excerpt
-                return step
+        def compile_one(item):
+            source, command = item
+            log = directory / ('compile-' + source.stem + '.log')
+            code, excerpt = run_command(command, env, 300, log, directory.parent, elf)
+            step = {'phase': log.stem, 'returncode': code,
+                    'log': log.relative_to(directory.parent).as_posix()}
+            if code != 0:
+                step['output_excerpt'] = excerpt
+            return step
 
-            with ThreadPoolExecutor(max_workers=min(build_jobs, len(sources))) as pool:
-                compiled = list(pool.map(compile_one, zip(sources, compile_commands)))
-            receipt['steps'].extend(compiled)
-            if any(step['returncode'] != 0 for step in compiled):
-                raise RuntimeError('translator object compilation failed; see compile step diagnostics')
+        with ThreadPoolExecutor(max_workers=min(build_jobs, len(sources))) as pool:
+            compiled = list(pool.map(compile_one, zip(sources, compile_commands)))
+        receipt['steps'].extend(compiled)
+        if any(step['returncode'] != 0 for step in compiled):
+            raise RuntimeError('translator object compilation failed; see compile step diagnostics')
+        actual_dependencies = set().union(*(aot_dependencies(path.read_text()) for path in dependencies))
+        if actual_dependencies != set(bound):
+            raise RuntimeError('translator compiler dependency closure changed during generation')
         for command, name in zip(commands, ('build.log', 'generate.log')):
             receipt['commands'].append(command)
             log = directory / name
@@ -314,14 +334,16 @@ def validate_prepared_aot(directory: Path, compiler: str, elf: Path) -> dict:
     """Revalidate a same-workflow translation against this checkout and compiler."""
     directory = directory.resolve(strict=True)
     receipt = json.loads((directory / 'receipt.json').read_text())
-    _, bound = aot_source_files()
+    _, bound = aot_source_files(compiler)
     expected_sources = {str(p.relative_to(ROOT)): digest(p) for p in sorted(bound)}
     if (receipt.get('status') != 'passed' or receipt.get('sources') != expected_sources
             or receipt.get('elf_sha256') != digest(elf)
             or receipt.get('compiler_sha256') != digest(Path(compiler))
+            or receipt.get('compile_options') != aot_compile_options()
             or receipt.get('eerecomp_sha256') != digest(directory / 'eerecomp')):
         raise ValueError('prepared AOT source/compiler/ELF binding drift')
     generated = directory / 'generated-raw'
+    sys.path.insert(0, str(ROOT / 'tools'))
     from build_windows import bootstrap_entries, retail_aot_args
     seeds = bootstrap_entries(elf)
     entries = generated / 'bootstrap-entries.txt'
@@ -337,9 +359,9 @@ def validate_prepared_aot(directory: Path, compiler: str, elf: Path) -> dict:
     if {name: hashlib.sha256(data).hexdigest() for name, data in files.items()} != receipt['generated_sha256']:
         raise ValueError('prepared AOT generated bytes/inventory drift')
     import instrument_resource_units as resource_hooks
-    if resource_hooks.validate(files, elf) != receipt['resource_source_binding']:
-        raise ValueError('prepared AOT resource binding drift')
-    return receipt
+    # Consumer qualification is current work, not an input of EE translation.
+    # Its sources and result may change while the compiler proof stays valid.
+    return {**receipt, 'resource_source_binding': resource_hooks.validate(files, elf)}
 
 
 def parse_shard(value: str) -> tuple[int, int]:
