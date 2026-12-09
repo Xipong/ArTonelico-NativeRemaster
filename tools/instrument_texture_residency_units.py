@@ -7,12 +7,10 @@ whether the required image/palette has actually been published.
 """
 from __future__ import annotations
 
-from aot_stage import replace_once
-from collections import deque
+from aot_stage import replace_once, verify_retired_range
 from functools import lru_cache
 from hashlib import sha256
 import re
-import struct
 
 from instrument_fastboot_units import ELF_SHA256,ELF_SIZE
 
@@ -53,28 +51,7 @@ CALLERS={
 def authenticate(elf):
     if len(elf)!=ELF_SIZE or sha256(elf).hexdigest()!=ELF_SHA256:
         raise ValueError('texture source retirement requires the pinned retail ELF')
-    calls={pc:[] for pc in CALLERS}
-    high=[deque() for _ in range(32)]
-    for pc in range(0x100000,0x3df560,4):
-        word=struct.unpack_from('<I',elf,pc-0xff000)[0]
-        op,rs,rt=word>>26,(word>>21)&31,(word>>16)&31
-        target=(word&0x3ffffff)*4
-        if op in (2,3) and FIRST<=target<LAST:
-            if target not in calls:raise ValueError('texture eviction acquired an interior owner')
-            calls[target].append(pc)
-        if op==15:high[rt].append((pc,(word&65535)<<16))
-        if op in (8,9,13,24,25):
-            while high[rs] and high[rs][0][0]<pc-1024:high[rs].popleft()
-            low=word&65535
-            for _,base in high[rs]:
-                value=(base|low) if op==13 else base+(low if low<32768 else low-65536)
-                if FIRST<=value&0x1fffffff<LAST:
-                    raise ValueError('texture eviction acquired a constructed callback')
-    if {target:tuple(sites) for target,sites in calls.items()}!=CALLERS:
-        raise ValueError('texture eviction source caller census changed')
-    for (word,) in struct.iter_unpack('<I',elf[0x3e6d30-0xff000:0xa7a6b8-0xff000]):
-        if FIRST<=word&0x1fffffff<LAST:
-            raise ValueError('texture eviction acquired a data pointer')
+    verify_retired_range(elf, FIRST, LAST, CALLERS)
 
 
 def remove_touch(text,pc):

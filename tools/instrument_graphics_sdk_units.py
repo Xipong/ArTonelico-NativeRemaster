@@ -6,13 +6,12 @@ policy for Micro records. Generic SDK DMA used by file-I/O Scratchpad
 save/restore (channels 8/9) remains CPU functionality.
 """
 from __future__ import annotations
+from aot_stage import verify_retail_callers, verify_retired_range
 from aot_stage import replace_once as exact
 from functools import lru_cache
 
-from collections import deque
 from hashlib import sha256
 import re
-import struct
 
 from instrument_fastboot_units import ELF_SHA256, ELF_SIZE
 
@@ -138,45 +137,15 @@ def validate_elf(elf):
 def _validate_image(elf):
     if len(elf)!=ELF_SIZE or sha256(elf).hexdigest()!=ELF_SHA256:
         raise ValueError('SDK retirement requires the pinned retail ELF')
-    callers={target:[] for target in CALLERS}
-    pointers={target|alias for target in callers
-              for alias in (0,0x20000000,0x30000000,0x80000000,0xa0000000)}
-    for offset,(word,) in enumerate(struct.iter_unpack('<I',elf[:len(elf)//4*4])):
-        if word in pointers:raise ValueError('SDK source acquired an indirect owner')
-        target=(word&0x3ffffff)*4
-        if word>>26 in (2,3) and target in callers:callers[target].append(offset*4+0xff000)
-    if {target:tuple(sites) for target,sites in callers.items()}!=CALLERS:
-        raise ValueError('SDK retirement caller census changed')
+    verify_retail_callers(elf, CALLERS)
 
-
-def validate_retired_owners(elf,first,last):
-    # Every original caller has moved to an authored native boundary. Check
-    # interior entries and address construction too: no-direct-JAL alone
-    # would miss the game's callback tables.
-    high=[deque() for _ in range(32)]
-    for pc in range(0x100000,0x3df560,4):
-        word=struct.unpack_from('<I',elf,pc-0xff000)[0]
-        op,rs,rt=word>>26,(word>>21)&31,(word>>16)&31
-        if op in (2,3) and first<(word&0x3ffffff)*4<last:
-            raise ValueError('retired graphics owner acquired an interior caller')
-        if op==15:high[rt].append((pc,(word&65535)<<16))
-        if op in (8,9,13,24,25):
-            while high[rs] and high[rs][0][0]<pc-1024:high[rs].popleft()
-            low=word&65535
-            for _,base in high[rs]:
-                value=(base|low) if op==13 else base+(low if low<32768 else low-65536)
-                if first<=value&0x1fffffff<last:
-                    raise ValueError('retired graphics owner acquired a constructed callback')
-    for (word,) in struct.iter_unpack('<I',elf[0x3e6d30-0xff000:0xa7a6b8-0xff000]):
-        if first<=word&0x1fffffff<last:
-            raise ValueError('retired graphics owner acquired a data pointer')
 
 
 def instrument_unit(name, text, elf):
     if name not in SPANS:return text
     validate_elf(elf)
-    if name=='unit_0001.cpp':validate_retired_owners(elf,0x10694c,0x106a0c)
-    if name=='unit_008F.cpp':validate_retired_owners(elf,0x33dd00,0x33e018)
+    if name=='unit_0001.cpp':verify_retired_range(elf, 0x10694c, 0x106a0c, {0x10694c: None})
+    if name=='unit_008F.cpp':verify_retired_range(elf, 0x33dd00, 0x33e018, {0x33dd00: None})
     for first,last,kind,pin in SPANS[name]:
         old=block(text,first,last)
         if sha256(old.encode()).hexdigest()!=pin:

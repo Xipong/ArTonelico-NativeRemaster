@@ -1,10 +1,9 @@
 """Bind native game cadence to the original frame, scanline and wait owners."""
 
-from aot_stage import source_block as part
+from aot_stage import verify_retail_callers, source_block as part
 from functools import lru_cache
 from hashlib import sha256
 import re
-from struct import iter_unpack
 
 from resource_profile import load_profile, validate_elf
 
@@ -48,16 +47,8 @@ CALLERS = {
 @lru_cache(maxsize=1)
 def authenticate(elf):
     validate_elf(elf, load_profile())
-    found = {pc: [] for pc in CALLERS}
-    addresses = {pc | alias for pc in CALLERS for alias in (0, 0x20000000, 0x30000000, 0x80000000, 0xa0000000)}
-    for index, (word,) in enumerate(iter_unpack('<I', elf[:len(elf) // 4 * 4])):
-        if word in addresses:
-            raise ValueError('frame cadence inner wait has an indirect caller')
-        target = (word & 0x3ffffff) * 4
-        if word >> 26 in (2, 3) and target in found:
-            found[target].append(index * 4 + 0xff000)
-    if {pc: tuple(sites) for pc, sites in found.items()} != CALLERS:
-        raise ValueError('frame cadence ELF caller set changed')
+    verify_retail_callers(elf, CALLERS)
+
 
 
 def instrument_unit(name, text, elf):

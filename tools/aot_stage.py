@@ -1,11 +1,13 @@
 """Read the flat, authenticated EE translation and publish one complete AOT stage."""
 import argparse
+from collections import deque
 import hashlib
 import importlib.util
 import json
 from pathlib import Path
 import re
 import shutil
+import struct
 
 
 def sha(data):
@@ -126,3 +128,97 @@ def load_sibling(owner, module):
     helper = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(helper)
     return helper
+
+
+def retail_word_sites(image, words, offset=0):
+    """Find aligned words in the pinned Japanese retail image by guest address."""
+    sites = {word: [] for word in words}
+    data = memoryview(image)[offset:len(image) & ~3]
+    for index, (word,) in enumerate(struct.iter_unpack('<I', data)):
+        found = sites.get(word)
+        if found is not None:
+            found.append(0xFF000 + offset + index * 4)
+    return sites
+
+
+RETAIL_ADDRESS_ALIASES = (0, 0x20000000, 0x30000000, 0x80000000, 0xA0000000)
+
+
+def verify_retail_callers(image, callers):
+    """Check all J/JAL words and literal pointer aliases for retired SDK entries."""
+    jumps = {(opcode << 26) | (pc >> 2) for pc in callers for opcode in (2, 3)}
+    pointers = {pc | alias for pc in callers for alias in RETAIL_ADDRESS_ALIASES}
+    sites = retail_word_sites(image, jumps | pointers)
+    for pointer in pointers:
+        if sites[pointer]:
+            raise ValueError(f'indirect caller of retired entry {pointer:#x} at {sites[pointer][0]:#x}')
+    for pc, expected in callers.items():
+        direct = sites[0x08000000 | (pc >> 2)] + sites[0x0C000000 | (pc >> 2)]
+        if tuple(sorted(direct)) != expected:
+            raise ValueError(f'retail caller set changed at {pc:#x}')
+
+
+def verify_retired_range(image, first, last, allowed):
+    """Check J/JAL, nearby address-construction pairs and literal retail data pointers."""
+    callers = {pc: [] for pc in allowed}
+    high = [deque() for _ in range(32)]
+    for offset, (word,) in enumerate(struct.iter_unpack('<I', memoryview(image)[0x1000:0x2E0560])):
+        pc = 0x100000 + offset * 4
+        op, rs, rt, low = word >> 26, (word >> 21) & 31, (word >> 16) & 31, word & 65535
+        target = (word & 0x3FFFFFF) * 4
+        if op in (2, 3) and first <= target < last:
+            if target not in callers:
+                raise ValueError(f'retired entry {target:#x} has an unexpected caller at {pc:#x}')
+            callers[target].append(pc)
+        if op == 15:
+            high[rt].append((pc, low << 16))
+        if op in (8, 9, 13, 24, 25):
+            while high[rs] and high[rs][0][0] < pc - 1024:
+                high[rs].popleft()
+            for _, base in high[rs]:
+                value = (base | low) if op == 13 else base + (low if low < 32768 else low - 65536)
+                if first <= value & 0x1FFFFFFF < last:
+                    raise ValueError(f'constructed pointer into retired range at {pc:#x}')
+    if any(expected is not None and tuple(callers[pc]) != expected for pc, expected in allowed.items()):
+        raise ValueError(f'retail caller set changed for retired range at {first:#x}')
+    for (word,) in struct.iter_unpack('<I', memoryview(image)[0x2E7D30:0x97B6B8]):
+        if first <= word & 0x1FFFFFFF < last:
+            raise ValueError(f'retail data contains a pointer into retired range at {first:#x}')
+
+
+def retail_code_references(code, base):
+    """Yield (PC, address, direct jump) for branch targets and register-built pointers."""
+    constants = {}
+    for index, (word,) in enumerate(struct.iter_unpack('<I', code)):
+        pc = base + index * 4
+        op, rs, rt, low = word >> 26, (word >> 21) & 31, (word >> 16) & 31, word & 65535
+        if op in (2, 3):
+            yield pc, (word & 0x3FFFFFF) * 4, True
+        if op == 15:
+            constants[rt] = low << 16
+        elif op in (9, 25, 13) and rs in constants:
+            high = constants[rs]
+            value = (high | low) if op == 13 else (high + (low if low < 32768 else low - 65536)) & 0xFFFFFFFF
+            constants[rt] = value
+            yield pc, value, False
+        elif op not in (2, 3, 4, 5, 6, 7, 40, 41, 43, 44, 45, 46, 47, 55, 63):
+            constants.pop((word >> 11) & 31 if op == 0 else rt, None)
+        if op in (2, 3, 4, 5, 6, 7) or (op == 0 and word & 63 in (8, 9)):
+            constants.clear()
+
+
+def allocated_references(image):
+    """Yield code references and literal words from file-backed SHF_ALLOC sections."""
+    headers, = struct.unpack_from('<I', image, 32)
+    stride, count = struct.unpack_from('<HH', image, 46)
+    for index in range(count):
+        _, kind, flags, base, offset, size, *_ = struct.unpack_from('<10I', image, headers + index * stride)
+        if not flags & 2 or kind == 8:
+            continue
+        data = memoryview(image)[offset:offset + (size & ~3)]
+        if flags & 4:
+            for pc, value, _ in retail_code_references(data, base):
+                yield pc, value, False
+        else:
+            for at, (word,) in enumerate(struct.iter_unpack('<I', data)):
+                yield base + at * 4, word, True
