@@ -324,6 +324,15 @@ uvec4 pc_scene_canvas_source(uvec2 sample_pos) {
                 src = native_ui_glyph_at(p / density, p % density);
             } else {
                 src = data[prm(6u) + sy * width * density + sx];
+                if (mode == 1u) {
+                    // The catalog stores unmodulated RGBA. Round and saturate each
+                    // texel in the source 0..128 domain before area filtering.
+                    const uvec4 shifts=uvec4(0u,8u,16u,24u);
+                    uvec4 value=(uvec4(src)>>shifts)&255u;
+                    uvec4 tint=(uvec4(prm(30u))>>shifts)&255u;
+                    value=min(value*tint/128u,uvec4(255u));
+                    src=value.r|(value.g<<8u)|(value.b<<16u)|(value.a<<24u);
+                }
             }
             float a = float(src >> 24u) * wx * wy;
             alpha += a;

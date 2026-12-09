@@ -92,6 +92,28 @@ struct VisualOwner {
     explicit operator bool() const noexcept { return producer!=VisualProducer::none; }
     auto operator<=>(const VisualOwner &) const = default;
 };
+inline constexpr std::uint32_t neutral_tint=0x80808080u;
+
+// Catalog raster data is immutable after preparation. Every draw retains the
+// same allocation, including when a later scene replaces the whole catalog.
+struct CaptionRaster {
+    explicit CaptionRaster(std::vector<std::uint32_t> source) : pixels(std::move(source)) {
+        for(auto pixel:pixels)max_alpha=std::max(max_alpha,pixel>>24);
+    }
+    std::vector<std::uint32_t> pixels;
+    unsigned max_alpha{};
+};
+
+inline std::uint32_t tint_pixel(std::uint32_t pixel,std::uint32_t tint) {
+    if(tint==neutral_tint)return pixel;
+    std::uint32_t result{};
+    for(unsigned shift=0;shift<32;shift+=8) {
+        const auto channel=((pixel>>shift)&255u)*((tint>>shift)&255u)/128;
+        result|=std::min(255u,channel)<<shift;
+    }
+    return result;
+}
+
 struct Canvas {
     int x{}, y{};
     unsigned width{}, height{};
@@ -120,6 +142,13 @@ struct Canvas {
     // Ordered, untextured chrome behind the glyphs. Both share the canvas fade.
     std::vector<ColorRect> chrome{};
     VisualOwner visual_owner{};
+    std::shared_ptr<const CaptionRaster> caption{};
+    std::uint32_t tint=neutral_tint;
+
+    const std::vector<std::uint32_t> &pixels() const { return caption ? caption->pixels : rgba; }
+    void retain_caption() {
+        if(!rgba.empty())caption=std::make_shared<const CaptionRaster>(std::exchange(rgba,{}));
+    }
 };
 // The source transfers the completed canvas to the ordered renderer.
 using Submit = bool (*)(Canvas);
@@ -187,11 +216,14 @@ inline bool valid(const Canvas &c) {
         (*c.wide_origin)[0]>=-int(max_canvas_width) && (*c.wide_origin)[1]>=0 &&
         (*c.wide_origin)[0]<=2*int(max_canvas_width)-int(c.width) &&
         (*c.wide_origin)[1]<=int(max_canvas_height)-int(c.height));
+    if(c.caption && (!c.rgba.empty() || !c.glyphs.empty() || c.glyph_mode || !c.ink_layers.empty() || c.ink ||
+        (c.tint>>24)>128))return false;
+    if(!c.caption && c.tint!=neutral_tint)return false;
     return placement && (c.glyph_mode || c.chrome.empty()) && valid_source_paint(c) && (c.raster_scale == 1 || c.raster_scale == 2 || c.raster_scale == 4) &&
         c.width && c.width <= max_canvas_width && c.height && c.height <= max_canvas_height &&
         c.x >= 0 && c.y >= 0 && c.x <= 2048 - int(c.width) && c.y <= 2048 - int(c.height) &&
         (c.ink ? valid_outline(c) : c.glyph_mode ? valid_glyphs(c) : !c.ink_layers.empty() ? valid_ink(c) :
-            (c.glyphs.empty() && c.rgba.size() == std::size_t(c.width) * c.height * c.raster_scale * c.raster_scale));
+            (c.glyphs.empty() && c.pixels().size() == std::size_t(c.width) * c.height * c.raster_scale * c.raster_scale));
 }
 // Native UI writes color only. Its target names one allocated image, its
 // logical extent, the inclusive clipping rectangle and the alpha write policy.
@@ -210,7 +242,8 @@ struct CanvasTarget {
         if(!valid(c))return "invalid-canvas";
         if(!(c.source_paint && c.source_paint->clip_to_surface) &&
            (unsigned(c.x)+c.width>width || unsigned(c.y)+c.height>height))return "surface-bounds";
-        if(std::any_of(c.rgba.begin(),c.rgba.end(),[](auto pixel){return (pixel>>24)>128;}))
+        if(c.caption ? c.caption->max_alpha*(c.tint>>24)/128>128 :
+           std::any_of(c.rgba.begin(),c.rgba.end(),[](auto pixel){return (pixel>>24)>128;}))
             return "opacity-domain";
         return nullptr;
     }
@@ -307,6 +340,7 @@ template<class Prepare, class Append>
 inline std::optional<std::uint32_t> encode_pixel_stream(const Canvas &c, Prepare prepare, Append append) {
     if (!valid(c) || c.glyph_mode || c.ink || !c.ink_layers.empty()) return std::nullopt;
     const auto density = c.raster_scale, stride = c.width * density;
+    const auto &pixels=c.pixels();
     const auto record_words = 1u + density * density;
     // Bounded scratch occupancy avoids a second scan of the dense RGBA image.
     // At maximum canvas extent this is 35,840 stack bytes, independent of
@@ -316,7 +350,7 @@ inline std::optional<std::uint32_t> encode_pixel_stream(const Canvas &c, Prepare
     for (unsigned y = 0; y < c.height; ++y) for (unsigned x = 0; x < c.width; ++x) {
         bool visible = false;
         for (unsigned sy = 0; sy < density; ++sy) for (unsigned sx = 0; sx < density; ++sx) {
-            const auto alpha = c.rgba[(y * density + sy) * stride + x * density + sx] >> 24;
+            const auto alpha = (pixels[(y * density + sy) * stride + x * density + sx] >> 24)*(c.tint>>24)/128;
             if (alpha > 128) return std::nullopt;
             visible |= alpha != 0;
         }
@@ -328,7 +362,7 @@ inline std::optional<std::uint32_t> encode_pixel_stream(const Canvas &c, Prepare
     }
     if (!count) return 0;
     const auto words = std::size_t(count) * record_words;
-    if (words >= c.rgba.size()) return std::nullopt;
+    if (words >= pixels.size()) return std::nullopt;
     prepare(words);
     for (unsigned bucket = 0; bucket < (c.width * c.height + 63) / 64; ++bucket) {
         auto bits = occupied[bucket];
@@ -338,8 +372,13 @@ inline std::optional<std::uint32_t> encode_pixel_stream(const Canvas &c, Prepare
             const auto x = pixel % c.width, y = pixel / c.width;
             append(std::span{&pixel, std::size_t{1}});
             for (unsigned sy = 0; sy < density; ++sy) {
-                const auto first = c.rgba.data() + (y * density + sy) * stride + x * density;
-                append(std::span{first, density});
+                const auto *first = pixels.data() + (y * density + sy) * stride + x * density;
+                if(c.tint==neutral_tint)append(std::span{first, density});
+                else {
+                    std::array<std::uint32_t,4> row;
+                    for(unsigned sx=0;sx<density;++sx)row[sx]=tint_pixel(first[sx],c.tint);
+                    append(std::span<const std::uint32_t>{row.data(),density});
+                }
             }
         }
     }

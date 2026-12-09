@@ -67,7 +67,7 @@ inline std::optional<Cell> cell(const std::uint8_t *row) noexcept {
 inline std::optional<std::array<std::int32_t,4>> atlas_bounds(
     const scene_source::WorldGeometry &geometry,const Cell &cell,bool rectangle) {
     for(unsigned i=0;i<geometry.count;++i) {
-        const auto &uv=geometry.vertices[i].uv;
+        const auto &uv=geometry.vertex(i).uv;
         const bool right=rectangle ? i!=0 : (i&1)!=0;
         const bool bottom=rectangle ? i!=0 : (i&2)!=0;
         if(uv[0]!=float(right ? cell.right+1 : cell.left) ||

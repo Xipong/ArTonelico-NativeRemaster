@@ -74,6 +74,7 @@ namespace ps2::at1_text {bool state_requires_cold_boot(){return fixture::text_co
 namespace ps2::at1_texture_labels {bool state_requires_cold_boot(){return fixture::labels_cold_boot;}}
 namespace ps2::renderer::external {bool selected(){return false;}}
 namespace ps2::renderer {
+void advance_world_epoch(){++scene_source::world_epoch;}
 std::uint32_t reset_source_timeline(std::uint64_t){static std::uint32_t generation{};return ++generation;}
 }
 namespace ps2::dmac {void state(ps2::state::Stream&) {}}

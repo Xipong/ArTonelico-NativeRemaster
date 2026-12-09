@@ -59,6 +59,7 @@ constexpr std::uint32_t world_source_index(WorldIndexPattern pattern,unsigned ve
 class WorldMeshPack {
     using Topology=scene_source::WorldTopology;
     unsigned local_count_,primitive_count_;
+    std::span<const scene_source::WorldNormalPrefix> prefixes_;
 
 public:
     const scene_source::WorldGeometry &geometry;
@@ -77,10 +78,8 @@ public:
         }
         if(topology==Topology::points || topology==Topology::rectangle ||
            topology==Topology::lines || topology==Topology::line_strip) traits.arity=6;
-        traits.normal_prefix=std::ranges::any_of(std::span(geometry.vertices).first(geometry.count),
-            [](const auto &vertex) {
-                return vertex.normal_residual!=1.f || vertex.normal_prefix!=scene_source::Vector{};
-            });
+        prefixes_=geometry.normal_rows();
+        traits.normal_prefix=std::ranges::any_of(prefixes_,[](const auto &row){return !row.identity();});
         traits.metadata_words=local_count_*(traits.normal_prefix ? 23u : 18u);
     }
 
@@ -89,7 +88,7 @@ public:
     }
     unsigned vertex_count() const noexcept {return traits.arity*primitive_count_;}
 
-    bool rectangle_pair() const noexcept {
+    bool rectangle_pair() const {
         using Topology=scene_source::WorldTopology;
         const auto topology=geometry.topology;
         const bool list=topology==Topology::triangles && geometry.count==6;
@@ -101,7 +100,7 @@ public:
         if (!traits.unit_w || low[0]==high[0] || low[1]==high[1] || low[2]!=high[2]) return false;
         unsigned first{},second{};
         for (unsigned i=0;i<geometry.count;++i) {
-            const auto &p=geometry.vertices[i].local;
+            const auto &p=geometry.vertex(i).local;
             if (p[2]!=low[2] || p[3]!=1.f) return false;
             if ((p[0]!=low[0] && p[0]!=high[0]) || (p[1]!=low[1] && p[1]!=high[1])) return false;
             const unsigned bit=1u<<((p[0]==high[0]) | ((p[1]==high[1])<<1));
@@ -112,17 +111,18 @@ public:
         return (first|second)==15 && ((first&second)==9 || (first&second)==6);
     }
 
-    void pack(std::span<std::uint32_t> words) noexcept {
+    void pack(std::span<std::uint32_t> words) {
         assert(words.size()==size());
         const auto local_count=local_count_;
         const auto count=geometry.count;
-        traits.bounds.fill(geometry.vertices.front().local);
+        const auto first=geometry.vertex(0);
+        traits.bounds.fill(first.local);
         const auto write_vector=[&](unsigned at,const scene_source::Vector &value) {
             const auto bits=std::bit_cast<std::array<std::uint32_t,4>>(value);
             std::ranges::copy(bits,words.begin()+at);
         };
         for(unsigned i=0;i<count;++i) {
-            const auto &vertex=geometry.vertices[i];
+            const auto &vertex=geometry.vertex(i);
             traits.unit_w &= vertex.local[3]==1.f;
             const auto z_bits=std::bit_cast<std::uint32_t>(vertex.local[2]) & 0x7fffffffu;
             // Identity-model Z may flush a denormal while adding zero.
@@ -133,7 +133,7 @@ public:
                 traits.bounds[0][axis]=std::min(traits.bounds[0][axis],vertex.local[axis]);
                 traits.bounds[1][axis]=std::max(traits.bounds[1][axis],vertex.local[axis]);
             }
-            traits.uniform_rgba &= vertex.rgba==geometry.vertices.front().rgba;
+            traits.uniform_rgba &= vertex.rgba==first.rgba;
             const auto alpha=vertex.rgba>>24;
             traits.alpha_min=std::min(traits.alpha_min,alpha);
             traits.alpha_max=std::max(traits.alpha_max,alpha);
@@ -146,14 +146,14 @@ public:
             words[local_count*16+i]=vertex.rgba;
             words[local_count*17+i]=std::bit_cast<std::uint32_t>(vertex.fog);
             if(traits.normal_prefix) {
-                words[local_count*18+i]=std::bit_cast<std::uint32_t>(vertex.normal_residual);
-                write_vector(local_count*19+i*4,vertex.normal_prefix);
+                words[local_count*18+i]=std::bit_cast<std::uint32_t>(prefixes_[i].residual);
+                write_vector(local_count*19+i*4,prefixes_[i].blend);
             }
         }
         traits.rectangle_pair=rectangle_pair();
         for(unsigned i=count;i<local_count;++i) {
             const auto guard=i-count;
-            write_vector(i*4,guard<geometry.guard_count ? geometry.guard_previous[guard] : scene_source::Vector{});
+            write_vector(i*4,guard<geometry.guard_count ? geometry.guard_position(guard) : scene_source::Vector{});
             write_vector((local_count+i)*4,{});
             write_vector((2*local_count+i)*4,{});
             write_vector((3*local_count+i)*4,{});

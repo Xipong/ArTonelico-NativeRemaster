@@ -17,44 +17,99 @@ namespace ps2::renderer::queue {
 // advance to an index already published by the producer.
 template<class T>
 class OrderedPages {
-    // Allocate only the typed cells that this page actually carries. Their
-    // addresses stay stable while the single producer grows the next block.
-    // Each published command points directly at its own cell. The consumer
-    // never reads the producer's allocation cursor or block vector.
-    struct OperandStorage {
-        virtual ~OperandStorage()=default;
-        virtual void retire(void *cell) noexcept=0;
+    // Each marker carries a stable, type-erased cell. Pools are selected
+    // by the producer; the consumer never reads the pool registry or cursor.
+    template<class U> inline static constexpr char type_key=0;
+    struct Storage;
+    struct CellBase { Storage *owner{}; };
+    template<class U> struct Cell : CellBase { std::optional<U> item; };
+    struct Storage {
+        const void *const type;
+        explicit Storage(const void *key):type(key) {}
+        virtual ~Storage()=default;
+        virtual void retire(CellBase *) noexcept=0;
+        virtual void cancel(CellBase *) noexcept=0;
     };
-    template<class U> struct Operands final : OperandStorage {
-        using Cell=std::optional<U>;
-        explicit Operands(std::size_t size):remaining(size) {}
-        std::vector<std::unique_ptr<Cell[]>> blocks;
-        std::size_t remaining,capacity{},used{};
-        Cell *append() {
-            if(used==capacity) {
-                // Small allocations start with one cache-friendly block.
-                // Dense pages grow geometrically up to the exact page bound.
-                const auto first=std::max(std::size_t{1},std::size_t{512}/sizeof(Cell));
-                const auto count=std::min(remaining,capacity ? 2*capacity : first);
-                assert(count);
-                blocks.push_back(std::make_unique<Cell[]>(count));
-                remaining-=count;
-                capacity=count;
+    template<class U> struct Operands final : Storage {
+        explicit Operands(std::size_t size):Storage(&type_key<U>),remaining(size) {}
+        struct Block {
+            std::unique_ptr<Cell<U>[]> cells;
+            std::size_t count;
+        };
+        std::vector<Block> blocks;
+        std::size_t remaining,block{},used{};
+        CellBase *append() {
+            if(blocks.empty() || used==blocks[block].count) {
+                if(!blocks.empty() && block+1<blocks.size()) {
+                    // A canceled reservation may have crossed a typed block
+                    // boundary. Keep that empty block available for reuse.
+                    ++block;
+                } else {
+                    const auto first=std::max(std::size_t{1},std::size_t{512}/sizeof(Cell<U>));
+                    const auto count=std::min(remaining,blocks.empty() ? first : 2*blocks.back().count);
+                    assert(count);
+                    blocks.push_back({std::make_unique<Cell<U>[]>(count),count});
+                    remaining-=count;
+                    block=blocks.size()-1;
+                }
                 used=0;
             }
-            auto *cell=&blocks.back()[used];
-            cell->emplace();
+            auto *cell=&blocks[block].cells[used];
+            cell->owner=this;
+            cell->item.emplace();
             ++used;
             return cell;
         }
-        void retire(void *cell) noexcept override {static_cast<Cell *>(cell)->reset();}
+        void retire(CellBase *cell) noexcept override {static_cast<Cell<U> *>(cell)->item.reset();}
+        void cancel(CellBase *cell) noexcept override {
+            // The producer may cancel both its following prepared value and
+            // the newest unpublished marker, across a typed block boundary.
+            // Neither cell has been visible to the consumer.
+            while(!used && block) {
+                --block;
+                used=blocks[block].count;
+            }
+            assert(used && cell==&blocks[block].cells[used-1]);
+            retire(cell);
+            --used;
+        }
     };
+public:
+    class Operand {
+        friend class OrderedPages;
+        CellBase *cell_{};
+        explicit Operand(CellBase *cell):cell_(cell) {}
+    public:
+        Operand()=default;
+        explicit operator bool() const noexcept {return cell_!=nullptr;}
+        template<class U> U *get() noexcept {
+            if(!cell_ || cell_->owner->type!=&type_key<U>)return nullptr;
+            auto &item=static_cast<Cell<U> *>(cell_)->item;
+            return item ? std::addressof(*item) : nullptr;
+        }
+        template<class U> const U *get() const noexcept {
+            if(!cell_ || cell_->owner->type!=&type_key<U>)return nullptr;
+            const auto &item=static_cast<const Cell<U> *>(cell_)->item;
+            return item ? std::addressof(*item) : nullptr;
+        }
+        void retire() noexcept {
+            if(cell_)cell_->owner->retire(cell_);
+            cell_=nullptr;
+        }
+        void cancel() noexcept {
+            if(cell_)cell_->owner->cancel(cell_);
+            cell_=nullptr;
+        }
+    };
+    static_assert(sizeof(Operand)==sizeof(void *));
+private:
     struct Page {
         explicit Page(std::uint64_t first, std::size_t count)
             : first(first), items(std::make_unique_for_overwrite<T[]>(count)) {}
         const std::uint64_t first;
         std::unique_ptr<T[]> items;
-        std::unique_ptr<OperandStorage> operands,extended_payloads;
+        std::vector<std::unique_ptr<Storage>> operands;
+        std::unique_ptr<Storage> extended_payloads;
         std::atomic<Page *> next{nullptr};
     };
     std::size_t size_{};
@@ -128,7 +183,7 @@ public:
     // Preparing across a boundary can fail or precede a refused post; it
     // does not transfer the producer's current page or publish the marker.
     template<class U,bool ExtendedPayload=false>
-    std::optional<U> *append_operand(std::uint64_t sequence) {
+    Operand append_operand(std::uint64_t sequence) {
         assert(write_ && sequence >= write_->first);
         auto *page = write_;
         if (sequence - write_->first >= size_) {
@@ -136,13 +191,19 @@ public:
             if (!reserved_) reserved_ = std::make_unique<Page>(sequence, size_);
             page = reserved_.get();
         }
-        auto &pool=ExtendedPayload ? page->extended_payloads : page->operands;
-        if (!pool)pool=std::make_unique<Operands<U>>(size_);
-        return static_cast<Operands<U> *>(pool.get())->append();
-    }
-    void retire_operand(void *cell) noexcept {
-        assert(read_ && read_->operands && cell);
-        read_->operands->retire(cell);
+        if constexpr(ExtendedPayload) {
+            auto &pool=page->extended_payloads;
+            if(!pool)pool=std::make_unique<Operands<U>>(size_);
+            assert(pool->type==&type_key<U>);
+            return Operand(static_cast<Operands<U> *>(pool.get())->append());
+        } else {
+            for(const auto &pool:page->operands)
+                if(pool->type==&type_key<U>)return Operand(static_cast<Operands<U> *>(pool.get())->append());
+            auto pool=std::make_unique<Operands<U>>(size_);
+            auto *typed=pool.get();
+            page->operands.push_back(std::move(pool));
+            return Operand(typed->append());
+        }
     }
 };
 

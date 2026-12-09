@@ -9,6 +9,7 @@
 #include "world_mesh_cache.hpp"
 #include "world_mesh_packing.hpp"
 #include "at1_world_uv_endpoint.hpp"
+#include "graphics_release_queue.hpp"
 #include "native_texture_cache.hpp"
 #include "native_surface_resample.hpp"
 #include "at1_camera_projection.hpp"
@@ -1881,6 +1882,9 @@ struct WorldFloorClip {
             !std::memcmp(planes.data(),state.floor_planes.data(),plane_count*sizeof(planes[0]));
     }
 };
+// Only source-visible resident UV leases need deferred destruction.
+// A transient sampled encoder value stays entirely on graphics.
+GraphicsReleaseQueue world_uv_releases;
 struct WorldUvNumber {
     unsigned arena{};
     WorldParameters value;
@@ -4982,6 +4986,7 @@ static void prepare_map_ordered_pipeline(Context &ctx) {
 }
 
 bool scene_init(Context &ctx) {
+    live::world_uv_releases.reopen();
     if (!init_scene(ctx)) return false;
     live::surface_resampler.prepare(ctx.device);
     // Every shader/attachment program exists before source publication.
@@ -5457,7 +5462,8 @@ SceneCanvas scene_canvas(const at1::native_ui::CanvasTarget &target, const at1::
     ::at1::VisualContent content;
     content.add(canvas.width);content.add(canvas.height);content.add(canvas.raster_scale);
     content.add(canvas.glyph_mode);content.add(canvas.glyph_opacity);
-    content.bytes(std::as_bytes(std::span(canvas.rgba)));
+    content.bytes(std::as_bytes(std::span(canvas.pixels())));
+    if(canvas.tint!=at1::native_ui::neutral_tint)content.add(canvas.tint);
     content.bytes(std::as_bytes(std::span(canvas.glyphs)));
     content.bytes(std::as_bytes(std::span(canvas.chrome)));
     content.add(canvas.ink_opacity);content.add(canvas.ink_rgb);
@@ -6068,7 +6074,7 @@ live::WorldDrawParameters world_uniform(const SceneWorldDraw &draw,const live::G
             state.xy_kind[2]+=8.f;
         if (mesh.uniform_rgba) {
             state.xy_kind[2]+=16.f;
-            state.floor_info[2]=object.geometry->vertices.front().rgba;
+            state.floor_info[2]=object.geometry->vertex(0).rgba;
         }
     }
     if (object.floor_plane_count) {
@@ -6114,7 +6120,7 @@ live::WorldFloorClip &world_floor_clip(const live::WorldMesh &mesh,const live::W
     FloorPolygon polygon{},next{};
     unsigned count=state.floor_info[1];
     for(unsigned i=0;i<count;++i) {
-        const auto &vertex=mesh.source->vertices[i];
+        const auto &vertex=mesh.source->vertex(i);
         auto &corner=polygon[i];
         // Match the source shader's column multiply and ordered additions.
         for(unsigned row=0;row<4;++row) {
@@ -6247,8 +6253,7 @@ live::WorldModelUniform world_model_uniform(const scene_source::WorldDraw &sourc
         std::optional<std::int64_t> raster_time={}) {
     if(!source.program)return {};
     const auto &p=*source.program;
-    live::WorldModelUniform result{{p.program,1,0,0},p.camera,p.normal,p.eye,p.fog,p.clip,p.color,p.coefficients,p.lights,p.light_color,p.blend};
-    if(source.visual_normal)result.normal=*source.visual_normal;
+    live::WorldModelUniform result{{p.program,1,0,0},p.camera,source.visual_normal ? *source.visual_normal : p.normal_matrix(),p.eye,p.fog,p.clip,p.color,p.coefficients,p.lights,p.light_color,p.blend};
     if(source.visual_blend)result.blend=*source.visual_blend;
     if(source.visual || source.visual_updates || source.placement_visual || source.placement_updates) {
         result.camera=scene_camera::multiply(source.source.camera.projection,source.source.camera.view);
@@ -6257,13 +6262,8 @@ live::WorldModelUniform world_model_uniform(const scene_source::WorldDraw &sourc
         if (p.program==3 || p.program==4) result.eye=source.source.camera.eye;
     }
     if(p.uv) {
-        std::shared_ptr<const live::WorldUvResident> value;
-        std::optional<scene_source::uv_endpoint::Words> endpoint;
-        {
-            std::lock_guard lock(p.uv->mutex);
-            value=std::dynamic_pointer_cast<const live::WorldUvResident>(p.uv->resident);
-            endpoint=p.uv->endpoint;
-        }
+        const auto value=std::dynamic_pointer_cast<const live::WorldUvResident>(p.uv->resident());
+        const auto endpoint=p.uv->endpoint();
         // A captured number or an authored literal already supplies the two
         // exact vertex operands. Put them in the sampled model uniform once.
         // Vertex-produced values can depend on this sample's camera or skin.
@@ -6464,7 +6464,8 @@ void scene_world_draw(SceneWorldDraw draw) {
     SC.gen->requires_visual_scene=true;
     SC.gen->surface_layout.color=access.color; SC.gen->surface_layout.depth=access.depth;
     const auto mesh=LV.world_resources.get({object.lifetime,object.resource,object.geometry->variant},object.geometry,
-        [&] { return resident_mesh(object.geometry); });
+        [&] { return resident_mesh(object.geometry); },
+        [](const auto &prior,const auto &next){return prior.equivalent_ordered_mesh(next);});
     auto &parameters=previous==LV.world_states.end() ? LV.world_states.try_emplace(instance_key).first->second : previous->second;
     parameters.resource=object.resource;
     const bool same_image=[&] {
@@ -6549,7 +6550,7 @@ void scene_world_draw(SceneWorldDraw draw) {
                 native_sprite_sampling::apply_atlas_u(words.data(),bounds);
         }
         if (!surface && object.geometry->topology==scene_source::WorldTopology::rectangle && (setup[0]&(2u|16u))==(2u|16u)) {
-            const auto &a=object.geometry->vertices[0].uv,&b=object.geometry->vertices[1].uv;
+            const auto &a=object.geometry->vertex(0).uv,&b=object.geometry->vertex(1).uv;
             const native_sprite_sampling::Footprint footprint{
                 {native_sprite_sampling::continuous_span(a[0],b[0]),native_sprite_sampling::continuous_span(a[1],b[1])},
                 native_sprite_sampling::Chart::continuous_uv};
@@ -6575,11 +6576,14 @@ void scene_world_draw(SceneWorldDraw draw) {
         if (draw.native_image && draw.native_image->palette && !draw.replacement &&
             (qmap || object.atlas_cell) && object.geometry->count<=4 && !object.program &&
             !object.floor_plane_count) {
-            const auto &first=object.geometry->vertices.front().uv;
+            const auto &first=object.geometry->vertex(0).uv;
             std::array<float,4> uv{first[0],first[1],first[0],first[1]};
-            for (const auto &vertex:std::span(object.geometry->vertices).first(object.geometry->count)) for (unsigned axis=0;axis<2;++axis) {
-                uv[axis]=std::min(uv[axis],vertex.uv[axis]);
-                uv[axis+2]=std::max(uv[axis+2],vertex.uv[axis]);
+            for (unsigned i=0;i<object.geometry->count;++i) {
+                const auto vertex=object.geometry->vertex(i);
+                for (unsigned axis=0;axis<2;++axis) {
+                    uv[axis]=std::min(uv[axis],vertex.uv[axis]);
+                    uv[axis+2]=std::max(uv[axis+2],vertex.uv[axis]);
+                }
             }
             std::array<unsigned,4> taps{};
             if (native_sprite_sampling::atlas_opacity_taps(words.data(),uv,taps)) atlas_taps=taps;
@@ -8916,8 +8920,8 @@ WorldParameters own_world_uv_slice(NativeBufferSlice slice) {
     return {slice,SceneBuffer(slice.buffer,[](At1VkBuffer buffer){at1VkBufferRelease(buffer);})};
 }
 
-std::shared_ptr<WorldUvResident> resident_world_uv_words(std::array<std::uint32_t,2> words) {
-    auto result=std::make_shared<WorldUvResident>();
+std::shared_ptr<WorldUvResident> resident_world_uv_words(std::array<std::uint32_t,2> words,bool source_visible=false) {
+    auto result=source_visible ? world_uv_releases.make<WorldUvResident>() : std::make_shared<WorldUvResident>();
     result->device=LV.ctx.device;
     auto &entry=world_uv_literals[words];
     result->number=entry.lock();
@@ -8946,7 +8950,7 @@ std::shared_ptr<WorldUvResident> materialize_world_uv(At1VkEncoder encoder,
     auto result=std::make_shared<WorldUvResident>();
     result->device=LV.ctx.device;
     if(!expression.geometry || !expression.program || !expression.geometry->count ||
-       expression.vertex>=expression.geometry->count || expression.geometry->count>expression.geometry->vertices.size())
+       expression.vertex>=expression.geometry->count || expression.geometry->count>expression.geometry->vertex_extent())
         throw std::runtime_error("Native UV value has an invalid authored vertex");
     scene_source::WorldDraw object;
     object.geometry=expression.geometry;object.program=expression.program;
@@ -8954,7 +8958,8 @@ std::shared_ptr<WorldUvResident> materialize_world_uv(At1VkEncoder encoder,
     // lease while sharing the same real allocation address for retirement.
     const auto key=SceneWork::WorldResourceKey{expression.lifetime,
         expression.resource^0x0080000000000000ull,expression.geometry->variant};
-    const auto resident=LV.world_resources.get(key,object.geometry,[&] { return resident_mesh(object.geometry); });
+    const auto resident=LV.world_resources.get(key,object.geometry,[&] { return resident_mesh(object.geometry); },
+        [](const auto &prior,const auto &next){return prior.equivalent_ordered_mesh(next);});
     const auto &mesh=*resident;
     WorldUniform state{};state.model=model;state.metadata_words=mesh.metadata_words;
     state.floor_info[3]=mesh.local_words;
@@ -9021,28 +9026,46 @@ std::shared_ptr<WorldUvResident> materialize_world_uv(At1VkEncoder encoder,
 
 std::shared_ptr<const WorldUvResident> resolve_world_uv_value(const std::shared_ptr<scene_source::WorldUvValue> &value) {
     if(!value)return {};
-    std::shared_ptr<const scene_source::WorldUvExpression> expression;
-    {
-        std::lock_guard lock(value->mutex);
-        if(const auto resident=std::dynamic_pointer_cast<const WorldUvResident>(value->resident)) {
-            if(resident->device!=LV.ctx.device)throw std::runtime_error("Native UV value belongs to a retired device");
-            return resident;
-        }
-        expression=value->source;
+    const auto resident_for=[](const auto &current) {
+        auto resident=std::dynamic_pointer_cast<const WorldUvResident>(current->resident());
+        if(resident && resident->device!=LV.ctx.device)
+            throw std::runtime_error("Native UV value belongs to a retired device");
+        return resident;
+    };
+    if(auto resident=resident_for(value))return resident;
+    struct Pending {
+        std::shared_ptr<scene_source::WorldUvValue> value;
+        std::shared_ptr<const scene_source::WorldUvExpression> expression;
+    };
+    const auto publish=[](const auto &current,const auto &expression) {
+        auto result=resident_world_uv_words(scene_source::world_uv_words(current).value(),true);
+        // Only a producer within this source frame can move with its camera.
+        // Older untouched history is a captured numeric value, not another scene.
+        if(expression->frame==current->frame &&
+           (expression->kind!=scene_source::WorldUvExpression::Kind::constant || expression->literal_animation))
+            result->sampled_source=expression;
+        current->publish_resident(result);
+        return result;
+    };
+    std::vector<Pending> pending;
+    auto current=value;
+    std::shared_ptr<const WorldUvResident> result;
+    // The dependency graph is an authored last-writer chain. Resolve it
+    // bottom-up, without recursive graphics-stack consumption or repeated
+    // numeric traversal. A later visual sample can use each resident binding.
+    while(current) {
+        if((result=resident_for(current)))break;
+        auto expression=current->source_snapshot();
+        if(!expression)throw std::runtime_error("Native UV value has no source or resident lease");
+        auto dependency=expression->program ? expression->program->uv : nullptr;
+        if(!dependency) {result=publish(current,expression);break;}
+        pending.push_back({std::move(current),std::move(expression)});
+        current=std::move(dependency);
     }
-    if(!expression)throw std::runtime_error("Native UV value has no source or resident lease");
-    // A later visual sample may move a dependency, so retain its render
-    // binding while the source expression is available.
-    if(expression->program)resolve_world_uv_value(expression->program->uv);
-    auto result=resident_world_uv_words(scene_source::world_uv_words(value).value());
-    // Only a producer within this source frame can move with its camera.
-    // Older untouched history is a captured numeric value, not another scene.
-    if(expression->frame==value->frame &&
-       (expression->kind!=scene_source::WorldUvExpression::Kind::constant || expression->literal_animation))
-        result->sampled_source=expression;
-    {
-        std::lock_guard lock(value->mutex);
-        value->resident=result;value->source.reset();
+    while(!pending.empty()) {
+        auto &next=pending.back();
+        result=publish(next.value,next.expression);
+        pending.pop_back();
     }
     return result;
 }
@@ -9050,8 +9073,7 @@ std::shared_ptr<const WorldUvResident> resolve_world_uv_value(const std::shared_
 std::shared_ptr<const WorldUvResident> retained_world_uv_value(
         const std::shared_ptr<scene_source::WorldUvValue> &value) {
     if(!value)return {};
-    std::lock_guard lock(value->mutex);
-    const auto resident=std::dynamic_pointer_cast<const WorldUvResident>(value->resident);
+    const auto resident=std::dynamic_pointer_cast<const WorldUvResident>(value->resident());
     if(!resident || resident->device!=LV.ctx.device)
         throw std::runtime_error("Authored UV value has no resident resource lease");
     return resident;
@@ -9063,31 +9085,50 @@ using WorldUvSamples=std::unordered_map<std::shared_ptr<const WorldUvResident>,s
 std::shared_ptr<const WorldUvResident> sample_world_uv_value(At1VkEncoder encoder,
         const std::shared_ptr<scene_source::WorldUvValue> &value,std::int64_t time_ns,
         WorldUvSamples &samples,const std::function<void()> &before_compute) {
-    const auto source=resolve_world_uv_value(value);
-    if(!source || !source->sampled_source)return source;
-    if(auto prior=samples.find(source);prior!=samples.end())return prior->second;
-    const auto &expression=*source->sampled_source;
-    std::shared_ptr<const WorldUvResident> sampled=source;
-    if(expression.kind==scene_source::WorldUvExpression::Kind::constant) {
-        if(expression.literal_animation) {
-            const auto literal=visual_state::sample_uv_literal(expression.literal_animation,time_ns);
-            if(literal!=expression.literal)sampled=resident_world_uv_words(literal);
+    auto current=resolve_world_uv_value(value);
+    struct Pending {
+        std::shared_ptr<const WorldUvResident> source,dependency;
+        scene_source::Matrix model;
+        WorldModelUniform program;
+    };
+    std::vector<Pending> pending;
+    std::shared_ptr<const WorldUvResident> sampled;
+    for(;;) {
+        if(!current || !current->sampled_source) {sampled=current;break;}
+        if(auto prior=samples.find(current);prior!=samples.end()) {sampled=prior->second;break;}
+        const auto &expression=*current->sampled_source;
+        if(expression.kind==scene_source::WorldUvExpression::Kind::constant) {
+            sampled=current;
+            if(expression.literal_animation) {
+                const auto literal=visual_state::sample_uv_literal(expression.literal_animation,time_ns);
+                if(literal!=expression.literal)sampled=resident_world_uv_words(literal);
+            }
+            samples.emplace(current,sampled);
+            break;
         }
-    } else {
+        // Preserve the original top-down pose sampling order, then emit
+        // compute from the oldest dependency to the newest consumer.
         scene_source::WorldDraw object;
-        object.model=expression.model;object.source.camera=expression.camera;object.program=expression.program;
+        object.model=expression.model_matrix();object.source.camera=expression.camera;object.program=expression.program;
         object.visual=expression.visual;object.animation=expression.animation;object.animation_joint=expression.animation_joint;
         visual_state::evaluate_into(object,{0,time_ns});
-        const auto program=world_model_uniform(object);
-        const auto dependency=expression.program ? sample_world_uv_value(encoder,expression.program->uv,
-            time_ns,samples,before_compute) : nullptr;
+        auto program=world_model_uniform(object);
+        auto dependency=expression.program ? retained_world_uv_value(expression.program->uv) : nullptr;
+        pending.push_back({std::move(current),dependency,object.model,std::move(program)});
+        current=std::move(dependency);
+    }
+    while(!pending.empty()) {
+        const auto &next=pending.back();
+        const auto &expression=*next.source->sampled_source;
         scene_source::WorldDraw original;
         original.program=expression.program;original.source.camera=expression.camera;original.visual=expression.visual;
-        const auto original_dependency=expression.program ? retained_world_uv_value(expression.program->uv) : nullptr;
-        if(object.model!=expression.model || program!=world_model_uniform(original) || dependency!=original_dependency)
-            sampled=materialize_world_uv(encoder,expression,program,object.model,dependency,before_compute);
+        auto result=next.source;
+        if(next.model!=expression.model_matrix() || next.program!=world_model_uniform(original) || sampled!=next.dependency)
+            result=materialize_world_uv(encoder,expression,next.program,next.model,sampled,before_compute);
+        samples.emplace(next.source,result);
+        sampled=std::move(result);
+        pending.pop_back();
     }
-    samples.emplace(source,sampled);
     return sampled;
 }
 
@@ -9416,10 +9457,10 @@ public:
             if (mesh.topology==Topology::strip) corners_[0]=corners_[1];
             corners_[1]=corners_[2];
         } else {
-            corners_[0]=project(mesh.vertices[first].local);
-            corners_[1]=project(mesh.vertices[local+1].local);
+            corners_[0]=project(mesh.vertex(first).local);
+            corners_[1]=project(mesh.vertex(local+1).local);
         }
-        corners_[2]=project(mesh.vertices[local+2].local);
+        corners_[2]=project(mesh.vertex(local+2).local);
         next_triangle_=triangle+1;
         const auto &[a,b,c]=corners_;
         if (!a || !b || !c) return result;
@@ -9477,8 +9518,8 @@ public:
         // and the shared uniforms, and its clip-space output is invariant.
         for (unsigned i=0;i<3;++i) for (unsigned j=0;j<3;++j) {
             if (a.footprint.xy[i]!=b.footprint.xy[j] || a.indices[i]==b.indices[j]) continue;
-            const auto &p=mesh.vertices[a.indices[i]].local;
-            const auto &q=mesh.vertices[b.indices[j]].local;
+            const auto &p=mesh.vertex(a.indices[i]).local;
+            const auto &q=mesh.vertex(b.indices[j]).local;
             for (unsigned axis=0;axis<3;++axis)
                 if (std::bit_cast<std::uint32_t>(p[axis])!=std::bit_cast<std::uint32_t>(q[axis])) return false;
         }
@@ -9732,7 +9773,7 @@ public:
             id.route,draw_trace::number(id.source),draw_trace::number(id.next),
             draw_trace::number(id.serial),draw_trace::number(stream_),ordinal,
             draw_trace::number(object.lifetime),draw_trace::number(object.instance),
-            draw_trace::number(object.resource),draw_trace::number(node.mesh->source->revision),
+            draw_trace::number(object.resource),draw_trace::number(object.geometry->revision),
             draw_trace::number(setup),draw_trace::number(image),decision,draw_trace::number(depth.resource),
             depth_mask,domain,unsigned(material.depth),unsigned(material.effect),gates,unsigned(material.alpha),unsigned(material.reference),
             unsigned(node.material->authored.alpha_fail),node.material->setup[14],unsigned(node.material->atlas_alpha.known),
@@ -15482,6 +15523,8 @@ void scene_submitted() {
     else LV.retired=std::move(depth_writers);
 }
 
+void retire_world_uv_releases() noexcept {live::world_uv_releases.drain();}
+
 void scene_shutdown(bool descriptor_caches_alive) noexcept {
     using namespace live;
     // Function-local descriptor caches are constructed after Vulkan startup;
@@ -15520,6 +15563,7 @@ void scene_shutdown(bool descriptor_caches_alive) noexcept {
     world_floor_polygons.reset(); world_floor_indices.reset(); world_identity_roster.reset();
     for (auto &arena:world_uv_values) arena.reset();
     world_uv_operations.reset(); world_uv_constants.reset(); world_uv_literals.clear(); field_params.reset();
+    world_uv_releases.close();
 
     const auto pipelines=[&](auto &cache) {
         for (auto &[key,pipeline]:cache) release(pipeline,memlog::del_rpipe);

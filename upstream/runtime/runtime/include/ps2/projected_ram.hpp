@@ -65,15 +65,32 @@ public:
         slices_.merge(replacement);
         update_bounds();
     }
-    void copy_range(std::uint32_t to,std::uint32_t from,std::uint32_t bytes) {
-        // Retain source versions before splitting an overlapping destination.
+    struct Gap {std::uint32_t offset,bytes;};
+    using CpuGaps=std::vector<Gap>;
+
+    // No plan means plain memmove. Otherwise only the gaps between copied
+    // projections have live CPU bytes. Freeze those gaps before notifying
+    // observers: an observer can materialize a destination slice in place.
+    std::optional<CpuGaps> copy_range(std::uint32_t to,std::uint32_t from,std::uint32_t bytes) {
+        if(to==from)return CpuGaps{};
         Map copied;
+        CpuGaps gaps;
+        auto cursor=from;
         visit(from,from+bytes,[&](auto lo,auto end,const auto &source,auto extent,auto offset) {
+            if(lo>cursor)gaps.push_back({cursor-from,lo-cursor});
             copied.emplace_hint(copied.end(),to+(lo-from),Slice{to+(end-from),extent,offset,source});
+            cursor=end;
         });
+        if(copied.empty()) {
+            replace(to,to+bytes);
+            return {};
+        }
+        if(cursor<from+bytes)gaps.push_back({cursor-from,from+bytes-cursor});
+        if(to>from)std::reverse(gaps.begin(),gaps.end());
         replace(to,to+bytes);
         slices_.merge(copied);
         update_bounds();
+        return gaps;
     }
     void observe(std::uint32_t at,std::uint32_t end,std::uint8_t *ram) {
         if(!intersects(at,end))return;

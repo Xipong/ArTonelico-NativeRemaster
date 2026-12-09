@@ -59,6 +59,20 @@ struct FrameDigest {
     }
 };
 
+// Only the EE captures live RAM and registers. The returned observation
+// owns every source byte needed by a later digest or spool writer.
+inline FrameDigest capture_frame_digest(std::uint64_t frame,unsigned slices) {
+    const auto size = kRamSize / slices;
+    const auto address = static_cast<std::uint32_t>((frame % slices) * size);
+    auto snapshot = snapshot_deferred_ram_region(address, size);
+    const auto ram_hash = snapshot ? 0 : hash_bytes(ram_access_range(address, size), size);
+    return FrameDigest{frame, {
+        hash_bytes(g_spr, kScratchpadSize), hash_bytes(g_cpu.r, sizeof g_cpu.r),
+        hash_bytes(&g_cpu.hi, sizeof g_cpu.hi), hash_bytes(&g_cpu.lo, sizeof g_cpu.lo),
+        hash_bytes(g_cpu.f, sizeof g_cpu.f), g_cpu.sa, g_cpu.pc & ~kUnwind, now(), frame},
+        ram_hash,std::move(snapshot),{}};
+}
+
 class DigestSequence {
     // While an older GPU result is outstanding, fully known frames only
     // need their final term and ordinal. Consecutive terms share one record.
@@ -86,6 +100,13 @@ class DigestSequence {
             run->sealed=true;
         }
     }
+    void append_sample(FrameDigest sample,auto &emit) {
+        if(sample.snapshot && !sample.snapshot->ready()) {
+            sample.storage=sample.snapshot->retain_cpu(spool_);
+            pending_.emplace_back(std::move(sample));
+        } else if(pending_.empty())emit_term(sample.frame,sample.finish(),emit);
+        else append_ready(sample.frame,sample.finish());
+    }
 public:
     explicit DigestSequence(std::size_t resident_bytes=kRamSize)
         :spool_(resident_bytes,kRamSize) {}
@@ -103,22 +124,13 @@ public:
             pending_.pop_front();
         }
     }
+    void accept(FrameDigest sample,auto emit) {
+        if(!pending_.empty())drain(false,emit);
+        append_sample(std::move(sample),emit);
+    }
     void sample(std::uint64_t frame,unsigned slices,auto emit) {
         if(!pending_.empty())drain(false,emit);
-        const auto size = kRamSize / slices;
-        const auto address = static_cast<std::uint32_t>((frame % slices) * size);
-        auto snapshot = snapshot_deferred_ram_region(address, size);
-        const auto ram_hash = snapshot ? 0 : hash_bytes(ram_access_range(address, size), size);
-        FrameDigest sample{frame, {
-            hash_bytes(g_spr, kScratchpadSize), hash_bytes(g_cpu.r, sizeof g_cpu.r),
-            hash_bytes(&g_cpu.hi, sizeof g_cpu.hi), hash_bytes(&g_cpu.lo, sizeof g_cpu.lo),
-            hash_bytes(g_cpu.f, sizeof g_cpu.f), g_cpu.sa, g_cpu.pc & ~kUnwind, now(), frame},
-            ram_hash,std::move(snapshot),{}};
-        if(sample.snapshot && !sample.snapshot->ready()) {
-            sample.storage=sample.snapshot->retain_cpu(spool_);
-            pending_.emplace_back(std::move(sample));
-        } else if(pending_.empty())emit_term(frame,sample.finish(),emit);
-        else append_ready(frame,sample.finish());
+        append_sample(capture_frame_digest(frame,slices),emit);
     }
     void reset() {
         pending_.clear();

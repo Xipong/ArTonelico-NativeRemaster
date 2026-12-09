@@ -136,7 +136,7 @@ bool Ring::put(Message message) {
     auto *extended=message.header.bytes>Slot::inline_size ? prepare_extended(write_) : nullptr;
     auto &slot = commands_.producer_at(write_);
     slot.extended=extended;
-    slot.operand=std::exchange(prepared_,nullptr);
+    slot.operand=std::exchange(prepared_,Operand{});
     slot.clock = producer_clock_;
     slot.header = message.header;
     if (message.header.bytes) std::memcpy(slot.bytes(), message.data, message.header.bytes);
@@ -359,7 +359,7 @@ void Ring::pop() {
     }
     // Retire transport ownership at the marker, even at an idle page tail.
     // A partial delivery still owns its cell until it actually calls pop().
-    if(auto *cell=commands_.consumer_at(read_).operand)commands_.retire_operand(cell);
+    commands_.consumer_at(read_).operand.retire();
     ++read_;
     tail_.store(read_, std::memory_order_release);
     if (producer_waiting_.load(std::memory_order_relaxed)) [[unlikely]] wake_producer();

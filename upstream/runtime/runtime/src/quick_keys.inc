@@ -165,7 +165,7 @@ bool retry_later(unsigned bit, int slot) {
 // stick values, the pressure of L2 and R2, plugged in or not), and every kCheckEvery frames a checkpoint: a hash of what the game has
 // done so far. The file is text, one line each, next to the quick save it began from (<state>.inputs). A replay (--replay) gives the
 // game the same pad states at the same frames, and compares each checkpoint; the first one that differs says where the game went
-// another way. Only the emulation thread touches this; the host's keys reach it through latch_pads in system.cpp, which is what makes
+// another way. Only the emulation thread captures input and RAM; a separate owner writes the recording. Host keys reach the EE through latch_pads in system.cpp, which is what makes
 // a window run the same as a headless one (the game gets the host's state at the frame boundary, not at some moment inside a frame).
 //
 // What a checkpoint covers: kSlices slices of the EE memory, one slice per frame in turn (the whole memory within kSlices frames, at
@@ -175,19 +175,16 @@ bool retry_later(unsigned bit, int slot) {
 constexpr unsigned kCheckEvery = 15;
 constexpr unsigned kSlices = 64;
 unsigned g_slices = kSlices;  // a replay uses the recording's own number
-constexpr int kFlushEvery = 60;        // frames; the file is written this often, so a crash loses at most a second
+constexpr int kFlushEvery = 60;        // frames between requested flushes; a stalled writer can increase the crash-loss window
 constexpr std::size_t kKeepRuns = 10;  // run_*.inputs files kept
 
 struct Recorder {
-    std::FILE *file = nullptr;
-    ReplayJournal journal;
-    bool seekable = true;
+    std::unique_ptr<AsyncReplayRecord> sink;
     fs::path path;
     fs::path state;  // the quick save it began from, empty for the power-on
     PadSample last[2];
     bool first = true;
     std::string pad_lines;
-    DigestSequence digests;
     std::string error;
     std::uint64_t began = 0;
     int unflushed = 0;
@@ -209,44 +206,42 @@ void recording_error(const char *operation,int code) {
     recording_error(operation,std::error_code(code ? code : EIO,std::generic_category()));
 }
 
+bool recording_active() {
+    if(!g_rec.sink)return false;
+    if(const auto failure=g_rec.sink->failure();failure && g_rec.error.empty())
+        recording_error(failure->operation,failure->code);
+    return g_rec.error.empty();
+}
+
 void close_recording() {
-    if (auto *file = std::exchange(g_rec.file, nullptr)) {
-        if (std::fclose(file) && g_rec.error.empty()) recording_error("close", errno);
+    if(g_rec.sink) {
+        g_rec.sink->close();
+        (void)recording_active();
+        g_rec.sink.reset();
     }
-    g_rec.digests.reset();
-    g_rec.journal = {};
     g_rec.pad_lines.clear();
-    g_rec.unflushed = 0;
+    g_rec.unflushed=0;
 }
 
-void complete_recorded_digest(std::uint64_t frame, std::uint64_t chain) {
-    if (frame % kCheckEvery == 0 && g_rec.error.empty() &&
-        !g_rec.journal.complete(g_rec.file, frame, static_cast<std::uint32_t>(chain ^ (chain >> 32))))
-        recording_error("update checkpoint in", errno);
-}
-
-bool rec_flush(bool final, std::string_view trailer = {}) {
-    if (!g_rec.file) return false;
-    // Pipes cannot revisit an emitted line. Regular recordings can flush
-    // every pad at the 60-frame boundary without waiting for a GPU receipt.
+bool rec_flush(bool final,std::string_view trailer={}) {
+    if(!recording_active())return false;
+    // Explicit header/report/finalization boundary only. The periodic
+    // recording flush is carried by the frame's async packet instead.
     try {
-        g_rec.digests.drain(final, complete_recorded_digest);
-        g_rec.journal.buffer += trailer;
-        if (g_rec.error.empty() && !g_rec.journal.flush(g_rec.file,g_rec.seekable)) recording_error("write", errno);
+        if(!g_rec.sink->flush(final,std::string(trailer)))return recording_active();
     } catch(const std::system_error &error) {
         recording_error("flush checkpoints for",error.code());
-    }
-    if (!g_rec.error.empty()) {
-        close_recording();
         return false;
     }
-    g_rec.unflushed = 0;
-    return true;
+    g_rec.unflushed=0;
+    return recording_active();
 }
 
 void record_stop() {
-    if (!g_rec.file) return;
-    if (rec_flush(true, g_rec.pad_lines + "e " + std::to_string(g_rec.last_frame) + "\n")) close_recording();
+    if(!g_rec.sink)return;
+    if(recording_active())
+        (void)rec_flush(true,g_rec.pad_lines+"e "+std::to_string(g_rec.last_frame)+"\n");
+    close_recording();
 }
 
 // Where the memory card of a recording is. The card is part of what the game sees (it reads it at the start and at every save), so a
@@ -261,25 +256,35 @@ void record_start(const fs::path &file, const fs::path &state, CardAt card_at) {
     fs::create_directories(file.parent_path(), error);
     g_rec.path = file;
     g_rec.error.clear();
-    g_rec.file = os::open(os::utf8(file), "wb");
-    if (!g_rec.file) {
-        recording_error("open", errno);
+    auto *opened=os::open(os::utf8(file),"wb");
+    if(!opened) {
+        recording_error("open",errno);
         return;
     }
     std::fpos_t start{};
-    g_rec.seekable = std::fgetpos(g_rec.file, &start) == 0;
+    const bool seekable=std::fgetpos(opened,&start)==0;
+    try {
+        g_rec.sink=std::make_unique<AsyncReplayRecord>(opened,seekable,kCheckEvery);
+    } catch(const std::system_error &error) {
+        std::fclose(opened);
+        recording_error("start writer for",error.code());
+        return;
+    } catch(...) {
+        std::fclose(opened);
+        recording_error("start writer for",ENOMEM);
+        return;
+    }
     g_rec.state = state;
     g_rec.first = true;
-    g_rec.digests.reset();
     g_rec.began = g_frames;
     g_rec.last_frame = g_frames;
-    g_rec.journal.buffer = "ps2-inputs 1\ncheck-every " + std::to_string(kCheckEvery) + " slices " + std::to_string(kSlices) + "\n";
-    g_rec.journal.buffer += std::string("pal ") + (g_options.pal ? "1" : "0") + "\n";
-    g_rec.journal.buffer += "game-data " + g_options.game_data_dir + "\n";
-    if (state.empty()) g_rec.journal.buffer += "start power-on frame 0\n";
-    else g_rec.journal.buffer += "start state " + os::utf8(state.filename()) + " frame " + std::to_string(g_frames) + "\n";
-    g_rec.journal.buffer += "recorded " + stamp() + "\n";
-    if (g_options.rtc_epoch) g_rec.journal.buffer += "rtc " + std::to_string(g_options.rtc_epoch) + "\n";
+    std::string header = "ps2-inputs 1\ncheck-every " + std::to_string(kCheckEvery) + " slices " + std::to_string(kSlices) + "\n";
+    header += std::string("pal ") + (g_options.pal ? "1" : "0") + "\n";
+    header += "game-data " + g_options.game_data_dir + "\n";
+    if (state.empty()) header += "start power-on frame 0\n";
+    else header += "start state " + os::utf8(state.filename()) + " frame " + std::to_string(g_frames) + "\n";
+    header += "recorded " + stamp() + "\n";
+    if (g_options.rtc_epoch) header += "rtc " + std::to_string(g_options.rtc_epoch) + "\n";
     const char *card_line = "card none\n";
     if (!g_options.memcard_path.empty()) {
         if (card_at == CardAt::state) {
@@ -295,8 +300,8 @@ void record_start(const fs::path &file, const fs::path &state, CardAt card_at) {
             }
         }
     }
-    g_rec.journal.buffer += card_line;
-    if (!rec_flush(false)) return;
+    header += card_line;
+    if(!rec_flush(false,header)) {close_recording();return;}
     std::fprintf(stderr, "[replay] recording the pad from frame %llu into %s\n", static_cast<unsigned long long>(g_frames), os::utf8(file).c_str());
 }
 
@@ -346,7 +351,7 @@ void pads_hook(PadSample (&pads)[2], unsigned &apply) {
             }
         return;
     }
-    if (!g_rec.file) return;
+    if (!recording_active()) return;
     if (g_rec.first) apply = 3;  // the first frame gives the game the whole state, whatever the state it was loaded from held
     char line[96];
     for (int p = 0; p < 2; ++p) {
@@ -363,24 +368,28 @@ void pads_hook(PadSample (&pads)[2], unsigned &apply) {
 void frame_check() {
     if (g_rep.active) {
         if (g_rep.finished) return;
-        constexpr auto checked = [](std::uint64_t, std::uint64_t) {};
-        g_rep.digests.sample(g_frames, g_slices, checked);
-        if (g_frames % kCheckEvery == 0 || g_frames >= g_rep.end)
-            g_rep.digests.drain(true, checked);
-        if (g_frames % kCheckEvery == 0 && !g_rep.first_bad) {
+        // A v1 input stream can contain only pads, a sparse set of checks,
+        // or a playable suffix after the last completed recording checkpoint.
+        // Capture every chained term through the last requested comparison.
+        if (!g_rep.first_bad && !g_rep.checks.empty() && g_frames <= g_rep.checks.rbegin()->first) {
+            constexpr auto checked = [](std::uint64_t, std::uint64_t) {};
+            g_rep.digests.sample(g_frames, g_slices, checked);
             const auto it = g_rep.checks.find(g_frames);
             if (it != g_rep.checks.end()) {
+                g_rep.digests.drain(true, checked);
                 ++g_rep.checked;
-                if (static_cast<std::uint32_t>(g_rep.digests.chain() ^ (g_rep.digests.chain() >> 32)) != it->second) {
+                const auto chain = g_rep.digests.chain();
+                if (static_cast<std::uint32_t>(chain ^ (chain >> 32)) != it->second) {
                     std::fprintf(stderr, "[replay] DIFFERENT: the game went another way between frame %llu and frame %llu (the checkpoint at %llu differs)\n",
                                  static_cast<unsigned long long>(g_rep.last_good), static_cast<unsigned long long>(g_frames), static_cast<unsigned long long>(g_frames));
                     if (!g_options.replay_continue) {
                         replay_end(3, "the replay went another way");
                         return;
                     }
-                    g_rep.first_bad = g_frames;  // every later checkpoint differs too (they are chained): play on without comparing
+                    g_rep.first_bad = g_frames;
+                } else {
+                    g_rep.last_good = g_frames;
                 }
-                g_rep.last_good = g_frames;
             }
         }
         if (g_frames >= g_rep.end && g_rep.first_bad) {
@@ -394,18 +403,17 @@ void frame_check() {
         }
         return;
     }
-    if (!g_rec.file) return;
-    g_rec.last_frame = g_frames;
-    g_rec.journal.buffer += g_rec.pad_lines;
-    g_rec.pad_lines.clear();
-    if (g_frames % kCheckEvery == 0) g_rec.journal.checkpoint(g_frames);
+    if (!recording_active()) return;
+    g_rec.last_frame=g_frames;
     try {
-        g_rec.digests.sample(g_frames, g_slices, complete_recorded_digest);
+        auto sample=capture_frame_digest(g_frames,g_slices);
+        const bool flush=++g_rec.unflushed>=kFlushEvery;
+        if(!g_rec.sink->post(std::move(sample),std::exchange(g_rec.pad_lines,{}),flush))
+            (void)recording_active();
+        if(flush)g_rec.unflushed=0;
     } catch(const std::system_error &error) {
         recording_error("store checkpoint for",error.code());
     }
-    if (!g_rec.error.empty()) close_recording();
-    else if (++g_rec.unflushed >= kFlushEvery) rec_flush(false);
 }
 
 // run_*.inputs: only the newest few are kept

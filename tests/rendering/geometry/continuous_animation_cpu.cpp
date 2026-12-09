@@ -1,6 +1,8 @@
 #include "at1_hip_game_pose.hpp"
 #include <barrier>
 #include <cmath>
+#include <latch>
+#include <limits>
 #include <thread>
 #include <iostream>
 #include <stdexcept>
@@ -22,6 +24,79 @@ Track translation(Interpolation mode) {
     out.times={0,4};
     if(!out.cubic())out.set_keys({{0,0,0,1},{8,-4,12,1}});
     return out;
+}
+void independent_coefficient_publication() {
+    ps2::visual_state::CoefficientChannel<int> channel;
+    auto first=std::make_shared<const int>(1);
+    std::weak_ptr<const int> original=first;
+    channel.publish(std::move(first));
+    std::latch pinned(1),prepared(1),release_reader(1),release_writer(1);
+    std::shared_ptr<const int> snapshot;
+    std::thread reader([&] {
+        snapshot=channel.lease([&]() noexcept {pinned.count_down();release_reader.wait();});
+    });
+    pinned.wait();
+    std::thread writer([&] {
+        channel.publish(std::make_shared<const int>(2),[&]() noexcept {prepared.count_down();release_writer.wait();});
+    });
+    prepared.wait();
+    near(*channel.lease(),1,"stopped writer hid the current coefficients");
+    channel.publish(nullptr);
+    near(!channel.lease() && !original.expired(),1,"retirement waited for a paused reader or dropped its pin");
+    for(int i=3;i<256;++i) {
+        std::weak_ptr<const int> previous=channel.lease();
+        channel.publish(std::make_shared<const int>(i));
+        near(*channel.lease()==i && previous.expired(),1,"a stopped peer retained unrelated coefficient generations");
+    }
+    release_writer.count_down();writer.join();
+    near(*channel.lease(),2,"concurrent writers did not publish in exchange order");
+    release_reader.count_down();reader.join();
+    near(*snapshot,1,"reader lost the exact publication pinned before a reset");
+    snapshot.reset();
+    near(original.expired(),1,"retired coefficients survived the final lease");
+
+    // Destruction can itself run arbitrary owner code. It may not keep the
+    // exchange, or a slot already in use for a newer value, locked.
+    std::latch deleting(1),release_deleter(1);
+    channel.publish(std::shared_ptr<const int>(new int(257),[&](const int *value) {
+        deleting.count_down();release_deleter.wait();delete value;
+    }));
+    std::thread retiring([&]{channel.publish(std::make_shared<const int>(258));});
+    deleting.wait();
+    near(*channel.lease(),258,"a stopped deleter blocked admission of the new version");
+    channel.publish(std::make_shared<const int>(259));
+    near(*channel.lease(),259,"a stopped deleter blocked a second writer");
+    release_deleter.count_down();retiring.join();
+
+    auto owner=std::make_shared<const int>(260);
+    std::weak_ptr<const int> aliased=owner;
+    channel.publish(std::shared_ptr<const int>(owner,nullptr));owner.reset();
+    auto null_alias=channel.lease();
+    near(!null_alias && !aliased.expired(),1,"an owning null alias lost its control block");
+    channel.publish(nullptr);null_alias.reset();
+    near(aliased.expired(),1,"empty publication retained an owning null alias");
+}
+void concurrent_coefficient_readers() {
+    struct Value {
+        std::atomic<unsigned> &retired;
+        unsigned sequence,complement;
+        Value(std::atomic<unsigned> &count,unsigned i):retired(count),sequence(i),complement(~i) {}
+        ~Value(){retired.fetch_add(1,std::memory_order_relaxed);}
+    };
+    std::atomic<unsigned> retired{},errors{};
+    ps2::PublishedLease<Value> channel;
+    std::barrier start(6);
+    std::array<std::thread,6> threads;
+    for(unsigned n=0;n<threads.size();++n)threads[n]=std::thread([&,n] {
+        start.arrive_and_wait();
+        for(unsigned i=0;i<2000;++i) {
+            if(n<2)channel.publish(std::make_shared<const Value>(retired,2000*n+i));
+            else if(auto value=channel.lease();value && value->sequence!=~value->complement)++errors;
+        }
+    });
+    for(auto &thread:threads)thread.join();
+    channel.publish(nullptr);
+    near(errors.load()==0 && retired.load()==4000,1,"concurrent slot reuse corrupted or retained a version");
 }
 void curves() {
     auto linear=translation(Interpolation::linear);
@@ -45,6 +120,155 @@ void curves() {
         near(value.translation[0],6*u*u*t+18*u*t*t+8*t*t*t,"fractional authored Bezier controls");
     }
 }
+void cubic_publication_without_reader_join() {
+    // Suspend the first builder after observing an unprepared interval.
+    // EE must publish the same value before the graphics owner resumes.
+    CubicIntervalCache cache(2);
+    std::latch computing(1),resume(1);
+    const Vector *graphics=nullptr;
+    const auto build=[] {
+        auto value=std::make_unique<Vector[]>(1);
+        value[0]={1,2,3,4};
+        return value;
+    };
+    std::thread render([&] {
+        graphics=cache.get(0,[&] {
+            computing.count_down();
+            resume.wait();
+            return build();
+        });
+    });
+    computing.wait();
+    const auto *ee=cache.get(0,build);
+    resume.count_down();
+    render.join();
+    if(ee!=graphics || ee[0]!=Vector{1,2,3,4})
+        throw std::runtime_error("competing cubic readers did not retain the same immutable interval");
+    const auto *reused=cache.get(0,[]()->std::unique_ptr<Vector[]> {
+        throw std::runtime_error("published interval rebuilt");
+    });
+    if(reused!=ee || cache.get(1,build)==ee)
+        throw std::runtime_error("cubic cache did not keep separate interval ownership");
+
+    for(const auto mode:{Interpolation::hermite,Interpolation::bezier}) {
+        auto track=translation(mode);
+        track.set_keys({{0,8,2,4},{0,1,0,0},{1,0,1,0}});
+        auto reference=translation(mode);
+        reference.set_keys({{0,8,2,4},{0,1,0,0},{1,0,1,0}});
+        std::barrier start(4);
+        std::atomic<bool> matches{true};
+        const auto reader=[&] {
+            start.arrive_and_wait();
+            for(unsigned i=0;i<512;++i) {
+                auto a=initial(),b=initial();
+                const auto frame=double(i%127)*4./127.;
+                track.sample(a,frame);reference.sample(b,frame);
+                if(std::memcmp(&a,&b,sizeof(a)))matches.store(false,std::memory_order_relaxed);
+            }
+        };
+        std::thread first(reader),second(reader),third(reader);
+        reader();first.join();second.join();third.join();
+        if(!matches.load())throw std::runtime_error("parallel cubic evaluation changed authored words");
+    }
+}
+
+void sparse_visual_channel_ownership() {
+    constexpr unsigned count=4096;
+    auto first=translation(Interpolation::linear);
+    auto second=first;second.joint=17;
+    auto scale=second;scale.group={false,false,true};
+    scale.set_keys({{1,1,1,0},{3,3,3,0}});
+    auto last=first;last.joint=count-1;
+    const auto clip=std::make_shared<const AnimationClip>(std::vector{first,second,scale,last},count);
+    const ps2::scene_source::VisualTime begin{3,0},end{3,100'000'000};
+    const AnimationClock clock{clip,end,0,1,60.};
+    JointChannels channels;
+    channels.animation=clock;
+    channels.clip_sample.assign(count,initial());
+    clip->sample(clock.frame,channels.clip_sample);
+    channels.rows.resize(count);
+    for(unsigned i=0;i<count;++i)channels.rows[i].local=channels.clip_sample[i];
+    if(channels.visual_ownership().size()!=0)
+        throw std::runtime_error("unchanged source prepared dense visual ownership");
+
+    auto change=channels.rows[17].local;
+    change.translation[0]+=11;change.scale[0]+=3;
+    channels.replace(17,change);
+    change=channels.rows[count-1].local;
+    change.translation[1]-=5;
+    channels.replace(count-1,change);
+    change=channels.rows[6].local;change.euler[2]=.75f;
+    channels.replace(6,change);
+    change=channels.rows[0].local;change.translation[0]+=12;
+    channels.replace(0,change);
+    channels.replace(0,channels.clip_sample[0]);
+
+    auto sparse=channels.visual_ownership();
+    if(sparse.size()!=2)throw std::runtime_error("visual ownership retained non-distinct source edits");
+    std::vector<LocalJoint> source;
+    source.reserve(count);
+    for(unsigned i=0;i<count;++i) {
+        const auto &local=channels.rows[i].local,&anime=channels.clip_sample[i];
+        const auto &keyed=clip->keyed_channels(i);
+        const std::array expected{!keyed[0] || local.translation!=anime.translation,
+            !keyed[1] || local.euler!=anime.euler,!keyed[2] || local.scale!=anime.scale};
+        if(sparse.fields(*clip,i,local)!=expected)
+            throw std::runtime_error("sparse source edits disagreed with full authored comparison");
+        source.push_back(local);
+    }
+
+    const auto topology=std::make_shared<const SkeletonTopology>(std::initializer_list<HierarchyJoint>{
+        {0,~0u,{}},{6,~0u,{}},{17,~0u,{}},{count-1,~0u,{}}});
+    const std::vector<JointTransform> exact(count,{identity,identity});
+    const std::vector<LocalJoint> previous(count,initial());
+    VisualSkeletonPose old_contract(topology,source,exact,identity,0,clock,end,
+        std::nullopt,previous,begin,channels.clip_sample);
+    VisualSkeletonPose new_contract(topology,source,exact,identity,0,clock,end,
+        std::nullopt,previous,begin,{},std::move(sparse));
+
+    // The queued immutable pose must survive the next Anime callback.
+    for(auto joint=channels.first_edit;joint!=~0u;joint=channels.rows[joint].next_edit) {
+        auto local=channels.rows[joint].local;
+        const auto &anime=channels.clip_sample[joint];
+        const auto &keyed=clip->keyed_channels(joint);
+        if(keyed[0])local.translation=anime.translation;
+        if(keyed[1])local.euler=anime.euler;
+        if(keyed[2])local.scale=anime.scale;
+        channels.apply_animation(joint,local);
+    }
+    channels.first_edit=~0u;channels.clip_sample_revision=channels.revision;
+    if(channels.visual_ownership().size()!=0)
+        throw std::runtime_error("next Anime callback left a stale visual owner");
+
+    // An untouched non-reflexive floating key still has the same owner as
+    // under the original full comparison (NaN != NaN). The source need not
+    // walk every channel to discover this corner case.
+    auto nonfinite=channels.rows[0].local;
+    nonfinite.translation[0]=std::numeric_limits<float>::quiet_NaN();
+    channels.rows[0].local=channels.clip_sample[0]=nonfinite;
+    const auto nonfinite_owner=channels.visual_ownership();
+    if(nonfinite_owner.size()!=0 || !nonfinite_owner.fields(*clip,0,nonfinite)[0])
+        throw std::runtime_error("sparse ownership changed non-reflexive source comparison");
+
+    SkeletonSample cache;
+    Matrix world{},normal{};
+    if(!new_contract.sample_cached(cache,50'000'000,count-1,world,normal) || cache.clocks_ready)
+        throw std::runtime_error("source-owned joint prepared unused Anime clocks");
+    if(!new_contract.sample_cached(cache,50'000'000,0,world,normal) || !cache.clocks_ready)
+        throw std::runtime_error("selected animated joint lost its Anime clocks");
+    if(!new_contract.sample_cached(cache,60'000'000,17,world,normal) || cache.clocks_ready)
+        throw std::runtime_error("new source-owned sample reused the previous clock preparation");
+    for(const std::int64_t time:{0,25'000'000,50'000'000,100'000'000,150'000'000}) {
+        for(const auto joint:{0u,6u,17u,count-1}) {
+            Matrix expected_world{},expected_normal{};
+            if(!old_contract.sample(time,joint,expected_world,expected_normal) ||
+               !new_contract.sample(time,joint,world,normal) ||
+               expected_world!=world || expected_normal!=normal)
+                throw std::runtime_error("sparse ownership changed the retained pose");
+        }
+    }
+}
+
 void arbitrary_rates() {
     AnimationClip clip({translation(Interpolation::linear)},1);
     for(double rate:{70.,73.,117.,144.,165.,170.,239.76}) {
@@ -400,6 +624,7 @@ void same_time_publications() {
 }
 }
 int main() {
-    curves();arbitrary_rates();source_order();hierarchy();parent_coefficients();partial_skin_palettes();simultaneous_scene_palettes();clip_events();early_publication();same_time_publications();
+    independent_coefficient_publication();concurrent_coefficient_readers();curves();cubic_publication_without_reader_join();sparse_visual_channel_ownership();
+    arbitrary_rates();source_order();hierarchy();parent_coefficients();partial_skin_palettes();simultaneous_scene_palettes();clip_events();early_publication();same_time_publications();
     std::cout<<checks<<" authored fractional animation checks passed\n";
 }

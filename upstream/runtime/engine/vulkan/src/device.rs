@@ -203,6 +203,9 @@ pub(crate) struct Device {
     // finish while vkQueueSubmit2 is still returning). Only poll publishes
     // completed for the committed host ledger and releases its resources.
     observed: std::sync::atomic::AtomicU64,
+    // Receipt publication is independent of native fence observation and
+    // of retirement. A synchronous CPU observer must not lock QueueState.
+    pub committed: std::sync::atomic::AtomicU64,
     pub completed: std::sync::atomic::AtomicU64,
     pub state: Mutex<commands::QueueState>,
     pub submission: Mutex<commands::SubmitState>,
@@ -1038,6 +1041,7 @@ unsafe fn open_device(
         timeline,
         encoder_pool: Default::default(),
         observed: Default::default(),
+        committed: Default::default(),
         completed: Default::default(),
         state: Default::default(),
         submission: Mutex::new(commands::SubmitState::new(timing, detail.is_some())),

@@ -80,3 +80,41 @@ def test_retail_recorder_detects_incomplete_flushes(tmp_path):
                 assert status == 2, diagnostics.decode(errors="replace")
                 assert b"[replay] cannot write recording" in diagnostics
                 assert (b"[replay] recording the pad" in diagnostics) == bool(stop_after)
+
+
+def test_retail_replay_checks_only_observations_in_the_recording(tmp_path):
+    if not os.environ.get("AT1_RETAIL_PLAYER") or not os.environ.get("AT1_INSTALLED_GAME_DATA"):
+        pytest.skip("requires the retail PLAYER and installed game data")
+    player = Path(os.environ["AT1_RETAIL_PLAYER"]).resolve(strict=True)
+    install = Path(os.environ["AT1_INSTALLED_GAME_DATA"]).resolve(strict=True)
+    env = {k: v for k, v in os.environ.items() if not k.startswith("PS2_")}
+    env.update(PS2_THREADS="1", PS2_NO_LIMIT="1", PS2_NO_WATCHDOG="1")
+
+    def run(name, *args):
+        folder = tmp_path / name
+        folder.mkdir()
+        return subprocess.run([player, install, "--rtc", "1660000000", "--user-data", folder, *args],
+                              env=env, capture_output=True, text=True, timeout=90)
+
+    original = tmp_path / "original.inputs"
+    recorded = run("record", "--record", original, "--frames", "64")
+    assert recorded.returncode == 0, recorded.stderr
+    lines = original.read_text().splitlines()
+    last_check = next(line for line in lines if line.startswith("h 60 "))
+
+    # A late checkpoint still hashes frames without an earlier comparison.
+    # An unpatched suffix and a pad-only recording remain playable.
+    for name, retained in (("sparse", [last_check]), ("pads", [])):
+        inputs = tmp_path / f"{name}.inputs"
+        inputs.write_text("\n".join(line for line in lines if not line.startswith("h ") or line in retained) + "\n")
+        replay = run(name, "--replay", inputs)
+        assert replay.returncode == 0, replay.stderr
+        assert f"to 64, {len(retained)} checkpoints all equal" in replay.stderr
+
+    changed = tmp_path / "changed.inputs"
+    changed.write_text(original.read_text().replace(last_check, f"h 60 {int(last_check.split()[2], 16) ^ 1:08x}"))
+    for name, args in (("strict", []), ("continue", ["--replay-continue"])):
+        replay = run(name, "--replay", changed, *args)
+        assert replay.returncode == 3, replay.stderr
+        assert "checkpoint at 60 differs" in replay.stderr
+        assert ("played on to frame 64" in replay.stderr) == bool(args)

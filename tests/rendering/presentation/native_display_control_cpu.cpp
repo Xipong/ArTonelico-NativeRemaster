@@ -1,3 +1,4 @@
+#include "at1_texture_manager.hpp"
 #include "at1_display_resources.hpp"
 #include "at1_dialogue_scene.hpp"
 #include "at1_field_camera.hpp"
@@ -48,9 +49,9 @@ std::uint32_t slow_ld32(std::uint32_t) {std::abort();}
 std::uint8_t slow_ld8(std::uint32_t) {std::abort();}
 std::uint64_t slow_ld64(std::uint32_t) {std::abort();}
 void slow_st32(std::uint32_t,std::uint32_t) {std::abort();}
+void slow_st64(std::uint32_t,std::uint64_t) {std::abort();}
 
 #ifdef AT1_RETAIL_EFFECT_LEAF
-void slow_st64(unsigned,std::uint64_t) {std::abort();}
 void slow_st16(unsigned,std::uint16_t) {std::abort();}
 void slow_st8(unsigned,std::uint8_t) {std::abort();}
 #endif
@@ -81,6 +82,7 @@ std::vector<scene_source::WorldDraw> actor_draws;
 struct RoomSample {unsigned segment_member;std::uint64_t instance,tex0,camera;float fog;std::uint32_t fog_color;};
 std::vector<RoomSample> room_draws;
 std::vector<std::array<std::uint64_t,3>> retained_draws;
+std::vector<std::pair<std::uint64_t,std::uint64_t>> retained_fog_and_blend;
 std::vector<std::uint64_t> retained_material_versions;
 std::vector<std::shared_ptr<const scene_source::VisualWorldState>> retained_cameras;
 bool observe_retained{};
@@ -97,6 +99,7 @@ unsigned registry_state=57;
 bool init(Mode mode,const SurfaceTarget *) {g_current_mode=mode;return true;}
 unsigned idle_waits{};
 void wait_idle() {++idle_waits;}
+void service_capture_readbacks() {} // No Vulkan mappings in this source-only fixture.
 bool capture_source_pending() {return false;}
 void flush() {std::abort();}
 std::vector<std::uint64_t> flush_frames;
@@ -104,7 +107,8 @@ SourceProgress flush_progress = SourceProgress::complete;
 std::vector<std::uint64_t> flush_intervals;
 SourceProgress flush_until(std::chrono::steady_clock::time_point,std::uint64_t intervals) {
     flush_intervals.push_back(intervals);
-    flush_frames.push_back(renderer::input_source_frame() - 1);
+    flush_frames.push_back(renderer::render_source_frame());
+    assert(renderer::input_source_frame()==flush_frames.back()+1);
     return flush_progress;
 }
 extern std::vector<std::uint64_t> *effect_raster_order;
@@ -141,6 +145,7 @@ void draw_world_geometry(const MaterialState &state,scene_source::WorldDraw draw
     if(observe_retained && (camera || observe_direct_on_retained)) {
         retained_draws.push_back({draw.instance,camera ? camera->sample : draw.source.camera.sample,frame.value_or(draw.frame)});
         retained_material_versions.push_back(draw.material ? draw.material->revision : 0);
+        retained_fog_and_blend.emplace_back(state.fogcol,state.ctx[1].alpha);
         retained_cameras.push_back(draw.placement_visual);
     }
     if(observe_model_cameras)retained_cameras.push_back(draw.placement_visual ? draw.placement_visual : draw.visual);
@@ -215,8 +220,9 @@ void upload_surface_pixels(std::uint64_t,unsigned width,unsigned height,
 void upload_surface_rgb24(std::uint64_t,unsigned,unsigned,std::span<const std::uint8_t>,bool,::at1::display_resources::RasterLease){std::abort();}
 ::at1::display_resources::CapturedTiles capture_span(const ::at1::display_resources::CaptureSpan &){std::abort();}
 unsigned capture_attempts{},capture_versions{};
-bool fixture_capture_raster{};
+bool fixture_capture_raster{},capture_fog_bytes{};
 std::shared_ptr<const ::at1::display_resources::CapturePixels> capture_pixels;
+std::weak_ptr<const hw::CapturedSceneColor> fixture_raster;
 SourceProgress capture_span_until(const ::at1::display_resources::CaptureSpan &span,
         ::at1::display_resources::RasterLease &,::at1::display_resources::CapturedTiles &result,
         std::chrono::steady_clock::time_point) {
@@ -232,11 +238,14 @@ SourceProgress capture_span_until(const ::at1::display_resources::CaptureSpan &s
     ++capture_versions;
     for(unsigned i=span.first_tile;i<::at1::backdrop::tile_count;++i)
         std::fill_n(pixels->data.begin()+(i-span.first_tile)*::at1::backdrop::tile_bytes,::at1::backdrop::tile_bytes,
-                    static_cast<std::uint8_t>(i+capture_versions));
+                    static_cast<std::uint8_t>(capture_fog_bytes ? g_state.fogcol : i+capture_versions));
     capture_pixels=pixels;
     ::at1::display_resources::RasterLease raster;
-    if(fixture_capture_raster)
-        raster={pixels,reinterpret_cast<const hw::CapturedSceneColor *>(pixels.get())};
+    if(fixture_capture_raster) {
+        auto image=std::make_shared<unsigned>(capture_versions);
+        raster={image,reinterpret_cast<const hw::CapturedSceneColor *>(image.get())};
+    }
+    fixture_raster=raster;
     result={pixels,std::move(raster),0,span.count*::at1::backdrop::tile_bytes};
     return SourceProgress::complete;
 }
@@ -539,6 +548,61 @@ void queued_capture() {
     assert(queue::render().empty() && owned_markers && worker_waits==1 && gpu_waits==1 && gpu::capture_versions==6);
 }
 
+void capture_across_world_epochs() {
+    auto &ring=queue::render();
+    ring.start(4,true);
+    queue::role()=queue::Role::Emulation;
+    gpu::capture_fog_bytes=true;
+    const auto set_fog=[](unsigned color) {
+        scene_source::WorldMaterial material;
+        material.values.fields=scene_source::WorldMaterialValues::fog_color;
+        material.values.fog_color_value=color;
+        publish(material);
+    };
+    constexpr unsigned base=0x10000, extent=::at1::backdrop::tile_bytes;
+    const auto saved=[&](unsigned color) {
+        display::Owner owner;
+        const auto resources=owner.initialize(display_owner,scene_source::world_epoch.load(),spec,scanout);
+        set_fog(color);
+        const auto capture=at1_native_capture_source::issue.load()({resources,resources->colors[0],0,1});
+        publish_device_ram(base,extent,capture->guest_bytes());
+        auto snapshot=snapshot_deferred_ram_region(base,extent);
+        assert(snapshot && !snapshot->ready());
+        // An ordinary indexed texture from this capture keeps its own revision,
+        // even after a later capture replaces the same RAM in a new world.
+        const at1_tim2_transfer::RamUpload image{{{0x6020},16,1,0x13,{}},base,16};
+        assert(image.publish(ee,0));
+        fill_ram(base,0,extent);
+        return std::move(*snapshot);
+    };
+    auto first=saved(0x43);
+    set_fog(0x80);
+    ps2::renderer::advance_world_epoch();
+    auto second=saved(0x29);
+    set_fog(0xff);
+    ps2::renderer::advance_world_epoch();
+    display::Owner picture_owner;
+    picture_owner.initialize(display_owner,scene_source::world_epoch.load(),spec,scanout);
+    publish(picture_owner.turn(0,{true,0x80112233,0},true));
+    reset_source_timeline(fixture_frame);
+    set_fog(0x75);
+    ps2::renderer::post_present();
+    set_fog(0xaa);
+    ps2::renderer::advance_world_epoch();
+    assert(!gpu::capture_versions && !deferred_ram::pending.load());
+    unsigned pictures{};
+    while(!ring.empty())ps2::renderer::render_pending(false,[&](const DisplayPicture &picture) {
+        assert(picture && g_state.fogcol==0x75);
+        ++pictures;
+    },1000);
+    assert(gpu::capture_versions==2 && pictures==1 && g_state.fogcol==0x75);
+    assert(gpu::queued_image_bytes.size()==2);
+    assert(gpu::queued_image_bytes[0]==std::vector<std::uint8_t>(16,0x43));
+    assert(gpu::queued_image_bytes[1]==std::vector<std::uint8_t>(16,0x29));
+    assert(std::ranges::all_of(first.resolve(),[](auto b){return b==0x43;}));
+    assert(std::ranges::all_of(second.resolve(),[](auto b){return b==0x29;}));
+}
+
 void queued_capture_ram() {
     namespace source=at1_native_capture_source;
     namespace backdrop=::at1::backdrop;
@@ -686,6 +750,9 @@ void queued_capture_ram() {
         bool ready{};
         bool published() const noexcept override {return ready;}
         display::CapturedTiles await() const override {assert(ready);return result;}
+        std::shared_ptr<const display::CaptureByteReceipt> guest_bytes() const override {
+            assert(ready);return std::make_shared<const display::ReadyCaptureBytes>(result);
+        }
     };
     const auto storage=std::make_shared<Unmapped>();
     const display::RasterLease raster(storage,reinterpret_cast<const
@@ -769,11 +836,18 @@ void queued_capture_ram() {
     assert(retired && deferred_ram::pending.load() && gpu::capture_versions==3);
     while(!queue::render().empty())ps2::renderer::render_pending(false,{},1000);
     queue::role()=queue::Role::Emulation;
+    // The projected RAM interval and a replay snapshot retain exact RGB,
+    // but no longer keep the retired, independently owned physical raster.
+    auto held_bytes=snapshot_deferred_ram_region(destination,backdrop::tile_bytes);
+    assert(held_bytes && held_bytes->ready() && gpu::fixture_raster.expired());
     assert(ld8(destination)==4 && !bg::pending_backdrop.snapshot);
     publish_one();
     while(!queue::render().empty())ps2::renderer::render_pending(false,{},1000);
     queue::role()=queue::Role::Emulation;
-    assert(ld8(destination)==5 && bg::pending_backdrop.snapshot);
+    assert(ld8(destination)==5 && bg::pending_backdrop.snapshot && !gpu::fixture_raster.expired());
+    const auto held_rgb=held_bytes->resolve();
+    assert(held_rgb.size()==backdrop::tile_bytes &&
+        std::ranges::all_of(held_rgb,[](auto byte){return byte==4;}));
 
     // Closing a complete capture must publish its previous-bank provenance.
     // Even a later queued write to those same bytes is not part of this
@@ -918,6 +992,139 @@ void queued_images() {
     assert(!present_source());
     const std::vector<std::vector<std::uint8_t>> expected{{0x10,0x32,0x54,0xf6},{0x42,0x64,0x86,0xa8}};
     assert(gpu::queued_image_bytes==expected);
+
+    // The texture manager can publish a capture-backed TIM2 revision while
+    // both the render owner and the producing GPU fence are suspended.
+    struct Pixels final : DeviceRamBytes {
+        bool released{};
+        bool readable() const override {return released;}
+        void copy(std::size_t extent,std::size_t offset,std::span<std::uint8_t> out) const override {
+            assert(released && extent==16);
+            for(auto &byte:out)byte=std::uint8_t(offset++);
+        }
+    };
+    constexpr unsigned descriptor=0x6020,address=0x7080;
+    store_ram(descriptor+8,std::uint16_t(0));store_ram(descriptor+22,std::uint16_t(4));
+    store_ram(descriptor+24,std::uint16_t(1));store_ram(descriptor+96,address);
+    auto captured=std::make_shared<Pixels>();
+    publish_device_ram(address,16,captured);
+    store_ram(address+3,std::uint8_t(0x33));
+    at1_texture_manager::ensure(ee,descriptor,false,0);
+    fill_ram(address,0xff,16);
+    assert(submit(ee,0,{{0x3000},1,1,0,guest}));
+    queue::render().flush();
+    assert(ps2::renderer::render_pending(false,{},1000)==Rendered::waiting_gpu);
+    assert(gpu::queued_image_bytes==expected);
+    captured->released=true;
+    assert(ps2::renderer::render_pending(false,{},1000)==Rendered::idle);
+    assert(gpu::queued_image_bytes.size()==4);
+    for(unsigned i=0;i<16;++i)assert(gpu::queued_image_bytes[2][i]==(i==3?0x33:i));
+    assert(gpu::queued_image_bytes[3]==std::vector<std::uint8_t>(4,0xff));
+
+    // The battle-number blend proof needs the slash and digit columns, even
+    // while other pixels of its indexed atlas still belong to a capture.
+    queue::role()=queue::Role::Emulation;
+    constexpr auto atlas=at1_tim2_transfer::battle_atlas_descriptor;
+    constexpr unsigned atlas_ram=0x210000;
+    auto corner=std::make_shared<Pixels>();
+    publish_device_ram(atlas_ram,16,corner);
+    for(unsigned y=0;y<13;++y)
+        store_ram(atlas_ram+(at1_tim2_transfer::battle_stats_slash_v+y)*256+
+                  at1_tim2_transfer::battle_stats_slash_u+8,std::uint8_t(1));
+    const at1_tim2_transfer::RamUpload atlas_upload{{{atlas},256,128,0x13,{}},atlas_ram,256*128};
+    assert(atlas_upload.publish(ee,0));
+    std::array<std::uint8_t,1024> palette{};
+    palette[3]=128;
+    assert(at1_tim2_transfer::publish(ee,0,{{atlas,1,0},16,16,0,palette}));
+    assert(at1_tim2_transfer::battle_atlas_ready({atlas,0,0},{atlas,1,0}));
+    fill_ram(atlas_ram,0,256*128);
+    corner->released=true;
+    queue::render().flush();
+    assert(ps2::renderer::render_pending(false,{},1000)==Rendered::idle);
+    assert(gpu::queued_image_bytes.size()==6 && gpu::queued_image_bytes[4][15]==15);
+
+    // Drop the renderer's copy here so that a weak reference observes only
+    // the blend proof after the EE overwrites the original address.
+    using namespace at1_tim2_transfer;
+    const auto old_host=at1_tim2_transfer::submit.exchange(+[](Cpu &,unsigned,const Upload &){return true;});
+    const auto old_sink=submit_snapshot.exchange(+[](Cpu &,unsigned,const Upload &,OwnedRamSnapshot &&){return true;});
+    struct HeldByte final : DeviceRamBytes {
+        std::uint8_t pixel;
+        bool released{},reset_renderer{};
+        mutable unsigned copies{};
+        explicit HeldByte(std::uint8_t v):pixel(v) {}
+        bool readable() const override {return released;}
+        void copy(std::size_t extent,std::size_t offset,std::span<std::uint8_t> out) const override {
+            assert(released && extent==1 && offset==0 && out.size()==1);
+            ++copies;
+            if(reset_renderer)reset_publications();
+            out[0]=pixel;
+        }
+    };
+    constexpr unsigned slash=(battle_stats_slash_v*256+battle_stats_slash_u+8);
+    constexpr unsigned clut=atlas_ram+256*128;
+    const auto image=SourceIdentity{atlas};
+    const auto bank=[&](unsigned i){return SourceIdentity{atlas,1,i};};
+    const auto upload_bank=[&](unsigned i) {
+        const RamUpload pal{{bank(i),16,16,0,{}},clut,1024};
+        assert(pal.publish(ee,0));
+    };
+    const auto hold=[&](unsigned at,std::uint8_t byte) {
+        auto source=std::make_shared<HeldByte>(byte);
+        publish_device_ram(at,1,source);
+        return source;
+    };
+    for(unsigned y=0;y<13;++y)store_ram(atlas_ram+slash+256*y,std::uint8_t(1));
+    auto slash_byte=hold(atlas_ram+slash,1);
+    assert(atlas_upload.publish(ee,0)); // the sampled slash itself is held
+    fill_ram(atlas_ram,0,256*128);
+    fill_ram(clut,0,1024);
+    auto accepted=hold(clut+3,128);
+    upload_bank(1);
+    fill_ram(clut,0,1024);
+    auto invalid=hold(clut+3,129);
+    upload_bank(2);
+    fill_ram(clut,0,1024);
+
+    assert(!battle_atlas_ready(image,bank(9)));
+    invalid->released=true;
+    assert(!battle_atlas_ready(image,bank(2)) && invalid->copies==1);
+    assert(slash_byte->copies==0 && accepted->copies==0);
+    slash_byte->released=accepted->released=true;
+    assert(battle_atlas_ready(image,bank(1)) && battle_atlas_ready(image,bank(1)));
+    assert(slash_byte->copies==1 && accepted->copies==1);
+    // The CPU-owned texels and the held slash belong to the same old image.
+    // The now-zero atlas would overlap the black index-zero palette.
+    assert(atlas_upload.publish(ee,0));
+    assert(!battle_atlas_ready(image,bank(1)));
+
+    auto retired=hold(clut+3,128);
+    std::weak_ptr<HeldByte> proof_only=retired;
+    upload_bank(4);
+    fill_ram(clut,0,1024);
+    retired.reset();
+    assert(!proof_only.expired());
+    invalidate(atlas,1);
+    assert(proof_only.expired() && !battle_atlas_ready(image,bank(4)));
+
+    auto replaced=hold(atlas_ram+slash,1);
+    proof_only=replaced;
+    assert(atlas_upload.publish(ee,0));
+    fill_ram(atlas_ram,0,256*128);
+    replaced.reset();
+    assert(!proof_only.expired());
+    assert(atlas_upload.publish(ee,0)); // supersede an unread image
+    assert(proof_only.expired());
+
+    auto resetting=hold(clut+3,0);
+    upload_bank(5);
+    fill_ram(clut,0,1024);
+    resetting->released=resetting->reset_renderer=true;
+    assert(!battle_atlas_ready(image,bank(5)) && resetting->copies==1);
+    assert(!published(image) && !battle_atlas_ready(image,bank(5)));
+    submit_snapshot.store(old_sink);
+    at1_tim2_transfer::submit.store(old_host);
+
 }
 
 void owned_world_journal() {
@@ -1110,6 +1317,7 @@ void stalled_presentation() {
     for(unsigned n=0;n<turns;++n) {
         assert(ps2::renderer::render_pending(true,{},1000)==Rendered::presented);
         assert(gpu::presented_source.token==first+n && gpu::presented_source.epoch==epoch);
+        if(n)assert(gpu::flush_frames.back()==first+n-1);
         assert(gpu::scanned.native_color==colors[n&1] && gpu::published->source_counter==n);
         assert(gpu::published->clear.rgba==0x80000000u+n);
     }
@@ -1327,7 +1535,7 @@ void room_ranges() {
     queue::role()=queue::Role::Emulation;
     // The source can reload while the renderer still holds the previous view.
     submit(901);
-    scene_source::world_epoch.fetch_add(1);
+    ps2::renderer::advance_world_epoch();
     submit(902);
     ring.flush();
     assert(ps2::renderer::render_pending(false,{},1000)==Rendered::idle &&
@@ -1362,7 +1570,7 @@ void room_ranges() {
     });
     started.get_future().wait();
     assert(next.wait_for(std::chrono::seconds(2))==std::future_status::ready);
-    ++scene_source::world_epoch;
+    ps2::renderer::advance_world_epoch();
     while(ps2::renderer::render_pending(false,{},1000)==Rendered::busy) {}
     assert(next.get());
     pending_directory.reset();
@@ -1541,7 +1749,7 @@ void model_resource_accounting() {
     queue::role()=queue::Role::Emulation;
     for(unsigned i=0;i<1024;++i)assert(publish(1));
     ring.flush();
-    ++scene_source::world_epoch;
+    ps2::renderer::advance_world_epoch();
     while(ps2::renderer::render_pending(false,{},0)==Rendered::busy) {}
 
     queue::role()=queue::Role::Emulation;
@@ -1564,7 +1772,7 @@ void model_resource_accounting() {
     started.get_future().wait();
     // Every independent set of material rows remains publishable with no renderer.
     assert(more.wait_for(std::chrono::seconds(2))==std::future_status::ready);
-    ++scene_source::world_epoch;
+    ps2::renderer::advance_world_epoch();
     assert(more.get());
     while(ps2::renderer::render_pending(false,{},0)==Rendered::busy) {}
     assert(ring.empty() && !gpu::drawn.geometry); // old draws retain their publication epoch
@@ -1594,7 +1802,7 @@ void model_resource_accounting() {
     });
     scalar_started.get_future().wait();
     assert(resumed.wait_for(std::chrono::seconds(2))==std::future_status::ready);
-    ++scene_source::world_epoch;
+    ps2::renderer::advance_world_epoch();
     assert(resumed.get());
     while(ps2::renderer::render_pending(false,{},0)==Rendered::busy) {}
     assert(ring.empty() && gpu::drawn.resource==81);
@@ -2229,7 +2437,12 @@ void shared_open_placement_runs() {
     part.image_source=image_a;part.tex0=tex0;
     const auto first=std::make_shared<const scene_source::WorldDraw>(part);
     part.instance=22;
+    auto fog=std::make_shared<scene_source::WorldMaterial>();
+    fog->values.fields=scene_source::WorldMaterialValues::fog_color;
+    fog->values.fog_color_value=0x9abcde;
+    part.material=fog;
     const auto second=std::make_shared<const scene_source::WorldDraw>(part);
+    part.material.reset();
     part.instance=23;
     const auto third=std::make_shared<const scene_source::WorldDraw>(part);
     part.instance=24;
@@ -2246,6 +2459,15 @@ void shared_open_placement_runs() {
     // The old opaque credit could admit only 512 runs without a consumer.
     ring.hold();
     for(unsigned i=0;i<count;++i) {
+        scene_source::WorldMaterial prefix;
+        prefix.values.fields=scene_source::WorldMaterialValues::fog_color;
+        prefix.values.fog_color_value=i;
+        if(!(i%2)) {
+            auto &ctx=prefix.values.contexts[1];
+            ctx.fields=scene_source::WorldMaterialContext::blend;
+            ctx.blend_value=700+i;
+        }
+        publish(prefix);
         assert(submit(ee,7,first,camera,i+100));
         assert(submit(ee,7,second,camera,i+100));
         assert(submit(ee,7,i%13 ? third : alternate,camera,i+100));
@@ -2253,12 +2475,17 @@ void shared_open_placement_runs() {
     }
     assert(ring.producer_position()-start==count && gpu::retained_draws.empty());
     ring.flush();
-    while(ps2::renderer::render_pending(false,{},1000)==Rendered::busy) {}
+    // A resumed run must keep the second member's material for the third.
+    while(ps2::renderer::render_pending(false,{},0)==Rendered::busy) {}
     assert(ring.empty() && gpu::retained_draws.size()==count*3);
     for(unsigned i=0;i<count;++i) {
         const std::array<std::uint64_t,3> one{21,4,i+100};
         const std::array<std::uint64_t,3> two{22,4,i+100};
         const std::array<std::uint64_t,3> three{i%13 ? 23u : 24u,4,i+100};
+        for(unsigned j=0;j<3;++j) {
+            const auto [fog,blend]=gpu::retained_fog_and_blend[i*3+j];
+            assert(fog==(j ? 0x9abcdeu : i) && blend==700+i-i%2);
+        }
         assert(gpu::retained_draws[i*3]==one && gpu::retained_draws[i*3+1]==two &&
                gpu::retained_draws[i*3+2]==three);
     }
@@ -2273,8 +2500,8 @@ void shared_open_placement_runs() {
         part.instance=2000+i;
         auto material=std::make_shared<scene_source::WorldMaterial>();
         material->revision=3000+i;
+        if(!i)first_material=material;
         part.material=std::move(material);
-        if(!i)first_material=part.material;
         assert(submit(ee,8,std::make_shared<const scene_source::WorldDraw>(part),camera,1600+i));
         finish();
     }
@@ -2303,8 +2530,8 @@ void shared_open_placement_runs() {
     part.geometry=std::make_shared<scene_source::WorldGeometry>(*geometry);
     auto extra_material=std::make_shared<scene_source::WorldMaterial>();
     extra_material->revision=4001;
+    std::weak_ptr<const scene_source::WorldMaterial> last_material=extra_material;
     part.material=std::move(extra_material);
-    std::weak_ptr<const scene_source::WorldMaterial> last_material=part.material;
     auto extra=std::make_shared<const scene_source::WorldDraw>(part);
     part.material.reset();
     const auto before=ring.producer_position();
@@ -2356,7 +2583,8 @@ void saved_state() {
     const auto before_restore=session_timing::session.snapshot(session_timing::Metric::image_publish_gap).samples;
     gpu::registry_state=99;
     gpu::restored_in_order.clear();
-    const auto restore_epoch=++scene_source::world_epoch;
+    ps2::renderer::advance_world_epoch();
+    const auto restore_epoch=scene_source::world_epoch.load();
     state::Reader input(output.out.data(),output.out.size());ps2::renderer::state(input);
     using Restore=gpu::RestoreStep;
     assert((gpu::restored_in_order==std::vector{Restore::images,Restore::display,Restore::surfaces}));
@@ -2408,6 +2636,7 @@ int main(int argc,char **argv) {
     if (std::string_view(argv[1])=="ink") {check_shared_ui_ink();return 0;}
     if (std::string_view(argv[1])=="effects") {queued_effects();return 0;}
     if (std::string_view(argv[1])=="capture") {queued_capture();return 0;}
+    if (std::string_view(argv[1])=="capture-epochs") {capture_across_world_epochs();return 0;}
     if (std::string_view(argv[1])=="capture-ram") {queued_capture_ram();return 0;}
     if (std::string_view(argv[1])=="masked") {masked_material(false);masked_material(true);return 0;}
     if (std::string_view(argv[1])=="images") {queued_images();return 0;}

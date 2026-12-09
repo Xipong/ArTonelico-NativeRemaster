@@ -91,6 +91,7 @@ extern "C" At1VkTexture __wrap_at1VkDeviceCreateTexture(At1VkDevice dev,const At
 }
 
 namespace ps2::renderer {
+std::uint64_t render_source_frame() noexcept { return 0; }
 std::uint64_t input_source_frame() noexcept { return 1; }
 }
 namespace ps2::renderer::gpu {
@@ -1193,6 +1194,7 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
     const auto skin=skinned ? std::make_shared<const SkinJoints>(first,first+1+verify_held_source,source,model_state) : nullptr;
     if(modeled) {
         float residual=1;Vector prefix{};
+        std::vector<WorldNormalPrefix> prefixes;
         for(unsigned i=0;i<4;++i) {
             auto &v=geometry->vertices[i];
             v.uv={v.uv[0]*.5f,v.uv[1]*.5f};
@@ -1201,11 +1203,12 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
             if(!skinned)continue;
             const Vector weights{float(i+1)/32.f,3.f/16.f,1.f/8.f,float(4-i)/32.f};
             v.local[3]=weights[0];v.normal[3]=weights[1];v.q=weights[2];v.uv_w=weights[3];
-            v.normal_residual=residual;v.normal_prefix=prefix;
+            prefixes.push_back({residual,prefix});
             const auto remain=1.f-(((weights[0]+weights[1])+weights[2])+weights[3]);
             residual*=remain;
             for(unsigned j=0;j<4;++j)prefix[j]=prefix[j]*remain+weights[j];
         }
+        if(skinned)geometry->normal_plan=WorldNormalPrefixPlan::explicit_rows(std::move(prefixes));
         if(model_program==4) {geometry->guard_count=2;geometry->guard_previous={Vector{1500,0,0,1},Vector{0,0,0,1}};}
         if(model_program==1)geometry->vertices[3].local={-15,-8,0,1};
     }
@@ -1303,7 +1306,7 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
                 expression->camera=producing.source.camera;
                 expression->visual=producing.visual;
             }
-            program->uv=std::make_shared<WorldUvValue>();program->uv->frame=token;program->uv->source=expression;
+            program->uv=std::make_shared<WorldUvValue>(expression,token);
         }
         if(world_fan && !panorama) {
             std::array<Reg128,4> view,projection,chart;
@@ -2059,7 +2062,7 @@ void world_uv_history_regression() {
     std::vector<std::shared_ptr<WorldUvValue>> values;
     const auto append=[&](std::shared_ptr<WorldUvExpression> expression) {
         expression->frame=17;expression->lifetime=991;if(!expression->instance)expression->instance=992;expression->resource=993;
-        auto value=std::make_shared<WorldUvValue>();value->frame=17;value->source=expression;
+        auto value=std::make_shared<WorldUvValue>(expression,17);
         expressions.push_back(expression);values.push_back(value);return value;
     };
     auto literal=std::make_shared<WorldUvExpression>();
@@ -2087,10 +2090,7 @@ void world_uv_history_regression() {
     need(*world_uv_words(values[6])==expected[6],"recursive UV endpoint lost its predecessor's raw bits");
     for(std::size_t i=0;i<values.size();++i)output[i]=world_uv_words(values[i]).value();
     need(output==expected,"authored UV generated/raw values changed source bits");
-    for(auto &value:values) {
-        std::lock_guard lock(value->mutex);
-        value->source.reset();
-    }
+    for(auto &value:values)value->retire_source();
     for(std::size_t i=0;i<values.size();++i)output[i]=world_uv_words(values[i]).value();
     need(output==expected,"retiring render operands changed checkpoint UV words");
     need(queue_submits==submissions && world_uv_dispatches==dispatches,

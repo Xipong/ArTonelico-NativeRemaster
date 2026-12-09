@@ -8,18 +8,24 @@
 // must never acquire a Vulkan handle or wake the render queue.
 extern "C" {
 void at1VkBufferRelease(At1VkBuffer) {std::abort();}
+void at1VkSurfaceRelease(At1VkSurface) {std::abort();}
+void at1VkUploadStreamRelease(At1VkUploadStream) {std::abort();}
 void at1VkDescriptorSetRelease(At1VkDescriptorSet) {std::abort();}
 void at1VkDescriptorSetLayoutRelease(At1VkDescriptorSetLayout) {std::abort();}
 void at1VkComputePipelineRelease(At1VkComputePipeline) {std::abort();}
 }
 namespace ps2::renderer::queue {void notify(std::atomic<unsigned>&) {std::abort();}}
 
+// An attached surface is an opaque identity at the CPU HUD boundary.
+struct At1VkSurfaceImpl {};
 namespace boundary {
+At1VkSurfaceImpl surface;
 bool accepting=true;
 at1::window_ui::Canvas accepted;
 }
 namespace ps2::renderer::replay {
 using gpu::Mode;
+using gpu::has_surface;
 using gpu::SpriteImageMaterial;
 using gpu::bind_native_image;
 using gpu::hd_request;
@@ -35,7 +41,7 @@ namespace battle=at1::battle_materials;
 namespace battle_numbers=at1::battle_numbers;
 namespace {
 Mode g_mode=Mode::primary;
-bool g_device=false,g_surface=false;
+bool g_device=false;
 void flush_all() {}
 }
 bool draw_window_ui(const at1::window_ui::Canvas &canvas,const char ** = nullptr) {
@@ -54,16 +60,16 @@ namespace battle=at1::battle_materials;
 using ps2::renderer::replay::g_hud_builder;
 using ps2::renderer::replay::g_mode;
 using ps2::renderer::replay::g_device;
-using ps2::renderer::replay::g_surface;
+using ps2::renderer::gpu::g_surface;
 using ps2::renderer::replay::draw_original_hud;
 
 void reset() {
     g_hud_builder.reset();
     boundary::accepted={};boundary::accepting=true;
-    g_mode=Mode::primary;g_device=true;g_surface=true;
+    g_mode=Mode::primary;g_device=true;g_surface=&boundary::surface;
     battle::active=false;battle::battle_resource_served=false;
-    std::atomic_store(&battle::materials,std::shared_ptr<const battle::Materials>{});
-    std::atomic_store(&battle::sources,std::shared_ptr<const at1::resources::SourceCatalog>{});
+    battle::materials.publish(std::shared_ptr<const battle::Materials>{});
+    battle::sources.publish(std::shared_ptr<const at1::resources::SourceCatalog>{});
     g_battle_probe.bind_sources(nullptr);g_battle_probe.reset();
     g_hd.configure("");g_hd.bind_sources(nullptr);g_hd.reset();
     g_native_images.clear();g_image_bindings.clear();
@@ -302,8 +308,8 @@ void gate_refusals() {
     for(unsigned unavailable=0;unavailable<3;++unavailable){
         if(unavailable==0)g_mode=Mode::off;
         if(unavailable==1)g_device=false;
-        if(unavailable==2)g_surface=false;
-        refuses(s,v,p,"renderer availability gate ignored");g_mode=Mode::primary;g_device=true;g_surface=true;
+        if(unavailable==2)g_surface=nullptr;
+        refuses(s,v,p,"renderer availability gate ignored");g_mode=Mode::primary;g_device=true;g_surface=&boundary::surface;
     }
     auto always=s;always.ctx[0].test=3|(1u<<16)|(1u<<17);
     check(draw(always,v,p),"ALWAYS alpha/depth test changed source-over semantics");
@@ -389,7 +395,7 @@ SourceSheet sheet() {
 }
 void bind_sheet(const SourceSheet &source) {
     battle::active=true;battle::battle_resource_served=true;
-    std::atomic_store(&battle::sources,std::shared_ptr<const at1::resources::SourceCatalog>(source.catalog));
+    battle::sources.publish(std::shared_ptr<const at1::resources::SourceCatalog>(source.catalog));
     hd_bind_sources();
     publish(PSMT8,256,source.indices);publish(PSMCT32,16,source.palette,true);
 }
@@ -408,17 +414,17 @@ void localized_material() {
     const auto proof=g_battle_probe.source_match_native(hd_request(s,s.prim),*owned);
     check(proof.status==at1::hd::SourceMatch::Status::unique_package_content && proof.asset &&
           battle::owns(battle::names,*proof.asset),"synthetic TIM2 has no exact production source match");
-    const auto rows=localized();std::atomic_store(&battle::materials,std::shared_ptr<const battle::Materials>(rows));
+    const auto rows=localized();battle::materials.publish(std::shared_ptr<const battle::Materials>(rows));
     check(draw(s,v,p),"verified translated source material refused");
     check(last().width==256 && last().height==72,"translated raster density flattened");
     check(last().pixels.front()==0x00112233 && last().pixels[1]==0x80665544 &&
           last().pixels.back()==0xff887766,"translated material pixels/alpha changed");
     check(last().source_uv==coordinates::RectD{0,0,256,72},"slot +halftexel right boundary misnormalized");
     auto bad=localized();bad->rows[battle::names].rgba[3]=0xff112233;
-    std::atomic_store(&battle::materials,std::shared_ptr<const battle::Materials>(bad));
+    battle::materials.publish(std::shared_ptr<const battle::Materials>(bad));
     const auto before=boundary::accepted.images.size();
     check(!draw(s,v,p) && boundary::accepted.images.size()==before,"selected unrepresentable translation fell through to another wording");
-    std::atomic_store(&battle::materials,std::shared_ptr<const battle::Materials>(rows));
+    battle::materials.publish(std::shared_ptr<const battle::Materials>(rows));
     // Source ownership is a package+sheet proof, not a dimensions/UV guess.
     auto unrelated=sheet();unrelated.catalog->assets[0].original_name="res/TIM/unrelated.tm2.lzr";
     bind_sheet(unrelated);check(draw(s,v,p),"unrelated source lost original fallback");
@@ -471,7 +477,7 @@ void retail_battle_formats(const std::filesystem::path &loose) {
             reset();
             battle::active=true;
             battle::battle_resource_served=true;
-            std::atomic_store(&battle::sources,std::shared_ptr<const at1::resources::SourceCatalog>(sources));
+            battle::sources.publish(std::shared_ptr<const at1::resources::SourceCatalog>(sources));
             const auto materials=std::make_shared<battle::Materials>();
             for (unsigned i=0;i<battle::stats;++i) {
                 const auto &slot=battle::slots[i];
@@ -480,7 +486,7 @@ void retail_battle_formats(const std::filesystem::path &loose) {
                 row.width=slot.width;row.height=slot.height;row.raster_scale=4;
                 row.rgba=Pixels(row.width*row.height*16,native_color);
             }
-            std::atomic_store(&battle::materials,std::shared_ptr<const battle::Materials>(materials));
+            battle::materials.publish(std::shared_ptr<const battle::Materials>(materials));
             publish(psm,width,indices);
             publish(PSMCT32,palette_count,palette,true);
             auto s=state();s.ctx[0].tex0=tex0(psm,sheet.width_bits,sheet.height_bits);

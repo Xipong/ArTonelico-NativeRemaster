@@ -45,6 +45,7 @@
 #include "load_stats.hpp"
 #include "replay_digest.hpp"
 #include "replay_journal.hpp"
+#include "async_replay_record.hpp"
 #include "ps2/generated.hpp"
 #include "ps2/memory.hpp"
 #include "ps2/os.hpp"
@@ -655,9 +656,13 @@ void preflight_state_load(const std::uint8_t *data, std::size_t size) {
 // Only admitted transitions reach this boundary. A later partial restore and
 // its rollback each retire a host generation; guest time never identifies it.
 void retire_native_timeline(bool replacing_elf) {
-    // ELF overlays leave part of guest RAM live. A state reader replaces
-    // its entire image and owns that commit after validating the input.
-    if(replacing_elf)ram_observe_all();
+    // Legacy callbacks may publish metadata in the retiring timeline. RGB
+    // bytes are independently owned, including their ordered source prefix.
+    // Surviving ELF-overlay bytes remain lazy until a guest actually reads them.
+    if(replacing_elf) {
+        deferred_ram::check_owner();
+        deferred_ram::observe_callbacks(0,kRamSize);
+    }
     at1_backdrop_source::retire_capture();
     at1_archive_io::reset();
     at1_movie_read_source::reset();
@@ -679,7 +684,7 @@ void retire_native_timeline(bool replacing_elf) {
     at1_sequence_source::reset();
     if (replacing_elf) at1_card_service::reset();
     if (replacing_elf) at1_scene_registry::actors.clear();
-    scene_source::world_epoch.fetch_add(1,std::memory_order_acq_rel);
+    renderer::advance_world_epoch();
     // ELF and state loads may replace RAM without going through guest stores.
     source_memory_revision::replace_ram(ram_identity());
     if (replacing_elf) at1_display_source::owner.reset();

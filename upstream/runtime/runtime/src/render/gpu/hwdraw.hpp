@@ -417,6 +417,8 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                   std::chrono::steady_clock::time_point deadline=std::chrono::steady_clock::time_point::max());
 std::shared_ptr<std::atomic_bool> take_scene_prefix_receipt();
 void scene_submitted();
+// Ordered submission owner only; never called by an EE source author.
+void retire_world_uv_releases() noexcept;
 
 extern bool g_memlog;
 void memlog_report(At1VkDevice device, At1VkSubmissionIndex submitted, std::uint64_t frame);

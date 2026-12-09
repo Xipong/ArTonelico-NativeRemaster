@@ -353,12 +353,14 @@ void native_display_resource_pixels() {
     at1::native_ui::Canvas caption{int(width)-2,int(height)-2,4,4,std::vector<unsigned>(16,ink)};
     caption.source_paint=at1::native_ui::SourcePaint{caption.x*16,caption.y*16,
         (caption.x+4)*16,(caption.y+4)*16,0,128,true};
-    caption.rgba[0]=0x8014389au;
+    caption.rgba[0]=0x8028709au;
+    caption.retain_caption();
+    caption.tint=0x80404080u; // source sample becomes exactly 0x8014389a before filtering
     need(gpu::draw_native_ui(ps2::renderer::gpu::canvas_target(caption_state.ctx[0]),caption),"admit source caption crossing the viewport");
     caption.x+=2;caption.source_paint->x0+=32;caption.source_paint->x1+=32;
     need(gpu::draw_native_ui(ps2::renderer::gpu::canvas_target(caption_state.ctx[0]),caption),"admit a fully clipped source caption");
     gpu::wait_idle();
-    sampled[plane-2]=sampled[plane-1]=sampled[plane-width-1]=ink&0xffffffu;
+    sampled[plane-2]=sampled[plane-1]=sampled[plane-width-1]=0x745871u;
     sampled[plane-width-2]=0x14389au;
     need(current()==sampled,"clip the source caption with its original pixel origin and preserve depth");
     std::puts("Native display surfaces: both banks, shared exact Z, disabled clears, delayed colors and clipped captions match original RGBA/raw/float planes.");

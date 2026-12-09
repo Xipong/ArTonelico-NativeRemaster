@@ -1366,6 +1366,9 @@ At1VkSubmissionIndex at1VkDeviceGetCompletedSubmissionIndex(At1VkDevice device);
 // Sample the native timeline up to a previously returned submission index.
 // This does not wait, reclaim resources, or run completion callbacks.
 At1VkSubmissionIndex at1VkDeviceObserveCompletedPrefix(At1VkDevice device, At1VkSubmissionIndex submitted);
+// Wait for a nonzero, previously returned receipt. No queue retirement,
+// resource release, or success callbacks on the observing thread.
+At1VkBool at1VkDeviceWaitSubmitted(At1VkDevice device, At1VkSubmissionIndex submitted);
 void at1VkSetLogCallback(At1VkLogCallback callback, void *userdata);
 void at1VkSetLogLevel(At1VkLogLevel level);
 /* Ordered single-sample access to RGBA8Unorm and R32Uint storage images. */

@@ -8,12 +8,13 @@
 #include <memory>
 #include <optional>
 #include <type_traits>
+#include <utility>
 #include <stdexcept>
 #include "ordered_pages.hpp"
 
 namespace ps2::renderer::queue {
 
-enum Type : std::uint32_t { kReset, kSoftReset, kVblank, kPresent, kState, kFlush, kNativeUi, kAuthoredScene, kWorldScene, kWorldRetire, kNativeDialogue, kNativeCapture, kImageRetire, kRestoreDisplay, kScreenPrimitive, kProfileBoundary, kTypeCount };
+enum Type : std::uint32_t { kReset, kSoftReset, kVblank, kPresent, kState, kFlush, kNativeUi, kAuthoredScene, kWorldScene, kWorldRetire, kNativeDialogue, kNativeCapture, kImageRetire, kRestoreDisplay, kScreenPrimitive, kProfileBoundary, kWorldEpoch, kTypeCount };
 
 enum class Role { Emulation, Render };
 
@@ -48,6 +49,7 @@ class Ring {
         std::uint32_t frame{};
     };
 public:
+    using Operand=OrderedPages<Slot>::Operand;
 #ifdef _WIN32
     Ring();
     ~Ring();
@@ -61,19 +63,34 @@ public:
     template<class T>
     T &prepare_operand() {
         if (!active()) throw std::logic_error("render queue has not started");
-        if(!prepared_)prepared_=commands_.append_operand<T>(write_);
-        return **static_cast<std::optional<T> *>(prepared_);
+        if(auto *value=prepared_.get<T>())return *value;
+        // A refused optional operation can leave a private reservation.
+        // Replacing its type never changes the previous published frontier.
+        prepared_.cancel();
+        prepared_=commands_.append_operand<T>(write_);
+        return *prepared_.get<T>();
     }
     template<class T>
     T &deferred_operand(std::uint64_t receipt) noexcept {
         assert(can_extend(receipt));
-        return **static_cast<std::optional<T> *>(commands_.producer_existing(receipt-1).operand);
+        auto *value=commands_.producer_existing(receipt-1).operand.get<T>();
+        assert(value);
+        return *value;
+    }
+    template<class T>
+    T *front_operand_if() noexcept {
+        return commands_.consumer_at(read_).operand.get<T>();
     }
     template<class T>
     T &front_operand() noexcept {
-        return **static_cast<std::optional<T> *>(commands_.consumer_at(read_).operand);
+        auto *value=front_operand_if<T>();
+        assert(value);
+        return *value;
     }
     std::uint64_t front_sequence() const noexcept { return consumer_position_; }
+    // Command indices exclude independently compressed VBlanks and source seals.
+    std::uint64_t consumed_work() const noexcept { return read_; } // consumer only
+    std::uint64_t producer_work_end() const noexcept { return write_; } // producer only
     bool empty() const {
         return head_.load(std::memory_order_acquire) == tail_.load(std::memory_order_acquire) &&
                clock_.load(std::memory_order_acquire) == clock_done_.load(std::memory_order_acquire) &&
@@ -114,6 +131,30 @@ public:
     }
     // Relabel the newest empty, unpublished marker and optionally attach a payload.
     [[nodiscard]] bool replace_deferred(std::uint64_t receipt,Message message) noexcept;
+    // Retype the newest unpublished scalar marker without reserving another
+    // sequence or storing the largest possible operand in every cell.
+    // A following refused/prepared operand is private and is canceled before
+    // changing pools, so the old operand is still the last cell of its type.
+    // Allocation failure preserves the old committed marker and its value.
+    template<class T>
+    [[nodiscard]] bool replace_deferred_operand(std::uint64_t receipt,Message message,T &&value) {
+        using U=std::decay_t<T>;
+        static_assert(std::is_nothrow_assignable_v<U &,T &&>);
+        if(!can_extend(receipt) || message.header.bytes)return false;
+        auto &slot=commands_.producer_existing(receipt-1);
+        if(slot.header.bytes)return false;
+        if(auto *existing=slot.operand.get<U>()) {
+            *existing=std::forward<T>(value);
+        } else {
+            prepared_.cancel();
+            auto next=commands_.append_operand<U>(receipt-1);
+            *next.template get<U>()=std::forward<T>(value);
+            slot.operand.cancel();
+            slot.operand=next;
+        }
+        slot.header=message.header;
+        return true;
+    }
     // Append an object ID to the newest producer-owned retirement marker.
     bool append_image_retirement(std::uint64_t receipt,std::uint64_t object) noexcept;
     void finish_deferred(std::uint64_t receipt) {
@@ -134,11 +175,16 @@ public:
     bool unpublished(HeldMarker marker) const noexcept {
         return marker.sequence>published_ && marker.sequence<=write_;
     }
+    template<class Visit>
+    bool all_after_operands(HeldMarker marker,Visit visit) const {
+        return unpublished(marker) && commands_.all(marker.cursor,marker.sequence,write_,[&](const Slot &slot) {
+            return visit(slot.header,slot.operand);
+        });
+    }
     template<class Payload,class Visit>
     bool all_after(HeldMarker marker,Visit visit) const {
-        return unpublished(marker) && commands_.all(marker.cursor,marker.sequence,write_,[&](const Slot &slot) {
-            const auto *cell=static_cast<const std::optional<Payload> *>(slot.operand);
-            return visit(slot.header,cell && *cell ? &**cell : nullptr);
+        return all_after_operands(marker,[&](const Header &header,const Operand &operand) {
+            return visit(header,operand.get<Payload>());
         });
     }
     void post_boundary(Message message) { post(message); flush(); }
@@ -167,7 +213,7 @@ private:
     static constexpr std::uint64_t kBatchMessages = 512;
     struct Slot {
         Clock clock;
-        void *operand;
+        Operand operand;
         Header header;
         // Ordinary scalar markers and small serials stay entirely inline.
         // Only larger messages retain a full dialogue/retirement payload.
@@ -178,7 +224,7 @@ private:
     };
     std::uint8_t *prepare_extended(std::uint64_t sequence) {
         using Bytes=std::array<std::uint8_t,Message::max_payload>;
-        return (*commands_.append_operand<Bytes,true>(sequence))->data();
+        return commands_.append_operand<Bytes,true>(sequence).get<Bytes>()->data();
     }
     template<bool WaitForSpace, bool Defer = false>
     bool put(Message message);
@@ -206,7 +252,7 @@ private:
     // the producer's own line: where it writes next, what it last published, the tail it last read
     alignas(64) std::uint64_t write_ = 0, published_ = 0, tail_seen_ = 0;
     Clock producer_clock_;
-    void *prepared_{};
+    Operand prepared_;
     std::uint64_t sealed_pictures_ = 0, producer_position_ = 0;
     bool holding_ = false;
     // the consumer's own line: where it reads next, the head it last read

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "at1_native_capture.hpp"
+#include "graphics_release_queue.hpp"
 #include "ps2/at1_hitch_history.hpp"
 #include <at1/vulkan.h>
 #include <algorithm>
@@ -30,6 +31,7 @@ class CaptureReadback {
     using Chart=at1::backdrop::CaptureChart;
     Chart chart_{};
     using Buffer=std::shared_ptr<std::remove_pointer_t<At1VkBuffer>>;
+    GraphicsReleaseQueue releases_;
     Buffer coordinates_;
     // One normal resident mapping per display bank. A held tile view keeps
     // its allocation alive even if a later capture needs both slots.
@@ -40,7 +42,8 @@ class CaptureReadback {
         descriptor.size=size;descriptor.usage=usage;descriptor.memory=memory;
         const auto result=at1VkDeviceCreateBuffer(device_,&descriptor);
         if(!result)throw std::runtime_error("Cannot allocate native capture workspace");
-        return Buffer(result,at1VkBufferRelease);
+        return releases_.adopt(std::unique_ptr<std::remove_pointer_t<At1VkBuffer>,
+            decltype(&at1VkBufferRelease)>(result,at1VkBufferRelease));
     }
     Buffer output(std::size_t required) {
         for(auto &slot:outputs_) {
@@ -60,19 +63,25 @@ public:
         const std::shared_future<At1VkSubmissionIndex> receipt=submitted.get_future().share();
         std::uint64_t frame;
         std::size_t size;
-        mutable std::atomic<bool> mapped{};
+        mutable std::atomic<bool> mapped{},requested{};
         mutable std::mutex mapping;
         Result(At1VkDevice d,const std::atomic<bool> &device_lost,Buffer b,std::uint64_t f,std::size_t bytes_written)
             :device(d),lost(device_lost),buffer(std::move(b)),frame(f),size(bytes_written) {}
+        bool cpu_ready() const noexcept {return mapped.load(std::memory_order_acquire);}
+        bool completion_requested() const noexcept {return requested.load(std::memory_order_acquire);}
         bool readable() const override {
-            if(mapped.load(std::memory_order_acquire))return true;
+            if(cpu_ready())return true;
             if(lost.load(std::memory_order_acquire))throw std::runtime_error("Native capture device lost");
-            if(receipt.wait_for(std::chrono::seconds::zero())!=std::future_status::ready)return false;
-            const auto producing=receipt.get();
-            if(!producing)throw std::runtime_error("Native capture submission failed");
-            if(at1VkDeviceObserveCompletedPrefix(device,producing)<producing)return false;
-            // Prepare the immutable CPU view only if no other observer owns
-            // the mapping. A successful probe makes a subsequent read wait-free.
+            // Optional EE observers must not enter the Vulkan driver or
+            // invalidate a mapping. The graphics/submission owner completes
+            // this request when the producing fence is observed.
+            requested.store(true,std::memory_order_release);
+            return false;
+        }
+        // Called only with the producing fence already known to be complete.
+        // A mandatory observer may own the mapping at the same time.
+        bool publish_completed() const {
+            if(cpu_ready())return true;
             std::unique_lock lock(mapping,std::try_to_lock);
             if(!lock.owns_lock())return false;
             make_readable();
@@ -83,8 +92,9 @@ public:
                 if(lost.load(std::memory_order_acquire))throw std::runtime_error("Native capture device lost");
                 const hitch_history::Scope wait("capture-readback-wait","capture",frame,size);
                 const auto producing=receipt.get();
-                if(!producing || (at1VkDeviceObserveCompletedPrefix(device,producing)<producing &&
-                   !at1VkDevicePoll(device,true,&producing)))
+                // The exact guest observation needs the producing fence,
+                // never ownership of the renderer's retirement ledger.
+                if(!producing || !at1VkDeviceWaitSubmitted(device,producing))
                     throw std::runtime_error("Cannot read completed native capture");
                 std::lock_guard lock(mapping);
                 make_readable();
@@ -105,8 +115,15 @@ public:
     CaptureReadback &operator=(const CaptureReadback &)=delete;
     ~CaptureReadback() { reset(); }
 
+    template<class T,class... Args> std::shared_ptr<T> retain_raster(Args &&...args) {
+        return releases_.make<T>(std::forward<Args>(args)...);
+    }
+    void retire_released() noexcept {releases_.drain();}
+    void close_releases() noexcept {releases_.close();}
+
     void reset() noexcept {
         outputs_={};coordinates_.reset();chart_={};
+        releases_.drain();
         if(layout_)at1VkDescriptorSetLayoutRelease(layout_);
         if(pipeline_)at1VkComputePipelineRelease(pipeline_);
         device_=nullptr;lost_=nullptr;pipeline_=nullptr;layout_=nullptr;
@@ -115,7 +132,7 @@ public:
     // Called at renderer startup, before a menu can demand its first capture.
     void prepare(At1VkDevice device,const std::atomic<bool> &device_lost) {
         if(device_==device && pipeline_)return;
-        reset();device_=device;lost_=&device_lost;
+        reset();releases_.reopen();device_=device;lost_=&device_lost;
         const auto module=at1VkLoadShaderProgram(device_,At1VkShaderProgram_CaptureRgb);
         if(!module)throw std::runtime_error("Cannot load native capture program");
         At1VkPipelineLayout pipeline_layout{};

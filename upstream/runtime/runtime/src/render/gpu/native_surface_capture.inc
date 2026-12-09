@@ -85,14 +85,14 @@ SourceProgress capture_span_until(const ::at1::display_resources::CaptureSpan &r
             throw std::runtime_error("native capture surface is unavailable");
         if(cache.image && cache.image->resource==image.resource && cache.image->generation==image.generation &&
            cache.image->owner==image.owner)selected=cache.image;
-        else selected=std::make_shared<const hw::CapturedSceneColor>(image);
+        else selected=g_capture_readback.retain_raster<const hw::CapturedSceneColor>(image);
     }
     // Previous tiles have already been committed to guest memory. A new
     // version contributes only the unconsumed suffix. An independent earlier
     // request can broaden that interval without invalidating held readers.
     if(cache.image!=selected || request.first_tile<cache.first_tile)cache={selected,{},request.first_tile};
     if(!cache.rgb) {
-        const hitch_history::Scope capture("capture-readback","graphics",frame_count(),
+        const hitch_history::Scope capture("capture-readback","graphics",render_source_frame(),
             std::uint64_t(selected->width)*selected->height*4,(tile_count-cache.first_tile)*tile_bytes);
         const auto progress=submit_until(deadline,&cache);
         if(progress!=SourceProgress::complete)return progress;

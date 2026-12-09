@@ -7,6 +7,8 @@
 #include <cstdio>
 #include <cstring>
 #include <stdexcept>
+#include <semaphore>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -69,6 +71,7 @@ Cpu start(unsigned sp,unsigned count,int budget,unsigned base=objects) {
 }
 
 namespace ps2 {
+std::uint64_t now() { return 0; }
 alignas(16) std::uint8_t g_ram[kRamSize]{}, g_spr[kScratchpadSize]{};
 std::uint8_t slow_ld8(unsigned) { throw std::runtime_error("slow byte read"); }
 std::uint16_t slow_ld16(unsigned) { throw std::runtime_error("slow halfword read"); }
@@ -137,7 +140,7 @@ void check_result(const Cpu &cpu,unsigned sp,bool changed) {
     require(cpu.pc==done && cpu.r[29].w[0]==sp && cpu.r[16].d[0]==0x1234,"caller continuation or registers changed");
     for(unsigned ordinal:{0u,2u,3u}) {
         const auto &shape=hip_scene::ordered_shapes.at(object(ordinal));
-        require(shape.bounds && !shape.projection && !shape.scale,"list admission projected an undemanded depth range");
+        require(shape.bounds && !shape.buckets,"list admission projected an undemanded depth range");
     }
     require(!hip_scene::ordered_shapes.at(object(excluded)).bounds,"rejected model reached triangle admission");
     require(draws==expected,"depth, tie, or live material/ordinal order changed");
@@ -146,6 +149,40 @@ void check_result(const Cpu &cpu,unsigned sp,bool changed) {
     for(unsigned ordinal=0;ordinal<10;++ordinal)
         for(unsigned offset:{44u,88u,108u,124u,308u,512u,596u})
             require(ld32(object(ordinal)+offset)==99,"model collection wrote a retired guest field");
+}
+
+void material_publication() {
+    at1_geometry::WorldResources resources;
+    std::array<std::uint8_t,16> bytes{37};
+    std::atomic_uint decodes{};
+    std::binary_semaphore entered(0),resume(0);
+    const auto publisher=std::this_thread::get_id();
+    bool blocked=false;
+    const auto read=[&]{return std::span(bytes);};
+    auto base=resources.get_material(0x4100,bytes.size(),read,[&](scene_source::WorldMaterial &out,auto input) {
+        ++decodes;
+        if(std::this_thread::get_id()!=publisher) {
+            entered.release();
+            blocked=!resume.try_acquire_for(std::chrono::seconds(5));
+        }
+        out.values.fields=scene_source::WorldMaterialValues::fog_color;
+        out.values.fog_color_value=input.front();
+    });
+    auto overlay=resources.get_material(0x4120,bytes.size(),read,[](scene_source::WorldMaterial &out,auto input) {
+        out.values.fields=scene_source::WorldMaterialValues::dither;
+        out.values.dither_value=input.front();
+    },base);
+    require(!decodes && base && overlay && base!=overlay,"EE publication decoded a material dependency");
+    bytes.fill(81);
+    resources.clear();
+    std::uint64_t graphics_value{};
+    std::thread graphics([&]{graphics_value=overlay->values.fog_color_value;});
+    entered.acquire();
+    const auto exact=*overlay;
+    resume.release();
+    graphics.join();
+    require(graphics_value==37 && exact.values.fog_color_value==37 && exact.values.dither_value==37 &&
+            decodes==2 && !blocked,"an exact observation joined graphics or read recycled material bytes");
 }
 
 void callback_order() {
@@ -166,15 +203,168 @@ void callback_order() {
     }
 }
 
+void retained_uv_input_words() {
+    using namespace hip_scene;
+    auto input=std::make_shared<UvWords>();
+    std::vector<UvWord> expected;
+    std::vector<std::weak_ptr<const scene_source::WorldGeometry>> leases;
+    unsigned seed=0x9a71u;
+    const auto bits=[&] {
+        seed=1664525u*seed+1013904223u;
+        return std::bit_cast<float>(seed);
+    };
+    // Two groups in one bank, including an incomplete raster tail. Values
+    // are exact bits, not floating-point comparisons or re-evaluation.
+    for(unsigned group=0;group<2;++group) {
+        auto geometry=std::make_shared<scene_source::WorldGeometry>();
+        geometry->count=3+group;geometry->vertices.resize(geometry->count);
+        const UvWord count{geometry->count|(group?0x8000u:0),3};
+        const UvWord attributes{group?16u:8u,0};
+        expected.push_back(count);expected.push_back(attributes);
+        for(auto &vertex:geometry->vertices) {
+            for(auto *values:{&vertex.local,&vertex.normal,&vertex.extra})
+                for(auto &value:*values)value=bits();
+            for(auto &value:vertex.uv)value=bits();
+            expected.push_back(uv_word(vertex.local.data()));
+            expected.push_back(uv_word(vertex.normal.data()));
+            expected.push_back(uv_word(vertex.uv.data()));
+            expected.push_back(uv_word(vertex.extra.data()));
+        }
+        leases.emplace_back(geometry);
+        input->append(count,attributes,std::move(geometry));
+    }
+    require(input->size()==expected.size(),"authored UV input extent changed");
+    for(unsigned i=0;i<expected.size();++i)
+        require(input->at(i)==expected[i],"authored UV input differs from packed words");
+    UvBoundary bank;
+    bank.reset(true);
+    constexpr unsigned start=uv_slots-3;
+    bank.authored_words(start,input->size(),input,0);
+    input.reset();
+    for(const auto &lease:leases)require(!lease.expired(),"UV history lost its original geometry");
+    const UvWord replacement{0x80000000u,0x7fc00000u};
+    bank.literal(4,replacement);
+    state::Writer first;bank.state(first);
+    std::array<UvWord,uv_slots> oracle{};
+    for(unsigned i=0;i<expected.size();++i)oracle[(start+i)&uv_slot_mask]=expected[i];
+    oracle[4]=replacement;
+    state::Writer packed;packed.pod(oracle);
+    require(first.out==packed.out,"lazy authored input changed serialized Bank8 bytes");
+    bank.reset(true);
+    for(const auto &lease:leases)require(lease.expired(),"obsolete authored input retained geometry");
+    state::Reader restored(first.out.data(),first.out.size());
+    bank.state(restored);
+    state::Writer saved;bank.state(saved);
+    require(saved.out==packed.out,"lazy authored input changed checkpoint restoration");
+}
+
+void shared_vertex_windows() {
+    using namespace scene_source;
+    using View=WorldGeometry::VertexView;
+    auto table=std::make_shared<View::Table>(10);
+    for(unsigned i=0;i<table->size();++i) {
+        auto &v=(*table)[i];
+        v.local={float(i),0,1,.125f};
+        v.normal={0,0,1,float(i)/64.f};
+        v.uv={float(i*2),float(i*3)};
+        v.q=float(i)/32.f;v.uv_w=.25f;
+        v.extra={float(i),128,0,128};
+    }
+    const auto position=std::make_shared<const View::Order>(View::Order{9,8,7,6,5,4,3,2,1,0});
+    const auto appearance=std::make_shared<const View::Order>(View::Order{0,1,2,3,4,5,6,7,8,9});
+    const auto view=std::make_shared<const View>(table,true,3,5,true,position,appearance);
+    WorldGeometry group(view);
+    group.revision=1;group.count=5;group.topology=WorldTopology::points;
+    require(group.vertices.empty() && group.vertex_extent()==5 && valid(group),"immutable source view did not validate");
+    for(unsigned i=0;i<group.count;++i) {
+        const auto slot=i ? i+2 : 0;
+        auto expected=(*table)[(*position)[slot]];
+        const auto &a=(*table)[slot];
+        expected.uv=a.uv;expected.q=a.q;expected.uv_w=a.uv_w;expected.extra=a.extra;
+        require(group.vertex(i)==expected,"vertex window changed carried or authored appearance");
+        require(view->weight(i)==WorldNormalPrefixPlan::Weight{expected.local[3],expected.normal[3],expected.q,expected.uv_w},
+                "vertex window weights use the wrong source stream");
+    }
+    // A changed position with identical weights must not invalidate the
+    // normal dependencies of all following groups.
+    auto edited=std::make_shared<View::Table>(*table);
+    (*edited)[9].local[0]+=2;
+    auto edit=std::make_shared<const View>(edited,true,3,5,true,position,appearance);
+    WorldNormalPrefixPlan prior,next;
+    prior.append_view(view);next.append_view(edit);
+    require(prior.same_group(next,0),"position-only dirty edit lost normal prefix reuse");
+    WorldGeometry changed(edit);changed.count=group.count;
+    require(!group.same_vertices(changed),"changed source geometry retained an obsolete revision");
+    // Neither the old view nor its normal plan borrows mutable source data.
+    prior.seal();next.seal();
+    const auto a=prior.resolve(0),b=next.resolve(0);
+    require(a.size()==b.size() && !std::memcmp(a.data(),b.data(),a.size_bytes()),
+            "unchanged weights produced different normal rows");
+    require(group.vertex(0).local[0]==9.f && changed.vertex(0).local[0]==11.f,
+            "new source snapshot modified a retained fan center");
+    auto weighted=std::make_shared<View::Table>(*edited);
+    (*weighted)[0].q=.75f;
+    WorldNormalPrefixPlan weights;
+    weights.append_view(std::make_shared<const View>(weighted,true,3,5,true,position,appearance));
+    require(!prior.same_group(weights,0),"changed appearance weight reused an obsolete prefix");
+}
+
+void independent_uv_receipts() {
+    using namespace scene_source;
+    auto expression=std::make_shared<WorldUvExpression>();
+    expression->literal={0xffffffffu,0x80000000u};
+    auto value=std::make_shared<WorldUvValue>(expression);
+    std::weak_ptr<const WorldUvExpression> lease=expression;
+    expression.reset();
+    std::binary_semaphore pinned(0),resume(0);
+    std::shared_ptr<const WorldUvExpression> old;
+    std::thread reader([&]{
+        old=value->source_snapshot([&]{pinned.release();resume.acquire();});
+    });
+    pinned.acquire();
+    const auto endpoint=world_uv_words(value);
+    value->retire_source();
+    const bool independent=endpoint==IndependentUv<WorldUvExpression>::Words{0xffffffffu,0x80000000u} &&
+        !value->source_snapshot() && !lease.expired();
+    resume.release();reader.join();
+    require(independent && old && old->literal==*endpoint,
+            "UV retirement waited for a source reader or lost its exact words");
+    old.reset();
+    require(lease.expired() && world_uv_words(value)==endpoint,
+            "UV receipt retained an obsolete source or changed endpoint");
+
+    // Thousands of outstanding authored values can accumulate while the
+    // renderer is stopped. The EE checkpoint must not consume recursive stack.
+    std::vector<std::shared_ptr<WorldUvValue>> chain;
+    chain.reserve(8192);
+    for(unsigned i=0;i<8192;++i) {
+        auto expr=std::make_shared<WorldUvExpression>();
+        expr->literal={i,~i};
+        if(!chain.empty()) {
+            auto program=std::make_shared<WorldModelState>();
+            program->uv=chain.back();expr->program=std::move(program);
+        }
+        chain.push_back(std::make_shared<WorldUvValue>(expr,i));
+    }
+    require(world_uv_words(chain.back())==IndependentUv<WorldUvExpression>::Words{8191,~8191u},
+            "long UV chain lost its terminal exact value");
+    for(unsigned i=0;i<chain.size();++i) {
+        require(chain[i]->endpoint()==IndependentUv<WorldUvExpression>::Words{i,~i},
+                "long UV chain failed to publish a predecessor");
+        chain[i]->retire_source();
+    }
+}
+
 void selected_uv_layout() {
     using namespace hip_scene;
     Part part;
     part.uv=std::make_shared<Part::UvPlans>();
     part.capacity=30;
     auto &mesh=part.meshes.emplace_back();
-    auto words=std::make_shared<UvWords>(2);
+    auto words=std::make_shared<UvWords>();
     auto geometry=std::make_shared<scene_source::WorldGeometry>();
-    geometry->count=3;
+    geometry->count=3;geometry->vertices.resize(3);
+    words->append({3,5},{0,0},geometry);
     mesh.input=words;mesh.kind=5;mesh.source_geometry=mesh.geometry=geometry;
     part.sections.push_back({0,0,2,0,1});
     const auto builds=[&] {
@@ -218,36 +408,58 @@ void lazy_shape_order() {
             section.vertices.push_back(v);
             section.authored_order.push_back(i);
         }
-        section.order=section.authored_order;
         section.triangles={{0,1,2},{3,4,5},{6,7,8}};
+        section.freeze_vertices(true);
     }
-    const OrderProjection forward{{bits(1.f),0,0,0},bits(1.f),bits(3.f)};
+    const at1_model_collection::Bounds bounds{{bits(1.f),0,0,bits(1.f)},
+        {bits(3.f),0,0,bits(1.f)},{bits(2.f),0,0,bits(1.f)}};
+    const OrderBounds forward{{bits(1.f),0,0,0},bounds};
     const OrderProjection reverse{{bits(-1.f),0,0,0},bits(-3.f),bits(-1.f)};
     shape.update(forward);
     require(!shape.parts[0].applied_projection && !shape.parts[1].applied_projection &&
-            shape.parts[0].sections[0].depths.empty(),"projection sorted an unused part");
+            !shape.parts[0].sections[0].depth,"projection sorted an unused part");
     auto &first=shape.resolve_part(0);
     const std::vector<VertexIndex> forward_order{3,4,5,6,7,8,0,1,2,9};
     const std::vector<VertexIndex> reverse_order{6,7,8,0,1,2,3,4,5,9};
-    require(first.sections[0].order==forward_order && first.revision==2 &&
+    auto &section=first.sections[0];
+    const auto held=section.vertex_window(0,10,false);
+    require(first.applied_projection && !first.applied_projection->parameters.ready(),
+            "selecting a part calculated its raster depth range");
+    require(section.frozen_order && !section.frozen_order->ready() && !held->ready() &&
+            !section.depth->depths.ready() && !section.frozen->layout.ready(),
+            "EE part publication resolved triangle order or depth layout");
+    hip_scene::UvBoundary bank;bank.reset(true);
+    auto geometry=std::make_shared<scene_source::WorldGeometry>(held);
+    geometry->count=10;geometry->revision=1;geometry->topology=scene_source::WorldTopology::points;
+    auto input=std::make_shared<UvWords>();
+    input->append({10,3},{0,0},geometry);
+    bank.authored_words(0,input->size(),input,0);
+    const auto uv=bank.sample(2,0);
+    require(!held->ready() && !uv->endpoint(),"Bank8 sampling forced a triangle sort on EE");
+    require(section.order_indices()==forward_order && first.revision==2 &&
             !shape.parts[1].applied_projection,"first consumer did not resolve only its own order");
+    require(scene_source::world_uv_words(uv)==uv_word(held->vertex(0).local.data()),
+            "deferred Bank8 read changed the selected source words");
     const auto revision=first.revision;
     shape.update(reverse);
     shape.update(forward);
     require(shape.resolve_part(0).revision==revision,"unobserved projection invalidated retained geometry");
     shape.update(reverse);
-    require(first.sections[0].order==forward_order,"source update eagerly changed the prepared order");
-    require(shape.resolve_part(0).sections[0].order==reverse_order &&
+    require(first.sections[0].order_indices()==forward_order,"source update eagerly changed the prepared order");
+    auto &changed=shape.resolve_part(0).sections[0];
+    require(!changed.frozen_order->ready() && held->vertex(0).local[0]==3.f,
+            "a later publication mutated a held order or resolved a new one on EE");
+    require(changed.order_indices()==reverse_order &&
             first.revision==revision+1,"selected part did not resolve the latest projection");
-    require(!shape.parts[1].applied_projection && shape.parts[1].sections[0].links.empty(),
+    require(!shape.parts[1].applied_projection && !shape.parts[1].sections[0].depth,
             "unselected part allocated sort scratch");
     const auto &second=shape.resolve_part(1);
-    require(second.sections[0].order==reverse_order && second.revision==2,
+    require(second.sections[0].order_indices()==reverse_order && second.revision==2,
             "newly selected part failed to use the current projection");
     for(unsigned i=0;i<10;++i) {
         const auto v=second.sections[0].vertex(i);
-        require(v.local==second.sections[0].vertices[reverse_order[i]].local &&
-                v.uv==second.sections[0].vertices[i].uv,"depth order changed authored appearance slots");
+        require(v.local==second.sections[0].vertex_table()[reverse_order[i]].local &&
+                v.uv==second.sections[0].vertex_table()[i].uv,"depth order changed authored appearance slots");
     }
 }
 
@@ -277,11 +489,16 @@ void check_ordered_positions() {
     }
     section.triangles={{0,1,2},{3,4,5},{6,7,8}};
     section.authored_order={0,1,2,3,4,5,6,7,8,9}; // authentic un-sorted tail
-    section.order=section.authored_order;
+    section.freeze_vertices(true);
     hip_scene::OrderProjection projection{};
     projection.row[0]=0x3f800000u;
-    require(section.project(projection,0x3f800000u) &&
-        section.order==std::vector<std::uint32_t>({6,7,8,3,4,5,0,1,2,9}),
+    projection.lower=bits(4095.f);
+    const auto select=[&] {
+        return section.project(std::make_shared<const hip_scene::OrderBuckets>(
+            hip_scene::OrderBounds{projection.row,hip_scene::OrderBounds::Endpoints{projection.lower,projection.upper}}));
+    };
+    require(select() &&
+        section.order_indices()==std::vector<std::uint32_t>({6,7,8,3,4,5,0,1,2,9}),
         "shared depth lost triangle order, prepend tie, or untouched tail");
     require(section.vertex(0).local[0]==1.f && section.vertex(0).uv[0]==0.f,
         "shared depth lost independent appearance slots");
@@ -289,11 +506,13 @@ void check_ordered_positions() {
     require(section.vertex(0).uv[0]==6.f,"ordered appearance lost its authored vertex");
     projection.row[0]=0xbf800000u;
     projection.upper=std::bit_cast<std::uint32_t>(-4.f);
-    section.project(projection,0x3f800000u);
-    require(section.order==std::vector<std::uint32_t>({3,4,5,0,1,2,6,7,8,9}),
+    projection.lower=bits(4091.f);
+    select();
+    require(section.order_indices()==std::vector<std::uint32_t>({3,4,5,0,1,2,6,7,8,9}),
         "new camera did not reproject exact source depths");
-    require(section.project(projection,0u) &&
-        section.order==std::vector<std::uint32_t>({6,7,8,3,4,5,0,1,2,9}),
+    projection.lower=projection.upper;
+    require(select() &&
+        section.order_indices()==std::vector<std::uint32_t>({6,7,8,3,4,5,0,1,2,9}),
         "new scale reused old buckets for a matching camera row");
 }
 
@@ -314,7 +533,31 @@ int main() try {
     changed[1]={};
     require(at1_model_transform::read_aligned<at1_model_transform::Matrix>(transform)==changed &&
             unrelated_ready,"reading an aligned model transform skipped intersecting work");
+    material_publication();
     callback_order();
+    retained_uv_input_words();
+    shared_vertex_windows();
+    independent_uv_receipts();
+    {
+        scene_source::WorldNormalPrefixPlan plan;
+        constexpr std::array<scene_source::WorldNormalPrefixPlan::Weight,4> weights{{
+            {.5f,0.f,.125f,.125f},{.25f,.125f,.0625f,0.f},{.125f,.25f,.5f,0.f},{0.f,.125f,.25f,.5f}}};
+        plan.append(3,[&](unsigned i){return weights[i];});
+        plan.append(1,[&](unsigned){return weights[3];});
+        plan.seal();
+        // Simulate a stopped first builder with a second independent reader.
+        const scene_source::WorldNormalPrefix *winner=nullptr;
+        const auto final=plan.resolve(1,[&](std::size_t group){if(!group)winner=plan.resolve(1).data();});
+        require(winner==final.data(),"normal prefix cold readers did not share the publication");
+        std::array<float,5> prefix{1,0,0,0,0};
+        for(unsigned i=0;i<weights.size();++i) {
+            const auto &row=i<3 ? plan.resolve(0)[i] : final[0];
+            require(bits(row.residual)==bits(prefix[0]),"normal residual differs from source stream");
+            for(unsigned j=0;j<4;++j)require(bits(row.blend[j])==bits(prefix[j+1]),"normal blend differs from source stream");
+            const auto &w=weights[i];const auto remain=1.f-(((w[0]+w[1])+w[2])+w[3]);
+            prefix[0]*=remain;for(unsigned j=0;j<4;++j)prefix[j+1]=prefix[j+1]*remain+w[j];
+        }
+    }
     selected_uv_layout();
     lazy_shape_order();
     prepare();

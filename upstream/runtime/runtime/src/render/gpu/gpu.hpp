@@ -111,6 +111,7 @@ SourceProgress capture_span_until(const ::at1::display_resources::CaptureSpan &,
                                   std::chrono::steady_clock::time_point deadline);
 SourceProgress flush_until(std::chrono::steady_clock::time_point deadline,std::uint64_t intervals=1);
 void flush();
+void service_capture_readbacks();
 void wait_idle();
 bool display(const DisplaySource &src, std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::uint32_t &height);
 bool attach_surface(const SurfaceTarget &target);

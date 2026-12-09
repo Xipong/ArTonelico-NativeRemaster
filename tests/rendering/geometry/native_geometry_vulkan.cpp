@@ -5,6 +5,7 @@
 #include <iostream>
 #include <stdexcept>
 namespace ps2::renderer {
+std::uint64_t render_source_frame() noexcept { return 0; }
 std::uint64_t input_source_frame() noexcept {return 1;}
 }
 namespace ps2::renderer::gpu {namespace {

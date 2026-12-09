@@ -128,7 +128,9 @@ void run_paired_depth(const char *output,bool paired,bool saturated,bool mesh_on
         local->revision=1;local->topology=scene_source::WorldTopology::triangles;local->count=48;
         local->vertices.resize(local->count);
         for(auto &vertex:local->vertices)vertex.local={0,0,1,1};
-        local->vertices.front().normal_residual=.5f;
+        std::vector<scene_source::WorldNormalPrefix> prefixes(local->count);
+        prefixes.front().residual=.5f;
+        local->normal_plan=scene_source::WorldNormalPrefixPlan::explicit_rows(std::move(prefixes));
         auto padding=world;
         padding.instance=padding.resource=100000;
         padding.geometry=std::move(local);

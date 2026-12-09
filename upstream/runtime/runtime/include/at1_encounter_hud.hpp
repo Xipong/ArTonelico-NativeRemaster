@@ -3,7 +3,7 @@
 #include "at1_encounter_gauge.hpp"
 #include "at1_encounter_hud_assets.hpp"
 #include "ps2/memory.hpp"
-#include <atomic>
+#include "at1_published_lease.hpp"
 #include <memory>
 
 namespace ps2::at1_encounter_hud {
@@ -12,18 +12,15 @@ namespace win = ::at1::window_ui;
 using Atlas = ::at1::encounter_hud_assets::Atlas;
 
 // Disc lifetime only; no renderer or EE resource address is an atlas key.
-#if defined(__cpp_lib_atomic_shared_ptr) && __cpp_lib_atomic_shared_ptr >= 201711L
-inline std::atomic<std::shared_ptr<const Atlas>> installed{};
-#else
-inline std::shared_ptr<const Atlas> installed;
-#endif
+inline PublishedLease<Atlas> installed;
 inline void bind_installed(Atlas atlas = {}) noexcept {
-    std::shared_ptr<const Atlas> next;
-    try { if(atlas.image()) next=std::make_shared<const Atlas>(std::move(atlas)); }
-    catch(const std::bad_alloc &) {}
-    std::atomic_store(&installed,std::move(next));
+    if(atlas.image())try {
+        installed.publish(std::make_shared<const Atlas>(std::move(atlas)));
+        return;
+    } catch(const std::bad_alloc &) {}
+    installed.publish(nullptr);
 }
-inline auto mounted_atlas() noexcept { return std::atomic_load(&installed); }
+inline auto mounted_atlas() noexcept { return installed.lease(); }
 
 // Atlas cells are private to the following source records. The backing and
 // fill intentionally share a cell; the frame starts on the next row. Crops

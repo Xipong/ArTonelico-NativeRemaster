@@ -13,6 +13,8 @@
 #include <vector>
 #include <type_traits>
 #include "ps2/ram_address.hpp"
+#include "at1_world_vertex_view.hpp"
+#include "at1_independent_uv.hpp"
 
 namespace ps2::scene_source {
 using Vector = std::array<float,4>;
@@ -178,18 +180,81 @@ struct WorldVertex {
     float uv_w{};
     Vector normal{};
     Vector extra{};
-    float normal_residual{1.f};
-    Vector normal_prefix{};
     bool operator==(const WorldVertex &) const = default;
 };
+inline bool valid_vertex(const WorldVertex &vertex) noexcept {
+    return finite(vertex.local) && std::isfinite(vertex.uv[0]) && std::isfinite(vertex.uv[1]) &&
+        std::isfinite(vertex.q) && std::isfinite(vertex.uv_w) && finite(vertex.normal) &&
+        finite(vertex.extra) && std::isfinite(vertex.fog) && vertex.fog>=0 && vertex.fog<=255;
+}
 struct WorldGeometry {
+    using VertexView=WorldVertexView<WorldVertex>;
     std::uint64_t revision{};
     std::uint64_t variant{}; // preparation inputs, independent of source-byte revision
     std::uint32_t count{};
     WorldTopology topology{};
+    // Ordinary geometry owns its local rows. HiP groups instead share the
+    // immutable authored table, including their full non-raster source tail.
     std::vector<WorldVertex> vertices=std::vector<WorldVertex>(world_vertex_capacity);
+    std::shared_ptr<const VertexView> vertex_view;
+    bool source_vertices_valid{}; // set only by the immutable HiP importer
+    WorldGeometry()=default;
+    explicit WorldGeometry(std::shared_ptr<const VertexView> view):vertices{},vertex_view(std::move(view)) {}
+    std::size_t vertex_extent() const noexcept {return vertex_view ? vertex_view->size() : vertices.size();}
+    WorldVertex vertex(unsigned i) const {return vertex_view ? vertex_view->vertex(i) : vertices[i];}
+    bool same_vertices(const WorldGeometry &other,bool resolve=true) const {
+        if(count!=other.count)return false;
+        if(vertex_view && other.vertex_view && vertex_view->identical(*other.vertex_view))return true;
+        if(!resolve && ((vertex_view && !vertex_view->ready()) || (other.vertex_view && !other.vertex_view->ready())))return false;
+        if(!vertex_view && !other.vertex_view)
+            return !count || !std::memcmp(vertices.data(),other.vertices.data(),count*sizeof(WorldVertex));
+        // A dirty descriptor can leave most of its windows unchanged. Compare
+        // only those windows whose source identity no longer proves equality.
+        for(unsigned i=0;i<count;++i) {
+            const auto a=vertex(i),b=other.vertex(i);
+            if(std::memcmp(&a,&b,sizeof(WorldVertex)))return false;
+        }
+        return true;
+    }
     std::array<Vector,2> guard_previous{}; // most recent first, across authored descriptor boundaries
+    struct GuardRef {
+        std::shared_ptr<const VertexView> view;
+        unsigned index{};
+    };
+    std::array<GuardRef,2> guard_sources{};
     std::uint32_t guard_count{};
+    Vector guard_position(unsigned i) const {
+        const auto &ref=guard_sources[i];
+        return ref.view ? ref.view->vertex(ref.index).local : guard_previous[i];
+    }
+    std::array<Vector,2> guard_positions() const {return {guard_position(0),guard_position(1)};}
+    bool same_guards(const WorldGeometry &other,bool resolve=true) const {
+        if(guard_count!=other.guard_count)return false;
+        for(unsigned i=0;i<guard_count;++i) {
+            const auto &a=guard_sources[i],&b=other.guard_sources[i];
+            if(a.view && b.view && a.index==b.index && a.view->identical(*b.view))continue;
+            if(!resolve && ((a.view && !a.view->ready()) || (b.view && !b.view->ready())))return false;
+            const auto x=guard_position(i),y=other.guard_position(i);
+            if(std::memcmp(x.data(),y.data(),sizeof(Vector)))return false;
+        }
+        return true;
+    }
+    std::shared_ptr<const WorldNormalPrefixPlan> normal_plan;
+    std::size_t normal_group{};
+    std::span<const WorldNormalPrefix> normal_rows() const {
+        return normal_plan ? normal_plan->resolve(normal_group).first(count) : std::span<const WorldNormalPrefix>{};
+    }
+    // Only the graphics owner can compare newly resolved order snapshots.
+    // Equal packed operands retain the existing GPU allocation even if the
+    // producer published a new camera projection or source revision.
+    bool equivalent_ordered_mesh(const WorldGeometry &other) const {
+        if(!vertex_view || !other.vertex_view ||
+           !(vertex_view->deferred_order() || other.vertex_view->deferred_order()) ||
+           topology!=other.topology || !same_guards(other) || !same_vertices(other))return false;
+        if(normal_plan==other.normal_plan && normal_group==other.normal_group)return true;
+        const auto a=normal_rows(),b=other.normal_rows();
+        return a.size()==b.size() && (a.empty() || !std::memcmp(a.data(),b.data(),a.size_bytes()));
+    }
 };
 struct WorldMeshResource {
     std::uint64_t resource{},lifetime{};
@@ -232,7 +297,7 @@ struct WorldMaterialContext {
         fields|=next.fields;
     }
 };
-struct WorldMaterialValues {
+struct WorldMaterialGlobals {
     enum Field : std::uint32_t {
         scan_mask=2u, texture_alpha=4u, fog_color=8u,
         dither_matrix=16u, dither=32u, color_clamp=64u, alpha_blend=128u,
@@ -241,10 +306,7 @@ struct WorldMaterialValues {
     std::optional<bool> second_context;
     std::uint64_t scan_mask_value{},texture_alpha_value{},
         fog_color_value{},dither_matrix_value{},dither_value{},color_clamp_value{},alpha_blend_value{};
-    std::array<WorldMaterialContext,2> contexts{};
-    bool empty() const noexcept {return !second_context.has_value() && !fields && !contexts[0].fields && !contexts[1].fields;}
-    bool replaces_image() const noexcept {return contexts[0].selects_image() || contexts[1].selects_image();}
-    void overlay(const WorldMaterialValues &next) noexcept {
+    void overlay(const WorldMaterialGlobals &next) noexcept {
         if(next.second_context.has_value())second_context=next.second_context;
         if(next.fields&scan_mask)scan_mask_value=next.scan_mask_value;
         if(next.fields&texture_alpha)texture_alpha_value=next.texture_alpha_value;
@@ -253,8 +315,17 @@ struct WorldMaterialValues {
         if(next.fields&dither)dither_value=next.dither_value;
         if(next.fields&color_clamp)color_clamp_value=next.color_clamp_value;
         if(next.fields&alpha_blend)alpha_blend_value=next.alpha_blend_value;
-        for(unsigned i=0;i<contexts.size();++i)contexts[i].overlay(next.contexts[i]);
         fields|=next.fields;
+    }
+};
+struct WorldMaterialValues : WorldMaterialGlobals {
+    std::array<WorldMaterialContext,2> contexts{};
+    bool writes_contexts() const noexcept {return contexts[0].fields || contexts[1].fields;}
+    bool empty() const noexcept {return !second_context.has_value() && !fields && !writes_contexts();}
+    bool replaces_image() const noexcept {return contexts[0].selects_image() || contexts[1].selects_image();}
+    void overlay(const WorldMaterialValues &next) noexcept {
+        WorldMaterialGlobals::overlay(next);
+        for(unsigned i=0;i<contexts.size();++i)contexts[i].overlay(next.contexts[i]);
     }
 };
 inline constexpr std::uint64_t material_texture_fields=~(0xfffffull|(0x3fffull<<37)|(7ull<<61));
@@ -279,7 +350,16 @@ struct PaletteSource {
     bool operator==(const PaletteSource &) const = default;
     explicit operator bool() const { return bool(image); }
 };
-struct WorldMaterial {
+struct WorldMaterial;
+struct WorldMaterialSource {
+    virtual ~WorldMaterialSource()=default;
+    virtual const WorldMaterial &read() const=0;
+    // A deferred decoder can retain arbitrary immutable owners until consumed.
+    virtual bool cacheable_placement() const noexcept {return false;}
+};
+struct WorldMaterial final : WorldMaterialSource {
+    const WorldMaterial &read() const override {return *this;}
+    bool cacheable_placement() const noexcept override {return !surface_lease;}
     std::uint64_t revision{};
     std::uint64_t surface_source{};
     std::shared_ptr<const void> surface_lease;
@@ -288,10 +368,33 @@ struct WorldMaterial {
     PaletteSource palette_source{};
     std::array<ImageSource,6> mip_sources{};
 };
+// Copying, comparing and validating a scene row only retain its publication.
+// Material consumers dereference it at the ordered draw or exact observation.
+class WorldMaterialLease {
+    std::shared_ptr<const WorldMaterialSource> source_;
+public:
+    WorldMaterialLease()=default;
+    template<class T> requires std::is_base_of_v<WorldMaterialSource,T>
+    WorldMaterialLease(std::shared_ptr<T> source):source_(std::move(source)) {}
+    const WorldMaterial *operator->() const {return &source_->read();}
+    const WorldMaterial &operator*() const {return source_->read();}
+    explicit operator bool() const noexcept {return bool(source_);}
+    bool operator==(const WorldMaterialLease &) const=default;
+    void reset() noexcept {source_.reset();}
+    bool cacheable_placement() const noexcept {return !source_ || source_->cacheable_placement();}
+};
 // Original HiP programs expressed as native vertex parameters. All values
 // come from source matrices, light owners and material coefficients; no VU
 // memory, instructions or command buffers cross the scene boundary.
 struct WorldUvValue;
+struct JointMatrices {Matrix world{},normal{};};
+// One exact node of an immutable skeleton publication. Shape, Bank8 and
+// lighting share it even if the next game update changes the hierarchy.
+struct WorldJointPose {
+    virtual ~WorldJointPose()=default;
+    virtual const JointMatrices &matrices() const=0;
+};
+using WorldJointLease=std::shared_ptr<const WorldJointPose>;
 struct WorldModelState {
     std::uint32_t program{};
     Matrix camera{}; // exact authored P*V for source endpoint grouping
@@ -303,6 +406,9 @@ struct WorldModelState {
     std::array<Matrix,4> blend{};
     std::array<WorldAnimationBinding,4> blend_animation{};
     std::shared_ptr<WorldUvValue> uv;
+    WorldJointLease joint;
+    const Matrix &normal_matrix() const {return joint ? joint->matrices().normal : normal;}
+    const Matrix &model_matrix(const Matrix &model) const {return joint ? joint->matrices().world : model;}
     bool operator==(const WorldModelState &) const = default;
 };
 // UV animation may consume a value produced by an earlier native model.
@@ -331,16 +437,26 @@ struct WorldUvExpression {
     std::shared_ptr<const WorldAnimation> animation;
     unsigned animation_joint{};
     std::shared_ptr<const WorldUvAnimation> literal_animation;
+    const Matrix &model_matrix() const {return program ? program->model_matrix(model) : model;}
 };
 struct WorldUvLease {
     virtual ~WorldUvLease()=default;
 };
-struct WorldUvValue {
-    std::uint64_t frame{};
-    mutable std::mutex mutex;
-    mutable std::shared_ptr<const WorldUvExpression> source;
-    mutable std::shared_ptr<const WorldUvLease> resident;
-    mutable std::optional<std::array<std::uint32_t,2>> endpoint;
+struct WorldUvValue : IndependentUv<WorldUvExpression> {
+    const std::uint64_t frame;
+private:
+    // Only the ordered graphics owner reads or writes a resident binding.
+    // The EE only accesses the independent numeric/source receipt.
+    std::shared_ptr<const WorldUvLease> resident_;
+public:
+    explicit WorldUvValue(std::shared_ptr<const WorldUvExpression> expression={},std::uint64_t frame=0)
+        :IndependentUv(std::move(expression)),frame(frame) {}
+    const std::shared_ptr<const WorldUvLease> &resident() const noexcept {return resident_;}
+    void publish_resident(std::shared_ptr<const WorldUvLease> value) {
+        if(!value || !endpoint() || resident_)throw std::logic_error("Invalid resident UV publication");
+        resident_=std::move(value);
+        retire_source();
+    }
 };
 // Particle simulation owns one unprojected center. Its authored size is in
 // homogeneous screen units, independent of camera focal length; the GPU
@@ -383,7 +499,7 @@ inline constexpr unsigned floor_corner_capacity=10;
 struct WorldDraw {
     std::uint64_t resource{}, instance{}, lifetime{}, frame{};
     std::shared_ptr<const WorldGeometry> geometry;
-    std::shared_ptr<const WorldMaterial> material;
+    WorldMaterialLease material;
     std::shared_ptr<const WorldModelState> program;
     bool material_only{};
     std::uint8_t actor_opacity{128}; // HSE part opacity in /128 units
@@ -426,6 +542,11 @@ struct WorldDraw {
     // raster draw. Existing resource instances retain this typed channel.
     std::shared_ptr<const VisualWorldChannel> visual_updates{};
     std::shared_ptr<const VisualWorldChannel> placement_updates{};
+    void resolve_joint_model() {
+        if(!program || !program->joint)return;
+        model=program->joint->matrices().world;
+        if(!finite(model))throw std::runtime_error("Nonfinite HiP model transform");
+    }
 };
 inline void apply_actor_pose(WorldDraw &draw,const WorldActorPose &pose) noexcept {
     draw.source.anchor=pose.anchor;
@@ -435,8 +556,9 @@ inline void apply_actor_pose(WorldDraw &draw,const WorldActorPose &pose) noexcep
 }
 
 inline bool valid_lease(const WorldGeometry &geometry) noexcept {
-    if(!geometry.revision || !geometry.count || geometry.count>geometry.vertices.size() ||
-       geometry.count>(1u<<20) || geometry.guard_count>2)return false;
+    if(!geometry.revision || !geometry.count || geometry.count>geometry.vertex_extent() ||
+       geometry.count>(1u<<20) || geometry.guard_count>2 ||
+       (geometry.normal_plan && geometry.normal_plan->group_size(geometry.normal_group)<geometry.count))return false;
     switch(geometry.topology) {
     case WorldTopology::points: return true;
     case WorldTopology::lines: return geometry.count>=2 && geometry.count%2==0;
@@ -449,15 +571,15 @@ inline bool valid_lease(const WorldGeometry &geometry) noexcept {
 }
 // Full vertex validation belongs to creation and dirty replacement only.
 // Ordered frame publication validates the immutable lease without reading it.
-inline bool valid(const WorldGeometry &geometry) noexcept {
+inline bool valid(const WorldGeometry &geometry) {
     if(!valid_lease(geometry))return false;
-    for(unsigned i=0;i<geometry.guard_count;++i)if(!finite(geometry.guard_previous[i]))return false;
-    for(unsigned i=0;i<geometry.count;++i) {
-        const auto &vertex=geometry.vertices[i];
-        if(!finite(vertex.local) || !std::isfinite(vertex.uv[0]) ||
-           !std::isfinite(vertex.uv[1]) || !std::isfinite(vertex.q) || !std::isfinite(vertex.uv_w) || !finite(vertex.normal) ||
-           !finite(vertex.extra) || !std::isfinite(vertex.fog) || vertex.fog<0 || vertex.fog>255)return false;
+    for(unsigned i=0;i<geometry.guard_count;++i) {
+        const auto &ref=geometry.guard_sources[i];
+        if(ref.view && ref.index>=ref.view->size())return false;
+        if((!ref.view || !ref.view->validated()) && !finite(geometry.guard_position(i)))return false;
     }
+    if(geometry.vertex_view && geometry.vertex_view->validated())return true;
+    for(unsigned i=0;i<geometry.count;++i)if(!valid_vertex(geometry.vertex(i)))return false;
     return true;
 }
 inline bool valid(const WorldMeshResource &source) noexcept {

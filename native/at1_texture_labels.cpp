@@ -47,7 +47,7 @@ struct Label {
     std::u32string text;
 };
 // Accessed only on the EE execution thread. Immutable after first opt-in load;
-// native_ui publishes/copies each complete owned canvas synchronously.
+// queued draws keep a lease on their catalog pixels across resets and fades.
 using DenseGlyph = at1::caption_outline::Glyph;
 struct Face { unsigned em{}; std::vector<DenseGlyph> glyphs; };
 struct State { bool attempted{}, ready{}, shared_titles{}; std::vector<Face> faces; std::array<std::uint8_t, 32> profile{}; std::vector<Label> labels; } state;
@@ -516,7 +516,7 @@ bool prepare_command_family(const at1::battle_text::Table &words,std::array<Labe
 // preparation is one-shot, but material publication must not be lost when
 // the catalog or GPU becomes ready after the font.
 void publish_battle_materials() {
-    if(!material::active || std::atomic_load(&material::materials))return;
+    if(!material::active || material::materials.lease())return;
     try {
         auto ready = std::make_shared<material::Materials>();
         for (unsigned i=0;i<battle.commands.size();++i)
@@ -526,7 +526,7 @@ void publish_battle_materials() {
         ready->rows[material::headings]=battle.headings.prepared;
         for (unsigned i=0;i<battle.stats.size();++i)
             ready->rows[material::stats+i]=battle.stats[i].prepared;
-        std::atomic_store(&material::materials,std::shared_ptr<const material::Materials>(std::move(ready)));
+        material::materials.publish(std::move(ready));
     } catch (const std::bad_alloc &) { /* Retry publication on the next admitted owner. */ }
 }
 void prepare_battle_captions() {
@@ -572,7 +572,7 @@ void prepare_battle_captions() {
     }
     if (os::env("PS2_AT1_NATIVE_BATTLE_STATS")=="1") {
         constexpr std::u32string_view labels[] = {U"HP",U"MP"};
-        const auto catalog = material::active ? std::atomic_load(&material::sources) : nullptr;
+        const auto catalog = material::active ? material::sources.lease() : nullptr;
         const auto glyphs = catalog ? at1::battle_glyphs::find_atlas(*catalog) : std::nullopt;
         for (unsigned i=0; i<2; ++i) {
             const auto text = at1::battle_text::text_or(battle_words.stats[i],labels[i]);
@@ -593,6 +593,10 @@ void prepare_battle_captions() {
     }
     if(os::env("PS2_AT1_NATIVE_BATTLE_COMMANDS")=="1")
         battle.commands_ready=prepare_command_family(battle_words,battle.commands);
+    for(auto &row:battle.commands)row.prepared.retain_caption();
+    for(auto &row:battle.names)row.prepared.retain_caption();
+    battle.headings.prepared.retain_caption();
+    for(auto &row:battle.stats)row.prepared.retain_caption();
     publish_battle_materials();
 }
 bool battle_command_source(std::uint32_t widget,std::uint32_t sp,std::uint32_t seam) {
@@ -1136,7 +1140,8 @@ void draw_projected_save_caption(Cpu &c,const Binding &binding,screen_source::Dr
     ++stats.matched;++stats.submitted;
 }
 
-std::span<const std::uint8_t> localize_battle_turn_image(const at1_tim2_transfer::Upload &source) {
+std::span<const std::uint8_t> localize_battle_turn_image(const at1_tim2_transfer::RamUpload &payload) {
+    const auto &layout=payload.value;
     // Retail registry 810 names fpack/battle.fp member 56, TURNICON2.tim.
     // 108e58 copies its power-of-two T8 rows unchanged into the upload.
     constexpr auto descriptor=at1_texture_manager::battle_turn_descriptor;
@@ -1145,11 +1150,12 @@ std::span<const std::uint8_t> localize_battle_turn_image(const at1_tim2_transfer
         0xdc,0x90,0x06,0x14,0x16,0xef,0x53,0xbd,0x4c,0x74,0xec,0x06,0x2a,0x9d,0xc1,0x3d,
         0x39,0x8d,0x45,0xed,0x48,0xa0,0xa5,0x46,0x14,0x60,0x6e,0x48,0xb0,0x56,0x36,0xd0
     };
-    if (source.source!=at1_tim2_transfer::SourceIdentity{descriptor,0,0} ||
+    if (layout.source!=at1_tim2_transfer::SourceIdentity{descriptor,0,0} ||
         !state.ready || state.faces.empty() ||
-        source.width!=size || source.height!=size || source.pixels.size()!=size*size ||
-        (source.format!=0x13 && source.format!=0x1b) || at1::identity::sha256(source.pixels)!=original)
-        return {};
+        layout.width!=size || layout.height!=size || payload.bytes!=size*size ||
+        (layout.format!=0x13 && layout.format!=0x1b)) return {};
+    const auto source=payload.observe();
+    if (at1::identity::sha256(source.pixels)!=original) return {};
 
     struct Marker {
         unsigned x,y,width,height;
@@ -1294,7 +1300,7 @@ bool load_catalog(const std::filesystem::path &path, const Binding &b, std::stri
                 source.paint == CaptionStyle::save_empty || source.paint == CaptionStyle::system_option) {
                 label.source_image=at1_caption_image::prepare(label.prepared);
                 label.prepared={};
-            }
+            } else label.prepared.retain_caption();
             label.text.clear();
         }
         charge_outline=render_charge_outline(font);
@@ -1340,10 +1346,10 @@ static bool draw_prepared(Cpu &c, const Binding &b, std::uint32_t seam, std::uin
     // The source material owner can already provide the translated texture.
     // Preparing a second caption would duplicate that authored label.
     if (material::active && material::battle_resource_served &&
-        std::atomic_load(&material::sources) &&
+        material::sources.lease() &&
         (widget==0x4a39a8 || widget==0x4a2da8 || widget==0x4a2f58 ||
          widget==battle_heading_widget || widget==0x4a2dd8 || widget==0x4a2f88 || widget==0x4a30a8) &&
-        std::atomic_load(&material::materials)) return false;
+        material::materials.lease()) return false;
     const bool command=battle_command_source(widget,sp,seam);
     const bool name=battle_name_source(widget,sp,seam);
     const bool heading=battle_heading_source(widget,sp,seam);
@@ -1474,7 +1480,7 @@ static bool draw_prepared(Cpu &c, const Binding &b, std::uint32_t seam, std::uin
     // Only the integer Canvas needs whole-pixel placement. A resident sprite
     // keeps the authenticated 12.4 source position and the original scissor.
     if (fx % 16 || fy % 16 || fx < 1728 * 16 || fy < 1824 * 16 || fx > 3775 * 16 || fy > 3871 * 16) return false;
-    if (row->prepared.rgba.empty()) {
+    if (!row->prepared.caption) {
         geometry(at1::caption_geometry::Result::layout_refused);
         ++stats.layout_refused;
         return false;
@@ -1484,13 +1490,7 @@ static bool draw_prepared(Cpu &c, const Binding &b, std::uint32_t seam, std::uin
     canvas.x = int(fx / 16 - 1728);
     canvas.y = int(fy / 16 - 1824);
     geometry(at1::caption_geometry::Result::prepared);
-    for (auto &pixel : canvas.rgba) {
-        const auto a = (pixel >> 24) * (rgba >> 24) / 128;
-        std::uint32_t tinted = a << 24;
-        for (unsigned s = 0; s < 24; s += 8)
-            tinted |= std::min(255u, (pixel >> s & 255) * (rgba >> s & 255) / 128) << s;
-        pixel = tinted;
-    }
+    canvas.tint=rgba;
     const auto &a=draw.vertices[0],&z=draw.vertices[1];
     canvas.source_paint=ui::SourcePaint{int(a.x)-1728*16,int(a.y)-1824*16,
         int(z.x)-1728*16,int(z.y)-1824*16,a.z,a.rgba>>24,true};

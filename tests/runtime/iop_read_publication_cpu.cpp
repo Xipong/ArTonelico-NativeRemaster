@@ -261,7 +261,7 @@ void ee_cache_publication() {
         return resources.get_material(at+64,16,[&] {
             ++source_reads;return std::span<const std::uint8_t>(ps2::g_ram+at+64,16);
         },[](scene::WorldMaterial &value,std::span<const std::uint8_t> bytes) {
-            value.values.fields=scene::WorldMaterialValues::fog_color;value.values.fog_color_value=bytes[0];return true;
+            value.values.fields=scene::WorldMaterialValues::fog_color;value.values.fog_color_value=bytes[0];
         });
     };
     const auto old_mesh=mesh();const auto old_material=material();

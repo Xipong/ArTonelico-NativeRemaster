@@ -331,6 +331,9 @@ unsafe fn submit_with(
     if timing_pair.is_some() {
         claims.writer.timing.as_mut().unwrap().record(index);
     }
+    // A native timeline signal alone does not grant a host receipt. Publish
+    // only after its complete resource ownership enters the ordered ledger.
+    device.committed.store(index, Ordering::Release);
     drop((queue, claims));
     index
 }
@@ -557,6 +560,25 @@ pub unsafe extern "C" fn at1VkDeviceObserveCompletedPrefix(
     }
 }
 
+// Wait for one already published receipt, without visiting the queue
+// ledger, dropping command lists, or running unrelated success callbacks.
+#[no_mangle]
+pub unsafe extern "C" fn at1VkDeviceWaitSubmitted(
+    handle: At1VkDevice,
+    submitted: At1VkSubmissionIndex,
+) -> At1VkBool {
+    if handle.is_null() || submitted == 0 { return 0; }
+    let device = ref_handle::<Device, _>(handle);
+    if submitted > device.committed.load(Ordering::Acquire) { return 0; }
+    match device.wait_for_timeline(submitted, u64::MAX) {
+        Ok(ready) => ready as At1VkBool,
+        Err(error) => {
+            driver_error(device, error);
+            0
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -740,6 +762,35 @@ mod tests {
                 device.raw.queue_submit2(queue, &[info.wait_semaphore_infos(&wait)], vk::Fence::null())
             });
             assert_ne!(second, 0);
+            // A capture reader needs its own native completion, not the
+            // renderer's ledger or the later blocked submission.
+            let (sent, received) = std::sync::mpsc::channel();
+            let ledger = device.state.lock();
+            let reader_device = device.clone();
+            let reader = std::thread::spawn(move || {
+                let reader_handle = Arc::as_ptr(&reader_device).cast_mut().cast();
+                sent.send((
+                    at1VkDeviceWaitSubmitted(reader_handle, first),
+                    at1VkDeviceWaitSubmitted(reader_handle, 0),
+                    at1VkDeviceWaitSubmitted(reader_handle, second + 1),
+                )).unwrap();
+            });
+            let receipt = received.recv_timeout(std::time::Duration::from_secs(2));
+            let retired_before_poll = device.completed.load(Ordering::Acquire);
+            drop(ledger);
+            if receipt.is_err() {
+                // Release the blocked native submit even if the contract
+                // regresses, so the failing test can cleanly unwind.
+                device.raw.signal_semaphore(&vk::SemaphoreSignalInfo::default().semaphore(gate).value(1)).unwrap();
+                reader.join().unwrap();
+                assert_ne!(at1VkDevicePoll(handle, 1, &second), 0);
+                device.raw.destroy_semaphore(gate, None);
+                drop(device);
+                at1VkDeviceRelease(handle);
+                at1VkInstanceRelease(context);
+                panic!("receipt-only wait blocked on the ledger or a later submission");
+            }
+            reader.join().unwrap();
             let waited = at1VkDevicePoll(handle, 1, &first);
             let first_ready = at1VkDevicePoll(handle, 0, &first);
             let second_ready = at1VkDevicePoll(handle, 0, &second);
@@ -751,6 +802,8 @@ mod tests {
             drop(device);
             at1VkDeviceRelease(handle);
             at1VkInstanceRelease(context);
+            assert_eq!(receipt.unwrap(), (1, 0, 0));
+            assert_eq!(retired_before_poll, 0, "receipt-only wait retired the ledger");
             assert_eq!((waited, first_ready, second_ready, queue_idle), (1, 1, 0, 0));
         }
     }

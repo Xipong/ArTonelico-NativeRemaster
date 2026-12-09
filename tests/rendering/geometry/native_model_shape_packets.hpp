@@ -189,6 +189,12 @@ void check_culled_shape_registration() {
     const auto vertex=descriptors.front()+16;
     const auto vertex_word=ld32(vertex),material_word=ld32(texture+16);
     const auto matrix_word=ld32(record+16);
+    const auto unused=common_source+8;
+    const auto unused_word=ld32(unused);
+    bool unused_read=false;
+    defer_ram_write(unused,4,[&](std::uint8_t *out) {
+        std::memcpy(out,&unused_word,sizeof(unused_word));unused_read=true;
+    });
     bool vertex_read=false,material_read=false,matrix_read=false;
     defer_ram_write(record+16,4,[&](std::uint8_t *out){std::memcpy(out,&matrix_word,4);matrix_read=true;});
     defer_ram_write(vertex,4,[&](std::uint8_t *out){std::memcpy(out,&vertex_word,4);vertex_read=true;});
@@ -198,7 +204,9 @@ void check_culled_shape_registration() {
     hip_scene::author_part(c);hip_scene::cached_prepare(c);
     check(c.pc==0x337d68 && !c.r[2].w[0] && ld32(shape_packet_ids)==authored_part && !ld32(shape_state+60),
           "cold Shape registration lost its source table or cache flag");
-    hip_scene::bind_micro(micro_state);resident_draws.clear();hip_scene::draw(c,shape_state);
+    hip_scene::bind_micro(micro_state);
+    check(!unused_read && ld32(unused)==unused_word && unused_read,"Common binding observed unused ZW lanes");
+    resident_draws.clear();hip_scene::draw(c,shape_state);
     check(!vertex_read && !material_read && !matrix_read && resident_draws.empty(),"a hidden Shape observed visual inputs");
     // A visible row without a selected mesh still authors Blend for its successor.
     constexpr unsigned blend=0x1c06000;
@@ -211,8 +219,16 @@ void check_culled_shape_registration() {
     check(hip_scene::binding.coefficients==std::array{authored_section+48,authored_section+64,
           authored_section+80,authored_section+96} && !vertex_read && !material_read,
           "resuming a preceding Shape required its mesh or lost its Common coefficient slots");
+    const auto coefficient=authored_section+64;
+    const auto held_word=ld32(coefficient);
+    bool coefficient_read=false;
+    defer_ram_write(coefficient,4,[&](std::uint8_t *out) {
+        std::memcpy(out,&held_word,sizeof(held_word));coefficient_read=true;
+    });
     const auto part=hip_scene::prepare_part(shape_state,0);
-    check(vertex_read && !material_read && part->materials.empty(),"geometry demand decoded an unrelated material");
+    check(vertex_read && !material_read && !coefficient_read && part->materials.empty(),
+          "geometry demand observed an unrelated material or Common coefficient");
+    check(ld32(coefficient)==held_word && coefficient_read,"geometry preparation lost deferred Common bytes");
     st32(record+12,0);hip_scene::draw(c,shape_state);
     check(matrix_read && material_read && !resident_draws.empty(),"first visible Shape did not publish its complete material and mesh");
 }
@@ -233,6 +249,10 @@ void compare_batches(unsigned kind,const std::vector<unsigned> &counts) {
     std::array<scene_source::Vector,2> history{};unsigned history_count=0;
     for(unsigned m=0;m<prepared->meshes.size();++m) {
         const auto &mesh=prepared->meshes[m];const auto &original=source_batches_seen[m];
+        check(mesh.source_geometry->vertex_view && mesh.source_geometry->vertices.empty(),
+              "HiP input still expanded a private vertex array");
+        if(mesh.geometry)check(mesh.geometry->vertex_view==mesh.source_geometry->vertex_view &&
+              mesh.geometry->vertices.empty(),"raster and full source tail do not share authored rows");
         check(mesh.address==original.descriptor&&mesh.buffer==original.phase,"source descriptor and continuation phase");
         check(original.indices.size()==original.count,"retail local transfer count");
         auto raster=original.count;
@@ -243,14 +263,17 @@ void compare_batches(unsigned kind,const std::vector<unsigned> &counts) {
         check(bool(mesh.geometry)==bool(raster),"incomplete source primitive admission");
         if(raster) {
             check(mesh.geometry->count==raster,"resident raster extent");
-            check(mesh.geometry->guard_count==history_count&&mesh.geometry->guard_previous==history,"source clip history");
+            check(mesh.geometry->guard_count==history_count&&mesh.geometry->guard_positions()==history,"source clip history");
         }
+        const auto full_prefix=mesh.source_geometry->normal_rows();
+        const auto raster_prefix=mesh.geometry ? mesh.geometry->normal_rows() : std::span<const scene_source::WorldNormalPrefix>{};
         for(unsigned i=0;i<original.count;++i) {
             const auto vertex=hip_scene::geometry(original.descriptor)->vertices[original.indices[i]];
+            check(full_prefix[i].residual==prefix[0]&&full_prefix[i].blend==scene_source::Vector{prefix[1],prefix[2],prefix[3],prefix[4]},"source full prefix including raster tail");
             if(i<raster) {
-                const auto &actual=mesh.geometry->vertices[i];
+                const auto &actual=mesh.geometry->vertex(i);
                 check(actual.local==vertex.local&&actual.normal==vertex.normal&&actual.uv==vertex.uv&&actual.q==vertex.q&&actual.uv_w==vertex.uv_w&&actual.extra==vertex.extra,"source local streams");
-                check(actual.normal_residual==prefix[0]&&actual.normal_prefix==scene_source::Vector{prefix[1],prefix[2],prefix[3],prefix[4]},"source sequential normal prefix");
+                check(raster_prefix[i].residual==prefix[0]&&raster_prefix[i].blend==scene_source::Vector{prefix[1],prefix[2],prefix[3],prefix[4]},"source sequential normal prefix");
             }
             history[1]=history[0];history[0]=vertex.local;history_count=std::min(2u,history_count+1);
             const std::array<float,4> w{vertex.local[3],vertex.normal[3],vertex.q,vertex.uv_w};
@@ -283,6 +306,7 @@ bool collect_model_roster(Cpu&,unsigned,const std::shared_ptr<const at1_geometry
     ++resident_publications;
     for(const auto &row:lease->draws()) {
         auto draw=*row;
+        draw.resolve_joint_model();
         draw.source.camera=camera;
         draw.frame=frame;
         check(scene_source::valid(draw),"invalid retained model draw reached the renderer");
@@ -299,16 +323,16 @@ void retained_parameters() {
     };
     const auto sample=[](unsigned phase) {
         const auto value=hip_scene::binding.uv.sample(28+phase,1);
-        check(value->source->kind==scene_source::WorldUvExpression::Kind::constant,"literal UV parameter became a vertex dependency");
+        check(value->source_snapshot()->kind==scene_source::WorldUvExpression::Kind::constant,"literal UV parameter became a vertex dependency");
         return scene_source::world_uv_words(value).value();
     };
     select(8);
     const auto literal=hip_scene::binding.uv.sample(28,1);
     for(unsigned frame=2;frame<242;++frame)
         check(hip_scene::binding.uv.sample(28,frame)==literal,"unchanged UV parameter allocated a new lease");
-    check(!literal->frame&&!literal->source->frame,"literal parameter invented a source camera sample");
-    check(literal->source->interpolate_literal&&literal->source->resource==common_source+192&&
-          !hip_scene::binding.uv.sample(118,1)->source->interpolate_literal,
+    check(!literal->frame&&!literal->source_snapshot()->frame,"literal parameter invented a source camera sample");
+    check(literal->source_snapshot()->interpolate_literal&&literal->source_snapshot()->resource==common_source+192&&
+          !hip_scene::binding.uv.sample(118,1)->source_snapshot()->interpolate_literal,
           "raw words were confused with continuous Common parameters");
     for(unsigned phase=40;phase<90;++phase)
         check(sample(phase)==hip_scene::UvWord{},
@@ -343,7 +367,7 @@ void retained_parameters() {
                   "continuation phase resolved the wrong source owner");
         }
         for(unsigned phase=90;phase<1100;++phase)
-            check(bool(hip_scene::binding.uv.sample(28+phase,1)->source),"UV continuation address was refused");
+            check(bool(hip_scene::binding.uv.sample(28+phase,1)->source_snapshot()),"UV continuation address was refused");
     };
     verify();
     state::Writer saved;hip_scene::source_state(saved);
@@ -374,9 +398,9 @@ void conditional_uv_history() {
     for(const unsigned output:{322u,774u}) {
         resident_draws.clear();hip_scene::draw(c,shape_state);
         check(resident_draws.size()==2,"conditional UV fixture lost a render mesh");
-        const auto vertex=hip_scene::binding.uv.sample(output+4,0)->source;
-        const auto marker=hip_scene::binding.uv.sample(118,0)->source;
-        const auto anchor=hip_scene::binding.uv.sample(119,0)->source;
+        const auto vertex=hip_scene::binding.uv.sample(output+4,0)->source_snapshot();
+        const auto marker=hip_scene::binding.uv.sample(118,0)->source_snapshot();
+        const auto anchor=hip_scene::binding.uv.sample(119,0)->source_snapshot();
         check(vertex->kind==UvKind::stq&&vertex->geometry==part->meshes[0].source_geometry,
               "conditional UV plan used the wrong input bank");
         check(marker->literal==hip_scene::UvWord{0,bits(-1.f)}&&
@@ -385,7 +409,7 @@ void conditional_uv_history() {
     }
     st32(program_table,hip_scene::programs[4]);hip_scene::bind_micro(micro_state);
     resident_draws.clear();hip_scene::draw(c,shape_state);
-    const auto anchor=hip_scene::binding.uv.sample(119,0)->source;
+    const auto anchor=hip_scene::binding.uv.sample(119,0)->source_snapshot();
     check(anchor->kind==UvKind::anchor&&anchor->program->program==1,
           "marker-only program replaced the previous program's anchor");
 }
@@ -443,6 +467,51 @@ void retained_model_hierarchy() {
     draw_shape();
     check(resident_draws.size()==2 && resident_draws[0].program!=rebuilt,
           "Clip allocation reuse retained expired instance parameters");
+}
+void deferred_shape_joint() {
+    (void)model_source(3,{1,3},true);
+    st32(program_table,hip_scene::programs[3]);hip_scene::bind_micro(micro_state);
+    translate_model(17);
+    const auto clip=hip_pose::clip_transforms(ld32(shape_state+12));
+    const auto joint=clip->shape_joint(0);
+    static std::vector<at1_geometry::WorldModelBatch> batches;
+    at1_geometry::world_batch_submit.store(+[](Cpu&,unsigned,at1_geometry::WorldModelBatch &&batch) {
+        batches.push_back(std::move(batch));return true;
+    });
+    resident_rosters.clear();
+    at1_geometry::world_retained_submit.store(+[](Cpu&,unsigned,const std::shared_ptr<const at1_geometry::WorldBatchLease> &lease,
+                                                const scene_source::Camera &,std::uint64_t) {
+        resident_rosters.push_back(lease);return true;
+    });
+    Cpu c{};c.budget=10000000;
+    hip_scene::draw(c,shape_state);
+    hip_scene::draw(c,shape_state);
+    const auto bank=hip_scene::binding.uv.sample(3,0);
+    const auto light=hip_scene::binding.uv.sample(103,0);
+    check(batches.size()==1 && resident_rosters.size()==1 && !joint->ready() && clip->source_cache.joints.empty(),
+          "Shape evaluated its hierarchy while graphics held both dynamic and settled draws");
+    translate_model(41);
+    const auto next=clip->shape_joint(0);
+    hip_scene::draw(c,shape_state);
+    check(next!=joint && !joint->ready() && !next->ready() && batches.size()==2,
+          "later Shape forced a held pose or borrowed the earlier draw's transform");
+    check(scene_source::world_uv_words(bank)==hip_scene::UvWord{bits(17),0} && joint->ready() && !next->ready(),
+          "Bank8 word did not retain the exact pose of its original Shape");
+    const auto row=batches.front()[1];
+    const auto &retained=*resident_rosters.front()->draws()[1];
+    check(row.model[3][0]==17 && retained.program==row.program && retained.program->model_matrix(retained.model)==row.model &&
+          row.program->normal_matrix()==joint->matrices().normal && scene_source::world_uv_words(light).has_value() &&
+          batches.back()[1].model[3][0]==41 && clip->source_cache.joints.empty(),
+          "exact dynamic, retained or UV pose changed after a source update");
+    translate_model(69);
+    check(clip->at(0).world[3][0]==69,"gameplay queried the wrong pose");
+    hip_scene::draw(c,shape_state);
+    const auto already_solved=batches.back()[1];
+    check(!already_solved.program->joint && already_solved.model[3][0]==69,
+          "Shape requested a second composition of a current gameplay matrix");
+    batches.clear();resident_rosters.clear();
+    at1_geometry::world_batch_submit.store(collect_model_group);
+    at1_geometry::world_retained_submit.store(collect_model_roster);
 }
 void retained_model_roster() {
     // The first short triangle list authors only material. Its successor
@@ -540,8 +609,8 @@ void resident_models() {
     for(unsigned i=0;i<resident_draws.size();++i) {
         const auto &current=*resident_draws[i].geometry,&saved=*saved_draws[i].geometry;
         check(current.count==saved.count&&current.topology==saved.topology&&
-              current.vertices==saved.vertices&&current.guard_count==saved.guard_count&&
-              current.guard_previous==saved.guard_previous&&
+              current.same_vertices(saved)&&current.guard_count==saved.guard_count&&
+              current.guard_positions()==saved.guard_positions()&&
               resident_draws[i].lifetime!=saved_draws[i].lifetime,
               "checkpoint changed model geometry");
         check(resident_draws[i].model==saved_draws[i].model&&
@@ -562,7 +631,7 @@ void resident_models() {
     for(unsigned i=0;i<changed->meshes.size();++i)
         replacements+=changed->meshes[i].geometry!=before->meshes[i].geometry;
     check(replacements && replacements<changed->meshes.size(),"one vertex replaced unrelated geometry");
-    check(immutable->vertices[0].local[0]==source_x,"source edit mutated an in-flight frame");
+    check(immutable->vertex(0).local[0]==source_x,"source edit mutated an in-flight frame");
     // Two separated stores enclose a clean authored mesh inside the parent's
     // dirty interval. Its native value must remain reusable without a second
     // RAM watch or a full-child source snapshot.
@@ -577,8 +646,8 @@ void resident_models() {
     const auto last_begin=std::find_if(separated->meshes.begin(),separated->meshes.end(),
         [&](const auto &mesh){return mesh.address==descriptors.back();});
     check(last_begin!=separated->meshes.end() &&
-          separated->meshes.front().geometry->vertices.front().local[0]==source_x+4 &&
-          last_begin->geometry->vertices.front().local[0]==last_x+3,
+          separated->meshes.front().geometry->vertex(0).local[0]==source_x+4 &&
+          last_begin->geometry->vertex(0).local[0]==last_x+3,
           "parent-owned geometry lost a separated source update");
     // The source header belongs to the same parent proof as the streams.
     // Changing topology and shrinking the final source cannot reuse a child
@@ -627,6 +696,7 @@ void resident_models() {
     conditional_uv_history();
     retained_model_hierarchy();
     retained_model_roster();
+    deferred_shape_joint();
     check_culled_shape_registration();
     at1_geometry::world_submit.store(nullptr);at1_geometry::world_material.store(nullptr);
     at1_geometry::world_batch_submit.store(nullptr);
