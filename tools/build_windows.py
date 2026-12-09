@@ -638,10 +638,7 @@ def source_identity(runtime: Path, binding_path: Path | None) -> dict:
     helper = source_tree_binding()
     if binding_path is not None:
         return helper.validate(runtime, binding_path)
-    changed = subprocess.check_output(['git', '-C', str(runtime), 'status', '--porcelain', '--untracked-files=all', '--', '.'])
-    if changed:
-        raise ValueError('runtime source is modified; supply its explicit reviewed --source-binding')
-    return helper.validate(runtime, helper.capture(runtime))
+    return helper.clean_identity(runtime)
 
 
 def source_tree_binding():
