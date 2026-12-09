@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+import shlex
+import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -20,3 +22,24 @@ def library_path():
         raise RuntimeError('Build the Vulkan renderer fixture SDK first: '
                            f'python tools/build_vulkan.py --sdk {sdk_root()}')
     return path.resolve()
+
+
+def build_linux_fixture(binary, sdk, sources, *, includes=(), flags=(), wraps=(),
+                        cxx=None, timeout=90):
+    library = (sdk / 'lib/libat1_vulkan.so').resolve(strict=True)
+    subprocess.run([
+        *shlex.split(cxx or os.environ.get('CXX', 'clang++')), '-std=c++20', '-O2',
+        *flags, *('-I' + str(path) for path in (*includes, sdk / 'include')),
+        *sources, *('-Wl,--wrap=' + name for name in wraps),
+        library, f'-Wl,-rpath,{library.parent}', '-pthread', '-o', binary,
+    ], check=True, timeout=timeout)
+    return binary
+
+
+def linux_run_env(runtime, cache, *, drop_prefixes=(), software=False):
+    runtime.mkdir(mode=0o700, parents=True, exist_ok=True)
+    env = {key: value for key, value in os.environ.items() if not key.startswith(drop_prefixes)}
+    env.update(XDG_RUNTIME_DIR=str(runtime), XDG_CACHE_HOME=str(cache))
+    if software:
+        env['AT1_TEST_SOFTWARE_ADAPTER'] = '1'
+    return env

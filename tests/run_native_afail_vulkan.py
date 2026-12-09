@@ -5,6 +5,7 @@ from pathlib import Path
 import subprocess
 
 from native_renderer_build import build_painter
+from vulkan_fixture import linux_run_env
 
 
 def main():
@@ -17,9 +18,7 @@ def main():
                            library, sdk / 'include', flags=('-O0', '-UNDEBUG'), wraps=wraps,
                            compile_timeout=150, link_timeout=90)
 
-    env = {k: v for k, v in os.environ.items() if not k.startswith(('PS2_', 'AT1_'))}
-    env.update(XDG_RUNTIME_DIR=str(obj), XDG_CACHE_HOME=str(obj / 'cache'),
-               AT1_TEST_SOFTWARE_ADAPTER='1')
+    env = linux_run_env(obj, obj / 'cache', drop_prefixes=('PS2_', 'AT1_'), software=True)
     image = out / 'native-afail.rgba-z32-f32'
     result = subprocess.run([binary, image], env=env, capture_output=True, text=True, timeout=120)
     if result.returncode or 'Validation Error' in result.stderr:

@@ -1,16 +1,19 @@
 #!/usr/bin/env python3
 """Verify native integer and attachment depth against independent pixel oracles."""
+import argparse
 import os
 from pathlib import Path
 import re
 import subprocess
-import sys
 
 from native_renderer_build import build_painter
+from vulkan_fixture import linux_run_env
 
 
 def main():
-    field = sys.argv[1:] == ['--field']
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--field', action='store_true', help='Verify Field depth and color snapshots')
+    field = parser.parse_args().field
     obj = Path(os.environ['AGENT_OBJ_DIR'])
     out = Path(os.environ['AGENT_OUT_DIR'])
     sdk = Path(os.environ['AT1_LINUX_VULKAN_ROOT'])
@@ -24,9 +27,7 @@ def main():
     binary = build_painter(obj / 'native-hw-z', Path(__file__).with_name(fixture), library, sdk / 'include',
                            flags=('-O0', '-UNDEBUG'), wraps=wraps, embedded_hwdraw=field,
                            compile_timeout=150, link_timeout=90)
-    env = {k: v for k, v in os.environ.items() if not k.startswith(('PS2_', 'AT1_'))}
-    env.update(XDG_RUNTIME_DIR=str(obj), XDG_CACHE_HOME=str(obj / 'cache'),
-               AT1_TEST_SOFTWARE_ADAPTER='1')
+    env = linux_run_env(obj, obj / 'cache', drop_prefixes=('PS2_', 'AT1_'), software=True)
     if field:
         regional = subprocess.run([binary, 'regional-depth'], env=env | {'AT1_RENDER_TAIL_TRACE': '1:1'},
                                   capture_output=True, text=True, timeout=120)

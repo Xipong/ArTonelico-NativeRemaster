@@ -5,6 +5,7 @@ from pathlib import Path
 import subprocess
 
 from native_renderer_build import build_painter
+from vulkan_fixture import linux_run_env
 
 
 def main():
@@ -17,9 +18,7 @@ def main():
              'at1VkTextureRelease')
     binary = build_painter(obj / 'scene-texture-seal', Path(__file__).with_name('scene_texture_seal_vulkan.cpp'),
                            library, sdk / 'include', flags=('-O1', '-UNDEBUG'), wraps=wraps, compile_timeout=240)
-    env = {k: v for k, v in os.environ.items() if not k.startswith('PS2_')}
-    env.update(XDG_RUNTIME_DIR=str(obj), XDG_CACHE_HOME=str(obj/'cache'),
-               AT1_TEST_SOFTWARE_ADAPTER='1')
+    env = linux_run_env(obj, obj / 'cache', drop_prefixes=('PS2_',), software=True)
     result = subprocess.run([binary], env=env, capture_output=True, text=True, timeout=120)
     if result.returncode or 'Validation Error' in result.stderr:
         raise RuntimeError(f'Vulkan native source exit {result.returncode}\n{result.stdout}{result.stderr}')
