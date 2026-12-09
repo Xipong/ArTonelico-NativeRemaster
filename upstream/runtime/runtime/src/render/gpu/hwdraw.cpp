@@ -2708,7 +2708,7 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
             const ::at1::vulkan_scene::VisualTarget &output) const override {
         return record(time,encoder,output,nullptr,{},dynamic_cast<const OwnedScene *>(&prior));
     }
-    scene_snapshot_batch::Rect screen_damage(const OwnedScene &prior,std::int64_t prior_time,std::int64_t time) const;
+    scene_snapshot_batch::DisjointRects screen_damage(const OwnedScene &prior,std::int64_t prior_time,std::int64_t time) const;
     bool record(std::int64_t,At1VkEncoder,const ::at1::vulkan_scene::VisualTarget &,Gen *physical,
         std::optional<std::size_t> applied={},const OwnedScene *prior=nullptr,SourcePaint *source_paint=nullptr) const;
 
@@ -13349,30 +13349,41 @@ void OwnedScene::capture_fixed(const OwnedScene &source) {
     paint_owner.submitted_output.reset();
 }
 
-static bool replay_held_canvas(At1VkEncoder encoder,At1VkTexture color,
-                               const HeldCanvasInk &ink,scene_snapshot_batch::Rect bounds,scene_snapshot_batch::Rect region) {
+static bool replay_held_canvas(At1VkEncoder encoder,At1VkTexture color,const HeldCanvasInk &ink,
+                               scene_snapshot_batch::Rect bounds,std::span<const scene_snapshot_batch::Rect> regions) {
     if (!g_gpu.canvas_replay) return false;
     At1VkDescriptorSetEntry entries[]{AT1_VK_DESCRIPTOR_SET_ENTRY_INIT,AT1_VK_DESCRIPTOR_SET_ENTRY_INIT,
                                      AT1_VK_DESCRIPTOR_SET_ENTRY_INIT};
     entries[0].binding=7;entries[0].textureView=color;
     entries[1].binding=8;entries[1].textureView=ink.texture;
     entries[2].binding=10;
-    canvas_replay_params.upload(LV.ctx.device,{region.x,region.y,region.w,region.h,
-        region.x-bounds.x,region.y-bounds.y,ink.preserve_alpha,0}).bind(entries[2]);
     auto desc=AT1_VK_DESCRIPTOR_SET_DESCRIPTOR_INIT;
     desc.layout=g_gpu.canvas_replay_layout;desc.entryCount=std::size(entries);desc.entries=entries;
-    const auto group=memlog::new_group(LV.ctx.device,&desc);
-    if (!group) return false;
-    At1VkComputeDispatch dispatch{};
-    dispatch.pipeline=g_gpu.canvas_replay;
-    dispatch.sets[0]={group,0,nullptr};
-    dispatch.workgroups[0]=(region.w+7)/8;
-    dispatch.workgroups[1]=(region.h+7)/8;
-    dispatch.workgroups[2]=1;
+    const auto release=[](At1VkDescriptorSet group) { memlog::del_group(group); };
+    using Group=std::unique_ptr<std::remove_pointer_t<At1VkDescriptorSet>,decltype(release)>;
+    constexpr auto capacity=scene_snapshot_batch::DisjointRects::capacity;
+    std::array<Group,capacity> groups{};
+    std::array<At1VkComputeDispatch,capacity> dispatches;
+    std::size_t count=0;
+    for (const auto region:regions) {
+        canvas_replay_params.upload(LV.ctx.device,{region.x,region.y,region.w,region.h,
+            region.x-bounds.x,region.y-bounds.y,ink.preserve_alpha,0}).bind(entries[2]);
+        auto &group=groups[count];
+        group.reset(memlog::new_group(LV.ctx.device,&desc));
+        if (!group) return false;
+        auto &dispatch=dispatches[count++];
+        dispatch={};
+        dispatch.pipeline=g_gpu.canvas_replay;
+        dispatch.sets[0]={group.get(),0,nullptr};
+        dispatch.workgroups[0]=(region.w+7)/8;
+        dispatch.workgroups[1]=(region.h+7)/8;
+        dispatch.workgroups[2]=1;
+    }
     const At1VkComputeUse uses[]{
         {.image=color,.writable=true}, {.image=ink.texture}};
-    at1VkEncoderDispatch(encoder,&dispatch,1,uses,std::size(uses));
-    memlog::del_group(group);
+    // Regions of this layer write disjoint pixels. The one resource frontier
+    // still orders it against the preceding and following Canvas layers.
+    at1VkEncoderDispatch(encoder,dispatches.data(),count,uses,std::size(uses));
     return true;
 }
 
@@ -13731,12 +13742,9 @@ void OwnedScene::recording_submitted(const ::at1::vulkan_scene::VisualTarget &ta
 // All these draws read immutable texels and at most the destination at their
 // own pixel. Replaying the full ordered stack inside the union of changed
 // footprints therefore reconstructs its color without touching any other pixel.
-scene_snapshot_batch::Rect OwnedScene::screen_damage(const OwnedScene &prior,std::int64_t prior_time,std::int64_t time) const {
+scene_snapshot_batch::DisjointRects OwnedScene::screen_damage(const OwnedScene &prior,std::int64_t prior_time,std::int64_t time) const {
     using scene_snapshot_batch::Rect;
-    Rect damage{};
-    const auto include=[&](Rect box) {
-        if (box.area())damage=scene_snapshot_batch::unite(damage,box);
-    };
+    scene_snapshot_batch::DisjointRects damage;
     const auto matches=[&](const Draw &a,const Draw &b) {
         if (!same_raster_state(a,b) || setup_for(a)!=prior.setup_for(b)) return false;
         const auto left=std::span(raster_vertices()).subspan(a.run.first_vertex,a.run.vertices);
@@ -13765,10 +13773,10 @@ scene_snapshot_batch::Rect OwnedScene::screen_damage(const OwnedScene &prior,std
     for(std::size_t n=0;n<shared;++n) {
         const auto &a=*next_draw(now), &b=*next_draw(old);
         if (matches(a,b))continue;
-        include(geometry->bounds[n]);include(prior.geometry->bounds[n]);
+        damage.include(geometry->bounds[n]);damage.include(prior.geometry->bounds[n]);
     }
-    for (const auto box:std::span(geometry->bounds).subspan(shared,end-shared))include(box);
-    for (const auto box:std::span(prior.geometry->bounds).subspan(shared,old_end-shared))include(box);
+    for (const auto box:std::span(geometry->bounds).subspan(shared,end-shared))damage.include(box);
+    for (const auto box:std::span(prior.geometry->bounds).subspan(shared,old_end-shared))damage.include(box);
     const auto &canvases=geometry->canvas_actions, &old_canvases=prior.geometry->canvas_actions;
     if (canvases.empty() && old_canvases.empty())return damage;
     const auto event_at=[](const OwnedScene &scene,std::size_t i,std::int64_t t) {
@@ -13780,12 +13788,12 @@ scene_snapshot_batch::Rect OwnedScene::screen_damage(const OwnedScene &prior,std
         for (auto i:canvases) {
             const auto a=event_at(*this,i,time),b=event_at(prior,i,prior_time);
             if (a && b && a.ink==b.ink && a.bounds==b.bounds)continue;
-            if (a)include(a.bounds);
-            if (b)include(b.bounds);
+            if (a)damage.include(a.bounds);
+            if (b)damage.include(b.bounds);
         }
     } else {
-        for (auto i:old_canvases)if (auto event=event_at(prior,i,prior_time))include(event.bounds);
-        for (auto i:canvases)if (auto event=event_at(*this,i,time))include(event.bounds);
+        for (auto i:old_canvases)if (auto event=event_at(prior,i,prior_time))damage.include(event.bounds);
+        for (auto i:canvases)if (auto event=event_at(*this,i,time))damage.include(event.bounds);
     }
     return damage;
 }
@@ -13836,14 +13844,19 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         geometry->screen_writes.area()<pixels-pixels/4)
         content_bounds=geometry->screen_writes;
     ::at1::VisualContent content;content.add(static_content_key);
-    Box damage{};
+    scene_snapshot_batch::DisjointRects damage_regions;
     if (prior_paint && prior_paint->submitted && prior_paint->reusable && !trace && !trace_visual && !seed && !prior->seed &&
         prior_paint->screen_depth_revision && prior_paint->screen_depth_revision==LV.replay_depth_revision &&
         device==prior->device && chart()==prior->chart() && clear==prior->clear &&
         geometry->pixel_local_screen && prior->geometry && prior->geometry->pixel_local_screen) {
-        damage=screen_damage(*prior,prior_paint->time,game_time_ns);
-        if (damage.area()>=pixels/2)damage={};
+        damage_regions=screen_damage(*prior,prior_paint->time,game_time_ns);
+        if (damage_regions.area()>=pixels/2)damage_regions={};
     }
+    const auto damage=damage_regions.bounds();
+    const auto for_replay=[&](Box bounds,auto emit) {
+        if (damage.area()) damage_regions.clip(bounds,emit);
+        else if (bounds.area()) emit(bounds);
+    };
     bool content_known=!seed || seed->content_key;
     if(seed)content.add(seed->content_key);
     SampledCamera camera;
@@ -13916,10 +13929,9 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
     if (damage.area()) {
         clipped.reserve(sampled.size());
         for (const auto box:sampled) {
-            const auto x=std::max(box.x,damage.x), y=std::max(box.y,damage.y);
-            const auto right=std::min(box.x+box.w,damage.x+damage.w);
-            const auto bottom=std::min(box.y+box.h,damage.y+damage.h);
-            clipped.push_back(right>x && bottom>y ? Box{x,y,right-x,bottom-y} : Box{});
+            Box bounds{};
+            for_replay(box,[&](Box part) { bounds=scene_snapshot_batch::unite(bounds,part); });
+            clipped.push_back(bounds);
         }
         sampled=clipped;
     }
@@ -14134,6 +14146,14 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
                 // or finishing an empty scene ends it and executes the clear.
                 if (!world_pass.begin_covered_field(encoder,{actual.color,replay_depth.integer,actual.depth},
                         input,&colors[0].clearValue)) throw std::runtime_error("Cannot begin covered Field clear");
+            } else if (damage_regions.parts().size()>1) {
+                std::array<At1VkRect2D,scene_snapshot_batch::DisjointRects::capacity> rectangles;
+                std::size_t count=0;
+                for (auto part:damage_regions.parts())
+                    rectangles[count++]={part.x,part.y,part.w,part.h};
+                const auto desc=pass_descriptor(false,false,damage);
+                if (!at1VkEncoderClearRenderRectangles(encoder,&desc,count,rectangles.data()))
+                    throw std::runtime_error("Cannot clear retained Screen damage");
             } else {
                 rp=pass(true,false,damage,starts_local);
                 local_scope=starts_local;
@@ -14293,10 +14313,12 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         if (count==1 && planes[0]==(snapshot::color|snapshot::depth)) {
             feedback_planes(true,true);
             finish_pass();
-            replay_depth.ensure_integer(encoder,width,height,actual.depth,boxes[0]);
-            copy_snapshot_box(encoder,boxes[0],output.color(),color_snapshot,
-                              target.depth_owner->integer,depth_snapshot);
-            cached_depth[next_depth++ % cached_depth.size()]=boxes[0];
+            for_replay(boxes[0],[&](Box region) {
+                replay_depth.ensure_integer(encoder,width,height,actual.depth,region);
+                copy_snapshot_box(encoder,region,output.color(),color_snapshot,
+                                  target.depth_owner->integer,depth_snapshot);
+                cached_depth[next_depth++ % cached_depth.size()]=region;
+            });
             return true;
         }
         std::array<Box,128> regions;
@@ -14307,11 +14329,13 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             if (!used) continue;
             feedback_planes(!plane,plane);
             finish_pass();
-            scene_snapshot_batch::emit_copy_regions(std::span(regions).first(used),[&](Box region) {
-                if (plane) replay_depth.ensure_integer(encoder,width,height,actual.depth,region);
-                copy_box(plane ? target.depth_owner->integer : output.color(),
-                         plane ? depth_snapshot : color_snapshot,region,At1VkTextureAspect_All);
-                if (plane) cached_depth[next_depth++ % cached_depth.size()]=region;
+            scene_snapshot_batch::emit_copy_regions(std::span(regions).first(used),[&](Box bounds) {
+                for_replay(bounds,[&](Box region) {
+                    if (plane) replay_depth.ensure_integer(encoder,width,height,actual.depth,region);
+                    copy_box(plane ? target.depth_owner->integer : output.color(),
+                             plane ? depth_snapshot : color_snapshot,region,At1VkTextureAspect_All);
+                    if (plane) cached_depth[next_depth++ % cached_depth.size()]=region;
+                });
             });
         }
         snapshot_groups+=count>1;
@@ -14385,11 +14409,14 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             content.add(action.index());content.add(canvas->owner.producer);content.add(canvas->owner.object);content.add(canvas->owner.part);
             content.add(event.ink->content_key);content.add(event.bounds);
             if (suffix && event.bounds.area()) *suffix=scene_snapshot_batch::unite(*suffix,event.bounds);
-            const auto region=damage.area() ? scene_snapshot_batch::intersection(damage,event.bounds) : event.bounds;
-            if (!region.area())continue;
+            std::array<Box,scene_snapshot_batch::DisjointRects::capacity> regions;
+            std::size_t count=0;
+            for_replay(event.bounds,[&](Box region) { regions[count++]=region; });
+            if (!count)continue;
             finish_pass();
-            ++binding_creates;
-            if (!replay_held_canvas(encoder,output.color(),*event.ink,event.bounds,region)) throw std::runtime_error("Cannot bind or dispatch retained Canvas ink");
+            binding_creates+=count;
+            if (!replay_held_canvas(encoder,output.color(),*event.ink,event.bounds,std::span(regions).first(count)))
+                throw std::runtime_error("Cannot bind or dispatch retained Canvas ink");
             continue;
         }
         if (const auto c=std::get_if<Copy>(&action)) {
@@ -14596,8 +14623,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             if (!group) throw std::runtime_error("Cannot create local Screen input attachment descriptor");
             commands.binding(1,group);
         }
-        if (snapshots || damage.area()) commands.scissor(draw_bounds.x,draw_bounds.y,draw_bounds.w,draw_bounds.h);
-        else commands.scissor(run.scissor);
+        if (!damage.area() && !snapshots) commands.scissor(run.scissor);
         if (look.blend && (look.src==kConst || look.src==kInvConst || look.dst==kConst || look.dst==kInvConst)) {
             commands.blend(look.constant);
         }
@@ -14605,7 +14631,11 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         const auto paint=[&](At1VkRenderPipeline pipeline,const Look &,bool,bool,std::uint32_t first,std::uint32_t count) {
             if (pipeline) {
                 commands.pipeline(pipeline);
-                commands.draw(count,first);
+                if (damage.area() || snapshots) for_replay(draw_bounds,[&](Box part) {
+                    commands.scissor(part.x,part.y,part.w,part.h);
+                    commands.draw(count,first);
+                });
+                else commands.draw(count,first);
             } else valid=false;
         };
         const auto at=run.first_vertex;
@@ -14659,7 +14689,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
     if(scene_trace::observing())
         scene_trace::graphics(scene_trace::Stage::raster,
             {scene_trace::ns(game_time_ns),output.generation(),content_key,bool(world_prefix.restore),
-             use_prefix,damage.area(),bool(physical),can_reuse});
+             use_prefix,damage_regions.area(),bool(physical),can_reuse});
     if (physical) {
         if (source_paint) {
             source_paint->content=content_key;
