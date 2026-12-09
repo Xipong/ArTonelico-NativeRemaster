@@ -145,18 +145,24 @@ bool workload_queue_timing() {
         present = '                completion_.status = at1VkSurfacePresent(surface_);'
         edit(present, present + '\n                if (completion_.status == At1VkStatus_Success) ++::at1::workload_clock::wsi_presented;')
     elif which == 'window':
-        edit('void wait_until(std::uint64_t target) {', '''void wait_until(std::uint64_t target) {
-    ::at1::workload_clock::LimiterWait measured_wait;''')
+        measured_deadline = 'void wait_until(std::uint64_t target, std::uint64_t frequency) {'
+        single_source_clock = measured_deadline in source
+        if not single_source_clock:
+            measured_deadline = 'void wait_until(std::uint64_t target) {'
+        edit(measured_deadline, measured_deadline + '\n    ::at1::workload_clock::LimiterWait measured_wait;')
         # The render owner can still replay paced images after the EE exits.
         close = '    // Read the native display while the scene still owns its selected surface.'
         edit(close, '''    std::fprintf(stderr, "[workload-cost] limiter_cpu_ns=%llu\\n",
                  ::at1::workload_clock::limiter_cpu_ns.load());
 ''' + close)
-        edit('g_pipe->frame(audio_seconds());',"::at1::workload_clock::audio().event('F',0,audio_seconds(),nullptr,[](double stamp){g_pipe->frame(stamp);});",2)
-        # Adaptive tempo subtracts time spent in host pacing and menus. These
-        # durations affect the PCM even when push/render timestamps agree.
-        has_inline_pacing = 'void on_vblank() {' in source
-        for elapsed, count in [('waited', 2), ('audio_seconds() - since', 2 if has_inline_pacing else 1)]:
+        frame_time, frame_sites = ('started', 1) if single_source_clock else ('audio_seconds()', 2)
+        edit(f'g_pipe->frame({frame_time});',
+             f"::at1::workload_clock::audio().event('F',0,{frame_time},nullptr,"
+             "[](double stamp){g_pipe->frame(stamp);});", frame_sites)
+        # Adaptive tempo subtracts time spent in host pacing and menus.
+        pacing_wait = ('finished - started', 1) if single_source_clock else ('waited', 2)
+        menu_sites = 2 if 'void on_vblank() {' in source else 1
+        for elapsed, count in (pacing_wait, ('audio_seconds() - since', menu_sites)):
             original = f'g_pipe->note_wait({elapsed});'
             edit(original, f"::at1::workload_clock::audio().event('W', 0, {elapsed}, nullptr, "
                            "[](double duration){g_pipe->note_wait(duration);});", count)
