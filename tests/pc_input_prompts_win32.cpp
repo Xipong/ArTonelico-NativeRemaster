@@ -5,15 +5,7 @@
 #include "at1_host_input.hpp"
 #include "at1_cursor.hpp"
 #include "ps2/memory.hpp"
-namespace ps2 {
-std::uint8_t g_ram[kRamSize]{},g_spr[kScratchpadSize]{};
-std::uint8_t slow_ld8(std::uint32_t){throw std::runtime_error("unexecuted MMIO");}
-std::uint16_t slow_ld16(std::uint32_t){throw std::runtime_error("unexecuted MMIO");}
-std::uint32_t slow_ld32(std::uint32_t){throw std::runtime_error("unexecuted MMIO");}
-std::uint64_t slow_ld64(std::uint32_t){throw std::runtime_error("unexecuted MMIO");}
-void slow_st32(std::uint32_t,std::uint32_t){throw std::runtime_error("unexecuted MMIO");}
-void slow_st64(std::uint32_t,std::uint64_t){throw std::runtime_error("unexecuted MMIO");}
-}
+#include "fixtures/ee_ram_only.hpp"
 void pc_cases(const std::filesystem::path &out) {
     namespace ai=at1_host_input;namespace ip=ps2::at1_input_prompts;
     wchar_t desktop[256]{},input_name[256]{};DWORD length{};

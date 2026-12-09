@@ -18,10 +18,10 @@
 
 #include "at1_input_prompts.hpp"
 namespace ps2::at1_input_prompts { void accepted_input(Device) {} }
+#include "fixtures/ee_ram_only.hpp"
 namespace ps2 {
 std::uint64_t frame_count(){return 10;}
 std::uint64_t frames_run(){return 10;}
-std::uint8_t g_ram[kRamSize]{}, g_spr[kScratchpadSize]{};
 bool allow_preemption = false;
 unsigned preemptions = 0;
 bool preempt(Cpu &) {
@@ -30,15 +30,6 @@ bool preempt(Cpu &) {
 }
 void breakpoint(Cpu &, std::uint32_t) { throw std::runtime_error("breakpoint"); }
 void dispatch(Cpu &, std::uint32_t, std::uint32_t) { throw std::runtime_error("removed dispatch"); }
-std::uint8_t slow_ld8(std::uint32_t) { throw std::runtime_error("MMIO ld8"); }
-std::uint16_t slow_ld16(std::uint32_t) { throw std::runtime_error("MMIO ld16"); }
-std::uint32_t slow_ld32(std::uint32_t) { throw std::runtime_error("MMIO ld32"); }
-std::uint64_t slow_ld64(std::uint32_t) { throw std::runtime_error("MMIO ld64"); }
-void slow_ld128(std::uint32_t, Reg128 &) { throw std::runtime_error("MMIO ld128"); }
-void slow_st8(std::uint32_t, std::uint8_t) { throw std::runtime_error("MMIO st8"); }
-void slow_st16(std::uint32_t, std::uint16_t) { throw std::runtime_error("MMIO st16"); }
-void slow_st32(std::uint32_t, std::uint32_t) { throw std::runtime_error("MMIO st32"); }
-void slow_st64(std::uint32_t, std::uint64_t) { throw std::runtime_error("MMIO st64"); }
 }
 #include "system_page_consumers.hpp"
 

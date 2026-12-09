@@ -12,17 +12,11 @@
 #include "at1_host_input.hpp"
 #endif
 
+#include "../fixtures/ee_ram_only.hpp"
 namespace ps2 {
 std::uint64_t pc_frame=10;
 std::uint64_t frame_count(){return pc_frame;}
 std::uint64_t frames_run(){return pc_frame;}
-std::uint8_t slow_ld8(std::uint32_t){throw std::runtime_error("slow load");}
-std::uint32_t slow_ld32(std::uint32_t){throw std::runtime_error("slow load");}
-std::uint8_t g_ram[kRamSize] = {}, g_spr[kScratchpadSize] = {};
-void slow_st8(std::uint32_t, std::uint8_t) { throw std::runtime_error("unexpected slow store"); }
-void slow_st16(std::uint32_t, std::uint16_t) { throw std::runtime_error("unexpected slow store"); }
-void slow_st32(std::uint32_t, std::uint32_t) { throw std::runtime_error("unexpected slow store"); }
-void slow_st64(std::uint32_t, std::uint64_t) { throw std::runtime_error("unexpected slow store"); }
 void breakpoint(Cpu &, std::uint32_t) { throw std::runtime_error("unexpected division trap"); }
 void dispatch(Cpu &, std::uint32_t, std::uint32_t) { throw std::runtime_error("unexpected dispatch"); }
 }
@@ -44,7 +38,7 @@ bool submit_screen(ps2::Cpu &, const ps2::screen_source::Draw &draw) {
 }
 #include "at1_widescreen.hpp"
 #include "system_mouse_consumers.hpp"
-namespace ps2 { std::uint16_t slow_ld16(std::uint32_t){throw std::runtime_error("slow load16");} std::uint64_t slow_ld64(std::uint32_t){throw std::runtime_error("slow load64");} bool preempt(Cpu&){return true;} }
+namespace ps2 {   bool preempt(Cpu&){return true;} }
 namespace gen {
 unsigned feedback=0;
 void fixture_external(Cpu &c,unsigned unit,unsigned entry,unsigned){

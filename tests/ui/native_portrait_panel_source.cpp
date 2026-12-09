@@ -6,16 +6,10 @@
 #include <fstream>
 #include <vector>
 
+#define AT1_FIXTURE_ABORT_MMIO
+#include "../fixtures/ee_ram_only.hpp"
 namespace ps2 {
-alignas(16) std::uint8_t g_ram[kRamSize]{}, g_spr[kScratchpadSize]{};
-#define TRAP_LOAD(W) std::uint##W##_t slow_ld##W(std::uint32_t) { std::abort(); }
-#define TRAP_STORE(W) void slow_st##W(std::uint32_t,std::uint##W##_t) { std::abort(); }
-TRAP_LOAD(8) TRAP_LOAD(16) TRAP_LOAD(32) TRAP_LOAD(64)
-TRAP_STORE(8) TRAP_STORE(16) TRAP_STORE(32) TRAP_STORE(64)
-#undef TRAP_LOAD
-#undef TRAP_STORE
-void slow_ld128(std::uint32_t,Reg128&) { std::abort(); }
-void slow_st128(std::uint32_t,const Reg128&) { std::abort(); }
+
 bool preempt(Cpu&) { std::abort(); }
 void breakpoint(Cpu&,std::uint32_t) { std::abort(); }
 std::uint32_t cfc2(Cpu&,unsigned) { std::abort(); }

@@ -21,6 +21,8 @@
 #include <stdexcept>
 #include <string>
 #include <map>
+#include <set>
+#include <span>
 #include <vector>
 
 namespace ps2::iop {
@@ -165,12 +167,7 @@ std::map<std::uint32_t, Call> g_held_calls;
 std::deque<Call> g_hle_replies;
 std::map<std::uint32_t, std::deque<Request>> g_requests;
 std::map<std::uint32_t, int> g_queue_threads;
-// What the EE sent the IOP during the run, for the summary in dump(): SIF commands by id, those no IOP handler took, and binds by
-// server id. Only for the log: not in save states, and an IOP reset does not clear them (the summary covers the whole run).
-std::map<std::uint32_t, std::uint64_t> g_ee_commands;
-std::map<std::uint32_t, std::uint64_t> g_unhandled_commands;
-std::map<std::uint32_t, std::uint64_t> g_ee_binds;
-std::map<std::uint32_t, std::uint64_t> g_ee_calls;  // RPC calls by server id (the server of an endpoint the EE called)
+std::set<std::uint32_t> g_reported_commands;
 std::uint32_t g_sreg[32] = {};
 std::map<std::uint32_t, int> g_iop_clients;
 std::uint32_t g_iop_rpc_id = 1;
@@ -410,7 +407,6 @@ void bind(const std::uint8_t *packet) {
     std::memcpy(&rpc, packet + 24, 4);
     std::memcpy(&client, packet + 28, 4);
     std::memcpy(&server, packet + 32, 4);
-    ++g_ee_binds[server];
     Rend r = make_rend(*h, record, paddr, rpc, client, 0x80000009u);
     if (fill_bind_endpoint(r, server)) {
         send(&r, sizeof r);
@@ -432,7 +428,6 @@ void call(const std::uint8_t *packet) {
             reply_call(c);
             return;
         }
-        ++g_ee_calls[sid];
         // The IOP runs behind the EE by up to a slice; catch it up so the reply
         // latency counts from the moment of the call.
         sync_iop();
@@ -445,7 +440,6 @@ void call(const std::uint8_t *packet) {
         return;
     }
     const Server &s = guest->second;
-    ++g_ee_calls[s.sid];
     Request request{c, c.send_size, {}};
     if (s.buf) {
         if (c.send_size > std::numeric_limits<std::uint32_t>::max() - 15u) {
@@ -512,7 +506,6 @@ void command(std::uint32_t src) {
             std::fprintf(stderr, "\n");
         }
     }
-    ++g_ee_commands[h->cid];
     switch (h->cid) {
     case 0x80000001u: {
         packet=ee_ptr(src,24);
@@ -583,13 +576,13 @@ void command(std::uint32_t src) {
     case 0x8000000Cu: other_data(ee_ptr(src,44)); break;
     default: {
         // Extra data precedes the command in its DMA list and has already reached IOP memory.
-        if (g_unhandled_commands[h->cid]++ == 0) {
+        if (g_reported_commands.insert(h->cid).second) {
             std::uint32_t words[8] = {};
             std::memcpy(words, ee_ptr(src,sizeof words), sizeof words);
             std::fprintf(stderr,
                          "[sif] command 0x%08X from the EE has no handler on the IOP: dropped as on the console (packet %u bytes, "
                          "%u bytes of data with it to IOP 0x%08X, opt 0x%X, words %08X %08X %08X %08X, ee buffer 0x%08X); "
-                         "later ones are only counted\n",
+                         "shown once\n",
                          h->cid, h->packet_size(), h->size_word >> 8, h->dest, h->opt, words[4], words[5], words[6], words[7], src);
         }
         break;
@@ -597,24 +590,12 @@ void command(std::uint32_t src) {
     }
 }
 
-bool g_fileio_async = false;
 std::uint32_t g_fileio_result = 0;
 char g_loadfile_version[4] = {'3', '0', '0', '0'};
 
 void read_reboot_image(const std::string &image_path) {
     std::vector<std::uint8_t> image;
     if (!disc::read_file(image_path, 16u << 20, image) || image.empty()) return;
-    for (std::size_t at = 0; at + 16 <= image.size() && image[at]; at += 16)
-        if (std::memcmp(&image[at], "FILEIO\0", 7) == 0) g_fileio_async = true;
-    // A FILEIO module older than 2.0 speaks the synchronous protocol, whatever else was found above (follows upstream 8ebb09b)
-    static const char kFileio[] = "PsIIfileio  ";
-    const auto fileio = std::search(image.begin(), image.end(), kFileio, kFileio + sizeof kFileio - 1);
-    if (image.end() - fileio >= static_cast<std::ptrdiff_t>(sizeof kFileio + 3)) {
-        const std::string version(fileio + sizeof kFileio - 1, fileio + sizeof kFileio + 3);
-        const bool digits = std::all_of(version.begin(), version.end(), [](char ch) { return ch >= '0' && ch <= '9'; });
-        if (digits && version < "2000") g_fileio_async = false;
-        std::fprintf(stderr, "[sif] FILEIO from %s reports %s, %s protocol\n", image_path.c_str(), version.c_str(), g_fileio_async ? "asynchronous" : "synchronous");
-    }
     static const char kTag[] = "PsIIloadfile";
     const auto it = std::search(image.begin(), image.end(), kTag, kTag + sizeof kTag - 1);
     if (image.end() - it < static_cast<std::ptrdiff_t>(sizeof kTag + 3)) return;
@@ -642,7 +623,7 @@ std::uint32_t smflag() {
 // the text length at +16, the mode at +20 and the text at +24 (iopcontrol.c, AFL-2.0). The text is "rom0:UDNL <image>" to start the
 // IOP again from an image that replaces the ROM's modules (IOPRP*.IMG), or empty (SifIopReset("", 0)) to start it from the ROM's
 // own modules. The console forgets everything the game loaded in both cases; `reboot` wipes the IOP only for the empty text, because
-// an image's modules are not read here (only their FILEIO and LOADFILE versions) and the games that reboot with one are the ones
+// an image's modules are not read here (only their LOADFILE version) and the games that reboot with one are the ones
 // that work today (docs/iop-reboot-empty.md).
 void reboot(std::uint32_t src) {
     constexpr std::uint32_t kCmdReset = 0x80000003u;
@@ -654,7 +635,6 @@ void reboot(std::uint32_t src) {
     const auto text=ee_ptr(src+24,std::min<std::uint32_t>(args_size,80));
     const std::string path(reinterpret_cast<const char *>(text), strnlen(reinterpret_cast<const char *>(text),std::min<std::uint32_t>(args_size,80)));
     std::fprintf(stderr, "[sif] IOP reboot requested with \"%s\"\n", path.c_str());
-    if (path.find("IOPRP") != std::string::npos) g_fileio_async = true;
     if (const auto space = path.find(' '); space != std::string::npos) read_reboot_image(path.substr(space + 1));
     std::string image = path;
     if (image.rfind("rom0:UDNL", 0) == 0) image.erase(0, 9);
@@ -1014,7 +994,7 @@ void fileio_echo(std::uint32_t fd, std::uint32_t ptr, std::uint32_t size) {
     std::fwrite(ram_access_range(ptr,copied),1,copied,stderr);
 }
 
-void fileio_reply(std::uint32_t args, std::uint32_t command, const std::vector<std::uint32_t> &body) {
+void fileio_reply(std::uint32_t args, std::uint32_t command, std::span<const std::uint32_t> body) {
     if (g_fileio_result) {
         const std::uint32_t header[4] = {ee_read<std::uint32_t>(args), command, ee_read<std::uint32_t>(args + 4), ee_read<std::uint32_t>(args + 8)};
         copy_to_ram((g_fileio_result & (kRamSize - 1)), header, 16);
@@ -1032,149 +1012,63 @@ int fileio_read_to_ee(int fd, std::uint32_t dst, std::uint32_t size) {
         });
 }
 
-bool fileio_async(std::uint32_t method, std::uint32_t args, std::uint32_t, std::uint32_t ret, std::uint32_t) {
+// Retail FILEIO uses a three-word request header and completion command 0x80000011.
+bool fileio_call(std::uint32_t method, std::uint32_t args, std::uint32_t, std::uint32_t ret, std::uint32_t) {
     const auto word = [args](std::uint32_t offset) { return ee_read<std::uint32_t>(args + offset); };
     const auto text = [args](std::uint32_t offset) { return ee_text(args + offset); };
     store_ram<std::uint32_t>(ret, 1);
+    std::uint32_t result;
     switch (method) {
     case 255:
         g_fileio_result = word(0);
         copy_to_ram(ret, g_loadfile_version, 4);
         return true;
     case 0: {
-        const std::int32_t fd = iop::io::open(text(20), word(12));
-        std::fprintf(stderr, "[fileio] open %s -> %d\n", text(20).c_str(), fd);
-        fileio_reply(args, 0, {static_cast<std::uint32_t>(fd), 0, 0, 0});
-        return true;
+        const auto path = text(20);
+        const int fd = iop::io::open(path, word(12));
+        std::fprintf(stderr, "[fileio] open %s -> %d\n", path.c_str(), fd);
+        result = static_cast<std::uint32_t>(fd);
+        break;
     }
     case 1:
-        fileio_reply(args, 1, {static_cast<std::uint32_t>(iop::io::close(static_cast<int>(word(12)))), 0, 0, 0});
-        return true;
+        result = static_cast<std::uint32_t>(iop::io::close(static_cast<int>(word(12))));
+        break;
     case 2: {
-        // Cut to what fits in EE memory from the destination, so a bad size does not ask the host for up to 4 GiB.
         const std::uint32_t size = fit_ee("fileio read", word(16), word(20));
-        const int n = fileio_read_to_ee(static_cast<int>(word(12)), word(16), size);
-        fileio_reply(args, 2, {static_cast<std::uint32_t>(n), 0, 0, 0});
-        return true;
+        result = static_cast<std::uint32_t>(fileio_read_to_ee(static_cast<int>(word(12)), word(16), size));
+        break;
     }
     case 3:
         fileio_echo(word(12), word(16), word(20));
-        fileio_reply(args, 3, {word(20), 0, 0, 0});
-        return true;
-    case 4: {
-        const std::int64_t pos = iop::io::seek(static_cast<int>(word(12)), static_cast<std::int32_t>(word(16)), static_cast<int>(word(20)));
-        fileio_reply(args, 4, {static_cast<std::uint32_t>(pos), 0, 0, 0});
-        return true;
-    }
+        result = word(20);
+        break;
+    case 4:
+        result = static_cast<std::uint32_t>(iop::io::seek(static_cast<int>(word(12)), static_cast<std::int32_t>(word(16)), static_cast<int>(word(20))));
+        break;
     case 12: {
-        std::uint32_t mode = 0, fsize = 0;
-        const bool found = iop::io::stat(text(16), mode, fsize);
-        std::vector<std::uint32_t> body(2 + 10, 0);
-        body[0] = found ? 0u : static_cast<std::uint32_t>(-2);
-        body[1] = word(12);
-        body[2] = mode;
-        body[4] = fsize;
-        fileio_reply(args, 12, body);
+        std::uint32_t mode = 0, size = 0;
+        const bool found = iop::io::stat(text(16), mode, size);
+        const std::array<std::uint32_t, 12> body{found ? 0u : static_cast<std::uint32_t>(-2), word(12), mode, 0, size};
+        fileio_reply(args, method, body);
         return true;
     }
     case 23: {
         const std::string device = text(12);
         const std::uint32_t cmd = word(12 + 0x800), out = word(12 + 0x808) & (kRamSize - 1);
-        const std::uint32_t result = device.starts_with("cdrom") ? 0u : static_cast<std::uint32_t>(-19);
+        result = device.starts_with("cdrom") ? 0u : static_cast<std::uint32_t>(-19);
         if (cmd == 0x4322u) store_ram<std::uint32_t>(out, 0x0Au);
         else if (cmd == 0x4325u) store_ram<std::uint32_t>(out, 2u);
         else if (cmd == 0x4320u) store_ram<std::uint32_t>(out, 0u);
         else if (cmd != 0x430Cu) std::fprintf(stderr, "[fileio] devctl %s 0x%X\n", device.c_str(), cmd);
-        fileio_reply(args, 23, {result, 0, 0, 0});
-        return true;
-    }
-    default:
-        std::fprintf(stderr, "[fileio] async method %u\n", method);
-        fileio_reply(args, method, {static_cast<std::uint32_t>(-1), 0, 0, 0});
-        return true;
-    }
-}
-
-// The FILEIO calls come in two packet layouts. The old one is what ps2sdk's EE library sends (fileio.c, AFL-2.0: struct _fio_open_arg
-// is the mode at +0 and the name at +4, _fio_close_arg the fd, _fio_read_arg and _fio_write_arg the fd, the address and the size, _fio_lseek_arg
-// the fd, the offset and the whence, _fio_getstat_arg the address of the result at +0 and the name at +4; the answer is the call's own
-// reply). The newer one, which the runtime has used since it saw FILEIO 2.05, has a header of three words in front: fd, address, size at
-// +12, +16, +20, the open's mode at +12 and name at +20, the stat's result address at +12 and name at +16; it answers into the buffer
-// the EE gave with call 255 and announces it with command 0x80000011. A game library can speak the old layout to a FILEIO 2.05
-// (Quake III Revolution: "rom0:ROMVER" with "VER" read as the mode), so every packet is told apart by what it holds.
-// A device name: letters or digits, at least two, then ':' (rom0:, cdrom0:, mc0:, host:).
-bool ee_device_path(std::uint32_t at) {
-    std::size_t length = 0;
-    for (; length < 16; ++length) {
-        const unsigned char ch = ld8(static_cast<std::uint32_t>((at + length) & (kRamSize - 1)));
-        if (ch == ':') return length >= 2;
-        if (!std::isalnum(ch)) return false;
-    }
-    return false;
-}
-
-// Open and stat carry a name: the old layout has a device name at +4 and no device name where the newer one keeps its name. The calls with
-// only numbers (close, read, write, lseek) are old when the packet is too short for the newer layout (or, for write, no longer than the
-// old one's 28 bytes), the word at +0 can be a descriptor (the newer layout has the buffer's address there) and it is not that buffer.
-bool fileio_old_layout(std::uint32_t method, std::uint32_t args, std::uint32_t size) {
-    const std::uint32_t first = ee_read<std::uint32_t>(args);
-    const bool descriptor = first < 256 && !(g_fileio_result && first == g_fileio_result);
-    switch (method) {
-    case 0: return ee_device_path(args + 4) && !ee_device_path(args + 20);
-    case 12: return ee_device_path(args + 4) && !ee_device_path(args + 16);
-    case 1: return descriptor && size < 16;
-    case 2:
-    case 4: return descriptor && size < 24;
-    case 3: return descriptor && size <= 28;
-    default: return false;
-    }
-}
-
-bool fileio_call(std::uint32_t method, std::uint32_t args, std::uint32_t size, std::uint32_t ret, std::uint32_t ret_size) {
-    if (g_fileio_async) {
-        if (!fileio_old_layout(method, args, size)) return fileio_async(method, args, size, ret, ret_size);
-        static bool told = false;
-        if (!told) { told = true; std::fprintf(stderr, "[fileio] a call in the old packet layout under the asynchronous protocol: answered the old way\n"); }
-    }
-    const auto word = [args](int i) { return ee_read<std::uint32_t>(args + 4u * static_cast<std::uint32_t>(i)); };
-    const auto text = [args](int i) { return ee_text(args + 4u * static_cast<std::uint32_t>(i)); };
-    std::int32_t result = 0;
-    switch (method) {
-    case 0:
-        result = iop::io::open(text(1), word(0));
-        std::fprintf(stderr, "[fileio] open %s -> %d\n", text(1).c_str(), result);
-        break;
-    case 1: result = iop::io::close(static_cast<int>(word(0))); break;
-    case 2: {
-        // Cut to what fits in EE memory from the destination, so a bad size does not ask the host for up to 4 GiB.
-        const std::uint32_t size = fit_ee("fileio read", word(1), word(2));
-        result = fileio_read_to_ee(static_cast<int>(word(0)), word(1), size);
         break;
     }
-    case 3:
-        fileio_echo(word(0), word(1), word(2));
-        result = static_cast<std::int32_t>(word(2));
-        break;
-    case 4: result = static_cast<std::int32_t>(iop::io::seek(static_cast<int>(word(0)), static_cast<std::int32_t>(word(1)), static_cast<int>(word(2)))); break;
-    case 12: {
-        std::uint32_t mode = 0, size = 0;
-        if (iop::io::stat(text(1), mode, size)) {
-            const std::uint32_t p = word(0) & (kRamSize - 1);
-            fill_ram(p, 0, 40);
-            store_ram<std::uint32_t>(p, mode);
-            store_ram<std::uint32_t>(p + 8, size);
-        } else {
-            result = -2;
-        }
-        break;
-    }
-    case 255: break;
     default:
         std::fprintf(stderr, "[fileio] method %u\n", method);
-        result = -1;
+        result = static_cast<std::uint32_t>(-1);
         break;
     }
-    store_ram<std::int32_t>(ret, result);
+    const std::array<std::uint32_t, 4> body{result};
+    fileio_reply(args, method, body);
     return true;
 }
 
@@ -1317,7 +1211,6 @@ void reset() {
     g_iop_rpc_next_packet = 0;
     g_iop_rpc_packet_busy.fill(0);
     g_iop_rpc_packet_reply.fill(0);
-    g_fileio_async = false;
     g_fileio_result = 0;
 }
 
@@ -1446,37 +1339,8 @@ void dump() {
         if (!list.empty()) std::fprintf(stderr, "[sif] queue 0x%08X has %zu requests\n", queue, list.size());
     for (const auto &[id, b] : g_binds) std::fprintf(stderr, "[sif] bind to 0x%08X is waiting\n", id);
     std::fprintf(stderr, "[sif] %zu packets wait for the EE (processed %d)\n", g_outgoing.size(), g_processed ? 1 : 0);
-    // Who talked to whom during the run, a few lines: which commands and binds the EE sent, which ones no IOP handler took, and what
-    // the IOP's modules registered (command handlers, RPC servers). Enough to tell from a player's log how a game's EE side reaches
-    // its sound or other IOP module.
-    const auto counts = [](const char *title, const std::map<std::uint32_t, std::uint64_t> &m) {
-        if (m.empty()) return;
-        std::string line;
-        char item[40];
-        for (const auto &[id, n] : m) {
-            std::snprintf(item, sizeof item, " 0x%08X x%llu", id, static_cast<unsigned long long>(n));
-            line += item;
-        }
-        std::fprintf(stderr, "[sif] %s:%s\n", title, line.c_str());
-    };
-    counts("commands from the EE", g_ee_commands);
-    counts("of them with no IOP handler (dropped)", g_unhandled_commands);
-    counts("EE binds by server id", g_ee_binds);
-    counts("EE calls by server id", g_ee_calls);
-    std::string line;
-    char item[64];
-    for (const auto &[sd, s] : g_guest_servers) {
-        const auto calls = g_ee_calls.find(s.sid);
-        std::snprintf(item, sizeof item, " 0x%08X (function 0x%08X, %llu EE calls)", s.sid, s.func,
-                      static_cast<unsigned long long>(calls == g_ee_calls.end() ? 0 : calls->second));
-        line += item;
-    }
-    if (!line.empty()) std::fprintf(stderr, "[sif] RPC servers of IOP modules:%s\n", line.c_str());
-}
-
-std::uint64_t unhandled_commands(std::uint32_t cid) {
-    const auto it = g_unhandled_commands.find(cid);
-    return it == g_unhandled_commands.end() ? 0 : it->second;
+    for (const auto &[sd, server] : g_guest_servers)
+        std::fprintf(stderr, "[sif] RPC server 0x%08X endpoint 0x%08X function 0x%08X\n", server.sid, sd, server.func);
 }
 
 void complete_call(std::uint32_t id) {
@@ -1553,7 +1417,8 @@ void state(ps2::state::Stream &s) {
     // RPC return stubs are installed by the current IOP boot.
     s.pod(g_iop_dma_id);
     s.pod(g_ee_dma_id);
-    s.pod(g_fileio_async);
+    bool fileio_protocol = true;  // reserved in version 61 retail checkpoints
+    s.pod(fileio_protocol);
     s.pod(g_fileio_result);
     // Not part of a state: when the last DMA to the EE is over, in IOP time. A load sets the clock back, so a value from the program
     // that has run on would say "busy" for as long as the clock needs to catch up. A program started to load the state has 0.

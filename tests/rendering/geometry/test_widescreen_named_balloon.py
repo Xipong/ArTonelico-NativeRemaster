@@ -132,7 +132,7 @@ void unit_0001(Cpu&,std::uint32_t,std::uint32_t){throw std::runtime_error("unexp
     cxx = shlex.split(os.environ.get('CXX', '')) or [shutil.which('clang++')]
     assert cxx[0], 'Clang is required for the generated VU consumer'
     binary = tmp_path/'named-consumers'
-    result = subprocess.run([*cxx,'-std=c++20','-O1','-Wall','-Wextra','-Werror',
+    result = subprocess.run([*cxx,'-std=c++20', '-iquote', ROOT / 'tests','-O1','-Wall','-Wextra','-Werror',
         '-Wno-unused-label','-Wno-unused-parameter','-I'+str(ROOT/'native'),'-I'+str(include),
         str(ROOT/'native/at1_widescreen.cpp'),str(slices),str(main),'-o',str(binary)],capture_output=True,text=True,timeout=120)
     assert result.returncode == 0, result.stderr

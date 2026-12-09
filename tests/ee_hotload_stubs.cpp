@@ -10,32 +10,12 @@
 #include "render/renderer.hpp"
 #include "iop/sif.hpp"
 #include <cstdlib>
+#include "fixtures/ee_device_boundaries.hpp"
 namespace ps2 {
-alignas(64) std::uint8_t g_ram[kRamSize]{};
-alignas(64) std::uint8_t g_spr[16384]{};
 // This ELF fixture uses physical RAM only; address translation is not replaced
 // with a guessed alias map or exercised by the dispatch-cache observer.
 std::uint32_t physical(std::uint32_t a) { if (a >= kRamSize) std::abort(); return a; }
-std::uint8_t slow_ld8(std::uint32_t) { std::abort(); }
-std::uint16_t slow_ld16(std::uint32_t) { std::abort(); }
-std::uint32_t slow_ld32(std::uint32_t) { std::abort(); }
-void slow_st8(std::uint32_t, std::uint8_t) { std::abort(); }
-void slow_st32(std::uint32_t, std::uint32_t) { std::abort(); }
 
-namespace renderer {
-void reset() {}
-}
-namespace vif { void reset() {} }
-namespace vu { void reset() {} }
-namespace dmac { void reset() {} }
-namespace ipu { void reset() {} }
-namespace sif {
-std::int32_t dma_stat(std::uint32_t) { std::abort(); }
-std::uint32_t set_dma(std::uint32_t, std::uint32_t) { std::abort(); }
-void packet_processed() { std::abort(); }
-std::uint32_t get_reg(std::uint32_t) { std::abort(); }
-void set_reg(std::uint32_t, std::uint32_t) { std::abort(); }
-}
 }
 
 // Unrelated optional native subsystems/device state are disabled in this
@@ -88,19 +68,13 @@ namespace ps2::iop {
 #ifndef AT1_STATE_FIXTURE_WITH_SPU2
 void state(ps2::state::Stream&) {}
 #endif
-void run(std::uint64_t) {}
 }
 namespace ps2::sif {
 void state(ps2::state::Stream&) {}
-void pump() {}
 }
 namespace ps2 {
-std::uint64_t slow_ld64(std::uint32_t){std::abort();}
-void slow_st64(std::uint32_t,std::uint64_t){std::abort();}
-void slow_st16(std::uint32_t,std::uint16_t){std::abort();}
 namespace renderer {
 void vblank(bool){std::abort();}
-void reset_source_surfaces(){std::abort();}
 bool display(std::vector<std::uint32_t>&,unsigned&,unsigned&){std::abort();}
 void flush_and_wait(){std::abort();}
 void profile_frame_boundary(std::uint64_t,std::uint64_t){std::abort();}
@@ -135,7 +109,6 @@ void source_state(ps2::state::Stream &s) {
 }
 }
 namespace ps2::at1_event_vm {
-void discard_thread(int) {}
 void reset() {}
 void state(ps2::state::Stream &s) {
     s.tag("event-vm");

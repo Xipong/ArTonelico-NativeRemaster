@@ -10,12 +10,9 @@
 #include <stdexcept>
 #include <string>
 
+#include "fixtures/ee_ram_only.hpp"
 namespace ps2 {
-alignas(16) std::uint8_t g_ram[kRamSize]{}, g_spr[kScratchpadSize]{};
-#define LOAD(N,T) T slow_ld##N(std::uint32_t) {throw std::runtime_error("unexpected EE I/O load");}
-LOAD(8,std::uint8_t) LOAD(16,std::uint16_t) LOAD(32,std::uint32_t) LOAD(64,std::uint64_t)
-#define STORE(N,T) void slow_st##N(std::uint32_t,T) {throw std::runtime_error("unexpected EE I/O store");}
-STORE(8,std::uint8_t) STORE(16,std::uint16_t) STORE(32,std::uint32_t) STORE(64,std::uint64_t)
+
 void bad_entry(Cpu &,std::uint32_t pc) {throw std::runtime_error("bad entry "+std::to_string(pc));}
 void dispatch(Cpu &c,std::uint32_t,std::uint32_t depth) {call(c,c.pc,depth);}
 void call(Cpu &c,std::uint32_t target,std::uint32_t depth) {
@@ -28,8 +25,6 @@ void call(Cpu &c,std::uint32_t target,std::uint32_t depth) {
     throw std::runtime_error("omitted indirect call "+std::to_string(target));
 }
 void breakpoint(Cpu &,std::uint32_t) {throw std::runtime_error("unexpected breakpoint");}
-void slow_st128(std::uint32_t,const Reg128 &) {throw std::runtime_error("unexpected EE I/O st128");}
-void slow_ld128(std::uint32_t,Reg128 &) {throw std::runtime_error("unexpected EE I/O ld128");}
 bool preempt(Cpu &) {throw std::runtime_error("unexpected preemption");}
 }
 namespace gen {

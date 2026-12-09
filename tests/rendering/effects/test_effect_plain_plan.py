@@ -45,7 +45,7 @@ def test_plain_and_layered_plans_retail(tmp_path):
         harness[harness.index('namespace ps2 {'):harness.index('\nnamespace gen {')], encoding='ascii')
     binary = tmp_path/'effect-plain-plans'
     subprocess.run([
-        os.getenv('AT1_EFFECT_TRACE_CXX', os.getenv('CXX', 'clang++')), '-std=c++20', '-O1', '-UNDEBUG',
+        os.getenv('AT1_EFFECT_TRACE_CXX', os.getenv('CXX', 'clang++')), '-std=c++20', '-iquote', ROOT / 'tests/rendering/effects', '-O1', '-UNDEBUG',
         '-ffp-contract=off', '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
         '-I', ROOT/'upstream/runtime/engine/include', '-I', ROOT/'upstream/runtime/runtime/include',
         '-I', tmp_path, ROOT/'tests/rendering/effects/effect_plain_plan_cpu.cpp', '-o', binary,

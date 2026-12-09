@@ -15,23 +15,14 @@
 #include <type_traits>
 #include <vector>
 
+#define AT1_FIXTURE_ABORT_MMIO
+#include "../../fixtures/ee_ram_only.hpp"
 namespace ps2 {
 std::uint64_t cycles{};
 std::uint64_t now() {return cycles;}
-alignas(16) std::uint8_t g_ram[kRamSize]{},g_spr[kScratchpadSize]{};
 bool preempt(Cpu &) {std::abort();}
 void breakpoint(Cpu &,std::uint32_t) {std::abort();}
 std::uint32_t cfc2(Cpu &c,std::uint32_t reg) {if(reg!=22)std::abort();return c.vu0.q;}
-std::uint8_t slow_ld8(unsigned){std::abort();}
-std::uint16_t slow_ld16(unsigned){std::abort();}
-std::uint32_t slow_ld32(unsigned){std::abort();}
-std::uint64_t slow_ld64(unsigned){std::abort();}
-void slow_ld128(unsigned,Reg128 &){std::abort();}
-void slow_st8(unsigned,std::uint8_t){std::abort();}
-void slow_st16(unsigned,std::uint16_t){std::abort();}
-void slow_st32(unsigned,std::uint32_t){std::abort();}
-void slow_st64(unsigned,std::uint64_t){std::abort();}
-void slow_st128(unsigned,const Reg128 &){std::abort();}
 }
 using namespace ps2;
 namespace {void observe_field_camera(const Cpu &cpu,bool published);}

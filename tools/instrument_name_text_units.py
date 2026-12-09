@@ -9,10 +9,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 import re
-import struct
-from compile_native_text_overlay import BINDING
-from compile_native_ui_text import load_segments
-from aot_stage import AotStage, bound_stage_cli, file_hashes, load_sibling, read_inputs, sha
+from aot_stage import AotStage, ELF_SHA256, require_retail_elf, bound_stage_cli, file_hashes, load_sibling, read_inputs, sha
 
 input_identity = load_sibling(__file__, 'instrument_input_identity')
 
@@ -26,17 +23,6 @@ WIDTH_SUFFIX = '    set32(c.r[15], c.r[15].w[0] << 4);\n'
 REVIEWED_UNITS = {
     '54a7949da91f9bf48d99fa5b0fcc4754b7656c11ed64c233ce1283999ef01c69',
     '09d1c6bd635099f8e36f14de4d8a10f6f31e50e532921bc88648a0137f513533',
-}
-SOURCE_WORDS = {
-    0x13ffb4: 0x25efffff, 0x13ffb8: 0xa5cf0068,
-    0x1401e4: 0x0c046418, 0x119060: 0x27bdfff0,
-    0x119074: 0x0c0458ec, 0x1163ec: 0x0c045962,
-    0x116588: 0x27bdf750, 0x117164: 0x8eaf0018,
-    0x117da4: 0x8eaf0010, 0x117da8: 0x000f7900, 0x117dac: 0xafaf06a8,
-    0x116510: 0x27bdffe0, 0x117638: 0x0c04c8cf,
-    0x11763c: 0x00000000, 0x117640: 0x10000668, 0x117644: 0x8eaf001c,
-    0x13233c: 0x27bdf790, 0x131440: 0x27bdffe0,
-    0x968110: 0x118b58, 0x96814c: 0x117164,
 }
 
 def reviewed_original(source):
@@ -85,14 +71,7 @@ def snapshot(folder, elf):
 
 
 def input_binding(inputs, elf):
-    data = Path(elf).read_bytes()
-    if sha(data) != BINDING['elf_sha256']:
-        raise ValueError('unsupported actual name ELF')
-    segments = load_segments(data)
-    for pc, word in SOURCE_WORDS.items():
-        offsets = [off+pc-va for off, va, size, _ in segments if va <= pc and pc+4 <= va+size]
-        if len(offsets) != 1 or struct.unpack_from('<I', data, offsets[0])[0] != word:
-            raise ValueError(f'name source instruction/data drift {pc:08X}')
+    data = require_retail_elf(Path(elf).read_bytes())
     files = file_hashes(inputs)
     if files.get('unit_0005.cpp') not in REVIEWED_UNITS:
         source = inputs['unit_0005.cpp'].decode()
@@ -114,7 +93,7 @@ def input_binding(inputs, elf):
         if (not reviewed_predecessor(predecessor) or
                 prefix + ui.instrument_native_list(predecessor) != source):
             raise ValueError('unreviewed complete name consumer unit')
-    return {'format': 'at1-name-unit-input-v1', 'elf_sha256': sha(data), 'files': files,
+    return {'format': 'at1-name-unit-input-v1', 'elf_sha256': ELF_SHA256, 'files': files,
             'source_identity': input_identity.capture(Path(__file__).resolve().parents[1], 'name_text')}
 
 def instrument(folder, output, elf, binding):

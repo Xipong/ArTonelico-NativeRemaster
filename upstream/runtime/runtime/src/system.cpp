@@ -1135,7 +1135,6 @@ int run(SessionEnd end) {
     iop::spu2::finish_audio_capture();
     if (std::getenv("PS2_TRACE_SPU2")) iop::spu2::dump_voices();
     dmac::stats();
-    vif::stats();
     if (const std::uint64_t skipped = hw::spin_skipped_cycles())
         std::fprintf(stderr, "[spin] %llu cycles of waiting loops skipped (%.1f %% of the time since this run started)\n", static_cast<unsigned long long>(skipped),
                      100.0 * static_cast<double>(skipped) / static_cast<double>(std::max<std::uint64_t>(now() - started_at, 1)));

@@ -6,14 +6,7 @@
 #include <cassert>
 #include <cstring>
 #include <iostream>
-namespace ps2 {
-alignas(16) std::uint8_t g_ram[kRamSize]{},g_spr[kScratchpadSize]{};
-
-std::uint16_t slow_ld16(unsigned){throw std::runtime_error("unexpected caption source read16");}
-std::uint32_t slow_ld32(unsigned){throw std::runtime_error("unexpected caption source read32");}
-std::uint64_t slow_ld64(unsigned){throw std::runtime_error("unexpected caption source read64");}
-void slow_st64(unsigned,std::uint64_t){throw std::runtime_error("unexpected caption source write64");}
-}
+#include "fixtures/ee_ram_only.hpp"
 namespace {
 std::vector<std::uint8_t> file(const char*p){std::ifstream f(p,std::ios::binary);return {(std::istreambuf_iterator<char>(f)),{}};}
 template<class T> void put(unsigned a,T v){ps2::store(ps2::g_ram+a,v);}

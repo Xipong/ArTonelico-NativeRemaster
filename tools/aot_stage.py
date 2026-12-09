@@ -47,16 +47,17 @@ def retail_image(data):
 def retail_elf_binding(data, words, *, invalid='unsupported actual ELF SHA-256/size',
                        mapping_error='ELF PT_LOAD mapping drift',
                        opcode_error='hook source instruction drift: {:08X}'):
-    digest = sha(data)
-    if len(data) != ELF_SIZE or digest != ELF_SHA256:
-        raise ValueError(invalid)
+    try:
+        data = require_retail_elf(data)
+    except ValueError as exc:
+        raise ValueError(invalid) from exc
     phoff = struct.unpack_from('<I', data, 28)[0]
     if phoff > len(data) - 32 or struct.unpack_from('<8I', data, phoff) != ELF_PT_LOAD:
         raise ValueError(mapping_error)
     for pc, word in words.items():
         if struct.unpack_from('<I', data, pc - ELF_VMA_BIAS)[0] != word:
             raise ValueError(opcode_error.format(pc))
-    return {'sha256': digest, 'size': len(data),
+    return {'sha256': ELF_SHA256, 'size': len(data),
             'words': {f'{pc:08X}': f'{word:08X}' for pc, word in sorted(words.items())}}
 
 

@@ -19,13 +19,10 @@
 using namespace ps2;
 using namespace ps2::at1_native_resources;
 void check(bool b,const char *what){if(!b)throw std::runtime_error(what);}
+#include "fixtures/ee_ram_only.hpp"
 namespace ps2 {
 Cpu g_cpu{};
-std::uint8_t g_ram[kRamSize]{},g_spr[kScratchpadSize]{};
-#define SLOW(T,N) T slow_ld##N(std::uint32_t){throw std::runtime_error("slow memory read");} void slow_st##N(std::uint32_t,T){throw std::runtime_error("slow memory write");}
-SLOW(std::uint8_t,8) SLOW(std::uint16_t,16) SLOW(std::uint32_t,32) SLOW(std::uint64_t,64)
-void slow_ld128(std::uint32_t,Reg128&){throw std::runtime_error("slow128");}
-void slow_st128(std::uint32_t,const Reg128&){throw std::runtime_error("slow128");}
+
 std::uint32_t mfc0(Cpu &c,std::uint32_t reg,std::uint32_t){return c.cop0[reg];}
 void set_interrupts(Cpu &c,bool b){if(b)c.cop0[12]|=0x10000;else c.cop0[12]&=~0x10000;}
 void call(Cpu &,std::uint32_t,std::uint32_t){throw std::runtime_error("unexpected indirect call");}

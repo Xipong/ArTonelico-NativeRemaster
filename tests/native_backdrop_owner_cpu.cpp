@@ -81,21 +81,14 @@ struct Observer {
 };
 Observer &session() {static Observer observer;return observer;}
 }
+#include "fixtures/ee_ram_only.hpp"
 namespace ps2 {
-alignas(64) std::uint8_t g_ram[kRamSize],g_spr[kScratchpadSize];
 
 std::uint64_t frame_count() {return 1;}
 bool preempt(Cpu &) {throw std::runtime_error("unexpected source yield");}
 void dispatch(Cpu &,unsigned,unsigned) {throw std::runtime_error("unexpected source dispatch");}
 void breakpoint(Cpu &,unsigned) {throw std::runtime_error("source arithmetic trap");}
-#define LOAD(N,T) T slow_ld##N(std::uint32_t) {throw std::runtime_error("foreign source read");}
-#define STORE(N,T) void slow_st##N(std::uint32_t,T) {throw std::runtime_error("foreign source write");}
-LOAD(8,std::uint8_t) LOAD(16,std::uint16_t) LOAD(32,std::uint32_t) LOAD(64,std::uint64_t)
-STORE(8,std::uint8_t) STORE(16,std::uint16_t) STORE(32,std::uint32_t) STORE(64,std::uint64_t)
-void slow_ld128(std::uint32_t,Reg128 &) {throw std::runtime_error("foreign vector read");}
-void slow_st128(std::uint32_t,const Reg128 &) {throw std::runtime_error("foreign vector write");}
-#undef LOAD
-#undef STORE
+
 }
 namespace {
 #include "backdrop_owner_authors.inc"

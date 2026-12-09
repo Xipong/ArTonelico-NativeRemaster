@@ -6,12 +6,11 @@
 #include <string_view>
 
 void register_generated_code();
+#define AT1_FIXTURE_ABORT_MMIO
+#include "../fixtures/ee_ram_only.hpp"
 namespace ps2 {
-alignas(64) std::uint8_t g_ram[kRamSize]{};
-alignas(64) std::uint8_t g_spr[16384]{};
 Options g_options;
 std::string stop_reason;
-std::uint32_t slow_ld32(std::uint32_t) { std::abort(); }
 void halt(const std::string &reason) { stop_reason = reason; }
 }
 

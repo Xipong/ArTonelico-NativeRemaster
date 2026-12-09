@@ -4,11 +4,7 @@
 #include "at1_native_resources.hpp"
 #include "ps2/memory.hpp"
 #include <iostream>
-namespace ps2 {
-alignas(16) std::uint8_t g_ram[kRamSize]{},g_spr[kScratchpadSize]{};
-std::uint32_t slow_ld32(std::uint32_t) {throw std::runtime_error("unexpected slow read");}
-void slow_st32(std::uint32_t,std::uint32_t) {throw std::runtime_error("unexpected slow write");}
-}
+#include "../fixtures/ee_ram_only.hpp"
 using namespace ps2::at1_native_resources;
 #include "source_provenance_cases.hpp"
 namespace {

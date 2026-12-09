@@ -3,9 +3,8 @@
 import json
 from pathlib import Path
 import re
-import struct
 
-from aot_stage import AotStage, ELF_SHA256, plain_path, retire_dispatch_entries, sha as digest
+from aot_stage import AotStage, ELF_SHA256, plain_path, retail_elf_binding, retire_dispatch_entries, sha as digest
 
 
 RECEIPT = 'at1-controller-instrumentation.json'
@@ -16,26 +15,22 @@ NATIVE_SOURCES = (
 )
 SPANS = {
     '0001': (
-        (0x107e4c, 0x107fb8, '318903af73ac06b8e6d101b8fd8b2dbbaf8e286d9890ee5901acdb2c59d1eac9',
-         '4380e2de902932882269fcd66c316731e11155ee47be970af17f51b82ff2ee57'),
-        (0x107fd4, 0x108000, '808328f0f30ba238ec2f303474a3a3ac3549f77e5e788d14786fdae7d57f6f40',
-         '1c855842977527ebc624bb57b44f480822d0444029af65a73ac08c72e6244681'),
+        (0x107e4c, 0x107fb8, '318903af73ac06b8e6d101b8fd8b2dbbaf8e286d9890ee5901acdb2c59d1eac9'),
+        (0x107fd4, 0x108000, '808328f0f30ba238ec2f303474a3a3ac3549f77e5e788d14786fdae7d57f6f40'),
     ),
     '0002': (
-        (0x108000, 0x10808c, '5501fdb39db962604907380565af04ced0a75604b380c1b3b87f262c3ea27952',
-         '37b34fe76679cde81ca735f438a25bca1c94ba7033094abe5762e48424712860'),
-        (0x10808c, 0x108108, 'd15f5ff050fd3bcdc1071bb202cabeaa262fb98eaf09cf8496a38201375ee4f6',
-         '114265c94250a2607d215e6b765bba0bd40977b0435403cc50e3b23d8ef44e28'),
-        (0x1086c8, 0x108740, '53d1eed1a9a72b6f7ae60519342f53d11c86f45503694b67074e6b3c064b430c',
-         '8e207c31662cf0f53c99d6efee5503a11f4a74bbdf756bb2e0f0299583cdfd3a'),
-        (0x108740, 0x10884c, '749645468131ac97f2663a6a4423dec87eeddc1a20a112fb33b9c4be4ae04fff',
-         'a5e940353ce1d83a3d15c46d602d93561307645c7bb824b70fb1485333f58d63'),
-        (0x10884c, 0x108910, 'a8492a046755de84fc30b7ef47b60eb52999ab589742cbe61dc8d205d7ae778a',
-         '2cbe3c81f1d58f617939789101e1c5c6b057ecbbffa62816b1ad9b4f055f90df'),
-        (0x108c30, 0x108d20, '220a39045da389d15fd7320057f5704787b54acbc3d8624c6e499d520d9ecd92',
-         '2d7c2747e69c8ab21c181843fd3d8b8a678d51793da1b10d170dfb7df9ed5ab6'),
+        (0x108000, 0x10808c, '5501fdb39db962604907380565af04ced0a75604b380c1b3b87f262c3ea27952'),
+        (0x10808c, 0x108108, 'd15f5ff050fd3bcdc1071bb202cabeaa262fb98eaf09cf8496a38201375ee4f6'),
+        (0x1086c8, 0x108740, '53d1eed1a9a72b6f7ae60519342f53d11c86f45503694b67074e6b3c064b430c'),
+        (0x108740, 0x10884c, '749645468131ac97f2663a6a4423dec87eeddc1a20a112fb33b9c4be4ae04fff'),
+        (0x10884c, 0x108910, 'a8492a046755de84fc30b7ef47b60eb52999ab589742cbe61dc8d205d7ae778a'),
+        (0x108c30, 0x108d20, '220a39045da389d15fd7320057f5704787b54acbc3d8624c6e499d520d9ecd92'),
     ),
 }
+
+
+def authenticate_elf(elf):
+    retail_elf_binding(elf, {}, invalid='unsupported retail controller ELF')
 
 
 def binding_sources(project):
@@ -58,18 +53,6 @@ def span(text, begin, end):
     if finish < 0:
         raise ValueError(f'controller AOT end missing: {end:08x}')
     return text[text.index(first):finish]
-
-
-def authenticate_elf(elf):
-    if digest(elf) != ELF_SHA256:
-        raise ValueError('unsupported retail controller ELF')
-    for ranges in SPANS.values():
-        for begin, end, _, expected in ranges:
-            if digest(elf[begin - 0xff000:end - 0xff000]) != expected:
-                raise ValueError(f'controller ELF span drift: {begin:08x}')
-    (driver_name,) = struct.unpack_from('<I', elf, 0x40bda4 - 0xff000)
-    if elf[driver_name - 0xff000:driver_name - 0xff000 + 8] != b'ds1o_s1\0':
-        raise ValueError('controller IRX ordinal drift')
 
 
 TICK = '''
@@ -125,7 +108,7 @@ def replace_motor_request(old):
 
 def translate_unit(unit, source):
     retired = set()
-    for begin, end, aot_sha, _ in SPANS[unit]:
+    for begin, end, aot_sha in SPANS[unit]:
         old = span(source, begin, end)
         if digest(old.encode()) != aot_sha:
             raise ValueError(f'controller AOT span drift: {begin:08x}')

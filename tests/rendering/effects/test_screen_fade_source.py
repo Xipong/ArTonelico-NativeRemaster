@@ -27,7 +27,7 @@ def test_source_fades_match_retail_values(tmp_path):
     code=code.replace('/* NATIVE_SOURCE */','void native(Cpu &c,unsigned depth=0){'+body(native)+'}\n')
     unit=tmp_path/'fade.cpp';unit.write_text(code);binary=tmp_path/'fade'
     rt=ROOT/'upstream/runtime/runtime'
-    subprocess.run([*shlex.split(os.environ.get('CXX','g++')),'-std=c++20','-mavx2','-O1','-g',
+    subprocess.run([*shlex.split(os.environ.get('CXX','g++')),'-std=c++20', '-iquote', ROOT / 'tests/rendering/effects','-mavx2','-O1','-g',
         '-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie',
         '-I'+str(ROOT/'native'),'-I'+str(rt/'include'),'-I'+str(ROOT/'upstream/runtime/engine/include'),
         str(unit),'-o',str(binary)],check=True,timeout=90)

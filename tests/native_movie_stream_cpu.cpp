@@ -35,14 +35,11 @@ std::uint64_t usec_to_cycles(std::uint64_t us) { return us * 36864 / 1000; }
 }
 namespace clock_source = ps2::iop::kernel;
 
+#define AT1_FIXTURE_ABORT_MMIO
+#include "fixtures/ee_ram_only.hpp"
 namespace ps2 {
-alignas(64) std::uint8_t g_ram[kRamSize], g_spr[kScratchpadSize];
 void sync_iop() {}
 std::uint64_t rtc_seconds() { return 0; }
-std::uint8_t slow_ld8(std::uint32_t) { std::abort(); }
-std::uint32_t slow_ld32(std::uint32_t) { std::abort(); }
-void slow_st8(std::uint32_t, std::uint8_t) { std::abort(); }
-void slow_st32(std::uint32_t, std::uint32_t) { std::abort(); }
 }
 
 namespace {

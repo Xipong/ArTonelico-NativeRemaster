@@ -28,9 +28,8 @@ at1::event::LabelIndex linked_labels;
 std::string path(unsigned id) { return "Event/" + std::to_string(id) + ".evd"; }
 }
 
+#include "fixtures/ee_ram_only.hpp"
 namespace ps2 {
-alignas(16) std::uint8_t g_ram[kRamSize]{};
-alignas(16) std::uint8_t g_spr[kScratchpadSize]{};
 Options g_options{};
 void halt(const std::string &why) { throw std::runtime_error(why); }
 bool preempt(Cpu &) { throw std::runtime_error("unexpected preemption"); }
@@ -38,12 +37,6 @@ void at1_event_vm::publish_labels(std::uint32_t address, const ::at1::event::Lab
     check(address == descriptor, "wrong event owner for linked labels");
     linked_labels = index;
 }
-#define LOAD(n, t) t slow_ld##n(std::uint32_t) { throw std::runtime_error("unexpected MMIO read"); }
-#define STORE(n, t) void slow_st##n(std::uint32_t, t) { throw std::runtime_error("unexpected MMIO write"); }
-LOAD(8, std::uint8_t) LOAD(16, std::uint16_t) LOAD(32, std::uint32_t) LOAD(64, std::uint64_t)
-STORE(8, std::uint8_t) STORE(16, std::uint16_t) STORE(32, std::uint32_t) STORE(64, std::uint64_t)
-#undef LOAD
-#undef STORE
 
 std::uint64_t disc::mount_revision() { return mount; }
 disc::AssetBytes disc::named_resource(std::string_view name, std::size_t limit) {

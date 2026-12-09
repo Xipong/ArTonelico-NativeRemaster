@@ -11,8 +11,9 @@
 #include <stdexcept>
 #include <vector>
 
+#define AT1_FIXTURE_ABORT_MMIO
+#include "../../fixtures/ee_ram_only.hpp"
 namespace ps2 {
-alignas(16) std::uint8_t g_ram[kRamSize]{},g_spr[kScratchpadSize]{};
 // These source calls share one EE instant; camera publication must use the
 // game's clock without advancing time while the native and retail paths run.
 std::uint64_t now() {return kEeClock;}
@@ -23,12 +24,7 @@ bool preempt(Cpu &) {
     ++roster_preemptions;
     return pause_roster;
 }
-#define LOAD(N,T) T slow_ld##N(unsigned){std::abort();}
-LOAD(8,std::uint8_t) LOAD(16,std::uint16_t) LOAD(32,std::uint32_t) LOAD(64,std::uint64_t)
-#define STORE(N,T) void slow_st##N(unsigned,T){std::abort();}
-STORE(8,std::uint8_t) STORE(16,std::uint16_t) STORE(32,std::uint32_t) STORE(64,std::uint64_t)
-void slow_ld128(unsigned,Reg128&){std::abort();}
-void slow_st128(unsigned,const Reg128&){std::abort();}
+
 void bad_entry(Cpu&,unsigned pc){throw std::runtime_error("unexpected native continuation "+std::to_string(pc));}
 }
 using namespace ps2;

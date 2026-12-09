@@ -6,16 +6,7 @@
 #endif
 #include <iostream>
 
-namespace ps2 {
-std::uint8_t g_ram[kRamSize]{},g_spr[kScratchpadSize]{};
-std::uint8_t slow_ld8(std::uint32_t){throw std::runtime_error("MMIO load");}
-std::uint16_t slow_ld16(std::uint32_t){throw std::runtime_error("MMIO load");}
-std::uint32_t slow_ld32(std::uint32_t){throw std::runtime_error("MMIO load");}
-std::uint64_t slow_ld64(std::uint32_t){throw std::runtime_error("MMIO load");}
-void slow_st8(std::uint32_t,std::uint8_t){throw std::runtime_error("MMIO store");}
-void slow_st16(std::uint32_t,std::uint16_t){throw std::runtime_error("MMIO store");}
-void slow_st32(std::uint32_t,std::uint32_t){throw std::runtime_error("MMIO store");}
-}
+#include "../fixtures/ee_ram_only.hpp"
 namespace ps2::kernel {
 bool allocate_text_blob(Cpu&,std::uint32_t,std::uint32_t,std::span<const TextProtectedSpan>,std::uint32_t&,std::string&) {
     throw std::runtime_error("unexpected allocation");
@@ -76,8 +67,6 @@ void finish(Cpu &c,unsigned x) {
 
 #ifdef CAPTION_AOT
 namespace ps2 {
-void slow_ld128(std::uint32_t,Reg128&){throw std::runtime_error("MMIO load");}
-void slow_st64(std::uint32_t,std::uint64_t){throw std::runtime_error("MMIO store");}
 bool preempt(Cpu &){throw std::runtime_error("unexecuted scheduler boundary");}
 void breakpoint(Cpu &,std::uint32_t pc){throw std::runtime_error("AOT breakpoint "+std::to_string(pc));}
 void dispatch(Cpu &c, unsigned, unsigned){throw std::runtime_error("unexpected indirect dispatch "+std::to_string(c.pc));}

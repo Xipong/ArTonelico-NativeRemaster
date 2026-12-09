@@ -133,7 +133,7 @@ def audio_hook_pcs() -> frozenset[str]:
     pcs = {*producer.HOOKS, *producer.MONO_HOOKS,
            *(spec[0] for spec in producer.ADX_PAIRS.values())}
     pcs.update(begin for spans in producer.SEQUENCE_SPANS.values()
-               for begin, _, owner, _, _ in spans if owner)
+               for begin, _, owner, _ in spans if owner)
     return frozenset(f'{pc:08X}' for pc in pcs)
 
 

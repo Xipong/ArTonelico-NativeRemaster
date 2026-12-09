@@ -7,14 +7,12 @@
 #include <stdexcept>
 #include <vector>
 
+#define AT1_FIXTURE_ABORT_MMIO
+#include "../../fixtures/ee_ram_only.hpp"
 namespace ps2 {
-std::uint8_t g_ram[kRamSize]{}, g_spr[kScratchpadSize]{};
 bool preempt(Cpu &) { std::abort(); }
 void breakpoint(Cpu &, std::uint32_t) { std::abort(); }
-#define LOAD(N,T) T slow_ld##N(std::uint32_t) { std::abort(); }
-LOAD(8,std::uint8_t) LOAD(16,std::uint16_t) LOAD(32,std::uint32_t) LOAD(64,std::uint64_t)
-#define STORE(N,T) void slow_st##N(std::uint32_t,T) { std::abort(); }
-STORE(8,std::uint8_t) STORE(16,std::uint16_t) STORE(32,std::uint32_t) STORE(64,std::uint64_t)
+
 }
 
 #include "native_fog_original.inc"

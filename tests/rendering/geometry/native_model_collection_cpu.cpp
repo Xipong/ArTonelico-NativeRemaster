@@ -70,17 +70,9 @@ Cpu start(unsigned sp,unsigned count,int budget,unsigned base=objects) {
 }
 }
 
+#include "../../fixtures/ee_ram_only.hpp"
 namespace ps2 {
 std::uint64_t now() { return 0; }
-alignas(16) std::uint8_t g_ram[kRamSize]{}, g_spr[kScratchpadSize]{};
-std::uint8_t slow_ld8(unsigned) { throw std::runtime_error("slow byte read"); }
-std::uint16_t slow_ld16(unsigned) { throw std::runtime_error("slow halfword read"); }
-std::uint32_t slow_ld32(unsigned) { throw std::runtime_error("slow word read"); }
-std::uint64_t slow_ld64(unsigned) { throw std::runtime_error("slow doubleword read"); }
-void slow_ld128(unsigned,Reg128 &) { throw std::runtime_error("slow quadword read"); }
-void slow_st32(unsigned,std::uint32_t) { throw std::runtime_error("slow word write"); }
-void slow_st64(unsigned,std::uint64_t) { throw std::runtime_error("slow doubleword write"); }
-void slow_st128(unsigned,const Reg128 &) { throw std::runtime_error("slow quadword write"); }
 
 bool preempt(Cpu &) {
     if(!slice) throw std::runtime_error("unexpected budget exit");

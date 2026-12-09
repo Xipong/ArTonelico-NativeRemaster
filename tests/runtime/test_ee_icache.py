@@ -13,7 +13,7 @@ def test_ee_icache(tmp_path):
     assert compiler
     exe = tmp_path / 'ee-icache'
     sources = [project / 'tests/runtime/ee_icache_stubs.cpp', runtime / 'tests/ee_icache.cpp']
-    sources += [runtime / ('runtime/src/' + n + '.cpp') for n in ('hw', 'kernel', 'system', 'dispatch')]
+    sources += [runtime / ('runtime/src/' + n + '.cpp') for n in ('hw', 'kernel', 'system', 'dispatch', 'graphics_sync')]
     flags = ['-fsanitize=undefined', '-fno-sanitize-recover=all'] if os.environ.get('AT1_EE_SANITIZE') else []
     compiled = subprocess.run([*compiler, '-std=c++20', '-O0', '-ffunction-sections', '-fdata-sections', *flags,
                     '-include', str(project / 'tests/ee_pending_gcc.hpp'),

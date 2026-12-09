@@ -1,5 +1,5 @@
 #include "disc_fixture.hpp"
-// Execute the exact registered FILEIO dispatcher in both packet layouts with
+// Execute the registered retail FILEIO dispatcher with
 // production io/disc/Layout. Scheduler and EE memory are fixtures.
 #include "iop/sif.cpp"
 #include "ps2/os.hpp"
@@ -53,8 +53,8 @@ std::vector<std::uint8_t> read(const char *path) {
     check(bool(f), "open expected image"); std::vector<std::uint8_t> b(static_cast<std::size_t>(f.tellg()));
     f.seekg(0); f.read(reinterpret_cast<char *>(b.data()), b.size()); check(bool(f), "read expected image"); return b;
 }
-void run(const std::string &layout, const std::string &mode, const char *path, const char *original) {
-    const bool asynchronous = layout == "async", failing = mode == "truncated";
+void run(const std::string &mode, const char *path, const char *original) {
+    const bool failing = mode == "truncated";
     const auto source = read(original);
     check(ps2::disc::open(path), "mount installed file source");
     io::reset();
@@ -71,36 +71,32 @@ void run(const std::string &layout, const std::string &mode, const char *path, c
     const std::int32_t result = mode == "badfd" ? -9 : static_cast<std::int32_t>(
         std::min<std::size_t>({requested, ps2::kRamSize - destination, available}));
     std::fill_n(ps2::g_ram, ps2::kRamSize, 0xa5);
-    const std::uint32_t old[] = {static_cast<std::uint32_t>(fd), destination, requested};
     const std::uint32_t modern[] = {reply, 0x12345678, 0x98765432, static_cast<std::uint32_t>(fd), destination, requested};
-    std::memcpy(ps2::g_ram + args, asynchronous ? modern : old, asynchronous ? sizeof modern : sizeof old);
-    ps2::sif::g_fileio_async = layout != "old";
+    std::memcpy(ps2::g_ram + args, modern, sizeof modern);
     ps2::sif::g_fileio_result = reply;
     ps2::sif::g_ee_recv = 0; ps2::sif::g_processed = true;
     ps2::sif::g_outgoing.clear();
     std::vector<std::uint8_t> before(ps2::g_ram, ps2::g_ram + ps2::kRamSize), expected = before;
-    if (asynchronous) set(expected, ret, 1);
+    set(expected, ret, 1);
     if (result > 0) {
         if (mode == "memory") std::copy_n(memory_file.begin(), result, expected.begin() + destination);
         else std::copy_n(source.begin() + entry->sector * ps2::disc::kSector + position, result, expected.begin() + destination);
     }
-    if (asynchronous) {
-        // The existing reply reads its three header fields after publication.
-        // Preserve that packet-alias behavior while the destination itself is
-        // captured before any span can overwrite the request.
-        const std::uint32_t header[] = {word(expected, args), 2, word(expected, args + 4), word(expected, args + 8)};
-        std::memcpy(expected.data() + reply, header, sizeof header);
-        set(expected, reply + 16, static_cast<std::uint32_t>(result));
-        for (unsigned i = 1; i < 4; ++i) set(expected, reply + 16 + 4 * i, 0);
-    } else set(expected, ret, static_cast<std::uint32_t>(result));
+    // The existing reply reads its three header fields after publication.
+    // Preserve that packet-alias behavior while the destination itself is
+    // captured before any span can overwrite the request.
+    const std::uint32_t header[] = {word(expected, args), 2, word(expected, args + 4), word(expected, args + 8)};
+    std::memcpy(expected.data() + reply, header, sizeof header);
+    set(expected, reply + 16, static_cast<std::uint32_t>(result));
+    for (unsigned i = 1; i < 4; ++i) set(expected, reply + 16 + 4 * i, 0);
     if (mode == "truncated") disc_fixture::truncate_payload(ps2::os::path(path), 0);
-    const auto invoke = [&] { check(ps2::sif::fileio_call(2, args, asynchronous ? sizeof modern : sizeof old, ret, 4), "production dispatcher handled read"); };
+    const auto invoke = [&] { check(ps2::sif::fileio_call(2, args, sizeof modern, ret, 4), "production dispatcher handled read"); };
     bool threw = false; fixture::measuring = true;
     try { invoke(); } catch (const std::runtime_error &) { threw = true; }
     fixture::measuring = false;
     if (failing) {
         check(threw, "native failure reaches dispatcher");
-        if (asynchronous) set(before, ret, 1); // pre-read acknowledgment was already part of this protocol
+        set(before, ret, 1); // acknowledgment precedes the read
         check(std::equal(before.begin(), before.end(), ps2::g_ram), "failure publishes no payload or completed reply");
         check(ps2::sif::g_outgoing.empty(), "failed transfer has no completion packet");
         check(io::seek(opened, 0, 1) == position, "failed read retains fd position");
@@ -108,17 +104,15 @@ void run(const std::string &layout, const std::string &mode, const char *path, c
     } else check(!threw, "successful FILEIO read");
     check(std::equal(expected.begin(), expected.end(), ps2::g_ram), "exact payload, reply, alias and untouched memory bytes");
     check(io::seek(opened, 0, 1) == position + (result > 0 ? result : 0), "fd position advances exactly once");
-    if (asynchronous) {
-        check(ps2::sif::g_outgoing.size() == 1 && ps2::sif::g_outgoing.front().size() == 16, "one original completion packet");
-        check(word(ps2::sif::g_outgoing.front(), 8) == 0x80000011u, "original completion command");
-    } else check(ps2::sif::g_outgoing.empty(), "synchronous reply sends no async packet");
+    check(ps2::sif::g_outgoing.size() == 1 && ps2::sif::g_outgoing.front().size() == 16, "one original completion packet");
+    check(word(ps2::sif::g_outgoing.front(), 8) == 0x80000011u, "original completion command");
     if (mode == "memory") check(fixture::largest < requested, "ROM response allocated the guest request size");
     check(io::close(opened) == 0, "close fd");
-    std::cout << "{\"case\":\"" << layout << '-' << mode << "\",\"checks\":" << fixture::checks
+    std::cout << "{\"case\":\"" << mode << "\",\"checks\":" << fixture::checks
               << ",\"largest_allocation\":" << fixture::largest << "}\n";
 }
 }
 int main(int argc, char **argv) {
-    try { check(argc == 5, "layout mode source expected arguments"); run(argv[1], argv[2], argv[3], argv[4]); }
+    try { check(argc == 4, "mode source expected arguments"); run(argv[1], argv[2], argv[3]); }
     catch (const std::exception &e) { fixture::measuring = false; std::cerr << e.what() << '\n'; return 1; }
 }

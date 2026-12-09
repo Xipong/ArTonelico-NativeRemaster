@@ -41,7 +41,6 @@ int main(int argc, char **argv) {
         assert(!disc::find(invalid));
 
     ps2::sif::read_reboot_image("cdrom0:\\modules/IOPRP300.IMG;1");
-    assert(ps2::sif::g_fileio_async);
     assert(std::string_view(ps2::sif::g_loadfile_version, 4) == (retail ? "3000" : "3123"));
 
     const auto stream = [&](const char *guest, const char *host) {

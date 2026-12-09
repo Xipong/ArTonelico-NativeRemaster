@@ -31,19 +31,14 @@ void call(Cpu &cpu, std::uint32_t target, std::uint32_t) {
 }
 
 bool preempt(Cpu &) { std::abort(); } // The original invalid submit retries until preemption.
-std::uint16_t slow_ld16(std::uint32_t) { std::abort(); }
-std::uint64_t slow_ld64(std::uint32_t) { std::abort(); }
-void slow_st64(std::uint32_t, std::uint64_t) { std::abort(); }
 }
 #endif
 
+#define AT1_FIXTURE_ABORT_MMIO
+#include "../fixtures/ee_ram_only.hpp"
 namespace ps2 {
-alignas(16) std::uint8_t g_ram[kRamSize]{}, g_spr[kScratchpadSize]{};
 Options g_options;
 std::uint64_t rtc_seconds() { return 1795776000; }
-std::uint32_t slow_ld32(std::uint32_t) { std::abort(); }
-void slow_st16(std::uint32_t, std::uint16_t) { std::abort(); }
-void slow_st32(std::uint32_t, std::uint32_t) { std::abort(); }
 }
 
 namespace {

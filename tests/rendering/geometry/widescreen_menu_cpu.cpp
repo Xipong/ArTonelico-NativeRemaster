@@ -4,11 +4,7 @@
 #include <iostream>
 #include <vector>
 #include <stdexcept>
-namespace ps2 {
-alignas(16) std::uint8_t g_ram[kRamSize]{}, g_spr[kScratchpadSize]{};
-std::uint32_t slow_ld32(std::uint32_t) {throw std::runtime_error("out of range read");}
-void slow_st32(std::uint32_t,std::uint32_t) {throw std::runtime_error("out of range write");}
-}
+#include "../../fixtures/ee_ram_only.hpp"
 void check(bool v) {if(!v)throw std::runtime_error("menu geometry mismatch");}
 int main(int argc,char**argv) {
  using namespace ps2; using namespace ps2::at1_widescreen;

@@ -2,12 +2,8 @@
 #include <cassert>
 #include <iostream>
 
-namespace ps2 {
-alignas(16) std::uint8_t g_ram[kRamSize]{},g_spr[kScratchpadSize]{};
-
-std::uint32_t slow_ld32(std::uint32_t) { std::abort(); }
-std::uint16_t slow_ld16(std::uint32_t) { std::abort(); }
-}
+#define AT1_FIXTURE_ABORT_MMIO
+#include "../fixtures/ee_ram_only.hpp"
 using namespace ps2;
 namespace source=at1_battle_numbers_source::detail;
 namespace numbers=at1::battle_numbers;

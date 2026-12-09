@@ -9,17 +9,12 @@
 #include <stdexcept>
 #include <vector>
 
+#include "../fixtures/ee_ram_only.hpp"
 namespace ps2 {
-alignas(16) std::uint8_t g_ram[kRamSize]{};
-alignas(16) std::uint8_t g_spr[kScratchpadSize]{};
 
 bool preempt(Cpu &) { throw std::runtime_error("unexpected EE preemption"); }
 void breakpoint(Cpu&,std::uint32_t) { throw std::runtime_error("unexpected EE breakpoint"); }
-#define LOAD(N,T) T slow_ld##N(std::uint32_t) { throw std::runtime_error("unexpected IO load"); }
-LOAD(8,std::uint8_t) LOAD(16,std::uint16_t) LOAD(32,std::uint32_t) LOAD(64,std::uint64_t)
-void slow_ld128(std::uint32_t, Reg128 &) { throw std::runtime_error("unexpected IO load128"); }
-#define STORE(N,T) void slow_st##N(std::uint32_t,T) { throw std::runtime_error("unexpected IO store"); }
-STORE(8,std::uint8_t) STORE(16,std::uint16_t) STORE(32,std::uint32_t) STORE(64,std::uint64_t)
+
 }
 using namespace ps2;
 void battle_charge_list(Cpu&, unsigned);

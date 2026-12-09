@@ -7,16 +7,8 @@
 #include <iostream>
 #include <tuple>
 
+#include "../fixtures/ee_ram_only.hpp"
 namespace ps2 {
-std::uint8_t g_ram[kRamSize]{},g_spr[kScratchpadSize]{};
-std::uint8_t slow_ld8(std::uint32_t) { throw std::runtime_error("MMIO ld8"); }
-std::uint16_t slow_ld16(std::uint32_t) { throw std::runtime_error("MMIO ld16"); }
-std::uint32_t slow_ld32(std::uint32_t) { throw std::runtime_error("MMIO ld32"); }
-std::uint64_t slow_ld64(std::uint32_t) { throw std::runtime_error("MMIO ld64"); }
-void slow_st8(std::uint32_t,std::uint8_t) { throw std::runtime_error("MMIO st8"); }
-void slow_st16(std::uint32_t,std::uint16_t) { throw std::runtime_error("MMIO st16"); }
-void slow_st32(std::uint32_t,std::uint32_t) { throw std::runtime_error("MMIO st32"); }
-void slow_st64(std::uint32_t,std::uint64_t) { throw std::runtime_error("MMIO st64"); }
 namespace at1_text {
 bool layout_live=true;
 char32_t translated_glyph_scalar(std::uint16_t pair) { return pair==0x8446 ? U'Ё' : 0; }

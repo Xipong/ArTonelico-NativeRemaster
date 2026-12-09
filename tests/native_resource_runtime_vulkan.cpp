@@ -12,10 +12,7 @@
 #include <string_view>
 
 // The queue consumer can read guest RAM while sealing a retail scene.
-namespace ps2 {
-alignas(16) std::uint8_t g_ram[kRamSize]{}, g_spr[kScratchpadSize]{};
-std::uint32_t slow_ld32(std::uint32_t) { throw std::runtime_error("unexpected fixture MMIO read"); }
-}
+#include "fixtures/ee_ram_only.hpp"
 
 static std::atomic<unsigned> render_passes{};
 extern "C" At1VkRenderPass __real_at1VkEncoderBeginRenderPass(At1VkEncoder,const At1VkRenderPassDescriptor *);

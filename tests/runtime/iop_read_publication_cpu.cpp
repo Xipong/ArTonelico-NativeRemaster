@@ -598,31 +598,15 @@ void named_movie_io() {
           "remount reports a drive error without substituting generic disc bytes");
     named_movie={};
 }
-void stream() {
-    clear(); k::install_cdvd();
-    check(call("cdvdman", 57, {1, 0x40001, 0, 0}).r[2] == 0 && reads == 0, "inactive stream unchanged");
-    call("cdvdman", 59, {31, 0, 0, 0});
-    check(call("cdvdman", 57, {1, 0x803ffff1, 0, 0}).r[2] == 0 && reads == 0, "stream retains its narrower destination admission");
-    constexpr std::uint32_t dst = 0x801ffff1, offset = 31u * ps2::disc::kSector;
-    want(dst, offset, 2 * ps2::disc::kSector); fail = true; bool threw = false;
-    try { call("cdvdman", 57, {2, dst, 0, 0}); } catch (const std::runtime_error &) { threw = true; }
-    check(threw && std::equal(before_read.begin(), before_read.end(), iop::g_ram), "stream failure does not publish");
-    fail = false; check(call("cdvdman", 57, {2, dst, 0, 0}).r[2] == 2, "stream returns delivered sectors");
-    check(last_offset == offset && scheduled.empty(), "failed stream did not advance position or introduce jobs");
-    published(dst, offset, 2 * ps2::disc::kSector);
-    clear(); iop::g_watch_hi = 1; want(dst, offset + 2 * ps2::disc::kSector, ps2::disc::kSector);
-    check(call("cdvdman", 57, {1, dst, 0, 0}).r[2] == 1, "watched stream succeeds");
-    published(dst, offset + 2 * ps2::disc::kSector, ps2::disc::kSector);
-}
 }
 int main(int argc, char **argv) {
     try {
-        fixture::boundaries(); fixture::ioman(); fixture::asynchronous(false); fixture::asynchronous(true); fixture::stream();
+        fixture::boundaries(); fixture::ioman(); fixture::asynchronous(false); fixture::asynchronous(true);
         fixture::file_search_observation();
         fixture::ee_cache_publication();
         fixture::overlapping_jobs();
         fixture::host_overlap(argc>1 && std::string_view(argv[1])=="remount",argc>2?argv[2]:"cdvd");
         fixture::named_movie_io();
-        std::cout << "{\"case\":\"iop-read-publication\",\"consumers\":4,\"checks\":" << fixture::checks << "}\n";
+        std::cout << "{\"case\":\"iop-read-publication\",\"consumers\":3,\"checks\":" << fixture::checks << "}\n";
     } catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
 }

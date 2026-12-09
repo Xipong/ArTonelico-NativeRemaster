@@ -214,13 +214,9 @@ at1_runtime_test(ps2eipendingtest tests/ei_pending.cpp)
 at1_runtime_test(ps2admaprogresstest tests/adma_progress.cpp)
 # an IOP sceSifSetDma with SIF_DMA_INT_O raises the EE's SIF0 interrupt, channel 5 (public report 71, no game needed): ninja ps2sifdmatest
 at1_runtime_test(ps2sifdmatest tests/sif_dma_intr.cpp)
-# the SIF log names the server of an EE call and the run's summary counts the calls per server (public report 71, no game needed): ninja ps2sifcalllogtest
-at1_runtime_test(ps2sifcalllogtest tests/sif_call_log.cpp)
-# cdvdman's sceCdSC (#50) and sceCdRC (#51) answer like a drive with a disc (issue 57, no game needed): ninja ps2cdvdsctest
+# Retail cdvdman clock and status imports, no game needed: ninja ps2cdvdsctest
 at1_runtime_test(ps2cdvdsctest tests/cdvd_sc_rc.cpp)
-# cdvdman sceCdRM (#64) and the i.LINK link chip with no cable (no game needed): ninja ps2disclayerstest
-at1_runtime_test(ps2disclayerstest tests/disc_layers_ilink.cpp)
-# the EE's FILEIO calls in the old and the newer packet layout, rom0:ROMVER (issue 78, no game needed): ninja ps2fileiolayoutstest
+# Retail FILEIO RPC payload and reply delivery, no game needed: ninja ps2fileiolayoutstest
 at1_runtime_test(ps2fileiolayoutstest tests/fileio_layouts.cpp)
 # the stream command sceCdStStat answers the sectors in the stream buffer (issue 44, no game needed): ninja ps2cdvdstreamstattest
 at1_runtime_test(ps2cdvdstreamstattest tests/cdvd_stream_stat.cpp)

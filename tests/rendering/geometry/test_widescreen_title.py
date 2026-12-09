@@ -97,7 +97,7 @@ def test_title_packets(tmp_path):
     exe = tmp_path / 'title-consumer'
     cxx = os.environ.get('CXX') or shutil.which('g++') or shutil.which('clang++')
     assert cxx, 'C++20 compiler required'
-    subprocess.run([*shlex.split(cxx), '-std=c++20', '-O1', '-g', '-Wno-attributes', '-fsanitize=address,undefined',
+    subprocess.run([*shlex.split(cxx), '-std=c++20', '-iquote', ROOT / 'tests/rendering/geometry', '-O1', '-g', '-Wno-attributes', '-fsanitize=address,undefined',
                     '-fno-sanitize-recover=all', '-no-pie', '-I' + str(ROOT / 'native'),
                     '-I' + str(include), '-I' + str(ROOT / 'upstream/runtime/engine/include'), str(source),
                     str(ROOT / 'native/at1_widescreen.cpp'),

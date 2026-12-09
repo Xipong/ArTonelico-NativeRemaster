@@ -8,7 +8,9 @@ The [runtime header](../../upstream/runtime/runtime/src/iop/vendor/dr_flac.h)
 contains the native FLAC reader, CRC validation, seeking and integer PCM output.
 The C++20 implementation shares channel reconstruction and frame advancement
 between 16-bit and 32-bit outputs, including scalar, SSE2 and NEON stores.
-Its SHA-256 is `10f07cd0780ff8871efb65d3722b036bdad50d95a57f387a8c7cae89b00575fc`.
+Residual decoding shares its accumulator-width specialization and Rice bit reader
+with seeking. C++20 bit operations replace compiler-specific bit scans.
+Its SHA-256 is `f7aa85c1601bd42dacef666bdcca11dde37cd6b9e2435ea5a0455fc2ce67521b`.
 The catalog supplies the read, seek and tell operations on the same filesystem
 stream it used to identify the track. It accepts stereo 48 kHz audio at 16 or
 24 bits and converts 24-bit samples at the mixer boundary.

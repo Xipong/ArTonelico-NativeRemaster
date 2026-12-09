@@ -3,11 +3,8 @@
 #include <cassert>
 #include <cstdlib>
 
-namespace ps2 {
-alignas(16) std::uint8_t g_ram[kRamSize]{};
-alignas(16) std::uint8_t g_spr[kScratchpadSize]{};
-std::uint8_t slow_ld8(std::uint32_t) {std::abort();}
-}
+#define AT1_FIXTURE_ABORT_MMIO
+#include "../fixtures/ee_ram_only.hpp"
 
 int main() {
     using namespace ps2;

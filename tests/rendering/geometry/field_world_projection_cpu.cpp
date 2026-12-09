@@ -6,24 +6,15 @@
 #include <cassert>
 #include <cstdio>
 #include <fstream>
+#define AT1_FIXTURE_ABORT_MMIO
+#include "../../fixtures/ee_ram_only.hpp"
 namespace ps2 {
 std::uint64_t now(){return 0;}
-alignas(16) std::uint8_t g_ram[kRamSize]{},g_spr[kScratchpadSize]{};
 bool floor_yield{};
 bool preempt(Cpu &) {return std::exchange(floor_yield,false);}
 void breakpoint(Cpu &,unsigned) {std::abort();}
 void bad_entry(Cpu &,unsigned) {throw std::runtime_error("unexpected native continuation");}
 void dispatch(Cpu &,unsigned,unsigned);
-std::uint8_t slow_ld8(unsigned){std::abort();}
-std::uint16_t slow_ld16(unsigned){std::abort();}
-std::uint32_t slow_ld32(unsigned){std::abort();}
-std::uint64_t slow_ld64(unsigned){std::abort();}
-void slow_ld128(unsigned,Reg128 &){std::abort();}
-void slow_st8(unsigned,std::uint8_t){std::abort();}
-void slow_st16(unsigned,std::uint16_t){std::abort();}
-void slow_st32(unsigned,std::uint32_t){std::abort();}
-void slow_st64(unsigned,std::uint64_t){std::abort();}
-void slow_st128(unsigned,const Reg128 &){std::abort();}
 }
 using namespace ps2;
 namespace {

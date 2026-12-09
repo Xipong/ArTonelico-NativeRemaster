@@ -6,9 +6,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 import re
-import struct
-from compile_native_text_overlay import BINDING, exact_keys
-from aot_stage import AotStage, bound_stage_cli, file_hashes, read_inputs, sha
+from compile_native_text_overlay import exact_keys
+from aot_stage import AotStage, ELF_SHA256, require_retail_elf, retail_elf_binding, bound_stage_cli, file_hashes, read_inputs, sha
 
 HOOKS = {
     0x195D74: ('set32(c.r[29], c.r[29].w[0] - 304u);', 0x27bdfed0),
@@ -59,8 +58,7 @@ HYMMNOS_SPLIT = '''    { // TIM #0 dialogue only; preserve the original packet w
 
 def instrument_hymmnos_packets(source, elf):
     """Compose after consumers that pin the complete original unit_0006."""
-    if sha(elf) != BINDING['elf_sha256']:
-        raise ValueError('unsupported Hymmnos packet ELF')
+    retail_elf_binding(elf, {}, invalid='unsupported Hymmnos packet ELF')
     subtract = '    set32(c.r[13], c.r[13].w[0] - c.r[21].w[0]);\n'
     anchor = HYMMNOS_BATCH + subtract
     if source.count(anchor) != 1 or HYMMNOS_SPLIT in source:
@@ -73,13 +71,8 @@ def snapshot(folder, elf):
 
 
 def input_binding(inputs, elf):
-    data = Path(elf).read_bytes()
-    if sha(data) != BINDING['elf_sha256']:
-        raise ValueError('unsupported actual ELF')
-    for pc, (_, word) in HOOKS.items():
-        if struct.unpack_from('<I', data, pc-0xff000)[0] != word:
-            raise ValueError('hook source instruction drift')
-    return {'format': 'at1-text-unit-input-v1', 'elf_sha256': sha(data), 'files': file_hashes(inputs)}
+    require_retail_elf(Path(elf).read_bytes())
+    return {'format': 'at1-text-unit-input-v1', 'elf_sha256': ELF_SHA256, 'files': file_hashes(inputs)}
 
 
 def instrument(folder, output, elf, binding):

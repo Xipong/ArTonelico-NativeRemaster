@@ -68,7 +68,7 @@ def run_retail_source_fixture(wide_stage, tmp_path, quad_output=None):
     source.write_text(fixture.replace('/* RETAIL_AUTHORS */', ''.join(authors)))
     binary = tmp_path / 'native-ui-texture-source'
     result = subprocess.run([
-        *shlex.split(os.environ.get('CXX', 'g++')), '-std=c++20', '-O0', '-g', '-ffp-contract=off', '-Wall', '-Wextra', '-Werror',
+        *shlex.split(os.environ.get('CXX', 'g++')), '-std=c++20', '-iquote', ROOT / 'tests/ui', '-O0', '-g', '-ffp-contract=off', '-Wall', '-Wextra', '-Werror',
         '-Wno-misleading-indentation', '-Wno-unused-label', '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections',
         '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-fno-omit-frame-pointer', '-no-pie', '-pthread',
         '-I' + str(ROOT / 'native'), '-I' + str(ROOT / 'upstream/runtime/runtime/include'),

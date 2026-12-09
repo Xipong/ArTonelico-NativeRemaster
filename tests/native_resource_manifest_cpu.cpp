@@ -13,11 +13,7 @@
 #include <type_traits>
 #include <utility>
 
-namespace ps2 {
-alignas(16) std::uint8_t g_ram[kRamSize]{}, g_spr[kScratchpadSize]{};
-std::uint32_t slow_ld32(std::uint32_t) { throw std::runtime_error("unexpected MMIO read"); }
-void slow_st32(std::uint32_t,std::uint32_t) { throw std::runtime_error("unexpected MMIO write"); }
-}
+#include "fixtures/ee_ram_only.hpp"
 using namespace ps2;
 using namespace ps2::at1_native_resources;
 struct PackageCase { const char *name; const char *file; PackageBinding binding; bool accepted; };

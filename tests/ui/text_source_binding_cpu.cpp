@@ -3,11 +3,8 @@
 #include <iostream>
 #include <cstdlib>
 
-namespace ps2 {
-alignas(64) std::uint8_t g_ram[kRamSize];
-alignas(64) std::uint8_t g_spr[kScratchpadSize];
-std::uint8_t slow_ld8(std::uint32_t) { std::abort(); }
-}
+#define AT1_FIXTURE_ABORT_MMIO
+#include "../fixtures/ee_ram_only.hpp"
 
 namespace ps2::at1_text::font_backend {
 bool rasterize(char32_t,const NativeFontConfig &,Tile &,std::string &,NativeGlyphMetrics *,int) {

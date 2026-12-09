@@ -41,14 +41,11 @@ int main() {
     iop::reset();
     iop::run(8192);
 
-    // No module handles 0x80000004: the data lands, the packet is dropped and counted, nothing else happens.
-    const std::uint64_t before = sif::unhandled_commands(kCid);
+    // The command has no handler. Its accompanying data still reaches IOP memory.
     ee_send(kCid, 0x11110000u);
     check(data_arrived(0x11110000u), "the data sent with an unhandled command is in IOP memory");
-    check(sif::unhandled_commands(kCid) == before + 1, "the unhandled command is counted");
     for (int i = 0; i < 100; ++i) ee_send(kCid, 0x22220000u + static_cast<std::uint32_t>(i) * 0x100u);
     check(data_arrived(0x22220000u + 99u * 0x100u), "every later data transfer lands too");
-    check(sif::unhandled_commands(kCid) == before + 101, "every unhandled command is counted (the log says it once)");
     iop::run(8192);
 
     std::printf("SIF command with no handler: %d failed\n", failed);

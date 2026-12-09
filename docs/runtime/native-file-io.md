@@ -4,8 +4,8 @@
 
 | Путь | Что разрешено менять | Что остаётся у потребителя |
 |---|---|---|
-| `ioman`, `cdvdman` async/stream, `cdvdfsv` → IOP | Из проверенных spans непосредственно в обычную RAM (до 2 MiB) | fd/stream position, job, delay, callback и wakeup. Для watches, MMIO, scratchpad/выхода за физическое окно — исходная упорядоченная запись. |
-| `cdvdfsv` → EE; FILEIO sync и async layouts | Ограничить запись остатком 32 MiB RAM; проверить всю разрешённую исходную передачу до первого байта. Для FILEIO зафиксировать destination **до** записи, даже если он перекрывает request. | Один watch, исходная классификация пакетов, ACK и порядок reply/completion; ранний ACK асинхронного FILEIO не означает прочитанный файл. |
+| `ioman`, `cdvdman` async, `cdvdfsv` → IOP | Из проверенных spans непосредственно в обычную RAM (до 2 MiB) | fd position, job, delay, callback и wakeup. Watches, MMIO и записи за физическим окном используют исходный порядок публикации. |
+| `cdvdfsv` и FILEIO → EE | Ограничить запись остатком 32 MiB RAM и проверить всю разрешённую исходную передачу до первого байта. Для FILEIO зафиксировать destination **до** записи, даже если он перекрывает request. | Один watch, ACK и порядок reply/completion. Розничный FILEIO использует заголовок из трёх слов, предварительный ACK и отдельную команду завершения `0x80000011`. |
 | `sceSifLoadIopHeap` method 3, [`iop/sif.cpp`](../../upstream/runtime/runtime/src/iop/sif.cpp) | Путь из EE читается до 4096 байт с wrapping. Публиковать каждый успешный chunk 64 KiB через `iop::put_ram`, сохраняя зеркала. | Ошибка закрывает fd, не публикует failed chunk, но **не откатывает** более ранние chunks. |
 | `disc::read_file(path,limit,out)` → загрузка модуля IOP из CDVD | Проверить имя, тип и лимит потребителя до выделения; читать ровно размер файла. | Ошибка чтения оставляет `out` пустым. |
 

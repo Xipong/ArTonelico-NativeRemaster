@@ -116,7 +116,7 @@ def test_transformed_projection_preserves_guest_registers_and_coordinates(tmp_pa
     main.write_text(harness)
     cxx = retail_cxx()
     binary = tmp_path / 'actual-hooks'
-    command = [*cxx, '-std=c++20', '-O1', '-Wall', '-Wextra', '-Werror', '-Wno-unused-label', '-Wno-unused-parameter',
+    command = [*cxx, '-std=c++20', '-iquote', ROOT / 'tests', '-O1', '-Wall', '-Wextra', '-Werror', '-Wno-unused-label', '-Wno-unused-parameter',
                '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections',
                '-I' + str(ROOT / 'native'), '-I' + str(include),
                '-I' + str(ROOT / 'upstream/runtime/engine/include'), str(ROOT / 'native/at1_widescreen.cpp'),

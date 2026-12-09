@@ -36,19 +36,14 @@ void check(bool condition, const char *why) {
 }
 }
 
+#include "../fixtures/ee_ram_only.hpp"
 namespace ps2 {
 void sync_iop() {}
 namespace iop::kernel {
 std::uint64_t now() { return device_time; }
 std::uint64_t usec_to_cycles(std::uint64_t us) { return us; }
 }
-alignas(16) std::uint8_t g_ram[kRamSize]{}, g_spr[kScratchpadSize]{};
-#define LOAD(T,N) T slow_ld##N(std::uint32_t) { throw std::runtime_error("unexpected MMIO read"); }
-LOAD(std::uint8_t,8) LOAD(std::uint16_t,16) LOAD(std::uint32_t,32) LOAD(std::uint64_t,64)
-#undef LOAD
-#define STORE(T,N) void slow_st##N(std::uint32_t,T) { throw std::runtime_error("unexpected MMIO write"); }
-STORE(std::uint16_t,16) STORE(std::uint32_t,32) STORE(std::uint64_t,64)
-#undef STORE
+
 bool preempt(Cpu &) { throw std::runtime_error("unexpected scheduler in fixture"); }
 std::optional<disc::ArchiveMember> disc::archive_member(std::string_view requested) {
     if (requested != name) return {};

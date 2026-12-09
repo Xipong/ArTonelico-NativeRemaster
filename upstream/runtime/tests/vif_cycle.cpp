@@ -126,6 +126,12 @@ void run(int unit) {
 }
 
 void graphics_boundary() {
+    for (const int unit : {0, 1}) {
+        ps2::vif::reset();
+        feed(unit, {0x09000000u, kMark | 0x5678u});
+        check(ps2::vif::read(unit, 0x30) == 0x5678u,
+              "unknown command preserves following MARK", unit);
+    }
     ps2::vif::reset(); ps2::graphics_sync::reset();
     feed(1,{0x06008000u,0x0700a55au});
     check(ps2::graphics_sync::read(0x10003020u)==2 && ps2::vif::read(1,0x30)==0xa55au,

@@ -1,4 +1,4 @@
-"""Bounded compile/boundary smoke for the four production IOP read consumers."""
+"""Bounded compile/boundary smoke for the three production IOP read consumers."""
 import json
 import os
 from pathlib import Path
@@ -29,6 +29,6 @@ def test_production_iop_read_publication_boundaries(tmp_path):
         result = subprocess.run(args, env=env, capture_output=True, text=True, timeout=30)
         assert result.returncode == 0, result.stdout + result.stderr
         report = json.loads(result.stdout)
-        assert report['case'] == 'iop-read-publication' and report['consumers'] == 4
+        assert report['case'] == 'iop-read-publication' and report['consumers'] == 3
         assert report['checks'] > 100
         print(operation, route, result.stdout.strip())

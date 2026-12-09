@@ -1,8 +1,4 @@
-// No game data: cdvdman's sceCdSC (#50) and sceCdRC (#51) answer like a drive with a disc in it (public issue 57 Champions of Norrath: its
-// cdvdstm module calls #50 when it starts; GTA III: mcman calls #51 when it writes a save). Rules from ps2sdk
-// iop/cdvd/cdvdman (exports.tab, cdvdman.c, cdvdman.h; AFL-2.0): sceCdRC reads the clock chip (S command 0x08) into an sceCdCLOCK of
-// eight BCD bytes and returns 1; sceCdSC(code, param) is a table of values by negative code, unknown codes give 0.
-// The IOP side is a synthetic module importing cdvdman #8 (sceCdGetError), #24 (sceCdReadClock), #50 and #51.
+// Exercise the retail cdvdman imports for the clock and device status.
 #include "iop_module_fixture.hpp"
 #include "hw.hpp"
 #include "iop/kernel.hpp"
@@ -24,9 +20,8 @@ void check(bool ok, const char *message) {
 
 constexpr std::uint32_t kStack = 0x18400, kParam = 0x18100, kClock = 0x18200;
 
-// One import table "cdvdman" (version 0x101) with #8, #24, #50, #51 at module +0x14, +0x1C, +0x24, +0x2C (`jr ra; addiu zero, zero, index`).
 std::vector<std::uint8_t> module() {
-    const iop_fixture::Imports imports[]{{0, "cdvdman", {8, 24, 50, 51}}};
+    const iop_fixture::Imports imports[]{{0, "cdvdman", {8, 24, 50}}};
     return iop_fixture::module(0xA0, 0x80, imports);
 }
 
@@ -42,7 +37,6 @@ std::uint32_t call(std::uint32_t offset, std::uint32_t a0, std::uint32_t a1 = 0)
 std::uint32_t get_error() { return call(0x14, 0); }
 std::uint32_t read_clock(std::uint32_t at) { return call(0x1C, at); }
 std::uint32_t cd_sc(std::uint32_t code, std::uint32_t param = 0) { return call(0x24, code, param); }
-std::uint32_t cd_rc(std::uint32_t at) { return call(0x2C, at); }
 
 std::uint8_t byte(std::uint32_t at) { return *iop::ram_ptr(at); }
 bool bcd_in(std::uint8_t v, unsigned lo, unsigned hi) {
@@ -60,11 +54,11 @@ int main() {
     if (id <= 0) return 1;
     g_base = kernel::modules().at(id).base;
     iop::run(8192);
-    check(iop::ram32(g_base + 0x14) >> 26 == iop::kHleOpcode && iop::ram32(g_base + 0x2C) >> 26 == iop::kHleOpcode, "the imports link to HLE");
+    check(iop::ram32(g_base + 0x14) >> 26 == iop::kHleOpcode && iop::ram32(g_base + 0x24) >> 26 == iop::kHleOpcode, "the imports link to HLE");
 
-    // 1. sceCdRC: the clock, eight bytes, status 0, BCD in range, 1 returned (mcman asks up to 64 times until it is not 0)
+    // Read the eight-byte BCD clock through the import used by retail mc2_s1.
     std::memset(ps2::iop::ram_ptr(kClock), 0xEE, 8);
-    check(cd_rc(kClock) == 1, "sceCdRC returns 1");
+    check(read_clock(kClock) == 1, "sceCdReadClock returns 1");
     check(byte(kClock + 0) == 0, "the clock's status is 0 (read fine)");
     check(bcd_in(byte(kClock + 1), 0, 59) && bcd_in(byte(kClock + 2), 0, 59), "second and minute are BCD, 0 to 59");
     check(bcd_in(byte(kClock + 3), 0, 23), "hour is BCD, 0 to 23");
@@ -72,17 +66,6 @@ int main() {
     check(bcd_in(byte(kClock + 5), 1, 31) && bcd_in(byte(kClock + 6), 1, 12), "day and month are BCD, 1 to 31 and 1 to 12");
     check(bcd_in(byte(kClock + 7), 0, 99), "year is BCD");
     check((byte(kClock + 6) & 0x80) == 0, "the month's top bit is clear");
-    check(cd_rc(0) == 0, "a null pointer is refused (answer 0)");
-
-    // 2. it says the same as sceCdReadClock (the clock may tick between the two calls: try again then)
-    bool same = false;
-    for (int attempt = 0; attempt < 3 && !same; ++attempt) {
-        cd_rc(kClock);
-        read_clock(kClock + 0x20);
-        same = std::memcmp(ps2::iop::ram_ptr(kClock), ps2::iop::ram_ptr(kClock + 0x20), 8) == 0;
-    }
-    check(same, "sceCdRC and sceCdReadClock give the same bytes");
-
     // 3. sceCdSC: the last error and the stream flag (codes -1, 0, 1, 2, -2)
     iop::set_ram32(kParam, 0x7777);
     check(cd_sc(0xFFFFFFFFu, kParam) == 0 && iop::ram32(kParam) == 0, "code -1: no stream, last error 0 at *param");
@@ -114,6 +97,6 @@ int main() {
     check(cd_sc(0xFFFFFF00u, kParam) == 0 && iop::ram32(kParam) == 0x1234, "an unknown code gives 0 and leaves *param");
 
     if (failed) { std::fprintf(stderr, "%d check(s) failed\n", failed); return 1; }
-    std::puts("cdvd sceCdSC and sceCdRC: ok");
+    std::puts("cdvd retail clock and status: ok");
     return 0;
 }

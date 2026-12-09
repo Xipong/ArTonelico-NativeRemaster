@@ -4,17 +4,8 @@
 #include <cstring>
 #include <stdexcept>
 
-namespace ps2 {
-alignas(16) std::uint8_t g_ram[kRamSize]{},g_spr[kScratchpadSize]{};
-#define LOAD(N,T) T slow_ld##N(std::uint32_t) { std::abort(); }
-LOAD(8,std::uint8_t) LOAD(16,std::uint16_t) LOAD(32,std::uint32_t) LOAD(64,std::uint64_t)
-#undef LOAD
-#define STORE(N,T) void slow_st##N(std::uint32_t,T) { std::abort(); }
-STORE(8,std::uint8_t) STORE(16,std::uint16_t) STORE(32,std::uint32_t) STORE(64,std::uint64_t)
-#undef STORE
-void slow_ld128(std::uint32_t,Reg128 &) { std::abort(); }
-void slow_st128(std::uint32_t,const Reg128 &) { std::abort(); }
-}
+#define AT1_FIXTURE_ABORT_MMIO
+#include "../../fixtures/ee_ram_only.hpp"
 namespace {
 using namespace ps2;
 namespace cut=at1_effect_graph_cut;

@@ -41,19 +41,12 @@
 
 // The renderer owns the display, scene and restore logic. This fixture only
 // supplies the EE clock and observes callbacks at the GPU boundary.
+#define AT1_FIXTURE_ABORT_MMIO
+#include "../../fixtures/ee_ram_only.hpp"
 namespace ps2 {
 Options g_options{};
-alignas(16) std::uint8_t g_ram[kRamSize]{},g_spr[kScratchpadSize]{};
-std::uint16_t slow_ld16(std::uint32_t) {std::abort();}
-std::uint32_t slow_ld32(std::uint32_t) {std::abort();}
-std::uint8_t slow_ld8(std::uint32_t) {std::abort();}
-std::uint64_t slow_ld64(std::uint32_t) {std::abort();}
-void slow_st32(std::uint32_t,std::uint32_t) {std::abort();}
-void slow_st64(std::uint32_t,std::uint64_t) {std::abort();}
 
 #ifdef AT1_RETAIL_EFFECT_LEAF
-void slow_st16(unsigned,std::uint16_t) {std::abort();}
-void slow_st8(unsigned,std::uint8_t) {std::abort();}
 #endif
 std::uint64_t fixture_frame=1;
 std::uint64_t frame_count(){return fixture_frame;}

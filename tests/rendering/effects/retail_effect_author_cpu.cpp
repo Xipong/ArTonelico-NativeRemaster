@@ -8,18 +8,9 @@
 #include <string_view>
 #include <vector>
 
+#define AT1_FIXTURE_ABORT_MMIO
+#include "../../fixtures/ee_ram_only.hpp"
 namespace ps2 {
-std::uint8_t g_ram[kRamSize], g_spr[kScratchpadSize];
-std::uint8_t slow_ld8(std::uint32_t) { std::abort(); }
-std::uint16_t slow_ld16(std::uint32_t) { std::abort(); }
-std::uint32_t slow_ld32(std::uint32_t) { std::abort(); }
-std::uint64_t slow_ld64(std::uint32_t) { std::abort(); }
-void slow_ld128(std::uint32_t, Reg128&) { std::abort(); }
-void slow_st8(std::uint32_t, std::uint8_t) { std::abort(); }
-void slow_st16(std::uint32_t, std::uint16_t) { std::abort(); }
-void slow_st32(std::uint32_t, std::uint32_t) { std::abort(); }
-void slow_st64(std::uint32_t, std::uint64_t) { std::abort(); }
-void slow_st128(std::uint32_t, const Reg128&) { std::abort(); }
 void breakpoint(Cpu&, std::uint32_t) { std::abort(); }
 bool preempt(Cpu&) { std::abort(); }
 void dispatch(Cpu&, unsigned, unsigned) { std::abort(); }

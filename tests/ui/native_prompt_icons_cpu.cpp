@@ -4,15 +4,7 @@
 #include <fstream>
 #include <iostream>
 #include <set>
-namespace ps2 {
-std::uint8_t g_ram[kRamSize]{},g_spr[kScratchpadSize]{};
-std::uint8_t slow_ld8(std::uint32_t){throw std::runtime_error("slow load");}
-std::uint32_t slow_ld32(std::uint32_t){throw std::runtime_error("slow load");}
-void slow_st8(std::uint32_t,std::uint8_t){throw std::runtime_error("slow store");}
-void slow_st16(std::uint32_t,std::uint16_t){throw std::runtime_error("slow store");}
-void slow_st32(std::uint32_t,std::uint32_t){throw std::runtime_error("slow store");}
-void slow_st64(std::uint32_t,std::uint64_t){throw std::runtime_error("slow store");}
-}
+#include "../fixtures/ee_ram_only.hpp"
 int main(int argc,char **argv) { try {
     using namespace ps2; namespace ip=ps2::at1_input_prompts;
     auto check=[](bool ok){if(!ok)throw std::runtime_error("native icon contract");};

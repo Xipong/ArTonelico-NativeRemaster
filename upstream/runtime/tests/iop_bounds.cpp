@@ -191,10 +191,13 @@ int main() {
     std::vector<std::uint8_t> disc_image(iop::kRamSize, 0x5E);
     installed_disc_fixture::open(disc_image);
     const auto source = ps2::disc::find("MODULES/FIXTURE.IRX").value();
-    ee_put32(kArgs, 999); ee_put32(kArgs + 4, 0x1000000); ee_put32(kArgs + 8, 0xFFFFFFFFu);
+    ee_put32(kArgs, kRecv + 0x1000);
+    ee_call(0x80000001u, 255, kArgs, 4, kRecv, 4);
+    ee_put32(kArgs + 12, 999); ee_put32(kArgs + 16, 0x1000000); ee_put32(kArgs + 20, 0xFFFFFFFFu);
     t0 = std::chrono::steady_clock::now();
-    ee_call(0x80000001u, 2, kArgs, 0x10, kRecv, 4);
-    check(seconds_since(t0) < 1.0 && padding_intact(), "a fileio read of 4 GiB is cut to EE memory");
+    ee_call(0x80000001u, 2, kArgs, 24, kRecv, 4);
+    check(seconds_since(t0) < 1.0 && padding_intact() && ee_get32(kRecv + 0x1010) == static_cast<std::uint32_t>(-9),
+          "a fileio read of 4 GiB is cut to EE memory and answers its invalid descriptor");
     ee_put32(kArgs, source.sector); ee_put32(kArgs + 4, 0xFFFFFFFFu); ee_put32(kArgs + 8, 0x1F00000);
     ee_call(0x80000595u, 1, kArgs, 0x10, kRecv, 4);
     for (int i = 0; i < 50; ++i) iop::run(4'000'000);

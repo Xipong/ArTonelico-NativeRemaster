@@ -7,16 +7,10 @@
 #include <stdexcept>
 #include <vector>
 
+#include "../../fixtures/ee_ram_only.hpp"
 namespace ps2 {
-alignas(16) std::uint8_t g_ram[kRamSize]{}, g_spr[kScratchpadSize]{};
 unsigned polls{};
 bool preempt(Cpu &) { ++polls; return true; }
-std::uint16_t slow_ld16(unsigned) { throw std::runtime_error("device short read"); }
-std::uint32_t slow_ld32(unsigned) { throw std::runtime_error("device word read"); }
-std::uint64_t slow_ld64(unsigned) { throw std::runtime_error("device long read"); }
-void slow_st32(unsigned, std::uint32_t) { throw std::runtime_error("device word write"); }
-void slow_st16(unsigned, std::uint16_t) { throw std::runtime_error("device short write"); }
-void slow_st64(unsigned, std::uint64_t) { throw std::runtime_error("device long write"); }
 }
 
 namespace fixture {

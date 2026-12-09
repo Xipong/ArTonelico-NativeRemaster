@@ -16,7 +16,7 @@ RUNTIME = ENGINE.parent / 'runtime/include'
 
 def recipe_compile_flags():
     return [os.environ.get('AT1_EFFECT_TRACE_CXX', os.environ.get('CXX', 'clang++')),
-            '-std=c++20', '-O1', '-UNDEBUG', '-ffp-contract=off',
+            '-std=c++20', '-iquote', ROOT / 'tests/rendering/effects', '-O1', '-UNDEBUG', '-ffp-contract=off',
             '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
             '-I', ENGINE/'include', '-I', RUNTIME, '-I', ROOT/'native',
             '-I', ROOT/'tests/rendering/effects']
@@ -83,7 +83,7 @@ def test_plain_recipe_retail(tmp_path, recipe_objects):
 def test_plain_cut_ownership(tmp_path):
     binary = tmp_path/'plain-cut-ownership'
     subprocess.run([
-        os.getenv('AT1_EFFECT_TRACE_CXX', os.getenv('CXX', 'clang++')), '-std=c++20', '-O1', '-UNDEBUG',
+        os.getenv('AT1_EFFECT_TRACE_CXX', os.getenv('CXX', 'clang++')), '-std=c++20', '-iquote', ROOT / 'tests/rendering/effects', '-O1', '-UNDEBUG',
         '-Wall', '-Wextra', '-Werror', '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
         '-I', RUNTIME, '-I', ROOT/'native', '-I', ENGINE/'include', ROOT/'tests/rendering/effects/effect_plain_cut_cpu.cpp', '-o', binary,
     ], check=True, timeout=90)

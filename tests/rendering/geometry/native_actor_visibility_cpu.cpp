@@ -16,21 +16,11 @@
 #include <vector>
 
 namespace { std::uint64_t motion_number(); }
+#include "../../fixtures/ee_ram_only.hpp"
 namespace ps2 {
 std::uint64_t now() {return ::motion_number()*(kEeClock/60);}
 int kernel_thread=1;
 namespace kernel { int current_thread() { return kernel_thread; } }
-alignas(16) std::uint8_t g_ram[kRamSize]{}, g_spr[kScratchpadSize]{};
-std::uint8_t slow_ld8(unsigned) { throw std::runtime_error("slow read8"); }
-std::uint16_t slow_ld16(unsigned) { throw std::runtime_error("slow read16"); }
-std::uint32_t slow_ld32(unsigned) { throw std::runtime_error("slow read32"); }
-std::uint64_t slow_ld64(unsigned) { throw std::runtime_error("slow read64"); }
-void slow_ld128(unsigned, Reg128&) { throw std::runtime_error("slow read128"); }
-void slow_st8(unsigned, std::uint8_t) { throw std::runtime_error("slow write8"); }
-void slow_st16(unsigned, std::uint16_t) { throw std::runtime_error("slow write16"); }
-void slow_st32(unsigned, std::uint32_t) { throw std::runtime_error("slow write32"); }
-void slow_st64(unsigned, std::uint64_t) { throw std::runtime_error("slow write64"); }
-void slow_st128(unsigned, const Reg128&) { throw std::runtime_error("slow write128"); }
 bool preempt(Cpu&) { throw std::runtime_error("preempt"); }
 void breakpoint(Cpu&,unsigned) {throw std::runtime_error("breakpoint");}
 float tick_position{},tick_scale{1};
