@@ -22,7 +22,7 @@ sha = _stage.sha
 plain_path = _stage.plain_path
 read_inputs = _stage.read_inputs
 load_binding = _stage.load_binding
-publish = _stage.publish
+AotStage = _stage.AotStage
 
 ELF_SHA256 = _stage.ELF_SHA256
 ELF_SIZE = _stage.ELF_SIZE
@@ -866,12 +866,8 @@ def snapshot(folder, elf):
 
 
 def instrument(folder, output, elf, binding):
-    folder, output = plain_path(folder), plain_path(output)
-    if output.exists():
-        raise ValueError('refusing existing output; supply fresh OWNED generated destination')
-    if output.resolve().is_relative_to(folder.resolve()) or folder.resolve().is_relative_to(output.resolve()):
-        raise ValueError('input/output overlap')
-    files = read_inputs(folder)
+    stage = AotStage(folder, output, RECEIPT_NAME)
+    files = stage.inputs
     if binding != input_binding(files, elf):
         raise ValueError('source/generated input hash binding drift')
     transformed = dict(files)
@@ -897,11 +893,8 @@ def instrument(folder, output, elf, binding):
     receipt = {'format': 'at1-widescreen-unit-output-v1', 'input': binding,
                'instrumenter_sha256': sha(Path(__file__).read_bytes()),
                'adapter_sources': {name: sha((project / name).read_bytes()) for name in ADAPTER_SOURCES},
-               'hooks': binding['hooks'], 'files': {n: sha(b) for n, b in transformed.items()}}
-    # Detect source drift before publishing; write only the exclusively created tree.
-    if files != read_inputs(folder):
-        raise ValueError('generated input changed during bound copy')
-    return publish(output, transformed, RECEIPT_NAME, receipt)
+               'hooks': binding['hooks'], 'files': stage.output_hashes(transformed, binding['files'])}
+    return stage.publish(transformed, receipt)
 
 
 def main():

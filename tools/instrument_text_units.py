@@ -8,7 +8,7 @@ from pathlib import Path
 import re
 import struct
 from compile_native_text_overlay import BINDING, exact_keys
-from aot_stage import bound_stage_cli, publish, sha
+from aot_stage import AotStage, bound_stage_cli, file_hashes, read_inputs, sha
 
 HOOKS = {
     0x195D74: ('set32(c.r[29], c.r[29].w[0] - 304u);', 0x27bdfed0),
@@ -68,46 +68,26 @@ def instrument_hymmnos_packets(source, elf):
     return source.replace(anchor, HYMMNOS_BATCH + HYMMNOS_SPLIT + subtract, 1)
 
 
-def inventory(folder):
-    folder = Path(folder)
-    if folder.is_symlink() or not folder.is_dir():
-        raise ValueError('input must be a real generated directory')
-    result = {}
-    for p in sorted(folder.rglob('*')):
-        if p.is_symlink() or not p.is_file():
-            raise ValueError('generated input symlink/subdirectory refused')
-        if p.stat().st_size > 16 << 20:
-            raise ValueError('generated file size bound')
-        result[p.name] = sha(p.read_bytes())
-    if 'units.hpp' not in result or not any(re.fullmatch(r'unit_[0-9A-F]{4}\.cpp', n) for n in result):
-        raise ValueError('missing generated units.hpp/unit sources')
-    if len(result) > 4096:
-        raise ValueError('generated file count bound')
-    return result
-
-
 def snapshot(folder, elf):
+    return input_binding(read_inputs(folder), elf)
+
+
+def input_binding(inputs, elf):
     data = Path(elf).read_bytes()
     if sha(data) != BINDING['elf_sha256']:
         raise ValueError('unsupported actual ELF')
     for pc, (_, word) in HOOKS.items():
         if struct.unpack_from('<I', data, pc-0xff000)[0] != word:
             raise ValueError('hook source instruction drift')
-    return {'format': 'at1-text-unit-input-v1', 'elf_sha256': sha(data), 'files': inventory(folder)}
+    return {'format': 'at1-text-unit-input-v1', 'elf_sha256': sha(data), 'files': file_hashes(inputs)}
 
 
 def instrument(folder, output, elf, binding):
-    folder, output = Path(folder), Path(output)
-    if output.exists() or output.is_symlink():
-        raise ValueError('refusing existing output; supply fresh OWNED generated destination')
-    if output.resolve().is_relative_to(folder.resolve()) or folder.resolve().is_relative_to(output.resolve()):
-        raise ValueError('input/output overlap')
+    stage = AotStage(folder, output, 'at1-text-instrumentation.json')
     exact_keys(binding, ('format', 'elf_sha256', 'files'), 'generated input binding')
-    if binding != snapshot(folder, elf):
+    if binding != input_binding(stage.inputs, elf):
         raise ValueError('source/generated input hash binding drift')
-    files = {n: (folder/n).read_bytes() for n in binding['files']}
-    if {n: sha(data) for n, data in files.items()} != binding['files']:
-        raise ValueError('generated input changed during bound copy')
+    files = stage.inputs
     texts = {name: data.decode('utf-8') for name, data in files.items() if name.endswith('.cpp')}
     if any('at1_text::observe' in text or 'at1_text_overlay.hpp' in text for text in texts.values()):
         raise ValueError('input already instrumented')
@@ -143,8 +123,8 @@ def instrument(folder, output, elf, binding):
                'adapter_sources': {n: sha((project/n).read_bytes()) for n in
                                    ('native/at1_text_overlay.hpp', 'native/at1_text_overlay.cpp', 'native/at1_text_flow.hpp')},
                'hooks': {f'{pc:08X}': name for pc, name in sorted(targets.items())},
-               'files': {name: sha(b) for name, b in transformed.items()}}
-    return publish(output, transformed, 'at1-text-instrumentation.json', receipt)
+               'files': stage.output_hashes(transformed, binding['files'])}
+    return stage.publish(transformed, receipt)
 
 
 def main():

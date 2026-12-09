@@ -12,7 +12,11 @@ layout(location=0,index=1) out vec4 result_weight;
 layout(location=0) out vec4 result_color;
 #endif
 void main() {
+#ifdef AT1_STOCK_MODEL_TRIANGLES
+    RasterVertex frag=raster_fragment();
+#else
     RasterVertex frag=discrete_fragment(raster_fragment());
+#endif
     PcSource source=pc_material_source(frag);
     result_color=pc_material_color(source);
 #ifdef AT1_DUAL_SOURCE

@@ -37,7 +37,7 @@ from instrument_vram_retirement_units import RETIRED as VRAM_RANGES
 from instrument_texture_lifecycle_units import RETIRED as PLACEMENT_RANGES
 from instrument_texture_residency_units import FIRST as EVICTION_FIRST, LAST as EVICTION_LAST
 from instrument_retired_graphics_units import FONT_RANGES, MATERIAL_RANGES
-from aot_stage import publish
+from aot_stage import AotStage
 
 RECEIPT='at1-screen-instrumentation.json'
 PREDECESSOR='at1-texture-label-instrumentation.json'
@@ -118,14 +118,12 @@ def validate_retired_calls(files):
 
 
 def instrument(folder,output,elf):
-    folder,output,elf=plain_path(folder),plain_path(output),plain_path(elf)
-    if output.exists() or output.resolve().is_relative_to(folder.resolve()) or folder.resolve().is_relative_to(output.resolve()):
-        raise ValueError('native screen stage requires fresh disjoint output')
-    data=elf.read_bytes()
+    stage = AotStage(folder, output, RECEIPT)
+    data = plain_path(elf).read_bytes()
     if len(data)!=ELF_SIZE or sha(data)!=ELF_SHA256:
         raise ValueError('native screen stage requires the authenticated retail ELF')
-    files=read_inputs(folder)
-    if RECEIPT in files or PREDECESSOR not in files:raise ValueError('native screen predecessor missing or stage already applied')
+    files = stage.inputs
+    if PREDECESSOR not in files:raise ValueError('native screen predecessor missing or stage already applied')
     before={name:sha(value) for name,value in files.items()}
     predecessor=json.loads(files[PREDECESSOR])
     if predecessor.get('format')!='at1-texture-label-unit-output-v3' or predecessor.get('input',{}).get('elf_sha256')!=ELF_SHA256 or \
@@ -134,7 +132,8 @@ def instrument(folder,output,elf):
     results=dict(files)
     for name,value in files.items():
         if not name.startswith('unit_') or not name.endswith('.cpp'):continue
-        source=value.decode('ascii')
+        original=value.decode('ascii')
+        source=original
         source=boot(name,source,data)
         source=frame_finish(name,source,data)
         source=texture_lifecycle(name,source,data)
@@ -160,16 +159,16 @@ def instrument(folder,output,elf):
         source=vram_retirement(name,source,data)
         source=hse_transform(name,source)
         source=hse_pose(name,source)
-        results[name]=source.encode('ascii')
+        if source is not original:
+            results[name]=source.encode('ascii')
     validate_retired_calls(results)
     project=Path(__file__).resolve().parents[1]
     record={'format':'at1-screen-unit-output-v1',
             'input':{'elf_sha256':ELF_SHA256,'files':before},
             'instrumenter_sha256':sha(Path(__file__).read_bytes()),
             'module_sources':module_sources(project),
-            'files':{name:sha(value) for name,value in results.items()}}
-    if files!=read_inputs(folder):raise ValueError('native screen input changed during translation')
-    return publish(output, results, RECEIPT, record)
+            'files':stage.output_hashes(results, before)}
+    return stage.publish(results, record)
 
 
 def main():

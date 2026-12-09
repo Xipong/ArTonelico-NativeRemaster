@@ -1,5 +1,6 @@
 // Actual retail source identities and production native name/painter owners.
 // The font and output sink are controlled; this is not a production-font pixel gate.
+#include "../retail_ee_ram.hpp"
 #include "../native_ink_reference.hpp"
 #include "../../native/at1_ui_text.cpp"
 #include "../../native/at1_name_text.cpp"
@@ -100,9 +101,7 @@ void accepted(unsigned index,bool right,unsigned opacity,bool fixed=false) {
 }
 }
 int main(int argc,char **argv)try {
-    check(argc==2);std::ifstream input(argv[1],std::ios::binary);
-    const std::vector<std::uint8_t> elf((std::istreambuf_iterator<char>(input)),{});
-    check(elf.size()==9974324);std::memcpy(g_ram+0x100000,elf.data()+4096,elf.size()-4096);
+    check(argc==2);fixture::load_retail_ram(argv[1]);
     source_memory_revision::replace_ram(g_ram);std::memset(g_spr,0xa5,kScratchpadSize);
     // Configuration is controlled here. Every source instruction, C-string and
     // descriptor is copied from the independently authenticated retail ELF.

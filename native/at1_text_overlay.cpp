@@ -33,7 +33,6 @@ namespace {
 using Bytes = std::vector<std::uint8_t>;
 using ::at1::identity::Hash;
 using ::at1::identity::sha256;
-constexpr char kElf[] = "2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15";
 constexpr char kRpk[] = "d8de9ee3f846e7e5db2561a25f355742c118916fe08815731a21be607e3c7784";
 constexpr char kIndex[] = "d48a70e04ab8020748684f547d0bfe8f1b8307d4f6c4ca9690221479e41a353c";
 constexpr std::uint32_t kCache = 0xc2ee20, kDirty = 0xa76fb2;
@@ -782,7 +781,7 @@ bool configure(const std::filesystem::path &package,const ColdTextElf &source_el
         }
         Reader r{bytes};auto magic=r.take(8);
         require(std::memcmp(magic.data(),"AT1RU04\0",8)==0,"package format");
-        require(r.sha()==unhex(kElf)&&r.sha()==unhex(kRpk)&&r.sha()==unhex(kIndex),"package retail binding drift");
+        require(r.sha()==RetailElf::digest&&r.sha()==unhex(kRpk)&&r.sha()==unhex(kIndex),"package retail binding drift");
         require(!elf.empty() && elf.size()<=(16u<<20),"ELF size bound");
         require(source_elf.supported(),"actual ELF hash drift");
         // Full archive provenance is checked at import/offline. Startup only

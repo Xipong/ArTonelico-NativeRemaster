@@ -1,5 +1,6 @@
 // Caption admission and typography use completed native source values.
 // The separate caption source oracle validates their original retail writer.
+#include "retail_ee_ram.hpp"
 #include "../native/at1_texture_labels.cpp"
 #include "battle_caption_binding.hpp"
 #include <cassert>
@@ -23,9 +24,7 @@ bool capture_turn_upload(ps2::Cpu &,unsigned,const ps2::at1_tim2_transfer::Uploa
 }
 }
 int main(int argc,char**argv){
- assert(argc==4);const auto elf=file(argv[1]);
- assert(elf.size()==9974324);
- std::memcpy(ps2::g_ram+0x100000,elf.data()+4096,elf.size()-4096);
+ assert(argc==4);fixture::load_retail_ram(argv[1]);
  using namespace ps2::at1_texture_labels;
  const auto &binding=at1_texture_label_binding;
  const std::string mode=argv[3];

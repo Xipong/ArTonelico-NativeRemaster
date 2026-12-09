@@ -1,10 +1,10 @@
+#include "../retail_ee_ram.hpp"
 #include "at1_widescreen.hpp"
 #include "at1_battle_numbers_source.hpp"
 #include "ps2/generated.hpp"
 #include <algorithm>
 #include <array>
 #include <cstring>
-#include <fstream>
 #include <iostream>
 #include <stdexcept>
 #include <vector>
@@ -160,10 +160,7 @@ void verify_charge_source(bool placed) {
 
 int main(int argc,char **argv) try {
     check(argc==2,"retail ELF required");
-    std::ifstream f(argv[1],std::ios::binary);
-    const std::vector<std::uint8_t> elf((std::istreambuf_iterator<char>(f)),{});
-    check(elf.size()==9974324,"retail size");
-    std::copy(elf.begin()+0x1000,elf.end(),g_ram+0x100000);
+    const auto elf = fixture::load_retail_ram(argv[1]);
     verify_charge_source(false);
     auto &wide=at1_widescreen::session();
     check(!wide.enabled(),"classic witness runs with widescreen disabled");

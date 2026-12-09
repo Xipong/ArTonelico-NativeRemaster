@@ -26,6 +26,13 @@ ITEMS_KERNEL_SOURCES = tuple(_NATIVE / name for name in (
 ))
 
 
+def selector_fixture(name: str) -> tuple[str, str]:
+    tests = _ROOT / "tests"
+    host = (tests / "items_kernel_host.hpp").read_text()
+    support = (tests / "items_selector_support.hpp").read_text()
+    return host, support + (tests / f"items_{name}_kernel_fixture.cpp").read_text()
+
+
 def controlled_geometry(source: str, *, wide_geometry: str = "false") -> str:
     """Keep the existing extracted-AOT fixture's renderer boundary explicit.
 

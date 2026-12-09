@@ -92,7 +92,7 @@ def run_target(*, all_party, widescreen):
         name = 'wide_' + name
         includes = '#include "at1_battle_hud.hpp"\n#include "at1_widescreen.hpp"\n'
     includes += '#include "desktop_pointer.hpp"\n#include "at1_desktop_pointer.hpp"\n#include AT1_KERNEL_CPP\n#include "ps2/generated.hpp"\n#include <fstream>\n#include <iostream>\n#include <cstring>\n#include <vector>\n#include <thread>\n'
-    kernel = (TESTS / 'items_confirmation_kernel_fixture.cpp').read_text().split('// ORIGINAL FIXTURE HERE')[0]
+    kernel = (TESTS / 'items_kernel_host.hpp').read_text()
     case = (TESTS / (name + '_case.inc')).read_text()
     with tempfile.TemporaryDirectory() as work:
         cpp = Path(work) / 'desktop.cpp'

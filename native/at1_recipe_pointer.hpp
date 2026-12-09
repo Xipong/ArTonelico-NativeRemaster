@@ -16,19 +16,12 @@ struct Binding {
     bool active{};
     bool operator==(const Binding &) const = default;
 };
-struct RowDraw {
-    std::uint32_t pc{}, stack{}, sprite{}; // PRE 0x117e68: sp, r21
-};
-struct FinishDraw {
-    std::uint32_t pc{}, widget{}, stack{}; // PRE 0x142704: r17=G, sp
-};
+using at1_pointer::RowDraw;
+using at1_pointer::FinishDraw;
 struct Update {
     std::uint32_t pc{}, owner{}; // PRE 0x3132e8: r19=R; BEFORE latched r15 is consumed
 };
-struct Read {
-    std::uint32_t pc{}, selector{}, stack{}, return_pc{};
-    // READ 0x11e870: a0=G+58, sp=update_sp-64, ra=0x1422b0
-};
+using at1_pointer::Read;
 using Row = at1_pointer::ListRow;
 struct ListState {
     Binding binding{};
@@ -54,7 +47,7 @@ struct Action {
 };
 class Bridge : public at1_pointer::ListBridge<Snapshot, Action> {
 public:
-    explicit Bridge(std::string_view sha = {});
+    using ListBridge::ListBridge;
     // Exact native observations. 317488 after registration; 312ec8 stage init;
     // 313558 (r14 return value): -1 continues, anything else suspends recipe;
     // 317490 retires BEFORE free. Call reset on reset/load/unwind/boot change.

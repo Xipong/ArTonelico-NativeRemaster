@@ -1,29 +1,28 @@
 """System PC-page composition and input in the original game scene."""
 from pathlib import Path
 import os
-import importlib.util
+import sys
 import shlex
 import subprocess
 import tempfile
 import unittest
 
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from native_input_link_profiles import PC_MOUSE_LINK_MODULES
+from sdl_host_build import sdl_flags
+
 ROOT = Path(__file__).resolve().parents[2]
 
 
 class NativePcWindow(unittest.TestCase):
     def test_source_scene_coordinator_and_deferred_ack(self):
-        profile = ROOT / "tests/native_input_link_profiles.py"
-        spec = importlib.util.spec_from_file_location("_pc_window_link_profile", profile)
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
         with tempfile.TemporaryDirectory() as directory:
             binary = Path(directory) / "native-pc-window-coordinator"
             sdl = []
             if os.environ.get("AT1_PC_WINDOW_SDL") == "1":
-                sdl = ["-DAT1_PC_WINDOW_SDL", "-I" + os.environ["SDL2_INCLUDE_DIR"],
-                       str(ROOT / "upstream/runtime/host/keymap.cpp"),
-                       os.environ.get("SDL2_LIBRARY", "-lSDL2")]
+                flags, libs = sdl_flags()
+                sdl = ["-DAT1_PC_WINDOW_SDL", *flags, ROOT / "upstream/runtime/host/keymap.cpp", *libs]
             subprocess.run([
                 *shlex.split(os.environ.get("CXX", "g++")), "-std=c++20", "-O1", "-g",
                 "-Wall", "-Wextra", "-Werror", "-Wno-misleading-indentation", "-Wno-error=deprecated-declarations",
@@ -34,7 +33,7 @@ class NativePcWindow(unittest.TestCase):
                 "-I" + str(ROOT / "upstream/runtime/engine/include"),
                 str(ROOT / "tests/ui/native_pc_window_coordinator_cpu.cpp"),
                 str(ROOT / "native/at1_widescreen.cpp"),
-                *[str(ROOT / "native" / (name + ".cpp")) for name in module.PC_MOUSE_LINK_MODULES],
+                *[str(ROOT / "native" / (name + ".cpp")) for name in PC_MOUSE_LINK_MODULES],
                 *sdl,
                 "-o", str(binary)
             ], check=True, timeout=180)

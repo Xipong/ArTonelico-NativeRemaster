@@ -119,10 +119,7 @@ void flush_cards(){std::abort();}
 namespace ps2::at1_dialogue_pointer {Bridge::Bridge(std::string_view){}}
 namespace ps2::at1_crafting_pointer {Bridge::Bridge(std::string_view){}}
 namespace ps2::at1_pointer {Bridge::Bridge(std::string_view){}}
-namespace ps2::at1_recipe_pointer {Bridge::Bridge(std::string_view){}}
 namespace ps2::at1_battle_pointer {Bridge::Bridge(std::string_view){}}
-namespace ps2::at1_shop_pointer {Bridge::Bridge(std::string_view){}}
-namespace ps2::at1_items_pointer {Bridge::Bridge(std::string_view){}}
 namespace ps2::ipu {std::uint64_t decode_commands(){return 0;}}
 namespace ps2::at1_mono_audio {
 void reset(){++fixture::archive_audio_resets;}

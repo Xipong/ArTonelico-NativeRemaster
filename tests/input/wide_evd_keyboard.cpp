@@ -1,3 +1,4 @@
+#include "../fixtures/ee_ram_only.hpp"
 #include "at1_desktop_pointer.hpp"
 #include "at1_host_input.hpp"
 #include "ps2/generated.hpp"
@@ -17,16 +18,6 @@ void w16(unsigned a,unsigned v) { st16(a,v); }
 void w32(unsigned a,unsigned v) { st32(a,v); }
 }
 namespace ps2 {
-alignas(16) std::uint8_t g_ram[kRamSize]{}, g_spr[kScratchpadSize]{};
-std::uint8_t slow_ld8(std::uint32_t) { throw std::runtime_error("slow ld8"); }
-std::uint16_t slow_ld16(std::uint32_t) { throw std::runtime_error("slow ld16"); }
-std::uint32_t slow_ld32(std::uint32_t) { throw std::runtime_error("slow ld32"); }
-std::uint64_t slow_ld64(std::uint32_t) { throw std::runtime_error("slow ld64"); }
-void slow_ld128(std::uint32_t,Reg128&) { throw std::runtime_error("slow ld128"); }
-void slow_st8(std::uint32_t,std::uint8_t) { throw std::runtime_error("slow st8"); }
-void slow_st16(std::uint32_t,std::uint16_t) { throw std::runtime_error("slow st16"); }
-void slow_st32(std::uint32_t,std::uint32_t) { throw std::runtime_error("slow st32"); }
-void slow_st64(std::uint32_t,std::uint64_t) { throw std::runtime_error("slow st64"); }
 bool preempt(Cpu&) { throw std::runtime_error("preempt"); }
 std::uint64_t frame_count() { return frame; }
 std::uint64_t frames_run() { return frame; }
@@ -104,9 +95,27 @@ int main(int argc,char **argv) try {
         Cpu c{}; c.r[16].w[0]=M; c.r[29].w[0]=SP;
         draw_complete(c,0,0);
     };
-    auto submit=[&] { co.on_frame_submitted(ram,++frame); };
+    desktop_input::GeometryReceipt geometry;
+    auto submit=[&] {
+        namespace presented = ::at1::presented_geometry;
+        ++frame;
+        // The extracted draw stops at the renderer. Complete the same ordered
+        // geometry receipt the presenter uses for source-owned pointer hits.
+        check(presented::issue() == 0, "choice draw did not issue its first part");
+        co.on_frame_submitted(ram, frame);
+        const auto source = ::at1::hud_source::seal_roster(frame).pointer;
+        geometry.reset();
+        if (source && !transport.environment().widescreen) {
+            presented::Roster roster;
+            const auto &ticket = source->ticket;
+            roster.accept(frame, ticket.identity.serial, ticket.packet_epoch, 0);
+            check(roster.complete(*source), "incomplete choice draw");
+            geometry = presented::project(source, frame, ::at1::camera::classic_x_scale, 0);
+        }
+    };
     auto acknowledge=[&](bool success=true,bool matching_aspect=true) {
-        check(co.on_frame_presented(frame,success,matching_aspect),"matching present ACK");
+        if (success) transport.shown_scene(0, frame, {}, geometry);
+        check(co.on_frame_presented(frame,success,matching_aspect,0,geometry),"matching present ACK");
         co.frame_boundary(ram);
     };
     auto present=[&] { draw(); submit(); acknowledge(); };

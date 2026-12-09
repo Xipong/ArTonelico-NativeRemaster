@@ -1,3 +1,4 @@
+#include "retail_ee_ram.hpp"
 #include "packet_panel_fixture.hpp"
 void scaled_sprite(Cpu&,unsigned);void strip_init(Cpu&,unsigned);void geometry_strip(Cpu&,unsigned);
 void unit_0008(Cpu&c,unsigned e,unsigned d){if(e==269)strip_init(c,d);else if(e==270)strip(c,d);else throw std::runtime_error("strip endpoint");}
@@ -46,7 +47,7 @@ std::vector<std::uint64_t> render_text(){
  std::vector<std::uint64_t> out(bytes/8);std::memcpy(out.data(),g_ram+buffer,bytes);return out;
 }
 int main(int argc,char**argv){try{
- check(argc==2,"ELF");std::ifstream f(argv[1],std::ios::binary);std::vector<std::uint8_t> elf((std::istreambuf_iterator<char>(f)),{});check(elf.size()==9974324,"size");std::copy(elf.begin()+0x1000,elf.end(),g_ram+0x100000);
+ check(argc==2,"ELF");const auto elf = fixture::load_retail_ram(argv[1]);
  auto&p=at1_widescreen::session();std::string error;check(p.bind_cold_boot(elf,error),error.c_str());check(p.begin_frame(1),"frame");
  constexpr unsigned owner=0x1b00000,base=0x429510+72*48;
  const auto consume=[&](unsigned i){return p.consume_shop_row(base+i*48,(1728+20)*16,(1824+30+24+54*i)*16,271*16,44*16);};

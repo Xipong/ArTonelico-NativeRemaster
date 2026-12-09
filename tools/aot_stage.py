@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import shutil
 import struct
+from types import MappingProxyType
 
 
 def sha(data):
@@ -44,22 +45,73 @@ def plain_path(path):
     return path
 
 
-def read_inputs(folder):
+def input_members(folder):
     folder = plain_path(folder)
     if not folder.is_dir():
         raise ValueError('input must be a real generated directory')
-    files = {}
-    for path in sorted(folder.iterdir()):
+    members = sorted(folder.iterdir())
+    if len(members) > 4096:
+        raise ValueError('generated file count bound')
+    for path in members:
         if path.is_symlink() or not path.is_file():
             raise ValueError('generated input symlink/subdirectory refused')
         if path.stat().st_size > 16 << 20:
             raise ValueError('generated file size bound')
-        files[path.name] = path.read_bytes()
-        if len(files) > 4096:
-            raise ValueError('generated file count bound')
-    if 'units.hpp' not in files or not any(re.fullmatch(r'unit_[0-9A-F]{4}\.cpp', n) for n in files):
+    return members
+
+
+def read_inputs(folder, *, require_header=True):
+    members = input_members(folder)
+    names = {path.name for path in members}
+    if require_header and ('units.hpp' not in names or
+                           not any(re.fullmatch(r'unit_[0-9A-F]{4}\.cpp', n) for n in names)):
         raise ValueError('missing generated units.hpp/unit sources')
-    return files
+    return {path.name: path.read_bytes() for path in members}
+
+
+def file_hashes(files):
+    return {name: sha(data) for name, data in files.items()}
+
+
+class AotStage:
+    """One immutable predecessor, its changed units, and a fresh destination."""
+
+    def __init__(self, folder, output, receipt, *, require_header=True):
+        self.folder = plain_path(folder).resolve()
+        self.output = plain_path(output).resolve()
+        if self.output.exists():
+            raise ValueError('existing output refused: fresh disjoint output required')
+        if self.folder.is_relative_to(self.output) or self.output.is_relative_to(self.folder):
+            raise ValueError('input/output overlap: fresh disjoint output required')
+        self.receipt = receipt
+        self.inputs = MappingProxyType(read_inputs(self.folder, require_header=require_header))
+        if receipt in self.inputs:
+            raise ValueError(f'AOT stage already applied: {receipt}')
+
+    def output_hashes(self, files, input_hashes):
+        # Inputs are immutable bytes. An unchanged member keeps the exact object
+        # and its verified digest when a producer replaces the units it owns.
+        return {name: input_hashes[name] if self.inputs.get(name) is data else sha(data)
+                for name, data in files.items()}
+
+    def publish_native(self, files, *, format_name, elf_sha256, producer, module_sources):
+        before = file_hashes(self.inputs)
+        return self.publish(files, {
+            'format': format_name,
+            'input': {'elf_sha256': elf_sha256, 'files': before},
+            'instrumenter_sha256': sha(Path(producer).read_bytes()),
+            'module_sources': module_sources,
+            'files': self.output_hashes(files, before),
+        })
+
+    def publish(self, files, record):
+        current = input_members(self.folder)
+        if self.inputs.keys() != {path.name for path in current}:
+            raise ValueError('generated input inventory changed during translation')
+        for path in current:
+            if self.inputs[path.name] != path.read_bytes():
+                raise ValueError(f'generated input changed during translation: {path.name}')
+        return publish(self.output, files, self.receipt, record)
 
 
 def load_binding(path):

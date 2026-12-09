@@ -71,24 +71,25 @@ def viewer_unit():
 @pytest.mark.parametrize('name,spans,table,expected', CASES, ids=[case[0] for case in CASES])
 def test_viewer(name, spans, table, expected, viewer_unit, tmp_path):
     args = []
-    if table:
+    if table or name == 'reyvateil_deeper_source':
         elf = private_path('retail-files/SLPS_256.04', 'AT1_ELF')
         if elf is None or not elf.is_file():
             pytest.skip('private retail ELF unavailable')
         data = elf.read_bytes()
         assert hashlib.sha256(data).hexdigest() == '2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15'
-        address, size = table
-        arg = tmp_path / 'table'
-        offset = address - 0xff000
-        arg.write_bytes(data[offset:offset + size])
-        args.append(arg)
+        if table:
+            address, size = table
+            arg = tmp_path / 'table'
+            offset = address - 0xff000
+            arg.write_bytes(data[offset:offset + size])
+            args.append(arg)
     compiler = os.environ.get('CXX') or shutil.which('c++')
     if not compiler:
         pytest.skip('C++20 compiler unavailable')
     (tmp_path / 'viewer_handlers.inc').write_text(handlers(viewer_unit, spans))
     binary = tmp_path / 'viewer'
     subprocess.run([*shlex.split(compiler), '-std=c++20', '-O1', '-fsanitize=address,undefined',
-                    '-fno-sanitize-recover=all', '-I', tmp_path, '-I', TESTS.parent / 'upstream/runtime/runtime/include',
+                    '-fno-sanitize-recover=all', '-no-pie', '-I', tmp_path, '-I', TESTS.parent / 'upstream/runtime/runtime/include',
                     TESTS / (name + '.cpp'), '-o', binary], check=True, timeout=90)
     env = os.environ | {'ASAN_OPTIONS': os.environ.get('ASAN_OPTIONS', '') + ':detect_leaks=0'}
     result = subprocess.run([binary, *args], env=env, check=True, capture_output=True, text=True, timeout=30)

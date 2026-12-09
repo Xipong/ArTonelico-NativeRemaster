@@ -1,7 +1,6 @@
+#include "../../retail_ee_ram.hpp"
 #include "at1_widescreen.hpp"
 #include "ps2/memory.hpp"
-#include <fstream>
-#include <iterator>
 #include <iostream>
 #include <vector>
 #include <stdexcept>
@@ -14,11 +13,17 @@ void check(bool v) {if(!v)throw std::runtime_error("menu geometry mismatch");}
 int main(int argc,char**argv) {
  using namespace ps2; using namespace ps2::at1_widescreen;
  if(argc!=2)return 2;
- std::ifstream f(argv[1],std::ios::binary);
- std::vector<std::uint8_t> elf((std::istreambuf_iterator<char>(f)),{});
- check(elf.size()==9974324);
- // Exact retail file-backed PT_LOAD, also independently checked by bind.
- std::copy(elf.begin()+0x1000,elf.end(),g_ram+0x100000);
+ // The authenticated ELF has file sections after PT_LOAD. A cold load must
+ // clear the entire BSS and leave the byte beyond the segment untouched.
+ auto *segment = g_ram + RetailElf::guest_base;
+ std::fill_n(segment + RetailElf::initialized_size,
+             RetailElf::memory_size - RetailElf::initialized_size + 1, 0x7f);
+ const auto elf = fixture::load_retail_ram(argv[1]);
+ check(std::equal(elf.begin() + RetailElf::file_offset,
+                  elf.begin() + RetailElf::file_offset + RetailElf::initialized_size, segment));
+ check(std::all_of(segment + RetailElf::initialized_size, segment + RetailElf::memory_size,
+                   [](auto byte) { return byte == 0; }));
+ check(segment[RetailElf::memory_size] == 0x7f);
  Patch p; std::string error;
  constexpr std::uint32_t bases[]{0x412220,0x412270,0x4122c0};
  constexpr std::uint64_t yz=0x123456787a000000ull;

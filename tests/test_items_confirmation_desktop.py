@@ -1,6 +1,6 @@
 """Actual nested confirmation draw/input/consumer with production coordinator."""
 from pathlib import Path
-from items_kernel_sources import ITEMS_KERNEL_INCLUDES, ITEMS_KERNEL_SOURCES, controlled_geometry
+from items_kernel_sources import ITEMS_KERNEL_INCLUDES, ITEMS_KERNEL_SOURCES, controlled_geometry, selector_fixture
 import os,shlex,tempfile,subprocess
 import test_items_confirmation as source
 import test_native_items_pointer as old
@@ -22,7 +22,7 @@ def main():
  endpoints=endpoints.replace('void unit_000F(Cpu&c,unsigned e,unsigned d){','void unit_000F(Cpu&c,unsigned e,unsigned d){if(e==289||e==245){set32(c.r[2],0);c.pc=c.r[31].w[0];return;}')
  endpoints+='\nunsigned effects=0,effect_item=0;void unit_0086(Cpu&c,unsigned e,unsigned){check(e==305,"confirmation effect endpoint");++effects;effect_item=c.r[4].w[0];check(c.r[5].sd[0]==-1,"original consume quantity");c.pc=c.r[31].w[0];}\n'
  endpoints+='\nvoid confirm_input(Cpu&,unsigned,unsigned);void unit_006F(Cpu&c,unsigned e,unsigned d){check(e==274,"confirmation input endpoint");confirm_input(c,0,d);}\n'
- f=(ROOT/'tests/items_confirmation_kernel_fixture.cpp').read_text().split('// ORIGINAL FIXTURE HERE');support=f[1].split('int main(')[0]
+ f=selector_fixture('confirmation');support=f[1].split('int main(')[0]
  end='''
 void prepare(int selected){
  setup_confirmation(selected);const auto W=R+28224;

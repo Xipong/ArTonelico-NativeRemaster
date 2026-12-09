@@ -1,3 +1,4 @@
+#include "../../fixtures/ee_ram_only.hpp"
 #include "at1_geometry_record_source.hpp"
 #include "../../native_image_source_fixture.hpp"
 #include <algorithm>
@@ -23,17 +24,6 @@ bool material(Cpu&,const scene_source::WorldMaterial &value) {if(!accept)return 
 void callee(Cpu&,unsigned,unsigned,unsigned);
 }
 namespace ps2 {
-alignas(16) std::uint8_t g_ram[kRamSize]{},g_spr[kScratchpadSize]{};
-std::uint64_t slow_ld64(unsigned) {throw std::runtime_error("unexpected geometry MMIO read");}
-std::uint32_t slow_ld32(unsigned a) {return slow_ld64(a);}
-std::uint16_t slow_ld16(unsigned a) {return slow_ld64(a);}
-std::uint8_t slow_ld8(unsigned a) {return slow_ld64(a);}
-void slow_st64(unsigned,std::uint64_t) {throw std::runtime_error("native geometry attempted raw graphics");}
-void slow_st32(unsigned a,std::uint32_t v) {slow_st64(a,v);}
-void slow_st16(unsigned a,std::uint16_t v) {slow_st64(a,v);}
-void slow_st8(unsigned a,std::uint8_t v) {slow_st64(a,v);}
-void slow_ld128(unsigned,Reg128&) {throw std::runtime_error("unexpected geometry FIFO read");}
-void slow_st128(unsigned,const Reg128&) {throw std::runtime_error("native geometry attempted FIFO output");}
 bool preempt(Cpu&) {return false;}
 }
 namespace {

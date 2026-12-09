@@ -1,13 +1,12 @@
 #!/usr/bin/env python3
 """Replace the authenticated retail PAD acquisition path with the PC controller."""
-from hashlib import sha256
 import json
 from pathlib import Path
 import re
 import struct
 
-from instrument_fastboot_units import ELF_SHA256, plain_path, read_inputs
-from aot_stage import publish
+from instrument_fastboot_units import ELF_SHA256, plain_path
+from aot_stage import AotStage, sha as digest
 
 
 RECEIPT = 'at1-controller-instrumentation.json'
@@ -38,10 +37,6 @@ SPANS = {
          '2d7c2747e69c8ab21c181843fd3d8b8a678d51793da1b10d170dfb7df9ed5ab6'),
     ),
 }
-
-
-def digest(value):
-    return sha256(value).hexdigest()
 
 
 def binding_sources(project):
@@ -165,24 +160,12 @@ def translate_unit(unit, source):
 
 
 def instrument(folder, output, elf, *, runtime=None):
-    folder, output, elf = map(plain_path, (folder, output, elf))
-    if output.exists() or output.resolve().is_relative_to(folder.resolve()) or folder.resolve().is_relative_to(output.resolve()):
-        raise ValueError('controller stage requires fresh disjoint output')
-    authenticate_elf(elf.read_bytes())
-    files = read_inputs(folder)
-    if RECEIPT in files:
-        raise ValueError('controller stage already applied')
+    stage = AotStage(folder, output, RECEIPT)
+    authenticate_elf(plain_path(elf).read_bytes())
+    files = stage.inputs
     result = dict(files)
     for unit in SPANS:
         name = f'unit_{unit}.cpp'
         result[name] = translate_unit(unit, files[name].decode()).encode()
-    record = {
-        'format': FORMAT,
-        'input': {'elf_sha256': ELF_SHA256, 'files': {name: digest(data) for name, data in files.items()}},
-        'instrumenter_sha256': digest(Path(__file__).read_bytes()),
-        'module_sources': binding_sources(Path(__file__).resolve().parents[1]),
-        'files': {name: digest(data) for name, data in result.items()},
-    }
-    if read_inputs(folder) != files:
-        raise ValueError('controller stage input changed during translation')
-    return publish(output, result, RECEIPT, record)
+    return stage.publish_native(result, format_name=FORMAT, elf_sha256=ELF_SHA256,
+                                producer=__file__, module_sources=binding_sources(Path(__file__).resolve().parents[1]))

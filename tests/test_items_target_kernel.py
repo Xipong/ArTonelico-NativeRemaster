@@ -8,7 +8,7 @@ def main():
  assert hashlib.sha256(src.encode()).hexdigest()==old.PINS['0007']
  body=old.wrap('category_move_native',old.part(src,0x11efbc,0x11f238))
  prefix='#include AT1_KERNEL_CPP\n#include "ps2/generated.hpp"\n#include <fstream>\n#include <iostream>\n#include <cstring>\n#include <vector>\n#include <thread>\n'
- prefix+=(ROOT/'tests/items_confirmation_kernel_fixture.cpp').read_text().split('// ORIGINAL FIXTURE HERE')[0]
+ prefix+=(ROOT/'tests/items_kernel_host.hpp').read_text()
  prefix+='''
 using namespace ps2;constexpr unsigned P=0x1900000,T=P-55072,G=T+1584,S=G+42912;
 void check(bool v,const char*s){if(!v)throw std::runtime_error(s);}

@@ -15,6 +15,15 @@ bool has_code(std::uint32_t){return true;}
 bool preempt(Cpu&){throw std::runtime_error("bounded setter attempted preemption");}
 namespace hw {std::uint32_t intc_pending(){return pending_hw;}std::uint32_t dmac_pending(){return 0;}}
 }
+#ifdef AT1_TEST_WIDE_PACKETS
+namespace ps2 { void breakpoint(Cpu&,std::uint32_t) {throw std::runtime_error("unexpected EE breakpoint");} }
+using namespace ps2;
+bool packet_mode=false;
+void caps(Cpu&,unsigned);void fill(Cpu&,unsigned);void strip(Cpu&,unsigned);
+void unit_0003(Cpu &c,unsigned e,unsigned){if(e==251)throw std::runtime_error("admitted row emitted local scissor");c.pc=c.r[31].w[0];}
+void unit_0004(Cpu &c,unsigned,unsigned){c.pc=c.r[31].w[0];}
+void unit_0001(Cpu&,unsigned,unsigned){throw std::runtime_error("unexpected DMA flush");}
+#endif
 // ORIGINAL FIXTURE HERE
 namespace dp=ps2::at1_desktop_pointer;
 auto &co=dp::session();auto &transport=desktop_input::pointer_bridge();
@@ -45,6 +54,9 @@ void birth_items(int mode=4,int scroll=0){
  check(co.owner()==dp::Owner::items,"registered Items owner");
 }
 void render_items(){
+#ifdef AT1_TEST_WIDE_PACKETS
+ if(packet_mode){st32(0x100,0x1c01000);st32(0x130,1);std::memset(g_ram+0x1c01000,0,1024);}
+#endif
  Cpu c{};c.budget=1000000;c.r[4].w[0]=0x100;c.r[5].w[0]=G;c.r[29].w[0]=SP;c.r[31].w[0]=0x14278c;
  st32(SP+16,0x31ae04);st32(SP+32,0x2c497c);mapped_rows=0;draw_native(c,0,0);
 }
@@ -166,6 +178,32 @@ int main(int argc,char **argv){try{
  check(desktop_input::keyboard_navigation().active(tick,transport.environment()),"Items wide source keyboard lease missing");
  click_items();before=dispatch_count;run_mapping();check(before==dispatch_count,"wide Items pointer admitted");
  st16(R,1);co.frame_boundary(ram());check(!desktop_input::keyboard_navigation().active(tick,transport.environment()),"nested Items retained keyboard lease");
+#ifdef AT1_TEST_WIDE_PACKETS
+ // Actual wide producer + immutable submit/ACK + original setter and confirm.
+ std::string wide_error;auto &wide=at1_widescreen::session();
+ check(wide.bind_cold_boot(std::span<const std::uint8_t>(reinterpret_cast<const std::uint8_t*>(elf.data()),elf.size()),wide_error),wide_error.c_str());
+ packet_mode=true;
+ for(int mode:{3,4})for(int scroll:{0,4}) {
+  transport.publish_environment({true,true,true,3});birth_items(mode,scroll);
+  check(wide.begin_frame(tick+1),"wide packet frame");present_items();
+  auto prior=dispatch_count;click_items(40,147);run_mapping();
+  check(dispatch_count==prior,"uncompressed old X hit wide list");
+  click_items(110,147);run_mapping();
+  check(dispatch_count==prior+1&&ld16(G+1088)==scroll+1,"wide actual packet -> ACK -> original Items mapping");
+  check(run_input()==1,"wide original Items confirm");wide.finish_frame(tick);
+ }
+ for(int failure=0;failure<4;++failure){
+  birth_items();check(wide.begin_frame(tick+1),"wide refusal frame");
+  packet_mode=failure!=0;
+  present_items(failure!=1,failure!=2);
+  if(failure==3)transport.publish_environment({true,true,true,4});
+  auto prior=dispatch_count;click_items(40,147);run_mapping();
+  check(dispatch_count==prior,"uncompressed old X hit wide list");
+  click_items(110,147);run_mapping();
+  check(dispatch_count==prior,"unproven/failed ACK/wrong aspect/stale viewport admitted");
+  wide.finish_frame(tick);transport.publish_environment({true,true,true,3});
+ }
+#endif
  std::cout<<"Items desktop kernel/coordinator PASS: CPU only, no game/GPU\n";
 }catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}
 

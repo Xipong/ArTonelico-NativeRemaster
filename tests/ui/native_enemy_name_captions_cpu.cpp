@@ -1,3 +1,4 @@
+#include "../retail_ee_ram.hpp"
 #include "at1_enemy_name_captions.hpp"
 #include "at1_battle_hud.hpp"
 #include "at1_scene_visibility.hpp"
@@ -267,10 +268,7 @@ void run(bool localized) {
 int main(int argc,char **argv) {
     try {
         check(argc==3,"ELF and localized flag required");
-        std::ifstream input(argv[1],std::ios::binary);
-        const std::vector<std::uint8_t> elf((std::istreambuf_iterator<char>(input)),{});
-        check(elf.size()==9974324,"exact retail ELF required");
-        std::memcpy(ps2::g_ram+0x100000,elf.data()+4096,elf.size()-4096);
+        fixture::load_retail_ram(argv[1]);
         run(std::string_view(argv[2])=="localized");
     } catch (const std::exception &error) {
         std::cerr << error.what() << '\n';

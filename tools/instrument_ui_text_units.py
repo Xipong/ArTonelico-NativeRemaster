@@ -11,10 +11,9 @@ from pathlib import Path
 import re
 import struct
 from compile_native_text_overlay import BINDING, exact_keys
-from instrument_text_units import inventory
 from game_source_bindings import UI_PROFILE_PATH, inspect_system_menu, load_profile
 from native_sources import UI_INSTRUMENTATION_SOURCES
-from aot_stage import bound_stage_cli, publish, load_sibling, sha
+from aot_stage import AotStage, bound_stage_cli, file_hashes, load_sibling, read_inputs, sha
 
 input_identity = load_sibling(__file__, 'instrument_input_identity')
 
@@ -1203,6 +1202,10 @@ def instrument_native_list(source, *, help_layout=True):
 
 
 def snapshot(folder, elf, *, profile=None):
+    return input_binding(read_inputs(folder), elf, profile=profile)
+
+
+def input_binding(inputs, elf, *, profile=None):
     profile = active_profile(profile)
     data = Path(elf).read_bytes()
     image = profile.validate(data)
@@ -1211,7 +1214,7 @@ def snapshot(folder, elf, *, profile=None):
     system_page_binding(profile, image)
     return {'format': 'at1-ui-unit-input-v2', 'elf_sha256': sha(data),
             'profile_id': profile.name, 'profile_sha256': profile.profile_sha256,
-            'files': inventory(folder),
+            'files': file_hashes(inputs),
             'source_identity': input_identity.capture(Path(__file__).resolve().parents[1], 'ui_text')}
 
 
@@ -1220,19 +1223,13 @@ def instrument(folder, output, elf, binding, *, profile=None):
     profile = active_profile(profile)
     hooks, prompt_hooks = profile.group('ui'), profile.group('prompt')
     copies, metrics = profile.group('copy'), profile.group('metric')
-    folder, output = Path(folder), Path(output)
-    if output.exists() or output.is_symlink():
-        raise ValueError('refusing existing UI output')
-    if output.resolve().is_relative_to(folder.resolve()) or folder.resolve().is_relative_to(output.resolve()):
-        raise ValueError('UI input/output overlap')
+    stage = AotStage(folder, output, 'at1-ui-instrumentation.json')
     input_identity.require_current(binding)
     exact_keys(binding, ('format', 'elf_sha256', 'profile_id', 'profile_sha256', 'files', 'source_identity'),
                'UI generated input binding (regenerate pre-profile snapshots)')
-    if binding != snapshot(folder, elf, profile=profile):
+    if binding != input_binding(stage.inputs, elf, profile=profile):
         raise ValueError('UI generated source binding drift')
-    files = {name: (folder/name).read_bytes() for name in binding['files']}
-    if {n: sha(b) for n, b in files.items()} != binding['files']:
-        raise ValueError('UI input changed during copy')
+    files = stage.inputs
     sources = {n: b.decode('utf-8') for n, b in files.items() if n.endswith('.cpp')}
     if any('at1_ui_text::observe' in text or 'at1_ui_text.hpp' in text for text in sources.values()):
         raise ValueError('UI input already instrumented')
@@ -1392,10 +1389,10 @@ def instrument(folder, output, elf, binding, *, profile=None):
                'prompt_hooks': {f'{pc:08X}': n for pc, n in sorted(targets.items()) if pc in prompt_hooks},
                'delegated_metrics': [f'{pc:08X}' for pc in metrics],
                'delegated_copies': [f'{pc:08X}' for pc in copies],
-               'files': {n: sha(b) for n, b in transformed.items()}}
+               'files': stage.output_hashes(transformed, binding['files'])}
     if check_profile_file and load_profile().profile_sha256 != profile.profile_sha256:
         raise ValueError('UI source profile changed during instrumentation')
-    return publish(output, transformed, 'at1-ui-instrumentation.json', receipt)
+    return stage.publish(transformed, receipt)
 
 
 def main():

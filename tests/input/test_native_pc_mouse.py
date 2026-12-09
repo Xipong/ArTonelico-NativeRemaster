@@ -1,21 +1,15 @@
 """Production PC producer + modal coordinator + present ACK + host transaction."""
 import os
-import importlib.util
+import sys
 from pathlib import Path
 import shlex
 import subprocess
 import tempfile
 import unittest
 
-def _link_profile():
-    path=(Path(__file__).parents[1] / 'native_input_link_profiles.py')
-    if not path.is_file() or path.is_symlink():
-        raise ValueError('native input link profile missing/symlink')
-    spec=importlib.util.spec_from_file_location('_native_pc_mouse_link_profile',path)
-    module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
-    return module.PC_MOUSE_LINK_MODULES
-
-PC_MOUSE_LINK_MODULES = _link_profile()
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from native_input_link_profiles import PC_MOUSE_LINK_MODULES
+from sdl_host_build import sdl_flags
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -32,8 +26,8 @@ class NativePcMouse(unittest.TestCase):
                        str(ROOT / "tests/input/native_pc_mouse_cpu.cpp")]
             command += [str(ROOT / "native" / (name + ".cpp")) for name in PC_MOUSE_LINK_MODULES]
             if os.environ.get("AT1_PC_WHEEL_SDL") == "1":
-                command += [str(ROOT / "upstream/runtime/host/keymap.cpp"), "-DAT1_PC_WHEEL_SDL", "-I" + os.environ["SDL2_INCLUDE_DIR"],
-                            os.environ.get("SDL2_LIBRARY", "-lSDL2")]
+                flags, libs = sdl_flags()
+                command += ["-DAT1_PC_WHEEL_SDL", *flags, ROOT / "upstream/runtime/host/keymap.cpp", *libs]
             if os.environ.get("AT1_PC_MOUSE_SANITIZE") == "1":
                 command += ["-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-no-pie"]
             subprocess.run([*command, "-o", binary], check=True, timeout=180)

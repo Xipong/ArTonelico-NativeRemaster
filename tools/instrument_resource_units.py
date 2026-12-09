@@ -30,7 +30,7 @@ import instrument_battle_admission as battle_admission
 import instrument_battle_effect_identity as battle_effect_identity
 import instrument_field_movement as field_movement
 from instrument_fastboot_units import plain_path, read_inputs, load_binding, sha
-from aot_stage import publish
+from aot_stage import AotStage
 
 PROFILE = profiles.load_profile()
 LOADER = PROFILE['loader']
@@ -905,10 +905,8 @@ L_0010243C:
 
 
 def instrument(folder, output, elf, binding=None, *, runtime=None):
-    folder, output = plain_path(folder), plain_path(output)
-    if output.exists() or output.is_relative_to(folder) or folder.is_relative_to(output):
-        raise ValueError('fresh non-overlapping OWNED output required')
-    files = read_inputs(folder)
+    stage = AotStage(folder, output, RECEIPT)
+    files = stage.inputs
     project=Path(__file__).resolve().parents[1]
     adapter_sources = profiles.adapter_sources(project, runtime)
     actual = validate(files,elf)
@@ -1011,16 +1009,14 @@ def instrument(folder, output, elf, binding=None, *, runtime=None):
     receipt=dict(format='at1-resource-aot-output-v2',input=actual,
         instrumenter_sha256=sha(Path(__file__).read_bytes()),
         adapter_sources=adapter_sources,
-        files={n:sha(b) for n,b in transformed.items()},
+        files=stage.output_hashes(transformed, actual['files']),
         hooks=RESOURCE_HOOKS,
         allocator={'pc':f"{LOADER['allocator_start']:08X}",'unit':allocator_unit,
                    'entry':LOADER['allocator_entry'],'continuation':f"{LOADER['continuation']:08X}"},
         scope='manifest-bound logical TIM2, complete native LZR token execution, source-owned display and HiP image resources, live actor geometry and scene queries, item effect state, event stream preparation and native strlen/memset loops; original CPU allocation, preemption checkpoints and raw .lzr ownership retained')
     if profiles.adapter_sources(project, runtime)!=adapter_sources:
         raise ValueError('resource manifest/source changed while binding')
-    if files!=read_inputs(folder):
-        raise ValueError('resource AOT input changed while binding')
-    return publish(output, transformed, RECEIPT, receipt)
+    return stage.publish(transformed, receipt)
 
 
 def main():

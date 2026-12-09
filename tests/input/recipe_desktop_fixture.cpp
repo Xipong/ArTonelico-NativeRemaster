@@ -15,6 +15,15 @@ bool has_code(std::uint32_t){return true;}
 bool preempt(Cpu&){throw std::runtime_error("bounded setter attempted preemption");}
 namespace hw {std::uint32_t intc_pending(){return pending_hw;}std::uint32_t dmac_pending(){return 0;}}
 }
+#ifdef AT1_TEST_WIDE_PACKETS
+namespace ps2 { void breakpoint(Cpu&,std::uint32_t){throw std::runtime_error("EE breakpoint");} }
+using namespace ps2;
+bool packet_mode=false;
+void caps(Cpu&,unsigned);void fill(Cpu&,unsigned);void strip(Cpu&,unsigned);
+void unit_0003(Cpu &c,unsigned e,unsigned){if(e==251)throw std::runtime_error("admitted row emitted local scissor");c.pc=c.r[31].w[0];}
+void unit_0004(Cpu &c,unsigned,unsigned){c.pc=c.r[31].w[0];}
+void unit_0001(Cpu&,unsigned,unsigned){throw std::runtime_error("unexpected DMA flush");}
+#endif
 // REUSED FIXTURE HERE
 namespace dp=ps2::at1_desktop_pointer;
 auto &co=dp::session();auto &transport=desktop_input::pointer_bridge();
@@ -45,11 +54,14 @@ void birth_recipe(int mode=4,int scroll=0,bool admitted=true){
  check((co.owner()==dp::Owner::recipe)==admitted,"registered recipe owner");
 }
 void render_recipe(){
+#ifdef AT1_TEST_WIDE_PACKETS
+ if(packet_mode){st32(0x100,0x1c01000);st32(0x130,1);std::memset(g_ram+0x1c01000,0,1024);}
+#endif
  Cpu c{};c.budget=1000000;c.r[4].w[0]=0x100;c.r[5].w[0]=G;c.r[29].w[0]=SP;c.r[31].w[0]=0x14278c;
  st32(SP+16,0x31ae04);st32(SP+32,0x312cb8);mapped_rows=0;draw_native(c,0,0);
 }
-void present_recipe(bool success=true){
- render_recipe();++tick;co.on_frame_submitted(ram(),tick);
+void present_recipe(bool success=true,bool aspect=true){
+ render_recipe();++tick;co.on_frame_submitted(ram(),tick,aspect);
  bool ack=false;std::thread render([&]{ack=co.on_frame_presented(tick,success);});render.join();check(ack,"exact submitted ACK");co.frame_boundary(ram());
 }
 void click_recipe(int x=40,int y=147){auto result=transport.click(tick,(x*65536+639)/640,(y*65536+447)/448,false);check(result.buttons==0,"global LMB confirm");}
@@ -133,7 +145,7 @@ int main(int argc,char **argv){try{
   check(run_input()!=1&&ld32(0xadea30)==0,"duplicate/global confirm");
   check(ld32(0xadea28)==held,"Recipe changed the native held word");st32(0xadea28,0);
  }
- for(int failure=0;failure<23;++failure){
+ for(int failure=0;failure<24;++failure){
   birth_recipe();present_recipe(failure!=0);click_recipe(failure==1?301:40,failure==2?139:147);
   if(failure==3)transport.publish_environment({true,false,false,1});
   if(failure==4)transport.publish_environment({true,true,false,2});
@@ -144,9 +156,9 @@ int main(int argc,char **argv){try{
   if(failure==9){++tick;co.on_frame_submitted(ram(),tick);check(co.on_frame_presented(tick,true),"empty ACK");co.frame_boundary(ram());}
   if(failure==10){tick+=3;co.frame_boundary(ram());}
   if(failure==11)st16(L+20418,104);
-  if(failure==22)st32(0xadea28,0xffff0020u);
+  if(failure>=22)st32(0xadea28,failure==22?0xffff0020u:0x20u);
   if(failure==20){setup_cpu();g_cpu.budget=191;mapping_native(g_cpu,0,0);}else run_mapping();
-  if(failure==22){check(ld16(G+1088)==0,"held controller navigation lost arbitration");st32(0xadea28,0);}
+  if(failure>=22){check(ld16(G+1088)==0,"held controller navigation lost arbitration");st32(0xadea28,0);}
   if(failure==21){g_cpu.r[19].w[0]=R;g_cpu.r[14].sw[0]=-1;seam_313558(g_cpu);}
   if(failure==12)transport.publish_environment({false,true,false,1});
   if(failure==13)transport.publish_environment({true,true,true,1});
@@ -193,6 +205,33 @@ int main(int argc,char **argv){try{
  check(!desktop_input::keyboard_navigation().active(tick,transport.environment()),"recipe native exit retained lease");
  }
  transport.publish_environment({true,true,false,1});
+#ifdef AT1_TEST_WIDE_PACKETS
+ // Actual wide producer + immutable submit/ACK + original setter and confirm.
+ std::string wide_error;auto &wide=at1_widescreen::session();
+ check(wide.bind_cold_boot(std::span<const std::uint8_t>(reinterpret_cast<const std::uint8_t*>(elf.data()),elf.size()),wide_error),wide_error.c_str());
+ packet_mode=true;
+ for(int mode:{3,4})for(int scroll:{0,4}) {
+  transport.publish_environment({true,true,true,3});birth_recipe(mode,scroll);
+  check(wide.begin_frame(tick+1),"wide packet frame");present_recipe();
+  auto prior=dispatch_count;click_recipe(40,147);run_mapping();
+  check(dispatch_count==prior,"uncompressed old X hit wide list");
+  click_recipe(110,147);run_mapping();
+  check(dispatch_count==prior+1&&ld16(G+1088)==scroll+1,"wide actual packet -> ACK -> original Recipe mapping");
+  check(run_input()==1,"wide original Recipe confirm");wide.finish_frame(tick);
+ }
+ for(int failure=0;failure<4;++failure){
+  birth_recipe();check(wide.begin_frame(tick+1),"wide refusal frame");
+  packet_mode=failure!=0;
+  present_recipe(failure!=1,failure!=2);
+  if(failure==3)transport.publish_environment({true,true,true,4});
+  auto prior=dispatch_count;click_recipe(40,147);run_mapping();
+  check(dispatch_count==prior,"uncompressed old X hit wide list");
+  click_recipe(110,147);run_mapping();
+  check(dispatch_count==prior,"unproven/failed ACK/wrong aspect/stale viewport admitted");
+  wide.finish_frame(tick);transport.publish_environment({true,true,true,3});
+ }
+ transport.publish_environment({true,true,false,5});packet_mode=false;
+#endif
  // No detached fallback is installed after reset/unwind/cancel.
  birth_recipe();present_recipe();click_recipe();co.cancel();run_mapping();check(run_input()!=1,"cancel kept recipe click");
  std::cout<<"recipe desktop kernel/coordinator PASS\n";return 0;

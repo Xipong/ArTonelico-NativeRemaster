@@ -19,7 +19,7 @@ def main():
  before=pointer.DESKTOP_INCLUDE+src['0007'].replace(pointer.READ_PREFIX+pointer.READ+pointer.AND,pointer.READ_PREFIX+replacement+pointer.AND,1)
  src['0007']=recipe.transform_unit('unit_0007.cpp',before,desktop_modal=True)
  src['0082']=recipe.transform_unit('unit_0082.cpp',src['0082'],desktop_modal=True)
- f=(ROOT/'tests/items_confirmation_kernel_fixture.cpp').read_text().split('// ORIGINAL FIXTURE HERE')[0]
+ f=(ROOT/'tests/items_kernel_host.hpp').read_text()
  start=cpp.index('namespace ps2 {');end=cpp.index('using namespace ps2;');cpp=cpp[:start]+f+cpp[end:]
  specs=[('0077','buy_qty',0x2dc5e8,0x2dc650),('0077','sell_qty',0x2dcf9c,0x2dd004),('0082','quantity_draw',0x30944c,0x309598),('0082','quantity_input',0x3093d4,0x30944c),('0082','quantity_hide',0x3095e4,0x30961c),('0007','numeric',0x11f7e4,0x11fa80),('0007','increase',0x11fa80,0x11fb28),('0007','decrease',0x11fb28,0x11fbf0),('0007','reset_descriptors',0x11d770,0x11d94c),('0006','template_draw',0x119060,0x119088),('0005','template_loop',0x1163b0,0x116420)]
  declarations=''.join(f'void {n}(Cpu&,unsigned,unsigned);\n' for u,n,a,b in specs)

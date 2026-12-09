@@ -1,6 +1,5 @@
 #define main unused_ui_fixture_main
 #define UI_TEST_DIALOGUE_ADMISSION
-#define UI_TEST_CORE_HAS_SHARED_HEAP
 #include "../native_ui_text_test.cpp"
 #undef main
 #include "units.hpp"

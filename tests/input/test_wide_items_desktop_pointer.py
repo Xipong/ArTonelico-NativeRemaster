@@ -28,14 +28,14 @@ class WideItemsDesktop(unittest.TestCase):
     endpoints=(ROOT/'tests/items_source_endpoints.hpp').read_text()
     endpoints=endpoints.replace('void unit_0005(Cpu &c,unsigned e,unsigned d) {','void unit_0005(Cpu &c,unsigned e,unsigned d) {\n if(e==24){caps(c,d);return;}if(e==39){fill(c,d);return;}')
     endpoints=endpoints.replace('if(e==270) {c.pc=c.r[31].w[0];return;}','if(e==270) {if(packet_mode)strip(c,d);else c.pc=c.r[31].w[0];return;}')
-    f=(ROOT/'tests/wide_items_desktop_fixture.cpp').read_text().split('// ORIGINAL FIXTURE HERE')
+    f=(ROOT/'tests/items_desktop_fixture.cpp').read_text().split('// ORIGINAL FIXTURE HERE')
     with tempfile.TemporaryDirectory() as d:
       path=Path(d);source=path/'items-desktop.cpp';binary=path/'items-desktop'
       source.write_text(controlled_geometry('#include "at1_battle_hud.hpp"\n#include "at1_widescreen.hpp"\n#include "desktop_pointer.hpp"\n#include "at1_desktop_pointer.hpp"\n#include AT1_KERNEL_CPP\n#include "ps2/generated.hpp"\n#include <fstream>\n#include <iostream>\n#include <cstring>\n#include <vector>\n#include <thread>\n'+f[0]+prefix+endpoints+bodies+f[1], wide_geometry='true'))
       inc=[*ITEMS_KERNEL_INCLUDES]
       flags=['-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie'] if os.environ.get('AT1_SYSTEM_MENU_SANITIZE')=='1' else []
 
-      command=[*shlex.split(os.environ.get('CXX','g++ -mavx2')),'-std=c++20','-O1','-g','-Wno-attributes','-ffunction-sections','-fdata-sections','-pthread',*flags,*inc,'-DAT1_KERNEL_CPP="'+str(ROOT/'upstream/runtime/runtime/src/kernel.cpp')+'"',str(source),*WIDE_LIST_KERNEL_SOURCES,'-Wl,--gc-sections','-o',str(binary)]
+      command=[*shlex.split(os.environ.get('CXX','g++ -mavx2')),'-std=c++20','-DAT1_TEST_WIDE_PACKETS','-O1','-g','-Wno-attributes','-ffunction-sections','-fdata-sections','-pthread',*flags,*inc,'-DAT1_KERNEL_CPP="'+str(ROOT/'upstream/runtime/runtime/src/kernel.cpp')+'"',str(source),*WIDE_LIST_KERNEL_SOURCES,'-Wl,--gc-sections','-o',str(binary)]
       result=subprocess.run(command,capture_output=True,text=True,timeout=240);self.assertEqual(result.returncode,0,result.stdout+result.stderr)
       result=subprocess.run([str(binary),os.environ['AT1_ELF']],capture_output=True,text=True,timeout=60);self.assertEqual(result.returncode,0,result.stdout+result.stderr);print(result.stdout)
 if __name__=='__main__':unittest.main()

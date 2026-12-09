@@ -10,7 +10,7 @@ import pytest
 
 
 ROOT = Path(__file__).resolve().parents[2]
-ELF = ROOT / 'game-data/boot.elf'
+ELF = Path(os.environ.get('AT1_ELF', ROOT / 'game-data/boot.elf'))
 NATIVE = ROOT / 'native'
 RUNTIME = ROOT / 'upstream/runtime/runtime'
 HASH = lambda b: hashlib.sha256(b).digest()
@@ -34,8 +34,25 @@ def compact_payload(digest, events, rows):
 
 
 @pytest.fixture(scope='module')
-def build(tmp_path_factory):
+def probe(tmp_path_factory):
     tmp = tmp_path_factory.mktemp('text-source-binding')
+    command = [
+        *shlex.split(os.environ.get('CXX', 'g++')), '-std=c++20', '-O2',
+        '-ffunction-sections', '-fdata-sections', '-I' + str(NATIVE), '-I' + str(RUNTIME / 'include'),
+        ROOT / 'tests/ui/text_source_binding_cpu.cpp', NATIVE / 'at1_story_controls.cpp',
+        '-Wl,--gc-sections', '-o', tmp / 'probe',
+    ]
+    if os.environ.get('AT1_TEXT_SANITIZE') == '1':
+        command += ['-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-fno-omit-frame-pointer', '-no-pie']
+    subprocess.run(command, check=True, timeout=90)
+    return tmp
+
+
+@pytest.fixture(scope='module')
+def build(probe):
+    if not ELF.is_file() and 'AT1_ELF' not in os.environ:
+        pytest.skip('set AT1_ELF to the Japanese retail executable')
+    tmp = probe
     elf = ELF.read_bytes()
     digest = HASH(elf)
     evd = evd_of(2)
@@ -53,15 +70,6 @@ def build(tmp_path_factory):
         payload = compact_payload(digest, [(1, evd), (2, evd)], [(*identity, replacement) for identity in rows])
         (tmp / (name + '.at1ru')).write_bytes(payload + HASH(payload))
 
-    command = [
-        *shlex.split(os.environ.get('CXX', 'g++')), '-std=c++20', '-O2',
-        '-ffunction-sections', '-fdata-sections', '-I' + str(NATIVE), '-I' + str(RUNTIME / 'include'),
-        ROOT / 'tests/ui/text_source_binding_cpu.cpp', NATIVE / 'at1_story_controls.cpp',
-        '-Wl,--gc-sections', '-o', tmp / 'probe',
-    ]
-    if os.environ.get('AT1_TEXT_SANITIZE') == '1':
-        command += ['-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-fno-omit-frame-pointer', '-no-pie']
-    subprocess.run(command, check=True, timeout=90)
     return tmp
 
 
@@ -75,9 +83,8 @@ def test_scoped_rpk_binding(build, mode):
     assert result.stdout.strip() == 'PASS ' + mode
 
 
-def test_guest_byte_validation_and_ram_boundaries(build):
-    result = subprocess.run([build / 'probe', 'guest-bytes', build / 'normal.at1ru',
-                             ELF, build / 'event'],
+def test_guest_byte_validation_and_ram_boundaries(probe):
+    result = subprocess.run([probe / 'probe', 'guest-bytes'],
                             check=True, text=True, capture_output=True, timeout=10)
     assert result.stdout.strip() == 'PASS guest-bytes'
 

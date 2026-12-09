@@ -595,7 +595,7 @@ private:
     // and at a probe. Only write_unit asks, for an instruction it writes in its place: a delay
     // slot keeps its flags, the branch it belongs to comes between it and whatever follows.
     bool vu0_flags_unseen(const Insn &i) {
-        if (vu0_old_ || vu0_flag_effect(i) != Vu0Flags::Sets) return false;
+        if (vu0_flag_effect(i) != Vu0Flags::Sets) return false;
         return vu0_flags_dead(i.pc, [&](std::uint32_t a, Insn &next) {
             if (!in_unit(a) || !p_.is_code(a) || labels_.count(a) || options_.probes.count(a)) return false;
             next = at(a);
@@ -604,10 +604,8 @@ private:
     }
 
     // The name of a helper of the first vector unit (runtime/include/ps2/vu.hpp). The four-lane forms end in 4; the ones
-    // that set flags take whether the flags are wanted as a template argument. PS2_VU0_HELPERS=old in the environment
-    // writes the calls of the one-lane helpers as before (to compare the two, or to rule the new ones out).
+    // that set flags take whether the flags are wanted as a template argument.
     std::string vu_name(const char *op, bool sets_flags = true) const {
-        if (vu0_old_) return op;
         const std::string_view o = op;
         const std::string name = o == "mr32" ? "mr32_4" : std::string(o) + "4";
         return sets_flags ? name + (flags_dead_ ? "<0>" : "<1>") : name;
@@ -964,7 +962,7 @@ private:
         }
         case Vftoi0: case Vftoi4: case Vftoi12: case Vftoi15: {
             const int frac = i.op == Vftoi0 ? 0 : i.op == Vftoi4 ? 4 : i.op == Vftoi12 ? 12 : 15;
-            line(std::format("vu::{}(c.vu0, {}u, {}u, {}u, {});", vu0_old_ ? "ftoi" : "ftoi4", i.dest(), i.ft(), i.fs(), frac));
+            line(std::format("vu::ftoi4(c.vu0, {}u, {}u, {}u, {});", i.dest(), i.ft(), i.fs(), frac));
             break;
         }
         case Vabs: line(std::format("vu::{}(c.vu0, {}u, {}u, {}u);", vu_name("abs", false), i.dest(), i.ft(), i.fs())); break;
@@ -1012,7 +1010,6 @@ private:
     std::uint32_t base_{};
     std::set<std::uint32_t> labels_;
     bool flags_dead_{};  // the instruction simple() is writing sets vector-unit flags that nothing can see (vu0_flags_unseen)
-    const bool vu0_old_ = [] { const char *e = std::getenv("PS2_VU0_HELPERS"); return e && std::string_view(e) == "old"; }();
     const bool countdown_off_ = [] { const char *e = std::getenv("PS2_EE_COUNTDOWN"); return e && std::string_view(e) == "0"; }();
     std::size_t unserved_{};  // branch targets without a label that left through the dispatcher (see unserved())
     std::string *capture_{};

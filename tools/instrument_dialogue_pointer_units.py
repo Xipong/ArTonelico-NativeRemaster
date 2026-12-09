@@ -12,8 +12,8 @@ import json
 import re
 from pathlib import Path
 import struct
-from instrument_fastboot_units import plain_path, read_inputs, sha
-from aot_stage import publish
+from instrument_fastboot_units import plain_path, sha
+from aot_stage import AotStage, file_hashes
 
 ELF_SHA256 = '2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15'
 UNIT_SHA256 = {
@@ -147,19 +147,18 @@ def predecessor(name, current):
 
 
 def instrument(folder, output, elf):
-    folder, output = plain_path(folder), plain_path(output)
-    if output.exists() or output.resolve().is_relative_to(folder.resolve()) or folder.resolve().is_relative_to(output.resolve()):
-        raise ValueError('fresh non-overlapping output required')
-    files = read_inputs(folder)
-    if RECEIPT in files or any(b'at1_dialogue_pointer' in b for n,b in files.items() if n.endswith('.cpp')):
+    stage = AotStage(folder, output, RECEIPT)
+    files = stage.inputs
+    if any(b'at1_dialogue_pointer' in b for n,b in files.items() if n.endswith('.cpp')):
         raise ValueError('already dialogue-instrumented')
     binding = elf_binding(elf)
     changed = {n: transform_unit(n, files[n].decode()).encode() for n in UNIT_SHA256}
     transformed = dict(files, **changed)
     project = Path(__file__).resolve().parents[1]
+    before = file_hashes(files)
     receipt = {'format': 'at1-dialogue-pointer-output-v2', 'elf': binding,
-               'input': {n: sha(b) for n,b in files.items()},
-               'output': {n: sha(b) for n,b in transformed.items()},
+               'input': before,
+               'output': stage.output_hashes(transformed, before),
                'hooks': ['PRE 001401E0', 'PRE 001401EC (original draw returned)', 'READ 0013EBCC',
                          'PRE 0013E4C0 pool reset', 'PRE 0013EFF8 message birth/reuse']+
                         [f'PRE STORE {pc:08X} message retire' for pc,*_ in LIFETIME],
@@ -167,9 +166,7 @@ def instrument(folder, output, elf):
                'module': {n: sha((project/'native'/n).read_bytes()) for n in
                           ('at1_dialogue_pointer.hpp', 'at1_dialogue_pointer.cpp',
                            'at1_guest_source_ram.hpp', 'at1_source_ram_view.hpp')}}
-    if files != read_inputs(folder):
-        raise ValueError('generated input changed during copy')
-    return publish(output, transformed, RECEIPT, receipt)
+    return stage.publish(transformed, receipt)
 
 
 if __name__ == '__main__':

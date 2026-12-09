@@ -1,4 +1,6 @@
+#include "fixtures/ee_ram_only.hpp"
 #include "native_ink_reference.hpp"
+#include "retail_ee_ram.hpp"
 #include "../native/at1_text_renderer.hpp"
 // CPU-only native observer: actual generated instruction slices, controlled
 // memory/font/cache/packet state. No game launch, fake native success or GS ack.
@@ -26,22 +28,11 @@ unsigned dialogue_budget=5000000, before_refusal_preempts{}, after_refusal_preem
 int dialogue_origin_x=111,dialogue_origin_y=188;
 bool native_refusal_observed=false;
 namespace ps2 {
-std::uint8_t g_ram[kRamSize]{},g_spr[kScratchpadSize]{};
-std::uint8_t slow_ld8(std::uint32_t){throw std::runtime_error("unexpected MMIO ld8");}
-std::uint16_t slow_ld16(std::uint32_t){throw std::runtime_error("unexpected MMIO ld16");}
-std::uint32_t slow_ld32(std::uint32_t){throw std::runtime_error("unexpected MMIO ld32");}
-void slow_st8(std::uint32_t,std::uint8_t){throw std::runtime_error("unexpected MMIO st8");}
-void slow_st16(std::uint32_t,std::uint16_t){throw std::runtime_error("unexpected MMIO st16");}
-void slow_st32(std::uint32_t,std::uint32_t){throw std::runtime_error("unexpected MMIO st32");}
 bool preempt(Cpu &c){
     if(dialogue_budget==5000000)throw std::runtime_error("unexpected scheduler boundary");
     ++(native_refusal_observed?after_refusal_preempts:before_refusal_preempts);
     c.budget=dialogue_budget;return true;
 }
-std::uint64_t slow_ld64(std::uint32_t){throw std::runtime_error("unexpected MMIO ld64");}
-void slow_st64(std::uint32_t,std::uint64_t){throw std::runtime_error("unexpected MMIO st64");}
-void slow_ld128(std::uint32_t,Reg128&){throw std::runtime_error("unexpected MMIO ld128");}
-void slow_st128(std::uint32_t,const Reg128&){throw std::runtime_error("unexpected MMIO st128");}
 void breakpoint(Cpu&,std::uint32_t pc){throw std::runtime_error("unexpected native breakpoint "+std::to_string(pc));}
 std::uint32_t cfc2(Cpu&,std::uint32_t){throw std::runtime_error("unexecuted VU control boundary");}
 }
@@ -50,13 +41,6 @@ bool allocate_text_blob(Cpu&,std::uint32_t,std::uint32_t,std::span<const TextPro
     throw std::runtime_error("unexecuted checked allocator boundary");
 }
 }
-#ifndef UI_TEST_CORE_HAS_SHARED_HEAP
-namespace ps2::at1_text {
-bool reserve_external_text_blob(std::span<const std::uint8_t>,std::uint32_t&,std::string&){throw std::runtime_error("unexecuted shared heap reserve boundary");}
-bool ensure_external_text_blob(Cpu&,std::uint32_t,std::string&){throw std::runtime_error("unexecuted shared heap ensure boundary");}
-std::uint32_t external_text_address(std::uint32_t,std::size_t){throw std::runtime_error("unexecuted shared heap address boundary");}
-}
-#endif
 constexpr unsigned object_address=0x1700000,packet_context=0x1710000,packets=0x1720000;
 constexpr unsigned field_context=0xade9c0;
 namespace menu_draw_fixture {
@@ -576,14 +560,7 @@ int main(int argc,char **argv) {try {
 #else
     check(argc==3,"ELF PACKAGE");
 #endif
-    auto elf=at1_text::read_file(argv[1],16u<<20);
-    // Load all authentic PT_LOAD bytes into normal guest RAM, no code patches.
-    auto ph=at1_text::word(elf,28);auto count=elf[44]|(unsigned(elf[45])<<8);
-    for(unsigned i=0;i<count;++i) {
-        auto off=ph+32*i;if(at1_text::word(elf,off)!=1)continue;
-        auto file=at1_text::word(elf,off+4),va=at1_text::word(elf,off+8),n=at1_text::word(elf,off+16);
-        check(va+n<=kRamSize&&file+n<=elf.size(),"ELF fixture span");std::copy(elf.begin()+file,elf.begin()+file+n,g_ram+va);
-    }
+    const auto elf = fixture::load_retail_ram(argv[1]);
     at1_text::NativeFontConfig font;std::string why;
 #if defined(UI_TEST_DIALOGUE_RECOVERY)
     native_dialogue_transitions();

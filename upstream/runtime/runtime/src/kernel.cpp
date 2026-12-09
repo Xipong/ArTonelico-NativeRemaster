@@ -582,19 +582,22 @@ bool allocate_text_blob(Cpu &c, std::uint32_t continuation, std::uint32_t bytes,
     }
 }
 
-// All of these menu callbacks run the same two retail setters. Keep the
-// caller-specific RAM/stack proofs next to the corresponding menu entry point.
+// Keep each retail menu caller’s RAM and stack proof at its entry point.
 static bool menu_ram(std::uint32_t address, std::uint32_t bytes) {
     return address >= 0x100000 && address <= kRamSize && bytes <= kRamSize - address;
 }
 
-static Thread *menu_thread(Cpu &c, int reserve) {
+static Thread *menu_thread(Cpu &c) {
     Thread *t = current();
     if (&c != &g_cpu || std::this_thread::get_id() != g_ee_thread || !t ||
         t->status != kRun || t->wait != kWaitNone || g_recipe_call || g_battle_call || g_text_call ||
         g_in_handler || !g_guest_calls.empty() || g_reschedule || !g_pending_alarms.empty() ||
-        halted() || must_unwind() || (c.cop0[12] & 7) != 1 || c.budget < reserve) return nullptr;
+        halted() || must_unwind() || (c.cop0[12] & 7) != 1) return nullptr;
     return t;
+}
+
+static Thread *menu_thread(Cpu &c, int reserve) {
+    return c.budget >= reserve ? menu_thread(c) : nullptr;
 }
 
 static std::uint64_t code_fingerprint(unsigned address, unsigned bytes) {
@@ -605,10 +608,10 @@ static std::uint64_t code_fingerprint(unsigned address, unsigned bytes) {
 
 template<class Args, class Result>
 static void run_menu_setter(Cpu &c, Thread *t, unsigned setter, unsigned continuation,
-                            int reserve, Args set_args, Result result_valid) {
+                            int reserve, bool &in_call, Args set_args, Result result_valid) {
     const Cpu saved = c;
     const int thread_id = g_current, wait_id = t->wait_id;
-    g_recipe_call = true;
+    in_call = true;
     try {
         set_args();
         c.r[31].sd[0] = continuation;
@@ -622,7 +625,7 @@ static void run_menu_setter(Cpu &c, Thread *t, unsigned setter, unsigned continu
         const auto budget = c.budget;
         c = saved;
         c.budget = budget;
-        g_recipe_call = false;
+        in_call = false;
     } catch (...) {
         // Once the setter has written guest RAM it is too late to roll back.
         halt("AT1 menu setter partial execution; cold restart required");
@@ -651,7 +654,7 @@ static bool focus_list_row(Cpu &c, Thread *t, unsigned continuation, unsigned wi
         code_fingerprint(0x11f31c, 0xb4) != 0x5b50e20197d1ea9cull) return false;
 
     const int next_scroll = std::clamp(scroll, ordinal - visible + 1, ordinal);
-    run_menu_setter(c, t, 0x142f00, continuation, 192, [&] {
+    run_menu_setter(c, t, 0x142f00, continuation, 192, g_recipe_call, [&] {
         c.r[4].sd[0] = widget;
         c.r[5].sd[0] = ordinal;
     }, [&] {
@@ -680,7 +683,7 @@ static bool move_menu_selector(Cpu &c, Thread *t, unsigned selector, unsigned co
                                int x, int y, int next_x, int next_y) {
     if (code_fingerprint(0x11efbc, 0x27c) != 0x08db822836cdaa01ull) return false;
     if (x != next_x || y != next_y) {
-        run_menu_setter(c, t, 0x11efbc, continuation, reserve, [&] {
+        run_menu_setter(c, t, 0x11efbc, continuation, reserve, g_recipe_call, [&] {
             c.r[4].sd[0] = selector;
             c.r[5].sd[0] = next_x - x;
             c.r[6].sd[0] = next_y - y;
@@ -850,20 +853,27 @@ bool select_items_target(Cpu &c,std::uint32_t owner,std::uint32_t parent,int cho
     return move_menu_selector(c, t, selector, 0x328070, 256, x, y, choice % 2, choice / 2);
 }
 
+// A live actor ID must identify a single slot, including across opposing sides.
+static std::uint32_t battle_actor_for(std::uint32_t owner, std::uint32_t id) {
+    std::uint32_t result = 0;
+    for (unsigned slot = 0; slot < 23; ++slot) {
+        const auto actor = owner + 0xdfee0 + 35904 * slot;
+        if (ld8(actor + 35817) && ld32(actor + 36) == id) {
+            if (result) return 0;
+            result = actor;
+        }
+    }
+    return result;
+}
+
 bool set_battle_pointer_focus(Cpu &c, std::uint32_t continuation,
                               std::uint32_t ring, int ordinal) {
-    auto ram=[](std::uint32_t a,std::uint32_t n) {
-        return a>=0x100000 && a<=kRamSize && n<=kRamSize-a;
-    };
-    Thread *t=current();
-    if (&c!=&g_cpu || std::this_thread::get_id()!=g_ee_thread || !t ||
-        t->status!=kRun || t->wait!=kWaitNone || g_battle_call || g_recipe_call || g_text_call ||
-        g_in_handler || !g_guest_calls.empty() || g_reschedule || !g_pending_alarms.empty() ||
-        halted() || must_unwind() || (c.cop0[12]&7)!=1 || c.budget<battle_pointer_setter_budget) return false;
+    Thread *t = menu_thread(c, battle_pointer_setter_budget);
+    if (!t) return false;
     const auto owner=ld32(0x863dd0), sp=c.r[29].w[0];
-    if (continuation!=0x2b9df4 || !owner || (owner&15) || !ram(owner,0x1b2ba0) ||
+    if (continuation!=0x2b9df4 || !owner || (owner&15) || !menu_ram(owner,0x1b2ba0) ||
         ring!=owner+0xc4e80 || c.r[16].w[0]!=ring || c.r[18].w[0]!=owner ||
-        c.r[28].w[0]!=0xa7ea70 || (sp&15) || sp<0xd27c90 || !ram(sp-192,320) ||
+        c.r[28].w[0]!=0xa7ea70 || (sp&15) || sp<0xd27c90 || !menu_ram(sp-192,320) ||
         (sp-192<owner+0x1b2ba0 && owner<sp+128) ||
         (t->stack_size && (sp-192<t->stack || std::uint64_t(sp)+128>std::uint64_t(t->stack)+t->stack_size)) ||
         ld32(sp+16)!=0x1d0704 || ld32(sp+64)!=0x1cf874 || ld32(sp+120)!=0x1e1214 ||
@@ -877,16 +887,9 @@ bool set_battle_pointer_focus(Cpu &c, std::uint32_t continuation,
         ld32(ring+1464)!=ld32(ring+1468) || ld32(ring+1516)!=128 ||
         ld8(ring+40+ordinal)!=3 || ld8(ring+1144+32*ordinal)!=3 || at1_battle_pointer::pad_activity(ld32(0xadea30),ld32(0xadea28))) return false;
     const auto turn=std::uint32_t(at1_battle_initiative::encounter.acting(owner));
-    std::uint32_t actor=0;
-    for (unsigned slot=0;slot<23;++slot) {
-        const auto a=owner+0xdfee0+35904*slot;
-        if (ld8(a+35817) && ld32(a+36)==turn) {
-            if (actor || ld32(a+32)!=0) return false;
-            actor=a;
-        }
-    }
+    const auto actor = battle_actor_for(owner, turn);
     const auto id=ld16(ring+1444+2*ordinal);
-    if (!actor || id>9) return false;
+    if (!actor || ld32(actor+32)!=0 || id>9) return false;
     const auto source=0x4a3468u+96u*id;
     auto same_command=[&] {
         return std::uint32_t(at1_battle_initiative::encounter.acting(owner))==turn &&
@@ -905,60 +908,34 @@ bool set_battle_pointer_focus(Cpu &c, std::uint32_t continuation,
         {0x341f68,0x28,0x20267b9a1b49ff56ull},{0x341f90,0x78,0x4a8dd9dd4615a55dull},
         {0x342158,0xa8,0x116375f60e648245ull}};
     for (auto s:code) if (!has_code(s.address) || code_fingerprint(s.address,s.size)!=s.hash) return false;
-    const Cpu saved=c;
-    const int identity=g_current, wait_id=t->wait_id;
-    g_battle_call=true;
-    auto fatal=[&]() -> void {
-        halt("AT1 battle setter partial execution; cold restart required");
-        throw std::runtime_error("AT1 checked battle setter invariant failed");
-    };
-    try {
-        c.r[4].sd[0]=ring; c.r[5].sd[0]=ordinal;
-        c.r[31].sd[0]=continuation; c.pc=0x2baa74;
-        // Original closure only. Budget proof for count<=10 (including clear):
-        // selector init <=7219+7*N; setter13, rebuild fixed46, phase<=24;
-        // per item flag9 + layout38 + identity10 + rotate<=98.
-        // <=7302+162*N<=8922 < reserve9216. Deepest stack:16+128+16+32.
-        // Keep ordinary generated safepoints; NEVER refill or mask interrupts.
-        dispatch(c,0,0);
-        if (halted() || c.pc!=continuation || c.budget<0 || c.budget>=saved.budget ||
-            saved.budget-c.budget>battle_pointer_setter_budget ||
-            g_current!=identity || current()!=t || t->status!=kRun || t->wait!=kWaitNone ||
-            t->wait_id!=wait_id || must_unwind() || c.r[29].w[0]!=sp || c.cop0[12]!=saved.cop0[12] ||
-            ld32(0x863dd0)!=owner || ld32(ring+1440)!=unsigned(count) ||
-            ld16(ring+1068)!=ordinal || ld32(ring+1464)!=ld32(ring+1468) || !same_command()) fatal();
-        for (int i=0;i<count;++i) if (ld8(ring+40+i)!=ld8(ring+1144+32*i)) fatal();
-        const auto budget=c.budget;
-        c=saved; c.budget=budget; g_battle_call=false;
+    // For N<=10, the original selector initialization, phase and per-item
+    // layout/rotation cost at most 7302 + 162*N cycles. Maximum stack use
+    // is 16 + 128 + 16 + 32 bytes. Keep the generated budget safepoints.
+    run_menu_setter(c, t, 0x2baa74, continuation, battle_pointer_setter_budget, g_battle_call, [&] {
+        c.r[4].sd[0] = ring;
+        c.r[5].sd[0] = ordinal;
+    }, [&] {
+        if (must_unwind() || ld32(0x863dd0) != owner || ld32(ring+1440) != unsigned(count) ||
+            ld16(ring+1068) != ordinal || ld32(ring+1464) != ld32(ring+1468) || !same_command()) return false;
+        for (int i=0; i<count; ++i)
+            if (ld8(ring+40+i) != ld8(ring+1144+32*i)) return false;
         return true;
-    } catch (...) {
-        // Partial original RAM effects cannot be rolled back or called success.
-        // Leave the real trap/CPU continuation intact; restart is required.
-        halt("AT1 checked battle setter failed; cold restart required");
-        throw;
-    }
+    });
+    return true;
 }
 
 bool set_battle_target_pointer_focus(Cpu &c, std::uint32_t continuation,
                                      std::uint32_t target, int target_id) {
     using namespace at1_battle_targets;
-    auto ram=[](std::uint32_t a,std::uint32_t n) {
-        return a>=0x100000 && a<=kRamSize && n<=kRamSize-a;
-    };
-    Thread *t=current();
-    if (&c!=&g_cpu || std::this_thread::get_id()!=g_ee_thread || !t ||
-        t->id!=g_current || t->status!=kRun || t->wait!=kWaitNone ||
-        g_battle_call || g_recipe_call || g_text_call || g_in_handler ||
-        !g_guest_calls.empty() || g_reschedule || !g_pending_alarms.empty() ||
-        halted() || (c.pc&kUnwind) || must_unwind() || hw::intc_pending() || hw::dmac_pending() ||
-        (c.cop0[12]&7)!=1) return false;
+    Thread *t = menu_thread(c);
+    if (!t || t->id != g_current || (c.pc & kUnwind) || hw::intc_pending() || hw::dmac_pending()) return false;
     const auto owner=ld32(0x863dd0), sp=c.r[29].w[0];
-    if (continuation!=0x1e2704 || !owner || (owner&15) || !ram(owner,0x1b2ba0) ||
+    if (continuation!=0x1e2704 || !owner || (owner&15) || !menu_ram(owner,0x1b2ba0) ||
         target!=owner+0xcce70 || c.r[4].w[0]!=target || c.r[20].w[0]!=owner ||
         c.r[31].w[0]!=0x1d14f8 || c.r[28].w[0]!=0xa7ea70 ||
-        (sp&15) || sp<0xd27c90 || !ram(sp-16,112) ||
+        (sp&15) || sp<0xd27c90 || !menu_ram(sp-16,112) ||
         (sp-16<owner+0x1b2ba0 && owner<sp+96) ||
-        !t->stack_size || !ram(t->stack,t->stack_size) || sp-16<t->stack ||
+        !t->stack_size || !menu_ram(t->stack,t->stack_size) || sp-16<t->stack ||
         std::uint64_t(sp)+96>std::uint64_t(t->stack)+t->stack_size ||
         ld32(sp+40)!=0x1cf874 || ld32(sp+88)!=0x1d12d8 ||
         ld32(continuation)!=0x27bdfff0 || !has_code(continuation) ||
@@ -971,26 +948,13 @@ bool set_battle_target_pointer_focus(Cpu &c, std::uint32_t continuation,
     if (count<1 || count>8 || horizontal_ids.size()!=ids.size() || selected<0 || selected>=count ||
         horizontal<0 || horizontal>=count || target_id<0 || target_id>32767 ||
         ld16(owner+0x1a8000+6340) || ld16(owner+0x1a8000+6342)) return false;
-    // Resolve actual IDs, never actor-slot ordinals. Duplicate live IDs are not
-    // a unique owner, even if one of the duplicates belongs to the other side.
-    auto actor_for=[&](std::uint32_t id) {
-        unsigned result=0;
-        for (unsigned slot=0;slot<23;++slot) {
-            const auto a=owner+0xdfee0+35904*slot;
-            if (ld8(a+35817) && ld32(a+36)==id) {
-                if (result) return 0u;
-                result=a;
-            }
-        }
-        return result;
-    };
-    const auto turn=std::uint32_t(at1_battle_initiative::encounter.acting(owner)), actor=actor_for(turn);
+    const auto turn=std::uint32_t(at1_battle_initiative::encounter.acting(owner)), actor=battle_actor_for(owner, turn);
     if (!actor || turn!=unsigned(plan->actor()) || ld32(actor+32)!=0 || ld16(actor+598) || ld16(actor+606))
         return false;
     int ordinal=-1, horizontal_ordinal=-1;
     for (int i=0;i<count;++i) {
         if (ids[i]<0) return false;
-        const auto a=actor_for(static_cast<unsigned>(ids[i]));
+        const auto a=battle_actor_for(owner, static_cast<unsigned>(ids[i]));
         if (!a || ld32(a+32)!=1 || !ld8(a+8) || !ld8(a+35792) ||
             !ld8(a+35793) || ld8(a+35815)) return false;
         for (int j=0;j<i;++j)

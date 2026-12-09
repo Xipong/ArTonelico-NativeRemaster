@@ -6,15 +6,13 @@ Requires existing UI/text hooks. Bind the complete input inventory, ELF and the
 reviewed complete name-consumer unit; fresh disjoint output only.
 """
 from __future__ import annotations
-import hashlib
 import json
 from pathlib import Path
 import re
 import struct
 from compile_native_text_overlay import BINDING
 from compile_native_ui_text import load_segments
-from instrument_text_units import inventory
-from aot_stage import bound_stage_cli, publish, load_sibling
+from aot_stage import AotStage, bound_stage_cli, file_hashes, load_sibling, read_inputs, sha
 
 input_identity = load_sibling(__file__, 'instrument_input_identity')
 
@@ -40,8 +38,6 @@ SOURCE_WORDS = {
     0x13233c: 0x27bdf790, 0x131440: 0x27bdffe0,
     0x968110: 0x118b58, 0x96814c: 0x117164,
 }
-
-def sha(b): return hashlib.sha256(b).hexdigest()
 
 def reviewed_original(source):
     """Recover the complete reviewed name/list predecessor without rewriting it."""
@@ -85,8 +81,11 @@ def consumer_original(source):
 
 
 def snapshot(folder, elf):
-    folder, elf = Path(folder), Path(elf)
-    data = elf.read_bytes()
+    return input_binding(read_inputs(folder), elf)
+
+
+def input_binding(inputs, elf):
+    data = Path(elf).read_bytes()
     if sha(data) != BINDING['elf_sha256']:
         raise ValueError('unsupported actual name ELF')
     segments = load_segments(data)
@@ -94,9 +93,9 @@ def snapshot(folder, elf):
         offsets = [off+pc-va for off, va, size, _ in segments if va <= pc and pc+4 <= va+size]
         if len(offsets) != 1 or struct.unpack_from('<I', data, offsets[0])[0] != word:
             raise ValueError(f'name source instruction/data drift {pc:08X}')
-    files = inventory(folder)
+    files = file_hashes(inputs)
     if files.get('unit_0005.cpp') not in REVIEWED_UNITS:
-        source = (folder/'unit_0005.cpp').read_text()
+        source = inputs['unit_0005.cpp'].decode()
         # Reapply is a separate useful error; never accept unknown source merely
         # because a caller generated a fresh inventory for it.
         if 'at1_name_text::draw_high' in source:
@@ -119,15 +118,10 @@ def snapshot(folder, elf):
             'source_identity': input_identity.capture(Path(__file__).resolve().parents[1], 'name_text')}
 
 def instrument(folder, output, elf, binding):
-    folder, output = Path(folder), Path(output)
-    if output.exists() or output.is_symlink(): raise ValueError('refusing existing name output')
-    if output.resolve().is_relative_to(folder.resolve()) or folder.resolve().is_relative_to(output.resolve()):
-        raise ValueError('name input/output overlap')
+    stage = AotStage(folder, output, 'at1-name-instrumentation.json')
     input_identity.require_current(binding)
-    if binding != snapshot(folder, elf): raise ValueError('name generated source binding drift')
-    files = {n: (folder/n).read_bytes() for n in binding['files']}
-    if {n: sha(b) for n,b in files.items()} != binding['files']:
-        raise ValueError('name input changed during copy')
+    if binding != input_binding(stage.inputs, elf): raise ValueError('name generated source binding drift')
+    files = stage.inputs
     sources = {n: b.decode() for n,b in files.items() if n.endswith('.cpp')}
     for pc in (0x13233c,0x1324fc):
         marker = f'if (ps2::at1_ui_text::observe(c, 0x{pc:08X}u)) return;'
@@ -161,8 +155,8 @@ def instrument(folder, output, elf, binding):
              'campaign_fill_rgb555':[fill for _,fill in campaign_rows],
              'outline':{'radius_pixels':1,'native_canvas_density':4,'speaker_em_px':24,'speaker_max_ink_width_px':114,
                         'fill_rgb555':[0x1918,0x5138,0x592e,0x2a26,0x09f8,0x2a26,0x592e,0x5138,0x65a6,0x39ce,0x09f8]},
-             'files':{n:sha(b) for n,b in transformed.items()}}
-    return publish(output, transformed, 'at1-name-instrumentation.json', receipt)
+             'files':stage.output_hashes(transformed, binding['files'])}
+    return stage.publish(transformed, receipt)
 
 def main():
     result = bound_stage_cli(__doc__, snapshot, instrument)

@@ -1,6 +1,6 @@
 """Production Items kernel/coordinator + pinned actual AOT; no full game build."""
 from pathlib import Path
-from items_kernel_sources import ITEMS_KERNEL_INCLUDES, ITEMS_KERNEL_SOURCES, controlled_geometry
+from items_kernel_sources import ITEMS_KERNEL_INCLUDES, ITEMS_KERNEL_SOURCES, controlled_geometry, selector_fixture
 import os,shlex,tempfile,subprocess,unittest
 import test_native_items_pointer as original
 ROOT=Path(__file__).resolve().parents[1]
@@ -19,7 +19,7 @@ class CategoryKernel(unittest.TestCase):
     bodies=bodies.replace('L_00142338:\n','L_00142338:\n'+common+'list_begin,ram());\n',1)
     bodies=bodies.replace('L_002C4CA8:\n','L_002C4CA8:\nps2::at1_desktop_pointer::session().items_observe(c,0x2c4ca8,ram());\n',1)
     bodies=bodies.replace('set32(c.r[15],fixture_operand);','set32(c.r[15],ps2::at1_desktop_pointer::session().selector_pressed(c,std::span<std::uint8_t>(g_ram,kRamSize),ld32(0xadea30)));')
-    f=(ROOT/'tests/items_category_kernel_fixture.cpp').read_text().split('// ORIGINAL FIXTURE HERE')
+    f=selector_fixture('category')
     with tempfile.TemporaryDirectory() as d:
       path=Path(d);source=path/'items-desktop.cpp';binary=path/'items-desktop'
       source.write_text(controlled_geometry('#include "desktop_pointer.hpp"\n#include "at1_desktop_pointer.hpp"\n#include AT1_KERNEL_CPP\n#include "ps2/generated.hpp"\n#include <fstream>\n#include <iostream>\n#include <cstring>\n#include <vector>\n#include <thread>\n'+f[0]+prefix+(ROOT/'tests/items_source_endpoints.hpp').read_text()+bodies+f[1]))

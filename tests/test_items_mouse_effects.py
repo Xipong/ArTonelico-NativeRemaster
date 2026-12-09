@@ -31,7 +31,7 @@ def main():
  prefix+=boundaries+dispatchers
  prefix=prefix.replace('st16(c+112,100+i)','st16(c+112,i)').replace('P+29436,104','P+29436,119').replace('T+54924,104','T+54924,119')
  bodies+=effect_bodies
- f=(ROOT/'tests/items_confirmation_kernel_fixture.cpp').read_text().split('// ORIGINAL FIXTURE HERE')[0]
+ f=(ROOT/'tests/items_kernel_host.hpp').read_text()
  support='''
 namespace ps2 {void dispatch(Cpu&c,unsigned,unsigned d){check(c.pc==0x11efbc,"only original target mover");category_move_native(c,0,d);}}
 void setup_cpu(){using namespace ps2::kernel;stopped=false;g_text_call=g_recipe_call=g_battle_call=g_in_handler=g_reschedule=false;g_guest_calls.clear();g_pending_alarms.clear();g_threads.clear();Thread t;t.id=1;t.status=kRun;t.stack=T-0x1000;t.stack_size=0x20000;g_threads[1]=t;g_current=1;g_ee_thread=std::this_thread::get_id();g_cpu={};g_cpu.r[28].sd[0]=0xa7ea70;g_cpu.cop0[12]=0x70010c01;g_cpu.budget=100000;st32(T-16,0x328620);}

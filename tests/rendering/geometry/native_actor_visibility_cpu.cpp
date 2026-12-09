@@ -3,6 +3,7 @@
 #include "at1_widescreen.hpp"
 #include "at1_scene_capture.hpp"
 #include "at1_effect_surface_source.hpp"
+#include "at1_effect_graph_state.hpp"
 #include "at1_hse_screen.hpp"
 #include "ps2/generated.hpp"
 #include "at1/effect_hse_projected.hpp"
@@ -594,11 +595,23 @@ void verify_battle_camera_fit() {
     ::at1::camera::publish_x_scale(.75f);
 }
 
-ps2::at1_authored_effect_ingress::Submission admitted_effect() {
-    namespace ingress=ps2::at1_authored_effect_ingress;
-    auto receipt=std::make_shared<ingress::Receipt>(1,1,1);
-    receipt->complete(ingress::Admission::staged);
-    return {1,0,std::move(receipt)};
+// v61 stored a committed effect and the exact suspended retail writer. The
+// host retired material tails only when resuming this saved continuation.
+at1_effect_graph_cut::Snapshot committed_root(const Cpu &c, at1_effect_graph_cut::Author author) {
+    namespace cut = at1_effect_graph_cut;
+    check(cut::can_begin(c, author), "invalid source owner for saved effect");
+    const auto stack = c.r[29].w[0];
+    return {true, stack, c.r[16].w[0], ld64(stack+8), 1, 0, 0, 0,
+            unsigned(cut::detail::eligible_route(c, author)), c.r[31].w[0]};
+}
+void resume_committed(at1_effect_graph_cut::Snapshot checkpoint, Cpu &c) {
+    namespace cut = at1_effect_graph_cut;
+    checkpoint.next_pc = c.pc;
+    checkpoint.next_sp = c.r[29].w[0];
+    checkpoint.next_ra = c.r[31].d[0];
+    cut::restore(checkpoint, c);
+    cut::before_dispatch(c, checkpoint.guest, false);
+    check(cut::pending(), "saved effect owner did not resume");
 }
 
 void verify_effect_sources() {
@@ -624,6 +637,34 @@ void verify_effect_sources() {
     set32(original.r[4],object);set32(original.r[29],sp);set32(original.r[31],0xdeadbeef);
     original_hse::run(original);check(original.pc==0xdeadbeef,"original HSE source returned");
     const auto expected_policy=ld64(scratch+16)&scene_source::material_texture_fields;
+    const auto packet = ld32(writer) - 112; // retail two-vertex HSE rectangle
+    std::array<std::uint32_t, 28> words{};
+    for (unsigned i=0; i<words.size(); ++i) words[i] = ld32(packet + i*4);
+    setup();
+    static std::vector<screen_source::Draw> shapes;
+    shapes.clear();
+    const auto previous = screen_source::submit.exchange(+[](Cpu &, const screen_source::Draw &draw) {
+        shapes.push_back(draw);
+        return true;
+    });
+    Cpu live{};
+    live.pc = 0x126328; live.budget = 1000000;
+    set32(live.r[4], object); set32(live.r[29], sp); set32(live.r[31], 0xdeadbeef);
+    std::fill(g_spr, g_spr+kScratchpadSize, 0xa5);
+    resident_hse::run(live);
+    screen_source::submit.store(previous);
+    check(live.pc==original.pc && shapes.size()==1, "live HSE did not return one completed draw");
+    const auto &draw = shapes.front();
+    check(draw.topology==scene_source::WorldTopology::rectangle && draw.count==2 && draw.textured &&
+          draw.texture.tex0==ld64(0xadeae0+320*slot+32), "live HSE source material or topology changed");
+    const auto rgba = (words[8]&255) | ((words[9]&255)<<8) | ((words[10]&255)<<16) | ((words[11]&255)<<24);
+    for (unsigned i=0; i<draw.count; ++i) {
+        const auto &v=draw.vertices[i]; const auto *retail=words.data()+12+8*i;
+        check(v.u==(retail[0]&16383) && v.v==(retail[1]&16383) && v.x==(retail[4]&65535) &&
+              v.y==(retail[5]&65535) && v.z==((retail[6]>>4)&0xffffff) &&
+              v.fog==std::uint8_t(retail[7]>>4) && v.rgba==rgba, "live HSE geometry differs from retail packet");
+    }
+    check(std::all_of(g_spr,g_spr+kScratchpadSize,[](auto b){return b==0xa5;}), "live HSE wrote a retired packet");
     for(bool projected:{false,true})for(bool yielding:{false,true}) {
         setup();const auto root=projected ? sp+560 : sp+128;
         st32(owner+8,object);st32(owner+20,0);st32(owner+24,0);st32(owner+36,0);st64(owner+256,0x500);
@@ -632,8 +673,7 @@ void verify_effect_sources() {
         set32(c.r[29],root);set32(c.r[31],0x17f190);
         cut::cancel();at1_geometry::world_material.store(&world_material);
         {
-            cut::Scoped native(c,admitted_effect(),true,cut::Author::plain);
-            check(cut::pending(),"native HSE must own its source graph");
+            const auto checkpoint = committed_root(c, cut::Author::plain);
             const auto wrapper=projected ? sp+432 : sp;
             st64(wrapper+32,owner);st64(wrapper+104,0x17f190);
             set32(c.r[29],sp);set32(c.r[4],object);set32(c.r[31],0x179bc4);
@@ -649,6 +689,7 @@ void verify_effect_sources() {
             }
             std::fill(g_spr,g_spr+1024,0xa5);st32(writer,scratch+16);pause_material=yielding;
             c.pc=projected ? 0x127ca4 : 0x126328;
+            resume_committed(checkpoint, c);
             if(projected)resident_effect::run(c);else resident_hse::run(c);
             if(yielding) {
                 check(c.pc==(0x10d954u|kUnwind) && material_tails.empty(),"HSE must wait for its source image");
@@ -704,20 +745,16 @@ void verify_surface_sources() {
         Cpu c{};prepare(c,kind,half);
         const auto caller=kind==0 ? 0x179d14 : kind==1 ? 0x179d30 : kind==2 ? 0x17b07c : 0x17b0c0;
         const auto entry=kind==0 ? 0x17b454 : kind==1 ? 0x17b6cc : kind==2 ? 0x17bb2c : 0x17bf44;
-        {
-            cut::Scoped native(c,admitted_effect(),true,kind<2 ? cut::Author::plain : cut::Author::wave);
-            check(cut::pending(),"resident surface must own source author");
-            st64(sp+32,owner);st64(sp+104,kind<2 ? 0x17f190 : 0x17e7ac);
-            if(kind>=2) { st64(sp+128+1440,0x17f24c);st64(sp+128+1408,owner); }
-            set32(c.r[29],sp);set32(c.r[5],object);c.r[6].d[0]=0x2000000400200000ull;
-            set32(c.r[7],kind==1 ? 19 : 0);set32(c.r[31],caller);c.pc=entry|kUnwind;
-            cut::after_dispatch(c,1,false);
-        }
+        const auto checkpoint = committed_root(c, kind<2 ? cut::Author::plain : cut::Author::wave);
+        st64(sp+32,owner);st64(sp+104,kind<2 ? 0x17f190 : 0x17e7ac);
+        if(kind>=2) { st64(sp+128+1440,0x17f24c);st64(sp+128+1408,owner); }
+        set32(c.r[29],sp);set32(c.r[5],object);c.r[6].d[0]=0x2000000400200000ull;
+        set32(c.r[7],kind==1 ? 19 : 0);set32(c.r[31],caller);
         if(half) renderer::authored_scene::invalidate_layout();
         c.pc=entry;
         const auto vu=c.vu0;const auto selected=at1_surface_source::snapshot();
         std::fill(g_spr,g_spr+kScratchpadSize,0xa5);
-        cut::before_dispatch(c,1,false);
+        resume_committed(checkpoint, c);
         resident_surface::run(c);
         check(c.pc==unsigned(caller) && c.r[29].w[0]==sp,"private graph must preserve caller continuation");
         check(material_tails.empty(),"private graph must not publish a nonexistent public texture");
@@ -728,10 +765,11 @@ void verify_surface_sources() {
     }
     {
         Cpu c{};prepare(c,0,false);st32(writer,scratch);st32(writer+48,0);
-        cut::Scoped native(c,admitted_effect(),true,cut::Author::plain);
+        const auto checkpoint = committed_root(c, cut::Author::plain);
         st64(sp+32,owner);st64(sp+104,0x17f190);
         set32(c.r[29],sp);set32(c.r[4],writer);set32(c.r[5],0x1234);set32(c.r[31],0x179b38);c.pc=0x17b1dc;
         const auto saved16=c.r[16].d[0],saved17=c.r[17].d[0],saved18=c.r[18].d[0];
+        resume_committed(checkpoint, c);
         std::fill(g_spr,g_spr+kScratchpadSize,0xa5);resident_clear::run(c);
         check(c.pc==0x179b38 && c.r[29].w[0]==sp && c.r[16].d[0]==saved16 && c.r[17].d[0]==saved17 && c.r[18].d[0]==saved18,
               "clear must preserve source callee state");

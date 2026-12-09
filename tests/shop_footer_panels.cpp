@@ -1,3 +1,4 @@
+#include "retail_ee_ram.hpp"
 #include "shop_panels_fixture.hpp"
 // PRODUCERS
 
@@ -32,8 +33,7 @@ std::vector<std::uint64_t> render_text(unsigned record){
  std::vector<std::uint64_t> out(bytes/8);std::memcpy(out.data(),g_ram+buffer,bytes);return out;
 }
 int main(int argc,char**argv){try{
- check(argc==2,"ELF");std::ifstream f(argv[1],std::ios::binary);std::vector<std::uint8_t> elf((std::istreambuf_iterator<char>(f)),{});
- check(elf.size()==9974324,"retail size");std::copy(elf.begin()+0x1000,elf.end(),g_ram+0x100000);
+ check(argc==2,"ELF");const auto elf = fixture::load_retail_ram(argv[1]);
  struct Case{unsigned record;std::vector<std::uint64_t> original;};std::vector<Case> cases;
  for(unsigned r=0;r<1;++r){const auto t=ld16(0x418500+r*48+12);if(t!=15&&t!=20)cases.push_back({r,render(r,0)});}
  std::array<std::vector<std::uint64_t>,2> old_text{render_text(1),render_text(2)};

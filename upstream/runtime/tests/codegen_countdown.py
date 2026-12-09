@@ -8,17 +8,13 @@ No assertion depends on the emitted expression or number of helper calls.
 """
 from pathlib import Path
 import argparse
-import os
-import struct
-import subprocess
 import tempfile
 
 root = Path(__file__).resolve().parents[1]
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--recompiler', type=Path, default=root / 'build/tools/eerecomp')
 args = parser.parse_args()
-from ee_generated_fixture import execute
-BASE = 0x100000
+from ee_generated_fixture import execute, translate
 
 NOP = 0
 JR_RA = 0x03E00008
@@ -30,37 +26,21 @@ def lw(rt, base): return 0x8C000000 | base << 21 | rt << 16
 DEC = addiu(V0, V0, -1)
 END = [JR_RA, NOP]
 
-def elf(words):
-    data = bytearray(0x100 + 4 * len(words))
-    data[:7] = b'\x7fELF\x01\x01\x01'
-    struct.pack_into('<HHIIIIIHHHHHH', data, 16, 2, 8, 1, BASE, 52, 0, 0, 52, 32, 1, 40, 0, 0)
-    struct.pack_into('<8I', data, 52, 1, 0x100, BASE, 0, 4 * len(words), 4 * len(words), 5, 4)
-    struct.pack_into(f'<{len(words)}I', data, 0x100, *words)
-    return bytes(data)
-
-def translate(work, name, words, env=None):
-    (work / f'{name}.elf').write_bytes(elf(words))
-    out = work / f'{name}-out'
-    result = subprocess.run([str(args.recompiler.resolve()), str(work / f'{name}.elf'), '--out', str(out)], capture_output=True, text=True,
-                            env={**os.environ, **(env or {})})
-    assert result.returncode == 0, result.stderr
-    return out, '\n'.join(unit.read_text() for unit in sorted(out.glob('*unit*.cpp')))
-
 # Synthetic loop shapes, including those with observable work in the body.
 cases = [
-    ('bne v0, $0 over the decrement alone', [DEC, bne(V0, 0, -2), NOP] + END, 1),
-    ('with nops in the loop', [DEC, NOP, NOP, NOP, bne(V0, 0, -5), NOP] + END, 1),
-    ('nops in front of the decrement', [NOP, DEC, NOP, bne(0, V0, -4), NOP] + END, 1),
-    ('two decrements', [DEC, DEC, bne(V0, 0, -3), NOP] + END, 0),
-    ('another instruction in the loop', [DEC, lw(V1, 4), bne(V0, 0, -3), NOP] + END, 0),
-    ('the decrement is of another register', [addiu(V1, V1, -1), bne(V0, 0, -2), NOP] + END, 0),
-    ('the decrement is from another register', [addiu(V0, V1, -1), bne(V0, 0, -2), NOP] + END, 0),
-    ('a step of -2', [addiu(V0, V0, -2), bne(V0, 0, -2), NOP] + END, 0),
-    ('a delay slot that is not a nop', [DEC, bne(V0, 0, -2), addiu(V1, V1, 1)] + END, 0),
-    ('beq', [DEC, beq(V0, 0, -2), NOP] + END, 0),
-    ('bne against another register', [DEC, bne(V0, V1, -2), NOP] + END, 0),
+    ('bne v0, $0 over the decrement alone', [DEC, bne(V0, 0, -2), NOP] + END),
+    ('with nops in the loop', [DEC, NOP, NOP, NOP, bne(V0, 0, -5), NOP] + END),
+    ('nops in front of the decrement', [NOP, DEC, NOP, bne(0, V0, -4), NOP] + END),
+    ('two decrements', [DEC, DEC, bne(V0, 0, -3), NOP] + END),
+    ('another instruction in the loop', [DEC, lw(V1, 4), bne(V0, 0, -3), NOP] + END),
+    ('the decrement is of another register', [addiu(V1, V1, -1), bne(V0, 0, -2), NOP] + END),
+    ('the decrement is from another register', [addiu(V0, V1, -1), bne(V0, 0, -2), NOP] + END),
+    ('a step of -2', [addiu(V0, V0, -2), bne(V0, 0, -2), NOP] + END),
+    ('a delay slot that is not a nop', [DEC, bne(V0, 0, -2), addiu(V1, V1, 1)] + END),
+    ('beq', [DEC, beq(V0, 0, -2), NOP] + END),
+    ('bne against another register', [DEC, bne(V0, V1, -2), NOP] + END),
     # the branch at the end goes to the nop between, so the code can be entered inside the loop
-    ('a label inside the loop', [DEC, NOP, bne(V0, 0, -3), NOP, beq(0, 0, -4), NOP] + END, 0),
+    ('a label inside the loop', [DEC, NOP, bne(V0, 0, -3), NOP, beq(0, 0, -4), NOP] + END),
 ]
 
 HARNESS = r'''
@@ -98,9 +78,9 @@ int main() {
 
 with tempfile.TemporaryDirectory(prefix='ps2-countdown-test-') as temp:
     work = Path(temp)
-    for number, (name, words, _) in enumerate(cases):
-        native, _ = translate(work, f'case{number}', words)
-        reference, _ = translate(work, f'off{number}', words, env={'PS2_EE_COUNTDOWN': '0'})
+    for number, (name, words) in enumerate(cases):
+        native = translate(args.recompiler, work, f'case{number}', words)
+        reference = translate(args.recompiler, work, f'off{number}', words, env={'PS2_EE_COUNTDOWN': '0'})
         got = execute(native, HARNESS, f'case{number}-run')
         expected = execute(reference, HARNESS, f'off{number}-run')
         assert got == expected, f'{name}: scheduler/register/RAM observations differ: {got} != {expected}'

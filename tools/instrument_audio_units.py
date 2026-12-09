@@ -6,9 +6,8 @@ from pathlib import Path
 import re
 import struct
 from instrument_card_units import CARD_GATE, CONTROLLER_GATE
-from instrument_text_units import inventory
 from native_sources import AUDIO_PROJECT_ADAPTERS, AUDIO_RUNTIME_ADAPTERS
-from aot_stage import bound_stage_cli, publish, sha, ELF_SHA256
+from aot_stage import AotStage, bound_stage_cli, file_hashes, read_inputs, sha, ELF_SHA256
 
 ADX_PAIR_AOT_SHA256 = 'bfc80841ee279401972d3ef4e565da307d2326734c0098a56f6199a21d658271'
 
@@ -315,6 +314,10 @@ def first_instruction(word):
 
 
 def snapshot(folder, elf):
+    return input_binding(read_inputs(folder), elf)
+
+
+def input_binding(inputs, elf):
     data = Path(elf).read_bytes()
     if sha(data) != ELF_SHA256:
         raise ValueError('unsupported actual ELF')
@@ -332,10 +335,10 @@ def snapshot(folder, elf):
     # Source .data table: ordinal 0 really is STREAM, 1 is SSE; not display titles.
     if struct.unpack_from('<I', data, 0x591070-0xFF000)[0] != 0x98DD58:
         raise ValueError('source AFS table drift')
-    validate_mono((Path(folder) / MONO_OWNER).read_text(encoding='utf-8'), data)
+    validate_mono(inputs[MONO_OWNER].decode('utf-8'), data)
     for name, spans in SEQUENCE_SPANS.items():
-        authenticate_sequences((Path(folder) / name).read_text(encoding='utf-8'), spans, data)
-    return {'format': 'at1-audio-input-v1', 'elf_sha256': sha(data), 'files': inventory(folder)}
+        authenticate_sequences(inputs[name].decode('utf-8'), spans, data)
+    return {'format': 'at1-audio-input-v1', 'elf_sha256': sha(data), 'files': file_hashes(inputs)}
 
 
 ADX_PAIRS = {
@@ -360,16 +363,10 @@ def replace_adx_pair(source, spec):
 
 
 def instrument(folder, output, elf, binding):
-    folder, output = Path(folder), Path(output)
-    if output.exists() or output.is_symlink():
-        raise ValueError('existing output refused')
-    if output.resolve().is_relative_to(folder.resolve()) or folder.resolve().is_relative_to(output.resolve()):
-        raise ValueError('input/output overlap')
-    if binding != snapshot(folder, elf):
+    stage = AotStage(folder, output, 'at1-audio-instrumentation.json')
+    if binding != input_binding(stage.inputs, elf):
         raise ValueError('source/generated binding drift')
-    files = {name: (folder/name).read_bytes() for name in binding['files']}
-    if {n: sha(b) for n, b in files.items()} != binding['files']:
-        raise ValueError('input changed during copy')
+    files = dict(stage.inputs)
     if any(b'at1_native_music' in b for b in files.values()):
         raise ValueError('already instrumented')
     # Validate the whole block before inserting its nested pair hook.
@@ -436,8 +433,8 @@ def instrument(folder, output, elf, binding):
     result = {'format': 'at1-audio-native-v9', 'input': binding, 'hooks': hooks,
               'instrumenter_sha256': sha(Path(__file__).read_bytes()),
               'adapter_sources': {name: sha((project/name).read_bytes()) for name in AUDIO_ADAPTERS},
-              'files': {n: sha(b) for n, b in files.items()}}
-    return publish(output, files, 'at1-audio-instrumentation.json', result)
+              'files': stage.output_hashes(files, binding['files'])}
+    return stage.publish(files, result)
 
 
 def main():

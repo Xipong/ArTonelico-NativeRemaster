@@ -9,7 +9,7 @@ void pair(Cpu&c){at1_native_music::decode_adx_stereo_pair(c);++native_pairs;}
 int main(int argc,char**argv) try {
  using namespace ps2;unsigned cases=0,checks=0;
  auto check=[&](bool ok){++checks;if(!ok)throw std::runtime_error("stereo ADX check "+std::to_string(checks)+" case "+std::to_string(cases));};
- check(argc==2);load_adx_guest(argv[1]);
+ check(argc==2);fixture::load_retail_ram(argv[1]);
  std::mt19937 random(9903);std::vector<std::uint8_t>before(kRamSize),expected(kRamSize);
  const unsigned input=0x1800000,left=0x1801000,right=0x1802000;
  auto state=[&](){Cpu c;auto*p=reinterpret_cast<std::uint8_t*>(&c);for(unsigned i=0;i<sizeof c;++i)p[i]=random();c.r[0]={};c.r[15].d[0]=input;c.r[25].d[0]=left;c.r[8].d[0]=right;c.r[21].d[0]=65535;c.r[22].d[0]=32768;c.r[24].d[0]=32767;for(unsigned r:{20,23})c.r[r].d[0]=1+random()%32768;for(unsigned r:{10,13,14,16,18,19})c.r[r].sd[0]=std::int16_t(random());c.budget=int(random()%200)-100;c.pc=0x3c04e8;return c;};

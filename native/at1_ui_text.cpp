@@ -1,6 +1,7 @@
 #include "at1_dialogue_scene.hpp"
 #include "at1_crafting_pointer.hpp"
 #include "at1_ui_text.hpp"
+#include "at1_retail_elf.hpp"
 #include "at1_guest_source_ram.hpp"
 #include "at1_help_layout.hpp"
 #include "at1_native_ui.hpp"
@@ -67,7 +68,6 @@ Bytes read(const std::filesystem::path &p, std::size_t limit) {
     Bytes b(static_cast<std::size_t>(n));f.seekg(0);f.read(reinterpret_cast<char*>(b.data()),n);
     require(bool(f),"truncated UI/ELF file");return b;
 }
-struct Segment {std::uint32_t off,va,size,mem;};
 struct Target {
     std::uint32_t source{},pointer{},blob_offset{};Bytes original,target;
     std::vector<std::uint32_t> ordinary;std::vector<std::string> controls;
@@ -137,7 +137,7 @@ struct PickupMessage {
 };
 struct State {
     at1_text::Mode mode=at1_text::Mode::observe_only;bool attempted{},configured{},proportional{};
-    std::uint32_t base{},pool_offset{},elf_end{};Bytes blob,font;std::vector<Target> targets;
+    std::uint32_t base{},pool_offset{};Bytes blob,font;std::vector<Target> targets;
     std::filesystem::path admitted_package;
     at1_text::NativeFontConfig admitted_font;
     std::bitset<65536> original_glyphs;
@@ -145,7 +145,7 @@ struct State {
     // External generations reuse slots only in the independent suffix.
     std::vector<IndexedRow> static_sources,static_blob_offsets;
     std::map<std::uint32_t,std::size_t> dynamic_sources,dynamic_pointers;
-    std::vector<Segment> segments;std::vector<char32_t> glyphs;
+    std::vector<char32_t> glyphs;
     std::vector<std::pair<std::uint16_t,at1_text::NativeGlyphMetrics>> metrics;
     std::vector<HelpPage> help_pages;
     unsigned flow_offset{};
@@ -254,9 +254,10 @@ void remove_save_console_wordmark(Target &target) {
     for (auto &space:target.join_offsets) if (space>start) space-=unsigned(art.size());
 }
 std::uint32_t address(std::uint32_t offset, std::uint32_t n) {
-    unsigned count=0;std::uint32_t result=0;
-    for(auto &s:state.segments)if(offset>=s.off && std::uint64_t(offset)+n<=std::uint64_t(s.off)+s.size) {++count;result=s.va+offset-s.off;}
-    require(count==1,"UI file offset does not map to exactly one PT_LOAD");return result;
+    require(offset >= RetailElf::file_offset &&
+            std::uint64_t(offset) + n <= RetailElf::file_offset + RetailElf::initialized_size,
+            "UI file offset outside retail PT_LOAD");
+    return RetailElf::guest_base + (offset - RetailElf::file_offset);
 }
 std::uint32_t object(const Cpu &c,std::uint32_t pc) {return c.r[pc==0x132af0?4:5].w[0];}
 std::size_t indexed_row(const std::vector<IndexedRow> &index,std::uint32_t key) {
@@ -771,10 +772,10 @@ void prepare_help_pages(std::span<const std::uint8_t> elf) {
     if(!state.proportional)return;
     require(!state.base && state.help_pages.empty(),"Help layout requires cold immutable UI pool");
     const auto read=[&](unsigned va) {
-        for(const auto &s:state.segments)
-            if(va>=s.va && std::uint64_t(va)+4<=std::uint64_t(s.va)+s.size)
-                return word(elf,s.off+va-s.va);
-        throw std::runtime_error("Help catalog outside bound ELF segment");
+        require(va >= RetailElf::guest_base &&
+                std::uint64_t(va) + 4 <= RetailElf::guest_base + RetailElf::initialized_size,
+                "Help catalog outside bound ELF segment");
+        return word(elf, RetailElf::file_offset + (va - RetailElf::guest_base));
     };
     for(const auto &[table,topics]:{std::pair{0x891280u,16u},std::pair{0x891780u,73u}})
     for(unsigned topic=0;topic<topics;++topic)for(unsigned page=0;page<9;++page) {
@@ -2160,28 +2161,15 @@ bool configure(const std::filesystem::path &package,const at1_text::ColdTextElf 
         if(package.empty())return true;
         require(mode==at1_text::Mode::present || mode==at1_text::Mode::observe_only,"UI mode");
         require(source_elf.supported(),"actual UI ELF hash drift");
-        require(elf.size()>=52 && elf[4]==1 && elf[5]==1,"UI ELF32 little endian");
-        auto ph=word(elf,28);auto entsize=elf[42]|(unsigned(elf[43])<<8),count=elf[44]|(unsigned(elf[45])<<8);
-        require(entsize==32 && count>0 && count<=64,"UI ELF program headers");
-        for(unsigned i=0;i<count;++i) {
-            auto at=ph+i*32;if(word(elf,at)!=1)continue;
-            Segment s{word(elf,at+4),word(elf,at+8),word(elf,at+16),word(elf,at+20)};
-            require(s.size<=s.mem && std::uint64_t(s.off)+s.size<=elf.size() && span(s.va,s.mem),"UI ELF PT_LOAD bounds");
-            state.segments.push_back(s);state.elf_end=std::max(state.elf_end,s.va+s.mem);
-        }
-        // Obtain the actual bound FontList through its guest VA, not a guessed
-        // relationship between UI source file offsets and virtual addresses.
-        for(auto &s:state.segments)if(0x644ef0>=s.va && 0x644ef0+4558<=s.va+s.size) {
-            auto at=s.off+0x644ef0-s.va;state.font.assign(elf.begin()+at,elf.begin()+at+4558);
-        }
-        require(state.font.size()==4558,"UI FontList mapping");
+        constexpr auto font_offset = RetailElf::file_offset + (0x644ef0 - RetailElf::guest_base);
+        const auto font_list = elf.subspan(font_offset, 4558);
+        state.font.assign(font_list.begin(), font_list.end());
         index_original_font();
         auto bytes=read(package,package_max_bytes);std::size_t pos=0;
         auto take=[&](std::size_t n) {require(pos<=bytes.size()&&n<=bytes.size()-pos,"truncated UI package");Bytes b(bytes.begin()+pos,bytes.begin()+pos+n);pos+=n;return b;};
         auto u32=[&]() {auto w=word(bytes,pos);pos+=4;return w;};
         auto magic=take(8);require(std::memcmp(magic.data(),"AT1UI01\0",8)==0,"UI package format");
-        constexpr std::uint8_t hash[]={0x2f,0x0a,0x3f,0xe2,0xd1,0x05,0x74,0x66,0x0c,0xe2,0x01,0xce,0x67,0x0d,0x4f,0x6e,0x74,0x56,0x8e,0x15,0xbe,0x83,0xb9,0xd8,0x79,0xc5,0x8e,0x17,0x17,0xfa,0x5a,0x15};
-        require(take(32)==Bytes(std::begin(hash),std::end(hash)),"UI package ELF binding");
+        require(std::ranges::equal(take(32), RetailElf::digest),"UI package ELF binding");
         auto rows=u32();require(rows>0&&rows<=package_max_rows,"UI target count");std::set<std::uint32_t> offsets;std::set<char32_t> glyphs;
         state.targets.reserve(rows);state.static_sources.reserve(rows);state.static_blob_offsets.reserve(rows);
         for(unsigned i=0;i<rows;++i) {
@@ -2274,7 +2262,7 @@ std::optional<ColdNameRow> cold_name_row(std::uint32_t source) {
 bool state_requires_cold_boot() {return state.configured && !state.targets.empty();}
 bool publish(std::uint32_t base,std::string &error) {
     error.clear();
-    if(!state.configured || state.mode!=at1_text::Mode::present || state.base || (base&15) || base<state.elf_end || !equal(base,state.blob)) {
+    if(!state.configured || state.mode!=at1_text::Mode::present || state.base || (base&15) || base<RetailElf::guest_base+RetailElf::memory_size || !equal(base,state.blob)) {
         error="UI publication requires copied immutable legal heap subspan, alignment, cold process";return false;
     }
     state.base=base;

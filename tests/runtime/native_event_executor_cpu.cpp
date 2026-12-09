@@ -1,3 +1,4 @@
+#include "../fixtures/ee_ram_only.hpp"
 #include "at1/event.hpp"
 #include "at1_event_state.hpp"
 #include "at1_event_script.hpp"
@@ -161,18 +162,6 @@ void read_oracle_service(Cpu& cpu) {
 }
 
 namespace ps2 {
-alignas(16) std::uint8_t g_ram[kRamSize]{};
-alignas(16) std::uint8_t g_spr[kScratchpadSize]{};
-std::uint8_t slow_ld8(std::uint32_t) { throw std::runtime_error("unexpected event byte read"); }
-std::uint16_t slow_ld16(std::uint32_t) { throw std::runtime_error("unexpected event halfword read"); }
-std::uint32_t slow_ld32(std::uint32_t) { throw std::runtime_error("unexpected event word read"); }
-void slow_st8(std::uint32_t, std::uint8_t) { throw std::runtime_error("unexpected event byte write"); }
-void slow_st16(std::uint32_t, std::uint16_t) { throw std::runtime_error("unexpected event halfword write"); }
-void slow_st32(std::uint32_t, std::uint32_t) { throw std::runtime_error("unexpected event word write"); }
-std::uint64_t slow_ld64(std::uint32_t) { throw std::runtime_error("unexpected event long read"); }
-void slow_ld128(std::uint32_t, Reg128&) { throw std::runtime_error("unexpected event vector read"); }
-void slow_st64(std::uint32_t, std::uint64_t) { throw std::runtime_error("unexpected event long write"); }
-void slow_st128(std::uint32_t, const Reg128&) { throw std::runtime_error("unexpected event vector write"); }
 void breakpoint(Cpu&, std::uint32_t) { throw std::runtime_error("unexpected event trap"); }
 bool preempt(Cpu &) { return true; }
 int kernel::current_thread() { return thread_id; }

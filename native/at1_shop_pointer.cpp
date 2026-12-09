@@ -59,7 +59,6 @@ bool matches(const Snapshot &snapshot, const LiveList &live) {
 bool same_surface(const Snapshot &a,const Snapshot &b) {
     return same_header(a,b) && at1_pointer::same_list_surface(a,b);
 }
-Bridge::Bridge(std::string_view sha) : ListBridge(sha) {}
 
 void Bridge::bind(Binding b) {if(live_!=b){cancel();staged_.records={};live_=b;}}
 bool Bridge::active(Ram ram) const {LiveList s{};return supported_ && state(ram,live_,s) && s.records.valid();}
@@ -79,27 +78,21 @@ bool Bridge::row_draw(Ram ram,RowDraw d) {
  if(u32(ram,p)!=0x411570 || u32(ram,p+4)!=s.layout[0] ||
     u32(ram,p+8)!=s.layout[1]+(24+54*i)*16 || u32(ram,p+12)!=271*16 ||
     u32(ram,p+16)!=44*16 || s16(ram,d.sprite+8)!=0)return fail();
- if(std::any_of(seen_.begin(),seen_.end(),[](bool v){return v;})){
-    if(!matches(staged_,s))return fail();
- }else{
-    if (!staged_.records.retain(s.records)) return fail();
-    static_cast<ListState &>(staged_) = s;
- }
- seen_[i]=true;return true;
+ if (!observe_row(i, s, same_header)) return fail();
+ return true;
 }
-bool Bridge::finish_draw(Ram ram,FinishDraw d,Snapshot&out) {
- out={};LiveList s{};const bool was=drawing_;drawing_=false;
- if(!was||draw_failed_||d.pc!=0x142704||d.widget!=live_.owner+2224||
-    !fits(ram,d.stack,116)||u32(ram,d.stack+64)!=0x14278c||
-    u32(ram,d.stack+96)!=0x2e62e4 ||
-    u32(ram,d.stack+112)!=(live_.phase==3?0x2dbc14u:0x2dbc58u)||
-    !state(ram,live_,s)||!matches(staged_,s)||!seen_[s.selected-s.scroll])return false;
- for(int i=0;i<s.visible;++i){
-   const int x=int(s.layout[0]/16)-1728,y=int(s.layout[1]/16)-1824+24+54*i;
-   if(x<0||y<0||x+271>640||y+44>448)return false;
-   staged_.rows[i]={{x,y,x+271,y+44},s.scroll+i,s.records.id(s.scroll+i)};
- }
- out=staged_;return true;
+bool Bridge::finish_draw(Ram ram, FinishDraw draw, Snapshot &out) {
+    out = {};
+    LiveList current{};
+    if (!finish_call(ram, draw, live_.owner + 2224, 0x2e62e4, live_.phase == 3 ? 0x2dbc14u : 0x2dbc58u) ||
+        !state(ram, live_, current) || !matches(staged_, current)) return false;
+    return finish_rows(current, [&](int row, Rect &rect) {
+        const int x = int(current.layout[0] / 16) - 1728;
+        const int y = int(current.layout[1] / 16) - 1824 + 24 + 54 * row;
+        if (x < 0 || y < 0 || x + 271 > 640 || y + 44 > 448) return false;
+        rect = {x, y, x + 271, y + 44};
+        return true;
+    }, out);
 }
 Action Bridge::handle(Event e,const Snapshot &p,Binding live,Ram ram,Update c) {
     LiveList now{};

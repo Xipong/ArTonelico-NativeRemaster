@@ -3,9 +3,32 @@ import os
 from pathlib import Path
 import shlex
 import shutil
+import struct
 import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
+
+BASE = 0x100000
+
+
+def elf(words):
+    size = 4 * len(words)
+    image = bytearray(0x100 + size)
+    image[:7] = b'\x7fELF\x01\x01\x01'
+    struct.pack_into('<HHIIIIIHHHHHH', image, 16, 2, 8, 1, BASE, 52, 0, 0, 52, 32, 1, 40, 0, 0)
+    struct.pack_into('<8I', image, 52, 1, 0x100, BASE, 0, size, size, 5, 4)
+    struct.pack_into(f'<{len(words)}I', image, 0x100, *words)
+    return bytes(image)
+
+
+def translate(recompiler, work, name, words, *, env=None):
+    source, output = work / f'{name}.elf', work / f'{name}-out'
+    source.write_bytes(elf(words))
+    result = subprocess.run([recompiler.resolve(), source, '--out', output], capture_output=True,
+                            text=True, env={**os.environ, **(env or {})})
+    assert result.returncode == 0, result.stderr
+    return output
+
 
 def compile_program(out: Path, program: str, name: str = 'observed') -> Path:
     compiler = shlex.split(os.environ.get('CXX') or shutil.which('clang++') or '')

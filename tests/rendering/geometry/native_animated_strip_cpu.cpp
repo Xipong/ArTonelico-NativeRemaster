@@ -1,3 +1,4 @@
+#include "../../fixtures/ee_ram_only.hpp"
 #include "at1_animated_strip_source.hpp"
 #include "../../native_image_source_fixture.hpp"
 #include <cmath>
@@ -23,17 +24,6 @@ void callee(Cpu&,unsigned,unsigned,unsigned);
 void parse_direct();
 }
 namespace ps2 {
-alignas(16) std::uint8_t g_ram[kRamSize]{},g_spr[kScratchpadSize]{};
-std::uint64_t slow_ld64(unsigned) {throw std::runtime_error("unexpected strip MMIO read");}
-std::uint32_t slow_ld32(unsigned a) {return slow_ld64(a);}
-std::uint16_t slow_ld16(unsigned a) {return slow_ld64(a);}
-std::uint8_t slow_ld8(unsigned a) {return slow_ld64(a);}
-void slow_st64(unsigned,std::uint64_t) {throw std::runtime_error("strip attempted raw graphics transfer");}
-void slow_st32(unsigned a,std::uint32_t v) {slow_st64(a,v);}
-void slow_st16(unsigned a,std::uint16_t v) {slow_st64(a,v);}
-void slow_st8(unsigned a,std::uint8_t v) {slow_st64(a,v);}
-void slow_ld128(unsigned,Reg128&) {throw std::runtime_error("strip attempted FIFO read");}
-void slow_st128(unsigned,const Reg128&) {throw std::runtime_error("strip attempted FIFO write");}
 bool preempt(Cpu&) {if(yield_all){++yield_count;return true;}return false;}
 void breakpoint(Cpu&,unsigned pc) {std::fprintf(stderr,"breakpoint %x\n",pc);throw std::runtime_error("strip source breakpoint");}
 }

@@ -1,8 +1,7 @@
+#include "../../retail_ee_ram.hpp"
 #include "at1_widescreen.hpp"
 #include "units.hpp"
 #include <cstring>
-#include <fstream>
-#include <iterator>
 #include <iostream>
 #include <vector>
 #include <stdexcept>
@@ -87,11 +86,7 @@ Cpu icon_draw(unsigned record) {
 int main(int argc,char**argv) {
  using namespace ps2; using namespace ps2::at1_widescreen;
  if(argc!=2)return 2;
- std::ifstream f(argv[1],std::ios::binary);
- std::vector<std::uint8_t> elf((std::istreambuf_iterator<char>(f)),{});
- check(elf.size()==9974324);
- // Exact retail file-backed PT_LOAD, also independently checked by bind.
- std::copy(elf.begin()+0x1000,elf.end(),g_ram+0x100000);
+ const auto elf = fixture::load_retail_ram(argv[1]);
  Patch p; std::string error;
  constexpr std::uint32_t bases[]{0x412220,0x412270,0x4122c0};
  constexpr std::uint64_t yz=0x123456787a000000ull;

@@ -5,7 +5,7 @@ import re
 from pathlib import Path
 
 import instrument_widescreen_units as wide
-from aot_stage import bound_stage_cli, publish, ELF_SHA256, ELF_SIZE, retail_elf_binding
+from aot_stage import AotStage, bound_stage_cli, ELF_SHA256, ELF_SIZE, retail_elf_binding
 
 UNIT = 'unit_0013.cpp'
 SCENE_UNIT_SHA256 = '8c11634d234d9c07cadd18c188b5fdc31f9c4666a37accde0ef4e8ad80a546f9'
@@ -106,11 +106,9 @@ def snapshot(folder, elf):
 
 
 def instrument(folder, output, elf, binding):
-    folder, output = (wide.plain_path(path).resolve() for path in (folder, output))
-    if output.exists() or output.is_relative_to(folder) or folder.is_relative_to(output):
-        raise ValueError('FMV output must be a fresh, non-overlapping directory')
+    stage = AotStage(folder, output, RECEIPT_NAME)
     elf = wide.plain_path(elf)
-    files = wide.read_inputs(folder)
+    files = stage.inputs
     data = elf.read_bytes()
     actual, unit = _compose(files, data)
     if actual != binding:
@@ -118,10 +116,10 @@ def instrument(folder, output, elf, binding):
     transformed = {**files, UNIT: unit}
     receipt = {'format': 'at1-fmv-unit-output-v1', 'input': actual,
                'instrumenter_sha256': sha256(Path(__file__).read_bytes()).hexdigest(),
-               'files': {name: sha256(body).hexdigest() for name, body in transformed.items()}}
-    if files != wide.read_inputs(folder) or data != elf.read_bytes():
+               'files': stage.output_hashes(transformed, actual['files'])}
+    if data != elf.read_bytes():
         raise ValueError('FMV input changed during bound copy')
-    return publish(output, transformed, RECEIPT_NAME, receipt)
+    return stage.publish(transformed, receipt)
 
 
 def main():

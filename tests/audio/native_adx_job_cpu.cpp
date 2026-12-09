@@ -5,9 +5,6 @@ unsigned polls=0,mono_pairs=0,stereo_pairs=0;
 bool preempt(Cpu&){++polls;return true;}
 void mono_pair(Cpu&c){at1_native_music::decode_adx_pair(c);++mono_pairs;}
 void stereo_pair(Cpu&c){at1_native_music::decode_adx_stereo_pair(c);++stereo_pairs;}
-std::uint64_t slow_ld64(unsigned){throw std::runtime_error("unexpected device doubleword");}
-void slow_st32(unsigned,std::uint32_t){throw std::runtime_error("unexpected device word store");}
-void slow_st64(unsigned,std::uint64_t){throw std::runtime_error("unexpected device doubleword store");}
 
 }
 #include "native_adx_job_aot.inc"
@@ -23,7 +20,7 @@ static_assert(sizeof(Job)==60 && offsetof(Job,phase)==12 && offsetof(Job,seed)==
 int main(int argc,char**argv) try {
  using namespace ps2;unsigned cases=0,checks=0;
  auto check=[&](bool ok){++checks;if(!ok)throw std::runtime_error("decode job check "+std::to_string(checks)+" case "+std::to_string(cases));};
- check(argc==2);load_adx_guest(argv[1]);
+ check(argc==2);fixture::load_retail_ram(argv[1]);
  std::mt19937 random(519903);std::vector<std::uint8_t>before(kRamSize),expected(kRamSize);
  const unsigned job=0x1800000,input=0x1801000,left=0x1802000,right=0x1804000,stack=0x1810000,done=0x123456;
  auto scenario=[&](unsigned phase,unsigned channels,unsigned blocks,int marker,int budget){

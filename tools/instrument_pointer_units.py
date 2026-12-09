@@ -20,7 +20,7 @@ sha = _stage.sha
 plain_path = _stage.plain_path
 read_inputs = _stage.read_inputs
 load_binding = _stage.load_binding
-publish = _stage.publish
+AotStage = _stage.AotStage
 
 ELF_SHA256 = _stage.ELF_SHA256
 ELF_SIZE = _stage.ELF_SIZE
@@ -174,12 +174,8 @@ def call(pc):
 
 
 def instrument(folder, output, elf, binding=None, *, desktop_modal=False):
-    folder, output = plain_path(folder), plain_path(output)
-    if output.exists():
-        raise ValueError('refusing existing output; supply fresh OWNED generated destination')
-    if output.resolve().is_relative_to(folder.resolve()) or folder.resolve().is_relative_to(output.resolve()):
-        raise ValueError('input/output overlap')
-    files = read_inputs(folder)
+    stage = AotStage(folder, output, RECEIPT_NAME)
+    files = stage.inputs
     actual = input_binding(files, elf)
     if binding is not None and binding != actual:
         raise ValueError('source/generated input hash binding drift')
@@ -227,10 +223,8 @@ def instrument(folder, output, elf, binding=None, *, desktop_modal=False):
                'instrumenter_sha256': sha(Path(__file__).read_bytes()),
                'adapter_sources': {n: sha((project/n).read_bytes()) for n in DESKTOP_SOURCES},
                'desktop_modal': desktop_modal,
-               'hooks': dict(actual['hooks'], **desktop_hooks), 'files': {n: sha(b) for n, b in transformed.items()}}
-    if files != read_inputs(folder):
-        raise ValueError('generated input changed during bound copy')
-    return publish(output, transformed, RECEIPT_NAME, receipt)
+               'hooks': dict(actual['hooks'], **desktop_hooks), 'files': stage.output_hashes(transformed, actual['files'])}
+    return stage.publish(transformed, receipt)
 
 
 def main():

@@ -28,8 +28,7 @@ args = parser.parse_args()
 compiler = shlex.split(os.environ.get('CXX') or shutil.which('clang++') or '')
 if not compiler:
     raise RuntimeError('Clang C++20 is required to compile generated output')
-from ee_generated_fixture import execute
-BASE = 0x100000
+from ee_generated_fixture import BASE, elf, execute
 
 # --- instruction words
 NOP = 0
@@ -38,14 +37,6 @@ def addiu(reg): return 0x24000001 | reg << 21 | reg << 16
 def beq(rs, rt, off): return 0x10000000 | rs << 21 | rt << 16 | off & 0xFFFF
 def bne(rs, rt, off): return 0x14000000 | rs << 21 | rt << 16 | off & 0xFFFF
 def rel(frm, to): return (to - (frm + 4)) // 4            # branch offset in words
-
-def elf(words):
-    data = bytearray(0x100 + 4 * len(words))
-    data[:7] = b'\x7fELF\x01\x01\x01'
-    struct.pack_into('<HHIIIIIHHHHHH', data, 16, 2, 8, 1, BASE, 52, 0, 0, 52, 32, 1, 40, 0, 0)
-    struct.pack_into('<8I', data, 52, 1, 0x100, BASE, 0, 4 * len(words), 4 * len(words), 5, 4)
-    struct.pack_into(f'<{len(words)}I', data, 0x100, *words)
-    return bytes(data)
 
 def run(*argv):
     return subprocess.run([str(args.recompiler.resolve()), *map(str, argv)], capture_output=True, text=True)

@@ -8,7 +8,7 @@ bool preempt(Cpu&){throw std::runtime_error("unexpected preemption");}
 int main(int argc,char**argv)try {
  using namespace ps2;
  auto require=[](bool ok,const char*what){if(!ok)throw std::runtime_error(what);};
- require(argc==2,"elf required");load_adx_guest(argv[1]);
+ require(argc==2,"elf required");fixture::load_retail_ram(argv[1]);
  constexpr unsigned input=0x1800000,left=0x1810000,right=0x1820000,stack=0x1830000,seed=0x1840000;
  std::vector<std::uint8_t> before(kRamSize),expected(kRamSize);
  unsigned tracks=0,blocks=0,nonzero=0,changed=0,member,count;int h0,h1,h2,h3,coef0,coef1;std::string hex;

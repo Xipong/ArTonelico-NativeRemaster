@@ -7,13 +7,12 @@ No ELF/runtime/source input edits, no private generated code in public sources.
 """
 from __future__ import annotations
 import argparse
-import hashlib
 import json
 from pathlib import Path
 import re
 import struct
-from instrument_fastboot_units import plain_path, read_inputs
-from aot_stage import publish, load_sibling
+from instrument_fastboot_units import plain_path
+from aot_stage import AotStage, file_hashes, load_sibling, sha
 
 
 _INPUT_SOURCE_PROFILES = load_sibling(__file__, 'input_source_profiles')
@@ -63,10 +62,6 @@ WORDS.update({0x2b9da8:0xde0f0430,0x2b9dc0:0x8defea28,0x2b9ddc:0x8defea28,0x11ed
 INCLUDE = '#include "at1_battle_pointer.hpp"\n'
 SESSION = 'ps2::at1_battle_pointer'
 RECEIPT = 'at1-battle-pointer-instrumentation.json'
-
-
-def sha(data):
-    return hashlib.sha256(data).hexdigest()
 
 
 def elf_binding(path):
@@ -176,20 +171,19 @@ def selector_predecessor(current):
 
 
 def instrument(folder, output, elf):
-    folder, output = plain_path(folder), plain_path(output)
-    if output.exists() or output.resolve().is_relative_to(folder.resolve()) or folder.resolve().is_relative_to(output.resolve()):
-        raise ValueError('fresh non-overlapping output required')
-    files = read_inputs(folder)
-    if RECEIPT in files or any(b'at1_battle_pointer' in b for n,b in files.items() if n.endswith('.cpp')):
+    stage = AotStage(folder, output, RECEIPT)
+    files = stage.inputs
+    if any(b'at1_battle_pointer' in b for n,b in files.items() if n.endswith('.cpp')):
         raise ValueError('already battle-instrumented')
     binding = elf_binding(elf)
     transformed = dict(files)
     for name in UNIT_SHA256:
         transformed[name] = transform_unit(name, files[name].decode()).encode()
     project = Path(__file__).resolve().parents[1]
+    before = file_hashes(files)
     receipt = {'format': 'at1-battle-pointer-output-v1', 'elf': binding,
-               'input': {n: sha(b) for n,b in files.items()},
-               'output': {n: sha(b) for n,b in transformed.items()},
+               'input': before,
+               'output': stage.output_hashes(transformed, before),
                'module': {n: sha((project/'native'/n).read_bytes()) for n in BATTLE_MODULE},
                'instrumenter_sha256': sha(Path(__file__).read_bytes()),
                'default_inert': True, 'native_setter_required': '002BAA74(W, ordinal)',
@@ -198,9 +192,7 @@ def instrument(folder, output, elf):
                              'drawn single-enemy Attack target -> original confirm/commit'],
                'unsupported': ['group/self/dead/special target kinds', 'alternate 3D model renderers'],
                'hooks': [f'PRE {pc:08X} {s}' for rows in SITES.values() for pc,s in rows] + ['READ 0011E870', 'READ 001E2710']}
-    if files != read_inputs(folder):
-        raise ValueError('input changed during copy')
-    return publish(output, transformed, RECEIPT, receipt)
+    return stage.publish(transformed, receipt)
 
 
 if __name__ == '__main__':

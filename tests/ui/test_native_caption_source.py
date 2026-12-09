@@ -41,7 +41,7 @@ def caption_fixture(tmp_path_factory):
         str(ROOT/'tests/ui/native_caption_source_cpu.cpp'),str(ROOT/'native/at1_texture_labels.cpp'),
         str(ROOT/'native/at1_widescreen.cpp'),str(ROOT/'native/at1_system_menu.cpp'),str(ROOT/'native/at1_text_overlay.cpp'),
         '-o',str(binary)]
-    subprocess.run(command,check=True,timeout=120)
+    subprocess.run(command,check=True,timeout=360)
     table=tmp/'edited-battle.at1text';table.write_text('AT1BATTLE1\nstat.hp\tОЗ\nstat.mp\tОМ\n')
     env=os.environ|{'ASAN_OPTIONS':'detect_leaks=0:halt_on_error=1','PS2_AT1_BATTLE_TEXT':str(table),
         **{'PS2_AT1_NATIVE_BATTLE_'+s:'1' for s in ('NAMES','COMMANDS','HEADINGS','STATS')}}

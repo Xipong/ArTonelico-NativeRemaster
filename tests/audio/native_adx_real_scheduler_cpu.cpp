@@ -5,9 +5,6 @@ unsigned polls=0,mono_pairs=0,stereo_pairs=0;
 bool preempt(Cpu&){++polls;return true;}
 void mono_pair(Cpu&c){at1_native_music::decode_adx_pair(c);++mono_pairs;}
 void stereo_pair(Cpu&c){at1_native_music::decode_adx_stereo_pair(c);++stereo_pairs;}
-std::uint64_t slow_ld64(unsigned){throw std::runtime_error("unexpected device doubleword");}
-void slow_st32(unsigned,std::uint32_t){throw std::runtime_error("unexpected device word store");}
-void slow_st64(unsigned,std::uint64_t){throw std::runtime_error("unexpected device doubleword store");}
 
 }
 #include "native_adx_scheduler_aot.inc"
@@ -23,7 +20,7 @@ static_assert(sizeof(Job)==60 && offsetof(Job,phase)==12 && offsetof(Job,seed)==
 int main(int argc,char**argv) try {
  using namespace ps2;
  auto check=[](bool ok){if(!ok)throw std::runtime_error("real scheduler check");};
- check(argc==2);load_adx_guest(argv[1]);
+ check(argc==2);fixture::load_retail_ram(argv[1]);
  struct Record{int h[4],coef[2];std::vector<unsigned char> data;};
  std::vector<Record> records;unsigned id;std::string hex;
  while(std::cin>>id){check(id==records.size());Record r;for(auto &v:r.h)std::cin>>v;for(auto &v:r.coef)std::cin>>v;std::cin>>hex;check(hex.size()==8*36*2);for(unsigned i=0;i<hex.size();i+=2)r.data.push_back(std::stoul(hex.substr(i,2),nullptr,16));records.push_back(r);}

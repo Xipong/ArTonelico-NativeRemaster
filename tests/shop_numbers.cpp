@@ -1,3 +1,4 @@
+#include "retail_ee_ram.hpp"
 #include "shop_numbers_fixture.hpp"
 #include "at1_inventory_quantity.hpp"
 #include "packet_layout_capture.hpp"
@@ -56,7 +57,7 @@ void check_inventory_quantity_source(){
  }
 }
 int main(int argc,char**argv){try{
- check(argc==2,"ELF");std::ifstream f(argv[1],std::ios::binary);std::vector<std::uint8_t> elf((std::istreambuf_iterator<char>(f)),{});check(elf.size()==9974324,"retail size");std::copy(elf.begin()+0x1000,elf.end(),g_ram+0x100000);
+ check(argc==2,"ELF");const auto elf = fixture::load_retail_ram(argv[1]);
  struct Case{unsigned r,v;std::vector<std::uint64_t> original;};std::vector<Case> cases;
  for(unsigned r:{12u,14u,15u,25u,27u,28u,38u,40u,41u,51u,53u,54u,64u,66u,67u})for(unsigned v:{0u,1u,12u,99u,1234u})cases.push_back({r,v,render(r,v)});
  check_inventory_quantity_source();
