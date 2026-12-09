@@ -184,11 +184,17 @@ namespace {
 NativeFile hold_file(std::optional<Entry> file) {
     if (!g_native_layout || !file || file->directory || !file->component || file->mount != g_mount)
         return {};
-    return {g_mount, file->size, [layout = g_native_layout, component = file->component - 1, movie = file->movie]
-            (std::uint64_t offset, void *out, std::size_t bytes) {
-        const hitch_history::Scope read(movie ? "movie-staged" : "file-staged", "native-io", 0, component, bytes, std::chrono::milliseconds(1));
-        layout->read_component(component, offset, out, bytes);
-    }};
+    auto source = g_native_layout->open_component(file->component - 1);
+    if (!source.read || source.size != file->size) return {};
+    return {g_mount, source.size,
+        [read = std::move(source.read), sector = file->sector, movie = file->movie]
+        (std::uint64_t offset, void *out, std::size_t bytes) {
+            // ReadScope also owns hitch timing; every consumer records this
+            // source read once, at its original component address.
+            const at1_io_tail::ReadScope trace(movie ? "movie-staged" : "disc-component",
+                                               std::uint64_t{sector} * kSector + offset, bytes);
+            read(offset, out, bytes);
+        }};
 }
 
 std::optional<Entry> installed_movie(const std::string &name) {
@@ -220,11 +226,9 @@ std::optional<std::uint32_t> native_movie_sector(const std::string &name) {
 
 NativeFile open_native_stream_member(std::uint32_t member) {
     if (!g_native_layout) return {};
-    const auto size = g_native_layout->stream_member_size(member);
-    if (!size) return {};
-    return {g_mount, size, [layout = g_native_layout, member](std::uint64_t offset, void *out, std::size_t bytes) {
-        layout->read_stream_member(member, offset, out, bytes);
-    }};
+    auto source = g_native_layout->open_stream_member(member);
+    if (source.read) source.mount = g_mount;
+    return source;
 }
 
 std::optional<ArchiveMember> archive_member(std::string_view name) {
@@ -277,34 +281,32 @@ void read_sectors(std::uint32_t sector, std::uint32_t count, const ByteSink &sin
 
 bool read_file(const std::string &path, std::size_t limit, std::vector<std::uint8_t> &out) {
     out.clear();
-    const auto entry = find(path);
-    if (!g_native_layout || !entry || entry->directory) return false;
+    const auto file = open_native_file(path);
+    if (!file.read) return false;
     // Limits belong to the consumer (a small configuration, module or EE ELF),
     // not to an unchecked component length. Check before allocating.
-    if (entry->size > limit) {
-        std::fprintf(stderr, "[disc] %s: %u bytes is too large to load whole (damaged installed data?)\n", path.c_str(), entry->size);
+    if (file.size > limit) {
+        std::fprintf(stderr, "[disc] %s: %llu bytes is too large to load whole (damaged installed data?)\n",
+                     path.c_str(), static_cast<unsigned long long>(file.size));
         return false;
     }
-    if (!entry->size) return true;
-    std::vector<std::uint8_t> data(entry->size);
-    read_native_file(*entry, 0, data.data(), data.size());
+    if (!file.size) return true;
+    std::vector<std::uint8_t> data(file.size);
+    read_native_file(file, 0, data.data(), data.size());
     out = std::move(data);
     return true;
 }
 
-void read_native_file(const Entry &file, std::uint64_t offset, void *out, std::size_t size) {
-    if (!g_native_layout || file.directory || offset > file.size || size > file.size - offset || (size && !out))
-        throw std::runtime_error("[disc] read outside named file or closed mount");
-    if (!file.component || file.mount != g_mount)
+void read_native_file(const NativeFile &file, std::uint64_t offset, void *out, std::size_t size) {
+    if (!file.read || offset > file.size || size > file.size - offset || (size && !out))
+        throw std::runtime_error("[disc] read outside named file");
+    if (file.mount && !native_read_current(file.mount))
         throw std::runtime_error("[disc] named file belongs to a different mount");
     if (!size) return;
     const cost::Timer time_it(cost::kDisc);
     if (cost::g_on) cost::g_disc_bytes += size;
     const auto started = hitch::on() ? hitch::Clock::now() : hitch::Clock::time_point{};
-    {
-        const at1_io_tail::ReadScope trace("disc-component", std::uint64_t{file.sector} * kSector + offset, size);
-        g_native_layout->read_component(file.component - 1, offset, out, size);
-    }
+    file.read(offset, out, size);
     if (hitch::on()) {
         const double ms = hitch::ms_since(started);
         if (ms > hitch::threshold_ms() / 3)
@@ -313,7 +315,7 @@ void read_native_file(const Entry &file, std::uint64_t offset, void *out, std::s
     }
 }
 
-void read_native_file(const Entry &file, std::uint64_t offset, std::size_t size, const ByteSink &sink) {
+void read_native_file(const NativeFile &file, std::uint64_t offset, std::size_t size, const ByteSink &sink) {
     if (offset > file.size || size > file.size - offset || (size && !sink))
         throw std::runtime_error("[disc] span read outside named file or missing sink");
     StagedRead bytes(size);

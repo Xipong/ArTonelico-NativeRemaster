@@ -154,10 +154,17 @@ bool native_read_current(std::uint64_t mount) { return mount==fixture::async_rea
 std::optional<Entry> find(const std::string &path) {
     return path == "cdrom0:DATA.BIN" ? std::optional<Entry>{{31, ps2::iop::kRamSize + 37, false, 1, fixture::async_read.mount}} : std::nullopt;
 }
-void read_native_file(const Entry &entry, std::uint64_t offset, void *out, std::size_t n) {
-    fixture::stage(std::uint64_t(entry.sector) * kSector + offset, out, n);
+NativeFile open_native_file(const std::string &name) {
+    const auto entry = find(name);
+    if (!entry) return {};
+    return {entry->mount, entry->size, [sector = entry->sector](std::uint64_t offset, void *out, std::size_t n) {
+        fixture::stage(std::uint64_t(sector) * kSector + offset, out, n);
+    }};
 }
-void read_native_file(const Entry &entry, std::uint64_t offset, std::size_t n, const ByteSink &sink) {
+void read_native_file(const NativeFile &file, std::uint64_t offset, void *out, std::size_t n) {
+    file.read(offset, out, n);
+}
+void read_native_file(const NativeFile &entry, std::uint64_t offset, std::size_t n, const ByteSink &sink) {
     std::vector<std::uint8_t> bytes(n);
     read_native_file(entry, offset, bytes.data(), n);
     sink(0, bytes.data(), n);
@@ -553,6 +560,14 @@ void named_movie_io() {
         movie::bind(slot,request,"TEST.SFD",named_movie,100,101,count,dst);
     };
     bind(2);
+    constexpr auto competing_slot = slot + 72;
+    std::memcpy(ps2::g_ram+competing_slot+28,&request,sizeof request);
+    bool second_owner_rejected = false;
+    try { movie::bind(competing_slot,request,"TEST.SFD",named_movie,100,101,2,dst); }
+    catch(const std::runtime_error &) { second_owner_rejected = true; }
+    check(second_owner_rejected,"one retail CRI descriptor cannot be borrowed by two movie slots");
+    movie::cancel(competing_slot);
+    movie::discard(competing_slot);
     check(issue(101,1,dst,0)==0,"identical generic command cannot steal movie ownership");
     deliver();
     check(reads==1,"generic command uses ordinary disc");
@@ -579,6 +594,7 @@ void named_movie_io() {
     rejected=false;
     try {restore();}catch(const std::runtime_error &){rejected=true;}
     check(rejected,"checkpoint cannot alias another named file at the same optical sector");
+    check(!movie::busy(),"rejected checkpoint binding leaves no partial movie owner");
     std::copy(original.begin(),original.end(),name);
     restore();
     deliver();

@@ -1,4 +1,4 @@
-// Production io.cpp/state.hpp; disc stubs must never be reached by ROM reads.
+// Production io.cpp/state.hpp; ROM reads never touch an installed source.
 #include "iop/io.hpp"
 #include "ps2/disc.hpp"
 #include "ps2/state.hpp"
@@ -9,7 +9,14 @@ std::optional<Entry> find(const std::string &name) {
     if (name == "cdrom0:track") return Entry{10, 100, false, 3, 1};
     return {};
 }
-void read_native_file(const Entry &, std::uint64_t, void *, std::size_t) { throw std::runtime_error("unexpected disc access"); }
+NativeFile open_native_file(const std::string &name) {
+    const auto entry = find(name);
+    if (!entry) return {};
+    return {entry->mount, entry->size, [](auto, auto *, auto) { throw std::runtime_error("unexpected disc access"); }};
+}
+void read_native_file(const NativeFile &file, std::uint64_t offset, void *out, std::size_t size) {
+    file.read(offset, out, size);
+}
 }
 namespace io = ps2::iop::io;
 using ps2::state::Writer;

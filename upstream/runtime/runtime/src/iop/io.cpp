@@ -20,7 +20,7 @@ constexpr int kBadFd = -9;
 constexpr int kTooMany = -24;
 
 struct File {
-    disc::Entry entry{};
+    disc::NativeFile source;
     std::uint64_t position = 0;
     std::string name;
 };
@@ -54,11 +54,14 @@ constexpr std::string_view romver_name = "rom0:ROMVER";
 constexpr std::string_view romver = "0220JC20060210\n"; // SLPS-25604
 constexpr std::uint32_t max_path = 4096;
 
-std::optional<disc::Entry> resolve(const std::string &path) {
+disc::NativeFile resolve(const std::string &path) {
     if (path == romver_name)
-        return disc::Entry{0, static_cast<std::uint32_t>(romver.size()), false};
-    const auto entry = disc::find(path);
-    return entry && !entry->directory ? entry : std::nullopt;
+        return {0, romver.size(), [](std::uint64_t offset, void *out, std::size_t bytes) {
+            if (offset > romver.size() || bytes > romver.size() - offset || (bytes && !out))
+                throw std::runtime_error("read outside ROMVER");
+            if (bytes) std::memcpy(out, romver.data() + offset, bytes);
+        }};
+    return disc::open_native_file(path);
 }
 
 int allocate() {
@@ -75,11 +78,11 @@ int open(const std::string &path, std::uint32_t flags) {
     const bool version = device == "rom" && path.substr(path.find(':') + 1) == "ROMVER";
     if (!version && device != "cdrom") return kNoEntry;
     const auto name = version ? std::string(romver_name) : path;
-    const auto entry = resolve(name);
-    if (!entry) return kNoEntry;
+    auto source = resolve(name);
+    if (!source.read) return kNoEntry;
     const int fd = allocate();
     if (fd < 0) return fd;
-    g_files.emplace(fd, File{*entry, 0, name});
+    g_files.emplace(fd, File{std::move(source), 0, name});
     if (kernel::g_trace_hle) std::fprintf(stderr, "[io] open %s (flags 0x%X) -> %d\n", path.c_str(), flags, fd);
     return fd;
 }
@@ -92,7 +95,7 @@ int read_extent(int fd, std::uint32_t requested, Read read) {
     const auto it = g_files.find(fd);
     if (it == g_files.end()) return kBadFd;
     auto &file = it->second;
-    const auto count = static_cast<std::uint32_t>(std::min<std::uint64_t>(requested, file.entry.size - file.position));
+    const auto count = static_cast<std::uint32_t>(std::min<std::uint64_t>(requested, file.source.size - file.position));
     if (count) {
         read(file, count);
         file.position += count;
@@ -103,15 +106,13 @@ int read_extent(int fd, std::uint32_t requested, Read read) {
 
 int read(int fd, std::uint8_t *out, std::uint32_t size) {
     return read_extent(fd, size, [out](const File &file, std::uint32_t n) {
-        if (file.entry.component) disc::read_native_file(file.entry, file.position, out, n);
-        else std::memcpy(out, romver.data() + file.position, n);
+        disc::read_native_file(file.source, file.position, out, n);
     });
 }
 
 int read_to(int fd, std::uint32_t size, const disc::ByteSink &sink) {
     return read_extent(fd, size, [&](const File &file, std::uint32_t n) {
-        if (file.entry.component) disc::read_native_file(file.entry, file.position, n, sink);
-        else sink(0, reinterpret_cast<const std::uint8_t *>(romver.data()) + file.position, n);
+        disc::read_native_file(file.source, file.position, n, sink);
     });
 }
 
@@ -125,8 +126,8 @@ std::int64_t seek(int fd, std::int64_t offset, int whence) {
     auto it = g_files.find(fd);
     if (it == g_files.end()) return kBadFd;
     File &f = it->second;
-    const std::int64_t base = whence == 1 ? f.position : whence == 2 ? f.entry.size : 0;
-    const auto target = base + std::clamp<std::int64_t>(offset, -base, f.entry.size - base);
+    const std::int64_t base = whence == 1 ? f.position : whence == 2 ? f.source.size : 0;
+    const auto target = base + std::clamp<std::int64_t>(offset, -base, f.source.size - base);
     f.position = static_cast<std::uint64_t>(target);
     return target;
 }
@@ -255,16 +256,16 @@ void state(ps2::state::Stream &s) {
     s.keyed_map(g_files, [&s](int fd, File &f) {
         if (fd < kFirstFile || fd >= kFileLimit) throw std::runtime_error("invalid file descriptor");
         s.str(f.name, max_path);
-        auto size = f.entry.size;
+        auto size = static_cast<std::uint32_t>(f.source.size);
         s.pod(size);
         s.pod(f.position);
         if (s.loading()) {
             if (f.name != romver_name && device_of(f.name) != "cdrom")
                 throw std::runtime_error("invalid checkpoint file name");
-            const auto entry = resolve(f.name);
-            if (!entry || entry->size != size || f.position > size)
+            auto source = resolve(f.name);
+            if (!source.read || source.size != size || f.position > size)
                 throw std::runtime_error("checkpoint file missing or changed");
-            f.entry = *entry;
+            f.source = std::move(source);
         }
     }, kFileLimit - kFirstFile);
 }

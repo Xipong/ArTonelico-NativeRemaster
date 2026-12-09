@@ -73,14 +73,14 @@ int main(int argc, char **argv) {
         io::state(reader);
         assert(io::read(fd, out.data(), out.size()) == 7);
         assert(std::ranges::equal(std::span(out).first(7), reference(part, 7, size - 7)));
-        rejects([&] { disc::read_native_file(*file, size - 1, out.data(), 2); });
+        rejects([&] { disc::read_native_file(disc::open_native_file(guest), size - 1, out.data(), 2); });
         assert(io::close(fd) == 0);
     };
     if (!retail) stream("Cdrom0:\\modules/fixture.irx;1", "system/MODULES/FIXTURE.IRX");
     if (!retail) stream("cdrom0:/sound/stream/fixture.afs", "audio/STREAM/FIXTURE.AFS");
     stream("cdrom0:\\vpack\\V0000.AFS;1", "audio/voice/V0000.AFS");
 
-    const auto module = *disc::find("SLPS_256.04");
+    const auto module = disc::open_native_file("SLPS_256.04");
     if (retail) {
         assert(!disc::find("RPK.BIN") && !disc::find("SOUND/STREAM/STREAM.AFS"));
         const auto member = disc::named_resource("fpack/map.fp", 64u << 20);
@@ -112,10 +112,29 @@ int main(int argc, char **argv) {
         // Physical truncation after mount cannot zero-fill or publish a
         // partial archive read. The old descriptor and position stay put.
         const int fd = io::open("cdrom0:MODULES/FIXTURE.IRX", 1);
-        fs::resize_file(root / "system/MODULES/FIXTURE.IRX", 8);
+        const auto path = root / "system/MODULES/FIXTURE.IRX";
+        const auto intact = reference(path, fs::file_size(path));
+        fs::resize_file(path, 8);
         rejects([&] { io::read_to(fd, 64, [](auto, auto *, auto) { assert(false); }); });
         assert(io::seek(fd, 0, 1) == 0 && io::close(fd) == 0);
+        std::ofstream restore(path, std::ios::binary | std::ios::trunc);
+        restore.write(reinterpret_cast<const char *>(intact.data()), intact.size());
+        assert(restore);
     }
+    const int held_fd = io::open("cdrom0:SLPS_256.04", 1);
+    assert(held_fd >= 3);
+    const auto first = reference(root / "boot.elf", 8);
     disc::close();
     rejects([&] { disc::read_native_file(module, 0, nullptr, 0); });
+    rejects([&] { io::read_to(held_fd, 8, [](auto, auto *, auto) { assert(false); }); });
+    assert(io::seek(held_fd, 0, 1) == 0);
+    // Worker reads retain their exact file. Publication still needs the old
+    // generation and cannot be revived by opening the same installation again.
+    std::array<std::uint8_t, 8> kept{};
+    module.read(0, kept.data(), kept.size());
+    assert(std::ranges::equal(kept, first));
+    assert(ps2::host::open_game_data(root));
+    rejects([&] { io::read(held_fd, kept.data(), kept.size()); });
+    assert(io::seek(held_fd, 0, 1) == 0 && io::close(held_fd) == 0);
+    disc::close();
 }

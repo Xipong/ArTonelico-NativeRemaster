@@ -36,11 +36,18 @@ std::optional<Entry> find(const std::string &name) {
     if (name == "cdrom0:fixture") return Entry{10, 14, false, 1, 1};
     return {};
 }
-void read_native_file(const Entry &, std::uint64_t offset, void *out, std::size_t size) {
-    auto *p = static_cast<std::uint8_t *>(out);
-    for (std::size_t i = 0; i < size; ++i) p[i] = static_cast<std::uint8_t>(offset + i);
+NativeFile open_native_file(const std::string &name) {
+    const auto entry = find(name);
+    if (!entry) return {};
+    return {entry->mount, entry->size, [](std::uint64_t offset, void *out, std::size_t size) {
+        auto *p = static_cast<std::uint8_t *>(out);
+        for (std::size_t i = 0; i < size; ++i) p[i] = static_cast<std::uint8_t>(offset + i);
+    }};
 }
-void read_native_file(const Entry &file, std::uint64_t offset, std::size_t size, const ByteSink &sink) {
+void read_native_file(const NativeFile &file, std::uint64_t offset, void *out, std::size_t size) {
+    file.read(offset, out, size);
+}
+void read_native_file(const NativeFile &file, std::uint64_t offset, std::size_t size, const ByteSink &sink) {
     std::vector<std::uint8_t> bytes(size);
     read_native_file(file, offset, bytes.data(), bytes.size());
     sink(0, bytes.data(), bytes.size());

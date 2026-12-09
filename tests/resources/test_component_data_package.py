@@ -69,7 +69,7 @@ def component(disc, monkeypatch):
         launcher = base.put(case.project, launcher_name, 'const char* layout = "disc.at1layout";\n')
         elf = port.digest(input_dir / 'boot.elf')
         case.native_receipt['entrypoint_source_files'][launcher_name] = port.digest(launcher)
-        for name in ('host/game_data_boot.hpp', 'runtime/src/disc.cpp', 'runtime/include/ps2/disc.hpp'):
+        for name in ('host/game_data_boot.hpp', 'runtime/src/disc.cpp', 'runtime/include/ps2/disc.hpp', 'runtime/include/ps2/native_file.hpp'):
             base.put(case.runtime, name, (base.PROJECT / 'upstream/runtime' / name).read_bytes())
         with (case.runtime / 'CMakeLists.txt').open('a') as cmake:
             cmake.write('add_library(layout ' + ' '.join('${AT1_NATIVE_SOURCE_DIR}/' + Path(n).name for n in READERS) + ')\n')

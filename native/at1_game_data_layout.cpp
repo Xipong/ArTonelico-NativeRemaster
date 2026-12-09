@@ -399,9 +399,10 @@ struct Layout::State {
         std::array<std::uint8_t,32> declared_sha256{};
         Handle file;
         std::vector<char> last_sector;
-        void read(std::uint64_t at, char *out, std::size_t size) const {
-            if (!file) fail("source address does not name an installed file");
-            read_file(file, at, out, size);
+        void read(std::uint64_t at, char *out, std::size_t bytes) const {
+            if (!file || at > size || bytes > size - at || (bytes && !out))
+                fail("read outside named component");
+            if (bytes) read_file(file, at, out, bytes);
         }
     };
     std::vector<File> files;
@@ -684,44 +685,36 @@ Layout::ArchiveLease Layout::archive_resource(ArchiveMember member) const {
     throw std::runtime_error("named RPK member requires the pinned mounted layout");
 }
 
-std::uint32_t Layout::stream_member_size(std::uint32_t ordinal) const {
-    const std::shared_lock lock(mutex_);
-#if defined(_WIN32) || defined(__linux__)
-    return state_ && state_->stream_bank ? state_->stream_bank->member_size(ordinal) : 0;
-#else
-    (void)ordinal;
-    return 0;
-#endif
-}
-
-void Layout::read_stream_member(std::uint32_t ordinal, std::uint64_t offset, void *out, std::size_t size) const {
+NativeFile Layout::open_stream_member(std::uint32_t ordinal) const {
 #if defined(_WIN32) || defined(__linux__)
     const auto mount = snapshot();
-    if (!mount || !mount->stream_bank) fail("stream bank unavailable");
-    mount->stream_bank->read_member(ordinal, offset, out, size);
+    const auto size = mount && mount->stream_bank ? mount->stream_bank->member_size(ordinal) : 0;
+    if (size) {
+        return {0, size, [bank = std::shared_ptr<const installed_stream::Bank<Handle>>(mount, mount->stream_bank.get()), ordinal]
+                (std::uint64_t offset, void *out, std::size_t bytes) {
+            bank->read_member(ordinal, offset, out, bytes);
+        }};
+    }
 #else
     (void)ordinal;
-    (void)offset;
-    (void)out;
-    (void)size;
-    throw std::runtime_error("AT1LAY01 requires Windows or Linux");
 #endif
+    return {};
 }
 
-void Layout::read_component(std::size_t ordinal, std::uint64_t offset, void *out, std::size_t size) {
+NativeFile Layout::open_component(std::size_t ordinal) const {
 #if defined(_WIN32) || defined(__linux__)
     const auto mount = snapshot();
-    if (!mount || ordinal >= mount->files.size()) fail("invalid component ordinal or closed reader");
-    const auto &file = mount->files[ordinal];
-    if (offset > file.size || size > file.size - offset || (size && !out)) fail("read outside named component");
-    if (size) file.read(offset, static_cast<char *>(out), size);
+    if (mount && ordinal < mount->files.size()) {
+        const auto &part = mount->files[ordinal];
+        return {0, part.size, [file = std::shared_ptr<const State::File>(mount, &part)]
+                (std::uint64_t offset, void *out, std::size_t bytes) {
+            file->read(offset, static_cast<char *>(out), bytes);
+        }};
+    }
 #else
     (void)ordinal;
-    (void)offset;
-    (void)out;
-    (void)size;
-    throw std::runtime_error("AT1LAY01 requires Windows or Linux");
 #endif
+    return {};
 }
 
 std::function<void(void *)> Layout::prepare_file_sectors(std::uint32_t sector, std::uint32_t count) const {

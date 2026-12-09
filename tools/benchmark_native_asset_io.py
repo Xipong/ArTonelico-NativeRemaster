@@ -127,7 +127,8 @@ def build(checkout, output, *, retail=False):
               '-I' + str(native), '-I' + str(iop), '-I' + str(rt / 'include'),
               native / 'at1_game_data_layout.cpp', iop / 'native_adx.cpp']
     subprocess.run([*common, PROJECT / 'tests/resources/asset_io_bench.cpp', '-o', output / 'files'], check=True)
-    subprocess.run([*common, PROJECT / 'tests/audio/native_mono_archive_cpu.cpp',
+    # Its disc adapter follows the opened-file API of the measured checkout.
+    subprocess.run([*common, checkout / 'tests/audio/native_mono_archive_cpu.cpp',
                     iop / 'at1_mono_audio.cpp', iop / 'native_lossless_game.cpp', iop / 'native_lossless_music.cpp',
                     '-o', output / 'mono'], check=True)
     if retail:
