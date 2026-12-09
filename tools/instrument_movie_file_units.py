@@ -7,7 +7,7 @@ import struct
 
 from instrument_fastboot_units import ELF_SHA256, plain_path
 from native_sources import DISC_READ_NATIVE_SOURCES, DISC_READ_RUNTIME_ADAPTERS
-from aot_stage import AotStage, sha as digest
+from aot_stage import retire_dispatch_entries, AotStage, sha as digest
 
 
 UNIT = 'unit_00AC.cpp'
@@ -87,17 +87,7 @@ def replace_spans(unit, suffix, replacements):
         old = span(source, begin, end)
         retired.update(set(re.findall(labels, old, re.M)) - set(re.findall(labels, new, re.M)))
         source = source.replace(old, new, 1)
-    switch = r'^    case (\d+)u: goto L_([A-F0-9]{8});\n'
-    removed = {match[1] for match in re.finditer(switch, source, re.M) if match[2] in retired}
-    source = re.sub(switch, lambda match: '' if match[2] in retired else match[0], source, flags=re.M)
-    if (retired.intersection(re.findall(r'goto L_([A-F0-9]{8});', source)) or
-            removed.intersection(re.findall(rf'\bunit_{suffix}\(c, (\d+)u,', source))):
-        raise ValueError(f'live transfer reaches a retired game-data continuation in {suffix}')
-    table = re.search(rf'(const std::uint16_t entries_{suffix}\[4096\] = \{{)(.*?)(\n\}};)', source, re.S)
-    if not table or not removed.issubset(re.findall(r'\b\d+\b', table[2])):
-        raise ValueError(f'game-data dispatch table drift in {suffix}')
-    contents = re.sub(r'\b\d+\b', lambda match: '0' if match[0] in removed else match[0], table[2])
-    return (source[:table.start(2)] + contents + source[table.end(2):]).encode()
+    return retire_dispatch_entries(source, suffix, retired, check_unit_calls=True).encode()
 
 
 def translate_unit(unit):

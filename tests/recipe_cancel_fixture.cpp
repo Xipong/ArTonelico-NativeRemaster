@@ -75,10 +75,9 @@ unsigned run_input(int mutation=0){
 
 void request_cancel(){auto p=transport.click(tick,60000,60000,true);check(p.buttons==0,"recipe cancel leaked pad");setup_cpu();st32(SP+40,0x13cd18);g_cpu.budget=10000;mapping_native(g_cpu,0,0);}
 unsigned consume_cancel(){g_cpu.budget=1000000;g_cpu.r[19].w[0]=R;g_cpu.r[29].w[0]=SP;recipe_cancel_consumer(g_cpu,0,0);check(g_cpu.pc==0x13cd18&&g_cpu.r[29].w[0]==SP+48,"original Recipe stage epilogue");return g_cpu.r[2].w[0];}
-int main(int argc,char**argv){try{
- check(argc==2,"ELF");std::ifstream file(argv[1],std::ios::binary);std::vector<char> elf((std::istreambuf_iterator<char>(file)),{});
- check(elf.size()==9974324,"ELF size");std::memcpy(g_ram+0x100000,elf.data()+0x1000,9938616);check(co.bind_cold_boot(rp::retail_sha256),"cold boot");
- std::string error;auto &wide=at1_widescreen::session();check(wide.bind_cold_boot(std::span<const std::uint8_t>(reinterpret_cast<const std::uint8_t*>(elf.data()),elf.size()),error),error.c_str());
+void wheel_recipe(int direction,int x=40,int y=147){auto r=transport.wheel(tick,(x*65536+639)/640,(y*65536+447)/448,direction);check(!r.buttons,"wheel global pad");}
+
+void test_cancel(auto &wide){
  for(bool w:{false,true})for(int mode:{3,4})for(int scroll:{0,4}){
   transport.publish_environment({true,true,w,1});birth_recipe(mode,scroll);packet_mode=w;if(w)check(wide.begin_frame(tick+1),"packet frame");present_recipe();
   auto before=dispatch_count;auto selected=ld16(G+1088);auto custom=std::vector<std::uint8_t>(g_ram+L+2304,g_ram+L+20416);request_cancel();
@@ -125,5 +124,69 @@ int main(int argc,char**argv){try{
   // (not an unobserved unrelated invocation) is what retires that intent.
   if(fault==4){setup_cpu();st32(SP+40,0x13cd18);mapping_native(g_cpu,0,0);}
   check(consume_cancel()!=1,"wrong Recipe selector replayed cancel");}
- std::cout<<"Recipe original cancel/deactivation/stage return PASS\n";return 0;
+ std::cout<<"Recipe original cancel/deactivation/stage return PASS\n";
+}
+
+void test_wheel(auto &wide){
+ // Direct bounded scroll: full CPU restored except budget/r15.
+ for(int mode:{3,4})for(int count:{1,9,16,566})for(int selected=0;selected<count;++selected)for(int delta:{-1,1}){
+  int target=selected+delta;if(target<0||target>=count)continue;
+  const int scroll=std::min(std::max(0,selected-9),std::max(0,count-10));fixture(mode,count,scroll);st16(G+1088,selected);setup_cpu();auto saved=g_cpu;auto calls=dispatch_count;
+  const int id=static_cast<std::int16_t>(ld16(L+20416+target*2));const int expected=target<scroll?target:target>=scroll+std::min(count,10)?target-std::min(count,10)+1:scroll;
+  check(kernel::scroll_recipe_pointer_focus(g_cpu,0x3132e8,R,target,id),"bounded adjacent Recipe scroll");
+  saved.budget=g_cpu.budget;saved.r[15].sd[0]=target;check(!std::memcmp(&saved,&g_cpu,sizeof saved)&&dispatch_count==calls+1,"wheel CPU ABI/dispatch");
+  check(ld16(G+1088)==target&&ld16(G+1092)==expected&&ld32(G+2144)==unsigned(expected),"original scroll/clamp/cache");
+ }
+ for(int fault=0;fault<8;++fault){fixture();setup_cpu();int target=1,id=10;auto*cpu=&g_cpu;Cpu other=g_cpu;unsigned owner=R,pc=0x3132e8;
+  if(fault==0){target=2;id=104;st8(SEL+1,0);}if(fault==1)target=-1;if(fault==2)target=16;if(fault==3)id=104;if(fault==4)g_cpu.r[31].w[0]=0;if(fault==5)cpu=&other;if(fault==6)owner+=16;if(fault==7)pc+=4;
+  auto saved=*cpu;auto bytes=std::vector<std::uint8_t>(g_ram,g_ram+kRamSize);auto calls=dispatch_count;
+  check(!kernel::scroll_recipe_pointer_focus(*cpu,pc,owner,target,id),"bad wheel setter guard");check(!std::memcmp(&saved,cpu,sizeof saved)&&calls==dispatch_count&&std::equal(bytes.begin(),bytes.end(),g_ram),"wheel rejection mutated state");
+ }
+ // The same bounded executor treats partial execution as fatal, not rollback.
+ for(unsigned mode=1;mode<=4;++mode){fixture();setup_cpu();dispatch_mode=mode;bool fatal=false;
+  try{kernel::scroll_recipe_pointer_focus(g_cpu,0x3132e8,R,1,10);}catch(...){fatal=true;}
+  check(fatal&&stopped&&kernel::g_recipe_call,"partial wheel setter was not fatal");
+ }
+ for(bool w:{false,true})for(int mode:{3,4})for(int direction:{-1,1}){
+  transport.publish_environment({true,true,w,1});birth_recipe(mode,4);const int selected=direction<0?13:4;setup_cpu();check(kernel::set_recipe_pointer_focus(g_cpu,0x3132e8,R,selected,static_cast<std::int16_t>(ld16(L+20416+selected*2))),"seed original selection");packet_mode=w;if(w)check(wide.begin_frame(tick+1),"wheel packet frame");present_recipe();
+  auto calls=dispatch_count;wheel_recipe(direction,w?110:40);click_recipe(w?110:40);run_mapping();
+  const int next=selected+(direction>0?-1:1),scroll=direction>0?3:5;
+  check(dispatch_count==calls+1&&ld16(G+1088)==next&&ld16(G+1092)==scroll&&ld32(G+2144)==unsigned(scroll),("wheel source scroll across edge: wide="+std::to_string(w)+" mode="+std::to_string(mode)+" direction="+std::to_string(direction)+" calls="+std::to_string(dispatch_count-calls)+" selected="+std::to_string(ld16(G+1088))+" scroll="+std::to_string(ld16(G+1092))).c_str());
+  check(ld16(F+28810)==ld16(L+20416+next*2),"wheel original selected recipe mapping");
+  st32(SP+40,0x13cd18);check(consume_cancel()==unsigned(-1)&&co.recipe_binding().active&&stages.empty(),"wheel confirmed/cancelled crafting");
+  run_mapping();check(dispatch_count==calls+1,"stale queued click replayed after wheel");if(w)wide.finish_frame(tick);
+ }
+ for(int fault=0;fault<11;++fault){transport.publish_environment({true,true,false,2});birth_recipe();present_recipe(fault!=0);auto calls=dispatch_count;
+  wheel_recipe(fault==1?1:-1,fault==2?1:40,fault==2?1:147);if(fault==3)transport.publish_environment({true,false,false,2});if(fault==4)transport.publish_environment({true,true,false,3});if(fault==5)tick+=3;
+  if(fault==6)st16(L+20416,77);if(fault==7)st8(L+2304,99);if(fault==8){g_cpu.r[16].w[0]=R;seam_317490(g_cpu);}if(fault==9)st32(0xadea30,0x2000);if(fault==10)st32(0xadea28,0x1000);
+  run_mapping();check(dispatch_count==calls,"stale/outside/boundary wheel dispatched");st32(0xadea30,0);st32(0xadea28,0);
+ }
+ for(int fault=0;fault<4;++fault){transport.publish_environment({true,true,true,8});birth_recipe();packet_mode=fault!=0;check(wide.begin_frame(tick+1),"wide wheel refusal frame");present_recipe(fault!=1,fault!=2);
+  if(fault==3)transport.publish_environment({true,true,true,9});auto calls=dispatch_count;wheel_recipe(-1,110);run_mapping();check(dispatch_count==calls,"unproven wide wheel dispatched");wide.finish_frame(tick);
+ }
+ transport.publish_environment({true,true,false,10});packet_mode=false;
+ birth_recipe();present_recipe();
+ auto burst_calls=dispatch_count;
+ wheel_recipe(-2,40,140);wheel_recipe(-1,40,140);
+ run_mapping();
+ check(dispatch_count==burst_calls+1&&ld16(G+1088)==3&&ld16(F+28810)==104,"wheel burst over row gap lost detents");
+ birth_recipe();present_recipe();
+ for(unsigned i=0;i<5;++i)present_recipe(false);
+ auto calls=dispatch_count;wheel_recipe(-1);run_mapping();
+ check(dispatch_count==calls+1&&ld16(G+1088)==1&&ld16(F+28810)==10,"held Recipe image lost a fresh wheel action after source registry turnover");
+ birth_recipe();fixture_render::renderer_geometry=false;present_recipe();fixture_render::renderer_geometry=true;
+ calls=dispatch_count;wheel_recipe(-1);run_mapping();check(dispatch_count==calls,"bare classic Recipe ACK invented a wheel surface");
+ birth_recipe(4,6);setup_cpu();check(kernel::set_recipe_pointer_focus(g_cpu,0x3132e8,R,15,104),"last row source seed");present_recipe();calls=dispatch_count;wheel_recipe(-1);run_mapping();check(dispatch_count==calls&&ld16(G+1088)==15,"wheel wrapped past last row");
+ std::cout<<"Recipe wheel original clamp/mapping/one-shot PASS\n";
+}
+
+int main(int argc,char**argv){try{
+ check(argc==3,"ELF and gesture required");std::ifstream file(argv[1],std::ios::binary);std::vector<char> elf((std::istreambuf_iterator<char>(file)),{});
+ check(elf.size()==9974324,"ELF size");std::memcpy(g_ram+0x100000,elf.data()+0x1000,9938616);check(co.bind_cold_boot(rp::retail_sha256),"cold boot");
+ std::string error;auto &wide=at1_widescreen::session();check(wide.bind_cold_boot(std::span<const std::uint8_t>(reinterpret_cast<const std::uint8_t*>(elf.data()),elf.size()),error),error.c_str());
+ const std::string_view gesture=argv[2];
+ if(gesture=="wheel")test_wheel(wide);
+ else if(gesture=="cancel")test_cancel(wide);
+ else throw std::runtime_error("unknown Recipe gesture");
+ return 0;
 }catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}

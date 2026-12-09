@@ -137,7 +137,7 @@ def prepare_mode17_retail(tmp_path, *, family=False, mode=17, plain=False):
         pytest.skip('requires private pinned JP ELF and original generated units')
         return
     sys.path.insert(0, str(ROOT/'tools'))
-    from instrument_effect_source_units import authenticate_elf, transform_unit
+    from rendering.effects.retail_author import authenticate_elf, transform_unit
 
     authenticate_elf(Path(elf).read_bytes())
     units = Path(units)

@@ -30,7 +30,7 @@ import instrument_battle_admission as battle_admission
 import instrument_battle_effect_identity as battle_effect_identity
 import instrument_field_movement as field_movement
 from instrument_fastboot_units import plain_path, read_inputs, load_binding, sha
-from aot_stage import AotStage
+from aot_stage import retire_dispatch_entries, AotStage
 
 PROFILE = profiles.load_profile()
 LOADER = PROFILE['loader']
@@ -329,27 +329,9 @@ def validate_event_vm(files, image):
 
 def replace_bound_span(text, unit, lo, hi, replacement, *public_entries):
     original = block(text, lo, hi)
-    retired = set(re.findall(r'^(L_[0-9A-F]{8}):', original, re.M)) - {f'L_{pc:08X}' for pc in public_entries}
-    text = text.replace(original, replacement, 1)
-    retired_entries = set()
-
-    def remove_case(match):
-        if match[2] not in retired:
-            return match[0]
-        retired_entries.add(match[1])
-        return ''
-
-    text = re.sub(r'^    case (\d+)u: goto (L_[0-9A-F]{8});\n', remove_case, text, flags=re.M)
-    if retired.intersection(re.findall(r'goto (L_[0-9A-F]{8});', text)):
-        raise ValueError('native migration leaves a caller to a retired label')
-    table = re.search(r'(const std::uint16_t entries_'+unit+r'\[4096\] = \{)(.*?)(\n\};)', text, re.S)
-    if not table:
-        raise ValueError('native owner dispatch table missing')
-    values = re.findall(r'\b\d+\b', table[2])
-    if len(values) != 4096 or not retired_entries.issubset(values):
-        raise ValueError('native owner continuation table drift')
-    updated = re.sub(r'\b\d+\b', lambda match: '0' if match[0] in retired_entries else match[0], table[2])
-    return text[:table.start(2)] + updated + text[table.end(2):]
+    labels = set(re.findall(r'^L_([0-9A-F]{8}):', original, re.M))
+    retired = labels - {f'{pc:08X}' for pc in public_entries}
+    return retire_dispatch_entries(text.replace(original, replacement, 1), unit, retired)
 
 
 def instrument_event_vm(text):

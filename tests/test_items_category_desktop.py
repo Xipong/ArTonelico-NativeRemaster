@@ -1,6 +1,6 @@
 """Category actual packet chain plus production coordinator and native selector."""
 from pathlib import Path
-from items_kernel_sources import ITEMS_KERNEL_INCLUDES, ITEMS_KERNEL_SOURCES, controlled_geometry, selector_fixture
+from items_kernel_sources import ITEMS_KERNEL_INCLUDES, WIDE_LIST_KERNEL_SOURCES, controlled_geometry, wide_list_producers, selector_fixture
 import os,shlex,tempfile,subprocess,sys
 import test_items_categories as source
 ROOT=Path(__file__).resolve().parents[1]
@@ -21,83 +21,28 @@ def main():
  bodies=bodies.replace('L_002C4CA8:\n','L_002C4CA8:\nps2::at1_desktop_pointer::session().items_observe(c,0x2c4ca8,ram());\n',1)
  bodies=bodies.replace('set32(c.r[15],fixture_operand);','set32(c.r[15],ps2::at1_desktop_pointer::session().selector_pressed(c,std::span<std::uint8_t>(g_ram,kRamSize),ld32(0xadea30)));')
 
+ cancel='    set32(c.r[15], ld32((c.r[15].w[0] - 5584u)));\n    c.r[15].d[0] = c.r[15].d[0] & 16384ull;'
+ assert bodies.count(cancel)==1
+ bodies=bodies.replace(cancel,cancel.replace('ld32((c.r[15].w[0] - 5584u))','ps2::at1_desktop_pointer::session().selector_cancel_pressed(c,std::span<std::uint8_t>(g_ram,kRamSize),ld32(0xadea30))'))
+ import items_empty_source_support
+ bodies,endpoints=items_empty_source_support.attach(bodies,endpoints,raw)
  # Exercise category captures alongside the real widescreen list producer.
  sys.path.insert(0,str(ROOT/"tools"))
- import instrument_widescreen_units as wide
- wide_raw=Path(os.environ.get('AT1_WIDE_GENERATED',str(raw)))
- files={n:(wide_raw/n).read_bytes() for n in wide.COMPOSITION_UNITS}
- rendered,_=wide.composition_transform(files,True)
- for name,text,a,b in [('caps',rendered['unit_0005.cpp'].decode(),0x1147e8,0x114a28),('fill',rendered['unit_0005.cpp'].decode(),0x114ccc,0x114f44),('strip',files['unit_0008.cpp'].decode(),0x123bd8,0x123f40)]:
-  bodies+=f'void {name}(Cpu &c,unsigned depth){{\n'+old.part(text,a,b)+'}\n'
- prefix='bool packet_mode=false; void caps(ps2::Cpu&,unsigned); void fill(ps2::Cpu&,unsigned); void strip(ps2::Cpu&,unsigned);\n'+prefix
+ bodies += wide_list_producers(Path(os.environ.get('AT1_WIDE_GENERATED') or raw), Path(os.environ['AT1_ELF']))
+ prefix='bool packet_mode=false;unsigned omit_record=0; void caps(ps2::Cpu&,unsigned); void fill(ps2::Cpu&,unsigned); void strip(ps2::Cpu&,unsigned);\n'+prefix
  endpoints=endpoints.replace('void unit_0005(Cpu &c,unsigned e,unsigned d) {','void unit_0005(Cpu &c,unsigned e,unsigned d) {if(e==24){if(packet_mode)caps(c,d);else c.pc=c.r[31].w[0];return;}if(e==39){if(packet_mode)fill(c,d);else c.pc=c.r[31].w[0];return;}')
- endpoints=endpoints.replace('if(e==270) {c.pc=c.r[31].w[0];return;}','if(e==270) {if(packet_mode)strip(c,d);else c.pc=c.r[31].w[0];return;}')
+ endpoints=endpoints.replace('if(e==270) {c.pc=c.r[31].w[0];return;}','if(e==270) {if(packet_mode&&c.r[21].w[0]!=omit_record)strip(c,d);else c.pc=c.r[31].w[0];return;}')
  endpoints=endpoints.replace('void unit_0004(Cpu&,unsigned,unsigned){throw std::runtime_error("unselected alternate renderer");}', 'void unit_0004(Cpu &c,unsigned,unsigned){if(!packet_mode)throw std::runtime_error("unselected alternate renderer");c.pc=c.r[31].w[0];}')
  endpoints+='namespace ps2 {void breakpoint(Cpu&,unsigned){throw std::runtime_error("unexpected EE breakpoint");}}\nvoid unit_0003(Cpu &c,unsigned e,unsigned){if(e==251)throw std::runtime_error("admitted row local scissor");c.pc=c.r[31].w[0];}\nvoid unit_0001(Cpu&,unsigned,unsigned){throw std::runtime_error("unexpected DMA flush");}\n'
  fixture=selector_fixture('category')
  support=fixture[1].split('int main(')[0]
  support=support.replace('void render_items(){','void render_items(){if(packet_mode){st32(0x100,0x1c01000);st32(0x130,1);std::memset(g_ram+0x1c01000,0,1024);}')
- end='''
-void prepare(int selected,bool empty){
- category_setup(selected);const auto C=R+1524,V=C+1048;
- st32(V,0x421260);st16(V+8,59);st16(V+10,50);st8(V+17,1);st8(V+28,1);st8(V+44,128);st16(V+72,59);st16(V+76,50);st32(V+96,0);st32(C+1148,1);
- if(empty){st16(L+21550,0);st32(G+24,0);st16(G+1082,0);}
- Cpu c=g_cpu;c.r[29].w[0]=R;co.items_observe(c,0x2c54a4,ram());check(co.owner()==dp::Owner::items,"category owner even for empty list");
-}
-void show(bool rows=false){
- if(packet_mode){st32(0x100,0x1c01000);st32(0x130,1);std::memset(g_ram+0x1c01000,0,1024);}
- Cpu c{};c.budget=100000;c.r[4].w[0]=0x100;c.r[5].w[0]=R+1524;c.r[29].w[0]=SP;c.r[31].w[0]=0x2c4970;category_draw(c,0,0);
- if(rows)render_items();
- ++tick;co.on_frame_submitted(ram(),tick);check(co.on_frame_presented(tick,true),"category render ACK");co.frame_boundary(ram());
-}
-void choose(int target,unsigned event_delay=0){
- const int x=59+(target<4?42*target:168+13*(target-4))+2;
- transport.click(tick,(x*65536+639)/640,(60*65536+447)/448,false);tick+=event_delay;
- setup_cpu();g_cpu.r[4].sd[0]=R+1524;g_cpu.r[2].sd[0]=ld16(R+2556);co.items_observe(g_cpu,0x2c4ad0,ram());
-}
-int main(int argc,char **argv){try{
- check(argc==2,"ELF");std::ifstream f(argv[1],std::ios::binary);std::vector<char>b((std::istreambuf_iterator<char>(f)),{});check(b.size()==9974324,"ELF size");std::memcpy(g_ram+0x100000,b.data()+0x1000,9938616);
- check(co.bind_cold_boot(rp::retail_sha256),"boot");transport.publish_environment({true,true,false,1});
- for(bool empty:{false,true})for(int target=1;target<8;++target){prepare(0,empty);show();const auto count=dispatch_count;st32(0xadea28,0xffff0000u);choose(target);
-  check(dispatch_count==count+1&&ld16(R+2556)==target&&g_cpu.r[2].sd[0]==target,"ACK tab->original selector->getter continuation");
-  check(ld32(R+29432)==0&&ld32(R+29436)==104,"host rewrote native category rebuild/ItemID");
-  check(co.selector_pressed(g_cpu,std::span<std::uint8_t>(g_ram,kRamSize),0)==0,"tab click confirmed item");
-  check(ld32(0xadea28)==0xffff0000u,"category changed native held word");st32(0xadea28,0);
- }
- for(int fault=0;fault<7;++fault){prepare(0,false);show();
-  if(fault==0)transport.publish_environment({true,false,false,1});if(fault==1)transport.publish_environment({true,true,false,2});
-  if(fault==2)st16(R,1);if(fault==3)st32(R+1032,2);if(fault==4)st32(0xadea30,1);
-  if(fault==6)st32(0xadea28,0xffff2000u);
-  const auto count=dispatch_count;choose(2,fault==5?3:0);check(dispatch_count==count,"stale category click dispatched");st32(0xadea30,0);st32(0xadea28,0);transport.publish_environment({true,true,false,1});
- }
- prepare(0,false);show(true);click_items();
- setup_cpu();g_cpu.r[4].sd[0]=R+1524;g_cpu.r[2].sd[0]=0;co.items_observe(g_cpu,0x2c4ad0,ram());
- auto count=dispatch_count;run_mapping();check(dispatch_count==count+1&&ld32(R+29436)==10,"category seam lost deferred row click");check(run_input()==1,"deferred row did not confirm original selector");
- prepare(0,false);show(true);click_items();
- setup_cpu();g_cpu.r[4].sd[0]=R+1524;g_cpu.r[2].sd[0]=0;co.items_observe(g_cpu,0x2c4ad0,ram());
- count=dispatch_count;tick+=3;run_mapping();check(dispatch_count==count,"deferred row renewed expired event");
- prepare(0,false);show(true);transport.wheel(tick,(40*65536+639)/640,(147*65536+447)/448,-1);
- setup_cpu();g_cpu.r[4].sd[0]=R+1524;g_cpu.r[2].sd[0]=0;co.items_observe(g_cpu,0x2c4ad0,ram());
- count=dispatch_count;run_mapping();check(dispatch_count==count+1&&ld16(G+1088)==1,"category seam lost deferred wheel");
- // Two equal category captures in wide mode must not rotate the shared
- // list surface token or drop the click queued after the first presented ACK.
- std::string wide_error;auto &wide=at1_widescreen::session();
- check(wide.bind_cold_boot(std::span<const std::uint8_t>(reinterpret_cast<const std::uint8_t*>(b.data()),b.size()),wide_error),wide_error.c_str());
- transport.publish_environment({true,true,true,3});prepare(0,false);packet_mode=true;
- check(wide.begin_frame(tick+1),"wide category first frame");show(true);wide.finish_frame(tick);
- auto prior=dispatch_count;choose(1);check(dispatch_count==prior,"4:3 category hit admitted in wide mode");
- click_items(110,147);
- check(wide.begin_frame(tick+1),"wide category second frame");show(true);wide.finish_frame(tick);
- run_mapping();check(dispatch_count==prior+1&&ld32(R+29436)==10,"repeated raw tabs capture lost proven wide row click");
- check(run_input()==1,"wide row original confirm after category capture");
- std::cout<<"Items category actual ACK/coordinator/kernel PASS (including empty inventory)\\n";
-}catch(const std::exception&e){std::cerr<<e.what()<<'\\n';return 1;}}
-'''
+ end=Path(__file__).with_name('items_category_desktop.cpp').read_text()
  with tempfile.TemporaryDirectory() as d:
   d=Path(d);p=d/'category-desktop.cpp';exe=d/'tabs'
   p.write_text(controlled_geometry('#include "at1_battle_hud.hpp"\n#include "at1_widescreen.hpp"\n#include "desktop_pointer.hpp"\n#include "at1_desktop_pointer.hpp"\n#include AT1_KERNEL_CPP\n#include "ps2/generated.hpp"\n#include <fstream>\n#include <iostream>\n#include <cstring>\n#include <vector>\n#include <thread>\n'+fixture[0]+prefix+endpoints+bodies+support+end, wide_geometry='true'))
 
-  subprocess.run([*shlex.split(os.environ.get('CXX','g++ -mavx2')),'-std=c++20','-O1','-g','-Wno-attributes','-ffunction-sections','-fdata-sections','-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie','-pthread',*ITEMS_KERNEL_INCLUDES,'-DAT1_KERNEL_CPP="'+str(ROOT/'upstream/runtime/runtime/src/kernel.cpp')+'"',str(p),*ITEMS_KERNEL_SOURCES,'-Wl,--gc-sections','-o',str(exe)],check=True,timeout=180)
+  subprocess.run([*shlex.split(os.environ.get('CXX','g++ -mavx2')),'-std=c++20','-O0','-g','-Wno-attributes','-ffunction-sections','-fdata-sections','-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie','-pthread',*ITEMS_KERNEL_INCLUDES,'-DAT1_KERNEL_CPP="'+str(ROOT/'upstream/runtime/runtime/src/kernel.cpp')+'"',str(p),*WIDE_LIST_KERNEL_SOURCES,'-Wl,--gc-sections','-o',str(exe)],check=True,timeout=180)
   subprocess.run([str(exe),os.environ['AT1_ELF']],check=True,timeout=30)
 
 def test_items_category_desktop(raw_aot, wide_stage):
@@ -105,6 +50,5 @@ def test_items_category_desktop(raw_aot, wide_stage):
 
 
 if __name__=='__main__':main()
-
 
 

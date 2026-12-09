@@ -1,10 +1,10 @@
-"""Recipe right-click: original list selector, deactivation and stage return; no crafting action."""
+"""Run wheel navigation and right-click Cancel against the original Recipe selector."""
 
 import sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-import os,shlex,sys,tempfile,subprocess,unittest
+import os,shlex,tempfile,subprocess,unittest
 import pytest
 from items_kernel_sources import ITEMS_KERNEL_INCLUDES, WIDE_LIST_KERNEL_SOURCES, controlled_geometry, wide_list_producers
 import test_native_recipe_pointer as original
@@ -14,10 +14,8 @@ def replace_once(text, old, new, expected=1):
         raise ValueError('exact Recipe fixture seam count drift')
     return text.replace(old,new,expected)
 
-pytestmark = pytest.mark.usefixtures("raw_aot", "wide_stage")
-
-class RecipeCancelDesktop(unittest.TestCase):
- fixture_name='recipe_cancel_fixture.cpp'
+@pytest.mark.usefixtures("raw_aot", "wide_stage")
+class RecipeGestures(unittest.TestCase):
  def test_native_kernel_and_coordinator(self):
     sys.path.insert(0,str(ROOT/'tools'))
     import instrument_recipe_pointer_units as recipe
@@ -60,7 +58,7 @@ class RecipeCancelDesktop(unittest.TestCase):
     bodies=replace_once(bodies,'if(e==270) {c.pc=c.r[31].w[0];return;}','if(e==270) {if(packet_mode)strip(c,d);else c.pc=c.r[31].w[0];return;}')
     for pc,seam in ((0x317488,'allocation_ready'),(0x312ec8,'recipe_enter'),(0x313558,'recipe_return'),(0x317490,'allocation_retire')):
       bodies+=f'void seam_{pc:x}(Cpu &c){{'+common+seam+',ram());}\n'
-    f=(ROOT/'tests'/self.fixture_name).read_text().split('// REUSED FIXTURE HERE')
+    f=(ROOT/'tests/recipe_cancel_fixture.cpp').read_text().split('// REUSED FIXTURE HERE')
     with tempfile.TemporaryDirectory() as d:
       path=Path(d);source=path/'items-desktop.cpp';binary=path/'items-desktop'
       source.write_text(controlled_geometry('#include "at1_battle_hud.hpp"\n#include "at1_widescreen.hpp"\n#include "desktop_pointer.hpp"\n#include "at1_desktop_pointer.hpp"\n#include AT1_KERNEL_CPP\n#include "ps2/generated.hpp"\n#include <fstream>\n#include <iostream>\n#include <cstring>\n#include <vector>\n#include <thread>\n'+f[0]+prefix+bodies+f[1],wide_geometry='true'))
@@ -68,9 +66,16 @@ class RecipeCancelDesktop(unittest.TestCase):
       flags=['-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie'] if os.environ.get('AT1_SYSTEM_MENU_SANITIZE')=='1' else []
       command=[*shlex.split(os.environ.get('CXX','g++ -mavx2')),'-std=c++20','-O0','-g','-Wno-attributes','-ffunction-sections','-fdata-sections','-pthread',*flags,*inc,'-DAT1_KERNEL_CPP="'+str(ROOT/'upstream/runtime/runtime/src/kernel.cpp')+'"',str(source),*WIDE_LIST_KERNEL_SOURCES,'-Wl,--gc-sections','-o',str(binary)]
       result=subprocess.run(command,capture_output=True,text=True,timeout=240);self.assertEqual(result.returncode,0,result.stdout+result.stderr)
-      result=subprocess.run([str(binary),os.environ['AT1_ELF']],capture_output=True,text=True,timeout=60);self.assertEqual(result.returncode,0,result.stdout+result.stderr);print(result.stdout)
+      for gesture in ('wheel', 'cancel'):
+          with self.subTest(gesture=gesture):
+              subprocess.run([binary, os.environ['AT1_ELF'], gesture], check=True, timeout=60)
+
+
+def test_checked_replacement_rejects_missing_or_duplicate():
+    assert replace_once('abc', 'b', 'x') == 'axc'
+    for text in ('ac', 'abbc'):
+        with pytest.raises(ValueError):
+            replace_once(text, 'b', 'x')
+
+
 if __name__=='__main__':unittest.main()
-
-
-
-

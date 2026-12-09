@@ -21,7 +21,7 @@ namespace fs = std::filesystem;
 namespace {
 
 constexpr std::uint32_t kMask = 4095u;
-constexpr int kAcc = 32;
+using ps2::vu::kAcc;
 
 struct Program {
     std::uint64_t key;
@@ -66,90 +66,17 @@ Upper upper(std::uint32_t hi) {
     const auto set_flags = [&](const std::string &value, unsigned d) {
         return std::format("flags(r, {}, {}u); fl.set_mac(r.mac, r.status); ", value, d);
     };
-    const unsigned dest = (hi >> 21) & 15u, ft = (hi >> 16) & 31u, fs = (hi >> 11) & 31u, fd = (hi >> 6) & 31u, bc = hi & 3u;
-    const unsigned funct = hi & 63u;
-    enum Kind { Nop, Add, Sub, Madd, Msub, Max, Min, Mul, Abs, Ftoi, Itof, Clip, Opmula, Opmsub } kind = Nop;
-    enum Src { Vec, Bc, Q, I } src = Vec;
-    int target = -1;
-    bool flags = false;
-    int frac = 0;
-    static const int kFrac[4] = {0, 4, 12, 15};
-    const auto set = [&](Kind k, Src s, int t, bool f) {
-        kind = k;
-        src = s;
-        target = t;
-        flags = f;
-    };
-    if (funct < 0x3C) {
-        switch (funct) {
-        case 0x00: case 0x01: case 0x02: case 0x03: set(Add, Bc, fd, true); break;
-        case 0x04: case 0x05: case 0x06: case 0x07: set(Sub, Bc, fd, true); break;
-        case 0x08: case 0x09: case 0x0A: case 0x0B: set(Madd, Bc, fd, true); break;
-        case 0x0C: case 0x0D: case 0x0E: case 0x0F: set(Msub, Bc, fd, true); break;
-        case 0x10: case 0x11: case 0x12: case 0x13: set(Max, Bc, fd, false); break;
-        case 0x14: case 0x15: case 0x16: case 0x17: set(Min, Bc, fd, false); break;
-        case 0x18: case 0x19: case 0x1A: case 0x1B: set(Mul, Bc, fd, true); break;
-        case 0x1C: set(Mul, Q, fd, true); break;
-        case 0x1D: set(Max, I, fd, false); break;
-        case 0x1E: set(Mul, I, fd, true); break;
-        case 0x1F: set(Min, I, fd, false); break;
-        case 0x20: set(Add, Q, fd, true); break;
-        case 0x21: set(Madd, Q, fd, true); break;
-        case 0x22: set(Add, I, fd, true); break;
-        case 0x23: set(Madd, I, fd, true); break;
-        case 0x24: set(Sub, Q, fd, true); break;
-        case 0x25: set(Msub, Q, fd, true); break;
-        case 0x26: set(Sub, I, fd, true); break;
-        case 0x27: set(Msub, I, fd, true); break;
-        case 0x28: set(Add, Vec, fd, true); break;
-        case 0x29: set(Madd, Vec, fd, true); break;
-        case 0x2A: set(Mul, Vec, fd, true); break;
-        case 0x2B: set(Max, Vec, fd, false); break;
-        case 0x2C: set(Sub, Vec, fd, true); break;
-        case 0x2D: set(Msub, Vec, fd, true); break;
-        case 0x2E: set(Opmsub, Vec, fd, true); break;
-        case 0x2F: set(Min, Vec, fd, false); break;
-        default: break;
-        }
-    } else {
-        const unsigned index = ((hi >> 6) & 31u) * 4u + (funct & 3u);
-        switch (index) {
-        case 0x00: case 0x01: case 0x02: case 0x03: set(Add, Bc, kAcc, true); break;
-        case 0x04: case 0x05: case 0x06: case 0x07: set(Sub, Bc, kAcc, true); break;
-        case 0x08: case 0x09: case 0x0A: case 0x0B: set(Madd, Bc, kAcc, true); break;
-        case 0x0C: case 0x0D: case 0x0E: case 0x0F: set(Msub, Bc, kAcc, true); break;
-        case 0x10: case 0x11: case 0x12: case 0x13: set(Itof, Vec, static_cast<int>(ft), false); frac = kFrac[index & 3u]; break;
-        case 0x14: case 0x15: case 0x16: case 0x17: set(Ftoi, Vec, static_cast<int>(ft), false); frac = kFrac[index & 3u]; break;
-        case 0x18: case 0x19: case 0x1A: case 0x1B: set(Mul, Bc, kAcc, true); break;
-        case 0x1C: set(Mul, Q, kAcc, true); break;
-        case 0x1D: set(Abs, Vec, static_cast<int>(ft), false); break;
-        case 0x1E: set(Mul, I, kAcc, true); break;
-        case 0x1F: set(Clip, Vec, -1, false); break;
-        case 0x20: set(Add, Q, kAcc, true); break;
-        case 0x21: set(Madd, Q, kAcc, true); break;
-        case 0x22: set(Add, I, kAcc, true); break;
-        case 0x23: set(Madd, I, kAcc, true); break;
-        case 0x24: set(Sub, Q, kAcc, true); break;
-        case 0x25: set(Msub, Q, kAcc, true); break;
-        case 0x26: set(Sub, I, kAcc, true); break;
-        case 0x27: set(Msub, I, kAcc, true); break;
-        case 0x28: set(Add, Vec, kAcc, true); break;
-        case 0x29: set(Madd, Vec, kAcc, true); break;
-        case 0x2A: set(Mul, Vec, kAcc, true); break;
-        case 0x2C: set(Sub, Vec, kAcc, true); break;
-        case 0x2D: set(Msub, Vec, kAcc, true); break;
-        case 0x2E: set(Opmula, Vec, kAcc, true); break;
-        default: break;
-        }
-    }
+    using enum ps2::vu::UpperOp;
+    using enum ps2::vu::UpperSource;
+    const auto [opcode, target, d, frac, flags] = ps2::vu::upper_instruction(hi);
+    const auto [kind, src] = opcode;
+    const unsigned ft = (hi >> 16) & 31u, fs = (hi >> 11) & 31u, bc = hi & 3u;
     if (kind == Nop) return u;
     if (kind == Clip) {
         u.pre = std::format("const std::uint32_t uclip = clip_value(r, r.vf[{}], r.vf[{}].w[3]); ", fs, ft);
         u.post = "r.clip = uclip; fl.set_clip(uclip, fl.t); ";
         return u;
     }
-    unsigned d = dest;
-    if (kind == Opmula || kind == Opmsub) d = 0xE;
     if ((d == 0 && !flags) || (target == 0 && !flags)) return u;
     const auto b = [&](int i) -> std::string {
         switch (src) {

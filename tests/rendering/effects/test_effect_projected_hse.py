@@ -42,7 +42,7 @@ def prepare_projected_hse_retail(tmp_path):
             pytest.fail('projected HSE comparison requires pinned retail ELF/AOT')
         pytest.skip('requires private pinned retail ELF/AOT')
     sys.path.insert(0, str(ROOT / 'tools'))
-    from instrument_effect_source_units import UNIT_PINS, authenticate_elf
+    from rendering.effects.retail_author import UNIT_PINS, authenticate_elf
     authenticate_elf(Path(elf).read_bytes())
     generated = Path(generated)
     pins = {**UNIT_PINS, 'unit_000A.cpp': '8d528cccc6833abaae878ccb6eeadb0a86068796f5fef5a7930f662890de675b'}
