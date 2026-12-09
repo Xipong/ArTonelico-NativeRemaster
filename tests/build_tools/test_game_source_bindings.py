@@ -1,4 +1,4 @@
-"""Apply both text instrumentation stages through their CLIs."""
+"""Compile text prefixes through the production CLI and reject changed raw input."""
 import os
 from pathlib import Path
 import shutil
@@ -17,7 +17,7 @@ def command(name, *args):
                           capture_output=True, text=True)
 
 
-def test_bound_text_stages_apply_and_refuse_stale_input(tmp_path):
+def test_bound_text_prefixes_compile_and_refuse_changed_raw(tmp_path):
     if not RETAIL_ELF.is_file():
         pytest.skip('requires the retail ELF')
     if generated := os.environ.get('AT1_GENERATED'):
@@ -30,23 +30,21 @@ def test_bound_text_stages_apply_and_refuse_stale_input(tmp_path):
         receipt = generate_aot(tmp_path / 'aot', compiler, RETAIL_ELF)
         assert receipt['status'] == 'passed', receipt
         raw = tmp_path / 'aot/generated-raw'
-    source = raw
     for stage in ('text', 'ui_text'):
-        script = f'instrument_{stage}_units.py'
-        binding = tmp_path / f'{stage}.json'
         output = tmp_path / stage
-        args = ['--input', source, '--elf', RETAIL_ELF, '--binding', binding]
-        result = command(script, 'snapshot', *args)
-        assert result.returncode == 0, result.stderr
-        result = command(script, 'apply', *args, '--output', output)
-        assert result.returncode == 0, result.stderr
-        changed = next((unit for unit in source.glob('*.cpp')
+        args = ['--input', raw, '--elf', RETAIL_ELF, '--through', stage]
+        result = command('native_compilation.py', *args, '--output', output)
+        assert result.returncode == 0, result.stdout + result.stderr
+        changed = next((unit for unit in raw.glob('*.cpp')
                         if unit.read_bytes() != (output / unit.name).read_bytes()), None)
         assert changed is not None
-        if stage == 'ui_text':
-            with changed.open('ab') as stale:
-                stale.write(b'\n')
-            refused = tmp_path / 'refused'
-            assert command(script, 'apply', *args, '--output', refused).returncode != 0
-            assert not refused.exists()
-        source = output
+        assert (output / 'at1-native-compilation.json').is_file()
+    stale = tmp_path / 'stale-raw'
+    shutil.copytree(raw, stale)
+    with (stale / changed.name).open('ab') as stream:
+        stream.write(b'\n')
+    refused = tmp_path / 'refused'
+    result = command('native_compilation.py', '--input', stale, '--elf', RETAIL_ELF,
+                     '--through', 'ui_text', '--output', refused)
+    assert result.returncode != 0 and 'raw translation producer/inventory' in result.stderr
+    assert not refused.exists()

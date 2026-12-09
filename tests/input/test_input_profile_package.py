@@ -32,9 +32,7 @@ def test_exported_input_tools_start_outside_the_checkout(tmp_path, monkeypatch):
     tool_dir = tmp_path / 'relocated' / 'tools'
     env = dict(os.environ, PYTHONNOUSERSITE='1')
     env.pop('PYTHONPATH', None)
-    for command in ('build_windows', 'instrument_pointer_units',
-                    'instrument_recipe_pointer_units', 'instrument_battle_pointer_units',
-                    'instrument_menu_keyboard_units'):
+    for command in ('build_windows', 'native_compilation'):
         result = subprocess.run([sys.executable, '-B', tool_dir / (command + '.py'), '--help'],
                                 cwd=tmp_path, capture_output=True, text=True, env=env, timeout=30)
         assert result.returncode == 0, result.stderr
