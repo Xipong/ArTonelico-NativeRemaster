@@ -3533,17 +3533,7 @@ std::map<std::uint64_t,std::shared_ptr<const SceneSurfaceValue>> saved_colors,sa
 std::map<std::uint64_t,std::weak_ptr<const void>> surface_owners;
 // Borrow the retained owners in the original order. Callers may update a
 // bank, but do not insert or erase targets during the traversal.
-struct RetainedScenes {
-    struct Iterator {
-        decltype(native_targets)::iterator value;
-        DeferredScene *operator*() const {return &value->second;}
-        Iterator &operator++() {++value;return *this;}
-        bool operator!=(const Iterator &other) const {return value!=other.value;}
-    };
-    Iterator begin() const {return {native_targets.begin()};}
-    Iterator end() const {return {native_targets.end()};}
-};
-RetainedScenes retained_scenes() {return {};}
+auto retained_scenes() { return std::views::values(native_targets); }
 struct SceneOutput {
     std::uint32_t width{},height{},logical_w{},logical_h{};
     bool widescreen{};
@@ -3560,9 +3550,9 @@ struct SceneOutput {
 // only the exact same texture lease and layout, never a coincidental address.
 void publish_shared_depth() {
     if (!SC.valid || !SC.depth || !SC.gen || !SC.gen->depth_owner) return;
-    for (auto *bank:retained_scenes())
-        if (bank->owned() && bank->gen && bank->gen->depth_owner==SC.gen->depth_owner)
-            bank->depth=true;
+    for (auto &bank:retained_scenes())
+        if (bank.owned() && bank.gen && bank.gen->depth_owner==SC.gen->depth_owner)
+            bank.depth=true;
 }
 
 // Retire stale versions of these exact color/depth identities after a write.
@@ -3573,11 +3563,11 @@ void invalidate_surface_versions(bool color,bool depth) {
         writer.depth_owner->checkpoint_z={};
         writer.depth_owner->last_writer_color=writer.color_resource;
     }
-    for(auto *bank:retained_scenes()) if(bank->owned() && bank->gen.get()!=&writer) {
-        const auto &other=*bank->gen;
-        if(color && other.color_resource==writer.color_resource) bank->invalidate();
+    for(auto &bank:retained_scenes()) if(bank.owned() && bank.gen.get()!=&writer) {
+        const auto &other=*bank.gen;
+        if(color && other.color_resource==writer.color_resource) bank.invalidate();
         else if(depth && other.depth_owner->resource==depth_resource &&
-                other.depth_owner!=writer.depth_owner) bank->depth=false;
+                other.depth_owner!=writer.depth_owner) bank.depth=false;
     }
 }
 
@@ -3921,7 +3911,7 @@ void reset_motion_proof() noexcept {
         if(g.depth_owner)g.depth_owner->checkpoint_z={};
     };
     if (SC.gen) reset(*SC.gen);
-    for (auto *bank:retained_scenes()) if (bank->gen) reset(*bank->gen);
+    for (auto &bank:retained_scenes()) if (bank.gen) reset(*bank.gen);
     for (auto &old:LV.retired) reset(*old);
     LV.visual_geometry.clear();LV.visual_compositions.clear();
     LV.visual_roster.clear();LV.canvas_roster.clear();LV.visual_roster_revision=0;LV.visual_roster_chart={};
@@ -5310,7 +5300,7 @@ void scene_reset(bool source_replaced) {
     }
     live::scene_party.discard();
     live::scene_portrait_discard(live::PortraitDiscard::All);
-    for (auto *scene : live::retained_scenes()) scene->invalidate();
+    for (auto &scene : live::retained_scenes()) scene.invalidate();
     live::SC.last_wide_source = 0;
     scene_reset_work();
 }
@@ -5970,7 +5960,7 @@ static Gen *depth_producer(std::uint64_t resource,const SceneOutput &chart) {
             source=g;
     };
     if(SC.valid)consider(SC.gen.get(),SC.depth);
-    for(auto *bank:retained_scenes())if(bank->owned())consider(bank->gen.get(),bank->depth);
+    for(auto &bank:retained_scenes())if(bank.owned())consider(bank.gen.get(),bank.depth);
     return source;
 }
 
@@ -6038,7 +6028,7 @@ static void publish_chart_depth(const Gen &owner) {
         }
     };
     if(SC.valid)mark_old(SC.gen.get(),SC.depth);
-    for(auto *bank:retained_scenes())if(bank->owned())mark_old(bank->gen.get(),bank->depth);
+    for(auto &bank:retained_scenes())if(bank.owned())mark_old(bank.gen.get(),bank.depth);
 }
 
 Gen *demand_chart(Gen &old) {
@@ -7882,8 +7872,8 @@ void scene_dialogue_retire() {
     using namespace live;
     scene_dialogue_cancel();
     if (SC.gen) SC.gen->dialogue_paint={};
-    for (auto *bank:retained_scenes())
-        if (bank->gen) bank->gen->dialogue_paint={};
+    for (auto &bank:retained_scenes())
+        if (bank.gen) bank.gen->dialogue_paint={};
 }
 at1::dialogue_scene::Receipt scene_dialogue_selected() {
     using namespace live;
@@ -8090,7 +8080,7 @@ void scene_finish_hud(const at1::hud_source::FrameRoster &hud,bool wide) {
             gen->pointer_author=hud.pointer;
     };
     bind(SC.gen.get());
-    for (auto *bank:retained_scenes()) bind(bank->gen.get());
+    for (auto &bank:retained_scenes()) bind(bank.gen.get());
 }
 
 static void scene_seal_selection() {
@@ -8322,7 +8312,7 @@ void scene_restore_surface_values(std::vector<SceneSurfaceValue> values) {
     using namespace live;
     scene_reset(true);
     if(SC.gen)LV.retired.push_back(std::move(SC.gen));
-    for(auto *bank:retained_scenes())if(bank->gen)LV.retired.push_back(std::move(bank->gen));
+    for(auto &bank:retained_scenes())if(bank.gen)LV.retired.push_back(std::move(bank.gen));
     native_targets.clear();withdrawn_targets.clear();
     for(const auto &binding:source_surfaces)if(binding.color)native_targets.try_emplace(binding.color);
     for(auto &value:values) {
@@ -16554,7 +16544,7 @@ void scene_submitted() {
     // All recorded SourceCopy/Draw pairs are complete. Scratch is not part
     // of a sealed color lease; keep its allocation even if that Gen retires.
     recycle_source_snapshot(SC.gen.get());
-    for (auto *bank:retained_scenes()) recycle_source_snapshot(bank->gen.get());
+    for (auto &bank:retained_scenes()) recycle_source_snapshot(bank.gen.get());
     for (auto &old:LV.retired) recycle_source_snapshot(old.get());
     LV.ops.clear();
     LV.planned_clears=LV.device_work_end=0;LV.frozen_sources.clear();LV.frozen_frontier=~0u;
