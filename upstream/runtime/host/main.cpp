@@ -725,6 +725,13 @@ static int run_game(int argc, char **argv) {
     };
     std::optional<std::uint32_t> early_entry;
     // Joining on early exit happens before early_elf (the worker's input) dies.
+    const auto bind_text = [&retail_elf, boot_mark] {
+        boot_mark("text-bind-begin");
+        std::string error;
+        const bool ok = ps2::at1_text::configure_from_environment(ps2::at1_text::ColdTextElf(*retail_elf), error);
+        boot_mark("text-bind-end");
+        return std::pair(ok, std::move(error));
+    };
     std::future<std::pair<bool, std::string>> text_prepare;
 #ifdef _WIN32
     if (window) {
@@ -929,18 +936,9 @@ static int run_game(int argc, char **argv) {
         }
         // Bind text, UI and names to the already loaded ELF and the installed
         // RPK, never to a separately extracted directory or a second ELF read.
-        bool text_ok;
-        if (text_prepare.valid()) {
-            auto [ok, reason] = text_prepare.get();
-            text_ok = ok;
-            if (!ok) text_error = std::move(reason);
-        } else {
-            boot_mark("text-bind-begin");
-            text_ok = ps2::at1_text::configure_from_environment(ps2::at1_text::ColdTextElf(*retail_elf), text_error);
-            boot_mark("text-bind-end");
-        }
+        const auto [text_ok, reason] = text_prepare.valid() ? text_prepare.get() : bind_text();
         if (!text_ok) {
-            std::fprintf(stderr, "[at1-text] startup refused: %s\n", text_error.c_str());
+            std::fprintf(stderr, "[at1-text] startup refused: %s\n", reason.c_str());
             return 2;
         }
         if (!load_path.empty() && (ps2::at1_text::state_requires_cold_boot() || ps2::at1_widescreen::session().enabled())) {
@@ -1009,20 +1007,14 @@ static int run_game(int argc, char **argv) {
         if (ee_cpu_trace) write_at1_ee_cpu_trace();
 #endif
         if (profile) write_profile(profile);
-        if (!window && !ps2::flush_memory_card()) return 2;
-        if (ps2::quick_file_shutdown_failed()) return 2;
-        if (strict_native_adx&&result!=0) return result;
-        if (ps2::replay_active()) return ps2::replay_status();
-        return result;
 #else
-        // run() ends however the game ends: the window was closed, --frames was reached, the program quit or stopped (halt)
         const int result = run_session();
+#endif
         if (!window && !ps2::flush_memory_card()) return 2;
         if (ps2::quick_file_shutdown_failed()) return 2;
         if (strict_native_adx&&result!=0) return result;
         if (ps2::replay_active()) return ps2::replay_status();  // 0 same to the end, 3 another way, 4 the game ended early, 5 wrong start
         return result;
-#endif
     };
     if (window) {
 #ifdef _WIN32
@@ -1042,13 +1034,7 @@ static int run_game(int argc, char **argv) {
             }
             early_entry = entry;
             try {
-                text_prepare = std::async(std::launch::async, [&retail_elf, boot_mark] {
-                    boot_mark("text-bind-begin");
-                    std::string why;
-                    const bool ok = ps2::at1_text::configure_from_environment(ps2::at1_text::ColdTextElf(*retail_elf), why);
-                    boot_mark("text-bind-end");
-                    return std::pair(ok, std::move(why));
-                });
+                text_prepare = std::async(std::launch::async, bind_text);
             } catch (const std::system_error &) {} // the game-thread bind remains required
         }
 #endif
