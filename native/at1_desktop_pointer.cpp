@@ -106,19 +106,19 @@ bool Coordinator::bind_cold_boot(std::string_view hash) {
     if (attempted_) { cancel(); return false; }
     attempted_=true;
     enabled_=hash==at1_pointer::retail_sha256;
-    dialogue_.bind_boot(enabled_ ? hash : std::string_view{});
+    dialogue_.bind_boot(hash);
     dialogue_.attach(&transport_);
-    menu_=at1_crafting_pointer::Bridge(enabled_ ? hash : std::string_view{});
-    choice_bridge_=at1_pointer::Bridge(enabled_ ? hash : std::string_view{});
-    item_target_=at1_items_target::Bridge(enabled_ ? hash : std::string_view{});
-    item_confirm_=at1_items_confirmation::Bridge(enabled_ ? hash : std::string_view{});
-    item_tabs_=at1_items_categories::Bridge(enabled_ ? hash : std::string_view{});
-    shop_confirm_=at1_shop_pointer::ConfirmationBridge(enabled_ ? hash : std::string_view{});
-    quantity_=at1_shop_pointer::QuantityBridge(enabled_ ? hash : std::string_view{});
-    shop_=at1_shop_pointer::Bridge(enabled_ ? hash : std::string_view{});
-    items_=at1_items_pointer::Bridge(enabled_ ? hash : std::string_view{});
-    recipe_=at1_recipe_pointer::Bridge(enabled_ ? hash : std::string_view{});
-    battle_=at1_battle_pointer::Bridge(enabled_ ? hash : std::string_view{});
+    menu_=at1_crafting_pointer::Bridge(hash);
+    choice_bridge_=at1_pointer::Bridge(hash);
+    item_target_=at1_items_target::Bridge(hash);
+    item_confirm_=at1_items_confirmation::Bridge(hash);
+    item_tabs_=at1_items_categories::Bridge(hash);
+    shop_confirm_=at1_shop_pointer::ConfirmationBridge(hash);
+    quantity_=at1_shop_pointer::QuantityBridge(hash);
+    shop_=at1_shop_pointer::Bridge(hash);
+    items_=at1_items_pointer::Bridge(hash);
+    recipe_=at1_recipe_pointer::Bridge(hash);
+    battle_=at1_battle_pointer::Bridge(hash);
     field_enabled_=enabled_;
     return enabled_;
 }
@@ -971,6 +971,25 @@ void Coordinator::framework_menu_observe(Cpu &c,std::uint32_t pc,SourceRam ram) 
         equipment_draw_scope_=0;equipment_draw_binding_={};
     }
 }
+void Coordinator::begin_collection(std::uint64_t token) {
+    collection_token_ = token;
+    dialogue_.begin_frame(token);
+    shop_confirm_collected_valid_ = quantity_collected_valid_ = shop_collected_valid_ = false;
+    item_target_collected_valid_ = item_confirm_collected_valid_ = item_tabs_collected_valid_ = false;
+    items_collected_valid_ = collected_valid_ = choice_collected_valid_ = false;
+    recipe_collected_valid_ = battle_collected_valid_ = false;
+    equipment_collected_ = {};
+    equipment_collected_frame_ = 0;
+    reyvateil_collected_ = {};
+    reyvateil_collected_frame_ = 0;
+    save_evidence_.clear_collected();
+    title_evidence_.clear_collected();
+    extra_evidence_.clear_collected();
+    music_.evidence.clear_collected();
+    movie_.evidence.clear_collected();
+    gallery_evidence_.clear_collected();
+    grathnode_evidence_.clear_collected();
+}
 void Coordinator::refresh(SourceRam ram, bool start_collection) {
     if (!enabled_)return;
     const auto env=transport_.source_environment();
@@ -985,11 +1004,7 @@ void Coordinator::refresh(SourceRam ram, bool start_collection) {
         if (frame<frame_) { cancel(); return; }
         frame_=frame;
     }
-    if (start_collection && collection_token_!=frame+1) {
-        collection_token_=frame+1; shop_confirm_collected_valid_=false;quantity_collected_valid_=false;shop_collected_valid_=false;item_target_collected_valid_=item_confirm_collected_valid_=item_tabs_collected_valid_=items_collected_valid_=collected_valid_=choice_collected_valid_=recipe_collected_valid_=battle_collected_valid_=false;
-        dialogue_.begin_frame(collection_token_);
-        save_evidence_.clear_collected();equipment_collected_={};equipment_collected_frame_=0;title_evidence_.clear_collected();extra_evidence_.clear_collected();music_.evidence.clear_collected();movie_.evidence.clear_collected();gallery_evidence_.clear_collected();grathnode_evidence_.clear_collected();reyvateil_collected_={};reyvateil_collected_frame_=0;
-    }
+    if (start_collection && collection_token_ != frame + 1) begin_collection(frame + 1);
     Owner next=Owner::none;
     std::uint32_t slot=0; std::uint64_t generation=0;
     const auto items=items_.binding();
@@ -2680,9 +2695,7 @@ void Coordinator::on_frame_submitted(SourceRam ram,std::uint64_t frame,
         Submitted image(frame);
         collect_submission(image,ram,viewport_matches);
     }
-    shop_confirm_collected_valid_=false;quantity_collected_valid_=false;shop_collected_valid_=false;item_target_collected_valid_=item_confirm_collected_valid_=item_tabs_collected_valid_=items_collected_valid_=collected_valid_=choice_collected_valid_=recipe_collected_valid_=battle_collected_valid_=false;
-    save_evidence_.clear_collected();equipment_collected_={};equipment_collected_frame_=0;title_evidence_.clear_collected();extra_evidence_.clear_collected();music_.evidence.clear_collected();movie_.evidence.clear_collected();gallery_evidence_.clear_collected();grathnode_evidence_.clear_collected();reyvateil_collected_={};reyvateil_collected_frame_=0;
-    collection_token_=frame+1; dialogue_.begin_frame(collection_token_);
+    begin_collection(frame + 1);
     if (!source && !image_can_recover) revoke();
 }
 void Coordinator::collect_submission(Submitted &s, SourceRam ram,

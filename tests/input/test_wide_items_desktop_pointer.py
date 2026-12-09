@@ -22,6 +22,9 @@ class WideItemsDesktop(unittest.TestCase):
     bodies=bodies.replace('L_00142338:\n','L_00142338:\n'+common+'list_begin,ram());\n',1)
     bodies=bodies.replace('L_002C4CA8:\n','L_002C4CA8:\nps2::at1_desktop_pointer::session().items_observe(c,0x2c4ca8,ram());\n',1)
     bodies=bodies.replace('set32(c.r[15],fixture_operand);','set32(c.r[15],ps2::at1_desktop_pointer::session().selector_pressed(c,std::span<std::uint8_t>(g_ram,kRamSize),ld32(0xadea30)));')
+    cancel='    set32(c.r[15], ld32((c.r[15].w[0] - 5584u)));\n    c.r[15].d[0] = c.r[15].d[0] & 16384ull;'
+    assert bodies.count(cancel)==1
+    bodies=bodies.replace(cancel,cancel.replace('ld32((c.r[15].w[0] - 5584u))','ps2::at1_desktop_pointer::session().selector_cancel_pressed(c,std::span<std::uint8_t>(g_ram,kRamSize),ld32(0xadea30))'))
     sys.path.insert(0,str(ROOT/'tools'))
     generated = os.environ.get('AT1_WIDE_GENERATED') or os.environ['AT1_SYSTEM_MENU_GENERATED']
     bodies += wide_list_producers(Path(generated), Path(os.environ['AT1_ELF']))

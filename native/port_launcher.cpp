@@ -212,11 +212,10 @@ uint64_t decimal(const W &s, uint64_t lo, uint64_t hi, const char *name) {
 int number(const W &s, int lo, int hi, const char *name) { return int(decimal(s, uint64_t(lo), uint64_t(hi), name)); }
 using MusicPackCheck = bool (*)(const fs::path &);
 struct Diagnostics {
-    W frames, snapshot, scene_capture, scene_audit, present_dir, frame_timing;
+    W frames, snapshot, scene_audit, present_dir, frame_timing;
     W qa_original_music_cue;
     uint64_t scene_audit_last = 0;
     int hitch_ms = 0;
-    bool qa_clut_observe = false;
     std::vector<W> presses;
     std::set<uint64_t> present_frames;
     bool silent = false;
@@ -254,7 +253,7 @@ void validate_press(const W &s) {
     }
 }
 struct Plan {
-    W disc_layout, boot_elf, data, textures, runner, temp, card, logs, profile, command, snapshot, scene_capture;
+    W disc_layout, boot_elf, data, textures, runner, temp, card, logs, profile, command, snapshot;
     W present_dir, frame_timing;
     std::set<uint64_t> present_frames;
     std::vector<W> args;
@@ -286,14 +285,6 @@ void frame_timing_target(const Plan &p) {
     const auto attr = GetFileAttributesW(p.frame_timing.c_str());
     require(attr == INVALID_FILE_ATTRIBUTES && GetLastError() == ERROR_FILE_NOT_FOUND,
             "refusing to overwrite existing/inaccessible --frame-timing target");
-}
-void scene_capture_target(const Plan &p) {
-    if(p.scene_capture.empty())return;
-    require(p.scene_capture!=p.data && within(p.scene_capture,p.data), "--scene-capture must be inside user-data");
-    no_reparse(p.scene_capture);
-    require(fs::path(p.scene_capture).extension()==L".json" && directory(fs::path(p.scene_capture).parent_path().wstring()), "--scene-capture requires .json and an existing parent directory");
-    const auto attr=GetFileAttributesW(p.scene_capture.c_str());
-    require(attr==INVALID_FILE_ATTRIBUTES && GetLastError()==ERROR_FILE_NOT_FOUND, "refusing to overwrite existing/inaccessible --scene-capture target");
 }
 void present_capture_targets(const Plan &p) {
     if (p.present_frames.empty()) return;
@@ -661,18 +652,12 @@ Plan plan(const W &root, Settings settings, const Diagnostics &diagnostics) {
         p.snapshot = join(root, diagnostics.snapshot); snapshot_target(p);
         p.environment[L"PS2_NATIVE_SNAPSHOT"] = p.snapshot;
     }
-    if(!diagnostics.scene_capture.empty()) {
-        p.scene_capture=join(root,diagnostics.scene_capture);scene_capture_target(p);
-        p.environment[L"PS2_SCENE_CAPTURE"]=p.scene_capture;
-    }
     if (!diagnostics.frame_timing.empty()) {
         p.frame_timing = join(root, diagnostics.frame_timing);
         frame_timing_target(p);
         p.environment[L"PS2_FRAME_LOG"] = p.frame_timing;
         if (diagnostics.hitch_ms)
             p.environment[L"PS2_HITCH_LOG"] = std::to_wstring(diagnostics.hitch_ms);
-        if (diagnostics.qa_clut_observe)
-            p.environment[L"PS2_CLUT_OBSERVE_REUSE"] = L"1";
     }
     if (!diagnostics.qa_original_music_cue.empty()) {
         auto pack = p.environment.find(L"AT1_LOSSLESS_MUSIC");
@@ -813,7 +798,6 @@ void bind_stdio(std::FILE *stream, HANDLE handle, const wchar_t *mode, const int
     require(_dup2(fd, _fileno(stream)) == 0, "cannot bind game stdio descriptor");
 }
 DWORD launch_embedded(const Plan &p, GameMain run_game) {
-    scene_capture_target(p);
     frame_timing_target(p);
     snapshot_target(p);
     present_capture_targets(p);
@@ -927,13 +911,11 @@ const char *help = "ArTonelico (Windows x64 native player)\n"
     "--battle-text FILE|off : native ru-opening reads localization/ru-opening/battle.at1text by default\n"
     "--native-battle-names 0|1 --native-battle-commands 0|1 : override battle text table defaults\n"
     "Optional diagnostics: --frames 1..18446744073709551615 --press frame:button[+button][:frames] (repeatable)\n"
-    "--scene-capture PATH : opt-in scene evidence .json inside user-data; exact authored time; no overwrite\n"
     "--scene-audit FIRST,LAST : log sealed native scenes for up to 4096 source frames\n"
     "--qa-original-music-cue MEMBER : attribute original PCM and record controls for one STREAM.AFS cue\n"
     "--qa-require-native-adx MEMBER : require consumed native ADX PCM for one original archive cue\n"
     "--frame-timing PATH : per-refresh timing to a new .txt inside user-data; requires --frames\n"
     "--hitch-ms 40..1000 : log the source of long stalls in a bounded --frame-timing run\n"
-    "--qa-clut-observe : count palette reuse opportunities without skipping loads; requires --hitch-ms\n"
     "--snapshot PATH : new .ppm inside user-data, existing parent; no overwrite\n"
     "--present-frame FRAME --present-dir DIR : capture actual native presented frames; repeat up to 64 distinct frames within --frames\n"
     "                          Existing user-data directory; output present_00001.ppm etc. when the requested frame is presented\n"
@@ -963,9 +945,8 @@ DWORD main(const std::vector<W> &args, GameMain run_game, MusicPackCheck check_m
         else if (arg == L"--help") show_help = true;
         else if (arg == L"--no-hd") no_hd = true;
         else if (arg == L"--silent") diagnostics.silent = true;
-        else if (arg == L"--qa-clut-observe") diagnostics.qa_clut_observe = true;
         else if (arg == L"--no-limit") diagnostics.no_limit = true;
-        else if (arg == L"--frames" || arg == L"--press" || arg == L"--snapshot" || arg == L"--scene-capture" || arg == L"--scene-audit" ||
+        else if (arg == L"--frames" || arg == L"--press" || arg == L"--snapshot" || arg == L"--scene-audit" ||
                  arg == L"--present-frame" || arg == L"--present-dir" || arg == L"--frame-timing" || arg == L"--hitch-ms" ||
                  arg == L"--qa-original-music-cue" || arg == L"--qa-require-native-adx") {
             require(i + 1 < args.size(), "missing value: " + utf8(arg));
@@ -987,8 +968,7 @@ DWORD main(const std::vector<W> &args, GameMain run_game, MusicPackCheck check_m
                         "duplicate --present-frame");
             } else {
                 require(!value.empty(), "invalid " + utf8(arg) + " path");
-                if (arg == L"--scene-capture") diagnostics.scene_capture = value;
-                else if (arg == L"--present-dir") diagnostics.present_dir = value;
+                if (arg == L"--present-dir") diagnostics.present_dir = value;
                 else if (arg == L"--frame-timing") diagnostics.frame_timing = value;
                 else diagnostics.snapshot = value;
             }
@@ -1006,10 +986,9 @@ DWORD main(const std::vector<W> &args, GameMain run_game, MusicPackCheck check_m
     if (!diagnostics.frame_timing.empty()) {
         require(!diagnostics.frames.empty(), "--frame-timing requires --frames");
         require(diagnostics.present_frames.empty() && diagnostics.snapshot.empty() &&
-                diagnostics.scene_capture.empty() && diagnostics.scene_audit.empty(),
+                diagnostics.scene_audit.empty(),
                 "--frame-timing must run separately from image and scene captures");
     }
-    require(!diagnostics.qa_clut_observe || diagnostics.hitch_ms, "--qa-clut-observe requires --hitch-ms");
     if (diagnostics.hitch_ms) {
         require(!diagnostics.frame_timing.empty(), "--hitch-ms requires --frame-timing");
         decimal(diagnostics.frames, 2, 36000, "--frames for --hitch-ms");

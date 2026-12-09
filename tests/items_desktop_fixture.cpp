@@ -203,6 +203,24 @@ int main(int argc,char **argv){try{
   check(dispatch_count==prior,"unproven/failed ACK/wrong aspect/stale viewport admitted");
   wide.finish_frame(tick);transport.publish_environment({true,true,true,3});
  }
+ for(int mode:{3,4})for(int scroll:{0,4}) {
+  birth_items(mode,scroll);packet_mode=true;
+  check(wide.begin_frame(tick+1),"wide cancel frame");present_items();
+  const auto prior=dispatch_count;
+  transport.click(tick,20000,20000,true);run_mapping();
+  check(dispatch_count==prior,"wide cancel setter");
+  check(run_input()==2,"wide original cancellation");
+  check(run_input()!=2&&!ld32(0xadea30),"wide cancellation replay/global pad");
+  wide.finish_frame(tick);
+ }
+ for(int fault=0;fault<4;++fault) {
+  birth_items();packet_mode=fault!=0;
+  check(wide.begin_frame(tick+1),"wide cancel negative");present_items(fault!=1,fault!=2);
+  if(fault==3)transport.publish_environment({true,true,true,4});
+  transport.click(tick,20000,20000,true);run_mapping();
+  check(run_input()!=2,"unproven wide cancellation");wide.finish_frame(tick);
+  transport.publish_environment({true,true,true,3});
+ }
 #endif
  std::cout<<"Items desktop kernel/coordinator PASS: CPU only, no game/GPU\n";
 }catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}

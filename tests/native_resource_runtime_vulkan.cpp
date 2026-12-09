@@ -1,6 +1,7 @@
 // Actual source material owner, completed screen draws and native GPU pixels.
 #include "render/gpu/gpu.cpp"
 #include "render/queue.hpp"
+#include "ps2/memory.hpp"
 #include "at1_effect_depth.hpp"
 #include "rendering/resources/retail_screen_draw_wire.hpp"
 #include <array>
@@ -9,6 +10,12 @@
 #include <fstream>
 #include <stdexcept>
 #include <string_view>
+
+// The queue consumer can read guest RAM while sealing a retail scene.
+namespace ps2 {
+alignas(16) std::uint8_t g_ram[kRamSize]{}, g_spr[kScratchpadSize]{};
+std::uint32_t slow_ld32(std::uint32_t) { throw std::runtime_error("unexpected fixture MMIO read"); }
+}
 
 static std::atomic<unsigned> render_passes{};
 extern "C" At1VkRenderPass __real_at1VkEncoderBeginRenderPass(At1VkEncoder,const At1VkRenderPassDescriptor *);

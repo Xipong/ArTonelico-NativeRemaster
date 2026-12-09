@@ -33,7 +33,6 @@ class IndexedColorTest(unittest.TestCase):
             bad=bytearray(data);bad[offset]=value
             if offset==40:struct.pack_into('<Q',bad,40,(19<<20)|(1<<55))
             with self.subTest(offset=offset),self.assertRaises(ValueError):c.decode_linear_indexed(bad)
-        with self.assertRaises(ValueError):c.decode_linear_t4(data)
         data[323]=255
         with self.assertRaisesRegex(ValueError, 'source alpha domain'):
             c.decode_linear_indexed(data)

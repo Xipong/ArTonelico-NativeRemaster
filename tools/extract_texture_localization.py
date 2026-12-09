@@ -14,6 +14,9 @@ import struct
 from pathlib import Path
 from PIL import Image, ImageDraw
 import artonelico_resources as ar
+from asset_registry import fp_tables
+from at1_tim2 import indexed_picture, unpack_indices
+from resource_profile import load_profile
 
 ELF_SHA256 = '2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15'
 MAX_ASSET = 8 << 20
@@ -27,75 +30,36 @@ def sha(data):
 def inventory(elf_path, rpk_path):
     elf = Path(elf_path).read_bytes()
     roots = ar.read_retail_index(elf, Path(rpk_path).stat().st_size)
-    segments = ar.elf_segments(elf)
-    def off(va):
-        return next(o + va - a for o, a, n in segments if a <= va < a + n)
-    by_name = {e.name: (i, e) for i, e in enumerate(roots)}
     rows = []
     for i, e in enumerate(roots):
         if e.name.endswith('.lzr'):
             rows.append(dict(root_ordinal=i, root_name=e.name, root_sector=e.sector,
                              root_size=e.size, member_ordinal=None, member_name=None,
                              offset=e.offset, size=e.size))
-    for i in range(671):
-        descriptor = off(0x409da8) + i * 12
-        nameva, tableva, count = struct.unpack_from('<III', elf, descriptor)
-        no = off(nameva)
-        name = elf[no:elf.index(b'\0', no)].decode('ascii')
-        ordinal, e = by_name[name]
-        for j, m in enumerate(ar.read_fp_index(elf, off(tableva), count, e.size)):
-            rows.append(dict(root_ordinal=ordinal, root_name=name,
+    for i, (ordinal, e, descriptor, table, members) in enumerate(fp_tables(elf, roots, load_profile())):
+        for j, m in enumerate(members):
+            rows.append(dict(root_ordinal=ordinal, root_name=e.name,
                 root_sector=e.sector, root_size=e.size, fp_descriptor_ordinal=i,
-                fp_descriptor_elf_offset=descriptor, member_table_elf_offset=off(tableva),
+                fp_descriptor_elf_offset=descriptor, member_table_elf_offset=table,
                 member_ordinal=j, member_name=m.name, member_sector=m.sector,
                 offset=e.offset + m.offset, size=m.size))
     return rows
 
 
-_LOW_NIBBLES = bytes(value & 15 for value in range(256))
-_HIGH_NIBBLES = bytes(value >> 4 for value in range(256))
-
-
 def indexed_rgba(raw, size, palette, packed):
-    if packed:
-        # TIM indices are a linear low-nibble-first stream, including images
-        # with odd row width whose next row starts in the same source byte.
-        indices = bytearray(2 * len(raw))
-        indices[::2] = raw.translate(_LOW_NIBBLES)
-        indices[1::2] = raw.translate(_HIGH_NIBBLES)
-    else:
-        indices = raw
-    image = Image.frombytes('P', size, indices)
+    image = Image.frombytes('P', size, unpack_indices(raw, packed))
     image.putpalette(palette, 'RGBA')
     return image.convert('RGBA')
 
 
 def decode_tm2(data):
-    if len(data) < 64 or data[:4] != b'TIM2' or struct.unpack_from('<H', data, 6)[0] != 1 or data[5] != 0:
-        raise ValueError('unsupported TIM2 count/alignment')
-    total, cs, ims, hs, colors = struct.unpack_from('<IIIHH', data, 16)
-    pictfmt, mips, ct, it = struct.unpack_from('<4B', data, 32)
-    width, height = struct.unpack_from('<HH', data, 36)
-    tex0, tex1 = struct.unpack_from('<QQ', data, 40)
-    if not (0 < width <= 1024 and 0 < height <= 1024) or hs < 48 or total != hs + ims + cs or 16 + total > len(data):
-        raise ValueError('invalid TIM2 bounds')
-    if mips != 1 or it not in (4, 5) or (ct & 63) != 3 or colors != (16 if it == 4 else 256):
-        raise ValueError(f'unsupported TIM2 it={it} ct={ct} colors={colors} mips={mips}')
-    expected = width * height // (2 if it == 4 else 1)
-    if ims != expected or cs != colors * 4:
-        raise ValueError('unsupported TIM2 padding/CLUT banks')
-    raw = data[16 + hs:16 + hs + ims]
-    clut = data[16 + hs + ims:16 + total]
-    # TIM2 compound CLUT order exchanges index bits 3/4 for 256-colour CSM1;
-    # high bit on ClutType declares already sequential palette storage.
-    palette = [clut[i:i+4] for i in range(0, cs, 4)]
-    if it == 5 and not (ct & 128):
-        palette = [palette[(i & ~24) | ((i & 8) << 1) | ((i & 16) >> 1)] for i in range(256)]
-    palette = b''.join(palette)
-    image = indexed_rgba(raw, (width, height), palette, it == 4)
-    meta = dict(width=width, height=height, image_type=it, clut_type=ct,
-                tex0=f'{tex0:016x}', tex1=f'{tex1:016x}', image_offset=16+hs,
-                image_size=ims, clut_size=cs, clut_rgba_sha256=sha(palette),
+    p, raw, colors = indexed_picture(data)
+    palette = b''.join(colors)
+    size = p['width'], p['height']
+    image = indexed_rgba(raw, size, palette, p['image_type'] == 4)
+    meta = {key: p[key] for key in ('width', 'height', 'image_type', 'clut_type', 'tex0', 'tex1')}
+    meta.update(image_offset=p['offset'] + p['size'] - p['clut_bytes'] - len(raw),
+                image_size=len(raw), clut_size=len(palette), clut_rgba_sha256=sha(palette),
                 raw_image_sha256=sha(raw), alpha_extrema=list(image.getchannel('A').getextrema()))
     return image, meta
 

@@ -318,7 +318,6 @@ def parse_args():
     p.add_argument('--real-audio', action='store_true',
                    help='time with a verified normal audio backend; mute only the player output')
     p.add_argument('--hitch-ms', type=int, help='diagnose stalls above this threshold (40..1000, with --frame-timing)')
-    p.add_argument('--qa-clut-observe', action='store_true', help='count locale CLUT reuse opportunities; requires --hitch-ms')
     a = p.parse_args()
     max_frames, max_timeout = (60000,1050) if a.route else (14400,600)
     for name in ('AGENT_RUN_DIR', 'AGENT_OUT_DIR'):
@@ -348,8 +347,6 @@ def parse_args():
         p.error('--real-audio requires timing or an explicit drawable capture')
     if a.hitch_ms is not None and (not a.frame_timing or not 40 <= a.hitch_ms <= 1000):
         p.error('--hitch-ms requires --frame-timing and a threshold of 40..1000 ms')
-    if a.qa_clut_observe and a.hitch_ms is None:
-        p.error('--qa-clut-observe requires --hitch-ms')
     return p, a
 
 
@@ -441,8 +438,6 @@ def main() -> int:
         native += ['--frame-timing', winpath(timing_path)]
         if a.hitch_ms is not None:
             native += ['--hitch-ms', str(a.hitch_ms)]
-        if a.qa_clut_observe:
-            native += ['--qa-clut-observe']
     elif a.present_frame:
         present_dir.mkdir()
         native += ['--present-dir', winpath(present_dir)]

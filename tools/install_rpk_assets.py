@@ -8,9 +8,10 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import re
 import stat
 import struct
+
+from asset_filesystem import file_stamp as _stamp, portable_tree
 
 COMPONENT_PATH = 'assets/RPK.BIN'
 PHYSICAL_PATH = 'assets/rpk'
@@ -26,34 +27,8 @@ COUNT = 2_805
 SECTOR = 2_048
 CHUNK_BYTES = 1 << 20
 GAP_BYTES = 2_182_512
-SEGMENT = re.compile(r'[A-Za-z0-9_][A-Za-z0-9_.-]{0,254}\Z')
-DEVICE = re.compile(r'(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])\Z')
-
-
 def matches_component(path, offset, size, sha256):
     return (path, offset, size, sha256) == (COMPONENT_PATH, COMPONENT_OFFSET, ARCHIVE_BYTES, ARCHIVE_SHA256)
-
-
-def _tree(paths):
-    root = {}
-    for path in paths:
-        parts = path.split('/')
-        if len(parts) > 18:
-            raise ValueError('RPK source name too deep')
-        node = root
-        for i, part in enumerate(parts):
-            if (not SEGMENT.fullmatch(part) or part.endswith('.')
-                    or DEVICE.fullmatch(part.partition('.')[0].upper())):
-                raise ValueError(f'unsafe RPK source name: {path!r}')
-            key = part.lower()
-            leaf = i == len(parts) - 1
-            if key not in node:
-                node[key] = (part, None if leaf else {})
-            elif leaf or node[key][0] != part or node[key][1] is None:
-                raise ValueError(f'duplicate, case-colliding or aliasing RPK path: {path!r}')
-            if not leaf:
-                node = node[key][1]
-    return root
 
 
 def _check_rows(rows):
@@ -67,7 +42,7 @@ def _check_rows(rows):
         covered += size
     if covered + GAP_BYTES != ARCHIVE_BYTES:
         raise ValueError('wrong RPK gap geometry')
-    _tree(name for _, _, name in rows)
+    portable_tree((name for _, _, name in rows), 18)
 
 
 def _elf_rows(elf):
@@ -181,10 +156,6 @@ class InstalledRpk:
             raise ValueError('installed RPK files do not reconstruct the retail archive digest')
         return _receipt(files)
 
-def _stamp(info):
-    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
-
-
 def install(source_path, elf_path, destination):
     from asset_filesystem import parent_fd, regular_at, staged_directory, sync_directory, synced_output
 
@@ -233,7 +204,7 @@ def validate_directory(path, bank):
     from asset_filesystem import directory_fd, regular_at
     root = directory_fd(path)
     try:
-        _check_roster(root, _tree(bank.files))
+        _check_roster(root, portable_tree(bank.files, 18))
 
         @contextmanager
         def open_member(name, size):

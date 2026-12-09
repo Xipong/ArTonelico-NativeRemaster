@@ -34,28 +34,12 @@ def sha(data):return hashlib.sha256(data).hexdigest()
 
 def layout(data):
     if not 64<=len(data)<=MAX_BYTES:raise ValueError('TIM2 byte bounds')
-    envelope=format_helper.inspect_tim2(data)
-    if (data[4] not in (3,4) or data[5]!=0 or len(envelope.get('pictures',[]))!=1):
-        raise ValueError('unsupported TIM2 version/alignment/picture count')
-    p=envelope['pictures'][0]
-    header=struct.unpack_from('<H',data,28)[0]
-    # No mip/extended header, unknown picture format, padding or extra CLUT banks.
-    if (p['offset']!=16 or header!=48 or p['picture_format']!=0 or p['mipmaps']!=1
-            or p['image_type'] not in (4,5) or p['clut_type'] not in (3,131)
-            or not 1<=p['width']<=1024 or not 1<=p['height']<=1024
-            or p['size']+16!=len(data)):
-        raise ValueError('unsupported indexed TIM2 layout')
-    count=16 if p['image_type']==4 else 256
-    pixels=p['width']*p['height']
-    if (p['image_type']==4 and pixels%2 or p['clut_colors']!=count
-            or p['clut_bytes']!=count*4 or p['image_bytes']!=pixels//(2 if count==16 else 1)):
-        raise ValueError('unsupported indexed TIM2 image/CLUT size')
-    start=64;end=start+p['image_bytes']
-    packed=data[start:end]
-    indices=bytes(n for value in packed for n in (value&15,value>>4)) if count==16 else packed
-    colors=[data[end+i*4:end+i*4+4] for i in range(count)]
-    if count==256 and p['clut_type']==3:
-        colors=[colors[(i&~24)|((i&8)<<1)|((i&16)>>1)] for i in range(count)]
+    p, packed, colors = format_helper.indexed_picture(data)
+    count = p['clut_colors']
+    if (p['size'] + 16 != len(data) or p['size'] - p['clut_bytes'] - p['image_bytes'] != 48
+            or p['picture_format'] != 0 or p['clut_type'] not in (3, 131)):
+        raise ValueError('unsupported editable TIM2 layout')
+    indices = format_helper.unpack_indices(packed, p['image_type'] == 4)
     rgb=b''.join(c[:3] for c in colors)+bytes((256-count)*3)
     alpha=bytes(min(255,c[3]*2) for c in colors)+bytes([255])*(256-count)
     return p,indices,rgb,alpha
@@ -119,10 +103,7 @@ def import_png(data,png,*,confirmed_baseline_sha256=None,allow_palette_rgb=False
     result=bytearray(data[:64]+packed+data[64+p['image_bytes']:])
     if allow_palette_rgb:
         start=64+p['image_bytes']
-        for i in range(count):
-            # Same logical->stored mapping as export; do not match colours,
-            # deduplicate entries or invert the lossy alpha preview.
-            stored=(i&~24)|((i&8)<<1)|((i&16)>>1) if count==256 and p['clut_type']==3 else i
+        for i, stored in enumerate(format_helper.palette_slots(count, p['clut_type'])):
             result[start+stored*4:start+stored*4+3]=edited_rgb[i*3:i*3+3]
     assert len(result)==len(data)
     return bytes(result)

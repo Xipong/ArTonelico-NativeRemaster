@@ -148,14 +148,14 @@ FIELD_INTERACTION_SPANS = (
 FIELD_INTERACTION_DATA = (0xa78b6c, 0x28, '936adefbd5361c3e4af336143145ec98c8cdafd1be4346a5145af39b0e5a4221')
 
 
-CAPTURE_OWNER = 'unit_002C.cpp'
+QMAP_FIELD_OWNER = 'unit_002C.cpp'
 ACTOR_UPDATE_OWNER = 'unit_002D.cpp'
 ACTOR_UPDATE_SPAN = (
     ACTOR_UPDATE_OWNER, 0x1b427c, 0x1b4400,
     'a81b2992c906ed796fb02e372bbc3af58faea0b991f15725532aca0a1c4ae44f',
     'c93e71e4c67f5aca55ee2afaea3974a4b449da3913223d218907d84eaa965360',
 )
-CAPTURE_SPANS = (
+ACTOR_SOURCE_SPANS = (
     ('unit_002C.cpp', 0x1b248c, 0x1b24c0, '5e9b82ab3d67da0705b0fc30b20543fe666be9fe4ccb330d97e8b7b2e0481acb', '62687199a69b1bb2c25ba9016be1266d576552eb9c898c34f711e1d205e47236'),
     ('unit_002B.cpp', 0x1af380, 0x1af3ec, 'a4b5ff1097e3c417a306ada6eddf2b24c3f1cec1d0c52213c814a2024594e26e', '9c8750e5b8e99ee7a38d780fef7f4926562a4f281c86438c104592cf41407191'),
     ('unit_002D.cpp', 0x1b5034, 0x1b52c0, '4cf2651af152dcdcf89058229eb365287a711b6deff7bedeb3d7cd1af942f89d', '8c91f0dee7aabe61ed6ec05e0c6ecbf4c9f849f3aaf616908ad133db15b54afd'),
@@ -226,26 +226,6 @@ def inverse_sprite_capture(source):
     for pc,hook in ACTOR_SCENE_HOOKS.items():
         anchor=f'L_{pc:08X}:\n'
         source=source.replace(anchor+hook,anchor,1)
-    return source
-
-
-def instrument_scene_capture(source):
-    if 'at1_scene_capture' in source:
-        raise ValueError('already scene capture instrumented')
-    if sha(block(source, 0x1b248c, 0x1b24c0).encode()) != CAPTURE_SPANS[0][3]:
-        raise ValueError('scene capture outer draw drift')
-    for pc, entry, call in ((0x1b248c, 209, 'begin'), (0x1b24b0, 212, 'end')):
-        if source.count(f'case {entry}u: goto L_{pc:08X};') != 1:
-            raise ValueError('scene capture dispatch drift')
-        label=f'L_{pc:08X}:\n'
-        source=source.replace(label,label+f'    ps2::at1_scene_capture::{call}(c);\n',1)
-    return '#include "at1_scene_capture.hpp"\n'+source
-
-
-def inverse_scene_capture(source):
-    source=source.removeprefix('#include "at1_scene_capture.hpp"\n')
-    for call in ('begin','end'):
-        source=source.replace(f'    ps2::at1_scene_capture::{call}(c);\n','',1)
     return source
 
 

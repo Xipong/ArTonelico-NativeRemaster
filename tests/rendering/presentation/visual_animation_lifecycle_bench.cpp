@@ -219,7 +219,7 @@ void field_actors() {
     namespace capture=at1_scene_capture;
     namespace scene=capture::actor_scene;
     auto start=cpu_us();
-    capture::configure(false,[] {return tick;});
+    capture::configure([] {return tick;});
     for(tick=1;tick<=100;++tick) {
         const bool transition=tick==1 || tick%10==0;
         if(transition)capture::reset_actor_scene();
@@ -255,7 +255,7 @@ void field_actors() {
                 digest^=draw.instance;
             }
         }
-        if(tick==100)capture::configure(false);
+        if(tick==100)capture::configure();
         sample_time(transition,start);
         start=cpu_us();
     }

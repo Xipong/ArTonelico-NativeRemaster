@@ -5,7 +5,7 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
-import struct
+from at1_tim2 import indexed_picture, unpack_indices
 from artonelico_resources import decompress_lzr
 
 EXTENT_SHA = '2274371ef3cb1ed2f320950b87552738709c7bd284e5c0a2dce9097a8590a15e'
@@ -16,41 +16,21 @@ def require(value, message):
 
 def decode_linear_indexed(data, *, max_palette_alpha=128):
     """Strict linear T4/CLUT16 or T8/CSM1 CLUT256 RGBA32 TIM2 subset."""
-    require(len(data)>=64 and data[:4]==b'TIM2', 'TIM2 header')
-    require(data[4] in (3,4) and data[5]==0 and struct.unpack_from('<H',data,6)[0]==1,
-            'unsupported TIM2 version/alignment/picture count')
-    total,clut_size,image_size,header_size,colors=struct.unpack_from('<IIIHH',data,16)
-    picture_format,mips,clut_type,image_type=struct.unpack_from('<4B',data,32)
-    width,height=struct.unpack_from('<HH',data,36)
-    tex0=struct.unpack_from('<Q',data,40)[0]
-    require(0<width<=1024 and 0<height<=1024 and width*height%2==0, 'TIM2 dimensions')
-    eight=image_type==5
-    count=256 if eight else 16
-    require(image_type in (4,5) and clut_type==3 and colors==count and clut_size==count*4 and
-            picture_format==0 and mips==1 and (tex0>>20&63)==(19 if eight else 20) and
-            (tex0>>51&15)==0 and (tex0>>55&1)==0 and (tex0>>56&31)==0,
-            'unsupported indexed layout; do not guess swizzle or palette')
-    require(header_size>=48 and header_size%16==0 and image_size==width*height//(1 if eight else 2) and
-            total==header_size+image_size+clut_size and 16+total==len(data), 'TIM2 extents')
-    image_start=16+header_size;palette_start=image_start+image_size
-    palette=[data[palette_start+i*4:palette_start+i*4+4] for i in range(count)]
-    require(all(p[3]<=max_palette_alpha for p in palette), 'unsupported source alpha domain')
-    rgba=bytearray()
-    for i in range(width*height):
-        if eight:
-            index=data[image_start+i]
-            # Same CSM1 CT32 mapping as renderer.cpp::load_clut and the native HD
-            # source matcher: the file stores a 16x16 CLUT, not index order.
-            stored=(index&~0x18)|((index&8)<<1)|((index&16)>>1)
-        else:
-            byte=data[image_start+i//2];stored=(byte>>(4*(i%2)))&15
-        rgba.extend(palette[stored])
-    return bytes(rgba),width,height
+    p, raw, palette = indexed_picture(data)
+    width, height = p['width'], p['height']
+    tex0 = int(p['tex0'], 16)
+    packed = p['image_type'] == 4
+    header = p['size'] - p['clut_bytes'] - p['image_bytes']
+    require(p['offset'] + p['size'] == len(data) and header % 16 == 0
+            and width * height % 2 == 0 and p['picture_format'] == 0 and p['clut_type'] == 3
+            and (tex0 >> 20 & 63) == (20 if packed else 19) and (tex0 >> 51 & 0x3ff) == 0,
+            'unsupported GS indexed texture layout')
+    require(all(c[3] <= max_palette_alpha for c in palette), 'unsupported source alpha domain')
+    rgba = bytearray()
+    for index in unpack_indices(raw, packed):
+        rgba.extend(palette[index])
+    return bytes(rgba), width, height
 
-def decode_linear_t4(data):
-    # Preserve the old strict helper contract for callers that require T4.
-    require(len(data)>=64 and data[35]==4, 'expected T4 image')
-    return decode_linear_indexed(data)
 
 def measure(rgba,width,height,scale=1,threshold=8):
     require(scale in (1,2,4) and 0<width<=4096 and 0<height<=4096 and

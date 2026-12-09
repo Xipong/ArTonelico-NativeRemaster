@@ -38,10 +38,10 @@ SCENE_OBSERVER_INPUTS = ('tools/instrument_battle_pointer_units.py', 'tools/inst
                          'tools/input_source_profiles.py')
 
 
-DISC_INPUTS = ('tools/at1_iso_root.py', 'tools/install_rpk_assets.py')
+DISC_INPUTS = ('tools/at1_iso_root.py', 'tools/install_rpk_assets.py', 'tools/asset_filesystem.py')
 
 
-EDIT_INPUTS = ('tools/edit_native_resources.py', 'tools/asset_filesystem.py')
+EDIT_INPUTS = ('tools/edit_native_resources.py',)
 RESOURCE_PROJECT_ADAPTERS = (
     'native/at1_native_resources.hpp', 'native/at1_native_resources.cpp',
     'native/at1_event_script.hpp', 'native/at1_event_script.cpp', 'native/at1_event_executor.cpp',

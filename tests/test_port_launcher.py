@@ -804,23 +804,6 @@ class LauncherTests(LauncherFixture):
                 self.assertEqual(sorted(p.relative_to(data).as_posix() for p in data.rglob('*')), before)
         self.assertFalse((self.fixture / 'user-data').exists())
 
-    def test_scene_capture_targets_are_validated_before_launch(self):
-        data = self.root / 'scene capture targets'
-        data.mkdir()
-        path = data / 'capture.json'
-        args = ('--dry-run', '--user-data', builder.winpath(data), '--scene-capture')
-        status, plan = self.call(*args, builder.winpath(path))
-        self.assertEqual(status.returncode, 0, plan)
-        self.assertEqual(plan['environment']['PS2_SCENE_CAPTURE'], builder.winpath(path))
-        self.assertFalse(path.exists())
-        path.write_bytes(b'existing capture')
-        for invalid in (path, data / 'wrong.ppm', data / 'missing' / 'file.json', self.root / 'outside.json'):
-            with self.subTest(target=invalid):
-                status, plan = self.call(*args, builder.winpath(invalid))
-                self.assertEqual(status.returncode, 2, plan)
-                self.assertFalse(plan['launched'])
-        self.assertEqual(path.read_bytes(), b'existing capture')
-
     def test_retired_replay_flags_do_not_launch_or_write(self):
         # The old packed GS isolated-replay runtime was removed. Do not
         # advertise a successful dry-run for a diagnostic with no consumer.
@@ -828,8 +811,10 @@ class LauncherTests(LauncherFixture):
         data.mkdir()
         scene = builder.winpath(data / 'scene.json')
         base = ('--dry-run', '--user-data', builder.winpath(data),
-                '--scene-capture', scene, '--no-hd', '--frames', '1300')
+                '--no-hd', '--frames', '1300')
         for args in (
+            ('--scene-capture', scene),
+            ('--qa-clut-observe',),
             ('--qa-scene-replay', '1200'),
             ('--qa-midpoint-present',),
             ('--qa-midpoint-output', builder.winpath(data / 'midpoint.ppm')),
@@ -1008,13 +993,7 @@ class LauncherTests(LauncherFixture):
         result, payload = self.call(*opts, '--frames', '1200', '--frame-timing', path, '--hitch-ms', '50')
         self.assertEqual(result.returncode, 0, payload)
         self.assertEqual(payload['environment']['PS2_HITCH_LOG'], '50')
-        self.assertNotIn('PS2_CLUT_OBSERVE_REUSE', payload['environment'])
-        result, payload = self.call(*opts, '--frames', '1200', '--frame-timing', path, '--hitch-ms', '50', '--qa-clut-observe')
-        self.assertEqual(result.returncode, 0, payload)
-        self.assertEqual(payload['environment']['PS2_CLUT_OBSERVE_REUSE'], '1')
         for diagnostic in [('--frame-timing', path),
-                           ('--frames', '1200', '--frame-timing', path, '--qa-clut-observe'),
-                           ('--frames', '36001', '--frame-timing', path, '--hitch-ms', '50', '--qa-clut-observe'),
                            ('--frames', '1200', '--frame-timing', path, '--scene-audit', '10,20'),
                            ('--frames', '1200', '--hitch-ms', '50'),
                            ('--frames', '1200', '--frame-timing', path, '--hitch-ms', '39'),

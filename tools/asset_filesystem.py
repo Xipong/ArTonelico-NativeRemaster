@@ -9,10 +9,44 @@ import ctypes
 import errno
 import os
 from pathlib import Path
+import re
 import secrets
 import shutil
 import stat
 import sys
+
+
+_SEGMENT = re.compile(r'[A-Za-z0-9_][A-Za-z0-9_.-]{0,254}\Z')
+_DEVICE = re.compile(r'(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])\Z')
+
+
+def portable_name(name):
+    return (_SEGMENT.fullmatch(name) and not name.endswith('.')
+            and not _DEVICE.fullmatch(name.partition('.')[0].upper()))
+
+
+def portable_tree(paths, max_parts):
+    """Build the expected file tree and reject aliases on case-insensitive hosts."""
+    root = {}
+    for path in paths:
+        parts = path.split('/', max_parts)
+        if len(parts) > max_parts or not all(portable_name(part) for part in parts):
+            raise ValueError(f'unsafe component path: {path!r}')
+        node = root
+        for index, part in enumerate(parts):
+            key = part.lower()
+            leaf = index + 1 == len(parts)
+            if key not in node:
+                node[key] = (part, None if leaf else {})
+            elif leaf or node[key][0] != part or node[key][1] is None:
+                raise ValueError(f'duplicate, case-colliding or aliasing component path: {path!r}')
+            if not leaf:
+                node = node[key][1]
+    return root
+
+
+def file_stamp(info):
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
 
 
 def directory_fd(path):

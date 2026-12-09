@@ -794,7 +794,7 @@ void verify_motion() {
     // Slot zero belongs to the singleton glyph cache; this actor owns a
     // normal texture-manager image and its independently uploaded palette.
     constexpr unsigned image_slot=23,image_descriptor=0xadeae0+320*image_slot;
-    at1_scene_capture::configure(false,motion_number);
+    at1_scene_capture::configure(motion_number);
     at1_geometry::world_submit.store(world_submit);at1_geometry::world_retire.store(world_retire);
     std::memcpy(g_ram,initial.data(),kRamSize);
     std::memset(g_spr,0x65,kScratchpadSize);
@@ -1104,7 +1104,7 @@ void verify_motion() {
     at1_tim2_transfer::submit.store(nullptr);
     at1_scene_capture::retire_for_guest_reset();check(!scene::pending.stack,"reset retires unfinished actor source state");
     at1_actor_projection::reset();
-    at1_geometry::world_submit.store(nullptr);at1_geometry::world_retire.store(nullptr);at1_scene_capture::configure(false);
+    at1_geometry::world_submit.store(nullptr);at1_geometry::world_retire.store(nullptr);at1_scene_capture::configure();
 }
 
 void verify_field_billboard() {
@@ -1238,7 +1238,7 @@ void verify_actor_simulation_updates() {
     namespace capture=at1_scene_capture;
     namespace scene=capture::actor_scene;
     namespace registry=at1_scene_registry;
-    capture::configure(false,motion_number);
+    capture::configure(motion_number);
     registry::actors={};registry::set_source(1,actor);
     std::memset(g_ram+actor,0,capture::kActorBytes);
     std::memset(g_ram+capture::kOriginAddress,0,12);
@@ -1291,7 +1291,7 @@ void verify_actor_simulation_updates() {
     check(std::abs(after_rest.model[0][0]-2*width)<.0001f,"actor local transform interpolated through a long rest");
     check(std::abs(after_rest.source.anchor[0]-2)<.0001f,"actor placement interpolated through a long rest");
     check(world_draws.empty(),"simulation owner updates entered a raster writer");
-    capture::configure(false);
+    capture::configure();
 }
 }
 
@@ -1427,7 +1427,7 @@ int main(int argc,char **argv) { try {
     // A battle camera can move a whole body part past the original 640px
     // chart while it is still visible in the wider viewport. Keep that part
     // in the actual body writer, including each retail projection branch.
-    at1_scene_capture::configure(false,motion_number);
+    at1_scene_capture::configure(motion_number);
     at1_geometry::world_ordered_part_submit.store(battle_part_submit);
     at1_geometry::finish_world_placements.store(battle_finish);
     at1_geometry::world_retire.store(world_retire);
@@ -1524,7 +1524,7 @@ int main(int argc,char **argv) { try {
     at1_geometry::world_ordered_part_submit.store(nullptr);
     at1_geometry::finish_world_placements.store(nullptr);
     at1_geometry::world_retire.store(nullptr);
-    at1_scene_capture::configure(false);
+    at1_scene_capture::configure();
     verify_source_transform();
     verify_normalized_pose();
     verify_battle_camera_fit();
