@@ -15,7 +15,7 @@ constexpr std::size_t kTentativeLimit = 16384;
 
 class Explorer {
 public:
-    Explorer(const Image &image, Program &program, const std::set<std::uint32_t> &served) : image_(image), p_(program), served_(served) {}
+    Explorer(const Image &image, Program &program) : image_(image), p_(program) {}
 
     bool valid_target(std::uint32_t address) const {
         return (address & 3u) == 0 && address >= p_.base && address < p_.end && image_.executable(address);
@@ -89,12 +89,10 @@ private:
                 local(insn.branch_target_of(), pc);
                 break;
             case Flow::Jump:
-                if (served(insn.branch_target_of())) leave(insn.branch_target_of());
-                else local(insn.branch_target_of(), pc);
+                local(insn.branch_target_of(), pc);
                 return;
             case Flow::Call:
-                if (served(insn.branch_target_of())) leave(insn.branch_target_of());
-                else strong(insn.branch_target_of(), true);
+                strong(insn.branch_target_of(), true);
                 p_.entries.insert(pc + 8);
                 break;
             case Flow::CallRegister:
@@ -109,14 +107,6 @@ private:
         }
     }
 
-    bool served(std::uint32_t target) const { return served_.count(target) != 0; }
-
-    // A call or jump to code that something else serves: not walked from here. It is still an entry, in case another path of this image
-    // walks that code anyway (a fall-through, a branch): the generated code calls an address of its own code through its entry.
-    void leave(std::uint32_t target) {
-        if (valid_target(target)) p_.entries.insert(target);
-    }
-
     void local(std::uint32_t target, std::uint32_t from) {
         if (!valid_target(target)) return;
         if (target <= from) p_.entries.insert(target);
@@ -127,7 +117,6 @@ private:
 
     const Image &image_;
     Program &p_;
-    const std::set<std::uint32_t> &served_;
     std::deque<std::uint32_t> queue_;
 };
 
@@ -390,21 +379,8 @@ std::vector<std::uint32_t> frame_starts(const Image &image, std::uint32_t begin,
     return found;
 }
 
-// The word after `jr ra` and its delay slot (padding zeros skipped) starts the next function, also when that function is a short one
-// without a stack frame that only a table of pointers names.
-std::vector<std::uint32_t> return_starts(const Image &image, std::uint32_t begin, std::uint32_t end) {
-    std::vector<std::uint32_t> found;
-    for (std::uint32_t pc = begin; pc + 8 < end; pc += 4) {
-        if (image.word(pc).value_or(0) != 0x03E00008u) continue;
-        std::uint32_t at = pc + 8;
-        while (at < end && at - pc < 40 && image.word(at).value_or(1) == 0) at += 4;
-        if (at < end && image.word(at).value_or(0) != 0) found.push_back(at);
-    }
-    return found;
-}
-
 Program analyse_code(const Image &image, const std::vector<std::uint32_t> &extra_entries,
-                     const Search &search, const std::set<std::uint32_t> &branch_targets) {
+                     const std::set<std::uint32_t> &branch_targets) {
     Program p;
     p.base = UINT32_MAX;
     for (const auto &segment : image.segments()) {
@@ -415,7 +391,7 @@ Program analyse_code(const Image &image, const std::vector<std::uint32_t> &extra
     p.end &= ~3u;
     p.code.assign((p.end - p.base) >> 2, 0);
 
-    Explorer explorer(image, p, search.served);
+    Explorer explorer(image, p);
     explorer.strong(image.entry(), true);
     for (const auto &[address, name] : image.symbols()) explorer.strong(address, true);
     for (const std::uint32_t address : extra_entries) explorer.strong(address, true);
@@ -438,19 +414,11 @@ Program analyse_code(const Image &image, const std::vector<std::uint32_t> &extra
         std::vector<std::uint32_t> candidates = address_constants(image, p);
         const std::vector<std::uint32_t> branches = computed_branches(image, p);
         candidates.insert(candidates.end(), branches.begin(), branches.end());
-        if (search.whole_image) {
-            const std::vector<std::uint32_t> frames = frame_starts(image, text_begin, text_end);
-            candidates.insert(candidates.end(), frames.begin(), frames.end());
-            for (const auto &segment : image.segments())
-                for (std::size_t offset = 0; offset + 4 <= segment.bytes.size(); offset += 4)
-                    candidates.push_back(*image.word(segment.address + static_cast<std::uint32_t>(offset)));
-        }
-        for (const std::uint32_t pointed : search.candidates)
-            if (image.word(pointed).value_or(0)) candidates.push_back(pointed);   // a pointer at zeros is no function
-        if (search.after_return) {
-            const std::vector<std::uint32_t> leaves = return_starts(image, text_begin, text_end);
-            candidates.insert(candidates.end(), leaves.begin(), leaves.end());
-        }
+        const std::vector<std::uint32_t> frames = frame_starts(image, text_begin, text_end);
+        candidates.insert(candidates.end(), frames.begin(), frames.end());
+        for (const auto &segment : image.segments())
+            for (std::size_t offset = 0; offset + 4 <= segment.bytes.size(); offset += 4)
+                candidates.push_back(*image.word(segment.address + static_cast<std::uint32_t>(offset)));
         std::sort(candidates.begin(), candidates.end());
         candidates.erase(std::unique(candidates.begin(), candidates.end()), candidates.end());
 
@@ -478,7 +446,7 @@ Program analyse_code(const Image &image, const std::vector<std::uint32_t> &extra
 
 Program analyse(const Image &image, const std::vector<std::uint32_t> &extra_entries,
                 const Search &search) {
-    Program program = analyse_code(image, extra_entries, search, {});
+    Program program = analyse_code(image, extra_entries, {});
     if (search.indexed_jump_tables.empty() && !search.discover_indexed_jump_tables) return program;
     const IndexedIngress ingress(image);
     std::set<std::uint32_t> targets;
@@ -496,7 +464,7 @@ Program analyse(const Image &image, const std::vector<std::uint32_t> &extra_entr
     // the emitted bodies of unrelated, instrumented guest functions.
     std::size_t translated_targets = targets.size();
     if (translated_targets)
-        program = analyse_code(image, extra_entries, search, targets);
+        program = analyse_code(image, extra_entries, targets);
     for (;;) {
         if (search.discover_indexed_jump_tables) {
             for (std::uint32_t pc = text_begin; pc < text_end; pc += 4) {
@@ -517,7 +485,7 @@ Program analyse(const Image &image, const std::vector<std::uint32_t> &extra_entr
         if (targets.size() == translated_targets) break;
         // Strong case entries may reach another switch. Repeat to a fixed point;
         // no runtime fallback, and no partial promotion of a malformed table.
-        program = analyse_code(image, extra_entries, search, targets);
+        program = analyse_code(image, extra_entries, targets);
         translated_targets = targets.size();
     }
     for (const auto &[site, proved] : tables) {
