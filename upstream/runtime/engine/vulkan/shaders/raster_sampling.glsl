@@ -587,18 +587,16 @@ vec4 ordered_surface_texel(Tex tex, uint b, vec2 position, bool linear) {
     precise vec4 c00=unpack(convert(tex,target_raw(p.x,p.y)));
     if (!linear) return c00;
     uvec2 rem=uvec2(setups[b+46u],setups[b+47u]);
+    bvec2 centered=equal(rem,uvec2(0));
+    if (all(centered)) return c00;
     precise vec2 f=vec2(rem)*(1.0/256.0);
     // A translated footprint can land exactly on a texel center in either
     // axis. Do not fetch the same image locations twice in that case.
-    if (rem.x==0u || rem.y==0u) {
-        if (all(equal(rem,uvec2(0)))) return c00;
-        ivec2 step=ivec2(rem.x!=0u,rem.y!=0u);
-        precise vec4 c11=unpack(convert(tex,target_raw(p.x+step.x,p.y+step.y)));
-        return pc_round_sample(c00+(c11-c00)*(f.x+f.y));
-    }
+    ivec2 step=ivec2(not(centered));
+    precise vec4 c11=unpack(convert(tex,target_raw(p.x+step.x,p.y+step.y)));
+    if (any(centered)) return pc_round_sample(c00+(c11-c00)*(f.x+f.y));
     precise vec4 c10=unpack(convert(tex,target_raw(p.x+1,p.y)));
     precise vec4 c01=unpack(convert(tex,target_raw(p.x,p.y+1)));
-    precise vec4 c11=unpack(convert(tex,target_raw(p.x+1,p.y+1)));
     precise vec4 top=c00+(c10-c00)*f.x;
     precise vec4 bottom=c01+(c11-c01)*f.x;
     return pc_round_sample(top+(bottom-top)*f.y);
