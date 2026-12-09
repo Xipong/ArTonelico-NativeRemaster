@@ -49,7 +49,7 @@ int main() {
         view.preview_seconds=seconds;
         const auto page=pc::build(view,0);
         const auto digits=std::to_string(seconds);
-        assert(page.note=="Revert in "+digits+" s: keep / cancel");
+        assert(page.note==U"До отмены: "+std::u32string(digits.begin(),digits.end())+U" с. Сохранить?");
         assert(page.note.size()<=30);
         std::u32string text;
         assert(russian_line(8,page,text));

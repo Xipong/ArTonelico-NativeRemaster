@@ -87,7 +87,7 @@ int main(int argc, char **argv) {
     expect(8, pc::build(view,0), U"An unrelated host status", &*catalog);
     expect(8, pc::build(view,0,true), U"Ожидание ответа...", &*catalog);
     view={};view.width=1920;view.height=1080;view.section=Section::display;
-    assert(pc::build(view,0).rows[0]=="> Resolution: 1920 x 1080");
+    assert(pc::build(view,0).rows[0]==U"> Разрешение: 1920 x 1080");
 
     std::ifstream sample(argv[1], std::ios::binary);
     const std::string sample_bytes{std::istreambuf_iterator<char>(sample), {}};

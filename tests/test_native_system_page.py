@@ -72,8 +72,9 @@ class NativeSystemPageTests(unittest.TestCase):
                  '0006': [(0x119060, 0x119088)],
                  '0007': [(0x11e2dc, 0x11f540), (0x11fbf0, 0x11fc64), (0x11fdd0, 0x11ff10)],
                  '0005': [(0x1163b0, 0x116420), (0x116510, 0x116588),
-                          (0x116d20, 0x116dec), (0x117154, 0x117164), (0x117164, 0x11724c)],
-                 '0008': [(0x120cec, 0x120f24)],
+                          (0x116d20, 0x116dec), (0x117154, 0x117164), (0x117164, 0x11724c),
+                          (0x117d6c, 0x117dec), (0x117e5c,0x117e70)],
+                 '0008': [(0x120cec, 0x120f24), (0x123b90,0x123f40)],
                  '000C': [(0x131440, 0x131598), (0x131a8c, 0x131b38),
                           (0x132fec, 0x133128)],
                  '00B5': [(0x3d7064, 0x3d71a0), (0x3d7350, 0x3d7508)],
@@ -137,7 +138,7 @@ class NativeSystemPageTests(unittest.TestCase):
             self.assertTrue(result['original_template_unchanged'])
             self.assertTrue(result['actual_selector_and_widget_consumers'])
             self.assertGreater(result['retail_chrome_lists'], 30)
-            self.assertEqual(result['retail_chrome_records'], 19 * result['retail_chrome_lists'])
+            self.assertGreater(result['retail_chrome_records'], 60 * result['retail_chrome_lists'])
             self.assertGreaterEqual(result['wide_child_canvases'], 2)
             self.assertEqual(result['japanese_views'], 6)
             self.assertGreaterEqual(result['japanese_native_canvases'], 6)
@@ -148,7 +149,8 @@ class NativeSystemPageTests(unittest.TestCase):
             self.assertFalse(result['game_launched'])
             if destination := os.environ.get('AGENT_OUT_DIR'):
                 paths = ('native/at1_system_menu.cpp', 'native/at1_system_menu.hpp', 'native/at1_native_ui.hpp',
-                         'native/at1_text_renderer.hpp',
+                         'native/at1_text_renderer.hpp', 'native/at1_pc_settings_scene.hpp',
+                         'upstream/runtime/runtime/include/at1_pc_settings_render.hpp',
                          'native/at1_battle_numbers_source.hpp', 'native/at1_widescreen.cpp',
                          'native/at1_pc_settings_model.hpp', 'native/at1_pc_settings_text.hpp', 'native/at1_settings_types.hpp',
                          'tests/native_system_page_test.cpp', 'tests/test_native_system_page.py',

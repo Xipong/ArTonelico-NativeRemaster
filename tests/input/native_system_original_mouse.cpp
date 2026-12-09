@@ -9,6 +9,7 @@
 #include "ps2/mmi.hpp"
 #include "ps2/fpu.hpp"
 #include "native_image_source_fixture.hpp"
+#include "at1_pc_settings_render.hpp"
 #ifdef AT1_SYSTEM_KEYBOARD_SDL
 #include "at1_host_input.hpp"
 #endif
@@ -44,7 +45,13 @@ namespace gen {
 unsigned feedback=0;
 void fixture_external(Cpu &c,unsigned unit,unsigned entry,unsigned){
     if(unit==0xe && entry==89)++feedback;
-    else if(unit!=3)throw std::runtime_error("unexpected source endpoint");
+    else if(unit==3 && entry==108) {
+        const auto descriptor=ps2::at1_texture_manager::indexed_descriptor(c.r[5].w[0]);
+        // The upload itself is controlled; its source completion state is not.
+        ps2::st32(descriptor+4,ps2::ld32(descriptor+4)&0x7fffffffu);
+        ps2::st16(descriptor+306,ps2::ld16(descriptor+304));
+    }
+    else if(unit!=3)throw std::runtime_error("unexpected source endpoint "+std::to_string(unit)+":"+std::to_string(entry));
     c.pc=c.r[31].w[0];
 }
 }
@@ -60,14 +67,13 @@ int main(int argc,char **argv){try{
         std::span<const std::uint8_t>(reinterpret_cast<const std::uint8_t*>(elf.data()),elf.size()),wide_error));
     const auto &b=at1_system_page_binding;
     constexpr unsigned owner=0x17f0000,stack=0x16f0000,context=0x1700000;
-    const unsigned h=owner+b.owner_bytes,root=h+page::root_offset,entry=root+b.widget_bytes+page::widget_bytes;
+    const unsigned h=owner+b.owner_bytes,root=h+page::root_offset,entry=root+b.widget_bytes;
     page::write(h,page::magic);page::write(h+4,owner);page::write(h+8,h+page::extra_bytes);
     page::write(h+12,1u);page::write(h+16,page::view().epoch);
     page::write<std::uint64_t>(h+40,b.wrapper_caller); // admitted in-game origin
     page::write<std::uint64_t>(owner+b.wrapper_return_offset,b.wrapper_caller);page::write(owner,root);
     std::memcpy(ps2::g_ram+root,ps2::g_ram+b.widgets,b.widget_bytes);
-    page::prepare_root_entry(h,b,false);
-    page::text_widget(entry,h,9,b);page::string(h,9,"  PC settings");page::write(entry+48,0u);
+    page::native_slot(entry);page::write(entry+48,0u);
     page::write<std::uint8_t>(b.fade,128);page::write<std::uint64_t>(stack+32,b.native_list_caller);
     page::write<std::uint64_t>(0xa80000-22664,0x80808080);page::write(0xa80000-22632,0u);
     auto published_widgets=std::vector<unsigned>(b.root_label_indices.begin(),b.root_label_indices.end());
@@ -86,6 +92,7 @@ int main(int argc,char **argv){try{
         }
     }
     page::HostView host;host.available=true;page::host_publish(host);ui::install(submit,raster);
+    page::chrome_submitter=+[](ps2::Cpu &,std::span<const at1::pc_settings::ChromeSprite>){};
     ps2::screen_source::submit=submit_screen;
     auto &transport=desktop_input::pointer_bridge();transport.publish_environment({true,true,false,1});
     auto &co=ps2::at1_desktop_pointer::session();
@@ -93,6 +100,9 @@ int main(int argc,char **argv){try{
     co.frame_boundary(std::span<const std::uint8_t>(ps2::g_ram,ps2::kRamSize));
     auto draw=[&](bool labels=true,int shift=0,bool alpha=true,bool present=true){
         if(host.widescreen)check(ps2::at1_widescreen::session().begin_frame(ps2::pc_frame+1));
+        ps2::Cpu preparation{};preparation.r[17].d[0]=owner;preparation.r[29].d[0]=owner-32;
+        preparation.r[31].d[0]=b.prepare_continuation;preparation.r[28].d[0]=b.global_pointer;
+        page::decorate_page(preparation,b);
         page::write<std::uint64_t>(0xa80000-22664,alpha?0x80808080:0x00808080);
         ps2::Cpu c{};c.budget=100000;c.r[16].d[0]=root;c.r[19].d[0]=context;c.r[29].d[0]=stack;
         c.r[28].d[0]=b.global_pointer;c.r[18].sd[0]=(1728+179+shift)*16;c.r[17].sd[0]=(1824+52)*16;
@@ -391,16 +401,27 @@ int main(int argc,char **argv){try{
     if(arrows) {
         host.section=page::Section::display;
         host.fullscreen=false;
-        page::create_child(h,b);
+        const auto compare_native=[&](ps2::Cpu &cpu,const at1::pc_settings::ChromeSprite &sprite,
+                                      const ps2::screen_source::Draw &reference) {
+            screen_draws.clear();page::submit_chrome(cpu,std::span(&sprite,1));
+            check(screen_draws.size()==2 && screen_draws.back().material_only);
+            const auto &native=screen_draws.front();
+            check(native.texture.image==reference.texture.image && native.texture.palette==reference.texture.palette);
+            for(unsigned endpoint=0;endpoint<2;++endpoint) {
+                const auto &a=native.vertices[endpoint],&e=reference.vertices[endpoint];
+                check(a.x==e.x && a.y==e.y && a.z==e.z && a.u==e.u && a.v==e.v && a.rgba==e.rgba && a.q==e.q);
+            }
+            check(native.material.contexts[0].blend_value==(ps2::ld32(sprite.additive?0x94b1ec:0x94b1e4)|(128ull<<32)));
+            check(screen_draws.back().material.contexts[0].blend_value==(ps2::ld32(0x94b1e4)|(128ull<<32)));
+        };
         std::array<std::array<unsigned,4>,2> classic_uv{};
         for(bool wide:{false,true})for(unsigned right:{0u,1u}) {
-            host.widescreen=wide;page::decorate_child_chrome(h,b,host,0,false);
-            const auto w=h+page::child_offset+(page::arrow_slot+right)*48;
-            check(page::read<std::uint16_t>(w+8)==0);
-            const auto s=page::read<std::uint32_t>(w);
+            host.widescreen=wide;
+            const auto shape=page::child_arrow(page::child_plate(0,wide),right,wide);
+            const auto s=ps2::load<std::uint32_t>(b.root_arrow_widgets.data()+right*48);
             page::write(context,ps2::kScratchpadBase);page::write(context+48,0u);
             page::write<std::uint64_t>(0xa80000-22664,0x80808080);
-            const auto x=179+page::read<std::uint16_t>(w+4),y=52+page::read<std::uint16_t>(w+6);
+            const auto x=179+shape.x,y=52+shape.y;
             ps2::Cpu p{};p.budget=100000;p.r[29].d[0]=stack;p.r[28].d[0]=b.global_pointer;
             p.r[31].d[0]=0x180000;p.r[4].d[0]=context;p.r[5].d[0]=s;
             p.r[6].d[0]=0;
@@ -417,6 +438,42 @@ int main(int argc,char **argv){try{
             check(edge1-edge0==(wide?12:16)*page::pointer_units);
             check(v0.y==unsigned(1824+y)*16 && v1.y==unsigned(1824+y+20)*16);
             if(wide)check(uv==classic_uv[right]);else classic_uv[right]=uv;
+            // The new native page bypasses both guest widget and sprite
+            // consumers. Compare its final vertices/UVs with this real leaf.
+            const auto reference=screen_draws.front();
+            at1::pc_settings::ChromeSprite direct{b.pc_skin[at1::pc_settings::arrow_art],
+                {(1728+x)*16,(1824+y)*16,16*16,20*16},
+                right?at1::pc_settings::SpriteMode::mirrored:at1::pc_settings::SpriteMode::ordinary,true};
+            compare_native(p,direct,reference);
+        }
+        // Every immutable skin cell must reach the same final source pixels,
+        // palette, depth and UV edges as the original ordinary/stretched leaves.
+        for(const auto &sprite:b.pc_skin)for(bool stretched:{false,true}) {
+            constexpr unsigned address=0x1710000;
+            std::memcpy(ps2::g_ram+address,&sprite,sizeof sprite);
+            const auto descriptor=ps2::at1_texture_manager::indexed_descriptor(unsigned(sprite.texture));
+            page::write<std::uint16_t>(descriptor+8,0x13);page::write<std::uint16_t>(descriptor+10,0);
+            page::write<std::uint16_t>(descriptor+16,8);
+            page::write<std::uint64_t>(descriptor+32,0x1001ull|(0x13ull<<20));
+            page::write<std::uint16_t>(descriptor+304,7);page::write<std::uint16_t>(descriptor+306,7);
+            native_image_fixture::publish(descriptor,0);
+            native_image_fixture::publish(descriptor,1,unsigned(sprite.flags&255));
+            native_image_fixture::publish(descriptor,1,7);
+            const at1::pc_settings::ChromeSprite direct{sprite,{1800*16,1900*16,
+                (stretched?317:sprite.width)*16,(stretched?31:sprite.height)*16},
+                stretched?at1::pc_settings::SpriteMode::stretched:at1::pc_settings::SpriteMode::ordinary,
+                bool(sprite.flags&256)};
+            ps2::Cpu p{};p.budget=100000;p.r[29].d[0]=stack;p.r[28].d[0]=b.global_pointer;
+            p.r[31].d[0]=0x180000;p.r[4].d[0]=context;p.r[5].d[0]=address;
+            p.r[6].d[0]=direct.fixed16.x;p.r[7].d[0]=direct.fixed16.y;
+            p.r[8].d[0]=direct.fixed16.width;p.r[9].d[0]=direct.fixed16.height;
+            screen_draws.clear();
+            gen::unit_0005(p,gen::entries_0005[((stretched?0x114ccc:0x1147e8)-0x114000)/4],0);
+            check(p.pc==0x180000 && screen_draws.size()==1);
+            const auto reference=screen_draws.front();
+            // Restart palette selection from the same inherited bank.
+            page::write<std::uint16_t>(descriptor+304,7);page::write<std::uint16_t>(descriptor+306,7);
+            compare_native(p,direct,reference);
         }
     }
     std::cout<<"PASS native System sprite draw -> presentation ACK -> label/wheel -> original six handlers; actions="<<actions<<" positions="<<positions<<" checks="<<checks<<"; NO GAME\n";

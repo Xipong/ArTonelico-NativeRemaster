@@ -12,6 +12,13 @@ inline void submit_chrome(Cpu &c,std::span<const ::at1::pc_settings::ChromeSprit
         const auto &s=item.source;const auto &r=item.fixed16;
         if(r.width<=0 || r.height<=0 || s.width<=0 || s.height<=0)continue;
         const auto descriptor=at1_texture_manager::indexed_descriptor(unsigned(s.texture));
+        if(ld16(descriptor+16)>=2) {
+            const auto format=ld16(descriptor+8),bank=std::uint16_t(s.flags&255);
+            if(format==0x13 || format==0x14 || format==0x1b || format==0x24 || format==0x2c) {
+                if(ld16(descriptor+10)==2)st32(0xc26534,bank);
+                else at1_texture_manager::select_palette(descriptor,bank);
+            }
+        }
         at1_texture_manager::ensure(c,descriptor,false,0);
         if(ld16(descriptor+16)) {
             const auto bank=ld16(descriptor+304);
@@ -38,7 +45,7 @@ inline void submit_chrome(Cpu &c,std::span<const ::at1::pc_settings::ChromeSprit
     }
     // The retail highlight/arrow family restores source-over after its draw.
     // Captions and following game authors inherit that same completed state.
-    screen_source::Draw restore;restore.material_only=true;
+    screen_source::Draw restore;restore.material_only=true;restore.frame=::at1::hud_source::source_frame();
     auto &material=restore.material.contexts[0];material.fields=Context::blend;
     material.blend_value=ld32(0x94b1e4)|(128ull<<32);
     at1_ui_screen::publish(c,restore);

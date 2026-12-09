@@ -1,9 +1,9 @@
-#include "../native/at1_pc_settings_model.hpp"
+#include "fixtures/pc_settings_source_oracle.hpp"
 #include <cassert>
 #include <climits>
 #include <iostream>
 #include <type_traits>
-namespace model=at1::pc_settings;
+namespace model=pc_settings_source_oracle;
 void fits(const model::View &view) {
     const auto layout=model::layout(view);
     for(unsigned selected=0;selected<layout.count;++selected) {

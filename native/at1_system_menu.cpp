@@ -119,13 +119,15 @@ struct PreparedPage {
     ::at1::pc_settings::Page model;
     std::uint32_t owner{},header{};
     std::uint64_t epoch{},completed{};
+    std::shared_ptr<const ::at1::pc_settings_text::Catalog> language;
 };
 namespace {
 using PcSettingsText = ::at1::pc_settings_text::Catalog;
 std::mutex pc_settings_text_mutex;
 std::shared_ptr<const PcSettingsText> pc_settings_text;
 constexpr std::uint32_t extra_bytes = 2560, magic = 0x33504353;
-constexpr std::uint32_t root_offset = 64, child_offset = 48, widget_bytes = 48;
+constexpr std::uint32_t root_offset = 128, child_offset = 48, widget_bytes = 48;
+static_assert(child_offset+widget_bytes+4<=root_offset);
 constexpr unsigned rows = ::at1::pc_settings::row_count;
 constexpr unsigned text_lines = rows + 2;
 constexpr unsigned help_index = rows + 1, entry_index = text_lines;
@@ -390,8 +392,11 @@ std::uint32_t header(std::uint32_t owner, const PageBinding &b) {
 }
 void native_slot(std::uint32_t address) {
     // The retail list sees one invisible slot if ownership is refused. The
-    // marker carries no model, text, pointers or drawing state.
-    put(address,magic);put(address+8,std::uint16_t(0xffff));
+    // self pointer is safe for its generic descriptor preface; the unsupported
+    // type and a private terminator also make the fallback inert.
+    put(address,address);put(address+8,std::uint16_t(0xffff));
+    put(address+12,std::uint16_t(0xffff));put(address+14,std::uint16_t(0));
+    put(address+widget_bytes,std::uint32_t(0));
 }
 bool child_adjustable(const HostView &v, unsigned selected, bool waiting) {
     const auto p=::at1::pc_settings::layout(v);
@@ -411,11 +416,11 @@ std::vector<::at1::pc_settings::ChromeSprite> chrome_scene(
     const PageBinding &b,const ::at1::pc_settings::Page &page,int x,int y,const Cpu &cpu) {
     namespace pc=::at1::pc_settings;
     std::vector<pc::ChromeSprite> out;
-    out.reserve(112);
+    out.reserve(128);auto fcr=cpu.fcr31;
     const auto fixed=[&](Plate p) { return pc::Rect{16*(x+p.x),16*(y+p.y),16*p.width,16*p.height}; };
     const auto scaled=[&](Plate p) {
         const auto scale=[&](int size,unsigned at) { return int(fp::cvt_w_s(fp::ee::mul(
-            cpu.fcr31,fp::cvt_s_w(unsigned(size)),read<std::uint32_t>(at)))); };
+            fcr,fp::cvt_s_w(unsigned(size)),read<std::uint32_t>(at)))); };
         const int w=scale(p.width,0x56e288),h=scale(p.height,0x56e28c);
         return pc::Rect{16*(x+p.x+(int(p.width)-w)/2),16*(y+p.y+(int(p.height)-h)/2),16*w,16*h};
     };
@@ -435,8 +440,8 @@ std::vector<::at1::pc_settings::ChromeSprite> chrome_scene(
         const auto p=child_plate(page.selected,v.widescreen);const auto s=b.pc_skin[pc::arrow_art];
         out.push_back({s,fixed(child_arrow(p,false,v.widescreen)),pc::SpriteMode::ordinary,true});
         auto r=fixed(child_arrow(p,true,v.widescreen));
-        r.width=int(fp::cvt_w_s(fp::ee::mul(cpu.fcr31,fp::cvt_s_w(s.width),read<std::uint32_t>(0x56e288))))*16;
-        r.height=int(fp::cvt_w_s(fp::ee::mul(cpu.fcr31,fp::cvt_s_w(s.height),read<std::uint32_t>(0x56e28c))))*16;
+        r.width=int(fp::cvt_w_s(fp::ee::mul(fcr,fp::cvt_s_w(s.width),read<std::uint32_t>(0x56e288))))*16;
+        r.height=int(fp::cvt_w_s(fp::ee::mul(fcr,fp::cvt_s_w(s.height),read<std::uint32_t>(0x56e28c))))*16;
         out.push_back({s,r,pc::SpriteMode::mirrored,true});
     }
     return out;
@@ -515,7 +520,6 @@ void initialize_page(Cpu &c, const PageBinding &b) {
         !span(b.widgets, b.widget_bytes)) return;
     copy(h + root_offset, ram_access_range(b.widgets,b.widget_bytes), b.widget_bytes);
     native_slot(h+root_offset+b.widget_bytes);
-    put(h+root_offset+b.widget_bytes+widget_bytes,std::uint32_t(0));
     native_slot(h+child_offset);
     put(owner, h + root_offset);
     put(owner + b.rows_offset, std::uint16_t(7));
@@ -730,9 +734,12 @@ void decorate_page(Cpu &c, const PageBinding &b) {
             put(owner+b.selected_offset,selected);
         }
     }
+    const auto language=[] {
+        std::lock_guard lock(pc_settings_text_mutex);return pc_settings_text;
+    }();
     auto next=std::make_shared<PreparedPage>(PreparedPage{
-        ::at1::pc_settings::build(state.view,selected,waiting,is_root),
-        owner,h,state.epoch,state.completed});
+        ::at1::pc_settings::build(state.view,selected,waiting,is_root,language.get()),
+        owner,h,state.epoch,state.completed,language});
     prepared_page=std::move(next);
 }
 
@@ -1118,10 +1125,7 @@ int draw_native_list(Cpu &c, const PageBinding &b) {
                       is_root ? entry_plate.y+entry_plate.height : canvas_height,{},2};
     canvas.visual_owner={ui::VisualProducer::system_menu,owner,is_root ? 0u : 1u};
     std::vector<ui::Quad> quads;
-    const auto language = [] {
-        std::lock_guard lock(pc_settings_text_mutex);
-        return pc_settings_text;
-    }();
+    const auto &language=prepared->language;
     const bool japanese = capture_view.japanese;
     const auto page_raster = japanese ? rasterize_japanese_pc_glyph : ui::rasterizer.load();
 
@@ -1162,7 +1166,7 @@ int draw_native_list(Cpu &c, const PageBinding &b) {
             }
             return false;
         };
-        if (!::at1::pc_settings::localized_line(i, prepared->model, text, language.get(), japanese)) return refuse(8);
+        text=::at1::pc_settings::line(prepared->model,i);
         if (japanese && language && std::any_of(text.begin(),text.end(),[](char32_t ch){return ch>=0x0400 && ch<=0x04ff;}))
             raster=pc_edit_tile;
         if (!draw_line()) {
@@ -1188,7 +1192,7 @@ int draw_native_list(Cpu &c, const PageBinding &b) {
             }
         }
     }
-    if (read<std::uint32_t>(list)!=magic || (is_root && read<std::uint32_t>(list+widget_bytes)) || read<std::uint8_t>(b.fade)>128) return refuse(9);
+    if (read<std::uint32_t>(list)!=list || read<std::uint32_t>(list+widget_bytes) || read<std::uint8_t>(b.fade)>128) return refuse(9);
 
     canvas.glyphs = std::move(quads);
     canvas.glyph_opacity = read<std::uint8_t>(b.fade);
@@ -1247,7 +1251,8 @@ bool pointer_live(const PointerSnapshot &p,const HostState &state) {
         state.view.widescreen==p.wide && (p.root||(state.view.section==v.section&&state.view.packs_available==v.packs_available&&state.view.controls_page==v.controls_page&&state.view.key_capture==v.key_capture&&state.view.walls_available==v.walls_available&&state.view.soundtrack_available==v.soundtrack_available)) && header(p.owner,pointer_binding)==p.header &&
         read<std::uint32_t>(p.header+12)==(p.root?1u:2u) &&
         read<std::uint32_t>(p.owner)==p.header+(p.root?root_offset:child_offset) &&
-        read<std::uint32_t>(p.header+(p.root?root_offset+pointer_binding.widget_bytes:child_offset))==magic;
+        read<std::uint32_t>(p.header+(p.root?root_offset+pointer_binding.widget_bytes:child_offset))==
+            p.header+(p.root?root_offset+pointer_binding.widget_bytes:child_offset);
 }
 }
 bool pointer_live() {return pointer_live(pointer_draw,view());}

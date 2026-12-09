@@ -33,7 +33,7 @@ def system_sprite_player(tmp_path_factory):
     for u in ('0001','0003','000E'):
         header+=f'void unit_{u}(Cpu &c,std::uint32_t e,std::uint32_t d){{fixture_external(c,0x{u}u,e,d);}}\n'
     units = {
-        '0004': [(0x113e98,0x113f54)],
+        '0004': [(0x113df8,0x113f54)],
         '0005': [(0x11449c,0x114a90),(0x114ccc,0x114f44),(0x1158f0,0x115948),
                  (0x116d20,0x116dec),(0x117154,0x117164)],
         '0006': [(0x118fe4,0x119060)],

@@ -110,10 +110,8 @@ void draw_root_meters(Fixture &f) {
         auto c=f.cpu;c.r[16].d[0]=Fixture::context;c.r[17].d[0]=sprite+80;c.r[29].d[0]=stack;
         page::observe_root_meter(c,b,draw);
     }
-    page::prepare_root_entry(f.header,b,false);
-    const auto label=root+b.widget_bytes+48;
-    page::text_widget(label,f.header,9,b);page::write(label+48,0u);
-    page::string(f.header,9,"  PC settings");f.cpu.r[16].d[0]=label;
+    const auto label=root+b.widget_bytes;
+    page::native_slot(label);page::write(label+48,0u);f.cpu.r[16].d[0]=label;
 }
 }
 
@@ -273,12 +271,9 @@ int main() {
         CoordinatedPage h({1920,1080,1920,1080,1},wide);draw_root_meters(h.f);
         const auto p=h.submit();assert(p.root);assert(h.ack(p));h.drain();
         const auto button=h.f.header+page::root_offset+h.f.binding.widget_bytes;
-        assert(page::read<std::uint32_t>(button)==Fixture::sprites[0]);
-        assert(page::read<std::uint16_t>(button+8)==0);
-        assert(page::read<std::uint32_t>(button+16)==132 && page::read<std::uint32_t>(button+20)==26);
+        assert(page::read<std::uint32_t>(button)==button);
         const auto display_x=[&](int x){return wide ? 80*96+72*x : 96*x;};
-        const int left=179+page::read<std::uint16_t>(button+4);
-        const int top=52+page::read<std::uint16_t>(button+6);
+        const int left=179+page::entry_plate.x,top=52+page::entry_plate.y;
         assert(left==179+207 && top==52+326); // centered below the retail Stereo card
         assert(p.bounds[0]==(std::array{display_x(left),top*page::pointer_units,
                                        display_x(left+132),(top+26)*page::pointer_units}));

@@ -72,7 +72,7 @@ int main(int argc, char **argv) {
     b.global_pointer = 0x30000; b.native_list_caller = 0x4560;
     b.fade = 0x31000; b.selected_offset=20;b.rows_offset=22;
     b.pc_origin_x = 179;
-    const unsigned h = owner + b.owner_bytes, list = h + page::child_text_offset;
+    const unsigned h = owner + b.owner_bytes, list = h + page::child_offset;
     page::write(h, page::magic); page::write(h + 4, owner);
     page::write(h + 8, h + page::extra_bytes); page::write(h + 12, 2u);
     page::write(h + 16, page::view().epoch);
@@ -92,6 +92,7 @@ int main(int argc, char **argv) {
     check(page::rasterize_pc_glyph(U'Я',preferred) && preferred.advance==12);
     ui::pc_caption_rasterizer.store(nullptr);
     ui::install(submit, raster);
+    page::chrome_submitter=+[](ps2::Cpu &,std::span<const at1::pc_settings::ChromeSprite>){};
     const auto decorate=[&](unsigned selected=0) {
         page::write<std::uint16_t>(owner+b.selected_offset,selected);
         ps2::Cpu preparation{};preparation.r[17].d[0]=owner;preparation.r[29].d[0]=owner-32;
@@ -99,7 +100,7 @@ int main(int argc, char **argv) {
         page::decorate_page(preparation,b);
     };
     host.widescreen=true;page::host_publish(host);
-    page::create_child(h,b);decorate();
+    page::native_slot(h+page::child_offset);decorate();
     const auto before_wide=c;
     const std::vector<std::uint8_t> widgets(ps2::g_ram+list,ps2::g_ram+list+10*48);
     check(page::draw_native_list(c,b)==2 && submissions==1);
@@ -274,12 +275,10 @@ int main(int argc, char **argv) {
                 settings.widescreen = is_wide;
                 page::host_publish(settings);
                 decorate(selected);
-                const auto &model=page::prepared_page->model;
                 if (page::draw_native_list(c, b) != 2 || !ui::valid(captured) || !ui::high_glyphs(captured)) {
                     std::cerr << "Days One PC page " << pc_pages << ", selected " << selected
                               << ", wide " << is_wide << ", editable " << editable
-                              << ", note " << model.note << '\n';
-                    for (const auto &row : model.rows) std::cerr << row << '\n';
+                              << '\n';
                     check(false);
                 }
                 check(std::all_of(captured.glyphs.begin(), captured.glyphs.end(), [](const auto &quad) { return quad.size == 14; }));

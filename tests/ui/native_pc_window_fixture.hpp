@@ -39,8 +39,6 @@ bool unexpected_window_canvas(window_ui::Canvas) {
 }
 struct Fixture {
     static constexpr unsigned owner=0x10000,sp=0x20000,context=0x21000;
-    static constexpr std::array<unsigned,5> sprites{0x33000,0x33100,0x33200,0x33300,0x33300};
-    static constexpr std::array<unsigned,5> widget_types{11,11,25,0,3};
     page::PageBinding binding{};
     page::HostView host;
     ps2::Cpu cpu{};
@@ -56,20 +54,13 @@ struct Fixture {
         binding.fade=0x31000;binding.pc_origin_x=179;
         binding.selected_offset=1100;binding.rows_offset=1102;binding.input=0x32000;
         binding.update_caller=0xabcd;binding.update_continuation=0xdef0;
-        // Distinct source-type descriptors for the retail widget routes. The
-        // right arrow shares the texture, but keeps its mirrored widget type.
-        for(unsigned i=0;i<sprites.size();++i) {
-            auto *const record=binding.pc_chrome.data()+i*48;
-            ps2::store(record,sprites[i]);
-            ps2::store<std::uint16_t>(record+12,widget_types[i]);
-            ps2::store<std::uint32_t>(record+24,0x80808080u+i);
-            for(unsigned slice=0;slice<(i<3?9u:1u);++slice) {
-                const auto descriptor=sprites[i]+slice*20;
-                ps2::st16(descriptor+2,17+i*3+slice); // distinct source UV sentinel
-                ps2::st16(descriptor+10,16);ps2::st16(descriptor+12,20);
-            }
+        for(unsigned i=0;i<21;++i) {
+            auto &sprite=binding.pc_skin[i];sprite.texture=i<9?108:i<18?55:57;
+            sprite.width=i<18?4:8;sprite.height=i<18?4:30;
         }
-        header=owner+binding.owner_bytes;list=header+page::child_text_offset;
+        binding.pc_skin[21]={108,16,0,31,19,16,20,256,0,0};
+        page::write(0x56e288,0x3f800000u);page::write(0x56e28c,0x3f800000u);
+        header=owner+binding.owner_bytes;list=header+page::child_offset;
         page::write(header,page::magic);page::write(header+4,owner);
         page::write(header+8,header+page::extra_bytes);page::write(header+12,2u);
         page::write(header+16,page::view().epoch);
@@ -81,11 +72,12 @@ struct Fixture {
         page::write<std::uint8_t>(binding.fade,128);
         host.available=true;host.widescreen=wide;host.section=ps2::at1_system_menu::Section::display;
         host.width=320;host.height=240; // draft settings must never size the live UI
-        page::host_publish(host);page::create_child(header,binding);decorate();
+        page::host_publish(host);page::native_slot(header+page::child_offset);decorate();
         cpu.budget=1000;cpu.r[16].d[0]=list;cpu.r[19].d[0]=context;cpu.r[29].d[0]=sp;
         cpu.r[28].d[0]=binding.global_pointer;
         cpu.r[18].sd[0]=(1728+179)*16;cpu.r[17].sd[0]=(1824+52)*16;
-        ui::install(submit,raster);window_ui::install(unexpected_window_canvas);
+        ui::install(submit,raster);
+    page::chrome_submitter=+[](ps2::Cpu &,std::span<const at1::pc_settings::ChromeSprite>){};window_ui::install(unexpected_window_canvas);
         publish(metrics);
     }
     void publish(coords::DisplayMetrics d) {
@@ -103,7 +95,7 @@ struct Fixture {
         const auto before=calls;
         assert(page::draw_native_list(cpu,binding)==2&&calls==before+1);
     }
-    unsigned widget(unsigned slot) const {return header+page::child_offset+slot*48;}
+
     page::PointerSnapshot collect() {
         ++ps2::pc_frame;page::PointerSnapshot p;
         assert(page::pointer_collect(ps2::pc_frame,display.revision,p));return p;
