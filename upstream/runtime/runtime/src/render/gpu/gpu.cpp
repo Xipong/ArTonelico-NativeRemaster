@@ -634,28 +634,19 @@ owned_image::TextureLease bind_native_image(const std::uint32_t *,const std::uin
                                           const scene_source::PaletteSource & = {},
                                           std::span<const scene_source::ImageSource> = {});
 
-std::uint32_t g_dense_scene_w = 0, g_dense_scene_h = 0, g_dense_logical_w = 0, g_dense_logical_h = 0;
-bool g_scene_target_wide = false;
-bool g_hardware_scene_wide = false;
-::at1::camera::AspectRatio g_hardware_scene_aspect = ::at1::camera::classic_aspect;
+std::uint32_t g_scene_logical_w{},g_scene_logical_h{};
+bool g_hardware_scene_wide=false;
+::at1::camera::AspectRatio g_hardware_scene_aspect=::at1::camera::classic_aspect;
 
-void native_scene_extent(std::uint32_t w, std::uint32_t h, std::uint32_t sw, std::uint32_t sh, bool wide,
-                         std::optional<native_video::SceneExtent> hardware = {}, bool hardware_wide = false,
-                         std::optional<::at1::camera::AspectRatio> aspect = {}) {
-    if (g_dense_scene_w != w || g_dense_scene_h != h || g_dense_logical_w != sw || g_dense_logical_h != sh ||
-        g_scene_target_wide != wide) {
-        g_dense_scene_w = w;
-        g_dense_scene_h = h;
-        g_dense_logical_w = sw;
-        g_dense_logical_h = sh;
-        g_scene_target_wide = wide;
-    }
-    const auto projected=hardware.value_or(native_video::SceneExtent{w,h});
-    g_hardware_scene_wide=hardware?hardware_wide:wide;
-    g_hardware_scene_aspect=aspect.value_or(g_hardware_scene_wide ? ::at1::camera::wide_aspect : ::at1::camera::classic_aspect);
-    hw::scene_extent(projected.width,projected.height,sw,sh,g_hardware_scene_wide,::at1::camera::x_scale(g_hardware_scene_aspect));
+void native_scene_extent(std::uint32_t width,std::uint32_t height,
+                         std::uint32_t logical_w,std::uint32_t logical_h,bool wide,
+                         std::optional<::at1::camera::AspectRatio> aspect={}) {
+    g_scene_logical_w=logical_w;
+    g_scene_logical_h=logical_h;
+    g_hardware_scene_wide=wide;
+    g_hardware_scene_aspect=aspect.value_or(wide ? ::at1::camera::wide_aspect : ::at1::camera::classic_aspect);
+    hw::scene_extent(width,height,logical_w,logical_h,wide,::at1::camera::x_scale(g_hardware_scene_aspect));
 }
-
 
 // The submit worker owns the recorded encoder, including its sealed transfers.
 // The producer can stage new FIFO resources while the worker issues this job.
@@ -2216,7 +2207,7 @@ bool init(const WindowTarget *target) {
     ::at1::camera::latch_aspect(); // no EE producer is running during cold init
     const auto rect=native_video::fit(target ? int(target->width) : 640,target ? int(target->height) : 448,aspect);
     const auto size = native_video::scene_extent(rect.width, rect.height, g_render_percent);
-    native_scene_extent(size.width, size.height, native_video::kAt1RasterWidth, native_video::kAt1RasterHeight, g_options.widescreen, {}, false, aspect);
+    native_scene_extent(size.width, size.height, native_video::kAt1RasterWidth, native_video::kAt1RasterHeight, g_options.widescreen, aspect);
     std::fprintf(stderr, "[video] native PC scene: render %d%%, fitted %dx%d, raster target %ux%u\n",
                  g_render_percent, rect.width, rect.height, size.width, size.height);
     if (locale_ready.valid()) locale_ready.get();
@@ -3671,6 +3662,13 @@ void finish_source_hud(const at1::hud_source::FrameRoster &hud,bool wide) {
     hw::scene_finish_hud(hud,wide);
 }
 
+static void update_scene_chart(::at1::camera::AspectRatio aspect,std::uint32_t logical_w,std::uint32_t logical_h) {
+    const auto rect=native_video::fit(int(g_surface_width),int(g_surface_height),aspect);
+    auto extent=native_video::scene_extent(rect.width,rect.height,g_render_percent);
+    if (!scene_extent_fits(extent)) extent={};
+    native_scene_extent(extent.width,extent.height,logical_w,logical_h,g_options.widescreen,aspect);
+}
+
 void advance_blank_source(::at1::camera::AspectRatio next_aspect) {
     // No source image exists for this marker. Retire the older pending receipt
     // before acknowledging the blank source; it cannot re-admit stale UI.
@@ -3682,15 +3680,12 @@ void advance_blank_source(::at1::camera::AspectRatio next_aspect) {
     // Finish preceding work in its old chart even if a blank scanout has no
     // picture to seal. The next source must agree with the EE producer.
     flush_all();
-    const auto view = native_video::fit(int(g_surface_width),int(g_surface_height),next_aspect);
-    auto hardware = native_video::scene_extent(view.width,view.height,g_render_percent);
-    if (!scene_extent_fits(hardware)) hardware = {};
-    native_scene_extent(0,0,g_dense_logical_w,g_dense_logical_h,g_scene_target_wide,hardware,g_options.widescreen,next_aspect);
+    update_scene_chart(next_aspect,g_scene_logical_w,g_scene_logical_h);
 }
 
 void seal_pc_scene(PreparedSource &next,const DisplaySource &src,native_video::Rect rect,
                    native_video::BlitParams &blit,std::uint64_t source_frame,bool non_movie_source,
-                   bool target_wide,::at1::camera::AspectRatio next_aspect) {
+                   ::at1::camera::AspectRatio next_aspect) {
     const bool audit=capture_scene_audit(source_frame);
     const auto fail=[&](const char *reason,const hw::ScenePicture &scene={}) {
         char detail[448];
@@ -3722,13 +3717,7 @@ void seal_pc_scene(PreparedSource &next,const DisplaySource &src,native_video::R
     next.layout=ps2::renderer::authored_scene::layout.load(std::memory_order_acquire);
     blit.source_width=scene.width;blit.source_height=scene.height;
     if (audit) audit_scene(source_frame,non_movie_source,blit,scene,rect);
-    const auto hardware_rect=native_video::fit(int(g_surface_width),int(g_surface_height),next_aspect);
-    auto hardware=native_video::scene_extent(hardware_rect.width,hardware_rect.height,g_render_percent);
-    if (!scene_extent_fits(hardware)) hardware={};
-    const auto size=native_video::scene_extent(rect.width,rect.height,g_render_percent);
-    const bool fits=scene_extent_fits(size);
-    native_scene_extent(fits?size.width:0,fits?size.height:0,src.width,src.height,
-                        target_wide,hardware,g_options.widescreen,next_aspect);
+    update_scene_chart(next_aspect,src.width,src.height);
 }
 
 void prepare_source(PreparedSource &next,const DisplaySource &src,scene_source::Frame publication,
@@ -3752,7 +3741,7 @@ void prepare_source(PreparedSource &next,const DisplaySource &src,scene_source::
                                   static_cast<std::uint32_t>(rect.width), static_cast<std::uint32_t>(rect.height),
                                   native_video::presentation_options(ps2::video_options(), g_render_percent != 0)};
     picture.aspect=source_aspect;
-    seal_pc_scene(next,src,rect,blit,frame,aspect_override==1,requested_wide,next_scene_aspect);
+    seal_pc_scene(next,src,rect,blit,frame,aspect_override==1,next_scene_aspect);
     const bool widescreen=requested_wide;
     picture.source_viewport_matches=!widescreen || picture.aspect==::at1::camera::requested_aspect();
     picture.available=true;

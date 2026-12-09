@@ -64,7 +64,7 @@ void vertices(U color,U x,U y,U w,U h,bool textured,U z=0,const at1::hud_source:
 void reset() {
     wait_idle();retire_images(object);retire_images(object+320);
     restore_display(nullptr);
-    native_scene_extent(width*g_scale,height*g_scale,width,height,false,{});
+    native_scene_extent(width*g_scale,height*g_scale,width,height,false);
     surfaces=owner.initialize(0xade9c0,1,
         {width,height,resources::ColorFormat::rgb8,resources::DepthFormat::unsigned16},
         {width,height,true,false});

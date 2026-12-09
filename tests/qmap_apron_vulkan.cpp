@@ -1027,11 +1027,11 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
     const auto tint_for=[](unsigned i) {return 0x80808080u^(128u*(i&1u))^(0x4000u*(i&2u))^(0x200000u*(i&4u));};
     const unsigned w=panorama ? 640 : 128;
     constexpr unsigned h=80,tbp=0x2200;
-    const auto old_width=g_dense_logical_w,old_height=g_dense_logical_h;
+    const auto old_width=g_scene_logical_w,old_height=g_scene_logical_h;
     const auto old_aspect=g_hardware_scene_aspect;
     const auto old_wide=g_hardware_scene_wide;
     if(panorama) {
-        g_dense_logical_w=w;g_dense_logical_h=h;
+        g_scene_logical_w=w;g_scene_logical_h=h;
         g_hardware_scene_aspect=x_scale==5.f/6 ? ::at1::camera::AspectRatio{16,10} : ::at1::camera::wide_aspect;
         g_hardware_scene_wide=true;
     }
@@ -1736,7 +1736,7 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
     std::cout<<(particle ? "Resident particle center/size/rotation" : skinned ? "Resident HiP skin and lighting" : modeled ? "Resident HiP source clip guard" : discrete ? "GPU logical cells" : replacement ? "Resident DDS material" : panorama ? "Reflected panorama" : world_fan ? "World STQ fan" : "Qmap local strip")
              <<": source controls and four poses (exact depth/alpha, RGB within blend precision), projection "
              <<x_scale<<'\n';
-    g_dense_logical_w=old_width;g_dense_logical_h=old_height;
+    g_scene_logical_w=old_width;g_scene_logical_h=old_height;
     g_hardware_scene_aspect=old_aspect;g_hardware_scene_wide=old_wide;
 }
 

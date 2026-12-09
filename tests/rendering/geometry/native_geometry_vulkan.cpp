@@ -406,7 +406,7 @@ int run(const char *folder) {
     for(const auto aspect:aspects) {
         const U height=288,width=height*aspect.width/aspect.height;
         const float scale=::at1::camera::x_scale(aspect);
-        native_scene_extent(width,height,640,448,true,{},false,aspect);
+        native_scene_extent(width,height,640,448,true,aspect);
         ::at1::camera::publish_x_scale(scale);
         auto s=target();
         publish_target(s);stock_clear(s,640,448);
