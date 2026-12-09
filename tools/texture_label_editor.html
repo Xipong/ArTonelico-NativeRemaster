@@ -10,7 +10,7 @@
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text)}button,input,textarea,select{font:inherit}button,.file-button{border:1px solid var(--line);border-radius:7px;padding:.55rem .85rem;background:#233341;color:var(--text);cursor:pointer}button:hover,.file-button:hover{border-color:var(--accent)}button:disabled{opacity:.45;cursor:not-allowed}button.primary,.file-button{background:#183e40;border-color:#4a9d99}input,textarea,select{width:100%;padding:.55rem .65rem;border:1px solid #4b5e70;border-radius:6px;background:var(--input);color:var(--text)}textarea{resize:vertical;min-height:5rem;line-height:1.5}input:disabled,textarea:disabled,select:disabled{opacity:.5}input[type=checkbox]{width:auto;accent-color:var(--accent);margin-right:.5rem}input:focus-visible,textarea:focus-visible,select:focus-visible,button:focus-visible,.file-button:focus-within{outline:2px solid var(--accent);outline-offset:3px}[aria-invalid=true]{border-color:var(--danger)}header{padding:1.3rem 2rem;border-bottom:1px solid var(--line);display:flex;gap:1rem;justify-content:space-between;align-items:center}h1{font-size:1.3rem;margin:0}h2{font-size:1.1rem;margin:0 0 1rem}p{margin:.45rem 0}small,.muted{color:var(--muted)}.eyebrow{font-size:.76rem;letter-spacing:.12em;color:var(--accent);margin:0 0 .25rem}.actions{display:flex;gap:.6rem;flex-wrap:wrap;align-items:center}.file-button input{position:absolute;width:1px;height:1px;opacity:0;padding:0}#status{padding:.8rem 2rem;border-bottom:1px solid var(--line);color:var(--muted);overflow-wrap:anywhere}#error{margin:1rem 2rem;padding:1rem;border:1px solid #d48d8d;border-radius:8px;color:var(--danger);white-space:pre-wrap}#error:empty{display:none}.workspace{display:grid;grid-template-columns:320px minmax(0,1fr);max-width:1500px;margin:0 auto}aside{padding:1.4rem 1rem;border-right:1px solid var(--line);min-width:0}aside label{display:block;margin-bottom:.5rem}#count{margin:.7rem 0;color:var(--muted)}#list{max-height:calc(100vh - 280px);min-height:200px;overflow:auto;display:grid;gap:.45rem;align-content:start}.region{width:100%;text-align:left;padding:.7rem .8rem;display:block;background:var(--panel);overflow-wrap:anywhere}.region[aria-current=true]{border-color:var(--accent);background:#203c44}.region strong,.region small{display:block}.region small{font-size:.78rem}.region .ja{font-size:.86rem;color:#c6d1dc}.main{padding:1.5rem 2rem;min-width:0}.empty{max-width:700px;margin:2.5rem auto;border:1px dashed var(--line);padding:2rem;border-radius:12px}.empty ol{padding-left:1.3rem}.card{border:1px solid var(--line);border-radius:10px;padding:1.1rem 1.25rem;background:var(--panel);margin-bottom:1.2rem}.context{display:grid;grid-template-columns:1fr 1fr;gap:.5rem 1.3rem}.context div{min-width:0;overflow-wrap:anywhere}.context dt{font-size:.78rem;color:var(--muted)}.context dd{margin:0;white-space:pre-wrap}#ja{font-size:1.3rem}pre{font:12px/1.6 ui-monospace,monospace;white-space:pre-wrap;overflow-wrap:anywhere;max-height:240px;overflow:auto;color:#c6d1dc}summary{cursor:pointer;color:var(--muted)}.fields{display:grid;grid-template-columns:1fr 1fr;gap:1rem 1.3rem}.wide{grid-column:1/-1}.field>label{display:block;margin-bottom:.35rem}.field small{display:block;margin-top:.35rem}.optional-heading{display:flex;align-items:center;margin-bottom:.35rem}.optional-heading label{cursor:pointer}.channels{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:.45rem}.channels label{color:var(--muted);font-size:.8rem}.notice{padding:.75rem 1rem;border-left:3px solid var(--accent);background:#142c33;color:#c9e2e5}.footer{display:flex;justify-content:space-between;align-items:center;gap:1rem;flex-wrap:wrap;margin-top:1.2rem}.tag{font-size:.78rem;color:var(--accent)}[hidden]{display:none!important}@media(max-width:900px){header{align-items:flex-start;flex-direction:column;padding:1rem}.workspace{grid-template-columns:260px minmax(0,1fr)}.main{padding:1rem}.fields{grid-template-columns:1fr}.context{grid-template-columns:1fr}.wide{grid-column:auto}#status{padding:.7rem 1rem}}@media(max-width:650px){.workspace{display:block}aside{border-right:0;border-bottom:1px solid var(--line)}#list{max-height:230px;min-height:0}.empty{margin:1rem 0}.main{padding:1rem}.card{padding:1rem}#error{margin:1rem}}
 </style>
 <style>
-.atlas-controls{display:flex;gap:.7rem;flex-wrap:wrap;align-items:end}.atlas-controls label{font-size:.85rem}.atlas-controls select{width:auto;display:block}.atlas-stage{margin:.8rem 0;background:repeating-conic-gradient(#15202a 0% 25%,#1e2c38 0% 50%) 50%/20px 20px;border:1px solid var(--line);border-radius:6px;overflow:auto}.atlas-stage svg{display:block;width:100%;height:360px;touch-action:pan-y}.atlas-region{fill:#6bc7df18;stroke:#77c5d8;stroke-width:1;vector-effect:non-scaling-stroke;cursor:pointer}.atlas-region.selected{fill:#7ed8d026;stroke:#adfff7;stroke-width:2}.atlas-region:hover,.atlas-region:focus-visible{fill:#b3efff40;outline:none;stroke:#fff}.atlas-grid{stroke:#b4c6d444;stroke-width:1;vector-effect:non-scaling-stroke;pointer-events:none}.atlas-label{fill:#d9e9f4;paint-order:stroke;stroke:#111820;stroke-width:2px;pointer-events:none}.atlas-padding{fill:none;stroke:#ffd38c;stroke-dasharray:4 3;vector-effect:non-scaling-stroke;pointer-events:none}.atlas-legend{display:flex;gap:1rem;flex-wrap:wrap;font-size:.82rem}.atlas-coordinate{font:12px ui-monospace,monospace;color:#d9e9f4}.target{max-width:360px;margin-bottom:.7rem}.locked{opacity:.55}
+.atlas-controls{display:flex;gap:.7rem;flex-wrap:wrap;align-items:end}.atlas-controls label{font-size:.85rem}.atlas-controls select{width:auto;display:block}.atlas-stage{margin:.8rem 0;background:repeating-conic-gradient(#15202a 0% 25%,#1e2c38 0% 50%) 50%/20px 20px;border:1px solid var(--line);border-radius:6px;overflow:auto}.atlas-stage svg{display:block;width:100%;height:360px;touch-action:pan-y}.atlas-region{fill:#6bc7df18;stroke:#77c5d8;stroke-width:1;vector-effect:non-scaling-stroke;cursor:pointer}.atlas-region.selected{fill:#7ed8d026;stroke:#adfff7;stroke-width:2}.atlas-region:hover,.atlas-region:focus-visible{fill:#b3efff40;outline:none;stroke:#fff}.atlas-grid{stroke:#b4c6d444;stroke-width:1;vector-effect:non-scaling-stroke;pointer-events:none}.atlas-label{fill:#d9e9f4;paint-order:stroke;stroke:#111820;stroke-width:2px;pointer-events:none}.atlas-padding{fill:none;stroke:#ffd38c;stroke-dasharray:4 3;vector-effect:non-scaling-stroke;pointer-events:none}.atlas-legend{display:flex;gap:1rem;flex-wrap:wrap;font-size:.82rem}.atlas-coordinate{font:12px ui-monospace,monospace;color:#d9e9f4}.locked{opacity:.55}
 </style>
 </head>
 <body>
@@ -27,7 +27,7 @@
 <div id="editor" hidden>
 <section class="card" aria-labelledby="context-title"><div class="actions" style="justify-content:space-between"><h2 id="context-title">Источник · только чтение</h2><span id="position" class="tag"></span></div><dl class="context"><div><dt>Атлас / область</dt><dd id="identity"></dd></div><div><dt>Прямоугольник [x, y, ширина, высота]</dt><dd id="rect"></dd></div><div><dt>Японский оригинал · ja</dt><dd id="ja" lang="ja"></dd></div><div><dt>Стиль / масштаб / source_subdir</dt><dd id="source"></dd></div><div class="wide"><dt>Контекст / примечание автора</dt><dd id="note"></dd></div></dl><details><summary>Все поля исходной области и атласа (не изменяются здесь)</summary><pre id="raw-context"></pre></details></section>
 <section class="card" aria-labelledby="atlas-title"><h2 id="atlas-title">Карта атласа · исходные пиксели</h2><div class="atlas-controls"><label class="file-button">Открыть изображение<input id="atlas-file" type="file" accept="image/png,image/webp,image/jpeg" aria-label="Открыть локальное изображение текущего атласа"></label><label>Масштаб изображения<select id="atlas-scale"><option value="1">1× · исходник</option><option value="2">2× · master</option><option value="4">4× · master</option></select></label><label>Шаг сетки<select id="atlas-grid"><option value="0">Без сетки</option><option value="1">1 px</option><option value="4">4 px</option><option value="8">8 px</option><option value="16" selected>16 px</option><option value="32">32 px</option><option value="64">64 px</option></select></label><button id="atlas-clear" type="button" disabled>Убрать изображение</button></div><p id="atlas-info" class="muted"></p><div class="atlas-stage"><svg id="atlas" xmlns="http://www.w3.org/2000/svg" role="group" aria-label="Области текущего атласа; выберите область мышью или клавишами Tab и Enter"></svg></div><div class="atlas-legend"><span>Голубой — неизменяемый source rect</span><span>Жёлтый пунктир — отступ padding</span><span id="atlas-coordinates" class="atlas-coordinate">x: — · y: —</span></div><p class="muted">Выбор области не меняет UV. Изображение выбирается для текущего атласа вручную; оно не встраивается в JSON. Сетка показывает геометрию, а глифы и вмещение проверяет сборщик.</p></section>
-<section class="card"><label for="consumer">Проверять для сборщика</label><select id="consumer" class="target"><option value="texture">DDS · build_texture_localization.py</option><option value="native">Native labels · build_native_labels.py</option></select><p id="consumer-info" class="muted"></p><p class="muted">Боевые строки: <code>localization/ru-opening/battle.at1text</code>. Геометрия HUD и типографика боя: <code>config/ui-layout.json</code>, команды <code>tools/ui_layout.py</code>. Изменения этого recipe их не заменяют.</p></section>
+<section class="card"><p id="consumer-info"></p><p class="muted">Боевые строки находятся в <code>localization/ru-opening/battle.at1text</code>. Геометрию HUD и типографику боя задаёт <code>config/ui-layout.json</code>.</p></section>
 <form id="form" novalidate>
 <section class="card"><h2>Русская надпись</h2><div class="fields"><div class="field wide"><label for="ru">Полный перевод · ru</label><textarea id="ru" spellcheck="true" lang="ru" aria-describedby="ru-help"></textarea><small id="ru-help">Полный термин сохраняется отдельно от короткой формы. Разрешён перенос строки; управляющие символы запрещены.</small></div><div class="field wide"><div class="optional-heading"><input id="use-render" type="checkbox" data-optional="render"><label for="use-render">Отдельный текст для изображения · render</label></div><textarea id="render" spellcheck="true" lang="ru" aria-label="Короткая надпись render"></textarea><small>Без галочки поле отсутствует: сборщик рисует ru. Снятие галочки явно удаляет только render.</small></div></div></section>
 <section class="card"><h2>Оформление · в пикселях исходника</h2><p class="muted">Галочка задаёт явное значение. Без галочки поле не записывается: действуют правила сборщика, а не подставленный редактором default.</p><div id="typography" class="fields" style="margin-top:1rem"></div><p class="notice" style="margin-top:1rem">Редактор не измеряет глифы. Корректный JSON не доказывает вмещение, внешний вид DDS или результат в игре. Новые параметры требуют сборщика с поддержкой этих полей.</p><div class="footer"><button id="reset" type="button">Отменить правки этой области</button><span id="region-status" class="muted"></span></div></section>
@@ -44,23 +44,19 @@
 const OPTIONAL = ['render','font_size','minimum_font_size','stroke_width','fill_rgba','outline_rgba','align','padding','letter_spacing'];
 const ALLOWED = new Set(['ru', ...OPTIONAL]);
 const FIXED_EFFECTS = ['stroke_width','fill_rgba','outline_rgba','letter_spacing'];
+const NATIVE_FIELDS = new Set(['ja','rect','ui_form_note','ru','render','font_size','minimum_font_size','align','padding','native_preset','native_layout']);
 const own = (obj, key) => Object.prototype.hasOwnProperty.call(obj, key);
 const MAX_FILE = 8 * 1024 * 1024;
-function consumerFor(asset, region, target = 'texture') {
+function isNative(asset, region) {
   const preset = own(region,'native_preset') ? region.native_preset : asset.native_preset;
-  if (preset === 'menu-gradient') return 'gradient';
-  if (target === 'native' && preset !== undefined) throw Error('Неизвестный native_preset: ' + String(preset));
-  return target;
+  return preset === 'menu-gradient';
 }
-function nativeContext(asset, region, mode) {
-  if (mode === 'texture') return;
+function validateNativeSource(asset, region) {
   if (asset.style !== 'menu') throw Error('Native labels принимает style: menu; прочие стили собираются в DDS.');
-  const allowed = new Set(['ja','rect','ui_form_note',...ALLOWED,...(mode === 'gradient' ? ['native_preset','native_layout'] : [])]);
-  const unknown = Object.keys(region).filter(k => !allowed.has(k));
+  const unknown = Object.keys(region).filter(k => !NATIVE_FIELDS.has(k));
   if (unknown.length) throw Error('Native labels не поддерживает поля области: ' + unknown.join(', ') + '. Они сохранены в JSON.');
   const layout = own(region,'native_layout') ? region.native_layout : asset.native_layout;
-  if (mode === 'gradient' && layout !== undefined && !['original','shared-title-left'].includes(layout)) throw Error('Неизвестный native_layout: ' + String(layout));
-  if (mode !== 'gradient' && layout !== undefined) throw Error('native_layout требует native_preset: menu-gradient и сборку с --font.');
+  if (layout !== undefined && !['original','shared-title-left'].includes(layout)) throw Error('Неизвестный native_layout: ' + String(layout));
 }
 function parseTree(text) {
   if (typeof text !== 'string' || text.length > MAX_FILE) throw Error('JSON должен быть текстом размером не более 8 МиБ.');
@@ -148,37 +144,34 @@ function parseNumeric(text, label, min, max, integer = false) {
   if (!/^-?(?:\d+(?:\.\d*)?|\.\d+)$/.test(s)) throw Error(label + ': введите число без экспоненты; дробная часть — через точку.');
   const number = Number(s); numeric(number, label, min, max, integer); return number;
 }
-function validateFields(fields, rect, mode = 'texture') {
+function validateFields(fields, rect, native) {
   for (const key of Object.keys(fields)) if (!ALLOWED.has(key)) throw Error('Поле закрыто для редактирования: ' + key);
   validateText(fields.ru, 'ru');
   if (own(fields, 'render')) validateText(fields.render, 'render');
+  if (own(fields, 'align') && !['left','center','right'].includes(fields.align)) throw Error('align: только left, center или right.');
+  if (native) {
+    const preferred = fields.font_size ?? 24, minimum = fields.minimum_font_size ?? 24;
+    numeric(preferred,'native font_size',8,32,true);
+    numeric(minimum,'native minimum_font_size',8,preferred,true);
+    numeric(fields.padding ?? 0,'native padding',0,16,true);
+    if (FIXED_EFFECTS.some(k => own(fields, k))) throw Error('Эффекты и интервал задаёт menu-gradient.');
+    const text = fields.render ?? fields.ru;
+    if (text.length > 120 || /[^\x20-\x7eА-Яа-яЁё]/.test(text))
+      throw Error('Native labels: render (или ru) — одна непустая строка до 120 символов ASCII или русской кириллицы.');
+    return;
+  }
   for (const key of ['font_size','minimum_font_size']) if (own(fields, key)) numeric(fields[key], key, 1, Number.MAX_SAFE_INTEGER);
   if (own(fields, 'stroke_width')) numeric(fields.stroke_width, 'stroke_width', 0, Number.MAX_SAFE_INTEGER);
-  const preferred = fields.font_size ?? (mode === 'gradient' ? 24 : 18), minimum = fields.minimum_font_size ?? (mode === 'gradient' ? 24 : 8);
-  if (minimum > preferred) throw Error('minimum_font_size не может быть больше font_size (без полей: ' + (mode === 'gradient' ? '24 и 24' : '8 и 18') + ').');
+  const preferred = fields.font_size ?? 18, minimum = fields.minimum_font_size ?? 8;
+  if (minimum > preferred) throw Error('minimum_font_size не может быть больше font_size. По умолчанию 8 и 18.');
   if (own(fields, 'padding')) {
     numeric(fields.padding, 'padding', 0, Number.MAX_SAFE_INTEGER, true);
-    if (mode === 'texture' && 2 * fields.padding >= Math.min(rect[2], rect[3])) throw Error('padding: отступы должны оставлять положительную ширину и высоту.');
+    if (2 * fields.padding >= Math.min(rect[2], rect[3])) throw Error('padding: отступы должны оставлять положительную ширину и высоту.');
   }
   if (own(fields, 'letter_spacing')) numeric(fields.letter_spacing, 'letter_spacing', -Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER, true);
-  if (own(fields, 'align') && !['left','center','right'].includes(fields.align)) throw Error('align: только left, center или right.');
   for (const key of ['fill_rgba','outline_rgba']) if (own(fields, key)) {
     if (!Array.isArray(fields[key]) || fields[key].length !== 4) throw Error(key + ': нужны четыре канала R, G, B, A.');
     fields[key].forEach((value, i) => numeric(value, key + '[' + i + ']', 0, i === 3 ? 128 : 255, true));
-  }
-  if (mode !== 'texture') {
-    numeric(preferred,'native font_size',8,32,true); numeric(minimum,'native minimum_font_size',8,preferred,true);
-    numeric(fields.padding ?? (mode === 'gradient' ? 0 : 1),'native padding',0,16,true);
-    if (mode === 'gradient') {
-      if (FIXED_EFFECTS.some(k => own(fields,k))) throw Error('menu-gradient задаёт эффекты и интервал: удалите stroke_width, fill_rgba, outline_rgba и letter_spacing.');
-    } else {
-      numeric(fields.stroke_width ?? 1,'native stroke_width',0,3);
-      if (!Number.isInteger((fields.stroke_width ?? 1)*2)) throw Error('native stroke_width: шаг 0.5 px.');
-      numeric(fields.letter_spacing ?? 0,'native letter_spacing',-4,16,true);
-    }
-    const text = fields.render ?? fields.ru, lines = text.split('\n');
-    if (text.length > 120 || !/^[\x20-\x7eА-Яа-яЁё\n]+$/.test(text) || lines.some(line => !line.length) || lines.length > (mode === 'gradient' ? 1 : 4))
-      throw Error('Native labels: render (или ru) — до 120 символов ASCII/кириллицы, ' + (mode === 'gradient' ? 'одна непустая строка.' : 'до 4 непустых строк.'));
   }
 }
 function same(a, b) {
@@ -191,9 +184,7 @@ function fieldsOf(value) {
   return out;
 }
 class Recipe {
-  constructor(text, target = 'texture') {
-    if (!['texture','native'].includes(target)) throw Error('Неизвестный сборщик.');
-    this.target = target;
+  constructor(text) {
     this.text = text; this.tree = parseTree(text); this.edits = new Map(); this.regions = [];
     if (this.tree.type !== 'object') throw Error('Корень JSON должен быть объектом с assets.');
     if (own(this.tree.value,'format') && this.tree.value.format !== 'at1-texture-authoring-recipes-v1') throw Error('Это не at1-texture-authoring-recipes-v1.');
@@ -215,8 +206,10 @@ class Recipe {
           if (color.type !== 'array' || color.items.some(n => !integerToken(n,text))) throw Error(key + ': каналы должны быть JSON-целыми.');
         }
         try {
-          const mode = consumerFor(asset.value,r,target); nativeContext(asset.value,r,mode); validateFields(fieldsOf(r),rect,mode);
-          if (mode !== 'texture') for (const key of ['font_size','minimum_font_size'])
+          const native = isNative(asset.value, r);
+          if (native) validateNativeSource(asset.value, r);
+          validateFields(fieldsOf(r), rect, native);
+          if (native) for (const key of ['font_size','minimum_font_size'])
             if (own(r,key) && !integerToken(property(region,key),text)) throw Error(key + ': native требует JSON-целое.');
         } catch(e) { throw Error(asset.value.id + ' / ' + (ri+1) + ': ' + e.message); }
         this.regions.push({asset, node:region, assetIndex:ai, regionIndex:ri});
@@ -228,14 +221,13 @@ class Recipe {
     const region = this.regions[index]; if (!region) throw Error('Область не найдена.');
     return fieldsOf(this.edits.get(index) || region.node.value);
   }
-  consumer(index) {
+  isNative(index) {
     const r = this.regions[index]; if (!r) throw Error('Область не найдена.');
-    return consumerFor(r.asset.value,r.node.value,this.target);
+    return isNative(r.asset.value, r.node.value);
   }
-  setTarget(target) { new Recipe(this.exportText(),target); this.target = target; }
   setFields(index, fields) {
     const region = this.regions[index]; if (!region) throw Error('Область не найдена.');
-    validateFields(fields,region.node.value.rect,this.consumer(index));
+    validateFields(fields,region.node.value.rect,this.isNative(index));
     const original = fieldsOf(region.node.value), copy = fieldsOf(fields);
     if ([...ALLOWED].every(k => own(original,k) === own(copy,k) && same(original[k],copy[k]))) this.edits.delete(index);
     else this.edits.set(index,copy);
@@ -273,8 +265,8 @@ function atlasLayout(recipe, index, image = null) {
     width = image.width/image.scale; height = image.height/image.scale;
     if (width < extent[0] || height < extent[1]) throw Error('Области recipe выходят за изображение при выбранном масштабе. Проверьте атлас и масштаб.');
   }
-  const [x,y,w,h] = selected.node.value.rect, fields = recipe.fields(index), mode = recipe.consumer(index);
-  const padding = fields.padding ?? (mode === 'gradient' ? 0 : 1);
+  const [x,y,w,h] = selected.node.value.rect, fields = recipe.fields(index);
+  const padding = fields.padding ?? (recipe.isNative(index) ? 0 : 1);
   const inner = 2*padding < Math.min(w,h) ? [x+padding,y+padding,w-2*padding,h-2*padding] : null;
   return {width,height,knownExtent:!!image,regions,inner,align:fields.align ?? 'left',padding};
 }
@@ -334,23 +326,24 @@ for (const d of defs) {
 }
 function controls(key) { return key.endsWith('_rgba') ? [0,1,2,3].map(i => $(key+'-'+i)) : [$(key)]; }
 function syncEnabled() {
-  const mode = recipe?.consumer(selected) ?? 'texture';
+  const native = recipe?.isNative(selected);
   for (const key of OPTIONAL) {
-    const locked = mode === 'gradient' && FIXED_EFFECTS.includes(key);
+    const locked = native && FIXED_EFFECTS.includes(key);
     $('use-'+key).disabled=locked;
     controls(key).forEach(c => { c.disabled=locked || !$('use-'+key).checked; });
     if (key !== 'render') {
       const def=defs.find(d=>d.key===key); let hint=def.hint;
       if (locked) hint='Задаётся preset menu-gradient; это поле не записывается.';
-      else if (mode !== 'texture') {
-        if (key==='font_size' || key==='minimum_font_size') hint='Native: целый кегль 8…32 px; default '+(mode==='gradient'?'24':key==='font_size'?'18':'8')+'.';
-        if (key==='padding') hint='Native: целые 0…16 px; default '+(mode==='gradient'?'0':'1')+'. Вмещение проверяет сборщик.';
-        if (key==='stroke_width') hint='Native: 0…3 px с шагом 0.5.';
-        if (key==='letter_spacing') hint='Native: целые −4…16 px.';
+      else if (native) {
+        if (key==='font_size' || key==='minimum_font_size') hint='Целый кегль 8…32 px, по умолчанию 24.';
+        if (key==='padding') hint='Целые 0…16 px, по умолчанию 0. Вмещение проверяет сборщик.';
       }
       $('help-'+key).textContent=hint;
     }
   }
+  $('ru-help').textContent = native
+    ? 'Отображаемая надпись (render или ru) — одна строка до 120 символов ASCII или русской кириллицы.'
+    : 'Полный перевод сохраняется отдельно от короткой формы. Для переноса используйте Enter.';
 }
 function pending() { return !!draftError || (recipe && recipe.exportText() !== lastExport); }
 function updateStatus() {
@@ -449,11 +442,6 @@ $('atlas-file').addEventListener('change',async event=>{
     const old=atlasImages.get(key);if(old)URL.revokeObjectURL(old.url);atlasImages.set(key,next);atlasScales.set(key,scale);url='';renderAtlas();if(!draftError)error('');
   } catch(e) {if(url)URL.revokeObjectURL(url);if(version===loadVersion&&serial===atlasLoad)error('Изображение не открыто: '+e.message);}
 });
-$('consumer').addEventListener('change',()=>{
-  if (!recipe) return;
-  try { if(draftError)throw Error('Сначала исправьте текущую ошибку формы.');recipe.setTarget($('consumer').value);renderForm(); }
-  catch(e) {$('consumer').value=recipe.target;error('Проверка сборщика: '+e.message+'\nПредыдущий режим сохранён. Исправьте перечисленные поля перед выбором Native.');}
-});
 function renderForm() {
   const r=recipe.regions[selected], f=recipe.fields(selected), a=r.asset.value,v=r.node.value;
   $('editor').hidden=false; $('empty').hidden=true;
@@ -471,9 +459,9 @@ function renderForm() {
     else $(d.key).value=value===undefined?(d.kind==='select'?'left':''):String(value);
   }
   draftError=''; for(const c of $('form').querySelectorAll('[aria-invalid]')) c.removeAttribute('aria-invalid');
-  $('consumer').value=recipe.target;
-  const mode=recipe.consumer(selected);
-  $('consumer-info').textContent=mode==='gradient'?'Preset menu-gradient выбран в JSON: ограничения Native действуют автоматически. Кегли по умолчанию 24/24; эффекты и межбуквенный интервал задаёт preset.':mode==='native'?'Проверяются поля native labels: целые кегли 8…32, ограниченные эффекты и ASCII/кириллица. Source bindings и наличие шрифта проверит сборщик.':'Параметры DDS допускают дробные кегли и эффекты. Для передачи build_native_labels.py выберите Native; style menu сам по себе не определяет потребителя.';
+  $('consumer-info').textContent=recipe.isNative(selected)
+    ? 'Preset menu-gradient · build_native_labels.py. Цвет, обводку и интервал задаёт исходная привязка.'
+    : 'DDS · build_texture_localization.py. Можно редактировать кегль и эффекты.';
   syncEnabled(); error(''); updateStatus();renderAtlas();
 }
 function readForm() {
@@ -493,7 +481,7 @@ function changed(event) {
     if (event.target.checked) {
       if (key==='render' && !$('render').value) $('render').value=$('ru').value;
       const def=defs.find(d=>d.key===key);
-      if (def && def.kind!=='rgba' && !$(key).value) $(key).value=recipe.consumer(selected)==='gradient'&&['font_size','minimum_font_size','padding'].includes(key)?key==='padding'?'0':'24':def.suggest;
+      if (def && def.kind!=='rgba' && !$(key).value) $(key).value=recipe.isNative(selected)&&['font_size','minimum_font_size','padding'].includes(key)?key==='padding'?'0':'24':def.suggest;
       // Style-derived colors are deliberately not guessed. Enter every channel.
     }
     syncEnabled();
@@ -523,7 +511,7 @@ $('file').addEventListener('change',async e=>{
 $('export').addEventListener('click',()=>{
   if(!recipe||draftError)return;
   try {
-    const text=recipe.exportText(); new Recipe(text,recipe.target);
+    const text=recipe.exportText(); new Recipe(text);
     const url=URL.createObjectURL(new Blob([text],{type:'application/json;charset=utf-8'}));
     const link=make('a');link.href=url;link.download=filename.replace(/\.json$/i,'')+'-edited.json';document.body.append(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),30000);
     lastExport=text;exported=true;error('');updateStatus();
