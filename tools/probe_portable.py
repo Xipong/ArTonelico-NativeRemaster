@@ -17,11 +17,7 @@ import time
 import zipfile
 from compare_frame_timing import load as load_frame_timing
 from summarize_pc_scene_audit import interval as scene_interval, summarize as summarize_scene_audit
-from windows_toolchain import powershell_command
-
-
-def winpath(path: Path) -> str:
-    return subprocess.check_output(['wslpath', '-w', str(path.resolve())], text=True).strip()
+from windows_toolchain import powershell_command, winpath
 
 
 def launcher_dry_run(launcher: Path, argv: list[str]) -> subprocess.CompletedProcess[str]:

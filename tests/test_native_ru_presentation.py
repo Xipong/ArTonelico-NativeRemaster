@@ -15,6 +15,7 @@ from aot_slices import unit_source
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT/'tools'))
+from windows_toolchain import windows_env
 import instrument_text_units as instrument
 from test_native_text_overlay import native_slices, command, winpath
 
@@ -86,8 +87,7 @@ class RuPresentationTests(unittest.TestCase):
               '-Wl,--gc-sections']
         env=dict(os.environ)
         if windows:
-            env['TMP']=env['TEMP']=winpath(self.out)
-            env['WSLENV']=':'.join(filter(None,[env.get('WSLENV',''),'TMP','TEMP']))
+            env=windows_env(self.out)
             args+=['-static','-lgdi32','-lbcrypt']
         command(args+['-o',path(exe)],env=env)
         exe.chmod(0o700)

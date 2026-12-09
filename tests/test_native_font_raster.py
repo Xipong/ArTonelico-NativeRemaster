@@ -12,10 +12,13 @@ from pathlib import Path
 import shutil
 import struct
 import subprocess
+import sys
 import tempfile
 import unittest
 
 PROJECT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(PROJECT / 'tools'))
+from windows_toolchain import windows_env, winpath
 RUNTIME = Path(os.environ.get('AT1_RUNTIME_ROOT', PROJECT / 'upstream/runtime'))
 WCXX = os.environ.get('WINDOWS_CXX')
 
@@ -25,10 +28,6 @@ def command(args, **kwargs):
     if r.returncode:
         raise AssertionError(f'exit={r.returncode} {args}\n{r.stdout}\n{r.stderr}')
     return r
-
-
-def winpath(p):
-    return command(['wslpath', '-w', str(Path(p).resolve())]).stdout.strip()
 
 
 LEGACY_RASTER = r"""static bool rasterize_glyph(char32_t c,const NativeFontConfig &font,Tile &out,std::string &error,NativeGlyphMetrics *metrics,int pen_inset) {
@@ -279,9 +278,7 @@ class FontRasterTests(unittest.TestCase):
     def test_windows_exact_session_and_benchmark(self):
         cpp, exe = self.out/'windows.cpp', self.out/'font-raster.exe'
         cpp.write_text(WINDOWS_PROBE.replace('@LEGACY@', LEGACY_RASTER))
-        env = dict(os.environ)
-        env['TEMP'] = env['TMP'] = winpath(self.out)
-        env['WSLENV'] = ':'.join(filter(None, [env.get('WSLENV',''), 'TEMP', 'TMP']))
+        env = windows_env(self.out)
         command([WCXX, '-std=c++20', '-O2', '-g0', '-static', '-Wall', '-Wextra',
                  '-I'+winpath(RUNTIME/'runtime/include'), '-I'+winpath(PROJECT/'native'),
                  winpath(cpp), winpath(PROJECT/'native/at1_font_raster.cpp'), '-lgdi32', '-o', winpath(exe)], env=env)

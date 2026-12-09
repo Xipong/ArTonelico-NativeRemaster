@@ -28,7 +28,6 @@ struct Program {
     std::uint32_t entry;
     std::vector<std::uint8_t> code;
     std::uint64_t order = 0;   // when the input was recorded (Input::order)
-    std::size_t root = 0;      // position in recording order
     std::size_t group = 0;     // the file it is written to
 };
 
@@ -265,7 +264,9 @@ Lower lower(std::uint32_t w, std::uint32_t pc, std::uint32_t code_mask = kMask) 
     }
     const std::uint32_t imm15 = ((w >> 10) & 0x7800u) | (w & 0x7FFu);
     const std::uint32_t imm12 = ((w >> 10) & 0x800u) | (w & 0x7FFu);
-    const std::uint32_t target = (pc + 8u + static_cast<std::uint32_t>(imm11) * 8u) & kMask;
+    l.jump = ps2::vu::is_jump_register(w);
+    l.branch = ps2::vu::is_branch(w) && !l.jump;
+    if (l.branch) l.target = ps2::vu::branch_target(w, pc, kMask);
     switch (w >> 25) {
     case 0x00:
         if (ft) l.writes = static_cast<int>(ft);
@@ -311,16 +312,16 @@ Lower lower(std::uint32_t w, std::uint32_t pc, std::uint32_t code_mask = kMask) 
     case 0x1A: c = std::format("set_vi(r, {}, fl.mac() & r.vi[{}]); ", it, is); break;
     case 0x1B: c = std::format("set_vi(r, {}, (fl.mac() & 0xFFFFu) | r.vi[{}]); ", it, is); break;
     case 0x1C: c = std::format("set_vi(r, {}, fl.clip() & 0xFFFu); ", it); break;
-    case 0x20: c = "pend = true; "; l.branch = true; l.target = target; break;
-    case 0x21: c = std::format("set_vi(r, {}, {}u); pend = true; ", it, (pc + 16u) / 8u); l.branch = true; l.target = target; break;
-    case 0x24: c = std::format("jpc = (static_cast<std::uint32_t>(r.vi[{}]) * 8u) & {}u; pendj = true; ", is, kMask); l.jump = true; break;
-    case 0x25: c = std::format("jpc = (static_cast<std::uint32_t>(r.vi[{}]) * 8u) & {}u; set_vi(r, {}, {}u); pendj = true; ", is, kMask, it, (pc + 16u) / 8u); l.jump = true; break;
-    case 0x28: c = std::format("pend = r.vi[{}] == r.vi[{}]; ", is, it); l.branch = true; l.target = target; break;
-    case 0x29: c = std::format("pend = r.vi[{}] != r.vi[{}]; ", is, it); l.branch = true; l.target = target; break;
-    case 0x2C: c = std::format("pend = static_cast<std::int16_t>(r.vi[{}]) < 0; ", is); l.branch = true; l.target = target; break;
-    case 0x2D: c = std::format("pend = static_cast<std::int16_t>(r.vi[{}]) > 0; ", is); l.branch = true; l.target = target; break;
-    case 0x2E: c = std::format("pend = static_cast<std::int16_t>(r.vi[{}]) <= 0; ", is); l.branch = true; l.target = target; break;
-    case 0x2F: c = std::format("pend = static_cast<std::int16_t>(r.vi[{}]) >= 0; ", is); l.branch = true; l.target = target; break;
+    case 0x20: c = "pend = true; "; break;
+    case 0x21: c = std::format("set_vi(r, {}, {}u); pend = true; ", it, (pc + 16u) / 8u); break;
+    case 0x24: c = std::format("jpc = (static_cast<std::uint32_t>(r.vi[{}]) * 8u) & {}u; pendj = true; ", is, kMask); break;
+    case 0x25: c = std::format("jpc = (static_cast<std::uint32_t>(r.vi[{}]) * 8u) & {}u; set_vi(r, {}, {}u); pendj = true; ", is, kMask, it, (pc + 16u) / 8u); break;
+    case 0x28: c = std::format("pend = r.vi[{}] == r.vi[{}]; ", is, it); break;
+    case 0x29: c = std::format("pend = r.vi[{}] != r.vi[{}]; ", is, it); break;
+    case 0x2C: c = std::format("pend = static_cast<std::int16_t>(r.vi[{}]) < 0; ", is); break;
+    case 0x2D: c = std::format("pend = static_cast<std::int16_t>(r.vi[{}]) > 0; ", is); break;
+    case 0x2E: c = std::format("pend = static_cast<std::int16_t>(r.vi[{}]) <= 0; ", is); break;
+    case 0x2F: c = std::format("pend = static_cast<std::int16_t>(r.vi[{}]) >= 0; ", is); break;
     default: l.supported = false; break;
     }
     return l;
@@ -710,28 +711,14 @@ Result generate_files(std::vector<Input> inputs, const fs::path &out_dir, std::s
         if (ps2::vu::branch_in_delay_slot(p.code.data(), kMask, p.entry)) continue;
         if (recorded_keys.emplace(p.key).second) programs.push_back(std::move(p));
     }
-    const std::size_t recorded = programs.size();
-    // A tool run gives every input the time it was recorded: the files are then made so that a later recording changes the last files only
-    // (below). Without a time (live compiling, the tests) the programs are sorted by key as before.
+    // Recording order keeps earlier output files reusable when later programs arrive.
+    // Inputs without recording times are ordered by key.
     const bool recorded_order = std::any_of(programs.begin(), programs.end(), [](const Program &p) { return p.order != 0; });
-    if (recorded_order) {
-        std::vector<std::size_t> by_time(recorded);
-        for (std::size_t i = 0; i < recorded; ++i) by_time[i] = i;
-        std::sort(by_time.begin(), by_time.end(), [&](std::size_t a, std::size_t b) {
-            return programs[a].order != programs[b].order ? programs[a].order < programs[b].order : programs[a].key < programs[b].key;
-        });
-        for (std::size_t rank = 0; rank < recorded; ++rank) programs[by_time[rank]].root = rank;
-    }
-    if (recorded_order) {
-        // Stable input recording order keeps earlier output files reusable.
-        std::sort(programs.begin(), programs.end(), [](const Program &a, const Program &b) {
-            if (a.root != b.root) return a.root < b.root;
-            return a.key < b.key;
-        });
-        for (Program &p : programs) p.group = p.root / per_file;
-    } else {
-        std::sort(programs.begin(), programs.end(), [](const Program &a, const Program &b) { return a.key < b.key; });
-    }
+    std::sort(programs.begin(), programs.end(), [](const Program &a, const Program &b) {
+        return a.order != b.order ? a.order < b.order : a.key < b.key;
+    });
+    if (recorded_order)
+        for (std::size_t i = 0; i < programs.size(); ++i) programs[i].group = i / per_file;
     fs::create_directories(out_dir);
     std::vector<std::string> names, bodies;
     // the recorded VU0 programs, as candidates for the subroutines a VU0 program calls (vu0_calls); a copy, as the loop below moves them

@@ -11,10 +11,11 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 
 
-def winpath(path: Path) -> str:
-    return subprocess.check_output(['wslpath', '-w', str(path.resolve())], text=True).strip()
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
+from windows_toolchain import windows_env, winpath
 
 
 def main() -> int:
@@ -39,9 +40,7 @@ def main() -> int:
     harness = Path(__file__).with_name('desktop_input_win32.cpp').resolve(strict=True)
     exe = out / 'desktop-input.exe'
     report = out / 'desktop-input-native.json'
-    env = os.environ.copy()
-    env['TEMP'] = env['TMP'] = winpath(Path(os.environ['AGENT_RUN_DIR']))
-    env['WSLENV'] = ':'.join([s for s in env.get('WSLENV', '').split(':') if s and s.split('/')[0] not in {'TEMP', 'TMP'}] + ['TEMP', 'TMP'])
+    env = windows_env(Path(os.environ['AGENT_RUN_DIR']))
     flags = ['-std=c++20', '-O2', '-g0', '-static', '-municode', '-DSDL_MAIN_HANDLED', '-Wall', '-Wextra', '-Werror',
              '-I' + winpath(Path(__file__).resolve().parents[1] / 'native'), '-I' + winpath(runtime / 'host'), '-I' + winpath(runtime / 'runtime/include'), '-I' + winpath(sdl / 'include/SDL2')]
     command = [str(compiler), *flags, winpath(harness), winpath(runtime / 'host/keymap.cpp'),

@@ -45,52 +45,42 @@ void watch_copy(const char *what, std::uint32_t dst, std::uint32_t src, std::uin
                  phys(src), caller, g_cpu.pc);
 }
 
-std::uint8_t read8(std::uint32_t a) {
-    const std::uint32_t p = phys(a);
-    if (is_ram(p)) return g_ram[p & (kRamSize - 1)];
-    if (is_scratchpad(p)) return g_scratchpad[p & 0x3FFu];
-    return static_cast<std::uint8_t>(hw::read(p, 1));
+namespace {
+
+template <typename T>
+std::uint8_t *memory_pointer(std::uint32_t p) {
+    if (is_ram(p)) return g_ram + (p & (kRamSize - 1));
+    if (is_scratchpad(p)) return g_scratchpad + (p & (sizeof g_scratchpad - sizeof(T)));
+    return nullptr;
 }
 
-std::uint16_t read16(std::uint32_t a) {
-    const std::uint32_t p = phys(a);
-    std::uint16_t v;
-    if (is_ram(p)) { std::memcpy(&v, g_ram + (p & (kRamSize - 1)), 2); return v; }
-    if (is_scratchpad(p)) { std::memcpy(&v, g_scratchpad + (p & 0x3FEu), 2); return v; }
-    return static_cast<std::uint16_t>(hw::read(p, 2));
+template <typename T>
+T load_memory(std::uint32_t a) {
+    const auto p = phys(a);
+    if (const auto *host = memory_pointer<T>(p)) {
+        T value;
+        std::memcpy(&value, host, sizeof value);
+        return value;
+    }
+    return static_cast<T>(hw::read(p, sizeof(T)));
 }
 
-std::uint32_t read32(std::uint32_t a) {
-    const std::uint32_t p = phys(a);
-    std::uint32_t v;
-    if (is_ram(p)) { std::memcpy(&v, g_ram + (p & (kRamSize - 1)), 4); return v; }
-    if (is_scratchpad(p)) { std::memcpy(&v, g_scratchpad + (p & 0x3FCu), 4); return v; }
-    return hw::read(p, 4);
+template <typename T>
+void store_memory(std::uint32_t a, T value) {
+    const auto p = phys(a);
+    if (g_watch_hi) watch_store(p, sizeof(T), value);
+    if (auto *host = memory_pointer<T>(p)) std::memcpy(host, &value, sizeof value);
+    else hw::write(p, value, sizeof(T));
 }
 
-void write8(std::uint32_t a, std::uint8_t v) {
-    const std::uint32_t p = phys(a);
-    if (g_watch_hi) watch_store(p, 1, v);
-    if (is_ram(p)) { g_ram[p & (kRamSize - 1)] = v; return; }
-    if (is_scratchpad(p)) { g_scratchpad[p & 0x3FFu] = v; return; }
-    hw::write(p, v, 1);
 }
 
-void write16(std::uint32_t a, std::uint16_t v) {
-    const std::uint32_t p = phys(a);
-    if (g_watch_hi) watch_store(p, 2, v);
-    if (is_ram(p)) { std::memcpy(g_ram + (p & (kRamSize - 1)), &v, 2); return; }
-    if (is_scratchpad(p)) { std::memcpy(g_scratchpad + (p & 0x3FEu), &v, 2); return; }
-    hw::write(p, v, 2);
-}
-
-void write32(std::uint32_t a, std::uint32_t v) {
-    const std::uint32_t p = phys(a);
-    if (g_watch_hi) watch_store(p, 4, v);
-    if (is_ram(p)) { std::memcpy(g_ram + (p & (kRamSize - 1)), &v, 4); return; }
-    if (is_scratchpad(p)) { std::memcpy(g_scratchpad + (p & 0x3FCu), &v, 4); return; }
-    hw::write(p, v, 4);
-}
+std::uint8_t read8(std::uint32_t a) { return load_memory<std::uint8_t>(a); }
+std::uint16_t read16(std::uint32_t a) { return load_memory<std::uint16_t>(a); }
+std::uint32_t read32(std::uint32_t a) { return load_memory<std::uint32_t>(a); }
+void write8(std::uint32_t a, std::uint8_t v) { store_memory(a, v); }
+void write16(std::uint32_t a, std::uint16_t v) { store_memory(a, v); }
+void write32(std::uint32_t a, std::uint32_t v) { store_memory(a, v); }
 
 namespace hw {
 

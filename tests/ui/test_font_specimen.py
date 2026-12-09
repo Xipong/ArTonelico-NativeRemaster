@@ -19,6 +19,8 @@ from PIL import Image, ImageDraw, ImageFont
 from fontTools.ttLib import TTFont
 
 PROJECT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(PROJECT / 'tools'))
+from windows_toolchain import winpath
 
 PROFILES = PROJECT / 'assets/fonts/profiles.json'
 ELF = private_path('retail-files/SLPS_256.04', 'AT1_ELF')
@@ -95,10 +97,6 @@ def command(args, success=True):
     if success and result.returncode:
         raise AssertionError(f'{args}: {result.returncode}\n{result.stdout}\n{result.stderr}')
     return result
-
-
-def winpath(path):
-    return command(['wslpath', '-w', Path(path).resolve()]).stdout.strip()
 
 
 class FontSpecimenTests(unittest.TestCase):

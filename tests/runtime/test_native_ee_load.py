@@ -3,11 +3,12 @@
 Run through agent-storage. WINDOWS_CXX and WINDOWS_PYTHON select existing
 Windows tools for the WSL interop case; no game, GPU, input or timing score.
 """
-import hashlib,json,os,shlex,shutil,subprocess
+import hashlib,json,os,shlex,shutil,subprocess,sys
 from pathlib import Path
 import pytest
 P=Path(__file__).resolve().parents[2];R=P/'upstream/runtime/runtime'
-def win(path):return subprocess.check_output(['wslpath','-w',str(path)],text=True).strip()
+sys.path.insert(0,str(P/'tools'))
+from windows_toolchain import windows_env, winpath as win
 def run(command,**kwargs):
     p=subprocess.run(list(map(str,command)),capture_output=True,text=True,timeout=120,**kwargs)
     assert p.returncode==0,p.stdout+p.stderr
@@ -29,10 +30,7 @@ def test_exclusive_active_and_disabled_modes(platform):
     else:
         windows_python=os.environ.get('WINDOWS_PYTHON') or shutil.which('python.exe')
         assert windows_python, 'WINDOWS_PYTHON or python.exe on PATH is required for Windows interop'
-        base_env['TEMP']=base_env['TMP']=win(obj)
-        forwarded=[part for part in base_env.get('WSLENV','').split(':')
-                   if part and part.split('/')[0] not in {'TEMP','TMP'}]
-        base_env['WSLENV']=':'.join([*forwarded,'TEMP','TMP'])
+        base_env=windows_env(obj,base_env)
         exe=obj/'ee-load.exe'
         run([windows_cxx,'-std=c++20','-O2','-static','-Wall','-Wextra','-Werror','-I'+win(header.parent),win(source),'-o',win(exe)],env=base_env)
         exe.chmod(0o700)

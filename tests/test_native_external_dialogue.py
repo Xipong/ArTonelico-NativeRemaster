@@ -25,7 +25,7 @@ FONT = PROJECT / 'assets/fonts/mplusrounded1c/MPLUSRounded1c-Medium.ttf'
 CXX = os.environ.get('CXX') or shutil.which('c++')
 INCLUDES = PROJECT / 'upstream/runtime/runtime/include'
 sys.path.insert(0, str(PROJECT/'tools'))
-from windows_toolchain import DEFAULT_CXX
+from windows_toolchain import DEFAULT_CXX, windows_env, winpath
 from export_native_text_edits import read_events, PACKAGE_HEADER
 WCXX = Path(os.environ.get('WINDOWS_CXX') or DEFAULT_CXX)
 
@@ -37,13 +37,6 @@ def digest(path):
 def command(args, **kw):
     return subprocess.run(list(map(str, args)), capture_output=True, text=True,
                           encoding='utf-8', errors='replace', timeout=240, **kw)
-
-
-def winpath(path):
-    result = command(['wslpath', '-w', Path(path).resolve()])
-    if result.returncode:
-        raise AssertionError(result.stderr)
-    return result.stdout.strip()
 
 
 class ExternalDialogueTests(unittest.TestCase):
@@ -101,9 +94,7 @@ class ExternalDialogueTests(unittest.TestCase):
             raise AssertionError('retained Event/1 EVD missing')
         if WCXX.is_file() and os.environ.get('EXTERNAL_DIALOGUE_SKIP_WINDOWS') != '1':
             exe = cls.out / 'external-dialogue.exe'
-            env = dict(os.environ)
-            env['TEMP'] = env['TMP'] = winpath(cls.out)
-            env['WSLENV'] = ':'.join(filter(None, [env.get('WSLENV', ''), 'TEMP', 'TMP']))
+            env = windows_env(cls.out)
             result = command([WCXX, '-std=c++20', '-O1', '-g0', '-static', '-Wall', '-Wextra', '-Wno-deprecated-declarations',
                               '-I'+winpath(PROJECT/'native'), '-I'+winpath(INCLUDES), *[winpath(p) for p in sources], '-lgdi32', '-lbcrypt', '-o', winpath(exe)], env=env)
             cls.receipt['builds'].append({'backend': 'windows-gdi', 'exit': result.returncode, 'stderr': result.stderr[-6000:]})

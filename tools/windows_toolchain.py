@@ -54,14 +54,15 @@ def digest(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def winpath(path: Path) -> str:
+def winpath(path: str | os.PathLike[str]) -> str:
+    path = Path(path).resolve()
     if os.name == 'nt':
-        return str(path.resolve())
-    return subprocess.check_output(['wslpath', '-w', str(path.resolve())], text=True).strip()
+        return str(path)
+    return subprocess.check_output(['wslpath', '-w', str(path)], text=True).strip()
 
 
-def windows_env(out: Path) -> dict[str, str]:
-    env = os.environ.copy()
+def windows_env(out: Path, base: dict[str, str] | None = None) -> dict[str, str]:
+    env = (os.environ if base is None else base).copy()
     env['TEMP'] = env['TMP'] = winpath(out)
     if os.name != 'nt':
         items = [s for s in env.get('WSLENV', '').split(':') if s and s.split('/')[0] not in {'TEMP', 'TMP'}]

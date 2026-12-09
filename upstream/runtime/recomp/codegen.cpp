@@ -4,6 +4,7 @@
 #include "ps2/vu_decode.hpp"
 
 #include <bit>
+#include <cctype>
 #include <cstdlib>
 #include <filesystem>
 #include <format>
@@ -33,6 +34,13 @@ std::string reg(std::uint32_t r) { return std::format("c.r[{}]", r); }
 std::string f(std::uint32_t r) { return std::format("c.f[{}]", r); }
 std::string vf(std::uint32_t r) { return std::format("c.vu0.vf[{}]", r); }
 std::string vi(std::uint32_t r) { return std::format("c.vu0.vi[{}]", r); }
+
+// Integer helpers use the instruction mnemonic with its leading letter lowered.
+std::string helper_name(Op op) {
+    std::string result = name(op);
+    result[0] = static_cast<char>(std::tolower(static_cast<unsigned char>(result[0])));
+    return result;
+}
 
 std::string offset(std::int32_t imm) {
     if (imm < 0) return std::format(" - {}u", -static_cast<std::int64_t>(imm));
@@ -580,12 +588,12 @@ private:
         if (r) line(std::format("set32(c.r[{}], {});", r, value));
     }
 
-    void mmi3(const char *op, const Insn &i) {
-        if (i.rd()) line(std::format("mmi::{}({}, {}, {});", op, reg(i.rd()), reg(i.rs()), reg(i.rt())));
+    void mmi3(const Insn &i) {
+        if (i.rd()) line(std::format("mmi::{}({}, {}, {});", helper_name(i.op), reg(i.rd()), reg(i.rs()), reg(i.rt())));
     }
 
-    void mmi2(const char *op, const Insn &i) {
-        if (i.rd()) line(std::format("mmi::{}({}, {});", op, reg(i.rd()), reg(i.rt())));
+    void mmi2(const Insn &i) {
+        if (i.rd()) line(std::format("mmi::{}({}, {});", helper_name(i.op), reg(i.rd()), reg(i.rt())));
     }
 
     std::string dest_reg(const Insn &i) { return i.rd() ? reg(i.rd()) : "scratch"; }
@@ -748,14 +756,12 @@ private:
         case Daddi: case Daddiu:
             set_d(rt, std::format("{} + static_cast<std::uint64_t>({}ll)", d(rs), i.simm()));
             break;
-        case Ldl: if (rt) line(std::format("ldl({}, {});", reg(rt), address(i))); break;
-        case Ldr: if (rt) line(std::format("ldr({}, {});", reg(rt), address(i))); break;
-        case Lwl: if (rt) line(std::format("lwl({}, {});", reg(rt), address(i))); break;
-        case Lwr: if (rt) line(std::format("lwr({}, {});", reg(rt), address(i))); break;
-        case Sdl: line(std::format("sdl({}, {});", reg(rt), address(i))); break;
-        case Sdr: line(std::format("sdr({}, {});", reg(rt), address(i))); break;
-        case Swl: line(std::format("swl({}, {});", reg(rt), address(i))); break;
-        case Swr: line(std::format("swr({}, {});", reg(rt), address(i))); break;
+        case Ldl: case Ldr: case Lwl: case Lwr:
+            if (rt) line(std::format("{}({}, {});", helper_name(i.op), reg(rt), address(i)));
+            break;
+        case Sdl: case Sdr: case Swl: case Swr:
+            line(std::format("{}({}, {});", helper_name(i.op), reg(rt), address(i)));
+            break;
         case Lq:
             if (rt) line(std::format("ld128({} & ~15u, {});", address(i), reg(rt)));
             else line(std::format("{{ Reg128 scratch; ld128({} & ~15u, scratch); }}", address(i)));
@@ -783,92 +789,49 @@ private:
         case Plzcw: if (rd) line(std::format("mmi::plzcw({}, {});", reg(rd), reg(rs))); break;
         case Pmfhl: if (rd) line(std::format("mmi::pmfhl(c, {}, {}u);", reg(rd), sa)); break;
         case Pmthl: line(std::format("mmi::pmthl(c, {});", reg(rs))); break;
-        case Psllh: if (rd) line(std::format("mmi::psllh({}, {}, {}u);", reg(rd), reg(rt), sa)); break;
-        case Psrlh: if (rd) line(std::format("mmi::psrlh({}, {}, {}u);", reg(rd), reg(rt), sa)); break;
-        case Psrah: if (rd) line(std::format("mmi::psrah({}, {}, {}u);", reg(rd), reg(rt), sa)); break;
-        case Psllw: if (rd) line(std::format("mmi::psllw({}, {}, {}u);", reg(rd), reg(rt), sa)); break;
-        case Psrlw: if (rd) line(std::format("mmi::psrlw({}, {}, {}u);", reg(rd), reg(rt), sa)); break;
-        case Psraw: if (rd) line(std::format("mmi::psraw({}, {}, {}u);", reg(rd), reg(rt), sa)); break;
-        case Paddw: mmi3("paddw", i); break;
-        case Psubw: mmi3("psubw", i); break;
-        case Pcgtw: mmi3("pcgtw", i); break;
-        case Pmaxw: mmi3("pmaxw", i); break;
-        case Paddh: mmi3("paddh", i); break;
-        case Psubh: mmi3("psubh", i); break;
-        case Pcgth: mmi3("pcgth", i); break;
-        case Pmaxh: mmi3("pmaxh", i); break;
-        case Paddb: mmi3("paddb", i); break;
-        case Psubb: mmi3("psubb", i); break;
-        case Pcgtb: mmi3("pcgtb", i); break;
-        case Paddsw: mmi3("paddsw", i); break;
-        case Psubsw: mmi3("psubsw", i); break;
-        case Pextlw: mmi3("pextlw", i); break;
-        case Ppacw: mmi3("ppacw", i); break;
-        case Paddsh: mmi3("paddsh", i); break;
-        case Psubsh: mmi3("psubsh", i); break;
-        case Pextlh: mmi3("pextlh", i); break;
-        case Ppach: mmi3("ppach", i); break;
-        case Paddsb: mmi3("paddsb", i); break;
-        case Psubsb: mmi3("psubsb", i); break;
-        case Pextlb: mmi3("pextlb", i); break;
-        case Ppacb: mmi3("ppacb", i); break;
-        case Pext5: mmi2("pext5", i); break;
-        case Ppac5: mmi2("ppac5", i); break;
-        case Pabsw: mmi2("pabsw", i); break;
-        case Pceqw: mmi3("pceqw", i); break;
-        case Pminw: mmi3("pminw", i); break;
-        case Padsbh: mmi3("padsbh", i); break;
-        case Pabsh: mmi2("pabsh", i); break;
-        case Pceqh: mmi3("pceqh", i); break;
-        case Pminh: mmi3("pminh", i); break;
-        case Pceqb: mmi3("pceqb", i); break;
-        case Padduw: mmi3("padduw", i); break;
-        case Psubuw: mmi3("psubuw", i); break;
-        case Pextuw: mmi3("pextuw", i); break;
-        case Padduh: mmi3("padduh", i); break;
-        case Psubuh: mmi3("psubuh", i); break;
-        case Pextuh: mmi3("pextuh", i); break;
-        case Paddub: mmi3("paddub", i); break;
-        case Psubub: mmi3("psubub", i); break;
-        case Pextub: mmi3("pextub", i); break;
+        case Psllh: case Psrlh: case Psrah: case Psllw: case Psrlw: case Psraw:
+            if (rd) line(std::format("mmi::{}({}, {}, {}u);", helper_name(i.op), reg(rd), reg(rt), sa));
+            break;
+        case Paddw: case Psubw: case Pcgtw: case Pmaxw:
+        case Paddh: case Psubh: case Pcgth: case Pmaxh:
+        case Paddb: case Psubb: case Pcgtb:
+        case Paddsw: case Psubsw: case Pextlw: case Ppacw:
+        case Paddsh: case Psubsh: case Pextlh: case Ppach:
+        case Paddsb: case Psubsb: case Pextlb: case Ppacb:
+        case Pceqw: case Pminw: case Padsbh: case Pceqh: case Pminh: case Pceqb:
+        case Padduw: case Psubuw: case Pextuw:
+        case Padduh: case Psubuh: case Pextuh:
+        case Paddub: case Psubub: case Pextub:
+        case Psllvw: case Psrlvw: case Psravw:
+        case Pinth: case Pinteh: case Pcpyld: case Pcpyud:
+        case Pand: case Pxor: case Por: case Pnor:
+            mmi3(i);
+            break;
+        case Pext5: case Ppac5: case Pabsw: case Pabsh:
+        case Pexeh: case Prevh: case Pexew: case Prot3w:
+        case Pexch: case Pcpyh: case Pexcw:
+            mmi2(i);
+            break;
         case Qfsrv: if (rd) line(std::format("mmi::qfsrv({}, {}, {}, c.sa);", reg(rd), reg(rs), reg(rt))); break;
-        case Psllvw: mmi3("psllvw", i); break;
-        case Psrlvw: mmi3("psrlvw", i); break;
-        case Psravw: mmi3("psravw", i); break;
         case Pmaddw: case Pmsubw:
             line(std::format("{{ Reg128 scratch; mmi::pmaddw(c, {}, {}, {}, {}); }}", dest_reg(i), reg(rs), reg(rt), i.op == Pmsubw ? "true" : "false"));
             break;
-        case Pmadduw: line(std::format("{{ Reg128 scratch; mmi::pmadduw(c, {}, {}, {}); }}", dest_reg(i), reg(rs), reg(rt))); break;
-        case Pmultw: line(std::format("{{ Reg128 scratch; mmi::pmultw(c, {}, {}, {}); }}", dest_reg(i), reg(rs), reg(rt))); break;
-        case Pmultuw: line(std::format("{{ Reg128 scratch; mmi::pmultuw(c, {}, {}, {}); }}", dest_reg(i), reg(rs), reg(rt))); break;
+        case Pmadduw: case Pmultw: case Pmultuw:
+            line(std::format("{{ Reg128 scratch; mmi::{}(c, {}, {}, {}); }}", helper_name(i.op), dest_reg(i), reg(rs), reg(rt)));
+            break;
         case Pmulth: case Pmaddh: case Pmsubh:
             line(std::format("{{ Reg128 scratch; mmi::pmulth(c, {}, {}, {}, {}); }}", dest_reg(i), reg(rs), reg(rt), i.op == Pmulth ? 0 : i.op == Pmaddh ? 1 : 2));
             break;
         case Phmadh: case Phmsbh:
             line(std::format("{{ Reg128 scratch; mmi::phmadh(c, {}, {}, {}, {}); }}", dest_reg(i), reg(rs), reg(rt), i.op == Phmsbh ? "true" : "false"));
             break;
-        case Pdivw: line(std::format("mmi::pdivw(c, {}, {});", reg(rs), reg(rt))); break;
-        case Pdivuw: line(std::format("mmi::pdivuw(c, {}, {});", reg(rs), reg(rt))); break;
-        case Pdivbw: line(std::format("mmi::pdivbw(c, {}, {});", reg(rs), reg(rt))); break;
+        case Pdivw: case Pdivuw: case Pdivbw:
+            line(std::format("mmi::{}(c, {}, {});", helper_name(i.op), reg(rs), reg(rt)));
+            break;
         case Pmfhi: if (rd) line(std::format("{} = c.hi;", reg(rd))); break;
         case Pmflo: if (rd) line(std::format("{} = c.lo;", reg(rd))); break;
         case Pmthi: line(std::format("c.hi = {};", reg(rs))); break;
         case Pmtlo: line(std::format("c.lo = {};", reg(rs))); break;
-        case Pinth: mmi3("pinth", i); break;
-        case Pinteh: mmi3("pinteh", i); break;
-        case Pcpyld: mmi3("pcpyld", i); break;
-        case Pcpyud: mmi3("pcpyud", i); break;
-        case Pand: mmi3("pand", i); break;
-        case Pxor: mmi3("pxor", i); break;
-        case Por: mmi3("por", i); break;
-        case Pnor: mmi3("pnor", i); break;
-        case Pexeh: mmi2("pexeh", i); break;
-        case Prevh: mmi2("prevh", i); break;
-        case Pexew: mmi2("pexew", i); break;
-        case Prot3w: mmi2("prot3w", i); break;
-        case Pexch: mmi2("pexch", i); break;
-        case Pcpyh: mmi2("pcpyh", i); break;
-        case Pexcw: mmi2("pexcw", i); break;
 
         case Mfc0:
             if (rd == 25) flush();

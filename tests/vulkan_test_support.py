@@ -9,7 +9,7 @@ R = ROOT / 'upstream/runtime/runtime'
 G = R / 'src/render/gpu'
 
 sys.path.insert(0, str(ROOT / 'tools'))
-from windows_toolchain import DEFAULT_CXX as COMPILER, SDK_ROOT, powershell_command, require_compiler
+from windows_toolchain import DEFAULT_CXX as COMPILER, SDK_ROOT, powershell_command, require_compiler, windows_env
 from windows_toolchain import winpath as _winpath
 
 VULKAN = Path(os.environ.get('AT1_VULKAN_ROOT', SDK_ROOT / 'ps2-native-deps/windows-x64/at1-vulkan')).expanduser().resolve()

@@ -1007,6 +1007,14 @@ At1VkDescriptorSetLayout make_layout(Context &c, std::initializer_list<At1VkDesc
     return at1VkDeviceCreateDescriptorSetLayout(c.device, &d);
 }
 
+At1VkDescriptorSet make_group(At1VkDevice device,At1VkDescriptorSetLayout layout,
+        std::span<const At1VkDescriptorSetEntry> entries,At1VkStringView label=AT1_VK_STRING_VIEW_INIT) {
+    auto desc=AT1_VK_DESCRIPTOR_SET_DESCRIPTOR_INIT;
+    desc.label=label;desc.layout=layout;
+    desc.entryCount=entries.size();desc.entries=entries.data();
+    return at1VkDeviceCreateDescriptorSet(device,&desc);
+}
+
 At1VkPipelineLayout make_raster_layout(Context &c, std::initializer_list<At1VkDescriptorSetLayout> groups) {
     auto desc=AT1_VK_PIPELINE_LAYOUT_DESCRIPTOR_INIT;
     desc.pushConstantBytes=AT1_VK_RASTER_PARAMETER_WORDS*sizeof(std::uint32_t);
@@ -1065,10 +1073,7 @@ public:
         meta.bind(entries[0]);
         if (use_page) entries[0].offset=0; // actual slice selected at bind time
         entries[1].binding=1; entries[1].buffer=g_gpu.field_samples; entries[1].size=field_sample_bytes;
-        auto gd=AT1_VK_DESCRIPTOR_SET_DESCRIPTOR_INIT;
-        gd.label=sv("native field metadata");
-        gd.layout=g_gpu.field_layout; gd.entryCount=std::size(entries); gd.entries=entries;
-        const auto group=at1VkDeviceCreateDescriptorSet(c.device,&gd);
+        const auto group=make_group(c.device,g_gpu.field_layout,entries,sv("native field metadata"));
         if (!group || !use_page) return {group,0};
         // Cache holds the page's exact buffer reference. An older group is
         // still pinned by an admitted or encoded batch across rollover.
@@ -1149,9 +1154,7 @@ At1VkDescriptorSet create_field_inputs(At1VkTexture color,At1VkTexture raw,At1Vk
     e[0].binding=9;e[0].textureView=color;
     e[1].binding=10;e[1].textureView=raw;
     e[2].binding=11;e[2].textureView=raster;
-    auto desc=AT1_VK_DESCRIPTOR_SET_DESCRIPTOR_INIT;
-    desc.layout=g_gpu.field_inputs_layout;desc.entryCount=std::size(e);desc.entries=e;
-    return at1VkDeviceCreateDescriptorSet(g_gpu.ctx->device,&desc);
+    return make_group(g_gpu.ctx->device,g_gpu.field_inputs_layout,e);
 }
 
 bool build_layouts(Context &c) {
@@ -2611,9 +2614,7 @@ struct Gen {
         if (field_color_input && output==field_input_view) return field_color_input;
         if (!(at1VkTextureGetUsage(output)&At1VkTextureUsage_InputAttachment)) return nullptr;
         auto entry=AT1_VK_DESCRIPTOR_SET_ENTRY_INIT;entry.binding=6;entry.textureView=output;
-        auto desc=AT1_VK_DESCRIPTOR_SET_DESCRIPTOR_INIT;
-        desc.layout=g_gpu.local_color_layout;desc.entryCount=1;desc.entries=&entry;
-        auto next=at1VkDeviceCreateDescriptorSet(g_gpu.ctx->device,&desc);
+        auto next=make_group(g_gpu.ctx->device,g_gpu.local_color_layout,{&entry,1});
         if (!next) return nullptr;
         if (field_color_input) at1VkDescriptorSetRelease(field_color_input);
         field_input_view=output;field_color_input=next;
@@ -2631,10 +2632,7 @@ struct Gen {
         At1VkDescriptorSetEntry entries[]{AT1_VK_DESCRIPTOR_SET_ENTRY_INIT,AT1_VK_DESCRIPTOR_SET_ENTRY_INIT};
         entries[0].textureView=views[0];
         entries[1].binding=1; entries[1].textureView=views[1];
-        auto group=AT1_VK_DESCRIPTOR_SET_DESCRIPTOR_INIT;
-        group.layout=g_gpu.map_ordered_target_layout;
-        group.entryCount=std::size(entries); group.entries=entries;
-        ordered_feedback=at1VkDeviceCreateDescriptorSet(g_gpu.ctx->device,&group);
+        ordered_feedback=make_group(g_gpu.ctx->device,g_gpu.map_ordered_target_layout,entries);
         ordered_feedback_views=views;
         return ordered_feedback;
     }
@@ -4018,7 +4016,7 @@ void make_depth(Gen &g,bool working_float=true,std::uint64_t trace_source=0) {
 }
 
 std::unique_ptr<Gen> make_gen(int w, int h, std::uint32_t logical_w = 0, std::uint32_t logical_h = 0,
-                              bool depth = true, bool optional_color = false,std::uint64_t trace_source=0,
+                              bool depth = true,std::uint64_t trace_source=0,
                               SceneColorStorage retained_color={}) {
     const hitch_history::Scope generation(trace_source ? "display-bank-make-gen" : nullptr,"graphics",trace_source,
                                          w,h,std::chrono::microseconds(250));
@@ -4065,24 +4063,17 @@ std::unique_ptr<Gen> make_gen(int w, int h, std::uint32_t logical_w = 0, std::ui
     td.usage = At1VkTextureUsage_ColorAttachment | At1VkTextureUsage_StorageBinding | At1VkTextureUsage_TextureBinding | At1VkTextureUsage_CopySrc;
     if (g_gpu.local_color_pl) td.usage |= At1VkTextureUsage_InputAttachment;
     if (logical_w) td.usage |= At1VkTextureUsage_CopyDst;
-    const auto create = [&] {
-        if (!g->color) {
-            const hitch_history::Scope allocate(trace_source ? "display-bank-allocate-color" : nullptr,
-                                               "graphics",trace_source,w,h,std::chrono::microseconds(250));
-            if(auto texture=at1VkDeviceCreateTexture(c.device,&td)) {
-                g->color_storage=SceneColorStorage(texture,at1VkTextureRelease);
-                g->color=g->color_storage.get();
-            }
+    if (!g->color) {
+        const hitch_history::Scope allocate(trace_source ? "display-bank-allocate-color" : nullptr,
+                                           "graphics",trace_source,w,h,std::chrono::microseconds(250));
+        if(auto texture=at1VkDeviceCreateTexture(c.device,&td)) {
+            g->color_storage=SceneColorStorage(texture,at1VkTextureRelease);
+            g->color=g->color_storage.get();
         }
-        if (!g->color) return false;
-        if (depth && !g->depth_owner) make_depth(*g,true,trace_source);
-        if (depth && !g->depth) return false;
-        return true;
-    };
-    if (optional_color) {
-        const bool ready = create();
-        if (!ready) return {};
-    } else if (!create()) return {};
+    }
+    if (!g->color) return {};
+    if (depth && !g->depth_owner) make_depth(*g,true,trace_source);
+    if (depth && !g->depth) return {};
     return g;
 }
 
@@ -4106,7 +4097,7 @@ Gen *writable_scene(Gen *old, SceneForkReason reason,std::uint64_t trace_source=
     if (!owner) return nullptr;
     LV.retired.reserve(LV.retired.size()+1);
     LV.ops.reserve(LV.ops.size()+1);
-    auto next = make_gen(old->w,old->h,old->logical_w,old->logical_h,false,true,trace_source);
+    auto next = make_gen(old->w,old->h,old->logical_w,old->logical_h,false,trace_source);
     if (!next || !next->color) return nullptr;
     // Source presentation never samples depth. Sharing this still-working
     // plane preserves partial writes without another full-frame transfer.
@@ -4833,9 +4824,7 @@ static bool init_scene(Context &ctx) {
         if (!g_gpu.world_indirect_compute || !g_gpu.world_indirect_compact || !g_gpu.world_indirect_commands) return false;
         auto entry=AT1_VK_DESCRIPTOR_SET_ENTRY_INIT;
         entry.binding=12;entry.buffer=g_gpu.world_indirect_commands;entry.size=world_indirect_storage_bytes;
-        auto group=AT1_VK_DESCRIPTOR_SET_DESCRIPTOR_INIT;
-        group.layout=g_gpu.world_indirect_output;group.entryCount=1;group.entries=&entry;
-        g_gpu.world_indirect_output_group=at1VkDeviceCreateDescriptorSet(ctx.device,&group);
+        g_gpu.world_indirect_output_group=make_group(ctx.device,g_gpu.world_indirect_output,{&entry,1});
         if (!g_gpu.world_indirect_output_group) return false;
     }
     {
@@ -5212,11 +5201,7 @@ LOp *scene_canvas_op(Gen &original,std::uint32_t x0,std::uint32_t y0,std::uint32
     auto &ctx = LV.ctx;
     auto color=AT1_VK_DESCRIPTOR_SET_ENTRY_INIT;
     color.textureView=g.color;
-    auto desc = AT1_VK_DESCRIPTOR_SET_DESCRIPTOR_INIT;
-    desc.layout = g_gpu.scene_canvas_layout;
-    desc.entryCount = 1;
-    desc.entries = &color;
-    const auto group = at1VkDeviceCreateDescriptorSet(ctx.device, &desc);
+    const auto group=make_group(ctx.device,g_gpu.scene_canvas_layout,{&color,1});
     if (!group) return nullptr;
 
     auto &op = push_op(LOp::SceneCanvas, &g);
@@ -5279,9 +5264,7 @@ std::shared_ptr<HeldCanvasInk> canvas_ink(unsigned width,unsigned height,std::ui
     if (next->texture) {
         At1VkDescriptorSetEntry entries[]{AT1_VK_DESCRIPTOR_SET_ENTRY_INIT};
         entries[0].textureView=next->texture;
-        auto binding=AT1_VK_DESCRIPTOR_SET_DESCRIPTOR_INIT;
-        binding.layout=g_gpu.canvas_capture_layout;binding.entryCount=std::size(entries);binding.entries=entries;
-        next->capture=at1VkDeviceCreateDescriptorSet(ctx.device,&binding);
+        next->capture=make_group(ctx.device,g_gpu.canvas_capture_layout,entries);
     }
     if (!next->capture) throw std::runtime_error("cannot allocate native canvas storage");
     *available={next,false};
@@ -5772,7 +5755,7 @@ Gen *demand_chart(Gen &old) {
     if(!depth_source)throw std::runtime_error("Native chart change has no current depth owner");
     const bool share=matches_chart(*depth_source,chart);
     const bool retain_color=matches_chart(old,chart);
-    auto next=make_gen(chart.width,chart.height,old.logical_w,old.logical_h,!share,false,0,
+    auto next=make_gen(chart.width,chart.height,old.logical_w,old.logical_h,!share,0,
                        retain_color ? old.color_storage : SceneColorStorage{});
     if(!next || !next->color)throw std::runtime_error("Cannot allocate native chart color");
     if(share) {next->depth_owner=depth_source->depth_owner;next->depth=next->depth_owner->texture;}
@@ -5863,7 +5846,7 @@ static void scene_bind_target(const SceneBatch &b,live::LOp **color_init=nullptr
         if(!depth_source && !saved_depths.empty())depth_source=saved_depth_source(depth_resource);
         const auto shared_depth=depth_source && matches_chart(*depth_source,chart) ? depth_source->depth_owner : nullptr;
         SC.valid=SC.depth=false;
-        SC.gen=make_gen(SC.width,SC.height,SC.logical_w,SC.logical_h,!shared_depth,false,
+        SC.gen=make_gen(SC.width,SC.height,SC.logical_w,SC.logical_h,!shared_depth,
                         b.trace_display_bank ? b.input_source : 0);
         if(SC.gen && shared_depth) {
             SC.gen->depth_owner=shared_depth;
@@ -6247,9 +6230,7 @@ const live::WorldCameraLease *world_camera_parameters(const scene_source::Camera
     if(!group) {
         auto entry=AT1_VK_DESCRIPTOR_SET_ENTRY_INIT;
         entry.binding=2;entry.buffer=slice.buffer;entry.size=sizeof(state);
-        auto desc=AT1_VK_DESCRIPTOR_SET_DESCRIPTOR_INIT;
-        desc.layout=g_gpu.world_camera_layout;desc.entryCount=1;desc.entries=&entry;
-        const auto binding=at1VkDeviceCreateDescriptorSet(g_gpu.ctx->device,&desc);
+        const auto binding=make_group(g_gpu.ctx->device,g_gpu.world_camera_layout,{&entry,1});
         if(!binding)return nullptr;
         group={binding,at1VkDescriptorSetRelease};
     }
@@ -8908,9 +8889,7 @@ At1VkDescriptorSet ordered_rigid_pose(const NativeBufferSlice &pose,SceneBinding
         entries[1].binding=4;entries[1].buffer=key.view;entries[1].offset=key.view_offset;
         entries[1].size=sizeof(WorldUniform);
         entries[2].binding=5;entries[2].buffer=LV.dummy_buf;entries[2].size=16;
-        auto desc=AT1_VK_DESCRIPTOR_SET_DESCRIPTOR_INIT;
-        desc.layout=g_gpu.world_indirect_input;desc.entryCount=entries.size();desc.entries=entries.data();
-        return at1VkDeviceCreateDescriptorSet(LV.ctx.device,&desc);
+        return make_group(LV.ctx.device,g_gpu.world_indirect_input,entries);
     },hit);
 }
 
@@ -8930,10 +8909,8 @@ At1VkDescriptorSet create_scene_material_group(const SceneBindingKey &key) {
     entries[8].buffer=key.program;entries[8].size=sizeof(WorldModelUniform);
     entries[9].buffer=key.uv_left ? key.uv_left : LV.dummy_buf;
     entries[10].buffer=key.uv_right ? key.uv_right : LV.dummy_buf;
-    auto desc=AT1_VK_DESCRIPTOR_SET_DESCRIPTOR_INIT;
-    desc.layout=key.world ? g_gpu.world_layout : g_gpu.render_layout;
-    desc.entryCount=key.world ? 11u : 8u; desc.entries=entries;
-    return at1VkDeviceCreateDescriptorSet(g_gpu.ctx->device,&desc);
+    return make_group(g_gpu.ctx->device,key.world ? g_gpu.world_layout : g_gpu.render_layout,
+        std::span(entries).first(key.world ? 11u : 8u));
 }
 
 At1VkDescriptorSet create_fork_alpha_group(std::uint64_t view_offset,At1VkTexture retained) {
@@ -8944,10 +8921,7 @@ At1VkDescriptorSet create_fork_alpha_group(std::uint64_t view_offset,At1VkTextur
     auto alpha=AT1_VK_DESCRIPTOR_SET_ENTRY_INIT;
     alpha.binding=7;alpha.textureView=retained;
     const At1VkDescriptorSetEntry entries[]{setup,viewport,alpha};
-    auto desc=AT1_VK_DESCRIPTOR_SET_DESCRIPTOR_INIT;
-    desc.layout=g_gpu.fork_alpha_layout;
-    desc.entryCount=std::size(entries);desc.entries=entries;
-    return at1VkDeviceCreateDescriptorSet(g_gpu.ctx->device,&desc);
+    return make_group(g_gpu.ctx->device,g_gpu.fork_alpha_layout,entries);
 }
 
 WorldParameters own_world_uv_slice(NativeBufferSlice slice) {
@@ -9030,9 +9004,7 @@ std::shared_ptr<WorldUvResident> materialize_world_uv(At1VkEncoder encoder,
         entries[0].buffer=input.arena;entries[1].buffer=input.view;entries[1].size=sizeof(WorldUniform);
         entries[2].buffer=input.program;entries[2].size=sizeof(WorldModelUniform);
         entries[3].buffer=input.uv_left;entries[4].buffer=input.uv_right;
-        auto descriptor=AT1_VK_DESCRIPTOR_SET_DESCRIPTOR_INIT;descriptor.layout=g_gpu.world_uv_inputs;
-        descriptor.entryCount=entries.size();descriptor.entries=entries.data();
-        return at1VkDeviceCreateDescriptorSet(LV.ctx.device,&descriptor);
+        return make_group(LV.ctx.device,g_gpu.world_uv_inputs,entries);
     },hit);
     if(!world_uv_output_bindings)world_uv_output_bindings=std::make_unique<SceneBindings>();
     SceneBindingKey output{};output.arena=result->value.slice.buffer;output.view=operation.buffer;
@@ -9040,9 +9012,7 @@ std::shared_ptr<WorldUvResident> materialize_world_uv(At1VkEncoder encoder,
         At1VkDescriptorSetEntry entries[]{AT1_VK_DESCRIPTOR_SET_ENTRY_INIT,AT1_VK_DESCRIPTOR_SET_ENTRY_INIT};
         entries[0].binding=0;entries[0].buffer=output.arena;entries[0].size=AT1_VK_WHOLE_SIZE;
         entries[1].binding=1;entries[1].buffer=output.view;entries[1].size=16;
-        auto descriptor=AT1_VK_DESCRIPTOR_SET_DESCRIPTOR_INIT;descriptor.layout=g_gpu.world_uv_outputs;
-        descriptor.entryCount=2;descriptor.entries=entries;
-        return at1VkDeviceCreateDescriptorSet(LV.ctx.device,&descriptor);
+        return make_group(LV.ctx.device,g_gpu.world_uv_outputs,entries);
     },hit);
     At1VkComputeDispatch dispatch{};
     dispatch.pipeline=g_gpu.world_uv_pipeline;
@@ -10521,9 +10491,7 @@ class SceneRenderPass {
             entries[0].binding=3;entries[0].buffer=key.arena;entries[0].size=sizeof(WorldIndirectBlock);
             entries[1].binding=4;entries[1].buffer=key.view;entries[1].size=AT1_VK_WHOLE_SIZE;
             entries[2].binding=5;entries[2].buffer=key.program;entries[2].size=AT1_VK_WHOLE_SIZE;
-            auto desc=AT1_VK_DESCRIPTOR_SET_DESCRIPTOR_INIT;
-            desc.layout=g_gpu.world_indirect_input;desc.entryCount=entries.size();desc.entries=entries.data();
-            return at1VkDeviceCreateDescriptorSet(LV.ctx.device,&desc);
+            return make_group(LV.ctx.device,g_gpu.world_indirect_input,entries);
         };
         // A spill page belongs only to this recording. Keep persistent entries
         // for reusable roster pages and pin each selected set until submission.
@@ -11182,9 +11150,7 @@ At1VkDescriptorSet covered_depth_input(At1VkTexture texture,At1VkDescriptorSet &
     if (!input && texture) {
         auto entry=AT1_VK_DESCRIPTOR_SET_ENTRY_INIT;
         entry.binding=6;entry.textureView=texture;
-        auto desc=AT1_VK_DESCRIPTOR_SET_DESCRIPTOR_INIT;
-        desc.layout=g_gpu.local_color_layout;desc.entryCount=1;desc.entries=&entry;
-        input=at1VkDeviceCreateDescriptorSet(LV.ctx.device,&desc);
+        input=make_group(LV.ctx.device,g_gpu.local_color_layout,{&entry,1});
     }
     return input;
 }
@@ -13039,8 +13005,6 @@ static bool replay_held_canvas(At1VkEncoder encoder,At1VkTexture color,const Hel
     entries[0].binding=7;entries[0].textureView=color;
     entries[1].binding=8;entries[1].textureView=ink.texture;
     entries[2].binding=10;
-    auto desc=AT1_VK_DESCRIPTOR_SET_DESCRIPTOR_INIT;
-    desc.layout=g_gpu.canvas_replay_layout;desc.entryCount=std::size(entries);desc.entries=entries;
     const auto release=[](At1VkDescriptorSet group) { at1VkDescriptorSetRelease(group); };
     using Group=std::unique_ptr<std::remove_pointer_t<At1VkDescriptorSet>,decltype(release)>;
     constexpr auto capacity=scene_snapshot_batch::DisjointRects::capacity;
@@ -13051,7 +13015,7 @@ static bool replay_held_canvas(At1VkEncoder encoder,At1VkTexture color,const Hel
         canvas_replay_params.upload(LV.ctx.device,{region.x,region.y,region.w,region.h,
             region.x-bounds.x,region.y-bounds.y,ink.preserve_alpha,0}).bind(entries[2]);
         auto &group=groups[count];
-        group.reset(at1VkDeviceCreateDescriptorSet(LV.ctx.device,&desc));
+        group.reset(make_group(LV.ctx.device,g_gpu.canvas_replay_layout,entries));
         if (!group) return false;
         auto &dispatch=dispatches[count++];
         dispatch={};
@@ -13769,10 +13733,8 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             At1VkDescriptorSetEntry entries[]{AT1_VK_DESCRIPTOR_SET_ENTRY_INIT,AT1_VK_DESCRIPTOR_SET_ENTRY_INIT};
             entries[0].buffer=metadata;entries[0].offset=range.offset;entries[0].size=range.size;
             entries[1].binding=1;entries[1].buffer=g_gpu.field_samples;entries[1].size=field_sample_bytes;
-            auto desc=AT1_VK_DESCRIPTOR_SET_DESCRIPTOR_INIT;
-            desc.layout=g_gpu.field_layout;desc.entryCount=std::size(entries);desc.entries=entries;
             ++binding_creates;
-            group={at1VkDeviceCreateDescriptorSet(device,&desc),at1VkDescriptorSetRelease};
+            group={make_group(device,g_gpu.field_layout,entries),at1VkDescriptorSetRelease};
         }
         field_binding=group.get();
         return field_binding!=nullptr;
@@ -13793,9 +13755,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         if (!local_binding) {
             auto entry=AT1_VK_DESCRIPTOR_SET_ENTRY_INIT;
             entry.binding=6;entry.textureView=actual.color;
-            auto desc=AT1_VK_DESCRIPTOR_SET_DESCRIPTOR_INIT;
-            desc.layout=g_gpu.local_color_layout;desc.entryCount=1;desc.entries=&entry;
-            local_binding.reset(at1VkDeviceCreateDescriptorSet(device,&desc));
+            local_binding.reset(make_group(device,g_gpu.local_color_layout,{&entry,1}));
         }
         return local_binding.get();
     };

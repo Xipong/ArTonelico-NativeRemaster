@@ -20,6 +20,7 @@ from aot_slices import dispatch_source, external_stubs, unit_source
 PROJECT = Path(__file__).resolve().parents[1]
 RUNTIME = PROJECT / 'upstream/runtime/runtime'
 sys.path.insert(0, str(PROJECT / 'tools'))
+from windows_toolchain import windows_env, winpath
 import artonelico_resources as ar
 import compile_native_text_overlay as comp
 import export_native_text_edits as editor
@@ -56,10 +57,6 @@ def command(args, **kwargs):
     if r.returncode:
         raise AssertionError(f'exit={r.returncode} {args}\n{r.stdout}\n{r.stderr}')
     return r
-
-
-def winpath(p):
-    return command(['wslpath', '-w', str(Path(p).resolve())]).stdout.strip()
 
 
 def native_slices(folder, elf, output, *, instrumented=False):
@@ -750,9 +747,7 @@ class NativeOverlayTests(unittest.TestCase):
         probe = self.out/'virtual-probe-win.cpp'
         probe.write_text(source)
         exe = self.out/'virtual-probe.exe'
-        env = dict(os.environ)
-        env['TEMP'] = env['TMP'] = winpath(self.out)
-        env['WSLENV'] = ':'.join(filter(None,[env.get('WSLENV',''),'TEMP','TMP']))
+        env = windows_env(self.out)
         command([WCXX,'-std=c++20','-O1','-g0','-static','-Wall','-Wextra',
                  '-I'+winpath(PROJECT/'native'), '-I'+winpath(RUNTIME/'include'),winpath(probe),winpath(PROJECT/'native/at1_font_raster.cpp'),winpath(PROJECT/'native/at1_ui_text.cpp'),winpath(PROJECT/'native/at1_name_text.cpp'),winpath(PROJECT/'native/at1_story_controls.cpp'),'-lgdi32','-lbcrypt','-o',winpath(exe)],env=env)
         exe.chmod(0o700)
@@ -813,9 +808,7 @@ class NativeOverlayTests(unittest.TestCase):
     @unittest.skipUnless(WCXX, 'WINDOWS_CXX required for actual Windows GDI acceptance')
     def test_windows_actual_gdi_package_and_cache(self):
         exe = self.out/'native-text-test.exe'
-        env = dict(os.environ)
-        env['TEMP'] = env['TMP'] = winpath(self.out)
-        env['WSLENV'] = ':'.join(filter(None, [env.get('WSLENV',''), 'TEMP', 'TMP']))
+        env = windows_env(self.out)
         command([WCXX, '-std=c++20', '-O1', '-g0', '-static', '-Wall', '-Wextra',
                  '-I'+winpath(PROJECT/'native'), '-I'+winpath(RUNTIME/'include'),
                  winpath(PROJECT/'tests/native_text_overlay_test.cpp'), winpath(PROJECT/'native/at1_font_raster.cpp'), winpath(PROJECT/'native/at1_ui_text.cpp'),winpath(PROJECT/'native/at1_name_text.cpp'), winpath(PROJECT/'native/at1_story_controls.cpp'), '-lgdi32','-lbcrypt', '-o', winpath(exe)], env=env)
